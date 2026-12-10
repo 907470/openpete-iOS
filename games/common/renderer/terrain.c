@@ -44,6 +44,7 @@
 
 #include "openpete_fiber.h"  /* openpete_feed_key_now: instrument line labels */
 #include "openpete_env_rows.h"
+#include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "openpete_thread_roles.h"
 #include "feature_registry.h"
 #include "psx_runtime_internal.h"   /* full CPUState (read_word, gte_ctrl, ...) */
@@ -6472,10 +6473,13 @@ static uint16_t s_vh_list[32];
  * indices. */
 static void tsc_vhash_census_flush(void) {
     if (s_vh_on <= 0 || !s_vh_hashed) return;
-    fprintf(stderr, "[vhash] frame=%u hashed=%d moved=%d",
+    char line[512];
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[vhash] frame=%u hashed=%d moved=%d",
             s_vh_frame, s_vh_hashed, s_vh_moved);
-    for (int k = 0; k < s_vh_listn; k++) fprintf(stderr, " %u", s_vh_list[k]);
-    fprintf(stderr, "\n");
+    for (int k = 0; k < s_vh_listn; k++) op_appendf(line, sizeof line, &ln, " %u", s_vh_list[k]);
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
     s_vh_hashed = s_vh_moved = s_vh_listn = 0;
 }
 
@@ -11294,14 +11298,17 @@ static void terrain_animdbg(CPUState* cpu) {
     if (probeN >= 0) {
         uint32_t lt = tenv_rd(cpu, game_layout.env.lq_tex), ht = tenv_rd(cpu, game_layout.env.hq_tex);
         if (lt && ht) {
-            fprintf(stderr, "[animprobe f=%u] lq %08x %08x | %08x %08x | hq",
+            char line[512];
+            size_t ln = 0;
+            op_appendf(line, sizeof line, &ln, "[animprobe f=%u] lq %08x %08x | %08x %08x | hq",
                     openpete_frame, rd(cpu, lt + (uint32_t)probeN*16u), rd(cpu, lt + (uint32_t)probeN*16u + 4),
                     rd(cpu, lt + (uint32_t)probeN*16u + 8), rd(cpu, lt + (uint32_t)probeN*16u + 12));
             for (int i = 0; i < 5; i++)
-                fprintf(stderr, " %08x %08x",
+                op_appendf(line, sizeof line, &ln, " %08x %08x",
                         rd(cpu, ht + (uint32_t)probeN*game_layout.terrain.hq_stride + (uint32_t)i*8u),
                         rd(cpu, ht + (uint32_t)probeN*game_layout.terrain.hq_stride + (uint32_t)i*8u + 4));
-            fprintf(stderr, "\n");
+            op_appendf(line, sizeof line, &ln, "\n");
+            fprintf(stderr, "%s", line);
         }
     }
     if (!on) return;
@@ -23327,10 +23334,13 @@ static void rim_cross_count(const ttri* t, int pi) {
 /** @brief Arm the cross-plane census for this feed and print the plane-to-slot map. */
 static void rim_cross_arm(void) {
     s_rim_cross_live = 1; s_rim_cross_n = 0; s_rim_cross_rim = 0;
-    fprintf(stderr, "[rim] f=%u planes=%d slot map:", openpete_frame, s_pplane_n);
+    char line[512];
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[rim] f=%u planes=%d slot map:", openpete_frame, s_pplane_n);
     for (int pi = 0; pi < s_pplane_n; pi++)
-        fprintf(stderr, " %d:pn=%d->%d", pi, s_pplane[pi].pn, s_pplane_slot[pi]);
-    fprintf(stderr, "\n");
+        op_appendf(line, sizeof line, &ln, " %d:pn=%d->%d", pi, s_pplane[pi].pn, s_pplane_slot[pi]);
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
 }
 /** @brief Print the armed cross-plane census's totals and disarm it. */
 static void rim_cross_close(void) {
@@ -23655,12 +23665,15 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
         static int lines = 0;
         if (lines < 24) {
             lines++;
-            fprintf(stderr, "[pconf f=%u] planes=%d", openpete_frame, s_pplane_n);
+            char line[1024];
+            size_t ln = 0;
+            op_appendf(line, sizeof line, &ln, "[pconf f=%u] planes=%d", openpete_frame, s_pplane_n);
             for (int i = 0; i < s_pplane_n; i++)
-                fprintf(stderr, " [%d]p=%08X skyot=%.0f back=%.0f bbox=(%.0f,%.0f)-(%.0f,%.0f)",
+                op_appendf(line, sizeof line, &ln, " [%d]p=%08X skyot=%.0f back=%.0f bbox=(%.0f,%.0f)-(%.0f,%.0f)",
                         i, s_pplane[i].portal, s_pplane[i].ot_vz, s_pplane[i].back_vz,
                         s_pplane[i].x0, s_pplane[i].y0, s_pplane[i].x1, s_pplane[i].y1);
-            fprintf(stderr, "\n");
+            op_appendf(line, sizeof line, &ln, "\n");
+            fprintf(stderr, "%s", line);
         }
     }
     { static int s_cap = -1, s_peak = 0;

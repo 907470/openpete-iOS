@@ -16,6 +16,7 @@
 
 #include "openpete_fiber.h"  /* openpete_feed_key_now: instrument line labels */
 #include "openpete_env_rows.h"
+#include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "openpete_psx.h"    /* openpete_loop_anchor_ticks: the game tick a scene's render belongs to */
 #include "openpete_native_render.h"
 #include "openpete_present_thread.h"
@@ -1506,12 +1507,15 @@ static void scene_pos_sig_report(int canonical) OP_REQUIRES_SHARED(sim)
         }
     }
     extern unsigned openpete_frame;
-    fprintf(stderr, "[scene-pos] f=%u leg=%s", openpete_frame, canonical ? "CANON" : "inter");
+    char line[1024];
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[scene-pos] f=%u leg=%s", openpete_frame, canonical ? "CANON" : "inter");
     static const char *names[14] = { "WORLD", "ACTOR", "HUD", "PLAYER", "OVERLAY", "HUD_PANEL", "HUD3D",
                                      "PORTAL_CYC", "PORTAL_MASK", "PORTAL_GUARD", "SKY", "WORLD_FILL", "SHADOW", "ACTOR_FRONT" };
     for (int c = 0; c < 14; c++)
-        fprintf(stderr, " %s=%016llx/%d", names[c], (unsigned long long)h[c], n[c]);
-    fprintf(stderr, " BURST=%016llx/%d\n", (unsigned long long)hb, nb);
+        op_appendf(line, sizeof line, &ln, " %s=%016llx/%d", names[c], (unsigned long long)h[c], n[c]);
+    op_appendf(line, sizeof line, &ln, " BURST=%016llx/%d\n", (unsigned long long)hb, nb);
+    fprintf(stderr, "%s", line);
 }
 
 void openpete_native_scene_sig_report(int canonical) OP_REQUIRES_SHARED(sim)
@@ -4166,19 +4170,22 @@ static void fbwin_census(const char* kind, double alpha) OP_REQUIRES_SHARED(sim)
     float xlo = 0.0f, xhi = 512.0f;
     openpete_native_widescreen_x_bounds(&xlo, &xhi);
     const float fs = 16.0f / (xhi - xlo);
-    fprintf(stderr, "[fbwin key=%u f=%u %s alpha=%.3f t=%.3f] world=%d held_area=%d held_replay=%d disp=%d,%d snapidx=%d texel_space=%d",
+    char line[1024];
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[fbwin key=%u f=%u %s alpha=%.3f t=%.3f] world=%d held_area=%d held_replay=%d disp=%d,%d snapidx=%d texel_space=%d",
             openpete_feed_key_now(), s_scene_frame, kind, alpha,
             (double)openpete_interp_present_now() / 1e6, world, s_held_area, s_held_replay,
             s_geom_in[0], s_geom_in[1], idx, texel_space);
     static const char* const name[2] = { "snap", "cell" };
     for (int c = 0; c < 2; c++) {
-        if (!n[c]) { fprintf(stderr, " %s=0", name[c]); continue; }
-        fprintf(stderr, " %s=%d[%.1f,%.1f,%.1f,%.1f w16=%.2f h16=%.2f fx16=%.2f..%.2f]", name[c], n[c],
+        if (!n[c]) { op_appendf(line, sizeof line, &ln, " %s=0", name[c]); continue; }
+        op_appendf(line, sizeof line, &ln, " %s=%d[%.1f,%.1f,%.1f,%.1f w16=%.2f h16=%.2f fx16=%.2f..%.2f]", name[c], n[c],
                 b[c][0], b[c][1], b[c][2], b[c][3],
                 (b[c][2] - b[c][0]) * 16.0f / (float)dw, (b[c][3] - b[c][1]) * 16.0f / (float)dh,
                 (b[c][0] - xlo) * fs, (b[c][2] - xlo) * fs);
     }
-    fprintf(stderr, " space=%s\n", fbwin_space((const float (*)[4])b, n, xlo, xhi));
+    op_appendf(line, sizeof line, &ln, " space=%s\n", fbwin_space((const float (*)[4])b, n, xlo, xhi));
+    fprintf(stderr, "%s", line);
 }
 
 /** @brief Commit the feed-time accumulation as this tick's carry set, in emission order.

@@ -41,6 +41,7 @@
 
 #include "feature_registry.h"
 #include "openpete_env_rows.h"
+#include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "renderer/native_gte.h"
 #include "renderer/render_paths.h"
 #include "renderer/hook_bracket.h"
@@ -2154,13 +2155,15 @@ static void part_item_anchor(const part_item* it, double* ax, double* ay) {
 static void part_census(uint32_t start, uint32_t end, uint32_t fed_before) {
     static env_frame_range_t s_range = ENV_FRAME_RANGE_INIT;
     if (!env_frame_range_active(&s_range, "OPENPETE_PARTICLE_CENSUS", openpete_frame)) return;
-    fprintf(stderr, "[part-census f=%u] polybuf [%08X,%08X) %u bytes prims=%d codes:",
+    char line[4096];
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[part-census f=%u] polybuf [%08X,%08X) %u bytes prims=%d codes:",
             openpete_frame, start, end, end - start, s_item_n);
     uint32_t seen[256];
     memset(seen, 0, sizeof seen);
     for (int i = 0; i < s_item_n; i++) seen[s_item[i].p.code]++;
-    for (int c = 0; c < 256; c++) if (seen[c]) fprintf(stderr, " %02X:%u", c, seen[c]);
-    fprintf(stderr, " fed_tris=%u pairs:", s_fed_tris - fed_before);
+    for (int c = 0; c < 256; c++) if (seen[c]) op_appendf(line, sizeof line, &ln, " %02X:%u", c, seen[c]);
+    op_appendf(line, sizeof line, &ln, " fed_tris=%u pairs:", s_fed_tris - fed_before);
     for (int cl = 0; cl < 16; cl++) {
         int n = 0; double sum = 0, worst = 0;
         for (int i = 0; i < s_item_n; i++) {
@@ -2172,7 +2175,7 @@ static void part_census(uint32_t start, uint32_t end, uint32_t fed_before) {
             const double d = fabs(gx - ax) + fabs(gy - ay);
             sum += d; if (d > worst) worst = d; n++;
         }
-        if (n) fprintf(stderr, " c%d:n=%d mean=%.2f worst=%.1f", cl, n, sum / n, worst);
+        if (n) op_appendf(line, sizeof line, &ln, " c%d:n=%d mean=%.2f worst=%.1f", cl, n, sum / n, worst);
     }
     int unpaired = 0, fixed = 0, fixed_rec = 0;
     for (int i = 0; i < s_item_n; i++) {
@@ -2182,9 +2185,10 @@ static void part_census(uint32_t start, uint32_t end, uint32_t fed_before) {
             fixed_rec += s_item[i].rec != 0u;
         }
     }
-    fprintf(stderr, " unpaired=%d stamp_skipped=%d fixed=%d fixed_rec=%d"
+    op_appendf(line, sizeof line, &ln, " unpaired=%d stamp_skipped=%d fixed=%d fixed_rec=%d"
                     " total paired=%lu nearest=%lu depth1=%lu\n", unpaired,
             s_stamp_skipped, fixed, fixed_rec, s_part_order, s_part_nearest, s_part_depth1);
+    fprintf(stderr, "%s", line);
 }
 
 /** @brief The distance from the record's own projected point to the primitive's furthest vertex, in pixels.

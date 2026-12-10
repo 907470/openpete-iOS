@@ -7,6 +7,7 @@
 #include "openpete.h"
 #include "openpete_knobs.h"          /* dev-overlay row bind */
 #include "openpete_native_render.h"  /* isolation toggle */
+#include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "openpete_tile_census.h"    /* the tile census names paths through tag_kind_path */
 #include "renderer/orchestrator.h"  /* canonical-render epoch commit */
 #include "renderer/cut_guard.h"     /* cut_canon_commit */
@@ -369,14 +370,17 @@ static void render_paths_census(void) OP_REQUIRES_SHARED(sim) {
     uint32_t fam[16], n[RP_COUNT];
     openpete_native_scene_tag_family_counts(fam);
     scene_path_tris(n);
-    fprintf(stderr, "[rp-census f=%u CANON] drawn:", openpete_frame);
+    char line[1024];
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[rp-census f=%u CANON] drawn:", openpete_frame);
     for (int i = 0; i < RP_COUNT; i++)
-        if (s_canon_mask & (1u << (unsigned)i)) fprintf(stderr, " %s", k_names[i]);
-    fprintf(stderr, " | tris:");
+        if (s_canon_mask & (1u << (unsigned)i)) op_appendf(line, sizeof line, &ln, " %s", k_names[i]);
+    op_appendf(line, sizeof line, &ln, " | tris:");
     for (int p = 0; p < RP_COUNT; p++)
-        if (n[p]) fprintf(stderr, " %s=%u", k_names[p], n[p]);
-    if (fam[0]) fprintf(stderr, " untagged=%u", fam[0]);
-    fprintf(stderr, " scene=%u\n", openpete_native_scene_frame());
+        if (n[p]) op_appendf(line, sizeof line, &ln, " %s=%u", k_names[p], n[p]);
+    if (fam[0]) op_appendf(line, sizeof line, &ln, " untagged=%u", fam[0]);
+    op_appendf(line, sizeof line, &ln, " scene=%u\n", openpete_native_scene_frame());
+    fprintf(stderr, "%s", line);
 }
 
 /** @brief The per-canonical-present commit: latches the canon-drawn mask and rolls the frame state.
