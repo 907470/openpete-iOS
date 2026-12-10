@@ -1040,12 +1040,15 @@ static void p3_census(CPUState* cpu, const p3_tick* T, const ngte_view* vw) OP_R
         const p3_preview* p = &q;
         p3_v poly[32];
         const int pn = p3_opening_poly(p, &op, poly, 32);
-        fprintf(stderr, "[portal3-ap f=%u src=%s a=%.3f slot=%d arg=%d n=%d d7=%d dw=%.1f ir0=%d far=%06X rec=%08X native=%d]",
+        char line[256 + 32 * 48];   /* header, then at most 32 opening corners */
+        size_t ln = 0;
+        op_appendf(line, sizeof line, &ln, "[portal3-ap f=%u src=%s a=%.3f slot=%d arg=%d n=%d d7=%d dw=%.1f ir0=%d far=%06X rec=%08X native=%d]",
                 openpete_feed_key_now(), s_feed_src, (double)s_feed_alpha, p->slot, p->arg, pn,
                 p->depth7, (double)p->depth_w, p->ir0, p->far_rgb, p->rec, op.ok ? 1 : op.offscreen ? 2 : 0);
         for (int k = 0; k < pn; k++)
-            fprintf(stderr, " (%.2f,%.2f)", (double)(poly[k].x + offx), (double)(poly[k].y + offy));
-        fprintf(stderr, "\n");
+            op_appendf(line, sizeof line, &ln, " (%.2f,%.2f)", (double)(poly[k].x + offx), (double)(poly[k].y + offy));
+        op_appendf(line, sizeof line, &ln, "\n");
+        fprintf(stderr, "%s", line);
     }
 }
 

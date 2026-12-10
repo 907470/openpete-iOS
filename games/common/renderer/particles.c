@@ -1714,12 +1714,15 @@ static void part_view_dbg(const char* tag, const ngte_view* v) {
  * A class with no lerped and no snapped primitive is omitted. */
 static void part_rebase_report(void) {
     OP_ROLE_ASSERT(sim);
-    fprintf(stderr, "[part-rebase] free=%lu", s_free_hits);
+    char line[64 + 16 * 112];   /* header, then at most 16 classes of four counts */
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[part-rebase] free=%lu", s_free_hits);
     for (int c = 0; c < 16; c++)
         if (s_reb_stat[0][c] || s_reb_stat[1][c])
-            fprintf(stderr, " c%d:lerp=%lu snap=%lu reuse=%lu ceil=%lu", c,
+            op_appendf(line, sizeof line, &ln, " c%d:lerp=%lu snap=%lu reuse=%lu ceil=%lu", c,
                     s_reb_stat[0][c], s_reb_stat[1][c], s_reb_stat[2][c], s_reb_stat[3][c]);
-    fprintf(stderr, "\n");
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
 }
 
 /** @brief Latches OPENPETE_PART_REBASE_DBG into s_reb_dbg on the first call; nonzero registers the per-class verdict report at exit. */
@@ -1780,23 +1783,29 @@ static void part_vertex_report(void) {
         const part_cal_acc* k = &s_vcal[c];
         if (!k->n && !s_vplc[0][c].n && !s_vplc[1][c].n && !s_vmiss[c]) continue;
         const double n = k->n ? (double)k->n : 1.0;
-        fprintf(stderr, "[part-vertex c%d] cal n=%lu mean=(%.4f,%.4f) lo=(%.4f,%.4f) hi=(%.4f,%.4f) "
+        char line[1024];
+        size_t ln = 0;
+        op_appendf(line, sizeof line, &ln, "[part-vertex c%d] cal n=%lu mean=(%.4f,%.4f) lo=(%.4f,%.4f) hi=(%.4f,%.4f) "
                         "in=%.4f far=%lu", c, k->n, k->sum[0] / n, k->sum[1] / n, k->lo[0], k->lo[1],
                 k->hi[0], k->hi[1], (double)k->in / n, k->far);
         const char* tag[3] = { "can", "sub", "jit" };
         const part_err_acc* e[3] = { &s_vplc[0][c], &s_vplc[1][c], &s_vjit[c] };
         for (int j = 0; j < 3; j++)
-            fprintf(stderr, " %s n=%lu mean=%.4f max=%.4f", tag[j], e[j]->n,
+            op_appendf(line, sizeof line, &ln, " %s n=%lu mean=%.4f max=%.4f", tag[j], e[j]->n,
                     e[j]->n ? e[j]->sum / (double)e[j]->n : 0.0, e[j]->max);
-        fprintf(stderr, " miss=%lu\n", s_vmiss[c]);
+        op_appendf(line, sizeof line, &ln, " miss=%lu\n", s_vmiss[c]);
+        fprintf(stderr, "%s", line);
     }
-    fprintf(stderr, "[part-audit] carry=%d skips=%lu carried=%lu rot_only=%lu flips=%lu",
+    char line[160 + 16 * 104];   /* totals, then at most 16 classes of four counts */
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[part-audit] carry=%d skips=%lu carried=%lu rot_only=%lu flips=%lu",
             part_gte_carry_on(), s_gte_skips, s_gte_carried, s_gte_rot_only, s_gte_flips);
     for (int c = 0; c < 16; c++)
         if (s_aud[0][c])
-            fprintf(stderr, " c%d:n=%lu id=%lu pos=%lu car=%lu", c, s_aud[0][c], s_aud[1][c],
+            op_appendf(line, sizeof line, &ln, " c%d:n=%lu id=%lu pos=%lu car=%lu", c, s_aud[0][c], s_aud[1][c],
                     s_aud[2][c], s_aud[3][c]);
-    fprintf(stderr, "\n");
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
 }
 
 /** @brief Whether OPENPETE_PART_VERTEX_DBG is set; latched on the first call, which registers part_vertex_report at exit.

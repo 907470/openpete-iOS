@@ -12557,18 +12557,20 @@ static void moby_tri_debug(void) {
         float cx = (w->v[0].sx + w->v[1].sx + w->v[2].sx) / 3.0f;
         float cy = (w->v[0].sy + w->v[1].sy + w->v[2].sy) / 3.0f;
         if (cx < tx0 || cx > tx1 || cy < ty0 || cy > ty1) continue;
-        fprintf(stderr, "[mtri] vbl=%u i=%d m=%08X k=%08X tex=%d tp=%d,%d cl=%d,%d bl=%d fr=%d ui=%d "
+        char line[1024];
+        size_t ln = 0;
+        op_appendf(line, sizeof line, &ln, "[mtri] vbl=%u i=%d m=%08X k=%08X tex=%d tp=%d,%d cl=%d,%d bl=%d fr=%d ui=%d "
                         "dofs=%d mg=%d ct=%d rk=%d bk=%d",
                 openpete_frame, i, s_wtri_moby[i], s_wtri_fkey[i], w->textured,
                 w->tpage_x, w->tpage_y, w->clut_x, w->clut_y, w->blend,
                 s_wtri_front[i], s_wtri_ui[i], s_wtri_dofs[i], s_wtri_mangle[i],
                 (int)s_wtri_contest[i], s_nrank[i], s_wtri_otk[i]);
         for (int k = 0; k < 3; k++)
-            fprintf(stderr, " v%d=%.2f,%.2f,%.1f,%.1f,%.2f,%.2f,%06X", k,
+            op_appendf(line, sizeof line, &ln, " v%d=%.2f,%.2f,%.1f,%.1f,%.2f,%.2f,%06X", k,
                     w->v[k].sx, w->v[k].sy, w->v[k].vz, w->v[k].tvz,
                     w->v[k].u, w->v[k].v, w->v[k].rgb & 0xFFFFFF);
-        fprintf(stderr, " ck=%.1f", moby_tri_contest_key(i, 0));
-        fputc('\n', stderr);
+        op_appendf(line, sizeof line, &ln, " ck=%.1f\n", moby_tri_contest_key(i, 0));
+        fprintf(stderr, "%s", line);
     }
 }
 
@@ -14099,13 +14101,16 @@ static struct { long emits, faces, bad_tris, bad_state, refused; long n[PFC_BAND
 /** @brief Print the check's totals, with the mean serial and fanned-out microseconds per face-count band.
  * @param tag Why the line prints. */
 static void pfc_print(const char* tag) {
-    fprintf(stderr, "[push-fanout-check %s] emits=%ld faces=%ld mismatched_tris=%ld mismatched_state=%ld refused=%ld |",
+    char line[256 + PFC_BANDS * 96];   /* totals, then one entry per band */
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[push-fanout-check %s] emits=%ld faces=%ld mismatched_tris=%ld mismatched_state=%ld refused=%ld |",
             tag, s_pfc.emits, s_pfc.faces, s_pfc.bad_tris, s_pfc.bad_state, s_pfc.refused);
     for (int b = 0; b < PFC_BANDS; b++)
         if (s_pfc.n[b])
-            fprintf(stderr, " <%d: n=%ld ser=%.1f par=%.1f", k_pfc_band[b], s_pfc.n[b],
+            op_appendf(line, sizeof line, &ln, " <%d: n=%ld ser=%.1f par=%.1f", k_pfc_band[b], s_pfc.n[b],
                     s_pfc.ser_ns[b] / s_pfc.n[b] / 1000.0, s_pfc.par_ns[b] / s_pfc.n[b] / 1000.0);
-    fputc('\n', stderr);
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
 }
 
 /** @brief atexit hook: print the check's final totals. */

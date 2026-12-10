@@ -310,15 +310,18 @@ static void render_paths_feed_audit_census(void) {
     OP_ROLE_ASSERT(sim);
     uint32_t fed = 0, bad = 0;
     for (int p = 0; p < RP_COUNT; p++) { fed += s_feed_audit_fed_frames[p]; bad += s_feed_audit_frames[p]; }
-    fprintf(stderr, "render-paths: feed audit: fed_path_frames=%u unmarked_path_frames=%u",
+    char line[96 + RP_COUNT * 72];   /* totals, then one entry per path */
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "render-paths: feed audit: fed_path_frames=%u unmarked_path_frames=%u",
             fed, bad);
     for (int p = 0; p < RP_COUNT; p++) {
         if (!s_feed_audit_fed_frames[p]) continue;
-        fprintf(stderr, " %s=%u", k_names[p], s_feed_audit_fed_frames[p]);
+        op_appendf(line, sizeof line, &ln, " %s=%u", k_names[p], s_feed_audit_fed_frames[p]);
         if (s_feed_audit_frames[p])
-            fprintf(stderr, "/unmarked=%u(%u tris)", s_feed_audit_frames[p], s_feed_audit_tris[p]);
+            op_appendf(line, sizeof line, &ln, "/unmarked=%u(%u tris)", s_feed_audit_frames[p], s_feed_audit_tris[p]);
     }
-    fprintf(stderr, "\n");
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
 }
 
 /** @brief Audits the canonical scene's tagged triangles per render path against the canon-drawn mask.
