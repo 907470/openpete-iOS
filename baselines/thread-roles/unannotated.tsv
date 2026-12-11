@@ -1,7 +1,7 @@
 # mutable globals with no form (thread_roles.py census)
 # key-columns: 3
 # written-by: annotator
-# head: 6cb2d187e8f64728528058a100a078660e5a4330
+# head: 873ff924ae86e2a0992d6c97c5094149db50c398
 file	function	name	kind	form	note
 core/config/config.c	-	s_contrib	static	-	
 core/config/config.c	-	s_contrib_n	static	-	
@@ -826,7 +826,6 @@ core/mods/mod_shader.c	-	s_chain_want	static	-
 core/mods/mod_shader.c	-	s_fx	static	-	
 core/mods/mod_shader.c	-	s_link_ctx	static	-	
 core/mods/mod_shader.c	-	s_link_ctx_pool	static	-	
-core/mods/mod_shader.c	-	s_links	static	-	
 core/mods/mod_shader.c	-	s_retired_pipelines	static	-	
 core/mods/mod_shader.c	-	s_shaders	static	-	
 core/mods/mod_shader.c	-	s_slot_generation	static	-	
