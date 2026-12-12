@@ -13,7 +13,17 @@
 # pad edge or no player position).
 #
 #   tests/harness/soak_random_input.sh --game=G [--levels=a,b|all] [--seeds=0-3]
-#       [--vbls=N] [--out=DIR] [--inject=idle|pause] [--build-dir=DIR]
+#       [--vbls=N] [--out=DIR] [--inject=idle|pause] [--menu-exit=1|0]
+#       [--build-dir=DIR]
+#
+# --menu-exit=1 (the default) sets OPENPETE_SOAK_MENU_EXIT to the value
+# soak_random_input.py menu-exit prints: a menu or game-over screen that
+# outlasts the engine's bound gets its close press merged into the movie's
+# input, so an exit press the open-loop movie timed wrong does not hold the
+# screen for the rest of the run. 0 is the open-loop run. Every session
+# also writes OPENPETE_GUEST_COVER to its row's cover.cov; result.json
+# carries its key and address counts, and $OUT/cover-report.txt is the
+# union over the rows (scripts/guest_cover.py report).
 #
 # --vbls is the movie length and the session's --frame-limit (VBLs; the
 # per-game default is the level's arrival plus about 2 minutes of play). Each session also runs under timeout(1) at SOAK_WALL
@@ -36,7 +46,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 export OPENPETE_VIBRATION=0
 
-GAME=""; LEVELS="all"; SEEDS="0-3"; VBLS=""; OUT=""; INJECT=""
+GAME=""; LEVELS="all"; SEEDS="0-3"; VBLS=""; OUT=""; INJECT=""; MENU_EXIT=1
 BUILD="build/linux-release"
 for a in "$@"; do
     case "$a" in
@@ -46,6 +56,7 @@ for a in "$@"; do
         --vbls=*)      VBLS="${a#--vbls=}";;
         --out=*)       OUT="${a#--out=}";;
         --inject=*)    INJECT="${a#--inject=}";;
+        --menu-exit=*) MENU_EXIT="${a#--menu-exit=}";;
         --build-dir=*) BUILD="${a#--build-dir=}";;
         *) echo "soak_random_input: unknown argument $a" >&2; exit 64;;
     esac
@@ -67,6 +78,11 @@ if [[ ! -x "$PG_BIN" || ! -f "$PG_DISC" ]]; then
     echo "soak_random_input: SKIP ($PG_BIN or $PG_DISC missing)"; exit 64
 fi
 WATCH="$(python3 "$TOOL" watch --game "$GAME")" || exit 64
+MENU_ENV=()
+if [[ "$MENU_EXIT" == 1 ]]; then
+    MENU_VALUE="$(python3 "$TOOL" menu-exit --game "$GAME")" || exit 64
+    MENU_ENV=("OPENPETE_SOAK_MENU_EXIT=$MENU_VALUE")
+fi
 
 if [[ "$LEVELS" == all ]]; then
     # The level table: the listing an unknown --skip-to-level name prints.
@@ -96,7 +112,8 @@ run() {
     op_sandbox_xdg "$root" || return
     local t0=$SECONDS
     env OPENPETE_VIBRATION=0 "OPENPETE_SANDBOX=$root" "OPENPETE_CARD_DIR=$root/cards" \
-        "${OP_SANDBOX_XDG_ENV[@]}" "OPENPETE_STATE_WATCH=$WATCH" \
+        "${OP_SANDBOX_XDG_ENV[@]}" "OPENPETE_STATE_WATCH=$WATCH" "${MENU_ENV[@]}" \
+        "OPENPETE_GUEST_COVER=$d/cover.cov" \
         "OPENPETE_HANG_TRACE=$d/hang-trace.bin" "OPENPETE_HANG_RAM=$d/hang-ram.bin" \
         timeout -k 10 "$WALL" "$PG_BIN" --headless --no-config --disc "$PG_DISC" \
         --disc-cache 0 "${PG_RUN_ARGS[@]}" --no-card --mute 1 --input-lock --vibration 0 \
@@ -107,7 +124,7 @@ run() {
     local rc=$?
     rm -rf "${root:?}"
     python3 "$TOOL" classify --game "$GAME" --log "$d/log.txt" --rc "$rc" \
-        --stuck-vbls "$STUCK" --vbls "$VBLS" >"$d/result.json"
+        --stuck-vbls "$STUCK" --vbls "$VBLS" --cover "$d/cover.cov" >"$d/result.json"
     local cls
     cls="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["class"])' "$d/result.json")"
     printf '%s\t%s\t%s\t%s\t%ds\t%s\n' "$GAME" "$level" "$seed" "$cls" "$((SECONDS - t0))" \
@@ -133,6 +150,9 @@ done
 wait
 
 [[ -f "$OUT/summary.tsv" ]] || { echo "soak_random_input: FAIL (no rows ran)"; exit 1; }
+rm -f "${OUT:?}/cover-report.txt"
+python3 scripts/guest_cover.py report --game "$GAME" --runs-dir "$OUT/rows" \
+    >"$OUT/cover-report.txt" 2>&1 || echo "soak_random_input: cover report failed (see $OUT/cover-report.txt)"
 total=$(wc -l <"$OUT/summary.tsv")
 bad=$(awk -F'\t' '$4 != "clean"' "$OUT/summary.tsv" | wc -l)
 echo "soak_random_input: $GAME rows=$total non-clean=$bad summary=$OUT/summary.tsv"

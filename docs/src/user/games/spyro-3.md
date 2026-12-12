@@ -84,8 +84,9 @@ play ([Dev overlay](../playing/dev-overlay.md#area-warp)).
 `--skip-to-cutscene C`<!-- id: flag:--skip-to-cutscene --> plays cutscene
 C, named by the game's loading caption. Each starts from the level whose
 event plays it in the game, and a cutscene that the game follows with
-another plays on as in the game. With no value, or an unknown name, it
-prints the list.
+another plays on as in the game. On a level that opens with a speech,
+openpete presses Cross until the speech closes, then starts the cutscene.
+With no value, or an unknown name, it prints the list.
 
 | Name | Starts from |
 | --- | --- |

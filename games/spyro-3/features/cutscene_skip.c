@@ -43,6 +43,14 @@
 // branch). The --skip-to-level reset leaves them clear; a set one refuses
 // the row.
 //
+// Entry speech: the boss levels 37 and 47 open on a first-visit speech
+// (game.state 1) that waits for a button before gameplay goes live, and
+// the route fires only in gameplay. While a level route is armed on its
+// source level in game.state 1 with the level resident, Cross is pressed
+// on alternating ticks through openpete_pad_inject, merged into the pad the
+// guest reads, so the game's own speech code advances and closes the text.
+// The presses stop at the route's tick, before the cutscene plays.
+//
 // Release: game.state 6 with n == the row's index, after the call. The
 // module is inert until armed (the attract demo never arms it) and does
 // nothing on a speculative (runahead) tick.
@@ -53,6 +61,7 @@
 #include "named_target.h"
 #include "openpete_fiber.h"          /* openpete_speculative, openpete_frame */
 #include "openpete_log.h"
+#include "openpete_pad_inject.h"
 #include "psx_runtime_internal.h"    /* CPUState + its read/write callbacks */
 #include "spyro-3/skip_to_level.h"
 
@@ -63,11 +72,13 @@
 #define S3_PREVIOUS_LEVEL  0x8006FB95u /* byte */
 #define S3_CUTSCENE_N      0x8006EDD8u
 #define S3_IS_DEMO_MODE    0x8006C658u
+#define S3_LOAD_STAGE      0x8006C518u /* 0xFFFFFFFF once the level is resident */
 #define S3_TITLE_SUBSTATE  0x8007F12Cu /* byte; 1 press-start idle */
 #define S3_TITLE_PHASE     0x8007F12Eu /* byte; the idle sub-state's phase */
 #define S3_FN_TITLE_CUTSCENE_END 0x80079B94u /* func_title_80079B94 */
 #define S3_FN_TITLE_CARD_CLOSE   0x8007C268u /* func_title_8007C268 */
 
+#define S3_GS_SPEECH   1u
 #define S3_GS_CUTSCENE 6u
 #define S3_GS_TITLE    11u
 #define PTYPE_CUTSCENE 6u
@@ -174,6 +185,7 @@ int spyro3_cutscene_resolve(const char* arg) {
 typedef enum {
     CUT_IDLE = 0,
     CUT_ARMED,   /* waiting for the route's tick */
+    CUT_SPEECH,  /* CUT_ARMED, on the source level's entry speech: Cross pressed */
     CUT_QUEUED,  /* the WarpToLevel request waits in the transition queue */
     CUT_CALLED,  /* WarpToLevel ran; the chain plays */
 } cut_phase_t;
@@ -239,6 +251,32 @@ static int route_tick(CPUState* cpu) {
                cpu->read_byte(S3_TITLE_PHASE) == 1u;
     return spyro3_skip_level_picked() && spyro3_skip_gameplay_live(cpu) &&
            cpu->read_word(S3_CURRENT_LEVEL) == (uint32_t)s_route->source;
+}
+
+/** @brief Presses Cross on alternating ticks while a level route waits on its source level's entry speech.
+ *
+ * Applies on a level route (not the title) once the level skip has picked its
+ * target, with loadStage 0x8006C518 resident, game.state 0x8006E344 1 and
+ * currentLevel 0x8006C5BC the route's source. On even frame_counter values it
+ * requests Cross for one yield (openpete_pad_inject), so the guest reads a
+ * press on every second tick and a release between, each press an edge the
+ * speech's wait reads. The first press moves the phase to CUT_SPEECH, which
+ * logs once and otherwise behaves as CUT_ARMED.
+ * @param cpu The guest CPU state.
+ * @param frame_counter The openpete_frame counter before the tick. */
+static void speech_press(CPUState* cpu, uint32_t frame_counter) {
+    if (s_route->source == TITLE_SOURCE || !spyro3_skip_level_picked()) return;
+    if (cpu->read_word(S3_LOAD_STAGE) != 0xFFFFFFFFu ||
+        cpu->read_word(S3_GAME_STATE) != S3_GS_SPEECH ||
+        cpu->read_word(S3_CURRENT_LEVEL) != (uint32_t)s_route->source)
+        return;
+    if (s_phase != CUT_SPEECH) {
+        s_phase = CUT_SPEECH;
+        OPL_INFO_F("skip-to-cutscene", "%s: level %d entry speech, pressing Cross "
+                   "on alternating ticks from frame=%u", s_row->name,
+                   s_route->source, (unsigned)frame_counter);
+    }
+    if ((frame_counter & 1u) == 0u) openpete_pad_inject(OPENPETE_PAD_CROSS, 1u);
 }
 
 /** @brief Reports whether the state the trigger's branch reads before its call admits the route.
@@ -331,8 +369,11 @@ static void log_playing(CPUState* cpu, uint32_t frame_counter) {
 void spyro3_cutscene_on_tick(CPUState* cpu, uint32_t frame_counter) {
     /* A speculative tick's guest state rolls back; the phase would not. */
     if (s_phase == CUT_IDLE || openpete_speculative) return;
-    if (s_phase == CUT_ARMED) {
-        if (!route_tick(cpu)) return;
+    if (s_phase == CUT_ARMED || s_phase == CUT_SPEECH) {
+        if (!route_tick(cpu)) {
+            speech_press(cpu, frame_counter);
+            return;
+        }
         if (preconditions(cpu)) {
             cut_enqueue();
             return;

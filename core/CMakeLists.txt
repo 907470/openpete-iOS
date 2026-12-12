@@ -74,6 +74,9 @@ add_library(openpete_core STATIC
     # the pump and the sim run on different threads. See
     # openpete_host_input.h.
     input/host_input.c
+    # Scripted presses merged into player 1's pad over the override
+    # channel's writer, keyed on openpete_frame. See openpete_pad_inject.h.
+    input/pad_inject.c
     # The host mouse channel: event-derived state, running totals, ownership
     # arbitration, capture requests and the injection seam. See
     # openpete_host_mouse.h.
@@ -111,6 +114,8 @@ add_library(openpete_core STATIC
     runtime/bugknobs_class.c
     runtime/host_pacer.c
     runtime/host_input_tick.c
+    # OPENPETE_SOAK_MENU_EXIT: the random-input soak's closed-loop menu exit.
+    runtime/soak_menu_exit.c
     runtime/host_trace.c
     runtime/run_capture.c
     runtime/skip_common.c

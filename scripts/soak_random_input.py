@@ -5,6 +5,7 @@
   soak_random_input.py classify --game G --log LOG --rc RC --bk2 M.bk2
                                 [--stuck-vbls B] [--json OUT]
   soak_random_input.py watch --game G
+  soak_random_input.py menu-exit --game G
 
 gen writes a BizHawk .bk2 (the shape scripts/make_bk2.py writes, keyed one
 row per VBL) and its .bk2.args sidecar (--skip-to-level L). The input is a
@@ -28,6 +29,16 @@ tests/harness/check_levelwarp_all.sh reads), the player position
 g_Pad.m_Held 0x80077380; Spyro 2/3 g_Pad.state.held at g_Pad+0x30 and its
 stick bytes at +0x3C).
 
+menu-exit prints the OPENPETE_SOAK_MENU_EXIT value for the game
+(core/runtime/soak_menu_exit.h): the game-state word, and per menu or
+game-over state the presses that leave it, which the session makes when
+the state outlasts the engine's bound (600 yields). Pause and inventory
+menus: Triangle, three times, which backs out of a sub-menu two levels deep
+and resumes. Spyro 3 game state 4 is shared by the pause menu and the
+Atlas, which ignores Triangle and closes on Select: three Triangles, then
+Select. Spyro 1 game over: Start. Spyro 3 game over (9) has no measured
+exit press and is not listed.
+
 classify reads one run's log (the [state] lines, the watchdog, crash and
 dispatch lines) and exit status and prints one JSON object:
   class      clean | hang | crash | dispatch | bus | stuck | menu |
@@ -41,6 +52,10 @@ dispatch lines) and exit status and prints one JSON object:
   positions  distinct player positions sampled from the arrival on
   final      last player position and level
   max_still  longest window, in VBLs, with position and level constant
+  menu_exits closed-loop menu-exit presses the session made (menu-exit), and
+             menu_exit_presses the first 16 as state:button
+  cover_keys, cover_funcs  with --cover: the run file's (overlay, address)
+             keys and distinct guest addresses entered
 Precedence: hang (exit 2 with the watchdog line), crash (crash banner or a
 signal exit), dispatch (a "stub miss" line), bus (a guest load or store
 that reached no device: hardware raises a bus error there), vacuous (zero
@@ -94,6 +109,14 @@ WATCH = {
 TITLE_GS = {"spyro-1": 13, "spyro-2": 11, "spyro-3": 11}
 GAMEOVER_GS = {"spyro-1": {5}, "spyro-2": set(), "spyro-3": {9}}
 MENU_GS = {"spyro-1": {2, 3}, "spyro-2": {4}, "spyro-3": {4}}
+
+# The closed-loop menu exit's presses per state (menu-exit), in the
+# engine's button names.
+MENU_EXIT = {
+    "spyro-1": {2: "tri/tri/tri", 3: "tri/tri/tri", 5: "start"},
+    "spyro-2": {4: "tri/tri/tri"},
+    "spyro-3": {4: "tri/tri/tri/sel"},
+}
 
 LEAD_IN = 240          # idle VBLs at the start: the warp's level load
 DIRS = [("Up",), ("Down",), ("Left",), ("Right",),
@@ -280,10 +303,29 @@ CRASH = re.compile(r"=== openpete crash: (\S+) ===")
 EXIT = re.compile(r"exit: last openpete_frame=(\d+)")
 BUS = re.compile(r"bus: guest (?:load|store) of \d+ bytes? at 0x[0-9A-F]{8} reached no device.*")
 MISS = re.compile(r"stub miss 0x[0-9A-F]{8} \(#1\) ra=0x[0-9A-F]{8}.*")
+MENU_EXIT_PRESS = re.compile(r"soak-menu-exit: frame=\d+ vbl=\d+ state=(-?\d+) press=(\w+)")
 
 
-def classify(game, log_path, rc, stuck_vbls, limit):
+def menu_exit_value(game):
+    """The OPENPETE_SOAK_MENU_EXIT value: the game-state word and MENU_EXIT[game]."""
+    gs = WATCH[game].split(",")[0].split("=")[1]
+    return gs + ":" + ",".join("%d=%s" % kv for kv in sorted(MENU_EXIT[game].items()))
+
+
+def cover_summary(path):
+    """(keys, distinct guest addresses) of one OPENPETE_GUEST_COVER run file; None when absent."""
+    try:
+        with open(path) as f:
+            rows = [ln.rstrip("\n").split("\t") for ln in f if not ln.startswith("#")]
+    except OSError:
+        return None
+    keys = [r for r in rows if len(r) == 4]
+    return len(keys), len(set(r[2] for r in keys))
+
+
+def classify(game, log_path, rc, stuck_vbls, limit, cover=None):
     states = []           # (feed key, {watch name: value})
+    exits = []            # (state, press) of each closed-loop menu-exit press
     hang = crash = miss = bus = exit_frame = None
     crash_lines = []
     with open(log_path, errors="replace") as f:
@@ -308,6 +350,9 @@ def classify(game, log_path, rc, stuck_vbls, limit):
             exit_frame = int(e.group(1))
         if bus is None and BUS.search(ln):
             bus = (last_vbl, BUS.search(ln).group(0)[:200])
+        x = MENU_EXIT_PRESS.search(ln)
+        if x:
+            exits.append((int(x.group(1)), x.group(2)))
         if miss is None and MISS.search(ln):
             miss = (last_vbl, MISS.search(ln).group(0)[:200])
 
@@ -365,7 +410,13 @@ def classify(game, log_path, rc, stuck_vbls, limit):
 
     out = {"class": "clean", "tick": None, "reason": "", "rc": rc,
            "edges": edges, "positions": len(positions), "final": final,
-           "levels": levels, "end_vbl": end_vbl, "max_still": max_still}
+           "levels": levels, "end_vbl": end_vbl, "max_still": max_still,
+           "menu_exits": len(exits)}
+    if exits:
+        out["menu_exit_presses"] = ["%d:%s" % e for e in exits[:16]]
+    if cover:
+        cs = cover_summary(cover)
+        out["cover_keys"], out["cover_funcs"] = cs if cs else (None, None)
     if rc == 2 and hang:
         out.update({"class": "hang", "tick": hang[0], "reason": hang[1]})
     elif crash or rc not in (0, 124):
@@ -414,8 +465,12 @@ def main():
     c.add_argument("--rc", type=int, required=True)
     c.add_argument("--stuck-vbls", type=int, default=1800)
     c.add_argument("--vbls", type=int, required=True, help="the run's --frame-limit")
+    c.add_argument("--cover", help="the run's OPENPETE_GUEST_COVER file: its key and "
+                   "distinct-address counts join the result")
     w = sub.add_parser("watch")
     w.add_argument("--game", required=True, choices=sorted(GAMES))
+    x = sub.add_parser("menu-exit")
+    x.add_argument("--game", required=True, choices=sorted(GAMES))
     a = ap.parse_args()
 
     if a.cmd == "gen":
@@ -423,7 +478,10 @@ def main():
         write_movie(m, a.game, a.level, a.out)
         print("movie_edges=%d" % movie_edges(m))
     elif a.cmd == "classify":
-        print(json.dumps(classify(a.game, a.log, a.rc, a.stuck_vbls, a.vbls), sort_keys=True))
+        print(json.dumps(classify(a.game, a.log, a.rc, a.stuck_vbls, a.vbls, a.cover),
+                         sort_keys=True))
+    elif a.cmd == "menu-exit":
+        print(menu_exit_value(a.game))
     else:
         print(WATCH[a.game])
 
