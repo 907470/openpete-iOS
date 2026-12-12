@@ -578,8 +578,14 @@ static void input_pump_and_latch(bool split, host_iter_t* it) OP_REQUIRES(sim)
          * bk2/menu/devui stamped. The two paths must produce identical
          * gameplay for any input the host is not driving. */
         pad_restamp_if_due(0);
-        (void)openpete_pad_inject_stamp(1);
+        /* No writer restamps an unclaimed channel on this path: live decode
+         * runs only while it is inactive. A scripted press that activated it
+         * is undone once PsyCross has written the pad buffer, so the next
+         * latch decodes live again and the press does not stick. */
+        const host_input_ovr_t pre_inject = host_input_ovr_save();
+        const int injected = openpete_pad_inject_stamp(1);
         PsyX_UpdateInput();
+        if (injected) host_input_ovr_restore(&pre_inject);
         return;
     }
     /* Under the thread split main owns the pump, the SDL-state
