@@ -225,36 +225,27 @@ static void guide_mark_home(CPUState* cpu, uint32_t page, int target) {
             (unsigned)page, (unsigned)home, target);
 }
 
-/** @brief Marks visited the home world of every guidebook page up to the one the guidebook opens on, as far as each page's cursor search needs.
- *
- * Runs once on the playable edge. The guidebook's Up/Down handler
- * (func_800176A4, 0x80018848-0x800188B4) steps the cursor through the page
- * until it lands on an entry whose D_8006B084 byte is nonzero and has no
- * other exit, and Left moves to the previous page unchecked, so a page with
- * no visited level spins forever. Play reaches a page only after entering
- * the home worlds of the pages before it, each the first entry of its page;
- * the level load (func_8001C734, 0x8001C784) is the byte's only writer and
- * stores 1. Every page before the open page gets its home world marked. The
- * open page lists the current level, which its load marked, except Dragon
- * Shores (index 27), which no page lists: an open page with no visited
- * entry gets its home world marked too. An open page with a visited entry
- * keeps its home world's byte as the load left it: leaving Glimmer with
- * Summer Forest's byte clear is the game's own route to a story cutscene.
- * Nothing is marked while a --skip-to-cutscene row is armed: the Dragon
- * Shores theater's story rows need Autumn Plains' byte (0x8006B08D) clear,
- * since func_80019230 remaps k 7 to 9 while it is set, and every row's
- * route reads the visited bytes as the level skip left them.
- * @param cpu The guest CPU state.
- * @param target The level number, for the log line. */
-static void skip_reached(CPUState* cpu, int target) {
-    if (spyro2_cutscene_skip_watching()) {
-        fprintf(stderr, "[skip-to-level] level=%d: --skip-to-cutscene armed; "
-                        "no home world marked\n", target);
-        return;
-    }
+void spyro2_skip_mark_progress(CPUState* cpu, int target) {
     const uint32_t page = guide_open_page(cpu, cpu->read_word(S2_LEVEL_INDEX));
     for (uint32_t p = 0; p < page; p++) guide_mark_home(cpu, p, target);
     if (!guide_page_has_visited(cpu, page)) guide_mark_home(cpu, page, target);
+}
+
+/** @brief Marks the guidebook progress on the playable edge, unless an armed Dragon Shores theater row defers it to the replay's return.
+ *
+ * The theater's story rows need Autumn Plains' byte (0x8006B08D) and Winter
+ * Tundra's (0x8006B099) clear at the theater's func_80019230 call, since a
+ * set byte remaps k 7 to 9 or k 11 to 13; both are guidebook home worlds the
+ * marks set from level 65. The cutscene module marks them on the return.
+ * @param cpu The guest CPU state.
+ * @param target The level number, for the log line. */
+static void skip_reached(CPUState* cpu, int target) {
+    if (spyro2_cutscene_skip_defers_progress()) {
+        fprintf(stderr, "[skip-to-level] level=%d: theater --skip-to-cutscene "
+                        "armed; home worlds marked on the return\n", target);
+        return;
+    }
+    spyro2_skip_mark_progress(cpu, target);
 }
 
 static const level_skip_watch_t k_watches[] = {

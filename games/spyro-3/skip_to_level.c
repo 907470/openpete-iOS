@@ -43,6 +43,7 @@
 #include "features/cutscene_skip.h"
 #include "features/skip_to_area.h"
 #include "features/level_skip.h"
+#include "openpete_pad_inject.h"
 
 #include <stdio.h>
 
@@ -286,6 +287,16 @@ const level_skip_game_t spyro3_level_skip = {
     .rearm_word      = S3_GAME_STATE,
     .rearm_value     = S3_GS_CUTSCENE,
 };
+
+int spyro3_skip_speech_press(CPUState* cpu, int level, uint32_t frame_counter) {
+    if (!level_skip_picked() ||
+        cpu->read_word(S3_LOAD_STAGE) != S3_LOAD_RESIDENT ||
+        cpu->read_word(S3_GAME_STATE) != S3_GS_SPEECH ||
+        cpu->read_word(S3_CURRENT_LEVEL) != (uint32_t)level)
+        return 0;
+    if ((frame_counter & 1u) == 0u) openpete_pad_inject(OPENPETE_PAD_CROSS, 1u);
+    return 1;
+}
 
 void spyro3_skip_end_demo(CPUState* cpu) { cpu->write_word(S3_DEMO_ENDED, 1u); }
 

@@ -61,7 +61,6 @@
 #include "named_target.h"
 #include "openpete_fiber.h"          /* openpete_speculative, openpete_frame */
 #include "openpete_log.h"
-#include "openpete_pad_inject.h"
 #include "psx_runtime_internal.h"    /* CPUState + its read/write callbacks */
 #include "spyro-3/skip_to_level.h"
 
@@ -72,13 +71,11 @@
 #define S3_PREVIOUS_LEVEL  0x8006FB95u /* byte */
 #define S3_CUTSCENE_N      0x8006EDD8u
 #define S3_IS_DEMO_MODE    0x8006C658u
-#define S3_LOAD_STAGE      0x8006C518u /* 0xFFFFFFFF once the level is resident */
 #define S3_TITLE_SUBSTATE  0x8007F12Cu /* byte; 1 press-start idle */
 #define S3_TITLE_PHASE     0x8007F12Eu /* byte; the idle sub-state's phase */
 #define S3_FN_TITLE_CUTSCENE_END 0x80079B94u /* func_title_80079B94 */
 #define S3_FN_TITLE_CARD_CLOSE   0x8007C268u /* func_title_8007C268 */
 
-#define S3_GS_SPEECH   1u
 #define S3_GS_CUTSCENE 6u
 #define S3_GS_TITLE    11u
 #define PTYPE_CUTSCENE 6u
@@ -253,22 +250,15 @@ static int route_tick(CPUState* cpu) {
            cpu->read_word(S3_CURRENT_LEVEL) == (uint32_t)s_route->source;
 }
 
-/** @brief Presses Cross on alternating ticks while a level route waits on its source level's entry speech.
+/** @brief Presses Cross through a level route's source-level entry speech (spyro3_skip_speech_press).
  *
- * Applies on a level route (not the title) once the level skip has picked its
- * target, with loadStage 0x8006C518 resident, game.state 0x8006E344 1 and
- * currentLevel 0x8006C5BC the route's source. On even frame_counter values it
- * requests Cross for one yield (openpete_pad_inject), so the guest reads a
- * press on every second tick and a release between, each press an edge the
- * speech's wait reads. The first press moves the phase to CUT_SPEECH, which
- * logs once and otherwise behaves as CUT_ARMED.
+ * Applies on a level route, not the title. The first press moves the phase
+ * to CUT_SPEECH, which logs once and otherwise behaves as CUT_ARMED.
  * @param cpu The guest CPU state.
  * @param frame_counter The openpete_frame counter before the tick. */
 static void speech_press(CPUState* cpu, uint32_t frame_counter) {
-    if (s_route->source == TITLE_SOURCE || !spyro3_skip_level_picked()) return;
-    if (cpu->read_word(S3_LOAD_STAGE) != 0xFFFFFFFFu ||
-        cpu->read_word(S3_GAME_STATE) != S3_GS_SPEECH ||
-        cpu->read_word(S3_CURRENT_LEVEL) != (uint32_t)s_route->source)
+    if (s_route->source == TITLE_SOURCE ||
+        !spyro3_skip_speech_press(cpu, s_route->source, frame_counter))
         return;
     if (s_phase != CUT_SPEECH) {
         s_phase = CUT_SPEECH;
@@ -276,7 +266,6 @@ static void speech_press(CPUState* cpu, uint32_t frame_counter) {
                    "on alternating ticks from frame=%u", s_row->name,
                    s_route->source, (unsigned)frame_counter);
     }
-    if ((frame_counter & 1u) == 0u) openpete_pad_inject(OPENPETE_PAD_CROSS, 1u);
 }
 
 /** @brief Reports whether the state the trigger's branch reads before its call admits the route.
