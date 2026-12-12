@@ -39,8 +39,11 @@ Atlas: the pause menu closes on Triangle or Start and ignores Select; the
 Atlas closes on Select or Start from any page, Triangle backs out one page
 (level, homeworld, world) and closes only from the world page, and every
 press is dropped during the page transitions the movie's own presses start.
-Select, then Triangle, alternating. Spyro 1 game over: Start. Spyro 3 game over (9) has no measured
-exit press and is not listed.
+Select, then Triangle, alternating. Spyro 1 game over: Start. Spyro 2 and
+Spyro 3 game over (9) are not listed: each leaves on a Cross or Start edge
+once its timer passes (Spyro 2 func_titlescreen_and_loading_80073510, 192
+ticks; Spyro 3 func_loading_80076FEC, 120 ticks; both test the pressed word
+against 0x840), and the movie's jumps press Cross.
 
 classify reads one run's log (the [state] lines, the watchdog, crash and
 dispatch lines) and exit status and prints one JSON object:
@@ -107,11 +110,12 @@ WATCH = {
 # GS_TitleScreen 13, Spyro 2/3 GAMESTATE_TITLE_SCREEN 11 (each game boots
 # through it before the warp). Game over: Spyro 1 GS_GameOver 5, which
 # leaves on Start; Spyro 3 GAMESTATE_GAME_OVER 9 (enum order in the decomp's
-# common.h); Spyro 2 has no decomp enum and is left unsorted. Menu: Spyro 1
+# common.h); Spyro 2 9, the value func_8001A6F8 stores, whose update
+# func_8001A79C has the shape of Spyro 3's func_80054B64. Menu: Spyro 1
 # GS_PauseMenu 2 and GS_InventoryMenu 3, Spyro 2/3 pause 4 (the value Start
 # sets in play, measured).
 TITLE_GS = {"spyro-1": 13, "spyro-2": 11, "spyro-3": 11}
-GAMEOVER_GS = {"spyro-1": {5}, "spyro-2": set(), "spyro-3": {9}}
+GAMEOVER_GS = {"spyro-1": {5}, "spyro-2": {9}, "spyro-3": {9}}
 MENU_GS = {"spyro-1": {2, 3}, "spyro-2": {4}, "spyro-3": {4}}
 
 # The closed-loop menu exit's presses per state (menu-exit), in the

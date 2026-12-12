@@ -15,6 +15,21 @@ named the wrong overlay, or an entry the population lacks.
 Names and source files come from games/<game>/manifest/symbols.toml (the
 decomp link map); a function the decomp does not name keeps its address.
 
+The recompiler decodes every word its control-flow walk reaches, so the
+generated C also defines "functions" that are data: an overlay header, a
+rodata or data section, and the tail of the last function of a unit, which
+the walk extends past the end of the code into the data after it. The
+decomp's linker map (games/<game>/<game>/build/psx.map) says which bytes are
+code: the `.text` input sections of each unit's output section (`.<unit>`,
+or `.<unit>_ovl`). A function whose entry lies outside every `.text` range
+of its unit is excluded from the population and counted in the excluded
+bin by the input section holding it (`.data`, `.rodata`, or `header/fill`
+for bytes in no input section); a kept function's instructions are clipped
+to the end of the contiguous `.text` run holding its entry, the clipped
+tail counted in the excluded bin as `tail`. A reached excluded entry is
+reported, since it means the map and the run disagree. A unit with no map
+section is kept whole and named.
+
 Usage:
   guest_cover.py report --game spyro-2 [--top 20] [--repo .] RUN.cov...
   guest_cover.py report --game spyro-2 --runs-dir DIR      (every *.cov under DIR)
@@ -61,6 +76,81 @@ def read_units(repo, game):
         if os.path.isfile(p):
             units[name] = read_population(p)
     return units
+
+
+def read_text_map(repo, game):
+    """Return {section: [(lo, hi, kind)]} for the input sections of each output section of the decomp's psx.map, or None without one."""
+    path = os.path.join(repo, "games", game, game, "build", "psx.map")
+    if not os.path.isfile(path):
+        return None
+    with open(path, errors="replace") as f:
+        lines = f.read().split("\n")
+    out = collections.defaultdict(list)
+    cur = None
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        # ld wraps a long section name: the address and size follow on the next line.
+        if re.match(r"^ ?\.[\w.]+\s*$", line) and i + 1 < len(lines) \
+                and re.match(r"^\s+0x[0-9a-fA-F]+\s+0x", lines[i + 1]):
+            line = line.rstrip() + " " + lines[i + 1].strip()
+            i += 1
+        i += 1
+        m = re.match(r"^\.(\w+)\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)", line)
+        if m:
+            cur = m.group(1)
+            continue
+        m = re.match(r"^ (\.[\w.]+)\s+0x([0-9a-fA-F]+)\s+0x([0-9a-fA-F]+)\s+\S", line)
+        if m and cur:
+            lo, size = int(m.group(2), 16), int(m.group(3), 16)
+            if size and lo:
+                out[cur].append((lo, lo + size, m.group(1)))
+    return out
+
+
+def classify(units, sections):
+    """Split each unit's population into code and excluded data by the map's `.text` ranges.
+
+    Returns (code, excluded, unmapped): code is {unit: {addr: size clipped to
+    its .text run}}; excluded is {unit: {kind: [funcs, insns]}} with kind the
+    holding input section, `header/fill`, or `tail` for clipped bytes; unmapped
+    lists the units the map has no section for, kept whole.
+    """
+    code, excluded, unmapped = {}, collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0])), []
+    for unit, pop in units.items():
+        ranges = None
+        if sections is not None:
+            for name in (unit, unit + "_ovl"):
+                if name in sections:
+                    ranges = sorted(sections[name])
+                    break
+        if ranges is None:
+            code[unit] = dict(pop)
+            unmapped.append(unit)
+            continue
+        runs = []
+        for lo, hi, kind in ranges:
+            if kind != ".text":
+                continue
+            if runs and lo <= runs[-1][1]:
+                runs[-1][1] = max(runs[-1][1], hi)
+            else:
+                runs.append([lo, hi])
+        starts = [r[0] for r in runs]
+        kept = {}
+        for addr, size in pop.items():
+            j = bisect.bisect_right(starts, addr) - 1
+            if j >= 0 and addr < runs[j][1]:
+                clipped = min(size, runs[j][1] - addr)
+                kept[addr] = clipped
+                if clipped < size:
+                    excluded[unit]["tail"][1] += (size - clipped) // 4
+                continue
+            kind = next((k for lo, hi, k in ranges if lo <= addr < hi), "header/fill")
+            excluded[unit][kind][0] += 1
+            excluded[unit][kind][1] += size // 4
+        code[unit] = kept
+    return code, excluded, unmapped
 
 
 def read_symbols(repo, game):
@@ -131,11 +221,13 @@ def report(args):
         paths += sorted(glob.glob(os.path.join(args.runs_dir, "**", "*.cov"), recursive=True))
     if not paths:
         sys.exit("guest_cover: no run files")
-    units = read_units(args.repo, args.game)
+    decoded = read_units(args.repo, args.game)
     syms = read_symbols(args.repo, args.game)
-    main_set = units[MAIN]
+    units, excluded, unmapped = classify(decoded, read_text_map(args.repo, args.game))
+    main_set = decoded[MAIN]
     reached = collections.defaultdict(dict)    # unit -> {addr: count}
     unmatched = collections.Counter()
+    reached_excluded = collections.Counter()
     vacuous = []
     for p in paths:
         game, rows = read_run(p)
@@ -145,8 +237,11 @@ def report(args):
             vacuous.append(p)
         for ov, addr, n in rows:
             unit = MAIN if addr in main_set else ov
-            if unit not in units or addr not in units[unit]:
+            if unit not in decoded or addr not in decoded[unit]:
                 unmatched[(ov, addr)] += n
+                continue
+            if addr not in units[unit]:
+                reached_excluded[(unit, addr)] += n
                 continue
             reached[unit][addr] = reached[unit].get(addr, 0) + n
 
@@ -189,12 +284,24 @@ def report(args):
     for label, acc in (("overlays (all)", ovl), ("TOTAL", tot)):
         print(f"{label:<28} {acc[0]:>6} {acc[1]:>7} {100.0*acc[1]/max(acc[0],1):>5.1f}% "
               f"{acc[2]:>7} {acc[3]:>7} {100.0*acc[3]/max(acc[2],1):>5.1f}%")
+    print(f"excluded, data decoded as code: {'unit':<12} {'kind':<14} {'funcs':>6} {'insns':>7}")
+    ex_tot = collections.defaultdict(lambda: [0, 0])
+    for unit in sorted(excluded):
+        for kind, (nf, ni) in sorted(excluded[unit].items()):
+            ex_tot[kind][0] += nf
+            ex_tot[kind][1] += ni
+            if unit == MAIN or nf >= args.excluded_min:
+                print(f"  {unit:<44} {kind:<14} {nf:>6} {ni:>7}")
+    for kind, (nf, ni) in sorted(ex_tot.items()):
+        print(f"  {'(all units)':<44} {kind:<14} {nf:>6} {ni:>7}")
+    if unmapped:
+        print(f"units without a map section, kept whole: {' '.join(sorted(unmapped))}")
     never = sorted(u for u in units if u != MAIN and u not in resident)
     print(f"overlays never entered ({len(never)}): {' '.join(never) if never else '-'}")
     # The main executable split by origin: the PSYQ library (asm/psyq.s),
     # whose calls the recompiled code routes to host thunks, and the rest.
     for label, want in (("main, game code", False), ("main, asm/psyq.s", True)):
-        pop = {a: z for a, z in main_set.items() if (name_of(MAIN, a)[1] == PSYQ_SRC) == want}
+        pop = {a: z for a, z in units[MAIN].items() if (name_of(MAIN, a)[1] == PSYQ_SRC) == want}
         r = [a for a in reached.get(MAIN, {}) if a in pop]
         ni, ri = sum(pop.values()) // 4, sum(pop[a] for a in r) // 4
         print(f"{label:<28} {len(pop):>6} {len(r):>7} {100.0*len(r)/max(len(pop),1):>5.1f}% "
@@ -233,6 +340,10 @@ def report(args):
     for key, insns in by_src.most_common(args.top_src):
         print(f"  {insns:>7} insns {by_src_n[key]:>4} funcs  {key}")
 
+    if reached_excluded:
+        print(f"\nREACHED EXCLUDED entries ({len(reached_excluded)}): the map calls them data, a run entered them")
+        for (unit, addr), n in sorted(reached_excluded.items())[:40]:
+            print(f"  {unit:<24} 0x{addr:08X} {n}")
     if unmatched:
         print(f"\nunmatched keys ({len(unmatched)}): overlay/address pairs the population lacks")
         for (ov, addr), n in sorted(unmatched.items())[:40]:
@@ -252,6 +363,8 @@ def main():
     r.add_argument("--repo", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     r.add_argument("--top", type=int, default=20)
     r.add_argument("--top-src", type=int, default=30)
+    r.add_argument("--excluded-min", type=int, default=1,
+                   help="list a unit's excluded kind when it holds at least this many entries (main always)")
     r.add_argument("--runs-dir")
     r.add_argument("runs", nargs="*")
     args = ap.parse_args()
