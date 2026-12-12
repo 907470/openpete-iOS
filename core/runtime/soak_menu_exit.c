@@ -18,7 +18,7 @@
  * above the longest pause-menu visit the soak generator makes (about 480
  * VBLs), so the movie's own visits are left alone; the gap between presses,
  * above the 120 VBLs a pause menu ignores Triangle while it opens and the
- * Spyro 3 Atlas's close about 100 VBLs after its Select; and each press's
+ * Spyro 3 Atlas's close about 150 VBLs after its Select; and each press's
  * hold. */
 #define SOAK_MENU_AFTER 600u
 #define SOAK_MENU_GAP   150u

@@ -6,7 +6,8 @@
 # session replays it with OPENPETE_STATE_WATCH over the game-state, level
 # and attract-demo words, the player position and the pad state the game
 # decoded (soak_random_input.py watch), and soak_random_input.py classify
-# sorts the run: clean, hang (watchdog exit 2, or the wall-clock limit),
+# sorts the run: clean, setup (exit 64 or 66: the launch or the sandbox
+# refused it before the game ran), hang (watchdog exit 2, or the wall-clock limit),
 # crash (crash banner or signal exit), dispatch (a "stub miss" line: a call
 # the recompiled image does not cover), stuck (player position and level
 # unchanged over the last SOAK_STUCK_VBLS VBLs), vacuous (the game saw no

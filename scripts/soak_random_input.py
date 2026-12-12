@@ -35,8 +35,11 @@ game-over state the presses that leave it, which the session makes when
 the state outlasts the engine's bound (600 yields). Pause and inventory
 menus: Triangle, three times, which backs out of a sub-menu two levels deep
 and resumes. Spyro 3 game state 4 is shared by the pause menu and the
-Atlas, which ignores Triangle and closes on Select: three Triangles, then
-Select. Spyro 1 game over: Start. Spyro 3 game over (9) has no measured
+Atlas: the pause menu closes on Triangle or Start and ignores Select; the
+Atlas closes on Select or Start from any page, Triangle backs out one page
+(level, homeworld, world) and closes only from the world page, and every
+press is dropped during the page transitions the movie's own presses start.
+Select, then Triangle, alternating. Spyro 1 game over: Start. Spyro 3 game over (9) has no measured
 exit press and is not listed.
 
 classify reads one run's log (the [state] lines, the watchdog, crash and
@@ -56,8 +59,9 @@ dispatch lines) and exit status and prints one JSON object:
              menu_exit_presses the first 16 as state:button
   cover_keys, cover_funcs  with --cover: the run file's (overlay, address)
              keys and distinct guest addresses entered
-Precedence: hang (exit 2 with the watchdog line), crash (crash banner or a
-signal exit), dispatch (a "stub miss" line), bus (a guest load or store
+Precedence: setup (exit 64 or 66: the launch refused its arguments or the
+sandbox refused a path, so the game never ran), hang (exit 2 with the
+watchdog line), crash (crash banner or a signal exit), dispatch (a "stub miss" line), bus (a guest load or store
 that reached no device: hardware raises a bus error there), vacuous (zero
 edges or zero positions), then, when the player position and level stay unchanged over
 the last --stuck-vbls VBLs of the run, by the game state in that window:
@@ -115,7 +119,7 @@ MENU_GS = {"spyro-1": {2, 3}, "spyro-2": {4}, "spyro-3": {4}}
 MENU_EXIT = {
     "spyro-1": {2: "tri/tri/tri", 3: "tri/tri/tri", 5: "start"},
     "spyro-2": {4: "tri/tri/tri"},
-    "spyro-3": {4: "tri/tri/tri/sel"},
+    "spyro-3": {4: "sel/tri"},
 }
 
 LEAD_IN = 240          # idle VBLs at the start: the warp's level load
@@ -417,7 +421,12 @@ def classify(game, log_path, rc, stuck_vbls, limit, cover=None):
     if cover:
         cs = cover_summary(cover)
         out["cover_keys"], out["cover_funcs"] = cs if cs else (None, None)
-    if rc == 2 and hang:
+    if rc in (64, 66) and not crash:
+        first = next((l.strip() for l in lines if "refus" in l or "usage" in l.lower()),
+                     lines[-1].strip() if lines else "")
+        out.update({"class": "setup", "tick": None,
+                    "reason": ("exit %d %s" % (rc, first)).strip()[:200]})
+    elif rc == 2 and hang:
         out.update({"class": "hang", "tick": hang[0], "reason": hang[1]})
     elif crash or rc not in (0, 124):
         why = crash[1] if crash else "exit %d" % rc
