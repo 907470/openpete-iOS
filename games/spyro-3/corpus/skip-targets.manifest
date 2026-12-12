@@ -9,8 +9,9 @@
 # after the EnterSubArea call, then gameplay live in the target area. It
 # fails when the run prints the fail-safe line. Level 31 arrives in the
 # first-visit speech (game.state 1), which the area-0 portal refuses; its
-# rows replay a movie that dismisses it. frames is the run's VBL limit
-# (releases measured at VBL 1686, 1900 for level 31).
+# movie rows replay a movie that dismisses it, and its _speech rows run the
+# bare flag, which presses Cross through the speech. frames is the run's VBL
+# limit (releases measured at VBL 1686, 1900 for level 31).
 #
 # --skip-to-cutscene: one row per story cutscene (19). The release line
 # carries the row's name, the cutscene index 0x8006EDD8 and currentLevel
@@ -53,6 +54,8 @@
 24_2   | --skip-to-area 24:2                                                                               | 2573   | level=24 area=2
 31_1   | --skip-to-area 31:1 --bk2 games/spyro-3/bk2/frozen-altars-speech-dismiss.bk2 --bk2-frame-offset 0 | 2573   | level=31 area=1
 31_2   | --skip-to-area 31:2 --bk2 games/spyro-3/bk2/frozen-altars-speech-dismiss.bk2 --bk2-frame-offset 0 | 2573   | level=31 area=2
+31_1_speech | --skip-to-area 31:1 | 2573 | level=31 area=1 log:level~31~entry~speech
+31_2_speech | --skip-to-area 31:2 | 2573 | level=31 area=2 log:level~31~entry~speech
 32_1   | --skip-to-area 32:1                                                                               | 2573   | level=32 area=1
 32_2   | --skip-to-area 32:2                                                                               | 2573   | level=32 area=2
 33_1   | --skip-to-area 33:1                                                                               | 2573   | level=33 area=1
