@@ -1,0 +1,14 @@
+# Menu rows over a --skip-to-level arrival (tests/harness/check_skip_progress.sh).
+# Each movie opens the pause menu's guidebook (Start, Down, Cross); the first two press
+# Left to the previous page, then Down, which runs the guidebook's cursor
+# search (func_800176A4, 0x80018848-0x800188B4) over that page's visited
+# bytes; the search has no exit until it lands on a visited level.
+# mystic_marsh is on page 2 (Left lands on page 1), zephyr on page 1 (Left
+# lands on page 0).
+#
+# name                                   | bk2                                            | frames | last
+guidebook-page-without-visited-mystic-marsh | guidebook-page-without-visited-mystic-marsh.bk2 | 2400 | 2050
+guidebook-page-without-visited-zephyr       | guidebook-page-without-visited-zephyr.bk2       | 2400 | 2050
+# Dragon Shores (index 27) is listed on no page; the guidebook opens on page 2
+# and Down runs the search there with no Left.
+guidebook-open-page-without-visited-dragon-shores | guidebook-open-page-without-visited-dragon-shores.bk2 | 2400 | 2150
