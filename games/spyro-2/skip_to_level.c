@@ -43,6 +43,16 @@
 #define S2_DEMO_MODE       0x80067024u
 #define S2_LOADER_STATE    G_GAMESTATE
 #define S2_LEVEL_TICK      0x80067008u
+#define S2_LEVEL_INDEX     0x80066F54u
+/* The pause menu's guidebook (func_800176A4): D_80063EA0 lists the level
+ * indices in guidebook order, page p holds D_80066E60[p] entries from
+ * D_80066E64[p], and an entry's level counts as visited when D_8006B084[idx]
+ * is nonzero. */
+#define S2_GUIDE_ORDER     0x80063EA0u
+#define S2_GUIDE_PAGE_LEN  0x80066E60u
+#define S2_GUIDE_PAGE_BASE 0x80066E64u
+#define S2_VISITED         0x8006B084u
+#define S2_GUIDE_PAGES_MAX 4u
 
 #define S2_SUBSTATE_IDLE     2u
 #define S2_SUBSTATE_TIMEOUT  6u
@@ -169,6 +179,84 @@ static int skip_hold(CPUState* cpu) {
  * @return 1 when gameplay is live, else 0. */
 static int skip_playable(CPUState* cpu) { return spyro2_skip_gameplay_live(cpu); }
 
+/** @brief Returns the guidebook page the pause menu opens on for a level index.
+ *
+ * The guidebook's open path (func_800176A4, 0x80018574-0x80018598) picks
+ * page 0 below index 9, 1 below 21, else 2: the last page whose first entry
+ * D_80066E64[p] is at most the index. Read here from that table, up to the
+ * first page of length 0 in D_80066E60.
+ * @param cpu The guest CPU state.
+ * @param idx The level index.
+ * @return The page number. */
+static uint32_t guide_open_page(CPUState* cpu, uint32_t idx) {
+    uint32_t page = 0;
+    for (uint32_t p = 1; p < S2_GUIDE_PAGES_MAX; p++) {
+        if (cpu->read_byte(S2_GUIDE_PAGE_LEN + p) == 0u) break;
+        if (cpu->read_byte(S2_GUIDE_PAGE_BASE + p) <= idx) page = p;
+    }
+    return page;
+}
+
+/** @brief Tests whether a guidebook page lists a level whose visited byte is set.
+ *
+ * @param cpu The guest CPU state.
+ * @param page The page number.
+ * @return 1 when the page's cursor search can land, else 0. */
+static int guide_page_has_visited(CPUState* cpu, uint32_t page) {
+    const uint32_t base = cpu->read_byte(S2_GUIDE_PAGE_BASE + page);
+    const uint32_t len  = cpu->read_byte(S2_GUIDE_PAGE_LEN + page);
+    for (uint32_t i = 0; i < len; i++)
+        if (cpu->read_byte(S2_VISITED + cpu->read_byte(S2_GUIDE_ORDER + base + i)))
+            return 1;
+    return 0;
+}
+
+/** @brief Marks a guidebook page's home world, its first entry, visited.
+ *
+ * @param cpu The guest CPU state.
+ * @param page The page number.
+ * @param target The level number, for the log line. */
+static void guide_mark_home(CPUState* cpu, uint32_t page, int target) {
+    const uint32_t base = cpu->read_byte(S2_GUIDE_PAGE_BASE + page);
+    const uint32_t home = cpu->read_byte(S2_GUIDE_ORDER + base);
+    cpu->write_byte(S2_VISITED + home, 1u);
+    fprintf(stderr, "[skip-to-level] guidebook page %u home world index %u "
+                    "marked visited (level=%d)\n",
+            (unsigned)page, (unsigned)home, target);
+}
+
+/** @brief Marks visited the home world of every guidebook page up to the one the guidebook opens on, as far as each page's cursor search needs.
+ *
+ * Runs once on the playable edge. The guidebook's Up/Down handler
+ * (func_800176A4, 0x80018848-0x800188B4) steps the cursor through the page
+ * until it lands on an entry whose D_8006B084 byte is nonzero and has no
+ * other exit, and Left moves to the previous page unchecked, so a page with
+ * no visited level spins forever. Play reaches a page only after entering
+ * the home worlds of the pages before it, each the first entry of its page;
+ * the level load (func_8001C734, 0x8001C784) is the byte's only writer and
+ * stores 1. Every page before the open page gets its home world marked. The
+ * open page lists the current level, which its load marked, except Dragon
+ * Shores (index 27), which no page lists: an open page with no visited
+ * entry gets its home world marked too. An open page with a visited entry
+ * keeps its home world's byte as the load left it: leaving Glimmer with
+ * Summer Forest's byte clear is the game's own route to a story cutscene.
+ * Nothing is marked while a --skip-to-cutscene row is armed: the Dragon
+ * Shores theater's story rows need Autumn Plains' byte (0x8006B08D) clear,
+ * since func_80019230 remaps k 7 to 9 while it is set, and every row's
+ * route reads the visited bytes as the level skip left them.
+ * @param cpu The guest CPU state.
+ * @param target The level number, for the log line. */
+static void skip_reached(CPUState* cpu, int target) {
+    if (spyro2_cutscene_skip_watching()) {
+        fprintf(stderr, "[skip-to-level] level=%d: --skip-to-cutscene armed; "
+                        "no home world marked\n", target);
+        return;
+    }
+    const uint32_t page = guide_open_page(cpu, cpu->read_word(S2_LEVEL_INDEX));
+    for (uint32_t p = 0; p < page; p++) guide_mark_home(cpu, p, target);
+    if (!guide_page_has_visited(cpu, page)) guide_mark_home(cpu, page, target);
+}
+
 static const level_skip_watch_t k_watches[] = {
     { spyro2_cutscene_skip_watching, spyro2_cutscene_skip_released,
       spyro2_cutscene_skip_finish },
@@ -182,6 +270,7 @@ const level_skip_game_t spyro2_level_skip = {
     .restore         = skip_restore,
     .hold            = skip_hold,
     .playable        = skip_playable,
+    .reached         = skip_reached,
     .watches         = k_watches,
     .n_watches       = sizeof k_watches / sizeof k_watches[0],
     .cutscene_source = spyro2_cutscene_source_level,
