@@ -29,7 +29,7 @@ source games/spyro-2/oracle-card.conf
 SOAK_GAME=spyro-2
 SOAK_LEVEL=@LEVEL@
 SOAK_LEVEL_WORD=0x80066F90
-SOAK_DIR="@DIR@"
+SOAK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GOLDEN="$SOAK_DIR/trace.bin"
 FRAMES=@FRAMES@
 CARD1_IMPORT="$SOAK_DIR/fixture.mcr"

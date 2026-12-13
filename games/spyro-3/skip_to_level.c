@@ -130,8 +130,12 @@ int spyro3_level_resolve(const char* arg) {
 }
 
 int spyro3_skip_gameplay_live(CPUState* cpu) {
-    return cpu->read_word(S3_LOAD_STAGE) == S3_LOAD_RESIDENT &&
+    return spyro3_skip_level_resident(cpu) &&
            cpu->read_word(S3_GAME_STATE) == S3_GS_GAMEPLAY;
+}
+
+int spyro3_skip_level_resident(CPUState* cpu) {
+    return cpu->read_word(S3_LOAD_STAGE) == S3_LOAD_RESIDENT;
 }
 
 /** @brief Reports whether the picked level's entry sequence has begun: resident, and fading in, in a speech or in gameplay.

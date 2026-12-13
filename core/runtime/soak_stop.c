@@ -2,7 +2,7 @@
 
 #include "soak_stop.h"
 
-#include "game_extras.h"             /* game_is_gameplay_live */
+#include "game_extras.h"             /* game_is_gameplay_live, game_is_level_resident */
 #include "openpete_env_rows.h"
 #include "openpete_fiber.h"          /* openpete_vbl */
 #include "openpete_log.h"
@@ -102,7 +102,7 @@ void soak_level_rows_tick(void) OP_REQUIRES(sim) {
         char path[512];
         if (e && *e && sscanf(e, "%x:%511s", &s_lr.addr, path) == 2) {
             s_lr.fp = fopen(path, "w");
-            if (s_lr.fp) fprintf(s_lr.fp, "# soak level rows: record vbl level_word(0x%08X) live\n", s_lr.addr);
+            if (s_lr.fp) fprintf(s_lr.fp, "# soak level rows: record vbl level_word(0x%08X) live resident\n", s_lr.addr);
             OPL_INFO_F("soak", "soak-level-rows: 0x%08X -> %s%s", s_lr.addr, path, s_lr.fp ? "" : " (open failed)");
         } else if (e && *e) {
             OPL_ERROR_F("soak", "OPENPETE_SOAK_LEVEL_ROWS: expected HEX:PATH, got %s", e);
@@ -114,7 +114,8 @@ void soak_level_rows_tick(void) OP_REQUIRES(sim) {
     const int vbl = SDL_GetAtomicInt(&openpete_vbl);
     const int word = (int)(int32_t)g_game.cpu.read_word(s_lr.addr);
     const int live = game_is_gameplay_live(&g_game.cpu) ? 1 : 0;
+    const int resident = game_is_level_resident(&g_game.cpu) ? 1 : 0;
     for (; s_lr.next < consumed; s_lr.next++)
-        fprintf(s_lr.fp, "%u %d %d %d\n", (unsigned)s_lr.next, vbl, word, live);
+        fprintf(s_lr.fp, "%u %d %d %d %d\n", (unsigned)s_lr.next, vbl, word, live, resident);
     fflush(s_lr.fp);
 }

@@ -104,8 +104,11 @@ int spyro2_skip_gameplay_live(CPUState* cpu) {
     /* The loader reports the overlay resident about 45 VBLs before the level
      * runs its first tick; the window would hold the last presented loading
      * frame across that gap, so the level's own tick counter decides. */
-    return cpu->read_word(S2_LOADER_STATE) == S2_LOADER_RESIDENT &&
-           cpu->read_word(S2_LEVEL_TICK) != 0u;
+    return spyro2_skip_level_resident(cpu) && cpu->read_word(S2_LEVEL_TICK) != 0u;
+}
+
+int spyro2_skip_level_resident(CPUState* cpu) {
+    return cpu->read_word(S2_LOADER_STATE) == S2_LOADER_RESIDENT;
 }
 
 /* The demo level list byte the induction overwrote, put back on the pick. */

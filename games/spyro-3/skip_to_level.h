@@ -80,6 +80,12 @@ int spyro3_skip_level_picked(void);
  * @return 1 when both hold, else 0. */
 int spyro3_skip_gameplay_live(CPUState* cpu);
 
+/** @brief Report whether loadStage (0x8006C518) reads -1, a level overlay resident.
+ *
+ * @param cpu The guest CPU state.
+ * @return 1 when loadStage reads -1, else 0. */
+int spyro3_skip_level_resident(CPUState* cpu);
+
 /** @brief Presses Cross on alternating ticks while the picked level waits on its entry speech.
  *
  * Applies once the level skip has picked its target, with loadStage

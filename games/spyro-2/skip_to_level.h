@@ -65,6 +65,12 @@ void spyro2_skip_on_tick(CPUState* cpu, uint32_t frame_counter);
  * @return 1 when gameplay is live, else 0. */
 int spyro2_skip_gameplay_live(CPUState* cpu);
 
+/** @brief Reports whether g_LoaderState (0x80066EEC) reads -1, a level overlay resident.
+ *
+ * @param cpu The guest CPU state.
+ * @return 1 when the loader state reads -1, else 0. */
+int spyro2_skip_level_resident(CPUState* cpu);
+
 /** @brief Marks visited the home world of every guidebook page up to the one the guidebook opens on, as far as each page's cursor search needs.
  *
  * Runs on a --skip-to-level arrival's playable edge, or on a theater

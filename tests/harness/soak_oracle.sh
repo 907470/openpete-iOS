@@ -26,7 +26,9 @@
 #          (OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1), with
 #          OPENPETE_GUEST_COVER and OPENPETE_SOAK_LEVEL_ROWS, then
 #          scripts/soak_oracle_row.py prints the verdict row: the level
-#          byte, the in-level records, the first hard divergence, the card
+#          byte, the records resident in the level (level word equal and
+#          the game's load stage resident; the pass criterion counts 1000),
+#          the live records among them, the first hard divergence, the card
 #          comparison, the capture's lead passes, the clock row's counters,
 #          the off-centre stick rows and the functions entered outside the
 #          attract-demo union. The row script states the pass criterion.
@@ -184,7 +186,7 @@ PYEOF
     cmp -s "$D/rec-card1.mcr" "$D/fixture.mcr" || saved=yes
     echo "[soak-oracle] $TAG: recorded: $live; $stop; card written: $saved; root counter 2 read: ${rcnt2:-none}"
     # 3. The recipe.
-    sed -e "s|@LEVEL@|$LEVEL|" -e "s|@DIR@|$D|" -e "s|@FRAMES@|$frames|" -e "s|@RCNT2@|$rcnt2|" \
+    sed -e "s|@LEVEL@|$LEVEL|" -e "s|@FRAMES@|$frames|" -e "s|@RCNT2@|$rcnt2|" \
         "games/$GAME/oracle-soak.conf.in" > "$D/recipe.conf"
     # 4. The capture.
     local t1=$SECONDS

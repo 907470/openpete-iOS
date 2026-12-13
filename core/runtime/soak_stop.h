@@ -19,9 +19,10 @@
 // OPENPETE_SOAK_LEVEL_ROWS=<addr>:<path> (a --psxtrace-verify run) writes
 // one row per trace record:
 //   <record> <openpete_vbl> <level word> <game_is_gameplay_live>
+//   <game_is_level_resident>
 // sampled at the end of the host iteration whose tick consumed the record
 // (every record a tick consumed gets that iteration's sample), so a harness
-// counts the records played in a level by the game's own live predicate.
+// counts the records played in a level by the game's own load stage.
 
 #ifndef OPENPETE_SOAK_STOP_H
 #define OPENPETE_SOAK_STOP_H
