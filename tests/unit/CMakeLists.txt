@@ -297,7 +297,10 @@ add_test(NAME psx_region_test COMMAND psx_region_test)
 # last record, a failure inside the records; a bitmap or card sidecar row
 # outside its bound fails that load; a synchronous read's charge ends at
 # the first VSync call after its completion past record 0; an in-work
-# VBLANK whose first entry is the anchor is due at the anchor. One process
+# VBLANK whose first entry is the anchor is due at the anchor; a
+# synchronous read's charge stops before the first in-work VBLANK after
+# its completion outside the read's spin, and a covered in-work row does
+# not hold back a later row's gate. One process
 # per case, since
 # the schedule keeps its state in file statics. Compiles
 # psxtrace_schedule.c and log.c directly; the test defines the anchor
@@ -317,6 +320,8 @@ add_test(NAME psxtrace_schedule_bounds_ok COMMAND psxtrace_schedule_test bounds-
 add_test(NAME psxtrace_schedule_sync_sample COMMAND psxtrace_schedule_test sync-sample)
 add_test(NAME psxtrace_schedule_sync_sample_boot COMMAND psxtrace_schedule_test sync-sample-boot)
 add_test(NAME psxtrace_schedule_vblpos_anchor COMMAND psxtrace_schedule_test vblpos-anchor)
+add_test(NAME psxtrace_schedule_sync_spin COMMAND psxtrace_schedule_test sync-spin)
+add_test(NAME psxtrace_schedule_vblpos_covered COMMAND psxtrace_schedule_test vblpos-covered)
 set_tests_properties(psxtrace_schedule_bounds PROPERTIES TIMEOUT 30)
 
 # psxtrace_ratchet_test - the oracle's event ratchet: a row's listed GTE

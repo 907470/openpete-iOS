@@ -14,9 +14,13 @@
  * VSync call after its completion clock (sync-sample), except in record 0
  * (sync-sample-boot). Under the clock replay an in-work VBLANK whose
  * first game entry is the anchor is due at the anchor hit (vblpos-anchor).
+ * A synchronous read's charge stops before the first in-work VBLANK after
+ * its completion that the reference took outside the read's spin
+ * (sync-spin), and a `.vblpos` row the position already covers does not
+ * hold back a later row's gate (vblpos-covered).
  * The schedule keeps its state in file statics, so each case runs in its
  * own process (argv[1]: past-end, inside, bounds, bounds-ok, sync-sample,
- * sync-sample-boot or vblpos-anchor).
+ * sync-sample-boot, vblpos-anchor, sync-spin or vblpos-covered).
  */
 #include "openpete_psxtrace.h"
 
@@ -269,13 +273,96 @@ static int run_vblpos_anchor(void) {
     return g_fail;
 }
 
-/** @brief Run the case argv[1] names (past-end, inside, bounds, bounds-ok, sync-sample, sync-sample-boot or vblpos-anchor).
+/** @brief Open a clock-replay case: one read issued at VBLANK 12 in record 1 completing at VBLANK 14 (clock 1400), the given `.vblpos` rows and one query row at VBLANK sample_vbl after the completion clock.
+ *
+ * Records are stamped at VBLANK 10 and 20. The read is synchronous; the
+ * position is advanced to its charge, as the CdRead thunk's charge does.
+ * @param trace Trace path the sidecars sit beside.
+ * @param vblpos The `.vblpos` rows, after the header.
+ * @param sample_vbl The query row's VBLANK.
+ * @return The VBLANK the read is charged to. */
+static uint32_t open_clock_read(const char* trace, const char* vblpos, uint32_t sample_vbl) {
+    static const uint32_t stamps[2] = { 10, 20 };
+    char vp[1024], vs[256];
+    snprintf(vp, sizeof(vp), "psxtrace-vblpos 2\n%s", vblpos);
+    snprintf(vs, sizeof(vs), "psxtrace-vsync v3\n0 1 -1 %u %u 1600 1605 6 1 8001E89C\n", sample_vbl, sample_vbl);
+    check(write_file(trace, ".loads", "psxtrace-loads v1\n0 1 12 1200 0 4 80010000 80 1 14 1400\n"), "write .loads");
+    check(write_file(trace, ".vsync", vs), "write .vsync");
+    check(write_file(trace, ".vblpos", vp), "write .vblpos");
+    check(write_file(trace, ".spuq", "psxtrace-spuq 1\n0 1 10 allkeys 80000000 80000000 1000 0 0\n"), "write .spuq");
+    static char clock_env[] = "OPENPETE_PSXTRACE_CLOCK_REPLAY=1";
+    putenv(clock_env);
+    check(openpete_sched_open(trace) == 1, "schedule opens the sidecars");
+    openpete_sched_set_stamps(stamps, 2);
+    uint32_t issue = 0, done = 0, done_rec = 0;
+    int sync = 0;
+    openpete_psxtrace_anchor_hits = 1;   /* record 1 */
+    check(openpete_sched_read(4, 0x80010000u, &issue, &done, &done_rec, &sync) == 1 && sync == 1,
+          "the read takes the sidecar's row, synchronously");
+    openpete_sched_advance_pos(done - openpete_sched_pos());   /* the CdRead thunk's charge */
+    return done;
+}
+
+/** @brief Run the sync-spin case and return its exit status.
+ *
+ * Under the clock replay the read's in-work VBLANKs 13 and 14 have their
+ * first game entry at the spin function 0x80001000; VBLANK 15, after the
+ * completion, is still the spin's; VBLANK 16 is another function's (k 1);
+ * the game's first counter sample after the completion is at VBLANK 17.
+ * The charge ends at 15, the last VBLANK the reference took inside the
+ * spin, not at the sample: 16 is due at its function's entry gate.
+ * @return 0 when every check passed, else 1. */
+static int run_sync_spin(void) {
+    const char* trace = "psxtrace_schedule_test.sync-spin";
+    cleanup(trace);
+    const uint32_t done = open_clock_read(trace,
+        "0 1 13 irq 0x80000000 0x80000000 1 0x80001000 1 40 1300 - -\n"
+        "1 1 14 irq 0x80000000 0x80000000 1 0x80001000 1 80 1390 - -\n"
+        "2 1 15 irq 0x80000000 0x80000000 1 0x80001000 1 90 1500 - -\n"
+        "3 1 16 irq 0x80000000 0x80000000 1 0x80002000 1 1 1550 - -\n", 17);
+    if (done != 15) printf("done VBLANK %u, expected 15\n", done);
+    check(done == 15, "the charge ends at the last VBLANK inside the spin");
+    uint32_t target = 0;
+    check(openpete_sched_vblpos_gate(0x80002000u, &target) == 1 && target == 16,
+          "the VBLANK after the spin is due at its function's entry gate");
+    check(!openpete_sched_failed(NULL), "the schedule stays live");
+    cleanup(trace);
+    printf("sync-spin: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
+/** @brief Run the vblpos-covered case and return its exit status.
+ *
+ * Under the clock replay the read's in-work VBLANK 13 is due at the 40th
+ * entry of the spin function, which openpete, whose read completes at
+ * once, never reaches; the charge (to the sample at 14) covers it. VBLANK
+ * 15 is due at another function's first entry. The covered row does not
+ * hold the cursor: the second row is delivered at its gate.
+ * @return 0 when every check passed, else 1. */
+static int run_vblpos_covered(void) {
+    const char* trace = "psxtrace_schedule_test.vblpos-covered";
+    cleanup(trace);
+    const uint32_t done = open_clock_read(trace,
+        "0 1 13 irq 0x80000000 0x80000000 1 0x80001000 1 40 1300 - -\n"
+        "1 1 15 irq 0x80000000 0x80000000 1 0x80002000 1 1 1500 - -\n", 14);
+    check(done == 14, "the charge ends at the sample");
+    uint32_t target = 0;
+    check(openpete_sched_vblpos_gate(0x80001000u, &target) == 0, "the spin's first entry finds no row due");
+    const int hit = openpete_sched_vblpos_gate(0x80002000u, &target);
+    if (!hit || target != 15) printf("gate hit=%d target %u, expected 1 and 15\n", hit, target);
+    check(hit == 1 && target == 15, "a row behind a covered row is delivered at its gate");
+    cleanup(trace);
+    printf("vblpos-covered: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
+/** @brief Run the case argv[1] names (past-end, inside, bounds, bounds-ok, sync-sample, sync-sample-boot, vblpos-anchor, sync-spin or vblpos-covered).
  *
  * @param argc Argument count.
  * @param argv Arguments.
  * @return 0 on PASS, 1 on a failed check, 64 on a usage error. */
 int main(int argc, char** argv) {
-    if (argc != 2) { fprintf(stderr, "usage: psxtrace_schedule_test past-end|inside|bounds|bounds-ok|sync-sample|sync-sample-boot|vblpos-anchor\n"); return 64; }
+    if (argc != 2) { fprintf(stderr, "usage: psxtrace_schedule_test past-end|inside|bounds|bounds-ok|sync-sample|sync-sample-boot|vblpos-anchor|sync-spin|vblpos-covered\n"); return 64; }
     if (strcmp(argv[1], "past-end") == 0) return run_case(1);
     if (strcmp(argv[1], "inside") == 0) return run_case(0);
     if (strcmp(argv[1], "bounds") == 0) return run_bounds(1);
@@ -283,6 +370,8 @@ int main(int argc, char** argv) {
     if (strcmp(argv[1], "sync-sample") == 0) return run_sync_sample(0);
     if (strcmp(argv[1], "sync-sample-boot") == 0) return run_sync_sample(1);
     if (strcmp(argv[1], "vblpos-anchor") == 0) return run_vblpos_anchor();
+    if (strcmp(argv[1], "sync-spin") == 0) return run_sync_spin();
+    if (strcmp(argv[1], "vblpos-covered") == 0) return run_vblpos_covered();
     fprintf(stderr, "psxtrace_schedule_test: unknown case %s\n", argv[1]);
     return 64;
 }
