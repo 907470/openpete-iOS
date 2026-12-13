@@ -36,8 +36,12 @@
 #
 # Usage: tests/harness/soak_oracle.sh bless|check --game G --level NAME
 #            [--seed N] [--span VBLS]
+#        tests/harness/soak_oracle.sh bless|check --game G --all
 #   --level: a name or number of the --skip-to-level table.
 #   --seed (default 0), --span (default 2500).
+#   --all: every session of games/<game>/soak-sessions.txt (rows `level seed
+#   span`, `#` comments), one run each; the exit is the worst of the rows'
+#   (1, then 2, 3, 64, 0).
 # Env: OPENPETE_BIN (default build/linux-release/openpete),
 #   OPENPETE_DS_DIR (DuckStation checkout, default third_party/duckstation),
 #   OPENPETE_SOAK_ORACLE_DIR (default tests/golden/<game>/soak): the session
@@ -53,13 +57,14 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/sandbox.sh
 
 MODE="${1:-}"; shift || true
-GAME=""; LEVEL_ARG=""; SEED=0; SPAN=2500
+GAME=""; LEVEL_ARG=""; SEED=0; SPAN=2500; ALL=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --game) GAME="$2"; shift 2 ;;
         --level) LEVEL_ARG="$2"; shift 2 ;;
         --seed) SEED="$2"; shift 2 ;;
         --span) SPAN="$2"; shift 2 ;;
+        --all) ALL=1; shift ;;
         -h|--help) sed -n '2,/^set -uo/s/^# \{0,1\}//p' "$0" | sed '$d'; exit 0 ;;
         *) echo "[soak-oracle] unknown argument: $1" >&2; exit 64 ;;
     esac
@@ -72,7 +77,24 @@ case "$GAME" in
              ATTRACT_VBLS=48712 ;;
     *) echo "[soak-oracle] --game spyro-2|spyro-3" >&2; exit 64 ;;
 esac
-[[ -n "$LEVEL_ARG" ]] || { echo "[soak-oracle] --level required" >&2; exit 64; }
+if [[ $ALL -eq 1 ]]; then
+    LIST="games/$GAME/soak-sessions.txt"
+    [[ -f "$LIST" ]] || { echo "[soak-oracle] no session list $LIST" >&2; exit 64; }
+    worst=0; n=0
+    while read -r lv sd sp _; do
+        [[ -z "$lv" || "$lv" == \#* ]] && continue
+        n=$((n + 1))
+        "$0" "$MODE" --game "$GAME" --level "$lv" --seed "$sd" --span "$sp"
+        rc=$?
+        echo "[soak-oracle] $GAME $lv s$sd: $MODE rc=$rc"
+        for c in 1 2 3 64; do
+            [[ $rc -eq $c || $worst -eq $c ]] && { worst=$c; break; }
+        done
+    done < "$LIST"
+    [[ $n -gt 0 ]] || { echo "[soak-oracle] $LIST names no session" >&2; exit 64; }
+    exit "$worst"
+fi
+[[ -n "$LEVEL_ARG" ]] || { echo "[soak-oracle] --level or --all required" >&2; exit 64; }
 BIN="${OPENPETE_BIN:-build/linux-release/openpete}"
 DS_DIR="${OPENPETE_DS_DIR:-third_party/duckstation}"
 ROOT="${OPENPETE_SOAK_ORACLE_DIR:-tests/golden/$GAME/soak}"
