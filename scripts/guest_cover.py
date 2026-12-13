@@ -30,6 +30,12 @@ tail counted in the excluded bin as `tail`. A reached excluded entry is
 reported, since it means the map and the run disagree. A unit with no map
 section is kept whole and named.
 
+A function's instructions stop at its last word the generated C does not
+record as 0x00000000, plus the word after it (the delay slot of a closing
+`jr`); the zero words past that are alignment padding the walk decoded as
+nops, and are counted in the excluded bin as `zero padding`. A zero word
+before that point is a nop the code executes and counts.
+
 Usage:
   guest_cover.py report --game spyro-2 [--top 20] [--repo .] RUN.cov...
   guest_cover.py report --game spyro-2 --runs-dir DIR      (every *.cov under DIR)
@@ -46,36 +52,54 @@ import re
 import sys
 
 ADDR_RE = re.compile(r"/\* Address: 0x([0-9A-Fa-f]+), Size: (\d+) bytes")
+ZERO_RE = re.compile(r"/\* 0x([0-9A-Fa-f]{8}): 0x00000000 \*/\s*$")
 TABLE_RE = re.compile(r'\{\s*(\d+),\s*"([^"]+)",\s*psx_dispatch_')
 MAIN = "main"
 PSYQ_SRC = "asm/psyq.s"
 
 
 def read_population(path):
-    """Return {addr: size_bytes} for every function the generated C file defines."""
-    funcs = {}
+    """Read one generated C file's functions and zero words.
+
+    @return ({addr: size_bytes} for every function the file defines, the set
+            of addresses whose word the file records as 0x00000000).
+    """
+    funcs, zeros = {}, set()
     with open(path, errors="replace") as f:
         for line in f:
             m = ADDR_RE.search(line)
             if m:
                 funcs[int(m.group(1), 16)] = int(m.group(2))
-    return funcs
+                continue
+            m = ZERO_RE.search(line)
+            if m:
+                zeros.add(int(m.group(1), 16))
+    return funcs, zeros
+
+
+def trim_zero_tail(addr, size, zeros):
+    """Return size cut before the zero words that follow the function's last non-zero word and its delay slot."""
+    end = addr + size
+    while end - 8 >= addr and end - 4 in zeros and end - 8 in zeros:
+        end -= 4
+    return end - addr
 
 
 def read_units(repo, game):
-    """Return {unit: {addr: size}} for the main executable and every overlay in the overlay table."""
+    """Return ({unit: {addr: size}}, {unit: zero-word addresses}) for the main executable and every overlay in the overlay table."""
     gen = os.path.join(repo, "games", game, "generated")
     main_c = os.path.join(gen, "PSX.EXE_full.c")
     if not os.path.isfile(main_c):
         sys.exit(f"guest_cover: no {main_c}")
-    units = {MAIN: read_population(main_c)}
+    units, zeros = {}, {}
+    units[MAIN], zeros[MAIN] = read_population(main_c)
     with open(os.path.join(gen, "spyro_overlay_table.c")) as f:
         names = [m.group(2) for m in TABLE_RE.finditer(f.read())]
     for name in names:
         p = os.path.join(gen, name, f"{name}.bin_full.c")
         if os.path.isfile(p):
-            units[name] = read_population(p)
-    return units
+            units[name], zeros[name] = read_population(p)
+    return units, zeros
 
 
 def read_text_map(repo, game):
@@ -108,15 +132,28 @@ def read_text_map(repo, game):
     return out
 
 
-def classify(units, sections):
+def classify(units, sections, zeros):
     """Split each unit's population into code and excluded data by the map's `.text` ranges.
 
     Returns (code, excluded, unmapped): code is {unit: {addr: size clipped to
-    its .text run}}; excluded is {unit: {kind: [funcs, insns]}} with kind the
-    holding input section, `header/fill`, or `tail` for clipped bytes; unmapped
-    lists the units the map has no section for, kept whole.
+    its .text run, then cut before its zero padding}}; excluded is {unit:
+    {kind: [funcs, insns]}} with kind the holding input section, `header/fill`,
+    `tail` for clipped bytes, or `zero padding`; unmapped lists the units the
+    map has no section for, kept whole apart from their zero padding.
     """
     code, excluded, unmapped = {}, collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0])), []
+    for unit, pop in _classify_text(units, sections, excluded, unmapped).items():
+        kept = {}
+        for addr, size in pop.items():
+            kept[addr] = trim_zero_tail(addr, size, zeros.get(unit, ()))
+            excluded[unit]["zero padding"][1] += (size - kept[addr]) // 4
+        code[unit] = kept
+    return code, excluded, unmapped
+
+
+def _classify_text(units, sections, excluded, unmapped):
+    """Return {unit: {addr: size clipped to its .text run}}, adding data entries and clipped tails to excluded."""
+    code = {}
     for unit, pop in units.items():
         ranges = None
         if sections is not None:
@@ -150,7 +187,7 @@ def classify(units, sections):
             excluded[unit][kind][0] += 1
             excluded[unit][kind][1] += size // 4
         code[unit] = kept
-    return code, excluded, unmapped
+    return code
 
 
 def read_symbols(repo, game):
@@ -221,9 +258,9 @@ def report(args):
         paths += sorted(glob.glob(os.path.join(args.runs_dir, "**", "*.cov"), recursive=True))
     if not paths:
         sys.exit("guest_cover: no run files")
-    decoded = read_units(args.repo, args.game)
+    decoded, zeros = read_units(args.repo, args.game)
     syms = read_symbols(args.repo, args.game)
-    units, excluded, unmapped = classify(decoded, read_text_map(args.repo, args.game))
+    units, excluded, unmapped = classify(decoded, read_text_map(args.repo, args.game), zeros)
     main_set = decoded[MAIN]
     reached = collections.defaultdict(dict)    # unit -> {addr: count}
     unmatched = collections.Counter()
