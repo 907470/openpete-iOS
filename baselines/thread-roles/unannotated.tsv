@@ -2407,7 +2407,7 @@ games/common/psyq/psyq_thunks.cpp	-	s_ot_hist_logged	static	-	function-local sta
 games/common/psyq/psyq_thunks.cpp	-	s_ot_total_slots	static	-	function-local statics of psyq_DrawOTag moved to its walk helpers
 games/common/psyq/psyq_thunks.cpp	-	s_pad_buf0	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_pad_busy_vbls	static	-	
-games/common/psyq/psyq_thunks.cpp	-	s_pad_card_free_prev	static	-	
+games/common/psyq/psyq_thunks.cpp	-	s_pad_cmd_prev	static	-	the controller's command at the previous VBLANK, latch-pack state beside s_pad_data_prev
 games/common/psyq/psyq_thunks.cpp	-	s_pad_data_prev	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_pad_last	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_pad_last_ok	static	-	

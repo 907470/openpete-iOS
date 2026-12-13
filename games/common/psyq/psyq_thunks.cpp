@@ -615,7 +615,7 @@ static void cd_defer_before_call(CPUState* cpu);
 static void cd_defer_after_call(CPUState* cpu);
 static void pad_busy_tick(uint32_t vbls);
 static int pad_polls(uint32_t vbls);
-static uint32_t s_pad_card_free_prev = 1u; /* the card driver left SIO0 free at the previous VBLANK */
+static uint32_t s_pad_cmd_prev = 1u;      /* the controller took a command at the previous VBLANK */
 static uint8_t  s_pad_last[8];            /* the first pad buffer as the last exchange with pad data left it */
 static uint32_t s_pad_last_ok = 0u;       /* s_pad_last holds such an exchange */
 static uint32_t s_pad_data_prev = 1u;     /* the previous vsync's controller command carried pad data */
@@ -724,7 +724,7 @@ typedef struct {
     int ref_cmd;        /* the controller log records a command at it (1 off the schedule) */
     int pad_cmd;        /* the controller takes a command on this vsync */
     int pad_data;       /* that command carries pad data (pad_polls) */
-    int card_held_prev; /* the card held SIO0 at the previous VBLANK */
+    int skip_prev;      /* the controller took no command at the previous VBLANK */
     int fresh;          /* the slots see this vsync's pad data */
     uint32_t key;       /* the reference VBLANK index of this VBLANK */
     uint8_t prev[8];    /* the first pad buffer as the game left it */
@@ -760,7 +760,7 @@ static void pad_vsync_begin(CPUState* cpu, uint32_t key, int card_free, pad_vsyn
     pv->ref_known = 0;
     pv->ref_cmd = openpete_sched_padcmd_at(key, &pv->ref_known);
     pv->pad_cmd = pv->card_free && pv->ref_cmd;
-    pv->card_held_prev = !s_pad_card_free_prev;
+    pv->skip_prev = !s_pad_cmd_prev;
     memset(pv->prev, 0, sizeof pv->prev);
     if (s_pad_buf0) for (uint32_t k = 0; k < 8u; k++) pv->prev[k] = (uint8_t)cpu->read_byte(s_pad_buf0 + k);
     pv->pad_data = pv->pad_cmd ? pad_polls(1u) : 0;
@@ -770,20 +770,21 @@ static void pad_vsync_begin(CPUState* cpu, uint32_t key, int card_free, pad_vsyn
 /** @brief Count the host's pad write of a yield and choose what the slots see.
  *
  * The pad data an exchange returns reaches the slots at the next vsync, so
- * a vsync after one the card held is not fresh. A fresh vsync keeps the
+ * a vsync after one with no command (the card held SIO0, or the schedule's
+ * controller log records none) is not fresh. A fresh vsync keeps the
  * host's write and records it as the last pad data; any other shows the
  * slots the last pad data (libpad rewrites the buffer at every vsync from
  * the last exchange that returned data), or the buffer as the game left
- * it before any. At a vsync whose VBLANK finds the card holding SIO0, the
- * host's write is the data of the previous vsync's exchange: when that
- * exchange carried pad data, the write becomes the last pad data after
- * the slots are shown the previous one, so the next vsync, which has no
- * exchange of its own to show, rewrites the buffer from it.
+ * it before any. At a vsync with no command, the host's write is the data
+ * of the previous vsync's exchange: when that exchange carried pad data,
+ * the write becomes the last pad data after the slots are shown the
+ * previous one, so the next vsync, which has no exchange of its own to
+ * show, rewrites the buffer from it.
  * @param cpu Guest CPU state; the pad buffer holds the host's write.
  * @param key Reference VBLANK index of this VBLANK.
  * @param pv The vsync's verdicts; fresh is updated. */
 static void pad_vsync_after_yield(CPUState* cpu, uint32_t key, pad_vsync_t* pv) {
-    pv->fresh = pv->fresh && !pv->card_held_prev;
+    pv->fresh = pv->fresh && !pv->skip_prev;
     const uint8_t* shown = s_pad_last_ok ? s_pad_last : pv->prev;
     pad_poll_census(cpu, key, pv->pad_cmd, pv->ref_known ? pv->ref_cmd : -1, !pv->fresh, shown);
     openpete_feed_pad_write();
@@ -791,7 +792,7 @@ static void pad_vsync_after_yield(CPUState* cpu, uint32_t key, pad_vsync_t* pv) 
     uint8_t write[8];
     for (uint32_t k = 0; k < 8u; k++) write[k] = (uint8_t)cpu->read_byte(s_pad_buf0 + k);
     if (!pv->fresh) pad_buf_put(cpu, shown);
-    if (pv->fresh || (!pv->card_free && s_pad_data_prev)) {
+    if (pv->fresh || (!pv->pad_cmd && s_pad_data_prev)) {
         memcpy(s_pad_last, write, sizeof s_pad_last);
         s_pad_last_ok = 1u;
     }
@@ -802,16 +803,16 @@ static void pad_vsync_after_yield(CPUState* cpu, uint32_t key, pad_vsync_t* pv) 
  * libpad's command sequence advances one command per vsync the controller
  * accepted one on. After a vsync with no pad data the buffer holds what
  * the game left in it before the VBLANK, except after one whose command
- * carries pad data following a vsync the card held: libpad's handler ran
+ * carries pad data following a vsync with no command: libpad's handler ran
  * and rewrote the buffer from the last exchange that returned data, which
  * stays.
  * @param cpu Guest CPU state.
  * @param pv The vsync's verdicts. */
 static void pad_vsync_end(CPUState* cpu, const pad_vsync_t* pv) {
     if (pv->pad_cmd) pad_busy_tick(1u);
-    s_pad_card_free_prev = pv->card_free ? 1u : 0u;
+    s_pad_cmd_prev = pv->pad_cmd ? 1u : 0u;
     s_pad_data_prev = pv->pad_data ? 1u : 0u;
-    const int rewritten = pv->pad_data && pv->card_held_prev && s_pad_last_ok;
+    const int rewritten = pv->pad_data && pv->skip_prev && s_pad_last_ok;
     if (s_pad_buf0 && !pv->fresh && !rewritten) pad_buf_put(cpu, pv->prev);
 }
 
@@ -825,7 +826,7 @@ static void pad_vsync_end(CPUState* cpu, const pad_vsync_t* pv) {
  * VBLANK finds the card driver holding SIO0 with an unfinished transfer,
  * nor on one the schedule records none at; a command advances libpad's
  * command sequence. The pad data a vsync's exchange returns reaches the
- * game's slots at the next one, so after a vsync the card held, the
+ * game's slots at the next one, so after a vsync with no command, the
  * host's write during the yield is taken back before the slots read it. A
  * vsync whose command carries no pad data (pad_polls) restores the first
  * pad buffer after the slots. A final yield publishes the innermost
@@ -2091,15 +2092,16 @@ static uint32_t get_word(const uint8_t* p, uint32_t i) {
     return v;
 }
 
-/** @brief Store the pad words of the latch pack: the card's hold at the previous VBLANK, the last pad data and the verdicts of the VBLANK in progress.
+/** @brief Store the pad words of the latch pack: the previous VBLANK's missing command, the last pad data and the verdicts of the VBLANK in progress.
  *
- * Word 55 holds the card's hold (bit 0), whether the last pad data is set
+ * Word 55 holds whether the controller took no command at the previous
+ * VBLANK (bit 0), whether the last pad data is set
  * (bit 1) and whether the previous vsync's command carried no pad data
  * (bit 2); words 56-57 the last pad data; word 58 the in-progress
  * verdict flags, 59 its key, 60-61 the buffer before its VBLANK.
  * @param p The pack. */
 static void pad_state_save(uint8_t* p) {
-    put_word(p, 55, (s_pad_card_free_prev ? 0u : 1u) | (s_pad_last_ok ? 2u : 0u) | (s_pad_data_prev ? 0u : 4u));
+    put_word(p, 55, (s_pad_cmd_prev ? 0u : 1u) | (s_pad_last_ok ? 2u : 0u) | (s_pad_data_prev ? 0u : 4u));
     uint32_t w0, w1;
     memcpy(&w0, s_pad_last, 4);
     memcpy(&w1, s_pad_last + 4, 4);
@@ -2108,7 +2110,7 @@ static void pad_state_save(uint8_t* p) {
     const pad_vsync_t* v = &s_pad_vs;
     put_word(p, 58, (v->card_free ? 1u : 0u) | (v->ref_known ? 2u : 0u) | (v->ref_cmd ? 4u : 0u) |
                     (v->pad_cmd ? 8u : 0u) | (v->pad_data ? 16u : 0u) |
-                    (v->card_held_prev ? 32u : 0u) | (v->fresh ? 64u : 0u));
+                    (v->skip_prev ? 32u : 0u) | (v->fresh ? 64u : 0u));
     put_word(p, 59, v->key);
     memcpy(&w0, v->prev, 4);
     memcpy(&w1, v->prev + 4, 4);
@@ -2119,8 +2121,9 @@ static void pad_state_save(uint8_t* p) {
 /** @brief Load the pad words of a latch pack of version ver.
  *
  * A pack before version 11 predates the card's hold on SIO0 and the last
- * pad data: the previous VBLANK left SIO0 free, and a vsync without data
- * keeps the buffer as the game left it until the next fresh one. A pack
+ * pad data: the controller took a command at the previous VBLANK, and a
+ * vsync without data keeps the buffer as the game left it until the next
+ * fresh one. A pack
  * without bit 2 of word 55 had pad data on its previous vsync's command.
  * A pack before version 12 leaves the verdicts of the VBLANK in progress as
  * they are.
@@ -2128,7 +2131,7 @@ static void pad_state_save(uint8_t* p) {
  * @param ver Its pack_ver. */
 static void pad_state_load(const uint8_t* p, uint32_t ver) {
     const uint32_t w = (ver >= 11u) ? get_word(p, 55) : 0u;
-    s_pad_card_free_prev = (w & 1u) ? 0u : 1u;
+    s_pad_cmd_prev = (w & 1u) ? 0u : 1u;
     s_pad_last_ok = (w & 2u) ? 1u : 0u;
     s_pad_data_prev = (w & 4u) ? 0u : 1u;
     const uint32_t w0 = (ver >= 11u) ? get_word(p, 56) : 0u, w1 = (ver >= 11u) ? get_word(p, 57) : 0u;
@@ -2142,7 +2145,7 @@ static void pad_state_load(const uint8_t* p, uint32_t ver) {
     v->ref_cmd = (f & 4u) != 0u;
     v->pad_cmd = (f & 8u) != 0u;
     v->pad_data = (f & 16u) != 0u;
-    v->card_held_prev = (f & 32u) != 0u;
+    v->skip_prev = (f & 32u) != 0u;
     v->fresh = (f & 64u) != 0u;
     v->key = get_word(p, 59);
     const uint32_t p0 = get_word(p, 60), p1 = get_word(p, 61);
@@ -2331,7 +2334,7 @@ extern "C" void psyq_thunk_state_scramble(void) OP_REQUIRES(sim) {
     s_cd_load_prev     = 0xBu;
     s_pad_busy_vbls    = 0xD5D5000Du;
     s_pad_seq_vbls     = 0xD5D5000Fu;
-    s_pad_card_free_prev     = s_pad_card_free_prev ? 0u : 1u;
+    s_pad_cmd_prev           = s_pad_cmd_prev ? 0u : 1u;
     s_pad_data_prev          = s_pad_data_prev ? 0u : 1u;
     for (uint32_t k = 0; k < 8u; k++) s_pad_last[k] = (uint8_t)(s_pad_last[k] ^ (0x5Au + k));
     s_pad_vs.card_free = !s_pad_vs.card_free;
