@@ -45,11 +45,17 @@ game-over state the presses that leave it, which the session makes when
 the state outlasts the engine's bound (600 yields). Pause and inventory
 menus: Triangle, three times, which backs out of a sub-menu two levels deep
 and resumes. Spyro 3 game state 4 is shared by the pause menu and the
-Atlas: the pause menu closes on Triangle or Start and ignores Select; the
-Atlas closes on Select or Start from any page, Triangle backs out one page
-(level, homeworld, world) and closes only from the world page, and every
-press is dropped during the page transitions the movie's own presses start.
-Select, then Triangle, alternating. Spyro 1 game over: Start. Spyro 2 and
+Atlas: the pause menu closes on Triangle or Start (pressed & 0x810 at
+0x80057350) and ignores Select; the Atlas closes on Select or Start from any
+page, Triangle backs out one page (a level page to its homeworld page, a
+homeworld page to the world page) and closes from the world page
+(func_atlas_80078D0C, 0x80078D94), so at most three Triangles close it, and
+every press is dropped during the page transitions. Triangle, repeated:
+Select is not used, since a Select the recording places after the Atlas
+has already closed on the replay reopens it; a stray Triangle in play
+looks, hovers in a glide, or starts a nearby moby's prompt (func_80037BBC,
+called by the overlays of levels 15, 20, 27 and 34), as the movie's own
+Triangle presses do. Spyro 1 game over: Start. Spyro 2 and
 Spyro 3 game over (9) are not listed: each leaves on a Cross or Start edge
 once its timer passes (Spyro 2 func_titlescreen_and_loading_80073510, 192
 ticks; Spyro 3 func_loading_80076FEC, 120 ticks; both test the pressed word
@@ -133,7 +139,7 @@ MENU_GS = {"spyro-1": {2, 3}, "spyro-2": {4}, "spyro-3": {4}}
 MENU_EXIT = {
     "spyro-1": {2: "tri/tri/tri", 3: "tri/tri/tri", 5: "start"},
     "spyro-2": {4: "tri/tri/tri"},
-    "spyro-3": {4: "sel/tri"},
+    "spyro-3": {4: "tri"},
 }
 
 LEAD_IN = 240          # idle VBLs at the start: the warp's level load
