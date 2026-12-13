@@ -1755,6 +1755,26 @@ static void cd_charge_pending(CPUState* cpu, const char* what) OP_REQUIRES(sim) 
     cd_pending_complete();
 }
 
+/* The reference's VBLANK of the first response (the acknowledgement) to
+ * the command cd_command_host last issued, 0 when the sidecar had no row
+ * for it. */
+static uint32_t s_cd_ack_vbl OP_GUARDED_BY(sim) = 0;
+/** @brief Charge the VBLs up to the acknowledgement of the command just issued, as libcd's CD_cw waits for it.
+ *
+ * CD_cw with async 0 spins until libcd's sync byte is nonzero, which the
+ * drive's first response sets (Spyro 3's loop 0x800618D0-0x80061A48);
+ * CdControl returns there. The second response completes the command
+ * later: at a CdSync, in the VBL body, or at the next command's entry
+ * wait. A pending completion the position has reached is applied.
+ * @param cpu Guest CPU state.
+ * @param what Label for the charge. */
+static void cd_charge_ack(CPUState* cpu, const char* what) OP_REQUIRES(sim) {
+    const uint32_t ack = s_cd_ack_vbl;
+    s_cd_ack_vbl = 0;
+    if (ack && openpete_sched_active() && ack > openpete_sched_pos()) sched_charge_to(cpu, ack, what);
+    if (s_cd_pending_done && cd_ref_seen(s_cd_pending_rec, s_cd_pending_done, 0u)) cd_pending_complete();
+}
+
 /** @brief Deliver a data read's completion, the tail the game waits on.
  *
  * Fires the read callback: the guest handler registered through the thunk
@@ -3630,19 +3650,25 @@ static void cd_set_mode(uint8_t mode) {
  * @param param The command's parameter bytes as a host pointer, or NULL.
  * @return 1 when the command was consumed here, 0 when PsyCross still runs
  *         it. */
-static int cd_command_host(u_char com, u_char* param) {
+static int cd_command_host(u_char com, u_char* param) OP_REQUIRES(sim) {
     s_cd_pause_owed = 0u;  /* the new command supersedes a stream read's closing CdlPause */
     g_CD_com = com;   /* CdLastCom() reports the command as issued */
     cd_mirror_com(com);
+    s_cd_ack_vbl = 0;
+    int ref_hit = 0;
     if (com != CdlGetlocP && com != CdlGetlocL) {
         /* The status byte the drive answered this command with on the
          * reference (seek and error bits included), under the golden's
          * controller sidecar; the model's own otherwise. */
         uint8_t ref_resp[16]; uint32_t ref_n = 0;
         if (openpete_cdrom_mmio_libcd_response(com, ref_resp, &ref_n) && ref_n >= 1u) {
+            ref_hit = 1;
             cd_mirror_status(ref_resp[0]);
             s_cd_pending_done = openpete_cdrom_mmio_libcd_last_done_vbl();
             s_cd_pending_rec  = openpete_cdrom_mmio_libcd_last_done_rec();
+            uint32_t ack_rec, ack_vbl; uint8_t ack_irq, ack_st;
+            if (openpete_cdrom_mmio_libcd_last_irq(0u, &ack_rec, &ack_vbl, &ack_irq, &ack_st))
+                s_cd_ack_vbl = ack_vbl;
         } else cd_mirror_status(cd_live_status());
     }
     /* libcd keeps the CdlLOC parameter of a positional command: CdlReadS,
@@ -3700,9 +3726,12 @@ static int cd_command_host(u_char com, u_char* param) {
             cd_head_stop();
             /* Pause and Stop complete with a second response whose status is
              * idle; the motor-off bit a CdlStop clears on hardware is not
-             * measured. A CdlReadN's completion is written by psyq_CdRead. */
+             * measured. Under the sidecar the reference's first response
+             * stands and its second arrives as the pending completion; the
+             * model completes at issue otherwise. A CdlReadN's completion
+             * is written by psyq_CdRead. */
             s_cd_reading = 0u;
-            if (com != CdlReadN) cd_mirror_status(0x02u);
+            if (com != CdlReadN && !ref_hit) cd_mirror_status(0x02u);
             return 0;
         default:
             return 0;
@@ -3718,7 +3747,7 @@ static int cd_command_host(u_char com, u_char* param) {
  * @param result The response buffer, or NULL.
  * @return 1 when the host body consumed the command, else CdControl's
  *         return. */
-static int cdcontrol_host(u_char com, u_char* param, u_char* result) {
+static int cdcontrol_host(u_char com, u_char* param, u_char* result) OP_REQUIRES(sim) {
     if (cd_command_host(com, param)) return 1;
     return CdControl(com, param, result);
 }
@@ -3747,8 +3776,12 @@ static uint32_t cd_param_len(u_char com) {
 
 /** @brief Thunk for libcd CdControl: the shared host body on the guest parameter and response buffers.
  *
- * The parameter span is the command's (cd_param_len). v0 is 0 with no
- * command issued when a nonzero parameter runs past its region.
+ * The parameter span is the command's (cd_param_len). libcd's CD_cw first
+ * waits out the previous command's completion (its CD_sync(0) call: Spyro
+ * 1 0x80064DB0, Spyro 2 0x8005CC40, Spyro 3 0x8006177C), then CdControl
+ * waits for the new command's acknowledgement only (CD_cw async 0); the
+ * thunk charges both. v0 is 0 with no command issued when a nonzero
+ * parameter runs past its region.
  * @param cpu Guest CPU state. */
 void psyq_CdControl(CPUState* cpu) OP_REQUIRES(sim) {
     u_char com = (u_char)cpu->a0;
@@ -3759,19 +3792,23 @@ void psyq_CdControl(CPUState* cpu) OP_REQUIRES(sim) {
     u_char* result = (u_char*)SPAN_OPT(cpu->a2, PSYQ_CD_RESULT_SIZE);
     OPL_INFO_F("thunks", "CdControl com=0x%02X param=0x%08X result=0x%08X",
                (unsigned)com, cpu->a1, cpu->a2);
+    cd_charge_pending(cpu, "CD_cw");
     cpu->v0 = (uint32_t)cdcontrol_host(com, param, result);
-    cd_charge_pending(cpu, "CdControl");
+    cd_charge_ack(cpu, "CdControl");
 }
 
 /** @brief Thunk for libcd CdControlB: the host body, then PsyCross's CdControlB when the host body did not consume the command.
  *
- * v0 is 0 with no command issued when a nonzero parameter runs past its
- * region.
+ * libcd's CdControlB waits out the previous command's completion (CD_cw's
+ * entry CD_sync), then the new command's (its own CD_sync(0) call: Spyro
+ * 3 0x8005E430); the thunk charges both. v0 is 0 with no command issued
+ * when a nonzero parameter runs past its region.
  * @param cpu Guest CPU state. */
 void psyq_CdControlB(CPUState* cpu) OP_REQUIRES(sim) {
     u_char com = (u_char)cpu->a0;
     u_char* param = (u_char*)SPAN_OPT(cpu->a1, cd_param_len(com));
     if (cpu->a1 && !param) { cpu->v0 = 0u; return; }
+    cd_charge_pending(cpu, "CD_cw");
     if (cd_command_host(com, param)) {
         cpu->v0 = 1u;
         cd_charge_pending(cpu, "CdControlB");
@@ -3792,15 +3829,19 @@ void psyq_CdControlB(CPUState* cpu) OP_REQUIRES(sim) {
  * `g_CD_com` (what CdLastCom returns) and libcd's block and, under the
  * golden's controller sidecar, latches the reference's 8-byte response for
  * the CdSync that follows. Other commands run cd_command_host, then
- * PsyCross's CdControlF when not consumed.
+ * PsyCross's CdControlF when not consumed. libcd's CD_cw waits out the
+ * previous command's completion before issuing (its entry CD_sync), which
+ * the thunk charges; CdControlF waits for no response of its own (CD_cw
+ * async 1).
  * @param cpu Guest CPU state: a0 the command, a1 the parameter address or
  *        0; v0 receives 0 for CdlGetlocP, 1 when consumed, else PsyCross's
  *        return. */
 
-void psyq_CdControlF(CPUState* cpu) {
+void psyq_CdControlF(CPUState* cpu) OP_REQUIRES(sim) {
     u_char com = (u_char)cpu->a0;
     u_char* param = (u_char*)SPAN_OPT(cpu->a1, cd_param_len(com));
     if (cpu->a1 && !param) { cpu->v0 = 0u; return; }
+    cd_charge_pending(cpu, "CD_cw");
     OPL_DEBUG_F("thunks", "CdControlF com=0x%02X param=0x%08X",
                (unsigned)com, cpu->a1);
     /* PsyCross's CdControlF treats CdlGetlocP as "the caller is starting
@@ -3873,13 +3914,17 @@ static uint8_t* cd_land_snapshot(uint32_t dst, int sectors) {
 
 /** @brief Thunk for libcd CdRead: reads a0 2048-byte sectors into the guest buffer at a1 and schedules the completion.
  *
- * v0 is 0 with no read issued when the buffer span runs past its region.
+ * libcd's CdRead issues its commands through CdControlB (Spyro 3
+ * 0x8005DAD4), whose CD_cw first waits out the previous command's
+ * completion; the thunk charges that wait before the read. v0 is 0 with
+ * no read issued when the buffer span runs past its region.
  * @param cpu Guest CPU state. */
 void psyq_CdRead(CPUState* cpu) OP_REQUIRES(sim) {
     int sectors = (int)cpu->a0;
     /* CdReadSync drains 2048-byte data sectors into the buffer. */
     u_long* buf = (u_long*)SPAN(cpu->a1, sectors > 0 ? (uint64_t)sectors * 2048u : 0u);
     if (!buf) { cpu->v0 = 0u; return; }
+    cd_charge_pending(cpu, "CD_cw");
     int     mode = (int)cpu->a2;
     OPL_INFO_F("thunks", "CdRead sectors=%d buf=0x%08X mode=0x%02X ra=0x%08X hit=%u vbl=%d",
                sectors, cpu->a1, mode, cpu->ra, openpete_psxtrace_anchor_hits,
