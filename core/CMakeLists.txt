@@ -116,6 +116,8 @@ add_library(openpete_core STATIC
     runtime/host_input_tick.c
     # OPENPETE_SOAK_MENU_EXIT: the random-input soak's closed-loop menu exit.
     runtime/soak_menu_exit.c
+    # OPENPETE_SOAK_STOP: the soak oracle's recording stop.
+    runtime/soak_stop.c
     runtime/host_trace.c
     runtime/run_capture.c
     runtime/skip_common.c

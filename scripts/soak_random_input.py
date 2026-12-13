@@ -2,6 +2,7 @@
 """Seeded random-input soak: movie generator and run classifier.
 
   soak_random_input.py gen --game G --level L --seed S --vbls N --out M.bk2
+                            [--prefix load]
   soak_random_input.py classify --game G --log LOG --rc RC --bk2 M.bk2
                                 [--stuck-vbls B] [--json OUT]
   soak_random_input.py watch --game G
@@ -18,6 +19,15 @@ look and camera taps; idles; pause-menu visits (Start, cursor moves, an
 occasional Cross into a sub-menu, Triangle three times to leave; Select
 and its close). The first LEAD_IN VBLs are idle so the level load under
 --skip-to-level runs without input.
+
+--prefix load (Spyro 2 and 3) makes a title-load session: the movie opens
+with the rows of the game's load movie (games/<game>/bk2/s<n>-load-save.bk2,
+Cross held 6 of every 90 VBLs over LOAD_PREFIX's span, as VBL rows), which
+loads the save on the slot 1 card the caller passes (--card1) and enters
+its level, and the random rows start at LOAD_START, a VBL past the latest
+VBL at which openpete's free run of the prefix made the level playable on
+any level of the game. The .bk2.args sidecar then holds --no-card2 and no
+--skip-to-level.
 
 watch prints the OPENPETE_STATE_WATCH value for the game: the game-state
 word, the level word and the attract-demo word (the words
@@ -127,6 +137,17 @@ MENU_EXIT = {
 }
 
 LEAD_IN = 240          # idle VBLs at the start: the warp's level load
+
+# The load movies' presses (the .bk2.args of games/spyro-2/bk2/s2-load-save.bk2
+# and games/spyro-3/bk2/s3-load-save.bk2): Cross held LOAD_HOLD VBLs at every
+# LOAD_EVERY-th VBL from the first to the last VBL of the span.
+LOAD_PREFIX = {"spyro-2": (300, 1205), "spyro-3": (1763, 2308)}
+LOAD_EVERY = 90
+LOAD_HOLD = 6
+# The first random row of a title-load session: openpete's latest
+# level-playable VBL over every level of the game under the prefix
+# (OPENPETE_SOAK_STOP's "live" line), plus a margin.
+LOAD_START = {"spyro-2": 1500, "spyro-3": 2700}
 DIRS = [("Up",), ("Down",), ("Left",), ("Right",),
         ("Up", "Left"), ("Up", "Right"), ("Down", "Left"), ("Down", "Right")]
 
@@ -241,12 +262,19 @@ def seg_select(m, r, t, game):
     return u - t
 
 
-def generate(game, level, seed, vbls):
-    """The movie for (game, level, seed): a Movie of vbls rows."""
+def load_prefix(m, game):
+    """Writes the load movie's presses into m."""
+    first, last = LOAD_PREFIX[game]
+    for t in range(first, last + 1 - LOAD_HOLD + 1, LOAD_EVERY):
+        m.hold(t, LOAD_HOLD, "Cross")
+
+
+def generate(game, level, seed, vbls, start=LEAD_IN):
+    """The movie for (game, level, seed): a Movie of vbls rows, random from VBL start."""
     r = random.Random("%s:%s:%d" % (game, level, seed))
     analog = GAMES[game]["analog"]
     m = Movie(vbls)
-    t = LEAD_IN
+    t = start
     while t < vbls:
         a = r.random()
         if a < 0.80:
@@ -258,7 +286,7 @@ def generate(game, level, seed, vbls):
         else:
             t += seg_select(m, r, t, game)
     if analog:                                         # occasional right stick (camera)
-        t = LEAD_IN
+        t = start
         while t < vbls:
             t += r.randint(200, 900)
             ln = r.randint(10, 90)
@@ -278,7 +306,7 @@ def inject(kind, vbls):
     return m
 
 
-def write_movie(m, game, level, path):
+def write_movie(m, game, level, path, prefix=None):
     lines = ["[Input]", LOGKEY]
     for f in range(m.n):
         tail = "".join("X" if b in m.btn[f] else "." for b in BUTTONS)
@@ -292,8 +320,12 @@ def write_movie(m, game, level, path):
         z.writestr("Header.txt", header)
         z.writestr("Input Log.txt", "\n".join(lines) + "\n")
     with open(path + ".args", "w") as f:
-        f.write("# soak_random_input.py gen: %s level %s\n--skip-to-level %s\n"
-                % (game, level, level))
+        if prefix:
+            f.write("# soak_random_input.py gen --prefix %s: %s level %s, the level the slot 1 "
+                    "card's save enters\n--no-card2\n" % (prefix, game, level))
+        else:
+            f.write("# soak_random_input.py gen: %s level %s\n--skip-to-level %s\n"
+                    % (game, level, level))
 
 
 def movie_edges(m):
@@ -468,6 +500,9 @@ def main():
     g.add_argument("--seed", type=int, required=True)
     g.add_argument("--vbls", type=int, required=True)
     g.add_argument("--out", required=True)
+    g.add_argument("--prefix", choices=["load"],
+                   help="title-load session: the load movie's rows, then random rows from "
+                   "LOAD_START (Spyro 2 and 3)")
     g.add_argument("--inject", choices=["idle", "pause"],
                    help="calibration movies: idle holds no input after the lead-in "
                    "(expected vacuous); pause enters the pause menu and moves its "
@@ -487,9 +522,17 @@ def main():
     a = ap.parse_args()
 
     if a.cmd == "gen":
-        m = inject(a.inject, a.vbls) if a.inject else generate(a.game, a.level, a.seed, a.vbls)
-        write_movie(m, a.game, a.level, a.out)
-        print("movie_edges=%d" % movie_edges(m))
+        if a.prefix and a.game not in LOAD_PREFIX:
+            ap.error("--prefix load: no load movie for %s" % a.game)
+        start = LOAD_START[a.game] if a.prefix else LEAD_IN
+        if a.prefix and a.vbls <= start:
+            ap.error("--prefix load: --vbls must exceed LOAD_START %d" % start)
+        m = (inject(a.inject, a.vbls) if a.inject
+             else generate(a.game, a.level, a.seed, a.vbls, start))
+        if a.prefix:
+            load_prefix(m, a.game)
+        write_movie(m, a.game, a.level, a.out, a.prefix)
+        print("movie_edges=%d start=%d" % (movie_edges(m), start))
     elif a.cmd == "classify":
         print(json.dumps(classify(a.game, a.log, a.rc, a.stuck_vbls, a.vbls, a.cover),
                          sort_keys=True))
