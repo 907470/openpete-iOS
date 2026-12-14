@@ -12662,17 +12662,18 @@ static int moby_class_true_depth(uint16_t cls, uint32_t stbit) {
 
 /** @brief Report whether a moby class draws by the game's key order against terrain.
  *
- * The class is game_layout.moby.key_order (Spyro 3's sub-area door effect,
- * whose stars and swirl lie behind the door's terrain plate in true depth
- * and sort in front of it by key) under its game.state values. Its keyed
- * faces mark the actor key image, and a terrain fragment keyed behind the
- * marked key yields the pixel.
+ * The class is named by an entry of game_layout.moby.key_order whose
+ * game.state values hold this walk's state (moby_cls_state_match): a class
+ * that lies behind terrain in true depth and sorts in front of it by key.
+ * Its keyed faces mark the actor key image, and a terrain fragment keyed
+ * behind the marked key yields the pixel.
  * @param cls The moby's m_Class.
  * @param stbit moby_walk_state_bit for this walk.
- * @return 1 for that class, 0 otherwise or when the game names none. */
+ * @return 1 for a listed class, 0 otherwise. */
 static int moby_class_draws_by_key(uint16_t cls, uint32_t stbit) {
-    return game_layout.moby.key_order.cls != 0u &&
-           moby_cls_state_match(&game_layout.moby.key_order, cls, stbit);
+    for (int k = 0; k < game_layout.moby.key_order_n; k++)
+        if (moby_cls_state_match(&game_layout.moby.key_order[k], cls, stbit)) return 1;
+    return 0;
 }
 
 /** @brief The state byte (game_layout.moby.state_off) the terrain-order entry tests, read from guest memory once per moby run of a push.
