@@ -26,7 +26,13 @@ openpete.com; the changelog page of the shipped docs makes it relative.
 
 ## Unreleased
 
-## v0.5.0 - 2026-12-15 (Current)
+## v0.5.1 - 2026-12-15 (Current)
+
+### Spyro 1
+
+- Fixed a crash on some AMD graphics cards in Icy Flight
+
+## v0.5.0 - 2026-12-15
 
 ### General
 
