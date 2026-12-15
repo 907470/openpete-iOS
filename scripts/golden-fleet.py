@@ -2106,7 +2106,8 @@ esac
 # the unit's main process a session leader, so it runs bash directly: setsid
 # there would fork, the unit would end with its main process, and systemd
 # would kill the forked child with the unit's cgroup. Without lingering the
-# user manager stops with the last session, so setsid is used.
+# user manager stops with the last session, so setsid is used; it is also used
+# when the manager does not answer (its bus socket is missing).
 # args: supervisor envfile logfile KEY=VALUE...
 LAUNCH_SCRIPT = r'''
 set -eu
@@ -2120,6 +2121,7 @@ rm -f "${base:?}.done" "${base:?}.pid"
 for kv in "$@"; do printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}" >>"$envf.tmp"; done
 mv -f "$envf.tmp" "$envf"
 if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ] \
+        && systemctl --user show-environment >/dev/null 2>&1 \
         && command -v systemd-run >/dev/null 2>&1; then
     unit="openpete-fleet-$(basename "$envf" .env | tr -c 'A-Za-z0-9_.-' '_')-$$"
     systemd-run --user --collect --quiet --unit="$unit" \
