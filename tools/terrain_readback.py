@@ -46,6 +46,27 @@ operations to the same operands. A killed vertex writes neither texel.
       Prints one line per pair (the named pairs, then any other compared)
       and a summary line, verdict FAIL (any f32 mismatch), VACUOUS (a
       blind or unseen pair) or PASS. Exit 0 PASS, 1 FAIL, 2 VACUOUS.
+
+  store --row NAME --kind coltab|ring SHIPPED CONTROL
+      Grades one row of the store-read check
+      (tests/harness/check_terrain_store_reads.sh), a dump taken under
+      OPENPETE_TERRAIN_STORE_CHECK=1 and one under =2. Each dump's key texel
+      holds a vertex's store-read record (terrain.vert rb_store): the reads
+      past the previous-tick store, what the record reads and how the bound
+      state stands. Prints per dump its totals, then per kind (coltab, the
+      sector's colour table; ring, its position ring):
+        undrawn_records  arena records (a cell record, or one triangle of a
+                         vertex arena) of undrawn sectors that name the kind
+                         and that the stage ran on;
+        undrawn_sectors  the sectors they belong to;
+        bad_verts        vertices with a read past the store through it;
+      then drawn_coltab_sectors, the drawn sectors with a colour-table
+      record, and none_sectors, those of them whose state names no colour
+      table, which the stage draws black.
+      Verdict FAIL: a bad read of any kind in SHIPPED, or a none sector.
+      VACUOUS: for the row's kind, no undrawn record in SHIPPED or no bad
+      vertex in CONTROL, or on a coltab row no drawn colour-table sector.
+      Else PASS. Exit 0 PASS, 1 FAIL, 2 VACUOUS.
 """
 import struct
 import sys
@@ -58,6 +79,12 @@ NAMED = ["plain/plain", "plain/anim", "plain/near", "anim/near", "cell/near",
          "cell/anim", "cell/cell", "cut/cut"]
 OTHER = ["anim/anim", "near/near", "plain/cell"]
 KIND_CUT = 3
+KIND_STORE = 4
+# terrain.vert rb_store's z bits.
+ST_WANT_COLTAB, ST_WANT_RING, ST_DRAWN, ST_DRAWS = 1, 2, 4, 8
+ST_REC, ST_COLTAB, ST_RING, ST_NO_COLTAB = 0x10, 0x20, 0x40, 0x80
+# Per kind of unit a sector's state names: the record's want bit, the bad read's class bit.
+STORE_KINDS = {"coltab": (ST_WANT_COLTAB, ST_COLTAB), "ring": (ST_WANT_RING, ST_RING)}
 
 
 def family_of(arena):
@@ -268,6 +295,66 @@ def cmd_grade(game, carve, legs):
     return {"PASS": 0, "FAIL": 1, "VACUOUS": 2}[verdict]
 
 
+def record_ids(ents, elems):
+    """Return a record number per element: the cell record, or the triangle of a vertex arena."""
+    rec = np.empty(elems, np.int64)
+    for _a, _b, base, count, per in ents:
+        rec[base:base + count] = int(base) + np.arange(int(count)) // (int(per) or 3)
+    return rec
+
+
+def store_counts(path):
+    """Return the store-read census of one dump: its totals, per-kind counts and drawn-sector counts."""
+    ents, _fam, _arena, _pos, key = load(path)
+    on = (key[:, 3] & 0xFF) == KIND_STORE
+    rec = record_ids(ents, key.shape[0])[on]
+    bad, z, slot = key[on, 0], key[on, 2], key[on, 3] >> 8
+    undrawn = (z & ST_DRAWN) == 0
+    kinds = {}
+    for kind, (want, cls) in STORE_KINDS.items():
+        hit = undrawn & ((z & want) != 0)
+        kinds[kind] = {"undrawn_records": int(np.unique(rec[hit]).size),
+                       "undrawn_sectors": int(np.unique(slot[hit]).size),
+                       "bad_verts": int(((z & cls) != 0).sum())}
+    draws = ((z & ST_DRAWS) != 0) & ((z & ST_WANT_COLTAB) != 0)
+    return {
+        "total": {"verts": int(on.sum()), "reads": int((z >> 8).sum(dtype=np.int64)),
+                  "bad_reads": int(bad.sum(dtype=np.int64)),
+                  "bad_verts": int((bad != 0).sum()),
+                  "bad_record_verts": int(((z & ST_REC) != 0).sum())},
+        "kinds": kinds,
+        "drawn": {"drawn_coltab_sectors": int(np.unique(slot[draws]).size),
+                  "none_sectors": int(np.unique(slot[draws & ((z & ST_NO_COLTAB) != 0)]).size)},
+    }
+
+
+def cmd_store(row, kind, shipped, control):
+    """Print one row's store-read counts and verdict and return the exit code."""
+    def cols(d):
+        """Return a count dict as name=value text."""
+        return " ".join(f"{k}={v}" for k, v in d.items())
+    head = f"[store-reads] row={row}"
+    arms = {"shipped": store_counts(shipped), "control": store_counts(control)}
+    for arm, c in arms.items():
+        print(f"{head} arm={arm} {cols(c['total'])}")
+        for k, d in c["kinds"].items():
+            print(f"{head} arm={arm} kind={k} {cols(d)}")
+    s, c = arms["shipped"], arms["control"]
+    print(f"{head} contract {cols(s['drawn'])}")
+    fails = [n for n, v in (("shipped_bad_reads", s["total"]["bad_reads"]),
+                            ("none_sectors", s["drawn"]["none_sectors"])) if v]
+    engaged = [(f"undrawn_{kind}_records", s["kinds"][kind]["undrawn_records"]),
+               (f"control_bad_{kind}_verts", c["kinds"][kind]["bad_verts"])]
+    if kind == "coltab":
+        engaged.append(("drawn_coltab_sectors", s["drawn"]["drawn_coltab_sectors"]))
+    empty = [n for n, v in engaged if not v]
+    verdict = "FAIL" if fails else ("VACUOUS" if empty else "PASS")
+    print(f"{head} kind={kind} shipped_bad_reads={s['total']['bad_reads']} {cols(dict(engaged))} "
+          f"failed={','.join(fails) or 'none'} not_engaged={','.join(empty) or 'none'} "
+          f"verdict={verdict}")
+    return {"PASS": 0, "FAIL": 1, "VACUOUS": 2}[verdict]
+
+
 def main(argv):
     """Dispatch the subcommand."""
     if argv and argv[0] == "grade":
@@ -292,6 +379,13 @@ def main(argv):
             detail = int(argv[argv.index("--detail") + 1])
         try:
             return cmd_pairs(argv[1], detail)
+        except (OSError, ValueError) as e:
+            print(f"terrain_readback: {e}", file=sys.stderr)
+            return 1
+    if len(argv) == 7 and argv[0] == "store" and argv[1] == "--row" and argv[3] == "--kind" \
+            and argv[4] in STORE_KINDS:
+        try:
+            return cmd_store(argv[2], argv[4], argv[5], argv[6])
         except (OSError, ValueError) as e:
             print(f"terrain_readback: {e}", file=sys.stderr)
             return 1

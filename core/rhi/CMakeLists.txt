@@ -231,7 +231,10 @@ endforeach()
 # <variant>_rb.vert / <variant>_ctlrb.vert: the stock and control stages
 # with TERRAIN_READBACK, the shared-vertex position readback
 # (OPENPETE_TERRAIN_READBACK); diagnostic only, no shipped configuration
-# selects them. <variant>_dspec.vert: the stock stages with
+# selects them. <variant>_ffrb.vert: the readback stages with
+# TERRAIN_FETCH_FIRST, the positive control of the store-read check
+# (OPENPETE_TERRAIN_STORE_CHECK=2): the sector test runs after the fetches.
+# <variant>_dspec.vert: the stock stages with
 # TERRAIN_DEPTH_SPEC, the depth convention from specialization constant 0
 # instead of the push constant; shipped as the stock pipelines' whole-create
 # stage (rhi_pipeline_desc.vert_spv_whole), which the background optimized
@@ -240,6 +243,7 @@ endforeach()
 foreach(vv plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
            plain:rb anim:rb near:rb cells_near:rb cells_anim:rb
            plain:ctl:rb anim:ctl:rb near:ctl:rb cells_near:ctl:rb cells_anim:ctl:rb
+           anim:ff:rb near:ff:rb cells_near:ff:rb cells_anim:ff:rb
            plain:dspec anim:dspec near:dspec cells_near:dspec cells_anim:dspec)
     string(REPLACE ":" ";" vp "${vv}")
     list(GET vp 0 v)
@@ -248,6 +252,10 @@ foreach(vv plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
     if(vv MATCHES ":ctl")
         list(APPEND defs --define-macro TERRAIN_SECDELTA=1)
         set(sfx ctl)
+    endif()
+    if(vv MATCHES ":ff")
+        list(APPEND defs --define-macro TERRAIN_FETCH_FIRST=1)
+        set(sfx ff)
     endif()
     if(vv MATCHES ":rb$")
         list(APPEND defs --define-macro TERRAIN_READBACK=1)

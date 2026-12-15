@@ -1066,6 +1066,22 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # Terrain store reads: the vertex stage reads the previous-tick store only
+    # for sectors its state draws. Two headless llvmpipe captures per row of
+    # games/spyro-1/corpus/terrain-store-reads.manifest, with the store units
+    # of undrawn sectors poisoned: the shipped stages make 0 reads past the
+    # store, a control that fetches ahead of the sector test makes some.
+    # Exit 64 = no binary, disc or numpy.
+    add_test(NAME terrain_store_reads
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_terrain_store_reads.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(terrain_store_reads PROPERTIES
+        LABELS "slow;renderer"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 2700
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Terrain-cache level edges, one test per game: the attract demo (20,000
     # VBLs, several level loads on each game) with the cache forced on and
     # every arena sized from the level's content estimate reads

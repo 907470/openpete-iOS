@@ -413,6 +413,8 @@ static struct {
                                        * flush or the retained draws bind a
                                        * never-written slot (all-zero sector
                                        * flags = every vertex killed). */
+    int          store_mode;          /* the store check's TC_STORE_* value + 1; 0 unread */
+    int          store_poisoned;      /* slots the last tc_store_poison overwrote */
     uint32_t      present_ctr;
     tc_defer      defer[TC_DEFER_MAX];
     int           defer_n;
@@ -4339,6 +4341,61 @@ static void tc_draw_material_passes(int which, const int *buckets, int bn,
     }
 }
 
+/* OPENPETE_TERRAIN_STORE_CHECK (diagnostic, unregistered): the store-read
+ * check of tests/harness/check_terrain_store_reads.sh. TC_STORE_SHIPPED (1)
+ * and TC_STORE_CONTROL (2) both poison the bound state (tc_store_poison) and
+ * make the readback record each vertex's store reads (terrain.vert rb_store)
+ * in place of its position and key, through the shipped stage or through
+ * its TERRAIN_FETCH_FIRST control. */
+enum { TC_STORE_OFF, TC_STORE_SHIPPED, TC_STORE_CONTROL };
+
+/* The value an undrawn slot's colour-table and ring units are poisoned
+ * with: no unit of the store, and not OPTC_PREV_REC_NONE, which the stage's
+ * own guards test for and so would hide a read made before the sector
+ * test. */
+#define TC_STORE_POISON 0xFFFFFFFEu
+
+/** @brief Return the store check's mode, latched at the first call.
+ *
+ * A stage that reads the store through a poisoned unit reads far past its
+ * end, which can lose a hardware device, so any device but a software
+ * rasterizer is refused: the mode is off and one line says so.
+ * @return A TC_STORE_* value. */
+static int tc_store_check(void)
+{
+    if (s_tc.store_mode) return s_tc.store_mode - 1;
+    const char *e = op_envrow_get("OPENPETE_TERRAIN_STORE_CHECK");
+    int mode = !e ? TC_STORE_OFF : *e == '1' ? TC_STORE_SHIPPED : *e == '2' ? TC_STORE_CONTROL
+                                                                             : TC_STORE_OFF;
+    if (mode != TC_STORE_OFF && !rhi_device_is_software(s_tc.dev)) {
+        fprintf(stderr, "[tc-store] refused: OPENPETE_TERRAIN_STORE_CHECK runs on a software "
+                        "rasterizer only\n");
+        mode = TC_STORE_OFF;
+    }
+    s_tc.store_mode = mode + 1;
+    return mode;
+}
+
+/** @brief Overwrite the colour-table and ring units of every undrawn slot of the selected state with TC_STORE_POISON.
+ *
+ * The selected state is the present's own copy, so no retained state
+ * changes. Does nothing unless the store check runs. */
+static void tc_store_poison(void)
+{
+    if (tc_store_check() == TC_STORE_OFF) return;
+    const uint32_t poison = TC_STORE_POISON;
+    int n = 0;
+    for (int i = 0; i < OPTC_SLOTS; i++) {
+        uint32_t sf;
+        memcpy(&sf, &s_tc.sel.sec[i].o[3], sizeof sf);
+        if (sf & OPTC_SF_DRAWN) continue;
+        memcpy(&s_tc.sel.sec[i].gp[3], &poison, sizeof poison);
+        memcpy(&s_tc.sel.sec[i].gq[3], &poison, sizeof poison);
+        n++;
+    }
+    s_tc.store_poisoned = n;
+}
+
 /** @brief Write the selected state into this rhi frame's UBO ring slot on the frame's first terrain draw.
  *
  * One selection can render across several rhi frames (ubo_flush_serial), so
@@ -4351,6 +4408,7 @@ static void tc_ubo_flush_frame(void)
     if (s_tc.ubo_flush_serial == fs) return;
     const int hd_avail = tc_hd_flush(fs);
     if ((float)hd_avail < s_tc.sel.g.hd_lad[2]) s_tc.sel.g.hd_lad[2] = (float)hd_avail;
+    tc_store_poison();
     rhi_ubo_write(s_tc.ubo, 0, &s_tc.sel.g, sizeof(s_tc.sel.g));
     rhi_ubo_write(s_tc.ubo, 1, s_tc.sel.sec, sizeof(s_tc.sel.sec));
     s_tc.ubo_flush_serial = fs;
@@ -4541,16 +4599,23 @@ void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
  * stage of each family draws every drawn vertex of the selected state as a
  * point at a pixel its element addresses (terrain.vert rb_emit), once with
  * its gl_Position bits and once with its readback key, into one RGBA32_UINT
- * target the harness pairs on the host (tools/terrain_readback.py). */
+ * target the harness pairs on the host (tools/terrain_readback.py). Under
+ * OPENPETE_TERRAIN_STORE_CHECK (tc_store_check) the one draw writes the
+ * vertex's store-read record to the key's pixel instead. */
 
 /* The TERRAIN_READBACK stages per arena family (k_tc_vert order): row 0 on
- * the shipped stage, row 1 on the TERRAIN_SECDELTA control. */
-static const char *const k_tc_vert_rb[2][OPENPETE_MATERIAL_TER_VARIANTS] = {
+ * the shipped stage, row 1 on the TERRAIN_SECDELTA control, row 2 on the
+ * TERRAIN_FETCH_FIRST control (the plain stage fetches nothing ahead of the
+ * sector test and has no such twin). */
+enum { TC_RB_ROW_SHIPPED, TC_RB_ROW_SECDELTA, TC_RB_ROW_FETCH_FIRST, TC_RB_ROWS };
+static const char *const k_tc_vert_rb[TC_RB_ROWS][OPENPETE_MATERIAL_TER_VARIANTS] = {
     { "terrain_rb.vert.spv", "terrain_anim_rb.vert.spv", "terrain_near_rb.vert.spv",
       "terrain_cells_anim_rb.vert.spv", "terrain_cells_near_rb.vert.spv" },
     { "terrain_ctlrb.vert.spv", "terrain_anim_ctlrb.vert.spv",
       "terrain_near_ctlrb.vert.spv", "terrain_cells_anim_ctlrb.vert.spv",
       "terrain_cells_near_ctlrb.vert.spv" },
+    { "terrain_rb.vert.spv", "terrain_anim_ffrb.vert.spv", "terrain_near_ffrb.vert.spv",
+      "terrain_cells_anim_ffrb.vert.spv", "terrain_cells_near_ffrb.vert.spv" },
 };
 #define TC_RB_W      4096u      /* target width; terrain.vert RB_W */
 #define TC_RB_HMAX   16384u     /* tallest target */
@@ -4565,6 +4630,7 @@ typedef struct {
     rhi_texture   *rt;
     uint32_t       h;           /* the target's height */
     int            armed;       /* recorded and not yet read */
+    int            store;       /* records the store-read pass, not position and key */
     uint32_t       elems;       /* elements laid out */
     int            n;
     tc_rb_entry    ent[TC_RB_MAXENT];
@@ -4572,7 +4638,9 @@ typedef struct {
 
 static struct {
     int            on;          /* -1 unread, else the latched switch */
-    rhi_pipeline  *pipe[OPENPETE_MATERIAL_TER_VARIANTS];
+    /* Per row, since the near-cut census and the readback may record
+     * through different rows in one session. */
+    rhi_pipeline  *pipe[TC_RB_ROWS][OPENPETE_MATERIAL_TER_VARIANTS];
     int            row;         /* k_tc_vert_rb row of the recording */
     tc_rb_rec      rec;         /* the OPENPETE_TERRAIN_READBACK recording */
 } s_tc_rb = { .on = -1 };
@@ -4602,7 +4670,7 @@ static int tc_arena_family(int arena)
  * @return The pipeline, or NULL when it failed to build. */
 static rhi_pipeline *tc_rb_pipe(int fam, int row)
 {
-    if (s_tc_rb.pipe[fam]) return s_tc_rb.pipe[fam];
+    if (s_tc_rb.pipe[row][fam]) return s_tc_rb.pipe[row][fam];
     const int anim = fam == TC_V_ANIM || fam == TC_V_CELLS_ANIM;
     const int near = fam == TC_V_NEAR || fam == TC_V_CELLS_NEAR;
     const rhi_pipeline_desc d = {
@@ -4613,8 +4681,8 @@ static rhi_pipeline *tc_rb_pipe(int fam, int row)
         .pair_set7 = true, .tex_ssbo_set2 = true, .push_const_size = sizeof(tc_pc),
         .topology = RHI_TOPOLOGY_POINT_LIST, .color_format = RHI_COLOR_FORMAT_RGBA32_UINT,
     };
-    s_tc_rb.pipe[fam] = rhi_create_pipeline(s_tc.dev, &d);
-    return s_tc_rb.pipe[fam];
+    s_tc_rb.pipe[row][fam] = rhi_create_pipeline(s_tc.dev, &d);
+    return s_tc_rb.pipe[row][fam];
 }
 
 /** @brief Lay out the drawn arena buffers of the selected state in a recording's target.
@@ -4665,10 +4733,13 @@ static int tc_rb_target(tc_rb_rec *r, uint64_t need)
     return r->rt != NULL;
 }
 
-/** @brief Return whether the readback runs: OPENPETE_TERRAIN_READBACK set and not "0".
- * @return The k_tc_vert_rb row (the k_tc_vert row selected), or -1 when the readback is off. */
+/** @brief Return the stage row the readback records with: under the store check or OPENPETE_TERRAIN_READBACK set and not "0".
+ * @return The k_tc_vert_rb row (the store check's, else the k_tc_vert row selected), or -1 when the readback is off. */
 static int tc_rb_row(void)
 {
+    const int store = tc_store_check();
+    if (store != TC_STORE_OFF)
+        return store == TC_STORE_CONTROL ? TC_RB_ROW_FETCH_FIRST : TC_RB_ROW_SHIPPED;
     if (s_tc_rb.on < 0) {
         const char *e = op_envrow_get("OPENPETE_TERRAIN_READBACK");
         s_tc_rb.on = e && *e && *e != '0';
@@ -4676,18 +4747,19 @@ static int tc_rb_row(void)
     return s_tc_rb.on ? tc_stage_row() : -1;
 }
 
-/** @brief Draw one laid-out buffer twice, position pass then key pass.
+/** @brief Draw one laid-out buffer: the position pass then the key pass, or the store check's one pass.
  * @param e The buffer's layout entry.
  * @param clip The screen-to-clip mapping.
- * @param h The target's height. */
-static void tc_rb_draw_entry(const tc_rb_entry *e, const openpete_tercache_clip *clip, uint32_t h)
+ * @param r The recording: its target height and which passes it takes. */
+static void tc_rb_draw_entry(const tc_rb_entry *e, const openpete_tercache_clip *clip,
+                             const tc_rb_rec *r)
 {
     tc_pc pc;
     tc_pc_fill(&pc, 0, clip);
     pc.pad_[1] = (int32_t)e->base;
-    pc.pad_[2] = (int32_t)(e->per | (h << 8));
-    for (int mode = 0; mode < 2; mode++) {
-        pc.pad_[0] = mode;
+    pc.pad_[2] = (int32_t)(e->per | (r->h << 8));
+    for (int mode = r->store ? 2 : 0; mode < (r->store ? 3 : 2); mode++) {
+        pc.pad_[0] = mode;   /* terrain.vert rb_emit */
         tc_draw_buf((int)e->arena, (int)e->buf, &s_tc.arena[e->arena].buf[e->buf], &pc);
     }
 }
@@ -4707,8 +4779,9 @@ static void tc_rb_free(rhi_device *dev)
 {
     tc_rb_rec_free(dev, &s_tc_rb.rec);
     tc_rb_rec_free(dev, &s_tc_nc);
-    for (int i = 0; i < OPENPETE_MATERIAL_TER_VARIANTS; i++)
-        if (s_tc_rb.pipe[i]) rhi_destroy_pipeline(dev, s_tc_rb.pipe[i]);
+    for (int r = 0; r < TC_RB_ROWS; r++)
+        for (int i = 0; i < OPENPETE_MATERIAL_TER_VARIANTS; i++)
+            if (s_tc_rb.pipe[r][i]) rhi_destroy_pipeline(dev, s_tc_rb.pipe[r][i]);
     memset(&s_tc_rb, 0, sizeof s_tc_rb);
     s_tc_rb.on = -1;
 }
@@ -4742,7 +4815,7 @@ static int tc_rb_record(tc_rb_rec *r, int near_only, int row, const openpete_ter
             if (tc_bind_draw_inputs(vram, NULL) != 0) continue;
             bound = fam;
         }
-        tc_rb_draw_entry(e, clip, r->h);
+        tc_rb_draw_entry(e, clip, r);
     }
     s_tc_mat_pass = mat_was;
     s_tc_rb_drawing = 0;
@@ -4772,6 +4845,7 @@ int openpete_tercache_readback_record(const openpete_tercache_clip *clip, rhi_te
 {
     const int row = tc_rb_row();
     if (row < 0 || !s_tc.ready || !s_tc.draw_open || !s_tc.ubo || !clip) return 0;
+    s_tc_rb.rec.store = tc_store_check() != TC_STORE_OFF;
     if (!tc_rb_record(&s_tc_rb.rec, 0, row, clip, vram)) {
         fprintf(stderr, "[tc-readback] %u elements exceed the %ux%u target\n",
                 s_tc_rb.rec.elems, TC_RB_W, TC_RB_HMAX);
@@ -4780,6 +4854,9 @@ int openpete_tercache_readback_record(const openpete_tercache_clip *clip, rhi_te
     s_tc_rb.row = row + 1;
     fprintf(stderr, "[tc-readback] recorded buffers=%d elements=%u target=%ux%u row=%d\n",
             s_tc_rb.rec.n, s_tc_rb.rec.elems, TC_RB_W, s_tc_rb.rec.h, s_tc_rb.row);
+    if (s_tc_rb.rec.store)
+        fprintf(stderr, "[tc-store] mode=%d poisoned_slots=%d\n", tc_store_check(),
+                s_tc.store_poisoned);
     return 1;
 }
 

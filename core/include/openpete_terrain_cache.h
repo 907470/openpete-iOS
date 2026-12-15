@@ -1195,7 +1195,12 @@ void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
  * element e of a buffer whose base is b owns pixels 2(b + e) (the bits of
  * its gl_Position) and 2(b + e) + 1 (its readback key, with the sector slot
  * in bits 8-16 of the fourth word); a killed vertex
- * writes neither and reads back zero. Must be called inside a frame,
+ * writes neither and reads back zero. OPENPETE_TERRAIN_STORE_CHECK (1 the
+ * shipped stages, 2 the fetch-before-test control; software rasterizer
+ * only) turns the recording on too, poisons the store units of the state's
+ * undrawn sectors, and has every vertex, killed ones included, write its
+ * store-read record (terrain.vert rb_store) to the key's pixel and nothing
+ * to the position's. Must be called inside a frame,
  * outside any render pass; openpete_tercache_readback_write reads the
  * target once that frame is submitted.
  * @param clip The screen-to-clip mapping the positions are computed under.
@@ -1207,7 +1212,8 @@ int  openpete_tercache_readback_record(const openpete_tercache_clip *clip,
  *
  * Waits the device idle and reads the target back. The file holds the
  * magic "TCRB", the words version (1), target width, target height, entry
- * count and stage row (1 the shipped stage, 2 the per-sector control), one entry of
+ * count and stage row (1 the shipped stage, 2 the per-sector control, 3 the
+ * fetch-before-test control), one entry of
  * five words per drawn arena buffer (arena, buffer, element base, element
  * count, cell vertices per record or 0), then the texels of the first
  * 2 x (elements) pixels, four 32-bit words each, all little-endian.

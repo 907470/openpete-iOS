@@ -1,0 +1,22 @@
+# terrain-store-reads.manifest - camera routes for the store-read check of the
+# retained-terrain vertex stage (tests/harness/check_terrain_store_reads.sh).
+#
+# One row per kind of sector store unit:
+#   <level> | <freecam path> | <capture VBL> | <kind>
+#   level  a --skip-to-level name
+#   path   a --freecam-path spec
+#   kind   coltab (the sector's colour table) or ring (its position ring): the
+#          kind whose undrawn records the row is there to reach
+#
+# The stage runs on an undrawn record only when its sector was baked while in
+# view and the camera has turned away since, so a route moves first and then
+# holds one pose through repeated waypoints. The capture falls inside the
+# hold, where the counts do not change from VBL to VBL.
+#
+# coltab, Icy Flight: 4 cell records of 3 sectors in the near-cell arenas, the
+# same at every 20th VBL from 1920 to 2500. The level holds no position-ring
+# sector.
+icy_flight | ticks=30;73706,51002,9390,2944,86;118232,88891,21989,2496,128;109711,58907,17941,256,297;114646,55379,15056,3200,260;94383,80663,23330,3584,257;93703,77332,23224,3654,250;93703,77332,23224,3654,250;93703,77332,23224,3654,250;93703,77332,23224,3654,250;93703,77332,23224,3654,250;93703,77332,23224,3654,250;93703,77332,23224,3654,250;93703,77332,23224,3654,250;93703,77332,23224,3654,250;93703,77332,23224,3654,250;93703,77332,23224,3654,250;93703,77332,23224,3654,250 | 2200 | coltab
+# ring, Twilight Harbor: 271 triangles of 3 sectors in the anim arena of the
+# subtractive class, the same at VBLs 2000, 2100 and 2300.
+twilight_harbor | ticks=30;36864,100352,10050,0,100;36864,100352,10050,3072,100;36864,100352,10050,0,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100;36864,100352,10050,1024,100 | 2100 | ring
