@@ -1550,10 +1550,13 @@ uint coltab_lerp(uint prev, uint cur)
  * entry sector slot's state names (gp.w), at the colour alpha: the header
  * word (LP count | HP count << 16), then the current LP, near and far
  * arrays, then the previous three - the word the walk reads from the
- * sector's lerped colour copy. */
+ * sector's lerped colour copy. A sector whose state names no entry reads
+ * none and gives black. */
 uint coltab_col(uint slot, int arr, uint idx)
 {
-    uint b = floatBitsToUint(s.sec[slot].gp.w) * 6u;
+    uint unit = floatBitsToUint(s.sec[slot].gp.w);
+    if (unit == PREV_REC_NONE) return 0u;
+    uint b = unit * 6u;
     uint h = prevRec.w[b];
     uint nLp = h & 0xFFFFu, nHp = h >> 16;
     uint off = arr == 0 ? 0u : (arr == 1 ? nLp : nLp + nHp);
@@ -2087,11 +2090,33 @@ bool cells_fetch() {
 }
 #endif
 
+/* Whether the sector state draws the face whose flags are ff: the sector is
+ * drawn, its flags pick this stage's chunk set (a slot holds the plain and
+ * the near-variant one, and draws exactly one), and the face's chunk
+ * generation is the slot's published one. A rebuilt sector's old chunk keeps
+ * drawing for presents whose (lagged) state still names the old generation;
+ * the new chunk waits its turn. A draw also covers faces of sectors its
+ * state does not draw, and only a drawn sector's state words (gp.w, gq.w)
+ * and records name live store units, so no fetch reads the previous-tick
+ * store before this holds. */
+bool sector_draws(uint ff)
+{
+    uint sf = floatBitsToUint(s.sec[ff & FF_SLOT_MASK].o.w);
+#ifdef TERRAIN_NEAR
+    bool set = (sf & SF_NEARVAR) != 0u;
+#else
+    bool set = (sf & SF_NEARVAR) == 0u;
+#endif
+    return (sf & SF_DRAWN) != 0u && set && ((ff >> 29) & 7u) == ((sf >> 12) & 7u);
+}
+
 void main()
 {
     vRim = 0u;
 #ifdef TERRAIN_CELLS
-    if (!cells_fetch()) { kill_vert(); return; }
+    if (!sector_draws(inCellCB.z) || !cells_fetch()) { kill_vert(); return; }
+#else
+    if (!sector_draws(inFaceFlags)) { kill_vert(); return; }
 #endif
 #ifdef TERRAIN_RINGV
     vert_fetch();
@@ -2134,19 +2159,6 @@ void main()
            != (ist ? (tsub & 1) != 0 : is4 && ((cell ^ (cell >> 2)) & 1) != 0);
     ctl_alt = is4 && ctl_rev;
 #endif
-
-    if ((sf & SF_DRAWN) == 0u) { kill_vert(); return; }
-    /* Plain vs near-variant chunk sets: a slot holds both, and the sector's
-     * per-present flags pick exactly one, so a sector never draws twice. */
-#ifdef TERRAIN_NEAR
-    if ((sf & SF_NEARVAR) == 0u) { kill_vert(); return; }
-#else
-    if ((sf & SF_NEARVAR) != 0u) { kill_vert(); return; }
-#endif
-    /* Chunk generation vs the published slot generation: a rebuilt sector's
-     * old chunk keeps drawing for presents whose (lagged) state still names
-     * the old generation; the new chunk waits its turn. */
-    if (((ff >> 29) & 7u) != ((sf >> 12) & 7u)) { kill_vert(); return; }
 
     /* Material pass: one pass per resolved member over the same arena,
      * each keeping only the faces whose resolution class maps to it. The
