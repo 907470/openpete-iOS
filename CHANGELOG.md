@@ -26,7 +26,7 @@ openpete.com; the changelog page of the shipped docs makes it relative.
 
 ## Unreleased
 
-## v0.5.0 - 2026-12-14 (Current)
+## v0.5.0 - 2026-12-15 (Current)
 
 ### General
 
