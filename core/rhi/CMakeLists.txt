@@ -234,17 +234,21 @@ endforeach()
 # selects them. <variant>_ffrb.vert: the readback stages with
 # TERRAIN_FETCH_FIRST, the positive control of the store-read check
 # (OPENPETE_TERRAIN_STORE_CHECK=2): the sector test runs after the fetches.
-# <variant>_dspec.vert: the stock stages with
-# TERRAIN_DEPTH_SPEC, the depth convention from specialization constant 0
-# instead of the push constant; shipped as the stock pipelines' whole-create
-# stage (rhi_pipeline_desc.vert_spv_whole), which the background optimized
-# pipelines compile. All go through the same SSA passes: the NVIDIA
-# memory-form fault is a property of the stage's form.
+# <variant>_dspec.vert, _dspec_fill.vert, _dspec_key.vert: the stock stages
+# with TERRAIN_DEPTH_SPEC, the depth convention from specialization constant
+# 0 instead of the push constant, and TERRAIN_PASS, the one pass_sel the
+# pipeline draws with (0, 1 and 2) instead of the push constant's; shipped as
+# the stock pipelines' whole-create stages (rhi_pipeline_desc.vert_spv_whole),
+# which the background optimized pipelines compile. A cell record draws no
+# hole fill and has no _dspec_fill stage. All go through the same SSA
+# passes: the NVIDIA memory-form fault is a property of the stage's form.
 foreach(vv plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
            plain:rb anim:rb near:rb cells_near:rb cells_anim:rb
            plain:ctl:rb anim:ctl:rb near:ctl:rb cells_near:ctl:rb cells_anim:ctl:rb
            anim:ff:rb near:ff:rb cells_near:ff:rb cells_anim:ff:rb
-           plain:dspec anim:dspec near:dspec cells_near:dspec cells_anim:dspec)
+           plain:dspec anim:dspec near:dspec cells_near:dspec cells_anim:dspec
+           plain:dspec_fill anim:dspec_fill near:dspec_fill
+           plain:dspec_key anim:dspec_key near:dspec_key cells_near:dspec_key cells_anim:dspec_key)
     string(REPLACE ":" ";" vp "${vv}")
     list(GET vp 0 v)
     set(defs "")
@@ -261,9 +265,15 @@ foreach(vv plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
         list(APPEND defs --define-macro TERRAIN_READBACK=1)
         set(sfx ${sfx}rb)
     endif()
-    if(vv MATCHES ":dspec$")
-        list(APPEND defs --define-macro TERRAIN_DEPTH_SPEC=1)
-        set(sfx dspec)
+    if(vv MATCHES ":(dspec.*)$")
+        set(sfx ${CMAKE_MATCH_1})
+        set(pass 0)
+        if(sfx STREQUAL "dspec_fill")
+            set(pass 1)
+        elseif(sfx STREQUAL "dspec_key")
+            set(pass 2)
+        endif()
+        list(APPEND defs --define-macro TERRAIN_DEPTH_SPEC=1 --define-macro TERRAIN_PASS=${pass})
     endif()
     if(v STREQUAL "plain")
         set(name terrain_${sfx})

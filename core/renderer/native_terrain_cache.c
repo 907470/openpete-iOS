@@ -1202,16 +1202,27 @@ int openpete_tercache_faceid(void)
     return s_on;
 }
 
-/* The shipped stages compiled with TERRAIN_DEPTH_SPEC (k_tc_vert order):
- * the depth convention from specialization constant 0, fixed per pipeline,
- * in place of the push-constant select. A pipeline linked from libraries
- * shares one k_tc_vert pre-rasterization library across both depth classes;
- * its background optimization, and every whole create, compiles this stage
+/* The pass a terrain pipeline draws (terrain.vert pass_sel): the colour and
+ * pre-pass draws of every face, the hole fill, the key image. */
+enum { TC_PASS_WORLD, TC_PASS_FILL, TC_PASS_KEY, TC_PASS_N };
+
+/* The shipped stages compiled with TERRAIN_DEPTH_SPEC and TERRAIN_PASS
+ * (k_tc_vert order): the depth convention from specialization constant 0 and
+ * the pass as a constant, both fixed per pipeline, in place of the
+ * push-constant selects. A pipeline linked from libraries shares one
+ * k_tc_vert pre-rasterization library across depth classes and passes; its
+ * background optimization, and every whole create, compiles this stage
  * instead (rhi_pipeline_desc.vert_spv_whole), so the optimized pipeline
- * carries no select. */
-static const char *const k_tc_vert_dspec[OPENPETE_MATERIAL_TER_VARIANTS] = {
-    "terrain_dspec.vert.spv", "terrain_anim_dspec.vert.spv", "terrain_near_dspec.vert.spv",
-    "terrain_cells_anim_dspec.vert.spv", "terrain_cells_near_dspec.vert.spv",
+ * carries neither select nor another pass's code. A cell record draws no
+ * hole fill. */
+static const char *const k_tc_vert_dspec[TC_PASS_N][OPENPETE_MATERIAL_TER_VARIANTS] = {
+    { "terrain_dspec.vert.spv", "terrain_anim_dspec.vert.spv", "terrain_near_dspec.vert.spv",
+      "terrain_cells_anim_dspec.vert.spv", "terrain_cells_near_dspec.vert.spv" },
+    { "terrain_dspec_fill.vert.spv", "terrain_anim_dspec_fill.vert.spv",
+      "terrain_near_dspec_fill.vert.spv", NULL, NULL },
+    { "terrain_dspec_key.vert.spv", "terrain_anim_dspec_key.vert.spv",
+      "terrain_near_dspec_key.vert.spv", "terrain_cells_anim_dspec_key.vert.spv",
+      "terrain_cells_near_dspec_key.vert.spv" },
 };
 
 /** @brief Return the selected row's vertex stage of an arena family.
@@ -1228,10 +1239,11 @@ static const char *tc_vert(int v)
  * Row 0 takes k_tc_vert_dspec; the diagnostic row 1 has no specialized
  * twin and keeps its select in every create.
  * @param v The family, a TC_V_* value.
+ * @param pass The pass the pipeline draws, a TC_PASS_* value.
  * @return The stage's SPIR-V name, or NULL. */
-static const char *tc_vert_whole(int v)
+static const char *tc_vert_whole(int v, int pass)
 {
-    return tc_stage_row() == 0 ? k_tc_vert_dspec[v] : NULL;
+    return tc_stage_row() == 0 ? k_tc_vert_dspec[pass][v] : NULL;
 }
 
 /** @brief Build one cell-record pipeline set, one pipeline per TC_CP_* slot.
@@ -1249,7 +1261,8 @@ static void tc_make_cell_pipes(rhi_device *dev, int anim, rhi_pipeline *out[TC_C
 {
     const int v = anim ? TC_V_CELLS_ANIM : TC_V_CELLS_NEAR;
     const rhi_pipeline_desc base = {
-        .vert_spv = tc_vert(v), .vert_spv_whole = tc_vert_whole(v), .frag_spv = "terrain.frag.spv",
+        .vert_spv = tc_vert(v), .vert_spv_whole = tc_vert_whole(v, TC_PASS_WORLD),
+        .frag_spv = "terrain.frag.spv",
         .blend = RHI_BLEND_NONE, .depth_test = true,
         .terrain_pipeline = true, .terrain_cells = true, .tex_ssbo_set2 = true,
         .terrain_anim = anim != 0, .terrain_near = anim == 0,
@@ -1266,6 +1279,7 @@ static void tc_make_cell_pipes(rhi_device *dev, int anim, rhi_pipeline *out[TC_C
     d[TC_CP_PREPASS].blend = RHI_BLEND_ALPHA;
     d[TC_CP_PREPASS].depth_class = RHI_DEPTH_FORWARD;
     d[TC_CP_KEY].frag_spv = "terrain_key_cache.frag.spv";
+    d[TC_CP_KEY].vert_spv_whole = tc_vert_whole(v, TC_PASS_KEY);
     d[TC_CP_KEY].depth_class = RHI_DEPTH_FORWARD;
     for (int i = 0; i < TC_CP_N; i++) tc_pipe(dev, &d[i], &out[i]);
 }
@@ -1309,7 +1323,7 @@ static void tc_make_blend_pipes(rhi_device *dev, const rhi_pipeline_desc *base,
 static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
 {
     const rhi_pipeline_desc world_desc = {
-        .vert_spv = tc_vert(TC_V_PLAIN), .vert_spv_whole = tc_vert_whole(TC_V_PLAIN),
+        .vert_spv = tc_vert(TC_V_PLAIN), .vert_spv_whole = tc_vert_whole(TC_V_PLAIN, TC_PASS_WORLD),
         .frag_spv = "terrain.frag.spv",
         .blend = RHI_BLEND_NONE, .depth_test = true,
         .terrain_pipeline = true, .pair_set7 = true, .tex_ssbo_set2 = true,
@@ -1322,6 +1336,7 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     tc_pipe(dev, &d, &ps->pipe_world_mark);
     tc_make_blend_pipes(dev, &world_desc, ps->pipe_bl);
     d = world_desc; d.stencil = RHI_STENCIL_TEST_ZERO;
+    d.vert_spv_whole = tc_vert_whole(TC_V_PLAIN, TC_PASS_FILL);
     tc_pipe(dev, &d, &ps->pipe_fill);
     /* Pre-pass pair: the WORLD faces write their footprint depth and blend
      * their packed depth into colour (the occlusion grid's source) at alpha
@@ -1332,8 +1347,10 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     tc_pipe(dev, &d, &ps->pipe_prepass);
     d.blend = RHI_BLEND_NONE;
     d.frag_spv = "terrain_prepass.frag.spv"; d.color_write_off = true;
+    d.vert_spv_whole = tc_vert_whole(TC_V_PLAIN, TC_PASS_FILL);
     tc_pipe(dev, &d, &ps->pipe_prepass_depth);
     d = world_desc; d.frag_spv = "terrain_key_cache.frag.spv";
+    d.vert_spv_whole = tc_vert_whole(TC_V_PLAIN, TC_PASS_KEY);
     d.depth_class = RHI_DEPTH_FORWARD;
     tc_pipe(dev, &d, &ps->pipe_key);
     /* Anim variants: identical state, the anim vertex stage + the
@@ -1341,7 +1358,7 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
      * sectors' LP hole-fill backing; a poly-anim sector never publishes
      * SF_FILLLP, so the vertex stage kills its LP in that pass. */
     const rhi_pipeline_desc anim_desc = {
-        .vert_spv = tc_vert(TC_V_ANIM), .vert_spv_whole = tc_vert_whole(TC_V_ANIM),
+        .vert_spv = tc_vert(TC_V_ANIM), .vert_spv_whole = tc_vert_whole(TC_V_ANIM, TC_PASS_WORLD),
         .frag_spv = "terrain.frag.spv",
         .blend = RHI_BLEND_NONE, .depth_test = true,
         .terrain_pipeline = true, .terrain_anim = true, .pair_set7 = true,
@@ -1358,17 +1375,20 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     tc_pipe(dev, &d, &ps->pipe_a_prepass);
     d.blend = RHI_BLEND_NONE;
     d.frag_spv = "terrain_prepass.frag.spv"; d.color_write_off = true;
+    d.vert_spv_whole = tc_vert_whole(TC_V_ANIM, TC_PASS_FILL);
     tc_pipe(dev, &d, &ps->pipe_a_prepass_depth);
     d = anim_desc; d.frag_spv = "terrain_key_cache.frag.spv";
+    d.vert_spv_whole = tc_vert_whole(TC_V_ANIM, TC_PASS_KEY);
     d.depth_class = RHI_DEPTH_FORWARD;
     tc_pipe(dev, &d, &ps->pipe_a_key);
     d = anim_desc; d.stencil = RHI_STENCIL_TEST_ZERO;
+    d.vert_spv_whole = tc_vert_whole(TC_V_ANIM, TC_PASS_FILL);
     tc_pipe(dev, &d, &ps->pipe_a_fill);
     /* Near variants: identical state, the clip-fan vertex stage + the
      * binding-1 member-context twin. Includes FILL - near sectors keep the
      * LP hole-fill backing (unlike poly-anim, which is excluded from it). */
     const rhi_pipeline_desc near_desc = {
-        .vert_spv = tc_vert(TC_V_NEAR), .vert_spv_whole = tc_vert_whole(TC_V_NEAR),
+        .vert_spv = tc_vert(TC_V_NEAR), .vert_spv_whole = tc_vert_whole(TC_V_NEAR, TC_PASS_WORLD),
         .frag_spv = "terrain.frag.spv",
         .blend = RHI_BLEND_NONE, .depth_test = true,
         .terrain_pipeline = true, .terrain_near = true, .pair_set7 = true,
@@ -1381,14 +1401,17 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     tc_pipe(dev, &d, &ps->pipe_n_world_mark);
     tc_make_blend_pipes(dev, &near_desc, ps->pipe_n_bl);
     d = near_desc; d.stencil = RHI_STENCIL_TEST_ZERO;
+    d.vert_spv_whole = tc_vert_whole(TC_V_NEAR, TC_PASS_FILL);
     tc_pipe(dev, &d, &ps->pipe_n_fill);
     d = near_desc; d.frag_spv = "terrain_prepass_cutout.frag.spv";
     d.blend = RHI_BLEND_ALPHA; d.depth_class = RHI_DEPTH_FORWARD;
     tc_pipe(dev, &d, &ps->pipe_n_prepass);
     d.blend = RHI_BLEND_NONE;
     d.frag_spv = "terrain_prepass.frag.spv"; d.color_write_off = true;
+    d.vert_spv_whole = tc_vert_whole(TC_V_NEAR, TC_PASS_FILL);
     tc_pipe(dev, &d, &ps->pipe_n_prepass_depth);
     d = near_desc; d.frag_spv = "terrain_key_cache.frag.spv";
+    d.vert_spv_whole = tc_vert_whole(TC_V_NEAR, TC_PASS_KEY);
     d.depth_class = RHI_DEPTH_FORWARD;
     tc_pipe(dev, &d, &ps->pipe_n_key);
 
@@ -4148,7 +4171,7 @@ void *openpete_tercache_material_pipe(void **pslot, int variant, int slot,
     rhi_pipeline_desc d;
     memset(&d, 0, sizeof(d));
     d.vert_spv = tc_vert(variant);
-    d.vert_spv_whole = tc_vert_whole(variant);
+    d.vert_spv_whole = tc_vert_whole(variant, slot == 2 ? TC_PASS_FILL : TC_PASS_WORLD);
     d.blend = RHI_BLEND_NONE;
     d.depth_test = true;
     d.terrain_pipeline = true;
@@ -5144,7 +5167,8 @@ static void tc_preview_descs(rhi_pipeline_desc d[OPTC_PREVIEW_PIPES])
     for (int i = 0; i < OPTC_PREVIEW_PIPES; i++) {
         const int st = i / OPTC_PREVIEW_CELL_CLASSES, c = i % OPTC_PREVIEW_CELL_CLASSES;
         d[i] = (rhi_pipeline_desc){
-            .vert_spv = tc_vert(k_stage[st].v), .vert_spv_whole = tc_vert_whole(k_stage[st].v),
+            .vert_spv = tc_vert(k_stage[st].v),
+            .vert_spv_whole = tc_vert_whole(k_stage[st].v, TC_PASS_WORLD),
             .frag_spv = "terrain.frag.spv",
             .blend = c ? k_tc_bl_mode[c - 1] : RHI_BLEND_NONE, .depth_write_off = c != 0,
             .depth_test = true,

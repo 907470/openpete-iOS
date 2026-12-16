@@ -2238,8 +2238,16 @@ void main()
         uint r = ist ? ((inMat.w >> 10) & 3u) : is4 ? uint(cell >> 2) : uint(subq >> 1) * 2u;
         sbase = hqv ? (((acc >> 1) + 16u * r) & 63u) : (acc >> 2);
     }
+    /* TERRAIN_PASS is the one pass_sel a whole-created pipeline draws with
+     * (native_terrain_cache.c k_tc_vert_dspec), so its stage holds no other
+     * pass's code. */
+#ifdef TERRAIN_PASS
+    const bool fillPass = TERRAIN_PASS == 1;
+    const bool keyPass  = TERRAIN_PASS == 2;
+#else
     bool fillPass = (pc.pass_sel == 1);
     bool keyPass  = (pc.pass_sel == 2);
+#endif
 #if defined(TERRAIN_SECDELTA) && defined(TERRAIN_READBACK)
     ctl_rev = ((f16 & 0x2000u) != 0u)
            != (ist ? (tsub & 1) != 0 : is4 && ((cell ^ (cell >> 2)) & 1) != 0);
