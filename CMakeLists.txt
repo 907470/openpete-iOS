@@ -1237,7 +1237,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/bench/tests/test_timing_lock.py)
     add_test(NAME bench_preflight_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/bench/tests/test_preflight.py)
-    set_tests_properties(timing_lock_selftest bench_preflight_selftest PROPERTIES LABELS "fence")
+    # The integrated-Intel release check: every reading that must not pass,
+    # the 5% limit and the panel guard's restore, on legs built in memory.
+    add_test(NAME igpu_release_check_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/bench/tests/test_igpu_release_check.py)
+    set_tests_properties(timing_lock_selftest bench_preflight_selftest igpu_release_check_selftest
+                         PROPERTIES LABELS "fence")
     # The build-directory lock: a gate waits for a running build, a build
     # waits for a running gate (and runs beside it under the bypass), gates
     # share, a build under its own gate refuses, and a gate the build runs
