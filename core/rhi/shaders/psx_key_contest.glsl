@@ -310,6 +310,14 @@ float op_drain_koff_pf(float koff, vec2 p, uvec4 t0, uvec4 t1,
     return d >= OP_DRAIN_SKIP ? OP_DRAIN_DISCARD : koff + d;
 }
 
+/* op_drain_koff_pf for a fragment whose quadrant does not fold. */
+float op_drain_koff_nofold(float koff, vec2 p, uvec4 t0, uvec4 t1)
+{
+    if (koff <= 0.25) return koff;
+    float d = op_drain_delta(p, t0, t1, OP_DRAIN_MARGIN);
+    return d >= OP_DRAIN_SKIP ? OP_DRAIN_DISCARD : koff + d;
+}
+
 /* A walked triangle's drain record. The scene vertex's rank ordinal (tag)
  * holds -(index + 1) on a triangle with one, >= 0 on every other. Record
  * `index` is four texels of the records image at row index >> 6, columns

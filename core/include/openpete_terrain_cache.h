@@ -215,6 +215,8 @@ enum {
 /* face_flags bit layout lives with rhi_terrain_vertex in rhi.h. */
 #define OPTC_SLOT_DEAD     511u
 #define OPTC_FF_TIER_LP    (1u << 9)   /* face_flags: a low-poly tier face (terrain.vert FF_TIER_LP) */
+#define OPTC_FF_QUAD       (1u << 14)  /* face_flags: a quad (terrain.vert FF_QUAD) */
+#define OPTC_FF_KEYCELLS   (1u << 21)  /* face_flags: an HP face keyed per drain sub-cell (terrain.vert FF_KEYCELLS) */
 #define OPTC_SLOTS         512
 /* Build stamps: a VBL counter, or a scene id from the eager scene ring. Scene
  * ids carry the top bit so the two spaces never collide. */

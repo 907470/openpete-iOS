@@ -210,7 +210,9 @@ _Static_assert(offsetof(tc_globals_ubo, fog) == 7 * 16 &&
 /* Draw ranges of one state: per pass class and (arena, buffer), the
  * element spans holding a chunk the state's sector flags select for that
  * class, in ascending order, adjacent spans closer than the arena's merge
- * gap joined. Class TC_RC_DRAW serves pass_sel 0 and 2, class TC_RC_FILL
+ * gap joined. A span is `nofold` only when the fold rule cleared every chunk
+ * in it (tc_chunk_never_folds); spans of different verdicts are not joined.
+ * Class TC_RC_DRAW serves pass_sel 0 and 2, class TC_RC_FILL
  * pass_sel 1 (tc_chunk_class_drawn). Built at frame_commit from the
  * builder's chunk registry. n < 0 means no list (a build still open, or
  * more spans than TC_RANGE_MAX): the state draws every buffer's whole
@@ -218,10 +220,11 @@ _Static_assert(offsetof(tc_globals_ubo, fog) == 7 * 16 &&
  * member here: tc_state_copy copies only the n spans in use. */
 #define TC_RANGE_MAX 4096
 enum { TC_RC_DRAW, TC_RC_FILL, TC_RC_N };
+typedef struct { uint32_t first, count : 31, nofold : 1; } tc_range;
 typedef struct {
     int      n;
     uint16_t off[TC_RC_N][OPTC_ARENA_COUNT * TC_BUF_SLOTS + 1]; /* first span of (class, arena, buf) */
-    tc_span  r[TC_RANGE_MAX];
+    tc_range r[TC_RANGE_MAX];
 } tc_ranges;
 
 typedef struct {
@@ -255,6 +258,8 @@ typedef struct {
     uint16_t slot;
     uint8_t  gen, uniform;
     uint8_t  lp;                      /* the elements are low-poly tier faces */
+    uint8_t  folds;                   /* holds faces whose quadrants may fold (tc_chunk_fold_bounds) */
+    int16_t  lo[3], hi[3];            /* sector-local x4 bounds of those faces' corners */
 } tc_chunk;
 
 /* Builder-owned chunk registry of one arena buffer, sorted by `first`. */
@@ -281,6 +286,9 @@ typedef struct {
     rhi_pipeline *pipe_prepass;       /* pre-pass WORLD: footprint depth, packed depth blended into colour where it paints */
     rhi_pipeline *pipe_prepass_depth; /* pre-pass hole fill: depth only (colour off) */
     rhi_pipeline *pipe_key;           /* og OT-key emit (pass_sel 2)          */
+    /* The plain family's colour and key pipelines without the fold data
+     * (TC_FRAG_NOFOLD), for spans and arenas that hold no folded quadrant. */
+    rhi_pipeline *pipe_world_nf, *pipe_world_mark_nf, *pipe_key_nf;
     /* terrain_anim variants (binding-1 prev twin + vertex-stage lerp). */
     rhi_pipeline *pipe_a_world, *pipe_a_world_mark;
     rhi_pipeline *pipe_a_bl[TC_BL_N];
@@ -325,6 +333,10 @@ static struct {
     tc_arena      arena[OPTC_ARENA_COUNT];
     rhi_ubo      *ubo;                /* block 0 = globals, block 1 = sectors */
     tc_pipe_set   ps;                 /* the pipelines (tc_make_pipes)        */
+    /* The pass's plain-family pipelines with and without the fold data, and
+     * the one bound (tc_fold_bind); all NULL outside the stock world and key
+     * draws. */
+    struct { rhi_pipeline *fold, *nofold, *bound; } twin;
     uint32_t      cell_draws;         /* cell-arena buffer draws (census)     */
     uint64_t      cell_instances;     /* records in those buffers' high-water
                                        * ranges                               */
@@ -1143,12 +1155,23 @@ void openpete_tercache_hold_counts(unsigned *takes, unsigned *misses, unsigned *
     if (drops) *drops = s_tc.hold_drops;
 }
 
+/* The colour and key fragment stages, each with the fold data (the fold
+ * corners and position of a folded drain quadrant, psx_key_contest.glsl) and
+ * without. Only a 2x2 vertex of an opaque high-poly quad carries fold data
+ * (terrain.vert vKn0), and the bake puts those in the opaque vertex arenas
+ * alone: the low-poly and blend arenas and the cell records take the stages
+ * without it. */
+#define TC_FRAG            "terrain.frag.spv"
+#define TC_FRAG_NOFOLD     "terrain_nofold.frag.spv"
+#define TC_FRAG_KEY        "terrain_key_cache.frag.spv"
+#define TC_FRAG_KEY_NOFOLD "terrain_key_cache_nofold.frag.spv"
+
 /** @brief Create one cache pipeline into its slot: now, or at the end of the caller's open pipeline batch.
  *
  * The create is the one rhi_create_pipeline makes; the slot is NULL until
  * it installs, and stays NULL when it fails. Under OPENPETE_TERRAIN_FACEID a
- * colour pipeline (fragment stage terrain.frag) takes terrain_faceid.frag
- * with blending off; its vertex stage, layout and every other state stay
+ * colour pipeline (fragment stage terrain.frag, with or without the fold
+ * data) takes terrain_faceid.frag with blending off; its vertex stage, layout and every other state stay
  * the shipped pipeline's.
  * @param dev Device.
  * @param d Pipeline description, copied.
@@ -1156,7 +1179,8 @@ void openpete_tercache_hold_counts(unsigned *takes, unsigned *misses, unsigned *
 static void tc_pipe(rhi_device *dev, const rhi_pipeline_desc *d, rhi_pipeline **out)
 {
     rhi_pipeline_desc dd = *d;
-    if (openpete_tercache_faceid() && dd.frag_spv && strcmp(dd.frag_spv, "terrain.frag.spv") == 0) {
+    if (openpete_tercache_faceid() && dd.frag_spv &&
+        (strcmp(dd.frag_spv, TC_FRAG) == 0 || strcmp(dd.frag_spv, TC_FRAG_NOFOLD) == 0)) {
         dd.frag_spv = "terrain_faceid.frag.spv";
         dd.blend = RHI_BLEND_NONE;
     }
@@ -1248,7 +1272,7 @@ static const char *tc_vert_whole(int v, int pass)
 
 /** @brief Build one cell-record pipeline set, one pipeline per TC_CP_* slot.
  *
- * The slots share terrain.frag and depth test and differ as the world
+ * The slots share TC_FRAG_NOFOLD and depth test and differ as the world
  * pipelines do: stencil MARK, the four blend equations with depth writes
  * off, the depth prepass, and the OT-key emit. Cell records draw no hole
  * fill, so the set holds no colour-off prepass slot. Each create is
@@ -1262,7 +1286,7 @@ static void tc_make_cell_pipes(rhi_device *dev, int anim, rhi_pipeline *out[TC_C
     const int v = anim ? TC_V_CELLS_ANIM : TC_V_CELLS_NEAR;
     const rhi_pipeline_desc base = {
         .vert_spv = tc_vert(v), .vert_spv_whole = tc_vert_whole(v, TC_PASS_WORLD),
-        .frag_spv = "terrain.frag.spv",
+        .frag_spv = TC_FRAG_NOFOLD,
         .blend = RHI_BLEND_NONE, .depth_test = true,
         .terrain_pipeline = true, .terrain_cells = true, .tex_ssbo_set2 = true,
         .terrain_anim = anim != 0, .terrain_near = anim == 0,
@@ -1278,7 +1302,7 @@ static void tc_make_cell_pipes(rhi_device *dev, int anim, rhi_pipeline *out[TC_C
     d[TC_CP_PREPASS].frag_spv = "terrain_prepass_cutout.frag.spv";   /* colour = packed depth */
     d[TC_CP_PREPASS].blend = RHI_BLEND_ALPHA;
     d[TC_CP_PREPASS].depth_class = RHI_DEPTH_FORWARD;
-    d[TC_CP_KEY].frag_spv = "terrain_key_cache.frag.spv";
+    d[TC_CP_KEY].frag_spv = TC_FRAG_KEY_NOFOLD;
     d[TC_CP_KEY].vert_spv_whole = tc_vert_whole(v, TC_PASS_KEY);
     d[TC_CP_KEY].depth_class = RHI_DEPTH_FORWARD;
     for (int i = 0; i < TC_CP_N; i++) tc_pipe(dev, &d[i], &out[i]);
@@ -1297,8 +1321,8 @@ static int tc_cell_pipes_ok(rhi_pipeline *const set[TC_CP_N])
 
 /** @brief Create one vertex family's blend-class pipelines from its world description.
  *
- * Each class takes the world state with its k_tc_bl_mode equation and
- * depth writes off.
+ * Each class takes the world state with its k_tc_bl_mode equation, depth
+ * writes off and no fold data.
  * @param dev Device.
  * @param base The family's world pipeline description.
  * @param out Receives the TC_BL_N pipelines; a failed slot is NULL. */
@@ -1309,6 +1333,7 @@ static void tc_make_blend_pipes(rhi_device *dev, const rhi_pipeline_desc *base,
         rhi_pipeline_desc d = *base;
         d.blend = k_tc_bl_mode[c];
         d.depth_write_off = true;
+        d.frag_spv = TC_FRAG_NOFOLD;
         tc_pipe(dev, &d, &out[c]);
     }
 }
@@ -1324,7 +1349,7 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
 {
     const rhi_pipeline_desc world_desc = {
         .vert_spv = tc_vert(TC_V_PLAIN), .vert_spv_whole = tc_vert_whole(TC_V_PLAIN, TC_PASS_WORLD),
-        .frag_spv = "terrain.frag.spv",
+        .frag_spv = TC_FRAG,
         .blend = RHI_BLEND_NONE, .depth_test = true,
         .terrain_pipeline = true, .pair_set7 = true, .tex_ssbo_set2 = true,
         .push_const_size = sizeof(tc_pc),
@@ -1334,6 +1359,10 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     tc_pipe(dev, &d, &ps->pipe_world);
     d = world_desc; d.stencil = RHI_STENCIL_MARK;
     tc_pipe(dev, &d, &ps->pipe_world_mark);
+    d.frag_spv = TC_FRAG_NOFOLD;
+    tc_pipe(dev, &d, &ps->pipe_world_mark_nf);
+    d.stencil = world_desc.stencil;
+    tc_pipe(dev, &d, &ps->pipe_world_nf);
     tc_make_blend_pipes(dev, &world_desc, ps->pipe_bl);
     d = world_desc; d.stencil = RHI_STENCIL_TEST_ZERO;
     d.vert_spv_whole = tc_vert_whole(TC_V_PLAIN, TC_PASS_FILL);
@@ -1349,17 +1378,19 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     d.frag_spv = "terrain_prepass.frag.spv"; d.color_write_off = true;
     d.vert_spv_whole = tc_vert_whole(TC_V_PLAIN, TC_PASS_FILL);
     tc_pipe(dev, &d, &ps->pipe_prepass_depth);
-    d = world_desc; d.frag_spv = "terrain_key_cache.frag.spv";
+    d = world_desc; d.frag_spv = TC_FRAG_KEY;
     d.vert_spv_whole = tc_vert_whole(TC_V_PLAIN, TC_PASS_KEY);
     d.depth_class = RHI_DEPTH_FORWARD;
     tc_pipe(dev, &d, &ps->pipe_key);
+    d.frag_spv = TC_FRAG_KEY_NOFOLD;
+    tc_pipe(dev, &d, &ps->pipe_key_nf);
     /* Anim variants: identical state, the anim vertex stage + the
      * binding-1 prev twin. The FILL variant serves the env-anim colour
      * sectors' LP hole-fill backing; a poly-anim sector never publishes
      * SF_FILLLP, so the vertex stage kills its LP in that pass. */
     const rhi_pipeline_desc anim_desc = {
         .vert_spv = tc_vert(TC_V_ANIM), .vert_spv_whole = tc_vert_whole(TC_V_ANIM, TC_PASS_WORLD),
-        .frag_spv = "terrain.frag.spv",
+        .frag_spv = TC_FRAG,
         .blend = RHI_BLEND_NONE, .depth_test = true,
         .terrain_pipeline = true, .terrain_anim = true, .pair_set7 = true,
         .tex_ssbo_set2 = true,
@@ -1377,7 +1408,7 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     d.frag_spv = "terrain_prepass.frag.spv"; d.color_write_off = true;
     d.vert_spv_whole = tc_vert_whole(TC_V_ANIM, TC_PASS_FILL);
     tc_pipe(dev, &d, &ps->pipe_a_prepass_depth);
-    d = anim_desc; d.frag_spv = "terrain_key_cache.frag.spv";
+    d = anim_desc; d.frag_spv = TC_FRAG_KEY;
     d.vert_spv_whole = tc_vert_whole(TC_V_ANIM, TC_PASS_KEY);
     d.depth_class = RHI_DEPTH_FORWARD;
     tc_pipe(dev, &d, &ps->pipe_a_key);
@@ -1389,7 +1420,7 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
      * LP hole-fill backing (unlike poly-anim, which is excluded from it). */
     const rhi_pipeline_desc near_desc = {
         .vert_spv = tc_vert(TC_V_NEAR), .vert_spv_whole = tc_vert_whole(TC_V_NEAR, TC_PASS_WORLD),
-        .frag_spv = "terrain.frag.spv",
+        .frag_spv = TC_FRAG,
         .blend = RHI_BLEND_NONE, .depth_test = true,
         .terrain_pipeline = true, .terrain_near = true, .pair_set7 = true,
         .tex_ssbo_set2 = true,
@@ -1410,7 +1441,7 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     d.frag_spv = "terrain_prepass.frag.spv"; d.color_write_off = true;
     d.vert_spv_whole = tc_vert_whole(TC_V_NEAR, TC_PASS_FILL);
     tc_pipe(dev, &d, &ps->pipe_n_prepass_depth);
-    d = near_desc; d.frag_spv = "terrain_key_cache.frag.spv";
+    d = near_desc; d.frag_spv = TC_FRAG_KEY;
     d.vert_spv_whole = tc_vert_whole(TC_V_NEAR, TC_PASS_KEY);
     d.depth_class = RHI_DEPTH_FORWARD;
     tc_pipe(dev, &d, &ps->pipe_n_key);
@@ -1452,6 +1483,7 @@ static void tc_destroy_pipes(rhi_device *dev, const tc_pipe_set *ps)
     rhi_pipeline *const named[] = {
         ps->pipe_world, ps->pipe_world_mark, ps->pipe_fill, ps->pipe_prepass,
         ps->pipe_prepass_depth, ps->pipe_key,
+        ps->pipe_world_nf, ps->pipe_world_mark_nf, ps->pipe_key_nf,
         ps->pipe_a_world, ps->pipe_a_world_mark, ps->pipe_a_prepass,
         ps->pipe_a_prepass_depth, ps->pipe_a_key, ps->pipe_a_fill,
         ps->pipe_n_world, ps->pipe_n_world_mark, ps->pipe_n_fill, ps->pipe_n_prepass,
@@ -1485,6 +1517,7 @@ int openpete_tercache_init(rhi_device *dev, void (*batch)(int open))
     int ok = cells_ok && tc_blend_pipes_ok(&s_tc.ps) &&
              s_tc.ps.pipe_world && s_tc.ps.pipe_world_mark && s_tc.ps.pipe_fill && s_tc.ps.pipe_prepass &&
              s_tc.ps.pipe_prepass_depth && s_tc.ps.pipe_key &&
+             s_tc.ps.pipe_world_nf && s_tc.ps.pipe_world_mark_nf && s_tc.ps.pipe_key_nf &&
              s_tc.ps.pipe_a_world && s_tc.ps.pipe_a_world_mark && s_tc.ps.pipe_a_prepass &&
              s_tc.ps.pipe_a_prepass_depth && s_tc.ps.pipe_a_key && s_tc.ps.pipe_a_fill &&
              s_tc.ps.pipe_n_world && s_tc.ps.pipe_n_world_mark && s_tc.ps.pipe_n_fill &&
@@ -2030,7 +2063,8 @@ static tc_chunk tc_chunk_of(uint32_t first, int count, const uint8_t *ff, size_t
     uint32_t f0;
     memcpy(&f0, ff, sizeof f0);
     tc_chunk c = { first, (uint32_t)count, (uint16_t)(f0 & OPTC_SLOT_DEAD),
-                   (uint8_t)((f0 >> 29) & 7u), 1, (uint8_t)((f0 & OPTC_FF_TIER_LP) != 0u) };
+                   (uint8_t)((f0 >> 29) & 7u), 1, (uint8_t)((f0 & OPTC_FF_TIER_LP) != 0u),
+                   0, { 0, 0, 0 }, { 0, 0, 0 } };
     const uint32_t mask = OPTC_SLOT_DEAD | OPTC_FF_TIER_LP | 0xE0000000u;
     const uint32_t key = f0 & mask;
     for (int i = 1; i < count && c.uniform; i++) {
@@ -2039,6 +2073,30 @@ static tc_chunk tc_chunk_of(uint32_t first, int count, const uint8_t *ff, size_t
         if ((f & mask) != key) c.uniform = 0;
     }
     return c;
+}
+
+/** @brief Record whether a plain-family chunk holds faces whose drain quadrants may fold, and those faces' corner bounds.
+ *
+ * Only the 2x2 variant (flags16 bit 0) of a high-poly quad keyed per drain
+ * sub-cell (OPTC_FF_KEYCELLS) folds. A plain-family vertex holds the
+ * corners the stage transforms.
+ * @param c The chunk; folds, lo and hi are written.
+ * @param v Its vertices.
+ * @param count Vertex count. */
+static void tc_chunk_fold_bounds(tc_chunk *c, const rhi_terrain_vertex *v, int count)
+{
+    const uint32_t want = OPTC_FF_QUAD | OPTC_FF_KEYCELLS;
+    for (int a = 0; a < 3; a++) { c->lo[a] = INT16_MAX; c->hi[a] = INT16_MIN; }
+    for (int i = 0; i < count; i++) {
+        if ((v[i].face_flags & want) != want || !(v[i].flags16 & 1u)) continue;
+        c->folds = 1;
+        const int16_t k[12] = { v[i].c0x, v[i].c0y, v[i].c0z, v[i].c1x, v[i].c1y, v[i].c1z,
+                                v[i].c2x, v[i].c2y, v[i].c2z, v[i].c3x, v[i].c3y, v[i].c3z };
+        for (int j = 0; j < 12; j++) {
+            if (k[j] < c->lo[j % 3]) c->lo[j % 3] = k[j];
+            if (k[j] > c->hi[j % 3]) c->hi[j % 3] = k[j];
+        }
+    }
 }
 
 /** @brief Return 1 when a state may draw any element of a chunk.
@@ -2095,7 +2153,66 @@ static uint32_t tc_range_gap(int arena)
     return OPTC_ARENA_IS_CELL(arena) ? 2u : 192u;
 }
 
+/* Bounds of the fold rule, terrain.vert's terms. A quadrant folds only onto
+ * a skipped cell, and a cell is skipped only on a straddler: a face with a
+ * corner that gte_flag flags (projected outside [-1024, 1023], or with
+ * view-Z m3 under H_canon / 8). Only a tier-4 face has a cell table, one with a
+ * corner's m3 under 320 / 4 (nc4_tier4). */
+#define TC_FOLD_TIER4_VZ 80.0
+#define TC_FOLD_SCREEN   1023.0
+
+/** @brief Return 1 when no face of a plain-family chunk can fold a drain quadrant under a state's camera.
+ *
+ * Every corner of the chunk's foldable faces lies in the box [lo, hi], and
+ * the camera transform is affine, so a half-space that holds the box's
+ * eight corners holds every face corner. The box clears when the eight lie
+ * past the tier-4 distance, or when all of them project inside the GTE's
+ * screen range in front of the divide-overflow distance. Both tests keep a
+ * margin of one unit (view-Z, or projected pixel) over the stage's float
+ * rounding. A chunk mixing slots, generations or tiers never clears.
+ * @param T The state, its globals and sector origins final.
+ * @param c The chunk. */
+static int tc_chunk_never_folds(const tc_state *T, const tc_chunk *c)
+{
+    if (!c->uniform) return 0;
+    if (!c->folds) return 1;
+    const tc_globals_ubo *g = &T->g;
+    const float *row[3] = { g->mrow0, g->mrow1, g->mrow2 }, *o = T->sec[c->slot].o;
+    const double H = (double)g->ofH[2], lim = TC_FOLD_SCREEN - 1.0;
+    const double front = fmax((double)g->aux[1] / 8.0 + 1.0, 1.0);
+    int far_all = 1, in_all = 1;
+    for (int i = 0; i < 8; i++) {
+        double w[3], m[3];   /* world minus camera, x4; camera space */
+        for (int a = 0; a < 3; a++)
+            w[a] = (double)o[a] * 4.0 + (double)((i >> a) & 1 ? c->hi[a] : c->lo[a]) -
+                   (double)g->cam_int_x4[a] - (double)g->cam_frac_x4[a];
+        for (int r = 0; r < 3; r++)
+            m[r] = ((double)row[r][2] * w[0] - (double)row[r][0] * w[1] - (double)row[r][1] * w[2]) /
+                   (4.0 * 4096.0);
+        far_all &= m[2] >= TC_FOLD_TIER4_VZ + 1.0;
+        in_all &= m[2] >= front && fabs(m[0] * H + (double)g->ofH[0] * m[2]) <= lim * m[2] &&
+                  fabs(m[1] * H + (double)g->ofH[1] * m[2]) <= lim * m[2];
+    }
+    return far_all || in_all;
+}
+
+/** @brief Append one span to a state's range list.
+ * @param T The state.
+ * @param lo First element.
+ * @param hi One past the last element.
+ * @param nofold 1 when the fold rule cleared every chunk of the span.
+ * @return 0, or -1 when the list is full. */
+static int tc_range_push(tc_state *T, uint32_t lo, uint32_t hi, int nofold)
+{
+    if (T->rl.n >= TC_RANGE_MAX) return -1;
+    T->rl.r[T->rl.n++] = (tc_range){ lo, hi - lo, nofold != 0 };
+    return 0;
+}
+
 /** @brief Append one arena buffer's spans a pass class selects to a state's range list.
+ *
+ * The plain opaque arena's chunks carry the fold rule's verdict; every other
+ * arena's spans leave `nofold` clear.
  * @param T The state.
  * @param cls TC_RC_DRAW or TC_RC_FILL.
  * @param arena Arena index.
@@ -2105,7 +2222,8 @@ static int tc_ranges_add_buf(tc_state *T, int cls, int arena, int buf)
 {
     const tc_chunk_list *l = &s_tc.reg[arena][buf];
     const uint32_t gap = tc_range_gap(arena);
-    int open = 0;
+    const int ruled = arena == OPTC_ARENA_OPAQUE;
+    int open = 0, nofold = 0;
     uint32_t lo = 0, hi = 0;
     for (int i = 0; i < l->n; i++) {
         const tc_chunk *c = &l->c[i];
@@ -2114,21 +2232,15 @@ static int tc_ranges_add_buf(tc_state *T, int cls, int arena, int buf)
             s_tc.class_dropped[cls] += c->count;
             continue;
         }
-        if (open && c->first <= hi + gap) {
+        const int nf = ruled && tc_chunk_never_folds(T, c);
+        if (open && nf == nofold && c->first <= hi + gap) {
             if (c->first + c->count > hi) hi = c->first + c->count;
             continue;
         }
-        if (open) {
-            if (T->rl.n >= TC_RANGE_MAX) return -1;
-            T->rl.r[T->rl.n++] = (tc_span){ lo, hi - lo };
-        }
-        open = 1; lo = c->first; hi = c->first + c->count;
+        if (open && tc_range_push(T, lo, hi, nofold) != 0) return -1;
+        open = 1; nofold = nf; lo = c->first; hi = c->first + c->count;
     }
-    if (open) {
-        if (T->rl.n >= TC_RANGE_MAX) return -1;
-        T->rl.r[T->rl.n++] = (tc_span){ lo, hi - lo };
-    }
-    return 0;
+    return open ? tc_range_push(T, lo, hi, nofold) : 0;
 }
 
 /** @brief Build a committed state's range lists, one per pass class, from the chunk registry and its sector flags.
@@ -2162,7 +2274,7 @@ static void tc_ranges_build(tc_state *T)
 static void tc_state_copy(tc_state *dst, const tc_state *src)
 {
     const int n = src->rl.n > 0 ? src->rl.n : 0;
-    memcpy(dst, src, offsetof(tc_state, rl.r) + (size_t)n * sizeof(tc_span));
+    memcpy(dst, src, offsetof(tc_state, rl.r) + (size_t)n * sizeof(tc_range));
 }
 
 /** @brief Record every arena buffer's high-water mark and pair serial into a state.
@@ -2230,9 +2342,11 @@ void openpete_tercache_chunk_write(int arena, int buf, uint32_t first,
     rhi_update_buffer_range(pr->vb, v,
                             (size_t)first * sizeof(rhi_terrain_vertex),
                             (size_t)count * sizeof(rhi_terrain_vertex));
-    if (count > 0)
-        tc_reg_add(arena, buf, tc_chunk_of(first, count, (const uint8_t *)&v[0].face_flags,
-                                           sizeof(rhi_terrain_vertex)));
+    if (count > 0) {
+        tc_chunk c = tc_chunk_of(first, count, (const uint8_t *)&v[0].face_flags, sizeof v[0]);
+        if (arena == OPTC_ARENA_OPAQUE) tc_chunk_fold_bounds(&c, v, count);
+        tc_reg_add(arena, buf, c);
+    }
 }
 
 void openpete_tercache_chunk_write_prev(int arena, int buf, uint32_t first,
@@ -4013,6 +4127,45 @@ static void tc_issue(const tc_pc *pc, int arena, int bi, int cells, uint32_t per
     s_tc.cen_draws++;
 }
 
+/** @brief Bind the twin of the pass's plain-family pipeline a draw needs, when it is not bound.
+ *
+ * Does nothing in a pass without twins.
+ * @param nofold 1 when no folded drain quadrant can be in the draw. */
+static void tc_fold_bind(int nofold)
+{
+    rhi_pipeline *p = nofold ? s_tc.twin.nofold : s_tc.twin.fold;
+    if (p == s_tc.twin.bound) return;
+    rhi_bind_pipeline(s_tc.dev, p);
+    s_tc.twin.bound = p;
+}
+
+/** @brief Draw the selected state's spans [i, end) of the bound buffer, in order, clamped to the buffer's range.
+ *
+ * The plain opaque arena binds each span's pipeline twin by its fold
+ * verdict. A pass without twins ignores the verdict and draws spans within
+ * the arena's merge gap as one.
+ * @param pc The draw's push constants (already pushed).
+ * @param arena Arena index.
+ * @param bi Buffer index within the arena.
+ * @param per Vertices per cell record.
+ * @param nverts The buffer's element range.
+ * @param i First span.
+ * @param end One past the last span. */
+static void tc_draw_spans(const tc_pc *pc, int arena, int bi, uint32_t per, uint32_t nverts,
+                          int i, int end)
+{
+    const tc_range *r = s_tc.sel.rl.r;
+    const int split = arena == OPTC_ARENA_OPAQUE && s_tc.twin.fold != NULL;
+    const uint32_t gap = tc_range_gap(arena);
+    while (i < end && r[i].first < nverts) {
+        const uint32_t lo = r[i].first;
+        uint32_t hi = lo + r[i].count;
+        if (split) tc_fold_bind(r[i].nofold);
+        for (i++; !split && i < end && r[i].first <= hi + gap; i++) hi = r[i].first + r[i].count;
+        tc_issue(pc, arena, bi, OPTC_ARENA_IS_CELL(arena), per, lo, (hi < nverts ? hi : nverts) - lo);
+    }
+}
+
 /** @brief Draw one buffer of an arena: the selected state's spans in it, or the whole high-water range.
  *
  * Each buffer numbers its vertices from 0, and gl_VertexIndex includes the
@@ -4029,6 +4182,8 @@ static void tc_issue(const tc_pc *pc, int arena, int bi, int cells, uint32_t per
  * `high` is the selected state's mark for the buffer (tc_state_mark), not
  * the live mark the builder grows meanwhile; a buffer whose live pair is not
  * the one the state marked holds none of the state's chunks and is skipped.
+ * A whole-range draw of the plain opaque arena takes the pipeline twin with
+ * the fold data, a low-poly one the twin without.
  * Pushes @p pc, binds the pair (with its twin when it has one), and counts
  * the submission for the census.
  * @param arena Arena index.
@@ -4060,16 +4215,13 @@ static void tc_draw_buf(int arena, int bi, const tc_buf *b, const tc_pc *pc)
     if (pr->pv) rhi_bind_vertex_buffer2(s_tc.dev, pr->vb, pr->pv);
     else        rhi_bind_vertex_buffer(s_tc.dev, pr->vb);
     s_tc.cen_verts_whole += (uint64_t)nverts * (cells ? per : 1u);
+    if (arena == OPTC_ARENA_LP) tc_fold_bind(1);
     if (!listed) {
+        if (arena == OPTC_ARENA_OPAQUE) tc_fold_bind(0);
         s_tc.cen_nolist++;
         tc_issue(pc, arena, bi, cells, per, 0, nverts);
     } else {
-        for (int i = off[k]; i < off[k + 1]; i++) {
-            const uint32_t lo = rl->r[i].first;
-            if (lo >= nverts) break;
-            const uint32_t hi = lo + rl->r[i].count < nverts ? lo + rl->r[i].count : nverts;
-            tc_issue(pc, arena, bi, cells, per, lo, hi - lo);
-        }
+        tc_draw_spans(pc, arena, bi, per, nverts, off[k], off[k + 1]);
     }
     if (cells) { s_tc.cell_draws++; s_tc.cell_instances += nverts; }
     atomic_fetch_add_explicit(&s_tc.draws_last, 1u, memory_order_relaxed);
@@ -4516,21 +4668,43 @@ static int tc_bind_draw_inputs(rhi_texture *vram, const openpete_tercache_keys *
     return 0;
 }
 
+/** @brief Return the pipeline a pass starts with, and set the pass's plain-family twins.
+ *
+ * The world and key passes open on the twin without the fold data; their
+ * plain-arena draws bind the other where they need it (tc_fold_bind). The
+ * remaining passes carry no fold data and have no twins.
+ * @param which Pass, an OPTC_DRAW_* value.
+ * @param use_mark Nonzero for the world pass's stencil-mark pipelines.
+ * @return The pipeline, or NULL for a value outside the passes. */
+static rhi_pipeline *tc_pass_open(int which, int use_mark)
+{
+    const tc_pipe_set *ps = &s_tc.ps;
+    memset(&s_tc.twin, 0, sizeof s_tc.twin);
+    switch (which) {
+        case OPTC_DRAW_WORLD:
+            s_tc.twin.fold   = use_mark ? ps->pipe_world_mark : ps->pipe_world;
+            s_tc.twin.nofold = use_mark ? ps->pipe_world_mark_nf : ps->pipe_world_nf;
+            break;
+        case OPTC_DRAW_KEY:
+            s_tc.twin.fold   = ps->pipe_key;
+            s_tc.twin.nofold = ps->pipe_key_nf;
+            break;
+        case OPTC_DRAW_ALPHA: case OPTC_DRAW_ADD: case OPTC_DRAW_SUB: case OPTC_DRAW_QADD:
+            return ps->pipe_bl[which - OPTC_DRAW_ALPHA];
+        case OPTC_DRAW_FILL:    return ps->pipe_fill;
+        case OPTC_DRAW_PREPASS: return ps->pipe_prepass;
+        case OPTC_DRAW_PREPASS_DEPTH: return ps->pipe_prepass_depth;
+        default: break;
+    }
+    return s_tc.twin.bound = s_tc.twin.nofold;
+}
+
 void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
                             rhi_texture *vram, int use_mark,
                             const openpete_tercache_keys *keys)
 {
     if (!s_tc.ready || !s_tc.draw_open || !s_tc.ubo) return;
-    rhi_pipeline *p = NULL;
-    switch (which) {
-        case OPTC_DRAW_WORLD:   p = use_mark ? s_tc.ps.pipe_world_mark : s_tc.ps.pipe_world; break;
-        case OPTC_DRAW_ALPHA: case OPTC_DRAW_ADD: case OPTC_DRAW_SUB: case OPTC_DRAW_QADD:
-            p = s_tc.ps.pipe_bl[which - OPTC_DRAW_ALPHA]; break;
-        case OPTC_DRAW_FILL:    p = s_tc.ps.pipe_fill;    break;
-        case OPTC_DRAW_PREPASS: p = s_tc.ps.pipe_prepass; break;
-        case OPTC_DRAW_PREPASS_DEPTH: p = s_tc.ps.pipe_prepass_depth; break;
-        case OPTC_DRAW_KEY:     p = s_tc.ps.pipe_key;     break;
-    }
+    rhi_pipeline *const p = tc_pass_open(which, use_mark);
     if (!p) return;
     s_tc.kflags = keys ? keys->flags : 0u;
     tc_ubo_flush_frame();
@@ -4609,6 +4783,9 @@ void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
             tc_draw_anim(s_tc.ps.pipe_n_key, OPTC_ARENA_N_LP,     2, clip);
             break;
     }
+    /* A material's plain draws, its stock fallback included, keep the pipeline
+     * it binds: one that carries the fold data. */
+    memset(&s_tc.twin, 0, sizeof s_tc.twin);
     tc_draw_material_passes(which, buckets, bn, use_mark ? 1 : 0, clip);
     if (tc_dbg())
         fprintf(stderr, "[tc] %s mat_passes=%u stock_fallback=%u\n",
@@ -5169,7 +5346,7 @@ static void tc_preview_descs(rhi_pipeline_desc d[OPTC_PREVIEW_PIPES])
         d[i] = (rhi_pipeline_desc){
             .vert_spv = tc_vert(k_stage[st].v),
             .vert_spv_whole = tc_vert_whole(k_stage[st].v, TC_PASS_WORLD),
-            .frag_spv = "terrain.frag.spv",
+            .frag_spv = TC_FRAG,
             .blend = c ? k_tc_bl_mode[c - 1] : RHI_BLEND_NONE, .depth_write_off = c != 0,
             .depth_test = true,
             .terrain_pipeline = true, .terrain_near = k_stage[st].near,

@@ -98,6 +98,21 @@ foreach(s IN ITEMS quad_key psx_scene_key quad psx_scene hd_tex)
         VERBATIM)
     list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${s}_cover.frag.spv)
 endforeach()
+# terrain_nofold.frag, terrain_key_cache_nofold.frag: the retained terrain's
+# colour and key fragment stages without the fold varyings and the fold test
+# (TERRAIN_NOFOLD), for the draws that hold no folded drain quadrant
+# (native_terrain_cache.c TC_FRAG_NOFOLD). Same layout and vertex stages.
+foreach(s IN ITEMS terrain terrain_key_cache)
+    add_custom_command(
+        OUTPUT ${RHI_SHADER_OUT_DIR}/${s}_nofold.frag.spv
+        COMMAND ${GLSLANG_VALIDATOR} -V -I${RHI_SHADER_SRC_DIR} --define-macro TERRAIN_NOFOLD=1
+                ${RHI_SHADER_SRC_DIR}/${s}.frag
+                -o ${RHI_SHADER_OUT_DIR}/${s}_nofold.frag.spv
+        DEPENDS ${RHI_SHADER_SRC_DIR}/${s}.frag ${RHI_SHADER_INCLUDES}
+        COMMENT "glslangValidator ${s}.frag (TERRAIN_NOFOLD) -> ${s}_nofold.frag.spv"
+        VERBATIM)
+    list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${s}_nofold.frag.spv)
+endforeach()
 # <stage>_rim.frag: the fragment stage of every CPU-fed opaque terrain
 # pipeline (WORLD, its stencil-MARK twin, the HD cutouts and the LP hole-fill)
 # recompiled with the portal inner-rim discard (portal_cover_scene.glsl,

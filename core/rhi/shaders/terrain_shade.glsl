@@ -46,13 +46,19 @@ layout(location = 2)                flat in uvec4 vMat;   /* x: tpx|tpy<<10|bppc
 layout(location = 3, component = 0) flat in float vKoff;  /* OT key (0 = out of contest) */
 layout(location = 3, component = 1) flat in float vKcls;  /* the face's terrain class byte */
 layout(location = 4, component = 0) flat in uint  vHd;    /* HD-fold entry id | flags */
+/* The fold data is absent under TERRAIN_NOFOLD, the stage of the draws that
+ * hold no folded drain quadrant. */
+#ifndef TERRAIN_NOFOLD
 layout(location = 5, component = 0)      in vec3  vKd;    /* fold position D x vQ */
+#endif
 layout(location = 5, component = 3)      in float vQ;
 layout(location = 6)                flat in uvec4 vKc0;   /* drain sub-cell key table */
 layout(location = 7)                flat in uvec4 vKc1;
+#ifndef TERRAIN_NOFOLD
 layout(location = 8)                flat in vec4  vKn0;   /* fold corners (psx_key_contest.glsl) */
 layout(location = 9)                flat in vec4  vKn1;
 layout(location = 10)               flat in vec4  vKn2;
+#endif
 
 /* Prefix mirror of the vertex stage's TerrainGlobals block. Only the fields
  * this stage reads are named, but every field before them is declared so
@@ -231,16 +237,27 @@ void ter_key_plane_init()
     ter_key_plane = nl > 0.0 ? abs(dot(n, P)) / nl : 0.0;
 }
 
+/* The fragment's key channel, its drain sub-cell's key included
+ * (psx_key_contest.glsl op_drain_koff_pf, op_drain_koff_nofold). */
+float ter_drain_koff()
+{
+#ifdef TERRAIN_NOFOLD
+    return op_drain_koff_nofold(vKoff, vKfl / vQ, vKc0, vKc1);
+#else
+    return op_drain_koff_pf(vKoff, vKfl / vQ, vKc0, vKc1, vKd / vQ, vKn0.xyz,
+                            vec3(vKn0.w, vKn1.xy), vec3(vKn1.zw, vKn2.x), vKn2.yzw);
+#endif
+}
+
 /* The key contest (psx_key_contest.glsl), terrain subset: never ranked,
  * never an actor or a prop, true-scope on, so the actor-key arm receives the
  * never-wins sentinel. A face with a drain sub-cell table contests at the
- * key of the sub-cell under the fragment (op_drain_koff_pf) and loses a
+ * key of the sub-cell under the fragment (ter_drain_koff) and loses a
  * fragment in a sub-cell the drain skips. */
 bool ter_key_loses()
 {
     if (abs(vKoff) <= 0.25) return false;
-    float koff = op_drain_koff_pf(vKoff, vKfl / vQ, vKc0, vKc1, vKd / vQ, vKn0.xyz,
-                                  vec3(vKn0.w, vKn1.xy), vec3(vKn1.zw, vKn2.x), vKn2.yzw);
+    float koff = ter_drain_koff();
     if (op_drain_discards(koff)) return true;
     return op_key_loses(
         op_key_from_stored(texelFetch(u_hpkey,   ivec2(gl_FragCoord.xy), 0).r),
@@ -271,8 +288,7 @@ int ter_key_order()
     if (vKoff <= 0.25 || (ter_pc.kflags & 2u) != 0u) return 0;
     vec4 owner = texelFetch(u_actorown, ivec2(gl_FragCoord.xy), 0);
     if (op_key_order_mark(owner) == 0) return 0;
-    float koff = op_drain_koff_pf(vKoff, vKfl / vQ, vKc0, vKc1, vKd / vQ, vKn0.xyz,
-                                  vec3(vKn0.w, vKn1.xy), vec3(vKn1.zw, vKn2.x), vKn2.yzw);
+    float koff = ter_drain_koff();
     return op_key_order_yields(texelFetch(u_actorkey, ivec2(gl_FragCoord.xy), 0).r,
                                owner, koff, SLOT_CONTEST);
 }
