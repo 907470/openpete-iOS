@@ -2622,7 +2622,6 @@ games/common/renderer/glow.c	glow_cmp_level	v	local	once	owed: declared with no 
 games/common/renderer/glow.c	glow_cmp_set	armed	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/glow.c	glow_cull_log_on	s_range	local	-	
 games/common/renderer/glow.c	glow_feed_enabled	v	local	once	= -1, one filler, first reference tests it
-games/common/renderer/glow.c	glow_prev_cam_yaw	region	local	-	
 games/common/renderer/glow.c	glow_range_enabled	v	local	once	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/glow.c	glow_rebase_dbg_arm	dbg	local	once	= -1, one filler, first reference tests it
 games/common/renderer/glow.c	glow_rebuild_all	f	local	-	
