@@ -237,6 +237,19 @@ void ter_key_plane_init()
     ter_key_plane = nl > 0.0 ? abs(dot(n, P)) / nl : 0.0;
 }
 
+/* The terrain key image's texels at this fragment, set by ter_key_fetch. */
+float ter_key_texel;
+vec4  ter_key_owner;
+
+/* Read the key image's depth and owner texels for ter_key_loses. Called at
+ * the top of main(), so that the reads are under way while the face is
+ * shaded. */
+void ter_key_fetch()
+{
+    ter_key_texel = texelFetch(u_hpkey,  ivec2(gl_FragCoord.xy), 0).r;
+    ter_key_owner = texelFetch(u_hpattr, ivec2(gl_FragCoord.xy), 0);
+}
+
 /* The fragment's key channel, its drain sub-cell's key included
  * (psx_key_contest.glsl op_drain_koff_pf, op_drain_koff_nofold). */
 float ter_drain_koff()
@@ -260,8 +273,7 @@ bool ter_key_loses()
     float koff = ter_drain_koff();
     if (op_drain_discards(koff)) return true;
     return op_key_loses(
-        op_key_from_stored(texelFetch(u_hpkey,   ivec2(gl_FragCoord.xy), 0).r),
-        texelFetch(u_hpattr, ivec2(gl_FragCoord.xy), 0),
+        op_key_from_stored(ter_key_texel), ter_key_owner,
         OP_KEY_NONE, OP_KEY_NONE,
         (ter_pc.kflags & 1u) != 0u
             ? OP_KEY_NONE

@@ -171,6 +171,7 @@ void main()
      * the engine believes, not what a mod paints. */
     ter_texel_grad_init();
     ter_key_plane_init();
+    ter_key_fetch();
     vec4 c;
     if (ter_debug_shade(c)) { op_out_color = c; return; }
     /* The portal plane-cover rule and the painter verdict, as the stock

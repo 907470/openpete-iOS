@@ -14,15 +14,18 @@ void main()
 {
     ter_texel_grad_init();
     ter_key_plane_init();
+    ter_key_fetch();
     vec4 c;
     if (ter_debug_shade(c)) { outColor = c; return; }
     if (ter_portal_discards()) discard;   /* portal plane-cover rule */
     op_key_blend_frag = ((vMat.x >> 21) & 3u) != 0u;   /* blended (census) */
+    /* Shaded before the contest: a fragment either drops is dropped, and the
+     * key texels arrive while the face's own are read. */
+    c = ter_stock_shade();
+    if (c.a == 0.0) discard;              /* PSX transparent-texel sentinel */
     if (ter_key_loses()) discard;
     int ko = ter_key_order();             /* key-order moby in front by key */
     if (ko == 1) discard;
-    c = ter_stock_shade();
-    if (c.a == 0.0) discard;              /* PSX transparent-texel sentinel */
     outColor = ko == 2 ? vec4(0.0, 1.0, 1.0, 1.0) : c;
     if (op_key_tier_hit >= 0.0) outColor = op_key_tier_mark(op_key_tier_hit);
     outColor = op_src_tint_cache(outColor);
