@@ -1,7 +1,18 @@
-# Runahead prediction-contract corpus for Spyro 2 (fields: bk2 | vbl | depth).
-# See games/spyro-1/corpus/runahead-corpus.manifest for the contract.
+# Runahead prediction-contract corpus for Spyro 2 (fields: bk2 | vbl |
+# depth | deferral | card | rex | spec; see tests/harness/check_runahead_ident.sh).
 #
 # shady-oasis-flame at 1537 is gameplay-live with the camera in motion: the two
 # ticks between 1537 and 1541 move 22257 pixels, so a led capture that showed the
 # committed tick instead of the led one could not pass by standing still.
 shady-oasis-flame.bk2 | 1537 | 2
+#
+# Card row: s2-pause-save saves three times from Glimmer's pause menu (Save
+# Complete at VBL 2260, the last at 3040) on the card s2-create-save leaves.
+# Spyro 2 keeps its gameplay state through the pause menu, so runahead
+# speculates across the saves and each speculative tick's card write must be
+# suppressed and rolled back; the spec field `>0` requires at least one. The
+# capture at 3060 follows the last save, and the menu moves 1648 pixels between
+# 3060 and 3064. Its rex field is card: under runahead the pause menu's reduced
+# view of the level, the lower left quarter of the picture, shows a full-size
+# crop instead (68904 pixels), a defect this row does not measure.
+s2-pause-save.bk2 | 3060 | 2 | | card-v6-blank.mcd+s2-create-save.bk2@3000 | card | >0
