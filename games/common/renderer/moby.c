@@ -5832,9 +5832,10 @@ static mn_cut* mn_out_cut(mn_out* O) {
     return O->cut;
 }
 
-/* One coincident-face class of moby_coincident_pull: its vertex key, the
- * member the draw paints last, and the member count. */
-typedef struct { uint32_t key[12]; int top, n; } coinc_slot;
+/* One coincident-face class of moby_coincident_pull: the pass that entered it
+ * (a slot of any other pass is empty), its vertex hash, the member the draw
+ * paints last, and the member count. */
+typedef struct { uint32_t pass, hash; int top, n; } coinc_slot;
 
 /* One walk thread's emit context: the target its triangles land in, its
  * diagnostics, the state of the record and face being emitted, and its
@@ -5869,9 +5870,10 @@ typedef struct {
     const moby_wplane_t* wp;
     coinc_slot* coinc;   /* moby_coincident_pull's open-addressed table */
     int coinc_cap;
+    uint32_t coinc_pass;   /* the table's current pass, above 0 while a slot is live */
 } mn_emit;
 OPENPETE_WORKER_ELEM(mn_emit);
-static mn_emit s_esim = { &s_gout, &s_wdiag[0], 0u, 0u, 0, 0u, 0u, 0u, -1, 0.0f, 0u, 0u, NULL, NULL, 0 };
+static mn_emit s_esim = { &s_gout, &s_wdiag[0], 0u, 0u, 0, 0u, 0u, 0u, -1, 0.0f, 0u, 0u, NULL, NULL, 0, 0u };
 /* The parallel walk's per-worker slabs and contexts; walk_slabs_ready points
  * context w at slab w and diagnostics slot w. */
 static mn_out  s_wout[MN_MAX_WORKERS];
@@ -8162,25 +8164,57 @@ static int coinc_paints_after(int32_t oi, int32_t oj) {
     return MOBY_OTK_BUCKET(oi) <= MOBY_OTK_BUCKET(oj);
 }
 
+/** @brief Hash a walk triangle's vertices so that the order of the vertices does not matter.
+ *
+ * Each vertex's (sx, sy) and (vz, tvz) bit patterns mix into 64 bits and the
+ * three sums add, so two triangles with equal coinc_key_of keys hash equal.
+ * Unequal keys may collide; coinc_same compares the keys.
+ * @param t The triangle.
+ * @return The hash. */
+static uint32_t coinc_hash(const ntri_t* t) {
+    uint64_t sum = 0;
+    for (int q = 0; q < 3; q++) {
+        uint64_t xy, zw;
+        memcpy(&xy, &t->v[q].sx, 4);  memcpy((char*)&xy + 4, &t->v[q].sy, 4);
+        memcpy(&zw, &t->v[q].vz, 4);  memcpy((char*)&zw + 4, &t->v[q].tvz, 4);
+        uint64_t h = xy * 0x9E3779B97F4A7C15ull ^ zw * 0xC2B2AE3D27D4EB4Full;
+        h ^= h >> 32;
+        sum += h * 0xD6E8FEB86659FD93ull;
+    }
+    return (uint32_t)(sum >> 32);
+}
+
+/** @brief Whether two walk triangles carry the same three vertices, by their sorted keys (coinc_key_of).
+ * @param a One triangle.
+ * @param b The other.
+ * @return 1 when the keys are equal. */
+static int coinc_same(const ntri_t* a, const ntri_t* b) {
+    uint32_t ka[12], kb[12];
+    coinc_key_of(a, ka);
+    coinc_key_of(b, kb);
+    return memcmp(ka, kb, sizeof ka) == 0;
+}
+
 /** @brief Enter emitted triangle i into the coincidence table, updating its class's last-painted member.
  *
- * Under OPENPETE_MOBY_VERIFY each match prints one line on its VBL.
+ * A slot whose hash matches is the triangle's class only when its member's
+ * exact key matches too. Under OPENPETE_MOBY_VERIFY each match prints one
+ * line on its VBL.
  * @param E The emit context: its target holds the triangle, its table the classes.
  * @param i The triangle's index in the target.
- * @param mask The table size less one. */
-static void coinc_insert(mn_emit* E, int i, int mask) {
+ * @param mask The table size less one.
+ * @return 1 when the triangle joined a class, 0 when it opened one. */
+static int coinc_insert(mn_emit* E, int i, int mask) {
     const mn_out* O = E->out;
     coinc_slot* const tab = E->coinc;
-    uint32_t key[12];
-    coinc_key_of(&O->tri[i], key);
-    uint32_t h = 2166136261u;
-    for (int k = 0; k < 12; k++) h = (h ^ key[k]) * 16777619u;
+    const uint32_t hash = coinc_hash(&O->tri[i]);
+    uint32_t h = hash;
     coinc_slot* s = &tab[h & (uint32_t)mask];
-    while (s->n && memcmp(s->key, key, sizeof key) != 0) {
+    while (s->pass == E->coinc_pass && (s->hash != hash || !coinc_same(&O->tri[s->top], &O->tri[i]))) {
         h++;
         s = &tab[h & (uint32_t)mask];
     }
-    if (!s->n) { memcpy(s->key, key, sizeof key); s->top = i; s->n = 1; return; }
+    if (s->pass != E->coinc_pass) { *s = (coinc_slot){ E->coinc_pass, hash, i, 1 }; return 0; }
     E->diag->coinc_pairs++;
     int j = s->top;
     if (coinc_paints_after(O->otk[i], O->otk[j])) s->top = i;
@@ -8191,17 +8225,43 @@ static void coinc_insert(mn_emit* E, int i, int mask) {
                 openpete_frame, O->moby[i], j, i, (uint32_t)O->otk[j], (uint32_t)O->otk[i],
                 O->tri[j].textured, O->tri[i].textured, O->fkey[j], O->fkey[i], s->top,
                 (double)O->tri[i].v[0].vz, (double)O->tri[i].v[1].vz, (double)O->tri[i].v[2].vz);
+    return 1;
+}
+
+/** @brief Open a pass over an emit context's coincidence table: at least cap slots, every slot empty.
+ *
+ * A slot is live only while it carries the current pass number, so opening a
+ * pass writes no slot; the table is zeroed when it grows and when the number
+ * wraps to 0.
+ * @param E The emit context.
+ * @param cap The slots wanted, a power of two.
+ * @return 1 when the table is ready, 0 when the allocation failed. */
+static int coinc_open(mn_emit* E, int cap) {
+    if (cap > E->coinc_cap) {
+        coinc_slot* nt = (coinc_slot*)calloc((size_t)cap, sizeof *nt);
+        if (!nt) return 0;
+        free(E->coinc);
+        E->coinc = nt; E->coinc_cap = cap; E->coinc_pass = 0u;
+    }
+    if (++E->coinc_pass == 0u) {
+        memset(E->coinc, 0, sizeof *E->coinc * (size_t)E->coinc_cap);
+        E->coinc_pass = 1u;
+    }
+    return 1;
 }
 
 /** @brief Pull toward the camera the last-painted member of every set of exactly coincident triangles one moby record emitted.
  *
- * The triangles [start, n) of the target, n its cursor, are one record's. Keys are hashed into the
- * context's open-addressed table sized to twice the triangle count (cleared
- * per record, grown on demand); each class keeps the member the game's draw
- * paints last (coinc_paints_after), and that member alone takes vz * 0.998 on
- * its three vertices, so the depth test keeps the game's paint order for
- * exactly coincident faces. Non-coincident triangles are untouched. Matches
- * and pulls count into the context's diagnostics.
+ * The triangles [start, n) of the target, n its cursor, are one record's.
+ * They enter the context's open-addressed table (coinc_open), of at least
+ * twice the triangle count, by an order-free vertex hash, and the exact keys
+ * are compared where two hashes match; each class keeps the member the
+ * game's draw paints last (coinc_paints_after), and that member alone takes
+ * vz * 0.998 on its three vertices, so the depth test keeps the game's paint
+ * order for exactly coincident faces. The pull runs after every triangle has
+ * entered, since it changes the vertices the keys read, and only when one
+ * joined a class. Non-coincident triangles are untouched. Matches and pulls
+ * count into the context's diagnostics.
  * @param E The emit context the record was walked through.
  * @param start The record's first triangle in the context's target. */
 static void moby_coincident_pull(mn_emit* E, int start) {
@@ -8210,17 +8270,13 @@ static void moby_coincident_pull(mn_emit* E, int start) {
     if (n < 2) return;
     int cap = 16;
     while (cap < 2 * n) cap <<= 1;
-    if (cap > E->coinc_cap) {
-        coinc_slot* nt = (coinc_slot*)realloc(E->coinc, sizeof(coinc_slot) * (size_t)cap);
-        if (!nt) return;
-        E->coinc = nt; E->coinc_cap = cap;
-    }
-    coinc_slot* const tab = E->coinc;
-    for (int s = 0; s < cap; s++) tab[s].n = 0;
-    for (int i = start; i < O->n; i++) coinc_insert(E, i, cap - 1);
-    for (int s = 0; s < cap; s++) {
-        if (tab[s].n < 2) continue;
-        ntri_t* t = &O->tri[tab[s].top];
+    if (!coinc_open(E, cap)) return;
+    int joined = 0;
+    for (int i = start; i < O->n; i++) joined += coinc_insert(E, i, cap - 1);
+    for (int s = 0; joined && s < cap; s++) {
+        const coinc_slot* c = &E->coinc[s];
+        if (c->pass != E->coinc_pass || c->n < 2) continue;
+        ntri_t* t = &O->tri[c->top];
         t->v[0].vz *= 0.998f; t->v[1].vz *= 0.998f; t->v[2].vz *= 0.998f;
         E->diag->coinc_pulls++;
     }
