@@ -474,3 +474,9 @@ enchanted-towers-intro-dialogue@tcforce|1898|50||1901,1902,1903,1904,1905|OPENPE
 # one VBL at the boot logo (VBL 0, key 573) and on the --skip-to-level route
 # (VBL 996, key 1570, ticks 491 to 493).
 sunny-villa-skip-scene-split|573|2||573,1570|--skip-to-level sunny_villa
+# sunrise-spring-runahead-jump-turn: --runahead 1 with the camera turning and
+# Spyro jumping beside gems and barrels. The intermediate leg drew simple
+# mobys off their place by one tick of camera motion, animated mobys at the
+# wrong rotation, and moving ones (Sparx, class 0x078) one tick behind.
+# Blessed pre-fix.
+sunrise-spring-runahead-jump-turn|1920|4||1920

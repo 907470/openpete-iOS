@@ -1,0 +1,3 @@
+# Cross from 1800 jumps from the level's arrival point
+# (scripts/make_bk2.py --feed-key vbl), in view of gems and barrels.
+--skip-to-level glimmer --runahead 1

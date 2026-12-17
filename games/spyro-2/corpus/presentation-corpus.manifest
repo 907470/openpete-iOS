@@ -416,3 +416,8 @@ skelos-egg-reveal|1560|2||1560,1562,1564,1582,1588|--skip-to-level skelos_badlan
 # Spyro spits a carried lava rock (class 0x03f) at 1612; the intermediate leg
 # there drew it on the line from its pickup spot. Blessed pre-fix.
 skelos-badlands-spit-interp|1610|2||1610,1612,1614
+# glimmer-runahead-jump: --runahead 1 while Spyro jumps in view of gems and
+# barrels. The intermediate leg drew simple mobys off their place by one tick
+# of camera motion and moving animated ones (Sparx, class 0x078) one tick
+# behind. Blessed pre-fix.
+glimmer-runahead-jump|1810|4||1810

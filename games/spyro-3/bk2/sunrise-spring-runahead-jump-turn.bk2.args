@@ -1,0 +1,3 @@
+# R2 held from 1890 turns the camera and Cross from 1900 jumps
+# (scripts/make_bk2.py --feed-key vbl), beside gems and barrels.
+--skip-to-level sunrise_spring --player-pose 30045,36485,17600,0 --runahead 1
