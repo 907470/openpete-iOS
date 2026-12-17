@@ -261,14 +261,18 @@ static void pace_record_present(uint8_t kind)
  * framebuffer-window copy is then composed from that scene, which by now
  * holds the tick's 2D, and cropped into its window before the tick's
  * re-extract and present, so the present that first draws the window draws
- * its image. The device belongs to the present thread while eager production
- * is engaged, so the compose takes it back and returns it. Both steps are a
- * no-op without a native scene. */
+ * its image. Both steps are a no-op without a native scene. */
 static void run_canonical_capture(void) OP_REQUIRES(sim)
 {
     if (!openpete_native_scene_enabled()) return;
     openpete_native_scene_capture_overlay();
-    if (!openpete_fb_snapshot_pending()) return;
+    host_fb_windows_resolve();
+}
+
+/* Documented at the declaration in host_loop_internal.h. */
+void host_fb_windows_resolve(void) OP_REQUIRES(sim)
+{
+    if (!openpete_native_scene_enabled() || !openpete_fb_snapshot_pending()) return;
     const int pt_was = openpete_present_thread_borrow();
     openpete_native_render_snapshot_fb_window();
     openpete_present_thread_return(pt_was);

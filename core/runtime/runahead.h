@@ -101,8 +101,12 @@ int ra_note_owed(int owe, int owed);
  * a transition that waits at the snapshot's psyq_VSync site rolls back
  * there, and one that waits at another site has moved its frame wait, so
  * the speculation is adopted at once rather than after further speculative
- * VBLs. A site that does not recur within the bound leaves the speculation
- * adopted: no rollback can be applied at another site.
+ * VBLs. The same holds in gameplay at a site the last main-loop turns did
+ * not wait at, or at one other site twice in a row: the game has moved its
+ * frame wait (Spyro 2's pause menu waits at another psyq_VSync call than its
+ * gameplay), and the frames after it are presented as committed ticks. A site
+ * that does not recur within the bound leaves the speculation adopted: no
+ * rollback can be applied at another site.
  * @param site The snapshot's park site.
  * @param cap Further yields allowed.
  * @param left In: nonzero when the speculation already left gameplay. Out:
@@ -133,7 +137,7 @@ void host_run_vbl_unbracketed(void) OP_REQUIRES(sim);
  * @param adopted Nonzero when it became the timeline (its park site did not
  *        recur within the bound): its card writes and save records are
  *        committed; zero when it was rolled back. */
-void ra_end_log(int left, int adopted);
+void ra_end_log(int left, int adopted) OP_REQUIRES(sim);
 
 #define RA_PC_PENDING 8
 /* Pending predictions, keyed by the led tick (ra_pc_record_led). */
@@ -218,8 +222,8 @@ int runahead_kept_rows_emit(FILE* fp) OP_REQUIRES(sim);
  *
  * Runs after the interp captures, before anything else reads RAM. Any lead
  * that speculated first runs the led-head callback
- * (openpete_native_scene_led_head), with 1 for RA_SPECULATED and 0 for an
- * adopted or left speculation; the rollback is a no-op for every outcome
- * but RA_SPECULATED.
+ * (openpete_native_scene_led_head), with 0 for RA_LEFT, rolled back already,
+ * and 1 for the others, whose head is presented; the rollback is a no-op for
+ * every outcome but RA_SPECULATED.
  * @param r The lead's verdict. */
 void runahead_settle(runahead_lead_t r) OP_REQUIRES(sim);

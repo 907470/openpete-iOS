@@ -12,7 +12,10 @@ shady-oasis-flame.bk2 | 1537 | 2
 # speculates across the saves and each speculative tick's card write must be
 # suppressed and rolled back; the spec field `>0` requires at least one. The
 # capture at 3060 follows the last save, and the menu moves 1648 pixels between
-# 3060 and 3064. Its rex field is card: under runahead the pause menu's reduced
-# view of the level, the lower left quarter of the picture, shows a full-size
-# crop instead (68904 pixels), a defect this row does not measure.
-s2-pause-save.bk2 | 3060 | 2 | | card-v6-blank.mcd+s2-create-save.bk2@3000 | card | >0
+# 3060 and 3064. The lower left quarter of the picture is the window the game
+# copied out of its frame buffer at the end of the menu's opening animation,
+# so the row also fails when a speculation swallows that animation or clears
+# the buffer before the copy is taken (68904 pixels). Its rex field is -: the
+# menu's scene holds no actor and no player, so the re-extract pair has nothing
+# to engage on.
+s2-pause-save.bk2 | 3060 | 2 | | card-v6-blank.mcd+s2-create-save.bk2@3000 | - | >0

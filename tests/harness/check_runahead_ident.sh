@@ -67,9 +67,7 @@
 # (rex_diffpx=-), and its comment names the reason. A rex field of `2d` runs
 # the pair and judges only its 2D hashes (rex_hud_eq, below): rex_diffpx is
 # printed, not judged, for a row whose re-extract differs outside the 2D
-# layer through a defect the row's comment names. A rex field of `card` skips
-# the pair and does not judge diffpx, which is printed: the row is there for its
-# card files, and its comment names the defect its picture shows.
+# layer through a defect the row's comment names.
 #
 # 2D layer: every leg runs with OPENPETE_SCENE_POS_SIG=1, and the HUD,
 # HUD_PANEL and OVERLAY position hashes of the captured scene (the last
@@ -269,7 +267,7 @@ while IFS='|' read -r bk2 vbl depth want_def card rex want_spec; do
     # movie's menus depend on the card.
     RXR_LOG="$OUT/$tag-ra-rex.log"; RXR_PNG="$OUT/$tag-ra-rex-$vbl-vk.png"
     RXC_LOG="$OUT/$tag-canon-rex.log"; RXC_PNG="$OUT/$tag-canon-rex-$led-vk.png"
-    if [[ "$rex" != - && "$rex" != card ]]; then
+    if [[ "$rex" != - ]]; then
         if [[ -n "$FX" ]]; then
             rm -f "${OUT:?}/$tag-ra-rex.mcr" "${OUT:?}/$tag-ra-rex.mcr.modset" \
                   "${OUT:?}/$tag-canon-rex.mcr" "${OUT:?}/$tag-canon-rex.mcr.modset"
@@ -309,7 +307,7 @@ while IFS='|' read -r bk2 vbl depth want_def card rex want_spec; do
     [[ -n "$hud_ra" && -n "$hud_cn" ]] || hud_eng=0
     [[ "$hud_ra" == "$hud_cn" ]] || hud_eq=0
     rex_diffpx=0; rex_eng=1; rex_hud_eq=-
-    if [[ "$rex" != - && "$rex" != card ]]; then
+    if [[ "$rex" != - ]]; then
         read -r rex_diffpx _ < <(png_diff "$RXC_PNG" "$RXR_PNG")
         grep -q 'wrote intermediate .*bracketed=1' "$RXR_LOG" || rex_eng=0
         grep -q 'wrote intermediate .*bracketed=1' "$RXC_LOG" || rex_eng=0
@@ -346,7 +344,7 @@ while IFS='|' read -r bk2 vbl depth want_def card rex want_spec; do
         verdict=FAIL; fail=1
     elif [[ $armed -eq 0 || "$checked" -eq 0 || "$led_diffpx" -eq 0 || $card_eng -eq 0 || $rex_eng -eq 0 || $hud_eng -eq 0 ]]; then
         verdict=VACUOUS; fail=1
-    elif [[ ( "$rex" != card && "$diffpx" -ne 0 ) || ( "$rex" != 2d && "$rex_diffpx" != - && "$rex_diffpx" -ne 0 ) ||
+    elif [[ "$diffpx" -ne 0 || ( "$rex" != 2d && "$rex_diffpx" != - && "$rex_diffpx" -ne 0 ) ||
             $hud_eq -eq 0 || "$rex_hud_eq" == 0 ]]; then
         verdict=FAIL; fail=1
     elif [[ -z "$ra_owed" || -z "$ra_rb" ]]; then

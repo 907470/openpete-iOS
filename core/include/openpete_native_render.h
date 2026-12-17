@@ -3568,10 +3568,10 @@ void openpete_native_scene_register_overlay_precapture(void (*fn)(void) OP_SLOT(
  *
  * The callback runs with guest RAM at the led head, the last moment the
  * speculated ticks' primitives can be read. Its argument is 1 when RAM is
- * still the led head and the interp captures took it (the speculation is
- * rolled back next), 0 when the led state is not presented (the
- * speculation left gameplay or was adopted). One callback; a later call
- * replaces it.
+ * still the led head and the present shows it (the speculation is rolled
+ * back next, or was adopted as the timeline), 0 when the led state is not
+ * presented (the speculation left gameplay and was rolled back). One
+ * callback; a later call replaces it.
  * @param fn Callback, or NULL. */
 void openpete_native_scene_register_led_head(void (*fn)(int release) OP_SLOT(sim)) OP_REQUIRES(sim);
 /** @brief Run the led-head callback, if one is registered.

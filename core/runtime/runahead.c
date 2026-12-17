@@ -6,6 +6,7 @@
 
 #include "runahead.h"
 #include "openpete_env_rows.h"
+#include "host_loop_internal.h"
 #include "host_state_ops.h"
 #include "run_internal.h"
 #include "host_input_tick.h"
@@ -166,6 +167,74 @@ static struct {
     uint32_t t0;                 /* the loop-anchor count at the speculation's start */
 } s_ra;
 
+/* Wait sites kept per main-loop turn; a turn's sites past these are not recorded. */
+#define RA_TURN_SITES 4
+
+/* The final yields the game fiber parked at while runahead was armed. A
+ * speculation's are dropped with it when it is rolled back. */
+typedef struct {
+    openpete_park_site_t site;                    /* the last one's site */
+    uint32_t ticks;                               /* the loop-anchor count at it */
+    int repeat;                                   /* the one before it was at the same site */
+    int inner;                                    /* it ended a committed draw with no main-loop turn since the last one, at the same site */
+    int known;                                    /* the turn under way or the one before had waited at its site */
+    openpete_park_site_t turn[2][RA_TURN_SITES];  /* the sites of [0] the turn under way, [1] the turn before */
+    int turn_n[2];
+} ra_wait_t;
+static ra_wait_t s_ra_wait OP_GUARDED_BY(sim);
+
+/** @brief Report whether a main-loop turn waited at the site the game fiber is parked at.
+ * @param t 0 for the turn under way, 1 for the turn before it.
+ * @return 1 when it did, else 0. */
+static int ra_turn_waited_here(int t) OP_REQUIRES(sim) {
+    for (int i = 0; i < s_ra_wait.turn_n[t]; i++)
+        if (openpete_park_site_matches(&s_ra_wait.turn[t][i])) return 1;
+    return 0;
+}
+
+/** @brief Record the final yield the game fiber is parked at as the last wait; nothing below another yield.
+ *
+ * A game without a loop anchor has no turns to tell apart: every site counts
+ * as known and no wait as an inner loop's.
+ * @param committed_draw Nonzero on a committed VBL that drew. */
+static void ra_wait_note(int committed_draw) OP_REQUIRES(sim) {
+    if (!openpete_yield_final) return;
+    const int anchored = openpete_game_runtime()->loop_anchor_pc != 0u;
+    const uint32_t ticks = openpete_loop_anchor_ticks();
+    const int turned = s_ra_wait.ticks != ticks;
+    if (turned) {
+        memcpy(s_ra_wait.turn[1], s_ra_wait.turn[0], sizeof s_ra_wait.turn[1]);
+        s_ra_wait.turn_n[1] = s_ra_wait.turn_n[0];
+        s_ra_wait.turn_n[0] = 0;
+    }
+    s_ra_wait.repeat = s_ra_wait.site.ra != 0u && openpete_park_site_matches(&s_ra_wait.site);
+    s_ra_wait.inner = anchored && committed_draw && s_ra_wait.repeat && !turned;
+    s_ra_wait.known = !anchored || ra_turn_waited_here(0) || ra_turn_waited_here(1);
+    if (!ra_turn_waited_here(0) && s_ra_wait.turn_n[0] < RA_TURN_SITES)
+        s_ra_wait.turn[0][s_ra_wait.turn_n[0]++] = openpete_yield_site;
+    s_ra_wait.site = openpete_yield_site;
+    s_ra_wait.ticks = ticks;
+}
+
+/** @brief Report whether the committed timeline is inside a loop that draws and waits without turning the main loop, such as the pause menu's opening animation.
+ * @return 1 until the main loop turns, else 0. */
+static int ra_in_inner_loop(void) OP_REQUIRES(sim) {
+    return s_ra_wait.inner && s_ra_wait.ticks == openpete_loop_anchor_ticks();
+}
+
+/** @brief Report whether the game's frame wait has moved away from a speculation's snapshot, so that no rollback can follow.
+ *
+ * It has when the fiber is parked at a site that neither the turn under way
+ * nor the one before it waited at, or at one other site twice in a row. A
+ * tick can wait at a second site before it reaches the snapshot's, so one
+ * final yield at a known other site does not show a move.
+ * @param site The snapshot's park site.
+ * @return 1 when it has moved, else 0. */
+static int ra_wait_moved(const openpete_park_site_t* site) OP_REQUIRES(sim) {
+    return openpete_yield_final && !openpete_park_site_matches(site) &&
+           (s_ra_wait.repeat || !s_ra_wait.known);
+}
+
 /* Implemented in core/runtime/run.c. */
 extern uint64_t gameplay_hash_compute_ex(uint64_t* out_per_region);
 
@@ -235,11 +304,12 @@ void host_run_vbl_unbracketed(void) OP_REQUIRES(sim) {
     g_openpete_guest_running = 0;
 }
 
-/** @brief Keep a speculative VBL's hash row (ra_rows_note), stamp its movie row (host_input_spec_stamp), then run it with host_run_vbl_unbracketed. */
+/** @brief Keep a speculative VBL's hash row (ra_rows_note), stamp its movie row (host_input_spec_stamp), run it with host_run_vbl_unbracketed, then record its wait. */
 static void ra_run_vbl(void) OP_REQUIRES(sim) {
     ra_rows_note();
     host_input_spec_stamp();
     host_run_vbl_unbracketed();
+    ra_wait_note(0);
 }
 
 int ra_speculate_to_final(openpete_park_site_t site, int cap, int* left) OP_REQUIRES(sim) {
@@ -249,7 +319,7 @@ int ra_speculate_to_final(openpete_park_site_t site, int cap, int* left) OP_REQU
     OPL_DEBUG_F("runahead", "speculation ended at f=%u %s; rollback deferred to the "
                 "snapshot's park site", openpete_frame,
                 openpete_yield_final ? "at another park site" : "below an intermediate yield");
-    for (int v = 0; v < cap && !(*left && openpete_yield_final); v++) {
+    for (int v = 0; v < cap && !(*left && openpete_yield_final) && !ra_wait_moved(&site); v++) {
         ra_run_vbl();
         if (!game_is_gameplay_live(&g_game.cpu)) *left = 1;
         if (openpete_park_site_matches(&site)) return 0;
@@ -258,7 +328,7 @@ int ra_speculate_to_final(openpete_park_site_t site, int cap, int* left) OP_REQU
     return 1;
 }
 
-void ra_end_log(int left, int adopted) {
+void ra_end_log(int left, int adopted) OP_REQUIRES(sim) {
     if (adopted) openpete_memcard_spec_adopt();
     if (left) s_ra_left[adopted ? 1 : 0]++;
     if (!adopted)
@@ -269,6 +339,10 @@ void ra_end_log(int left, int adopted) {
                    "speculation left gameplay and parked at another site than the "
                    "snapshot's; adopted the led timeline through f=%u (runahead idle "
                    "until gameplay resumes)", openpete_frame);
+    else if (s_ra_wait.repeat || !s_ra_wait.known)
+        OPL_INFO_F("runahead",
+                   "the game's frame wait moved to another site than the snapshot's; "
+                   "adopted the led timeline through f=%u", openpete_frame);
     else
         OPL_WARN_F("runahead",
                    "speculation reached no final yield at the snapshot's park site within "
@@ -461,11 +535,16 @@ static void ra_input_edge_update(void)
  * speculation's, for openpete_draw_unseen. */
 static draw_run_t s_ra_run OP_GUARDED_BY(sim) = { 0u, DRAW_RUN_NONE, 2u, 0, 0, 0u };
 
-/** @brief Report whether a speculation may follow the committed tick: runahead is armed with its snapshot and gameplay is live.
+/** @brief Report whether a speculation may follow the committed tick: runahead is armed with its snapshot, gameplay is live and the game is in its main loop.
+ *
+ * A loop nested in one main-loop turn is not led: the loop-anchor count that
+ * ends a speculation stands still in it, so a speculation would run to the
+ * loop's exit, whose wait is another site, and the loop's frames would never
+ * be presented.
  * @return 1 when it may, else 0. */
 static int ra_live(void) OP_REQUIRES(sim)
 {
-    return s_ra.n > 0 && s_ra.snap && game_is_gameplay_live(&g_game.cpu);
+    return s_ra.n > 0 && s_ra.snap && !ra_in_inner_loop() && game_is_gameplay_live(&g_game.cpu);
 }
 
 /* Documented at the declaration in openpete_fiber.h. */
@@ -482,7 +561,9 @@ int openpete_draw_unseen(void) OP_REQUIRES(sim)
 /** @brief Run the speculated VBLs: runahead_n game ticks counted by the loop anchor, or 2N yields without one.
  *
  * Ends at the next final yield once the tick count is reached (where the
- * rollback may load). The bound caps a speculation that never reaches one.
+ * rollback may load), and at once when the frame wait has moved away from the
+ * snapshot's site (ra_wait_moved), since no rollback can follow. The bound
+ * caps a speculation that never reaches a final yield.
  * The anchor count at the start and the last yield's frame are kept for
  * openpete_draw_unseen.
  * @param left Set when the speculation left gameplay (a load, a cutscene). */
@@ -491,10 +572,12 @@ static void ra_speculate_ticks(int* left) OP_REQUIRES(sim)
     s_ra.t0 = openpete_loop_anchor_ticks();
     s_ra.anchored = openpete_game_runtime()->loop_anchor_pc != 0u;
     draw_run_aim(&s_ra_run, openpete_frame + 2u * (unsigned)s_ra.n);
+    const openpete_park_site_t site = openpete_state_mem_site(s_ra.snap);
     for (int v = 0; v < (s_ra.anchored ? 8 * s_ra.n + 16 : 2 * s_ra.n); v++) {
         if (s_ra.anchored && v > 0 && openpete_yield_final &&
             openpete_loop_anchor_ticks() - s_ra.t0 >= (uint32_t)s_ra.n)
             break;
+        if (ra_wait_moved(&site)) break;
         unsigned bf = openpete_frame;
         ra_run_vbl();
         if (openpete_frame == bf) break;   /* safety */
@@ -529,6 +612,7 @@ static int ra_speculate(int* left) OP_REQUIRES(sim)
     const host_input_ovr_t ra_ovr = host_input_ovr_save();
     PsyX_SPUAL_Speculate(1, 0);
     ra_rows_reset();
+    const ra_wait_t ra_wait = s_ra_wait;
     openpete_speculative = 1;
     /* Speculated ticks run inside this VBL's bracket but are
      * not this VBL: their pad reads must not be measured
@@ -552,6 +636,7 @@ static int ra_speculate(int* left) OP_REQUIRES(sim)
         openpete_present_pending  = ra_pp;
         openpete_primitives_drawn = ra_prims;
         host_input_ovr_restore(&ra_ovr);
+        s_ra_wait = ra_wait;
     }
     /* Record the led prediction while RAM is still the
      * speculation head (the rollback happens in runahead_settle,
@@ -600,17 +685,26 @@ static void ra_end_away(int left, int adopted) OP_REQUIRES(sim)
 runahead_lead_t runahead_lead(void) OP_REQUIRES(sim)
 {
     runahead_lead_t r = { RA_NONE, false };
+    if (s_ra.n > 0) ra_wait_note(openpete_present_pending);
     const int ra_want = ra_live();
     int ra_left = 0;      /* the speculation left gameplay */
     int ra_adopted = 0;   /* the snapshot's park site did not recur: no rollback */
     bool ra_speculated = false;
     /* The snapshot is taken at a final yield only: a tick whose
      * draw is first seen at an intermediate yield of its wait
-     * owes its speculation to the wait's final yield. */
+     * owes its speculation to the wait's final yield. A site that
+     * neither this main-loop turn nor the one before waited at
+     * owes it to the next final yield too: a one-off wait, such
+     * as the first step of the pause menu's opening animation,
+     * never recurs, so a speculation from it is adopted and the
+     * frames it ran are not presented. */
     if (!ra_want) openpete_ra_input_edge = 0;
     const int ra_due = ra_want && (openpete_present_pending || s_ra.owed);
-    const int ra_now = ra_due && openpete_yield_final;
+    const int ra_now = ra_due && openpete_yield_final && s_ra_wait.known;
     s_ra.owed = ra_note_owed(ra_due && !ra_now, s_ra.owed);
+    /* A framebuffer window the committed tick copied is composed from what
+     * the buffers hold now; the speculated ticks clear and redraw them. */
+    if (ra_now) host_fb_windows_resolve();
     if (ra_now &&
         ra_snapshot_save(s_ra.snap, &g_game.cpu,
                          openpete_frame) == 0) {
@@ -640,8 +734,9 @@ void runahead_settle(runahead_lead_t r) OP_REQUIRES(sim)
     /* The led head's last reader goes first: a feeder that holds primitive
      * addresses claimed during the speculation reads them now, while RAM
      * still holds the led tick's words, or drops them when the led state
-     * is not presented. */
-    if (r.outcome != RA_NONE) openpete_native_scene_led_head(r.outcome == RA_SPECULATED);
+     * was rolled back already. The head of an adopted speculation is the
+     * tick the present shows. */
+    if (r.outcome != RA_NONE) openpete_native_scene_led_head(r.outcome != RA_LEFT);
     /* Captures done at the led head - roll back to the committed tick
      * before anything else observes RAM. */
     if (r.outcome != RA_SPECULATED) return;

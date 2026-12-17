@@ -2208,7 +2208,7 @@ static int addr_cmp(const void* a, const void* b) {
  * the carry accumulation (counted in s_led_dropped_tris), and the led batch is
  * fed and ranked as release_batch feeds a batch, without the verification
  * read, whose words the rollback replaces. With release clear (the
- * speculation was adopted or left gameplay, so its led state is not
+ * speculation left gameplay and was rolled back, so its led state is not
  * presented) or no led batch, the committed 2D stays. The led batch is empty
  * afterwards either way.
  * @param release 1 when RAM is the presented led head, else 0. */
