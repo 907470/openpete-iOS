@@ -94,7 +94,7 @@ typedef struct cyclorama_sector_buf {
  * @param src Where the sector's bytes are read.
  * @param S The sector's address.
  * @param M The rotation, in units of `scale`.
- * @param scale The divisor applied after the rotation (4096 for a Q12 matrix).
+ * @param scale The divisor applied after the rotation, a power of two (4096 for a Q12 matrix).
  * @param fade The two colour fade stages.
  * @param fn Receives each face, during this call only.
  * @param ctx Passed to `fn`. */
