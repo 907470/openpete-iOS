@@ -56,6 +56,7 @@ static unsigned s_cap_frame = 0xFFFFFFFFu;  /* build frame whose batch the last 
 /* VBL stamp of the scene the last canonical capture took; 0xFFFFFFFF before
  * the first capture. */
 static unsigned s_presented_scene = 0xFFFFFFFFu;
+static uint32_t s_feed_prim OP_GUARDED_BY(sim); /* the claimed primitive being fed (feed_tagged), else 0 */
 static unsigned s_presented_reopen;         /* 2D feeds that opened a new scene because the
                                              * live one was already captured (engagement) */
 static int s_last_abr;                      /* the tracked draw-mode ABR (defined with the dispatch state) */
@@ -597,6 +598,20 @@ static int feed_hud_tex_quad(const openpete_scene_tri in[2]) OP_REQUIRES(sim) {
 }
 
 /* ---- 2D prim decode + feed ----------------------------------------------- */
+/** @brief Sets the address of the claim being fed on the scene again when a scene was opened since @p epoch.
+ *
+ * Opening a scene clears the sticky primitive address. Without this the
+ * triangles of the primitive whose feed opened the scene carry no address,
+ * so the rank does not order them and a led head does not drop them with the
+ * committed batch they belong to (on_led_head). Under --runahead 1 that is
+ * every committed batch released during a speculation: the committed tick's
+ * scene has the stamp of the led tick the last capture took, so its first
+ * feed opens a new scene.
+ * @param epoch openpete_native_scene_epoch() before the open. */
+static void feed_prim_restamp(unsigned epoch) OP_REQUIRES(sim) {
+    if (s_feed_prim && epoch != openpete_native_scene_epoch()) openpete_native_scene_set_prim(s_feed_prim);
+}
+
 /** @brief Opens the scene a 2D feed appends to: the live one unless absent or already presented.
  *
  * A claimed primitive is fed from a batch release (the canonical capture,
@@ -615,11 +630,16 @@ static int feed_hud_tex_quad(const openpete_scene_tri in[2]) OP_REQUIRES(sim) {
  * to a later VBL whose render opened no scene of its own: a tick that draws
  * 2D alone with no 3D producer. Appending there would put
  * the primitive into the presented scene, under that scene's fade and over
- * its world, so the scene of openpete_frame is opened instead. */
+ * its world, so the scene of openpete_frame is opened instead.
+ *
+ * A scene opened here starts with no primitive address set; the address of
+ * the claim being fed is set on it again (feed_prim_restamp). */
 static void scene_begin_for_feed(void) OP_REQUIRES(sim) {
     unsigned live = openpete_native_scene_frame();
+    const unsigned epoch = openpete_native_scene_epoch();
     if (live != 0xFFFFFFFFu && (live != s_presented_scene || live == openpete_frame)) {
         openpete_native_scene_begin_frame(live);
+        feed_prim_restamp(epoch);
         return;
     }
     if (live != 0xFFFFFFFFu) {
@@ -630,6 +650,7 @@ static void scene_begin_for_feed(void) OP_REQUIRES(sim) {
                         openpete_feed_key_now(), live);
     }
     openpete_native_scene_begin_frame(openpete_frame);
+    feed_prim_restamp(epoch);
 }
 
 /** @brief Feeds one screen-space POLY_FT4 (textured quad) into the native HUD layer.
@@ -1987,6 +2008,20 @@ static void rank_scene_2d(CPUState* cpu) OP_REQUIRES(sim) {
                        rank_by_link_on() ? "link" : "walk"); }
 }
 
+/** @brief Feeds one claimed primitive with its address on every triangle the feed appends.
+ *
+ * The address is what rank_scene_2d ranks the triangles by and what the led
+ * head drops the committed batch by.
+ * @param cpu The guest CPU state.
+ * @param c The claim. */
+static void feed_tagged(CPUState* cpu, const ui_claim_t* c) OP_REQUIRES(sim) {
+    s_feed_prim = c->addr;
+    openpete_native_scene_set_prim(c->addr);
+    feed_one_claim(cpu, c->addr, c->kind, c->aux);
+    s_feed_prim = 0u;
+    openpete_native_scene_set_prim(0u);
+}
+
 /** @brief Feeds every claimed primitive into the native scene and ranks the scene's 2D.
  *
  * The batch is taken off the pending count before the first feed: a feed
@@ -2013,7 +2048,6 @@ static void release_batch(void) OP_REQUIRES(sim) {
                                        UI_CLAIM_WAS, s_verify_pending + n);
     for (unsigned i = 0; i < n; i++) {
         const uint32_t prim = s_claim[i].addr;
-        openpete_native_scene_set_prim(prim);   /* ranked by the table walk below */
         const uint32_t sum = claim_sum(cpu, prim);
         if (sum != s_claim[i].sum) s_mutated++;
         { unsigned vi = s_verify_pending + i;
@@ -2022,10 +2056,9 @@ static void release_batch(void) OP_REQUIRES(sim) {
                                    s_verify[vi].xy_link = s_claim[i].xy_link;
                                    s_verify[vi].xy_rel  = cpu->read_word(prim + 0x08u); } }
         (void)cpu->read_word(prim + 4);
-        feed_one_claim(cpu, prim, s_claim[i].kind, s_claim[i].aux);
+        feed_tagged(cpu, &s_claim[i]);
     }
-    openpete_native_scene_set_prim(0u);
-    rank_scene_2d(cpu);
+    rank_scene_2d(cpu);   /* ranks them by the table walk */
     if (verify_fits) s_verify_pending += n;
     if (ui_run_fit(&s_rel_v, sizeof(uint32_t), UI_CLAIM_INIT, "ui.released", UI_CLAIM_WAS, s_rel_n + n))
         for (unsigned i = 0; i < n; i++) s_rel[s_rel_n++] = s_claim[i].addr;
@@ -2226,11 +2259,7 @@ static void on_led_head(int release) OP_REQUIRES(sim) {
     }
     s_rel_n = 0;
     s_claim_frame = frame;   /* the build VBL a feed reads (gridj_maps) */
-    for (unsigned i = 0; i < n; i++) {
-        openpete_native_scene_set_prim(s_led[i].addr);
-        feed_one_claim(cpu, s_led[i].addr, s_led[i].kind, s_led[i].aux);
-    }
-    openpete_native_scene_set_prim(0u);
+    for (unsigned i = 0; i < n; i++) feed_tagged(cpu, &s_led[i]);
     rank_scene_2d(cpu);
     s_led_released++;
 }
