@@ -19,3 +19,15 @@ shady-oasis-flame.bk2 | 1537 | 2
 # menu's scene holds no actor and no player, so the re-extract pair has nothing
 # to engage on.
 s2-pause-save.bk2 | 3060 | 2 | | card-v6-blank.mcd+s2-create-save.bk2@3000 | - | >0
+#
+# glimmer-pogo-dialogue at 1480 is Pogo's dialogue at depth 1. Under depth 1
+# the committed tick's 2D is released during the speculation into a scene of
+# its own, since its scene carries the stamp of the led tick the last capture
+# took, and the feed that opens that scene must still name its primitive: the
+# dialogue's dark panel, linked first, otherwise stays in the led present
+# beside the led tick's panel, a second panel up to 58000 pixels. Its rex
+# field is 2d: the dialogue camera moves across 1480..1482 and the presented
+# camera rides the committed timeline under runahead, so the re-extract pair
+# differs outside the 2D layer (about 220000 pixels) with the panel right or
+# wrong; its 2D hashes are judged.
+glimmer-pogo-dialogue.bk2 | 1480 | 1 | | | 2d
