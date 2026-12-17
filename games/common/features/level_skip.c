@@ -4,6 +4,7 @@
 #include "features/level_skip.h"
 
 #include "openpete_fiber.h"
+#include "openpete_rewind.h" /* openpete_rewind_note_intervention */
 #include "openpete_skip.h"
 #include "psx_runtime_internal.h" /* CPUState + its read callbacks */
 
@@ -183,7 +184,13 @@ void level_skip_on_tick(const level_skip_game_t* g, CPUState* cpu,
              : g->playable(cpu) ? SKIP_REACHED : SKIP_PICKED;
     release_tick(g, cpu, frame_counter);
     if (next == s_phase) return;
-    if (next == SKIP_REACHED && g->reached) g->reached(cpu, s_target);
+    if (next == SKIP_REACHED && g->reached) {
+        g->reached(cpu, s_target);
+        /* The marks are host stores made once, from the host-side phase: a
+         * keyframe or snapshot taken before this tick replays it without
+         * them, so the rewind history restarts after the arrival. */
+        openpete_rewind_note_intervention("--skip-to-level arrival");
+    }
     s_phase  = next;
     s_target = 0;
     fprintf(stderr, "[skip-to-level] demo-mode hold ends at vbl=%u\n",

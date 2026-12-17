@@ -135,12 +135,14 @@ void openpete_rewind_clear(void);
 /** @brief Record a host intervention in guest state, so the next rewind step clears the rewind history.
  *
  * A rewind restores a keyframe and replays the ticks after it from the
- * logged pad input only, so a teleport, a warp, a cheat, a free camera pose
- * or a free camera engage or disengage applied inside the window would be
- * missing from the rebuilt state. Callable from any thread: it bumps an
- * epoch that the host loop's rewind step (host_state_ops.c) compares before
- * its keyframe capture, so no keyframe older than the intervention survives
- * to be restored.
+ * logged pad input only, so a teleport, a warp, a cheat, a free camera pose,
+ * a free camera engage or disengage, or a level or cutscene skip's progress
+ * marks applied inside the window would be missing from the rebuilt state.
+ * Callable from any thread: it bumps an epoch that the host loop's rewind
+ * step (host_state_ops.c) compares before its keyframe capture, so no
+ * keyframe older than the intervention survives to be restored, and that
+ * --state-stress-rewind compares before a rollback, which it abandons when
+ * the epoch moved since its snapshot.
  * @param what What was applied, a string literal the clear's log line names. */
 void openpete_rewind_note_intervention(const char* what);
 

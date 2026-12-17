@@ -86,6 +86,7 @@
 #include "named_target.h"
 #include "openpete_fiber.h" /* openpete_speculative, openpete_frame */
 #include "openpete_log.h"
+#include "openpete_rewind.h"  /* openpete_rewind_note_intervention */
 #include "features/guest_call.h"  /* game_guest_call: a host-initiated guest call */
 #include "psx_runtime_internal.h" /* CPUState + its read/write callbacks */
 #include "spyro-2/skip_to_level.h"  /* spyro2_skip_mark_progress */
@@ -450,6 +451,7 @@ static void watch_return(CPUState* cpu) {
                "frame=%u key=%u", s_row ? s_row->name : "?", openpete_frame,
                openpete_feed_key_now());
     spyro2_skip_mark_progress(cpu, (int)THEATER_LEVEL);
+    openpete_rewind_note_intervention("--skip-to-cutscene progress marks");
 }
 
 static void (*const k_hooks[])(CPUState*, const cutscene_t*) = {
@@ -464,7 +466,9 @@ static void (*const k_hooks[])(CPUState*, const cutscene_t*) = {
  * Does nothing when no row is armed or on a speculative tick. Until the
  * hook has called, a tick passing source_live runs the row's route hook;
  * after a story row's release, each tick checks for the return to Dragon
- * Shores.
+ * Shores. The route hook's stores and the return's progress marks are
+ * recorded as host interventions, so no rewind history from before them is
+ * restored past them.
  * @param cpu The guest CPU state at the draw function's entry.
  * @param addr Unused.
  * @return 0, so the draw runs. */
@@ -476,6 +480,7 @@ static int on_draw(CPUState* cpu, uint32_t addr) {
         if (source_live(cpu, s_row->source)) {
             s_induced = 1;
             k_hooks[s_row->route](cpu, s_row);
+            openpete_rewind_note_intervention("--skip-to-cutscene");
         }
     } else if (s_returning) {
         watch_return(cpu);

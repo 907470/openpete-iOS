@@ -14,10 +14,13 @@
 #                                 (the runahead rollback shape); replayed
 #                                 frames must self-match pass 1 AND match
 #                                 the clean run; the leg arms only in
-#                                 gameplay, so it must replay at least one
-#                                 tick (zero is VACUOUS FAIL) unless the row
-#                                 is marked `no-gameplay`, which asserts it
-#                                 replays none
+#                                 gameplay and drops a rollback whose
+#                                 snapshot a host intervention followed (the
+#                                 run counts them, stress-intervened), so it
+#                                 must replay at least RW_FLOOR ticks, four
+#                                 rollbacks (fewer is VACUOUS FAIL) unless
+#                                 the row is marked `no-gameplay`, which
+#                                 asserts it replays none
 # and, on a row with a save key, a fourth (and, with a load key, a fifth and
 # sixth):
 #   same-key                    - --state-save-on-frame K and
@@ -91,8 +94,8 @@ RA_MOVIE=""; HOLD=""; XL_LEGS=(); EDGE_LEGS=()
 case "$PG_GAME" in
     spyro-1)
         RA_MOVIE=games/spyro-1/bk2/beast_makers_wall.bk2
-        XL_LEGS=(games/spyro-1/bk2/exit-level.bk2:clean
-                 games/spyro-1/bk2/town-square-portal-entry.bk2:carve-out)
+        XL_LEGS=(games/spyro-1/bk2/exit-level.bk2:adopted
+                 games/spyro-1/bk2/town-square-portal-entry.bk2:adopted)
         HOLD=1700:40
         EDGE_LEGS=(games/spyro-1/bk2/alban-rescue.bk2:916:2) ;;
     spyro-2)
@@ -266,9 +269,11 @@ for i in "${!R_SRC[@]}"; do
     else
         echo "  stress(1): DIVERGED FAIL"; fail=1
     fi
-    python3 - "$OUT/$name-clean.csv" "$OUT/$name-rw.csv" "${R_RW[$i]}" <<'EOF' || fail=1
+    rw_int=$(sed -n 's/.*stress-intervened=\([0-9]*\).*/\1/p' "$OUT/$name-rw.csv.log" | tail -1)
+    python3 - "$OUT/$name-clean.csv" "$OUT/$name-rw.csv" "${R_RW[$i]}" "${rw_int:-?}" <<'EOF' || fail=1
 import csv, sys
-clean_p, rw_p, expect = sys.argv[1], sys.argv[2], sys.argv[3]
+clean_p, rw_p, expect, intervened = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+RW_FLOOR = 4 * 25  # four rollbacks of --state-stress-rewind 25
 rows = [r for r in csv.reader(open(rw_p)) if r and r[0] != 'frame']
 first = {}; mism = dup = 0
 for r in rows:
@@ -284,17 +289,19 @@ xm = sum(1 for f in shared if clean[f] != first[f])
 ok = mism == 0 and xm == 0
 # The rollback arms only in gameplay (game_is_gameplay_live): a row whose
 # movie never reaches gameplay replays nothing and declares so; on any other
-# row zero replayed ticks means the leg tested nothing.
+# row fewer than RW_FLOOR replayed ticks means the leg barely rolled back
+# (an intervention drops the rollback that spans it).
 if expect == 'no-gameplay':
     verdict = ("no-gameplay row, none replayed PASS" if dup == 0 else
                "FAIL: row marked no-gameplay replayed ticks; drop the marker")
     ok = ok and dup == 0
-elif dup == 0:
-    verdict = "VACUOUS FAIL (no rollback replayed a tick)"
+elif dup < RW_FLOOR:
+    verdict = f"VACUOUS FAIL (fewer than {RW_FLOOR} replayed ticks)"
     ok = False
 else:
     verdict = "PASS" if ok else "FAIL"
-print(f"  rewind(25): {dup} replayed, {mism} self-mism, {xm}/{len(shared)} vs clean -> {verdict}")
+print(f"  rewind(25): {dup} replayed, {mism} self-mism, {xm}/{len(shared)} vs clean, "
+      f"{intervened} dropped at an intervention -> {verdict}")
 sys.exit(0 if ok else 1)
 EOF
 
@@ -443,15 +450,12 @@ fi
 # level exit) rolls back when the game fiber parks at the snapshot's park
 # site (the psyq_VSync call it was taken under) and is adopted when the
 # fiber parks at another site, since the fiber's host stack is not
-# snapshotted. An adopted speculation's VBLs ran on held input, so its
-# movie rows are not played and the hash log has no row for them. Each
-# leg's run reports `left gameplay: R rolled back, A adopted` and the
-# adoptions; its expectation:
+# snapshotted. Each speculative VBL stamps its own movie row, so an adopted
+# speculation ran the movie's input. Each leg's run reports `left gameplay:
+# R rolled back, A adopted` and the adoptions; its expectation:
 #   rollback  - byte-identical to clean, 0 adoptions, R > 0 (engaged);
-#   clean     - byte-identical to clean, 0 adoptions;
-#   carve-out - adoptions counted and reported (the transition moves the
-#               park site); every shared row equal to clean, and the level
-#               after the transition loads.
+#   adopted   - byte-identical to clean, A > 0 (engaged);
+#   clean     - byte-identical to clean, 0 adoptions.
 for leg in "${XL_LEGS[@]}"; do
     xl_movie="${leg%:*}"; xl_expect="${leg##*:}"
     xl_name=$(basename "$xl_movie" .bk2)
@@ -485,25 +489,13 @@ for leg in "${XL_LEGS[@]}"; do
             else
                 echo "  $xl_name under runahead(2): no speculation left gameplay VACUOUS FAIL"; fail=1
             fi ;;
-        carve-out)
-            python3 - "$xl_clean" "$OUT/xl-$xl_name.csv" "$xl_adopt" "$xl_name" <<'EOF' || fail=1
-import csv, sys
-clean = {r[0]: r[1:] for r in csv.reader(open(sys.argv[1])) if r and r[0] != 'frame'}
-ra = {r[0]: r[1:] for r in csv.reader(open(sys.argv[2])) if r and r[0] != 'frame'}
-missing = sorted(int(f) for f in clean if f not in ra)
-div = sorted(int(f) for f in ra if f in clean and clean[f] != ra[f])
-adopt = int(sys.argv[3])
-ok = adopt > 0 and not div
-span = f"{missing[0]}-{missing[-1]}" if missing else "none"
-print(f"  {sys.argv[4]} under runahead(2): CARVE-OUT {adopt} adopted, {len(missing)} "
-      f"row(s) absent (frames {span}), {len(div)} shared row(s) diverged -> "
-      + ("PASS" if ok else "FAIL"))
-sys.exit(0 if ok else 1)
-EOF
-            if grep -q "level_10 -> level_13" "$xl_log"; then
-                echo "  $xl_name under runahead(2): level loaded PASS"
+        adopted)
+            if [ $xl_ident = 1 ] && [ "$xl_adopt" -gt 0 ]; then
+                echo "  $xl_name under runahead(2): byte-identical, $xl_adopt adopted PASS"
+            elif [ $xl_ident = 0 ]; then
+                echo "  $xl_name under runahead(2): DIVERGED FAIL"; fail=1
             else
-                echo "  $xl_name under runahead(2): LEVEL NEVER LOADED FAIL"; fail=1
+                echo "  $xl_name under runahead(2): no speculation adopted VACUOUS FAIL"; fail=1
             fi ;;
     esac
 done

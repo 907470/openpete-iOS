@@ -117,7 +117,9 @@ void level_skip_ffwd_arm(const char* until);
  * finishes every watching watch. Last, the hold ends on the playable edge,
  * where the game's reached hook runs, or when the game's hold reports the
  * level left, with the line "demo-mode hold ends at vbl=N". Every line names
- * openpete_vbl.
+ * openpete_vbl. The reached hook's stores are recorded as a host
+ * intervention (openpete_rewind_note_intervention), so no rewind keyframe or
+ * stress snapshot from before the arrival is restored past it.
  *
  * The skip advances on committed ticks only. A speculative (runahead) tick
  * of the picked phase makes the hold's store and, past the playable edge,
