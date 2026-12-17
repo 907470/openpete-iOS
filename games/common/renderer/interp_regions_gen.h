@@ -110,7 +110,44 @@ void game_interp_capture_moby_array(void) OP_REQUIRES(sim);
  * @param key The record's interp key.
  * @param m The moby's PSX address.
  * @return The record's host bytes, or NULL when @p m does not map. */
-const uint8_t* game_interp_capture_moby_record(uint32_t key, uint32_t m);
+const uint8_t* game_interp_capture_moby_record(uint32_t key, uint32_t m) OP_REQUIRES(sim);
+
+/** @brief The bytes of one guest record as the newest object capture holds them, staged into the sub-tick view when guest memory differs.
+ *
+ * Under --runahead the capture runs at the led tick and guest memory is rolled
+ * back to the committed one, so a reader of guest memory sees a state one or
+ * more ticks older than the one the captured pair ends on. Guest memory is
+ * never written; a refused stage leaves the committed bytes.
+ * @param addr The record's PSX address.
+ * @param stride The record's length in bytes.
+ * @param gh The record's host bytes in guest memory.
+ * @param o The record's captured pair.
+ * @return The staged copy, or @p gh when the bytes agree or the stage was refused. */
+uint8_t* game_interp_stage_captured(uint32_t addr, uint32_t stride, uint8_t* gh,
+                                    const openpete_interp_obj_t* o);
+
+/** @brief Stage every slot of a fixed record pool as the newest object capture holds it.
+ *
+ * A captured slot shows its captured bytes (game_interp_stage_captured), and a
+ * slot live only in guest memory has the bits @p hide_mask of its word at
+ * @p hide_off cleared, so its feeder skips it.
+ * @param base The pool's PSX address.
+ * @param n Its slots.
+ * @param stride The slot length in bytes.
+ * @param hide_off Offset of the slot's liveness word.
+ * @param hide_mask The word's liveness bits. */
+void game_interp_stage_captured_pool(uint32_t base, uint32_t n, uint32_t stride,
+                                     uint32_t hide_off, uint32_t hide_mask);
+
+/** @brief Stage every moby record the newest object capture took, at the bytes it took.
+ *
+ * The capture walks keep the address and key of each record they took; a
+ * record the store no longer holds (a reset) is skipped. A cull queue replayed
+ * under --runahead then reads each moby in the state its record was composed
+ * from. Call inside the sub-tick view, before the feeders.
+ * OPENPETE_MOBY_STASH_CENSUS prints the records walked, those staged and the
+ * walk's time, one line per call. */
+void game_interp_stage_captured_mobys(void) OP_REQUIRES(sim);
 
 /** @brief Open the draw-time moby stash for the current canonical-render epoch.
  *

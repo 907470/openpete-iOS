@@ -2923,8 +2923,6 @@ games/common/renderer/moby.c	-	s_rec_append_moby	static	-
 games/common/renderer/moby.c	-	s_rec_append_moby_n	static	-	
 games/common/renderer/moby.c	-	s_rec_base	static	-	
 games/common/renderer/moby.c	-	s_rec_base_canon	static	-	
-games/common/renderer/moby.c	-	s_rec_cam_M	static	-	
-games/common/renderer/moby.c	-	s_rec_cam_pos	static	-	
 games/common/renderer/moby.c	-	s_rec_prev	static	-	
 games/common/renderer/moby.c	-	s_rec_ref_ns	static	-	
 games/common/renderer/moby.c	-	s_rec_ref_prev	static	-	
@@ -3005,9 +3003,6 @@ games/common/renderer/moby.c	-	s_specL	static	-
 games/common/renderer/moby.c	-	s_specLlen	static	-	
 games/common/renderer/moby.c	-	s_specq_moby	static	-	
 games/common/renderer/moby.c	-	s_specq_n	static	-	
-games/common/renderer/moby.c	-	s_tickcam_M	static	-	
-games/common/renderer/moby.c	-	s_tickcam_have	static	-	
-games/common/renderer/moby.c	-	s_tickcam_pos	static	-	
 games/common/renderer/moby.c	-	s_tie_bk	static	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/moby.c	-	s_tie_cnt	static	-	
 games/common/renderer/moby.c	-	s_tie_face	static	-	owed: declared with no form and no row before the new-global refusal
@@ -3349,7 +3344,6 @@ games/common/renderer/moby_game_spyro23.c	-	s_simple_screen_drawn	static	-
 games/common/renderer/moby_game_spyro23.c	-	s_simple_tris	static	-	
 games/common/renderer/moby_game_spyro23.c	-	s_sq_buf	static	-	
 games/common/renderer/moby_game_spyro23.c	-	s_sq_prev	static	-	
-games/common/renderer/moby_game_spyro23.c	-	s_sq_prev_cam	static	-	
 games/common/renderer/moby_game_spyro23.c	-	s_sq_replaying_prev	static	-	
 games/common/renderer/moby_game_spyro23.c	-	s_ws	static	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/moby_game_spyro23.c	cutpath_census	s_moby	local	-	

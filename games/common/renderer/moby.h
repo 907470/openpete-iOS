@@ -47,31 +47,43 @@ void moby_native_set_rot_interp(int on);
  * @param bracketed 1 when the camera bracket ran, else 0. */
 void moby_native_set_verdict_alpha(double alpha, int bracketed);
 
-/** @brief Install the camera the cull composed this tick's records against, or clear it with NULL.
+/** @brief Project a record's origin (v = 0) to the screen: sx = OFX + TRx·H/TRz.
  *
- * For a game whose cull stores view-space records (moby_game.host_reveal ==
- * 0): the interp ring's curr snapshot, nine int16 matrix entries in GTE row
- * order (4096 = 1.0) and the three camera position words. With it the
- * sub-tick record replay re-bases each record onto the camera the present
- * stages, so an animated moby follows the interpolated view like every other
- * feeder instead of holding its tick pose in screen space. A NULL argument
- * clears it and the replay leaves every record as the cull wrote it. The
+ * H is the pass view's effective projection distance. The m_Scale
+ * shift cancels in the x/z ratio, so the raw translation is exact here.
+ * @param tr The record's view-space translation.
+ * @param sx Receives the screen X.
+ * @param sy Receives the screen Y.
+ * @return 1, or 0 with *sx and *sy unwritten when TRz is below 64 (too near
+ *         or behind). */
+int moby_project_origin(const double tr[3], double* sx, double* sy);
+
+/** @brief Open or close a sub-tick replay's re-base of the cull queues onto the staged camera.
+ *
+ * For a game whose cull stores view-space or camera-relative records
+ * (moby_game.host_reveal == 0). Each queue copy carries the camera its cull
+ * composed the records against; while open, the replay moves every record from
+ * that camera onto the one the view stages, so a moby follows the interpolated
+ * view instead of holding its tick pose in screen space. Closed, every record
+ * stays as the cull wrote it, which is what the canonical decode reads. The
  * orchestrator sets it around the feeder re-extract; a game that rebuilds
  * records host-side does not read it.
- * @param mat The matrix, or NULL.
- * @param pos The camera position, or NULL. */
-void moby_native_set_tick_camera(const int16_t mat[9], const int32_t pos[3]);
+ * @param on Nonzero to open, zero to close. */
+void moby_native_set_cull_rebase(int on) OP_REQUIRES(sim);
+
+/** @brief Whether a sub-tick replay re-bases the cull queues (moby_native_set_cull_rebase).
+ *
+ * @return 1 while open, else 0, which is every canonical inline render. */
+int moby_native_cull_rebase(void) OP_REQUIRES_SHARED(sim);
 
 /** @brief Make the sub-tick record replay walk the previous canonical epoch's record queue, or restore the current one.
  *
  * For a held camera cut: the present shows tick N-1's camera, and the queue
  * the cull built against that camera is the set it can see. On: the previous
  * epoch's record copy, its base and its append set swap in for the current
- * ones, the record re-base composes against the camera that cull used (the
- * installed tick camera, which the simple models' replay reads, is left
- * as it is), and the replay takes each object's state as of that cull as the
- * record's reference (rotation, own-motion offset and keyframe pair). Off:
- * everything swaps back. Refused when the previous copy is not from the epoch
+ * ones with the camera that cull used, and the replay takes each object's
+ * state as of that cull as the record's reference (rotation, own-motion
+ * offset and keyframe pair). Off: everything swaps back. Refused when the previous copy is not from the epoch
  * immediately before a fresh current one, or carries no camera. Call off after
  * moby_reextract.
  * @param on Nonzero to swap the previous queue in, zero to restore.
@@ -152,12 +164,6 @@ void moby_native_late_unstage(void);
 void moby_native_late_trace(CPUState* cpu, uint32_t moby, const float (*v)[2], int n,
                             const char* pass, int ghost);
 
-/** @brief The camera position the previous canonical epoch's cull composed its records against.
- *
- * @param out Receives the position when the previous queue copy is usable.
- * @return 1 when written, else 0. */
-int moby_native_prev_cull_cam_pos(int32_t out[3]);
-
 /** @brief The object-capture stamp current at the last canonical tick's moby cull, the draw stamp of that tick.
  *
  * An object whose curr is stamped after it rolled after that draw.
@@ -185,25 +191,13 @@ int moby_native_prev_queue_mobys(uint32_t* out, int max, op_time_t* ref_ns);
  * @param on Nonzero on a held camera cut. */
 void moby_native_held_scratch(int on);
 
-/** @brief Whether a previous-queue replay (moby_native_replay_prev_queue) is in progress, with the epoch it replays and that cull's camera position.
+/** @brief Whether a previous-queue replay (moby_native_replay_prev_queue) is in progress, with the epoch it replays.
  *
  * A second queue the same cull wrote (the simple models') replays its own
- * copy of that epoch under the same camera.
+ * copy of that epoch.
  * @param epoch Receives the replayed canonical epoch, when non-NULL.
- * @param cam_pos Receives the camera position that cull composed against,
- *        when non-NULL.
- * @return 1 while the previous queue is swapped in, else 0 (outputs untouched). */
-int moby_native_prev_queue_replay(uint32_t* epoch, int32_t cam_pos[3]);
-
-/** @brief The installed tick camera position, for a cull whose records bake the camera position into a stored per-record delta.
- *
- * The delta is re-based onto the staged camera by the difference between the
- * staged position and this one.
- * @param out Receives the three camera position words when a tick camera is
- *        installed; untouched otherwise.
- * @return 1 when a tick camera is installed; 0 otherwise, which is every
- *         canonical inline render. */
-int moby_native_tick_camera_pos(int32_t out[3]);
+ * @return 1 while the previous queue is swapped in, else 0 (output untouched). */
+int moby_native_prev_queue_replay(uint32_t* epoch);
 
 /** @brief The horizontal widening of the pass view against the game's own 4:3 frame.
  *

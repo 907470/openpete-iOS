@@ -131,24 +131,6 @@ typedef struct { uint32_t addr, w1, w2; uint8_t staged; } part_save_t;  /* +0x04
 
 #define PART_SEL_HIDDEN 0xFEu        /* inactive, not the end of the pool */
 
-/** @brief The g_Particles slot at `pa` as the canonical present showed it, under --runahead.
- *
- * The led tick's bytes the objs table captured at the speculation head are
- * staged over the committed guest bytes when they differ. Guest memory is never
- * written: when the view refuses staging the slot keeps its committed bytes.
- * @param pa the slot's guest address
- * @param gh the slot's guest host pointer
- * @param o  the slot's interp-objs entry
- * @return the host pointer to read the shown slot from */
-static uint8_t* particle_stage_shown(uint32_t pa, uint8_t* gh, const openpete_interp_obj_t* o) {
-    uint32_t n = o->blob_len < PART_STRIDE ? o->blob_len : PART_STRIDE;
-    if (memcmp(gh, o->curr, n) == 0) return gh;
-    uint8_t* st = (uint8_t*)openpete_subtick_view_stage(pa, PART_STRIDE);
-    if (!st) return gh;
-    memcpy(st, o->curr, n);
-    return st;
-}
-
 /** @brief Stage the selector byte of the g_Particles slot at `pa`, leaving guest memory unwritten.
  *
  * PART_SEL_HIDDEN skips the slot and 0xFF ends the pool walk; a refused stage
@@ -168,34 +150,6 @@ static uint32_t particle_led_extent(uint32_t ppool) {
     for (uint32_t i = 0; i < 320u; i++)
         if (openpete_interp_objs_find(ppool + i * PART_STRIDE)) n = i + 1u;
     return n;
-}
-
-/** @brief Stage every slot of a fixed record pool as the led capture holds it, under --runahead.
- *
- * The pool is `n` slots of `stride` bytes at `base`. A captured slot shows its
- * captured bytes, and a slot live only in the committed guest RAM has the
- * liveness bits `hide_mask` of its word at `hide_off` cleared so its feeder
- * skips it. Guest memory is never written; a refused stage keeps the committed
- * bytes. */
-static void stage_led_fixed_pool(uint32_t base, uint32_t n, uint32_t stride,
-                                 uint32_t hide_off, uint32_t hide_mask) {
-    for (uint32_t i = 0; i < n; i++) {
-        uint32_t a = base + i * stride;
-        const uint8_t* gh = (const uint8_t*)openpete_psx_to_host_span(a, stride);
-        if (!gh) break;
-        const openpete_interp_obj_t* o = openpete_interp_objs_find(a);
-        if (o) {
-            uint32_t len = o->blob_len < stride ? o->blob_len : stride;
-            if (memcmp(gh, o->curr, len) == 0) continue;
-            uint8_t* st = (uint8_t*)openpete_subtick_view_stage(a, stride);
-            if (st) memcpy(st, o->curr, len);
-            continue;
-        }
-        uint32_t w; memcpy(&w, gh + hide_off, 4);
-        if (!(w & hide_mask)) continue;
-        uint8_t* st = (uint8_t*)openpete_subtick_view_stage(a, stride);
-        if (st) { w &= ~hide_mask; memcpy(st + hide_off, &w, 4); }
-    }
 }
 
 /* g_Camera field offsets (verified in camera.h / the feeders):
@@ -1767,7 +1721,7 @@ static int particle_led_slot(uint32_t i, uint32_t pa, uint8_t* gh, uint8_t sel,
         if (*past_end || !(sel & 0x80u)) particle_stage_sel(pa, PART_SEL_HIDDEN);
         return 0;
     }
-    *ph = particle_stage_shown(pa, gh, *o);
+    *ph = game_interp_stage_captured(pa, PART_STRIDE, gh, *o);
     return 1;
 }
 
@@ -1880,8 +1834,8 @@ static int particle_pools_bracket(part_save_t* save) {
      * capture holds them; their feeders lerp phase channels from the snapshot
      * pair and read everything else from the staged slot. */
     if (openpete_runahead_get() > 0) {
-        stage_led_fixed_pool(G_SPARKLES, 8u, 0x18u, 0x0Cu, 0xFFu);
-        stage_led_fixed_pool(D_GLOWS, 16u, 0x24u, 0x00u, 0xFFFFFFFFu);
+        game_interp_stage_captured_pool(G_SPARKLES, 8u, 0x18u, 0x0Cu, 0xFFu);
+        game_interp_stage_captured_pool(D_GLOWS, 16u, 0x24u, 0x00u, 0xFFFFFFFFu);
     }
 
     op_time_t now = openpete_interp_present_now();

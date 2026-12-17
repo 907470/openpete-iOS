@@ -423,8 +423,6 @@ typedef struct cam_bracket {
                                 * at the present: a cut the pair carries is one the
                                 * ring replays, not one this interval ends */
     double   alpha;            /* the alpha the present drew at (0 while held) */
-    const uint8_t* tickcam;    /* curr's camera bytes, for a feeder that re-bases
-                                * records composed against the tick's camera */
     double   fpos[3];          /* the un-rounded interpolated position */
     double   rot;              /* prev to curr camera rotation, the cut rule's
                                 * largest per-row angle (4096 to a full turn);
