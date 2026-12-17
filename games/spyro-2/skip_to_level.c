@@ -30,6 +30,7 @@
 #include "skip_to_level.h"
 #include "features/cutscene_skip.h"
 #include "features/level_skip.h"
+#include "openpete_fiber.h" /* openpete_speculative */
 #include "spyro-2/gen/spyro2_symbols.gen.h"
 
 #include <stdio.h>
@@ -216,6 +217,7 @@ static int guide_page_has_visited(CPUState* cpu, uint32_t page) {
 
 /** @brief Marks a guidebook page's home world, its first entry, visited.
  *
+ * A speculative tick's mark rolls back and logs nothing.
  * @param cpu The guest CPU state.
  * @param page The page number.
  * @param target The level number, for the log line. */
@@ -223,6 +225,7 @@ static void guide_mark_home(CPUState* cpu, uint32_t page, int target) {
     const uint32_t base = cpu->read_byte(S2_GUIDE_PAGE_BASE + page);
     const uint32_t home = cpu->read_byte(S2_GUIDE_ORDER + base);
     cpu->write_byte(S2_VISITED + home, 1u);
+    if (openpete_speculative) return;
     fprintf(stderr, "[skip-to-level] guidebook page %u home world index %u "
                     "marked visited (level=%d)\n",
             (unsigned)page, (unsigned)home, target);
@@ -244,6 +247,7 @@ void spyro2_skip_mark_progress(CPUState* cpu, int target) {
  * @param target The level number, for the log line. */
 static void skip_reached(CPUState* cpu, int target) {
     if (spyro2_cutscene_skip_defers_progress()) {
+        if (openpete_speculative) return;
         fprintf(stderr, "[skip-to-level] level=%d: theater --skip-to-cutscene "
                         "armed; home worlds marked on the return\n", target);
         return;

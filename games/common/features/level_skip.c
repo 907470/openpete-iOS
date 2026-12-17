@@ -151,8 +151,28 @@ static void advance(const level_skip_game_t* g, CPUState* cpu) {
     }
 }
 
+/** @brief Make the picked phase's stores on a speculative tick, advancing nothing.
+ *
+ * The playable edge is guest state, and runahead speculates from the first
+ * tick gameplay is live, so a speculative tick meets the edge before the
+ * committed one. Its stores roll back and the host-side phase would not, so
+ * it holds the demo flag and runs the reached hook as the committed tick
+ * will, and leaves the phase, the target and the present release to that
+ * tick. The other phases run on the title and loading screens, which
+ * runahead does not speculate, and make no store here.
+ * @param g The game.
+ * @param cpu The guest CPU state. */
+static void speculative_tick(const level_skip_game_t* g, CPUState* cpu) {
+    if (s_phase != SKIP_PICKED || !g->hold(cpu) || !g->playable(cpu)) return;
+    if (g->reached) g->reached(cpu, s_target);
+}
+
 void level_skip_on_tick(const level_skip_game_t* g, CPUState* cpu,
                         uint32_t frame_counter) {
+    if (openpete_speculative) {
+        speculative_tick(g, cpu);
+        return;
+    }
     advance(g, cpu);
     /* The hold runs on the playable tick too, and the release check reads
      * the picked phase, so the hold ends after both: on the playable edge
