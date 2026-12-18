@@ -3089,6 +3089,22 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # The PSYQ thunk latch pack's round trip, per game: one headless boot
+    # under OPENPETE_THUNK_STATE_SELFTEST=1 saves, scrambles, loads and saves
+    # the pack; PASS needs every field changed by the scramble and the
+    # reloaded image identical. ~5 s each. Exit 64 = no binary or disc.
+    foreach(_tss_game spyro-1 spyro-2 spyro-3)
+        add_test(NAME thunk_state_selftest_${_tss_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_thunk_state_selftest.sh
+                         --game ${_tss_game} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(thunk_state_selftest_${_tss_game} PROPERTIES
+            LABELS "disc;savestate"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 600
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # Crafted savestate files are refused whole: a Spyro 2 state with its CD
     # sector size 0 or 2000, a pending save write entry at a save index past
     # the records or with a wrapping length, or an unterminated card path is

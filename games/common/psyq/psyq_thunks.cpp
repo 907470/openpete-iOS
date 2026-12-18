@@ -2118,26 +2118,17 @@ static void pad_state_save(uint8_t* p) {
     put_word(p, 61, w1);
 }
 
-/** @brief Load the pad words of a latch pack of version ver.
+/** @brief Load the pad words of the latch pack at p, the inverse of pad_state_save.
  *
- * A pack before version 11 predates the card's hold on SIO0 and the last
- * pad data: the controller took a command at the previous VBLANK, and a
- * vsync without data keeps the buffer as the game left it until the next
- * fresh one. A pack
- * without bit 2 of word 55 had pad data on its previous vsync's command.
- * A pack before version 12 leaves the verdicts of the VBLANK in progress as
- * they are.
- * @param p The pack.
- * @param ver Its pack_ver. */
-static void pad_state_load(const uint8_t* p, uint32_t ver) {
-    const uint32_t w = (ver >= 11u) ? get_word(p, 55) : 0u;
+ * @param p The pack. */
+static void pad_state_load(const uint8_t* p) {
+    const uint32_t w = get_word(p, 55);
     s_pad_cmd_prev = (w & 1u) ? 0u : 1u;
     s_pad_last_ok = (w & 2u) ? 1u : 0u;
     s_pad_data_prev = (w & 4u) ? 0u : 1u;
-    const uint32_t w0 = (ver >= 11u) ? get_word(p, 56) : 0u, w1 = (ver >= 11u) ? get_word(p, 57) : 0u;
+    const uint32_t w0 = get_word(p, 56), w1 = get_word(p, 57);
     memcpy(s_pad_last, &w0, 4);
     memcpy(s_pad_last + 4, &w1, 4);
-    if (ver < 12u) return;
     const uint32_t f = get_word(p, 58);
     pad_vsync_t* v = &s_pad_vs;
     v->card_free = (f & 1u) != 0u;
@@ -2174,7 +2165,8 @@ extern "C" void psyq_thunk_state_save(void* dst) {
     put_word(p, 28, s_cd_load_budget);
     put_word(p, 29, s_cd_load_prev);
     put_word(p, 30, s_pad_busy_vbls);
-    for (uint32_t i = 0; i < PSX_BIOS_CARD_STATE_WORDS; i++) put_word(p, 31u + i, 0u);
+    for (uint32_t i = PSYQ_THUNK_STATE_RESERVED_FIRST; i <= PSYQ_THUNK_STATE_RESERVED_LAST; i++)
+        put_word(p, i, 0u);
     put_word(p, 38, s_pad_seq_vbls);
     put_word(p, 39, s_cd_defer_rec);
     put_word(p, 40, s_cd_defer_vbl);
@@ -2196,130 +2188,48 @@ extern "C" void psyq_thunk_state_save(void* dst) {
 }
 
 extern "C" uint32_t psyq_thunk_state_bytes_for(uint32_t ver) {
-    if (ver == 1u) return PSYQ_THUNK_STATE_V1_BYTES;
-    if (ver == 2u) return PSYQ_THUNK_STATE_V2_BYTES;
-    if (ver == 3u) return PSYQ_THUNK_STATE_V3_BYTES;
-    if (ver == 4u) return PSYQ_THUNK_STATE_V4_BYTES;
-    if (ver == 5u) return PSYQ_THUNK_STATE_V5_BYTES;
-    if (ver == 6u) return PSYQ_THUNK_STATE_V6_BYTES;
-    if (ver == 7u) return PSYQ_THUNK_STATE_V7_BYTES;
-    if (ver == 8u) return PSYQ_THUNK_STATE_V8_BYTES;
-    if (ver == 9u || ver == 10u) return PSYQ_THUNK_STATE_V10_BYTES;
-    if (ver == 11u) return PSYQ_THUNK_STATE_V11_BYTES;
-    if (ver == 12u) return PSYQ_THUNK_STATE_BYTES;
-    return 0u;
-}
-
-/** @brief Widen the XA armed bit of a state written before the mode byte was mirrored to the drive mode it stood for.
- *
- * A version-1 latch pack, and Spyro 1's pre-pack savestate words, hold an
- * armed bit in the mode field. Spyro 1 sets exactly two modes, SF|RT|Speed
- * to stream and Speed for data, so the bit widens to those.
- * @param armed Nonzero when the stream was armed.
- * @return The drive mode byte. */
-static uint8_t cd_mode_from_armed_bit(uint32_t armed) {
-    return armed ? (uint8_t)(CdlModeRT | CdlModeSF | CdlModeSpeed)
-                 : (uint8_t)CdlModeSpeed;
-}
-
-/** @brief Load the drive head from pack `p` of version `ver`.
- *
- * A pack before version 8 holds no head: a running stream read (bit 0 of
- * the reading latch) under a CdlModeRT mode was music, and its head is
- * rebuilt at double speed from the stream's anchor in the core CD section
- * (loaded before the pack), without a seek; otherwise the head rests at
- * LBA 0.
- * @param p The pack.
- * @param ver Its version. */
-static void cd_head_load(const uint8_t* p, uint32_t ver) {
-    if (ver >= 8u) {
-        s_head_lba   = get_word(p, 46);
-        s_head_t     = (uint64_t)get_word(p, 48) << 32 | get_word(p, 47);
-        s_head_rate  = get_word(p, 49);
-        s_head_speed = get_word(p, 50);
-        return;
-    }
-    s_head_speed = 2u;
-    s_head_rate = 0u;
-    s_head_lba = 0u;
-    if (!(s_cd_reading & 1u) || !(s_cd_mode & CdlModeRT)) return;
-    s_cd_reading |= 2u;
-    s_head_lba = (uint32_t)g_cdXaStartLBA;
-    s_head_t = (uint64_t)(uint32_t)g_cdXaStartVBL * CD_HEAD_TU;
-    s_head_rate = 2u;
-}
-
-/** @brief Load the card driver words of a version 5-9 pack into the driver's guest RAM.
- *
- * From version 10 the driver lives in guest RAM and the state's RAM image
- * carries it; earlier packs leave that RAM as the image holds it.
- * @param p The pack.
- * @param ver Its version. */
-static void card_state_load_legacy(const uint8_t* p, uint32_t ver) {
-    if (ver < 5u || ver > 9u) return;
-    uint32_t card[PSX_BIOS_CARD_STATE_WORDS];
-    for (uint32_t i = 0; i < PSX_BIOS_CARD_STATE_WORDS; i++) card[i] = get_word(p, 31u + i);
-    openpete_psx_bios_card_state_load_legacy(card);
+    return ver == PSYQ_THUNK_STATE_PACK_VER ? PSYQ_THUNK_STATE_BYTES : 0u;
 }
 
 extern "C" int psyq_thunk_state_load(const void* src, uint32_t size) {
     const uint8_t* p = (const uint8_t*)src;
-    if (size < PSYQ_THUNK_STATE_V1_BYTES) return -1;
-    const uint32_t ver = get_word(p, 0);
-    if (ver < 1u || ver > PSYQ_THUNK_STATE_PACK_VER) return -1;
-    if (size < psyq_thunk_state_bytes_for(ver)) return -1;
+    const uint32_t len = (size >= 4u) ? psyq_thunk_state_bytes_for(get_word(p, 0)) : 0u;
+    if (len == 0u || size < len) return -1;
     g_cd_read_cb     = get_word(p, 1);
     g_vsync_cb       = get_word(p, 2);
-    s_cd_mode        = (ver >= 2u) ? (uint8_t)get_word(p, 3)
-                                   : cd_mode_from_armed_bit(get_word(p, 3));
+    s_cd_mode        = (uint8_t)get_word(p, 3);
     s_xa_filter_file = (int)get_word(p, 4);
     s_xa_filter_chan = (int)get_word(p, 5);
     for (uint32_t i = 0; i < PSYQ_INTR_SLOTS; i++)
         g_intr_cb[i] = get_word(p, 6u + i);
     for (uint32_t i = 0; i < PSYQ_DMA_CHANNELS; i++)
         g_dma_cb[i] = get_word(p, 6u + PSYQ_INTR_SLOTS + i);
-    if (ver >= 2u) s_cd_setloc_sector = (int)get_word(p, 24);
-    /* A pack without the latch predates the status mirror: idle is the value
-     * that read the same as an unwritten block. */
-    s_cd_reading = (ver >= 3u) ? get_word(p, 25) : 0u;
-    /* A pack without the load-delay words predates it: nothing deferred. */
-    s_cd_defer_owed    = (ver >= 4u) ? get_word(p, 26) : 0u;
-    s_cd_defer_pending = (ver >= 4u) ? get_word(p, 27) : 0u;
-    s_cd_load_budget   = (ver >= 4u) ? get_word(p, 28) : 0u;
-    s_cd_load_prev     = (ver >= 4u) ? get_word(p, 29) : 0u;
-    /* A pack without the pad and card countdowns predates them: idle. */
-    s_pad_busy_vbls    = (ver >= 5u) ? get_word(p, 30) : 0u;
-    s_pad_seq_vbls     = (ver >= 5u) ? get_word(p, 38) : 0u;
-    s_cd_defer_rec     = (ver >= 5u) ? get_word(p, 39) : 0u;
-    s_cd_defer_vbl     = (ver >= 5u) ? get_word(p, 40) : 0u;
-    s_cd_defer_clock   = (ver >= 5u) ? ((uint64_t)get_word(p, 42) << 32 | get_word(p, 41)) : 0u;
-    /* A pack without the stream-read words predates the drive model: none owed. */
-    s_cd_defer_stream  = (ver >= 6u) ? get_word(p, 43) : 0u;
-    s_cd_pause_owed    = (ver >= 6u) ? get_word(p, 44) : 0u;
-    /* A pack without the SPU period's remainder predates the exact period:
-     * the next VBL starts a fresh one. */
-    s_spu_clk_frac     = (ver >= 7u) ? get_word(p, 45) : 0u;
-    cd_head_load(p, ver);
-    card_state_load_legacy(p, ver);
-    /* A pack without the critical-section words predates the mask: the
-     * interrupted code ran with interrupts enabled and nothing latched. */
-    const int crit = (ver >= 9u) ? (get_word(p, 51) != 0u) : 0;
+    s_cd_setloc_sector = (int)get_word(p, 24);
+    s_cd_reading       = get_word(p, 25);
+    s_cd_defer_owed    = get_word(p, 26);
+    s_cd_defer_pending = get_word(p, 27);
+    s_cd_load_budget   = get_word(p, 28);
+    s_cd_load_prev     = get_word(p, 29);
+    s_pad_busy_vbls    = get_word(p, 30);
+    s_pad_seq_vbls     = get_word(p, 38);
+    s_cd_defer_rec     = get_word(p, 39);
+    s_cd_defer_vbl     = get_word(p, 40);
+    s_cd_defer_clock   = (uint64_t)get_word(p, 42) << 32 | get_word(p, 41);
+    s_cd_defer_stream  = get_word(p, 43);
+    s_cd_pause_owed    = get_word(p, 44);
+    s_spu_clk_frac     = get_word(p, 45);
+    s_head_lba         = get_word(p, 46);
+    s_head_t           = (uint64_t)get_word(p, 48) << 32 | get_word(p, 47);
+    s_head_rate        = get_word(p, 49);
+    s_head_speed       = get_word(p, 50);
+    const int crit = get_word(p, 51) != 0u;
     if (s_dlv_depth) s_dlv_outer_crit = crit;
     else openpete_crit_set(crit);
-    s_latched   = (ver >= 9u) ? (int)get_word(p, 52) : 0;
-    s_latch_key = (ver >= 9u) ? get_word(p, 53) : 0u;
-    openpete_sched_set_dropped((ver >= 9u) ? (int32_t)get_word(p, 54) : 0);
-    pad_state_load(p, ver);
+    s_latched   = (int)get_word(p, 52);
+    s_latch_key = get_word(p, 53);
+    openpete_sched_set_dropped((int32_t)get_word(p, 54));
+    pad_state_load(p);
     return 0;
-}
-
-extern "C" void psyq_thunk_state_load_v4(uint32_t cd_cb, uint32_t vs_cb,
-                                         uint32_t xa_word) {
-    g_cd_read_cb     = cd_cb;
-    g_vsync_cb       = vs_cb;
-    s_cd_mode        = cd_mode_from_armed_bit(xa_word & 1u);
-    s_xa_filter_file = (int)((xa_word >> 8) & 0xFF);
-    s_xa_filter_chan = (int)((xa_word >> 16) & 0xFF);
 }
 
 extern "C" void psyq_thunk_state_scramble(void) OP_REQUIRES(sim) {
@@ -2336,9 +2246,12 @@ extern "C" void psyq_thunk_state_scramble(void) OP_REQUIRES(sim) {
     s_pad_seq_vbls     = 0xD5D5000Fu;
     s_pad_cmd_prev           = s_pad_cmd_prev ? 0u : 1u;
     s_pad_data_prev          = s_pad_data_prev ? 0u : 1u;
+    s_pad_last_ok            = s_pad_last_ok ? 0u : 1u;
     for (uint32_t k = 0; k < 8u; k++) s_pad_last[k] = (uint8_t)(s_pad_last[k] ^ (0x5Au + k));
-    s_pad_vs.card_free = !s_pad_vs.card_free;
-    s_pad_vs.fresh = !s_pad_vs.fresh;
+    pad_vsync_t* v = &s_pad_vs;
+    v->card_free = !v->card_free; v->ref_known = !v->ref_known; v->ref_cmd = !v->ref_cmd;
+    v->pad_cmd = !v->pad_cmd; v->pad_data = !v->pad_data; v->skip_prev = !v->skip_prev;
+    v->fresh = !v->fresh;
     s_pad_vs.key ^= 0xD5D5002Du;
     for (uint32_t k = 0; k < 8u; k++) s_pad_vs.prev[k] = (uint8_t)(s_pad_vs.prev[k] ^ (0x6Au + k));
     s_cd_defer_rec     = 0xD5D50011u;
@@ -2381,7 +2294,11 @@ extern "C" int psyq_thunk_state_selftest(void) OP_REQUIRES(sim) {
     uint32_t fields_unchanged = 0;
     for (uint32_t i = 1; i < PSYQ_THUNK_STATE_WORDS; i++) {
         if (i >= PSYQ_THUNK_STATE_RESERVED_FIRST && i <= PSYQ_THUNK_STATE_RESERVED_LAST) continue;
-        if (get_word(before, i) == get_word(scrambled, i)) fields_unchanged++;
+        /* Words 55 and 58 hold one field per bit: each counts as changed only
+         * when every bit flipped. */
+        const uint32_t all = (i == 55u) ? 0x7u : (i == 58u) ? 0x7Fu : 0u;
+        const uint32_t diff = get_word(before, i) ^ get_word(scrambled, i);
+        if (all ? (diff & all) != all : diff == 0u) fields_unchanged++;
     }
     const uint32_t fields = PSYQ_THUNK_STATE_WORDS - 1u
                           - (PSYQ_THUNK_STATE_RESERVED_LAST - PSYQ_THUNK_STATE_RESERVED_FIRST + 1u);
@@ -2488,6 +2405,7 @@ void psyq_ResetGraph(CPUState* cpu) OP_REQUIRES(sim) {
         if (e && *e && *e != '0') {
             const int rc = psyq_thunk_state_selftest();
             std::fflush(stdout); std::fflush(stderr);
+            (void)openpete_log_file_barrier(500);   /* the verdict line reaches the tee */
             std::_Exit(rc == 0 ? 0 : 3);
         }
     }

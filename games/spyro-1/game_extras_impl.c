@@ -475,23 +475,16 @@ static int spyro1_is_gameplay_live(CPUState* cpu) {
  * run load/transition code (CdlSetloc moves the WAD cursor, an overlay
  * CdRead flips the dispatcher) that the rollback must undo. Bump the
  * version word when fields are added; core treats the blob as opaque, so
- * the layout is defined here.
- *   v1: WAD-overlay disc cursor (mods/mod_wad_overlay.c).
- *   v2: + active-overlay magic - restoring by saved id instead of the RAM
- *       marker word survives cutscene-style loads that clobber the marker.
- *   v3: + guest-mutated thunk latches (CD-ready / VSync callback vaddrs,
- *       XA arm + filter): CdlSetmode flips the XA route and load code
- *       re-registers callbacks, so a rolled-back tick that ran transition
- *       code otherwise leaves them on the abandoned branch.
- *   v4: + dev-overlay level-warp FSM (features/levelwarp.c). The
- *       phase gates guest writes across several ticks, so a rewind past a
- *       half-applied warp has to restore it alongside the RAM it wrote.
- *   v5: the thunk latches are the shared layer's pack
- *       (games/common/psyq/psyq_thunk_state.h: callbacks, drive mode and filter,
- *       the interrupt- and DMA-callback tables) in place of v3's three
- *       words; the warp words follow it at the length the pack's own
- *       version word gives, so a blob saved under an earlier pack version
- *       still loads. v3/v4 blobs load through the pack's legacy adapter. */
+ * the layout is defined here. Version 5, the one written and loaded:
+ *   [0]  version, [4] WAD-overlay disc cursor (mods/mod_wad_overlay.c),
+ *   [8]  active-overlay magic, restored by saved id since cutscene-style
+ *        loads clobber the RAM marker word,
+ *   [12] the shared layer's thunk latch pack
+ *        (games/common/psyq/psyq_thunk_state.h), at the length its own
+ *        version word gives,
+ *   then the dev-overlay level-warp words (features/levelwarp.c): the
+ *        phase gates guest writes across several ticks, so a rewind past a
+ *        half-applied warp restores it alongside the RAM it wrote. */
 extern uint32_t spyro1_mod_wad_cursor_get(void);
 extern void     spyro1_mod_wad_cursor_set(uint32_t s);
 
@@ -520,51 +513,32 @@ static void spyro1_state_extra_save(void* dst) {
     memcpy(p + EXTRA_V5_WARP_OFF + 8, &wticks, 4);
 }
 
-/** @brief Restore the host state from a v1 to v5 payload, leaving it alone for a foreign or short one.
+/** @brief Restore the host state from a v5 payload, leaving it alone for a foreign or short one.
  *
+ * A v5 payload whose pack version the thunk layer does not know restores
+ * the WAD cursor and the overlay and leaves the latches and the warp alone.
  * @param src The payload.
  * @param size The payload's length in bytes. */
 static void spyro1_state_extra_load(const void* src, uint32_t size) {
-    if (size < 8u) return;   /* older/foreign blob - leave live state alone */
+    if (size < EXTRA_V5_PACK_OFF + 4u) return;   /* foreign blob - leave live state alone */
     const uint8_t* p = (const uint8_t*)src;
-    uint32_t ver, cur;
+    uint32_t ver, cur, ovl, pack_ver;
     memcpy(&ver, p + 0, 4);
+    if (ver != 5u) return;
     memcpy(&cur, p + 4, 4);
-    if (ver >= 1u) spyro1_mod_wad_cursor_set(cur);
-    if (ver >= 2u && size >= 12u) {
-        uint32_t ovl;
-        memcpy(&ovl, p + 8, 4);
-        if (ovl) spyro_set_active_overlay_by_magic(ovl);
-    }
-    if (ver >= 5u) {
-        uint32_t pack_ver, pack_len;
-        if (size < EXTRA_V5_PACK_OFF + 4u) return;
-        memcpy(&pack_ver, p + EXTRA_V5_PACK_OFF, 4);
-        pack_len = psyq_thunk_state_bytes_for(pack_ver);
-        if (pack_len == 0u || size < EXTRA_V5_PACK_OFF + pack_len + 12u) return;
-        (void)psyq_thunk_state_load(p + EXTRA_V5_PACK_OFF, pack_len);
-        uint32_t wphase, wtarget, wticks;
-        const uint8_t* w = p + EXTRA_V5_PACK_OFF + pack_len;
-        memcpy(&wphase,  w + 0, 4);
-        memcpy(&wtarget, w + 4, 4);
-        memcpy(&wticks,  w + 8, 4);
-        spyro1_levelwarp_state_load(wphase, wtarget, wticks);
-        return;
-    }
-    if (ver >= 3u && size >= 24u) {
-        uint32_t cd_cb, vs_cb, xa;
-        memcpy(&cd_cb, p + 12, 4);
-        memcpy(&vs_cb, p + 16, 4);
-        memcpy(&xa,    p + 20, 4);
-        psyq_thunk_state_load_v4(cd_cb, vs_cb, xa);
-    }
-    if (ver >= 4u && size >= 36u) {
-        uint32_t wphase, wtarget, wticks;
-        memcpy(&wphase,  p + 24, 4);
-        memcpy(&wtarget, p + 28, 4);
-        memcpy(&wticks,  p + 32, 4);
-        spyro1_levelwarp_state_load(wphase, wtarget, wticks);
-    }
+    memcpy(&ovl, p + 8, 4);
+    spyro1_mod_wad_cursor_set(cur);
+    if (ovl) spyro_set_active_overlay_by_magic(ovl);
+    memcpy(&pack_ver, p + EXTRA_V5_PACK_OFF, 4);
+    const uint32_t pack_len = psyq_thunk_state_bytes_for(pack_ver);
+    if (pack_len == 0u || size < EXTRA_V5_PACK_OFF + pack_len + 12u) return;
+    (void)psyq_thunk_state_load(p + EXTRA_V5_PACK_OFF, pack_len);
+    uint32_t wphase, wtarget, wticks;
+    const uint8_t* w = p + EXTRA_V5_PACK_OFF + pack_len;
+    memcpy(&wphase,  w + 0, 4);
+    memcpy(&wtarget, w + 4, 4);
+    memcpy(&wticks,  w + 8, 4);
+    spyro1_levelwarp_state_load(wphase, wtarget, wticks);
 }
 
 /* --- Disc layout --- */

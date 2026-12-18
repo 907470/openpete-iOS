@@ -2,7 +2,7 @@
 # tool: clang-tidy 14
 # options: Threshold=0 IgnoreMacros=true header-filter=.* cap=25
 # written-by: hook
-# head: d465664486a01da4b905c657730e859d483aaf84
+# head: 8bc1e67820c95c1e81478c8896ca83fac5917a2d
 file	function	score	marked	accepted
 core/config/config.c	materialize	32	0	
 core/config/config.c	openpete_config_report	42	0	
@@ -73,7 +73,6 @@ games/common/psyq/psyq_thunks.cpp	format_from_mips	79	0
 games/common/psyq/psyq_thunks.cpp	psyq_CdRead	36	0	
 games/common/psyq/psyq_thunks.cpp	psyq_CdSync	34	0	
 games/common/psyq/psyq_thunks.cpp	psyq_VSync	29	0	
-games/common/psyq/psyq_thunks.cpp	psyq_thunk_state_load	27	0	
 games/common/renderer/cyclorama.c	compare_and_report	45	0	
 games/common/renderer/cyclorama.c	cyclorama_reextract	56	0	
 games/common/renderer/flame.c	flame_build_strip	59	0	

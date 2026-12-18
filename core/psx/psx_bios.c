@@ -2048,25 +2048,6 @@ static int32_t bu_write(CPUState* cpu, uint32_t f, uint32_t buf, uint32_t n) {
     return 0;
 }
 
-void openpete_psx_bios_card_state_load_legacy(const uint32_t w[PSX_BIOS_CARD_STATE_WORDS]) {
-    static const uint32_t k_handler[4] = { 0u, MC_HANDLER_INFO, MC_HANDLER_READ, MC_HANDLER_WRITE };
-    kw_set(K_MC_STARTED, w[0] & 1u);
-    kb_set(K_MC_FLIP, (w[0] >> 1) & 1u);
-    kb_set(K_MC_ACTIVE, (w[0] >> 2) & 1u);
-    s_xf.live = 0;
-    kw_set(K_MC_LAST_PORT, (w[0] >> 30) & 1u);
-    for (uint32_t p = 0; p < 2u; p++) {
-        const uint32_t op = (w[0] >> (26u + 2u * p)) & 3u, flags = (w[0] >> (8u + 8u * p)) & 0xFFu;
-        kb_set(K_MC_FLAGS + p, op == 1u && flags == 0u ? MC_STATUS_INFO : flags);
-        if (op) kw_set(K_MC_HANDLER + 4u * p, k_handler[op]);
-        kw_set(K_BU_OP + 4u * p, (w[0] >> (24u + p)) & 1u ? BU_OP_INFO : 0u);
-        kw_set(K_MC_SECTOR + 4u * p, w[1u + 3u * p]);
-        kw_set(K_MC_BUFFER + 4u * p, w[2u + 3u * p]);
-        kw_set(K_MC_DEVICE + 4u * p, w[3u + 3u * p]);
-    }
-}
-
-
 /** @brief Return the file control block of an fd, or 0 when the fd is outside 0-15.
  *
  * @param fd The fd as the game passed it.
