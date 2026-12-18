@@ -21,12 +21,21 @@
 # of a tick's VBL pair carry the same image.
 #
 # Per row of games/<slug>/corpus/runahead-corpus.manifest
-# (bk2 | vbl | depth | deferral | card | rex | spec, the last four optional),
-# two headless replays of the movie:
+# (bk2 | vbl | depth | deferral | card | rex | spec | lead, the last five
+# optional), two headless replays of the movie:
 #   (a) --runahead <depth>, native capture at <vbl>;
 #   (b) no runahead, native captures at <vbl> and <vbl> + 2*<depth>.
 # Statistic: the number of differing pixels and the worst channel difference
 # of (a) against (b)'s later capture.
+#
+# Lead stop: where gameplay ends (a menu opens, a dialogue starts) the lead
+# stops, and from the first committed tick that no speculation follows the
+# present shows the committed timeline. A row whose lead field is 0 is such a
+# tick: its comparand is (b)'s capture at <vbl> itself, and its 2D hashes are
+# those of that capture. Its rex field must be -: the re-extract pair compares
+# against <vbl> + 2*<depth>. The engagement below still requires (b)'s two
+# captures to differ, so the row tells the committed picture from the led one.
+# An empty lead field is 2*<depth>; any other value is a FAIL.
 #
 # Pass criterion: 0 differing pixels. The contract is exact, so there is no
 # tolerance; a row that does not meet it names a latch written under
@@ -101,7 +110,7 @@
 # field is `>0` is VACUOUS when no speculative write was suppressed.
 #
 # Verdict line, one per row:
-#   [runahead-ident] game=<g> row=<bk2>@<vbl> depth=<n> diffpx=<n>
+#   [runahead-ident] game=<g> row=<bk2>@<vbl> depth=<n> lead=<n> diffpx=<n>
 #                    maxabs=<n> led_diffpx=<n> rex_diffpx=<n> hud_eq=<0|1>
 #                    rex_hud_eq=<0|1|-> checked=<n> mismatch=<n>
 #                    ra_deferred=<owed>/<rollbacks> verdict=PASS|FAIL|VACUOUS
@@ -162,10 +171,12 @@ print(n, mx)
 PYEOF
 }
 
-# hud_pos LOG LEG: prints the HUD, HUD_PANEL and OVERLAY fields of the log's
-# last [scene-pos] line labelled LEG (CANON or inter), or nothing without one.
+# hud_pos LOG LEG [FIRST]: prints the HUD, HUD_PANEL and OVERLAY fields of the
+# log's last [scene-pos] line labelled LEG (CANON or inter), or of its first
+# when FIRST is 0, or nothing without one.
 hud_pos() {
-    grep "^\[scene-pos\] .* leg=$2 " "$1" | tail -1 |
+    local pick=(tail -1); [[ "${3:-}" == 0 ]] && pick=(head -1)
+    grep "^\[scene-pos\] .* leg=$2 " "$1" | "${pick[@]}" |
         grep -o ' \(HUD\|HUD_PANEL\|OVERLAY\)=[0-9a-f]*/[0-9]*' | tr -d '\n'
 }
 
@@ -208,10 +219,10 @@ prep_card() {
 
 fail=0
 rows=0
-while IFS='|' read -r bk2 vbl depth want_def card rex want_spec; do
+while IFS='|' read -r bk2 vbl depth want_def card rex want_spec lead; do
     bk2="${bk2// /}"; vbl="${vbl// /}"; depth="${depth// /}"; want_def="${want_def//[[:space:]]/}"
     card="${card//[[:space:]]/}"; rex="${rex//[[:space:]]/}"
-    want_spec="${want_spec//[[:space:]]/}"
+    want_spec="${want_spec//[[:space:]]/}"; lead="${lead//[[:space:]]/}"
     [[ -z "$bk2" || "$bk2" == \#* ]] && continue
     [[ -n "$FILTER" && "$bk2" != *"$FILTER"* ]] && continue
     MOVIE="$PG_BK2_DIR/$bk2"
@@ -221,6 +232,11 @@ while IFS='|' read -r bk2 vbl depth want_def card rex want_spec; do
     fi
     rows=$((rows + 1))
     led=$((vbl + 2 * depth))
+    lead="${lead:-$((2 * depth))}"
+    if [[ "$lead" != 0 && "$lead" != $((2 * depth)) ]] || [[ "$lead" == 0 && "$rex" != - ]]; then
+        echo "[runahead-ident] game=$GAME row=$bk2@$vbl FAIL (lead field $lead: 0 with rex -, or 2*depth)"
+        fail=1; continue
+    fi
     tag="${bk2%.bk2}"
     RA_LOG="$OUT/$tag-ra.log"; RA_PNG="$OUT/$tag-ra-$vbl-vk.png"
     CN_LOG="$OUT/$tag-canon.log"; CN_PNG="$OUT/$tag-canon-$led-vk.png"
@@ -300,9 +316,10 @@ while IFS='|' read -r bk2 vbl depth want_def card rex want_spec; do
         's/^\[ra-predict\] checked=\([0-9]*\) mismatch=\([0-9]*\) .*/\1 \2/p' "$RA_LOG" | tail -1)
     checked="${checked:-0}"; mismatch="${mismatch:-0}"
 
-    read -r diffpx maxabs < <(png_diff "$CN_PNG" "$RA_PNG")
+    CMP_PNG="$CN_PNG"; [[ "$lead" == 0 ]] && CMP_PNG="$CV_PNG"
+    read -r diffpx maxabs < <(png_diff "$CMP_PNG" "$RA_PNG")
     read -r led_diffpx _ < <(png_diff "$CV_PNG" "$CN_PNG")
-    hud_ra="$(hud_pos "$RA_LOG" CANON)"; hud_cn="$(hud_pos "$CN_LOG" CANON)"
+    hud_ra="$(hud_pos "$RA_LOG" CANON)"; hud_cn="$(hud_pos "$CN_LOG" CANON "$lead")"
     hud_eng=1; hud_eq=1
     [[ -n "$hud_ra" && -n "$hud_cn" ]] || hud_eng=0
     [[ "$hud_ra" == "$hud_cn" ]] || hud_eq=0
@@ -354,7 +371,7 @@ while IFS='|' read -r bk2 vbl depth want_def card rex want_spec; do
         verdict=FAIL; fail=1
         echo "[runahead-ident]   deferral field >0, runahead deferred nothing"
     fi
-    echo "[runahead-ident] game=$GAME row=$bk2@$vbl depth=$depth diffpx=$diffpx" \
+    echo "[runahead-ident] game=$GAME row=$bk2@$vbl depth=$depth lead=$lead diffpx=$diffpx" \
          "maxabs=$maxabs led_diffpx=$led_diffpx rex_diffpx=$rex_diffpx hud_eq=$hud_eq rex_hud_eq=$rex_hud_eq" \
          "checked=$checked mismatch=$mismatch ra_deferred=${ra_owed:-?}/${ra_rb:-?} verdict=$verdict"
     [[ "$verdict" == VACUOUS ]] && echo "[runahead-ident]   armed=$armed checked=$checked led_diffpx=$led_diffpx" \
@@ -364,7 +381,7 @@ while IFS='|' read -r bk2 vbl depth want_def card rex want_spec; do
         "$(cmp -l "$OUT/$tag-ra.mcr" "$OUT/$tag-canon.mcr" 2>/dev/null | wc -l) byte(s)"
     [[ $hud_eq -eq 0 ]] && echo "[runahead-ident]   2D canonical: runahead$hud_ra vs$hud_cn"
     [[ "$rex_hud_eq" == 0 ]] && echo "[runahead-ident]   2D re-extract: runahead$rhud_ra vs$rhud_cn"
-    [[ "$verdict" == FAIL ]] && echo "[runahead-ident]   led $RA_PNG vs $CN_PNG; re-extract $RXR_PNG vs $RXC_PNG"
+    [[ "$verdict" == FAIL ]] && echo "[runahead-ident]   led $RA_PNG vs $CMP_PNG; re-extract $RXR_PNG vs $RXC_PNG"
 done < "$MANIFEST"
 
 if [[ $rows -eq 0 ]]; then

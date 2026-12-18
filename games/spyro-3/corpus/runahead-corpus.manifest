@@ -36,3 +36,13 @@ s3-options-save-exit.bk2 | 3760 | 2 | | card-v6-blank.mcd | -
 # about 50 pixels at x 66-79, y 178-183), a runahead latch outside the 2D layer
 # that this row does not measure.
 crystal-islands-flame.bk2 | 1649 | 2 | | | 2d
+#
+# Lead-stop row (fields: bk2 | vbl | depth | deferral | card | rex | spec |
+# lead): charmed-ridge-byrd-dismiss leaves gameplay when the dismissal starts,
+# and the capture at 2025 is the first committed tick no speculation follows.
+# Its comparand is the canonical capture at 2025 itself (lead 0). The committed
+# tick reaches the VBL stamp of the led scene presented before it; its 2D must
+# go into its own scene, not into a new one that holds the 2D alone and leaves
+# the world out (276417 pixels). Its rex field is -, as a lead-stop row
+# requires.
+charmed-ridge-byrd-dismiss.bk2 | 2025 | 1 | | | - | | 0

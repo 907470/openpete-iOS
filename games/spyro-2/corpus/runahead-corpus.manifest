@@ -31,3 +31,23 @@ s2-pause-save.bk2 | 3060 | 2 | | card-v6-blank.mcd+s2-create-save.bk2@3000 | - |
 # differs outside the 2D layer (about 220000 pixels) with the panel right or
 # wrong; its 2D hashes are judged.
 glimmer-pogo-dialogue.bk2 | 1480 | 1 | | | 2d
+#
+# game-over at 1509 is the fade to the game-over screen at depth 2. From VBL
+# 1511 the game draws no new frame (each present repeats the last image), so
+# the led tick draws nothing and its capture must be a repeat. The committed
+# tick's 2D, released while its speculation runs, must stay in the committed
+# tick's scene: a scene of its own holds that 2D alone, the capture takes it
+# as a new frame, and the present shows the level's clear colour over the
+# whole screen (276480 pixels, for 2 VBLs at depth 1 to 3). A capture that
+# shows the right image from the committed tick's scene rather than as a
+# repeat differs in the 2D hashes (the HUD, drawn off screen, stays in it).
+# Its rex field is -: no actor or player is drawn in the fade.
+game-over.bk2 | 1509 | 2 | | | -
+#
+# credits-cheat at 2291 is the credits flyover at depth 1, where the led tick
+# draws no 2D and the committed tick draws a full-screen darkening quad. The
+# led present shows no 2D; one that keeps the committed tick's quad differs
+# over the whole screen (265954 pixels). Its rex field is -: the flyover
+# camera moves across 2291..2293, and the presented camera rides the
+# committed timeline under runahead.
+credits-cheat.bk2 | 2291 | 1 | | | -
