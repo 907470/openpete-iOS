@@ -110,7 +110,9 @@ uint64_t ra_pc_hash(void) {
     for (unsigned r = 0; r < OPENPETE_ARENA_RANGES; r++)
         if (used[r])
             h = openpete_fnv1a64_update(h, openpete_mods_arena_range_bytes(r), used[r]);
-    return h;
+    /* The game's host latches (the thunk latch pack) roll back with the
+     * snapshot, so a led/committed split there is a misprediction too. */
+    return game_state_extra_hash(h);
 }
 
 void ra_pc_record_led(void) {

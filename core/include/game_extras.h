@@ -154,6 +154,11 @@ void     game_state_extra_save(void* dst);
  * @param size The payload's length in bytes. */
 void     game_state_extra_load(const void* src, uint32_t size);
 
+/** @brief Fold the game's own payload, without the save-record trailer, into an FNV-1a 64 hash.
+ * @param h The running hash.
+ * @return The hash updated with the payload's bytes. */
+uint64_t game_state_extra_hash(uint64_t h);
+
 /** @brief Whether gameplay is live and steady-state: in a level, not booting, loading or on the title.
  *
  * Gates the in-memory snapshot users (rewind keyframes, runahead, the
