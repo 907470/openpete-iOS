@@ -121,7 +121,7 @@
     $("version").textContent = S.version || "?";
     $("art").style.backgroundImage = g.hasArt ? `url("openpete-art://hero/${g.tag}?v=${S.artStamp || 0}")` : "none";
     document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
-    for (const t of ["games", "saves", "logs"]) $("pane-" + t).hidden = tab !== t;
+    for (const t of ["games", "saves", "logs", "settings"]) $("pane-" + t).hidden = tab !== t;
     renderRail();
 
     if (tab === "games") {
@@ -143,6 +143,23 @@
       const steps = $("steps");
       steps.hidden = !g.owned;
       steps.replaceChildren(step("Disc set up", have), step("Tracks found", have && !missing.length), step("Ready to play", ready));
+    } else if (tab === "settings") {
+      $("settings-list").replaceChildren(...S.settings.map((st) => {
+        const box = document.createElement("div"); box.className = "setting";
+        const row = document.createElement("div"); row.className = "row";
+        const name = document.createElement("span"); name.className = "name"; name.textContent = st.label;
+        const seg = document.createElement("div"); seg.className = "seg";
+        for (const [value, label] of st.choices) {
+          const b = document.createElement("button");
+          b.textContent = label; if (value === st.value) b.className = "on";
+          b.onclick = () => act("set_setting", { key: st.key, value });
+          seg.append(b);
+        }
+        row.append(name, seg);
+        const hint = document.createElement("div"); hint.className = "hint"; hint.textContent = st.hint;
+        box.append(row, hint);
+        return box;
+      }));
     } else if (tab === "saves") {
       $("cards").replaceChildren(...S.cards.map((c) => {
         const li = document.createElement("li");
@@ -206,16 +223,17 @@
   $("export").onclick = () => act("export_cards");
   $("import").onclick = importPress;
   $("sharelog").onclick = () => act("share_log");
+  $("reset").onclick = () => act("reset_settings");
   document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => { tab = b.dataset.tab; render(); }));
 
   // A controller (relayed by the native side, which reads GCController): up/down game, L1/R1 tab, A main, X more, B back.
   window.__pad = (a) => {
     if (!S) return;
     if (!$("sheet").hidden) { if (a === "back" && closeSheet) closeSheet(); return; }
-    const tabs = ["games", "saves", "logs"];
+    const tabs = ["games", "saves", "logs", "settings"];
     if (a === "up" || a === "down") { tab = "games"; shown = Math.max(0, Math.min(S.games.length - 1, shown + (a === "up" ? -1 : 1))); render(); }
-    else if (a === "prev" || a === "nextTab") { tab = tabs[Math.max(0, Math.min(2, tabs.indexOf(tab) + (a === "prev" ? -1 : 1)))]; render(); }
-    else if (a === "main") { tab === "games" ? mainPress() : tab === "saves" ? act("export_cards") : act("share_log"); }
+    else if (a === "prev" || a === "nextTab") { tab = tabs[Math.max(0, Math.min(3, tabs.indexOf(tab) + (a === "prev" ? -1 : 1)))]; render(); }
+    else if (a === "main") { tab === "games" ? mainPress() : tab === "saves" ? act("export_cards") : tab === "logs" ? act("share_log") : null; }
     else if (a === "more" && tab === "games" && game().owned) act("add_discs", { tag: game().tag });
   };
 

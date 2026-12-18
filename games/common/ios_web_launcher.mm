@@ -17,6 +17,7 @@
 #include "ios_launcher.h"
 #include "openpete_identify.h"
 #include "openpete_psx.h"
+#include "ios_launcher_settings.inc.h"
 
 static NSString* const kDiscKey = @"OpenPeteLauncherDisc";
 static NSString* const kLastKey = @"OpenPeteLauncherLastGame";
@@ -270,7 +271,12 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
             @"modified" : a ? [NSDateFormatter localizedStringFromDate:a.fileModificationDate dateStyle:NSDateFormatterMediumStyle
                                                               timeStyle:NSDateFormatterShortStyle] : NSNull.null }];
     }
-    return @{ @"version" : NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"?",
+    NSMutableArray* settings = [NSMutableArray array];
+    [settings addObject:@{ @"key" : @"resolution", @"label" : @"Resolution", @"value" : currentResolution(), @"choices" : resolutionChoices(),
+        @"hint" : @"How many pixels the 3D scene is drawn with. Screen is your phone's full size and the heaviest; 2× or 3× is much lighter." }];
+    for (NSDictionary* d in opSettingDefs())
+        [settings addObject:@{ @"key" : d[@"key"], @"label" : d[@"label"], @"value" : opSettingValue(d[@"key"]), @"choices" : d[@"choices"], @"hint" : d[@"hint"] }];
+    return @{ @"settings" : settings, @"version" : NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"?",
               @"appName" : NSBundle.mainBundle.infoDictionary[@"CFBundleName"] ?: @"OpenPete",
               @"games" : games, @"shown" : @(self.mine), @"mineTitle" : self.games[self.mine][@"title"],
               @"cards" : cards, @"resolution" : currentResolution(), @"resolutions" : resolutionChoices(),
@@ -311,6 +317,18 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
         if (known) [NSUserDefaults.standardUserDefaults setObject:v forKey:kResKey];
         [self withState:i alert:nil]; return;
     }
+    if ([cmd isEqualToString:@"set_setting"]) {
+        NSString* k = [a[@"key"] isKindOfClass:NSString.class] ? a[@"key"] : @"";
+        NSString* v = [a[@"value"] isKindOfClass:NSString.class] ? a[@"value"] : @"";
+        if ([k isEqualToString:@"resolution"]) {
+            for (NSArray* c in resolutionChoices())
+                if ([c[0] isEqualToString:v]) [NSUserDefaults.standardUserDefaults setObject:v forKey:kResKey];
+        } else {
+            opSettingSet(k, v);
+        }
+        [self withState:i alert:nil]; return;
+    }
+    if ([cmd isEqualToString:@"reset_settings"]) { opSettingsReset(); [self withState:i alert:nil]; return; }
     if ([cmd isEqualToString:@"set_key"]) {
         NSString* k = [a[@"key"] isKindOfClass:NSString.class] ? a[@"key"] : @"";
         [NSUserDefaults.standardUserDefaults setObject:k forKey:kSGDBKey];

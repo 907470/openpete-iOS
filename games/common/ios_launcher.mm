@@ -27,6 +27,7 @@
 #include "ios_launcher.h"
 #include "openpete_identify.h"
 #include "openpete_psx.h"
+#include "ios_launcher_settings.inc.h"
 
 static NSString* const kDiscKey = @"OpenPeteLauncherDisc";
 static NSString* const kLastKey = @"OpenPeteLauncherLastGame";

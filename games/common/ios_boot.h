@@ -161,6 +161,7 @@ static inline char** ios_prepare_args(int& argc, char** argv) {
             s_ios_args.push_back("--resolution");
             s_ios_args.push_back(res);
         }
+        for (const std::string& a : openpete_ios_launcher_extra_args()) s_ios_args.push_back(a);
     }
     for (auto& a : s_ios_args) s_ios_argv.push_back(a.data());
     s_ios_argv.push_back(nullptr);
