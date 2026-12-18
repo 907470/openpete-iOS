@@ -2092,33 +2092,102 @@ static uint32_t get_word(const uint8_t* p, uint32_t i) {
     return v;
 }
 
-/** @brief Store the pad words of the latch pack: the previous VBLANK's missing command, the last pad data and the verdicts of the VBLANK in progress.
+/* A latch the pack stores as its bytes: pack words [word, word + words) hold
+ * the variable's first min(size, 4 * words) bytes, zero-extended. A narrow
+ * row's variable is wider than its words: the pack keeps its low bytes and a
+ * load zero-extends them. The macros take the size and the address from one
+ * argument, so a row's size is its variable's. */
+struct pack_row {
+    uint8_t word, words, size, narrow;
+    void* var;
+};
+#define PACK_ROW(w, n, v)        { w, n, (uint8_t)sizeof(v), 0, &(v) }
+#define PACK_ROW_NARROW(w, n, v) { w, n, (uint8_t)sizeof(v), 1, &(v) }
+
+/* Every raw latch, in word order; the row comments are the pack's layout.
+ * Word 0, the reserved words and the special words are in psyq_thunk_state.h. */
+static constexpr pack_row k_pack_rows[] = {
+    PACK_ROW(1, 1, g_cd_read_cb),           /* CdReadCallback handler vaddr */
+    PACK_ROW(2, 1, g_vsync_cb),             /* VSyncCallback handler vaddr */
+    PACK_ROW(3, 1, s_cd_mode),              /* the drive's mode byte (CdlSetmode) */
+    PACK_ROW(4, 1, s_xa_filter_file),       /* CdlSetfilter file */
+    PACK_ROW(5, 1, s_xa_filter_chan),       /* CdlSetfilter channel */
+    PACK_ROW(6, PSYQ_INTR_SLOTS, g_intr_cb),   /* interrupt-callback table */
+    PACK_ROW(17, PSYQ_DMA_CHANNELS, g_dma_cb), /* DMA-callback table */
+    PACK_ROW(24, 1, s_cd_setloc_sector),    /* last CdlSetloc */
+    PACK_ROW(25, 1, s_cd_reading),          /* bit 0 a CdlReadS stream runs, bit 1 it streams music */
+    PACK_ROW(26, 1, s_cd_defer_owed),       /* VBLs until the deferred data read completes */
+    PACK_ROW(27, 1, s_cd_defer_pending),    /* 1 while a data read's completion is deferred */
+    PACK_ROW(28, 1, s_cd_load_budget),      /* VBLs the current level load has left to spend */
+    PACK_ROW(29, 1, s_cd_load_prev),        /* in-load bit of the previous read */
+    PACK_ROW(30, 1, s_pad_busy_vbls),       /* vsyncs left in libpad's controller command sequence */
+    PACK_ROW(38, 1, s_pad_seq_vbls),        /* length of that sequence */
+    PACK_ROW(39, 1, s_cd_defer_rec),        /* the deferred read's completion record on the reference */
+    PACK_ROW(40, 1, s_cd_defer_vbl),        /* that completion's VBLANK */
+    PACK_ROW(41, 2, s_cd_defer_clock),      /* that completion's clock value */
+    PACK_ROW(43, 1, s_cd_defer_stream),     /* 1 while the deferred read is a drive-timed stream read */
+    PACK_ROW(44, 1, s_cd_pause_owed),       /* VBLs until that read's closing CdlPause completes */
+    PACK_ROW_NARROW(45, 1, s_spu_clk_frac), /* SPU samples-per-VBL remainder, 1/715909 samples, below 2^32 */
+    PACK_ROW(46, 1, s_head_lba),            /* the drive head's rest LBA, or the LBA it reaches at s_head_t */
+    PACK_ROW(47, 2, s_head_t),              /* when a moving head reaches s_head_lba, in 1/30000 VBL */
+    PACK_ROW(49, 1, s_head_rate),           /* 0 idle, 1 single speed, 2 double speed */
+    PACK_ROW(50, 1, s_head_speed),          /* speed factor of the last read or play */
+    PACK_ROW(52, 1, s_latched),             /* 1 while a held VBLANK waits for the flag to clear */
+    PACK_ROW(53, 1, s_latch_key),           /* that VBLANK's reference index */
+    PACK_ROW(56, 2, s_pad_last),            /* first pad buffer as the last exchange with pad data left it */
+    PACK_ROW(59, 1, s_pad_vs.key),          /* reference index of the VBLANK in progress */
+    PACK_ROW(60, 2, s_pad_vs.prev),         /* first pad buffer as the game left it before that VBLANK */
+};
+/* The words save, load and scramble write by hand (psyq_thunk_state.h). */
+static constexpr uint32_t k_pack_special[] = {51u, 54u, 55u, 58u};
+
+/** @brief Check the row table at compile time.
+ *
+ * Rows are in ascending word order and disjoint, lie inside the pack, touch
+ * neither word 0, the reserved words nor a special word, are marked narrow
+ * exactly when the variable is wider than its words, and with word 0, the
+ * reserved and the special words cover every word of the pack.
+ * @return true when the table passes. */
+static constexpr bool pack_rows_ok() {
+    uint32_t next = 1u, covered = 1u + PSYQ_THUNK_STATE_RESERVED_LAST - PSYQ_THUNK_STATE_RESERVED_FIRST + 1u;
+    for (const pack_row& r : k_pack_rows) {
+        const uint32_t end = r.word + r.words;
+        if (r.words == 0u || r.word < next || end > PSYQ_THUNK_STATE_WORDS) return false;
+        if (r.word <= PSYQ_THUNK_STATE_RESERVED_LAST && end > PSYQ_THUNK_STATE_RESERVED_FIRST) return false;
+        for (const uint32_t s : k_pack_special)
+            if (s >= r.word && s < end) return false;
+        if ((r.size > 4u * r.words) != (r.narrow != 0u)) return false;
+        next = end;
+        covered += r.words;
+    }
+    return covered + sizeof k_pack_special / sizeof k_pack_special[0] == PSYQ_THUNK_STATE_WORDS;
+}
+static_assert(pack_rows_ok(), "latch pack rows: order, overlap, reserved or special word, size or coverage");
+
+/** @brief Return the bytes of a row's variable the pack carries.
+ *
+ * @param r The row.
+ * @return min(size, 4 * words). */
+static constexpr uint32_t row_bytes(const pack_row& r) {
+    return r.narrow ? 4u * r.words : r.size;
+}
+
+/** @brief Store the latch pack's bit-field words: 55, the previous VBLANK's pad flags, and 58, the verdicts of the VBLANK in progress.
  *
  * Word 55 holds whether the controller took no command at the previous
- * VBLANK (bit 0), whether the last pad data is set
- * (bit 1) and whether the previous vsync's command carried no pad data
- * (bit 2); words 56-57 the last pad data; word 58 the in-progress
- * verdict flags, 59 its key, 60-61 the buffer before its VBLANK.
+ * VBLANK (bit 0), whether the last pad data is set (bit 1) and whether the
+ * previous vsync's command carried no pad data (bit 2); word 58 the
+ * in-progress verdict flags.
  * @param p The pack. */
 static void pad_state_save(uint8_t* p) {
     put_word(p, 55, (s_pad_cmd_prev ? 0u : 1u) | (s_pad_last_ok ? 2u : 0u) | (s_pad_data_prev ? 0u : 4u));
-    uint32_t w0, w1;
-    memcpy(&w0, s_pad_last, 4);
-    memcpy(&w1, s_pad_last + 4, 4);
-    put_word(p, 56, w0);
-    put_word(p, 57, w1);
     const pad_vsync_t* v = &s_pad_vs;
     put_word(p, 58, (v->card_free ? 1u : 0u) | (v->ref_known ? 2u : 0u) | (v->ref_cmd ? 4u : 0u) |
                     (v->pad_cmd ? 8u : 0u) | (v->pad_data ? 16u : 0u) |
                     (v->skip_prev ? 32u : 0u) | (v->fresh ? 64u : 0u));
-    put_word(p, 59, v->key);
-    memcpy(&w0, v->prev, 4);
-    memcpy(&w1, v->prev + 4, 4);
-    put_word(p, 60, w0);
-    put_word(p, 61, w1);
 }
 
-/** @brief Load the pad words of the latch pack at p, the inverse of pad_state_save.
+/** @brief Load the latch pack's bit-field words 55 and 58 at p, the inverse of pad_state_save.
  *
  * @param p The pack. */
 static void pad_state_load(const uint8_t* p) {
@@ -2126,9 +2195,6 @@ static void pad_state_load(const uint8_t* p) {
     s_pad_cmd_prev = (w & 1u) ? 0u : 1u;
     s_pad_last_ok = (w & 2u) ? 1u : 0u;
     s_pad_data_prev = (w & 4u) ? 0u : 1u;
-    const uint32_t w0 = get_word(p, 56), w1 = get_word(p, 57);
-    memcpy(s_pad_last, &w0, 4);
-    memcpy(s_pad_last + 4, &w1, 4);
     const uint32_t f = get_word(p, 58);
     pad_vsync_t* v = &s_pad_vs;
     v->card_free = (f & 1u) != 0u;
@@ -2138,51 +2204,17 @@ static void pad_state_load(const uint8_t* p) {
     v->pad_data = (f & 16u) != 0u;
     v->skip_prev = (f & 32u) != 0u;
     v->fresh = (f & 64u) != 0u;
-    v->key = get_word(p, 59);
-    const uint32_t p0 = get_word(p, 60), p1 = get_word(p, 61);
-    memcpy(v->prev, &p0, 4);
-    memcpy(v->prev + 4, &p1, 4);
 }
 
 extern "C" uint32_t psyq_thunk_state_size(void) { return PSYQ_THUNK_STATE_BYTES; }
 
 extern "C" void psyq_thunk_state_save(void* dst) {
     uint8_t* p = (uint8_t*)dst;
+    memset(p, 0, PSYQ_THUNK_STATE_BYTES);
     put_word(p, 0, PSYQ_THUNK_STATE_PACK_VER);
-    put_word(p, 1, g_cd_read_cb);
-    put_word(p, 2, g_vsync_cb);
-    put_word(p, 3, (uint32_t)s_cd_mode);
-    put_word(p, 4, (uint32_t)s_xa_filter_file);
-    put_word(p, 5, (uint32_t)s_xa_filter_chan);
-    for (uint32_t i = 0; i < PSYQ_INTR_SLOTS; i++)
-        put_word(p, 6u + i, g_intr_cb[i]);
-    for (uint32_t i = 0; i < PSYQ_DMA_CHANNELS; i++)
-        put_word(p, 6u + PSYQ_INTR_SLOTS + i, g_dma_cb[i]);
-    put_word(p, 24, (uint32_t)s_cd_setloc_sector);
-    put_word(p, 25, s_cd_reading);
-    put_word(p, 26, s_cd_defer_owed);
-    put_word(p, 27, s_cd_defer_pending);
-    put_word(p, 28, s_cd_load_budget);
-    put_word(p, 29, s_cd_load_prev);
-    put_word(p, 30, s_pad_busy_vbls);
-    for (uint32_t i = PSYQ_THUNK_STATE_RESERVED_FIRST; i <= PSYQ_THUNK_STATE_RESERVED_LAST; i++)
-        put_word(p, i, 0u);
-    put_word(p, 38, s_pad_seq_vbls);
-    put_word(p, 39, s_cd_defer_rec);
-    put_word(p, 40, s_cd_defer_vbl);
-    put_word(p, 41, (uint32_t)s_cd_defer_clock);
-    put_word(p, 42, (uint32_t)(s_cd_defer_clock >> 32));
-    put_word(p, 43, s_cd_defer_stream);
-    put_word(p, 44, s_cd_pause_owed);
-    put_word(p, 45, (uint32_t)s_spu_clk_frac);
-    put_word(p, 46, s_head_lba);
-    put_word(p, 47, (uint32_t)s_head_t);
-    put_word(p, 48, (uint32_t)(s_head_t >> 32));
-    put_word(p, 49, s_head_rate);
-    put_word(p, 50, s_head_speed);
+    for (const pack_row& r : k_pack_rows)
+        memcpy(p + 4u * r.word, r.var, row_bytes(r));
     put_word(p, 51, (uint32_t)(s_dlv_depth ? s_dlv_outer_crit : openpete_crit_masked()));
-    put_word(p, 52, (uint32_t)s_latched);
-    put_word(p, 53, s_latch_key);
     put_word(p, 54, (uint32_t)openpete_sched_dropped());
     pad_state_save(p);
 }
@@ -2195,86 +2227,31 @@ extern "C" int psyq_thunk_state_load(const void* src, uint32_t size) {
     const uint8_t* p = (const uint8_t*)src;
     const uint32_t len = (size >= 4u) ? psyq_thunk_state_bytes_for(get_word(p, 0)) : 0u;
     if (len == 0u || size < len) return -1;
-    g_cd_read_cb     = get_word(p, 1);
-    g_vsync_cb       = get_word(p, 2);
-    s_cd_mode        = (uint8_t)get_word(p, 3);
-    s_xa_filter_file = (int)get_word(p, 4);
-    s_xa_filter_chan = (int)get_word(p, 5);
-    for (uint32_t i = 0; i < PSYQ_INTR_SLOTS; i++)
-        g_intr_cb[i] = get_word(p, 6u + i);
-    for (uint32_t i = 0; i < PSYQ_DMA_CHANNELS; i++)
-        g_dma_cb[i] = get_word(p, 6u + PSYQ_INTR_SLOTS + i);
-    s_cd_setloc_sector = (int)get_word(p, 24);
-    s_cd_reading       = get_word(p, 25);
-    s_cd_defer_owed    = get_word(p, 26);
-    s_cd_defer_pending = get_word(p, 27);
-    s_cd_load_budget   = get_word(p, 28);
-    s_cd_load_prev     = get_word(p, 29);
-    s_pad_busy_vbls    = get_word(p, 30);
-    s_pad_seq_vbls     = get_word(p, 38);
-    s_cd_defer_rec     = get_word(p, 39);
-    s_cd_defer_vbl     = get_word(p, 40);
-    s_cd_defer_clock   = (uint64_t)get_word(p, 42) << 32 | get_word(p, 41);
-    s_cd_defer_stream  = get_word(p, 43);
-    s_cd_pause_owed    = get_word(p, 44);
-    s_spu_clk_frac     = get_word(p, 45);
-    s_head_lba         = get_word(p, 46);
-    s_head_t           = (uint64_t)get_word(p, 48) << 32 | get_word(p, 47);
-    s_head_rate        = get_word(p, 49);
-    s_head_speed       = get_word(p, 50);
+    for (const pack_row& r : k_pack_rows) {
+        memset(r.var, 0, r.size);
+        memcpy(r.var, p + 4u * r.word, row_bytes(r));
+    }
     const int crit = get_word(p, 51) != 0u;
     if (s_dlv_depth) s_dlv_outer_crit = crit;
     else openpete_crit_set(crit);
-    s_latched   = (int)get_word(p, 52);
-    s_latch_key = get_word(p, 53);
     openpete_sched_set_dropped((int32_t)get_word(p, 54));
     pad_state_load(p);
     return 0;
 }
 
 extern "C" void psyq_thunk_state_scramble(void) OP_REQUIRES(sim) {
-    g_cd_read_cb     = 0xA5A50001u;
-    g_vsync_cb       = 0xA5A50003u;
-    s_cd_mode        = (uint8_t)~s_cd_mode;
-    s_cd_setloc_sector = 0x00D5D5D5;
-    s_cd_reading     = 0x3u;
-    s_cd_defer_owed    = 0xD5D50005u;
-    s_cd_defer_pending = 0x7u;
-    s_cd_load_budget   = 0xD5D50009u;
-    s_cd_load_prev     = 0xBu;
-    s_pad_busy_vbls    = 0xD5D5000Du;
-    s_pad_seq_vbls     = 0xD5D5000Fu;
-    s_pad_cmd_prev           = s_pad_cmd_prev ? 0u : 1u;
-    s_pad_data_prev          = s_pad_data_prev ? 0u : 1u;
-    s_pad_last_ok            = s_pad_last_ok ? 0u : 1u;
-    for (uint32_t k = 0; k < 8u; k++) s_pad_last[k] = (uint8_t)(s_pad_last[k] ^ (0x5Au + k));
+    for (const pack_row& r : k_pack_rows)
+        for (uint32_t k = 0; k < r.size; k++) ((uint8_t*)r.var)[k] ^= 0xA5u;
+    if (s_dlv_depth) s_dlv_outer_crit = !s_dlv_outer_crit;
+    else openpete_crit_set(!openpete_crit_masked());
+    openpete_sched_set_dropped(openpete_sched_dropped() + 0x2B);
+    s_pad_cmd_prev  = s_pad_cmd_prev ? 0u : 1u;
+    s_pad_data_prev = s_pad_data_prev ? 0u : 1u;
+    s_pad_last_ok   = s_pad_last_ok ? 0u : 1u;
     pad_vsync_t* v = &s_pad_vs;
     v->card_free = !v->card_free; v->ref_known = !v->ref_known; v->ref_cmd = !v->ref_cmd;
     v->pad_cmd = !v->pad_cmd; v->pad_data = !v->pad_data; v->skip_prev = !v->skip_prev;
     v->fresh = !v->fresh;
-    s_pad_vs.key ^= 0xD5D5002Du;
-    for (uint32_t k = 0; k < 8u; k++) s_pad_vs.prev[k] = (uint8_t)(s_pad_vs.prev[k] ^ (0x6Au + k));
-    s_cd_defer_rec     = 0xD5D50011u;
-    s_cd_defer_vbl     = 0xD5D50013u;
-    s_cd_defer_clock   = 0xD5D50017D5D50015ull;
-    s_cd_defer_stream  = 0x19u;
-    s_cd_pause_owed    = 0xD5D5001Bu;
-    s_spu_clk_frac     = 0xD5D5001Du;
-    s_head_lba         = 0xD5D5001Fu;
-    s_head_t           = 0xD5D50023D5D50021ull;
-    s_head_rate        = 0x25u;
-    s_head_speed       = 0x27u;
-    if (s_dlv_depth) s_dlv_outer_crit = !s_dlv_outer_crit;
-    else openpete_crit_set(!openpete_crit_masked());
-    s_latched          = !s_latched;
-    s_latch_key        = 0xD5D50029u;
-    openpete_sched_set_dropped(openpete_sched_dropped() + 0x2B);
-    s_xa_filter_file = 0x1FF;
-    s_xa_filter_chan = 0x2FF;
-    for (uint32_t i = 0; i < PSYQ_INTR_SLOTS; i++)
-        g_intr_cb[i] = 0xB5B50001u + 2u * i;
-    for (uint32_t i = 0; i < PSYQ_DMA_CHANNELS; i++)
-        g_dma_cb[i] = 0xC5C50001u + 2u * i;
 }
 
 extern "C" int psyq_thunk_state_selftest(void) OP_REQUIRES(sim) {
