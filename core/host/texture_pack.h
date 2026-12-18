@@ -83,6 +83,45 @@ void texture_pack_on_clear(int x, int y, int w, int h);
  * with the openpete_discontinuity broadcast. */
 void texture_pack_on_restore(void);
 
+/* ---- guest-state snapshot ------------------------------------------------ */
+
+/** @brief Return the byte size texture_pack_state_save writes for the live registry now.
+ *
+ * The registry is the upload history VRAM alone cannot reproduce: an
+ * entry's rect is where an upload landed, and its hash covers that upload's
+ * source. A guest-state snapshot carries it beside VRAM, so a restore puts
+ * back the identities of the textures it puts back. The size is an 8-byte
+ * header plus 16 bytes per live entry, or 0 before texture_pack_init, when
+ * no upload was recorded and the section would carry no identity.
+ * @return The size in bytes. */
+unsigned texture_pack_state_size(void);
+
+/** @brief Write the live registry entries (rect and upload hash) to dst.
+ *
+ * Writes at most n bytes; a buffer smaller than texture_pack_state_size,
+ * or a call before texture_pack_init, returns 0 and writes nothing.
+ * @param dst Destination buffer.
+ * @param n Capacity of dst in bytes.
+ * @return The bytes written, or 0. */
+unsigned texture_pack_state_save(void *dst, unsigned n);
+
+/** @brief Replace the live registry with a snapshot texture_pack_state_save wrote, after the snapshot's VRAM was restored.
+ *
+ * An empty section (n == 0: a snapshot taken by a build without the
+ * section, or before texture_pack_init) leaves the registry as it is. A snapshot whose entries equal
+ * the live ones changes nothing and keeps the generation, so a restore
+ * whose speculation uploaded nothing costs one compare. Otherwise every
+ * live entry dies, the snapshot's entries become live, each takes the name
+ * of a bound annotation on its rect whose hash it carries, and the
+ * generation is bumped. Armed annotations stay armed. Entries are not
+ * re-hashed here: texture_pack_on_restore verifies them against VRAM on
+ * the discontinuity broadcast, and a quiet restore puts back the
+ * snapshot's VRAM bytes exactly. A malformed section is refused and logged.
+ * @param src Section bytes.
+ * @param n Section length.
+ * @return 0 on success or an empty section, -1 on a malformed section. */
+int texture_pack_state_apply(const void *src, unsigned n);
+
 /* ---- draw-time query (the material seam) -------------------------------- */
 
 /* Resolved identity for one draw-time material + UV box. `thash` is the

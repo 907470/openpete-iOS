@@ -72,8 +72,18 @@ platform; remove the line when the dump is done:
 OPENPETE_TEXPACK_DUMP_DIR = "C:/Games/texture-dump"
 ```
 
-A name identifies the texture by its content, not by where it sits in
-video memory, so one file applies in every level that uses that texture.
+A name identifies the texture by the content of the block the game loaded
+it in, not by where the block sits in video memory. Where a level loads
+its textures in one block with others, such as the HUD sprites Spyro 2
+loads with each level's textures, the texture has a different name in each
+level whose block differs, and each name needs its own file.
+
+A savestate records which textures the game had loaded, so replacements
+and the dump apply to a level reached by loading a state. A state saved by
+v0.5.1 or earlier does not hold that record: after loading one, the
+textures already in video memory draw the originals and are not dumped
+until the game loads them again (the next level load).
+
 The name forms, the fog blend and textures for new models are documented
 on the Modding site:
 [Textures](../../modding/textures.md).

@@ -66,12 +66,16 @@ out = sys.argv[1]
 b = bytearray(open(f"{out}/base.state", "rb").read())
 magic, version = struct.unpack_from("<II", b, 0)
 assert magic == 0x3176534F and version >= 7, (hex(magic), version)
-HDR = 124
+# v7 ends the header at the registry size (124 bytes); v8 appends the
+# texture-pack registry size (128 bytes).
+HDR = 128 if version >= 8 else 124
 # u32 fields after magic, version and the 32-byte ident.
 (frame, cpu, ram, scratch, vram, vbl, spu, spumem, cd, extra, tag, arena) = struct.unpack_from("<12I", b, 40)
 registry = struct.unpack_from("<I", b, 120)[0]
+texreg = struct.unpack_from("<I", b, 124)[0] if version >= 8 else 0
 cd_at = HDR + cpu + ram + scratch + vram + spu + spumem
-card = len(b) - HDR - (cpu + ram + scratch + vram + spu + spumem + cd + extra + arena + tag + registry)
+card = len(b) - HDR - (cpu + ram + scratch + vram + spu + spumem + cd + extra + arena + tag +
+                       registry + texreg)
 extra_at = cd_at + cd + card
 assert struct.unpack_from("<i", b, cd_at + 4)[0] in (2048, 2352)
 assert struct.unpack_from("<II", b, extra_at + extra - 8) == (0, 0x31504D4D), "no empty pending trailer"

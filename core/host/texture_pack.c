@@ -816,6 +816,119 @@ static void texture_pack_on_restore_locked(void) {
 }
 void texture_pack_on_restore(void) { SDL_LockMutex(reg_mx()); texture_pack_on_restore_locked(); SDL_UnlockMutex(s_reg_mx); }
 
+/* ---- guest-state snapshot -------------------------------------------------
+ *
+ * Section layout, little-endian: u32 magic 'TPR1', u32 entry count, then per
+ * live entry u16 x, y, w, h and u64 thash, in slot order. Live entries never
+ * overlap (a load kills what it overlaps, a move kills its destination
+ * first), so slot order carries no meaning beyond the bytes compared. */
+#define TP_STATE_MAGIC 0x31525054u   /* "TPR1" */
+#define TP_STATE_HEAD  8u
+#define TP_STATE_ENT   16u
+
+/** @brief Return the number of live registry entries; the caller holds the registry lock. */
+static unsigned tp_live_count(void)
+{
+    unsigned n = 0;
+    for (int i = 0; i < s_ent_n; i++) n += s_ent[i].alive ? 1u : 0u;
+    return n;
+}
+
+/** @brief Encode one live entry as its 16 section bytes.
+ * @param e The entry.
+ * @param out Receives the bytes. */
+static void tp_state_put(const tp_entry *e, uint8_t out[TP_STATE_ENT])
+{
+    const uint16_t r[4] = { (uint16_t)e->x, (uint16_t)e->y, (uint16_t)e->w, (uint16_t)e->h };
+    memcpy(out, r, sizeof r);
+    memcpy(out + sizeof r, &e->thash, sizeof e->thash);
+}
+
+unsigned texture_pack_state_size(void)
+{
+    SDL_LockMutex(reg_mx());
+    const unsigned n = s_inited ? TP_STATE_HEAD + TP_STATE_ENT * tp_live_count() : 0u;
+    SDL_UnlockMutex(s_reg_mx);
+    return n;
+}
+
+unsigned texture_pack_state_save(void *dst, unsigned n)
+{
+    SDL_LockMutex(reg_mx());
+    const unsigned live = tp_live_count();
+    const unsigned need = TP_STATE_HEAD + TP_STATE_ENT * live;
+    if (!s_inited || !dst || n < need) { SDL_UnlockMutex(s_reg_mx); return 0; }
+    uint8_t *p = (uint8_t *)dst;
+    const uint32_t head[2] = { TP_STATE_MAGIC, live };
+    memcpy(p, head, sizeof head);
+    p += TP_STATE_HEAD;
+    for (int i = 0; i < s_ent_n; i++) {
+        if (!s_ent[i].alive) continue;
+        tp_state_put(&s_ent[i], p);
+        p += TP_STATE_ENT;
+    }
+    SDL_UnlockMutex(s_reg_mx);
+    return need;
+}
+
+/** @brief Return 1 when the live entries, in slot order, encode to exactly the section's entry bytes; the caller holds the registry lock.
+ * @param ents The section's entry bytes.
+ * @param count The section's entry count. */
+static int tp_state_equal(const uint8_t *ents, unsigned count)
+{
+    if (tp_live_count() != count) return 0;
+    unsigned k = 0;
+    for (int i = 0; i < s_ent_n; i++) {
+        if (!s_ent[i].alive) continue;
+        uint8_t b[TP_STATE_ENT];
+        tp_state_put(&s_ent[i], b);
+        if (memcmp(b, ents + (size_t)k * TP_STATE_ENT, TP_STATE_ENT) != 0) return 0;
+        k++;
+    }
+    return 1;
+}
+
+/** @brief Body of texture_pack_state_apply; the caller holds the registry lock. */
+static int texture_pack_state_apply_locked(const uint8_t *src, unsigned n)
+{
+    if (n == 0) return 0;
+    uint32_t head[2] = { 0, 0 };
+    if (src && n >= TP_STATE_HEAD) memcpy(head, src, sizeof head);
+    if (!src || n < TP_STATE_HEAD || head[0] != TP_STATE_MAGIC ||
+        head[1] > TP_MAX_ENTRIES || n != TP_STATE_HEAD + TP_STATE_ENT * head[1]) {
+        fprintf(stderr, "[texpack] state section refused: %u bytes, malformed\n", n);
+        return -1;
+    }
+    const uint8_t *ents = src + TP_STATE_HEAD;
+    if (tp_state_equal(ents, head[1])) return 0;
+    for (int i = 0; i < s_ent_n; i++) s_ent[i].alive = 0;
+    s_ent_n = (int)head[1];
+    for (unsigned k = 0; k < head[1]; k++) {
+        tp_entry *e = &s_ent[k];
+        uint16_t r[4];
+        memcpy(r, ents + (size_t)k * TP_STATE_ENT, sizeof r);
+        memcpy(&e->thash, ents + (size_t)k * TP_STATE_ENT + sizeof r, sizeof e->thash);
+        e->alive = 1; e->x = r[0]; e->y = r[1]; e->w = r[2]; e->h = r[3];
+        e->asset = NULL;
+        for (int a = 0; a < s_annot_n; a++) {
+            const tp_annot *an = &s_annot[a];
+            if (an->thash && an->thash == e->thash && an->x == e->x &&
+                an->y == e->y && an->w == e->w && an->h == e->h)
+                e->asset = an->name;
+        }
+    }
+    s_gen++;
+    return 0;
+}
+
+int texture_pack_state_apply(const void *src, unsigned n)
+{
+    SDL_LockMutex(reg_mx());
+    const int rc = texture_pack_state_apply_locked((const uint8_t *)src, n);
+    SDL_UnlockMutex(s_reg_mx);
+    return rc;
+}
+
 void texture_pack_shutdown(void)
 {
     if (op_envrow_get("OPENPETE_TEXPACK_DUMP_REGISTRY")) texture_pack_debug_dump();

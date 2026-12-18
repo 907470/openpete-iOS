@@ -3105,6 +3105,25 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # A savestate carries the texture-pack registry: a process that loads a
+    # level's state without ever running the level's uploads still replaces
+    # and dumps the level's textures (served and dumped counts above 0), and
+    # the same state without the section serves and dumps none of them.
+    # Three headless runs per game.
+    foreach(_tsg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _tstag "${_tsg}")
+        add_test(NAME texpack_state_restore_${_tstag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_texpack_state_restore.sh
+                         --game ${_tsg})
+        set_tests_properties(texpack_state_restore_${_tstag} PROPERTIES
+            LABELS "savestate"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 900
+            SKIP_RETURN_CODE 64
+            ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # Crafted savestate files are refused whole: a Spyro 2 state with its CD
     # sector size 0 or 2000, a pending save write entry at a save index past
     # the records or with a wrapping length, or an unterminated card path is
