@@ -1951,6 +1951,13 @@ unsigned openpete_native_scene_epoch(void) OP_REQUIRES_SHARED(sim);
  * names the scene of the last tick the game rendered.
  * @return The stamp, or 0xFFFFFFFF before the game's first feed. */
 unsigned openpete_native_scene_game_frame(void) OP_REQUIRES_SHARED(sim);
+/** @brief Return the loop-anchor count at which the game's render last opened a scene.
+ *
+ * The count is not rolled back with a runahead speculation, so two renders at
+ * one VBL stamp, the led tick's and the committed tick's that reaches the
+ * same VBL later, open their scenes at different counts.
+ * @return openpete_loop_anchor_ticks() at the open, or 0 before the first. */
+uint32_t openpete_native_scene_game_tick(void) OP_REQUIRES_SHARED(sim);
 
 /** @brief Register the callback that fires immediately before a frame's accumulation is snapshotted.
  *
@@ -3496,6 +3503,15 @@ void openpete_native_scene_capture_overlay(void) OP_REQUIRES(sim);
  * that scene's 2D and anything fed after it, as a capture that had run at
  * every owed present would. */
 void openpete_native_scene_hold_2d(void) OP_REQUIRES(sim);
+/** @brief Count the game render fed since the last canonical capture as the one that capture presented.
+ *
+ * Under runahead the committed tick renders the tick the last capture showed
+ * as the led tick. When the speculated ticks after it draw nothing, the next
+ * capture repeats that image, as a run without runahead does at the led VBL.
+ * Clears the fed flag, the 2D accumulation and the letterbox record, the
+ * inputs of the repeat verdict (openpete_native_scene_canon_repeat); the
+ * scene itself is left as it is. */
+void openpete_native_scene_fed_presented(void) OP_REQUIRES(sim);
 /** @brief Report whether the canonical present in flight repeats the previous one: no game render since the last capture.
  *
  * The game's render made no begin_frame (it opened and fed no scene) and
@@ -3576,6 +3592,17 @@ void openpete_native_scene_register_overlay_precapture(void (*fn)(void) OP_SLOT(
  * callback; a later call replaces it.
  * @param fn Callback, or NULL. */
 void openpete_native_scene_register_led_head(void (*fn)(int release) OP_SLOT(sim)) OP_REQUIRES(sim);
+/** @brief Register the callback run when a runahead speculation is about to start, after the committed tick's render.
+ *
+ * The callback runs with guest RAM at the committed tick, at the point where
+ * a run without runahead takes the canonical capture of that tick. One
+ * callback; a later call replaces it.
+ * @param fn Callback, or NULL. */
+void openpete_native_scene_register_spec_begin(void (*fn)(void) OP_SLOT(sim)) OP_REQUIRES(sim);
+/** @brief Run the speculation-begin callback, if one is registered.
+ *
+ * Called by the runahead lead once per speculation, before the snapshot. */
+void openpete_native_scene_spec_begin(void) OP_REQUIRES(sim);
 /** @brief Run the led-head callback, if one is registered.
  *
  * Called by the runahead settle once per speculation, before the rollback.

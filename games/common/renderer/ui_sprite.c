@@ -36,6 +36,7 @@
 #include "game_layout.h"          /* the draw-buffer pair the retained freeze reads */
 #include "openpete_subtick_view.h"   /* PSX RAM through the sub-tick-consistent view */
 #include "openpete_fiber.h"          /* openpete_feed_key_now */
+#include "openpete_psx.h"            /* openpete_loop_anchor_ticks: the game tick a led batch was claimed in */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -53,9 +54,17 @@ extern unsigned openpete_frame;
 
 
 static unsigned s_cap_frame = 0xFFFFFFFFu;  /* build frame whose batch the last capture released */
-/* VBL stamp of the scene the last canonical capture took; 0xFFFFFFFF before
- * the first capture. */
+/* The scene the last canonical capture took, or under runahead the committed
+ * tick's scene a speculation starts after: its VBL stamp (0xFFFFFFFF before
+ * the first) and the loop-anchor count its render opened it at
+ * (openpete_native_scene_game_tick). The count tells apart two scenes of one
+ * stamp, the led tick's and the committed tick's reaching the same VBL. */
 static unsigned s_presented_scene = 0xFFFFFFFFu;
+static uint32_t s_presented_tick OP_GUARDED_BY(sim);
+/* 1 while the led head feeds a batch into the live scene its own tick opened:
+ * the feed appends there, though a later speculated tick has advanced the
+ * loop-anchor count that tells a new render at the scene's VBL. */
+static int s_led_into_live OP_GUARDED_BY(sim);
 static uint32_t s_feed_prim OP_GUARDED_BY(sim); /* the claimed primitive being fed (feed_tagged), else 0 */
 static unsigned s_presented_reopen;         /* 2D feeds that opened a new scene because the
                                              * live one was already captured (engagement) */
@@ -625,19 +634,27 @@ static void feed_prim_restamp(unsigned epoch) OP_REQUIRES(sim) {
  *
  * A late release always precedes the capture of the scene it belongs to,
  * since the capture releases the pending batch first (on_overlay_precapture).
- * A live scene whose stamp equals the one the last capture took
- * (s_presented_scene) was therefore already presented, and the feed belongs
- * to a later VBL whose render opened no scene of its own: a tick that draws
- * 2D alone with no 3D producer. Appending there would put
- * the primitive into the presented scene, under that scene's fade and over
- * its world, so the scene of openpete_frame is opened instead.
+ * A live scene with the stamp and the opening loop-anchor count of the one the
+ * last capture took (s_presented_scene, s_presented_tick) was therefore
+ * already presented, and the feed belongs to a later VBL whose render opened
+ * no scene of its own: a tick that draws 2D alone with no 3D producer.
+ * Appending there would put the primitive into the presented scene, under
+ * that scene's fade and over its world, so the scene of openpete_frame is
+ * opened instead. Under runahead the committed tick's render reaches the VBL
+ * stamp of the led scene presented before it, and opens its scene at a later
+ * count: that scene was not presented, and its 2D is appended to it.
  *
  * A scene opened here starts with no primitive address set; the address of
- * the claim being fed is set on it again (feed_prim_restamp). */
+ * the claim being fed is set on it again (feed_prim_restamp). A led batch fed
+ * into the scene of its own tick (s_led_into_live) appends to the live scene
+ * as it is. */
 static void scene_begin_for_feed(void) OP_REQUIRES(sim) {
+    if (s_led_into_live) return;
     unsigned live = openpete_native_scene_frame();
     const unsigned epoch = openpete_native_scene_epoch();
-    if (live != 0xFFFFFFFFu && (live != s_presented_scene || live == openpete_frame)) {
+    const int presented = live == s_presented_scene &&
+                          openpete_native_scene_game_tick() == s_presented_tick;
+    if (live != 0xFFFFFFFFu && (!presented || live == openpete_frame)) {
         openpete_native_scene_begin_frame(live);
         feed_prim_restamp(epoch);
         return;
@@ -1123,6 +1140,7 @@ static mod_fvec s_led_v OP_GUARDED_BY(sim);
 #define s_led ((ui_claim_t*)s_led_v.data)       /* moves on growth: index, never hold */
 static unsigned s_led_n OP_GUARDED_BY(sim);
 static unsigned s_led_frame OP_GUARDED_BY(sim) = 0xFFFFFFFFu;     /* openpete_frame of the led batch's claims */
+static uint32_t s_led_tick OP_GUARDED_BY(sim);       /* openpete_loop_anchor_ticks() at the led batch's first claim */
 /* The primitives of the committed batches released since the last canonical
  * capture, sorted at the led head: their triangles are the committed tick's
  * 2D, which the led head drops before it feeds the led batch. */
@@ -2098,8 +2116,8 @@ static void on_scene_frame_close(unsigned frame) OP_REQUIRES(sim) {
  * for the under-player order (mark_unranked_under_player). s_cap_frame
  * becomes the released batch's build VBL,
  * or 0xFFFFFFFF when no batch was pending, from the claim count read before
- * the release zeroes it. s_presented_scene becomes the stamp of the live
- * scene, the one this capture takes. */
+ * the release zeroes it. s_presented_scene and s_presented_tick become the
+ * stamp and the opening count of the live scene, the one this capture takes. */
 static void on_overlay_precapture(void) OP_REQUIRES(sim) {
     post_capture_report();
     const unsigned built = s_claim_frame;
@@ -2113,6 +2131,25 @@ static void on_overlay_precapture(void) OP_REQUIRES(sim) {
     s_rel_n = 0;   /* the capture commits the accumulation the released batches fed */
     s_cap_frame = pending ? built : 0xFFFFFFFFu;
     s_presented_scene = openpete_native_scene_frame();
+    s_presented_tick = openpete_native_scene_game_tick();
+}
+
+/** @brief Releases the committed tick's pending batch into its own scene before a runahead speculation, and counts that scene as presented.
+ *
+ * The committed tick under runahead renders the tick the previous present
+ * showed as the led tick, and the speculation that follows renders the next
+ * one, whose capture is the one presented. The batch is final here, where a
+ * run without runahead takes this tick's capture, and released into the
+ * committed tick's scene; left pending, the speculation's ordering-table walk
+ * would release it into a scene of its own holding nothing else, which the
+ * capture presents when the led tick opens no scene (a repeat tick). The
+ * committed scene then stands for the presented one: a led tick that draws 2D
+ * alone opens a scene of its own, as it does after the capture of this tick
+ * without runahead. */
+static void on_spec_begin(void) OP_REQUIRES(sim) {
+    if (s_claim_n) release_batch();
+    s_presented_scene = openpete_native_scene_frame();
+    s_presented_tick = openpete_native_scene_game_tick();
 }
 
 /* Re-sums the primitives released since the last walk against their fed sums. */
@@ -2161,14 +2198,24 @@ static void claim_fill(ui_claim_t* c, CPUState* cpu, uint32_t prim, int kind, ui
 /** @brief Records a claim made during a runahead speculation in the led batch, which keeps the latest claiming VBL's claims only.
  *
  * A claim in a VBL other than the batch's starts the batch over: a batch never
- * spans VBLs, and the last one the speculation builds is the led tick's 2D. A
- * claim past the run's growth is counted in s_claim_lost and dropped.
+ * spans VBLs, and the last one the speculation builds is the led tick's 2D.
+ * The batch's first claim opens the scene of its VBL, as the first claim of a
+ * committed batch does (claim_aux), so a tick that draws 2D alone has its
+ * scene, and the draw environment its ordering-table draw records for it,
+ * before the led head feeds the batch. A claim past the run's growth is
+ * counted in s_claim_lost and dropped.
  * @param cpu The guest CPU state.
  * @param prim The primitive's guest address.
  * @param kind A QK_* kind.
  * @param aux An extra word stored with the claim. */
 static void led_claim(CPUState* cpu, uint32_t prim, int kind, uint32_t aux) OP_REQUIRES(sim) {
-    if (openpete_frame != s_led_frame) { s_led_n = 0; s_led_frame = openpete_frame; }
+    if (openpete_frame != s_led_frame) {
+        s_led_n = 0;
+        s_led_frame = openpete_frame;
+        s_led_tick = openpete_loop_anchor_ticks();
+        if (openpete_native_scene_enabled() && render_path_enabled(RP_UI))
+            openpete_native_scene_begin_frame(openpete_frame);
+    }
     if (!ui_run_fit(&s_led_v, sizeof(ui_claim_t), UI_CLAIM_INIT, "ui.led", UI_CLAIM_WAS, s_led_n + 1)) {
         s_claim_lost++;
         return;
@@ -2230,27 +2277,10 @@ static int addr_cmp(const void* a, const void* b) {
     return (x > y) - (x < y);
 }
 
-/** @brief Replaces the committed tick's 2D with the led batch at the runahead led head, before the rollback.
+/** @brief Drops the committed tick's 2D a led present replaces: the pending batch, and the released batches' triangles in the live scene and the carry accumulation.
  *
- * Under runahead every present shows the led tick's 3D, re-extracted from
- * the interp captures taken at the led head; the 2D layer is decoded from
- * primitive words, so the led tick's must be read here, while RAM still holds
- * them. With release set and a led batch held: the committed batch still
- * pending is discarded (counted in s_led_dropped_pending), the triangles of
- * the committed batches already released are dropped from the live scene and
- * the carry accumulation (counted in s_led_dropped_tris), and the led batch is
- * fed and ranked as release_batch feeds a batch, without the verification
- * read, whose words the rollback replaces. With release clear (the
- * speculation left gameplay and was rolled back, so its led state is not
- * presented) or no led batch, the committed 2D stays. The led batch is empty
- * afterwards either way.
- * @param release 1 when RAM is the presented led head, else 0. */
-static void on_led_head(int release) OP_REQUIRES(sim) {
-    CPUState* cpu = s_cpu;
-    const unsigned n = s_led_n, frame = s_led_frame;
-    s_led_n = 0;
-    s_led_frame = 0xFFFFFFFFu;
-    if (!release || !n || !cpu || !openpete_native_scene_enabled() || !render_path_enabled(RP_UI)) return;
+ * Counted in s_led_dropped_pending and s_led_dropped_tris. */
+static void led_drop_committed(void) OP_REQUIRES(sim) {
     s_led_dropped_pending += s_claim_n;
     s_claim_n = 0;
     if (s_rel_n) {
@@ -2258,10 +2288,58 @@ static void on_led_head(int release) OP_REQUIRES(sim) {
         s_led_dropped_tris += (unsigned)openpete_native_scene_drop_2d(s_rel, (int)s_rel_n);
     }
     s_rel_n = 0;
-    s_claim_frame = frame;   /* the build VBL a feed reads (gridj_maps) */
-    for (unsigned i = 0; i < n; i++) feed_tagged(cpu, &s_led[i]);
-    rank_scene_2d(cpu);
-    s_led_released++;
+}
+
+/** @brief Replaces the committed tick's 2D with the led batch at the runahead led head, before the rollback.
+ *
+ * Under runahead every present shows the led tick's 3D, re-extracted from
+ * the interp captures taken at the led head; the 2D layer is decoded from
+ * primitive words, so the led tick's must be read here, while RAM still holds
+ * them. The committed tick's scene is the one on_spec_begin recorded as
+ * presented; the speculation opened a scene when the live one is another.
+ *
+ * With release set, and a led batch held or a scene opened, the committed 2D
+ * is dropped (led_drop_committed) and the led batch is fed and ranked as
+ * release_batch feeds a batch, without the verification read, whose words the
+ * rollback replaces. Over two or more speculated ticks the batch is the last
+ * claiming tick's (led_claim): one claimed by a tick earlier than the one that
+ * opened the live scene belongs to a scene the present does not show and is
+ * dropped; one of the tick that opened the live scene is appended to it; one
+ * of a later tick is fed as a release feeds it, into a scene of its own when
+ * that tick drew 2D alone. A led tick that draws no 2D thus presents none.
+ *
+ * A led tick that drew nothing (neither the live scene nor the batch is of
+ * its loop-anchor count) presents the image of the last tick that drew, as
+ * the capture of such a tick does without runahead: the render fed since the
+ * last capture stands for the presented one
+ * (openpete_native_scene_fed_presented), so the capture is a repeat. With
+ * release clear (the speculation left gameplay and was rolled back, so its
+ * led state is not presented) the committed 2D stays. The led batch is empty
+ * afterwards either way.
+ * @param release 1 when RAM is the presented led head, else 0. */
+static void on_led_head(int release) OP_REQUIRES(sim) {
+    CPUState* cpu = s_cpu;
+    unsigned n = s_led_n;
+    const unsigned frame = s_led_frame;
+    s_led_n = 0;
+    s_led_frame = 0xFFFFFFFFu;
+    if (!release || !cpu || !openpete_native_scene_enabled() || !render_path_enabled(RP_UI)) return;
+    const uint32_t live_tick = openpete_native_scene_game_tick();
+    const uint32_t led_tick = openpete_loop_anchor_ticks();
+    const int opened = openpete_native_scene_frame() != s_presented_scene ||
+                       live_tick != s_presented_tick;
+    if (opened && (int32_t)(s_led_tick - live_tick) < 0) n = 0;
+    if (opened || n) led_drop_committed();
+    s_rel_n = 0;
+    if (n) {
+        s_claim_frame = frame;   /* the build VBL a feed reads (gridj_maps) */
+        s_led_into_live = opened && s_led_tick == live_tick;
+        for (unsigned i = 0; i < n; i++) feed_tagged(cpu, &s_led[i]);
+        s_led_into_live = 0;
+        rank_scene_2d(cpu);
+        s_led_released++;
+    }
+    if (live_tick != led_tick && !(n && s_led_tick == led_tick)) openpete_native_scene_fed_presented();
 }
 /// @brief Claims a primitive with a zero auxiliary word.
 static void claim(CPUState* cpu, uint32_t prim, int kind) OP_REQUIRES(sim) { claim_aux(cpu, prim, kind, 0u); }
@@ -2367,6 +2445,7 @@ static int on_ot_insert(CPUState* cpu, uint32_t addr) {
         openpete_native_scene_register_frame_close(on_scene_frame_close);
         openpete_native_scene_register_overlay_precapture(on_overlay_precapture);
         openpete_native_scene_register_led_head(on_led_head);
+        openpete_native_scene_register_spec_begin(on_spec_begin);
     }
     /* Name the UI texture upload (logo + PRESS START + banner glyphs, one
      * VRAM block) so a pack file of that name replaces the whole block. The

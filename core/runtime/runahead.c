@@ -703,8 +703,13 @@ runahead_lead_t runahead_lead(void) OP_REQUIRES(sim)
     const int ra_now = ra_due && openpete_yield_final && s_ra_wait.known;
     s_ra.owed = ra_note_owed(ra_due && !ra_now, s_ra.owed);
     /* A framebuffer window the committed tick copied is composed from what
-     * the buffers hold now; the speculated ticks clear and redraw them. */
-    if (ra_now) host_fb_windows_resolve();
+     * the buffers hold now; the speculated ticks clear and redraw them. The
+     * committed tick's 2D goes into its own scene now, where a run without
+     * runahead captures it, so that no speculated tick finds it pending. */
+    if (ra_now) {
+        host_fb_windows_resolve();
+        openpete_native_scene_spec_begin();
+    }
     if (ra_now &&
         ra_snapshot_save(s_ra.snap, &g_game.cpu,
                          openpete_frame) == 0) {

@@ -982,6 +982,16 @@ void openpete_native_scene_led_head(int release) OP_REQUIRES(sim) {
     if (s_led_head) s_led_head(release);
 }
 
+static void (*s_spec_begin)(void) OP_SLOT(sim) OP_GUARDED_BY(sim);   /* thread-roles: registered and run on sim */
+
+void openpete_native_scene_register_spec_begin(void (*fn)(void) OP_SLOT(sim)) OP_REQUIRES(sim) {
+    s_spec_begin = fn;
+}
+
+void openpete_native_scene_spec_begin(void) OP_REQUIRES(sim) {
+    if (s_spec_begin) s_spec_begin();
+}
+
 /* Provenance-tag state. s_tag_split_ext is armed by the material-
  * selector registry; the env flags are the dev instruments. */
 static uint32_t s_cur_tag;        /* sticky, stamped by add_tri */
@@ -2159,6 +2169,7 @@ void openpete_native_scene_restore(void) OP_REQUIRES(sim) {
 unsigned openpete_native_scene_frame(void) OP_REQUIRES_SHARED(sim) { return s_scene_frame; }
 unsigned openpete_native_scene_epoch(void) OP_REQUIRES_SHARED(sim) { return s_scene_epoch; }
 unsigned openpete_native_scene_game_frame(void) OP_REQUIRES_SHARED(sim) { return s_scene_game_frame; }
+uint32_t openpete_native_scene_game_tick(void) OP_REQUIRES_SHARED(sim) { return s_scene_game_tick.open; }
 
 /* The game render's own scene of the last tick a re-extract replaced, kept for
  * a framebuffer copy: the copy names the frame the game drew into the buffer
@@ -4045,6 +4056,14 @@ int openpete_native_scene_canon_repeat(void) OP_REQUIRES(sim) {
  * which reports them under OPENPETE_CARRY_EPOCH_PROBE. */
 static int      s_held_2d_mark;
 static unsigned s_held_2d_presents, s_held_2d_tris;
+
+void openpete_native_scene_fed_presented(void) OP_REQUIRES(sim) {
+    s_game_fed = 0;
+    s_overlay_accum_n = 0;
+    s_held_2d_mark = 0;
+    s_lb_accum.set.on = 0;
+    s_canon_repeat = -1;
+}
 
 void openpete_native_scene_hold_2d(void) OP_REQUIRES(sim) {
     if (s_overlay_precapture) s_overlay_precapture();
