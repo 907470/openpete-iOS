@@ -476,7 +476,9 @@ unsigned openpete_native_render_begin_refused(void);
  * With OPENPETE_SCENE_SIG=1, one "[scene-sig]" line hashes the scene's
  * discrete fields and counts triangles per category, with the present's
  * alpha; it shows whether re-extracting per present ever decides
- * differently within one tick's alpha span. With OPENPETE_SCENE_POS_SIG=1,
+ * differently within one tick's alpha span. Its raw field hashes every
+ * stored triangle's bytes in scene order, so two builds' scenes compare
+ * byte for byte (tests/harness/check_scene_identity.sh). With OPENPETE_SCENE_POS_SIG=1,
  * one "[scene-pos]" line hashes every vertex's screen position per draw
  * category. With neither set it prints nothing.
  * @param canonical Non-zero on the canonical present, zero on an intermediate. */

@@ -1,0 +1,7 @@
+# Scene-identity corpus for Spyro 1 (fields: name | needs | keys | pose | launch;
+# see tests/harness/check_scene_identity.sh). Extended LOD at Artisans.
+# artisans_wide: 32:9 at --fov 120, where sky faces crossing the near plane
+# reach the screen and are clipped (none does at 4:3 on these keys).
+artisans | A | 1590,1602,1614,1626,1638,1650,1662,1674,1686,1698,1710,1722,1734,1746,1758,1770,1782,1794,1806,1818,1830,1842,1854,1866,1878,1890 | - | --aspect 4:3 --lod extended --skip-to-level artisans
+artisans_wide | S | 1590,1602,1614,1626,1638,1650,1662,1674,1686,1698,1710,1722,1734,1746,1758,1770,1782,1794,1806,1818,1830,1842,1854,1866,1878,1890 | - | --aspect 32:9 --fov 120 --lod extended --skip-to-level artisans
+artisans_runahead | A | 1590,1602,1614,1626,1638,1650,1662,1674,1686,1698,1710,1722,1734,1746,1758,1770,1782,1794,1806,1818,1830,1842,1854,1866,1878,1890 | - | --aspect 4:3 --lod extended --runahead 1 --skip-to-level artisans

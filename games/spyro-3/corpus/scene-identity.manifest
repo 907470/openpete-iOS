@@ -1,0 +1,7 @@
+# Scene-identity corpus for Spyro 3 (fields: name | needs | keys | pose | launch;
+# see tests/harness/check_scene_identity.sh).
+# sunny_wide: 32:9 at --fov 120, where sky faces crossing the near plane
+# reach the screen and are clipped.
+sunny | A | 700,740,780,820,860,900,940,980,1020,1060,1100,1140,1180,1220,1260,1300,1340,1380,1420,1460,1500,1540,1580,1620,1660,1700,1740,1780,1820,1860 | pos=(38808, 15597, 36603) yaw=1450 pitch=447 | --aspect 4:3 --lod extended --skip-to-level sunny_villa
+sunny_wide | S | 700,740,780,820,860,900,940,980,1020,1060,1100,1140,1180,1220,1260,1300,1340,1380,1420,1460,1500,1540,1580,1620,1660,1700,1740,1780,1820,1860 | pos=(38808, 15597, 36603) yaw=1450 pitch=447 | --aspect 32:9 --fov 120 --lod extended --skip-to-level sunny_villa
+sunny_runahead | A | 700,740,780,820,860,900,940,980,1020,1060,1100,1140,1180,1220,1260,1300,1340,1380,1420,1460,1500,1540,1580,1620,1660,1700,1740,1780,1820,1860 | pos=(38808, 15597, 36603) yaw=1450 pitch=447 | --aspect 4:3 --lod extended --runahead 1 --skip-to-level sunny_villa

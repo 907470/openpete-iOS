@@ -44,7 +44,8 @@
 #include "openpete_log.h"
 #include "openpete_crash.h"   /* pipeline-create breadcrumbs */
 #include "openpete_time.h"   /* op_now - overlay's own sub-tick alpha (camera-independent) */
-#include "openpete_subtick_view.h" /* engagement report at shutdown */
+#include "openpete_subtick_view.h"
+#include "openpete_fnv1a64.h" /* engagement report at shutdown */
 #include "openpete_ident_audit.h"  /* headless bring-up gate: the audit is a consumer */
 #include "openpete_interp.h" /* deterministic present clock for the overlay sub-tick alpha */
 #include "openpete_interp_objs.h" /* tick stamp + period for the overlay sub-tick alpha */
@@ -1526,7 +1527,9 @@ void openpete_native_scene_sig_report(int canonical) OP_REQUIRES_SHARED(sim)
     uint64_t set_h = 0, cnt_h = 0; int distinct = 0;
     scene_discrete_sig(&set_h, &cnt_h, &distinct);
     int cw = 0, ca = 0, cs = 0, cp = 0, ch2 = 0;
+    uint64_t raw = openpete_fnv1a64_init();
     for (int t = 0; t < s_scene_n; t++) {
+        raw = openpete_fnv1a64_update(raw, &s_scene[t], sizeof s_scene[t]);
         switch (s_scene[t].category) {
         case OPENPETE_SCENE_WORLD: cw++; break;
         case OPENPETE_SCENE_ACTOR: case OPENPETE_SCENE_ACTOR_FRONT: ca++; break;
@@ -1536,10 +1539,10 @@ void openpete_native_scene_sig_report(int canonical) OP_REQUIRES_SHARED(sim)
         default: break;
         }
     }
-    fprintf(stderr, "[scene-sig] f=%u leg=%s alpha=%.4f n=%d d=%d set=%016llx cnt=%016llx W=%d A=%d S=%d P=%d H=%d freeze=%08x stamp=%08x\n",
+    fprintf(stderr, "[scene-sig] f=%u leg=%s alpha=%.4f n=%d d=%d set=%016llx cnt=%016llx raw=%016llx W=%d A=%d S=%d P=%d H=%d freeze=%08x stamp=%08x\n",
             openpete_frame, canonical ? "CANON" : "inter",
             openpete_pace_last_alpha(), s_scene_n, distinct,
-            (unsigned long long)set_h, (unsigned long long)cnt_h, cw, ca, cs, cp, ch2, s_scene_freeze,
+            (unsigned long long)set_h, (unsigned long long)cnt_h, (unsigned long long)raw, cw, ca, cs, cp, ch2, s_scene_freeze,
             s_eager_stamp ? s_eager_stamp : openpete_frame);
 }
 
