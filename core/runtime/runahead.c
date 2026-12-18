@@ -8,6 +8,7 @@
 #include "openpete_env_rows.h"
 #include "host_state_ops.h"
 #include "run_internal.h"
+#include "host_input_tick.h"
 
 #include "openpete_fiber.h"
 #include "openpete_log.h"
@@ -25,6 +26,7 @@
 #include "openpete_host_trace.h"
 #include "openpete_interp.h"
 #include "openpete_interp_objs.h"
+#include "openpete_native_render.h"   /* openpete_native_scene_led_head */
 #include "openpete_pace_log.h"
 #include "bk2_feed.h"
 #ifdef OPENPETE_HAS_PSYCROSS
@@ -224,26 +226,20 @@ int runahead_kept_rows_emit(FILE* fp) OP_REQUIRES(sim) {
     return n;
 }
 
-/** @brief Run one speculative VBL: libpad's pad-buffer rewrite from the held sample, the game's pre-VBL hook, then the game fiber to its next yield.
- *
- * libpad rewrites the pad buffers at every VBLANK, so a value the game
- * stores into its own buffer lasts one VBL on hardware (Spyro 2 and 3
- * store 0x7F7F7F7F into the analog bytes of their pad buffer on every pad
- * read; without the rewrite the next speculative tick reads it). A
- * committed VBL gets that rewrite from PsyX_Pad_InternalPadUpdates in
- * host_input_latch; a speculative VBL holds the committed VBL's input,
- * which the override channel still carries, and gets the same call. With
- * the override inactive (the legacy input A/B before its first stamp) the
- * call would decode SDL on the sim thread, so the rewrite is skipped there,
- * as on a fast-boot VBL. A row of every VBL run is kept while the hash log
- * asks for them (ra_rows_note). */
-static void ra_run_vbl(void) OP_REQUIRES(sim) {
-    ra_rows_note();
+/* Documented at the declaration in runahead.h. */
+void host_run_vbl_unbracketed(void) OP_REQUIRES(sim) {
     if (g_PsyX_Pad_OverrideActive) PsyX_Pad_InternalPadUpdates();
     game_on_frame_pre(&g_game.cpu, openpete_frame);
     g_openpete_guest_running = 1;
     openpete_fiber_switch(openpete_game_fiber);
     g_openpete_guest_running = 0;
+}
+
+/** @brief Keep a speculative VBL's hash row (ra_rows_note), stamp its movie row (host_input_spec_stamp), then run it with host_run_vbl_unbracketed. */
+static void ra_run_vbl(void) OP_REQUIRES(sim) {
+    ra_rows_note();
+    host_input_spec_stamp();
+    host_run_vbl_unbracketed();
 }
 
 int ra_speculate_to_final(openpete_park_site_t site, int cap, int* left) OP_REQUIRES(sim) {
@@ -512,7 +508,12 @@ static void ra_speculate_ticks(int* left) OP_REQUIRES(sim)
     }
 }
 
-/** @brief Speculate from the snapshot just saved: held input, audible SPU muted, external side effects gated by openpete_speculative.
+/** @brief Speculate from the snapshot just saved: each VBL's movie row or the held live input, audible SPU muted, external side effects gated by openpete_speculative.
+ *
+ * Under a movie each speculative VBL stamps its own row (ra_run_vbl), so an
+ * adopted speculation carries the input the committed VBLs would have; with
+ * live input the latched sample is held. A speculation that is not adopted
+ * gets the override channel back as the committed tick left it.
  *
  * Host flags the guest's draw thunks mutate are part of the rolled-back
  * state: a speculative DrawOTag leaking present_pending fired EXTRA
@@ -525,6 +526,7 @@ static int ra_speculate(int* left) OP_REQUIRES(sim)
 {
     int      ra_pp    = openpete_present_pending;
     unsigned ra_prims = openpete_primitives_drawn;
+    const host_input_ovr_t ra_ovr = host_input_ovr_save();
     PsyX_SPUAL_Speculate(1, 0);
     ra_rows_reset();
     openpete_speculative = 1;
@@ -549,6 +551,7 @@ static int ra_speculate(int* left) OP_REQUIRES(sim)
     if (!ra_adopted) {
         openpete_present_pending  = ra_pp;
         openpete_primitives_drawn = ra_prims;
+        host_input_ovr_restore(&ra_ovr);
     }
     /* Record the led prediction while RAM is still the
      * speculation head (the rollback happens in runahead_settle,
@@ -634,6 +637,11 @@ runahead_lead_t runahead_lead(void) OP_REQUIRES(sim)
 
 void runahead_settle(runahead_lead_t r) OP_REQUIRES(sim)
 {
+    /* The led head's last reader goes first: a feeder that holds primitive
+     * addresses claimed during the speculation reads them now, while RAM
+     * still holds the led tick's words, or drops them when the led state
+     * is not presented. */
+    if (r.outcome != RA_NONE) openpete_native_scene_led_head(r.outcome == RA_SPECULATED);
     /* Captures done at the led head - roll back to the committed tick
      * before anything else observes RAM. */
     if (r.outcome != RA_SPECULATED) return;

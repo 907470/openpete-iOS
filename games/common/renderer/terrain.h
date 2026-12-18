@@ -344,7 +344,7 @@ typedef struct terrain_preview_stats {
     int      baked;            /* sectors baked into the batches */
     int      near;             /* sectors baked with near-variant chunks */
     int      bake_fail;        /* sectors whose bake failed */
-    uint64_t verts[5];         /* vertices per baked arena (OPAQUE, ALPHA, ADD, SUB, LP) */
+    uint64_t verts[6];         /* vertices per baked arena (OPAQUE, ALPHA, ADD, SUB, QADD, LP) */
     uint64_t dropped;          /* vertices of arenas the preview does not draw */
     uint64_t exe_reads;        /* guest-form reads answered from the boot executable's text */
     uint64_t guest_reads;      /* other guest-form reads, answered 0 */
@@ -397,6 +397,30 @@ void terrain_sector_filled_note_sky(int computed, int added) OP_REQUIRES(sim);
  * @param z The point, world Z.
  * @return 1 to admit, 0 to reject. */
 int terrain_point_admitted(struct CPUState* cpu, int32_t x, int32_t y, int32_t z) OP_REQUIRES(sim);
+
+/** @brief Whether the video exempt set (OPENPETE_VIDEO_EXEMPT_SECTORS) holds any sector.
+ *
+ * The set is latched by the first filled-mode walk; before it, and with the
+ * variable unset, it is empty. Sim thread.
+ * @return 1 when the set holds a sector, else 0. */
+int terrain_video_exempt_active(void) OP_REQUIRES(sim);
+
+/** @brief Whether the video exempt set holds sector `i`.
+ * @param i The sector index.
+ * @return 1 when held, 0 otherwise (index 255 or above included). */
+int terrain_sector_video_exempt(uint32_t i) OP_REQUIRES(sim);
+
+/** @brief Whether a point lies inside at least one sector bounding sphere of the last canonical walk and every such sector is in the video exempt set.
+ *
+ * The exempt-only counterpart of terrain_point_admitted: it reads the static
+ * exempt set alone, never the tick's drawn set, so a point is answered the
+ * same at every camera position. 0 with the set empty or no walk recorded.
+ * @param cpu The guest CPU state, read only.
+ * @param x The point, world X.
+ * @param y The point, world Y.
+ * @param z The point, world Z.
+ * @return 1 when every containing sector is exempt and one contains it, else 0. */
+int terrain_point_video_exempt(struct CPUState* cpu, int32_t x, int32_t y, int32_t z) OP_REQUIRES(sim);
 
 /** @brief The game's PVS verdict for sector `i` on the current tick.
  *

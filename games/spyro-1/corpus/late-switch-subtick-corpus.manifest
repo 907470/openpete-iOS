@@ -1,0 +1,50 @@
+# late-switch-subtick-corpus.manifest - rows of tests/harness/check_late_switch_subtick.sh.
+#   <bk2> | <lo>-<hi> | kind=part|moby [cls=<hex>[,<hex>...]] [passes=<p>[,<p>...]] [held=<n>]
+#                       [deferred=<n>] [reused=<n>] [shadowed=<n>] [shd_deferred=<n>]
+#                       [vtol=<px>] [ctol=<px>] [stol=<units>]
+#   bk2   a movie under games/spyro-1/bk2
+#   span  intermediate-capture VBLs, two apart; the row also captures lo - 2
+#
+# Stone Hill, the second chest Spyro breaks: tick 2608 spawns ten debris
+# mobys in the regular pass (classes 0xff, 0x100, 0x101). The row follows
+# class 0x101: six spawn at 2608 and one despawns at 2614. The span ends
+# before 2630, where the cull drops a live 0x101 moby leaving the screen.
+# A gem (moby 80177d80, class 0x54) spawns at 2608 in the shaded pass; the row
+# also follows class 0x54 there, so the gem and its drop-shadow are absent
+# before alpha 1 of the interval it spawns in.
+chest-destruction.bk2 | 2606-2628 | kind=moby cls=0x101,0x54 passes=REG,SIM,SHD held=1 deferred=1 reused=0 shadowed=1 shd_deferred=1
+#
+# Dream Weavers, the class 0x4d sparks: the allocator hands the slot a spark
+# frees to the next spark in the same tick (ticks 1750, 1762 and 1774), so
+# the old spark holds its K-1 state and the new one is absent until alpha 1.
+dream-weavers-particle.bk2 | 1750-1776 | kind=moby cls=0x4d held=1 deferred=1 reused=1
+#
+# The same movie, Stone Hill gem pickups: Spyro collects class 0x53 gems the
+# shaded pass draws at ticks 1970 and 1984; each one's moby leaves tick N's
+# capture, so the present before alpha 1 holds it at its tick N-1 state.
+chest-destruction.bk2 | 1966-1986 | kind=moby cls=0x53 passes=SHD held=1 deferred=0 reused=0
+#
+# Artisans level exit, the tally the shaded pass draws from the HUD pool: the
+# counter counts down one gem per tick (ticks 5148, 5150, 5152 rewrite its
+# last digit; 5148 both) and a gem joins the fly-out each tick. The pool's records
+# alternate between the two polybuf halves, so tick N-1's glyph is replayed by
+# its interp key, not its address: before alpha 1 the counter shows tick N-1's
+# digit and the new gem is absent.
+level-transition-gems.bk2 | 5148-5152 | kind=moby cls=0x53,0x104,0x105,0x106,0x107,0x108,0x109,0x10a,0x10b,0x10c,0x10d passes=SHD state=c held=1 deferred=1 reused=0 shd_deferred=1
+#
+# High Caves, the dragon Cedric's rescue cutscene: tick 1692 opens it, and two
+# mobys the level loaded at VBL 1584 (keys 8017d478, class 0xc2, and 8017d4d0,
+# class 0xc3) that no tick before drew are drawn under the cutscene camera
+# (the regular pass and the reveal pass SP).
+# Their slots keep their allocation serials, so they are restarts, not
+# spawns: the present before alpha 1 draws them at their tick 1692 state.
+dragon-rescue-corpus.manifest:high_caves-cedric-143 | 1692-1692 | kind=moby cls=0xc2,0xc3 passes=REG,SP,SIM,SHD restart=8017d478,8017d4d0 held=0 deferred=0 reused=0
+#
+# The attract demo, the gem-collect HUD: eight class 0x1eb icon mobys parked
+# since VBL 12989 at x -100 with m_RenderRadius 0, which the cull's box test
+# skips whatever the view (r_moby.s:53-60 and 4022-4030: a zero radius and a
+# clear m_WasDrawn leave an empty box). Tick 13062 sets m_State 1,
+# m_RenderRadius 0xff and x 30 under the same slots and serials: the game
+# changed the records, so the icons are new in tick 13062's set and absent
+# before alpha 1 of the interval.
+presentation-corpus.manifest:attract-collect-hud-jump | 13061-13061 | kind=moby cls=0x1eb passes=SHD held=0 deferred=1 reused=0 shd_deferred=1

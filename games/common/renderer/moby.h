@@ -76,38 +76,50 @@ void moby_native_set_tick_camera(const int16_t mat[9], const int32_t pos[3]);
  * moby_reextract.
  * @param on Nonzero to swap the previous queue in, zero to restore.
  * @return 1 while the previous queue is swapped in, else 0. */
-int moby_native_replay_prev_queue(int on);
+int moby_native_replay_prev_queue(int on) OP_REQUIRES(sim);
 
-/** @brief Make the sub-tick replay show tick N-1's record set (the late switch), or tick N's.
+/** @brief Whether the present in flight shows tick N-1's record set (late_switch_active, outside a held cut).
  *
- * On a present before alpha 1: a record whose moby first appeared in tick N's
- * object capture is left out (moby_native_late_spawned), and the previous
+ * moby_reextract reads the late switch's verdict on entry. On a present
+ * before alpha 1: a record whose moby is new in tick N's set
+ * is left out (moby_native_late_spawned), and the previous
  * queue's records whose moby that capture evicted are replayed at the state
- * tick N-1 drew (moby_native_late_ghost_admit). Set by the orchestrator around
- * moby_reextract; a held cut's previous-queue replay already shows tick N-1's
- * set and ignores it.
- * @param on Nonzero on a present before alpha 1 with the switch enabled. */
-void moby_native_set_late(int on);
-
-/** @brief Whether the present in flight shows tick N-1's record set (moby_native_set_late, outside a held cut).
- *
+ * tick N-1 drew (moby_native_late_ghost_admit). A held cut's previous-queue
+ * replay already shows tick N-1's set and reads 0.
  * @return 1 when active, else 0. */
 int moby_native_late_active(void);
 
-/** @brief Whether a late present leaves a queued record out because its moby first appeared in tick N's capture; counts the deferral.
+/** @brief Whether a late present leaves a queued record out because its moby is new in tick N's set; counts the deferral.
  *
+ * New in tick N's set: the moby's interp key is new in tick N's object
+ * capture, its slot's allocation serial changed there, or tick N first drew
+ * it after a capture its draw gate hid or after the game changed the record;
+ * a record tick N-1 held in the same state, undrawn only by the view, is
+ * drawn. A deferred moby is recorded for the present (late_switch_defer), which
+ * moby_native_late_shadow_deferred reads; a moby the record cannot hold is
+ * drawn.
  * @param moby The record's moby.
  * @return 1 when the record is left out, else 0. */
-int moby_native_late_spawned(uint32_t moby);
+int moby_native_late_spawned(uint32_t moby) OP_REQUIRES(sim);
 
-/** @brief Whether a late present leaves a moby's drop-shadow out because the moby first appeared in tick N's capture; counts the deferral.
+/** @brief Whether the present in flight leaves a moby's drop-shadow out because its moby passes left the moby out; counts the deferral.
  *
- * The verdict moby_native_late_spawned takes for the moby's own record, for
- * the shadow walk, which runs outside the moby pass: the caller passes only
- * presents the late switch covers.
+ * Reads the verdict moby_native_late_spawned recorded for the moby on this
+ * present (late_switch_deferred) in any moby pass (regular, specular, simple
+ * or shaded), so the shadow is left out exactly when its moby is. 0 outside a
+ * late present.
  * @param moby The shadow's moby.
  * @return 1 when the shadow is left out, else 0. */
-int moby_native_late_shadow_spawned(uint32_t moby) OP_REQUIRES(sim);
+int moby_native_late_shadow_deferred(uint32_t moby) OP_REQUIRES(sim);
+
+/** @brief Print one `[late-shadow]` line for a moby drop-shadow a late present walks, under OPENPETE_LATE_TRACE.
+ *
+ * The line is `[late-shadow vbl=<v> leg=inter a=<alpha>] m=<moby> deferred=<0|1>`:
+ * 1 for a shadow the present leaves out with its moby, 0 for one it draws.
+ * Prints nothing outside a late present (late_switch_active) or the trace window.
+ * @param moby The shadow's moby.
+ * @param deferred Nonzero when the shadow is left out. */
+void moby_native_late_shadow_trace(uint32_t moby, int deferred) OP_REQUIRES(sim);
 
 /** @brief Whether a late present replays a previous-queue record whose moby tick N's capture evicted, staging the moby's bytes at that state.
  *
@@ -130,7 +142,7 @@ void moby_native_late_unstage(void);
  * key lies in the window: the record's source, the slot allocation serial of
  * the state drawn (0 when the blob carries none), its projected vertex count and
  * centroid, and the world position it is drawn at (the position words the view
- * resolves plus the replay's own-motion offset).
+ * resolves, plus the replay's own-motion offset on a game without host reveal).
  * @param cpu The guest CPU state, read only.
  * @param moby The record's moby.
  * @param v Its projected vertices, screen X and Y.
@@ -317,6 +329,36 @@ int moby_record_euler_at_present(struct CPUState* cpu, uint32_t moby,
  * @return 1 when the pair supplies the angles, else 0 (the caller takes the m_Rotation word). */
 int moby_record_angles_at_present(struct CPUState* cpu, uint32_t moby, double ang[3]);
 
+/** @brief Record the timer word at one object capture, with the capture's stamp.
+ *
+ * Called by the object capture after every VBL that advanced the game; keeps
+ * the newest few. A no-op where the game names no wobble class
+ * (game_layout.moby.wobble).
+ * @param timer The word at game_layout.moby.wobble.timer at the capture.
+ * @param ns The capture's stamp (openpete_interp_tick_stamp). */
+void moby_wobble_note_tick(uint32_t timer, op_time_t ns) OP_REQUIRES(sim);
+
+/** @brief The byte angles {Z, X, Y} a wobble-class moby displays at this present, its update's sines at the present's timer phase, unquantized.
+ *
+ * The class's update writes two angle bytes each tick as floored sines of
+ * (timer_mul * T + phase byte), T the timer word it reads
+ * (game_moby_wobble_t). Where the moby is of that class and its stored bytes
+ * are that formula at the timer word in guest RAM, the two angles are the
+ * table's sines at a timer interpolated from the previous tick's update to
+ * the current one, divided by 2^shift without the floor; the third angle is
+ * the stored byte. The phase is the present clock past the capture that read
+ * the current timer value, over one tick; 1 on a canonical present (bracketed
+ * 0), under a snapped cut verdict and before that capture. The previous
+ * update's timer is the current one less the advance (2 VBLs, else 3, 4 or 1)
+ * at which the previous tick's bytes are the formula's; with no such advance
+ * the angles lerp from those bytes to the current unquantized value.
+ * @param cpu The guest CPU state, read only.
+ * @param moby The Moby address.
+ * @param bracketed Nonzero on a sub-tick present.
+ * @param ang Receives {Z, X, Y} byte angles; left untouched when 0 is returned.
+ * @return 1 when the moby takes the wobble angles, else 0. */
+int moby_wobble_angles(struct CPUState* cpu, uint32_t moby, int bracketed, double ang[3]) OP_REQUIRES_SHARED(sim);
+
 /** @brief A Moby's own rotation (the five words at game_layout.moby.rot_off) at this present, at unit scale.
  *
  * Under the conditions moby_record_euler_at_present samples its angles, the
@@ -380,6 +422,35 @@ int moby_native_revealed_mobys(const uint32_t** out);
  * @param out Receives the borrowed array.
  * @return The entry count. */
 int moby_native_view_revealed_mobys(const uint32_t** out);
+
+/** @brief The mobys the last canonical shaded walk recorded (gems, props, HUD icons and text on a game with a shaded pass).
+ *
+ * Together with moby_native_canon_drawn_mobys and
+ * moby_native_view_revealed_mobys it is the set of mobys the native view drew
+ * on the tick. Reports no entries when the walk ran more than two VBLs ago,
+ * and none on a game without a shaded pass.
+ * @param out Receives the borrowed array.
+ * @return The entry count. */
+int moby_native_canon_shaded_mobys(const uint32_t** out) OP_REQUIRES_SHARED(sim);
+
+/** @brief The mobys the last canonical simple-model pass admitted, game-queued and revealed.
+ *
+ * Together with moby_native_canon_drawn_mobys, moby_native_view_revealed_mobys
+ * and moby_native_canon_shaded_mobys it is the set of mobys the native view
+ * drew on the tick. A record the occlusion cull hides is included, as the
+ * reveal admissions include theirs. Reports no entries when the pass ran more
+ * than two VBLs ago, and none on a game without a simple pass.
+ * @param out Receives the borrowed array.
+ * @return The entry count. */
+int moby_native_canon_simple_mobys(const uint32_t** out) OP_REQUIRES_SHARED(sim);
+
+/** @brief Note one record the simple-model pass placed in the view, before its occlusion test.
+ *
+ * The provider calls it for every record its decode admits; only the
+ * canonical pass's calls are latched (moby_native_canon_simple_mobys), and a
+ * sub-tick replay's are ignored.
+ * @param moby The record's Moby address. */
+void moby_simple_canon_admit(uint32_t moby) OP_REQUIRES(sim);
 
 /** @brief The mobys the simple models' queue of the current canonical epoch holds, reveal records included.
  *
@@ -711,6 +782,27 @@ void moby_simple_world_bucket(moby_simple_emit* se, int w);
  * @return The number of records appended. */
 int moby_reveal_candidates(struct CPUState* cpu, moby_reveal_kind_t kind) OP_REQUIRES(sim);
 
+/** @brief The live moby whose origin lies nearest a point, within a reach.
+ *
+ * Walks the moby array from its head to the state sentinel (at most 4096
+ * records), skipping dormant records (state 0x80 and above). Sim thread.
+ * @param cpu The guest CPU state, read only.
+ * @param p The point, world units.
+ * @param reach The largest origin distance accepted, world units.
+ * @return The Moby address, or 0 when none lies within reach. */
+uint32_t moby_live_nearest(struct CPUState* cpu, const double p[3], double reach) OP_REQUIRES(sim);
+
+/** @brief Whether the video exempt set (OPENPETE_VIDEO_EXEMPT_SECTORS) keys a moby out.
+ *
+ * The key is the one the reveal's sector predicate reads: the sector byte at
+ * game_layout.moby.sector_off (terrain_sector_video_exempt), or for 0xFE and
+ * 0xFF, which name no sector, the containment of the moby's position
+ * (terrain_point_video_exempt). Always 0 with the set empty.
+ * @param cpu The guest CPU state, read only.
+ * @param m The Moby address.
+ * @return 1 when exempt-keyed, else 0. */
+int moby_video_exempt(struct CPUState* cpu, uint32_t m) OP_REQUIRES(sim);
+
 /* ---- decode pieces shared with the player feeder -----------------------
  * The avatar draw and the moby draw are different routines, but they encode a
  * face the same way and run the same emit tree, so these four live here
@@ -735,6 +827,46 @@ double moby_tri_nclip(float ax, float ay, float bx, float by, float cx, float cy
  * @return The blend id, 1..4. Opaque (0) is the caller's, from its own
  *         semi-transparency bit. */
 int    moby_abr_blend(int abr);
+/** @brief Whether the moby walks draw the near-band form at every distance: --lod-translucent-far under extended LOD.
+ *
+ * The near band is the moby draw's test on the record's translation Z
+ * (Spyro 1 r_moby.s 4844-4847, the metal faces; Spyro 2 and 3 mobydraw.s
+ * 4750-4758, the flat-lit faces whose word 1 bit 0 is set): inside it a face
+ * draws two-sided, its front semi-transparent over its opaque back; outside
+ * it the front draws opaque and the back is dropped. Lifted, every such face
+ * takes the inside form. Reads the sim thread's latched value.
+ * @return 1 when lifted, else 0. */
+int    moby_near_band_lift(void);
+/** @brief A face's near-band paint-key limit after the lift: INT32_MAX for a positive limit when lifted, else the limit.
+ *
+ * A positive limit is a near band the game draws (moby_otk_face_t
+ * near_limit); 0 and INT32_MIN name none and stay.
+ * @param limit The face's limit as the game's draw tests it.
+ * @param lift moby_near_band_lift as the walk read it.
+ * @return The limit the paint key tests. */
+int32_t moby_near_band_limit(int32_t limit, int lift);
+/** @brief Start one walk's OPENPETE_NEAR_BAND_CENSUS line; nothing when the census is off.
+ *
+ * @param kind The walk's kind: 0 canonical, 1 sub-tick; each kind compares
+ *        its records against its own previous walk. */
+void   moby_near_band_census_begin(int kind) OP_REQUIRES(sim);
+/** @brief Count one record that holds near-band faces into the open census line.
+ *
+ * @param moby The Moby address, the identity the next walk matches on.
+ * @param cls The moby's class.
+ * @param trz The record's translation Z the band tests.
+ * @param sx The record's screen X, PSX pixels, for the changed-record list.
+ * @param sy The record's screen Y, PSX pixels.
+ * @param game_near 1 when the game's own test puts the record inside the band.
+ * @param drawn_near 1 when the walk draws the inside form. */
+void   moby_near_band_census_rec(uint32_t moby, int cls, double trz, double sx, double sy,
+                                 int game_near, int drawn_near) OP_REQUIRES(sim);
+/** @brief Close the census line: print the counts and the records whose drawn form changed since the kind's previous walk; nothing when the census is off. */
+void   moby_near_band_census_end(void) OP_REQUIRES(sim);
+/** @brief Whether OPENPETE_NEAR_BAND_CENSUS is set to a value not starting with '0', latched.
+ * @return 1 when on, 2 when it also lists each changed record, 3 when it
+ *         lists every counted record as well, else 0. */
+int    moby_near_band_census_on(void);
 /** @brief Whether the moby walk subtracts the sub-slot tie pull from each vertex's stored view-Z.
  *
  * On unless OPENPETE_MOBY_OTBIAS or OPENPETE_MOBY_TIE_PULL is set to a value

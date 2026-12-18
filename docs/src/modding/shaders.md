@@ -232,7 +232,7 @@ cannot be linked.
   skipped, a material with a vertex stage joins only as the lowest (the
   draw uses its vertex stage), and a material whose `op_material`
   returns its parameter unchanged is left out.
-- At most 4 materials compose on one draw. Over 4, the walk keeps the 4
+- At most 8 materials compose on one draw. Over 8, the walk keeps the 8
   highest-ranked and drops the rest, the lowest-ranked first.
 - Linking recompiles each member from its source into one module per
   shading contract, every member's identifiers renamed, so a mod's
@@ -348,10 +348,9 @@ static int refine(const openpete_mod_material_key_t* key, void* out, uint32_t ca
 api->material_register_refine(self, &sel, frag, refine);
 ```
 
-The typed `Moby` view names the state byte (offset `0x48`) `m_State` on
-Spyro 1 and `state` on Spyro 3; Spyro 2's `openpete_game_structs.h` has no
-`Moby` struct yet, so a Spyro 2 build reads the byte at `vaddr + 0x48`
-(`mods/channel-gallery` carries the three arms).
+The sample is written against Spyro 1. The typed `Moby` view names the
+state byte (offset `0x48`) `m_State` on Spyro 1 and `state` on Spyro 2 and
+3 (`mods/channel-gallery` selects the field per game).
 
 Available on the moby channel (keyed per instance) and on terrain (keyed
 per texture ID or the untextured band). Registration and

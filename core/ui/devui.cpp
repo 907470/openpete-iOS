@@ -61,6 +61,7 @@ extern "C" {
 #include <vector>
 
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -68,6 +69,14 @@ extern "C" {
 
 /* The imgui context and its two backends exist (openpete_devui_create). */
 static bool        s_ctx    = false;
+/* Texture descriptor sets in the pool imgui's Vulkan backend creates. One
+ * update can hold every launcher picture (a logo and a box picture per game)
+ * and three font atlas generations at once: a frame at a new display size
+ * grows the atlas twice, and the backend creates the new atlases' sets before
+ * it reaches, later in its texture list, the pictures the hand-off released.
+ * A conforming driver refuses a set past the pool (VK_ERROR_OUT_OF_POOL_MEMORY)
+ * and the backend then draws with a null set. The pool costs 32 bytes a set. */
+#define DEVUI_TEX_SETS 64
 /* The overlay is attached to the session's options (openpete_devui_init). */
 static bool        s_inited = false;
 static bool        s_open   = false;
@@ -217,6 +226,34 @@ static void devui_load_ini(void)
     ImGui::LoadIniSettingsFromDisk(s_ini_path);
 }
 
+/** @brief Start imgui's SDL3 platform backend on a window with the overlay's settings.
+ *
+ * The backend's automatic gamepad modes call SDL_OpenGamepad and read the
+ * pad from the thread that renders the frame, while the pump thread owns
+ * every gamepad handle: manual mode with an empty list opens and reads
+ * none, so imgui sees no gamepad. The backend's IME hook calls
+ * SDL_StartTextInput from the thread that renders the frame, which is not
+ * the thread that owns the window; openpete_devui_pump_text_input does it
+ * on the pump thread instead, so the hook is cleared and the backend's
+ * per-NewFrame IME update makes no SDL call that changes state.
+ * @param win The window.
+ * @return true when the backend started. */
+static bool devui_platform_init(SDL_Window *win)
+{
+    if (!ImGui_ImplSDL3_InitForVulkan(win)) return false;
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
+    ImGui::GetPlatformIO().Platform_SetImeDataFn = nullptr;
+    return true;
+}
+
+/** @brief Log a failed Vulkan call of imgui's backend (its CheckVkResultFn); the first 8 failures log. */
+static void devui_check_vk(VkResult err)
+{
+    static SDL_AtomicInt n;
+    if (err >= 0 || SDL_AddAtomicInt(&n, 1) >= 8) return;
+    OPL_ERROR_F("devui", "imgui's Vulkan backend: a call failed with VkResult %d", (int)err);
+}
+
 int openpete_devui_create(struct rhi_device *dev, struct SDL_Window *win)
 {
     if (s_ctx) return dev == s_dev ? 1 : 0;
@@ -237,21 +274,10 @@ int openpete_devui_create(struct rhi_device *dev, struct SDL_Window *win)
     ImGui::StyleColorsDark();
     ImGui::GetStyle().Alpha = 0.96f;
 
-    if (!ImGui_ImplSDL3_InitForVulkan(win)) {
+    if (!devui_platform_init(win)) {
         ImGui::DestroyContext();
         return 0;
     }
-    /* The backend's automatic gamepad modes call SDL_OpenGamepad and read the
-     * pad from the thread that renders the frame, while the pump thread owns
-     * every gamepad handle. Manual mode with an empty list opens and reads
-     * none; imgui then sees no gamepad. */
-    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
-    /* The backend's IME hook calls SDL_StartTextInput from the thread that
-     * renders the frame, which is not the thread that owns the window;
-     * openpete_devui_pump_text_input does it on the pump thread instead. The
-     * backend's per-NewFrame IME update then sees no request and makes no
-     * SDL call that changes state. */
-    ImGui::GetPlatformIO().Platform_SetImeDataFn = nullptr;
 
     ImGui_ImplVulkan_InitInfo ii = {};
     ii.ApiVersion         = info.api_version;
@@ -262,7 +288,8 @@ int openpete_devui_create(struct rhi_device *dev, struct SDL_Window *win)
     ii.Queue              = (VkQueue)info.queue;
     ii.PipelineCache      = (VkPipelineCache)info.pipeline_cache;
     ii.DescriptorPool     = VK_NULL_HANDLE;
-    ii.DescriptorPoolSize = 8;   /* backend creates + owns its own pool */
+    ii.DescriptorPoolSize = DEVUI_TEX_SETS;   /* backend creates + owns its own pool */
+    ii.CheckVkResultFn    = devui_check_vk;
     ii.PipelineInfoMain.RenderPass  = (VkRenderPass)info.render_pass;
     ii.PipelineInfoMain.Subpass     = 0;
     ii.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
@@ -304,13 +331,65 @@ int openpete_devui_init(struct rhi_device *dev, struct SDL_Window *win,
     return 1;
 }
 
-void openpete_devui_shutdown(void)
+static void devui_tex_audit_report(const char *when);
+static void devui_tex_audit_forget(const ImTextureData *tex);
+
+/* The user textures openpete_devui_texture_retire took, each with the frame
+ * serial of its retirement; a frame that began fewer than
+ * RHI_FRAMES_IN_FLIGHT serials after it may still draw the texture. */
+struct devui_retired_tex {
+    ImTextureData *tex;
+    uint64_t serial;
+};
+static std::vector<devui_retired_tex> s_tex_retired;
+
+/* Documented at the declaration in openpete_devui.h. */
+void openpete_devui_texture_retire(ImTextureData *tex)
 {
-    if (!s_ctx) return;
+    if (!tex) return;
+    tex->DestroyPixels();   /* else the backend's destroy re-creates it from them */
+    tex->UnusedFrames = 0;
+    tex->SetStatus(ImTextureStatus_WantDestroy);
+    s_tex_retired.push_back({tex, rhi_frame_serial(s_dev)});
+}
+
+/** @brief Free each retired texture the backend destroyed, and release the others to the backend's destroy once every frame that could draw them has retired.
+ *
+ * Runs before ImGui::NewFrame, so the texture list the frame's Render builds
+ * never holds a freed texture. A texture retired at serial S is released
+ * once rhi_frame_serial reaches S + RHI_FRAMES_IN_FLIGHT: the begin of that
+ * frame waited the fence of frame S, the last that can reference it.
+ * @param all Free every retired texture whatever its state (the backend's
+ *        shutdown has destroyed its Vulkan objects). */
+static void devui_tex_retire_age(bool all)
+{
+    const uint64_t serial = rhi_frame_serial(s_dev);
+    size_t keep = 0;
+    for (const devui_retired_tex &r : s_tex_retired) {
+        if (all || r.tex->Status == ImTextureStatus_Destroyed) {
+            devui_tex_audit_forget(r.tex);
+            ImGui::UnregisterUserTexture(r.tex);
+            IM_DELETE(r.tex);
+            continue;
+        }
+        r.tex->UnusedFrames = serial - r.serial >= RHI_FRAMES_IN_FLIGHT ? INT_MAX : 0;
+        s_tex_retired[keep++] = r;
+    }
+    s_tex_retired.resize(keep);
+}
+
+/** @brief Save the ini, destroy the imgui backends and context, and return the overlay to its uninitialised state.
+ *
+ * @param platform_up Whether the SDL3 platform backend is running and is
+ *        shut down too (false after it failed to restart). */
+static void devui_teardown(bool platform_up)
+{
+    devui_tex_audit_report("teardown");
     devui_save_ini(true);
     s_ini_path[0] = '\0';
     ImGui_ImplVulkan_Shutdown();
-    ImGui_ImplSDL3_Shutdown();
+    devui_tex_retire_age(true);
+    if (platform_up) ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
     s_ctx    = false;
     s_inited = false;
@@ -318,6 +397,31 @@ void openpete_devui_shutdown(void)
     s_boot_reveal = false;
     s_dev    = nullptr;
     s_win    = nullptr;
+}
+
+void openpete_devui_shutdown(void)
+{
+    if (s_ctx) devui_teardown(true);
+}
+
+/* Documented at the declaration in openpete_devui.h. */
+void openpete_devui_cursor_reset(void)
+{
+    if (!s_ctx) return;
+    /* The backend applies the shape imgui last asked for and skips
+     * SDL_SetCursor while that shape equals its own record of the cursor it
+     * set, a record only a restart clears. The restart destroys the
+     * backend's cursors (SDL falls back to its default cursor when the
+     * current one is destroyed) and starts with no record, so the next
+     * frame that applies a shape calls SDL_SetCursor whatever the shape. */
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Arrow);
+    ImGui_ImplSDL3_Shutdown();
+    SDL_SetCursor(SDL_GetDefaultCursor());
+    if (!devui_platform_init(s_win)) {
+        OPL_ERROR_F("devui", "%s", "imgui's SDL3 backend did not restart; imgui is shut down "
+                    "until the next openpete_devui_create");
+        devui_teardown(false);
+    }
 }
 
 int  openpete_devui_available(void) { return s_inited; }
@@ -1239,12 +1343,15 @@ static double knob_num(const knob_desc_t *k)
     return k->get_num ? k->get_num(k) : k->stored_num;
 }
 
-/** @brief Draw a bool knob as a checkbox applied through its setter on each click. */
+/** @brief Draw a bool knob as a checkbox applied through its setter on each click.
+ *
+ * @param k The bool row.
+ * @param caption The checkbox's imgui label; "##v" draws no caption. */
 // host-control: drawer
-static void knob_widget_bool(knob_desc_t *k)
+static void knob_widget_bool(knob_desc_t *k, const char *caption)
 {
     bool b = knob_num(k) != 0.0;
-    if (ImGui::Checkbox("##v", &b) && k->set_num) {
+    if (ImGui::Checkbox(caption, &b) && k->set_num) {
         if (knob_request_num(k, b ? 1.0 : 0.0, knob_writer(KNOB_WRITER_OVERLAY)) == 0)
             OPL_INFO_F("devui", "%s = %s", k->id, b ? "on" : "off");
     }
@@ -1285,20 +1392,29 @@ static void knob_widget_enum(knob_desc_t *k)
     }
 }
 
-/** @brief Draw an action knob as a button that fires its setter with 1.0; its status text is the button's tooltip.
+/** @brief Draw an action knob as a captioned button that fires its setter with 1.0; its status text is the button's tooltip.
  *
- * get_num, when present, gates the button: 0 draws it disabled. */
+ * get_num, when present, gates the button: 0 draws it disabled.
+ * @param k The action row.
+ * @param caption The button caption.
+ * @param w The button width; 0 fits the caption. */
 // host-control: drawer
-static void knob_widget_action(knob_desc_t *k)
+static void action_button(knob_desc_t *k, const char *caption, float w)
 {
     const bool ready = !k->get_num || k->get_num(k) != 0.0;
     if (!ready) ImGui::BeginDisabled();
-    if (ImGui::Button(k->action_label ? k->action_label : "Apply") && k->set_num) {
+    if (ImGui::Button(caption, ImVec2(w, 0.0f)) && k->set_num) {
         if (knob_request_num(k, 1.0, knob_writer(KNOB_WRITER_OVERLAY)) == 0)
             OPL_INFO_F("devui", "%s fired", k->id);
     }
     if (!ready) ImGui::EndDisabled();
     action_tooltip(k);
+}
+
+/** @brief Draw an action knob as a button captioned with its action label. */
+static void knob_widget_action(knob_desc_t *k)
+{
+    action_button(k, k->action_label ? k->action_label : "Apply", 0.0f);
 }
 
 /** @brief Draw a string knob as a text field, editable and committed on release only for a live row with a setter.
@@ -1323,13 +1439,15 @@ static void knob_widget_string(knob_desc_t *k)
 /** @brief Draw a knob's type-specific value widget, disabled unless the knob is live, with its tooltip.
  *
  * An action row's tooltip carries its status (action_tooltip). The caller
- * sets the item width. */
-static void knob_widget(knob_desc_t *k)
+ * sets the item width.
+ * @param k The row.
+ * @param bool_caption A bool row's checkbox label; "##v" draws none. */
+static void knob_widget(knob_desc_t *k, const char *bool_caption = "##v")
 {
     const bool disabled = (k->mut != KNOB_LIVE);
     if (disabled) ImGui::BeginDisabled();
     switch (k->type) {
-    case KNOB_BOOL:   knob_widget_bool(k);   break;
+    case KNOB_BOOL:   knob_widget_bool(k, bool_caption); break;
     case KNOB_INT:    knob_widget_int(k);    break;
     case KNOB_FLOAT:  knob_row_float(k);     break;
     case KNOB_ENUM:   knob_widget_enum(k);   break;
@@ -2452,10 +2570,10 @@ static const lay_row k_lay_display[] = {
     { LAY_ROW,    nullptr, { "aspect" } },
     { LAY_ONOFF,  nullptr, { "render_fps" }, nullptr, nullptr, 0,
       "Interpolation", 60 },
-    { LAY_ROW,    nullptr, { "interp" } },
     { LAY_ROW,    nullptr, { "fov" } },
     { LAY_ROW,    nullptr, { "ssaa" } },
     { LAY_ROW,    nullptr, { "vsync" } },
+    { LAY_ROW,    nullptr, { "vrr" } },
     { LAY_INLINE, "Performance stats", { "perf_stats", "perf_position" } },
     { LAY_SEG,    nullptr, { "vertex_precision" } },
     { LAY_ROW,    nullptr, { "raster_quantize" } },
@@ -2466,11 +2584,13 @@ static const lay_row k_lay_display[] = {
     { LAY_ROW,    nullptr, { "fog" } },
     { LAY_REST,   "Display" },
     { LAY_SUB,    "Advanced" },
+    { LAY_ROW,    nullptr, { "gpu" } },
+    { LAY_ROW,    nullptr, { "monitor" } },
     { LAY_SEG,    nullptr, { "cadence" } },
     { LAY_INLINE, "Notifications", { "osd", "osd_position", "osd_timeout" } },
+    { LAY_ROW,    nullptr, { "lod_translucent_far" } },
     { LAY_ROW,    nullptr, { "fog_scale" } },
     { LAY_DRAWMODE, "Render mode", { "notex", "wireframe" } },
-    { LAY_ROW,    nullptr, { "terrain_cache" } },
     { LAY_SEG,    nullptr, { "sector_visibility" } },
     { LAY_TOKENS, nullptr, { "render_paths" } },
     { LAY_SUB_END, nullptr },
@@ -2478,16 +2598,12 @@ static const lay_row k_lay_display[] = {
 
 
 static const lay_row k_lay_gameplay[] = {
-    { LAY_ROW,    nullptr, { "freecam" } },
-    { LAY_ROW,    nullptr, { "freecam_speed" } },
-    { LAY_ROW,    nullptr, { "teleport" } },
+    { LAY_INLINE, "Freecam", { "freecam", "teleport" } },
     { LAY_PICK,   "Savestate", { "state_slot", "state_save", "state_load" } },
-    { LAY_ROW,    nullptr, { "tick_scale" } },
+    { LAY_INLINE, nullptr, { "tick_scale", "turbo" } },
     { LAY_INLINE, nullptr, { "pause", "frame_step" } },
-    { LAY_ROW,    nullptr, { "turbo" } },
     { LAY_DEPTH,  nullptr, { "runahead" } },
     { LAY_ONOFF,  "Rewind", { "rewind" }, nullptr, nullptr, 0, "", 30 },
-    { LAY_ROW,    nullptr, { "rewind_hold" } },
     { LAY_REST,   "Gameplay" },
     { LAY_PICK,   "Level warp", { "warp_level", "warp_go" } },
     { LAY_PICK,   "Area warp", { "warp_area", "warp_area_go" } },
@@ -2514,6 +2630,7 @@ static const lay_row k_lay_info[] = {
     { LAY_ROW,    nullptr, { "bk2_frame_offset" } },
     { LAY_ROW,    nullptr, { "bk2_record" } },
     { LAY_ROW,    nullptr, { "renderer" } },
+    { LAY_ROW,    nullptr, { "terrain_cache" } },
     { LAY_ROW,    nullptr, { "extract_threads" } },
     { LAY_ROW,    nullptr, { "window" } },
     { LAY_SUB,    "Paths" },
@@ -2545,6 +2662,15 @@ static const lay_section k_layout[] = {
 static const char *const k_lay_hidden[] = {
     "background", "version_osd", "mouse", "input_lock", "camlock", "bk2_stop_on_end", "cheats",
     "launcher_fullscreen", "launcher_window", "hide_player",
+    "update_check", "update_auto_check", "update_check_interval",
+    /* Reached through their keys (speed_up/speed_down, rewind, quit) and
+     * the mod host controls. */
+    "freecam_speed", "rewind_hold", "quit",
+    /* Reached through its key (host.interp_toggle); the Interpolation box
+     * above Render FPS sets whether interpolation runs at all. */
+    "interp",
+    /* Drawn as buttons beside Save settings. */
+    "screenshot", "bug_report",
     /* Drawn by the fill-tag inspector's panel and by each custom level's
      * line in the Mods list, through these rows. */
     "fillpick_fill", "fillpick_nofill", "fillpick_none", "fillpick_undo",
@@ -2697,28 +2823,35 @@ static void seg_widget(knob_desc_t *k, const lay_row &r)
 
 /** @brief Draw up to three knobs side by side; while the first reads 0 only the first is drawn.
  *
- * A checkbox takes its natural width; the other widgets share the remaining
- * width equally, split as a button group splits its row (seg_widget), so
- * the edges line up with a group of as many buttons. */
+ * A checkbox takes its natural width; one after the first knob is captioned
+ * with its row's label, since the row title names only the first. The
+ * other widgets share the width the checkboxes leave equally, split as a
+ * button group splits its row (seg_widget), so the edges line up with a
+ * group of as many buttons. */
 static void inline_widget(knob_desc_t *const *ks, int n)
 {
     if (knob_num(ks[0]) == 0.0) n = 1;
+    const ImGuiStyle &st = ImGui::GetStyle();
+    const float sp = st.ItemInnerSpacing.x;
     int flex = 0;
-    for (int i = 0; i < n; i++)
+    float boxes = 0.0f;   /* checkboxes after the first other widget, with their gaps */
+    for (int i = 0; i < n; i++) {
         if (ks[i]->type != KNOB_BOOL) flex++;
-    const float sp = ImGui::GetStyle().ItemInnerSpacing.x;
+        else if (flex > 0)
+            boxes += sp + ImGui::GetFrameHeight() + sp + ImGui::CalcTextSize(ks[i]->label).x;
+    }
     float w = 0.0f;   /* per-widget width, fixed at the first non-checkbox */
     for (int i = 0; i < n; i++) {
         if (i > 0) same_line_inner();
         ImGui::PushID(i);
         if (ks[i]->type != KNOB_BOOL) {
             if (w == 0.0f)
-                w = (ImGui::GetContentRegionAvail().x - sp * (float)(flex - 1)) /
+                w = (ImGui::GetContentRegionAvail().x - boxes - sp * (float)(flex - 1)) /
                     (float)flex;
-            ImGui::SetNextItemWidth(flex > 1 ? w : -FLT_MIN);
+            ImGui::SetNextItemWidth(flex > 1 || boxes > 0.0f ? w : -FLT_MIN);
             flex--;
         }
-        knob_widget(ks[i]);
+        knob_widget(ks[i], (i > 0 && ks[i]->type == KNOB_BOOL) ? ks[i]->label : "##v");
         ImGui::PopID();
     }
 }
@@ -3119,8 +3252,11 @@ static void lay_draw_unplaced(const lay_ctx &c)
     }
 }
 
-/** @brief Draw the search field and the Save settings button on one line spanning the section headers' width, a magnifier drawn inside the field's left edge.
+/** @brief Draw the search field and the Save settings, Screenshot and Report bug buttons on one line spanning the section headers' width.
  *
+ * A magnifier is drawn inside the field's left edge. Screenshot and Report
+ * bug fire the screenshot and bug_report action rows; a missing row draws
+ * no button.
  * @param f The panel's filter; rebuilt when the text changes.
  * @param hint The field's text while empty. */
 static void draw_search(ImGuiTextFilter &f, const char *hint)
@@ -3130,10 +3266,17 @@ static void draw_search(ImGuiTextFilter &f, const char *hint)
      * same width, the button at the right end. */
     const ImGuiStyle &st = ImGui::GetStyle();
     const float half = IM_TRUNC(st.WindowPadding.x * 0.5f);
-    const float save_w = ImGui::CalcTextSize("Save settings").x + st.FramePadding.x * 2.0f;
+    struct { const char *caption; knob_desc_t *row; } acts[] = {
+        { "Screenshot", knob_registry_find("screenshot") },
+        { "Report bug", knob_registry_find("bug_report") },
+    };
+    const float pad2 = st.FramePadding.x * 2.0f;
+    const float save_w = ImGui::CalcTextSize("Save settings").x + pad2;
+    float buttons_w = save_w + st.ItemInnerSpacing.x;
+    for (const auto &a : acts)
+        if (a.row) buttons_w += ImGui::CalcTextSize(a.caption).x + pad2 + st.ItemInnerSpacing.x;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() - half);
-    const float search_w = ImGui::GetContentRegionAvail().x + half - save_w -
-                           st.ItemInnerSpacing.x;
+    const float search_w = ImGui::GetContentRegionAvail().x + half - buttons_w;
 
     const float icon = ImGui::GetFontSize();
     const ImVec2 pad = st.FramePadding;
@@ -3160,6 +3303,11 @@ static void draw_search(ImGuiTextFilter &f, const char *hint)
 
     ImGui::SameLine(0.0f, st.ItemInnerSpacing.x);
     draw_save_button(save_w);
+    for (const auto &a : acts) {
+        if (!a.row) continue;
+        ImGui::SameLine(0.0f, st.ItemInnerSpacing.x);
+        action_button(a.row, a.caption, 0.0f);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -3589,6 +3737,143 @@ static void draw_always_sections(void)
     }
 }
 
+/* The texture audit (harness variable OPENPETE_IMGUI_TEX_TRACE): imgui's
+ * textures (the font atlas's generations and the launcher's pictures) are
+ * followed across every RenderDrawData. The backend walks the texture list
+ * in order, creating and destroying each texture's descriptor set as it goes,
+ * so the most sets alive at once is replayed from the list order; a create
+ * that makes more sets alive than DEVUI_TEX_SETS counts as over the pool.
+ * Each texture's last drawing frame serial is kept; a destroy in the frame
+ * with serial N of a texture drawn at serial U with N - U <
+ * RHI_FRAMES_IN_FLIGHT counts as unretired: frame U's fence is waited only
+ * by the begin of frame U + RHI_FRAMES_IN_FLIGHT, so its command buffer may
+ * still sample the destroyed image and descriptor set. */
+struct devui_tex_audit_entry {
+    const ImTextureData *tex;
+    int status;                    /* last logged; -1 before the first      */
+    uint64_t drawn;                /* serial of the last render drawing it  */
+    bool ever_drawn;
+};
+struct devui_tex_audit_state {
+    std::vector<char> had_set;     /* per list index: a set before the update  */
+    std::vector<devui_tex_audit_entry> status;
+    unsigned renders, peak, over, no_set_draws, drawn_destroys, unretired;
+};
+
+/** @brief Return the texture audit's state, or NULL when OPENPETE_IMGUI_TEX_TRACE is unset or 0 (read once).
+ *
+ * Imgui frame thread only. */
+static devui_tex_audit_state *devui_tex_audit_state_get(void)
+{
+    static int on = -1;
+    static devui_tex_audit_state st;
+    if (on < 0) {
+        const char *e = op_envrow_get("OPENPETE_IMGUI_TEX_TRACE");
+        on = (e && *e && *e != '0') ? 1 : 0;
+    }
+    return on ? &st : nullptr;
+}
+
+/** @brief Record which textures hold a descriptor set before the backend's update.
+ *
+ * @param dd The draw data about to be rendered. */
+static void devui_tex_audit_before(const ImDrawData *dd)
+{
+    devui_tex_audit_state *st = devui_tex_audit_state_get();
+    if (!st || !dd || !dd->Textures) return;
+    st->had_set.clear();
+    for (const ImTextureData *t : *dd->Textures)
+        st->had_set.push_back(t->BackendUserData != nullptr);
+}
+
+/** @brief Audit one texture after the backend's update and draw: replay its descriptor set against the pool, count a destroy while an unretired frame draws it, stamp the serial it is drawn at, and log a status change.
+ *
+ * @param st The audit's state.
+ * @param t The texture.
+ * @param had Whether it held a descriptor set before the backend's update.
+ * @param serial The frame serial of this render.
+ * @param drawn The texture ids this render's draw commands sample.
+ * @param live The descriptor sets alive in the replay; updated. */
+static void devui_tex_audit_texture(devui_tex_audit_state *st, const ImTextureData *t, bool had,
+                                    uint64_t serial, const std::unordered_set<ImTextureID> &drawn,
+                                    unsigned *live)
+{
+    const bool has = t->BackendUserData != nullptr;
+    if (!had && has && ++*live > DEVUI_TEX_SETS) st->over++;
+    if (had && !has) --*live;
+    st->peak = std::max(st->peak, *live);
+    auto it = std::find_if(st->status.begin(), st->status.end(),
+                           [t](const devui_tex_audit_entry &e) { return e.tex == t; });
+    if (it == st->status.end()) it = st->status.insert(st->status.end(), {t, -1, 0, false});
+    if (had && !has && it->ever_drawn) {
+        st->drawn_destroys++;
+        if (serial - it->drawn < RHI_FRAMES_IN_FLIGHT) {
+            st->unretired++;
+            OPL_WARN_F("devui", "tex-trace: serial %llu texture #%d %dx%d destroyed while frame %llu, "
+                       "not yet retired, draws it", (unsigned long long)serial, t->UniqueID, t->Width,
+                       t->Height, (unsigned long long)it->drawn);
+        }
+    }
+    if (has && drawn.count(t->TexID)) {
+        it->drawn = serial;
+        it->ever_drawn = true;
+    }
+    if (it->status == (int)t->Status) return;
+    OPL_INFO_F("devui", "tex-trace: serial %llu texture #%d %dx%d status %d -> %d, %u set(s) alive",
+               (unsigned long long)serial, t->UniqueID, t->Width, t->Height, it->status, (int)t->Status,
+               *live);
+    it->status = (int)t->Status;
+}
+
+/** @brief Audit imgui's textures after the backend's update and draw: count draws with no set, then audit each texture (devui_tex_audit_texture) in the backend's list order.
+ *
+ * @param dd The draw data just rendered.
+ * @param dev The device whose frame serial stamps the log lines. */
+static void devui_tex_audit_after(const ImDrawData *dd, rhi_device *dev)
+{
+    devui_tex_audit_state *st = devui_tex_audit_state_get();
+    if (!st || !dd || !dd->Textures) return;
+    const uint64_t serial = rhi_frame_serial(dev);
+    st->renders++;
+    unsigned live = 0;
+    for (char had : st->had_set) live += had ? 1u : 0u;
+    std::unordered_set<ImTextureID> drawn;
+    for (const ImDrawList *dl : dd->CmdLists)
+        for (const ImDrawCmd &c : dl->CmdBuffer) {
+            if (c.UserCallback) continue;
+            if (c.GetTexID() == ImTextureID_Invalid) st->no_set_draws++;
+            else drawn.insert(c.GetTexID());
+        }
+    for (int i = 0; i < dd->Textures->Size; i++)
+        devui_tex_audit_texture(st, (*dd->Textures)[i], i < (int)st->had_set.size() && st->had_set[i],
+                                serial, drawn, &live);
+}
+
+/** @brief Drop a texture about to be freed from the texture audit, so a later texture at its address starts unlogged and undrawn.
+ *
+ * @param tex The texture. */
+static void devui_tex_audit_forget(const ImTextureData *tex)
+{
+    devui_tex_audit_state *st = devui_tex_audit_state_get();
+    if (!st) return;
+    st->status.erase(std::remove_if(st->status.begin(), st->status.end(),
+                                    [tex](const devui_tex_audit_entry &e) { return e.tex == tex; }),
+                     st->status.end());
+}
+
+/** @brief Log the texture audit's totals when OPENPETE_IMGUI_TEX_TRACE is set.
+ *
+ * @param when The point of the log line. */
+static void devui_tex_audit_report(const char *when)
+{
+    const devui_tex_audit_state *st = devui_tex_audit_state_get();
+    if (!st) return;
+    OPL_INFO_F("devui", "tex-trace totals (%s): %u render(s), peak %u texture set(s) of the pool's %d, "
+               "%u create(s) over the pool, %u draw(s) with no set, %u destroy(s) of a drawn texture, "
+               "%u while an unretired frame draws it", when, st->renders, st->peak, DEVUI_TEX_SETS,
+               st->over, st->no_set_draws, st->drawn_destroys, st->unretired);
+}
+
 int openpete_devui_frame_wanted(void)
 {
     if (!s_inited) return 0;
@@ -3649,6 +3934,7 @@ void openpete_devui_render(struct rhi_device *dev)
     else        io.ConfigFlags |=  ImGuiConfigFlags_NoMouseCursorChange;
 
     devui_feed_padnav(io);
+    devui_tex_retire_age(false);
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     /* The backend clears HasGamepad on every NewFrame because it holds no
@@ -3685,7 +3971,9 @@ void openpete_devui_render(struct rhi_device *dev)
     ImGui::Render();
     devui_save_ini(false);
     devui_publish_io_wants();
+    devui_tex_audit_before(ImGui::GetDrawData());
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)cb);
+    devui_tex_audit_after(ImGui::GetDrawData(), dev);
 }
 
 int openpete_devui_render_frame(struct rhi_device *dev, void (*draw)(void *ud), void *ud)
@@ -3702,13 +3990,16 @@ int openpete_devui_render_frame_under(struct rhi_device *dev, void (*draw)(void 
     devui_drain_events(true);
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
+    devui_tex_retire_age(false);
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
     draw(ud);
     ImGui::Render();
     if (under) under(under_ud);
+    devui_tex_audit_before(ImGui::GetDrawData());
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)cb);
+    devui_tex_audit_after(ImGui::GetDrawData(), dev);
     return 1;
 }
 

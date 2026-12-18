@@ -28,6 +28,7 @@
 
 #include "feature_registry.h"
 #include "openpete_env_rows.h"
+#include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "renderer/shadow.h"
 #include "renderer/native_gte.h"    /* shared GTE float-mirror math */
 #include "psx_runtime_internal.h"   /* full CPUState (gte_data, read_word, ..) */
@@ -170,8 +171,6 @@ static void shadow_list_read(CPUState* cpu, uint32_t list_end) {
 
 /* The list a held present walks (cut_held_set_pick), or -1 outside a hold. */
 static int s_list_held = -1;
-/* 1 while shadow_reextract walks a late present (the late switch), else 0. */
-static int s_shadow_late OP_GUARDED_BY(sim);
 
 /** @brief Latches the drawn-moby list base and copies the list records.
  *
@@ -971,10 +970,11 @@ static void shadow_record_project(CPUState* cpu, const shadow_walk* w, const sha
 
 /** @brief Admits one list record by the game's integer verdict and projects its drawn shadow in float.
  *
- * A record is rejected when its moby lies outside the first 8 MiB, when a
- * late present leaves its moby out as new in tick N's capture
- * (moby_native_late_shadow_spawned), when its ground word is zero
- * (shadow_entry_world), or when shadow_record_verdict rejects it. The verdict reads the tick's own camera and moby words, so a sub-tick
+ * A record is rejected when its moby lies outside the first 8 MiB, when its
+ * ground word is zero (shadow_entry_world), when shadow_record_verdict
+ * rejects it, or when a late present's moby passes left its moby out
+ * (moby_native_late_shadow_deferred, asked last so a deferral is counted
+ * only for a shadow the game admits). The verdict reads the tick's own camera and moby words, so a sub-tick
  * present admits the set the tick admitted; the drawn points are
  * shadow_record_project under the view's camera and the entry's pose.
  * @param cpu The guest CPU state, read only.
@@ -986,14 +986,15 @@ static int shadow_record_admit(CPUState* cpu, const shadow_walk* w, const shadow
                                shadow_fan_pts* f) OP_REQUIRES(sim) {
     const uint32_t mob = rec->moby;
     if (mob < 0x80000000u || mob >= 0x80800000u) return 0;
-    if (s_shadow_late && moby_native_late_shadow_spawned(mob)) return 0;
     shadow_entry_pose ep;
     if (!shadow_entry_world(cpu, w->v, mob, game_layout.shadow.moby_pos,
                             game_layout.shadow.moby_ground, &ep)) return 0;
     shadow_int_pts ip;
     if (shadow_record_verdict(cpu, w, rec, ep.sd, &ip) != SHADOW_ADMIT) return 0;
+    if (moby_native_late_shadow_deferred(mob)) return 0;
     shadow_record_project(cpu, w, rec, &ep, f);
     memcpy(f->slot, ip.slot, sizeof f->slot);
+    moby_native_late_shadow_trace(mob, 0);
     return 1;
 }
 
@@ -1582,11 +1583,14 @@ static void shadow_moby_compare(CPUState* cpu) OP_REQUIRES(sim) {
                 shadow_prim* pr = &s_gte[p];
                 if (!(pr->textured && pr->nv == 3)) continue;
                 moshtri* m = &s_mosh[q];
-                fprintf(stderr, "  tri[%d]", q);
+                char line[512];
+                size_t ln = 0;
+                op_appendf(line, sizeof line, &ln, "  tri[%d]", q);
                 for (int k = 0; k < 3; k++)
-                    fprintf(stderr, "  v%d nat=(%.2f,%.2f) gte=(%.0f,%.0f)",
+                    op_appendf(line, sizeof line, &ln, "  v%d nat=(%.2f,%.2f) gte=(%.0f,%.0f)",
                             k, m->sx[k], m->sy[k], pr->x[k], pr->y[k]);
-                fprintf(stderr, "\n");
+                op_appendf(line, sizeof line, &ln, "\n");
+                fprintf(stderr, "%s", line);
                 q++;
             }
         }
@@ -1705,11 +1709,9 @@ static int on_moby_shadows(CPUState* cpu, uint32_t addr) {
 }
 
 /* Sub-tick moby drop-shadow re-extract; see shadow.h. */
-void shadow_reextract(CPUState* cpu, int late) OP_REQUIRES(sim) {
+void shadow_reextract(CPUState* cpu) OP_REQUIRES(sim) {
     if (!hook_reextract_ready_held(RP_MOBY_SHADOW, s_list_held)) return;
-    s_shadow_late = late != 0;
     shadow_moby_feed_native(cpu, NULL);
-    s_shadow_late = 0;
 }
 
 int shadow_replay_prev_list(int on) {

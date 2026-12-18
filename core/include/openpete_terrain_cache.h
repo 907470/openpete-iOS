@@ -32,16 +32,18 @@ struct rhi_terrain_prev;
 struct rhi_terrain_nearctx;
 struct openpete_mod_cdata;
 
-/* Vertex arenas, one per draw class. OPAQUE carries every HP face (textured
- * or flat, incl. HQ-subdivide variants and blend-4 "B+F/4" faces - the scene
- * clamps blend 4 to opaque); ALPHA/ADD/SUB the ABE blend classes 1..3; LP
- * the untextured low-poly tier (drawn in WORLD and re-drawn stencil-gated in
- * FILL). */
+/* Vertex arenas, one per draw class. OPAQUE carries every opaque HP face
+ * (textured or flat, incl. HQ-subdivide variants); ALPHA/ADD/SUB/QADD the
+ * ABE blend classes 1..4 (PSX ABR 0..3: (B+F)/2, B+F, B-F, B+F/4); LP the
+ * untextured low-poly tier (drawn in WORLD and re-drawn stencil-gated in
+ * FILL). Every family orders its classes OPAQUE, ALPHA, ADD, SUB, QADD, so
+ * family base + class names a twin. */
 enum {
     OPTC_ARENA_OPAQUE = 0,
     OPTC_ARENA_ALPHA,
     OPTC_ARENA_ADD,
     OPTC_ARENA_SUB,
+    OPTC_ARENA_QADD,
     OPTC_ARENA_LP,
     /* Poly-anim twins: same draw classes, small arenas whose vertices carry
      * a PARALLEL rhi_terrain_prev buffer (previous-tick position + corners);
@@ -53,6 +55,7 @@ enum {
     OPTC_ARENA_A_ALPHA,
     OPTC_ARENA_A_ADD,
     OPTC_ARENA_A_SUB,
+    OPTC_ARENA_A_QADD,
     OPTC_ARENA_A_LP,
     /* Near-variant twins: same draw classes, for sectors whose geometry can
      * reach or cross the near plane. Every emitted triangle is baked TWICE
@@ -66,6 +69,7 @@ enum {
     OPTC_ARENA_N_ALPHA,
     OPTC_ARENA_N_ADD,
     OPTC_ARENA_N_SUB,
+    OPTC_ARENA_N_QADD,
     OPTC_ARENA_N_LP,
     /* 4x4 near-cell records (rhi_terrain_cell, one per half of a tier-4-
      * eligible HQ quad or triangle, drawn instanced by the terrain_cells
@@ -81,10 +85,12 @@ enum {
     OPTC_ARENA_CN_ALPHA,
     OPTC_ARENA_CN_ADD,
     OPTC_ARENA_CN_SUB,
+    OPTC_ARENA_CN_QADD,
     OPTC_ARENA_CA_OPAQUE,
     OPTC_ARENA_CA_ALPHA,
     OPTC_ARENA_CA_ADD,
     OPTC_ARENA_CA_SUB,
+    OPTC_ARENA_CA_QADD,
     OPTC_ARENA_COUNT
 };
 #define OPTC_ARENA_ANIM_BASE OPTC_ARENA_A_OPAQUE   /* base + class = twin */
@@ -98,7 +104,7 @@ enum {
 
 /* Draw slots - native_render.c calls these at the matching point of its
  * draw order. WORLD = opaque arena + LP arena (pass WORLD); FILL = LP arena
- * (pass FILL, stencil TEST_ZERO); ALPHA/ADD/SUB = the blend arenas;
+ * (pass FILL, stencil TEST_ZERO); ALPHA/ADD/SUB/QADD = the blend arenas;
  * PREPASS = the WORLD faces (opaque + LP world pass) into the depth
  * pre-pass target, depth over each face's whole footprint and packed-depth
  * colour where terrain.frag paints; PREPASS_DEPTH = the hole-fill faces (LP
@@ -108,6 +114,7 @@ enum {
     OPTC_DRAW_ALPHA,
     OPTC_DRAW_ADD,
     OPTC_DRAW_SUB,
+    OPTC_DRAW_QADD,
     OPTC_DRAW_FILL,
     OPTC_DRAW_PREPASS,       /* depth pre-pass, WORLD faces: footprint depth + packed depth in colour */
     OPTC_DRAW_PREPASS_DEPTH, /* depth pre-pass hole-fill faces: depth only */
@@ -238,11 +245,12 @@ typedef struct {
                            * bits 0-7 lp_base_slots, 8-11 lp_bias_slots,
                            * 12-15 hp_bias_slots, 16 lp_farcull_keyed
                            * (game_layout.terrain)                            */
-    /* Per-tile fractional UV-scroll V offsets for THIS build (env texture
-     * anim, sub-tick lerp of the 7-bit accumulator): [0] = LQ/flat-face dv,
-     * [1]/[2] = HQ record entries 1-2 / 3-4 (the two ring halves), [3] pad.
-     * All zero on canonical builds (whole-texel committed decode). Faces
-     * carry their tile id in flags16; the vertex stage adds the offset. */
+    /* Per-tile UV-scroll state for THIS build (env texture anim): [0] =
+     * LQ/flat-face fractional dv, [1]/[2] = HQ record entries 1-2 / 3-4
+     * (the two ring halves), [3] = 1 + the tile's 7-bit accumulator, from which
+     * the vertex stage derives the whole-texel V base the bake took out of
+     * the tile's V bytes. Zero for a tile off the scroller list. Faces carry
+     * their tile id in flags16; the vertex stage adds base and offset. */
     float   scroll_dv[128][4];
     /* [r] = the 4x4 near-cell row r's V offset: that row's tiles carry
      * ((scroll >> 1) + 16*r) & 0x3F, wrapped like [1]/[2]. */
@@ -412,6 +420,7 @@ int openpete_native_lazy_pipe(const struct rhi_pipeline_desc *desc,
  *             3 alpha, 4 add, 5 subtract.
  * @param frag Terrain-profile fragment SPIR-V words.
  * @param frag_words Their count.
+ * @param frag_hash Their rhi_pc_bytes_hash from their producer, or 0 to hash them here.
  * @param owner Owning mod id for the failure log, or NULL.
  * @param mat_index The material's registry index.
  * @param chain_module The combined module whose slot @p pslot is, or -1 for a material's.
@@ -419,7 +428,7 @@ int openpete_native_lazy_pipe(const struct rhi_pipeline_desc *desc,
  * @return The pipeline (an rhi_pipeline*), or NULL when the slot failed,
  *         the build was queued or is pending, or the cache has no device. */
 void *openpete_tercache_material_pipe(void **pslot, int variant, int slot,
-                                      const uint32_t *frag, size_t frag_words,
+                                      const uint32_t *frag, size_t frag_words, uint64_t frag_hash,
                                       const char *owner, int mat_index, int chain_module,
                                       unsigned generation);
 
@@ -628,7 +637,9 @@ int  openpete_native_tercache_usable(void) OP_REQUIRES_SHARED(sim);
  * is a no-op with a window, so exactly one of the two sites is live in any
  * mode and the device is never serviced from two threads, and a no-op when
  * the retained path is not usable this present
- * (openpete_native_tercache_usable). */
+ * (openpete_native_tercache_usable). It also runs the fold's upload and
+ * atlas growth (openpete_native_hdfold_flush), which a windowed present
+ * runs at its frame's start. */
 void openpete_native_tercache_service_headless(void) OP_REQUIRES_SHARED(sim);
 
 /* ---- HD texture-replacement fold (pack art in the retained path) --------
@@ -636,18 +647,31 @@ void openpete_native_tercache_service_headless(void) OP_REQUIRES_SHARED(sim);
  * helpers plus the frame upload point). The feeder's bake interns one entry
  * per emitted textured tri; the retained fragment stage samples the fold
  * atlas instead of the VRAM model when a face carries an entry id (upper
- * halves of the mat_far1/mat_near1 clut words). */
-#define OPENPETE_HDFOLD_MAX 416   /* entry-table cap (globals-UBO budget) */
+ * halves of the mat_far1/mat_near1 clut words). The entry table grows on
+ * demand; the cache uploads it to the storage buffer at set 4 beside the
+ * atlas. */
+#define OPENPETE_HDFOLD_MAX 65535  /* entry ids are the 16-bit vertex field, 0 = none */
 
 /** @brief Return 1 when the HD texture-replacement fold is active.
  *
  * Default on; OPENPETE_TERRAIN_HDFOLD=0 disables it, and so does
  * OPENPETE_TEXPACK_FOG_CONT=0 or OPENPETE_TEXPACK_FOG_FIT=0, since the fold
  * bakes the default pack-fog models. The environment is read once per run;
- * the result also requires a texture pack with active replacements, which is
- * tested on every call.
+ * the result also requires a texture pack with active replacements or a
+ * registered mod texture, which is tested on every call.
  * @return 1 when the fold is on, else 0. */
 int  openpete_native_hdfold_on(void);
+
+/** @brief Re-pack the fold entries of mod textures whose registration changed since the last call.
+ *
+ * Returns at once while the mod-texture registry generation is the one the
+ * last call saw. Otherwise every mod-texture entry whose id now resolves to
+ * other pixels (a re-registration, or a first registration of an id that
+ * was absent) packs the new image into the atlas and rewrites its payload,
+ * so faces already baked with the entry draw the new image without a
+ * re-bake; the fold epoch steps when any entry changed. Runs on the thread
+ * that interns (the terrain walk), before the walk's bakes. */
+void openpete_native_hdfold_modtex_refresh(void);
 
 /** @brief Intern the pack replacement for one emitted tri and return its fold entry id.
  *
@@ -657,36 +681,57 @@ int  openpete_native_hdfold_on(void);
  * shelf-packs the file image into the fold atlas with a 1-texel gutter,
  * queues its upload, fills its 4-vec4 payload (page-anchored rect, atlas
  * rect, fog affine, filter class) and bumps the fold epoch.
+ *
+ * bpp 32 is a mod-textured face, tpx its texture id: one entry per id,
+ * whatever the tri's UVs, mapping the 64-unit extent onto the registered
+ * image (payload w 1), or drawing nothing while the id has no registration
+ * (payload w 2); openpete_native_hdfold_modtex_refresh keeps it current.
  * @param tpx Texture page X.
  * @param tpy Texture page Y.
  * @param clx CLUT X.
  * @param cly CLUT Y.
- * @param bpp Texel depth (4, 8 or 16).
+ * @param bpp Texel depth (4, 8 or 16), or 32 for a mod texture.
  * @param us The tri's three U texel coordinates in page space.
  * @param vs The tri's three V texel coordinates in page space.
  * @return 0 when the fold is off or the tri has no replacement, a 1-based
- *         entry id, or -1 when the entry table, the atlas or the upload
- *         queue is full; on -1 the caller claims the sector back to the CPU
- *         walk. */
+ *         entry id, or -1 when the entry table holds OPENPETE_HDFOLD_MAX
+ *         entries or the image does not fit the live atlas (a growth is
+ *         then requested, and the epoch steps when it goes live); on -1
+ *         the caller claims the sector back to the CPU walk. */
 int  openpete_native_hdfold_intern(int tpx, int tpy, int clx, int cly, int bpp,
                                    const float us[3], const float vs[3]);
 
-/** @brief Return the fold entry table for the retained terrain globals fill.
+/** @brief Return the fold's live entry count and generation, and the continuous-fog ramp.
  *
- * The table holds OPENPETE_HDFOLD_MAX entries of 4 vec4 each: the
- * page-anchored texel rect, the atlas rect, fog affine A with the filter
- * class in w (0 nearest, 1 linear), and fog affine B. The first count
- * entries are live.
- * @param count Receives the live entry count; may be NULL.
+ * Entries are append-only within a generation; openpete_native_hdfold_reset
+ * starts the next one. A state built from these values reads its entries
+ * with openpete_native_hdfold_read.
+ * @param gen Receives the generation; may be NULL.
  * @param lad Receives the continuous-fog ramp, or zeros when the pack has
  *        none; may be NULL.
- * @return The table base; never NULL. */
-const void *openpete_native_hdfold_table(int *count, float lad[2]);
+ * @return The live entry count. */
+int openpete_native_hdfold_count(uint32_t *gen, float lad[2]);
+
+/** @brief Copy the payloads of entries 0 to n - 1 of a generation, 4 vec4 each.
+ *
+ * Each entry is the page-anchored texel rect, the atlas rect, fog affine A
+ * with the filter class in w (0 nearest, 1 linear), and fog affine B with
+ * the mod-texture mark in w. Any thread; an entry rewritten concurrently
+ * (a mod texture re-registered) is copied whole, old or new. The current
+ * generation and the one before it are readable; an older one copies
+ * nothing.
+ * @param gen The generation openpete_native_hdfold_count returned.
+ * @param n The entries wanted.
+ * @param dst Receives the payloads.
+ * @return The entries copied. */
+int openpete_native_hdfold_read(uint32_t gen, int n, float (*dst)[16]);
 
 /** @brief Return the fold atlas texture that retained terrain samples at set 4.
  *
  * Created by openpete_native_hdfold_prime at bring-up, or by the first
- * openpete_native_hdfold_flush with queued uploads.
+ * openpete_native_hdfold_flush with queued uploads, and replaced by a
+ * taller one when a growth completes (the old one is destroyed once its
+ * frames retire), so the caller reads it at each bind.
  * @return The atlas, or NULL before either creates it. */
 struct rhi_texture *openpete_native_hdfold_atlas(void);
 
@@ -732,7 +777,7 @@ int openpete_native_material_chain_ready(void);
 void openpete_native_material_chain_bind(struct rhi_device *dev, int entry,
                                          const struct openpete_mod_cdata *cd);
 
-/** @brief Return the number of fold atlas uploads still queued.
+/** @brief Return the number of fold atlas uploads still queued, a growth's re-uploads included.
  *
  * Each openpete_native_hdfold_flush drains at most 96. The screenshot
  * compose repeats, up to 8 retries, until this reaches 0, so a capture
@@ -742,19 +787,22 @@ int openpete_native_hdfold_pending(void);
 
 /** @brief Return the fold epoch.
  *
- * Bumped on every new entry and on a flush that drains the upload queue. A
+ * Bumped on every new entry, on a flush that drains the upload queue and
+ * when a grown atlas goes live. A
  * sector claimed back to the CPU walk for fold overflow rebakes when it
  * moves, since a new entry or a drained queue can clear the overflow.
  * @return The epoch. */
 uint32_t openpete_native_hdfold_epoch(void);
 
-/** @brief Upload queued fold atlas rects into the current rhi frame.
+/** @brief Upload queued fold atlas rects into the current rhi frame and advance a requested atlas growth.
  *
  * Called after begin_frame and before the first render pass. Uploads at
  * most 96 rects per call and keeps the rest queued; draining the queue bumps
  * the epoch. Creates the atlas when it does not exist; a failed creation
- * drops the queue. No-op when nothing is queued or native render is off.
- * Serialized with openpete_native_hdfold_intern by the fold mutex. */
+ * drops the queue. A growth uploads at most 96 placements per call into the
+ * taller atlas and makes it live when all are in. No-op when nothing is
+ * queued, no growth is requested, or native render is off. Serialized with
+ * openpete_native_hdfold_intern by the fold mutex. */
 void openpete_native_hdfold_flush(void);
 /** @brief Create the fold atlas and make it resident ahead of first use.
  *
@@ -764,11 +812,12 @@ void openpete_native_hdfold_flush(void);
  * @param dev Device that owns the atlas. */
 void openpete_native_hdfold_prime(struct rhi_device *dev);
 
-/** @brief Drop every fold entry and queued upload and rewind the atlas packer.
+/** @brief Start the next fold generation: no entries, no queued upload, the atlas packer rewound.
  *
- * Called on a level change. The atlas texture is kept and later entries
- * overwrite its content. Entry ids baked into sectors no longer name
- * entries, so the caller rebakes those sectors; the epoch is not bumped. */
+ * Called on a level change. The atlas texture is kept at its height and
+ * later entries overwrite its content. Entry ids baked into sectors no
+ * longer name entries of the new generation, so the caller rebakes those
+ * sectors; the epoch is not bumped. */
 void openpete_native_hdfold_reset(void);
 
 /* ---- chunk management (builder side) ------------------------------------ */
@@ -1120,7 +1169,7 @@ typedef struct openpete_tercache_keys {
 /** @brief Draw one pass of the selected retained terrain state.
  *
  * Called from native_render.c. @p which picks the pass (OPTC_DRAW_WORLD,
- * ALPHA, ADD, SUB, FILL, PREPASS or KEY); each draws the plain, anim, near
+ * ALPHA, ADD, SUB, QADD, FILL, PREPASS, PREPASS_DEPTH or KEY); each draws the plain, anim, near
  * and cell arenas that pass covers. The first draw of each rhi frame writes
  * the selected state into that frame's UBO slot and latches the
  * vertex-snap mode. The colour passes draw the stock pass and then one pass
@@ -1146,7 +1195,12 @@ void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
  * element e of a buffer whose base is b owns pixels 2(b + e) (the bits of
  * its gl_Position) and 2(b + e) + 1 (its readback key, with the sector slot
  * in bits 8-16 of the fourth word); a killed vertex
- * writes neither and reads back zero. Must be called inside a frame,
+ * writes neither and reads back zero. OPENPETE_TERRAIN_STORE_CHECK (1 the
+ * shipped stages, 2 the fetch-before-test control; software rasterizer
+ * only) turns the recording on too, poisons the store units of the state's
+ * undrawn sectors, and has every vertex, killed ones included, write its
+ * store-read record (terrain.vert rb_store) to the key's pixel and nothing
+ * to the position's. Must be called inside a frame,
  * outside any render pass; openpete_tercache_readback_write reads the
  * target once that frame is submitted.
  * @param clip The screen-to-clip mapping the positions are computed under.
@@ -1158,7 +1212,8 @@ int  openpete_tercache_readback_record(const openpete_tercache_clip *clip,
  *
  * Waits the device idle and reads the target back. The file holds the
  * magic "TCRB", the words version (1), target width, target height, entry
- * count and stage row (1 the shipped stage, 2 the per-sector control), one entry of
+ * count and stage row (1 the shipped stage, 2 the per-sector control, 3 the
+ * fetch-before-test control), one entry of
  * five words per drawn arena buffer (arena, buffer, element base, element
  * count, cell vertices per record or 0), then the texels of the first
  * 2 x (elements) pixels, four 32-bit words each, all little-endian.
@@ -1371,7 +1426,7 @@ typedef struct {
     /* Near-cell bound: HP faces x the records one face can take, over every
      * sector. */
     uint64_t cell_r;
-    /* Anim-cell records per HP draw class (OPTC_ARENA_OPAQUE .. SUB): the
+    /* Anim-cell records per HP draw class (OPTC_ARENA_OPAQUE .. QADD): the
      * records the bake writes to the CA family under the texture mapping in
      * force (tgpu_content_face_cells), and the share of them whose sectors
      * re-bake on every roll or tile step. */
@@ -1410,7 +1465,10 @@ typedef struct {
  * twins counted once per copy the defer window holds, times 2 / N for N
  * the buffer cap, so N buffers hold twice that near content; the near
  * cells cell_r x 2 / N; every other arena, and any estimate below it, the
- * floor (16,384 vertices, 1,024 records on a cell arena). The
+ * floor (16,384 vertices, 1,024 records on a cell arena). An arena whose
+ * family's counts are all 0 (a near-cell blend arena: cell_r, or its
+ * class's plain_v and anim_v) estimates 0 and is allocated one element,
+ * reserving no floor. The
  * store's estimate is (prev_rec + split_anim_units) x the defer factor +
  * coltab_units + split_units + ring_units. Prints the outgoing figures' `[tc-est]` census line when the level changes.
  * @param level_id The level the table belongs to.
@@ -1472,15 +1530,16 @@ void openpete_tercache_print_exit_row(void);
 #define OPTC_PREVIEW_SLOTS 511
 /* The arenas a preview bakes per family: OPTC_ARENA_OPAQUE through
  * OPTC_ARENA_LP, and their near-variant twins from OPTC_ARENA_N_OPAQUE. */
-#define OPTC_PREVIEW_ARENAS 5
+#define OPTC_PREVIEW_ARENAS 6
+/* The cell-record draw classes: opaque, then the alpha, additive,
+ * subtractive and quarter-additive blend classes. */
+#define OPTC_PREVIEW_CELL_CLASSES 5
 /* The pipelines a preview draws with, in openpete_tercache_preview_jobs order:
- * opaque, then the alpha, additive and subtractive blend classes, for the
- * plain stage, the near-variant stage, the anim-layout cell stage (the HQ
- * pin's 4x4 cells of a plain sector) and the near cell stage (the cells of a
- * near-variant sector). */
-#define OPTC_PREVIEW_PIPES 16
-/* The cell-record draw classes: opaque, alpha, additive, subtractive. */
-#define OPTC_PREVIEW_CELL_CLASSES 4
+ * the OPTC_PREVIEW_CELL_CLASSES draw classes for the plain stage, the
+ * near-variant stage, the anim-layout cell stage (the HQ pin's 4x4 cells of
+ * a plain sector) and the near cell stage (the cells of a near-variant
+ * sector). */
+#define OPTC_PREVIEW_PIPES (4 * OPTC_PREVIEW_CELL_CLASSES)
 
 /* Up to OPTC_PREVIEW_SLOTS sectors with their baked chunks: the sectors'
  * origins and flags fill the sector block, the chunks name their sector by
@@ -1520,7 +1579,7 @@ typedef struct openpete_tercache_preview {
  * @param p The preview, zeroed after. */
 void openpete_tercache_preview_free(openpete_tercache_preview *p);
 
-/** @brief Make the compile jobs of the preview's pipelines: the world pipeline and its three blend classes for the plain, near-variant and two cell-record stages, at a given SLOT_CONTEST value.
+/** @brief Make the compile jobs of the preview's pipelines: the world pipeline and its four blend classes for the plain, near-variant and two cell-record stages, at a given SLOT_CONTEST value.
  *
  * Display owner only (rhi_compile_job_new). Each description is the cache's
  * own (the world and cell-record sets) at the device's precision row, so a pipeline the

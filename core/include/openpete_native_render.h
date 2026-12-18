@@ -84,6 +84,17 @@ int openpete_native_launcher_open(const openpete_options_t *opts, int win_w, int
  * @param centre Non-zero to centre on the point's display. */
 void openpete_native_launcher_set_position(int x, int y, int centre);
 
+/** @brief Return the SDL display --monitor names, or 0 for the primary.
+ *
+ * 0 names the primary display; N >= 1 names entry N of SDL_GetDisplays.
+ * An index past the last display returns 0 and logs one line when @p log
+ * is non-zero. The window creation paths and the launcher's fit to the
+ * display both read it, so the window is sized for the display it opens on.
+ * @param opts Session options; monitor is the index.
+ * @param log Non-zero to log the display chosen, or the fallback.
+ * @return The SDL_DisplayID, or 0. */
+uint32_t openpete_native_monitor_display(const openpete_options_t *opts, int log);
+
 /** @brief Report the game window's last state, recorded on the window's thread when the native teardown destroyed it.
  *
  * A fullscreen window reports the geometry it last had when it entered
@@ -804,6 +815,22 @@ int  openpete_native_get_hide_player(void);
  *
  * @return 1 when hidden, else 0. */
 int  openpete_native_hide_player_active(void);
+/** @brief Turn the moby near-band form at every distance on or off.
+ *
+ * On, under extended LOD the moby walks take the faces the game draws
+ * two-sided and semi-transparent inside its near band in that form at every
+ * distance. The setter stores a wanted value from any thread; the walks take
+ * it at the next openpete_native_producer_knobs_latch. Renderer state only.
+ * @param on Non-zero for on. */
+void openpete_native_set_lod_translucent_far(int on);
+/** @brief Return whether the near-band form at every distance is chosen: the value the next latch applies.
+ *
+ * @return 1 when chosen, else 0. */
+int  openpete_native_get_lod_translucent_far(void);
+/** @brief Return whether the near-band form at every distance is chosen, as latched on the sim thread.
+ *
+ * @return 1 when chosen, else 0; the moby walks also require extended LOD. */
+int  openpete_native_lod_translucent_far_active(void);
 
 /** @brief Turn hiding the HUD on or off.
  *
@@ -2126,6 +2153,19 @@ int openpete_native_scene_collect_2d_prims(uint32_t* out, int max) OP_REQUIRES_S
  * @param later Returns nonzero for a primitive whose triangles are held back.
  * @return The number of triangles held back; 0 when @p later is NULL. */
 int openpete_native_scene_defer_2d(int (*later)(uint32_t prim)) OP_REQUIRES(sim);
+
+/** @brief Remove the live scene's and the carry accumulation's triangles decoded from any of a set of primitives.
+ *
+ * Each fresh 2D triangle (the kind the carry accumulates: an overlay or
+ * HUD-panel triangle, or one fed with carry 1) whose nonzero primitive
+ * address is in @p sorted is dropped from both, which keep their order. The
+ * 2D feeder calls it at the runahead led head to take the committed tick's
+ * 2D out before it feeds the led tick's, so the capture commits one tick's
+ * 2D layer.
+ * @param sorted The primitive addresses, ascending.
+ * @param n Their count.
+ * @return The number of triangles dropped from the scene and the accumulation together. */
+int openpete_native_scene_drop_2d(const uint32_t* sorted, int n) OP_REQUIRES(sim);
 
 /** @brief Append every held-back 2D triangle to the live scene and the carry accumulation, in the order they were held back.
  *
@@ -3536,6 +3576,21 @@ void openpete_native_scene_front_end(void) OP_REQUIRES(sim);
  * a later call replaces it.
  * @param fn Callback, or NULL. */
 void openpete_native_scene_register_overlay_precapture(void (*fn)(void) OP_SLOT(sim));
+/** @brief Register the callback run when a runahead speculation ends, before the guest is rolled back.
+ *
+ * The callback runs with guest RAM at the led head, the last moment the
+ * speculated ticks' primitives can be read. Its argument is 1 when RAM is
+ * still the led head and the interp captures took it (the speculation is
+ * rolled back next), 0 when the led state is not presented (the
+ * speculation left gameplay or was adopted). One callback; a later call
+ * replaces it.
+ * @param fn Callback, or NULL. */
+void openpete_native_scene_register_led_head(void (*fn)(int release) OP_SLOT(sim)) OP_REQUIRES(sim);
+/** @brief Run the led-head callback, if one is registered.
+ *
+ * Called by the runahead settle once per speculation, before the rollback.
+ * @param release 1 when guest RAM is the presented led head, 0 when the led state is discarded. */
+void openpete_native_scene_led_head(int release) OP_REQUIRES(sim);
 /** @brief Roll the fade and freeze-backdrop carries to the tick just rendered.
  *
  * Call on each canonical present, before the re-extract, so apply_overlay

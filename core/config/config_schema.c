@@ -18,6 +18,7 @@ static const char *const v_fog[]      = { "original", "per-pixel", "off", NULL }
 static const char *const v_renderer[] = { "psycross", "vk", NULL };
 static const char *const v_logfmt[]   = { "plain", "json", NULL };
 static const char *const v_stick[]    = { "linear", "console", NULL };
+static const char *const v_updiv[]    = { "launch", "daily", "weekly", NULL };
 
 /* Ordered to mirror knob_registry.c's sections so the two read side by
  * side. `aspect`, `window`, `skip_to_level`, `skip_to_cutscene` and
@@ -33,6 +34,7 @@ static const cfg_knob_t g_schema[] = {
     { "ssaa",             "--ssaa",             NULL,                    CFG_INT,    NULL,       NULL,       NULL,       0 },
     { "resolution",       "--resolution",       NULL,                    CFG_STRING, NULL,       NULL,       NULL,       0 },
     { "vsync",            "--vsync",            "OPENPETE_PRESENT_MODE", CFG_BOOL,   NULL,       NULL,       NULL,       0 },
+    { "vrr",              "--vrr",              NULL,                    CFG_BOOL,   NULL,       NULL,       NULL,       0 },
     { "gpu",              "--gpu",              "OPENPETE_VK_DEVICE",    CFG_STRING, NULL,       NULL,       NULL,       0 },
     { "perf_stats",       "--perf-stats",       NULL,                    CFG_ENUM,   v_perf,     NULL,       NULL,       0 },
     { "perf_position",    "--perf-position",    NULL,                    CFG_ENUM,   v_anchor,   NULL,       NULL,       0 },
@@ -49,15 +51,20 @@ static const cfg_knob_t g_schema[] = {
     { "wireframe",        "--wireframe",        "OPENPETE_WIREFRAME",    CFG_BOOL,   NULL,       NULL,       NULL,       0 },
     { "dither",           "--dither",           NULL,                    CFG_BOOL,   NULL,       NULL,       NULL,       0 },
     { "hide_player",      "--hide-player",      NULL,                    CFG_BOOL,   NULL,       NULL,       NULL,       0 },
+    { "lod_translucent_far", "--lod-translucent-far", NULL,              CFG_BOOL,   NULL,       NULL,       NULL,       0 },
     { "texture_mapping",  "--texture-mapping",  NULL,                    CFG_ENUM,   v_texmap,   NULL,       NULL,       0 },
     { "lod",              "--lod",              NULL,                    CFG_ENUM,   v_lod,      "--no-lod", "extended", 0 },
     { "fog",              "--fog",              NULL,                    CFG_ENUM,   v_fog,      NULL,       NULL,       0 },
     { "fog_scale",        "--fog-scale",        NULL,                    CFG_FLOAT,  NULL,       NULL,       NULL,       0 },
     { "renderer",         "--renderer",         NULL,                    CFG_ENUM,   v_renderer, NULL,       NULL,       0 },
     { "window",           "--window",           NULL,                    CFG_STRING, NULL,       NULL,       NULL,       0 },
+    { "monitor",          "--monitor",          NULL,                    CFG_INT,    NULL,       NULL,       NULL,       0 },
     { "background",       "--background",       "OPENPETE_BACKGROUND",   CFG_BOOL,   NULL,       NULL,       NULL,       0 },
     { "launcher_fullscreen", "--launcher-fullscreen", "OPENPETE_LAUNCHER_FULLSCREEN", CFG_BOOL, NULL, NULL, NULL,     0 },
     { "launcher_window",  "--launcher-window",  "OPENPETE_LAUNCHER_WINDOW", CFG_STRING, NULL,     NULL,       NULL,       0 },
+    { "update_check",     "--update-check",     "OPENPETE_UPDATE_CHECK", CFG_BOOL,   NULL,       NULL,       NULL,       0 },
+    { "update_auto_check", "--update-auto-check", "OPENPETE_UPDATE_AUTO_CHECK", CFG_BOOL, NULL,   NULL,       NULL,       0 },
+    { "update_check_interval", "--update-check-interval", "OPENPETE_UPDATE_CHECK_INTERVAL", CFG_ENUM, v_updiv, NULL, NULL, 0 },
     { "fov",              "--fov",              NULL,                    CFG_FLOAT,  NULL,       NULL,       NULL,       0 },
 
     /* -------- Pacing -------- */
@@ -212,6 +219,7 @@ static const cfg_device_row_t g_device[] = {
     { "--log-file",                   CFG_DEVICE_FIXED },
     { "--no-log-file",                CFG_DEVICE_FIXED },
     { "OPENPETE_LOG_FILE",            CFG_DEVICE_FIXED },
+    { "--monitor",                    CFG_DEVICE_FIXED },
     { "--background",                 CFG_DEVICE_FIXED },
     { "OPENPETE_BACKGROUND",          CFG_DEVICE_FIXED },
     { "OPENPETE_WINDOW_STATE",        CFG_DEVICE_FIXED },

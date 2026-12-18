@@ -216,6 +216,26 @@ add_test(NAME keymap_test COMMAND keymap_test)
 # start; a compiler that cannot build the sanitizer registers the same skip.
 # The harness uses POSIX threads, pread and setenv, so it is not built for
 # Windows.
+# log_line_integrity_test - with stdout and stderr redirected to one file
+# and the stderr file sink up, logger threads (plain, then JSON) and stdout
+# threads write distinct records concurrently; every line of the shared file
+# and of the sink log must be exactly one whole record, each record once.
+# POSIX threads and dup2, so not built for Windows.
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    add_executable(log_line_integrity_test
+        log_line_integrity_test.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log_file.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
+    target_include_directories(log_line_integrity_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include)
+    target_link_libraries(log_line_integrity_test PRIVATE SDL3::SDL3-static Threads::Threads)
+    set_target_properties(log_line_integrity_test PROPERTIES C_STANDARD 11)
+    add_test(NAME log_line_integrity_test COMMAND log_line_integrity_test)
+    set_tests_properties(log_line_integrity_test PROPERTIES TIMEOUT 60)
+endif()
+
 if(NOT WIN32)
     find_package(Threads REQUIRED)
     add_executable(log_snapshot_test
@@ -275,7 +295,13 @@ add_test(NAME psx_region_test COMMAND psx_region_test)
 # psxtrace_schedule_test - the oracle schedule's account of a CdRead or
 # waited VSync its sidecars have no row left for: counted past the trace's
 # last record, a failure inside the records; a bitmap or card sidecar row
-# outside its bound fails that load. One process per case, since
+# outside its bound fails that load; a synchronous read's charge ends at
+# the first VSync call after its completion past record 0; an in-work
+# VBLANK whose first entry is the anchor is due at the anchor; a
+# synchronous read's charge stops before the first in-work VBLANK after
+# its completion outside the read's spin, and a covered in-work row does
+# not hold back a later row's gate. One process
+# per case, since
 # the schedule keeps its state in file statics. Compiles
 # psxtrace_schedule.c and log.c directly; the test defines the anchor
 # counters and the root counter 2 hook the schedule links against.
@@ -291,6 +317,11 @@ add_test(NAME psxtrace_schedule_past_end COMMAND psxtrace_schedule_test past-end
 add_test(NAME psxtrace_schedule_beyond_inside COMMAND psxtrace_schedule_test inside)
 add_test(NAME psxtrace_schedule_bounds COMMAND psxtrace_schedule_test bounds)
 add_test(NAME psxtrace_schedule_bounds_ok COMMAND psxtrace_schedule_test bounds-ok)
+add_test(NAME psxtrace_schedule_sync_sample COMMAND psxtrace_schedule_test sync-sample)
+add_test(NAME psxtrace_schedule_sync_sample_boot COMMAND psxtrace_schedule_test sync-sample-boot)
+add_test(NAME psxtrace_schedule_vblpos_anchor COMMAND psxtrace_schedule_test vblpos-anchor)
+add_test(NAME psxtrace_schedule_sync_spin COMMAND psxtrace_schedule_test sync-spin)
+add_test(NAME psxtrace_schedule_vblpos_covered COMMAND psxtrace_schedule_test vblpos-covered)
 set_tests_properties(psxtrace_schedule_bounds PROPERTIES TIMEOUT 30)
 
 # psxtrace_ratchet_test - the oracle's event ratchet: a row's listed GTE
@@ -731,6 +762,7 @@ if(TARGET SDL3::SDL3-static)
     add_executable(options_validate_test
         options_validate_test.c
         ${CMAKE_SOURCE_DIR}/core/config/options.c
+        ${CMAKE_SOURCE_DIR}/core/launcher/update_check.c
         ${CMAKE_SOURCE_DIR}/core/config/pose_text.c
         ${CMAKE_SOURCE_DIR}/core/renderer/render_res.c
         ${CMAKE_SOURCE_DIR}/core/config/config.c
@@ -845,7 +877,8 @@ set_tests_properties(mod_arena_test PROPERTIES LABELS "mods")
 # live keeps base() on the next remaining link, a removal at index 0 and a
 # re-insert included; base() and crash attribution under a site opened over
 # a live frame; a bus frame refused by base(), named by attribution, left
-# alone by the re-anchor. Includes the module whole; the dispatch layer,
+# alone by the re-anchor; the guest-byte guard batch's deferred stretch and
+# its owner attribution. Includes the module whole; the dispatch layer,
 # overlay probe, ImGui guard and clock are stubs, SDL only its headers (the
 # guard thread id is stubbed in the test).
 add_executable(mod_chain_test
@@ -1502,6 +1535,48 @@ target_link_libraries(sfx_smpl_walk_test PRIVATE SDL3::SDL3-static)
 set_target_properties(sfx_smpl_walk_test PROPERTIES C_STANDARD 11)
 add_test(NAME sfx_smpl_walk_test COMMAND sfx_smpl_walk_test)
 
+# sfx_pack_game_dir_test - the default sound pack folder is read as its
+# <game id>/ subfolder, and its own files on Spyro 1 only: a Spyro 1 pack in
+# the shared folder replaces nothing on Spyro 2. The test TU includes
+# sfx_pack.c with stubs for PsyCross, the mod registry, paths and the game id.
+add_executable(sfx_pack_game_dir_test
+    sfx_pack_game_dir_test.c
+    ${CMAKE_SOURCE_DIR}/core/host/sfx_ident.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(sfx_pack_game_dir_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/host
+    ${CMAKE_SOURCE_DIR}/core/mods
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/xxhash)
+target_link_libraries(sfx_pack_game_dir_test PRIVATE SDL3::SDL3-static)
+set_target_properties(sfx_pack_game_dir_test PROPERTIES C_STANDARD 11)
+add_test(NAME sfx_pack_game_dir_test COMMAND sfx_pack_game_dir_test)
+
+# texture_pack_game_dir_test - the default texture pack folder is read as its
+# <game id>/ subfolder, and its own files on Spyro 1 only: a Spyro 3 title
+# atlas in the shared folder replaces nothing on Spyro 2. The test TU includes
+# texture_pack.c with stubs for PsyCross, the mod registry, paths, the
+# profiler, the decoder and the game id.
+add_executable(texture_pack_game_dir_test
+    texture_pack_game_dir_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(texture_pack_game_dir_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/host
+    ${CMAKE_SOURCE_DIR}/core/mods
+    ${CMAKE_SOURCE_DIR}/third_party/stb
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/xxhash)
+target_link_libraries(texture_pack_game_dir_test PRIVATE SDL3::SDL3-static)
+set_target_properties(texture_pack_game_dir_test PROPERTIES C_STANDARD 11)
+add_test(NAME texture_pack_game_dir_test COMMAND texture_pack_game_dir_test)
+
 # spual_interp_test - the SPU mixer's 4-point gaussian for stock voices,
 # looping sample-override voices across the loop seam, and host clips,
 # against the psx-spx formula over the sequence each voice plays. The TU
@@ -1659,6 +1734,45 @@ add_test(NAME write_census_ranges COMMAND write_census_test ranges
     ${CMAKE_CURRENT_BINARY_DIR}/write_census_ranges.csv)
 add_test(NAME write_census_refuse COMMAND write_census_test refuse
     ${CMAKE_CURRENT_BINARY_DIR}/write_census_refuse.csv)
+
+# update_check_test - the launcher update check's pure functions: tag parse
+# and compare, the build gate (tester and describe versions hidden), the due
+# test, the update-check.toml record and the chip's state machine. POSIX only:
+# the record round trip uses mkstemp.
+if(NOT WIN32)
+    add_executable(update_check_test
+        update_check_test.c
+        ${CMAKE_SOURCE_DIR}/core/launcher/update_check.c
+        ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+        ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+    target_include_directories(update_check_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+    set_target_properties(update_check_test PROPERTIES C_STANDARD 99)
+    add_test(NAME update_check_test COMMAND update_check_test)
+endif()
+
+# http_get_test - the Linux HTTP client over the host's libcurl against a
+# loopback server it forks: tag, HTML, 404, timeout, body over the cap,
+# abort, missing libcurl, and the URL admission rules; and, against a
+# stand-in libcurl, the option spellings it picks at 7.22, 7.81 and 7.85. Skips (77) without a
+# host libcurl.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(http_get_test
+        http_get_test.c
+        ${CMAKE_SOURCE_DIR}/core/host/http_get.c)
+    target_include_directories(http_get_test PRIVATE ${CMAKE_SOURCE_DIR}/core/include)
+    target_link_libraries(http_get_test PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(http_get_test PROPERTIES C_STANDARD 11)
+    # The stand-in libcurl the version cases load through the soname list.
+    add_library(fake_curl SHARED fake_curl.c)
+    set_target_properties(fake_curl PROPERTIES C_STANDARD 11)
+    add_dependencies(http_get_test fake_curl)
+    target_compile_definitions(http_get_test PRIVATE FAKE_CURL_PATH="$<TARGET_FILE:fake_curl>")
+    add_test(NAME http_get_test COMMAND http_get_test)
+    set_tests_properties(http_get_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+endif()
 
 # launcher_fit_test - header-only. The launcher window's design size scaled
 # by a display content scale and fitted to a display's full and usable

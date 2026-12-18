@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """check_launcher_flow.py - the launcher's flow checks, one case per ctest test of the label
-`launcher`, beside check_launcher.py (whose launch helper, virtual display and scratch data root
+`launcher`, beside check_launcher.py (whose launch helper, virtual display and sandbox root
 every case here uses).
 
 Cases:
@@ -74,6 +74,9 @@ Cases:
             library's page): key up and the d-pad up reach it, down and right return to the box, left and
             up on it do nothing; Enter, South and a click each open the mods folder the loader reads
             (OPENPETE_LAUNCHER_OPEN_URL_STUB=1 logs the path and opens nothing), which is created.
+  cursor-handoff  A click on a box (click=@box.spyro-1.frame) starts Spyro 1 with the pointer over the box,
+            where the page shows the hand cursor; the game's first host pass logs SDL's current cursor, which
+            must be SDL's default cursor (SDL_GetDefaultCursor), exit 0.
   unsupported-mark  An entry whose meta.toml records a disc build other than supported (disc_build) marks its
             box with an "Unsupported disc" chip below the serial's (box.<game>.unsupported); a supported
             entry's box has none.
@@ -82,8 +85,10 @@ Cases:
             Spyro 2 by OPENPETE_LAUNCHER_SELECT_GAME's list), then the page quits: each relaunch carries
             the return count and the game exited, the page focuses that game's box, the one-shot flags
             (--frame-limit, --max-runtime-seconds) are left out once, memory cards the first Spyro 2
-            session provisioned load in the second, every page runs with equal descriptor counts and
-            thread counts within 2, and the three returns' timings are reported (teardown, exec, first
+            session provisioned load in the second, every page, sampled once its launch-time jobs have
+            ended over a library warm_library made current (both modules built, both asset caches
+            written), runs with equal descriptor counts, thread counts within 2 and no descriptor in a
+            module directory, and the three returns' timings are reported (teardown, exec, first
             present), exit 0.
   exit-return-env  EXIT GAME from Spyro 1, then from Spyro 2, with a config file whose [game.spyro-1.env] sets
             OPENPETE_NOTEX and OPENPETE_TEXPACK_DIR and whose [game.spyro-2.env] sets OPENPETE_TEXPACK_DIR
@@ -165,6 +170,12 @@ Cases:
             does not start (no hand-off), the step case's checks, and the next launch compiles the mod.
             quit-page-sigterm: SIGTERM sent from outside to the idle game page ends the process,
             exit 0, within QUIT_BOUND_MS.
+  logo-swap  over a library of Spyro 1 and Spyro 2 whose asset caches a headless launch wrote, the
+            game page's window resizes through LOGO_SWAP_SIZES once both title logos are read; each
+            resize resamples the drawn logos (logo_fit) and releases their old textures. The texture
+            audit (OPENPETE_IMGUI_TEX_TRACE) counts no texture destroyed while a frame fewer than
+            RHI_FRAMES_IN_FLIGHT serials old draws it, no draw with no set and no failed backend
+            call. Engaged at two destroyed drawn textures per resize.
   shader-step-*  T8's shader step on the launcher's ahead compile (windowed, a cold pipeline
             cache, OPENPETE_PRECOMPILE_FORCE=1 so bring-up's compile stage runs on lavapipe):
             shader-step-during: a pick at the selector's first frame, over an entry whose launcher
@@ -175,6 +186,16 @@ Cases:
             shader-step-after: a pick held until the ahead walk has returned every create info
             (OPENPETE_LAUNCHER_PICK_AFTER_WALK=end) starts the game with every bring-up create held
             by the cache (bring-up compiles no pipeline); the progress screens drawn are reported.
+            shader-step-atlas: over a library of the three games whose launcher asset caches a
+            windowed run without a pick wrote (warm_library: it quits when every entry's launch-time job
+            has ended), with a cold pipeline cache, a pick at the selector's first frame into a
+            fullscreen game on an ATLAS_SCREEN display draws the progress screen at a size that grows
+            imgui's font atlas twice in one update while the six pictures the page read before the
+            hand-off still hold descriptor sets; the texture audit (OPENPETE_IMGUI_TEX_TRACE) counts no
+            texture created past the backend's descriptor pool, no draw with no set and no failed
+            backend call. Engaged when the page read all six pictures before the hand-off, two atlas
+            generations are created after it and the peak of live sets reaches ATLAS_PEAK (9, past
+            the ATLAS_OLD_POOL of 8 the backend's pool once held).
             shader-step-order: with the terrain cache described (OPENPETE_TERRAIN_CACHE_FORCE=1),
             the walk's terrain group at the first texture mapping returns before the group of
             the other built-in pipelines; the pick is held until the walk logs group 2's return
@@ -356,7 +377,7 @@ def stamped(d, game):
 
 
 def headless(a, d, tag, args, env=None, timeout=900, binary=None):
-    """One headless run under a virtual display (PsyCross needs one) with the case's data root."""
+    """One headless run under a virtual display (PsyCross needs one) with the case's sandbox root."""
     return cl.launch(binary or a.binary, d, tag, ["--headless", "--mute", "1"] + args, env, timeout=timeout)
 
 
@@ -400,6 +421,32 @@ def seed_built(a, d, game, last_played):
     os.makedirs(os.path.dirname(dst))
     shutil.copy2(src, dst)
     return dst
+
+
+JOB_QUEUED = re.compile(r"launch-time job queued: .* of (spyro-\d) \(entry")
+JOB_ENDED = re.compile(r"launch-time job ended: (spyro-\d)")
+
+
+def warm_library(a, d, entries):
+    """Seed the (game, last_played) entries, each holding its built module on a first-boot build, and run one
+    windowed launch that quits once every entry's launch-time job has ended, so every entry's launcher asset
+    cache (title logo, box picture, domes) is written and its module current before the case's own run.
+
+    No pick is made, so no job is stopped. Raises RuntimeError naming the warm log when a game's assets are
+    not ready or the quit gate opened at its cap."""
+    for game, last in entries:
+        if has_first_boot(a):
+            seed_built(a, d, game, last)
+        else:
+            seed_entry(d, game, last)
+    rc, log, problems = cl.gated_launch(
+        a.binary, d, "warm", ["--launcher-window", "1280x800"],
+        {"OPENPETE_PRECOMPILE_AHEAD": "0", "OPENPETE_LAUNCHER_INPUT": "warm+0:quit"},
+        [cl.Gate("warm", JOB_ENDED.pattern, count=len(entries))], timeout=900)
+    missing = [g for g, _ in entries if not re.search(rf"launcher assets of {g} ready", log)
+               or not os.path.isfile(os.path.join(d, "state", "openpete", "cache", g, "preview.rgba"))]
+    if rc != 0 or problems or missing:
+        raise RuntimeError(f"the warm run (exit {rc}, {problems}) left no asset cache for {missing}; see {d}/warm.log")
 
 
 def ordered(log, *pats):
@@ -786,8 +833,7 @@ def install_dump(a, d, tag, game, others, extra=None):
         if os.path.exists(f):
             os.remove(f)
     env = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_")}
-    env.update({"OPENPETE_INSTALL_DUMP": out, "XDG_DATA_HOME": os.path.join(d, "data"),
-                "XDG_STATE_HOME": os.path.join(d, "state"), "XDG_CONFIG_HOME": os.path.join(d, "config")})
+    env.update({"OPENPETE_INSTALL_DUMP": out, "OPENPETE_UPDATE_CHECK_FAKE": "off"}, **cl.root_env(d))
     if others:
         env["OPENPETE_INSTALL_OTHERS_FIRST"] = "1"
     env.update(extra or {})
@@ -942,10 +988,9 @@ CACHE_FILES = ("domes.bin", "glyphs.txt", "logo.rgba", "manifest.toml")
 
 
 def nox(a, d, tag, args, env=None, timeout=600, binary=None):
-    """One headless run with no display, the case's data root and no inherited OPENPETE_* knob; returns (rc, log)."""
+    """One headless run with no display, the case's sandbox root and no inherited OPENPETE_* knob; returns (rc, log)."""
     e = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_")}
-    e.update({"XDG_DATA_HOME": os.path.join(d, "data"), "XDG_STATE_HOME": os.path.join(d, "state"),
-              "XDG_CONFIG_HOME": os.path.join(d, "config"), "OPENPETE_MSGBOX_SKIP": "1"})
+    e.update({"OPENPETE_MSGBOX_SKIP": "1", "OPENPETE_UPDATE_CHECK_FAKE": "off"}, **cl.root_env(d))
     e.update(env or {})
     log = os.path.join(d, tag + ".log")
     if os.path.exists(log):
@@ -1190,8 +1235,7 @@ def case_multi_install_launch(a):
         one = install_dump(a, d, g + ".single", g, False)
         out = os.path.join(d, g + ".launch.dump")
         env = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_")}
-        env.update({"OPENPETE_INSTALL_DUMP": out, "XDG_DATA_HOME": os.path.join(d, "data"),
-                    "XDG_STATE_HOME": os.path.join(d, "state"), "XDG_CONFIG_HOME": os.path.join(d, "config")})
+        env.update({"OPENPETE_INSTALL_DUMP": out, "OPENPETE_UPDATE_CHECK_FAKE": "off"}, **cl.root_env(d))
         logp = os.path.join(d, g + ".launch.log")
         with open(logp, "w") as f:
             cl.run_session(["setarch", os.uname().machine, "-R", a.binary, "--no-config", "--no-card", "--mute", "1",
@@ -1700,8 +1744,8 @@ def case_quit_east_once(a):
 
 
 def launcher_pid(d, timeout=60.0):
-    """The pid of the openpete process whose XDG_DATA_HOME is the case's data root, or None."""
-    want = ("XDG_DATA_HOME=" + os.path.join(d, "data")).encode()
+    """The pid of the openpete process whose sandbox root is the case's (cl.root_env), or None."""
+    want = ("OPENPETE_SANDBOX=" + os.path.abspath(d)).encode()
     deadline = time.time() + timeout
     while time.time() < deadline:
         for pid in os.listdir("/proc"):
@@ -1869,6 +1913,102 @@ def case_shader_step_order(a):
     return verdict("shader-step-order", bad, detail)
 
 
+# The display of shader-step-atlas: at this size the compile stage's progress screen grows the font atlas
+# 512x128 -> 512x256 -> 512x512 in one update (at 1920x1080 it grows once).
+ATLAS_SCREEN = "2880x1920"
+# The pool size the case's engagement is measured against: the texture sets the imgui backend's pool held
+# when a fullscreen pick at ATLAS_SCREEN overflowed it.
+ATLAS_OLD_POOL = 8
+# The peak of live texture sets that engages the case: the six page pictures, the font atlas and its two new
+# generations alive in one update, past ATLAS_OLD_POOL.
+ATLAS_PEAK = 2 * len(cl.GAMES) + 3
+TEX_TOTALS = re.compile(r"tex-trace totals \(teardown\): (\d+) render\(s\), peak (\d+) texture set\(s\) of the "
+                        r"pool's (\d+), (\d+) create\(s\) over the pool, (\d+) draw\(s\) with no set, "
+                        r"(\d+) destroy\(s\) of a drawn texture, (\d+) while an unretired frame draws it")
+TEX_CREATE = re.compile(r"tex-trace: serial \d+ texture #([1-9]\d*) \d+x\d+ status -1 -> 0")
+
+
+def case_shader_step_atlas(a):
+    """A pick into a fullscreen game at the selector's first frame: the font atlas grows on the progress screen and every texture gets a descriptor set (windowed)."""
+    d = cl.case_dir(a.out, "shader-step-atlas")
+    warm_library(a, d, [(g, 3 - i) for i, g in enumerate(cl.GAMES)])
+    for f in glob.glob(os.path.join(d, "state", "openpete", "cache", "vk-pipelines-*.bin")):
+        os.remove(f)
+    env = dict(SHADER_ENV, OPENPETE_PRECOMPILE_PANEL_MS="0", OPENPETE_IMGUI_TEX_TRACE="1",
+               OPENPETE_LAUNCHER_SELECT_GAME="spyro-1")
+    rc, log = cl.launch(a.binary, d, "run", ["--frame-limit", "20", "--fullscreen", "1"], env, timeout=900,
+                        screen=ATLAS_SCREEN)
+    bad = common_flow(log)
+    if rc != 0:
+        bad.append(f"exit {rc}")
+    hand = log.find("window, device and imgui handed to the game")
+    page = set(re.findall(r"game page: (spyro-\d) (title logo|box picture) \d+x\d+ read from the asset cache",
+                          log[:hand] if hand >= 0 else log))
+    if len(page) != 2 * len(cl.GAMES):
+        bad.append(f"VACUOUS: {len(page)} of {2 * len(cl.GAMES)} page pictures read before the hand-off")
+    grown = {m.group(1) for m in TEX_CREATE.finditer(log, hand)} if hand >= 0 else set()
+    m = TEX_TOTALS.search(log)
+    if not m:
+        bad.append("no texture audit totals line")
+    else:
+        renders, peak, pool, over, no_set, _, _ = (int(x) for x in m.groups())
+        if over:
+            bad.append(f"{over} texture(s) created past the pool's {pool} sets (peak {peak})")
+        if no_set:
+            bad.append(f"{no_set} draw(s) with no descriptor set")
+        if len(grown) < 2 or peak < ATLAS_PEAK:
+            bad.append(f"VACUOUS: {len(grown)} atlas generation(s) created after the hand-off, peak {peak} sets "
+                       f"(engaged at 2 and {ATLAS_PEAK}, past the old pool's {ATLAS_OLD_POOL})")
+    if "imgui's Vulkan backend: a call failed" in log:
+        bad.append("a call of imgui's Vulkan backend failed")
+    detail = (f"{len(page)} page picture(s) read before the hand-off, atlas textures "
+              f"{sorted(grown, key=int)} created after the hand-off; {m.group(1)} render(s), peak {m.group(2)} "
+              f"of {m.group(3)} sets, {m.group(4)} over the pool") if m else ""
+    return verdict("shader-step-atlas", bad, detail)
+
+
+# The window sizes logo-swap steps through once both logos are read: each changes the boxes' drawn size, so
+# draw_logo resamples every logo to its new drawn size (logo_fit) and the page retires the texture the
+# frames before drew.
+LOGO_SWAP_SIZES = ("1000x700", "1280x800", "900x620", "1280x800")
+
+
+def case_logo_swap(a):
+    """Window resizes on the game page swap the drawn title logos: no texture is destroyed while a frame not yet retired draws it (windowed)."""
+    d = cl.case_dir(a.out, "logo-swap")
+    seed_entry(d, "spyro-1", 2)
+    seed_entry(d, "spyro-2", 1)
+    bad = []
+    rc, _ = nox(a, d, "cache", ["--game", "spyro-1", "--frame-limit", "1"])
+    if rc != 0:
+        bad.append(f"cache run: exit {rc}")
+    acts = [f"logos+{1000 + 1000 * i}:resize={sz}" for i, sz in enumerate(LOGO_SWAP_SIZES)]
+    acts.append(f"logos+{1000 + 1000 * len(LOGO_SWAP_SIZES)}:quit")
+    env = {"OPENPETE_LAUNCHER_INPUT": ",".join(acts), "OPENPETE_IMGUI_TEX_TRACE": "1"}
+    rc, log, gates = cl.gated_launch(
+        a.binary, d, "run", ["--launcher-window", "1280x800"], env,
+        [cl.Gate("logos", [r"game page: spyro-1 title logo \d+x\d+ read", r"game page: spyro-2 title logo \d+x\d+ read"])],
+        timeout=600)
+    bad += gates
+    if rc != 0:
+        bad.append(f"run: exit {rc}")
+    m = TEX_TOTALS.search(log)
+    if not m:
+        return verdict("logo-swap", bad + ["no texture audit totals line"])
+    renders, peak, pool, over, no_set, destroys, unretired = (int(x) for x in m.groups())
+    if unretired:
+        bad.append(f"{unretired} texture(s) destroyed while a frame not yet retired draws it")
+    if no_set:
+        bad.append(f"{no_set} draw(s) with no descriptor set")
+    if "imgui's Vulkan backend: a call failed" in log:
+        bad.append("a call of imgui's Vulkan backend failed")
+    if destroys < 2 * len(LOGO_SWAP_SIZES):
+        bad.append(f"VACUOUS: {destroys} drawn texture(s) destroyed over {len(LOGO_SWAP_SIZES)} resizes "
+                   f"(engaged at {2 * len(LOGO_SWAP_SIZES)}: two logos per resize)")
+    return verdict("logo-swap", bad, f"{len(LOGO_SWAP_SIZES)} resizes, {destroys} drawn texture(s) destroyed, "
+                                     f"{unretired} while unretired; {renders} render(s), peak {peak} of {pool} sets")
+
+
 # ---- the game page's commands (input) ----
 
 # Box i's centre on the game page at 1280x800, in the launcher's 640x448 layout space (mouse= warps
@@ -1929,42 +2069,66 @@ def exit_script(d, name, extra=""):
 
 
 def proc_counts(pid):
-    """The process's thread and open-descriptor counts, or None when it is gone; each descriptor's target
-    is printed for a diagnosis."""
+    """The process's (thread count, open descriptors outside the library's module directories, open
+    descriptors inside them), or None when it is gone; each descriptor's target is printed for a diagnosis.
+    A launch-time module build holds `build.lock` and its work directory under the entry's `modules/`, so a
+    descriptor there names a build in flight or one that outlived its job."""
     try:
         fds = sorted(os.listdir(f"/proc/{pid}/fd"), key=int)
         targets = []
         for f in fds:
             try:
-                targets.append(f + "->" + os.readlink(f"/proc/{pid}/fd/{f}"))
+                targets.append((f, os.readlink(f"/proc/{pid}/fd/{f}")))
             except OSError:
                 pass
-        print(f"[launcher-flow] pid {pid} descriptors: {' '.join(targets)}")
-        return len(os.listdir(f"/proc/{pid}/task")), len(fds)
+        print(f"[launcher-flow] pid {pid} descriptors: {' '.join(f + '->' + t for f, t in targets)}")
+        job = sum(1 for _, t in targets if re.search(r"/openpete/library/[^/]+/modules/", t))
+        return len(os.listdir(f"/proc/{pid}/task")), len(targets) - job, job
     except OSError:
         return None
 
 
-def sampled_launch(a, d, tag, args, env, card, timeout, marker, sample=None, gates=()):
-    """cl.gated_launch (with `gates`) while each read of the log that gains a `marker` line samples the
-    process (its XDG_DATA_HOME is the case's) with `sample(pid)` (default proc_counts), before any gate on
-    the same line opens: returns (rc, log, [sample per marker line], gate problems)."""
+# The first line of each relaunched process image; the first image starts at the log's start.
+IMAGE_START = re.compile(r"return \d+: image entered at steady")
+
+
+def jobs_idle(page):
+    """Whether every launch-time job a page's image queued has ended (its text from the image's start)."""
+    queued = len(JOB_QUEUED.findall(page))
+    return queued > 0 and len(JOB_ENDED.findall(page)) >= queued
+
+
+def sampled_launch(a, d, tag, args, env, card, timeout, marker, sample=None, gates=(), ready=None):
+    """cl.gated_launch (with `gates`) while each process image's page is sampled once with `sample(pid)`
+    (default proc_counts), before any gate on the same read of the log opens: at the read whose text from
+    the image's start holds a `marker` line and, with `ready`, satisfies ready(text). Returns (rc, log,
+    [sample per page], problems): the gate problems and each page the pick left before it was ready."""
     sample = sample or proc_counts
-    seen, samples = [0], []
+    samples, late = [], []
 
     def poll(text):
-        n = len(re.findall(marker, text))
-        if n > seen[0]:
-            seen[0] = n
-            time.sleep(0.4)
-            pid = launcher_pid(d, timeout=2.0)
-            c = sample(pid) if pid else None
-            if c:
-                samples.append(c)
+        k = len(samples) + len(late)
+        starts = [0] + [m.start() for m in IMAGE_START.finditer(text)]
+        if k >= len(starts):
+            return
+        page = text[starts[k]:starts[k + 1]] if k + 1 < len(starts) else text[starts[k]:]
+        if not re.search(marker, page):
+            return
+        if ready and not ready(page):
+            if k + 1 < len(starts) or "game picked:" in page:
+                late.append(f"page {k + 1} picked before it was ready to sample")
+            return
+        time.sleep(0.4)
+        pid = launcher_pid(d, timeout=2.0)
+        c = sample(pid) if pid else None
+        if c:
+            samples.append(c)
+        else:
+            late.append(f"page {k + 1}: no launcher process to sample")
 
     rc, log, problems = cl.gated_launch(a.binary, d, tag, args, env, gates, timeout=timeout, card=card,
                                         on_poll=poll)
-    return rc, log, samples, problems
+    return rc, log, samples, problems + late
 
 
 def return_timings(log):
@@ -1981,19 +2145,23 @@ def return_timings(log):
 def case_exit_return(a):
     """EXIT GAME in a session picked on the game page returns to the launcher, three times in a row."""
     d = cl.case_dir(a.out, "exit-return")
-    seed_entry(d, "spyro-1", 2)
-    seed_entry(d, "spyro-2", 1)
+    # Both modules current and both asset caches written before the run: each page's launch-time jobs only
+    # check them, and each page is sampled once they have ended, so a descriptor a page holds that another
+    # does not was carried across an exec or outlived a job.
+    warm_library(a, d, [("spyro-1", 2), ("spyro-2", 1)])
     card = os.path.join(d, "cards")
     os.makedirs(card)
-    # The quit waits for the fourth image's page to be sampled (its first present), so no earlier image
-    # quits however long a session takes.
+    # The quit waits for the fourth image's jobs to end (its page sampled), so no earlier image quits however
+    # long a session takes.
     env = {"OPENPETE_LAUNCHER_SELECT_GAME": "spyro-2,spyro-1,spyro-2", "OPENPETE_LAUNCHER_PICK_DELAY_MS": "1500",
-           "OPENPETE_MOUSE_INJECT": exit_script(d, "exit"), "OPENPETE_LAUNCHER_INPUT": "last+0:quit"}
+           "OPENPETE_MOUSE_INJECT": exit_script(d, "exit"), "OPENPETE_LAUNCHER_INPUT": "idle+0:quit"}
     # Flags the relaunch leaves out (kDropped): each bounds one session, and the first relaunch's argv
     # holds them no longer, so they are dropped once.
     args = ["--launcher-window", "1280x800", "--frame-limit", "100000", "--max-runtime-seconds", "900"]
     rc, log, samples, bad = sampled_launch(a, d, "exit-return", args, env, card, 900, r"stamp first_present",
-                                           gates=[cl.Gate("last", r"stamp first_present", count=4)])
+                                           gates=[cl.Gate("last", r"stamp first_present", count=4),
+                                                  cl.Gate("idle", JOB_ENDED.pattern, count=2, after="last")],
+                                           ready=jobs_idle)
     returns = re.findall(r"returning to the launcher \(OPENPETE_LAUNCHER_RETURN=(\d+):([\w-]+)", log)
     picks = re.findall(r"game picked: ([\w-]+)", log)
     want = [("1", "spyro-2"), ("2", "spyro-1"), ("3", "spyro-2")]
@@ -2014,16 +2182,18 @@ def case_exit_return(a):
     images = [f for f in glob.glob(os.path.join(card, "*.mcr")) if os.path.getsize(f) == 131072]
     if not prov or not set(prov) <= set(loaded) or len(images) != len(set(prov)):
         bad.append(f"cards: provisioned {prov}, loaded {loaded}, whole images {images}")
-    # Every image's game page runs with the same threads and descriptors: nothing leaks across a relaunch.
-    if len(samples) != 4 or len({fd for _, fd in samples}) != 1 or max(t for t, _ in samples) - min(
-            t for t, _ in samples) > 2:
-        bad.append(f"(threads, descriptors) per page {samples}: want 4 samples, equal descriptors, threads within 2")
+    # Every image's game page, its launch-time jobs ended, runs with the same threads and descriptors and
+    # none in a module directory: nothing leaks across a relaunch or out of a job.
+    if len(samples) != 4 or len({fd for _, fd, _ in samples}) != 1 or max(t for t, _, _ in samples) - min(
+            t for t, _, _ in samples) > 2 or any(m for _, _, m in samples):
+        bad.append(f"(threads, descriptors, module-directory descriptors) per page {samples}: want 4 samples, "
+                   f"equal descriptors, threads within 2, none in a module directory")
     gaps = return_timings(log)
     if len(gaps) != 3:
         bad.append(f"return timings {gaps}: want 3")
     if rc != 0 or "command: quit" not in log:
         bad.append(f"exit {rc}, final quit {'logged' if 'command: quit' in log else 'absent'}")
-    return verdict("exit-return", bad, f"{len(returns)} returns, (threads, fds) per page {samples}, cards "
+    return verdict("exit-return", bad, f"{len(returns)} returns, (threads, fds, module fds) per page {samples}, cards "
                    f"provisioned {len(prov)} loaded {len(loaded)}, (teardown, exec, first present) ms {gaps}")
 
 
@@ -2289,6 +2459,25 @@ def case_mods_chip(a):
         if rc != 0:
             bad.append(f"{tag}: exit {rc}")
     return verdict("mods-chip", bad, ", ".join(f"{k} (presses, ups, backs) {v}" for k, v in counts.items()))
+
+
+def case_cursor_handoff(a):
+    """A click on a box starts its game, whose first host pass finds SDL's default cursor current, not the
+    hand the page set while the pointer was over the box."""
+    d = cl.case_dir(a.out, "cursor-handoff")
+    seed_entry(d, "spyro-1", 2)
+    seed_entry(d, "spyro-2", 1)
+    rc, log = input_run(a, d, "click", inputs("click=@box.spyro-1.frame", start=2500),
+                        extra={"OPENPETE_LAUNCHER_MANIFEST": os.path.join(d, "m")},
+                        args=["--frame-limit", "60"], timeout=600)
+    bad = ordered(log, r"scripted input: click=@box\.spyro-1\.frame", r"game picked: spyro-1",
+                  r"window, device and imgui handed to the game", r"cursor at the first host pass: ")
+    shape = re.findall(r"cursor at the first host pass: ([^\n]+)", log)
+    if shape != ["SDL's default cursor"]:
+        bad.append(f"cursor at the game's first host pass {shape}, want SDL's default cursor once")
+    if rc != 0:
+        bad.append(f"exit {rc}")
+    return verdict("cursor-handoff", bad, f"cursor {shape}")
 
 
 def case_unsupported_mark(a):
@@ -3112,7 +3301,7 @@ CASES = {"startup": case_startup, "resolution": case_resolution, "multi-install"
          "job-ingest-stop-assets": case_job_ingest_stop_assets,
          "job-pick-other-assets": case_job_pick_other_assets,
          "shader-step-during": case_shader_step_during, "shader-step-after": case_shader_step_after,
-         "shader-step-order": case_shader_step_order, "input": case_input, "picker": case_picker,
+         "shader-step-order": case_shader_step_order, "shader-step-atlas": case_shader_step_atlas, "logo-swap": case_logo_swap, "input": case_input, "picker": case_picker,
          "sky-cache": case_sky_cache, "sky-reveal": case_sky_reveal,
          "preview": case_preview, "preview-hold": case_preview_hold,
          "preview-stop": case_preview_stop,
@@ -3124,7 +3313,7 @@ CASES = {"startup": case_startup, "resolution": case_resolution, "multi-install"
          "mods-chip": case_mods_chip, "unsupported-mark": case_unsupported_mark,
          "quit-page-sigterm": case_quit_page_sigterm, "error-refuse": case_error_refuse,
          "error-staged": case_error_staged, "error-build": case_error_build, "ingest-retry": case_ingest_retry,
-         "error-link": case_error_link}
+         "error-link": case_error_link, "cursor-handoff": case_cursor_handoff}
 
 
 def main():
@@ -3138,6 +3327,7 @@ def main():
     a.out = a.out or os.path.join(a.build_dir, "launcher-tests")
     cl.WM = os.path.join(a.build_dir, "openpete_xvfb_wm")
     cl.install_reaper()
+    cl.enter_sandbox()
     if not os.access(a.binary, os.X_OK):
         print(f"[launcher-flow] SKIP: {a.binary} missing")
         return 64

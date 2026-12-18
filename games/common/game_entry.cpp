@@ -19,6 +19,7 @@
 #include "openpete_paths.h"
 #include "ios_boot.h"
 #include "openpete_ios_touch.h"
+#include "openpete_thread_roles.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -64,11 +65,20 @@ static void reconnect_std(DWORD which, FILE* stream) {
 
 /** @brief Attach the process to its parent console and rebind stdout, stderr and stdin to the OS handles.
  *
- * An AttachConsole failure (the parent has no console, or stdio is a pipe or
- * file) is ignored; each stream is then bound by reconnect_std to whatever
- * its standard handle refers to. */
+ * An AttachConsole failure (the parent has no console) is ignored. A
+ * successful AttachConsole replaces every standard handle with the console's,
+ * including one the parent redirected to a file or pipe (`> log` in cmd.exe),
+ * so each handle the process inherited is put back after the attach; only a
+ * handle the process started without takes the console. Each stream is then
+ * bound by reconnect_std to whatever its standard handle refers to. */
 static void attach_parent_console(void) {
-    AttachConsole(ATTACH_PARENT_PROCESS);
+    static const DWORD kStd[3] = {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE, STD_INPUT_HANDLE};
+    HANDLE inherited[3];
+    for (int i = 0; i < 3; i++) inherited[i] = GetStdHandle(kStd[i]);
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        for (int i = 0; i < 3; i++)
+            if (inherited[i] && inherited[i] != INVALID_HANDLE_VALUE) SetStdHandle(kStd[i], inherited[i]);
+    }
     reconnect_std(STD_OUTPUT_HANDLE, stdout);
     reconnect_std(STD_ERROR_HANDLE,  stderr);
     reconnect_std(STD_INPUT_HANDLE,  stdin);
@@ -166,6 +176,9 @@ static int entry_main(int argc, char** argv) {
     /* First, before any atexit registration: the return to the launcher
      * relaunches from the last atexit handler to run. */
     openpete_launcher_return_arm(argc, argv);
+    /* Second: the thread-role exit report runs after every handler a mode
+     * registers later, including the modes that never reach openpete_run. */
+    op_role_report_arm();
     if (openpete_game_build_count == 0) {
         std::fprintf(stderr, "openpete: this executable links no game\n");
         return 1;

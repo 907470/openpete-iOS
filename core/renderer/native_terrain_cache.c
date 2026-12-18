@@ -41,9 +41,19 @@
 enum { TC_SITE_EDGE, TC_SITE_GROW, TC_SITE_CONS, TC_SITE_STORE, TC_SITE_RING, TC_SITE_HELD, TC_SITE_N };
 
 /* Colour/depth slots of a cell-record pipeline set. No FILL: cells are HP
- * faces, and the hole-fill backing is LP only. */
-enum { TC_CP_WORLD, TC_CP_MARK, TC_CP_ALPHA, TC_CP_ADD, TC_CP_SUB,
+ * faces, and the hole-fill backing is LP only. TC_CP_ALPHA + c is blend
+ * class c (k_tc_bl_mode). */
+enum { TC_CP_WORLD, TC_CP_MARK, TC_CP_ALPHA, TC_CP_ADD, TC_CP_SUB, TC_CP_QADD,
        TC_CP_PREPASS, TC_CP_KEY, TC_CP_N };
+
+/* The blend draw classes, the arenas OPTC_ARENA_ALPHA through
+ * OPTC_ARENA_QADD of every family in order (blend class c is arena class
+ * OPTC_ARENA_ALPHA + c and draw slot OPTC_DRAW_ALPHA + c), and the PSX
+ * semi-transparency equation each draws with: ABR 0 (B+F)/2, 1 B+F,
+ * 2 B-F, 3 B+F/4. Depth writes are off on every one. */
+enum { TC_BL_N = OPTC_ARENA_QADD - OPTC_ARENA_ALPHA + 1 };
+static const rhi_blend_mode k_tc_bl_mode[TC_BL_N] = {
+    RHI_BLEND_ALPHA, RHI_BLEND_ADD, RHI_BLEND_SUBTRACT, RHI_BLEND_ADD_QUARTER };
 
 typedef struct { uint32_t first, count; } tc_span;
 
@@ -134,7 +144,7 @@ typedef struct {
     float ofH[4];      /* ofx, ofy, H, poly-anim alpha */
     float aux[4];      /* near-plane view-Z, H_canon, env-anim colour alpha, fogscale */
     int32_t fog[4];    /* fogRefBase, gflags, cullRefS2, ot_terms */
-    float sdv[128][4]; /* per-tile scroll V offsets (lq, hqA, hqB, 0) */
+    float sdv[128][4]; /* per-tile scroll V offsets (lq, hqA, hqB, 1 + accumulator) */
     /* Portal inner-rim cull frames (portal_rim_classify mirror): the CPU's
      * double frames rounded to float. rim_cnt.x = plane count (0 = test
      * off). */
@@ -149,12 +159,10 @@ typedef struct {
     float   frim_nrm[6][4];
     float   frim_bbox[6][4];
     float   frim_pv[96][4];  /* vec2 array: std140 stride 16 */
-    /* HD texture-replacement fold: the continuous-fog ramp (ts, tb) +
-     * entry count/enable, then the entry table (4 vec4 per entry: page
-     * rect, atlas rect, fogA + filter class, fogB). Snapshotted from
-     * openpete_native_hdfold_table at frame_begin. */
+    /* HD texture-replacement fold: the continuous-fog ramp (ts, tb), the
+     * entry count and the enable, from openpete_native_hdfold_count at
+     * frame_begin. The entries ride set 4 (tc_hd_flush). */
     float   hd_lad[4];
-    float   hd_entry[OPENPETE_HDFOLD_MAX][16];
     /* Portal cover planes for the blended passes' fragment discard
      * (terrain.frag, portal_cover.glsl): active opening planes in screen
      * space. cov_poly holds one screen point per vec4 slot, 16 slots per
@@ -231,6 +239,10 @@ typedef struct {
      * this build's chunks. */
     uint32_t       mark_high[OPTC_ARENA_COUNT][TC_BUF_SLOTS];
     uint32_t       mark_pair[OPTC_ARENA_COUNT][TC_BUF_SLOTS];
+    /* The fold entries the build's sectors name: generation and count
+     * (openpete_native_hdfold_count); the present uploads that many. */
+    uint32_t       hd_gen;
+    int32_t        hd_n;
     tc_ranges      rl;                /* last: see tc_ranges */
 } tc_state;
 
@@ -264,16 +276,14 @@ typedef struct {
 typedef struct {
     rhi_pipeline *pipe_world;         /* opaque, plain                        */
     rhi_pipeline *pipe_world_mark;    /* opaque + stencil MARK (hole-fill on) */
-    rhi_pipeline *pipe_alpha;
-    rhi_pipeline *pipe_add;
-    rhi_pipeline *pipe_sub;
+    rhi_pipeline *pipe_bl[TC_BL_N];   /* the blend classes (k_tc_bl_mode)  */
     rhi_pipeline *pipe_fill;          /* stencil TEST_ZERO                    */
     rhi_pipeline *pipe_prepass;       /* pre-pass WORLD: footprint depth, packed depth blended into colour where it paints */
     rhi_pipeline *pipe_prepass_depth; /* pre-pass hole fill: depth only (colour off) */
     rhi_pipeline *pipe_key;           /* og OT-key emit (pass_sel 2)          */
     /* terrain_anim variants (binding-1 prev twin + vertex-stage lerp). */
     rhi_pipeline *pipe_a_world, *pipe_a_world_mark;
-    rhi_pipeline *pipe_a_alpha, *pipe_a_add, *pipe_a_sub;
+    rhi_pipeline *pipe_a_bl[TC_BL_N];
     rhi_pipeline *pipe_a_prepass, *pipe_a_prepass_depth, *pipe_a_key;
     rhi_pipeline *pipe_a_fill;        /* anim LP hole-fill: env-anim colour
                                        * sectors fill, poly-anim sectors do
@@ -281,7 +291,7 @@ typedef struct {
     /* terrain_near variants (binding-1 member-context twin + the vertex-stage
      * near-plane clip fan). Full set: near sectors carry every draw class. */
     rhi_pipeline *pipe_n_world, *pipe_n_world_mark;
-    rhi_pipeline *pipe_n_alpha, *pipe_n_add, *pipe_n_sub;
+    rhi_pipeline *pipe_n_bl[TC_BL_N];
     rhi_pipeline *pipe_n_fill, *pipe_n_prepass, *pipe_n_prepass_depth, *pipe_n_key;
     /* terrain_cells variants (instanced cell records): the near-variant
      * sectors' set (clip-fan stage) and the poly-anim sectors' set (lerp
@@ -320,6 +330,21 @@ static struct {
                                        * ranges                               */
     rhi_texture  *hd_dummy;           /* 1x1 stand-in for the set-4 atlas and
                                        * for the set-2 prop key image         */
+    /* The fold entry table at set 4 binding 1: TC_HD_SLICES slices of
+     * hd_cap entries, one per write, so a write never touches a slice an
+     * unretired frame bound (hd_slice_serial). hd_old holds the buffers
+     * growth replaced until their frames retire. */
+    rhi_buffer   *hd_buf;
+    uint32_t      hd_cap;             /* entries per slice                    */
+    uint32_t      hd_stride;          /* bytes per slice                      */
+    int           hd_cur;             /* the slice draws bind                 */
+    uint64_t      hd_slice_serial[4]; /* the last frame that bound each slice */
+    uint32_t      hd_w_gen, hd_w_epoch; /* what hd_cur holds                  */
+    int32_t       hd_w_n;             /* the state count written, -1 none      */
+    int           hd_avail;           /* the entries hd_cur holds              */
+    float       (*hd_tmp)[16];        /* the copy buffer, hd_cap entries      */
+    rhi_buffer   *hd_old[4];
+    uint64_t      hd_old_serial[4];
     _Atomic(tc_store *) prev_live;    /* previous-tick store (set 2, binding 1):
                                        * corner records and colour tables     */
     uint32_t      shadow_cap;         /* units prev_shadow holds (>= prev_cap) */
@@ -388,6 +413,8 @@ static struct {
                                        * flush or the retained draws bind a
                                        * never-written slot (all-zero sector
                                        * flags = every vertex killed). */
+    int          store_mode;          /* the store check's TC_STORE_* value + 1; 0 unread */
+    int          store_poisoned;      /* slots the last tc_store_poison overwrote */
     uint32_t      present_ctr;
     tc_defer      defer[TC_DEFER_MAX];
     int           defer_n;
@@ -469,7 +496,8 @@ static struct {
     _Atomic uint32_t bind_refusals;  /* refused set-2 binds (display thread counts) */
     uint32_t         bind_refusals_seen;
     /* ---- content estimate (openpete_tercache_set_content) ----
-     * est: the builder's per-arena estimate for the table being baked;
+     * est: the builder's per-arena estimate for the table being baked, 0
+     * for an arena the table's content leaves empty;
      * rz_est: the copy a level-edge request carries to the device thread,
      * written before the request's release store as rz_store_cap is.
      * The census keeps, per level, the estimate the level latched with,
@@ -543,6 +571,10 @@ static uint32_t tc_floor_cap(int arena)
     return OPTC_ARENA_IS_CELL(arena) ? 1024u : 16384u;
 }
 
+/* The capacity of an arena the content estimate leaves empty: one element,
+ * the least a device buffer holds, so the arena reserves no floor. */
+#define TC_EMPTY_CAP 1u
+
 /** @brief Return OPENPETE_TC_INITIAL_CAP, read once, or 0 when unset or not positive.
  * @return The vertex count. */
 static long tc_initial_cap_env(void)
@@ -564,7 +596,8 @@ static long tc_initial_cap_env(void)
  * binds after the vertex arenas do. A harness squeezes the primaries with
  * it so the growth path runs; growth steps are sized by it too. Without
  * it the size is the arena's content estimate (@p est,
- * openpete_tercache_set_content) raised to the floor, or the floor when no
+ * openpete_tercache_set_content) raised to the floor, TC_EMPTY_CAP when the
+ * estimate is 0 (the content leaves the arena empty), or the floor when no
  * estimate exists yet.
  * @param arena Arena index.
  * @param est The per-arena estimate, or NULL when none has been made.
@@ -577,6 +610,7 @@ static uint32_t tc_initial_cap(int arena, const uint32_t *est)
         return (uint32_t)ov;
     }
     const uint32_t f = tc_floor_cap(arena);
+    if (est && est[arena] == 0) return TC_EMPTY_CAP;
     return (est && est[arena] > f) ? est[arena] : f;
 }
 
@@ -805,6 +839,131 @@ static void tc_store_free(rhi_device *dev, tc_store *st)
     }
     free(st);
     atomic_fetch_sub_explicit(&s_tc.stores_alive, 1, memory_order_relaxed);
+}
+
+/* Fold table slices: one per write, enough that the slice a write takes
+ * was last bound RHI_FRAMES_IN_FLIGHT frames ago (one write per frame). */
+#define TC_HD_SLICES (RHI_FRAMES_IN_FLIGHT + 1)
+_Static_assert(TC_HD_SLICES <= 4, "terrain-cache fold table: hd_slice_serial holds 4 slices");
+/* The fold table's first capacity in entries; it doubles to fit. */
+#define TC_HD_CAP0 512u
+/* Bytes per fold entry: 4 vec4. */
+#define TC_HD_ENTRY_BYTES (16u * sizeof(float))
+
+/** @brief Replace the fold table buffer with one of `cap` entries per slice; the old one is destroyed once its frames retire.
+ *
+ * Device-owning thread. The new buffer holds no entries until the next
+ * tc_hd_flush writes them.
+ * @param dev Device.
+ * @param cap Entries per slice.
+ * @return 0, or -1 when the buffer, its copy buffer or a retire slot is
+ *         unavailable (the old buffer stays). */
+static int tc_hd_make(rhi_device *dev, uint32_t cap)
+{
+    int k = -1;
+    for (int i = 0; i < 4 && s_tc.hd_buf; i++) if (!s_tc.hd_old[i]) { k = i; break; }
+    if (s_tc.hd_buf && k < 0) return -1;
+    const uint32_t al = rhi_storage_offset_align(dev);
+    const uint32_t stride = (uint32_t)((cap * TC_HD_ENTRY_BYTES + al - 1u) / al * al);
+    float (*tmp)[16] = (float (*)[16])malloc((size_t)cap * TC_HD_ENTRY_BYTES);
+    rhi_buffer *b = tmp ? rhi_create_storage_buffer_device(dev, (size_t)stride * TC_HD_SLICES) : NULL;
+    if (!b) { free(tmp); return -1; }
+    if (s_tc.hd_buf) {
+        s_tc.hd_old[k] = s_tc.hd_buf;
+        s_tc.hd_old_serial[k] = rhi_frame_serial(dev);
+    }
+    free(s_tc.hd_tmp);
+    s_tc.hd_tmp = tmp;
+    s_tc.hd_buf = b;
+    s_tc.hd_cap = cap;
+    s_tc.hd_stride = stride;
+    s_tc.hd_cur = 0;
+    memset(s_tc.hd_slice_serial, 0, sizeof s_tc.hd_slice_serial);
+    s_tc.hd_w_n = -1;                         /* holds nothing */
+    return 0;
+}
+
+/** @brief Destroy the fold table buffers, the replaced ones included; shutdown only.
+ * @param dev Device. */
+static void tc_hd_free_all(rhi_device *dev)
+{
+    for (int i = 0; i < 4; i++) {
+        if (s_tc.hd_old[i]) rhi_destroy_buffer(dev, s_tc.hd_old[i]);
+        s_tc.hd_old[i] = NULL;
+    }
+    if (s_tc.hd_buf) rhi_destroy_buffer(dev, s_tc.hd_buf);
+    s_tc.hd_buf = NULL;
+    free(s_tc.hd_tmp);
+    s_tc.hd_tmp = NULL;
+    s_tc.hd_cap = 0;
+}
+
+/** @brief Destroy the replaced fold table buffers whose frames retired.
+ * @param fs The frame serial. */
+static void tc_hd_retire(uint64_t fs)
+{
+    for (int i = 0; i < 4; i++)
+        if (s_tc.hd_old[i] && s_tc.hd_old_serial[i] + RHI_FRAMES_IN_FLIGHT <= fs) {
+            rhi_destroy_buffer(s_tc.dev, s_tc.hd_old[i]);
+            s_tc.hd_old[i] = NULL;
+        }
+}
+
+/** @brief Grow the fold table to hold at least n entries per slice, doubling from its capacity.
+ * @param n The entries a slice must hold. */
+static void tc_hd_reserve(uint32_t n)
+{
+    if (n <= s_tc.hd_cap) return;
+    uint32_t cap = s_tc.hd_cap ? s_tc.hd_cap : TC_HD_CAP0;
+    while (cap < n) cap *= 2u;
+    (void)tc_hd_make(s_tc.dev, cap);
+}
+
+/** @brief Write a state's fold entries into the next slice and bind it, when that slice's frames retired.
+ *
+ * The first write after a (re)allocation uses the current slice, which no
+ * frame has read. A slice still in flight leaves the bound one as it is,
+ * and the next frame retries.
+ * @param fs The frame serial.
+ * @param n The state's entry count.
+ * @param gen The state's fold generation.
+ * @param ep The fold epoch. */
+static void tc_hd_write(uint64_t fs, int32_t n, uint32_t gen, uint32_t ep)
+{
+    const int k = s_tc.hd_w_n < 0 ? s_tc.hd_cur : (s_tc.hd_cur + 1) % TC_HD_SLICES;
+    if (s_tc.hd_slice_serial[k] != 0 && s_tc.hd_slice_serial[k] + RHI_FRAMES_IN_FLIGHT > fs)
+        return;
+    const int want = n < (int32_t)s_tc.hd_cap ? n : (int)s_tc.hd_cap;
+    const int got = s_tc.hd_tmp ? openpete_native_hdfold_read(gen, want, s_tc.hd_tmp) : 0;
+    if (got > 0)
+        rhi_update_buffer_range(s_tc.hd_buf, s_tc.hd_tmp, (size_t)k * s_tc.hd_stride,
+                                (size_t)got * TC_HD_ENTRY_BYTES);
+    s_tc.hd_cur = k;
+    s_tc.hd_w_n = n; s_tc.hd_w_gen = gen; s_tc.hd_w_epoch = ep;
+    s_tc.hd_avail = got;
+}
+
+/** @brief Bring the bound fold table slice up to the selected state's entries; once per frame, inside it.
+ *
+ * Destroys replaced buffers whose frames retired. When the state's
+ * generation, count or the fold epoch moved since the slice was written,
+ * grows the buffer to fit (doubling), copies the entries
+ * (openpete_native_hdfold_read) into the next slice and binds that one from
+ * now on. The slice bound this frame is stamped with the frame serial.
+ * @param fs The frame serial.
+ * @return The entries the bound slice holds of the state's count; fewer
+ *         only when the buffer could not grow. */
+static int tc_hd_flush(uint64_t fs)
+{
+    tc_hd_retire(fs);
+    const int32_t n = s_tc.sel.hd_n > 0 ? s_tc.sel.hd_n : 0;
+    const uint32_t gen = s_tc.sel.hd_gen, ep = openpete_native_hdfold_epoch();
+    if (n != s_tc.hd_w_n || gen != s_tc.hd_w_gen || ep != s_tc.hd_w_epoch) {
+        tc_hd_reserve((uint32_t)n);
+        tc_hd_write(fs, n, gen, ep);
+    }
+    s_tc.hd_slice_serial[s_tc.hd_cur] = fs;
+    return s_tc.hd_w_n < 0 ? 0 : s_tc.hd_avail;
 }
 
 /** @brief Free every buffer pair one arena owns and clear the pointers.
@@ -1078,7 +1237,7 @@ static const char *tc_vert_whole(int v)
 /** @brief Build one cell-record pipeline set, one pipeline per TC_CP_* slot.
  *
  * The slots share terrain.frag and depth test and differ as the world
- * pipelines do: stencil MARK, the three blend equations with depth writes
+ * pipelines do: stencil MARK, the four blend equations with depth writes
  * off, the depth prepass, and the OT-key emit. Cell records draw no hole
  * fill, so the set holds no colour-off prepass slot. Each create is
  * made now, or at the end of the open pipeline batch (tc_cell_pipes_ok
@@ -1099,9 +1258,10 @@ static void tc_make_cell_pipes(rhi_device *dev, int anim, rhi_pipeline *out[TC_C
     rhi_pipeline_desc d[TC_CP_N];
     for (int i = 0; i < TC_CP_N; i++) d[i] = base;
     d[TC_CP_MARK].stencil = RHI_STENCIL_MARK;
-    d[TC_CP_ALPHA].blend = RHI_BLEND_ALPHA;    d[TC_CP_ALPHA].depth_write_off = true;
-    d[TC_CP_ADD].blend   = RHI_BLEND_ADD;      d[TC_CP_ADD].depth_write_off = true;
-    d[TC_CP_SUB].blend   = RHI_BLEND_SUBTRACT; d[TC_CP_SUB].depth_write_off = true;
+    for (int c = 0; c < TC_BL_N; c++) {
+        d[TC_CP_ALPHA + c].blend = k_tc_bl_mode[c];
+        d[TC_CP_ALPHA + c].depth_write_off = true;
+    }
     d[TC_CP_PREPASS].frag_spv = "terrain_prepass_cutout.frag.spv";   /* colour = packed depth */
     d[TC_CP_PREPASS].blend = RHI_BLEND_ALPHA;
     d[TC_CP_PREPASS].depth_class = RHI_DEPTH_FORWARD;
@@ -1119,6 +1279,24 @@ static int tc_cell_pipes_ok(rhi_pipeline *const set[TC_CP_N])
     int ok = 1;
     for (int i = 0; i < TC_CP_N; i++) ok &= set[i] != NULL;
     return ok;
+}
+
+/** @brief Create one vertex family's blend-class pipelines from its world description.
+ *
+ * Each class takes the world state with its k_tc_bl_mode equation and
+ * depth writes off.
+ * @param dev Device.
+ * @param base The family's world pipeline description.
+ * @param out Receives the TC_BL_N pipelines; a failed slot is NULL. */
+static void tc_make_blend_pipes(rhi_device *dev, const rhi_pipeline_desc *base,
+                                rhi_pipeline *out[TC_BL_N])
+{
+    for (int c = 0; c < TC_BL_N; c++) {
+        rhi_pipeline_desc d = *base;
+        d.blend = k_tc_bl_mode[c];
+        d.depth_write_off = true;
+        tc_pipe(dev, &d, &out[c]);
+    }
 }
 
 /** @brief Create every terrain cache pipeline into a set: now, or at the end of the caller's open pipeline batch.
@@ -1142,12 +1320,7 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     tc_pipe(dev, &d, &ps->pipe_world);
     d = world_desc; d.stencil = RHI_STENCIL_MARK;
     tc_pipe(dev, &d, &ps->pipe_world_mark);
-    d = world_desc; d.blend = RHI_BLEND_ALPHA; d.depth_write_off = true;
-    tc_pipe(dev, &d, &ps->pipe_alpha);
-    d = world_desc; d.blend = RHI_BLEND_ADD; d.depth_write_off = true;
-    tc_pipe(dev, &d, &ps->pipe_add);
-    d = world_desc; d.blend = RHI_BLEND_SUBTRACT; d.depth_write_off = true;
-    tc_pipe(dev, &d, &ps->pipe_sub);
+    tc_make_blend_pipes(dev, &world_desc, ps->pipe_bl);
     d = world_desc; d.stencil = RHI_STENCIL_TEST_ZERO;
     tc_pipe(dev, &d, &ps->pipe_fill);
     /* Pre-pass pair: the WORLD faces write their footprint depth and blend
@@ -1179,12 +1352,7 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     tc_pipe(dev, &d, &ps->pipe_a_world);
     d = anim_desc; d.stencil = RHI_STENCIL_MARK;
     tc_pipe(dev, &d, &ps->pipe_a_world_mark);
-    d = anim_desc; d.blend = RHI_BLEND_ALPHA; d.depth_write_off = true;
-    tc_pipe(dev, &d, &ps->pipe_a_alpha);
-    d = anim_desc; d.blend = RHI_BLEND_ADD; d.depth_write_off = true;
-    tc_pipe(dev, &d, &ps->pipe_a_add);
-    d = anim_desc; d.blend = RHI_BLEND_SUBTRACT; d.depth_write_off = true;
-    tc_pipe(dev, &d, &ps->pipe_a_sub);
+    tc_make_blend_pipes(dev, &anim_desc, ps->pipe_a_bl);
     d = anim_desc; d.frag_spv = "terrain_prepass_cutout.frag.spv";
     d.blend = RHI_BLEND_ALPHA; d.depth_class = RHI_DEPTH_FORWARD;
     tc_pipe(dev, &d, &ps->pipe_a_prepass);
@@ -1211,12 +1379,7 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     tc_pipe(dev, &d, &ps->pipe_n_world);
     d = near_desc; d.stencil = RHI_STENCIL_MARK;
     tc_pipe(dev, &d, &ps->pipe_n_world_mark);
-    d = near_desc; d.blend = RHI_BLEND_ALPHA; d.depth_write_off = true;
-    tc_pipe(dev, &d, &ps->pipe_n_alpha);
-    d = near_desc; d.blend = RHI_BLEND_ADD; d.depth_write_off = true;
-    tc_pipe(dev, &d, &ps->pipe_n_add);
-    d = near_desc; d.blend = RHI_BLEND_SUBTRACT; d.depth_write_off = true;
-    tc_pipe(dev, &d, &ps->pipe_n_sub);
+    tc_make_blend_pipes(dev, &near_desc, ps->pipe_n_bl);
     d = near_desc; d.stencil = RHI_STENCIL_TEST_ZERO;
     tc_pipe(dev, &d, &ps->pipe_n_fill);
     d = near_desc; d.frag_spv = "terrain_prepass_cutout.frag.spv";
@@ -1232,6 +1395,51 @@ static void tc_make_pipes(rhi_device *dev, tc_pipe_set *ps)
     /* Cell-record variants: the same states over the instanced cell stages. */
     tc_make_cell_pipes(dev, 0, ps->pipe_cn);
     tc_make_cell_pipes(dev, 1, ps->pipe_ca);
+}
+
+/** @brief Report whether every blend-class pipeline of the plain, anim and near families built.
+ *
+ * @param ps The set tc_make_pipes filled.
+ * @return 1 when every one holds a pipeline, else 0. */
+static int tc_blend_pipes_ok(const tc_pipe_set *ps)
+{
+    int ok = 1;
+    for (int c = 0; c < TC_BL_N; c++)
+        ok &= ps->pipe_bl[c] != NULL && ps->pipe_a_bl[c] != NULL && ps->pipe_n_bl[c] != NULL;
+    return ok;
+}
+
+/** @brief Destroy the pipelines of a run; a NULL member is skipped.
+ *
+ * @param dev Device.
+ * @param p The pipelines.
+ * @param n Their count. */
+static void tc_destroy_pipe_run(rhi_device *dev, rhi_pipeline *const *p, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (p[i]) rhi_destroy_pipeline(dev, p[i]);
+}
+
+/** @brief Destroy every pipeline of a set tc_make_pipes filled; a NULL member is skipped.
+ *
+ * @param dev Device.
+ * @param ps The set. */
+static void tc_destroy_pipes(rhi_device *dev, const tc_pipe_set *ps)
+{
+    rhi_pipeline *const named[] = {
+        ps->pipe_world, ps->pipe_world_mark, ps->pipe_fill, ps->pipe_prepass,
+        ps->pipe_prepass_depth, ps->pipe_key,
+        ps->pipe_a_world, ps->pipe_a_world_mark, ps->pipe_a_prepass,
+        ps->pipe_a_prepass_depth, ps->pipe_a_key, ps->pipe_a_fill,
+        ps->pipe_n_world, ps->pipe_n_world_mark, ps->pipe_n_fill, ps->pipe_n_prepass,
+        ps->pipe_n_prepass_depth, ps->pipe_n_key,
+    };
+    tc_destroy_pipe_run(dev, named, (int)(sizeof(named) / sizeof(named[0])));
+    tc_destroy_pipe_run(dev, ps->pipe_bl, TC_BL_N);
+    tc_destroy_pipe_run(dev, ps->pipe_a_bl, TC_BL_N);
+    tc_destroy_pipe_run(dev, ps->pipe_n_bl, TC_BL_N);
+    tc_destroy_pipe_run(dev, ps->pipe_cn, TC_CP_N);
+    tc_destroy_pipe_run(dev, ps->pipe_ca, TC_CP_N);
 }
 
 void openpete_tercache_describe(rhi_device *dev)
@@ -1251,14 +1459,12 @@ int openpete_tercache_init(rhi_device *dev, void (*batch)(int open))
     if (batch) batch(0);
     const int cells_ok = tc_cell_pipes_ok(s_tc.ps.pipe_cn) & tc_cell_pipes_ok(s_tc.ps.pipe_ca);
 
-    int ok = cells_ok && s_tc.ps.pipe_world && s_tc.ps.pipe_world_mark && s_tc.ps.pipe_alpha &&
-             s_tc.ps.pipe_add && s_tc.ps.pipe_sub && s_tc.ps.pipe_fill && s_tc.ps.pipe_prepass &&
+    int ok = cells_ok && tc_blend_pipes_ok(&s_tc.ps) &&
+             s_tc.ps.pipe_world && s_tc.ps.pipe_world_mark && s_tc.ps.pipe_fill && s_tc.ps.pipe_prepass &&
              s_tc.ps.pipe_prepass_depth && s_tc.ps.pipe_key &&
-             s_tc.ps.pipe_a_world && s_tc.ps.pipe_a_world_mark && s_tc.ps.pipe_a_alpha &&
-             s_tc.ps.pipe_a_add && s_tc.ps.pipe_a_sub && s_tc.ps.pipe_a_prepass &&
+             s_tc.ps.pipe_a_world && s_tc.ps.pipe_a_world_mark && s_tc.ps.pipe_a_prepass &&
              s_tc.ps.pipe_a_prepass_depth && s_tc.ps.pipe_a_key && s_tc.ps.pipe_a_fill &&
-             s_tc.ps.pipe_n_world && s_tc.ps.pipe_n_world_mark && s_tc.ps.pipe_n_alpha &&
-             s_tc.ps.pipe_n_add && s_tc.ps.pipe_n_sub && s_tc.ps.pipe_n_fill &&
+             s_tc.ps.pipe_n_world && s_tc.ps.pipe_n_world_mark && s_tc.ps.pipe_n_fill &&
              s_tc.ps.pipe_n_prepass && s_tc.ps.pipe_n_prepass_depth && s_tc.ps.pipe_n_key;
     /* No level has loaded yet, so every arena starts at the floor; the
      * first latch posts the replacement sized from the level's content. */
@@ -1287,6 +1493,12 @@ int openpete_tercache_init(rhi_device *dev, void (*batch)(int open))
      * first build, which may run on the thread that runs the guest. */
     s_tc.ubo = rhi_create_ubo(dev, (uint32_t)TC_UBO_BLOCK, 2);
     if (!s_tc.ubo) return 0;
+    if (tc_hd_make(dev, TC_HD_CAP0) != 0) {
+        fprintf(stderr, "[ter-gpu] init failed (fold table) - "
+                        "terrain cache disabled, CPU path stays\n");
+        openpete_tercache_shutdown(dev);
+        return 0;
+    }
     s_tc.prev_cap = tc_prev_cap_init();
     tc_store *st = tc_store_make(dev, s_tc.prev_cap);
     atomic_store_explicit(&s_tc.prev_live, st, memory_order_release);
@@ -1368,24 +1580,9 @@ void openpete_tercache_shutdown(rhi_device *dev)
     if (s_tc.hd_dummy) { rhi_destroy_texture(dev, s_tc.hd_dummy); s_tc.hd_dummy = NULL; }
     tc_rb_free(dev);
     for (int a = 0; a < OPTC_ARENA_COUNT; a++) tc_arena_free_all(dev, a);
-    rhi_pipeline **const named[] = {
-        &s_tc.ps.pipe_world, &s_tc.ps.pipe_world_mark, &s_tc.ps.pipe_alpha, &s_tc.ps.pipe_add,
-        &s_tc.ps.pipe_sub, &s_tc.ps.pipe_fill, &s_tc.ps.pipe_prepass, &s_tc.ps.pipe_key,
-        &s_tc.ps.pipe_a_world, &s_tc.ps.pipe_a_world_mark, &s_tc.ps.pipe_a_alpha,
-        &s_tc.ps.pipe_a_add, &s_tc.ps.pipe_a_sub, &s_tc.ps.pipe_a_prepass, &s_tc.ps.pipe_a_key,
-        &s_tc.ps.pipe_a_fill,
-        &s_tc.ps.pipe_n_world, &s_tc.ps.pipe_n_world_mark, &s_tc.ps.pipe_n_alpha,
-        &s_tc.ps.pipe_n_add, &s_tc.ps.pipe_n_sub, &s_tc.ps.pipe_n_fill, &s_tc.ps.pipe_n_prepass,
-        &s_tc.ps.pipe_n_key,
-        &s_tc.ps.pipe_prepass_depth, &s_tc.ps.pipe_a_prepass_depth, &s_tc.ps.pipe_n_prepass_depth,
-    };
-    for (size_t i = 0; i < sizeof(named) / sizeof(named[0]); i++)
-        if (*named[i]) rhi_destroy_pipeline(dev, *named[i]);
-    for (int i = 0; i < TC_CP_N; i++) {
-        if (s_tc.ps.pipe_cn[i]) rhi_destroy_pipeline(dev, s_tc.ps.pipe_cn[i]);
-        if (s_tc.ps.pipe_ca[i]) rhi_destroy_pipeline(dev, s_tc.ps.pipe_ca[i]);
-    }
+    tc_destroy_pipes(dev, &s_tc.ps);
     if (s_tc.ubo)             rhi_destroy_ubo(dev, s_tc.ubo);
+    tc_hd_free_all(dev);
     tc_store_free(dev, atomic_load_explicit(&s_tc.prev_live, memory_order_relaxed));
     tc_store_free(dev, s_tc.prev_new);
     tc_store_free(dev, s_tc.rz_store);
@@ -3139,9 +3336,21 @@ void openpete_tercache_set_content(int level_id, const openpete_tercache_content
     for (int k = 0; k < OPTC_CLASS_COUNT - 1; k++)
         e[OPTC_ARENA_CELL_ANIM_BASE + k] = c->ca_r[k] + (D - 1u) * c->ca_roll_r[k];
     e[OPTC_ARENA_CN_OPAQUE] = 2u * c->cell_r / N;
+    /* An arena holds content when its family's source counts are nonzero.
+     * The near and near-cell figures divide by N and can round a nonzero
+     * count to 0, so emptiness reads the counts, never the quotient. A
+     * near-cell blend arena has no estimate of its own: its records come
+     * from HP faces of its class, which plain_v and anim_v count. */
+    uint8_t has[OPTC_ARENA_COUNT];
+    for (int a = 0; a < OPTC_ARENA_COUNT; a++) has[a] = e[a] != 0;
+    for (int k = 0; k < OPTC_CLASS_COUNT; k++)
+        has[OPTC_ARENA_NEAR_BASE + k] = (c->plain_v[k] | c->anim_v[k]) != 0;
+    has[OPTC_ARENA_CN_OPAQUE] = c->cell_r != 0;
+    for (int k = 1; k < OPTC_CLASS_COUNT - 1; k++)
+        has[OPTC_ARENA_CELL_NEAR_BASE + k] = c->cell_r != 0 && (c->plain_v[k] | c->anim_v[k]) != 0;
     for (int a = 0; a < OPTC_ARENA_COUNT; a++) {
         const uint32_t f = tc_floor_cap(a), v = tc_est_sat(e[a]);
-        s_tc.est[a] = v > f ? v : f;
+        s_tc.est[a] = !has[a] ? 0u : v > f ? v : f;
     }
     s_tc.est_prev = D * (c->prev_rec + c->split_anim_units) + c->coltab_units + c->split_units
                   + c->ring_units;
@@ -3389,12 +3598,13 @@ static void tc_globals_f32(tc_globals_ubo *gu, const openpete_tercache_globals *
     for (int i = 0; i < 96; i++) tc_f32_copy(gu->frim_pv[i], g->rim_pv[i], 2);
 }
 
-/** @brief Pack published globals into the std140 globals block: the matrix, the camera and projection fields, fog and flag words, scroll offsets, rim and cover planes, and the HD-fold table when asked.
+/** @brief Pack published globals into the std140 globals block: the matrix, the camera and projection fields, fog and flag words, scroll offsets, rim and cover planes, and the HD-fold count and ramp when asked.
  *
  * @param gu The block; zeroed here.
  * @param g The published globals.
- * @param hdfold 1 to snapshot the HD-fold entry table and ramp, 0 to leave them zero (no fold entry). */
-static void tc_globals_pack(tc_globals_ubo *gu, const openpete_tercache_globals *g, int hdfold)
+ * @param T The state whose fold generation and count to record, or NULL
+ *        to leave the fold zero (no fold entry). */
+static void tc_globals_pack(tc_globals_ubo *gu, const openpete_tercache_globals *g, tc_state *T)
 {
     memset(gu, 0, sizeof(*gu));
     for (int k = 0; k < 3; k++) {
@@ -3412,15 +3622,17 @@ static void tc_globals_pack(tc_globals_ubo *gu, const openpete_tercache_globals 
     memcpy(gu->sdv, g->scroll_dv, sizeof(gu->sdv));
     memcpy(gu->sdvc, g->scroll_dvc, sizeof(gu->sdvc));
     gu->rim_cnt[0]  = g->rim_n;
-    if (hdfold) {   /* HD-fold entry table + continuous-fog ramp (level-lifetime state,
-         * snapshotted per build like the rest of the globals). */
-        int n = 0; float lad[2];
-        const void *tab = openpete_native_hdfold_table(&n, lad);
+    if (T) {   /* HD-fold count + continuous-fog ramp (level-lifetime state,
+         * snapshotted per build like the rest of the globals); the present
+         * uploads the build's entries (tc_hd_flush). */
+        float lad[2];
+        uint32_t gen = 0;
+        const int n = openpete_native_hdfold_count(&gen, lad);
         gu->hd_lad[0] = lad[0]; gu->hd_lad[1] = lad[1];
         gu->hd_lad[2] = (float)n;
         gu->hd_lad[3] = n > 0 ? 1.0f : 0.0f;
-        if (n > 0)
-            memcpy(gu->hd_entry, tab, (size_t)n * sizeof(gu->hd_entry[0]));
+        T->hd_gen = gen;
+        T->hd_n = n;
     }
     gu->cov_cnt[0]   = g->cov_n;
     gu->cov_cnt[1]   = g->cov_blend;
@@ -3484,7 +3696,7 @@ void openpete_tercache_frame_begin(const openpete_tercache_globals *g,
      * draw (inside the frame, current slot only). */
     tc_state *T = tc_begin_state(stamp, immediate);
     tc_globals_ubo *gu = &T->g;
-    tc_globals_pack(gu, g, 1);
+    tc_globals_pack(gu, g, T);
 
     /* reset sector flags; origins are rewritten by sector_set */
     for (int i = 0; i < OPTC_SLOTS; i++) T->sec[i].o[3] = 0.0f;
@@ -3506,6 +3718,7 @@ void openpete_tercache_frame_skip(uint32_t stamp, int immediate)
     tc_store_adopt();
     tc_state *T = tc_begin_state(stamp, immediate);
     memset(&T->g, 0, sizeof(T->g));
+    T->hd_n = 0;
     for (int i = 0; i < OPTC_SLOTS; i++) T->sec[i].o[3] = 0.0f;
     T->rl.n = -1;                         /* no range list until the commit */
     tc_state_mark(T);
@@ -3920,12 +4133,12 @@ static void tc_draw_anim(rhi_pipeline *p, int arena, int pass_sel,
  * mat_pass 0, keeping the faces of class 0 and of every class that resolved
  * to stock.
  *
- * The world, fill, alpha, add and subtract colour slots take part, the blend
+ * The world, fill, alpha, add, subtract and quarter-add colour slots take part, the blend
  * arenas included: each runs its stock pass, then one pass per resolved
  * member. The depth prepass and key slots draw every face. */
 
 void *openpete_tercache_material_pipe(void **pslot, int variant, int slot,
-                                      const uint32_t *frag, size_t frag_words,
+                                      const uint32_t *frag, size_t frag_words, uint64_t frag_hash,
                                       const char *owner, int mat_index, int chain_module,
                                       unsigned generation)
 {
@@ -3944,15 +4157,15 @@ void *openpete_tercache_material_pipe(void **pslot, int variant, int slot,
     d.terrain_cells = (variant >= 3);
     d.tex_ssbo_set2 = true;   /* the stock layout: the cache binds set 2 once per draw */
     d.push_const_size = sizeof(tc_pc);
+    d.frag_words_hash = frag_hash;
     switch (slot) {
         case 1: d.stencil = RHI_STENCIL_MARK; break;
         case 2: d.stencil = RHI_STENCIL_TEST_ZERO; break;
         /* A material inherits its group's compositing, so a blend slot's
          * pipeline differs from the stock one only in the fragment
          * stage - same equation, same depth-write rule. */
-        case 3: d.blend = RHI_BLEND_ALPHA;    d.depth_write_off = true; break;
-        case 4: d.blend = RHI_BLEND_ADD;      d.depth_write_off = true; break;
-        case 5: d.blend = RHI_BLEND_SUBTRACT; d.depth_write_off = true; break;
+        case 3: case 4: case 5: case 6:
+            d.blend = k_tc_bl_mode[slot - 3]; d.depth_write_off = true; break;
         default: break;
     }
     const openpete_lazy_ref ref = {
@@ -3987,7 +4200,7 @@ void *openpete_tercache_material_pipe(void **pslot, int variant, int slot,
  * @param variant Vertex variant: 0 plain, 1 anim, 2 near, 3 anim cells,
  *        4 near cells.
  * @param slot Colour slot: 0 world, 1 world with stencil mark, 2 fill,
- *        3 alpha, 4 add, 5 subtract.
+ *        3 + blend class (3 alpha, 4 add, 5 subtract, 6 quarter-add).
  * @param stock Stock pipeline for the fallback, or NULL when no arena of
  *        this flavour draws in this slot.
  * @return 1 when a pipeline is bound, 0 when nothing is to be drawn. */
@@ -4000,8 +4213,8 @@ static int tc_bind_material(int bucket, int variant, int slot,
         goto draw_stock;
     rhi_pipe_site_visit(RHI_PIPE_SITE_TERRAIN_MATERIAL, 1);
     if (!openpete_tercache_material_pipe(mg.pipeline_slot, variant, slot, mg.frag_spv,
-                                         mg.frag_words, mg.owner, mg.index, mg.chain_module,
-                                         mg.generation))
+                                         mg.frag_words, mg.frag_hash, mg.owner, mg.index,
+                                         mg.chain_module, mg.generation))
         goto draw_stock;
     {
         if (!openpete_native_material_ubo()) goto draw_stock;   /* no uniform source yet */
@@ -4058,9 +4271,8 @@ static void tc_draw_material_world(int bucket, int slot, int use_mark,
 /** @brief Draw one blend class's arenas of all five vertex variants for one material pass.
  *
  * @param bucket Terrain material pass id.
- * @param slot Colour slot (3 alpha, 4 add, 5 subtract).
- * @param cls Blend arena class: OPTC_ARENA_ALPHA, OPTC_ARENA_ADD or
- *        OPTC_ARENA_SUB.
+ * @param slot Colour slot (3 alpha, 4 add, 5 subtract, 6 quarter-add).
+ * @param cls Blend arena class: OPTC_ARENA_ALPHA through OPTC_ARENA_QADD.
  * @param s_plain Stock pipeline of the plain arena.
  * @param s_anim Stock pipeline of the anim arena.
  * @param s_near Stock pipeline of the near arena.
@@ -4109,21 +4321,13 @@ static void tc_draw_material_passes(int which, const int *buckets, int bn,
         case OPTC_DRAW_WORLD:
             tc_draw_material_world(b, use_mark ? 1 : 0, use_mark, clip);
             break;
-        case OPTC_DRAW_ALPHA:
-            tc_draw_material_blend(b, 3, OPTC_ARENA_ALPHA,
-                                   s_tc.ps.pipe_alpha, s_tc.ps.pipe_a_alpha,
-                                   s_tc.ps.pipe_n_alpha, clip);
+        case OPTC_DRAW_ALPHA: case OPTC_DRAW_ADD: case OPTC_DRAW_SUB: case OPTC_DRAW_QADD: {
+            const int c = which - OPTC_DRAW_ALPHA;
+            tc_draw_material_blend(b, 3 + c, OPTC_ARENA_ALPHA + c,
+                                   s_tc.ps.pipe_bl[c], s_tc.ps.pipe_a_bl[c],
+                                   s_tc.ps.pipe_n_bl[c], clip);
             break;
-        case OPTC_DRAW_ADD:
-            tc_draw_material_blend(b, 4, OPTC_ARENA_ADD,
-                                   s_tc.ps.pipe_add, s_tc.ps.pipe_a_add,
-                                   s_tc.ps.pipe_n_add, clip);
-            break;
-        case OPTC_DRAW_SUB:
-            tc_draw_material_blend(b, 5, OPTC_ARENA_SUB,
-                                   s_tc.ps.pipe_sub, s_tc.ps.pipe_a_sub,
-                                   s_tc.ps.pipe_n_sub, clip);
-            break;
+        }
         case OPTC_DRAW_FILL:
             if (tc_bind_material(b, 0, 2, s_tc.ps.pipe_fill))
                 tc_draw_arena(OPTC_ARENA_LP,   1, clip);
@@ -4137,6 +4341,61 @@ static void tc_draw_material_passes(int which, const int *buckets, int bn,
     }
 }
 
+/* OPENPETE_TERRAIN_STORE_CHECK (diagnostic, unregistered): the store-read
+ * check of tests/harness/check_terrain_store_reads.sh. TC_STORE_SHIPPED (1)
+ * and TC_STORE_CONTROL (2) both poison the bound state (tc_store_poison) and
+ * make the readback record each vertex's store reads (terrain.vert rb_store)
+ * in place of its position and key, through the shipped stage or through
+ * its TERRAIN_FETCH_FIRST control. */
+enum { TC_STORE_OFF, TC_STORE_SHIPPED, TC_STORE_CONTROL };
+
+/* The value an undrawn slot's colour-table and ring units are poisoned
+ * with: no unit of the store, and not OPTC_PREV_REC_NONE, which the stage's
+ * own guards test for and so would hide a read made before the sector
+ * test. */
+#define TC_STORE_POISON 0xFFFFFFFEu
+
+/** @brief Return the store check's mode, latched at the first call.
+ *
+ * A stage that reads the store through a poisoned unit reads far past its
+ * end, which can lose a hardware device, so any device but a software
+ * rasterizer is refused: the mode is off and one line says so.
+ * @return A TC_STORE_* value. */
+static int tc_store_check(void)
+{
+    if (s_tc.store_mode) return s_tc.store_mode - 1;
+    const char *e = op_envrow_get("OPENPETE_TERRAIN_STORE_CHECK");
+    int mode = !e ? TC_STORE_OFF : *e == '1' ? TC_STORE_SHIPPED : *e == '2' ? TC_STORE_CONTROL
+                                                                             : TC_STORE_OFF;
+    if (mode != TC_STORE_OFF && !rhi_device_is_software(s_tc.dev)) {
+        fprintf(stderr, "[tc-store] refused: OPENPETE_TERRAIN_STORE_CHECK runs on a software "
+                        "rasterizer only\n");
+        mode = TC_STORE_OFF;
+    }
+    s_tc.store_mode = mode + 1;
+    return mode;
+}
+
+/** @brief Overwrite the colour-table and ring units of every undrawn slot of the selected state with TC_STORE_POISON.
+ *
+ * The selected state is the present's own copy, so no retained state
+ * changes. Does nothing unless the store check runs. */
+static void tc_store_poison(void)
+{
+    if (tc_store_check() == TC_STORE_OFF) return;
+    const uint32_t poison = TC_STORE_POISON;
+    int n = 0;
+    for (int i = 0; i < OPTC_SLOTS; i++) {
+        uint32_t sf;
+        memcpy(&sf, &s_tc.sel.sec[i].o[3], sizeof sf);
+        if (sf & OPTC_SF_DRAWN) continue;
+        memcpy(&s_tc.sel.sec[i].gp[3], &poison, sizeof poison);
+        memcpy(&s_tc.sel.sec[i].gq[3], &poison, sizeof poison);
+        n++;
+    }
+    s_tc.store_poisoned = n;
+}
+
 /** @brief Write the selected state into this rhi frame's UBO ring slot on the frame's first terrain draw.
  *
  * One selection can render across several rhi frames (ubo_flush_serial), so
@@ -4147,6 +4406,9 @@ static void tc_ubo_flush_frame(void)
     const int snap_now = openpete_native_vertex_snap_present();   /* 0 or 1 */
     const uint64_t fs = rhi_frame_serial(s_tc.dev);
     if (s_tc.ubo_flush_serial == fs) return;
+    const int hd_avail = tc_hd_flush(fs);
+    if ((float)hd_avail < s_tc.sel.g.hd_lad[2]) s_tc.sel.g.hd_lad[2] = (float)hd_avail;
+    tc_store_poison();
     rhi_ubo_write(s_tc.ubo, 0, &s_tc.sel.g, sizeof(s_tc.sel.g));
     rhi_ubo_write(s_tc.ubo, 1, s_tc.sel.sec, sizeof(s_tc.sel.sec));
     s_tc.ubo_flush_serial = fs;
@@ -4159,9 +4421,25 @@ static void tc_ubo_flush_frame(void)
 static const char *tc_zone_name(int which)
 {
     static const char *k_zone[] = { "ter.world", "ter.alpha", "ter.add",
-                                    "ter.sub", "ter.fill", "ter.prepass",
+                                    "ter.sub", "ter.qadd", "ter.fill", "ter.prepass",
                                     "ter.prepass_depth", "ter.key" };
     return (which >= 0 && which <= OPTC_DRAW_KEY) ? k_zone[which] : "ter.gpu";
+}
+
+/** @brief Draw one blend class's stock arenas of all five vertex variants, the plain pipeline bound by the caller.
+ *
+ * The plain arena, then the anim, anim-cell, near and near-cell twins,
+ * each through its family's pipeline of the class.
+ * @param c Blend class, 0 to TC_BL_N - 1 (k_tc_bl_mode).
+ * @param clip Clip mapping for the draw target. */
+static void tc_draw_blend_class(int c, const openpete_tercache_clip *clip)
+{
+    const int cls = OPTC_ARENA_ALPHA + c;
+    tc_draw_arena(cls, 0, clip);
+    tc_draw_anim(s_tc.ps.pipe_a_bl[c], OPTC_ARENA_ANIM_BASE + cls, 0, clip);
+    tc_draw_anim(s_tc.ps.pipe_ca[TC_CP_ALPHA + c], OPTC_ARENA_CELL_ANIM_BASE + cls, 0, clip);
+    tc_draw_anim(s_tc.ps.pipe_n_bl[c], OPTC_ARENA_NEAR_BASE + cls, 0, clip);
+    tc_draw_anim(s_tc.ps.pipe_cn[TC_CP_ALPHA + c], OPTC_ARENA_CELL_NEAR_BASE + cls, 0, clip);
 }
 
 /** @brief Bind the scene's key-contest images at the sets terrain.frag declares.
@@ -4205,7 +4483,11 @@ static int tc_bind_draw_inputs(rhi_texture *vram, const openpete_tercache_keys *
     }
     rhi_texture *at = openpete_native_hdfold_atlas();
     if (!at) at = s_tc.hd_dummy;
-    if (at) rhi_bind_texture_set(s_tc.dev, at, 4);
+    if (rhi_bind_texture_storage(s_tc.dev, at, s_tc.hd_buf, s_tc.hd_stride, 4,
+                                 (uint32_t)s_tc.hd_cur * s_tc.hd_stride) != 0) {
+        atomic_fetch_add_explicit(&s_tc.bind_refusals, 1u, memory_order_relaxed);
+        return -1;
+    }
     rhi_ubo_bind_at(s_tc.dev, s_tc.ubo, 5, 0);
     rhi_ubo_bind_at(s_tc.dev, s_tc.ubo, 6, 1);
     return 0;
@@ -4219,9 +4501,8 @@ void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
     rhi_pipeline *p = NULL;
     switch (which) {
         case OPTC_DRAW_WORLD:   p = use_mark ? s_tc.ps.pipe_world_mark : s_tc.ps.pipe_world; break;
-        case OPTC_DRAW_ALPHA:   p = s_tc.ps.pipe_alpha;   break;
-        case OPTC_DRAW_ADD:     p = s_tc.ps.pipe_add;     break;
-        case OPTC_DRAW_SUB:     p = s_tc.ps.pipe_sub;     break;
+        case OPTC_DRAW_ALPHA: case OPTC_DRAW_ADD: case OPTC_DRAW_SUB: case OPTC_DRAW_QADD:
+            p = s_tc.ps.pipe_bl[which - OPTC_DRAW_ALPHA]; break;
         case OPTC_DRAW_FILL:    p = s_tc.ps.pipe_fill;    break;
         case OPTC_DRAW_PREPASS: p = s_tc.ps.pipe_prepass; break;
         case OPTC_DRAW_PREPASS_DEPTH: p = s_tc.ps.pipe_prepass_depth; break;
@@ -4265,26 +4546,8 @@ void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
             tc_draw_anim(use_mark ? s_tc.ps.pipe_n_world_mark : s_tc.ps.pipe_n_world,
                          OPTC_ARENA_N_LP,     0, clip);
             break;
-        case OPTC_DRAW_ALPHA:
-            tc_draw_arena(OPTC_ARENA_ALPHA, 0, clip);
-            tc_draw_anim(s_tc.ps.pipe_a_alpha, OPTC_ARENA_A_ALPHA, 0, clip);
-            tc_draw_anim(s_tc.ps.pipe_ca[TC_CP_ALPHA], OPTC_ARENA_CA_ALPHA, 0, clip);
-            tc_draw_anim(s_tc.ps.pipe_n_alpha, OPTC_ARENA_N_ALPHA, 0, clip);
-            tc_draw_anim(s_tc.ps.pipe_cn[TC_CP_ALPHA], OPTC_ARENA_CN_ALPHA, 0, clip);
-            break;
-        case OPTC_DRAW_ADD:
-            tc_draw_arena(OPTC_ARENA_ADD,   0, clip);
-            tc_draw_anim(s_tc.ps.pipe_a_add, OPTC_ARENA_A_ADD, 0, clip);
-            tc_draw_anim(s_tc.ps.pipe_ca[TC_CP_ADD], OPTC_ARENA_CA_ADD, 0, clip);
-            tc_draw_anim(s_tc.ps.pipe_n_add, OPTC_ARENA_N_ADD, 0, clip);
-            tc_draw_anim(s_tc.ps.pipe_cn[TC_CP_ADD], OPTC_ARENA_CN_ADD, 0, clip);
-            break;
-        case OPTC_DRAW_SUB:
-            tc_draw_arena(OPTC_ARENA_SUB,   0, clip);
-            tc_draw_anim(s_tc.ps.pipe_a_sub, OPTC_ARENA_A_SUB, 0, clip);
-            tc_draw_anim(s_tc.ps.pipe_ca[TC_CP_SUB], OPTC_ARENA_CA_SUB, 0, clip);
-            tc_draw_anim(s_tc.ps.pipe_n_sub, OPTC_ARENA_N_SUB, 0, clip);
-            tc_draw_anim(s_tc.ps.pipe_cn[TC_CP_SUB], OPTC_ARENA_CN_SUB, 0, clip);
+        case OPTC_DRAW_ALPHA: case OPTC_DRAW_ADD: case OPTC_DRAW_SUB: case OPTC_DRAW_QADD:
+            tc_draw_blend_class(which - OPTC_DRAW_ALPHA, clip);
             break;
         case OPTC_DRAW_FILL:
             /* LP only: poly-anim sectors never backstop-fill (their
@@ -4336,16 +4599,23 @@ void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
  * stage of each family draws every drawn vertex of the selected state as a
  * point at a pixel its element addresses (terrain.vert rb_emit), once with
  * its gl_Position bits and once with its readback key, into one RGBA32_UINT
- * target the harness pairs on the host (tools/terrain_readback.py). */
+ * target the harness pairs on the host (tools/terrain_readback.py). Under
+ * OPENPETE_TERRAIN_STORE_CHECK (tc_store_check) the one draw writes the
+ * vertex's store-read record to the key's pixel instead. */
 
 /* The TERRAIN_READBACK stages per arena family (k_tc_vert order): row 0 on
- * the shipped stage, row 1 on the TERRAIN_SECDELTA control. */
-static const char *const k_tc_vert_rb[2][OPENPETE_MATERIAL_TER_VARIANTS] = {
+ * the shipped stage, row 1 on the TERRAIN_SECDELTA control, row 2 on the
+ * TERRAIN_FETCH_FIRST control (the plain stage fetches nothing ahead of the
+ * sector test and has no such twin). */
+enum { TC_RB_ROW_SHIPPED, TC_RB_ROW_SECDELTA, TC_RB_ROW_FETCH_FIRST, TC_RB_ROWS };
+static const char *const k_tc_vert_rb[TC_RB_ROWS][OPENPETE_MATERIAL_TER_VARIANTS] = {
     { "terrain_rb.vert.spv", "terrain_anim_rb.vert.spv", "terrain_near_rb.vert.spv",
       "terrain_cells_anim_rb.vert.spv", "terrain_cells_near_rb.vert.spv" },
     { "terrain_ctlrb.vert.spv", "terrain_anim_ctlrb.vert.spv",
       "terrain_near_ctlrb.vert.spv", "terrain_cells_anim_ctlrb.vert.spv",
       "terrain_cells_near_ctlrb.vert.spv" },
+    { "terrain_rb.vert.spv", "terrain_anim_ffrb.vert.spv", "terrain_near_ffrb.vert.spv",
+      "terrain_cells_anim_ffrb.vert.spv", "terrain_cells_near_ffrb.vert.spv" },
 };
 #define TC_RB_W      4096u      /* target width; terrain.vert RB_W */
 #define TC_RB_HMAX   16384u     /* tallest target */
@@ -4360,6 +4630,7 @@ typedef struct {
     rhi_texture   *rt;
     uint32_t       h;           /* the target's height */
     int            armed;       /* recorded and not yet read */
+    int            store;       /* records the store-read pass, not position and key */
     uint32_t       elems;       /* elements laid out */
     int            n;
     tc_rb_entry    ent[TC_RB_MAXENT];
@@ -4367,7 +4638,9 @@ typedef struct {
 
 static struct {
     int            on;          /* -1 unread, else the latched switch */
-    rhi_pipeline  *pipe[OPENPETE_MATERIAL_TER_VARIANTS];
+    /* Per row, since the near-cut census and the readback may record
+     * through different rows in one session. */
+    rhi_pipeline  *pipe[TC_RB_ROWS][OPENPETE_MATERIAL_TER_VARIANTS];
     int            row;         /* k_tc_vert_rb row of the recording */
     tc_rb_rec      rec;         /* the OPENPETE_TERRAIN_READBACK recording */
 } s_tc_rb = { .on = -1 };
@@ -4397,7 +4670,7 @@ static int tc_arena_family(int arena)
  * @return The pipeline, or NULL when it failed to build. */
 static rhi_pipeline *tc_rb_pipe(int fam, int row)
 {
-    if (s_tc_rb.pipe[fam]) return s_tc_rb.pipe[fam];
+    if (s_tc_rb.pipe[row][fam]) return s_tc_rb.pipe[row][fam];
     const int anim = fam == TC_V_ANIM || fam == TC_V_CELLS_ANIM;
     const int near = fam == TC_V_NEAR || fam == TC_V_CELLS_NEAR;
     const rhi_pipeline_desc d = {
@@ -4408,8 +4681,8 @@ static rhi_pipeline *tc_rb_pipe(int fam, int row)
         .pair_set7 = true, .tex_ssbo_set2 = true, .push_const_size = sizeof(tc_pc),
         .topology = RHI_TOPOLOGY_POINT_LIST, .color_format = RHI_COLOR_FORMAT_RGBA32_UINT,
     };
-    s_tc_rb.pipe[fam] = rhi_create_pipeline(s_tc.dev, &d);
-    return s_tc_rb.pipe[fam];
+    s_tc_rb.pipe[row][fam] = rhi_create_pipeline(s_tc.dev, &d);
+    return s_tc_rb.pipe[row][fam];
 }
 
 /** @brief Lay out the drawn arena buffers of the selected state in a recording's target.
@@ -4460,10 +4733,13 @@ static int tc_rb_target(tc_rb_rec *r, uint64_t need)
     return r->rt != NULL;
 }
 
-/** @brief Return whether the readback runs: OPENPETE_TERRAIN_READBACK set and not "0".
- * @return The k_tc_vert_rb row (the k_tc_vert row selected), or -1 when the readback is off. */
+/** @brief Return the stage row the readback records with: under the store check or OPENPETE_TERRAIN_READBACK set and not "0".
+ * @return The k_tc_vert_rb row (the store check's, else the k_tc_vert row selected), or -1 when the readback is off. */
 static int tc_rb_row(void)
 {
+    const int store = tc_store_check();
+    if (store != TC_STORE_OFF)
+        return store == TC_STORE_CONTROL ? TC_RB_ROW_FETCH_FIRST : TC_RB_ROW_SHIPPED;
     if (s_tc_rb.on < 0) {
         const char *e = op_envrow_get("OPENPETE_TERRAIN_READBACK");
         s_tc_rb.on = e && *e && *e != '0';
@@ -4471,18 +4747,19 @@ static int tc_rb_row(void)
     return s_tc_rb.on ? tc_stage_row() : -1;
 }
 
-/** @brief Draw one laid-out buffer twice, position pass then key pass.
+/** @brief Draw one laid-out buffer: the position pass then the key pass, or the store check's one pass.
  * @param e The buffer's layout entry.
  * @param clip The screen-to-clip mapping.
- * @param h The target's height. */
-static void tc_rb_draw_entry(const tc_rb_entry *e, const openpete_tercache_clip *clip, uint32_t h)
+ * @param r The recording: its target height and which passes it takes. */
+static void tc_rb_draw_entry(const tc_rb_entry *e, const openpete_tercache_clip *clip,
+                             const tc_rb_rec *r)
 {
     tc_pc pc;
     tc_pc_fill(&pc, 0, clip);
     pc.pad_[1] = (int32_t)e->base;
-    pc.pad_[2] = (int32_t)(e->per | (h << 8));
-    for (int mode = 0; mode < 2; mode++) {
-        pc.pad_[0] = mode;
+    pc.pad_[2] = (int32_t)(e->per | (r->h << 8));
+    for (int mode = r->store ? 2 : 0; mode < (r->store ? 3 : 2); mode++) {
+        pc.pad_[0] = mode;   /* terrain.vert rb_emit */
         tc_draw_buf((int)e->arena, (int)e->buf, &s_tc.arena[e->arena].buf[e->buf], &pc);
     }
 }
@@ -4502,8 +4779,9 @@ static void tc_rb_free(rhi_device *dev)
 {
     tc_rb_rec_free(dev, &s_tc_rb.rec);
     tc_rb_rec_free(dev, &s_tc_nc);
-    for (int i = 0; i < OPENPETE_MATERIAL_TER_VARIANTS; i++)
-        if (s_tc_rb.pipe[i]) rhi_destroy_pipeline(dev, s_tc_rb.pipe[i]);
+    for (int r = 0; r < TC_RB_ROWS; r++)
+        for (int i = 0; i < OPENPETE_MATERIAL_TER_VARIANTS; i++)
+            if (s_tc_rb.pipe[r][i]) rhi_destroy_pipeline(dev, s_tc_rb.pipe[r][i]);
     memset(&s_tc_rb, 0, sizeof s_tc_rb);
     s_tc_rb.on = -1;
 }
@@ -4537,7 +4815,7 @@ static int tc_rb_record(tc_rb_rec *r, int near_only, int row, const openpete_ter
             if (tc_bind_draw_inputs(vram, NULL) != 0) continue;
             bound = fam;
         }
-        tc_rb_draw_entry(e, clip, r->h);
+        tc_rb_draw_entry(e, clip, r);
     }
     s_tc_mat_pass = mat_was;
     s_tc_rb_drawing = 0;
@@ -4567,6 +4845,7 @@ int openpete_tercache_readback_record(const openpete_tercache_clip *clip, rhi_te
 {
     const int row = tc_rb_row();
     if (row < 0 || !s_tc.ready || !s_tc.draw_open || !s_tc.ubo || !clip) return 0;
+    s_tc_rb.rec.store = tc_store_check() != TC_STORE_OFF;
     if (!tc_rb_record(&s_tc_rb.rec, 0, row, clip, vram)) {
         fprintf(stderr, "[tc-readback] %u elements exceed the %ux%u target\n",
                 s_tc_rb.rec.elems, TC_RB_W, TC_RB_HMAX);
@@ -4575,6 +4854,9 @@ int openpete_tercache_readback_record(const openpete_tercache_clip *clip, rhi_te
     s_tc_rb.row = row + 1;
     fprintf(stderr, "[tc-readback] recorded buffers=%d elements=%u target=%ux%u row=%d\n",
             s_tc_rb.rec.n, s_tc_rb.rec.elems, TC_RB_W, s_tc_rb.rec.h, s_tc_rb.row);
+    if (s_tc_rb.rec.store)
+        fprintf(stderr, "[tc-store] mode=%d poisoned_slots=%d\n", tc_store_check(),
+                s_tc.store_poisoned);
     return 1;
 }
 
@@ -4846,10 +5128,10 @@ void openpete_tercache_preview_free(openpete_tercache_preview *p)
     memset(p, 0, sizeof(*p));
 }
 
-/** @brief Fill the preview's pipeline descriptions: four stages of four draw classes, in openpete_tercache_preview_jobs order.
+/** @brief Fill the preview's pipeline descriptions: four stages of five draw classes, in openpete_tercache_preview_jobs order.
  *
  * The stages are plain, near-variant, anim-layout cells and near cells; the
- * classes opaque, alpha, additive and subtractive, the blend classes with
+ * classes opaque and the k_tc_bl_mode blend classes, the blend classes with
  * depth writes off: the states tc_make_pipes and tc_make_cell_pipes give
  * them, with the cache's selected vertex stage.
  * @param d Receives OPTC_PREVIEW_PIPES descriptions. */
@@ -4859,14 +5141,13 @@ static void tc_preview_descs(rhi_pipeline_desc d[OPTC_PREVIEW_PIPES])
         { TC_V_PLAIN, false, false, false }, { TC_V_NEAR, true, false, false },
         { TC_V_CELLS_ANIM, false, true, true }, { TC_V_CELLS_NEAR, true, true, false },
     };
-    static const rhi_blend_mode k_blend[4] = { RHI_BLEND_NONE, RHI_BLEND_ALPHA, RHI_BLEND_ADD,
-                                               RHI_BLEND_SUBTRACT };
     for (int i = 0; i < OPTC_PREVIEW_PIPES; i++) {
-        const int st = i / 4, c = i % 4;
+        const int st = i / OPTC_PREVIEW_CELL_CLASSES, c = i % OPTC_PREVIEW_CELL_CLASSES;
         d[i] = (rhi_pipeline_desc){
             .vert_spv = tc_vert(k_stage[st].v), .vert_spv_whole = tc_vert_whole(k_stage[st].v),
             .frag_spv = "terrain.frag.spv",
-            .blend = k_blend[c], .depth_write_off = c != 0, .depth_test = true,
+            .blend = c ? k_tc_bl_mode[c - 1] : RHI_BLEND_NONE, .depth_write_off = c != 0,
+            .depth_test = true,
             .terrain_pipeline = true, .terrain_near = k_stage[st].near,
             .terrain_cells = k_stage[st].cells, .terrain_anim = k_stage[st].anim,
             .pair_set7 = true, .tex_ssbo_set2 = true, .push_const_size = sizeof(tc_pc),
@@ -5028,7 +5309,7 @@ openpete_tercache_preview_gpu *openpete_tercache_preview_prepare(rhi_device *dev
     const uint32_t px = 0;
     rhi_update_rgba8(dev, g->dummy, &px);
     static tc_globals_ubo gu;   /* display owner only */
-    tc_globals_pack(&gu, &p->g, 0);
+    tc_globals_pack(&gu, &p->g, NULL);
     g->b = (struct tc_preview_batch_gpu *)calloc((size_t)(p->nbatch > 0 ? p->nbatch : 1), sizeof(*g->b));
     if (!g->b) { tc_preview_gpu_free(g); return NULL; }
     g->nbatch = p->nbatch;
@@ -5054,7 +5335,10 @@ static int tc_preview_bind(openpete_tercache_preview_gpu *g, int pipe, int i, co
     if (rhi_bind_texture_storage(g->dev, g->dummy, g->store,
                                  (uint32_t)(OPTC_PREV_REC_WORDS * sizeof(uint32_t)), 2, 0) != 0)
         return -1;
-    rhi_bind_texture_set(g->dev, g->dummy, 4);
+    /* Set 4's storage is never read: the preview's globals name no fold entry. */
+    if (rhi_bind_texture_storage(g->dev, g->dummy, g->store,
+                                 (uint32_t)(OPTC_PREV_REC_WORDS * sizeof(uint32_t)), 4, 0) != 0)
+        return -1;
     rhi_ubo_bind_at(g->dev, g->b[i].ubo, 5, 0);
     rhi_ubo_bind_at(g->dev, g->b[i].ubo, 6, 1);
     tc_push(g->dev, pc);
@@ -5064,8 +5348,8 @@ static int tc_preview_bind(openpete_tercache_preview_gpu *g, int pipe, int i, co
 /** @brief Draw one cell family's records of one draw class in every batch, instanced: one instance per record, the stage's cell vertices per instance.
  *
  * @param g The objects.
- * @param fam 0 for the anim-layout records (pipelines 8-11), 1 for the near records (12-15).
- * @param c The draw class, OPTC_ARENA_OPAQUE through OPTC_ARENA_SUB.
+ * @param fam 0 for the anim-layout records (the third stage's pipelines), 1 for the near records (the fourth's).
+ * @param c The draw class, OPTC_ARENA_OPAQUE through OPTC_ARENA_QADD.
  * @param pc The push constants.
  * @return The vertices drawn. */
 static uint64_t tc_preview_draw_cells(openpete_tercache_preview_gpu *g, int fam, int c, const tc_pc *pc)
@@ -5074,7 +5358,8 @@ static uint64_t tc_preview_draw_cells(openpete_tercache_preview_gpu *g, int fam,
     uint64_t n = 0;
     for (int i = 0; i < g->nbatch; i++) {
         const int cnt = g->b[i].nc[fam][c];
-        if (cnt <= 0 || tc_preview_bind(g, 8 + 4 * fam + c, i, pc) != 0) continue;
+        if (cnt <= 0 || tc_preview_bind(g, OPTC_PREVIEW_CELL_CLASSES * (2 + fam) + c, i, pc) != 0)
+            continue;
         rhi_bind_vertex_buffer(g->dev, g->b[i].cb[fam][c]);
         rhi_draw_instanced(g->dev, per, (uint32_t)cnt, 0, 0);
         n += (uint64_t)cnt * per;
@@ -5118,20 +5403,20 @@ uint64_t openpete_tercache_preview_record(openpete_tercache_preview_gpu *g)
     pc.mat_pass = -1;   /* every face: no material pass */
     rhi_begin_render_target(g->dev, g->rt, g->bg[0], g->bg[1], g->bg[2], 0.0f);
     /* Opaque and LP first, then each blend class; per pass the plain
-     * stage (pipelines 0-3), the near-variant stage (4-7), then the cell
-     * records (8-15), the cache's own order within a class. */
-    static const int k_pass[4][2] = { { 0, OPTC_ARENA_OPAQUE }, { 1, OPTC_ARENA_ALPHA },
-                                      { 2, OPTC_ARENA_ADD }, { 3, OPTC_ARENA_SUB } };
+     * stage, the near-variant stage, then the cell records, the cache's
+     * own order within a class. Draw class k is pipeline k of each stage's
+     * run of OPTC_PREVIEW_CELL_CLASSES. */
+    const int C = OPTC_PREVIEW_CELL_CLASSES;
     uint64_t n = 0;
     for (int near = 0; near < 2; near++) {
-        n += tc_preview_draw_arenas(g, 4 * near, OPTC_ARENA_OPAQUE, near, &pc);
-        n += tc_preview_draw_arenas(g, 4 * near, OPTC_ARENA_LP, near, &pc);
+        n += tc_preview_draw_arenas(g, C * near, OPTC_ARENA_OPAQUE, near, &pc);
+        n += tc_preview_draw_arenas(g, C * near, OPTC_ARENA_LP, near, &pc);
     }
     for (int fam = 0; fam < 2; fam++) n += tc_preview_draw_cells(g, fam, OPTC_ARENA_OPAQUE, &pc);
-    for (int k = 1; k < 4; k++) {
+    for (int k = OPTC_ARENA_ALPHA; k < C; k++) {
         for (int near = 0; near < 2; near++)
-            n += tc_preview_draw_arenas(g, k_pass[k][0] + 4 * near, k_pass[k][1], near, &pc);
-        for (int fam = 0; fam < 2; fam++) n += tc_preview_draw_cells(g, fam, k_pass[k][1], &pc);
+            n += tc_preview_draw_arenas(g, k + C * near, k, near, &pc);
+        for (int fam = 0; fam < 2; fam++) n += tc_preview_draw_cells(g, fam, k, &pc);
     }
     rhi_end_render_target(g->dev, g->rt);
     return n;

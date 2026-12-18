@@ -16,7 +16,9 @@ from PIL import Image
 PART = re.compile(r'\[late-part vbl=(\d+) leg=(canon|inter) a=(-?[\d.]+) ep=(\d+) new=(\d+)\] '
                   r'id=(-?\d+):(\d+) cls=(-?\d+) st=(\S+) c=([0-9a-f]+),([0-9a-f]+) v=(\S*)')
 MOBY = re.compile(r'\[late-moby vbl=(\d+) leg=inter a=(-?[\d.]+) src=(\w+) pass=(\w+)\] m=([0-9a-f]+)(?::(\d+))? '
+                  r'(?:k=([0-9a-f]+) )?'
                   r'cls=([0-9a-f]+) n=(\d+) c=\(([-\d.]+),([-\d.]+)\) w=\(([-\d.]+),([-\d.]+),([-\d.]+)\)')
+SHADOW = re.compile(r'\[late-shadow vbl=(\d+) leg=inter a=(-?[\d.]+)\] m=([0-9a-f]+) deferred=([01])')
 
 
 def alpha_bin(a):
@@ -75,7 +77,12 @@ def identity_leg(idir, cdir, vbls):
     return worst, missing
 
 
-def check_part(lines, lo, hi, opts, msgs):
+def trace_offset(vbls, lo):
+    """VBLs from an intermediate capture at V to its trace lines: 1 where the present runs after the capture VBL's key advances (Spyro 2 and 3), 0 where it does not (Spyro 1)."""
+    return 1 if vbls and min(vbls) > lo - 2 else 0
+
+
+def check_part(lines, lo, hi, opts, msgs, off):
     vtol, stol = float(opts.get('vtol', 0.02)), float(opts.get('stol', 0.002))
     canon, inter = {}, {}
     for m in lines:
@@ -106,7 +113,7 @@ def check_part(lines, lo, hi, opts, msgs):
     fails = 0
     counts = dict(intervals=0, held=0, deferred=0, reused=0, held_drawn=0, lerped=0)
     vmax = 0.0
-    for v in range(lo + 1, hi + 2, 2):
+    for v in range(lo + off, hi + off + 1, 2):
         presents = {a: inter.get((v, a)) for a in (0.0, 0.5, 1.0)}
         if any(p is None for p in presents.values()):
             msgs.append(f'  vbl {v}: missing an intermediate present ({sorted(k for k, p in presents.items() if p is None)})')
@@ -181,32 +188,77 @@ def check_part(lines, lo, hi, opts, msgs):
     return fails, counts
 
 
-def check_moby(lines, lo, hi, opts, msgs):
+def check_shadows(lines, shadows, lo, hi, deferred, msgs, off):
+    """Whether each late present's moby drop-shadows follow their mobys.
+
+    A moby is drawn on a present when any pass traces it there (every pass and
+    class, the shaded pass included). A shadow the present leaves out whose
+    moby it draws is an orphan; a shadow it draws whose moby is one of the
+    interval's deferred mobys and is not drawn is a lead. Both fail.
+    @return (fails, shadowed, orphaned, lead): shadowed counts the traced
+            shadows whose moby the present draws."""
+    drawn = {}
+    for m in lines:
+        drawn.setdefault((int(m[1]), alpha_bin(m[2])), set()).add(m[5])
+    shadowed = orphaned = lead = 0
+    for m in shadows:
+        v, a, moby, gone = int(m[1]), alpha_bin(m[2]), m[3], m[4] == '1'
+        if a == 1.0 or not (lo + off <= v <= hi + off):
+            continue
+        here = moby in drawn.get((v, a), set())
+        shadowed += here
+        if gone and here:
+            orphaned += 1
+            msgs.append(f'  vbl {v} a={a}: shadow of {moby} left out under its drawn moby')
+        elif not gone and not here and moby in deferred.get(v, set()):
+            lead += 1
+            msgs.append(f'  vbl {v} a={a}: shadow of {moby} drawn while its moby is deferred')
+    return orphaned + lead, shadowed, orphaned, lead
+
+
+def check_moby(lines, lo, hi, opts, msgs, off, shadows=()):
     ctol = float(opts.get('ctol', 0.05))
-    want = int(opts['cls'], 16) if 'cls' in opts else None
-    # A moby is in the row's scope when any traced present draws it at the
-    # row's class: a moby whose class changes between two ticks is one moby.
-    # Its identity is the pass, its address and the slot's allocation serial
-    # (0 when the line carries none), so a slot handed to a new record is a
-    # second identity.
-    pres, seen, scope = {}, set(), set()
+    want = {int(c, 16) for c in opts['cls'].split(',')} if 'cls' in opts else None
+    passes = set(opts.get('passes', 'REG,SIM').split(','))
+    # state=c judges a record both ticks hold by its centroid at alpha 0
+    # (within ctol) and not at alpha 0.5: a HUD-pool moby's drawn position is
+    # its record's screen position lerped by the projection, which the line's
+    # w (the record's bytes) does not carry.
+    by_c = opts.get('state', 'w') == 'c'
+    # A moby's identity is its interp key (k=, the identity the object capture
+    # pairs its states under; its address on a line without one), the pass
+    # and the slot's allocation serial (0 when the line carries none), so a
+    # slot handed to a new record is a second identity. The key, not the
+    # address, follows a moby whose record the game rebuilds at another
+    # address every tick (Spyro 1's HUD pool alternates between the two
+    # polybuf halves). A moby is in the row's scope when any traced present
+    # draws it in one of the row's passes at one of the row's classes: a moby
+    # whose class changes between two ticks is one moby.
+    pres, seen, scope, addr_of = {}, set(), set(), {}
     for m in lines:
         seen.add((int(m[1]), alpha_bin(m[2])))
-        if m[4] not in ('REG', 'SIM'):
+        if m[4] not in passes:
             continue
-        if want is None or int(m[7], 16) == want:
-            scope.add(m[5])
+        if want is None or int(m[8], 16) in want:
+            scope.add(m[7] or m[5])
     for m in lines:
-        if m[4] not in ('REG', 'SIM') or m[5] not in scope:
+        key = m[7] or m[5]
+        if m[4] not in passes or key not in scope:
             continue
-        rec = dict(src=m[3], n=int(m[8]), c=(float(m[9]), float(m[10])),
-                   w=(float(m[11]), float(m[12]), float(m[13])))
-        ident = m[4] + ':' + m[5] + ':' + (m[6] or '0')
+        rec = dict(src=m[3], n=int(m[9]), c=(float(m[10]), float(m[11])),
+                   w=(float(m[12]), float(m[13]), float(m[14])))
+        ident = m[4] + ':' + key + ':' + (m[6] or '0')
+        addr_of.setdefault(int(m[1]), {})[ident] = m[5]
         pres.setdefault((int(m[1]), alpha_bin(m[2])), []).append((ident, rec))
+    # Mobys the row names as restarted (restart=, interp keys): one tick K
+    # draws and tick K-1 does not belongs to tick K-1's set.
+    restart_keys = {k.lower().removeprefix('0x') for k in opts['restart'].split(',')} if 'restart' in opts else set()
     fails = 0
-    counts = dict(intervals=0, held=0, deferred=0, reused=0, held_drawn=0, lerped=0)
+    counts = dict(intervals=0, held=0, deferred=0, reused=0, held_drawn=0, lerped=0,
+                  shd_deferred=0, early=0, shd_early=0, restarted=0)
     dmax_ghost = dmax_pair = 0.0
-    for v in range(lo + 1, hi + 2, 2):
+    deferred_at = {}
+    for v in range(lo + off, hi + off + 1, 2):
         need = [(v - 2, 1.0), (v, 0.0), (v, 0.5), (v, 1.0)]
         if any(k not in seen for k in need):
             msgs.append(f'  vbl {v}: missing a present ({[k for k in need if k not in seen]})')
@@ -214,8 +266,8 @@ def check_moby(lines, lo, hi, opts, msgs):
             continue
         lists = {k: pres.get(k, []) for k in need}
         for k, lst in lists.items():
-            # By pass and address: a slot drawn as its old and its new record
-            # in one present is drawn twice.
+            # By pass and key: a slot drawn as its old and its new record in
+            # one present is drawn twice.
             ms = [m.rsplit(':', 1)[0] for m, _ in lst]
             if len(ms) != len(set(ms)):
                 msgs.append(f'  vbl {k[0]} a={k[1]}: a moby drawn twice')
@@ -225,17 +277,33 @@ def check_moby(lines, lo, hi, opts, msgs):
         counts['intervals'] += 1
         held = set(r0) - set(r1)
         counts['held'] += len(held)
-        counts['deferred'] += len(set(r1) - set(r0))
+        restarted = {k for k in set(r1) - set(r0) if k.split(':')[1] in restart_keys}
+        counts['restarted'] += len(restarted)
+        spawned = set(r1) - set(r0) - restarted
+        counts['deferred'] += len(spawned)
+        counts['shd_deferred'] += sum(1 for k in spawned if k.startswith('SHD:'))
+        deferred_at[v] = {addr_of[v].get(k, k.split(':')[1]) for k in spawned}
         addr1 = {k.rsplit(':', 1)[0] for k in r1}
         counts['reused'] += sum(1 for k in held if k.rsplit(':', 1)[0] in addr1)
         for a in (0.0, 0.5):
             got = dict(lists[(v, a)])
-            if set(got) != set(r0):
+            # A spawn of the interval drawn before alpha 1.
+            early = set(got) & spawned
+            counts['early'] += len(early)
+            counts['shd_early'] += sum(1 for k in early if k.startswith('SHD:'))
+            want = set(r0) | restarted
+            if set(got) != want:
                 msgs.append(f'  vbl {v} a={a}: membership differs from tick K-1: '
-                            f'{len(set(got) - set(r0))} drawn not in it, {len(set(r0) - set(got))} of it not drawn')
+                            f'{len(set(got) - want)} drawn not in it, {len(want - set(got))} of it not drawn'
+                            + (f' ({len(restarted - set(got))} restarted)' if restarted - set(got) else ''))
                 fails += 1
             bad = 0
             for m, g in got.items():
+                if m in restarted:
+                    # No pair: the restarted record shows its tick K state.
+                    if g['w'] != r1[m]['w'] or g['n'] != r1[m]['n']:
+                        bad += 1
+                    continue
                 if m not in r0:
                     continue
                 if m in held:
@@ -251,9 +319,11 @@ def check_moby(lines, lo, hi, opts, msgs):
                 if a == 0.0:
                     d = max(abs(g['c'][0] - r0[m]['c'][0]), abs(g['c'][1] - r0[m]['c'][1]))
                     dmax_pair = max(dmax_pair, d)
-                    if any(abs(x - y) > 0.002 for x, y in zip(g['w'], r0[m]['w'])):
+                    if by_c:
+                        bad += d > ctol
+                    elif any(abs(x - y) > 0.002 for x, y in zip(g['w'], r0[m]['w'])):
                         bad += 1
-                else:
+                elif not by_c:
                     w0, w1 = r0[m]['w'], r1[m]['w']
                     if not all(on_segment(g['w'][i], w0[i], w1[i], 0.002) for i in range(3)):
                         bad += 1
@@ -264,7 +334,9 @@ def check_moby(lines, lo, hi, opts, msgs):
                 fails += 1
     counts['dmax_ghost'] = round(dmax_ghost, 4)
     counts['dmax_pair'] = round(dmax_pair, 4)
-    return fails, counts
+    sf, counts['shadowed'], counts['orphaned'], counts['lead'] = \
+        check_shadows(lines, shadows, lo, hi, deferred_at, msgs, off)
+    return fails + sf, counts
 
 
 def main():
@@ -275,9 +347,16 @@ def main():
     text = Path(log).read_text(errors='replace')
     msgs = []
     if kind == 'part':
-        fails, counts = check_part(list(PART.finditer(text)), lo, hi, opts, msgs)
+        lines = list(PART.finditer(text))
+        off = trace_offset([int(m[1]) for m in lines if m[2] == 'inter'], lo)
+        fails, counts = check_part(lines, lo, hi, opts, msgs, off)
     else:
-        fails, counts = check_moby(list(MOBY.finditer(text)), lo, hi, opts, msgs)
+        lines = list(MOBY.finditer(text))
+        # The pre-alpha presents mark the captures (a present outside them
+        # traces at alpha 1): offset 0 when one traces at a capture VBL.
+        caps = set(range(lo - 2, hi + 1, 2))
+        off = 0 if any(int(m[1]) in caps for m in lines if alpha_bin(m[2]) < 1.0) else 1
+        fails, counts = check_moby(lines, lo, hi, opts, msgs, off, list(SHADOW.finditer(text)))
     worst, missing = identity_leg(idir, cdir, list(range(lo - 2, hi + 1, 2)))
     if missing:
         msgs.append(f'  identity leg: captures missing at {missing}')
@@ -285,7 +364,9 @@ def main():
     if worst:
         msgs.append(f'  identity leg: alpha 1 differs from canonical in {worst} px')
         fails += 1
-    vac = [k for k in ('held', 'deferred', 'reused') if counts[k] < int(opts.get(k, 1))]
+    floors = {'held': 1, 'deferred': 1, 'reused': 1, 'shadowed': 0, 'shd_deferred': 0,
+              'restarted': len(opts['restart'].split(',')) if 'restart' in opts else 0}
+    vac = [k for k, d in floors.items() if k in counts and counts[k] < int(opts.get(k, d))]
     verdict = 'FAIL' if fails else ('VACUOUS' if vac or counts['intervals'] == 0 else 'PASS')
     for line in msgs:
         print(line)

@@ -149,7 +149,9 @@ extern "C" {
     X(ingest,    17)    \
     X(bugreport, 18)    \
     X(audio,     19)    \
-    X(shotpng,   20)
+    X(shotpng,   20)   \
+    X(updcheck,  21)   \
+    X(modprep,   22)
 
 typedef struct OP_CAPABILITY_TYPE("role") op_role_cap { char unused; } op_role_cap_t;
 
@@ -235,9 +237,11 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:launcher.cpp@aN@F@scan_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the scan_main thread entry binds launcher */ \
     ROW("c:launcher.cpp@aN@F@task_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the task_main thread entry binds launcher */ \
     ROW("c:log_file.c@F@pump_entry", "arg:_beginthreadex|arg:pthread_create", "logpump") /* thread-roles: the pump_entry thread entry binds logpump */ \
+    ROW("c:mod_prepare.c@F@prep_worker_main", "arg:SDL_CreateThreadRuntime", "modprep") /* thread-roles: the mod prepare worker thread entry binds modprep */ \
     ROW("c:music_override.c@F@mo_worker", "arg:SDL_CreateThreadRuntime", "music") /* thread-roles: the mo_worker thread entry binds music */ \
     ROW("c:audio_consumer.c@F@ac_thread_main", "arg:SDL_CreateThreadRuntime", "audio") /* thread-roles: the audio feed's consumer thread entry binds audio */ \
     ROW("c:screenshot.c@F@png_writer_main", "arg:SDL_CreateThreadRuntime", "shotpng") /* thread-roles: the screenshot PNG writer thread entry binds shotpng */ \
+    ROW("c:launcher_update.cpp@aN@F@update_worker#*v#", "arg:SDL_CreateThreadRuntime", "updcheck") /* thread-roles: the launcher's update check worker binds updcheck */ \
     ROW("c:present_thread.c@F@present_thread_main", "arg:SDL_CreateThreadRuntime", "present") /* thread-roles: the present_thread_main thread entry binds present */ \
     ROW("c:present_ram_assert_test.c@F@present_stub_main", "arg:pthread_create", "present") /* thread-roles: the present-thread write refusal's unit test stands in for present_thread_main */ \
     ROW("c:knob_queue_test.c@F@drain_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the knob request queue's unit test stands in for the host loop's drain thread */ \
@@ -326,6 +330,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:glow.c@F@glow_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:kf_anim_ctl.c@F@kfa_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:levelwarp.c@F@levelwarp_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
+    ROW("c:video_unlocks.c@F@vu_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
+    ROW("c:video_unlocks.c@F@vu_on_builder", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:moby.c@F@moby_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:moby_update_all.c@F@mua_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:particles.c@F@particles_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
@@ -352,7 +358,6 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:arena_page_census.c@F@pc_report", "arg:atexit", "sim") /* thread-roles: atexit handler, run by exit() or main's return with sim in the mask */ \
     ROW("c:code_patch_guard.c@F@exit_report", "arg:atexit", "sim") /* thread-roles: atexit handler, run by exit() or main's return with sim in the mask */ \
     ROW("c:cpu.c@F@census_report", "arg:atexit", "sim") /* thread-roles: atexit handler, run by exit() or main's return with sim in the mask */ \
-    ROW("c:disc_trace.c@F@disc_trace_close", "arg:atexit", "sim") /* thread-roles: atexit handler, run by exit() or main's return with sim in the mask */ \
     ROW("c:glint.c@F@glint_own_report", "arg:atexit", "sim") /* thread-roles: atexit handler, run by exit() or main's return with sim in the mask */ \
     ROW("c:glint.c@F@glint_rebase_report", "arg:atexit", "sim") /* thread-roles: atexit handler, run by exit() or main's return with sim in the mask */ \
     ROW("c:glint.c@F@glint_vtx_report", "arg:atexit", "sim") /* thread-roles: atexit handler, run by exit() or main's return with sim in the mask */ \
@@ -418,12 +423,22 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:disc_cache.c@F@dc_unlock") /* thread-roles: releases s_dc_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:knob_request.c@F@kq_lock") /* thread-roles: acquires s_kq_lock through SDL_LockMutex */ \
     ACCESSOR("c:knob_request.c@F@kq_unlock") /* thread-roles: releases s_kq_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:mod_shader.c@F@failed_lock") /* thread-roles: acquires s_failed_lock through SDL_LockMutex */ \
+    ACCESSOR("c:mod_shader.c@F@failed_unlock") /* thread-roles: releases s_failed_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:mod_prepare.c@F@wk_lock") /* thread-roles: acquires s_wk_lock through SDL_LockMutex */ \
+    ACCESSOR("c:mod_prepare.c@F@wk_unlock") /* thread-roles: releases s_wk_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:mod_link_prefetch.c@F@pf_lock") /* thread-roles: acquires s_pf_lock through SDL_LockMutex */ \
+    ACCESSOR("c:mod_link_prefetch.c@F@pf_unlock") /* thread-roles: releases s_pf_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:mod_host_control.c@F@hc_lock") /* thread-roles: acquires s_hc_lock through SDL_LockMutex */ \
     ACCESSOR("c:mod_host_control.c@F@hc_unlock") /* thread-roles: releases s_hc_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:camlock.c@F@mb_lock") /* thread-roles: acquires s_mb_lock through SDL_LockMutex */ \
     ACCESSOR("c:camlock.c@F@mb_unlock") /* thread-roles: releases s_mb_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:freecam.c@F@pose_lock") /* thread-roles: acquires s_pose_lock through SDL_LockMutex */ \
-    ACCESSOR("c:freecam.c@F@pose_unlock") /* thread-roles: releases s_pose_lock through SDL_UnlockMutex */
+    ACCESSOR("c:freecam.c@F@pose_unlock") /* thread-roles: releases s_pose_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:native_render.c@F@hdf_lock") /* thread-roles: acquires s_hdf_lock through SDL_LockMutex */ \
+    ACCESSOR("c:native_render.c@F@hdf_unlock") /* thread-roles: releases s_hdf_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:launcher_update.cpp@aN@F@up_lock#") /* thread-roles: acquires s_up_lock through SDL_LockMutex */ \
+    ACCESSOR("c:launcher_update.cpp@aN@F@up_unlock#") /* thread-roles: releases s_up_lock through SDL_UnlockMutex */
 
 /* ESCAPE(usr, reason): a function that reaches role- or lock-owned state
  * through a pointer the analysis does not follow, with the protocol that
@@ -490,6 +505,16 @@ unsigned op_role_mask(void);
  *
  * @return The total of failed role checks and writes after a seal. */
 unsigned long long op_role_failures(void);
+
+/** @brief Register the OPENPETE_THREAD_ROLE_REPORT exit report once, ahead of every role-checked atexit handler.
+ *
+ * atexit runs handlers in reverse registration order, so the report, armed
+ * at main's entry, runs after every handler registered later and counts
+ * their checks. Arming at main's entry also covers the modes that exit
+ * without reaching openpete_run (--help, --config-report, --compile-mods,
+ * --extract-recomp-inputs, --dump-sfx-pack, a refused option). A second
+ * call does nothing. */
+void op_role_report_arm(void);
 
 /* Per-role bind and assert functions: the analysis sees the assert
  * capability, the body checks or sets the mask. Called only through the

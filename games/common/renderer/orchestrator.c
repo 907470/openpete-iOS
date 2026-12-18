@@ -34,6 +34,12 @@ static const uint8_t* none_prev_recs(uint32_t* len, op_time_t* ref_ns) {
     (void)len; (void)ref_ns;
     return NULL;
 }
+/** @brief Report no retired shaded-list capture. */
+static const uint8_t* none_prev_shaded(uint32_t* len, const uint32_t** keys) {
+    (void)len;
+    (void)keys;
+    return NULL;
+}
 /** @brief Capture nothing. */
 static void none_capture_range(void* cpu, unsigned off, unsigned len) {
     (void)cpu; (void)off; (void)len;
@@ -60,6 +66,7 @@ static int none_prod_camera_enter(int producer) { (void)producer; return 0; }
     .capture_sxy       = none_capture, \
     .capture_camera    = none_capture_camera, \
     .prev_recs         = none_prev_recs, \
+    .prev_shaded       = none_prev_shaded, \
     .prod_camera_enter = none_prod_camera_enter, \
     .prod_camera_leave = none_void, \
 }
@@ -89,6 +96,7 @@ void game_orchestrator_bind(const game_orchestrator_t* o, void (*interp_register
     BIND(capture_sxy);
     BIND(capture_camera);
     BIND(prev_recs);
+    BIND(prev_shaded);
     BIND(prod_camera_enter);
     BIND(prod_camera_leave);
 }
@@ -117,6 +125,9 @@ void spyro_native_canon_capture_range(void* cpu, unsigned off, unsigned len) OP_
 void spyro_native_canon_capture_recs(void* cpu) OP_REQUIRES(sim) { capture_note(); s_orch.capture_recs(cpu); }
 const uint8_t* spyro_native_canon_prev_recs(uint32_t* len, op_time_t* ref_ns) {
     return s_orch.prev_recs(len, ref_ns);
+}
+const uint8_t* spyro_native_canon_prev_shaded(uint32_t* len, const uint32_t** keys) {
+    return s_orch.prev_shaded(len, keys);
 }
 void spyro_native_canon_capture_sxy(void* cpu) OP_REQUIRES(sim) { capture_note(); s_orch.capture_sxy(cpu); }
 void spyro_native_canon_capture_camera(void* cpu, int producer) OP_REQUIRES(sim) {

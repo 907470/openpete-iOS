@@ -6,9 +6,10 @@ Every case runs the linux-release binary windowed under its own virtual X
 display (xvfb-run -a, SDL_VIDEODRIVER=x11, WAYLAND_DISPLAY unset) on
 lavapipe, with the minimal window manager tests/harness/xvfb_wm.c
 (openpete_xvfb_wm, built beside the binary) running on it so fullscreen and
-maximize requests take effect, and a scratch data root of its own (XDG_DATA_HOME,
-XDG_STATE_HOME and XDG_CONFIG_HOME under the case's output directory), so
-cases never share a library. Every launch passes --no-config --no-card
+maximize requests take effect, and a sandbox root of its own (OPENPETE_SANDBOX
+names the case's output directory, under which the game resolves config,
+state and data and outside which it refuses a per-user write path), so
+cases never share a library and no run writes the player's files. Every launch passes --no-config --no-card
 --vibration 0 --input-lock --mute 1. Each case deletes its output directory
 before it runs and asserts the files it reads exist after.
 
@@ -129,7 +130,7 @@ Cases:
             binary that ignores SIGTERM (the SIGKILL path), each through launch(); and a harness
             process SIGKILLed (as a ctest timeout does) while its run of the stand-in is in
             flight, whose guardian must end the run within 15 s. Every process
-            whose environment names the run's data root is recorded while it runs (engagement:
+            whose environment names the run's sandbox root is recorded while it runs (engagement:
             the binary and the window manager at least) and none may be alive after launch()
             returns. The control kills only the xvfb-run wrapper on its timeout, as a plain
             subprocess timeout does, and must find the binary still running (the instrument sees
@@ -140,7 +141,9 @@ Cases:
             real messages: the ingest refusals (a cue whose bin is missing, a file that is not a
             disc image, a zero-filled image, an image cut before SYSTEM.CNF, a cut image whose
             serial no game claims, a cut image whose serial is a PAL release, a disc of a game the
-            library holds), the failed build's two texts at its longest step (build and buildgone)
+            library holds, a whole-disc copy whose serial is renamed and whose boot program is the
+            supported one, which must name the program and the outcome under OP-E-DISC-BUILD), the
+            failed build's two texts at its longest step (build and buildgone)
             and the unsupported-build warning of a library entry whose boot program differs from
             the supported one; each at 1280x800, 960x540 and 1024x768. The shot is the panel's
             first frame with the page settled (OPENPETE_LAUNCHER_PANEL_SHOT=first). A row passes
@@ -179,6 +182,8 @@ import threading
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.insert(0, os.path.join(ROOT, "scripts", "lib"))
+import hostenv  # noqa: E402
 REFERENCE = os.path.join(ROOT, "tests", "launcher", "layout-reference.json")
 PRESETS = ["1280x800", "1920x1080", "2560x1080", "1024x768", "2560x1440", "3840x2160"]
 REFERENCE_KEYS = {"id", "kind", "rect", "font", "px", "cell"}
@@ -213,6 +218,23 @@ DROP_IDS = {"title"} | {f"box.{g}.{p}" for g in GAMES for p in ("fill", "disc", 
 
 class Skip(Exception):
     """A precondition the machine lacks: the case exits 64."""
+
+
+def root_env(d):
+    """The environment entry that makes `d` a run's sandbox root.
+
+    Under OPENPETE_SANDBOX the game resolves its config, state and data directories to d/config,
+    d/state and d/data and refuses to start when a write path lies in a real per-user location, so the
+    case's library, cache and logs sit where the case reads them and the player's files stay untouched."""
+    return {"OPENPETE_SANDBOX": os.path.abspath(d)}
+
+
+def enter_sandbox():
+    """Give the harness process a sandbox root (hostenv.sandbox: it waits out another job's timing window).
+
+    Every launch replaces the inherited root with its case's own (root_env); this one covers whatever
+    the harness starts without one."""
+    hostenv.sandbox()
 
 
 def cpu_sample():
@@ -380,13 +402,31 @@ def run_session(cmd, env, out, timeout, stdout=None):
     return rc
 
 
-def launch(binary, d, tag, args, env=None, timeout=120, screen=SCREEN, panel=0, card=None):
+# LAUNCHER_UPDATE_PIN=<OPENPETE_UPDATE_CHECK_FAKE value> runs every case with the update chip pinned to that
+# state (available:v9.9.9 shows the longest line), so a layout rule is checked with the chip drawn; off by default.
+UPDATE_PIN = os.environ.get("LAUNCHER_UPDATE_PIN") or "off"
+
+
+class NetworkReached(Exception):
+    """A launcher run requested the update endpoint without a loopback override (OPENPETE_UPDATE_CHECK_URL)."""
+
+
+def assert_offline(e, tag, text):
+    """Raise NetworkReached when a run's log holds an update request and its environment named no loopback
+    endpoint: every launcher run here keeps the update chip off or pinned, except a case that serves the
+    endpoint itself on 127.0.0.1."""
+    if "update check: GET" in text and not e.get("OPENPETE_UPDATE_CHECK_URL"):
+        raise NetworkReached(f"{tag}: the launcher made an update request without a loopback endpoint")
+
+
+def launch(binary, d, tag, args, env=None, timeout=120, screen=SCREEN, panel=0, card=None, unset=()):
     """One windowed run under a fresh virtual display and the window manager; returns (rc, log text).
 
     The window manager reserves a bottom panel of `panel` pixels in the work area. The run starts once
     the manager has advertised itself (its ready file), so the window maps under it. With `card` (a
     directory) the run uses memory cards there (OPENPETE_CARD_DIR, OPENPETE_CARD_GUARD) instead of
-    --no-card."""
+    --no-card. The variables named in `unset` are removed from the run's environment after `env` is
+    applied, so a config file's [env] value for one of them is not beaten by the real environment."""
     if not shutil.which("xvfb-run"):
         raise Skip("xvfb-run not found")
     wm = WM or os.path.join(os.path.dirname(binary), "openpete_xvfb_wm")
@@ -394,12 +434,14 @@ def launch(binary, d, tag, args, env=None, timeout=120, screen=SCREEN, panel=0, 
         raise Skip(f"{wm} missing")
     # The caller's OPENPETE_* knobs (OPENPETE_BACKGROUND, for one) would change the paths under test.
     e = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY" and not k.startswith("OPENPETE_")}
-    e.update({"SDL_VIDEODRIVER": "x11", "OPENPETE_MSGBOX_SKIP": "1",
-              "XDG_DATA_HOME": os.path.join(d, "data"), "XDG_STATE_HOME": os.path.join(d, "state"),
-              "XDG_CONFIG_HOME": os.path.join(d, "config")})
+    # No run reaches the network: the update chip stays off (or pinned by LAUNCHER_UPDATE_PIN) unless a case
+    # pins a state through env.
+    e.update({"SDL_VIDEODRIVER": "x11", "OPENPETE_MSGBOX_SKIP": "1", "OPENPETE_UPDATE_CHECK_FAKE": UPDATE_PIN}, **root_env(d))
     if card:
         e.update({"OPENPETE_CARD_DIR": card, "OPENPETE_CARD_GUARD": "1"})
     e.update(env or {})
+    for k in unset:
+        e.pop(k, None)
     ready = os.path.join(d, tag + ".wm-ready")
     config = [] if "--config" in args else ["--no-config"]
     cards = [] if card else ["--no-card"]
@@ -411,7 +453,9 @@ def launch(binary, d, tag, args, env=None, timeout=120, screen=SCREEN, panel=0, 
     with open(log, "w") as f:
         rc = run_session(cmd, e, f, timeout)
     with open(log, errors="replace") as f:
-        return rc, f.read()
+        text = f.read()
+    assert_offline(e, tag, text)
+    return rc, text
 
 
 # How long a gate (Gate) may stay shut, from the run's start or its `after` gate's opening, before it is
@@ -467,7 +511,7 @@ def gated_launch(binary, d, tag, args, env, gates, timeout=120, card=None, on_po
     def run():
         try:
             res["r"] = launch(binary, d, tag, args, env, timeout=timeout, card=card)
-        except Skip as e:
+        except (Skip, NetworkReached) as e:
             res["skip"] = e
 
     t = threading.Thread(target=run)
@@ -755,16 +799,17 @@ def launch_scaled(binary, d, tag, args, env=None, timeout=180):
             if comp.poll() is not None or time.monotonic() > deadline:
                 raise Skip(f"the compositor did not start (log {d}/{tag}.weston.log)")
             time.sleep(0.05)
-        e.update({"SDL_VIDEODRIVER": "wayland", "WAYLAND_DISPLAY": sock, "OPENPETE_MSGBOX_SKIP": "1",
-                  "XDG_DATA_HOME": os.path.join(d, "data"), "XDG_STATE_HOME": os.path.join(d, "state"),
-                  "XDG_CONFIG_HOME": os.path.join(d, "config")})
+        e.update({"SDL_VIDEODRIVER": "wayland", "WAYLAND_DISPLAY": sock, "OPENPETE_MSGBOX_SKIP": "1", "OPENPETE_UPDATE_CHECK_FAKE": UPDATE_PIN},
+                 **root_env(d))
         e.update(env or {})
         cmd = [binary, "--no-config", "--no-card", "--vibration", "0", "--input-lock", "--mute", "1"] + args
         log = os.path.join(d, tag + ".log")
         with open(log, "w") as f:
             rc = run_session(cmd, e, f, timeout)
         with open(log, errors="replace") as f:
-            return rc, f.read()
+            text = f.read()
+        assert_offline(e, tag, text)
+        return rc, text
     finally:
         reap_session(comp.pid)
         comp.wait()
@@ -1252,8 +1297,8 @@ def case_manifest(a):
 
 
 def env_members(root):
-    """The pids of live processes whose environment holds XDG_DATA_HOME=root."""
-    want = ("XDG_DATA_HOME=" + root).encode()
+    """The pids of live processes whose environment names `root` as their sandbox root (root_env)."""
+    want = ("OPENPETE_SANDBOX=" + os.path.abspath(root)).encode()
     out = []
     for pid in os.listdir("/proc"):
         if not pid.isdigit() or int(pid) == os.getpid():
@@ -1280,7 +1325,7 @@ def comm(pid):
 
 
 def watch_run(root, run):
-    """Call run() while recording every process whose environment names the data root; returns
+    """Call run() while recording every process whose environment names the sandbox root; returns
     (run's result, {pid: command name} seen while it ran)."""
     import threading
     seen, done = {}, threading.Event()
@@ -1313,7 +1358,7 @@ def case_reap(a):
     for tag, binary, timeout in (("idle", a.binary, 15), ("ignore-term", stub, 5)):
         run = os.path.join(d, tag)
         os.makedirs(run)
-        root = os.path.join(run, "data")
+        root = run
         t0 = time.monotonic()
         (rc, log), seen = watch_run(root, lambda: launch(binary, run, "run", ["--launcher-window", "1280x800"],
                                                          timeout=timeout))
@@ -1333,12 +1378,12 @@ def case_reap(a):
     # A harness killed outright (SIGKILL, as a ctest timeout does) mid-run: its guardian ends the run.
     run = os.path.join(d, "harness-killed")
     os.makedirs(run)
-    root = os.path.join(run, "data")
+    root = run
     child = ("import os, subprocess, sys\n"
              "sys.path.insert(0, sys.argv[1])\n"
              "import check_launcher as cl\n"
              "cl.install_reaper()\n"
-             "e = dict(os.environ, XDG_DATA_HOME=sys.argv[3])\n"
+             "e = dict(os.environ, **cl.root_env(sys.argv[3]))\n"
              "cl.run_session([sys.argv[2]], e, subprocess.DEVNULL, 600)\n")
     h = subprocess.Popen([sys.executable, "-c", child, os.path.dirname(os.path.abspath(__file__)), stub, root])
     deadline, seen = time.monotonic() + 20, []
@@ -1363,10 +1408,9 @@ def case_reap(a):
     # The control: the wrapper alone killed on the timeout leaves the binary running.
     run = os.path.join(d, "control")
     os.makedirs(run)
-    root = os.path.join(run, "data")
+    root = run
     e = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY" and not k.startswith("OPENPETE_")}
-    e.update({"SDL_VIDEODRIVER": "x11", "OPENPETE_MSGBOX_SKIP": "1", "XDG_DATA_HOME": root,
-              "XDG_STATE_HOME": os.path.join(run, "state"), "XDG_CONFIG_HOME": os.path.join(run, "config")})
+    e.update({"SDL_VIDEODRIVER": "x11", "OPENPETE_MSGBOX_SKIP": "1", "OPENPETE_UPDATE_CHECK_FAKE": "off"}, **root_env(run))
     with open(os.path.join(run, "run.log"), "w") as f:
         p = subprocess.Popen(["xvfb-run", "-a", "-s", f"-screen 0 {SCREEN}x24", a.binary, "--no-config",
                               "--no-card", "--vibration", "0", "--input-lock", "--mute", "1",
@@ -1427,12 +1471,16 @@ def case_calibrate(a):
 ERROR_SIZES = ("1280x800", "960x540", "1024x768")
 ERROR_SURFACES = ("panel", "noref", "build", "refuse")
 SECTOR = 2352
-# Element ids the panel box must not meet: the title, every box element, the Mods chip and the corner chips.
-ERROR_KEEP_OUT = re.compile(r"^(title|box\.|page\.mods|status\.)")
+# Element ids the panel box must not meet: the title, every box element, the Mods and update chips and the
+# corner chips.
+ERROR_KEEP_OUT = re.compile(r"^(title|box\.|page\.mods|page\.update|status\.)")
 # A rect edge inside this many px of a bound counts as inside (manifest rects are rounded to 0.01 px).
 ERROR_SLACK = 0.5
 # The panel's tallest, of the window height.
 ERROR_MAX_H = 0.40
+# The text a row's raised panel must carry, by row name: the renamed disc's refusal names its boot program and
+# the outcome under its reference.
+ERROR_WANT = {"ingest-renamed": r"SLUS_999\.99.*OpenPete cannot start it\. \[?OP-E-DISC-BUILD"}
 # The failed build's longest step text (the progress screen's stage).
 ERROR_BUILD_STEP = "READING GAME CODE FROM YOUR DISC"
 
@@ -1482,7 +1530,25 @@ def error_real_images(d):
         "unclaimed": error_image(d, "unclaimed", head.replace(b"SCUS_942.28", b"SLUS_999.99")),
         "pal": error_image(d, "pal", head.replace(b"SCUS_942.28", b"SCES_003.44")),
         "held": error_image(d, "held", head),
+        "renamed": renamed_image(d),
     }
+
+
+def renamed_image(d):
+    """A whole-disc copy whose serial is renamed: the repository image's first 1200 sectors with SCUS_942.28 made
+    SLUS_999.99 in SYSTEM.CNF and the root directory, and its boot program's sectors unchanged at their own LBA (a
+    sparse file). The program's hash is the supported one; the serial names no game and the disc holds no
+    SCUS_942.28."""
+    img = os.path.join(d, "images")
+    os.makedirs(img, exist_ok=True)
+    with open(DISC_BIN, "rb") as src, open(os.path.join(img, "renamed.bin"), "wb") as dst:
+        head = src.read(1200 * SECTOR)
+        lba, size = iso_root_file(src, b"SCUS_942.28")
+        dst.write(head.replace(b"SCUS_942.28", b"SLUS_999.99"))
+        src.seek(lba * SECTOR)
+        dst.seek(lba * SECTOR)
+        dst.write(src.read(((size + 2047) // 2048) * SECTOR))
+    return error_image(d, "renamed", None)
 
 
 def iso_root_file(f, name):
@@ -1609,6 +1675,9 @@ def error_row(a, d0, name, size, env, args=(), setup=None):
     man = read_json(path) if os.path.isfile(path) else None
     raised = re.search(r"error panel raised[^\n]*", log)
     bad, vac = error_row_problems(log, man, size, bool(raised and "[OP-E-" in raised.group(0)), name.endswith("-log"))
+    want = ERROR_WANT.get(name)
+    if want and not vac and not (raised and re.search(want, raised.group(0))):
+        bad.append(f"the message does not match {want!r}: {raised.group(0) if raised else 'no panel raised'}")
     return bad + [f"gate: {g}" for g in gates if not vac], vac
 
 
@@ -1663,6 +1732,7 @@ def main():
     global WM
     WM = os.path.join(a.build_dir, "openpete_xvfb_wm")
     install_reaper()
+    enter_sandbox()
     if not os.access(a.binary, os.X_OK):
         print(f"[launcher] SKIP: {a.binary} missing")
         return 64

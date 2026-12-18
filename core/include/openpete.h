@@ -155,8 +155,8 @@ typedef enum {
  * grid and both values plan the same. Presentation only: no guest state. */
 typedef enum {
     OPENPETE_CADENCE_UNSET = -1,  /* options only: not yet resolved */
-    OPENPETE_CADENCE_EVEN = 0,    /* default: every level-th slot */
-    OPENPETE_CADENCE_FILL,        /* every affordable scene, spread over the slots */
+    OPENPETE_CADENCE_EVEN = 0,    /* every level-th slot */
+    OPENPETE_CADENCE_FILL,        /* default: every affordable scene, spread over the slots */
 } openpete_cadence_t;
 
 /* --disc-cache values, in the order of the flag's vocabulary 0|1|auto. */
@@ -214,6 +214,11 @@ typedef struct openpete_options {
     /* --window maximized: the window opens maximized (window_w/h stay 0,
      * the size it restores to is the default). 1 = maximized, 0 = not. */
     int window_maximized;
+    /* --monitor N: the display the window opens on, windowed centred on it
+     * or fullscreen on it. 0 = the primary display; N >= 1 = the Nth entry
+     * (0-based) of SDL_GetDisplays; an index past the last display opens on
+     * the primary. Read once, at window creation. */
+    int monitor;
 
     /* The launcher window's first state. --launcher-fullscreen 0|1
      * (OPENPETE_LAUNCHER_FULLSCREEN): -1 = unset, the launcher opens
@@ -228,6 +233,17 @@ typedef struct openpete_options {
     int launcher_window_w;
     int launcher_window_h;
     int launcher_window_maximized;
+
+    /* The launcher's update chip. --update-check 0|1
+     * (OPENPETE_UPDATE_CHECK): -1 = unset, on; 0 hides the chip and makes no
+     * request. --update-auto-check 0|1 (OPENPETE_UPDATE_AUTO_CHECK): -1 =
+     * unset, on; ignored with update_check 0. --update-check-interval
+     * launch|daily|weekly (OPENPETE_UPDATE_CHECK_INTERVAL): an
+     * op_update_interval, -1 = unset, daily; ignored with update_auto_check
+     * 0. */
+    int update_check;
+    int update_auto_check;
+    int update_check_interval;
 
     /* Vertical FOV of the visible band in degrees, native renderer only
      * (0 = the game's projection, 55° vertical). Applied through
@@ -257,10 +273,18 @@ typedef struct openpete_options {
      * OPENPETE_SECTOR_VISIBILITY when no flag is given. */
     openpete_sector_visibility_t sector_visibility;
 
-    /* --cadence even|fill (openpete_cadence_t above). Default EVEN. Set from
+    /* --cadence even|fill (openpete_cadence_t above). Default FILL. Set from
      * OPENPETE_CADENCE when no flag is given; live through
      * openpete_set_cadence. */
     openpete_cadence_t cadence;
+
+    /* --vrr 0|1: the display refreshes when a present arrives (variable
+     * refresh) instead of on a fixed vblank grid. Under vsync it makes the
+     * eager planner's spans free (no display grid; scenes spaced evenly and
+     * presented at their targets, no faster than the refresh rate) while
+     * the swapchain stays FIFO. No effect with vsync off. -1 = unset (off);
+     * live through openpete_set_vrr. */
+    int vrr;
 
     /* Fog-distance multiplier (`--fog-scale N`). Scales every channel of the
      * terrain fog model together (DPCS vertex curve, CLUT-row palette ladder,
@@ -317,6 +341,13 @@ typedef struct openpete_options {
      * other draw, the HUD and the game state are unchanged. Display-only;
      * native renderer only. Default 0. */
     int hide_player;
+
+    /* Near-band blend at every distance (`--lod-translucent-far 0|1`). 1 =
+     * under extended LOD the moby faces the game draws two-sided and
+     * semi-transparent only while the moby is near the camera (gems, the
+     * crystals on poles) keep that form at every distance. Display-only;
+     * native renderer only; no effect under original LOD. Default 0. */
+    int lod_translucent_far;
 
     /* Hide the HUD (`--hide-hud 0|1`, env OPENPETE_HIDE_HUD; the flag wins).
      * 1 = the native compose skips the flat 2D HUD layer and the HUD3D
@@ -896,8 +927,8 @@ typedef struct openpete_options {
     int         record_frames;
 
     /* --texpack-dir PATH: directory of HD texture-replacement PNGs (the texture
-     * pack). NULL = unset (defer to the OPENPETE_TEXPACK_DIR env, else the
-     * built-in <exe>/assets/textures/). Native renderer only; display-only,
+     * pack), read as given. NULL = unset (defer to the OPENPETE_TEXPACK_DIR
+     * env, else <exe>/assets/textures/<game>/). Native renderer only; display-only,
      * never perturbs gameplay state. */
     const char* texpack_dir;
     /* --sfxpack-dir PATH: directory of drop-in sound replacements (WAVs
@@ -1040,9 +1071,10 @@ void openpete_options_set_default_renderer(openpete_options_t* opts,
  * The parse that runs before the game is identified: as
  * openpete_options_parse over openpete_config_apply_neutral, so the
  * [game.*], [disc.*] and [keys] tables are not read, the [env] winners are
- * read through openpete_config_env without being set, the flags that stand
- * for an env var (--freecam-pose, --player-pose, --freecam-path) do not set
- * it, and a --bk2-record request is not completed. The caller runs
+ * published in the variable store (the full parse replaces them), the
+ * flags that stand for an env var (--freecam-pose, --player-pose,
+ * --freecam-path) do not set it, and a --bk2-record request is not
+ * completed. The caller runs
  * openpete_options_parse on fresh options after identification.
  * @param opts The options block, initialized by openpete_options_init.
  * @param argc Argument count.
@@ -1084,7 +1116,8 @@ void openpete_options_set_strict(int on);
 /** @brief Copy in to out, resolving each unset field whose unset and resolved values behave the same at every consumer.
  *
  * mouse -1 becomes 1, input_lock, background, pad_unfocused and
- * launcher_fullscreen -1 become 0,
+ * launcher_fullscreen -1 become 0, update_check and update_auto_check -1
+ * become 1, update_check_interval -1 becomes daily,
  * mouse_sensitivity -1 becomes 1.0, load_delay -1 becomes
  * game_get_load_delay_default(), and notex, wireframe, terrain_cache,
  * disc_cache, scan_guard, mod_hot_reload and sector_visibility take their
@@ -1220,6 +1253,18 @@ void openpete_set_cadence(int cadence);
 /** @brief Return the eager planner's cadence policy, OPENPETE_CADENCE_EVEN or OPENPETE_CADENCE_FILL.
  * @return The policy the next span plan uses. */
 int openpete_get_cadence(void);
+
+/** @brief Set whether the display refreshes on a present's arrival (--vrr) at runtime.
+ *
+ * Read by every later span plan and present step through
+ * openpete_present_thread_display_grid. Host state only: writes no
+ * gameplay-readable state. Logs a change.
+ * @param on Nonzero for a variable-refresh display. */
+void openpete_set_vrr(int on);
+
+/** @brief Return 1 when --vrr declares a variable-refresh display, else 0.
+ * @return The value the next span plan uses. */
+int openpete_get_vrr(void);
 
 /* The tick scale's range: --tick-scale, the toml tick_scale key, the live
  * knob and openpete_set_tick_scale clamp a positive factor into it. The

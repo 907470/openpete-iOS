@@ -35,11 +35,24 @@
  * the negative control: it carries the transition's shortfall into the
  * level and plans one scene per span there. The vsync rows are
  * spans of the vsync-on runs with that price that it planned below the
- * slot count, where the sum price stays at or above it.
+ * slot count, where the sum price stays at or above it. An even span has
+ * no re-plan, so its afford (op_eager_plan_afford) is the sum price there,
+ * with the second window's reserve as the control that drops a row below
+ * its slots.
  *
- * The spread rows are the fill cadence's slot placement
- * (op_eager_spread_slot) on the named cases and on every k of every ns up to
- * the ladder's bound, with the first-k placement as the control; the fill
+ * The guard rows are spans of two of those vsync-off runs with the sum
+ * price: budget, cost mean and deviation, and the capacity the produce
+ * guard measured. The span price, which reserves one mean cost for the
+ * guard's remainder in the span's second window, must match the capacity;
+ * the sum price of the whole budget is the control, which overcounts it.
+ *
+ * The spread rows are the scene grid's slot placement
+ * (op_eager_span_place) over consecutive spans: k scenes of ns slots for the
+ * named cases, for every k of every ns up to the ladder's bound, for k 1
+ * to 6 over alternating 5/6- and 4/5-slot spans (165 and 144 Hz) from every
+ * incoming phase, the ladder's level 2 over 16- and 17-slot spans, and identity at k = ns, with
+ * the previous placement (first and last slot kept, the next span one slot
+ * after the last scene) as the control; the fill
  * count rows are its controller (op_eager_fill_step) against a fixed
  * capacity and through a stall, with the free span's count step as the
  * control.
@@ -57,6 +70,7 @@
  * `eager_ladder_test replay` prints the per-row table. */
 
 #include "openpete_eager_ladder.h"
+#include "openpete_time.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -233,6 +247,36 @@ static void test_fill(void)
     check(n == 1 && p == 2 * MS, "fill: an empty span holds one instant");
     p = op_eager_ladder_fill(10 * MS, 1, 0, 0, &n);
     check(n == 1 && p == 10 * MS, "fill: one instant from the start");
+}
+
+/** @brief Check the display grid and the span period per present mode: a fixed grid coarsens, vsync off and --vrr are free, --vrr floors at one refresh.
+ *
+ * The render periods are 480 Hz (2.083 ms) and 120 Hz (8.333 ms); the
+ * refresh periods 144 Hz (6.944 ms) and 60 Hz (16.667 ms). */
+static void test_display_period(void)
+{
+    const int64_t r480 = 2083333, r120 = 8333333, p144 = 6944444, p60 = 16666667;
+    int fr = -1;
+    check(op_eager_display_grid(1, 0) && !op_eager_display_grid(1, 1) && !op_eager_display_grid(0, 0) &&
+          !op_eager_display_grid(0, 1), "display grid: only vsync on with vrr off");
+    int64_t p = op_eager_display_period(r480, p144, 1, 0, &fr);
+    check(fr == 0 && p == 3 * r480, "fixed grid: 480 on 144 Hz plans three render slots per refresh, gridded");
+    p = op_eager_display_period(r480, p144, 1, 1, &fr);
+    check(fr == 1 && p == p144, "vrr: 480 on 144 Hz is free, floored at one refresh");
+    p = op_eager_display_period(r480, p144, 0, 0, &fr);
+    check(fr == 1 && p == r480, "vsync off: free at the render period");
+    p = op_eager_display_period(r480, p144, 0, 1, &fr);
+    check(fr == 1 && p == r480, "vsync off: vrr changes nothing");
+    p = op_eager_display_period(r120, p144, 1, 1, &fr);
+    check(fr == 1 && p == r120, "vrr: a render period above the refresh stands");
+    p = op_eager_display_period(r120, p60, 1, 0, &fr);
+    check(fr == 0 && p == 2 * r120, "fixed grid: 120 on 60 Hz plans two render slots per refresh");
+    p = op_eager_display_period(r120, p60, 1, 1, &fr);
+    check(fr == 1 && p == p60, "vrr: 120 on 60 Hz is free at one refresh");
+    p = op_eager_display_period(r480, 0, 1, 1, &fr);
+    check(fr == 1 && p == r480, "vrr: an unknown refresh leaves the render period");
+    p = op_eager_display_period(r480, 0, 1, 0, &fr);
+    check(fr == 0 && p == r480, "fixed grid: an unknown refresh leaves the render period, gridded");
 }
 
 /* Free-span records (vsync off): level, median slots, afford and tail ms. */
@@ -660,6 +704,84 @@ static int count_span(const op_eager_count_t *c, int afford, int64_t len)
     return n;
 }
 
+/* Guard rows: 48 consecutive warm free spans each of two Windows runs (vsync
+ * off, 2560x1440, extended LOD; Spyro 2 Skelos Badlands and the Spyro 1
+ * ctls1 movie): the span's budget, cost mean and deviation in us, and its
+ * capacity, the scenes the produce guard started plus its room at the end of
+ * the span's second window. */
+static const struct { int budget_us, ema_us, dev_us, cap; } k_guard[] = {
+/* skelos-off-1 */
+    { 26988, 1626, 205, 15 }, { 26758, 1562, 177, 13 }, { 27104, 1658, 188, 15 }, { 26775, 1616, 174, 15 },
+    { 26100, 1663, 156, 13 }, { 26894, 1760, 176, 13 }, { 26906, 1705, 184, 12 }, { 26693, 1765, 195, 12 },
+    { 26829, 1873, 187, 13 }, { 26972, 1728, 205, 14 }, { 25920, 1651, 194, 13 }, { 27188, 1624, 207, 15 },
+    { 27111, 1590, 189, 15 }, { 25580, 1570, 190, 12 }, { 27202, 1662, 201, 15 }, { 27197, 1616, 186, 14 },
+    { 27259, 1662, 167, 14 }, { 26745, 1672, 168, 14 }, { 27336, 1624, 172, 14 }, { 26865, 1692, 208, 15 },
+    { 26707, 1582, 185, 14 }, { 26982, 1647, 196, 13 }, { 26604, 1775, 190, 12 }, { 27228, 1840, 202, 14 },
+    { 27163, 1647, 204, 13 }, { 27021, 1717, 196, 15 }, { 27101, 1649, 185, 15 }, { 27016, 1608, 178, 14 },
+    { 26741, 1643, 180, 13 }, { 26557, 1675, 169, 13 }, { 27301, 1720, 193, 15 }, { 26803, 1651, 168, 13 },
+    { 27252, 1655, 171, 14 }, { 27087, 1627, 181, 15 }, { 27099, 1572, 163, 15 }, { 27041, 1606, 151, 15 },
+    { 26954, 1591, 158, 14 }, { 27039, 1654, 185, 15 }, { 25848, 1613, 169, 14 }, { 27218, 1633, 155, 15 },
+    { 27196, 1656, 151, 15 }, { 27027, 1641, 156, 15 }, { 26997, 1617, 176, 15 }, { 27159, 1600, 169, 13 },
+    { 26600, 1770, 194, 14 }, { 26580, 1635, 198, 13 }, { 26934, 1735, 177, 12 }, { 26124, 1865, 200, 11 },
+/* ctls1-off-1 */
+    { 29981, 1220, 95, 23 }, { 29944, 1202, 96, 23 }, { 29856, 1243, 110, 22 }, { 29787, 1214, 117, 22 },
+    { 29960, 1224, 110, 24 }, { 29905, 1174, 104, 22 }, { 30006, 1251, 97, 22 }, { 29876, 1211, 87, 22 },
+    { 30006, 1266, 112, 22 }, { 30045, 1260, 148, 20 }, { 29865, 1294, 166, 22 }, { 29806, 1195, 133, 22 },
+    { 29992, 1208, 129, 22 }, { 29524, 1255, 116, 22 }, { 29928, 1203, 134, 23 }, { 29865, 1251, 118, 22 },
+    { 29944, 1228, 109, 23 }, { 29869, 1194, 90, 23 }, { 29856, 1239, 103, 24 }, { 29861, 1158, 81, 22 },
+    { 29884, 1220, 97, 22 }, { 29054, 1196, 98, 19 }, { 29834, 1375, 125, 20 }, { 29600, 1322, 135, 21 },
+    { 29424, 1333, 126, 21 }, { 29944, 1207, 132, 23 }, { 29840, 1168, 117, 23 }, { 29977, 1212, 87, 22 },
+    { 29677, 1232, 107, 22 }, { 29772, 1205, 96, 23 }, { 29979, 1159, 94, 22 }, { 29710, 1229, 111, 22 },
+    { 29824, 1245, 118, 22 }, { 29820, 1252, 102, 21 }, { 29651, 1263, 117, 21 }, { 29462, 1294, 122, 21 },
+    { 29917, 1214, 118, 23 }, { 29788, 1231, 109, 22 }, { 29961, 1248, 108, 22 }, { 29738, 1256, 119, 21 },
+    { 29533, 1355, 120, 20 }, { 29788, 1376, 141, 22 }, { 29816, 1228, 120, 22 }, { 29992, 1257, 110, 22 },
+    { 29337, 1223, 133, 21 }, { 29303, 1244, 145, 19 }, { 29874, 1302, 178, 18 }, { 28546, 1609, 218, 15 }
+};
+#define GUARD_SPANS ((int)(sizeof k_guard / sizeof k_guard[0]))
+
+/** @brief Price the guard rows with and without the second window's reserved mean cost against the guard's capacity.
+ *
+ * The span price (op_eager_span_afford) must sit within a quarter scene of
+ * the capacity on average and overcount it on at most 40% of the spans;
+ * the sum price of the whole budget (op_eager_ladder_afford), the control,
+ * overcounts it by at least 0.6 scenes on average. Replayed through the
+ * count controller with a deadline cut wherever the plan passes the
+ * capacity, the span price cuts on at most 4% of the spans and loses at
+ * most half a scene per span against the control.
+ * @param print Nonzero to print the totals. */
+static void test_guard_price(int print)
+{
+    int over_n = 0, over_o = 0, cut_n = 0, cut_o = 0, made_n = 0, made_o = 0;
+    long bias_n = 0, bias_o = 0;
+    op_eager_count_t cn, co;
+    memset(&cn, 0, sizeof cn);
+    memset(&co, 0, sizeof co);
+    for (int q = 0; q < GUARD_SPANS; q++) {
+        const int64_t b = (int64_t)k_guard[q].budget_us * 1000, e = (int64_t)k_guard[q].ema_us * 1000;
+        const int64_t d = (int64_t)k_guard[q].dev_us * 1000;
+        const int cap = k_guard[q].cap;
+        const int an = op_eager_span_afford(b, e, d), ao = op_eager_ladder_afford(b, e, d);
+        bias_n += an - cap; bias_o += ao - cap;
+        over_n += an > cap; over_o += ao > cap;
+        const int pn = op_eager_count_plan(&cn, an), po = op_eager_count_plan(&co, ao);
+        cut_n += pn > cap; made_n += pn < cap ? pn : cap;
+        cut_o += po > cap; made_o += po < cap ? po : cap;
+        if (pn > cap) count_cut(&cn, OP_EAGER_CUT_DEADLINE, an, cap, 0); else count_clean(&cn, an, cap - pn);
+        if (po > cap) count_cut(&co, OP_EAGER_CUT_DEADLINE, ao, cap, 0); else count_clean(&co, ao, cap - po);
+    }
+    if (print) printf("guard: bias %.3f/%.3f over %d/%d cut %d/%d made %d/%d of %d spans (span/control)\n",
+                      (double)bias_n / GUARD_SPANS, (double)bias_o / GUARD_SPANS, over_n, over_o,
+                      cut_n, cut_o, made_n, made_o, GUARD_SPANS);
+    check(bias_n * 4 <= GUARD_SPANS && -bias_n * 4 <= GUARD_SPANS, "guard: the span price within 0.25 scenes of capacity");
+    check(over_n * 5 <= GUARD_SPANS * 2, "guard: the span price overcounts at most 40% of spans");
+    check(bias_o * 5 >= GUARD_SPANS * 3, "control: the whole-budget price overcounts by 0.6 scenes or more");
+    check(cut_n * 25 <= GUARD_SPANS, "guard: the controller on the span price cuts at most 4% of spans");
+    check(made_n * 2 >= made_o * 2 - GUARD_SPANS, "guard: at most half a scene per span below the control");
+    check(op_eager_span_afford(0, 1 * MS, 0) == 1, "span price: floor 1");
+    check(op_eager_span_afford(5 * MS, 0, 0) == OP_EAGER_LADDER_MAX_AFFORD, "span price: no cost yet");
+    check(op_eager_span_afford(17 * MS, 1 * MS, 0) == 16, "span price: one mean reserved");
+}
+
 /** @brief Replay the transition rows into gameplay: the controller plans the level within one scene of its steady count at once and never one scene; the previous controller strands at one.
  *
  * The present thread's drain is the recorded scene count per transition
@@ -800,6 +922,41 @@ static void test_vsync(void)
         snprintf(what, sizeof what, "control %s: the guard-window price %d was below %d slots", k_vsync[i].level, k_vsync[i].win, k_vsync[i].slots);
         check(k_vsync[i].win < k_vsync[i].slots, what);
     }
+}
+
+/** @brief Check that afford on an even span (no re-plan) is the whole-budget sum price, unchanged by the second window's reserve, on the vsync rows and a sweep.
+ *
+ * op_eager_plan_afford with replans 0 must equal op_eager_ladder_afford on
+ * every vsync row, keep each row's slots at need 1, and equal it over a
+ * sweep of budgets, costs and deviations. The control prices the same rows
+ * with the reserve (replans 1, op_eager_span_afford): it must put at least
+ * one row below its slot count, the level 2 the reserve would plan on an
+ * even span with no re-plan to restore the scene. */
+static void test_even_afford(void)
+{
+    int below = 0;
+    for (size_t i = 0; i < sizeof k_vsync / sizeof k_vsync[0]; i++) {
+        const int a = op_eager_plan_afford(k_vsync[i].budget, k_vsync[i].ema, k_vsync[i].dev, 0);
+        const int r = op_eager_plan_afford(k_vsync[i].budget, k_vsync[i].ema, k_vsync[i].dev, 1);
+        op_eager_ladder_t s = fresh();
+        char what[112];
+        snprintf(what, sizeof what, "even %s: afford %d equals the sum price", k_vsync[i].level, a);
+        check(a == op_eager_ladder_afford(k_vsync[i].budget, k_vsync[i].ema, k_vsync[i].dev), what);
+        snprintf(what, sizeof what, "even %s: afford %d keeps %d slots at need 1", k_vsync[i].level, a, k_vsync[i].slots);
+        check(op_eager_ladder_step(&s, k_vsync[i].slots, a, 0, WINDOW) == 1, what);
+        check(r == op_eager_span_afford(k_vsync[i].budget, k_vsync[i].ema, k_vsync[i].dev), "replans: the span price");
+        below += r < k_vsync[i].slots;
+    }
+    char what[96];
+    snprintf(what, sizeof what, "control: the reserve puts %d vsync row(s) below their slots", below);
+    check(below >= 1, what);
+    int diff = 0;
+    for (int64_t b = 0; b <= 40 * MS; b += MS / 4)
+        for (int64_t e = MS / 8; e <= 8 * MS; e += MS / 8)
+            for (int64_t d = 0; d <= e / 2; d += e / 8 + 1)
+                diff += op_eager_plan_afford(b, e, d, 0) != op_eager_ladder_afford(b, e, d);
+    snprintf(what, sizeof what, "even sweep: %d priced away from the sum price", diff);
+    check(diff == 0, what);
 }
 
 /* The stall rows: 110 consecutive spans of a windowed Xvfb run (--vsync 1,
@@ -991,87 +1148,657 @@ static void test_cost_ema(int print)
     check(op_eager_cost_ema(0, COST_STALL_NS) == COST_STALL_NS, "cost: the first sample seeds the mean whole");
 }
 
-/** @brief Return 0 when slots[0..k) is a spread of k scenes over ns slots, else a code naming the first property it breaks.
+/** @brief Return the slot of the q-th of k scenes over ns slots under the previous placement, the first and last slot kept.
  *
- * The properties: increasing, the first slot 0, the last ns - 1 when k is
- * at least 2 and below ns, consecutive differences within one of each
- * other, and, when 2 * (k - 1) >= ns - 1, no two skipped slots adjacent.
- * @param slots The chosen slots.
- * @param k Their count.
- * @param ns The slot count.
- * @return 0, or 1 order, 2 first, 3 last, 4 uneven, 5 adjacent skips. */
-static int spread_fault(const int *slots, int k, int ns)
-{
-    if (slots[0] != 0) return 2;
-    if (k >= 2 && k < ns && slots[k - 1] != ns - 1) return 3;
-    int lo = ns, hi = 0;
-    for (int q = 1; q < k; q++) {
-        const int d = slots[q] - slots[q - 1];
-        if (d < 1) return 1;
-        if (d < lo) lo = d;
-        if (d > hi) hi = d;
-    }
-    if (k >= 2 && hi - lo > 1) return 4;
-    if (2 * (k - 1) >= ns - 1)
-        for (int q = 1; q < k; q++)
-            if (slots[q] - slots[q - 1] > 2) return 5;
-    return 0;
-}
-
-/** @brief Fill slots with op_eager_spread_slot for k scenes of ns slots, at most ns of them.
- * @param slots Receives the slots.
+ * round(q * (ns - 1) / (k - 1)), halves up; the next span continued one slot
+ * after the last scene. Kept as the negative control of test_spread.
+ * @param q The scene's index.
  * @param k The scenes planned.
  * @param ns The slot count.
- * @return The number of slots written, min(k, ns). */
-static int spread(int *slots, int k, int ns)
+ * @return The slot index. */
+static int old_spread_slot(int q, int k, int ns)
 {
-    const int n = k < ns ? k : ns;
-    for (int q = 0; q < n; q++) slots[q] = op_eager_spread_slot(q, k, ns);
+    if (k >= ns) return q;
+    if (k <= 1) return 0;
+    return (int)((2LL * q * (ns - 1) + (k - 1)) / (2LL * (k - 1)));
+}
+
+/** @brief Run spans of ns[s] slots planning k[s] scenes each (k 0: the divisor ladder at level lvl) and write the absolute slot of every scene.
+ *
+ * With old nonzero the previous placement (old_spread_slot, every lvl-th
+ * slot where k is 0) and continuation run: the next span starts one slot
+ * after the last scene where k is 0, and after the span's last slot where k
+ * is nonzero, since old_spread_slot's last scene is at most that slot; otherwise op_eager_span_place with the phase carried
+ * from phase0 and each span starting one slot after the slot it names.
+ * @param ns The spans' slot counts.
+ * @param k The spans' scene counts, or 0 for the ladder.
+ * @param spans The span count.
+ * @param lvl The ladder level where k is 0.
+ * @param old Nonzero for the previous placement.
+ * @param phase0 The first span's incoming phase; the previous placement ignores it.
+ * @param pos Receives the scenes' absolute slots.
+ * @param per Receives each span's scene count, or NULL.
+ * @return The number of scenes. */
+static int spread_run(const int *ns, const int *k, int spans, int lvl, int old, int phase0, int *pos, int *per)
+{
+    int base = 0, n = 0, phase = phase0;
+    for (int s = 0; s < spans; s++) {
+        int slot[OP_EAGER_LADDER_MAX_AFFORD], m, tail = 0;
+        if (old) {
+            m = 0;
+            if (k[s]) { for (int q = 0; q < k[s] && q < ns[s]; q++) slot[m++] = old_spread_slot(q, k[s], ns[s]); }
+            else for (int q = 0; q < ns[s]; q += lvl) slot[m++] = q;
+        } else {
+            m = op_eager_span_place(ns[s], lvl, k[s], &phase, slot, &tail);
+        }
+        for (int q = 0; q < m; q++) pos[n++] = base + slot[q];
+        if (per) per[s] = m;
+        base += (old ? (k[s] ? ns[s] - 1 : slot[m - 1]) : tail) + 1;
+    }
     return n;
 }
 
-/** @brief Return the skipped slots of a spread as a bit mask (slots below 64).
- * @param k The scenes planned.
- * @param ns The slot count, at most 64.
- * @return Bit s set for each slot s no scene takes. */
-static unsigned long long skipped_mask(int k, int ns)
+/** @brief Return 1 when every interval between consecutive scenes is the floor or the ceiling of the step num / den slots.
+ * @param pos The scenes' absolute slots.
+ * @param n Their count.
+ * @param num The step's numerator.
+ * @param den The step's denominator.
+ * @param seq Receives the intervals as text.
+ * @param len seq's size.
+ * @return 1 when every interval fits, else 0. */
+static int spread_even(const int *pos, int n, int num, int den, char *seq, size_t len)
 {
-    int slots[OP_EAGER_LADDER_MAX_AFFORD];
-    const int n = spread(slots, k, ns);
-    unsigned long long m = ns >= 64 ? ~0ULL : (1ULL << ns) - 1;
-    for (int q = 0; q < n; q++) m &= ~(1ULL << slots[q]);
-    return m;
+    const int lo = num / den, hi = (num + den - 1) / den;
+    int ok = n > 1, o = 0;
+    seq[0] = 0;
+    for (int q = 1; q < n; q++) {
+        const int d = pos[q] - pos[q - 1];
+        if (d < lo || d > hi) ok = 0;
+        if (o < (int)len - 8) o += snprintf(seq + o, len - (size_t)o, "%s%d", q > 1 ? "," : "", d);
+    }
+    return ok;
 }
 
-/** @brief Check the fill cadence's slot spread on the named cases and on every k of every ns up to the ladder's bound; the first-k placement is the control. */
+/** @brief Check the scene grid's placement (op_eager_grid_spread): the named fill counts and every k of every ns over three spans, the ladder over a 16/17 slot run, identity at k = ns; the previous placement is the control. */
 static void test_spread(void)
 {
-    char what[160];
-    /* 11 of 13: skips 3 and 9, six apart, and 9 to the next span's 3 is seven. */
-    check(skipped_mask(11, 13) == ((1ULL << 3) | (1ULL << 9)), "spread: 11 of 13 skips slots 3 and 9");
-    /* 13 of 15: skips 3 and 10 (q * 14 / 12, halves up: 3.5 rounds to 4, 10.5 to 11). */
-    check(skipped_mask(13, 15) == ((1ULL << 3) | (1ULL << 10)), "spread: 13 of 15 skips slots 3 and 10");
-    /* 16 of 17: one skip, mid-span. */
-    check(skipped_mask(16, 17) == (1ULL << 8), "spread: 16 of 17 skips slot 8");
-    check(skipped_mask(1, 13) == (((1ULL << 13) - 1) & ~1ULL), "spread: 1 of 13 keeps slot 0 only");
-    check(skipped_mask(13, 13) == 0, "spread: 13 of 13 keeps every slot");
-    check(skipped_mask(20, 13) == 0 && op_eager_spread_slot(12, 20, 13) == 12,
-          "spread: k above ns keeps every slot once");
-    int bad = 0, first_ns = 0, first_k = 0, code = 0;
-    for (int ns = 1; ns <= OP_EAGER_LADDER_MAX_AFFORD; ns++)
-        for (int k = 1; k <= ns + 2; k++) {
-            int slots[OP_EAGER_LADDER_MAX_AFFORD];
-            const int n = spread(slots, k, ns);
-            const int f = spread_fault(slots, n, ns);
-            if (f && !bad++) { first_ns = ns; first_k = k; code = f; }
+    char what[320], seq[160];
+    int pos[3 * OP_EAGER_LADDER_MAX_AFFORD], per[8];
+    static const struct { int k, ns; } named[] = { { 2, 5 }, { 3, 16 }, { 8, 16 } };
+    for (size_t i = 0; i < sizeof named / sizeof named[0]; i++) {
+        const int ns[3] = { named[i].ns, named[i].ns, named[i].ns }, k[3] = { named[i].k, named[i].k, named[i].k };
+        int n = spread_run(ns, k, 3, 1, 0, 0, pos, per);
+        const int ok = spread_even(pos, n, named[i].ns, named[i].k, seq, sizeof seq) && n == 3 * named[i].k;
+        snprintf(what, sizeof what, "spread: %d of %d over 3 spans, intervals %s within 1 of %.2f",
+                 named[i].k, named[i].ns, seq, (double)named[i].ns / named[i].k);
+        check(ok, what);
+        n = spread_run(ns, k, 3, 1, 1, 0, pos, NULL);
+        const int old_ok = spread_even(pos, n, named[i].ns, named[i].k, seq, sizeof seq);
+        snprintf(what, sizeof what, "control: previous placement of %d of %d, intervals %s, refused",
+                 named[i].k, named[i].ns, seq);
+        check(!old_ok, what);
+    }
+    /* Every k of every ns, three spans: k scenes each, every interval floor or ceil of ns / k. */
+    int bad = 0, first_ns = 0, first_k = 0;
+    for (int ns1 = 1; ns1 <= OP_EAGER_LADDER_MAX_AFFORD; ns1++)
+        for (int k1 = 1; k1 <= ns1; k1++) {
+            const int ns[3] = { ns1, ns1, ns1 }, k[3] = { k1, k1, k1 };
+            const int n = spread_run(ns, k, 3, 1, 0, 0, pos, per);
+            const int ok = (k1 == 1 || spread_even(pos, n, ns1, k1, seq, sizeof seq)) &&
+                           per[0] == k1 && per[1] == k1 && per[2] == k1 && pos[0] == 0;
+            if (!ok && !bad++) { first_ns = ns1; first_k = k1; }
         }
-    snprintf(what, sizeof what, "spread: every k of every ns up to %d (%d bad; first ns %d k %d fault %d)",
-             OP_EAGER_LADDER_MAX_AFFORD, bad, first_ns, first_k, code);
+    snprintf(what, sizeof what, "spread: every k of every ns up to %d over 3 spans (%d bad; first ns %d k %d)",
+             OP_EAGER_LADDER_MAX_AFFORD, bad, first_ns, first_k);
     check(bad == 0, what);
-    /* Control: the first k slots skip the span's tail in one run. */
-    int first[11];
-    for (int q = 0; q < 11; q++) first[q] = q;
-    check(spread_fault(first, 11, 13) != 0, "control: the first 11 of 13 slots are refused");
+    /* The ladder at level 2 on a 480 Hz run of 16- and 17-slot spans: every interval 2. */
+    {
+        const int ns[8] = { 16, 17, 16, 16, 17, 16, 17, 16 }, k[8] = { 0 };
+        int n = spread_run(ns, k, 8, 2, 0, 0, pos, per);
+        int ok = spread_even(pos, n, 2, 1, seq, sizeof seq);
+        snprintf(what, sizeof what, "ladder: level 2 over 16/17-slot spans, every interval 2 (%s)", ok ? "yes" : seq);
+        check(ok, what);
+        n = spread_run(ns, k, 8, 2, 1, 0, pos, NULL);
+        ok = spread_even(pos, n, 2, 1, seq, sizeof seq);
+        check(!ok, "control: the previous continuation at level 2 over 16/17-slot spans has a 1-slot interval");
+        /* Fill k = 2 at 120 Hz over 4- and 5-slot spans: each interval within 1 of its span's ns / 2. */
+        const int ns2[6] = { 4, 5, 4, 4, 5, 4 }, k2[6] = { 2, 2, 2, 2, 2, 2 };
+        n = spread_run(ns2, k2, 6, 1, 0, 0, pos, per);
+        ok = spread_even(pos, n, 5, 2, seq, sizeof seq);
+        snprintf(what, sizeof what, "spread: 2 of 4 or 5 slots over 6 spans, intervals %s, each 2 or 3", seq);
+        check(ok, what);
+    }
+    /* Identity: k = ns takes every slot with phase 0, from any incoming phase. */
+    int ident_bad = 0;
+    for (int ns1 = 1; ns1 <= OP_EAGER_LADDER_MAX_AFFORD; ns1++)
+        for (int ph_in = 0; ph_in < 20; ph_in++) {
+            int slot[OP_EAGER_LADDER_MAX_AFFORD], ph = ph_in, ph1 = ph_in, slot1[OP_EAGER_LADDER_MAX_AFFORD];
+            const int m = op_eager_grid_spread(ns1, ns1, ns1, &ph, slot);
+            const int m1 = op_eager_grid_spread(ns1, 1, 1, &ph1, slot1);
+            int ok = m == ns1 && m1 == ns1 && ph == 0 && ph1 == 0;
+            for (int q = 0; ok && q < m; q++) ok = slot[q] == q && slot1[q] == q;
+            ident_bad += !ok;
+        }
+    snprintf(what, sizeof what, "spread: k = ns and level 1 take every slot with phase 0 from any phase (%d bad)", ident_bad);
+    check(ident_bad == 0, what);
+    /* A phase past the step or the span still plans the canonical scene. */
+    {
+        int slot[4], ph = 9;
+        check(op_eager_grid_spread(1, 4, 1, &ph, slot) == 1 && slot[0] == 0, "spread: phase 9 over 1 slot plans slot 0");
+        ph = 3;
+        const int m = op_eager_grid_spread(4, 4, 2, &ph, slot);
+        check(m == 2 && slot[0] == 1 && slot[1] == 3 && ph == 1, "spread: phase 3 at step 2 is lowered to 1");
+    }
+}
+
+#define FRAC_SPANS 12
+
+/** @brief Return the scenes of a fill run over spans alternating between a and b slots whose every interval, across span boundaries, is not within 1 slot of the mean step (a + b) / (2 * k).
+ *
+ * The spans alternate a, b, a, ... (b first when swap is nonzero) for
+ * FRAC_SPANS spans and each plans k scenes; a span shorter than k plans its
+ * every slot, as op_eager_fill_count caps the count at ns. A bad run also has
+ * an interval below 1 slot (a slot doubled) or a span whose count is not
+ * min(k, ns).
+ * @param a One span length in slots.
+ * @param b The other span length in slots.
+ * @param k The fill count.
+ * @param swap Nonzero to start with b.
+ * @param old Nonzero for the previous placement.
+ * @param phase0 The first span's incoming phase.
+ * @param seq Receives the intervals as text.
+ * @param len seq's size.
+ * @return 0 when every interval and count fits, else the first bad interval's index plus 1. */
+static int frac_run_bad(int a, int b, int k, int swap, int old, int phase0, char *seq, size_t len)
+{
+    int ns[FRAC_SPANS], kk[FRAC_SPANS], per[FRAC_SPANS], pos[FRAC_SPANS * 8];
+    for (int s = 0; s < FRAC_SPANS; s++) { ns[s] = (s & 1) ^ (swap != 0) ? b : a; kk[s] = k; }
+    const int n = spread_run(ns, kk, FRAC_SPANS, 1, old, phase0, pos, per);
+    int bad = 0, o = 0;
+    seq[0] = 0;
+    for (int s = 0; s < FRAC_SPANS && !bad; s++)
+        if (per[s] != (k < ns[s] ? k : ns[s])) bad = -1;
+    for (int q = 1; q < n; q++) {
+        const int d = pos[q] - pos[q - 1];
+        /* |d - (a + b) / (2k)| <= 1, scaled by 2k. */
+        const int dev = 2 * k * d - (a + b);
+        if (!bad && (d < 1 || dev > 2 * k || dev < -2 * k)) bad = q;
+        if (o < (int)len - 8) o += snprintf(seq + o, len - (size_t)o, "%s%d", q > 1 ? "," : "", d);
+    }
+    return bad < 0 ? 1 : bad;
+}
+
+/** @brief Count the fill runs of k scenes over alternating a- and b-slot spans that frac_run_bad refuses, over both span orders and every incoming phase.
+ * @param a One span length in slots.
+ * @param b The other span length in slots.
+ * @param k The fill count.
+ * @param runs Incremented per run.
+ * @param first Receives the first refused run's intervals as text, unless it holds text already.
+ * @param len first's size.
+ * @return The number of refused runs. */
+static int frac_fill_bad(int a, int b, int k, int *runs, char *first, size_t len)
+{
+    char seq[200];
+    int bad = 0;
+    for (int swap = 0; swap < 2; swap++)
+        for (int ph = 0; ph < (swap ? b : a); ph++) {
+            (*runs)++;
+            if (!frac_run_bad(a, b, k, swap, 0, ph, seq, sizeof seq)) continue;
+            if (!first[0]) snprintf(first, len, "k %d order %d phase %d: %s", k, swap, ph, seq);
+            bad++;
+        }
+    return bad;
+}
+
+/** @brief Check one fractional span pair: fill over alternating a- and b-slot spans keeps every interval within 1 slot of the mean step for every k from 1 to 6, and the previous placement fails at one k or more.
+ * @param a One span length in slots.
+ * @param b The other span length in slots.
+ * @param hz The display rate the pair stands for, as text.
+ * @param print Nonzero prints each k's control intervals and the row's result. */
+static void frac_row(int a, int b, const char *hz, int print)
+{
+    char what[400], first[240] = "", ctl_seq[200], ctl_ks[64] = "";
+    int runs = 0, bad = 0, ctl_bad = 0, co = 0;
+    for (int k = 1; k <= 6; k++) {
+        bad += frac_fill_bad(a, b, k, &runs, first, sizeof first);
+        const int cb = frac_run_bad(a, b, k, 0, 1, 0, ctl_seq, sizeof ctl_seq) != 0;
+        ctl_bad += cb;
+        if (cb) co += snprintf(ctl_ks + co, sizeof ctl_ks - (size_t)co, "%s%d", co ? "," : "", k);
+        if (print) printf("fractional %s Hz %d/%d k %d: control intervals %s (%s)\n", hz, a, b, k, ctl_seq, cb ? "refused" : "fits");
+    }
+    snprintf(what, sizeof what, "spread: fill over alternating %d/%d-slot spans (%s Hz), k 1-6, both orders, "
+             "every phase, %d spans: %d of %d runs bad (first: %s)", a, b, hz, FRAC_SPANS, bad, runs, first);
+    if (print) printf("%s\n", what);
+    check(bad == 0, what);
+    snprintf(what, sizeof what, "control: previous placement over alternating %d/%d-slot spans refused at k %s "
+             "(%d of 6)", a, b, ctl_ks, ctl_bad);
+    if (print) printf("%s\n", what);
+    check(ctl_bad > 0, what);
+}
+
+/** @brief Check fill placement over alternating fractional spans (5/6 slots, 165 Hz; 4/5 slots, 144 Hz): every k from 1 to 6, both span orders and every incoming phase keep each interval within 1 slot of the mean step; the previous placement is the control.
+ * @param print Nonzero prints each row's result. */
+static void test_spread_fractional(int print)
+{
+    frac_row(5, 6, "165", print);
+    frac_row(4, 5, "144", print);
+}
+
+/** @brief Return nonzero when iv is floor(ns / k) or ceil(ns / k), computed by integer division: the oracle of test_grid_replan_oracle.
+ * @param iv The interval in slots.
+ * @param ns The span's slot count.
+ * @param k The span's scene count, at least 1.
+ * @return Nonzero when iv is one of the two. */
+static int oracle_on_mean(int iv, int ns, int k)
+{
+    return iv == ns / k || iv == (ns + k - 1) / k;
+}
+
+/** @brief Return 1 when the grid re-plan of k scenes of ns slots, i produced and room m, keeps the produced prefix and re-spreads the rest evenly up to the next span's first scene.
+ * @param ns The span's slot count.
+ * @param k The scenes planned.
+ * @param ph_in The phase the span is planned at.
+ * @param i The scenes produced.
+ * @param m The room left, in scenes.
+ * @return 1 when every property holds or the case does not arise (i above the planned count), else 0. */
+static int grid_replan_ok(int ns, int k, int ph_in, int i, int m)
+{
+    int base[OP_EAGER_LADDER_MAX_AFFORD], slot[OP_EAGER_LADDER_MAX_AFFORD], phase = ph_in;
+    const int kk = op_eager_grid_spread(ns, ns, k, &phase, base);
+    if (i > kk) return 1;
+    memcpy(slot, base, sizeof(int) * (size_t)kk);
+    const int n = op_eager_grid_replan(slot, i, kk, m, ns, phase, ns, ns);
+    if (n < i || (n == i && i < kk) || n > i + m || slot[n - 1] >= ns || memcmp(slot, base, sizeof(int) * (size_t)i) != 0)
+        return 0;
+    int lo = ns * 2, hi = 0;
+    for (int q = i; q <= n; q++) {
+        const int d = (q < n ? slot[q] : ns + phase) - slot[q - 1];
+        lo = d < lo ? d : lo;
+        hi = d > hi ? d : hi;
+    }
+    if (n > kk)   /* a raise: every interval of the span the floor or the ceiling of ns / n */
+        for (int q = 1; q <= n; q++)
+            if (!oracle_on_mean((q < n ? slot[q] : ns + phase) - slot[q - 1], ns, n)) return 0;
+    return lo >= 1 && hi - lo <= 1;
+}
+
+/** @brief Count the failing grid re-plan cases of k scenes of ns slots at one phase over every produced count and room.
+ * @param ns The span's slot count.
+ * @param k The scenes planned.
+ * @param ph_in The phase the span is planned at.
+ * @param first_m Receives the room of the first failing case.
+ * @return The number of failing cases. */
+static int grid_replan_bad(int ns, int k, int ph_in, int *first_m)
+{
+    int bad = 0;
+    for (int i = 1; i <= k; i++)
+        for (int m = 1; m <= ns; m++)
+            if (!grid_replan_ok(ns, k, ph_in, i, m) && !bad++) *first_m = m;
+    return bad;
+}
+
+/** @brief Check the grid re-plan (op_eager_grid_replan): the named 2 of 5 and 1 of 4 cases, the unchanged cases, and every k, produced count (the whole plan included) and room of every ns up to 32 over every carried phase. */
+static void test_grid_replan(void)
+{
+    int slot[OP_EAGER_LADDER_MAX_AFFORD] = { 0, 2 };
+    /* 2 of 5 with room for two more after slot 0: 0, 2, 4, then the next span's 5. */
+    const int n = op_eager_grid_replan(slot, 1, 2, 2, 5, 0, 5, 5);
+    check(n == 3 && slot[1] == 2 && slot[2] == 4, "replan: 2 of 5, room 2 after slot 0 gives slots 0 2 4");
+    slot[1] = 2;
+    check(op_eager_grid_replan(slot, 1, 2, 0, 5, 0, 5, 5) == 2 && slot[1] == 2, "replan: no room leaves the plan");
+    check(op_eager_grid_replan(slot, 3, 2, 3, 5, 0, 5, 5) == 2, "replan: a produced count past the plan leaves it");
+    /* 1 of 4 produced whole at 120 Hz (spans of 4 or 5), room 1: slot 2 (0 3 on a 5-slot span is on 5 / 2 too). */
+    slot[0] = 0;
+    check(op_eager_grid_replan(slot, 1, 1, 1, 4, 0, 4, 5) == 2 && slot[1] == 2,
+          "replan: a produced plan of 1 of 4, spans of 4 or 5, room 1, adds slot 2");
+    /* 0 2 of 4 produced whole at 144 Hz (spans of 4 or 5), room 1: 2 1 1 is on 4 / 3, 3 1 1 on 5 is not, so no append. */
+    slot[1] = 2;
+    check(op_eager_grid_replan(slot, 2, 2, 1, 4, 0, 4, 5) == 2, "replan: 0 2 of 4, spans of 4 or 5, room 1, stands");
+    /* 0, 3, 6 of 8 produced whole, room 1: no scene at 7 (3, 3, 1, 1). */
+    slot[1] = 3; slot[2] = 6;
+    check(op_eager_grid_replan(slot, 3, 3, 1, 8, 0, 8, 9) == 3, "replan: 0 3 6 of 8 produced whole, room 1, stands");
+    int bad = 0, first_ns = 0, first_k = 0, first_m = 0;
+    for (int ns = 1; ns <= 32; ns++)
+        for (int k = 2; k <= ns; k++)
+            for (int ph_in = 0; ph_in < 4; ph_in++) {
+                int fm = 0;
+                const int b = grid_replan_bad(ns, k, ph_in, &fm);
+                if (b && !bad) { first_ns = ns; first_k = k; first_m = fm; }
+                bad += b;
+            }
+    char what[160];
+    snprintf(what, sizeof what, "replan: every k, produced count and room of every ns up to 32 (%d bad; first ns %d k %d m %d)",
+             bad, first_ns, first_k, first_m);
+    check(bad == 0, what);
+}
+
+/** @brief Return nonzero when 4bf5fda48's raise test accepts an interval: within one slot of ns / k, |iv * k - ns| <= k.
+ * @param iv The interval in slots.
+ * @param ns The span's slot count.
+ * @param k The span's scene count.
+ * @return Nonzero when the interval is within one slot of ns / k. */
+static int control_near(int iv, int ns, int k)
+{
+    const int e = iv * k - ns;
+    return e <= k && e >= -k;
+}
+
+/** @brief The grid re-plan of 4bf5fda48, the control of test_grid_replan_oracle: it adds scenes after a plan produced whole and accepts a raise whose intervals lie within one slot of the new mean.
+ * @param slot The span's scene slots; entries i .. return value - 1 are rewritten.
+ * @param i The number of scenes produced.
+ * @param n The number of scenes planned.
+ * @param m The scenes the room left affords.
+ * @param ns The span's slot count.
+ * @param phase_next The next span's first scene, in slots past the span's last slot plus one.
+ * @return The number of scenes planned after the re-plan. */
+static int grid_replan_control(int *slot, int i, int n, int m, int ns, int phase_next)
+{
+    if (i < 1 || i > n || m < 1) return n;
+    const int s0 = slot[i - 1], d = ns + phase_next - s0;
+    int r = m < ns - 1 - s0 ? m : ns - 1 - s0;
+    while (r > 0 && s0 + (int)(((int64_t)r * d + r) / (r + 1)) >= ns) r--;
+    const int raise = r > n - i;
+    for (; r > n - i && r > 0; r--) {
+        int fits = control_near(d / (r + 1), ns, i + r) && control_near((d + r) / (r + 1), ns, i + r);
+        for (int q = 1; q < i && fits; q++) fits = control_near(slot[q] - slot[q - 1], ns, i + r);
+        if (fits) break;
+    }
+    if (r < 1 || (raise && r == n - i)) return n;
+    for (int j = 1; j <= r; j++) slot[i - 1 + j] = s0 + (int)(((int64_t)j * d + r) / (r + 1));
+    return i + r;
+}
+
+/** @brief One fill replay's counts: spans raised, intervals of raised spans off the oracle's pair, the least and most scenes the re-plan added to a span (negative: removed), and scenes. */
+typedef struct {
+    int raised;
+    int off;
+    int add_lo;
+    int add_hi;
+    int scenes;
+} replan_replay_t;
+
+/** @brief Replay fill spans at hz through the re-plan with i scenes produced (0: the plan produced whole) and room m, and judge every raised span with the oracle.
+ *
+ * Span s holds the slots from floor(s * R) to floor((s + 1) * R), R =
+ * hz * 37609 / 1125000 refreshes per tick. Each span plans k scenes on the
+ * carried fill grid (op_eager_grid_spread), then the re-plan runs. A span
+ * the re-plan raises to k' scenes has k' intervals, from its first scene to
+ * the next span's first scene; each is off when oracle_on_mean rejects it
+ * at ns and k'. The re-plan is told the tick's span lengths, floor(R) and
+ * ceil(R).
+ * @param control Nonzero: 4bf5fda48's re-plan (grid_replan_control).
+ * @param hz The display refresh.
+ * @param k The scenes the fill plan places.
+ * @param i The scenes produced when the re-plan runs, or 0 for the whole plan.
+ * @param m The room in scenes.
+ * @param out Receives the counts. */
+static void grid_replan_replay(int control, int hz, int k, int i, int m, replan_replay_t *out)
+{
+    enum { SPANS = 2000 };
+    const int64_t num = (int64_t)hz * 37609, den = 1125000;
+    const int ns_lo = (int)(num / den), ns_hi = (int)((num + den - 1) / den);
+    int phase = 0;
+    memset(out, 0, sizeof *out);
+    out->add_lo = OP_EAGER_LADDER_MAX_AFFORD;
+    out->add_hi = -OP_EAGER_LADDER_MAX_AFFORD;
+    for (int s = 0; s < SPANS; s++) {
+        const int ns = (int)(((s + 1) * num) / den - (s * num) / den);
+        int slot[OP_EAGER_LADDER_MAX_AFFORD];
+        const int k0 = op_eager_grid_spread(ns, ns, k, &phase, slot);
+        const int ii = i < 1 || i > k0 ? k0 : i;
+        const int k1 = control ? grid_replan_control(slot, ii, k0, m, ns, phase)
+                               : op_eager_grid_replan(slot, ii, k0, m, ns, phase, ns_lo, ns_hi);
+        out->scenes += k1;
+        out->add_lo = k1 - k0 < out->add_lo ? k1 - k0 : out->add_lo;
+        out->add_hi = k1 - k0 > out->add_hi ? k1 - k0 : out->add_hi;
+        if (k1 <= k0) continue;
+        out->raised++;
+        for (int q = 1; q <= k1; q++)
+            out->off += !oracle_on_mean((q < k1 ? slot[q] : ns + phase) - slot[q - 1], ns, k1);
+    }
+}
+
+/** @brief Judge one fill replay case with the oracle and return nonzero when the re-plan passes it.
+ *
+ * Every span the re-plan raises must have every interval at the floor or
+ * the ceiling of ns / k'. Produced whole (i 0), it must also add the same
+ * scenes to every span, whichever of the tick's two lengths it has, so the
+ * count per tick does not flap.
+ * The same case of 4bf5fda48's re-plan (the control) is printed beside it.
+ * @param hz The display refresh.
+ * @param k The scenes the fill plan places.
+ * @param i The scenes produced when the re-plan runs, or 0 for the whole plan.
+ * @param m The room in scenes.
+ * @param verbose Nonzero prints the case's row.
+ * @param raised Accumulates the spans the re-plan raised.
+ * @return Nonzero when the case passes. */
+static int grid_replan_oracle_case(int hz, int k, int i, int m, int verbose, int *raised)
+{
+    replan_replay_t fix, ctl;
+    grid_replan_replay(0, hz, k, i, m, &fix);
+    grid_replan_replay(1, hz, k, i, m, &ctl);
+    *raised += fix.raised;
+    const int ok = fix.off == 0 && (i || fix.add_lo == fix.add_hi);
+    if (verbose)
+        printf("oracle %3d Hz k %d i %d m %d: fix raised %4d off %4d added %d..%d scenes %5d | "
+               "control raised %4d off %4d added %d..%d scenes %5d\n",
+               hz, k, i, m, fix.raised, fix.off, fix.add_lo, fix.add_hi, fix.scenes,
+               ctl.raised, ctl.off, ctl.add_lo, ctl.add_hi, ctl.scenes);
+    if (!ok) {
+        char what[200];
+        snprintf(what, sizeof what, "replan oracle: %d Hz k %d, %d produced (0 whole), room %d: %d intervals off, "
+                 "added %d..%d", hz, k, i, m, fix.off, fix.add_lo, fix.add_hi);
+        check(0, what);
+    }
+    return ok;
+}
+
+/** @brief Check the fill re-plan against the floor-or-ceiling oracle at 240, 165, 144 and 120 Hz for k 1 to 6 and room 1 to 8, with the plan produced whole and with its first one or two scenes produced, and that 4bf5fda48's re-plan fails it.
+ *
+ * The control must fail at the produced-whole cases 240 Hz k 3, 165 Hz k 2
+ * and 144 Hz k 2, room 1: off intervals at the first two, and at 144 Hz a
+ * count that flaps between 2 and 3 (2, 1, 1 on a 4-slot span is on the
+ * pair of 4 / 3). It must also fail 240 Hz k 3 with two scenes produced
+ * and room 2: 0 and 3 of 8 produced, a raise to 4 places 5 and 6, whose
+ * produced interval of 3 is within one slot of 8 / 4 but off its pair.
+ * @param verbose Nonzero prints a row per case. */
+static void test_grid_replan_oracle(int verbose)
+{
+    static const int hzs[] = { 240, 165, 144, 120 };
+    char what[200];
+    int bad = 0, raised[3] = { 0, 0, 0 };
+    for (int h = 0; h < 4; h++)
+        for (int k = 1; k <= 6; k++)
+            for (int m = 1; m <= 8; m++)
+                for (int i = 0; i <= 2; i++) bad += !grid_replan_oracle_case(hzs[h], k, i, m, verbose, &raised[i]);
+    snprintf(what, sizeof what, "replan oracle: %d failing cases; spans raised: %d produced whole, %d with one "
+             "scene produced, %d with two", bad, raised[0], raised[1], raised[2]);
+    check(bad == 0 && raised[0] > 0 && raised[1] > 0 && raised[2] > 0, what);
+    /* 120 Hz k 1 produced whole, room 1: every span gains one (2 2 of 4, 3 2 of 5); 144 Hz k 2: none. */
+    replan_replay_t r120, r144;
+    grid_replan_replay(0, 120, 1, 0, 1, &r120);
+    grid_replan_replay(0, 144, 2, 0, 1, &r144);
+    snprintf(what, sizeof what, "replan oracle: 120 Hz k 1 whole adds %d..%d, 144 Hz k 2 whole adds %d..%d",
+             r120.add_lo, r120.add_hi, r144.add_lo, r144.add_hi);
+    check(r120.add_lo == 1 && r120.add_hi == 1 && r144.add_lo == 0 && r144.add_hi == 0, what);
+    static const int named[][4] = { { 240, 3, 0, 1 }, { 165, 2, 0, 1 }, { 144, 2, 0, 1 }, { 240, 3, 2, 2 } };
+    for (int c = 0; c < 4; c++) {
+        replan_replay_t ctl;
+        grid_replan_replay(1, named[c][0], named[c][1], named[c][2], named[c][3], &ctl);
+        snprintf(what, sizeof what, "replan oracle control: %d Hz k %d, %d produced (0 whole), room %d: %d intervals "
+                 "off, added %d..%d", named[c][0], named[c][1], named[c][2], named[c][3], ctl.off, ctl.add_lo,
+                 ctl.add_hi);
+        check(ctl.off > 0 || (!named[c][2] && ctl.add_lo != ctl.add_hi), what);
+    }
+}
+
+/** @brief A grid re-plan under test, with op_eager_grid_replan's parameters. */
+typedef int (*grid_replan_fn)(int *slot, int i, int n, int m, int ns, int phase_next, int ns_lo, int ns_hi);
+
+/** @brief Run 4bf5fda48's re-plan (grid_replan_control) with op_eager_grid_replan's parameters; it ignores the tick's span lengths.
+ * @param slot The span's scene slots; entries i .. return value - 1 are rewritten.
+ * @param i The number of scenes produced.
+ * @param n The number of scenes planned.
+ * @param m The scenes the room left affords.
+ * @param ns The span's slot count.
+ * @param phase_next The next span's first scene, in slots past the span's last slot plus one.
+ * @param ns_lo The fewest slots a span of the tick takes; unread.
+ * @param ns_hi The most slots a span of the tick takes; unread.
+ * @return The number of scenes planned after the re-plan. */
+static int grid_replan_control_spans(int *slot, int i, int n, int m, int ns, int phase_next, int ns_lo, int ns_hi)
+{
+    (void)ns_lo;
+    (void)ns_hi;
+    return grid_replan_control(slot, i, n, m, ns, phase_next);
+}
+
+/** @brief One re-plan case: a fill plan of k scenes on a span of ns slots at phase ph, i produced, room m, the tick's span lengths ns_lo and ns_hi. */
+typedef struct {
+    int ns;
+    int k;
+    int ph;
+    int i;
+    int m;
+    int ns_lo;
+    int ns_hi;
+} replan_case_t;
+
+/** @brief Run one re-plan case and return the scenes it adds to the plan (negative: removes), or a value below -OP_EAGER_LADDER_MAX_AFFORD when the case breaks a property.
+ *
+ * The plan is op_eager_grid_spread's k scenes at phase ph, and the next
+ * span's first scene lies at ns + its carried phase. With nothing produced
+ * (i 0) the plan must stand unchanged. Otherwise the produced prefix stays,
+ * the count lies from i (i + 1 when scenes are left) to i + m, the slots
+ * ascend below ns, the run from the last produced scene to the next span's
+ * first scene is split into intervals that differ by at most one slot, and
+ * a count at or above the plan's puts every interval of the span, the last
+ * one (to the next span's first scene) included, at the floor or the
+ * ceiling of ns over the count (oracle_on_mean).
+ * @param fn The re-plan under test.
+ * @param c The case.
+ * @return The scenes added, or a value below -OP_EAGER_LADDER_MAX_AFFORD on a failure. */
+static int replan_case_run(grid_replan_fn fn, const replan_case_t *c)
+{
+    enum { BAD = -2 * OP_EAGER_LADDER_MAX_AFFORD };
+    int base[OP_EAGER_LADDER_MAX_AFFORD], slot[OP_EAGER_LADDER_MAX_AFFORD], phase = c->ph;
+    const int kk = op_eager_grid_spread(c->ns, c->ns, c->k, &phase, base);
+    memcpy(slot, base, sizeof(int) * (size_t)kk);
+    const int n = fn(slot, c->i, kk, c->m, c->ns, phase, c->ns_lo, c->ns_hi);
+    if (c->i < 1) return n == kk && memcmp(slot, base, sizeof(int) * (size_t)kk) == 0 ? 0 : BAD;
+    if (n < c->i || (n == c->i && c->i < kk) || n > c->i + c->m || slot[n - 1] >= c->ns ||
+        memcmp(slot, base, sizeof(int) * (size_t)c->i) != 0)
+        return BAD;
+    int lo = 2 * c->ns, hi = 0;
+    for (int q = c->i; q <= n; q++) {
+        const int d = (q < n ? slot[q] : c->ns + phase) - slot[q - 1];
+        lo = d < lo ? d : lo;
+        hi = d > hi ? d : hi;
+    }
+    if (lo < 1 || hi - lo > 1) return BAD;
+    for (int q = 1; q <= n && n >= kk; q++)
+        if (!oracle_on_mean((q < n ? slot[q] : c->ns + phase) - slot[q - 1], c->ns, n)) return BAD;
+    return n - kk;
+}
+
+/** @brief Return nonzero when a case of a plan produced whole on a span of ns_lo slots adds the same scenes as the same case on a span of ns_hi slots, at a phase neither length clamps.
+ *
+ * Whether a tick gains a scene must not depend on which of its two span
+ * lengths it has, or the count per tick alternates. A phase above
+ * floor(ns / k) - 1 of either length is clamped by op_eager_grid_spread and
+ * plans a different grid on the two lengths, and is skipped.
+ * @param fn The re-plan under test.
+ * @param c The case; c->ns is ns_lo and c->i is the plan's count.
+ * @param added The scenes the case added on the ns_lo span.
+ * @return Nonzero when the ns_hi span adds as many, or the case does not apply. */
+static int replan_case_steady(grid_replan_fn fn, const replan_case_t *c, int added)
+{
+    if (c->ns_hi == c->ns_lo || c->ph > c->ns_lo / c->k - 1 || c->ph > c->ns_hi / c->k - 1) return 1;
+    replan_case_t h = *c;
+    h.ns = c->ns_hi;
+    return replan_case_run(fn, &h) == added;
+}
+
+/** @brief The extended oracle's counts for one rate: cases run, cases failed, spans raised by produced count (0 none, 1 the plan in part, 2 whole), and the first failing case. */
+typedef struct {
+    int cases;
+    int bad;
+    int raised[2];
+    replan_case_t first;
+} replan_tally_t;
+
+/** @brief Run every produced count 0 to the plan's count and room 1 to 17 of one plan (ns, k, ph) through the re-plan and tally the failures.
+ *
+ * A case of a plan produced whole on an ns_lo span is also checked against
+ * the ns_hi span (replan_case_steady).
+ * @param fn The re-plan under test.
+ * @param c The case; ns, k, ph, ns_lo and ns_hi are read, i and m are set.
+ * @param t Accumulates the counts. */
+static void replan_plan_cases(grid_replan_fn fn, replan_case_t *c, replan_tally_t *t)
+{
+    int base[OP_EAGER_LADDER_MAX_AFFORD], phase = c->ph;
+    const int kk = op_eager_grid_spread(c->ns, c->ns, c->k, &phase, base);
+    for (c->i = 0; c->i <= kk; c->i++)
+        for (c->m = 1; c->m <= 17; c->m++) {
+            const int added = replan_case_run(fn, c);
+            int ok = added >= -OP_EAGER_LADDER_MAX_AFFORD;
+            if (ok && c->i == kk && c->ns == c->ns_lo) ok = replan_case_steady(fn, c, added);
+            if (ok && added > 0) t->raised[c->i == kk]++;
+            if (!ok && !t->bad++) t->first = *c;
+            t->cases++;
+        }
+}
+
+/** @brief Run the extended re-plan oracle at one display rate: span lengths ns_lo - 1 to ns_hi + 1, every k up to the span, every phase up to one past the largest unclamped one, every produced count and room 1 to 17.
+ *
+ * ns_lo and ns_hi are derived as the runtime derives them: the tick period
+ * over the floored display period, floor and ceiling. Runtime spans are
+ * measured on the display's lattice and can be a slot shorter or longer
+ * than either, so the span's own ns covers ns_lo - 1 to ns_hi + 1 with the
+ * same ns_lo and ns_hi passed.
+ * @param fn The re-plan under test.
+ * @param hz The display refresh.
+ * @param t Receives the counts. */
+static void replan_rate_cases(grid_replan_fn fn, int hz, replan_tally_t *t)
+{
+    const int64_t period = 1000000000 / hz;
+    replan_case_t c;
+    memset(t, 0, sizeof *t);
+    memset(&c, 0, sizeof c);
+    c.ns_lo = (int)(OP_TICK_PERIOD_NS / period);
+    c.ns_hi = c.ns_lo + (OP_TICK_PERIOD_NS % period != 0);
+    for (c.ns = c.ns_lo > 1 ? c.ns_lo - 1 : 1; c.ns <= c.ns_hi + 1; c.ns++)
+        for (c.k = 1; c.k <= c.ns; c.k++)
+            for (c.ph = 0; c.ph <= (c.ns_hi + 1) / c.k; c.ph++) replan_plan_cases(fn, &c, t);
+}
+
+/** @brief Check the fill re-plan against the floor-or-ceiling oracle over every case at 120, 144, 165, 240, 360 and 480 Hz, the last interval of each span included, and that 4bf5fda48's re-plan fails it.
+ *
+ * Each rate runs replan_rate_cases: span lengths one below the tick's
+ * shortest to one above its longest, every k, phase, produced count 0 to
+ * the plan's and room 1 to 17. The current re-plan must fail no case and
+ * raise spans both in part produced and produced whole at every rate;
+ * 4bf5fda48's must fail at least one case.
+ * @param verbose Nonzero prints a row per rate. */
+static void test_grid_replan_spans(int verbose)
+{
+    static const int hzs[] = { 120, 144, 165, 240, 360, 480 };
+    char what[240];
+    int ctl_bad = 0;
+    for (int h = 0; h < 6; h++) {
+        replan_tally_t t, ctl;
+        replan_rate_cases(op_eager_grid_replan, hzs[h], &t);
+        replan_rate_cases(grid_replan_control_spans, hzs[h], &ctl);
+        ctl_bad += ctl.bad;
+        if (verbose)
+            printf("spans %3d Hz: %6d cases, %d bad, raised %d in part %d whole | control %d bad\n", hzs[h],
+                   t.cases, t.bad, t.raised[0], t.raised[1], ctl.bad);
+        snprintf(what, sizeof what, "replan spans: %d Hz, %d cases, %d bad (first ns %d of %d..%d, k %d, phase %d, "
+                 "%d produced, room %d), raised %d in part, %d whole", hzs[h], t.cases, t.bad, t.first.ns,
+                 t.first.ns_lo, t.first.ns_hi, t.first.k, t.first.ph, t.first.i, t.first.m, t.raised[0], t.raised[1]);
+        check(t.bad == 0 && t.raised[0] > 0 && t.raised[1] > 0, what);
+    }
+    snprintf(what, sizeof what, "replan spans control: 4bf5fda48's re-plan fails %d cases", ctl_bad);
+    check(ctl_bad > 0, what);
 }
 
 /** @brief Run a stall through a grid fill controller and return the spans from the stall's end until the plan is full again.
@@ -1482,6 +2209,7 @@ int main(int argc, char **argv)
     test_steps();
     test_replay(argc > 1 && !strcmp(argv[1], "replay"));
     test_fill();
+    test_display_period();
     test_free(argc > 1 && !strcmp(argv[1], "replay"));
     test_chain();
     test_retarget();
@@ -1489,10 +2217,16 @@ int main(int argc, char **argv)
     test_count(argc > 1 && !strcmp(argv[1], "replay"));
     test_count_transition(argc > 1 && !strcmp(argv[1], "replay"));
     test_count_bound();
+    test_guard_price(argc > 1 && !strcmp(argv[1], "replay"));
     test_vsync();
+    test_even_afford();
     test_stall();
     test_cost_ema(argc > 1 && !strcmp(argv[1], "replay"));
     test_spread();
+    test_spread_fractional(argc > 1 && !strcmp(argv[1], "replay"));
+    test_grid_replan();
+    test_grid_replan_oracle(argc > 1 && !strcmp(argv[1], "oracle"));
+    test_grid_replan_spans(argc > 1 && !strcmp(argv[1], "oracle"));
     test_fill_count();
     test_fill_recovery();
     test_fill_cut_causes();

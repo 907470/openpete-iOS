@@ -44,6 +44,7 @@
 
 #include "openpete_fiber.h"  /* openpete_feed_key_now: instrument line labels */
 #include "openpete_env_rows.h"
+#include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "openpete_thread_roles.h"
 #include "feature_registry.h"
 #include "psx_runtime_internal.h"   /* full CPUState (read_word, gte_ctrl, ...) */
@@ -116,13 +117,13 @@ static float   s_tanim_dvhq[128][2];  /* HQ record entries 1-2 / 3-4 (scroll>>1)
 static float   s_tanim_dvcell[128][4]; /* HQ record 4x4 cell rows 0-3 (scroll>>1, +16 per row) */
 static int     s_tanim_have;          /* any tile active - skips the per-face test */
 static int     s_tanim_en;            /* OPENPETE_TERRAIN_TANIM latch (re-extract only) */
-/* Tiles on the live scroller list, refreshed EVERY build (canonical included).
- * The retained-GPU path claims any sector touching one: a baked mesh can
- * neither ride the per-present fractional offset above, nor track the HQ
- * sibling record, which advances even on ticks where the 16-byte LQ entry is
- * byte-identical (scroll>>2 unchanged) - so the LQ-snapshot generations that
- * schedule rebuilds legitimately miss those advances. */
+/* Tiles on the live scroller list and their 7-bit accumulators, refreshed
+ * every build (canonical included). The retained cache bakes a scrolled
+ * tile's V bytes with the whole-texel scroll the game wrote taken out
+ * (tscroll_vbase) and its vertex stage adds the current one back from the
+ * accumulator, so a scroll step leaves the bake valid. */
 static uint8_t s_tscroll_tile[128];
+static uint8_t s_tscroll_cur[128];
 static int     s_tscroll_have;
 
 /* ---- per-game decode switches --------------------------------------------- */
@@ -1062,6 +1063,41 @@ typedef struct { uint32_t rgb; float u, v; } lcorner;
  * fog distance instead of the ladder fanning it into 15 near-duplicates. */
 /* bank 1 samples the auxiliary VRAM bank (openpete_native_vram_aux_set):
  * the emitted page and CLUT rows carry +512. */
+/* The unit extent a mod-textured Tiledef's UVs span across the registered
+ * image (decode_tiledef_span's modext): an LQ entry's UVs run over a 32-unit
+ * tile, the HQ record's quadrant and cell entries over the record's 64-unit
+ * tile, so UV x maps to image column x * w / extent whatever the image's
+ * size, and the record's 2x2 and 4x4 entries address sub-rects of it. 0
+ * decodes no mod texture. */
+#define TN_MODTEX_LQ 32
+#define TN_MODTEX_HQ 64
+
+/* Mod-texture census (OPENPETE_MODTEX_CENSUS=1, a harness variable): the
+ * triangles the retained cache baked onto a mod-texture fold entry, and the
+ * sector bakes a mod-textured face sent back to the CPU walk. One line at
+ * exit (tn_modtex_census_print). */
+static OP_ROLE_ATOMIC(unsigned long long) s_modtex_bake_tris, s_modtex_bake_claims;
+
+/** @brief Prints the retained-cache mod-texture census at exit. */
+static void tn_modtex_census_print(void) {
+    fprintf(stderr, "[modtex] cache bake: tris=%llu claims=%llu\n",
+            atomic_load(&s_modtex_bake_tris), atomic_load(&s_modtex_bake_claims));
+}
+
+/** @brief Brings the fold's mod-texture entries up to the registry once per walk and arms the census.
+ *
+ * openpete_native_hdfold_modtex_refresh re-packs the entries of re-registered
+ * ids before the walk's bakes intern; the first call under
+ * OPENPETE_MODTEX_CENSUS registers tn_modtex_census_print. */
+static void tn_modtex_walk_begin(void) {
+    static OP_ROLE_ATOMIC(int) s_census = -1;
+    if (atomic_load_explicit(&s_census, memory_order_relaxed) < 0) {
+        const int on = op_envrow_get("OPENPETE_MODTEX_CENSUS") ? 1 : 0;
+        if (on) atexit(tn_modtex_census_print);
+        atomic_store_explicit(&s_census, on, memory_order_relaxed);
+    }
+    openpete_native_hdfold_modtex_refresh();
+}
 typedef struct { int textured, tpx, tpy, clx, cly, bpp, blend, clut_raw, fog_delta;
                  int texid; /* Tiledef/record id (word2 & 0x7F), -1 = untextured */
                  int bank; } tmat;
@@ -1079,6 +1115,12 @@ typedef struct { int textured, tpx, tpy, clx, cly, bpp, blend, clut_raw, fog_del
  * ABE face takes the tpage's ABR mode. Serves the per-quad LQ path
  * (terrain_texmat) and the near/HQ subdivide paths (entries inside the HQ
  * cell record).
+ *
+ * With @p modext nonzero a tpage colour depth of 3, which the hardware
+ * reserves, selects a mod-registered texture (api->texture_register) whose
+ * id the CLUT halfword carries: the material takes bpp 32, tpx the id, tpy
+ * TN_MODTEX_HQ (the unit extent the image spans), no CLUT and bank 0; an LQ
+ * entry's corner UVs are doubled onto that extent (clamped to 255).
  * @param cpu The guest CPU state.
  * @param e The entry's byte address.
  * @param abe 1 when the face is semi-transparent.
@@ -1087,9 +1129,11 @@ typedef struct { int textured, tpx, tpy, clx, cly, bpp, blend, clut_raw, fog_del
  * @param v Receives the four corner V texels.
  * @param span The tile's texel extent minus one: 0x1F for the 32x32 LQ and
  *        2x2 quadrant tiles, 0x0F for the 16x16 4x4-cell tiles
- *        (r_environment.s 0x8002928C: BL = word0 + 0xF00, BR = word0 + 0xF0F). */
+ *        (r_environment.s 0x8002928C: BL = word0 + 0xF00, BR = word0 + 0xF0F).
+ * @param modext The mod-texture unit extent, TN_MODTEX_LQ or TN_MODTEX_HQ; 0
+ *        decodes depth 3 as a 16 bpp page (the instruments that sample VRAM). */
 static void decode_tiledef_span(CPUState* cpu, uint32_t e, int abe, tmat* m,
-                                float u[4], float v[4], int span) {
+                                float u[4], float v[4], int span, int modext) {
     uint32_t w0 = rd(cpu, e + 0), w1 = rd(cpu, e + 4);
     int u0 = (int)(w0 & 0xFF), v0 = (int)((w0 >> 8) & 0xFF), clut = (int)((w0 >> 16) & 0xFFFF);
     int u1 = (int)(w1 & 0xFF), v1 = (int)((w1 >> 8) & 0xFF), tpage = (int)((w1 >> 16) & 0xFFFF);
@@ -1099,17 +1143,47 @@ static void decode_tiledef_span(CPUState* cpu, uint32_t e, int abe, tmat* m,
     u[2]=(float)u0;                v[2]=(float)((v0 + span) & 0xFF); /* BL */
     u[3]=(float)((u0+span)&0xFF);  v[3]=(float)((v0 + span) & 0xFF); /* BR */
     ngte_tpage tp;
-    ngte_decode_tpage((unsigned)tpage, (unsigned)clut, 0u, &tp);
+    ngte_decode_tpage((unsigned)tpage, (unsigned)clut, modext ? NGTE_TP_REPLACED_ID : 0u, &tp);
     m->textured = 1;
     m->tpx = tp.tpx; m->tpy = tp.tpy;
     m->bpp = tp.bpp;
     m->clx = tp.clx; m->cly = tp.cly;
+    if (tp.bpp == 32) {                /* mod texture: id in tpx, unit extent in tpy */
+        m->tpx = (int)(uint16_t)clut;
+        m->tpy = TN_MODTEX_HQ;
+        m->bank = 0;
+        /* An LQ entry's 32-unit UVs double onto the one 64-unit extent every
+         * mod-textured face carries, so one fold entry serves an id on every
+         * path; a UV past the extent clamps to the image edge either way. */
+        if (modext == TN_MODTEX_LQ)
+            for (int k = 0; k < 4; k++) {
+                u[k] = u[k] * 2.0f > 255.0f ? 255.0f : u[k] * 2.0f;
+                v[k] = v[k] * 2.0f > 255.0f ? 255.0f : v[k] * 2.0f;
+            }
+    }
     m->clut_raw = clut;
     m->fog_delta = 0;              /* base row; the HP walk ladders it per face */
     /* blend: opaque unless ABE; then the tpage ABR mode. */
     if (game_layout.terrain.abe_in_tpage && (tpage & 0x8000)) abe = 1;
     m->blend = abe ? ngte_abr_blend(tp.abr, NGTE_ABR_EXACT) : 0;
 }
+/** @brief Moves a material to one row of its CLUT fog ladder.
+ *
+ * The .s HP walk adds the row to the undecoded CLUT halfword (delta << 6,
+ * one CLUT line per row) before it decodes; fog_delta records the row. A
+ * mod texture's CLUT halfword is its id, so it keeps its CLUT and takes the
+ * row in fog_delta alone.
+ * @param m The material, decoded at its base row.
+ * @param delta The ladder row, 1 to 15. */
+static void tmat_ladder_row(tmat* m, int delta) {
+    if (m->bpp != 32) {
+        const uint16_t hw = (uint16_t)((uint32_t)m->clut_raw + ((uint32_t)delta << 6));
+        m->clx = (int)(hw & 0x3F) * 16;
+        m->cly = (int)(hw >> 6) & 0x1FF;
+    }
+    m->fog_delta = delta;
+}
+
 /** @brief Decodes a 32x32 tile's Tiledef entry with the full 0x1F texel span.
  *
  * decode_tiledef_span with span 0x1F: the LQ tiles and the 2x2 quadrant tiles
@@ -1120,9 +1194,11 @@ static void decode_tiledef_span(CPUState* cpu, uint32_t e, int abe, tmat* m,
  * @param m Receives the material.
  * @param u Receives the four corner U texels, [TL, TR, BL, BR].
  * @param v Receives the four corner V texels, [TL, TR, BL, BR].
+ * @param modext The mod-texture unit extent (decode_tiledef_span).
  */
-static void decode_tiledef(CPUState* cpu, uint32_t e, int abe, tmat* m, float u[4], float v[4]) {
-    decode_tiledef_span(cpu, e, abe, m, u, v, 0x1F);
+static void decode_tiledef(CPUState* cpu, uint32_t e, int abe, tmat* m, float u[4], float v[4],
+                           int modext) {
+    decode_tiledef_span(cpu, e, abe, m, u, v, 0x1F, modext);
 }
 
 /** @brief Decodes a terrain face's texture material and its four corner UVs from the m_LQTexturePointer Tiledef table.
@@ -1150,7 +1226,7 @@ static void terrain_texmat(CPUState* cpu, uint32_t table, int texByte, int hiDet
     memset(m, 0, sizeof(*m)); m->bpp = 16; m->texid = -1;
     if (texByte == -1) { m->textured = 0; return; }      /* 0xFF: untextured */
     uint32_t e = table + (uint32_t)(texByte & 0x7F) * game_layout.terrain.tex_stride + (hiDetail ? 8u : 0u);  /* LOD half */
-    decode_tiledef(cpu, e, (texByte < 0), m, u, v);      /* high bit = semi-transparent */
+    decode_tiledef(cpu, e, (texByte < 0), m, u, v, TN_MODTEX_LQ);   /* high bit = semi-transparent */
     m->texid = texByte & 0x7F;                           /* texture-selector key */
 }
 
@@ -1398,6 +1474,27 @@ static int tn_room(tn_wctx* W, int need) {
     return 1;
 }
 
+/** @brief Stamps a triangle with its face's material: page, CLUT, depth, blend, fog row and selector id.
+ *
+ * The auxiliary bank sits 512 rows below the PSX VRAM; its Tiledef ids name
+ * the source level's table, so a banked triangle keys no selector. A mod
+ * texture samples no VRAM, so it takes no bank, and its CLUT slot carries
+ * the fog-ladder state (row and continuous-ramp flags) in place of a CLUT,
+ * so a draw run, which coalesces on the CLUT, never spans two fog forms.
+ * @param t The triangle.
+ * @param m The material.
+ * @param emit_bank 1 when the walk emits the auxiliary bank's faces. */
+static void ttri_set_material(ttri* t, const tmat* m, int emit_bank) {
+    const int modtex = m->textured && m->bpp == 32;
+    const int bank = (m->bank || emit_bank) && m->textured && !modtex;
+    t->textured = m->textured; t->bpp = m->bpp; t->blend = m->blend;
+    t->tpx = m->tpx; t->tpy = m->tpy + (bank ? 512 : 0);
+    t->clx = modtex ? 0 : m->clx;
+    t->cly = modtex ? (m->fog_delta & 0x3FF) : m->cly + (bank ? 512 : 0);
+    t->fog_delta = m->fog_delta;
+    t->texid = (int16_t)(m->textured && !bank ? m->texid : -1);
+}
+
 /** @brief Pushes one near-clipped camera-space triangle into the walk's output run.
  *
  * Each corner is projected to the screen unless it carries a precomputed
@@ -1436,13 +1533,7 @@ static void push_tri(tn_wctx* W, ngte_cvert a, ngte_cvert b, ngte_cvert c, const
             s_cvx[s_cv_n]=t->sx[k]; s_cvy[s_cv_n]=t->sy[k]; s_cvz[s_cv_n]=cc[k].m3; s_cvrgb[s_cv_n]=cc[k].rgb; s_cv_n++;
         }
     }
-    /* The auxiliary bank sits 512 rows below the PSX VRAM; its Tiledef ids
-     * name the source level's table, so they key no selector. */
-    const int bank = (m->bank || W->emit_bank) && m->textured;
-    t->textured=m->textured; t->tpx=m->tpx; t->tpy=m->tpy + (bank ? 512 : 0);
-    t->clx=m->clx; t->cly=m->cly + (bank ? 512 : 0); t->bpp=m->bpp; t->blend=m->blend;
-    t->fog_delta=m->fog_delta;
-    t->texid=(int16_t)(m->textured && !bank ? m->texid : -1);
+    ttri_set_material(t, m, W->emit_bank);
     t->tier = W->emit_noHP;
     t->guard = (uint8_t)W->emit_guard;
     t->fill = (uint8_t)W->emit_fill;
@@ -2063,7 +2154,7 @@ static void tn_near_quad_tile(CPUState* cpu, uint32_t hqBase, int texid, int abe
      * Spyro 3's inline block at +0x10. Reading from offset 0 shifts every
      * sub-tile by one quadrant. */
     uint32_t e = hqBase + game_layout.terrain.hq_sub0 + (uint32_t)i * 8u;
-    decode_tiledef(cpu, e, abe, &mat, u, v);
+    decode_tiledef(cpu, e, abe, &mat, u, v, TN_MODTEX_HQ);
     mat.texid = texid;                /* HQ quadrants share the record's id */
     tiledef_apply_ori(cpu, e, u, v);  /* rotated/flipped HQ tiles (word1>>25) */
     /* UV scroll (env texture anim). Applied after the orientation: the
@@ -2549,7 +2640,7 @@ typedef struct { int u[4], v[4], tpx, tpy, bpp, clut; } thq_rect;
 static void thq_rect_of(CPUState* cpu, uint32_t e, int span, thq_rect* r) {
     tmat m; float u[4], v[4];
     memset(&m, 0, sizeof(m)); m.bpp = 16;
-    decode_tiledef_span(cpu, e, 0, &m, u, v, span);
+    decode_tiledef_span(cpu, e, 0, &m, u, v, span, TN_MODTEX_HQ);
     tiledef_apply_ori(cpu, e, u, v);
     for (int k = 0; k < 4; k++) { r->u[k] = (int)u[k]; r->v[k] = (int)v[k]; }
     r->tpx = m.tpx; r->tpy = m.tpy; r->bpp = m.bpp; r->clut = m.clut_raw;
@@ -2659,11 +2750,14 @@ static void thq_verdicts_dump(uint32_t hqTable, uint32_t texCnt) {
     static int s_dbg = -1;
     if (s_dbg < 0) { const char* e = op_envrow_get("OPENPETE_TERRAIN_PIN_DBG"); s_dbg = e && *e == '1'; }
     if (!s_dbg) return;
-    fprintf(stderr, "[pincells] table=%08x records=%u differ:", hqTable, texCnt);
-    for (int rec = 0; rec < 128; rec++) if (s_hq_differ[rec]) fprintf(stderr, " %d", rec);
-    fprintf(stderr, " hires:");
-    for (int rec = 0; rec < 128; rec++) if (s_hq_hires[rec]) fprintf(stderr, " %d", rec);
-    fprintf(stderr, "\n");
+    char line[64 + 2 * 128 * 4];   /* header, then at most 128 indices of 3 digits per list */
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[pincells] table=%08x records=%u differ:", hqTable, texCnt);
+    for (int rec = 0; rec < 128; rec++) if (s_hq_differ[rec]) op_appendf(line, sizeof line, &ln, " %d", rec);
+    op_appendf(line, sizeof line, &ln, " hires:");
+    for (int rec = 0; rec < 128; rec++) if (s_hq_hires[rec]) op_appendf(line, sizeof line, &ln, " %d", rec);
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
 }
 /** @brief Recomputes the always-HQ pin verdicts s_hq_differ and s_hq_hires when the HQ table or a tile generation moved.
  *
@@ -3023,7 +3117,7 @@ static void nc4_emit_cells(tn_wctx* W, CPUState* cpu, const tn_nearface* nf,
         tmat mat; float u[4], v[4];
         memset(&mat, 0, sizeof(mat)); mat.bpp = 16;
         uint32_t e = nf->hqBase + game_layout.terrain.hq_cells4 + (uint32_t)i * 8u;
-        decode_tiledef_span(cpu, e, nf->abe, &mat, u, v, 0x0F);
+        decode_tiledef_span(cpu, e, nf->abe, &mat, u, v, 0x0F, TN_MODTEX_HQ);
         mat.texid = nf->texid;
         tiledef_apply_ori(cpu, e, u, v);   /* word1 >> 25: the 16-texel half of D_8006D058 */
         for (int k = 0; scroll && k < 4; k++) v[k] += s_tanim_dvcell[nf->texid][r];
@@ -3575,7 +3669,7 @@ static void nt_emit(tn_wctx* W, CPUState* cpu, const tn_nearface* nf, const ngte
         }
         tmat mat; float u4[4], v4[4], u[3], v[3]; int matdiff;
         memset(&mat, 0, sizeof(mat)); mat.bpp = 16;
-        decode_tiledef_span(cpu, s.e, nf->abe, &mat, u4, v4, 0x0F);
+        decode_tiledef_span(cpu, s.e, nf->abe, &mat, u4, v4, 0x0F, TN_MODTEX_HQ);
         mat.texid = nf->texid;
         tiledef_tri_uv(cpu, &s, nf->rot, u, v, &matdiff);
         W->trisplit_matdiff[tier2] += matdiff;
@@ -3772,7 +3866,9 @@ typedef struct tsface {
     uint32_t tgen;                                 /* s_tgen[tile] at texmat decode (anim liveness) */
     uint32_t tgenHq;                               /* s_tgen[hq_idx] at last refresh - the scroll
                                                     * accumulator gen for the HQ sibling record
-                                                    * (bake liveness; the CPU near path reads it live) */
+                                                    * (the CPU near path reads the record live) */
+    uint32_t tcgen, tcgenHq;                       /* s_tcgen[tile] / s_tcgen[hq_idx] at last refresh
+                                                    * (retained-bake liveness, scroll steps excluded) */
     tmat mat; float tu[4], tv[4];                  /* tiledef half +0 (far/LQ; LP untextured) */
     tmat matN; float tuN[4], tvN[4];               /* tiledef half +8 (near tile, .s t0<=0 branch) */
 } tsface_t;
@@ -3820,6 +3916,112 @@ static void tsc_tile_gens(CPUState* cpu, uint32_t lqTable, uint32_t texCnt) {
         if (diff) { memcpy(s_lqsnap[t], w, sizeof(w)); s_tgen[t]++; s_tgen_epoch++; }
     }
     s_lqsnap_base = lqTable;
+}
+
+/* Scroll row codes: the whole-texel V the scroller writes into a tiledef's
+ * V bytes (word0 byte 1, word1 byte 1) is acc >> 2 on the LQ entry (TSV_LQ)
+ * and ((acc >> 1) + 16 * r) & 0x3F on an HQ record tiledef of row code r:
+ * quadrants 0-1 r 0, quadrants 2-3 r 2, 4x4 cell row r (Spyro 1
+ * r_environment.s 0x8002A930-0x8002AA14; Spyro 3 environment.s
+ * 0x8002106C-0x800210B8, whose word1 V is that plus 0x1F). */
+#define TSV_LQ 4
+
+/** @brief Returns the whole-texel V the scroller writes for an accumulator into a tiledef of one row code.
+ * @param acc The 7-bit accumulator.
+ * @param r The row code: 0-3 an HQ record row, TSV_LQ the LQ entry.
+ * @return The V byte value. */
+static uint32_t tscroll_vbase(uint32_t acc, int r) {
+    acc &= 0x7Fu;
+    return r == TSV_LQ ? acc >> 2 : ((acc >> 1) + 16u * (uint32_t)r) & 0x3Fu;
+}
+
+/** @brief Returns the row code of the HQ record tiledef at a byte offset in its record.
+ * @param off The tiledef's byte offset from the record base.
+ * @return The row code (tscroll_vbase), or -1 for an offset outside the
+ *         quadrant and 4x4 cell tiledefs. */
+static int tscroll_hq_row(uint32_t off) {
+    const uint32_t q0 = game_layout.terrain.hq_sub0, c0 = game_layout.terrain.hq_cells4;
+    if (off >= q0 && off < q0 + 32u) return (int)(((off - q0) >> 4) << 1);
+    if (c0 && off >= c0 && off < c0 + 128u) return (int)((off - c0) >> 5);
+    return -1;
+}
+
+/** @brief Takes a whole-texel V base out of the two V bytes of one tiledef's words, modulo 256.
+ * @param w The tiledef's word0 and word1; rewritten.
+ * @param base The V base. */
+static void tscroll_unbase(uint32_t w[2], uint32_t base) {
+    for (int k = 0; k < 2; k++)
+        w[k] = (w[k] & 0xFFFF00FFu) | ((((w[k] >> 8) - base) & 0xFFu) << 8);
+}
+
+/* Content generations: s_tcgen[t] steps when tile t's tiledefs change other
+ * than by a scroll step, i.e. when the words the retained cache bakes, with
+ * the scroll base taken out (tscroll_unbase), change. For a tile off the
+ * scroller list that is its LQ entry (the words tsc_tile_gens compares); for
+ * a scroller it is the LQ entry and every quadrant and 4x4 cell tiledef of
+ * its HQ record, plus the scroller state itself. */
+#define TCS_WORDS (1 + 4 + 2 * 20)
+static uint32_t s_tcgen[128];
+static uint32_t s_tcsnap[128][TCS_WORDS] OP_GUARDED_BY(sim);
+static uint32_t s_tcsnap_lq OP_GUARDED_BY(sim), s_tcsnap_hq OP_GUARDED_BY(sim);
+
+/** @brief Fills one tile's content signature words.
+ *
+ * Word 0 is the scroller flag; words 1-4 the LQ entry; on a scroller the
+ * rest are its HQ record's four quadrant and sixteen cell tiledefs, each
+ * with its row's scroll base taken out (the LQ entry with TSV_LQ's), zero
+ * otherwise and on a layout without the cells.
+ * @param cpu The guest CPU state.
+ * @param t The tile.
+ * @param lqTable The LQ table's guest address.
+ * @param hqTable The HQ table's guest address, or 0.
+ * @param w Receives TCS_WORDS words. */
+static void tsc_tile_content(CPUState* cpu, uint32_t t, uint32_t lqTable, uint32_t hqTable,
+                             uint32_t w[TCS_WORDS]) {
+    memset(w, 0, TCS_WORDS * sizeof(w[0]));
+    const int sc = s_tscroll_tile[t] != 0;
+    const uint32_t acc = s_tscroll_cur[t];
+    w[0] = (uint32_t)sc;
+    for (int k = 0; k < 4; k++)
+        w[1 + k] = rd(cpu, lqTable + t * game_layout.terrain.tex_stride + (uint32_t)k * 4u);
+    if (!sc) return;
+    tscroll_unbase(&w[1], tscroll_vbase(acc, TSV_LQ));
+    tscroll_unbase(&w[3], tscroll_vbase(acc, TSV_LQ));
+    if (!hqTable) return;
+    const uint32_t rec = hqTable + t * game_layout.terrain.hq_stride;
+    const int ntile = game_layout.terrain.hq_cells4 ? 20 : 4;
+    for (int i = 0; i < ntile; i++) {
+        const uint32_t off = i < 4 ? game_layout.terrain.hq_sub0 + (uint32_t)i * 8u
+                                   : game_layout.terrain.hq_cells4 + (uint32_t)(i - 4) * 8u;
+        uint32_t* d = &w[5 + 2 * i];
+        d[0] = rd(cpu, rec + off); d[1] = rd(cpu, rec + off + 4u);
+        tscroll_unbase(d, tscroll_vbase(acc, tscroll_hq_row(off)));
+    }
+}
+
+/** @brief Steps the content generation of every tile whose content signature changed since the last call.
+ *
+ * Runs after tsc_scroll_refresh, which publishes the scroller state the
+ * signature reads. A moved LQ or HQ table counts every tile as changed. A
+ * content step also steps s_tgen[t] and s_tgen_epoch, so cached faces see
+ * it through tsc_refresh_anim. Returns at once when lqTable is 0.
+ * @param cpu The guest CPU state.
+ * @param lqTable The LQ table's guest address, or 0.
+ * @param hqTable The HQ table's guest address, or 0.
+ * @param texCnt The entry count. */
+static void tsc_tile_content_gens(CPUState* cpu, uint32_t lqTable, uint32_t hqTable, uint32_t texCnt)
+    OP_REQUIRES(sim) {
+    if (!lqTable) return;
+    if (texCnt > 128) texCnt = 128;
+    const int rebase = lqTable != s_tcsnap_lq || hqTable != s_tcsnap_hq;
+    for (uint32_t t = 0; t < texCnt; t++) {
+        uint32_t w[TCS_WORDS];
+        tsc_tile_content(cpu, t, lqTable, hqTable, w);
+        if (!rebase && memcmp(w, s_tcsnap[t], sizeof(w)) == 0) continue;
+        memcpy(s_tcsnap[t], w, sizeof(w));
+        s_tcgen[t]++; s_tgen[t]++; s_tgen_epoch++;
+    }
+    s_tcsnap_lq = lqTable; s_tcsnap_hq = hqTable;
 }
 typedef struct {
     uint32_t s, sig[5];
@@ -3875,6 +4077,8 @@ typedef struct {
      * the decoded verts (content hash, not the unconditional per-tick
      * re-decode). */
     uint32_t decodeGen, texGen, vertGen, vertHash;
+    uint32_t scrollGen;          /* steps on a tile generation change that is a scroll step
+                                  * alone: texGen does not step (tsc_refresh_anim) */
     uint32_t tagVertGen;         /* the vertGen the LP coverage tags (uncov, uncovX,
                                   * ride and their counts) were computed at */
     uint32_t tagGen;             /* steps when a re-tag changes any LP face's uncov,
@@ -3887,6 +4091,8 @@ typedef struct {
     uint32_t canimPres;          /* ... valid while this equals s_vanim_pres
                                   * (stamped per build by tsc_col_anim_refresh) */
 } tscache_t;
+
+static int tn_sector_see_through(const tscache_t* SC);
 #define TSC_SLOTS 512
 /* Linear-probe window for lookup, placement, and eviction (must agree
  * everywhere a sector's slot is derived from its hash). Sized so a fully
@@ -4134,6 +4340,8 @@ static uint32_t tsc_decode_faces(const twsrc_t* src, uint32_t faces, int nf, int
             uint32_t tbl = (texTblMode == 2) ? hqTable : lqTable;
             F->tb = (int8_t)tb;
             F->tgen = (tb == -1) ? 0 : s_tgen[tb & 0x7F];
+            F->tcgen = s_tcgen[tb & 0x7F];   /* unread for an untextured face (tb -1) */
+            F->tcgenHq = 0;
             if (!src->host) {
                 terrain_texmat(cpu, tbl, tb, hiDetail, &F->mat, F->tu, F->tv);
                 /* Both tiledef halves are cached; the walk picks per face by the
@@ -4306,17 +4514,20 @@ static void fp_publish(CPUState* cpu) {
                     h.level != last_lvl || h.verdict != last_verdict)) {
         last_sec = h.sec; last_face = h.face;
         last_lvl = h.level; last_verdict = h.verdict;
-        fprintf(stderr, "[fillpick] %s %d %d  tag=%s%s  lp_vz=%.0f  hp=%s",
+        char line[512];
+        size_t ln = 0;
+        op_appendf(line, sizeof line, &ln, "[fillpick] %s %d %d  tag=%s%s  lp_vz=%.0f  hp=%s",
                 h.level_name, h.sec, h.face,
                 h.verdict == OPENPETE_FILLPICK_FILL ? "FILL" : "NOFILL",
                 h.overridden ? "*" : "", h.vz,
                 h.hp_valid ? "" : "none");
         if (h.hp_valid)
-            fprintf(stderr, "s%d/f%d vz=%.0f (%s LP by %.0f)",
+            op_appendf(line, sizeof line, &ln, "s%d/f%d vz=%.0f (%s LP by %.0f)",
                     h.hp_sec, h.hp_face, h.hp_vz,
                     h.hp_vz < h.vz ? "in front of" : "behind",
                     fabs(h.hp_vz - h.vz));
-        fputc('\n', stderr);
+        op_appendf(line, sizeof line, &ln, "\n");
+        fprintf(stderr, "%s", line);
     }
 }
 
@@ -4380,13 +4591,16 @@ static void tsc_field_census(CPUState* cpu, uint32_t sectorPtr, uint32_t sectorC
             uint32_t verts = bank ? hpVerts : s + 0x1C;
             int nv = bank ? nHpV : nLpV;
             if (nv <= 0) continue;
-            fprintf(stderr, "[fc-%sv] s=%u", bank ? "hp" : "lp", i);
+            char line[32 + 256 * 36];   /* header, then at most 256 vertices of three ints */
+            size_t ln = 0;
+            op_appendf(line, sizeof line, &ln, "[fc-%sv] s=%u", bank ? "hp" : "lp", i);
             for (int k = 0; k < nv && k < 256; k++) {
                 uint32_t v = rd(cpu, verts + (uint32_t)k * 4);
                 int fx, fy, fz; tvert_unpack(v, thdr_flat(g0), &fx, &fy, &fz);
-                fprintf(stderr, " %d,%d,%d", fx, fy, fz);
+                op_appendf(line, sizeof line, &ln, " %d,%d,%d", fx, fy, fz);
             }
-            fputc('\n', stderr);
+            op_appendf(line, sizeof line, &ln, "\n");
+            fprintf(stderr, "%s", line);
         }
         uint32_t lpFaces = s + 0x1C + (uint32_t)(nLpV + nLpC) * 4;
         for (int f = 0; f < nLpF; f++) {
@@ -6268,10 +6482,13 @@ static uint16_t s_vh_list[32];
  * indices. */
 static void tsc_vhash_census_flush(void) {
     if (s_vh_on <= 0 || !s_vh_hashed) return;
-    fprintf(stderr, "[vhash] frame=%u hashed=%d moved=%d",
+    char line[512];
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[vhash] frame=%u hashed=%d moved=%d",
             s_vh_frame, s_vh_hashed, s_vh_moved);
-    for (int k = 0; k < s_vh_listn; k++) fprintf(stderr, " %u", s_vh_list[k]);
-    fprintf(stderr, "\n");
+    for (int k = 0; k < s_vh_listn; k++) op_appendf(line, sizeof line, &ln, " %u", s_vh_list[k]);
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
     s_vh_hashed = s_vh_moved = s_vh_listn = 0;
 }
 
@@ -6920,7 +7137,7 @@ static void tsimp_retexture(CPUState* cpu, tsface_t* F, int hiDetail) {
     terrain_texmat(cpu, TSRC_TEX_BASE, F->tb, hiDetail, &F->mat, F->tu, F->tv);
     terrain_texmat(cpu, TSRC_TEX_BASE, F->tb, 1, &F->matN, F->tuN, F->tvN);
     F->mat.bank = F->matN.bank = 1;
-    F->tgen = F->tgenHq = 0;
+    F->tgen = F->tgenHq = F->tcgen = F->tcgenHq = 0;
 }
 
 /** @brief Copies the bytes a source sector's HP colour reads reach into a sector's borrowed faces.
@@ -7313,7 +7530,7 @@ static void tsv_mark_faces(tscache_t* C) {
             if (hid && f < 256 && hid[t * 256 + f]) continue;
             F[kept] = F[f];
             F[kept].mat.bank = F[kept].matN.bank = 1;
-            F[kept].tgen = F[kept].tgenHq = 0;
+            F[kept].tgen = F[kept].tgenHq = F[kept].tcgen = F[kept].tcgenHq = 0;
             kept++;
         }
         if (F) *n = kept;
@@ -7568,7 +7785,7 @@ void terrain_heavy_fog_refresh(CPUState* cpu) {
     s_hf_verdict = S.n == 0 ? -1 : (S.pulled * 100 >= S.n * TN_HF_PULLED_PCT) ? 1 : 0;
     s_hf_colour = S.med;
     s_hf_one = s_hf_verdict == 1 && S.near * 100 >= S.n * TN_HF_ONE_PCT;
-    OPL_INFO_F("terrain", "heavy fog: level %d, %u sectors, %d far colours, %d within %d of median %06X, %d pulled -> %s%s",
+    OPL_DEBUG_F("terrain", "heavy fog: level %d, %u sectors, %d far colours, %d within %d of median %06X, %d pulled -> %s%s",
                (int)sig[0], cnt, S.n, S.near, TN_HF_SPREAD, S.med, S.pulled, s_hf_verdict == 1 ? "heavy" : "not heavy",
                s_hf_one ? ", one colour" : "");
 }
@@ -9167,13 +9384,15 @@ static int tsc_scroll_desc(CPUState* cpu, uint32_t desc, int pair,
     if (ct >= 128) return 0;
     s_tscroll_tile[ct] = 1; s_tscroll_have = 1;
     uint32_t cur = cpu->read_half(desc + 6) & 0x7Fu;
+    s_tscroll_cur[ct] = (uint8_t)cur;
     /* Accumulator-change generation: the scroller advances the HQ sibling
      * record on ticks where the 16-byte LQ entry is byte-identical
-     * (scroll>>2 unchanged), so tsc_tile_gens alone would leave a stale GPU
-     * bake. Track the raw 7-bit accumulator and bump the tile generation on
-     * every advance (canonical builds only - it moves at tick boundaries);
-     * the re-decode is a no-op for the CPU path when the LQ bytes coincide,
-     * and texGen rebuilds the bake. */
+     * (scroll>>2 unchanged), so tsc_tile_gens alone would miss it. Track the
+     * raw 7-bit accumulator and bump the tile generation on every advance
+     * (canonical builds only - it moves at tick boundaries), which
+     * re-decodes the cached faces' materials. The retained cache's bake is
+     * scroll-invariant and follows the content generation instead
+     * (tsc_tile_content_gens). */
     static uint16_t s_tscroll_acc[128];
     if (!s_vanim_sub && s_tscroll_acc[ct] != (uint16_t)cur) {
         s_tscroll_acc[ct] = (uint16_t)cur;
@@ -9252,31 +9471,34 @@ scan:
                 openpete_frame, s_vanim_pres, s_vanim_sub, s_tanim_en, dbg_desc, dbg_paired);
 }
 
-/** @brief Re-decodes the materials of HP faces whose tile generation moved, and tracks their HQ sibling generations.
+/** @brief Re-decodes the materials of HP faces whose tile generation moved, and tracks their HQ sibling and content generations.
  *
  * @param cpu The guest CPU state.
  * @param F0 The faces.
  * @param n The face count.
  * @param tbl The texture table the faces decode from.
  * @param hiDetail The hi-detail flag passed to terrain_texmat.
- * @return 1 when any face's material or HQ generation changed, else 0. */
+ * @return Bit 0 set when any face's tile or HQ generation changed, bit 1
+ *         when any face's content generation (s_tcgen) changed. */
 static int tsc_refresh_faces(CPUState* cpu, tsface_t* F0, int n, uint32_t tbl, int hiDetail) {
     int changed = 0;
     for (int f = 0; f < n; f++) {
         tsface_t* F = &F0[f];
-        /* HQ sibling liveness: the scroll accumulator gen for the record id
-         * (which can differ from tb). The near path decodes the record live
-         * per emit, so nothing re-decodes here - but the GPU bake reads it
-         * at build time and must go stale (texGen) when it advances. */
+        /* HQ sibling liveness: the record id can differ from tb. The near
+         * path decodes the record live per emit, so nothing re-decodes here;
+         * the retained bake reads it at build time and follows its content
+         * generation. */
         if (F->quad && !tface_near_excl(F->w3)) {
-            uint32_t gh = s_tgen[F->hq_idx & 0x7F];
-            if (F->tgenHq != gh) { F->tgenHq = gh; changed = 1; }
+            const uint32_t h = F->hq_idx & 0x7Fu;
+            if (F->tgenHq != s_tgen[h]) { F->tgenHq = s_tgen[h]; changed |= 1; }
+            if (F->tcgenHq != s_tcgen[h]) { F->tcgenHq = s_tcgen[h]; changed |= 2; }
         }
         if (F->tb == -1) continue;
-        uint32_t g = s_tgen[F->tb & 0x7F];
-        if (F->tgen == g) continue;
-        F->tgen = g;
-        changed = 1;
+        const uint32_t t = F->tb & 0x7Fu;
+        if (F->tcgen != s_tcgen[t]) { F->tcgen = s_tcgen[t]; changed |= 2; }
+        if (F->tgen == s_tgen[t]) continue;
+        F->tgen = s_tgen[t];
+        changed |= 1;
         terrain_texmat(cpu, tbl, F->tb, hiDetail, &F->mat, F->tu, F->tv);
         terrain_texmat(cpu, tbl, F->tb, 1, &F->matN, F->tuN, F->tvN);
     }
@@ -9289,8 +9511,9 @@ static int tsc_refresh_faces(CPUState* cpu, tsface_t* F0, int n, uint32_t tbl, i
  * refresh (s_tgen_epoch). Each HP face whose tile generation advanced is
  * re-decoded; a quad's HQ record generation is tracked without a re-decode,
  * since the near path decodes the record per emit. LP faces are untextured
- * and skipped. Any change bumps texGen,
- * which marks the sector's GPU bake stale.
+ * and skipped. A content change (s_tcgen) bumps texGen, which marks the
+ * sector's GPU bake stale; a change that is a scroll step alone bumps
+ * scrollGen, which only a scroll-variant bake follows (tgpu_scroll_variant).
  * @param cpu The guest CPU state.
  * @param C The cached sector.
  * @param lqTable The LQ texture table's guest address.
@@ -9307,7 +9530,8 @@ static void tsc_refresh_anim(CPUState* cpu, tscache_t* C,
     int changed = tsc_refresh_faces(cpu, C->hpF, C->nHpF, tbl, hiDetail);
     /* GPU-cache liveness: baked materials (incl. the HQ sub-quad tiledefs,
      * which the env anim rewrites in the sibling record) went stale. */
-    if (changed) C->texGen++;
+    if (changed & 2) C->texGen++;
+    else if (changed) C->scrollGen++;
 }
 
 /** @brief Reads one unaligned 32-bit word from a host copy of guest memory, in host byte order.
@@ -9687,7 +9911,11 @@ static void tvis_calibrate(CPUState* cpu, const tvis_sphere* S, uint32_t list, u
  * below the camera's cell list when a cell 1 or 2 straight above it is open
  * (sector_pvs_column), and, when the camera's leaf spans more than one cell,
  * what the opposite pairs of the ring at that leaf's size admit
- * (sector_pvs_leaf_ring). U also holds every second-walk sector
+ * (sector_pvs_leaf_ring), and every sector that 3 or more of the points in
+ * one 2x2x2 corner block of cells around the camera's cell list, whatever
+ * their opposite points list (sector_pvs_corner); the corner test reads the
+ * camera cell's ring only, so C' does not change inside a cell. U also holds
+ * every second-walk sector
  * (sf_admit_second_walk) at every camera position. The sky draw applies the
  * same rule to the sky tree (cyclorama.c) and reports into this file's load
  * windows (terrain_sector_filled_note_sky). Everything here runs on the sim
@@ -9710,9 +9938,11 @@ static uint32_t  s_sf_v_n OP_GUARDED_BY(sim);
 static unsigned long s_sf_ticks OP_GUARDED_BY(sim), s_sf_computes OP_GUARDED_BY(sim),
                      s_sf_refreshes OP_GUARDED_BY(sim), s_sf_walks_differ OP_GUARDED_BY(sim),
                      s_sf_added OP_GUARDED_BY(sim), s_sf_unions OP_GUARDED_BY(sim);
+static unsigned long s_sf_seen OP_GUARDED_BY(sim);    /* the sectors sf_admit_seen_through added to U, run total */
 static unsigned long s_sf_water OP_GUARDED_BY(sim);   /* the sectors sf_admit_second_walk added to U, run total */
 static unsigned long s_sf_col OP_GUARDED_BY(sim);     /* the sectors sector_pvs_column added to C', run total */
 static unsigned long s_sf_leaf OP_GUARDED_BY(sim);    /* the sectors sector_pvs_leaf_ring added to C', run total */
+static unsigned long s_sf_corner OP_GUARDED_BY(sim);  /* the sectors sector_pvs_corner added to C', run total */
 
 /* One load window: the canonical walks between two changes of (level,
  * sub-area). `notree` counts the walks that ran frustum because the level
@@ -9723,13 +9953,15 @@ static unsigned long s_sf_leaf OP_GUARDED_BY(sim);    /* the sectors sector_pvs_
  * to C' at a recompute, `col_walks` counts the recomputes where it added one
  * and `col_gates` those where a cell above the camera's was open; `leaf`,
  * `leaf_walks` and `leaf_gates` count sector_pvs_leaf_ring the same way, its
- * gate being a camera leaf of more than one cell. */
+ * gate being a camera leaf of more than one cell; `corner` and
+ * `corner_walks` count sector_pvs_corner the same way. */
 typedef struct {
     int32_t level, area;
     unsigned long walks, notree, ticks, computes, walks_differ, added, pred, pred_rej;
     unsigned long water, water_walks;   /* second-walk sectors added to U */
     unsigned long col, col_walks, col_gates;   /* column sectors added to C' */
     unsigned long leaf, leaf_walks, leaf_gates;   /* leaf-ring sectors added to C' */
+    unsigned long corner, corner_walks, corner_gates;   /* corner-block sectors added to C' */
     unsigned long sky, sky_computes, sky_differ, sky_added;   /* filled sky draws */
     unsigned long contain, contain_rej;   /* terrain_point_admitted answers and rejections */
 } sf_window_t;
@@ -9751,11 +9983,11 @@ static void sf_window_close(void) OP_REQUIRES(sim) {
                     "computes=%lu walks_differ=%lu added=%lu pred=%lu pred_rejected=%lu sky=%lu "
                     "sky_computes=%lu sky_differ=%lu sky_added=%lu contain=%lu contain_rejected=%lu water=%lu "
                     "water_walks=%lu col=%lu col_walks=%lu col_gates=%lu leaf=%lu leaf_walks=%lu leaf_gates=%lu "
-                    "engaged=%d\n",
+                    "corner=%lu corner_walks=%lu engaged=%d\n",
             openpete_frame, w->level, w->area, w->walks, w->notree, w->ticks, w->computes,
             w->walks_differ, w->added, w->pred, w->pred_rej, w->sky, w->sky_computes, w->sky_differ,
             w->sky_added, w->contain, w->contain_rej, w->water, w->water_walks, w->col, w->col_walks,
-            w->col_gates, w->leaf, w->leaf_walks, w->leaf_gates, engaged);
+            w->col_gates, w->leaf, w->leaf_walks, w->leaf_gates, w->corner, w->corner_walks, engaged);
     s_sf_windows++;
     s_sf_windows_engaged += (unsigned long)engaged;
     s_sf_total.walks += w->walks; s_sf_total.notree += w->notree; s_sf_total.ticks += w->ticks;
@@ -9766,6 +9998,8 @@ static void sf_window_close(void) OP_REQUIRES(sim) {
     s_sf_total.water += w->water; s_sf_total.water_walks += w->water_walks;
     s_sf_total.col += w->col; s_sf_total.col_walks += w->col_walks; s_sf_total.col_gates += w->col_gates;
     s_sf_total.leaf += w->leaf; s_sf_total.leaf_walks += w->leaf_walks; s_sf_total.leaf_gates += w->leaf_gates;
+    s_sf_total.corner += w->corner; s_sf_total.corner_walks += w->corner_walks;
+    s_sf_total.corner_gates += w->corner_gates;
     s_sf_win_open = 0;
 }
 
@@ -9779,13 +10013,13 @@ static void sf_exit_report(void) {
     fprintf(stderr, "sector-filled: windows=%lu engaged=%lu walks=%lu notree=%lu ticks=%lu computes=%lu "
                     "refreshes=%lu unions=%lu walks_differ=%lu added=%lu pred=%lu pred_rejected=%lu sky=%lu "
                     "sky_computes=%lu sky_differ=%lu sky_added=%lu water=%lu water_walks=%lu col=%lu col_walks=%lu "
-                    "col_gates=%lu leaf=%lu leaf_walks=%lu leaf_gates=%lu\n",
+                    "col_gates=%lu leaf=%lu leaf_walks=%lu leaf_gates=%lu corner=%lu corner_walks=%lu\n",
             s_sf_windows, s_sf_windows_engaged, s_sf_total.walks, s_sf_total.notree, s_sf_total.ticks,
             s_sf_total.computes, s_sf_refreshes, s_sf_unions, s_sf_total.walks_differ, s_sf_total.added,
             s_sf_total.pred, s_sf_total.pred_rej, s_sf_total.sky, s_sf_total.sky_computes,
             s_sf_total.sky_differ, s_sf_total.sky_added, s_sf_total.water, s_sf_total.water_walks,
             s_sf_total.col, s_sf_total.col_walks, s_sf_total.col_gates, s_sf_total.leaf,
-            s_sf_total.leaf_walks, s_sf_total.leaf_gates);
+            s_sf_total.leaf_walks, s_sf_total.leaf_gates, s_sf_total.corner, s_sf_total.corner_walks);
 }
 
 /** @brief Opens a new load window when the level or sub-area differs from the open one's, closing that first; counts the walk.
@@ -9834,6 +10068,20 @@ static void sf_second_walk_set(CPUState* cpu, uint32_t table, uint32_t n, uint8_
     }
 }
 
+/** @brief Adds each sector of a set to the drawn set U, outside the exempt set (OPENPETE_VIDEO_EXEMPT_SECTORS).
+ * @param set Nonzero per sector to add.
+ * @param n The sector count, at most 256.
+ * @return The sectors U did not already hold. */
+static int sf_u_merge(const uint8_t set[256], uint32_t n) OP_REQUIRES(sim) {
+    int added = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (!set[i] || s_sf.exempt[i]) continue;
+        added += !s_sf.u[i];
+        s_sf.u[i] = 0xFFu;
+    }
+    return added;
+}
+
 /** @brief Adds every second-walk sector (thdr_second_walk) to the drawn set U.
  *
  * The game's second walk drops a face whose corner-SZ3 sum reaches
@@ -9842,18 +10090,65 @@ static void sf_second_walk_set(CPUState* cpu, uint32_t table, uint32_t n, uint8_
  * does not say the sector is hidden there. Admitting it at every camera
  * position leaves the frustum test and the native draw to decide what of
  * it is drawn. Reads the sector table of the last canonical walk
- * (s_sf_sector_ptr); none recorded admits nothing.
+ * (s_sf_sector_ptr); none recorded admits nothing. A sector of the exempt
+ * set is not added (sf_u_merge).
  * @param cpu The guest CPU state, read only.
  * @param n The sector count, at most 256.
  * @return The sectors U did not already hold. */
 static int sf_admit_second_walk(CPUState* cpu, uint32_t n) OP_REQUIRES(sim) {
     uint8_t w[256];
     sf_second_walk_set(cpu, s_sf_sector_ptr, n, w);
+    return sf_u_merge(w, n);
+}
+
+/** @brief Returns the decode-cache entry of sector `i` of the last canonical walk's table, or NULL when the slot is empty or the sector is not cached under its current header.
+ * @param cpu The guest CPU state, read only.
+ * @param i The sector index, below s_sf_sector_n.
+ * @return The entry, or NULL. */
+static const tscache_t* sf_sector_entry(CPUState* cpu, uint32_t i) OP_REQUIRES(sim) {
+    const uint32_t sp = rd(cpu, s_sf_sector_ptr + i * 4u);
+    return sp ? tsc_find(cpu, sp) : NULL;
+}
+
+/** @brief Adds to U the sectors the PVS lists at a sector's bounding-sphere centre.
+ * @param SC The sector's cache entry.
+ * @param n The sector count, at most 256.
+ * @return The sectors U did not already hold; 0 when the centre lies outside the lattice. */
+static int sf_admit_seen_from(const tscache_t* SC, uint32_t n) OP_REQUIRES(sim) {
+    const int32_t c[3] = { 16 * SC->centreX, 16 * SC->centreY, 16 * SC->centreZ };
+    const int d[3] = { 0, 0, 0 };
+    uint8_t vis[256];
+    if (sf_lookup(c, d, vis)) return 0;
+    return sf_u_merge(vis, n);
+}
+
+/** @brief Adds, under the always-HQ pin, the sectors seen through each see-through sector of U (tn_sector_see_through).
+ *
+ * The game draws a sector past its LOD split from its LP faces, and its PVS
+ * lists, baked against that model, omit what an opaque LP face hides; it
+ * drops a second-walk sector's faces from far (tn_water_drop), and the lists
+ * at such a cell need not hold what lies beneath the surface. Under the pin
+ * the HP faces draw at every distance, so behind a see-through sector (an
+ * additive waterfall over a wall, an acid river over its bed) the sectors
+ * drawn are those visible from the surface itself, which the lattice lookup
+ * at its centre lists (sf_admit_seen_from).
+ * The frustum test and the depth buffer decide what of them draws. The
+ * lenders are the sectors U held before this pass, which runs before
+ * sf_admit_second_walk: a second-walk sector lends only where the lattice
+ * lists it, not at every camera position. An added sector lends nothing
+ * until the next tick; a sector without a current decode-cache entry lends
+ * nothing until the walk decodes it.
+ * @param cpu The guest CPU state, read only.
+ * @param n The sector count, at most 256.
+ * @return The sectors U did not already hold. */
+static int sf_admit_seen_through(CPUState* cpu, uint32_t n) OP_REQUIRES(sim) {
+    if (!hq_pin_active() || !s_sf_sector_ptr) return 0;
+    uint8_t u0[256];
+    memcpy(u0, s_sf.u, sizeof u0);
     int added = 0;
     for (uint32_t i = 0; i < n; i++) {
-        if (!w[i]) continue;
-        added += !s_sf.u[i];
-        s_sf.u[i] = 0xFFu;
+        const tscache_t* SC = u0[i] ? sf_sector_entry(cpu, i) : NULL;
+        if (tn_sector_see_through(SC)) added += sf_admit_seen_from(SC, n);
     }
     return added;
 }
@@ -9896,7 +10191,9 @@ static void sf_tick(CPUState* cpu, uint32_t sectorCnt) OP_REQUIRES(sim) {
     s_sf_win.ticks++;
     s_sf.column = 1;
     s_sf.leaf = 1;
+    s_sf.corner = 1;
     const int r = sector_pvs_filled_step(&s_sf, &s_sf_tree, p, n, v);
+    s_sf_seen += (unsigned long)sf_admit_seen_through(cpu, n);
     const int water = sf_admit_second_walk(cpu, n);
     s_sf_water += (unsigned long)water;
     s_sf_win.water += (unsigned long)water;
@@ -9906,6 +10203,8 @@ static void sf_tick(CPUState* cpu, uint32_t sectorCnt) OP_REQUIRES(sim) {
         s_sf_win.computes++;
         sf_note_rule(s_sf.col_added, &s_sf_col, &s_sf_win.col, &s_sf_win.col_walks, &s_sf_win.col_gates);
         sf_note_rule(s_sf.leaf_added, &s_sf_leaf, &s_sf_win.leaf, &s_sf_win.leaf_walks, &s_sf_win.leaf_gates);
+        sf_note_rule(s_sf.corner_added, &s_sf_corner, &s_sf_win.corner, &s_sf_win.corner_walks,
+                     &s_sf_win.corner_gates);
     }
     if (r & SECTOR_PVS_UNIONED) s_sf_unions++;
     int added = 0;
@@ -9918,9 +10217,9 @@ static void sf_tick(CPUState* cpu, uint32_t sectorCnt) OP_REQUIRES(sim) {
     const char* e = op_envrow_get("OPENPETE_SECTOR_FILLED_CENSUS");
     if (e && *e && *e != '0' && (s_sf_ticks % 300u) == 1u)
         fprintf(stderr, "[sector-filled] frame=%u ticks=%lu computes=%lu refreshes=%lu "
-                        "unions=%lu walks_differ=%lu added=%lu water=%lu water_now=%d col=%lu leaf=%lu gen=%u\n",
+                        "unions=%lu walks_differ=%lu added=%lu water=%lu water_now=%d seen=%lu col=%lu leaf=%lu corner=%lu gen=%u\n",
                 openpete_frame, s_sf_ticks, s_sf_computes, s_sf_refreshes, s_sf_unions,
-                s_sf_walks_differ, s_sf_added, s_sf_water, water, s_sf_col, s_sf_leaf, s_sf_tree.gen);
+                s_sf_walks_differ, s_sf_added, s_sf_water, water, s_sf_seen, s_sf_col, s_sf_leaf, s_sf_corner, s_sf_tree.gen);
 }
 
 void terrain_sector_filled_note_sky(int computed, int added) OP_REQUIRES(sim) {
@@ -9936,6 +10235,26 @@ int terrain_sector_pvs_shown(uint32_t i) OP_REQUIRES(sim) {
     return i < s_sf_v_n ? s_sf_v[i] != 0 : -1;
 }
 
+/** @brief Whether a point lies inside the bounding sphere of sector `i` of the last canonical walk.
+ *
+ * The sphere is the sector header's centre (words 0 and 1, sixteenths of a
+ * world unit) and radius (thdr_radius) read from the sector table
+ * s_sf_sector_ptr; a null table entry contains nothing.
+ * @param cpu The guest CPU state, read only.
+ * @param i The sector index, below s_sf_sector_n.
+ * @param x The point, world X.
+ * @param y The point, world Y.
+ * @param z The point, world Z.
+ * @return 1 inside, 0 outside or no sector. */
+static int sf_sphere_holds(CPUState* cpu, uint32_t i, int32_t x, int32_t y, int32_t z) OP_REQUIRES(sim) {
+    const uint32_t sp = rd(cpu, s_sf_sector_ptr + i * 4u);
+    if (!sp) return 0;
+    const uint32_t w0 = rd(cpu, sp), w1 = rd(cpu, sp + 4u);
+    const double cx = 16.0 * thdr_s16(w0 >> 16) - x, cy = 16.0 * thdr_s16(w0) - y,
+                 cz = 16.0 * thdr_s16(w1 >> 16) - z, r = 16.0 * thdr_radius(w1);
+    return cx * cx + cy * cy + cz * cz <= r * r;
+}
+
 int terrain_point_admitted(struct CPUState* cpu, int32_t x, int32_t y, int32_t z) OP_REQUIRES(sim) {
     const int mode = openpete_native_sector_visibility_active();
     if (mode == OPENPETE_SECTOR_VIS_FRUSTUM || !s_sf_sector_ptr) return 1;
@@ -9943,12 +10262,7 @@ int terrain_point_admitted(struct CPUState* cpu, int32_t x, int32_t y, int32_t z
     const uint32_t n = s_sf_sector_n < 255u ? s_sf_sector_n : 255u;
     int inside = 0;
     for (uint32_t i = 0; i < n; i++) {
-        const uint32_t sp = rd(cpu, s_sf_sector_ptr + i * 4u);
-        if (!sp) continue;
-        const uint32_t w0 = rd(cpu, sp), w1 = rd(cpu, sp + 4u);
-        const double cx = 16.0 * thdr_s16(w0 >> 16) - x, cy = 16.0 * thdr_s16(w0) - y,
-                     cz = 16.0 * thdr_s16(w1 >> 16) - z, r = 16.0 * thdr_radius(w1);
-        if (cx * cx + cy * cy + cz * cz > r * r) continue;
+        if (!sf_sphere_holds(cpu, i, x, y, z)) continue;
         inside = 1;
         const int drawn = mode == OPENPETE_SECTOR_VIS_FILLED ? s_sf.u[i] != 0 : terrain_sector_pvs_shown(i) != 0;
         if (drawn) { s_sf_win.contain++; return 1; }
@@ -9956,6 +10270,22 @@ int terrain_point_admitted(struct CPUState* cpu, int32_t x, int32_t y, int32_t z
     s_sf_win.contain++;
     s_sf_win.contain_rej += inside;
     return !inside;
+}
+
+int terrain_video_exempt_active(void) OP_REQUIRES(sim) { return s_sf.exempt_n > 0; }
+
+int terrain_sector_video_exempt(uint32_t i) OP_REQUIRES(sim) { return i < 255u && s_sf.exempt[i] != 0; }
+
+int terrain_point_video_exempt(struct CPUState* cpu, int32_t x, int32_t y, int32_t z) OP_REQUIRES(sim) {
+    if (!s_sf.exempt_n || !s_sf_sector_ptr) return 0;
+    const uint32_t n = s_sf_sector_n < 255u ? s_sf_sector_n : 255u;
+    int inside = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (!sf_sphere_holds(cpu, i, x, y, z)) continue;
+        if (!s_sf.exempt[i]) return 0;
+        inside = 1;
+    }
+    return inside;
 }
 
 int terrain_sector_admitted(uint32_t i) OP_REQUIRES(sim) {
@@ -9981,9 +10311,11 @@ int terrain_sector_admitted(uint32_t i) OP_REQUIRES(sim) {
  * 26 neighbours), C (pairs that both list a sector) and C' (as C, an open
  * partner agreeing), with each extra sector's Chebyshev lattice distance to
  * the nearest listing point and, for a sector only D1 admits, the listing
- * neighbours' direction. =cal prints a [secvis-cal] line per walk instead.
+ * neighbours' direction, and RK / RK_out: the sectors sector_pvs_corner adds
+ * beyond C2 inside and outside the frustum (flag k). =cal prints a [secvis-cal] line per walk instead.
  * OPENPETE_SECTOR_VIS_SWEEP=<vbl> prices V, C, C', D1 and the column rule
- * (sector_pvs_column) and the leaf ring (sector_pvs_leaf_ring), each as cells
+ * (sector_pvs_column), the leaf ring (sector_pvs_leaf_ring) and the corner
+ * blocks (sector_pvs_corner), each as cells
  * changed and sectors added, over every cell of
  * the level's tree once ([secvis-sweep], [secvis-edge]). OPENPETE_SECVIS_OWNER=1
  * keys the effect pools ([secvis-owner]). Reads guest RAM only; never
@@ -9994,6 +10326,7 @@ int terrain_sector_admitted(uint32_t i) OP_REQUIRES(sim) {
 /* The census sets at the presented camera. */
 typedef struct {
     uint8_t g[256], v[256], d1[256], cl[256], c2[256], dist[256];
+    uint8_t rk[256];   /* C2 plus sector_pvs_corner */
     uint8_t nb[SECTOR_PVS_RING][256], open[SECTOR_PVS_RING];
     int32_t p[3], tick[3];
     int cal, nopen;
@@ -10062,6 +10395,8 @@ static int secvis_compute(CPUState* cpu, uint32_t n, secvis_sets_t* R) OP_REQUIR
     sector_pvs_pairs((const uint8_t (*)[256])R->nb, R->open, 0, n, R->cl);
     memcpy(R->c2, R->v, 256);
     sector_pvs_pairs((const uint8_t (*)[256])R->nb, R->open, 1, n, R->c2);
+    memcpy(R->rk, R->c2, 256);
+    sector_pvs_corner((const uint8_t (*)[256])R->nb, n, R->rk);
     secvis_distance(R->p, R->v, R->dist);
     return 0;
 }
@@ -10099,27 +10434,31 @@ static void secvis_dir(CPUState* cpu, const tvis_sphere* S, const secvis_sets_t*
  * @param n The guest sector count, at most 256.
  * @param R The sets. */
 static void secvis_print(CPUState* cpu, const tvis_sphere* S, uint32_t n, const secvis_sets_t* R) {
-    int nf = 0, nv = 0, nd = 0, nc = 0, nc2 = 0, tickdiff = 0;
+    int nf = 0, nv = 0, nd = 0, nc = 0, nc2 = 0, tickdiff = 0, rk[2] = { 0, 0 };
     char buf[8192];
     size_t o = 0;
     buf[0] = 0;
     for (uint32_t i = 0; i < n; i++) {
         tickdiff += (R->g[i] != 0) != (R->v[i] != 0);
-        if (!tvis_sphere_in(cpu, S, i)) continue;
+        const int in = tvis_sphere_in(cpu, S, i) != 0;
+        rk[in] += R->rk[i] && !R->c2[i];
+        if (!in) continue;
         nf++;
         nv += R->v[i] != 0;
         nd += R->d1[i] != 0;
         nc += R->cl[i] != 0;
         nc2 += R->c2[i] != 0;
         if (R->v[i] || o >= sizeof buf - 64) continue;
-        o += (size_t)snprintf(buf + o, sizeof buf - o, " %u:%u%s%s%s", i, R->dist[i],
-                              R->d1[i] ? "d" : "", R->cl[i] ? "c" : "", R->c2[i] ? "2" : "");
+        o += (size_t)snprintf(buf + o, sizeof buf - o, " %u:%u%s%s%s%s", i, R->dist[i],
+                              R->d1[i] ? "d" : "", R->cl[i] ? "c" : "", R->c2[i] ? "2" : "",
+                              R->rk[i] && !R->c2[i] ? "k" : "");
         if (R->d1[i] && !R->c2[i]) secvis_dir(cpu, S, R, i, buf, sizeof buf, &o);
     }
     fprintf(stderr, "[secvis] frame=%u cam=(%d,%d,%d) tick=(%d,%d,%d) sectors=%u cal_mismatch=%d "
-                    "tick_vs_present=%d self_open=%d open_nbrs=%d F=%d V=%d D1=%d C=%d C2=%d extra:%s\n",
+                    "tick_vs_present=%d self_open=%d open_nbrs=%d F=%d V=%d D1=%d C=%d C2=%d RK=%d RK_out=%d "
+                    "extra:%s\n",
             openpete_frame, R->p[0], R->p[1], R->p[2], R->tick[0], R->tick[1], R->tick[2], n,
-            R->cal, tickdiff, R->open[SECTOR_PVS_CENTRE], R->nopen, nf, nv, nd, nc, nc2, buf);
+            R->cal, tickdiff, R->open[SECTOR_PVS_CENTRE], R->nopen, nf, nv, nd, nc, nc2, rk[1], rk[0], buf);
 }
 
 /** @brief Prints one [secvis-cal] line: the host lookup at the guest's draw-time position against the guest's verdict.
@@ -10168,6 +10507,10 @@ typedef struct {
     int col_max;
     long leaf_cells;              /* cells where sector_pvs_leaf_ring adds to those and the column's */
     double leaf_added;            /* the sectors it adds there */
+    long corner_cells;            /* cells where sector_pvs_corner adds to all of those */
+    double corner_added;          /* the sectors it adds there */
+    int corner_max;
+    long v_diff;                  /* cells whose own list differs after the rules ran (must stay 0) */
 } secvis_sweep_sums_t;
 
 /** @brief Returns the id of `vis` in the interned lists, adding it when new (0 when the table is full).
@@ -10250,10 +10593,10 @@ static void secvis_sweep_rank(secvis_sweep_sums_t* S, int no, int sec, const int
  * @param v The cell's list.
  * @param cp The cell's pair admissions, an open partner agreeing.
  * @param n The sector count, at most 256.
- * @param S The sums, accumulated. */
+ * @param S The sums, accumulated.
+ * @param b Receives V, the pair admissions, the water sectors and both rules' admissions. */
 static void secvis_sweep_column(const int c[3], const uint8_t v[256], const uint8_t cp[256], uint32_t n,
-                                secvis_sweep_sums_t* S) OP_REQUIRES(sim) {
-    uint8_t b[256];
+                                secvis_sweep_sums_t* S, uint8_t b[256]) OP_REQUIRES(sim) {
     for (int i = 0; i < 256; i++) b[i] = v[i] | cp[i] | S->water[i];
     const int32_t q[3] = { c[0] * SECTOR_PVS_CELL + 1024, c[1] * SECTOR_PVS_CELL + 1024,
                            c[2] * SECTOR_PVS_CELL + 1024 };
@@ -10266,6 +10609,22 @@ static void secvis_sweep_column(const int c[3], const uint8_t v[256], const uint
     const int leaf = sector_pvs_leaf_ring(s_sf_tree.b, s_sf_tree.len, 0, q, n, b);
     S->leaf_cells += leaf > 0;
     S->leaf_added += leaf > 0 ? leaf : 0;
+}
+
+/** @brief Counts what sector_pvs_corner adds at a cell beyond its other admissions.
+ * @param nb The cell's ring.
+ * @param n The sector count, at most 256.
+ * @param b The cell's other admissions.
+ * @param S The sums, accumulated. */
+static void secvis_sweep_corner(const uint8_t nb[SECTOR_PVS_RING][256], uint32_t n, const uint8_t b[256],
+                                secvis_sweep_sums_t* S) {
+    uint8_t r[256];
+    memcpy(r, b, sizeof r);
+    const int added = sector_pvs_corner(nb, n, r);
+    if (added <= 0) return;
+    S->corner_cells++;
+    S->corner_added += added;
+    if (added > S->corner_max) S->corner_max = added;
 }
 
 /** @brief Prices one non-open cell: |V| and C, C', D1 minus V, the open-only admissions, the edge rank.
@@ -10294,7 +10653,11 @@ static void secvis_sweep_cell(const secvis_lattice_t* L, const int c[3], uint32_
     }
     S->v += nv; S->c += nc; S->c2 += nc2; S->d1 += nd; S->open_only += no;
     S->cells++;
-    secvis_sweep_column(c, v, cp, n, S);
+    uint8_t v0[256], b[256];
+    memcpy(v0, v, sizeof v0);
+    secvis_sweep_column(c, v, cp, n, S, b);
+    secvis_sweep_corner((const uint8_t (*)[256])nb, n, b, S);
+    S->v_diff += memcmp(v0, v, sizeof v0) != 0;
     S->cells_c2 += nc2 > nc;
     S->cells_d1 += nd > 0;
     if (first_no >= 0) secvis_sweep_rank(S, no, first_no, c);
@@ -10349,11 +10712,12 @@ static void secvis_sweep(CPUState* cpu, const tvis_sphere* T, uint32_t sectorCnt
         fprintf(stderr, "[secvis-sweep] level=0 sectors=%u tree=%u lists=%d%s maxidx=%d points=%ld open=%ld "
                         "cells=%ld mean|V|=%.2f mean|C\\V|=%.3f mean|C'\\V|=%.3f mean|D1\\V|=%.3f "
                         "mean_open_only=%.3f cells_C'>C=%ld cells_D1>V=%ld col_cells=%ld col_added=%.0f "
-                        "col_max=%d leaf_cells=%ld leaf_added=%.0f\n",
+                        "col_max=%d leaf_cells=%ld leaf_added=%.0f corner_cells=%ld corner_added=%.0f "
+                        "corner_max=%d v_diff=%ld\n",
                 sectorCnt, s_sf_tree.len, L.nl - 1, L.nl >= SW_MAXL ? "(cap)" : "", L.maxidx,
                 (long)SW_N * SW_N * SW_N, L.open, S.cells, S.v / cells, S.c / cells, S.c2 / cells,
                 S.d1 / cells, S.open_only / cells, S.cells_c2, S.cells_d1, S.col_cells, S.col_added, S.col_max,
-                S.leaf_cells, S.leaf_added);
+                S.leaf_cells, S.leaf_added, S.corner_cells, S.corner_added, S.corner_max, S.v_diff);
         secvis_sweep_edges(cpu, T, &S);
     }
     free(L.id); free(L.lists); free(L.hash);
@@ -10564,6 +10928,7 @@ static void sf_note_sectors(CPUState* cpu, const tvis_sphere* S, uint32_t sector
 static int terrain_vislist_filled(CPUState* cpu, uint32_t sectorCnt, uint16_t* out, const tvis_sphere* S)
     OP_REQUIRES(sim) {
     if (openpete_native_sector_visibility_active() != OPENPETE_SECTOR_VIS_FILLED) return -1;
+    sector_pvs_filled_lists_env(&s_sf, "OPENPETE_VIDEO_EXEMPT_SECTORS", "OPENPETE_VIDEO_INCLUDE_SECTORS");
     sf_tick(cpu, sectorCnt);
     if (!S || !s_sf_ready) return -1;
     int n = 0;
@@ -10806,7 +11171,7 @@ static void texrec_blit32(const uint16_t* vr, const tmat* m, int u0, int v0,
 static int texrec_entry(CPUState* cpu, uint32_t e, tmat* m, int* bu, int* bv) {
     float u[4], v[4];
     memset(m, 0, sizeof(*m)); m->bpp = 16;
-    decode_tiledef(cpu, e, 0, m, u, v);
+    decode_tiledef(cpu, e, 0, m, u, v, 0);
     int ori = tiledef_apply_ori(cpu, e, u, v);
     float mu = u[0], mv = v[0];
     for (int k = 1; k < 4; k++) {
@@ -10942,14 +11307,17 @@ static void terrain_animdbg(CPUState* cpu) {
     if (probeN >= 0) {
         uint32_t lt = tenv_rd(cpu, game_layout.env.lq_tex), ht = tenv_rd(cpu, game_layout.env.hq_tex);
         if (lt && ht) {
-            fprintf(stderr, "[animprobe f=%u] lq %08x %08x | %08x %08x | hq",
+            char line[512];
+            size_t ln = 0;
+            op_appendf(line, sizeof line, &ln, "[animprobe f=%u] lq %08x %08x | %08x %08x | hq",
                     openpete_frame, rd(cpu, lt + (uint32_t)probeN*16u), rd(cpu, lt + (uint32_t)probeN*16u + 4),
                     rd(cpu, lt + (uint32_t)probeN*16u + 8), rd(cpu, lt + (uint32_t)probeN*16u + 12));
             for (int i = 0; i < 5; i++)
-                fprintf(stderr, " %08x %08x",
+                op_appendf(line, sizeof line, &ln, " %08x %08x",
                         rd(cpu, ht + (uint32_t)probeN*game_layout.terrain.hq_stride + (uint32_t)i*8u),
                         rd(cpu, ht + (uint32_t)probeN*game_layout.terrain.hq_stride + (uint32_t)i*8u + 4));
-            fprintf(stderr, "\n");
+            op_appendf(line, sizeof line, &ln, "\n");
+            fprintf(stderr, "%s", line);
         }
     }
     if (!on) return;
@@ -11040,6 +11408,9 @@ static double   s_rim_rowmax = 1.0;   /* max ||M row||/4096 - world->view scale 
 typedef struct {
     uint32_t s;                       /* sector vaddr chunks were built from (0 = none) */
     uint32_t decodeGen, texGen, vertGen, colHash;
+    uint32_t scrollGen;               /* tscache_t.scrollGen at the bake */
+    uint8_t  bakeScrollVar;           /* the bake took a scroll base out of a V the next
+                                       * scroll step does not keep (tgpu_vbase) */
     uint32_t lastColFrame;            /* VBL of the last colour-hash check */
     int      unbuildable;             /* claim reason latched at this decodeGen:
                                        * 0 fine, 1 arena-full, 2 scroll-anim,
@@ -11060,7 +11431,7 @@ typedef struct {
     /* Pack/selector claim latches: the scan answers depend on the decoded
      * texmats (decodeGen/texGen) and on the pack registry / selector set
      * (their own generations); 0 = unscanned (both counters start at 1). */
-    uint32_t scanDecodeGen, scanTexGen;
+    uint32_t scanDecodeGen, scanTexGen, scanScrollGen;
     uint32_t tpGen;                   /* texture_pack_generation at last pack scan */
     unsigned selEpoch;                /* openpete_mods_material_terrain_epoch at last scan */
     uint8_t  tpClaim;
@@ -11605,7 +11976,7 @@ static void tgpu_content_face_cells(CPUState* cpu, const tsface_t* F, uint32_t h
         for (int j = 0; j < 8; j++) {
             tmat m; float u[4], v[4];
             memset(&m, 0, sizeof m); m.bpp = 16;
-            decode_tiledef(cpu, cells + (uint32_t)(h * 8 + j) * 8u, F->abe, &m, u, v);
+            decode_tiledef(cpu, cells + (uint32_t)(h * 8 + j) * 8u, F->abe, &m, u, v, TN_MODTEX_HQ);
             seen |= 1u << tgpu_arena_of(&m);
         }
         for (int k = 0; k < OPTC_CLASS_COUNT - 1; k++) ca[k] += (seen >> k) & 1u;
@@ -11615,8 +11986,11 @@ static void tgpu_content_face_cells(CPUState* cpu, const tsface_t* F, uint32_t h
 /** @brief Adds one HP face's flat, HQ 2x2 and anim-cell figures to a sector's, in the draw classes the bake gives them.
  *
  * The face's 6 flat vertices take the class of its material (tgpu_arena_of,
- * as tgpu_bake_hp_flat), each HQ 2x2 quadrant's 6 the class of that
- * quadrant's tile (tgpu_hq_quadrant, as tgpu_bake_hq2). The face adds its
+ * as tgpu_bake_hp_flat), and on a face with near variants (tgpu_hq_elig,
+ * the bake's gate) each HQ 2x2 quadrant's 6 the class of that quadrant's
+ * tile (tgpu_hq_quadrant, as tgpu_bake_hq2). A face without them reads no
+ * HQ record: an untextured Spyro 1 face (word2 byte 0xFF) names record 127,
+ * whose words are not a Tiledef. The face adds its
  * anim-cell records (tgpu_content_face_cells), except in a colour-only
  * sector, whose HQ variants go to its near chunks alone, and sets texanim
  * when an animated tile re-bakes it (tgpu_face_texanim). The cell verdicts
@@ -11634,7 +12008,7 @@ static void tgpu_content_hp_face(CPUState* cpu, const tsface_t* F, uint32_t hqTa
     out->full[fc] += 6u;
     out->flat[fc] += 6u;
     const uint32_t hqBase = hqTable + (uint32_t)F->hq_idx * game_layout.terrain.hq_stride;
-    for (int h = 0; h < 4; h++) {
+    for (int h = 0; tgpu_hq_elig(F, hqTable) && h < 4; h++) {
         tmat m; float u[4], v[4];
         tgpu_hq_quadrant(cpu, hqBase, F->abe, h, &m, u, v);
         out->full[tgpu_arena_of(&m)] += 6u;
@@ -12148,12 +12522,15 @@ static int tgpu_env_block(void) {
 /** @brief Packs a material's texture page, depth, blend and textured flag into vertex material word 0.
  *
  * Bits 0-9 tpx, 10-18 tpy, 19-20 depth code (4 bpp 0, 8 bpp 1, else 2),
- * 21-22 blend (a blend above 3 packs as 0), 23 textured. Bits 24-31 are left
- * clear for the caller's bucket.
+ * 21-22 blend, 23 textured. Bits 24-31 are left clear for the caller's
+ * bucket. The B+F/4 blend (4) packs as the additive 2: the vertex and
+ * fragment stages read the field only to tell opaque, the alpha class and
+ * the classes that read no alpha apart, where the two agree; its arena
+ * (tgpu_arena_of) picks its equation.
  * @param m The material.
  * @return The packed word. */
 static uint32_t tgpu_pack_mat0(const tmat* m) {
-    int blend = (m->blend > 3) ? 0 : m->blend;   /* ABR-3 "B+F/4" clamps opaque (scene rule) */
+    const int blend = m->blend == 4 ? 2 : m->blend;
     return (uint32_t)(m->tpx & 0x3FF)
          | ((uint32_t)(m->tpy & 0x1FF) << 10)
          | ((uint32_t)(m->bpp == 4 ? 0 : m->bpp == 8 ? 1 : 2) << 19)
@@ -12162,21 +12539,15 @@ static uint32_t tgpu_pack_mat0(const tmat* m) {
 }
 /** @brief Returns a material's draw-class arena, chosen by its blend alone.
  *
- * Blend 1 takes the alpha arena, 2 the additive, 3 the subtractive; blend 0
- * and the B+F/4 mode (above 3), which clamps opaque, take the opaque arena.
- * Untextured blended faces route to the blend arenas like the feed's
- * untextured gouraud-blend groups; the LP arena for blend-0 untextured LP
- * faces is the caller's decision.
+ * Blend 1 to 4 (PSX ABR 0 to 3) take the alpha, additive, subtractive and
+ * quarter-additive arenas, the walk's blend classes; blend 0 takes the
+ * opaque arena. Untextured blended faces route to the blend arenas like the
+ * feed's untextured gouraud-blend groups; the LP arena for blend-0
+ * untextured LP faces is the caller's decision.
  * @param m The material.
  * @return An OPTC_ARENA_* index. */
 static int tgpu_arena_of(const tmat* m) {
-    int blend = (m->blend > 3) ? 0 : m->blend;
-    switch (blend) {
-        case 1:  return OPTC_ARENA_ALPHA;
-        case 2:  return OPTC_ARENA_ADD;
-        case 3:  return OPTC_ARENA_SUB;
-        default: return OPTC_ARENA_OPAQUE;
-    }
+    return m->blend >= 1 && m->blend <= 4 ? OPTC_ARENA_ALPHA + m->blend - 1 : OPTC_ARENA_OPAQUE;
 }
 
 typedef struct { rhi_terrain_vertex* v; rhi_terrain_prev* pv;
@@ -12514,7 +12885,10 @@ static uint32_t tgpu_col_hash(CPUState* cpu, const tscache_t* SC) {
  * Evaluates the draw-time per-triangle resolve and match at bake time. An
  * unbakeable half makes the sector claim back to the CPU walk: a blended
  * target (sub-runs draw those inline, in order), triangles resolving to
- * different files, or a table or atlas overflow.
+ * different files, or a table or atlas overflow. A mod-textured half (bpp
+ * 32) always folds, onto its id's one entry, blended or not, and whether or
+ * not @p fold is set: the fold is the only way the retained cache draws it.
+ * @param fold 1 when the bake folds pack replacements.
  * @param m The half's material.
  * @param ua The first triangle's corner U texels, in emit order.
  * @param va The first triangle's corner V texels.
@@ -12522,11 +12896,19 @@ static uint32_t tgpu_col_hash(CPUState* cpu, const tscache_t* SC) {
  * @param vb The second triangle's corner V texels, or NULL for a GT3.
  * @return 0 for no replacement (or an untextured material), the entry id
  *         when both triangles agree, or -1 when unbakeable. */
-static int tgpu_hdfold_face(const tmat* m,
+static int tgpu_hdfold_face(int fold, const tmat* m,
                             const float* ua, const float* va,
                             const float* ub, const float* vb)
 {
     if (!m->textured) return 0;
+    if (m->bpp == 32) {
+        if (s_tpv_sink) return 0;   /* a preview build's thread interns nothing */
+        const int e = openpete_native_hdfold_intern(m->tpx, m->tpy, 0, 0, 32, ua, va);
+        if (e > 0) atomic_fetch_add_explicit(&s_modtex_bake_tris, ub ? 2u : 1u, memory_order_relaxed);
+        else atomic_fetch_add_explicit(&s_modtex_bake_claims, 1u, memory_order_relaxed);
+        return e > 0 ? e : -1;
+    }
+    if (!fold) return 0;
     int a = openpete_native_hdfold_intern(m->tpx, m->tpy, m->clx, m->cly,
                                           m->bpp, ua, va);
     if (a < 0) return -1;
@@ -12539,6 +12921,43 @@ static int tgpu_hdfold_face(const tmat* m,
     if (a != b) return -1;
     if (a > 0 && m->blend) return -1;
     return a;
+}
+
+/* Set by a bake that took a scroll base out of a V the next scroll step
+ * does not keep at the same distance from that base (tgpu_vbase): the
+ * slot then re-bakes on every scroll step (tgpu_scroll_variant). */
+static _Thread_local int s_tscroll_var;
+
+/** @brief Returns the whole-texel V a bake takes out of a scene face's tiledef V bytes, the base the vertex stage adds back.
+ *
+ * tscroll_vbase of the tile's accumulator for a tile on this build's
+ * scroller list; 0 for any other tile, a borrowed or imported face (face
+ * bit 11, which the vertex stage reads as no scroll) and a preview bake
+ * (its globals carry no scroll). The bake stores (V - base) & 0xFF and the
+ * vertex stage draws ((stored + base) & 0xFF) + the fractional offset, the
+ * V the game wrote plus that offset. A mod texture's V (doubled and
+ * clamped by decode_tiledef_span) and a tiledef off the scrolled rows
+ * (row < 0, taken as row 0) do not move with the base, so they mark the
+ * bake scroll-variant.
+ * @param tile The face's tile id (flags16 bits 5-11).
+ * @param r The tiledef's row code (tscroll_vbase), or -1.
+ * @param face_flags The face's face_flags.
+ * @param m The tiledef's decoded material.
+ * @return The base, 0..63. */
+static uint32_t tgpu_vbase(int tile, int r, uint32_t face_flags, const tmat* m) {
+    tile &= 0x7F;
+    if (s_tpv_sink || (face_flags & (1u << 11)) || !s_tscroll_tile[tile]) return 0;
+    if (m->bpp == 32 || r < 0) s_tscroll_var = 1;
+    const uint32_t vb = tscroll_vbase(s_tscroll_cur[tile], r < 0 ? 0 : r);
+    return vb;
+}
+
+/** @brief Returns an HQ face's scroll key for the cell and split-triangle tile bakes: its HQ record id in bits 0-6 and its face_flags bit 11.
+ * @param F The face.
+ * @param T The face template.
+ * @return The key. */
+static uint32_t tgpu_vscroll_key(const tsface_t* F, const tgpu_face_t* T) {
+    return ((uint32_t)F->hq_idx & 0x7Fu) | (T->face_flags & (1u << 11));
 }
 
 /** @brief Decodes quadrant q's tile of a near face's HQ record.
@@ -12556,7 +12975,7 @@ static void tgpu_hq_quadrant(CPUState* cpu, uint32_t hqBase, int abe, int q,
                              tmat* m, float u[4], float v[4]) {
     memset(m, 0, sizeof(*m)); m->bpp = 16;
     uint32_t e = hqBase + game_layout.terrain.hq_sub0 + (uint32_t)q * 8u;
-    decode_tiledef(cpu, e, abe, m, u, v);
+    decode_tiledef(cpu, e, abe, m, u, v, TN_MODTEX_HQ);
     tiledef_apply_ori(cpu, e, u, v);
 }
 
@@ -12650,14 +13069,15 @@ static int tgpu_bake_hq2(CPUState* cpu, tgpu_buf* buf, int ab, int with_var,
          * face's ladder-fade words (terrain.vert hqw) */
         H.matn0 = 0u; H.matn1 = 0u;
         tgpu_corner_t c0 = sq[q][0], c1 = sq[q][1], c2 = sq[q][2], c3 = sq[q][3];
-        c0.uf = (uint8_t)u[0]; c0.vf = (uint8_t)v[0]; c0.role = 0;
-        c1.uf = (uint8_t)u[1]; c1.vf = (uint8_t)v[1]; c1.role = 1;
-        c2.uf = (uint8_t)u[2]; c2.vf = (uint8_t)v[2]; c2.role = 2;
-        c3.uf = (uint8_t)u[3]; c3.vf = (uint8_t)v[3]; c3.role = 3;
-        if (hdfold) {   /* HQ tiles replace like any textured half */
+        const uint32_t vb = tgpu_vbase(F->hq_idx, (q >> 1) << 1, T->face_flags, &m);
+        c0.uf = (uint8_t)u[0]; c0.vf = (uint8_t)((uint32_t)v[0] - vb); c0.role = 0;
+        c1.uf = (uint8_t)u[1]; c1.vf = (uint8_t)((uint32_t)v[1] - vb); c1.role = 1;
+        c2.uf = (uint8_t)u[2]; c2.vf = (uint8_t)((uint32_t)v[2] - vb); c2.role = 2;
+        c3.uf = (uint8_t)u[3]; c3.vf = (uint8_t)((uint32_t)v[3] - vb); c3.role = 3;
+        {   /* HQ tiles replace like any textured half */
             float uA[3] = { u[0], u[1], u[2] }, vA[3] = { v[0], v[1], v[2] };
             float uB[3] = { u[1], u[2], u[3] }, vB[3] = { v[1], v[2], v[3] };
-            int hd = tgpu_hdfold_face(&m, uA, vA, uB, vB);
+            int hd = tgpu_hdfold_face(hdfold, &m, uA, vA, uB, vB);
             if (hd < 0) { *fail = 5; return -1; }
             H.matf1 |= (uint32_t)hd << 16;
         }
@@ -12685,27 +13105,31 @@ static int tgpu_bake_hq2(CPUState* cpu, tgpu_buf* buf, int ab, int with_var,
  * @param abe The face's ABE bit.
  * @param hp_bucket The material bucket written into mat0 from bit 24.
  * @param hdfold 1 to fold the tile onto its HD replacement.
+ * @param vs The face's scroll key: tile id in bits 0-6, face_flags bit 11
+ *        in bit 11 (tgpu_vbase); the cell row is the scroll row.
+ * @param row The cell's row, 0-3.
  * @param t Receives the record entry.
  * @param cls Receives the draw-class arena.
  * @param blended Receives 1 when the material is blended.
  * @return 0, or -1 when the HD fold cannot bake the tile. */
 static int tgpu_cell_tile(CPUState* cpu, uint32_t e, int abe, int hp_bucket,
-                          int hdfold, rhi_terrain_cell_tile* t, uint8_t* cls,
-                          uint8_t* blended) {
+                          int hdfold, uint32_t vs, int row, rhi_terrain_cell_tile* t,
+                          uint8_t* cls, uint8_t* blended) {
     tmat m; float u[4], v[4];
     memset(&m, 0, sizeof(m)); m.bpp = 16;
-    decode_tiledef_span(cpu, e, abe, &m, u, v, 0x0F);
+    decode_tiledef_span(cpu, e, abe, &m, u, v, 0x0F, TN_MODTEX_HQ);
     tiledef_apply_ori(cpu, e, u, v);
     t->mat0 = tgpu_pack_mat0(&m) | ((uint32_t)hp_bucket << 24);
     t->mat1 = (uint32_t)(m.clut_raw & 0xFFFF);
+    const uint32_t vb = tgpu_vbase((int)(vs & 0x7Fu), row, vs, &m);
     for (int q = 0; q < 4; q++) {
         t->uv[q * 2 + 0] = (uint8_t)u[q];
-        t->uv[q * 2 + 1] = (uint8_t)v[q];
+        t->uv[q * 2 + 1] = (uint8_t)((uint32_t)v[q] - vb);
     }
-    if (hdfold) {
+    {
         float uA[3] = { u[0], u[1], u[2] }, vA[3] = { v[0], v[1], v[2] };
         float uB[3] = { u[1], u[2], u[3] }, vB[3] = { v[1], v[2], v[3] };
-        int hd = tgpu_hdfold_face(&m, uA, vA, uB, vB);
+        int hd = tgpu_hdfold_face(hdfold, &m, uA, vA, uB, vB);
         if (hd < 0) return -1;
         t->mat1 |= (uint32_t)hd << 16;
     }
@@ -12775,7 +13199,7 @@ static int tgpu_push_cell_halves(tgpu_buf* buf, int base, rhi_terrain_cell_anim*
         uint32_t bl = 0;
         for (int j = 0; j < 8; j++) bl |= (uint32_t)blended[h * 8 + j] << j;
         memcpy(R->cur.tile, &tiles[h * 8], sizeof(R->cur.tile));
-        for (int c = OPTC_ARENA_OPAQUE; c <= OPTC_ARENA_SUB; c++) {
+        for (int c = OPTC_ARENA_OPAQUE; c <= OPTC_ARENA_QADD; c++) {
             uint32_t mask = 0;
             for (int j = 0; j < 8; j++) mask |= (uint32_t)(cls[h * 8 + j] == c) << j;
             if (!mask) continue;
@@ -12869,8 +13293,8 @@ static int tgpu_bake_cells4(CPUState* cpu, tgpu_buf* buf, int ab, int with_var, 
     uint8_t cls[16], blended[16];
     for (int i = 0; i < 16; i++) {
         uint32_t e = hqBase + game_layout.terrain.hq_cells4 + (uint32_t)i * 8u;
-        if (tgpu_cell_tile(cpu, e, F->abe, hp_bucket, hdfold, &tiles[i], &cls[i],
-                           &blended[i]) != 0) {
+        if (tgpu_cell_tile(cpu, e, F->abe, hp_bucket, hdfold, tgpu_vscroll_key(F, T), i >> 2,
+                           &tiles[i], &cls[i], &blended[i]) != 0) {
             *fail = 5;
             return -1;
         }
@@ -12890,27 +13314,32 @@ static int tgpu_bake_cells4(CPUState* cpu, tgpu_buf* buf, int ab, int with_var, 
  * @param abe The face's ABE bit.
  * @param hp_bucket The material bucket written into mat0 from bit 24.
  * @param hdfold 1 to fold the tile onto its HD replacement.
+ * @param vs The face's scroll key (tgpu_cell_tile).
+ * @param row The tile's scroll row code (tscroll_hq_row of its offset in
+ *        the record), or -1; stored in uv[7] for the vertex stage.
  * @param t Receives the record entry.
  * @param cls Receives the draw-class arena.
  * @param blended Receives 1 when the material is blended.
  * @return 0, or -1 when the HD fold cannot bake the tile. */
 static int tgpu_tri_tile(CPUState* cpu, const nt_sub* sub, int rot, int abe,
-                         int hp_bucket, int hdfold, rhi_terrain_cell_tile* t,
-                         uint8_t* cls, uint8_t* blended) {
+                         int hp_bucket, int hdfold, uint32_t vs, int row,
+                         rhi_terrain_cell_tile* t, uint8_t* cls, uint8_t* blended) {
     tmat m; float u4[4], v4[4], u[3], v[3]; int matdiff;
     memset(&m, 0, sizeof(m)); m.bpp = 16;
-    decode_tiledef_span(cpu, sub->e, abe, &m, u4, v4, 0x0F);
+    decode_tiledef_span(cpu, sub->e, abe, &m, u4, v4, 0x0F, TN_MODTEX_HQ);
     tiledef_tri_uv(cpu, sub, rot, u, v, &matdiff);
     memset(t, 0, sizeof(*t));
     t->mat0 = tgpu_pack_mat0(&m) | ((uint32_t)hp_bucket << 24);
     t->mat1 = (uint32_t)(m.clut_raw & 0xFFFF);
+    const uint32_t vb = tgpu_vbase((int)(vs & 0x7Fu), row, vs, &m);
     for (int q = 0; q < 3; q++) {
         t->uv[q * 2 + 0] = (uint8_t)u[q];
-        t->uv[q * 2 + 1] = (uint8_t)v[q];
+        t->uv[q * 2 + 1] = (uint8_t)((uint32_t)v[q] - vb);
     }
     t->uv[6] = (uint8_t)sub->cell;
-    if (hdfold) {
-        int hd = tgpu_hdfold_face(&m, u, v, NULL, NULL);
+    t->uv[7] = (uint8_t)(row < 0 ? 0 : row);
+    {
+        int hd = tgpu_hdfold_face(hdfold, &m, u, v, NULL, NULL);
         if (hd < 0) return -1;
         t->mat1 |= (uint32_t)hd << 16;
     }
@@ -12969,8 +13398,8 @@ static int tgpu_bake_tri(CPUState* cpu, tgpu_buf* buf, int ab, int with_var, int
     for (int i = 0; i < n; i++) {
         nt_sub sub;
         nt_sub_of(cpu, &nf, tier2, i, 0, &sub);
-        if (tgpu_tri_tile(cpu, &sub, nf.rot, F->abe, hp_bucket, hdfold,
-                          &tiles[i], &cls[i], &blended[i]) != 0) {
+        if (tgpu_tri_tile(cpu, &sub, nf.rot, F->abe, hp_bucket, hdfold, tgpu_vscroll_key(F, T),
+                          tscroll_hq_row(sub.e - hqBase), &tiles[i], &cls[i], &blended[i]) != 0) {
             *fail = 5;
             return -1;
         }
@@ -14140,6 +14569,31 @@ static int tn_face_water(const tscache_t* SC, const tsface_t* F) {
     return SC && tn_sector_water(SC) && F->mat.textured && F->mat.blend != 0;
 }
 
+/** @brief Returns 1 when some face of a list blends, counting only textured faces when asked.
+ * @param F The faces, or NULL.
+ * @param n The face count.
+ * @param textured 1 to count only textured faces.
+ * @return 1 when a counted face has a blend class (mat.blend), else 0. */
+static int tn_faces_blend(const tsface_t* F, int n, int textured) {
+    for (int f = 0; F && f < n; f++)
+        if (F[f].mat.blend && (F[f].mat.textured || !textured)) return 1;
+    return 0;
+}
+
+/** @brief Returns 1 when a sector is seen through under the always-HQ pin: textured HP faces of it blend and the game draws it from far opaque or not at all.
+ *
+ * Two kinds qualify. A sector whose LP faces are all opaque: the game's far
+ * draw (the LP faces) hides what lies behind it, and its near draw (the HP
+ * faces) shows it. A second-walk sector (tn_sector_water), which that walk
+ * draws instead of the HP walk: the game drops its faces from far
+ * (tn_water_drop), and the pin draws them at every distance (tn_water_hq).
+ * @param SC The sector's cache entry, or NULL (not see-through).
+ * @return 1 for such a sector, else 0. */
+static int tn_sector_see_through(const tscache_t* SC) {
+    return SC && tn_faces_blend(SC->hpF, SC->nHpF, 1)
+        && (tn_sector_water(SC) || !tn_faces_blend(SC->lpF, SC->nLpF, 0));
+}
+
 /** @brief Returns 1 when the game's HP walk draws a face in its far draw, outside the near queues.
  *
  * The game's own near split, without the always-HQ pin: a quad, or a
@@ -14159,16 +14613,17 @@ static int tn_game_far(const double cz[4], int quad, uint32_t w3) {
 
 /** @brief Returns 1 when an extended-LOD heavy-fog HP face draws on the game's HP far model instead of the always-HQ pin.
  *
- * Under s_hp_fog, a textured semi-transparent face (blend 1-3, the classes
+ * Under s_hp_fog, a textured semi-transparent face (blend 1-4, the classes
  * the scene draws blended) outside a second-walk sector, which the game
  * draws in its HP far draw (tn_game_far): the far tile at the CLUT ladder
  * row 15 - (IR0 >> 8), corners DPCS-faded toward each corner's far colour
  * (Spyro 2 environment.s 80024CDC, 80024EE8-80024F28). The HQ pin's
  * neutral heavy-fog words fade its texels to the fog colour, which a
- * blended face adds onto the fogged scene behind it; the ladder fades the
- * texels instead. In a sector past the game's LOD envelope, which the ladder
- * select does not reach, the face takes the heavy-fog words when it is
- * (B+F)/2 and the clear words (tn_clear_words) otherwise. The retained cache
+ * blended face adds onto the fogged scene behind it. A (B+F)/2 face takes
+ * the ladder, which fades its texels instead, and in a sector past the game's
+ * LOD envelope, which the ladder select does not reach, the heavy-fog words;
+ * an additive or subtractive face takes the clear words (tn_clear_words) on
+ * both sides of the envelope (tn_flat_fog_words). The retained cache
  * mirrors the predicate in terrain.vert (blendFar).
  * @param pass The walk pass: 1 the sector's own HP faces, 3 the HP faces
  *        borrowed from the source level, which belong to no second-walk
@@ -14179,7 +14634,7 @@ static int tn_game_far(const double cz[4], int quad, uint32_t w3) {
  * @return 1 when the face takes the far model, else 0. */
 static int tn_face_blend_far(int pass, const tscache_t* SC, const tsface_t* F, const double cz[4]) {
     if (!s_hp_fog || (pass != 1 && pass != 3)) return 0;
-    if (!F->mat.textured || F->mat.blend < 1 || F->mat.blend > 3) return 0;
+    if (!F->mat.textured || F->mat.blend < 1 || F->mat.blend > 4) return 0;
     if (pass == 1 && SC && tn_sector_water(SC)) return 0;
     return tn_game_far(cz, F->quad, F->w3);
 }
@@ -14189,6 +14644,20 @@ static int tn_face_blend_far(int pass, const tscache_t* SC, const tsface_t* F, c
  * @return 1 when the select applies, else 0. */
 static int tn_hp_ladders(int blendFar) {
     return !s_hp_raw || blendFar;
+}
+
+/** @brief Returns the fog form the walk's CLUT ladder select applies to an HP face.
+ *
+ * An additive or subtractive face on the game's far model fades its texel to
+ * zero on both sides of the game's LOD envelope (tn_flat_fog_words), so the
+ * select treats it as fog off: it picks the tile half and leaves the CLUT row
+ * at the base, unmarked for the continuous pack-fog model. Every other face
+ * takes the session's fog form.
+ * @param blendFar 1 for a face on the game's far model (tn_face_blend_far).
+ * @param blend The face's material blend (ABR + 1; 0 opaque).
+ * @return OPENPETE_FOG_OFF for such a face, else s_fog_mode. */
+static int tn_ladder_fog(int blendFar, int blend) {
+    return blendFar && blend != 1 ? OPENPETE_FOG_OFF : s_fog_mode;
 }
 
 /** @brief Counts one emitted face of tn_face_blend_far's population into the hqfog census.
@@ -14390,6 +14859,21 @@ typedef struct {
     const uint8_t* tjm;      /* its faces' marked-edge split marks (tj_pass_marks), or NULL */
 } tgpu_hpset;
 
+/** @brief Takes the LQ scroll base out of a flat face's corner V bytes, both tile halves, after the HD fold has read them.
+ * @param T The face record.
+ * @param k The corners; their vf and vn are rewritten.
+ * @param n The corner count, 3 or 4.
+ * @param F The face; an untextured face (tb -1) carries no scroll tile. */
+static void tgpu_flat_unbase(const tgpu_face_t* T, tgpu_corner_t* k, int n, const tsface_t* F) {
+    if (F->tb == -1) return;
+    const uint32_t bf = tgpu_vbase(F->tb, TSV_LQ, T->face_flags, &F->mat);
+    const uint32_t bn = tgpu_vbase(F->tb, TSV_LQ, T->face_flags, &F->matN);
+    for (int q = 0; q < n; q++) {
+        k[q].vf = (uint8_t)(k[q].vf - bf);
+        k[q].vn = (uint8_t)(k[q].vn - bn);
+    }
+}
+
 /** @brief Emits an HP face's flat-variant triangles with their texel UVs and HD-fold entries.
  *
  * A quad emits (i0, i1, i3) and (i1, i3, i2) with the GT4 UV corners
@@ -14413,17 +14897,18 @@ static int tgpu_bake_hp_flat(const tgpu_hpctx* X, tgpu_face_t* T, tgpu_corner_t 
             k[uvc[q]].uf = (uint8_t)F->tu[q];  k[uvc[q]].vf = (uint8_t)F->tv[q];
             k[uvc[q]].un = (uint8_t)F->tuN[q]; k[uvc[q]].vn = (uint8_t)F->tvN[q];
         }
-        if (X->hdfold) {   /* replacement entries per emitted tri, both halves */
+        {   /* replacement entries per emitted tri, both halves */
             float uA[3] = { k[0].uf, k[1].uf, k[3].uf }, vA[3] = { k[0].vf, k[1].vf, k[3].vf };
             float uB[3] = { k[1].uf, k[3].uf, k[2].uf }, vB[3] = { k[1].vf, k[3].vf, k[2].vf };
             float nA[3] = { k[0].un, k[1].un, k[3].un }, wA[3] = { k[0].vn, k[1].vn, k[3].vn };
             float nB[3] = { k[1].un, k[3].un, k[2].un }, wB[3] = { k[1].vn, k[3].vn, k[2].vn };
-            int hdF = tgpu_hdfold_face(&F->mat,  uA, vA, uB, vB);
-            int hdN = tgpu_hdfold_face(&F->matN, nA, wA, nB, wB);
+            int hdF = tgpu_hdfold_face(X->hdfold, &F->mat,  uA, vA, uB, vB);
+            int hdN = tgpu_hdfold_face(X->hdfold, &F->matN, nA, wA, nB, wB);
             if (hdF < 0 || hdN < 0) { *fail = 5; return -1; }
             T->matf1 |= (uint32_t)hdF << 16;
             T->matn1 |= (uint32_t)hdN << 16;
         }
+        tgpu_flat_unbase(T, k, 4, F);
         /* Outer edges i0-i1 and i3-i0, then i3-i2 and i2-i1; the
          * diagonal i1-i3 carries no node. */
         const tgpu_corner_t h0[3] = { k[0], k[1], k[3] }, h1[3] = { k[1], k[3], k[2] };
@@ -14440,15 +14925,16 @@ static int tgpu_bake_hp_flat(const tgpu_hpctx* X, tgpu_face_t* T, tgpu_corner_t 
         k[q].uf = (uint8_t)F->tu[tc[q]]; k[q].vf = (uint8_t)F->tv[tc[q]];
         k[q].un = (uint8_t)F->tuN[tc[q]]; k[q].vn = (uint8_t)F->tvN[tc[q]];
     }
-    if (X->hdfold) {
+    {
         float uA[3] = { k[0].uf, k[1].uf, k[2].uf }, vA[3] = { k[0].vf, k[1].vf, k[2].vf };
         float nA[3] = { k[0].un, k[1].un, k[2].un }, wA[3] = { k[0].vn, k[1].vn, k[2].vn };
-        int hdF = tgpu_hdfold_face(&F->mat,  uA, vA, NULL, NULL);
-        int hdN = tgpu_hdfold_face(&F->matN, nA, wA, NULL, NULL);
+        int hdF = tgpu_hdfold_face(X->hdfold, &F->mat,  uA, vA, NULL, NULL);
+        int hdN = tgpu_hdfold_face(X->hdfold, &F->matN, nA, wA, NULL, NULL);
         if (hdF < 0 || hdN < 0) { *fail = 5; return -1; }
         T->matf1 |= (uint32_t)hdF << 16;
         T->matn1 |= (uint32_t)hdN << 16;
     }
+    tgpu_flat_unbase(T, k, 3, F);
     const int n[3] = { tj_face_edge_n(T->tjm, 0), tj_face_edge_n(T->tjm, 1), tj_face_edge_n(T->tjm, 2) };
     uint32_t rec = OPTC_PREV_REC_NONE;
     return tgpu_emit_face_split(X->buf, da, X->ab, X->with_var, T, k, 0, n, k, &rec) != 0 ? -1 : 0;
@@ -14784,9 +15270,11 @@ static const taud_field k_taud_cell[] = {
     { "prev_corners", (uint16_t)sizeof(rhi_terrain_cell), 24, 0 }, { NULL, 0, 0, 0 } };
 #undef TAUD_F
 static const char* const k_taud_arena[OPTC_ARENA_COUNT] = {
-    "OPAQUE", "ALPHA", "ADD", "SUB", "LP", "A_OPAQUE", "A_ALPHA", "A_ADD", "A_SUB", "A_LP",
-    "N_OPAQUE", "N_ALPHA", "N_ADD", "N_SUB", "N_LP", "CN_OPAQUE", "CN_ALPHA", "CN_ADD", "CN_SUB",
-    "CA_OPAQUE", "CA_ALPHA", "CA_ADD", "CA_SUB" };
+    "OPAQUE", "ALPHA", "ADD", "SUB", "QADD", "LP",
+    "A_OPAQUE", "A_ALPHA", "A_ADD", "A_SUB", "A_QADD", "A_LP",
+    "N_OPAQUE", "N_ALPHA", "N_ADD", "N_SUB", "N_QADD", "N_LP",
+    "CN_OPAQUE", "CN_ALPHA", "CN_ADD", "CN_SUB", "CN_QADD",
+    "CA_OPAQUE", "CA_ALPHA", "CA_ADD", "CA_SUB", "CA_QADD" };
 static const char* const k_taud_pass[4] = { "lp", "lp-borrowed", "hp", "hp-borrowed" };
 
 /* One sector's retained bytes: per arena the elements of each array, the
@@ -15033,12 +15521,20 @@ static void taud_poison(int sec_index, tgpu_buf* buf) OP_REQUIRES(sim) {
     }
 }
 
-/** @brief Reports whether a slot's texture generation moved, unless the skip-tex control drops that trigger.
+/** @brief Reports whether a slot's bake must follow a scroll step: it folded HD entries, whose match reads the scrolled V, or its bake marked itself scroll-variant.
+ * @param T The slot.
+ * @return 1 when a scroll step re-bakes the slot. */
+static int tgpu_scroll_variant(const tgpu_slot_t* T) {
+    return T->bakeScrollVar || openpete_native_hdfold_on();
+}
+
+/** @brief Reports whether a slot's texture content generation moved, or its scroll generation under a scroll-variant bake, unless the skip-tex control drops that trigger.
  * @param T The slot.
  * @param SC The decoded sector.
  * @return 1 when the bake must follow the texture generation. */
 static int taud_tex_moved(const tgpu_slot_t* T, const tscache_t* SC) OP_REQUIRES_SHARED(sim) {
-    return T->texGen != SC->texGen && !s_taud_skip_tex;
+    return (T->texGen != SC->texGen || (T->scrollGen != SC->scrollGen && tgpu_scroll_variant(T)))
+        && !s_taud_skip_tex;
 }
 
 /** @brief Reports whether a poly-anim sector rolled since its bake, unless the skip-anim control drops that trigger.
@@ -15889,10 +16385,11 @@ static void tgpu_bake_note_misses(int slot) {
  *         fails; 5 when a face cannot be HD-folded (tgpu_hdfold_face). */
 static int tgpu_build_sector(CPUState* cpu, int slot, const tscache_t* SC,
                              uint32_t hqTable, int sec_index, int with_var) {
-    /* UV-scroll is mirrored: the accumulator-change tile generations rebuild
-     * the bake per whole-texel advance (incl. the HQ-sibling-only ticks, via
-     * tgenHq), and sub-tick fractional offsets ride the globals' per-tile dv
-     * table (flags16 carries the face's tile id). */
+    /* UV-scroll is mirrored: a scrolled tile's V bytes bake with the
+     * whole-texel scroll base taken out (tgpu_vbase), and the vertex stage
+     * adds back the base of the current accumulator and the fractional
+     * offset from the globals' per-tile table (flags16 carries the face's
+     * tile id), so a scroll step re-bakes nothing. */
     tgpu_buf buf[OPTC_ARENA_COUNT];
     memset(buf, 0, sizeof(buf));
     int ok = 0;
@@ -16509,7 +17006,8 @@ static unsigned tbk_trigger_bits(const tgpu_slot_t* T, const tscache_t* SC, int 
     unsigned m = 0;
     if (!ringBaked && SC->polyanim && T->animRoll != SC->vrollPres) m |= TBK_TRIG_ROLL;
     if (!ringBaked && T->vertGen != SC->vertGen) m |= TBK_TRIG_VERT;
-    if (T->texGen != SC->texGen) m |= TBK_TRIG_TEX;
+    if (T->texGen != SC->texGen || (T->scrollGen != SC->scrollGen && tgpu_scroll_variant(T)))
+        m |= TBK_TRIG_TEX;
     if (T->bakeTagGen != SC->tagGen) m |= TBK_TRIG_TAG;
     if (tgpu_canim_stale(T, SC)) m |= TBK_TRIG_COL;
     return m ? m : TBK_TRIG_OTHER;
@@ -16670,8 +17168,9 @@ static int tgpu_ensure(CPUState* cpu, const tscache_t* SC, uint32_t hqTable,
      * walk, so validating or rebuilding chunks for it would be waste - its
      * existing chunks stay allocated but unpublished (SF_DRAWN clear) until
      * the claim lifts, when the normal dirty check below takes over. */
-    if (T->scanDecodeGen != SC->decodeGen || T->scanTexGen != SC->texGen) {
-        T->scanDecodeGen = SC->decodeGen; T->scanTexGen = SC->texGen;
+    if (T->scanDecodeGen != SC->decodeGen || T->scanTexGen != SC->texGen
+        || T->scanScrollGen != SC->scrollGen) {
+        T->scanDecodeGen = SC->decodeGen; T->scanTexGen = SC->texGen; T->scanScrollGen = SC->scrollGen;
         T->tpGen = 0; T->selEpoch = 0;      /* force both rescans */
     }
     {
@@ -16731,6 +17230,7 @@ static int tgpu_ensure(CPUState* cpu, const tscache_t* SC, uint32_t hqTable,
         T->gen = (uint8_t)((T->gen + 1u) & 7u);
         T->s = SC->s;
         T->decodeGen = SC->decodeGen; T->texGen = SC->texGen; T->vertGen = SC->vertGen;
+        T->scrollGen = SC->scrollGen;
         T->animRoll = SC->vrollPres;
         tgpu_canim_latch(T, SC);
         T->bakeTpGen = T->tpGen;
@@ -16749,7 +17249,9 @@ static int tgpu_ensure(CPUState* cpu, const tscache_t* SC, uint32_t hqTable,
         static int bid_[2] = { -1, -1 };
         static const char* const bname_[2] = { "ter.bake.static", "ter.bake.polyanim" };
         ter_prof_open(&bid_[SC->polyanim != 0], bname_[SC->polyanim != 0]);
+        s_tscroll_var = 0;
         T->unbuildable = tgpu_build_or_hold(cpu, slot, SC, hqTable, sec_index, with_var, meter);
+        T->bakeScrollVar = (uint8_t)s_tscroll_var;
         s_ring_bake = 0;
         ter_prof_close();
         s_tgpu_rebuilds++;
@@ -17691,28 +18193,31 @@ typedef struct {
 
 /** @brief Sets the fade words of a flat-path face about to be emitted and counts it into the blend census.
  *
- * A face on the game's far model that the ladder select does not reach (a
- * sector past the game's LOD envelope, where the .s draws no HP face) fades
- * on the ladder ramp all the same: a (B+F)/2 face takes the heavy-fog words,
- * its corners already faded to the far colour; an additive or subtractive
- * face takes the clear words (tn_clear_words), which fade its texel to
- * zero. A face the ladder reaches takes no heavy-fog words; every other
- * face takes tn_face_fog_words's. The original form's step reads the
- * face's ladder key, computed here for a face whose select did not run.
+ * An additive or subtractive face on the game's far model takes the clear
+ * words (tn_clear_words), which fade its texel to zero, on both sides of the
+ * game's LOD envelope: the ladder's deep rows fade a texel toward the fog
+ * colour, which such a face adds onto (or takes from) the fogged scene
+ * behind it, so a laddered face would hold a tint past full fog and appear
+ * where the select starts to reach it. A (B+F)/2 face the ladder select does
+ * not reach (a sector past the envelope, where the .s draws no HP face)
+ * takes the heavy-fog words, its corners already faded to the far colour;
+ * one it reaches takes no heavy-fog words; every other face takes
+ * tn_face_fog_words's. The original form's step reads the face's ladder key.
  * @param W The walk context.
  * @param P The face's inputs. */
 static void tn_flat_fog_words(tn_wctx* W, const tn_flat_fog_face* P) {
     const int blendOff = P->blendFar && !P->ladderRan;
-    const int blendClear = blendOff && P->F->mat.blend != 1;
+    const int blendClear = P->blendFar && P->F->mat.blend != 1;
     const int heavy = s_hp_fog && !P->noWords && (!P->blendFar || blendOff);
-    const int t0k = heavy && s_fog_mode == OPENPETE_FOG_ORIGINAL ? tn_ladder_t0k(P->cz, P->fogRef) : P->t0k;
+    const int t0k = (heavy || blendClear) && s_fog_mode == OPENPETE_FOG_ORIGINAL
+                  ? tn_ladder_t0k(P->cz, P->fogRef) : P->t0k;
     if (blendClear) {
         tn_clear_words(P->F->fogbias, t0k, W->emit_hqfog);
         W->fogcen[s_fog_mode == OPENPETE_FOG_ORIGINAL ? 1 : 2]++;
     } else {
         tn_face_fog_words(W, !heavy, P->F->fogbias, t0k, P->ladPP);
     }
-    tn_blend_census(W, P->blendFar, 0, P->ladderRan, blendClear);
+    tn_blend_census(W, P->blendFar, 0, P->ladderRan && !blendClear, blendClear);
 }
 
 /* One flat-path face's inputs to tn_lpward_census. */
@@ -18624,15 +19129,18 @@ static const char* tn_lp_handoff_far_drop(const tn_facectx* c) {
     const int nc = F->quad ? 4 : 3;
     const int ci[4] = { F->i0, F->i1, F->i2, F->i3 };
     float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
-    fprintf(stderr, "[lpkeep] s=%u f=%d q=%d gf=%d", c->sec, c->face, F->quad, F->gapfill);
+    char line[512];
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[lpkeep] s=%u f=%d q=%d gf=%d", c->sec, c->face, F->quad, F->gapfill);
     for (int q = 0; q < nc; q++) {
         const tsvert_t* V = &c->V[ci[q]];
         const lvert* P = &c->sv[ci[q]];
         bx0 = fminf(bx0, P->sx); bx1 = fmaxf(bx1, P->sx);
         by0 = fminf(by0, P->sy); by1 = fmaxf(by1, P->sy);
-        fprintf(stderr, " v%d=%d,%d,%d", q, c->ox + V->x, c->oy + V->y, c->oz + V->z);
+        op_appendf(line, sizeof line, &ln, " v%d=%d,%d,%d", q, c->ox + V->x, c->oy + V->y, c->oz + V->z);
     }
-    fprintf(stderr, " bbox=%.0f,%.0f..%.0f,%.0f\n", bx0, by0, bx1, by1);
+    op_appendf(line, sizeof line, &ln, " bbox=%.0f,%.0f..%.0f,%.0f\n", bx0, by0, bx1, by1);
+    fprintf(stderr, "%s", line);
     return NULL;
 }
 
@@ -19178,6 +19686,7 @@ static void walk_sector(tn_wctx* W, tn_wcfg* G, int vi) {
              * the game's LOD envelope, where the ladder does not run, the
              * heavy-fog or the clear words. */
             const int blendFar = g.blendFar;
+            const int ladFog = tn_ladder_fog(blendFar, F->mat.blend);
             tmat matSel;
             int dbg_half = 0, dbg_delta = 0;   /* fardbg: chosen tiledef half + ladder row */
             int faceT0k = 0, ladPP = 0;        /* ladder select key; per-pixel ladder face */
@@ -19206,24 +19715,21 @@ static void walk_sector(tn_wctx* W, tn_wcfg* G, int vi) {
                     /* Per-pixel fog draws the base row and picks the row at
                      * each pixel (tn_face_fog_words); fog off draws the
                      * base row. */
-                    ladPP = s_fog_mode == OPENPETE_FOG_PER_PIXEL;
-                    if (s_fog_mode != OPENPETE_FOG_ORIGINAL) delta = 0;
+                    ladPP = ladFog == OPENPETE_FOG_PER_PIXEL;
+                    if (ladFog != OPENPETE_FOG_ORIGINAL) delta = 0;
                     dbg_delta = delta;
                     if (delta > 0) {
                         matSel = F->mat;
-                        uint16_t hw = (uint16_t)((uint32_t)matSel.clut_raw + ((uint32_t)delta << 6));
-                        matSel.clx = (int)(hw & 0x3F) * 16;
-                        matSel.cly = (int)(hw >> 6) & 0x1FF;
-                        matSel.fog_delta = delta;
+                        tmat_ladder_row(&matSel, delta);
                         mat = &matSel;
                     }
                 }
-                /* Every face that reached this select fades on the published
-                 * ladder ramp - mark it (plus its fogRef bias) for the
-                 * CONTINUOUS pack-fog model. Copy-on-mark: `mat` may still
-                 * point into the shared sector cache. */
+                /* Every face that reached this select under a fog form fades
+                 * on the published ladder ramp - mark it (plus its fogRef
+                 * bias) for the CONTINUOUS pack-fog model. Copy-on-mark:
+                 * `mat` may still point into the shared sector cache. */
                 if (mat != &matSel) { matSel = *mat; mat = &matSel; }
-                if (s_fog_mode != OPENPETE_FOG_OFF)
+                if (ladFog != OPENPETE_FOG_OFF)
                     matSel.fog_delta = (matSel.fog_delta & 0xFF) | OPENPETE_TP_FOG_CONT
                                      | (F->fogbias ? OPENPETE_TP_FOG_FOGBIAS : 0);
             }
@@ -19238,7 +19744,9 @@ static void walk_sector(tn_wctx* W, tn_wcfg* G, int vi) {
                 const int ci[4] = { i0, i1, i2, i3 };
                 const int cc[4] = { c0, c1, c2, c3 };
                 int nc = quad ? 4 : 3;
-                fprintf(stderr, "[fardbg-face] s=%d p=%d f=%d q=%d fb=%d fr=%d fogRef=%d "
+                char line[1024];
+                size_t ln = 0;
+                op_appendf(line, sizeof line, &ln, "[fardbg-face] s=%d p=%d f=%d q=%d fb=%d fr=%d fogRef=%d "
                         "abe=%d bl=%d bf=%d sil=%d lad=%d half=%d dlt=%d cl=%d,%d tp=%d,%d bpp=%d",
                         (int)i, pass, f, quad, F->fogbias, front, fogRef,
                         F->abe, F->mat.blend, blendFar, secInLOD, ladderRan,
@@ -19254,10 +19762,11 @@ static void walk_sector(tn_wctx* W, tn_wcfg* G, int vi) {
                         cf2 = rd(cpu, farBase  + (uint32_t)cc[q2]) & 0xFFFFFFu;
                         cb2 = terrain_fog_blend(cn, cf2, V->m3, fogRef);
                     }
-                    fprintf(stderr, " c%d=%.2f,%.2f,%.1f,%06X,%06X,%06X",
+                    op_appendf(line, sizeof line, &ln, " c%d=%.2f,%.2f,%.1f,%06X,%06X,%06X",
                             q2, V->sx, V->sy, V->m3, cb2, cn, cf2);
                 }
-                fputc('\n', stderr);
+                op_appendf(line, sizeof line, &ln, "\n");
+                fprintf(stderr, "%s", line);
             }
             /* facemap: one line per LP face with projected corners (backfaces
              * and behind-camera corners included - m3 ≤ 0 corners are marked
@@ -19266,13 +19775,16 @@ static void walk_sector(tn_wctx* W, tn_wcfg* G, int vi) {
             if (s_facemap_active && passLP && !passFill && !passBorLP) {
                 const int ci[4] = { i0, i1, i2, i3 };
                 int nc = quad ? 4 : 3;
-                fprintf(stderr, "[facemap] s=%u f=%d q=%d gf=%d flr=%d fb=%d fr=%d secdraw=%d",
+                char line[1024];
+                size_t ln = 0;
+                op_appendf(line, sizeof line, &ln, "[facemap] s=%u f=%d q=%d gf=%d flr=%d fb=%d fr=%d secdraw=%d",
                         (unsigned)i, f, quad, F->gapfill, F->floorf, F->fogbias, front, !fmDumpOnly);
                 for (int q2 = 0; q2 < nc; q2++) {
                     const lvert* V = &sv[ci[q2]];
-                    fprintf(stderr, " v%d=%.2f,%.2f,%.2f", q2, V->sx, V->sy, V->m3);
+                    op_appendf(line, sizeof line, &ln, " v%d=%.2f,%.2f,%.2f", q2, V->sx, V->sy, V->m3);
                 }
-                fputc('\n', stderr);
+                op_appendf(line, sizeof line, &ln, "\n");
+                fprintf(stderr, "%s", line);
             }
             /* Fill-tag inspector pick - BEFORE every drop gate, so a face the
              * gates reject is still identifiable (that is the under-fill case:
@@ -21314,8 +21826,10 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
     uint32_t lqTable = tenv_rd(cpu, game_layout.env.lq_tex);  /* HP-walk per-quad Tiledef */
     uint32_t hqTable = tenv_rd(cpu, game_layout.env.hq_tex);  /* near/detail Tiledef (bpp8 tiles) */
     tsc_tile_gens(cpu, lqTable, tenv_rd(cpu, game_layout.env.tex_count));  /* env-anim liveness */
+    tn_modtex_walk_begin();                                            /* re-registered mod textures */
     tsc_envm_refresh(cpu, tenv_rd(cpu, game_layout.env.sector_count));   /* env-anim membership */
     tsc_scroll_refresh(cpu);                                           /* env-anim UV scroll (sub-tick) */
+    tsc_tile_content_gens(cpu, lqTable, hqTable, tenv_rd(cpu, game_layout.env.tex_count));
     tface_differ_refresh(cpu, hqTable, tenv_rd(cpu, game_layout.env.tex_count));
     /* OPENPETE_TERRAIN_TEXTBL: 0=auto(near->HQ,far->LQ) 1=force LQ 2=force HQ (debug) */
     static tn_envvbl_t textbl_c;
@@ -21487,6 +22001,7 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
                     tcg.scroll_dv[t][0] = s_tanim_dvlq[t];
                     tcg.scroll_dv[t][1] = s_tanim_dvhq[t][0];
                     tcg.scroll_dv[t][2] = s_tanim_dvhq[t][1];
+                    tcg.scroll_dv[t][3] = (float)(s_tscroll_cur[t] + 1u);   /* 1 + the accumulator: the whole-texel base */
                     memcpy(tcg.scroll_dvc[t], s_tanim_dvcell[t], sizeof(tcg.scroll_dvc[t]));
                 }
         tcg.fog_ref_base = fogRefBase;
@@ -22837,10 +23352,13 @@ static void rim_cross_count(const ttri* t, int pi) {
 /** @brief Arm the cross-plane census for this feed and print the plane-to-slot map. */
 static void rim_cross_arm(void) {
     s_rim_cross_live = 1; s_rim_cross_n = 0; s_rim_cross_rim = 0;
-    fprintf(stderr, "[rim] f=%u planes=%d slot map:", openpete_frame, s_pplane_n);
+    char line[512];
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[rim] f=%u planes=%d slot map:", openpete_frame, s_pplane_n);
     for (int pi = 0; pi < s_pplane_n; pi++)
-        fprintf(stderr, " %d:pn=%d->%d", pi, s_pplane[pi].pn, s_pplane_slot[pi]);
-    fprintf(stderr, "\n");
+        op_appendf(line, sizeof line, &ln, " %d:pn=%d->%d", pi, s_pplane[pi].pn, s_pplane_slot[pi]);
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
 }
 /** @brief Print the armed cross-plane census's totals and disarm it. */
 static void rim_cross_close(void) {
@@ -23165,12 +23683,15 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
         static int lines = 0;
         if (lines < 24) {
             lines++;
-            fprintf(stderr, "[pconf f=%u] planes=%d", openpete_frame, s_pplane_n);
+            char line[1024];
+            size_t ln = 0;
+            op_appendf(line, sizeof line, &ln, "[pconf f=%u] planes=%d", openpete_frame, s_pplane_n);
             for (int i = 0; i < s_pplane_n; i++)
-                fprintf(stderr, " [%d]p=%08X skyot=%.0f back=%.0f bbox=(%.0f,%.0f)-(%.0f,%.0f)",
+                op_appendf(line, sizeof line, &ln, " [%d]p=%08X skyot=%.0f back=%.0f bbox=(%.0f,%.0f)-(%.0f,%.0f)",
                         i, s_pplane[i].portal, s_pplane[i].ot_vz, s_pplane[i].back_vz,
                         s_pplane[i].x0, s_pplane[i].y0, s_pplane[i].x1, s_pplane[i].y1);
-            fprintf(stderr, "\n");
+            op_appendf(line, sizeof line, &ln, "\n");
+            fprintf(stderr, "%s", line);
         }
     }
     { static int s_cap = -1, s_peak = 0;
@@ -23825,14 +24346,17 @@ static void terrain_compare(void) {
              * NN noise from grabbing an adjacent checkerboard tile. */
             int printall = op_envrow_get("OPENPETE_TERRAIN_UVALL") != NULL;
             if (((printall && bd < 6.0f) || (bd < 2.5f && (!tp_ok || !cl_ok || (!uv_ok && uv_cmp >= 2)))) && shown < want) { shown++;
-                fprintf(stderr,
+                char line[1024];
+                size_t ln = 0;
+                op_appendf(line, sizeof line, &ln,
                   "[uvdbg] c=(%.0f,%.0f) d=%.1f %s%s%s | NAT tp=(%d,%d) bpp=%d cl=(%d,%d) uv=[(%.0f,%.0f)(%.0f,%.0f)(%.0f,%.0f)]\n"
                   "                          | PSX tp=(%d,%d) bpp=%d cl=(%d,%d) uv=",
                   ncx, ncy, bd, tp_ok?"":"TP! ", cl_ok?"":"CL! ", uv_ok?"":"UV! ", t->tpx, t->tpy, t->bpp, t->clx, t->cly,
                   t->u[0],t->v[0],t->u[1],t->v[1],t->u[2],t->v[2],
                   gtpx, gtpy, gbpp, gclx, gcly);
-                for (int k=0;k<g->nv;k++) fprintf(stderr,"(%d,%d)",g->u[k],g->v[k]);
-                fprintf(stderr, " raw tpage=%04X clut=%04X\n", g->tpage, g->clut);
+                for (int k=0;k<g->nv;k++) op_appendf(line, sizeof line, &ln, "(%d,%d)",g->u[k],g->v[k]);
+                op_appendf(line, sizeof line, &ln, " raw tpage=%04X clut=%04X\n", g->tpage, g->clut);
+                fprintf(stderr, "%s", line);
             }
             if (bd < 2.5f) { tight++; if (!tp_ok || !cl_ok) tdis++;
                 if (uv_cmp >= 2) { uvcmp++; if (!uv_ok) uvdis++; }
@@ -23897,11 +24421,14 @@ static void terrain_compare(void) {
                     if(!(neg&&pos)) inside=1; }
                 if(inside){ int gtpx=(g->tpage&0xF)*64, gtpy=((g->tpage>>4)&1)*256;
                     int gclx=(g->clut&0x3F)*16, gcly=(g->clut>>6)&0x1FF;
-                    fprintf(stderr,"      prim#%d tp=(%d,%d) cl=(%d,%d) nv=%d xy=",q,gtpx,gtpy,gclx,gcly,g->nv);
-                    for(int k=0;k<g->nv;k++) fprintf(stderr,"(%.0f,%.0f)",g->x[k],g->y[k]);
-                    fprintf(stderr," uv=");
-                    for(int k=0;k<g->nv;k++) fprintf(stderr,"(%d,%d)",g->u[k],g->v[k]);
-                    fprintf(stderr,"\n"); gj=q; } }
+                    char line[1024];
+                    size_t ln = 0;
+                    op_appendf(line, sizeof line, &ln, "      prim#%d tp=(%d,%d) cl=(%d,%d) nv=%d xy=",q,gtpx,gtpy,gclx,gcly,g->nv);
+                    for(int k=0;k<g->nv;k++) op_appendf(line, sizeof line, &ln, "(%.0f,%.0f)",g->x[k],g->y[k]);
+                    op_appendf(line, sizeof line, &ln, " uv=");
+                    for(int k=0;k<g->nv;k++) op_appendf(line, sizeof line, &ln, "(%d,%d)",g->u[k],g->v[k]);
+                    op_appendf(line, sizeof line, &ln, "\n");
+                    fprintf(stderr, "%s", line); gj=q; } }
             /* list ALL native tris covering the point (depth order) */
             fprintf(stderr,"[point] (%.0f,%.0f) NAT covering tris:\n",px,py);
             for (int i=0;i<s_tri_n;i++){ ttri* t=&s_tri[i];
@@ -23921,10 +24448,13 @@ static void terrain_compare(void) {
                 int gtpx=(g->tpage&0xF)*64, gtpy=((g->tpage>>4)&1)*256;
                 int gclx=(g->clut&0x3F)*16, gcly=(g->clut>>6)&0x1FF;
                 int gm=(g->tpage>>7)&3, gbpp=(gm==0)?4:(gm==1)?8:16;
-                fprintf(stderr,"          (%.0f,%.0f) PSX prim#%d tex=%d tp=(%d,%d) bpp=%d cl=(%d,%d) raw tpage=%04X clut=%04X uv=",
+                char line[1024];
+                size_t ln = 0;
+                op_appendf(line, sizeof line, &ln, "          (%.0f,%.0f) PSX prim#%d tex=%d tp=(%d,%d) bpp=%d cl=(%d,%d) raw tpage=%04X clut=%04X uv=",
                     px,py,gj,g->textured,gtpx,gtpy,gbpp,gclx,gcly,g->tpage,g->clut);
-                for(int k=0;k<g->nv;k++) fprintf(stderr,"(%d,%d)",g->u[k],g->v[k]);
-                fprintf(stderr,"\n");
+                for(int k=0;k<g->nv;k++) op_appendf(line, sizeof line, &ln, "(%d,%d)",g->u[k],g->v[k]);
+                op_appendf(line, sizeof line, &ln, "\n");
+                fprintf(stderr, "%s", line);
             } else fprintf(stderr,"          (%.0f,%.0f) PSX none\n",px,py);
             const char* sc=strchr(p,';'); if(!sc) break; p=sc+1;
         }
@@ -24399,6 +24929,9 @@ int terrain_visibility_capture(const uint8_t** out) {
  * once through the terrain cache's pipelines (openpete_tercache_preview_*).
  * The bytes are addressed through the HP source level's host window, so the
  * decoders run unchanged; no guest RAM is read or written. */
+
+_Static_assert(sizeof(((terrain_preview_stats*)0)->verts) == OPTC_PREVIEW_ARENAS * sizeof(uint64_t),
+               "terrain_preview_stats.verts holds one count per preview arena");
 
 /* A preview bake's receiver: the batch the sector lands in, its slot, and
  * the vertices of arenas the preview does not draw. */

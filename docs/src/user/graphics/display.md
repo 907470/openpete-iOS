@@ -18,10 +18,19 @@ resolution: at 200% scaling `--window 1280x800` opens a window of the same
 apparent size as on an unscaled display, drawn at 2560x1600 pixels. On
 Windows and X11 the size counts pixels.
 
-`--background` <!-- id: flag:--background --> opens the window at its
+`--monitor N` <!-- id: flag:--monitor --> opens the window on another
+display: centred on it when windowed, covering it when fullscreen.
+Default {{ default("knob:monitor") }} <!-- id: knob:monitor -->, the primary display;
+1 and up count the displays in the system's order, starting from 0, so on
+a system that lists the primary first `--monitor 1` is the second display.
+A number past the last display opens on the primary, and the log says so.
+The launcher opens on the same display and fits its size to that display.
+The config key is `monitor`.
+
+{{ flag("flag:--background") }} <!-- id: flag:--background --> opens the window at its
 normal size without taking focus, behind the other windows where the
 platform allows it; clicking the window or its taskbar button focuses it.
-It wins over `--fullscreen`. Default 0 <!-- id: knob:background -->.
+It wins over `--fullscreen`. Default {{ default("knob:background") }} <!-- id: knob:background -->.
 
 ## Fullscreen
 
@@ -99,6 +108,21 @@ ready: lower input latency and uncapped frame rate, with possible tearing.
 Settings menu **VSYNC**, dev overlay **VSync**, `--vsync 0|1`
 <!-- id: knob:vsync -->. A change rebuilds the display chain at the next
 picture.
+
+## Variable refresh
+
+On a display with variable refresh (G-SYNC, FreeSync or HDMI VRR) turned on,
+`--vrr on` <!-- id: flag:--vrr --> <!-- id: knob:vrr home --> tells
+OpenPete the display has it. With VSync on, OpenPete then spaces the
+in-between pictures of each tick evenly and shows each at its own instant,
+no faster than the display's maximum refresh rate, instead of on the next
+fixed refresh; [Cadence](smoothness.md#cadence) has no effect. VSync stays
+on, so there is no tearing. With VSync off the setting has no effect.
+
+Default off <!-- id: knob:vrr -->: OpenPete does not detect variable
+refresh. On a display without it, `--vrr on` shows pictures on the fixed
+refreshes at uneven intervals. Dev overlay **Variable refresh**, `--vrr 0|1`
+(`on|off` also accepted); a change applies from the next tick.
 
 ## On-screen notifications
 

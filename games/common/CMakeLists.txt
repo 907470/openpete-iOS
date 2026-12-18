@@ -28,6 +28,7 @@ set(OPENPETE_GAME_COMMON_SOURCES
     psyq/psyq_sfx_slots.c
     psyq/psyq_thunk_state.c
     write_census.c
+    guest_cover.c
     dispatch_census.c
     dispatch_preamble.c
     freecam_game.c
@@ -77,6 +78,7 @@ set(OPENPETE_GAME_COMMON_SOURCES
     renderer/credits_key.c
     renderer/reextract_view.c
     renderer/cut_guard.c
+    renderer/late_switch.c
     # OPENPETE_D1: every moby updated, reached only through a game's
     # feature list.
     features/moby_update_all.c

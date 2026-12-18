@@ -2,9 +2,9 @@
  * decimation ladder, as pure functions of the quantities the producer
  * measures.
  *
- * A span of ns display slots at decimation level L plans k(L) = ceil(ns / L)
- * scenes (every L-th slot). afford is the number of scenes the span's
- * production budget prices in. need = ceil(ns / afford) is the lowest level
+ * A span of ns display slots at decimation level L plans at most
+ * k(L) = ceil(ns / L) scenes (every L-th slot, op_eager_span_place).
+ * afford is the number of scenes the span's production budget prices in. need = ceil(ns / afford) is the lowest level
  * whose plan fits that estimate.
  *
  * Leaf header: no openpete dependencies, so the unit test drives it. */
@@ -49,6 +49,46 @@ static inline int op_eager_ladder_afford(int64_t budget, int64_t ema, int64_t de
     return n < 1 ? 1 : n;
 }
 
+/** @brief Return how many scenes a span's production budget affords once one mean cost is reserved for the produce guard's second window.
+ *
+ * A span produces in two windows, before and after the update VBL, and the
+ * produce guard closes each one: it starts no scene whose tail cost (mean
+ * plus three deviations) would pass the window's deadline, so each window
+ * leaves a remainder of up to one tail unspent. op_eager_ladder_afford
+ * prices the budget as one window and floors it once, which covers one
+ * remainder; the other is reserved here as one mean cost, the remainder's
+ * expected size (the tail less the mean, plus half a mean on average). The
+ * budget less ema, floored at 0, is priced by op_eager_ladder_afford.
+ * @param budget The span's production budget in nanoseconds.
+ * @param ema The per-scene production cost mean in nanoseconds.
+ * @param dev The per-scene production cost mean absolute deviation in nanoseconds.
+ * @return The number of scenes afforded, at least 1. */
+static inline int op_eager_span_afford(int64_t budget, int64_t ema, int64_t dev)
+{
+    const int64_t priced = ema > 0 && budget > ema ? budget - ema : ema > 0 ? 0 : budget;
+    return op_eager_ladder_afford(priced, ema, dev);
+}
+
+/** @brief Return the scenes a span's budget affords: the second window's reserve (op_eager_span_afford) on a span the re-plan revisits, else op_eager_ladder_afford.
+ *
+ * A free span and a fill cadence span are re-planned after the update VBL
+ * from the room the produce guard measures then, which adds back a scene
+ * the reserve withheld when it fits; the reserve there trades a deadline
+ * cut for a scene deferred to that decision. An even cadence span on a
+ * display grid is never re-planned, and its afford sets the divisor
+ * ladder's level for the whole span: a withheld scene there can raise the
+ * level (afford ns - 1 of ns slots needs level 2) with no later step to
+ * undo it, so it is priced by op_eager_ladder_afford alone.
+ * @param budget The span's production budget in nanoseconds.
+ * @param ema The per-scene production cost mean in nanoseconds.
+ * @param dev The per-scene production cost mean absolute deviation in nanoseconds.
+ * @param replans Nonzero when the re-plan after the update VBL runs on the span.
+ * @return The number of scenes afforded, at least 1. */
+static inline int op_eager_plan_afford(int64_t budget, int64_t ema, int64_t dev, int replans)
+{
+    return replans ? op_eager_span_afford(budget, ema, dev) : op_eager_ladder_afford(budget, ema, dev);
+}
+
 /** @brief Move the ladder for a span of ns slots of which afford scenes fit, and return the level that span plans at.
  *
  * A shortfall is a span whose estimate needs a higher level than the
@@ -91,9 +131,47 @@ static inline int op_eager_ladder_step(op_eager_ladder_t *s, int ns, int afford,
     return s->level;
 }
 
+/** @brief Return 1 when presents are shown on a fixed refresh grid: vsync on and the display not variable-refresh.
+ *
+ * @param vsync Nonzero when the swapchain is vsynced (FIFO).
+ * @param vrr Nonzero when the display refreshes on a present's arrival (--vrr).
+ * @return 1 on a fixed grid, else 0. */
+static inline int op_eager_display_grid(int vsync, int vrr)
+{
+    return vsync && !vrr;
+}
+
+/** @brief Return a span's planned period off the vblank lattice, and whether the span is free of a display grid.
+ *
+ * On a fixed grid (op_eager_display_grid) refreshing more than an eighth
+ * slower than the render grid, the period becomes the whole number of
+ * render periods nearest one refresh; the span is not free. Without vsync
+ * the span is free at the render period. Under vsync with vrr the display
+ * shows each present when it arrives, at most once per refresh: the span is
+ * free and its period is at least refresh_ns, since FIFO holds a present
+ * issued sooner. A refresh_ns of 0 (unknown) leaves the period unchanged.
+ * @param period The render grid period in nanoseconds.
+ * @param refresh_ns The display's refresh period in nanoseconds, or 0 when unknown.
+ * @param vsync Nonzero when the swapchain is vsynced.
+ * @param vrr Nonzero when the display refreshes on a present's arrival.
+ * @param free_grid Receives 1 when no display grid constrains the span's instants, else 0.
+ * @return The period in nanoseconds. */
+static inline int64_t op_eager_display_period(int64_t period, int64_t refresh_ns, int vsync, int vrr,
+                                              int *free_grid)
+{
+    *free_grid = !op_eager_display_grid(vsync, vrr);
+    if (refresh_ns <= 0 || !vsync) return period;
+    if (vrr) return refresh_ns > period ? refresh_ns : period;
+    if (refresh_ns > period + period / 8) {
+        const int64_t k = (refresh_ns + period / 2) / period;   /* whole slots per refresh */
+        if (k > 1) period *= k;
+    }
+    return period;
+}
+
 /** @brief Return the period that spaces a free span's affordable scenes evenly over its length, and their count.
  *
- * A free span is one with no display grid to stay on (no vsync): its
+ * A free span is one with no display grid to stay on (vsync off, or --vrr): its
  * instants are placed by the budget alone. With after nonzero the span
  * continues the previous one and its instants are start + k * period for k
  * = 1 .. count, the last at or before start + len; otherwise the first is at
@@ -364,25 +442,183 @@ static inline op_eager_cut_t op_eager_seed_view(op_eager_cut_t cause, int seed, 
     return OP_EAGER_CUT_NONE;
 }
 
-/** @brief Return the display-grid slot of the q-th of k scenes spread over ns slots, the first and last slot kept.
+/** @brief Place a span's scenes on one grid of step num / den slots that runs on from the previous span, and return their count.
  *
- * The slot is q * (ns - 1) / (k - 1) rounded to nearest, halves up, so the
- * k slots run from 0 to ns - 1 and consecutive slots differ by the floor or
- * the ceiling of (ns - 1) / (k - 1): the ns - k skipped slots are spread as
- * evenly as whole slots allow, and while 2 * (k - 1) >= ns - 1 no two of them
- * are adjacent. k at or above ns gives slot q (every slot); k of 1 gives slot
- * 0, the canonical scene's. Keeping the last slot leaves the span's last
- * target where a plan of every slot puts it, so the next span continues
- * after it as it does at level 1.
- * @param q The scene's index, 0 to min(k, ns) - 1.
- * @param k The scenes planned, at least 1.
+ * The span's ns slots follow the previous span's slots without a gap or an
+ * overlap, so one grid runs across spans: *phase is the slot of the span's
+ * first scene, the scenes sit at phase + ceil(q * num / den) for q = 0, 1,
+ * ... while below ns, and *phase receives the next grid point's slot less
+ * ns, the next span's first scene. Rounding up puts the longer intervals
+ * first and, at k above ns / 2, the last scene on the span's last slot: a
+ * deadline cut removes scenes from the span's tail, and a cut of a last
+ * scene that sat before a skipped slot would leave a three-slot hole. The fill cadence passes num = ns and den
+ * = k: k scenes take the span (q = k lands on phase + ns) and the phase
+ * carries unchanged. The divisor ladder at level L passes num = L and den =
+ * 1: the span holds the steps of L that fit after the phase. phase is first
+ * lowered to floor(num / den) - 1, which a change of step can leave it above
+ * (a higher phase plans fewer than k scenes), and to ns - 1, so the span
+ * holds at least its canonical scene. While no clamp applies, consecutive
+ * scenes, across a span boundary included, lie the floor or the ceiling of
+ * num / den slots apart. At num = den every slot is taken and the phase is
+ * 0, the plan of level 1.
  * @param ns The span's slot count, at least 1.
- * @return The slot index, 0 to ns - 1. */
-static inline int op_eager_spread_slot(int q, int k, int ns)
+ * @param num The step's numerator, raised to den when below it.
+ * @param den The step's denominator, at least 1.
+ * @param phase The slot of the span's first scene; receives the next span's.
+ * @param slot Receives the scenes' slots, ascending; room for ns.
+ * @return The number of scenes, 1 to ns. */
+static inline int op_eager_grid_spread(int ns, int num, int den, int *phase, int *slot)
 {
-    if (k >= ns) return q;
-    if (k <= 1) return 0;
-    return (int)((2LL * q * (ns - 1) + (k - 1)) / (2LL * (k - 1)));
+    if (ns < 1) ns = 1;
+    if (den < 1) den = 1;
+    if (num < den) num = den;
+    int ph = *phase;
+    const int top = num / den - 1;
+    if (ph > top) ph = top;
+    if (ph > ns - 1) ph = ns - 1;
+    if (ph < 0) ph = 0;
+    int k = 0;
+    for (;;) {
+        const int s = ph + (int)(((int64_t)k * num + den - 1) / den);
+        if (s >= ns) { *phase = s - ns; return k; }
+        slot[k++] = s;
+    }
+}
+
+/** @brief Return nonzero when an interval of iv slots is the floor or the ceiling of the mean ns / k: |iv * k - ns| < k.
+ *
+ * At a whole mean (k divides ns) only iv = ns / k passes.
+ * @param iv The interval in slots.
+ * @param ns The span's slot count.
+ * @param k The span's scene count, at least 1.
+ * @return Nonzero when iv is floor(ns / k) or ceil(ns / k). */
+static inline int op_eager_grid_on_mean(int iv, int ns, int k)
+{
+    const int e = iv * k - ns;
+    return e < k && e > -k;
+}
+
+/** @brief Return nonzero when a grid span raised to i + r scenes keeps every interval at the floor or the ceiling of ns / (i + r).
+ *
+ * The intervals are those between the i produced scenes, slot[0 .. i-1],
+ * and the r + 1 pieces of the run of d slots from slot[i-1] to the next
+ * span's first scene, which op_eager_grid_replan splits evenly: each piece
+ * is the floor or the ceiling of d / (r + 1).
+ * @param slot The span's scene slots; entries 0 .. i-1 are read.
+ * @param i The number of scenes produced, at least 1.
+ * @param r The scenes placed after slot[i-1], at least 1.
+ * @param d The slots from slot[i-1] to the next span's first scene.
+ * @param ns The span's slot count.
+ * @return Nonzero when every interval is the floor or the ceiling of the new mean. */
+static inline int op_eager_grid_raise_fits(const int *slot, int i, int r, int d, int ns)
+{
+    const int k = i + r;
+    for (int q = 1; q < i; q++)
+        if (!op_eager_grid_on_mean(slot[q] - slot[q - 1], ns, k)) return 0;
+    return op_eager_grid_on_mean(d / (r + 1), ns, k) && op_eager_grid_on_mean((d + r) / (r + 1), ns, k);
+}
+
+/** @brief Return nonzero when r scenes appended after a fill plan of k scenes at phase ph keep every interval at the floor or the ceiling of ns / (k + r) on a span of ns slots.
+ *
+ * The plan is op_eager_grid_spread's k scenes of a span of ns slots at
+ * phase ph, which also gives the next span's first scene, ns + phase_next;
+ * the r scenes split the run from the plan's last scene to it evenly
+ * (op_eager_grid_replan's placement), and the last of them lies below ns.
+ * @param k The scenes the plan places, at least 1.
+ * @param r The scenes appended, at least 1.
+ * @param ns The span's slot count, at least 1.
+ * @param ph The slot of the span's first scene.
+ * @return Nonzero when the appended span keeps every interval on the pair. */
+static inline int op_eager_grid_append_on_pair(int k, int r, int ns, int ph)
+{
+    int slot[OP_EAGER_LADDER_MAX_AFFORD], phase = ph;
+    if (ns < 1 || k + r > OP_EAGER_LADDER_MAX_AFFORD || ns > OP_EAGER_LADDER_MAX_AFFORD) return 0;
+    const int n = op_eager_grid_spread(ns, ns, k, &phase, slot);
+    const int s0 = slot[n - 1], d = ns + phase - s0, kk = n + r;
+    if (s0 + (int)(((int64_t)r * d + r) / (r + 1)) >= ns) return 0;
+    for (int q = 1; q < n; q++)
+        if (!op_eager_grid_on_mean(slot[q] - slot[q - 1], ns, kk)) return 0;
+    return op_eager_grid_on_mean(d / (r + 1), ns, kk) && op_eager_grid_on_mean((d + r) / (r + 1), ns, kk);
+}
+
+/** @brief Re-spread a grid span's unproduced scenes to m, or append scenes after a plan produced whole, evenly from its last produced slot to the next span's first scene, and return the new count.
+ *
+ * slot[0 .. i-1] are produced and stay. The run from s0 = slot[i-1] to the
+ * next span's first scene, at slot ns + phase_next (op_eager_grid_spread's
+ * carried phase, which this does not move), is d = ns + phase_next - s0
+ * slots; r scenes take slots s0 + ceil(j * d / (r + 1)) for j = 1 .. r, so
+ * the r + 1 intervals from s0 to the next span's first scene differ by at
+ * most one slot. With only the first scene produced (i = 1, s0 the phase,
+ * phase_next equal to it) these are op_eager_grid_spread's slots for 1 + r
+ * scenes at that phase, unless its clamp lowers the phase, and the next
+ * span continues that grid. r is m, lowered to the slots left after s0 and
+ * until the last of them lies below ns.
+ *
+ * A raise (i + r above n) of a plan not produced whole must put every
+ * interval of the span, the produced ones included, at the floor or the
+ * ceiling of the new mean ns / (i + r) (op_eager_grid_raise_fits), the
+ * spacing op_eager_grid_spread gives i + r scenes (2 of 5 produced at 0 and
+ * 3 plus one gives 3, 1, 1). An append after a plan produced whole (i = n)
+ * must do so on every span length the tick can take, ns_lo, ns_hi and ns,
+ * for the plan placed at the span's phase slot[0]
+ * (op_eager_grid_append_on_pair): whether a tick gains a scene then never
+ * depends on which length its span has, so the count per tick does not
+ * alternate (2 of 4 or 5 slots plus one passes on 4, 2 1 1, and fails on 5,
+ * 3 1 1, so it never fires; 1 of 4 or 5 plus one gives 2 2 or 3 2 and
+ * always fires). r is lowered until the rule holds; a raise or append that
+ * holds at no r leaves the plan unchanged. With nothing produced (i < 1),
+ * i past n, m below 1 (the guard stops before another scene and the plan is
+ * cut as planned) or no r of at least 1, the plan is unchanged.
+ * @param slot The span's scene slots, room for ns; entries i .. return value - 1 are rewritten.
+ * @param i The number of scenes produced.
+ * @param n The number of scenes planned.
+ * @param m The scenes the room left affords (op_eager_guard_room).
+ * @param ns The span's slot count.
+ * @param phase_next The next span's first scene, in slots past the span's last slot plus one.
+ * @param ns_lo The fewest slots a span of the tick takes, floor(tick / slot period).
+ * @param ns_hi The most slots a span of the tick takes, ceil(tick / slot period).
+ * @return The number of scenes planned after the re-plan. */
+static inline int op_eager_grid_replan(int *slot, int i, int n, int m, int ns, int phase_next, int ns_lo, int ns_hi)
+{
+    if (i < 1 || i > n || m < 1) return n;
+    const int s0 = slot[i - 1], d = ns + phase_next - s0;
+    int r = m < ns - 1 - s0 ? m : ns - 1 - s0;
+    while (r > 0 && s0 + (int)(((int64_t)r * d + r) / (r + 1)) >= ns) r--;
+    const int raise = r > n - i;
+    if (i == n)
+        while (r > 0 && !(op_eager_grid_append_on_pair(n, r, ns, slot[0]) &&
+                          op_eager_grid_append_on_pair(n, r, ns_lo, slot[0]) &&
+                          op_eager_grid_append_on_pair(n, r, ns_hi, slot[0]))) r--;
+    else
+        while (r > n - i && !op_eager_grid_raise_fits(slot, i, r, d, ns)) r--;
+    if (r < 1 || (raise && r == n - i)) return n;
+    for (int j = 1; j <= r; j++) slot[i - 1 + j] = s0 + (int)(((int64_t)j * d + r) / (r + 1));
+    return i + r;
+}
+
+/** @brief Place a grid span's scenes on one scene grid that runs on across spans and return their count: fill_k scenes, or every level-th slot.
+ *
+ * The step is ns / fill_k slots on a fill span (fill_k at least 1) and
+ * level slots otherwise (fill_k 0: the divisor ladder, or a free span), on
+ * the grid of op_eager_grid_spread with *phase carried, and *tail receives
+ * ns - 1: the next span continues after the span's last slot, so
+ * consecutive spans tile the slots and the slots a decimated span skips at
+ * its tail are not enumerated again. A change of level lowers the carried
+ * phase to level - 1, and a phase above 0 can leave the span one scene
+ * below ceil(ns / level).
+ * @param ns The span's slot count, at least 1.
+ * @param level The divisor ladder's level where fill_k is 0, raised to 1 when below it.
+ * @param fill_k The fill cadence's scene count, or 0 for every level-th slot.
+ * @param phase The slot of the span's first scene; receives the next span's.
+ * @param slot Receives the scenes' slots, ascending; room for ns.
+ * @param tail Receives the slot the next span continues after.
+ * @return The number of scenes, 1 to ns. */
+static inline int op_eager_span_place(int ns, int level, int fill_k, int *phase, int *slot, int *tail)
+{
+    if (ns < 1) ns = 1;
+    if (level < 1) level = 1;
+    *tail = ns - 1;
+    return fill_k > 0 ? op_eager_grid_spread(ns, ns, fill_k, phase, slot) : op_eager_grid_spread(ns, level, 1, phase, slot);
 }
 
 /** @brief Return the scenes a fill span plans on a display grid of ns slots: the count controller's plan of min(afford, ns), at most ns.

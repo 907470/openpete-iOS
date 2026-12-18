@@ -14,6 +14,7 @@
 #include "openpete_config.h"
 #include "openpete_fillpick.h"
 #include "openpete_mods.h"
+#include "openpete_game_runtime.h"
 #include "../../core/config/config_schema.h"
 
 #include <math.h>
@@ -71,6 +72,9 @@ void   openpete_set_render_fps(int fps)        { (void)fps; }
 static int s_cadence_stub;
 int    openpete_get_cadence(void)              { return s_cadence_stub; }
 void   openpete_set_cadence(int c)             { s_cadence_stub = c; }
+static int s_vrr_stub;
+int    openpete_get_vrr(void)                  { return s_vrr_stub; }
+void   openpete_set_vrr(int on)                { s_vrr_stub = on > 0; }
 double openpete_get_tick_scale(void)           { return 1.0; }
 void   openpete_set_tick_scale(double s)       { (void)s; }
 int    openpete_runahead_get(void)             { return 0; }
@@ -98,6 +102,7 @@ static int   s_native_vsnap  = 0;
 static int   s_native_rquant = 0;
 static int   s_native_dither = 0;
 static int   s_native_texmap = 0;
+static int   s_native_ltfar  = 0;
 
 bool   openpete_native_render_enabled(void)    { return s_native_up; }
 void   openpete_native_set_aspect(float a)     { s_native_aspect = (a > 0.0f) ? a : 0.0f; }
@@ -109,6 +114,8 @@ void   openpete_native_set_resolution(int packed) { s_native_resolution = packed
 int    openpete_native_get_resolution(void)    { return s_native_resolution; }
 void   openpete_native_set_vsync(int on)       { s_native_vsync = on ? 1 : 0; }
 int    openpete_native_get_vsync(void)         { return s_native_vsync; }
+void   openpete_native_set_lod_translucent_far(int on) { s_native_ltfar = on ? 1 : 0; }
+int    openpete_native_get_lod_translucent_far(void)   { return s_native_ltfar; }
 void   openpete_native_set_perf_stats(int level) { s_native_showfps = level; }
 static int s_native_perf_anchor = 0;
 void   openpete_native_set_perf_anchor(int a) { s_native_perf_anchor = a; }
@@ -187,6 +194,9 @@ void   openpete_fillpick_undo(void)            { }
 int    openpete_fillpick_get(openpete_fillpick_hit *out) { (void)out; return 0; }
 int    openpete_fillpick_count(void)           { return 0; }
 int    openpete_mods_custom_count(void)        { return 0; }
+static const openpete_game_runtime_t k_test_runtime = { 0 };
+/** @brief Game runtime stub: no game registered. */
+const openpete_game_runtime_t* openpete_game_runtime(void) { return &k_test_runtime; }
 int    openpete_mods_custom_info(int i, openpete_mods_custom_info_t *out) { (void)i; (void)out; return 0; }
 int    openpete_mods_custom_warp(int i)        { (void)i; return 0; }
 void   openpete_mods_custom_set_mode(int i, int r) { (void)i; (void)r; }

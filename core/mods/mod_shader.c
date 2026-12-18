@@ -25,7 +25,9 @@
 #include "openpete_mods.h"
 #include "openpete_env_rows.h"
 #include "openpete_atomic_file.h"
+#include "openpete_fnv1a64.h"
 #include "openpete_log.h"
+#include "openpete_thread_roles.h"
 #include "mod_vec.h"
 #include "openpete_native_render.h"   /* set_tag_split arming (material selectors) */
 #include "../host/sha256.h"
@@ -35,6 +37,8 @@
 #include "mod_spv_reflect.h"
 #include "mod_mat_link.h"
 #include "mod_material_resolve.h"
+#include "mod_prepare.h"
+#include "mod_link_prefetch.h"
 
 #ifndef OPENPETE_NO_GLSLANG
 #include <glslang/build_info.h>
@@ -99,6 +103,7 @@ void openpete_mods_registry_read_unlock(void) {
     SDL_UnlockRWLock(s_reg_lock);
 }
 #include <dirent.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
 #define shader_mkdir(p) _mkdir(p)
@@ -116,7 +121,7 @@ void openpete_mods_registry_read_unlock(void) {
 #define MOD_SHADER_ACTOR    3
 
 typedef struct {
-    const char* owner;       /* mod id (loader-owned string) */
+    const char* owner;       /* mod id: the loader's string, valid for the process (openpete_mods_id_of) */
     char        path[MOD_SHADER_PATH_MAX]; /* as registered, mod-relative */
     char        mod_dir[MOD_SHADER_PATH_MAX * 2]; /* the owner's directory, for a later source read */
     int         stage;       /* GLSLANG_STAGE_VERTEX / _FRAGMENT */
@@ -128,6 +133,9 @@ typedef struct {
      * terrain draws then stay stock rather than the mod failing. */
     uint32_t*   spv_ter;
     size_t      spv_ter_words;
+    /* FNV-1a 64 of spv_ter's bytes after the table move (the pipeline
+     * cache's stage hash, rhi_pc_bytes_hash); 0 with no terrain profile. */
+    uint64_t    spv_ter_hash;
     /* The same source compiled with OP_PROFILE_PORTAL, the walked scene
      * half that discards what a portal preview covers. NULL like spv_ter. */
     uint32_t*   spv_portal;
@@ -196,19 +204,20 @@ static int shader_spv_contract(const uint32_t* w, size_t n) {
  * the cache files stay the glslang output, so the rewrite runs on every
  * registration, prebuilt modules included. A profile the rewrite rejects
  * as malformed keeps its module. OPENPETE_MOD_SPV_CDATA=0 skips the
- * rewrite (an A/B instrument for the moved and unmoved module).
+ * rewrite (an A/B instrument for the moved and unmoved module). Logs
+ * nothing (shader_tables_log), so it runs on the prepare worker.
  * @param sh The shader, its profiles loaded.
- * @param id The mod id, for log lines. */
-static void shader_move_tables(mod_shader_t* sh, const char* id) {
+ * @return The mask of profiles (bit p, the MOD_SHADER_PROFILES order) whose tables moved. */
+static unsigned shader_move_tables(mod_shader_t* sh) {
     static const char k_material_fn[] = "op_material(";
     const char* off = op_envrow_get("OPENPETE_MOD_SPV_CDATA");
     if ((off && strcmp(off, "0") == 0) || sh->stage != OPENPETE_MOD_GLSL_STAGE_FRAG ||
         !openpete_mod_spv_has_name(sh->spv, sh->spv_words, k_material_fn, sizeof k_material_fn - 1))
-        return;
-    static const char* const k_suffix[MOD_SHADER_PROFILES] = { "", ".terrain", ".portal", ".actor" };
+        return 0;
     uint32_t** spv[MOD_SHADER_PROFILES] = { &sh->spv, &sh->spv_ter, &sh->spv_portal, &sh->spv_actor };
     size_t* words[MOD_SHADER_PROFILES] = { &sh->spv_words, &sh->spv_ter_words, &sh->spv_portal_words,
                                            &sh->spv_actor_words };
+    unsigned moved = 0;
     for (int p = 0; p < MOD_SHADER_PROFILES; p++) {
         uint32_t* out = NULL;
         size_t out_n = 0;
@@ -218,10 +227,33 @@ static void shader_move_tables(mod_shader_t* sh, const char* id) {
         free(*spv[p]);
         *spv[p] = out;
         *words[p] = out_n;
-        OPL_INFO_F("mods", "%s: shader %s%s: %d constant table(s), %zu B, moved to "
-                   "the material table block", id, sh->path, k_suffix[p],
-                   sh->cdata[p].tables, sh->cdata[p].len);
+        moved |= 1u << p;
     }
+    return moved;
+}
+
+/** @brief Log one line per profile whose constant tables shader_move_tables moved.
+ *
+ * @param sh The shader.
+ * @param id The mod id.
+ * @param moved The profile mask shader_move_tables returned. */
+static void shader_tables_log(const mod_shader_t* sh, const char* id, unsigned moved) {
+    static const char* const k_suffix[MOD_SHADER_PROFILES] = { "", ".terrain", ".portal", ".actor" };
+    for (int p = 0; p < MOD_SHADER_PROFILES; p++)
+        if (moved & (1u << p))
+            OPL_INFO_F("mods", "%s: shader %s%s: %d constant table(s), %zu B, moved to "
+                       "the material table block", id, sh->path, k_suffix[p],
+                       sh->cdata[p].tables, sh->cdata[p].len);
+}
+
+/** @brief Finish a shader's modules for the table: move their constant tables (shader_move_tables) and hash the terrain profile.
+ *
+ * @param sh The shader, its profiles loaded.
+ * @return The profile mask of moved tables, for shader_tables_log. */
+static unsigned shader_finish_modules(mod_shader_t* sh) {
+    const unsigned moved = shader_move_tables(sh);
+    sh->spv_ter_hash = sh->spv_ter ? openpete_fnv1a64(sh->spv_ter, sh->spv_ter_words * 4u) : 0u;
+    return moved;
 }
 
 /* ------------------------------------------------------------------ */
@@ -333,9 +365,14 @@ static size_t cache_load(const char* build_dir, const char* flat, const char* su
     char spv_path[MOD_SHADER_PATH_MAX * 3], stamp_path[MOD_SHADER_PATH_MAX * 3];
     snprintf(spv_path, sizeof spv_path, "%s/%s%s.spv", build_dir, flat, suffix);
     snprintf(stamp_path, sizeof stamp_path, "%s/%s%s.hash", build_dir, flat, suffix);
-    if (!openpete_mod_shader_stamp_current(stamp_path, key)) return 0;
+    MOD_LT_BEGIN(lt);
+    const int current = openpete_mod_shader_stamp_current(stamp_path, key);
+    MOD_LT_END(MOD_LT_STAMP, lt);
+    if (!current) return 0;
     size_t len = 0;
+    MOD_LT_BEGIN(lt_spv);
     char* cached = openpete_mod_glsl_read_file(spv_path, &len);
+    MOD_LT_END(MOD_LT_C_SPV, lt_spv);
     if (cached && len >= 4 && (len & 3u) == 0) {
         *out_words = (uint32_t*)cached;
         return len / 4;
@@ -368,6 +405,91 @@ static int shader_refuse_float64(const char* id, const char* path, const char* w
     return 1;
 }
 
+/* ------------------------------------------------------------------ */
+/* off-thread prepare                                                  */
+
+/* The thread that runs the tick boundary (openpete_mods_shader_note_sim_thread)
+ * and the glslang runs counted on it and on the prepare worker. */
+static _Atomic SDL_ThreadID s_sim_tid;
+static _Atomic unsigned s_compiles_sim, s_compiles_prep;
+/* Set on the prepare worker while it warms a mod's cache: profile failures
+ * are left for the entry to log, and failed compiles are remembered. */
+static _Thread_local int t_preparing;
+/* Set on the prepare worker when a profile failure was left for the entry
+ * to log: that shader is not parked, so its entry builds it and logs. */
+static _Thread_local int t_prep_unlogged;
+
+/* A compile the prepare worker ran and that failed, by stamp path and build
+ * key: the entry that follows takes the failure without running glslang
+ * again. Under s_failed_mx; written by the worker, read and cleared by the
+ * entry on the sim thread. */
+typedef struct {
+    char stamp[MOD_SHADER_PATH_MAX * 3];
+    char key[65];
+} prep_failed_t;
+#define PREP_FAILED_MAX 64
+static const op_lock_cap_t s_failed_lock;
+static SDL_Mutex* s_failed_mx;
+static prep_failed_t s_failed[PREP_FAILED_MAX] OP_GUARDED_BY_CAP(s_failed_lock);
+static int s_n_failed OP_GUARDED_BY_CAP(s_failed_lock);
+
+/** @brief Lock the failure memo and the parked shaders (s_parked); its mutex exists (failed_mx ran on the first tick boundary). */
+static void failed_lock(void) OP_ACQUIRE_CAP(s_failed_lock) OP_NO_THREAD_SAFETY_ANALYSIS {
+    SDL_LockMutex(s_failed_mx);
+}
+
+/** @brief Unlock the failure memo and the parked shaders. */
+static void failed_unlock(void) OP_RELEASE_CAP(s_failed_lock) OP_NO_THREAD_SAFETY_ANALYSIS {
+    SDL_UnlockMutex(s_failed_mx);
+}
+
+/** @brief Return the failure memo's lock, created on first use by the sim thread's first tick boundary, before any prepare runs. */
+static SDL_Mutex* failed_mx(void) {
+    if (!s_failed_mx) s_failed_mx = SDL_CreateMutex();
+    return s_failed_mx;
+}
+
+/** @brief Record a prepare-worker compile failure of one profile under its build key; a full memo, or one without its lock, drops the record, so the entry recompiles it. */
+static void prep_failed_add(const char* stamp_path, const char* key) {
+    if (!s_failed_mx) return;
+    failed_lock();
+    if (s_n_failed < PREP_FAILED_MAX) {
+        snprintf(s_failed[s_n_failed].stamp, sizeof s_failed[0].stamp, "%s", stamp_path);
+        snprintf(s_failed[s_n_failed].key, sizeof s_failed[0].key, "%s", key);
+        s_n_failed++;
+    }
+    failed_unlock();
+}
+
+/** @brief Return whether the prepare worker failed this profile's compile under this build key. */
+static int prep_failed_has(const char* stamp_path, const char* key) {
+    if (!s_failed_mx) return 0;
+    int hit = 0;
+    failed_lock();
+    for (int i = 0; i < s_n_failed && !hit; i++)
+        hit = strcmp(s_failed[i].stamp, stamp_path) == 0 && strcmp(s_failed[i].key, key) == 0;
+    failed_unlock();
+    return hit;
+}
+
+/** @brief Count one glslang run by the thread that makes it: the sim thread or the prepare worker. */
+static void compile_note_thread(void) {
+    if (t_preparing) atomic_fetch_add(&s_compiles_prep, 1u);
+    else if (SDL_GetCurrentThreadID() == atomic_load(&s_sim_tid))
+        atomic_fetch_add(&s_compiles_sim, 1u);
+}
+
+void openpete_mods_shader_note_sim_thread(void) {
+    if (atomic_load(&s_sim_tid)) return;
+    (void)failed_mx();
+    atomic_store(&s_sim_tid, SDL_GetCurrentThreadID());
+}
+
+void openpete_mods_shader_compile_counts(unsigned* sim, unsigned* prepare) {
+    if (sim) *sim = atomic_load(&s_compiles_sim);
+    if (prepare) *prepare = atomic_load(&s_compiles_prep);
+}
+
 /** @brief Produce one profile of one shader source, from the cache when its build key matches, else by compiling it.
  *
  * The cache files are `<build_dir>/<flat><suffix>.spv` and its `.hash`
@@ -377,7 +499,10 @@ static int shader_refuse_float64(const char* id, const char* path, const char* w
  * `.spv` and then the stamp naming the key and those files. A failed compile removes
  * only the stamp and leaves any older `.spv` file in place, unused until a
  * compile rewrites both. A module, cached or compiled, that declares the
- * Float64 capability is refused (shader_refuse_float64).
+ * Float64 capability is refused (shader_refuse_float64). A miss that the
+ * prepare worker already failed under the same key fails without a second
+ * glslang run (prep_failed_has); a failure on the worker is recorded for
+ * that check. Each glslang run is counted by thread (compile_note_thread).
  * @param suffix Variant name in the cache files: "" for the stock profile,
  *        `.terrain` for the retained-terrain engine half.
  * @param preamble Text glslang injects after `#version`, or NULL.
@@ -393,7 +518,17 @@ static size_t compile_profile(const char* src, int stage,
     snprintf(spv_path, sizeof spv_path, "%s/%s%s.spv", build_dir, flat, suffix);
     snprintf(stamp_path, sizeof stamp_path, "%s/%s%s.hash", build_dir, flat, suffix);
     const size_t hit = cache_load(build_dir, flat, suffix, key, out_words);
-    if (hit) return shader_refuse_float64(id, path, suffix, out_words, hit) ? 0 : hit;
+    if (hit) {
+        MOD_LT_BEGIN(lt);
+        const int refused = shader_refuse_float64(id, path, suffix, out_words, hit);
+        MOD_LT_END(MOD_LT_C_TAIL, lt);
+        return refused ? 0 : hit;
+    }
+    if (!t_preparing && prep_failed_has(stamp_path, key)) return 0;
+    /* The compile rewrites or removes both files: a later read opens them. */
+    openpete_mod_link_prefetch_drop(spv_path);
+    openpete_mod_link_prefetch_drop(stamp_path);
+    compile_note_thread();
     /* The compile resolves includes through a copy of the context that
      * records every file it probes; the stamp keys on those files. */
     openpete_mod_glsl_deps_t* deps = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *deps);
@@ -404,6 +539,7 @@ static size_t compile_profile(const char* src, int stage,
     if (n == 0) {
         free(deps);
         remove(stamp_path);          /* stamp only; a cached .spv survives */
+        if (t_preparing) prep_failed_add(stamp_path, key);
         return 0;
     }
     /* The stamp marks the .spv current, so it is written only after the
@@ -427,7 +563,8 @@ static size_t compile_profile(const char* src, int stage,
  * is the same source: only the profile define differs. Anything that is not
  * a material fragment (postfx, decal, mesh vertex stages) has one profile
  * and gets neither. A failed profile is logged and left NULL; its draws stay
- * on the engine's own stages.
+ * on the engine's own stages. On the prepare worker a failure is not
+ * logged: the entry that follows logs it.
  * @param src The shader source.
  * @param stage Its stage.
  * @param ctx Include resolution.
@@ -448,21 +585,23 @@ static void compile_material_profiles(const char* src, int stage,
     sh->spv_ter_words = compile_profile(src, stage, ctx, key, build_dir, flat, ".terrain",
                                         OPENPETE_MOD_GLSL_TERRAIN_PREAMBLE, log_path, id,
                                         path, &sh->spv_ter);
-    if (sh->spv_ter_words == 0)
+    if (sh->spv_ter_words == 0 && !t_preparing)
         OPL_ERROR_F("mods", "%s: shader %s: terrain profile FAILED (see %s) - "
                     "terrain draws stay stock", id, path, log_path);
     sh->spv_portal_words = compile_profile(src, stage, ctx, key, build_dir, flat, ".portal",
                                            OPENPETE_MOD_GLSL_PORTAL_PREAMBLE, log_path, id,
                                            path, &sh->spv_portal);
-    if (sh->spv_portal_words == 0)
+    if (sh->spv_portal_words == 0 && !t_preparing)
         OPL_ERROR_F("mods", "%s: shader %s: portal profile FAILED (see %s) - "
                     "terrain behind portal previews draws stock", id, path, log_path);
     sh->spv_actor_words = compile_profile(src, stage, ctx, key, build_dir, flat, ".actor",
                                           OPENPETE_MOD_GLSL_ACTOR_PREAMBLE, log_path, id,
                                           path, &sh->spv_actor);
-    if (sh->spv_actor_words == 0)
+    if (sh->spv_actor_words == 0 && !t_preparing)
         OPL_ERROR_F("mods", "%s: shader %s: actor profile FAILED (see %s) - "
                     "opaque mobys draw the stock profile", id, path, log_path);
+    if (t_preparing && (!sh->spv_ter_words || !sh->spv_portal_words || !sh->spv_actor_words))
+        t_prep_unlogged = 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -496,6 +635,33 @@ typedef struct {
     const char* path;
 } link_cache_t;
 
+/** @brief Body of link_compile_cached: key the module text and compile it through compile_profile.
+ *
+ * @param user The link_cache_t.
+ * @param text The module text.
+ * @param preamble The profile preamble, or NULL.
+ * @param log_path The failure log path.
+ * @param out Receives the words.
+ * @return The word count, 0 on failure. */
+static size_t link_compile_cached_run(void* user, const char* text, const char* preamble,
+                                      const char* log_path, uint32_t** out) {
+    const link_cache_t* c = (const link_cache_t*)user;
+    MOD_LT_BEGIN(lt);
+    openpete_sha256_ctx hc;
+    openpete_sha256_init(&hc);
+    openpete_sha256_update(&hc, c->key, strlen(c->key) + 1);
+    if (preamble) openpete_sha256_update(&hc, preamble, strlen(preamble));
+    openpete_sha256_update(&hc, "", 1);
+    key_update_str(&hc, text);
+    uint8_t digest[32];
+    char key[65];
+    openpete_sha256_final(&hc, digest);
+    openpete_sha256_hex(digest, key);
+    MOD_LT_END(MOD_LT_C_SHA, lt);
+    return compile_profile(text, MOD_SHADER_STAGE_FRAG, c->inc, key, c->build_dir, c->flat,
+                           c->suffix, preamble, log_path, c->id, c->path, out);
+}
+
 /** @brief Compile a one-member module through the shader's compile cache (an openpete_mod_link_compile_fn).
  *
  * The cache files are `<flat><suffix>.spv` and `.hash`; the stamp is
@@ -511,19 +677,12 @@ typedef struct {
  * @return The word count, 0 on failure. */
 static size_t link_compile_cached(void* user, const char* text, const char* preamble,
                                   const char* log_path, uint32_t** out) {
-    const link_cache_t* c = (const link_cache_t*)user;
-    openpete_sha256_ctx hc;
-    openpete_sha256_init(&hc);
-    openpete_sha256_update(&hc, c->key, strlen(c->key) + 1);
-    if (preamble) openpete_sha256_update(&hc, preamble, strlen(preamble));
-    openpete_sha256_update(&hc, "", 1);
-    key_update_str(&hc, text);
-    uint8_t digest[32];
-    char key[65];
-    openpete_sha256_final(&hc, digest);
-    openpete_sha256_hex(digest, key);
-    return compile_profile(text, MOD_SHADER_STAGE_FRAG, c->inc, key, c->build_dir, c->flat,
-                           c->suffix, preamble, log_path, c->id, c->path, out);
+    MOD_LT_BEGIN(lt);
+    const int io_was = openpete_mod_link_trace_io(1);
+    const size_t n = link_compile_cached_run(user, text, preamble, log_path, out);
+    openpete_mod_link_trace_io(io_was);
+    MOD_LT_END(MOD_LT_CACHE, lt);
+    return n;
 }
 
 /** @brief Return whether a module is a material fragment: it names the contract function `op_material(`. */
@@ -645,8 +804,13 @@ static int shader_link_decide_ctx(openpete_mod_link_ctx_t* ctx, mod_shader_t* sh
     snprintf(build_dir, sizeof build_dir, "%s/.build/shaders", sh->mod_dir);
     flatten_path(sh->path, flat, sizeof flat);
     snprintf(log_path, sizeof log_path, "%s/%s.link.log", build_dir, flat);
+    MOD_LT_BEGIN(lt_src);
     char* src = ctx ? openpete_mod_glsl_read_file(src_path, NULL) : NULL;
-    if (!src || shader_compute_key(sh->mod_dir, sh->path, key) != 0) { free(src); return 0; }
+    MOD_LT_END(MOD_LT_SRC, lt_src);
+    MOD_LT_BEGIN(lt_key);
+    const int key_rc = src ? shader_compute_key(sh->mod_dir, sh->path, key) : -1;
+    MOD_LT_END(MOD_LT_KEY, lt_key);
+    if (!src || key_rc != 0) { free(src); return 0; }
     openpete_mod_glsl_include_t inc;
     openpete_mod_glsl_include_init(&inc, src_path, openpete_mods_sdk_dir());
     int decided = 0;
@@ -657,7 +821,9 @@ static int shader_link_decide_ctx(openpete_mod_link_ctx_t* ctx, mod_shader_t* sh
         decided++;
     }
     free(src);
+    MOD_LT_BEGIN(lt_log);
     if (decided) shader_link_log(sh->owner, sh->path, sh);
+    MOD_LT_END(MOD_LT_LOG, lt_log);
     return decided;
 }
 
@@ -732,6 +898,420 @@ static void shader_modules_free(uint32_t* words, mod_shader_t* prof) {
 /* ------------------------------------------------------------------ */
 /* the service                                                         */
 
+/* The cache and source paths of one shader. */
+typedef struct {
+    char build_dir[MOD_SHADER_PATH_MAX * 2];
+    char flat[MOD_SHADER_PATH_MAX];
+    char log_path[MOD_SHADER_PATH_MAX * 3 + sizeof ".log"];
+    char src_path[MOD_SHADER_PATH_MAX * 2];
+} shader_paths_t;
+
+/** @brief Fill a shader's cache and source paths, creating `<mod>/.build/shaders/` when absent.
+ *
+ * @param mod_dir The mod's directory.
+ * @param path The shader's mod-relative path.
+ * @param p Receives the paths. */
+static void shader_paths(const char* mod_dir, const char* path, shader_paths_t* p) {
+    snprintf(p->build_dir, sizeof p->build_dir, "%s/.build", mod_dir);
+    shader_mkdir(p->build_dir);
+    snprintf(p->build_dir, sizeof p->build_dir, "%s/.build/shaders", mod_dir);
+    shader_mkdir(p->build_dir);
+    flatten_path(path, p->flat, sizeof p->flat);
+    snprintf(p->log_path, sizeof p->log_path, "%s/%s.log", p->build_dir, p->flat);
+    snprintf(p->src_path, sizeof p->src_path, "%s/%s", mod_dir, path);
+}
+
+/** @brief Build a shader source's stock module and, for a material fragment, its extra profiles, each from the cache when current.
+ *
+ * Shared by registration and the off-thread prepare, so both produce and
+ * read the same cache files. Logs nothing on failure; the caller does.
+ * @param id The mod id, for log lines.
+ * @param mod_dir The mod's directory.
+ * @param path The shader's mod-relative path.
+ * @param stage Its stage.
+ * @param p Its paths (shader_paths).
+ * @param src The source text.
+ * @param words Receives the stock module.
+ * @param n_words Receives its word count.
+ * @param prof Receives the extra profiles.
+ * @return 0; -1 when the stock module failed to build; -2 when the build key cannot be computed. */
+static int shader_build_source(const char* id, const char* mod_dir, const char* path, int stage,
+                               const shader_paths_t* p, const char* src, uint32_t** words,
+                               size_t* n_words, mod_shader_t* prof) {
+    char key[65] = "";
+    if (shader_compute_key(mod_dir, path, key) != 0) return -2;
+    openpete_mod_glsl_include_t ctx;
+    openpete_mod_glsl_include_init(&ctx, p->src_path, openpete_mods_sdk_dir());
+    *n_words = compile_profile(src, stage, &ctx, key, p->build_dir, p->flat, "", NULL,
+                               p->log_path, id, path, words);
+    if (*n_words == 0) return -1;
+    compile_material_profiles(src, stage, &ctx, key, p->build_dir, p->flat, p->log_path, id,
+                              path, prof);
+    return 0;
+}
+
+/** @brief Fill a shader table record from a shader's built modules: its path, directory, stage, modules, stock contract and composition members; owner NULL, live 0.
+ *
+ * @param sh Receives the record.
+ * @param mod_dir The mod's directory.
+ * @param path The shader's mod-relative path.
+ * @param stage Its stage.
+ * @param words The stock module; owned by the record.
+ * @param n_words Its word count.
+ * @param prof The extra profiles and composition members; owned by the record. */
+static void shader_fill(mod_shader_t* sh, const char* mod_dir, const char* path, int stage,
+                        uint32_t* words, size_t n_words, const mod_shader_t* prof) {
+    memset(sh, 0, sizeof *sh);
+    snprintf(sh->path, sizeof sh->path, "%s", path);
+    snprintf(sh->mod_dir, sizeof sh->mod_dir, "%s", mod_dir);
+    sh->stage = stage;
+    sh->spv = words;
+    sh->spv_words = n_words;
+    sh->spv_ter = prof->spv_ter;
+    sh->spv_ter_words = prof->spv_ter_words;
+    sh->spv_portal = prof->spv_portal;
+    sh->spv_portal_words = prof->spv_portal_words;
+    sh->spv_actor = prof->spv_actor;
+    sh->spv_actor_words = prof->spv_actor_words;
+    sh->contract = shader_spv_contract(words, n_words);
+    memcpy(sh->link, prof->link, sizeof sh->link);
+    sh->link_n = prof->link_n;
+}
+
+/** @brief Free a shader record's modules, moved tables and composition members, and clear them. */
+static void shader_slot_free(mod_shader_t* sh) {
+    free(sh->spv);
+    free(sh->spv_ter);
+    free(sh->spv_portal);
+    free(sh->spv_actor);
+    sh->spv = sh->spv_ter = sh->spv_portal = sh->spv_actor = NULL;
+    sh->spv_words = sh->spv_ter_words = sh->spv_portal_words = sh->spv_actor_words = 0;
+    sh->spv_ter_hash = 0;
+    for (int p = 0; p < MOD_SHADER_PROFILES; p++) {
+        free(sh->cdata[p].bytes);
+        memset(&sh->cdata[p], 0, sizeof sh->cdata[p]);
+    }
+    for (int p = 0; p < sh->link_n; p++) openpete_mod_link_member_free(&sh->link[p]);
+    sh->link_n = 0;
+}
+
+/** @brief Append a finished shader record to the table under a mod's ownership, log its moved tables, and decide its composition members when OPENPETE_MATERIAL_LINK_EAGER is set.
+ *
+ * @param built The record (shader_fill, shader_finish_modules); its modules
+ *        move to the table, or are freed when the table cannot grow.
+ * @param id The owning mod id.
+ * @param moved The profile mask shader_finish_modules returned.
+ * @return The handle, or -1 when the table cannot grow. */
+static int shader_table_add(mod_shader_t* built, const char* id, unsigned moved) {
+    if (!s_shaders.elem_size)
+        mod_cvec_init(&s_shaders, sizeof(mod_shader_t), MOD_SHADER_BLOCK,
+                      "shaders", MOD_SHADER_BLOCK);
+    mod_shader_t* sh = (mod_shader_t*)mod_cvec_push(&s_shaders);
+    if (!sh) {
+        OPL_ERROR_F("mods", "%s: shader table allocation failed", id);
+        shader_slot_free(built);
+        return -1;
+    }
+    *sh = *built;
+    sh->owner = id;
+    sh->live = 1;
+    shader_tables_log(sh, id, moved);
+    if (link_eager()) shader_link_decide(sh);
+    return shader_count() - 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* shaders the prepare worker hands to the entry                       */
+
+/* A file a parked shader was built from: its size and modification time,
+ * read before the worker re-verified the stamps; present 0 for a path the
+ * include resolution probed and found absent. */
+typedef struct {
+    char      path[OPENPETE_MOD_GLSL_PATH_MAX * 2];
+    long long size, mtime_ns;
+    int       present;
+} prep_file_t;
+
+/* A shader the prepare worker built whole for the entry that follows: the
+ * record registration would make (modules, composition members inspected,
+ * tables moved, terrain profile hashed) and the files it was built from.
+ * Listed in s_parked under s_failed_lock; taken by the entry's registration
+ * of the same directory, path, stage and api pin; freed unused by
+ * openpete_mods_shader_prepare_forget. */
+typedef struct prep_park {
+    struct prep_park* next;
+    mod_shader_t      sh;      /* owner NULL, live 0 */
+    int               pin;
+    unsigned          moved;   /* shader_finish_modules' mask, for the entry's log lines */
+    prep_file_t*      files;
+    int               n_files, cap_files;
+    int               oom;     /* a file record could not be stored */
+} prep_park_t;
+static prep_park_t* s_parked OP_GUARDED_BY_CAP(s_failed_lock);
+
+/** @brief Read a file's size and modification time into a file record, or mark it absent.
+ *
+ * @param path The file.
+ * @param f Receives present, size and mtime_ns; the path is not written. */
+static void file_sig(const char* path, prep_file_t* f) {
+    struct stat st;
+    f->present = stat(path, &st) == 0;
+    f->size = f->present ? (long long)st.st_size : -1;
+#if defined(_WIN32)
+    f->mtime_ns = f->present ? (long long)st.st_mtime * 1000000000LL : 0;
+#elif defined(__APPLE__)
+    f->mtime_ns = f->present ? (long long)st.st_mtimespec.tv_sec * 1000000000LL +
+                               st.st_mtimespec.tv_nsec : 0;
+#else
+    f->mtime_ns = f->present ? (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec : 0;
+#endif
+}
+
+/** @brief Record one file of a parked shader with its current signature, once per path (an openpete_mod_shader_stamp_each_dep callback).
+ *
+ * @param ud The prep_park_t; its oom is set when the list cannot grow.
+ * @param path The file. */
+static void park_add_file(void* ud, const char* path) {
+    prep_park_t* pk = (prep_park_t*)ud;
+    for (int i = 0; i < pk->n_files; i++)
+        if (strcmp(pk->files[i].path, path) == 0) return;
+    if (pk->n_files == pk->cap_files) {
+        const int cap = pk->cap_files ? pk->cap_files * 2 : 32;
+        prep_file_t* grown = (prep_file_t*)realloc(pk->files, (size_t)cap * sizeof *grown);
+        if (!grown) { pk->oom = 1; return; }
+        pk->files = grown;
+        pk->cap_files = cap;
+    }
+    prep_file_t* f = &pk->files[pk->n_files++];
+    snprintf(f->path, sizeof f->path, "%s", path);
+    file_sig(path, f);
+}
+
+/** @brief Record the files a parked shader was built from, then check that its build key and every profile's stamp still hold.
+ *
+ * The source and every dependency its profiles' stamps list are recorded
+ * first and the key and stamps checked after, so a file the entry finds
+ * with the recorded signature has the content the stamps hashed.
+ * @param pk The parked shader, its record filled.
+ * @param p Its paths.
+ * @return 0, or -1 when a stamp does not read or no longer holds, or a record could not be stored. */
+static int park_collect(prep_park_t* pk, const shader_paths_t* p) {
+    static const char* const k_suffix[MOD_SHADER_PROFILES] = { "", ".terrain", ".portal", ".actor" };
+    const void* mod[MOD_SHADER_PROFILES] = { pk->sh.spv, pk->sh.spv_ter, pk->sh.spv_portal,
+                                             pk->sh.spv_actor };
+    char stamp[sizeof p->build_dir + sizeof p->flat + sizeof ".terrain.hash"], key[65];
+    park_add_file(pk, p->src_path);
+    for (int i = 0; i < MOD_SHADER_PROFILES; i++) {
+        snprintf(stamp, sizeof stamp, "%s/%s%s.hash", p->build_dir, p->flat, k_suffix[i]);
+        if (mod[i] && openpete_mod_shader_stamp_each_dep(stamp, park_add_file, pk) < 0) return -1;
+    }
+    if (pk->oom || shader_compute_key(pk->sh.mod_dir, pk->sh.path, key) != 0) return -1;
+    for (int i = 0; i < MOD_SHADER_PROFILES; i++) {
+        snprintf(stamp, sizeof stamp, "%s/%s%s.hash", p->build_dir, p->flat, k_suffix[i]);
+        if (mod[i] && !openpete_mod_shader_stamp_current(stamp, key)) return -1;
+    }
+    return 0;
+}
+
+/** @brief Report whether every file a parked shader was built from still has its recorded signature.
+ *
+ * @param pk The parked shader.
+ * @return 1 when none changed, appeared or went away, else 0. */
+static int park_files_current(const prep_park_t* pk) {
+    for (int i = 0; i < pk->n_files; i++) {
+        prep_file_t now;
+        file_sig(pk->files[i].path, &now);
+        if (now.present != pk->files[i].present || now.size != pk->files[i].size ||
+            now.mtime_ns != pk->files[i].mtime_ns)
+            return 0;
+    }
+    return 1;
+}
+
+/** @brief Free a parked shader, with its record's modules when they were not handed to the table.
+ *
+ * @param pk The parked shader, unlinked.
+ * @param modules Nonzero to free the record's modules too. */
+static void park_free(prep_park_t* pk, int modules) {
+    if (modules) shader_slot_free(&pk->sh);
+    free(pk->files);
+    free(pk);
+}
+
+/** @brief Report whether a material fragment's stock module or any extra profile reaches a discard its owner's api pin refuses (openpete_mod_link_discard_refused); logs nothing. */
+static int shader_discard_any(int pin, const uint32_t* words, size_t n, const mod_shader_t* prof) {
+    const uint32_t* spv[3] = { prof->spv_ter, prof->spv_portal, prof->spv_actor };
+    const size_t wn[3] = { prof->spv_ter_words, prof->spv_portal_words, prof->spv_actor_words };
+    int refused = openpete_mod_link_discard_refused(pin, words, n);
+    for (int p = 0; p < 3 && !refused; p++)
+        refused = spv[p] && openpete_mod_link_discard_refused(pin, spv[p], wn[p]);
+    return refused;
+}
+
+/** @brief Park a shader the prepare worker built, for its entry to install without rebuilding it.
+ *
+ * Runs what registration runs after the build, which logs nothing: the
+ * composition member inspection, the table move and the terrain-profile
+ * hash. A shader whose entry has a line to log (a profile failure, a
+ * discard refusal) is not parked, nor one whose stamps no longer hold
+ * (park_collect); its entry builds it from the cache as before.
+ * @param mod_dir The mod's directory.
+ * @param path The shader's mod-relative path.
+ * @param stage Its stage.
+ * @param pin The owner's api pin.
+ * @param p Its paths.
+ * @param words The stock module; taken.
+ * @param n_words Its word count.
+ * @param prof The extra profiles; taken. */
+static void shader_park(const char* mod_dir, const char* path, int stage, int pin,
+                        const shader_paths_t* p, uint32_t* words, size_t n_words,
+                        mod_shader_t* prof) {
+    const int material = shader_is_material(stage, words, n_words);
+    prep_park_t* pk = !t_prep_unlogged && s_failed_mx &&
+                      !(material && shader_discard_any(pin, words, n_words, prof))
+        ? (prep_park_t*)calloc(1, sizeof *pk) : NULL;
+    if (!pk) {
+        shader_modules_free(words, prof);
+        return;
+    }
+    if (material) shader_link_members(1, words, n_words, prof);
+    shader_fill(&pk->sh, mod_dir, path, stage, words, n_words, prof);
+    pk->pin = pin;
+    pk->moved = shader_finish_modules(&pk->sh);
+    if (park_collect(pk, p) != 0) {
+        park_free(pk, 1);
+        return;
+    }
+    failed_lock();
+    pk->next = s_parked;
+    s_parked = pk;
+    failed_unlock();
+}
+
+/** @brief Take the newest parked shader of a directory, path, stage and api pin off the list.
+ *
+ * @return The parked shader, unlinked, or NULL. */
+static prep_park_t* park_take(const char* mod_dir, const char* path, int stage, int pin) {
+    if (!s_failed_mx) return NULL;
+    prep_park_t* hit = NULL;
+    failed_lock();
+    for (prep_park_t** pp = &s_parked; *pp; pp = &(*pp)->next) {
+        prep_park_t* pk = *pp;
+        if (pk->sh.stage != stage || pk->pin != pin || strcmp(pk->sh.path, path) != 0 ||
+            strcmp(pk->sh.mod_dir, mod_dir) != 0)
+            continue;
+        *pp = pk->next;
+        hit = pk;
+        break;
+    }
+    failed_unlock();
+    return hit;
+}
+
+/** @brief Install the shader the prepare worker parked for this registration, when there is one and no file it was built from has changed since.
+ *
+ * @param id The owning mod id.
+ * @param mod_dir The mod's directory.
+ * @param path The shader's mod-relative path.
+ * @param stage Its stage.
+ * @param pin The owner's api pin.
+ * @param handle Receives the handle, or -1 when the table cannot grow.
+ * @return 1 when a parked shader was taken (installed or freed with the table full), 0 when the caller builds the shader. */
+static int shader_install_parked(const char* id, const char* mod_dir, const char* path, int stage,
+                                 int pin, int* handle) {
+    prep_park_t* pk = park_take(mod_dir, path, stage, pin);
+    if (!pk) return 0;
+    if (!park_files_current(pk)) {
+        OPL_INFO_F("mods", "%s: shader %s: a file changed since its prepare - building it again",
+                   id, path);
+        park_free(pk, 1);
+        return 0;
+    }
+    *handle = shader_table_add(&pk->sh, id, pk->moved);
+    park_free(pk, 0);
+    if (*handle >= 0) OPL_INFO_F("mods", "%s: shader %s: installed as prepared", id, path);
+    return 1;
+}
+
+void openpete_mods_shader_prepare_forget(const char* mod_dir) {
+    if (!s_failed_mx || !mod_dir) return;
+    const size_t n = strlen(mod_dir);
+    failed_lock();
+    int kept = 0;
+    for (int i = 0; i < s_n_failed; i++)
+        if (strncmp(s_failed[i].stamp, mod_dir, n) != 0) s_failed[kept++] = s_failed[i];
+    s_n_failed = kept;
+    prep_park_t* drop = NULL;
+    for (prep_park_t** pp = &s_parked; *pp;) {
+        prep_park_t* pk = *pp;
+        if (strcmp(pk->sh.mod_dir, mod_dir) != 0) { pp = &pk->next; continue; }
+        *pp = pk->next;
+        pk->next = drop;
+        drop = pk;
+    }
+    failed_unlock();
+    while (drop) {
+        prep_park_t* next = drop->next;
+        park_free(drop, 1);
+        drop = next;
+    }
+}
+
+int openpete_mods_shader_prepare(const char* id, const char* mod_dir, const char* path, int pin) {
+    if (!id || !mod_dir || !path || !*path || strstr(path, "..") ||
+        strlen(path) >= MOD_SHADER_PATH_MAX)
+        return -1;
+    const int stage = openpete_mod_glsl_stage_from_path(path);
+    if (stage < 0) return -1;
+    shader_paths_t p;
+    shader_paths(mod_dir, path, &p);
+    char* src = openpete_mod_glsl_read_file(p.src_path, NULL);
+    if (!src) return 0;                /* a prebuilt loads at entry; nothing compiles */
+    uint32_t* words = NULL;
+    size_t n_words = 0;
+    mod_shader_t prof;
+    memset(&prof, 0, sizeof prof);
+    t_preparing = 1;
+    t_prep_unlogged = 0;
+    const int rc = shader_build_source(id, mod_dir, path, stage, &p, src, &words, &n_words,
+                                       &prof);
+    t_preparing = 0;
+    free(src);
+    if (rc != 0) {
+        shader_modules_free(words, &prof);
+        return -1;
+    }
+    shader_park(mod_dir, path, stage, pin, &p, words, n_words, &prof);
+    return 0;
+}
+
+/** @brief Prepare-worker step: build glslang's built-in symbol table (openpete_mod_glsl_prewarm), then the contract header names link contexts share (openpete_mod_link_prewarm_headers).
+ *
+ * @param arg The SDK root, a malloc'd string the job frees.
+ * @return 0, or -1 when the glslang preprocess failed. */
+static int shader_prewarm_run(void* arg) {
+    const int rc = openpete_mod_glsl_prewarm();
+    openpete_mod_link_prewarm_headers((const char*)arg);
+    return rc;
+}
+
+/** @brief Queue glslang's one-time built-in table build and the shared contract header names on the prepare worker, once per process, unless OPENPETE_GLSL_PREWARM=0.
+ *
+ * Called on the first registration of a shader with source, so both
+ * overlap the rest of mod loading and boot instead of stalling the first
+ * link resolve: every thread's first preprocess waits on the table under
+ * glslang's init lock, and every link context preprocesses each contract
+ * header it uses. */
+static void shader_prewarm_once(void) {
+    static atomic_int s_queued;
+    if (atomic_exchange(&s_queued, 1)) return;
+    const char* e = op_envrow_get("OPENPETE_GLSL_PREWARM");
+    if (e && strcmp(e, "0") == 0) return;
+    char* sdk = strdup(openpete_mods_sdk_dir());
+    if (!sdk) return;
+    mod_prep_release(mod_prep_submit("glslang prewarm", shader_prewarm_run, sdk, free));
+}
+
 /** @brief Body of openpete_mods_shader_register, run under the registry write lock. */
 static int openpete_mods_shader_register_locked(openpete_mod_t* self, const char* path) {
     const char* id = openpete_mods_id_of(self);
@@ -750,82 +1330,45 @@ static int openpete_mods_shader_register_locked(openpete_mod_t* self, const char
                     id, path);
         return -1;
     }
-    /* cache paths */
-    char build_dir[MOD_SHADER_PATH_MAX * 2];
-    snprintf(build_dir, sizeof build_dir, "%s/.build", mod_dir);
-    shader_mkdir(build_dir);
-    snprintf(build_dir, sizeof build_dir, "%s/.build/shaders", mod_dir);
-    shader_mkdir(build_dir);
-    char flat[MOD_SHADER_PATH_MAX];
-    flatten_path(path, flat, sizeof flat);
-    char log_path[sizeof build_dir + sizeof flat + sizeof ".log"];
-    snprintf(log_path, sizeof log_path, "%s/%s.log", build_dir, flat);
-
-    char src_path[MOD_SHADER_PATH_MAX * 2];
-    snprintf(src_path, sizeof src_path, "%s/%s", mod_dir, path);
+    /* A registration after mod load (a hot reload, a live enable) may follow
+     * an edit to a file the link-cache prefetch holds: reads go to the files. */
+    (void)openpete_mod_link_prefetch_end(NULL);
+    const int pin = openpete_mods_api_pin_of(self);
+    int handle = -1;
+    if (shader_install_parked(id, mod_dir, path, stage, pin, &handle)) return handle;
+    shader_paths_t p;
+    shader_paths(mod_dir, path, &p);
 
     uint32_t* words = NULL;
     size_t n_words = 0;
     mod_shader_t prof;                 /* the extra material profiles */
     memset(&prof, 0, sizeof prof);
 
-    size_t src_len = 0;
-    char* src = openpete_mod_glsl_read_file(src_path, &src_len);
-    char key[65] = "";
-    openpete_mod_glsl_include_t ctx;
+    char* src = openpete_mod_glsl_read_file(p.src_path, NULL);
     if (src) {
-        if (shader_compute_key(mod_dir, path, key) != 0) { free(src); return -1; }
-        openpete_mod_glsl_include_init(&ctx, src_path, openpete_mods_sdk_dir());
-
-        n_words = compile_profile(src, stage, &ctx, key, build_dir, flat,
-                                  "", NULL, log_path, id, path, &words);
-        if (n_words == 0) {
+        shader_prewarm_once();
+        const int rc = shader_build_source(id, mod_dir, path, stage, &p, src, &words,
+                                           &n_words, &prof);
+        if (rc == -1)
             OPL_ERROR_F("mods", "%s: shader %s: compile FAILED (see %s) "
-                        "- effect unavailable", id, path, log_path);
+                        "- effect unavailable", id, path, p.log_path);
+        if (rc != 0) {
             free(src);
+            shader_modules_free(words, &prof);
             return -1;
         }
-        compile_material_profiles(src, stage, &ctx, key, build_dir, flat, log_path,
-                                  id, path, &prof);
-    } else if (shader_load_prebuilt(id, path, src_path, &words, &n_words) != 0) {
+    } else if (shader_load_prebuilt(id, path, p.src_path, &words, &n_words) != 0) {
         return -1;
     }
     const int refused = shader_is_material(stage, words, n_words) &&
-        shader_material_members(openpete_mods_api_pin_of(self), src != NULL, id, path, words,
-                                n_words, &prof) != 0;
+        shader_material_members(pin, src != NULL, id, path, words, n_words, &prof) != 0;
     free(src);
     if (refused) { shader_modules_free(words, &prof); return -1; }
 
-    if (!s_shaders.elem_size)
-        mod_cvec_init(&s_shaders, sizeof(mod_shader_t), MOD_SHADER_BLOCK,
-                      "shaders", MOD_SHADER_BLOCK);
-    mod_shader_t* sh = (mod_shader_t*)mod_cvec_push(&s_shaders);
-    if (!sh) {
-        OPL_ERROR_F("mods", "%s: shader table allocation failed", id);
-        shader_modules_free(words, &prof);
-        return -1;
-    }
-    sh->owner = id;
-    snprintf(sh->path, sizeof sh->path, "%s", path);
-    snprintf(sh->mod_dir, sizeof sh->mod_dir, "%s", mod_dir);
-    sh->stage = stage;
-    sh->spv = words;
-    sh->spv_words = n_words;
-    sh->spv_ter = prof.spv_ter;
-    sh->spv_ter_words = prof.spv_ter_words;
-    sh->spv_portal = prof.spv_portal;
-    sh->spv_portal_words = prof.spv_portal_words;
-    sh->spv_actor = prof.spv_actor;
-    sh->spv_actor_words = prof.spv_actor_words;
-    sh->contract = shader_spv_contract(words, n_words);
-    memcpy(sh->link, prof.link, sizeof sh->link);
-    sh->link_n = prof.link_n;
-    memset(sh->cdata, 0, sizeof sh->cdata);
-    memset(sh->cdata_gpu, 0, sizeof sh->cdata_gpu);
-    shader_move_tables(sh, id);
-    sh->live = 1;
-    if (link_eager()) shader_link_decide(sh);
-    return shader_count() - 1;
+    mod_shader_t built;
+    shader_fill(&built, mod_dir, path, stage, words, n_words, &prof);
+    const unsigned moved = shader_finish_modules(&built);
+    return shader_table_add(&built, id, moved);
 }
 int openpete_mods_shader_register(openpete_mod_t* self, const char* path) { REG_WR(); int r_ = openpete_mods_shader_register_locked(self, path); REG_WR_END(); return r_; }
 
@@ -931,24 +1474,7 @@ static void openpete_mods_shader_remove_owner_locked(const char* mod_id) {
         mod_shader_t* sh = shader_at(i);
         if (!sh->live || !sh->owner) continue;
         if (strcmp(sh->owner, mod_id) != 0) continue;
-        free(sh->spv);
-        sh->spv = NULL;
-        sh->spv_words = 0;
-        free(sh->spv_ter);
-        sh->spv_ter = NULL;
-        sh->spv_ter_words = 0;
-        free(sh->spv_portal);
-        sh->spv_portal = NULL;
-        sh->spv_portal_words = 0;
-        free(sh->spv_actor);
-        sh->spv_actor = NULL;
-        sh->spv_actor_words = 0;
-        for (int p = 0; p < MOD_SHADER_PROFILES; p++) {
-            free(sh->cdata[p].bytes);
-            memset(&sh->cdata[p], 0, sizeof sh->cdata[p]);
-        }
-        for (int p = 0; p < sh->link_n; p++) openpete_mod_link_member_free(&sh->link[p]);
-        sh->link_n = 0;
+        shader_slot_free(sh);
         sh->live = 0;   /* slot stays dead: stale handles error */
     }
 }
@@ -1306,6 +1832,7 @@ int openpete_mods_material_terrain_bucket_gpu(
     }
     out->frag_spv = openpete_mods_shader_spv_terrain(m->frag, &out->frag_words);
     if (!out->frag_spv || out->frag_words == 0) return -1;
+    out->frag_hash = shader_at(m->frag)->spv_ter_hash;
     out->pipeline_slot = &m->pipeline_ter[pipe_idx];
     shader_cdata(m->frag, 1, &out->frag_cdata);
     out->owner = m->owner;
@@ -1480,6 +2007,7 @@ int openpete_mods_material_enum_terrain(int i, int pipe_idx,
     memset(out, 0, sizeof *out);
     out->frag_spv = openpete_mods_shader_spv_terrain(m->frag, &out->frag_words);
     if (!out->frag_spv || out->frag_words == 0) return -1;
+    out->frag_hash = shader_at(m->frag)->spv_ter_hash;
     out->pipeline_slot = &m->pipeline_ter[pipe_idx];
     shader_cdata(m->frag, 1, &out->frag_cdata);
     out->owner = m->owner;
@@ -1865,23 +2393,501 @@ static void chain_want(int module) {
                "(%u reuse(s))", module, s_chain_reused);
 }
 
-/** @brief Decide the composition verdict of every live material's fragment shader still pending its source checks (openpete_mods_shader_link_resolve). */
-static void chain_resolve_pending_links(void) {
-    for (int i = 0; i < mod_mat_count(); i++) {
-        const mod_material_t* m = mod_mat_at(i);
-        if (m->live && m->frag >= 0 && shader_link_pending(shader_at(m->frag)))
-            (void)openpete_mods_shader_link_resolve(m->frag);
+/* The pending-member resolve of a synchronous sync, shared by the sync's
+ * thread and the pool tasks it queues (openpete_mods_material_chain_link_pool_set).
+ * Each participant takes the next shader by index and decides its pending
+ * members in place through its own link context, so each shader is written
+ * by the one participant that took it, while the sync's thread holds the
+ * registry write lock and no reader runs. A task that runs after the last
+ * shader was taken decides nothing; the last participant to release the job
+ * frees it, so a task queued behind other work never reads a freed job. */
+#define LINK_POOL_TASKS 8
+/* One shader's link-trace record. */
+typedef struct {
+    unsigned long long ph[MOD_LT_N];   /* ns per phase (mod_glsl.h) */
+    Uint64       start, end;           /* ns from the resolve's open */
+    SDL_ThreadID tid;
+    int          task;                 /* decided by a pool task */
+} link_trace_t;
+typedef struct {
+    int*           handle;    /* the pending shaders, in material-table order */
+    mod_shader_t** sh;
+    int*           decided;   /* profiles decided, per shader */
+    int*           rep;       /* per shader, the index of the shader whose decision it takes: its own,
+                               * or an earlier twin's (link_shader_twin) */
+    int*           todo;      /* the shaders decided by a participant: each rep[i] == i, in table order */
+    int            n;
+    int            n_todo;
+    atomic_int     next;      /* the next shader to take */
+    atomic_int     slots;     /* task link contexts taken */
+    atomic_int     by_tasks;  /* shaders the tasks decided */
+    atomic_int     refs;      /* the sync's thread plus each queued task */
+    int            done;      /* todo shaders decided, under mx */
+    SDL_Mutex*     mx;
+    SDL_Condition* cv;
+    Uint64         t0;        /* the resolve's open, for the link trace */
+    link_trace_t*  trace;     /* per shader, OPENPETE_MATERIAL_LINK_TRACE; NULL when off */
+    struct dep_memo* memo;    /* the digests its stamp checks share; NULL reads each file */
+} link_pool_job_t;
+static _Atomic(openpete_mods_task_submit_fn) s_link_submit;
+/* One link context per task slot, created by the task that first takes the
+ * slot and kept for the session; a job's slots are taken at most once each,
+ * and jobs never overlap, since the sync waits for every shader taken. */
+static _Atomic(openpete_mod_link_ctx_t*) s_link_ctx_task[LINK_POOL_TASKS];
+
+void openpete_mods_material_chain_link_pool_set(openpete_mods_task_submit_fn submit) {
+    atomic_store(&s_link_submit, submit);
+}
+
+/** @brief Return the link trace's ns clock (SDL_GetTicksNS). */
+static unsigned long long link_trace_clock(void) {
+    return (unsigned long long)SDL_GetTicksNS();  /* clock-guard: wall: link trace instrument */
+}
+
+/* A link resolve's dependency digests: each file a stamp check names is
+ * read and hashed once per resolve, by the first thread that asks; a
+ * thread asking for a path another thread is hashing waits for it. */
+typedef struct {
+    char* path;
+    int   state;        /* 0 being hashed, 1 read, 2 does not read */
+    char  hex[65];
+} dep_memo_ent_t;
+typedef struct dep_memo {
+    SDL_Mutex*      mx;
+    SDL_Condition*  cv;
+    dep_memo_ent_t* e;
+    int             n, cap;
+} dep_memo_t;
+
+/** @brief Create an empty dependency memo; NULL on allocation failure. */
+static dep_memo_t* dep_memo_new(void) {
+    dep_memo_t* m = calloc(1, sizeof *m);
+    if (!m) return NULL;
+    m->mx = SDL_CreateMutex();
+    m->cv = SDL_CreateCondition();
+    if (!m->mx || !m->cv) {
+        if (m->mx) SDL_DestroyMutex(m->mx);
+        if (m->cv) SDL_DestroyCondition(m->cv);
+        free(m);
+        return NULL;
     }
+    return m;
+}
+
+/** @brief Free a dependency memo; NULL does nothing. */
+static void dep_memo_free(dep_memo_t* m) {
+    if (!m) return;
+    for (int i = 0; i < m->n; i++) free(m->e[i].path);
+    free(m->e);
+    SDL_DestroyCondition(m->cv);
+    SDL_DestroyMutex(m->mx);
+    free(m);
+}
+
+/** @brief Return a path's entry index in a memo, appending one in state 0 when absent, or -1 when the append fails.
+ *
+ * Called under the memo's mutex.
+ * @param m The memo.
+ * @param path The dependency path.
+ * @param added Set to 1 when the entry was appended. */
+static int dep_memo_slot(dep_memo_t* m, const char* path, int* added) {
+    *added = 0;
+    for (int i = 0; i < m->n; i++)
+        if (strcmp(m->e[i].path, path) == 0) return i;
+    if (m->n == m->cap) {
+        const int cap = m->cap ? m->cap * 2 : 32;
+        dep_memo_ent_t* e = realloc(m->e, (size_t)cap * sizeof *e);
+        if (!e) return -1;
+        m->e = e;
+        m->cap = cap;
+    }
+    char* dup = strdup(path);
+    if (!dup) return -1;
+    m->e[m->n] = (dep_memo_ent_t){ dup, 0, "" };
+    *added = 1;
+    return m->n++;
+}
+
+/** @brief Answer a stamp check's dependency from a resolve's memo, hashing the file on the path's first request (an openpete_mod_shader_dep_fn).
+ *
+ * The file is read and hashed outside the mutex; a second thread asking
+ * for the same path waits on the condition until the first publishes.
+ * @param ud The dep_memo_t.
+ * @param path The dependency path.
+ * @param hex Receives the digest when the file reads.
+ * @return 1 when the file reads, 0 when it does not. */
+static int dep_memo_hex(void* ud, const char* path, char hex[65]) {
+    dep_memo_t* m = (dep_memo_t*)ud;
+    SDL_LockMutex(m->mx);
+    int added = 0;
+    const int i = dep_memo_slot(m, path, &added);
+    if (i < 0) {
+        SDL_UnlockMutex(m->mx);
+        return openpete_mod_shader_file_hex(path, hex) == 0;
+    }
+    if (added) {
+        SDL_UnlockMutex(m->mx);
+        char h[65] = "";
+        const int st = openpete_mod_shader_file_hex(path, h) == 0 ? 1 : 2;
+        SDL_LockMutex(m->mx);
+        m->e[i].state = st;
+        memcpy(m->e[i].hex, h, sizeof h);
+        SDL_BroadcastCondition(m->cv);
+    } else if (m->e[i].state == 0) {
+        MOD_LT_BEGIN(lt);
+        while (m->e[i].state == 0) SDL_WaitCondition(m->cv, m->mx);
+        MOD_LT_END(MOD_LT_S_WAIT, lt);
+    }
+    const int present = m->e[i].state == 1;
+    if (present) memcpy(hex, m->e[i].hex, 65);
+    SDL_UnlockMutex(m->mx);
+    return present;
+}
+
+/** @brief Return a pool task slot's link context, created on first use; NULL on allocation failure. */
+static openpete_mod_link_ctx_t* link_task_ctx(int slot) {
+    openpete_mod_link_ctx_t* ctx = atomic_load(&s_link_ctx_task[slot]);
+    if (!ctx) {
+        ctx = openpete_mod_link_ctx_new(openpete_mods_sdk_dir());
+        atomic_store(&s_link_ctx_task[slot], ctx);
+    }
+    return ctx;
+}
+
+/** @brief Drop one participant's hold on a link pool job, freeing the job at the last; NULL does nothing. */
+static void link_pool_release(link_pool_job_t* j) {
+    if (!j || atomic_fetch_sub(&j->refs, 1) != 1) return;
+    if (j->cv) SDL_DestroyCondition(j->cv);
+    if (j->mx) SDL_DestroyMutex(j->mx);
+    free(j->handle);
+    free(j->sh);
+    free(j->decided);
+    free(j->rep);
+    free(j->todo);
+    free(j->trace);
+    dep_memo_free(j->memo);
+    free(j);
+}
+
+/** @brief Return whether a string is equal to another, NULL equal only to NULL. */
+static int link_str_eq(const char* a, const char* b) {
+    return a == b || (a && b && strcmp(a, b) == 0);
+}
+
+/** @brief Return whether two composition members, pending or decided, are equal in every field the compose reads. */
+static int link_member_equal(const openpete_mod_link_member_t* a, const openpete_mod_link_member_t* b) {
+    if (a->verdict != b->verdict || a->contract != b->contract || a->profile != b->profile ||
+        a->identity != b->identity || a->kills != b->kills || a->block_fields != b->block_fields ||
+        a->block_bytes != b->block_bytes)
+        return 0;
+    int nf = a->block_fields > 0 ? a->block_fields : 0;
+    if (nf > OPENPETE_MOD_LINK_FIELDS_MAX) nf = OPENPETE_MOD_LINK_FIELDS_MAX;
+    return strcmp(a->reason, b->reason) == 0 && memcmp(a->sha, b->sha, sizeof a->sha) == 0 &&
+           memcmp(a->block_offs, b->block_offs, (size_t)nf * sizeof a->block_offs[0]) == 0 &&
+           link_str_eq(a->text, b->text) && link_str_eq(a->exts, b->exts);
+}
+
+/** @brief Return whether two shaders decide the same composition members: the same owner, file and stage, and every member equal before the decision.
+ *
+ * A mod that names one fragment in several materials registers it once per
+ * material, and each registration is a separate shader. The decision reads
+ * only the owner, the source file under mod_dir/path, and the members, so
+ * twins decide equal members and write the same cache files.
+ * @param a A shader.
+ * @param b Another shader.
+ * @return 1 for twins, else 0. */
+static int link_shader_twin(const mod_shader_t* a, const mod_shader_t* b) {
+    if (a->owner != b->owner || a->stage != b->stage || a->link_n != b->link_n ||
+        strcmp(a->path, b->path) != 0 || strcmp(a->mod_dir, b->mod_dir) != 0)
+        return 0;
+    for (int p = 0; p < a->link_n; p++)
+        if (!link_member_equal(&a->link[p], &b->link[p])) return 0;
+    return 1;
+}
+
+/** @brief Copy a decided composition member, duplicating its text and extension lines.
+ *
+ * @param dst Receives the copy; its previous text is freed first.
+ * @param src The member.
+ * @return 0, or -1 on allocation failure with dst left pending and textless. */
+static int link_member_copy(openpete_mod_link_member_t* dst, const openpete_mod_link_member_t* src) {
+    openpete_mod_link_member_free(dst);
+    char* text = src->text ? strdup(src->text) : NULL;
+    char* exts = src->exts ? strdup(src->exts) : NULL;
+    if ((src->text && !text) || (src->exts && !exts)) {
+        free(text);
+        free(exts);
+        return -1;
+    }
+    *dst = *src;
+    dst->text = text;
+    dst->exts = exts;
+    return 0;
+}
+
+/** @brief Add a shader to a link pool job unless its handle is already there, as a todo shader or as the twin of one.
+ *
+ * @param j The job, with room for the shader.
+ * @param handle The shader's handle.
+ * @param sh The shader. */
+static void link_pool_job_add(link_pool_job_t* j, int handle, mod_shader_t* sh) {
+    for (int k = 0; k < j->n; k++)
+        if (j->handle[k] == handle) return;
+    int twin = -1;
+    for (int k = 0; k < j->n_todo && twin < 0; k++)
+        if (link_shader_twin(j->sh[j->todo[k]], sh)) twin = j->todo[k];
+    if (twin < 0) j->todo[j->n_todo++] = j->n;
+    j->rep[j->n] = twin < 0 ? j->n : twin;
+    j->handle[j->n] = handle;
+    j->sh[j->n++] = sh;
+}
+
+/** @brief Collect every live material's live fragment shader with a pending member, once each, in material-table order, into a new link pool job.
+ *
+ * A shader whose twin (link_shader_twin) is already in the job takes the
+ * twin's decision (link_pool_copy_twins) instead of being decided, so
+ * each cache file is written by one participant.
+ * @return The job, held once by the caller; NULL when no shader is pending
+ *         or on allocation failure. */
+static link_pool_job_t* link_pool_job_new(void) {
+    const int cap = mod_mat_count();
+    link_pool_job_t* j = cap > 0 ? calloc(1, sizeof *j) : NULL;
+    if (!j) return NULL;
+    atomic_init(&j->refs, 1);
+    j->handle = calloc((size_t)cap, sizeof(int));
+    j->sh = calloc((size_t)cap, sizeof(mod_shader_t*));
+    j->decided = calloc((size_t)cap, sizeof(int));
+    j->rep = calloc((size_t)cap, sizeof(int));
+    j->todo = calloc((size_t)cap, sizeof(int));
+    j->mx = SDL_CreateMutex();
+    j->cv = SDL_CreateCondition();
+    j->memo = dep_memo_new();         /* NULL: each stamp check reads its files */
+    if (!j->handle || !j->sh || !j->decided || !j->rep || !j->todo || !j->mx || !j->cv) { link_pool_release(j); return NULL; }
+    for (int i = 0; i < cap; i++) {
+        const mod_material_t* m = mod_mat_at(i);
+        if (!m->live || m->frag < 0) continue;
+        mod_shader_t* sh = shader_at(m->frag);
+        if (!sh->live || !shader_link_pending(sh)) continue;
+        link_pool_job_add(j, m->frag, sh);
+    }
+    if (j->n == 0) { link_pool_release(j); return NULL; }
+    return j;
+}
+
+/** @brief Decide the todo shaders of a link pool job until none is left to take.
+ *
+ * @param j The job.
+ * @param ctx The link context, or NULL for a pool task, which takes a
+ *        slot's context at its first shader.
+ * @param task Nonzero for a pool task. */
+static void link_pool_take(link_pool_job_t* j, openpete_mod_link_ctx_t* ctx, int task) {
+    int slotted = !task;
+    for (int k = atomic_fetch_add(&j->next, 1); k < j->n_todo; k = atomic_fetch_add(&j->next, 1)) {
+        const int i = j->todo[k];
+        if (!slotted) {
+            slotted = 1;
+            ctx = link_task_ctx(atomic_fetch_add(&j->slots, 1));
+        }
+        link_trace_t* tr = j->trace ? &j->trace[i] : NULL;
+        if (tr) {
+            tr->start = SDL_GetTicksNS() - j->t0;  /* clock-guard: wall: link trace instrument */
+            tr->tid = SDL_GetCurrentThreadID();
+            tr->task = task;
+            openpete_mod_link_trace_set(tr->ph, link_trace_clock);
+        }
+        if (j->memo) openpete_mod_shader_stamp_dep_hook(dep_memo_hex, j->memo);
+        j->decided[i] = shader_link_decide_ctx(ctx, j->sh[i]);
+        openpete_mod_shader_stamp_dep_hook(NULL, NULL);
+        if (tr) {
+            openpete_mod_link_trace_set(NULL, NULL);
+            tr->end = SDL_GetTicksNS() - j->t0;  /* clock-guard: wall: link trace instrument */
+        }
+        if (task) atomic_fetch_add(&j->by_tasks, 1);
+        SDL_LockMutex(j->mx);
+        if (++j->done == j->n_todo) SDL_SignalCondition(j->cv);
+        SDL_UnlockMutex(j->mx);
+    }
+}
+
+/** @brief Compile-pool task: decide shaders of a link pool job (link_pool_take), then release it. */
+static void link_pool_task(void* tag) {
+    link_pool_job_t* j = (link_pool_job_t*)tag;
+    link_pool_take(j, NULL, 1);
+    link_pool_release(j);
+}
+
+/** @brief Return whether the sync re-decides each pooled member serially and compares (OPENPETE_MATERIAL_LINK_VERIFY=1), a debug instrument; read on each call. */
+static int link_verify_on(void) {
+    const char* e = op_envrow_get("OPENPETE_MATERIAL_LINK_VERIFY");
+    return e && *e && *e != '0';
+}
+
+/** @brief Copy every shader of a link pool job before it is decided, for link_verify; NULL when verification is off or on allocation failure. */
+static mod_shader_t* link_verify_snap(const link_pool_job_t* j) {
+    mod_shader_t* snap = link_verify_on() ? calloc((size_t)j->n, sizeof(mod_shader_t)) : NULL;
+    for (int i = 0; snap && i < j->n; i++) snap[i] = *shader_at(j->handle[i]);
+    return snap;
+}
+
+/** @brief Decide the copies of a link pool job's shaders serially in table order on the sync's link context, compare each pending member with the pooled verdict, log the counts and free the copies.
+ *
+ * A pending member owns no text, so the copies share none with the shaders.
+ * @param j The decided job.
+ * @param snap The copies (link_verify_snap); NULL does nothing. */
+static void link_verify(const link_pool_job_t* j, mod_shader_t* snap) {
+    if (!snap) return;
+    int compared = 0, bad = 0;
+    for (int i = 0; i < j->n; i++) {
+        mod_shader_t* c = &snap[i];
+        unsigned pending = 0;
+        for (int p = 0; p < c->link_n; p++)
+            if (c->link[p].verdict == OPENPETE_MOD_LINK_PENDING) pending |= 1u << p;
+        (void)shader_link_decide_ctx(link_ctx(), c);
+        for (int p = 0; p < c->link_n; p++) {
+            if (!(pending & (1u << p))) continue;
+            compared++;
+            if (!link_member_equal(&c->link[p], &j->sh[i]->link[p])) {
+                bad++;
+                OPL_ERROR_F("mods", "material composition: link verify: shader %d (%s) profile %d: pooled "
+                            "verdict %s differs from the serial verdict %s", j->handle[i], c->path, p,
+                            openpete_mod_link_verdict_name(j->sh[i]->link[p].verdict),
+                            openpete_mod_link_verdict_name(c->link[p].verdict));
+            }
+            openpete_mod_link_member_free(&c->link[p]);
+        }
+    }
+    free(snap);
+    OPL_INFO_F("mods", "material composition: link verify: %d shader(s) re-decided serially in table order, "
+               "%d member(s) compared, %d mismatch(es)", j->n, compared, bad);
+}
+
+/** @brief Return the link trace mode (OPENPETE_MATERIAL_LINK_TRACE): 0 off, 1 trace, 2 trace with no pool task queued; read on each call. */
+static int link_trace_mode(void) {
+    const char* e = op_envrow_get("OPENPETE_MATERIAL_LINK_TRACE");
+    return e && *e ? atoi(e) : 0;
+}
+
+/** @brief Withdraw the link-cache prefetch (openpete_mod_link_prefetch_end) and, under the link trace, log its engagement counts. */
+static void link_prefetch_finish(void) {
+    openpete_mod_link_prefetch_stats_t st;
+    if (!openpete_mod_link_prefetch_end(&st) || !link_trace_mode()) return;
+    OPL_INFO_F("mods", "material composition: link prefetch: %d file(s) listed, %d read ahead (%llu B), %d read(s) "
+               "served from memory, %d fallback(s) to the file, %d wait(s) on the prefetch read", st.listed,
+               st.files, st.bytes, st.hits, st.fallbacks, st.waits);
+}
+
+/** @brief Log one line per decided shader of a traced link pool job: thread, start and end from the resolve's open, and the us in each phase. */
+static void link_trace_log(const link_pool_job_t* j) {
+    static const char* const k_ph[MOD_LT_N] = { "src", "key", "pre_setup", "pre_run", "pre_inc", "pre_del",
+                                                "header", "checks", "text", "cache", "stamp", "post",
+                                                "layout", "log", "c_sha", "c_spv", "c_tail", "s_read",
+                                                "s_dep", "s_sha", "s_wait", "io_open", "io_size", "io_alloc",
+                                                "io_read", "io_close", "n_files", "n_kb" };
+    if (!j->trace) return;
+    for (int i = 0; i < j->n; i++) {
+        if (j->rep[i] != i) continue;   /* a twin copies its decision: nothing traced */
+        const link_trace_t* t = &j->trace[i];
+        char buf[1024];
+        int o = 0;
+        for (int p = 0; p < MOD_LT_N && o < (int)sizeof buf; p++)
+            o += snprintf(buf + o, sizeof buf - (size_t)o, " %s=%llu", k_ph[p],
+                          p >= MOD_LT_N_FILES ? t->ph[p] : t->ph[p] / 1000ull);
+        OPL_INFO_F("mods", "material composition: link trace: shader %d %s thread %" PRIu64 "%s start_us=%llu "
+                   "end_us=%llu us:%s", j->handle[i], j->sh[i]->path, (uint64_t)t->tid, t->task ? " task" : " sync",
+                   (unsigned long long)(t->start / 1000), (unsigned long long)(t->end / 1000), buf);
+    }
+}
+
+/** @brief Queue up to LINK_POOL_TASKS tasks on the link pool, one fewer than the job's todo shaders, each holding the job.
+ *
+ * @return The tasks queued. */
+static int link_pool_queue(link_pool_job_t* j) {
+    const openpete_mods_task_submit_fn submit = atomic_load(&s_link_submit);
+    const int want = link_trace_mode() == 2 ? 0 : j->n_todo - 1 < LINK_POOL_TASKS ? j->n_todo - 1 : LINK_POOL_TASKS;
+    int tasks = 0;
+    while (submit && tasks < want) {
+        atomic_fetch_add(&j->refs, 1);
+        if (submit(link_pool_task, j) != 0) { atomic_fetch_sub(&j->refs, 1); break; }
+        tasks++;
+    }
+    return tasks;
+}
+
+/** @brief Give each twin of a decided link pool job its representative's decided members, and log its verdicts as the representative's were logged.
+ *
+ * A member whose copy fails to allocate is decided from the twin's own
+ * files on the sync's link context, which by then finds every cache file
+ * the representative wrote.
+ * @param j The job, every todo shader decided.
+ * @return The twins copied. */
+static int link_pool_copy_twins(link_pool_job_t* j) {
+    int twins = 0;
+    for (int i = 0; i < j->n; i++) {
+        if (j->rep[i] == i) continue;
+        mod_shader_t* sh = j->sh[i];
+        const mod_shader_t* from = j->sh[j->rep[i]];
+        int copied = 1;
+        for (int p = 0; p < sh->link_n; p++) {
+            if (sh->link[p].verdict != OPENPETE_MOD_LINK_PENDING) continue;
+            copied &= link_member_copy(&sh->link[p], &from->link[p]) == 0;
+        }
+        j->decided[i] = j->decided[j->rep[i]];
+        if (!copied) {
+            (void)shader_link_decide_ctx(link_ctx(), sh);   /* decides and logs what stayed pending */
+            continue;
+        }
+        if (j->decided[i]) shader_link_log(sh->owner, sh->path, sh);
+        twins++;
+    }
+    return twins;
+}
+
+/** @brief Decide the composition verdict of every live material's fragment shader still pending its source checks, on the link pool and the calling thread, then copy each decided shader's verdicts onto its materials in material-table order.
+ *
+ * The decided state equals that of openpete_mods_shader_link_resolve run
+ * on each shader in table order: each shader is decided once, from its own
+ * files, or takes the decision of its twin (link_shader_twin), which the
+ * serial order would have found in the cache its twin wrote; the
+ * materials are written only here, after every shader is. */
+static void chain_resolve_pending_links(void) {
+    const Uint64 t0 = SDL_GetTicksNS();  /* clock-guard: wall: resolve duration for the log */
+    link_pool_job_t* j = link_pool_job_new();
+    if (!j) { link_prefetch_finish(); return; }
+    j->t0 = t0;
+    if (link_trace_mode()) j->trace = calloc((size_t)j->n, sizeof(link_trace_t));
+    mod_shader_t* snap = link_verify_snap(j);
+    const int tasks = link_pool_queue(j);
+    link_pool_take(j, link_ctx(), 0);
+    SDL_LockMutex(j->mx);
+    while (j->done < j->n_todo) SDL_WaitCondition(j->cv, j->mx);
+    SDL_UnlockMutex(j->mx);
+    const int twins = link_pool_copy_twins(j);
+    int members = 0;
+    for (int i = 0; i < j->n; i++) {
+        members += j->decided[i];
+        if (j->decided[i]) shader_link_to_materials(j->handle[i], j->sh[i]);
+    }
+    OPL_INFO_F("mods", "material composition: link resolve: %d shader(s), %d member(s) in %.3f ms wall on "
+               "thread %" PRIu64 "%s, %d pool task(s) queued, %d shader(s) decided by them, %d twin(s) copied", j->n, members,
+               (double)(SDL_GetTicksNS() - t0) / 1e6, (uint64_t)SDL_GetCurrentThreadID(),  /* clock-guard: wall: resolve duration for the log */
+               SDL_GetCurrentThreadID() == atomic_load(&s_sim_tid) ? " (the sim thread)" : "", tasks,
+               atomic_load(&j->by_tasks), twins);
+    link_trace_log(j);
+    link_prefetch_finish();
+    link_verify(j, snap);
+    link_pool_release(j);
 }
 
 /* The pending composition members a sync hands to the compile pool while
  * the live present compiles asynchronously: a copy of each shader whose
- * members are pending, decided on a worker and applied by a later sync. */
+ * members are pending, decided on a worker and applied by a later sync.
+ * The copy's owner is the record's own pointer to the loader's id string,
+ * which outlives the job; the entry holds no pointer into the job array,
+ * which grows by realloc while the post fills it. */
 typedef struct {
     int          handle;
     unsigned     pending;            /* the profiles pending at the post: only these move back */
     mod_shader_t snap;               /* the copy the worker decides */
-    char         owner[64];
 } link_job_ent_t;
 enum { LINKS_IDLE = 0, LINKS_POSTED, LINKS_CLAIMED, LINKS_DONE };
 static struct {
@@ -1930,8 +2936,6 @@ static int chain_links_post(void) {
         e->pending = 0;
         for (int p = 0; p < sh->link_n; p++)
             if (sh->link[p].verdict == OPENPETE_MOD_LINK_PENDING) e->pending |= 1u << p;
-        snprintf(e->owner, sizeof e->owner, "%s", sh->owner);
-        e->snap.owner = e->owner;
         chain_links_mark_absent(m->frag, sh);
     }
     if (!n) { free(ent); return 0; }
@@ -2095,6 +3099,9 @@ void openpete_mods_material_chain_sync(void) {
     const unsigned n0 = atomic_load(&s_chain_glslang);
     const Uint64 t0 = SDL_GetTicksNS();  /* clock-guard: wall: sync duration for the log */
     chain_sync_locked();
+    /* A sync that leaves no link job posted or running has read every link
+     * cache it needs: the prefetch is withdrawn (a no-op after the first). */
+    if (atomic_load(&s_links.state) == LINKS_IDLE) link_prefetch_finish();
     const Uint64 dt = SDL_GetTicksNS() - t0;  /* clock-guard: wall: sync duration for the log */
     REG_WR_END();
     OPL_INFO_F("mods", "material composition: member-set sync %.3f ms on the calling thread, %u glslang "

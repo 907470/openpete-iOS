@@ -32,9 +32,11 @@
 
 #include "openpete_fiber.h"  /* openpete_feed_key_now: instrument line labels */
 #include "openpete_env_rows.h"
+#include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "feature_registry.h"
 #include "renderer/orchestrator.h"  /* the canonical-render epoch + producer-camera brackets */
 #include "renderer/moby.h"          /* this feeder's exported entries */
+#include "renderer/late_switch.h"   /* the late switch's verdict and the mobys it deferred */
 #include "renderer/moby_snap.h"     /* the sunk-pickup contact planes */
 #include "renderer/moby_game.h"     /* per-game decoders, classifications and addresses */
 #include "renderer/moby_serial.h"   /* the moby allocator hook */
@@ -2845,7 +2847,7 @@ static void build_moby_record_tr(CPUState* cpu, uint32_t moby, double tr[3]);
 static int moby_record_centre_final(CPUState* cpu, uint32_t moby, uint32_t header, double tr[3]);
 static void moby_canon_mf(CPUState* cpu, const moby_record_t* R, float Mf[3][3]);
 static void moby_centre_census(const char* pass);
-static double moby_record_depth_k(CPUState* cpu, uint32_t moby);
+static double moby_record_depth_k(CPUState* cpu, uint32_t moby, uint32_t header, int tr_z);
 static void moby_sphere_shell_pull(CPUState* cpu, uint32_t moby, uint32_t header,
                                   double depth_k, proj_xy* out, int n);
 
@@ -2897,7 +2899,7 @@ static int moby_project_record(CPUState* cpu, const moby_record_t* R, const floa
     const ngte_view* v = moby_record_view(R->moby);
     double tr[3];
     const double* TR_frac = moby_record_centre(cpu, R, tr);
-    const double depth_k = moby_record_depth_k(cpu, R->moby);
+    const double depth_k = moby_record_depth_k(cpu, R->moby, R->header, R->TR_raw[2]);
     const int n = moby_decode_project(cpu, R->header, R->header_b, R->frame_a, R->frame_b, R->w0,
                                       NULL, 0.0, -1.0, depth_k,
                                       R->TR_raw, TR_frac, R->M, Mf,
@@ -3435,24 +3437,27 @@ static int special_census_on(void) {
  * with their distinct mobys (moby_tint_census).
  * Clears the box count. */
 static void special_census_report(void) {
-    fprintf(stderr, "[moby-special vbl=%u] faces=%ld bit5=%ld(mat0=%ld) bit4=%ld(m=%08X vbl=%u) modes",
+    char line[2048];
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[moby-special vbl=%u] faces=%ld bit5=%ld(mat0=%ld) bit4=%ld(m=%08X vbl=%u) modes",
             openpete_frame, s_cen_faces, s_cen_bit5, s_cen_mat0, s_cen_bit4,
             s_cen_bit4_moby, s_cen_bit4_vbl);
     for (int m = 0; m < 8; m++)
         if (s_cen_mode[m])
-            fprintf(stderr, " %d:%ld(m=%08X vbl=%u)", m, s_cen_mode[m],
+            op_appendf(line, sizeof line, &ln, " %d:%ld(m=%08X vbl=%u)", m, s_cen_mode[m],
                     s_cen_mode_moby[m], s_cen_mode_vbl[m]);
-    fprintf(stderr, " | mats");
+    op_appendf(line, sizeof line, &ln, " | mats");
     for (int i = 0; i < CEN_MATS && s_cen_mat_n[i]; i++)
-        fprintf(stderr, " %08X:%ld", s_cen_mat[i], s_cen_mat_n[i]);
+        op_appendf(line, sizeof line, &ln, " %08X:%ld", s_cen_mat[i], s_cen_mat_n[i]);
     if (s_cen_box_n)
-        fprintf(stderr, " | box=(%.0f,%.0f)-(%.0f,%.0f) n=%d",
+        op_appendf(line, sizeof line, &ln, " | box=(%.0f,%.0f)-(%.0f,%.0f) n=%d",
                 s_cen_bx0, s_cen_by0, s_cen_bx1, s_cen_by1, s_cen_box_n);
-    fprintf(stderr, " | tint=%ld", s_cen_tint);
+    op_appendf(line, sizeof line, &ln, " | tint=%ld", s_cen_tint);
     for (int i = 0; i < CEN_TINT && s_cen_tint_n[i]; i++)
-        fprintf(stderr, " %08X:%ld(mat=%08X vbl=%u)", s_cen_tint_moby[i], s_cen_tint_n[i],
+        op_appendf(line, sizeof line, &ln, " %08X:%ld(mat=%08X vbl=%u)", s_cen_tint_moby[i], s_cen_tint_n[i],
                 s_cen_tint_mat[i], s_cen_tint_vbl[i]);
-    fprintf(stderr, "\n");
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
     s_cen_box_n = 0;
 }
 /** @brief Count one walked face into the special-face census.
@@ -4238,7 +4243,7 @@ static int append_revealed_regular(CPUState* cpu) OP_REQUIRES(sim) {
  * (moby_record_prev_pose). The record carries no live record address, takes
  * the specular face treatment when the moby is shiny, and enters the fade
  * snapshot. A late present (moby_native_late_spawned) emits nothing for a
- * moby new in tick N's capture, whose ZSF4 then reads the near tier 1024.
+ * moby new in tick N's set, whose ZSF4 then reads the near tier 1024.
  * @param cpu The guest CPU state, read only.
  * @param m The Moby address.
  * @param f The moby's record fields under the pass's camera.
@@ -4246,7 +4251,7 @@ static int append_revealed_regular(CPUState* cpu) OP_REQUIRES(sim) {
  * @param zsf4_out Receives the record's ZSF4 verdict, also when the decode yields none.
  * @return The projected vertex count appended, 0 when the decode yields none,
  *         -1 when the decode's own bounds show the moby occluded (occl_confirm). */
-static int reveal_emit_record(CPUState* cpu, uint32_t m, moby_fields* f, int ver_check, int* zsf4_out) OP_REQUIRES_SHARED(sim) {
+static int reveal_emit_record(CPUState* cpu, uint32_t m, moby_fields* f, int ver_check, int* zsf4_out) OP_REQUIRES(sim) {
     *zsf4_out = 1024;
     if (!ver_check && moby_native_late_spawned(m)) return 0;   /* a late present shows tick N-1's set */
     const int off = s_proj_n;
@@ -4269,7 +4274,7 @@ static int reveal_emit_record(CPUState* cpu, uint32_t m, moby_fields* f, int ver
     int dzsf4 = rzsf4;   /* the tier drawn (moby_decode_project); the fade snapshot keeps rzsf4 */
     { uint64_t t0 = tier_dbg_on() ? openpete_phase_now_us() : 0;
       pose_hold_begin(m, f->header, f->header_b, f->frameA, f->frameB, f->w0);
-      const double depth_k = moby_record_depth_k(cpu, m);
+      const double depth_k = moby_record_depth_k(cpu, m, f->header, f->TR_raw[2]);
       got = moby_decode_project(cpu, f->header, f->header_b, f->frameA, f->frameB, f->w0, pd.dprev, pd.dalpha, -1.0, depth_k, f->TR_raw, f->TR_frac, f->M,
                                 (const float (*)[3])f->Mf, &dzsf4, moby_record_view(m), s_proj + s_proj_n, MAX_PROJ - s_proj_n);
       moby_sphere_shell_pull(cpu, m, f->header, depth_k, s_proj + s_proj_n, got);
@@ -4960,6 +4965,34 @@ static int moby_reveal_sector_rejected(CPUState* cpu, uint32_t m) OP_REQUIRES(si
     return terrain_sector_admitted(sec) == 0;
 }
 
+uint32_t moby_live_nearest(CPUState* cpu, const double p[3], double reach) OP_REQUIRES(sim) {
+    const uint32_t stride = game_layout.moby.array_stride;
+    double best = reach * reach;
+    uint32_t pick = 0;
+    int guard = 0;
+    for (uint32_t m = moby_array_head(cpu); stride && m >= 0x80000000u && guard++ < 4096; m += stride) {
+        const uint8_t stt = cpu->read_byte(m + game_layout.moby.state_off);
+        if (stt == (uint8_t)game_layout.moby.state_term) break;
+        if (stt >= 0x80u) continue;
+        double d2 = 0.0;
+        for (uint32_t k = 0; k < 3u; k++) {
+            const double c = (double)(int32_t)cpu->read_word(m + game_layout.moby.pos_off + k * 4u) - p[k];
+            d2 += c * c;
+        }
+        if (d2 <= best) { best = d2; pick = m; }
+    }
+    return pick;
+}
+
+int moby_video_exempt(CPUState* cpu, uint32_t m) OP_REQUIRES(sim) {
+    if (!game_layout.moby.sector_off || !terrain_video_exempt_active()) return 0;
+    const uint32_t sec = cpu->read_byte(m + game_layout.moby.sector_off);
+    if (sec < 0xFEu) return terrain_sector_video_exempt(sec);
+    const uint32_t pos = m + game_layout.moby.pos_off;
+    return terrain_point_video_exempt(cpu, (int32_t)cpu->read_word(pos), (int32_t)cpu->read_word(pos + 4u),
+                                      (int32_t)cpu->read_word(pos + 8u));
+}
+
 /** @brief Applies the reveal clauses to one live moby: the sector predicate, then the widened-view clause, then the extended-LOD or sector-byte clause.
  *
  * A moby whose key sector the --sector-visibility predicate rejects takes no
@@ -5608,6 +5641,82 @@ int moby_player_sort_pull_on(void) {
     return moby_otbias_latch(&s_on, "OPENPETE_PLAYER_SORT_PULL");
 }
 
+int moby_near_band_lift(void) {
+    return openpete_no_lod && openpete_native_lod_translucent_far_active();
+}
+
+int32_t moby_near_band_limit(int32_t limit, int lift) {
+    return limit > 0 && lift ? INT32_MAX : limit;
+}
+
+/* OPENPETE_NEAR_BAND_CENSUS: per walk, the records holding near-band faces,
+ * those the game's test puts inside the band, those the lift alone draws in
+ * the inside form, and the records whose drawn form differs from the same
+ * kind's previous walk (matched by Moby address). Written by the sim thread
+ * alone: both walks call it from their serial part. */
+#define NB_CENSUS_MAX 1024
+typedef struct {
+    uint32_t moby[NB_CENSUS_MAX];
+    uint8_t  form[NB_CENSUS_MAX];   /* 1 the inside form drawn, 0 the outside */
+    int      n;
+} nb_list_t;
+static nb_list_t s_nb_prev[2] OP_GUARDED_BY(sim), s_nb_cur OP_GUARDED_BY(sim);
+static int s_nb_kind OP_GUARDED_BY(sim), s_nb_band OP_GUARDED_BY(sim), s_nb_near OP_GUARDED_BY(sim),
+           s_nb_lifted OP_GUARDED_BY(sim), s_nb_flips OP_GUARDED_BY(sim);
+
+/** @brief The drawn form a list holds for a moby: 1 inside, 0 outside, -1 when the list does not hold it.
+ * @param L The list.
+ * @param moby The Moby address.
+ * @return The form, or -1. */
+static int moby_near_band_prev_form(const nb_list_t* L, uint32_t moby) {
+    for (int i = 0; i < L->n; i++) if (L->moby[i] == moby) return L->form[i];
+    return -1;
+}
+
+int moby_near_band_census_on(void) {
+    static _Atomic(int) s = -1;
+    if (s < 0) { const char* e = op_envrow_get("OPENPETE_NEAR_BAND_CENSUS");
+        s = (e && *e && *e != '0') ? (*e == '2' || *e == '3' ? *e - '0' : 1) : 0; }
+    return s;
+}
+
+void moby_near_band_census_begin(int kind) OP_REQUIRES(sim) {
+    if (!moby_near_band_census_on()) return;
+    s_nb_kind = kind ? 1 : 0;
+    s_nb_cur.n = 0;
+    s_nb_band = s_nb_near = s_nb_lifted = s_nb_flips = 0;
+}
+
+void moby_near_band_census_rec(uint32_t moby, int cls, double trz, double sx, double sy,
+                               int game_near, int drawn_near) OP_REQUIRES(sim) {
+    s_nb_band++;
+    s_nb_near += game_near;
+    s_nb_lifted += drawn_near && !game_near;
+    if (moby_near_band_census_on() == 3)
+        fprintf(stderr, "[near-band-rec] key=%u kind=%d moby=%08X cls=%d trz=%.1f screen=(%.0f,%.0f) game=%d drawn=%d\n",
+                openpete_feed_key_now(), s_nb_kind, moby, cls, trz, sx, sy, game_near, drawn_near);
+    const int was = moby_near_band_prev_form(&s_nb_prev[s_nb_kind], moby);
+    if (was >= 0 && was != drawn_near) {
+        s_nb_flips++;
+        if (moby_near_band_census_on() >= 2)
+            fprintf(stderr, "[near-band-flip] key=%u kind=%d moby=%08X cls=%d trz=%.1f screen=(%.0f,%.0f) %s\n",
+                    openpete_feed_key_now(), s_nb_kind, moby, cls, trz, sx, sy,
+                    drawn_near ? "far->near" : "near->far");
+    }
+    if (s_nb_cur.n < NB_CENSUS_MAX) {
+        s_nb_cur.moby[s_nb_cur.n] = moby;
+        s_nb_cur.form[s_nb_cur.n] = (uint8_t)(drawn_near != 0);
+        s_nb_cur.n++;
+    }
+}
+
+void moby_near_band_census_end(void) OP_REQUIRES(sim) {
+    if (!moby_near_band_census_on()) return;
+    fprintf(stderr, "[near-band] key=%u kind=%d band=%d near=%d lifted=%d flips=%d\n",
+            openpete_feed_key_now(), s_nb_kind, s_nb_band, s_nb_near, s_nb_lifted, s_nb_flips);
+    s_nb_prev[s_nb_kind] = s_nb_cur;
+}
+
 int moby_abr_blend(int abr) {
     return ngte_abr_blend(abr, NGTE_ABR_EXACT);
 }
@@ -5948,14 +6057,17 @@ static void mnear_store(uint32_t moby, uint32_t fkey, const proj_xy* const p[3],
     if (!r) return;
     if ((unsigned long)s_mnear_at == s_mnear_key && s_mnear_at > 1 &&
         (p[0]->unr | p[1]->unr | p[2]->unr)) {
-        fprintf(stderr, "[mnear-face key=%u] ext=%d moby=%08X fkey=%08X tex=%d tp=(%d,%d) clut=(%d,%d) bpp=%d blend=%d",
+        char line[1024];
+        size_t ln = 0;
+        op_appendf(line, sizeof line, &ln, "[mnear-face key=%u] ext=%d moby=%08X fkey=%08X tex=%d tp=(%d,%d) clut=(%d,%d) bpp=%d blend=%d",
                 s_mnear_key, s_mnear_ext, moby, fkey, m->tex, m->tpx, m->tpy, m->clx, m->cly,
                 m->bpp, m->blend);
         for (int k = 0; k < 3; k++)
-            fprintf(stderr, " v%d=(%.1f,%.1f w=%.2f vz=%.1f uv=%.2f,%.2f c=%06X unr=%d)", k,
+            op_appendf(line, sizeof line, &ln, " v%d=(%.1f,%.1f w=%.2f vz=%.1f uv=%.2f,%.2f c=%06X unr=%d)", k,
                     p[k]->sx, p[k]->sy, p[k]->tvz, p[k]->vz, uv[k][0], uv[k][1],
                     col[k] & 0xFFFFFFu, p[k]->unr);
-        fputc('\n', stderr);
+        op_appendf(line, sizeof line, &ln, "\n");
+        fprintf(stderr, "%s", line);
     }
     double e = 0.0;
     for (int k = 0; k < 3; k++) {
@@ -6209,11 +6321,14 @@ static void mnear_sel_count(mnear_row_t* r, const proj_xy* const v[4], unsigned 
         const int vis = mnear_tri_visible(t);
         if (lost) { r->lost++; r->lostvis += vis; } else { r->back++; r->backvis += vis; }
         if (s_mnear_at < 2 || (unsigned long)s_mnear_at != s_mnear_key || !vis) continue;
-        fprintf(stderr, "[mnear-sel key=%u] kind=%s moby=%08X ext=%d view=(%.3f,%.3f,%.3f) n=%d",
+        char line[512];
+        size_t ln = 0;
+        op_appendf(line, sizeof line, &ln, "[mnear-sel key=%u] kind=%s moby=%08X ext=%d view=(%.3f,%.3f,%.3f) n=%d",
                 s_mnear_key, lost ? "lost" : "back", r->moby,
                 moby_pinned_extent(t), s_view.xlo, s_view.xhi, 2.0 * s_view.ofy, n);
-        for (int k = 0; k < n; k++) fprintf(stderr, " (%.2f,%.2f)", xy[k][0], xy[k][1]);
-        fputc('\n', stderr);
+        for (int k = 0; k < n; k++) op_appendf(line, sizeof line, &ln, " (%.2f,%.2f)", xy[k][0], xy[k][1]);
+        op_appendf(line, sizeof line, &ln, "\n");
+        fprintf(stderr, "%s", line);
     }
 }
 
@@ -9282,11 +9397,14 @@ static void class_colour_tally_add(class_colour_tally_t* t, uint16_t cls, uint32
  * @param t The tally. */
 static void class_colour_tally_report(const class_colour_tally_t* t) {
     if (t->cls < 0) return;
-    fprintf(stderr, "[moby-walk-class %s vbl=%u cls=%03X] pairedVerts=%ld exact=%ld |",
+    char line[512];
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[moby-walk-class %s vbl=%u cls=%03X] pairedVerts=%ld exact=%ld |",
             s_cur_mat, openpete_frame, t->cls, t->n, t->exact);
     for (int q = 0; q < t->np; q++)
-        fprintf(stderr, " %06X->%06X:%ld", t->w[q], t->p[q], t->k[q]);
-    fprintf(stderr, "\n");
+        op_appendf(line, sizeof line, &ln, " %06X->%06X:%ld", t->w[q], t->p[q], t->k[q]);
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
 }
 
 /* One moby's walk-triangle precision under OPENPETE_MOBY_VERIFY_MOBY=<hex
@@ -9445,12 +9563,15 @@ static const int* compare_walk_vs_prims(void) {
                     if (s_gte[pi].x[k] >= px0 && s_gte[pi].x[k] <= px1 &&
                         s_gte[pi].y[k] >= py0 && s_gte[pi].y[k] <= py1) in = 1;
                 if (!in) continue;
-                fprintf(stderr, "  [pbox vbl=%u] code=%02X tex=%d clut=%04X tpage=%04X", openpete_frame,
+                char line[512];
+                size_t ln = 0;
+                op_appendf(line, sizeof line, &ln, "  [pbox vbl=%u] code=%02X tex=%d clut=%04X tpage=%04X", openpete_frame,
                         s_gte[pi].code, s_gte[pi].textured, s_gte[pi].clut & 0xFFFFu, s_gte[pi].tpage & 0xFFFFu);
                 for (int k = 0; k < s_gte[pi].nv; k++)
-                    fprintf(stderr, " (%.0f,%.0f)%06X[%d,%d]", s_gte[pi].x[k], s_gte[pi].y[k],
+                    op_appendf(line, sizeof line, &ln, " (%.0f,%.0f)%06X[%d,%d]", s_gte[pi].x[k], s_gte[pi].y[k],
                             s_gte[pi].rgb[k] & 0xFFFFFFu, s_gte[pi].u[k], s_gte[pi].v[k]);
-                fprintf(stderr, "\n");
+                op_appendf(line, sizeof line, &ln, "\n");
+                fprintf(stderr, "%s", line);
             }
         }
     }
@@ -9475,15 +9596,18 @@ static const int* compare_walk_vs_prims(void) {
                     if (w->v[k].sx >= wx0 && w->v[k].sx <= wx1 &&
                         w->v[k].sy >= wy0 && w->v[k].sy <= wy1) in = 1;
                 if (!in) continue;
-                fprintf(stderr, "  [wbox vbl=%u] m=%08X k=%08X tex=%d tp=(%d,%d) clut=(%d,%d) bpp=%d blend=%d spec=%u",
+                char line[512];
+                size_t ln = 0;
+                op_appendf(line, sizeof line, &ln, "  [wbox vbl=%u] m=%08X k=%08X tex=%d tp=(%d,%d) clut=(%d,%d) bpp=%d blend=%d spec=%u",
                         openpete_frame, s_wtri_moby[wi], s_wtri_fkey[wi], w->textured,
                         w->tpage_x, w->tpage_y, w->clut_x, w->clut_y, w->bpp, w->blend,
                         (unsigned)s_wtri_special[wi]);
                 for (int k = 0; k < 3; k++)
-                    fprintf(stderr, " (%.2f,%.2f)%06X[%.2f,%.2f]{%.1f,%.1f,%.1f}",
+                    op_appendf(line, sizeof line, &ln, " (%.2f,%.2f)%06X[%.2f,%.2f]{%.1f,%.1f,%.1f}",
                             w->v[k].sx, w->v[k].sy, w->v[k].rgb & 0xFFFFFFu,
                             w->v[k].u, w->v[k].v, w->v[k].ex, w->v[k].ey, w->v[k].ez);
-                fprintf(stderr, "\n");
+                op_appendf(line, sizeof line, &ln, "\n");
+                fprintf(stderr, "%s", line);
             }
         }
     }
@@ -12433,18 +12557,20 @@ static void moby_tri_debug(void) {
         float cx = (w->v[0].sx + w->v[1].sx + w->v[2].sx) / 3.0f;
         float cy = (w->v[0].sy + w->v[1].sy + w->v[2].sy) / 3.0f;
         if (cx < tx0 || cx > tx1 || cy < ty0 || cy > ty1) continue;
-        fprintf(stderr, "[mtri] vbl=%u i=%d m=%08X k=%08X tex=%d tp=%d,%d cl=%d,%d bl=%d fr=%d ui=%d "
+        char line[1024];
+        size_t ln = 0;
+        op_appendf(line, sizeof line, &ln, "[mtri] vbl=%u i=%d m=%08X k=%08X tex=%d tp=%d,%d cl=%d,%d bl=%d fr=%d ui=%d "
                         "dofs=%d mg=%d ct=%d rk=%d bk=%d",
                 openpete_frame, i, s_wtri_moby[i], s_wtri_fkey[i], w->textured,
                 w->tpage_x, w->tpage_y, w->clut_x, w->clut_y, w->blend,
                 s_wtri_front[i], s_wtri_ui[i], s_wtri_dofs[i], s_wtri_mangle[i],
                 (int)s_wtri_contest[i], s_nrank[i], s_wtri_otk[i]);
         for (int k = 0; k < 3; k++)
-            fprintf(stderr, " v%d=%.2f,%.2f,%.1f,%.1f,%.2f,%.2f,%06X", k,
+            op_appendf(line, sizeof line, &ln, " v%d=%.2f,%.2f,%.1f,%.1f,%.2f,%.2f,%06X", k,
                     w->v[k].sx, w->v[k].sy, w->v[k].vz, w->v[k].tvz,
                     w->v[k].u, w->v[k].v, w->v[k].rgb & 0xFFFFFF);
-        fprintf(stderr, " ck=%.1f", moby_tri_contest_key(i, 0));
-        fputc('\n', stderr);
+        op_appendf(line, sizeof line, &ln, " ck=%.1f\n", moby_tri_contest_key(i, 0));
+        fprintf(stderr, "%s", line);
     }
 }
 
@@ -12536,17 +12662,18 @@ static int moby_class_true_depth(uint16_t cls, uint32_t stbit) {
 
 /** @brief Report whether a moby class draws by the game's key order against terrain.
  *
- * The class is game_layout.moby.key_order (Spyro 3's sub-area door effect,
- * whose stars and swirl lie behind the door's terrain plate in true depth
- * and sort in front of it by key) under its game.state values. Its keyed
- * faces mark the actor key image, and a terrain fragment keyed behind the
- * marked key yields the pixel.
+ * The class is named by an entry of game_layout.moby.key_order whose
+ * game.state values hold this walk's state (moby_cls_state_match): a class
+ * that lies behind terrain in true depth and sorts in front of it by key.
+ * Its keyed faces mark the actor key image, and a terrain fragment keyed
+ * behind the marked key yields the pixel.
  * @param cls The moby's m_Class.
  * @param stbit moby_walk_state_bit for this walk.
- * @return 1 for that class, 0 otherwise or when the game names none. */
+ * @return 1 for a listed class, 0 otherwise. */
 static int moby_class_draws_by_key(uint16_t cls, uint32_t stbit) {
-    return game_layout.moby.key_order.cls != 0u &&
-           moby_cls_state_match(&game_layout.moby.key_order, cls, stbit);
+    for (int k = 0; k < game_layout.moby.key_order_n; k++)
+        if (moby_cls_state_match(&game_layout.moby.key_order[k], cls, stbit)) return 1;
+    return 0;
 }
 
 /** @brief The state byte (game_layout.moby.state_off) the terrain-order entry tests, read from guest memory once per moby run of a push.
@@ -12993,17 +13120,20 @@ static void moby_snap_collect(const moby_rank_ordinals_t* rord) OP_REQUIRES_SHAR
 
 /* One world bucket's splice state in the current scene: the moby whose
  * faces the emit last stamped in it, that moby's ordinal, the count of
- * mobys seen, and the newest kept face of the bucket (s_tie_face, -1 for
+ * mobys seen, the newest kept face of the bucket (s_tie_face, -1 for none)
+ * and the newest of its faces the cell index lists apart (wide, -1 for
  * none). stamp is the scene epoch + 1, so a zeroed entry is stale. */
-typedef struct { unsigned stamp; uint32_t moby; uint8_t ord, n; int16_t head; } moby_tie_bucket_t;
+typedef struct { unsigned stamp; uint32_t moby; uint16_t ord, n; int16_t head, wide; } moby_tie_bucket_t;
 static moby_tie_bucket_t s_tie_bk[MOBY_TIE_BUCKETS];
 
 /* A keyed face kept for the coincidence test: its moby, the previous kept
- * face of its bucket, its screen vertices and their keys (ordering view-Z
- * less 128 x m_DepthOffset), its screen box, and the plane of its
- * reciprocal ordering view-Z over the screen (iz = a sx + b sy + c). */
+ * face of its bucket (next) and of its bucket's wide list (wnext), its
+ * world bucket (bk), its screen vertices and
+ * their keys (ordering view-Z less 128 x m_DepthOffset), its screen box,
+ * and the plane of its reciprocal ordering view-Z over the screen
+ * (iz = a sx + b sy + c). */
 typedef struct {
-    uint32_t moby; int16_t next;
+    uint32_t moby; int16_t next, wnext, bk;
     float x[3], y[3], k[3];
     float x0, x1, y0, y1;
     double a, b, c, dofs_key;
@@ -13036,10 +13166,13 @@ static int moby_tie_ordinal(int i) OP_REQUIRES_SHARED(sim) {
     if (b < 0 || b >= MOBY_TIE_BUCKETS || moby_walk_tri_host_added(mob)) return 0;
     const unsigned stamp = openpete_native_scene_epoch() + 1u;
     moby_tie_bucket_t* e = &s_tie_bk[b];
-    if (e->stamp != stamp) { e->stamp = stamp; e->moby = mob; e->ord = 0; e->n = 1; e->head = -1; return 0; }
+    if (e->stamp != stamp) {
+        e->stamp = stamp; e->moby = mob; e->ord = 0; e->n = 1; e->head = -1; e->wide = -1;
+        return 0;
+    }
     if (e->moby != mob) {
         e->moby = mob;
-        e->ord = e->n < MOBY_TIE_MAX_ORD ? e->n : MOBY_TIE_MAX_ORD;
+        e->ord = (uint16_t)(e->n < MOBY_TIE_MAX_ORD ? e->n : MOBY_TIE_MAX_ORD);
         if (e->n < MOBY_TIE_MAX_ORD) e->n++;
     }
     return e->ord;
@@ -13055,6 +13188,7 @@ static int moby_tie_ordinal(int i) OP_REQUIRES_SHARED(sim) {
 static void moby_tie_face_fill(int i, moby_tie_face_t* f) {
     const ntri_t* w = &s_wtri[i];
     f->moby = s_wtri_moby[i];
+    f->wnext = -1;
     f->dofs_key = OPENPETE_OT_SLOT_WORLD * (double)s_wtri_dofs[i];
     double iz[3];
     for (int k = 0; k < 3; k++) {
@@ -13096,31 +13230,255 @@ static int moby_tie_face_on(const moby_tie_face_t* f, const moby_tie_face_t* g) 
     return 1;
 }
 
+/* The screen-cell index of the kept faces, which bounds the faces a search
+ * tests. moby_tie_face_on accepts a pair only when their screen boxes
+ * overlap, bounds included; two such boxes share a screen point, and the
+ * cell holding that point lies in both boxes' cell ranges, because the map
+ * from a coordinate to its cell (moby_tie_cell) is monotone, at the clamp
+ * of the window and for an infinite coordinate too. A search that tests
+ * every face listed in the cells of its own range, and every face of its
+ * bucket's wide list, therefore tests every face moby_tie_face_on can
+ * accept, and the verdict is the bucket walk's. A slot (s_tie_slot, open
+ * addressing on world bucket and cell, stamped per scene) heads the chain
+ * of nodes (s_tie_node) of one cell of one bucket; a probe stops at the
+ * first slot of its key or of another scene, so a lookup finds the slot an
+ * insert of that key took. A face whose box has a NaN bound or spans more
+ * than MOBY_TIE_SPAN cells, or that meets a full probe run or node pool,
+ * goes on its bucket's wide list, which every search walks; a searching
+ * face whose box is of that kind walks its bucket's whole list. A face of
+ * zero plane, which no test accepts, is indexed nowhere. A face listed in
+ * several cells of a search's range is tested in each; a repeated test
+ * repeats its verdict. The newest run of kept
+ * faces of one moby (s_tie_pend on) enters the index when a face of
+ * another moby is kept: every face the index lacks at a search is then of
+ * the searching face's moby, which the test rejects. */
+#define MOBY_TIE_CELL_LO   (-512.0f)  /* screen coordinate of the window's first cell */
+#define MOBY_TIE_CELL_INV  0.25f      /* cells per screen pixel: 4-pixel cells */
+#define MOBY_TIE_CELLS     512        /* cells per axis; the window spans [-512, 1536) */
+#define MOBY_TIE_SPAN      64         /* most cells a face is listed in */
+#define MOBY_TIE_SLOT_BITS 14
+#define MOBY_TIE_SLOTS     (1 << MOBY_TIE_SLOT_BITS)
+#define MOBY_TIE_PROBES    32         /* slots a probe run visits */
+#define MOBY_TIE_NODES     0x7FFF     /* node pool per scene, int16 links */
+
+/* An index slot: its scene stamp, its key (world bucket, cell row, cell
+ * column) and its newest node. An index node: a kept face and the next
+ * node of its cell. */
+typedef struct { unsigned stamp; uint32_t key; int16_t head; } moby_tie_slot_t;
+typedef struct { int16_t face, next; } moby_tie_node_t;
+static moby_tie_slot_t s_tie_slot[MOBY_TIE_SLOTS] OP_GUARDED_BY(sim);
+static moby_tie_node_t s_tie_node[MOBY_TIE_NODES] OP_GUARDED_BY(sim);
+static int s_tie_node_n OP_GUARDED_BY(sim);
+static int s_tie_pend OP_GUARDED_BY(sim);   /* first kept face of the newest one-moby run */
+static long s_tie_visits OP_GUARDED_BY(sim);   /* faces a search tested, for OPENPETE_MOBY_TIE_CENSUS */
+
+/** @brief The index cell of a screen coordinate, clamped to the window: monotone non-decreasing in v.
+ * @param v The coordinate, not NaN.
+ * @return The cell, 0 to MOBY_TIE_CELLS - 1. */
+static int moby_tie_cell(float v) {
+    const float c = (v - MOBY_TIE_CELL_LO) * MOBY_TIE_CELL_INV;
+    if (!(c > 0.0f)) return 0;
+    if (c >= (float)(MOBY_TIE_CELLS - 1)) return MOBY_TIE_CELLS - 1;
+    return (int)c;
+}
+
+/** @brief A kept face's cell range and its cell count, 0 when a box bound is NaN or the count passes MOBY_TIE_SPAN.
+ * @param f The face.
+ * @param r Receives the first and last column, then the first and last row.
+ * @return The cell count, or 0 for a face the index lists apart. */
+static int moby_tie_box_cells(const moby_tie_face_t* f, int r[4]) {
+    if (isnan(f->x0) || isnan(f->x1) || isnan(f->y0) || isnan(f->y1)) return 0;
+    r[0] = moby_tie_cell(f->x0); r[1] = moby_tie_cell(f->x1);
+    r[2] = moby_tie_cell(f->y0); r[3] = moby_tie_cell(f->y1);
+    const int n = (r[1] - r[0] + 1) * (r[3] - r[2] + 1);
+    return n <= MOBY_TIE_SPAN ? n : 0;
+}
+
+/** @brief The index slot of one cell of world bucket b in this scene, taken when make is set and the key has none.
+ * @param b The world bucket.
+ * @param cx The cell column.
+ * @param cy The cell row.
+ * @param stamp The scene epoch + 1.
+ * @param make Nonzero to take a free slot for the key.
+ * @return The slot, or NULL when the key has none (make 0) or the probe run is full. */
+static moby_tie_slot_t* moby_tie_slot(int b, int cx, int cy, unsigned stamp, int make) {
+    const uint32_t key = (uint32_t)b << 18 | (uint32_t)cy << 9 | (uint32_t)cx;
+    uint32_t h = (key * 0x9E3779B1u) >> (32 - MOBY_TIE_SLOT_BITS);
+    for (int p = 0; p < MOBY_TIE_PROBES; p++, h = (h + 1u) & (MOBY_TIE_SLOTS - 1)) {
+        moby_tie_slot_t* s = &s_tie_slot[h];
+        if (s->stamp == stamp && s->key == key) return s;
+        if (s->stamp == stamp) continue;
+        if (!make) return NULL;
+        s->stamp = stamp; s->key = key; s->head = -1;
+        return s;
+    }
+    return NULL;
+}
+
+/** @brief List kept face fi in the cells of its screen box in its world bucket, or on the bucket's wide list.
+ * @param fi The kept face.
+ * @param stamp The scene epoch + 1. */
+static void moby_tie_index(int fi, unsigned stamp) OP_REQUIRES(sim) {
+    moby_tie_face_t* f = &s_tie_face[fi];
+    const int b = f->bk;
+    if (f->a == 0.0 && f->b == 0.0 && f->c == 0.0) return;
+    int r[4] = { 0, 0, 0, 0 };
+    const int n = moby_tie_box_cells(f, r);
+    int wide = n == 0 || s_tie_node_n + n > MOBY_TIE_NODES;
+    for (int cy = r[2]; !wide && cy <= r[3]; cy++)
+        for (int cx = r[0]; !wide && cx <= r[1]; cx++) {
+            moby_tie_slot_t* s = moby_tie_slot(b, cx, cy, stamp, 1);
+            if (!s) { wide = 1; break; }
+            s_tie_node[s_tie_node_n] = (moby_tie_node_t){ (int16_t)fi, s->head };
+            s->head = (int16_t)s_tie_node_n++;
+        }
+    if (wide) { f->wnext = s_tie_bk[b].wide; s_tie_bk[b].wide = (int16_t)fi; }
+}
+
+/** @brief Whether face f coincides with kept face j of another moby.
+ * @param f The searching face.
+ * @param j A kept face of f's bucket.
+ * @return 1 when f coincides with j, else 0. */
+static int moby_tie_try(const moby_tie_face_t* f, int j) OP_REQUIRES(sim) {
+    const moby_tie_face_t* g = &s_tie_face[j];
+    s_tie_visits++;
+    return g->moby != f->moby && moby_tie_face_on(f, g);
+}
+
+/** @brief Whether face f coincides with another moby's face on the bucket list from kept face j on.
+ * @param f The searching face.
+ * @param j The first kept face to test, -1 for none.
+ * @return 1 on a match, else 0. */
+static int moby_tie_scan(const moby_tie_face_t* f, int j) OP_REQUIRES(sim) {
+    for (; j >= 0; j = s_tie_face[j].next)
+        if (moby_tie_try(f, j)) return 1;
+    return 0;
+}
+
+/** @brief Whether face f coincides with another moby's kept face of world bucket b, testing the faces of its cells and the wide list.
+ * @param f The searching face, not yet kept.
+ * @param b Its world bucket.
+ * @param stamp The scene epoch + 1.
+ * @return 1 on a match, else 0. */
+static int moby_tie_search(const moby_tie_face_t* f, int b, unsigned stamp) OP_REQUIRES(sim) {
+    int r[4] = { 0, 0, 0, 0 };
+    if (moby_tie_box_cells(f, r) == 0) return moby_tie_scan(f, s_tie_bk[b].head);
+    for (int j = s_tie_bk[b].wide; j >= 0; j = s_tie_face[j].wnext)
+        if (moby_tie_try(f, j)) return 1;
+    for (int cy = r[2]; cy <= r[3]; cy++)
+        for (int cx = r[0]; cx <= r[1]; cx++) {
+            const moby_tie_slot_t* s = moby_tie_slot(b, cx, cy, stamp, 0);
+            for (int n = s ? s->head : -1; n >= 0; n = s_tie_node[n].next)
+                if (moby_tie_try(f, s_tie_node[n].face)) return 1;
+        }
+    return 0;
+}
+
+static int s_tie_census OP_GUARDED_BY(sim) = -1;   /* OPENPETE_MOBY_TIE_CENSUS, -1 until read */
+
 /** @brief Keep walk triangle i for the coincidence test and report whether it coincides with a kept face of another moby in world bucket b.
  *
  * The kept faces of bucket b all precede i in the scene's emit order, so a
  * match belongs to a record spliced into b before i's. A face of ordinal 0
  * is of the first moby to reach b in the scene, so every kept face of b is
- * its own moby's and the walk would reject each: it is kept without the walk
- * and reports no match. The store
- * runs per scene (openpete_native_scene_epoch); a face past MOBY_TIE_FACES
- * is not kept and reports no match.
+ * its own moby's and the search would reject each: it is kept without the
+ * search and reports no match. The store runs per scene
+ * (openpete_native_scene_epoch); a face past MOBY_TIE_FACES is not kept and
+ * reports no match. Census mode 3 searches by the bucket walk in place of
+ * the cell index, the census's control for the index's visit count.
  * @param i Walk triangle index.
  * @param b Its world bucket, whose s_tie_bk entry moby_tie_ordinal stamped for this scene.
  * @param ord Its splice ordinal (moby_tie_ordinal).
  * @return 1 when i coincides with an earlier record's face of b, else 0. */
-static int moby_tie_coincident(int i, int b, int ord) OP_REQUIRES_SHARED(sim) {
+static int moby_tie_keep(int i, int b, int ord) OP_REQUIRES(sim) {
     const unsigned stamp = openpete_native_scene_epoch() + 1u;
-    if (s_tie_face_stamp != stamp) { s_tie_face_stamp = stamp; s_tie_face_n = 0; }
+    if (s_tie_face_stamp != stamp) {
+        s_tie_face_stamp = stamp; s_tie_face_n = 0; s_tie_node_n = 0; s_tie_pend = 0;
+    }
     if (s_tie_face_n >= MOBY_TIE_FACES) return 0;
-    moby_tie_face_t* f = &s_tie_face[s_tie_face_n];
+    const int fi = s_tie_face_n++;
+    moby_tie_face_t* f = &s_tie_face[fi];
     moby_tie_face_fill(i, f);
-    int hit = 0;
-    for (int j = ord > 0 ? s_tie_bk[b].head : -1; j >= 0 && !hit; j = s_tie_face[j].next)
-        hit = s_tie_face[j].moby != f->moby && moby_tie_face_on(f, &s_tie_face[j]);
+    f->bk = (int16_t)b;
+    if (s_tie_pend < fi && s_tie_face[s_tie_pend].moby != f->moby) {
+        for (; s_tie_pend < fi; s_tie_pend++) moby_tie_index(s_tie_pend, stamp);
+    }
+    const int walk = s_tie_census == 3;
+    const int hit = ord > 0 && (walk ? moby_tie_scan(f, s_tie_bk[b].head) : moby_tie_search(f, b, stamp));
     f->next = s_tie_bk[b].head;
-    s_tie_bk[b].head = (int16_t)s_tie_face_n++;
+    s_tie_bk[b].head = (int16_t)fi;
     return hit;
+}
+
+/** @brief OPENPETE_MOBY_TIE_CENSUS, read once: 0 off, 1 count, 2 count and check each verdict against the bucket walk, 3 count the bucket walk as the search.
+ * @return The mode. */
+static int moby_tie_census_mode(void) OP_REQUIRES(sim) {
+    if (s_tie_census < 0) { const char* e = op_envrow_get("OPENPETE_MOBY_TIE_CENSUS"); s_tie_census = e && *e ? atoi(e) : 0; }
+    return s_tie_census;
+}
+
+/* The census window's sums, flushed every 30 scenes. */
+static struct {
+    unsigned stamp;
+    long scenes, faces, visits, hits, capped, mismatch, max_visits, scene_visits;
+    uint64_t ns, ns_clock;   /* keep time, and the clock read's own time (the bias in ns) */
+} s_tie_cen OP_GUARDED_BY(sim);
+
+/** @brief Close the census's current scene, and print and clear the window once it holds 30 scenes. */
+static void moby_tie_census_scene(void) OP_REQUIRES(sim) {
+    if (s_tie_cen.scene_visits > s_tie_cen.max_visits) s_tie_cen.max_visits = s_tie_cen.scene_visits;
+    s_tie_cen.scene_visits = 0;
+    if (++s_tie_cen.scenes < 30) return;
+    const double n = (double)s_tie_cen.scenes;
+    fprintf(stderr, "[moby-tie-census openpete_frame=%u] scenes=%ld faces=%.1f visits=%.1f max_visits=%ld hits=%.2f "
+            "capped=%.1f us=%.2f clock_us=%.2f mismatch=%ld\n", openpete_frame, s_tie_cen.scenes, s_tie_cen.faces / n,
+            s_tie_cen.visits / n, s_tie_cen.max_visits, s_tie_cen.hits / n, s_tie_cen.capped / n,
+            (double)s_tie_cen.ns / 1000.0 / n, (double)s_tie_cen.ns_clock / 1000.0 / n, s_tie_cen.mismatch);
+    const unsigned stamp = s_tie_cen.stamp;
+    memset(&s_tie_cen, 0, sizeof s_tie_cen);
+    s_tie_cen.stamp = stamp;
+}
+
+/** @brief moby_tie_keep under the census: count its faces, visits, matches and time; in mode 2 check its verdict against the bucket walk.
+ * @param i Walk triangle index.
+ * @param b Its world bucket.
+ * @param ord Its splice ordinal.
+ * @return moby_tie_keep's verdict. */
+static int moby_tie_census_keep(int i, int b, int ord) OP_REQUIRES(sim) {
+    const unsigned stamp = openpete_native_scene_epoch() + 1u;
+    if (s_tie_cen.stamp != stamp) {
+        if (s_tie_cen.stamp) moby_tie_census_scene();
+        s_tie_cen.stamp = stamp;
+    }
+    const long v0 = s_tie_visits;
+    const int n0 = s_tie_face_stamp == stamp ? s_tie_face_n : 0;
+    struct timespec ta, tb, tc;
+    clock_gettime(CLOCK_MONOTONIC, &ta);
+    const int hit = moby_tie_keep(i, b, ord);
+    clock_gettime(CLOCK_MONOTONIC, &tb);
+    clock_gettime(CLOCK_MONOTONIC, &tc);
+    s_tie_cen.ns += (uint64_t)((tb.tv_sec - ta.tv_sec) * 1000000000L + (tb.tv_nsec - ta.tv_nsec));
+    s_tie_cen.ns_clock += (uint64_t)((tc.tv_sec - tb.tv_sec) * 1000000000L + (tc.tv_nsec - tb.tv_nsec));
+    s_tie_cen.visits += s_tie_visits - v0;
+    s_tie_cen.scene_visits += s_tie_visits - v0;
+    s_tie_cen.hits += hit;
+    if (s_tie_face_n == n0) { s_tie_cen.capped++; return hit; }
+    s_tie_cen.faces++;
+    if (moby_tie_census_mode() >= 2) {
+        const moby_tie_face_t* f = &s_tie_face[n0];
+        s_tie_cen.mismatch += (ord > 0 && moby_tie_scan(f, f->next)) != hit;
+    }
+    return hit;
+}
+
+/** @brief Keep walk triangle i for the coincidence test and report whether it coincides with a kept face of another moby in world bucket b (moby_tie_keep).
+ * @param i Walk triangle index.
+ * @param b Its world bucket, whose s_tie_bk entry moby_tie_ordinal stamped for this scene.
+ * @param ord Its splice ordinal (moby_tie_ordinal).
+ * @return 1 when i coincides with an earlier record's face of b, else 0. */
+static int moby_tie_coincident(int i, int b, int ord) OP_REQUIRES(sim) {
+    if (moby_tie_census_mode()) return moby_tie_census_keep(i, b, ord);
+    return moby_tie_keep(i, b, ord);
 }
 
 /** @brief The tie pull of walk triangle i in steps: its splice ordinal when it coincides with an earlier record's face of its world bucket, else 0.
@@ -13130,7 +13488,7 @@ static int moby_tie_coincident(int i, int b, int ord) OP_REQUIRES_SHARED(sim) {
  * state (moby_tie_ordinal) and is kept for the faces after it.
  * @param i Walk triangle index.
  * @return The pull in MOBY_TIE_STEP units, 0 to MOBY_TIE_MAX_ORD. */
-static int moby_tie_pull(int i) OP_REQUIRES_SHARED(sim) {
+static int moby_tie_pull(int i) OP_REQUIRES(sim) {
     const int ord = moby_tie_ordinal(i);
     const int b = s_wtri_wbk[i];
     if (b < 0 || b >= MOBY_TIE_BUCKETS || moby_walk_tri_host_added(s_wtri_moby[i])) return 0;
@@ -13449,7 +13807,7 @@ static int moby_emit_face(const moby_emit_env_t* E, const moby_emit_run_t* R, in
  * @param rord The walk's ranked-moby ordinals.
  * @param t The face's triangle, as built or as stored; NULL for a dropped face. */
 static void moby_emit_commit_face(int i, uint8_t flags, int rank, moby_rank_ordinals_t* rord,
-                                  openpete_scene_tri* t) OP_REQUIRES_SHARED(sim) {
+                                  openpete_scene_tri* t) OP_REQUIRES(sim) {
     if (flags & MEF_TIE) {
         const int pull = moby_tie_pull(i);   /* advances the bucket's splice state: once */
         if (t) {
@@ -13588,13 +13946,14 @@ static long push_fanout_min(void) {
 }
 
 /** @brief Resolve every lazily read environment switch the face emit reads, so the workers read only settled values. */
-static void moby_emit_latch(void) {
+static void moby_emit_latch(void) OP_REQUIRES(sim) {
     (void)moby_face_key_on();
     (void)moby_world_key_on();
     (void)moby_terrain_order_on();
     (void)openpete_mobyrank_on();
     (void)moby_class_is_prop(0u);
     (void)moby_td_census_on();
+    (void)moby_tie_census_mode();
 }
 
 /** @brief Whether this walk's emit fans out: on, not the first emit of the run, no instrument that counts per face in emit order, the face and run bounds met.
@@ -13611,7 +13970,7 @@ static void moby_emit_latch(void) {
  * 397 against 196. The crossover is near 4,800 faces; OPENPETE_MOBY_PUSH_FANOUT_MIN
  * re-derives it on another machine.
  * @return The worker count to fan out over, or 0 for the serial emit. */
-static int moby_emit_fanout_workers(void) {
+static int moby_emit_fanout_workers(void) OP_REQUIRES(sim) {
     static int first = 1;
     if (first) { first = 0; moby_emit_latch(); return 0; }
     if (!push_fanout_on() || player_hide_moby_any() || moby_td_census_on()) return 0;
@@ -13697,11 +14056,13 @@ static int push_fanout_check_on(void) {
     return v;
 }
 
-/* The state one emit advances besides the scene: the tie splice state and
- * the walk's ordinals. */
+/* The state one emit advances besides the scene: the tie splice state, the
+ * tie test's cell index (its slots, node count and pending one-moby run)
+ * and the walk's ordinals. */
 typedef struct {
     moby_tie_bucket_t bk[MOBY_TIE_BUCKETS];
-    int face_n;
+    moby_tie_slot_t slot[MOBY_TIE_SLOTS];
+    int face_n, node_n, pend;
     unsigned face_stamp;
     moby_rank_ordinals_t rord;
 } moby_emit_state_t;
@@ -13709,8 +14070,11 @@ typedef struct {
 /** @brief Record the tie splice state and a walk's ordinals.
  * @param s Receives them.
  * @param rord The walk's ordinals. */
-static void moby_emit_state_save(moby_emit_state_t* s, const moby_rank_ordinals_t* rord) {
+static void moby_emit_state_save(moby_emit_state_t* s, const moby_rank_ordinals_t* rord) OP_REQUIRES_SHARED(sim) {
     memcpy(s->bk, s_tie_bk, sizeof s->bk);
+    memcpy(s->slot, s_tie_slot, sizeof s->slot);
+    s->node_n = s_tie_node_n;
+    s->pend = s_tie_pend;
     s->face_n = s_tie_face_n;
     s->face_stamp = s_tie_face_stamp;
     s->rord = *rord;
@@ -13719,8 +14083,11 @@ static void moby_emit_state_save(moby_emit_state_t* s, const moby_rank_ordinals_
 /** @brief Restore the tie splice state and a walk's ordinals; the kept faces at or past the saved count are dropped by the count.
  * @param s The saved state.
  * @param rord The walk's ordinals, restored. */
-static void moby_emit_state_load(const moby_emit_state_t* s, moby_rank_ordinals_t* rord) {
+static void moby_emit_state_load(const moby_emit_state_t* s, moby_rank_ordinals_t* rord) OP_REQUIRES(sim) {
     memcpy(s_tie_bk, s->bk, sizeof s_tie_bk);
+    memcpy(s_tie_slot, s->slot, sizeof s_tie_slot);
+    s_tie_node_n = s->node_n;
+    s_tie_pend = s->pend;
     s_tie_face_n = s->face_n;
     s_tie_face_stamp = s->face_stamp;
     *rord = s->rord;
@@ -13735,13 +14102,16 @@ static struct { long emits, faces, bad_tris, bad_state, refused; long n[PFC_BAND
 /** @brief Print the check's totals, with the mean serial and fanned-out microseconds per face-count band.
  * @param tag Why the line prints. */
 static void pfc_print(const char* tag) {
-    fprintf(stderr, "[push-fanout-check %s] emits=%ld faces=%ld mismatched_tris=%ld mismatched_state=%ld refused=%ld |",
+    char line[256 + PFC_BANDS * 96];   /* totals, then one entry per band */
+    size_t ln = 0;
+    op_appendf(line, sizeof line, &ln, "[push-fanout-check %s] emits=%ld faces=%ld mismatched_tris=%ld mismatched_state=%ld refused=%ld |",
             tag, s_pfc.emits, s_pfc.faces, s_pfc.bad_tris, s_pfc.bad_state, s_pfc.refused);
     for (int b = 0; b < PFC_BANDS; b++)
         if (s_pfc.n[b])
-            fprintf(stderr, " <%d: n=%ld ser=%.1f par=%.1f", k_pfc_band[b], s_pfc.n[b],
+            op_appendf(line, sizeof line, &ln, " <%d: n=%ld ser=%.1f par=%.1f", k_pfc_band[b], s_pfc.n[b],
                     s_pfc.ser_ns[b] / s_pfc.n[b] / 1000.0, s_pfc.par_ns[b] / s_pfc.n[b] / 1000.0);
-    fputc('\n', stderr);
+    op_appendf(line, sizeof line, &ln, "\n");
+    fprintf(stderr, "%s", line);
 }
 
 /** @brief atexit hook: print the check's final totals. */
@@ -13808,7 +14178,7 @@ static void moby_emit_check(CPUState* cpu, const moby_emit_env_t* E, moby_rank_o
     const int state_bad = ms.n != mp.n || ms.pvz_missing != mp.pvz_missing ||
                           memcmp(ms.kind, mp.kind, sizeof ms.kind) != 0 ||
                           memcmp(ser.bk, par.bk, sizeof ser.bk) != 0 || ser.face_n != par.face_n ||
-                          ser.face_stamp != par.face_stamp ||
+                          ser.face_stamp != par.face_stamp || ser.node_n != par.node_n || ser.pend != par.pend ||
                           memcmp(&ser.rord, &par.rord, sizeof ser.rord) != 0 ||
                           memcmp(ser_faces, s_tie_face, (size_t)ser.face_n * sizeof ser_faces[0]) != 0;
     if (state_bad && s_pfc.bad_state < 4)
@@ -13825,14 +14195,18 @@ static void moby_emit_check(CPUState* cpu, const moby_emit_env_t* E, moby_rank_o
  *
  * OPENPETE_MOBY_PUSH_FANOUT=0 keeps every emit serial; under
  * OPENPETE_MOBY_PUSH_FANOUT_CHECK every fanned-out emit is checked against
- * the serial one (moby_emit_check).
+ * the serial one (moby_emit_check). The emit runs no guest code, so it is
+ * one guard batch: the per-moby material refine callbacks of one owner
+ * share one guest-byte guard stretch.
  * @param cpu Guest CPU state.
  * @param E The walk's constants.
  * @param rord The walk's ranked-moby ordinals. */
 static void moby_emit(CPUState* cpu, const moby_emit_env_t* E, moby_rank_ordinals_t* rord) OP_REQUIRES(sim) {
-    if (!moby_emit_fanout_workers()) { moby_emit_serial(cpu, E, rord); return; }
-    if (push_fanout_check_on()) { moby_emit_check(cpu, E, rord); return; }
-    if (!moby_emit_fanout(cpu, E, rord)) moby_emit_serial(cpu, E, rord);
+    openpete_mods_guard_batch_enter();
+    if (!moby_emit_fanout_workers()) moby_emit_serial(cpu, E, rord);
+    else if (push_fanout_check_on()) moby_emit_check(cpu, E, rord);
+    else if (!moby_emit_fanout(cpu, E, rord)) moby_emit_serial(cpu, E, rord);
+    openpete_mods_guard_batch_leave();
 }
 
 
@@ -14039,10 +14413,13 @@ static void compare_and_report(int nrec) {
      * A record with many native verts but ~0 matches is mis-projected (the
      * residual). w0 = the record flags word (LP/HP + per-axis sign). */
     if (nrec <= 8) {
-        fprintf(stderr, "[moby-recs vbl=%u]", openpete_frame);
+        char line[512];
+        size_t ln = 0;
+        op_appendf(line, sizeof line, &ln, "[moby-recs vbl=%u]", openpete_frame);
         for (int r = 0; r < nrec && r < 16; r++)
-            fprintf(stderr, " rec%d{nat=%d hit=%d}", r, rnat[r], rmatch[r]);
-        fprintf(stderr, "\n");
+            op_appendf(line, sizeof line, &ln, " rec%d{nat=%d hit=%d}", r, rnat[r], rmatch[r]);
+        op_appendf(line, sizeof line, &ln, "\n");
+        fprintf(stderr, "%s", line);
     }
 }
 
@@ -14911,16 +15288,52 @@ int moby_native_canon_ref_ns(op_time_t* out) {
  * whether or not it was usable; read by the cut census. */
 static int s_hold_asked;
 
-int moby_native_replay_prev_queue(int on) {
+/* The scratch queue's bytes rec_scratch_prev_swap replaced, and their length
+ * (0 while no swap is in force). */
+#define REC_SCRATCH_SWAP_MAX 0x1000u
+static uint8_t  s_rec_scratch_saved[REC_SCRATCH_SWAP_MAX] OP_GUARDED_BY(sim);
+static uint32_t s_rec_scratch_saved_len OP_GUARDED_BY(sim);
+
+/** @brief Put a scratch game's retired regular queue in place of the current one through the sub-tick view, or put the current one back.
+ *
+ * A held cut needs none: the game stages tick N-1's scratch itself
+ * (moby_native_held_scratch). Any other caller (the late switch's
+ * despawned-record pass) has the queue at game_layout.moby.rec_base swapped
+ * here, its current bytes kept for the restore.
+ * @param recs The retired queue's bytes, or NULL to restore.
+ * @param len Their length.
+ * @return 1 when the retired queue is in place (or the game staged it), else 0. */
+static int rec_scratch_prev_swap(const uint8_t* recs, uint32_t len) OP_REQUIRES(sim) {
+    const uint32_t base = game_layout.moby.rec_base;
+    if (!recs) {
+        if (s_rec_scratch_saved_len) openpete_subtick_view_poke(base, s_rec_scratch_saved, s_rec_scratch_saved_len);
+        s_rec_scratch_saved_len = 0;
+        return 0;
+    }
+    if (s_held_scratch) return 1;
+    if (!base || !len || len > REC_SCRATCH_SWAP_MAX) return 0;
+    openpete_subtick_view_peek(base, s_rec_scratch_saved, len);
+    if (openpete_subtick_view_poke(base, recs, len) != 0) {
+        openpete_subtick_view_poke(base, s_rec_scratch_saved, len);
+        return 0;
+    }
+    s_rec_scratch_saved_len = len;
+    return 1;
+}
+
+int moby_native_replay_prev_queue(int on) OP_REQUIRES(sim) {
     static int      active;
-    static int      in_scratch;   /* the game staged the queue; only the state rule is armed */
+    static int      in_scratch;   /* the scratch queue is tick N-1's; only the state rule is armed */
     static uint32_t saved_canon;
     s_hold_asked = on ? 1 : 0;
     if (on) {
         if (active || in_scratch) return 1;
         if (!s_rec_snap_words) {
             uint32_t len = 0;
-            if (!spyro_native_canon_prev_recs(&len, &s_rec_ref_ns)) return 0;
+            op_time_t ref = 0;
+            const uint8_t* recs = spyro_native_canon_prev_recs(&len, &ref);
+            if (!recs || !rec_scratch_prev_swap(recs, len)) return 0;
+            s_rec_ref_ns = ref;
             s_rec_ref_prev = 1;
             in_scratch = 1;
             return 1;
@@ -14940,6 +15353,7 @@ int moby_native_replay_prev_queue(int on) {
         return 1;
     }
     if (in_scratch) {
+        rec_scratch_prev_swap(NULL, 0);
         s_rec_ref_prev = 0;
         in_scratch = 0;
     }
@@ -15361,6 +15775,136 @@ int moby_env_matrix_at_present(CPUState* cpu, uint32_t moby, float R[3][3]) {
     for (int r = 0; r < 3; r++)
         for (int c = 0; c < 3; c++)
             R[r][c] = (float)(((double)Mc[r][c] - (double)(Mc[r][c] - Mp[r][c]) * rest) / 4096.0);
+    return 1;
+}
+
+/* The timer word at each of the newest WOB_HIST object captures, one per
+ * VBL, with the capture's stamp; s_wob_n counts the captures recorded, and
+ * entry k is s_wob_n - 1 - k captures old at (s_wob_n - 1 - k) % WOB_HIST. */
+#define WOB_HIST 8
+static uint32_t  s_wob_T[WOB_HIST] OP_GUARDED_BY(sim);
+static op_time_t s_wob_ns[WOB_HIST] OP_GUARDED_BY(sim);
+static uint32_t  s_wob_n OP_GUARDED_BY(sim);
+
+void moby_wobble_note_tick(uint32_t timer, op_time_t ns) OP_REQUIRES(sim) {
+    if (!game_layout.moby.wobble.cls) return;
+    s_wob_T[s_wob_n % WOB_HIST] = timer;
+    s_wob_ns[s_wob_n % WOB_HIST] = ns;
+    s_wob_n++;
+}
+
+/** @brief The stamp of the newest object capture that read a given timer value.
+ *
+ * The capture after the VBL whose update read T reads T itself; the
+ * timer steps once per VBL, so the value names one capture.
+ * @param T The timer value.
+ * @param ns Receives the capture's stamp.
+ * @return 1 when a recorded capture read T, else 0. */
+static int wobble_stamp_of(uint32_t T, op_time_t* ns) OP_REQUIRES_SHARED(sim) {
+    const uint32_t n = s_wob_n < WOB_HIST ? s_wob_n : WOB_HIST;
+    for (uint32_t k = 0; k < n; k++) {
+        const uint32_t i = (s_wob_n - 1u - k) % WOB_HIST;
+        if (s_wob_T[i] == T) { *ns = s_wob_ns[i]; return 1; }
+    }
+    return 0;
+}
+
+/** @brief Whether two stored angle bytes are the wobble update's floored sines at one timer value.
+ *
+ * Reproduces the update's lookups: the cosine and sine table entries at
+ * (timer_mul * T + phase) & 0xFF, each arithmetic-shifted right by shift.
+ * @param cpu The guest CPU state, read only.
+ * @param w The wobble descriptor.
+ * @param T The timer value.
+ * @param phase The moby's phase byte.
+ * @param cb The stored byte the cosine writes.
+ * @param sb The stored byte the sine writes.
+ * @return 1 when both bytes match. */
+static int wobble_matches(CPUState* cpu, const game_moby_wobble_t* w, uint32_t T, uint8_t phase,
+                          uint8_t cb, uint8_t sb) {
+    const uint32_t i = (w->timer_mul * T + phase) & 0xFFu;
+    const int16_t s = (int16_t)cpu->read_half(game_layout.sin_table + 2u * i);
+    const int16_t c = (int16_t)cpu->read_half(game_layout.sin_table + 0x80u + 2u * i);
+    return (int8_t)cb == (int8_t)(c >> w->shift) && (int8_t)sb == (int8_t)(s >> w->shift);
+}
+
+/** @brief The previous tick's two stored wobble bytes, from the moby's interp snapshots.
+ *
+ * A record whose bytes changed on the current tick rolled its pair at that
+ * tick's capture, so prev holds the previous tick's bytes; a record that did
+ * not change was still observed by that capture and its curr holds them.
+ * @param w The wobble descriptor.
+ * @param moby The Moby address.
+ * @param ns The stamp of the current tick's capture.
+ * @param cb Receives the byte the cosine wrote.
+ * @param sb Receives the byte the sine wrote.
+ * @return 1 when the snapshots hold the previous tick's bytes, else 0. */
+static int wobble_prev_bytes(const game_moby_wobble_t* w, uint32_t moby, op_time_t ns,
+                             uint8_t* cb, uint8_t* sb) {
+    const openpete_interp_obj_t* o = moby_interp_find(moby);
+    const uint32_t need = (w->cos_off > w->sin_off ? w->cos_off : w->sin_off) + 1u;
+    if (!o || o->blob_len < need) return 0;
+    const uint8_t* src = NULL;
+    if (o->curr_ns == ns && o->have_prev) src = o->prev;
+    else if (o->curr_ns < ns && o->curr_seen_ns >= ns) src = o->curr;
+    if (!src) return 0;
+    *cb = src[w->cos_off];
+    *sb = src[w->sin_off];
+    return 1;
+}
+
+/** @brief The timer advance from the previous tick's update to the current one, read off the previous tick's stored bytes.
+ *
+ * Two VBLs per tick, else the lag ticks' three or four, else one: the first
+ * advance at which the previous tick's bytes are the formula's.
+ * @param cpu The guest CPU state, read only.
+ * @param w The wobble descriptor.
+ * @param T The current tick's timer value.
+ * @param phase The moby's phase byte.
+ * @param cb The previous tick's byte the cosine wrote.
+ * @param sb The previous tick's byte the sine wrote.
+ * @return The advance, or 0 when none matches. */
+static uint32_t wobble_step(CPUState* cpu, const game_moby_wobble_t* w, uint32_t T, uint8_t phase,
+                            uint8_t cb, uint8_t sb) {
+    static const uint32_t steps[] = { 2u, 3u, 4u, 1u };
+    for (uint32_t k = 0; k < sizeof steps / sizeof steps[0]; k++)
+        if (wobble_matches(cpu, w, T - steps[k], phase, cb, sb)) return steps[k];
+    return 0;
+}
+
+int moby_wobble_angles(CPUState* cpu, uint32_t moby, int bracketed, double ang[3]) OP_REQUIRES_SHARED(sim) {
+    const game_moby_wobble_t* w = &game_layout.moby.wobble;
+    if (!w->cls || !game_layout.sin_table) return 0;
+    if (cpu->read_half(moby + game_layout.moby.class_off) != w->cls) return 0;
+    const uint32_t ao = game_layout.moby.angle_off;
+    const uint32_t T = cpu->read_word(w->timer);
+    const uint8_t phase = cpu->read_byte(moby + w->phase_off);
+    const uint8_t cb1 = cpu->read_byte(moby + w->cos_off), sb1 = cpu->read_byte(moby + w->sin_off);
+    if (!wobble_matches(cpu, w, T, phase, cb1, sb1)) return 0;
+    /* The phase past the current tick's capture over one tick, clamped as
+     * the moby position pair's is; 1 on a canonical present, under a
+     * snapped cut verdict and before the current tick's capture. */
+    double t = 1.0;
+    op_time_t ns = 0;
+    if (bracketed && cut_obj_held(moby) != 0 && wobble_stamp_of(T, &ns)) {
+        t = (double)(openpete_interp_present_now() - ns) / (double)g_openpete_tick_period_ns;
+        t = t < CUT_PHASE_FLOOR ? CUT_PHASE_FLOOR : (t > 1.0 ? 1.0 : t);
+    }
+    uint8_t cb0 = cb1, sb0 = sb1;
+    const int have_prev = t < 1.0 && wobble_prev_bytes(w, moby, ns, &cb0, &sb0);
+    const uint32_t step = have_prev ? wobble_step(cpu, w, T, phase, cb0, sb0) : 0u;
+    double s, c;
+    ngte_sincos_f(cpu, (double)w->timer_mul * ((double)T - (double)step * (1.0 - t)) + (double)phase,
+                  &s, &c);
+    const double scale = (double)(1u << w->shift);
+    double cv = c / scale, sv = s / scale;
+    if (have_prev && !step) {
+        cv = (double)(int8_t)cb0 + (cv - (double)(int8_t)cb0) * t;
+        sv = (double)(int8_t)sb0 + (sv - (double)(int8_t)sb0) * t;
+    }
+    for (uint32_t k = 0; k < 3u; k++) ang[k] = (double)cpu->read_byte(moby + ao + k);
+    ang[w->cos_off - ao] = cv;
+    ang[w->sin_off - ao] = sv;
     return 1;
 }
 
@@ -16007,6 +16551,8 @@ typedef struct { int sv_off, vcount; uint32_t faces; int fcount; int cls;
                  int vzspread; float pvzspread;
                  uint32_t ctab; int ctab_len;   /* static baked colour table [model+8] (bytes); 0 len = lit */
                  moby_otk_rec_t otk;            /* the pass's paint key for this moby */
+                 int ghost;                     /* a despawn a late present holds (shaded_late_ghosts) */
+                 uint32_t key;                  /* the moby's interp key on a late present, else 0 */
                } shaded_rec;   /* vzspread = model-space Z extent (max-min);
                  * a large extent means a real 3D model that self-occludes -> needs the HUD3D
                  * depth pass, vs a thin text/decal overlay that renders fine depth-off.
@@ -16017,6 +16563,52 @@ typedef struct { int sv_off, vcount; uint32_t faces; int fcount; int cls;
                  * large X extent into view-Z, so it self-occludes despite a small
                  * model-space Z. Either spread ≥ threshold -> HUD3D. */
 static shaded_rec s_shrecs[256]; static int s_nshrecs;
+
+/* The mobys one canonical moby pass drew natively, latched on the game fiber
+ * for the tick's object capture (the native view set), with the VBL the pass
+ * ran on. A sub-tick present never writes one. */
+typedef struct {
+    uint32_t* m;        /* the mobys, cap entries */
+    int cap, n;
+    unsigned frame;     /* the VBL of the pass that latched them, ~0u before any */
+} canon_moby_latch;
+
+/** @brief Empty a canonical moby latch and stamp it with the current VBL.
+ * @param L The latch. */
+static void canon_latch_begin(canon_moby_latch* L) {
+    L->frame = openpete_frame;
+    L->n = 0;
+}
+
+/** @brief Append one moby to a canonical moby latch while it has room.
+ * @param L The latch.
+ * @param m The moby. */
+static void canon_latch_add(canon_moby_latch* L, uint32_t m) {
+    if (L->n < L->cap) L->m[L->n++] = m;
+}
+
+/** @brief The mobys a canonical moby latch holds; none when its pass ran more than two VBLs ago.
+ * @param L The latch.
+ * @param out Receives the borrowed array.
+ * @return The entry count. */
+static int canon_latch_get(const canon_moby_latch* L, const uint32_t** out) {
+    *out = L->m;
+    return (openpete_frame - L->frame <= 2u) ? L->n : 0;
+}
+
+/* The mobys of the last canonical shaded walk's records. */
+static uint32_t s_canon_shd_m[256] OP_GUARDED_BY(sim);  /* thread-roles: written and read by the canonical shaded walk on sim */
+static canon_moby_latch s_canon_shd OP_GUARDED_BY(sim) = { s_canon_shd_m, 256, 0, ~0u };  /* thread-roles: latched by the canonical shaded walk on sim */
+
+int moby_native_canon_shaded_mobys(const uint32_t** out) OP_REQUIRES_SHARED(sim) {
+    return canon_latch_get(&s_canon_shd, out);
+}
+
+/** @brief Latch the mobys of the canonical shaded walk's records (s_shrecs) for moby_native_canon_shaded_mobys. */
+static void canon_shaded_harvest(void) OP_REQUIRES(sim) {
+    canon_latch_begin(&s_canon_shd);
+    for (int r = 0; r < s_nshrecs; r++) canon_latch_add(&s_canon_shd, s_shrecs[r].moby);
+}
 
 /** @brief The record path a walk moby took, for the corner probe: 1 a cull record, 2 a host-built record, 3 the shaded walk, 0 another.
  * @param mob The moby pointer.
@@ -16319,6 +16911,8 @@ static void shaded_rec_store(CPUState* cpu, uint32_t m, const shaded_model* md, 
     R->ctab = md->ctab; R->ctab_len = md->ctab_len; R->otk = *otk;
     R->vzspread = (ext[1] > ext[0]) ? (int)(ext[1] - ext[0]) : 0;
     R->pvzspread = (ext[3] > ext[2]) ? (float)(ext[3] - ext[2]) : 0.0f;
+    R->ghost = 0;
+    R->key = 0u;
     memcpy(R->RT, M, sizeof R->RT);
 }
 
@@ -16407,6 +17001,67 @@ static void moby_idle_census_print(void) {
     s_idle_active = 0; s_idle_seeded = 0; s_idle_live = 0;
 }
 
+/** @brief Whether the shaded pass of the late present in flight recorded the moby whose interp key is @p key (s_shrecs).
+ *
+ * @param key The interp key.
+ * @return 1 when recorded, else 0. */
+static int shaded_recorded(uint32_t key) {
+    for (int r = 0; r < s_nshrecs; r++)
+        if (s_shrecs[r].key == key) return 1;
+    return 0;
+}
+
+static int moby_late_ghost_admit_key(uint32_t moby, uint32_t key);
+
+/* Since startup: shaded-list records of tick N-1 a late present replayed, and
+ * those it refused because the object capture tracks their key neither live
+ * nor evicted (moby_late_report). */
+static unsigned long s_late_shd_held OP_GUARDED_BY(sim), s_late_shd_untracked OP_GUARDED_BY(sim);
+
+/** @brief On a late present, project the mobys of tick N-1's shaded list that tick N's capture evicted, at their tick N-1 state.
+ *
+ * The list is the shaded row's retired capture (spyro_native_canon_prev_shaded)
+ * with each entry's interp key at that capture, the moby's identity: a HUD-pool
+ * record sits at another address in tick N (the pool alternates between the
+ * polybuf halves) and the pool is rebuilt in draw order, so neither its
+ * address nor its slot names it. A key the pass already recorded from tick N's
+ * list is skipped; each other entry is staged at its evicted state by
+ * moby_late_ghost_admit_key, which refuses a key the capture still tracks
+ * unless it took a new record in tick N, and then passes the draw's radius and
+ * band culls on that state. Its record is marked ghost. The staged spans stay until the walk has read the
+ * faces (moby_native_late_unstage in build_shaded_walk_tris).
+ * @param cpu The guest CPU state, read only.
+ * @param V The pass's view.
+ * @param out Receives the projected vertices.
+ * @param sv_off out's offset in the pass's projection array.
+ * @param cap The capacity of out.
+ * @return The number of vertices written. */
+static int shaded_late_ghosts(CPUState* cpu, const shaded_view* V, proj_xy* out, int sv_off, int cap)
+    OP_REQUIRES(sim) {
+    uint32_t len = 0;
+    const uint32_t* keys = NULL;
+    const uint8_t* prev = moby_native_late_active() ? spyro_native_canon_prev_shaded(&len, &keys) : NULL;
+    if (!prev) return 0;
+    int n = 0;
+    for (uint32_t r = 0; r < 256u && 4u * r + 4u <= len; r++) {
+        uint32_t m;
+        memcpy(&m, prev + 4u * r, 4u);
+        if (m < 0x80000000u) break;
+        const uint32_t key = (keys && keys[r]) ? keys[r] : moby_interp_key(m);
+        if (shaded_recorded(key)) continue;
+        if (!moby_late_ghost_admit_key(m, key)) {
+            if (!openpete_interp_objs_find(key) && !openpete_interp_objs_find_evicted(key)) s_late_shd_untracked++;
+            continue;
+        }
+        if (cpu->read_byte(m + moby_game.render_radius_off) == 0) continue;
+        if (shaded_band_cull(cpu, m, V->cam[0], V->cam[1], V->cam[2], V->PM)) continue;
+        const int k = s_nshrecs;
+        n += shaded_project_moby(cpu, m, V, out + n, sv_off + n, cap - n);
+        if (s_nshrecs > k) { s_shrecs[k].ghost = 1; s_shrecs[k].key = key; s_late_shd_held++; }
+    }
+    return n;
+}
+
 /** @brief Project every drawn shaded moby's verts, billboard or 3D, into out, and record each moby's metadata in s_shrecs.
  *
  * Walks the shaded Moby* list (func_80022A2C) and skips what the shaded draw
@@ -16414,14 +17069,17 @@ static void moby_idle_census_print(void) {
  * a0 is then empty, so the game always skips it: the dormant gems inside a
  * spawner, such as cliff-town's cauldron gems until the cauldron is flamed),
  * and, for a 3D moby outside extended LOD, a position outside the draw's
- * distance band (shaded_band_cull). Each moby projects through
+ * distance band (shaded_band_cull). On a late present a moby new in
+ * tick N's set is left out (moby_native_late_spawned) and the
+ * mobys tick N despawned are projected after the list at their tick N-1
+ * state (shaded_late_ghosts). Each moby projects through
  * shaded_project_moby. Refreshes the directional light (s_shL, D_800770C8
  * +0/+4/+8 int16-truncated on ctc2, block_80022AD0) first.
  * @param cpu The guest CPU state, read only.
  * @param out Receives the projected vertices.
  * @param cap The capacity of out.
  * @return The number of vertices written. */
-static int project_all_shaded(CPUState* cpu, proj_xy* out, int cap) {
+static int project_all_shaded(CPUState* cpu, proj_xy* out, int cap) OP_REQUIRES(sim) {
     shaded_view V;
     V.v = &s_view_shd;
     memcpy(V.PM, V.v->cam_M, sizeof V.PM);
@@ -16433,8 +17091,12 @@ static int project_all_shaded(CPUState* cpu, proj_xy* out, int cap) {
         if (m < 0x80000000u) break;
         if (cpu->read_byte(m + moby_game.render_radius_off) == 0) continue;
         if (shaded_band_cull(cpu, m, V.cam[0], V.cam[1], V.cam[2], V.PM)) continue;
+        if (moby_native_late_spawned(m)) continue;   /* a late present shows tick N-1's set */
+        const int k = s_nshrecs;
         n += shaded_project_moby(cpu, m, &V, out + n, n, cap - n);
+        if (s_nshrecs > k && moby_native_late_active()) s_shrecs[k].key = moby_interp_key(m);
     }
+    n += shaded_late_ghosts(cpu, &V, out + n, n, cap - n);
     moby_idle_census_print();
     return n;
 }
@@ -16458,9 +17120,9 @@ static void moby_gsab_commit_simple(unsigned epoch) {
 /** @brief The bucket word of one shaded face, or -1 when the pass gives it none.
  *
  * The pass's row through moby_otk_face_bucket, with the game's face
- * treatment (moby_game.shaded_otkey_face) applied to the face words; -1 when
- * the paint key has no row or a quad's fourth vertex lies past vc. i2 == i3
- * names a triangle.
+ * treatment (moby_game.shaded_otkey_face) applied to the face words and its
+ * near band lifted by moby_near_band_limit; -1 when the paint key has no
+ * row or a quad's fourth vertex lies past vc. i2 == i3 names a triangle.
  * @param rec The moby's paint key.
  * @param base The moby's first projected vertex.
  * @param i0 The first vertex slot.
@@ -16470,13 +17132,15 @@ static void moby_gsab_commit_simple(unsigned epoch) {
  * @param vc The moby's vertex count.
  * @param w0 The face's first word.
  * @param w1 The face's second word.
+ * @param lift moby_near_band_lift as the walk read it.
  * @return The bucket word, or -1. */
 static int shaded_face_otkey(const moby_otk_rec_t* rec, const proj_xy* base, int i0, int i1,
-                             int i2, int i3, int vc, uint32_t w0, uint32_t w1) {
+                             int i2, int i3, int vc, uint32_t w0, uint32_t w1, int lift) {
     if (rec->row == MOBY_OTK_NONE || (i2 != i3 && i3 >= vc)) return -1;
     moby_otk_face_t f = { { &base[i0].iv, &base[i1].iv, &base[i2].iv,
                             i2 == i3 ? NULL : &base[i3].iv }, 0, INT32_MIN, 0, 0, 0 };
     moby_game.shaded_otkey_face(w0, w1, &f);
+    f.near_limit = moby_near_band_limit(f.near_limit, lift);
     return moby_otk_face_bucket(rec, &f);
 }
 
@@ -16880,6 +17544,37 @@ static void metal_moby_finish(mn_emit* E, int rt0, unsigned abe_flags) {
     if (s_gout.n > rt0) s_metal_cnt[4 + abe_flags - 1]++;
 }
 
+/** @brief Light a shaded moby's vertices from its inline normal stream.
+ *
+ * The stream is model+0x10, three signed bytes per vertex: byte 0 Nz, byte 1
+ * Nx, byte 2 Ny, the byte layout of the vertex positions.
+ * OPENPETE_SHADED_NOHL drops the highlight term.
+ * @param cpu The guest CPU state, read only.
+ * @param R The moby's shaded record.
+ * @param n The vertices to light.
+ * @param pcol Receives the lit colours. */
+static void shaded_vertex_lit(CPUState* cpu, const shaded_rec* R, int n, uint32_t* pcol) {
+    for (int i = 0; i < n; i++) {
+        uint32_t p = R->model + 0x10u + (uint32_t)i*3u;
+        int nz=(int8_t)cpu->read_byte(p), nx=(int8_t)cpu->read_byte(p+1), ny=(int8_t)cpu->read_byte(p+2);
+        pcol[i] = shaded_lit_color(R->RT, nx, ny, nz, R->base, s_sh_nohl?0:1);
+    }
+}
+
+/** @brief Count a shaded moby with kept metal faces into the near-band census.
+ * @param R The moby's shaded record.
+ * @param base The moby's first projected vertex; its screen position is the record's.
+ * @param cls The moby's class.
+ * @param abe_flags The moby's s7 flags; 2 marks a kept metal face.
+ * @param game_band 1 when the game's TRZ test puts the moby inside the band.
+ * @param in_band 1 when the walk drew the inside form. */
+static void shaded_near_band_census(const shaded_rec* R, const proj_xy* base, int cls, unsigned abe_flags,
+                                    int game_band, int in_band) OP_REQUIRES(sim) {
+    if (!moby_near_band_census_on() || !(abe_flags & 2u)) return;
+    moby_near_band_census_rec(R->moby, cls, (double)R->otk.trz, base[0].sx, base[0].sy, game_band, in_band);
+}
+
+static void moby_late_trace(CPUState* cpu, uint32_t moby, uint32_t key, const proj_xy* p, int n, int ghost);
 /** @brief Build s_wtri[] from the shaded pass's moby records and return the triangle count.
  *
  * project_all_shaded fills the projected vertices and s_shrecs[]; each record's
@@ -16891,8 +17586,9 @@ static void metal_moby_finish(mn_emit* E, int rt0, unsigned abe_flags) {
  *
  * Bit 0 of word 0 selects the shading mode and shaded_face_colors the
  * colours. shaded_face_keep decides the facing: a metal face (bits 0 and 1)
- * of a moby whose TRZ is below 0x800 is kept at either facing, the front
- * face semi-transparent and the back face opaque with the back-face colour;
+ * of a moby whose TRZ is below 0x800 (any TRZ under moby_near_band_lift) is
+ * kept at either facing, the front face semi-transparent and the back face
+ * opaque with the back-face colour;
  * the front faces are emitted after the walk, composed over the back faces
  * (metal_front_emit). Elsewhere a metal face is opaque and front-only. A flat-basic face of a
  * moby whose m_SpecularMetalColor >> 22 is 0 is semi-transparent. The
@@ -16901,6 +17597,8 @@ static void metal_moby_finish(mn_emit* E, int rt0, unsigned abe_flags) {
  * 2 for any kept metal face. OPENPETE_SHADED_NOHL drops the highlight term
  * of the gouraud colours.
  *
+ * The spans shaded_late_ghosts staged are restored after the walk
+ * (moby_native_late_unstage).
  * Per record it sets the record scope of the sim thread's emit context
  * (s_esim): the HUD tag (0 actor, 1 flat HUD, 2 depth-tested HUD), the
  * cutscene-front flag, class and OT bias. Each face's paint bucket
@@ -16909,7 +17607,7 @@ static void metal_moby_finish(mn_emit* E, int rt0, unsigned abe_flags) {
  * prim output.
  * @param cpu The guest CPU state, read only.
  * @return The triangle count, s_gout.n. */
-static int build_shaded_walk_tris(CPUState* cpu) {
+static int build_shaded_walk_tris(CPUState* cpu) OP_REQUIRES(sim) {
     proj_xy* const sv = s_proj_shd;
     project_all_shaded(cpu, sv, MOBY_SHD_PROJ_CAP);   /* fills sv[] + s_shrecs[] */
     moby_gsab_arm_shaded();
@@ -16918,6 +17616,8 @@ static int build_shaded_walk_tris(CPUState* cpu) {
     memset(s_metal_cnt, 0, sizeof s_metal_cnt);
     s_gout.n = 0;
     mn_emit* const E = &s_esim;
+    const int nb_lift = moby_near_band_lift();
+    moby_near_band_census_begin(0);
     for (int r = 0; r < s_nshrecs; r++) {
         shaded_rec* R = &s_shrecs[r];
         /* HUD/overlay tag (0=ACTOR, 1=HUD flat, 2=HUD3D depth-sorted). Two kinds of
@@ -16961,6 +17661,7 @@ static int build_shaded_walk_tris(CPUState* cpu) {
                          : 0);
         proj_xy* base = sv + R->sv_off;
         int vc = R->vcount;
+        moby_late_trace(cpu, R->moby, R->key, base, vc, R->ghost);
         /* Per-vertex gouraud lit colours from the inline normal stream
          * (model+0x10, 3 signed bytes/vertex: byte0=Nz, byte1=Nx, byte2=Ny -
          * same byte layout as the vertex positions). Computed for every moby;
@@ -16969,12 +17670,7 @@ static int build_shaded_walk_tris(CPUState* cpu) {
          * fields are byte offsets into the baked table, read in the face loop. */
         static uint32_t pcol[256];
         int pcn = vc < 256 ? vc : 256;
-        if (!R->ctab)
-            for (int i = 0; i < pcn; i++) {
-                uint32_t p = R->model + 0x10u + (uint32_t)i*3u;
-                int nz=(int8_t)cpu->read_byte(p), nx=(int8_t)cpu->read_byte(p+1), ny=(int8_t)cpu->read_byte(p+2);
-                pcol[i] = shaded_lit_color(R->RT, nx, ny, nz, R->base, s_sh_nohl?0:1);
-            }
+        if (!R->ctab) shaded_vertex_lit(cpu, R, pcn, pcol);
         /* METAL sub-mode base (word0 bit1): the gem/shiny tint comes from the
          * metal table D_8006E44C[scolor>>21] (8B: word0=base, word1=reflected),
          * NOT the flat gray table - see shaded_metal_color. Read once per moby. */
@@ -16986,8 +17682,10 @@ static int build_shaded_walk_tris(CPUState* cpu) {
          * colour-table index (m_SpecularMetalColor>>22) is 0 emits its faces
          * semi-transparent (the .s adds 0x02000000 = the GPU ABE bit, r_moby.s 4775-4779). */
         int flat_abe = (((int32_t)mscolor) >> 22) == 0;
-        /* Metal near band (r_moby.s 4844-4847): TRZ - 0x800 < 0. */
-        int in_band = R->otk.trz < 0x800;
+        /* Metal near band (r_moby.s 4844-4847): TRZ - 0x800 < 0, or every
+         * distance under moby_near_band_lift. */
+        const int game_band = R->otk.trz < 0x800;
+        int in_band = game_band || nb_lift;
         unsigned abe_flags = 0u;   /* the draw's s7 low bits: 1 flat ABE, 2 metal */
         int rt0 = s_gout.n;
         s_metal_back_n = s_metal_front_n = 0;
@@ -17016,7 +17714,7 @@ static int build_shaded_walk_tris(CPUState* cpu) {
             shaded_face_colors(cpu, R, w0, w1, pcol, pcn, metal_w0, metal_w1, back, &c0, &c1, &c2, &c3);
             int mt0 = s_gout.n;
             uint64_t rt0k = rt_now();
-            int ot_bk = shaded_face_otkey(&R->otk, base, i0, i1, i2, i3, vc, w0, w1);
+            int ot_bk = shaded_face_otkey(&R->otk, base, i0, i1, i2, i3, vc, w0, w1, nb_lift);
             rt_add(RT_KEY, rt0k, 1);
             /* Face identity for the paint-verdict carry and the rank
              * calibration: the face's stream index, bit 0 the quad's half. */
@@ -17028,7 +17726,10 @@ static int build_shaded_walk_tris(CPUState* cpu) {
             for (int t = mt0; t < s_gout.n; t++) s_wtri_mode[t] = mode;
         }
         metal_moby_finish(E, rt0, abe_flags);
+        shaded_near_band_census(R, base, E->cls, abe_flags, game_band, in_band);
     }
+    moby_near_band_census_end();
+    moby_native_late_unstage();   /* the held despawns' spans (shaded_late_ghosts) */
     if (moby_verify_vbl() && s_metal_cnt[0] + s_metal_cnt[1])
         fprintf(stderr, "[moby-shaded-metal vbl=%u] front=%ld back=%ld in_band=%ld blended=%ld "
                         "abr0=%ld abr1=%ld abr2=%ld composed=%ld left_blended=%ld\n", openpete_frame,
@@ -17146,6 +17847,7 @@ static int on_draw_shaded(CPUState* cpu, uint32_t addr) {
           const uint64_t t_sw = mst_now();
           shd_n = build_shaded_walk_tris(cpu); /* native topology (#2a) + native lighting (#2b) */
           mst_add(MST_SHD, t_sw); msc_add(MSC_TRIS, shd_n); }
+        canon_shaded_harvest();
         /* Twin of the REG reveal mark: past the canonical band the .s shaded
          * walk emits nothing (its own 3-axis cull, which extended LOD drops on
          * the native mirror), so the interval above is empty and the gems/props
@@ -17202,6 +17904,20 @@ static int s_simple_ntri;
  * runs only while this stamp is the committed epoch. */
 static uint32_t s_canon_simple_epoch = 0;
 static int      s_canon_simple_valid = 0;
+/* The mobys the canonical simple-model pass admitted (moby_simple_canon_admit),
+ * game-queued and revealed; latching while a non-speculative canonical pass
+ * runs. */
+static uint32_t s_canon_sim_m[MOBY_SIM_RECS] OP_GUARDED_BY(sim);  /* thread-roles: written and read by the canonical simple-moby walk on sim */
+static canon_moby_latch s_canon_sim OP_GUARDED_BY(sim) = { s_canon_sim_m, MOBY_SIM_RECS, 0, ~0u };  /* thread-roles: latched by the canonical simple-moby walk on sim */
+static int s_canon_sim_latching OP_GUARDED_BY(sim);  /* thread-roles: set around the canonical simple-moby walk on sim */
+
+void moby_simple_canon_admit(uint32_t moby) OP_REQUIRES(sim) {
+    if (s_canon_sim_latching) canon_latch_add(&s_canon_sim, moby);
+}
+
+int moby_native_canon_simple_mobys(const uint32_t** out) OP_REQUIRES_SHARED(sim) {
+    return canon_latch_get(&s_canon_sim, out);
+}
 int moby_native_simple_fresh(void) {
     if (!moby_game.simple_replay) return 0;
     if (s_rec_ref_prev) return 1;   /* held: the replay picks tick N-1's copy */
@@ -17209,15 +17925,19 @@ int moby_native_simple_fresh(void) {
 }
 /** @brief Run the provider's simple-model draw pass and stamp the canonical epoch its queue belongs to.
  *
- * The queue's validity flag and epoch stamp are set only on a
+ * The queue's validity flag and epoch stamp are set, and the pass's admitted
+ * mobys latched for moby_native_canon_simple_mobys, only on a
  * non-speculative run. The pass's triangle count goes to s_simple_ntri.
  * @param addr The hooked address, unused. */
 static void moby_run_draw_simple(CPUState* cpu, uint32_t addr) {
     OP_ROLE_ASSERT(sim);
     (void)addr;
-    s_simple_ntri = moby_game.simple_pass(cpu);
-    s_esim.wbk = -1;
     extern int openpete_speculative;
+    s_canon_sim_latching = !openpete_speculative;
+    if (s_canon_sim_latching) canon_latch_begin(&s_canon_sim);
+    s_simple_ntri = moby_game.simple_pass(cpu);
+    s_canon_sim_latching = 0;
+    s_esim.wbk = -1;
     if (!openpete_speculative) {
         s_canon_simple_valid = 1;
         s_canon_simple_epoch = spyro_native_canon_epoch_stamp();
@@ -18598,6 +19318,39 @@ static double moby_record_size_at(CPUState* cpu, uint32_t moby) {
     return size;
 }
 
+/** @brief The factor that moves a sized record whose stored translation Z wrapped in int16 back to the depth the game orders it at.
+ *
+ * The cull's GPF reads the shifted centre from IR3, which the mtc2 can
+ * truncate to int16 (Spyro 3 func_80030478 0x80030B0C-0x80030C8C): a record
+ * whose stored Z wrapped is drawn at the wrapped depth, often near the
+ * camera, while the cull's world bucket orders it by the unwrapped centre,
+ * behind every nearer terrain bucket. The stored Z is compared with the
+ * unwrapped one, the centre at this present scaled as the cull scales it
+ * (4 / 2^shift times size / 32, moby_record_centre_final); a difference of
+ * half a wrap period or more is a wrap. The image stays where the game
+ * draws it, and scaling its view position by the unwrapped over the stored
+ * Z leaves every screen point in place and puts the depth at the distance
+ * its ordering-table key names, so terrain the game paints over it hides it.
+ * @param cpu The guest CPU state, read only.
+ * @param moby The Moby address.
+ * @param header The record's AnimationHeader, for the shift.
+ * @param size The moby's size byte at this present, nonzero (moby_record_size_at).
+ * @param tr_z The record's stored translation Z.
+ * @return The unwrapped over the stored Z; 1 when the stored Z did not
+ *         wrap, either Z is not in front of the camera, or header is not an
+ *         address. */
+static double moby_record_wrap_k(CPUState* cpu, uint32_t moby, uint32_t header, double size, int tr_z) {
+    if (header < 0x80000000u || tr_z <= 0) return 1.0;
+    int sh = (int)(cpu->read_byte(header + game_layout.moby.anim_scale_off) & 0xFFu);
+    if (sh > 30) sh = 30;
+    double mw[3], c[3];
+    moby_record_world_offset(moby, mw);
+    moby_centre_at(cpu, moby, mw, c);
+    const double z = c[2] * 4.0 / (double)(1u << sh) * size / 32.0;
+    const int wrapped = z - (double)tr_z >= 32768.0 * size / 32.0;
+    return wrapped ? z / (double)tr_z : 1.0;
+}
+
 /** @brief The factor that returns a sized moby's projected view-Z to its true depth: 32 over the size byte where a rec_tr_final cull scaled the translation by it.
  *
  * The Spyro 2/3 cull runs the stored translation through GPF with IR0 = the
@@ -18609,17 +19362,22 @@ static double moby_record_size_at(CPUState* cpu, uint32_t moby) {
  * distance, whose view-Z is the projected one over s. The byte is the one
  * moby_record_centre_final scales the centre by (moby_record_size_at). Each
  * call that returns a factor other than 1 counts one decode into the
- * centre census (resized).
+ * centre census (resized). A sized record whose stored translation Z
+ * wrapped in int16 also takes moby_record_wrap_k.
  * @param cpu The guest CPU state, read only.
  * @param moby The Moby address.
- * @return 32 / size; 1 on a game whose cull stores the unscaled translation,
- *         for a moby that is not an address, and for a size byte of 0 or 32. */
-static double moby_record_depth_k(CPUState* cpu, uint32_t moby) {
+ * @param header The record's AnimationHeader, for the cull's shift.
+ * @param tr_z The record's stored translation Z.
+ * @return 32 / size times moby_record_wrap_k; 1 on a game whose cull stores
+ *         the unscaled translation, for a moby that is not an address, and
+ *         for a size byte of 0. */
+static double moby_record_depth_k(CPUState* cpu, uint32_t moby, uint32_t header, int tr_z) {
     if (!game_layout.moby.rec_tr_final || moby < 0x80000000u) return 1.0;
     const double size = moby_record_size_at(cpu, moby);
-    if (size <= 0.0 || size == 32.0) return 1.0;
-    s_ctr_census.resized++;
-    return 32.0 / size;
+    if (size <= 0.0) return 1.0;
+    const double k = 32.0 / size * moby_record_wrap_k(cpu, moby, header, size, tr_z);
+    if (k != 1.0) s_ctr_census.resized++;
+    return k;
 }
 
 /** @brief Report whether a moby class is drawn as a camera-facing disc that pictures a sphere.
@@ -19574,7 +20332,7 @@ static void moby_wbase_trace(CPUState* cpu, uint32_t rec, uint32_t moby, int wba
  * replay reads that state and holds it. Alpha 1 shows tick N's set. A moby the
  * cull merely stopped drawing is a visibility change and stays out of both. */
 static int reextract_record_pass(CPUState* cpu, const char* mat) OP_REQUIRES(sim);
-static int s_late;              /* the present in flight shows tick N-1's set */
+static int s_late;              /* the present in flight shows tick N-1's set (moby_late_begin) */
 static int s_late_ghost_pass;   /* the regular pass replays the despawned records */
 
 /* Staged moby spans of the present's despawned records, restored after their
@@ -19602,17 +20360,17 @@ static unsigned long s_late_presents, s_late_deferred, s_late_ghosts, s_late_ref
 /* Moby drop-shadows a late present left out with their spawned moby, since startup. */
 static unsigned long s_late_shadow_deferred OP_GUARDED_BY(sim);
 /* Late presents whose set differs from tick N's, and the two counts as the
- * present began, which set_late(0) compares against. */
+ * present began, which moby_late_end compares against. */
 static unsigned long s_late_changed, s_late_mark_d, s_late_mark_g;
 
 /** @brief Print the late-switch counts at exit under OPENPETE_LATE_CENSUS. */
 static void moby_late_report(void) {
     OP_ROLE_ASSERT(sim);
     fprintf(stderr, "[late-switch] kind=moby presents=%lu changed=%lu deferred=%lu held=%lu refused=%lu "
-                    "evdrop=%lu reborn=%lu shadow_deferred=%lu\n",
+                    "evdrop=%lu reborn=%lu shadow_deferred=%lu shd_held=%lu shd_untracked=%lu\n",
             s_late_presents, s_late_changed, s_late_deferred, s_late_ghosts, s_late_refused,
             openpete_interp_objs_evicted_dropped(), openpete_interp_objs_reborn_count(),
-            s_late_shadow_deferred);
+            s_late_shadow_deferred, s_late_shd_held, s_late_shd_untracked);
 }
 
 /** @brief Whether OPENPETE_LATE_CENSUS is set to a nonzero value, read once; registers the exit report.
@@ -19628,46 +20386,72 @@ static int moby_late_census_on(void) {
     return s;
 }
 
-void moby_native_set_late(int on) {
-    if (s_late && !on && (s_late_deferred != s_late_mark_d || s_late_ghosts != s_late_mark_g)) s_late_changed++;
-    s_late = on ? 1 : 0;
-    if (s_late) {
-        s_late_presents++;
-        s_late_mark_d = s_late_deferred;
-        s_late_mark_g = s_late_ghosts;
-        (void)moby_late_census_on();
-    }
+/** @brief Open the moby passes of a present under the late switch's verdict (late_switch_active), marking the census counts. */
+static void moby_late_begin(void) OP_REQUIRES_SHARED(sim) {
+    s_late = late_switch_active();
+    if (!s_late) return;
+    s_late_presents++;
+    s_late_mark_d = s_late_deferred;
+    s_late_mark_g = s_late_ghosts;
+    (void)moby_late_census_on();
+}
+
+/** @brief Close the moby passes of a present: count it as changed when it deferred or held a record, then clear the verdict. */
+static void moby_late_end(void) {
+    if (s_late && (s_late_deferred != s_late_mark_d || s_late_ghosts != s_late_mark_g)) s_late_changed++;
+    s_late = 0;
 }
 
 int moby_native_late_active(void) { return s_late && !s_rec_ref_prev; }
 
-/** @brief Whether @p moby's interp entry first appeared in tick N's capture: a spawn, or a record the store restarted as one.
+/** @brief Whether @p moby is new in tick N's set (openpete_interp_objs_appeared_last_tick).
  *
+ * New: its interp key is new or its slot's allocation serial changed in
+ * tick N, or tick N first drew it after a capture its draw gate hid or after
+ * the game changed the record. A record tick N-1 held in the same state,
+ * undrawn only by the view (off screen, after a level load or a camera
+ * cut), is in tick N-1's set: the present draws it at its curr state.
  * @param moby The Moby address.
- * @return 1 when it did, else 0. */
+ * @return 1 when it is, else 0. */
 static int moby_spawned_in_newest_capture(uint32_t moby) {
-    return moby >= 0x80000000u && openpete_interp_objs_spawned_last_tick(moby_interp_find(moby));
+    return moby >= 0x80000000u && openpete_interp_objs_appeared_last_tick(moby_interp_find(moby));
 }
 
-int moby_native_late_spawned(uint32_t moby) {
+int moby_native_late_spawned(uint32_t moby) OP_REQUIRES(sim) {
     if (!s_late || s_late_ghost_pass || s_rec_ref_prev || !moby_spawned_in_newest_capture(moby)) return 0;
+    if (!late_switch_defer(moby)) return 0;
     s_late_deferred++;
     return 1;
 }
 
-int moby_native_late_shadow_spawned(uint32_t moby) OP_REQUIRES(sim) {
-    if (!moby_spawned_in_newest_capture(moby)) return 0;
+int moby_native_late_shadow_deferred(uint32_t moby) OP_REQUIRES(sim) {
+    if (!late_switch_deferred(moby)) return 0;
     s_late_shadow_deferred++;
+    moby_native_late_shadow_trace(moby, 1);
     return 1;
 }
 
-int moby_native_late_ghost_admit(uint32_t moby) {
+void moby_native_late_shadow_trace(uint32_t moby, int deferred) OP_REQUIRES(sim) {
+    if (!late_switch_active() || !moby_late_trace_on()) return;
+    fprintf(stderr, "[late-shadow vbl=%u leg=inter a=%.4f] m=%08x deferred=%d\n", openpete_feed_key_now(),
+            late_switch_alpha(), moby, deferred ? 1 : 0);
+}
+
+/** @brief moby_native_late_ghost_admit for a moby named by @p key, the interp key it held in tick N-1.
+ *
+ * A Moby* list whose records the game rebuilds at other addresses each tick
+ * keys each entry at its capture (spyro_native_canon_prev_shaded); the key
+ * the moby's address gives under tick N's state would not name it.
+ * @param moby The moby's PSX address in tick N-1, where the span is staged.
+ * @param key Its interp key.
+ * @return 1 when staged (or already staged), else 0. */
+static int moby_late_ghost_admit_key(uint32_t moby, uint32_t key) {
     if (!s_late || moby < 0x80000000u) return 0;
     /* A tracked moby is admitted only when it spawned in the newest capture
      * under a key that capture also evicted: its slot took a new record. */
-    const openpete_interp_obj_t* live = moby_interp_find(moby);
+    const openpete_interp_obj_t* live = moby_late_staged(moby) ? NULL : openpete_interp_objs_find(key);
     if (live && !openpete_interp_objs_spawned_last_tick(live)) return 0;
-    const openpete_interp_obj_t* e = openpete_interp_objs_find_evicted(moby_interp_key(moby));
+    const openpete_interp_obj_t* e = openpete_interp_objs_find_evicted(key);
     if (!e || !e->blob_len) return 0;
     if (moby_late_staged(moby)) return 1;
     /* The blob may carry the slot serial after the record: stage the record only. */
@@ -19685,6 +20469,8 @@ int moby_native_late_ghost_admit(uint32_t moby) {
     s_late_ghosts++;
     return 1;
 }
+
+int moby_native_late_ghost_admit(uint32_t moby) { return moby_late_ghost_admit_key(moby, moby_interp_key(moby)); }
 
 void moby_native_late_unstage(void) {
     for (int i = s_late_stage_n - 1; i >= 0; i--)
@@ -19717,8 +20503,7 @@ static int moby_reg_handled(uint32_t m) {
  * @param cpu The guest CPU state, read only.
  * @return The records replayed. */
 static int moby_late_ghost_reextract(CPUState* cpu) OP_REQUIRES(sim) {
-    if (!moby_native_late_active() || !rec_prev_usable()) return 0;
-    if (!moby_native_replay_prev_queue(1)) return 0;
+    if (!moby_native_late_active() || !moby_native_replay_prev_queue(1)) return 0;
     s_late_ghost_pass = 1;
     const int n = reextract_record_pass(cpu, "REG");
     s_late_ghost_pass = 0;
@@ -19745,45 +20530,54 @@ static int moby_late_trace_on(void) {
 
 /** @brief Print one `[late-moby]` line (moby_native_late_trace's form).
  *
+ * The line names the record by its moby's address and by its interp key,
+ * the identity the object capture pairs its states under.
  * @param cpu The guest CPU state, read only.
  * @param moby The record's moby.
+ * @param key The record's interp key.
  * @param cx The centroid X of its projected vertices.
  * @param cy The centroid Y.
  * @param n Its projected vertex count.
  * @param pass The pass's label.
  * @param ghost Nonzero for a despawned record a late present replays. */
-static void moby_late_trace_line(CPUState* cpu, uint32_t moby, double cx, double cy, int n,
+static void moby_late_trace_line(CPUState* cpu, uint32_t moby, uint32_t key, double cx, double cy, int n,
                                  const char* pass, int ghost) {
     const unsigned k = openpete_feed_key_now();
-    double w[3];
-    moby_replay_world_offset(moby, w);
+    /* A host-reveal game's view stages the interpolated position itself;
+     * a record-replay game's replay adds the own-motion displacement. */
+    double w[3] = {0.0, 0.0, 0.0};
+    if (!moby_game.host_reveal) moby_replay_world_offset(moby, w);
     for (int i = 0; i < 3; i++)
         w[i] += (double)(int32_t)cpu->read_word(moby + game_layout.moby.pos_off + 4u * (uint32_t)i);
     /* The slot serial of the state drawn: the evicted entry's for a replayed
      * despawn, else the tracked pair's (prev on a held replay). */
-    const openpete_interp_obj_t* o = ghost ? openpete_interp_objs_find_evicted(moby_interp_key(moby))
-                                           : moby_interp_find(moby);
+    const openpete_interp_obj_t* o = ghost ? openpete_interp_objs_find_evicted(key) : moby_interp_find(moby);
     const uint32_t so = game_layout.moby.array_stride;
     uint32_t serial = 0u;
     if (o && (uint32_t)o->blob_len >= so + 4u)
         memcpy(&serial, ((s_rec_ref_prev && o->have_prev) ? o->prev : o->curr) + so, 4u);
-    fprintf(stderr, "[late-moby vbl=%u leg=inter a=%.4f src=%s pass=%s] m=%08x:%u cls=%03x n=%d "
+    fprintf(stderr, "[late-moby vbl=%u leg=inter a=%.4f src=%s pass=%s] m=%08x:%u k=%08x cls=%03x n=%d "
                     "c=(%.3f,%.3f) w=(%.3f,%.3f,%.3f)\n",
-            k, s_rc_alpha, ghost ? "ghost" : (s_rec_ref_prev ? "held" : "curr"), pass, moby, serial,
+            k, s_rc_alpha, ghost ? "ghost" : (s_rec_ref_prev ? "held" : "curr"), pass, moby, serial, key,
             (unsigned)cpu->read_half(moby + game_layout.moby.class_off), n, cx, cy, w[0], w[1], w[2]);
 }
 
 /** @brief Print one replayed record's drawn state under OPENPETE_LATE_TRACE (moby_native_late_trace's line, the pass's material as its label).
  *
+ * Prints on a sub-tick re-extract only (s_in_reextract), for the regular,
+ * specular and shaded passes.
  * @param cpu The guest CPU state, read only.
  * @param moby The record's moby.
+ * @param key The record's interp key, 0 for the key its moby's live bytes give (moby_interp_key).
  * @param p Its projected vertices.
- * @param n Their count. */
-static void moby_late_trace(CPUState* cpu, uint32_t moby, const proj_xy* p, int n) {
-    if (!moby_late_trace_on() || n <= 0) return;
+ * @param n Their count.
+ * @param ghost Nonzero for a despawned record a late present replays. */
+static void moby_late_trace(CPUState* cpu, uint32_t moby, uint32_t key, const proj_xy* p, int n, int ghost) {
+    if (!s_in_reextract || !moby_late_trace_on() || n <= 0) return;
+    if (!key) key = moby_interp_key(moby);
     double cx = 0.0, cy = 0.0;
     for (int j = 0; j < n; j++) { cx += p[j].sx; cy += p[j].sy; }
-    moby_late_trace_line(cpu, moby, cx / n, cy / n, n, s_cur_mat ? s_cur_mat : "-", s_late_ghost_pass);
+    moby_late_trace_line(cpu, moby, key, cx / n, cy / n, n, s_cur_mat ? s_cur_mat : "-", ghost);
 }
 
 void moby_native_late_trace(CPUState* cpu, uint32_t moby, const float (*v)[2], int n,
@@ -19791,7 +20585,7 @@ void moby_native_late_trace(CPUState* cpu, uint32_t moby, const float (*v)[2], i
     if (!moby_late_trace_on() || n <= 0) return;
     double cx = 0.0, cy = 0.0;
     for (int j = 0; j < n; j++) { cx += v[j][0]; cy += v[j][1]; }
-    moby_late_trace_line(cpu, moby, cx / n, cy / n, n, pass, ghost);
+    moby_late_trace_line(cpu, moby, moby_interp_key(moby), cx / n, cy / n, n, pass, ghost);
 }
 
 /* Records reextract_record_list dropped on a hold whose previous tick did not show them, since startup. */
@@ -19825,7 +20619,7 @@ static int rex_hold_unshown_drop(CPUState* cpu, uint32_t moby) {
  * @param recs Receives the record addresses, MAX_RECORDS entries.
  * @param mobys Receives each record's Moby address.
  * @return The entries listed. */
-static int reextract_record_list(CPUState* cpu, int is_spec, uint32_t* recs, uint32_t* mobys) {
+static int reextract_record_list(CPUState* cpu, int is_spec, uint32_t* recs, uint32_t* mobys) OP_REQUIRES(sim) {
     int nm = 0;
     for (int r = 0; r < MAX_RECORDS; r++) {
         uint32_t rec = s_rec_base + (uint32_t)r * REC_STRIDE;
@@ -20251,7 +21045,7 @@ static int rex_rec_prepare(CPUState* cpu, uint32_t rec, uint32_t moby, long* rot
      * Read BEFORE the decode: the tier-adjusted vertex-count read
      * ([hdr+8+(ZSF4>>31)], 0 = skip) hides far no-LP-mesh mobys (gems). */
     J->zsf4 = fade_snap_get(moby, 1024);
-    J->depth_k = moby_record_depth_k(cpu, moby);
+    J->depth_k = moby_record_depth_k(cpu, moby, J->f.header, J->f.TR_raw[2]);
     J->state = RJ_DECODE;
     return 0;
 }
@@ -20291,7 +21085,7 @@ static void rex_rec_commit(CPUState* cpu, int is_spec, uint32_t rec, uint32_t mo
     if (J->off != off) memmove(s_proj + off, s_proj + J->off, (size_t)got * sizeof *s_proj);
     const moby_fields* f = &J->f;
     rex_screen_trace(cpu, moby, f, s_proj + off, got);
-    moby_late_trace(cpu, moby, s_proj + off, got);
+    moby_late_trace(cpu, moby, 0u, s_proj + off, got, s_late_ghost_pass);
     s_occl_prov_moby = J->prov;
     s_occl_prov_held = J->prov_held;
     if (!J->ver_check && occl_confirm(cpu, moby, s_proj + off, got, f->TR_frac, f->header)) {
@@ -20693,6 +21487,7 @@ static int moby_census_on(void) {
 
 static void moby_reextract_body(CPUState* cpu) OP_REQUIRES(sim);
 void moby_reextract(CPUState* cpu) OP_REQUIRES(sim) {
+    moby_late_begin();
     s_in_reextract = 1;
     { OP_PROF_ACCUM_SCOPE("mrex.snap_present");
       moby_snap_present(1, s_rc_alpha); }
@@ -20701,6 +21496,7 @@ void moby_reextract(CPUState* cpu) OP_REQUIRES(sim) {
     mst_flush(1);
     moby_snap_present(0, 1.0);
     s_in_reextract = 0;
+    moby_late_end();
 }
 /** @brief Replay each canonical moby pass still fresh under this present's cameras, then push the scene.
  *

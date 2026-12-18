@@ -12,14 +12,25 @@
  * the block's array element at the chain position. */
 
 #include "mod_mat_link.h"
+#include "openpete_mods.h"
 #include "openpete_env_rows.h"
 #include "mod_glsl.h"
 #include "mod_spv_reflect.h"
 #include "../host/sha256.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+_Static_assert(OPENPETE_MATERIAL_CHAIN_CAP % 4 == 0, "the chain header holds the case ids as whole uvec4s");
+_Static_assert(OPENPETE_MATERIAL_CHAIN_BLOCK_BYTES ==
+                   OPENPETE_MOD_LINK_BLOCK_BYTES * (1u + OPENPETE_MATERIAL_CHAIN_CAP),
+               "a chain block is the header plus one member block per position");
+_Static_assert(4u + 16u * (OPENPETE_MATERIAL_CHAIN_CAP / 4) <= OPENPETE_MOD_LINK_BLOCK_BYTES,
+               "the chain header fits below the first member block");
+_Static_assert(OPENPETE_MATERIAL_CHAIN_BLOCK_BYTES <= 16384u,
+               "a chain draw's bound range stays within the guaranteed maxUniformBufferRange");
 
 /* ------------------------------------------------------------------ */
 /* growing string                                                      */
@@ -362,8 +373,22 @@ struct openpete_mod_link_ctx {
     openpete_mod_glsl_include_t inc;   /* resolves in <sdk>/shaders */
     strset_t builtin;
     strset_t header[2][OPENPETE_MOD_LINK_PROFILES];
-    int      header_state[2][OPENPETE_MOD_LINK_PROFILES];   /* 0 unread, 1 ready, -1 failed */
+    int      header_state[2][OPENPETE_MOD_LINK_PROFILES];   /* 0 unread, 1 ready, 2 shared, -1 failed */
 };
+
+/* The contract header names shared by every link context of one SDK
+ * shader directory: the first context to need a (contract, profile) set
+ * claims its state (0 to 1), builds it in a heap entry, publishes the
+ * pointer and then state 2 with release order; a context that reads state
+ * 2 reads the entry, which is never written again. A context of another
+ * directory, or one that arrives while another context builds the set,
+ * builds its own copy. Process lifetime. */
+typedef struct {
+    char     dir[OPENPETE_MOD_GLSL_PATH_MAX];    /* the sdk_shader_dir it was built from */
+    strset_t set;
+} header_shared_t;
+static atomic_int s_header_state[2][OPENPETE_MOD_LINK_PROFILES];      /* 0 unbuilt, 1 building, 2 ready, -1 failed */
+static _Atomic(header_shared_t*) s_header_shared[2][OPENPETE_MOD_LINK_PROFILES];
 
 static const char* const k_contract_header[2] = { "openpete_psx_material.glsl",
                                                   "openpete_psx_decal.glsl" };
@@ -485,16 +510,18 @@ static void collect_macros(const char* dir, const char* name, int depth, strset_
     free(raw);
 }
 
-/** @brief Return the names a contract header declares in a profile, reading them on first use.
+/** @brief Build the names a contract header declares in a profile into a set.
  *
  * The header is preprocessed under the profile preamble alone; its global
  * names (collect_globals) and the macro names of its include closure
  * (collect_macros) form the set.
- * @return The set, or NULL when the header cannot be preprocessed. */
-static const strset_t* header_names(openpete_mod_link_ctx_t* ctx, int contract, int profile) {
-    int* state = &ctx->header_state[contract][profile];
-    strset_t* set = &ctx->header[contract][profile];
-    if (*state) return *state > 0 ? set : NULL;
+ * @param ctx The link context whose include resolution reads the header.
+ * @param contract The contract.
+ * @param profile The member profile.
+ * @param set Receives the names.
+ * @return 1 when built, -1 when the header cannot be preprocessed. */
+static int header_build(openpete_mod_link_ctx_t* ctx, int contract, int profile, strset_t* set) {
+    MOD_LT_BEGIN(lt);
     char src[256];
     snprintf(src, sizeof src,
              "#version 450\n#extension GL_GOOGLE_include_directive : require\n#include \"%s\"\n",
@@ -503,15 +530,64 @@ static const strset_t* header_names(openpete_mod_link_ctx_t* ctx, int contract, 
                                              openpete_mod_link_profile_preamble(contract, profile),
                                              "/dev/null", NULL);
     toks_t tk = { NULL, 0, 0 };
-    *state = -1;
+    int state = -1;
     if (pre && tokenise(pre, &tk) == 0) {
         collect_globals(&tk, set);
         collect_macros(ctx->sdk_shader_dir, k_contract_header[contract], 0, set);
-        *state = 1;
+        state = 1;
     }
     free(tk.v);
     free(pre);
-    return *state > 0 ? set : NULL;
+    MOD_LT_END(MOD_LT_HEADER, lt);
+    return state;
+}
+
+/** @brief Return the names a contract header declares in a profile, from the shared sets when they hold its directory's, else building them on first use.
+ *
+ * @param ctx The link context.
+ * @param contract The contract.
+ * @param profile The member profile.
+ * @return The set, or NULL when the header cannot be preprocessed. */
+static const strset_t* header_names(openpete_mod_link_ctx_t* ctx, int contract, int profile) {
+    int* state = &ctx->header_state[contract][profile];
+    if (*state == 2) return &atomic_load_explicit(&s_header_shared[contract][profile], memory_order_acquire)->set;
+    if (*state) return *state > 0 ? &ctx->header[contract][profile] : NULL;
+    atomic_int* sst = &s_header_state[contract][profile];
+    int st = atomic_load_explicit(sst, memory_order_acquire);
+    if (st == 0 && atomic_compare_exchange_strong(sst, &st, 1)) {
+        header_shared_t* e = (header_shared_t*)calloc(1, sizeof *e);
+        st = -1;
+        if (e) {
+            snprintf(e->dir, sizeof e->dir, "%s", ctx->sdk_shader_dir);
+            if (header_build(ctx, contract, profile, &e->set) > 0) {
+                atomic_store_explicit(&s_header_shared[contract][profile], e, memory_order_release);
+                st = 2;
+            } else {
+                set_free(&e->set);
+                free(e);
+            }
+        }
+        atomic_store_explicit(sst, st, memory_order_release);
+    }
+    if (st == 2) {
+        const header_shared_t* e = atomic_load_explicit(&s_header_shared[contract][profile], memory_order_acquire);
+        if (strcmp(e->dir, ctx->sdk_shader_dir) == 0) {
+            *state = 2;
+            return &e->set;
+        }
+    }
+    *state = header_build(ctx, contract, profile, &ctx->header[contract][profile]);
+    return *state > 0 ? &ctx->header[contract][profile] : NULL;
+}
+
+void openpete_mod_link_prewarm_headers(const char* sdk_dir) {
+    openpete_mod_link_ctx_t* ctx = openpete_mod_link_ctx_new(sdk_dir);
+    if (!ctx) return;
+    (void)header_names(ctx, OPENPETE_MOD_LINK_CONTRACT_SCENE, OPENPETE_MOD_LINK_STOCK);
+    (void)header_names(ctx, OPENPETE_MOD_LINK_CONTRACT_SCENE, OPENPETE_MOD_LINK_TERRAIN);
+    (void)header_names(ctx, OPENPETE_MOD_LINK_CONTRACT_SCENE, OPENPETE_MOD_LINK_PORTAL);
+    (void)header_names(ctx, OPENPETE_MOD_LINK_CONTRACT_DECAL, OPENPETE_MOD_LINK_STOCK);
+    openpete_mod_link_ctx_free(ctx);
 }
 
 /* ------------------------------------------------------------------ */
@@ -844,7 +920,7 @@ static void emit_block(walk_t* w, uint32_t block_bytes) {
     emit_tok(w, &w->tk->v[sc->blk_close]);
     sb_fmt(w->out, ";\nlayout(set = 3, binding = 1, std140) uniform op_chain_ub%d {\n"
                    "    layout(offset = 256) op_chain_blk%d", w->k, w->k);
-    sb_fmt(w->out, " op_chain_at%d[%d];\n};", w->k, OPENPETE_MOD_LINK_CHAIN_CAP);
+    sb_fmt(w->out, " op_chain_at%d[%d];\n};", w->k, OPENPETE_MATERIAL_CHAIN_CAP);
 }
 
 /** @brief Emit one member's prefixed text: its tokens through the prefix rules, its material block replaced.
@@ -927,10 +1003,10 @@ static void emit_extensions(const order_t* ord, int n, sbuf_t* out) {
 static void emit_dispatcher(int cases, sbuf_t* out) {
     sb_str(out, "vec4 op_material(vec4 base)\n{\n"
                 "    vec4 op_chain_c = base;\n");
-    sb_fmt(out, "    uint op_chain_k = min(op_chain_n, %du);\n", OPENPETE_MOD_LINK_CHAIN_CAP, 0);
+    sb_fmt(out, "    uint op_chain_k = min(op_chain_n, %du);\n", OPENPETE_MATERIAL_CHAIN_CAP, 0);
     sb_str(out, "    for (uint op_chain_i = 0u; op_chain_i < op_chain_k; op_chain_i++) {\n"
                 "        op_chain_pos = op_chain_i;\n"
-                "        switch (op_chain_ids[op_chain_i]) {\n");
+                "        switch (op_chain_ids[op_chain_i >> 2u][op_chain_i & 3u]) {\n");
     for (int k = 0; k < cases; k++)
         sb_fmt(out, "        case %du: op_chain_c = m%d_op_material(op_chain_c); break;\n", k, k);
     sb_str(out, "        default: break;\n"
@@ -952,9 +1028,9 @@ static int module_text(openpete_mod_link_ctx_t* ctx, const order_t* ord, int n, 
     sb_str(out, k_contract_header[contract]);
     sb_str(out, "\"\n"
                 "layout(set = 3, binding = 1, std140) uniform op_chain_head {\n"
-                "    uint  op_chain_n;\n"
-                "    uvec4 op_chain_ids;\n"
-                "};\n"
+                "    uint  op_chain_n;\n");
+    sb_fmt(out, "    uvec4 op_chain_ids[%d];\n", OPENPETE_MATERIAL_CHAIN_CAP / 4, 0);
+    sb_str(out, "};\n"
                 "uint op_chain_pos;\n");
     int cases = 0;
     for (int i = 0; i < n; i++) {
@@ -1044,12 +1120,24 @@ int openpete_mod_link_build_text(openpete_mod_link_ctx_t* ctx,
     return 0;
 }
 
+static int build_compile_post(openpete_mod_link_module_t* out);
+
 int openpete_mod_link_build_compile(openpete_mod_link_ctx_t* ctx, int contract, int profile,
                                     openpete_mod_link_compile_fn compile, void* user,
                                     const char* log_path, openpete_mod_link_module_t* out) {
     out->words = module_compile(ctx, out->text, openpete_mod_link_profile_preamble(contract, profile),
                                 compile, user, log_path, &out->spv);
     if (out->words == 0) { out->spv = NULL; log_head(log_path, out->log, sizeof out->log); return -1; }
+    MOD_LT_BEGIN(lt);
+    const int rc = build_compile_post(out);
+    MOD_LT_END(MOD_LT_POST, lt);
+    return rc;
+}
+
+/** @brief Refuse a compiled combined module that declares Float64 or whose op_material reaches a discard, else move its constant tables.
+ *
+ * @return 0, or -1 when refused. */
+static int build_compile_post(openpete_mod_link_module_t* out) {
     if (openpete_mod_spv_has_capability(out->spv, out->words, 10u /* Float64 */)) {
         snprintf(out->log, sizeof out->log, "refused: declares OpCapability Float64, "
                  "which the device is created without");
@@ -1069,7 +1157,10 @@ int openpete_mod_link_build(openpete_mod_link_ctx_t* ctx,
                             int contract, int profile, openpete_mod_link_compile_fn compile,
                             void* user, const char* log_path, int* case_of,
                             openpete_mod_link_module_t* out) {
-    if (openpete_mod_link_build_text(ctx, members, n, contract, profile, case_of, out) != 0) return -1;
+    MOD_LT_BEGIN(lt);
+    const int rt = openpete_mod_link_build_text(ctx, members, n, contract, profile, case_of, out);
+    MOD_LT_END(MOD_LT_TEXT, lt);
+    if (rt != 0) return -1;
     return openpete_mod_link_build_compile(ctx, contract, profile, compile, user, log_path, out);
 }
 
@@ -1213,14 +1304,19 @@ int openpete_mod_link_prepare(openpete_mod_link_ctx_t* ctx, const char* src, con
         return verdict(m, OPENPETE_MOD_LINK_PREPROCESS, why);
     }
     verdict(m, OPENPETE_MOD_LINK_OK, NULL);
-    if (member_source_checks(m) != OPENPETE_MOD_LINK_OK) return m->verdict;
+    MOD_LT_BEGIN(lt_chk);
+    const int chk = member_source_checks(m);
+    MOD_LT_END(MOD_LT_CHECKS, lt_chk);
+    if (chk != OPENPETE_MOD_LINK_OK) return m->verdict;
     const openpete_mod_link_member_t* one[1] = { m };
     openpete_mod_link_module_t mod;
     if (openpete_mod_link_build(ctx, one, 1, m->contract, m->profile, compile, user, log_path,
                                 NULL, &mod) != 0) {
         verdict(m, mod.kills ? OPENPETE_MOD_LINK_DISCARD : OPENPETE_MOD_LINK_COMPILE, mod.log);
     } else {
+        MOD_LT_BEGIN(lt_lay);
         member_layout_check(m, &mod);
+        MOD_LT_END(MOD_LT_LAYOUT, lt_lay);
     }
     openpete_mod_link_module_free(&mod);
     return m->verdict;

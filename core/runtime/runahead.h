@@ -93,13 +93,14 @@ int ra_note_owed(int owe, int owed);
  * than the snapshot's (a game with two frame-wait sites), and its yield
  * bound, its no-advance break (the no-tick yield after a stubbed dispatch)
  * and its break on leaving gameplay can leave the fiber at an intermediate
- * yield or at another site. Speculation then continues with the same held
- * input, the rollback counted as deferred (and as a park-site deferral when
- * the fiber was at a final yield), until the site or the bound. A
+ * yield or at another site. Speculation then continues with the same input
+ * rule (host_input_spec_stamp), the rollback counted as deferred (and as a
+ * park-site deferral when the fiber was at a final yield), until the site
+ * or the bound. A
  * speculation that has left gameplay waits only to its first final yield:
  * a transition that waits at the snapshot's psyq_VSync site rolls back
  * there, and one that waits at another site has moved its frame wait, so
- * the speculation is adopted at once rather than after further held-input
+ * the speculation is adopted at once rather than after further speculative
  * VBLs. A site that does not recur within the bound leaves the speculation
  * adopted: no rollback can be applied at another site.
  * @param site The snapshot's park site.
@@ -109,6 +110,23 @@ int ra_note_owed(int owe, int owed);
  * @return 0 when parked at the site (the rollback may load), 1 when the
  *         speculation is adopted. */
 int ra_speculate_to_final(openpete_park_site_t site, int cap, int* left) OP_REQUIRES(sim);
+
+/** @brief Run one VBL outside the host loop's bracket (a runahead speculation or a rewind replay): libpad's pad-buffer rewrite from the override channel, the game's pre-VBL hook, then the game fiber to its next yield.
+ *
+ * libpad rewrites the pad buffers at every VBLANK, so a value the game
+ * stores into its own buffer lasts one VBL on hardware (Spyro 2 and 3
+ * store 0x7F7F7F7F into the analog bytes of their pad buffer on every pad
+ * read), and a VBL reads the input of its own tick. A committed VBL gets
+ * that rewrite from PsyX_Pad_InternalPadUpdates in host_input_latch. A
+ * speculative VBL takes the override channel as host_input_spec_stamp left
+ * it (its movie row, else the held live sample) and a replayed VBL the
+ * input log's record staged into the override channel; both get the same
+ * call here. Without it the buffer keeps the bytes of the VBL the state was
+ * saved at, or the game's own stores. With the override inactive (the
+ * legacy input A/B before its first stamp, a replayed tick the log holds no
+ * record for) the call would decode SDL on the sim thread, so the rewrite
+ * is skipped, as on a fast-boot VBL. */
+void host_run_vbl_unbracketed(void) OP_REQUIRES(sim);
 
 /** @brief Log the end of a speculation that left gameplay or was adopted, count it, and commit an adopted one's card writes.
  * @param left Nonzero when the speculation left gameplay.
@@ -169,7 +187,7 @@ void runahead_apply_live(void);
  * input edge first invalidates every pending prediction. */
 void runahead_check_predictions(void);
 
-/** @brief Lead the committed tick just run: snapshot it at a final yield and speculate N ticks with held input, leaving RAM at the led head.
+/** @brief Lead the committed tick just run: snapshot it at a final yield and speculate N ticks (each VBL's movie row, else the held live input), leaving RAM at the led head.
  *
  * Once per tick, on the tick's draw VBL (openpete_present_pending) or a
  * final yield that owes it: the led state advances once per game tick, so
@@ -198,7 +216,10 @@ int runahead_kept_rows_emit(FILE* fp) OP_REQUIRES(sim);
 
 /** @brief Roll an RA_SPECULATED lead back to the committed tick and recapture the committed interp regions from it.
  *
- * Runs after the interp captures, before anything else reads RAM. A no-op
- * for every other outcome.
+ * Runs after the interp captures, before anything else reads RAM. Any lead
+ * that speculated first runs the led-head callback
+ * (openpete_native_scene_led_head), with 1 for RA_SPECULATED and 0 for an
+ * adopted or left speculation; the rollback is a no-op for every outcome
+ * but RA_SPECULATED.
  * @param r The lead's verdict. */
 void runahead_settle(runahead_lead_t r) OP_REQUIRES(sim);

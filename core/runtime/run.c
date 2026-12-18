@@ -403,8 +403,15 @@ void openpete_cursor_update(bool headless)
 
     Uint32 now_ms = (Uint32)SDL_GetTicks();
     static int cursor_shown = -1;   /* -1 = not yet applied */
-    if (cursor_shown < 0)           /* first pass: start the idle clock */
+    if (cursor_shown < 0) {         /* first pass: start the idle clock */
         SDL_SetAtomicU32(&g_mouse_last_activity_ms, now_ms);
+        /* The shape the game starts with: an imgui frame drawn before the
+         * game (the launcher's page) leaves its last cursor set, and no
+         * game path sets the shape until imgui's cursor changes resume. */
+        OPL_INFO_F("host", "cursor at the first host pass: %s",
+                   SDL_GetCursor() == SDL_GetDefaultCursor()
+                       ? "SDL's default cursor" : "a cursor set before the game, not SDL's default");
+    }
 
     Uint32 idle_ms = now_ms - SDL_GetAtomicU32(&g_mouse_last_activity_ms);
     bool want_cursor = openpete_devui_is_open() ||
@@ -1406,7 +1413,7 @@ static int run_recomp_smoke_test(const openpete_options_t* opts) {
                     cpu.v0, opts->test_recomp_expected_v0);
         return OPENPETE_EXIT_DIVERGENCE;
     }
-    fprintf(stdout, "openpete-exit: reason=recomp-smoke-test v0=0x%08X code=0\n",
+    openpete_log_stdoutf("openpete-exit: reason=recomp-smoke-test v0=0x%08X code=0\n",
             cpu.v0);
     return OPENPETE_EXIT_OK;
 }
@@ -3008,7 +3015,7 @@ static int run_on_sim(const openpete_options_t* opts) OP_REQUIRES(sim) {
     SDL_DestroyWindow(window);
     SDL_Quit();
 
-    fprintf(stdout, "openpete-exit: reason=%s frames=%d ms=%llu code=%d\n",
+    openpete_log_stdoutf("openpete-exit: reason=%s frames=%d ms=%llu code=%d\n",
             exit_reason, frame, (unsigned long long)elapsed_ms, exit_code);
     return exit_code;
 }

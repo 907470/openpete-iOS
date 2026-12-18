@@ -428,10 +428,10 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # twice the section's measured wall time (games 283 s, matrix 481 s,
     # timeline 342 s, frames 82 s on an idle machine; bus 344 s at load 15;
     # services 6 s with the fixture objects cached, 60 s allowed for a cold
-    # compile).
+    # compile; prepare: the off-thread prepare of a live enable, one run).
     # `ctest -L mods`, or tests/harness/check_mods.sh with no --section for
     # the whole ladder.
-    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60)
+    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120)
         string(REPLACE ":" ";" _sec_to "${_sec_to}")
         list(GET _sec_to 0 _sec)
         list(GET _sec_to 1 _to)
@@ -471,13 +471,14 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # under the pad-format fixtures, chained load legs, checksum repair,
     # fixture-driven saves, and the api legs, which report SKIP until the
     # engine has the save-record api (tests/harness/check_modsave.sh).
-    # TIMEOUT is twice the measured wall time (360 s; calibrate 79 s).
+    # TIMEOUT is twice the measured wall time (860 s with the api legs
+    # running, 154 rows; calibrate 79 s).
     add_test(NAME modsave_harness
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_modsave.sh)
     set_tests_properties(modsave_harness PROPERTIES
         LABELS "slow;mods"
         RESOURCE_LOCK openpete_game
-        TIMEOUT 720
+        TIMEOUT 1720
         SKIP_RETURN_CODE 64
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -508,12 +509,51 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # Mod textures on terrain: mods/terrain-texture-probe points one tile's
+    # Tiledefs at a registered texture; the renderer's census must count the
+    # faces drawn on the walked path and folded into the terrain cache with
+    # no claim-back, none without the mod, and a drop for an unregistered id.
+    # Four headless runs per game; Spyro 1 adds two for the fold's capacity
+    # (a level-dumped texture pack upscaled 4x beside 1564 mod ids).
+    foreach(_mtg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _mttag "${_mtg}")
+        add_test(NAME mod_terrain_texture_${_mttag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mod_terrain_texture.sh
+                         --game ${_mtg})
+        set_tests_properties(mod_terrain_texture_${_mttag} PROPERTIES
+            LABELS "mods"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 900
+            SKIP_RETURN_CODE 64
+            ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
+    # Mod textures on animated model faces: mods/model-texture-probe points one
+    # moby class's textured faces at a registered texture; the renderer's
+    # census must count model triangles drawn with it, none without the mod,
+    # and a drop for an unregistered id. Three headless runs per game; Spyro
+    # 1's model faces are check_mods.sh's texture-thread-probe section.
+    foreach(_mmg spyro-2 spyro-3)
+        string(REPLACE "-" "" _mmtag "${_mmg}")
+        add_test(NAME mod_model_texture_${_mmtag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mod_model_texture.sh
+                         --game ${_mmg})
+        set_tests_properties(mod_model_texture_${_mmtag} PROPERTIES
+            LABELS "mods"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 300
+            SKIP_RETURN_CODE 64
+            ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # Per-channel material gate: turns every mods/channel-gallery row into
     # an assertion (a row that should paint must, a KNOWN GAP row must
     # not), plus refine-vs-declarative equivalence - including the
     # many-distinct-outcome case, which is the shape that caught
     # per-instance slots being stamped after their intern table was reset.
-    # Neither check_mods nor native_visual_regression runs a mod material
+    # Neither check_mods nor the presentation golden runs a mod material
     # at all, so this is the only gate that exercises the selector seam.
     # Slow (a dozen headless sessions); `ctest -L mods` or the script.
     add_test(NAME mod_channel_selectors
@@ -599,6 +639,38 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         TIMEOUT 1500
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # Moby tie test search cost: Spyro 3 Starfish Reef posed over about
+    # 2000 coincidence-tested faces per scene; OPENPETE_MOBY_TIE_CENSUS=2
+    # must keep every scene's tested faces within the bound with every
+    # verdict equal to the bucket walk's, and mode 3 (the bucket walk) must
+    # exceed it. `ctest -L moby_tie` or the script directly. Exit 64 = no
+    # binary or disc.
+    add_test(NAME moby_tie_census
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_moby_tie_census.sh)
+    set_tests_properties(moby_tie_census PROPERTIES
+        LABELS "slow;presentation;moby_tie"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 900
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    # Sub-tick record membership (tests/harness/check_late_switch_subtick.sh):
+    # a present before alpha 1 draws tick K-1's moby and particle sets, a
+    # spawn of tick K is absent, a freed record holds its K-1 state, a record
+    # the view alone left undrawn at K-1 still draws, and one its draw gate
+    # hid or the game changed is absent. One row per game with a corpus
+    # manifest. Exit 64 = no binary or disc.
+    foreach(_lsgame spyro-1 spyro-2 spyro-3)
+        add_test(NAME late_switch_subtick_${_lsgame}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_late_switch_subtick.sh
+                         --game ${_lsgame})
+        set_tests_properties(late_switch_subtick_${_lsgame} PROPERTIES
+            LABELS "slow;presentation;late_switch"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 2400
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
 
     # Native moby face-decode cache: on Spyro 1 artisans, Spyro 2 glimmer and
     # Spyro 3 sunrise_spring, OPENPETE_FCACHE_CHECK=1 rewrites each faceblock's
@@ -853,7 +925,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # VBL delivery hold on the schedule: two Spyro 2 full-20k oracle runs
     # under OPENPETE_VBL_HOLD=charge:6000:4 (held and dry); the dry leg
     # passes the oracle, the hold leg diverges in no region and fails only
-    # on a vbl-delta of D VBLs, holds 4 and flushes once with D = 3, both
+    # on one unlisted VBL event of D VBLs (ratchet-vbl), holds 4 and flushes
+    # once with D = 3, both
     # in-binary window checks pass, the drive head matches across legs, and
     # the device-row leaf check ran with no guest write. held=0 is VACUOUS
     # and fails (exit 2). The cadence row reaches no corpus input and is
@@ -1003,6 +1076,21 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # Thread roles of the exit handlers in every mode that exits without
+    # openpete_run (--help, the reports, --compile-mods, the batch disc
+    # modes, the surface dump, refused starts): each under
+    # OPENPETE_THREAD_ROLE_FATAL=1 exits with its own status and a role
+    # report with no failed check. Exit 64 = no binary or disc.
+    add_test(NAME batch_roles
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_batch_roles.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(batch_roles PROPERTIES
+        LABELS "disc"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 900
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Terrain-arena allocation legs: an arena's memory type refused
     # (OPENPETE_RHI_FAIL_MEMTYPE) reports each failed attempt and ends in the
     # cache's init-failure path with the run continuing on the CPU terrain
@@ -1015,6 +1103,22 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         LABELS "slow;renderer"
         RESOURCE_LOCK openpete_game
         TIMEOUT 1800
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # Terrain store reads: the vertex stage reads the previous-tick store only
+    # for sectors its state draws. Two headless llvmpipe captures per row of
+    # games/spyro-1/corpus/terrain-store-reads.manifest, with the store units
+    # of undrawn sectors poisoned: the shipped stages make 0 reads past the
+    # store, a control that fetches ahead of the sector test makes some.
+    # Exit 64 = no binary, disc or numpy.
+    add_test(NAME terrain_store_reads
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_terrain_store_reads.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(terrain_store_reads PROPERTIES
+        LABELS "slow;renderer"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 2700
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -1241,8 +1345,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         LABELS "fence"
         SKIP_RETURN_CODE 64)
 
-    # The image-side gates below (native_visual_regression, the presentation
-    # golden rows and the dragon tier) are defined over the pinned capture
+    # The image-side gates below (the presentation golden rows and the
+    # dragon tier) are defined over the pinned capture
     # image (tests/harness/linux-capture.Dockerfile). Run from a host build
     # tree, each re-enters itself through scripts/golden-capture-container.sh, which
     # rebuilds this source tree with the image's toolchain into
@@ -1252,27 +1356,6 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # carry RUN_SERIAL (the wrapper's lock on it also covers a manual run
     # beside ctest), and each timeout includes the in-image build (~4 min
     # from fresh at nproc 16; priced at 10 min).
-
-    # Native renderer visual-regression gate. Renders the native `-vk`
-    # frame headless through the software rasterizer (surfaceless Vulkan, no
-    # GPU, no display) at seven attract-demo draw-ticks and compares each
-    # tile's verdict digest against its row of
-    # games/spyro-1/native-tick-corpus.manifest; the capture is
-    # byte-deterministic, so the compare is exact. See
-    # tests/golden/spyro-1/native-vk/README.md.
-    add_test(NAME native_visual_regression
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_native_visual.sh
-                     --build-dir=${CMAKE_BINARY_DIR})
-    set_tests_properties(native_visual_regression PROPERTIES
-        LABELS "slow;visual"
-        RESOURCE_LOCK openpete_game
-        RUN_SERIAL TRUE
-        # Headroom over the game's own --max-runtime-seconds 600 so the
-        # in-loop self-limit always fires first (equal timeouts raced, and a
-        # hung game loop can't fire its own limit), plus the in-image build.
-        TIMEOUT 1500
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
     # Presentation-golden image gate (the image-side counterpart to the psx
     # oracle). Captures the native -vk corpus (canonical tick-keyed +
@@ -1345,6 +1428,24 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_skip_targets.sh
                          --game ${_skip_game} --build-dir=${CMAKE_BINARY_DIR})
         set_tests_properties(skip_targets_${_skip_game} PROPERTIES
+            LABELS "slow;skip-targets"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 900
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
+    # Menus over a --skip-to-level arrival: every row of
+    # games/<slug>/corpus/skip-progress.manifest replays a movie that opens a
+    # menu whose loop assumes a player's progress (Spyro 2's guidebook cursor
+    # search, Spyro 3's Atlas page walk) and presses into it; a row passes on
+    # exit 0 with no hang watchdog line, no unmapped guest access, and the
+    # movie's last press delivered. One row per game with a manifest.
+    foreach(_skip_game spyro-2 spyro-3)
+        add_test(NAME skip_progress_${_skip_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_skip_progress.sh
+                         --game ${_skip_game} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(skip_progress_${_skip_game} PROPERTIES
             LABELS "slow;skip-targets"
             RESOURCE_LOCK openpete_game
             TIMEOUT 900
@@ -1428,6 +1529,14 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME docs_surface_identity
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/surface_docs.py identity)
     set_tests_properties(docs_surface_identity PROPERTIES
+        LABELS "tooling"
+        TIMEOUT 120
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    # The release docs step's converter over the committed pages, macros
+    # included: its identity check passes and nothing is written.
+    add_test(NAME docs_surface_convert
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/surface_docs.py convert --dry-run)
+    set_tests_properties(docs_surface_convert PROPERTIES
         LABELS "tooling"
         TIMEOUT 120
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -1579,6 +1688,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         FIXTURES_REQUIRED asan_bin
         RESOURCE_LOCK openpete_game
         TIMEOUT 300
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    # The prepare section on the ASan tree: a live enable of a boot-disabled
+    # material mod, windowed on a private Xvfb display, whose present decides
+    # three entered shaders' composition members on the compile pool from a
+    # link job's copies of their records (about 1 min).
+    add_test(NAME asan_mods_prepare
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_asan.sh --section prepare)
+    set_tests_properties(asan_mods_prepare PROPERTIES
+        LABELS "slow;asan"
+        FIXTURES_REQUIRED asan_bin
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 600
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -1841,7 +1963,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # Vulkan validation errors on the boot-to-level path. One headless run per
     # game under --renderer vk with VK_LAYER_KHRONOS_validation loaded, from
     # boot through --skip-to-level to a native screenshot, asserting zero
-    # `Validation Error` lines. API misuse the driver tolerates changes no
+    # error-severity messages. API misuse the driver tolerates changes no
     # pixel and no gameplay byte, so neither the presentation golden nor the
     # oracle can see it. Skips when the binary or the disc is missing; fails as
     # vacuous when the layer did not load or the render path drew nothing.
@@ -2081,7 +2203,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
     # Capture survival under contention. Runs the presentation golden's own
-    # legs at CORPUS_JOBS=nproc for three rounds and keeps each round's log.
+    # legs at the corpus's default job count (cj_default_jobs: 3/8 of nproc,
+    # each leg admitted by its class's memory peak)
+    # for three rounds and keeps each round's log and MemAvailable minimum.
     # A golden divergence (exit 1) is a rendering verdict and passes here;
     # what fails is a leg that died - an exit outside {0,1}, a MISSING tile,
     # or a "capture incomplete" line. Engagement: compared > 0 per round.
@@ -2103,6 +2227,16 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             RUN_SERIAL TRUE
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
+
+    # Corpus memory admission without a game process: leg classification
+    # from launch fields, and queued jobs that never sum past the budget
+    # beside one another, run concurrently and are held by memory.
+    add_test(NAME corpus_jobs_admission
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_corpus_jobs.sh)
+    set_tests_properties(corpus_jobs_admission PROPERTIES
+        LABELS "unit;tooling"
+        TIMEOUT 60
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
     # Freeze-backdrop source frame, windowed. Per row of
     # games/<slug>/corpus/freeze-backdrop-corpus.manifest, one windowed replay
@@ -2518,12 +2652,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                                 job-pool-low job-pick-other lock failed-marker headless-no-disc bind-repair
                                 ingest-held cache cache-ingest multi-install-launch
                                 job-ingest-stop-assets job-pick-other-assets
-                                shader-step-during shader-step-after shader-step-order input picker
+                                shader-step-during shader-step-after shader-step-order shader-step-atlas logo-swap input picker
                                 sky-cache sky-reveal
                                 preview preview-hold preview-stop
                                 quit-copy quit-translate quit-build quit-assets quit-mods quit-east-once
                                 quit-east-twice quit-escape quit-close quit-page-sigterm error-refuse error-staged error-build ingest-retry
-                                error-link mods-chip exit-return exit-return-env exit-direct exit-close exit-fullscreen unsupported-mark)
+                                error-link mods-chip cursor-handoff exit-return exit-return-env exit-direct exit-close exit-fullscreen unsupported-mark)
             add_test(NAME launcher_flow_${_launcher_case}
                      COMMAND ${Python3_EXECUTABLE}
                              ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_launcher_flow.py
@@ -2610,8 +2744,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         # The launcher's corner chips, the progress view's weighted bar and the
         # shapes' corner profile (tests/harness/check_launcher_chips.py): the
         # corner profile on a flat clear, the bar over a first boot (a *-launcher build; SKIP
-        # otherwise), and the chips' places, texts and the level chip's click.
-        foreach(_launcher_case corner progress chips)
+        # otherwise), the chips' places, texts and the level chip's click, and the update
+        # chip's pinned states, commands and loopback round trip, and its pin read from a config file's [env].
+        foreach(_launcher_case corner progress chips update update-input update-roundtrip update-config-env)
             add_test(NAME launcher_chips_${_launcher_case}
                      COMMAND ${Python3_EXECUTABLE}
                              ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_launcher_chips.py
@@ -3300,6 +3435,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
+    # Robotica Farms' poly-anim sectors lie outside the filled sector set the
+    # auto default walks from the level's start, so the cache owns none of
+    # them and the clean leg audits no re-rolled sector; the row walks the
+    # frustum set.
+    set_property(TEST terrain_audit_spyro-2_robotica_farms APPEND PROPERTY
+        ENVIRONMENT OPENPETE_SECTOR_VISIBILITY=frustum)
 
     # Terrain colour-anim `mix` block bounds: one headless row on Spyro 2 and 3 with
     # the block flush against an inaccessible page and the past-bank face

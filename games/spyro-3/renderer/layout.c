@@ -497,6 +497,14 @@ const game_layout_t spyro3_game_layout = {
                                          * sector whose verdict byte must be non-zero */
         .rot_off      = 0x20u,          /* mobydraw.s:2655-2659 the five rotation words
                                          * the water-plane split loads */
+        /* Class 0x0d1's update (level_14 func_level_14_8007846C; the same
+         * routine in the level_10, 20, 24, 26, 30, 32, 41, 42 and 44
+         * overlays): +0x44 from the cosine table D_80065920 and +0x45 from
+         * the sine table D_800658A0 at (2 * D_8006C644 + byte +0x49) & 0xFF,
+         * each sra 25 of the entry shifted left 16 (level_20
+         * func_level_20_80078284 0x80078574-0x800785E0). */
+        .wobble = { .cls = 0x0d1u, .cos_off = 0x44u, .sin_off = 0x45u, .phase_off = 0x49u,
+                    .shift = 9u, .timer_mul = 2u, .timer = 0x8006C644u },
         /* Every cutscene overlay's sampler and the title overlay's
          * (func_cutscene_62_80077C70, func_title_8007A1C0) walk the first
          * D_8006EDFC records of the array and, where two consecutive track
@@ -583,8 +591,14 @@ const game_layout_t spyro3_game_layout = {
         /* Class 3 (m_Class at +0x36): the effect moby beside every sub-area
          * door, drawn by func_80031124 from the func_80030478 records. Its
          * key sorts it in front of the door's plate, which lies in front of
-         * it in true depth. */
-        .key_order = { 3u, S3_GAME_MODEL_STATES },
+         * it in true depth. Class 265 (0x109): the text glyphs of the
+         * homeworld portal names and the gem-gate counts, one moby per
+         * character, spawned with m_DepthOffset 2 by the portal and gate
+         * update functions (func_level_10_80080E80, func_level_50_800851B0);
+         * the bias keys a gate's count in front of the door it stands
+         * behind in true depth. */
+        .key_order   = { { 3u, S3_GAME_MODEL_STATES }, { 0x109u, S3_GAME_MODEL_STATES } },
+        .key_order_n = 2,
         /* Seashell Shore's barrel-lifting Rhynoc (0x101) and its barrel, a
          * moby of its own (0x166): the barrel's m_DepthOffset keys it about
          * 500 world in front of its true depth, in front of the Rhynoc's
@@ -596,9 +610,14 @@ const game_layout_t spyro3_game_layout = {
 
         /* Class 170 (0xAA): the air bubble around Sparx under water, a
          * 9-vertex additive disc the game turns to face the camera and draws
-         * after Sparx (world bucket 11 against his 14-15). */
-        .sphere_shell   = { { 0xAAu, S3_GAME_MODEL_STATES } },
-        .sphere_shell_n = 1,
+         * after Sparx (world bucket 11 against his 14-15). Class 681
+         * (0x2A9): Starfish Reef's air bubble, the same 9-vertex disc
+         * (half side 128, scale byte 0), which the level overlay spawns
+         * around its parent moby with size byte 5 or 8
+         * (func_level_38_8007A418, func_level_38_8007C10C). */
+        .sphere_shell   = { { 0xAAu, S3_GAME_MODEL_STATES },
+                            { 0x2A9u, S3_GAME_MODEL_STATES } },
+        .sphere_shell_n = 2,
 
         .hook_cull          = F_MOBY_CULL,
         .hook_draw_regular  = F_MOBY_DRAW_ANIM,

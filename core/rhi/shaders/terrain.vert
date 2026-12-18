@@ -24,7 +24,12 @@
  * Diagnostic only. */
 /* TERRAIN_READBACK: the shared-vertex position readback, drawn as points
  * into an RGBA32_UINT target (rb_emit); the position chain is the shipped
- * stage's, unchanged. Diagnostic only. */
+ * stage's, unchanged. Its third pass writes every vertex's store-read
+ * record instead (rb_store). Diagnostic only. */
+/* TERRAIN_FETCH_FIRST: the control of the store-read record. The sector
+ * test runs after the vertex's fetches instead of before them, so the reads
+ * the stage makes ahead of the test are made for undrawn sectors too.
+ * Compiled only with TERRAIN_READBACK. */
 /* TERRAIN_DEPTH_SPEC: the depth convention from specialization constant 0
  * (DEPTH_REVERSED), fixed per pipeline, in place of pc.depth_rev. The
  * stages without it read pc.depth_rev, so one pre-rasterization library
@@ -243,7 +248,7 @@ layout(std140, set = 5, binding = 0) uniform TerrainGlobals {
                      * TERRAIN_ANIM only), w: s_fogscale                  */
     ivec4 fog;      /* x: fogRefBase, y: gflags, z: cullRefS2, w: the LP
                      * insert's ordering-table terms (OT_* accessors)     */
-    vec4  sdv[128]; /* per-tile scroll V offsets (lq, hqA, hqB, 0)        */
+    vec4  sdv[128]; /* per-tile scroll V offsets (lq, hqA, hqB, 1 + accumulator) */
     /* Portal inner-rim cull frames (portal_rim_classify mirror). rim_cnt.x
      * = active plane count; 0 disables the test (no portal, or
      * rim-candidate sectors claim to the CPU walk instead). Plane pi's
@@ -262,8 +267,8 @@ layout(std140, set = 5, binding = 0) uniform TerrainGlobals {
     vec4  rim_nrm[6];    /* unit view normal; w = outline vn              */
     vec4  rim_bbox[6];   /* outline UV bbox pulo, puhi, pvlo, pvhi        */
     vec2  rim_pv[96];    /* outlines in (U,W), 16 slots per plane         */
-    vec4  hd_lad;        /* HD fold: CONT-fog ramp ts, tb; count; enable  */
-    vec4  hd_ent[1664];  /* 416 entries x 4 vec4 (rect/atlas/fogA/fogB)   */
+    vec4  hd_lad;        /* HD fold: CONT-fog ramp ts, tb; count; enable;
+                          * the entries ride set 4 (terrain_shade.glsl)   */
     /* Portal cover planes, read by terrain.frag (portal_cover.glsl): active
      * opening planes in SCREEN space. cov_cnt.x = plane count (0 = test
      * off); cov_abc.w = the plane's outline point count (pn < 3 never
@@ -1161,6 +1166,7 @@ uint attr_word(uint slot, bool lp, bool hqv, bool is4, bool drain)
 #define RB_LEAF 1u
 #define RB_NODE 2u
 #define RB_CUT  3u
+#define RB_STORE 4u     /* pass 2: a store-read record (rb_store), not a key */
 #define RB_W    4096u   /* target width in pixels */
 
 /* One invertible mixing round over four 32-bit lanes (pcg4d). */
@@ -1284,16 +1290,22 @@ void rb_tj_base(bool hqv, bool quad, bool tri2, int subq, uvec4 k0, uvec4 k1, uv
  * the cell vertices per record (bits 0-7; 0 for a vertex arena, where the
  * element is gl_VertexIndex) and the target height (bits 8-31); element e
  * owns pixels 2e and 2e + 1. The key pixel carries the sector slot in w
- * bits 8-16. */
-void rb_emit(uvec4 key, uint slot) {
+ * bits 8-16. Pass 2 writes the store-read record (rb_store) to the key
+ * pixel. */
+void rb_pixel(uvec4 words) {
     uint per = uint(pc.pad2) & 0xFFu, h = uint(pc.pad2) >> 8u;
     uint elem = per != 0u ? uint(gl_InstanceIndex) * per + uint(gl_VertexIndex)
                           : uint(gl_VertexIndex);
-    uint px = 2u * (uint(pc.pad1) + elem) + uint(pc.pad0 & 1);
-    vMat = pc.pad0 == 0 ? floatBitsToUint(gl_Position) : uvec4(key.xyz, key.w | (slot << 8u));
+    uint px = 2u * (uint(pc.pad1) + elem) + (pc.pad0 == 0 ? 0u : 1u);
+    vMat = words;
     gl_Position = vec4((float(px % RB_W) + 0.5) * (2.0 / float(RB_W)) - 1.0,
                        1.0 - (float(px / RB_W) + 0.5) * (2.0 / float(h)), 0.5, 1.0);
     gl_PointSize = 1.0;
+}
+void rb_store();
+void rb_emit(uvec4 key, uint slot) {
+    if (pc.pad0 == 2) { rb_store(); return; }
+    rb_pixel(pc.pad0 == 0 ? floatBitsToUint(gl_Position) : uvec4(key.xyz, key.w | (slot << 8u)));
 }
 #endif
 
@@ -1309,6 +1321,9 @@ void kill_vert() {
     vKfl = vec2(0.0); vKc0 = uvec4(0u); vKc1 = uvec4(0u);
     vKd = vec3(0.0); vKn0 = vec4(0.0); vKn1 = vec4(0.0); vKn2 = vec4(0.0);
     vRim = 0u;
+#ifdef TERRAIN_READBACK
+    if (pc.pad0 == 2) rb_store();   /* a killed vertex's reads are recorded too */
+#endif
 }
 
 /* ---- portal inner-rim cull (portal_rim_classify mirror) --------------------
@@ -1532,6 +1547,31 @@ vec3 unrgb(uint u) {
 layout(std430, set = 2, binding = 1) readonly buffer TerrainPrevRecs {
     uint w[];
 } prevRec;
+/* PREV_W(cls, i) is the only read of the store: word i, made through the
+ * state's colour table (STORE_COLTAB), the state's position ring
+ * (STORE_RING) or a record a vertex names (STORE_REC). The readback stages
+ * compare i with the store's length first; an index past it is counted for
+ * the vertex's store-read record (rb_store) and reads 0. */
+#ifdef TERRAIN_READBACK
+#define STORE_REC    0x10u
+#define STORE_COLTAB 0x20u
+#define STORE_RING   0x40u
+uint storeReads = 0u;      /* reads made by this vertex */
+uint storeBad = 0u;        /* of them, reads past the store */
+uint storeBadCls = 0u;     /* STORE_* classes of the bad reads */
+uint storeBadIdx = 0u;     /* the first bad read's index */
+uint prev_w(uint cls, uint i) {
+    storeReads++;
+    if (i < uint(prevRec.w.length())) return prevRec.w[i];
+    if (storeBad == 0u) storeBadIdx = i;
+    storeBad++;
+    storeBadCls |= cls;
+    return 0u;
+}
+#define PREV_W(cls, i) prev_w(cls, i)
+#else
+#define PREV_W(cls, i) prevRec.w[i]
+#endif
 /* Env-anim colour lerp on a packed word (terrain.c canim_lerp mirror, the
  * anim stage's canim_col on integers): each channel at the build's colour
  * alpha of the interval prev -> cur, rounded to nearest. Alpha 1 selects
@@ -1550,15 +1590,18 @@ uint coltab_lerp(uint prev, uint cur)
  * entry sector slot's state names (gp.w), at the colour alpha: the header
  * word (LP count | HP count << 16), then the current LP, near and far
  * arrays, then the previous three - the word the walk reads from the
- * sector's lerped colour copy. */
+ * sector's lerped colour copy. A sector whose state names no entry reads
+ * none and gives black. */
 uint coltab_col(uint slot, int arr, uint idx)
 {
-    uint b = floatBitsToUint(s.sec[slot].gp.w) * 6u;
-    uint h = prevRec.w[b];
+    uint unit = floatBitsToUint(s.sec[slot].gp.w);
+    if (unit == PREV_REC_NONE) return 0u;
+    uint b = unit * 6u;
+    uint h = PREV_W(STORE_COLTAB, b);
     uint nLp = h & 0xFFFFu, nHp = h >> 16;
     uint off = arr == 0 ? 0u : (arr == 1 ? nLp : nLp + nHp);
     uint at = b + 1u + off + idx;
-    return coltab_lerp(prevRec.w[at + nLp + 2u * nHp], prevRec.w[at]);
+    return coltab_lerp(PREV_W(STORE_COLTAB, at + nLp + 2u * nHp), PREV_W(STORE_COLTAB, at));
 }
 
 #if defined(TERRAIN_CELLS) || defined(TERRAIN_RINGV)
@@ -1582,11 +1625,11 @@ uint ring_base(uint slot) {
  * ring entry at word b; lp selects the LP bank, else the HP bank after it
  * (openpete_terrain_cache.h, position rings). */
 void ring_pos(uint b, bool lp, uint idx, out ivec3 cur, out ivec3 prev) {
-    uint off = lp ? 0u : (prevRec.w[b] & 0xFFFFu);
+    uint off = lp ? 0u : (PREV_W(STORE_RING, b) & 0xFFFFu);
     uint at = b + 1u + 3u * (off + idx);
-    ivec2 c = ring_s16x2(prevRec.w[at]);
-    ivec2 p = ring_s16x2(prevRec.w[at + 1u]);
-    ivec2 z = ring_s16x2(prevRec.w[at + 2u]);
+    ivec2 c = ring_s16x2(PREV_W(STORE_RING, at));
+    ivec2 p = ring_s16x2(PREV_W(STORE_RING, at + 1u));
+    ivec2 z = ring_s16x2(PREV_W(STORE_RING, at + 2u));
     cur = ivec3(c, z.x);
     prev = ivec3(p, z.y);
 }
@@ -1759,25 +1802,26 @@ uint tj_rec() {
  * colour table's (coltab_col) when its flags say so. */
 void tj_rec_col(uint r, int c, bool lp, uint slot, out vec3 cf, out vec3 cn) {
 #ifdef TERRAIN_ANIM
-    if ((prevRec.w[r + 21u] & 1u) != 0u) {
-        uint idx = (prevRec.w[r + 20u] >> uint(8 * c)) & 0xFFu;
+    if ((PREV_W(STORE_REC, r + 21u) & 1u) != 0u) {
+        uint idx = (PREV_W(STORE_REC, r + 20u) >> uint(8 * c)) & 0xFFu;
         cf = unrgb(coltab_col(slot, lp ? 0 : 2, idx));
         cn = unrgb(coltab_col(slot, lp ? 0 : 1, idx));
         return;
     }
-    cf = canim_col(prevRec.w[r + 12u + uint(c)], unrgb(prevRec.w[r + uint(c)]));
-    cn = canim_col(prevRec.w[r + 16u + uint(c)], unrgb(prevRec.w[r + 4u + uint(c)]));
+    cf = canim_col(PREV_W(STORE_REC, r + 12u + uint(c)), unrgb(PREV_W(STORE_REC, r + uint(c))));
+    cn = canim_col(PREV_W(STORE_REC, r + 16u + uint(c)), unrgb(PREV_W(STORE_REC, r + 4u + uint(c))));
 #else
-    cf = unrgb(prevRec.w[r + uint(c)]);
-    cn = unrgb(prevRec.w[r + 4u + uint(c)]);
+    cf = unrgb(PREV_W(STORE_REC, r + uint(c)));
+    cn = unrgb(PREV_W(STORE_REC, r + 4u + uint(c)));
 #endif
 }
 
-/* Record corner c's UV: the far half's, or the near half's (near). */
-vec2 tj_rec_uv(uint r, int c, bool near) {
-    uint w = prevRec.w[r + 8u + uint(c)];
-    return near ? vec2(float((w >> 16) & 0xFFu), float(w >> 24))
-                : vec2(float(w & 0xFFu), float((w >> 8) & 0xFFu));
+/* Record corner c's UV: the far half's, or the near half's (near), its V
+ * with the face's whole-texel scroll base added back. */
+vec2 tj_rec_uv(uint r, int c, bool near, uint sbase) {
+    uint w = PREV_W(STORE_REC, r + 8u + uint(c));
+    return near ? vec2(float((w >> 16) & 0xFFu), float(((w >> 24) + sbase) & 0xFFu))
+                : vec2(float(w & 0xFFu), float((((w >> 8) & 0xFFu) + sbase) & 0xFFu));
 }
 #endif
 
@@ -1807,9 +1851,9 @@ uint near_face_flags() {
 /* Record r's four previous corners (x4 fixed, sector-local). */
 void near_prev_corners(uint r, out ivec3 p0, out ivec3 p1, out ivec3 p2, out ivec3 p3) {
     uint b = r * 6u;
-    ivec4 A = ivec4(prev_s16x2(prevRec.w[b]),      prev_s16x2(prevRec.w[b + 1u]));
-    ivec4 B = ivec4(prev_s16x2(prevRec.w[b + 2u]), prev_s16x2(prevRec.w[b + 3u]));
-    ivec4 C = ivec4(prev_s16x2(prevRec.w[b + 4u]), prev_s16x2(prevRec.w[b + 5u]));
+    ivec4 A = ivec4(prev_s16x2(PREV_W(STORE_REC, b)),      prev_s16x2(PREV_W(STORE_REC, b + 1u)));
+    ivec4 B = ivec4(prev_s16x2(PREV_W(STORE_REC, b + 2u)), prev_s16x2(PREV_W(STORE_REC, b + 3u)));
+    ivec4 C = ivec4(prev_s16x2(PREV_W(STORE_REC, b + 4u)), prev_s16x2(PREV_W(STORE_REC, b + 5u)));
     p0 = A.xyz;
     p1 = ivec3(A.w, B.x, B.y);
     p2 = ivec3(B.z, B.w, C.x);
@@ -2021,7 +2065,7 @@ bool tri4_fetch(uint info, int lc, int tri2, int k, bool spare) {
     inUV = uvec4(cell_uv(t, k), 0u, 0u);
     inColFar = cell_unorm(nt4_node_rgb(NT_SUB[sub * 3 + k], cellFar, false));
     inColNear = cell_unorm(nt4_node_rgb(NT_SUB[sub * 3 + k], cellNear, true));
-    inMat = uvec4(t.z, t.w, 0u, 0xC0000000u | (uint(sub) << 4) | cell);
+    inMat = uvec4(t.z, t.w, 0u, 0xC0000000u | (((t.y >> 24) & 3u) << 10) | (uint(sub) << 4) | cell);
     inFaceFlags = inCellFace.x;
 #ifdef TERRAIN_ANIM
     inPrevPos = ivec4(inPrevC0.xyz, 0);
@@ -2086,17 +2130,85 @@ bool cells_fetch() {
 }
 #endif
 
+/* Whether the sector state draws the face whose flags are ff: the sector is
+ * drawn, its flags pick this stage's chunk set (a slot holds the plain and
+ * the near-variant one, and draws exactly one), and the face's chunk
+ * generation is the slot's published one. A rebuilt sector's old chunk keeps
+ * drawing for presents whose (lagged) state still names the old generation;
+ * the new chunk waits its turn. A draw also covers faces of sectors its
+ * state does not draw, and only a drawn sector's state words (gp.w, gq.w)
+ * and records name live store units, so no fetch reads the previous-tick
+ * store before this holds. */
+bool sector_draws(uint ff)
+{
+    uint sf = floatBitsToUint(s.sec[ff & FF_SLOT_MASK].o.w);
+#ifdef TERRAIN_NEAR
+    bool set = (sf & SF_NEARVAR) != 0u;
+#else
+    bool set = (sf & SF_NEARVAR) == 0u;
+#endif
+    return (sf & SF_DRAWN) != 0u && set && ((ff >> 29) & 7u) == ((sf >> 12) & 7u);
+}
+
+#ifdef TERRAIN_READBACK
+#define RB_WANT_COLTAB 1u   /* the record reads the sector's colour table   */
+#define RB_WANT_RING   2u   /* the record reads the sector's position ring  */
+#define RB_DRAWN       4u   /* the sector's state has SF_DRAWN              */
+#define RB_DRAWS       8u   /* sector_draws holds for the record            */
+#define RB_NO_COLTAB   0x80u /* the state names no colour table             */
+/* This vertex's store-read record, pass 2's pixel, written by drawn and
+ * killed vertices alike: x the reads past the store, y the first one's
+ * index, z the RB_* bits above with the STORE_* classes of the bad reads
+ * and the reads made from bit 8 up, w RB_STORE with the sector slot in bits
+ * 8-16. The record's wants come from its own inputs, not from a read, so
+ * they stand for a record whose fetch was skipped; a split vertex's want,
+ * which only its store record tells, is absent. */
+void rb_store() {
+#ifdef TERRAIN_CELLS
+    uint ff = inCellCB.z, fl = inCellFog.y;
+    bool tab = (fl & FACE_F_COLTAB) != 0u, ring = (fl & FACE_F_RING) != 0u;
+#elif defined(TERRAIN_NEAR)
+    uint ff = inFaceFlags, fl = uint(inPosA.z) & 0xFFFFu;
+    bool tab = (fl & FACE_F_COLTAB) != 0u, ring = (fl & FACE_F_RING) != 0u;
+#elif defined(TERRAIN_ANIM)
+    uint ff = inFaceFlags, pad = uint(inPrevPosA.w);
+    bool tab = (pad & PAD_COLTAB) != 0u, ring = (pad & PAD_RING) != 0u;
+#else
+    uint ff = inFaceFlags;
+    bool tab = false, ring = false;
+#endif
+    uint slot = ff & FF_SLOT_MASK;
+    uint z = (tab ? RB_WANT_COLTAB : 0u) | (ring ? RB_WANT_RING : 0u)
+           | ((floatBitsToUint(s.sec[slot].o.w) & SF_DRAWN) != 0u ? RB_DRAWN : 0u)
+           | (sector_draws(ff) ? RB_DRAWS : 0u)
+           | (floatBitsToUint(s.sec[slot].gp.w) == PREV_REC_NONE ? RB_NO_COLTAB : 0u)
+           | storeBadCls | (storeReads << 8u);
+    rb_pixel(uvec4(storeBad, storeBadIdx, z, RB_STORE | (slot << 8u)));
+}
+#endif
+
+#ifdef TERRAIN_FETCH_FIRST
+#define DRAWS_BEFORE_FETCH(ff) true
+#else
+#define DRAWS_BEFORE_FETCH(ff) sector_draws(ff)
+#endif
+
 void main()
 {
     vRim = 0u;
 #ifdef TERRAIN_CELLS
-    if (!cells_fetch()) { kill_vert(); return; }
+    if (!DRAWS_BEFORE_FETCH(inCellCB.z) || !cells_fetch()) { kill_vert(); return; }
+#else
+    if (!DRAWS_BEFORE_FETCH(inFaceFlags)) { kill_vert(); return; }
 #endif
 #ifdef TERRAIN_RINGV
     vert_fetch();
 #endif
 #if defined(TERRAIN_CELLS) || defined(TERRAIN_RINGV)
     if (ringBad) { kill_vert(); return; }
+#endif
+#ifdef TERRAIN_FETCH_FIRST
+    if (!sector_draws(inFaceFlags)) { kill_vert(); return; }
 #endif
     uint ff   = inFaceFlags;
     uint slot = ff & FF_SLOT_MASK;
@@ -2113,6 +2225,19 @@ void main()
     int  cell = int(inMat.w & 15u);           /* its cell, row-major        */
     int  tsub = int((inMat.w >> 4) & 31u);    /* its sub-triangle (ist)     */
     bool ist2 = ist && tsub >= 16;            /* a tier-2 sub-triangle      */
+    /* env UV-scroll, whole texels: the bake stored a scrolled tiledef's V
+     * bytes with the game's scroll base taken out; sdv.w carries 1 + the
+     * tile's 7-bit accumulator (0 for a tile off the scroller list), and the
+     * base is acc >> 2 on the LQ entry and ((acc >> 1) + 16 * r) & 63 on an
+     * HQ record tiledef of row code r (quadrant pair, 4x4 cell row, or the
+     * split triangle's baked code). */
+    uint sbase = 0u;
+    uint sacc = (f16 & 0x1000u) != 0u ? uint(g.sdv[int((f16 >> 5) & 0x7Fu)].w) : 0u;
+    if (!lp && sacc != 0u && (ff & FF_BORROWED) == 0u) {
+        uint acc = sacc - 1u;
+        uint r = ist ? ((inMat.w >> 10) & 3u) : is4 ? uint(cell >> 2) : uint(subq >> 1) * 2u;
+        sbase = hqv ? (((acc >> 1) + 16u * r) & 63u) : (acc >> 2);
+    }
     bool fillPass = (pc.pass_sel == 1);
     bool keyPass  = (pc.pass_sel == 2);
 #if defined(TERRAIN_SECDELTA) && defined(TERRAIN_READBACK)
@@ -2120,19 +2245,6 @@ void main()
            != (ist ? (tsub & 1) != 0 : is4 && ((cell ^ (cell >> 2)) & 1) != 0);
     ctl_alt = is4 && ctl_rev;
 #endif
-
-    if ((sf & SF_DRAWN) == 0u) { kill_vert(); return; }
-    /* Plain vs near-variant chunk sets: a slot holds both, and the sector's
-     * per-present flags pick exactly one, so a sector never draws twice. */
-#ifdef TERRAIN_NEAR
-    if ((sf & SF_NEARVAR) == 0u) { kill_vert(); return; }
-#else
-    if ((sf & SF_NEARVAR) != 0u) { kill_vert(); return; }
-#endif
-    /* Chunk generation vs the published slot generation: a rebuilt sector's
-     * old chunk keeps drawing for presents whose (lagged) state still names
-     * the old generation; the new chunk waits its turn. */
-    if (((ff >> 29) & 7u) != ((sf >> 12) & 7u)) { kill_vert(); return; }
 
     /* Material pass: one pass per resolved member over the same arena,
      * each keeping only the faces whose resolution class maps to it. The
@@ -2324,20 +2436,24 @@ void main()
     bool waterHQ = waterFar && (gf & GF_HQPIN) != 0;
 
     /* ---- the game's HP far model under extended LOD on a heavy-fog level
-     * (terrain.c tn_face_blend_far): a textured face of blend 1-3 outside a
+     * (terrain.c tn_face_blend_far): a textured blended face (mat0 blend
+     * 1-3; the B+F/4 class packs as 2, tgpu_pack_mat0) outside a
      * second-walk sector (FF_WATER clear; a blended face of such a sector
      * carries it) that the game's own near split leaves far (tn_game_far:
      * near_canonical for a quad or under GF_TRI2, the tier-4 drain route
      * for a triangle otherwise) takes the flat variant and the CLUT ladder;
      * where the ladder does not run (SF_SECINLOD clear: a sector past the
-     * game's LOD envelope) a (B+F)/2 face takes the heavy-fog words hqw and
-     * an additive or subtractive face the clear words (clear_words). ---- */
+     * game's LOD envelope) a (B+F)/2 face takes the heavy-fog words hqw; an
+     * additive or subtractive face (blendClear) takes the clear words
+     * (clear_words) on both sides of the envelope, the ladder picking only
+     * its tile half. ---- */
     uint mblend = (inMat.x >> 21) & 3u;
     bool gameFar = (quad || (gf & GF_TRI2) != 0)
         ? !near_canonical(m0.z, m1.z, m2.z, wz3, ff & FF_W3_40, ff & FF_W3_80)
         : !((gf & GF_TRI4) != 0 && nc4_tier4(m0.z, m1.z, m2.z, m2.z, ff & FF_W3_40, ff & FF_W3_80));
     bool blendFar = !lp && !fillPass && (gf & GF_HPRAW) != 0 && (gf & GF_HPFOG) != 0
                  && (ff & FF_WATER) == 0u && (inMat.x & (1u << 23)) != 0u && mblend != 0u && gameFar;
+    bool blendClear = blendFar && mblend != 1u;
 
     /* ---- LOD handoff: .s HP drop (tn_hp_face_drop mirror) ----
      * Dropped at sum of corner SZ3 >= m_LodDistance; with hp_drop.x set, a
@@ -2634,7 +2750,7 @@ void main()
     /* ---- material: near-tile / CLUT-ladder row select (flat HP textured) ---- */
     uint mat0 = inMat.x;
     uint clut = inMat.y & 0xFFFFu;
-    vec2 uv   = vec2(float(inUV.x), float(inUV.y));
+    vec2 uv   = vec2(float(inUV.x), float((inUV.y + sbase) & 0xFFu));
     uint dbg_half = 0u, dbg_delta = 0u;
     int  dbg_t0k  = -99999;   /* tint mode 6: exact ladder key (t0k) probe */
     bool ladderFace = false;
@@ -2649,10 +2765,10 @@ void main()
             if ((inMat.z & (1u << 23)) != 0u) {   /* near half textured */
                 mat0 = inMat.z;
                 clut = inMat.w & 0xFFFFu;
-                uv   = vec2(float(inUV.z), float(inUV.w));
+                uv   = vec2(float(inUV.z), float((inUV.w + sbase) & 0xFFu));
                 dbg_half = 1u;
             }
-        } else {
+        } else if (!blendClear) {
             /* Per-pixel fog draws the base row and picks the row per pixel
              * (ladPP); fog off draws the base row. */
             int delta = (fogOff || fogPP) ? 0 : min(t0k >> 8, 15);
@@ -2667,7 +2783,7 @@ void main()
     if (tjs) {
         uint r = tj_rec();
         bool nh = !hqv && dbg_half == 1u;
-        uv = mix(tj_rec_uv(r, tjR[tjP], nh), tj_rec_uv(r, tjR[tjQ], nh), float(tjT));
+        uv = mix(tj_rec_uv(r, tjR[tjP], nh, sbase), tj_rec_uv(r, tjR[tjQ], nh, sbase), float(tjT));
     }
 #endif
     /* HD-fold entry select: the bake stores one entry id per LOD half in
@@ -2678,7 +2794,7 @@ void main()
     if (g.hd_lad.w != 0.0 && (mat0 & (1u << 23)) != 0u) {
         uint hid = (dbg_half == 1u ? (inMat.w >> 16) : (inMat.y >> 16)) & 0xFFFFu;
         if (hid != 0u)
-            vHd = hid | ((ladderFace && !fogOff) ? 0x10000u : 0u)
+            vHd = hid | ((ladderFace && !blendClear && !fogOff) ? 0x10000u : 0u)
                       | (((ff >> 10) & 1u) << 17);
     }
     /* env UV-scroll: per-tile fractional V offset for THIS build. Flat
@@ -2701,7 +2817,7 @@ void main()
     vMat = uvec4(mat0, (clut & 0x3Fu) * 16u | (((clut >> 6) & 0x1FFu) << 16),
                  (hpFog && !waterFar && (!blendFar || (blendOff && mblend == 1u))
                   && (mat0 & (1u << 23)) != 0u) ? hqw
-                 : blendOff ? clear_words(fogPP, (ff & FF_FOGBIAS) != 0u,
+                 : blendClear ? clear_words(fogPP, (ff & FF_FOGBIAS) != 0u,
                                           ladder_t0k(m0.z, m1.z, m2.z, m3c.z, fogRef, fogscale,
                                                      (gf & GF_LADNEAR) != 0))
                  : ladPP ? uvec2(((ff & FF_FOGBIAS) != 0u) ? 0x40000000u : 0u, 0x40000000u)
@@ -2867,10 +2983,10 @@ void main()
             }
         }
 #endif
-        uvm[ia] = (dbg_half == 1u) ? vec2(inCtxAUV.z, inCtxAUV.w)
-                                   : vec2(inCtxAUV.x, inCtxAUV.y);
-        uvm[ib] = (dbg_half == 1u) ? vec2(inCtxBUV.z, inCtxBUV.w)
-                                   : vec2(inCtxBUV.x, inCtxBUV.y);
+        uvm[ia] = (dbg_half == 1u) ? vec2(inCtxAUV.z, (inCtxAUV.w + sbase) & 0xFFu)
+                                   : vec2(inCtxAUV.x, (inCtxAUV.y + sbase) & 0xFFu);
+        uvm[ib] = (dbg_half == 1u) ? vec2(inCtxBUV.z, (inCtxBUV.w + sbase) & 0xFFu)
+                                   : vec2(inCtxBUV.x, (inCtxBUV.y + sbase) & 0xFFu);
         if (scrollOn) { uvm[ia].y += uvdv; uvm[ib].y += uvdv; }
 
         /* A split vertex's members (tj_desc) over its base triangle, the

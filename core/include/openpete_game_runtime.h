@@ -92,6 +92,7 @@ typedef struct openpete_game_runtime {
     void     (*state_extra_save)(void* dst);
     void     (*state_extra_load)(const void* src, uint32_t size);
     int      (*is_gameplay_live)(CPUState* cpu);
+    int      (*is_level_resident)(CPUState* cpu);   /* NULL: never resident */
 
     /* CLI resolvers and skip targets (game_extras.h). */
     void (*set_skip_to_level)(int level_id);
@@ -104,6 +105,10 @@ typedef struct openpete_game_runtime {
     void (*surface)(struct openpete_surface_sink* sink);
 
     /* Host feature sets. */
+    /* 1: the game applies the --sfx and --music presets
+     * (openpete_get_{sfx,music}_volume) to its own volume sliders; 0: the
+     * presets have no effect and the dev overlay hides their rows. */
+    int volume_presets;
     const openpete_feature_list_t* features;   /* NULL: no modules */
     const struct game_host_desc*   host;       /* the shared host TUs' tables */
     const struct psyq_game_hooks*  psyq;       /* NULL: every PSYQ hook inert */

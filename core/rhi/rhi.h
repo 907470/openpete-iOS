@@ -436,6 +436,12 @@ void     rhi_display_claim(rhi_device *dev);
  * first eight.
  * @return The running count. */
 unsigned rhi_seam_violations(void);
+/** @brief Return whether the calling thread may call the display owner's entry points: it is the owner, or no thread has claimed the display yet.
+ *
+ * The test every frame, present and compile-pool entry applies to its
+ * caller, for a caller on a thread that is not always the owner.
+ * @return true when the call would pass the display-seam check. */
+bool     rhi_display_caller_owns(void);
 /** @brief Acquire the swapchain image for a later rhi_present_stage_submit: rhi_present_stage in two steps.
  *
  * The image is acquired early, right after the render while the display is
@@ -1310,7 +1316,11 @@ typedef struct rhi_pipeline_desc {
                                  * the key target twice), 2: the prop key
                                  * image,
                                  * 3: the material contract's UBO pair,
-                                 * 4: HD-replacement atlas sampler,
+                                 * 4: the HD-replacement atlas sampler at
+                                 * binding 0 beside the fold entry table, a
+                                 * dynamic storage buffer at binding 1 (the
+                                 * tex_ssbo_set2 layout, bound with
+                                 * rhi_bind_texture_storage),
                                  * 5: TerrainGlobals, 6: TerrainSectors - both
                                  * single-binding via rhi_ubo_bind_at},
                                  * push constants visible to VERTEX|FRAGMENT
@@ -1361,6 +1371,11 @@ typedef struct rhi_pipeline_desc {
                                  * RGBA32_UINT for a target made by
                                  * rhi_create_render_target_format with that
                                  * format (blend must be RHI_BLEND_NONE)      */
+    uint64_t       frag_words_hash; /* rhi_pc_bytes_hash of the fragment words
+                                 * passed beside this desc, computed by their
+                                 * producer; 0 = hash them at job making.
+                                 * Read only with fragment words; not part of
+                                 * rhi_pc_desc_hash.                          */
 } rhi_pipeline_desc;
 
 /** @brief Create a single-instance host-visible vertex buffer, updated by map and memcpy.

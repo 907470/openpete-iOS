@@ -110,6 +110,8 @@ struct View {
     bool clicked = false;                 /* the left mouse button was pressed this frame */
     bool mods_focus = false;              /* the keyboard and pad focus is on the Mods chip */
     bool mods_pressed = false;            /* a click pressed the Mods chip this frame */
+    bool update_focus = false;            /* the keyboard and pad focus is on the update chip */
+    bool update_pressed = false;          /* a click pressed the update chip this frame */
 };
 
 struct State {
@@ -475,6 +477,7 @@ void draw_view(void* ud) {
     } else {
         if (!s.panel_only) {
             v.mods_pressed = launcher_mods_chip_draw(f.scale, v.mods_focus);
+            v.update_pressed = launcher_update_chip_draw(f.scale, v.update_focus, launcher_update_view());
             v.activated = launcher_page_draw(v.entry_games, v.count, v.focus, &v.hovered,
                                              launcher_panel_row_limit(f.scale));
             launcher_page_lines_draw(v.entry_games, v.count, f.scale);
@@ -704,17 +707,19 @@ void launcher_design_scale(int* w, int* h) {
 /* A display's full and usable bounds, in window coordinates. */
 struct DisplayBounds { int full_w, full_h, use_w, use_h; };
 
-/** @brief Read the bounds of the display the launcher window opens on: the primary display's full bounds and its usable bounds (without panels).
+/** @brief Read the bounds of the display the launcher window opens on: the full bounds and the usable bounds (without panels) of the display --monitor names, else of the primary display.
  *
  * The harness variable OPENPETE_LAUNCHER_DISPLAY_STUB=<W>x<H>,<W>x<H> gives
  * the full and the usable bounds instead, so the fit rule runs against a
  * display the test machine does not have.
+ * @param opts The session options; monitor names the display.
  * @param b Receives the bounds.
  * @return true when the bounds were read or stubbed. */
-bool display_bounds(DisplayBounds* b) {
+bool display_bounds(const openpete_options_t* opts, DisplayBounds* b) {
     if (const char* e = op_envrow_get("OPENPETE_LAUNCHER_DISPLAY_STUB"); e && *e)
         return sscanf(e, "%dx%d,%dx%d", &b->full_w, &b->full_h, &b->use_w, &b->use_h) == 4;
-    const SDL_DisplayID d = SDL_GetPrimaryDisplay();
+    SDL_DisplayID d = openpete_native_monitor_display(opts, 0);
+    if (!d) d = SDL_GetPrimaryDisplay();
     SDL_Rect full, use;
     if (!d || !SDL_GetDisplayBounds(d, &full) || !SDL_GetDisplayUsableBounds(d, &use)) return false;
     *b = {full.w, full.h, use.w, use.h};
@@ -771,15 +776,16 @@ const char* decoration_estimate(int* dw, int* dh) {
  * is. Gamescope sets GAMESCOPE_WAYLAND_DISPLAY for every child it
  * launches; its output is the display's full bounds. The decision is
  * logged.
+ * @param opts The session options; monitor names the display.
  * @param w The requested width; receives the width the window opens at.
  * @param h The requested height; receives the height.
  * @param open The OPENPETE_WINDOW_OPEN_* bits; gains MAXIMIZED when the
  *             outer size fits only the full bounds. */
-void launcher_window_fit(int* w, int* h, int* open) {
+void launcher_window_fit(const openpete_options_t* opts, int* w, int* h, int* open) {
     DisplayBounds b;
     s_fit.active = false;
     if ((*open & (OPENPETE_WINDOW_OPEN_MAXIMIZED | OPENPETE_WINDOW_OPEN_FULLSCREEN)) ||
-        !display_bounds(&b) || b.use_w <= 0 || b.use_h <= 0)
+        !display_bounds(opts, &b) || b.use_w <= 0 || b.use_h <= 0)
         return;
     const int rw = *w, rh = *h;
     int dw = 0, dh = 0;
@@ -906,7 +912,7 @@ int launcher_open(const openpete_options_t* opts, int continues) {
     const bool design = launcher_window_request(opts, &w, &h, &open);
     if (!s.handed_off) {
         if (design) launcher_design_scale(&w, &h);
-        launcher_window_fit(&w, &h, &open);
+        launcher_window_fit(opts, &w, &h, &open);
     }
     if (openpete_native_launcher_open(opts, w, h, open, "OpenPete") != 0) {
         open_failed(openpete_native_launcher_error(), continues);
@@ -1596,7 +1602,7 @@ int page_command(Ask a, launcher_focus& focus, launcher_quit_ask& ask, const cha
             (void)launcher_focus_move(&focus, a == Ask::Left ? -1 : 1);
             return kPageStays;
         case Ask::Up:
-            (void)launcher_focus_mods(&focus, true);
+            (void)launcher_focus_chip(&focus, launcher_focus_on::mods_chip);
             return kPageStays;
         case Ask::Down:
             OPL_INFO_F("launcher", "%s", "command: down does nothing on the game's boxes");
@@ -1613,7 +1619,12 @@ void mods_chip_press(const char* how) {
     (void)openpete_mods_open_folder(s.opts);
 }
 
-/** @brief Act on one command while the Mods chip holds the focus: Enter and South open the mods folder, down and right return to the boxes, Escape, the window closing, East, a drop and Space act as on the boxes, up and left do nothing.
+/** @brief Report whether the update chip shows on the game page.
+ *
+ * @return true unless it is hidden. */
+bool update_chip_shown() { return launcher_update_view().state != OP_UPDATE_HIDDEN; }
+
+/** @brief Act on one command while the Mods chip holds the focus: Enter and South open the mods folder, down returns to the boxes, right moves to the update chip (to the boxes while it is hidden), Escape, the window closing, East, a drop and Space act as on the boxes, up and left do nothing.
  *
  * @param a The command.
  * @param focus The page's focus.
@@ -1626,8 +1637,11 @@ int mods_chip_command(Ask a, launcher_focus& focus, launcher_quit_ask& ask, cons
         case Ask::Pick:
             mods_chip_press("Enter or South");
             return kPageStays;
-        case Ask::Down: case Ask::Right:
-            (void)launcher_focus_mods(&focus, false);
+        case Ask::Right:
+            (void)launcher_focus_chip(&focus, update_chip_shown() ? launcher_focus_on::update_chip : launcher_focus_on::boxes);
+            return kPageStays;
+        case Ask::Down:
+            (void)launcher_focus_chip(&focus, launcher_focus_on::boxes);
             return kPageStays;
         case Ask::Up: case Ask::Left:
             OPL_INFO_F("launcher", "command: %s does nothing on the Mods chip", a == Ask::Up ? "up" : "left");
@@ -1635,6 +1649,33 @@ int mods_chip_command(Ask a, launcher_focus& focus, launcher_quit_ask& ask, cons
         default: return page_command(a, focus, ask, games, count);
     }
 }
+
+/** @brief Act on one command while the update chip holds the focus: Enter and South press it, down returns to the boxes, left moves to the Mods chip, Escape, the window closing, East, a drop and Space act as on the boxes, up and right do nothing.
+ *
+ * @param a The command.
+ * @param focus The page's focus.
+ * @param ask The east button's ask state.
+ * @param games Each library entry's game id.
+ * @param count The entry count.
+ * @return As page_command. */
+int update_chip_command(Ask a, launcher_focus& focus, launcher_quit_ask& ask, const char* const* games, int count) {
+    switch (a) {
+        case Ask::Pick:
+            launcher_update_press("Enter or South");
+            return kPageStays;
+        case Ask::Down:
+            (void)launcher_focus_chip(&focus, launcher_focus_on::boxes);
+            return kPageStays;
+        case Ask::Left:
+            (void)launcher_focus_chip(&focus, launcher_focus_on::mods_chip);
+            return kPageStays;
+        case Ask::Up: case Ask::Right:
+            OPL_INFO_F("launcher", "command: %s does nothing on the update chip", a == Ask::Up ? "up" : "right");
+            return kPageStays;
+        default: return page_command(a, focus, ask, games, count);
+    }
+}
+
 
 /** @brief Take what the drawn picker did: a chosen image becomes the drop path.
  *
@@ -1704,6 +1745,23 @@ int page_frame_result(const View& v, int scripted, const char* const* games) {
     return kPageStays;
 }
 
+/** @brief Act on one command on the game page by where the focus sits: the drawn picker while it is open, else the focused top chip, else the boxes.
+ *
+ * @param a The command.
+ * @param focus The page's focus.
+ * @param ask The east button's ask state.
+ * @param games Each library entry's game id.
+ * @param count The entry count.
+ * @return As page_command. */
+int focused_command(Ask a, launcher_focus& focus, launcher_quit_ask& ask, const char* const* games, int count) {
+    if (launcher_picker_shown()) return picker_command(a);
+    switch (focus.on) {
+        case launcher_focus_on::mods_chip: return mods_chip_command(a, focus, ask, games, count);
+        case launcher_focus_on::update_chip: return update_chip_command(a, focus, ask, games, count);
+        default: return page_command(a, focus, ask, games, count);
+    }
+}
+
 /** @brief Present the game page until a box with a library entry is activated, a disc is dropped or chosen, or the player quits.
  *
  * An activated box without an entry opens the file dialog (open_file_dialog);
@@ -1731,7 +1789,8 @@ int page_loop(const char* const* games, int count, int scripted) {
         OPL_INFO_F("launcher", "command: focus starts on box %d (%s, %s)", first, launcher_focus_game(),
                    openpete_launcher_return_count() > 0 ? "the game returned from" : "the disc just added");
     launcher_focus_game_set(nullptr);
-    launcher_focus focus = {std::max(0, first), launcher_page_box_count(games, count), true, false};
+    launcher_focus focus = {std::max(0, first), launcher_page_box_count(games, count), true, launcher_focus_on::boxes};
+    if (!s.panel_only) launcher_update_start(s.opts);
     launcher_quit_ask ask = {};
     s.pointer_moved = false;
     if (!s.error_injected) {
@@ -1742,15 +1801,19 @@ int page_loop(const char* const* games, int count, int scripted) {
         v.activated = LAUNCHER_PAGE_NONE;
         v.picked = LAUNCHER_PICKER_STAYS;
         v.hovered = -1;
-        v.focus = focus.mods ? -1 : focus.index;
-        v.mods_focus = focus.mods;
+        v.focus = focus.on == launcher_focus_on::boxes ? focus.index : -1;
+        v.mods_focus = focus.on == launcher_focus_on::mods_chip;
+        v.update_focus = focus.on == launcher_focus_on::update_chip;
         v.mods_pressed = false;
+        v.update_pressed = false;
         const bool asked = launcher_quit_ask_shown(&ask, SDL_GetTicks());
         if (asked != v.quit_asked)
             OPL_INFO_F("launcher", "command: quit ask chip %s", asked ? "shown" : "hidden");
         v.quit_asked = asked;
         present(v);
         if (v.mods_pressed) mods_chip_press("click");
+        if (v.update_pressed) launcher_update_press("click");
+        launcher_update_pump();
         (void)launcher_focus_hover(&focus, v.hovered);
         launcher_jobs_pump();
         if (const int r = page_frame_result(v, scripted, games); r != kPageStays) return r;
@@ -1758,10 +1821,7 @@ int page_loop(const char* const* games, int count, int scripted) {
         if (s.pointer_moved) launcher_focus_pointer_moved(&focus);
         s.pointer_moved = false;
         int r = panel_command(a, false);
-        if (r == kPagePass)
-            r = launcher_picker_shown() ? picker_command(a)
-                : focus.mods            ? mods_chip_command(a, focus, ask, games, count)
-                                        : page_command(a, focus, ask, games, count);
+        if (r == kPagePass) r = focused_command(a, focus, ask, games, count);
         if (r != kPageStays) return r;
     }
 }
@@ -2164,6 +2224,7 @@ int openpete_launcher_run_task_exclusive(openpete_launcher_task_fn fn, void* use
 }
 
 int openpete_launcher_handoff(openpete_options_t* opts) {
+    launcher_update_teardown("hand-off");
     launcher_jobs_stop_other(nullptr, false);
     s_jobs.queue.clear();
     library_lock_release();
@@ -2176,6 +2237,10 @@ int openpete_launcher_handoff(openpete_options_t* opts) {
         opts->native_unavailable = 1;
         return OPENPETE_EXIT_OK;
     }
+    /* The page's last frame left its cursor shape (the hand over the box
+     * clicked); the game applies no shape until imgui's cursor changes
+     * resume, so the hand-off returns the window to the default cursor. */
+    openpete_devui_cursor_reset();
     OPL_INFO_F("launcher", "%s", "window, device and imgui handed to the game");
     return OPENPETE_EXIT_OK;
 }
@@ -2206,6 +2271,7 @@ int openpete_launcher_refuse(const char* text) {
 }
 
 void openpete_launcher_close(void) {
+    launcher_update_teardown("close");
     launcher_jobs_stop_other(nullptr, false);
     s_jobs.queue.clear();
     library_lock_release();
@@ -2468,6 +2534,7 @@ void job_reap() {
     s_jobs.in_flight--;
     s_jobs.cur.running = false;
     job_record(s_jobs.cur);
+    OPL_INFO_F("launcher", "launch-time job ended: %s", s_jobs.cur.g->game_id);
 }
 
 /** @brief Start the queued job at the head: install its game, count it in flight, run the pipeline compile at low priority, and start its asset part on the ingest thread and its module part on the job thread. */

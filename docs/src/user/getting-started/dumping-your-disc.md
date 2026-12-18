@@ -27,9 +27,10 @@ images and hashes are on [Spyro 2](../games/spyro-2.md#disc) and
 Use a disc-imaging program that writes raw 2352-byte sectors to a `.bin` with
 a `.cue` sheet. A dump in 2048-byte sectors (a plain `.iso`) drops the
 sector headers and does not match. Compressed formats (`.chd`, `.pbp`) are
-not ingested; convert them back to `.bin`/`.cue` first. Given a `.cue`, OpenPete reads the `.bin` of the same name beside it,
-or else a `.bin` in the same folder, so keep each disc's pair in a folder of
-its own.
+not ingested; convert them back to `.bin`/`.cue` first. Given a `.cue`, OpenPete reads the file its
+first `FILE` line names, or else the `.bin` of the same name beside it, or
+else the only `.bin` in the same folder, so keep each disc's pair in a folder
+of its own.
 
 ## Checking the dump
 
@@ -79,7 +80,7 @@ the same disc can differ outside the game program.
 | --- | --- |
 | Spyro the Dragon SCUS-94228, Spyro 2: Ripto's Rage! SCUS-94425, Spyro: Year of the Dragon SCUS-94467 version 1.0 | Starts. |
 | A PAL release (serials SCES-01438, SCES-02104, SCES-02835) or an NTSC-J release (SCPS-10085, SCPS-10083, SCPS-45395, SCPS-10128) | Is not added to the library and does not start. The message names the release and the NTSC-U release to use instead. |
-| An image whose `SYSTEM.CNF` names another program (such as `PSX.EXE`), or has no usable `SYSTEM.CNF` | Starts when the image holds the game's own program file (`SCUS_942.28`, `SCUS_944.25` or `SCUS_944.67`); otherwise does not start. An image whose program is the supported one under another name starts without a warning. |
+| An image whose `SYSTEM.CNF` names another program (such as `PSX.EXE`), or has no usable `SYSTEM.CNF` | Is not added to the library: its serial names no game. With `--disc`, starts when the image holds the game's own program file (`SCUS_942.28`, `SCUS_944.25` or `SCUS_944.67`); otherwise does not start. An image whose program is the supported one under another name is refused with a message naming that program and its name ([OP-E-DISC-BUILD](../help/troubleshooting.md#op-e-disc-build)), and with `--disc` starts without a warning when the image also holds the game's own program file. |
 | Spyro: Year of the Dragon revision 1.1 (same serial SCUS-94467; its `.bin` SHA-1 is `81eae747fbd9b2ff75ae5b3e24287bb25fcb516a`, where version 1.0's is the one on [Spyro 3](../games/spyro-3.md#disc)), or any image whose game program differs from version 1.0 | Is added with a warning, starts, and is expected to crash. |
 
 When a disc that is not the supported build is added to the library, the

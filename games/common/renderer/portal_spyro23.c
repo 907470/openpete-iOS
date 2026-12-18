@@ -52,6 +52,7 @@
 
 #include "feature_registry.h"
 #include "openpete_env_rows.h"
+#include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "openpete.h"          /* openpete_options_t */
 #include "psx_runtime_internal.h"
 #include "openpete_psx.h"
@@ -1039,12 +1040,15 @@ static void p3_census(CPUState* cpu, const p3_tick* T, const ngte_view* vw) OP_R
         const p3_preview* p = &q;
         p3_v poly[32];
         const int pn = p3_opening_poly(p, &op, poly, 32);
-        fprintf(stderr, "[portal3-ap f=%u src=%s a=%.3f slot=%d arg=%d n=%d d7=%d dw=%.1f ir0=%d far=%06X rec=%08X native=%d]",
+        char line[256 + 32 * 48];   /* header, then at most 32 opening corners */
+        size_t ln = 0;
+        op_appendf(line, sizeof line, &ln, "[portal3-ap f=%u src=%s a=%.3f slot=%d arg=%d n=%d d7=%d dw=%.1f ir0=%d far=%06X rec=%08X native=%d]",
                 openpete_feed_key_now(), s_feed_src, (double)s_feed_alpha, p->slot, p->arg, pn,
                 p->depth7, (double)p->depth_w, p->ir0, p->far_rgb, p->rec, op.ok ? 1 : op.offscreen ? 2 : 0);
         for (int k = 0; k < pn; k++)
-            fprintf(stderr, " (%.2f,%.2f)", (double)(poly[k].x + offx), (double)(poly[k].y + offy));
-        fprintf(stderr, "\n");
+            op_appendf(line, sizeof line, &ln, " (%.2f,%.2f)", (double)(poly[k].x + offx), (double)(poly[k].y + offy));
+        op_appendf(line, sizeof line, &ln, "\n");
+        fprintf(stderr, "%s", line);
     }
 }
 
@@ -1247,7 +1251,10 @@ int portal_s23_sky_planes(CPUState* cpu, const ngte_view* v, openpete_portal_sky
     if (!render_path_enabled(RP_PORTAL)) return 0;
     if (s_pick == CUT_HELD_EMPTY) return 0;
     if (!s_curr.valid || s_curr.n == 0 || max <= 0) return 0;
-    if (s_pick < 0 && openpete_frame - s_curr.frame > 3u) return 0;
+    /* Signed age: under runahead the capture is the led tick's while
+     * openpete_frame is the committed frame after the rollback, so a capture
+     * newer than the frame counts as current rather than wrapping to stale. */
+    if (s_pick < 0 && (int32_t)(openpete_frame - s_curr.frame) > 3) return 0;
     const float offx = (float)(v->ofx - P3_CX), offy = (float)(v->ofy - P3_CY);
     int n = 0;
     for (int i = 0; i < s_curr.n && n < max; i++) {
@@ -1662,7 +1669,9 @@ static double p3_cone_scale(const ngte_view* v) {
  * p3_lod_picture the view's depth gate is radius-free (p3_gate_depth), so a
  * record past its draw radius is appended as its background, which
  * p3_lod_tick follows with the picture; each such record is counted in
- * s_band_far.
+ * s_band_far. A record past its draw radius whose centre (+0x18) lies in a
+ * sector the terrain does not draw (terrain_point_admitted) is not added:
+ * the pass never draws it, so no game verdict places it.
  * @param cpu Reads the record and game state.
  * @param T The tick; receives the previews.
  * @param vw The view being presented.
@@ -1671,9 +1680,12 @@ static double p3_cone_scale(const ngte_view* v) {
  * @param idx Its index.
  * @return 1 when a preview was added, else 0. */
 static int p3_band_record(CPUState* cpu, p3_tick* T, const ngte_view* vw, const ngte_view* vc,
-                          uint32_t rec, uint32_t idx) {
+                          uint32_t rec, uint32_t idx) OP_REQUIRES(sim) {
     p3_gate g, g43;
     if (!p3_gate_depth(cpu, rec, p3_cone_scale(vw), p3_lod_picture(), &g) || !p3_gate_facing(cpu, rec, &g)) return 0;
+    if (g.beyond && !terrain_point_admitted(cpu, (int32_t)cpu->read_word(rec + 0x18u),
+                                            (int32_t)cpu->read_word(rec + 0x1Cu), (int32_t)cpu->read_word(rec + 0x20u)))
+        return 0;
     const int ok43 = p3_gate_depth(cpu, rec, 1.0, 0, &g43) && p3_gate_facing(cpu, rec, &g43);
     int added = 0;
     for (int call = 1; call >= 0 && T->n < P3_MAX_PORTALS * 2; call--) {
@@ -1701,7 +1713,7 @@ static int p3_band_record(CPUState* cpu, p3_tick* T, const ngte_view* vw, const 
  * p3_band_ab the pass's captures are discarded first. Reads PSX RAM only.
  * @param cpu The guest CPU state.
  * @param T The tick the pass just captured. */
-static void p3_band_admit(CPUState* cpu, p3_tick* T) {
+static void p3_band_admit(CPUState* cpu, p3_tick* T) OP_REQUIRES(sim) {
     s_band_admit = s_band_disagree = s_band_far = 0;
     ngte_view vw, vc;
     ngte_view_build(cpu, &vw);
@@ -1822,39 +1834,43 @@ static int on_portal_leaf(CPUState* cpu, uint32_t addr) {
         static unsigned s_dumps = 0;
         if (s_dumps < 6 && openpete_feed_key_now() >= p3_dbg_from()) {
             s_dumps++;
-            fprintf(stderr, "[portal3-prims f=%u arg=%d] bytes=%u:", openpete_frame, arg, end - start);
+            char line[1024];
+            size_t ln = 0;
+            op_appendf(line, sizeof line, &ln, "[portal3-prims f=%u arg=%d] bytes=%u:", openpete_frame, arg, end - start);
             uint32_t q = start; int n = 0;
             while (q + 0x14 <= end && n < 6) {
                 uint32_t w0 = cpu->read_word(q), code = w0 >> 24;
                 if (code == 0x04) {
-                    fprintf(stderr, " F3 rgb=%06X xy=(%d,%d)(%d,%d)(%d,%d)", cpu->read_word(q + 4) & 0xFFFFFF,
+                    op_appendf(line, sizeof line, &ln, " F3 rgb=%06X xy=(%d,%d)(%d,%d)(%d,%d)", cpu->read_word(q + 4) & 0xFFFFFF,
                             (int16_t)(cpu->read_word(q + 8) & 0xFFFF), (int16_t)(cpu->read_word(q + 8) >> 16),
                             (int16_t)(cpu->read_word(q + 12) & 0xFFFF), (int16_t)(cpu->read_word(q + 12) >> 16),
                             (int16_t)(cpu->read_word(q + 16) & 0xFFFF), (int16_t)(cpu->read_word(q + 16) >> 16));
                     q += 0x14;
                 } else if (code == 0x06) {
-                    fprintf(stderr, " G3 rgb=%06X/%06X/%06X xy=(%d,%d)(%d,%d)(%d,%d)",
+                    op_appendf(line, sizeof line, &ln, " G3 rgb=%06X/%06X/%06X xy=(%d,%d)(%d,%d)(%d,%d)",
                             cpu->read_word(q + 4) & 0xFFFFFF, cpu->read_word(q + 12) & 0xFFFFFF, cpu->read_word(q + 20) & 0xFFFFFF,
                             (int16_t)(cpu->read_word(q + 8) & 0xFFFF), (int16_t)(cpu->read_word(q + 8) >> 16),
                             (int16_t)(cpu->read_word(q + 16) & 0xFFFF), (int16_t)(cpu->read_word(q + 16) >> 16),
                             (int16_t)(cpu->read_word(q + 24) & 0xFFFF), (int16_t)(cpu->read_word(q + 24) >> 16));
                     q += 0x1C;
-                } else { fprintf(stderr, " ?%02X", code); q += 4; }
+                } else { op_appendf(line, sizeof line, &ln, " ?%02X", code); q += 4; }
                 n++;
             }
-            fprintf(stderr, "\n");
+            op_appendf(line, sizeof line, &ln, "\n");
+            fprintf(stderr, "%s", line);
         }
     }
     s_in = 0;
     return 1;
 }
 
-/* The dispatcher's world-draw wrapper stores its $ra at sp+0x10
- * [CITE: games/spyro-3/spyro-3/asm/nonmatchings/drawutil/func_8001EC24.s:10;
- * games/spyro-2/spyro-2/asm/nonmatchings/drawutil/func_8004C4FC.s:12], and the
- * dispatcher runs the portal pass under bit 0x8 of the flag word it keeps in
- * $s3 [CITE: games/spyro-3/spyro-3/asm/nonmatchings/draw/func_8001E460.s:59-71;
- * games/spyro-2/spyro-2/asm/nonmatchings/draw/func_800155A0.s:61-67]. */
+/* The dispatcher's world-draw wrapper stores its $ra at sp+0x10 (Spyro 3:
+ * `sw $ra, 0x10($sp)` at 0x8001EC38 in func_8001EC24
+ * [CITE: games/spyro-3/spyro-3/src/drawutil.c:44-47];
+ * [CITE: games/spyro-2/spyro-2/asm/nonmatchings/drawutil/func_8004C4FC.s:12]),
+ * and the dispatcher runs the portal pass under bit 0x8 of its flag argument
+ * [CITE: games/spyro-3/spyro-3/src/draw.c:242-247], which it keeps in $s3
+ * [CITE: games/spyro-2/spyro-2/asm/nonmatchings/draw/func_800155A0.s:61-67]. */
 #define P3_WRAP_RA_SLOT  0x10u
 #define P3_FLAG_PORTALS  0x8u
 
@@ -1939,15 +1955,18 @@ static int on_portal_pass(CPUState* cpu, uint32_t addr) {
          * view" from "the hook never fired". */
         if (s_reports < 64 && (s_curr.n || s_passes <= 4) && openpete_feed_key_now() >= p3_dbg_from()) {
             s_reports++;
-            fprintf(stderr, "[portal3 f=%u] leaf-calls=%d captured=%d band=%d band-far=%d band-disagree=%d prim-bytes=%u emitted=%d faces=%d idx-drop=%d oc-drop=%d edge-drop=%d tris=%d",
+            char line[2048];
+            size_t ln = 0;
+            op_appendf(line, sizeof line, &ln, "[portal3 f=%u] leaf-calls=%d captured=%d band=%d band-far=%d band-disagree=%d prim-bytes=%u emitted=%d faces=%d idx-drop=%d oc-drop=%d edge-drop=%d tris=%d",
                     openpete_frame, s_leaf_calls, s_curr.n, s_band_admit, s_band_far, s_band_disagree, end - s_pass_start, s_emitted,
                     s_cen_faces, s_cen_idx, s_cen_oc, s_cen_edge, s_cen_tris);
             for (int i = 0; i < s_curr.n; i++) {
                 const p3_preview* p = &s_curr.p[i];
-                fprintf(stderr, " | slot%d arg%d mesh=%08X rect=[%d,%d]x[%d,%d] d7=%d ir0=%d edges=%d",
+                op_appendf(line, sizeof line, &ln, " | slot%d arg%d mesh=%08X rect=[%d,%d]x[%d,%d] d7=%d ir0=%d edges=%d",
                         p->slot, p->arg, p->mesh, p->xmin, p->xmax, p->ymin, p->ymax, p->depth7, p->ir0, p->nedge);
             }
-            fprintf(stderr, "\n");
+            op_appendf(line, sizeof line, &ln, "\n");
+            fprintf(stderr, "%s", line);
         }
     }
     s_in = 0;

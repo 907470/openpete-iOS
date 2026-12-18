@@ -377,19 +377,23 @@ static void view_set_add(const uint32_t* list, int n, uint32_t* fill) {
     }
 }
 
-/** @brief Rebuild the native view set from the tick's cull-record mobys and the canonical reveal admissions.
+/** @brief Rebuild the native view set from the tick's cull-record mobys, reveal admissions, shaded walk and simple-model pass.
  *
- * Both lists are written by the canonical render passes of the tick the
+ * Every list is written by the canonical render passes of the tick the
  * capture follows, so the set is the tick's own; a sub-tick present cannot
  * change it.
  * @return The set's population. */
-static uint32_t view_set_build(void) {
+static uint32_t view_set_build(void) OP_REQUIRES_SHARED(sim) {
     memset(s_view_set, 0, sizeof s_view_set);
     uint32_t fill = 0;
     const uint32_t* list = NULL;
     int n = moby_native_canon_drawn_mobys(&list);
     view_set_add(list, n, &fill);
     n = moby_native_view_revealed_mobys(&list);
+    view_set_add(list, n, &fill);
+    n = moby_native_canon_shaded_mobys(&list);
+    view_set_add(list, n, &fill);
+    n = moby_native_canon_simple_mobys(&list);
     view_set_add(list, n, &fill);
     return fill;
 }
@@ -421,14 +425,17 @@ static int moby_reuse_spawn_on(void) {
 /** @brief Capture one moby record under @p key with whether it was shown on the tick.
  *
  * Shown when the game's cull drew the record (its drawn byte) or the native
- * view drew it (a cull record or a reveal admission of the tick: the widened
- * view and extended LOD draw mobys the 4:3 cull leaves undrawn), so a spawn
+ * view drew it (a cull record, a reveal admission, a shaded-walk record or a
+ * simple-model pass admission of the tick: the widened view and extended LOD draw mobys the 4:3 cull leaves
+ * undrawn, and a moby the shaded pass draws has its drawn byte clear), so a spawn
  * parked unshown by both and placed into view on a later tick snaps on its
  * first shown tick. A record neither drew whose draw gate byte
  * (game_layout.moby.draw_gate_off) is zero is captured as
  * OPENPETE_INTERP_OBJ_GATED: the game hid it whatever the view, so the store
  * restarts it as a spawn on its first shown change rather than pairing that
- * change with the state it held while hidden. When the layout names a moby
+ * change with the state it held while hidden. The record's drawn byte is the
+ * verdict the store's view-restart test skips: a restart whose other bytes
+ * match the unshown state is one the view alone made drawn. When the layout names a moby
  * allocator and the store's blob has room, the slot's allocation serial (moby_slot_serial) follows the
  * record's bytes and is declared to the store at that offset, and, where the
  * layout sets alloc_respawn, a serial other
@@ -458,13 +465,15 @@ static void capture_moby_shown(uint32_t m, const uint8_t* host, const void* src,
         len = blob + 4u;
         serial_off = blob;
     }
-    if (!openpete_interp_objs_capture_serial(key, src, len, shown, serial_off, moby_reuse_spawn_on()) ||
+    if (!openpete_interp_objs_capture_serial(key, src, len, shown, serial_off, moby_reuse_spawn_on(),
+                                             game_layout.moby.drawn_off) ||
         !openpete_interp_objs_keylog())
         return;
     uint16_t cls;
     memcpy(&cls, host + game_layout.moby.class_off, 2);
-    fprintf(stderr, "[interp-objs] f=%u unshown-replace m=%08x cls=%03x native=%d\n",
-            openpete_frame, m, cls, native);
+    const openpete_interp_obj_t* o = openpete_interp_objs_find(key);
+    fprintf(stderr, "[interp-objs] f=%u unshown-replace m=%08x cls=%03x native=%d view=%d\n",
+            openpete_frame, m, cls, native, o ? o->curr_view_restart : 0);
 }
 
 const uint8_t* game_interp_capture_moby_record(uint32_t key, uint32_t m) {
@@ -709,8 +718,9 @@ static void (*s_extra_pools)(void) OP_SLOT(sim);
  *
  * Between openpete_interp_objs_begin_tick and end_tick it updates the credits
  * letter generations every key lookup of the capture reads, then captures the
- * moby array, the game's extra feeder pools when registered, and the scrolling
- * env-anim descriptors. With OPENPETE_INTERP_OBJDBG set it prints the keyed
+ * moby array, records the wobble class's timer word (moby_wobble_note_tick),
+ * and captures the game's extra feeder pools when registered and the
+ * scrolling env-anim descriptors. With OPENPETE_INTERP_OBJDBG set it prints the keyed
  * table's population when openpete_frame is a multiple of 120. Reads guest RAM
  * only. */
 static void capture_objs_common(void) {
@@ -718,6 +728,8 @@ static void capture_objs_common(void) {
     openpete_interp_objs_begin_tick();
     game_credits_track();
     game_interp_capture_moby_array();
+    if (game_layout.moby.wobble.cls)
+        moby_wobble_note_tick(rd32(game_layout.moby.wobble.timer), openpete_interp_tick_stamp());
     if (s_extra_pools) s_extra_pools();
     capture_env_anim_scroll();
     openpete_interp_objs_end_tick();

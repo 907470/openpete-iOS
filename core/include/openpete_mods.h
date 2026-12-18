@@ -277,6 +277,25 @@ void openpete_mods_guard_suspend(void);
 /** @brief Reopen the innermost guarded stretch after the guest code a suspend bracketed returns. */
 void openpete_mods_guard_resume(void);
 
+/** @brief Open a guard batch: a span of host code in which no guest code runs, where consecutive stretches of one owner directly inside it share one guard stretch.
+ *
+ * Inside a batch, the leave of a stretch opened directly in it defers the
+ * guard's end; the next enter with the same owner takes the deferred
+ * stretch back without a new begin, so the guard compares once for the run
+ * of that owner's stretches. An enter with another owner, a suspend (guest
+ * code runs next), a nested batch, or the batch's leave ends the deferred
+ * stretch first, attributing any change to its owner. Guest RAM after the
+ * batch equals what one guard stretch per enter leaves, because between
+ * the stretches only host code runs and the end restores the guarded bytes
+ * to their state at the deferred stretch's begin. An open stretch around
+ * the batch is closed by it and reopened by its leave, as by a nested
+ * enter. No effect with no guard installed or off the claimed thread.
+ * Every call pairs with one openpete_mods_guard_batch_leave. */
+void openpete_mods_guard_batch_enter(void);
+
+/** @brief Close the innermost guard batch, ending its deferred stretch and reopening a stretch its enter closed. */
+void openpete_mods_guard_batch_leave(void);
+
 /* One per-link call counter row: calls of the link (owner, addr, overlay)
  * made while `resident` was the resident overlay
  * (OPENPETE_MODS_OVERLAY_ANY for an address outside the overlay window). */
@@ -1780,6 +1799,9 @@ const game_mod_desc_t* openpete_mods_game_desc(void);
 
 /** @brief Return a mod's stable id string.
  *
+ * The string is the loaded mod's row in the loader's table, which never
+ * frees or moves a row of a mod that entered, so a registry may keep the
+ * pointer as its records' owner for the process.
  * @param self The mod handle; NULL returns NULL.
  * @return The id, owned by the loader. */
 const char* openpete_mods_id_of(openpete_mod_t* self);
@@ -1811,6 +1833,34 @@ const char* openpete_mods_sdk_dir(void);
  * @return The handle, an index that stays valid until the owner is swept,
  *         or -1 on failure. */
 int openpete_mods_shader_register(openpete_mod_t* self, const char* path);
+/** @brief Build one shader source off the sim thread for a live enable's entry: every module registration would build, through the same cache files, kept for the entry.
+ *
+ * Runs on the mod prepare worker before the entry. The built shader is
+ * parked with the size and modification time of its source and of every
+ * file its stamps list, read before the stamps are checked again; the
+ * entry's openpete_mods_shader_register of the same path installs it when
+ * none of those files changed, else builds it from the cache. A shader
+ * whose entry logs a failure or refusal is not parked; a failed compile is
+ * logged by the entry and remembered, so the entry fails it without a
+ * second glslang run. A source that does not read (a prebuilt) is left to
+ * the entry.
+ * @param id The owning mod's id, for log lines.
+ * @param mod_dir The mod's directory.
+ * @param path Shader source path relative to the mod directory.
+ * @param pin The owning mod's api pin (openpete_mods_api_pin_of).
+ * @return 0, or -1 when a module failed to build or the path is refused. */
+int openpete_mods_shader_prepare(const char* id, const char* mod_dir, const char* path, int pin);
+/** @brief Drop the prepare worker's remembered compile failures and unused parked shaders under a mod directory, after the entry they served.
+ *
+ * @param mod_dir The mod's directory. */
+void openpete_mods_shader_prepare_forget(const char* mod_dir);
+/** @brief Record the calling thread as the sim thread for the compile counts; the first call wins. */
+void openpete_mods_shader_note_sim_thread(void);
+/** @brief Read the glslang runs counted since the first tick: on the sim thread and on the mod prepare worker.
+ *
+ * @param sim Receives the sim thread's count, or NULL.
+ * @param prepare Receives the prepare worker's count, or NULL. */
+void openpete_mods_shader_compile_counts(unsigned* sim, unsigned* prepare);
 /** @brief Return the SPIR-V words of a live shader handle.
  *
  * @param handle Shader handle.
@@ -2162,7 +2212,12 @@ int  openpete_mods_material_has_instance(void);
  * 0x080-0x0FF under an OR. */
 #define OPENPETE_MATERIAL_SLOT_CHAIN 0x080
 #define OPENPETE_MATERIAL_CHAINS     256
-#define OPENPETE_MATERIAL_CHAIN_CAP  4
+/* Members one chain composes at most; a walk over it keeps the highest
+ * ranked. The one source of the cap: the chain block size, the linker's
+ * per-case block arrays and header id array, the dispatcher's loop bound
+ * and the per-length census derive from it. A multiple of 4, since the
+ * chain header holds the case ids as uvec4s. */
+#define OPENPETE_MATERIAL_CHAIN_CAP  8
 /* Terrain chain entries a present holds: the terrain field names entry id
  * as OPENPETE_MATERIAL_TERRAIN_CHAIN | id (0x080-0x0FF), a retained pass as
  * OPENPETE_MATERIAL_TER_PASS_CHAIN + id. */
@@ -2209,9 +2264,12 @@ void openpete_mods_material_chain_set_publish(const openpete_mods_material_chain
  * @return The record. */
 const openpete_mods_material_chain_set_t* openpete_mods_material_chain_set_current(void);
 /* Bytes of one chain uniform block: the chain header (member count at 0,
- * the member case ids as a uvec4 at 16) in the first 256 bytes, then one
- * 256-byte member block per chain position, lowest-ranked first. */
-#define OPENPETE_MATERIAL_CHAIN_BLOCK_BYTES 1280u
+ * the member case ids as OPENPETE_MATERIAL_CHAIN_CAP / 4 uvec4s from 16)
+ * in the first 256 bytes, then one 256-byte member block per chain
+ * position, lowest-ranked first: 256 + 8 x 256 = 2304 bytes at a cap of
+ * 8. A draw binds the whole range; a fill writes the header and the
+ * blocks of the chain's members only. */
+#define OPENPETE_MATERIAL_CHAIN_BLOCK_BYTES (OPENPETE_MATERIAL_UNIFORMS_MAX * (1u + OPENPETE_MATERIAL_CHAIN_CAP))
 /* Blocks of the chain uniform set: the engine block, two per moby entry
  * (stock, portal), three per terrain entry (stock, portal, terrain) and two
  * per draw-time entry (stock or decal, portal). */
@@ -2318,6 +2376,24 @@ int  openpete_mods_material_chain_links_claim(void);
  * Any thread, once per claim: it reads only the job's copies and the
  * shaders' files, through its own link context. */
 void openpete_mods_material_chain_links_resolve(void);
+/** @brief Queue a host task on a worker pool for the sync's member resolve (openpete_mods_material_chain_link_pool_set).
+ *
+ * Called on the sync's thread. A submitter with no worker runs the task
+ * before return.
+ * @param run The task.
+ * @param tag Passed to @p run.
+ * @return 0 when queued or run, -1 when refused (the task never runs). */
+typedef int (*openpete_mods_task_submit_fn)(void (*run)(void* tag), void* tag);
+/** @brief Set the pool a synchronous sync decides its pending composition members on, beside its own thread.
+ *
+ * Without it (NULL, the default) the sync's thread decides every pending
+ * member itself. With it the sync queues tasks that decide members in
+ * parallel through their own link contexts, decides members itself until
+ * none is left, waits for those the tasks took, and applies every verdict
+ * in material-table order, so the decided state equals the serial
+ * resolve's. A refused submit leaves its share to the sync's thread.
+ * @param submit The pool's submit, or NULL. */
+void openpete_mods_material_chain_link_pool_set(openpete_mods_task_submit_fn submit);
 /** @brief Return a module set's compile state.
  *
  * Any thread.
@@ -2443,9 +2519,9 @@ unsigned openpete_mods_material_terrain_epoch(void);
 #define OPENPETE_MATERIAL_TER_VARIANTS 5  /* arena vertex stage: plain/anim/near,
                                           * then the anim/near cell records */
 /* Colour slot: world, world-MARK (hole-fill coverage), fill (LP backing),
- * then the three PSX blend classes. Depth and key passes shade nothing and
- * need no material pipeline. */
-#define OPENPETE_MATERIAL_TER_SLOTS    6
+ * then the four PSX blend classes (ABR 0 to 3). Depth and key passes shade
+ * nothing and need no material pipeline. */
+#define OPENPETE_MATERIAL_TER_SLOTS    7
 #define OPENPETE_MATERIAL_TER_PIPES \
     (OPENPETE_MATERIAL_TER_VARIANTS * OPENPETE_MATERIAL_TER_SLOTS)
 /* Class ids are stamped into 8 spare bits of the baked face material; a
@@ -2509,6 +2585,7 @@ int  openpete_mods_material_terrain_pass_mask(int pass, uint32_t mask[8]);
 typedef struct {
     const uint32_t* frag_spv;    /* the OP_PROFILE_TERRAIN module          */
     size_t          frag_words;
+    uint64_t        frag_hash;   /* FNV-1a 64 of its bytes (rhi_pc_bytes_hash), 0 = not known */
     void**          pipeline_slot; /* cached rhi_pipeline* for this variant */
     openpete_mod_cdata_t frag_cdata; /* the terrain module's moved tables     */
     const char*     owner;
@@ -2968,6 +3045,13 @@ int openpete_mods_texture_register(openpete_mod_t* self, uint16_t id,
  * @return The pixels, which stay allocated for the session, or NULL when
  *         the id is not registered. */
 const unsigned char* openpete_mods_texture_get(uint16_t id, int* w, int* h);
+/** @brief Return the mod-texture registry generation, which steps on every registration.
+ *
+ * A consumer that copies registered pixels (the terrain cache's fold atlas)
+ * compares it with the value it last saw to find replaced images without
+ * scanning the registry each present.
+ * @return The generation; 0 while nothing has been registered. */
+unsigned openpete_mods_texture_generation(void);
 /** @brief Register every <hexid>.png under an asset root's textures/own/ as a mod-owned texture.
  *
  * Mod-owned texture content without C code: each PNG registers under the

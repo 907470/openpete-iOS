@@ -3,13 +3,20 @@
 # repeated, as a measurement of capture survival under load.
 #
 # The corpus capture forks one game process per leg and caps them at
-# CORPUS_JOBS (default 3/8 of nproc, see scripts/corpus-jobs.sh). Legs have been
+# CORPUS_JOBS (default 3/8 of nproc), each leg admitted only while the class
+# peaks of the running legs plus its own fit MemAvailable minus a reserve
+# (scripts/corpus-jobs.sh, scripts/lib/corpus_jobs_default.sh). Legs have been
 # lost mid-run on a loaded machine: the process disappears, its tiles are
 # never written, and the only trace is a MISSING row in the diff - a symptom
 # that reads like a corpus-shape error rather than like a killed process, and
 # that nothing measures on purpose. This harness makes it measurable: it runs
-# the golden's own legs at CORPUS_JOBS=nproc, the worst case the corpus ever
-# presents to the machine, for ROUNDS rounds, and keeps every round's log.
+# the golden's own legs at the job count the corpus picks when the caller
+# sets none (cj_default_jobs, scripts/lib/corpus_jobs_default.sh), the largest
+# count any corpus script presents to the machine on its own, for ROUNDS
+# rounds, and keeps every round's log. An inherited CORPUS_JOBS,
+# LP_NUM_THREADS, CJ_MEMAVAIL_KIB or CJ_BUDGET_MIB is dropped, so the row
+# always measures that count under the corpus's own memory admission. A
+# larger CORPUS_JOBS is a caller's override and outside the row.
 #
 # What counts as a contention failure, per round:
 #   - an exit status outside {0, 1}. 0 is a clean golden and 1 is a golden
@@ -27,9 +34,14 @@
 # A round that compared nothing exercised no legs and proves nothing about
 # contention, so it is refused as VACUOUS rather than counted as survival.
 #
+# Memory, per round: MemAvailable is sampled once a second while the round
+# runs and its minimum is reported (min_avail_mib), so a KILLED round with a
+# low minimum names memory exhaustion as the likely killer.
+#
 # Round line:
 #   [contention] game=<g> round=<i>/<n> jobs=<n> exit=<rc> captured=<n>
-#                compared=<n> missing=<n> incomplete=<n> verdict=OK|KILLED|VACUOUS
+#                compared=<n> missing=<n> incomplete=<n> min_avail_mib=<n>
+#                verdict=OK|KILLED|VACUOUS
 # Verdict line:
 #   [contention] game=<g> rounds=<n> jobs=<n> killed=<n> vacuous=<n>
 #                verdict=PASS|FAIL
@@ -41,6 +53,8 @@ set -u
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
+# shellcheck source=scripts/lib/corpus_jobs_default.sh
+source scripts/lib/corpus_jobs_default.sh
 
 ROUNDS=3
 BUILD_ARG=""
@@ -66,19 +80,30 @@ pg_manifest_dry_run_exit
 [[ -x "$PG_BIN" && -f "$PG_DISC" ]] ||
     { echo "contention: SKIP (binary or disc missing)"; exit 64; }
 
-JOBS="$(nproc)"
+unset CJ_MEMAVAIL_KIB CJ_BUDGET_MIB
+JOBS="$(cj_default_jobs)"
+unset CORPUS_JOBS LP_NUM_THREADS
 OUT="${PG_BUILD_DIR:-build/linux-release}/contention/$GAME"
 mkdir -p "$OUT"
 # Every round's log goes before the first round, so a log from an earlier
 # invocation can never be read as this one's evidence.
-rm -f "$OUT/round-"*.log
+rm -f "$OUT/round-"*.log "$OUT/round-"*.memavail
 
 killed=0 vacuous=0 skipped=0
 for ((i = 1; i <= ROUNDS; i++)); do
     log="$OUT/round-$i.log"
+    mem="$OUT/round-$i.memavail"
+    rm -f "$mem"
+    while :; do awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo; sleep 1; done \
+        >"$mem" 2>/dev/null &
+    sampler=$!
     CORPUS_JOBS="$JOBS" tests/harness/check_presentation_golden.sh \
         --game "$GAME" $BUILD_ARG >"$log" 2>&1
     rc=$?
+    kill "$sampler" 2>/dev/null
+    wait "$sampler" 2>/dev/null
+    min_avail="$(sort -n "$mem" 2>/dev/null | head -n1)"
+    min_avail_mib=$(( ${min_avail:-0} / 1024 ))
 
     captured=0 compared=0
     census="$(grep -m1 -oE 'captured=[0-9]+ ([a-z-]+=[0-9]+ )*compared=[0-9]+' "$log" || true)"
@@ -99,7 +124,8 @@ for ((i = 1; i <= ROUNDS; i++)); do
     fi
     echo "[contention] game=$GAME round=$i/$ROUNDS jobs=$JOBS exit=$rc" \
          "captured=$captured compared=$compared missing=$missing" \
-         "incomplete=$incomplete verdict=$verdict  log=$log"
+         "incomplete=$incomplete min_avail_mib=$min_avail_mib verdict=$verdict" \
+         " log=$log"
 done
 
 if (( skipped == ROUNDS )); then

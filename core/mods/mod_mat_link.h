@@ -53,10 +53,10 @@ extern "C" {
  * OP_PROFILE_ACTOR), whose engine half adds only a statement to main(). */
 #define OPENPETE_MOD_LINK_ACTOR    3
 
-/* Chain positions a module serves, and the bytes of one member block. The
- * set 3 binding 1 range a chain draw binds is the 256-byte header plus one
- * block per position: 256 + 4 x 256 = 1280 bytes. */
-#define OPENPETE_MOD_LINK_CHAIN_CAP   4
+/* The bytes of one member block. A module serves
+ * OPENPETE_MATERIAL_CHAIN_CAP chain positions (openpete_mods.h); the set 3
+ * binding 1 range a chain draw binds is the 256-byte header plus one block
+ * per position, OPENPETE_MATERIAL_CHAIN_BLOCK_BYTES. */
 #define OPENPETE_MOD_LINK_BLOCK_BYTES 256u
 
 /* Block members a prepared member records offsets for. */
@@ -132,6 +132,13 @@ openpete_mod_link_ctx_t* openpete_mod_link_ctx_new(const char* sdk_dir);
  *
  * @param ctx The context; NULL does nothing. */
 void openpete_mod_link_ctx_free(openpete_mod_link_ctx_t* ctx);
+
+/** @brief Build the contract header names every link context of an SDK shares: the scene contract's stock, terrain and portal profiles and the decal contract's stock profile.
+ *
+ * Runs the header preprocesses a context's first build otherwise runs;
+ * any thread, typically a worker at boot.
+ * @param sdk_dir The staged SDK root. */
+void openpete_mod_link_prewarm_headers(const char* sdk_dir);
 
 /** @brief Return the preamble that compiles a contract's profile, the text mod_shader.c injects after `#version`.
  *

@@ -27,6 +27,9 @@ window = "3840x2160"
 ssaa = 4
 lod = "extended"
 use_bk2 = false       # no entry speech blocks the freecam
+# game flags added to every scene: the near-band translucent form at every
+# distance (no opaque-to-translucent pop on gems and the Glimmer crystals)
+args = ["--lod-translucent-far", "1"]
 
 [render.env]
 OPENPETE_D1 = "1"             # every moby passes the update gate, gems spin
@@ -38,6 +41,8 @@ fade_ticks = 16
 fade_grey = 16
 music_fade_out = 4.0  # the 343.5 s music cut at the video end with a 4 s fade-out
 crf = 14
+# 10-bit master: an 8-bit encode merges the cyclorama gradients into wide bands
+pix_fmt = "yuv420p10le"
 
 [music]
 end_sample = 9171036
@@ -46,18 +51,35 @@ crossfade = 0.03
 
 [[scene]]
 level = "summer_forest"
+# every live sector the credits' own terrain copy (77 sectors) lacks: under half
+# of its vertices lie within 256 units of a credits-copy vertex. The path's
+# frames at keys 412-491 and 643-727 sit at open PVS cells, where the level's
+# verdict lists every sector. Sectors 4, 12, 20 and 92 are partly in the copy
+# and stay (20 is the hill left of the temple). Progress entry 13 (Crush
+# defeated) set: the castle banners (class 205) show Avalar's, not Ripto's.
+env = { OPENPETE_VIDEO_UNLOCKS = "13", OPENPETE_VIDEO_EXEMPT_SECTORS = "0,1,2,3,6,7,8,9,11,13,15,16,17,18,19,21,22,23,24,25,26,28,29,31,32,33,34,35,36,37,39,40,41,42,44,46,47,48,49,55,56,57,58,60,62,63,64,66,68,69,70,72,77,80,81,84,91,95,96,99,102,103,106,107,109,110,111,113,115,117,119,120,122,125,128,129,131,132,134,135,137,139,145,147,152,153,156,157,158,159" }
 
 [[scene]]
 level = "glimmer"
+# hill piece the credits' terrain copy lacks; the level's verdict admits it at
+# keys 679-691
+env = { OPENPETE_VIDEO_EXEMPT_SECTORS = "65" }
 
 [[scene]]
 level = "idol_springs"
-# doors A (keyframe id 0) and B (id 4) opened; padlocks (class 421) hidden; the
-# door block the path flies through (every face of sector 101) removed
-env = { OPENPETE_VIDEO_OPEN_PANIM = "0,4", OPENPETE_HIDE_CLASSES = "421", OPENPETE_VIDEO_HIDE_FACES = "101" }
+# doors A (keyframe id 0) and B (id 4) opened; padlocks (class 421) hidden.
+# Sector 101 is the yellow-walled stair tunnel the path flies through at keys
+# 660-720 (walls, roof and three steps; the credits copy shows it too) and sits
+# outside the level's hull: hiding any of its faces shows sky around the tunnel.
+env = { OPENPETE_VIDEO_OPEN_PANIM = "0,4", OPENPETE_HIDE_CLASSES = "421" }
 
 [[scene]]
 level = "colossus"
+# the tunnel (sectors 73, 83, 90; keyframe id 1) at its stop keyframe 64, as the
+# credits load it from their own terrain copy
+# sector 81 (the doorway sliver at keys 589-592) is lost by the filled set's
+# opposite-pair rule
+env = { OPENPETE_VIDEO_OPEN_PANIM = "1", OPENPETE_VIDEO_INCLUDE_SECTORS = "81" }
 
 [[scene]]
 level = "aquaria_towers"
@@ -65,8 +87,10 @@ level = "aquaria_towers"
 [[scene]]
 level = "sunny_beach"
 # the tunnel door (id 5) held at its open keyframe 0, as the credits copy; the
-# grey door in the pool wall (sector 14 HP faces 16-27) removed
-env = { OPENPETE_VIDEO_HOME_PANIM = "5", OPENPETE_VIDEO_HIDE_FACES = "14/h/16-27" }
+# grey door in the pool wall (sector 14 HP faces 16-27) stays: the wall has no
+# geometry behind it, so hiding it opens a hole to the sky
+# sector 0 (the porthole glass, keys 600-612) is lost by the opposite-pair rule
+env = { OPENPETE_VIDEO_HOME_PANIM = "5", OPENPETE_VIDEO_INCLUDE_SECTORS = "0" }
 
 [[scene]]
 level = "skelos_badlands"
@@ -81,10 +105,27 @@ env = { OPENPETE_HIDE_CLASSES = "50", OPENPETE_VIDEO_OPEN_PANIM = "1" }
 level = "shady_oasis"
 # the credits terrain is Shady Oasis translated: level = credits + 5120 camera units in x
 offset = [5120, 0, 0]
-# the barred gate (classes 500, 525) hidden
-env = { OPENPETE_HIDE_CLASSES = "500,525" }
+# the barred gate (classes 500, 525) hidden; frustum sector visibility, as
+# the filled set pops sectors in along this path
+env = { OPENPETE_HIDE_CLASSES = "500,525", OPENPETE_SECTOR_VISIBILITY = "frustum" }
 
 [[scene]]
 level = "cloud_temples"
-# the door block the path flies through (class 30) hidden
-env = { OPENPETE_HIDE_CLASSES = "30" }
+# the door block the path flies through (class 30) hidden; the gabled door
+# (class 31, moby 40 at (130560, 69632, 19968)) filling the view at keys 4-16
+# hidden, as the credits show the doorway open; class 31's other two
+# instances change no pixel at every fourth key 20-932
+env = { OPENPETE_HIDE_CLASSES = "30,31" }
+
+[thumbnail]
+# thumbnail.py title: the title lines drawn by patches/title-matte.patch on a
+# plain boot (no level), captured at `vbl` over black and over white.
+vbl = 400
+window = "3840x2160"
+ssaa = 4
+
+[thumbnail.env]
+OPENPETE_VIDEO_TITLE = "OPENPETE|SPYRO 2|4K 60 FPS CREDITS"
+OPENPETE_VIDEO_TITLE_CAPS = "0.16,0.12,0.07"
+OPENPETE_VIDEO_TITLE_LIGHT = "fixed"
+OPENPETE_VIDEO_TITLE_TINT = "404000"

@@ -32,6 +32,7 @@
 #include "openpete_keymap.h"
 #include "openpete_bugreport.h"
 #include "openpete_launcher.h"
+#include "openpete_game_runtime.h"  /* volume_presets */
 #include "openpete_mods.h"
 #include "openpete_record.h"
 #include "openpete_rewind.h"
@@ -179,6 +180,18 @@ static double vsync_get(const knob_desc_t *k) {
 static int vsync_set(knob_desc_t *k, double v) {
     openpete_native_set_vsync(v != 0.0);
     k->stored_num = (v != 0.0);
+    return 0;
+}
+
+/** @brief The variable-refresh declaration (openpete_get_vrr) as 0 or 1. */
+static double vrr_get(const knob_desc_t *k) {
+    (void)k;
+    return openpete_get_vrr() ? 1.0 : 0.0;
+}
+/** @brief Set the variable-refresh declaration from `v` (nonzero declares it); read by the next span plan. */
+static int vrr_set(knob_desc_t *k, double v) {
+    (void)k;
+    openpete_set_vrr(v != 0.0);
     return 0;
 }
 
@@ -443,6 +456,20 @@ static int hide_player_set(knob_desc_t *k, double v) {
     return 0;
 }
 
+/** @brief 1 when the moby walks draw the near-band form at every distance under extended LOD, else 0.
+ *
+ * The renderer seeds the flag from the options at its init. */
+static double lod_trans_far_get(const knob_desc_t *k) {
+    (void)k;
+    return openpete_native_get_lod_translucent_far();
+}
+/** @brief Set whether the moby walks draw the near-band form at every distance from `v` (nonzero is on). */
+static int lod_trans_far_set(knob_desc_t *k, double v) {
+    (void)k;
+    openpete_native_set_lod_translucent_far(v != 0.0);
+    return 0;
+}
+
 /** @brief 1 when the compose skips the HUD layers, else 0.
  *
  * The renderer seeds the flag from the options at its init. */
@@ -568,6 +595,13 @@ static void window_get_str(const knob_desc_t *k, char *buf, size_t cap) {
         snprintf(buf, cap, "(default)");
 }
 
+/** @brief Return the display index --monitor names (0 = the primary).
+ *
+ * The window reads the option once, at creation; the row shows it.
+ * @param k The row; unused.
+ * @return The index. */
+static double monitor_get(const knob_desc_t *k) { (void)k; return g_opts ? g_opts->monitor : 0; }
+
 /** @brief Format the launcher window's first size: WxH, "maximized", or "(1280x800, or --window's size)" when unset.
  *
  * @param k The row; unused.
@@ -590,6 +624,36 @@ static void launcher_window_get_str(const knob_desc_t *k, char *buf, size_t cap)
 static double launcher_fullscreen_get(const knob_desc_t *k) {
     (void)k;
     return (g_opts && g_opts->launcher_fullscreen > 0) ? 1.0 : 0.0;
+}
+
+/** @brief Return 0 when --update-check 0 turned the launcher's update chip off, else 1 (the default).
+ *
+ * @param k The row; unused.
+ * @return The value. */
+static double update_check_get(const knob_desc_t *k) {
+    (void)k;
+    return (g_opts && g_opts->update_check == 0) ? 0.0 : 1.0;
+}
+
+/** @brief Return 0 when --update-auto-check 0 turned the automatic update check off, else 1 (the default).
+ *
+ * @param k The row; unused.
+ * @return The value. */
+static double update_auto_check_get(const knob_desc_t *k) {
+    (void)k;
+    return (g_opts && g_opts->update_auto_check == 0) ? 0.0 : 1.0;
+}
+
+/* The automatic update check's intervals, indexed by op_update_interval. */
+static const char *const k_update_interval_names[] = { "launch", "daily", "weekly" };
+
+/** @brief Return the automatic update check's interval as its k_update_interval_names index (daily when unset).
+ *
+ * @param k The row; unused.
+ * @return The index. */
+static double update_check_interval_get(const knob_desc_t *k) {
+    (void)k;
+    return (g_opts && g_opts->update_check_interval >= 0) ? (double)g_opts->update_check_interval : 1.0;
 }
 
 /* ---- Pacing ---- */
@@ -739,6 +803,17 @@ static int padunf_set(knob_desc_t *k, double v) { (void)k; openpete_host_input_s
 static double vibration_get(const knob_desc_t *k) { (void)k; return (double)openpete_get_vibration(); }
 /** @brief Request rumble strength `v`, truncated to int; the runtime clamps it. */
 static int vibration_set(knob_desc_t *k, double v) { (void)k; openpete_set_vibration((int)v); return 0; }
+
+/** @brief 1 when the --sfx/--music rows are shown: no game is registered yet, or the game applies the presets.
+ *
+ * The presets drive a game's own volume sliders, so on a game whose
+ * descriptor leaves volume_presets 0 the rows change nothing and are left
+ * out of the overlay; the flags and config keys stay accepted. */
+static int volume_preset_visible(const knob_desc_t *k) {
+    (void)k;
+    const openpete_game_runtime_t *rt = openpete_game_runtime();
+    return !rt->identity || rt->volume_presets != 0;
+}
 
 /* ---- Recording ---- */
 
@@ -1350,6 +1425,21 @@ static const knob_desc_t g_builtin[] = {
       .help_text = "native vk present mode (default 1 = vsync on / FIFO; 0 = vsync off\n"
           "for uncapped fps / low latency; on|off also accepted)." },
 
+    { "vrr", "Variable refresh", "Display", "--vrr", NULL,
+      "The display has variable refresh (G-SYNC, FreeSync, VRR) turned on. "
+      "With VSync on, in-between pictures are spaced evenly through each "
+      "tick and each is shown at its own instant instead of on the next "
+      "fixed refresh. No effect with VSync off. Applies from the next tick.",
+      KNOB_BOOL, KNOB_LIVE, NULL, 0, 0, 0,
+      vrr_get, vrr_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
+      .def_str = "0",
+      .help_arg = "0|1", .help_order = 101,
+      .help_text = "the display refreshes when a picture arrives (G-SYNC/FreeSync;\n"
+          "default {def} = off; on|off also accepted). With vsync on, pictures are\n"
+          "spaced evenly and presented at their instants, no faster than the\n"
+          "refresh rate; the present mode stays FIFO. No effect with vsync off" },
+
     { "gpu", "GPU", "Display", "--gpu", "OPENPETE_VK_DEVICE",
       "The Vulkan device the native renderer uses: its index in the log's "
       "gpu list, or part of its name (case-insensitive). A value that "
@@ -1618,6 +1708,20 @@ static const knob_desc_t g_builtin[] = {
           "extended (draw every visible sector at high-poly, out to the cull\n"
           "distance and beyond). Native renderer only. (--no-lod = extended.)" },
 
+    { "lod_translucent_far", "Far translucency", "Display", "--lod-translucent-far", NULL,
+      "Under extended LOD, draw the moby faces the game makes see-through "
+      "only up close (gems, the crystals on poles) see-through at every "
+      "distance, so they no longer switch form as the camera nears them. "
+      "No effect under original LOD.",
+      KNOB_BOOL, KNOB_LIVE, NULL, 0, 0, 0,
+      lod_trans_far_get, lod_trans_far_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
+      .def_str = "0",
+      .help_arg = "0|1", .help_order = 242,
+      .help_text = "1 = under --lod extended, draw the moby faces the game makes\n"
+          "semi-transparent only near the camera (gems, crystals) that way at\n"
+          "every distance. {def} = off (default). Native renderer only." },
+
     { "fog", "Fog", "Display", "--fog", NULL,
       "How distance fog is drawn: original = the game's per-corner fade and "
       "per-face palette steps; per-pixel = the same curve evaluated at every "
@@ -1675,6 +1779,20 @@ static const knob_desc_t g_builtin[] = {
           "fullscreen set in the launcher replaces this and --fullscreen for\n"
           "the game it starts" },
 
+    { "monitor", "Monitor", "Display", "--monitor", NULL,
+      "The display the window opens on: 0 is the primary display, 1 and up "
+      "count the displays in the system's order from 0. Windowed, the window "
+      "opens centred on it; fullscreen covers it. A number past the last "
+      "display opens on the primary. Moving the window afterwards is not "
+      "recorded here.",
+      KNOB_INT, KNOB_RESTART_ONLY, NULL, 0, 0, 64,
+      monitor_get, NULL, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .def_str = "0", .device_creation = 1,
+      .help_arg = "N", .help_order = 61,
+      .help_text = "the display the window opens on, centred, or fullscreen on it\n"
+          "(default {def} = the primary; N = the system's Nth display counting\n"
+          "from 0). A number past the last display opens on the primary" },
+
     { "background", "Background window", "Display", "--background", "OPENPETE_BACKGROUND",
       "Open the window visible and at its normal size but unfocused, not "
       "activated on show, and behind the other windows where the platform "
@@ -1719,6 +1837,44 @@ static const knob_desc_t g_builtin[] = {
           "--window's when set, else 1280x800). A resize or maximize in the\n"
           "launcher carries to the game" },
 
+    { "update_check", "Update check", "Display", "--update-check",
+      "OPENPETE_UPDATE_CHECK",
+      "Show the launcher's update chip at the game page's top-right corner, "
+      "which asks openpete.pages.dev for the latest release. Off hides the "
+      "chip and the launcher makes no request. Release builds only.",
+      KNOB_BOOL, KNOB_RESTART_ONLY, NULL, 0, 0, 0,
+      update_check_get, NULL, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .def_str = "1",
+      .help_arg = "0|1", .help_order = 116,
+      .help_text = "the launcher's update chip, which asks openpete.pages.dev for\n"
+          "the latest release (default {def} = on; 0 = no chip, no request)" },
+
+    { "update_auto_check", "Automatic update check", "Display", "--update-auto-check",
+      "OPENPETE_UPDATE_AUTO_CHECK",
+      "Check for an update when the launcher opens, at most once per "
+      "Update check interval. Off checks only when the chip is clicked. "
+      "Ignored with Update check off.",
+      KNOB_BOOL, KNOB_RESTART_ONLY, NULL, 0, 0, 0,
+      update_auto_check_get, NULL, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .def_str = "1",
+      .help_arg = "0|1", .help_order = 117,
+      .help_text = "check for an update when the launcher opens (default {def} =\n"
+          "on; 0 = only on a click). Ignored with --update-check 0" },
+
+    { "update_check_interval", "Update check interval", "Display", "--update-check-interval",
+      "OPENPETE_UPDATE_CHECK_INTERVAL",
+      "How often the automatic update check runs: launch checks every time "
+      "the launcher opens, returns from a game included; daily and weekly "
+      "wait that long after the last check. Ignored with Automatic update "
+      "check off.",
+      KNOB_ENUM, KNOB_RESTART_ONLY, ENUM_ROW(k_update_interval_names), 0, 0,
+      update_check_interval_get, NULL, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .def_str = "daily",
+      .help_arg = "launch|daily|weekly", .help_order = 118,
+      .help_text = "how often the automatic update check runs (default {def};\n"
+          "launch = every launcher start, returns from a game included).\n"
+          "Ignored with --update-auto-check 0" },
+
     { "render_paths", "Render paths", "Display", "--render-paths", NULL,
       "Draw only the named render paths (cyclorama,spyro,moby,terrain,"
       "shadow,flame,particles,tracer,transition,portal,glow,sparkle,"
@@ -1752,17 +1908,18 @@ static const knob_desc_t g_builtin[] = {
       "when a tick affords fewer than the grid has refreshes. even shows "
       "every 2nd, 3rd... refresh so every picture is held equally long; fill "
       "draws every picture the tick affords and repeats the refreshes it "
-      "misses one at a time, spread apart. Without VSync both are the same. "
+      "misses one at a time, spread apart. Without VSync, or with Variable "
+      "refresh on, both are the same. "
       "Applies from the next tick.",
       KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_cadence_names), 0, 0,
       cadence_get, cadence_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
-      .def_str = "even",
+      .def_str = "fill",
       .help_arg = "MODE", .help_order = 225,
       .help_text = "with vsync on, when a tick affords fewer pictures than refreshes:\n"
-          "{def} (default) = every Nth refresh, each picture held equally long |\n"
-          "fill = every affordable picture, the missed refreshes spread apart.\n"
-          "No effect with vsync off (both draw every affordable picture)" },
+          "{def} (default) = every affordable picture, the missed refreshes spread apart |\n"
+          "even = every Nth refresh, each picture held equally long.\n"
+          "No effect with vsync off or --vrr on (both draw every affordable picture)" },
 
     { "tick_scale", "Tick scale", "Pacing", "--tick-scale", NULL,
       "Engine speed multiplier (slow-mo / speed-up; sim and presents "
@@ -1860,28 +2017,32 @@ static const knob_desc_t g_builtin[] = {
       .help_text = "mute all audio at the OpenAL layer (default {def} = audio on; on|off also accepted)" },
 
     { "sfx", "SFX volume", "Audio", "--sfx", NULL,
-      "Preset the game's own SOUND EFFECTS slider, 0 (OFF) to 10 (max); "
-      "-1 leaves it alone. Stamped at a tick boundary and re-stamped over "
-      "the title screen / save-file load, until the player moves that "
+      "Preset Spyro 1's own SOUND EFFECTS slider, 0 (OFF) to 10 (max); no "
+      "effect on Spyro 2/3. -1 leaves it alone. Stamped at a tick boundary "
+      "and re-stamped over the title screen / save-file load, until the player moves that "
       "slider in the game's options menu.",
       KNOB_INT, KNOB_LIVE, NULL, 0, -1, 10,
       sfxvol_get, sfxvol_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .visible = volume_preset_visible,
       .replay = KNOB_REPLAY_HOST, .effect = KNOB_EFFECT_GAMEPLAY,
       .def_str = "-1",
       .help_arg = "N", .help_order = 480,
-      .help_text = "preset the game's SOUND EFFECTS slider: 0 (OFF) .. 10 (max), or on|off.\n"
-          "Survives the title screen and a save-file load; the game's own options\n"
-          "menu takes it back the moment you move that slider. -1 = don't preset" },
+      .help_text = "preset Spyro 1's SOUND EFFECTS slider: 0 (OFF) .. 10 (max), or on|off.\n"
+          "No effect on Spyro 2/3. Survives the title screen and a save-file load;\n"
+          "the game's own options menu takes it back the moment you move that\n"
+          "slider. -1 = don't preset" },
 
     { "music", "Music volume", "Audio", "--music", NULL,
-      "Preset the game's own MUSIC slider, 0 (OFF) to 10 (max); -1 leaves "
-      "it alone. Same stamping rules as the SFX row.",
+      "Preset Spyro 1's own MUSIC slider, 0 (OFF) to 10 (max); no effect "
+      "on Spyro 2/3. -1 leaves it alone. Same stamping rules as the SFX row.",
       KNOB_INT, KNOB_LIVE, NULL, 0, -1, 10,
       musicvol_get, musicvol_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .visible = volume_preset_visible,
       .replay = KNOB_REPLAY_HOST, .effect = KNOB_EFFECT_GAMEPLAY,
       .def_str = "-1",
       .help_arg = "N", .help_order = 490,
-      .help_text = "preset the game's MUSIC slider, same scale and rules as --sfx" },
+      .help_text = "preset Spyro 1's MUSIC slider (no effect on Spyro 2/3),\n"
+          "same scale and rules as --sfx" },
 
     /* -------- Input -------- */
     { "vibration", "Vibration", "Input", "--vibration", "OPENPETE_VIBRATION",
@@ -1990,8 +2151,9 @@ static const knob_desc_t g_builtin[] = {
       NULL, NULL, optstr_get_str, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .default_note = "none: the launcher's pick from the game library",
       .help_arg = "PATH", .help_order = 10,
-      .help_text = "disc image: the .cue, or the .bin/.img/.iso itself. A cue\n"
-          "whose FILE line names a missing bin falls back to the cue's\n"
+      .help_text = "disc image: the .cue, or the .bin/.img/.iso itself, of\n"
+          "raw 2352-byte sectors (no .chd, .pbp or 2048-byte .iso).\n"
+          "A cue whose FILE line names a missing bin falls back to the cue's\n"
           "own basename and then to the lone .bin beside it." },
 
     { "disc_cache", "Disc cache", "Paths", "--disc-cache", "OPENPETE_DISC_CACHE",
@@ -2037,10 +2199,10 @@ static const knob_desc_t g_builtin[] = {
       "HD texture-replacement PNG directory, scanned when the renderer starts.",
       KNOB_STRING, KNOB_RESTART_ONLY, NULL, 0, 0, 0,
       NULL, NULL, optstr_get_str, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
-      .default_note = "env OPENPETE_TEXPACK_DIR, else assets/textures next to the executable",
+      .default_note = "env OPENPETE_TEXPACK_DIR, else assets/textures/<game> next to the executable",
       .help_arg = "PATH", .help_order = 360,
       .help_text = "directory of HD texture-replacement PNGs (default: env OPENPETE_TEXPACK_DIR,\n"
-          "else <exe>/assets/textures/). Native renderer only." },
+          "else <exe>/assets/textures/<game>/). Native renderer only." },
 
     { "controller_db", "Controller DB", "Paths", "--controller-db", "OPENPETE_CONTROLLER_DB",
       "Extra SDL controller-mapping database, loaded after the shipped "
@@ -2059,10 +2221,10 @@ static const knob_desc_t g_builtin[] = {
       "Drop-in sound-effect WAV directory (rescanned at every level load).",
       KNOB_STRING, KNOB_RESTART_ONLY, NULL, 0, 0, 0,
       NULL, NULL, optstr_get_str, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
-      .default_note = "env OPENPETE_SFXPACK_DIR, else assets/sfx next to the executable",
+      .default_note = "env OPENPETE_SFXPACK_DIR, else assets/sfx/<game> next to the executable",
       .help_arg = "PATH", .help_order = 350,
       .help_text = "directory of drop-in sound-effect WAVs named by sound-effect id\n"
-          "(default: env OPENPETE_SFXPACK_DIR, else assets/sfx next to the exe)" },
+          "(default: env OPENPETE_SFXPACK_DIR, else assets/sfx/<game> next to the exe)" },
 
     { "mods_dir", "Mods dir", "Paths", "--mods-dir", "OPENPETE_MODS_DIR",
       "Mods root (mod.toml subdirs; load order via enabled.txt).",
@@ -2150,8 +2312,9 @@ static const knob_desc_t g_builtin[] = {
       .default_note = "none",
       .cli_only = 1,
       .help_arg = "PATH", .help_order = 20,
-      .help_text = "copy a disc image (.cue/.bin) into the library\n"
-          "next to the exe and boot it; later runs need no\n"
+      .help_text = "copy a disc image (.cue, or a .bin/.img/.iso of raw\n"
+          "2352-byte sectors) into the library next to the exe\n"
+          "and boot it; later runs need no\n"
           "--disc at all (the original file can be deleted)" },
 
     { "game", "Game", "Paths", "--game", NULL,
@@ -2759,6 +2922,11 @@ static const knob_desc_t g_builtin_debug[] = {
         "1 = with OPENPETE_D1, the companion's class stays off the moby "
         "update list, so Sparx and his sparkles and glow are absent. Without "
         "OPENPETE_D1 it changes nothing and a warning says so."),
+    ENVROW_LATCHED("VIDEO_UNLOCKS", "Debug", "",
+        "Comma list of progress-table entry indices 0 to 38 (Spyro 2): each "
+        "entry's flag is set before every moby update, as the game sets it "
+        "on the event; 13 is Crush defeated, which turns Summer Forest's "
+        "banners to Avalar's. For the credits fly-through video."),
     ENVROW_LATCHED("VIDEO_OPEN_PANIM", "Debug", "",
         "Comma list of keyframe animation ids (Spyro 2 and 3): each "
         "animated sector (door) with that id that rests at keyframe 0 is "
@@ -2769,6 +2937,24 @@ static const knob_desc_t g_builtin_debug[] = {
         "animated sector with that id is sent back to keyframe 0 and held "
         "there when the level restarts it. For the credits fly-through "
         "video."),
+    ENVROW_LATCHED("VIDEO_EXEMPT_SECTORS", "Debug", "",
+        "Comma list of terrain sector indices 0 to 254 (Spyro 2 and 3, "
+        "--sector-visibility filled): a listed sector is never in the drawn "
+        "set, even where the game's verdict shows it, so it and the mobys "
+        "it keys are not drawn. For the credits fly-through video."),
+    ENVROW_LATCHED("VIDEO_INCLUDE_SECTORS", "Debug", "",
+        "Comma list of terrain sector indices 0 to 254 (Spyro 2 and 3, "
+        "--sector-visibility filled): a listed sector is always in the "
+        "drawn set and is drawn wherever it is in the view frustum. The "
+        "set also keys mobys. For the credits fly-through video."),
+    ENVROW_LATCHED("VIDEO_EXEMPT_SKY", "Debug", "",
+        "Comma list of sky sector indices 0 to 254, as "
+        "OPENPETE_VIDEO_EXEMPT_SECTORS for the sky's filled set. For the "
+        "credits fly-through video."),
+    ENVROW_LATCHED("VIDEO_INCLUDE_SKY", "Debug", "",
+        "Comma list of sky sector indices 0 to 254, as "
+        "OPENPETE_VIDEO_INCLUDE_SECTORS for the sky's filled set. For the "
+        "credits fly-through video."),
     ENVROW_LATCHED("VIDEO_ZOE_NEAR", "Debug", "0",
         "1 = the checkpoint fairy reads her distance to the player as near "
         "at any range (Spyro 3), so she is shown idle everywhere and never "
@@ -2828,13 +3014,16 @@ static const knob_desc_t g_builtin_debug[] = {
       "its pairing state and drawn position, the newest 1024 presents held "
       "in memory and written to a bug report as subtick.bin. Set 0 to drop "
       "the ring."),
-    ENVROW_DEVICE("BUGREPORT_GPU", "Debug", "0",
+    ENVROW_DEVICE("BUGREPORT_GPU", "Debug", "1",
       "Arm the GPU timestamp zones and keep one GPU_FRAME record per "
       "rendered frame in the pace ring (the span from the first zone's start "
       "to the last zone's end, and the sum of the top-level zones), written "
-      "to a bug report in pace.oppl and folded into pace-coarse.bin. Off by "
-      "default: the timestamp writes cost GPU time not yet measured on a "
-      "weak GPU. Set 1 to record. Read at device creation."),
+      "to a bug report in pace.oppl and folded into pace-coarse.bin. On by "
+      "default on a GPU (on and off measured within run-to-run noise in "
+      "presents per second and late ticks); off by default on a CPU Vulkan "
+      "device such as llvmpipe, where the zones halve the present rate. Set 0 "
+      "to drop the zones and the records, 1 to arm them on any device. Read "
+      "at device creation."),
     ENVROW_LATCHED("THREAD_SPLIT", "Debug", "1",
       "Run the sim on a worker thread while the main thread owns the window "
       "and the event pump, so dragging or resizing the window cannot stall "
@@ -3290,13 +3479,13 @@ static const knob_desc_t g_builtin_debug[] = {
         "Hold a replayed moby at its previous tick across a one-tick position "
         "jump (Spyro 2/3; 0 interpolates across it)."),
     ENVROW_LATCHED("LATE_SWITCH", "Debug", "1",
-        "Sub-tick presents before alpha 1 draw the previous tick's particle "
-        "and moby records, the newest tick's at alpha 1 (Spyro 2/3; 0 draws "
-        "the newest tick's at every alpha)."),
+        "Sub-tick presents before alpha 1 draw the previous tick's moby "
+        "records (and particle records on Spyro 2/3), the newest tick's at "
+        "alpha 1 (0 draws the newest tick's at every alpha)."),
     ENVROW_LATCHED("MOBY_REUSE_SPAWN", "Debug", "1",
         "A moby slot the allocator hands to a new record is a despawn of the "
         "old record and a spawn of the new one in the sub-tick pairing "
-        "(Spyro 2/3; 0 pairs the two records)."),
+        "(0 pairs the two records)."),
     ENVROW_LATCHED("MOBY_MIRROR_HOLD", "Debug", "64",
         "Sub-tick hold threshold for a moby's one-tick turn, in byte angles "
         "(256 = one turn); 0 interpolates every interval."),
@@ -3352,7 +3541,7 @@ static const knob_desc_t g_builtin_debug[] = {
     ENVROW_LATCHED("EAGER_COUNT_RUNS", "Debug", "16",
         "Clean spans in a row after which the eager planner's free-span controller gives back one scene (default 16)."),
     ENVROW_LATCHED("EAGER_REPLAN", "Debug", "1",
-        "1 = after the update VBL the eager planner re-spaces a free span's unproduced scenes to the room left (vsync off); 0 = the count controller's plan stands (default 1)."),
+        "1 = after the update VBL the eager planner re-spaces the unproduced scenes of a free span (vsync off, or --vrr) or a fill cadence span to the room left; 0 = the count controller's plan stands (default 1; OPENPETE_EAGER_LEVEL or OPENPETE_EAGER_AFFORD also turns it off)."),
     ENVROW_LATCHED("FOG_SAT_CULL", "Debug", "0",
         "1 = a world moby the level's heavy fog saturates is skipped on a one-colour level and drawn from its LP model on a mixed-haze level (default 0)."),
     ENVROW_LATCHED("GLINT_OWN", "Debug", "1",
@@ -3469,8 +3658,8 @@ static const knob_desc_t g_builtin_debug[] = {
         "Pipeline extensions where offered: creation feedback, cache control and the graphics pipeline library (default 1; 0 = none)."),
     ENVROW_DEVICE("PIPELINE_LIBRARY", "Debug", "1",
         "Graphics pipeline library where offered (default 1; 0 = whole pipelines)."),
-    ENVROW_DEVICE("PIPELINE_LTO", "Debug", "1",
-        "Library-linked pipelines get a link-time-optimized link (default 1; 0 = the fast link only)."),
+    ENVROW_DEVICE("PIPELINE_LTO", "Debug", "auto",
+        "Library-linked pipelines get a link-time-optimized link (default auto: off on the AMD proprietary driver, on elsewhere; 1 = on; 0 = the fast link only)."),
     ENVROW_DEVICE("PIPELINE_CACHE_DIR", "Debug", "",
         "Directory of the pipeline cache file, in place of the per-user one (unset = the per-user one)."),
     ENVROW_DEVICE("PIPELINE_CACHE_COLD", "Debug", "0",
@@ -4042,11 +4231,12 @@ void knob_registry_late_stamp(void) {
     for (size_t i = 0; i < n; i++) {
         if (!strcmp(ks[i].id, "render_fps") ||
             !strcmp(ks[i].id, "cadence") ||
+            !strcmp(ks[i].id, "vrr") ||
             !strcmp(ks[i].id, "tick_scale") ||
             !strcmp(ks[i].id, "runahead")) {
             /* The pacer seeds its live state (resolved render-fps target,
              * tick scale, gated runahead depth) and the session the cadence
-             * policy at host-loop start, after
+             * policy and the vrr declaration at host-loop start, after
              * knob_registry_init ran; adopt the settled value as the boot
              * value so the row doesn't read as "edited" on first open. */
             ks[i].boot_num   = ks[i].get_num(&ks[i]);

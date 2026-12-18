@@ -183,6 +183,9 @@ void freecam_view_rotation(double yaw, double pitch, double roll, double R[3][3]
  * and supersedes the pose; a pose is queued for the drive to stamp at the
  * follow's tick point. Nothing happens when no variable is set or the free
  * camera is already engaged. Interactive toggling is independent of this.
+ * A runahead speculation or a rewind replay engages nothing: the engage and
+ * the queued pose are host state the rollback does not restore, so an engage
+ * on a speculative tick would reach the committed timeline ticks early.
  * @param cpu The guest CPU state. */
 void freecam_maybe_autoengage(CPUState* cpu);
 
@@ -198,6 +201,9 @@ void freecam_maybe_autoengage(CPUState* cpu);
  * is given, cancels momentum, and re-seats the follow camera. Called once
  * per tick from the game's on_frame_pre before freecam_maybe_autoengage, which
  * waits for it, so a free-camera view of the placed player needs no second
- * run.
+ * run. A runahead speculation or a rewind replay places nothing: the
+ * rollback restores RAM but not the placement count, so a placement on a
+ * speculative tick would be lost, and a replayed tick reruns only the input
+ * log; the placement lands on the committed tick it lands on without them.
  * @param cpu The guest CPU state. */
 void freecam_player_pose_maybe_apply(CPUState* cpu);

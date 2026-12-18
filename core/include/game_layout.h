@@ -147,6 +147,21 @@ typedef struct game_glow_synth {
     uint8_t  vtx[2];
 } game_glow_synth_t;
 
+/* A moby class whose update writes two of its byte angles each tick as
+ * floored sines of a timer phase: with i = (timer_mul * T + moby[phase_off])
+ * & 0xFF, T the word at `timer`, the byte at `cos_off` is the cosine table
+ * entry at i arithmetic-shifted right by `shift` and the byte at `sin_off`
+ * the sine table entry at i shifted the same way. `cls` 0 names no class. */
+typedef struct game_moby_wobble {
+    uint16_t cls;
+    uint8_t  cos_off;
+    uint8_t  sin_off;
+    uint8_t  phase_off;
+    uint8_t  shift;
+    uint8_t  timer_mul;
+    uint32_t timer;
+} game_moby_wobble_t;
+
 /* One moby placement marker: a moby of class `cls` whose state byte goes
  * from `state_prev` to `state_curr` between two ticks was placed by the
  * game's code, not moved, on that tick. `state_prev` 0xFF matches any
@@ -882,6 +897,9 @@ typedef struct game_layout {
         /* A moby step longer than this many world units in one tick is a
          * jump, for a moby no game marker decides; 0 = no distance bound. */
         uint32_t    jump_bound;
+        /* The timer-phase wobble class (game_moby_wobble_t); cls 0 where
+         * the game names none. */
+        game_moby_wobble_t wobble;
         /* The placement markers (game_moby_place_t), `place_n` rows; NULL
          * where the game names none. */
         const game_moby_place_t* place;
@@ -988,14 +1006,15 @@ typedef struct game_layout {
         uint32_t prop_state_addr;
         uint32_t prop_state_scene;
 
-        /* The door-effect class: the stars and swirl the game draws in front
-         * of a sub-area door, whose black plate is terrain the effect lies
-         * behind in true depth. The native key contest draws this class by
-         * the game's ordering-table key against terrain, so it paints over
-         * the plate where its key sorts in front, as the ordering table does
-         * (moby_class_draws_by_key in games/common/renderer/moby.c), under
-         * its game.state values. cls 0: no class draws by key. */
-        game_moby_cls_state_t key_order;
+        /* Key-order classes: the first `key_order_n` entries name classes,
+         * each under its game.state values, that the native key contest
+         * draws by the game's ordering-table key against terrain, so a face
+         * paints over terrain where its key sorts in front, as the ordering
+         * table does (moby_class_draws_by_key in
+         * games/common/renderer/moby.c): a class whose authored bias sorts
+         * it in front of terrain it lies behind in true depth. */
+        game_moby_cls_state_t key_order[4];
+        int                   key_order_n;
 
         /* The terrain-order class: a class the game draws under terrain that
          * lies behind it in true depth, while the moby's state byte (the

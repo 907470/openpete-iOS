@@ -101,6 +101,9 @@
 #                   into a scanned code range, a store below the range
 #                   lands, a host poke is reported, the overlay load is not;
 #                   under --scan-guard 0 the store persists with no compare.
+#                   A moby refine callback's store into the range is restored
+#                   before the next tick and names its mod alone, with a
+#                   second mod's refine callbacks interleaved.
 #                   (Spyro 1 and 2) --scan-guard 0 is accepted and inert.
 
 # link_calls <log text> <owner>: the summed calls of the owner's links.
@@ -692,7 +695,8 @@ else
 fi
 
 # game-arms binds the camera update, the collect function and the sine on
-# every game: by name on Spyro 1, by address on Spyro 2 and 3.
+# every game: by name where the game's symbol table names the function
+# (all three on Spyro 1, the sine on Spyro 2), by address otherwise.
 case "$PG_GAME" in
     spyro-1|spyro-2|spyro-3) want_reg=3 ;;
     *) want_reg=0 ;;
@@ -973,6 +977,15 @@ PY_P7
     p7_stage gallery channel-gallery
     printf 'gallery.rows = "all"\n' > "$WORK/p7-gallery/channel-gallery/config.toml"
     p7_stage late late-pipes
+    # The gallery's row count, read from its g_rows table (one "/* N */ {"
+    # line per row; rows only append), so a row added to the gallery moves
+    # the expected log lines with it.
+    p7_rows="$(awk '/^static row_t g_rows\[\] = \{/ { f = 1; next }
+                    f && /^\};/ { exit }
+                    f && /^ *\/\* *[0-9]+ \*\/ \{/ { n++ }
+                    END { print n + 0 }' \
+               "$MODS_SRC/channel-gallery/src/channel_gallery.c")"
+    [ "$p7_rows" -gt 0 ] || bad "gallery: no rows read from channel_gallery.c"
     p7_base="$WORK/p7-base-$P7_PIN-vk.png"
     p7_shoot base > "$WORK/p7-base.log" 2>&1
     for tag in ctl reshade tint gallery late; do
@@ -990,7 +1003,7 @@ PY_P7
                 continue ;;
             reshade) want="declarative-reshade: 3 declarative material row(s)" ;;
             tint)    want="loaded moby-instance-tint " ;;
-            gallery) want="21 selector rows armed, 21 lit" ;;
+            gallery) want="$p7_rows selector rows armed, $p7_rows lit" ;;
             late)    want="late-pipes: registered 3 postfx passes, 2 materials" ;;
         esac
         if ! printf '%s\n' "$out" | grep -q "$want"; then
@@ -1022,7 +1035,7 @@ PY_P7
             "${leg#*:}" > "$WORK/p7-$tag/channel-gallery/config.toml"
         out="$(p7_shoot "$tag")"; rc=$?
         if [ "$rc" -ne 0 ] || [ ! -s "$WORK/p7-$tag-$P7_PIN-vk.png" ] ||
-           ! printf '%s\n' "$out" | grep -q "21 selector rows armed, 1 lit"; then
+           ! printf '%s\n' "$out" | grep -q "$p7_rows selector rows armed, 1 lit"; then
             bad "$tag: no capture (rc=$rc) or the refine row did not light"
             printf '%s\n' "$out" | grep -iE "error|refused|lit" | head -4
             continue
@@ -1035,7 +1048,7 @@ PY_P7
     else
         bad "refine state $P7_STATE: ${p7_refstate:-?} px (want 0 < n < any state ${p7_refall:-?} px), state 250: ${p7_refnone:-?} px (want 0)"
     fi
-    unset p7_refall p7_refstate p7_refnone
+    unset p7_refall p7_refstate p7_refnone p7_rows
 
     say "imgui-panel: the tick arm samples the moby array on $PG_GAME"
     fixture "$WORK/imgui-$PG_GAME" imgui-panel
@@ -1177,6 +1190,93 @@ CEOF
     else
         bad "guard off: off-lines=$n_off_lines restores=${n_restore:-?} compares=${n_cmp:-?} stretches=${n_stretch:-?}"
         printf '%s\n' "$out" | grep -E "s3-scan|scan-probe" | head -6
+    fi
+
+    # Refine callbacks run inside a guard batch (the moby emit): one owner's
+    # consecutive callbacks share one guard stretch, an owner change ends
+    # it. scan-refine stores into 0x80012010 from its 200th moby refine
+    # call; scan-refine-peer declines every moby too, so the two owners'
+    # callbacks interleave moby by moby. The restore must name scan-refine
+    # alone, and scan-refine's Draw link must read the word restored on the
+    # next tick. The screenshot request keeps the native moby emit running
+    # under --headless.
+    for m in scan-refine scan-refine-peer; do
+        mod_toml "$WORK/scanrefine/$m" "$m" 'game = "spyro-3"'
+        mkdir -p "$WORK/scanrefine/$m/shaders" "$WORK/scanrefine/$m/.build/any"
+        cp "$MODS_SRC/declarative-reshade/shaders/tint.frag" "$WORK/scanrefine/$m/shaders/"
+    done
+    cat > "$WORK/scan-refine.c" <<'CEOF'
+#include <openpete_mod_api.h>
+static const openpete_mod_api_t* g_api;
+static openpete_mod_t* g_self;
+static unsigned s_calls;
+static int s_stored;
+static uint32_t s_word;
+static int refine(const openpete_mod_material_key_t* key, void* out, uint32_t cap) {
+    (void)key; (void)out; (void)cap;
+    if (++s_calls == 200u) {
+        s_word = op_read_u32(g_api, 0x80012010u);
+        op_write_u32(g_api, 0x80012010u, ~s_word);
+        s_stored = 1;
+        g_api->log(g_self, OP_MOD_LOG_INFO, "scan-refine: stored at refine call %u", s_calls);
+    }
+    return -1;
+}
+static void tick(CPUState* cpu) {
+    g_api->base(cpu);
+    if (s_stored != 1) return;
+    s_stored = 2;
+    g_api->log(g_self, OP_MOD_LOG_INFO, "scan-refine: in-range %s at the next tick",
+               op_read_u32(g_api, 0x80012010u) == s_word ? "restored" : "CHANGED");
+}
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    g_api = api;
+    g_self = self;
+    openpete_mod_material_selector_t sel = openpete_mod_material_sel_any();
+    sel.channel = OP_CHAN_MOBY;
+    int sh = api->shader_register(self, "shaders/tint.frag");
+    if (api->material_register_refine(self, &sel, sh, refine) < 0) return -1;
+    return api->override_name(self, "Draw", tick);
+}
+CEOF
+    cat > "$WORK/scan-refine-peer.c" <<'CEOF'
+#include <openpete_mod_api.h>
+static int refine(const openpete_mod_material_key_t* key, void* out, uint32_t cap) {
+    (void)key; (void)out; (void)cap; return -1;
+}
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    openpete_mod_material_selector_t sel = openpete_mod_material_sel_any();
+    sel.channel = OP_CHAN_MOBY;
+    int sh = api->shader_register(self, "shaders/tint.frag");
+    return api->material_register_refine(self, &sel, sh, refine) < 0 ? -1 : 0;
+}
+CEOF
+    printf 'scan-refine\nscan-refine-peer\n' > "$WORK/scanrefine/enabled.txt"
+    say "scan guard: a refine callback's store is restored and names its mod on $PG_GAME"
+    cc_ok=1
+    for m in scan-refine scan-refine-peer; do
+        "$CC_MOD" -shared -fPIC -O2 -Wall -Werror -DOPENPETE_MOD_ANY_GAME \
+            -I"$SDK_ROOT" "$SDK_ROOT/openpete_mod_abi.c" "$WORK/$m.c" \
+            -o "$WORK/scanrefine/$m/.build/any/$m.so" > "$WORK/$m-cc.log" 2>&1 || cc_ok=0
+    done
+    if [ "$cc_ok" -eq 1 ]; then
+        out="$( RUN_OUTS="$WORK/scanrefine-shot-vk.png" RUN_TIMEOUT=600 run_game "$WORK/scanrefine" 1500 \
+                --skip-to-level icy_peak --renderer vk --screenshot-native-only \
+                --screenshot-on-frame 1490 --screenshot-output "$WORK/scanrefine-shot.png" )"
+        n_restore="$(scan_count "$out" restores)"
+        n_stretch="$(scan_count "$out" stretches)"
+        if printf '%s\n' "$out" | grep -q "scan-refine: stored at refine call 200" &&
+           printf '%s\n' "$out" | grep -q "guard: mod 'scan-refine' stored into scanned range exe: 4 byte(s) from 0x80012010 restored" &&
+           printf '%s\n' "$out" | grep -q "scan-refine: in-range restored at the next tick" &&
+           ! printf '%s\n' "$out" | grep -q "guard: mod 'scan-refine-peer'" &&
+           [ "${n_restore:-0}" -eq 1 ]; then
+            ok "scan-refine: 4 bytes at 0x80012010 restored and named, peer not named; $n_restore restore over $n_stretch stretches"
+        else
+            bad "scan-refine: store not restored or misattributed (restores=${n_restore:-0}, stretches=${n_stretch:-0})"
+            printf '%s\n' "$out" | grep -E "s3-scan|scan-refine" | head -8
+        fi
+    else
+        bad "scan-refine: the probe mods did not compile (see $WORK/scan-refine-cc.log)"
     fi
 else
     say "scan guard: --scan-guard 0 is accepted and inert on $PG_GAME"
