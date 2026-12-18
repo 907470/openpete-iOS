@@ -69,14 +69,12 @@ summer-forest-hurricos-portal-entry|2856|2||2856,2864,2868,2876,2884
 # otherwise) across a level edge; @tcsqueeze also sizes every arena primary at
 # 32768 elements (OPENPETE_TC_INITIAL_CAP) so the arenas grow mid-level. Coverage
 # rows of the arena-growth path: the image must match the unsqueezed run.
-autumn-plains-skelos-badlands-portal-entry@tcache|1723|200||1723,2273|OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+autumn-plains-skelos-badlands-portal-entry@tcache|1723|200||1723,2273|OPENPETE_TERRAIN_CACHE_FORCE=1
 # @tcbudget0: the first-touch bake budget at 0 (one sector baked per tick), pinned
 # through bake-in, where deferred sectors are drawn by the CPU walk beside
-# retained ones; a change at that seam moves these tiles. The other
-# cache-forced rows turn the budget off, since a wall-time budget makes the
-# walked set differ between runs.
+# retained ones; a change at that seam moves these tiles.
 autumn-plains-skelos-badlands-portal-entry@tcbudget0|1361|200||1361,1375,2265|OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=0
-autumn-plains-skelos-badlands-portal-entry@tcsqueeze|1723|200||1723,2273|OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_INITIAL_CAP=32768 OPENPETE_TC_BAKE_BUDGET_US=off
+autumn-plains-skelos-badlands-portal-entry@tcsqueeze|1723|200||1723,2273|OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_INITIAL_CAP=32768
 # @vram: the two presents of the destination load (VBLs 1349 and 1350) whose
 # scene holds no triangle of the game's, no retained terrain, no retained
 # backdrop and no held clear, so the compose shows the PSX VRAM framebuffer
@@ -393,11 +391,11 @@ gulps-overlook-fight|2073|2||2073|--skip-to-level gulps_overlook
 
 # @tcforce: rows with no @tcforce twin in freecam-corpus.manifest, with the
 # retained terrain cache forced on (OPENPETE_TERRAIN_CACHE_FORCE=1; on the
-# software rasteriser terrain otherwise draws through the CPU walk) and the
-# first-touch bake budget off, as the @tcforce rows there. A row named after a
+# software rasteriser terrain otherwise draws through the CPU walk), as the
+# @tcforce rows there. A row named after a
 # row above is that row's twin.
-robotica-farms-spark-wrap@tcforce|1959|2||1959|--skip-to-level robotica_farms OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
-scorch-far-dune-admit@tcforce|2471|2||2473|--skip-to-level scorch --aspect 4:3 OPENPETE_FREECAM_POSE=96403,61401,11991,2746,159 OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+robotica-farms-spark-wrap@tcforce|1959|2||1959|--skip-to-level robotica_farms OPENPETE_TERRAIN_CACHE_FORCE=1
+scorch-far-dune-admit@tcforce|2471|2||2473|--skip-to-level scorch --aspect 4:3 OPENPETE_FREECAM_POSE=96403,61401,11991,2746,159 OPENPETE_TERRAIN_CACHE_FORCE=1
 
 # glimmer-skip-scene-split: two game renders reach the native scene in one
 # VBL at the boot logo (VBL 0, key 573) and on the --skip-to-level route
