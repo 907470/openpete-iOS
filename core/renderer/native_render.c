@@ -27732,10 +27732,11 @@ static int fbsnap_use_game_scene(unsigned frame) OP_REQUIRES_SHARED(sim) {
 /** @brief Census the scene a framebuffer-window resolve composes, on stderr, under OPENPETE_FBSNAP_CENSUS.
  *
  * Prints the stamp the copy names, the stamp of the scene selected for the
- * compose, its triangle count, and its 2D triangles (HUD, HUD panel,
- * overlay) whose screen box overlaps the copied rectangle: a window copy
- * holds the buffer before the 2D drawn after the copy, so a scene holding
- * that 2D shows here as a nonzero count. Read once.
+ * compose, its triangle count, its 2D triangles (HUD, HUD panel, overlay)
+ * whose screen box overlaps the copied rectangle, and the draw-environment
+ * clear word the compose fills the background with (ps_drawenv_clear): a
+ * window copy holds the buffer before the 2D drawn after the copy, so a
+ * scene holding that 2D shows here as a nonzero count. Read once.
  * @param frame Stamp the copy names.
  * @param sx Rectangle left in screen coordinates.
  * @param sy Rectangle top.
@@ -27759,8 +27760,9 @@ static void fbsnap_resolve_census(unsigned frame, int sx, int sy, int w, int h)
         }
         n2d += x0 < (float)(sx + w) && (float)sx < x1 && y0 < (float)(sy + h) && (float)sy < y1;
     }
-    fprintf(stderr, "[fbsnap] resolve want=%u composed=%u game_sel=%d tris=%d 2d_in_rect=%d cover=%d\n",
-            frame, scene_present_stamp(), s_fbsnap_game_sel, v.n, n2d, ps_cover()->cnt[0]);
+    fprintf(stderr, "[fbsnap] resolve want=%u composed=%u game_sel=%d tris=%d 2d_in_rect=%d cover=%d "
+            "clear=%08x\n", frame, scene_present_stamp(), s_fbsnap_game_sel, v.n, n2d,
+            ps_cover()->cnt[0], ps_drawenv_clear());
 }
 
 /** @brief Compose a completed scene in memory and crop it to a framebuffer screen rectangle.

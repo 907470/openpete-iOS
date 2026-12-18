@@ -774,6 +774,22 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # Framebuffer window resolve parity: the same Spyro 3 movie headless and
+    # windowed under Xvfb with eager presentation; every frame both legs
+    # resolve must be composed with the same draw-environment clear word
+    # (the eager leg composes the kept game-render scene). VACUOUS (exit 3)
+    # when eager never engaged, no kept scene was composed, or no frame was
+    # resolved by both. Exit 64 = no Spyro 3 binary or disc, or no Xvfb.
+    add_test(NAME fbsnap_mode_parity
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_fbsnap_mode_parity.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(fbsnap_mode_parity PROPERTIES
+        LABELS "slow;fbsnap"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 900
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Level warp into every level of each game's table from gameplay in a
     # start level, Cross tapped 2 VBLs in 40 to dismiss arrival speeches;
     # each row must log the arrival and reach gameplay (state word 0) with
