@@ -28644,12 +28644,12 @@ void openpete_native_render_shutdown(void)
      * that fact is invisible in the pixels. */
     {
         uint32_t opens = openpete_subtick_view_opens();
-        uint32_t spans = 0, served = 0, writes = 0;
-        openpete_subtick_view_stats(&spans, &served, &writes);
+        uint32_t spans = 0, spans_read = 0, writes = 0;
+        openpete_subtick_view_stats(&spans, &spans_read, &writes);
         OPL_INFO_F("subtick-view",
-                   "presents=%u staged_spans=%u served_reads=%u (last present); "
+                   "presents=%u staged_spans=%u spans_read=%u (last present); "
                    "cpu_writes_while_open=%u writes_into_staging=%u poke_dropped=%u",
-                   opens, spans, served, writes,
+                   opens, spans, spans_read, writes,
                    openpete_subtick_view_staged_writes(),
                    openpete_subtick_view_poke_drops());
         openpete_subtick_view_report_writes();

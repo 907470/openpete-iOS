@@ -1101,6 +1101,17 @@ target_include_directories(text_moby_id_test PRIVATE
 set_target_properties(text_moby_id_test PROPERTIES C_STANDARD 99)
 add_test(NAME text_moby_id_test COMMAND text_moby_id_test)
 
+# subtick_view_test - the sub-tick view (core/renderer/subtick_view.c, which
+# the test includes) on a host array standing for guest RAM: every read
+# against a scan of the staged spans, and a control that clears one presence
+# bit and must see the reads differ.
+add_executable(subtick_view_test subtick_view_test.c)
+target_include_directories(subtick_view_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(subtick_view_test PROPERTIES C_STANDARD 11)
+add_test(NAME subtick_view_test COMMAND subtick_view_test)
+
 # mod_shader_compile_test - compiles every shipped mod shader (mods/*/**.vert
 # and .frag) against the SDK staged next to Spyro 1's executable, through the
 # compile-on-boot front end (core/mods/mod_glsl.c) - same glslang settings,

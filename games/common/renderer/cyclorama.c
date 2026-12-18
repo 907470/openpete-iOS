@@ -210,6 +210,7 @@ static void cyc_clip_emit(ngte_cvert a, ngte_cvert b, ngte_cvert c, int gouraud,
 static void cyc_extract_m(CPUState* cpu, uint32_t a0,
                           const int Mcull[3][3], const int Mdraw[3][3],
                           uint32_t fade_rgb, int fade_ir0) OP_REQUIRES(sim);
+static cyclorama_src cyc_sector_src(CPUState* cpu, uint32_t S);
 static void cyc_feed_sector(const cyclorama_src* src, uint32_t S, const double M[3][3],
                             const cyclorama_fade fade[2], const ngte_view* vw) OP_REQUIRES(sim);
 /** @brief Read the sky draw's cull and draw matrices from guest RAM and extract the dome into s_native.
@@ -416,7 +417,6 @@ static void cyc_extract_m(CPUState* cpu, uint32_t a0,
         if (ir0) { fade_ir0 = ir0; fade_rgb = ngte_fog_far_colour(cpu); }
     }
     const cyclorama_fade fade[2] = { { fade_rgb, fade_ir0 }, { 0u, 0 } };
-    const cyclorama_src src = { cpu, NULL, 0u, 0u };
     double Md[3][3];
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++) Md[i][j] = (double)Mdraw[i][j];
@@ -439,6 +439,7 @@ static void cyc_extract_m(CPUState* cpu, uint32_t a0,
             double cull_mac3 = project(Mcull, cull_vx, cull_vy, cull_vz, 0, 0, &vw, &dsx, &dsy, NULL);
             if (cull_mac3 <= (double)radius) continue;
         }
+        const cyclorama_src src = cyc_sector_src(cpu, S);
         cyc_feed_sector(&src, S, Md, fade, &vw);
     }
 }
@@ -669,6 +670,29 @@ void cyclorama_decode_sector(cyclorama_sector_buf* D, const cyclorama_src* src, 
     cyc_sector_colours(D, src, &at, fade);
     cyc_corner_rx rx = { fn, ctx };
     cyc_sector_walk(D, src, &at, cyc_corner_face, &rx);
+}
+
+/** @brief Resolves a guest-RAM sector to a host source when no staged byte lies in it, so its tables are read without the CPU callbacks.
+ *
+ * The length covers every byte the decode may read: the header, the tables
+ * at their clamped counts, and for the strip form the face words too, one per
+ * strip and so at most two bytes for each byte of the halfword list, which can
+ * run past the face-word list.
+ * @param cpu The guest CPU state, read only.
+ * @param S The sector's address.
+ * @return The host source, or the guest source through `cpu`. */
+static cyclorama_src cyc_sector_src(CPUState* cpu, uint32_t S) {
+    const cyclorama_src g = { cpu, NULL, 0u, 0u };
+    const uint32_t hC = cpu->read_word(S + 0x0C), hF = cpu->read_word(S + 0x10);
+    const int s3 = game_layout.cyc.face_layout == CYC_FACES_SPYRO3;
+    uint32_t verts = s3 ? (hC & 0xFF) : (hC & 0xFFFF);
+    if (verts > 4096) verts = 4096;
+    const uint32_t colours = s3 ? ((hC >> 8) & 0xFF) * 4 : hF >> 14;
+    const uint32_t hwl = hF & 0xFFFF, fwl = hF >> 16;
+    const uint32_t faces = s3 ? (fwl + hwl > 2 * hwl ? fwl + hwl : 2 * hwl) + 4 : (hF & 0x1FFF) * 8;
+    const uint32_t len = game_layout.cyc.vertex_base + verts * 4 + colours + faces;
+    const uint8_t* const p = (const uint8_t*)openpete_subtick_plain_span(S, len);
+    return p ? (cyclorama_src){ NULL, p, S, len } : g;
 }
 
 /** @brief Extracts one sky sector into s_native: each vertex projected once, only the faces across the near plane clipped.

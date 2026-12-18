@@ -11,10 +11,16 @@
  * entries; a lookup coverage-tests each and the latest staged span wins.
  * Staging inserts one entry per block a span covers; a span of 0x58 bytes
  * costs 2-3 entries.
+ *
+ * Most reads touch no span (a present stages tens to a thousand spans and
+ * reads tens of thousands of words, the model and sky data among them), so a
+ * bitmap of the blocks that hold an entry answers those before the table is
+ * probed.
  */
 
 #include "openpete_subtick_view.h"
 #include "openpete_env_rows.h"
+#include "openpete_thread_roles.h"   /* OP_ROLE_ATOMIC */
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -34,6 +40,10 @@ typedef struct {
     uint32_t addr;    /* PSX vaddr of the span's first byte */
     uint32_t len;
     uint32_t off;     /* offset into s_arena */
+    /* 1 once a read was served from the span. A flag set once, not a count:
+     * the walk workers read spans concurrently, and a count is a locked add
+     * per read on one line they all share. */
+    _Atomic uint32_t read;
 } sv_span_t;
 
 /* Block index: open addressed, linear probe, one entry per 32-byte block a
@@ -69,6 +79,23 @@ static uint32_t sv_hash(uint32_t block)
     return (block * 2654435761u) & SV_IDX_MASK;
 }
 
+/* One bit per block number modulo SV_PRES_BLOCKS, set when a span of this
+ * present covers part of the block. Main RAM's blocks map to distinct bits;
+ * any other block shares one, so a set bit says only that the table may hold
+ * an entry, and a clear one that it holds none. */
+#define SV_PRES_BLOCKS 65536u
+static OP_ROLE_ATOMIC(uint64_t) s_pres[SV_PRES_BLOCKS / 64u];   /* thread-roles: written by the stage on sim, read by the walk workers */
+
+/** @brief Whether the block index may hold an entry for a block.
+ *
+ * @param block Block number, addr >> SV_BLOCK_SHIFT.
+ * @return 0 when no span of this present covers any of the block, else 1. */
+static inline int sv_present(uint32_t block)
+{
+    const uint64_t w = atomic_load_explicit(&s_pres[(block % SV_PRES_BLOCKS) / 64u], memory_order_relaxed);
+    return (int)(w >> (block % 64u) & 1u);
+}
+
 /** @brief Insert a (block, span) entry into the open-addressed block index for the current generation.
  *
  * Linear probing from sv_hash(block) takes the first slot whose generation is
@@ -79,12 +106,14 @@ static uint32_t sv_hash(uint32_t block)
  * entry would hide the shadowed span, whose lookups would then read the
  * canonical bytes in guest memory instead of the staged copy. When every slot
  * is taken the entry is dropped: the span stays staged, and reads of that
- * block fall through to guest memory.
+ * block fall through to guest memory. Sets the block's presence bit.
  * @param block Block number, addr >> SV_BLOCK_SHIFT.
  * @param span Index into s_span. */
 static void sv_idx_insert(uint32_t block, uint32_t span)
 {
     uint32_t i = sv_hash(block);
+    atomic_fetch_or_explicit(&s_pres[(block % SV_PRES_BLOCKS) / 64u], (uint64_t)1 << (block % 64u),
+                             memory_order_relaxed);
     for (uint32_t probe = 0; probe < SV_IDX_SLOTS; probe++) {
         if (s_idx[i].gen != s_gen) {        /* stale slots only; never merge */
             s_idx[i].gen   = s_gen;
@@ -106,8 +135,6 @@ static int       s_active;
 
 /* Engagement counters, reported per present. */
 static uint32_t s_stat_spans;
-/* Atomic: the walk workers serve staged reads concurrently. */
-static _Atomic uint32_t s_stat_served;
 static uint32_t s_stat_writes;
 /* Spans staged over the run: the producers' engagement across presents. */
 static _Atomic uint32_t s_spans_total;
@@ -274,10 +301,26 @@ uint32_t openpete_subtick_view_opens(void) { return s_opens; }
 uint32_t openpete_subtick_view_restores(void) { return atomic_load(&s_restores); }
 uint32_t openpete_subtick_view_spans_total(void) { return atomic_load(&s_spans_total); }
 
-/* Index of the span covering `addr`, or -1. Declared ahead of the callbacks. */
-static int sv_find(uint32_t addr);
+static int sv_probe(uint32_t addr);
+/** @brief Find the staged span covering a guest address; the presence bitmap answers a block no span touches.
+ *
+ * @param addr Guest address.
+ * @return Index into s_span, or -1 when no span covers @p addr. */
+static inline int sv_find(uint32_t addr)
+{
+    return sv_present(addr >> SV_BLOCK_SHIFT) ? sv_probe(addr) : -1;
+}
 static int sv_guard_begin(const char* what);
 static void sv_guard_end(void);
+
+/** @brief Mark a span as read this present, storing only on its first read.
+ *
+ * @param sp The span. */
+static inline void sv_note_read(sv_span_t* sp)
+{
+    if (!atomic_load_explicit(&sp->read, memory_order_relaxed))
+        atomic_store_explicit(&sp->read, 1u, memory_order_relaxed);
+}
 
 /** @brief Copy `n` bytes at `addr` from the staged span that covers them, when the view is active.
  *
@@ -285,7 +328,7 @@ static void sv_guard_end(void);
  * straddles the span's end; the caller then reads through the displaced
  * callback. A straddling read is not spliced: staged spans are whole records,
  * so a straddling read means the span was sized wrong, and a spliced value
- * would hide that. A served read increments s_stat_served.
+ * would hide that. A served read marks its span read.
  * @param addr Guest address of the first byte.
  * @param n Byte count.
  * @param out Destination for the bytes.
@@ -295,10 +338,10 @@ static int sv_staged_bytes(uint32_t addr, uint32_t n, void* out)
     if (!s_active) return 0;
     int hit = sv_find(addr);
     if (hit < 0) return 0;
-    const sv_span_t* sp = &s_span[hit];
+    sv_span_t* sp = &s_span[hit];
     if (sp->len - (addr - sp->addr) < n) return 0;
     memcpy(out, s_arena + sp->off + (addr - sp->addr), n);
-    s_stat_served++;
+    sv_note_read(sp);
     return 1;
 }
 
@@ -479,8 +522,9 @@ void openpete_subtick_view_begin(CPUState* cpu)
     s_arena_used  = 0;
     s_gen++;
     if (s_gen == 0) s_gen = 1;   /* skip 0: it means "never written" */
+    for (size_t i = 0; i < sizeof s_pres / sizeof s_pres[0]; i++)
+        atomic_store_explicit(&s_pres[i], 0, memory_order_relaxed);
     s_stat_spans  = 0;
-    s_stat_served = 0;
     s_stat_writes = 0;
     s_active      = 1;
     s_opens++;
@@ -538,11 +582,14 @@ int openpete_subtick_view_active(void)
     return s_active;
 }
 
-void openpete_subtick_view_stats(uint32_t* out_spans, uint32_t* out_served,
+void openpete_subtick_view_stats(uint32_t* out_spans, uint32_t* out_read,
                                  uint32_t* out_writes)
 {
+    uint32_t nread = 0;
+    for (uint32_t i = 0; i < s_span_count; i++)
+        nread += atomic_load_explicit(&s_span[i].read, memory_order_relaxed);
     if (out_spans)  *out_spans  = s_stat_spans;
-    if (out_served) *out_served = s_stat_served;
+    if (out_read)   *out_read   = nread;
     if (out_writes) *out_writes = s_stat_writes;
 }
 
@@ -555,7 +602,7 @@ uint32_t openpete_subtick_view_poke_drops(void)
     return atomic_load_explicit(&s_stat_poke_dropped, memory_order_relaxed);
 }
 
-/** @brief Find the staged span covering a guest address.
+/** @brief Find the staged span covering a guest address whose block holds an index entry.
  *
  * Probes the block index from the address's block until a slot of another
  * generation, coverage-testing every entry of that block, since a span need
@@ -563,9 +610,8 @@ uint32_t openpete_subtick_view_poke_drops(void)
  * the address the highest index wins.
  * @param addr Guest address.
  * @return Index into s_span, or -1 when no span covers @p addr. */
-static int sv_find(uint32_t addr)
+static int sv_probe(uint32_t addr)
 {
-    if (!s_span_count) return -1;
     const uint32_t block = addr >> SV_BLOCK_SHIFT;
     uint32_t i = sv_hash(block);
     int best = -1;
@@ -638,6 +684,7 @@ void* openpete_subtick_view_stage(uint32_t addr, uint32_t len)
     sp->addr = addr;
     sp->len  = len;
     sp->off  = s_arena_used;
+    atomic_store_explicit(&sp->read, 0u, memory_order_relaxed);
     s_arena_used += len;
     s_stat_spans++;
     s_spans_total++;
@@ -703,11 +750,11 @@ void openpete_subtick_view_peek(uint32_t addr, void* dst, uint32_t len)
         int hit = s_active ? sv_find(addr) : -1;
         const uint8_t* srcp = NULL;
         if (hit >= 0) {
-            const sv_span_t* sp = &s_span[hit];
+            sv_span_t* sp = &s_span[hit];
             uint32_t avail = sp->len - (addr - sp->addr);
             if (avail < n) n = avail;
             srcp = s_arena + sp->off + (addr - sp->addr);
-            s_stat_served++;
+            sv_note_read(sp);
         } else {
             uint32_t run = SV_BLOCK - (addr & (SV_BLOCK - 1u));
             if (run > n) run = n;
@@ -730,12 +777,21 @@ void* openpete_subtick_host_span(uint32_t addr, uint32_t len)
     if (s_active) {
         int hit = sv_find(addr);
         if (hit >= 0) {
-            const sv_span_t* sp = &s_span[hit];
+            sv_span_t* sp = &s_span[hit];
             if (sp->len - (addr - sp->addr) < len) return NULL;
-            s_stat_served++;
+            sv_note_read(sp);
             return s_arena + sp->off + (addr - sp->addr);
         }
     }
+    return openpete_psx_to_host_span(addr, len);
+}
+
+const void* openpete_subtick_plain_span(uint32_t addr, uint32_t len)
+{
+    if (!len || len > UINT32_MAX - addr) return NULL;
+    if (s_active)
+        for (uint32_t b = addr >> SV_BLOCK_SHIFT; b <= (addr + len - 1u) >> SV_BLOCK_SHIFT; b++)
+            if (sv_present(b)) return NULL;
     return openpete_psx_to_host_span(addr, len);
 }
 
