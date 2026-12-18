@@ -23,7 +23,7 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #tabs button, .ghost { background: rgba(255,255,255,.07); color: var(--accent); border-radius: 14px; padding: 9px 14px;
   font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 #tabs button.on { background: var(--accent); color: var(--ink); }
-.ico { font-style: normal; font-size: 13px; }
+.ico { width: 18px; height: 18px; flex: none; }
 #bar::after { content: ""; position: fixed; left: 0; right: 0; top: 54px; height: 1px; background: rgba(255,255,255,.10); }
 
 #body { position: fixed; left: calc(var(--sal) + 8px); right: calc(var(--sar) + 16px); top: 64px;
