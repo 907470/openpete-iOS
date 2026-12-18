@@ -168,10 +168,13 @@ int spyro1_level_resolve(const char* arg) {
  * otherwise a quick-load back to before the warp leaves an armed warp that
  * hijacks whatever level transition the player triggers next.
  *
- * Rewind and runahead need no separate handling. Both are hard-gated on
+ * Rewind and runahead need nothing in this file. The shared front half
+ * (levelwarp_ui.c) drains a click on a committed tick only and records the
+ * drain as a rewind intervention. Both snapshot only while
  * game_is_gameplay_live() (g_Gamestate == GS_Playing && a level loaded), and
- * arming a warp leaves GS_Playing on its first tick - so the whole in-flight
- * window is outside the window they capture or restore in. */
+ * the arm leaves GS_Playing on the drain's tick, so the only in-flight
+ * snapshot is the arrival's GS_Playing park, whose restore brings back
+ * LEVELWARP_LOADING with the RAM and arrives again on the next tick. */
 static levelwarp_t s_warp;
 
 void spyro1_levelwarp_state_save(uint32_t* phase, uint32_t* target,

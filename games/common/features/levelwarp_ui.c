@@ -451,8 +451,10 @@ static void warp_tick(levelwarp_t* w, CPUState* cpu) {
 
 void levelwarp_on_tick(levelwarp_t* w, CPUState* cpu) {
     warp_tick(w, cpu);
-    /* The phase, the target and the games' own warp state live outside
-     * every savestate, so no bug-report anchor is taken while they are set. */
+    /* The title hold, and on Spyro 2 and 3 the phase, the target and the
+     * games' own warp state, live outside the savestate (Spyro 1's carries
+     * its phase, target and tick count), so no bug-report anchor is taken
+     * while they are set. */
     if (!openpete_speculative)
         openpete_bugrec_hold((unsigned)w->slot, w->phase != LEVELWARP_IDLE || w->title_hold);
 }
