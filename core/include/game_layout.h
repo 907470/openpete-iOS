@@ -1620,6 +1620,20 @@ static inline float game_display_crop_factor(void)
         : 1.0f;
 }
 
+/** @brief Return whether the game is in its credits state: the credits state word holds the credits value.
+ *
+ * The word is game_layout.credits.gamestate and the value
+ * credits.gamestate_value (Spyro 1 g_Gamestate == GS_Credits, Spyro 2 and
+ * Spyro 3 the draw-state word == 10). A game whose layout names no word is
+ * never in the state, and no guest read is made for it.
+ * @param read_word The guest word reader (CPUState read_word or an equivalent).
+ * @return 1 in the credits state, else 0. */
+static inline int game_in_credits(uint32_t (*read_word)(uint32_t addr))
+{
+    const uint32_t word = game_layout.credits.gamestate;
+    return word != 0u && read_word(word) == game_layout.credits.gamestate_value;
+}
+
 #ifdef __cplusplus
 }
 #endif

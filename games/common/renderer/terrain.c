@@ -4631,9 +4631,10 @@ static void tsc_field_census(CPUState* cpu, uint32_t sectorPtr, uint32_t sectorC
  * Runs tsc_field_census first when OPENPETE_TERRAIN_FIELDCENSUS is set.
  * Returns when the sector has no LP faces or vertices. Otherwise clears
  * nGapfill and finds the sector's table index by scanning up to 1024 sector
- * pointers for C->s; the index is -1 when absent and under GS_Credits, whose
- * scenes reuse level ids. Each LP face whose four indices lie below nLpV gets
- * floorf when its winding normal points down with |nz| >= 0.8 of its length.
+ * pointers for C->s; the index is -1 when absent and in the credits state
+ * (game_in_credits), whose scenes reuse level ids. Each LP face whose four
+ * indices lie below nLpV gets floorf when its winding normal points down
+ * with |nz| >= 0.8 of its length.
  * With an index, gapfill is tft_fill(level, index, face), or 1 with fillcand
  * set for an untagged face while the fill inspector previews; nGapfill counts
  * the tagged faces. A face with an index at or above nLpV keeps gapfill 0.
@@ -4661,9 +4662,10 @@ static void tsc_tag_gapfill(CPUState* cpu, tscache_t* C,
      * keeps its index), so a g_LevelId-keyed lookup lands the entering
      * level's tags on unrelated sectors: an Artisans fill face became the
      * near ground of the Stone Hill credits scene, drawn as untextured LP over
-     * the HP. No credits scene has been swept, so under GS_Credits every face
-     * is untagged (the table's absent-means-not-a-fill contract). */
-    if (rd(cpu, 0x800757D8) == 15u) secIdx = -1;    /* g_Gamestate == GS_Credits */
+     * the HP. No credits scene has been swept, so in the credits state
+     * (game_in_credits) every face is untagged (the table's
+     * absent-means-not-a-fill contract). */
+    if (game_in_credits(cpu->read_word)) secIdx = -1;
     for (int f = 0; f < C->nLpF; f++) {
         tsface_t* F = &C->lpF[f];
         F->gapfill = 0;

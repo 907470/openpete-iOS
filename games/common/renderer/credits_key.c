@@ -56,8 +56,7 @@ static uint32_t credits_rec_max(void) {
  * level instead of the letters while it is).
  * @return Nonzero while the roll runs. */
 static int credits_active(void) {
-    const uint32_t gs = game_layout.credits.gamestate;
-    if (!gs || !game_layout.credits.rec_max || rd32(gs) != game_layout.credits.gamestate_value) return 0;
+    if (!game_layout.credits.rec_max || !game_in_credits(rd32)) return 0;
     if (game_layout.credits.stage &&
         (int32_t)rd32(game_layout.credits.stage) >= game_layout.credits.stage_below) return 0;
     if (game_layout.credits.draw_gate && rd16s(game_layout.credits.draw_gate) == -1) return 0;
