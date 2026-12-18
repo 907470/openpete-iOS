@@ -2182,6 +2182,7 @@ static struct {
     int      n;                 /* triangles held; 0 = nothing kept */
     unsigned frame;
     uint32_t bg, fade, freeze;
+    uint32_t clear;             /* draw-environment clear it was drawn under (scene_clear_word) */
     int      hud_under, actor_front;
     nr_cover_block cover;       /* its portal openings */
     nr_snap_table  snap;        /* its snap table */
@@ -2202,6 +2203,7 @@ static void scene_game_retain(void) OP_REQUIRES_SHARED(sim) {
     s_scene_game.frame = s_scene_frame;
     s_scene_game.bg = s_scene_bg; s_scene_game.fade = s_scene_fade;
     s_scene_game.freeze = s_scene_freeze;
+    s_scene_game.clear = scene_clear_word();
     s_scene_game.hud_under = s_scene_hud_under;
     s_scene_game.actor_front = s_scene_actor_front;
     s_scene_game.cover = s_cover_live;
@@ -24726,7 +24728,7 @@ static void ps_apply_geometry(void) { nr_load_geometry(ps_geom()); }
  * composes, where no ring slot is the compose source. The role is stated
  * here because passing the array reads no element the analysis sees. */
 static void nr_apply_live_geometry(void) OP_REQUIRES(sim) { nr_load_geometry(s_geom_in); }
-/** @brief The draw-environment clear colour of the composed scene: the slot's copy, the history entry's under a framebuffer resolve, else the live value.
+/** @brief The draw-environment clear colour of the composed scene: the slot's copy, the kept or history scene's under a framebuffer resolve, else the live value.
  *
  * A framebuffer resolve composes an earlier scene from the completed-scene
  * ring; the buffer it stands for was cleared with that scene's clear, not
@@ -24736,10 +24738,11 @@ static uint32_t ps_drawenv_clear(void) {
     if (s_hold_clear_bg) return s_hold_clear_bg;   /* an empty compose of an auto-cleared area */
     return s_ps_slot ? s_ps_slot->drawenv_clear : ps_live()->clear;
 }
-/** @brief The draw-environment clear colour of the live scene a compose selects: the history entry's under a framebuffer resolve, else the accumulator's.
+/** @brief The draw-environment clear colour of the live scene a compose selects: the kept game-render scene's or the history entry's under a framebuffer resolve, else the accumulator's.
  * @return The clear colour word (0: no auto-clear). */
 static uint32_t scene_select_clear(void) OP_REQUIRES(sim) {
-    if (s_fbsnap_want_frame && !s_fbsnap_game_sel) {
+    if (s_fbsnap_game_sel) return s_scene_game.clear;
+    if (s_fbsnap_want_frame) {
         const int slot = scene_hist_slot_at(scene_delay_depth());
         if (slot >= 0) return s_scene_hist_clear[slot];
     }
