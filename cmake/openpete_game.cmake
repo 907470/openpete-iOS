@@ -512,6 +512,15 @@ function(_openpete_ios_app EXE ID_TAG NAME)
         target_sources(${EXE} PRIVATE ${_da})
         set_source_files_properties(${_da} PROPERTIES MACOSX_PACKAGE_LOCATION "")
     endforeach()
+    # The web start screen's page (games/common/ios_web/spyro), in the bundle's launcher/ folder.
+    if(OPENPETE_IOS_WEB_LAUNCHER)
+        foreach(_wf index.html launcher.css launcher.js mock.js)
+            set(_web ${CMAKE_SOURCE_DIR}/games/common/ios_web/spyro/${_wf})
+            target_sources(${EXE} PRIVATE ${_web})
+            set_source_files_properties(${_web} PROPERTIES MACOSX_PACKAGE_LOCATION "launcher")
+        endforeach()
+        target_link_libraries(${EXE} PRIVATE "-framework WebKit")
+    endif()
     # The game sources are C, but the static engine libraries are C++
     # (std::filesystem, OpenAL Soft); Xcode links with clang, not clang++.
     target_link_libraries(${EXE} PRIVATE c++)

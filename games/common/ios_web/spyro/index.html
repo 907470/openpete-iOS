@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="color-scheme" content="dark">
+<title>OpenPete</title>
+<link rel="stylesheet" href="launcher.css">
+</head>
+<body>
+<div id="backdrop"></div>
+<div id="art"></div>
+<div id="scrim"></div>
+<header id="bar">
+  <span class="mark">OPENPETE</span>
+  <span class="chip" id="version"></span>
+  <nav id="tabs" role="tablist">
+    <button data-tab="games" role="tab"><i class="ico">&#9776;</i><span>Games</span></button>
+    <button data-tab="saves" role="tab"><i class="ico">&#9638;</i><span>Saves</span></button>
+    <button data-tab="logs"  role="tab"><i class="ico">&#9636;</i><span>Logs</span></button>
+  </nav>
+</header>
+<main id="body">
+  <aside id="rail" aria-label="Games"></aside>
+  <section id="card">
+    <div id="pane-games" class="pane">
+      <div id="year"></div>
+      <h1 id="title"></h1>
+      <div class="buttons">
+        <button id="main" class="primary"></button>
+        <button id="res" class="ghost" aria-label="Resolution"></button>
+        <button id="more" class="ghost" aria-label="More">&#8943;</button>
+      </div>
+      <p id="note"></p>
+      <ul id="steps"></ul>
+    </div>
+    <div id="pane-saves" class="pane" hidden>
+      <h2>Memory cards</h2>
+      <ul id="cards" class="plain"></ul>
+      <div class="buttons">
+        <button id="export" class="primary">Export</button>
+        <button id="import" class="primary">Import a card</button>
+      </div>
+      <p class="foot">Importing replaces that card; the old one is kept in Saves &rarr; Backups.</p>
+    </div>
+    <div id="pane-logs" class="pane" hidden>
+      <h2>Logs</h2>
+      <p>If the game crashed or misbehaved, share the log from the last time you played.</p>
+      <div class="buttons"><button id="sharelog" class="primary">Share the last log</button></div>
+    </div>
+  </section>
+</main>
+<div id="sheet" hidden><div id="sheet-box" role="dialog"><h3 id="sheet-title"></h3><p id="sheet-msg"></p><div id="sheet-body"></div><div id="sheet-actions"></div></div></div>
+<script src="mock.js"></script>
+<script src="launcher.js"></script>
+</body>
+</html>

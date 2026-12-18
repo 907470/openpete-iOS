@@ -128,6 +128,7 @@ set(OPENPETE_GAMES "spyro-1;spyro-2;spyro-3" CACHE STRING "Games to build (semic
 # (tools/ios_prelink_game.py), since the recompiled names collide across
 # games; the module descriptor reaches the attach through the build record.
 option(OPENPETE_IOS_ALL_GAMES "iOS: also build openpete-all, one app with every game" OFF)
+option(OPENPETE_IOS_WEB_LAUNCHER "iOS: the start screen is a web page in a WKWebView (games/common/ios_web/spyro), not UIKit" OFF)
 if(IOS AND OPENPETE_IOS_ALL_GAMES)
     add_compile_definitions(OPENPETE_IOS_ALL_GAMES=1)
 endif()

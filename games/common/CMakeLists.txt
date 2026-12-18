@@ -95,8 +95,14 @@ set(OPENPETE_GAME_COMMON_SOURCES
 
 if(IOS)
     # The iOS start screen (UIKit): disc picker, saves, logs, Play.
-    list(APPEND OPENPETE_GAME_COMMON_SOURCES ios_launcher.mm)
-    set_source_files_properties(ios_launcher.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # OPENPETE_IOS_WEB_LAUNCHER swaps in the web page version (same entry points, ios_launcher.h).
+    if(OPENPETE_IOS_WEB_LAUNCHER)
+        set(_ios_launcher_src ios_web_launcher.mm)
+    else()
+        set(_ios_launcher_src ios_launcher.mm)
+    endif()
+    list(APPEND OPENPETE_GAME_COMMON_SOURCES ${_ios_launcher_src})
+    set_source_files_properties(${_ios_launcher_src} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
 add_library(openpete_game_common OBJECT ${OPENPETE_GAME_COMMON_SOURCES})
 openpete_game_common_settings(openpete_game_common)
