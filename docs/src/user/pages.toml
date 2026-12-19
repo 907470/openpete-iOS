@@ -210,6 +210,7 @@
 "knob:stick_response" = "customizing/controllers.md#stick-response"
 "knob:teleport" = "playing/practice-tools.md#teleport"
 "knob:terrain_cache" = "graphics/performance.md#engine-settings"
+"knob:texpack_dump_dir" = "customizing/texture-packs.md#making-a-pack"
 "knob:texture_mapping" = "graphics/retro-look.md#the-playstation-look"
 "knob:tick_scale" = "playing/practice-tools.md#game-speed"
 "knob:turbo" = "playing/practice-tools.md#fast-forward"

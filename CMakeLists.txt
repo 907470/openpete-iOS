@@ -3124,6 +3124,27 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # One sprite-form texture-pack file serves a sprite in two levels under
+    # two upload hashes; a sprite-only pack serves sprite draws only, a
+    # block-only pack block draws only; a windowed run on a private Xvfb
+    # display serves sprite draws on the present thread; on Spyro 3 the
+    # Molten Crater negative control serves one upload and not the other
+    # with other texels at the box. Packs come from the run's own dump.
+    # Six headless runs and one windowed per game (eight on Spyro 3).
+    foreach(_tsn spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _tsntag "${_tsn}")
+        add_test(NAME texpack_sprite_names_${_tsntag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_texpack_sprite_names.sh
+                         --game ${_tsn})
+        set_tests_properties(texpack_sprite_names_${_tsntag} PROPERTIES
+            LABELS "disc"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # Crafted savestate files are refused whole: a Spyro 2 state with its CD
     # sector size 0 or 2000, a pending save write entry at a save index past
     # the records or with a wrapping length, or an unterminated card path is

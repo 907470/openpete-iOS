@@ -230,13 +230,18 @@ static int psx_texel(const psx_uv_plane* p, int x, int y, int which_v) {
  * words) at (sx - 0.5, sy - 0.5) plus UI_TEXEL_GUARD: the fragment over
  * pixel (x, y) then reads the plane at (x, y). On an unscaled, unmirrored
  * primitive the fed value is the vertex u; on a mirrored one it is u + 1;
- * on a scaled or skewed one it differs by a fraction. A triangle of zero
- * screen area is left unchanged.
+ * on a scaled or skewed one it differs by a fraction. The axes on which the
+ * GPU reads no texel at the largest fed coordinate (psx_uv_plane_max_unread)
+ * are marked in uv_max_unread. A triangle of zero screen area is left
+ * unchanged.
  * @param t The triangle, rewritten in place. */
 static void tex_tri_psx_texel_centre(openpete_scene_tri* t) {
     int iv[3][4]; psx_uv_plane p;
     tri_int_verts(t, iv);
     if (!psx_uv_plane_setup((const int (*)[4])iv, &p)) return;
+    const int unread = psx_uv_plane_max_unread(&p);
+    t->uv_max_unread = ((unread & PSX_UV_AXIS_U) ? OPENPETE_UV_MAX_UNREAD_U : 0u) |
+                       ((unread & PSX_UV_AXIS_V) ? OPENPETE_UV_MAX_UNREAD_V : 0u);
     for (int j = 0; j < 3; j++) {
         const double x = (double)t->v[j].sx - 0.5, y = (double)t->v[j].sy - 0.5;
         t->v[j].u = (float)(psx_uv_plane_at(&p, x, y, 0) + UI_TEXEL_GUARD);

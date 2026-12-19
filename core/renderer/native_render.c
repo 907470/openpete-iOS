@@ -388,6 +388,7 @@ typedef struct {
     float akc;      /* moby-against-moby key offset - see openpete_scene_tri */
     int akpx;       /* per-pixel actor key raster - see openpete_scene_tri */
     uint32_t cbits; /* class bits - see openpete_scene_tri */
+    uint32_t uv_max_unread; /* axes whose max texel is unread - see openpete_scene_tri */
     int category;   /* draw layer (OPENPETE_SCENE_*) - add_tri's explicit arg */
     int carry;      /* 2D-UI sub-tick carry: 0/1 from add_tri; 2 = re-applied marker
                      * stamped by apply_overlay so the next canonical capture skips it */
@@ -15395,6 +15396,10 @@ static void tp_flags_init(void)
  * identity, with the category census, the dump (OPENPETE_TEXPACK_DUMP_DIR)
  * and the resolve log (OPENPETE_TEXPACK_RESOLVE_LOG, 256 lines) as side
  * effects, and the identity is then matched against the pack's files. The
+ * box is texture_pack_query_box over the fed u and v and the axes the
+ * triangle marks in uv_max_unread; the axes it leaves out are recorded in
+ * the identity's drop after the resolve, so the resolve cache key is the box
+ * alone. The
  * base row inverts the forward fog shift, (base + delta) & 0x1FF, with the
  * same mask, so a wrapped row does not go negative and index VRAM out of
  * bounds.
@@ -15422,8 +15427,13 @@ static int tp_tri_match(const scene_tri_t* st, const psx_material* m,
     }
     const int cly = (m->clut_y - (st->fog_delta & TP_FOG_DELTA_RUNG)) & 0x1FF;
     *cly_out = cly; *u0_out = u0; *v0_out = v0;
+    int b[4];
+    const int drop = texture_pack_query_box(u0, v0, u1, v1,
+        ((st->uv_max_unread & OPENPETE_UV_MAX_UNREAD_U) ? TEXTURE_PACK_DROP_U : 0) |
+        ((st->uv_max_unread & OPENPETE_UV_MAX_UNREAD_V) ? TEXTURE_PACK_DROP_V : 0), b);
     int hit = texture_pack_resolve(m->tpage_x, m->tpage_y, m->clut_x, cly,
-                                   m->bpp, (int)u0, (int)v0, (int)u1, (int)v1, id);
+                                   m->bpp, b[0], b[1], b[2], b[3], id);
+    if (hit) id->drop = drop;
     if (hit) texture_pack_cat_census(id, st->category, st->tag);
     if (hit && s_tp_dump_on) {
         int dsx, dsy;
@@ -15436,7 +15446,7 @@ static int tp_tri_match(const scene_tri_t* st, const psx_material* m,
         s_logged++;
         fprintf(stderr, "[texpack] resolve tp=%d,%d clut=%d,%d bpp=%d uv=%d,%d-%d,%d -> %s\n",
                 m->tpage_x, m->tpage_y, m->clut_x, m->clut_y, m->bpp,
-                (int)u0, (int)v0, (int)u1, (int)v1, hit ? "hit" : "MISS");
+                b[0], b[1], b[2], b[3], hit ? "hit" : "MISS");
     }
     return hit && want_replace && texture_pack_match(id, repl);
 }

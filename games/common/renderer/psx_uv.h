@@ -37,4 +37,23 @@ int psx_uv_plane_setup(const int iv[3][4], psx_uv_plane* p);
  * @return The plane's value. */
 double psx_uv_plane_at(const psx_uv_plane* p, double x, double y, int which_v);
 
+/* Axis bits of psx_uv_plane_max_unread. */
+#define PSX_UV_AXIS_U 1
+#define PSX_UV_AXIS_V 2
+
+/** @brief Returns the axes on which the GPU reads no texel at the largest coordinate a fed triangle carries.
+ *
+ * An axis qualifies when its plane gradient is exactly one texel per pixel
+ * along its own screen axis and zero along the other (u: dudx 4096/4096 and
+ * dudy 0; v: dvdy and dvdx likewise, in the integers of psx_uv_plane_setup).
+ * The texel at pixel x is then base u + (x - base x), the largest u a
+ * vertex carries lies on the triangle's right edge, and the GPU draws no
+ * pixel on a right or bottom edge, so the texels read stop one short of it.
+ * A mirrored, scaled or sheared axis can read its largest coordinate and does
+ * not qualify. The rule is checked against the measured table
+ * tests/unit/data/gpu-uv/uv.texels (gpu_uv_table_test).
+ * @param p The plane from psx_uv_plane_setup; a zero-area plane qualifies on no axis.
+ * @return PSX_UV_AXIS_U and PSX_UV_AXIS_V bits. */
+int psx_uv_plane_max_unread(const psx_uv_plane* p);
+
 #endif

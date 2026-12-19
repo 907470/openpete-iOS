@@ -1588,11 +1588,14 @@ add_test(NAME sfx_pack_game_dir_test COMMAND sfx_pack_game_dir_test)
 
 # texture_pack_game_dir_test - the default texture pack folder is read as its
 # <game id>/ subfolder, and its own files on Spyro 1 only: a Spyro 3 title
-# atlas in the shared folder replaces nothing on Spyro 2. The test TU includes
-# texture_pack.c with stubs for PsyCross, the mod registry, paths, the
-# profiler, the decoder and the game id.
+# atlas in the shared folder replaces nothing on Spyro 2. Sprite-form files
+# serve by the texels of their box on synthetic uploads, rank in one contest
+# with block files, and the dump names them with index.tsv rows. The test TU
+# includes texture_pack.c with stubs for PsyCross and its VRAM images, the
+# mod registry, paths, the profiler, the decoder and the game id.
 add_executable(texture_pack_game_dir_test
     texture_pack_game_dir_test.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
     ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
     ${CMAKE_SOURCE_DIR}/core/diag/log.c)

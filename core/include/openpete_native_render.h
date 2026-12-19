@@ -1585,7 +1585,17 @@ typedef struct {
                   * emit decision that applied to the triangle, set where it
                   * is emitted; 0 from a feeder that sets none. Read by the
                   * tile census only (core/diag/tile_census.def).          */
+    uint32_t uv_max_unread;/* OPENPETE_UV_MAX_UNREAD_* axes on which the
+                  * PSX GPU reads no texel at the largest u or v the
+                  * triangle's vertices carry: set by the 2D VRAM quad
+                  * feed from the triangle's texel plane, 0 from every other
+                  * feeder. The texture-pack query box leaves that column
+                  * or row out (tp_tri_match).                              */
 } openpete_scene_tri;
+
+/* Axis bits of openpete_scene_tri.uv_max_unread. */
+#define OPENPETE_UV_MAX_UNREAD_U 1u
+#define OPENPETE_UV_MAX_UNREAD_V 2u
 
 /* Class bits of a scene triangle (openpete_scene_tri.cbits). A bit is never
  * reused; bits 0 to 6 are the ones the moby walk carries per walk triangle. */

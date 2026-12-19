@@ -50,19 +50,27 @@ Lowest first:
 with one folder, read as given on every game; mods still apply on top of
 it.
 
-The log line `[texpack] replacement pack active: N entries` reports how many
-replacements were found.
+The log line `[texpack] replacement pack active: N entries (block=B
+sprite=S symbolic=Y; ...)` reports how many replacements were found, by
+name form.
+
+Where two files of different folders cover the same texture, the file of
+the later folder above wins, unless one covers a smaller part of the
+texture. In one folder, a per-level name (below) wins over a sprite name
+at the same place.
 
 ## Making a pack
 
 Replacements are matched by file name, and the name is computed from the
 original texture, so the way to start is to dump the originals:
 
-1. Set the variable `OPENPETE_TEXPACK_DUMP_DIR` to an empty folder, launch,
-   and play through the areas to cover. Every texture drawn is written
-   there once, under its name.
+1. Set the variable `OPENPETE_TEXPACK_DUMP_DIR`<!-- id: knob:texpack_dump_dir -->
+   (default unset: nothing is dumped) to an empty folder, launch, and play
+   through the areas to cover. Every texture drawn is written there once,
+   under its name, and `index.tsv` in the folder lists each file.
 2. Edit or upscale the PNGs at any resolution. Keep each file name.
-3. Copy the edited files into `assets/textures/<game>/`.
+3. Copy the edited files into `assets/textures/<game>/`. Leave `index.tsv`
+   out; it is not a texture.
 
 The variable can be set in [`openpete.toml`](config-file.md) on any
 platform; remove the line when the dump is done:
@@ -72,11 +80,58 @@ platform; remove the line when the dump is done:
 OPENPETE_TEXPACK_DUMP_DIR = "C:/Games/texture-dump"
 ```
 
-A name identifies the texture by the content of the block the game loaded
-it in, not by where the block sits in video memory. Where a level loads
-its textures in one block with others, such as the HUD sprites Spyro 2
-loads with each level's textures, the texture has a different name in each
-level whose block differs, and each name needs its own file.
+A dumped name identifies the texture by its own pixels and its place in
+the block the game loaded it in, not by where the block sits in video
+memory. One file therefore replaces a sprite in every level that loads it
+unchanged at the same place, such as the HUD sprites Spyro 2 and 3 load
+with each level's textures. Where a level holds different pixels there,
+or the same art at another place, the dump writes another file: the
+Spyro 3 gem counter sits at three places over four levels and takes three
+files.
+
+### Packs made by earlier versions
+
+Versions up to v0.5.1 name every texture by the whole block it was loaded
+in (a per-level name), so a HUD sprite took one file per level. Those
+files keep working: each still replaces its texture in its own level.
+Versions up to v0.5.1 do not read the names this version dumps and
+replace nothing for them, without a log line; a pack that must also work
+on those versions ships both names.
+
+`index.tsv` holds one line per dumped file: the file's name, a tab, and
+its per-level name. To move an old per-level file to the new name:
+
+1. Dump one level that uses it into an empty folder with this version.
+2. Find the old file's name in the second column of `index.tsv`. For a HUD
+   sprite the line may show the same name one pixel narrower and one
+   shorter (`193x21` in the old name, `192x20` in the new): this version
+   leaves out the column and row of pixels the original console never
+   draws.
+3. Copy the old PNG under the line's first-column name. Where the size
+   differs, crop the PNG's last column and row first, at the PNG's own
+   scale (a PNG twice the original size loses two columns and two rows).
+4. Delete another level's old copy once a dump of that level lists the
+   same new name; until then that copy is what serves its level.
+
+The new name holds a value computed from the original pixels, so it is
+taken from a dump, never typed. A file under a new name replaces the
+texture only where the original pixels at its place are exactly the
+dumped ones.
+
+Two HUD sprites that an earlier dump wrote as one file can be written as
+two files now, where the old file's box was the two sprites' boxes plus
+the shared column or row the console never draws. On Spyro 3 three files
+split this way: at `72x48` in Sunny Villa (into `72x48+24x16` and
+`72x64+24x16`), and at `0x174` (into `0x174+48x30` and `0x204+24x12`) and
+`224x153` (into `224x153+31x20` and `255x153+1x20`) in Molten Crater. An
+old file for one of them still serves the sprites inside its box; a
+replacement made from the new dump takes one file per part.
+
+HUD images that reach the bottom edge of their block were neither dumped
+nor replaced by earlier versions: on Spyro 2 the three 16-bit `128x120`
+tiles at `0x0`, `128x0` and `256x0`, on Spyro 3 the four 16-bit `128x216`
+tiles at `0x0`, `128x0`, `256x0` and `384x0`. This version dumps them,
+and a file for them replaces them.
 
 A savestate records which textures the game had loaded, so replacements
 and the dump apply to a level reached by loading a state. A state saved by

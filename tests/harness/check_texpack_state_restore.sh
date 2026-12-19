@@ -14,13 +14,15 @@
 #   save      --skip-to-level LEVEL with the dump on; saves a state at feed
 #             key SAVE. The level's upload hashes are the entries of the
 #             state's texture-registry section; the pack is one flat 8x8
-#             PNG per dumped file whose upload hash is among them.
+#             PNG per dumped sprite file whose index.tsv row's block name
+#             carries one of them (a sprite name carries no upload hash).
 #   full      boots to the title (Spyro 1: into Artisans), loads the state
 #             at key LOAD (the level's uploads never ran in this process),
 #             runs to END with the
 #             pack and the dump on: the restore verifies more than 0
 #             entries live, the pack serves more than 0 draws, and the dump
-#             writes more than 0 files of the level's upload hashes.
+#             writes more than 0 files whose index.tsv rows carry the
+#             level's upload hashes.
 #   stripped  the same with the state rewritten as a version 7 file, which
 #             has no texture-registry section (the files written before the
 #             section existed): 0 served and 0 level files dumped. The leg
@@ -30,6 +32,7 @@
 # The pack is generated from this run's own dump; nothing is committed.
 #
 # Usage: tests/harness/check_texpack_state_restore.sh [--game SLUG]
+# KEEP_OUT=1 keeps the run directory and prints its path.
 # Exit: 0 pass, 1 failures, 64 skip (no binary or disc).
 set -uo pipefail
 
@@ -60,7 +63,7 @@ case "$GAME" in
 esac
 
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/openpete-texpack-restore.XXXXXX")"
-trap 'rm -rf "${OUT:?}"' EXIT
+trap '{ [ -n "${KEEP_OUT:-}" ] && echo "kept: $OUT"; } || rm -rf "${OUT:?}"; op_sandbox_cleanup' EXIT
 PG_CAPTURE_TIMEOUT=900
 
 fail=0
@@ -90,20 +93,24 @@ assert tmagic == 0x31525054 and texreg == 8 + 16 * count, (hex(tmagic), count, t
 hashes = {"%016x" % struct.unpack_from("<Q", sec, 8 + 16 * i + 8)[0] for i in range(count)}
 open(f"{out}/level-hashes.txt", "w").write("".join(h + "\n" for h in sorted(hashes)))
 
-# One flat magenta 8x8 RGBA PNG per dumped file of a level upload.
+# One flat magenta 8x8 RGBA PNG per dumped sprite file of a level upload:
+# index.tsv rows are <sprite name> TAB <block name>, and the block name
+# carries the upload hash after its label.
 row = b"\x00" + bytes((255, 0, 255, 255)) * 8
 def chunk(t, d):
     return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
 png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 6, 0, 0, 0)) +
        chunk(b"IDAT", zlib.compress(row * 8)) + chunk(b"IEND", b""))
 os.makedirs(f"{out}/pack", exist_ok=True)
-n = 0
-for f in os.listdir(f"{out}/dump-save"):
-    m = re.match(r"^[a-z0-9]+-([0-9a-f]{16})-", f)
-    if m and m.group(1) in hashes:
-        open(f"{out}/pack/{f}", "wb").write(png)
-        n += 1
-print(f"level uploads: {count} live entries; pack: {n} files")
+files = set()
+for line in open(f"{out}/dump-save/index.tsv"):
+    sprite, _, block = line.rstrip("\n").partition("\t")
+    m = re.match(r"^[a-z0-9]+-([0-9a-f]{16})-", block)
+    if m and m.group(1) in hashes and os.path.exists(f"{out}/dump-save/{sprite}"):
+        files.add(sprite)
+for f in files:
+    open(f"{out}/pack/{f}", "wb").write(png)
+print(f"level uploads: {count} live entries; pack: {len(files)} files")
 
 # The version 7 layout: a 124-byte header and no texture-registry section.
 v7 = bytearray(b[:124] + b[128:len(b) - texreg])
@@ -113,14 +120,16 @@ EOF
 npack=$(find "$OUT/pack" -name '*.png' | wc -l)
 [ "$npack" -gt 0 ] || { echo "save: the dump wrote no file of the level's uploads VACUOUS FAIL"; exit 1; }
 
-# Count the dumped files whose upload hash is one of the level's.
+# Count the dumped files whose index.tsv row carries one of the level's
+# upload hashes in its block name.
 level_dumps() {
-    local d="$1" n=0 f h
-    for f in "$d"/*.png; do
-        [ -e "$f" ] || continue
-        h="$(basename "$f" | sed -n 's/^[a-z0-9]*-\([0-9a-f]\{16\}\)-.*/\1/p')"
-        grep -qx "$h" "$OUT/level-hashes.txt" && n=$((n + 1))
-    done
+    local d="$1" n=0 sprite block h
+    [ -f "$d/index.tsv" ] || { echo 0; return; }
+    while IFS=$'\t' read -r sprite block; do
+        [ -e "$d/$sprite" ] || continue
+        h="$(printf '%s\n' "$block" | sed -n 's/^[a-z0-9]*-\([0-9a-f]\{16\}\)-.*/\1/p')"
+        [ -n "$h" ] && grep -qx "$h" "$OUT/level-hashes.txt" && n=$((n + 1))
+    done < "$d/index.tsv"
     echo "$n"
 }
 

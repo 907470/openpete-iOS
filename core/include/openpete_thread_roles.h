@@ -431,6 +431,10 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:mod_link_prefetch.c@F@pf_unlock") /* thread-roles: releases s_pf_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:mod_host_control.c@F@hc_lock") /* thread-roles: acquires s_hc_lock through SDL_LockMutex */ \
     ACCESSOR("c:mod_host_control.c@F@hc_unlock") /* thread-roles: releases s_hc_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:texture_pack.c@F@reg_lock") /* thread-roles: acquires s_reg_lock through SDL_LockMutex */ \
+    ACCESSOR("c:texture_pack.c@F@reg_unlock") /* thread-roles: releases s_reg_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:texture_pack.c@F@dump_lock") /* thread-roles: acquires s_dump_lock through SDL_LockMutex */ \
+    ACCESSOR("c:texture_pack.c@F@dump_unlock") /* thread-roles: releases s_dump_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:camlock.c@F@mb_lock") /* thread-roles: acquires s_mb_lock through SDL_LockMutex */ \
     ACCESSOR("c:camlock.c@F@mb_unlock") /* thread-roles: releases s_mb_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:freecam.c@F@pose_lock") /* thread-roles: acquires s_pose_lock through SDL_LockMutex */ \

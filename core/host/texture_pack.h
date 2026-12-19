@@ -135,8 +135,32 @@ typedef struct {
     int      bpp;
     int      box_x, box_y, box_w, box_h;   /* relative to the upload rect */
     int      up_w, up_h;                   /* full upload dims, texels of this bpp */
+    int      up_x, up_y;                   /* upload origin: VRAM halfword column, row */
+    int      drop;                         /* TEXTURE_PACK_DROP_* axes: the draw's
+                                            * box reaches one texel further on each,
+                                            * a texel the GPU never reads; set by
+                                            * the caller after resolve, 0 from it */
     const char *asset;                     /* symbolic name, or NULL */
 } texture_pack_id;
+
+/* texture_pack_id.drop axes. */
+#define TEXTURE_PACK_DROP_U 1
+#define TEXTURE_PACK_DROP_V 2
+
+/** @brief Compute a draw's texel query box from the range of its fed u and v, leaving out the largest column or row on the axes the GPU never reads there.
+ *
+ * The box is the truncated range, inclusive. On each axis named in
+ * unread_axes whose range spans more than one texel, the largest column (u)
+ * or row (v) is left out: the draw's texel plane reaches it only on its
+ * right or bottom edge, where the GPU draws no pixel.
+ * @param u0 Smallest fed u.
+ * @param v0 Smallest fed v.
+ * @param u1 Largest fed u.
+ * @param v1 Largest fed v.
+ * @param unread_axes TEXTURE_PACK_DROP_U and TEXTURE_PACK_DROP_V bits.
+ * @param box Receives u0, v0, u1, v1, inclusive.
+ * @return The TEXTURE_PACK_DROP_* axes left out, for texture_pack_id.drop. */
+int texture_pack_query_box(float u0, float v0, float u1, float v1, int unread_axes, int box[4]);
 
 /** @brief Resolve a draw-time material and texel box to the live registry entry that covers it.
  *
@@ -222,14 +246,24 @@ typedef struct {
 /** @brief Find the pack file that serves a resolved identity and return its decoded image.
  *
  * A symbolic file whose name equals the identity's asset name wins, the
- * last such file in source order. Otherwise the hash files with equal
- * thash, bpp and phash whose box contains the query box compete: the
- * smallest area wins, the later source on a tie. Only sources whose owning
+ * last such file in source order. Otherwise block-form and sprite-form
+ * files with equal bpp and phash whose box contains the query box compete
+ * in one contest: a block file names the identity's thash, a sprite file
+ * the hash of the texels at its own box, which the upload must hold there.
+ * The contest ranks by the area of the file's box joined with the draw's
+ * box before the drop (the query box grown one texel on each axis in
+ * id->drop), smaller first; then the later source; then the block form;
+ * then the smaller file box; then the later file. Only sources whose owning
  * mod is enabled serve, so toggling a later source off falls back to an
- * earlier one. The chosen file is memoized per identity key until the
- * registry generation changes. Images decode on a worker thread: a file
- * not yet resident is queued at the front of the decode queue and the call
- * returns 0, so the draw uses the base texture until the decode lands.
+ * earlier one. A sprite file is checked against the texels the calling
+ * thread's image holds (the composed image on the present thread, the PsyX
+ * mirror elsewhere): the upload rect must re-hash to thash first, and when
+ * it does not, a sprite file that would win serves nothing on this call and
+ * the answer is not memoized. The chosen file is otherwise memoized per
+ * identity key until the registry generation changes. Images decode on a
+ * worker thread: a file not yet resident is queued at the front of the
+ * decode queue and the call returns 0, so the draw uses the base texture
+ * until the decode lands.
  * @param id Identity from texture_pack_resolve.
  * @param out Receives the borrowed RGBA8 pixels, their dimensions, and the
  *        file's box (the full upload for a symbolic file).
@@ -242,10 +276,12 @@ int texture_pack_match(const texture_pack_id *id, texture_pack_repl *out);
  * texture_pack_match tests containment because draws query per-triangle
  * boxes; a caller holding a whole face's box needs the conservative cover
  * of every sub-box query, which is intersection: a file contained anywhere
- * inside the face box intersects it. A hash file counts on equal thash,
- * bpp and phash and an intersecting box; a symbolic file counts when its
- * name equals the identity's asset name, since it covers the full upload.
- * Reads the index only and never decodes an image.
+ * inside the face box intersects it. A block file counts on equal thash,
+ * bpp and phash and an intersecting box; a sprite file on equal bpp and
+ * phash, an intersecting box, and the upload holding its texels at its box
+ * or the upload failing its check on this thread's image; a symbolic file
+ * counts when its name equals the identity's asset name, since it covers
+ * the full upload. Never decodes an image.
  * @param id Resolved identity; NULL returns 0.
  * @return 1 on any overlap, 0 otherwise or when no pack is active. */
 int texture_pack_overlaps(const texture_pack_id *id);
@@ -265,16 +301,24 @@ uint64_t texture_pack_id_hashkey(const texture_pack_id *id);
  * overlaps one cluster grows it, one that overlaps several merges them,
  * and one that overlaps none starts a new cluster, so the clipped
  * fragments of one tile coalesce while adjacent disjoint tiles stay
- * separate. A cluster that grew is decoded from the VRAM model and
- * rewritten, and its superseded file is removed; a draw that grows nothing
- * writes nothing. The file is named
- *   <label>-<thash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png
- * with the cluster box upload-relative, so the name is stable across
- * per-level VRAM repacks. `label` is the lowercase slug of the scene
- * category of the draw that last grew the cluster; it is organisational
- * and the parser skips it. Alpha: a 0x0000 texel writes 0, an STP-set
- * texel 128, any other 255. A key whose 32-slot probe window is full
- * writes nothing.
+ * separate. A cluster that grew is decoded from the VRAM image the calling
+ * thread reads and rewritten; a draw that grows nothing writes nothing.
+ * The file is named in the sprite form
+ *   <label>-s<chash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png
+ * with chash the hash of the texels of the cluster box (one byte per index
+ * at 4 and 8 bpp, two per texel at 16 bpp) and the box upload-relative, so
+ * one sprite drawn from the same place of several uploads gets one name.
+ * `label` is the lowercase slug of the scene category of the draw that
+ * last grew the cluster; it is organisational and the parser skips it.
+ * `<dir>/index.tsv` holds one row per cluster, the sprite name, a tab and
+ * the block-form name <label>-<thash>-<box>-<phash>-<bpp>bpp.png, which
+ * matches that upload alone. The rows a session finds at its first write
+ * stay while their sprite file exists; a grown cluster replaces its row,
+ * an absorbed one deletes it, and the file is rewritten through a renamed
+ * temporary after each change. A superseded or absorbed cluster's file is
+ * removed only when no row names a file equal to it after the label.
+ * Alpha: a 0x0000 texel writes 0, an STP-set texel 128, any other 255. A
+ * key whose 32-slot probe window is full writes nothing.
  *
  * `sx`/`sy` replicate each texel into an sx-by-sy block. Screen-space 2D
  * draws map 1 texel to 1 framebuffer pixel, and the framebuffer's pixels
