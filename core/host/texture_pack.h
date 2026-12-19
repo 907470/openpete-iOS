@@ -260,7 +260,9 @@ typedef struct {
  * mirror elsewhere): the upload rect must re-hash to thash first, and when
  * it does not, a sprite file that would win serves nothing on this call and
  * the answer is not memoized. The chosen file is otherwise memoized per
- * identity key until the registry generation changes. Images decode on a
+ * identity key until the registry generation changes; a memo slot of an
+ * older generation takes a new key, and a full probe window evicts its
+ * first slot. Images decode on a
  * worker thread: a file not yet resident is queued at the front of the
  * decode queue and the call returns 0, so the draw uses the base texture
  * until the decode lands.
@@ -482,7 +484,8 @@ void texture_pack_init(void);
  *
  * Dumps through texture_pack_debug_dump when OPENPETE_TEXPACK_DUMP_REGISTRY
  * is set, and with a replacement pack active prints the draws
- * texture_pack_match served, symbolic and hash, to stderr. Joins the decode worker, frees every entry's pixels, clears the
+ * texture_pack_match served, by form, and the matches the memo did not
+ * answer (match_scans), to stderr. Joins the decode worker, frees every entry's pixels, clears the
  * pack table and the registry, and clears the initialized state so a later
  * texture_pack_init rescans. Takes no registry lock: the caller ensures no
  * thread is resolving or matching. */

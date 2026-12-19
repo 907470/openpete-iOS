@@ -801,6 +801,8 @@ static uint64_t s_served[TP_FORMS];
 static void tp_sprite_cost_report(void) OP_REQUIRES_CAP(s_reg_lock);
 static void tp_served_census_write(void) OP_REQUIRES_CAP(s_reg_lock);
 static void tp_sprite_reset(void) OP_REQUIRES_CAP(s_reg_lock);
+/* Matches the memo did not answer, each a contest run; reported at shutdown. */
+static uint64_t s_match_scans OP_GUARDED_BY_CAP(s_reg_lock);
 /* The dump lock: the dump's clusters, index.tsv rows and files.
  * texture_pack_init creates the mutex. */
 static SDL_Mutex *s_dump_mx;
@@ -992,13 +994,14 @@ void texture_pack_shutdown(void)
 {
     if (op_envrow_get("OPENPETE_TEXPACK_DUMP_REGISTRY")) texture_pack_debug_dump();
     if (s_repl_active) {
-        fprintf(stderr, "[texpack] served=%llu draws (symbolic=%llu hash=%llu sprite=%llu)\n",
+        reg_lock();
+        fprintf(stderr, "[texpack] served=%llu draws (symbolic=%llu hash=%llu sprite=%llu) match_scans=%llu\n",
                 (unsigned long long)(s_served[TP_FORM_BLOCK] + s_served[TP_FORM_SYMBOLIC] +
                                      s_served[TP_FORM_SPRITE]),
                 (unsigned long long)s_served[TP_FORM_SYMBOLIC],
                 (unsigned long long)s_served[TP_FORM_BLOCK],
-                (unsigned long long)s_served[TP_FORM_SPRITE]);
-        reg_lock();
+                (unsigned long long)s_served[TP_FORM_SPRITE],
+                (unsigned long long)s_match_scans);
         tp_sprite_cost_report();
         tp_served_census_write();
         reg_unlock();
@@ -1011,6 +1014,7 @@ void texture_pack_shutdown(void)
     mod_cvec_clear(&s_pack);
     reg_lock();
     tp_sprite_reset();
+    s_match_scans = 0;
     reg_unlock();
     memset(s_served, 0, sizeof s_served);
     s_ent_n = 0; s_annot_n = 0; s_gen++; s_inited = 0; s_repl_active = 0;
@@ -1730,17 +1734,27 @@ static int tp_pick_contest(const texture_pack_id *id, tp_upload_view *v) OP_REQU
     return unknown && (ei < 0 || tp_rank_before(&unk, &best)) ? -2 : ei;
 }
 
-/** @brief Return the match memo slot for an identity key: its own slot or the first empty one in a 16-slot window, else NULL.
- * @param key The identity key. */
+/** @brief Return the match memo slot for an identity key in its 16-slot window: its own slot, else the first empty one, else the first written under an older generation, else the window's first slot.
+ *
+ * Every VRAM upload bumps s_gen, so each level load leaves the keys of the
+ * generation before it in the memo. Taking their slots, and evicting the
+ * window's first slot when every slot holds a live key, gives every key a
+ * slot however many generations and keys came before it, so a key is
+ * contested once per generation unless an eviction drops it.
+ * @param key The identity key.
+ * @return The slot, or NULL when the memo has no slots. */
 static tp_match_slot *tp_match_probe(uint64_t key)
 {
     const uint64_t base = key * 0xff51afd7ed558ccdull >> 32;
     const size_t slots = mod_fvec_count(&s_match);
+    tp_match_slot *spare = NULL;
     for (int p = 0; slots && p < 16; p++) {
         tp_match_slot *c = (tp_match_slot*)mod_fvec_at(&s_match, (size_t)(base + (uint64_t)p) & (slots - 1));
         if (c->key == key || c->key == 0) return c;
+        if (!spare && c->gen != s_gen) spare = c;
     }
-    return NULL;
+    if (!spare && slots) spare = (tp_match_slot*)mod_fvec_at(&s_match, (size_t)base & (slots - 1));
+    return spare;
 }
 
 /** @brief Fill a match result from a ready pack entry and count the draw.
@@ -1781,6 +1795,7 @@ static int texture_pack_match_locked(const texture_pack_id *id, texture_pack_rep
     if (m && m->key == key && m->gen == s_gen) {
         ei = m->entry;                          /* memoized (incl. -1 = no match) */
     } else {
+        s_match_scans++;
         ei = tp_pick_symbolic(id);
         if (ei < 0) ei = tp_pick_contest(id, &v);
         if (m && ei != -2) { m->key = key; m->gen = s_gen; m->entry = ei; }
