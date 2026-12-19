@@ -15390,33 +15390,35 @@ static void tp_flags_init(void)
     s_tp_census_on   = op_envrow_get("OPENPETE_TEXPACK_CATCENSUS") ? 1 : 0;
 }
 
-/** @brief Resolve a triangle's texture-pack identity and match a replacement file.
+/* One triangle's texture-pack lookup (tp_tri_match). */
+typedef struct {
+    int matched;               /* 1 when a replacement file serves the triangle */
+    texture_pack_id id;        /* the identity, on a resolve hit */
+    texture_pack_repl repl;    /* the served file, when matched */
+    int cly;                   /* the base CLUT row */
+    float u0, v0;              /* the box's page-relative origin */
+} tp_tri_res;
+
+/** @brief Resolve a triangle's texture-pack identity and match a replacement file, under one registry lock.
  *
  * The triangle's texel box and its base CLUT row resolve to a registry
- * identity, with the category census, the dump (OPENPETE_TEXPACK_DUMP_DIR)
- * and the resolve log (OPENPETE_TEXPACK_RESOLVE_LOG, 256 lines) as side
- * effects, and the identity is then matched against the pack's files. The
+ * identity, which is matched against the pack's files (texture_pack_lookup),
+ * with the category census, the dump (OPENPETE_TEXPACK_DUMP_DIR) and the
+ * resolve log (OPENPETE_TEXPACK_RESOLVE_LOG, 256 lines) as side effects. The
  * box is texture_pack_query_box over the fed u and v and the axes the
- * triangle marks in uv_max_unread; the axes it leaves out are recorded in
- * the identity's drop after the resolve, so the resolve cache key is the box
- * alone. The
- * base row inverts the forward fog shift, (base + delta) & 0x1FF, with the
- * same mask, so a wrapped row does not go negative and index VRAM out of
- * bounds.
+ * triangle marks in uv_max_unread; the axes it leaves out are the query's
+ * drop, set on the identity after the resolve, so the resolve cache key is
+ * the box alone. The base row inverts the forward fog shift,
+ * (base + delta) & 0x1FF, with the same mask, so a wrapped row does not go
+ * negative and index VRAM out of bounds.
  * @param st Triangle.
  * @param m The run's material.
  * @param want_replace Nonzero when a replacement may be matched.
- * @param id Receives the identity on a resolve hit.
- * @param repl Receives the replacement on a match.
- * @param cly_out Receives the base CLUT row.
- * @param u0_out Receives the box's page-relative u origin.
- * @param v0_out Receives the box's page-relative v origin.
+ * @param res Receives the lookup.
  * @return 1 when @p want_replace is set and a replacement file matched,
  *         else 0. */
 static int tp_tri_match(const scene_tri_t* st, const psx_material* m,
-                        int want_replace, texture_pack_id* id,
-                        texture_pack_repl* repl, int* cly_out,
-                        float* u0_out, float* v0_out)
+                        int want_replace, tp_tri_res* res)
 {
     float u0 = st->v[0].u, v0 = st->v[0].v, u1 = u0, v1 = v0;
     for (int j = 1; j < 3; j++) {
@@ -15426,19 +15428,20 @@ static int tp_tri_match(const scene_tri_t* st, const psx_material* m,
         if (st->v[j].v > v1) v1 = st->v[j].v;
     }
     const int cly = (m->clut_y - (st->fog_delta & TP_FOG_DELTA_RUNG)) & 0x1FF;
-    *cly_out = cly; *u0_out = u0; *v0_out = v0;
+    res->cly = cly; res->u0 = u0; res->v0 = v0;
     int b[4];
     const int drop = texture_pack_query_box(u0, v0, u1, v1,
         ((st->uv_max_unread & OPENPETE_UV_MAX_UNREAD_U) ? TEXTURE_PACK_DROP_U : 0) |
         ((st->uv_max_unread & OPENPETE_UV_MAX_UNREAD_V) ? TEXTURE_PACK_DROP_V : 0), b);
-    int hit = texture_pack_resolve(m->tpage_x, m->tpage_y, m->clut_x, cly,
-                                   m->bpp, b[0], b[1], b[2], b[3], id);
-    if (hit) id->drop = drop;
-    if (hit) texture_pack_cat_census(id, st->category, st->tag);
+    const texture_pack_query q = { m->tpage_x, m->tpage_y, m->clut_x, cly, m->bpp,
+                                   b[0], b[1], b[2], b[3], drop };
+    const int got = texture_pack_lookup(&q, &res->id, want_replace ? &res->repl : NULL);
+    const int hit = got != TEXTURE_PACK_UNRESOLVED;
+    if (hit) texture_pack_cat_census(&res->id, st->category, st->tag);
     if (hit && s_tp_dump_on) {
         int dsx, dsy;
         tp_dump_scale(st->category, &dsx, &dsy);
-        texture_pack_dump_draw(id, m->tpage_x, m->tpage_y, m->clut_x, cly,
+        texture_pack_dump_draw(&res->id, m->tpage_x, m->tpage_y, m->clut_x, cly,
                                (int)u0, (int)v0, st->category, dsx, dsy);
     }
     static int s_logged = 0;
@@ -15448,7 +15451,8 @@ static int tp_tri_match(const scene_tri_t* st, const psx_material* m,
                 m->tpage_x, m->tpage_y, m->clut_x, m->clut_y, m->bpp,
                 b[0], b[1], b[2], b[3], hit ? "hit" : "MISS");
     }
-    return hit && want_replace && texture_pack_match(id, repl);
+    res->matched = got == TEXTURE_PACK_SERVED;
+    return res->matched;
 }
 
 /* ---- per-texture pack retarget (stock -> pack affine fit) ------------------ */
@@ -16062,12 +16066,10 @@ static int hdfold_intern_pack(int tpx, int tpy, int clx, int cly, int bpp,
         if (vs[k] < v0) v0 = vs[k];
         if (vs[k] > v1) v1 = vs[k];
     }
+    const texture_pack_query q = { tpx, tpy, clx, cly, bpp, (int)u0, (int)v0, (int)u1, (int)v1, 0 };
     texture_pack_id id;
-    if (!texture_pack_resolve(tpx, tpy, clx, cly, bpp,
-                              (int)u0, (int)v0, (int)u1, (int)v1, &id))
-        return 0;                             /* draw resolve misses too */
     texture_pack_repl repl;
-    if (!texture_pack_match(&id, &repl)) return 0;
+    if (texture_pack_lookup(&q, &id, &repl) != TEXTURE_PACK_SERVED) return 0;   /* the draw misses too */
     const int f = hdf_find(repl.pixels, tpx, tpy, clx, cly, bpp);   /* per (file, material) */
     if (f) return f;
 
@@ -16401,36 +16403,48 @@ static rhi_pipeline* tex_run_pipe(rhi_pipeline* const* pipes, int npipes, const 
            k >= 0 && k < npipes && pipes[k] ? pipes[k] : pipes[0];
 }
 
-/** @brief Return the length of the texture-pack sub-run that starts at triangle t of a run.
+/* A run's texture-pack sub-runs in order (tp_subrun_next). */
+typedef struct {
+    const tex_run* r;
+    int want_replace;          /* nonzero when replacements may be matched */
+    int t;                     /* the next sub-run's head, an index in the run */
+    int carried;               /* 1 when next holds that head's lookup */
+    tp_tri_res next;
+} tp_subrun_walk;
+
+/** @brief Return the next texture-pack sub-run of a run: its head's lookup, its head's index and its length.
  *
  * The sub-run is the consecutive triangles with the head's disposition:
  * all unreplaced, or all the same pack file at the same fog delta. A
  * replaced sub-run carries one fog transform in its push constants, and the
  * canonical CLUT maps triangles at different fog distances to the same pack
- * file, so those do not coalesce. Every triangle examined runs
- * tp_tri_match with its census, dump and resolve-log side effects, the
- * triangle that ends the sub-run included.
- * @param r The run.
- * @param t Index in the run of the sub-run's head.
- * @param want_replace Nonzero when replacements may be matched.
- * @param matched The head's tp_tri_match result.
- * @param repl The head's replacement.
- * @param st The head triangle.
- * @return The sub-run length, at least 1. */
-static int tp_subrun_len(const tex_run* r, int t, int want_replace, int matched,
-                         const texture_pack_repl* repl, const scene_tri_t* st) {
+ * file, so those do not coalesce. Each triangle is looked up once
+ * (tp_tri_match, with its census, dump and resolve-log side effects): the
+ * lookup of the triangle that ends a sub-run is kept as the next sub-run's
+ * head.
+ * @param w The walk.
+ * @param head Receives the head's lookup.
+ * @param t0 Receives the head's index in the run.
+ * @return The sub-run length, 0 past the run's end. */
+static int tp_subrun_next(tp_subrun_walk* w, tp_tri_res* head, int* t0) {
+    const tex_run* r = w->r;
+    if (w->t >= r->ntri) return 0;
+    const scene_tri_t* st = tex_run_tri(r, w->t);
+    if (w->carried) *head = w->next;
+    else tp_tri_match(st, &r->m, w->want_replace, head);
+    w->carried = 0;
     int g = 1;
-    while (t + g < r->ntri) {
-        const scene_tri_t* sn = tex_run_tri(r, t + g);
-        texture_pack_id nid;
-        texture_pack_repl nrepl;
-        int ncly; float nu0, nv0;
-        int nmatched = tp_tri_match(sn, &r->m, want_replace, &nid, &nrepl,
-                                    &ncly, &nu0, &nv0);
-        if (nmatched != matched) break;
-        if (matched && (nrepl.pixels != repl->pixels || sn->fog_delta != st->fog_delta)) break;
+    while (w->t + g < r->ntri) {
+        const scene_tri_t* sn = tex_run_tri(r, w->t + g);
+        const int nmatched = tp_tri_match(sn, &r->m, w->want_replace, &w->next);
+        w->carried = nmatched != head->matched ||
+                     (nmatched && (w->next.repl.pixels != head->repl.pixels ||
+                                   sn->fog_delta != st->fog_delta));
+        if (w->carried) break;
         g++;
     }
+    *t0 = w->t;
+    w->t += g;
     return g;
 }
 
@@ -16513,37 +16527,35 @@ static rhi_pipeline* material_run_pipe(const openpete_mod_material_gpu_t* mg,
  * @param pack_bound Texture bound at set 1 on entry. */
 static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
                                     rhi_texture* pack_bound) {
-    int t = 0;
-    while (t < r->ntri) {
+    tp_subrun_walk w = { .r = r, .want_replace = 1 };
+    tp_tri_res h;
+    int t = 0, g;
+    while ((g = tp_subrun_next(&w, &h, &t)) > 0) {
         const scene_tri_t* st = tex_run_tri(r, t);
-        texture_pack_id id; texture_pack_repl repl;
-        int cly; float bu0, bv0;
-        int matched = tp_tri_match(st, &r->m, 1, &id, &repl, &cly, &bu0, &bv0);
-        int g = tp_subrun_len(r, t, 1, matched, &repl, st);
         rhi_texture* want = s_nr.mat_pack_dummy;
         mh->hd = 0;
-        if (matched) {
-            uint64_t key = (uint64_t)(uintptr_t)repl.pixels;
+        if (h.matched) {
+            uint64_t key = (uint64_t)(uintptr_t)h.repl.pixels;
             rhi_texture* tex = hd_cache_lookup(key);
             if (!tex) {
-                hd_pending_add(key, repl.pixels, NULL, repl.w, repl.h,
-                               repl.box_w, repl.box_h);   /* next present */
+                hd_pending_add(key, h.repl.pixels, NULL, h.repl.w, h.repl.h,
+                               h.repl.box_w, h.repl.box_h);   /* next present */
             } else {
                 want = tex;
                 mh->hd = 1;
-                /* File box in page-texel coords: the tri box (bu0
+                /* File box in page-texel coords: the tri box (h.u0
                  * page-relative <-> id.box upload-relative) anchors the
                  * conversion. */
-                mh->hd_u0 = bu0 - (float)(id.box_x - repl.box_x);
-                mh->hd_v0 = bv0 - (float)(id.box_y - repl.box_y);
-                mh->hd_uw = (float)repl.box_w;
-                mh->hd_vh = (float)repl.box_h;
+                mh->hd_u0 = h.u0 - (float)(h.id.box_x - h.repl.box_x);
+                mh->hd_v0 = h.v0 - (float)(h.id.box_y - h.repl.box_y);
+                mh->hd_uw = (float)h.repl.box_w;
+                mh->hd_vh = (float)h.repl.box_h;
                 /* Mod-material pipes carry only the flat per-rung affine
                  * (their fragment contract has no perspective-W varying for
                  * the continuous ramp); they still get the per-texture
                  * retarget. */
                 hd_pc fpc;
-                tp_pack_fog(&r->m, cly, st->fog_delta, &id, &repl,
+                tp_pack_fog(&r->m, h.cly, st->fog_delta, &h.id, &h.repl,
                             mh->hd_u0, mh->hd_v0, &fpc);
                 memcpy(mh->fog_a, fpc.a, sizeof fpc.a);
                 memcpy(mh->fog_b, fpc.b, sizeof fpc.b);
@@ -16555,7 +16567,6 @@ static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
         }
         rhi_push_constants(s_nr.dev, mh, sizeof *mh);
         rhi_draw(s_nr.dev, (uint32_t)(g * 3), r->vert0 + (uint32_t)(t * 3));
-        t += g;
     }
 }
 
@@ -16937,23 +16948,20 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
             i += run;
             continue;
         }
-        int t = 0;
         int m_pushed = 0;                       /* material push valid for SD draws */
-        while (t < run) {
+        tp_subrun_walk w = { .r = &r, .want_replace = want_replace };
+        tp_tri_res h;
+        int t = 0, g;
+        while ((g = tp_subrun_next(&w, &h, &t)) > 0) {
             /* This tri's texel box -> identity -> pack match. */
             const scene_tri_t* st = tex_run_tri(&r, t);
-            texture_pack_id id;
-            texture_pack_repl repl;
-            int cly; float u0, v0;
-            int matched = tp_tri_match(st, &r.m, want_replace, &id, &repl,
-                                       &cly, &u0, &v0);
-            int g = tp_subrun_len(&r, t, want_replace, matched, &repl, st);
+            const int matched = h.matched;
             /* OPENPETE_TEXPACK_STATS=1: sub-run disposition counters. */
             static int s_stats = -1;
             static long sc_hd = 0, sc_pend = 0, sc_sd = 0, sc_n = 0;
             if (s_stats < 0) s_stats = op_envrow_get("OPENPETE_TEXPACK_STATS") ? 1 : 0;
             if (matched) {
-                uint64_t key = (uint64_t)(uintptr_t)repl.pixels;   /* stable per file */
+                uint64_t key = (uint64_t)(uintptr_t)h.repl.pixels;   /* stable per file */
                 rhi_texture *tex = hd_cache_lookup(key);
                 if (s_stats) {
                     if (tex) sc_hd++; else sc_pend++;
@@ -16964,19 +16972,19 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                                 hd_pipe == s_nr.hd_cutout_pipe ? "cutout" : "hud");
                 }
                 if (!tex) {
-                    hd_pending_add(key, repl.pixels, NULL, repl.w, repl.h,
-                                   repl.box_w, repl.box_h);   /* next frame */
+                    hd_pending_add(key, h.repl.pixels, NULL, h.repl.w, h.repl.h,
+                                   h.repl.box_w, h.repl.box_h);   /* next present */
                 } else {
                     /* Shader rect = the FILE's box in page-texel coords: the
                      * query box (u0 page-relative <-> id.box upload-relative)
                      * anchors the conversion. */
                     hd_pc pc = {
-                        u0 - (float)(id.box_x - repl.box_x),
-                        v0 - (float)(id.box_y - repl.box_y),
-                        (float)repl.box_w, (float)repl.box_h,
+                        h.u0 - (float)(h.id.box_x - h.repl.box_x),
+                        h.v0 - (float)(h.id.box_y - h.repl.box_y),
+                        (float)h.repl.box_w, (float)h.repl.box_h,
                         { 0 }, { 0 }, { 0 }, { 0 }, { 0 },
                     };
-                    tp_pack_fog(&r.m, cly, st->fog_delta, &id, &repl,
+                    tp_pack_fog(&r.m, h.cly, st->fog_delta, &h.id, &h.repl,
                                 pc.u0, pc.v0, &pc);
                     if (hd_defer_ok) {
                         hd_defer_push(tex, &pc, (uint32_t)(g * 3),
@@ -16990,7 +16998,6 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
                         m_pushed = 0;           /* push constants were overwritten */
                     }
-                    t += g;
                     continue;
                 }
             }
@@ -17000,7 +17007,6 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                 m_pushed = 1;
             }
             rhi_draw(s_nr.dev, (uint32_t)(g * 3), r.vert0 + (uint32_t)(t * 3));
-            t += g;
         }
         i += run;
     }

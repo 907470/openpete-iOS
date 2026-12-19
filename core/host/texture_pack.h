@@ -290,6 +290,34 @@ int texture_pack_match(const texture_pack_id *id, texture_pack_repl *out);
  * @return 1 on any overlap, 0 otherwise or when no pack is active. */
 int texture_pack_overlaps(const texture_pack_id *id);
 
+/* One draw-time texel-box query for texture_pack_lookup: texture_pack_resolve's
+ * arguments and the axes texture_pack_query_box left out of the box. */
+typedef struct {
+    int tpage_x, tpage_y;   /* texture page, VRAM halfword column and row */
+    int clut_x, clut_y;     /* CLUT, VRAM halfword column and row */
+    int bpp;                /* 4, 8 or 16 */
+    int u0, v0, u1, v1;     /* the box within the page, inclusive */
+    int drop;               /* TEXTURE_PACK_DROP_* axes, for texture_pack_id.drop */
+} texture_pack_query;
+
+/* texture_pack_lookup results. */
+#define TEXTURE_PACK_UNRESOLVED 0   /* no live registry entry covers the box */
+#define TEXTURE_PACK_RESOLVED   1   /* the identity is filled, no file served */
+#define TEXTURE_PACK_SERVED     2   /* the identity and the served file are filled */
+
+/** @brief Resolve a texel box to its identity and match the pack file that serves it, under one registry lock.
+ *
+ * The resolve is texture_pack_resolve's; on a hit the identity's drop is
+ * set from the query, and when repl is not NULL the match is
+ * texture_pack_match's on that identity. One call takes the registry lock
+ * once, where texture_pack_resolve followed by texture_pack_match takes it
+ * twice.
+ * @param q The query.
+ * @param id Receives the identity on a hit.
+ * @param repl Receives the served file; NULL resolves only.
+ * @return TEXTURE_PACK_UNRESOLVED, TEXTURE_PACK_RESOLVED or TEXTURE_PACK_SERVED. */
+int texture_pack_lookup(const texture_pack_query *q, texture_pack_id *id, texture_pack_repl *repl);
+
 /** @brief Return a nonzero 64-bit key hashed from thash, phash, box, bpp and the dropped axes, for caller-side caches keyed on an identity.
  *
  * The same hash keys the match memo. Two identities share a key with

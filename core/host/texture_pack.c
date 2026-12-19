@@ -1984,6 +1984,20 @@ static int texture_pack_match_locked(const texture_pack_id *id, texture_pack_rep
 }
 int texture_pack_match(const texture_pack_id *id, texture_pack_repl *out) { reg_lock(); int r_ = texture_pack_match_locked(id, out); reg_unlock(); return r_; }
 
+int texture_pack_lookup(const texture_pack_query *q, texture_pack_id *id, texture_pack_repl *repl)
+{
+    reg_lock();
+    int r = texture_pack_resolve_locked(q->tpage_x, q->tpage_y, q->clut_x, q->clut_y, q->bpp,
+                                        q->u0, q->v0, q->u1, q->v1, id) ? TEXTURE_PACK_RESOLVED
+                                                                        : TEXTURE_PACK_UNRESOLVED;
+    if (r) {
+        id->drop = q->drop;
+        if (repl && texture_pack_match_locked(id, repl)) r = TEXTURE_PACK_SERVED;
+    }
+    reg_unlock();
+    return r;
+}
+
 
 /** @brief Return 1 when a block or sprite file's box intersects the identity's box, with its bpp and phash, from an enabled source.
  * @param e The entry.
