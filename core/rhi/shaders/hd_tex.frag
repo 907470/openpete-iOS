@@ -68,11 +68,12 @@ void main()
      * host RGBA replacement has no way to reach - so re-apply it here as the
      * affine transform derived from that texture's own two CLUT rows. Applied
      * before the vertex modulate, matching the palette-swap ordering. A
-     * texture-pack run here takes the flat affine alone: ladder-eligible
-     * faces are opaque terrain and never route here. A mod texture's fade
-     * also takes the continuous fogAN/fogLad model (fogAN.a > 0), as on the
-     * cutout pipe (hd_tex_cutout.frag). */
-    if (modtex && pc.fogAN.a > 0.0) {
+     * blended terrain face the feeder marks ladder-eligible (a texture-pack
+     * run of the alpha or additive group) and a mod texture's fade take the
+     * continuous fogAN/fogLad model (fogAN.a > 0), as on the cutout pipe
+     * (hd_tex_cutout.frag) and in the terrain cache's fold
+     * (terrain_shade.glsl); any other run takes the flat affine. */
+    if (pc.fogAN.a > 0.0) {
         float w = op_vz_from_depth(gl_FragCoord.z, DEPTH_REVERSED);
         float tt = clamp(w * pc.fogLad.x + pc.fogLad.y, 0.0, 1.0);
         c.rgb = clamp(c.rgb * mix(vec3(1.0), pc.fogAN.rgb, tt) + pc.fogBN.rgb * tt, 0.0, 1.0);
