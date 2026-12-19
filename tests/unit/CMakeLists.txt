@@ -713,6 +713,25 @@ if(NOT WIN32)
     add_test(NAME tile_census_test COMMAND tile_census_test ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
+# fatal_message_test - openpete_fatal_message's box decision against
+# OPENPETE_MSGBOX_SKIP and the interactive flag, and the stderr line it
+# writes when the box is suppressed. SDL3 supplies the messagebox header;
+# the log file sink is stubbed. POSIX only: the capture uses dup2.
+if(NOT WIN32 AND TARGET SDL3::SDL3-static)
+    add_executable(fatal_message_test
+        fatal_message_test.c
+        ${CMAKE_SOURCE_DIR}/core/diag/fatal_message.c
+        ${CMAKE_SOURCE_DIR}/core/diag/error_ids.c
+        ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+    target_include_directories(fatal_message_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+    target_link_libraries(fatal_message_test PRIVATE SDL3::SDL3-static)
+    set_target_properties(fatal_message_test PROPERTIES C_STANDARD 11)
+    add_test(NAME fatal_message_test COMMAND fatal_message_test ${CMAKE_CURRENT_BINARY_DIR})
+endif()
+
 # config_resolve_test - openpete.toml precedence. The resolver decides which
 # of ~10 layers wins each knob and then materializes exactly one spelling of
 # it; this pins that ordering down so an edit can't quietly re-order the
