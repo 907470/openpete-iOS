@@ -1286,19 +1286,35 @@ int texture_pack_resolve(int tpage_x, int tpage_y, int clut_x, int clut_y,
 
 /* ---- identity key (shared: census + replacement lookup) ------------------- */
 
-/** @brief Mix thash, phash, box, bpp and the dropped axes into a nonzero identity key.
+/** @brief Return the 64-bit finalizer of MurmurHash3, a bijection whose every output bit depends on every input bit.
+ * @param h The value.
+ * @return The mixed value. */
+static uint64_t tp_mix64(uint64_t h)
+{
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdull;
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ull;
+    h ^= h >> 33;
+    return h;
+}
+
+/** @brief Hash thash, phash, box, bpp and the dropped axes into a nonzero identity key.
  *
- * Keys the match memo, the category census and texture_pack_id_hashkey.
- * The dropped axes enter because the contest ranks by the box they restore;
- * with none dropped the key is the mix of the other fields alone. The mix is
- * not collision-free, and both tables compare only the key. */
+ * Keys the match memo, the category census and texture_pack_id_hashkey,
+ * which compare only the key. Each field pair is folded in through
+ * tp_mix64, so two identities share a key with 64-bit hash odds; an XOR of
+ * shifted fields would give boxes of one page whose shifted x and width
+ * cancel (x ^ (w << 6) equal) one key. The dropped axes enter because the
+ * contest ranks by the box they restore. */
 static uint64_t tp_id_key(const texture_pack_id *id)
 {
-    uint64_t key = id->thash ^ (id->phash * 0x9E3779B97F4A7C15ull) ^
-                   ((uint64_t)(uint32_t)((id->box_x << 20) ^ (id->box_y << 8) ^
-                                         (id->box_w << 26) ^ id->box_h ^ id->bpp) << 1) ^
-                   ((uint64_t)(id->drop & 3) << 62);
-    return key ? key : 1;
+    uint64_t k = tp_mix64(id->thash ^ 0x9E3779B97F4A7C15ull);
+    k = tp_mix64(k ^ id->phash);
+    k = tp_mix64(k ^ ((uint64_t)(uint32_t)id->box_x << 32 | (uint32_t)id->box_y));
+    k = tp_mix64(k ^ ((uint64_t)(uint32_t)id->box_w << 32 | (uint32_t)id->box_h));
+    k = tp_mix64(k ^ ((uint64_t)(uint32_t)id->bpp << 32 | (uint32_t)(id->drop & 3)));
+    return k ? k : 1;
 }
 
 uint64_t texture_pack_id_hashkey(const texture_pack_id *id) { return tp_id_key(id); }

@@ -286,9 +286,10 @@ int texture_pack_match(const texture_pack_id *id, texture_pack_repl *out);
  * @return 1 on any overlap, 0 otherwise or when no pack is active. */
 int texture_pack_overlaps(const texture_pack_id *id);
 
-/** @brief Return a nonzero 64-bit key mixed from thash, phash, box and bpp, for caller-side caches keyed on an identity.
+/** @brief Return a nonzero 64-bit key hashed from thash, phash, box, bpp and the dropped axes, for caller-side caches keyed on an identity.
  *
- * The same mix keys the match memo. It is not collision-free.
+ * The same hash keys the match memo. Two identities share a key with
+ * 64-bit hash odds.
  * @param id Resolved identity.
  * @return The key. */
 uint64_t texture_pack_id_hashkey(const texture_pack_id *id);
