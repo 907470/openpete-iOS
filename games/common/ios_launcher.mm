@@ -193,7 +193,7 @@ static UILabel* makeLabel(CGFloat size, UIFontWeight weight, UIColor* color) {
 
 // ---- The start screen ------------------------------------------------------
 
-typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs };
+typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSettings };
 
 @interface OPLauncher : UIViewController <UIDocumentPickerDelegate>
 @property(nonatomic) NSString* gamesDir;
@@ -223,11 +223,13 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs };
 @property(nonatomic) UIButton* moreButton;
 @property(nonatomic) UIButton* resButton;
 - (void)updateResolution;
+- (void)fillSettings:(OPGame*)g;
 @property(nonatomic) UILabel* note;
 @property(nonatomic) UIStackView* steps;
 @property(nonatomic) UIStackView* gamesPane;
 @property(nonatomic) UIStackView* savesPane;
 @property(nonatomic) UIStackView* logsPane;
+@property(nonatomic) UIStackView* settingsPane;
 @property(nonatomic) UILabel* versionChip;
 @end
 
@@ -309,11 +311,17 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs };
     self.versionChip.layer.cornerRadius = 8;
     self.versionChip.clipsToBounds = YES;
     NSMutableArray* tabs = [NSMutableArray array];
-    NSArray* names = @[ @"Games", @"Saves", @"Logs" ];
-    NSArray* symbols = @[ @"books.vertical.fill", @"memorychip", @"doc.text.magnifyingglass" ];
-    for (NSInteger i = 0; i < 3; i++) {
+    NSArray* names = @[ @"Games", @"Saves", @"Logs", @"Settings" ];
+    NSArray* symbols = @[ @"books.vertical.fill", @"memorychip", @"doc.text.magnifyingglass", @"slider.horizontal.3" ];
+    for (NSInteger i = 0; i < 4; i++) {
         UIButton* b = makeButton(names[i], symbols[i], NO);
         b.tag = i;
+        if (compact()) {   // four tabs have to fit a phone in landscape
+            UIButtonConfiguration* tc = b.configuration;
+            tc.contentInsets = NSDirectionalEdgeInsetsMake(9, 10, 9, 10);
+            tc.imagePadding = 4;
+            b.configuration = tc;
+        }
         [b addTarget:self action:@selector(tabTapped:) forControlEvents:UIControlEventTouchUpInside];
         [tabs addObject:b];
     }
@@ -402,8 +410,12 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs };
     self.logsPane.axis = UILayoutConstraintAxisVertical;
     self.logsPane.alignment = UIStackViewAlignmentLeading;
     self.logsPane.spacing = 12;
+    self.settingsPane = [UIStackView new];
+    self.settingsPane.axis = UILayoutConstraintAxisVertical;
+    self.settingsPane.alignment = UIStackViewAlignmentLeading;
+    self.settingsPane.spacing = compact() ? 8 : 12;
     CGFloat inset = compact() ? 24 : 36;
-    for (UIStackView* pane in @[ self.gamesPane, self.savesPane, self.logsPane ]) {
+    for (UIStackView* pane in @[ self.gamesPane, self.savesPane, self.logsPane, self.settingsPane ]) {
         pane.translatesAutoresizingMaskIntoConstraints = NO;
         [self.card addSubview:pane];
         [NSLayoutConstraint activateConstraints:@[
@@ -574,6 +586,8 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
     self.gamesPane.hidden = self.tab != OPTabGames;
     self.savesPane.hidden = self.tab != OPTabSaves;
     self.logsPane.hidden = self.tab != OPTabLogs;
+    self.settingsPane.hidden = self.tab != OPTabSettings;
+    if (self.tab == OPTabSettings) [self fillSettings:g];
     if (self.tab == OPTabSaves) [self fillSaves:g];
     if (self.tab == OPTabLogs) [self fillLogs:g];
 
@@ -999,7 +1013,7 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
 
 - (void)stepTab:(NSInteger)step {
     if (self.presentedViewController) return;
-    self.tab = (OPTab)MAX(0, MIN(2, (NSInteger)self.tab + step));
+    self.tab = (OPTab)MAX(0, MIN(3, (NSInteger)self.tab + step));
     [self refresh];
 }
 
@@ -1007,7 +1021,7 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
     if (self.presentedViewController) return;
     if (self.tab == OPTabGames) [self mainTapped];
     else if (self.tab == OPTabSaves) [self exportCards:nil];
-    else [self shareLogs:nil];
+    else if (self.tab == OPTabLogs) [self shareLogs:nil];
 }
 
 - (void)pressMore {
@@ -1048,6 +1062,65 @@ static NSString* currentResolution(void) {
     UIButtonConfiguration* cfg = self.resButton.configuration;
     cfg.title = label;
     self.resButton.configuration = cfg;
+}
+@end
+
+// Settings: the pre-launch choices. Each row is a pull-down; Auto passes nothing, so openpete.toml and the
+// in-game menu stay in charge (ios_launcher_settings.inc.h). Resolution has its own key, passed by ios_boot.h.
+@implementation OPLauncher (Settings)
+- (UIView*)settingRow:(NSString*)label choices:(NSArray<NSArray*>*)choices value:(NSString*)value
+                 hint:(NSString*)hint game:(OPGame*)g apply:(void (^)(NSString*))apply {
+    UILabel* name = makeLabel(compact() ? 16 : 18, UIFontWeightBold, UIColor.whiteColor);
+    name.text = label;
+    [name.widthAnchor constraintEqualToConstant:compact() ? 130 : 160].active = YES;
+    NSString* shown = choices.firstObject[1];
+    NSMutableArray* actions = [NSMutableArray array];
+    __weak OPLauncher* me = self;
+    for (NSArray* c in choices) {
+        UIAction* a = [UIAction actionWithTitle:c[1] image:nil identifier:nil handler:^(UIAction*) {
+            apply(c[0]);
+            [me refresh];
+        }];
+        BOOL on = [c[0] isEqualToString:value];
+        a.state = on ? UIMenuElementStateOn : UIMenuElementStateOff;
+        if (on) shown = c[1];
+        [actions addObject:a];
+    }
+    UIButton* b = makeButton(shown, @"chevron.up.chevron.down", NO);
+    UIButtonConfiguration* c = b.configuration;
+    c.imagePlacement = NSDirectionalRectEdgeTrailing;
+    c.baseBackgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+    c.baseForegroundColor = [value length] ? g.accent : UIColor.whiteColor;
+    b.configuration = c;
+    b.menu = [UIMenu menuWithTitle:hint children:actions];
+    b.showsMenuAsPrimaryAction = YES;
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[ name, b ]];
+    row.spacing = 12;
+    row.alignment = UIStackViewAlignmentCenter;
+    return row;
+}
+
+- (void)fillSettings:(OPGame*)g {
+    for (UIView* v in self.settingsPane.arrangedSubviews) [v removeFromSuperview];
+    UILabel* head = makeLabel(compact() ? 24 : 30, UIFontWeightHeavy, UIColor.whiteColor);
+    head.text = @"Settings";
+    [self.settingsPane addArrangedSubview:head];
+    __weak OPLauncher* me = self;
+    [self.settingsPane addArrangedSubview:[self settingRow:@"Resolution" choices:resolutionChoices() value:currentResolution()
+        hint:@"How many pixels the 3D scene is drawn with. Screen is the heaviest; 2× or 3× is much lighter." game:g
+        apply:^(NSString* v) { [NSUserDefaults.standardUserDefaults setObject:v forKey:kResKey]; [me updateResolution]; }]];
+    for (NSDictionary* d in opSettingDefs()) {
+        NSString* key = d[@"key"];
+        [self.settingsPane addArrangedSubview:[self settingRow:d[@"label"] choices:d[@"choices"] value:opSettingValue(key)
+            hint:d[@"hint"] game:g apply:^(NSString* v) { opSettingSet(key, v); }]];
+    }
+    UIButton* reset = makeButton(@"Reset all to Auto", @"arrow.counterclockwise", NO);
+    [reset addAction:[UIAction actionWithHandler:^(UIAction*) { opSettingsReset(); [me updateResolution]; [me refresh]; }]
+        forControlEvents:UIControlEventTouchUpInside];
+    [self.settingsPane addArrangedSubview:reset];
+    UILabel* foot = makeLabel(13, UIFontWeightRegular, [UIColor colorWithWhite:1 alpha:0.55]);
+    foot.text = @"Applied when you press Play. Auto leaves it to openpete.toml and the in-game menu.";
+    [self.settingsPane addArrangedSubview:foot];
 }
 @end
 
