@@ -1075,13 +1075,21 @@ typedef struct { uint32_t rgb; float u, v; } lcorner;
 /* Mod-texture census (OPENPETE_MODTEX_CENSUS=1, a harness variable): the
  * triangles the retained cache baked onto a mod-texture fold entry, and the
  * sector bakes a mod-textured face sent back to the CPU walk. One line at
- * exit (tn_modtex_census_print). */
+ * exit (tn_modtex_census_print). The same line set counts the texture-pack
+ * fold: the triangles of blended faces baked onto a pack entry, per blend
+ * class ((B+F)/2, B+F), and the face halves whose pack fold failed (a table
+ * or atlas overflow, or two triangles resolving to different files), each a
+ * sector sent back to the CPU walk. */
 static OP_ROLE_ATOMIC(unsigned long long) s_modtex_bake_tris, s_modtex_bake_claims;
+static OP_ROLE_ATOMIC(unsigned long long) s_pack_blend_tris[2], s_pack_bake_claims;
 
-/** @brief Prints the retained-cache mod-texture census at exit. */
+/** @brief Prints the retained-cache mod-texture and texture-pack fold census at exit. */
 static void tn_modtex_census_print(void) {
     fprintf(stderr, "[modtex] cache bake: tris=%llu claims=%llu\n",
             atomic_load(&s_modtex_bake_tris), atomic_load(&s_modtex_bake_claims));
+    fprintf(stderr, "[texpack] cache fold: alpha_tris=%llu add_tris=%llu claims=%llu\n",
+            atomic_load(&s_pack_blend_tris[0]), atomic_load(&s_pack_blend_tris[1]),
+            atomic_load(&s_pack_bake_claims));
 }
 
 /** @brief Brings the fold's mod-texture entries up to the registry once per walk and arms the census.
@@ -12882,14 +12890,47 @@ static uint32_t tgpu_col_hash(CPUState* cpu, const tscache_t* SC) {
     return h;
 }
 
+/** @brief Interns the texture-pack fold entry of one page-textured face half for its emitted triangles.
+ *
+ * Evaluates the draw-time per-triangle resolve and match at bake time, for
+ * the blend classes whose walked draw replaces: opaque, (B+F)/2 and B+F. A
+ * subtractive or quarter-additive half draws stock on the walk (the scene
+ * has no replacement pipe for those classes) and takes no entry. A blended
+ * entry draws on the face's blend arena with the file's own alpha
+ * (terrain_shade.glsl). The half is unbakeable when its triangles resolve
+ * to different files or the table or atlas overflows.
+ * @param m The half's material, textured, bpp 4, 8 or 16.
+ * @param ua The first triangle's corner U texels, in emit order.
+ * @param va The first triangle's corner V texels.
+ * @param ub The second triangle's corner U texels, or NULL for a GT3.
+ * @param vb The second triangle's corner V texels, or NULL for a GT3.
+ * @return 0 for no replacement, the entry id when both triangles agree, or
+ *         -1 when unbakeable. */
+static int tgpu_hdfold_pack(const tmat* m, const float* ua, const float* va,
+                            const float* ub, const float* vb)
+{
+    if (m->blend > 2) return 0;
+    const int a = openpete_native_hdfold_intern(m->tpx, m->tpy, m->clx, m->cly,
+                                                m->bpp, ua, va);
+    const int b = (a < 0 || !ub) ? a
+                : openpete_native_hdfold_intern(m->tpx, m->tpy, m->clx, m->cly, m->bpp, ub, vb);
+    if (b < 0 || a != b) {
+        atomic_fetch_add_explicit(&s_pack_bake_claims, 1u, memory_order_relaxed);
+        return -1;
+    }
+    if (a > 0 && m->blend)
+        atomic_fetch_add_explicit(&s_pack_blend_tris[m->blend - 1], ub ? 2u : 1u,
+                                  memory_order_relaxed);
+    return a;
+}
+
 /** @brief Interns the HD-fold replacement entry of one textured face half for its emitted triangles.
  *
- * Evaluates the draw-time per-triangle resolve and match at bake time. An
- * unbakeable half makes the sector claim back to the CPU walk: a blended
- * target (sub-runs draw those inline, in order), triangles resolving to
- * different files, or a table or atlas overflow. A mod-textured half (bpp
- * 32) always folds, onto its id's one entry, blended or not, and whether or
- * not @p fold is set: the fold is the only way the retained cache draws it.
+ * A page-textured half folds its texture-pack replacement when @p fold is
+ * set (tgpu_hdfold_pack); an unbakeable half makes the sector claim back to
+ * the CPU walk. A mod-textured half (bpp 32) always folds, onto its id's one
+ * entry, blended or not, and whether or not @p fold is set: the fold is the
+ * only way the retained cache draws it.
  * @param fold 1 when the bake folds pack replacements.
  * @param m The half's material.
  * @param ua The first triangle's corner U texels, in emit order.
@@ -12910,19 +12951,7 @@ static int tgpu_hdfold_face(int fold, const tmat* m,
         else atomic_fetch_add_explicit(&s_modtex_bake_claims, 1u, memory_order_relaxed);
         return e > 0 ? e : -1;
     }
-    if (!fold) return 0;
-    int a = openpete_native_hdfold_intern(m->tpx, m->tpy, m->clx, m->cly,
-                                          m->bpp, ua, va);
-    if (a < 0) return -1;
-    int b = a;
-    if (ub) {
-        b = openpete_native_hdfold_intern(m->tpx, m->tpy, m->clx, m->cly,
-                                          m->bpp, ub, vb);
-        if (b < 0) return -1;
-    }
-    if (a != b) return -1;
-    if (a > 0 && m->blend) return -1;
-    return a;
+    return fold ? tgpu_hdfold_pack(m, ua, va, ub, vb) : 0;
 }
 
 /* Set by a bake that took a scroll base out of a V the next scroll step

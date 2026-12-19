@@ -362,9 +362,14 @@ vec4 ter_stock_shade()
     if ((mat0 & (1u << 23)) == 0u)            /* untextured: plain gouraud */
         return vec4(col.rgb, ((mat0 >> 21) & 3u) == 1u ? 128.0 / 255.0 : 1.0);
     /* HD-fold replacement: a baked entry replaces the VRAM fetch (file-box
-     * mapping, alpha cut-out, the continuous pack-fog ramp), then the same
-     * PSX modulation. Pack entries exist only on opaque faces; a mod-
-     * texture entry (payload w > 0) may sit on any face (ter_modtex_shade). */
+     * mapping, alpha, the continuous pack-fog ramp), then the same PSX
+     * modulation. A pack entry on an opaque face cuts out below alpha 0.5
+     * and draws opaque; on a blended face ((B+F)/2 or B+F, the classes the
+     * bake folds) it keeps the file's alpha and drops only a texel below
+     * 1/255, the walked replacement draw's rule (hd_tex.frag): the dump
+     * writes an STP texel at alpha 128, which the alpha arena's SRC_ALPHA
+     * blend draws as (B+F)/2. A mod-texture entry (payload w > 0) may sit
+     * on any face (ter_modtex_shade). */
     if ((vHd & 0xFFFFu) != 0u && float(vHd & 0xFFFFu) <= g.hd_lad.z) {
         uint ei = ((vHd & 0xFFFFu) - 1u) * 4u;
         vec4 rect  = hd_ent[ei];
@@ -384,8 +389,10 @@ vec4 ter_stock_shade()
             hc = texelFetch(u_hdatlas, ivec2(arect.xy + t * arect.zw), 0);
         }
         if (fogB.w > 0.5) return ter_modtex_shade(hc, col, fogA, fogB);
-        if (hc.a < 0.5) return vec4(0.0);
-        if (NOTEX) return vec4(clamp(col.rgb, 0.0, 1.0), 1.0);
+        bool blended = ((mat0 >> 21) & 3u) != 0u;
+        if (hc.a < (blended ? 0.004 : 0.5)) return vec4(0.0);
+        float a = blended ? hc.a : 1.0;
+        if (NOTEX) return vec4(clamp(col.rgb, 0.0, 1.0), a);
         if ((vHd & 0x10000u) != 0u && g.hd_lad.x != 0.0) {
             float w = op_vz_from_depth(gl_FragCoord.z, DEPTH_REVERSED);
             float tt = clamp(w * g.hd_lad.x +
@@ -393,7 +400,7 @@ vec4 ter_stock_shade()
                              0.0, 1.0);
             hc.rgb = clamp(hc.rgb * mix(vec3(1.0), fogA.rgb, tt) + fogB.rgb * tt, 0.0, 1.0);
         }
-        return vec4(clamp(hc.rgb * col.rgb * (255.0 / 128.0), 0.0, 1.0), 1.0);
+        return vec4(clamp(hc.rgb * col.rgb * (255.0 / 128.0), 0.0, 1.0), a);
     }
     int tpx  = int(mat0 & 0x3FFu);
     int tpy  = int((mat0 >> 10) & 0x1FFu) + int(mat0 >> 31) * 512;   /* bit 31: auxiliary bank */
