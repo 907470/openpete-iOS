@@ -262,7 +262,9 @@ typedef struct {
  * the answer is not memoized. The chosen file is otherwise memoized per
  * identity key until the registry generation changes; a memo slot of an
  * older generation takes a new key, and a full probe window evicts its
- * first slot. Images decode on a
+ * first slot. A match the memo does not answer walks only the files the
+ * pack index groups under the identity's (thash, phash, bpp) and (phash,
+ * bpp), in pack order. Images decode on a
  * worker thread: a file not yet resident is queued at the front of the
  * decode queue and the call returns 0, so the draw uses the base texture
  * until the decode lands.

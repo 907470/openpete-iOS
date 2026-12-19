@@ -216,6 +216,7 @@ static int tp_src_enabled(int src) {
 
 static int tp_add_root_source(int r);
 static void tp_decode_prefetch_all(void);
+static void tp_ix_drop(void) OP_REQUIRES_CAP(s_reg_lock);
 static int s_seen_roots = 0; /* asset roots already turned into sources */
 
 /** @brief Fold mod toggles and newly registered asset roots into the pack state.
@@ -751,6 +752,9 @@ static void tp_repl_scan(void)
     tp_decode_quiesce();
     s_repl_active = 0;
     mod_cvec_clear(&s_pack);
+    reg_lock();
+    tp_ix_drop();
+    reg_unlock();
     tp_match_reset();
     mod_cvec_clear(&s_srcs);
     /* Precedence: --texpack-dir override > OPENPETE_TEXPACK_DIR env > the
@@ -1014,6 +1018,7 @@ void texture_pack_shutdown(void)
     mod_cvec_clear(&s_pack);
     reg_lock();
     tp_sprite_reset();
+    tp_ix_drop();
     s_match_scans = 0;
     reg_unlock();
     memset(s_served, 0, sizeof s_served);
@@ -1635,6 +1640,165 @@ static void tp_served_census_write(void) OP_REQUIRES_CAP(s_reg_lock)
     s_scensus = NULL;
 }
 
+/* ---- pack index ----------------------------------------------------------- */
+
+/* The pack's entry indices grouped by the fields a lookup tests before the
+ * box, so a match or an overlap test walks only the files that can serve
+ * the identity: a block file groups under (thash, phash, bpp), a sprite file
+ * under (phash, bpp), a symbolic file under its name. A group lists its
+ * entries in ascending pack index, the order the contest visits them. Groups
+ * whose 64-bit keys collide share one group, and every walker tests each
+ * field again, so a collision lengthens a walk and changes no answer. The
+ * index is built under the registry lock for the pack count it records and
+ * rebuilt when the count differs; tp_repl_scan and texture_pack_shutdown,
+ * which empty the pack, drop it. Without an index (an allocation failed) a
+ * walk visits the whole pack. */
+typedef struct { uint64_t key; int start, count; } tp_ix_group;
+static struct {
+    int *ent;            /* pack indices, by group, ascending within one */
+    tp_ix_group *tab;    /* open-addressed by key; slots a power of two */
+    size_t slots;
+    int built;           /* the pack count indexed; -1 when none was built */
+} s_ix OP_GUARDED_BY_CAP(s_reg_lock) = { NULL, NULL, 0, -1 };
+
+/** @brief Return the index group key of a block file's (thash, phash, bpp), a sprite file's (phash, bpp) or a symbolic file's name.
+ * @param form TP_FORM_BLOCK, TP_FORM_SPRITE or TP_FORM_SYMBOLIC.
+ * @param thash The upload hash; read for the block form only.
+ * @param phash The palette hash.
+ * @param bpp 4, 8 or 16.
+ * @param name The symbolic name; read for the symbolic form only.
+ * @return The key, nonzero. */
+static uint64_t tp_ix_key(int form, uint64_t thash, uint64_t phash, int bpp, const char *name)
+{
+    uint64_t k = form == TP_FORM_SYMBOLIC ? XXH3_64bits(name, strlen(name))
+               : (form == TP_FORM_BLOCK ? thash : 0u) ^ (phash * 0x9E3779B97F4A7C15ull) ^
+                 ((uint64_t)(uint32_t)bpp << 1);
+    k ^= (uint64_t)form * 0xC2B2AE3D27D4EB4Full;
+    return k ? k : 1u;
+}
+
+/** @brief Return the index group key of a pack entry.
+ * @param e The entry.
+ * @return The key. */
+static uint64_t tp_ix_key_of(const tp_pack_entry *e)
+{
+    return tp_ix_key(tp_form(e), e->thash, e->phash, e->bpp, e->name);
+}
+
+typedef struct { uint64_t key; int index; } tp_ix_pair;
+
+/** @brief Order two (key, pack index) pairs by key, then by index, for qsort.
+ * @param a A pair.
+ * @param b A pair.
+ * @return Negative, zero or positive. */
+static int tp_ix_pair_cmp(const void *a, const void *b)
+{
+    const tp_ix_pair *x = a, *y = b;
+    if (x->key != y->key) return x->key < y->key ? -1 : 1;
+    return (x->index > y->index) - (x->index < y->index);
+}
+
+/** @brief Free the pack index; the next walk rebuilds it. */
+static void tp_ix_drop(void) OP_REQUIRES_CAP(s_reg_lock)
+{
+    free(s_ix.ent);
+    free(s_ix.tab);
+    s_ix.ent = NULL; s_ix.tab = NULL; s_ix.slots = 0; s_ix.built = -1;
+}
+
+/** @brief Build the pack index for the current pack.
+ *
+ * Sorts (group key, pack index) pairs, lays each group's indices out
+ * contiguously, and enters each group in a table of at least twice as many
+ * slots as entries, so a lookup probes a short run. An allocation failure
+ * leaves no index, recorded as built for this pack count, so walks visit the
+ * whole pack until the count changes. */
+static void tp_ix_build(void) OP_REQUIRES_CAP(s_reg_lock)
+{
+    const int n = pack_count();
+    tp_ix_drop();
+    s_ix.built = n;
+    if (n <= 0) return;
+    size_t slots = 16;
+    while (slots < (size_t)n * 2u) slots *= 2u;
+    tp_ix_pair *pr = malloc((size_t)n * sizeof *pr);
+    int *ent = malloc((size_t)n * sizeof *ent);
+    tp_ix_group *tab = calloc(slots, sizeof *tab);
+    if (!pr || !ent || !tab) { free(pr); free(ent); free(tab); return; }
+    for (int i = 0; i < n; i++) pr[i] = (tp_ix_pair){ tp_ix_key_of(pack_at(i)), i };
+    qsort(pr, (size_t)n, sizeof *pr, tp_ix_pair_cmp);
+    for (int i = 0; i < n;) {
+        int j = i;
+        for (; j < n && pr[j].key == pr[i].key; j++) ent[j] = pr[j].index;
+        size_t s = (size_t)(pr[i].key * 0xff51afd7ed558ccdull >> 32) & (slots - 1);
+        while (tab[s].key) s = (s + 1) & (slots - 1);
+        tab[s] = (tp_ix_group){ pr[i].key, i, j - i };
+        i = j;
+    }
+    free(pr);
+    s_ix.ent = ent; s_ix.tab = tab; s_ix.slots = slots;
+}
+
+/** @brief Return the index group of a key, or NULL when no pack entry groups under it.
+ * @param key The group key.
+ * @return The group. */
+static const tp_ix_group *tp_ix_find(uint64_t key) OP_REQUIRES_CAP(s_reg_lock)
+{
+    size_t s = (size_t)(key * 0xff51afd7ed558ccdull >> 32) & (s_ix.slots - 1);
+    for (size_t p = 0; p < s_ix.slots; p++, s = (s + 1) & (s_ix.slots - 1)) {
+        if (s_ix.tab[s].key == key) return &s_ix.tab[s];
+        if (!s_ix.tab[s].key) return NULL;
+    }
+    return NULL;
+}
+
+/* A walk over the entries of at most two index groups, merged in ascending
+ * pack index, or over the whole pack when there is no index. */
+typedef struct {
+    const int *a, *b;    /* the groups' indices */
+    int na, nb, ia, ib;  /* their lengths and read positions */
+    int all;             /* 1: no index, the walk visits 0 .. pack_count()-1 */
+    int next;            /* the whole-pack walk's next index */
+} tp_ix_walk;
+
+/** @brief Open a walk over the pack entries grouped under two keys, building the index first when it is not current.
+ * @param w Receives the walk.
+ * @param ka A group key, or 0 for none.
+ * @param kb A group key, or 0 for none; a key equal to ka adds nothing. */
+static void tp_ix_open(tp_ix_walk *w, uint64_t ka, uint64_t kb) OP_REQUIRES_CAP(s_reg_lock)
+{
+    if (s_ix.built != pack_count()) tp_ix_build();
+    memset(w, 0, sizeof *w);
+    w->all = !s_ix.tab;
+    if (w->all) return;
+    const tp_ix_group *ga = ka ? tp_ix_find(ka) : NULL;
+    const tp_ix_group *gb = kb && kb != ka ? tp_ix_find(kb) : NULL;
+    if (ga) { w->a = s_ix.ent + ga->start; w->na = ga->count; }
+    if (gb) { w->b = s_ix.ent + gb->start; w->nb = gb->count; }
+}
+
+/** @brief Return a walk's next pack index, ascending, or -1 at its end.
+ * @param w The walk.
+ * @return The index. */
+static int tp_ix_next(tp_ix_walk *w)
+{
+    if (w->all) return w->next < pack_count() ? w->next++ : -1;
+    const int ha = w->ia < w->na ? w->a[w->ia] : -1;
+    const int hb = w->ib < w->nb ? w->b[w->ib] : -1;
+    if (ha >= 0 && (hb < 0 || ha < hb)) { w->ia++; return ha; }
+    if (hb >= 0) w->ib++;
+    return hb;
+}
+
+/** @brief Open a walk over the block files under an identity's (thash, phash, bpp) and the sprite files under its (phash, bpp).
+ * @param w Receives the walk.
+ * @param id The identity. */
+static void tp_ix_open_boxes(tp_ix_walk *w, const texture_pack_id *id) OP_REQUIRES_CAP(s_reg_lock)
+{
+    tp_ix_open(w, tp_ix_key(TP_FORM_BLOCK, id->thash, id->phash, id->bpp, NULL),
+               tp_ix_key(TP_FORM_SPRITE, 0u, id->phash, id->bpp, NULL));
+}
+
 /* ---- replacement lookup --------------------------------------------------- */
 
 /* A containing file's place in the contest; tp_rank_before orders two. */
@@ -1694,11 +1858,13 @@ static int tp_rank_before(const tp_rank *a, const tp_rank *b)
 
 /** @brief Return the index of the last enabled symbolic file named as the identity's asset, or -1.
  * @param id The identity. */
-static int tp_pick_symbolic(const texture_pack_id *id)
+static int tp_pick_symbolic(const texture_pack_id *id) OP_REQUIRES_CAP(s_reg_lock)
 {
     int ei = -1;
     if (!id->asset) return -1;
-    for (int i = 0; i < pack_count(); i++) {
+    tp_ix_walk w;
+    tp_ix_open(&w, tp_ix_key(TP_FORM_SYMBOLIC, 0u, 0u, 0, id->asset), 0u);
+    for (int i; (i = tp_ix_next(&w)) >= 0;) {
         const tp_pack_entry *pe = pack_at(i);
         if (pe->symbolic && tp_src_enabled(pe->src) && strcmp(pe->name, id->asset) == 0)
             ei = i;                             /* keep last = later source */
@@ -1721,7 +1887,9 @@ static int tp_pick_contest(const texture_pack_id *id, tp_upload_view *v) OP_REQU
 {
     int ei = -1, unknown = 0;
     tp_rank best = { 0, 0, 0, 0, 0 }, unk = best;
-    for (int i = 0; i < pack_count(); i++) {
+    tp_ix_walk w;
+    tp_ix_open_boxes(&w, id);
+    for (int i; (i = tp_ix_next(&w)) >= 0;) {
         const tp_pack_entry *e = pack_at(i);
         if (!tp_file_contains(e, id)) continue;
         const tp_rank r = tp_rank_of(e, i, id);
@@ -1842,13 +2010,12 @@ static int texture_pack_overlaps_locked(const texture_pack_id *id) OP_REQUIRES_C
     if (!s_repl_active) return 0;
     tp_upload_view v;
     tp_view_open(&v, id);
-    int hit = 0;
-    for (int i = 0; !hit && i < pack_count(); i++) {
+    int hit = tp_pick_symbolic(id) >= 0;
+    tp_ix_walk w;
+    tp_ix_open_boxes(&w, id);
+    for (int i; !hit && (i = tp_ix_next(&w)) >= 0;) {
         const tp_pack_entry *e = pack_at(i);
-        if (e->symbolic)
-            hit = tp_src_enabled(e->src) && id->asset && strcmp(e->name, id->asset) == 0;
-        else if (tp_file_touches(e, id))
-            hit = !e->sprite || tp_sprite_holds(&v, e) != 0;
+        if (tp_file_touches(e, id)) hit = !e->sprite || tp_sprite_holds(&v, e) != 0;
     }
     tp_view_close(&v);
     return hit;
