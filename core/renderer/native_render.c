@@ -15795,7 +15795,8 @@ static int tp_pack_fit(const psx_material* m, int cly,
  * TP_FOG_DELTA_FOGBIAS shifts the ramp by 8192/3840. Both offsets are
  * retargeted per texture through tp_pack_fit, with the global fog shift as
  * the fallback. The ramp and the fog shift are the composed scene's
- * (ps_pack_fog). Rung 0 leaves the identity transform.
+ * (ps_pack_fog). Rung 0 leaves the identity transform; a face with rung 0
+ * and no continuous model reads neither offset and runs no fit.
  * @param m Material.
  * @param cly Base CLUT row.
  * @param fog_delta The face's fog delta word (rung and TP_FOG_DELTA flags).
@@ -15817,13 +15818,18 @@ static void tp_pack_fog(const psx_material* m, int cly, int fog_delta,
     memset(pc->bN, 0, sizeof pc->bN);
     memset(pc->lad, 0, sizeof pc->lad);
 
+    const nr_pack_fog *pf = ps_pack_fog();
+    const int rung = fog_delta & TP_FOG_DELTA_RUNG;
+    const int cont = s_cont_en && (fog_delta & TP_FOG_DELTA_CONT) && pf->lad_on;
+    /* An unfogged face keeps the identity transforms, which read neither the
+     * fit nor the shift: the fit runs only for a face that reads it. */
+    if (rung == 0 && !cont) return;
+
     float fp[3], fq[3];
     int   fit = tp_pack_fit(m, cly, id, repl, pu0, pv0, fp, fq);
-    const nr_pack_fog *pf = ps_pack_fog();
     const float *fs = pf->shift_s, *fo = pf->shift_o;
     int   shift = fit ? 0 : pf->shift_on;
 
-    int rung = fog_delta & TP_FOG_DELTA_RUNG;
     if (rung > 0) {
         tp_fog_xform fx;
         tp_fog_affine(m->clut_x, cly, rung, m->bpp, &fx);
@@ -15835,7 +15841,7 @@ static void tp_pack_fog(const psx_material* m, int cly, int fog_delta,
         }
     }
 
-    if (s_cont_en && (fog_delta & TP_FOG_DELTA_CONT) && pf->lad_on) {
+    if (cont) {
         const float ts = pf->lad[0], tb = pf->lad[1];
         tp_fog_xform fN;
         tp_fog_affine(m->clut_x, cly, TP_FOG_DELTA_MAX, m->bpp, &fN);

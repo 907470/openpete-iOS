@@ -480,8 +480,11 @@ unsigned texture_pack_generation(void);
  * (fogged = a*pack + (p*b + (1-a)*q)) and pack-aware recolouring of
  * untextured geometry authored against the stock texels. Memoized per
  * (pixel buffer, phash), in one memo per VRAM image, until the registry
- * generation or that image's version changes; the memo and the fit run
- * under the registry lock.
+ * generation or that image's version changes; behind the memo, a content
+ * cache shared by both images answers any call whose inputs (the file, its
+ * box size, the VRAM halfwords and CLUT entries it reads) hash equal to an
+ * earlier fit's, until shutdown. The memo, the cache and the fit run under
+ * the registry lock.
  * @param id Resolved identity; its phash keys the memo.
  * @param repl Match result; supplies the pixels and the file box size.
  * @param tpage_x Texture page X in VRAM halfwords.

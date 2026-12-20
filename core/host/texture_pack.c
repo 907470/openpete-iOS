@@ -806,6 +806,7 @@ static uint64_t s_served[TP_FORMS];
 static void tp_sprite_cost_report(void) OP_REQUIRES_CAP(s_reg_lock);
 static void tp_served_census_write(void) OP_REQUIRES_CAP(s_reg_lock);
 static void tp_sprite_reset(void) OP_REQUIRES_CAP(s_reg_lock);
+static void tp_fitc_reset(void) OP_REQUIRES_CAP(s_reg_lock);
 /* Matches the memo did not answer, each a contest run; reported at shutdown. */
 static uint64_t s_match_scans OP_GUARDED_BY_CAP(s_reg_lock);
 /* The dump lock: the dump's clusters, index.tsv rows and files.
@@ -1019,6 +1020,7 @@ void texture_pack_shutdown(void)
     mod_cvec_clear(&s_pack);
     reg_lock();
     tp_sprite_reset();
+    tp_fitc_reset();
     tp_ix_drop();
     s_match_scans = 0;
     reg_unlock();
@@ -2130,7 +2132,7 @@ static tp_fit_slot s_fit[2][TP_FIT_SLOTS];   /* per VRAM image, as s_cache */
  * @param u Texel X within the page.
  * @param v Texel Y within the page.
  * @return The texel's 15-bit colour word. */
-static uint16_t tp_vram_texel(const uint16_t *vr, int tpage_x, int tpage_y,
+static inline uint16_t tp_vram_texel(const uint16_t *vr, int tpage_x, int tpage_y,
                               int clut_x, int clut_y, int bpp, int u, int v)
 {
     int row = (tpage_y + v) & 0x1FF;
@@ -2174,11 +2176,204 @@ static tp_fit_slot *tp_fit_probe(tp_fit_slot *memo, uint64_t key, uint32_t ver)
     return empty ? empty : stale;
 }
 
+/* Fits by the content of their inputs, shared by both VRAM images and kept
+ * for the session. The per-image memo above answers repeat calls within one
+ * generation and image version; every VRAM upload ends both, and a level
+ * load re-asks for every fit it had. An entry here answers any call whose
+ * inputs hash equal (tp_fit_content_key), so a texture fitted on one thread
+ * or before an upload is not regressed again. */
+typedef struct {
+    uint64_t ck;                         /* tp_fit_content_key; 0 = empty */
+    float p[3], q[3];
+    uint8_t state;                       /* 1 fit, 2 no-signal */
+} tp_fitc_slot;
+#define TP_FITC_SLOTS 4096
+static tp_fitc_slot s_fitc[TP_FITC_SLOTS] OP_GUARDED_BY_CAP(s_reg_lock);
+
+/** @brief Hash every input of the grade-fit regression into a nonzero key.
+ *
+ * The inputs are the replacement (its pixel pointer, which addresses one
+ * decode that stays unchanged until texture_pack_shutdown, and its size),
+ * the file box size, the VRAM halfwords the box's texels occupy row by row
+ * with the same wraps the regression applies, the box's texel phase within
+ * a halfword, and for 4 and 8 bpp the CLUT entries from (clut_x, clut_y).
+ * Calls with equal keys read equal inputs with 64-bit hash odds, whatever
+ * their page position, thread, VRAM image or generation.
+ * @param vr The VRAM image the regression reads.
+ * @param repl Match result.
+ * @param tpage_x Texture page X in VRAM halfwords.
+ * @param tpage_y Texture page Y in VRAM rows.
+ * @param clut_x CLUT X in VRAM halfwords.
+ * @param clut_y The base CLUT row.
+ * @param bpp 4, 8 or 16.
+ * @param pu0 File box origin U in page texels.
+ * @param pv0 File box origin V in page texels.
+ * @return The key. */
+static uint64_t tp_fit_content_key(const uint16_t *vr, const texture_pack_repl *repl,
+                                   int tpage_x, int tpage_y, int clut_x, int clut_y,
+                                   int bpp, int pu0, int pv0)
+{
+    const int sh = bpp == 16 ? 0 : bpp == 8 ? 1 : 2;
+    const int64_t head[6] = { bpp, pu0 & ((1 << sh) - 1), repl->box_w, repl->box_h, repl->w, repl->h };
+    XXH3_state_t st;
+    XXH3_64bits_reset(&st);
+    XXH3_64bits_update(&st, head, sizeof head);
+    XXH3_64bits_update(&st, &repl->pixels, sizeof repl->pixels);
+    const int c0 = tpage_x + (pu0 >> sh), c1 = tpage_x + ((pu0 + repl->box_w - 1) >> sh);
+    for (int ty = 0; ty < repl->box_h; ty++) {
+        const uint16_t *row = vr + (size_t)((tpage_y + pv0 + ty) & 0x1FF) * OPENPETE_VRAM_W;
+        if ((c0 & ~0x3FF) == (c1 & ~0x3FF))          /* the run does not wrap */
+            XXH3_64bits_update(&st, row + (c0 & 0x3FF), (size_t)(c1 - c0 + 1) * 2);
+        else
+            for (int c = c0; c <= c1; c++) XXH3_64bits_update(&st, row + (c & 0x3FF), 2);
+    }
+    if (bpp != 16)
+        XXH3_64bits_update(&st, vr + (size_t)clut_y * OPENPETE_VRAM_W + clut_x,
+                           (size_t)(bpp == 8 ? 256 : 16) * 2);
+    return XXH3_64bits_digest(&st) | 1u;
+}
+
+/** @brief Empty the content cache: its keys name pixel buffers that texture_pack_shutdown frees. */
+static void tp_fitc_reset(void) OP_REQUIRES_CAP(s_reg_lock)
+{
+    memset(s_fitc, 0, sizeof s_fitc);
+}
+
+/** @brief Return the content-cache slot holding a key, else the slot to fill: the first empty slot of its eight-slot window, else the window's first slot.
+ * @param ck A tp_fit_content_key key.
+ * @return The slot. */
+static tp_fitc_slot *tp_fitc_probe(uint64_t ck) OP_REQUIRES_CAP(s_reg_lock)
+{
+    const uint64_t base = ck >> 32;
+    tp_fitc_slot *empty = NULL;
+    for (int pr = 0; pr < 8; pr++) {
+        tp_fitc_slot *c = &s_fitc[(base + (uint64_t)pr) & (TP_FITC_SLOTS - 1)];
+        if (c->ck == ck) return c;
+        if (!c->ck && !empty) empty = c;
+    }
+    return empty ? empty : &s_fitc[base & (TP_FITC_SLOTS - 1)];
+}
+
+/* The regression's per-value conversions, tabulated: x = k/31 for a 5-bit
+ * stock channel, y = b/255 for a pack byte, and the replacement column of
+ * each of the first TP_FIT_HX_MAX file-box columns. Each entry is the value
+ * the expression it replaces computes, so the sums are bit-identical to
+ * evaluating it per texel. */
+#define TP_FIT_HX_MAX 4096
+static double s_fit_xs[32] OP_GUARDED_BY_CAP(s_reg_lock);
+static double s_fit_ys[256] OP_GUARDED_BY_CAP(s_reg_lock);
+static int    s_fit_tabs OP_GUARDED_BY_CAP(s_reg_lock);
+static int    s_fit_hx[TP_FIT_HX_MAX] OP_GUARDED_BY_CAP(s_reg_lock);
+
+/* One channel's regression sums: stock x, pack y, x*x and x*y. */
+typedef struct { double sx, sy, sxx, sxy; } tp_fit_sums;
+
+/** @brief Add one (stock, pack) pair to a channel's sums.
+ * @param s The channel's sums.
+ * @param x Stock value, 0..1.
+ * @param y Pack value, 0..1. */
+static inline void tp_fit_add(tp_fit_sums *s, double x, double y)
+{
+    s->sx += x; s->sy += y; s->sxx += x * x; s->sxy += x * y;
+}
+
+/** @brief Return the replacement column nearest the centre of file-box column tx.
+ * @param repl Match result.
+ * @param tx File-box column.
+ * @return The column. */
+static inline int tp_fit_col(const texture_pack_repl *repl, int tx)
+{
+    return (int)(((float)tx + 0.5f) * (float)repl->w / (float)repl->box_w);
+}
+
+/** @brief Solve one channel's least-squares affine pack = p*stock + q from its sums.
+ *
+ * A channel whose stock values are constant (denominator at most 1e-6)
+ * gets p = 1 and the mean offset.
+ * @param cnt The number of pairs, at least 64.
+ * @param s The channel's sums.
+ * @param p Receives the slope.
+ * @param q Receives the offset. */
+static void tp_fit_solve(int cnt, const tp_fit_sums *s, float *p, float *q)
+{
+    double den = cnt * s->sxx - s->sx * s->sx;
+    if (den > 1e-6) {
+        double a = (cnt * s->sxy - s->sx * s->sy) / den;
+        *p = (float)a;
+        *q = (float)((s->sy - a * s->sx) / cnt);
+    } else {                                     /* flat stock: offset model */
+        *p = 1.0f;
+        *q = (float)((s->sy - s->sx) / cnt);
+    }
+}
+
+/** @brief Run the per-texel grade-fit regression over a file box; the caller holds the registry lock.
+ *
+ * Each texel of the box reads its stock word (tp_vram_texel) and the
+ * replacement pixel nearest the texel centre; a 0x0000 word and a pixel
+ * with alpha below 128 are skipped. The conversions come from tables
+ * (s_fit_xs, s_fit_ys, s_fit_hx) filled with the expressions they replace,
+ * and each channel's sums accumulate in raster order, so the result is
+ * bit-identical to converting per texel. Columns past TP_FIT_HX_MAX compute
+ * their replacement column per texel.
+ * @param vr The VRAM image to read.
+ * @param repl Match result.
+ * @param tpage_x Texture page X in VRAM halfwords.
+ * @param tpage_y Texture page Y in VRAM rows.
+ * @param clut_x CLUT X in VRAM halfwords.
+ * @param clut_y The base CLUT row.
+ * @param bpp 4, 8 or 16.
+ * @param pu0 File box origin U in page texels.
+ * @param pv0 File box origin V in page texels.
+ * @param p Receives the per-channel slope on a fit.
+ * @param q Receives the per-channel offset on a fit.
+ * @return 1 on a fit from at least 64 pairs, else 0. */
+static int tp_fit_regress(const uint16_t *vr, const texture_pack_repl *repl, int tpage_x,
+                          int tpage_y, int clut_x, int clut_y, int bpp, int pu0, int pv0,
+                          float p[3], float q[3]) OP_REQUIRES_CAP(s_reg_lock)
+{
+    if (!s_fit_tabs) {
+        for (int k = 0; k < 32; k++) s_fit_xs[k] = (double)k / 31.0;
+        for (int b = 0; b < 256; b++) s_fit_ys[b] = (double)b / 255.0;
+        s_fit_tabs = 1;
+    }
+    const int ntab = repl->box_w < TP_FIT_HX_MAX ? repl->box_w : TP_FIT_HX_MAX;
+    for (int tx = 0; tx < ntab; tx++) s_fit_hx[tx] = tp_fit_col(repl, tx);
+    /* Three named accumulators rather than an array indexed per channel:
+     * the compiler keeps them in registers, and the additions are the same. */
+    tp_fit_sums r = {0}, g = {0}, b = {0};
+    int cnt = 0;
+    for (int ty = 0; ty < repl->box_h; ty++) {
+        const int v = pv0 + ty;
+        const int hy = (int)(((float)ty + 0.5f) * (float)repl->h / (float)repl->box_h);
+        const unsigned char *hrow = repl->pixels + (size_t)hy * repl->w * 4;
+        for (int tx = 0; tx < repl->box_w; tx++) {
+            const uint16_t word = tp_vram_texel(vr, tpage_x, tpage_y, clut_x, clut_y,
+                                                bpp, pu0 + tx, v);
+            if (word == 0) continue;                 /* transparency sentinel */
+            const int hx = tx < ntab ? s_fit_hx[tx] : tp_fit_col(repl, tx);
+            const unsigned char *hp = hrow + (size_t)hx * 4;
+            if (hp[3] < 128) continue;               /* pack cut this texel out */
+            tp_fit_add(&r, s_fit_xs[word & 0x1F], s_fit_ys[hp[0]]);
+            tp_fit_add(&g, s_fit_xs[(word >> 5) & 0x1F], s_fit_ys[hp[1]]);
+            tp_fit_add(&b, s_fit_xs[(word >> 10) & 0x1F], s_fit_ys[hp[2]]);
+            cnt++;
+        }
+    }
+    if (cnt < 64) return 0;
+    tp_fit_solve(cnt, &r, &p[0], &q[0]);
+    tp_fit_solve(cnt, &g, &p[1], &q[1]);
+    tp_fit_solve(cnt, &b, &p[2], &q[2]);
+    return 1;
+}
+
 /** @brief Body of texture_pack_grade_fit; the caller holds the registry lock.
  *
  * Looks the key (pixel buffer, phash) up in the calling thread's VRAM
- * image's fit memo (tp_fit_probe), and on a miss runs the per-texel
- * regression over the file box and stores the result in the probed slot.
+ * image's fit memo (tp_fit_probe). On a miss the content cache answers a
+ * call whose inputs were fitted before (tp_fit_content_key); otherwise the
+ * regression runs (tp_fit_regress) and fills the content cache. Either way
+ * the result is stored in the probed memo slot.
  * @param id Resolved identity.
  * @param repl Match result.
  * @param tpage_x Texture page X in VRAM halfwords.
@@ -2194,6 +2389,7 @@ static tp_fit_slot *tp_fit_probe(tp_fit_slot *memo, uint64_t key, uint32_t ver)
 static int texture_pack_grade_fit_locked(const texture_pack_id *id, const texture_pack_repl *repl,
                                          int tpage_x, int tpage_y, int clut_x, int clut_y,
                                          int bpp, int pu0, int pv0, float p[3], float q[3])
+    OP_REQUIRES_CAP(s_reg_lock)
 {
     if (!repl->pixels || repl->box_w <= 0 || repl->box_h <= 0) return 0;
     uint64_t key = (uint64_t)(uintptr_t)repl->pixels
@@ -2209,43 +2405,19 @@ static int texture_pack_grade_fit_locked(const texture_pack_id *id, const textur
     }
     const uint16_t *vr = openpete_vram_read();
     if (!vr) return 0;
-    /* Cache miss: the per-texel regression below is the expensive path, and
-     * a level's worth of first-use fits lands in one tick. */
+    /* Memo miss: the content cache, then the regression, which a level's
+     * worth of first-use fits runs in one tick. */
     OP_PROF_ACCUM_SCOPE("tex.gradefit");
-    double sx[3] = {0}, sy[3] = {0}, sxx[3] = {0}, sxy[3] = {0};
-    int cnt = 0;
-    for (int ty = 0; ty < repl->box_h; ty++) {
-        int v = pv0 + ty;
-        int hy = (int)(((float)ty + 0.5f) * (float)repl->h / (float)repl->box_h);
-        for (int tx = 0; tx < repl->box_w; tx++) {
-            uint16_t word = tp_vram_texel(vr, tpage_x, tpage_y, clut_x, clut_y,
-                                          bpp, pu0 + tx, v);
-            if (word == 0) continue;                 /* transparency sentinel */
-            int hx = (int)(((float)tx + 0.5f) * (float)repl->w / (float)repl->box_w);
-            const unsigned char *hp = repl->pixels + ((size_t)hy * repl->w + hx) * 4;
-            if (hp[3] < 128) continue;               /* pack cut this texel out */
-            for (int c = 0; c < 3; c++) {
-                double x = (double)((word >> (c * 5)) & 0x1F) / 31.0;
-                double y = (double)hp[c] / 255.0;
-                sx[c] += x; sy[c] += y; sxx[c] += x * x; sxy[c] += x * y;
-            }
-            cnt++;
-        }
+    const uint64_t ck = tp_fit_content_key(vr, repl, tpage_x, tpage_y, clut_x, clut_y, bpp, pu0, pv0);
+    tp_fitc_slot *cs = tp_fitc_probe(ck);
+    if (cs->ck != ck) {
+        float fp[3], fq[3];
+        cs->ck = ck;
+        cs->state = tp_fit_regress(vr, repl, tpage_x, tpage_y, clut_x, clut_y, bpp, pu0, pv0, fp, fq) ? 1 : 2;
+        if (cs->state == 1) for (int c = 0; c < 3; c++) { cs->p[c] = fp[c]; cs->q[c] = fq[c]; }
     }
-    int ok = cnt >= 64;
-    if (ok) {
-        for (int c = 0; c < 3; c++) {
-            double den = cnt * sxx[c] - sx[c] * sx[c];
-            if (den > 1e-6) {
-                double a = (cnt * sxy[c] - sx[c] * sy[c]) / den;
-                p[c] = (float)a;
-                q[c] = (float)((sy[c] - a * sx[c]) / cnt);
-            } else {                                 /* flat stock: offset model */
-                p[c] = 1.0f;
-                q[c] = (float)((sy[c] - sx[c]) / cnt);
-            }
-        }
-    }
+    const int ok = cs->state == 1;
+    if (ok) for (int c = 0; c < 3; c++) { p[c] = cs->p[c]; q[c] = cs->q[c]; }
     if (sl) {
         sl->key = key; sl->gen = s_gen; sl->ver = ver; sl->state = ok ? 1 : 2;
         if (ok) for (int c = 0; c < 3; c++) { sl->p[c] = p[c]; sl->q[c] = q[c]; }
