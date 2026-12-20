@@ -1164,8 +1164,11 @@ void texture_pack_on_clear(int x, int y, int w, int h) { reg_lock(); texture_pac
  *
  * Appends an annotation (dropped silently at TP_MAX_ANNOT) that keeps the
  * name pointer. Every live entry with exactly this rect supplies the hash
- * and takes the name; with none live the annotation stays armed for the
- * next upload on the rect. Logs which case applied to stderr. */
+ * and takes the name, and s_gen steps, since a named entry resolves to
+ * another identity (its asset) and the resolve cache and match memo hold
+ * answers of the unnamed one; with none live the annotation stays armed for
+ * the next upload on the rect, whose s_gen step covers the binding. Logs
+ * which case applied to stderr. */
 static void texture_pack_annotate_locked(int x, int y, int w, int h, const char *name) {
     if (s_annot_n >= TP_MAX_ANNOT) return;
     tp_annot *a = &s_annot[s_annot_n++];
@@ -1180,6 +1183,7 @@ static void texture_pack_annotate_locked(int x, int y, int w, int h, const char 
             e->asset = name;
         }
     }
+    if (a->thash) s_gen++;   /* the resolve cache and match memo hold the unnamed identity */
     if (a->thash)
         fprintf(stderr, "[texpack] annotate %s: bound to thash=%016llx "
                 "(%d,%d %dx%d, live entry)\n", name,
