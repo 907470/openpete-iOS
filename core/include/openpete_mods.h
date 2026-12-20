@@ -644,6 +644,11 @@ typedef struct {
     int entered;         /* openpete_mod_entry has run (deferred-entry
                           * load-all: boot-disabled mods enter on first
                           * enable) */
+    int boot_on;         /* in the boot enabled set (config, --mods or
+                          * enabled.txt) */
+    unsigned toggles;    /* live toggles applied this session */
+    unsigned last_toggle_tick; /* canonical tick of the last live toggle;
+                                * meaningful when toggles > 0 */
     int sim_mutative;    /* effective verdict: does the mod write guest
                           * RAM? Declared, or derived by the engine. */
     int has_ui;          /* a UI section (register_ui / section descriptor)

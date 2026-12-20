@@ -1428,6 +1428,35 @@ else
     bad "bundle ${lw_bundle:-missing}: ${lw_check:-no check} (see $WORK/linkwalk.log)"
 fi
 
+# ── 15d. a bug-report bundle names a mod toggled off before the press ────
+# hello-anchor boots enabled and is live-toggled off at tick 100; the
+# bundle at feed key 200 lists it enabled=0 (not running at the press)
+# with boot=1 entered=1 toggles=1 last_toggle_tick=100, so a reader can
+# tell a mod that ran earlier in the session from one that never ran.
+say "bug-report bundle: a mod toggled off before the press is listed as entered"
+fixture "$WORK/togglebundle" hello-anchor
+TB_ROOT="$(op_sandbox_run_root)"
+PG_CAPTURE_ENV=("OPENPETE_SANDBOX=$TB_ROOT" "OPENPETE_CARD_DIR=$TB_ROOT/cards" OPENPETE_BUGREPORT_AT=200
+                OPENPETE_BUGREPORT_NOTE=0 OPENPETE_MODS_TOGGLE=100:hello-anchor:0)
+run_game "$WORK/togglebundle" 230 > "$WORK/togglebundle.log" 2>&1
+unset PG_CAPTURE_ENV
+tb_bundle="$(compgen -G "$TB_ROOT/data/openpete/bugreports/bug-*.zip" | head -n 1)"
+tb_line="$(python3 - "$tb_bundle" <<'PYEOF' 2>&1
+import sys, zipfile
+for line in zipfile.ZipFile(sys.argv[1]).read("mods.txt").decode().splitlines():
+    if line.startswith("hello-anchor "):
+        print(line)
+PYEOF
+)"
+if [ -n "$tb_bundle" ] &&
+   grep -q "live toggle: hello-anchor DISABLED (tick 100)" "$WORK/togglebundle.log" &&
+   printf '%s\n' "$tb_line" | grep -q " enabled=0 " &&
+   printf '%s\n' "$tb_line" | grep -qE " boot=1 entered=1 toggles=1 last_toggle_tick=100$"; then
+    ok "mods.txt: $tb_line"
+else
+    bad "bundle ${tb_bundle:-missing}: mods.txt row '${tb_line:-none}' (see $WORK/togglebundle.log)"
+fi
+
 # ── 16. live modset toggle: tick-boundary disable/enable ────────────────
 # hello-anchor's CameraUpdate hook is scheduled off at canonical tick
 # 2200 and back on at 3300 (OPENPETE_MODS_TOGGLE); the per-mod timer
