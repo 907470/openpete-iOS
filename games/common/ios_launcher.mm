@@ -1094,6 +1094,7 @@ static NSString* currentResolution(void) {
     b.configuration = c;
     b.menu = [UIMenu menuWithTitle:hint children:actions];
     b.showsMenuAsPrimaryAction = YES;
+    [b.widthAnchor constraintEqualToConstant:compact() ? 168 : 200].active = YES;   // one column of equal buttons
     UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[ name, b ]];
     row.spacing = 12;
     row.alignment = UIStackViewAlignmentCenter;
@@ -1115,6 +1116,11 @@ static NSString* currentResolution(void) {
             hint:d[@"hint"] game:g apply:^(NSString* v) { opSettingSet(key, v); }]];
     }
     UIButton* reset = makeButton(@"Reset all to Auto", @"arrow.counterclockwise", NO);
+    UIButtonConfiguration* rc = reset.configuration;
+    rc.baseBackgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+    rc.baseForegroundColor = g.accent;
+    reset.configuration = rc;
+    reset.tintColor = g.accent;
     [reset addAction:[UIAction actionWithHandler:^(UIAction*) { opSettingsReset(); [me updateResolution]; [me refresh]; }]
         forControlEvents:UIControlEventTouchUpInside];
     [self.settingsPane addArrangedSubview:reset];
