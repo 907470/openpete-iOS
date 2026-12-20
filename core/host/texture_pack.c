@@ -69,7 +69,8 @@ static void reg_unlock(void) OP_RELEASE_CAP(s_reg_lock) OP_NO_THREAD_SAFETY_ANAL
 
 #define TP_MAX_ENTRIES   4096
 #define TP_MAX_ANNOT     128
-#define TP_RESOLVE_SLOTS 4096   /* open-addressed resolve cache (power of 2) */
+#define TP_RESOLVE_SLOTS 4096   /* direct-mapped resolve cache (power of 2) */
+#define TP_QUERY_N       9      /* tpage x, y, clut x, y, bpp, u0, v0, u1, v1 */
 
 typedef struct {
     int      alive;
@@ -86,7 +87,7 @@ typedef struct {
 } tp_annot;
 
 typedef struct {                /* resolve cache slot */
-    uint64_t key;               /* packed material+box; 0 = empty */
+    int      q[TP_QUERY_N];     /* the query (tp_resolve_index); bpp 0 = empty */
     uint32_t gen;
     uint32_t ver;               /* VRAM image version (openpete_vram_read_view) */
     texture_pack_id id;
@@ -1228,11 +1229,41 @@ int texture_pack_query_box(float u0, float v0, float u1, float v1, int unread_ax
     return drop;
 }
 
+/** @brief Return the 64-bit finalizer of MurmurHash3, a bijection whose every output bit depends on every input bit.
+ * @param h The value.
+ * @return The mixed value. */
+static uint64_t tp_mix64(uint64_t h)
+{
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdull;
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ull;
+    h ^= h >> 33;
+    return h;
+}
+
+/** @brief Return the resolve cache slot of a query.
+ *
+ * Each field enters as 16 bits and the two words are mixed through
+ * tp_mix64, so queries that differ in any field spread over the slots;
+ * the slot's stored query decides a hit, never the index.
+ * @param q The query: tpage x, y, clut x, y, bpp, u0, v0, u1, v1.
+ * @return The slot index, below TP_RESOLVE_SLOTS. */
+static unsigned tp_resolve_index(const int q[TP_QUERY_N])
+{
+    const uint64_t a = (uint64_t)(uint16_t)q[0] | (uint64_t)(uint16_t)q[1] << 16 |
+                       (uint64_t)(uint16_t)q[2] << 32 | (uint64_t)(uint16_t)q[3] << 48;
+    const uint64_t b = (uint64_t)(uint16_t)q[4] | (uint64_t)(uint16_t)q[5] << 16 |
+                       (uint64_t)(uint16_t)q[6] << 32 | (uint64_t)(uint16_t)q[7] << 48;
+    return (unsigned)(tp_mix64(a ^ tp_mix64(b ^ (uint16_t)q[8])) & (TP_RESOLVE_SLOTS - 1));
+}
+
 /** @brief Body of texture_pack_resolve; the caller holds the registry lock.
  *
  * Returns 0 before init or for an inverted box. Otherwise it looks up a
- * direct-mapped slot of the calling thread's VRAM image's cache, keyed on
- * the packed material and box, valid for the current s_gen and image
+ * direct-mapped slot of the calling thread's VRAM image's cache
+ * (tp_resolve_index); the slot answers when its stored query equals this
+ * one field for field and it was filled at the current s_gen and image
  * version, including negative results. On a miss it maps the box
  * to VRAM halfword columns by bpp, finds a live entry containing them
  * (tp_cover), and fills out from that entry's hash, the CLUT hash and the
@@ -1242,23 +1273,19 @@ static int texture_pack_resolve_locked(int tpage_x, int tpage_y, int clut_x, int
                          texture_pack_id *out) {
     if (!s_inited || u1 < u0 || v1 < v0) return 0;
     tp_poll_modset();
-    /* Cache key: material + box XOR-folded into one word. The fields
-     * overlap, so distinct inputs can share a key; a slot hit compares the
-     * key and the generation only. */
-    uint64_t key = ((uint64_t)(uint16_t)tpage_x << 48) ^ ((uint64_t)(uint16_t)tpage_y << 32) ^
-                   ((uint64_t)(uint16_t)clut_x  << 16) ^  (uint64_t)(uint16_t)clut_y ^
-                   ((uint64_t)(uint8_t)bpp << 56) ^
-                   ((uint64_t)(uint8_t)u0 << 8) ^ ((uint64_t)(uint8_t)v0 << 16) ^
-                   ((uint64_t)(uint8_t)(u1 - u0) << 24) ^ ((uint64_t)(uint8_t)(v1 - v0) << 40);
-    if (!key) key = 1;
+    /* The query is the key, compared whole: a key folded into one word
+     * shares bits between fields (CLUT x against box v0), and two boxes of
+     * one page whose CLUTs sit in step with their rows would read each
+     * other's identity. */
+    const int q[TP_QUERY_N] = { tpage_x, tpage_y, clut_x, clut_y, bpp, u0, v0, u1, v1 };
     uint32_t ver;
     const int view = openpete_vram_read_view(&ver);
-    tp_slot *sl = &s_cache[view][(key * 0x9E3779B97F4A7C15ull >> 32) & (TP_RESOLVE_SLOTS - 1)];
-    if (sl->key == key && sl->gen == s_gen && sl->ver == ver) {
+    tp_slot *sl = &s_cache[view][tp_resolve_index(q)];
+    if (memcmp(sl->q, q, sizeof q) == 0 && sl->gen == s_gen && sl->ver == ver) {
         if (!sl->hit) return 0;
         *out = sl->id; return 1;
     }
-    sl->key = key; sl->gen = s_gen; sl->ver = ver; sl->hit = 0;
+    memcpy(sl->q, q, sizeof q); sl->gen = s_gen; sl->ver = ver; sl->hit = 0;
 
     /* The VRAM columns the texel box occupies depend on bpp packing. */
     int px0 = tpage_x, px1 = tpage_x;
@@ -1294,19 +1321,6 @@ int texture_pack_resolve(int tpage_x, int tpage_y, int clut_x, int clut_y,
 
 
 /* ---- identity key (shared: census + replacement lookup) ------------------- */
-
-/** @brief Return the 64-bit finalizer of MurmurHash3, a bijection whose every output bit depends on every input bit.
- * @param h The value.
- * @return The mixed value. */
-static uint64_t tp_mix64(uint64_t h)
-{
-    h ^= h >> 33;
-    h *= 0xff51afd7ed558ccdull;
-    h ^= h >> 33;
-    h *= 0xc4ceb9fe1a85ec53ull;
-    h ^= h >> 33;
-    return h;
-}
 
 /** @brief Hash thash, phash, box, bpp and the dropped axes into a nonzero identity key.
  *
