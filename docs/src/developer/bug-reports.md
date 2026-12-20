@@ -568,7 +568,7 @@ path is not in the bundle, and a replay without it is refused with
 The verdict line on stderr:
 
 ```
-bug-report-replay: IDENTICAL rows=N sections=equal [beyond=K/B] [replay-fatal=...] labels=L taint=T [vram-differs=...]
+bug-report-replay: IDENTICAL rows=N sections=equal [beyond=K/B] [replay-fatal=...] labels=L taint=T [vram-differs=...] [texture-registry-differs=...]
 bug-report-replay: IDENTICAL rows=N sections=skipped fatal=hang recurred=no beyond=K/B [replay-fatal=...] labels=L taint=T
 bug-report-replay: REPRODUCED rows=N matched=N fatal=hang replay-fatal=hang tick=T hang-at=0xA hang-kind=K labels=L taint=T
 bug-report-replay: DIVERGED tick=F region=R|fatal section=S rows=N matched=M [fatal=...] [beyond=...] [replay-fatal=...] labels=L taint=T
@@ -602,10 +602,13 @@ status.
 A run that ends before the press frame (for a fatal bundle, `last hash
 row`) after comparing equal rows reports DIVERGED in the VACUOUS form,
 `section=not-reached` when a row differed first. A DIVERGED line is followed by a
-`sections differing:` line naming every press-state section that differs. VRAM is not
-gameplay state: a VRAM difference is printed (`vram-differs=` on
-IDENTICAL, a `vram differs (not counted)` line on DIVERGED) and does not
-make the verdict DIVERGED. `taint` counts the events since the anchor that
+`sections differing:` line naming every press-state section that differs. VRAM and
+the texture-pack registry are not gameplay state: the registry records VRAM
+uploads only while the native renderer is up, so its size follows the
+run's presentation (a windowed recording replayed headless differs). A
+difference in either is printed (`vram-differs=` or
+`texture-registry-differs=` on IDENTICAL, a `<section> differs (not
+counted)` line on DIVERGED) and does not make the verdict DIVERGED. `taint` counts the events since the anchor that
 a replay cannot reproduce.
 
 `tests/harness/check_bugreport_replay.sh` (ctest `bugreport_replay`)
