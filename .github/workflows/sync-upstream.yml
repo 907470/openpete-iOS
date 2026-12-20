@@ -1,0 +1,59 @@
+name: Sync from upstream (Tyscorp/openpete)
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      upstream_branch:
+        description: Branch of Tyscorp/openpete to merge
+        default: master
+      target_branch:
+        description: Branch of this repo to merge into and push
+        default: master
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM_BRANCH: ${{ inputs.upstream_branch || 'master' }}
+      TARGET_BRANCH: ${{ inputs.target_branch || 'master' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.target_branch || 'master' }}
+          # GITHUB_TOKEN cannot push changes to .github/workflows. If upstream touches
+          # them, add a PAT with repo + workflow scope as the secret SYNC_TOKEN.
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Set git identity
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/Tyscorp/openpete.git
+          git fetch upstream --prune --tags
+
+      - name: Merge upstream into target
+        run: |
+          git checkout "$TARGET_BRANCH"
+          if ! git merge --no-edit "upstream/$UPSTREAM_BRANCH"; then
+            echo "::error::Merge of upstream/$UPSTREAM_BRANCH into $TARGET_BRANCH hit conflicts"
+            echo "--- Conflicted files ---"
+            git diff --name-only --diff-filter=U
+            echo "--- git status ---"
+            git status
+            echo "--- git diff ---"
+            git diff
+            git merge --abort
+            exit 1
+          fi
+
+      - name: Push
+        run: git push origin "HEAD:refs/heads/$TARGET_BRANCH"
