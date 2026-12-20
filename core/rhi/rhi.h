@@ -3128,6 +3128,17 @@ void rhi_texture_set_filter_linear(rhi_device *dev, rhi_texture *tex);
  * @param height Height in pixels.
  * @return The render target, or NULL on failure. */
 rhi_texture *rhi_create_render_target(rhi_device *dev, uint32_t width, uint32_t height);
+/** @brief Create a render target as rhi_create_render_target does whose colour image also has an sRGB-format view, bound with rhi_bind_vram2_srgb.
+ *
+ * The image is created format-mutable between the internal format and its
+ * sRGB sibling; rendering, readback and rhi_bind_vram see the internal
+ * format unchanged. A shader fetching through the sRGB view receives each
+ * texel decoded to linear light by the sampler.
+ * @param dev Device the target is created on.
+ * @param width Width in pixels.
+ * @param height Height in pixels.
+ * @return The render target, or NULL on failure. */
+rhi_texture *rhi_create_render_target_srgb_view(rhi_device *dev, uint32_t width, uint32_t height);
 /** @brief Create a render target of a given colour format, drawn into with rhi_begin_render_target by pipelines whose color_format is that format.
  *
  * RHI_COLOR_FORMAT_SCENE makes the target rhi_create_render_target makes.
@@ -3488,6 +3499,14 @@ void rhi_bind_vram(rhi_device *dev, rhi_texture *tex);
  * @param dev Device whose current frame records the bind.
  * @param tex Texture whose descriptor set is bound. */
 void rhi_bind_vram2(rhi_device *dev, rhi_texture *tex);
+/** @brief Bind a texture's sRGB-view descriptor set at set 1 of a uses_vram2 pipeline.
+ *
+ * The texture comes from rhi_create_render_target_srgb_view; one without
+ * the view binds nothing. Call after rhi_bind_pipeline. Does nothing outside
+ * an active frame.
+ * @param dev Device whose current frame records the bind.
+ * @param tex Texture whose sRGB-view set is bound. */
+void rhi_bind_vram2_srgb(rhi_device *dev, rhi_texture *tex);
 /** @brief Bind the sampled depth of `depth_rt` (binding 0) and `tex` (binding 1) as a two-sampler pair set at `set`.
  *
  * This is the pair layout of the actor key image's set (key depth, owner

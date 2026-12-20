@@ -10040,8 +10040,9 @@ static void ensure_frozen_tex(void)
 
 /** @brief Create or resize native_rtt at the size rr_held_plan names, stepping the plan down on an allocation failure.
  *
- * Without a held plan the size is the reference size. Waits idle on a
- * change, so it runs outside a frame. */
+ * Without a held plan the size is the reference size. The target carries
+ * an sRGB view, which the --resolution resample's filtered taps fetch
+ * through. Waits idle on a change, so it runs outside a frame. */
 static void ensure_native_rtt_size(void)
 {
     openpete_render_res_plan_t *p = rr_held_plan();
@@ -10049,12 +10050,12 @@ static void ensure_native_rtt_size(void)
     if (s_nr.native_rtt && s_nr.rtt_w == w && s_nr.rtt_h == h) return;
     rhi_wait_idle(s_nr.dev);
     if (s_nr.native_rtt) { rhi_destroy_texture(s_nr.dev, s_nr.native_rtt); s_nr.native_rtt = NULL; }
-    s_nr.native_rtt = rhi_create_render_target(s_nr.dev, (uint32_t)w, (uint32_t)h);
+    s_nr.native_rtt = rhi_create_render_target_srgb_view(s_nr.dev, (uint32_t)w, (uint32_t)h);
     while (!s_nr.native_rtt && p && openpete_render_res_step_down(p, s_nr.disp_w, s_nr.clip_h)) {
         if (p->bw == w && p->bh == h) continue;   /* an s step leaves B as it is */
         OPL_INFO_F("native", "resolution: base %dx%d did not allocate; stepping to %dx%d", w, h, p->bw, p->bh);
         w = p->bw; h = p->bh;
-        s_nr.native_rtt = rhi_create_render_target(s_nr.dev, (uint32_t)w, (uint32_t)h);
+        s_nr.native_rtt = rhi_create_render_target_srgb_view(s_nr.dev, (uint32_t)w, (uint32_t)h);
     }
     s_nr.rtt_w = w; s_nr.rtt_h = h;
     if (s_nr.native_rtt)
@@ -23275,7 +23276,7 @@ static int rr_pipe_ready(void)
         .vert_spv = "psx_sample.vert.spv",
         .frag_spv = "render_res.frag.spv",
         .blend = RHI_BLEND_NONE, .depth_test = false,
-        .uses_vram = true, .push_const_size = (uint32_t)sizeof(rr_push_t),
+        .uses_vram = true, .uses_vram2 = true, .push_const_size = (uint32_t)sizeof(rr_push_t),
     };
     rhi_pipe_site_visit(RHI_PIPE_SITE_BUILTIN_LAZY, 1);
     s_rr.pipe = rhi_create_pipeline(s_nr.dev, &d);
@@ -23301,8 +23302,12 @@ static float rr_shift(void)
 }
 
 /** @brief Draw B's source rect into the open pass through render_res.frag.
+ *
+ * The base binds twice: its own view at set 0 for the whole-texel fetches
+ * written unconverted and the integer box, and its sRGB view at set 1,
+ * which the filtered taps fetch already decoded to linear light.
  * @param p The plan: source rect, destination rect and per-axis filters.
- * @param src The base image. */
+ * @param src The base image, made by rhi_create_render_target_srgb_view. */
 static void rr_resample(const openpete_render_res_plan_t *p, rhi_texture *src)
 {
     const float sh = rr_shift();
@@ -23314,6 +23319,7 @@ static void rr_resample(const openpete_render_res_plan_t *p, rhi_texture *src)
     rhi_gpu_zone_begin(s_nr.dev, "sc.resample");
     bind_scene_pipe(s_rr.pipe);
     rhi_bind_vram(s_nr.dev, src);
+    rhi_bind_vram2_srgb(s_nr.dev, src);
     rhi_push_constants(s_nr.dev, &pc, (uint32_t)sizeof pc);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
     rhi_draw(s_nr.dev, 6, 0);

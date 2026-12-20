@@ -384,6 +384,11 @@ static VkResult fence_result(VkResult r, const char *where)
 _Static_assert(RHI_RT_FORMAT == VK_FORMAT_B8G8R8A8_UNORM ||
                RHI_RT_FORMAT == VK_FORMAT_R8G8B8A8_UNORM,
                "color readbacks and their swizzle assume 4-byte BGRA or RGBA texels");
+/* The sRGB format of RHI_RT_FORMAT's compatibility class: a view of it over
+ * a render target's image decodes each texel to linear light on fetch. Both
+ * candidates are in the spec's mandatory set for sampled images. */
+#define RHI_RT_FORMAT_SRGB (RHI_RT_FORMAT == VK_FORMAT_B8G8R8A8_UNORM ? VK_FORMAT_B8G8R8A8_SRGB \
+                                                                       : VK_FORMAT_R8G8B8A8_SRGB)
 
 /* Descriptor pools a device may create; each holds RHI_DESC_POOL_SETS sets
  * (4096 sampler and 64 dynamic-UBO descriptors). */
@@ -1200,6 +1205,12 @@ struct rhi_texture {
     VkImageView     view;
     VkDescriptorSet set;       /* points at (view, dev->vram_sampler) */
     VkDescriptorPool set_pool, depth_set_pool;   /* pools set and depth_set came from */
+    /* rhi_create_render_target_srgb_view: an RHI_RT_FORMAT_SRGB view of the
+     * colour image and its set (srgb_view, dev->vram_sampler), bound by
+     * rhi_bind_vram2_srgb. NULL on every other texture. */
+    VkImageView     srgb_view;
+    VkDescriptorSet srgb_set;
+    VkDescriptorPool srgb_set_pool;
     bool            uploadable; /* a sampled image (create_sampled_image), not a render target */
     /* Created while a frame was recording: the UNDEFINED -> SHADER_READ_ONLY
      * transition is recorded into that frame's command buffer before its
@@ -6744,29 +6755,84 @@ static void rt_kind_of(const rhi_device *dev, bool depth_sampleable, bool u32,
     *pass = dev->rt_u32_rp;
 }
 
-/** @brief Give a render target its colour sampling set (its view with the shared sampler), so it binds like any texture; a u32 target is read back, never sampled, and gets none.
+/** @brief Allocate a sampling set holding one colour view with the shared sampler at binding 0.
  *
  * @param dev Device.
- * @param t The target, its view made.
- * @param u32 Whether the colour format is R32G32B32A32_UINT.
+ * @param view The colour view.
+ * @param set Receives the set.
+ * @param pool Receives the pool the set came from.
  * @return false when the set could not be allocated. */
-static bool rt_color_set(rhi_device *dev, rhi_texture *t, bool u32)
+static bool rt_view_set(rhi_device *dev, VkImageView view, VkDescriptorSet *set, VkDescriptorPool *pool)
 {
-    if (u32) return true;
-    if (!desc_alloc(dev, dev->vram_set_layout, &t->set, &t->set_pool)) {
+    if (!desc_alloc(dev, dev->vram_set_layout, set, pool)) {
         RHI_LOG("rt descriptor set allocation failed\n");
         return false;
     }
     VkDescriptorImageInfo dii = {
-        .sampler = dev->vram_sampler, .imageView = t->view,
+        .sampler = dev->vram_sampler, .imageView = view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
     VkWriteDescriptorSet w = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = t->set, .dstBinding = 0,
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = *set, .dstBinding = 0,
         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &dii,
     };
     vkUpdateDescriptorSets(dev->device, 1, &w, 0, NULL);
     return true;
+}
+
+/** @brief Give a render target its colour sampling set (its view with the shared sampler), so it binds like any texture; a u32 target is read back, never sampled, and gets none.
+ *
+ * With @p srgb the target also gets an RHI_RT_FORMAT_SRGB view of its
+ * colour image and a set for it (srgb_view, srgb_set); the image must have
+ * been created format-mutable (rt_srgb_mutable).
+ * @param dev Device.
+ * @param t The target, its view made.
+ * @param u32 Whether the colour format is R32G32B32A32_UINT.
+ * @param srgb Whether to make the sRGB view and its set.
+ * @return false when a view or a set could not be made. */
+static bool rt_color_set(rhi_device *dev, rhi_texture *t, bool u32, bool srgb)
+{
+    if (u32) return true;
+    if (!rt_view_set(dev, t->view, &t->set, &t->set_pool)) return false;
+    if (!srgb) return true;
+    VkImageViewCreateInfo vci = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = t->image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = RHI_RT_FORMAT_SRGB,
+        .subresourceRange = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 },
+    };
+    if (vkCreateImageView(dev->device, &vci, NULL, &t->srgb_view) != VK_SUCCESS) {
+        RHI_LOG("rt sRGB vkCreateImageView failed\n");
+        return false;
+    }
+    return rt_view_set(dev, t->srgb_view, &t->srgb_set, &t->srgb_set_pool);
+}
+
+/** @brief Make a render target's colour image format-mutable between RHI_RT_FORMAT and RHI_RT_FORMAT_SRGB when @p srgb is set.
+ *
+ * On a Vulkan 1.2 device the image also lists the two formats
+ * (VkImageFormatListCreateInfo), which lets a driver keep its lossless
+ * colour compression on a mutable image; a device below 1.2 gets the
+ * mutable flag alone.
+ * @param dev Device.
+ * @param srgb Whether the target gets an sRGB view.
+ * @param ici The image create info; flags and pNext are extended.
+ * @param fl Storage for the format list, alive until the image is created.
+ * @param fmts Storage for the two formats, alive until the image is created. */
+static void rt_srgb_mutable(const rhi_device *dev, bool srgb, VkImageCreateInfo *ici,
+                            VkImageFormatListCreateInfo *fl, VkFormat fmts[2])
+{
+    if (!srgb) return;
+    ici->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(dev->phys, &props);
+    if (props.apiVersion < VK_API_VERSION_1_2) return;
+    fmts[0] = RHI_RT_FORMAT;
+    fmts[1] = RHI_RT_FORMAT_SRGB;
+    *fl = (VkImageFormatListCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, .pNext = ici->pNext,
+        .viewFormatCount = 2, .pViewFormats = fmts,
+    };
+    ici->pNext = fl;
 }
 
 /** @brief Create a render target: a color image of the offscreen format, a depth-stencil attachment, a framebuffer and a sampling descriptor set.
@@ -6775,16 +6841,19 @@ static bool rt_color_set(rhi_device *dev, rhi_texture *t, bool u32)
  * set and renders through rt_ds_rp; a depth-readable one's depth image is
  * a transfer source. A u32 target's colour image is R32G32B32A32_UINT
  * (16 bytes per texel), renders through rt_u32_rp and has no sampling set.
+ * An srgb target's colour image is format-mutable and carries a second,
+ * RHI_RT_FORMAT_SRGB sampling view and set.
  * @param dev Device.
  * @param width Width in pixels.
  * @param height Height in pixels.
  * @param depth_sampleable Whether the depth is sampled.
  * @param depth_readable Whether the depth is read back.
  * @param u32 Whether the colour format is R32G32B32A32_UINT.
+ * @param srgb Whether the colour image gets an sRGB view (never with u32).
  * @return The target, or NULL when any step fails (partial resources are destroyed). */
 static rhi_texture *create_render_target_impl(rhi_device *dev, uint32_t width,
                                               uint32_t height, bool depth_sampleable,
-                                              bool depth_readable, bool u32)
+                                              bool depth_readable, bool u32, bool srgb)
 {
     if (depth_sampleable) {
         /* SAMPLED_IMAGE is not in the spec's REQUIRED feature set for the
@@ -6822,6 +6891,9 @@ static rhi_texture *create_render_target_impl(rhi_device *dev, uint32_t width,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
+    VkImageFormatListCreateInfo fmt_list;
+    VkFormat view_fmts[2];
+    rt_srgb_mutable(dev, srgb, &ici, &fmt_list, view_fmts);
     if (vkCreateImage(dev->device, &ici, NULL, &t->image) != VK_SUCCESS) {
         RHI_LOG("rt vkCreateImage failed\n"); goto fail;
     }
@@ -6914,7 +6986,7 @@ static rhi_texture *create_render_target_impl(rhi_device *dev, uint32_t width,
         vkUpdateDescriptorSets(dev->device, 1, &dw, 0, NULL);
     }
 
-    if (!rt_color_set(dev, t, u32)) goto fail;
+    if (!rt_color_set(dev, t, u32, srgb)) goto fail;
 
     /* Valid sampling layout before the first render (defensive). */
     VkCommandBuffer cb = one_shot_begin(dev);
@@ -6952,26 +7024,31 @@ fail:
 
 rhi_texture *rhi_create_render_target(rhi_device *dev, uint32_t width, uint32_t height)
 {
-    return create_render_target_impl(dev, width, height, false, false, false);
+    return create_render_target_impl(dev, width, height, false, false, false, false);
+}
+
+rhi_texture *rhi_create_render_target_srgb_view(rhi_device *dev, uint32_t width, uint32_t height)
+{
+    return create_render_target_impl(dev, width, height, false, false, false, true);
 }
 
 rhi_texture *rhi_create_render_target_format(rhi_device *dev, uint32_t width, uint32_t height,
                                              rhi_color_format fmt)
 {
     return create_render_target_impl(dev, width, height, false, false,
-                                     fmt == RHI_COLOR_FORMAT_RGBA32_UINT);
+                                     fmt == RHI_COLOR_FORMAT_RGBA32_UINT, false);
 }
 
 rhi_texture *rhi_create_render_target_depth_sampled(rhi_device *dev,
                                                     uint32_t width, uint32_t height)
 {
-    return create_render_target_impl(dev, width, height, true, false, false);
+    return create_render_target_impl(dev, width, height, true, false, false, false);
 }
 
 rhi_texture *rhi_create_render_target_depth_readable(rhi_device *dev,
                                                      uint32_t width, uint32_t height)
 {
-    return create_render_target_impl(dev, width, height, true, true, false);
+    return create_render_target_impl(dev, width, height, true, true, false, false);
 }
 
 void rhi_bind_depth_sampler(rhi_device *dev, rhi_texture *rt, uint32_t set)
@@ -8186,6 +8263,7 @@ void rhi_destroy_texture(rhi_device *dev, rhi_texture *tex)
         s_census.tex_dev_bytes -= tex->census_dev_bytes;
     }
     if (tex->set)       vkFreeDescriptorSets(dev->device, tex->set_pool, 1, &tex->set);
+    if (tex->srgb_set)  vkFreeDescriptorSets(dev->device, tex->srgb_set_pool, 1, &tex->srgb_set);
     if (tex->depth_set) vkFreeDescriptorSets(dev->device, tex->depth_set_pool, 1, &tex->depth_set);
     for (int i = 0; i < RHI_TEX_STORE_SETS; i++)
         if (tex->store_set[i]) vkFreeDescriptorSets(dev->device, tex->store_pool[i], 1, &tex->store_set[i]);
@@ -8194,6 +8272,7 @@ void rhi_destroy_texture(rhi_device *dev, rhi_texture *tex)
         for (rhi_texture **pp = &dev->init_head; *pp; pp = &(*pp)->init_next)
             if (*pp == tex) { *pp = tex->init_next; break; }
     if (tex->view)    vkDestroyImageView(dev->device, tex->view, NULL);
+    if (tex->srgb_view) vkDestroyImageView(dev->device, tex->srgb_view, NULL);
     if (tex->image)   vkDestroyImage(dev->device, tex->image, NULL);
     if (tex->mem)     vkFreeMemory(dev->device, tex->mem, NULL);
     /* Render-target extras. */
@@ -14010,6 +14089,13 @@ void rhi_bind_vram2(rhi_device *dev, rhi_texture *tex)
     if (!dev->frame_active) return;
     vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS,
                             dev->cur_layout, 1, 1, &tex->set, 0, NULL);
+}
+
+void rhi_bind_vram2_srgb(rhi_device *dev, rhi_texture *tex)
+{
+    if (!dev->frame_active || !tex->srgb_set) return;
+    vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            dev->cur_layout, 1, 1, &tex->srgb_set, 0, NULL);
 }
 
 /** @brief Append one allocated set to a frame slot's list of the pair (kind 0), trio (kind 1) or quad (kind 2) layout, growing the list's arrays by doubling.
