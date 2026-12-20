@@ -75,19 +75,28 @@
 #ifndef RHI_STAGE_RING
 #define RHI_STAGE_RING 3
 #endif
-/* Bound for the waits a dedicated present thread makes on a slot fence. Long
- * enough for a swapchain rebuild plus the slowest display's refresh (a 60 Hz
- * panel under FIFO with the queue full is ~50 ms of legitimate waiting);
- * short enough that a dead compositor returns control. */
+/* Bound for the waits a dedicated present thread makes on a slot fence, and
+ * for every presenter's wait on the fence of the submission that last used
+ * an acquired swapchain image. Long enough for a swapchain rebuild plus the
+ * slowest display's refresh (a 60 Hz panel under FIFO with the queue full is
+ * ~50 ms of legitimate waiting) and for the slowest legitimate GPU render;
+ * short enough that a dead compositor or a hung device returns control. The
+ * image-fence wait takes this bound on the inline presenter too: an expiry
+ * there forces a rebuild, whose vkDeviceWaitIdle waits out the same
+ * submission without a bound, so a shorter bound parks the caller longer,
+ * not shorter, and drops the present. */
 #ifndef RHI_BLOCKING_FENCE_TIMEOUT_NS
 #define RHI_BLOCKING_FENCE_TIMEOUT_NS (500ull * 1000ull * 1000ull)
 #endif
-/* Bound on the wait for the fence of the submission that last used an
- * acquired swapchain image. By then the slot poll has passed, so the fence is
- * normally signalled; the bound keeps a driver hiccup from parking the
- * presenting thread indefinitely. */
-#ifndef RHI_IMAGE_FENCE_TIMEOUT_NS
-#define RHI_IMAGE_FENCE_TIMEOUT_NS (32ull * 1000ull * 1000ull)   /* 32 ms */
+/* Longest the inline presenter waits, before it acquires, for a submission
+ * that still renders to a swapchain image the next acquire may return
+ * (image_owners_retired); past it the present is refused and the sim goes
+ * on. A quarter of the 33.4 ms tick so the wait comes out of the tick's
+ * slack: it keeps a render that finishes just after the tick's present
+ * instant on screen, and costs at most this much when the render is further
+ * behind. */
+#ifndef RHI_IMAGE_FENCE_GRACE_NS
+#define RHI_IMAGE_FENCE_GRACE_NS (8ull * 1000ull * 1000ull)   /* 8 ms */
 #endif
 /* Hard cap on the derived budget: an expiry must never be able to become a
  * reported sim slip (the pacer clamps at 4 sim periods, ~67 ms). */
@@ -695,6 +704,12 @@ struct rhi_device {
      * cannot tell them apart cannot tell a display running at half rate from
      * one running at full rate. */
     uint64_t acquire_sheds;
+    /* The swapchain has handed back an image whose last submission was still
+     * executing (acquire_image found its owner fence unsignalled). Cleared
+     * when a swapchain is created. While set, the inline presenter refuses a
+     * present whose image could still be rendering before it acquires
+     * (image_owners_retired). */
+    bool     sc_recycles_busy;
     /* fence_sheds and acquire_sheds at the last rhi_take_sheds. */
     uint64_t fence_sheds_taken, acquire_sheds_taken;
     /* OPENPETE_ACQUIRE_FAULT window and period in ns (acquire_fault); 0 =
@@ -2480,6 +2495,7 @@ static VkResult create_swapchain(rhi_device *dev, VkSwapchainKHR old)
 
     for (uint32_t i = 0; i < RHI_MAX_SC_IMAGES; i++)
         dev->images_in_flight[i] = VK_NULL_HANDLE;
+    dev->sc_recycles_busy = false;   /* relearned per swapchain (acquire_image) */
 
     /* Budget = 1.5 refresh periods, clamped to [RHI_ACQUIRE_BUDGET_MIN_NS,
      * RHI_ACQUIRE_BUDGET_MAX_NS] and RHI_ACQUIRE_TIMEOUT_NS when the refresh
@@ -5002,15 +5018,64 @@ static int acquire_fault(rhi_device *dev, Uint64 budget)
     return 1;
 }
 
+/** @brief Set sc_recycles_busy, once per swapchain, when the acquired image's owner fence has not signalled.
+ *
+ * Whether vkAcquireNextImageKHR returns an image whose last submission still
+ * executes is the driver's presentation model (an image released once its
+ * present is queued, as against once it has been displayed), so it is
+ * learned from the first occurrence on each swapchain and logged then.
+ * @param dev Windowed device.
+ * @param owner The acquired image's owner fence. */
+static void note_busy_recycle(rhi_device *dev, VkFence owner)
+{
+    if (dev->sc_recycles_busy || dev->headless) return;
+    if (fence_result(vkGetFenceStatus(dev->device, owner), "image fence poll") != VK_NOT_READY) return;
+    dev->sc_recycles_busy = true;
+    RHI_LOG("swapchain returned an image its last submission still renders to: "
+            "the inline presenter refuses such a present before acquiring\n");
+}
+
+/** @brief Return whether no swapchain image is owned by a submission still executing, waiting up to RHI_IMAGE_FENCE_GRACE_NS for one that is.
+ *
+ * The inline presenter's check before vkAcquireNextImageKHR on a swapchain
+ * that hands back images still being rendered to (sc_recycles_busy). The
+ * index the acquire returns cannot be known before it, and the acquire
+ * consumes its semaphore, after which only a completed present or a rebuild
+ * releases it; refusing here consumes nothing. Every distinct unsignalled
+ * owner fence is waited together for at most the grace. A refusal counts in
+ * fence_sheds.
+ * @param dev Windowed device.
+ * @return true when every owner has retired. */
+static bool image_owners_retired(rhi_device *dev)
+{
+    VkFence busy[RHI_MAX_SC_IMAGES];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < dev->sc_count && i < RHI_MAX_SC_IMAGES; i++) {
+        const VkFence f = dev->images_in_flight[i];
+        bool listed = f == VK_NULL_HANDLE;
+        for (uint32_t j = 0; j < n && !listed; j++) listed = busy[j] == f;
+        if (!listed && fence_result(vkGetFenceStatus(dev->device, f), "image fence poll") != VK_SUCCESS)
+            busy[n++] = f;
+    }
+    if (n == 0) return true;
+    const Uint64 t0 = SDL_GetTicksNS();
+    const VkResult w = fence_result(vkWaitForFences(dev->device, n, busy, VK_TRUE,
+                                                    RHI_IMAGE_FENCE_GRACE_NS), "image fence grace");
+    rhi_note_stall_phase("image-fence-grace", RHI_BLOCK_IMAGE_FENCE, t0);
+    if (w == VK_SUCCESS) return true;
+    dev->fence_sheds++;
+    return false;
+}
+
 /** @brief Acquire a swapchain image signalling `sem`, then wait for the submission that last used that image.
  *
  * The acquire waits up to dev->acquire_budget_ns (RHI_ACQUIRE_TIMEOUT_NS when
  * 0), and not at all in capture mode. A timeout counts in acquire_timeouts and acquire_sheds and, unless
  * present_blocking is set, opens the acquire back-off window. OUT_OF_DATE
  * sets needs_recreate; DEVICE_LOST signals device loss. After a successful
- * acquire, the fence of the submission still using the image is waited with
- * a bound (unbounded headless and in capture mode, where it is GPU work and
- * not the display); a timed-out wait sets needs_recreate, since
+ * acquire, the fence of the submission still using the image is waited up to
+ * RHI_BLOCKING_FENCE_TIMEOUT_NS (unbounded headless and in capture mode); a
+ * timed-out wait sets needs_recreate, since
  * the acquire semaphore is already consumed and only a rebuild resets it. On
  * success the image's owner becomes `*owner_fence`.
  * @param dev Device whose swapchain is acquired from; image_index is written.
@@ -5058,14 +5123,18 @@ static int acquire_image(rhi_device *dev, VkSemaphore sem, VkFence *owner_fence)
             /* Bounded, and counted in RHI_BLOCK_IMAGE_FENCE. Not skippable:
              * acquire has already consumed img_avail by this point, and
              * returning here would leave that semaphore signalled with nothing
-             * to wait on it. It is almost always already signalled once the
-             * slot poll has passed, so the bound is a backstop. */
+             * to wait on it. The slot poll retired only this slot's previous
+             * submission; the image can belong to the newer one, so on a GPU
+             * slower than the present rate this waits out the rest of that
+             * render. The bound is the hang backstop, not a frame budget.
+             * After the first such image the inline presenter refuses the
+             * present before acquiring instead (image_owners_retired). */
+            note_busy_recycle(dev, dev->images_in_flight[dev->image_index]);
             Uint64 iif_t0 = SDL_GetTicksNS();
             VkResult iw = fence_result(
                 vkWaitForFences(dev->device, 1, &dev->images_in_flight[dev->image_index],
                                 VK_TRUE, (dev->headless || dev->capture_mode) ? UINT64_MAX
-                                       : dev->present_blocking ? RHI_BLOCKING_FENCE_TIMEOUT_NS
-                                       : RHI_IMAGE_FENCE_TIMEOUT_NS),
+                                       : RHI_BLOCKING_FENCE_TIMEOUT_NS),
                 "image fence wait");
             rhi_note_stall_phase("image-fence", RHI_BLOCK_IMAGE_FENCE, iif_t0);
             if (iw != VK_SUCCESS) {
@@ -5266,7 +5335,11 @@ static bool slot_fence_retired(rhi_device *dev, bool bounded)
  * Headless acquires nothing. Inside the back-off window opened by a failed
  * acquire (inline presenter only) the present is skipped without blocking
  * and counted in acquire_sheds, so a compositor that is not handing out
- * images cannot pace the sim. Outside capture mode a refused acquire or an
+ * images cannot pace the sim. On a swapchain that returns images still being
+ * rendered to (sc_recycles_busy), the inline presenter outside capture mode
+ * also refuses the frame before acquiring while a swapchain image's owner
+ * submission has not retired within RHI_IMAGE_FENCE_GRACE_NS
+ * (image_owners_retired). Outside capture mode a refused acquire or an
  * open back-off refuses the frame; in capture mode the frame still begins,
  * unacquired, and renders into off_image for the readback.
  * @param dev Device beginning a frame; frame_acquired is written.
@@ -5284,6 +5357,12 @@ static bool frame_image_step(rhi_device *dev, bool acquire)
         dev->acquire_backoff_until_ns = 0;
     }
     if (!acquire) return true;
+    /* The inline presenter runs on the sim's thread: on a swapchain that
+     * returns images still being rendered to, a GPU slower than the present
+     * rate would otherwise park it in acquire_image's image-fence wait. */
+    if (!dev->present_blocking && !dev->capture_mode && dev->sc_recycles_busy &&
+        !image_owners_retired(dev))
+        return false;
     /* Bounded, not UINT64_MAX. Under FIFO this normally returns within a
      * vblank, but Windows stops handing out images for the whole of a live
      * resize (the modal loop inside DefWindowProc). An unbounded wait here
