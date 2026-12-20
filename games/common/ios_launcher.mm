@@ -28,6 +28,8 @@
 #include "openpete_identify.h"
 #include "openpete_psx.h"
 #include "ios_launcher_settings.inc.h"
+#import "ios_sky_view.h"
+#include "ios_sky_cache.h"
 
 static NSString* const kDiscKey = @"OpenPeteLauncherDisc";
 static NSString* const kLastKey = @"OpenPeteLauncherLastGame";
@@ -214,6 +216,11 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
 // Views
 @property(nonatomic) OPGradient* backdrop;
 @property(nonatomic) UIImageView* artView;
+@property(nonatomic) OPSkyView* sky;
+@property(nonatomic) int skyGen;
+@property(nonatomic) NSString* skyTag;
+@property(nonatomic) BOOL polling;
+@property(nonatomic) NSString* skyDomes;
 @property(nonatomic) OPGradient* card;
 @property(nonatomic) NSArray<UIButton*>* tabs;
 @property(nonatomic) NSArray<OPDisc*>* rail;
@@ -263,6 +270,37 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
     [self controllerAppeared];
 }
 
+// Makes sure the shown game's dome cache is being built, and shows the sky when it exists.
+- (void)updateSky:(OPGame*)g {
+    self.artView.alpha = 0.40;
+    if (![self plays:self.shown]) { self.sky.hidden = YES; [self.sky stop]; return; }
+    NSString* disc = self.picked[g.tag];
+    std::string gid = std::string("spyro-") + g.tag.UTF8String[g.tag.length - 1];
+    if (disc && ![self missingTracks:disc].count) ios_sky_cache_start(gid, disc.UTF8String);
+    NSString* path = [NSString stringWithUTF8String:ios_sky_cache_domes_path(gid).c_str()];
+    if (!path.length) { self.sky.hidden = YES; [self.sky stop]; self.skyDomes = nil; [self scheduleSkyPoll]; return; }
+    if (![path isEqualToString:self.skyDomes] || self.skyGen != ios_sky_cache_generation() ||
+        ![self.skyTag isEqualToString:g.tag]) {
+        self.skyDomes = path; self.skyGen = ios_sky_cache_generation(); self.skyTag = g.tag;
+        if (![self.sky loadDomes:path]) { self.sky.hidden = YES; return; }
+    }
+    self.sky.hidden = NO;
+    self.artView.alpha = 0.0;
+    [self.sky start];
+}
+
+- (void)scheduleSkyPoll {
+    if (self.polling) return;
+    self.polling = YES;
+    __weak OPLauncher* me = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        OPLauncher* s = me;
+        if (!s || s.done) return;
+        s.polling = NO;
+        [s updateSky:s.games[s.shown]];
+    });
+}
+
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
 
@@ -280,6 +318,12 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
     self.artView.alpha = 0.40;
     self.artView.translatesAutoresizingMaskIntoConstraints = NO;
     [v addSubview:self.artView];
+    // The level-dome sky (once the disc's domes are cached), above the artwork.
+    self.sky = [[OPSkyView alloc] initWithFrame:v.bounds];
+    self.sky.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.sky.hidden = YES;
+    self.sky.alpha = 0.85;
+    [v addSubview:self.sky];
     UIView* scrim = [UIView new];
     scrim.backgroundColor = [rgb(0x151024) colorWithAlphaComponent:0.35];
     scrim.translatesAutoresizingMaskIntoConstraints = NO;
@@ -570,6 +614,7 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
     OPGame* g = self.games[self.shown];
     [self.backdrop setTop:g.top bottom:rgb(0x151024)];
     self.artView.image = [self artworkFor:g];
+    [self updateSky:g];
     [self.card setTop:g.top bottom:g.bottom];
     self.versionChip.textColor = rgb(0xF28A1E);
     for (UIButton* b in self.tabs) {
@@ -838,6 +883,8 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
     [self remember:disc forGame:g];
     [NSUserDefaults.standardUserDefaults setObject:g.tag forKey:kLastKey];
     self.chosen = disc;
+    [self.sky stop];
+    ios_sky_cache_wait();   // the game's install must not overlap the dome job
     self.done = YES;
 }
 
