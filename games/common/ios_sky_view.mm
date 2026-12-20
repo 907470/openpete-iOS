@@ -43,8 +43,7 @@ vertex VOut fill_vs(uint vid [[vertex_id]], constant U& u [[buffer(1)]]) {
     o.col = u.bg.rgb;
     return o;
 }
-fragment float4 sky_fs(VOut in [[stage_in]], constant U& u [[buffer(1)]], float4 frag [[position]]) {
-    float2 uv = frag.xy / float2(1.0) ;
+fragment float4 sky_fs(VOut in [[stage_in]], constant U& u [[buffer(1)]]) {
     float3 c = in.col;
     return float4(c, u.alpha);
 }
