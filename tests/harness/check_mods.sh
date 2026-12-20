@@ -858,20 +858,18 @@ early_refusal "ledger prefix mismatch" "$WORK/canary-diff" "$WORK/diff.state" \
 # reversed with the order named, and, rewritten to the order-free tag a
 # file from before the ordered form carries, loads under either order.
 state_tag() { # state_tag <state> [<new tag> <out>]: print, or rewrite, the modset tag
+    # scripts/lib/state_file.py walks the writer's sections and refuses a
+    # state version it does not know, naming the writer.
     python3 - "$@" <<'PY'
-import struct, sys
-b = bytearray(open(sys.argv[1], "rb").read())
-assert struct.unpack_from("<I", b, 4)[0] == 7, "state file version is not 7"
-tag_n = struct.unpack_from("<I", b, 80)[0]
-reg_n = struct.unpack_from("<I", b, 120)[0]
-at = len(b) - reg_n - tag_n
+import sys
+sys.path.insert(0, "scripts/lib")
+import state_file
+b = open(sys.argv[1], "rb").read()
 if len(sys.argv) == 2:
-    print(b[at:at + tag_n].decode())
+    print(state_file.section(b, "modset-tag").decode())
 else:
-    new = sys.argv[2].encode()
-    b[at:at + tag_n] = new
-    struct.pack_into("<I", b, 80, len(new))
-    open(sys.argv[3], "wb").write(b)
+    out = state_file.replace_section(b, "modset-tag", sys.argv[2].encode())
+    open(sys.argv[3], "wb").write(out)
 PY
 }
 say "modset order: a state loads under its own mod order only"

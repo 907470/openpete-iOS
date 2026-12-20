@@ -280,12 +280,13 @@ grep -q 'launch flags' "$LOG" && fail+=("plain: a launch line for a bundle witho
 rows() {
     python3 -I - "$@" <<'PY'
 import hashlib, struct, sys, zipfile
+sys.path.insert(0, "scripts/lib")
+import state_file
 zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
 p = sys.argv[2] + "/press.state"
 d = bytearray(open(p, "rb").read())
 old = hashlib.sha256(d).hexdigest()
-ge, modset, arena = struct.unpack_from("<3I", d, 76)
-start = len(d) - modset - arena - ge
+start, ge = state_file.sections(d)["game-extra"]
 end = start + ge
 plen, pmag = struct.unpack_from("<2I", d, end - 8)
 if pmag == 0x31504D4D:
@@ -300,7 +301,8 @@ add = b"".join(f"absent-mod-{i}".encode().ljust(64, b"\0")
 struct.pack_into("<I", d, blk + blen - 4, 3)
 d[end - 8:end - 4] = struct.pack("<I", blen + len(add))
 d[blk + blen:blk + blen] = add
-struct.pack_into("<I", d, 76, ge + len(add))
+struct.pack_into("<I", d, state_file.FIELD_AT["game_extra_bytes"][0], ge + len(add))
+state_file.sections(d)
 open(p, "wb").write(d)
 m = sys.argv[2] + "/manifest.json"
 t = open(m).read()

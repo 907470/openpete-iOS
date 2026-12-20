@@ -81,13 +81,13 @@ pg_capture "$OUT/save.log" "$OUT/save.state" -- \
 # The level's upload hashes, the pack, and the stripped copy of the state.
 python3 - "$OUT" <<'EOF' || { echo "pack and stripped state FAILED"; exit 1; }
 import os, re, struct, sys, zlib
+sys.path.insert(0, "scripts/lib")
+import state_file
 out = sys.argv[1]
 b = open(f"{out}/save.state", "rb").read()
-magic, version = struct.unpack_from("<II", b, 0)
-assert magic == 0x3176534F and version >= 8, (hex(magic), version)
-texreg = struct.unpack_from("<I", b, 124)[0]
+sec = state_file.section(b, "texture-registry")
+texreg = len(sec)
 assert texreg >= 8, f"no texture-registry section ({texreg} bytes)"
-sec = b[len(b) - texreg:]
 tmagic, count = struct.unpack_from("<II", sec, 0)
 assert tmagic == 0x31525054 and texreg == 8 + 16 * count, (hex(tmagic), count, texreg)
 hashes = {"%016x" % struct.unpack_from("<Q", sec, 8 + 16 * i + 8)[0] for i in range(count)}
@@ -112,9 +112,11 @@ for f in files:
     open(f"{out}/pack/{f}", "wb").write(png)
 print(f"level uploads: {count} live entries; pack: {len(files)} files")
 
-# The version 7 layout: a 124-byte header and no texture-registry section.
-v7 = bytearray(b[:124] + b[128:len(b) - texreg])
+# The version 7 layout: the v7 header and no texture-registry section.
+hdr_end = state_file.sections(b)["header"][1]
+v7 = bytearray(b[:state_file.header_bytes(7)] + b[hdr_end:len(b) - texreg])
 struct.pack_into("<I", v7, 4, 7)
+state_file.sections(v7)
 open(f"{out}/stripped.state", "wb").write(v7)
 EOF
 npack=$(find "$OUT/pack" -name '*.png' | wc -l)

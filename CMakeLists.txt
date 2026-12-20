@@ -1274,6 +1274,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME regen_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/tests/test_regen_guard.py)
     set_tests_properties(regen_guard_selftest PROPERTIES LABELS "fence")
+    # The harnesses' state file reader (scripts/lib/state_file.py) against
+    # the writer's header struct, version and card section in
+    # core/record/savestate.c, and its section walk on a synthetic file.
+    add_test(NAME state_file_reader_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/tests/test_state_file.py)
     # The sandbox fence's own tests: a launch without the sandbox library or
     # OPENPETE_SANDBOX refused in shell and Python, the providers, helpers and
     # markers passing, the provider closure, and the checkout clean.

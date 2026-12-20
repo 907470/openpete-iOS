@@ -62,21 +62,16 @@ run "$OUT/save.csv" --state-save-on-frame "$KEY" --state-save-output "$OUT/base.
 # Write the crafted copies; each leg's name is the file's stem.
 python3 - "$OUT" <<'EOF' || { echo "crafting FAILED"; exit 1; }
 import struct, sys
+sys.path.insert(0, "scripts/lib")
+import state_file
 out = sys.argv[1]
 b = bytearray(open(f"{out}/base.state", "rb").read())
-magic, version = struct.unpack_from("<II", b, 0)
-assert magic == 0x3176534F and version >= 7, (hex(magic), version)
-# v7 ends the header at the registry size (124 bytes); v8 appends the
-# texture-pack registry size (128 bytes).
-HDR = 128 if version >= 8 else 124
-# u32 fields after magic, version and the 32-byte ident.
-(frame, cpu, ram, scratch, vram, vbl, spu, spumem, cd, extra, tag, arena) = struct.unpack_from("<12I", b, 40)
-registry = struct.unpack_from("<I", b, 120)[0]
-texreg = struct.unpack_from("<I", b, 124)[0] if version >= 8 else 0
-cd_at = HDR + cpu + ram + scratch + vram + spu + spumem
-card = len(b) - HDR - (cpu + ram + scratch + vram + spu + spumem + cd + extra + arena + tag +
-                       registry + texreg)
-extra_at = cd_at + cd + card
+# The section walk refuses a state version or layout it does not know,
+# naming the writer.
+sec = state_file.sections(b)
+cd_at, cd = sec["cd"]
+extra_at, extra = sec["game-extra"]
+EXTRA_FIELD = state_file.FIELD_AT["game_extra_bytes"][0]
 assert struct.unpack_from("<i", b, cd_at + 4)[0] in (2048, 2352)
 assert struct.unpack_from("<II", b, extra_at + extra - 8) == (0, 0x31504D4D), "no empty pending trailer"
 
@@ -92,7 +87,7 @@ def with_pend(entries):
     c = bytearray(b)
     at = extra_at + extra - 8
     c[at:at + 8] = entries + struct.pack("<II", len(entries), 0x31504D4D)
-    struct.pack_into("<I", c, 40 + 9 * 4, extra + len(entries))
+    struct.pack_into("<I", c, EXTRA_FIELD, extra + len(entries))
     return c
 
 c = bytearray(b)

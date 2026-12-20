@@ -86,11 +86,13 @@ custom_level_fixture "$MODS" "$(dirname "$PG_DISC")/WAD.WAD" ||
 
 # rewrite_bundle SRC DST MODE: a copy of the bundle with one member changed
 # and its manifest entry updated. MODE nomode drops warps.txt's custom_mode
-# lines; MODE bare drops anchor.state's registry section (header field at
-# byte 120 zeroed, the section's trailing bytes cut).
+# lines; MODE bare empties anchor.state's registry section and its header
+# size field (scripts/lib/state_file.py walks the writer's sections).
 rewrite_bundle() {
     python3 -I - "$1" "$2" "$3" <<'PY'
-import hashlib, json, struct, sys, zipfile
+import hashlib, json, sys, zipfile
+sys.path.insert(0, "scripts/lib")
+import state_file
 src = zipfile.ZipFile(sys.argv[1])
 mode = sys.argv[3]
 name = "warps.txt" if mode == "nomode" else "anchor.state"
@@ -98,11 +100,9 @@ d = src.read(name)
 if mode == "nomode":
     d = "".join(l for l in d.decode().splitlines(True) if not l.startswith("warp\t") or l.split("\t")[4] != "custom_mode").encode()
 else:
-    ver, = struct.unpack_from("<I", d, 4)
-    reg, = struct.unpack_from("<I", d, 120)
-    if ver < 7 or reg == 0:
+    if not state_file.section(d, "registry"):
         sys.exit("anchor.state holds no registry section")
-    d = d[:120] + struct.pack("<I", 0) + d[124:len(d) - reg]
+    d = bytes(state_file.replace_section(d, "registry", b""))
 m = json.loads(src.read("manifest.json"))
 for x in m["members"]:
     if x["name"] == name:
