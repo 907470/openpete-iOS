@@ -16343,6 +16343,47 @@ static int hdfold_intern_modtex(int id) OP_REQUIRES_CAP(s_hdf_lock)
     return hdf_commit();
 }
 
+/** @brief Look up the replacement a face's texel box is served, by the box rule every fold path shares.
+ *
+ * The query box spans the minimum and maximum of the three corner
+ * coordinates, each truncated to a whole texel, with no dropped axis.
+ * @param tpx Texture page X.
+ * @param tpy Texture page Y.
+ * @param clx CLUT X.
+ * @param cly CLUT Y.
+ * @param bpp Texel depth.
+ * @param us The face's three U coordinates.
+ * @param vs The face's three V coordinates.
+ * @param id Receives the resolved identity.
+ * @param repl Receives the served replacement.
+ * @param u0 Receives the minimum U.
+ * @param v0 Receives the minimum V.
+ * @return 1 when a file is served, else 0. */
+static int hdfold_lookup(int tpx, int tpy, int clx, int cly, int bpp, const float us[3],
+                         const float vs[3], texture_pack_id *id, texture_pack_repl *repl,
+                         float *u0, float *v0)
+{
+    float lo_u = us[0], hi_u = us[0], lo_v = vs[0], hi_v = vs[0];
+    for (int k = 1; k < 3; k++) {
+        if (us[k] < lo_u) lo_u = us[k];
+        if (us[k] > hi_u) hi_u = us[k];
+        if (vs[k] < lo_v) lo_v = vs[k];
+        if (vs[k] > hi_v) hi_v = vs[k];
+    }
+    *u0 = lo_u; *v0 = lo_v;
+    const texture_pack_query q = { tpx, tpy, clx, cly, bpp, (int)lo_u, (int)lo_v, (int)hi_u, (int)hi_v, 0 };
+    return texture_pack_lookup(&q, id, repl) == TEXTURE_PACK_SERVED;
+}
+
+const void *openpete_native_hdfold_file(int tpx, int tpy, int clx, int cly, int bpp,
+                                        const float us[3], const float vs[3])
+{
+    texture_pack_id id;
+    texture_pack_repl repl;
+    float u0, v0;
+    return hdfold_lookup(tpx, tpy, clx, cly, bpp, us, vs, &id, &repl, &u0, &v0) ? repl.pixels : NULL;
+}
+
 /** @brief Intern the fold entry of a texture-pack face; the caller holds the fold lock.
  *
  * openpete_native_hdfold_intern's body for a page texture: resolves the
@@ -16360,17 +16401,10 @@ static int hdfold_intern_modtex(int id) OP_REQUIRES_CAP(s_hdf_lock)
 static int hdfold_intern_pack(int tpx, int tpy, int clx, int cly, int bpp,
                               const float us[3], const float vs[3]) OP_REQUIRES_CAP(s_hdf_lock)
 {
-    float u0 = us[0], u1 = us[0], v0 = vs[0], v1 = vs[0];
-    for (int k = 1; k < 3; k++) {
-        if (us[k] < u0) u0 = us[k];
-        if (us[k] > u1) u1 = us[k];
-        if (vs[k] < v0) v0 = vs[k];
-        if (vs[k] > v1) v1 = vs[k];
-    }
-    const texture_pack_query q = { tpx, tpy, clx, cly, bpp, (int)u0, (int)v0, (int)u1, (int)v1, 0 };
     texture_pack_id id;
     texture_pack_repl repl;
-    if (texture_pack_lookup(&q, &id, &repl) != TEXTURE_PACK_SERVED) return 0;   /* the draw misses too */
+    float u0, v0;
+    if (!hdfold_lookup(tpx, tpy, clx, cly, bpp, us, vs, &id, &repl, &u0, &v0)) return 0;   /* the draw misses too */
     const int f = hdf_find(repl.pixels, tpx, tpy, clx, cly, bpp);   /* per (file, material) */
     if (f) return f;
 

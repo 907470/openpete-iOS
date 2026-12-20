@@ -11420,7 +11420,9 @@ typedef struct {
     uint32_t decodeGen, texGen, vertGen, colHash;
     uint32_t scrollGen;               /* tscache_t.scrollGen at the bake */
     uint8_t  bakeScrollVar;           /* the bake took a scroll base out of a V the next
-                                       * scroll step does not keep (tgpu_vbase) */
+                                       * scroll step does not keep (tgpu_vbase), or folded
+                                       * a scrolled face whose entry a step can change
+                                       * (tgpu_fold_scroll_check) */
     uint32_t lastColFrame;            /* VBL of the last colour-hash check */
     int      unbuildable;             /* claim reason latched at this decodeGen:
                                        * 0 fine, 1 arena-full, 2 scroll-anim,
@@ -12955,8 +12957,10 @@ static int tgpu_hdfold_face(int fold, const tmat* m,
 }
 
 /* Set by a bake that took a scroll base out of a V the next scroll step
- * does not keep at the same distance from that base (tgpu_vbase): the
- * slot then re-bakes on every scroll step (tgpu_scroll_variant). */
+ * does not keep at the same distance from that base (tgpu_vbase), or that
+ * folded a scrolled face whose fold entry a scroll step can change
+ * (tgpu_fold_scroll_check): the slot then re-bakes on every scroll step
+ * (tgpu_scroll_variant). */
 static _Thread_local int s_tscroll_var;
 
 /** @brief Returns the whole-texel V a bake takes out of a scene face's tiledef V bytes, the base the vertex stage adds back.
@@ -12981,6 +12985,144 @@ static uint32_t tgpu_vbase(int tile, int r, uint32_t face_flags, const tmat* m) 
     if (m->bpp == 32 || r < 0) s_tscroll_var = 1;
     const uint32_t vb = tscroll_vbase(s_tscroll_cur[tile], r < 0 ? 0 : r);
     return vb;
+}
+
+/* Scroll-invariant fold verdicts (tgpu_fold_scroll_check), per bake thread,
+ * one direct-mapped slot per key. A key is a face half's material, corner
+ * U, corner V with the scroll base taken out, triangle and base counts and
+ * the pack generation. A slot holds only an invariant verdict: a verdict
+ * that some base differs can rest on a file not yet decoded. */
+#define TGPU_FSI_SLOTS 512
+typedef struct {
+    int16_t tpx, tpy, clx, cly;
+    uint8_t bpp, n, nb, used;
+    uint8_t u[6], v[6];
+    unsigned gen;
+} tgpu_fsi_key;
+static _Thread_local tgpu_fsi_key* s_fsi;
+
+/** @brief Returns the verdict slot of a key, allocating the calling thread's table on first use.
+ * @param k The key.
+ * @return The slot, or NULL when the table cannot be allocated. */
+static tgpu_fsi_key* tgpu_fsi_slot(const tgpu_fsi_key* k) {
+    if (!s_fsi) s_fsi = (tgpu_fsi_key*)calloc(TGPU_FSI_SLOTS, sizeof *s_fsi);
+    if (!s_fsi) return NULL;
+    uint32_t h = 2166136261u;
+    const uint8_t* b = (const uint8_t*)k;
+    for (size_t i = 0; i < sizeof *k; i++) h = (h ^ b[i]) * 16777619u;
+    return &s_fsi[h & (TGPU_FSI_SLOTS - 1u)];
+}
+
+/** @brief Fills a fold-scroll key from a face half, taking the scroll base out of each corner V.
+ * @param key Receives the key.
+ * @param m The half's material.
+ * @param us Each triangle's corner U texels.
+ * @param vs Each triangle's corner V texels, as the game wrote them.
+ * @param n The triangle count, 1 or 2.
+ * @param b0 The scroll base of the bake.
+ * @param nb The number of bases the row's scroller writes.
+ * @return 0, or -1 when a corner coordinate is not a whole texel 0..255. */
+static int tgpu_fsi_key_fill(tgpu_fsi_key* key, const tmat* m, const float* const us[2],
+                             const float* const vs[2], int n, uint32_t b0, uint32_t nb) {
+    memset(key, 0, sizeof *key);
+    key->tpx = (int16_t)m->tpx; key->tpy = (int16_t)m->tpy;
+    key->clx = (int16_t)m->clx; key->cly = (int16_t)m->cly;
+    key->bpp = (uint8_t)m->bpp; key->n = (uint8_t)n; key->nb = (uint8_t)nb; key->used = 1;
+    for (int c = 0; c < 3 * n; c++) {
+        const float u = us[c / 3][c % 3], v = vs[c / 3][c % 3];
+        if (!(u >= 0.0f && u <= 255.0f && v >= 0.0f && v <= 255.0f) ||
+            u != (float)(int)u || v != (float)(int)v) return -1;
+        key->u[c] = (uint8_t)u;
+        key->v[c] = (uint8_t)(((uint32_t)v - b0) & 0xFFu);
+    }
+    key->gen = texture_pack_generation();
+    return 0;
+}
+
+/** @brief Tests whether each triangle of a face half is served one file at every scroll base.
+ * @param m The half's material.
+ * @param us Each triangle's corner U texels.
+ * @param vs Each triangle's corner V texels at the bake's base.
+ * @param key The half's key (tgpu_fsi_key_fill): the unbased V and the counts.
+ * @param b0 The scroll base of the bake.
+ * @return 1 when every base serves each triangle the file it is served at b0, 0 when one
+ *         differs or b0 serves none. */
+static int tgpu_fold_files_steady(const tmat* m, const float* const us[2], const float* const vs[2],
+                                  const tgpu_fsi_key* key, uint32_t b0) {
+    const void* f0[2] = { NULL, NULL };
+    for (int t = 0; t < key->n; t++) {
+        f0[t] = openpete_native_hdfold_file(m->tpx, m->tpy, m->clx, m->cly, m->bpp, us[t], vs[t]);
+        if (!f0[t]) return 0;
+    }
+    for (uint32_t b = 0; b < key->nb; b++) {
+        for (int t = 0; b != b0 && t < key->n; t++) {
+            float vt[3];
+            for (int k = 0; k < 3; k++) vt[k] = (float)((key->v[t * 3 + k] + b) & 0xFFu);
+            if (openpete_native_hdfold_file(m->tpx, m->tpy, m->clx, m->cly, m->bpp, us[t], vt) != f0[t])
+                return 0;
+        }
+    }
+    return 1;
+}
+
+/** @brief Marks the bake scroll-variant when a scrolled face's fold entry could differ at another scroll step.
+ *
+ * A face on the live scroller list bakes its V with the scroll base taken
+ * out and the vertex stage adds the current base back (tgpu_vbase), so the
+ * bake stays valid across a scroll step unless the fold entry the face's V
+ * selects changes. The entry is keyed on the replacement's pixels and the
+ * material, so each triangle's file (openpete_native_hdfold_file) is
+ * compared at every base the row's scroller writes (tscroll_vbase over the
+ * 7-bit accumulator: 32 for the LQ entry, 64 for an HQ row) with its file
+ * at the bake's base (tgpu_fold_files_steady). A different file, no file
+ * at the bake's base (none, or not decoded yet), a corner off the whole
+ * texels 0..255, or a row off the scrolled rows sets s_tscroll_var.
+ * @param m The half's material.
+ * @param ua The first triangle's corner U texels.
+ * @param va The first triangle's corner V texels, as the game wrote them.
+ * @param ub The second triangle's corner U texels, or NULL for one triangle.
+ * @param vb The second triangle's corner V texels, or NULL.
+ * @param tile The face's tile id (bits 0-6), negative for none.
+ * @param r The tiledef's row code (tscroll_vbase), or -1.
+ * @param face_flags The face's face_flags; bit 11 means no scroll. */
+static void tgpu_fold_scroll_check(const tmat* m, const float* ua, const float* va,
+                                   const float* ub, const float* vb, int tile, int r,
+                                   uint32_t face_flags) {
+    if (tile < 0 || s_tscroll_var || s_tpv_sink || (face_flags & (1u << 11)) ||
+        !s_tscroll_tile[tile & 0x7F]) return;
+    if (r < 0) { s_tscroll_var = 1; return; }
+    const uint32_t b0 = tscroll_vbase(s_tscroll_cur[tile & 0x7F], r);
+    const float* const us[2] = { ua, ub };
+    const float* const vs[2] = { va, vb };
+    tgpu_fsi_key key;
+    if (tgpu_fsi_key_fill(&key, m, us, vs, ub ? 2 : 1, b0, r == TSV_LQ ? 32u : 64u) != 0) {
+        s_tscroll_var = 1;
+        return;
+    }
+    tgpu_fsi_key* slot = tgpu_fsi_slot(&key);
+    if (slot && memcmp(slot, &key, sizeof key) == 0) return;   /* invariant under this generation */
+    if (!tgpu_fold_files_steady(m, us, vs, &key, b0)) { s_tscroll_var = 1; return; }
+    if (slot) *slot = key;
+}
+
+/** @brief Interns a face half's HD-fold entry (tgpu_hdfold_face) and checks that a scroll step keeps it (tgpu_fold_scroll_check).
+ * @param fold 1 when the bake folds pack replacements.
+ * @param m The half's material.
+ * @param ua The first triangle's corner U texels.
+ * @param va The first triangle's corner V texels.
+ * @param ub The second triangle's corner U texels, or NULL for a GT3.
+ * @param vb The second triangle's corner V texels, or NULL.
+ * @param tile The face's scroll tile id, negative for none.
+ * @param r The tiledef's scroll row code, or -1.
+ * @param face_flags The face's face_flags.
+ * @return tgpu_hdfold_face's result. */
+static int tgpu_hdfold_face_s(int fold, const tmat* m, const float* ua, const float* va,
+                              const float* ub, const float* vb, int tile, int r,
+                              uint32_t face_flags) {
+    const int hd = tgpu_hdfold_face(fold, m, ua, va, ub, vb);
+    if (hd >= 0 && fold && m->textured && m->bpp != 32 && m->blend <= 2)
+        tgpu_fold_scroll_check(m, ua, va, ub, vb, tile, r, face_flags);
+    return hd;
 }
 
 /** @brief Returns an HQ face's scroll key for the cell and split-triangle tile bakes: its HQ record id in bits 0-6 and its face_flags bit 11.
@@ -13108,7 +13250,8 @@ static int tgpu_bake_hq2(CPUState* cpu, tgpu_buf* buf, int ab, int with_var,
         {   /* HQ tiles replace like any textured half */
             float uA[3] = { u[0], u[1], u[2] }, vA[3] = { v[0], v[1], v[2] };
             float uB[3] = { u[1], u[2], u[3] }, vB[3] = { v[1], v[2], v[3] };
-            int hd = tgpu_hdfold_face(hdfold, &m, uA, vA, uB, vB);
+            int hd = tgpu_hdfold_face_s(hdfold, &m, uA, vA, uB, vB, F->hq_idx, (q >> 1) << 1,
+                                        T->face_flags);
             if (hd < 0) { *fail = 5; return -1; }
             H.matf1 |= (uint32_t)hd << 16;
         }
@@ -13160,7 +13303,7 @@ static int tgpu_cell_tile(CPUState* cpu, uint32_t e, int abe, int hp_bucket,
     {
         float uA[3] = { u[0], u[1], u[2] }, vA[3] = { v[0], v[1], v[2] };
         float uB[3] = { u[1], u[2], u[3] }, vB[3] = { v[1], v[2], v[3] };
-        int hd = tgpu_hdfold_face(hdfold, &m, uA, vA, uB, vB);
+        int hd = tgpu_hdfold_face_s(hdfold, &m, uA, vA, uB, vB, (int)(vs & 0x7Fu), row, vs);
         if (hd < 0) return -1;
         t->mat1 |= (uint32_t)hd << 16;
     }
@@ -13370,7 +13513,7 @@ static int tgpu_tri_tile(CPUState* cpu, const nt_sub* sub, int rot, int abe,
     t->uv[6] = (uint8_t)sub->cell;
     t->uv[7] = (uint8_t)(row < 0 ? 0 : row);
     {
-        int hd = tgpu_hdfold_face(hdfold, &m, u, v, NULL, NULL);
+        int hd = tgpu_hdfold_face_s(hdfold, &m, u, v, NULL, NULL, (int)(vs & 0x7Fu), row, vs);
         if (hd < 0) return -1;
         t->mat1 |= (uint32_t)hd << 16;
     }
@@ -14933,8 +15076,8 @@ static int tgpu_bake_hp_flat(const tgpu_hpctx* X, tgpu_face_t* T, tgpu_corner_t 
             float uB[3] = { k[1].uf, k[3].uf, k[2].uf }, vB[3] = { k[1].vf, k[3].vf, k[2].vf };
             float nA[3] = { k[0].un, k[1].un, k[3].un }, wA[3] = { k[0].vn, k[1].vn, k[3].vn };
             float nB[3] = { k[1].un, k[3].un, k[2].un }, wB[3] = { k[1].vn, k[3].vn, k[2].vn };
-            int hdF = tgpu_hdfold_face(X->hdfold, &F->mat,  uA, vA, uB, vB);
-            int hdN = tgpu_hdfold_face(X->hdfold, &F->matN, nA, wA, nB, wB);
+            int hdF = tgpu_hdfold_face_s(X->hdfold, &F->mat,  uA, vA, uB, vB, F->tb, TSV_LQ, T->face_flags);
+            int hdN = tgpu_hdfold_face_s(X->hdfold, &F->matN, nA, wA, nB, wB, F->tb, TSV_LQ, T->face_flags);
             if (hdF < 0 || hdN < 0) { *fail = 5; return -1; }
             T->matf1 |= (uint32_t)hdF << 16;
             T->matn1 |= (uint32_t)hdN << 16;
@@ -14959,8 +15102,8 @@ static int tgpu_bake_hp_flat(const tgpu_hpctx* X, tgpu_face_t* T, tgpu_corner_t 
     {
         float uA[3] = { k[0].uf, k[1].uf, k[2].uf }, vA[3] = { k[0].vf, k[1].vf, k[2].vf };
         float nA[3] = { k[0].un, k[1].un, k[2].un }, wA[3] = { k[0].vn, k[1].vn, k[2].vn };
-        int hdF = tgpu_hdfold_face(X->hdfold, &F->mat,  uA, vA, NULL, NULL);
-        int hdN = tgpu_hdfold_face(X->hdfold, &F->matN, nA, wA, NULL, NULL);
+        int hdF = tgpu_hdfold_face_s(X->hdfold, &F->mat,  uA, vA, NULL, NULL, F->tb, TSV_LQ, T->face_flags);
+        int hdN = tgpu_hdfold_face_s(X->hdfold, &F->matN, nA, wA, NULL, NULL, F->tb, TSV_LQ, T->face_flags);
         if (hdF < 0 || hdN < 0) { *fail = 5; return -1; }
         T->matf1 |= (uint32_t)hdF << 16;
         T->matn1 |= (uint32_t)hdN << 16;
@@ -15552,11 +15695,11 @@ static void taud_poison(int sec_index, tgpu_buf* buf) OP_REQUIRES(sim) {
     }
 }
 
-/** @brief Reports whether a slot's bake must follow a scroll step: it folded HD entries, whose match reads the scrolled V, or its bake marked itself scroll-variant.
+/** @brief Reports whether a slot's bake must follow a scroll step: its bake marked itself scroll-variant (tgpu_vbase, tgpu_fold_scroll_check).
  * @param T The slot.
  * @return 1 when a scroll step re-bakes the slot. */
 static int tgpu_scroll_variant(const tgpu_slot_t* T) {
-    return T->bakeScrollVar || openpete_native_hdfold_on();
+    return T->bakeScrollVar;
 }
 
 /** @brief Reports whether a slot's texture content generation moved, or its scroll generation under a scroll-variant bake, unless the skip-tex control drops that trigger.

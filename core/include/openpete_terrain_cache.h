@@ -703,6 +703,23 @@ void openpete_native_hdfold_modtex_refresh(void);
 int  openpete_native_hdfold_intern(int tpx, int tpy, int clx, int cly, int bpp,
                                    const float us[3], const float vs[3]);
 
+/** @brief Return the replacement pixels a page-textured triangle folds onto, without interning an entry.
+ *
+ * Applies openpete_native_hdfold_intern's lookup to the triangle's texel
+ * box. Equal non-NULL returns for two triangles of one material name one
+ * fold entry, since the entry is keyed on the pixels and the material.
+ * @param tpx Texture page X.
+ * @param tpy Texture page Y.
+ * @param clx CLUT X.
+ * @param cly CLUT Y.
+ * @param bpp Texel depth, 4, 8 or 16.
+ * @param us The tri's three U texel coordinates in page space.
+ * @param vs The tri's three V texel coordinates in page space.
+ * @return The served replacement's pixels, or NULL when none is served
+ *         (no file, or the file is not decoded yet). */
+const void *openpete_native_hdfold_file(int tpx, int tpy, int clx, int cly, int bpp,
+                                        const float us[3], const float vs[3]);
+
 /** @brief Return the fold's live entry count and generation, and the continuous-fog ramp.
  *
  * Entries are append-only within a generation; openpete_native_hdfold_reset
