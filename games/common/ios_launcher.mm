@@ -432,19 +432,27 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
     self.moreButton.showsMenuAsPrimaryAction = YES;
     self.resButton = makeButton(nil, @"slider.horizontal.3", NO);
     self.resButton.showsMenuAsPrimaryAction = YES;
-    UIStackView* buttons = [[UIStackView alloc] initWithArrangedSubviews:@[ self.mainButton, self.resButton, self.moreButton ]];
+    UIStackView* buttons = [[UIStackView alloc] initWithArrangedSubviews:@[ self.mainButton ]];
     buttons.spacing = 12;
     self.note = makeLabel(compact() ? 13 : 15, UIFontWeightMedium, UIColor.whiteColor);
     self.note.numberOfLines = 2;
     self.steps = [UIStackView new];
     self.steps.spacing = compact() ? 18 : 26;
-    self.gamesPane = [[UIStackView alloc] initWithArrangedSubviews:@[ self.yearLabel, self.titleLabel, buttons,
-                                                                      self.note, self.steps ]];
+    // The title, the disc's note and Play sit at the bottom of the screen, over the sky.
+    for (UILabel* l in @[ self.yearLabel, self.titleLabel, self.note ]) {
+        l.layer.shadowColor = UIColor.blackColor.CGColor;
+        l.layer.shadowOpacity = 0.85;
+        l.layer.shadowRadius = 5;
+        l.layer.shadowOffset = CGSizeZero;
+    }
+    self.gamesPane = [[UIStackView alloc] initWithArrangedSubviews:@[ self.yearLabel, self.titleLabel,
+                                                                      self.note, buttons ]];
     self.gamesPane.axis = UILayoutConstraintAxisVertical;
     self.gamesPane.alignment = UIStackViewAlignmentLeading;
     self.gamesPane.spacing = compact() ? 10 : 14;
     [self.gamesPane setCustomSpacing:compact() ? 2 : 4 afterView:self.yearLabel];
-    [self.gamesPane setCustomSpacing:compact() ? 12 : 18 afterView:self.titleLabel];
+    [self.gamesPane setCustomSpacing:compact() ? 6 : 8 afterView:self.titleLabel];
+    [self.gamesPane setCustomSpacing:compact() ? 12 : 18 afterView:self.note];
 
     self.savesPane = [UIStackView new];
     self.savesPane.axis = UILayoutConstraintAxisVertical;
@@ -459,16 +467,37 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
     self.settingsPane.alignment = UIStackViewAlignmentLeading;
     self.settingsPane.spacing = compact() ? 8 : 12;
     CGFloat inset = compact() ? 24 : 36;
-    for (UIStackView* pane in @[ self.gamesPane, self.savesPane, self.logsPane, self.settingsPane ]) {
+    for (UIStackView* pane in @[ self.gamesPane, self.savesPane, self.logsPane ]) {
         pane.translatesAutoresizingMaskIntoConstraints = NO;
         [self.card addSubview:pane];
         [NSLayoutConstraint activateConstraints:@[
             [pane.leadingAnchor constraintEqualToAnchor:self.card.leadingAnchor constant:inset],
             [pane.trailingAnchor constraintLessThanOrEqualToAnchor:self.card.trailingAnchor constant:-inset],
-            [pane.centerYAnchor constraintEqualToAnchor:self.card.centerYAnchor],
             [pane.topAnchor constraintGreaterThanOrEqualToAnchor:self.card.topAnchor constant:compact() ? 12 : 20],
         ]];
+        if (pane == self.gamesPane)
+            [pane.bottomAnchor constraintEqualToAnchor:self.card.bottomAnchor constant:compact() ? -10 : -20].active = YES;
+        else
+            [pane.centerYAnchor constraintEqualToAnchor:self.card.centerYAnchor].active = YES;
     }
+    // Settings can run longer than a phone's height: it scrolls.
+    UIScrollView* sscroll = [UIScrollView new];
+    sscroll.translatesAutoresizingMaskIntoConstraints = NO;
+    sscroll.showsVerticalScrollIndicator = NO;
+    [self.card addSubview:sscroll];
+    self.settingsPane.translatesAutoresizingMaskIntoConstraints = NO;
+    [sscroll addSubview:self.settingsPane];
+    [NSLayoutConstraint activateConstraints:@[
+        [sscroll.leadingAnchor constraintEqualToAnchor:self.card.leadingAnchor constant:inset],
+        [sscroll.trailingAnchor constraintEqualToAnchor:self.card.trailingAnchor constant:-inset],
+        [sscroll.topAnchor constraintEqualToAnchor:self.card.topAnchor constant:compact() ? 10 : 18],
+        [sscroll.bottomAnchor constraintEqualToAnchor:self.card.bottomAnchor constant:compact() ? -10 : -18],
+        [self.settingsPane.leadingAnchor constraintEqualToAnchor:sscroll.contentLayoutGuide.leadingAnchor],
+        [self.settingsPane.trailingAnchor constraintEqualToAnchor:sscroll.contentLayoutGuide.trailingAnchor],
+        [self.settingsPane.topAnchor constraintEqualToAnchor:sscroll.contentLayoutGuide.topAnchor],
+        [self.settingsPane.bottomAnchor constraintEqualToAnchor:sscroll.contentLayoutGuide.bottomAnchor],
+        [self.settingsPane.widthAnchor constraintEqualToAnchor:sscroll.frameLayoutGuide.widthAnchor],
+    ]];
 
     UILayoutGuide* safe = v.safeAreaLayoutGuide;
     BOOL small = compact();
@@ -615,7 +644,13 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
     [self.backdrop setTop:g.top bottom:rgb(0x151024)];
     self.artView.image = [self artworkFor:g];
     [self updateSky:g];
-    [self.card setTop:g.top bottom:g.bottom];
+    if (self.tab == OPTabGames) {   // nothing between the sky and the title
+        [self.card setTop:UIColor.clearColor bottom:UIColor.clearColor];
+        self.card.layer.borderWidth = 0;
+    } else {                        // the other tabs read over a translucent panel
+        [self.card setTop:[g.top colorWithAlphaComponent:0.82] bottom:[g.bottom colorWithAlphaComponent:0.82]];
+        self.card.layer.borderWidth = 1;
+    }
     self.versionChip.textColor = rgb(0xF28A1E);
     for (UIButton* b in self.tabs) {
         UIButtonConfiguration* c = b.configuration;
@@ -631,7 +666,7 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
     self.gamesPane.hidden = self.tab != OPTabGames;
     self.savesPane.hidden = self.tab != OPTabSaves;
     self.logsPane.hidden = self.tab != OPTabLogs;
-    self.settingsPane.hidden = self.tab != OPTabSettings;
+    self.settingsPane.superview.hidden = self.tab != OPTabSettings;
     if (self.tab == OPTabSettings) [self fillSettings:g];
     if (self.tab == OPTabSaves) [self fillSaves:g];
     if (self.tab == OPTabLogs) [self fillLogs:g];
@@ -671,13 +706,6 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
     };
     self.mainButton.configuration = c;
     self.mainButton.enabled = mine;
-    UIButtonConfiguration* m = self.moreButton.configuration;
-    m.baseBackgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
-    m.baseForegroundColor = UIColor.whiteColor;
-    m.contentInsets = small ? NSDirectionalEdgeInsetsMake(12, 18, 12, 18) : NSDirectionalEdgeInsetsMake(16, 22, 16, 22);
-    self.moreButton.configuration = m;
-    self.moreButton.hidden = !mine;
-    self.moreButton.menu = [self moreMenu];
     [self updateResolution];
 
     if (!mine) {
@@ -696,11 +724,6 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
                           "or one .bin. Nothing is downloaded.", g.title];
         self.note.textColor = [UIColor colorWithWhite:1 alpha:0.75];
     }
-    for (UIView* s in self.steps.arrangedSubviews) [s removeFromSuperview];
-    self.steps.hidden = !mine;
-    [self.steps addArrangedSubview:[self step:@"Disc set up" done:have color:g.accent]];
-    [self.steps addArrangedSubview:[self step:@"Tracks found" done:have && !missing.count color:g.accent]];
-    [self.steps addArrangedSubview:[self step:@"Ready to play" done:ready color:g.accent]];
 }
 
 - (NSString*)artDir {
@@ -1171,6 +1194,30 @@ static NSString* currentResolution(void) {
     [reset addAction:[UIAction actionWithHandler:^(UIAction*) { opSettingsReset(); [me updateResolution]; [me refresh]; }]
         forControlEvents:UIControlEventTouchUpInside];
     [self.settingsPane addArrangedSubview:reset];
+    // The old "..." menu: add a disc, pick another, artwork, where the files are.
+    if ([self plays:self.shown]) {
+        UIButton* more = makeButton(@"Disc, artwork and files", @"ellipsis", NO);
+        UIButtonConfiguration* mc = more.configuration;
+        mc.baseBackgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+        mc.baseForegroundColor = UIColor.whiteColor;
+        more.configuration = mc;
+        more.showsMenuAsPrimaryAction = YES;
+        more.menu = [self moreMenu];
+        [self.settingsPane addArrangedSubview:more];
+        // Debug: the set-up checks the card used to show.
+        NSString* disc = self.picked[g.tag];
+        BOOL have = disc != nil;
+        BOOL gone = have && [self missingTracks:disc].count;
+        UILabel* dh = makeLabel(13, UIFontWeightBold, [UIColor colorWithWhite:1 alpha:0.55]);
+        dh.text = @"DEBUG";
+        [self.settingsPane addArrangedSubview:dh];
+        UIStackView* row = [UIStackView new];
+        row.spacing = compact() ? 18 : 26;
+        [row addArrangedSubview:[self step:@"Disc set up" done:have color:g.accent]];
+        [row addArrangedSubview:[self step:@"Tracks found" done:have && !gone color:g.accent]];
+        [row addArrangedSubview:[self step:@"Ready to play" done:have && !gone color:g.accent]];
+        [self.settingsPane addArrangedSubview:row];
+    }
     UILabel* foot = makeLabel(13, UIFontWeightRegular, [UIColor colorWithWhite:1 alpha:0.55]);
     foot.text = @"Applied when you press Play. Auto leaves it to openpete.toml and the in-game menu.";
     [self.settingsPane addArrangedSubview:foot];
