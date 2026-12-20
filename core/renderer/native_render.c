@@ -6512,6 +6512,16 @@ static struct {
     int           od_off;             /* OPENPETE_DEPTH_PREPASS=0 in force (depth_prepass_enabled) */
     unsigned      od_off_epoch;       /* registry env epoch od_off was read at */
     int           od_off_logged;      /* the off state has been logged since it began */
+    /* The shadow decals' opaque depth while the pre-pass is off: the terrain
+     * key image's owner view-Z as pre-pass-encoded depth, per scene target
+     * (key_opaque_depth.frag). Made only while the pre-pass is off. */
+    rhi_texture  *kod;                /* rhi_create_render_target_depth_sampled, key-image extent */
+    int           kod_w, kod_h;       /* current kod allocation */
+    rhi_pipeline *kod_pipe;           /* key_opaque_depth.frag, made on first need */
+    int           kod_failed;         /* the pipe or target could not be made: fallback for the run */
+    int           kod_ready;          /* kod holds the depth of the target whose key pass ran last */
+    float         kod_vw, kod_vh;     /* the viewport key_opaque_depth_pass filled */
+    unsigned      kod_passes;         /* key_opaque_depth_pass draws, for the engagement line */
     rhi_buffer   *prepass_vb;         /* WORLD-opaque clip geometry, one batched draw */
     rhi_pipeline *terrain_key_pipe;   /* HP key pass (terrain_key.vert) */
     rhi_pipeline *terrain_key_tex_pipe; /* textured keyed faces: alpha-aware
@@ -10649,11 +10659,12 @@ static int occl_cull_enabled(void)
  *
  * On by default; OPENPETE_DEPTH_PREPASS=0 turns it off, re-read when the
  * registry env epoch changes so the live row applies at the next present.
- * Off, no opaque_depth target exists and every consumer takes the path it
- * takes on a device without a sampled depth target: the Spyro and moby
- * shadows draw depth-tested with the hardware bias, the moby and terrain
- * occlusion grid is absent (every query keeps), --raster-quantize votes
- * without depth and postfx passes read their input colour at set 1.
+ * Off, no opaque_depth target exists: the Spyro and moby shadow decals
+ * sample kod, the terrain key image's owner depth (key_opaque_depth_pass),
+ * and every other consumer takes the path it takes on a device without a
+ * sampled depth target: the moby and terrain occlusion grid is absent
+ * (every query keeps), --raster-quantize votes without depth and postfx
+ * passes read their input colour at set 1.
  * @return 1 when enabled, else 0. */
 static int depth_prepass_enabled(void)
 {
@@ -10813,7 +10824,8 @@ static int od_needs_alloc(const od_serve_t *s)
  * A device without a sampled depth target logs once and the function stays
  * a no-op for the run, leaving the Spyro shadow on the depth-tested
  * fallback. While depth_prepass_enabled is off, an existing target and its
- * occlusion row target are released and none is made, the same state. A
+ * occlusion row target are released and none is made; the shadow decals
+ * then sample kod (ensure_key_opaque_depth). A
  * (re)allocation recreates the occlusion row target at the new
  * height (occl_rows_realloc). Creates GPU resources and waits idle, so it
  * runs outside a frame beside ensure_ss_rtt.
@@ -10825,8 +10837,8 @@ static void ensure_opaque_depth(od_serve_t sv)
     if (!depth_prepass_enabled()) {
         if (!s_nr.od_off_logged) {
             s_nr.od_off_logged = 1;
-            OPL_INFO_F("native", "OPENPETE_DEPTH_PREPASS=0: no depth pre-pass; shadows use the "
-                       "depth-tested fallback, no occlusion grid");
+            OPL_INFO_F("native", "OPENPETE_DEPTH_PREPASS=0: no depth pre-pass; shadows sample the "
+                       "terrain key image's depth, no occlusion grid");
         }
         if (s_nr.opaque_depth) {
             rhi_wait_idle(s_nr.dev);
@@ -11246,6 +11258,167 @@ static void ensure_terrain_key_depth(int w, int h)
     }
 }
 
+/** @brief Release kod, the shadow decals' key-image depth target.
+ *
+ * Waits for the device to idle before destroying, so it runs outside a
+ * frame. */
+static void kod_release(void)
+{
+    if (!s_nr.kod) return;
+    rhi_wait_idle(s_nr.dev);
+    rhi_destroy_texture(s_nr.dev, s_nr.kod);
+    s_nr.kod = NULL;
+    s_nr.kod_w = s_nr.kod_h = 0;
+    s_nr.kod_ready = 0;
+}
+
+/** @brief Create or release kod, the shadow decals' opaque depth while the depth pre-pass is off.
+ *
+ * While depth_prepass_enabled is on, or the key pass is unavailable, kod is
+ * released and nothing is made. Otherwise the pipe (key_opaque_depth.frag,
+ * a FORWARD depth-overwrite pass with colour off) is made on first need and
+ * kod is (re)allocated at the key images' extent, so a texel of kod is a
+ * texel of the key image it is derived from. A failure to make either logs
+ * once and leaves the shadows on the depth-tested fallback for the run.
+ * Creates GPU resources and waits idle, so it runs in the per-present
+ * resource pass beside ensure_terrain_key_depth. */
+static void ensure_key_opaque_depth(void)
+{
+    if (depth_prepass_enabled() || !openpete_native_key_resolve_on() || s_nr.kod_failed ||
+        s_nr.tk_w <= 0 || s_nr.tk_h <= 0 || rhi_frame_active(s_nr.dev)) {
+        if (!rhi_frame_active(s_nr.dev)) kod_release();
+        return;
+    }
+    if (!s_nr.kod_pipe) {
+        const rhi_pipeline_desc d = {
+            .vert_spv = "psx_sample.vert.spv",
+            .frag_spv = "key_opaque_depth.frag.spv",
+            .blend = RHI_BLEND_NONE, .depth_test = true, .depth_overwrite = true,
+            .depth_class = RHI_DEPTH_FORWARD, .color_write_off = true,
+            .uses_vram = true, .push_const_size = 0,
+        };
+        s_nr.kod_pipe = rhi_create_pipeline(s_nr.dev, &d);
+    }
+    if (s_nr.kod_pipe && s_nr.kod && s_nr.kod_w == s_nr.tk_w && s_nr.kod_h == s_nr.tk_h) return;
+    kod_release();
+    if (s_nr.kod_pipe)
+        s_nr.kod = rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)s_nr.tk_w,
+                                                          (uint32_t)s_nr.tk_h);
+    if (!s_nr.kod) {
+        s_nr.kod_failed = 1;
+        OPL_WARN_F("native", "key-image opaque depth unavailable; shadows use the depth-tested fallback");
+        return;
+    }
+    rhi_set_render_target_depth_class(s_nr.kod, RHI_DEPTH_FORWARD);
+    rhi_texture_extent(s_nr.kod, &s_nr.kod_w, &s_nr.kod_h);
+    OPL_INFO_F("native", "key-image opaque depth %dx%d serves the shadow decals (no depth pre-pass)",
+               s_nr.kod_w, s_nr.kod_h);
+}
+
+/** @brief Test whether a scene carries a shadow triangle of either kind.
+ *
+ * A subtractive (blend class 3) triangle outside the HUD, HUD3D and
+ * HUD_PANEL categories, textured (a moby shadow) or not (the Spyro fan and
+ * its hull).
+ * @param scene Scene triangles.
+ * @param scene_n Triangle count.
+ * @return 1 when one is present, else 0. */
+static int scene_has_shadow(const scene_tri_t* scene, int scene_n)
+{
+    for (int t = 0; t < scene_n; t++) {
+        const int c = scene[t].category;
+        if (scene[t].blend == 3 && c != OPENPETE_SCENE_HUD && c != OPENPETE_SCENE_HUD3D &&
+            c != OPENPETE_SCENE_HUD_PANEL)
+            return 1;
+    }
+    return 0;
+}
+
+/** @brief Pack the opaque WORLD faces the terrain key image leaves out, in the key pass's mapping.
+ *
+ * The key image holds the opaque WORLD faces that emit a key (koff above
+ * 0.25, the terrain); the pre-pass holds every opaque WORLD face. The
+ * remainder, the unkeyed opaque WORLD faces (particles and other
+ * non-terrain faces, contest-only terrain), is packed here so kod takes
+ * their depth too.
+ * @param scene Scene triangles.
+ * @param scene_n Triangle count.
+ * @param full_extent Nonzero for the full-extent mapping the key pass used.
+ * @param out Vertex run, @p cap vertices.
+ * @param cap Vertices @p out holds.
+ * @return Vertices written. */
+static int kod_pack_unkeyed(const scene_tri_t* scene, int scene_n, int full_extent,
+                            rhi_vertex* out, int cap)
+{
+    const int prev_fe = s_render_full_extent;
+    s_render_full_extent = full_extent ? 1 : 0;
+    int m = 0;
+    for (int t = 0; t < scene_n && m + 3 <= cap; t++) {
+        const scene_tri_t* T = &scene[t];
+        if (T->blend != 0 || T->category != OPENPETE_SCENE_WORLD || T->koff > 0.25f) continue;
+        pack_scene_tri(&out[m], T);
+        m += 3;
+    }
+    s_render_full_extent = prev_fe;
+    return m;
+}
+
+/** @brief Derive kod from the terrain key image the key pass just drew, for the shadow decals of this scene target.
+ *
+ * Runs after the key images' passes and before the target's render pass.
+ * One full-target draw of key_opaque_depth.frag over @p vw by @p vh texels
+ * turns the key image's colour (the owner's true view-Z) into depth; the
+ * unkeyed opaque WORLD faces (kod_pack_unkeyed) then draw depth-only
+ * through prepass_depth_pipe, depth-tested, so kod holds the nearest of
+ * both, as the pre-pass holds the nearest WORLD face. Their vertices go to
+ * terrain_key_vb at @p base, after the key batches of this frame.
+ * kod_ready records whether kod holds this target's depth; it stays 0
+ * while the pre-pass is on, without kod, or when the scene has no shadow.
+ * @param scene Scene triangles.
+ * @param scene_n Triangle count.
+ * @param full_extent Nonzero for the full-extent mapping the key pass used.
+ * @param vw Viewport width in the key image.
+ * @param vh Viewport height in the key image.
+ * @param base First free vertex of terrain_key_vb in this frame.
+ * @return Vertices used at @p base. */
+static int key_opaque_depth_pass(const scene_tri_t* scene, int scene_n, int full_extent,
+                                 int vw, int vh, int base)
+{
+    s_nr.kod_ready = 0;
+    if (!s_nr.kod || !s_nr.kod_pipe || !s_nr.fs_quad_vb || depth_prepass_enabled() ||
+        !scene_has_shadow(scene, scene_n))
+        return 0;
+    if (vw > s_nr.kod_w) vw = s_nr.kod_w;
+    if (vh > s_nr.kod_h) vh = s_nr.kod_h;
+    if (vw <= 0 || vh <= 0) return 0;
+    rhi_vertex* buf = (rhi_vertex*)s_cz_prepass.data;
+    int n = kod_pack_unkeyed(scene, scene_n, full_extent, buf, s_cz_verts);
+    if (n > 0 && !rhi_vertex_buffer_reserve(s_nr.dev, s_nr.terrain_key_vb,
+                                            sizeof(rhi_vertex) * (size_t)(base + n)))
+        n = 0;
+    if (n > 0)
+        rhi_update_buffer_range(s_nr.terrain_key_vb, buf, sizeof(rhi_vertex) * (size_t)base,
+                                sizeof(rhi_vertex) * (size_t)n);
+    rhi_gpu_zone_begin(s_nr.dev, "key_od");
+    rhi_begin_render_target(s_nr.dev, s_nr.kod, 1.0f, 1.0f, 1.0f, 1.0f);
+    rhi_set_viewport(s_nr.dev, vw, vh);
+    rhi_bind_pipeline(s_nr.dev, s_nr.kod_pipe);
+    rhi_bind_texture_set(s_nr.dev, s_nr.terrain_key_depth, 0);
+    rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
+    rhi_draw(s_nr.dev, 6, 0);
+    if (n > 0) {
+        rhi_bind_pipeline(s_nr.dev, s_nr.prepass_depth_pipe);
+        rhi_bind_vertex_buffer(s_nr.dev, s_nr.terrain_key_vb);
+        rhi_draw(s_nr.dev, (uint32_t)n, (uint32_t)base);
+    }
+    rhi_end_render_target(s_nr.dev, s_nr.kod);
+    rhi_gpu_zone_end(s_nr.dev);
+    s_nr.kod_vw = (float)vw; s_nr.kod_vh = (float)vh;
+    s_nr.kod_ready = 1;
+    s_nr.kod_passes++;
+    return n;
+}
+
 /** @brief Size the key-contest images for every scene target this present can draw into, before the frame begins.
  *
  * The scene pipelines (gouraud, textured, cutout and their blend variants)
@@ -11256,6 +11429,8 @@ static void ensure_terrain_key_depth(int w, int h)
  * is undefined behaviour; Mesa ANV faults inside vkCmdDraw on it. The size
  * is the union of the extents the key pass is called with (native_rtt, the
  * SSAA target, the window), so the key pass never allocates mid-frame.
+ * The shadow decals' key-image depth follows the key images
+ * (ensure_key_opaque_depth).
  * No-op when openpete_native_key_resolve_on is off. */
 static void ensure_terrain_key_targets(void)
 {
@@ -11272,6 +11447,7 @@ static void ensure_terrain_key_targets(void)
         if (kh > h) h = kh;
     }
     ensure_terrain_key_depth(w, h);
+    ensure_key_opaque_depth();
 }
 
 /* Pack one scene target's key batch from `scene` under the `full_extent`
@@ -12965,6 +13141,7 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
 {
     OP_PROF_SCOPE("cmp.key");
     s_shell_live = 0;
+    s_nr.kod_ready = 0;
     if (!openpete_native_key_resolve_on()) return;
     /* The images were sized by ensure_terrain_key_targets before the frame
      * began; a request larger than that clamps to what exists rather than
@@ -13136,6 +13313,7 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
     if (s_nr.moby_rank_rt)
         key_image_pass(NR_KI_RANK, s_nr.moby_rank_rt, 0.0f, vw, vh, draw_rank_batch, &kb_rank);
     s_tk_base += m + mm + am + rr + pm;
+    s_tk_base += key_opaque_depth_pass(scene, scene_n, full_extent, vw, vh, s_tk_base);
     NR_PROF_END();   /* key.rec */
     NR_PROF_BEGIN("key.shell");
     native_moby_shell_pass(scene, scene_n, full_extent, vw, vh);
@@ -13448,45 +13626,98 @@ static void bind_shadow_footprint(void)
     rhi_ubo_bind_at(s_nr.dev, s_shfoot_ubo, 2, 0);
 }
 
-/** @brief Under OPENPETE_DEPTH_PREPASS_DEBUG, print the decal's fragment-to-pre-pass-texel map when it changes.
+/* The opaque depth the shadow decals sample at set 0, and the push constants
+ * that address it: the PSX-screen->uv affine and the raster extent. */
+typedef struct { rhi_texture *tex; float uax, ubx, vay, vby, pvw, pvh; } decal_depth_t;
+
+/** @brief Select the opaque depth the shadow decals sample in the current pass.
+ *
+ * The depth pre-pass when it rendered this present, addressed through the
+ * affine it rasterized with. Otherwise kod when key_opaque_depth_pass
+ * filled it for this target: kod is in the target's own pixel grid, so the
+ * affine is composed from the pass's gl_FragCoord affine to read the texel
+ * under the fragment (u * pvw = gl_FragCoord.x for the fragment's PSX
+ * screen x = fax * gl_FragCoord.x + fbx, likewise y).
+ * @param o Receives the depth and its lookup constants.
+ * @return 1 when a depth is available, 0 when the shadows take the
+ *         depth-tested fallback. */
+static int shadow_decal_depth(decal_depth_t *o)
+{
+    if (s_od_ready && s_nr.opaque_depth) {
+        *o = (decal_depth_t){ s_nr.opaque_depth, s_od_uax, s_od_ubx, s_od_vay, s_od_vby,
+                              s_od_vw, s_od_vh };
+        return 1;
+    }
+    if (!s_nr.kod_ready || !s_nr.kod) return 0;
+    scene_fc_affine fc; scene_fragcoord_affine(&fc);
+    if (fc.fax == 0.0f || fc.fay == 0.0f) return 0;
+    o->tex = s_nr.kod;
+    o->pvw = s_nr.kod_vw; o->pvh = s_nr.kod_vh;
+    o->uax = 1.0f / (fc.fax * s_nr.kod_vw); o->ubx = -fc.fbx * o->uax;
+    o->vay = 1.0f / (fc.fay * s_nr.kod_vh); o->vby = -fc.fby * o->vay;
+    return 1;
+}
+
+/** @brief Under OPENPETE_DEPTH_PREPASS_DEBUG, print the decal's fragment-to-depth-texel map when it changes.
  *
  * The decal reads texel floor(t) with t = (u * fragcoord + b) * extent per
  * axis, u and b composed from the pass's gl_FragCoord affine and the
- * pre-pass affine. The line gives the slope and the texel coordinate of
+ * depth's affine. The line gives the slope and the texel coordinate of
  * pixel centre 0.5 on each axis: slope 1 and centre 0.5 mean each fragment
- * reads the pre-pass texel of its own pixel. Display-only; an instrument.
- * @param fc The pass's gl_FragCoord affine. */
-static void decal_texel_map_probe(const scene_fc_affine *fc)
+ * reads the depth texel of its own pixel. The line names the source, the
+ * pre-pass or the key image, and counts the key-image depth passes drawn so
+ * far. Display-only; an instrument.
+ * @param fc The pass's gl_FragCoord affine.
+ * @param dd The selected depth (shadow_decal_depth). */
+static void decal_texel_map_probe(const scene_fc_affine *fc, const decal_depth_t *dd)
 {
     if (!depth_prepass_debug()) return;
     const float m[4] = {
-        fc->fax * s_od_uax * s_od_vw,
-        ((fc->fax * 0.5f + fc->fbx) * s_od_uax + s_od_ubx) * s_od_vw,
-        fc->fay * s_od_vay * s_od_vh,
-        ((fc->fay * 0.5f + fc->fby) * s_od_vay + s_od_vby) * s_od_vh,
+        fc->fax * dd->uax * dd->pvw,
+        ((fc->fax * 0.5f + fc->fbx) * dd->uax + dd->ubx) * dd->pvw,
+        fc->fay * dd->vay * dd->pvh,
+        ((fc->fay * 0.5f + fc->fby) * dd->vay + dd->vby) * dd->pvh,
     };
     if (!memcmp(m, s_rr.od_map, sizeof m)) return;
     memcpy(s_rr.od_map, m, sizeof m);
     int pw = 0, ph = 0;
     rhi_pass_extent(s_nr.dev, &pw, &ph);
-    fprintf(stderr, "[depth-prepass] decal map pass=%dx%d raster=%.0fx%.0f x: slope=%.6f t(0.5)=%.6f"
-            " y: slope=%.6f t(0.5)=%.6f\n", pw, ph, (double)s_od_vw, (double)s_od_vh,
+    fprintf(stderr, "[depth-prepass] decal map src=%s key_od_passes=%u pass=%dx%d raster=%.0fx%.0f"
+            " x: slope=%.6f t(0.5)=%.6f y: slope=%.6f t(0.5)=%.6f\n",
+            dd->tex == s_nr.kod ? "key" : "prepass", s_nr.kod_passes, pw, ph,
+            (double)dd->pvw, (double)dd->pvh,
             (double)m[0], (double)m[1], (double)m[2], (double)m[3]);
+}
+
+/** @brief Under OPENPETE_DEPTH_PREPASS_DEBUG, print one line per shadow draw: its kind, the depth it reads and its vertex count.
+ *
+ * The depth is "prepass", "key" (kod) or "none" (the depth-tested
+ * fallback pipes). Display-only; an instrument.
+ * @param kind "player" for the Spyro fan and hull, "moby" for the moby shadows.
+ * @param dd The selected depth, or NULL for the fallback.
+ * @param verts Vertices drawn. */
+static void shadow_draw_note(const char *kind, const decal_depth_t *dd, int verts)
+{
+    if (!depth_prepass_debug()) return;
+    extern unsigned openpete_frame;
+    fprintf(stderr, "[depth-prepass] shadow draw f=%u kind=%s depth=%s verts=%d\n", openpete_frame,
+            kind, !dd ? "none" : dd->tex == s_nr.kod ? "key" : "prepass", verts);
 }
 
 /** @brief Bind the player shadow decal pipe (shadow_decal.frag) with its push block and footprint block.
  *
- * Binds gouraud_sub_pipe with the opaque depth at set 0, then pushes the
- * camera reconstruction, the depth-rule thresholds, the key-contest flag,
- * the pre-pass lookup affine and this pass's fragment-coordinate affine,
- * and binds the player fan's footprint block at set 2.
+ * Binds gouraud_sub_pipe with the opaque depth @p dd at set 0, then pushes
+ * the camera reconstruction, the depth-rule thresholds, the key-contest
+ * flag, the depth's lookup affine and this pass's fragment-coordinate
+ * affine, and binds the player fan's footprint block at set 2.
  * OPENPETE_SHADOW_DECAL_MODE overrides the mode for the calibration and
  * census views; otherwise mode 1 (the depth rule) runs when the game
- * supplied valid parameters and mode 0 (the plain fan) when it did not. */
-static void bind_player_shadow_decal(void)
+ * supplied valid parameters and mode 0 (the plain fan) when it did not.
+ * @param dd The opaque depth (shadow_decal_depth). */
+static void bind_player_shadow_decal(const decal_depth_t *dd)
 {
     bind_scene_pipe(s_nr.gouraud_sub_pipe);
-    rhi_bind_depth_sampler(s_nr.dev, s_nr.opaque_depth, 0);
+    rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);
     const openpete_shadow_decal_params* sp = ps_shadow();
     shadow_decal_pc pc;
     pc.col0x = sp->cam_col0[0]; pc.col0y = sp->cam_col0[1]; pc.col0z = sp->cam_col0[2];
@@ -13502,11 +13733,11 @@ static void bind_player_shadow_decal(void)
     pc.plat_eps = sp->plat_eps;
     pc.plat_slack = sp->plat_slack;
     pc.key_contest = shadow_decal_bind_keys();
-    pc.uax = s_od_uax; pc.ubx = s_od_ubx;
-    pc.vay = s_od_vay; pc.vby = s_od_vby;
-    pc.pvw = s_od_vw; pc.pvh = s_od_vh;
+    pc.uax = dd->uax; pc.ubx = dd->ubx;
+    pc.vay = dd->vay; pc.vby = dd->vby;
+    pc.pvw = dd->pvw; pc.pvh = dd->pvh;
     scene_fc_affine fc; scene_fragcoord_affine(&fc);
-    decal_texel_map_probe(&fc);
+    decal_texel_map_probe(&fc, dd);
     pc.fax = fc.fax; pc.fbx = fc.fbx;
     pc.fay = fc.fay; pc.fby = fc.fby;
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
@@ -20077,7 +20308,7 @@ static void cz_step_actor_front_cutscene(compose_t* c, int gi)
  *
  * The SUBTRACT group is the Spyro silhouette shadow, fed as its fan plus
  * the screen hull of its footprint prism: it draws through the depth-aware
- * decal when the WORLD-opaque pre-pass depth exists, else through the
+ * decal when an opaque depth exists (shadow_decal_depth), else through the
  * depth-tested subtract pipe with the hardware depth bias set after the
  * bind (binding a pipeline with static bias state invalidates the dynamic
  * value). */
@@ -20085,15 +20316,18 @@ static void cz_step_group_ut(compose_t* c, int gi)
 {
     const cz_group_t *g = &c->groups[gi];
     if (!g->utex || c->ut_count[g->utb] <= 0) return;
+    decal_depth_t dd;
     if (gi != 1) {
         bind_scene_pipe(g->utex);
-    } else if (s_od_ready && s_nr.opaque_depth) {
-        bind_player_shadow_decal();
+    } else if (shadow_decal_depth(&dd)) {
+        bind_player_shadow_decal(&dd);
+        shadow_draw_note("player", &dd, c->ut_count[g->utb]);
     } else {
         bind_scene_pipe(s_nr.gouraud_sub_ztest_pipe);
         float cb, sb, cl;
         shadow_hw_bias(&cb, &sb, &cl);
         rhi_set_depth_bias(s_nr.dev, cb, cl, sb);
+        shadow_draw_note("player", NULL, c->ut_count[g->utb]);
     }
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)c->ut_count[g->utb], (uint32_t)c->ut_first[g->utb]);
@@ -20113,8 +20347,10 @@ static void cz_step_group_spans(compose_t* c, int gi)
  * one draw with the first triangle's material. A mod material applies on
  * the decal profile (openpete_psx_decal.glsl, the engine half hands the
  * mod the visibility verdict) only when every triangle carries that tag;
- * otherwise the range draws stock. */
-static void cz_draw_moby_decal(const compose_t* c)
+ * otherwise the range draws stock.
+ * @param c The compose.
+ * @param dd The opaque depth the decal samples at set 0 (shadow_decal_depth). */
+static void cz_draw_moby_decal(const compose_t* c, const decal_depth_t* dd)
 {
     const int base = (c->txg_first[1] - c->tx_start) / 3;
     const scene_tri_t *m0 = &c->scene[s_txscene[base]];   /* uniform material */
@@ -20134,9 +20370,9 @@ static void cz_draw_moby_decal(const compose_t* c)
     pc.band = shadow_decal_band();
     pc.plat_eps = sp->plat_eps;
     pc.plat_slack = sp->plat_slack;
-    pc.uax = s_od_uax; pc.ubx = s_od_ubx;
-    pc.vay = s_od_vay; pc.vby = s_od_vby;
-    pc.pvw = s_od_vw;  pc.pvh = s_od_vh;
+    pc.uax = dd->uax; pc.ubx = dd->ubx;
+    pc.vay = dd->vay; pc.vby = dd->vby;
+    pc.pvw = dd->pvw; pc.pvh = dd->pvh;
     scene_fc_affine dfc; scene_fragcoord_affine(&dfc);
     pc.fax = dfc.fax; pc.fbx = dfc.fbx;
     pc.fay = dfc.fay; pc.fby = dfc.fby;
@@ -20159,18 +20395,19 @@ static void cz_draw_moby_decal(const compose_t* c)
         }
     }
     bind_scene_pipe(dpipe);
-    rhi_bind_depth_sampler(s_nr.dev, s_nr.opaque_depth, 0); /* set 0 */
+    rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);           /* set 0 */
     pc.key_contest = shadow_decal_bind_keys();              /* set 1 */
     if (dslot_ok) nr_material_bind(&dmg, 0, 0);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)c->txg_count[1], (uint32_t)c->txg_first[1]);
+    shadow_draw_note("moby", dd, c->txg_count[1]);
 }
 
 /** @brief Draw a layered group's textured bucket as material-coalesced runs.
  *
  * The moby shadows (gi 1) take the depth-aware decal (cz_draw_moby_decal)
- * when the pre-pass depth and the pipe exist; otherwise the group's
+ * when an opaque depth (shadow_decal_depth) and the pipe exist; otherwise the group's
  * textured pipe draws, the shadows with the hardware depth bias. HD
  * replacement per group family: opaque through the depth-tested cutout
  * (the MARK twin for the stencil-MARK WORLD pipe), alpha and additive
@@ -20181,9 +20418,10 @@ static void cz_step_group_tex(compose_t* c, int gi)
 {
     const cz_group_t *g = &c->groups[gi];
     if (c->txg_count[g->txb] <= 0 || !s_nr.vram_tex || !g->tex) return;
-    if (gi == 1 && s_od_ready && s_nr.opaque_depth && s_nr.scene_tex_sub_decal_pipe &&
-        moby_shadow_decal_enabled()) {
-        cz_draw_moby_decal(c);
+    decal_depth_t dd;
+    if (gi == 1 && s_nr.scene_tex_sub_decal_pipe && moby_shadow_decal_enabled() &&
+        shadow_decal_depth(&dd)) {
+        cz_draw_moby_decal(c, &dd);
         return;
     }
     bind_scene_pipe(g->tex);
@@ -20191,6 +20429,7 @@ static void cz_step_group_tex(compose_t* c, int gi)
         float cb, sb, cl;
         shadow_hw_bias(&cb, &sb, &cl);
         rhi_set_depth_bias(s_nr.dev, cb, cl, sb);
+        shadow_draw_note("moby", NULL, c->txg_count[g->txb]);
     }
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
@@ -28859,9 +29098,11 @@ void openpete_native_render_shutdown(void)
     rhi_destroy_texture(s_nr.dev, s_nr.frozen_prev.tex);
     rhi_destroy_texture(s_nr.dev, s_nr.ss_rtt);
     rhi_destroy_texture(s_nr.dev, s_nr.opaque_depth);
+    rhi_destroy_texture(s_nr.dev, s_nr.kod);
     rhi_destroy_texture(s_nr.dev, s_nr.occl_grid);
     rhi_destroy_texture(s_nr.dev, s_nr.occl_rows);
     rhi_destroy_pipeline(s_nr.dev, s_nr.occl_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_nr.kod_pipe);
     rhi_destroy_buffer(s_nr.dev, s_nr.prepass_vb);
     rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_depth_pipe);
