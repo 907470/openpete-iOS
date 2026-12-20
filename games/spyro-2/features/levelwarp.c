@@ -36,10 +36,33 @@
 //    Leaving Glimmer (index 1) while Summer Forest's visited byte
 //    0x8006B084[0] is 0 runs the story step func_80019230(4) (0x80071DC0)
 //    instead of the load, which ends in Summer Forest; from there the route
-//    takes only Summer Forest as its target. A boss level (26, 46, 66) is
-//    not a target of this route: the game enters one only through the story
-//    transition func_80019230, and state 7 stops at its load's step 4
-//    (D_800698F0) with the boss level resident and D_800681C8 still 7.
+//    takes only Summer Forest as its target.
+//
+//    A boss level (26, 46, 66) is never entered through state 7: its step 4
+//    (func_80019C40, 0x8001A014) leaves for gameplay only in a home world
+//    (D_80066EE4, level number % 10 == 0, stored at 0x80070574), so a boss
+//    load stops there. The route makes the home worlds' own boss entries
+//    instead, from the same draw hook:
+//      - Crush (26) and Gulp (46): func_8001A290, the call the home world's
+//        boss door makes (0x80076FF8 in the home-world overlays), which
+//        enters state 8 (func_8001A2FC) with D_8006715C = g_NextLevelNum + 16;
+//        the route then stores the target there. State 8 sinks Spyro, pulls
+//        in the loading overlay, loads D_8006715C and drops Spyro into the
+//        arena. Its step 0 plays the boss's intro first, from Summer Forest
+//        (index 0) while Crush's visited byte 0x8006B08C is 0 through
+//        func_80019230(6), from Autumn Plains (index 9) while Gulp's
+//        0x8006B098 is 0 through func_80019230(10); each intro ends in its
+//        own boss. When that intro is not the target's, the hook on
+//        func_80019230's entry makes the stores of the branch past the intro
+//        (0x8001A480: D_800698F0 1, D_800698EC 0, D_800670C8 1) in place of
+//        the call.
+//      - Ripto (66): func_80019230(14), Winter Tundra's call (0x80076F94),
+//        which plays the intro cutscene (level 79) and then loads 66; with
+//        Ripto's visited byte 0x8006B0A0 set it stores g_NextLevelNum = 66
+//        after the call, as Winter Tundra does, and the transition loads 66
+//        with no cutscene (0x800197DC).
+//    Neither path reads the Glimmer story step, so a boss target is open
+//    from Glimmer.
 //
 //    Two routes into the loader without the exit were disproved, both on the
 //    overlay the level's own overlay shadows:
@@ -132,6 +155,17 @@
 #define S2_BOSS_DIGIT       6u          /* 26, 46, 66: the boss levels */
 #define S2_NO_FIXUP         0xFFFFFFFFu
 #define S2_NUMBER_OF_INDEX  0x80064994u /* bytes [index] -> level number */
+#define S2_ENTER_BOSS       0x8001A290u /* func_8001A290, the boss door's call */
+#define S2_STORY            0x80019230u /* func_80019230(k), the story transition */
+#define S2_TRANSITION_TICK  0x800698ECu /* D_800698EC */
+#define S2_STEP_RESET       0x800670C8u /* D_800670C8 */
+#define S2_GS_BOSS_ENTRY    8u          /* D_800681C8 of func_8001A2FC */
+#define S2_CRUSH            26u
+#define S2_GULP             46u
+#define S2_RIPTO            66u
+#define S2_INTRO_CRUSH      6u          /* func_80019230 k of Crush's intro */
+#define S2_INTRO_GULP       10u         /* and of Gulp's */
+#define S2_STORY_RIPTO      14u         /* and of Ripto's arena entry */
 
 
 /* A title-route warp armed from a menu, waiting for the title update. */
@@ -163,20 +197,25 @@ static int exit_runs_story(CPUState* cpu) {
            cpu->read_byte(S2_VISITED) == 0u;
 }
 
+/** @brief Reports whether a level number names a boss level (26, 46, 66).
+ *
+ * @param target The level number.
+ * @return 1 for a boss level, else 0. */
+static int is_boss(uint32_t target) {
+    return target % 10u == S2_BOSS_DIGIT;
+}
+
 /** @brief Names why the in-level route cannot reach a target from the current level.
  *
- * A boss level (number ending in 6) is refused: the game enters one only
- * through the story transition func_80019230, and the exit's transition
- * state 7 stops at its load's step 4 (D_800698F0) with the level resident
- * and D_800681C8 still 7. From Glimmer with Summer Forest unvisited the
- * exit ends in Summer Forest, so every other target is refused.
+ * From Glimmer with Summer Forest unvisited the exit ends in Summer Forest,
+ * so every other target the exit takes is refused; a boss target takes the
+ * boss entry, which that story step does not divert.
  * @param cpu The guest CPU state.
  * @param target The destination level number.
  * @return The reason, or NULL. */
 static const char* warp_refused(CPUState* cpu, int target) {
-    if ((uint32_t)target % 10u == S2_BOSS_DIGIT)
-        return "a boss level is entered from its homeworld";
-    if (target != (int)S2_SUMMER_FOREST && exit_runs_story(cpu))
+    if (target != (int)S2_SUMMER_FOREST && !is_boss((uint32_t)target) &&
+        exit_runs_story(cpu))
         return "Glimmer's exit leads to Summer Forest until it is visited";
     return NULL;
 }
@@ -201,7 +240,7 @@ static uint32_t arrival_fixup(CPUState* cpu, uint32_t left, uint32_t target) {
     const uint32_t tidx = cpu->read_byte(S2_INDEX_OF_LEVEL + target);
     if (cpu->read_byte(S2_HOME_OF_INDEX + tidx) != target) return S2_NO_FIXUP;
     if (left < S2_INDEX_COUNT &&
-        cpu->read_byte(S2_NUMBER_OF_INDEX + left) % 10u != S2_BOSS_DIGIT &&
+        !is_boss(cpu->read_byte(S2_NUMBER_OF_INDEX + left)) &&
         cpu->read_byte(S2_HOME_OF_INDEX + left) == target &&
         cpu->read_byte(S2_ARRIVAL_OF_INDEX + left) != S2_NO_ARRIVAL)
         return S2_NO_FIXUP;
@@ -226,13 +265,33 @@ static int warp_start(levelwarp_t* w, CPUState* cpu, int target_id) {
     return LEVELWARP_QUEUED;
 }
 
+/** @brief Makes a home world's boss entry toward a boss level.
+ *
+ * Ripto's arena: func_80019230(14), then g_NextLevelNum = 66 when its
+ * visited byte is set (0x80076F94..0x80076FB4). Crush's and Gulp's:
+ * func_8001A290, then D_8006715C = target, the level state 8 loads.
+ * @param cpu The guest CPU state.
+ * @param target The boss level number. */
+static void enter_boss(CPUState* cpu, uint32_t target) {
+    if (target == S2_RIPTO) {
+        game_guest_call(cpu, S2_STORY, 1, S2_STORY_RIPTO, 0u, 0u);
+        const uint32_t idx = cpu->read_byte(S2_INDEX_OF_LEVEL + target);
+        if (cpu->read_byte(S2_VISITED + idx) != 0u)
+            cpu->write_word(S2_NEXT_LEVEL_NUM, target);
+        return;
+    }
+    game_guest_call(cpu, S2_ENTER_BOSS, 0, 0u, 0u, 0u);
+    cpu->write_word(S2_DESTINATION, target);
+}
+
 /** @brief Draw-entry hook that makes a queued warp's exit call and sets its destination.
  *
  * Inert unless a warp is queued, and on a speculative tick. The route is
  * read again after the tick's update: gameplay live, D_800681C8 0, the
- * demo-mode word 0 and no refusal from warp_refused. Open, it calls func_80019928(-1), the pause menu's Exit
- * Level, then stores the target in D_8006715C and moves the warp to
- * LEVELWARP_LEAVING; closed, it drops the request with a log line.
+ * demo-mode word 0 and no refusal from warp_refused. Open, a boss target
+ * takes enter_boss and any other calls func_80019928(-1), the pause menu's
+ * Exit Level, then stores the target in D_8006715C; either moves the warp
+ * to LEVELWARP_LEAVING. Closed, it drops the request with a log line.
  * @param cpu The guest CPU state at the draw function's entry.
  * @param addr Unused.
  * @return 0, so the draw runs. */
@@ -249,11 +308,58 @@ static int on_draw(CPUState* cpu, uint32_t addr) {
         return 0;
     }
     const uint32_t cur = cpu->read_word(S2_NEXT_LEVEL_NUM);
-    game_guest_call(cpu, S2_LEAVE_LEVEL, 1, S2_EXIT_MENU, 0u, 0u);
-    cpu->write_word(S2_DESTINATION, (uint32_t)target);
+    if (is_boss((uint32_t)target)) {
+        enter_boss(cpu, (uint32_t)target);
+    } else {
+        game_guest_call(cpu, S2_LEAVE_LEVEL, 1, S2_EXIT_MENU, 0u, 0u);
+        cpu->write_word(S2_DESTINATION, (uint32_t)target);
+    }
     OPL_INFO_F("levelwarp", "leaving level %u for %d", (unsigned)cur, target);
     levelwarp_called(&s_warp);
     return 0;
+}
+
+/** @brief Story-transition entry hook that keeps a boss warp from playing another boss's intro.
+ *
+ * Inert unless a boss warp is in flight (LEVELWARP_LEAVING or
+ * LEVELWARP_LOADING) and D_800681C8 reads 8, the state of the boss entry
+ * func_8001A2FC, whose step 0 calls func_80019230(6) (Crush's intro) or
+ * func_80019230(10) (Gulp's) by the level it leaves (0x8001A438,
+ * 0x8001A470). When the intro's boss is not the target, the hook makes the
+ * stores of the step's other branch (0x8001A480: D_800698F0 1, D_800698EC 0,
+ * D_800670C8 1) and skips the call; state 8 then loads D_8006715C. It reads
+ * only the warp and guest state, so a speculative tick takes the same path.
+ * @param cpu The guest CPU state at func_80019230's entry; a0 holds k.
+ * @param addr Unused.
+ * @return 1 when the call is skipped, else 0. */
+static int on_story(CPUState* cpu, uint32_t addr) {
+    OP_ROLE_ASSERT(sim);
+    (void)addr;
+    if (s_warp.phase != LEVELWARP_LEAVING && s_warp.phase != LEVELWARP_LOADING)
+        return 0;
+    if (!is_boss(s_warp.target) || cpu->read_word(S2_GAME_STATE) != S2_GS_BOSS_ENTRY)
+        return 0;
+    const uint32_t k = cpu->a0;
+    const uint32_t intro_boss = k == S2_INTRO_CRUSH ? S2_CRUSH
+                              : k == S2_INTRO_GULP  ? S2_GULP : s_warp.target;
+    if (intro_boss == s_warp.target) return 0;
+    cpu->write_word(S2_TRANSITION_STEP, 1u);
+    cpu->write_word(S2_TRANSITION_TICK, 0u);
+    cpu->write_word(S2_STEP_RESET, 1u);
+    if (!openpete_speculative)
+        OPL_INFO_F("levelwarp", "skipped the intro of level %u", (unsigned)intro_boss);
+    return 1;
+}
+
+/** @brief Arrival test: gameplay live and the transition state back at 0.
+ *
+ * A boss entry runs its intro cutscene in a cutscene level (70 and up) and
+ * drops Spyro into the arena in state 8, both while the loader reports a
+ * level resident; gameplay starts when D_800681C8 returns to 0.
+ * @param cpu The guest CPU state.
+ * @return 1 once arrived, else 0. */
+static int warp_arrived(CPUState* cpu) {
+    return spyro2_skip_gameplay_live(cpu) && cpu->read_word(S2_GAME_STATE) == 0u;
 }
 
 /** @brief Leaving step: places a home-world arrival by a level of that home world, then waits for the level to go.
@@ -358,6 +464,7 @@ static const levelwarp_game_t k_warp_game = {
     .demo_end       = end_as_demo,
     .start          = warp_start,
     .leaving        = warp_leaving,
+    .arrived        = warp_arrived,
 };
 
 static levelwarp_t s_warp = { .game = &k_warp_game };
@@ -376,6 +483,7 @@ void spyro2_levelwarp_on_tick(CPUState* cpu) { levelwarp_on_tick(&s_warp, cpu); 
 static const feature_dispatch_entry_t k_dispatch[] = {
     { S2_TITLE_UPDATE, on_title_update, S2_OVERLAY_TITLE },
     { S2_DRAW, on_draw, 0u },
+    { S2_STORY, on_story, 0u },
     { 0, NULL, 0u },
 };
 

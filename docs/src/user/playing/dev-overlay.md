@@ -203,10 +203,13 @@ Spyro 2: Ripto's Rage!, a warp into a homeworld from a level of another
 homeworld arrives at the portal of one of that homeworld's levels. In Glimmer
 before Summer Forest has been entered, leaving the level plays the story
 scene that leads to Summer Forest, so Summer Forest is the only destination;
-the button is disabled for the others and reads **Glimmer's exit leads to
-Summer Forest until it is visited**. Crush's Dungeon, Gulp's Overlook and
-Ripto's Arena are not reached from a level (**a boss level is entered from
-its homeworld**); the warp reaches them from the title screen. From the title screen, or from the
+the button is disabled for the others except the boss levels and reads
+**Glimmer's exit leads to Summer Forest until it is visited**. A warp to
+Crush's Dungeon, Gulp's Overlook or Ripto's Arena enters the arena the way
+the homeworld's boss door does, and plays the boss's intro scene first where
+the game plays it: Crush's from Summer Forest and Gulp's from Autumn Plains
+until that boss level has been entered, and Ripto's until Ripto's Arena has
+been entered. From the title screen, or from the
 menus that open after Press Start, it starts a new session in the chosen
 level, with progress and lives reset as with `--skip-to-level`; the
 button's tooltip reads **from title or menu (resets progress)**. From a

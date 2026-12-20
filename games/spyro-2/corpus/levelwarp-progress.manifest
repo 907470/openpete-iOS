@@ -11,8 +11,19 @@
 #                                                then Skelos Badlands' portal (play
 #                                                from frame 2790)
 #
+# The boss rows take the home worlds' boss entries: Crush's intro from Summer
+# Forest (arrival about VBL 10280, the unskipped cutscene), Gulp's with
+# Crush's intro skipped from Summer Forest, Gulp's intro from Autumn Plains,
+# and Ripto's intro cutscene from Skelos Badlands. An idle Spyro in an arena
+# is hit later and Ripto's speech opens 22 VBLs after arrival, so each boss
+# row's limit ends the run shortly after arrival, in play.
+#
 # Fields, pipe-separated: name | bk2 | target | trigger | limit
 sf_orb_to_idol_springs     | summer-forest-collect-orb.bk2                  | idol_springs  | 900  | 5000
 ap_gem_to_summer_forest    | autumn-plains-skelos-badlands-portal-entry.bk2 | summer_forest | 950  | 5000
 skelos_to_summer_forest    | autumn-plains-skelos-badlands-portal-entry.bk2 | summer_forest | 2900 | 7000
 skelos_to_winter_tundra    | autumn-plains-skelos-badlands-portal-entry.bk2 | winter_tundra | 2900 | 7000
+sf_orb_to_crushs_dungeon   | summer-forest-collect-orb.bk2                  | crushs_dungeon | 900  | 10400
+sf_orb_to_gulps_overlook   | summer-forest-collect-orb.bk2                  | gulps_overlook | 900  | 2600
+ap_gem_to_gulps_overlook   | autumn-plains-skelos-badlands-portal-entry.bk2 | gulps_overlook | 950  | 4600
+skelos_to_riptos_arena     | autumn-plains-skelos-badlands-portal-entry.bk2 | riptos_arena   | 2900 | 5960

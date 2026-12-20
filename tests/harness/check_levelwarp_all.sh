@@ -27,10 +27,13 @@
 #   held     the last state line still reads lvl = N: nothing after the
 #            arrival took the session out of the level.
 # A row passes when engaged, arrived and held. A drop is an engaged row with
-# no arrival. A target in the game's REFUSE list (Spyro 2's boss levels,
-# which its in-level route does not enter) instead passes when the log has
-# the in-level route's "ignored (<reason>)" line and the last state line is
-# still in play in the start level.
+# no arrival. A target in a game's REFUSE list (empty today) instead passes
+# when the log has the in-level route's "ignored (<reason>)" line and the
+# last state line is still in play in the start level.
+#
+# Every session runs in its own root under the sandbox scripts/lib/sandbox.sh
+# exports (op_sandbox_run_root), removed after the run, so no session reads
+# or writes the player's cards, config, logs or caches.
 #
 #   tests/harness/check_levelwarp_all.sh [--game=G] [--build-dir=DIR] [--filter=LEVEL]
 #
@@ -42,6 +45,8 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
+# shellcheck source=scripts/lib/sandbox.sh
+source scripts/lib/sandbox.sh
 export OPENPETE_VIBRATION=0
 
 BUILD="build/linux-release"; FILTER=""; ONLY=""
@@ -68,7 +73,7 @@ declare -A WATCH=(
 declare -A DELAY=([spyro-1]=0 [spyro-2]=0 [spyro-3]=66)
 declare -A START=([spyro-1]=artisans [spyro-2]=summer_forest [spyro-3]=sunrise_spring)
 declare -A ALT=([spyro-1]=stone_hill [spyro-2]=glimmer [spyro-3]=sunny_villa)
-declare -A REFUSE=([spyro-2]="crushs_dungeon gulps_overlook riptos_arena")
+declare -A REFUSE=()
 declare -A TRIGGER=([spyro-1]=2000 [spyro-2]=2000 [spyro-3]=1700)
 declare -A LIMIT=([spyro-1]=4500 [spyro-2]=5000 [spyro-3]=4500)
 
@@ -98,15 +103,19 @@ EOF
 # run GAME BIN DISC START TARGET: one session; log and exit code under
 # rows/GAME-TARGET. RUNARGS holds the game's PG_RUN_ARGS, set by the caller.
 run() {
-    local game="$1" bin="$2" disc="$3" start="$4" target="$5" d="$OUT/rows/$1-$5"
+    local game="$1" bin="$2" disc="$3" start="$4" target="$5" d="$OUT/rows/$1-$5" root
     mkdir -p "$d"
-    env OPENPETE_LEVELWARP_TEST="${TRIGGER[$game]}:$target" \
+    root="$(op_sandbox_run_root)" || { echo 1 >"$d/rc"; return; }
+    op_sandbox_xdg "$root" || { echo 1 >"$d/rc"; return; }
+    env "OPENPETE_SANDBOX=$root" "OPENPETE_CARD_DIR=$root/cards" "${OP_SANDBOX_XDG_ENV[@]}" \
+        OPENPETE_LEVELWARP_TEST="${TRIGGER[$game]}:$target" \
         OPENPETE_STATE_WATCH="${WATCH[$game]}" \
         timeout -k 10 900 "$bin" --headless --no-config --disc "$disc" \
         "${RUNARGS[@]}" --no-card --mute 1 --input-lock --vibration 0 \
         --bk2 "$OUT/movies/$game.bk2" --skip-to-level "$start" \
         --frame-limit "${LIMIT[$game]}" >"$d/log.txt" 2>&1
     echo $? >"$d/rc"
+    rm -rf "${root:?}"
 }
 
 SPECS=(); ran_games=0; running=0
