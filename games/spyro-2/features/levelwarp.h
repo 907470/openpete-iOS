@@ -15,6 +15,7 @@ typedef struct CPUState CPUState;
  * Runs every tick from game_on_frame_pre even with no warp pending, so the
  * button's route stays current. An in-flight warp waits for the left level
  * to stop being live, then for the next level to come up, and logs whether
- * it is the target. Past the drain it writes no guest word.
+ * it is the target. Past the draw hook's exit call it writes at most one
+ * guest word, the arrival's level index for a home-world target.
  * @param cpu The guest CPU state. */
 void spyro2_levelwarp_on_tick(CPUState* cpu);

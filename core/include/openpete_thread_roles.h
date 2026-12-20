@@ -266,6 +266,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:glint.c@F@on_glint_draw", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:glow.c@F@on_glow_draw", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:kf_anim_ctl.c@F@kfa_on_walker", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
+    ROW("c:levelwarp.c@F@on_draw", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:levelwarp.c@F@on_title_update", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:moby_update_all.c@F@mua_on_builder", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:particle.c@F@on_800573C8_particles", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
