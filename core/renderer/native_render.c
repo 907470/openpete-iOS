@@ -6498,6 +6498,9 @@ static struct {
     rhi_pipeline *prepass_tex_pipe;   /* WORLD pre-pass raster: footprint depth, packed depth blended where it paints */
     rhi_texture  *opaque_depth;       /* rhi_create_render_target_depth_sampled */
     int           od_w, od_h;         /* current opaque_depth allocation */
+    int           od_off;             /* OPENPETE_DEPTH_PREPASS=0 in force (depth_prepass_enabled) */
+    unsigned      od_off_epoch;       /* registry env epoch od_off was read at */
+    int           od_off_logged;      /* the off state has been logged since it began */
     rhi_buffer   *prepass_vb;         /* WORLD-opaque clip geometry, one batched draw */
     rhi_pipeline *terrain_key_pipe;   /* HP key pass (terrain_key.vert) */
     rhi_pipeline *terrain_key_tex_pipe; /* textured keyed faces: alpha-aware
@@ -10630,6 +10633,25 @@ static int occl_cull_enabled(void)
     }
     return on;
 }
+/** @brief Return whether the WORLD-opaque depth pre-pass may run.
+ *
+ * On by default; OPENPETE_DEPTH_PREPASS=0 turns it off, re-read when the
+ * registry env epoch changes so the live row applies at the next present.
+ * Off, no opaque_depth target exists and every consumer takes the path it
+ * takes on a device without a sampled depth target: the Spyro and moby
+ * shadows draw depth-tested with the hardware bias, the moby and terrain
+ * occlusion grid is absent (every query keeps), --raster-quantize votes
+ * without depth and postfx passes read their input colour at set 1.
+ * @return 1 when enabled, else 0. */
+static int depth_prepass_enabled(void)
+{
+    if (knob_env_epoch_stale(&s_nr.od_off_epoch)) {
+        const char* e = op_envrow_get("OPENPETE_DEPTH_PREPASS");
+        s_nr.od_off = e && *e == '0';
+    }
+    return !s_nr.od_off;
+}
+
 /** @brief Return whether moby occlusion culling can run this present.
  *
  * @return Nonzero when occl_pipe and occl_grid were created and
@@ -10778,7 +10800,9 @@ static int od_needs_alloc(const od_serve_t *s)
  * or moby occlusion culling is active, the two consumers of the pre-pass.
  * A device without a sampled depth target logs once and the function stays
  * a no-op for the run, leaving the Spyro shadow on the depth-tested
- * fallback. A (re)allocation recreates the occlusion row target at the new
+ * fallback. While depth_prepass_enabled is off, an existing target and its
+ * occlusion row target are released and none is made, the same state. A
+ * (re)allocation recreates the occlusion row target at the new
  * height (occl_rows_realloc). Creates GPU resources and waits idle, so it
  * runs outside a frame beside ensure_ss_rtt.
  * @param sv The extent the next compose's pre-pass serves. */
@@ -10786,6 +10810,22 @@ static void ensure_opaque_depth(od_serve_t sv)
 {
     static int s_failed = 0;
     if (s_failed) return;               /* device can't sample depth - fallback pipe */
+    if (!depth_prepass_enabled()) {
+        if (!s_nr.od_off_logged) {
+            s_nr.od_off_logged = 1;
+            OPL_INFO_F("native", "OPENPETE_DEPTH_PREPASS=0: no depth pre-pass; shadows use the "
+                       "depth-tested fallback, no occlusion grid");
+        }
+        if (s_nr.opaque_depth) {
+            rhi_wait_idle(s_nr.dev);
+            rhi_destroy_texture(s_nr.dev, s_nr.opaque_depth);
+            s_nr.opaque_depth = NULL;
+            s_nr.od_w = s_nr.od_h = 0;
+            occl_rows_realloc();        /* opaque_depth NULL: releases occl_rows */
+        }
+        return;
+    }
+    s_nr.od_off_logged = 0;
     int scene_n; uint32_t bg_, fade_, freeze_; int hud_;
     const scene_tri_t* scene = scene_present_buf(&scene_n, &bg_, &fade_, &freeze_, &hud_, NULL);
     if (scene_n <= 0) return;
@@ -10894,7 +10934,8 @@ static void prepass_record(int vw, int vh, int mt, int mw, int m)
 static void native_depth_prepass(od_serve_t sv)
 {
     s_od_ready = 0;
-    if (!s_nr.opaque_depth || !s_nr.prepass_vb || !s_nr.prepass_pipe) return;
+    /* depth_prepass_enabled: off covers a target ensure_opaque_depth has not released yet. */
+    if (!s_nr.opaque_depth || !s_nr.prepass_vb || !s_nr.prepass_pipe || !depth_prepass_enabled()) return;
     int scene_n; uint32_t bg_, fade_, freeze_; int hud_;
     const scene_tri_t* scene = scene_present_buf(&scene_n, &bg_, &fade_, &freeze_, &hud_, NULL);
     if (depth_prepass_debug()) {

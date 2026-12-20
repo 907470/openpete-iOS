@@ -3093,6 +3093,12 @@ static const knob_desc_t g_builtin_debug[] = {
         "HD-texpack sub-run disposition counters."),
     ENVROW_LIVE("MOBY_OCCLUSION", "Debug", "1",
         "Moby occlusion culling on/off (default 1; re-resolved per VBL)."),
+    ENVROW_LIVE("DEPTH_PREPASS", "Debug", "1",
+        "WORLD-opaque depth pre-pass on/off (default 1; applies at the next "
+        "present). 0 = no pre-pass target: the Spyro and moby shadows draw "
+        "depth-tested with the hardware bias, the occlusion grid is absent "
+        "(no moby or terrain-sector occlusion culling), --raster-quantize "
+        "votes without depth, postfx passes read colour at set 1."),
     ENVROW_LATCHED("MOBY_OCCL_SLACK", "Debug", "1500",
         "Occlusion-grid depth slack before a rect counts hidden (default 1500)."),
     ENVROW_LATCHED("OCCL_CAM_MOVE", "Debug", "24",
