@@ -91,6 +91,7 @@ void viewRot(float* m, float yaw, float pitch) {   // rotate the world by -yaw a
     double _fade;          // < 0 when holding, else seconds into the crossfade
     float _yaw;
     BOOL _ready;
+    int _shown;
 }
 
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -178,6 +179,7 @@ static uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | 
     _bag.clear();
     _cur = [self drawNext];
     _next = -1;
+    _shown = -1;
     _layerT = 0; _fade = -1; _yaw = (float)(arc4random_uniform(360)) * (float)M_PI / 180.0f;
     _t0 = CACurrentMediaTime(); _last = _t0;
     NSLog(@"sky: %zu domes loaded from %@", _domes.size(), path);
@@ -203,6 +205,10 @@ static uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | 
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
+- (void)showNext {
+    if (_domes.size() > 1 && _fade < 0) _layerT = kHold;   // the next tick starts the fade
+}
+
 - (void)stop { [_link invalidate]; _link = nil; }
 
 - (void)layoutSubviews {
@@ -224,6 +230,11 @@ static uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | 
     } else {
         _fade += dt;
         if (_fade >= kFade) { _cur = _next; _next = -1; _fade = -1; _layerT = 0; }
+    }
+    int shown = (_fade >= 0 && _fade >= kFade * 0.5) ? _next : _cur;
+    if (shown != _shown && shown >= 0) {
+        _shown = shown;
+        if (self.levelChanged) self.levelChanged([NSString stringWithUTF8String:_domes[shown].name.c_str()]);
     }
     CGSize ds = _layer.drawableSize;
     if (!_stencil || _stencil.width != ds.width || _stencil.height != ds.height) {

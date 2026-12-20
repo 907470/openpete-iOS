@@ -10,6 +10,9 @@
 #include <sys/stat.h>
 
 #include "game_build.h"
+#include "game_host_desc.h"
+#include "launcher_assets.h"
+#include "features/level_table.h"
 #include "launcher_cache.h"
 #include "openpete_log.h"
 #include "openpete_paths.h"
@@ -136,3 +139,14 @@ std::string ios_sky_cache_domes_path(const std::string& gameId) {
 }
 
 int ios_sky_cache_generation() { return g_generation.load(); }
+
+std::string ios_sky_level_display(const std::string& gameId, const std::string& levelId) {
+    const openpete_game_build_t* b = openpete_game_build_linked(gameId.c_str());
+    const game_assets_desc_t* A = (b && b->runtime && b->runtime->host) ? b->runtime->host->assets : nullptr;
+    const game_level_table_t* T = A ? A->levels : nullptr;
+    if (T)
+        for (size_t i = 0; i < T->count; i++)
+            if (T->levels[i].name && levelId == T->levels[i].name)
+                return T->levels[i].display && *T->levels[i].display ? T->levels[i].display : levelId;
+    return levelId;
+}

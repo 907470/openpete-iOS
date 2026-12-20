@@ -9,6 +9,10 @@
 // Loads a domes.bin. Returns YES when it holds at least one dome (the view then draws).
 - (BOOL)loadDomes:(NSString*)path;
 @property(nonatomic, readonly) BOOL hasSky;
+// Called on the main thread with the level id whenever the level the sky shows changes.
+@property(nonatomic, copy) void (^levelChanged)(NSString* levelId);
+// Starts the crossfade to the next level now (a tap on the level chip).
+- (void)showNext;
 - (void)start;
 - (void)stop;
 @end

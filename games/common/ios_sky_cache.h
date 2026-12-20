@@ -21,4 +21,7 @@ std::string ios_sky_cache_domes_path(const std::string& gameId);
 // Bumped each time a job finishes, so the sky view can reload.
 int ios_sky_cache_generation();
 
+// The display name of a level id ("Artisans"-style label from the game's level table), or the id.
+std::string ios_sky_level_display(const std::string& gameId, const std::string& levelId);
+
 #endif

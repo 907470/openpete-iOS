@@ -217,6 +217,7 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
 @property(nonatomic) OPGradient* backdrop;
 @property(nonatomic) UIImageView* artView;
 @property(nonatomic) OPSkyView* sky;
+@property(nonatomic) UIButton* levelChip;
 @property(nonatomic) int skyGen;
 @property(nonatomic) NSString* skyTag;
 @property(nonatomic) BOOL polling;
@@ -273,6 +274,7 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
 // Makes sure the shown game's dome cache is being built, and shows the sky when it exists.
 - (void)updateSky:(OPGame*)g {
     self.artView.alpha = 0.40;
+    self.levelChip.hidden = YES;
     if (![self plays:self.shown]) { self.sky.hidden = YES; [self.sky stop]; return; }
     NSString* disc = self.picked[g.tag];
     std::string gid = std::string("spyro-") + g.tag.UTF8String[g.tag.length - 1];
@@ -287,6 +289,7 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
     self.sky.hidden = NO;
     self.artView.alpha = 0.0;
     [self.sky start];
+    self.levelChip.hidden = self.tab != OPTabGames;
 }
 
 - (void)scheduleSkyPoll {
@@ -324,6 +327,33 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
     self.sky.hidden = YES;
     self.sky.alpha = 0.85;
     [v addSubview:self.sky];
+    // The level chip, bottom right: the level whose sky shows; a tap shows the next one.
+    self.levelChip = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.levelChip.translatesAutoresizingMaskIntoConstraints = NO;
+    self.levelChip.hidden = YES;
+    [v addSubview:self.levelChip];
+    [self.levelChip addTarget:self.sky action:@selector(showNext) forControlEvents:UIControlEventTouchUpInside];
+    __weak OPLauncher* weakSelf = self;
+    self.sky.levelChanged = ^(NSString* level) {
+        OPLauncher* me = weakSelf;
+        if (!me) return;
+        OPGame* g = me.games[me.shown];
+        std::string gid = std::string("spyro-") + g.tag.UTF8String[g.tag.length - 1];
+        NSString* name = [NSString stringWithUTF8String:ios_sky_level_display(gid, level.UTF8String).c_str()];
+        UIButtonConfiguration* c = [UIButtonConfiguration filledButtonConfiguration];
+        c.title = name.uppercaseString;
+        c.baseBackgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
+        c.baseForegroundColor = UIColor.whiteColor;
+        c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+        c.contentInsets = NSDirectionalEdgeInsetsMake(6, 14, 6, 14);
+        c.titleTextAttributesTransformer = ^NSDictionary*(NSDictionary* a) {
+            NSMutableDictionary* o = [a mutableCopy];
+            o[NSFontAttributeName] = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+            o[NSKernAttributeName] = @1.2;
+            return o;
+        };
+        me.levelChip.configuration = c;
+    };
     UIView* scrim = [UIView new];
     scrim.backgroundColor = [rgb(0x151024) colorWithAlphaComponent:0.35];
     scrim.translatesAutoresizingMaskIntoConstraints = NO;
@@ -521,7 +551,10 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
         [self.card.topAnchor constraintEqualToAnchor:rule.bottomAnchor constant:small ? 10 : 16],
         // Above the home indicator: on a landscape iPhone it sat over the card's bottom edge.
         [self.card.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:small ? -4 : -16],
+        [self.levelChip.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        [self.levelChip.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:small ? -14 : -24],
     ]];
+    [v bringSubviewToFront:self.levelChip];
 }
 
 // ---- Files -----------------------------------------------------------------
