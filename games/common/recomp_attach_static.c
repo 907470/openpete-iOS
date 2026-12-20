@@ -23,9 +23,10 @@ void openpete_recomp_announce_build(const char* why) { (void)why; }
 
 int openpete_game_recomp_attach(const char* module_path_override,
                                 const char* disc_path,
-                                int allow_build) {
+                                int allow_build, char* err, size_t err_cap) {
     (void)module_path_override; /* meaningful only for shared linkage */
     (void)disc_path;
     (void)allow_build;
+    if (err_cap) err[0] = '\0';   /* the module is linked in: nothing to load */
     return openpete_recomp_register(&openpete_game_recomp_module);
 }

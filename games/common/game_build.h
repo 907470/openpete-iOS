@@ -37,6 +37,11 @@ typedef struct openpete_game_build {
      * `need` and returns how many it could not. NULL under static
      * linkage. */
     const char* module_name;
+    /* The executable file name the module's PE imports name
+     * ("openpete.exe"): the Windows loader binds those imports only to a
+     * loaded image of that file name. "" off PE, NULL under static
+     * linkage. */
+    const char* module_import_image;
     int (*bind_module_funcs)(void* (*need)(const char* name));
 
     /* The first-boot module build (shared linkage under

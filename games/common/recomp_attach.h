@@ -33,10 +33,17 @@ extern "C" {
  *     "modules" data directory, openpete_paths_data_dir).
  * @param disc_path The disc a missing or unusable module is rebuilt from.
  * @param allow_build Nonzero to permit that rebuild.
+ * @param err Receives, on failure, why in sentences for the player, else
+ *     "". It names the cause when it is known: on Windows an executable
+ *     renamed from the file name the module imports from (the attach then
+ *     neither loads nor rebuilds a module), else the executable's file
+ *     name, the module path and the loader's own error text (Windows: the
+ *     error code and its system message; Linux: dlerror).
+ * @param err_cap Capacity of err; 0 writes nothing.
  * @return 0 on success, -1 when no usable module could be registered. */
 int openpete_game_recomp_attach(const char* module_path_override,
                                 const char* disc_path,
-                                int allow_build);
+                                int allow_build, char* err, size_t err_cap);
 
 /** @brief Writes a game's module path in a library entry, modules/<codegen stamp>/<tag>-recomp.{so,dll} under the entry, creating its directory.
  *
