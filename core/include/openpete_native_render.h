@@ -3192,7 +3192,9 @@ unsigned openpete_native_scene_ring_superseded(void);
  * framebuffer fallback, PsyCross reference, bare clear) per scene kind,
  * with extents, triangle and retained-sector ranges, and the number of
  * presents whose outcome or kind changed from their predecessor. The census
- * lines are omitted when no present was composed or refused at begin. */
+ * lines are omitted when no present was composed or refused at begin. A
+ * line ahead of them counts the stats overlay's supersample rasters and the
+ * presents that reused the held raster, when either is above 0. */
 void     openpete_native_present_census_report(void);
 /** @brief Return how many scene composes ran and whether the last one showed the PSX VRAM framebuffer.
  *

@@ -6252,6 +6252,14 @@ typedef struct {
 /* The key images whose pass is skipped while empty and clean (key_image_pass). */
 enum { NR_KI_MOBY, NR_KI_ACTOR, NR_KI_PKEY, NR_KI_RANK, NR_KI_N };
 
+/* What the stats overlay's supersample target holds: the stats glyph list it
+ * was rasterized from (the stage's take count), the target's generation, the
+ * region the glyphs were projected into and the pipe that drew them. The
+ * raster reads nothing else: a glyph vertex is unranked with no key offset,
+ * so the pipe's key contest keeps every fragment, and the colour is the
+ * vertex colour. Equal keys therefore mean an identical image. */
+typedef struct { unsigned list, gen; float rw, rh; const rhi_pipeline *pipe; } ovl_ss_key_t;
+
 static struct {
     bool          enabled;
     /* Native scene extraction and interpolation are running: the feature
@@ -6448,6 +6456,9 @@ static struct {
      * draw_perf_overlay. */
     rhi_texture  *ovl_ss;
     int           ovl_ss_w, ovl_ss_h;
+    unsigned      ovl_ss_gen;         /* bumped on each (re)creation of ovl_ss */
+    ovl_ss_key_t  ovl_ss_held;        /* what ovl_ss holds (prepare_perf_overlay_ss); gen 0: nothing */
+    unsigned long long ovl_ss_rasters, ovl_ss_reused;   /* rasters run, presents that reused one */
     rhi_pipeline *ovl_resolve_pipe;   /* overlay_resolve.frag, box + straight alpha, RHI_BLEND_ALPHA */
     rhi_buffer   *ovl_quad_vb;        /* composite quad at the overlay's screen rect */
     int           ovl_quad_win_w, ovl_quad_win_h;
@@ -21202,7 +21213,8 @@ static void truescope_apply_pending(void) {
  * A present therefore draws one whole list, never a count from one push
  * with vertices from another. */
 static void *s_glyph_mx;   /* SDL_Mutex, openpete_mutex_once */
-typedef struct { openpete_hud_vert *stage; int stage_n; int changed; } glyph_stage_t;
+/* taken counts the lists the draw side has copied out of the stage. */
+typedef struct { openpete_hud_vert *stage; int stage_n; int changed; unsigned taken; } glyph_stage_t;
 
 /** @brief Copy a glyph list into its stage under s_glyph_mx and mark it changed.
  *
@@ -21222,19 +21234,26 @@ static void glyph_stage_push(glyph_stage_t *st, int cap, const openpete_hud_vert
     SDL_UnlockMutex(mx);
 }
 
-/** @brief Copy a changed stage into the draw-side list; the caller holds s_glyph_mx. */
-static void glyph_stage_take(glyph_stage_t *st, openpete_hud_vert *dst, int *dst_n)
+/** @brief Copy a changed stage into the draw-side list; the caller holds s_glyph_mx.
+ *
+ * @param st The list's stage.
+ * @param dst The draw-side list.
+ * @param dst_n Receives the draw-side vertex count.
+ * @return true when the stage had changed and was copied. */
+static bool glyph_stage_take(glyph_stage_t *st, openpete_hud_vert *dst, int *dst_n)
 {
-    if (!st->changed) return;
+    if (!st->changed) return false;
     if (st->stage_n > 0) memcpy(dst, st->stage, (size_t)st->stage_n * sizeof(dst[0]));
     *dst_n = st->stage_n;
     st->changed = 0;
+    st->taken++;
+    return true;
 }
 
 static openpete_hud_vert s_overlay_glyph_verts[OVL_MAX_VERTS];   /* draw side */
 static int               s_overlay_glyph_n = 0;
 static openpete_hud_vert s_overlay_glyph_stage_v[OVL_MAX_VERTS];
-static glyph_stage_t     s_overlay_glyph_stage = { s_overlay_glyph_stage_v, 0, 0 };
+static glyph_stage_t     s_overlay_glyph_stage = { s_overlay_glyph_stage_v, 0, 0, 0 };
 void openpete_native_set_overlay_glyphs(const openpete_hud_vert *verts, int nverts) {
     glyph_stage_push(&s_overlay_glyph_stage, OVL_MAX_VERTS, verts, nverts);
 }
@@ -21272,7 +21291,7 @@ void openpete_native_set_mod_overlay(const openpete_hud_vert *verts, int nverts)
 static openpete_hud_vert s_ver_glyph_verts[VER_MAX_VERTS];   /* draw side */
 static int               s_ver_glyph_n = 0;
 static openpete_hud_vert s_ver_glyph_stage_v[VER_MAX_VERTS];
-static glyph_stage_t     s_ver_glyph_stage = { s_ver_glyph_stage_v, 0, 0 };
+static glyph_stage_t     s_ver_glyph_stage = { s_ver_glyph_stage_v, 0, 0, 0 };
 /* Region extent as one packed 64-bit word, like the stats block's: the
  * builder writes it on the sim thread and the compose reads it on the present
  * thread, and a torn width/height pair would claim a different rect on the
@@ -21350,7 +21369,7 @@ float openpete_native_overlay_px_per_unit(void) {
 static openpete_hud_vert s_menu_glyph_verts[MENU_GLYPH_MAX];   /* draw side */
 static int               s_menu_glyph_n = 0;
 static openpete_hud_vert s_menu_glyph_stage_v[MENU_GLYPH_MAX];
-static glyph_stage_t     s_menu_glyph_stage = { s_menu_glyph_stage_v, 0, 0 };
+static glyph_stage_t     s_menu_glyph_stage = { s_menu_glyph_stage_v, 0, 0, 0 };
 void openpete_native_set_menu_glyphs(const openpete_hud_vert *verts, int nverts) {
     glyph_stage_push(&s_menu_glyph_stage, MENU_GLYPH_MAX, verts, nverts);
 }
@@ -21819,8 +21838,9 @@ static void overlay_layout_update(void) {
  * @param cur_h Recorded target height, updated on a size change.
  * @param region_w Region width in window-height units.
  * @param region_h Region height in window-height units.
- * @param what Block name for the allocation log line. */
-static void ensure_text_ss_target(rhi_texture **tex, int *cur_w, int *cur_h,
+ * @param what Block name for the allocation log line.
+ * @return true when the target was replaced (its contents are undefined). */
+static bool ensure_text_ss_target(rhi_texture **tex, int *cur_w, int *cur_h,
                                   float region_w, float region_h,
                                   const char *what) {
     int rw = (int)(region_w * (float)s_nr.win_h + 0.5f);
@@ -21831,13 +21851,24 @@ static void ensure_text_ss_target(rhi_texture **tex, int *cur_w, int *cur_h,
     uint32_t maxdim = rhi_max_image_dimension(s_nr.dev);
     if ((uint32_t)want_w > maxdim) want_w = (int)maxdim;
     if ((uint32_t)want_h > maxdim) want_h = (int)maxdim;
-    if (*tex && *cur_w == want_w && *cur_h == want_h) return;
+    if (*tex && *cur_w == want_w && *cur_h == want_h) return false;
     rhi_wait_idle(s_nr.dev);
     if (*tex) { rhi_destroy_texture(s_nr.dev, *tex); *tex = NULL; }
     *tex = rhi_create_render_target(s_nr.dev, (uint32_t)want_w, (uint32_t)want_h);
     *cur_w = want_w; *cur_h = want_h;
     if (*tex)
         OPL_INFO_F("native", "%s SS target %dx%d (%d×)", what, want_w, want_h, OVL_SS_FACTOR);
+    return true;
+}
+
+
+/** @brief Report whether two stats-overlay raster keys are equal.
+ * @param a A key.
+ * @param b A key.
+ * @return true when every field matches. */
+static bool ovl_ss_key_eq(const ovl_ss_key_t *a, const ovl_ss_key_t *b) {
+    return a->list == b->list && a->gen == b->gen && a->rw == b->rw && a->rh == b->rh &&
+           a->pipe == b->pipe;
 }
 
 /** @brief Size the stats overlay supersample target and rebuild its composite quad.
@@ -21851,8 +21882,9 @@ static void ensure_text_ss_target(rhi_texture **tex, int *cur_w, int *cur_h,
  * takes the 1x path) or the window has no extent. */
 static void ensure_ovl_ss(void) {
     if (!s_nr.ovl_resolve_pipe || !s_nr.ovl_quad_vb || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
-    ensure_text_ss_target(&s_nr.ovl_ss, &s_nr.ovl_ss_w, &s_nr.ovl_ss_h,
-                          ovl_region_w(), ovl_region_h(), "stats overlay");
+    if (ensure_text_ss_target(&s_nr.ovl_ss, &s_nr.ovl_ss_w, &s_nr.ovl_ss_h,
+                              ovl_region_w(), ovl_region_h(), "stats overlay"))
+        s_nr.ovl_ss_gen++;
     /* Composite quad - the overlay's screen rect in offscreen NDC. Left edge sits
      * at overlay-x = want_ox (0 = flush top-left; shifted right of the panel while
      * the menu is open, see perf_overlay_ox). Rect width is win_h-relative (glyph x
@@ -21885,17 +21917,28 @@ static void ensure_ovl_ss(void) {
     }
 }
 
-/** @brief Render the stats overlay glyphs into ovl_ss at OVL_SS_FACTOR, cleared transparent.
+/** @brief Render the stats overlay glyphs into ovl_ss at OVL_SS_FACTOR, cleared transparent, when the target does not already hold them.
  *
  * The pass is its own render-target pass, so it runs before the offscreen
  * pass opens; render passes do not nest. draw_perf_overlay composites the
- * result. No-op unless the supersample path is ready and the overlay draws
- * on this present. */
+ * result. The raster is skipped while its key (ovl_ss_key_t: glyph list,
+ * target generation, region, pipe) equals the one the target was last
+ * rasterized with, so the readout re-rasterizes when its text or layout
+ * changes, not every present. No-op unless the supersample path is ready
+ * and the overlay draws on this present. */
 static void prepare_perf_overlay_ss(void) {
     if (!ovl_ss_ready() || !perf_overlay_should_draw()) return;
+    const ovl_ss_key_t key = { s_overlay_glyph_stage.taken, s_nr.ovl_ss_gen, ovl_region_w(),
+                               ovl_region_h(), s_nr.gouraud_pipe };
+    if (ovl_ss_key_eq(&key, &s_nr.ovl_ss_held)) {
+        s_nr.ovl_ss_reused++;
+        return;
+    }
     rhi_begin_render_target(s_nr.dev, s_nr.ovl_ss, 0.0f, 0.0f, 0.0f, 0.0f);  /* transparent */
     draw_overlay_glyphs_3d(2.0f / ovl_region_w(), 2.0f / ovl_region_h(), 0.0f, 0.0f);
     rhi_end_render_target(s_nr.dev, s_nr.ovl_ss);
+    s_nr.ovl_ss_held = key;
+    s_nr.ovl_ss_rasters++;
 }
 
 /** @brief Composite the stats overlay into the currently open offscreen pass.
@@ -21941,8 +21984,8 @@ static void ensure_version_ss(void) {
     float vw, vh;
     version_region(&vw, &vh);
     if (vw <= 0.0f || vh <= 0.0f) return;
-    ensure_text_ss_target(&s_nr.ver_ss, &s_nr.ver_ss_w, &s_nr.ver_ss_h,
-                          vw, vh, "version line");
+    (void)ensure_text_ss_target(&s_nr.ver_ss, &s_nr.ver_ss_w, &s_nr.ver_ss_h,
+                                vw, vh, "version line");
 }
 
 /** @brief Return whether the version line's supersample resources all exist. */
@@ -22764,6 +22807,9 @@ unsigned openpete_native_render_begin_refused(void)
 void openpete_native_present_census_report(void)
 {
     nr_log_window_state(s_nr.window, "exit");
+    if (s_nr.ovl_ss_rasters || s_nr.ovl_ss_reused)
+        OPL_INFO_F("present-census", "stats overlay: %llu raster(s) of its supersample target, "
+                   "%llu present(s) reused the held raster", s_nr.ovl_ss_rasters, s_nr.ovl_ss_reused);
     if (!s_pc.total && !s_pc.begin_refused) return;
     for (int k = 0; k < PC_KINDS; k++) {
         unsigned tot = 0;
