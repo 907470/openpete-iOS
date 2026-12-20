@@ -230,9 +230,11 @@ static int s_seen_roots = 0; /* asset roots already turned into sources */
  * into a source by tp_add_root_source, and when any source was added the
  * generation is bumped, s_repl_active is recomputed from the pack count,
  * and the decode prefetch starts. Called from resolve, match, overlaps,
- * texture_pack_replacements_active and texture_pack_generation; the
- * common case costs one epoch read and one root-count read. */
-static void tp_poll_modset(void) {
+ * texture_pack_replacements_active and texture_pack_generation, each
+ * under the registry lock: two threads polling at once would otherwise
+ * both scan a new root and append its entries twice, racing on the pack
+ * table. The common case costs one epoch read and one root-count read. */
+static void tp_poll_modset(void) OP_REQUIRES_CAP(s_reg_lock) {
     static unsigned s_seen_epoch = 0;
     unsigned ep = openpete_mods_toggle_epoch();
     if (ep != s_seen_epoch) { s_seen_epoch = ep; s_gen++; }
@@ -1030,8 +1032,11 @@ void texture_pack_shutdown(void)
 
 int texture_pack_replacements_active(void)
 {
+    reg_lock();
     if (s_inited) tp_poll_modset(); /* late roots can activate the pack */
-    return s_repl_active;
+    const int active = s_repl_active;
+    reg_unlock();
+    return active;
 }
 
 /** @brief Return nonzero when live registry entry e intersects the rect (x, y, w, h). */
@@ -1272,7 +1277,7 @@ static unsigned tp_resolve_index(const int q[TP_QUERY_N])
  * box relative to the upload origin. */
 static int texture_pack_resolve_locked(int tpage_x, int tpage_y, int clut_x, int clut_y,
                          int bpp, int u0, int v0, int u1, int v1,
-                         texture_pack_id *out) {
+                         texture_pack_id *out) OP_REQUIRES_CAP(s_reg_lock) {
     if (!s_inited || u1 < u0 || v1 < v0) return 0;
     tp_poll_modset();
     /* The query is the key, compared whole: a key folded into one word
@@ -2103,8 +2108,11 @@ unsigned texture_pack_generation(void) {
      * scopes) may see no resolve/match traffic at all while everything is
      * unclaimed, so without this a mid-session mod toggle would never fold
      * into the generation they key on. */
+    reg_lock();
     tp_poll_modset();
-    return s_gen;
+    const unsigned gen = s_gen;
+    reg_unlock();
+    return gen;
 }
 
 /* ---- per-texture stock->pack grade fit (see header) ----------------------- */
