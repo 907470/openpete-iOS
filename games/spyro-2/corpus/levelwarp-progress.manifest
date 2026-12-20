@@ -1,0 +1,18 @@
+# The in-level warp keeps the player's progress
+# (tests/harness/check_levelwarp_progress.sh).
+#
+# One row per session. bk2: a movie under games/spyro-2/bk2/ that collects
+# progress before the trigger. target: the level OPENPETE_LEVELWARP_TEST
+# names. trigger: the openpete_frame at which the warp fires, in gameplay
+# (D_800681C8 0) after the collection. limit: --frame-limit (VBLs).
+#
+#   summer-forest-collect-orb                    the orb at frame 835, in Summer Forest
+#   autumn-plains-skelos-badlands-portal-entry   a gem at frame 915 in Autumn Plains,
+#                                                then Skelos Badlands' portal (play
+#                                                from frame 2790)
+#
+# Fields, pipe-separated: name | bk2 | target | trigger | limit
+sf_orb_to_idol_springs     | summer-forest-collect-orb.bk2                  | idol_springs  | 900  | 5000
+ap_gem_to_summer_forest    | autumn-plains-skelos-badlands-portal-entry.bk2 | summer_forest | 950  | 5000
+skelos_to_summer_forest    | autumn-plains-skelos-badlands-portal-entry.bk2 | summer_forest | 2900 | 7000
+skelos_to_winter_tundra    | autumn-plains-skelos-badlands-portal-entry.bk2 | winter_tundra | 2900 | 7000

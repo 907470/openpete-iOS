@@ -2,7 +2,8 @@
 // per change of a list of guest words, keyed on the run's feed key.
 //
 // OPENPETE_STATE_WATCH=NAME=ADDR[:SIZE][,NAME=ADDR[:SIZE]...] names up to 16
-// guest addresses (hex, 0x prefix optional; SIZE b, h or w, default w). Before
+// guest addresses (hex, 0x prefix optional; SIZE b, h or w, default w, or
+// rLEN for the 32-bit FNV-1a digest of LEN bytes, LEN hex up to 0x1000). Before
 // each tick, after the game's skip, warp and trail hooks, the words are read
 // and, when any differs from the last line's, one line is printed:
 //   [state] vbl=<feed key> frame=<openpete_frame> NAME=<signed value> ...
