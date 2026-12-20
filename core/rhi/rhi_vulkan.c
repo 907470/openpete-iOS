@@ -34,6 +34,7 @@
 #include "rhi_pipe_census.h"
 #include "rhi_pcache_file.h"
 #include "../include/openpete_thread_roles.h"
+#include "../include/openpete_present_grace.h"
 
 /* Acquire budget, and the back-off after one expiry.
  *
@@ -90,13 +91,18 @@
 #endif
 /* Longest the inline presenter waits, before it acquires, for a submission
  * that still renders to a swapchain image the next acquire may return
- * (image_owners_retired); past it the present is refused and the sim goes
- * on. A quarter of the 33.4 ms tick so the wait comes out of the tick's
- * slack: it keeps a render that finishes just after the tick's present
- * instant on screen, and costs at most this much when the render is further
- * behind. */
+ * (image_owners_retired), when the grace cannot be derived from the host
+ * loop's limit (image_fence_grace): a present outside the loop's present
+ * phase, or before the post-grace cost is measured. Past it the present is
+ * refused and the sim goes on. A quarter of the 33.4 ms tick. */
 #ifndef RHI_IMAGE_FENCE_GRACE_NS
 #define RHI_IMAGE_FENCE_GRACE_NS (8ull * 1000ull * 1000ull)   /* 8 ms */
+#endif
+/* Largest derived grace. The limit is at most a tick ahead, so this binds
+ * only on a limit the host loop got wrong; it stays under the pacer's slip
+ * clamp of 4 sim periods (~67 ms). */
+#ifndef RHI_IMAGE_FENCE_GRACE_MAX_NS
+#define RHI_IMAGE_FENCE_GRACE_MAX_NS (40ull * 1000ull * 1000ull)  /* 40 ms */
 #endif
 /* Hard cap on the derived budget: an expiry must never be able to become a
  * reported sim slip (the pacer clamps at 4 sim periods, ~67 ms). */
@@ -715,6 +721,26 @@ struct rhi_device {
      * present whose image could still be rendering before it acquires
      * (image_owners_retired). */
     bool     sc_recycles_busy;
+    /* The instant, on the rhi_set_clock clock, by which an inline present
+     * must return so the next tick starts on time (rhi_set_present_limit);
+     * 0 = none. One thread: the host loop writes it on the sim thread, and
+     * only the inline presenter, which runs there, reads it. */
+    int64_t  present_limit_ns;
+    /* Cost of an inline present after its grace: the acquire, the
+     * recording, the submit and the queue present (image_fence_grace).
+     * grace_tail_t0 is the grace's end on the present in progress, 0 when
+     * that present is not measured. */
+    op_present_tail_t grace_tail;
+    int64_t  grace_tail_t0;
+    /* image_owners_retired on a busy image: checks, those on the derived
+     * grace, those whose derived grace was 0, the derived grace offered and
+     * the time waited, in ns (rhi_grace_report). */
+    uint64_t grace_checks, grace_derived, grace_zero;
+    uint64_t grace_offered_ns, grace_waited_ns;
+    /* OPENPETE_PRESENT_GRACE_MS in ns, -1 to derive (grace_override_ns);
+     * grace_override_read: the variable has been parsed. */
+    int64_t  grace_override_ns;
+    bool     grace_override_read;
     /* fence_sheds and acquire_sheds at the last rhi_take_sheds. */
     uint64_t fence_sheds_taken, acquire_sheds_taken;
     /* OPENPETE_ACQUIRE_FAULT window and period in ns (acquire_fault); 0 =
@@ -5046,15 +5072,65 @@ static void note_busy_recycle(rhi_device *dev, VkFence owner)
             "the inline presenter refuses such a present before acquiring\n");
 }
 
-/** @brief Return whether no swapchain image is owned by a submission still executing, waiting up to RHI_IMAGE_FENCE_GRACE_NS for one that is.
+void rhi_set_present_limit(rhi_device *dev, int64_t limit_ns)
+{
+    if (dev) dev->present_limit_ns = limit_ns;
+}
+
+/** @brief Read OPENPETE_PRESENT_GRACE_MS once per device: a constant pre-acquire grace that replaces the derived one.
+ *
+ * A harness A/B: 8 reproduces the constant grace the derivation replaced.
+ * Unset, empty or negative derives the grace.
+ * @param dev Device that caches the value.
+ * @return The grace in ns, or -1 to derive it. */
+static int64_t grace_override_ns(rhi_device *dev)
+{
+    if (!dev->grace_override_read) {
+        dev->grace_override_read = true;
+        const char *e = rhi_env("OPENPETE_PRESENT_GRACE_MS");
+        const double ms = (e && *e) ? strtod(e, NULL) : -1.0;
+        dev->grace_override_ns = ms >= 0.0 ? (int64_t)(ms * 1e6) : -1;
+        if (ms >= 0.0) RHI_LOG("OPENPETE_PRESENT_GRACE_MS: pre-acquire grace fixed at %.3f ms\n", ms);
+    }
+    return dev->grace_override_ns;
+}
+
+/** @brief Return the inline presenter's pre-acquire grace for the present in progress, and count it.
+ *
+ * op_present_grace_ns on the host loop's published limit
+ * (rhi_set_present_limit), the rhi_set_clock time and the measured
+ * post-grace cost (grace_tail): the longest wait after which the present
+ * still returns before the limit. RHI_IMAGE_FENCE_GRACE_NS where that
+ * cannot be derived; OPENPETE_PRESENT_GRACE_MS overrides both.
+ * @param dev Windowed device with a busy swapchain image.
+ * @return The grace in ns. */
+static Uint64 image_fence_grace(rhi_device *dev)
+{
+    dev->grace_checks++;
+    const int64_t forced = grace_override_ns(dev);
+    if (forced >= 0) return (Uint64)forced;
+    const int64_t now = boot_now();
+    const int64_t limit = dev->present_limit_ns;
+    const int64_t g = op_present_grace_ns(now, limit, &dev->grace_tail,
+                                          (int64_t)RHI_IMAGE_FENCE_GRACE_NS,
+                                          (int64_t)RHI_IMAGE_FENCE_GRACE_MAX_NS);
+    if (op_present_grace_derived(now, limit, &dev->grace_tail)) {
+        dev->grace_derived++;
+        dev->grace_offered_ns += (uint64_t)g;
+        if (g == 0) dev->grace_zero++;
+    }
+    return (Uint64)g;
+}
+
+/** @brief Return whether no swapchain image is owned by a submission still executing, waiting up to the present's grace for one that is.
  *
  * The inline presenter's check before vkAcquireNextImageKHR on a swapchain
  * that hands back images still being rendered to (sc_recycles_busy). The
  * index the acquire returns cannot be known before it, and the acquire
  * consumes its semaphore, after which only a completed present or a rebuild
  * releases it; refusing here consumes nothing. Every distinct unsignalled
- * owner fence is waited together for at most the grace. A refusal counts in
- * fence_sheds.
+ * owner fence is waited together for at most the grace (image_fence_grace;
+ * a grace of 0 polls). A refusal counts in fence_sheds.
  * @param dev Windowed device.
  * @return true when every owner has retired. */
 static bool image_owners_retired(rhi_device *dev)
@@ -5069,13 +5145,41 @@ static bool image_owners_retired(rhi_device *dev)
             busy[n++] = f;
     }
     if (n == 0) return true;
+    const Uint64 grace = image_fence_grace(dev);
     const Uint64 t0 = SDL_GetTicksNS();
-    const VkResult w = fence_result(vkWaitForFences(dev->device, n, busy, VK_TRUE,
-                                                    RHI_IMAGE_FENCE_GRACE_NS), "image fence grace");
+    const VkResult w = fence_result(vkWaitForFences(dev->device, n, busy, VK_TRUE, grace),
+                                    "image fence grace");
+    dev->grace_waited_ns += SDL_GetTicksNS() - t0;
     rhi_note_stall_phase("image-fence-grace", RHI_BLOCK_IMAGE_FENCE, t0);
     if (w == VK_SUCCESS) return true;
     dev->fence_sheds++;
     return false;
+}
+
+/** @brief Fold the queued present's post-grace span into grace_tail when frame_image_step stamped its start.
+ * @param dev Device whose present was just queued. */
+static void grace_tail_close(rhi_device *dev)
+{
+    if (!dev->grace_tail_t0) return;
+    op_present_tail_learn(&dev->grace_tail, boot_now() - dev->grace_tail_t0);
+    dev->grace_tail_t0 = 0;
+}
+
+int rhi_grace_report(const rhi_device *dev, char *buf, size_t cap)
+{
+    if (!dev || !cap) return 0;
+    const double offered = dev->grace_derived
+        ? (double)dev->grace_offered_ns / (double)dev->grace_derived / 1e6 : 0.0;
+    return snprintf(buf, cap,
+                    "pre-acquire grace: %llu busy check(s), %llu derived (mean %.2f ms "
+                    "offered, %llu at 0), %.1f ms waited; post-grace cost %.2f ms (%d measured)%s",
+                    (unsigned long long)dev->grace_checks,
+                    (unsigned long long)dev->grace_derived, offered,
+                    (unsigned long long)dev->grace_zero,
+                    (double)dev->grace_waited_ns / 1e6,
+                    (double)dev->grace_tail.ema / 1e6, dev->grace_tail.n,
+                    dev->grace_override_ns >= 0 && dev->grace_override_read
+                        ? "; fixed by OPENPETE_PRESENT_GRACE_MS" : "");
 }
 
 /** @brief Acquire a swapchain image signalling `sem`, then wait for the submission that last used that image.
@@ -5349,8 +5453,9 @@ static bool slot_fence_retired(rhi_device *dev, bool bounded)
  * images cannot pace the sim. On a swapchain that returns images still being
  * rendered to (sc_recycles_busy), the inline presenter outside capture mode
  * also refuses the frame before acquiring while a swapchain image's owner
- * submission has not retired within RHI_IMAGE_FENCE_GRACE_NS
- * (image_owners_retired). Outside capture mode a refused acquire or an
+ * submission has not retired within the present's grace
+ * (image_owners_retired), and an acquired inline present stamps the grace's
+ * end for the post-grace cost. Outside capture mode a refused acquire or an
  * open back-off refuses the frame; in capture mode the frame still begins,
  * unacquired, and renders into off_image for the readback.
  * @param dev Device beginning a frame; frame_acquired is written.
@@ -5359,6 +5464,7 @@ static bool slot_fence_retired(rhi_device *dev, bool bounded)
 static bool frame_image_step(rhi_device *dev, bool acquire)
 {
     dev->frame_acquired = false;
+    dev->grace_tail_t0 = 0;
     if (dev->headless) return true;
     if (!dev->present_blocking && dev->acquire_backoff_until_ns) {
         if (SDL_GetTicksNS() < dev->acquire_backoff_until_ns) {
@@ -5371,9 +5477,13 @@ static bool frame_image_step(rhi_device *dev, bool acquire)
     /* The inline presenter runs on the sim's thread: on a swapchain that
      * returns images still being rendered to, a GPU slower than the present
      * rate would otherwise park it in acquire_image's image-fence wait. */
-    if (!dev->present_blocking && !dev->capture_mode && dev->sc_recycles_busy &&
-        !image_owners_retired(dev))
+    const bool inline_presenter = !dev->present_blocking && !dev->capture_mode;
+    if (inline_presenter && dev->sc_recycles_busy && !image_owners_retired(dev))
         return false;
+    /* The post-grace cost the next grace is derived from runs from here to
+     * rhi_end_frame's return (grace_tail), on every inline present, so the
+     * estimate is warm before the first busy image. */
+    const int64_t grace_end = inline_presenter ? boot_now() : 0;
     /* Bounded, not UINT64_MAX. Under FIFO this normally returns within a
      * vblank, but Windows stops handing out images for the whole of a live
      * resize (the modal loop inside DefWindowProc). An unbounded wait here
@@ -5381,6 +5491,7 @@ static bool frame_image_step(rhi_device *dev, bool acquire)
      * Timing out lets the caller skip the present and keep ticking. */
     dev->frame_acquired = acquire_image(dev, dev->img_avail[dev->frame],
                                         &dev->in_flight[dev->frame]) != 0;
+    if (dev->frame_acquired) dev->grace_tail_t0 = grace_end;
     return dev->frame_acquired || (dev->capture_mode && !s_device_lost);
 }
 
@@ -5808,6 +5919,7 @@ void rhi_end_frame(rhi_device *dev)
     dev->frame = (dev->frame + 1) % RHI_FRAMES_IN_FLIGHT;
     dev->frame_active = false;
     boot_frame_submitted();
+    grace_tail_close(dev);
 }
 
 bool rhi_begin_frame(rhi_device *dev) { return begin_frame_impl(dev, true); }

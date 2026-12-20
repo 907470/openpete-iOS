@@ -76,6 +76,15 @@ endif()
 set_target_properties(eager_ladder_test PROPERTIES C_STANDARD 99)
 add_test(NAME eager_ladder_test COMMAND eager_ladder_test)
 
+# present_grace_test - header-only. The inline presenter's pre-acquire
+# grace: the present limit from the pacer's deadlines, the post-grace cost
+# estimate, the grace and its fallbacks and clamps, over tables of cases.
+add_executable(present_grace_test present_grace_test.c)
+target_include_directories(present_grace_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include)
+set_target_properties(present_grace_test PROPERTIES C_STANDARD 99)
+add_test(NAME present_grace_test COMMAND present_grace_test)
+
 # moby_snap_rule_test - header-only. The sunk-pickup snap's side term and
 # depth rule on synthetic floors and walls: a double-sided floor keeps the
 # upper side from beneath, so the tip hides and the body is not pulled.

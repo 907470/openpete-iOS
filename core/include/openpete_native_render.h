@@ -454,6 +454,18 @@ bool openpete_native_scene_enabled(void);
  * @return The cumulative count, or 0 before the device exists. */
 uint64_t openpete_native_render_fence_sheds(void);
 
+/** @brief Publish the instant, on the op_now() clock, by which the next inline present must return; 0 for none.
+ *
+ * Forwards rhi_set_present_limit, which bounds the inline presenter's wait
+ * for a swapchain image still being rendered to.
+ * @param limit_ns The instant in ns, or 0. */
+void openpete_native_render_set_present_limit(int64_t limit_ns);
+
+/** @brief Format the pre-acquire grace counters (rhi_grace_report) into @p buf.
+ * @param buf Receives one line; empty before the device exists.
+ * @param cap Size of @p buf. */
+void openpete_native_render_grace_report(char *buf, size_t cap);
+
 /** @brief Put the device in capture mode when the options request a constant-rate recording.
  *
  * Applies rhi_set_capture_mode when --record and --record-cfr are both

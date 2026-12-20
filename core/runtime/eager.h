@@ -53,9 +53,23 @@ int eager_hold_done(void);
  * @param period The render-grid period in nanoseconds.
  * @param prod_end The pacer grid instant production must finish before (two sim periods out).
  * @param produce_end The next sim deadline; intermediate production stops 0.5 ms before it.
- * @param world_live Nonzero when canonical presents are flowing. */
+ * @param world_live Nonzero when canonical presents are flowing.
+ * @param canon_gap VBLs since the previous canonical present (eager_canon_gap_take), 0 unknown. */
 void eager_canonical(op_time_t now, op_time_t slot, op_time_t period,
-                     op_time_t prod_end, op_time_t produce_end, int world_live) OP_REQUIRES(sim);
+                     op_time_t prod_end, op_time_t produce_end, int world_live,
+                     unsigned canon_gap) OP_REQUIRES(sim);
+
+/** @brief Measure the VBLs since the previous canonical present and mark this one.
+ *
+ * Called once per canonical present, whichever strategy presents it. A
+ * guest discontinuity clears the mark, so the first canonical after one
+ * measures an unknown gap of 0.
+ * @return The gap in VBLs, 0 when unknown. */
+unsigned eager_canon_gap_take(void) OP_REQUIRES(sim);
+
+/** @brief Return the mean execution of a VBL that queued no draw (the update VBL), as eager_note_vbl measures it on every VBL.
+ * @return The mean in ns, 0 before the first such VBL. */
+op_time_t eager_update_vbl_ns(void);
 
 /** @brief Record the world-liveness verdict on an iteration after the canonical block, and produce more of the plan when the iteration drew nothing and the world is live.
  *

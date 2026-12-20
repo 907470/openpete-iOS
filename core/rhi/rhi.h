@@ -254,6 +254,25 @@ uint64_t rhi_frame_serial(rhi_device *dev);
  * @param dev Device, or NULL (ignored).
  * @param on true to block, false to poll and shed. */
 void rhi_set_present_blocking(rhi_device *dev, bool on);
+/** @brief Publish the instant by which the next inline present must return so the next tick starts on time.
+ *
+ * On the rhi_set_clock clock (op_present_limit in openpete_present_grace.h
+ * computes it). On a swapchain that hands back images still being rendered
+ * to, the inline presenter waits for such an image only as long as the rest
+ * of its present, measured on earlier presents, still fits before this
+ * instant, and refuses the present otherwise; an instant already past
+ * refuses at once. 0 publishes none: the wait is then bounded by a constant.
+ * The blocking presenter (rhi_set_present_blocking) does not read it. Call
+ * from the thread that presents inline (the host loop's).
+ * @param dev Device, or NULL (ignored).
+ * @param limit_ns The instant in ns, or 0 for none. */
+void rhi_set_present_limit(rhi_device *dev, int64_t limit_ns);
+/** @brief Format the pre-acquire grace counters: busy-image checks, those on the derived grace, the time waited and the post-grace cost estimate.
+ * @param dev Device, or NULL (writes nothing).
+ * @param buf Receives one line without a newline.
+ * @param cap Size of @p buf.
+ * @return snprintf's count, 0 for NULL or a zero @p cap. */
+int rhi_grace_report(const rhi_device *dev, char *buf, size_t cap);
 /** @brief Select offline capture mode, in which every frame begin succeeds short of a device loss and the swapchain present is best effort.
  *
  * On, rhi_begin_frame waits the slot fence and the image fence without

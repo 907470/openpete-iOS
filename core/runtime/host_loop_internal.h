@@ -76,6 +76,7 @@ typedef struct {
     bool yield_now;         /* owner: host_tick; the game fiber runs this iteration */
     bool ticked;            /* owner: host_tick; the yield advanced openpete_frame */
     bool did_present;       /* owner: host_present (the canonical present); a drawn tick was presented this iteration */
+    unsigned canon_gap;     /* owner: host_present (the canonical present); VBLs since the previous canonical present, 0 unknown */
     host_vbl_rec_t vbl;     /* owner: host_input_latch (latch fields), host_tick (the rest) */
 } host_iter_t;
 

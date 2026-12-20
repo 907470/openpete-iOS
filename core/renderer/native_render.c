@@ -9366,6 +9366,17 @@ uint64_t openpete_native_render_fence_sheds(void)
     return s_nr.dev ? rhi_fence_sheds(s_nr.dev) : 0;
 }
 
+void openpete_native_render_set_present_limit(int64_t limit_ns)
+{
+    rhi_set_present_limit(s_nr.dev, limit_ns);
+}
+
+void openpete_native_render_grace_report(char *buf, size_t cap)
+{
+    if (cap) buf[0] = '\0';
+    (void)rhi_grace_report(s_nr.dev, buf, cap);
+}
+
 void openpete_native_render_arm_capture(const openpete_options_t *opts)
 {
     const bool capture = opts && opts->record_path && opts->record_cfr > 0.0;
