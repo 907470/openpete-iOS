@@ -8684,10 +8684,17 @@ void rhi_set_moby_truescope(int on) { variant_store(&s_fs_moby_truescope, on ? V
 
 /* Fragment-stage specialization constant 10 (`OP_TEX_FILTER`,
  * psx_filter.glsl): the texel filter of the 3D colour stages, an
- * RHI_TEX_FILTER_* value. Changed only through a rebuild request
+ * RHI_TEX_FILTER_* value. Set before the pipelines are built
+ * (rhi_set_tex_filter), changed live through a rebuild request
  * (variant_show); the untextured and wireframe views receive 0
  * (pipe_variant_view). */
-static _Atomic uint8_t s_tex_filter = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by the rebuild swap, read by job and walk setup */
+static _Atomic uint8_t s_tex_filter = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by the setter and the rebuild swap, read by job and walk setup */
+
+void rhi_set_tex_filter(int filter)
+{
+    const uint8_t v = (filter > 0 && filter < RHI_TEX_FILTERS) ? (uint8_t)filter : (uint8_t)RHI_TEX_FILTER_NEAREST;
+    if (atomic_exchange(&s_tex_filter, v) != v) atomic_fetch_add(&s_variant_epoch, 1u);
+}
 
 /* Fragment-stage specialization constant 4 (`SLOT_CONTEST`): the key
  * contest compares 128-world ordering-table slot indices instead of world

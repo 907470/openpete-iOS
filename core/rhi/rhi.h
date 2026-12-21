@@ -1630,6 +1630,15 @@ void          rhi_set_wireframe(int on);
  * @param on Nonzero (the default) to scope; 0 restores og's compound
  *           painter. */
 void          rhi_set_moby_truescope(int on);
+
+/** @brief Select the texel filter (fragment specialization constant 10, OP_TEX_FILTER) for pipelines created after this call.
+ *
+ * Reaches only the pipelines whose stages declare the constant (the terrain
+ * colour stages); the untextured and wireframe views receive nearest. A
+ * live change goes through rhi_rebuild_request. Global.
+ * @param filter An RHI_TEX_FILTER_* value; RHI_TEX_FILTER_NEAREST is the
+ *               default, and a value out of range selects it. */
+void          rhi_set_tex_filter(int filter);
 /** @brief Select the key contest's unit (fragment specialization constant 4, SLOT_CONTEST).
  *
  * On, the key contest compares 128-world ordering-table slot indices instead
@@ -1990,7 +1999,12 @@ unsigned       rhi_precompile_ahead_returned(const rhi_device *dev);
 /* Texel filters of the 3D colour stages, the value of specialization
  * constant 10 (OP_TEX_FILTER, psx_filter.glsl). */
 enum {
-    RHI_TEX_FILTER_NEAREST = 0,   /* the one texel the truncated coordinate selects */
+    RHI_TEX_FILTER_NEAREST = 0,             /* the one texel the truncated coordinate selects */
+    RHI_TEX_FILTER_BILINEAR_HALF_DRAWN = 1, /* bilinear, half-integer centres, the drawn texels */
+    RHI_TEX_FILTER_BILINEAR_HALF_ART = 2,   /* bilinear, half-integer centres, the tile's art */
+    RHI_TEX_FILTER_BILINEAR_INT = 3,        /* bilinear, integer centres, unbounded */
+    RHI_TEX_FILTER_BILINEAR_INT_ART = 4,    /* bilinear, integer centres, the tile's art */
+    RHI_TEX_FILTER_BILINEAR_HALF_FREE = 5,  /* bilinear, half-integer centres, unbounded */
     RHI_TEX_FILTERS
 };
 

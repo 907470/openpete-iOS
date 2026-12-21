@@ -114,18 +114,20 @@ foreach(s IN ITEMS terrain terrain_key_cache)
         VERBATIM)
     list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${s}_nofold.frag.spv)
 endforeach()
-# terrain_texcensus[_ctl][_nofold].frag: terrain.frag (with and without the
-# fold data) compiled with OP_TEX_CENSUS, the texel-filter carrier census
-# (terrain_shade.glsl ter_tex_census), and with OP_TEX_CENSUS_CTL, its
-# positive control. A harness variable selects them
-# (OPENPETE_TERRAIN_TEXCENSUS, native_terrain_cache.c tc_pipe); no shipped
-# configuration does.
-foreach(v IN ITEMS texcensus texcensus_ctl)
+# terrain_texcensus[_ctl|_oob][_nofold].frag: terrain.frag (with and without
+# the fold data) compiled with OP_TEX_CENSUS, the texel-filter carrier and
+# tap census (terrain_shade.glsl ter_tex_census), with OP_TEX_CENSUS_CTL, its
+# positive control, and with OP_TEX_CENSUS_OOB, the out-of-block detail. A
+# harness variable selects them (OPENPETE_TERRAIN_TEXCENSUS,
+# native_terrain_cache.c tc_pipe); no shipped configuration does.
+foreach(v IN ITEMS texcensus texcensus_ctl texcensus_oob)
     foreach(f IN ITEMS fold nofold)
         set(defs --define-macro OP_TEX_CENSUS=1)
         set(name terrain_${v})
         if(v STREQUAL "texcensus_ctl")
             list(APPEND defs --define-macro OP_TEX_CENSUS_CTL=1)
+        elseif(v STREQUAL "texcensus_oob")
+            list(APPEND defs --define-macro OP_TEX_CENSUS_OOB=1)
         endif()
         if(f STREQUAL "nofold")
             list(APPEND defs --define-macro TERRAIN_NOFOLD=1)
@@ -141,6 +143,27 @@ foreach(v IN ITEMS texcensus texcensus_ctl)
             VERBATIM)
         list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${name}.frag.spv)
     endforeach()
+endforeach()
+# terrain_cutview[_nofold].frag: the coverage view of the retained terrain's
+# colour stage (texel class and blend class per pixel, blending off), with
+# and without the fold data. Selected by OPENPETE_TERRAIN_TEXCENSUS=4
+# (native_terrain_cache.c tc_pipe); no shipped configuration does.
+foreach(f IN ITEMS fold nofold)
+    set(defs "")
+    set(name terrain_cutview)
+    if(f STREQUAL "nofold")
+        set(defs --define-macro TERRAIN_NOFOLD=1)
+        set(name ${name}_nofold)
+    endif()
+    add_custom_command(
+        OUTPUT ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+        COMMAND ${GLSLANG_VALIDATOR} -V -I${RHI_SHADER_SRC_DIR} ${defs}
+                ${RHI_SHADER_SRC_DIR}/terrain_cutview.frag
+                -o ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+        DEPENDS ${RHI_SHADER_SRC_DIR}/terrain_cutview.frag ${RHI_SHADER_INCLUDES}
+        COMMENT "glslangValidator terrain_cutview.frag (${f}) -> ${name}.frag.spv"
+        VERBATIM)
+    list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${name}.frag.spv)
 endforeach()
 # <stage>_rim.frag: the fragment stage of every CPU-fed opaque terrain
 # pipeline (WORLD, its stencil-MARK twin, the HD cutouts and the LP hole-fill)

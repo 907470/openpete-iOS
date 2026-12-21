@@ -82,6 +82,9 @@
 #include "openpete_fnv1a64.h"       /* HP source face keys */
 #include "openpete_log.h"
 #include "renderer/wad_subfile.h"   /* the HP source level's sub-files */
+#include "renderer/moby_game.h"     /* moby faceblock decode for the texture census */
+#include "renderer/player_game.h"   /* Spyro faceblock decode for the texture census */
+#include "renderer/player_game_spyro23.h" /* the Spyro 2 and 3 Animation table */
 
 #include <math.h>
 #include <stdint.h>
@@ -11295,6 +11298,576 @@ static void terrain_texrecords(CPUState* cpu) {
             (dir && *dir) ? dir : "");
 }
 
+/* Texture census (harness variable OPENPETE_TEXCENSUS_DIR=<dir>): per level
+ * load, the terrain records, sector meshes, moby faceblocks, VRAM and the
+ * renderer's own tile decode, written into <dir> as terrain-, models-,
+ * vram-, calib-, vramlate- and scroll-<level>-<sig> files. Read by the
+ * tools under tools/texfilter. An unset variable latches the census off at
+ * the first canonical build. */
+#define TCZ_SETTLE      90    /* canonical builds after a table change before the dump */
+#define TCZ_LATE        600   /* canonical builds after a table change before the late VRAM dump */
+#define TCZ_SCROLL_EVERY 300  /* scroll samples between rewrites of scroll-*.json */
+#define TCZ_SEEN_MAX    65536 /* faceblocks one models file lists */
+#define TCZ_FACES_MAX   8192  /* faces one faceblock decode holds */
+
+/* The census state across canonical builds; touched on the sim thread only. */
+static struct {
+    int off;                       /* latched: the variable is unset or the dump failed */
+    char dir[512];                 /* OPENPETE_TEXCENSUS_DIR */
+    uint32_t sig, done_sig, late_sig, lvl;
+    int wait, nsamp;
+    uint8_t acc_seen[128][128];    /* scroll accumulator values seen per record */
+} s_tcz OP_GUARDED_BY(sim);
+
+/* The level tables the census reads, from the environment words. */
+typedef struct {
+    uint32_t lq, hq, cnt, sec, nsec;
+} tcz_tables_t;
+
+/* One models-*.json being written: the file, the faceblocks already listed
+ * (one entry each) and the running counts. */
+typedef struct {
+    FILE* f;
+    uint32_t seen[TCZ_SEEN_MAX];
+    int nseen, first;
+    long faces;
+    moby_wface_t face[TCZ_FACES_MAX];
+} tcz_models_t;
+
+/** @brief Return whether faceblock fb is already listed in the models file.
+ * @param m The models file state.
+ * @param fb The faceblock address.
+ * @return 1 when listed. */
+static int tcz_seen(const tcz_models_t* m, uint32_t fb) {
+    for (int k = 0; k < m->nseen; k++)
+        if (m->seen[k] == fb) return 1;
+    return 0;
+}
+
+/** @brief Append faceblock fb to the listed set while it has room.
+ * @param m The models file state.
+ * @param fb The faceblock address. */
+static void tcz_seen_add(tcz_models_t* m, uint32_t fb) {
+    if (m->nseen < TCZ_SEEN_MAX) m->seen[m->nseen++] = fb;
+}
+
+/** @brief Write the faces array of one faceblock object and close the object.
+ * @param f The output file.
+ * @param w The faces.
+ * @param n Their count. */
+static void tcz_faces_json(FILE* f, const moby_wface_t* w, int n) {
+    for (int i = 0; i < n; i++, w++)
+        fprintf(f, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", i ? "," : "",
+                w->i0, w->i1, w->i2, w->i3, w->fresh, w->textured, w->tpx, w->tpy, w->clx, w->cly, w->bpp,
+                w->u[0], w->u[1], w->u[2], w->u[3], w->v[0], w->v[1], w->v[2], w->v[3],
+                w->blendbit, w->hl, w->untested, w->bit0);
+    fprintf(f, "]}");
+}
+
+/** @brief Decode one faceblock through a game decoder and list it, once per faceblock address.
+ * @param cpu The guest CPU state.
+ * @param m The models file state; extended.
+ * @param kind "moby" or "spyro".
+ * @param cls The model class (0 for Spyro).
+ * @param anim The animation index.
+ * @param tier "hp" or "lp".
+ * @param fb The faceblock address.
+ * @param dec The decoder. */
+static void tcz_faceblock(CPUState* cpu, tcz_models_t* m, const char* kind, int cls, int anim,
+                          const char* tier, uint32_t fb,
+                          int (*dec)(CPUState*, uint32_t, uint32_t, moby_wface_t*, int, moby_face_stats_t*)) {
+    if (fb < 0x80000000u || fb >= 0x80200000u || !dec || tcz_seen(m, fb)) return;
+    tcz_seen_add(m, fb);
+    uint32_t len = rd(cpu, fb);
+    if (len == 0 || len > 0x20000u) return;
+    moby_face_stats_t st;
+    memset(&st, 0, sizeof st);
+    int n = dec(cpu, fb, len, m->face, TCZ_FACES_MAX, &st);
+    fprintf(m->f, "%s{\"kind\":\"%s\",\"cls\":%d,\"anim\":%d,\"tier\":\"%s\",\"fb\":%u,\"len\":%u,\"align\":%d,"
+                  "\"raw\":%d,\"sprites\":%d,\"skips\":%d,\"faces\":[",
+            m->first ? "" : ",", kind, cls, anim, tier, fb, len, st.align, st.raw, st.sprites, st.skips);
+    m->first = 0;
+    tcz_faces_json(m->f, m->face, n);
+    m->faces += n;
+}
+
+/** @brief List the HP and LP faceblocks of every animation of every animated model in the model table.
+ *
+ * bad counts the model-table entries model_is_animated accepts whose
+ * leading animation-count word is not in 1 to 256; they list nothing.
+ * @param cpu The guest CPU state.
+ * @param m The models file state; extended.
+ * @param nmodels Receives the animated models listed.
+ * @param nsimple Receives the entries model_is_animated rejects.
+ * @param nbad Receives the entries with an out-of-range animation count. */
+static void tcz_models_animated(CPUState* cpu, tcz_models_t* m, int* nmodels, int* nsimple, int* nbad) {
+    const uint32_t tab = game_layout.moby.model_table;
+    const uint32_t hpo = game_layout.moby.anim_ptr_block + 4u, lpo = game_layout.moby.anim_ptr_block + 12u;
+    for (int cls = 0; cls < 768; cls++) {
+        uint32_t md = rd(cpu, tab + (uint32_t)cls * 4u);
+        if (!md || (md | 0x80000000u) >= 0x80200000u || (md | 0x80000000u) < 0x80010000u) continue;
+        if (!moby_game.model_is_animated || !moby_game.model_is_animated(cpu, md)) { (*nsimple)++; continue; }
+        md |= 0x80000000u;
+        int na = (int)rd(cpu, md);
+        if (na <= 0 || na > 256) { (*nbad)++; continue; }
+        (*nmodels)++;
+        for (int a = 0; a < na; a++) {
+            uint32_t h = rd(cpu, md + game_layout.moby.model_anims_off + (uint32_t)a * 4u);
+            if (h < 0x80000000u || h >= 0x80200000u) continue;
+            tcz_faceblock(cpu, m, "moby", cls, a, "hp", rd(cpu, h + hpo), moby_game.decode_faces);
+            tcz_faceblock(cpu, m, "moby", cls, a, "lp", rd(cpu, h + lpo), moby_game.decode_faces);
+        }
+    }
+}
+
+/** @brief Decode one simple-moby face at fp into w: two words, three more when textured.
+ * @param cpu The guest CPU state.
+ * @param fp The face address.
+ * @param w Receives the face.
+ * @return The face's size in bytes. */
+static uint32_t tcz_simple_face(CPUState* cpu, uint32_t fp, moby_wface_t* w) {
+    uint32_t f0 = rd(cpu, fp), f1 = rd(cpu, fp + 4u);
+    int tx = ((int32_t)f1) < 0;
+    memset(w, 0, sizeof *w);
+    w->i0 = (uint16_t)((f0 >> 21) & 0x7Fu); w->i1 = (uint16_t)((f0 >> 14) & 0x7Fu);
+    w->i2 = (uint16_t)((f0 >> 7) & 0x7Fu);  w->i3 = (uint16_t)(f0 & 0x7Fu);
+    w->fresh = (uint8_t)(w->i2 != w->i3);
+    w->textured = (uint8_t)(tx && (f1 & 3u) == 0u);
+    w->hl = (uint8_t)(f1 & 3u);
+    w->bpp = 16;
+    if (!tx) return 0x08u;
+    uint32_t t0 = rd(cpu, fp + 8u), t1 = rd(cpu, fp + 12u), t2 = rd(cpu, fp + 16u);
+    w->u[0] = (uint8_t)t0; w->v[0] = (uint8_t)(t0 >> 8);
+    w->u[1] = (uint8_t)t1; w->v[1] = (uint8_t)(t1 >> 8);
+    w->u[2] = (uint8_t)t2; w->v[2] = (uint8_t)(t2 >> 8);
+    w->u[3] = (uint8_t)(t2 >> 16); w->v[3] = (uint8_t)(t2 >> 24);
+    ngte_tpage t;
+    ngte_decode_tpage((t1 >> 16) & 0x7FFFu, (t0 >> 16) & 0xFFFFu, NGTE_TP_REPLACED_ID, &t);
+    w->tpx = (int16_t)t.tpx; w->tpy = (int16_t)t.tpy; w->bpp = (uint8_t)t.bpp;
+    w->clx = (int16_t)t.clx; w->cly = (int16_t)t.cly; w->blendbit = (uint8_t)(t1 >> 31);
+    return 0x14u;
+}
+
+/** @brief List one simple-moby faceblock when its faces end exactly at its byte count.
+ * @param cpu The guest CPU state.
+ * @param m The models file state; extended.
+ * @param cls The model class.
+ * @param var The model variant.
+ * @param lp 1 for the LP faces, 0 for HP.
+ * @param fb The faceblock address (its byte count word).
+ * @return 1 when listed. */
+static int tcz_simple_block(CPUState* cpu, tcz_models_t* m, int cls, int var, int lp, uint32_t fb) {
+    if (tcz_seen(m, fb)) return 0;
+    uint32_t bc = rd(cpu, fb);
+    if (bc == 0 || bc > 0x8000u) return 0;
+    uint32_t fp = fb + 4u, end = fp + bc;
+    int n = 0;
+    while (fp + 8u <= end && n < 4096) fp += tcz_simple_face(cpu, fp, &m->face[n++]);
+    if (fp != end) return 0;
+    tcz_seen_add(m, fb);
+    fprintf(m->f, "%s{\"kind\":\"simple\",\"cls\":%d,\"anim\":%d,\"tier\":\"%s\",\"fb\":%u,"
+                  "\"len\":%u,\"align\":0,\"raw\":%d,\"sprites\":0,\"skips\":0,\"faces\":[",
+            m->first ? "" : ",", cls, var, lp ? "lp" : "hp", fb, bc, n);
+    m->first = 0;
+    tcz_faces_json(m->f, m->face, n);
+    m->faces += n;
+    return 1;
+}
+
+/** @brief List the simple models of Spyro 2 and 3: KUSEG model-table entries, the geometry header at model + variant * 4 + 0x14, HP faces at header + (w2 & 0xFFFF), LP at header + (w3 & 0xFFFF).
+ * @param cpu The guest CPU state.
+ * @param m The models file state; extended.
+ * @return Faceblocks listed. */
+static int tcz_models_simple(CPUState* cpu, tcz_models_t* m) {
+    if (game_layout.terrain.face_layout != TERRAIN_FACES_SPYRO3) return 0;
+    int blocks = 0;
+    for (int cls = 0; cls < 768; cls++) {
+        uint32_t md = rd(cpu, game_layout.moby.model_table + (uint32_t)cls * 4u);
+        if (!md || (md & 0x80000000u)) continue;
+        md |= 0x80000000u;
+        if (md >= 0x80200000u || md < 0x80010000u) continue;
+        for (int var = 0; var < 16; var++) {
+            uint32_t h = rd(cpu, md + (uint32_t)var * 4u + 0x14u);
+            if (h < 0x80010000u || h >= 0x80200000u) break;
+            for (int lp = 0; lp < 2; lp++)
+                blocks += tcz_simple_block(cpu, m, cls, var, lp, h + (rd(cpu, h + (lp ? 0x0Cu : 0x08u)) & 0xFFFFu));
+        }
+    }
+    return blocks;
+}
+
+/** @brief List Spyro's faceblocks on Spyro 2 and 3: the 256-entry Animation table, faces at +0x08.
+ * @param cpu The guest CPU state.
+ * @param m The models file state; extended. */
+static void tcz_models_spyro(CPUState* cpu, tcz_models_t* m) {
+    if (game_layout.terrain.face_layout != TERRAIN_FACES_SPYRO3 || !player_game_s23.anim_table) return;
+    uint32_t at = rd(cpu, player_game_s23.anim_table);
+    for (int a = 0; at >= 0x80000000u && a < 256; a++) {
+        uint32_t an = rd(cpu, at + (uint32_t)a * 4u);
+        if (an < 0x80000000u || an >= 0x80200000u) continue;
+        tcz_faceblock(cpu, m, "spyro", 0, a, "hp", rd(cpu, an + 0x08u), player_game.decode_faces);
+    }
+}
+
+/** @brief Write every animated model's faceblocks (HP and LP of every animation), the simple models' and Spyro's to models-<level>-<sig>.json.
+ * @param cpu The guest CPU state.
+ * @param lvl The level word.
+ * @param sig The level signature. */
+static void tcz_models(CPUState* cpu, uint32_t lvl, uint32_t sig) OP_REQUIRES(sim) {
+    tcz_models_t* m = calloc(1, sizeof *m);
+    if (!m) return;
+    char fn[640];
+    snprintf(fn, sizeof fn, "%s/models-%u-%08x.json", s_tcz.dir, lvl, sig);
+    m->f = fopen(fn, "w");
+    if (!m->f) { free(m); return; }
+    m->first = 1;
+    int nmodels = 0, nsimple = 0, nbad = 0;
+    fprintf(m->f, "{\"level\":%u,\"sig\":\"%08x\",\"blocks\":[", lvl, sig);
+    tcz_models_animated(cpu, m, &nmodels, &nsimple, &nbad);
+    int nsimple_blocks = tcz_models_simple(cpu, m);
+    tcz_models_spyro(cpu, m);
+    fprintf(m->f, "],\"animated_models\":%d,\"simple_models\":%d,\"bad_models\":%d,\"simple_blocks\":%d}\n",
+            nmodels, nsimple, nbad, nsimple_blocks);
+    fclose(m->f);
+    fprintf(stderr, "[texcensus] models level=%u animated=%d simple=%d bad=%d blocks=%d faces=%ld -> %s\n",
+            lvl, nmodels, nsimple, nbad, m->nseen, m->faces, fn);
+    free(m);
+}
+
+/** @brief Write one decoded Tiledef entry as JSON object members, leading comma excluded.
+ * @param cpu The guest CPU state.
+ * @param f The output file.
+ * @param e The entry's guest address.
+ * @param span The tile span minus one (0x1F or 0x0F).
+ * @param ori_on 1 to apply the entry's orientation. */
+static void tcz_entry(CPUState* cpu, FILE* f, uint32_t e, int span, int ori_on) {
+    tmat m; float u[4], v[4];
+    memset(&m, 0, sizeof m); m.bpp = 16;
+    decode_tiledef_span(cpu, e, 0, &m, u, v, span, TN_MODTEX_HQ);
+    int ori = ori_on ? tiledef_apply_ori(cpu, e, u, v) : 0;
+    uint32_t w1 = rd(cpu, e + 4);
+    if (game_layout.terrain.tile_word1_br) w1 -= 0x1F00u;
+    fprintf(f, "\"w0\":%u,\"w1\":%u,\"ori\":%d,\"orib\":%u,\"span\":%d,\"tpx\":%d,\"tpy\":%d,\"bpp\":%d,"
+               "\"clut\":%d,\"abr\":%d,\"u\":[%d,%d,%d,%d],\"v\":[%d,%d,%d,%d]",
+            rd(cpu, e), rd(cpu, e + 4), ori, (w1 >> 25) & game_layout.terrain.uv_ori_mask, span,
+            m.tpx, m.tpy, m.bpp, m.clut_raw, m.blend,
+            (int)u[0], (int)u[1], (int)u[2], (int)u[3], (int)v[0], (int)v[1], (int)v[2], (int)v[3]);
+}
+
+/** @brief Read every scroll descriptor's live tile and 7-bit accumulator from guest RAM.
+ * @param cpu The guest CPU state.
+ * @param on Receives 1 per scrolled tile.
+ * @param acc Receives the accumulator per scrolled tile. */
+static void tcz_scroll_live(CPUState* cpu, uint8_t on[128], uint8_t acc[128]) {
+    memset(on, 0, 128); memset(acc, 0, 128);
+    if (!game_layout.env_anim.scroll) return;
+    uint32_t cnt = rd(cpu, game_layout.env_anim.scroll), base = rd(cpu, game_layout.env_anim.scroll + 4);
+    if (!base || cnt == 0 || cnt > 1024) return;
+    for (uint32_t k = 0; k < cnt; k++) {
+        uint32_t desc = rd(cpu, base + k * 4);
+        if (!desc) continue;
+        uint32_t ct = rd(cpu, desc + 4) & 0xFFFFu;
+        if (ct >= 128) continue;
+        on[ct] = 1; acc[ct] = (uint8_t)(cpu->read_half(desc + 6) & 0x7Fu);
+    }
+}
+
+/** @brief Write the VRAM model (1024x512 16-bit words, row-major, little-endian) to <tag>-<level>-<sig>.bin.
+ * @param tag The file tag ("vram" or "vramlate").
+ * @param lvl The level word.
+ * @param sig The level signature. */
+static void tcz_vram(const char* tag, uint32_t lvl, uint32_t sig) OP_REQUIRES(sim) {
+    const uint16_t* vr = openpete_vram_data();
+    if (!vr) return;
+    char fn[640]; snprintf(fn, sizeof fn, "%s/%s-%u-%08x.bin", s_tcz.dir, tag, lvl, sig);
+    FILE* f = fopen(fn, "wb");
+    if (!f) return;
+    size_t n = fwrite(vr, 2u, (size_t)OPENPETE_VRAM_W * OPENPETE_VRAM_H, f);
+    fclose(f);
+    fprintf(stderr, "[texcensus] %s level=%u words=%zu vbl=%u -> %s\n", tag, lvl, n, openpete_frame, fn);
+}
+
+/** @brief Write one Tiledef entry decoded by texrec_blit32: a header (record, entry kind, U and V origin) and 32x32 RGBA.
+ * @param cpu The guest CPU state.
+ * @param f The output file.
+ * @param vr The VRAM model.
+ * @param n The record.
+ * @param k 0 for the far entry, 1 for quadrant 0 (orientation applied).
+ * @param e The entry's guest address. */
+static void tcz_calib_entry(CPUState* cpu, FILE* f, const uint16_t* vr, uint32_t n, int k, uint32_t e) {
+    unsigned char px[32 * 32 * 4];
+    tmat m; float u[4], v[4];
+    memset(&m, 0, sizeof m); m.bpp = 16;
+    decode_tiledef_span(cpu, e, 0, &m, u, v, 0x1F, TN_MODTEX_HQ);
+    if (k) tiledef_apply_ori(cpu, e, u, v);
+    float mu = u[0], mv = v[0];
+    for (int i = 1; i < 4; i++) { mu = fminf(mu, u[i]); mv = fminf(mv, v[i]); }
+    texrec_blit32(vr, &m, (int)mu, (int)mv, px, 32, 0, 0);
+    int32_t hdr[4] = { (int32_t)n, k, (int32_t)mu, (int32_t)mv };
+    fwrite(hdr, 4, 4, f);
+    fwrite(px, 1, sizeof px, f);
+}
+
+/** @brief Write every record's far and quadrant-0 entry decoded by texrec_blit32 to calib-<level>-<sig>.bin, for comparison with a decode of the VRAM dump.
+ * @param cpu The guest CPU state.
+ * @param t The level tables.
+ * @param lvl The level word.
+ * @param sig The level signature. */
+static void tcz_calib(CPUState* cpu, const tcz_tables_t* t, uint32_t lvl, uint32_t sig) OP_REQUIRES(sim) {
+    const uint16_t* vr = openpete_vram_data();
+    if (!vr) return;
+    char fn[640]; snprintf(fn, sizeof fn, "%s/calib-%u-%08x.bin", s_tcz.dir, lvl, sig);
+    FILE* f = fopen(fn, "wb");
+    if (!f) return;
+    for (uint32_t n = 0; n < t->cnt; n++) {
+        tcz_calib_entry(cpu, f, vr, n, 0, t->lq + n * game_layout.terrain.tex_stride);
+        tcz_calib_entry(cpu, f, vr, n, 1, t->hq + n * game_layout.terrain.hq_stride + game_layout.terrain.hq_sub0);
+    }
+    fclose(f);
+}
+
+/** @brief Record each scrolled tile's live accumulator and rewrite scroll-<level>-<sig>.json every TCZ_SCROLL_EVERY samples.
+ * @param cpu The guest CPU state.
+ * @param cnt The record count. */
+static void tcz_scroll_sample(CPUState* cpu, uint32_t cnt) OP_REQUIRES(sim) {
+    uint8_t son[128], sacc[128];
+    tcz_scroll_live(cpu, son, sacc);
+    for (uint32_t t = 0; t < cnt; t++)
+        if (son[t]) s_tcz.acc_seen[t][sacc[t] & 0x7F] = 1;
+    if (++s_tcz.nsamp % TCZ_SCROLL_EVERY != 0) return;
+    char fn[640]; snprintf(fn, sizeof fn, "%s/scroll-%u-%08x.json", s_tcz.dir, s_tcz.lvl, s_tcz.sig);
+    FILE* f = fopen(fn, "w");
+    if (!f) return;
+    fprintf(f, "{\"level\":%u,\"sig\":\"%08x\",\"samples\":%d,\"tiles\":{", s_tcz.lvl, s_tcz.sig, s_tcz.nsamp);
+    int first = 1;
+    for (uint32_t t = 0; t < cnt; t++) {
+        if (!memchr(s_tcz.acc_seen[t], 1, 128)) continue;
+        fprintf(f, "%s\"%u\":[", first ? "" : ",", t); first = 0;
+        int fa = 1;
+        for (int a = 0; a < 128; a++)
+            if (s_tcz.acc_seen[t][a]) { fprintf(f, "%s%d", fa ? "" : ",", a); fa = 0; }
+        fprintf(f, "]");
+    }
+    fprintf(f, "}}\n"); fclose(f);
+}
+
+/** @brief Write a record's LQ far and near entries and its four HQ quadrant entries as entry objects.
+ * @param cpu The guest CPU state.
+ * @param f The output file.
+ * @param lq The record's LQ entry pair.
+ * @param hq The record's HQ record. */
+static void tcz_record_tiles(CPUState* cpu, FILE* f, uint32_t lq, uint32_t hq) {
+    /* The far-tier decode (terrain_texmat) applies no orientation; u_ori is
+     * the orientation the entry's own bits name. */
+    fprintf(f, "{\"k\":\"far\",\"off\":0,"); tcz_entry(cpu, f, lq, 0x1F, 0);
+    float u[4], v[4]; tmat m; memset(&m, 0, sizeof m);
+    decode_tiledef_span(cpu, lq, 0, &m, u, v, 0x1F, 0);
+    fprintf(f, ",\"u_ori\":%d", tiledef_apply_ori(cpu, lq, u, v));
+    fprintf(f, "},{\"k\":\"near\",\"off\":8,"); tcz_entry(cpu, f, lq + 8u, 0x1F, 0);
+    fprintf(f, "}");
+    for (int q = 0; q < 4; q++) {
+        fprintf(f, ",{\"k\":\"q%d\",\"off\":%u,", q, game_layout.terrain.hq_sub0 + (uint32_t)q * 8u);
+        tcz_entry(cpu, f, hq + game_layout.terrain.hq_sub0 + (uint32_t)q * 8u, 0x1F, 1);
+        fprintf(f, "}");
+    }
+}
+
+/** @brief Write a Spyro 1 HQ record's sixteen 4x4 cell entries with their quarter and hires verdicts.
+ * @param cpu The guest CPU state.
+ * @param f The output file.
+ * @param hq The record's HQ record.
+ * @param scrolled 1 when the record scrolls. */
+static void tcz_record_cells(CPUState* cpu, FILE* f, uint32_t hq, int scrolled) {
+    const game_layout_t* L = &game_layout;
+    if (!L->terrain.hq_cells4) return;
+    for (int c = 0; c < 16; c++) {
+        const uint32_t ce = hq + L->terrain.hq_cells4 + (uint32_t)c * 8u;
+        const int q = ((c >> 3) << 1) | ((c & 3) >> 1);
+        thq_rect Q, C;
+        thq_rect_of(cpu, hq + L->terrain.hq_sub0 + (uint32_t)q * 8u, 0x1F, &Q);
+        thq_rect_of(cpu, ce, 0x0F, &C);
+        fprintf(f, ",{\"k\":\"c%d\",\"off\":%u,\"quarter\":%d,\"hires\":%d,", c,
+                L->terrain.hq_cells4 + (uint32_t)c * 8u,
+                thq_cell_is_quarter(&Q, &C, c, scrolled ? 0x3F : 0xFF), thq_cell_hires(cpu, ce));
+        tcz_entry(cpu, f, ce, 0x0F, 1);
+        fprintf(f, "}");
+    }
+}
+
+/** @brief Write one split triangle of a record (rotation, tier, index) through the near emit's own decode.
+ * @param cpu The guest CPU state.
+ * @param f The output file.
+ * @param hq The record's HQ record.
+ * @param n The record.
+ * @param rot The UV rotation.
+ * @param t2 1 for the tier-2 triangles, 0 for tier 4.
+ * @param i The triangle index. */
+static void tcz_record_tri(CPUState* cpu, FILE* f, uint32_t hq, uint32_t n, int rot, int t2, int i) {
+    tn_nearface nf; memset(&nf, 0, sizeof nf);
+    nf.hqBase = hq; nf.texid = (int)n; nf.rot = rot;
+    nt_sub s; nt_sub_of(cpu, &nf, t2, i, 0, &s);
+    tmat m; float u4[4], v4[4], u[3], v[3]; int md;
+    memset(&m, 0, sizeof m); m.bpp = 16;
+    decode_tiledef_span(cpu, s.e, 0, &m, u4, v4, 0x0F, TN_MODTEX_HQ);
+    tiledef_tri_uv(cpu, &s, rot, u, v, &md);
+    fprintf(f, "%s{\"rot\":%d,\"t2\":%d,\"i\":%d,\"a\":%d,\"b\":%d,\"c\":%d,\"o\":%d,\"cell\":%d,"
+               "\"eoff\":%d,\"tpx\":%d,\"tpy\":%d,\"bpp\":%d,\"clut\":%d,\"md\":%d,"
+               "\"u\":[%d,%d,%d],\"v\":[%d,%d,%d]}",
+            (rot || t2 != 1 || i) ? "," : "", rot, t2, i, s.a, s.b, s.c, s.o, s.cell,
+            (int)(s.e - hq), m.tpx, m.tpy, m.bpp, m.clut_raw, md,
+            (int)u[0], (int)u[1], (int)u[2], (int)v[0], (int)v[1], (int)v[2]);
+}
+
+/** @brief Write one record object: raw words, tile entries, cells and split triangles.
+ * @param cpu The guest CPU state.
+ * @param f The output file.
+ * @param t The level tables.
+ * @param n The record.
+ * @param on Per record, 1 when it scrolls.
+ * @param acc Per record, the live scroll accumulator. */
+static void tcz_record_json(CPUState* cpu, FILE* f, const tcz_tables_t* t, uint32_t n,
+                            const uint8_t on[128], const uint8_t acc[128]) {
+    const game_layout_t* L = &game_layout;
+    const uint32_t lq = t->lq + n * L->terrain.tex_stride;
+    const uint32_t hq = t->hq + n * L->terrain.hq_stride;
+    fprintf(f, "%s{\"n\":%u,\"scroll\":%d,\"acc\":%d,\"hires_rec\":%d,\"differ_rec\":%d,\"lq_raw\":[",
+            n ? "," : "", n, on[n], acc[n], s_hq_hires[n], s_hq_differ[n]);
+    for (uint32_t k = 0; k < L->terrain.tex_stride / 4u; k++) fprintf(f, "%s%u", k ? "," : "", rd(cpu, lq + k * 4u));
+    fprintf(f, "],\"hq_raw\":[");
+    for (uint32_t k = 0; k < L->terrain.hq_stride / 4u; k++) fprintf(f, "%s%u", k ? "," : "", rd(cpu, hq + k * 4u));
+    fprintf(f, "],\"entries\":[");
+    tcz_record_tiles(cpu, f, lq, hq);
+    tcz_record_cells(cpu, f, hq, on[n]);
+    fprintf(f, "],\"tris\":[");
+    for (int rot = 0; rot < 4; rot++)
+        for (int t2 = 1; t2 >= 0; t2--)
+            for (int i = 0; i < (t2 ? 4 : 16); i++) tcz_record_tri(cpu, f, hq, n, rot, t2, i);
+    fprintf(f, "]}");
+}
+
+/** @brief Write every sector's HP vertices (world units) and faces as the sectors array.
+ * @param cpu The guest CPU state.
+ * @param f The output file.
+ * @param t The level tables.
+ * @return HP faces written. */
+static long tcz_sectors_json(CPUState* cpu, FILE* f, const tcz_tables_t* t) {
+    tsvert_t V[256];
+    tsface_t* F = malloc(sizeof *F * 256u);
+    if (!F) return 0;
+    const twsrc_t src = { cpu, NULL, 0u };
+    long nf_tot = 0; int nsec = 0;
+    for (uint32_t i = 0; i < t->nsec && i < 4096; i++) {
+        uint32_t sp = rd(cpu, t->sec + i * 4u);
+        if (sp < 0x80000000u) continue;
+        uint32_t w1 = rd(cpu, sp + 4), og = rd(cpu, sp + 8), oz = rd(cpu, sp + 0x0C), hpw = rd(cpu, sp + 0x14);
+        int ox = thdr_s16(og >> 16), oy = thdr_s16(og), ozz = thdr_s16(oz >> 16);
+        int nV = (int)(hpw & 0xFF), nC = (int)((hpw >> 8) & 0xFF), nF = (int)((hpw >> 16) & 0xFF);
+        uint32_t hv = sp + 0x1C + ((hpw >> 24) & 0xFFu) * 4u;
+        uint32_t hf = hv + (uint32_t)(nV + nC * 2) * 4u;
+        tsc_decode_verts(&src, hv, nV, thdr_flat(w1), V);
+        tsc_decode_faces(&src, hf, nF, 16, t->lq, t->hq, 0, 0, F);
+        fprintf(f, "%s{\"i\":%u,\"addr\":%u,\"flags\":%d,\"o\":[%d,%d,%d],\"v\":[", nsec++ ? "," : "",
+                i, sp, thdr_flags(w1), ox, oy, ozz);
+        for (int k = 0; k < nV; k++) fprintf(f, "%s[%d,%d,%d]", k ? "," : "", ox + V[k].x, oy + V[k].y, ozz + V[k].z);
+        fprintf(f, "],\"f\":[");
+        for (int k = 0; k < nF; k++)
+            fprintf(f, "%s[%d,%d,%d,%d,%d,%d,%d,%u,%d,%d]", k ? "," : "", F[k].i0, F[k].i1, F[k].i2, F[k].i3,
+                    (int)F[k].tb, F[k].hq_idx, F[k].trirot, F[k].w3, F[k].flip, F[k].abe);
+        fprintf(f, "]}");
+        nf_tot += nF;
+    }
+    free(F);
+    return nf_tot;
+}
+
+/** @brief Write terrain-<level>-<sig>.json: the layout words, orientation table, every record and every sector.
+ * @param cpu The guest CPU state.
+ * @param t The level tables.
+ * @return 0 on success, -1 when the file cannot be opened. */
+static int tcz_terrain(CPUState* cpu, const tcz_tables_t* t) OP_REQUIRES(sim) {
+    const game_layout_t* L = &game_layout;
+    uint8_t on[128], acc[128];
+    tcz_scroll_live(cpu, on, acc);
+    char fn[640]; snprintf(fn, sizeof fn, "%s/terrain-%u-%08x.json", s_tcz.dir, s_tcz.lvl, s_tcz.sig);
+    FILE* f = fopen(fn, "w");
+    if (!f) { fprintf(stderr, "[texcensus] cannot open %s\n", fn); return -1; }
+    fprintf(f, "{\"level\":%u,\"sig\":\"%08x\",\"vbl\":%u,\"texCnt\":%u,\"lqTable\":%u,\"hqTable\":%u,"
+               "\"tex_stride\":%u,\"hq_stride\":%u,\"hq_sub0\":%u,\"hq_cells4\":%u,\"word1_br\":%d,"
+               "\"uv_ori_table\":%u,\"uv_ori_mask\":%u,\"hq_tri4_sub\":%u,\"face_layout\":%d,"
+               "\"near_flag_excl\":%u,\"near_flag_tier2\":%u,\"pad\":[",
+            s_tcz.lvl, s_tcz.sig, openpete_frame, t->cnt, t->lq, t->hq, L->terrain.tex_stride, L->terrain.hq_stride,
+            L->terrain.hq_sub0, L->terrain.hq_cells4, L->terrain.tile_word1_br, L->terrain.uv_ori_table,
+            L->terrain.uv_ori_mask, L->terrain.hq_tri4_sub, (int)L->terrain.face_layout,
+            L->terrain.near_flag_excl, L->terrain.near_flag_tier2);
+    fprintf(f, "],\"ori_raw\":[");
+    for (uint32_t k = 0; L->terrain.uv_ori_table && k < 32u; k++)
+        fprintf(f, "%s%u", k ? "," : "", rd(cpu, L->terrain.uv_ori_table + k * 4u));
+    fprintf(f, "],\"records\":[");
+    for (uint32_t n = 0; n < t->cnt; n++) tcz_record_json(cpu, f, t, n, on, acc);
+    fprintf(f, "],\"sectors\":[");
+    long nf = tcz_sectors_json(cpu, f, t);
+    fprintf(f, "]}\n");
+    fclose(f);
+    fprintf(stderr, "[texcensus] terrain level=%u records=%u sectors=%u hpfaces=%ld -> %s\n",
+            s_tcz.lvl, t->cnt, t->nsec, nf, fn);
+    return 0;
+}
+
+/** @brief Return whether the census is armed, reading OPENPETE_TEXCENSUS_DIR at the first call and latching it off when unset.
+ * @return 1 when armed. */
+static int tcz_armed(void) OP_REQUIRES(sim) {
+    if (s_tcz.off) return 0;
+    if (s_tcz.dir[0]) return 1;
+    const char* d = op_envrow_get("OPENPETE_TEXCENSUS_DIR");
+    if (!d || !*d) { s_tcz.off = 1; return 0; }
+    snprintf(s_tcz.dir, sizeof s_tcz.dir, "%s", d);
+    return 1;
+}
+
+/** @brief Read the level's texture and sector tables; return whether all are loaded.
+ * @param cpu The guest CPU state.
+ * @param t Receives the tables.
+ * @return 1 when every table is set. */
+static int tcz_tables(CPUState* cpu, tcz_tables_t* t) {
+    t->lq   = tenv_rd(cpu, game_layout.env.lq_tex);
+    t->hq   = tenv_rd(cpu, game_layout.env.hq_tex);
+    t->cnt  = tenv_rd(cpu, game_layout.env.tex_count);
+    t->sec  = tenv_rd(cpu, game_layout.env.sector_ptr);
+    t->nsec = tenv_rd(cpu, game_layout.env.sector_count);
+    return t->lq && t->hq && t->cnt && t->sec && t->nsec;
+}
+
+/** @brief Run the texture census for one canonical build: dump a level's tables TCZ_SETTLE builds after they change, its VRAM again at TCZ_LATE, and sample the scroll state in between.
+ *
+ * The level is identified by a hash of the table pointers and counts; the
+ * settle lets the level's scroll list publish before the dump. Each file
+ * is written once per level signature.
+ * @param cpu The guest CPU state. */
+static void terrain_texcensus(CPUState* cpu) OP_REQUIRES(sim) {
+    if (!tcz_armed() || s_vanim_sub) return;
+    tcz_tables_t t;
+    if (!tcz_tables(cpu, &t)) return;
+    const uint32_t s = t.lq ^ (t.hq * 2654435761u) ^ (t.cnt << 24) ^ (t.sec * 40503u) ^ t.nsec;
+    if (s != s_tcz.sig) {
+        s_tcz.sig = s; s_tcz.wait = 0; s_tcz.nsamp = 0;
+        memset(s_tcz.acc_seen, 0, sizeof s_tcz.acc_seen);
+        s_tcz.lvl = game_layout.level_id ? rd(cpu, game_layout.level_id) : 0u;
+        return;
+    }
+    if (t.cnt > 128) t.cnt = 128;
+    if (s_tcz.wait >= TCZ_SETTLE) tcz_scroll_sample(cpu, t.cnt);
+    if (s_tcz.wait == TCZ_LATE && s_tcz.late_sig != s && s_tcz.done_sig == s) {
+        s_tcz.late_sig = s;
+        tcz_vram("vramlate", s_tcz.lvl, s);
+    }
+    if (++s_tcz.wait != TCZ_SETTLE || s_tcz.done_sig == s) return;
+    s_tcz.done_sig = s;
+    tcz_vram("vram", s_tcz.lvl, s);
+    tcz_calib(cpu, &t, s_tcz.lvl, s);
+    if (tcz_terrain(cpu, &t) != 0) { s_tcz.off = 1; return; }
+    tcz_models(cpu, s_tcz.lvl, s);
+}
+
 /** @brief Prints the texture record and sector words that changed since the previous call.
  *
  * With OPENPETE_TEXPACK_ANIMPROBE=N, prints record N's raw LQ and HQ Tiledef
@@ -21735,6 +22308,7 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
     openpete_native_occl_set_camera(&s_occl_cam);
     s_vanim_pres++;                /* new build -> prior lerp/roll bank stamps go stale */
     terrain_texrecords(cpu);
+    terrain_texcensus(cpu);
     terrain_animdbg(cpu);
     tsc_census();
     tsc_vhash_census_flush();
