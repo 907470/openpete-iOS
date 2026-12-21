@@ -301,6 +301,21 @@ per-pixel surface verdicts that decide which surface exists at a pixel; a
 shader that owned `main()` would replace those verdicts and break
 whenever the engine changed them.
 
+### Reserved names
+
+The SDK headers put the engine's own names in your shader's global scope,
+and a new release can add more. These prefixes belong to the engine:
+
+- `op_`, `Op` and `OP_`
+- `v` followed by a capital letter, such as `vUV`
+
+Do not declare a function, variable, type, block or macro with one of
+them, except the names these pages tell you to declare: `op_material`,
+`op_instance` and `OP_POSTFX_STAGE_FRAGMENT`. The input locations of a
+material shader belong to the engine too, so do not declare an `in`
+variable: read the face through `base` and the `op_*` functions. A shader
+that breaks either rule can stop compiling when the SDK changes.
+
 ### Distance fade
 
 On a heavy-fog level under extended LOD the engine fades each world moby
