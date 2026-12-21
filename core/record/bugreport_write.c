@@ -600,15 +600,22 @@ static void toml_keys(wbuf_t* w, toml_table_t* t, const char* prefix, const br_m
 static void add_mods(br_members_t* m, const br_job_t* j)
 {
     wbuf_t list = {0};
-    wb_printf(&list, "# id version enabled mutative files; then per file: sha256 bytes path\n");
+    wb_printf(&list, "# id version enabled mutative files boot entered toggles last_toggle_tick;"
+                     " then per file: sha256 bytes path\n"
+                     "# enabled: running at the press. boot: in the boot enabled set. entered: its\n"
+                     "# entry ran this session, so a mutative mod may have written game state even\n"
+                     "# when enabled=0. toggles: live toggles; last_toggle_tick: the last one's tick.\n");
     for (int i = 0; i < j->nmods; i++) {
         const br_mod_t* mod = &j->mods[i];
         mod_walk_t w = {m, &list, mod, mod->enabled, 0};
         wbuf_t files = {0};
         w.list = &files;
         if (mod->dir[0]) mod_walk(&w, mod->dir, "");
-        wb_printf(&list, "%s %s enabled=%d mutative=%d files=%zu\n", mod->id,
-                  mod->version[0] ? mod->version : "-", mod->enabled, mod->mutative, w.files);
+        wb_printf(&list, "%s %s enabled=%d mutative=%d files=%zu boot=%d entered=%d toggles=%u",
+                  mod->id, mod->version[0] ? mod->version : "-", mod->enabled, mod->mutative,
+                  w.files, mod->boot, mod->entered, mod->toggles);
+        if (mod->toggles) wb_printf(&list, " last_toggle_tick=%u", mod->last_toggle_tick);
+        wb_puts(&list, "\n");
         wb_puts(&list, files.b);
         free(files.b);
         if (!mod->enabled) continue;

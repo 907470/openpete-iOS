@@ -23,6 +23,7 @@
 #include "openpete_mods.h"
 #include "openpete_native_render.h"
 #include "openpete_pace_log.h"
+#include "openpete_present_grace.h"
 #include "openpete_present_thread.h"
 #include "openpete_profile.h"
 #include "openpete_record.h"
@@ -261,14 +262,18 @@ static void pace_record_present(uint8_t kind)
  * framebuffer-window copy is then composed from that scene, which by now
  * holds the tick's 2D, and cropped into its window before the tick's
  * re-extract and present, so the present that first draws the window draws
- * its image. The device belongs to the present thread while eager production
- * is engaged, so the compose takes it back and returns it. Both steps are a
- * no-op without a native scene. */
+ * its image. Both steps are a no-op without a native scene. */
 static void run_canonical_capture(void) OP_REQUIRES(sim)
 {
     if (!openpete_native_scene_enabled()) return;
     openpete_native_scene_capture_overlay();
-    if (!openpete_fb_snapshot_pending()) return;
+    host_fb_windows_resolve();
+}
+
+/* Documented at the declaration in host_loop_internal.h. */
+void host_fb_windows_resolve(void) OP_REQUIRES(sim)
+{
+    if (!openpete_native_scene_enabled() || !openpete_fb_snapshot_pending()) return;
     const int pt_was = openpete_present_thread_borrow();
     openpete_native_render_snapshot_fb_window();
     openpete_present_thread_return(pt_was);
@@ -508,7 +513,7 @@ static void eager_canonical_present(const host_session_t* S, const host_iter_t* 
     const op_time_t now = op_now();
     eager_canonical(now, host_pacer_render_slot(P), period,
                     host_pacer_sim_deadline(P, 2), host_pacer_sim_deadline(P, 1),
-                    host_world_live(S, it, now));
+                    host_world_live(S, it, now), it->canon_gap);
 }
 
 /** @brief Close the bug-report recorder's open present for an inline re-extract, with the alpha the re-extract resolved and no ring slot. */
@@ -576,19 +581,56 @@ static op_time_t present_canonical_strategy(const host_session_t* S, const host_
     return spine_on ? inline_canonical_extract(lag_re) : 0;
 }
 
+/** @brief Return the instant an inline present made now must return by for the next tick to start on its deadline.
+ *
+ * op_present_limit on the pacer's present deadline (the VBL after this
+ * one), the VBL period and the update VBL's mean execution. Under unlock
+ * the deadlines are re-anchored every iteration and name no tick, and a
+ * wait only slows the fast-forward: the limit is now, so a present whose
+ * swapchain image is still being rendered is refused without waiting.
+ * @param S The session: the pacer.
+ * @param it The iteration: sim_due.
+ * @param vbls_to_tick VBLs until the game is expected to draw next: the canonical gap for a canonical present, 1 for an intermediate.
+ * @return The limit on the op_now() clock. */
+static op_time_t present_limit(const host_session_t* S, const host_iter_t* it, unsigned vbls_to_tick)
+{
+    if (openpete_unlock_fps) return op_now();
+    const host_pacer_t* P = &S->pacer;
+    return op_present_limit(host_pacer_present_deadline(P, it->sim_due),
+                            host_pacer_sim_period_ns(P), vbls_to_tick, eager_update_vbl_ns());
+}
+
+/** @brief Render one inline present under a published present limit, then withdraw the limit.
+ *
+ * The limit bounds the presenter's wait for a swapchain image still being
+ * rendered to (openpete_native_render_set_present_limit); withdrawn after,
+ * a present outside the host loop's present phase waits the constant
+ * bound. The PTS tags the present for --record.
+ * @param limit The instant the present must return by. */
+static void inline_render_limited(op_time_t limit) OP_REQUIRES(sim)
+{
+    openpete_native_render_set_present_limit(limit);
+    openpete_native_render_frame((uint64_t)(op_now() / 1000));
+    openpete_native_render_set_present_limit(0);
+}
+
 /** @brief Render the canonical present inline: the mods' tick commit and present hooks, then the native frame.
  *
  * Under OPENPETE_GPU_AUDIT_SELFTEST the first such present runs with
  * g_openpete_guest_running raised, so the GPU audit records its Vulkan
  * calls. The PTS tags the present for --record, whose readback ring
- * captures the on-screen frame without a GPU stall. */
-static void inline_canonical_render(void) OP_REQUIRES(sim)
+ * captures the on-screen frame without a GPU stall. The present limit
+ * counts the canonical gap: after a gap of two VBLs the next VBL does not
+ * draw, and the wait may run into it.
+ * @param S The session: the pacer.
+ * @param it The iteration: sim_due and canon_gap. */
+static void inline_canonical_render(const host_session_t* S, const host_iter_t* it) OP_REQUIRES(sim)
 {
     openpete_mods_present_flush(&g_game.cpu, 1);
     const int audit_arm = gpu_audit_selftest_arm();
     if (audit_arm) g_openpete_guest_running = 1;
     { OP_PACE_SPLIT_SCOPE(OP_PACE_SPLIT_RENDER); OP_PROF_SCOPE("render");
-      openpete_native_render_frame((uint64_t)(op_now() / 1000)); }
+      inline_render_limited(present_limit(S, it, it->canon_gap)); }
     if (audit_arm) g_openpete_guest_running = 0;
 }
 
@@ -702,6 +744,7 @@ static void present_canonical(host_session_t* S, host_iter_t* it) OP_REQUIRES(si
     PsyX_EndScene();
     openpete_present_pending = 0;
     it->did_present = true;
+    it->canon_gap = eager_canon_gap_take();
     host_trace_present(HT_P_CANON_INLINE);
     S->last_canon_present_ns = op_now();
     const op_time_t t0 = op_now();
@@ -712,7 +755,7 @@ static void present_canonical(host_session_t* S, host_iter_t* it) OP_REQUIRES(si
     run_canonical_capture();
     const op_time_t extract_ns = present_canonical_strategy(S, it, lag_re);
     openpete_capture_present_begin(opts);
-    if (!eager_active()) inline_canonical_render();
+    if (!eager_active()) inline_canonical_render(S, it);
     present_canonical_services(opts, shot_key, capture_canon_present);
     if (!eager_active()) inline_canonical_tail(&S->out, t0, extract_ns);
 }
@@ -757,7 +800,7 @@ static void present_inline_intermediate(host_session_t* S, const host_iter_t* it
     /* Mod draw service: present hooks at sub-tick alpha (no commit). */
     openpete_mods_present_flush(&g_game.cpu, 0);
     { OP_PACE_SPLIT_SCOPE(OP_PACE_SPLIT_RENDER); OP_PROF_FLAGS_SCOPE("render", OP_PROF_F_INTERMEDIATE);
-      openpete_native_render_frame((uint64_t)(op_now() / 1000)); }
+      inline_render_limited(present_limit(S, it, 1)); }
     present_record_shown(&S->out.ftl, OP_PROF_INTERMEDIATE);
     pace_record_present(OP_PACE_INTERMEDIATE);
     /* The span feeds the predictor and the pace log, so attribution can

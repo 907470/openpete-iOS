@@ -2204,6 +2204,14 @@ static const knob_desc_t g_builtin[] = {
       .help_text = "directory of HD texture-replacement PNGs (default: env OPENPETE_TEXPACK_DIR,\n"
           "else <exe>/assets/textures/<game>/). Native renderer only." },
 
+    { .id = "texpack_dump_dir", .label = "Texture dump dir", .section = "Paths",
+      .env = "OPENPETE_TEXPACK_DUMP_DIR",
+      .help = "Folder the native renderer writes each drawn texture into, as a PNG "
+              "named for a texture pack, with index.tsv listing each file's "
+              "per-level name. Read once, at the first draw.",
+      .type = KNOB_STRING, .mut = KNOB_RESTART_ONLY, .get_str = env_get_str,
+      .boot_src = KNOB_SRC_DEFAULT, .default_note = "unset: no dump" },
+
     { "controller_db", "Controller DB", "Paths", "--controller-db", "OPENPETE_CONTROLLER_DB",
       "Extra SDL controller-mapping database, loaded after the shipped "
       "gamecontrollerdb.txt and the per-user one and outranking both. A pad "
@@ -3085,6 +3093,12 @@ static const knob_desc_t g_builtin_debug[] = {
         "HD-texpack sub-run disposition counters."),
     ENVROW_LIVE("MOBY_OCCLUSION", "Debug", "1",
         "Moby occlusion culling on/off (default 1; re-resolved per VBL)."),
+    ENVROW_LIVE("DEPTH_PREPASS", "Debug", "1",
+        "WORLD-opaque depth pre-pass on/off (default 1; applies at the next "
+        "present). 0 = no pre-pass target: the Spyro and moby shadows sample "
+        "the terrain key image's depth, the occlusion grid is absent "
+        "(no moby or terrain-sector occlusion culling), --raster-quantize "
+        "votes without depth, postfx passes read colour at set 1."),
     ENVROW_LATCHED("MOBY_OCCL_SLACK", "Debug", "1500",
         "Occlusion-grid depth slack before a rect counts hidden (default 1500)."),
     ENVROW_LATCHED("OCCL_CAM_MOVE", "Debug", "24",

@@ -2,7 +2,7 @@
 # tool: clang-tidy 14
 # options: Threshold=0 IgnoreMacros=true header-filter=.* cap=25
 # written-by: hook
-# head: d465664486a01da4b905c657730e859d483aaf84
+# head: 3f84450f4461252ea79f1652931e1c86934e1011
 file	function	score	marked	accepted
 core/config/config.c	materialize	32	0	
 core/config/config.c	openpete_config_report	42	0	
@@ -18,9 +18,6 @@ core/diag/psxtrace_verify.c	openpete_psxtrace_finalize	30	0
 core/diag/psxtrace_verify.c	openpete_psxtrace_open	89	0	
 core/host/sfx_pack.c	override_cb	55	0	
 core/host/spu_adpcm.c	spu_adpcm_decode	27	0	
-core/host/texture_pack.c	texture_pack_dump_draw	74	0	
-core/host/texture_pack.c	texture_pack_grade_fit_locked	33	0	
-core/host/texture_pack.c	texture_pack_match_locked	52	0	
 core/host/texture_pack.c	tp_census_report	67	0	
 core/input/host_input.c	vgamepad_maybe_attach	29	0	
 core/input/host_mouse.c	inj_parse_verb	28	0	
@@ -55,7 +52,7 @@ core/renderer/native_render.c	pt_dump_maybe	59	0
 core/renderer/native_render.c	render_frame_common	42	0	
 core/renderer/native_render.c	scene_probes	28	0	
 core/renderer/native_render.c	sync_vram_texture_locked	87	0	
-core/renderer/native_render.c	tp_pack_fog	26	0	
+core/renderer/native_render.c	tp_pack_fog	28	0	
 core/rhi/rhi_vulkan.c	create_render_target_impl	31	0	
 core/rhi/rhi_vulkan.c	device_objects_destroy	31	0	
 core/rhi/rhi_vulkan.c	rhi_create_impl	29	0	
@@ -73,7 +70,6 @@ games/common/psyq/psyq_thunks.cpp	format_from_mips	79	0
 games/common/psyq/psyq_thunks.cpp	psyq_CdRead	36	0	
 games/common/psyq/psyq_thunks.cpp	psyq_CdSync	34	0	
 games/common/psyq/psyq_thunks.cpp	psyq_VSync	29	0	
-games/common/psyq/psyq_thunks.cpp	psyq_thunk_state_load	27	0	
 games/common/renderer/cyclorama.c	compare_and_report	45	0	
 games/common/renderer/cyclorama.c	cyclorama_reextract	56	0	
 games/common/renderer/flame.c	flame_build_strip	59	0	

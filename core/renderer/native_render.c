@@ -44,7 +44,8 @@
 #include "openpete_log.h"
 #include "openpete_crash.h"   /* pipeline-create breadcrumbs */
 #include "openpete_time.h"   /* op_now - overlay's own sub-tick alpha (camera-independent) */
-#include "openpete_subtick_view.h" /* engagement report at shutdown */
+#include "openpete_subtick_view.h"
+#include "openpete_fnv1a64.h" /* engagement report at shutdown */
 #include "openpete_ident_audit.h"  /* headless bring-up gate: the audit is a consumer */
 #include "openpete_interp.h" /* deterministic present clock for the overlay sub-tick alpha */
 #include "openpete_interp_objs.h" /* tick stamp + period for the overlay sub-tick alpha */
@@ -387,6 +388,7 @@ typedef struct {
     float akc;      /* moby-against-moby key offset - see openpete_scene_tri */
     int akpx;       /* per-pixel actor key raster - see openpete_scene_tri */
     uint32_t cbits; /* class bits - see openpete_scene_tri */
+    uint32_t uv_max_unread; /* axes whose max texel is unread - see openpete_scene_tri */
     int category;   /* draw layer (OPENPETE_SCENE_*) - add_tri's explicit arg */
     int carry;      /* 2D-UI sub-tick carry: 0/1 from add_tri; 2 = re-applied marker
                      * stamped by apply_overlay so the next canonical capture skips it */
@@ -981,6 +983,16 @@ void openpete_native_scene_led_head(int release) OP_REQUIRES(sim) {
     if (s_led_head) s_led_head(release);
 }
 
+static void (*s_spec_begin)(void) OP_SLOT(sim) OP_GUARDED_BY(sim);   /* thread-roles: registered and run on sim */
+
+void openpete_native_scene_register_spec_begin(void (*fn)(void) OP_SLOT(sim)) OP_REQUIRES(sim) {
+    s_spec_begin = fn;
+}
+
+void openpete_native_scene_spec_begin(void) OP_REQUIRES(sim) {
+    if (s_spec_begin) s_spec_begin();
+}
+
 /* Provenance-tag state. s_tag_split_ext is armed by the material-
  * selector registry; the env flags are the dev instruments. */
 static uint32_t s_cur_tag;        /* sticky, stamped by add_tri */
@@ -1526,7 +1538,9 @@ void openpete_native_scene_sig_report(int canonical) OP_REQUIRES_SHARED(sim)
     uint64_t set_h = 0, cnt_h = 0; int distinct = 0;
     scene_discrete_sig(&set_h, &cnt_h, &distinct);
     int cw = 0, ca = 0, cs = 0, cp = 0, ch2 = 0;
+    uint64_t raw = openpete_fnv1a64_init();
     for (int t = 0; t < s_scene_n; t++) {
+        raw = openpete_fnv1a64_update(raw, &s_scene[t], sizeof s_scene[t]);
         switch (s_scene[t].category) {
         case OPENPETE_SCENE_WORLD: cw++; break;
         case OPENPETE_SCENE_ACTOR: case OPENPETE_SCENE_ACTOR_FRONT: ca++; break;
@@ -1536,10 +1550,10 @@ void openpete_native_scene_sig_report(int canonical) OP_REQUIRES_SHARED(sim)
         default: break;
         }
     }
-    fprintf(stderr, "[scene-sig] f=%u leg=%s alpha=%.4f n=%d d=%d set=%016llx cnt=%016llx W=%d A=%d S=%d P=%d H=%d freeze=%08x stamp=%08x\n",
+    fprintf(stderr, "[scene-sig] f=%u leg=%s alpha=%.4f n=%d d=%d set=%016llx cnt=%016llx raw=%016llx W=%d A=%d S=%d P=%d H=%d freeze=%08x stamp=%08x\n",
             openpete_frame, canonical ? "CANON" : "inter",
             openpete_pace_last_alpha(), s_scene_n, distinct,
-            (unsigned long long)set_h, (unsigned long long)cnt_h, cw, ca, cs, cp, ch2, s_scene_freeze,
+            (unsigned long long)set_h, (unsigned long long)cnt_h, (unsigned long long)raw, cw, ca, cs, cp, ch2, s_scene_freeze,
             s_eager_stamp ? s_eager_stamp : openpete_frame);
 }
 
@@ -2156,6 +2170,7 @@ void openpete_native_scene_restore(void) OP_REQUIRES(sim) {
 unsigned openpete_native_scene_frame(void) OP_REQUIRES_SHARED(sim) { return s_scene_frame; }
 unsigned openpete_native_scene_epoch(void) OP_REQUIRES_SHARED(sim) { return s_scene_epoch; }
 unsigned openpete_native_scene_game_frame(void) OP_REQUIRES_SHARED(sim) { return s_scene_game_frame; }
+uint32_t openpete_native_scene_game_tick(void) OP_REQUIRES_SHARED(sim) { return s_scene_game_tick.open; }
 
 /* The game render's own scene of the last tick a re-extract replaced, kept for
  * a framebuffer copy: the copy names the frame the game drew into the buffer
@@ -2168,6 +2183,7 @@ static struct {
     int      n;                 /* triangles held; 0 = nothing kept */
     unsigned frame;
     uint32_t bg, fade, freeze;
+    uint32_t clear;             /* draw-environment clear it was drawn under (scene_clear_word) */
     int      hud_under, actor_front;
     nr_cover_block cover;       /* its portal openings */
     nr_snap_table  snap;        /* its snap table */
@@ -2188,6 +2204,7 @@ static void scene_game_retain(void) OP_REQUIRES_SHARED(sim) {
     s_scene_game.frame = s_scene_frame;
     s_scene_game.bg = s_scene_bg; s_scene_game.fade = s_scene_fade;
     s_scene_game.freeze = s_scene_freeze;
+    s_scene_game.clear = scene_clear_word();
     s_scene_game.hud_under = s_scene_hud_under;
     s_scene_game.actor_front = s_scene_actor_front;
     s_scene_game.cover = s_cover_live;
@@ -4042,6 +4059,14 @@ int openpete_native_scene_canon_repeat(void) OP_REQUIRES(sim) {
  * which reports them under OPENPETE_CARRY_EPOCH_PROBE. */
 static int      s_held_2d_mark;
 static unsigned s_held_2d_presents, s_held_2d_tris;
+
+void openpete_native_scene_fed_presented(void) OP_REQUIRES(sim) {
+    s_game_fed = 0;
+    s_overlay_accum_n = 0;
+    s_held_2d_mark = 0;
+    s_lb_accum.set.on = 0;
+    s_canon_repeat = -1;
+}
 
 void openpete_native_scene_hold_2d(void) OP_REQUIRES(sim) {
     if (s_overlay_precapture) s_overlay_precapture();
@@ -6227,6 +6252,14 @@ typedef struct {
 /* The key images whose pass is skipped while empty and clean (key_image_pass). */
 enum { NR_KI_MOBY, NR_KI_ACTOR, NR_KI_PKEY, NR_KI_RANK, NR_KI_N };
 
+/* What the stats overlay's supersample target holds: the stats glyph list it
+ * was rasterized from (the stage's take count), the target's generation, the
+ * region the glyphs were projected into and the pipe that drew them. The
+ * raster reads nothing else: a glyph vertex is unranked with no key offset,
+ * so the pipe's key contest keeps every fragment, and the colour is the
+ * vertex colour. Equal keys therefore mean an identical image. */
+typedef struct { unsigned list, gen; float rw, rh; const rhi_pipeline *pipe; } ovl_ss_key_t;
+
 static struct {
     bool          enabled;
     /* Native scene extraction and interpolation are running: the feature
@@ -6423,6 +6456,9 @@ static struct {
      * draw_perf_overlay. */
     rhi_texture  *ovl_ss;
     int           ovl_ss_w, ovl_ss_h;
+    unsigned      ovl_ss_gen;         /* bumped on each (re)creation of ovl_ss */
+    ovl_ss_key_t  ovl_ss_held;        /* what ovl_ss holds (prepare_perf_overlay_ss); gen 0: nothing */
+    unsigned long long ovl_ss_rasters, ovl_ss_reused;   /* rasters run, presents that reused one */
     rhi_pipeline *ovl_resolve_pipe;   /* overlay_resolve.frag, box + straight alpha, RHI_BLEND_ALPHA */
     rhi_buffer   *ovl_quad_vb;        /* composite quad at the overlay's screen rect */
     int           ovl_quad_win_w, ovl_quad_win_h;
@@ -6473,6 +6509,19 @@ static struct {
     rhi_pipeline *prepass_tex_pipe;   /* WORLD pre-pass raster: footprint depth, packed depth blended where it paints */
     rhi_texture  *opaque_depth;       /* rhi_create_render_target_depth_sampled */
     int           od_w, od_h;         /* current opaque_depth allocation */
+    int           od_off;             /* OPENPETE_DEPTH_PREPASS=0 in force (depth_prepass_enabled) */
+    unsigned      od_off_epoch;       /* registry env epoch od_off was read at */
+    int           od_off_logged;      /* the off state has been logged since it began */
+    /* The shadow decals' opaque depth while the pre-pass is off: the terrain
+     * key image's owner view-Z as pre-pass-encoded depth, per scene target
+     * (key_opaque_depth.frag). Made only while the pre-pass is off. */
+    rhi_texture  *kod;                /* rhi_create_render_target_depth_sampled, key-image extent */
+    int           kod_w, kod_h;       /* current kod allocation */
+    rhi_pipeline *kod_pipe;           /* key_opaque_depth.frag, made on first need */
+    int           kod_failed;         /* the pipe or target could not be made: fallback for the run */
+    int           kod_ready;          /* kod holds the depth of the target whose key pass ran last */
+    float         kod_vw, kod_vh;     /* the viewport key_opaque_depth_pass filled */
+    unsigned      kod_passes;         /* key_opaque_depth_pass draws, for the engagement line */
     rhi_buffer   *prepass_vb;         /* WORLD-opaque clip geometry, one batched draw */
     rhi_pipeline *terrain_key_pipe;   /* HP key pass (terrain_key.vert) */
     rhi_pipeline *terrain_key_tex_pipe; /* textured keyed faces: alpha-aware
@@ -9317,6 +9366,17 @@ uint64_t openpete_native_render_fence_sheds(void)
     return s_nr.dev ? rhi_fence_sheds(s_nr.dev) : 0;
 }
 
+void openpete_native_render_set_present_limit(int64_t limit_ns)
+{
+    rhi_set_present_limit(s_nr.dev, limit_ns);
+}
+
+void openpete_native_render_grace_report(char *buf, size_t cap)
+{
+    if (cap) buf[0] = '\0';
+    (void)rhi_grace_report(s_nr.dev, buf, cap);
+}
+
 void openpete_native_render_arm_capture(const openpete_options_t *opts)
 {
     const bool capture = opts && opts->record_path && opts->record_cfr > 0.0;
@@ -10012,8 +10072,9 @@ static void ensure_frozen_tex(void)
 
 /** @brief Create or resize native_rtt at the size rr_held_plan names, stepping the plan down on an allocation failure.
  *
- * Without a held plan the size is the reference size. Waits idle on a
- * change, so it runs outside a frame. */
+ * Without a held plan the size is the reference size. The target carries
+ * an sRGB view, which the --resolution resample's filtered taps fetch
+ * through. Waits idle on a change, so it runs outside a frame. */
 static void ensure_native_rtt_size(void)
 {
     openpete_render_res_plan_t *p = rr_held_plan();
@@ -10021,12 +10082,12 @@ static void ensure_native_rtt_size(void)
     if (s_nr.native_rtt && s_nr.rtt_w == w && s_nr.rtt_h == h) return;
     rhi_wait_idle(s_nr.dev);
     if (s_nr.native_rtt) { rhi_destroy_texture(s_nr.dev, s_nr.native_rtt); s_nr.native_rtt = NULL; }
-    s_nr.native_rtt = rhi_create_render_target(s_nr.dev, (uint32_t)w, (uint32_t)h);
+    s_nr.native_rtt = rhi_create_render_target_srgb_view(s_nr.dev, (uint32_t)w, (uint32_t)h);
     while (!s_nr.native_rtt && p && openpete_render_res_step_down(p, s_nr.disp_w, s_nr.clip_h)) {
         if (p->bw == w && p->bh == h) continue;   /* an s step leaves B as it is */
         OPL_INFO_F("native", "resolution: base %dx%d did not allocate; stepping to %dx%d", w, h, p->bw, p->bh);
         w = p->bw; h = p->bh;
-        s_nr.native_rtt = rhi_create_render_target(s_nr.dev, (uint32_t)w, (uint32_t)h);
+        s_nr.native_rtt = rhi_create_render_target_srgb_view(s_nr.dev, (uint32_t)w, (uint32_t)h);
     }
     s_nr.rtt_w = w; s_nr.rtt_h = h;
     if (s_nr.native_rtt)
@@ -10605,6 +10666,26 @@ static int occl_cull_enabled(void)
     }
     return on;
 }
+/** @brief Return whether the WORLD-opaque depth pre-pass may run.
+ *
+ * On by default; OPENPETE_DEPTH_PREPASS=0 turns it off, re-read when the
+ * registry env epoch changes so the live row applies at the next present.
+ * Off, no opaque_depth target exists: the Spyro and moby shadow decals
+ * sample kod, the terrain key image's owner depth (key_opaque_depth_pass),
+ * and every other consumer takes the path it takes on a device without a
+ * sampled depth target: the moby and terrain occlusion grid is absent
+ * (every query keeps), --raster-quantize votes without depth and postfx
+ * passes read their input colour at set 1.
+ * @return 1 when enabled, else 0. */
+static int depth_prepass_enabled(void)
+{
+    if (knob_env_epoch_stale(&s_nr.od_off_epoch)) {
+        const char* e = op_envrow_get("OPENPETE_DEPTH_PREPASS");
+        s_nr.od_off = e && *e == '0';
+    }
+    return !s_nr.od_off;
+}
+
 /** @brief Return whether moby occlusion culling can run this present.
  *
  * @return Nonzero when occl_pipe and occl_grid were created and
@@ -10753,7 +10834,10 @@ static int od_needs_alloc(const od_serve_t *s)
  * or moby occlusion culling is active, the two consumers of the pre-pass.
  * A device without a sampled depth target logs once and the function stays
  * a no-op for the run, leaving the Spyro shadow on the depth-tested
- * fallback. A (re)allocation recreates the occlusion row target at the new
+ * fallback. While depth_prepass_enabled is off, an existing target and its
+ * occlusion row target are released and none is made; the shadow decals
+ * then sample kod (ensure_key_opaque_depth). A
+ * (re)allocation recreates the occlusion row target at the new
  * height (occl_rows_realloc). Creates GPU resources and waits idle, so it
  * runs outside a frame beside ensure_ss_rtt.
  * @param sv The extent the next compose's pre-pass serves. */
@@ -10761,6 +10845,22 @@ static void ensure_opaque_depth(od_serve_t sv)
 {
     static int s_failed = 0;
     if (s_failed) return;               /* device can't sample depth - fallback pipe */
+    if (!depth_prepass_enabled()) {
+        if (!s_nr.od_off_logged) {
+            s_nr.od_off_logged = 1;
+            OPL_INFO_F("native", "OPENPETE_DEPTH_PREPASS=0: no depth pre-pass; shadows sample the "
+                       "terrain key image's depth, no occlusion grid");
+        }
+        if (s_nr.opaque_depth) {
+            rhi_wait_idle(s_nr.dev);
+            rhi_destroy_texture(s_nr.dev, s_nr.opaque_depth);
+            s_nr.opaque_depth = NULL;
+            s_nr.od_w = s_nr.od_h = 0;
+            occl_rows_realloc();        /* opaque_depth NULL: releases occl_rows */
+        }
+        return;
+    }
+    s_nr.od_off_logged = 0;
     int scene_n; uint32_t bg_, fade_, freeze_; int hud_;
     const scene_tri_t* scene = scene_present_buf(&scene_n, &bg_, &fade_, &freeze_, &hud_, NULL);
     if (scene_n <= 0) return;
@@ -10869,7 +10969,8 @@ static void prepass_record(int vw, int vh, int mt, int mw, int m)
 static void native_depth_prepass(od_serve_t sv)
 {
     s_od_ready = 0;
-    if (!s_nr.opaque_depth || !s_nr.prepass_vb || !s_nr.prepass_pipe) return;
+    /* depth_prepass_enabled: off covers a target ensure_opaque_depth has not released yet. */
+    if (!s_nr.opaque_depth || !s_nr.prepass_vb || !s_nr.prepass_pipe || !depth_prepass_enabled()) return;
     int scene_n; uint32_t bg_, fade_, freeze_; int hud_;
     const scene_tri_t* scene = scene_present_buf(&scene_n, &bg_, &fade_, &freeze_, &hud_, NULL);
     if (depth_prepass_debug()) {
@@ -11168,6 +11269,167 @@ static void ensure_terrain_key_depth(int w, int h)
     }
 }
 
+/** @brief Release kod, the shadow decals' key-image depth target.
+ *
+ * Waits for the device to idle before destroying, so it runs outside a
+ * frame. */
+static void kod_release(void)
+{
+    if (!s_nr.kod) return;
+    rhi_wait_idle(s_nr.dev);
+    rhi_destroy_texture(s_nr.dev, s_nr.kod);
+    s_nr.kod = NULL;
+    s_nr.kod_w = s_nr.kod_h = 0;
+    s_nr.kod_ready = 0;
+}
+
+/** @brief Create or release kod, the shadow decals' opaque depth while the depth pre-pass is off.
+ *
+ * While depth_prepass_enabled is on, or the key pass is unavailable, kod is
+ * released and nothing is made. Otherwise the pipe (key_opaque_depth.frag,
+ * a FORWARD depth-overwrite pass with colour off) is made on first need and
+ * kod is (re)allocated at the key images' extent, so a texel of kod is a
+ * texel of the key image it is derived from. A failure to make either logs
+ * once and leaves the shadows on the depth-tested fallback for the run.
+ * Creates GPU resources and waits idle, so it runs in the per-present
+ * resource pass beside ensure_terrain_key_depth. */
+static void ensure_key_opaque_depth(void)
+{
+    if (depth_prepass_enabled() || !openpete_native_key_resolve_on() || s_nr.kod_failed ||
+        s_nr.tk_w <= 0 || s_nr.tk_h <= 0 || rhi_frame_active(s_nr.dev)) {
+        if (!rhi_frame_active(s_nr.dev)) kod_release();
+        return;
+    }
+    if (!s_nr.kod_pipe) {
+        const rhi_pipeline_desc d = {
+            .vert_spv = "psx_sample.vert.spv",
+            .frag_spv = "key_opaque_depth.frag.spv",
+            .blend = RHI_BLEND_NONE, .depth_test = true, .depth_overwrite = true,
+            .depth_class = RHI_DEPTH_FORWARD, .color_write_off = true,
+            .uses_vram = true, .push_const_size = 0,
+        };
+        s_nr.kod_pipe = rhi_create_pipeline(s_nr.dev, &d);
+    }
+    if (s_nr.kod_pipe && s_nr.kod && s_nr.kod_w == s_nr.tk_w && s_nr.kod_h == s_nr.tk_h) return;
+    kod_release();
+    if (s_nr.kod_pipe)
+        s_nr.kod = rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)s_nr.tk_w,
+                                                          (uint32_t)s_nr.tk_h);
+    if (!s_nr.kod) {
+        s_nr.kod_failed = 1;
+        OPL_WARN_F("native", "key-image opaque depth unavailable; shadows use the depth-tested fallback");
+        return;
+    }
+    rhi_set_render_target_depth_class(s_nr.kod, RHI_DEPTH_FORWARD);
+    rhi_texture_extent(s_nr.kod, &s_nr.kod_w, &s_nr.kod_h);
+    OPL_INFO_F("native", "key-image opaque depth %dx%d serves the shadow decals (no depth pre-pass)",
+               s_nr.kod_w, s_nr.kod_h);
+}
+
+/** @brief Test whether a scene carries a shadow triangle of either kind.
+ *
+ * A subtractive (blend class 3) triangle outside the HUD, HUD3D and
+ * HUD_PANEL categories, textured (a moby shadow) or not (the Spyro fan and
+ * its hull).
+ * @param scene Scene triangles.
+ * @param scene_n Triangle count.
+ * @return 1 when one is present, else 0. */
+static int scene_has_shadow(const scene_tri_t* scene, int scene_n)
+{
+    for (int t = 0; t < scene_n; t++) {
+        const int c = scene[t].category;
+        if (scene[t].blend == 3 && c != OPENPETE_SCENE_HUD && c != OPENPETE_SCENE_HUD3D &&
+            c != OPENPETE_SCENE_HUD_PANEL)
+            return 1;
+    }
+    return 0;
+}
+
+/** @brief Pack the opaque WORLD faces the terrain key image leaves out, in the key pass's mapping.
+ *
+ * The key image holds the opaque WORLD faces that emit a key (koff above
+ * 0.25, the terrain); the pre-pass holds every opaque WORLD face. The
+ * remainder, the unkeyed opaque WORLD faces (particles and other
+ * non-terrain faces, contest-only terrain), is packed here so kod takes
+ * their depth too.
+ * @param scene Scene triangles.
+ * @param scene_n Triangle count.
+ * @param full_extent Nonzero for the full-extent mapping the key pass used.
+ * @param out Vertex run, @p cap vertices.
+ * @param cap Vertices @p out holds.
+ * @return Vertices written. */
+static int kod_pack_unkeyed(const scene_tri_t* scene, int scene_n, int full_extent,
+                            rhi_vertex* out, int cap)
+{
+    const int prev_fe = s_render_full_extent;
+    s_render_full_extent = full_extent ? 1 : 0;
+    int m = 0;
+    for (int t = 0; t < scene_n && m + 3 <= cap; t++) {
+        const scene_tri_t* T = &scene[t];
+        if (T->blend != 0 || T->category != OPENPETE_SCENE_WORLD || T->koff > 0.25f) continue;
+        pack_scene_tri(&out[m], T);
+        m += 3;
+    }
+    s_render_full_extent = prev_fe;
+    return m;
+}
+
+/** @brief Derive kod from the terrain key image the key pass just drew, for the shadow decals of this scene target.
+ *
+ * Runs after the key images' passes and before the target's render pass.
+ * One full-target draw of key_opaque_depth.frag over @p vw by @p vh texels
+ * turns the key image's colour (the owner's true view-Z) into depth; the
+ * unkeyed opaque WORLD faces (kod_pack_unkeyed) then draw depth-only
+ * through prepass_depth_pipe, depth-tested, so kod holds the nearest of
+ * both, as the pre-pass holds the nearest WORLD face. Their vertices go to
+ * terrain_key_vb at @p base, after the key batches of this frame.
+ * kod_ready records whether kod holds this target's depth; it stays 0
+ * while the pre-pass is on, without kod, or when the scene has no shadow.
+ * @param scene Scene triangles.
+ * @param scene_n Triangle count.
+ * @param full_extent Nonzero for the full-extent mapping the key pass used.
+ * @param vw Viewport width in the key image.
+ * @param vh Viewport height in the key image.
+ * @param base First free vertex of terrain_key_vb in this frame.
+ * @return Vertices used at @p base. */
+static int key_opaque_depth_pass(const scene_tri_t* scene, int scene_n, int full_extent,
+                                 int vw, int vh, int base)
+{
+    s_nr.kod_ready = 0;
+    if (!s_nr.kod || !s_nr.kod_pipe || !s_nr.fs_quad_vb || depth_prepass_enabled() ||
+        !scene_has_shadow(scene, scene_n))
+        return 0;
+    if (vw > s_nr.kod_w) vw = s_nr.kod_w;
+    if (vh > s_nr.kod_h) vh = s_nr.kod_h;
+    if (vw <= 0 || vh <= 0) return 0;
+    rhi_vertex* buf = (rhi_vertex*)s_cz_prepass.data;
+    int n = kod_pack_unkeyed(scene, scene_n, full_extent, buf, s_cz_verts);
+    if (n > 0 && !rhi_vertex_buffer_reserve(s_nr.dev, s_nr.terrain_key_vb,
+                                            sizeof(rhi_vertex) * (size_t)(base + n)))
+        n = 0;
+    if (n > 0)
+        rhi_update_buffer_range(s_nr.terrain_key_vb, buf, sizeof(rhi_vertex) * (size_t)base,
+                                sizeof(rhi_vertex) * (size_t)n);
+    rhi_gpu_zone_begin(s_nr.dev, "key_od");
+    rhi_begin_render_target(s_nr.dev, s_nr.kod, 1.0f, 1.0f, 1.0f, 1.0f);
+    rhi_set_viewport(s_nr.dev, vw, vh);
+    rhi_bind_pipeline(s_nr.dev, s_nr.kod_pipe);
+    rhi_bind_texture_set(s_nr.dev, s_nr.terrain_key_depth, 0);
+    rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
+    rhi_draw(s_nr.dev, 6, 0);
+    if (n > 0) {
+        rhi_bind_pipeline(s_nr.dev, s_nr.prepass_depth_pipe);
+        rhi_bind_vertex_buffer(s_nr.dev, s_nr.terrain_key_vb);
+        rhi_draw(s_nr.dev, (uint32_t)n, (uint32_t)base);
+    }
+    rhi_end_render_target(s_nr.dev, s_nr.kod);
+    rhi_gpu_zone_end(s_nr.dev);
+    s_nr.kod_vw = (float)vw; s_nr.kod_vh = (float)vh;
+    s_nr.kod_ready = 1;
+    s_nr.kod_passes++;
+    return n;
+}
+
 /** @brief Size the key-contest images for every scene target this present can draw into, before the frame begins.
  *
  * The scene pipelines (gouraud, textured, cutout and their blend variants)
@@ -11178,6 +11440,8 @@ static void ensure_terrain_key_depth(int w, int h)
  * is undefined behaviour; Mesa ANV faults inside vkCmdDraw on it. The size
  * is the union of the extents the key pass is called with (native_rtt, the
  * SSAA target, the window), so the key pass never allocates mid-frame.
+ * The shadow decals' key-image depth follows the key images
+ * (ensure_key_opaque_depth).
  * No-op when openpete_native_key_resolve_on is off. */
 static void ensure_terrain_key_targets(void)
 {
@@ -11194,6 +11458,7 @@ static void ensure_terrain_key_targets(void)
         if (kh > h) h = kh;
     }
     ensure_terrain_key_depth(w, h);
+    ensure_key_opaque_depth();
 }
 
 /* Pack one scene target's key batch from `scene` under the `full_extent`
@@ -12887,6 +13152,7 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
 {
     OP_PROF_SCOPE("cmp.key");
     s_shell_live = 0;
+    s_nr.kod_ready = 0;
     if (!openpete_native_key_resolve_on()) return;
     /* The images were sized by ensure_terrain_key_targets before the frame
      * began; a request larger than that clamps to what exists rather than
@@ -13058,6 +13324,7 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
     if (s_nr.moby_rank_rt)
         key_image_pass(NR_KI_RANK, s_nr.moby_rank_rt, 0.0f, vw, vh, draw_rank_batch, &kb_rank);
     s_tk_base += m + mm + am + rr + pm;
+    s_tk_base += key_opaque_depth_pass(scene, scene_n, full_extent, vw, vh, s_tk_base);
     NR_PROF_END();   /* key.rec */
     NR_PROF_BEGIN("key.shell");
     native_moby_shell_pass(scene, scene_n, full_extent, vw, vh);
@@ -13370,45 +13637,98 @@ static void bind_shadow_footprint(void)
     rhi_ubo_bind_at(s_nr.dev, s_shfoot_ubo, 2, 0);
 }
 
-/** @brief Under OPENPETE_DEPTH_PREPASS_DEBUG, print the decal's fragment-to-pre-pass-texel map when it changes.
+/* The opaque depth the shadow decals sample at set 0, and the push constants
+ * that address it: the PSX-screen->uv affine and the raster extent. */
+typedef struct { rhi_texture *tex; float uax, ubx, vay, vby, pvw, pvh; } decal_depth_t;
+
+/** @brief Select the opaque depth the shadow decals sample in the current pass.
+ *
+ * The depth pre-pass when it rendered this present, addressed through the
+ * affine it rasterized with. Otherwise kod when key_opaque_depth_pass
+ * filled it for this target: kod is in the target's own pixel grid, so the
+ * affine is composed from the pass's gl_FragCoord affine to read the texel
+ * under the fragment (u * pvw = gl_FragCoord.x for the fragment's PSX
+ * screen x = fax * gl_FragCoord.x + fbx, likewise y).
+ * @param o Receives the depth and its lookup constants.
+ * @return 1 when a depth is available, 0 when the shadows take the
+ *         depth-tested fallback. */
+static int shadow_decal_depth(decal_depth_t *o)
+{
+    if (s_od_ready && s_nr.opaque_depth) {
+        *o = (decal_depth_t){ s_nr.opaque_depth, s_od_uax, s_od_ubx, s_od_vay, s_od_vby,
+                              s_od_vw, s_od_vh };
+        return 1;
+    }
+    if (!s_nr.kod_ready || !s_nr.kod) return 0;
+    scene_fc_affine fc; scene_fragcoord_affine(&fc);
+    if (fc.fax == 0.0f || fc.fay == 0.0f) return 0;
+    o->tex = s_nr.kod;
+    o->pvw = s_nr.kod_vw; o->pvh = s_nr.kod_vh;
+    o->uax = 1.0f / (fc.fax * s_nr.kod_vw); o->ubx = -fc.fbx * o->uax;
+    o->vay = 1.0f / (fc.fay * s_nr.kod_vh); o->vby = -fc.fby * o->vay;
+    return 1;
+}
+
+/** @brief Under OPENPETE_DEPTH_PREPASS_DEBUG, print the decal's fragment-to-depth-texel map when it changes.
  *
  * The decal reads texel floor(t) with t = (u * fragcoord + b) * extent per
  * axis, u and b composed from the pass's gl_FragCoord affine and the
- * pre-pass affine. The line gives the slope and the texel coordinate of
+ * depth's affine. The line gives the slope and the texel coordinate of
  * pixel centre 0.5 on each axis: slope 1 and centre 0.5 mean each fragment
- * reads the pre-pass texel of its own pixel. Display-only; an instrument.
- * @param fc The pass's gl_FragCoord affine. */
-static void decal_texel_map_probe(const scene_fc_affine *fc)
+ * reads the depth texel of its own pixel. The line names the source, the
+ * pre-pass or the key image, and counts the key-image depth passes drawn so
+ * far. Display-only; an instrument.
+ * @param fc The pass's gl_FragCoord affine.
+ * @param dd The selected depth (shadow_decal_depth). */
+static void decal_texel_map_probe(const scene_fc_affine *fc, const decal_depth_t *dd)
 {
     if (!depth_prepass_debug()) return;
     const float m[4] = {
-        fc->fax * s_od_uax * s_od_vw,
-        ((fc->fax * 0.5f + fc->fbx) * s_od_uax + s_od_ubx) * s_od_vw,
-        fc->fay * s_od_vay * s_od_vh,
-        ((fc->fay * 0.5f + fc->fby) * s_od_vay + s_od_vby) * s_od_vh,
+        fc->fax * dd->uax * dd->pvw,
+        ((fc->fax * 0.5f + fc->fbx) * dd->uax + dd->ubx) * dd->pvw,
+        fc->fay * dd->vay * dd->pvh,
+        ((fc->fay * 0.5f + fc->fby) * dd->vay + dd->vby) * dd->pvh,
     };
     if (!memcmp(m, s_rr.od_map, sizeof m)) return;
     memcpy(s_rr.od_map, m, sizeof m);
     int pw = 0, ph = 0;
     rhi_pass_extent(s_nr.dev, &pw, &ph);
-    fprintf(stderr, "[depth-prepass] decal map pass=%dx%d raster=%.0fx%.0f x: slope=%.6f t(0.5)=%.6f"
-            " y: slope=%.6f t(0.5)=%.6f\n", pw, ph, (double)s_od_vw, (double)s_od_vh,
+    fprintf(stderr, "[depth-prepass] decal map src=%s key_od_passes=%u pass=%dx%d raster=%.0fx%.0f"
+            " x: slope=%.6f t(0.5)=%.6f y: slope=%.6f t(0.5)=%.6f\n",
+            dd->tex == s_nr.kod ? "key" : "prepass", s_nr.kod_passes, pw, ph,
+            (double)dd->pvw, (double)dd->pvh,
             (double)m[0], (double)m[1], (double)m[2], (double)m[3]);
+}
+
+/** @brief Under OPENPETE_DEPTH_PREPASS_DEBUG, print one line per shadow draw: its kind, the depth it reads and its vertex count.
+ *
+ * The depth is "prepass", "key" (kod) or "none" (the depth-tested
+ * fallback pipes). Display-only; an instrument.
+ * @param kind "player" for the Spyro fan and hull, "moby" for the moby shadows.
+ * @param dd The selected depth, or NULL for the fallback.
+ * @param verts Vertices drawn. */
+static void shadow_draw_note(const char *kind, const decal_depth_t *dd, int verts)
+{
+    if (!depth_prepass_debug()) return;
+    extern unsigned openpete_frame;
+    fprintf(stderr, "[depth-prepass] shadow draw f=%u kind=%s depth=%s verts=%d\n", openpete_frame,
+            kind, !dd ? "none" : dd->tex == s_nr.kod ? "key" : "prepass", verts);
 }
 
 /** @brief Bind the player shadow decal pipe (shadow_decal.frag) with its push block and footprint block.
  *
- * Binds gouraud_sub_pipe with the opaque depth at set 0, then pushes the
- * camera reconstruction, the depth-rule thresholds, the key-contest flag,
- * the pre-pass lookup affine and this pass's fragment-coordinate affine,
- * and binds the player fan's footprint block at set 2.
+ * Binds gouraud_sub_pipe with the opaque depth @p dd at set 0, then pushes
+ * the camera reconstruction, the depth-rule thresholds, the key-contest
+ * flag, the depth's lookup affine and this pass's fragment-coordinate
+ * affine, and binds the player fan's footprint block at set 2.
  * OPENPETE_SHADOW_DECAL_MODE overrides the mode for the calibration and
  * census views; otherwise mode 1 (the depth rule) runs when the game
- * supplied valid parameters and mode 0 (the plain fan) when it did not. */
-static void bind_player_shadow_decal(void)
+ * supplied valid parameters and mode 0 (the plain fan) when it did not.
+ * @param dd The opaque depth (shadow_decal_depth). */
+static void bind_player_shadow_decal(const decal_depth_t *dd)
 {
     bind_scene_pipe(s_nr.gouraud_sub_pipe);
-    rhi_bind_depth_sampler(s_nr.dev, s_nr.opaque_depth, 0);
+    rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);
     const openpete_shadow_decal_params* sp = ps_shadow();
     shadow_decal_pc pc;
     pc.col0x = sp->cam_col0[0]; pc.col0y = sp->cam_col0[1]; pc.col0z = sp->cam_col0[2];
@@ -13424,11 +13744,11 @@ static void bind_player_shadow_decal(void)
     pc.plat_eps = sp->plat_eps;
     pc.plat_slack = sp->plat_slack;
     pc.key_contest = shadow_decal_bind_keys();
-    pc.uax = s_od_uax; pc.ubx = s_od_ubx;
-    pc.vay = s_od_vay; pc.vby = s_od_vby;
-    pc.pvw = s_od_vw; pc.pvh = s_od_vh;
+    pc.uax = dd->uax; pc.ubx = dd->ubx;
+    pc.vay = dd->vay; pc.vby = dd->vby;
+    pc.pvw = dd->pvw; pc.pvh = dd->pvh;
     scene_fc_affine fc; scene_fragcoord_affine(&fc);
-    decal_texel_map_probe(&fc);
+    decal_texel_map_probe(&fc, dd);
     pc.fax = fc.fax; pc.fbx = fc.fbx;
     pc.fay = fc.fay; pc.fby = fc.fby;
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
@@ -15365,29 +15685,35 @@ static void tp_flags_init(void)
     s_tp_census_on   = op_envrow_get("OPENPETE_TEXPACK_CATCENSUS") ? 1 : 0;
 }
 
-/** @brief Resolve a triangle's texture-pack identity and match a replacement file.
+/* One triangle's texture-pack lookup (tp_tri_match). */
+typedef struct {
+    int matched;               /* 1 when a replacement file serves the triangle */
+    texture_pack_id id;        /* the identity, on a resolve hit */
+    texture_pack_repl repl;    /* the served file, when matched */
+    int cly;                   /* the base CLUT row */
+    float u0, v0;              /* the box's page-relative origin */
+} tp_tri_res;
+
+/** @brief Resolve a triangle's texture-pack identity and match a replacement file, under one registry lock.
  *
  * The triangle's texel box and its base CLUT row resolve to a registry
- * identity, with the category census, the dump (OPENPETE_TEXPACK_DUMP_DIR)
- * and the resolve log (OPENPETE_TEXPACK_RESOLVE_LOG, 256 lines) as side
- * effects, and the identity is then matched against the pack's files. The
- * base row inverts the forward fog shift, (base + delta) & 0x1FF, with the
- * same mask, so a wrapped row does not go negative and index VRAM out of
- * bounds.
+ * identity, which is matched against the pack's files (texture_pack_lookup),
+ * with the category census, the dump (OPENPETE_TEXPACK_DUMP_DIR) and the
+ * resolve log (OPENPETE_TEXPACK_RESOLVE_LOG, 256 lines) as side effects. The
+ * box is texture_pack_query_box over the fed u and v and the axes the
+ * triangle marks in uv_max_unread; the axes it leaves out are the query's
+ * drop, set on the identity after the resolve, so the resolve cache key is
+ * the box alone. The base row inverts the forward fog shift,
+ * (base + delta) & 0x1FF, with the same mask, so a wrapped row does not go
+ * negative and index VRAM out of bounds.
  * @param st Triangle.
  * @param m The run's material.
  * @param want_replace Nonzero when a replacement may be matched.
- * @param id Receives the identity on a resolve hit.
- * @param repl Receives the replacement on a match.
- * @param cly_out Receives the base CLUT row.
- * @param u0_out Receives the box's page-relative u origin.
- * @param v0_out Receives the box's page-relative v origin.
+ * @param res Receives the lookup.
  * @return 1 when @p want_replace is set and a replacement file matched,
  *         else 0. */
 static int tp_tri_match(const scene_tri_t* st, const psx_material* m,
-                        int want_replace, texture_pack_id* id,
-                        texture_pack_repl* repl, int* cly_out,
-                        float* u0_out, float* v0_out)
+                        int want_replace, tp_tri_res* res)
 {
     float u0 = st->v[0].u, v0 = st->v[0].v, u1 = u0, v1 = v0;
     for (int j = 1; j < 3; j++) {
@@ -15397,14 +15723,20 @@ static int tp_tri_match(const scene_tri_t* st, const psx_material* m,
         if (st->v[j].v > v1) v1 = st->v[j].v;
     }
     const int cly = (m->clut_y - (st->fog_delta & TP_FOG_DELTA_RUNG)) & 0x1FF;
-    *cly_out = cly; *u0_out = u0; *v0_out = v0;
-    int hit = texture_pack_resolve(m->tpage_x, m->tpage_y, m->clut_x, cly,
-                                   m->bpp, (int)u0, (int)v0, (int)u1, (int)v1, id);
-    if (hit) texture_pack_cat_census(id, st->category, st->tag);
+    res->cly = cly; res->u0 = u0; res->v0 = v0;
+    int b[4];
+    const int drop = texture_pack_query_box(u0, v0, u1, v1,
+        ((st->uv_max_unread & OPENPETE_UV_MAX_UNREAD_U) ? TEXTURE_PACK_DROP_U : 0) |
+        ((st->uv_max_unread & OPENPETE_UV_MAX_UNREAD_V) ? TEXTURE_PACK_DROP_V : 0), b);
+    const texture_pack_query q = { m->tpage_x, m->tpage_y, m->clut_x, cly, m->bpp,
+                                   b[0], b[1], b[2], b[3], drop };
+    const int got = texture_pack_lookup(&q, &res->id, want_replace ? &res->repl : NULL);
+    const int hit = got != TEXTURE_PACK_UNRESOLVED;
+    if (hit) texture_pack_cat_census(&res->id, st->category, st->tag);
     if (hit && s_tp_dump_on) {
         int dsx, dsy;
         tp_dump_scale(st->category, &dsx, &dsy);
-        texture_pack_dump_draw(id, m->tpage_x, m->tpage_y, m->clut_x, cly,
+        texture_pack_dump_draw(&res->id, m->tpage_x, m->tpage_y, m->clut_x, cly,
                                (int)u0, (int)v0, st->category, dsx, dsy);
     }
     static int s_logged = 0;
@@ -15412,9 +15744,10 @@ static int tp_tri_match(const scene_tri_t* st, const psx_material* m,
         s_logged++;
         fprintf(stderr, "[texpack] resolve tp=%d,%d clut=%d,%d bpp=%d uv=%d,%d-%d,%d -> %s\n",
                 m->tpage_x, m->tpage_y, m->clut_x, m->clut_y, m->bpp,
-                (int)u0, (int)v0, (int)u1, (int)v1, hit ? "hit" : "MISS");
+                b[0], b[1], b[2], b[3], hit ? "hit" : "MISS");
     }
-    return hit && want_replace && texture_pack_match(id, repl);
+    res->matched = got == TEXTURE_PACK_SERVED;
+    return res->matched;
 }
 
 /* ---- per-texture pack retarget (stock -> pack affine fit) ------------------ */
@@ -15462,7 +15795,8 @@ static int tp_pack_fit(const psx_material* m, int cly,
  * TP_FOG_DELTA_FOGBIAS shifts the ramp by 8192/3840. Both offsets are
  * retargeted per texture through tp_pack_fit, with the global fog shift as
  * the fallback. The ramp and the fog shift are the composed scene's
- * (ps_pack_fog). Rung 0 leaves the identity transform.
+ * (ps_pack_fog). Rung 0 leaves the identity transform; a face with rung 0
+ * and no continuous model reads neither offset and runs no fit.
  * @param m Material.
  * @param cly Base CLUT row.
  * @param fog_delta The face's fog delta word (rung and TP_FOG_DELTA flags).
@@ -15484,13 +15818,18 @@ static void tp_pack_fog(const psx_material* m, int cly, int fog_delta,
     memset(pc->bN, 0, sizeof pc->bN);
     memset(pc->lad, 0, sizeof pc->lad);
 
+    const nr_pack_fog *pf = ps_pack_fog();
+    const int rung = fog_delta & TP_FOG_DELTA_RUNG;
+    const int cont = s_cont_en && (fog_delta & TP_FOG_DELTA_CONT) && pf->lad_on;
+    /* An unfogged face keeps the identity transforms, which read neither the
+     * fit nor the shift: the fit runs only for a face that reads it. */
+    if (rung == 0 && !cont) return;
+
     float fp[3], fq[3];
     int   fit = tp_pack_fit(m, cly, id, repl, pu0, pv0, fp, fq);
-    const nr_pack_fog *pf = ps_pack_fog();
     const float *fs = pf->shift_s, *fo = pf->shift_o;
     int   shift = fit ? 0 : pf->shift_on;
 
-    int rung = fog_delta & TP_FOG_DELTA_RUNG;
     if (rung > 0) {
         tp_fog_xform fx;
         tp_fog_affine(m->clut_x, cly, rung, m->bpp, &fx);
@@ -15502,7 +15841,7 @@ static void tp_pack_fog(const psx_material* m, int cly, int fog_delta,
         }
     }
 
-    if (s_cont_en && (fog_delta & TP_FOG_DELTA_CONT) && pf->lad_on) {
+    if (cont) {
         const float ts = pf->lad[0], tb = pf->lad[1];
         tp_fog_xform fN;
         tp_fog_affine(m->clut_x, cly, TP_FOG_DELTA_MAX, m->bpp, &fN);
@@ -16004,6 +16343,47 @@ static int hdfold_intern_modtex(int id) OP_REQUIRES_CAP(s_hdf_lock)
     return hdf_commit();
 }
 
+/** @brief Look up the replacement a face's texel box is served, by the box rule every fold path shares.
+ *
+ * The query box spans the minimum and maximum of the three corner
+ * coordinates, each truncated to a whole texel, with no dropped axis.
+ * @param tpx Texture page X.
+ * @param tpy Texture page Y.
+ * @param clx CLUT X.
+ * @param cly CLUT Y.
+ * @param bpp Texel depth.
+ * @param us The face's three U coordinates.
+ * @param vs The face's three V coordinates.
+ * @param id Receives the resolved identity.
+ * @param repl Receives the served replacement.
+ * @param u0 Receives the minimum U.
+ * @param v0 Receives the minimum V.
+ * @return 1 when a file is served, else 0. */
+static int hdfold_lookup(int tpx, int tpy, int clx, int cly, int bpp, const float us[3],
+                         const float vs[3], texture_pack_id *id, texture_pack_repl *repl,
+                         float *u0, float *v0)
+{
+    float lo_u = us[0], hi_u = us[0], lo_v = vs[0], hi_v = vs[0];
+    for (int k = 1; k < 3; k++) {
+        if (us[k] < lo_u) lo_u = us[k];
+        if (us[k] > hi_u) hi_u = us[k];
+        if (vs[k] < lo_v) lo_v = vs[k];
+        if (vs[k] > hi_v) hi_v = vs[k];
+    }
+    *u0 = lo_u; *v0 = lo_v;
+    const texture_pack_query q = { tpx, tpy, clx, cly, bpp, (int)lo_u, (int)lo_v, (int)hi_u, (int)hi_v, 0 };
+    return texture_pack_lookup(&q, id, repl) == TEXTURE_PACK_SERVED;
+}
+
+const void *openpete_native_hdfold_file(int tpx, int tpy, int clx, int cly, int bpp,
+                                        const float us[3], const float vs[3])
+{
+    texture_pack_id id;
+    texture_pack_repl repl;
+    float u0, v0;
+    return hdfold_lookup(tpx, tpy, clx, cly, bpp, us, vs, &id, &repl, &u0, &v0) ? repl.pixels : NULL;
+}
+
 /** @brief Intern the fold entry of a texture-pack face; the caller holds the fold lock.
  *
  * openpete_native_hdfold_intern's body for a page texture: resolves the
@@ -16021,19 +16401,10 @@ static int hdfold_intern_modtex(int id) OP_REQUIRES_CAP(s_hdf_lock)
 static int hdfold_intern_pack(int tpx, int tpy, int clx, int cly, int bpp,
                               const float us[3], const float vs[3]) OP_REQUIRES_CAP(s_hdf_lock)
 {
-    float u0 = us[0], u1 = us[0], v0 = vs[0], v1 = vs[0];
-    for (int k = 1; k < 3; k++) {
-        if (us[k] < u0) u0 = us[k];
-        if (us[k] > u1) u1 = us[k];
-        if (vs[k] < v0) v0 = vs[k];
-        if (vs[k] > v1) v1 = vs[k];
-    }
     texture_pack_id id;
-    if (!texture_pack_resolve(tpx, tpy, clx, cly, bpp,
-                              (int)u0, (int)v0, (int)u1, (int)v1, &id))
-        return 0;                             /* draw resolve misses too */
     texture_pack_repl repl;
-    if (!texture_pack_match(&id, &repl)) return 0;
+    float u0, v0;
+    if (!hdfold_lookup(tpx, tpy, clx, cly, bpp, us, vs, &id, &repl, &u0, &v0)) return 0;   /* the draw misses too */
     const int f = hdf_find(repl.pixels, tpx, tpy, clx, cly, bpp);   /* per (file, material) */
     if (f) return f;
 
@@ -16367,36 +16738,48 @@ static rhi_pipeline* tex_run_pipe(rhi_pipeline* const* pipes, int npipes, const 
            k >= 0 && k < npipes && pipes[k] ? pipes[k] : pipes[0];
 }
 
-/** @brief Return the length of the texture-pack sub-run that starts at triangle t of a run.
+/* A run's texture-pack sub-runs in order (tp_subrun_next). */
+typedef struct {
+    const tex_run* r;
+    int want_replace;          /* nonzero when replacements may be matched */
+    int t;                     /* the next sub-run's head, an index in the run */
+    int carried;               /* 1 when next holds that head's lookup */
+    tp_tri_res next;
+} tp_subrun_walk;
+
+/** @brief Return the next texture-pack sub-run of a run: its head's lookup, its head's index and its length.
  *
  * The sub-run is the consecutive triangles with the head's disposition:
  * all unreplaced, or all the same pack file at the same fog delta. A
  * replaced sub-run carries one fog transform in its push constants, and the
  * canonical CLUT maps triangles at different fog distances to the same pack
- * file, so those do not coalesce. Every triangle examined runs
- * tp_tri_match with its census, dump and resolve-log side effects, the
- * triangle that ends the sub-run included.
- * @param r The run.
- * @param t Index in the run of the sub-run's head.
- * @param want_replace Nonzero when replacements may be matched.
- * @param matched The head's tp_tri_match result.
- * @param repl The head's replacement.
- * @param st The head triangle.
- * @return The sub-run length, at least 1. */
-static int tp_subrun_len(const tex_run* r, int t, int want_replace, int matched,
-                         const texture_pack_repl* repl, const scene_tri_t* st) {
+ * file, so those do not coalesce. Each triangle is looked up once
+ * (tp_tri_match, with its census, dump and resolve-log side effects): the
+ * lookup of the triangle that ends a sub-run is kept as the next sub-run's
+ * head.
+ * @param w The walk.
+ * @param head Receives the head's lookup.
+ * @param t0 Receives the head's index in the run.
+ * @return The sub-run length, 0 past the run's end. */
+static int tp_subrun_next(tp_subrun_walk* w, tp_tri_res* head, int* t0) {
+    const tex_run* r = w->r;
+    if (w->t >= r->ntri) return 0;
+    const scene_tri_t* st = tex_run_tri(r, w->t);
+    if (w->carried) *head = w->next;
+    else tp_tri_match(st, &r->m, w->want_replace, head);
+    w->carried = 0;
     int g = 1;
-    while (t + g < r->ntri) {
-        const scene_tri_t* sn = tex_run_tri(r, t + g);
-        texture_pack_id nid;
-        texture_pack_repl nrepl;
-        int ncly; float nu0, nv0;
-        int nmatched = tp_tri_match(sn, &r->m, want_replace, &nid, &nrepl,
-                                    &ncly, &nu0, &nv0);
-        if (nmatched != matched) break;
-        if (matched && (nrepl.pixels != repl->pixels || sn->fog_delta != st->fog_delta)) break;
+    while (w->t + g < r->ntri) {
+        const scene_tri_t* sn = tex_run_tri(r, w->t + g);
+        const int nmatched = tp_tri_match(sn, &r->m, w->want_replace, &w->next);
+        w->carried = nmatched != head->matched ||
+                     (nmatched && (w->next.repl.pixels != head->repl.pixels ||
+                                   sn->fog_delta != st->fog_delta));
+        if (w->carried) break;
         g++;
     }
+    *t0 = w->t;
+    w->t += g;
     return g;
 }
 
@@ -16479,37 +16862,35 @@ static rhi_pipeline* material_run_pipe(const openpete_mod_material_gpu_t* mg,
  * @param pack_bound Texture bound at set 1 on entry. */
 static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
                                     rhi_texture* pack_bound) {
-    int t = 0;
-    while (t < r->ntri) {
+    tp_subrun_walk w = { .r = r, .want_replace = 1 };
+    tp_tri_res h;
+    int t = 0, g;
+    while ((g = tp_subrun_next(&w, &h, &t)) > 0) {
         const scene_tri_t* st = tex_run_tri(r, t);
-        texture_pack_id id; texture_pack_repl repl;
-        int cly; float bu0, bv0;
-        int matched = tp_tri_match(st, &r->m, 1, &id, &repl, &cly, &bu0, &bv0);
-        int g = tp_subrun_len(r, t, 1, matched, &repl, st);
         rhi_texture* want = s_nr.mat_pack_dummy;
         mh->hd = 0;
-        if (matched) {
-            uint64_t key = (uint64_t)(uintptr_t)repl.pixels;
+        if (h.matched) {
+            uint64_t key = (uint64_t)(uintptr_t)h.repl.pixels;
             rhi_texture* tex = hd_cache_lookup(key);
             if (!tex) {
-                hd_pending_add(key, repl.pixels, NULL, repl.w, repl.h,
-                               repl.box_w, repl.box_h);   /* next present */
+                hd_pending_add(key, h.repl.pixels, NULL, h.repl.w, h.repl.h,
+                               h.repl.box_w, h.repl.box_h);   /* next present */
             } else {
                 want = tex;
                 mh->hd = 1;
-                /* File box in page-texel coords: the tri box (bu0
+                /* File box in page-texel coords: the tri box (h.u0
                  * page-relative <-> id.box upload-relative) anchors the
                  * conversion. */
-                mh->hd_u0 = bu0 - (float)(id.box_x - repl.box_x);
-                mh->hd_v0 = bv0 - (float)(id.box_y - repl.box_y);
-                mh->hd_uw = (float)repl.box_w;
-                mh->hd_vh = (float)repl.box_h;
+                mh->hd_u0 = h.u0 - (float)(h.id.box_x - h.repl.box_x);
+                mh->hd_v0 = h.v0 - (float)(h.id.box_y - h.repl.box_y);
+                mh->hd_uw = (float)h.repl.box_w;
+                mh->hd_vh = (float)h.repl.box_h;
                 /* Mod-material pipes carry only the flat per-rung affine
                  * (their fragment contract has no perspective-W varying for
                  * the continuous ramp); they still get the per-texture
                  * retarget. */
                 hd_pc fpc;
-                tp_pack_fog(&r->m, cly, st->fog_delta, &id, &repl,
+                tp_pack_fog(&r->m, h.cly, st->fog_delta, &h.id, &h.repl,
                             mh->hd_u0, mh->hd_v0, &fpc);
                 memcpy(mh->fog_a, fpc.a, sizeof fpc.a);
                 memcpy(mh->fog_b, fpc.b, sizeof fpc.b);
@@ -16521,7 +16902,6 @@ static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
         }
         rhi_push_constants(s_nr.dev, mh, sizeof *mh);
         rhi_draw(s_nr.dev, (uint32_t)(g * 3), r->vert0 + (uint32_t)(t * 3));
-        t += g;
     }
 }
 
@@ -16903,23 +17283,20 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
             i += run;
             continue;
         }
-        int t = 0;
         int m_pushed = 0;                       /* material push valid for SD draws */
-        while (t < run) {
+        tp_subrun_walk w = { .r = &r, .want_replace = want_replace };
+        tp_tri_res h;
+        int t = 0, g;
+        while ((g = tp_subrun_next(&w, &h, &t)) > 0) {
             /* This tri's texel box -> identity -> pack match. */
             const scene_tri_t* st = tex_run_tri(&r, t);
-            texture_pack_id id;
-            texture_pack_repl repl;
-            int cly; float u0, v0;
-            int matched = tp_tri_match(st, &r.m, want_replace, &id, &repl,
-                                       &cly, &u0, &v0);
-            int g = tp_subrun_len(&r, t, want_replace, matched, &repl, st);
+            const int matched = h.matched;
             /* OPENPETE_TEXPACK_STATS=1: sub-run disposition counters. */
             static int s_stats = -1;
             static long sc_hd = 0, sc_pend = 0, sc_sd = 0, sc_n = 0;
             if (s_stats < 0) s_stats = op_envrow_get("OPENPETE_TEXPACK_STATS") ? 1 : 0;
             if (matched) {
-                uint64_t key = (uint64_t)(uintptr_t)repl.pixels;   /* stable per file */
+                uint64_t key = (uint64_t)(uintptr_t)h.repl.pixels;   /* stable per file */
                 rhi_texture *tex = hd_cache_lookup(key);
                 if (s_stats) {
                     if (tex) sc_hd++; else sc_pend++;
@@ -16930,19 +17307,19 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                                 hd_pipe == s_nr.hd_cutout_pipe ? "cutout" : "hud");
                 }
                 if (!tex) {
-                    hd_pending_add(key, repl.pixels, NULL, repl.w, repl.h,
-                                   repl.box_w, repl.box_h);   /* next frame */
+                    hd_pending_add(key, h.repl.pixels, NULL, h.repl.w, h.repl.h,
+                                   h.repl.box_w, h.repl.box_h);   /* next present */
                 } else {
                     /* Shader rect = the FILE's box in page-texel coords: the
                      * query box (u0 page-relative <-> id.box upload-relative)
                      * anchors the conversion. */
                     hd_pc pc = {
-                        u0 - (float)(id.box_x - repl.box_x),
-                        v0 - (float)(id.box_y - repl.box_y),
-                        (float)repl.box_w, (float)repl.box_h,
+                        h.u0 - (float)(h.id.box_x - h.repl.box_x),
+                        h.v0 - (float)(h.id.box_y - h.repl.box_y),
+                        (float)h.repl.box_w, (float)h.repl.box_h,
                         { 0 }, { 0 }, { 0 }, { 0 }, { 0 },
                     };
-                    tp_pack_fog(&r.m, cly, st->fog_delta, &id, &repl,
+                    tp_pack_fog(&r.m, h.cly, st->fog_delta, &h.id, &h.repl,
                                 pc.u0, pc.v0, &pc);
                     if (hd_defer_ok) {
                         hd_defer_push(tex, &pc, (uint32_t)(g * 3),
@@ -16956,7 +17333,6 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
                         m_pushed = 0;           /* push constants were overwritten */
                     }
-                    t += g;
                     continue;
                 }
             }
@@ -16966,7 +17342,6 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                 m_pushed = 1;
             }
             rhi_draw(s_nr.dev, (uint32_t)(g * 3), r.vert0 + (uint32_t)(t * 3));
-            t += g;
         }
         i += run;
     }
@@ -19984,7 +20359,7 @@ static void cz_step_actor_front_cutscene(compose_t* c, int gi)
  *
  * The SUBTRACT group is the Spyro silhouette shadow, fed as its fan plus
  * the screen hull of its footprint prism: it draws through the depth-aware
- * decal when the WORLD-opaque pre-pass depth exists, else through the
+ * decal when an opaque depth exists (shadow_decal_depth), else through the
  * depth-tested subtract pipe with the hardware depth bias set after the
  * bind (binding a pipeline with static bias state invalidates the dynamic
  * value). */
@@ -19992,15 +20367,18 @@ static void cz_step_group_ut(compose_t* c, int gi)
 {
     const cz_group_t *g = &c->groups[gi];
     if (!g->utex || c->ut_count[g->utb] <= 0) return;
+    decal_depth_t dd;
     if (gi != 1) {
         bind_scene_pipe(g->utex);
-    } else if (s_od_ready && s_nr.opaque_depth) {
-        bind_player_shadow_decal();
+    } else if (shadow_decal_depth(&dd)) {
+        bind_player_shadow_decal(&dd);
+        shadow_draw_note("player", &dd, c->ut_count[g->utb]);
     } else {
         bind_scene_pipe(s_nr.gouraud_sub_ztest_pipe);
         float cb, sb, cl;
         shadow_hw_bias(&cb, &sb, &cl);
         rhi_set_depth_bias(s_nr.dev, cb, cl, sb);
+        shadow_draw_note("player", NULL, c->ut_count[g->utb]);
     }
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)c->ut_count[g->utb], (uint32_t)c->ut_first[g->utb]);
@@ -20020,8 +20398,10 @@ static void cz_step_group_spans(compose_t* c, int gi)
  * one draw with the first triangle's material. A mod material applies on
  * the decal profile (openpete_psx_decal.glsl, the engine half hands the
  * mod the visibility verdict) only when every triangle carries that tag;
- * otherwise the range draws stock. */
-static void cz_draw_moby_decal(const compose_t* c)
+ * otherwise the range draws stock.
+ * @param c The compose.
+ * @param dd The opaque depth the decal samples at set 0 (shadow_decal_depth). */
+static void cz_draw_moby_decal(const compose_t* c, const decal_depth_t* dd)
 {
     const int base = (c->txg_first[1] - c->tx_start) / 3;
     const scene_tri_t *m0 = &c->scene[s_txscene[base]];   /* uniform material */
@@ -20041,9 +20421,9 @@ static void cz_draw_moby_decal(const compose_t* c)
     pc.band = shadow_decal_band();
     pc.plat_eps = sp->plat_eps;
     pc.plat_slack = sp->plat_slack;
-    pc.uax = s_od_uax; pc.ubx = s_od_ubx;
-    pc.vay = s_od_vay; pc.vby = s_od_vby;
-    pc.pvw = s_od_vw;  pc.pvh = s_od_vh;
+    pc.uax = dd->uax; pc.ubx = dd->ubx;
+    pc.vay = dd->vay; pc.vby = dd->vby;
+    pc.pvw = dd->pvw; pc.pvh = dd->pvh;
     scene_fc_affine dfc; scene_fragcoord_affine(&dfc);
     pc.fax = dfc.fax; pc.fbx = dfc.fbx;
     pc.fay = dfc.fay; pc.fby = dfc.fby;
@@ -20066,18 +20446,19 @@ static void cz_draw_moby_decal(const compose_t* c)
         }
     }
     bind_scene_pipe(dpipe);
-    rhi_bind_depth_sampler(s_nr.dev, s_nr.opaque_depth, 0); /* set 0 */
+    rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);           /* set 0 */
     pc.key_contest = shadow_decal_bind_keys();              /* set 1 */
     if (dslot_ok) nr_material_bind(&dmg, 0, 0);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)c->txg_count[1], (uint32_t)c->txg_first[1]);
+    shadow_draw_note("moby", dd, c->txg_count[1]);
 }
 
 /** @brief Draw a layered group's textured bucket as material-coalesced runs.
  *
  * The moby shadows (gi 1) take the depth-aware decal (cz_draw_moby_decal)
- * when the pre-pass depth and the pipe exist; otherwise the group's
+ * when an opaque depth (shadow_decal_depth) and the pipe exist; otherwise the group's
  * textured pipe draws, the shadows with the hardware depth bias. HD
  * replacement per group family: opaque through the depth-tested cutout
  * (the MARK twin for the stencil-MARK WORLD pipe), alpha and additive
@@ -20088,9 +20469,10 @@ static void cz_step_group_tex(compose_t* c, int gi)
 {
     const cz_group_t *g = &c->groups[gi];
     if (c->txg_count[g->txb] <= 0 || !s_nr.vram_tex || !g->tex) return;
-    if (gi == 1 && s_od_ready && s_nr.opaque_depth && s_nr.scene_tex_sub_decal_pipe &&
-        moby_shadow_decal_enabled()) {
-        cz_draw_moby_decal(c);
+    decal_depth_t dd;
+    if (gi == 1 && s_nr.scene_tex_sub_decal_pipe && moby_shadow_decal_enabled() &&
+        shadow_decal_depth(&dd)) {
+        cz_draw_moby_decal(c, &dd);
         return;
     }
     bind_scene_pipe(g->tex);
@@ -20098,6 +20480,7 @@ static void cz_step_group_tex(compose_t* c, int gi)
         float cb, sb, cl;
         shadow_hw_bias(&cb, &sb, &cl);
         rhi_set_depth_bias(s_nr.dev, cb, cl, sb);
+        shadow_draw_note("moby", NULL, c->txg_count[g->txb]);
     }
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
@@ -20975,7 +21358,7 @@ static bool             s_variant_req_set;
  * @return true when every field matches. */
 static bool variant_same(rhi_pipe_variant a, rhi_pipe_variant b) {
     return a.affine == b.affine && a.notex == b.notex && a.wireframe == b.wireframe &&
-           a.truescope == b.truescope;
+           a.truescope == b.truescope && a.filter == b.filter;
 }
 
 /** @brief Take the variant a rebuild swap installed as the drawn one: the getters return it from here on; each change is logged.
@@ -21120,7 +21503,8 @@ static void truescope_apply_pending(void) {
  * A present therefore draws one whole list, never a count from one push
  * with vertices from another. */
 static void *s_glyph_mx;   /* SDL_Mutex, openpete_mutex_once */
-typedef struct { openpete_hud_vert *stage; int stage_n; int changed; } glyph_stage_t;
+/* taken counts the lists the draw side has copied out of the stage. */
+typedef struct { openpete_hud_vert *stage; int stage_n; int changed; unsigned taken; } glyph_stage_t;
 
 /** @brief Copy a glyph list into its stage under s_glyph_mx and mark it changed.
  *
@@ -21140,19 +21524,26 @@ static void glyph_stage_push(glyph_stage_t *st, int cap, const openpete_hud_vert
     SDL_UnlockMutex(mx);
 }
 
-/** @brief Copy a changed stage into the draw-side list; the caller holds s_glyph_mx. */
-static void glyph_stage_take(glyph_stage_t *st, openpete_hud_vert *dst, int *dst_n)
+/** @brief Copy a changed stage into the draw-side list; the caller holds s_glyph_mx.
+ *
+ * @param st The list's stage.
+ * @param dst The draw-side list.
+ * @param dst_n Receives the draw-side vertex count.
+ * @return true when the stage had changed and was copied. */
+static bool glyph_stage_take(glyph_stage_t *st, openpete_hud_vert *dst, int *dst_n)
 {
-    if (!st->changed) return;
+    if (!st->changed) return false;
     if (st->stage_n > 0) memcpy(dst, st->stage, (size_t)st->stage_n * sizeof(dst[0]));
     *dst_n = st->stage_n;
     st->changed = 0;
+    st->taken++;
+    return true;
 }
 
 static openpete_hud_vert s_overlay_glyph_verts[OVL_MAX_VERTS];   /* draw side */
 static int               s_overlay_glyph_n = 0;
 static openpete_hud_vert s_overlay_glyph_stage_v[OVL_MAX_VERTS];
-static glyph_stage_t     s_overlay_glyph_stage = { s_overlay_glyph_stage_v, 0, 0 };
+static glyph_stage_t     s_overlay_glyph_stage = { s_overlay_glyph_stage_v, 0, 0, 0 };
 void openpete_native_set_overlay_glyphs(const openpete_hud_vert *verts, int nverts) {
     glyph_stage_push(&s_overlay_glyph_stage, OVL_MAX_VERTS, verts, nverts);
 }
@@ -21190,7 +21581,7 @@ void openpete_native_set_mod_overlay(const openpete_hud_vert *verts, int nverts)
 static openpete_hud_vert s_ver_glyph_verts[VER_MAX_VERTS];   /* draw side */
 static int               s_ver_glyph_n = 0;
 static openpete_hud_vert s_ver_glyph_stage_v[VER_MAX_VERTS];
-static glyph_stage_t     s_ver_glyph_stage = { s_ver_glyph_stage_v, 0, 0 };
+static glyph_stage_t     s_ver_glyph_stage = { s_ver_glyph_stage_v, 0, 0, 0 };
 /* Region extent as one packed 64-bit word, like the stats block's: the
  * builder writes it on the sim thread and the compose reads it on the present
  * thread, and a torn width/height pair would claim a different rect on the
@@ -21268,7 +21659,7 @@ float openpete_native_overlay_px_per_unit(void) {
 static openpete_hud_vert s_menu_glyph_verts[MENU_GLYPH_MAX];   /* draw side */
 static int               s_menu_glyph_n = 0;
 static openpete_hud_vert s_menu_glyph_stage_v[MENU_GLYPH_MAX];
-static glyph_stage_t     s_menu_glyph_stage = { s_menu_glyph_stage_v, 0, 0 };
+static glyph_stage_t     s_menu_glyph_stage = { s_menu_glyph_stage_v, 0, 0, 0 };
 void openpete_native_set_menu_glyphs(const openpete_hud_vert *verts, int nverts) {
     glyph_stage_push(&s_menu_glyph_stage, MENU_GLYPH_MAX, verts, nverts);
 }
@@ -21737,8 +22128,9 @@ static void overlay_layout_update(void) {
  * @param cur_h Recorded target height, updated on a size change.
  * @param region_w Region width in window-height units.
  * @param region_h Region height in window-height units.
- * @param what Block name for the allocation log line. */
-static void ensure_text_ss_target(rhi_texture **tex, int *cur_w, int *cur_h,
+ * @param what Block name for the allocation log line.
+ * @return true when the target was replaced (its contents are undefined). */
+static bool ensure_text_ss_target(rhi_texture **tex, int *cur_w, int *cur_h,
                                   float region_w, float region_h,
                                   const char *what) {
     int rw = (int)(region_w * (float)s_nr.win_h + 0.5f);
@@ -21749,13 +22141,24 @@ static void ensure_text_ss_target(rhi_texture **tex, int *cur_w, int *cur_h,
     uint32_t maxdim = rhi_max_image_dimension(s_nr.dev);
     if ((uint32_t)want_w > maxdim) want_w = (int)maxdim;
     if ((uint32_t)want_h > maxdim) want_h = (int)maxdim;
-    if (*tex && *cur_w == want_w && *cur_h == want_h) return;
+    if (*tex && *cur_w == want_w && *cur_h == want_h) return false;
     rhi_wait_idle(s_nr.dev);
     if (*tex) { rhi_destroy_texture(s_nr.dev, *tex); *tex = NULL; }
     *tex = rhi_create_render_target(s_nr.dev, (uint32_t)want_w, (uint32_t)want_h);
     *cur_w = want_w; *cur_h = want_h;
     if (*tex)
         OPL_INFO_F("native", "%s SS target %dx%d (%d×)", what, want_w, want_h, OVL_SS_FACTOR);
+    return true;
+}
+
+
+/** @brief Report whether two stats-overlay raster keys are equal.
+ * @param a A key.
+ * @param b A key.
+ * @return true when every field matches. */
+static bool ovl_ss_key_eq(const ovl_ss_key_t *a, const ovl_ss_key_t *b) {
+    return a->list == b->list && a->gen == b->gen && a->rw == b->rw && a->rh == b->rh &&
+           a->pipe == b->pipe;
 }
 
 /** @brief Size the stats overlay supersample target and rebuild its composite quad.
@@ -21769,8 +22172,9 @@ static void ensure_text_ss_target(rhi_texture **tex, int *cur_w, int *cur_h,
  * takes the 1x path) or the window has no extent. */
 static void ensure_ovl_ss(void) {
     if (!s_nr.ovl_resolve_pipe || !s_nr.ovl_quad_vb || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
-    ensure_text_ss_target(&s_nr.ovl_ss, &s_nr.ovl_ss_w, &s_nr.ovl_ss_h,
-                          ovl_region_w(), ovl_region_h(), "stats overlay");
+    if (ensure_text_ss_target(&s_nr.ovl_ss, &s_nr.ovl_ss_w, &s_nr.ovl_ss_h,
+                              ovl_region_w(), ovl_region_h(), "stats overlay"))
+        s_nr.ovl_ss_gen++;
     /* Composite quad - the overlay's screen rect in offscreen NDC. Left edge sits
      * at overlay-x = want_ox (0 = flush top-left; shifted right of the panel while
      * the menu is open, see perf_overlay_ox). Rect width is win_h-relative (glyph x
@@ -21803,17 +22207,28 @@ static void ensure_ovl_ss(void) {
     }
 }
 
-/** @brief Render the stats overlay glyphs into ovl_ss at OVL_SS_FACTOR, cleared transparent.
+/** @brief Render the stats overlay glyphs into ovl_ss at OVL_SS_FACTOR, cleared transparent, when the target does not already hold them.
  *
  * The pass is its own render-target pass, so it runs before the offscreen
  * pass opens; render passes do not nest. draw_perf_overlay composites the
- * result. No-op unless the supersample path is ready and the overlay draws
- * on this present. */
+ * result. The raster is skipped while its key (ovl_ss_key_t: glyph list,
+ * target generation, region, pipe) equals the one the target was last
+ * rasterized with, so the readout re-rasterizes when its text or layout
+ * changes, not every present. No-op unless the supersample path is ready
+ * and the overlay draws on this present. */
 static void prepare_perf_overlay_ss(void) {
     if (!ovl_ss_ready() || !perf_overlay_should_draw()) return;
+    const ovl_ss_key_t key = { s_overlay_glyph_stage.taken, s_nr.ovl_ss_gen, ovl_region_w(),
+                               ovl_region_h(), s_nr.gouraud_pipe };
+    if (ovl_ss_key_eq(&key, &s_nr.ovl_ss_held)) {
+        s_nr.ovl_ss_reused++;
+        return;
+    }
     rhi_begin_render_target(s_nr.dev, s_nr.ovl_ss, 0.0f, 0.0f, 0.0f, 0.0f);  /* transparent */
     draw_overlay_glyphs_3d(2.0f / ovl_region_w(), 2.0f / ovl_region_h(), 0.0f, 0.0f);
     rhi_end_render_target(s_nr.dev, s_nr.ovl_ss);
+    s_nr.ovl_ss_held = key;
+    s_nr.ovl_ss_rasters++;
 }
 
 /** @brief Composite the stats overlay into the currently open offscreen pass.
@@ -21859,8 +22274,8 @@ static void ensure_version_ss(void) {
     float vw, vh;
     version_region(&vw, &vh);
     if (vw <= 0.0f || vh <= 0.0f) return;
-    ensure_text_ss_target(&s_nr.ver_ss, &s_nr.ver_ss_w, &s_nr.ver_ss_h,
-                          vw, vh, "version line");
+    (void)ensure_text_ss_target(&s_nr.ver_ss, &s_nr.ver_ss_w, &s_nr.ver_ss_h,
+                                vw, vh, "version line");
 }
 
 /** @brief Return whether the version line's supersample resources all exist. */
@@ -22682,6 +23097,9 @@ unsigned openpete_native_render_begin_refused(void)
 void openpete_native_present_census_report(void)
 {
     nr_log_window_state(s_nr.window, "exit");
+    if (s_nr.ovl_ss_rasters || s_nr.ovl_ss_reused)
+        OPL_INFO_F("present-census", "stats overlay: %llu raster(s) of its supersample target, "
+                   "%llu present(s) reused the held raster", s_nr.ovl_ss_rasters, s_nr.ovl_ss_reused);
     if (!s_pc.total && !s_pc.begin_refused) return;
     for (int k = 0; k < PC_KINDS; k++) {
         unsigned tot = 0;
@@ -23194,7 +23612,7 @@ static int rr_pipe_ready(void)
         .vert_spv = "psx_sample.vert.spv",
         .frag_spv = "render_res.frag.spv",
         .blend = RHI_BLEND_NONE, .depth_test = false,
-        .uses_vram = true, .push_const_size = (uint32_t)sizeof(rr_push_t),
+        .uses_vram = true, .uses_vram2 = true, .push_const_size = (uint32_t)sizeof(rr_push_t),
     };
     rhi_pipe_site_visit(RHI_PIPE_SITE_BUILTIN_LAZY, 1);
     s_rr.pipe = rhi_create_pipeline(s_nr.dev, &d);
@@ -23220,8 +23638,12 @@ static float rr_shift(void)
 }
 
 /** @brief Draw B's source rect into the open pass through render_res.frag.
+ *
+ * The base binds twice: its own view at set 0 for the whole-texel fetches
+ * written unconverted and the integer box, and its sRGB view at set 1,
+ * which the filtered taps fetch already decoded to linear light.
  * @param p The plan: source rect, destination rect and per-axis filters.
- * @param src The base image. */
+ * @param src The base image, made by rhi_create_render_target_srgb_view. */
 static void rr_resample(const openpete_render_res_plan_t *p, rhi_texture *src)
 {
     const float sh = rr_shift();
@@ -23233,6 +23655,7 @@ static void rr_resample(const openpete_render_res_plan_t *p, rhi_texture *src)
     rhi_gpu_zone_begin(s_nr.dev, "sc.resample");
     bind_scene_pipe(s_rr.pipe);
     rhi_bind_vram(s_nr.dev, src);
+    rhi_bind_vram2_srgb(s_nr.dev, src);
     rhi_push_constants(s_nr.dev, &pc, (uint32_t)sizeof pc);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
     rhi_draw(s_nr.dev, 6, 0);
@@ -24704,7 +25127,7 @@ static void ps_apply_geometry(void) { nr_load_geometry(ps_geom()); }
  * composes, where no ring slot is the compose source. The role is stated
  * here because passing the array reads no element the analysis sees. */
 static void nr_apply_live_geometry(void) OP_REQUIRES(sim) { nr_load_geometry(s_geom_in); }
-/** @brief The draw-environment clear colour of the composed scene: the slot's copy, the history entry's under a framebuffer resolve, else the live value.
+/** @brief The draw-environment clear colour of the composed scene: the slot's copy, the kept or history scene's under a framebuffer resolve, else the live value.
  *
  * A framebuffer resolve composes an earlier scene from the completed-scene
  * ring; the buffer it stands for was cleared with that scene's clear, not
@@ -24714,10 +25137,11 @@ static uint32_t ps_drawenv_clear(void) {
     if (s_hold_clear_bg) return s_hold_clear_bg;   /* an empty compose of an auto-cleared area */
     return s_ps_slot ? s_ps_slot->drawenv_clear : ps_live()->clear;
 }
-/** @brief The draw-environment clear colour of the live scene a compose selects: the history entry's under a framebuffer resolve, else the accumulator's.
+/** @brief The draw-environment clear colour of the live scene a compose selects: the kept game-render scene's or the history entry's under a framebuffer resolve, else the accumulator's.
  * @return The clear colour word (0: no auto-clear). */
 static uint32_t scene_select_clear(void) OP_REQUIRES(sim) {
-    if (s_fbsnap_want_frame && !s_fbsnap_game_sel) {
+    if (s_fbsnap_game_sel) return s_scene_game.clear;
+    if (s_fbsnap_want_frame) {
         const int slot = scene_hist_slot_at(scene_delay_depth());
         if (slot >= 0) return s_scene_hist_clear[slot];
     }
@@ -27710,10 +28134,11 @@ static int fbsnap_use_game_scene(unsigned frame) OP_REQUIRES_SHARED(sim) {
 /** @brief Census the scene a framebuffer-window resolve composes, on stderr, under OPENPETE_FBSNAP_CENSUS.
  *
  * Prints the stamp the copy names, the stamp of the scene selected for the
- * compose, its triangle count, and its 2D triangles (HUD, HUD panel,
- * overlay) whose screen box overlaps the copied rectangle: a window copy
- * holds the buffer before the 2D drawn after the copy, so a scene holding
- * that 2D shows here as a nonzero count. Read once.
+ * compose, its triangle count, its 2D triangles (HUD, HUD panel, overlay)
+ * whose screen box overlaps the copied rectangle, and the draw-environment
+ * clear word the compose fills the background with (ps_drawenv_clear): a
+ * window copy holds the buffer before the 2D drawn after the copy, so a
+ * scene holding that 2D shows here as a nonzero count. Read once.
  * @param frame Stamp the copy names.
  * @param sx Rectangle left in screen coordinates.
  * @param sy Rectangle top.
@@ -27737,8 +28162,9 @@ static void fbsnap_resolve_census(unsigned frame, int sx, int sy, int w, int h)
         }
         n2d += x0 < (float)(sx + w) && (float)sx < x1 && y0 < (float)(sy + h) && (float)sy < y1;
     }
-    fprintf(stderr, "[fbsnap] resolve want=%u composed=%u game_sel=%d tris=%d 2d_in_rect=%d cover=%d\n",
-            frame, scene_present_stamp(), s_fbsnap_game_sel, v.n, n2d, ps_cover()->cnt[0]);
+    fprintf(stderr, "[fbsnap] resolve want=%u composed=%u game_sel=%d tris=%d 2d_in_rect=%d cover=%d "
+            "clear=%08x\n", frame, scene_present_stamp(), s_fbsnap_game_sel, v.n, n2d,
+            ps_cover()->cnt[0], ps_drawenv_clear());
 }
 
 /** @brief Compose a completed scene in memory and crop it to a framebuffer screen rectangle.
@@ -28644,12 +29070,12 @@ void openpete_native_render_shutdown(void)
      * that fact is invisible in the pixels. */
     {
         uint32_t opens = openpete_subtick_view_opens();
-        uint32_t spans = 0, served = 0, writes = 0;
-        openpete_subtick_view_stats(&spans, &served, &writes);
+        uint32_t spans = 0, spans_read = 0, writes = 0;
+        openpete_subtick_view_stats(&spans, &spans_read, &writes);
         OPL_INFO_F("subtick-view",
-                   "presents=%u staged_spans=%u served_reads=%u (last present); "
+                   "presents=%u staged_spans=%u spans_read=%u (last present); "
                    "cpu_writes_while_open=%u writes_into_staging=%u poke_dropped=%u",
-                   opens, spans, served, writes,
+                   opens, spans, spans_read, writes,
                    openpete_subtick_view_staged_writes(),
                    openpete_subtick_view_poke_drops());
         openpete_subtick_view_report_writes();
@@ -28723,9 +29149,11 @@ void openpete_native_render_shutdown(void)
     rhi_destroy_texture(s_nr.dev, s_nr.frozen_prev.tex);
     rhi_destroy_texture(s_nr.dev, s_nr.ss_rtt);
     rhi_destroy_texture(s_nr.dev, s_nr.opaque_depth);
+    rhi_destroy_texture(s_nr.dev, s_nr.kod);
     rhi_destroy_texture(s_nr.dev, s_nr.occl_grid);
     rhi_destroy_texture(s_nr.dev, s_nr.occl_rows);
     rhi_destroy_pipeline(s_nr.dev, s_nr.occl_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_nr.kod_pipe);
     rhi_destroy_buffer(s_nr.dev, s_nr.prepass_vb);
     rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_depth_pipe);

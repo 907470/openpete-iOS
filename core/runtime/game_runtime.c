@@ -5,6 +5,7 @@
 
 #include "game_extras.h"
 #include "openpete_modsave.h"
+#include "openpete_fnv1a64.h"
 #include "game_layout.h"
 #include "openpete_fiber.h"
 #include "openpete_native_render.h"   /* openpete_native_producer_knobs_latch */
@@ -12,6 +13,7 @@
 #include "psx_runtime_internal.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Before registration every hook is absent and every table empty. */
@@ -101,6 +103,15 @@ uint32_t game_state_extra_size(void) {
 void game_state_extra_save(void* dst) {
     if (s_rt->state_extra_save) s_rt->state_extra_save(dst);
     openpete_modsave_block_save((uint8_t*)dst + game_extra_own_size());
+}
+uint64_t game_state_extra_hash(uint64_t h) {
+    const uint32_t n = game_extra_own_size();
+    uint8_t* buf = (n && s_rt->state_extra_save) ? (uint8_t*)malloc(n) : NULL;
+    if (!buf) return h;
+    s_rt->state_extra_save(buf);
+    h = openpete_fnv1a64_update(h, buf, n);
+    free(buf);
+    return h;
 }
 void game_state_extra_load(const void* src, uint32_t size) {
     const uint32_t own = openpete_modsave_block_load(src, size);

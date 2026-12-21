@@ -24,6 +24,9 @@
 #include "openpete_profile.h"
 
 #include "PsyX/PsyX_public.h"  /* PsyX_VRAM_Snapshot - restore-time rescan */
+/* PsyCross: copies a rect of the CPU VRAM mirror tightly into dst
+ * (PsyX_render.h, a C++ header). */
+extern void GR_ReadVRAM(unsigned short *dst, int x, int y, int dst_w, int dst_h);
 
 #include <ctype.h>
 #include <stdio.h>
@@ -44,6 +47,13 @@ static SDL_Mutex *s_reg_mx;
  * The lazy creation is not synchronized: two threads making the first call
  * concurrently can each create a mutex. */
 static SDL_Mutex *reg_mx(void) { if (!s_reg_mx) s_reg_mx = SDL_CreateMutex(); return s_reg_mx; }
+/* The registry lock as a capability: the state added under it carries
+ * OP_GUARDED_BY_CAP(s_reg_lock). */
+static const op_lock_cap_t s_reg_lock;
+/** @brief Take the registry lock (s_reg_mx, created on first use). */
+static void reg_lock(void) OP_ACQUIRE_CAP(s_reg_lock) OP_NO_THREAD_SAFETY_ANALYSIS { SDL_LockMutex(reg_mx()); }
+/** @brief Release the registry lock. */
+static void reg_unlock(void) OP_RELEASE_CAP(s_reg_lock) OP_NO_THREAD_SAFETY_ANALYSIS { SDL_UnlockMutex(s_reg_mx); }
 
 #define XXH_INLINE_ALL
 #include "xxhash.h"
@@ -52,13 +62,15 @@ static SDL_Mutex *reg_mx(void) { if (!s_reg_mx) s_reg_mx = SDL_CreateMutex(); re
 
 #include <SDL3/SDL.h>  /* SDL_GetBasePath - same discovery music_override uses */
 #include "openpete_paths.h" /* the writable user pack root */
+#include "openpete_atomic_file.h" /* index.tsv: rewritten whole, renamed over */
 #include "screenshot.h"     /* openpete_write_png_rgba: the dump's PNGs */
 #include "mod_vec.h"
 #include <dirent.h>
 
 #define TP_MAX_ENTRIES   4096
 #define TP_MAX_ANNOT     128
-#define TP_RESOLVE_SLOTS 4096   /* open-addressed resolve cache (power of 2) */
+#define TP_RESOLVE_SLOTS 4096   /* direct-mapped resolve cache (power of 2) */
+#define TP_QUERY_N       9      /* tpage x, y, clut x, y, bpp, u0, v0, u1, v1 */
 
 typedef struct {
     int      alive;
@@ -75,7 +87,7 @@ typedef struct {
 } tp_annot;
 
 typedef struct {                /* resolve cache slot */
-    uint64_t key;               /* packed material+box; 0 = empty */
+    int      q[TP_QUERY_N];     /* the query (tp_resolve_index); bpp 0 = empty */
     uint32_t gen;
     uint32_t ver;               /* VRAM image version (openpete_vram_read_view) */
     texture_pack_id id;
@@ -108,6 +120,10 @@ typedef struct {
     int symbolic;                  /* named asset file (<asset>.png) - matched by
                                     * the game layer's texture_pack_annotate name;
                                     * covers the FULL upload */
+    int sprite;                    /* sprite form: chash names the texels of the
+                                    * box, thash is unused, and the file serves
+                                    * any upload holding those texels there */
+    uint64_t chash;                /* sprite form: tp_box_chash of the box */
     unsigned char *px;             /* decoded by the worker; read only once
                                     * px_state is TP_PX_READY */
     int w, h;
@@ -139,6 +155,18 @@ static tp_pack_entry* pack_push(void) {
     e = (tp_pack_entry*)mod_cvec_push(&s_pack);
     if (!e) fprintf(stderr, "%s", "[texpack] entry table allocation failed\n");
     return e;
+}
+
+/* Pack file forms: a block name keys the upload's hash, a symbolic name an
+ * annotated asset, a sprite name the texels of its box. */
+enum { TP_FORM_BLOCK, TP_FORM_SYMBOLIC, TP_FORM_SPRITE, TP_FORMS };
+
+/** @brief Return a pack entry's form, TP_FORM_BLOCK, TP_FORM_SYMBOLIC or TP_FORM_SPRITE.
+ * @param e The entry.
+ * @return The form. */
+static int tp_form(const tp_pack_entry *e)
+{
+    return e->symbolic ? TP_FORM_SYMBOLIC : e->sprite ? TP_FORM_SPRITE : TP_FORM_BLOCK;
 }
 
 static int  s_repl_active = 0;
@@ -189,6 +217,7 @@ static int tp_src_enabled(int src) {
 
 static int tp_add_root_source(int r);
 static void tp_decode_prefetch_all(void);
+static void tp_ix_drop(void) OP_REQUIRES_CAP(s_reg_lock);
 static int s_seen_roots = 0; /* asset roots already turned into sources */
 
 /** @brief Fold mod toggles and newly registered asset roots into the pack state.
@@ -201,9 +230,11 @@ static int s_seen_roots = 0; /* asset roots already turned into sources */
  * into a source by tp_add_root_source, and when any source was added the
  * generation is bumped, s_repl_active is recomputed from the pack count,
  * and the decode prefetch starts. Called from resolve, match, overlaps,
- * texture_pack_replacements_active and texture_pack_generation; the
- * common case costs one epoch read and one root-count read. */
-static void tp_poll_modset(void) {
+ * texture_pack_replacements_active and texture_pack_generation, each
+ * under the registry lock: two threads polling at once would otherwise
+ * both scan a new root and append its entries twice, racing on the pack
+ * table. The common case costs one epoch read and one root-count read. */
+static void tp_poll_modset(void) OP_REQUIRES_CAP(s_reg_lock) {
     static unsigned s_seen_epoch = 0;
     unsigned ep = openpete_mods_toggle_epoch();
     if (ep != s_seen_epoch) { s_seen_epoch = ep; s_gen++; }
@@ -255,16 +286,31 @@ static void tp_match_reset(void) {
                mod_fvec_count(&s_match) * sizeof(tp_match_slot));
 }
 
-/** @brief Fill out from one pack file name, as a hash-form entry or a symbolic entry.
+/** @brief Return 1 when s opens with a hash field: 16 hex digits, after an `s` when sprite is set.
+ * @param s The text.
+ * @param sprite Nonzero for the sprite form's `s<16 hex>`.
+ * @return 1 on a hash field, else 0. */
+static int tp_opens_hash(const char *s, int sprite)
+{
+    if (sprite && *s++ != 's') return 0;
+    for (int k = 0; k < 16; k++)
+        if (!isxdigit((unsigned char)s[k])) return 0;
+    return 1;
+}
+
+/** @brief Fill out from one pack file name, as a block-form, sprite-form or symbolic entry.
  *
- * The hash form is <thash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png with
- * both hashes in hex. A name that does not open with 16 hex digits is
- * taken to carry a leading `<label>-` (the dumper's scene-category slug,
- * organisational only), and the parse starts after its first '-'. A hash
- * entry stores the whole file name. Any other name is symbolic,
- * `<asset>.png`, matched against a texture_pack_annotate name and covering
- * the full upload; it stores the name without the extension. out is
- * zeroed first. */
+ * The block form is <thash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png and the
+ * sprite form s<chash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png, every hash
+ * 16 hex digits. A name that opens with neither hash field is taken to carry
+ * a leading `<label>-` (the dumper's scene-category slug, organisational
+ * only), and the parse starts after its first '-'. A block or sprite entry
+ * stores the whole file name. Any other name is symbolic, `<asset>.png`,
+ * matched against a texture_pack_annotate name and covering the full
+ * upload; it stores the name without the extension. out is zeroed first.
+ * @param fname The file name.
+ * @param dot The file name's last '.'.
+ * @param out Receives the entry. */
 static void tp_parse_name(const char *fname, const char *dot,
                           tp_pack_entry *out)
 {
@@ -272,13 +318,14 @@ static void tp_parse_name(const char *fname, const char *dot,
     int bx, by, bw, bh, bpp;
     const char *idpart = fname;
     const char *dash = strchr(fname, '-');
-    int hexrun = 0;
     memset(out, 0, sizeof *out);
-    while (isxdigit((unsigned char)fname[hexrun])) hexrun++;
-    if (dash && hexrun < 16) idpart = dash + 1;
-    if (sscanf(idpart, "%16llx-%dx%d+%dx%d-%16llx-%dbpp.png",
+    if (dash && !tp_opens_hash(fname, 0) && !tp_opens_hash(fname, 1)) idpart = dash + 1;
+    const int sprite = tp_opens_hash(idpart, 1);
+    if (sscanf(idpart + sprite, "%16llx-%dx%d+%dx%d-%16llx-%dbpp.png",
                &th, &bx, &by, &bw, &bh, &ph, &bpp) == 7) {
-        out->thash = th; out->phash = ph; out->bpp = bpp;
+        out->sprite = sprite;
+        if (sprite) out->chash = th; else out->thash = th;
+        out->phash = ph; out->bpp = bpp;
         out->bx = bx; out->by = by; out->bw = bw; out->bh = bh;
         snprintf(out->name, sizeof out->name, "%s", fname);
     } else {
@@ -290,15 +337,15 @@ static void tp_parse_name(const char *fname, const char *dot,
 
 /** @brief Return the index of the first pack entry with the same identity as q, or -1.
  *
- * Symbolic entries compare by name; hash entries by thash, phash, bpp and
- * box. */
+ * Symbolic entries compare by name; block and sprite entries by form, the
+ * form's hash (thash or chash), phash, bpp and box. */
 static int tp_find_identity(const tp_pack_entry *q)
 {
     for (int i = 0; i < pack_count(); i++) {
         const tp_pack_entry *pe = pack_at(i);
-        if (pe->symbolic != q->symbolic) continue;
+        if (pe->symbolic != q->symbolic || pe->sprite != q->sprite) continue;
         if (q->symbolic ? (strcmp(pe->name, q->name) == 0)
-                        : (pe->thash == q->thash &&
+                        : (pe->thash == q->thash && pe->chash == q->chash &&
                            pe->phash == q->phash &&
                            pe->bpp == q->bpp &&
                            pe->bx == q->bx &&
@@ -708,6 +755,9 @@ static void tp_repl_scan(void)
     tp_decode_quiesce();
     s_repl_active = 0;
     mod_cvec_clear(&s_pack);
+    reg_lock();
+    tp_ix_drop();
+    reg_unlock();
     tp_match_reset();
     mod_cvec_clear(&s_srcs);
     /* Precedence: --texpack-dir override > OPENPETE_TEXPACK_DIR env > the
@@ -741,21 +791,40 @@ static void tp_repl_scan(void)
     s_seen_roots = n_roots;
     s_repl_active = pack_count() > 0;
     tp_match_reset();
-    if (s_repl_active)
+    if (s_repl_active) {
+        int nform[TP_FORMS] = { 0 };
+        for (int i = 0; i < pack_count(); i++) nform[tp_form(pack_at(i))]++;
         fprintf(stderr, "[texpack] replacement pack active: %d entries "
-                "(%d source%s)\n", pack_count(), src_count(),
-                src_count() == 1 ? "" : "s");
+                "(block=%d sprite=%d symbolic=%d; %d source%s)\n", pack_count(),
+                nform[TP_FORM_BLOCK], nform[TP_FORM_SPRITE], nform[TP_FORM_SYMBOLIC],
+                src_count(), src_count() == 1 ? "" : "s");
+    }
     tp_decode_prefetch_all();
 }
 
 /* Draws texture_pack_match served, by the matched file's form; reported at
  * shutdown so a harness can require a replacement to have engaged. */
-static uint64_t s_served[2]; /* [0] by content hash, [1] symbolic */
+static uint64_t s_served[TP_FORMS];
+static void tp_sprite_cost_report(void) OP_REQUIRES_CAP(s_reg_lock);
+static void tp_served_census_write(void) OP_REQUIRES_CAP(s_reg_lock);
+static void tp_sprite_reset(void) OP_REQUIRES_CAP(s_reg_lock);
+static void tp_fitc_reset(void) OP_REQUIRES_CAP(s_reg_lock);
+/* Matches the memo did not answer, each a contest run; reported at shutdown. */
+static uint64_t s_match_scans OP_GUARDED_BY_CAP(s_reg_lock);
+/* The dump lock: the dump's clusters, index.tsv rows and files.
+ * texture_pack_init creates the mutex. */
+static SDL_Mutex *s_dump_mx;
+static const op_lock_cap_t s_dump_lock;
+/** @brief Take the dump lock; a no-op before texture_pack_init. */
+static void dump_lock(void) OP_ACQUIRE_CAP(s_dump_lock) OP_NO_THREAD_SAFETY_ANALYSIS { if (s_dump_mx) SDL_LockMutex(s_dump_mx); }
+/** @brief Release the dump lock. */
+static void dump_unlock(void) OP_RELEASE_CAP(s_dump_lock) OP_NO_THREAD_SAFETY_ANALYSIS { if (s_dump_mx) SDL_UnlockMutex(s_dump_mx); }
 
 void texture_pack_init(void)
 {
     if (s_inited) return;
     s_inited = 1;
+    if (!s_dump_mx) s_dump_mx = SDL_CreateMutex();
     (void)openpete_on_guest_discontinuity(texture_pack_on_restore);
     tp_repl_scan();
 }
@@ -814,29 +883,160 @@ static void texture_pack_on_restore_locked(void) {
     fprintf(stderr, "[texpack] guest restore: %d entries verified live, "
             "%d stale (killed)\n", kept, killed);
 }
-void texture_pack_on_restore(void) { SDL_LockMutex(reg_mx()); texture_pack_on_restore_locked(); SDL_UnlockMutex(s_reg_mx); }
+void texture_pack_on_restore(void) { reg_lock(); texture_pack_on_restore_locked(); reg_unlock(); }
+
+/* ---- guest-state snapshot -------------------------------------------------
+ *
+ * Section layout, little-endian: u32 magic 'TPR1', u32 entry count, then per
+ * live entry u16 x, y, w, h and u64 thash, in slot order. Live entries never
+ * overlap (a load kills what it overlaps, a move kills its destination
+ * first), so slot order carries no meaning beyond the bytes compared. */
+#define TP_STATE_MAGIC 0x31525054u   /* "TPR1" */
+#define TP_STATE_HEAD  8u
+#define TP_STATE_ENT   16u
+
+/** @brief Return the number of live registry entries; the caller holds the registry lock. */
+static unsigned tp_live_count(void)
+{
+    unsigned n = 0;
+    for (int i = 0; i < s_ent_n; i++) n += s_ent[i].alive ? 1u : 0u;
+    return n;
+}
+
+/** @brief Encode one live entry as its 16 section bytes.
+ * @param e The entry.
+ * @param out Receives the bytes. */
+static void tp_state_put(const tp_entry *e, uint8_t out[TP_STATE_ENT])
+{
+    const uint16_t r[4] = { (uint16_t)e->x, (uint16_t)e->y, (uint16_t)e->w, (uint16_t)e->h };
+    memcpy(out, r, sizeof r);
+    memcpy(out + sizeof r, &e->thash, sizeof e->thash);
+}
+
+unsigned texture_pack_state_size(void)
+{
+    reg_lock();
+    const unsigned n = s_inited ? TP_STATE_HEAD + TP_STATE_ENT * tp_live_count() : 0u;
+    reg_unlock();
+    return n;
+}
+
+unsigned texture_pack_state_save(void *dst, unsigned n)
+{
+    reg_lock();
+    const unsigned live = tp_live_count();
+    const unsigned need = TP_STATE_HEAD + TP_STATE_ENT * live;
+    if (!s_inited || !dst || n < need) { reg_unlock(); return 0; }
+    uint8_t *p = (uint8_t *)dst;
+    const uint32_t head[2] = { TP_STATE_MAGIC, live };
+    memcpy(p, head, sizeof head);
+    p += TP_STATE_HEAD;
+    for (int i = 0; i < s_ent_n; i++) {
+        if (!s_ent[i].alive) continue;
+        tp_state_put(&s_ent[i], p);
+        p += TP_STATE_ENT;
+    }
+    reg_unlock();
+    return need;
+}
+
+/** @brief Return 1 when the live entries, in slot order, encode to exactly the section's entry bytes; the caller holds the registry lock.
+ * @param ents The section's entry bytes.
+ * @param count The section's entry count. */
+static int tp_state_equal(const uint8_t *ents, unsigned count)
+{
+    if (tp_live_count() != count) return 0;
+    unsigned k = 0;
+    for (int i = 0; i < s_ent_n; i++) {
+        if (!s_ent[i].alive) continue;
+        uint8_t b[TP_STATE_ENT];
+        tp_state_put(&s_ent[i], b);
+        if (memcmp(b, ents + (size_t)k * TP_STATE_ENT, TP_STATE_ENT) != 0) return 0;
+        k++;
+    }
+    return 1;
+}
+
+/** @brief Body of texture_pack_state_apply; the caller holds the registry lock. */
+static int texture_pack_state_apply_locked(const uint8_t *src, unsigned n)
+{
+    if (n == 0) return 0;
+    uint32_t head[2] = { 0, 0 };
+    if (src && n >= TP_STATE_HEAD) memcpy(head, src, sizeof head);
+    if (!src || n < TP_STATE_HEAD || head[0] != TP_STATE_MAGIC ||
+        head[1] > TP_MAX_ENTRIES || n != TP_STATE_HEAD + TP_STATE_ENT * head[1]) {
+        fprintf(stderr, "[texpack] state section refused: %u bytes, malformed\n", n);
+        return -1;
+    }
+    const uint8_t *ents = src + TP_STATE_HEAD;
+    if (tp_state_equal(ents, head[1])) return 0;
+    for (int i = 0; i < s_ent_n; i++) s_ent[i].alive = 0;
+    s_ent_n = (int)head[1];
+    for (unsigned k = 0; k < head[1]; k++) {
+        tp_entry *e = &s_ent[k];
+        uint16_t r[4];
+        memcpy(r, ents + (size_t)k * TP_STATE_ENT, sizeof r);
+        memcpy(&e->thash, ents + (size_t)k * TP_STATE_ENT + sizeof r, sizeof e->thash);
+        e->alive = 1; e->x = r[0]; e->y = r[1]; e->w = r[2]; e->h = r[3];
+        e->asset = NULL;
+        for (int a = 0; a < s_annot_n; a++) {
+            const tp_annot *an = &s_annot[a];
+            if (an->thash && an->thash == e->thash && an->x == e->x &&
+                an->y == e->y && an->w == e->w && an->h == e->h)
+                e->asset = an->name;
+        }
+    }
+    s_gen++;
+    return 0;
+}
+
+int texture_pack_state_apply(const void *src, unsigned n)
+{
+    reg_lock();
+    const int rc = texture_pack_state_apply_locked((const uint8_t *)src, n);
+    reg_unlock();
+    return rc;
+}
 
 void texture_pack_shutdown(void)
 {
     if (op_envrow_get("OPENPETE_TEXPACK_DUMP_REGISTRY")) texture_pack_debug_dump();
-    if (s_repl_active)
-        fprintf(stderr, "[texpack] served=%llu draws (symbolic=%llu hash=%llu)\n",
-                (unsigned long long)(s_served[0] + s_served[1]),
-                (unsigned long long)s_served[1],
-                (unsigned long long)s_served[0]);
+    if (s_repl_active) {
+        reg_lock();
+        fprintf(stderr, "[texpack] served=%llu draws (symbolic=%llu hash=%llu sprite=%llu) match_scans=%llu\n",
+                (unsigned long long)(s_served[TP_FORM_BLOCK] + s_served[TP_FORM_SYMBOLIC] +
+                                     s_served[TP_FORM_SPRITE]),
+                (unsigned long long)s_served[TP_FORM_SYMBOLIC],
+                (unsigned long long)s_served[TP_FORM_BLOCK],
+                (unsigned long long)s_served[TP_FORM_SPRITE],
+                (unsigned long long)s_match_scans);
+        tp_sprite_cost_report();
+        tp_served_census_write();
+        reg_unlock();
+    }
     tp_decode_stop();
     for (int i = 0; i < pack_count(); i++) {
         tp_pack_entry *e = pack_at(i);
         if (e->px) { stbi_image_free(e->px); e->px = NULL; }
     }
     mod_cvec_clear(&s_pack);
+    reg_lock();
+    tp_sprite_reset();
+    tp_fitc_reset();
+    tp_ix_drop();
+    s_match_scans = 0;
+    reg_unlock();
+    memset(s_served, 0, sizeof s_served);
     s_ent_n = 0; s_annot_n = 0; s_gen++; s_inited = 0; s_repl_active = 0;
 }
 
 int texture_pack_replacements_active(void)
 {
+    reg_lock();
     if (s_inited) tp_poll_modset(); /* late roots can activate the pack */
-    return s_repl_active;
+    const int active = s_repl_active;
+    reg_unlock();
+    return active;
 }
 
 /** @brief Return nonzero when live registry entry e intersects the rect (x, y, w, h). */
@@ -911,7 +1111,7 @@ static void texture_pack_on_load_locked(int x, int y, int w, int h,
     }
 }
 void texture_pack_on_load(int x, int y, int w, int h,
-                          const uint16_t *src, int src_stride) { SDL_LockMutex(reg_mx()); texture_pack_on_load_locked(x, y, w, h, src, src_stride); SDL_UnlockMutex(s_reg_mx); }
+                          const uint16_t *src, int src_stride) { reg_lock(); texture_pack_on_load_locked(x, y, w, h, src, src_stride); reg_unlock(); }
 
 
 /** @brief Body of texture_pack_on_move; the caller holds the registry lock.
@@ -944,7 +1144,7 @@ static void texture_pack_on_move_locked(int src_x, int src_y, int w, int h,
     }
 }
 void texture_pack_on_move(int src_x, int src_y, int w, int h,
-                          int dst_x, int dst_y) { SDL_LockMutex(reg_mx()); texture_pack_on_move_locked(src_x, src_y, w, h, dst_x, dst_y); SDL_UnlockMutex(s_reg_mx); }
+                          int dst_x, int dst_y) { reg_lock(); texture_pack_on_move_locked(src_x, src_y, w, h, dst_x, dst_y); reg_unlock(); }
 
 
 /** @brief Body of texture_pack_on_clear; the caller holds the registry lock.
@@ -957,15 +1157,18 @@ static void texture_pack_on_clear_locked(int x, int y, int w, int h) {
     for (int i = 0; i < s_ent_n; i++)
         if (tp_overlap(&s_ent[i], x, y, w, h)) s_ent[i].alive = 0;
 }
-void texture_pack_on_clear(int x, int y, int w, int h) { SDL_LockMutex(reg_mx()); texture_pack_on_clear_locked(x, y, w, h); SDL_UnlockMutex(s_reg_mx); }
+void texture_pack_on_clear(int x, int y, int w, int h) { reg_lock(); texture_pack_on_clear_locked(x, y, w, h); reg_unlock(); }
 
 
 /** @brief Body of texture_pack_annotate; the caller holds the registry lock.
  *
  * Appends an annotation (dropped silently at TP_MAX_ANNOT) that keeps the
  * name pointer. Every live entry with exactly this rect supplies the hash
- * and takes the name; with none live the annotation stays armed for the
- * next upload on the rect. Logs which case applied to stderr. */
+ * and takes the name, and s_gen steps, since a named entry resolves to
+ * another identity (its asset) and the resolve cache and match memo hold
+ * answers of the unnamed one; with none live the annotation stays armed for
+ * the next upload on the rect, whose s_gen step covers the binding. Logs
+ * which case applied to stderr. */
 static void texture_pack_annotate_locked(int x, int y, int w, int h, const char *name) {
     if (s_annot_n >= TP_MAX_ANNOT) return;
     tp_annot *a = &s_annot[s_annot_n++];
@@ -980,6 +1183,7 @@ static void texture_pack_annotate_locked(int x, int y, int w, int h, const char 
             e->asset = name;
         }
     }
+    if (a->thash) s_gen++;   /* the resolve cache and match memo hold the unnamed identity */
     if (a->thash)
         fprintf(stderr, "[texpack] annotate %s: bound to thash=%016llx "
                 "(%d,%d %dx%d, live entry)\n", name,
@@ -988,7 +1192,7 @@ static void texture_pack_annotate_locked(int x, int y, int w, int h, const char 
         fprintf(stderr, "[texpack] annotate %s: armed for the next upload on "
                 "%d,%d %dx%d\n", name, x, y, w, h);
 }
-void texture_pack_annotate(int x, int y, int w, int h, const char *name) { SDL_LockMutex(reg_mx()); texture_pack_annotate_locked(x, y, w, h, name); SDL_UnlockMutex(s_reg_mx); }
+void texture_pack_annotate(int x, int y, int w, int h, const char *name) { reg_lock(); texture_pack_annotate_locked(x, y, w, h, name); reg_unlock(); }
 
 
 /* ---- resolve -------------------------------------------------------------- */
@@ -1027,37 +1231,72 @@ static uint64_t tp_clut_hash(int bpp, int clut_x, int clut_y)
     return XXH3_64bits(clut, (bpp == 8 ? 256 : 16) * 2);
 }
 
+int texture_pack_query_box(float u0, float v0, float u1, float v1, int unread_axes, int box[4])
+{
+    int drop = 0;
+    box[0] = (int)u0; box[1] = (int)v0; box[2] = (int)u1; box[3] = (int)v1;
+    if ((unread_axes & TEXTURE_PACK_DROP_U) && box[2] > box[0]) { box[2]--; drop |= TEXTURE_PACK_DROP_U; }
+    if ((unread_axes & TEXTURE_PACK_DROP_V) && box[3] > box[1]) { box[3]--; drop |= TEXTURE_PACK_DROP_V; }
+    return drop;
+}
+
+/** @brief Return the 64-bit finalizer of MurmurHash3, a bijection whose every output bit depends on every input bit.
+ * @param h The value.
+ * @return The mixed value. */
+static uint64_t tp_mix64(uint64_t h)
+{
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdull;
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ull;
+    h ^= h >> 33;
+    return h;
+}
+
+/** @brief Return the resolve cache slot of a query.
+ *
+ * Each field enters as 16 bits and the two words are mixed through
+ * tp_mix64, so queries that differ in any field spread over the slots;
+ * the slot's stored query decides a hit, never the index.
+ * @param q The query: tpage x, y, clut x, y, bpp, u0, v0, u1, v1.
+ * @return The slot index, below TP_RESOLVE_SLOTS. */
+static unsigned tp_resolve_index(const int q[TP_QUERY_N])
+{
+    const uint64_t a = (uint64_t)(uint16_t)q[0] | (uint64_t)(uint16_t)q[1] << 16 |
+                       (uint64_t)(uint16_t)q[2] << 32 | (uint64_t)(uint16_t)q[3] << 48;
+    const uint64_t b = (uint64_t)(uint16_t)q[4] | (uint64_t)(uint16_t)q[5] << 16 |
+                       (uint64_t)(uint16_t)q[6] << 32 | (uint64_t)(uint16_t)q[7] << 48;
+    return (unsigned)(tp_mix64(a ^ tp_mix64(b ^ (uint16_t)q[8])) & (TP_RESOLVE_SLOTS - 1));
+}
+
 /** @brief Body of texture_pack_resolve; the caller holds the registry lock.
  *
  * Returns 0 before init or for an inverted box. Otherwise it looks up a
- * direct-mapped slot of the calling thread's VRAM image's cache, keyed on
- * the packed material and box, valid for the current s_gen and image
+ * direct-mapped slot of the calling thread's VRAM image's cache
+ * (tp_resolve_index); the slot answers when its stored query equals this
+ * one field for field and it was filled at the current s_gen and image
  * version, including negative results. On a miss it maps the box
  * to VRAM halfword columns by bpp, finds a live entry containing them
  * (tp_cover), and fills out from that entry's hash, the CLUT hash and the
  * box relative to the upload origin. */
 static int texture_pack_resolve_locked(int tpage_x, int tpage_y, int clut_x, int clut_y,
                          int bpp, int u0, int v0, int u1, int v1,
-                         texture_pack_id *out) {
+                         texture_pack_id *out) OP_REQUIRES_CAP(s_reg_lock) {
     if (!s_inited || u1 < u0 || v1 < v0) return 0;
     tp_poll_modset();
-    /* Cache key: material + box XOR-folded into one word. The fields
-     * overlap, so distinct inputs can share a key; a slot hit compares the
-     * key and the generation only. */
-    uint64_t key = ((uint64_t)(uint16_t)tpage_x << 48) ^ ((uint64_t)(uint16_t)tpage_y << 32) ^
-                   ((uint64_t)(uint16_t)clut_x  << 16) ^  (uint64_t)(uint16_t)clut_y ^
-                   ((uint64_t)(uint8_t)bpp << 56) ^
-                   ((uint64_t)(uint8_t)u0 << 8) ^ ((uint64_t)(uint8_t)v0 << 16) ^
-                   ((uint64_t)(uint8_t)(u1 - u0) << 24) ^ ((uint64_t)(uint8_t)(v1 - v0) << 40);
-    if (!key) key = 1;
+    /* The query is the key, compared whole: a key folded into one word
+     * shares bits between fields (CLUT x against box v0), and two boxes of
+     * one page whose CLUTs sit in step with their rows would read each
+     * other's identity. */
+    const int q[TP_QUERY_N] = { tpage_x, tpage_y, clut_x, clut_y, bpp, u0, v0, u1, v1 };
     uint32_t ver;
     const int view = openpete_vram_read_view(&ver);
-    tp_slot *sl = &s_cache[view][(key * 0x9E3779B97F4A7C15ull >> 32) & (TP_RESOLVE_SLOTS - 1)];
-    if (sl->key == key && sl->gen == s_gen && sl->ver == ver) {
+    tp_slot *sl = &s_cache[view][tp_resolve_index(q)];
+    if (memcmp(sl->q, q, sizeof q) == 0 && sl->gen == s_gen && sl->ver == ver) {
         if (!sl->hit) return 0;
         *out = sl->id; return 1;
     }
-    sl->key = key; sl->gen = s_gen; sl->ver = ver; sl->hit = 0;
+    memcpy(sl->q, q, sizeof q); sl->gen = s_gen; sl->ver = ver; sl->hit = 0;
 
     /* The VRAM columns the texel box occupies depend on bpp packing. */
     int px0 = tpage_x, px1 = tpage_x;
@@ -1079,6 +1318,9 @@ static int texture_pack_resolve_locked(int tpage_x, int tpage_y, int clut_x, int
     id.box_h = v1 - v0 + 1;
     id.up_w  = e->w << shift;
     id.up_h  = e->h;
+    id.up_x  = e->x;
+    id.up_y  = e->y;
+    id.drop  = 0;
     id.asset = e->asset;
     sl->id = id; sl->hit = 1;
     *out = id;
@@ -1086,82 +1328,673 @@ static int texture_pack_resolve_locked(int tpage_x, int tpage_y, int clut_x, int
 }
 int texture_pack_resolve(int tpage_x, int tpage_y, int clut_x, int clut_y,
                          int bpp, int u0, int v0, int u1, int v1,
-                         texture_pack_id *out) { SDL_LockMutex(reg_mx()); int r_ = texture_pack_resolve_locked(tpage_x, tpage_y, clut_x, clut_y, bpp, u0, v0, u1, v1, out); SDL_UnlockMutex(s_reg_mx); return r_; }
+                         texture_pack_id *out) { reg_lock(); int r_ = texture_pack_resolve_locked(tpage_x, tpage_y, clut_x, clut_y, bpp, u0, v0, u1, v1, out); reg_unlock(); return r_; }
 
 
 /* ---- identity key (shared: census + replacement lookup) ------------------- */
 
-/** @brief Mix thash, phash, box and bpp into a nonzero identity key.
+/** @brief Hash thash, phash, box, bpp and the dropped axes into a nonzero identity key.
  *
- * Keys the match memo, the category census and texture_pack_id_hashkey.
- * The mix is not collision-free, and both tables compare only the key. */
+ * Keys the match memo, the category census and texture_pack_id_hashkey,
+ * which compare only the key. Each field pair is folded in through
+ * tp_mix64, so two identities share a key with 64-bit hash odds; an XOR of
+ * shifted fields would give boxes of one page whose shifted x and width
+ * cancel (x ^ (w << 6) equal) one key. The dropped axes enter because the
+ * contest ranks by the box they restore. */
 static uint64_t tp_id_key(const texture_pack_id *id)
 {
-    uint64_t key = id->thash ^ (id->phash * 0x9E3779B97F4A7C15ull) ^
-                   ((uint64_t)(uint32_t)((id->box_x << 20) ^ (id->box_y << 8) ^
-                                         (id->box_w << 26) ^ id->box_h ^ id->bpp) << 1);
-    return key ? key : 1;
+    uint64_t k = tp_mix64(id->thash ^ 0x9E3779B97F4A7C15ull);
+    k = tp_mix64(k ^ id->phash);
+    k = tp_mix64(k ^ ((uint64_t)(uint32_t)id->box_x << 32 | (uint32_t)id->box_y));
+    k = tp_mix64(k ^ ((uint64_t)(uint32_t)id->box_w << 32 | (uint32_t)id->box_h));
+    k = tp_mix64(k ^ ((uint64_t)(uint32_t)id->bpp << 32 | (uint32_t)(id->drop & 3)));
+    return k ? k : 1;
 }
 
 uint64_t texture_pack_id_hashkey(const texture_pack_id *id) { return tp_id_key(id); }
 
+/* ---- sprite-form content hash --------------------------------------------- */
+
+/** @brief Return the XXH3-64 of a box's texels, row by row, unpacked to one byte per palette index at 4 and 8 bpp and the texel's two bytes at 16 bpp.
+ *
+ * The unpacking makes the hash cover the box's own texels only, whatever
+ * the box's alignment to the halfword grid. The dump and the match both
+ * name a sprite file through this function.
+ * @param up The upload's first halfword in an image.
+ * @param stride Halfwords per row of the image.
+ * @param bpp 4, 8 or 16.
+ * @param bx Box left, in texels of this bpp from the upload origin.
+ * @param by Box top, in rows from the upload origin.
+ * @param bw Box width in texels, at most 4096.
+ * @param bh Box height in rows.
+ * @return The hash. */
+static uint64_t tp_box_chash(const uint16_t *up, size_t stride, int bpp,
+                             int bx, int by, int bw, int bh)
+{
+    uint8_t row[8192];
+    XXH3_state_t st;
+    XXH3_64bits_reset(&st);
+    const int shift = bpp == 16 ? 0 : bpp == 8 ? 1 : 2;
+    const int bits = bpp == 16 ? 16 : bpp;
+    for (int y = 0; y < bh; y++) {
+        const uint16_t *src = up + (size_t)(by + y) * stride;
+        size_t n = 0;
+        for (int x = bx; x < bx + bw; x++) {
+            const uint16_t w = src[x >> shift];
+            if (bpp == 16) { memcpy(row + n, &w, 2); n += 2; continue; }
+            row[n++] = (uint8_t)((w >> (bits * (x & ((1 << shift) - 1)))) & ((1u << bits) - 1u));
+        }
+        XXH3_64bits_update(&st, row, n);
+    }
+    return XXH3_64bits_digest(&st);
+}
+
+/* chash memo: the box hash of an upload's content. Inside a live registry
+ * entry thash fixes the texels, so (thash, upload size, bpp, box) fixes the
+ * hash and a slot never expires; it is filled only from an image whose
+ * rect re-hashed to thash at the current version (tp_view_verify). A full
+ * probe window overwrites its first slot. */
+#define TP_CHASH_SLOTS 4096
+#define TP_CHASH_PROBE 8
+typedef struct {
+    uint64_t thash, chash;
+    int up_w, up_h, bpp, bx, by, bw, bh;
+    int used;
+} tp_chash_slot;
+static tp_chash_slot s_chash[TP_CHASH_SLOTS] OP_GUARDED_BY_CAP(s_reg_lock);
+
+/* Verification verdicts: whether an upload rect re-hashed to its thash in
+ * one image at one version (the composed image's version on the present
+ * thread, the registry generation on the guest thread). A pass lets a later
+ * box of the same upload, image and version be hashed without re-reading
+ * the rect; a failure answers unknown until the version steps. A ring; an
+ * evicted verdict costs one more re-hash. */
+#define TP_VMEMO_SLOTS 256
+typedef struct { uint64_t thash; int up_x, up_y, view; uint32_t ver; int pass, used; } tp_vmemo_slot;
+static tp_vmemo_slot s_vmemo[TP_VMEMO_SLOTS] OP_GUARDED_BY_CAP(s_reg_lock);
+static int s_vmemo_next OP_GUARDED_BY_CAP(s_reg_lock);
+
+/* Cost counters, per image read (0 the guest thread's, 1 the composed). */
+static struct { uint64_t rect_n, rect_fail, rect_ns, memo_pass, box_n, box_ns; } s_scost[2] OP_GUARDED_BY_CAP(s_reg_lock);
+
+/** @brief Return the chash memo slot of a key: its filled slot when one holds it, else the slot to fill.
+ * @param id The identity; its thash, upload size and bpp key the slot.
+ * @param e The sprite entry; its box keys the slot.
+ * @param found Receives 1 when the returned slot holds the key.
+ * @return The slot. */
+static tp_chash_slot *tp_chash_probe(const texture_pack_id *id, const tp_pack_entry *e, int *found) OP_REQUIRES_CAP(s_reg_lock)
+{
+    const uint64_t k = id->thash ^ ((uint64_t)(uint32_t)((e->bx << 20) ^ (e->by << 8) ^
+                                                        (e->bw << 26) ^ e->bh ^ id->bpp) << 1);
+    const uint64_t base = k * 0xff51afd7ed558ccdull >> 32;
+    tp_chash_slot *empty = NULL;
+    for (int p = 0; p < TP_CHASH_PROBE; p++) {
+        tp_chash_slot *c = &s_chash[(base + (uint64_t)p) & (TP_CHASH_SLOTS - 1)];
+        if (!c->used) { if (!empty) empty = c; continue; }
+        if (c->thash == id->thash && c->up_w == id->up_w && c->up_h == id->up_h &&
+            c->bpp == id->bpp && c->bx == e->bx && c->by == e->by &&
+            c->bw == e->bw && c->bh == e->bh) { *found = 1; return c; }
+    }
+    *found = 0;
+    return empty ? empty : &s_chash[base & (TP_CHASH_SLOTS - 1)];
+}
+
+/* One match's view of the upload it resolved: read and verified at most
+ * once per call. */
+typedef struct {
+    const texture_pack_id *id;
+    int view;                 /* 1 = the composed image, 0 = the PsyX mirror */
+    uint32_t ver;             /* the image version the verdict holds for */
+    int state;                /* 0 unread, 1 verified, -1 not verified */
+    const uint16_t *up;       /* the upload's first halfword; NULL on the guest thread after a memoized pass */
+    size_t stride;            /* halfwords per row */
+    uint16_t *copy;           /* the guest thread's copy of the rect */
+} tp_upload_view;
+
+/** @brief Open the upload view of an identity on the calling thread's image.
+ * @param v Receives the view.
+ * @param id The identity. */
+static void tp_view_open(tp_upload_view *v, const texture_pack_id *id)
+{
+    memset(v, 0, sizeof *v);
+    v->id = id;
+    v->view = openpete_vram_read_view(&v->ver);
+    if (!v->view) v->ver = s_gen;
+}
+
+/** @brief Free the guest thread's rect copy of an upload view.
+ * @param v The view. */
+static void tp_view_close(tp_upload_view *v)
+{
+    free(v->copy);
+    v->copy = NULL;
+}
+
+/** @brief Return the memoized verdict of the view's upload at its image and version.
+ * @param v The view.
+ * @return 1 passed, -1 failed, 0 none held. */
+static int tp_vmemo_find(const tp_upload_view *v) OP_REQUIRES_CAP(s_reg_lock)
+{
+    for (int i = 0; i < TP_VMEMO_SLOTS; i++) {
+        const tp_vmemo_slot *f = &s_vmemo[i];
+        if (f->used && f->thash == v->id->thash && f->up_x == v->id->up_x &&
+            f->up_y == v->id->up_y && f->view == v->view && f->ver == v->ver) return f->pass ? 1 : -1;
+    }
+    return 0;
+}
+
+/** @brief Read the view's upload rect from the calling thread's image and check it re-hashes to thash.
+ *
+ * The present thread reads the composed image, which only its own journal
+ * apply writes; any other thread copies the rect from the PsyX VRAM mirror,
+ * which the guest thread alone writes and which holds restored content at
+ * once. A rect outside VRAM or one whose hash differs fails. The verdict
+ * is memoized for the upload origin, image and version, and a memoized one
+ * answers without reading the rect: after a pass the composed image is
+ * addressed in place, and the guest thread leaves up NULL so each box is
+ * copied alone.
+ * @param v The view; state becomes 1 or -1. */
+static void tp_view_verify(tp_upload_view *v) OP_REQUIRES_CAP(s_reg_lock)
+{
+    const texture_pack_id *id = v->id;
+    const int shift = id->bpp == 16 ? 0 : id->bpp == 8 ? 1 : 2;
+    const int w = id->up_w >> shift, h = id->up_h;
+    const int memo = tp_vmemo_find(v);
+    v->state = memo < 0 ? -1 : memo;
+    if (memo < 0) return;
+    if (memo > 0) {
+        s_scost[v->view].memo_pass++;
+        if (v->view) {
+            v->stride = OPENPETE_VRAM_W;
+            v->up = openpete_vram_read() + (size_t)id->up_y * OPENPETE_VRAM_W + id->up_x;
+        }
+        return;
+    }
+    v->state = -1;
+    const uint64_t t0 = SDL_GetTicksNS();
+    uint64_t hash = ~id->thash;
+    if (id->up_x >= 0 && id->up_y >= 0 && w > 0 && h > 0 &&
+        id->up_x + w <= OPENPETE_VRAM_W && id->up_y + h <= OPENPETE_VRAM_H) {
+        if (v->view) {
+            v->stride = OPENPETE_VRAM_W;
+            v->up = openpete_vram_read() + (size_t)id->up_y * OPENPETE_VRAM_W + id->up_x;
+            XXH3_state_t st;
+            XXH3_64bits_reset(&st);
+            for (int r = 0; r < h; r++)
+                XXH3_64bits_update(&st, v->up + (size_t)r * OPENPETE_VRAM_W, (size_t)w * 2);
+            hash = XXH3_64bits_digest(&st);
+        } else if ((v->copy = (uint16_t *)malloc((size_t)w * h * 2)) != NULL) {
+            GR_ReadVRAM(v->copy, id->up_x, id->up_y, w, h);
+            v->up = v->copy;
+            v->stride = (size_t)w;
+            hash = XXH3_64bits(v->copy, (size_t)w * h * 2);
+        }
+    }
+    s_scost[v->view].rect_n++;
+    s_scost[v->view].rect_ns += SDL_GetTicksNS() - t0;
+    const int pass = hash == id->thash;
+    if (pass) v->state = 1;
+    else s_scost[v->view].rect_fail++;
+    s_vmemo[s_vmemo_next] = (tp_vmemo_slot){ id->thash, id->up_x, id->up_y, v->view, v->ver, pass, 1 };
+    s_vmemo_next = (s_vmemo_next + 1) % TP_VMEMO_SLOTS;
+}
+
+/** @brief Hash a box of a verified upload view: in place when the view holds the upload, else from a copy of the box's halfword columns.
+ * @param v The verified view.
+ * @param e The sprite entry whose box is hashed.
+ * @param out Receives the box hash.
+ * @return 1 hashed, 0 the copy could not be allocated. */
+static int tp_view_box_chash(const tp_upload_view *v, const tp_pack_entry *e, uint64_t *out)
+{
+    const texture_pack_id *id = v->id;
+    if (v->up) { *out = tp_box_chash(v->up, v->stride, id->bpp, e->bx, e->by, e->bw, e->bh); return 1; }
+    const int shift = id->bpp == 16 ? 0 : id->bpp == 8 ? 1 : 2;
+    const int hx0 = e->bx >> shift, cw = ((e->bx + e->bw - 1) >> shift) - hx0 + 1;
+    uint16_t *box = (uint16_t *)malloc((size_t)cw * e->bh * 2);
+    if (!box) return 0;
+    GR_ReadVRAM(box, id->up_x + hx0, id->up_y + e->by, cw, e->bh);
+    *out = tp_box_chash(box, (size_t)cw, id->bpp, e->bx - (hx0 << shift), 0, e->bw, e->bh);
+    free(box);
+    return 1;
+}
+
+/** @brief Return whether a sprite file's texels are the ones the view's upload holds at the file's box.
+ *
+ * A box outside the upload holds nothing. Otherwise the chash memo answers,
+ * and on a miss the upload is verified (once per view, and not again while
+ * the verdict memo holds a pass at the image's version) and the box hashed
+ * from the verified image into the memo.
+ * @param v The view.
+ * @param e The sprite entry.
+ * @return 1 when they are, 0 when they are not, -1 when the upload could
+ *         not be verified on this image (the answer is unknown). */
+static int tp_sprite_holds(tp_upload_view *v, const tp_pack_entry *e) OP_REQUIRES_CAP(s_reg_lock)
+{
+    const texture_pack_id *id = v->id;
+    if (e->bx < 0 || e->by < 0 || e->bw <= 0 || e->bh <= 0 || e->bw > 4096 ||
+        e->bx + e->bw > id->up_w || e->by + e->bh > id->up_h) return 0;
+    int found;
+    tp_chash_slot *c = tp_chash_probe(id, e, &found);
+    if (found) return c->chash == e->chash;
+    if (!v->state) tp_view_verify(v);
+    if (v->state < 0) return -1;
+    const uint64_t t0 = SDL_GetTicksNS();
+    uint64_t chash;
+    if (!tp_view_box_chash(v, e, &chash)) return -1;
+    *c = (tp_chash_slot){ id->thash, chash, id->up_w, id->up_h, id->bpp, e->bx, e->by, e->bw, e->bh, 1 };
+    s_scost[v->view].box_n++;
+    s_scost[v->view].box_ns += SDL_GetTicksNS() - t0;
+    return c->chash == e->chash;
+}
+
+/** @brief Empty the chash memo, the verdict memo and the cost counters. */
+static void tp_sprite_reset(void) OP_REQUIRES_CAP(s_reg_lock)
+{
+    memset(s_chash, 0, sizeof s_chash);
+    memset(s_vmemo, 0, sizeof s_vmemo);
+    memset(s_scost, 0, sizeof s_scost);
+    s_vmemo_next = 0;
+}
+
+/** @brief Print the sprite check's cost to stderr when any upload was verified or box hashed. */
+static void tp_sprite_cost_report(void) OP_REQUIRES_CAP(s_reg_lock)
+{
+    static const char *const img[2] = { "mirror", "composed" };
+    for (int i = 0; i < 2; i++) {
+        if (!s_scost[i].rect_n && !s_scost[i].box_n) continue;
+        fprintf(stderr, "[texpack] sprite check (%s): %llu rect re-hashes (%llu failed) %.3f ms, "
+                "%llu memoized passes, %llu box hashes %.3f ms\n", img[i],
+                (unsigned long long)s_scost[i].rect_n, (unsigned long long)s_scost[i].rect_fail,
+                (double)s_scost[i].rect_ns / 1e6, (unsigned long long)s_scost[i].memo_pass,
+                (unsigned long long)s_scost[i].box_n, (double)s_scost[i].box_ns / 1e6);
+    }
+}
+
+/* ---- served census (OPENPETE_TEXPACK_SERVED_CENSUS) ------------------------- */
+
+/* Draws served per (pack entry, upload hash, image), written at shutdown
+ * as one line each to the file the variable names. */
+#define TP_SCENSUS_SLOTS 8192
+typedef struct { uint64_t thash, draws; int entry, view, used; } tp_scensus_slot;
+static tp_scensus_slot *s_scensus OP_GUARDED_BY_CAP(s_reg_lock);
+static int s_scensus_on OP_GUARDED_BY_CAP(s_reg_lock) = -1;   /* OPENPETE_TEXPACK_SERVED_CENSUS read: -1 not yet */
+static int s_scensus_full OP_GUARDED_BY_CAP(s_reg_lock);
+
+/** @brief Count one served draw in the served census when OPENPETE_TEXPACK_SERVED_CENSUS is set.
+ * @param ei The pack entry that served.
+ * @param thash The upload hash of the draw.
+ * @param view The image read: 1 the composed image (the present thread), 0 the guest thread's. */
+static void tp_served_note(int ei, uint64_t thash, int view) OP_REQUIRES_CAP(s_reg_lock)
+{
+    if (s_scensus_on < 0) s_scensus_on = op_envrow_get("OPENPETE_TEXPACK_SERVED_CENSUS") != NULL;
+    if (!s_scensus_on) return;
+    if (!s_scensus && !(s_scensus = calloc(TP_SCENSUS_SLOTS, sizeof *s_scensus))) { s_scensus_on = 0; return; }
+    const uint64_t k = thash ^ ((uint64_t)(uint32_t)ei << 1) ^ (uint64_t)view;
+    const uint64_t base = k * 0xff51afd7ed558ccdull >> 32;
+    for (int p = 0; p < 32; p++) {
+        tp_scensus_slot *c = &s_scensus[(base + (uint64_t)p) & (TP_SCENSUS_SLOTS - 1)];
+        if (!c->used) *c = (tp_scensus_slot){ thash, 0, ei, view, 1 };
+        else if (c->thash != thash || c->entry != ei || c->view != view) continue;
+        c->draws++;
+        return;
+    }
+    s_scensus_full = 1;
+}
+
+/** @brief Write the served census to the file OPENPETE_TEXPACK_SERVED_CENSUS names, one line per (file, upload hash, thread).
+ *
+ * Line: file name, upload hash, `present` or `sim`, draws, tab-separated.
+ * A run that served nothing writes an empty file. A table that overflowed
+ * ends with a `# truncated` line. */
+static void tp_served_census_write(void) OP_REQUIRES_CAP(s_reg_lock)
+{
+    const char *path = op_envrow_get("OPENPETE_TEXPACK_SERVED_CENSUS");
+    if (!path || !*path) return;
+    FILE *f = fopen(path, "w");
+    if (!f) { fprintf(stderr, "[texpack] served census: cannot write %s\n", path); return; }
+    for (int i = 0; s_scensus && i < TP_SCENSUS_SLOTS; i++) {
+        const tp_scensus_slot *c = &s_scensus[i];
+        const tp_pack_entry *e = c->used ? pack_at(c->entry) : NULL;
+        if (e)
+            fprintf(f, "%s\t%016llx\t%s\t%llu\n", e->name, (unsigned long long)c->thash,
+                    c->view ? "present" : "sim", (unsigned long long)c->draws);
+    }
+    if (s_scensus_full) fprintf(f, "# truncated\n");
+    fclose(f);
+    free(s_scensus);
+    s_scensus = NULL;
+}
+
+/* ---- pack index ----------------------------------------------------------- */
+
+/* The pack's entry indices grouped by the fields a lookup tests before the
+ * box, so a match or an overlap test walks only the files that can serve
+ * the identity: a block file groups under (thash, phash, bpp), a sprite file
+ * under (phash, bpp), a symbolic file under its name. A group lists its
+ * entries in ascending pack index, the order the contest visits them. Groups
+ * whose 64-bit keys collide share one group, and every walker tests each
+ * field again, so a collision lengthens a walk and changes no answer. The
+ * index is built under the registry lock for the pack count it records and
+ * rebuilt when the count differs; tp_repl_scan and texture_pack_shutdown,
+ * which empty the pack, drop it. Without an index (an allocation failed) a
+ * walk visits the whole pack. */
+typedef struct { uint64_t key; int start, count; } tp_ix_group;
+static struct {
+    int *ent;            /* pack indices, by group, ascending within one */
+    tp_ix_group *tab;    /* open-addressed by key; slots a power of two */
+    size_t slots;
+    int built;           /* the pack count indexed; -1 when none was built */
+} s_ix OP_GUARDED_BY_CAP(s_reg_lock) = { NULL, NULL, 0, -1 };
+
+/** @brief Return the index group key of a block file's (thash, phash, bpp), a sprite file's (phash, bpp) or a symbolic file's name.
+ * @param form TP_FORM_BLOCK, TP_FORM_SPRITE or TP_FORM_SYMBOLIC.
+ * @param thash The upload hash; read for the block form only.
+ * @param phash The palette hash.
+ * @param bpp 4, 8 or 16.
+ * @param name The symbolic name; read for the symbolic form only.
+ * @return The key, nonzero. */
+static uint64_t tp_ix_key(int form, uint64_t thash, uint64_t phash, int bpp, const char *name)
+{
+    uint64_t k = form == TP_FORM_SYMBOLIC ? XXH3_64bits(name, strlen(name))
+               : (form == TP_FORM_BLOCK ? thash : 0u) ^ (phash * 0x9E3779B97F4A7C15ull) ^
+                 ((uint64_t)(uint32_t)bpp << 1);
+    k ^= (uint64_t)form * 0xC2B2AE3D27D4EB4Full;
+    return k ? k : 1u;
+}
+
+/** @brief Return the index group key of a pack entry.
+ * @param e The entry.
+ * @return The key. */
+static uint64_t tp_ix_key_of(const tp_pack_entry *e)
+{
+    return tp_ix_key(tp_form(e), e->thash, e->phash, e->bpp, e->name);
+}
+
+typedef struct { uint64_t key; int index; } tp_ix_pair;
+
+/** @brief Order two (key, pack index) pairs by key, then by index, for qsort.
+ * @param a A pair.
+ * @param b A pair.
+ * @return Negative, zero or positive. */
+static int tp_ix_pair_cmp(const void *a, const void *b)
+{
+    const tp_ix_pair *x = a, *y = b;
+    if (x->key != y->key) return x->key < y->key ? -1 : 1;
+    return (x->index > y->index) - (x->index < y->index);
+}
+
+/** @brief Free the pack index; the next walk rebuilds it. */
+static void tp_ix_drop(void) OP_REQUIRES_CAP(s_reg_lock)
+{
+    free(s_ix.ent);
+    free(s_ix.tab);
+    s_ix.ent = NULL; s_ix.tab = NULL; s_ix.slots = 0; s_ix.built = -1;
+}
+
+/** @brief Build the pack index for the current pack.
+ *
+ * Sorts (group key, pack index) pairs, lays each group's indices out
+ * contiguously, and enters each group in a table of at least twice as many
+ * slots as entries, so a lookup probes a short run. An allocation failure
+ * leaves no index, recorded as built for this pack count, so walks visit the
+ * whole pack until the count changes. */
+static void tp_ix_build(void) OP_REQUIRES_CAP(s_reg_lock)
+{
+    const int n = pack_count();
+    tp_ix_drop();
+    s_ix.built = n;
+    if (n <= 0) return;
+    size_t slots = 16;
+    while (slots < (size_t)n * 2u) slots *= 2u;
+    tp_ix_pair *pr = malloc((size_t)n * sizeof *pr);
+    int *ent = malloc((size_t)n * sizeof *ent);
+    tp_ix_group *tab = calloc(slots, sizeof *tab);
+    if (!pr || !ent || !tab) { free(pr); free(ent); free(tab); return; }
+    for (int i = 0; i < n; i++) pr[i] = (tp_ix_pair){ tp_ix_key_of(pack_at(i)), i };
+    qsort(pr, (size_t)n, sizeof *pr, tp_ix_pair_cmp);
+    for (int i = 0; i < n;) {
+        int j = i;
+        for (; j < n && pr[j].key == pr[i].key; j++) ent[j] = pr[j].index;
+        size_t s = (size_t)(pr[i].key * 0xff51afd7ed558ccdull >> 32) & (slots - 1);
+        while (tab[s].key) s = (s + 1) & (slots - 1);
+        tab[s] = (tp_ix_group){ pr[i].key, i, j - i };
+        i = j;
+    }
+    free(pr);
+    s_ix.ent = ent; s_ix.tab = tab; s_ix.slots = slots;
+}
+
+/** @brief Return the index group of a key, or NULL when no pack entry groups under it.
+ * @param key The group key.
+ * @return The group. */
+static const tp_ix_group *tp_ix_find(uint64_t key) OP_REQUIRES_CAP(s_reg_lock)
+{
+    size_t s = (size_t)(key * 0xff51afd7ed558ccdull >> 32) & (s_ix.slots - 1);
+    for (size_t p = 0; p < s_ix.slots; p++, s = (s + 1) & (s_ix.slots - 1)) {
+        if (s_ix.tab[s].key == key) return &s_ix.tab[s];
+        if (!s_ix.tab[s].key) return NULL;
+    }
+    return NULL;
+}
+
+/* A walk over the entries of at most two index groups, merged in ascending
+ * pack index, or over the whole pack when there is no index. */
+typedef struct {
+    const int *a, *b;    /* the groups' indices */
+    int na, nb, ia, ib;  /* their lengths and read positions */
+    int all;             /* 1: no index, the walk visits 0 .. pack_count()-1 */
+    int next;            /* the whole-pack walk's next index */
+} tp_ix_walk;
+
+/** @brief Open a walk over the pack entries grouped under two keys, building the index first when it is not current.
+ * @param w Receives the walk.
+ * @param ka A group key, or 0 for none.
+ * @param kb A group key, or 0 for none; a key equal to ka adds nothing. */
+static void tp_ix_open(tp_ix_walk *w, uint64_t ka, uint64_t kb) OP_REQUIRES_CAP(s_reg_lock)
+{
+    if (s_ix.built != pack_count()) tp_ix_build();
+    memset(w, 0, sizeof *w);
+    w->all = !s_ix.tab;
+    if (w->all) return;
+    const tp_ix_group *ga = ka ? tp_ix_find(ka) : NULL;
+    const tp_ix_group *gb = kb && kb != ka ? tp_ix_find(kb) : NULL;
+    if (ga) { w->a = s_ix.ent + ga->start; w->na = ga->count; }
+    if (gb) { w->b = s_ix.ent + gb->start; w->nb = gb->count; }
+}
+
+/** @brief Return a walk's next pack index, ascending, or -1 at its end.
+ * @param w The walk.
+ * @return The index. */
+static int tp_ix_next(tp_ix_walk *w)
+{
+    if (w->all) return w->next < pack_count() ? w->next++ : -1;
+    const int ha = w->ia < w->na ? w->a[w->ia] : -1;
+    const int hb = w->ib < w->nb ? w->b[w->ib] : -1;
+    if (ha >= 0 && (hb < 0 || ha < hb)) { w->ia++; return ha; }
+    if (hb >= 0) w->ib++;
+    return hb;
+}
+
+/** @brief Open a walk over the block files under an identity's (thash, phash, bpp) and the sprite files under its (phash, bpp).
+ * @param w Receives the walk.
+ * @param id The identity. */
+static void tp_ix_open_boxes(tp_ix_walk *w, const texture_pack_id *id) OP_REQUIRES_CAP(s_reg_lock)
+{
+    tp_ix_open(w, tp_ix_key(TP_FORM_BLOCK, id->thash, id->phash, id->bpp, NULL),
+               tp_ix_key(TP_FORM_SPRITE, 0u, id->phash, id->bpp, NULL));
+}
+
 /* ---- replacement lookup --------------------------------------------------- */
 
-/// @brief Body of texture_pack_match; the caller holds the registry lock.
-static int texture_pack_match_locked(const texture_pack_id *id, texture_pack_repl *out) {
+/* A containing file's place in the contest; tp_rank_before orders two. */
+typedef struct { long joined, own; int src, form, index; } tp_rank;
+
+/** @brief Return 1 when pack entry e is a block or sprite file whose box contains the identity's box, with its bpp and phash, from an enabled source.
+ * @param e The entry.
+ * @param id The identity. */
+static int tp_file_contains(const tp_pack_entry *e, const texture_pack_id *id)
+{
+    if (e->symbolic || !tp_src_enabled(e->src)) return 0;
+    if (e->bpp != id->bpp || e->phash != id->phash) return 0;
+    if (!e->sprite && e->thash != id->thash) return 0;
+    return id->box_x >= e->bx && id->box_y >= e->by &&
+           id->box_x + id->box_w <= e->bx + e->bw &&
+           id->box_y + id->box_h <= e->by + e->bh;
+}
+
+/** @brief Compute a containing file's rank.
+ *
+ * joined is the area of the file's box joined with the draw's undropped
+ * box: the query box grown by one texel on each axis in id->drop. Outside
+ * the 2D feed nothing is dropped and joined equals the file's own area.
+ * @param e The entry.
+ * @param i Its index.
+ * @param id The identity.
+ * @return The rank. */
+static tp_rank tp_rank_of(const tp_pack_entry *e, int i, const texture_pack_id *id)
+{
+    const int qx1 = id->box_x + id->box_w + ((id->drop & TEXTURE_PACK_DROP_U) ? 1 : 0);
+    const int qy1 = id->box_y + id->box_h + ((id->drop & TEXTURE_PACK_DROP_V) ? 1 : 0);
+    const int x1 = qx1 > e->bx + e->bw ? qx1 : e->bx + e->bw;
+    const int y1 = qy1 > e->by + e->bh ? qy1 : e->by + e->bh;
+    tp_rank r;
+    r.joined = (long)(x1 - e->bx) * (y1 - e->by);
+    r.own = (long)e->bw * e->bh;
+    r.src = e->src;
+    r.form = tp_form(e);
+    r.index = i;
+    return r;
+}
+
+/** @brief Return 1 when rank a wins over rank b.
+ *
+ * Smaller joined area, then the later source, then the block form, then
+ * the smaller own area, then the later pack index.
+ * @param a A rank.
+ * @param b A rank. */
+static int tp_rank_before(const tp_rank *a, const tp_rank *b)
+{
+    if (a->joined != b->joined) return a->joined < b->joined;
+    if (a->src != b->src) return a->src > b->src;
+    if (a->form != b->form) return a->form < b->form;
+    if (a->own != b->own) return a->own < b->own;
+    return a->index > b->index;
+}
+
+/** @brief Return the index of the last enabled symbolic file named as the identity's asset, or -1.
+ * @param id The identity. */
+static int tp_pick_symbolic(const texture_pack_id *id) OP_REQUIRES_CAP(s_reg_lock)
+{
+    int ei = -1;
+    if (!id->asset) return -1;
+    tp_ix_walk w;
+    tp_ix_open(&w, tp_ix_key(TP_FORM_SYMBOLIC, 0u, 0u, 0, id->asset), 0u);
+    for (int i; (i = tp_ix_next(&w)) >= 0;) {
+        const tp_pack_entry *pe = pack_at(i);
+        if (pe->symbolic && tp_src_enabled(pe->src) && strcmp(pe->name, id->asset) == 0)
+            ei = i;                             /* keep last = later source */
+    }
+    return ei;
+}
+
+/** @brief Run the containment contest of block and sprite files for an identity.
+ *
+ * Every block file with the identity's thash and every sprite file whose
+ * texels the upload holds at its box (tp_sprite_holds) competes when its
+ * box contains the query box, with equal bpp and phash, from an enabled
+ * source; tp_rank_before orders them. A sprite file is checked only when it
+ * would win over the best file so far. When a sprite file that would win
+ * cannot be checked on this thread's image, the contest has no answer.
+ * @param id The identity.
+ * @param v The identity's upload view.
+ * @return The winner's index, -1 when no file serves, -2 when unknown. */
+static int tp_pick_contest(const texture_pack_id *id, tp_upload_view *v) OP_REQUIRES_CAP(s_reg_lock)
+{
+    int ei = -1, unknown = 0;
+    tp_rank best = { 0, 0, 0, 0, 0 }, unk = best;
+    tp_ix_walk w;
+    tp_ix_open_boxes(&w, id);
+    for (int i; (i = tp_ix_next(&w)) >= 0;) {
+        const tp_pack_entry *e = pack_at(i);
+        if (!tp_file_contains(e, id)) continue;
+        const tp_rank r = tp_rank_of(e, i, id);
+        if (ei >= 0 && !tp_rank_before(&r, &best)) continue;
+        const int holds = e->sprite ? tp_sprite_holds(v, e) : 1;
+        if (holds < 0 && (!unknown || tp_rank_before(&r, &unk))) { unk = r; unknown = 1; }
+        if (holds <= 0) continue;
+        best = r; ei = i;
+    }
+    return unknown && (ei < 0 || tp_rank_before(&unk, &best)) ? -2 : ei;
+}
+
+/** @brief Return the match memo slot for an identity key in its 16-slot window: its own slot, else the first empty one, else the first written under an older generation, else the window's first slot.
+ *
+ * Every VRAM upload bumps s_gen, so each level load leaves the keys of the
+ * generation before it in the memo. Taking their slots, and evicting the
+ * window's first slot when every slot holds a live key, gives every key a
+ * slot however many generations and keys came before it, so a key is
+ * contested once per generation unless an eviction drops it.
+ * @param key The identity key.
+ * @return The slot, or NULL when the memo has no slots. */
+static tp_match_slot *tp_match_probe(uint64_t key)
+{
+    const uint64_t base = key * 0xff51afd7ed558ccdull >> 32;
+    const size_t slots = mod_fvec_count(&s_match);
+    tp_match_slot *spare = NULL;
+    for (int p = 0; slots && p < 16; p++) {
+        tp_match_slot *c = (tp_match_slot*)mod_fvec_at(&s_match, (size_t)(base + (uint64_t)p) & (slots - 1));
+        if (c->key == key || c->key == 0) return c;
+        if (!spare && c->gen != s_gen) spare = c;
+    }
+    if (!spare && slots) spare = (tp_match_slot*)mod_fvec_at(&s_match, (size_t)base & (slots - 1));
+    return spare;
+}
+
+/** @brief Fill a match result from a ready pack entry and count the draw.
+ * @param e The entry.
+ * @param ei Its index.
+ * @param id The identity it serves.
+ * @param view The image the draw reads (tp_served_note).
+ * @param out Receives the pixels and the file's box (the full upload for a symbolic file). */
+static void tp_match_fill(const tp_pack_entry *e, int ei, const texture_pack_id *id, int view,
+                          texture_pack_repl *out) OP_REQUIRES_CAP(s_reg_lock)
+{
+    out->pixels = e->px; out->w = e->w; out->h = e->h;
+    s_served[tp_form(e)]++;
+    tp_served_note(ei, id->thash, view);
+    if (e->symbolic) {
+        out->box_x = 0; out->box_y = 0;
+        out->box_w = id->up_w; out->box_h = id->up_h;
+    } else {
+        out->box_x = e->bx; out->box_y = e->by;
+        out->box_w = e->bw; out->box_h = e->bh;
+    }
+}
+
+/** @brief Body of texture_pack_match; the caller holds the registry lock.
+ *
+ * The memo answers per identity key and generation. On a miss the symbolic
+ * file named as the asset wins, else the contest (tp_pick_contest) decides,
+ * and the answer is memoized unless the contest had none. */
+static int texture_pack_match_locked(const texture_pack_id *id, texture_pack_repl *out) OP_REQUIRES_CAP(s_reg_lock) {
     if (!id) return 0;
     tp_poll_modset(); /* before the active check: a late root activates */
     if (!s_repl_active) return 0;
-    uint64_t key = tp_id_key(id);
-    uint64_t base = key * 0xff51afd7ed558ccdull >> 32;
-    tp_match_slot *m = NULL;
-    for (int p = 0; p < 16; p++) {
-        size_t slots = mod_fvec_count(&s_match);
-        tp_match_slot *c;
-        if (!slots) break;                      /* memo unavailable */
-        c = (tp_match_slot*)mod_fvec_at(&s_match,
-                                        (size_t)(base + (uint64_t)p) & (slots - 1));
-        if (c->key == key || c->key == 0) { m = c; break; }
-    }
+    const uint64_t key = tp_id_key(id);
+    tp_match_slot *m = tp_match_probe(key);
+    tp_upload_view v;
+    tp_view_open(&v, id);
     int ei;
     if (m && m->key == key && m->gen == s_gen) {
         ei = m->entry;                          /* memoized (incl. -1 = no match) */
     } else {
-        /* Symbolic first, since the asset name is the primary identity: an
-         * annotated upload whose name matches a <asset>.png entry. Falls
-         * back to hash containment:
-         * same thash/bpp/phash, file box contains the query box; smallest
-         * containing file wins. Only sources whose owning mod is enabled
-         * serve; same-identity duplicates across sources resolve to the
-         * later (higher-priority) source, so toggling one off falls back
-         * to the other. */
-        ei = -1;
-        long best = 0;
-        if (id->asset) {
-            for (int i = 0; i < pack_count(); i++) {
-                const tp_pack_entry *pe = pack_at(i);
-                if (pe->symbolic && tp_src_enabled(pe->src) &&
-                    strcmp(pe->name, id->asset) == 0)
-                    ei = i;                     /* keep last = later source */
-            }
-        }
-        if (ei < 0) for (int i = 0; i < pack_count(); i++) {
-            const tp_pack_entry *e = pack_at(i);
-            if (e->symbolic) continue;
-            if (!tp_src_enabled(e->src)) continue;
-            if (e->thash != id->thash || e->bpp != id->bpp || e->phash != id->phash)
-                continue;
-            if (id->box_x < e->bx || id->box_y < e->by ||
-                id->box_x + id->box_w > e->bx + e->bw ||
-                id->box_y + id->box_h > e->by + e->bh) continue;
-            long area = (long)e->bw * e->bh;
-            if (ei < 0 || area < best ||
-                (area == best && i > ei)) { ei = i; best = area; }
-        }
-        if (m) { m->key = key; m->gen = s_gen; m->entry = ei; }
+        s_match_scans++;
+        ei = tp_pick_symbolic(id);
+        if (ei < 0) ei = tp_pick_contest(id, &v);
+        if (m && ei != -2) { m->key = key; m->gen = s_gen; m->entry = ei; }
     }
-    if (ei < 0) return 0;
-    tp_pack_entry *e = pack_at(ei);
+    tp_view_close(&v);
+    tp_pack_entry *e = ei >= 0 ? pack_at(ei) : NULL;
     if (!e) return 0;
     /* Not resident yet: ask for it and draw the base texture on this draw
      * rather than blocking the tick on a disk read. */
@@ -1171,46 +2004,62 @@ static int texture_pack_match_locked(const texture_pack_id *id, texture_pack_rep
     }
     SDL_MemoryBarrierAcquire();                 /* pairs with the worker */
     if (!e->px) return 0;
-    out->pixels = e->px; out->w = e->w; out->h = e->h;
-    s_served[e->symbolic != 0]++;
-    if (e->symbolic) {
-        /* A symbolic file covers the FULL upload in this draw's bpp texels. */
-        out->box_x = 0; out->box_y = 0;
-        out->box_w = id->up_w; out->box_h = id->up_h;
-    } else {
-        out->box_x = e->bx; out->box_y = e->by;
-        out->box_w = e->bw; out->box_h = e->bh;
-    }
+    tp_match_fill(e, ei, id, v.view, out);
     return 1;
 }
-int texture_pack_match(const texture_pack_id *id, texture_pack_repl *out) { SDL_LockMutex(reg_mx()); int r_ = texture_pack_match_locked(id, out); SDL_UnlockMutex(s_reg_mx); return r_; }
+int texture_pack_match(const texture_pack_id *id, texture_pack_repl *out) { reg_lock(); int r_ = texture_pack_match_locked(id, out); reg_unlock(); return r_; }
 
+int texture_pack_lookup(const texture_pack_query *q, texture_pack_id *id, texture_pack_repl *repl)
+{
+    reg_lock();
+    int r = texture_pack_resolve_locked(q->tpage_x, q->tpage_y, q->clut_x, q->clut_y, q->bpp,
+                                        q->u0, q->v0, q->u1, q->v1, id) ? TEXTURE_PACK_RESOLVED
+                                                                        : TEXTURE_PACK_UNRESOLVED;
+    if (r) {
+        id->drop = q->drop;
+        if (repl && texture_pack_match_locked(id, repl)) r = TEXTURE_PACK_SERVED;
+    }
+    reg_unlock();
+    return r;
+}
+
+
+/** @brief Return 1 when a block or sprite file's box intersects the identity's box, with its bpp and phash, from an enabled source.
+ * @param e The entry.
+ * @param id The identity. */
+static int tp_file_touches(const tp_pack_entry *e, const texture_pack_id *id)
+{
+    if (e->symbolic || !tp_src_enabled(e->src)) return 0;
+    if (e->bpp != id->bpp || e->phash != id->phash) return 0;
+    if (!e->sprite && e->thash != id->thash) return 0;
+    return id->box_x < e->bx + e->bw && id->box_x + id->box_w > e->bx &&
+           id->box_y < e->by + e->bh && id->box_y + id->box_h > e->by;
+}
 
 /** @brief Body of texture_pack_overlaps; the caller holds the registry lock.
  *
  * Returns 0 for a NULL id or an inactive pack. Otherwise it returns 1 when
- * an enabled symbolic file has the id's asset name, or an enabled hash file
- * matches thash, bpp and phash with a box that intersects the id's box. */
-static int texture_pack_overlaps_locked(const texture_pack_id *id) {
+ * an enabled symbolic file has the id's asset name, or an enabled block or
+ * sprite file touches the id's box (tp_file_touches) and, for a sprite
+ * file, the upload holds its texels at its box or cannot be checked on
+ * this thread's image, the conservative answer. */
+static int texture_pack_overlaps_locked(const texture_pack_id *id) OP_REQUIRES_CAP(s_reg_lock) {
     if (!id) return 0;
     tp_poll_modset(); /* a late root / toggle can activate the pack */
     if (!s_repl_active) return 0;
-    for (int i = 0; i < pack_count(); i++) {
+    tp_upload_view v;
+    tp_view_open(&v, id);
+    int hit = tp_pick_symbolic(id) >= 0;
+    tp_ix_walk w;
+    tp_ix_open_boxes(&w, id);
+    for (int i; !hit && (i = tp_ix_next(&w)) >= 0;) {
         const tp_pack_entry *e = pack_at(i);
-        if (!tp_src_enabled(e->src)) continue;
-        if (e->symbolic) {
-            if (id->asset && strcmp(e->name, id->asset) == 0) return 1;
-            continue;
-        }
-        if (e->thash != id->thash || e->bpp != id->bpp || e->phash != id->phash)
-            continue;
-        if (id->box_x < e->bx + e->bw && id->box_x + id->box_w > e->bx &&
-            id->box_y < e->by + e->bh && id->box_y + id->box_h > e->by)
-            return 1;
+        if (tp_file_touches(e, id)) hit = !e->sprite || tp_sprite_holds(&v, e) != 0;
     }
-    return 0;
+    tp_view_close(&v);
+    return hit;
 }
-int texture_pack_overlaps(const texture_pack_id *id) { SDL_LockMutex(reg_mx()); int r_ = texture_pack_overlaps_locked(id); SDL_UnlockMutex(s_reg_mx); return r_; }
+int texture_pack_overlaps(const texture_pack_id *id) { reg_lock(); int r_ = texture_pack_overlaps_locked(id); reg_unlock(); return r_; }
 
 
 /* ---- pack fog shift (see header) ------------------------------------------ */
@@ -1263,8 +2112,11 @@ unsigned texture_pack_generation(void) {
      * scopes) may see no resolve/match traffic at all while everything is
      * unclaimed, so without this a mid-session mod toggle would never fold
      * into the generation they key on. */
+    reg_lock();
     tp_poll_modset();
-    return s_gen;
+    const unsigned gen = s_gen;
+    reg_unlock();
+    return gen;
 }
 
 /* ---- per-texture stock->pack grade fit (see header) ----------------------- */
@@ -1292,7 +2144,7 @@ static tp_fit_slot s_fit[2][TP_FIT_SLOTS];   /* per VRAM image, as s_cache */
  * @param u Texel X within the page.
  * @param v Texel Y within the page.
  * @return The texel's 15-bit colour word. */
-static uint16_t tp_vram_texel(const uint16_t *vr, int tpage_x, int tpage_y,
+static inline uint16_t tp_vram_texel(const uint16_t *vr, int tpage_x, int tpage_y,
                               int clut_x, int clut_y, int bpp, int u, int v)
 {
     int row = (tpage_y + v) & 0x1FF;
@@ -1336,11 +2188,204 @@ static tp_fit_slot *tp_fit_probe(tp_fit_slot *memo, uint64_t key, uint32_t ver)
     return empty ? empty : stale;
 }
 
+/* Fits by the content of their inputs, shared by both VRAM images and kept
+ * for the session. The per-image memo above answers repeat calls within one
+ * generation and image version; every VRAM upload ends both, and a level
+ * load re-asks for every fit it had. An entry here answers any call whose
+ * inputs hash equal (tp_fit_content_key), so a texture fitted on one thread
+ * or before an upload is not regressed again. */
+typedef struct {
+    uint64_t ck;                         /* tp_fit_content_key; 0 = empty */
+    float p[3], q[3];
+    uint8_t state;                       /* 1 fit, 2 no-signal */
+} tp_fitc_slot;
+#define TP_FITC_SLOTS 4096
+static tp_fitc_slot s_fitc[TP_FITC_SLOTS] OP_GUARDED_BY_CAP(s_reg_lock);
+
+/** @brief Hash every input of the grade-fit regression into a nonzero key.
+ *
+ * The inputs are the replacement (its pixel pointer, which addresses one
+ * decode that stays unchanged until texture_pack_shutdown, and its size),
+ * the file box size, the VRAM halfwords the box's texels occupy row by row
+ * with the same wraps the regression applies, the box's texel phase within
+ * a halfword, and for 4 and 8 bpp the CLUT entries from (clut_x, clut_y).
+ * Calls with equal keys read equal inputs with 64-bit hash odds, whatever
+ * their page position, thread, VRAM image or generation.
+ * @param vr The VRAM image the regression reads.
+ * @param repl Match result.
+ * @param tpage_x Texture page X in VRAM halfwords.
+ * @param tpage_y Texture page Y in VRAM rows.
+ * @param clut_x CLUT X in VRAM halfwords.
+ * @param clut_y The base CLUT row.
+ * @param bpp 4, 8 or 16.
+ * @param pu0 File box origin U in page texels.
+ * @param pv0 File box origin V in page texels.
+ * @return The key. */
+static uint64_t tp_fit_content_key(const uint16_t *vr, const texture_pack_repl *repl,
+                                   int tpage_x, int tpage_y, int clut_x, int clut_y,
+                                   int bpp, int pu0, int pv0)
+{
+    const int sh = bpp == 16 ? 0 : bpp == 8 ? 1 : 2;
+    const int64_t head[6] = { bpp, pu0 & ((1 << sh) - 1), repl->box_w, repl->box_h, repl->w, repl->h };
+    XXH3_state_t st;
+    XXH3_64bits_reset(&st);
+    XXH3_64bits_update(&st, head, sizeof head);
+    XXH3_64bits_update(&st, &repl->pixels, sizeof repl->pixels);
+    const int c0 = tpage_x + (pu0 >> sh), c1 = tpage_x + ((pu0 + repl->box_w - 1) >> sh);
+    for (int ty = 0; ty < repl->box_h; ty++) {
+        const uint16_t *row = vr + (size_t)((tpage_y + pv0 + ty) & 0x1FF) * OPENPETE_VRAM_W;
+        if ((c0 & ~0x3FF) == (c1 & ~0x3FF))          /* the run does not wrap */
+            XXH3_64bits_update(&st, row + (c0 & 0x3FF), (size_t)(c1 - c0 + 1) * 2);
+        else
+            for (int c = c0; c <= c1; c++) XXH3_64bits_update(&st, row + (c & 0x3FF), 2);
+    }
+    if (bpp != 16)
+        XXH3_64bits_update(&st, vr + (size_t)clut_y * OPENPETE_VRAM_W + clut_x,
+                           (size_t)(bpp == 8 ? 256 : 16) * 2);
+    return XXH3_64bits_digest(&st) | 1u;
+}
+
+/** @brief Empty the content cache: its keys name pixel buffers that texture_pack_shutdown frees. */
+static void tp_fitc_reset(void) OP_REQUIRES_CAP(s_reg_lock)
+{
+    memset(s_fitc, 0, sizeof s_fitc);
+}
+
+/** @brief Return the content-cache slot holding a key, else the slot to fill: the first empty slot of its eight-slot window, else the window's first slot.
+ * @param ck A tp_fit_content_key key.
+ * @return The slot. */
+static tp_fitc_slot *tp_fitc_probe(uint64_t ck) OP_REQUIRES_CAP(s_reg_lock)
+{
+    const uint64_t base = ck >> 32;
+    tp_fitc_slot *empty = NULL;
+    for (int pr = 0; pr < 8; pr++) {
+        tp_fitc_slot *c = &s_fitc[(base + (uint64_t)pr) & (TP_FITC_SLOTS - 1)];
+        if (c->ck == ck) return c;
+        if (!c->ck && !empty) empty = c;
+    }
+    return empty ? empty : &s_fitc[base & (TP_FITC_SLOTS - 1)];
+}
+
+/* The regression's per-value conversions, tabulated: x = k/31 for a 5-bit
+ * stock channel, y = b/255 for a pack byte, and the replacement column of
+ * each of the first TP_FIT_HX_MAX file-box columns. Each entry is the value
+ * the expression it replaces computes, so the sums are bit-identical to
+ * evaluating it per texel. */
+#define TP_FIT_HX_MAX 4096
+static double s_fit_xs[32] OP_GUARDED_BY_CAP(s_reg_lock);
+static double s_fit_ys[256] OP_GUARDED_BY_CAP(s_reg_lock);
+static int    s_fit_tabs OP_GUARDED_BY_CAP(s_reg_lock);
+static int    s_fit_hx[TP_FIT_HX_MAX] OP_GUARDED_BY_CAP(s_reg_lock);
+
+/* One channel's regression sums: stock x, pack y, x*x and x*y. */
+typedef struct { double sx, sy, sxx, sxy; } tp_fit_sums;
+
+/** @brief Add one (stock, pack) pair to a channel's sums.
+ * @param s The channel's sums.
+ * @param x Stock value, 0..1.
+ * @param y Pack value, 0..1. */
+static inline void tp_fit_add(tp_fit_sums *s, double x, double y)
+{
+    s->sx += x; s->sy += y; s->sxx += x * x; s->sxy += x * y;
+}
+
+/** @brief Return the replacement column nearest the centre of file-box column tx.
+ * @param repl Match result.
+ * @param tx File-box column.
+ * @return The column. */
+static inline int tp_fit_col(const texture_pack_repl *repl, int tx)
+{
+    return (int)(((float)tx + 0.5f) * (float)repl->w / (float)repl->box_w);
+}
+
+/** @brief Solve one channel's least-squares affine pack = p*stock + q from its sums.
+ *
+ * A channel whose stock values are constant (denominator at most 1e-6)
+ * gets p = 1 and the mean offset.
+ * @param cnt The number of pairs, at least 64.
+ * @param s The channel's sums.
+ * @param p Receives the slope.
+ * @param q Receives the offset. */
+static void tp_fit_solve(int cnt, const tp_fit_sums *s, float *p, float *q)
+{
+    double den = cnt * s->sxx - s->sx * s->sx;
+    if (den > 1e-6) {
+        double a = (cnt * s->sxy - s->sx * s->sy) / den;
+        *p = (float)a;
+        *q = (float)((s->sy - a * s->sx) / cnt);
+    } else {                                     /* flat stock: offset model */
+        *p = 1.0f;
+        *q = (float)((s->sy - s->sx) / cnt);
+    }
+}
+
+/** @brief Run the per-texel grade-fit regression over a file box; the caller holds the registry lock.
+ *
+ * Each texel of the box reads its stock word (tp_vram_texel) and the
+ * replacement pixel nearest the texel centre; a 0x0000 word and a pixel
+ * with alpha below 128 are skipped. The conversions come from tables
+ * (s_fit_xs, s_fit_ys, s_fit_hx) filled with the expressions they replace,
+ * and each channel's sums accumulate in raster order, so the result is
+ * bit-identical to converting per texel. Columns past TP_FIT_HX_MAX compute
+ * their replacement column per texel.
+ * @param vr The VRAM image to read.
+ * @param repl Match result.
+ * @param tpage_x Texture page X in VRAM halfwords.
+ * @param tpage_y Texture page Y in VRAM rows.
+ * @param clut_x CLUT X in VRAM halfwords.
+ * @param clut_y The base CLUT row.
+ * @param bpp 4, 8 or 16.
+ * @param pu0 File box origin U in page texels.
+ * @param pv0 File box origin V in page texels.
+ * @param p Receives the per-channel slope on a fit.
+ * @param q Receives the per-channel offset on a fit.
+ * @return 1 on a fit from at least 64 pairs, else 0. */
+static int tp_fit_regress(const uint16_t *vr, const texture_pack_repl *repl, int tpage_x,
+                          int tpage_y, int clut_x, int clut_y, int bpp, int pu0, int pv0,
+                          float p[3], float q[3]) OP_REQUIRES_CAP(s_reg_lock)
+{
+    if (!s_fit_tabs) {
+        for (int k = 0; k < 32; k++) s_fit_xs[k] = (double)k / 31.0;
+        for (int b = 0; b < 256; b++) s_fit_ys[b] = (double)b / 255.0;
+        s_fit_tabs = 1;
+    }
+    const int ntab = repl->box_w < TP_FIT_HX_MAX ? repl->box_w : TP_FIT_HX_MAX;
+    for (int tx = 0; tx < ntab; tx++) s_fit_hx[tx] = tp_fit_col(repl, tx);
+    /* Three named accumulators rather than an array indexed per channel:
+     * the compiler keeps them in registers, and the additions are the same. */
+    tp_fit_sums r = {0}, g = {0}, b = {0};
+    int cnt = 0;
+    for (int ty = 0; ty < repl->box_h; ty++) {
+        const int v = pv0 + ty;
+        const int hy = (int)(((float)ty + 0.5f) * (float)repl->h / (float)repl->box_h);
+        const unsigned char *hrow = repl->pixels + (size_t)hy * repl->w * 4;
+        for (int tx = 0; tx < repl->box_w; tx++) {
+            const uint16_t word = tp_vram_texel(vr, tpage_x, tpage_y, clut_x, clut_y,
+                                                bpp, pu0 + tx, v);
+            if (word == 0) continue;                 /* transparency sentinel */
+            const int hx = tx < ntab ? s_fit_hx[tx] : tp_fit_col(repl, tx);
+            const unsigned char *hp = hrow + (size_t)hx * 4;
+            if (hp[3] < 128) continue;               /* pack cut this texel out */
+            tp_fit_add(&r, s_fit_xs[word & 0x1F], s_fit_ys[hp[0]]);
+            tp_fit_add(&g, s_fit_xs[(word >> 5) & 0x1F], s_fit_ys[hp[1]]);
+            tp_fit_add(&b, s_fit_xs[(word >> 10) & 0x1F], s_fit_ys[hp[2]]);
+            cnt++;
+        }
+    }
+    if (cnt < 64) return 0;
+    tp_fit_solve(cnt, &r, &p[0], &q[0]);
+    tp_fit_solve(cnt, &g, &p[1], &q[1]);
+    tp_fit_solve(cnt, &b, &p[2], &q[2]);
+    return 1;
+}
+
 /** @brief Body of texture_pack_grade_fit; the caller holds the registry lock.
  *
  * Looks the key (pixel buffer, phash) up in the calling thread's VRAM
- * image's fit memo (tp_fit_probe), and on a miss runs the per-texel
- * regression over the file box and stores the result in the probed slot.
+ * image's fit memo (tp_fit_probe). On a miss the content cache answers a
+ * call whose inputs were fitted before (tp_fit_content_key); otherwise the
+ * regression runs (tp_fit_regress) and fills the content cache. Either way
+ * the result is stored in the probed memo slot.
  * @param id Resolved identity.
  * @param repl Match result.
  * @param tpage_x Texture page X in VRAM halfwords.
@@ -1356,6 +2401,7 @@ static tp_fit_slot *tp_fit_probe(tp_fit_slot *memo, uint64_t key, uint32_t ver)
 static int texture_pack_grade_fit_locked(const texture_pack_id *id, const texture_pack_repl *repl,
                                          int tpage_x, int tpage_y, int clut_x, int clut_y,
                                          int bpp, int pu0, int pv0, float p[3], float q[3])
+    OP_REQUIRES_CAP(s_reg_lock)
 {
     if (!repl->pixels || repl->box_w <= 0 || repl->box_h <= 0) return 0;
     uint64_t key = (uint64_t)(uintptr_t)repl->pixels
@@ -1371,43 +2417,19 @@ static int texture_pack_grade_fit_locked(const texture_pack_id *id, const textur
     }
     const uint16_t *vr = openpete_vram_read();
     if (!vr) return 0;
-    /* Cache miss: the per-texel regression below is the expensive path, and
-     * a level's worth of first-use fits lands in one tick. */
+    /* Memo miss: the content cache, then the regression, which a level's
+     * worth of first-use fits runs in one tick. */
     OP_PROF_ACCUM_SCOPE("tex.gradefit");
-    double sx[3] = {0}, sy[3] = {0}, sxx[3] = {0}, sxy[3] = {0};
-    int cnt = 0;
-    for (int ty = 0; ty < repl->box_h; ty++) {
-        int v = pv0 + ty;
-        int hy = (int)(((float)ty + 0.5f) * (float)repl->h / (float)repl->box_h);
-        for (int tx = 0; tx < repl->box_w; tx++) {
-            uint16_t word = tp_vram_texel(vr, tpage_x, tpage_y, clut_x, clut_y,
-                                          bpp, pu0 + tx, v);
-            if (word == 0) continue;                 /* transparency sentinel */
-            int hx = (int)(((float)tx + 0.5f) * (float)repl->w / (float)repl->box_w);
-            const unsigned char *hp = repl->pixels + ((size_t)hy * repl->w + hx) * 4;
-            if (hp[3] < 128) continue;               /* pack cut this texel out */
-            for (int c = 0; c < 3; c++) {
-                double x = (double)((word >> (c * 5)) & 0x1F) / 31.0;
-                double y = (double)hp[c] / 255.0;
-                sx[c] += x; sy[c] += y; sxx[c] += x * x; sxy[c] += x * y;
-            }
-            cnt++;
-        }
+    const uint64_t ck = tp_fit_content_key(vr, repl, tpage_x, tpage_y, clut_x, clut_y, bpp, pu0, pv0);
+    tp_fitc_slot *cs = tp_fitc_probe(ck);
+    if (cs->ck != ck) {
+        float fp[3], fq[3];
+        cs->ck = ck;
+        cs->state = tp_fit_regress(vr, repl, tpage_x, tpage_y, clut_x, clut_y, bpp, pu0, pv0, fp, fq) ? 1 : 2;
+        if (cs->state == 1) for (int c = 0; c < 3; c++) { cs->p[c] = fp[c]; cs->q[c] = fq[c]; }
     }
-    int ok = cnt >= 64;
-    if (ok) {
-        for (int c = 0; c < 3; c++) {
-            double den = cnt * sxx[c] - sx[c] * sx[c];
-            if (den > 1e-6) {
-                double a = (cnt * sxy[c] - sx[c] * sy[c]) / den;
-                p[c] = (float)a;
-                q[c] = (float)((sy[c] - a * sx[c]) / cnt);
-            } else {                                 /* flat stock: offset model */
-                p[c] = 1.0f;
-                q[c] = (float)((sy[c] - sx[c]) / cnt);
-            }
-        }
-    }
+    const int ok = cs->state == 1;
+    if (ok) for (int c = 0; c < 3; c++) { p[c] = cs->p[c]; q[c] = cs->q[c]; }
     if (sl) {
         sl->key = key; sl->gen = s_gen; sl->ver = ver; sl->state = ok ? 1 : 2;
         if (ok) for (int c = 0; c < 3; c++) { sl->p[c] = p[c]; sl->q[c] = q[c]; }
@@ -1418,10 +2440,10 @@ int texture_pack_grade_fit(const texture_pack_id *id, const texture_pack_repl *r
                            int tpage_x, int tpage_y, int clut_x, int clut_y,
                            int bpp, int pu0, int pv0, float p[3], float q[3])
 {
-    SDL_LockMutex(reg_mx());
+    reg_lock();
     const int r = texture_pack_grade_fit_locked(id, repl, tpage_x, tpage_y, clut_x, clut_y,
                                                 bpp, pu0, pv0, p, q);
-    SDL_UnlockMutex(s_reg_mx);
+    reg_unlock();
     return r;
 }
 
@@ -1614,22 +2636,133 @@ void texture_pack_cat_census(const texture_pack_id *id, int category, unsigned t
 typedef struct {
     uint64_t key;
     int bx, by, bw, bh;        /* cluster box, upload-relative texels */
-    char name[96];             /* last written filename (unlinked on growth) */
+    char sprite[96];           /* the file written for the box, sprite form */
+    char block[96];            /* its block-form name: the index.tsv key */
 } tp_union;
 static tp_union s_union[TP_UNION_SLOTS];
 
-/** @brief Remove a cluster's written file from dir and free its slot.
+/* index.tsv: one row per cluster, `<sprite name>\t<block name>`, kept
+ * across sessions. The rows a session finds at its first write stay while
+ * their sprite file exists. */
+typedef struct { char sprite[96], block[96]; } tp_index_row;
+static tp_index_row *s_index OP_GUARDED_BY_CAP(s_dump_lock);
+static int s_index_n OP_GUARDED_BY_CAP(s_dump_lock), s_index_cap OP_GUARDED_BY_CAP(s_dump_lock), s_index_loaded OP_GUARDED_BY_CAP(s_dump_lock);
+
+/** @brief Return the part of a dump file name after its `<label>-`.
+ * @param name The name.
+ * @return The text after the first '-', or name when it has none. */
+static const char *tp_after_label(const char *name)
+{
+    const char *d = strchr(name, '-');
+    return d ? d + 1 : name;
+}
+
+/** @brief Return the row of index.tsv keyed by a block name, or NULL.
+ * @param block The block name. */
+static tp_index_row *tp_index_find(const char *block) OP_REQUIRES_CAP(s_dump_lock)
+{
+    for (int i = 0; i < s_index_n; i++)
+        if (strcmp(s_index[i].block, block) == 0) return &s_index[i];
+    return NULL;
+}
+
+/** @brief Set the row of a block name to a sprite name, appending the row when none holds the block name.
+ * @param sprite The sprite name.
+ * @param block The block name. */
+static void tp_index_put(const char *sprite, const char *block) OP_REQUIRES_CAP(s_dump_lock)
+{
+    tp_index_row *r = tp_index_find(block);
+    if (!r) {
+        if (s_index_n == s_index_cap) {
+            const int cap = s_index_cap ? s_index_cap * 2 : 256;
+            tp_index_row *g = (tp_index_row *)realloc(s_index, (size_t)cap * sizeof *g);
+            if (!g) return;
+            s_index = g; s_index_cap = cap;
+        }
+        r = &s_index[s_index_n++];
+    }
+    snprintf(r->sprite, sizeof r->sprite, "%s", sprite);
+    snprintf(r->block, sizeof r->block, "%s", block);
+}
+
+/** @brief Delete the row of a block name, when one exists.
+ * @param block The block name. */
+static void tp_index_del(const char *block) OP_REQUIRES_CAP(s_dump_lock)
+{
+    tp_index_row *r = block[0] ? tp_index_find(block) : NULL;
+    if (r) *r = s_index[--s_index_n];
+}
+
+/** @brief Return 1 when a row of index.tsv names a sprite file equal to sprite after the label.
+ * @param sprite The sprite name. */
+static int tp_index_names(const char *sprite) OP_REQUIRES_CAP(s_dump_lock)
+{
+    const char *id = tp_after_label(sprite);
+    for (int i = 0; i < s_index_n; i++)
+        if (strcmp(tp_after_label(s_index[i].sprite), id) == 0) return 1;
+    return 0;
+}
+
+/** @brief Read dir/index.tsv into the rows once per session, keeping the rows whose sprite file exists in dir.
+ * @param dir The dump directory. */
+static void tp_index_load(const char *dir) OP_REQUIRES_CAP(s_dump_lock)
+{
+    if (s_index_loaded) return;
+    s_index_loaded = 1;
+    char path[640], line[256];
+    snprintf(path, sizeof path, "%s/index.tsv", dir);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        char sprite[96], block[96], file[740];
+        if (sscanf(line, "%95[^\t\n]\t%95[^\t\n]", sprite, block) != 2) continue;
+        snprintf(file, sizeof file, "%s/%s", dir, sprite);
+        FILE *g = fopen(file, "rb");
+        if (!g) continue;
+        fclose(g);
+        tp_index_put(sprite, block);
+    }
+    fclose(f);
+}
+
+/** @brief Rewrite dir/index.tsv whole from the rows, through a temporary file renamed over it.
+ * @param dir The dump directory. */
+static void tp_index_write(const char *dir) OP_REQUIRES_CAP(s_dump_lock)
+{
+    char path[640];
+    op_atomic_file_t af;
+    snprintf(path, sizeof path, "%s/index.tsv", dir);
+    if (op_atomic_file_open_ex(&af, path, OP_ATOMIC_NOSYNC) != 0) return;
+    for (int i = 0; i < s_index_n; i++)
+        fprintf(af.f, "%s\t%s\n", s_index[i].sprite, s_index[i].block);
+    (void)op_atomic_file_commit(&af);
+}
+
+/** @brief Remove a dumped sprite file unless a row of index.tsv names the same file after the label.
+ *
+ * The rows cover earlier sessions' clusters, which the cluster slots do not,
+ * so a file another level's upload also holds survives.
+ * @param dir The dump directory.
+ * @param sprite The file name; "" is ignored. */
+static void tp_dump_remove(const char *dir, const char *sprite) OP_REQUIRES_CAP(s_dump_lock)
+{
+    if (!sprite[0] || tp_index_names(sprite)) return;
+    char old[740];
+    snprintf(old, sizeof old, "%s/%s", dir, sprite);
+    remove(old);
+}
+
+/** @brief Delete a cluster's row, remove its file unless another row names it, and free its slot.
  *
  * Freeing a slot mid-window is safe because every lookup scans the whole
- * TP_UNION_PROBE window instead of stopping at the first empty slot. */
-static void tp_union_drop(tp_union *c, const char *dir)
+ * TP_UNION_PROBE window instead of stopping at the first empty slot.
+ * @param c The cluster.
+ * @param dir The dump directory. */
+static void tp_union_drop(tp_union *c, const char *dir) OP_REQUIRES_CAP(s_dump_lock)
 {
-    if (c->name[0]) {
-        char old[640];
-        snprintf(old, sizeof old, "%s/%s", dir, c->name);
-        remove(old);
-    }
-    c->key = 0; c->name[0] = 0;
+    tp_index_del(c->block);
+    tp_dump_remove(dir, c->sprite);
+    c->key = 0; c->sprite[0] = 0; c->block[0] = 0;
 }
 
 /** @brief Return the file-name label for a scene category, or "other" outside the table.
@@ -1645,6 +2778,184 @@ static const char *tp_cat_slug(int c)
     return (c >= 0 && c < (int)(sizeof n / sizeof *n)) ? n[c] : "other";
 }
 
+/* An inclusive-exclusive texel rect, x0 <= x < x1. */
+typedef struct { int x0, y0, x1, y1; } tp_rect;
+
+/** @brief Grow a rect to cover the box (x, y, w, h).
+ * @param r The rect.
+ * @param x Box left. @param y Box top. @param w Box width. @param h Box height. */
+static void tp_rect_join(tp_rect *r, int x, int y, int w, int h)
+{
+    if (x < r->x0) r->x0 = x;
+    if (y < r->y0) r->y0 = y;
+    if (x + w > r->x1) r->x1 = x + w;
+    if (y + h > r->y1) r->y1 = y + h;
+}
+
+/** @brief Grow the cluster of a draw's query box: merge every same-key cluster it strictly overlaps, or start one.
+ *
+ * Absorbed clusters are dropped (tp_union_drop).
+ * @param id The draw's identity.
+ * @param key The cluster key (thash, phash, bpp).
+ * @param dir The dump directory.
+ * @param grew Receives 1 when the cluster's box changed or a cluster was started or absorbed.
+ * @return The cluster, or NULL when the probe window is full. */
+static tp_union *tp_union_grow(const texture_pack_id *id, uint64_t key, const char *dir, int *grew) OP_REQUIRES_CAP(s_dump_lock)
+{
+    const uint64_t base = key * 0xff51afd7ed558ccdull >> 32;
+    tp_rect r = { id->box_x, id->box_y, id->box_x + id->box_w, id->box_y + id->box_h };
+    tp_union *hit[TP_UNION_PROBE], *freeslot = NULL;
+    int nhit = 0;
+    for (int p = 0; p < TP_UNION_PROBE; p++) {
+        tp_union *c = &s_union[(base + (uint64_t)p) & (TP_UNION_SLOTS - 1)];
+        if (c->key == 0 && !freeslot) freeslot = c;
+        if (c->key == key && r.x0 < c->bx + c->bw && c->bx < r.x1 && r.y0 < c->by + c->bh && c->by < r.y1)
+            hit[nhit++] = c;
+    }
+    *grew = 1;
+    if (nhit == 0) {
+        if (freeslot) *freeslot = (tp_union){ key, r.x0, r.y0, id->box_w, id->box_h, "", "" };
+        return freeslot;                        /* NULL: neighbourhood full */
+    }
+    tp_union *u = hit[0];
+    for (int k = 0; k < nhit; k++) tp_rect_join(&r, hit[k]->bx, hit[k]->by, hit[k]->bw, hit[k]->bh);
+    for (int k = 1; k < nhit; k++) tp_union_drop(hit[k], dir);   /* absorb the bridged clusters */
+    *grew = nhit > 1 || r.x0 != u->bx || r.y0 != u->by || r.x1 - r.x0 != u->bw || r.y1 - r.y0 != u->bh;
+    u->bx = r.x0; u->by = r.y0; u->bw = r.x1 - r.x0; u->bh = r.y1 - r.y0;
+    return u;
+}
+
+/** @brief Decode a box of a texture page to RGBA8 from the calling thread's VRAM image.
+ *
+ * Alpha: a 0x0000 texel writes 0, an STP-set texel 128 (on the HD alpha
+ * pipe, src-over at 0.5 reproduces the PSX (B+F)/2; the cutout pipe keeps
+ * it: 128 passes its 0.5 discard), any other 255. u may walk beyond the
+ * page's 256-texel window: pages are x-offsets into the same VRAM rows.
+ * @param bpp 4, 8 or 16.
+ * @param tpage_x Texture page X in VRAM halfwords.
+ * @param tpage_y Texture page Y in VRAM rows.
+ * @param clut_x CLUT X in VRAM halfwords.
+ * @param clut_y CLUT row.
+ * @param pu0 Page U of the box origin.
+ * @param pv0 Page V of the box origin.
+ * @param W Box width in texels.
+ * @param H Box height in rows.
+ * @return The pixels (malloc), or NULL when the allocation fails. */
+static unsigned char *tp_dump_decode(int bpp, int tpage_x, int tpage_y, int clut_x, int clut_y,
+                                     int pu0, int pv0, int W, int H)
+{
+    const uint16_t *vr = openpete_vram_read();
+    unsigned char *px = malloc((size_t)W * H * 4);
+    if (!px) return NULL;
+    const uint16_t *clut = vr + (size_t)clut_y * OPENPETE_VRAM_W + clut_x;
+    for (int y = 0; y < H; y++) {
+        const uint16_t *row = vr + (size_t)(tpage_y + pv0 + y) * OPENPETE_VRAM_W + tpage_x;
+        for (int x = 0; x < W; x++) {
+            const int uu = pu0 + x;
+            const uint16_t p = bpp == 16 ? row[uu]
+                             : bpp == 8  ? clut[(row[uu >> 1] >> (8 * (uu & 1))) & 0xFFu]
+                                         : clut[(row[uu >> 2] >> (4 * (uu & 3))) & 0xFu];
+            unsigned char *o = px + ((size_t)y * W + x) * 4;
+            const unsigned r5 = p & 31u, g5 = (p >> 5) & 31u, b5 = (p >> 10) & 31u;
+            o[0] = (unsigned char)((r5 << 3) | (r5 >> 2));
+            o[1] = (unsigned char)((g5 << 3) | (g5 >> 2));
+            o[2] = (unsigned char)((b5 << 3) | (b5 >> 2));
+            o[3] = (p == 0) ? 0 : ((p & 0x8000u) ? 128 : 255);
+        }
+    }
+    return px;
+}
+
+/** @brief Replicate each texel of an RGBA8 image into an sx-by-sy block (screen-space 2D pixel-aspect correction; see the header).
+ *
+ * Whole texels are replicated, so no source texel is lost and block edges
+ * stay on texel edges, which keeps the dump-and-replace round trip exact.
+ * On an allocation failure the image is returned unscaled.
+ * @param px The image; freed when a scaled copy replaces it.
+ * @param W Its width; receives the output width.
+ * @param H Its height; receives the output height.
+ * @param sx Horizontal factor.
+ * @param sy Vertical factor.
+ * @return The output image. */
+static unsigned char *tp_dump_scale(unsigned char *px, int *W, int *H, int sx, int sy)
+{
+    if (sx <= 1 && sy <= 1) return px;
+    const int Wout = *W * sx, Hout = *H * sy;
+    unsigned char *sp = malloc((size_t)Wout * Hout * 4);
+    if (!sp) return px;                         /* out of memory: write raw */
+    for (int y = 0; y < Hout; y++) {
+        const unsigned char *srow = px + (size_t)(y / sy) * *W * 4;
+        unsigned char *drow = sp + (size_t)y * Wout * 4;
+        for (int x = 0; x < Wout; x++)
+            memcpy(drow + (size_t)x * 4, srow + (size_t)(x / sx) * 4, 4);
+    }
+    free(px);
+    *W = Wout; *H = Hout;
+    return sp;
+}
+
+/** @brief Name a grown cluster in both forms, write its file and its index.tsv row, and retire the names it had.
+ * @param u The cluster.
+ * @param id The draw's identity.
+ * @param dir The dump directory.
+ * @param category The draw's scene category (the label).
+ * @param px The cluster's RGBA8 pixels.
+ * @param W Their width.
+ * @param H Their height. */
+static void tp_dump_write(tp_union *u, const texture_pack_id *id, const char *dir, int category,
+                          const unsigned char *px, int W, int H) OP_REQUIRES_CAP(s_dump_lock)
+{
+    tp_index_del(u->block);                     /* superseded smaller union */
+    tp_dump_remove(dir, u->sprite);
+    const uint16_t *up = openpete_vram_read() + (size_t)id->up_y * OPENPETE_VRAM_W + id->up_x;
+    const uint64_t chash = tp_box_chash(up, OPENPETE_VRAM_W, id->bpp, u->bx, u->by, u->bw, u->bh);
+    const char *label = tp_cat_slug(category);
+    snprintf(u->sprite, sizeof u->sprite, "%s-s%016llx-%dx%d+%dx%d-%016llx-%dbpp.png", label,
+             (unsigned long long)chash, u->bx, u->by, u->bw, u->bh,
+             (unsigned long long)id->phash, id->bpp);
+    snprintf(u->block, sizeof u->block, "%s-%016llx-%dx%d+%dx%d-%016llx-%dbpp.png", label,
+             (unsigned long long)id->thash, u->bx, u->by, u->bw, u->bh,
+             (unsigned long long)id->phash, id->bpp);
+    char path[740];
+    snprintf(path, sizeof path, "%s/%s", dir, u->sprite);
+    (void)openpete_write_png_rgba(path, px, W, H);
+    tp_index_put(u->sprite, u->block);
+    tp_index_write(dir);
+}
+
+/** @brief Body of texture_pack_dump_draw; the caller holds the dump lock.
+ * @param id Resolved identity.
+ * @param dir The dump directory.
+ * @param tpage_x Texture page X in VRAM halfwords.
+ * @param tpage_y Texture page Y in VRAM rows.
+ * @param clut_x CLUT X in VRAM halfwords.
+ * @param clut_y CLUT row the draw samples.
+ * @param u0 Page U of the query box origin.
+ * @param v0 Page V of the query box origin.
+ * @param category Scene category of the draw.
+ * @param sx Horizontal replication factor.
+ * @param sy Vertical replication factor. */
+static void tp_dump_draw_locked(const texture_pack_id *id, const char *dir,
+                                int tpage_x, int tpage_y, int clut_x, int clut_y,
+                                int u0, int v0, int category, int sx, int sy) OP_REQUIRES_CAP(s_dump_lock)
+{
+    uint64_t key = id->thash ^ (id->phash * 0x9E3779B97F4A7C15ull) ^ (uint64_t)id->bpp;
+    if (!key) key = 1;
+    tp_index_load(dir);
+    int grew;
+    tp_union *u = tp_union_grow(id, key, dir, &grew);
+    if (!u || !grew) return;
+    /* This draw anchors page and upload coordinates: the page coordinate of
+     * the cluster origin is the query's page origin less the box offset. */
+    int W = u->bw, H = u->bh;
+    unsigned char *px = tp_dump_decode(id->bpp, tpage_x, tpage_y, clut_x, clut_y,
+                                       u0 - (id->box_x - u->bx), v0 - (id->box_y - u->by), W, H);
+    if (!px) return;
+    px = tp_dump_scale(px, &W, &H, sx, sy);
+    tp_dump_write(u, id, dir, category, px, W, H);
+    free(px);
+}
+
 void texture_pack_dump_draw(const texture_pack_id *id,
                             int tpage_x, int tpage_y, int clut_x, int clut_y,
                             int u0, int v0, int category, int sx, int sy)
@@ -1653,130 +2964,9 @@ void texture_pack_dump_draw(const texture_pack_id *id,
     static int checked = 0;
     if (!checked) { checked = 1; dir = op_envrow_get("OPENPETE_TEXPACK_DUMP_DIR"); }
     if (!dir || !*dir || !id) return;
-
-    uint64_t key = id->thash ^ (id->phash * 0x9E3779B97F4A7C15ull) ^ (uint64_t)id->bpp;
-    if (!key) key = 1;
-    uint64_t base = key * 0xff51afd7ed558ccdull >> 32;
-
-    const int qx0 = id->box_x, qy0 = id->box_y;
-    const int qx1 = qx0 + id->box_w, qy1 = qy0 + id->box_h;
-
-    /* Collect every same-key cluster the query box strictly overlaps. More
-     * than one means this draw bridges them: they become one component. */
-    tp_union *hit[TP_UNION_PROBE];
-    int nhit = 0;
-    tp_union *freeslot = NULL;
-    for (int p = 0; p < TP_UNION_PROBE; p++) {
-        tp_union *c = &s_union[(base + (uint64_t)p) & (TP_UNION_SLOTS - 1)];
-        if (c->key == 0) { if (!freeslot) freeslot = c; continue; }
-        if (c->key != key) continue;
-        int cx1 = c->bx + c->bw, cy1 = c->by + c->bh;
-        if (qx0 < cx1 && c->bx < qx1 && qy0 < cy1 && c->by < qy1)
-            hit[nhit++] = c;
-    }
-
-    tp_union *u;
-    int grew = 0;
-    if (nhit == 0) {
-        if (!freeslot) return;                  /* neighbourhood full */
-        u = freeslot;
-        u->key = key; u->name[0] = 0;
-        u->bx = qx0; u->by = qy0; u->bw = id->box_w; u->bh = id->box_h;
-        grew = 1;
-    } else {
-        u = hit[0];
-        int x0 = u->bx, y0 = u->by, x1 = u->bx + u->bw, y1 = u->by + u->bh;
-        if (qx0 < x0) x0 = qx0;
-        if (qy0 < y0) y0 = qy0;
-        if (qx1 > x1) x1 = qx1;
-        if (qy1 > y1) y1 = qy1;
-        for (int k = 1; k < nhit; k++) {        /* absorb the bridged clusters */
-            tp_union *c = hit[k];
-            if (c->bx < x0) x0 = c->bx;
-            if (c->by < y0) y0 = c->by;
-            if (c->bx + c->bw > x1) x1 = c->bx + c->bw;
-            if (c->by + c->bh > y1) y1 = c->by + c->bh;
-            tp_union_drop(c, dir);
-            grew = 1;
-        }
-        if (x0 != u->bx || y0 != u->by || x1 - x0 != u->bw || y1 - y0 != u->bh)
-            grew = 1;
-        u->bx = x0; u->by = y0; u->bw = x1 - x0; u->bh = y1 - y0;
-    }
-    if (!grew) return;
-
-    /* Decode the union box. This draw anchors page<->upload coords:
-     * page coord of union origin = query page origin - (query - union) box
-     * offset. u may walk beyond this tpage's 256-texel window - that is
-     * correct: pages are x-offsets into the same VRAM rows, and the upload
-     * is contiguous there. */
-    int pu0 = u0 - (id->box_x - u->bx);
-    int pv0 = v0 - (id->box_y - u->by);
-    int W = u->bw, H = u->bh;
-    const uint16_t *vr = openpete_vram_read();
-    unsigned char *px = malloc((size_t)W * H * 4);
-    if (!px) return;
-    for (int y = 0; y < H; y++) {
-        const uint16_t *row = vr + (size_t)(tpage_y + pv0 + y) * OPENPETE_VRAM_W;
-        for (int x = 0; x < W; x++) {
-            int uu = pu0 + x;
-            uint16_t p;
-            if (id->bpp == 16) {
-                p = row[tpage_x + uu];
-            } else if (id->bpp == 8) {
-                unsigned idx = (row[tpage_x + (uu >> 1)] >> (8 * (uu & 1))) & 0xFFu;
-                p = vr[(size_t)clut_y * OPENPETE_VRAM_W + clut_x + idx];
-            } else {
-                unsigned idx = (row[tpage_x + (uu >> 2)] >> (4 * (uu & 3))) & 0xFu;
-                p = vr[(size_t)clut_y * OPENPETE_VRAM_W + clut_x + idx];
-            }
-            unsigned char *o = px + ((size_t)y * W + x) * 4;
-            unsigned r5 = p & 31u, g5 = (p >> 5) & 31u, b5 = (p >> 10) & 31u;
-            o[0] = (unsigned char)((r5 << 3) | (r5 >> 2));
-            o[1] = (unsigned char)((g5 << 3) | (g5 >> 2));
-            o[2] = (unsigned char)((b5 << 3) | (b5 >> 2));
-            /* Alpha encoding: 0x0000 sentinel -> transparent;
-             * STP-set texels -> 128 (on the HD alpha pipe, src-over at 0.5
-             * reproduces the PSX (B+F)/2; the cutout pipe keeps them: 128
-             * passes its 0.5 discard); plain texels -> opaque. */
-            o[3] = (p == 0) ? 0 : ((p & 0x8000u) ? 128 : 255);
-        }
-    }
-    /* Pixel-aspect correction (screen-space 2D only; see the header). Whole
-     * texels replicated into sx-by-sy blocks: no source texel is lost and the
-     * block edges stay aligned to texel edges, which is what preserves the
-     * bit-identical round-trip. */
-    int Wout = W, Hout = H;
-    if (sx > 1 || sy > 1) {
-        Wout = W * sx; Hout = H * sy;
-        unsigned char *sp = malloc((size_t)Wout * Hout * 4);
-        if (sp) {
-            for (int y = 0; y < Hout; y++) {
-                const unsigned char *srow = px + (size_t)(y / sy) * W * 4;
-                unsigned char *drow = sp + (size_t)y * Wout * 4;
-                for (int x = 0; x < Wout; x++)
-                    memcpy(drow + (size_t)x * 4, srow + (size_t)(x / sx) * 4, 4);
-            }
-            free(px);
-            px = sp;
-        } else {
-            Wout = W; Hout = H;                 /* out of memory: write raw */
-        }
-    }
-
-    if (u->name[0]) {                           /* superseded smaller union */
-        char old[640];
-        snprintf(old, sizeof old, "%s/%s", dir, u->name);
-        remove(old);
-    }
-    snprintf(u->name, sizeof u->name, "%s-%016llx-%dx%d+%dx%d-%016llx-%dbpp.png",
-             tp_cat_slug(category),
-             (unsigned long long)id->thash, u->bx, u->by, u->bw, u->bh,
-             (unsigned long long)id->phash, id->bpp);
-    char path[740];
-    snprintf(path, sizeof path, "%s/%s", dir, u->name);
-    (void)openpete_write_png_rgba(path, px, Wout, Hout);
-    free(px);
+    dump_lock();
+    tp_dump_draw_locked(id, dir, tpage_x, tpage_y, clut_x, clut_y, u0, v0, category, sx, sy);
+    dump_unlock();
 }
 
 void texture_pack_debug_dump(void)

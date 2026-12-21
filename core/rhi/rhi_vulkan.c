@@ -34,6 +34,7 @@
 #include "rhi_pipe_census.h"
 #include "rhi_pcache_file.h"
 #include "../include/openpete_thread_roles.h"
+#include "../include/openpete_present_grace.h"
 
 /* Acquire budget, and the back-off after one expiry.
  *
@@ -75,19 +76,33 @@
 #ifndef RHI_STAGE_RING
 #define RHI_STAGE_RING 3
 #endif
-/* Bound for the waits a dedicated present thread makes on a slot fence. Long
- * enough for a swapchain rebuild plus the slowest display's refresh (a 60 Hz
- * panel under FIFO with the queue full is ~50 ms of legitimate waiting);
- * short enough that a dead compositor returns control. */
+/* Bound for the waits a dedicated present thread makes on a slot fence, and
+ * for every presenter's wait on the fence of the submission that last used
+ * an acquired swapchain image. Long enough for a swapchain rebuild plus the
+ * slowest display's refresh (a 60 Hz panel under FIFO with the queue full is
+ * ~50 ms of legitimate waiting) and for the slowest legitimate GPU render;
+ * short enough that a dead compositor or a hung device returns control. The
+ * image-fence wait takes this bound on the inline presenter too: an expiry
+ * there forces a rebuild, whose vkDeviceWaitIdle waits out the same
+ * submission without a bound, so a shorter bound parks the caller longer,
+ * not shorter, and drops the present. */
 #ifndef RHI_BLOCKING_FENCE_TIMEOUT_NS
 #define RHI_BLOCKING_FENCE_TIMEOUT_NS (500ull * 1000ull * 1000ull)
 #endif
-/* Bound on the wait for the fence of the submission that last used an
- * acquired swapchain image. By then the slot poll has passed, so the fence is
- * normally signalled; the bound keeps a driver hiccup from parking the
- * presenting thread indefinitely. */
-#ifndef RHI_IMAGE_FENCE_TIMEOUT_NS
-#define RHI_IMAGE_FENCE_TIMEOUT_NS (32ull * 1000ull * 1000ull)   /* 32 ms */
+/* Longest the inline presenter waits, before it acquires, for a submission
+ * that still renders to a swapchain image the next acquire may return
+ * (image_owners_retired), when the grace cannot be derived from the host
+ * loop's limit (image_fence_grace): a present outside the loop's present
+ * phase, or before the post-grace cost is measured. Past it the present is
+ * refused and the sim goes on. A quarter of the 33.4 ms tick. */
+#ifndef RHI_IMAGE_FENCE_GRACE_NS
+#define RHI_IMAGE_FENCE_GRACE_NS (8ull * 1000ull * 1000ull)   /* 8 ms */
+#endif
+/* Largest derived grace. The limit is at most a tick ahead, so this binds
+ * only on a limit the host loop got wrong; it stays under the pacer's slip
+ * clamp of 4 sim periods (~67 ms). */
+#ifndef RHI_IMAGE_FENCE_GRACE_MAX_NS
+#define RHI_IMAGE_FENCE_GRACE_MAX_NS (40ull * 1000ull * 1000ull)  /* 40 ms */
 #endif
 /* Hard cap on the derived budget: an expiry must never be able to become a
  * reported sim slip (the pacer clamps at 4 sim periods, ~67 ms). */
@@ -375,6 +390,11 @@ static VkResult fence_result(VkResult r, const char *where)
 _Static_assert(RHI_RT_FORMAT == VK_FORMAT_B8G8R8A8_UNORM ||
                RHI_RT_FORMAT == VK_FORMAT_R8G8B8A8_UNORM,
                "color readbacks and their swizzle assume 4-byte BGRA or RGBA texels");
+/* The sRGB format of RHI_RT_FORMAT's compatibility class: a view of it over
+ * a render target's image decodes each texel to linear light on fetch. Both
+ * candidates are in the spec's mandatory set for sampled images. */
+#define RHI_RT_FORMAT_SRGB (RHI_RT_FORMAT == VK_FORMAT_B8G8R8A8_UNORM ? VK_FORMAT_B8G8R8A8_SRGB \
+                                                                       : VK_FORMAT_R8G8B8A8_SRGB)
 
 /* Descriptor pools a device may create; each holds RHI_DESC_POOL_SETS sets
  * (4096 sampler and 64 dynamic-UBO descriptors). */
@@ -695,6 +715,32 @@ struct rhi_device {
      * cannot tell them apart cannot tell a display running at half rate from
      * one running at full rate. */
     uint64_t acquire_sheds;
+    /* The swapchain has handed back an image whose last submission was still
+     * executing (acquire_image found its owner fence unsignalled). Cleared
+     * when a swapchain is created. While set, the inline presenter refuses a
+     * present whose image could still be rendering before it acquires
+     * (image_owners_retired). */
+    bool     sc_recycles_busy;
+    /* The instant, on the rhi_set_clock clock, by which an inline present
+     * must return so the next tick starts on time (rhi_set_present_limit);
+     * 0 = none. One thread: the host loop writes it on the sim thread, and
+     * only the inline presenter, which runs there, reads it. */
+    int64_t  present_limit_ns;
+    /* Cost of an inline present after its grace: the acquire, the
+     * recording, the submit and the queue present (image_fence_grace).
+     * grace_tail_t0 is the grace's end on the present in progress, 0 when
+     * that present is not measured. */
+    op_present_tail_t grace_tail;
+    int64_t  grace_tail_t0;
+    /* image_owners_retired on a busy image: checks, those on the derived
+     * grace, those whose derived grace was 0, the derived grace offered and
+     * the time waited, in ns (rhi_grace_report). */
+    uint64_t grace_checks, grace_derived, grace_zero;
+    uint64_t grace_offered_ns, grace_waited_ns;
+    /* OPENPETE_PRESENT_GRACE_MS in ns, -1 to derive (grace_override_ns);
+     * grace_override_read: the variable has been parsed. */
+    int64_t  grace_override_ns;
+    bool     grace_override_read;
     /* fence_sheds and acquire_sheds at the last rhi_take_sheds. */
     uint64_t fence_sheds_taken, acquire_sheds_taken;
     /* OPENPETE_ACQUIRE_FAULT window and period in ns (acquire_fault); 0 =
@@ -1185,6 +1231,12 @@ struct rhi_texture {
     VkImageView     view;
     VkDescriptorSet set;       /* points at (view, dev->vram_sampler) */
     VkDescriptorPool set_pool, depth_set_pool;   /* pools set and depth_set came from */
+    /* rhi_create_render_target_srgb_view: an RHI_RT_FORMAT_SRGB view of the
+     * colour image and its set (srgb_view, dev->vram_sampler), bound by
+     * rhi_bind_vram2_srgb. NULL on every other texture. */
+    VkImageView     srgb_view;
+    VkDescriptorSet srgb_set;
+    VkDescriptorPool srgb_set_pool;
     bool            uploadable; /* a sampled image (create_sampled_image), not a render target */
     /* Created while a frame was recording: the UNDEFINED -> SHADER_READ_ONLY
      * transition is recorded into that frame's command buffer before its
@@ -2480,6 +2532,7 @@ static VkResult create_swapchain(rhi_device *dev, VkSwapchainKHR old)
 
     for (uint32_t i = 0; i < RHI_MAX_SC_IMAGES; i++)
         dev->images_in_flight[i] = VK_NULL_HANDLE;
+    dev->sc_recycles_busy = false;   /* relearned per swapchain (acquire_image) */
 
     /* Budget = 1.5 refresh periods, clamped to [RHI_ACQUIRE_BUDGET_MIN_NS,
      * RHI_ACQUIRE_BUDGET_MAX_NS] and RHI_ACQUIRE_TIMEOUT_NS when the refresh
@@ -5002,15 +5055,142 @@ static int acquire_fault(rhi_device *dev, Uint64 budget)
     return 1;
 }
 
+/** @brief Set sc_recycles_busy, once per swapchain, when the acquired image's owner fence has not signalled.
+ *
+ * Whether vkAcquireNextImageKHR returns an image whose last submission still
+ * executes is the driver's presentation model (an image released once its
+ * present is queued, as against once it has been displayed), so it is
+ * learned from the first occurrence on each swapchain and logged then.
+ * @param dev Windowed device.
+ * @param owner The acquired image's owner fence. */
+static void note_busy_recycle(rhi_device *dev, VkFence owner)
+{
+    if (dev->sc_recycles_busy || dev->headless) return;
+    if (fence_result(vkGetFenceStatus(dev->device, owner), "image fence poll") != VK_NOT_READY) return;
+    dev->sc_recycles_busy = true;
+    RHI_LOG("swapchain returned an image its last submission still renders to: "
+            "the inline presenter refuses such a present before acquiring\n");
+}
+
+void rhi_set_present_limit(rhi_device *dev, int64_t limit_ns)
+{
+    if (dev) dev->present_limit_ns = limit_ns;
+}
+
+/** @brief Read OPENPETE_PRESENT_GRACE_MS once per device: a constant pre-acquire grace that replaces the derived one.
+ *
+ * A harness A/B: 8 reproduces the constant grace the derivation replaced.
+ * Unset, empty or negative derives the grace.
+ * @param dev Device that caches the value.
+ * @return The grace in ns, or -1 to derive it. */
+static int64_t grace_override_ns(rhi_device *dev)
+{
+    if (!dev->grace_override_read) {
+        dev->grace_override_read = true;
+        const char *e = rhi_env("OPENPETE_PRESENT_GRACE_MS");
+        const double ms = (e && *e) ? strtod(e, NULL) : -1.0;
+        dev->grace_override_ns = ms >= 0.0 ? (int64_t)(ms * 1e6) : -1;
+        if (ms >= 0.0) RHI_LOG("OPENPETE_PRESENT_GRACE_MS: pre-acquire grace fixed at %.3f ms\n", ms);
+    }
+    return dev->grace_override_ns;
+}
+
+/** @brief Return the inline presenter's pre-acquire grace for the present in progress, and count it.
+ *
+ * op_present_grace_ns on the host loop's published limit
+ * (rhi_set_present_limit), the rhi_set_clock time and the measured
+ * post-grace cost (grace_tail): the longest wait after which the present
+ * still returns before the limit. RHI_IMAGE_FENCE_GRACE_NS where that
+ * cannot be derived; OPENPETE_PRESENT_GRACE_MS overrides both.
+ * @param dev Windowed device with a busy swapchain image.
+ * @return The grace in ns. */
+static Uint64 image_fence_grace(rhi_device *dev)
+{
+    dev->grace_checks++;
+    const int64_t forced = grace_override_ns(dev);
+    if (forced >= 0) return (Uint64)forced;
+    const int64_t now = boot_now();
+    const int64_t limit = dev->present_limit_ns;
+    const int64_t g = op_present_grace_ns(now, limit, &dev->grace_tail,
+                                          (int64_t)RHI_IMAGE_FENCE_GRACE_NS,
+                                          (int64_t)RHI_IMAGE_FENCE_GRACE_MAX_NS);
+    if (op_present_grace_derived(now, limit, &dev->grace_tail)) {
+        dev->grace_derived++;
+        dev->grace_offered_ns += (uint64_t)g;
+        if (g == 0) dev->grace_zero++;
+    }
+    return (Uint64)g;
+}
+
+/** @brief Return whether no swapchain image is owned by a submission still executing, waiting up to the present's grace for one that is.
+ *
+ * The inline presenter's check before vkAcquireNextImageKHR on a swapchain
+ * that hands back images still being rendered to (sc_recycles_busy). The
+ * index the acquire returns cannot be known before it, and the acquire
+ * consumes its semaphore, after which only a completed present or a rebuild
+ * releases it; refusing here consumes nothing. Every distinct unsignalled
+ * owner fence is waited together for at most the grace (image_fence_grace;
+ * a grace of 0 polls). A refusal counts in fence_sheds.
+ * @param dev Windowed device.
+ * @return true when every owner has retired. */
+static bool image_owners_retired(rhi_device *dev)
+{
+    VkFence busy[RHI_MAX_SC_IMAGES];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < dev->sc_count && i < RHI_MAX_SC_IMAGES; i++) {
+        const VkFence f = dev->images_in_flight[i];
+        bool listed = f == VK_NULL_HANDLE;
+        for (uint32_t j = 0; j < n && !listed; j++) listed = busy[j] == f;
+        if (!listed && fence_result(vkGetFenceStatus(dev->device, f), "image fence poll") != VK_SUCCESS)
+            busy[n++] = f;
+    }
+    if (n == 0) return true;
+    const Uint64 grace = image_fence_grace(dev);
+    const Uint64 t0 = SDL_GetTicksNS();
+    const VkResult w = fence_result(vkWaitForFences(dev->device, n, busy, VK_TRUE, grace),
+                                    "image fence grace");
+    dev->grace_waited_ns += SDL_GetTicksNS() - t0;
+    rhi_note_stall_phase("image-fence-grace", RHI_BLOCK_IMAGE_FENCE, t0);
+    if (w == VK_SUCCESS) return true;
+    dev->fence_sheds++;
+    return false;
+}
+
+/** @brief Fold the queued present's post-grace span into grace_tail when frame_image_step stamped its start.
+ * @param dev Device whose present was just queued. */
+static void grace_tail_close(rhi_device *dev)
+{
+    if (!dev->grace_tail_t0) return;
+    op_present_tail_learn(&dev->grace_tail, boot_now() - dev->grace_tail_t0);
+    dev->grace_tail_t0 = 0;
+}
+
+int rhi_grace_report(const rhi_device *dev, char *buf, size_t cap)
+{
+    if (!dev || !cap) return 0;
+    const double offered = dev->grace_derived
+        ? (double)dev->grace_offered_ns / (double)dev->grace_derived / 1e6 : 0.0;
+    return snprintf(buf, cap,
+                    "pre-acquire grace: %llu busy check(s), %llu derived (mean %.2f ms "
+                    "offered, %llu at 0), %.1f ms waited; post-grace cost %.2f ms (%d measured)%s",
+                    (unsigned long long)dev->grace_checks,
+                    (unsigned long long)dev->grace_derived, offered,
+                    (unsigned long long)dev->grace_zero,
+                    (double)dev->grace_waited_ns / 1e6,
+                    (double)dev->grace_tail.ema / 1e6, dev->grace_tail.n,
+                    dev->grace_override_ns >= 0 && dev->grace_override_read
+                        ? "; fixed by OPENPETE_PRESENT_GRACE_MS" : "");
+}
+
 /** @brief Acquire a swapchain image signalling `sem`, then wait for the submission that last used that image.
  *
  * The acquire waits up to dev->acquire_budget_ns (RHI_ACQUIRE_TIMEOUT_NS when
  * 0), and not at all in capture mode. A timeout counts in acquire_timeouts and acquire_sheds and, unless
  * present_blocking is set, opens the acquire back-off window. OUT_OF_DATE
  * sets needs_recreate; DEVICE_LOST signals device loss. After a successful
- * acquire, the fence of the submission still using the image is waited with
- * a bound (unbounded headless and in capture mode, where it is GPU work and
- * not the display); a timed-out wait sets needs_recreate, since
+ * acquire, the fence of the submission still using the image is waited up to
+ * RHI_BLOCKING_FENCE_TIMEOUT_NS (unbounded headless and in capture mode); a
+ * timed-out wait sets needs_recreate, since
  * the acquire semaphore is already consumed and only a rebuild resets it. On
  * success the image's owner becomes `*owner_fence`.
  * @param dev Device whose swapchain is acquired from; image_index is written.
@@ -5058,14 +5238,18 @@ static int acquire_image(rhi_device *dev, VkSemaphore sem, VkFence *owner_fence)
             /* Bounded, and counted in RHI_BLOCK_IMAGE_FENCE. Not skippable:
              * acquire has already consumed img_avail by this point, and
              * returning here would leave that semaphore signalled with nothing
-             * to wait on it. It is almost always already signalled once the
-             * slot poll has passed, so the bound is a backstop. */
+             * to wait on it. The slot poll retired only this slot's previous
+             * submission; the image can belong to the newer one, so on a GPU
+             * slower than the present rate this waits out the rest of that
+             * render. The bound is the hang backstop, not a frame budget.
+             * After the first such image the inline presenter refuses the
+             * present before acquiring instead (image_owners_retired). */
+            note_busy_recycle(dev, dev->images_in_flight[dev->image_index]);
             Uint64 iif_t0 = SDL_GetTicksNS();
             VkResult iw = fence_result(
                 vkWaitForFences(dev->device, 1, &dev->images_in_flight[dev->image_index],
                                 VK_TRUE, (dev->headless || dev->capture_mode) ? UINT64_MAX
-                                       : dev->present_blocking ? RHI_BLOCKING_FENCE_TIMEOUT_NS
-                                       : RHI_IMAGE_FENCE_TIMEOUT_NS),
+                                       : RHI_BLOCKING_FENCE_TIMEOUT_NS),
                 "image fence wait");
             rhi_note_stall_phase("image-fence", RHI_BLOCK_IMAGE_FENCE, iif_t0);
             if (iw != VK_SUCCESS) {
@@ -5266,7 +5450,12 @@ static bool slot_fence_retired(rhi_device *dev, bool bounded)
  * Headless acquires nothing. Inside the back-off window opened by a failed
  * acquire (inline presenter only) the present is skipped without blocking
  * and counted in acquire_sheds, so a compositor that is not handing out
- * images cannot pace the sim. Outside capture mode a refused acquire or an
+ * images cannot pace the sim. On a swapchain that returns images still being
+ * rendered to (sc_recycles_busy), the inline presenter outside capture mode
+ * also refuses the frame before acquiring while a swapchain image's owner
+ * submission has not retired within the present's grace
+ * (image_owners_retired), and an acquired inline present stamps the grace's
+ * end for the post-grace cost. Outside capture mode a refused acquire or an
  * open back-off refuses the frame; in capture mode the frame still begins,
  * unacquired, and renders into off_image for the readback.
  * @param dev Device beginning a frame; frame_acquired is written.
@@ -5275,6 +5464,7 @@ static bool slot_fence_retired(rhi_device *dev, bool bounded)
 static bool frame_image_step(rhi_device *dev, bool acquire)
 {
     dev->frame_acquired = false;
+    dev->grace_tail_t0 = 0;
     if (dev->headless) return true;
     if (!dev->present_blocking && dev->acquire_backoff_until_ns) {
         if (SDL_GetTicksNS() < dev->acquire_backoff_until_ns) {
@@ -5284,6 +5474,16 @@ static bool frame_image_step(rhi_device *dev, bool acquire)
         dev->acquire_backoff_until_ns = 0;
     }
     if (!acquire) return true;
+    /* The inline presenter runs on the sim's thread: on a swapchain that
+     * returns images still being rendered to, a GPU slower than the present
+     * rate would otherwise park it in acquire_image's image-fence wait. */
+    const bool inline_presenter = !dev->present_blocking && !dev->capture_mode;
+    if (inline_presenter && dev->sc_recycles_busy && !image_owners_retired(dev))
+        return false;
+    /* The post-grace cost the next grace is derived from runs from here to
+     * rhi_end_frame's return (grace_tail), on every inline present, so the
+     * estimate is warm before the first busy image. */
+    const int64_t grace_end = inline_presenter ? boot_now() : 0;
     /* Bounded, not UINT64_MAX. Under FIFO this normally returns within a
      * vblank, but Windows stops handing out images for the whole of a live
      * resize (the modal loop inside DefWindowProc). An unbounded wait here
@@ -5291,6 +5491,7 @@ static bool frame_image_step(rhi_device *dev, bool acquire)
      * Timing out lets the caller skip the present and keep ticking. */
     dev->frame_acquired = acquire_image(dev, dev->img_avail[dev->frame],
                                         &dev->in_flight[dev->frame]) != 0;
+    if (dev->frame_acquired) dev->grace_tail_t0 = grace_end;
     return dev->frame_acquired || (dev->capture_mode && !s_device_lost);
 }
 
@@ -5718,6 +5919,7 @@ void rhi_end_frame(rhi_device *dev)
     dev->frame = (dev->frame + 1) % RHI_FRAMES_IN_FLIGHT;
     dev->frame_active = false;
     boot_frame_submitted();
+    grace_tail_close(dev);
 }
 
 bool rhi_begin_frame(rhi_device *dev) { return begin_frame_impl(dev, true); }
@@ -6665,29 +6867,84 @@ static void rt_kind_of(const rhi_device *dev, bool depth_sampleable, bool u32,
     *pass = dev->rt_u32_rp;
 }
 
-/** @brief Give a render target its colour sampling set (its view with the shared sampler), so it binds like any texture; a u32 target is read back, never sampled, and gets none.
+/** @brief Allocate a sampling set holding one colour view with the shared sampler at binding 0.
  *
  * @param dev Device.
- * @param t The target, its view made.
- * @param u32 Whether the colour format is R32G32B32A32_UINT.
+ * @param view The colour view.
+ * @param set Receives the set.
+ * @param pool Receives the pool the set came from.
  * @return false when the set could not be allocated. */
-static bool rt_color_set(rhi_device *dev, rhi_texture *t, bool u32)
+static bool rt_view_set(rhi_device *dev, VkImageView view, VkDescriptorSet *set, VkDescriptorPool *pool)
 {
-    if (u32) return true;
-    if (!desc_alloc(dev, dev->vram_set_layout, &t->set, &t->set_pool)) {
+    if (!desc_alloc(dev, dev->vram_set_layout, set, pool)) {
         RHI_LOG("rt descriptor set allocation failed\n");
         return false;
     }
     VkDescriptorImageInfo dii = {
-        .sampler = dev->vram_sampler, .imageView = t->view,
+        .sampler = dev->vram_sampler, .imageView = view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
     VkWriteDescriptorSet w = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = t->set, .dstBinding = 0,
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = *set, .dstBinding = 0,
         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &dii,
     };
     vkUpdateDescriptorSets(dev->device, 1, &w, 0, NULL);
     return true;
+}
+
+/** @brief Give a render target its colour sampling set (its view with the shared sampler), so it binds like any texture; a u32 target is read back, never sampled, and gets none.
+ *
+ * With @p srgb the target also gets an RHI_RT_FORMAT_SRGB view of its
+ * colour image and a set for it (srgb_view, srgb_set); the image must have
+ * been created format-mutable (rt_srgb_mutable).
+ * @param dev Device.
+ * @param t The target, its view made.
+ * @param u32 Whether the colour format is R32G32B32A32_UINT.
+ * @param srgb Whether to make the sRGB view and its set.
+ * @return false when a view or a set could not be made. */
+static bool rt_color_set(rhi_device *dev, rhi_texture *t, bool u32, bool srgb)
+{
+    if (u32) return true;
+    if (!rt_view_set(dev, t->view, &t->set, &t->set_pool)) return false;
+    if (!srgb) return true;
+    VkImageViewCreateInfo vci = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = t->image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = RHI_RT_FORMAT_SRGB,
+        .subresourceRange = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 },
+    };
+    if (vkCreateImageView(dev->device, &vci, NULL, &t->srgb_view) != VK_SUCCESS) {
+        RHI_LOG("rt sRGB vkCreateImageView failed\n");
+        return false;
+    }
+    return rt_view_set(dev, t->srgb_view, &t->srgb_set, &t->srgb_set_pool);
+}
+
+/** @brief Make a render target's colour image format-mutable between RHI_RT_FORMAT and RHI_RT_FORMAT_SRGB when @p srgb is set.
+ *
+ * On a Vulkan 1.2 device the image also lists the two formats
+ * (VkImageFormatListCreateInfo), which lets a driver keep its lossless
+ * colour compression on a mutable image; a device below 1.2 gets the
+ * mutable flag alone.
+ * @param dev Device.
+ * @param srgb Whether the target gets an sRGB view.
+ * @param ici The image create info; flags and pNext are extended.
+ * @param fl Storage for the format list, alive until the image is created.
+ * @param fmts Storage for the two formats, alive until the image is created. */
+static void rt_srgb_mutable(const rhi_device *dev, bool srgb, VkImageCreateInfo *ici,
+                            VkImageFormatListCreateInfo *fl, VkFormat fmts[2])
+{
+    if (!srgb) return;
+    ici->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(dev->phys, &props);
+    if (props.apiVersion < VK_API_VERSION_1_2) return;
+    fmts[0] = RHI_RT_FORMAT;
+    fmts[1] = RHI_RT_FORMAT_SRGB;
+    *fl = (VkImageFormatListCreateInfo){
+        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, .pNext = ici->pNext,
+        .viewFormatCount = 2, .pViewFormats = fmts,
+    };
+    ici->pNext = fl;
 }
 
 /** @brief Create a render target: a color image of the offscreen format, a depth-stencil attachment, a framebuffer and a sampling descriptor set.
@@ -6696,16 +6953,19 @@ static bool rt_color_set(rhi_device *dev, rhi_texture *t, bool u32)
  * set and renders through rt_ds_rp; a depth-readable one's depth image is
  * a transfer source. A u32 target's colour image is R32G32B32A32_UINT
  * (16 bytes per texel), renders through rt_u32_rp and has no sampling set.
+ * An srgb target's colour image is format-mutable and carries a second,
+ * RHI_RT_FORMAT_SRGB sampling view and set.
  * @param dev Device.
  * @param width Width in pixels.
  * @param height Height in pixels.
  * @param depth_sampleable Whether the depth is sampled.
  * @param depth_readable Whether the depth is read back.
  * @param u32 Whether the colour format is R32G32B32A32_UINT.
+ * @param srgb Whether the colour image gets an sRGB view (never with u32).
  * @return The target, or NULL when any step fails (partial resources are destroyed). */
 static rhi_texture *create_render_target_impl(rhi_device *dev, uint32_t width,
                                               uint32_t height, bool depth_sampleable,
-                                              bool depth_readable, bool u32)
+                                              bool depth_readable, bool u32, bool srgb)
 {
     if (depth_sampleable) {
         /* SAMPLED_IMAGE is not in the spec's REQUIRED feature set for the
@@ -6743,6 +7003,9 @@ static rhi_texture *create_render_target_impl(rhi_device *dev, uint32_t width,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
+    VkImageFormatListCreateInfo fmt_list;
+    VkFormat view_fmts[2];
+    rt_srgb_mutable(dev, srgb, &ici, &fmt_list, view_fmts);
     if (vkCreateImage(dev->device, &ici, NULL, &t->image) != VK_SUCCESS) {
         RHI_LOG("rt vkCreateImage failed\n"); goto fail;
     }
@@ -6835,7 +7098,7 @@ static rhi_texture *create_render_target_impl(rhi_device *dev, uint32_t width,
         vkUpdateDescriptorSets(dev->device, 1, &dw, 0, NULL);
     }
 
-    if (!rt_color_set(dev, t, u32)) goto fail;
+    if (!rt_color_set(dev, t, u32, srgb)) goto fail;
 
     /* Valid sampling layout before the first render (defensive). */
     VkCommandBuffer cb = one_shot_begin(dev);
@@ -6873,26 +7136,31 @@ fail:
 
 rhi_texture *rhi_create_render_target(rhi_device *dev, uint32_t width, uint32_t height)
 {
-    return create_render_target_impl(dev, width, height, false, false, false);
+    return create_render_target_impl(dev, width, height, false, false, false, false);
+}
+
+rhi_texture *rhi_create_render_target_srgb_view(rhi_device *dev, uint32_t width, uint32_t height)
+{
+    return create_render_target_impl(dev, width, height, false, false, false, true);
 }
 
 rhi_texture *rhi_create_render_target_format(rhi_device *dev, uint32_t width, uint32_t height,
                                              rhi_color_format fmt)
 {
     return create_render_target_impl(dev, width, height, false, false,
-                                     fmt == RHI_COLOR_FORMAT_RGBA32_UINT);
+                                     fmt == RHI_COLOR_FORMAT_RGBA32_UINT, false);
 }
 
 rhi_texture *rhi_create_render_target_depth_sampled(rhi_device *dev,
                                                     uint32_t width, uint32_t height)
 {
-    return create_render_target_impl(dev, width, height, true, false, false);
+    return create_render_target_impl(dev, width, height, true, false, false, false);
 }
 
 rhi_texture *rhi_create_render_target_depth_readable(rhi_device *dev,
                                                      uint32_t width, uint32_t height)
 {
-    return create_render_target_impl(dev, width, height, true, true, false);
+    return create_render_target_impl(dev, width, height, true, true, false, false);
 }
 
 void rhi_bind_depth_sampler(rhi_device *dev, rhi_texture *rt, uint32_t set)
@@ -8107,6 +8375,7 @@ void rhi_destroy_texture(rhi_device *dev, rhi_texture *tex)
         s_census.tex_dev_bytes -= tex->census_dev_bytes;
     }
     if (tex->set)       vkFreeDescriptorSets(dev->device, tex->set_pool, 1, &tex->set);
+    if (tex->srgb_set)  vkFreeDescriptorSets(dev->device, tex->srgb_set_pool, 1, &tex->srgb_set);
     if (tex->depth_set) vkFreeDescriptorSets(dev->device, tex->depth_set_pool, 1, &tex->depth_set);
     for (int i = 0; i < RHI_TEX_STORE_SETS; i++)
         if (tex->store_set[i]) vkFreeDescriptorSets(dev->device, tex->store_pool[i], 1, &tex->store_set[i]);
@@ -8115,6 +8384,7 @@ void rhi_destroy_texture(rhi_device *dev, rhi_texture *tex)
         for (rhi_texture **pp = &dev->init_head; *pp; pp = &(*pp)->init_next)
             if (*pp == tex) { *pp = tex->init_next; break; }
     if (tex->view)    vkDestroyImageView(dev->device, tex->view, NULL);
+    if (tex->srgb_view) vkDestroyImageView(dev->device, tex->srgb_view, NULL);
     if (tex->image)   vkDestroyImage(dev->device, tex->image, NULL);
     if (tex->mem)     vkFreeMemory(dev->device, tex->mem, NULL);
     /* Render-target extras. */
@@ -8411,6 +8681,13 @@ static bool pipeline_wire_view(const rhi_pipeline_desc *desc, bool wireframe)
  * like the others. */
 static VkBool32 s_fs_moby_truescope = VK_TRUE;
 void rhi_set_moby_truescope(int on) { variant_store(&s_fs_moby_truescope, on ? VK_TRUE : VK_FALSE); }
+
+/* Fragment-stage specialization constant 10 (`OP_TEX_FILTER`,
+ * psx_filter.glsl): the texel filter of the 3D colour stages, an
+ * RHI_TEX_FILTER_* value. Changed only through a rebuild request
+ * (variant_show); the untextured and wireframe views receive 0
+ * (pipe_variant_view). */
+static _Atomic uint8_t s_tex_filter = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by the rebuild swap, read by job and walk setup */
 
 /* Fragment-stage specialization constant 4 (`SLOT_CONTEST`): the key
  * contest compares 128-world ordering-table slot indices instead of world
@@ -8784,8 +9061,10 @@ static VkRenderPass pipe_render_pass(const rhi_device *dev, const rhi_pipeline_d
  * A pipeline the wireframe view selects (pipeline_wire_view) rasterizes as
  * lines when the device has fillModeNonSolid and bakes NOTEX on, so its
  * edges carry the gouraud vertex colour; NOTEX is otherwise the variant's.
- * A constant no stage of the pipeline declares is not handed over and reads
- * 0 here. Reads only the arguments and device fields fixed at device
+ * The texel filter is the variant's on a textured view and nearest on the
+ * untextured and wireframe views, so those views do not multiply by the
+ * filter count. A constant no stage of the pipeline declares is not handed
+ * over and reads 0 here. Reads only the arguments and device fields fixed at device
  * creation, so any thread may call it.
  * @param dev Device the pipeline lives on.
  * @param d Its description.
@@ -8801,6 +9080,7 @@ static void pipe_variant_view(const rhi_device *dev, const rhi_pipeline_desc *d,
     const uint32_t c[6] = { dev->depth_rev[d->depth_class], var.affine,
                             (var.notex || w) ? 1u : 0u, var.truescope, slot_contest,
                             (uint32_t)d->texel_stp_select };
+    const uint32_t filter = (var.notex || w) ? (uint32_t)RHI_TEX_FILTER_NEAREST : var.filter;
     *v = (rhi_pc_variant){
         .desc_hash = info->desc_hash, .vs_hash = info->vs_hash, .fs_hash = info->fs_hash,
         .declared = info->vs_ids | info->fs_ids,
@@ -8809,6 +9089,7 @@ static void pipe_variant_view(const rhi_device *dev, const rhi_pipeline_desc *d,
         .render_pass = (uint64_t)(uintptr_t)pipe_render_pass(dev, d),
     };
     for (int i = 0; i < 6; i++) v->consts[i] = ((v->declared >> i) & 1u) ? c[i] : 0u;
+    v->filter = ((v->declared >> RHI_SPEC_TEX_FILTER) & 1u) ? filter : 0u;
 }
 
 rhi_pipe_variant rhi_pipe_variant_current(void)
@@ -8816,7 +9097,8 @@ rhi_pipe_variant rhi_pipe_variant_current(void)
     return (rhi_pipe_variant){ .affine = s_vs_affine_uv != VK_FALSE,
                                .notex = s_fs_notex != VK_FALSE,
                                .wireframe = s_wireframe,
-                               .truescope = s_fs_moby_truescope != VK_FALSE };
+                               .truescope = s_fs_moby_truescope != VK_FALSE,
+                               .filter = s_tex_filter };
 }
 
 uint32_t rhi_pipe_variant_epoch(void) { return atomic_load(&s_variant_epoch); }
@@ -8857,7 +9139,7 @@ static const bool k_pipe_views[6][3] = {
 #define PIPE_WALK_VIEWS 2
 _Static_assert(PIPE_WALK_VIEWS * RHI_AHEAD_GROUPS == AHEAD_RANKS, "a rank per walked view and group");
 
-/** @brief Return a reachable view as a variant, MOBY_TRUESCOPE at its current value.
+/** @brief Return a reachable view as a variant, MOBY_TRUESCOPE and the texel filter at their current values.
  *
  * @param view Index into k_pipe_views.
  * @return The variant. */
@@ -8865,7 +9147,8 @@ static rhi_pipe_variant pipe_view_variant(int view)
 {
     return (rhi_pipe_variant){ .affine = k_pipe_views[view][0], .notex = k_pipe_views[view][1],
                                .wireframe = k_pipe_views[view][2],
-                               .truescope = s_fs_moby_truescope != VK_FALSE };
+                               .truescope = s_fs_moby_truescope != VK_FALSE,
+                               .filter = s_tex_filter };
 }
 
 /** @brief Add a new pipeline base and its six reachable variant create infos to the census row.
@@ -8886,8 +9169,8 @@ static void census_add_base(const rhi_device *dev, const rhi_pipeline *p)
 /* One stage's specialization info: an entry and a packed value for each
  * constant the stage declares, and nothing for the rest. */
 typedef struct {
-    VkSpecializationMapEntry e[10];
-    VkBool32                 d[10];
+    VkSpecializationMapEntry e[RHI_SPEC_TEX_FILTER + 1];
+    VkBool32                 d[RHI_SPEC_TEX_FILTER + 1];
     VkSpecializationInfo     info;
 } stage_spec;
 
@@ -8980,25 +9263,46 @@ int32_t rhi_terrain_gpu_tint(void)
     return v;
 }
 
-/* The process-wide specialization constants, ids 6 up (OP_SRC_TINT,
+/* The process-wide specialization constants, ids 6-9 (OP_SRC_TINT,
  * OP_KEY_TIER_ORDER, OP_KEY_BLEND_CENSUS, TER_TINT): each one value for
- * every pipeline, read once per process. */
+ * every pipeline, read once per process. Id 10, the texel filter, is a
+ * per-view constant again. */
 static int32_t (*const k_proc_spec[])(void) = {
     rhi_terrain_source_tint, key_tier_order, key_blend_census, rhi_terrain_gpu_tint,
 };
-enum { PROC_SPEC_FIRST = 6, SPEC_IDS = PROC_SPEC_FIRST + (int)(sizeof k_proc_spec / sizeof k_proc_spec[0]) };
+enum {
+    PROC_SPEC_FIRST = 6,
+    PROC_SPECS = (int)(sizeof k_proc_spec / sizeof k_proc_spec[0]),
+    SPEC_IDS = RHI_SPEC_TEX_FILTER + 1
+};
+_Static_assert(PROC_SPEC_FIRST + PROC_SPECS == RHI_SPEC_TEX_FILTER,
+               "the process-wide ids end where the texel filter's id begins");
+
+/** @brief Return the value a stage receives for one specialization constant id.
+ *
+ * Ids 0-5 take the variant view's constants, RHI_SPEC_TEX_FILTER its texel
+ * filter, ids 6-9 the k_proc_spec getters': 6 (OP_SRC_TINT)
+ * rhi_terrain_source_tint(), 7 (OP_KEY_TIER_ORDER) key_tier_order(), 8
+ * (OP_KEY_BLEND_CENSUS) key_blend_census() and 9 (TER_TINT)
+ * rhi_terrain_gpu_tint().
+ * @param id The constant id, below SPEC_IDS.
+ * @param var The variant view (pipe_variant_view).
+ * @return The value. */
+static uint32_t spec_value(uint32_t id, const rhi_pc_variant *var)
+{
+    if (id < PROC_SPEC_FIRST) return var->consts[id];
+    if (id == RHI_SPEC_TEX_FILTER) return var->filter;
+    return (uint32_t)k_proc_spec[id - PROC_SPEC_FIRST]();
+}
 
 /** @brief Fill a stage's specialization info with only the constants it declares.
  *
- * Ids 0-5 take the variant's values, ids 6 up the k_proc_spec getters':
- * 6 (OP_SRC_TINT) rhi_terrain_source_tint(), 7 (OP_KEY_TIER_ORDER)
- * key_tier_order(), 8 (OP_KEY_BLEND_CENSUS) key_blend_census() and 9
- * (TER_TINT) rhi_terrain_gpu_tint().
+ * Each declared id takes spec_value's value.
  * @param s Storage.
  * @param ids The stage's declared constant ids (bit i = constant_id i).
- * @param c The six variant constant values.
+ * @param var The variant view (pipe_variant_view).
  * @return The info, or NULL when the stage declares none. */
-static const VkSpecializationInfo *stage_spec_fill(stage_spec *s, uint32_t ids, const uint32_t c[6])
+static const VkSpecializationInfo *stage_spec_fill(stage_spec *s, uint32_t ids, const rhi_pc_variant *var)
 {
     _Static_assert(SPEC_IDS <= (int)(sizeof s->e / sizeof s->e[0]), "stage_spec holds every id");
     uint32_t n = 0;
@@ -9006,7 +9310,7 @@ static const VkSpecializationInfo *stage_spec_fill(stage_spec *s, uint32_t ids, 
         if (!((ids >> i) & 1u)) continue;
         s->e[n] = (VkSpecializationMapEntry){ .constantID = i, .offset = n * (uint32_t)sizeof(VkBool32),
                                               .size = sizeof(VkBool32) };
-        s->d[n] = i < PROC_SPEC_FIRST ? c[i] : (uint32_t)k_proc_spec[i - PROC_SPEC_FIRST]();
+        s->d[n] = spec_value(i, var);
         n++;
     }
     s->info = (VkSpecializationInfo){ .mapEntryCount = n, .pMapEntries = s->e,
@@ -9267,7 +9571,8 @@ static void vertex_input_keep_declared(pipe_state *st, uint32_t unread)
  * declares, with the values the variant view gives: 0 DEPTH_REVERSED (per
  * depth class), 1 AFFINE_UV, 2 NOTEX, 3 MOBY_TRUESCOPE, 4 SLOT_CONTEST,
  * 5 STP_SELECT, 6 OP_SRC_TINT, 7 OP_KEY_TIER_ORDER, 8
- * OP_KEY_BLEND_CENSUS and 9 TER_TINT from the process (k_proc_spec). The fragment stage gets the same values as the vertex
+ * OP_KEY_BLEND_CENSUS and 9 TER_TINT from the process (k_proc_spec), 10
+ * OP_TEX_FILTER (spec_value). The fragment stage gets the same values as the vertex
  * stage: the terrain key-resolve fragments invert gl_FragCoord.z back to
  * view-Z, and the inversion follows the encoding the vertex stage selected.
  * The caller sets stages[0].module and stages[1].module.
@@ -9283,15 +9588,14 @@ static bool pipe_state_fill(const rhi_device *dev, const rhi_pipeline_desc *desc
                             pipe_state *st)
 {
     memset(st, 0, sizeof *st);
-    const uint32_t *cvals = var->consts;
     st->stages[0] = (VkPipelineShaderStageCreateInfo){
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         .stage = VK_SHADER_STAGE_VERTEX_BIT, .pName = "main",
-        .pSpecializationInfo = stage_spec_fill(&st->vspec, info->vs_ids, cvals) };
+        .pSpecializationInfo = stage_spec_fill(&st->vspec, info->vs_ids, var) };
     st->stages[1] = (VkPipelineShaderStageCreateInfo){
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .pName = "main",
-        .pSpecializationInfo = stage_spec_fill(&st->fspec, info->fs_ids, cvals) };
+        .pSpecializationInfo = stage_spec_fill(&st->fspec, info->fs_ids, var) };
     st->bind = (VkVertexInputBindingDescription){
         .binding = 0, .stride = sizeof(rhi_vertex), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX };
     /* The full rhi_vertex attribute list; vertex_input_keep_declared then
@@ -10034,6 +10338,9 @@ static bool pipe_layout_new(rhi_device *dev, const pipe_state *st, VkPipelineLay
 
 /** @brief Store a successful create as a job's result and add its manifest key, salted per link kind, to dev->pc_keys under dev->pc_mx.
  *
+ * At OPENPETE_PIPE_CENSUS=2 the key is logged on a pipe-key line with the
+ * stage names, the declared constant ids and the link kind, so a run's keys
+ * can be joined by name with another build's cache manifest.
  * @param dev Device.
  * @param job The job; job->out receives c.
  * @param var The view the create compiled (its manifest key).
@@ -10042,11 +10349,17 @@ static bool pipe_layout_new(rhi_device *dev, const pipe_state *st, VkPipelineLay
 static void pipeline_compiled_keep(rhi_device *dev, rhi_compile_job *job, const rhi_pc_variant *var,
                                    const pipe_feedback *fb, const pipe_compiled *c)
 {
+    const uint64_t key = pipe_manifest_key_as(var, c->link);
     SDL_LockMutex(dev->pc_mx);
-    const int fresh = rhi_pc_keyset_insert(&dev->pc_keys, pipe_manifest_key_as(var, c->link));
+    const int fresh = rhi_pc_keyset_insert(&dev->pc_keys, key);
     dev->pcache_unhit += !(fb->pipe.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT_EXT);
     SDL_UnlockMutex(dev->pc_mx);
     if (!fresh) rhi_pc_known_add(pipe_phase_now());
+    if (rhi_pc_level() >= 2)
+        RHI_LOG("pipe-key: key=%016llx vs=%s fs=%s declared=%#x link=%d\n", (unsigned long long)key,
+                job->desc.vert_spv ? job->desc.vert_spv : "(words)",
+                job->desc.frag_spv ? job->desc.frag_spv : "(words)", (unsigned)var->declared,
+                (int)c->link);
     job->out = *c;
 }
 
@@ -10286,7 +10599,7 @@ static rhi_compile_job *job_make(const rhi_pipeline_desc *desc,
     /* Latch every knob a run reads here, never in a run: the census level,
      * and the specialization constants stage_spec_fill passes (ids 6 up). */
     (void)rhi_pc_level();
-    for (int i = 0; i < SPEC_IDS - PROC_SPEC_FIRST; i++) (void)k_proc_spec[i]();
+    for (int i = 0; i < PROC_SPECS; i++) (void)k_proc_spec[i]();
     job->variant = variant;
     job->slot_contest = s_fs_slot_contest;
     job->generation = generation;
@@ -11808,7 +12121,7 @@ static void rebuild_member(rhi_device *dev, rhi_pipeline *p, rhi_pipe_variant va
 static bool variant_eq(rhi_pipe_variant a, rhi_pipe_variant b)
 {
     return a.affine == b.affine && a.notex == b.notex && a.wireframe == b.wireframe &&
-           a.truescope == b.truescope;
+           a.truescope == b.truescope && a.filter == b.filter;
 }
 
 static void walk_cover_variant(rhi_device *dev, const rhi_pipeline *p, rhi_pipe_variant var);
@@ -11905,6 +12218,7 @@ static void variant_show(rhi_pipe_variant var)
     s_fs_notex = var.notex ? VK_TRUE : VK_FALSE;
     s_wireframe = var.wireframe;
     s_fs_moby_truescope = var.truescope ? VK_TRUE : VK_FALSE;
+    s_tex_filter = var.filter;
 }
 
 /** @brief Swap a complete rebuild set: install every member's result at once, compile the late members, and show the target variant.
@@ -13931,6 +14245,13 @@ void rhi_bind_vram2(rhi_device *dev, rhi_texture *tex)
     if (!dev->frame_active) return;
     vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS,
                             dev->cur_layout, 1, 1, &tex->set, 0, NULL);
+}
+
+void rhi_bind_vram2_srgb(rhi_device *dev, rhi_texture *tex)
+{
+    if (!dev->frame_active || !tex->srgb_set) return;
+    vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            dev->cur_layout, 1, 1, &tex->srgb_set, 0, NULL);
 }
 
 /** @brief Append one allocated set to a frame slot's list of the pair (kind 0), trio (kind 1) or quad (kind 2) layout, growing the list's arrays by doubling.

@@ -405,6 +405,7 @@ layout(location = 4, component = 0) flat out uint  vHd;    /* HD-fold: entry id 
                                                             * | ladder-face 1<<16 | fogbias 1<<17  */
 layout(location = 4, component = 1) flat out uint  vRim;   /* 1 + accepting plane of an inner rim discarded
                                                             * per fragment (terrain.frag); 0 = not rim */
+layout(location = 4, component = 2) flat out uint  vTexBlock; /* texture block word (tex_block_word) */
 layout(location = 5, component = 0)      out vec3  vKd;    /* fold position D x vQ                 */
 layout(location = 5, component = 3)      out float vQ;     /* q (frag divides UV/colour by it)     */
 layout(location = 6)                flat out uvec4 vKc0;   /* drain sub-cell key table            */
@@ -1309,6 +1310,24 @@ void rb_emit(uvec4 key, uint slot) {
 }
 #endif
 
+/* The face's texture block word (terrain_shade.glsl vTexBlock) for a vertex
+ * of drawn material mat0 whose UV is uv (the drawn half's, with the
+ * whole-texel V scroll base sbase added modulo 256 and no fractional
+ * offset). Every corner of a tile lies in one 32-texel block per axis,
+ * before the scroll base, and so does a split or cell vertex, so every
+ * vertex of a triangle yields one word. scr marks a tile on the scroller
+ * list, hq its 64-row V ring (an HQ record tiledef; else the 32-row ring of
+ * the LQ entry), dv the fractional V offset the stage adds after. 0 for an
+ * untextured material. */
+uint tex_block_word(uint mat0, vec2 uv, uint sbase, bool scr, bool hq, float dv) {
+    if ((mat0 & (1u << 23)) == 0u) return 0u;
+    uint ub = (uint(uv.x) >> 5) & 7u;
+    uint vb = (((uint(uv.y) - sbase) & 0xFFu) >> 5) & 7u;
+    uint cls = scr ? (hq ? 2u : 1u) : 0u;
+    uint dq = uint(int(round(dv * 256.0))) & 0xFFFFu;
+    return ub | (vb << 3) | ((sbase & 63u) << 6) | (cls << 12) | 0x8000u | (dq << 16);
+}
+
 void kill_vert() {
 #ifdef TERRAIN_READBACK
     gl_Position = vec4(-2.0, -2.0, 0.5, 1.0);   /* a point outside the view: no pixel */
@@ -1321,6 +1340,7 @@ void kill_vert() {
     vKfl = vec2(0.0); vKc0 = uvec4(0u); vKc1 = uvec4(0u);
     vKd = vec3(0.0); vKn0 = vec4(0.0); vKn1 = vec4(0.0); vKn2 = vec4(0.0);
     vRim = 0u;
+    vTexBlock = 0u;
 #ifdef TERRAIN_READBACK
     if (pc.pad0 == 2) rb_store();   /* a killed vertex's reads are recorded too */
 #endif
@@ -2238,8 +2258,16 @@ void main()
         uint r = ist ? ((inMat.w >> 10) & 3u) : is4 ? uint(cell >> 2) : uint(subq >> 1) * 2u;
         sbase = hqv ? (((acc >> 1) + 16u * r) & 63u) : (acc >> 2);
     }
+    /* TERRAIN_PASS is the one pass_sel a whole-created pipeline draws with
+     * (native_terrain_cache.c k_tc_vert_dspec), so its stage holds no other
+     * pass's code. */
+#ifdef TERRAIN_PASS
+    const bool fillPass = TERRAIN_PASS == 1;
+    const bool keyPass  = TERRAIN_PASS == 2;
+#else
     bool fillPass = (pc.pass_sel == 1);
     bool keyPass  = (pc.pass_sel == 2);
+#endif
 #if defined(TERRAIN_SECDELTA) && defined(TERRAIN_READBACK)
     ctl_rev = ((f16 & 0x2000u) != 0u)
            != (ist ? (tsub & 1) != 0 : is4 && ((cell ^ (cell >> 2)) & 1) != 0);
@@ -2806,6 +2834,7 @@ void main()
      * scroll state this scene does not run. */
     bool scrollOn = (f16 & 0x1000u) != 0u && (lp || (ff & FF_BORROWED) == 0u);
     float uvdv = 0.0;
+    const vec2 uvBase = uv;   /* the record UV with the whole-texel base, for vTexBlock */
     if (scrollOn) {
         int stile = int((f16 >> 5) & 0x7Fu);
         uvdv = ist2 ? g.sdv[stile][(cell >> 1) + 1]
@@ -2813,6 +2842,11 @@ void main()
              : hqv ? g.sdv[stile][(subq >> 1) + 1] : g.sdv[stile].x;
         uv.y += uvdv;
     }
+    /* The tile bound of the texel filter (terrain_shade.glsl ter_tex_block):
+     * a tile scrolls where the stage added a scroll base (the condition
+     * above sbase). */
+    vTexBlock = tex_block_word(mat0, uvBase, sbase,
+                               !lp && sacc != 0u && (ff & FF_BORROWED) == 0u, hqv, uvdv);
     bool blendOff = blendFar && !ladderFace;
     vMat = uvec4(mat0, (clut & 0x3Fu) * 16u | (((clut >> 6) & 0x1FFu) << 16),
                  (hpFog && !waterFar && (!blendFar || (blendOff && mblend == 1u))

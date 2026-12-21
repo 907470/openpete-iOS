@@ -225,7 +225,7 @@ static int      s_rec_append_moby_n;
 static unsigned  s_rec_snap_epoch;
 static op_time_t s_rec_snap_ref_ns;
 static int       s_rec_snap_cam_ok;
-static int16_t   s_rec_snap_cam_M[9];
+static int       s_rec_snap_cam_M[3][3];
 static int32_t   s_rec_snap_cam_pos[3];
 
 /* The previous canonical epoch's copy and everything above that describes it,
@@ -239,7 +239,7 @@ static struct {
     unsigned  epoch;
     op_time_t ref_ns;
     int       cam_ok;
-    int16_t   cam_M[9];
+    int       cam_M[3][3];
     int32_t   cam_pos[3];
 } s_rec_prev = { .snap = s_rec_snap_buf[1] };
 
@@ -248,10 +248,6 @@ static struct {
  * for an object that rolled after s_rec_ref_ns and its curr otherwise. */
 static int       s_rec_ref_prev;
 static op_time_t s_rec_ref_ns;
-/* That queue's cull camera, in the record re-base's form. The installed tick
- * camera stays the current tick's, which the simple models' replay reads. */
-static int       s_rec_cam_M[3][3];
-static int32_t   s_rec_cam_pos[3];
 
 /* Retired whenever the set is rebuilt, so a memo taken against one tick's set
  * cannot answer for the next. */
@@ -314,7 +310,7 @@ static void rec_snap_swap(void) {
     REC_SWAP(s_rec_snap_ref_ns, s_rec_prev.ref_ns);
     REC_SWAP(s_rec_snap_cam_ok, s_rec_prev.cam_ok);
     for (int i = 0; i < REC_APPEND_MOBYS; i++) REC_SWAP(s_rec_append_moby[i], s_rec_prev.append_moby[i]);
-    for (int i = 0; i < 9; i++) REC_SWAP(s_rec_snap_cam_M[i], s_rec_prev.cam_M[i]);
+    for (int i = 0; i < 9; i++) REC_SWAP(s_rec_snap_cam_M[i / 3][i % 3], s_rec_prev.cam_M[i / 3][i % 3]);
     for (int i = 0; i < 3; i++) REC_SWAP(s_rec_snap_cam_pos[i], s_rec_prev.cam_pos[i]);
 #undef REC_SWAP
     s_rec_append_gen++;
@@ -338,10 +334,7 @@ static void moby_rec_snapshot(CPUState* cpu) OP_REQUIRES(sim) {
     s_rec_snap_ref_ns = atomic_load_explicit(&g_openpete_tick_stamp, memory_order_relaxed);
     s_rec_snap_cam_ok = 0;
     if (game_layout.cam.proj_matrix && game_layout.cam.position) {
-        int M[3][3];
-        ngte_read_matrix(cpu, game_layout.cam.proj_matrix, M);
-        for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 3; c++) s_rec_snap_cam_M[r * 3 + c] = (int16_t)M[r][c];
+        ngte_read_matrix(cpu, game_layout.cam.proj_matrix, s_rec_snap_cam_M);
         for (int i = 0; i < 3; i++)
             s_rec_snap_cam_pos[i] = (int32_t)cpu->read_word(game_layout.cam.position + (uint32_t)i * 4u);
         s_rec_snap_cam_ok = 1;
@@ -5832,9 +5825,10 @@ static mn_cut* mn_out_cut(mn_out* O) {
     return O->cut;
 }
 
-/* One coincident-face class of moby_coincident_pull: its vertex key, the
- * member the draw paints last, and the member count. */
-typedef struct { uint32_t key[12]; int top, n; } coinc_slot;
+/* One coincident-face class of moby_coincident_pull: the pass that entered it
+ * (a slot of any other pass is empty), its vertex hash, the member the draw
+ * paints last, and the member count. */
+typedef struct { uint32_t pass, hash; int top, n; } coinc_slot;
 
 /* One walk thread's emit context: the target its triangles land in, its
  * diagnostics, the state of the record and face being emitted, and its
@@ -5869,9 +5863,10 @@ typedef struct {
     const moby_wplane_t* wp;
     coinc_slot* coinc;   /* moby_coincident_pull's open-addressed table */
     int coinc_cap;
+    uint32_t coinc_pass;   /* the table's current pass, above 0 while a slot is live */
 } mn_emit;
 OPENPETE_WORKER_ELEM(mn_emit);
-static mn_emit s_esim = { &s_gout, &s_wdiag[0], 0u, 0u, 0, 0u, 0u, 0u, -1, 0.0f, 0u, 0u, NULL, NULL, 0 };
+static mn_emit s_esim = { &s_gout, &s_wdiag[0], 0u, 0u, 0, 0u, 0u, 0u, -1, 0.0f, 0u, 0u, NULL, NULL, 0, 0u };
 /* The parallel walk's per-worker slabs and contexts; walk_slabs_ready points
  * context w at slab w and diagnostics slot w. */
 static mn_out  s_wout[MN_MAX_WORKERS];
@@ -8162,25 +8157,57 @@ static int coinc_paints_after(int32_t oi, int32_t oj) {
     return MOBY_OTK_BUCKET(oi) <= MOBY_OTK_BUCKET(oj);
 }
 
+/** @brief Hash a walk triangle's vertices so that the order of the vertices does not matter.
+ *
+ * Each vertex's (sx, sy) and (vz, tvz) bit patterns mix into 64 bits and the
+ * three sums add, so two triangles with equal coinc_key_of keys hash equal.
+ * Unequal keys may collide; coinc_same compares the keys.
+ * @param t The triangle.
+ * @return The hash. */
+static uint32_t coinc_hash(const ntri_t* t) {
+    uint64_t sum = 0;
+    for (int q = 0; q < 3; q++) {
+        uint64_t xy, zw;
+        memcpy(&xy, &t->v[q].sx, 4);  memcpy((char*)&xy + 4, &t->v[q].sy, 4);
+        memcpy(&zw, &t->v[q].vz, 4);  memcpy((char*)&zw + 4, &t->v[q].tvz, 4);
+        uint64_t h = xy * 0x9E3779B97F4A7C15ull ^ zw * 0xC2B2AE3D27D4EB4Full;
+        h ^= h >> 32;
+        sum += h * 0xD6E8FEB86659FD93ull;
+    }
+    return (uint32_t)(sum >> 32);
+}
+
+/** @brief Whether two walk triangles carry the same three vertices, by their sorted keys (coinc_key_of).
+ * @param a One triangle.
+ * @param b The other.
+ * @return 1 when the keys are equal. */
+static int coinc_same(const ntri_t* a, const ntri_t* b) {
+    uint32_t ka[12], kb[12];
+    coinc_key_of(a, ka);
+    coinc_key_of(b, kb);
+    return memcmp(ka, kb, sizeof ka) == 0;
+}
+
 /** @brief Enter emitted triangle i into the coincidence table, updating its class's last-painted member.
  *
- * Under OPENPETE_MOBY_VERIFY each match prints one line on its VBL.
+ * A slot whose hash matches is the triangle's class only when its member's
+ * exact key matches too. Under OPENPETE_MOBY_VERIFY each match prints one
+ * line on its VBL.
  * @param E The emit context: its target holds the triangle, its table the classes.
  * @param i The triangle's index in the target.
- * @param mask The table size less one. */
-static void coinc_insert(mn_emit* E, int i, int mask) {
+ * @param mask The table size less one.
+ * @return 1 when the triangle joined a class, 0 when it opened one. */
+static int coinc_insert(mn_emit* E, int i, int mask) {
     const mn_out* O = E->out;
     coinc_slot* const tab = E->coinc;
-    uint32_t key[12];
-    coinc_key_of(&O->tri[i], key);
-    uint32_t h = 2166136261u;
-    for (int k = 0; k < 12; k++) h = (h ^ key[k]) * 16777619u;
+    const uint32_t hash = coinc_hash(&O->tri[i]);
+    uint32_t h = hash;
     coinc_slot* s = &tab[h & (uint32_t)mask];
-    while (s->n && memcmp(s->key, key, sizeof key) != 0) {
+    while (s->pass == E->coinc_pass && (s->hash != hash || !coinc_same(&O->tri[s->top], &O->tri[i]))) {
         h++;
         s = &tab[h & (uint32_t)mask];
     }
-    if (!s->n) { memcpy(s->key, key, sizeof key); s->top = i; s->n = 1; return; }
+    if (s->pass != E->coinc_pass) { *s = (coinc_slot){ E->coinc_pass, hash, i, 1 }; return 0; }
     E->diag->coinc_pairs++;
     int j = s->top;
     if (coinc_paints_after(O->otk[i], O->otk[j])) s->top = i;
@@ -8191,17 +8218,43 @@ static void coinc_insert(mn_emit* E, int i, int mask) {
                 openpete_frame, O->moby[i], j, i, (uint32_t)O->otk[j], (uint32_t)O->otk[i],
                 O->tri[j].textured, O->tri[i].textured, O->fkey[j], O->fkey[i], s->top,
                 (double)O->tri[i].v[0].vz, (double)O->tri[i].v[1].vz, (double)O->tri[i].v[2].vz);
+    return 1;
+}
+
+/** @brief Open a pass over an emit context's coincidence table: at least cap slots, every slot empty.
+ *
+ * A slot is live only while it carries the current pass number, so opening a
+ * pass writes no slot; the table is zeroed when it grows and when the number
+ * wraps to 0.
+ * @param E The emit context.
+ * @param cap The slots wanted, a power of two.
+ * @return 1 when the table is ready, 0 when the allocation failed. */
+static int coinc_open(mn_emit* E, int cap) {
+    if (cap > E->coinc_cap) {
+        coinc_slot* nt = (coinc_slot*)calloc((size_t)cap, sizeof *nt);
+        if (!nt) return 0;
+        free(E->coinc);
+        E->coinc = nt; E->coinc_cap = cap; E->coinc_pass = 0u;
+    }
+    if (++E->coinc_pass == 0u) {
+        memset(E->coinc, 0, sizeof *E->coinc * (size_t)E->coinc_cap);
+        E->coinc_pass = 1u;
+    }
+    return 1;
 }
 
 /** @brief Pull toward the camera the last-painted member of every set of exactly coincident triangles one moby record emitted.
  *
- * The triangles [start, n) of the target, n its cursor, are one record's. Keys are hashed into the
- * context's open-addressed table sized to twice the triangle count (cleared
- * per record, grown on demand); each class keeps the member the game's draw
- * paints last (coinc_paints_after), and that member alone takes vz * 0.998 on
- * its three vertices, so the depth test keeps the game's paint order for
- * exactly coincident faces. Non-coincident triangles are untouched. Matches
- * and pulls count into the context's diagnostics.
+ * The triangles [start, n) of the target, n its cursor, are one record's.
+ * They enter the context's open-addressed table (coinc_open), of at least
+ * twice the triangle count, by an order-free vertex hash, and the exact keys
+ * are compared where two hashes match; each class keeps the member the
+ * game's draw paints last (coinc_paints_after), and that member alone takes
+ * vz * 0.998 on its three vertices, so the depth test keeps the game's paint
+ * order for exactly coincident faces. The pull runs after every triangle has
+ * entered, since it changes the vertices the keys read, and only when one
+ * joined a class. Non-coincident triangles are untouched. Matches and pulls
+ * count into the context's diagnostics.
  * @param E The emit context the record was walked through.
  * @param start The record's first triangle in the context's target. */
 static void moby_coincident_pull(mn_emit* E, int start) {
@@ -8210,17 +8263,13 @@ static void moby_coincident_pull(mn_emit* E, int start) {
     if (n < 2) return;
     int cap = 16;
     while (cap < 2 * n) cap <<= 1;
-    if (cap > E->coinc_cap) {
-        coinc_slot* nt = (coinc_slot*)realloc(E->coinc, sizeof(coinc_slot) * (size_t)cap);
-        if (!nt) return;
-        E->coinc = nt; E->coinc_cap = cap;
-    }
-    coinc_slot* const tab = E->coinc;
-    for (int s = 0; s < cap; s++) tab[s].n = 0;
-    for (int i = start; i < O->n; i++) coinc_insert(E, i, cap - 1);
-    for (int s = 0; s < cap; s++) {
-        if (tab[s].n < 2) continue;
-        ntri_t* t = &O->tri[tab[s].top];
+    if (!coinc_open(E, cap)) return;
+    int joined = 0;
+    for (int i = start; i < O->n; i++) joined += coinc_insert(E, i, cap - 1);
+    for (int s = 0; joined && s < cap; s++) {
+        const coinc_slot* c = &E->coinc[s];
+        if (c->pass != E->coinc_pass || c->n < 2) continue;
+        ntri_t* t = &O->tri[c->top];
         t->v[0].vz *= 0.998f; t->v[1].vz *= 0.998f; t->v[2].vz *= 0.998f;
         E->diag->coinc_pulls++;
     }
@@ -15252,20 +15301,13 @@ void moby_native_set_rot_interp(int on) {
     s_rot_now = on ? openpete_interp_present_now() : 0;
 }
 
-/* The camera the replayed cull records were composed against (the interp
- * ring's curr snapshot), installed per present by the orchestrator and cleared
- * after it. Read only by the record-replay branch of reextract_record_pass. */
-static int     s_tickcam_have;
-static int     s_tickcam_M[3][3];
-static int32_t s_tickcam_pos[3];
+/* Set around a sub-tick replay: each queue's records move from the camera
+ * that queue's copy was culled against onto the one the view stages. */
+static int s_cull_rebase OP_GUARDED_BY(sim);
 
-void moby_native_set_tick_camera(const int16_t mat[9], const int32_t pos[3]) {
-    if (!mat || !pos) { s_tickcam_have = 0; return; }
-    for (int r = 0; r < 3; r++)
-        for (int c = 0; c < 3; c++) s_tickcam_M[r][c] = mat[r * 3 + c];
-    for (int i = 0; i < 3; i++) s_tickcam_pos[i] = pos[i];
-    s_tickcam_have = 1;
-}
+void moby_native_set_cull_rebase(int on) OP_REQUIRES(sim) { s_cull_rebase = on ? 1 : 0; }
+
+int moby_native_cull_rebase(void) OP_REQUIRES_SHARED(sim) { return s_cull_rebase; }
 
 /** @brief Whether the previous epoch's record copy can stand in for the current one.
  *
@@ -15345,9 +15387,6 @@ int moby_native_replay_prev_queue(int on) OP_REQUIRES(sim) {
         rec_snap_swap();
         saved_canon = s_rec_base_canon;
         s_rec_base_canon = s_rec_snap_base;
-        for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 3; c++) s_rec_cam_M[r][c] = s_rec_snap_cam_M[r * 3 + c];
-        for (int i = 0; i < 3; i++) s_rec_cam_pos[i] = s_rec_snap_cam_pos[i];
         s_rec_ref_prev = 1;
         active = 1;
         return 1;
@@ -15438,10 +15477,9 @@ int moby_native_prev_queue_mobys(uint32_t* out, int max, op_time_t* ref_ns) {
     return k;
 }
 
-int moby_native_prev_queue_replay(uint32_t* epoch, int32_t cam_pos[3]) {
+int moby_native_prev_queue_replay(uint32_t* epoch) {
     if (!s_rec_ref_prev) return 0;
     if (epoch) *epoch = s_rec_snap_epoch;
-    if (cam_pos) for (int i = 0; i < 3; i++) cam_pos[i] = s_rec_cam_pos[i];
     return 1;
 }
 
@@ -15453,12 +15491,6 @@ int moby_native_prev_queue_replay(uint32_t* epoch, int32_t cam_pos[3]) {
 static const uint8_t* rec_ref_state(const openpete_interp_obj_t* o) {
     if (!s_rec_ref_prev || o->curr_ns <= s_rec_ref_ns) return o->curr;
     return o->have_prev ? o->prev : NULL;
-}
-
-int moby_native_tick_camera_pos(int32_t out[3]) {
-    if (!s_tickcam_have) return 0;
-    for (int i = 0; i < 3; i++) out[i] = s_tickcam_pos[i];
-    return 1;
 }
 
 double moby_native_view_widen(void) {
@@ -18377,16 +18409,7 @@ static long s_occl_held_n, s_occl_held_drop, s_occl_held_n_tot, s_occl_held_drop
 static long s_occl_leg_culled[2], s_occl_leg_seen[2];
 extern int g_openpete_canon_lag_leg;
 
-/** @brief Project a record's origin (v = 0) to the screen: sx = OFX + TRx·H/TRz.
- *
- * H is the view's effective projection distance (s_view.H_eff). The m_Scale
- * shift cancels in the x/z ratio, so the raw translation is exact here.
- * @param tr The record's view-space translation.
- * @param sx Receives the screen X.
- * @param sy Receives the screen Y.
- * @return 1, or 0 with *sx and *sy unwritten when TRz is below 64 (too near
- *         or behind). */
-static int moby_project_origin(const double tr[3], double* sx, double* sy) {
+int moby_project_origin(const double tr[3], double* sx, double* sy) {
     if (tr[2] < 64.0) return 0;                    /* too near or behind */
     double ofx = s_view.ofx;
     double ofy = s_view.ofy;
@@ -19544,15 +19567,20 @@ static int moby_record_centre_final(CPUState* cpu, uint32_t moby, uint32_t heade
     return 1;
 }
 
-/** @brief The camera the replayed cull records were composed against: the installed tick camera, or under a previous-queue replay the camera that queue's cull used.
+/** @brief The camera the replayed cull records were composed against: the one the queue copy in place carries.
  *
+ * A previous-queue replay swaps that copy's camera in with its records
+ * (rec_snap_swap). The interp ring's camera is not a stand-in: under
+ * --runahead its row holds the committed tick's camera while the copy was
+ * culled at the led tick's.
  * @param M Receives the camera matrix.
  * @param pos Receives the camera position.
- * @return 0 when no tick camera is installed (a canonical decode), else 1. */
-static int record_replay_camera(const int (**M)[3], const int32_t** pos) {
-    if (!s_tickcam_have) return 0;
-    *M   = s_rec_ref_prev ? (const int (*)[3])s_rec_cam_M : (const int (*)[3])s_tickcam_M;
-    *pos = s_rec_ref_prev ? s_rec_cam_pos : s_tickcam_pos;
+ * @return 0 when the replay re-bases nothing (a canonical decode) or the copy
+ *         carries no camera, else 1. */
+static int record_replay_camera(const int (**M)[3], const int32_t** pos) OP_REQUIRES_SHARED(sim) {
+    if (!s_cull_rebase || !s_rec_snap_cam_ok) return 0;
+    *M   = (const int (*)[3])s_rec_snap_cam_M;
+    *pos = s_rec_snap_cam_pos;
     return 1;
 }
 
@@ -19605,14 +19633,14 @@ void moby_replay_world_offset(uint32_t moby, double out[3]) {
  * M is rounded to Q12 for the paint key; Mf takes N*M at unit scale
  * unrounded. A present whose staged camera words equal the tick's (the
  * canonical present, or alpha 1) for a moby with no own-motion offset returns
- * with the record untouched, so that leg stays bit-exact; so does a present with no tick
- * camera installed, a record whose header is not an address, or a singular
+ * with the record untouched, so that leg stays bit-exact; so does a present that
+ * re-bases nothing (moby_native_set_cull_rebase), a record whose header is not an address, or a singular
  * tick matrix. Host-side only: the staged camera is a sub-tick view copy and
  * no guest word is written.
  * @param cpu The guest CPU state, read only.
  * @param f The record's fields, rebased in place.
  * @param moby The Moby address, for its own-motion offset and size byte. */
-static void record_rebase_to_present(CPUState* cpu, moby_fields* f, uint32_t moby) {
+static void record_rebase_to_present(CPUState* cpu, moby_fields* f, uint32_t moby) OP_REQUIRES_SHARED(sim) {
     const int (*TM)[3];
     const int32_t* TP;
     if (!record_replay_camera(&TM, &TP) || f->header < 0x80000000u) return;
@@ -20175,14 +20203,14 @@ static void moby_canon_mf(CPUState* cpu, const moby_record_t* R, float Mf[3][3])
  * reference or either snapshot has colour bit 30, and the moby's RAM state
  * when the moby has no snapshot pair. The present's angles are the pair's
  * at record_euler_pair's phase, the tick's where it gives none. The tick's
- * camera is the staged tick camera (record_replay_camera), else the present's.
+ * camera is the queue copy's (record_replay_camera), else the present's.
  * A record that is not the compose keeps the Mf record_rebase_to_present and
  * record_rotation_to_present carried: N * Mq * Q at unit scale, unrounded.
  * @param cpu The guest CPU state, read only.
  * @param f The record fields; Mf is rewritten when the record is the compose.
  * @param moby The Moby address.
  * @param Mq The record's stored matrix, Q12, before the rebase. */
-static void record_replay_mf(CPUState* cpu, moby_fields* f, uint32_t moby, const int Mq[3][3]) {
+static void record_replay_mf(CPUState* cpu, moby_fields* f, uint32_t moby, const int Mq[3][3]) OP_REQUIRES_SHARED(sim) {
     if (f->header < 0x80000000u) return;
     int Rp[3][3];
     ngte_read_matrix(cpu, game_layout.cam.proj_matrix, Rp);
@@ -20241,7 +20269,7 @@ static void record_replay_mf(CPUState* cpu, moby_fields* f, uint32_t moby, const
  * @param rot_bins Counts the rotation outcome into its bin.
  * @return 0 when the record does not read, else 1. */
 static int record_replay_fields(CPUState* cpu, uint32_t rec, uint32_t moby, moby_fields* f,
-                                long rot_bins[REC_ROT_N]) {
+                                long rot_bins[REC_ROT_N]) OP_REQUIRES_SHARED(sim) {
     moby_record_t LR;
     if (!moby_game.read_record(cpu, rec, &LR)) return 0;
     memset(f, 0, sizeof *f);
@@ -20476,12 +20504,6 @@ void moby_native_late_unstage(void) {
     for (int i = s_late_stage_n - 1; i >= 0; i--)
         memcpy(s_late_stage[i].span, s_late_stage[i].saved, s_late_stage[i].len);
     s_late_stage_n = 0;
-}
-
-int moby_native_prev_cull_cam_pos(int32_t out[3]) {
-    if (!rec_prev_usable()) return 0;
-    for (int i = 0; i < 3; i++) out[i] = s_rec_prev.cam_pos[i];
-    return 1;
 }
 
 /** @brief Whether a moby is in the regular pass's handled set (s_reg_moby: its queue and the records it culled).
@@ -20969,7 +20991,7 @@ static void rex_screen_trace(CPUState* cpu, uint32_t moby, const moby_fields* f,
  * @param gpf_frac Receives the sub-tick GPF byte, or keeps -1.
  * @return 1 when the record decodes, 0 when it has no fields or the GPF far skip drops it. */
 static int rex_rec_fields(CPUState* cpu, uint32_t rec, uint32_t moby, moby_fields* f, long* rot_bins,
-                          double* gpf_frac) {
+                          double* gpf_frac) OP_REQUIRES_SHARED(sim) {
     if (!moby_game.host_reveal) return record_replay_fields(cpu, rec, moby, f, rot_bins);
     { uint64_t t0 = tier_dbg_on() ? openpete_phase_now_us() : 0;
       const uint64_t t_fl = mst_now();

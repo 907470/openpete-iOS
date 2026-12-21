@@ -40,6 +40,7 @@
 #include <string.h>
 #include "spyro-1/gen/spyro1_symbols.gen.h"
 #include "game_layout.h"
+#include "openpete_thread_roles.h"   /* OP_REQUIRES */
 
 /* DIRECT singleton regions - captured whole into the interp ring each tick.
  * The camera row is added at registration (its span is a literal, not the
@@ -297,7 +298,7 @@ static uint32_t rd32(uint32_t addr) {
  * that publishes its own copy of the array through the present) gets its
  * pair here; one already captured by the array walk re-captures
  * byte-identical, which is a no-op. */
-static void capture_glow_owner_mobys(void) {
+static void capture_glow_owner_mobys(void) OP_REQUIRES(sim) {
     uint32_t owners[16];
     const int on = particle_glow_owner_mobys(owners);
     for (int k = 0; k < on; ++k)
@@ -312,7 +313,7 @@ static void capture_glow_owner_mobys(void) {
  * moby-array walk (game_interp_capture_moby_array), inside the same begin/end
  * tick pair, after the shared capture's credits generation pass
  * (game_credits_track) that the game_interp_moby_key calls below read. */
-static void spyro_interp_extra_pools(void) {
+static void spyro_interp_extra_pools(void) OP_REQUIRES(sim) {
     game_interp_hud_batch_begin();   /* HUD pool keys below read one table */
 
     /* Static 3D HUD icons (g_Hud.m_Mobys[12]) - stride-0x58 Mobys OUTSIDE

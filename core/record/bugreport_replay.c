@@ -316,7 +316,7 @@ static struct {
     int      sections_equal;
     char     section[160];    /* the first differing section and offset, "" when equal */
     char     section_all[400];
-    char     vram_note[160];  /* a VRAM difference, reported and not counted */
+    char     uncounted[2][160];   /* per k_rp_uncounted section: its difference, reported and not counted */
     unsigned load_site_waits, load_cd_waits;
     /* The tester's launch scripts (k_launch): passed when the anchor precedes
      * every one of them, dropped otherwise. */
@@ -329,6 +329,16 @@ static struct {
     size_t   nwarps;
     unsigned warps_queued, warps_late;
 } R;
+
+/* Press-state sections whose difference is reported beside the verdict and
+ * not counted, in R.uncounted's order. VRAM lies outside the gameplay-state
+ * regions; a band the game never draws (the framebuffer overscan) can differ
+ * across boot routes. The texture-pack registry is host presentation state:
+ * it records uploads only while the native renderer's VRAM ops are installed
+ * (texture_pack_init), so its size follows whether the run brought the
+ * renderer up (a windowed run, --renderer vk, a screenshot), and the guest
+ * never reads it. */
+static const char* const k_rp_uncounted[2] = {"vram", "texture-registry"};
 
 /** @brief Record a refusal reason (the first one wins) and print it on stderr.
  * @param fmt printf format. */
@@ -1716,10 +1726,8 @@ static void rp_section_cmp(const char* name, const uint8_t* a, size_t an, const 
         const char* rg = !strcmp(name, "ram") ? rp_ram_region(i) : "";
         snprintf(one, sizeof one, "%s+0x%zX%s%s (%zu byte(s))", name, i, *rg ? " " : "", rg, nd);
     }
-    /* VRAM lies outside the gameplay-state regions; a band the game never
-     * draws (the framebuffer overscan) can differ across boot routes, so
-     * a VRAM difference is reported beside the verdict, not counted. */
-    if (!strcmp(name, "vram")) { snprintf(R.vram_note, sizeof R.vram_note, "%s", one); return; }
+    for (int u = 0; u < 2; u++)
+        if (!strcmp(name, k_rp_uncounted[u])) { snprintf(R.uncounted[u], sizeof R.uncounted[u], "%s", one); return; }
     if (!R.section[0]) snprintf(R.section, sizeof R.section, "%s", one);
     const size_t k = strlen(R.section_all);
     snprintf(R.section_all + k, sizeof R.section_all - k, "%s%s", k ? "; " : "", one);
@@ -2031,7 +2039,9 @@ static int rp_print_diverged(const rp_line_t* L)
             R.div_frame ? R.div_regions : fat ? "fatal" : "none", L->sec, L->rows, L->ok, L->fat, L->bey, L->run,
             L->lab, R.taint);
     if (R.section_all[0]) fprintf(stderr, "bug-report-replay: sections differing: %s\n", R.section_all);
-    if (R.vram_note[0]) fprintf(stderr, "bug-report-replay: vram differs (not counted): %s\n", R.vram_note);
+    for (int u = 0; u < 2; u++)
+        if (R.uncounted[u][0])
+            fprintf(stderr, "bug-report-replay: %s differs (not counted): %s\n", k_rp_uncounted[u], R.uncounted[u]);
     return 2;
 }
 
@@ -2067,9 +2077,13 @@ static int rp_verdict(void)
                 R.fatal ? "last hash row" : "press frame", R.press_frame, L.fat, L.run, L.lab, R.taint);
         return 2;
     }
-    fprintf(stderr, "bug-report-replay: IDENTICAL rows=%llu sections=%s%s%s%s%s labels=%s taint=%s%s%s\n", L.rows,
-            L.sec, L.fat, R.fatal ? " recurred=no" : "", L.bey, L.run, L.lab, R.taint,
-            R.vram_note[0] ? " vram-differs=" : "", R.vram_note);
+    char unc[2 * (sizeof R.uncounted[0] + 40)] = "";
+    for (int u = 0; u < 2; u++)
+        if (R.uncounted[u][0])
+            snprintf(unc + strlen(unc), sizeof unc - strlen(unc), " %s-differs=%s", k_rp_uncounted[u],
+                     R.uncounted[u]);
+    fprintf(stderr, "bug-report-replay: IDENTICAL rows=%llu sections=%s%s%s%s%s labels=%s taint=%s%s\n", L.rows,
+            L.sec, L.fat, R.fatal ? " recurred=no" : "", L.bey, L.run, L.lab, R.taint, unc);
     return 0;
 }
 

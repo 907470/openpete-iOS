@@ -371,16 +371,6 @@ void openpete_psx_bios_reset_callback_events(void);
  *
  * The thunked SpuInit calls this once. */
 void openpete_psx_bios_spu_start_events(void);
-/* The card driver's state as savestate latch packs of versions 5-9 carried
- * it, before the driver moved into guest RAM. */
-#define PSX_BIOS_CARD_STATE_WORDS 7u
-/** @brief Load the card driver's state from a latch pack of version 5-9 into the driver's guest RAM.
- *
- * Word 0 packs the started, flip and in-progress bits, each port's status,
- * bu flag and pending op, and the last finished port; words 1..3 and 4..6
- * hold the sector, buffer and device id of port 0 and port 1.
- * @param w PSX_BIOS_CARD_STATE_WORDS words. */
-void openpete_psx_bios_card_state_load_legacy(const uint32_t w[PSX_BIOS_CARD_STATE_WORDS]);
 /** @brief Read one byte of the BIOS ROM window (physical 0x1FC00000..0x1FC7FFFF).
  *
  * Only the SCPH-1001 identification block is modelled: the date and

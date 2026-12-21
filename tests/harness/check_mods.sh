@@ -858,20 +858,18 @@ early_refusal "ledger prefix mismatch" "$WORK/canary-diff" "$WORK/diff.state" \
 # reversed with the order named, and, rewritten to the order-free tag a
 # file from before the ordered form carries, loads under either order.
 state_tag() { # state_tag <state> [<new tag> <out>]: print, or rewrite, the modset tag
+    # scripts/lib/state_file.py walks the writer's sections and refuses a
+    # state version it does not know, naming the writer.
     python3 - "$@" <<'PY'
-import struct, sys
-b = bytearray(open(sys.argv[1], "rb").read())
-assert struct.unpack_from("<I", b, 4)[0] == 7, "state file version is not 7"
-tag_n = struct.unpack_from("<I", b, 80)[0]
-reg_n = struct.unpack_from("<I", b, 120)[0]
-at = len(b) - reg_n - tag_n
+import sys
+sys.path.insert(0, "scripts/lib")
+import state_file
+b = open(sys.argv[1], "rb").read()
 if len(sys.argv) == 2:
-    print(b[at:at + tag_n].decode())
+    print(state_file.section(b, "modset-tag").decode())
 else:
-    new = sys.argv[2].encode()
-    b[at:at + tag_n] = new
-    struct.pack_into("<I", b, 80, len(new))
-    open(sys.argv[3], "wb").write(b)
+    out = state_file.replace_section(b, "modset-tag", sys.argv[2].encode())
+    open(sys.argv[3], "wb").write(out)
 PY
 }
 say "modset order: a state loads under its own mod order only"
@@ -1426,6 +1424,35 @@ if [ -n "$lw_bundle" ] && [ "$lw_check" = ok ] && [ -f "$WORK/linkwalksentinel/i
     ok "the bundle copies and lists the mod's files and nothing under its link"
 else
     bad "bundle ${lw_bundle:-missing}: ${lw_check:-no check} (see $WORK/linkwalk.log)"
+fi
+
+# ── 15d. a bug-report bundle names a mod toggled off before the press ────
+# hello-anchor boots enabled and is live-toggled off at tick 100; the
+# bundle at feed key 200 lists it enabled=0 (not running at the press)
+# with boot=1 entered=1 toggles=1 last_toggle_tick=100, so a reader can
+# tell a mod that ran earlier in the session from one that never ran.
+say "bug-report bundle: a mod toggled off before the press is listed as entered"
+fixture "$WORK/togglebundle" hello-anchor
+TB_ROOT="$(op_sandbox_run_root)"
+PG_CAPTURE_ENV=("OPENPETE_SANDBOX=$TB_ROOT" "OPENPETE_CARD_DIR=$TB_ROOT/cards" OPENPETE_BUGREPORT_AT=200
+                OPENPETE_BUGREPORT_NOTE=0 OPENPETE_MODS_TOGGLE=100:hello-anchor:0)
+run_game "$WORK/togglebundle" 230 > "$WORK/togglebundle.log" 2>&1
+unset PG_CAPTURE_ENV
+tb_bundle="$(compgen -G "$TB_ROOT/data/openpete/bugreports/bug-*.zip" | head -n 1)"
+tb_line="$(python3 - "$tb_bundle" <<'PYEOF' 2>&1
+import sys, zipfile
+for line in zipfile.ZipFile(sys.argv[1]).read("mods.txt").decode().splitlines():
+    if line.startswith("hello-anchor "):
+        print(line)
+PYEOF
+)"
+if [ -n "$tb_bundle" ] &&
+   grep -q "live toggle: hello-anchor DISABLED (tick 100)" "$WORK/togglebundle.log" &&
+   printf '%s\n' "$tb_line" | grep -q " enabled=0 " &&
+   printf '%s\n' "$tb_line" | grep -qE " boot=1 entered=1 toggles=1 last_toggle_tick=100$"; then
+    ok "mods.txt: $tb_line"
+else
+    bad "bundle ${tb_bundle:-missing}: mods.txt row '${tb_line:-none}' (see $WORK/togglebundle.log)"
 fi
 
 # ── 16. live modset toggle: tick-boundary disable/enable ────────────────

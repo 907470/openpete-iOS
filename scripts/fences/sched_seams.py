@@ -106,6 +106,7 @@ ATOMICS = {
         "re:s_census(\\.\\w+)?": ("outside", "pipeline census"),
         "re:s_pool_\\w+": ("outside", "compile-pool statistics; the harness runs no compile worker"),
         "s_variant_epoch": ("outside", "pipeline variant epoch"),
+        "s_tex_filter": ("outside", "texel filter of the pipeline variant, written by the rebuild swap"),
         "cache": ("outside", "pipeline-cache handle"),
         "re:(dev|l)\\.lto\\.\\w+|l\\.(direct|probe_miss)": ("outside", "pipeline link-time optimisation counters"),
         "dev.pcache_fu_misses": ("outside", "pipeline-cache statistic"),

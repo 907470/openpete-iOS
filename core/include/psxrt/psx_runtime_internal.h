@@ -145,71 +145,6 @@ OPENPETE_ABI_DATA extern uint32_t openpete_gte_caller_pc;
 OPENPETE_ABI_DATA extern uint32_t psx_runtime_g_sony_image_base;
 
 /**
- * @name Moby cull hooks
- * Calls the recompiler inserts into the three moby render passes of
- * Spyro 1 (regular, specular, shaded). They record the 4:3 verdict of the
- * game's own cone and distance tests, so the `m_WasDrawn` byte the game
- * later reads takes the value it takes on hardware whatever the display
- * aspect.
- * @{ */
-
-/** @brief Record a failed distance test when a box-cull lower-bound value is zero or negative.
- *
- * Called after the `add` of each lower-bound comparison; the game culls
- * the moby when the result is at most 0.
- * @param v The `add` instruction's destination register value. */
-void psx_runtime_dist_gate_lower(int32_t v);
-
-/** @brief Record a failed distance test when a box-cull upper-bound value is zero or positive.
- *
- * Called after the `sub` of each upper-bound comparison and after the
- * projected-Z comparison that follows MVMVA; the game culls the moby when
- * the result is at least 0.
- * @param v The `sub` instruction's destination register value. */
-void psx_runtime_dist_gate_upper(int32_t v);
-
-/** @brief Record the regular and specular passes' 4:3 cone verdict and return `mac1_abs - a2`.
- *
- * The moby is inside the 4:3 cone when 4 * (mac1_abs - a2) is less than
- * 3 * (mac3 + a3).
- * @param mac1_abs Absolute value of the GTE's MAC1 result.
- * @param a2 The moby's horizontal radius.
- * @param mac3 The GTE's MAC3 result.
- * @param a3 The bias added to @p mac3.
- * @return `mac1_abs - a2`, the value the game's next instruction consumes. */
-int32_t psx_runtime_cone_widen_permoby(int32_t mac1_abs, int32_t a2,
-                                       int32_t mac3, int32_t a3);
-
-/** @brief Record the shaded pass's 4:3 cone verdict and return `mac1_abs - 102`.
- *
- * The shaded pass uses the constant radius 102 and bias 77; the moby is
- * inside the 4:3 cone when 4 * (mac1_abs - 102) is less than
- * 3 * (mac3 + 77).
- * @param mac1_abs Absolute value of the GTE's MAC1 result.
- * @param mac3 The GTE's MAC3 result.
- * @return `mac1_abs - 102`, the value the game's next instruction consumes. */
-int32_t psx_runtime_cone_widen_shaded(int32_t mac1_abs, int32_t mac3);
-
-/** @brief Store the `m_WasDrawn` byte at the start of a moby's iteration and mark both verdicts passing.
- *
- * Replaces the game's `sb` that clears the byte. Resetting the verdicts
- * here keeps a moby that skips the cone test (a billboard, an
- * extended-radius moby) from inheriting the previous moby's result.
- * @param cpu The guest CPU state.
- * @param addr Guest address of the `m_WasDrawn` byte.
- * @param val The register value the `sb` stores; its low byte is written. */
-void psx_runtime_mwasdrawn_clear_store(CPUState* cpu, uint32_t addr, uint32_t val);
-
-/** @brief Store the `m_WasDrawn` byte only when the moby passed both the 4:3 cone and the distance test.
- *
- * Replaces the game's `sb` that marks the moby drawn.
- * @param cpu The guest CPU state.
- * @param addr Guest address of the `m_WasDrawn` byte.
- * @param val The register value the `sb` stores; its low byte is written. */
-void psx_runtime_mwasdrawn_store(CPUState* cpu, uint32_t addr, uint32_t val);
-/** @} */
-
-/**
  * @name Moby vertex-stream address hooks
  * Replace the final shift of the game's frame-word field decode: the `srl`
  * of `sll r,r,11 ; srl r,r,11|10`, whose source holds the frame word
@@ -243,44 +178,11 @@ uint32_t psx_runtime_vstream_halved_field(uint32_t rt);
 /** @} */
 
 /**
- * @name Particle cull hooks
- * Calls the recompiler inserts into the Spyro 1 particle and sparkle
- * renderers. They test the screen X the GTE would have produced at 4:3
- * (the canonical-SX values below), so the particle drawn flag and the
- * sparkle kill decision match hardware whatever the display aspect.
+ * @name Sparkle cull hook
+ * A call the recompiler inserts into the Spyro 1 sparkle renderer. It
+ * gives the sparkle clip test the unsaturated screen X of the latest
+ * projected vertex (the canonical-SX values below).
  * @{ */
-
-/** @brief Store the particle drawn byte (`m_03`) only when the particle passed the 4:3 screen-X test.
- *
- * Replaces the game's `sb` that marks the particle drawn.
- * @param cpu The guest CPU state.
- * @param addr Guest address of the flag byte.
- * @param val The register value the `sb` stores; its low byte is written. */
-void psx_runtime_part_drawn_store(CPUState* cpu, uint32_t addr, uint32_t val);
-
-/** @brief Record whether the second-latest projected vertex lies inside 0 < SX < 512 and return `a - b`.
- *
- * Used by the particle kinds that read the screen X between two RTPS
- * commands.
- * @param a The `sub` instruction's first operand.
- * @param b The `sub` instruction's second operand.
- * @return `a - b`. */
-int32_t psx_runtime_part_cull_sx1(int32_t a, int32_t b);
-
-/** @brief Record whether the latest projected vertex lies inside 0 < SX < 512 and return `a - b`.
- *
- * Used by the particle kinds that project one vertex.
- * @param a The `sub` instruction's first operand.
- * @param b The `sub` instruction's second operand.
- * @return `a - b`. */
-int32_t psx_runtime_part_cull_sx2(int32_t a, int32_t b);
-
-/** @brief Record whether any of the last three projected vertices lies inside 0 < SX < 512 and return `v << 16`.
- *
- * Used by the four-vertex strip particles.
- * @param v The register value the game shifts left by 16.
- * @return `v << 16`. */
-int32_t psx_runtime_part_cull_4vert(int32_t v);
 
 /** @brief Return the latest vertex's 4:3 screen X, shifted left by 16, for the sparkle clip test.
  *
@@ -296,9 +198,8 @@ int32_t psx_runtime_sparkle_canon_sx(void);
  * The screen X of the last three vertices RTPS and RTPT projected, as the
  * GTE computes it at 4:3, in 16.16 fixed point. sx2 is the latest and sx0
  * the oldest, in the order of the GTE's SXY FIFO. Written by the GTE on
- * every projected vertex; the particle cull hooks and the widescreen
- * layer read them. A value is inside the 4:3 screen when it lies in
- * (0, 0x02000000).
+ * every projected vertex; the sparkle cull hook reads them. A value is
+ * inside the 4:3 screen when it lies in (0, 0x02000000).
  * @{ */
 extern int64_t openpete_canonical_sx0_q16;
 extern int64_t openpete_canonical_sx1_q16;

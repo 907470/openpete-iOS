@@ -134,10 +134,10 @@ const knob_desc_t levelwarp_level_rows[2] = {
       .replay = KNOB_REPLAY_FOLLOW },
     { .id = "warp_go", .label = "Warp to level", .section = "Gameplay",
       .help = "Load the selected level through the game's own level "
-              "transition. From the title screen, its menu or the attract "
-              "demo, and on the games whose transition goes by way of the "
-              "title, that is a fresh session in the chosen level and "
-              "progress and lives reset, as with --skip-to-level.",
+              "transition; progress and lives are kept. From the title "
+              "screen, its menu or the attract demo, that is a fresh session "
+              "in the chosen level and progress and lives reset, as with "
+              "--skip-to-level.",
       .type = KNOB_ACTION, .mut = KNOB_LIVE, .action_label = "Warp" },
 };
 
@@ -326,6 +326,7 @@ static void title_route(const levelwarp_game_t* g, int target) {
 
 /** @brief Start a queued request through the route it drained under.
  *
+ * A level-route request the game refuses logs the refusal and is ignored.
  * A level-route warp that starts records a rewind intervention, so a rewind
  * never replays across it; the title and demo routes start outside
  * gameplay, where the rewind history is already empty.
@@ -361,6 +362,8 @@ static void drain(levelwarp_t* w, CPUState* cpu, int target) {
         openpete_rewind_note_intervention("warp");
         w->phase = (uint32_t)ph;
         w->ticks = 0;
+    } else if (w->route == LEVELWARP_ROUTE_LEVEL) {
+        OPL_INFO_F(g->log_tag, "ignored (%s)", w->refused);
     } else {
         OPL_INFO_F(g->log_tag, "%s", "ignored (no route from this state)");
     }
@@ -451,8 +454,10 @@ static void warp_tick(levelwarp_t* w, CPUState* cpu) {
 
 void levelwarp_on_tick(levelwarp_t* w, CPUState* cpu) {
     warp_tick(w, cpu);
-    /* The phase, the target and the games' own warp state live outside
-     * every savestate, so no bug-report anchor is taken while they are set. */
+    /* The title hold, and on Spyro 2 and 3 the phase, the target and the
+     * games' own warp state, live outside the savestate (Spyro 1's carries
+     * its phase, target and tick count), so no bug-report anchor is taken
+     * while they are set. */
     if (!openpete_speculative)
         openpete_bugrec_hold((unsigned)w->slot, w->phase != LEVELWARP_IDLE || w->title_hold);
 }

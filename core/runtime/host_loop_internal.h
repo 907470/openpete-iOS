@@ -76,6 +76,7 @@ typedef struct {
     bool yield_now;         /* owner: host_tick; the game fiber runs this iteration */
     bool ticked;            /* owner: host_tick; the yield advanced openpete_frame */
     bool did_present;       /* owner: host_present (the canonical present); a drawn tick was presented this iteration */
+    unsigned canon_gap;     /* owner: host_present (the canonical present); VBLs since the previous canonical present, 0 unknown */
     host_vbl_rec_t vbl;     /* owner: host_input_latch (latch fields), host_tick (the rest) */
 } host_iter_t;
 
@@ -212,6 +213,14 @@ void host_loop_sample(const host_session_t* S, const host_iter_t* it) OP_REQUIRE
  * @param S The session: the options, the pacer, the pause flags, the outputs and the world-liveness stamp.
  * @param it The iteration: reads sim_due and sim_period_ns; sets did_present. */
 void host_present(host_session_t* S, host_iter_t* it) OP_REQUIRES(sim);
+/** @brief Compose and store every framebuffer window and draw area waiting for its pixels.
+ *
+ * Runs at the canonical capture, and before a runahead speculation, whose
+ * ticks would clear the buffers a copy of the committed tick was taken from.
+ * The device belongs to the present thread while eager production is engaged,
+ * so the compose takes it back and returns it. A no-op without a native scene
+ * or with nothing waiting. */
+void host_fb_windows_resolve(void) OP_REQUIRES(sim);
 
 /** @brief Report whether the world is live: a canonical present was made within six VBLs of now.
  *

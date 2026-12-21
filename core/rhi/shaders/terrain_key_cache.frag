@@ -30,13 +30,17 @@ layout(location = 1)                     in vec4  vColor; /* x: the owner's true
 layout(location = 2)                flat in uvec4 vMat;
 layout(location = 3, component = 0) flat in float vKoff;  /* the face's key + 0.5           */
 layout(location = 3, component = 1) flat in float vKcls;  /* the face's terrain class byte   */
+#ifndef TERRAIN_NOFOLD   /* the stage of the draws that hold no folded quadrant */
 layout(location = 5, component = 0)      in vec3  vKd;    /* fold position D x vQ            */
+#endif
 layout(location = 5, component = 3)      in float vQ;     /* 1/wq                           */
 layout(location = 6)                flat in uvec4 vKc0;
 layout(location = 7)                flat in uvec4 vKc1;
+#ifndef TERRAIN_NOFOLD
 layout(location = 8)                flat in vec4  vKn0;   /* fold corners TL.xyz TR.x        */
 layout(location = 9)                flat in vec4  vKn1;   /*   TR.yz BL.xy                   */
 layout(location = 10)               flat in vec4  vKn2;   /*   BL.z BR.xyz                   */
+#endif
 
 layout(location = 0) out vec4 outColor;
 /* The stored depth is never below the window depth terrain.vert places
@@ -81,9 +85,11 @@ void main()
         gl_FragDepth = op_key_store(op_key_tier_key(max(vKoff - 0.5, 1.0), vKcls, SLOT_CONTEST));
     } else {
         float d = op_drain_delta(vKfl / vQ, vKc0, vKc1, 0.0);
+#ifndef TERRAIN_NOFOLD
         if (d >= OP_DRAIN_SKIP && op_drain_folded(vKc0))
             d = op_drain_fold_delta(vKd / vQ, vKn0.xyz, vec3(vKn0.w, vKn1.xy),
                                     vec3(vKn1.zw, vKn2.x), vKn2.yzw, vKc0, vKc1, 0.0);
+#endif
         if (d >= OP_DRAIN_SKIP) discard;       /* a sub-cell the drain skips */
         gl_FragDepth = op_key_store(op_key_tier_key(max(vKoff - 0.5, 1.0) + d, vKcls,
                                                     SLOT_CONTEST));

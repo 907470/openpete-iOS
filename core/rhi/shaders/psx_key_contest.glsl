@@ -189,6 +189,28 @@ float op_drain_entry(int slot, uvec4 t0, uvec4 t1)
     return float((w >> (uint(slot & 1) * 16u)) & 0x3FFFu);
 }
 
+/* op_drain_delta of a quad's table. The quadrant q is fixed over the drawn
+ * triangle, so p picks among four entries (op_drain_slot): two table words,
+ * one per row, each holding the row's two columns. They are selected
+ * without a branch. */
+float op_drain_quad_delta(vec2 p, uint q, uvec4 t0, uvec4 t1, float margin)
+{
+    uvec4 t = q >= 2u ? t1 : t0;
+    uvec2 row = (q & 1u) != 0u ? t.yw : t.xz;
+    uvec2 lo = row & 0x3FFFu, hi = (row >> 16) & 0x3FFFu;
+    uint e = p.y > 0.0 ? (p.x > 0.0 ? hi.y : lo.y) : (p.x > 0.0 ? hi.x : lo.x);
+    if (margin > 0.0 && float(e) < OP_DRAIN_SKIP) {
+        /* A border within the margin adds the entry across it. An entry is at
+         * most OP_DRAIN_SKIP, so the least of them is never a skipped one. */
+        bvec2 under = lessThanEqual(p - margin, vec2(0.0)), over = greaterThan(p + margin, vec2(0.0));
+        uvec2 a = uvec2(under.x ? lo.x : 0x3FFFu, under.x ? lo.y : 0x3FFFu);
+        uvec2 b = uvec2(over.x ? hi.x : 0x3FFFu, over.x ? hi.y : 0x3FFFu);
+        a = min(a, b);
+        e = min(under.y ? a.x : 0x3FFFu, over.y ? a.y : 0x3FFFu);
+    }
+    return float(e);
+}
+
 /* The key of the sub-cell at p above the face's contest key; 0 for a face
  * without a table, OP_DRAIN_SKIP when the sub-cell at p is skipped. The
  * rasters of the colour and the key passes interpolate p through different
@@ -202,6 +224,7 @@ float op_drain_delta(vec2 p, uvec4 t0, uvec4 t1, float margin)
     uint grid = op_drain_grid(t0);
     if (grid == OP_DRAIN_NONE) return 0.0;
     uint q = (t0.x >> 30) & 3u;
+    if (grid == OP_DRAIN_QUAD) return op_drain_quad_delta(p, q, t0, t1, margin);
     float e = op_drain_entry(op_drain_slot(p, grid, q), t0, t1);
     if (margin <= 0.0 || e >= OP_DRAIN_SKIP) return e;
     float d = OP_DRAIN_SKIP;
@@ -307,6 +330,14 @@ float op_drain_koff_pf(float koff, vec2 p, uvec4 t0, uvec4 t1,
     float d = op_drain_delta(p, t0, t1, OP_DRAIN_MARGIN);
     if (d >= OP_DRAIN_SKIP && op_drain_folded(t0))
         d = op_drain_fold_delta(D, TL, TR, BL, BR, t0, t1, OP_DRAIN_MARGIN);
+    return d >= OP_DRAIN_SKIP ? OP_DRAIN_DISCARD : koff + d;
+}
+
+/* op_drain_koff_pf for a fragment whose quadrant does not fold. */
+float op_drain_koff_nofold(float koff, vec2 p, uvec4 t0, uvec4 t1)
+{
+    if (koff <= 0.25) return koff;
+    float d = op_drain_delta(p, t0, t1, OP_DRAIN_MARGIN);
     return d >= OP_DRAIN_SKIP ? OP_DRAIN_DISCARD : koff + d;
 }
 

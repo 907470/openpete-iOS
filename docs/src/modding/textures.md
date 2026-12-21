@@ -8,19 +8,70 @@ When several enabled mods ship the same file, the mod listed later in
 `enabled.txt` wins. Mod roots outrank the base asset directory and the
 player's own data directory.
 
-Two name forms match:
+Three name forms match:
 
 | Form | Matches |
 |---|---|
-| `<label>-<thash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png` | One texture by content: the upload hash, the texel box within the upload, the palette hash, and the bit depth. The label is the draw's scene category and is ignored by the matcher. |
+| `<label>-s<chash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png` (sprite form) | The texels of one box of any upload: the content hash (XXH3-64 of the box's texels row by row, one byte per palette index at 4 and 8 bpp, the texel's two bytes at 16 bpp), the texel box within the upload, the palette hash (XXH3-64 of the full 16- or 256-entry CLUT row, 0 at 16 bpp), and the bit depth. `s` marks the form. |
+| `<label>-<thash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png` (block form) | One upload's texels at a box: the upload hash (XXH3-64 of every texel of the `LoadImage` upload the texture arrived in), then the box, palette hash and depth as above. |
 | `<name>.png` | A symbolic identity the game layer annotates: the 512x256 title-screen UI atlas is `title_ui` on Spyro 1 and `ui_atlas` on Spyro 2 and 3. |
 
-To obtain the content names, run the game with
-`OPENPETE_TEXPACK_DUMP_DIR=<dir>` set: every texture drawn is decoded from
-VRAM and written once under its content name. Screen-space 2D draws are
-written with each texel replicated to square pixels, so a dump can be
-edited at its displayed aspect and dropped back in unchanged. World
-textures are written at 1:1.
+The label is the draw's scene category and is ignored by the matcher; a
+name may omit it and open with the hash field. Hashes are 16 hex digits.
+
+The upload hash covers the whole upload, not the box. Spyro 2 and 3 load
+each level's textures, the HUD sprites among them, as 512x256 blocks, so a
+block-form name is a per-level name. A sprite-form file serves every
+upload whose texels at its box hash to its content hash, so one file
+covers a sprite in every level that loads it unchanged at the same place
+in its block. The box is a position inside the upload: the same art at
+another position is another file (the Spyro 3 gem counter sits at three
+positions over four levels). The content hash cannot be written by hand;
+take it from a dump.
+
+A file serves a draw whose texel box lies inside the file's box, with the
+same palette hash and depth. Symbolic files are tried first. Block-form
+and sprite-form files then compete in one contest, in this order:
+
+1. The smaller box wins, measured as the file's box joined with the
+   draw's box. A 2D sprite's draw box leaves out the right column and
+   bottom row its edges reach but the PSX GPU never draws, and the join
+   puts them back, so a `193x21` block file from an earlier dump and a
+   `192x20` sprite file of the same sprite tie.
+2. The later source wins (mods over the player's folder over the shipped
+   folder, later mods over earlier ones).
+3. In one source, the block form wins: a block-form name beside a sprite
+   file at the same box overrides it in that one level.
+4. The file whose own box is smaller wins, then the file read later.
+
+Versions up to v0.5.1 read a sprite-form name as a symbolic name and serve
+nothing for it, without a log line; a mod that must serve on them ships
+both forms. The migration of a per-level pack is on
+[Texture packs](../user/customizing/texture-packs.md#packs-made-by-earlier-versions).
+
+To obtain the names, run the game with `OPENPETE_TEXPACK_DUMP_DIR=<dir>`
+set: every texture drawn is decoded from VRAM and written once under its
+sprite-form name, and `<dir>/index.tsv` gets one line per file, the
+sprite-form name, a tab, and the block-form name of the upload it was
+dumped from. A re-dump into a folder that already holds files keeps the
+earlier lines whose file still exists, so the index covers every level
+dumped there, and a file another level's line names is never removed.
+Screen-space 2D draws are written with each texel replicated to square
+pixels, so a dump can be edited at its displayed aspect and dropped back
+in unchanged. World textures are written at 1:1.
+
+A re-dump into a folder of block-form files adds sprite-form files beside
+them; the contest above decides between the two. A 2D sprite that an
+older dump wrote as one file can be written as several where two sprites'
+boxes shared only the column or row their draws never reach. On Spyro 3
+three HUD files split this way: Sunny Villa `72x48+25x33` into
+`72x48+24x16` and `72x64+24x16`; Molten Crater `0x174+49x43` into
+`0x174+48x30` and `0x204+24x12`, and `224x153+32x21` into `224x153+31x20`
+and `255x153+1x20`. The old file still serves every part inside its box.
+HUD tiles flush with their upload's bottom edge resolved to no entry up
+to v0.5.1, so they were neither dumped nor served: Spyro 2's three 16 bpp
+`128x120` tiles at `0x0`, `128x0` and `256x0`, and Spyro 3's four 16 bpp
+`128x216` tiles at `0x0`, `128x0`, `256x0` and `384x0`.
 
 A replacement image is sampled at its own resolution, so a larger PNG is
 an HD replacement. Fogged replacement texels blend toward the level's

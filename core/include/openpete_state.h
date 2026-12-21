@@ -66,7 +66,8 @@ int openpete_state_image_capture(uint8_t** buf, size_t* len, size_t* cap,
 /* One section of a state file image, as openpete_state_image_sections lists it. */
 typedef struct {
     const char* name;  /* "header", "cpu", "ram", "scratch", "vram", "spu", "spumem", "cd",
-                          "card", "game-extra", "arena", "modset-tag", "registry" */
+                          "card", "game-extra", "arena", "modset-tag", "registry",
+                          "texture-registry" */
     size_t      off;   /* byte offset in the image */
     size_t      len;
     int         guest; /* the bytes are guest memory or a game's or mod's own data */

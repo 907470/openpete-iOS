@@ -9,6 +9,7 @@
 #include "openpete_interp_objs.h"
 #include "openpete_psx.h"          /* openpete_psx_to_host_span */
 #include "openpete_str.h"          /* op_appendf */
+#include "openpete_subtick_view.h" /* openpete_subtick_view_stage */
 #include "game_layout.h"
 #include "renderer/env_knob.h"
 #include "renderer/cut_guard.h"     /* cut_jump_census_capture */
@@ -476,10 +477,67 @@ static void capture_moby_shown(uint32_t m, const uint8_t* host, const void* src,
             openpete_frame, m, cls, native, o ? o->curr_view_restart : 0);
 }
 
-const uint8_t* game_interp_capture_moby_record(uint32_t key, uint32_t m) {
+/* The moby records the newest object capture took, in capture order: the
+ * address each was read at and the key its pair is stored under. */
+#define CAPTURED_MOBYS_MAX 4096u
+static struct { uint32_t addr, key; } s_captured[CAPTURED_MOBYS_MAX] OP_GUARDED_BY(sim);
+static uint32_t s_captured_n OP_GUARDED_BY(sim);
+
+/** @brief Note one moby record the capture in progress took; a full list drops it.
+ *
+ * @param m The moby's PSX address.
+ * @param key The record's interp key. */
+static void captured_note(uint32_t m, uint32_t key) OP_REQUIRES(sim) {
+    if (s_captured_n >= CAPTURED_MOBYS_MAX) return;
+    s_captured[s_captured_n].addr = m;
+    s_captured[s_captured_n].key  = key;
+    s_captured_n++;
+}
+
+uint8_t* game_interp_stage_captured(uint32_t addr, uint32_t stride, uint8_t* gh,
+                                    const openpete_interp_obj_t* o) {
+    const uint32_t len = o->blob_len < stride ? o->blob_len : stride;
+    if (memcmp(gh, o->curr, len) == 0) return gh;
+    uint8_t* st = (uint8_t*)openpete_subtick_view_stage(addr, stride);
+    if (!st) return gh;
+    memcpy(st, o->curr, len);
+    return st;
+}
+
+void game_interp_stage_captured_pool(uint32_t base, uint32_t n, uint32_t stride,
+                                     uint32_t hide_off, uint32_t hide_mask) {
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t a = base + i * stride;
+        uint8_t* gh = (uint8_t*)openpete_psx_to_host_span(a, stride);
+        if (!gh) break;
+        const openpete_interp_obj_t* o = openpete_interp_objs_find(a);
+        if (o) { (void)game_interp_stage_captured(a, stride, gh, o); continue; }
+        uint32_t w;
+        memcpy(&w, gh + hide_off, 4);
+        if (!(w & hide_mask)) continue;
+        uint8_t* st = (uint8_t*)openpete_subtick_view_stage(a, stride);
+        if (st) { w &= ~hide_mask; memcpy(st + hide_off, &w, 4); }
+    }
+}
+
+void game_interp_stage_captured_mobys(void) OP_REQUIRES(sim) {
+    const uint32_t stride = game_layout.moby.array_stride;
+    const op_time_t t0 = stash_census_on() ? op_now() : 0;
+    uint32_t staged = 0;
+    for (uint32_t i = 0; i < s_captured_n; i++) {
+        const openpete_interp_obj_t* o = openpete_interp_objs_find(s_captured[i].key);
+        uint8_t* gh = (uint8_t*)openpete_psx_to_host_span(s_captured[i].addr, stride);
+        if (o && gh) staged += game_interp_stage_captured(s_captured[i].addr, stride, gh, o) != gh;
+    }
+    if (stash_census_on())
+        fprintf(stderr, "[moby-led-stage f=%u] captured=%u staged=%u ns=%lld\n", openpete_frame,
+                s_captured_n, staged, (long long)(op_now() - t0));
+}
+
+const uint8_t* game_interp_capture_moby_record(uint32_t key, uint32_t m) OP_REQUIRES(sim) {
     const uint32_t len = moby_blob_bytes();
     const uint8_t* host = (const uint8_t*)openpete_psx_to_host_span(m, len);
-    if (host && len) openpete_interp_objs_capture(key, host, len);
+    if (host && len) { openpete_interp_objs_capture(key, host, len); captured_note(m, key); }
     return host;
 }
 
@@ -541,6 +599,7 @@ void game_interp_capture_moby_array(void) OP_REQUIRES(sim) {
             const void* src = stash_source(&sw, m, host, blob);
             const uint32_t key = game_credits_letter_key(m);
             capture_moby_shown(m, (const uint8_t*)host, src, blob, key, view_n != 0);
+            captured_note(m, key);
             cut_props_capture((const uint8_t*)src);
             if (n_live < sizeof s_live / sizeof s_live[0]) s_live[n_live++] = key;
             if (s_ctc >= 0) captrace_moby(m, (const uint8_t*)host, s_ctc);
@@ -726,6 +785,7 @@ static void (*s_extra_pools)(void) OP_SLOT(sim);
 static void capture_objs_common(void) {
     OP_ROLE_ASSERT(sim);
     openpete_interp_objs_begin_tick();
+    s_captured_n = 0;
     game_credits_track();
     game_interp_capture_moby_array();
     if (game_layout.moby.wobble.cls)

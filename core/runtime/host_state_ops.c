@@ -94,6 +94,10 @@ unsigned long long s_site_deferred[SITE_DEF_N];
 unsigned long long s_site_refused = 0;    /* queued loads refused at STATE_LOAD_SITE_WAIT */
 unsigned long long s_site_wait_yields = 0; /* final yields queued loads spent at another site */
 unsigned long long s_site_abandoned = 0;  /* stress rollbacks re-armed at their bound */
+/* Stress rollbacks dropped because a host intervention followed their snapshot. */
+static unsigned long long s_stress_intervened OP_GUARDED_BY(sim) = 0;
+/* The intervention epoch at the pending stress-rewind snapshot. */
+static unsigned s_stress_epoch OP_GUARDED_BY(sim) = 0;
 static unsigned long long s_rewind_steps OP_GUARDED_BY(sim) = 0;      /* rewind steps that loaded a keyframe */
 static unsigned long long s_rewind_short OP_GUARDED_BY(sim) = 0;      /* rewind replays that ended before their target */
 static unsigned long long s_rewind_unseen_last OP_GUARDED_BY(sim) = 0; /* replays whose last draw was predicted unseen */
@@ -349,6 +353,10 @@ static void state_stress_roundtrip(openpete_state_mem_t* sm, unsigned every) OP_
  * another site it waits (counted once per rollback), up to 8K + 16
  * iterations past K, the runahead speculation's bound; a site that does not
  * recur by then abandons the rollback and re-arms at the current site.
+ * A host intervention recorded after the snapshot
+ * (openpete_rewind_note_intervention) drops the pending rollback, counted,
+ * and re-arms: the replay would rebuild the ticks after it without the
+ * host's stores, as a rewind keyframe from before it would.
  * @param sm The stress snapshot.
  * @param k K. */
 static void state_stress_rewind(openpete_state_mem_t* sm, unsigned k) OP_REQUIRES(sim) {
@@ -356,12 +364,20 @@ static void state_stress_rewind(openpete_state_mem_t* sm, unsigned k) OP_REQUIRE
     const int live = game_is_gameplay_live(&g_game.cpu);
     if (armed == 1 && !live) armed = 0;
     if (armed == 0) {
-        if (live && openpete_state_mem_save(sm, &g_game.cpu, openpete_frame) == 0) armed = 1;
+        if (live && openpete_state_mem_save(sm, &g_game.cpu, openpete_frame) == 0) {
+            armed = 1;
+            s_stress_epoch = openpete_rewind_intervention_epoch(NULL);
+        }
         s_stress_it = 0;
         return;
     }
     if (s_stress_it < k) return;
     if (armed == 2) { armed = 0; return; }   /* replay done: re-arm here */
+    if (openpete_rewind_intervention_epoch(NULL) != s_stress_epoch) {
+        s_stress_intervened++;
+        armed = 0;
+        return;
+    }
     unsigned lf = openpete_frame;
     const int rc = openpete_state_mem_load(sm, &g_game.cpu, &lf, 1);
     if (rc == 1) {
@@ -726,13 +742,13 @@ void state_ops_report(void) OP_REQUIRES(sim) {
                "%llu adopted at another park site; "
                "left gameplay: %llu rolled back, %llu adopted; "
                "park site: loads=%llu (%llu final yield(s) waited) rewind=%llu stress=%llu "
-               "runahead=%llu refused=%llu stress-abandoned=%llu",
+               "runahead=%llu refused=%llu stress-abandoned=%llu stress-intervened=%llu",
                s_state_ops_deferred[0], s_state_ops_deferred[1], s_state_yields_skipped,
                s_ra_deferred[0], s_ra_deferred[1], s_ra_adopted,
                s_ra_left[0], s_ra_left[1],
                s_site_deferred[SITE_DEF_LOAD], s_site_wait_yields, s_site_deferred[SITE_DEF_REWIND],
                s_site_deferred[SITE_DEF_STRESS], s_site_deferred[SITE_DEF_RUNAHEAD],
-               s_site_refused, s_site_abandoned);
+               s_site_refused, s_site_abandoned, s_stress_intervened);
     OPL_INFO_F("rewind", "seeks that moved: %llu; replays short of their target: %llu; input log offset moved: %llu; "
                "presented draws replayed unseen: %llu; seen draws a later draw followed: %llu; "
                "cleared by a host intervention: %llu",

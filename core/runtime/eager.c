@@ -402,6 +402,9 @@ static op_time_t eager_tail_cost(void)
 #define EAGER_BUDGET_SAFETY_NS 1000000
 
 /* Documented at the declaration in eager.h. */
+op_time_t eager_update_vbl_ns(void) { return s_eager.vbl_ema; }
+
+/* Documented at the declaration in eager.h. */
 void eager_note_vbl(op_time_t ex, op_time_t start_late, int drawing)
 {
     const int stall = ex >= (op_time_t)g_openpete_tick_period_ns / 2;
@@ -1507,12 +1510,8 @@ static void eager_note_live(int world_live) OP_REQUIRES(sim)
     s_eager.world_live = world_live;
 }
 
-/** @brief Measure the VBLs since the previous canonical present.
- *
- * A guest discontinuity zeroes canon_frame, so the first canonical after one
- * measures an unknown gap of 0.
- * @return The gap in VBLs, 0 when unknown. */
-static unsigned eager_canon_gap(void)
+/* Documented at the declaration in eager.h. */
+unsigned eager_canon_gap_take(void) OP_REQUIRES(sim)
 {
     const unsigned f = (unsigned)openpete_frame;
     const unsigned gap = s_eager.canon_frame && f > s_eager.canon_frame ? f - s_eager.canon_frame : 0;
@@ -1522,7 +1521,8 @@ static unsigned eager_canon_gap(void)
 
 /* Documented at the declaration in eager.h. */
 void eager_canonical(op_time_t now, op_time_t slot, op_time_t period,
-                     op_time_t prod_end, op_time_t produce_end, int world_live) OP_REQUIRES(sim)
+                     op_time_t prod_end, op_time_t produce_end, int world_live,
+                     unsigned canon_gap) OP_REQUIRES(sim)
 {
     const op_time_t curr = openpete_interp_curr_tick_ns();
     op_time_t first = slot;
@@ -1548,7 +1548,7 @@ void eager_canonical(op_time_t now, op_time_t slot, op_time_t period,
      * through; it is priced from now rather than from the next deadline, so a
      * tick that started late, which the produce guard absorbs, is not read as
      * the capacity of every span of the run. */
-    if (eager_canon_gap() == 1) {
+    if (canon_gap == 1) {
         const op_time_t tick = openpete_interp_tick_stamp();
         const op_time_t vbl_anchor = (tick && now - tick < tp) ? tick : now;
         anchor = vbl_anchor;

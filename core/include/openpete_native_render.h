@@ -454,6 +454,18 @@ bool openpete_native_scene_enabled(void);
  * @return The cumulative count, or 0 before the device exists. */
 uint64_t openpete_native_render_fence_sheds(void);
 
+/** @brief Publish the instant, on the op_now() clock, by which the next inline present must return; 0 for none.
+ *
+ * Forwards rhi_set_present_limit, which bounds the inline presenter's wait
+ * for a swapchain image still being rendered to.
+ * @param limit_ns The instant in ns, or 0. */
+void openpete_native_render_set_present_limit(int64_t limit_ns);
+
+/** @brief Format the pre-acquire grace counters (rhi_grace_report) into @p buf.
+ * @param buf Receives one line; empty before the device exists.
+ * @param cap Size of @p buf. */
+void openpete_native_render_grace_report(char *buf, size_t cap);
+
 /** @brief Put the device in capture mode when the options request a constant-rate recording.
  *
  * Applies rhi_set_capture_mode when --record and --record-cfr are both
@@ -476,7 +488,9 @@ unsigned openpete_native_render_begin_refused(void);
  * With OPENPETE_SCENE_SIG=1, one "[scene-sig]" line hashes the scene's
  * discrete fields and counts triangles per category, with the present's
  * alpha; it shows whether re-extracting per present ever decides
- * differently within one tick's alpha span. With OPENPETE_SCENE_POS_SIG=1,
+ * differently within one tick's alpha span. Its raw field hashes every
+ * stored triangle's bytes in scene order, so two builds' scenes compare
+ * byte for byte (tests/harness/check_scene_identity.sh). With OPENPETE_SCENE_POS_SIG=1,
  * one "[scene-pos]" line hashes every vertex's screen position per draw
  * category. With neither set it prints nothing.
  * @param canonical Non-zero on the canonical present, zero on an intermediate. */
@@ -1583,7 +1597,17 @@ typedef struct {
                   * emit decision that applied to the triangle, set where it
                   * is emitted; 0 from a feeder that sets none. Read by the
                   * tile census only (core/diag/tile_census.def).          */
+    uint32_t uv_max_unread;/* OPENPETE_UV_MAX_UNREAD_* axes on which the
+                  * PSX GPU reads no texel at the largest u or v the
+                  * triangle's vertices carry: set by the 2D VRAM quad
+                  * feed from the triangle's texel plane, 0 from every other
+                  * feeder. The texture-pack query box leaves that column
+                  * or row out (tp_tri_match).                              */
 } openpete_scene_tri;
+
+/* Axis bits of openpete_scene_tri.uv_max_unread. */
+#define OPENPETE_UV_MAX_UNREAD_U 1u
+#define OPENPETE_UV_MAX_UNREAD_V 2u
 
 /* Class bits of a scene triangle (openpete_scene_tri.cbits). A bit is never
  * reused; bits 0 to 6 are the ones the moby walk carries per walk triangle. */
@@ -1949,6 +1973,13 @@ unsigned openpete_native_scene_epoch(void) OP_REQUIRES_SHARED(sim);
  * names the scene of the last tick the game rendered.
  * @return The stamp, or 0xFFFFFFFF before the game's first feed. */
 unsigned openpete_native_scene_game_frame(void) OP_REQUIRES_SHARED(sim);
+/** @brief Return the loop-anchor count at which the game's render last opened a scene.
+ *
+ * The count is not rolled back with a runahead speculation, so two renders at
+ * one VBL stamp, the led tick's and the committed tick's that reaches the
+ * same VBL later, open their scenes at different counts.
+ * @return openpete_loop_anchor_ticks() at the open, or 0 before the first. */
+uint32_t openpete_native_scene_game_tick(void) OP_REQUIRES_SHARED(sim);
 
 /** @brief Register the callback that fires immediately before a frame's accumulation is snapshotted.
  *
@@ -3173,7 +3204,9 @@ unsigned openpete_native_scene_ring_superseded(void);
  * framebuffer fallback, PsyCross reference, bare clear) per scene kind,
  * with extents, triangle and retained-sector ranges, and the number of
  * presents whose outcome or kind changed from their predecessor. The census
- * lines are omitted when no present was composed or refused at begin. */
+ * lines are omitted when no present was composed or refused at begin. A
+ * line ahead of them counts the stats overlay's supersample rasters and the
+ * presents that reused the held raster, when either is above 0. */
 void     openpete_native_present_census_report(void);
 /** @brief Return how many scene composes ran and whether the last one showed the PSX VRAM framebuffer.
  *
@@ -3494,6 +3527,15 @@ void openpete_native_scene_capture_overlay(void) OP_REQUIRES(sim);
  * that scene's 2D and anything fed after it, as a capture that had run at
  * every owed present would. */
 void openpete_native_scene_hold_2d(void) OP_REQUIRES(sim);
+/** @brief Count the game render fed since the last canonical capture as the one that capture presented.
+ *
+ * Under runahead the committed tick renders the tick the last capture showed
+ * as the led tick. When the speculated ticks after it draw nothing, the next
+ * capture repeats that image, as a run without runahead does at the led VBL.
+ * Clears the fed flag, the 2D accumulation and the letterbox record, the
+ * inputs of the repeat verdict (openpete_native_scene_canon_repeat); the
+ * scene itself is left as it is. */
+void openpete_native_scene_fed_presented(void) OP_REQUIRES(sim);
 /** @brief Report whether the canonical present in flight repeats the previous one: no game render since the last capture.
  *
  * The game's render made no begin_frame (it opened and fed no scene) and
@@ -3568,12 +3610,23 @@ void openpete_native_scene_register_overlay_precapture(void (*fn)(void) OP_SLOT(
  *
  * The callback runs with guest RAM at the led head, the last moment the
  * speculated ticks' primitives can be read. Its argument is 1 when RAM is
- * still the led head and the interp captures took it (the speculation is
- * rolled back next), 0 when the led state is not presented (the
- * speculation left gameplay or was adopted). One callback; a later call
- * replaces it.
+ * still the led head and the present shows it (the speculation is rolled
+ * back next, or was adopted as the timeline), 0 when the led state is not
+ * presented (the speculation left gameplay and was rolled back). One
+ * callback; a later call replaces it.
  * @param fn Callback, or NULL. */
 void openpete_native_scene_register_led_head(void (*fn)(int release) OP_SLOT(sim)) OP_REQUIRES(sim);
+/** @brief Register the callback run when a runahead speculation is about to start, after the committed tick's render.
+ *
+ * The callback runs with guest RAM at the committed tick, at the point where
+ * a run without runahead takes the canonical capture of that tick. One
+ * callback; a later call replaces it.
+ * @param fn Callback, or NULL. */
+void openpete_native_scene_register_spec_begin(void (*fn)(void) OP_SLOT(sim)) OP_REQUIRES(sim);
+/** @brief Run the speculation-begin callback, if one is registered.
+ *
+ * Called by the runahead lead once per speculation, before the snapshot. */
+void openpete_native_scene_spec_begin(void) OP_REQUIRES(sim);
 /** @brief Run the led-head callback, if one is registered.
  *
  * Called by the runahead settle once per speculation, before the rollback.

@@ -490,29 +490,24 @@ PK_T=2200; PK_L=2400; PK_E=2600; PK_LIM=2700
 # bus_state <file> <field> - park_ra, park_sp (hex) of a state header.
 bus_state() {
     python3 - "$1" "$2" <<'EOF'
-import struct, sys
-h = open(sys.argv[1], 'rb').read(124)
-ra, sp = struct.unpack_from('<II', h, 104)
-print('%08X' % {'park_ra': ra, 'park_sp': sp}[sys.argv[2]])
+import sys
+sys.path.insert(0, 'scripts/lib')
+import state_file
+h = state_file.read_header(open(sys.argv[1], 'rb').read())
+print('%08X' % h[sys.argv[2]])
 EOF
 }
 # bus_state_cmp <a> <b> - "equal", or the sections (cpu, ram, scratch, arena)
 # and frame that differ between two state files.
 bus_state_cmp() {
     python3 - "$1" "$2" <<'EOF'
-import struct, sys
+import sys
+sys.path.insert(0, 'scripts/lib')
+import state_file
 def sections(p):
     d = open(p, 'rb').read()
-    f = struct.unpack_from('<12I', d, 40)  # frame .. arena_bytes
-    cpu, ram, scr, vram, spu_s, spu_m, cd, extra, tag, arena = f[1], f[2], f[3], f[4], f[6], f[7], f[8], f[9], f[10], f[11]
-    o = 124
-    out = {'cpu': d[o:o + cpu]}; o += cpu
-    out['ram'] = d[o:o + ram]; o += ram
-    out['scratch'] = d[o:o + scr]; o += scr
-    reg = struct.unpack_from('<I', d, 120)[0]
-    end = len(d) - reg - tag
-    out['arena'] = d[end - arena:end]  # the arena precedes the modset tag and the registry
-    return out, f[0]
+    return ({k: state_file.section(d, k) for k in ('cpu', 'ram', 'scratch', 'arena')},
+            state_file.read_header(d)['frame'])
 a, fa = sections(sys.argv[1]); b, fb = sections(sys.argv[2])
 diff = [k for k in a if a[k] != b[k]]
 if fa != fb: diff.append('frame %d/%d' % (fa, fb))

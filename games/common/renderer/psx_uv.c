@@ -79,3 +79,13 @@ double psx_uv_plane_at(const psx_uv_plane* p, double x, double y, int which_v)
     return which_v ? p->v_org + p->dvdx * x + p->dvdy * y
                    : p->u_org + p->dudx * x + p->dudy * y;
 }
+
+int psx_uv_plane_max_unread(const psx_uv_plane* p)
+{
+    /* The gradients are integers over 4096 held exactly, so 1.0 is the
+     * integer gradient 4096 and 0.0 is 0. */
+    int axes = 0;
+    if (p->dudx == 1.0 && p->dudy == 0.0) axes |= PSX_UV_AXIS_U;
+    if (p->dvdy == 1.0 && p->dvdx == 0.0) axes |= PSX_UV_AXIS_V;
+    return axes;
+}

@@ -2288,7 +2288,7 @@ void openpete_launcher_vk_failure(const char* why, int continues) {
                 continues ? "continuing on PsyCross's GL window" : "exiting",
                 openpete_error_ref(OP_E_VULKAN));
     if (!s.ui) return;
-    if (const char* skip = op_envrow_get("OPENPETE_MSGBOX_SKIP"); skip && *skip && *skip != '0') {
+    if (openpete_msgbox_skip()) {
         OPL_INFO_F("launcher", "%s", "message box suppressed (OPENPETE_MSGBOX_SKIP)");
         return;
     }

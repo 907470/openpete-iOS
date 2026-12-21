@@ -683,13 +683,23 @@ def check_golden_lock_local(hosts):
 # One PowerShell call for the display state and every active monitor's mode:
 # Screen.AllScreens names the active displays, EnumDisplaySettings
 # (ENUM_CURRENT_SETTINGS) reads each one's mode. Win32_VideoController is not
-# used: it reports one mode per adapter, not per monitor.
+# used: it reports one mode per adapter, not per monitor. The idle time is
+# GetTickCount minus GetLastInputInfo's dwTime, both the 32-bit millisecond
+# tick, subtracted as uint in C# so the difference is exact across the
+# 49.7-day wrap. [Environment]::TickCount is the same tick as a signed int,
+# negative after 24.9 days of uptime, and TickCount64 is absent from the
+# .NET Framework that powershell.exe runs on.
 DISPLAY_QUERY_PS = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -Namespace OP -Name In -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential)] public struct LII { public uint cb; public uint t; }
 [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LII p);
+[DllImport("kernel32.dll")] public static extern uint GetTickCount();
+public static uint IdleMs() {
+  LII l = new LII(); l.cb = 8; GetLastInputInfo(ref l);
+  return unchecked(GetTickCount() - l.t);
+}
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 public struct DEVMODE {
   [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
@@ -704,9 +714,7 @@ public struct DEVMODE {
 }
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
 '@
-$l = New-Object OP.In+LII; $l.cb = 8
-[void][OP.In]::GetLastInputInfo([ref]$l)
-"idle_ms=" + ([uint32][Environment]::TickCount - $l.t)
+"idle_ms=" + [OP.In]::IdleMs()
 $q = powercfg /q SCHEME_CURRENT SUB_VIDEO VIDEOIDLE | Out-String
 if ($q -match 'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)') { "videoidle_ac=" + [Convert]::ToInt64($matches[1], 16) }
 foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {

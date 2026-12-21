@@ -65,6 +65,7 @@ set(OPENPETE_MOD_SDK_SHADERS
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_hq_fog.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/hd_bilinear.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/terrain_shade.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_filter.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/portal_cover.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/portal_cover_scene.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_moby_snap.glsl

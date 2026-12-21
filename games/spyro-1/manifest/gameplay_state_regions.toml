@@ -513,16 +513,13 @@ base_ptr     = 0x80075824            # g_Particles head pointer (Particle*)
 element_size = 0x20                  # sizeof(Particle): 4-byte header + 28-byte data
 max_elements = 256                   # 0x2000 bytes total - src/4BEF8.c (m_SharedAnimations - 0x2000)
 class        = "gameplay"
-# Render-side drawn flag (byte 0x03, cascading to 0x01) flips when a
-# widened renderer consumes more of the shared polybuf before the particle
-# pass (func_800573C8's buffer check at 0x80057C10); the full 20k 32:9
-# oracle diverged here for 4882 frames while psyq_rand_seed, g_Spyro,
-# g_Camera, g_Sparx and g_MobyAllocPtr stayed bit-identical, so the flag
-# never reaches gameplay. Logged, never hard-fails; the coupling tripwire
-# is the seed and the moby rows.
-gameplay_neutral = true
-diverge_baseline = 0
-description  = "Particle pool behind *g_Particles; render-side drawn flag audited gameplay-neutral"
+# Strict. Byte 0x03 (m_03) is the drawn flag the particle pass
+# func_800573C8 (r_particles.s) stores; it depends on the polybuf cursor
+# through the buffer-full exit at 0x80057C10/0x80057C14, and the level
+# overlays' g_UpdateParticle handlers branch on it before psyq_rand calls.
+# The guest render pass consumes the polybuf identically under every
+# --aspect (native-renderer display policy), so a divergence here is a leak.
+description  = "Particle pool behind *g_Particles, the drawn flag m_03 included"
 
 [[region]]
 name              = "g_LevelMobys_pool"

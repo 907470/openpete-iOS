@@ -43,6 +43,7 @@
 #include "features/cutscene_skip.h"
 #include "features/skip_to_area.h"
 #include "features/level_skip.h"
+#include "openpete_fiber.h" /* openpete_speculative */
 #include "openpete_pad_inject.h"
 
 #include <stdio.h>
@@ -245,7 +246,8 @@ static int skip_hold(CPUState* cpu) {
 
 /** @brief Marks visited the homeworld of every world up to the current level's.
  *
- * Runs once on the playable edge. The Atlas's Left handler
+ * Runs on the playable edge; a speculative tick's marks roll back and log
+ * nothing. The Atlas's Left handler
  * (func_atlas_800799B0) walks the page D_atlas_8007ADE6 down from a
  * homeworld page until D_80071FB0[D_80066FCC[10 * page]] is nonzero
  * (0x80079C0C-0x80079C48), with no floor; with Sunrise Spring's byte clear
@@ -262,6 +264,7 @@ static void skip_reached(CPUState* cpu, int target) {
     for (uint32_t w = 1; w <= worlds; w++) {
         const uint32_t idx = cpu->read_byte(S3_LEVEL_SLOTS + 10u * w);
         cpu->write_byte(S3_VISITED + idx, 1u);
+        if (openpete_speculative) continue;
         fprintf(stderr, "[skip-to-level] homeworld level %u index %u marked "
                         "visited (level=%d)\n",
                 (unsigned)(10u * w), (unsigned)idx, target);

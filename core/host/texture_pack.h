@@ -83,6 +83,45 @@ void texture_pack_on_clear(int x, int y, int w, int h);
  * with the openpete_discontinuity broadcast. */
 void texture_pack_on_restore(void);
 
+/* ---- guest-state snapshot ------------------------------------------------ */
+
+/** @brief Return the byte size texture_pack_state_save writes for the live registry now.
+ *
+ * The registry is the upload history VRAM alone cannot reproduce: an
+ * entry's rect is where an upload landed, and its hash covers that upload's
+ * source. A guest-state snapshot carries it beside VRAM, so a restore puts
+ * back the identities of the textures it puts back. The size is an 8-byte
+ * header plus 16 bytes per live entry, or 0 before texture_pack_init, when
+ * no upload was recorded and the section would carry no identity.
+ * @return The size in bytes. */
+unsigned texture_pack_state_size(void);
+
+/** @brief Write the live registry entries (rect and upload hash) to dst.
+ *
+ * Writes at most n bytes; a buffer smaller than texture_pack_state_size,
+ * or a call before texture_pack_init, returns 0 and writes nothing.
+ * @param dst Destination buffer.
+ * @param n Capacity of dst in bytes.
+ * @return The bytes written, or 0. */
+unsigned texture_pack_state_save(void *dst, unsigned n);
+
+/** @brief Replace the live registry with a snapshot texture_pack_state_save wrote, after the snapshot's VRAM was restored.
+ *
+ * An empty section (n == 0: a snapshot taken by a build without the
+ * section, or before texture_pack_init) leaves the registry as it is. A snapshot whose entries equal
+ * the live ones changes nothing and keeps the generation, so a restore
+ * whose speculation uploaded nothing costs one compare. Otherwise every
+ * live entry dies, the snapshot's entries become live, each takes the name
+ * of a bound annotation on its rect whose hash it carries, and the
+ * generation is bumped. Armed annotations stay armed. Entries are not
+ * re-hashed here: texture_pack_on_restore verifies them against VRAM on
+ * the discontinuity broadcast, and a quiet restore puts back the
+ * snapshot's VRAM bytes exactly. A malformed section is refused and logged.
+ * @param src Section bytes.
+ * @param n Section length.
+ * @return 0 on success or an empty section, -1 on a malformed section. */
+int texture_pack_state_apply(const void *src, unsigned n);
+
 /* ---- draw-time query (the material seam) -------------------------------- */
 
 /* Resolved identity for one draw-time material + UV box. `thash` is the
@@ -96,8 +135,32 @@ typedef struct {
     int      bpp;
     int      box_x, box_y, box_w, box_h;   /* relative to the upload rect */
     int      up_w, up_h;                   /* full upload dims, texels of this bpp */
+    int      up_x, up_y;                   /* upload origin: VRAM halfword column, row */
+    int      drop;                         /* TEXTURE_PACK_DROP_* axes: the draw's
+                                            * box reaches one texel further on each,
+                                            * a texel the GPU never reads; set by
+                                            * the caller after resolve, 0 from it */
     const char *asset;                     /* symbolic name, or NULL */
 } texture_pack_id;
+
+/* texture_pack_id.drop axes. */
+#define TEXTURE_PACK_DROP_U 1
+#define TEXTURE_PACK_DROP_V 2
+
+/** @brief Compute a draw's texel query box from the range of its fed u and v, leaving out the largest column or row on the axes the GPU never reads there.
+ *
+ * The box is the truncated range, inclusive. On each axis named in
+ * unread_axes whose range spans more than one texel, the largest column (u)
+ * or row (v) is left out: the draw's texel plane reaches it only on its
+ * right or bottom edge, where the GPU draws no pixel.
+ * @param u0 Smallest fed u.
+ * @param v0 Smallest fed v.
+ * @param u1 Largest fed u.
+ * @param v1 Largest fed v.
+ * @param unread_axes TEXTURE_PACK_DROP_U and TEXTURE_PACK_DROP_V bits.
+ * @param box Receives u0, v0, u1, v1, inclusive.
+ * @return The TEXTURE_PACK_DROP_* axes left out, for texture_pack_id.drop. */
+int texture_pack_query_box(float u0, float v0, float u1, float v1, int unread_axes, int box[4]);
 
 /** @brief Resolve a draw-time material and texel box to the live registry entry that covers it.
  *
@@ -183,14 +246,28 @@ typedef struct {
 /** @brief Find the pack file that serves a resolved identity and return its decoded image.
  *
  * A symbolic file whose name equals the identity's asset name wins, the
- * last such file in source order. Otherwise the hash files with equal
- * thash, bpp and phash whose box contains the query box compete: the
- * smallest area wins, the later source on a tie. Only sources whose owning
+ * last such file in source order. Otherwise block-form and sprite-form
+ * files with equal bpp and phash whose box contains the query box compete
+ * in one contest: a block file names the identity's thash, a sprite file
+ * the hash of the texels at its own box, which the upload must hold there.
+ * The contest ranks by the area of the file's box joined with the draw's
+ * box before the drop (the query box grown one texel on each axis in
+ * id->drop), smaller first; then the later source; then the block form;
+ * then the smaller file box; then the later file. Only sources whose owning
  * mod is enabled serve, so toggling a later source off falls back to an
- * earlier one. The chosen file is memoized per identity key until the
- * registry generation changes. Images decode on a worker thread: a file
- * not yet resident is queued at the front of the decode queue and the call
- * returns 0, so the draw uses the base texture until the decode lands.
+ * earlier one. A sprite file is checked against the texels the calling
+ * thread's image holds (the composed image on the present thread, the PsyX
+ * mirror elsewhere): the upload rect must re-hash to thash first, and when
+ * it does not, a sprite file that would win serves nothing on this call and
+ * the answer is not memoized. The chosen file is otherwise memoized per
+ * identity key until the registry generation changes; a memo slot of an
+ * older generation takes a new key, and a full probe window evicts its
+ * first slot. A match the memo does not answer walks only the files the
+ * pack index groups under the identity's (thash, phash, bpp) and (phash,
+ * bpp), in pack order. Images decode on a
+ * worker thread: a file not yet resident is queued at the front of the
+ * decode queue and the call returns 0, so the draw uses the base texture
+ * until the decode lands.
  * @param id Identity from texture_pack_resolve.
  * @param out Receives the borrowed RGBA8 pixels, their dimensions, and the
  *        file's box (the full upload for a symbolic file).
@@ -203,17 +280,48 @@ int texture_pack_match(const texture_pack_id *id, texture_pack_repl *out);
  * texture_pack_match tests containment because draws query per-triangle
  * boxes; a caller holding a whole face's box needs the conservative cover
  * of every sub-box query, which is intersection: a file contained anywhere
- * inside the face box intersects it. A hash file counts on equal thash,
- * bpp and phash and an intersecting box; a symbolic file counts when its
- * name equals the identity's asset name, since it covers the full upload.
- * Reads the index only and never decodes an image.
+ * inside the face box intersects it. A block file counts on equal thash,
+ * bpp and phash and an intersecting box; a sprite file on equal bpp and
+ * phash, an intersecting box, and the upload holding its texels at its box
+ * or the upload failing its check on this thread's image; a symbolic file
+ * counts when its name equals the identity's asset name, since it covers
+ * the full upload. Never decodes an image.
  * @param id Resolved identity; NULL returns 0.
  * @return 1 on any overlap, 0 otherwise or when no pack is active. */
 int texture_pack_overlaps(const texture_pack_id *id);
 
-/** @brief Return a nonzero 64-bit key mixed from thash, phash, box and bpp, for caller-side caches keyed on an identity.
+/* One draw-time texel-box query for texture_pack_lookup: texture_pack_resolve's
+ * arguments and the axes texture_pack_query_box left out of the box. */
+typedef struct {
+    int tpage_x, tpage_y;   /* texture page, VRAM halfword column and row */
+    int clut_x, clut_y;     /* CLUT, VRAM halfword column and row */
+    int bpp;                /* 4, 8 or 16 */
+    int u0, v0, u1, v1;     /* the box within the page, inclusive */
+    int drop;               /* TEXTURE_PACK_DROP_* axes, for texture_pack_id.drop */
+} texture_pack_query;
+
+/* texture_pack_lookup results. */
+#define TEXTURE_PACK_UNRESOLVED 0   /* no live registry entry covers the box */
+#define TEXTURE_PACK_RESOLVED   1   /* the identity is filled, no file served */
+#define TEXTURE_PACK_SERVED     2   /* the identity and the served file are filled */
+
+/** @brief Resolve a texel box to its identity and match the pack file that serves it, under one registry lock.
  *
- * The same mix keys the match memo. It is not collision-free.
+ * The resolve is texture_pack_resolve's; on a hit the identity's drop is
+ * set from the query, and when repl is not NULL the match is
+ * texture_pack_match's on that identity. One call takes the registry lock
+ * once, where texture_pack_resolve followed by texture_pack_match takes it
+ * twice.
+ * @param q The query.
+ * @param id Receives the identity on a hit.
+ * @param repl Receives the served file; NULL resolves only.
+ * @return TEXTURE_PACK_UNRESOLVED, TEXTURE_PACK_RESOLVED or TEXTURE_PACK_SERVED. */
+int texture_pack_lookup(const texture_pack_query *q, texture_pack_id *id, texture_pack_repl *repl);
+
+/** @brief Return a nonzero 64-bit key hashed from thash, phash, box, bpp and the dropped axes, for caller-side caches keyed on an identity.
+ *
+ * The same hash keys the match memo. Two identities share a key with
+ * 64-bit hash odds.
  * @param id Resolved identity.
  * @return The key. */
 uint64_t texture_pack_id_hashkey(const texture_pack_id *id);
@@ -226,16 +334,24 @@ uint64_t texture_pack_id_hashkey(const texture_pack_id *id);
  * overlaps one cluster grows it, one that overlaps several merges them,
  * and one that overlaps none starts a new cluster, so the clipped
  * fragments of one tile coalesce while adjacent disjoint tiles stay
- * separate. A cluster that grew is decoded from the VRAM model and
- * rewritten, and its superseded file is removed; a draw that grows nothing
- * writes nothing. The file is named
- *   <label>-<thash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png
- * with the cluster box upload-relative, so the name is stable across
- * per-level VRAM repacks. `label` is the lowercase slug of the scene
- * category of the draw that last grew the cluster; it is organisational
- * and the parser skips it. Alpha: a 0x0000 texel writes 0, an STP-set
- * texel 128, any other 255. A key whose 32-slot probe window is full
- * writes nothing.
+ * separate. A cluster that grew is decoded from the VRAM image the calling
+ * thread reads and rewritten; a draw that grows nothing writes nothing.
+ * The file is named in the sprite form
+ *   <label>-s<chash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png
+ * with chash the hash of the texels of the cluster box (one byte per index
+ * at 4 and 8 bpp, two per texel at 16 bpp) and the box upload-relative, so
+ * one sprite drawn from the same place of several uploads gets one name.
+ * `label` is the lowercase slug of the scene category of the draw that
+ * last grew the cluster; it is organisational and the parser skips it.
+ * `<dir>/index.tsv` holds one row per cluster, the sprite name, a tab and
+ * the block-form name <label>-<thash>-<box>-<phash>-<bpp>bpp.png, which
+ * matches that upload alone. The rows a session finds at its first write
+ * stay while their sprite file exists; a grown cluster replaces its row,
+ * an absorbed one deletes it, and the file is rewritten through a renamed
+ * temporary after each change. A superseded or absorbed cluster's file is
+ * removed only when no row names a file equal to it after the label.
+ * Alpha: a 0x0000 texel writes 0, an STP-set texel 128, any other 255. A
+ * key whose 32-slot probe window is full writes nothing.
  *
  * `sx`/`sy` replicate each texel into an sx-by-sy block. Screen-space 2D
  * draws map 1 texel to 1 framebuffer pixel, and the framebuffer's pixels
@@ -364,8 +480,11 @@ unsigned texture_pack_generation(void);
  * (fogged = a*pack + (p*b + (1-a)*q)) and pack-aware recolouring of
  * untextured geometry authored against the stock texels. Memoized per
  * (pixel buffer, phash), in one memo per VRAM image, until the registry
- * generation or that image's version changes; the memo and the fit run
- * under the registry lock.
+ * generation or that image's version changes; behind the memo, a content
+ * cache shared by both images answers any call whose inputs (the file, its
+ * box size, the VRAM halfwords and CLUT entries it reads) hash equal to an
+ * earlier fit's, until shutdown. The memo, the cache and the fit run under
+ * the registry lock.
  * @param id Resolved identity; its phash keys the memo.
  * @param repl Match result; supplies the pixels and the file box size.
  * @param tpage_x Texture page X in VRAM halfwords.
@@ -398,7 +517,8 @@ void texture_pack_init(void);
  *
  * Dumps through texture_pack_debug_dump when OPENPETE_TEXPACK_DUMP_REGISTRY
  * is set, and with a replacement pack active prints the draws
- * texture_pack_match served, symbolic and hash, to stderr. Joins the decode worker, frees every entry's pixels, clears the
+ * texture_pack_match served, by form, and the matches the memo did not
+ * answer (match_scans), to stderr. Joins the decode worker, frees every entry's pixels, clears the
  * pack table and the registry, and clears the initialized state so a later
  * texture_pack_init rescans. Takes no registry lock: the caller ensures no
  * thread is resolving or matching. */

@@ -774,6 +774,22 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # Framebuffer window resolve parity: the same Spyro 3 movie headless and
+    # windowed under Xvfb with eager presentation; every frame both legs
+    # resolve must be composed with the same draw-environment clear word
+    # (the eager leg composes the kept game-render scene). VACUOUS (exit 3)
+    # when eager never engaged, no kept scene was composed, or no frame was
+    # resolved by both. Exit 64 = no Spyro 3 binary or disc, or no Xvfb.
+    add_test(NAME fbsnap_mode_parity
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_fbsnap_mode_parity.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(fbsnap_mode_parity PROPERTIES
+        LABELS "slow;fbsnap"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 900
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Level warp into every level of each game's table from gameplay in a
     # start level, Cross tapped 2 VBLs in 40 to dismiss arrival speeches;
     # each row must log the arrival and reach gameplay (state word 0) with
@@ -1237,7 +1253,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/bench/tests/test_timing_lock.py)
     add_test(NAME bench_preflight_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/bench/tests/test_preflight.py)
-    set_tests_properties(timing_lock_selftest bench_preflight_selftest PROPERTIES LABELS "fence")
+    # The integrated-Intel release check: every reading that must not pass,
+    # the 5% limit and the panel guard's restore, on legs built in memory.
+    add_test(NAME igpu_release_check_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/bench/tests/test_igpu_release_check.py)
+    set_tests_properties(timing_lock_selftest bench_preflight_selftest igpu_release_check_selftest
+                         PROPERTIES LABELS "fence")
     # The build-directory lock: a gate waits for a running build, a build
     # waits for a running gate (and runs beside it under the bypass), gates
     # share, a build under its own gate refuses, and a gate the build runs
@@ -1253,6 +1274,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME regen_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/tests/test_regen_guard.py)
     set_tests_properties(regen_guard_selftest PROPERTIES LABELS "fence")
+    # The harnesses' state file reader (scripts/lib/state_file.py) against
+    # the writer's header struct, version and card section in
+    # core/record/savestate.c, and its section walk on a synthetic file.
+    add_test(NAME state_file_reader_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/tests/test_state_file.py)
     # The sandbox fence's own tests: a launch without the sandbox library or
     # OPENPETE_SANDBOX refused in shell and Python, the providers, helpers and
     # markers passing, the provider closure, and the checkout clean.
@@ -1965,10 +1991,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # latch that a speculative tick wrote. A second pair captures the same two
     # VBLs through the sub-tick re-extract (the windowed present path), which
     # replays the canonical epoch's producer captures; a speculative tick that
-    # moves the epoch or leaves a capture set behind shows there. Fails as
-    # vacuous when the run never armed runahead, retired no led prediction, had
-    # its speculation adopted into the real timeline before the row's VBL, or
-    # the re-extract pair drew no actor or player triangle.
+    # moves the epoch or leaves a capture set behind shows there. A card row
+    # also compares the two legs' card files. Fails on a card difference or a
+    # led prediction the committed tick does not match, and as vacuous when the
+    # run never armed runahead, retired no led prediction, the picture without
+    # runahead does not change between the two VBLs, or the re-extract pair drew
+    # no actor or player triangle.
     foreach(_ra_game spyro-1 spyro-2 spyro-3)
         add_test(NAME runahead_ident_${_ra_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_runahead_ident.sh
@@ -3065,6 +3093,62 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # The PSYQ thunk latch pack's round trip, per game: one headless boot
+    # under OPENPETE_THUNK_STATE_SELFTEST=1 saves, scrambles, loads and saves
+    # the pack; PASS needs every field changed by the scramble and the
+    # reloaded image identical. ~5 s each. Exit 64 = no binary or disc.
+    foreach(_tss_game spyro-1 spyro-2 spyro-3)
+        add_test(NAME thunk_state_selftest_${_tss_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_thunk_state_selftest.sh
+                         --game ${_tss_game} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(thunk_state_selftest_${_tss_game} PROPERTIES
+            LABELS "disc;savestate"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 600
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
+    # A savestate carries the texture-pack registry: a process that loads a
+    # level's state without ever running the level's uploads still replaces
+    # and dumps the level's textures (served and dumped counts above 0), and
+    # the same state without the section serves and dumps none of them.
+    # Three headless runs per game.
+    foreach(_tsg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _tstag "${_tsg}")
+        add_test(NAME texpack_state_restore_${_tstag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_texpack_state_restore.sh
+                         --game ${_tsg})
+        set_tests_properties(texpack_state_restore_${_tstag} PROPERTIES
+            LABELS "savestate"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 900
+            SKIP_RETURN_CODE 64
+            ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
+    # One sprite-form texture-pack file serves a sprite in two levels under
+    # two upload hashes; a sprite-only pack serves sprite draws only, a
+    # block-only pack block draws only; a windowed run on a private Xvfb
+    # display serves sprite draws on the present thread; on Spyro 3 the
+    # Molten Crater negative control serves one upload and not the other
+    # with other texels at the box. Packs come from the run's own dump.
+    # Six headless runs and one windowed per game (eight on Spyro 3).
+    foreach(_tsn spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _tsntag "${_tsn}")
+        add_test(NAME texpack_sprite_names_${_tsntag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_texpack_sprite_names.sh
+                         --game ${_tsn})
+        set_tests_properties(texpack_sprite_names_${_tsntag} PROPERTIES
+            LABELS "disc"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
 
     # Crafted savestate files are refused whole: a Spyro 2 state with its CD
     # sector size 0 or 2000, a pending save write entry at a save index past

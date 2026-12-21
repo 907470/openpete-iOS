@@ -1483,6 +1483,7 @@ static void glow_census(uint32_t start, uint32_t end, uint32_t fed_before) {
 
 static unsigned long s_reb_stat[2];   /* 0 lerped, 1 snapped */
 static double        s_reb_worldmax;  /* the largest per-tick world step paired */
+static double        s_reb_yawmax OP_GUARDED_BY(sim); /* the widest arc from the later snapshot's yaw to a captured one */
 
 /** @brief The byte offset of a record's position words in the snapshot its key names: the pool record's, or for a synthesized glow its child moby's.
  * @param r The record.
@@ -1561,24 +1562,37 @@ static int glow_record_offset(CPUState* cpu, const glow_rec* r, double alpha, do
     return 1;
 }
 
-/** @brief The camera yaw halfword of the earlier snapshot of the pair this present lies between.
+/** @brief The signed arc from one camera yaw to another, the shorter way round the 4096-unit circle.
+ * @param from The yaw the arc starts at.
+ * @param to The yaw the arc ends at.
+ * @return The arc, in [-2048, 2048). */
+static double glow_yaw_arc(double from, double to) {
+    return fmod(to - from + 2048.0 + 8192.0, 4096.0) - 2048.0;
+}
+
+/** @brief The camera yaw halfwords of the two snapshots this present lies between.
  *
  * The interp ring's camera row runs on to the yaw (interp_regions_spyro23.c),
  * so the yaw is blended between the same two snapshots the staged camera
- * matrix and position are.
- * @param out Receives the yaw, sign-extended.
+ * matrix and position are. The yaw a record was captured at is not the later
+ * one under --runahead, where the capture is the led tick's and the camera
+ * row the committed tick's.
+ * @param out Receives the earlier yaw, then the later one, sign-extended.
  * @return 1 when the pair and the camera row exist, else 0. */
-static int glow_prev_cam_yaw(double* out) {
-    static int region = -2;
+static int glow_pair_cam_yaw(double out[2]) OP_REQUIRES(sim) {
+    static int region OP_GUARDED_BY(sim) = -2;
     if (region == -2) region = game_interp_row_index(GAME_INTERP_CAM_ROW);
     if (region < 0 || !GW.cam_yaw_off) return 0;
     double qa = 0.0;
     const openpete_interp_snapshot_t *pv = NULL, *cu = NULL;
     if (!openpete_interp_query(openpete_interp_present_now(), g_openpete_tick_period_ns,
-                               &qa, &pv, &cu) || !pv) return 0;
-    int16_t y;
-    memcpy(&y, pv->data + pv->region_offsets[region] + GW.cam_yaw_off, 2);
-    *out = (double)y;
+                               &qa, &pv, &cu) || !pv || !cu) return 0;
+    const openpete_interp_snapshot_t* const snap[2] = { pv, cu };
+    for (int i = 0; i < 2; i++) {
+        int16_t y;
+        memcpy(&y, snap[i]->data + snap[i]->region_offsets[region] + GW.cam_yaw_off, 2);
+        out[i] = (double)y;
+    }
     return 1;
 }
 
@@ -1586,19 +1600,19 @@ static int glow_prev_cam_yaw(double* out) {
  *
  * The position and the phase are the record's own, blended toward its
  * previous snapshot by 1 - alpha (glow_record_offset); the camera yaw is the
- * captured one blended toward the previous snapshot's by 1 - alpha along the
+ * later snapshot's blended toward the earlier one's by 1 - alpha along the
  * shorter way round the 4096-unit circle. At alpha 1 every blend term is zero
  * and the record and angle are the capture's.
  * @param cpu The guest CPU state, read only.
  * @param v The present's view.
  * @param rec The record as the tick read it.
  * @param alpha The present's position in the tick interval, 1 at its end.
- * @param pyaw The previous snapshot's camera yaw, or NULL to hold the captured yaw.
+ * @param cyaw The pair's camera yaws (glow_pair_cam_yaw), or NULL to hold the captured yaw.
  * @param r Receives the record with its view-space centre under `v`.
  * @param ang Receives the angle in sine-table entries.
  * @return 1 when the record was paired with its previous snapshot, else 0. */
 static int glow_shown(CPUState* cpu, const ngte_view* v, const glow_rec* rec, double alpha,
-                      const double* pyaw, glow_src* r, double* ang) {
+                      const double* cyaw, glow_src* r, double* ang) {
     double off[3], dphase;
     const int paired = glow_record_offset(cpu, rec, alpha, off, &dphase);
     r->addr = rec->addr;
@@ -1613,24 +1627,23 @@ static int glow_shown(CPUState* cpu, const ngte_view* v, const glow_rec* rec, do
     r->off[1] = v->cam[1] - p[1];
     r->off[2] = v->cam[2] - p[2];
     ngte_mac(v->cam_M, r->off[1], r->off[2], r->off[0], &r->m1, &r->m2, &r->m3);
-    double yaw = (double)rec->yaw;
-    if (pyaw) {
-        const double d = fmod(*pyaw - yaw + 2048.0 + 8192.0, 4096.0) - 2048.0;
-        yaw += d * (1.0 - alpha);
+    double yaw = cyaw ? cyaw[1] : (double)rec->yaw;
+    if (cyaw) {
+        yaw += glow_yaw_arc(yaw, cyaw[0]) * (1.0 - alpha);
     }
     *ang = glow_angle(yaw, (double)((rec->packed >> 16) & 0xFFu) + dphase);
     return paired;
 }
 
-/** @brief Print the rebuild's pairing counts and largest paired step for the run, registered at exit.
+/** @brief Print the rebuild's pairing counts, largest paired step and largest capture-to-camera yaw gap for the run, registered at exit.
  *
  * Registered by glow_rebuild_all when OPENPETE_GLOW_REBASE_DBG is set,
  * non-empty and not starting with '0'. A run whose lerped count is zero
  * blended nothing toward a previous record and measured nothing. */
 static void glow_rebase_report(void) {
     OP_ROLE_ASSERT(sim);
-    fprintf(stderr, "[glow-rebase] lerped=%lu snapped=%lu worldmax=%.3f\n",
-            s_reb_stat[0], s_reb_stat[1], s_reb_worldmax);
+    fprintf(stderr, "[glow-rebase] lerped=%lu snapped=%lu worldmax=%.3f yawmax=%.1f\n",
+            s_reb_stat[0], s_reb_stat[1], s_reb_worldmax, s_reb_yawmax);
 }
 
 /** @brief Latch OPENPETE_GLOW_REBASE_DBG and register the pairing report at exit when it is set, non-empty and not starting with '0'. */
@@ -1654,15 +1667,15 @@ static void glow_rebase_dbg_arm(void) {
  * @param v The present's view.
  * @param rec The record as the tick read it.
  * @param alpha The present's position in the tick interval, 1 at its end.
- * @param pyaw The previous snapshot's camera yaw, or NULL to hold the captured yaw.
+ * @param cyaw The pair's camera yaws (glow_pair_cam_yaw), or NULL to hold the captured yaw.
  * @param f Receives the fan; f->n = 0 when none was built.
  * @param paired Receives glow_shown's pairing verdict; may be NULL.
  * @return 1 when the fan was built, 0 past the near plane. */
 static int glow_fan_at(CPUState* cpu, const ngte_view* v, const glow_rec* rec, double alpha,
-                       const double* pyaw, glow_fan* f, int* paired) {
+                       const double* cyaw, glow_fan* f, int* paired) {
     glow_src r;
     double ang;
-    const int pr = glow_shown(cpu, v, rec, alpha, pyaw, &r, &ang);
+    const int pr = glow_shown(cpu, v, rec, alpha, cyaw, &r, &ang);
     if (paired) *paired = pr;
     f->n = 0;
     if (r.m3 < (double)GW.near_z) return 0;
@@ -1730,13 +1743,13 @@ static void glow_sac_depth(const glow_item* it, const glow_fan* f, double alpha)
  * positions built at capture.
  * @param cpu The guest CPU state, read only.
  * @param alpha The present's position in the tick interval, 1 at its end. */
-static void glow_rebuild_all(CPUState* cpu, double alpha) {
+static void glow_rebuild_all(CPUState* cpu, double alpha) OP_REQUIRES(sim) {
     if (s_item_n <= 0) return;
     glow_rebase_dbg_arm();
     ngte_view v;
     ngte_view_build(cpu, &v);
-    double pyaw;
-    const double* yp = glow_prev_cam_yaw(&pyaw) ? &pyaw : NULL;
+    double cyaw[2];
+    const double* yp = glow_pair_cam_yaw(cyaw) ? cyaw : NULL;
     static glow_fan f;
     int ok = 0;
     for (int i = 0; i < s_item_n; i++) {
@@ -1745,6 +1758,7 @@ static void glow_rebuild_all(CPUState* cpu, double alpha) {
             int paired;
             ok = glow_fan_at(cpu, &v, &it->src, alpha, yp, &f, &paired);
             s_reb_stat[paired ? 0 : 1]++;
+            if (yp) s_reb_yawmax = fmax(s_reb_yawmax, fabs(glow_yaw_arc(cyaw[1], (double)it->src.yaw)));
             if (ok && sac_level() > 0) glow_sac(&it->src, &f, &v);
         }
         glow_item_place(it, ok ? &f : NULL);
@@ -1811,19 +1825,19 @@ static void glow_vtx_tri(const glow_item* it, const glow_fan* f, double sx, doub
  * canonical present) under the present's view, built here apart from the
  * feed. The displaced-routine form moves the routine's corners by their
  * record centre's screen motion between the capture and this present, held at
- * zero past the near plane. Counts the sub-tick presents whose previous
- * camera yaw differs from the first record's captured yaw.
+ * zero past the near plane. Counts the sub-tick presents whose pair's two
+ * camera yaws differ.
  * @param cpu The guest CPU state, read only.
  * @param leg 0 for the canonical present, 1 for a sub-tick one.
  * @param alpha The sub-tick present's alpha. */
-static void glow_vtx_present(CPUState* cpu, int leg, double alpha) {
+static void glow_vtx_present(CPUState* cpu, int leg, double alpha) OP_REQUIRES(sim) {
     if (!glow_vtx_on() || s_item_n <= 0) return;
     ngte_view v;
     ngte_view_build(cpu, &v);
-    double pyaw = 0.0;
-    const double* yp = (leg == 1 && glow_prev_cam_yaw(&pyaw)) ? &pyaw : NULL;
+    double cyaw[2] = { 0.0, 0.0 };
+    const double* yp = (leg == 1 && glow_pair_cam_yaw(cyaw)) ? cyaw : NULL;
     s_vtx_yaw_cmp++;
-    if (yp && pyaw != (double)s_item[0].src.yaw) s_vtx_yaw_moved++;
+    if (yp && cyaw[0] != cyaw[1]) s_vtx_yaw_moved++;
     static glow_fan f;
     double sx = 0.0, sy = 0.0;
     for (int i = 0; i < s_item_n; i++) {

@@ -1062,6 +1062,9 @@ _Static_assert(S23_SIMPLE_VERTS <= MOBY_SIMPLE_MAX_VERTS, "moby_simple_project_r
  * that draw started from, and a sub-tick replay the same state again, without
  * ever writing the scratchpad.
  *
+ * cam: the camera position the cull composed the deltas against, taken with
+ * them. A replay re-bases the deltas from it.
+ *
  * epoch: the canonical epoch the copy was taken in. */
 typedef struct {
     uint32_t q[S23_SIMPLE_QCAP][4];
@@ -1069,6 +1072,7 @@ typedef struct {
     int32_t  far[S23_SIMPLE_QCAP];
     int      qn;
     uint32_t flat[4];
+    int32_t  cam[3];
     uint32_t epoch;
 } s23_simple_queue;
 /* Two copies: the current canonical epoch's and the previous one's, which a
@@ -1077,10 +1081,9 @@ static s23_simple_queue s_sq_buf[2];
 static s23_simple_queue* s_sq      = &s_sq_buf[0];
 static s23_simple_queue* s_sq_prev = &s_sq_buf[1];
 
-/* While a held cut replays the previous copy: the camera position that copy's
- * cull composed its deltas against. */
+/* While a held cut or a late present replays tick N-1's copy: each record's
+ * moby is measured from its state as of that copy's cull. */
 static int     s_sq_replaying_prev;
-static int32_t s_sq_prev_cam[3];
 /* While a late present replays the previous copy's despawned records alone
  * (s23_simple_late_ghosts). */
 static int     s_sq_ghost_only;
@@ -1088,19 +1091,6 @@ static int     s_sq_ghost_only;
 /** @brief Exchange the current simple-model queue copy for the previous epoch's. */
 static void s23_simple_queue_swap(void) {
     s23_simple_queue* t = s_sq; s_sq = s_sq_prev; s_sq_prev = t;
-}
-
-/** @brief The camera position the decoded copy's cull composed its deltas against, on a sub-tick present.
- *
- * The installed tick camera's position (moby_native_tick_camera_pos), or
- * during a held cut's replay of the previous copy the camera that copy's
- * cull used.
- * @param out Receives the position when a tick camera is installed.
- * @return 1 on a sub-tick present (a tick camera is installed), else 0. */
-static int s23_simple_tick_camera_pos(int32_t out[3]) {
-    if (!moby_native_tick_camera_pos(out)) return 0;
-    if (s_sq_replaying_prev) memcpy(out, s_sq_prev_cam, sizeof s_sq_prev_cam);
-    return 1;
 }
 
 /** @brief The moby's own world displacement from the state the decoded record was composed from to the state this present shows.
@@ -1203,7 +1193,8 @@ static int s23_simple_late_skip(uint32_t moby) OP_REQUIRES(sim) {
  * Reads records from draw scratch + 0x1C00 (the base the cull left in GTE data
  * 2), stride 0x10, until a zero first word or S23_SIMPLE_RECS records, and
  * sign-extends each record's packed halves into its d and far.
- * Sets its qn to the count. Writes no guest memory. */
+ * Sets its qn to the count and its cam to the camera position the cull
+ * subtracted. Writes no guest memory. */
 static void s23_simple_capture(CPUState* cpu) OP_REQUIRES(sim) {
     /* The first copy of a new canonical epoch retires the current one, reveal
      * records included, to the previous slot; a second copy in the same epoch
@@ -1212,6 +1203,8 @@ static void s23_simple_capture(CPUState* cpu) OP_REQUIRES(sim) {
     if (s_sq->epoch != epoch) s23_simple_queue_swap();
     s_sq->epoch = epoch;
     s_sq->qn = 0;
+    for (int i = 0; i < 3; i++)
+        s_sq->cam[i] = (int32_t)cpu->read_word(game_layout.cam.position + 4u * (uint32_t)i);
     /* The cull left the draw scratch base in GTE data 2 (mobydraw.s:35,3893)
      * and parked this queue 0x1C00 into it (mobydraw.s:44,3895). */
     uint32_t q = cpu->gte_data[2] + 0x1C00u;
@@ -1446,9 +1439,8 @@ static int s23_simple_record_base_forced(void) {
  * per axis) appears as a step at every tick boundary. This divides the same
  * differences by 4.0 instead.
  *
- * The camera is the one the record's cull subtracted: the installed tick
- * camera on a sub-tick present (s23_simple_tick_camera_pos), else the
- * camera position words. The moby position is the moby's at the record's
+ * The camera is the one the record's cull subtracted, the decoded copy's
+ * cam. The moby position is the moby's at the record's
  * tick: its position words, less the displacement moby_record_world_offset
  * adds to reach this present and plus the own motion the decode adds
  * (@p dmob), which on a previous-queue replay also carries the object's
@@ -1466,9 +1458,7 @@ static int s23_simple_base(CPUState* cpu, int r, int bracketed, const double dmo
     for (int i = 0; i < 3; i++) base[i] = (double)s_sq->d[r][i];
     if (s23_simple_record_base_forced()) return 0;
     const uint32_t moby = s_sq->q[r][0];
-    int32_t cam[3];
-    if (!s23_simple_tick_camera_pos(cam))
-        for (int i = 0; i < 3; i++) cam[i] = (int32_t)cpu->read_word(game_layout.cam.position + 4u * (uint32_t)i);
+    const int32_t* cam = s_sq->cam;
     double mw[3] = { 0.0, 0.0, 0.0 };
     if (bracketed) moby_record_world_offset(moby, mw);
     double p[3];
@@ -1920,7 +1910,9 @@ static int s23_postrace_on(void) {
  * the same way as the animated models' trace in the shared feeder, so one
  * setting follows a moby across the kind boundary. The centroid alone is
  * blind to the rotation, so the projected extent and the composed matrix's
- * first row are printed beside it.
+ * first row are printed beside it. org is the projected record origin, the
+ * placement without the spin a led pose carries; it reads nan when the origin
+ * is too near to project, and names no point of a screen-space record.
  * @param cpu The guest CPU state, read only.
  * @param moby The Moby address.
  * @param vscr The record's projected vertices.
@@ -1928,10 +1920,11 @@ static int s23_postrace_on(void) {
  * @param R The record's composed matrix, Q12.
  * @param rot The moby's rotation word.
  * @param ang The byte angles {Z, X, Y} the record was composed at.
- * @param dmob The moby's own displacement over this present, world units. */
+ * @param dmob The moby's own displacement over this present, world units.
+ * @param TR The record's view-space translation. */
 static void s23_simple_postrace(CPUState* cpu, uint32_t moby, const float (*vscr)[2], int nv,
                                 const int R[3][3], uint32_t rot, const double ang[3],
-                                const double dmob[3]) OP_REQUIRES(sim) {
+                                const double dmob[3], const double TR[3]) OP_REQUIRES(sim) {
     static int s_cls OP_GUARDED_BY(sim) = -2;
     if (s_cls == -2) { const char* e = op_envrow_get("OPENPETE_MOBY_POSTRACE_CLS"); s_cls = e ? (int)strtol(e, NULL, 0) : -1; }
     /* The class read stays inside the enable: the decode calls this per
@@ -1948,16 +1941,18 @@ static void s23_simple_postrace(CPUState* cpu, uint32_t moby, const float (*vscr
             if (vscr[i][k] > hi[k]) hi[k] = vscr[i][k];
         }
     }
+    double ox = NAN, oy = NAN;
+    (void)moby_project_origin(TR, &ox, &oy);
     fprintf(stderr, "[simple vbl=%u] m=%08x cls=%03x n=%d c=(%.2f,%.2f) "
                     "ext=(%.2f,%.2f) r0=(%d,%d,%d) p=(%d,%d,%d) rot=%08x "
-                    "dmob=(%.2f,%.2f,%.2f) ang=(%.3f,%.3f,%.3f)\n",
+                    "dmob=(%.2f,%.2f,%.2f) ang=(%.3f,%.3f,%.3f) org=(%.3f,%.3f)\n",
             openpete_frame, moby, s_tcls, nv, cx / nv, cy / nv,
             (double)(hi[0] - lo[0]), (double)(hi[1] - lo[1]),
             R[0][0], R[0][1], R[0][2],
             (int)cpu->read_word(moby + game_layout.moby.pos_off),
             (int)cpu->read_word(moby + game_layout.moby.pos_off + 4u),
             (int)cpu->read_word(moby + game_layout.moby.pos_off + 8u), rot,
-            dmob[0], dmob[1], dmob[2], ang[0], ang[1], ang[2]);
+            dmob[0], dmob[1], dmob[2], ang[0], ang[1], ang[2], ox, oy);
 }
 
 /** @brief Whether a placed simple-moby record is hidden behind nearer world depth, counted into the pass census when it is.
@@ -1995,22 +1990,21 @@ static int s23_simple_hidden(CPUState* cpu, uint32_t moby, const s23_place* pl, 
  * and added before the transform, so a present position equal to the tick's
  * is a no-op bit for bit.
  *
- * A tick camera is installed only for a sub-tick present, so its absence is
- * what gives every canonical decode - the inline pass and the canonical lag
+ * The re-base is open only around a sub-tick replay
+ * (moby_native_cull_rebase), so its absence is what gives every canonical decode - the inline pass and the canonical lag
  * leg alike - no camera delta, no per-record own motion and the tick's own
  * rotation word.
  * @param cpu The guest CPU state, read only.
  * @param dcam Receives the change, zero on a canonical decode.
- * @return 1 on a sub-tick present (a tick camera is installed), else 0. */
-static int s23_simple_cam_delta(CPUState* cpu, double dcam[3]) {
+ * @return 1 on a sub-tick present (the re-base is open), else 0. */
+static int s23_simple_cam_delta(CPUState* cpu, double dcam[3]) OP_REQUIRES_SHARED(sim) {
     static const double sign[3] = { -0.25, 0.25, 0.25 };
-    int32_t tickpos[3];
     dcam[0] = dcam[1] = dcam[2] = 0.0;
-    if (!s23_simple_tick_camera_pos(tickpos)) return 0;
+    if (!moby_native_cull_rebase()) return 0;
     double cf[3];
     if (!openpete_native_interp_pos(game_layout.cam.base, cf))
         for (int i = 0; i < 3; i++) cf[i] = (double)(int32_t)cpu->read_word(game_layout.cam.position + 4u * (uint32_t)i);
-    for (int i = 0; i < 3; i++) dcam[i] = (cf[i] - (double)tickpos[i]) * sign[i];
+    for (int i = 0; i < 3; i++) dcam[i] = (cf[i] - (double)s_sq->cam[i]) * sign[i];
     return 1;
 }
 
@@ -2468,7 +2462,7 @@ static int s23_simple_prefix_record(CPUState* cpu, s23_prefix* P, int r, s23_sim
     if (!J->deferred) {
         OP_PROF_ACCUM_SCOPE("msim.project");
         moby_simple_project_record(&xf, (const double (*)[3])vmod, nv, vscr, s_s23_pool.iv + J->iv_off);
-        s23_simple_postrace(cpu, moby, (const float (*)[2])vscr, nv, (const int (*)[3])J->R, rot, ang, dmob);
+        s23_simple_postrace(cpu, moby, (const float (*)[2])vscr, nv, (const int (*)[3])J->R, rot, ang, dmob, pl.TR);
         moby_native_late_trace(cpu, moby, (const float (*)[2])vscr, nv, "SIM", s_sq_ghost_only);
     }
     s_simple_verts += nv;
@@ -2570,8 +2564,7 @@ static int s23_simple_decode(CPUState* cpu) OP_REQUIRES(sim) {
  * @param cpu The guest CPU state, read only.
  * @return The number of triangles emitted. */
 static int s23_simple_late_ghosts(CPUState* cpu) OP_REQUIRES(sim) {
-    if (!moby_native_late_active() || cut_held_set_pick(s_sq->epoch, s_sq_prev->epoch) != CUT_HELD_PREV ||
-        !moby_native_prev_cull_cam_pos(s_sq_prev_cam))
+    if (!moby_native_late_active() || cut_held_set_pick(s_sq->epoch, s_sq_prev->epoch) != CUT_HELD_PREV)
         return 0;
     s23_simple_queue_swap();
     s_sq_replaying_prev = 1;
@@ -2605,12 +2598,12 @@ static int s23_simple_replay(CPUState* cpu) OP_REQUIRES(sim) {
      * camera the present shows. */
     uint32_t ep = 0;
     cut_held_pick_t pick = CUT_HELD_EMPTY;
-    const int held = moby_native_prev_queue_replay(&ep, s_sq_prev_cam) &&
+    const int held = moby_native_prev_queue_replay(&ep) &&
                      s23_simple_held_pick(ep, &pick);
     if (held && pick == CUT_HELD_PREV) s23_simple_queue_swap();
     s_sq_replaying_prev = held;
     const int n = (held && pick == CUT_HELD_EMPTY) ? 0 : s23_simple_decode(cpu);
-    if (cut_census_on() && moby_native_prev_queue_replay(NULL, NULL)) {
+    if (cut_census_on() && moby_native_prev_queue_replay(NULL)) {
         static const char* const k_set[] = { "empty", "curr", "prev" };
         fprintf(stderr, "[cut-census vbl=%u] held-queue kind=simple set=%s epoch=%u queued=%d "
                         "drawn=%ld tris=%d\n",

@@ -76,6 +76,15 @@ endif()
 set_target_properties(eager_ladder_test PROPERTIES C_STANDARD 99)
 add_test(NAME eager_ladder_test COMMAND eager_ladder_test)
 
+# present_grace_test - header-only. The inline presenter's pre-acquire
+# grace: the present limit from the pacer's deadlines, the post-grace cost
+# estimate, the grace and its fallbacks and clamps, over tables of cases.
+add_executable(present_grace_test present_grace_test.c)
+target_include_directories(present_grace_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include)
+set_target_properties(present_grace_test PROPERTIES C_STANDARD 99)
+add_test(NAME present_grace_test COMMAND present_grace_test)
+
 # moby_snap_rule_test - header-only. The sunk-pickup snap's side term and
 # depth rule on synthetic floors and walls: a double-sided floor keeps the
 # upper side from beneath, so the tip hides and the body is not pulled.
@@ -713,6 +722,25 @@ if(NOT WIN32)
     add_test(NAME tile_census_test COMMAND tile_census_test ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
+# fatal_message_test - openpete_fatal_message's box decision against
+# OPENPETE_MSGBOX_SKIP and the interactive flag, and the stderr line it
+# writes when the box is suppressed. SDL3 supplies the messagebox header;
+# the log file sink is stubbed. POSIX only: the capture uses dup2.
+if(NOT WIN32 AND TARGET SDL3::SDL3-static)
+    add_executable(fatal_message_test
+        fatal_message_test.c
+        ${CMAKE_SOURCE_DIR}/core/diag/fatal_message.c
+        ${CMAKE_SOURCE_DIR}/core/diag/error_ids.c
+        ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+    target_include_directories(fatal_message_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+    target_link_libraries(fatal_message_test PRIVATE SDL3::SDL3-static)
+    set_target_properties(fatal_message_test PROPERTIES C_STANDARD 11)
+    add_test(NAME fatal_message_test COMMAND fatal_message_test ${CMAKE_CURRENT_BINARY_DIR})
+endif()
+
 # config_resolve_test - openpete.toml precedence. The resolver decides which
 # of ~10 layers wins each knob and then materializes exactly one spelling of
 # it; this pins that ordering down so an edit can't quietly re-order the
@@ -1100,6 +1128,17 @@ target_include_directories(text_moby_id_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include/psxrt)
 set_target_properties(text_moby_id_test PROPERTIES C_STANDARD 99)
 add_test(NAME text_moby_id_test COMMAND text_moby_id_test)
+
+# subtick_view_test - the sub-tick view (core/renderer/subtick_view.c, which
+# the test includes) on a host array standing for guest RAM: every read
+# against a scan of the staged spans, and a control that clears one presence
+# bit and must see the reads differ.
+add_executable(subtick_view_test subtick_view_test.c)
+target_include_directories(subtick_view_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(subtick_view_test PROPERTIES C_STANDARD 11)
+add_test(NAME subtick_view_test COMMAND subtick_view_test)
 
 # mod_shader_compile_test - compiles every shipped mod shader (mods/*/**.vert
 # and .frag) against the SDK staged next to Spyro 1's executable, through the
@@ -1558,11 +1597,14 @@ add_test(NAME sfx_pack_game_dir_test COMMAND sfx_pack_game_dir_test)
 
 # texture_pack_game_dir_test - the default texture pack folder is read as its
 # <game id>/ subfolder, and its own files on Spyro 1 only: a Spyro 3 title
-# atlas in the shared folder replaces nothing on Spyro 2. The test TU includes
-# texture_pack.c with stubs for PsyCross, the mod registry, paths, the
-# profiler, the decoder and the game id.
+# atlas in the shared folder replaces nothing on Spyro 2. Sprite-form files
+# serve by the texels of their box on synthetic uploads, rank in one contest
+# with block files, and the dump names them with index.tsv rows. The test TU
+# includes texture_pack.c with stubs for PsyCross and its VRAM images, the
+# mod registry, paths, the profiler, the decoder and the game id.
 add_executable(texture_pack_game_dir_test
     texture_pack_game_dir_test.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
     ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
     ${CMAKE_SOURCE_DIR}/core/diag/log.c)

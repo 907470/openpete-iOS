@@ -231,22 +231,25 @@ static void register_mod_layer(const char* disc_path) {
  * @param opts The full resolution.
  * @param library_module_path The library entry's module path, "" for none.
  * @param exit_now Set to 1 when the player quit during the module build or the mod compile.
- * @return OPENPETE_EXIT_OK, or 1 after telling the player the module cannot be attached. */
+ * @return OPENPETE_EXIT_OK, or 1 after telling the player the module cannot be attached and,
+ *     when the attach knows it, why. */
 static int attach_and_compile(const openpete_options_t* opts, const char* library_module_path,
                               int* exit_now) {
     const char* module_override = opts->recomp_module_path;
     if (!module_override && library_module_path[0])
         module_override = library_module_path;
     openpete_boot_mark(OP_BOOT_MODULE_ATTACH_START);
+    char cause[1024];
     if (openpete_game_recomp_attach(module_override, opts->disc_path,
-                                    opts->recomp_module_path == NULL) != 0) {
+                                    opts->recomp_module_path == NULL, cause, sizeof cause) != 0) {
         /* A quit during the rebuild ends the run in the launcher. */
         if (openpete_launcher_quit_taken()) {
             *exit_now = 1;
             return OPENPETE_EXIT_OK;
         }
-        return fatal_start(1, OP_E_MODULE,
-                           "The game code built from the disc could not be loaded or built.");
+        std::string why = "The game code built from the disc could not be loaded or built.";
+        if (cause[0]) why += std::string(" ") + cause;
+        return fatal_start(1, OP_E_MODULE, why.c_str());
     }
     openpete_boot_mark(OP_BOOT_MODULE_ATTACHED);
     openpete_mods_prepare(opts, openpete_launcher_progress, openpete_launcher_run_task);

@@ -368,6 +368,10 @@ static int press_mod(br_mod_t* m, int i) OP_REQUIRES(sim)
     snprintf(m->dir, sizeof m->dir, "%s", dir ? dir : "");
     snprintf(m->obj, sizeof m->obj, "%s", obj ? obj : "");
     m->enabled = info.enabled;
+    m->boot = info.boot_on;
+    m->entered = info.entered;
+    m->toggles = info.toggles;
+    m->last_toggle_tick = info.last_toggle_tick;
     m->mutative = info.sim_mutative;
     const int rows = openpete_mods_cfg_row_count(i);
     tbuf_t t = {0};

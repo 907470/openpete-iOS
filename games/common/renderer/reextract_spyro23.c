@@ -25,6 +25,7 @@
 #include "renderer/portal_spyro23.h" /* portal_s23_reextract */
 #include "openpete_psx.h"          /* openpete_psx_to_host_span */
 #include "openpete_interp.h"
+#include "openpete.h"                 /* openpete_runahead_get */
 #include "openpete_profile.h"          /* the re-extract's per-producer regions */
 #include "renderer/flame.h"          /* the shared fire-breath producer */
 #include "renderer/tracers.h"
@@ -604,6 +605,11 @@ static void game_reextract_body(void* cpu_v) {
 
     const uint32_t cam_len = game_layout.cam.xform_end - game_layout.cam.base;
     uint8_t* cam = (uint8_t*)openpete_subtick_view_stage(game_layout.cam.base, cam_len);
+    /* Under --runahead the queues and the captured pairs are the led tick's
+     * while guest memory is the committed tick's: the feeders read each moby
+     * in the state its record and its pair end on. */
+    const int led = openpete_runahead_get() > 0;
+    if (led) game_interp_stage_captured_mobys();
     /* One cut rule: a pair that is not one motion still shows tick N-1 while
      * its interval is open, so the bracket runs with alpha pinned to 0 (the
      * lerp at 0 is prev byte for byte) and the cut lands on the alpha-1
@@ -621,10 +627,6 @@ static void game_reextract_body(void* cpu_v) {
      * tick N's set at alpha 1, so membership changes where every other channel
      * reaches tick N. A held cut shows tick N-1's sets already. */
     const int late = late_switch_present_begin(bracketed, alpha, hold);
-    /* The tick side of the bracket, kept for the moby replay: the cull composed
-     * every animated record against this camera, so the replay needs it to turn
-     * those records onto the interpolated one. */
-    const uint8_t* tickcam = rc.br.tickcam;
     /* OPENPETE_ALPHA_LOG: the bracket verdict of each present. */
     if (op_envrow_get("OPENPETE_ALPHA_LOG"))
         fprintf(stderr, "[alpha] vbl=%u key=%u paired=%d qa=%.4f alpha=%.4f bracketed=%d cut=%d hold=%d\n",
@@ -655,12 +657,12 @@ static void game_reextract_body(void* cpu_v) {
     { OP_PROF_ACCUM_SCOPE("rex.moby");
     const int moby_staged = stage_moby_records();
     if (moby_staged || moby_native_simple_fresh()) {
-        /* The cull stores each animated record already composed against the
-         * tick's camera, in view space; hand the replay that camera so it can
-         * re-base onto the staged one. Cleared after the pass, so the canonical
-         * inline render replays the records untouched. */
-        moby_native_set_tick_camera(tickcam ? (const int16_t*)(tickcam + CAM_OFF_SKY) : NULL,
-                                    tickcam ? (const int32_t*)(tickcam + CAM_OFF_POS) : NULL);
+        /* The cull stores each record composed against its own camera, which
+         * the queue copy carries; the replay re-bases from that one onto the
+         * staged one. An unbracketed present shows the live camera, which is
+         * the cull's own except under --runahead. Closed after the pass, so the
+         * canonical inline render replays the records untouched. */
+        moby_native_set_cull_rebase(bracketed || led);
         /* A held cut shows tick N-1's camera for the whole interval: replay the
          * queue the cull built against that camera, so a moby only N-1 could
          * see stays on screen until the cut lands. */
@@ -675,7 +677,7 @@ static void game_reextract_body(void* cpu_v) {
         moby_native_set_verdict_alpha(1.0, 1);
         moby_native_set_rot_interp(0);
         moby_native_replay_prev_queue(0);
-        moby_native_set_tick_camera(NULL, NULL);
+        moby_native_set_cull_rebase(0);
     }
     }   /* rex.moby */
     RX_CENSUS_STEP("moby");

@@ -62,7 +62,11 @@ typedef struct {
     char   version[32];
     char   dir[1024];   /* its directory under the mods root */
     char   obj[1024];   /* the compiled module the game loaded, or "" */
-    int    enabled;
+    int    enabled;     /* running at the press */
+    int    boot;        /* in the boot enabled set */
+    int    entered;     /* its entry ran this session */
+    unsigned toggles;   /* live toggles this session */
+    unsigned last_toggle_tick;
     int    mutative;
     char*  cfg;         /* config.toml as shipped: the declared non-secret rows' effective values */
     char** declared;    /* every [[config]] key, secret ones included */

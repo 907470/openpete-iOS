@@ -46,13 +46,19 @@ layout(location = 2)                flat in uvec4 vMat;   /* x: tpx|tpy<<10|bppc
 layout(location = 3, component = 0) flat in float vKoff;  /* OT key (0 = out of contest) */
 layout(location = 3, component = 1) flat in float vKcls;  /* the face's terrain class byte */
 layout(location = 4, component = 0) flat in uint  vHd;    /* HD-fold entry id | flags */
+/* The fold data is absent under TERRAIN_NOFOLD, the stage of the draws that
+ * hold no folded drain quadrant. */
+#ifndef TERRAIN_NOFOLD
 layout(location = 5, component = 0)      in vec3  vKd;    /* fold position D x vQ */
+#endif
 layout(location = 5, component = 3)      in float vQ;
 layout(location = 6)                flat in uvec4 vKc0;   /* drain sub-cell key table */
 layout(location = 7)                flat in uvec4 vKc1;
+#ifndef TERRAIN_NOFOLD
 layout(location = 8)                flat in vec4  vKn0;   /* fold corners (psx_key_contest.glsl) */
 layout(location = 9)                flat in vec4  vKn1;
 layout(location = 10)               flat in vec4  vKn2;
+#endif
 
 /* Prefix mirror of the vertex stage's TerrainGlobals block. Only the fields
  * this stage reads are named, but every field before them is declared so
@@ -104,6 +110,15 @@ layout(push_constant) uniform TerrainPC {
  * (rim_classified); 0 on every other face. Bits 8-29: the face identity
  * word under debug tint mode 7 (terrain.vert attr_word), else 0. */
 layout(location = 4, component = 1) flat in uint vRim;
+/* The face's texture block word (terrain.vert tex_block_word), carrier of
+ * the texel filter's tile bound: bits 0-2 and 3-5 the U and V index of the
+ * 32-texel block holding the face's unscrolled tile, bits 6-11 the
+ * whole-texel V scroll base, bits 12-13 the span class (0 the 32 by 32
+ * block, 1 a scrolled tile's 32-row V ring, 2 its 64-row V ring), bit 15
+ * set on every textured face, bits 16-31 the fractional V scroll offset
+ * times 256 as an int16. 0 on an untextured face. Read by
+ * ter_tex_block; the nearest fetch does not read it. */
+layout(location = 4, component = 2) flat in uint vTexBlock;
 
 #define OP_COVER_SRC g
 #include "portal_cover.glsl"
@@ -145,6 +160,26 @@ vec4 ter_decode555(uint p)
                 ter_expand5((p >> 5)  & 31u),
                 ter_expand5((p >> 10) & 31u),
                 1.0 - 0.5 * float((p >> 15) & 1u));
+}
+
+#define OP_FILTER_DECODE ter_decode555
+#include "psx_filter.glsl"
+
+/* The tile bound vTexBlock carries: lo the page-relative origin of the
+ * 32-texel block holding the face's unscrolled tile; ring 0 for an
+ * unscrolled tile, whose art is the block lo to lo + 31, else the height of
+ * the V ring a scrolled tile's art repeats over from lo.y (32 or 64); sbase
+ * and dv the whole-texel and fractional V scroll the vertex stage added.
+ * Returns whether the word is set (every textured face's is). */
+bool ter_tex_block(out ivec2 lo, out int ring, out int sbase, out float dv)
+{
+    const uint w = vTexBlock;
+    lo = ivec2(int(w & 7u) << 5, int((w >> 3) & 7u) << 5);
+    const uint cls = (w >> 12) & 3u;
+    ring = cls == 1u ? 32 : (cls == 2u ? 64 : 0);
+    sbase = int((w >> 6) & 63u);
+    dv = float(int(w) >> 16) * (1.0 / 256.0);
+    return (w & 0x8000u) != 0u;
 }
 
 /* The debug tint word, specialization constant 9 (rhi_terrain_gpu_tint,
@@ -231,20 +266,43 @@ void ter_key_plane_init()
     ter_key_plane = nl > 0.0 ? abs(dot(n, P)) / nl : 0.0;
 }
 
+/* The terrain key image's texels at this fragment, set by ter_key_fetch. */
+float ter_key_texel;
+vec4  ter_key_owner;
+
+/* Read the key image's depth and owner texels for ter_key_loses. Called at
+ * the top of main(), so that the reads are under way while the face is
+ * shaded. */
+void ter_key_fetch()
+{
+    ter_key_texel = texelFetch(u_hpkey,  ivec2(gl_FragCoord.xy), 0).r;
+    ter_key_owner = texelFetch(u_hpattr, ivec2(gl_FragCoord.xy), 0);
+}
+
+/* The fragment's key channel, its drain sub-cell's key included
+ * (psx_key_contest.glsl op_drain_koff_pf, op_drain_koff_nofold). */
+float ter_drain_koff()
+{
+#ifdef TERRAIN_NOFOLD
+    return op_drain_koff_nofold(vKoff, vKfl / vQ, vKc0, vKc1);
+#else
+    return op_drain_koff_pf(vKoff, vKfl / vQ, vKc0, vKc1, vKd / vQ, vKn0.xyz,
+                            vec3(vKn0.w, vKn1.xy), vec3(vKn1.zw, vKn2.x), vKn2.yzw);
+#endif
+}
+
 /* The key contest (psx_key_contest.glsl), terrain subset: never ranked,
  * never an actor or a prop, true-scope on, so the actor-key arm receives the
  * never-wins sentinel. A face with a drain sub-cell table contests at the
- * key of the sub-cell under the fragment (op_drain_koff_pf) and loses a
+ * key of the sub-cell under the fragment (ter_drain_koff) and loses a
  * fragment in a sub-cell the drain skips. */
 bool ter_key_loses()
 {
     if (abs(vKoff) <= 0.25) return false;
-    float koff = op_drain_koff_pf(vKoff, vKfl / vQ, vKc0, vKc1, vKd / vQ, vKn0.xyz,
-                                  vec3(vKn0.w, vKn1.xy), vec3(vKn1.zw, vKn2.x), vKn2.yzw);
+    float koff = ter_drain_koff();
     if (op_drain_discards(koff)) return true;
     return op_key_loses(
-        op_key_from_stored(texelFetch(u_hpkey,   ivec2(gl_FragCoord.xy), 0).r),
-        texelFetch(u_hpattr, ivec2(gl_FragCoord.xy), 0),
+        op_key_from_stored(ter_key_texel), ter_key_owner,
         OP_KEY_NONE, OP_KEY_NONE,
         (ter_pc.kflags & 1u) != 0u
             ? OP_KEY_NONE
@@ -271,8 +329,7 @@ int ter_key_order()
     if (vKoff <= 0.25 || (ter_pc.kflags & 2u) != 0u) return 0;
     vec4 owner = texelFetch(u_actorown, ivec2(gl_FragCoord.xy), 0);
     if (op_key_order_mark(owner) == 0) return 0;
-    float koff = op_drain_koff_pf(vKoff, vKfl / vQ, vKc0, vKc1, vKd / vQ, vKn0.xyz,
-                                  vec3(vKn0.w, vKn1.xy), vec3(vKn1.zw, vKn2.x), vKn2.yzw);
+    float koff = ter_drain_koff();
     return op_key_order_yields(texelFetch(u_actorkey, ivec2(gl_FragCoord.xy), 0).r,
                                owner, koff, SLOT_CONTEST);
 }
@@ -288,6 +345,50 @@ void ter_texel_grad_init()
 {
     ter_texel_grad = op_texel_grad(vUV / vQ);
 }
+
+#ifdef OP_TEX_CENSUS
+/* Census flags of this fragment (OPENPETE_TERRAIN_TEXCENSUS, terrain.frag
+ * compiled with OP_TEX_CENSUS): 0x80 a fragment that never reached the VRAM
+ * fetch (untextured, or a texture-pack or mod-texture face); else 1 | 2 the
+ * block word is unset | 4 the nearest texel's U lies outside the word's
+ * block | 8 its unscrolled V lies outside the block | 16 op_filter_tap at
+ * the nearest texel differs from the stock colour | 32 a scrolled tile | 64
+ * a 64-row V ring. Under OP_TEX_CENSUS_CTL, the positive control, the word
+ * is read with bit 15 cleared and the U block flipped and the tap one texel
+ * to the right, so flags 2, 4 and 16 are set at almost every fragment. */
+uint ter_census = 0x80u;
+
+/* Set ter_census for a fragment the stock fetch shaded: ti its nearest
+ * texel, uvq its texel coordinate, c the stock colour after the ladder
+ * lerp, the face's page, CLUT and depth class, and the ladder state the
+ * stock fetch used. */
+void ter_tex_census(ivec2 ti, vec2 uvq, vec4 c, ivec2 page, ivec2 clut, uint bppc, bool lad,
+                    int lrow, float lpos)
+{
+    ivec2 lo;
+    int ring, sbase;
+    float dv;
+    bool set = ter_tex_block(lo, ring, sbase, dv);
+    ivec2 tt = ti;
+#ifdef OP_TEX_CENSUS_CTL
+    set = false;
+    lo.x ^= 32;
+    tt.x += 1;
+#endif
+    /* The unscrolled V row: the vertex stage drew ((stored + sbase) & 255)
+     * + dv, so the stored row is floor(v - dv) - sbase modulo 256. */
+    const int vu = ring == 0 ? ti.y : ((int(floor(uvq.y - dv)) - sbase) & 255);
+    const vec4 t = op_filter_tap(u_vram, page, clut, bppc, tt, lad, lrow, lpos - float(lrow));
+    uint f = 1u;
+    f |= set ? 0u : 2u;
+    f |= (ti.x < lo.x || ti.x > lo.x + 31) ? 4u : 0u;
+    f |= (vu < lo.y || vu > lo.y + 31) ? 8u : 0u;
+    f |= all(equal(t, c)) ? 0u : 16u;
+    f |= ring != 0 ? 32u : 0u;
+    f |= ring == 64 ? 64u : 0u;
+    ter_census = f;
+}
+#endif
 
 /* A mod-textured face's colour from its fold entry's sampled texel hc (entry
  * payload w: 1 a registered image, 2 an id with no registration, which draws
@@ -334,9 +435,14 @@ vec4 ter_stock_shade()
     if ((mat0 & (1u << 23)) == 0u)            /* untextured: plain gouraud */
         return vec4(col.rgb, ((mat0 >> 21) & 3u) == 1u ? 128.0 / 255.0 : 1.0);
     /* HD-fold replacement: a baked entry replaces the VRAM fetch (file-box
-     * mapping, alpha cut-out, the continuous pack-fog ramp), then the same
-     * PSX modulation. Pack entries exist only on opaque faces; a mod-
-     * texture entry (payload w > 0) may sit on any face (ter_modtex_shade). */
+     * mapping, alpha, the continuous pack-fog ramp), then the same PSX
+     * modulation. A pack entry on an opaque face cuts out below alpha 0.5
+     * and draws opaque; on a blended face ((B+F)/2 or B+F, the classes the
+     * bake folds) it keeps the file's alpha and drops only a texel below
+     * 1/255, the walked replacement draw's rule (hd_tex.frag): the dump
+     * writes an STP texel at alpha 128, which the alpha arena's SRC_ALPHA
+     * blend draws as (B+F)/2. A mod-texture entry (payload w > 0) may sit
+     * on any face (ter_modtex_shade). */
     if ((vHd & 0xFFFFu) != 0u && float(vHd & 0xFFFFu) <= g.hd_lad.z) {
         uint ei = ((vHd & 0xFFFFu) - 1u) * 4u;
         vec4 rect  = hd_ent[ei];
@@ -356,8 +462,10 @@ vec4 ter_stock_shade()
             hc = texelFetch(u_hdatlas, ivec2(arect.xy + t * arect.zw), 0);
         }
         if (fogB.w > 0.5) return ter_modtex_shade(hc, col, fogA, fogB);
-        if (hc.a < 0.5) return vec4(0.0);
-        if (NOTEX) return vec4(clamp(col.rgb, 0.0, 1.0), 1.0);
+        bool blended = ((mat0 >> 21) & 3u) != 0u;
+        if (hc.a < (blended ? 0.004 : 0.5)) return vec4(0.0);
+        float a = blended ? hc.a : 1.0;
+        if (NOTEX) return vec4(clamp(col.rgb, 0.0, 1.0), a);
         if ((vHd & 0x10000u) != 0u && g.hd_lad.x != 0.0) {
             float w = op_vz_from_depth(gl_FragCoord.z, DEPTH_REVERSED);
             float tt = clamp(w * g.hd_lad.x +
@@ -365,7 +473,7 @@ vec4 ter_stock_shade()
                              0.0, 1.0);
             hc.rgb = clamp(hc.rgb * mix(vec3(1.0), fogA.rgb, tt) + fogB.rgb * tt, 0.0, 1.0);
         }
-        return vec4(clamp(hc.rgb * col.rgb * (255.0 / 128.0), 0.0, 1.0), 1.0);
+        return vec4(clamp(hc.rgb * col.rgb * (255.0 / 128.0), 0.0, 1.0), a);
     }
     int tpx  = int(mat0 & 0x3FFu);
     int tpy  = int((mat0 >> 10) & 0x1FFu) + int(mat0 >> 31) * 512;   /* bit 31: auxiliary bank */
@@ -403,6 +511,9 @@ vec4 ter_stock_shade()
         uint p1 = ter_vram_at(clx + idx, (cly & 512) | ((cly + lrow + 1) & 511));
         if (p1 != 0u) c.rgb = mix(c.rgb, ter_decode555(p1).rgb, lpos - float(lrow));
     }
+#ifdef OP_TEX_CENSUS
+    ter_tex_census(ti, uvq, c, ivec2(tpx, tpy), ivec2(clx, cly), bppc, lad, lrow, lpos);
+#endif
     if (NOTEX) c.rgb = vec3(128.0 / 255.0);
     else c.rgb = op_hq_fog(c.rgb, vMat.z, vMat.w, vz, g.hd_lad.x, g.hd_lad.y);
     /* PSX texture modulation: texel * vertexColour / 128 (clamped). */

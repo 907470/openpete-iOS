@@ -19,7 +19,7 @@ find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
 set(RHI_SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
 set(RHI_SHADER_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${RHI_SHADER_OUT_DIR})
-set(RHI_SHADERS quad.vert quad.frag quad_key.frag psx_sample.vert psx_scene.vert psx_sample.frag psx_scene.frag psx_scene_key.frag psx_key_cutout.frag key_ident.frag blit.frag freeze_overlay.frag resolve.frag render_res.frag overlay_resolve.frag shadow_decal.frag shadow_decal_tex.vert shadow_decal_tex.frag prepass.vert terrain_key.vert occl_downsample.frag hd_tex.frag hd_tex_cutout.frag postfx_fs.vert raster_quantize.frag psx_dither.frag moby_rank.vert moby_rank.frag moby_rank_cutout.frag moby_shell.frag moby_shell_intr.frag terrain.vert terrain.frag terrain_prepass.frag terrain_prepass_cutout.frag prepass_cutout.frag terrain_key_cache.frag terrain_faceid.frag terrain_readback.frag storage_pull.vert storage_pull_tex.vert tex_store.frag moby_rb.vert)
+set(RHI_SHADERS quad.vert quad.frag quad_key.frag psx_sample.vert psx_scene.vert psx_sample.frag psx_scene.frag psx_scene_key.frag psx_key_cutout.frag key_ident.frag blit.frag freeze_overlay.frag resolve.frag render_res.frag overlay_resolve.frag shadow_decal.frag shadow_decal_tex.vert shadow_decal_tex.frag prepass.vert terrain_key.vert occl_downsample.frag key_opaque_depth.frag hd_tex.frag hd_tex_cutout.frag postfx_fs.vert raster_quantize.frag psx_dither.frag moby_rank.vert moby_rank.frag moby_rank_cutout.frag moby_shell.frag moby_shell_intr.frag terrain.vert terrain.frag terrain_prepass.frag terrain_prepass_cutout.frag prepass_cutout.frag terrain_key_cache.frag terrain_faceid.frag terrain_readback.frag storage_pull.vert storage_pull_tex.vert tex_store.frag moby_rb.vert)
 # Compute stages (rhi_create_compute_pipeline): the smoketest's compute case.
 list(APPEND RHI_SHADERS rhi_smoke.comp)
 # The launcher shape pass (core/renderer/launcher_shape_pass.c).
@@ -39,6 +39,7 @@ set(RHI_SHADER_INCLUDES ${RHI_SHADER_SRC_DIR}/psx_clut.glsl
                         ${RHI_SHADER_SRC_DIR}/portal_cover.glsl
                         ${RHI_SHADER_SRC_DIR}/portal_cover_scene.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_shade.glsl
+                        ${RHI_SHADER_SRC_DIR}/psx_filter.glsl
                         ${RHI_SHADER_SRC_DIR}/prepass_pack.glsl
                         ${RHI_SHADER_SRC_DIR}/moby_shell.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_moby_snap.glsl
@@ -97,6 +98,49 @@ foreach(s IN ITEMS quad_key psx_scene_key quad psx_scene hd_tex)
         COMMENT "glslangValidator ${s}.frag (OP_PORTAL_COVER) -> ${s}_cover.frag.spv"
         VERBATIM)
     list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${s}_cover.frag.spv)
+endforeach()
+# terrain_nofold.frag, terrain_key_cache_nofold.frag: the retained terrain's
+# colour and key fragment stages without the fold varyings and the fold test
+# (TERRAIN_NOFOLD), for the draws that hold no folded drain quadrant
+# (native_terrain_cache.c TC_FRAG_NOFOLD). Same layout and vertex stages.
+foreach(s IN ITEMS terrain terrain_key_cache)
+    add_custom_command(
+        OUTPUT ${RHI_SHADER_OUT_DIR}/${s}_nofold.frag.spv
+        COMMAND ${GLSLANG_VALIDATOR} -V -I${RHI_SHADER_SRC_DIR} --define-macro TERRAIN_NOFOLD=1
+                ${RHI_SHADER_SRC_DIR}/${s}.frag
+                -o ${RHI_SHADER_OUT_DIR}/${s}_nofold.frag.spv
+        DEPENDS ${RHI_SHADER_SRC_DIR}/${s}.frag ${RHI_SHADER_INCLUDES}
+        COMMENT "glslangValidator ${s}.frag (TERRAIN_NOFOLD) -> ${s}_nofold.frag.spv"
+        VERBATIM)
+    list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${s}_nofold.frag.spv)
+endforeach()
+# terrain_texcensus[_ctl][_nofold].frag: terrain.frag (with and without the
+# fold data) compiled with OP_TEX_CENSUS, the texel-filter carrier census
+# (terrain_shade.glsl ter_tex_census), and with OP_TEX_CENSUS_CTL, its
+# positive control. A harness variable selects them
+# (OPENPETE_TERRAIN_TEXCENSUS, native_terrain_cache.c tc_pipe); no shipped
+# configuration does.
+foreach(v IN ITEMS texcensus texcensus_ctl)
+    foreach(f IN ITEMS fold nofold)
+        set(defs --define-macro OP_TEX_CENSUS=1)
+        set(name terrain_${v})
+        if(v STREQUAL "texcensus_ctl")
+            list(APPEND defs --define-macro OP_TEX_CENSUS_CTL=1)
+        endif()
+        if(f STREQUAL "nofold")
+            list(APPEND defs --define-macro TERRAIN_NOFOLD=1)
+            set(name ${name}_nofold)
+        endif()
+        add_custom_command(
+            OUTPUT ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+            COMMAND ${GLSLANG_VALIDATOR} -V -I${RHI_SHADER_SRC_DIR} ${defs}
+                    ${RHI_SHADER_SRC_DIR}/terrain.frag
+                    -o ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+            DEPENDS ${RHI_SHADER_SRC_DIR}/terrain.frag ${RHI_SHADER_INCLUDES}
+            COMMENT "glslangValidator terrain.frag (${v}, ${f}) -> ${name}.frag.spv"
+            VERBATIM)
+        list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${name}.frag.spv)
+    endforeach()
 endforeach()
 # <stage>_rim.frag: the fragment stage of every CPU-fed opaque terrain
 # pipeline (WORLD, its stencil-MARK twin, the HD cutouts and the LP hole-fill)
@@ -234,17 +278,21 @@ endforeach()
 # selects them. <variant>_ffrb.vert: the readback stages with
 # TERRAIN_FETCH_FIRST, the positive control of the store-read check
 # (OPENPETE_TERRAIN_STORE_CHECK=2): the sector test runs after the fetches.
-# <variant>_dspec.vert: the stock stages with
-# TERRAIN_DEPTH_SPEC, the depth convention from specialization constant 0
-# instead of the push constant; shipped as the stock pipelines' whole-create
-# stage (rhi_pipeline_desc.vert_spv_whole), which the background optimized
-# pipelines compile. All go through the same SSA passes: the NVIDIA
-# memory-form fault is a property of the stage's form.
+# <variant>_dspec.vert, _dspec_fill.vert, _dspec_key.vert: the stock stages
+# with TERRAIN_DEPTH_SPEC, the depth convention from specialization constant
+# 0 instead of the push constant, and TERRAIN_PASS, the one pass_sel the
+# pipeline draws with (0, 1 and 2) instead of the push constant's; shipped as
+# the stock pipelines' whole-create stages (rhi_pipeline_desc.vert_spv_whole),
+# which the background optimized pipelines compile. A cell record draws no
+# hole fill and has no _dspec_fill stage. All go through the same SSA
+# passes: the NVIDIA memory-form fault is a property of the stage's form.
 foreach(vv plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
            plain:rb anim:rb near:rb cells_near:rb cells_anim:rb
            plain:ctl:rb anim:ctl:rb near:ctl:rb cells_near:ctl:rb cells_anim:ctl:rb
            anim:ff:rb near:ff:rb cells_near:ff:rb cells_anim:ff:rb
-           plain:dspec anim:dspec near:dspec cells_near:dspec cells_anim:dspec)
+           plain:dspec anim:dspec near:dspec cells_near:dspec cells_anim:dspec
+           plain:dspec_fill anim:dspec_fill near:dspec_fill
+           plain:dspec_key anim:dspec_key near:dspec_key cells_near:dspec_key cells_anim:dspec_key)
     string(REPLACE ":" ";" vp "${vv}")
     list(GET vp 0 v)
     set(defs "")
@@ -261,9 +309,15 @@ foreach(vv plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
         list(APPEND defs --define-macro TERRAIN_READBACK=1)
         set(sfx ${sfx}rb)
     endif()
-    if(vv MATCHES ":dspec$")
-        list(APPEND defs --define-macro TERRAIN_DEPTH_SPEC=1)
-        set(sfx dspec)
+    if(vv MATCHES ":(dspec.*)$")
+        set(sfx ${CMAKE_MATCH_1})
+        set(pass 0)
+        if(sfx STREQUAL "dspec_fill")
+            set(pass 1)
+        elseif(sfx STREQUAL "dspec_key")
+            set(pass 2)
+        endif()
+        list(APPEND defs --define-macro TERRAIN_DEPTH_SPEC=1 --define-macro TERRAIN_PASS=${pass})
     endif()
     if(v STREQUAL "plain")
         set(name terrain_${sfx})

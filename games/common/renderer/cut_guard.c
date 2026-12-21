@@ -1098,7 +1098,7 @@ void cam_bracket_run(uint8_t* cam, const openpete_interp_snapshot_t* prev2,
                      const openpete_interp_snapshot_t* curr,
                      const cut_cam_desc_t* desc, uint32_t view_off,
                      cam_bracket_t* out) OP_REQUIRES(sim) {
-    cam_bracket_t r = { 0, 0, 0, 0, 0.0, NULL, { 0.0, 0.0, 0.0 }, 0.0 };
+    cam_bracket_t r = { 0, 0, 0, 0, 0.0, { 0.0, 0.0, 0.0 }, 0.0 };
     s_cam_snap = 0;
     s_held_ns = 0;
     const uint8_t* pcam = snap_region(prev, desc->cam_region);
@@ -1140,7 +1140,6 @@ void cam_bracket_run(uint8_t* cam, const openpete_interp_snapshot_t* prev2,
     const int32_t* cp = (const int32_t*)(ccam + desc->pos_off);
     for (int i = 0; i < 3; i++)
         r.fpos[i] = (double)pp[i] + ((double)cp[i] - (double)pp[i]) * r.alpha;
-    r.tickcam   = ccam;
     r.bracketed = 1;
     openpete_pace_note_alpha(r.alpha, 1);
     if (out) *out = r;

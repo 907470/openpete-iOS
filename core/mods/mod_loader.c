@@ -379,6 +379,8 @@ struct openpete_mod {
     int   entered;       /* openpete_mod_entry has run; load-all rows
                           * defer it to their first enable so a
                           * boot-disabled mod runs zero code */
+    unsigned toggles;    /* live toggles applied this session */
+    unsigned last_toggle_tick; /* canonical tick of the last one */
     int   in_entry;      /* its entry is running: links it registers are
                           * implied by the entry's order event */
     mod_fvec order_ev;   /* mod_order_ev_t; its override-order events
@@ -2311,6 +2313,9 @@ int openpete_mods_menu_info(int i, openpete_mods_menu_info_t* out) {
     out->version     = m->version;
     out->enabled     = m->enabled;
     out->entered     = m->entered;
+    out->boot_on     = m->boot_on;
+    out->toggles     = m->toggles;
+    out->last_toggle_tick = m->last_toggle_tick;
     out->sim_mutative = mod_is_mutative(m);
     out->has_ui      = m->ui_body != NULL || m->status_n > 0;
     out->ui_always   = m->ui_always;
@@ -2894,6 +2899,8 @@ static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on,
     if (!on) openpete_host_mouse_request_capture(
                  OPENPETE_MOUSE_CAP_MOD0 + mod->load_index, 0);
     mod->enabled = on;
+    mod->toggles++;
+    mod->last_toggle_tick = canonical_tick;
     /* Before the hook: a toggle-off hook's send reaches the membership
      * without its own handler. */
     openpete_mods_bus_publish();

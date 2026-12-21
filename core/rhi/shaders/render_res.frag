@@ -17,12 +17,15 @@
  * axes area at one ratio run the SSAA resolve's box loop (resolve.frag) term
  * for term, so an integer-ratio average equals the resolve bit for bit. Every
  * other combination sums separable float weights over texelFetch taps in
- * linear light; the sampler's filter is never used, since its weights may be
- * quantized to a few subtexel bits. Filtered taps are clamped to the centres
- * of the outermost texels the source rect touches, so a fractional edge never
- * blends in the texel past it. */
+ * linear light, fetched through the base image's sRGB view (set 1), whose
+ * fetch decodes each texel, and encodes the sum once; the sampler's filter
+ * is never used, since its weights may be quantized to a few subtexel bits.
+ * Filtered taps are clamped to the centres of the outermost texels the
+ * source rect touches, so a fractional edge never blends in the texel past
+ * it. */
 
-layout(set = 0, binding = 0) uniform sampler2D uSrc;   /* base image */
+layout(set = 0, binding = 0) uniform sampler2D uSrc;    /* base image */
+layout(set = 1, binding = 0) uniform sampler2D uSrcLin; /* the same image, sRGB view: fetches return linear light */
 
 layout(push_constant) uniform PC {
     vec4  src;    /* source rect in texels: x0, y0, x1, y1 */
@@ -127,7 +130,7 @@ void main()
     for (int j = 0; j < ny; ++j) {
         vec3 row = vec3(0.0);
         for (int i = 0; i < nx; ++i)
-            row += wx[i] * srgb_to_linear(texelFetch(uSrc, ivec2(ix[i], iy[j]), 0).rgb);
+            row += wx[i] * texelFetch(uSrcLin, ivec2(ix[i], iy[j]), 0).rgb;
         acc += wy[j] * row;
     }
     outColor = vec4(linear_to_srgb(acc), 1.0);

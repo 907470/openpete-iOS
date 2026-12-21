@@ -258,6 +258,11 @@ rhi_pipe_site rhi_pc_site_of(const rhi_pipeline_desc *d, bool words)
 
 /** @brief Return a variant's dedupe key.
  *
+ * Constant ids 0-5 are mixed in every key, a zero in place of an
+ * undeclared one when declared_only is set. The texel filter, id
+ * RHI_SPEC_TEX_FILTER, is mixed in either key only when a stage declares
+ * it, so a pipeline whose stages do not declare it keeps the key it had
+ * before the slot existed.
  * @param v The variant.
  * @param declared_only True to hash only the constants its stages declare.
  * @return The key. */
@@ -266,6 +271,7 @@ static uint64_t pc_key(const rhi_pc_variant *v, bool declared_only)
     uint64_t h = pc_mix(pc_mix(pc_mix(0xcbf29ce484222325ull, v->desc_hash), v->vs_hash), v->fs_hash);
     for (int i = 0; i < 6; i++)
         h = pc_mix(h, (!declared_only || (v->declared >> i) & 1u) ? (uint64_t)v->consts[i] + 1u : 0u);
+    if ((v->declared >> RHI_SPEC_TEX_FILTER) & 1u) h = pc_mix(h, (uint64_t)v->filter + 1u);
     return pc_mix(pc_mix(h, v->poly_mode), v->render_pass);
 }
 

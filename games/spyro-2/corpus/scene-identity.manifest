@@ -1,0 +1,6 @@
+# Scene-identity corpus for Spyro 2 (fields: name | needs | keys | pose | launch;
+# see tests/harness/check_scene_identity.sh).
+# summer_wide: 32:9 at --fov 120, where sky faces crossing the near plane
+# reach the screen and are clipped.
+skelos | A | 700,740,780,820,860,900,940,980,1020,1060,1100,1140,1180,1220,1260,1300,1340,1380,1420,1460,1500,1540,1580,1620,1660,1700,1740,1780,1820,1860 | pos=(116034, 2704, 95746) yaw=1112 pitch=541 | --aspect 4:3 --lod extended --skip-to-level skelos_badlands
+summer_wide | S | 700,740,780,820,860,900,940,980,1020,1060,1100,1140,1180,1220,1260,1300,1340,1380,1420,1460,1500,1540,1580,1620,1660,1700,1740,1780,1820,1860 | pos=(100000, 70000, 55000) yaw=0 pitch=700 | --aspect 32:9 --fov 120 --lod original --skip-to-level summer_forest

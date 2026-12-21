@@ -431,7 +431,7 @@ static void close_psxtrace(host_session_t* S) OP_REQUIRES(sim)
     host_trace_close_step(HT_S_PSXTRACE_CLOSE);
 }
 
-/** @brief Log the swapchain's image count and refusals; nothing without the native renderer. */
+/** @brief Log the swapchain's image count and refusals, then the pre-acquire grace counters; nothing without the native renderer. */
 static void swapchain_report(void) OP_REQUIRES(sim)
 {
     if (!openpete_native_render_enabled()) return;
@@ -445,6 +445,9 @@ static void swapchain_report(void) OP_REQUIRES(sim)
                (unsigned long long)openpete_native_render_acquire_timeouts(),
                (unsigned long long)openpete_native_render_fence_sheds(),
                openpete_native_render_begin_refused());
+    char grace[256];
+    openpete_native_render_grace_report(grace, sizeof grace);
+    if (grace[0]) OPL_INFO_F("pace", "%s", grace);
 }
 
 /** @brief Log the pacing census and the swapchain's refusals.

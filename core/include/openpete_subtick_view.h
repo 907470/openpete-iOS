@@ -103,7 +103,7 @@ void* openpete_subtick_view_stage(uint32_t addr, uint32_t len);
 /** @brief Resolve one guest address through the view.
  *
  * Returns a pointer into the latest staged span covering @p addr (counted
- * as a served read) while the view is open, else openpete_psx_to_host_ptr().
+ * as a read of it) while the view is open, else openpete_psx_to_host_ptr().
  * The pointer carries no length: a producer that writes a window wider than
  * the span covering its first address uses openpete_subtick_view_poke(),
  * since a memcpy past the span's end lands in whatever the arena staged
@@ -123,6 +123,17 @@ void* openpete_subtick_host_ptr(uint32_t addr);
  * @param len Bytes the caller reads from the returned pointer.
  * @return Host pointer valid for @p len bytes, or NULL. */
 void* openpete_subtick_host_span(uint32_t addr, uint32_t len);
+
+/** @brief Resolve a guest span no staged span touches to guest memory, for a reader of many words.
+ *
+ * A reader of a whole table resolves it once and reads the bytes every CPU
+ * read of it would return. NULL says only that the caller must read word by
+ * word: a staged span shares a 32-byte block with the range, or the range
+ * crosses the end of RAM or the scratchpad.
+ * @param addr Guest address of the first byte.
+ * @param len Bytes the caller reads.
+ * @return Host pointer valid for @p len bytes, or NULL. */
+const void* openpete_subtick_plain_span(uint32_t addr, uint32_t len);
 
 /** @brief Publish producer output at a guest address through the view, span by span.
  *
@@ -149,17 +160,17 @@ void openpete_subtick_view_peek(uint32_t addr, void* dst, uint32_t len);
 
 /** @brief Read the view's engagement counters for the most recent present.
  *
- * All three reset at openpete_subtick_view_begin(). Spans and served reads
- * are zero when the view did not engage, so a check that sees zero served
- * reads has not exercised the view. The write count covers every CPU store
+ * All three reset at openpete_subtick_view_begin(). Both span counts are
+ * zero when the view did not engage, so a check that sees no span read has
+ * not exercised the view. The write count covers every CPU store
  * (word, half, byte, swl, swr) no staged span covered while the view was
  * open; such a store is dropped, not performed, and a store into a staged
  * span lands in the copy and is not counted. A counted store is the display
  * path trying to mutate gameplay-readable memory, and the target is zero.
  * @param out_spans Receives the spans staged; may be NULL.
- * @param out_served Receives the reads served from staging; may be NULL.
+ * @param out_read Receives the staged spans at least one read was served from; may be NULL.
  * @param out_writes Receives the dropped CPU stores; may be NULL. */
-void openpete_subtick_view_stats(uint32_t* out_spans, uint32_t* out_served,
+void openpete_subtick_view_stats(uint32_t* out_spans, uint32_t* out_read,
                                  uint32_t* out_writes);
 
 /** @brief Return the number of times the view has been opened this run.

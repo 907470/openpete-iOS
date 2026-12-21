@@ -1,5 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+/* A coverage stage: the texel filter does not reach it (psx_filter.glsl). */
+#define OP_TEX_FILTER_OFF 1
 #include "terrain_shade.glsl"
 #include "prepass_pack.glsl"
 

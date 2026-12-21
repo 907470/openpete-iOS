@@ -27,7 +27,13 @@
 #   held     the last state line still reads lvl = N: nothing after the
 #            arrival took the session out of the level.
 # A row passes when engaged, arrived and held. A drop is an engaged row with
-# no arrival.
+# no arrival. A target in a game's REFUSE list (empty today) instead passes
+# when the log has the in-level route's "ignored (<reason>)" line and the
+# last state line is still in play in the start level.
+#
+# Every session runs in its own root under the sandbox scripts/lib/sandbox.sh
+# exports (op_sandbox_run_root), removed after the run, so no session reads
+# or writes the player's cards, config, logs or caches.
 #
 #   tests/harness/check_levelwarp_all.sh [--game=G] [--build-dir=DIR] [--filter=LEVEL]
 #
@@ -39,6 +45,8 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
+# shellcheck source=scripts/lib/sandbox.sh
+source scripts/lib/sandbox.sh
 export OPENPETE_VIBRATION=0
 
 BUILD="build/linux-release"; FILTER=""; ONLY=""
@@ -65,6 +73,7 @@ declare -A WATCH=(
 declare -A DELAY=([spyro-1]=0 [spyro-2]=0 [spyro-3]=66)
 declare -A START=([spyro-1]=artisans [spyro-2]=summer_forest [spyro-3]=sunrise_spring)
 declare -A ALT=([spyro-1]=stone_hill [spyro-2]=glimmer [spyro-3]=sunny_villa)
+declare -A REFUSE=()
 declare -A TRIGGER=([spyro-1]=2000 [spyro-2]=2000 [spyro-3]=1700)
 declare -A LIMIT=([spyro-1]=4500 [spyro-2]=5000 [spyro-3]=4500)
 
@@ -94,15 +103,19 @@ EOF
 # run GAME BIN DISC START TARGET: one session; log and exit code under
 # rows/GAME-TARGET. RUNARGS holds the game's PG_RUN_ARGS, set by the caller.
 run() {
-    local game="$1" bin="$2" disc="$3" start="$4" target="$5" d="$OUT/rows/$1-$5"
+    local game="$1" bin="$2" disc="$3" start="$4" target="$5" d="$OUT/rows/$1-$5" root
     mkdir -p "$d"
-    env OPENPETE_LEVELWARP_TEST="${TRIGGER[$game]}:$target" \
+    root="$(op_sandbox_run_root)" || { echo 1 >"$d/rc"; return; }
+    op_sandbox_xdg "$root" || { echo 1 >"$d/rc"; return; }
+    env "OPENPETE_SANDBOX=$root" "OPENPETE_CARD_DIR=$root/cards" "${OP_SANDBOX_XDG_ENV[@]}" \
+        OPENPETE_LEVELWARP_TEST="${TRIGGER[$game]}:$target" \
         OPENPETE_STATE_WATCH="${WATCH[$game]}" \
         timeout -k 10 900 "$bin" --headless --no-config --disc "$disc" \
         "${RUNARGS[@]}" --no-card --mute 1 --input-lock --vibration 0 \
         --bk2 "$OUT/movies/$game.bk2" --skip-to-level "$start" \
         --frame-limit "${LIMIT[$game]}" >"$d/log.txt" 2>&1
     echo $? >"$d/rc"
+    rm -rf "${root:?}"
 }
 
 SPECS=(); ran_games=0; running=0
@@ -128,7 +141,9 @@ for game in spyro-1 spyro-2 spyro-3; do
         target="${entry%%:*}"; num="${entry##*:}"
         [[ -n "$FILTER" && "$target" != "$FILTER" ]] && continue
         start="${START[$game]}"; [[ "$target" == "$start" ]] && start="${ALT[$game]}"
-        SPECS+=("$game-$target:$num:${TRIGGER[$game]}")
+        expect=arrive
+        [[ " ${REFUSE[$game]:-} " == *" $target "* ]] && expect=refuse
+        SPECS+=("$game-$target:$num:${TRIGGER[$game]}:$expect")
         run "$game" "$PG_BIN" "$PG_DISC" "$start" "$target" &
         running=$((running + 1))
         if (( running >= JOBS )); then wait -n; running=$((running - 1)); fi
@@ -148,7 +163,7 @@ import os, re, sys
 out, specs = sys.argv[1], sys.argv[2:]
 START = ("leaving level", "exiting level", "queued", "ending the attract demo")
 for spec in specs:
-    row, num, trigger = spec.split(":")
+    row, num, trigger, expect = spec.split(":")
     num, trigger = int(num), int(trigger)
     d = os.path.join(out, "rows", row)
     try:
@@ -164,6 +179,17 @@ for spec in specs:
         states.append({k: int(v) for k, v in f.items()})
     last = states[-1] if states else {}
     tail = f"last state vbl={last.get('vbl')} gs={last.get('gs')} lvl={last.get('lvl')} demo={last.get('demo')}"
+    if expect == "refuse":
+        why = [l.split("levelwarp: ", 1)[1] for l in warp if "ignored (" in l
+               and "no route" not in l]
+        bad = [l for l in warp if any(k in l for k in START)]
+        before = [s for s in states if s["frame"] < trigger]
+        held = before and last.get("lvl") == before[-1].get("lvl") and last.get("gs") == 0
+        if rc == "0" and why and not bad and held:
+            print(f"PASS {row}: {why[0]}; {tail}")
+        else:
+            print(f"FAIL {row}: expected the in-level route to refuse; {tail}")
+        continue
     if not any(k in l for l in warp for k in START):
         why = "ignored, no route" if any("ignored (no route" in l for l in warp) else "never drained"
         print(f"VACUOUS {row}: {why}; {tail}"); continue
@@ -184,14 +210,15 @@ EOF
 RESULT="$(python3 -c "$CLASSIFY" "$OUT" "${SPECS[@]}")"
 echo "$RESULT"
 attempted="$(grep -vc '^VACUOUS' <<<"$RESULT")"
-arrived="$(grep -c '^PASS' <<<"$RESULT")"
+arrived="$(grep '^PASS' <<<"$RESULT" | grep -vc ': ignored (')"
+refused="$(grep '^PASS' <<<"$RESULT" | grep -c ': ignored (')"
 failed="$(grep -vc '^PASS' <<<"$RESULT")"
 for game in spyro-1 spyro-2 spyro-3; do
     n="$(grep -c " $game-" <<<"$RESULT")"
     (( n == 0 )) && continue
-    echo "check_levelwarp_all: $game warps attempted $(grep -v '^VACUOUS' <<<"$RESULT" | grep -c " $game-"), arrived $(grep '^PASS' <<<"$RESULT" | grep -c " $game-") of $n"
+    echo "check_levelwarp_all: $game warps attempted $(grep -v '^VACUOUS' <<<"$RESULT" | grep -c " $game-"), arrived $(grep '^PASS' <<<"$RESULT" | grep -v ': ignored (' | grep -c " $game-") of $n"
 done
-echo "check_levelwarp_all: rows ${#SPECS[@]}, warps attempted $attempted, arrived $arrived, failed $failed"
+echo "check_levelwarp_all: rows ${#SPECS[@]}, warps attempted $attempted, arrived $arrived, refused as expected $refused, failed $failed"
 if (( attempted == 0 )); then
     echo "check_levelwarp_all: FAIL (zero engaged rows: no warp started)"; exit 1
 fi

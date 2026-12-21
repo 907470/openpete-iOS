@@ -112,36 +112,73 @@ static double project(const int M[3][3], int vx, int vy, int vz,
  * u/v/oflag zero and it passes CYC_NEARZ as the plane. */
 #define CYC_NEARZ 1.0
 
-/** @brief Project a triangle's three in-front camera-space corners and append it to s_native.
+/* A projected sky vertex's outcode: behind the near plane, or left of the
+ * view's xlo, right of its xhi (the widescreen-aware horizontal bounds),
+ * above 0 or below 240 (vertical stays 4:3). A vertex behind the plane has no
+ * screen position and carries CYC_OC_BEHIND alone. */
+enum { CYC_OC_BEHIND = 1, CYC_OC_LEFT = 2, CYC_OC_RIGHT = 4, CYC_OC_ABOVE = 8, CYC_OC_BELOW = 16 };
+
+/* The decoded sector's vertices on screen, one entry per vertex. */
+typedef struct {
+    float   sx[4096], sy[4096];
+    uint8_t oc[4096];
+} cyc_screen_t;
+static cyc_screen_t s_cyc_screen OP_GUARDED_BY(sim); /* thread-roles: the sky feed's projection scratch */
+
+/** @brief Projects `n` camera-space vertices and classifies each against the near plane and the view's bounds.
  *
- * Each corner projects as ofx + m1*H/m3, ofy + m2*H/m3 (m3 of 0 divides by
- * 1). The triangle is dropped when all three corners lie left of the view's
- * xlo, right of its xhi (the widescreen-aware horizontal bounds), above 0 or
- * below 240 (vertical stays 4:3), or when s_native is full. Colours are
- * copied; the sat flags are cleared.
- * @param a First corner.
- * @param b Second corner.
- * @param c Third corner.
- * @param gouraud Nonzero for a gouraud triangle, 0 for flat.
- * @param vw The projection view. */
-static void cyc_push_tri(ngte_cvert a, ngte_cvert b, ngte_cvert c, int gouraud,
-                         const ngte_view* vw) OP_REQUIRES(sim) {
+ * A vertex in front projects as ofx + m1*H/m3, ofy + m2*H/m3 in double,
+ * stored as float; the bounds are tested on the stored floats. The
+ * position of a vertex behind the plane is not a projection and is never read.
+ * @param m1 Camera-space X per vertex.
+ * @param m2 Camera-space Y per vertex.
+ * @param m3 View-space Z per vertex.
+ * @param n The vertex count.
+ * @param vw The projection view.
+ * @param sx Receives screen X per vertex.
+ * @param sy Receives screen Y per vertex.
+ * @param oc Receives the outcode per vertex.
+ * @return The AND of the outcodes, CYC_OC_BEHIND for n 0: nonzero means no
+ *         face of these vertices reaches the screen. */
+static unsigned cyc_project(const double* restrict m1, const double* restrict m2, const double* restrict m3,
+                            uint32_t n, const ngte_view* vw,
+                            float* restrict sx, float* restrict sy, uint8_t* restrict oc) {
     const float xlo = vw->xlo, xhi = vw->xhi;
     const double ofx = vw->ofx, ofy = vw->ofy, H = vw->H_eff;
-    ngte_cvert v[3] = { a, b, c }; float sx[3], sy[3];
-    for (int k = 0; k < 3; k++) {
-        double z = v[k].m3 != 0.0 ? v[k].m3 : 1.0;
-        sx[k] = (float)(ofx + v[k].m1 * H / z);
-        sy[k] = (float)(ofy + v[k].m2 * H / z);
+    unsigned all = n ? ~0u : (unsigned)CYC_OC_BEHIND;
+    for (uint32_t i = 0; i < n; i++) {
+        const double z = m3[i] >= CYC_NEARZ ? m3[i] : 1.0;
+        sx[i] = (float)(ofx + m1[i] * H / z);
+        sy[i] = (float)(ofy + m2[i] * H / z);
     }
-    if ((sx[0]<xlo&&sx[1]<xlo&&sx[2]<xlo) || (sx[0]>xhi&&sx[1]>xhi&&sx[2]>xhi) ||
-        (sy[0]<0&&sy[1]<0&&sy[2]<0)       || (sy[0]>240&&sy[1]>240&&sy[2]>240)) return;
-    if (s_native_n >= MAX_TRIS) return;
+    for (uint32_t i = 0; i < n; i++) {
+        const unsigned side = (unsigned)(sx[i] < xlo) * CYC_OC_LEFT | (unsigned)(sx[i] > xhi) * CYC_OC_RIGHT
+                            | (unsigned)(sy[i] < 0.f) * CYC_OC_ABOVE | (unsigned)(sy[i] > 240.f) * CYC_OC_BELOW;
+        const unsigned c = m3[i] >= CYC_NEARZ ? side : (unsigned)CYC_OC_BEHIND;
+        oc[i] = (uint8_t)c;
+        all &= c;
+    }
+    return all;
+}
+
+/** @brief Project three clipped camera-space corners and append the triangle to s_native.
+ *
+ * The triangle is dropped when all three corners lie outside one of the
+ * view's bounds, or when s_native is full. Colours are copied; the sat flags
+ * are cleared.
+ * @param c The corners, all on or in front of the near plane.
+ * @param gouraud Nonzero for a gouraud triangle, 0 for flat.
+ * @param vw The projection view. */
+static void cyc_push_clipped(const ngte_cvert* const c[3], int gouraud, const ngte_view* vw) OP_REQUIRES(sim) {
+    const double m1[3] = { c[0]->m1, c[1]->m1, c[2]->m1 }, m2[3] = { c[0]->m2, c[1]->m2, c[2]->m2 };
+    const double m3[3] = { c[0]->m3, c[1]->m3, c[2]->m3 };
+    float sx[3], sy[3];
+    uint8_t oc[3];
+    if (cyc_project(m1, m2, m3, 3, vw, sx, sy, oc) || s_native_n >= MAX_TRIS) return;
     cyc_tri* t = &s_native[s_native_n++];
     t->gouraud = gouraud;
-    for (int k = 0; k < 3; k++) {
-        t->v[k].sx = sx[k]; t->v[k].sy = sy[k]; t->v[k].rgb = v[k].rgb; t->v[k].sat = 0;
-    }
+    for (int k = 0; k < 3; k++)
+        t->v[k] = (cyc_vert){ sx[k], sy[k], c[k]->rgb, 0 };
 }
 
 /** @brief Clip a camera-space triangle to m3 >= CYC_NEARZ and push the result as a fan.
@@ -165,14 +202,17 @@ static void cyc_clip_emit(ngte_cvert a, ngte_cvert b, ngte_cvert c, int gouraud,
         if (ci != ni && nout < 4) out[nout++] = ngte_clip_lerp(cur, nxt, CYC_NEARZ);
     }
     if (nout < 3) return;
-    cyc_push_tri(out[0], out[1], out[2], gouraud, vw);
-    if (nout == 4) cyc_push_tri(out[0], out[2], out[3], gouraud, vw);
+    cyc_push_clipped((const ngte_cvert* const[3]){ &out[0], &out[1], &out[2] }, gouraud, vw);
+    if (nout == 4) cyc_push_clipped((const ngte_cvert* const[3]){ &out[0], &out[2], &out[3] }, gouraud, vw);
 }
 
 /* ---- native extraction ---------------------------------------------- */
 static void cyc_extract_m(CPUState* cpu, uint32_t a0,
                           const int Mcull[3][3], const int Mdraw[3][3],
                           uint32_t fade_rgb, int fade_ir0) OP_REQUIRES(sim);
+static cyclorama_src cyc_sector_src(CPUState* cpu, uint32_t S);
+static void cyc_feed_sector(const cyclorama_src* src, uint32_t S, const double M[3][3],
+                            const cyclorama_fade fade[2], const ngte_view* vw) OP_REQUIRES(sim);
 /** @brief Read the sky draw's cull and draw matrices from guest RAM and extract the dome into s_native.
  *
  * When the layout's sky draw takes no matrix arguments (cyc.hook_args is 0),
@@ -307,16 +347,6 @@ static void cyc_vis_census(CPUState* cpu) OP_REQUIRES(sim) {
             nh, ng, mismatch, extra);
 }
 
-/** @brief Passes one camera-space sky face to cyc_clip_emit under the view in `ctx`.
- * @param a The first corner.
- * @param b The second corner.
- * @param c The third corner.
- * @param gouraud Nonzero for a gouraud face.
- * @param ctx The ngte_view the face projects under. */
-static void cyc_emit_cb(ngte_cvert a, ngte_cvert b, ngte_cvert c, int gouraud, void* ctx) OP_REQUIRES(sim) {
-    cyc_clip_emit(a, b, c, gouraud, (const ngte_view*)ctx);
-}
-
 /** @brief Builds the sector-pointer iteration set of one sky draw (func_8004EBA8 phase 0).
  *
  * A layout with per-sector visibility bytes takes the sectors whose captured
@@ -359,9 +389,8 @@ static uint32_t cyc_sector_list(CPUState* cpu, uint32_t a0, int ws, uint32_t sec
  *
  * Reads the sector table and the camera GTE offsets and H, then mirrors
  * func_8004EBA8: builds the sector list (cyc_sector_list), culls each
- * sector against its radius with the cull matrix, and decodes it with the
- * draw matrix through cyclorama_decode_sector, each face near-plane clipped
- * through cyc_clip_emit. Widescreen views skip the radius cull. When the
+ * sector against its radius with the cull matrix, and feeds it under the draw
+ * matrix through cyc_feed_sector. Widescreen views skip the radius cull. When the
  * layout depth-cues in the draw and no fade is passed, a nonzero fog factor
  * word supplies the fade. Reads only.
  * @param cpu The guest CPU state, read only.
@@ -388,7 +417,6 @@ static void cyc_extract_m(CPUState* cpu, uint32_t a0,
         if (ir0) { fade_ir0 = ir0; fade_rgb = ngte_fog_far_colour(cpu); }
     }
     const cyclorama_fade fade[2] = { { fade_rgb, fade_ir0 }, { 0u, 0 } };
-    const cyclorama_src src = { cpu, NULL, 0u, 0u };
     double Md[3][3];
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++) Md[i][j] = (double)Mdraw[i][j];
@@ -411,7 +439,8 @@ static void cyc_extract_m(CPUState* cpu, uint32_t a0,
             double cull_mac3 = project(Mcull, cull_vx, cull_vy, cull_vz, 0, 0, &vw, &dsx, &dsy, NULL);
             if (cull_mac3 <= (double)radius) continue;
         }
-        cyclorama_decode_sector(&s_cyc_decode, &src, S, Md, 4096.0, fade, cyc_emit_cb, &vw);
+        const cyclorama_src src = cyc_sector_src(cpu, S);
+        cyc_feed_sector(&src, S, Md, fade, &vw);
     }
 }
 
@@ -440,28 +469,72 @@ static uint32_t cyc_rd16(const cyclorama_src* s, uint32_t a) {
     return (uint32_t)s->buf[o] | ((uint32_t)s->buf[o + 1] << 8);
 }
 
-/** @brief Emits one face of a decoded sector by its vertex and colour indices.
+/* Receives one face of a decoded sector as its vertex and colour indices, as
+ * the face words hold them: a vertex index may be past the vertex count and a
+ * colour index past the colour count. */
+typedef void (*cyc_index_fn)(const cyclorama_sector_buf* D, const uint32_t v[3], const uint32_t k[3], void* ctx);
+
+/** @brief Builds one decoded face's camera-space corners from its vertex and colour indices.
  *
- * A face with a vertex index at or past the vertex count is dropped; a colour
- * index at or past the colour count reads black. The face is flat when its
- * three colour indices are equal, else gouraud.
+ * The face is flat when its three colour indices are equal, else gouraud; a
+ * colour index at or past the colour count reads black.
+ * @param D The decoded sector.
+ * @param v The three vertex indices, each below the vertex count.
+ * @param k The three colour indices.
+ * @param C Receives the corners.
+ * @return 1 for a gouraud face, 0 for a flat one. */
+static int cyc_face_corners(const cyclorama_sector_buf* D, const uint32_t v[3], const uint32_t k[3], ngte_cvert C[3]) {
+    memset(C, 0, 3 * sizeof C[0]);
+    for (int i = 0; i < 3; i++) {
+        C[i].m1 = D->m1[v[i]]; C[i].m2 = D->m2[v[i]]; C[i].m3 = D->m3[v[i]];
+        C[i].rgb = k[i] < D->nc ? D->col[k[i]] : 0;
+    }
+    return !(k[0] == k[1] && k[0] == k[2]);
+}
+
+/* The cyc_index_fn of cyclorama_decode_sector: the caller's receiver. */
+typedef struct { cyclorama_tri_fn fn; void* ctx; } cyc_corner_rx;
+
+/** @brief Hands one face to a cyclorama_tri_fn as camera-space corners; a vertex index past the count drops it.
  * @param D The decoded sector.
  * @param v The three vertex indices.
  * @param k The three colour indices.
- * @param fn Receives the face.
- * @param ctx The receiver's context. */
-static void cyc_sector_face(const cyclorama_sector_buf* D, const uint32_t v[3], const uint32_t k[3],
-                            cyclorama_tri_fn fn, void* ctx) {
+ * @param ctx The cyc_corner_rx. */
+static void cyc_corner_face(const cyclorama_sector_buf* D, const uint32_t v[3], const uint32_t k[3], void* ctx) {
+    const cyc_corner_rx* rx = (const cyc_corner_rx*)ctx;
     if (v[0] >= D->nv || v[1] >= D->nv || v[2] >= D->nv) return;
-    const int gouraud = !(k[0] == k[1] && k[0] == k[2]);
     ngte_cvert C[3];
-    for (int i = 0; i < 3; i++) {
-        const uint32_t ki = gouraud ? k[i] : k[0];
-        memset(&C[i], 0, sizeof C[i]);
-        C[i].m1 = D->m1[v[i]]; C[i].m2 = D->m2[v[i]]; C[i].m3 = D->m3[v[i]];
-        C[i].rgb = ki < D->nc ? D->col[ki] : 0;
+    const int gouraud = cyc_face_corners(D, v, k, C);
+    rx->fn(C[0], C[1], C[2], gouraud, rx->ctx);
+}
+
+/** @brief Appends one face of the sector projected in s_cyc_screen to s_native.
+ *
+ * A vertex index past the vertex count drops the face. With all three corners
+ * in front of the near plane the projected vertices are used as they are, the
+ * face dropped when one bound excludes all three or s_native is full; with
+ * some behind, the face is clipped in camera space (cyc_clip_emit).
+ * @param D The decoded sector.
+ * @param v The three vertex indices.
+ * @param k The three colour indices.
+ * @param ctx The ngte_view the sector was projected under. */
+static void cyc_screen_face(const cyclorama_sector_buf* D, const uint32_t v[3], const uint32_t k[3],
+                            void* ctx) OP_REQUIRES(sim) {
+    if (v[0] >= D->nv || v[1] >= D->nv || v[2] >= D->nv) return;
+    const cyc_screen_t* const P = &s_cyc_screen;
+    const unsigned o0 = P->oc[v[0]], o1 = P->oc[v[1]], o2 = P->oc[v[2]];
+    if (o0 & o1 & o2) return;
+    if ((o0 | o1 | o2) & CYC_OC_BEHIND) {
+        ngte_cvert C[3];
+        const int gouraud = cyc_face_corners(D, v, k, C);
+        cyc_clip_emit(C[0], C[1], C[2], gouraud, (const ngte_view*)ctx);
+        return;
     }
-    fn(C[0], C[1], C[2], gouraud, ctx);
+    if (s_native_n >= MAX_TRIS) return;
+    cyc_tri* t = &s_native[s_native_n++];
+    t->gouraud = !(k[0] == k[1] && k[0] == k[2]);
+    for (int i = 0; i < 3; i++)
+        t->v[i] = (cyc_vert){ P->sx[v[i]], P->sy[v[i]], k[i] < D->nc ? D->col[k[i]] : 0, 0 };
 }
 
 /** @brief Walks a Spyro 2/3 sector's strips: one face word per strip and a halfword index list.
@@ -478,8 +551,8 @@ static void cyc_sector_face(const cyclorama_sector_buf* D, const uint32_t v[3], 
  * @param D The decoded sector.
  * @param fn Receives each face.
  * @param ctx The receiver's context. */
-static void cyc_sector_strips(const cyclorama_src* s, uint32_t faceBase, uint32_t hF,
-                              const cyclorama_sector_buf* D, cyclorama_tri_fn fn, void* ctx) {
+static inline __attribute__((always_inline)) void cyc_sector_strips(const cyclorama_src* s, uint32_t faceBase, uint32_t hF,
+                              const cyclorama_sector_buf* D, cyc_index_fn fn OP_SYNC_FN, void* ctx) {
     uint32_t hw = faceBase + (hF >> 16);
     const uint32_t hwEnd = hw + (hF & 0xFFFF);
     uint32_t fw = faceBase;
@@ -490,7 +563,7 @@ static void cyc_sector_strips(const cyclorama_src* s, uint32_t faceBase, uint32_
         uint32_t k[3] = { (W >> 17) & 0x7F, (W >> 10) & 0x7F, (W >> 3) & 0x7F };
         uint32_t more = W & 7;
         for (;;) {
-            cyc_sector_face(D, v, k, fn, ctx);
+            fn(D, v, k, ctx);
             if (!more || hw + 2 > hwEnd) break;
             more--;
             const uint32_t H2 = cyc_rd16(s, hw);
@@ -502,9 +575,25 @@ static void cyc_sector_strips(const cyclorama_src* s, uint32_t faceBase, uint32_
     }
 }
 
-void cyclorama_decode_sector(cyclorama_sector_buf* D, const cyclorama_src* src, uint32_t S,
-                             const double M[3][3], double scale, const cyclorama_fade fade[2],
-                             cyclorama_tri_fn fn OP_SYNC_FN, void* ctx) {
+/* Where a sector's tables lie, from its header (cyc_sector_open). */
+typedef struct {
+    uint32_t vertBase, colorBase, faceBase;   /* source addresses */
+    uint32_t hF;                              /* the +0x10 word */
+    int      s3;                              /* 1 = the Spyro 2/3 strip form */
+} cyc_sector_at;
+
+/** @brief Reads a sector's header and rotates its vertices into camera space.
+ *
+ * Writes the counts (clamped to 4096) and m1/m2/m3 of `D`; the colours stay
+ * for cyc_sector_colours.
+ * @param D The caller's decode scratch.
+ * @param src Where the sector's bytes are read.
+ * @param S The sector's address.
+ * @param M The rotation, in units of `scale`.
+ * @param scale The divisor applied after the rotation, a power of two.
+ * @return The sector's table addresses. */
+static cyc_sector_at cyc_sector_open(cyclorama_sector_buf* D, const cyclorama_src* src, uint32_t S,
+                                     const double M[3][3], double scale) {
     const uint32_t h8 = cyc_rd32(src, S + 0x08), hC = cyc_rd32(src, S + 0x0C);
     const uint32_t hF = cyc_rd32(src, S + 0x10);
     const int centerX = (int16_t)(h8 & 0xFFFF), centerY = (int16_t)(h8 >> 16);
@@ -522,32 +611,108 @@ void cyclorama_decode_sector(cyclorama_sector_buf* D, const cyclorama_src* src, 
     const uint32_t colorBase = vertBase + vertexCount * 4;
     const uint32_t faceBase  = colorBase + (s3 ? colorCount * 4 : (hF >> 14));
     /* The camera-space MAC of every vertex: the near-plane clip interpolates
-     * in camera space, then projects. */
+     * in camera space, then projects. A power of two's reciprocal is exact, so
+     * the product equals the division. */
+    const double inv = 1.0 / scale;
     for (uint32_t i = 0; i < vertexCount; i++) {
         const uint32_t w = cyc_rd32(src, vertBase + i * 4);
-        const int vx = centerX - (int)((w >> 10) & 0x7FF);
-        const int vy = centerY - (int)(w & 0x3FF);
-        const int vz = centerZ + (int)(w >> 21);
-        D->m1[i] = (M[0][0]*(double)vx + M[0][1]*(double)vy + M[0][2]*(double)vz) / scale;
-        D->m2[i] = (M[1][0]*(double)vx + M[1][1]*(double)vy + M[1][2]*(double)vz) / scale;
-        D->m3[i] = (M[2][0]*(double)vx + M[2][1]*(double)vy + M[2][2]*(double)vz) / scale;
+        const double vx = centerX - (int)((w >> 10) & 0x7FF);
+        const double vy = centerY - (int)(w & 0x3FF);
+        const double vz = centerZ + (int)(w >> 21);
+        D->m1[i] = (M[0][0]*vx + M[0][1]*vy + M[0][2]*vz) * inv;
+        D->m2[i] = (M[1][0]*vx + M[1][1]*vy + M[1][2]*vz) * inv;
+        D->m3[i] = (M[2][0]*vx + M[2][1]*vy + M[2][2]*vz) * inv;
     }
-    for (uint32_t j = 0; j < colorCount; j++) {
-        uint32_t c = cyc_rd32(src, colorBase + j * 4) & 0xFFFFFF;
+    D->nv = vertexCount; D->nc = colorCount;
+    return (cyc_sector_at){ vertBase, colorBase, faceBase, hF, s3 };
+}
+
+/** @brief Reads an opened sector's colour table through the two fade stages into `D`.
+ * @param D The decode scratch cyc_sector_open filled.
+ * @param src Where the sector's bytes are read.
+ * @param at The sector's table addresses.
+ * @param fade The two colour fade stages. */
+static void cyc_sector_colours(cyclorama_sector_buf* D, const cyclorama_src* src, const cyc_sector_at* at,
+                               const cyclorama_fade fade[2]) {
+    for (uint32_t j = 0; j < D->nc; j++) {
+        uint32_t c = cyc_rd32(src, at->colorBase + j * 4) & 0xFFFFFF;
         for (int f = 0; f < 2; f++)
             if (fade[f].ir0) c = ngte_depth_cue(c, fade[f].rgb, fade[f].ir0);
         D->col[j] = c;
     }
-    D->nv = vertexCount; D->nc = colorCount;
-    if (s3) { cyc_sector_strips(src, faceBase, hF, D, fn, ctx); return; }
+}
+
+/** @brief Walks an opened sector's faces (Spyro 1) or strips (Spyro 2/3), each face to `fn` in the game's order.
+ *
+ * Inlined into each caller, so a constant `fn` is a direct call.
+ * @param D The decoded sector.
+ * @param src Where the sector's bytes are read.
+ * @param at The sector's table addresses.
+ * @param fn Receives each face's indices.
+ * @param ctx Passed to `fn`. */
+static inline __attribute__((always_inline)) void cyc_sector_walk(const cyclorama_sector_buf* D, const cyclorama_src* src,
+                                                                  const cyc_sector_at* at, cyc_index_fn fn OP_SYNC_FN, void* ctx) {
+    if (at->s3) { cyc_sector_strips(src, at->faceBase, at->hF, D, fn, ctx); return; }
     /* Faces: word0 = vertex indices, word1 = colour indices. */
-    const uint32_t faceCount = hF & 0x1FFF;
+    const uint32_t faceCount = at->hF & 0x1FFF;
     for (uint32_t f = 0; f < faceCount; f++) {
-        const uint32_t w0 = cyc_rd32(src, faceBase + f * 8), w1 = cyc_rd32(src, faceBase + f * 8 + 4);
+        const uint32_t w0 = cyc_rd32(src, at->faceBase + f * 8), w1 = cyc_rd32(src, at->faceBase + f * 8 + 4);
         const uint32_t v[3] = { (w0 >> 22) & 0x3FF, (w0 >> 12) & 0xFF, (w0 >> 2) & 0xFF };
         const uint32_t k[3] = { (w1 >> 22) & 0x3FF, (w1 >> 12) & 0xFF, (w1 >> 2) & 0xFF };
-        cyc_sector_face(D, v, k, fn, ctx);
+        fn(D, v, k, ctx);
     }
+}
+
+void cyclorama_decode_sector(cyclorama_sector_buf* D, const cyclorama_src* src, uint32_t S,
+                             const double M[3][3], double scale, const cyclorama_fade fade[2],
+                             cyclorama_tri_fn fn OP_SYNC_FN, void* ctx) {
+    const cyc_sector_at at = cyc_sector_open(D, src, S, M, scale);
+    cyc_sector_colours(D, src, &at, fade);
+    cyc_corner_rx rx = { fn, ctx };
+    cyc_sector_walk(D, src, &at, cyc_corner_face, &rx);
+}
+
+/** @brief Resolves a guest-RAM sector to a host source when no staged byte lies in it, so its tables are read without the CPU callbacks.
+ *
+ * The length covers every byte the decode may read: the header, the tables
+ * at their clamped counts, and for the strip form the face words too, one per
+ * strip and so at most two bytes for each byte of the halfword list, which can
+ * run past the face-word list.
+ * @param cpu The guest CPU state, read only.
+ * @param S The sector's address.
+ * @return The host source, or the guest source through `cpu`. */
+static cyclorama_src cyc_sector_src(CPUState* cpu, uint32_t S) {
+    const cyclorama_src g = { cpu, NULL, 0u, 0u };
+    const uint32_t hC = cpu->read_word(S + 0x0C), hF = cpu->read_word(S + 0x10);
+    const int s3 = game_layout.cyc.face_layout == CYC_FACES_SPYRO3;
+    uint32_t verts = s3 ? (hC & 0xFF) : (hC & 0xFFFF);
+    if (verts > 4096) verts = 4096;
+    const uint32_t colours = s3 ? ((hC >> 8) & 0xFF) * 4 : hF >> 14;
+    const uint32_t hwl = hF & 0xFFFF, fwl = hF >> 16;
+    const uint32_t faces = s3 ? (fwl + hwl > 2 * hwl ? fwl + hwl : 2 * hwl) + 4 : (hF & 0x1FFF) * 8;
+    const uint32_t len = game_layout.cyc.vertex_base + verts * 4 + colours + faces;
+    const uint8_t* const p = (const uint8_t*)openpete_subtick_plain_span(S, len);
+    return p ? (cyclorama_src){ NULL, p, S, len } : g;
+}
+
+/** @brief Extracts one sky sector into s_native: each vertex projected once, only the faces across the near plane clipped.
+ *
+ * A sector whose vertices all lie behind the near plane or past one bound of
+ * the view holds no face that reaches the screen, and its colours and faces
+ * are not read.
+ * @param src Where the sector's bytes are read.
+ * @param S The sector's address.
+ * @param M The Q12 draw rotation.
+ * @param fade The two colour fade stages.
+ * @param vw The projection view. */
+static void cyc_feed_sector(const cyclorama_src* src, uint32_t S, const double M[3][3],
+                            const cyclorama_fade fade[2], const ngte_view* vw) OP_REQUIRES(sim) {
+    cyclorama_sector_buf* const D = &s_cyc_decode;
+    const cyc_sector_at at = cyc_sector_open(D, src, S, M, 4096.0);
+    if (cyc_project(D->m1, D->m2, D->m3, D->nv, vw, s_cyc_screen.sx, s_cyc_screen.sy, s_cyc_screen.oc)) return;
+    cyc_sector_colours(D, src, &at, fade);
+    ngte_view v = *vw;
+    cyc_sector_walk(D, src, &at, cyc_screen_face, &v);
 }
 
 /* ---- ground-truth capture: decode the prims func_8004EBA8 emitted ---- */

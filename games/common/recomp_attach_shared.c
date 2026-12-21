@@ -57,6 +57,26 @@ static void* mod_open(const char* p) {
     int absolute = (w[0] && w[1] == L':') || (w[0] == L'\\' && w[1] == L'\\');
     return (void*)LoadLibraryExW(w, NULL, absolute ? LOAD_WITH_ALTERED_SEARCH_PATH : 0);
 }
+/** @brief Write the loader's reason for the last failed mod_open, the Windows error code and its system text, into buf.
+ *
+ * Reads GetLastError, so it runs before any other call that sets it.
+ * @param buf Receives the text.
+ * @param n Capacity of buf. */
+static void mod_error(char* buf, size_t n) {
+    const DWORD e = GetLastError();
+    char msg[384];
+    DWORD len = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, e,
+                               0, msg, (DWORD)sizeof msg, NULL);
+    while (len > 0 && (msg[len - 1] == '\r' || msg[len - 1] == '\n' || msg[len - 1] == ' '))
+        msg[--len] = '\0';
+    snprintf(buf, n, "Windows error %lu: %s", (unsigned long)e, len > 0 ? msg : "(no system text)");
+}
+/** @brief Compare two executable file names as the Windows loader does, ignoring case.
+ *
+ * @param a A file name.
+ * @param b A file name.
+ * @return 1 when the names match. */
+static int exe_name_eq(const char* a, const char* b) { return _stricmp(a, b) == 0; }
 /** @brief Resolve an exported symbol of the module.
  *
  * @param h The module handle.
@@ -76,6 +96,20 @@ static void mod_close(void* h) { FreeLibrary((HMODULE)h); }
  * @param p The module path.
  * @return The module handle, or NULL. */
 static void* mod_open(const char* p) { return dlopen(p, RTLD_NOW | RTLD_LOCAL); }
+/** @brief Write the loader's reason for the last failed mod_open, dlerror's text, into buf.
+ *
+ * @param buf Receives the text.
+ * @param n Capacity of buf. */
+static void mod_error(char* buf, size_t n) {
+    const char* e = dlerror();
+    snprintf(buf, n, "%s", e ? e : "(no loader text)");
+}
+/** @brief Compare two executable file names byte for byte.
+ *
+ * @param a A file name.
+ * @param b A file name.
+ * @return 1 when the names match. */
+static int exe_name_eq(const char* a, const char* b) { return strcmp(a, b) == 0; }
 /** @brief Resolve a symbol of the module.
  *
  * @param h The module handle.
@@ -104,6 +138,8 @@ void spyro_overlay_set_resync(void (*fn)(void)) { p_overlay_set_resync(fn); }
 
 static void* g_module;
 static int s_missing;
+/* Capacity of the buffer that receives the loader's text (mod_error). */
+#define LOADER_ERR_MAX 512
 
 /** @brief Resolve a symbol the host needs from the module, counting and logging a missing one.
  *
@@ -181,11 +217,16 @@ static void disc_module_path(const openpete_game_build_t* b, char* buf, size_t n
  * taken.
  * @param path The module path.
  * @param why Receives the reason on failure.
+ * @param loader Receives the loader's own text when the module does not load; LOADER_ERR_MAX bytes.
  * @return The descriptor, or NULL. */
 static const openpete_recomp_module* bind_module(const char* path,
-                                                 const char** why) {
+                                                 const char** why, char* loader) {
     g_module = mod_open(path);
-    if (!g_module) { *why = "cannot be loaded"; return NULL; }
+    if (!g_module) {
+        mod_error(loader, LOADER_ERR_MAX);
+        *why = "cannot be loaded";
+        return NULL;
+    }
 
     const openpete_recomp_module* desc =
         (const openpete_recomp_module*)mod_sym(g_module, "openpete_game_recomp_module");
@@ -240,13 +281,14 @@ void openpete_recomp_announce_build(const char* why) {
  * @param path The module path to write.
  * @param disc_path The disc.
  * @param why The reason the first bind failed; receives the new reason.
+ * @param loader Receives the loader's own text when the rebuilt module does not load; LOADER_ERR_MAX bytes.
  * A failed rebuild writes the failed-build marker of the library entry the
  * launcher booted (openpete_launcher_mark_build_failed); a stopped one (a
  * quit, -2) writes none.
  * @return The descriptor, or NULL. */
 static const openpete_recomp_module* rebuild_module(const char* path,
                                                     const char* disc_path,
-                                                    const char** why) {
+                                                    const char** why, char* loader) {
     openpete_recomp_announce_build(*why);
     struct build_task bt = { disc_path, path };
     *why = NULL;
@@ -258,8 +300,92 @@ static const openpete_recomp_module* rebuild_module(const char* path,
         *why = rc == -2 ? "was not rebuilt (stopped)" : "could not be rebuilt";
         return NULL;
     }
-    return bind_module(path, why);
+    return bind_module(path, why, loader);
 }
+/** @brief Write the executable's own file name, without its directory, into buf; "" when the path cannot be read.
+ *
+ * @param buf Receives the name.
+ * @param n Capacity of buf. */
+static void exe_file_name(char* buf, size_t n) {
+    char p[4096];
+    buf[0] = '\0';
+    if (openpete_exe_path(p, sizeof p) != 0) return;
+    const char* base = strrchr(p, '/');
+#ifdef _WIN32
+    const char* back = strrchr(p, '\\');
+    if (back && (!base || back > base)) base = back;
+#endif
+    base = base ? base + 1 : p;
+    size_t len = strlen(base);
+    if (len >= n) len = n - 1;
+    memcpy(buf, base, len);
+    buf[len] = '\0';
+}
+
+/** @brief Report whether the executable runs under a file name other than the one the module's imports name.
+ *
+ * Only a PE build names one (module_import_image); the loader binds the
+ * module's imports to a loaded image of that file name alone, so under any
+ * other name no module loads, or one binds into a second copy of the
+ * executable loaded from disk.
+ * @param b The game's build record.
+ * @param exe The executable's file name, "" when unknown.
+ * @return 1 when the names differ. */
+static int exe_renamed(const openpete_game_build_t* b, const char* exe) {
+    const char* want = b->module_import_image;
+    if (!want || !*want || !*exe) return 0;
+    return !exe_name_eq(exe, want);
+}
+
+/** @brief Tell stderr why no module attached and write the player's form of it into err.
+ *
+ * The stderr line names the module path, the reason, the executable's
+ * file name and the loader's own text when the module did not load. The
+ * player's form names the cause it can act on: the executable's file name
+ * against the one the module imports from, or the loader's text.
+ * @param b The game's build record.
+ * @param path The module path.
+ * @param exe The executable's file name, "" when unknown.
+ * @param why The bind's reason, or NULL when the executable was renamed.
+ * @param loader The loader's text, "" when the module did not fail to load.
+ * @param err Receives the player's form.
+ * @param cap Capacity of err. */
+static void attach_failure(const openpete_game_build_t* b, const char* path, const char* exe,
+                           const char* why, const char* loader, char* err, size_t cap) {
+    const char* run_as = *exe ? exe : "(unknown)";
+    if (!why) {
+        fprintf(stderr,
+                "openpete: recomp module '%s' not loaded: this executable runs as '%s', "
+                "and the module imports from '%s' by name\n",
+                path, run_as, b->module_import_image);
+        snprintf(err, cap,
+                 "This program's file is named %s, and the game code loads only into a "
+                 "program file named %s. Rename the file back to %s.",
+                 run_as, b->module_import_image, b->module_import_image);
+        return;
+    }
+    fprintf(stderr,
+            "openpete: recomp module '%s' %s (running as '%s')\n"
+            "  (shared-linkage build: the module is built separately as "
+            "%s; %s)\n",
+            path, why, run_as, b->module_name,
+            b->build_module
+                ? "pass --recomp-module PATH to override"
+                : "this build never compiles one from the disc - build "
+                  "its CMake target or pass --recomp-module PATH");
+    if (loader[0]) {
+        fprintf(stderr, "  loader: %s\n", loader);
+        /* dlerror names the path first ("<path>: <reason>"); the player's
+         * form names it once. */
+        const size_t pl = strlen(path);
+        const char* reason = loader;
+        if (!strncmp(reason, path, pl) && !strncmp(reason + pl, ": ", 2)) reason += pl + 2;
+        snprintf(err, cap, "%s could not load the game code file %s: %s", run_as, path, reason);
+    } else {
+        snprintf(err, cap, "The game code file %s %s.", path, why);
+    }
+}
+
 int openpete_game_library_module_path(const openpete_game_build_t* b, const char* entry_dir,
                                       char* out, size_t cap) {
     /* Without a first-boot pipeline the module comes from the build tree
@@ -270,7 +396,7 @@ int openpete_game_library_module_path(const openpete_game_build_t* b, const char
 
 int openpete_game_recomp_attach(const char* module_path_override,
                                 const char* disc_path,
-                                int allow_build) {
+                                int allow_build, char* err, size_t err_cap) {
     char pathbuf[4096];
     const char* path = module_path_override;
     if (!path) {
@@ -278,26 +404,29 @@ int openpete_game_recomp_attach(const char* module_path_override,
         path = pathbuf;
     }
 
+    const openpete_game_build_t* b = openpete_game_build();
+    char exe[512];
+    char loader[LOADER_ERR_MAX] = "";
+    exe_file_name(exe, sizeof exe);
+    if (err_cap) err[0] = '\0';
+    if (exe_renamed(b, exe)) {
+        /* No module can bind its imports into this process, and a rebuilt
+         * one imports the same name. */
+        attach_failure(b, path, exe, NULL, loader, err, err_cap);
+        return -1;
+    }
+
     const char* why = NULL;
     const openpete_recomp_module* desc = NULL;
-    if (file_readable(path)) desc = bind_module(path, &why);
+    if (file_readable(path)) desc = bind_module(path, &why, loader);
     else why = "is not there";
 
-    const openpete_game_build_t* b = openpete_game_build();
     const int first_boot = b->build_module != NULL;
     if (!desc && first_boot && allow_build && disc_path)
-        desc = rebuild_module(path, disc_path, &why);
+        desc = rebuild_module(path, disc_path, &why, loader);
 
     if (!desc) {
-        fprintf(stderr,
-                "openpete: recomp module '%s' %s\n"
-                "  (shared-linkage build: the module is built separately as "
-                "%s; %s)\n",
-                path, why ? why : "could not be loaded", b->module_name,
-                first_boot
-                    ? "pass --recomp-module PATH to override"
-                    : "this build never compiles one from the disc - build "
-                      "its CMake target or pass --recomp-module PATH");
+        attach_failure(b, path, exe, why ? why : "could not be loaded", loader, err, err_cap);
         return -1;
     }
 

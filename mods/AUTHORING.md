@@ -422,11 +422,20 @@ selector live and is the map of what is selectable.
 Matched by filename; all host-side, never guest RAM. Later enabled mod wins;
 mod roots outrank `<exe>/assets/` and the user data dir.
 
-**Textures** `assets/textures/`: `<label>-<thash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png`
-(content identity: upload hash, texel box, palette hash, depth; label
-ignored) or `<name>.png` symbolic (`title_ui`). Get names with
-`OPENPETE_TEXPACK_DUMP_DIR=<dir>`: every drawn texture is written once under
-its content name (2D draws at square-pixel aspect, world 1:1). Any
+**Textures** `assets/textures/`: `<label>-s<chash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png`
+(sprite form: hash of the box's texels, texel box, palette hash, depth;
+serves every upload holding those texels at that box),
+`<label>-<thash>-<bx>x<by>+<bw>x<bh>-<phash>-<bpp>bpp.png` (block form:
+upload hash instead, one upload), label ignored, or `<name>.png` symbolic
+(`title_ui`). Get names with `OPENPETE_TEXPACK_DUMP_DIR=<dir>`: every drawn
+texture is written once under its sprite-form name (2D draws at
+square-pixel aspect, world 1:1), and `<dir>/index.tsv` pairs each with its
+block-form name. A 2D draw's box leaves out the max column and row the PSX
+GPU never draws: S1 HUD files dump one texel narrower and shorter, three
+S3 HUD files split in two (Sunny Villa 72x48, Molten Crater 0x174 and
+224x153), and the S2 128x120 and S3 128x216 16 bpp HUD tiles at the block's
+bottom edge, never served up to v0.5.1, now dump and serve. Precedence:
+docs/src/modding/textures.md. Any
 resolution = HD. `assets/textures/own/<hexid>.png` registers a mod-chosen
 id for mod-installed models. `--texpack-dir` / `OPENPETE_TEXPACK_DIR` = base
 pack outside mods.

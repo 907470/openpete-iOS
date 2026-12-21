@@ -101,6 +101,7 @@ const openpete_game_build_t @GB_TAG@_game_build = {
     .runtime  = &@GB_TAG@_game_runtime,
 #if GB_SHARED
     .module_name       = "@GB_TAG@-recomp",
+    .module_import_image = "@GB_IMPORT_IMAGE@",
     .bind_module_funcs = @GB_TAG@_bind_module_funcs,
 #endif
 #if GB_FIRST_BOOT

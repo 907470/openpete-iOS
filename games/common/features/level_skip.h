@@ -44,10 +44,12 @@ typedef struct level_skip_game {
     /* The level skip's own playable edge, tested in the picked phase; the
      * hold ends on it. */
     int  (*playable)(CPUState* cpu);
-    /* Called once on the playable edge, the tick the hold ends on it, with
-     * the target; NULL: nothing. A game marks there the progress its menus
-     * assume a player holds on reaching the target. Never runs when the hold
-     * ends because the level was left. */
+    /* Called on the playable edge, the tick the hold ends on it, with the
+     * target; NULL: nothing. A game marks there the progress its menus assume
+     * a player holds on reaching the target. Runs once on a committed tick,
+     * and before that on each speculative tick past the edge, whose stores
+     * roll back: it keeps no host state and logs on the committed tick only.
+     * Never runs when the hold ends because the level was left. */
     void (*reached)(CPUState* cpu, int target);
     /* The present release edge with no watch watching, tested in the picked
      * phase; NULL: the playable edge. A game sets it when its level entry
@@ -115,7 +117,13 @@ void level_skip_ffwd_arm(const char* until);
  * finishes every watching watch. Last, the hold ends on the playable edge,
  * where the game's reached hook runs, or when the game's hold reports the
  * level left, with the line "demo-mode hold ends at vbl=N". Every line names
- * openpete_vbl.
+ * openpete_vbl. The reached hook's stores are recorded as a host
+ * intervention (openpete_rewind_note_intervention), so no rewind keyframe or
+ * stress snapshot from before the arrival is restored past it.
+ *
+ * The skip advances on committed ticks only. A speculative (runahead) tick
+ * of the picked phase makes the hold's store and, past the playable edge,
+ * the reached hook's, and changes no host state.
  * @param g The game.
  * @param cpu The guest CPU state.
  * @param frame_counter The openpete_frame counter, for the deadline. */
