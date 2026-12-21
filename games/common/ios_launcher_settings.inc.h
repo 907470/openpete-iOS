@@ -57,6 +57,13 @@ __attribute__((unused)) static void opSettingsReset(void) {
 
 std::vector<std::string> openpete_ios_launcher_extra_args() {
     std::vector<std::string> out;
+    // Debug: record Spyro's flying/animation frames and the textures to Documents/SpyroCapture.
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"OpenPeteCaptureSpyro"]) {
+        NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString* dir = [docs stringByAppendingPathComponent:@"SpyroCapture"];
+        [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        setenv("OPENPETE_SPYRO_CAPTURE", dir.UTF8String, 1);
+    }
     for (NSDictionary* d in opSettingDefs()) {
         NSString* v = opSettingValue(d[@"key"]);
         if (!v.length) continue;

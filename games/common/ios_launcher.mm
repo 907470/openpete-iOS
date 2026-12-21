@@ -1244,6 +1244,11 @@ static NSString* currentResolution(void) {
         UILabel* dh = makeLabel(13, UIFontWeightBold, [UIColor colorWithWhite:1 alpha:0.55]);
         dh.text = @"DEBUG";
         [self.settingsPane addArrangedSubview:dh];
+        [self.settingsPane addArrangedSubview:[self settingRow:@"Capture Spyro"
+            choices:@[ @[ @"", @"Off" ], @[ @"1", @"On" ] ]
+            value:[NSUserDefaults.standardUserDefaults boolForKey:@"OpenPeteCaptureSpyro"] ? @"1" : @""
+            hint:@"Records Spyro's animations and textures while you play, into Files > OpenPete > SpyroCapture."
+            game:g apply:^(NSString* v) { [NSUserDefaults.standardUserDefaults setBool:v.length > 0 forKey:@"OpenPeteCaptureSpyro"]; }]];
         UIStackView* row = [UIStackView new];
         row.spacing = compact() ? 18 : 26;
         [row addArrangedSubview:[self step:@"Disc set up" done:have color:g.accent]];

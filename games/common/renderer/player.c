@@ -50,6 +50,9 @@
 #include "renderer/cut_guard.h"     /* cut_census_held_set */
 #include "renderer/player_hide.h"
 #include "renderer/water_plane.h"
+#include "openpete_log.h"
+#include "openpete_native_vram.h"
+#include <sys/stat.h>
 #include "openpete_thread_roles.h"
 #include "openpete_interp_objs.h"   /* g_openpete_tick_stamp */
 
@@ -867,6 +870,115 @@ static void player_postrace(void) {
             s_mirror_pass);
 }
 
+
+/* ---- OPENPETE_SPYRO_CAPTURE=<dir> ---------------------------------------
+ * Records the avatar's projected triangles, one frame per drawn frame, grouped
+ * by the body animation that is playing, and writes each animation once as
+ * <dir>/spyro_anim_XX.cap, with the VRAM it was textured from as vram.bin (raw
+ * 1024x512 16-bit) and vram.bmp (a picture of it). The launcher uses this to
+ * draw the avatar. The triangles are in screen space for the game's own camera.
+ *
+ * .cap: "OPSPYCAP1", u32 anim, u32 frames, then per frame u32 n and n records
+ * of cap_tri (little-endian, as laid out in memory here). */
+typedef struct {
+    float sx[3], sy[3], vz[3];
+    int16_t u[3], v[3];
+    uint32_t rgb[3];
+    int16_t tpx, tpy, clx, cly;
+    uint8_t bpp, textured, blend, pad;
+} cap_tri;
+#define CAP_MAX_FRAMES 360
+#define CAP_MAX_TRIS   600000
+static cap_tri* s_cap_tris; static uint32_t s_cap_n;
+static uint32_t s_cap_frame_n[CAP_MAX_FRAMES]; static int s_cap_frames;
+static int s_cap_anim = -1; static unsigned s_cap_last_frame;
+static uint8_t s_cap_written[256]; static int s_cap_vram_done;
+
+static void cap_write_vram(const char* dir) {
+    if (s_cap_vram_done) return;
+    const uint16_t* v = openpete_vram_read();
+    if (!v) return;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/vram.bin", dir);
+    FILE* f = fopen(path, "wb");
+    if (f) { fwrite(v, 2, 1024 * 512, f); fclose(f); }
+    snprintf(path, sizeof path, "%s/vram.bmp", dir);
+    f = fopen(path, "wb");
+    if (f) {
+        uint32_t sz = 54 + 1024 * 512 * 3;
+        uint8_t h[54] = {'B', 'M'};
+        memcpy(h + 2, &sz, 4); h[10] = 54; h[14] = 40;
+        int32_t w = 1024, hh = 512; memcpy(h + 18, &w, 4); memcpy(h + 22, &hh, 4);
+        h[26] = 1; h[28] = 24;
+        fwrite(h, 1, 54, f);
+        static uint8_t row[1024 * 3];
+        for (int y = 511; y >= 0; y--) {
+            for (int x = 0; x < 1024; x++) {
+                uint16_t p = v[y * 1024 + x];
+                row[x * 3 + 0] = (uint8_t)(((p >> 10) & 31) * 255 / 31);
+                row[x * 3 + 1] = (uint8_t)(((p >> 5) & 31) * 255 / 31);
+                row[x * 3 + 2] = (uint8_t)((p & 31) * 255 / 31);
+            }
+            fwrite(row, 1, sizeof row, f);
+        }
+        fclose(f);
+    }
+    s_cap_vram_done = 1;
+}
+
+static void cap_flush(const char* dir) {
+    if (s_cap_anim >= 0 && s_cap_frames >= 3 && !s_cap_written[s_cap_anim & 255]) {
+        mkdir(dir, 0755);
+        char path[1024];
+        snprintf(path, sizeof path, "%s/spyro_anim_%02X.cap", dir, s_cap_anim & 255);
+        FILE* f = fopen(path, "wb");
+        if (f) {
+            uint32_t hdr[2] = { (uint32_t)s_cap_anim, (uint32_t)s_cap_frames };
+            fwrite("OPSPYCAP1", 1, 9, f);
+            fwrite(hdr, 4, 2, f);
+            uint32_t at = 0;
+            for (int i = 0; i < s_cap_frames; i++) {
+                fwrite(&s_cap_frame_n[i], 4, 1, f);
+                fwrite(s_cap_tris + at, sizeof(cap_tri), s_cap_frame_n[i], f);
+                at += s_cap_frame_n[i];
+            }
+            fclose(f);
+            s_cap_written[s_cap_anim & 255] = 1;
+            cap_write_vram(dir);
+            OPL_INFO_F("player", "spyro capture: animation 0x%02X, %d frames, %u triangles written to %s", s_cap_anim,
+                       s_cap_frames, (unsigned)s_cap_n, path);
+        }
+    }
+    s_cap_n = 0; s_cap_frames = 0; s_cap_anim = -1;
+}
+
+static void spyro_capture(CPUState* cpu) {
+    static const char* dir; static int init;
+    if (!init) { init = 1; dir = getenv("OPENPETE_SPYRO_CAPTURE"); if (dir && !*dir) dir = NULL; }
+    if (!dir) return;
+    if (openpete_frame == s_cap_last_frame) return;   /* the walk can run more than once per frame */
+    unsigned gap = openpete_frame - s_cap_last_frame;
+    s_cap_last_frame = openpete_frame;
+    int anim = (int)(cpu->read_word(game_layout.player.base + game_layout.player.anim_off[0]) & 0xFFu);
+    if (anim != s_cap_anim || gap > 2 || s_cap_frames >= CAP_MAX_FRAMES) cap_flush(dir);
+    if (s_swtri_n <= 0) return;
+    if (!s_cap_tris) s_cap_tris = (cap_tri*)malloc(sizeof(cap_tri) * CAP_MAX_TRIS);
+    if (!s_cap_tris || s_cap_n + (uint32_t)s_swtri_n > CAP_MAX_TRIS) { cap_flush(dir); return; }
+    if (s_cap_anim < 0) s_cap_anim = anim;
+    for (int i = 0; i < s_swtri_n; i++) {
+        const swtri* w = &s_swtri[i];
+        cap_tri* t = &s_cap_tris[s_cap_n++];
+        for (int k = 0; k < 3; k++) {
+            t->sx[k] = w->v[k].sx; t->sy[k] = w->v[k].sy; t->vz[k] = w->v[k].vz;
+            t->u[k] = (int16_t)w->v[k].u; t->v[k] = (int16_t)w->v[k].v; t->rgb[k] = w->v[k].rgb;
+        }
+        t->tpx = (int16_t)w->tpage_x; t->tpy = (int16_t)w->tpage_y;
+        t->clx = (int16_t)w->clut_x;  t->cly = (int16_t)w->clut_y;
+        t->bpp = (uint8_t)w->bpp; t->textured = (uint8_t)w->textured; t->blend = (uint8_t)w->blend; t->pad = 0;
+    }
+    s_cap_frame_n[s_cap_frames++] = (uint32_t)s_swtri_n;
+}
+
 /** @brief Builds the face walk over the projection and adds its triangles to the scene.
  *
  * With `reproject` set the pose is projected first; otherwise the projection
@@ -939,6 +1051,7 @@ static void player_feed_walk_ex(CPUState* cpu, int reproject) OP_REQUIRES(sim) {
     }
     render_material_level_push(cpu);
     openpete_native_scene_begin_frame(openpete_frame);
+    spyro_capture(cpu);
     for (int i = 0; i < s_swtri_n; i++) {
         swtri* w = &s_swtri[i];
         openpete_native_scene_set_tag(player_tri_tag(w));
