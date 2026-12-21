@@ -1,0 +1,1 @@
+{"tiles": 4028, "texels": 4124672, "texels_bad": 0}

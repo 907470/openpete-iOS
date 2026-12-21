@@ -1,0 +1,10 @@
+# calib_all.py spyro-1 <census>/spyro-1/attract <tf dumps of a survey-spyro-1 run> (32 dumps)
+spyro-1: exact-signature groups 3 over 2 classes; edge classes agree 3, differ 0; runtime shared-edge classes {'continuous': 12, 'inconsistent': 22, 'translated': 28, 'matdiff': 0, 'adjacent1': 0} (continuous less quad diagonals); mask matches the class on 82 shared edges, not on 0
+# calib_all.py spyro-1 <census>/spyro-1/attract <tf dumps of a lvl-s1-artisans run> (13 dumps)
+spyro-1: exact-signature groups 1 over 1 classes; edge classes agree 1, differ 0; runtime shared-edge classes {'continuous': 0, 'inconsistent': 11, 'translated': 14, 'matdiff': 0, 'adjacent1': 0} (continuous less quad diagonals); mask matches the class on 35 shared edges, not on 0
+# calib_all.py spyro-2 <census>/spyro-2/attract <tf dumps of a survey-spyro-2 run> (79 dumps)
+spyro-2: exact-signature groups 111 over 12 classes; edge classes agree 111, differ 0; runtime shared-edge classes {'continuous': 89, 'inconsistent': 138, 'translated': 96, 'matdiff': 164, 'adjacent1': 0} (continuous less quad diagonals); mask matches the class on 823 shared edges, not on 0
+# calib_all.py spyro-3 <census>/spyro-3/attract <tf dumps of a dump-spyro-3 run> (179 dumps)
+spyro-3: exact-signature groups 61 over 11 classes; edge classes agree 61, differ 0; runtime shared-edge classes {'continuous': 272, 'inconsistent': 166, 'translated': 333, 'matdiff': 182, 'adjacent1': 66} (continuous less quad diagonals); mask matches the class on 1321 shared edges, not on 0
+# calib_all.py spyro-3 <census>/spyro-3/sunrise_spring <tf dumps of a lvl-s3-sunny run> (13 dumps)
+spyro-3: exact-signature groups 9 over 1 classes; edge classes agree 9, differ 0; runtime shared-edge classes {'continuous': 0, 'inconsistent': 0, 'translated': 99, 'matdiff': 90, 'adjacent1': 54} (continuous less quad diagonals); mask matches the class on 405 shared edges, not on 0

@@ -1,0 +1,25 @@
+cells   cell32                 n=  2690304 s30=11.68 iM_max=12.91 hEq_mean=10.89 iEq_mean= 9.94 hEq_max=14.39 iEq_max=12.91 hgt= 0.36 eqgt= 0.17
+cells   cell32-xquad           n=  1343292 s30=11.44 iM_max=12.68 hEq_mean=10.68 iEq_mean= 9.79 hEq_max=14.20 iEq_max=12.68 hgt= 0.37 eqgt= 0.16
+cells   face-otherRec          n=   145948 s30=19.84 iM_max=17.12 hEq_mean=15.22 iEq_mean=13.54 hEq_max=21.84 iEq_max=17.12 hgt= 0.31 eqgt= 0.17
+cells   face-sameRecOtherOri   n=    53196 s30=22.43 iM_max=18.76 hEq_mean=17.74 iEq_mean=14.97 hEq_max=24.49 iEq_max=18.76 hgt= 0.30 eqgt= 0.18
+cells   face-sameRecSameOri    n=   832784 s30=12.89 iM_max=13.27 hEq_mean=11.53 iEq_mean=10.40 hEq_max=15.42 iEq_max=13.27 hgt= 0.34 eqgt= 0.19
+cells   tri4-sub-xtile         n=   952320 s30=14.08 iM_max=15.69 hEq_mean=13.47 iEq_mean=12.10 hEq_max=17.64 iEq_max=15.69 hgt= 0.42 eqgt= 0.20
+cellsA  cell32                 n=  2690304 s30=11.68 iM_max=12.91 hEq_mean=10.89 iEq_mean= 9.94 hEq_max=14.39 iEq_max=12.91 hgt= 0.36 eqgt= 0.17
+cellsA  cell32-xquad           n=  1343292 s30=11.44 iM_max=12.68 hEq_mean=10.68 iEq_mean= 9.79 hEq_max=14.20 iEq_max=12.68 hgt= 0.37 eqgt= 0.16
+cellsA  cellQ                  n= 37782000 s30=11.05 iM_max=12.15 hEq_mean= 9.57 iEq_mean= 9.14 hEq_max=13.23 iEq_max=12.15 hgt= 0.31 eqgt= 0.15
+cellsA  cellQ-xquad            n= 18642810 s30=11.12 iM_max=12.10 hEq_mean= 9.67 iEq_mean= 9.16 hEq_max=13.27 iEq_max=12.10 hgt= 0.31 eqgt= 0.15
+cellsA  face-otherRec          n=  5194024 s30=27.91 iM_max=22.01 hEq_mean=19.41 iEq_mean=17.51 hEq_max=29.62 iEq_max=22.01 hgt= 0.27 eqgt= 0.18
+cellsA  face-sameRecOtherOri   n=   646926 s30=18.34 iM_max=15.19 hEq_mean=13.95 iEq_mean=11.91 hEq_max=20.01 iEq_max=15.19 hgt= 0.29 eqgt= 0.18
+cellsA  face-sameRecSameOri    n=  9844664 s30=12.26 iM_max=12.06 hEq_mean=10.42 iEq_mean= 9.27 hEq_max=14.19 iEq_max=12.06 hgt= 0.31 eqgt= 0.16
+cellsA  tri4-sub-xtile         n=  6307080 s30=11.90 iM_max=13.06 hEq_mean=10.55 iEq_mean= 9.90 hEq_max=14.25 iEq_max=13.06 hgt= 0.34 eqgt= 0.17
+far     face-otherRec          n=  2588407 s30=27.12 iM_max=22.45 hEq_mean=19.13 iEq_mean=17.54 hEq_max=29.12 iEq_max=22.45 hgt= 0.31 eqgt= 0.20
+far     face-sameRecOtherOri   n=   319486 s30=15.60 iM_max=13.71 hEq_mean=12.41 iEq_mean=10.59 hEq_max=17.68 iEq_max=13.71 hgt= 0.32 eqgt= 0.18
+far     face-sameRecSameOri    n=  4928380 s30=11.03 iM_max=11.88 hEq_mean= 9.68 iEq_mean= 8.93 hEq_max=13.40 iEq_max=11.88 hgt= 0.35 eqgt= 0.18
+near2   face-otherRec          n=  5151332 s30=27.98 iM_max=22.05 hEq_mean=19.45 iEq_mean=17.54 hEq_max=29.67 iEq_max=22.05 hgt= 0.27 eqgt= 0.18
+near2   face-sameRecOtherOri   n=   640119 s30=18.07 iM_max=14.91 hEq_mean=13.68 iEq_mean=11.68 hEq_max=19.68 iEq_max=14.91 hgt= 0.29 eqgt= 0.17
+near2   face-sameRecSameOri    n=  9728668 s30=12.16 iM_max=11.96 hEq_mean=10.31 iEq_mean= 9.18 hEq_max=14.05 iEq_max=11.96 hgt= 0.31 eqgt= 0.16
+near2   quadrant               n= 19935883 s30=11.10 iM_max=12.08 hEq_mean= 9.66 iEq_mean= 9.15 hEq_max=13.24 iEq_max=12.08 hgt= 0.31 eqgt= 0.15
+near2   tri2-sub-xtile         n=  1988836 s30=11.18 iM_max=11.98 hEq_mean= 9.73 iEq_mean= 9.13 hEq_max=13.17 iEq_max=11.98 hgt= 0.31 eqgt= 0.15
+nearLQ  face-otherRec          n=  2588407 s30=27.12 iM_max=22.45 hEq_mean=19.13 iEq_mean=17.54 hEq_max=29.12 iEq_max=22.45 hgt= 0.31 eqgt= 0.20
+nearLQ  face-sameRecOtherOri   n=   319486 s30=15.60 iM_max=13.71 hEq_mean=12.41 iEq_mean=10.59 hEq_max=17.68 iEq_max=13.71 hgt= 0.32 eqgt= 0.18
+nearLQ  face-sameRecSameOri    n=  4928380 s30=11.03 iM_max=11.88 hEq_mean= 9.68 iEq_mean= 8.93 hEq_max=13.40 iEq_max=11.88 hgt= 0.35 eqgt= 0.18

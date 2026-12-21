@@ -1,0 +1,66 @@
+levels 158 unique blocks 2769 meta {'animated_models': 2683, 'simple_models': 713, 'bad_models': 1230, 'blocks_raw': 8434, 'blocks_misaligned': 1}
+('moby', 'blocks', 'textured') 1949
+('moby', 'box', 'quadhalf', 'box-exceeds-own') 4358
+('moby', 'box', 'quadhalf', 'overlap-texels') 4163905
+('moby', 'box', 'quadhalf', 'overlaps-other-face') 3967
+('moby', 'box', 'quadhalf', 'total') 69574
+('moby', 'box', 'tri', 'box-exceeds-own') 38206
+('moby', 'box', 'tri', 'overlap-texels') 13032955
+('moby', 'box', 'tri', 'overlaps-other-face') 34179
+('moby', 'box', 'tri', 'total') 38220
+('moby', 'edge', 'adjacent1') 413
+('moby', 'edge', 'boundary') 28532
+('moby', 'edge', 'continuous') 13017
+('moby', 'edge', 'inconsistent') 41044
+('moby', 'edge', 'matdiff') 17491
+('moby', 'edge', 'nonmanifold') 5125
+('moby', 'edge', 'translated') 35925
+('moby', 'edge', 'untextured-side') 155859
+('moby', 'faces', 'quad', 'tex') 34787
+('moby', 'faces', 'quad', 'untex') 54415
+('moby', 'faces', 'tri', 'tex') 38220
+('moby', 'faces', 'tri', 'untex') 38438
+('moby', 'flat', 'quad') 8
+('moby', 'flat', 'tri') 153
+('simple', 'blocks', 'textured') 246
+('simple', 'box', 'quadhalf', 'box-exceeds-own') 20
+('simple', 'box', 'quadhalf', 'overlap-texels') 9300
+('simple', 'box', 'quadhalf', 'overlaps-other-face') 20
+('simple', 'box', 'quadhalf', 'total') 5532
+('simple', 'box', 'tri', 'box-exceeds-own') 598
+('simple', 'box', 'tri', 'overlap-texels') 178319
+('simple', 'box', 'tri', 'overlaps-other-face') 376
+('simple', 'box', 'tri', 'total') 598
+('simple', 'edge', 'adjacent1') 127
+('simple', 'edge', 'boundary') 590
+('simple', 'edge', 'continuous') 82
+('simple', 'edge', 'inconsistent') 1795
+('simple', 'edge', 'matdiff') 664
+('simple', 'edge', 'nonmanifold') 161
+('simple', 'edge', 'translated') 2676
+('simple', 'edge', 'untextured-side') 7496
+('simple', 'faces', 'quad', 'tex') 2766
+('simple', 'faces', 'quad', 'untex') 2990
+('simple', 'faces', 'tri', 'tex') 598
+('simple', 'faces', 'tri', 'untex') 648
+('spyro', 'blocks', 'textured') 2
+('spyro', 'box', 'quadhalf', 'box-exceeds-own') 61
+('spyro', 'box', 'quadhalf', 'overlap-texels') 14619
+('spyro', 'box', 'quadhalf', 'overlaps-other-face') 61
+('spyro', 'box', 'quadhalf', 'total') 368
+('spyro', 'box', 'tri', 'box-exceeds-own') 365
+('spyro', 'box', 'tri', 'overlap-texels') 148961
+('spyro', 'box', 'tri', 'overlaps-other-face') 334
+('spyro', 'box', 'tri', 'total') 365
+('spyro', 'edge', 'boundary') 239
+('spyro', 'edge', 'continuous') 108
+('spyro', 'edge', 'inconsistent') 290
+('spyro', 'edge', 'matdiff') 218
+('spyro', 'edge', 'nonmanifold') 31
+('spyro', 'edge', 'translated') 130
+('spyro', 'faces', 'quad', 'tex') 184
+('spyro', 'faces', 'tri', 'tex') 365
+('spyro', 'flat', 'tri') 3
+moby span histogram (per axis, top 24): [(31, 122118), (3, 18847), (16, 582), (15, 534), (63, 275), (14, 256), (22, 180), (13, 172), (0, 163), (18, 162), (10, 140), (28, 136), (12, 134), (21, 125), (17, 124), (19, 115), (11, 109), (20, 106), (8, 99), (9, 78), (6, 75), (7, 69), (25, 64), (23, 64)]
+simple span histogram (per axis, top 24): [(31, 5952), (3, 774), (63, 1), (95, 1)]
+spyro span histogram (per axis, top 24): [(31, 1059), (15, 5), (11, 5), (12, 5), (16, 4), (22, 3), (0, 3), (13, 2), (24, 2), (28, 2), (25, 1), (19, 1), (20, 1), (8, 1), (10, 1), (21, 1), (23, 1), (14, 1)]

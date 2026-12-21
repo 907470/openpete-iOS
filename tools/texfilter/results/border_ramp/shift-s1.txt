@@ -1,0 +1,5 @@
+face-otherRec          anti  borders=   2465 exact=  1.50% mean|I-Hshift|=  3.96 max= 157.0
+face-otherRec          par   borders=   6837 exact=100.00% mean|I-Hshift|=  0.00 max=   0.0
+face-sameRecOtherOri   anti  borders=   1458 exact=  0.00% mean|I-Hshift|=  3.95 max=  99.0
+face-sameRecOtherOri   par   borders=    290 exact=100.00% mean|I-Hshift|=  0.00 max=   0.0
+face-sameRecSameOri    par   borders=  24622 exact=100.00% mean|I-Hshift|=  0.00 max=   0.0

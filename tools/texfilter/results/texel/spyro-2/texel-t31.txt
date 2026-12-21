@@ -1,0 +1,8 @@
+tile-axes 17355 (unique by page, CLUT, box, axis)
+d = mean over the line of max-channel |T31 - T30|; med = tile median interior step (drawn texels, both axes)
+d > 4*med: 2504 ( 14.4%)
+  of which the tile's median interior step is 0: 2271
+d > 4*max(d29, 1) (d29 = mean |T30 - T29| on the same line): 269 (  1.5%)
+d > 4*max(med, 8) (8 = one 5-bit level): 304 (  1.8%)
+line 31 constant where line 30 is not: 101
+line 31 has more sentinel (transparent) texels than line 30: 98; line 31 all sentinel: 58
