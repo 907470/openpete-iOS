@@ -9,7 +9,8 @@
 #   s1    spyro-1  13178,14638
 #   s3    spyro-3  3360,5280,28800,44000
 #   p1-p10 freecam poses (pose_view below): p1-p3 Spyro 1, p4-p7 Spyro 2,
-#         p8-p10 Spyro 3; each key is distinct so shots do not collide.
+#         p8-p10 Spyro 3; c1-c3 near-ground poses (cell records); each key is
+#         distinct so shots do not collide.
 # Default views: s2 s2a s1. CAP_ENV holds extra VAR=VAL words added to every
 # run (OPENPETE_TEXFILTER stays unset unless given); CAP_ARGS extra run
 # arguments. PINS (default "A B").
@@ -52,12 +53,19 @@ pose_view p7 spyro-2 winter_tundra "pos=(62567, 63592, 27636) yaw=756 pitch=97" 
 pose_view p8 spyro-3 sunrise_spring "pos=(26088, 46942, 20298) yaw=1150 pitch=-84" 2475
 pose_view p9 spyro-3 spooky_swamp "pos=(35818, 17779, 16172) yaw=1021 pitch=297" 2476
 pose_view p10 spyro-3 lost_fleet:1 "pos=(21472, 54568, 36864) yaw=123 pitch=179 roll=-1" 2477
+# Near-ground poses that draw the cell records: c1, c2 Spyro 1 4x4 cells
+# (freecam-corpus rows "2x2/4x4 tier switch" and "4x4 near-cell floor"),
+# c3 Spyro 3 split-triangle records.
+pose_view c1 spyro-1 artisans "pos=(84319, 31822, 11248) yaw=-3051 pitch=992" 1903
+pose_view c2 spyro-1 artisans "pos=(85572, 29197, 10208) yaw=2061 pitch=446" 1904
+pose_view c3 spyro-3 sunrise_spring "pos=(45559, 29220, 16378) yaw=1474 pitch=379" 2478
 for pin in "${PINSEL[@]}"; do
   mkdir -p "$OUT/$pin"
   for view in "${VIEWSEL[@]}"; do
     for k in ${VKEYS[$view]//,/ }; do rm -f "${OUT:?}/$pin/${TAG:?}-$k-vk.png" "${DEST:?}/$pin/${TAG:?}-$k-vk.png"; done
     rm -f "${OUT:?}/$pin/${TAG:?}-$view.log" "${DEST:?}/$pin/${TAG:?}-$view.log"
   done
+  rm -f "${OUT:?}/$pin/${TAG:?}-rc.log" "${DEST:?}/$pin/${TAG:?}-rc.log"
 done
 mem_wait() {  # until at least 5 GB available
   while :; do
@@ -113,5 +121,18 @@ for pin in "${PINSEL[@]}"; do
   done
 done
 echo "cap $TAG views=${VIEWSEL[*]} pins=${PINSEL[*]} env=${EXTRA[*]}: missing=$miss nobake=$nobake" | tee -a "$OUT/${TAG}.summary"
-mkdir -p "$DEST" && cp -a "$OUT"/. "$DEST"/
+# Copy out this run's captures and logs only: OUT keeps earlier runs' views
+# of the same tag, which a tally of DEST would otherwise read.
+mkdir -p "$DEST"
+cp -a "$OUT/${TAG}.summary" "$DEST/"
+for pin in "${PINSEL[@]}"; do
+  mkdir -p "$DEST/$pin"
+  cp -a "$OUT/$pin/${TAG}-rc.log" "$DEST/$pin/"
+  for view in "${VIEWSEL[@]}"; do
+    for k in ${VKEYS[$view]//,/ }; do
+      [[ -e "$OUT/$pin/${TAG}-$k-vk.png" ]] && cp -a "$OUT/$pin/${TAG}-$k-vk.png" "$DEST/$pin/"
+    done
+    [[ -e "$OUT/$pin/${TAG}-$view.log" ]] && cp -a "$OUT/$pin/${TAG}-$view.log" "$DEST/$pin/"
+  done
+done
 [[ $miss -eq 0 && $nobake -eq 0 ]]

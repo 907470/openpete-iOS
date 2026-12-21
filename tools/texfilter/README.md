@@ -48,7 +48,7 @@ Capture (Linux, llvmpipe, headless):
 | `variants_batch.sh` | full-scene captures of every filter (`VARS`) at the picture keys of one game | picture keys | `$TEXFILTER_OUT/variants/pics-<game>-<pin>/` |
 | `seam2.sh` | savestate chain and per-window captures of the seam-energy windows (`seam2-windows.tsv`) | windows table | input of `score2.py` |
 | `views.sh` | six fixed views (Winter Tundra pose, attract keys) per filter, Linux or Windows | view name, filters | input of `diffcount.py`, `sheet.py` |
-| `pose_cap.sh` | four fixed views and ten freecam poses at pin sets A and B, cache forced, one process per lock, memory read before each launch; `CAP_ENV` selects the filter or census | a build directory | input of `pixdiff.py`, `tap_census.py`, `cutcount.py` |
+| `pose_cap.sh` | four fixed views, ten freecam poses and three near-ground poses that draw the cell records at pin sets A and B, cache forced, one process per lock, memory read before each launch; `CAP_ENV` selects the filter or census | a build directory | input of `pixdiff.py`, `tap_census.py`, `cutcount.py` |
 | `pipe_keys.sh` | one cold-cache run with the boot precompile forced under `OPENPETE_PIPE_CENSUS=2` | a build directory, game, level | input of `keydiff.py` |
 | `census_sweep.sh` | one census run per level, area or attract demo into a dump directory | build, targets | census dumps |
 
@@ -171,6 +171,13 @@ and an unset variable writes nothing):
   (`core/rhi/shaders/terrain_cutview.frag`: per pixel the nearest texel's
   class by the stock alpha, cut out, STP half, opaque, and the face's blend
   class). `1` and `3` are read by `tap_census.py`, `4` by `cutcount.py`.
+  Modes `1` to `3` draw with the census vertex stages
+  (`terrain_*_carrier.vert`, which write `vTexBlock` at nearest too; the
+  shipped stages write it only under a filter); `4` reads no `vTexBlock`
+  and draws with the shipped stages. A build configured with
+  `OPENPETE_HARNESS_SHADERS=OFF` (the distribution presets) leaves the
+  census stages out and refuses `1` to `3` with a log line, as does
+  `OPENPETE_TERRAIN_SECDELTA`.
   Capture with `--render-paths terrain` (`CAP_ARGS` of `pose_cap.sh`) so
   that no other draw carries the check byte.
 - `OPENPETE_SHOT_SCALE=<n>` (`core/renderer/native_render.c`
