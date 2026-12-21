@@ -8682,6 +8682,13 @@ static bool pipeline_wire_view(const rhi_pipeline_desc *desc, bool wireframe)
 static VkBool32 s_fs_moby_truescope = VK_TRUE;
 void rhi_set_moby_truescope(int on) { variant_store(&s_fs_moby_truescope, on ? VK_TRUE : VK_FALSE); }
 
+/* Fragment-stage specialization constant 10 (`OP_TEX_FILTER`,
+ * psx_filter.glsl): the texel filter of the 3D colour stages, an
+ * RHI_TEX_FILTER_* value. Changed only through a rebuild request
+ * (variant_show); the untextured and wireframe views receive 0
+ * (pipe_variant_view). */
+static _Atomic uint8_t s_tex_filter = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by the rebuild swap, read by job and walk setup */
+
 /* Fragment-stage specialization constant 4 (`SLOT_CONTEST`): the key
  * contest compares 128-world ordering-table slot indices instead of world
  * distances for terrain against terrain, an equal slot keeping the fragment;
@@ -9054,8 +9061,10 @@ static VkRenderPass pipe_render_pass(const rhi_device *dev, const rhi_pipeline_d
  * A pipeline the wireframe view selects (pipeline_wire_view) rasterizes as
  * lines when the device has fillModeNonSolid and bakes NOTEX on, so its
  * edges carry the gouraud vertex colour; NOTEX is otherwise the variant's.
- * A constant no stage of the pipeline declares is not handed over and reads
- * 0 here. Reads only the arguments and device fields fixed at device
+ * The texel filter is the variant's on a textured view and nearest on the
+ * untextured and wireframe views, so those views do not multiply by the
+ * filter count. A constant no stage of the pipeline declares is not handed
+ * over and reads 0 here. Reads only the arguments and device fields fixed at device
  * creation, so any thread may call it.
  * @param dev Device the pipeline lives on.
  * @param d Its description.
@@ -9071,6 +9080,7 @@ static void pipe_variant_view(const rhi_device *dev, const rhi_pipeline_desc *d,
     const uint32_t c[6] = { dev->depth_rev[d->depth_class], var.affine,
                             (var.notex || w) ? 1u : 0u, var.truescope, slot_contest,
                             (uint32_t)d->texel_stp_select };
+    const uint32_t filter = (var.notex || w) ? (uint32_t)RHI_TEX_FILTER_NEAREST : var.filter;
     *v = (rhi_pc_variant){
         .desc_hash = info->desc_hash, .vs_hash = info->vs_hash, .fs_hash = info->fs_hash,
         .declared = info->vs_ids | info->fs_ids,
@@ -9079,6 +9089,7 @@ static void pipe_variant_view(const rhi_device *dev, const rhi_pipeline_desc *d,
         .render_pass = (uint64_t)(uintptr_t)pipe_render_pass(dev, d),
     };
     for (int i = 0; i < 6; i++) v->consts[i] = ((v->declared >> i) & 1u) ? c[i] : 0u;
+    v->filter = ((v->declared >> RHI_SPEC_TEX_FILTER) & 1u) ? filter : 0u;
 }
 
 rhi_pipe_variant rhi_pipe_variant_current(void)
@@ -9086,7 +9097,8 @@ rhi_pipe_variant rhi_pipe_variant_current(void)
     return (rhi_pipe_variant){ .affine = s_vs_affine_uv != VK_FALSE,
                                .notex = s_fs_notex != VK_FALSE,
                                .wireframe = s_wireframe,
-                               .truescope = s_fs_moby_truescope != VK_FALSE };
+                               .truescope = s_fs_moby_truescope != VK_FALSE,
+                               .filter = s_tex_filter };
 }
 
 uint32_t rhi_pipe_variant_epoch(void) { return atomic_load(&s_variant_epoch); }
@@ -9127,7 +9139,7 @@ static const bool k_pipe_views[6][3] = {
 #define PIPE_WALK_VIEWS 2
 _Static_assert(PIPE_WALK_VIEWS * RHI_AHEAD_GROUPS == AHEAD_RANKS, "a rank per walked view and group");
 
-/** @brief Return a reachable view as a variant, MOBY_TRUESCOPE at its current value.
+/** @brief Return a reachable view as a variant, MOBY_TRUESCOPE and the texel filter at their current values.
  *
  * @param view Index into k_pipe_views.
  * @return The variant. */
@@ -9135,7 +9147,8 @@ static rhi_pipe_variant pipe_view_variant(int view)
 {
     return (rhi_pipe_variant){ .affine = k_pipe_views[view][0], .notex = k_pipe_views[view][1],
                                .wireframe = k_pipe_views[view][2],
-                               .truescope = s_fs_moby_truescope != VK_FALSE };
+                               .truescope = s_fs_moby_truescope != VK_FALSE,
+                               .filter = s_tex_filter };
 }
 
 /** @brief Add a new pipeline base and its six reachable variant create infos to the census row.
@@ -9156,8 +9169,8 @@ static void census_add_base(const rhi_device *dev, const rhi_pipeline *p)
 /* One stage's specialization info: an entry and a packed value for each
  * constant the stage declares, and nothing for the rest. */
 typedef struct {
-    VkSpecializationMapEntry e[10];
-    VkBool32                 d[10];
+    VkSpecializationMapEntry e[RHI_SPEC_TEX_FILTER + 1];
+    VkBool32                 d[RHI_SPEC_TEX_FILTER + 1];
     VkSpecializationInfo     info;
 } stage_spec;
 
@@ -9250,25 +9263,46 @@ int32_t rhi_terrain_gpu_tint(void)
     return v;
 }
 
-/* The process-wide specialization constants, ids 6 up (OP_SRC_TINT,
+/* The process-wide specialization constants, ids 6-9 (OP_SRC_TINT,
  * OP_KEY_TIER_ORDER, OP_KEY_BLEND_CENSUS, TER_TINT): each one value for
- * every pipeline, read once per process. */
+ * every pipeline, read once per process. Id 10, the texel filter, is a
+ * per-view constant again. */
 static int32_t (*const k_proc_spec[])(void) = {
     rhi_terrain_source_tint, key_tier_order, key_blend_census, rhi_terrain_gpu_tint,
 };
-enum { PROC_SPEC_FIRST = 6, SPEC_IDS = PROC_SPEC_FIRST + (int)(sizeof k_proc_spec / sizeof k_proc_spec[0]) };
+enum {
+    PROC_SPEC_FIRST = 6,
+    PROC_SPECS = (int)(sizeof k_proc_spec / sizeof k_proc_spec[0]),
+    SPEC_IDS = RHI_SPEC_TEX_FILTER + 1
+};
+_Static_assert(PROC_SPEC_FIRST + PROC_SPECS == RHI_SPEC_TEX_FILTER,
+               "the process-wide ids end where the texel filter's id begins");
+
+/** @brief Return the value a stage receives for one specialization constant id.
+ *
+ * Ids 0-5 take the variant view's constants, RHI_SPEC_TEX_FILTER its texel
+ * filter, ids 6-9 the k_proc_spec getters': 6 (OP_SRC_TINT)
+ * rhi_terrain_source_tint(), 7 (OP_KEY_TIER_ORDER) key_tier_order(), 8
+ * (OP_KEY_BLEND_CENSUS) key_blend_census() and 9 (TER_TINT)
+ * rhi_terrain_gpu_tint().
+ * @param id The constant id, below SPEC_IDS.
+ * @param var The variant view (pipe_variant_view).
+ * @return The value. */
+static uint32_t spec_value(uint32_t id, const rhi_pc_variant *var)
+{
+    if (id < PROC_SPEC_FIRST) return var->consts[id];
+    if (id == RHI_SPEC_TEX_FILTER) return var->filter;
+    return (uint32_t)k_proc_spec[id - PROC_SPEC_FIRST]();
+}
 
 /** @brief Fill a stage's specialization info with only the constants it declares.
  *
- * Ids 0-5 take the variant's values, ids 6 up the k_proc_spec getters':
- * 6 (OP_SRC_TINT) rhi_terrain_source_tint(), 7 (OP_KEY_TIER_ORDER)
- * key_tier_order(), 8 (OP_KEY_BLEND_CENSUS) key_blend_census() and 9
- * (TER_TINT) rhi_terrain_gpu_tint().
+ * Each declared id takes spec_value's value.
  * @param s Storage.
  * @param ids The stage's declared constant ids (bit i = constant_id i).
- * @param c The six variant constant values.
+ * @param var The variant view (pipe_variant_view).
  * @return The info, or NULL when the stage declares none. */
-static const VkSpecializationInfo *stage_spec_fill(stage_spec *s, uint32_t ids, const uint32_t c[6])
+static const VkSpecializationInfo *stage_spec_fill(stage_spec *s, uint32_t ids, const rhi_pc_variant *var)
 {
     _Static_assert(SPEC_IDS <= (int)(sizeof s->e / sizeof s->e[0]), "stage_spec holds every id");
     uint32_t n = 0;
@@ -9276,7 +9310,7 @@ static const VkSpecializationInfo *stage_spec_fill(stage_spec *s, uint32_t ids, 
         if (!((ids >> i) & 1u)) continue;
         s->e[n] = (VkSpecializationMapEntry){ .constantID = i, .offset = n * (uint32_t)sizeof(VkBool32),
                                               .size = sizeof(VkBool32) };
-        s->d[n] = i < PROC_SPEC_FIRST ? c[i] : (uint32_t)k_proc_spec[i - PROC_SPEC_FIRST]();
+        s->d[n] = spec_value(i, var);
         n++;
     }
     s->info = (VkSpecializationInfo){ .mapEntryCount = n, .pMapEntries = s->e,
@@ -9537,7 +9571,8 @@ static void vertex_input_keep_declared(pipe_state *st, uint32_t unread)
  * declares, with the values the variant view gives: 0 DEPTH_REVERSED (per
  * depth class), 1 AFFINE_UV, 2 NOTEX, 3 MOBY_TRUESCOPE, 4 SLOT_CONTEST,
  * 5 STP_SELECT, 6 OP_SRC_TINT, 7 OP_KEY_TIER_ORDER, 8
- * OP_KEY_BLEND_CENSUS and 9 TER_TINT from the process (k_proc_spec). The fragment stage gets the same values as the vertex
+ * OP_KEY_BLEND_CENSUS and 9 TER_TINT from the process (k_proc_spec), 10
+ * OP_TEX_FILTER (spec_value). The fragment stage gets the same values as the vertex
  * stage: the terrain key-resolve fragments invert gl_FragCoord.z back to
  * view-Z, and the inversion follows the encoding the vertex stage selected.
  * The caller sets stages[0].module and stages[1].module.
@@ -9553,15 +9588,14 @@ static bool pipe_state_fill(const rhi_device *dev, const rhi_pipeline_desc *desc
                             pipe_state *st)
 {
     memset(st, 0, sizeof *st);
-    const uint32_t *cvals = var->consts;
     st->stages[0] = (VkPipelineShaderStageCreateInfo){
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         .stage = VK_SHADER_STAGE_VERTEX_BIT, .pName = "main",
-        .pSpecializationInfo = stage_spec_fill(&st->vspec, info->vs_ids, cvals) };
+        .pSpecializationInfo = stage_spec_fill(&st->vspec, info->vs_ids, var) };
     st->stages[1] = (VkPipelineShaderStageCreateInfo){
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .pName = "main",
-        .pSpecializationInfo = stage_spec_fill(&st->fspec, info->fs_ids, cvals) };
+        .pSpecializationInfo = stage_spec_fill(&st->fspec, info->fs_ids, var) };
     st->bind = (VkVertexInputBindingDescription){
         .binding = 0, .stride = sizeof(rhi_vertex), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX };
     /* The full rhi_vertex attribute list; vertex_input_keep_declared then
@@ -10304,6 +10338,9 @@ static bool pipe_layout_new(rhi_device *dev, const pipe_state *st, VkPipelineLay
 
 /** @brief Store a successful create as a job's result and add its manifest key, salted per link kind, to dev->pc_keys under dev->pc_mx.
  *
+ * At OPENPETE_PIPE_CENSUS=2 the key is logged on a pipe-key line with the
+ * stage names, the declared constant ids and the link kind, so a run's keys
+ * can be joined by name with another build's cache manifest.
  * @param dev Device.
  * @param job The job; job->out receives c.
  * @param var The view the create compiled (its manifest key).
@@ -10312,11 +10349,17 @@ static bool pipe_layout_new(rhi_device *dev, const pipe_state *st, VkPipelineLay
 static void pipeline_compiled_keep(rhi_device *dev, rhi_compile_job *job, const rhi_pc_variant *var,
                                    const pipe_feedback *fb, const pipe_compiled *c)
 {
+    const uint64_t key = pipe_manifest_key_as(var, c->link);
     SDL_LockMutex(dev->pc_mx);
-    const int fresh = rhi_pc_keyset_insert(&dev->pc_keys, pipe_manifest_key_as(var, c->link));
+    const int fresh = rhi_pc_keyset_insert(&dev->pc_keys, key);
     dev->pcache_unhit += !(fb->pipe.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT_EXT);
     SDL_UnlockMutex(dev->pc_mx);
     if (!fresh) rhi_pc_known_add(pipe_phase_now());
+    if (rhi_pc_level() >= 2)
+        RHI_LOG("pipe-key: key=%016llx vs=%s fs=%s declared=%#x link=%d\n", (unsigned long long)key,
+                job->desc.vert_spv ? job->desc.vert_spv : "(words)",
+                job->desc.frag_spv ? job->desc.frag_spv : "(words)", (unsigned)var->declared,
+                (int)c->link);
     job->out = *c;
 }
 
@@ -10556,7 +10599,7 @@ static rhi_compile_job *job_make(const rhi_pipeline_desc *desc,
     /* Latch every knob a run reads here, never in a run: the census level,
      * and the specialization constants stage_spec_fill passes (ids 6 up). */
     (void)rhi_pc_level();
-    for (int i = 0; i < SPEC_IDS - PROC_SPEC_FIRST; i++) (void)k_proc_spec[i]();
+    for (int i = 0; i < PROC_SPECS; i++) (void)k_proc_spec[i]();
     job->variant = variant;
     job->slot_contest = s_fs_slot_contest;
     job->generation = generation;
@@ -12078,7 +12121,7 @@ static void rebuild_member(rhi_device *dev, rhi_pipeline *p, rhi_pipe_variant va
 static bool variant_eq(rhi_pipe_variant a, rhi_pipe_variant b)
 {
     return a.affine == b.affine && a.notex == b.notex && a.wireframe == b.wireframe &&
-           a.truescope == b.truescope;
+           a.truescope == b.truescope && a.filter == b.filter;
 }
 
 static void walk_cover_variant(rhi_device *dev, const rhi_pipeline *p, rhi_pipe_variant var);
@@ -12175,6 +12218,7 @@ static void variant_show(rhi_pipe_variant var)
     s_fs_notex = var.notex ? VK_TRUE : VK_FALSE;
     s_wireframe = var.wireframe;
     s_fs_moby_truescope = var.truescope ? VK_TRUE : VK_FALSE;
+    s_tex_filter = var.filter;
 }
 
 /** @brief Swap a complete rebuild set: install every member's result at once, compile the late members, and show the target variant.

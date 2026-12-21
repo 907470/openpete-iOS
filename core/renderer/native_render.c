@@ -21358,7 +21358,7 @@ static bool             s_variant_req_set;
  * @return true when every field matches. */
 static bool variant_same(rhi_pipe_variant a, rhi_pipe_variant b) {
     return a.affine == b.affine && a.notex == b.notex && a.wireframe == b.wireframe &&
-           a.truescope == b.truescope;
+           a.truescope == b.truescope && a.filter == b.filter;
 }
 
 /** @brief Take the variant a rebuild swap installed as the drawn one: the getters return it from here on; each change is logged.

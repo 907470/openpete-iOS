@@ -39,6 +39,7 @@ set(RHI_SHADER_INCLUDES ${RHI_SHADER_SRC_DIR}/psx_clut.glsl
                         ${RHI_SHADER_SRC_DIR}/portal_cover.glsl
                         ${RHI_SHADER_SRC_DIR}/portal_cover_scene.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_shade.glsl
+                        ${RHI_SHADER_SRC_DIR}/psx_filter.glsl
                         ${RHI_SHADER_SRC_DIR}/prepass_pack.glsl
                         ${RHI_SHADER_SRC_DIR}/moby_shell.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_moby_snap.glsl
@@ -112,6 +113,34 @@ foreach(s IN ITEMS terrain terrain_key_cache)
         COMMENT "glslangValidator ${s}.frag (TERRAIN_NOFOLD) -> ${s}_nofold.frag.spv"
         VERBATIM)
     list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${s}_nofold.frag.spv)
+endforeach()
+# terrain_texcensus[_ctl][_nofold].frag: terrain.frag (with and without the
+# fold data) compiled with OP_TEX_CENSUS, the texel-filter carrier census
+# (terrain_shade.glsl ter_tex_census), and with OP_TEX_CENSUS_CTL, its
+# positive control. A harness variable selects them
+# (OPENPETE_TERRAIN_TEXCENSUS, native_terrain_cache.c tc_pipe); no shipped
+# configuration does.
+foreach(v IN ITEMS texcensus texcensus_ctl)
+    foreach(f IN ITEMS fold nofold)
+        set(defs --define-macro OP_TEX_CENSUS=1)
+        set(name terrain_${v})
+        if(v STREQUAL "texcensus_ctl")
+            list(APPEND defs --define-macro OP_TEX_CENSUS_CTL=1)
+        endif()
+        if(f STREQUAL "nofold")
+            list(APPEND defs --define-macro TERRAIN_NOFOLD=1)
+            set(name ${name}_nofold)
+        endif()
+        add_custom_command(
+            OUTPUT ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+            COMMAND ${GLSLANG_VALIDATOR} -V -I${RHI_SHADER_SRC_DIR} ${defs}
+                    ${RHI_SHADER_SRC_DIR}/terrain.frag
+                    -o ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+            DEPENDS ${RHI_SHADER_SRC_DIR}/terrain.frag ${RHI_SHADER_INCLUDES}
+            COMMENT "glslangValidator terrain.frag (${v}, ${f}) -> ${name}.frag.spv"
+            VERBATIM)
+        list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${name}.frag.spv)
+    endforeach()
 endforeach()
 # <stage>_rim.frag: the fragment stage of every CPU-fed opaque terrain
 # pipeline (WORLD, its stencil-MARK twin, the HD cutouts and the LP hole-fill)

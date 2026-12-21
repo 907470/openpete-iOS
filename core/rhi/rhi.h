@@ -1987,14 +1987,27 @@ unsigned       rhi_precompile_ahead_returned(const rhi_device *dev);
  * registry; a result never installed is destroyed by
  * rhi_compile_job_discard on the thread holding it. */
 
+/* Texel filters of the 3D colour stages, the value of specialization
+ * constant 10 (OP_TEX_FILTER, psx_filter.glsl). */
+enum {
+    RHI_TEX_FILTER_NEAREST = 0,   /* the one texel the truncated coordinate selects */
+    RHI_TEX_FILTERS
+};
+
+/* Specialization constant id of the texel filter. Ids 0-5 are the other
+ * per-view constants, 6-9 the process-wide ones. */
+#define RHI_SPEC_TEX_FILTER 10
+
 /* Variant inputs of one compile, the creation-time state the variant
  * setters (rhi_set_affine_uv, rhi_set_notex, rhi_set_wireframe,
- * rhi_set_moby_truescope) select for every pipeline created after them. */
+ * rhi_set_moby_truescope) and a rebuild request select for every pipeline
+ * created after them. */
 typedef struct {
     bool affine;      /* AFFINE_UV: PSX-affine texture mapping */
     bool notex;       /* NOTEX: the untextured view */
     bool wireframe;   /* the wireframe view */
     bool truescope;   /* MOBY_TRUESCOPE */
+    uint8_t filter;   /* OP_TEX_FILTER: an RHI_TEX_FILTER_* value */
 } rhi_pipe_variant;
 
 typedef struct rhi_compile_job rhi_compile_job;

@@ -66,7 +66,8 @@ typedef struct {
     uint64_t vs_hash;       /* vertex stage SPIR-V content hash              */
     uint64_t fs_hash;       /* fragment stage SPIR-V content hash            */
     uint32_t declared;      /* bit i: constant_id i declared by either stage */
-    uint32_t consts[6];     /* the values handed over; 0 for an undeclared id */
+    uint32_t consts[6];     /* ids 0-5: the values handed over; 0 for an undeclared id */
+    uint32_t filter;        /* id RHI_SPEC_TEX_FILTER: the value handed over; 0 when undeclared */
     uint32_t poly_mode;     /* VkPolygonMode                                 */
     uint64_t render_pass;   /* VkRenderPass handle the pipeline targets      */
 } rhi_pc_variant;

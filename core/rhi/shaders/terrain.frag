@@ -31,4 +31,9 @@ void main()
     outColor = op_src_tint_cache(outColor);
     outColor = op_key_blend_paint(outColor);
     if (ter_attr(c)) outColor = c;        /* debug tint mode 7 */
+#ifdef OP_TEX_CENSUS
+    /* Census code (terrain_shade.glsl ter_census): R the flags, G 0xA5 and
+     * B 0x5A mark a census pixel; the census pipelines draw blending off. */
+    outColor = vec4(float(ter_census), 165.0, 90.0, 255.0) / 255.0;
+#endif
 }

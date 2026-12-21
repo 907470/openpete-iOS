@@ -1166,22 +1166,50 @@ void openpete_tercache_hold_counts(unsigned *takes, unsigned *misses, unsigned *
 #define TC_FRAG_KEY        "terrain_key_cache.frag.spv"
 #define TC_FRAG_KEY_NOFOLD "terrain_key_cache_nofold.frag.spv"
 
+/** @brief Return the texel-filter carrier census OPENPETE_TERRAIN_TEXCENSUS selects, latched at the first call.
+ *
+ * A harness variable: 1 the census (terrain_texcensus*.frag), 2 its
+ * positive control (terrain_texcensus_ctl*.frag), anything else 0, off.
+ * @return 0, 1 or 2. */
+static int tc_texcensus(void)
+{
+    static _Atomic int s_mode = -1;   /* thread-roles: latched once; any pipeline-creating thread reads it */
+    int v = s_mode;
+    if (v < 0) {
+        const char *e = op_envrow_get("OPENPETE_TERRAIN_TEXCENSUS");
+        v = (e && (e[0] == '1' || e[0] == '2') && e[1] == '\0') ? e[0] - '0' : 0;
+        s_mode = v;
+    }
+    return v;
+}
+
 /** @brief Create one cache pipeline into its slot: now, or at the end of the caller's open pipeline batch.
  *
  * The create is the one rhi_create_pipeline makes; the slot is NULL until
- * it installs, and stays NULL when it fails. Under OPENPETE_TERRAIN_FACEID a
- * colour pipeline (fragment stage terrain.frag, with or without the fold
- * data) takes terrain_faceid.frag with blending off; its vertex stage, layout and every other state stay
- * the shipped pipeline's.
+ * it installs, and stays NULL when it fails. A colour pipeline (fragment
+ * stage terrain.frag, with or without the fold data) takes, with blending
+ * off, terrain_faceid.frag under OPENPETE_TERRAIN_FACEID, else the census
+ * stage under OPENPETE_TERRAIN_TEXCENSUS (tc_texcensus), its fold form
+ * matching; its vertex stage, layout and every other state stay the
+ * shipped pipeline's.
  * @param dev Device.
  * @param d Pipeline description, copied.
  * @param out The slot. */
 static void tc_pipe(rhi_device *dev, const rhi_pipeline_desc *d, rhi_pipeline **out)
 {
+    static const char *const k_census[2][2] = {
+        { "terrain_texcensus.frag.spv", "terrain_texcensus_nofold.frag.spv" },
+        { "terrain_texcensus_ctl.frag.spv", "terrain_texcensus_ctl_nofold.frag.spv" },
+    };
     rhi_pipeline_desc dd = *d;
-    if (openpete_tercache_faceid() && dd.frag_spv &&
-        (strcmp(dd.frag_spv, TC_FRAG) == 0 || strcmp(dd.frag_spv, TC_FRAG_NOFOLD) == 0)) {
+    const bool fold = dd.frag_spv && strcmp(dd.frag_spv, TC_FRAG) == 0;
+    const bool colour = fold || (dd.frag_spv && strcmp(dd.frag_spv, TC_FRAG_NOFOLD) == 0);
+    const int census = tc_texcensus();
+    if (colour && openpete_tercache_faceid()) {
         dd.frag_spv = "terrain_faceid.frag.spv";
+        dd.blend = RHI_BLEND_NONE;
+    } else if (colour && (census == 1 || census == 2)) {
+        dd.frag_spv = k_census[census - 1][fold ? 0 : 1];
         dd.blend = RHI_BLEND_NONE;
     }
     *out = NULL;
