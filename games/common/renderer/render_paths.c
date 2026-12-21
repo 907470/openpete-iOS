@@ -26,6 +26,8 @@
 #include "openpete_thread_roles.h"
 #include "openpete_log.h"            /* table-full warning */
 #include "openpete_env_rows.h"       /* op_envrow_get: the sprite census directory */
+#include <SDL3/SDL_mutex.h>           /* spc_table_t.lock: the sprite census table's lock */
+#include <SDL3/SDL_timer.h>           /* SDL_Delay: the exit write's bounded wait */
 
 static const char* const k_names[RP_COUNT] = {
     "cyclorama", "spyro", "moby", "terrain", "shadow", "flame", "particles", "tracer",
@@ -158,8 +160,9 @@ extern CPUState* openpete_psx_diag_cpu(void);
 typedef struct { int cls, n, u[4], v[4], x[4], y[4]; } spc_prim_t;
 
 /* The census table, allocated when the census arms; written on the thread
- * that records the paths and read at exit. */
+ * that records the paths and read there and at exit, each under lock. */
 typedef struct {
+    SDL_Mutex* lock;              /* held while a thread updates or writes the table */
     char path[512];               /* OPENPETE_TEXCENSUS_DIR */
     long prims, calls;
     uint64_t key[SPC_SLOTS], cnt[SPC_SLOTS];
@@ -169,10 +172,9 @@ static spc_table_t* _Atomic s_spc;
 /* 1 when the census is armed, 0 when not, -1 before the first recorded range. */
 static OP_ONCE_INT s_spc_on = -1;
 
-/** @brief Write the sprite census table to sprites.tsv. */
-static void spc_write(void) {
-    const spc_table_t* t = s_spc;
-    if (!t) return;
+/** @brief Write the sprite census table to sprites.tsv; the caller holds its lock.
+ * @param t The table. */
+static void spc_write(const spc_table_t* t) {
     char fn[600]; snprintf(fn, sizeof fn, "%s/sprites.tsv", t->path);
     FILE* f = fopen(fn, "w");
     if (!f) return;
@@ -191,6 +193,27 @@ static void spc_write(void) {
     fclose(f);
 }
 
+/** @brief Write the sprite census table at process exit, once the recording thread is between ranges.
+ *
+ * Takes the table's lock, trying for up to 500 ms while the recording
+ * thread counts a range; past that it skips the write with a log line, and
+ * sprites.tsv keeps the table's last periodic write (SPC_WRITE_EVERY). The
+ * wait is bounded because exit handlers can run while the recording thread
+ * is stopped inside a range, holding the lock. */
+static void spc_write_at_exit(void) {
+    const spc_table_t* t = s_spc;
+    if (!t) return;
+    for (int ms = 0; !SDL_TryLockMutex(t->lock); ms++) {
+        if (ms >= 500) {
+            fprintf(stderr, "[texcensus] sprites.tsv at exit skipped: the table stayed busy\n");
+            return;
+        }
+        SDL_Delay(1);
+    }
+    spc_write(t);
+    SDL_UnlockMutex(t->lock);
+}
+
 /** @brief Return whether the sprite census is armed, reading OPENPETE_TEXCENSUS_DIR at the first call and latching the answer.
  * @return 1 when armed. */
 static int spc_armed(void) {
@@ -198,10 +221,14 @@ static int spc_armed(void) {
     if (v >= 0) return v;
     const char* d = op_envrow_get("OPENPETE_TEXCENSUS_DIR");
     spc_table_t* t = (d && *d) ? calloc(1, sizeof *t) : NULL;
+    if (t && !(t->lock = SDL_CreateMutex())) {
+        free(t);
+        t = NULL;
+    }
     if (t) {
         snprintf(t->path, sizeof t->path, "%s", d);
         s_spc = t;
-        atexit(spc_write);
+        atexit(spc_write_at_exit);
     }
     return op_once_int_fill(&s_spc_on, t ? 1 : 0);
 }
@@ -339,6 +366,7 @@ static void spc_walk(render_path_t p, uint32_t start, uint32_t end) {
     CPUState* cpu = openpete_psx_diag_cpu();
     if (!cpu || end - start > 0x100000u) return;
     spc_table_t* t = s_spc;
+    SDL_LockMutex(t->lock);
     t->calls++;
     int guard = 0;
     for (uint32_t a = start; a + 8u <= end && guard++ < 100000;) {
@@ -347,7 +375,8 @@ static void spc_walk(render_path_t p, uint32_t start, uint32_t end) {
         spc_packet(cpu, (int)p, a, len);
         a += 4u + len * 4u;
     }
-    if (t->calls % SPC_WRITE_EVERY == 0) spc_write();
+    if (t->calls % SPC_WRITE_EVERY == 0) spc_write(t);
+    SDL_UnlockMutex(t->lock);
 }
 
 void render_path_record(render_path_t p, uint32_t start, uint32_t end) {

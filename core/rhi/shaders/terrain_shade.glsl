@@ -116,8 +116,10 @@ layout(location = 4, component = 1) flat in uint vRim;
  * whole-texel V scroll base, bits 12-13 the span class (0 the 32 by 32
  * block, 1 a scrolled tile's 32-row V ring, 2 its 64-row V ring), bit 15
  * set on every textured face, bits 16-31 the fractional V scroll offset
- * times 256 as an int16. 0 on an untextured face. Read by
- * ter_tex_block; the nearest fetch does not read it. */
+ * times 256 as an int16. 0 on an untextured face. Written only under a
+ * filter or by a census twin (terrain.vert TER_TEX_CARRIER); under nearest
+ * the stock vertex stage leaves it unwritten and no nearest fragment stage
+ * reads it. Read by ter_tex_block. */
 layout(location = 4, component = 2) flat in uint vTexBlock;
 
 #define OP_COVER_SRC g
@@ -171,7 +173,9 @@ vec4 ter_decode555(uint p)
  * unscrolled tile, whose art is the block lo to lo + 31, else the height of
  * the V ring a scrolled tile's art repeats over from lo.y (32 or 64); sbase
  * and dv the whole-texel and fractional V scroll the vertex stage added.
- * Returns whether the word is set (every textured face's is). */
+ * Returns whether the word is set: on every textured face. Called only
+ * where the vertex stage writes the word (terrain.vert TER_TEX_CARRIER:
+ * under a filter or a census). */
 bool ter_tex_block(out ivec2 lo, out int ring, out int sbase, out float dv)
 {
     const uint w = vTexBlock;

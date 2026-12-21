@@ -20279,10 +20279,19 @@ typedef struct { uint64_t h; int t, e; } tf_edge_t;
  * the environment. */
 static OP_ONCE_INT s_tfd_on = -1;
 
+/* The key list's buffer in tf_dump (the list framed by commas), and the most
+ * files one run writes: OPENPETE_TF_DUMP_KEYS=all writes one per compose. */
+enum { TF_DUMP_LIST_BYTES = 1024, TF_DUMP_MAX_FILES = 2048 };
+
+/* Files the dump has written this run; past TF_DUMP_MAX_FILES it writes no
+ * more. */
+static _Atomic int s_tfd_files;
+
 /** @brief Return whether the textured-triangle dump is armed: OPENPETE_TF_DUMP and OPENPETE_TF_DUMP_KEYS both set and non-empty, read at the first call.
  *
  * The first call latches the answer, so an unarmed run pays one atomic load
- * and branch per compose.
+ * and branch per compose. A key list too long for tf_dump's buffer is
+ * refused with a log line, and the dump stays off, rather than cut.
  * @return true when armed. */
 static bool tf_dump_armed(void)
 {
@@ -20290,7 +20299,13 @@ static bool tf_dump_armed(void)
     if (v < 0) {
         const char *dir = op_envrow_get("OPENPETE_TF_DUMP");
         const char *keys = op_envrow_get("OPENPETE_TF_DUMP_KEYS");
-        v = op_once_int_fill(&s_tfd_on, (dir && dir[0] && keys && keys[0]) ? 1 : 0);
+        bool on = dir && dir[0] && keys && keys[0];
+        if (on && strlen(keys) + 3 > TF_DUMP_LIST_BYTES) {
+            fprintf(stderr, "[tf-dump] OPENPETE_TF_DUMP_KEYS is %zu bytes, past the %d the dump "
+                            "reads: dump refused\n", strlen(keys), TF_DUMP_LIST_BYTES - 3);
+            on = false;
+        }
+        v = op_once_int_fill(&s_tfd_on, on ? 1 : 0);
     }
     return v == 1;
 }
@@ -20424,7 +20439,8 @@ static bool tf_mask_build(const scene_tri_t *scene, int n, uint32_t *word)
  * Columns: scene index, category, moby identity and ordinal, page, CLUT,
  * depth, blend, continuity mask, flags, then per member screen X and Y,
  * true view-Z, U and V. Called only while tf_dump_armed; a later compose
- * at the same feed key rewrites the file.
+ * at the same feed key rewrites the file. Past TF_DUMP_MAX_FILES writes in
+ * one run it writes nothing more and logs the refusal once.
  * @param scene Scene.
  * @param n Triangles. */
 static void tf_dump(const scene_tri_t *scene, int n)
@@ -20432,10 +20448,17 @@ static void tf_dump(const scene_tri_t *scene, int n)
     const char *dir = op_envrow_get("OPENPETE_TF_DUMP");
     const char *keys = op_envrow_get("OPENPETE_TF_DUMP_KEYS");
     const unsigned key = openpete_feed_key_now();
-    char want[24], list[1024];
+    char want[24], list[TF_DUMP_LIST_BYTES];
     snprintf(want, sizeof want, ",%u,", key);
     snprintf(list, sizeof list, ",%s,", keys ? keys : "");
     if (n <= 0 || !dir || (strcmp(list, ",all,") != 0 && !strstr(list, want))) return;
+    const int nf = s_tfd_files++;
+    if (nf >= TF_DUMP_MAX_FILES) {
+        if (nf == TF_DUMP_MAX_FILES)
+            fprintf(stderr, "[tf-dump] %d files written: feed key %u and later refused\n",
+                    TF_DUMP_MAX_FILES, key);
+        return;
+    }
     uint32_t *word = malloc(sizeof *word * (size_t)n);
     if (!word || !tf_mask_build(scene, n, word)) { free(word); return; }
     char path[600];

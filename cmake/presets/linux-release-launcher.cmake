@@ -10,3 +10,6 @@ set(OPENPETE_DIST_PRESET ON)
 # Distributed build: --help lists only the user-facing flags. Display-only -
 # every debug flag still parses and works here.
 openpete_preset_default(OPENPETE_HIDE_DEBUG_FLAGS ON)
+# Distributed build: the terrain census vertex stages are not embedded
+# (core/rhi/CMakeLists.txt); OPENPETE_TERRAIN_TEXCENSUS is refused.
+openpete_preset_default(OPENPETE_HARNESS_SHADERS OFF)

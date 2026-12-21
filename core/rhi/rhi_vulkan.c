@@ -8564,6 +8564,23 @@ static const void *stage_bytes(const uint32_t *words, size_t nw, const char *nam
     return spv;
 }
 
+bool rhi_shader_available(const char *name)
+{
+    if (!name) return false;
+    const char *dir = rhi_env("OPENPETE_SHADER_DIR");
+    if (dir && dir[0]) {
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+        size_t n = 0;
+        void *buf = read_whole_file(path, &n);
+        const bool ok = buf != NULL;
+        free(buf);
+        if (ok) return true;
+    }
+    size_t n = 0;
+    return find_embedded_shader(name, &n) != NULL;
+}
+
 /* Shared pipeline builder: both public entry points store their shader
  * sources on the rhi_pipeline and land in pipeline_compile, which (re)creates
  * the Vulkan objects from those stored sources - the same path
@@ -8682,9 +8699,10 @@ static bool pipeline_wire_view(const rhi_pipeline_desc *desc, bool wireframe)
 static VkBool32 s_fs_moby_truescope = VK_TRUE;
 void rhi_set_moby_truescope(int on) { variant_store(&s_fs_moby_truescope, on ? VK_TRUE : VK_FALSE); }
 
-/* Fragment-stage specialization constant 10 (`OP_TEX_FILTER`,
- * psx_filter.glsl): the texel filter of the 3D colour stages, an
- * RHI_TEX_FILTER_* value. Set before the pipelines are built
+/* Specialization constant 10 (`OP_TEX_FILTER`, psx_filter.glsl; the
+ * terrain vertex stage's TER_TEX_FILTER, which writes the filter's tile
+ * word only under a filter): the texel filter of the 3D colour
+ * stages, an RHI_TEX_FILTER_* value. Set before the pipelines are built
  * (rhi_set_tex_filter), changed live through a rebuild request
  * (variant_show); the untextured and wireframe views receive 0
  * (pipe_variant_view). */
@@ -9070,8 +9088,13 @@ static VkRenderPass pipe_render_pass(const rhi_device *dev, const rhi_pipeline_d
  * edges carry the gouraud vertex colour; NOTEX is otherwise the variant's.
  * The texel filter is the variant's on a textured view and nearest on the
  * untextured and wireframe views, so those views do not multiply by the
- * filter count. A constant no stage of the pipeline declares is not handed
- * over and reads 0 here. Reads only the arguments and device fields fixed at device
+ * filter count. It reaches a pipeline only through a fragment stage that
+ * declares it: a vertex stage's constant 10 (terrain.vert) selects only the
+ * word that stage writes for the fragment stage's filter, so a pipeline
+ * whose fragment stage does not filter (a prepass, key, readback or
+ * face-identity pipeline) takes nearest and one create for every filter.
+ * A constant no stage of the pipeline declares is not handed over and
+ * reads 0 here. Reads only the arguments and device fields fixed at device
  * creation, so any thread may call it.
  * @param dev Device the pipeline lives on.
  * @param d Its description.
@@ -9096,7 +9119,7 @@ static void pipe_variant_view(const rhi_device *dev, const rhi_pipeline_desc *d,
         .render_pass = (uint64_t)(uintptr_t)pipe_render_pass(dev, d),
     };
     for (int i = 0; i < 6; i++) v->consts[i] = ((v->declared >> i) & 1u) ? c[i] : 0u;
-    v->filter = ((v->declared >> RHI_SPEC_TEX_FILTER) & 1u) ? filter : 0u;
+    v->filter = ((info->fs_ids >> RHI_SPEC_TEX_FILTER) & 1u) ? filter : 0u;
 }
 
 rhi_pipe_variant rhi_pipe_variant_current(void)

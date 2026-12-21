@@ -307,15 +307,28 @@ endforeach()
 # pipeline draws with (0, 1 and 2) instead of the push constant's; shipped as
 # the stock pipelines' whole-create stages (rhi_pipeline_desc.vert_spv_whole),
 # which the background optimized pipelines compile. A cell record draws no
-# hole fill and has no _dspec_fill stage. All go through the same SSA
-# passes: the NVIDIA memory-form fault is a property of the stage's form.
-foreach(vv plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
-           plain:rb anim:rb near:rb cells_near:rb cells_anim:rb
-           plain:ctl:rb anim:ctl:rb near:ctl:rb cells_near:ctl:rb cells_anim:ctl:rb
-           anim:ff:rb near:ff:rb cells_near:ff:rb cells_anim:ff:rb
-           plain:dspec anim:dspec near:dspec cells_near:dspec cells_anim:dspec
-           plain:dspec_fill anim:dspec_fill near:dspec_fill
-           plain:dspec_key anim:dspec_key near:dspec_key cells_near:dspec_key cells_anim:dspec_key)
+# hole fill and has no _dspec_fill stage. <variant>_carrier.vert: the five
+# stock stages with TERRAIN_TEX_CARRIER, which write the texel filter's tile
+# word under every filter; the texel censuses (OPENPETE_TERRAIN_TEXCENSUS,
+# native_terrain_cache.c tc_pipe) draw with them, since the stock stages
+# write the word only under a filter. They are built and embedded only under
+# OPENPETE_HARNESS_SHADERS, off in the distribution presets, where a census
+# is refused. All go through the same SSA passes: the NVIDIA memory-form
+# fault is a property of the stage's form.
+option(OPENPETE_HARNESS_SHADERS "Embed the terrain census vertex stages (terrain_*_carrier.vert)" ON)
+set(RHI_TERRAIN_VERT_FORMS
+    plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
+    plain:rb anim:rb near:rb cells_near:rb cells_anim:rb
+    plain:ctl:rb anim:ctl:rb near:ctl:rb cells_near:ctl:rb cells_anim:ctl:rb
+    anim:ff:rb near:ff:rb cells_near:ff:rb cells_anim:ff:rb
+    plain:dspec anim:dspec near:dspec cells_near:dspec cells_anim:dspec
+    plain:dspec_fill anim:dspec_fill near:dspec_fill
+    plain:dspec_key anim:dspec_key near:dspec_key cells_near:dspec_key cells_anim:dspec_key)
+if(OPENPETE_HARNESS_SHADERS)
+    list(APPEND RHI_TERRAIN_VERT_FORMS
+         plain:carrier anim:carrier near:carrier cells_near:carrier cells_anim:carrier)
+endif()
+foreach(vv IN LISTS RHI_TERRAIN_VERT_FORMS)
     string(REPLACE ":" ";" vp "${vv}")
     list(GET vp 0 v)
     set(defs "")
@@ -331,6 +344,10 @@ foreach(vv plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
     if(vv MATCHES ":rb$")
         list(APPEND defs --define-macro TERRAIN_READBACK=1)
         set(sfx ${sfx}rb)
+    endif()
+    if(vv MATCHES ":carrier$")
+        list(APPEND defs --define-macro TERRAIN_TEX_CARRIER=1)
+        set(sfx carrier)
     endif()
     if(vv MATCHES ":(dspec.*)$")
         set(sfx ${CMAKE_MATCH_1})

@@ -11364,6 +11364,22 @@ static void tcz_faces_json(FILE* f, const moby_wface_t* w, int n) {
     fprintf(f, "]}");
 }
 
+/** @brief Returns whether the guest range a to a + bytes lies in the 2 MB of main RAM, through KUSEG, KSEG0 or KSEG1.
+ *
+ * The census follows guest pointers read from level data; a pointer that
+ * fails this is skipped, not read. The host windows rd serves above
+ * TSV_TABLE_BASE (a borrowed source level's tables) fail it too: the census
+ * dumps the scene's own tables, which lie in guest RAM.
+ * @param a The range's first address.
+ * @param bytes The range's length.
+ * @return 1 when the range is in main RAM. */
+static int tcz_ram_ok(uint32_t a, uint32_t bytes) {
+    const uint32_t seg = a >> 29;
+    if (seg != 0u && seg != 4u && seg != 5u) return 0;
+    const uint32_t p = a & 0x1FFFFFFFu;
+    return p < 0x200000u && bytes <= 0x200000u - p;
+}
+
 /** @brief Decode one faceblock through a game decoder and list it, once per faceblock address.
  * @param cpu The guest CPU state.
  * @param m The models file state; extended.
@@ -11376,10 +11392,10 @@ static void tcz_faces_json(FILE* f, const moby_wface_t* w, int n) {
 static void tcz_faceblock(CPUState* cpu, tcz_models_t* m, const char* kind, int cls, int anim,
                           const char* tier, uint32_t fb,
                           int (*dec)(CPUState*, uint32_t, uint32_t, moby_wface_t*, int, moby_face_stats_t*)) {
-    if (fb < 0x80000000u || fb >= 0x80200000u || !dec || tcz_seen(m, fb)) return;
+    if (fb < 0x80000000u || !tcz_ram_ok(fb, 4u) || !dec || tcz_seen(m, fb)) return;
     tcz_seen_add(m, fb);
     uint32_t len = rd(cpu, fb);
-    if (len == 0 || len > 0x20000u) return;
+    if (len == 0 || len > 0x20000u || !tcz_ram_ok(fb, 4u + len)) return;
     moby_face_stats_t st;
     memset(&st, 0, sizeof st);
     int n = dec(cpu, fb, len, m->face, TCZ_FACES_MAX, &st);
@@ -11457,9 +11473,10 @@ static uint32_t tcz_simple_face(CPUState* cpu, uint32_t fp, moby_wface_t* w) {
  * @param fb The faceblock address (its byte count word).
  * @return 1 when listed. */
 static int tcz_simple_block(CPUState* cpu, tcz_models_t* m, int cls, int var, int lp, uint32_t fb) {
-    if (tcz_seen(m, fb)) return 0;
+    if (!tcz_ram_ok(fb, 4u) || tcz_seen(m, fb)) return 0;
     uint32_t bc = rd(cpu, fb);
-    if (bc == 0 || bc > 0x8000u) return 0;
+    /* The last face read may start 8 bytes before the end and read 20. */
+    if (bc == 0 || bc > 0x8000u || !tcz_ram_ok(fb, 4u + bc + 12u)) return 0;
     uint32_t fp = fb + 4u, end = fp + bc;
     int n = 0;
     while (fp + 8u <= end && n < 4096) fp += tcz_simple_face(cpu, fp, &m->face[n++]);
@@ -11502,9 +11519,9 @@ static int tcz_models_simple(CPUState* cpu, tcz_models_t* m) {
 static void tcz_models_spyro(CPUState* cpu, tcz_models_t* m) {
     if (game_layout.terrain.face_layout != TERRAIN_FACES_SPYRO3 || !player_game_s23.anim_table) return;
     uint32_t at = rd(cpu, player_game_s23.anim_table);
-    for (int a = 0; at >= 0x80000000u && a < 256; a++) {
+    for (int a = 0; at >= 0x80000000u && tcz_ram_ok(at, 256u * 4u) && a < 256; a++) {
         uint32_t an = rd(cpu, at + (uint32_t)a * 4u);
-        if (an < 0x80000000u || an >= 0x80200000u) continue;
+        if (an < 0x80000000u || !tcz_ram_ok(an, 0x0Cu)) continue;
         tcz_faceblock(cpu, m, "spyro", 0, a, "hp", rd(cpu, an + 0x08u), player_game.decode_faces);
     }
 }
@@ -11562,10 +11579,10 @@ static void tcz_scroll_live(CPUState* cpu, uint8_t on[128], uint8_t acc[128]) {
     memset(on, 0, 128); memset(acc, 0, 128);
     if (!game_layout.env_anim.scroll) return;
     uint32_t cnt = rd(cpu, game_layout.env_anim.scroll), base = rd(cpu, game_layout.env_anim.scroll + 4);
-    if (!base || cnt == 0 || cnt > 1024) return;
+    if (!base || cnt == 0 || cnt > 1024 || !tcz_ram_ok(base, cnt * 4u)) return;
     for (uint32_t k = 0; k < cnt; k++) {
         uint32_t desc = rd(cpu, base + k * 4);
-        if (!desc) continue;
+        if (!desc || !tcz_ram_ok(desc, 8u)) continue;
         uint32_t ct = rd(cpu, desc + 4) & 0xFFFFu;
         if (ct >= 128) continue;
         on[ct] = 1; acc[ct] = (uint8_t)(cpu->read_half(desc + 6) & 0x7Fu);
@@ -11756,14 +11773,16 @@ static long tcz_sectors_json(CPUState* cpu, FILE* f, const tcz_tables_t* t) {
     if (!F) return 0;
     const twsrc_t src = { cpu, NULL, 0u };
     long nf_tot = 0; int nsec = 0;
-    for (uint32_t i = 0; i < t->nsec && i < 4096; i++) {
+    const uint32_t ns = t->nsec < 4096u ? t->nsec : 4096u;
+    for (uint32_t i = 0; i < ns && tcz_ram_ok(t->sec, ns * 4u); i++) {
         uint32_t sp = rd(cpu, t->sec + i * 4u);
-        if (sp < 0x80000000u) continue;
+        if (sp < 0x80000000u || !tcz_ram_ok(sp, 0x1Cu)) continue;
         uint32_t w1 = rd(cpu, sp + 4), og = rd(cpu, sp + 8), oz = rd(cpu, sp + 0x0C), hpw = rd(cpu, sp + 0x14);
         int ox = thdr_s16(og >> 16), oy = thdr_s16(og), ozz = thdr_s16(oz >> 16);
         int nV = (int)(hpw & 0xFF), nC = (int)((hpw >> 8) & 0xFF), nF = (int)((hpw >> 16) & 0xFF);
         uint32_t hv = sp + 0x1C + ((hpw >> 24) & 0xFFu) * 4u;
         uint32_t hf = hv + (uint32_t)(nV + nC * 2) * 4u;
+        if (!tcz_ram_ok(hv, (uint32_t)(nV + nC * 2) * 4u + (uint32_t)nF * 16u)) continue;
         tsc_decode_verts(&src, hv, nV, thdr_flat(w1), V);
         tsc_decode_faces(&src, hf, nF, 16, t->lq, t->hq, 0, 0, F);
         fprintf(f, "%s{\"i\":%u,\"addr\":%u,\"flags\":%d,\"o\":[%d,%d,%d],\"v\":[", nsec++ ? "," : "",

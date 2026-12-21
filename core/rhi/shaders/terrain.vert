@@ -385,6 +385,19 @@ layout(constant_id = 4) const bool SLOT_CONTEST = false;
  * 26-28, bit 25 the mode-7 verdict-class word. 0 in every shipped
  * configuration, so the driver drops each tint branch from the stage. */
 layout(constant_id = 9) const int TER_TINT = 0;
+/* Spec-constant 10, as psx_filter.glsl: the texel filter (RHI_TEX_FILTER_*).
+ * The tile block word (vTexBlock) is read only by a filtered fragment
+ * stage, so under nearest the stage neither computes nor writes it
+ * (TER_TEX_CARRIER false); kill_vert, whose vertex draws nothing, leaves it
+ * unwritten too. The census vertex stages (TERRAIN_TEX_CARRIER,
+ * native_terrain_cache.c tc_pipe) write it under every filter: the texel
+ * censuses read it at nearest. */
+layout(constant_id = 10) const int TER_TEX_FILTER = 0;
+#ifdef TERRAIN_TEX_CARRIER
+const bool TER_TEX_CARRIER = true;
+#else
+const bool TER_TEX_CARRIER = TER_TEX_FILTER != 0;
+#endif
 
 /* Outputs, component-packed into eleven locations: the interpolated
  * values share locations 0 and 5 with each other's free components, the
@@ -1340,7 +1353,6 @@ void kill_vert() {
     vKfl = vec2(0.0); vKc0 = uvec4(0u); vKc1 = uvec4(0u);
     vKd = vec3(0.0); vKn0 = vec4(0.0); vKn1 = vec4(0.0); vKn2 = vec4(0.0);
     vRim = 0u;
-    vTexBlock = 0u;
 #ifdef TERRAIN_READBACK
     if (pc.pad0 == 2) rb_store();   /* a killed vertex's reads are recorded too */
 #endif
@@ -2842,11 +2854,13 @@ void main()
              : hqv ? g.sdv[stile][(subq >> 1) + 1] : g.sdv[stile].x;
         uv.y += uvdv;
     }
-    /* The tile bound of the texel filter (terrain_shade.glsl ter_tex_block):
-     * a tile scrolls where the stage added a scroll base (the condition
-     * above sbase). */
-    vTexBlock = tex_block_word(mat0, uvBase, sbase,
-                               !lp && sacc != 0u && (ff & FF_BORROWED) == 0u, hqv, uvdv);
+    /* The tile bound of the texel filter (terrain_shade.glsl ter_tex_block),
+     * written under a filter or a census (TER_TEX_CARRIER) only: no nearest
+     * fragment stage reads it. A tile scrolls where the stage added a scroll
+     * base (the condition above sbase). */
+    if (TER_TEX_CARRIER)
+        vTexBlock = tex_block_word(mat0, uvBase, sbase,
+                                   !lp && sacc != 0u && (ff & FF_BORROWED) == 0u, hqv, uvdv);
     bool blendOff = blendFar && !ladderFace;
     vMat = uvec4(mat0, (clut & 0x3Fu) * 16u | (((clut >> 6) & 0x1FFu) << 16),
                  (hpFog && !waterFar && (!blendFar || (blendOff && mblend == 1u))

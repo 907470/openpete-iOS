@@ -1631,14 +1631,22 @@ void          rhi_set_wireframe(int on);
  *           painter. */
 void          rhi_set_moby_truescope(int on);
 
-/** @brief Select the texel filter (fragment specialization constant 10, OP_TEX_FILTER) for pipelines created after this call.
+/** @brief Select the texel filter (specialization constant 10, OP_TEX_FILTER) for pipelines created after this call.
  *
- * Reaches only the pipelines whose stages declare the constant (the terrain
- * colour stages); the untextured and wireframe views receive nearest. A
- * live change goes through rhi_rebuild_request. Global.
+ * Reaches only the pipelines whose fragment stage declares the constant (the
+ * terrain colour stages), and their vertex stage with it; the untextured and
+ * wireframe views receive nearest. A live change goes through
+ * rhi_rebuild_request. Global.
  * @param filter An RHI_TEX_FILTER_* value; RHI_TEX_FILTER_NEAREST is the
  *               default, and a value out of range selects it. */
 void          rhi_set_tex_filter(int filter);
+/** @brief Report whether a pipeline stage of this .spv name can be loaded: a readable file under OPENPETE_SHADER_DIR or a blob embedded in the binary.
+ *
+ * Logs nothing; for a caller that refuses a feature whose stage a build
+ * leaves out.
+ * @param name The .spv name a pipeline description uses.
+ * @return true when the stage's bytes exist. */
+bool          rhi_shader_available(const char *name);
 /** @brief Select the key contest's unit (fragment specialization constant 4, SLOT_CONTEST).
  *
  * On, the key contest compares 128-world ordering-table slot indices instead
