@@ -1979,7 +1979,8 @@ def case_local_busy(tmp):
     big = 64 * gf.GIB_KIB
     procs = [proc(1, 0, ["/sbin/init"]),
              proc(10, 1, ["bash"]), proc(11, 10, ["python3", "/x/golden-fleet.py", "run", "--foreground"]),
-             proc(20, 1, ["bash", "/c/.claude/skills/orchestrate/scripts/land-branch.sh", "agent/x"]),
+             proc(20, 1, ["bash", "/c/scripts/land-branch.sh", "agent/x"]),
+             proc(25, 1, ["bash", "/c/scripts/land-train.sh", "/c/train.tsv"]),
              proc(30, 1, ["python3", "/c/sched_gate.py", "--repo", "/r"]),
              proc(40, 1, ["build/linux-release/openpete", "--headless"], exe="/r/build/linux-release/openpete"),
              proc(50, 1, ["/opt/openpete/openpete", "--headless"], cgroup="0::/libpod_parent/libpod-abc"),
@@ -2001,9 +2002,9 @@ def case_local_busy(tmp):
     os.killpg(holder.pid, signal.SIGTERM)
     holder.wait()
     after = gf.local_busy(repo, big, procs=[], me=1)
-    check("local-busy", pids == [20, 30, 40] and quiet == [] and len(low) == 1 and "MemAvailable 5.0" in low[0]
+    check("local-busy", pids == [20, 25, 30, 40] and quiet == [] and len(low) == 1 and "MemAvailable 5.0" in low[0]
           and len(landing) == 1 and gf.LAND_LOCK_NAME in landing[0] and after == [],
-          f"busy pids {pids} (landing 20, gate 30, loose game 40; container 50, fleet child 60, conmon child 71, "
+          f"busy pids {pids} (landing 20, landing train 25, gate 30, loose game 40; container 50, fleet child 60, conmon child 71, "
           f"own ancestors, an editor 80 not); idle box {quiet}; 5 GiB: {low}; land lock held: {landing}; "
           f"released: {after}")
 
