@@ -587,6 +587,78 @@ else
     bad "sound duel resolution wrong for order [b,a]"
 fi
 
+# A sound mod enabled mid-level serves in that level. Only a windowed run
+# loads a boot-disabled mod (mods_discover), so each leg runs on a private
+# Xvfb display, on the flame movie in Artisans: sfxlate boots disabled and
+# OPENPETE_MODS_TOGGLE enables it at tick SFXLATE_TICK, after the level's
+# sound bank is written and before the level keys birdChirp1, the one sound it
+# replaces. The first leg has no other sound file, so the sound table is empty
+# at the enable; the control leg boots with a second sound mod, whose
+# waterfall.wav nothing in the movie keys, and starts from a non-empty table.
+# OPENPETE_SFX_END_LOG names each keyed voice and each SPU write: a leg is
+# vacuous unless birdChirp1 was keyed after the enable with no sound bank
+# (SFXLATE_BANK_LEN bytes) written between the enable and the exit, since a
+# bank write rescans the sound folders by itself. --mute 0, since a muted SPU
+# asks for no replacement; OpenAL's null driver keeps the run silent.
+SFXLATE_TICK=50
+SFXLATE_BANK_LEN=0x7eff0
+sfxlate_mod() { # sfxlate_mod <id> <sound name>
+    mkdir -p "$WORK/sfxsrc/$1/assets/sfx"
+    printf '[mod]\nid = "%s"\nversion = "0.0.1"\napi = '"$API_VER"'\n' "$1" \
+        > "$WORK/sfxsrc/$1/mod.toml"
+    cp "$WORK/sfxsrc/sfxduel-a/assets/sfx/spyroCharge.wav" "$WORK/sfxsrc/$1/assets/sfx/$2.wav"
+}
+sfxlate_run() { # sfxlate_run <mods dir> <log>
+    local root
+    rm -f "$2"
+    root="$(op_sandbox_run_root)" && op_sandbox_xdg "$root" || return 1
+    op_own_run env OPENPETE_VIBRATION=0 OPENPETE_SANDBOX="$root" OPENPETE_CARD_DIR="$root/cards" \
+        "${OP_SANDBOX_XDG_ENV[@]}" ALSOFT_DRIVERS=null OPENPETE_SFX_END_LOG=1 \
+        OPENPETE_MODS_TOGGLE="$SFXLATE_TICK:sfxlate:1" \
+        timeout -k 10 300 "${OP_XVFB[@]}" \
+        "$BIN" --game "$PG_GAME" --no-config --disc "$DISC" --disc-cache 0 --no-card --mute 0 \
+            --input-lock --vibration 0 --renderer vk --aspect 4:3 --lod original \
+            --bk2 games/spyro-1/bk2/flame.bk2 --skip-to-level artisans --frame-limit 2500 \
+            --mods-dir "$1" > "$2" 2>&1
+}
+sfxlate_leg() { # sfxlate_leg <label> <sound files at exit> [mod enabled at boot]
+    local label="$1" want_files="$2" other="${3:-}" dir log after keyed banks line files replaced
+    dir="$WORK/sfxlate-leg${other:+-ctl}"; log="$dir.log"
+    mkdir -p "$dir"
+    : > "$dir/enabled.txt"
+    ln -sfn "$WORK/sfxsrc/sfxlate" "$dir/sfxlate"
+    if [ -n "$other" ]; then
+        ln -sfn "$WORK/sfxsrc/$other" "$dir/$other"
+        echo "$other" > "$dir/enabled.txt"
+    fi
+    sfxlate_run "$dir" "$log"
+    after="$(sed -n "/live toggle: sfxlate ENABLED (tick $SFXLATE_TICK)/,\$p" "$log")"
+    keyed="$(printf '%s\n' "$after" | grep -c '^\[sfx-attr .* name=birdChirp1\]')"
+    banks="$(printf '%s\n' "$after" | grep -c "^\[spu-write .* len=$SFXLATE_BANK_LEN ")"
+    line="$(printf '%s\n' "$after" | grep '^\[sfxpack\] files=')"
+    files="$(printf '%s' "$line" | grep -o 'files=[0-9]*' | cut -d= -f2)"
+    replaced="$(printf '%s' "$line" | grep -o 'replaced=[0-9]*' | cut -d= -f2)"
+    local seen="birdChirp1 keyed $keyed time(s) and $banks sound bank(s) written after the enable, replaced=${replaced:-none} files=${files:-none}"
+    if [ "$keyed" -lt 1 ] || [ "$banks" -ne 0 ] || [ -z "$line" ]; then
+        bad "$label: VACUOUS ($seen)"
+    elif [ "$replaced" -ge 1 ] && [ "$files" -eq "$want_files" ]; then
+        ok "$label: served before any level load ($seen)"
+    else
+        bad "$label: not served in the level it was enabled in ($seen)"
+    fi
+}
+say "sound mod enabled mid-level: its sound serves before the next level load"
+# shellcheck source=scripts/lib/xvfb.sh
+source scripts/lib/xvfb.sh
+if op_xvfb_set 1024x768; then
+    sfxlate_mod sfxlate birdChirp1
+    sfxlate_mod sfxlate-other waterfall
+    sfxlate_leg "no other sound file loaded" 1
+    sfxlate_leg "control, another sound mod loaded" 2 sfxlate-other
+else
+    echo "[modtest]   SKIP: sound mod enabled mid-level ($OP_XVFB_WHY)"
+fi
+
 say "sfx pack round-trip: a fresh census loaded unmodified verifies bit-identical"
 if op_own_run timeout -k 10 300 "$BIN" --disc "$DISC" --disc-cache 0 --dump-sfx-pack "$WORK/sfxdump" > "$WORK/sfxdump.log" 2>&1 &&
    grep -q "no_end=0 failed=0" "$WORK/sfxdump.log"; then
