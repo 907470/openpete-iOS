@@ -355,14 +355,21 @@ int  openpete_tercache_faceid(void);
  * on a record no 2x2 quad of the scene's own sectors draws when the table
  * has face slots; then the face slots
  * (key a, key b, the face word, 0), open addressing from key a, every face
- * found within the probe bound. A buffer shorter than the header and the
- * records, or whose entry 0 lacks the magic and its inverse, is no table:
+ * found within the probe bound. The keys hash the face's twelve world corner
+ * coordinates (x4 fixed), or on a ring face (OPTC_FACE_F_RING), whose
+ * corners move, its sector's origin, its four bank indices and its tile
+ * number, from the starting values OPTC_NBR_RING_KEY_A and _B. Faces that
+ * share both keys share a slot, whose word is theirs when all of them have
+ * the same one and else 0, which reads as no slot. A buffer shorter than
+ * the header and the records, or whose entry 0 lacks the magic and its inverse, is no table:
  * every consumer keeps the art bound. */
 #define OPTC_NBR_MAGIC       0x4E425232u
 #define OPTC_NBR_RECS        128u
 #define OPTC_NBR_HEAD_WORDS  8u
 #define OPTC_NBR_REC_WORDS   (OPTC_NBR_RECS * 4u * 4u)
 #define OPTC_NBR_PROBE_MAX   64u  /* the vertex stage's probe loop bound */
+#define OPTC_NBR_RING_KEY_A  0x52494E47u  /* key a of a ring face before its first word */
+#define OPTC_NBR_RING_KEY_B  0xB7E15163u  /* key b */
 #define OPTC_NBR_MODE_REC    1u   /* quadrant borders inside one face */
 #define OPTC_NBR_MODE_FACE   2u   /* face borders to the same record, same frame */
 #define OPTC_NBR_MODE_TABLE  8u   /* the table alone, every resolve off (census) */

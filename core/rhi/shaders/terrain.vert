@@ -1380,12 +1380,19 @@ uint tex_block_word(uint mat0, vec2 uv, uint sbase, bool scr, bool hq, float dv)
  * (openpete_terrain_cache.h OPTC_NBR_*), read for its face slots only
  * under a filter or a census (TER_TEX_CARRIER). */
 layout(std430, set = 4, binding = 2) readonly buffer NbrTable { uvec4 nbr_w[]; };
+#ifdef TERRAIN_RINGV
+bool ring_face();   /* this vertex's face reads the position ring (ringOn) */
+#endif
 
 /* The face slot word of the face whose world corners (x4 fixed, i0..i3,
  * i3 == i2 on a triangle) are c, or 0: the slot keyed by two hashes of the
- * twelve coordinates (terrain.c tnbr_face_key), probed linearly from key a
- * up to the table's probe bound. 0 without a table, without face slots, or
- * when the table's mode names neither the face-border resolve nor the
+ * twelve coordinates (terrain.c tnbr_corner_key), probed linearly from key
+ * a up to the table's probe bound. A ring face's corners move from tick to
+ * tick, so its hashes, from other starting values, take the sector's
+ * origin, the four bank indices of the vertex input and the tile number in
+ * flags16 (tnbr_ring_key), and one slot answers at every pose. 0 without a
+ * table, without face slots, when faces with one key have different words,
+ * or when the table's mode names neither the face-border resolve nor the
  * table-only control. */
 uint nbr_face(ivec3 c[4])
 {
@@ -1396,6 +1403,19 @@ uint nbr_face(ivec3 c[4])
     const uint ns = h1.x;
     if (ns == 0u || nbr_w.length() < 2 + 128 * 4 + int(ns)) return 0u;
     uint ha = 2166136261u, hb = 0x9E3779B9u;
+#ifdef TERRAIN_RINGV
+    if (ring_face()) {
+        const ivec3 o = ivec3(s.sec[inFaceFlags & FF_SLOT_MASK].o.xyz) * 4;
+        const uvec4 ix = uvec4(inC0A) & 0xFFu;
+        const uint w[5] = uint[5](uint(o.x), uint(o.y), uint(o.z), ix.x << 24 | ix.y << 16 | ix.z << 8 | ix.w,
+                                  (uint(inPosA.w) >> 5) & 0x7Fu);
+        ha = 0x52494E47u; hb = 0xB7E15163u;
+        for (int k = 0; k < 5; k++) {
+            ha = (ha ^ w[k]) * 16777619u;
+            hb ^= w[k] + 0x7F4A7C15u + (hb << 6) + (hb >> 2);
+        }
+    } else
+#endif
     for (int k = 0; k < 4; k++)
         for (int a = 0; a < 3; a++) {
             const uint v = uint(c[k][a]);
@@ -1755,6 +1775,9 @@ uint coltab_col(uint slot, int arr, uint idx)
 bool  ringOn = false;
 bool  ringBad = false;
 ivec3 ringP0, ringP1, ringP2, ringP3;
+#if defined(TERRAIN_RINGV) && defined(TERRAIN_OUT_SHADE)
+bool ring_face() { return ringOn; }
+#endif
 /* The two sign-extended int16 halves of a ring word, low first. */
 ivec2 ring_s16x2(uint w) {
     return ivec2(bitfieldExtract(int(w), 0, 16), bitfieldExtract(int(w), 16, 16));

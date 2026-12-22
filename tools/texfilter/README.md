@@ -154,8 +154,11 @@ and an unset variable writes nothing):
   publishes, whole builds, bytes published, and `avoided`: builds where the
   face pass or a record's words moved and the table equalled the published
   one. `2` also compares, at every build, the face state with a fresh build
-  (`[tcnbr] check` where faces' corners outside poly-anim sectors, words,
-  slots or used records differ) and the published table with the state
+  (`[tcnbr] check` where faces' keys outside poly-anim sectors, words, slots
+  or used records differ; `index_moved` counts the faces of animated sectors
+  that moved under a key that did not, `words_anim` the words among those
+  that differ because the state keeps the verdicts of the pose it was built
+  at) and the published table with the state
   (`[tcnbr] pubcheck` where any word differs; `pub_checks` and `pub_bad`
   count them).
 - `OPENPETE_TEXFILTER_NBR_EMPTY=FROM-TO` (`games/common/renderer/terrain.c`
