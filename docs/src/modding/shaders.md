@@ -316,6 +316,11 @@ material shader belong to the engine too, so do not declare an `in`
 variable: read the face through `base` and the `op_*` functions. A shader
 that breaks either rule can stop compiling when the SDK changes.
 
+Descriptor bindings these pages do not name are the engine's as well. A
+material's own block is `op_instance`, at set 3 binding 1. A block at one
+of the engine's bindings, such as set 4 binding 2, compiles without an
+error and reads the engine's data instead of yours.
+
 ### Distance fade
 
 On a heavy-fog level under extended LOD the engine fades each world moby
