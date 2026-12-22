@@ -4291,6 +4291,33 @@ static void tsc_decode_verts(const twsrc_t* src, uint32_t verts, int nv, int fla
     }
 }
 
+/* The part of an HP face's words that names its corners and its texture: the
+ * four vertex indices, the texture byte (-1 untextured, else the tile in its
+ * low 7 bits), the HQ record and the UV rotation of a triangle. */
+typedef struct {
+    uint8_t i[4], hq, rot;
+    int     tb;
+} thp_face_t;
+
+/** @brief Unpacks an HP face's corner indices, texture byte, HQ record and triangle UV rotation in the game's layout.
+ *
+ * Spyro 3 names tile and record by one index in word 3 (environment.s
+ * 80025904 re-derives the record from it), every face textured; Spyro 1 and
+ * 2 carry the texture byte, whose low 7 bits are the record, in word 2.
+ * @param w0 The face's word 0.
+ * @param w2 Its word 2.
+ * @param w3 Its word 3.
+ * @return The fields. */
+static inline thp_face_t thp_face_unpack(uint32_t w0, uint32_t w2, uint32_t w3) {
+    const int s3 = game_layout.terrain.face_layout == TERRAIN_FACES_SPYRO3;
+    return (thp_face_t){
+        .i = { (uint8_t)(w0 >> 24), (uint8_t)(w0 >> 16), (uint8_t)(w0 >> 8), (uint8_t)w0 },
+        .hq = (uint8_t)((s3 ? w3 : w2) & 0x7Fu),
+        .rot = (uint8_t)((s3 ? w3 >> 12 : w2 >> 8) & 3u),
+        .tb = s3 ? (int)(w3 & 0x7Fu) : (int)(int8_t)(w2 & 0xFFu),
+    };
+}
+
 /** @brief Decodes a sector tier's face words into out[0..nf).
  *
  * HP faces (stride 16) carry byte vertex indices, four colour byte offsets
@@ -4320,14 +4347,15 @@ static uint32_t tsc_decode_faces(const twsrc_t* src, uint32_t faces, int nf, int
         uint32_t w1 = tw_rd(src, faces + (uint32_t)f * faceStride + 4);
         memset(F, 0, sizeof(*F));
         if (faceStride == 16) {                    /* HP: byte indices; the colour indices in word1 */
-            F->i0 = (uint8_t)((w0 >> 24) & 0xFF); F->i1 = (uint8_t)((w0 >> 16) & 0xFF);
-            F->i2 = (uint8_t)((w0 >> 8) & 0xFF);  F->i3 = (uint8_t)(w0 & 0xFF);
             uint32_t w2 = tw_rd(src, faces + (uint32_t)f * faceStride + 8);
             uint32_t w3 = tw_rd(src, faces + (uint32_t)f * faceStride + 12);
+            const thp_face_t H = thp_face_unpack(w0, w2, w3);
+            F->i0 = H.i[0]; F->i1 = H.i[1]; F->i2 = H.i[2]; F->i3 = H.i[3];
+            F->hq_idx = H.hq; F->trirot = H.rot;
             F->w3 = w3;
             F->c0 = (uint16_t)((w1 >> 22) & 0x3FC); F->c1 = (uint16_t)((w1 >> 14) & 0x3FC);
             F->c2 = (uint16_t)((w1 >> 6) & 0x3FC);  F->c3 = (uint16_t)((w1 << 2) & 0x3FC);
-            int tb;
+            const int tb = H.tb;
             if (game_layout.terrain.face_layout == TERRAIN_FACES_SPYRO3) {
                 /* Spyro 3: word2 is not read by the draw; word3 carries the
                  * texture index (bits 0-6), the OT bias (7-9), flip (10) and
@@ -4339,16 +4367,12 @@ static uint32_t tsc_decode_faces(const twsrc_t* src, uint32_t faces, int nf, int
                 F->flip = (w3 & 0x400) != 0; F->fogbias = 0;
                 F->otbias = (uint8_t)((w3 >> 7) & 0x7);
                 F->dside = (w3 & 0x800) != 0;
-                F->hq_idx = (uint8_t)(w3 & 0x7F); F->abe = 0;
-                F->trirot = (uint8_t)((w3 >> 12) & 3u);
-                tb = (int)(w3 & 0x7F);
+                F->abe = 0;
             } else {                               /* Spyro 1: word2 tex byte + HQ index; word3 flags */
                 F->flip = (w3 & 0x2) != 0; F->fogbias = (w3 & 0x1) != 0;
                 F->otbias = (uint8_t)((w3 >> 3) & 0x7);
                 F->dside = (w3 & 0x4) != 0;
-                F->hq_idx = (uint8_t)(w2 & 0x7F); F->abe = (w2 & 0x80) != 0;
-                F->trirot = (uint8_t)((w2 >> 8) & 3u);
-                tb = (int)(int8_t)(w2 & 0xFF);
+                F->abe = (w2 & 0x80) != 0;
             }
             uint32_t tbl = (texTblMode == 2) ? hqTable : lqTable;
             F->tb = (int8_t)tb;
@@ -13747,61 +13771,140 @@ static void tgpu_hq_quadrant(CPUState* cpu, uint32_t hqBase, int abe, int q,
     tiledef_apply_ori(cpu, e, u, v);
 }
 
-/* One textured HP face of the scene for the neighbour table's face slots:
- * world corners x4 fixed in i0..i3 order (i3 == i2 on a triangle), as the
- * terrain vertex stage forms them (sector origin x4 plus the baked corner);
- * per LOD half (0 far, 1 near) the corner UVs the bake writes
- * (tgpu_bake_hp_flat) and the material key (page and depth bits, CLUT);
- * corner count, HQ record, 2x2 eligibility, LQ tile id; its sector's
- * address and its index in the sector's HP face block; its slot index
- * (TNBR_NO_SLOT when unplaced); the slot word built (tnbr_pair). */
+/* One world position x4 fixed, as the terrain vertex stage forms a corner
+ * (sector origin x4 plus the baked corner). */
 typedef struct {
-    int32_t  p[4][3];
+    int32_t p[3];
+} tnbr_vert_t;
+
+/* The texture part of a tile that the verdicts read, per LOD half (0 far, 1
+ * near): the material key (page and depth bits in 0-20, CLUT in 21-36), the
+ * UV corners [TL, TR, BL, BR] as bytes, and per corner map (k_tnbr_uv) and
+ * face edge its side code (tnbr_side_code). */
+typedef struct {
+    uint64_t side[2][5][4];
+    uint64_t mk[2];
     uint8_t  uv[2][4][2];
-    uint32_t mk[2][2];
-    uint8_t  nc, hq, hqe, tile, k;
+} tnbr_tile_t;
+
+/* A side code: bits 0-36 the material key, 37-44 and 45-52 the edge's
+ * coordinate along the side at its two ends, 53-58 the tile's 32-texel
+ * block (U, then V), 59-60 the side (0 U min, 1 U max, 2 V min, 3 V max), 61
+ * set, with the side 0, on an edge that lies on none. */
+#define TNBR_SIDE_ENDS 37
+#define TNBR_SIDE_BLOCK 53
+#define TNBR_SIDE_SHIFT 59
+#define TNBR_SIDE_NONE (1ull << 61)
+
+/* The UV corner a face's corner k takes: a triangle by its rotation (0-3), a
+ * quad (4) in i0..i3 order. */
+static const uint8_t k_tnbr_uv[5][4] = { {0,1,2,2}, {1,3,0,0}, {3,2,1,1}, {2,0,3,3}, {0,1,3,2} };
+
+/* One textured HP face of the scene for the neighbour table's face slots:
+ * its corners' position indices in i0..i3 order (v[3] == v[2] on a
+ * triangle; two corners at one world position hold one index); its sector's
+ * address; its slot index (TNBR_NO_SLOT when unplaced); the slot word built
+ * (tnbr_verdicts); corner count, corner map (k_tnbr_uv), HQ record, 2x2
+ * eligibility, LQ tile, whether two corners hold one position, and a bit
+ * per edge three or more faces share, set on the first of them. */
+typedef struct {
+    uint32_t v[4];
     uint32_t sp;
     uint32_t slot;
     uint32_t fw;
+    uint8_t  nc, map, hq, hqe, tile, dup, multi;
 } tnbr_face_t;
 
 #define TNBR_NO_SLOT 0xFFFFFFFFu
 
-/* Two faces sharing an edge: face a's edge ea is face b's edge eb (quad:
+/* Two faces sharing an edge: each a face index times 4 plus its edge (quad:
  * 0 top i0-i1, 1 right i1-i2, 2 bottom i2-i3, 3 left i3-i0; triangle:
  * i0-i1, i1-i2, i2-i0). */
 typedef struct {
-    int a, ea, b, eb;
+    uint32_t a, b;
 } tnbr_pair_t;
 
-/* One face edge: its two world corners in ascending order, the face and
- * the edge index. */
-typedef struct {
-    int32_t a[3], b[3];
-    int     face;
-    int     e;
-} tnbr_edge_t;
+/* The most sectors a table is built for. A sector holds at most 255
+ * vertices and 255 faces, so a position index plus 1 fits 18 bits and a
+ * face index times 4 plus an edge 20. */
+#define TNBR_SECTORS 1024u
+_Static_assert(TNBR_SECTORS * 255u < (1u << 18), "neighbour table: a position index plus 1 fits 18 bits");
+
+/* One slot of the edge hash, 0 empty: bits 0-35 the edge's two position
+ * indices plus 1, ascending (TNBR_EDGE_KEY), 36-55 the first face edge on
+ * it, 56 set once a second one made a pair of it. */
+#define TNBR_EDGE_KEY ((1ull << 36) - 1u)
+#define TNBR_EDGE_PAIRED (1ull << 56)
+
+/* The timed phases of a build and its publish. */
+enum { TNBR_PH_NONE = -1, TNBR_PH_DECODE, TNBR_PH_PAIRS, TNBR_PH_VERDICTS, TNBR_PH_PLACE, TNBR_PH_EMIT, TNBR_PHASES };
 
 /* The face part of the neighbour table between publishes, owned by the
- * sim thread: the scene's faces, the edge pairs, the open-addressed slots
- * (ns, a power of two; probe the longest probe; placed the faces placed),
- * the tiles' content generations (s_tcgen) the verdicts were taken at, and
- * the signature of the sector table, the table addresses and the decode
- * cache's rewrite count it was built from (sig, valid when have). Census
- * counts (tnbr_census): builds that reached the table and their time, the
- * sub-tick and the unseen builds refused, publishes, whole face builds. */
+ * sim thread: the scene's faces, their distinct corner positions, the tiles
+ * they name (tdone marks the ones decoded), the edge pairs, the
+ * open-addressed slots (ns, a power of two; probe the longest probe; placed
+ * the faces placed), the tiles' content generations (s_tcgen) the verdicts
+ * were taken at, and the signature of the sector table, the table addresses
+ * and the decode cache's rewrite count it was built from (sig, valid when
+ * have). vh and eh are the position and the edge hash of a build, mark an
+ * update's face marks. The arrays keep their allocations between builds,
+ * each with its capacity in elements. Census (tnbr_census): builds that
+ * reached the table and their time, the sub-tick and the unseen builds
+ * refused, publishes, whole face builds; while timed, the time of each
+ * phase of this build (ph). */
 typedef struct {
-    tnbr_face_t* f;
-    int          n, cap;
-    tnbr_pair_t* pr;
-    int          npr;
-    uint32_t*    slots;
-    uint32_t     ns, probe, placed;
-    uint32_t     gen[128];
-    uint64_t     sig;
-    int          have;
-    uint64_t     builds, build_ns, skip_sub, skip_unseen, pubs, full;
+    tnbr_face_t*  f;
+    tnbr_vert_t*  vx;
+    tnbr_pair_t*  pr;
+    uint32_t*     slots;
+    uint32_t*     vh;
+    uint64_t*     eh;
+    uint8_t*      mark;
+    size_t        f_cap, vx_cap, pr_cap, slots_cap, vh_cap, eh_cap, mark_cap;
+    int           n, nvx, npr;
+    uint32_t      vh_bits, eh_bits;
+    uint32_t      ns, probe, placed;
+    tnbr_tile_t   tile[128];
+    uint8_t       tdone[128];
+    uint32_t      gen[128];
+    uint64_t      sig;
+    int           have;
+    int           timed;
+    uint64_t      ph[TNBR_PHASES];
+    uint64_t      builds, build_ns, skip_sub, skip_unseen, pubs, full;
 } tnbr_state_t;
+
+/** @brief While the state is timed, store the time since t as a phase's and return the present wall time; else return 0.
+ * @param st The state.
+ * @param phase The phase that ended, or TNBR_PH_NONE to store nothing.
+ * @param t Its start, from the previous lap.
+ * @return The next phase's start. */
+static op_time_t tnbr_lap(tnbr_state_t* st, int phase, op_time_t t) {
+    if (!st->timed) return 0;
+    const op_time_t now = op_now();   /* clock-guard: wall (neighbour table census) */
+    if (phase >= 0) st->ph[phase] = (uint64_t)(now - t);
+    return now;
+}
+
+/** @brief Give an array room for need elements, dropping its contents when it has to grow.
+ * @param p The array.
+ * @param cap Its capacity in elements.
+ * @param need The elements needed.
+ * @param elem The element size.
+ * @return 0 when the allocation failed (the array is then empty), else 1. */
+static int tnbr_room(void** p, size_t* cap, size_t need, size_t elem) {
+    if (need <= *cap) return 1;
+    free(*p);
+    *p = malloc(need * elem);
+    *cap = *p ? need : 0u;
+    return *p != NULL;
+}
+
+/** @brief Free a state's arrays.
+ * @param st The state; not usable until zeroed. */
+static void tnbr_state_free(tnbr_state_t* st) {
+    free(st->f); free(st->vx); free(st->pr); free(st->slots); free(st->vh); free(st->eh); free(st->mark);
+}
 
 /** @brief Fill the neighbour table's record words: per record and HQ quadrant the bake's decode of that quadrant (tgpu_hq_quadrant).
  *
@@ -13842,158 +13945,167 @@ static int tnbr_ram_ok(uint32_t a, uint32_t bytes) {
     return (seg == 0u || seg == 4u || seg == 5u) && p < 0x200000u && bytes <= 0x200000u - p;
 }
 
-/** @brief Fill the texture part of one face's tnbr_face_t from its decode: corner UVs and material key per LOD half, HQ record, 2x2 eligibility, LQ tile.
+/** @brief Return the 32-texel block a corner map's corners start in: the least U and the least V over 32, V from bit 3.
+ * @param T The tile; uv is read.
+ * @param h The LOD half.
+ * @param map The corner map.
+ * @return The block. */
+static uint32_t tnbr_block(const tnbr_tile_t* T, int h, int map) {
+    uint32_t lo[2] = { 255u, 255u };
+    for (int k = 0; k < 4; k++)
+        for (int a = 0; a < 2; a++) {
+            const uint32_t x = T->uv[h][k_tnbr_uv[map][k]][a];
+            lo[a] = x < lo[a] ? x : lo[a];
+        }
+    return lo[0] >> 5 | (lo[1] >> 5) << 3;
+}
+
+/** @brief The side code of a face edge on a tile: which side of the tile's block it lies on, where, and in which texture.
+ *
+ * The edge lies on a side when its two corners share the block's first or
+ * last drawn texel (0 or 31) on one axis; one texel at both corners takes
+ * the U axis first. Two edges that coincide in the world continue one
+ * another when their codes, ends taken in the same order, differ in the
+ * side's low bit alone: one texture, one block, opposite sides, equal
+ * coordinates along them, so texel j past one side is texel j of the tile
+ * at the other.
+ * @param T The tile; mk and uv are read.
+ * @param h The LOD half.
+ * @param map The face's corner map.
+ * @param block The map's block (tnbr_block).
+ * @param i The edge's first corner.
+ * @param j Its second.
+ * @return The code. */
+static uint64_t tnbr_side_code(const tnbr_tile_t* T, int h, int map, uint32_t block, int i, int j) {
+    const uint8_t* m = k_tnbr_uv[map];
+    const uint8_t* p = T->uv[h][m[i]]; const uint8_t* q = T->uv[h][m[j]];
+    const uint64_t base = T->mk[h] | (uint64_t)block << TNBR_SIDE_BLOCK;
+    for (int a = 0; a < 2; a++) {
+        const uint32_t x = p[a] - (block >> (3 * a) & 7u) * 32u;
+        if (p[a] != q[a] || (x != 0u && x != 31u)) continue;
+        return base | (uint64_t)(p[1 - a] | (uint32_t)q[1 - a] << 8) << TNBR_SIDE_ENDS
+             | (uint64_t)((uint32_t)a * 2u + (x != 0u)) << TNBR_SIDE_SHIFT;
+    }
+    return base | TNBR_SIDE_NONE;
+}
+
+/** @brief Decode what the verdicts read of a tile: material key, UV corners and side codes per LOD half.
  *
  * On a tile on the scroller list the V bytes have the LQ scroll base taken
  * out, as the bake takes it out (tgpu_flat_unbase), so no verdict depends
- * on the scroll phase.
- * @param F The decoded face.
- * @param hqTable The HQ table, for the 2x2 eligibility.
- * @param out The face; nc must be set. */
-static void tnbr_face_tex(const tsface_t* F, uint32_t hqTable, tnbr_face_t* out) {
-    static const int k_quad_uv[4] = { 0, 1, 3, 2 };   /* corner i_k takes UV corner k_quad_uv[k] */
-    static const int k_tri_rot[4][3] = { {0,1,2}, {1,3,0}, {3,2,1}, {2,0,3} };
-    const int t = F->tb & 0x7F;
-    const uint32_t vb = s_tscroll_tile[t] ? tscroll_vbase(s_tscroll_cur[t], TSV_LQ) : 0u;
-    for (int k = 0; k < out->nc; k++) {
-        const int c = F->quad ? k_quad_uv[k] : k_tri_rot[F->trirot & 3][k];
-        out->uv[0][k][0] = (uint8_t)F->tu[c];  out->uv[0][k][1] = (uint8_t)((uint32_t)F->tv[c] - vb);
-        out->uv[1][k][0] = (uint8_t)F->tuN[c]; out->uv[1][k][1] = (uint8_t)((uint32_t)F->tvN[c] - vb);
-    }
-    out->mk[0][0] = tgpu_pack_mat0(&F->mat) & 0x1FFFFFu;
-    out->mk[0][1] = (uint32_t)(F->mat.clut_raw & 0xFFFF) | (F->mat.textured ? 0x10000u : 0u);
-    out->mk[1][0] = tgpu_pack_mat0(&F->matN) & 0x1FFFFFu;
-    out->mk[1][1] = (uint32_t)(F->matN.clut_raw & 0xFFFF) | (F->matN.textured ? 0x10000u : 0u);
-    out->hq = (uint8_t)(F->hq_idx & 0x7F);
-    out->hqe = (uint8_t)(F->quad && tgpu_hq_elig(F, hqTable));
-    out->tile = (uint8_t)(F->tb & 0x7F);
-}
-
-/** @brief Return a new face at the end of the state's list, growing it, or NULL when growth fails.
- * @param st The state.
- * @return The face. */
-static tnbr_face_t* tnbr_push(tnbr_state_t* st) {
-    if (st->n == st->cap) {
-        const int cap = st->cap ? st->cap * 2 : 4096;
-        tnbr_face_t* g = realloc(st->f, sizeof *g * (size_t)cap);
-        if (!g) return NULL;
-        st->f = g;
-        st->cap = cap;
-    }
-    return &st->f[st->n++];
-}
-
-/** @brief Decode one sector's header and HP vertices and faces, when they lie in main RAM.
- * @param src The guest read source.
- * @param sp The sector's address.
+ * on the scroll phase. The key leaves out the blend bits, the one part of
+ * the material a face adds to its tile's.
+ * @param cpu The guest CPU state.
  * @param lqTable The LQ Tiledef table.
- * @param hqTable The HQ record table.
- * @param V Receives up to 256 vertices.
- * @param F Receives up to 256 faces.
- * @param o Receives the sector origin.
- * @param nv Receives the vertex count.
- * @return The face count, 0 for a sector outside main RAM. */
-static int tnbr_decode(const twsrc_t* src, uint32_t sp, uint32_t lqTable, uint32_t hqTable, tsvert_t* V,
-                       tsface_t* F, int o[3], int* nv) {
-    CPUState* cpu = src->cpu;
-    *nv = 0;
-    if (sp < 0x80000000u || !tnbr_ram_ok(sp, 0x1Cu)) return 0;
-    const uint32_t w1 = rd(cpu, sp + 4), og = rd(cpu, sp + 8), oz = rd(cpu, sp + 0x0C), hpw = rd(cpu, sp + 0x14);
-    o[0] = thdr_s16(og >> 16); o[1] = thdr_s16(og); o[2] = thdr_s16(oz >> 16);
-    const int nV = (int)(hpw & 0xFF), nC = (int)((hpw >> 8) & 0xFF), nF = (int)((hpw >> 16) & 0xFF);
-    const uint32_t hv = sp + 0x1C + ((hpw >> 24) & 0xFFu) * 4u;
-    const uint32_t hf = hv + (uint32_t)(nV + nC * 2) * 4u;
-    if (!tnbr_ram_ok(hv, (uint32_t)(nV + nC * 2) * 4u + (uint32_t)nF * 16u)) return 0;
-    tsc_decode_verts(src, hv, nV, thdr_flat(w1), V);
-    tsc_decode_faces(src, hf, nF, 16, lqTable, hqTable, 0, 0, F);
-    *nv = nV;
-    return nF;
+ * @param t The tile.
+ * @param T Receives the tile. */
+static void tnbr_tile_decode(CPUState* cpu, uint32_t lqTable, int t, tnbr_tile_t* T) {
+    const uint32_t vb = s_tscroll_tile[t] ? tscroll_vbase(s_tscroll_cur[t], TSV_LQ) : 0u;
+    for (int h = 0; h < 2; h++) {
+        tmat m; float u[4], v[4];
+        terrain_texmat(cpu, lqTable, t, h, &m, u, v);
+        T->mk[h] = (tgpu_pack_mat0(&m) & 0x1FFFFFu) | (uint64_t)(m.clut_raw & 0xFFFF) << 21;
+        for (int c = 0; c < 4; c++) {
+            T->uv[h][c][0] = (uint8_t)u[c];
+            T->uv[h][c][1] = (uint8_t)((uint32_t)v[c] - vb);
+        }
+        for (int map = 0; map < 5; map++) {
+            const uint32_t block = tnbr_block(T, h, map);
+            const int nc = map == 4 ? 4 : 3;
+            for (int e = 0; e < nc; e++)
+                T->side[h][map][e] = tnbr_side_code(T, h, map, block, e, e + 1 == nc ? 0 : e + 1);
+        }
+    }
+}
+
+/** @brief Return the index of a world position, adding it when no earlier corner of the build has it.
+ * @param st The state; its position hash has a free slot.
+ * @param p The position.
+ * @return The index. */
+static uint32_t tnbr_vert(tnbr_state_t* st, const tnbr_vert_t* p) {
+    const uint64_t h = (uint64_t)(uint32_t)p->p[0] * 0x9E3779B97F4A7C15ull
+                     ^ (uint64_t)(uint32_t)p->p[1] * 0xC2B2AE3D27D4EB4Full
+                     ^ (uint64_t)(uint32_t)p->p[2] * 0x165667B19E3779F9ull;
+    const uint32_t mask = (1u << st->vh_bits) - 1u;
+    uint32_t i = (uint32_t)((h * 0x9E3779B97F4A7C15ull) >> (64u - st->vh_bits));
+    for (; st->vh[i]; i = (i + 1u) & mask)
+        if (memcmp(&st->vx[st->vh[i] - 1u], p, sizeof *p) == 0) return st->vh[i] - 1u;
+    st->vx[st->nvx] = *p;
+    st->vh[i] = (uint32_t)++st->nvx;
+    return st->vh[i] - 1u;
 }
 
 /** @brief Append every textured HP face of one sector to the state's list.
- * @param src The guest read source.
- * @param sp The sector's address.
- * @param lqTable The LQ Tiledef table.
- * @param hqTable The HQ record table.
- * @param V Vertex scratch, 256 entries.
- * @param F Face scratch, 256 entries.
- * @param st The state.
- * @return 0 when the list could not grow, else 1. */
-static int tnbr_sector(const twsrc_t* src, uint32_t sp, uint32_t lqTable, uint32_t hqTable, tsvert_t* V,
-                       tsface_t* F, tnbr_state_t* st) {
-    int o[3], nV;
-    const int nF = tnbr_decode(src, sp, lqTable, hqTable, V, F, o, &nV);
-    for (int k = 0; k < nF; k++) {
-        if (F[k].tb == -1 || F[k].i0 >= nV || F[k].i1 >= nV || F[k].i2 >= nV || F[k].i3 >= nV) continue;
-        tnbr_face_t* A = tnbr_push(st);
-        if (!A) return 0;
-        memset(A, 0, sizeof *A);
-        const int vi[4] = { F[k].i0, F[k].i1, F[k].i2, F[k].i3 };
-        for (int c = 0; c < 4; c++) {
-            A->p[c][0] = 4 * o[0] + (int16_t)(V[vi[c]].x * 4);
-            A->p[c][1] = 4 * o[1] + (int16_t)(V[vi[c]].y * 4);
-            A->p[c][2] = 4 * o[2] + (int16_t)(V[vi[c]].z * 4);
-        }
-        A->nc = F[k].quad ? 4 : 3;
-        A->sp = sp;
-        A->k = (uint8_t)k;
-        A->slot = TNBR_NO_SLOT;
-        tnbr_face_tex(&F[k], hqTable, A);
+ *
+ * The sector's words are read from RAM, not from the decode cache, which
+ * holds the sectors the walk last read and evicts them.
+ * @param st The state, with room for the sector's vertices and faces.
+ * @param cpu The guest CPU state.
+ * @param sp The sector's address; an entry that names no record (tn_sector_rec) adds none.
+ * @param lqTable The LQ Tiledef table. */
+static void tnbr_sector(tnbr_state_t* st, CPUState* cpu, uint32_t sp, uint32_t lqTable) {
+    twsrc_t src = { cpu, NULL, 0u };
+    src.host = tn_sector_rec(sp, &src.len);
+    if (!src.host) return;
+    const uint32_t og = tw_rd(&src, 8u), oz = tw_rd(&src, 0x0Cu), hpw = tw_rd(&src, 0x14u);
+    const int o[3] = { thdr_s16(og >> 16), thdr_s16(og), thdr_s16(oz >> 16) };
+    const int nV = (int)(hpw & 0xFFu), nF = (int)((hpw >> 16) & 0xFFu);
+    const uint32_t hv = 0x1Cu + (hpw >> 24) * 4u;
+    const uint32_t hf = hv + ((uint32_t)nV + ((hpw >> 8) & 0xFFu) * 2u) * 4u;
+    tsvert_t V[256];
+    uint32_t id[256];
+    tsc_decode_verts(&src, hv, nV, thdr_flat(tw_rd(&src, 4u)), V);
+    for (int k = 0; k < nV; k++) {
+        const tnbr_vert_t p = { { 4 * o[0] + (int16_t)(V[k].x * 4), 4 * o[1] + (int16_t)(V[k].y * 4),
+                                  4 * o[2] + (int16_t)(V[k].z * 4) } };
+        id[k] = tnbr_vert(st, &p);
     }
-    return 1;
+    for (int k = 0; k < nF; k++) {
+        const uint32_t at = hf + (uint32_t)k * 16u, w3 = tw_rd(&src, at + 12u);
+        const thp_face_t H = thp_face_unpack(tw_rd(&src, at), tw_rd(&src, at + 8u), w3);
+        if (H.tb == -1 || H.i[0] >= nV || H.i[1] >= nV || H.i[2] >= nV || H.i[3] >= nV) continue;
+        const int quad = H.i[2] != H.i[3], t = H.tb & 0x7F;
+        if (!st->tdone[t]) { st->tdone[t] = 1; tnbr_tile_decode(cpu, lqTable, t, &st->tile[t]); }
+        const uint32_t v[4] = { id[H.i[0]], id[H.i[1]], id[H.i[2]], id[H.i[3]] };
+        st->f[st->n++] = (tnbr_face_t){
+            .v = { v[0], v[1], v[2], v[3] }, .sp = sp, .slot = TNBR_NO_SLOT,
+            .nc = quad ? 4u : 3u, .map = quad ? 4u : H.rot, .hq = H.hq,
+            .hqe = (uint8_t)(quad && !tface_near_excl(w3)), .tile = (uint8_t)t,
+            .dup = (uint8_t)(v[0] == v[1] || v[0] == v[2] || v[1] == v[2]
+                             || (quad && (v[3] == v[0] || v[3] == v[1] || v[3] == v[2]))) };
+    }
 }
 
-/** @brief Return the corner of face B at world point p, or -1.
- * @param B The face.
- * @param p The point.
+/** @brief Return the corner after corner e around a face: the other end of edge e.
+ * @param A The face.
+ * @param e The corner.
  * @return The corner index. */
-static int tnbr_corner_at(const tnbr_face_t* B, const int32_t p[3]) {
+static inline int tnbr_next(const tnbr_face_t* A, int e) { return e + 1 == A->nc ? 0 : e + 1; }
+
+/** @brief Return the first corner of face B at a position, or -1.
+ * @param B The face.
+ * @param v The position's index.
+ * @return The corner index. */
+static int tnbr_corner_at(const tnbr_face_t* B, uint32_t v) {
     for (int k = 0; k < B->nc; k++)
-        if (memcmp(B->p[k], p, sizeof B->p[k]) == 0) return k;
+        if (B->v[k] == v) return k;
     return -1;
 }
 
-/** @brief Return the tile's 32-texel block origin of one LOD half of a face: its corner UVs' minimum, 32-aligned.
- * @param A The face.
- * @param h The half.
- * @param lo Receives the origin. */
-static void tnbr_block(const tnbr_face_t* A, int h, int lo[2]) {
-    lo[0] = lo[1] = 255;
-    for (int k = 0; k < A->nc; k++)
-        for (int a = 0; a < 2; a++)
-            if (A->uv[h][k][a] < lo[a]) lo[a] = A->uv[h][k][a];
-    lo[0] &= ~31; lo[1] &= ~31;
+/** @brief Return the bit of a's side (1 U min, 2 U max, 4 V min, 8 V max) when b continues a's tile across it, else 0.
+ * @param a The receiving face's side code.
+ * @param b The other face's, its ends in a's order.
+ * @return The bit. */
+static inline uint32_t tnbr_flat_side(uint64_t a, uint64_t b) {
+    return (uint32_t)((a ^ b) == 1ull << TNBR_SIDE_SHIFT) << ((a >> TNBR_SIDE_SHIFT) & 3u);
 }
 
-/** @brief The flat side bit of A's edge (ca0, ca1) for half h when B (corners cb0, cb1 there) continues A's tile across it.
- *
- * Both draw one texture (page, depth, CLUT) in one block; A's edge lies on
- * a tile side (U or V min or max of the block) and B's UVs at the two
- * corners lie on the opposite side with the other coordinate equal, so B's
- * texel j along the axis is A's virtual texel 31 + j.
- * @param A The face receiving the bit.
- * @param B The face across.
- * @param h The LOD half (0 far, 1 near).
- * @param ca0 A's first corner on the edge.
- * @param ca1 A's second corner on the edge.
- * @param cb0 B's corner at ca0.
- * @param cb1 B's corner at ca1.
- * @return 1 U min, 2 U max, 4 V min, 8 V max, or 0. */
-static uint32_t tnbr_flat_side(const tnbr_face_t* A, const tnbr_face_t* B, int h, int ca0, int ca1,
-                               int cb0, int cb1) {
-    if (memcmp(A->mk[h], B->mk[h], sizeof A->mk[h]) != 0 || !(A->mk[h][1] & 0x10000u)) return 0;
-    int la[2], lb[2];
-    tnbr_block(A, h, la); tnbr_block(B, h, lb);
-    if (la[0] != lb[0] || la[1] != lb[1]) return 0;
-    for (int a = 0; a < 2; a++) {
-        const int o = 1 - a;
-        if (A->uv[h][ca0][a] != A->uv[h][ca1][a]) continue;
-        if (B->uv[h][cb0][o] != A->uv[h][ca0][o] || B->uv[h][cb1][o] != A->uv[h][ca1][o]) continue;
-        const int ua = A->uv[h][ca0][a] - la[a], ub0 = B->uv[h][cb0][a] - la[a], ub1 = B->uv[h][cb1][a] - la[a];
-        if (ua == 31 && ub0 == 0 && ub1 == 0) return a ? 8u : 2u;
-        if (ua == 0 && ub0 == 31 && ub1 == 31) return a ? 4u : 1u;
-    }
-    return 0;
+/** @brief Return a side code with its two ends exchanged.
+ * @param c The code.
+ * @return The code from the other end. */
+static inline uint64_t tnbr_side_turn(uint64_t c) {
+    const uint64_t e = c >> TNBR_SIDE_ENDS & 0xFFFFu;
+    return c ^ (e ^ (e >> 8 | (e & 0xFFu) << 8)) << TNBR_SIDE_ENDS;
 }
 
 /** @brief The 2x2 edge bit of quad A's edge e when quad B, on the same HQ record and both 2x2-eligible, continues A's frame across it.
@@ -14006,66 +14118,102 @@ static uint32_t tnbr_flat_side(const tnbr_face_t* A, const tnbr_face_t* B, int h
  * @param e A's edge.
  * @return 1 << e, or 0. */
 static uint32_t tnbr_hq_edge(const tnbr_face_t* A, const tnbr_face_t* B, int e) {
-    static const int k_opp[4][2][2] = { {{3,0},{2,1}}, {{0,1},{3,2}}, {{1,2},{0,3}}, {{2,3},{1,0}} };
-    if (A->nc != 4 || B->nc != 4 || !A->hqe || !B->hqe || A->hq != B->hq) return 0;
-    for (int j = 0; j < 2; j++)
-        if (memcmp(B->p[k_opp[e][j][0]], A->p[k_opp[e][j][1]], sizeof A->p[0]) != 0) return 0;
-    return 1u << e;
+    const uint32_t on = (uint32_t)((A->nc == 4) & (B->nc == 4) & (A->hqe & B->hqe) & (A->hq == B->hq)
+                                   & (B->v[(e + 3) & 3] == A->v[e]) & (B->v[(e + 2) & 3] == A->v[(e + 1) & 3]));
+    return on << e;
 }
 
-/** @brief Add to A's slot word what B, across A's edge ea, continues.
+/** @brief The slot word bits face A takes from face B across A's edge ea, B's corners there found by position.
  *
- * Slot word: bits 0-3 the far-half tile sides B continues (tnbr_flat_side),
- * 4-7 the near-half ones, 8-11 the 2x2 edges (tnbr_hq_edge).
+ * The case of a face with two corners at one position, whose edge hash entry
+ * does not say which of them the other face meets: the first is taken.
+ * @param st The state.
  * @param A The face receiving the bits.
- * @param ea A's edge.
- * @param B The face across. */
-static void tnbr_pair(tnbr_face_t* A, int ea, const tnbr_face_t* B) {
-    const int ca0 = ea, ca1 = (ea + 1) % A->nc;
-    const int cb0 = tnbr_corner_at(B, A->p[ca0]), cb1 = tnbr_corner_at(B, A->p[ca1]);
-    if (cb0 < 0 || cb1 < 0) return;
-    for (int h = 0; h < 2; h++) A->fw |= tnbr_flat_side(A, B, h, ca0, ca1, cb0, cb1) << (4 * h);
-    A->fw |= tnbr_hq_edge(A, B, ea) << 8;
+ * @param ea Its edge.
+ * @param B The face across.
+ * @return The bits. */
+static uint32_t tnbr_across(const tnbr_state_t* st, const tnbr_face_t* A, int ea, const tnbr_face_t* B) {
+    const int na = tnbr_next(A, ea), i = tnbr_corner_at(B, A->v[ea]), j = tnbr_corner_at(B, A->v[na]);
+    if (i < 0 || j < 0) return 0;
+    uint32_t w = tnbr_hq_edge(A, B, ea) << 8;
+    const tnbr_tile_t* T = &st->tile[B->tile];
+    for (int h = 0; h < 2; h++)
+        w |= tnbr_flat_side(st->tile[A->tile].side[h][A->map][ea],
+                            tnbr_side_code(T, h, B->map, tnbr_block(T, h, B->map), i, j)) << (4 * h);
+    return w;
 }
 
-/** @brief Order two edge records by their corner pair.
- * @param a The first record.
- * @param b The second.
- * @return memcmp order of the corners. */
-static int tnbr_edge_cmp(const void* a, const void* b) {
-    const tnbr_edge_t* x = a; const tnbr_edge_t* y = b;
-    const int c = memcmp(x->a, y->a, sizeof x->a);
-    return c ? c : memcmp(x->b, y->b, sizeof x->b);
+/** @brief The slot word bits each face of a pair takes from the other.
+ *
+ * Slot word: bits 0-3 the far-half tile sides the other face continues
+ * (tnbr_flat_side), 4-7 the near-half ones, 8-11 the 2x2 edges
+ * (tnbr_hq_edge). Each rule holds in both directions or in neither.
+ * @param st The state.
+ * @param P The pair.
+ * @param wb Receives face b's bits.
+ * @return Face a's bits. */
+static uint32_t tnbr_pair(const tnbr_state_t* st, tnbr_pair_t P, uint32_t* wb) {
+    const tnbr_face_t* A = &st->f[P.a >> 2]; const tnbr_face_t* B = &st->f[P.b >> 2];
+    const int ea = (int)(P.a & 3u), eb = (int)(P.b & 3u);
+    if (A->dup | B->dup) {
+        *wb = tnbr_across(st, B, eb, A);
+        return tnbr_across(st, A, ea, B);
+    }
+    const int same = B->v[eb] == A->v[ea];
+    const uint32_t hq = tnbr_hq_edge(A, B, ea) != 0u;
+    uint32_t a = hq << (8 + ea), b = hq << (8 + eb);
+    for (int h = 0; h < 2; h++) {
+        const uint64_t ca = st->tile[A->tile].side[h][A->map][ea], cb = st->tile[B->tile].side[h][B->map][eb];
+        const uint64_t cc = same ? cb : tnbr_side_turn(cb);
+        a |= tnbr_flat_side(ca, cc) << (4 * h);
+        b |= tnbr_flat_side(cc, ca) << (4 * h);
+    }
+    *wb = b;
+    return a;
+}
+
+/** @brief Enter one face edge in the edge hash: the first on its edge waits, the second makes a pair, a third marks the first (tnbr_face_t.multi).
+ *
+ * The slot holds the whole edge, so two edges are one exactly when both
+ * position indices are equal; the hash value decides only where the search
+ * starts.
+ * @param st The state; the hash has a free slot.
+ * @param v The edge's first position index.
+ * @param w Its second.
+ * @param fe The face index times 4 plus the edge. */
+static void tnbr_edge(tnbr_state_t* st, uint32_t v, uint32_t w, uint32_t fe) {
+    const uint64_t key = (uint64_t)((v < w ? v : w) + 1u) << 18 | ((v < w ? w : v) + 1u);
+    const uint32_t mask = (1u << st->eh_bits) - 1u;
+    uint32_t i = (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> (64u - st->eh_bits));
+    while (st->eh[i] && (st->eh[i] & TNBR_EDGE_KEY) != key) i = (i + 1u) & mask;
+    const uint32_t first = (uint32_t)(st->eh[i] >> 36) & 0xFFFFFu;
+    if (!st->eh[i]) {
+        st->eh[i] = key | (uint64_t)fe << 36;
+    } else if (!(st->eh[i] & TNBR_EDGE_PAIRED)) {
+        st->eh[i] |= TNBR_EDGE_PAIRED;
+        st->pr[st->npr++] = (tnbr_pair_t){ first, fe };
+    } else {
+        st->f[first >> 2].multi |= (uint8_t)(1u << (first & 3u));
+    }
 }
 
 /** @brief List the state's edge pairs: the edges exactly two faces share, matched by world endpoints (an edge of one face, or of three or more, pairs nothing).
- * @param st The state; its faces are read, pr and npr written.
- * @return 0 when an allocation failed, else 1. */
-static int tnbr_pairs(tnbr_state_t* st) {
-    tnbr_edge_t* E = malloc(sizeof *E * (size_t)st->n * 4u);
-    free(st->pr);
-    st->pr = malloc(sizeof *st->pr * (size_t)st->n * 2u);
+ *
+ * Pairs are listed in the order the faces complete them.
+ * @param st The state; its faces are read, pr and npr written. */
+static void tnbr_pairs(tnbr_state_t* st) {
     st->npr = 0;
-    if (!E || !st->pr) { free(E); return 0; }
-    int ne = 0;
-    for (int f = 0; f < st->n; f++)
-        for (int e = 0; e < st->f[f].nc; e++) {
-            const int32_t* p = st->f[f].p[e]; const int32_t* q = st->f[f].p[(e + 1) % st->f[f].nc];
-            const int sw = memcmp(p, q, sizeof st->f[f].p[0]) > 0;
-            memcpy(E[ne].a, sw ? q : p, sizeof E[ne].a);
-            memcpy(E[ne].b, sw ? p : q, sizeof E[ne].b);
-            E[ne].face = f; E[ne].e = e; ne++;
-        }
-    qsort(E, (size_t)ne, sizeof *E, tnbr_edge_cmp);
-    for (int i = 0; i < ne;) {
-        int j = i + 1;
-        while (j < ne && tnbr_edge_cmp(&E[i], &E[j]) == 0) j++;
-        if (j - i == 2)
-            st->pr[st->npr++] = (tnbr_pair_t){ E[i].face, E[i].e, E[i + 1].face, E[i + 1].e };
-        i = j;
+    for (int f = 0; f < st->n; f++) {
+        const tnbr_face_t* A = &st->f[f];
+        for (int e = 0; e < A->nc; e++)
+            tnbr_edge(st, A->v[e], A->v[tnbr_next(A, e)], (uint32_t)f * 4u + (uint32_t)e);
     }
-    free(E);
-    return 1;
+    int k = 0;
+    for (int i = 0; i < st->npr; i++) {
+        const tnbr_pair_t P = st->pr[i];
+        if (!(st->f[P.a >> 2].multi >> (P.a & 3u) & 1u)) st->pr[k++] = P;
+    }
+    st->npr = k;
 }
 
 /** @brief Rebuild the slot words of the marked faces (every face with mark NULL) from all their edge pairs.
@@ -14075,9 +14223,12 @@ static void tnbr_verdicts(tnbr_state_t* st, const uint8_t* mark) {
     for (int f = 0; f < st->n; f++)
         if (!mark || mark[f]) st->f[f].fw = 0;
     for (int i = 0; i < st->npr; i++) {
-        const tnbr_pair_t* P = &st->pr[i];
-        if (!mark || mark[P->a]) tnbr_pair(&st->f[P->a], P->ea, &st->f[P->b]);
-        if (!mark || mark[P->b]) tnbr_pair(&st->f[P->b], P->eb, &st->f[P->a]);
+        const uint32_t a = st->pr[i].a >> 2, b = st->pr[i].b >> 2;
+        if (mark && !mark[a] && !mark[b]) continue;
+        uint32_t wb;
+        const uint32_t wa = tnbr_pair(st, st->pr[i], &wb);
+        if (!mark || mark[a]) st->f[a].fw |= wa;
+        if (!mark || mark[b]) st->f[b].fw |= wb;
     }
 }
 
@@ -14087,14 +14238,15 @@ static void tnbr_verdicts(tnbr_state_t* st, const uint8_t* mark) {
  * the coordinates are multiples of 4, so FNV-1a alone leaves its low two
  * bits, which pick the home slot, the same on every face. Key b is an
  * additive mix with bit 0 set, so a used slot never holds 0 there.
+ * @param st The state holding the positions.
  * @param A The face.
  * @param ha Receives key a.
  * @param hb Receives key b. */
-static void tnbr_face_key(const tnbr_face_t* A, uint32_t* ha, uint32_t* hb) {
+static void tnbr_face_key(const tnbr_state_t* st, const tnbr_face_t* A, uint32_t* ha, uint32_t* hb) {
     uint32_t a = 2166136261u, b = 0x9E3779B9u;
     for (int k = 0; k < 4; k++)
         for (int c = 0; c < 3; c++) {
-            const uint32_t v = (uint32_t)A->p[k][c];
+            const uint32_t v = (uint32_t)st->vx[A->v[k]].p[c];
             a = (a ^ v) * 16777619u;
             b ^= v + 0x7F4A7C15u + (b << 6) + (b >> 2);
         }
@@ -14109,7 +14261,7 @@ static void tnbr_face_key(const tnbr_face_t* A, uint32_t* ha, uint32_t* hb) {
  * @param f The face. */
 static void tnbr_place_one(tnbr_state_t* st, int f) {
     uint32_t ha, hb;
-    tnbr_face_key(&st->f[f], &ha, &hb);
+    tnbr_face_key(st, &st->f[f], &ha, &hb);
     uint32_t i = 0;
     while (st->slots[((ha + i) & (st->ns - 1u)) * 4u + 1u] != 0u) i++;
     const uint32_t s = (ha + i) & (st->ns - 1u);
@@ -14124,7 +14276,8 @@ static void tnbr_place_one(tnbr_state_t* st, int f) {
  *
  * Slots are the smallest power of two of at least 64 and twice the faces
  * placed, doubled while the longest probe exceeds OPTC_NBR_PROBE_MAX, so
- * every face finds a slot within the bound the vertex stage probes.
+ * every face finds a slot within the bound the vertex stage probes. Faces
+ * are placed in list order, so the table depends on the scene alone.
  * @param st The state.
  * @return 0 when no table could be made (no slots), else 1. */
 static int tnbr_place(tnbr_state_t* st) {
@@ -14133,9 +14286,7 @@ static int tnbr_place(tnbr_state_t* st) {
     uint32_t ns = 64u;
     while (ns < 2u * nw) ns *= 2u;
     for (; ns <= (1u << 20); ns *= 2u) {
-        uint32_t* g = realloc(st->slots, (size_t)ns * 4u * sizeof(uint32_t));
-        if (!g) break;
-        st->slots = g;
+        if (!tnbr_room((void**)&st->slots, &st->slots_cap, ns, 4u * sizeof(uint32_t))) break;
         st->ns = ns;
         memset(st->slots, 0, (size_t)ns * 4u * sizeof(uint32_t));
         st->probe = 0;
@@ -14150,62 +14301,66 @@ static int tnbr_place(tnbr_state_t* st) {
     return 0;
 }
 
+/** @brief Give the state's build arrays room for the scene and empty its hashes.
+ *
+ * The position hash is at most half full and the edge hash at most two
+ * thirds, so a search always ends at a free slot.
+ * @param st The state.
+ * @param cpu The guest CPU state.
+ * @param sectorPtr The scene's sector table.
+ * @param nsec Its sector count.
+ * @return 0 when an allocation failed, else 1. */
+static int tnbr_reserve(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, uint32_t nsec) {
+    size_t nv = 1u, nf = 1u;
+    for (uint32_t i = 0; i < nsec; i++) {
+        const uint8_t* rec = tn_sector_rec(rd(cpu, sectorPtr + i * 4u), NULL);
+        const uint32_t hpw = rec ? rd_host(rec, 0x1Cu, 0x14u) : 0u;
+        nv += hpw & 0xFFu;
+        nf += (hpw >> 16) & 0xFFu;
+    }
+    st->vh_bits = st->eh_bits = 6u;
+    while (((size_t)1 << st->vh_bits) < 2u * nv) st->vh_bits++;
+    while (((size_t)2 << st->eh_bits) < 3u * 4u * nf) st->eh_bits++;
+    const size_t vh = (size_t)1 << st->vh_bits, eh = (size_t)1 << st->eh_bits;
+    if (!tnbr_room((void**)&st->f, &st->f_cap, nf, sizeof *st->f)
+        || !tnbr_room((void**)&st->mark, &st->mark_cap, nf, sizeof *st->mark)
+        || !tnbr_room((void**)&st->vx, &st->vx_cap, nv, sizeof *st->vx)
+        || !tnbr_room((void**)&st->pr, &st->pr_cap, 2u * nf, sizeof *st->pr)
+        || !tnbr_room((void**)&st->vh, &st->vh_cap, vh, sizeof *st->vh)
+        || !tnbr_room((void**)&st->eh, &st->eh_cap, eh, sizeof *st->eh))
+        return 0;
+    memset(st->vh, 0, vh * sizeof *st->vh);
+    memset(st->eh, 0, eh * sizeof *st->eh);
+    return 1;
+}
+
 /** @brief Build the face part of the neighbour table from the scene's own sectors: decode, pair, verdicts, slots.
  * @param st The state; rebuilt whole.
  * @param cpu The guest CPU state.
  * @param sectorPtr The scene's sector table.
  * @param nsec Its sector count.
  * @param lqTable The LQ Tiledef table.
- * @param hqTable The HQ record table.
  * @return 1 when the state holds slots, else 0 (no table: levels above 1,024 sectors, an allocation failure). */
-static int tnbr_state_build(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, uint32_t nsec,
-                            uint32_t lqTable, uint32_t hqTable) {
-    st->n = 0;
+static int tnbr_state_build(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, uint32_t nsec, uint32_t lqTable) {
+    st->n = st->nvx = st->npr = 0;
     st->ns = 0;
+    memset(st->tdone, 0, sizeof st->tdone);
     memcpy(st->gen, s_tcgen, sizeof st->gen);
-    if (nsec > 1024u || !tnbr_ram_ok(sectorPtr, nsec * 4u)) return 0;
-    tsvert_t V[256];
-    tsface_t* F = malloc(sizeof *F * 256u);
-    if (!F) return 0;
-    const twsrc_t src = { cpu, NULL, 0u };
-    int ok = 1;
-    for (uint32_t i = 0; ok && i < nsec; i++)
-        ok = tnbr_sector(&src, rd(cpu, sectorPtr + i * 4u), lqTable, hqTable, V, F, st);
-    free(F);
-    if (!ok || !tnbr_pairs(st)) { st->n = 0; return 0; }
+    if (nsec > TNBR_SECTORS || !tnbr_ram_ok(sectorPtr, nsec * 4u)) return 0;
+    op_time_t t = tnbr_lap(st, TNBR_PH_NONE, 0);
+    if (!tnbr_reserve(st, cpu, sectorPtr, nsec)) return 0;
+    for (uint32_t i = 0; i < nsec; i++) tnbr_sector(st, cpu, rd(cpu, sectorPtr + i * 4u), lqTable);
+    t = tnbr_lap(st, TNBR_PH_DECODE, t);
+    tnbr_pairs(st);
+    t = tnbr_lap(st, TNBR_PH_PAIRS, t);
     tnbr_verdicts(st, NULL);
-    return tnbr_place(st);
+    t = tnbr_lap(st, TNBR_PH_VERDICTS, t);
+    const int ok = tnbr_place(st);
+    tnbr_lap(st, TNBR_PH_PLACE, t);
+    return ok;
 }
 
-/** @brief Re-read the texture part of the faces marked 1 from their sectors, one decode per sector.
- *
- * Faces are listed in sector order, so a run of faces of one sector
- * decodes it once.
- * @param st The state.
- * @param cpu The guest CPU state.
- * @param lqTable The LQ Tiledef table.
- * @param hqTable The HQ record table.
- * @param mark Per face: 1 the face's tile changed.
- * @return 0 when the scratch could not be allocated, else 1. */
-static int tnbr_redecode(tnbr_state_t* st, CPUState* cpu, uint32_t lqTable, uint32_t hqTable,
-                         const uint8_t* mark) {
-    tsvert_t V[256];
-    tsface_t* F = malloc(sizeof *F * 256u);
-    if (!F) return 0;
-    const twsrc_t src = { cpu, NULL, 0u };
-    uint32_t cur = 0u;
-    int o[3], nV, nF = 0;
-    for (int f = 0; f < st->n; f++) {
-        if (mark[f] != 1) continue;
-        tnbr_face_t* A = &st->f[f];
-        if (A->sp != cur) { cur = A->sp; nF = tnbr_decode(&src, cur, lqTable, hqTable, V, F, o, &nV); }
-        if (A->k < nF) tnbr_face_tex(&F[A->k], hqTable, A);
-    }
-    free(F);
-    return 1;
-}
-
-/** @brief Bring the face part up to the tiles' content generations: re-read the faces whose tile changed, rebuild their words and their partners', and rewrite those slots.
+/** @brief Bring the face part up to the tiles' content generations: decode the changed tiles again, rebuild the words of the faces on them and of their partners, and rewrite those slots.
  *
  * A face whose word turns nonzero without a slot is placed; when that
  * would fill more than half the slots or pass the probe bound, the caller
@@ -14213,35 +14368,35 @@ static int tnbr_redecode(tnbr_state_t* st, CPUState* cpu, uint32_t lqTable, uint
  * @param st The state.
  * @param cpu The guest CPU state.
  * @param lqTable The LQ Tiledef table.
- * @param hqTable The HQ record table.
  * @return The faces whose word was rebuilt, or -1 when the state must be rebuilt. */
-static int tnbr_state_update(tnbr_state_t* st, CPUState* cpu, uint32_t lqTable, uint32_t hqTable) {
+static int tnbr_state_update(tnbr_state_t* st, CPUState* cpu, uint32_t lqTable) {
     uint8_t ch[128];
     int any = 0;
-    for (int t = 0; t < 128; t++) { ch[t] = s_tcgen[t] != st->gen[t]; any |= ch[t]; }
+    for (int t = 0; t < 128; t++) {
+        ch[t] = st->tdone[t] && s_tcgen[t] != st->gen[t];
+        if (ch[t]) tnbr_tile_decode(cpu, lqTable, t, &st->tile[t]);
+        any |= ch[t];
+    }
     memcpy(st->gen, s_tcgen, sizeof st->gen);
-    if (!any || !st->n) return 0;
-    uint8_t* mark = calloc((size_t)st->n, 1);
-    if (!mark) return -1;
+    if (!any) return 0;
+    uint8_t* mark = st->mark;
     for (int f = 0; f < st->n; f++) mark[f] = ch[st->f[f].tile];
-    int bad = !tnbr_redecode(st, cpu, lqTable, hqTable, mark);
     for (int i = 0; i < st->npr; i++) {
-        const tnbr_pair_t* P = &st->pr[i];
-        if (mark[P->a] == 1 && !mark[P->b]) mark[P->b] = 2;
-        if (mark[P->b] == 1 && !mark[P->a]) mark[P->a] = 2;
+        const uint32_t a = st->pr[i].a >> 2, b = st->pr[i].b >> 2;
+        if (mark[a] == 1 && !mark[b]) mark[b] = 2;
+        if (mark[b] == 1 && !mark[a]) mark[a] = 2;
     }
     tnbr_verdicts(st, mark);
     int n = 0;
-    for (int f = 0; f < st->n && !bad; f++) {
+    for (int f = 0; f < st->n; f++) {
         if (!mark[f]) continue;
         n++;
         tnbr_face_t* A = &st->f[f];
         if (A->slot != TNBR_NO_SLOT) st->slots[A->slot * 4u + 2u] = A->fw;
-        else if (A->fw && 2u * (st->placed + 1u) > st->ns) bad = 1;
+        else if (A->fw && 2u * (st->placed + 1u) > st->ns) return -1;
         else if (A->fw) tnbr_place_one(st, f);
     }
-    free(mark);
-    return bad || st->probe > OPTC_NBR_PROBE_MAX ? -1 : n;
+    return st->probe > OPTC_NBR_PROBE_MAX ? -1 : n;
 }
 
 /** @brief Return the neighbour table census level from the harness variable OPENPETE_TEXFILTER_NBR_CENSUS, read at the first call and latched.
@@ -14286,6 +14441,18 @@ static int tnbr_refused(tnbr_state_t* st) OP_REQUIRES(sim) {
     return refused;
 }
 
+/** @brief Return whether face f has the same world corners in two states.
+ * @param a A state.
+ * @param b Another state listing the same sectors.
+ * @param f The face index.
+ * @return 1 when every corner is equal. */
+static int tnbr_same_corners(const tnbr_state_t* a, const tnbr_state_t* b, int f) {
+    int same = 1;
+    for (int k = 0; k < 4; k++)
+        same &= memcmp(&a->vx[a->f[f].v[k]], &b->vx[b->f[f].v[k]], sizeof *a->vx) == 0;
+    return same;
+}
+
 /** @brief Compare a kept or updated face state with a fresh build of the same scene, and log the counts that differ when any does or the update rebuilt words.
  *
  * Faces are matched by index (the fresh build lists the same sectors in
@@ -14300,16 +14467,15 @@ static int tnbr_refused(tnbr_state_t* st) OP_REQUIRES(sim) {
  * @param sectorPtr The scene's sector table.
  * @param nsec Its sector count.
  * @param lqTable The LQ Tiledef table.
- * @param hqTable The HQ record table.
  * @param upd The faces the update rebuilt this build. */
 static void tnbr_check(const tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, uint32_t nsec, uint32_t lqTable,
-                       uint32_t hqTable, int upd) {
+                       int upd) {
     tnbr_state_t fresh;
     memset(&fresh, 0, sizeof fresh);
-    (void)tnbr_state_build(&fresh, cpu, sectorPtr, nsec, lqTable, hqTable);
+    (void)tnbr_state_build(&fresh, cpu, sectorPtr, nsec, lqTable);
     int diff = 0, slots = 0, moved = 0, anim = 0;
     for (int f = 0; f < st->n && f < fresh.n; f++) {
-        if (memcmp(st->f[f].p, fresh.f[f].p, sizeof st->f[f].p) != 0) {
+        if (!tnbr_same_corners(st, &fresh, f)) {
             const tscache_t* C = tsc_slot_of(st->f[f].sp);
             if (C && C->polyanim) anim++;
             else moved++;
@@ -14320,9 +14486,7 @@ static void tnbr_check(const tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr
     if (upd > 0 || diff || slots || moved || st->n != fresh.n)
         fprintf(stderr, "[tcnbr] check frame=%u faces=%d fresh=%d corners_differ=%d corners_anim=%d words_differ=%d"
                 " slots_wrong=%d\n", openpete_frame, st->n, fresh.n, moved, anim, diff, slots);
-    free(fresh.f);
-    free(fresh.pr);
-    free(fresh.slots);
+    tnbr_state_free(&fresh);
 }
 
 /** @brief Bring the face state up to the scene: a whole rebuild when the sector table, the table addresses or a cached sector's vertex words changed, else the update for the tiles whose content changed.
@@ -14348,10 +14512,10 @@ static int tnbr_state_sync(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, 
     const int listed = nsec <= 1024u && tnbr_ram_ok(sectorPtr, nsec * 4u);
     for (uint32_t k = 0; listed && k < nsec; k++) sig = (sig ^ rd(cpu, sectorPtr + k * 4u)) * 0x100000001B3ull;
     if (st->have && sig == st->sig) {
-        const int n = tnbr_state_update(st, cpu, lqTable, hqTable);
+        const int n = tnbr_state_update(st, cpu, lqTable);
         if (n >= 0) return n;
     }
-    (void)tnbr_state_build(st, cpu, sectorPtr, nsec, lqTable, hqTable);
+    (void)tnbr_state_build(st, cpu, sectorPtr, nsec, lqTable);
     st->have = 1;
     st->sig = sig;
     return -1;
@@ -14370,6 +14534,7 @@ static void tnbr_emit(tnbr_state_t* st, int faces, uint32_t mode, uint32_t cnt, 
                       int fchanged, uint64_t face_ns, uint32_t nsec) OP_REQUIRES(sim) {
     const uint32_t ns = faces ? st->ns : 0u;
     const uint32_t n = OPTC_NBR_HEAD_WORDS + OPTC_NBR_REC_WORDS + ns * 4u;
+    const op_time_t t = tnbr_lap(st, TNBR_PH_NONE, 0);
     uint32_t* tab = calloc(n, sizeof(uint32_t));
     if (tab) {
         tab[0] = OPTC_NBR_MAGIC; tab[1] = mode; tab[2] = cnt; tab[3] = ~OPTC_NBR_MAGIC;
@@ -14379,17 +14544,21 @@ static void tnbr_emit(tnbr_state_t* st, int faces, uint32_t mode, uint32_t cnt, 
         openpete_tercache_nbr_publish(tab, n);
         free(tab);
     }
+    tnbr_lap(st, TNBR_PH_EMIT, t);
     if (!tnbr_census()) return;
     uint32_t nw = 0, lost = 0;
     for (int f = 0; faces && f < st->n; f++) {
         nw += st->f[f].fw != 0u;
         lost += st->f[f].fw != 0u && (!ns || st->f[f].slot == TNBR_NO_SLOT);
     }
-    char tail[256];
+    char tail[384];
     snprintf(tail, sizeof tail, " records=%u sectors=%u faces=%d faces_word=%u slots=%u load=%.3f probe_max=%u"
-             " dropped=%u bytes=%u face_pass=%d face_ns=%llu", cnt, nsec, faces ? st->n : 0, nw, ns,
+             " dropped=%u bytes=%u face_pass=%d face_ns=%llu decode_ns=%llu pairs_ns=%llu verdicts_ns=%llu"
+             " place_ns=%llu emit_ns=%llu", cnt, nsec, faces ? st->n : 0, nw, ns,
              ns ? (double)st->placed / (double)ns : 0.0, ns ? st->probe : 0u, lost, n * 4u, fchanged,
-             (unsigned long long)face_ns);
+             (unsigned long long)face_ns, (unsigned long long)st->ph[TNBR_PH_DECODE],
+             (unsigned long long)st->ph[TNBR_PH_PAIRS], (unsigned long long)st->ph[TNBR_PH_VERDICTS],
+             (unsigned long long)st->ph[TNBR_PH_PLACE], (unsigned long long)st->ph[TNBR_PH_EMIT]);
     st->pubs++;
     tnbr_counts(st, "publish", tail);
 }
@@ -14436,6 +14605,8 @@ static void tnbr_publish(CPUState* cpu, uint32_t lqTable, uint32_t hqTable, uint
     }
     const int faces = (mode & (OPTC_NBR_MODE_FACE | OPTC_NBR_MODE_TABLE)) != 0u;
     const int timed = tnbr_census() > 0;
+    s_st.timed = timed;
+    memset(s_st.ph, 0, sizeof s_st.ph);
     const op_time_t t0 = timed ? op_now() : 0;   /* clock-guard: wall (neighbour table census) */
     uint32_t w[OPTC_NBR_REC_WORDS];
     tnbr_rec_words(cpu, hqTable, cnt, w);
@@ -14444,7 +14615,7 @@ static void tnbr_publish(CPUState* cpu, uint32_t lqTable, uint32_t hqTable, uint
     const op_time_t t2 = timed ? op_now() : 0;   /* clock-guard: wall (neighbour table census) */
     s_st.build_ns += (uint64_t)(t2 - t0);
     s_st.full += fchanged < 0;
-    if (faces && fchanged >= 0 && tnbr_census() >= 2) tnbr_check(&s_st, cpu, sectorPtr, nsec, lqTable, hqTable, fchanged);
+    if (faces && fchanged >= 0 && tnbr_census() >= 2) tnbr_check(&s_st, cpu, sectorPtr, nsec, lqTable, fchanged);
     if (s_have && !fchanged && memcmp(w, s_w, sizeof w) == 0) return;
     s_have = 1;
     memcpy(s_w, w, sizeof w);
