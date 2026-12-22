@@ -274,12 +274,15 @@ if [[ ! -x "$DS_BIN" ]]; then
 fi
 [[ -f "$DISC" ]] || { echo "[capture-ds] disc missing: $DISC" >&2; exit 1; }
 
+# The capture needs openpete's changes to DuckStation. Without them in the
+# tree no golden is captured, whatever binary the machine still holds.
+if [[ ! -d third_party/duckstation-patches/files ]]; then
+    echo "[capture-ds] refusing: openpete's changes to DuckStation are not distributed (third_party/duckstation-patches/README.md)" >&2; exit 1
+fi
+
 # A golden is evidence only if a rebuild reproduces it: the binary's build
-# stamp must be the head scripts/setup_duckstation.sh produces by applying
-# third_party/duckstation-patches onto the pinned upstream commit, recorded
-# in applied-head.txt, and that worktree must be clean. The record is read
-# from the worktree file: it changes in the same openpete commit as the
-# series, so at capture time it may be uncommitted.
+# stamp must be the head applied-head.txt records, and that worktree must be
+# clean.
 DS_PIN="$(tr -d ' \n' < third_party/duckstation-patches/applied-head.txt 2>/dev/null || true)"
 [[ "$DS_PIN" =~ ^[0-9a-f]{40}$ ]] || {
     echo "[capture-ds] refusing: third_party/duckstation-patches/applied-head.txt holds no commit id" >&2; exit 1; }

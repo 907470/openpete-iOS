@@ -2,11 +2,8 @@
 
 OpenPete's own code is licensed under the MIT License (see `LICENSE`). The
 MIT terms cover the files openpete's authors wrote. They do not cover the
-trees under `third_party/`, the decomp submodules under
-`games/<game>/<game>/`, or the upstream DuckStation source the series in
-`third_party/duckstation-patches/` applies to; the series holds files of its
-own, which are openpete's and under these MIT terms, and inserted lines,
-and no upstream text.
+trees under `third_party/` or the decomp submodules under
+`games/<game>/<game>/`.
 OpenPete bundles or depends on the third-party projects below; each retains
 its upstream license. This file is the authoritative record of what
 travels in a distributed build and under which terms. Every release archive
@@ -194,13 +191,7 @@ archive carries them, so they have no table row and no text under
   `e4c55ad0283f`) - CC BY-NC-ND 4.0 (`third_party/duckstation/LICENSE`).
   https://github.com/stenzek/duckstation. The reference emulator the
   gameplay oracle captures its golden trace from; never linked, never
-  packaged. openpete's own additions to it are the series
-  `third_party/duckstation-patches/` (files of its own, MIT like the rest
-  of openpete, and the lines it inserts, located by hashes of upstream
-  text; it carries no upstream text, and an inserted line is part of an
-  upstream DuckStation file once applied), which `scripts/setup_duckstation.sh` applies to the pinned
-  upstream on the developer's machine; no modified DuckStation is
-  distributed.
+  packaged. openpete's changes to it are not distributed.
 - FFmpeg 6.1.1 and x264 (`third_party/ffmpeg-mingw/`, gitignored) - GPL:
   `scripts/setup_mingw_ffmpeg.sh` configures FFmpeg with `--enable-gpl
   --enable-libx264`. https://ffmpeg.org, https://code.videolan.org/videolan/x264.
@@ -221,8 +212,8 @@ archive carries them, so they have no table row and no text under
 - `third_party/SDL/test/`, `third_party/imgui/examples/` (with its GLFW
   copy) and `third_party/glslang/External/`: not compiled; their licence
   files are listed with scope `none` in `packaging/licences/manifest.tsv`.
-- `third_party/duckstation-patches/`: openpete's patch series against the
-  pinned DuckStation (see DuckStation above).
+- `third_party/duckstation-patches/`: a readme and the commit id of the build
+  that captured the oracle goldens; no DuckStation code (see DuckStation above).
 
 - toml11 3.7.1 and ELFIO 3.11 (`third_party/psxrecomp/recompiler/lib/toml11`,
   `.../ELFIO`) - MIT (`LICENSE`, `LICENSE.txt`).

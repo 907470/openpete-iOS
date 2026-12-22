@@ -43,19 +43,10 @@ retail SCPH-1001 BIOS ([DuckStation oracle](duckstation-oracle.md)).
 
 - `third_party/duckstation` is a submodule: the repository records the
   upstream commit it pins and holds none of DuckStation's files.
-  `scripts/setup_duckstation.sh` initialises the submodule from upstream
-  at that commit on a developer's machine.
-- `third_party/duckstation-patches/` is openpete's series: whole files of
-  its own (`files/`, MIT like the rest of openpete, each with an SPDX
-  header), copied into the reference tree at paths upstream lacks, and
-  `hooks.txt`, a list of inserted lines, each located by a
-  salted hash of a window of upstream text. The series carries no upstream
-  context, removed or modified line; an inserted line, once applied, is
-  part of an upstream file under DuckStation's licence.
-  `scripts/duckstation_hooks.py`, run by
-  the setup script, applies it to the pinned commit and builds the test
-  binary locally; the applied head is a function of the pin and the applied
-  tree.
+- openpete's changes to DuckStation, which the capture needs, are not
+  distributed: the pinned revision's licence does not permit sharing adapted
+  material. `third_party/duckstation-patches/applied-head.txt` names the
+  build that captured the existing goldens.
 - No package built from this revision contains DuckStation or any part of it.
 
 Data the reference produced (the trace goldens under `tests/golden/`, which

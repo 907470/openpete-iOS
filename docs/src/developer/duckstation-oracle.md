@@ -24,18 +24,11 @@ DuckStation replaced PCSX-Redux as the capture emulator for two reasons.
 ## The series
 
 DuckStation is a submodule at `third_party/duckstation` that pins upstream
-`https://github.com/stenzek/duckstation.git` at `e4c55ad0283f`.
-DuckStation's licence, CC BY-NC-ND 4.0, forbids distributing a modified
-DuckStation, and a published fork is such a distribution, so the project's
-additions are a series in `third_party/duckstation-patches/` that holds no
-upstream text: files of its own (`files/`, MIT like the rest of
-openpete, copied into the DuckStation tree at paths upstream does not
-have) and the lines it inserts into
-upstream files (`hooks.txt`: hook calls, `#include` lines and the NTSC
-scanline overrides), each insertion located by a 64-bit hash of the
-upstream lines next to it. No upstream line is removed or changed; an
-inserted line, once applied, is part of an upstream file under
-DuckStation's licence. The series:
+`https://github.com/stenzek/duckstation.git` at `e4c55ad0283f`, licensed
+CC BY-NC-ND 4.0. That licence does not permit sharing adapted material, so
+openpete's changes to DuckStation are not distributed and no golden can be
+captured from this revision of openpete. The sections below that describe a
+capture need a DuckStation build with those changes, which:
 
 1. Makes the EGL context available on every Linux build, which a
    surfaceless headless build needs.
@@ -50,25 +43,11 @@ DuckStation's licence. The series:
 3. Makes NTSC lines alternate 3413 and 3412 GPU ticks and PAL lines 3405
    (Known artefacts).
 
-`scripts/setup_duckstation.sh` applies the series onto the pin with
-`scripts/duckstation_hooks.py apply`: it builds the pin's tree with the
-insertions made and the series' files added, using git's object commands
-without filters or local configuration, and commits it with parent the
-pin, a constant author and committer, both dates the pin's committer date
-and a constant message, so the commit id (the applied head) is a function
-of the pin and the series only. `applied-head.txt` records it; the script
-refuses when the head it produces differs from the record, which means the
-pin or the series changed without the record, and refuses by name an
-insertion whose anchor no longer matches the upstream text (after a pin
-bump; the series README describes re-deriving it). `OPENPETE_DS_DIR`
-selects a checkout other than `third_party/duckstation`. DuckStation's
-build stamps the checkout's HEAD commit into the binary, so the build hash
-every trace header carries is the recorded head. After setup, `git status`
-in the openpete checkout lists `third_party/duckstation` as modified (its
-HEAD is the applied head, not the upstream pin); that path is never
-staged.
+`third_party/duckstation-patches/applied-head.txt` names the commit of the
+build that captured the existing goldens. DuckStation's build stamps that
+commit into the binary, so every trace header carries it.
 
-openpete text outside the patch series names DuckStation as a tool (its
+openpete text names DuckStation as a tool (its
 binary, the flags openpete passes, the recorders the series adds, the data
 they record) and never by its internals: no upstream source path or line,
 no upstream symbol, no account of how it computes a value. A behaviour of
@@ -502,38 +481,10 @@ see dirtiness: `git describe --dirty` finds no tag in the checkout). The
 gate refuses a golden whose build hash differs from the recorded head
 unless `OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason>` names why.
 
-A change to the series or to the pin changes the head. Its change set
-rewrites `hooks.txt` and `files/` with `scripts/duckstation_hooks.py derive`
-from a checkout at the applied head carrying the change, runs
-`scripts/setup_duckstation.sh --record` to rewrite `applied-head.txt`, and
-every oracle golden is deleted
-(`rm tests/golden/<game>/psxtrace-demo-20k.bin*`) and recaptured by the
-next gate run of each game.
-
 ## Setup
 
-```sh
-scripts/setup_duckstation.sh
-```
-
-Idempotent. It initialises the submodule; applies the series onto the
-pin, or leaves a checkout already at the recorded head as it is; moves a
-checkout at another head to the applied head, refusing instead when
-the checkout has changes to tracked files or commits on top of the
-recorded head; prints the head; downloads the upstream prebuilt-deps
-tarball (`deps-linux-x64.tar.xz`, release pinned in the script, SHA256
-verified) when absent; copies `.tools/pcsx-redux/scph1001.bin` to
-`~/.local/share/duckstation/bios/`; configures
-`third_party/duckstation/build-regtest` when unconfigured (OpenGL on,
-Vulkan/Wayland/X11 off, Release, Ninja); builds `duckstation-regtest` on
-every run (a no-op when nothing changed); and refuses when the binary's
-build stamp is not the head. `--record` writes the head to
-`applied-head.txt` instead of refusing on a mismatch; `--no-build` stops
-after the series.
-
-DuckStation requires clang-19 system-wide; the script pins `CC=clang-19
-CXX=clang++-19`. Ubuntu 22.04 ships clang-14, so clang-19 comes from
-`apt.llvm.org`.
+`scripts/setup_duckstation.sh` and `scripts/capture_psx_oracle_ds.sh`
+refuse: the capture needs changes to DuckStation that are not distributed.
 
 ## Capturing a golden
 
