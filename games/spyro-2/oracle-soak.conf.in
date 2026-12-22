@@ -1,6 +1,6 @@
 # Soak oracle session recipe template (Spyro 2). tests/harness/soak_oracle.sh
 # bless fills the @...@ fields and writes the result to the session's
-# directory as recipe.conf, which scripts/capture_psx_oracle_ds.sh --game
+# directory as recipe.conf, which scripts/capture_reference_trace.sh --game
 # spyro-2 --recipe and tests/harness/check_psx_oracle.sh --game spyro-2
 # --recipe then source. The card-present recipe's recorders
 # (games/spyro-2/oracle-card.conf) plus:

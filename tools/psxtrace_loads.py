@@ -2,14 +2,14 @@
 """psxtrace_loads.py - read the reference's <trace>.loads sidecar and place
 openpete's CD reads against it.
 
-The DuckStation capture module writes one line per CdRead when run with
+The reference capture module writes one line per CdRead when run with
 -psxtrace-cd-read-pc / -psxtrace-cd-read-cb-slot:
 
     idx issue_rec issue_vbl issue_tick issue_line sectors dst mode
         done_rec done_vbl done_tick done_line intr
 
 rec is the record index at the event (records written so far: 0 before
-the first anchor hit), vbl DuckStation's VBLANK count, tick the CPU tick,
+the first anchor hit), vbl the reference's VBLANK count, tick the CPU tick,
 line the scanline (vblank begins at the display end line, 240 in NTSC).
 A read the game waits on without reaching the anchor between issue and
 completion is synchronous (issue_rec == done_rec); one the game polls

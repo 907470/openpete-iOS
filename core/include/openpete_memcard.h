@@ -7,7 +7,7 @@
  * images (.mcr) persisted to disk in a `cards` directory beside the
  * `states` one the save-states use - in the game folder for a portable
  * install, under the per-user state dir otherwise (openpete_paths.h). The
- * images are standard raw cards - portable to DuckStation / PCSX / real
+ * images are standard raw cards - portable to other emulators and real
  * hardware.
  */
 #ifndef OPENPETE_MEMCARD_H

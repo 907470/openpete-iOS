@@ -61,7 +61,7 @@ sub-tick is invisible to a headless capture.
 | Mods | `tests/harness/check_mods.sh` | The mod PoC ladder, including per-mod `modtest.toml` scenarios (ctest `mod_ladder_games`, `mod_ladder_matrix` and `mod_ladder_timeline`, one `--section` each; ~19 min together). |
 | Vulkan validation | `tests/harness/check_vk_validation.sh [--game SLUG] [--leg=boot\|cache]` | The Vulkan validation layer reports no error and no unread vertex output outside the accepted shader pairs, on the boot-to-level path and with the terrain cache forced on (ctest `-L validation`). `scripts/setup_vk_validation.sh` installs the pinned layer in `.tools/`; the cache leg skips on a layer that predates pipeline libraries. |
 
-Oracle internals are in [`duckstation-oracle.md`](duckstation-oracle.md).
+Oracle internals are in [`psx-oracle.md`](psx-oracle.md).
 The presentation golden runs across several machines through
 [`golden-fleet.md`](golden-fleet.md).
 

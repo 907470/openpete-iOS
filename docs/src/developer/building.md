@@ -22,7 +22,7 @@ the console BIOS; each is your own copy, given to the wrapper as follows:
 |-------|-----------|-------|
 | PSYQ SDK headers, 4.0 (Spyro 1) or 4.7 (Spyro 2) | `decomp spyro-1`, `decomp spyro-2` | `OPENPETE_PSYQ_INCLUDE=<directory of the headers>`; the wrapper copies its files into `games/<game>/<game>/psyq/include`, keeping files already there (Spyro 3 tracks the two headers it includes) |
 | The disc image (`.cue` + `.bin`) | `game <game>` | `games/<game>/<game>/build/` (the name is the basename of `DISC` in `games/<game>/oracle.conf`), or the directory `OPENPETE_DISC_DIR` names; mounted read-only |
-| The SCPH-1001 BIOS | `game <game> --oracle` | `.tools/pcsx-redux/scph1001.bin`, or the file `OPENPETE_BIOS` names; mounted read-only at that path, the one `scripts/setup_duckstation.sh` reads |
+| The SCPH-1001 BIOS | `game <game> --oracle` | `.tools/pcsx-redux/scph1001.bin`, or the file `OPENPETE_BIOS` names; mounted read-only at that path, the one `scripts/setup_reference.sh` reads |
 
 ### One command per surface
 
@@ -55,7 +55,7 @@ scripts/container.sh shell                   # interactive shell, set up for com
   `openpete-exit: reason=frame-limit`; the hang watchdog's exit 2 fails it.
   For Spyro 1 it also builds `linux-release-launcher` and boots it the same
   way, which compiles the first-boot recompiled module with the image's
-  `cc`. `--oracle` then runs `scripts/setup_duckstation.sh` and
+  `cc`. `--oracle` then runs `scripts/setup_reference.sh` and
   `tests/harness/check_psx_oracle.sh --game <game>` on the container
   binary.
 - `windows <game>` refuses, naming `game <game>`, until the game's
@@ -77,8 +77,7 @@ with `cmake --preset <preset> -B build/container/<preset>` and builds and
 tests by directory, so the host's `build/<preset>` is never shared with a
 container. HOME and the XDG directories sit under `build/container/home`.
 
-Network: the image builds, `scripts/setup_duckstation.sh` (it initializes
-the DuckStation submodule, downloads its dependencies and builds it) and
+Network: the image builds, `scripts/setup_reference.sh` and
 `shell` run with the network; every configure, build, regeneration, test
 and run step runs under `--network=none`. Every form but `shell` sets
 `OPENPETE_NO_COMMITS=1`; every form sets `OPENPETE_VIBRATION=0`. A git
@@ -149,7 +148,7 @@ sudo apt install $(packaging/dev-image.sh --list base)
 sudo apt install $(packaging/dev-image.sh --list mingw)
 ```
 
-clang-19, which only the DuckStation oracle build uses, comes from
+clang-19, which only the reference build uses, comes from
 apt.llvm.org (`llvm-toolchain-jammy-19`); `packaging/dev-image.sh` names
 the version the image pins.
 
@@ -186,8 +185,8 @@ What each is for:
   opens a GL window even under `--headless`, which SDL's `offscreen` video
   driver backs with an EGL context on Mesa llvmpipe; the native renderer
   runs on lavapipe.
-- `libcurl4-openssl-dev` and clang-19: the DuckStation oracle build
-  (`scripts/setup_duckstation.sh`).
+- `libcurl4-openssl-dev` and clang-19: the reference build
+  (`scripts/setup_reference.sh`).
 - `glslang-tools`: `core/rhi/CMakeLists.txt:18` does
   `find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)` - configure
   fails without it. The shaders compile to `.spv` on the host, so this is
@@ -281,11 +280,7 @@ and `third_party/PsyCross` (the PSYQ library reimplementation, built as
 `psycross_static` under `OPENPETE_BUILD_PSYCROSS`). A game additionally
 reads its decompilation submodule `games/<game>/<game>` and that
 submodule's nested `tools/maspsx`. `third_party/cubeb` is built by no CMake
-target. `third_party/duckstation` is no configure input: it is the
-reference emulator the gameplay oracle (`tests/harness/check_psx_oracle.sh`)
-captures its golden traces from, built by `scripts/setup_duckstation.sh`. Its
-objects, about 160 MB, are the largest of any submodule; a clone without
-`--recursive` followed by the commands below skips it.
+target.
 
 A recursive clone that cannot fetch a submodule retries it once, then
 aborts, and leaves the submodules it did fetch at their remote's default

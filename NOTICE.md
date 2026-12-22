@@ -187,11 +187,6 @@ archive carries them, so they have no table row and no text under
 
 - cubeb (`third_party/cubeb`, submodule) - ISC (`third_party/cubeb/LICENSE`).
   https://github.com/mozilla/cubeb. No CMake target builds it.
-- DuckStation (`third_party/duckstation`, submodule pinning upstream
-  `e4c55ad0283f`) - CC BY-NC-ND 4.0 (`third_party/duckstation/LICENSE`).
-  https://github.com/stenzek/duckstation. The reference emulator the
-  gameplay oracle captures its golden trace from; never linked, never
-  packaged. openpete's changes to it are not distributed.
 - FFmpeg 6.1.1 and x264 (`third_party/ffmpeg-mingw/`, gitignored) - GPL:
   `scripts/setup_mingw_ffmpeg.sh` configures FFmpeg with `--enable-gpl
   --enable-libx264`. https://ffmpeg.org, https://code.videolan.org/videolan/x264.
@@ -212,8 +207,6 @@ archive carries them, so they have no table row and no text under
 - `third_party/SDL/test/`, `third_party/imgui/examples/` (with its GLFW
   copy) and `third_party/glslang/External/`: not compiled; their licence
   files are listed with scope `none` in `packaging/licences/manifest.tsv`.
-- `third_party/duckstation-patches/`: a readme and the commit id of the build
-  that captured the oracle goldens; no DuckStation code (see DuckStation above).
 
 - toml11 3.7.1 and ELFIO 3.11 (`third_party/psxrecomp/recompiler/lib/toml11`,
   `.../ELFIO`) - MIT (`LICENSE`, `LICENSE.txt`).

@@ -1,7 +1,7 @@
 # games/spyro-3/manifest/gameplay_state_regions.toml - the gameplay-readable
 # bytes the oracle hashes every tick. Generated into the
 # build by tools/gen_state_regions.py (cmake/openpete_game.cmake): the C
-# table the exe registers, the flat table the DuckStation capture module
+# table the exe registers, the flat table the reference capture module
 # reads, and their shared FNV-1a-64 in the trace header.
 #
 # Derivation (tools/derive_state_regions.py spyro-3): the main image's

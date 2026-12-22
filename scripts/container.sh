@@ -27,13 +27,12 @@
 #                          basename of DISC in games/<game>/oracle.conf
 #   OPENPETE_BIOS          the SCPH-1001 BIOS for --oracle (default
 #                          .tools/pcsx-redux/scph1001.bin); mounted read-only
-#                          at that path, the one setup_duckstation.sh reads
+#                          at that path, the one setup_reference.sh reads
 # Knobs:
 #   OPENPETE_CONTAINER_ENGINE  podman or docker (default: podman, then docker)
 #   OPENPETE_CONTAINER_JOBS    build parallelism (default nproc)
 #
-# Network: the image builds, scripts/setup_duckstation.sh (submodule init,
-# dependency download, build) and the `shell` form run with the default
+# Network: the image builds, scripts/setup_reference.sh and the `shell` form run with the default
 # network; every configure, build, regen, test and run step runs under
 # --network=none.
 #
@@ -280,7 +279,7 @@ form_game() {
         if ! [[ "$bios" -ef "$bios_target" ]]; then
             # The mount point is created here as the host user and removed on
             # exit: an empty file left at the path would be copied as the
-            # BIOS by a later setup_duckstation.sh run.
+            # BIOS by a later setup_reference.sh run.
             if [[ ! -e "$bios_target" ]]; then
                 mkdir -p "$(dirname "$bios_target")"
                 : >"$bios_target"
@@ -328,8 +327,8 @@ form_game() {
     fi
     if (( oracle )); then
         t0=$SECONDS
-        in_image "$DEV_IMAGE" default "scripts/setup_duckstation.sh"
-        say "setup_duckstation: $((SECONDS - t0)) s"
+        in_image "$DEV_IMAGE" default "scripts/setup_reference.sh"
+        say "setup_reference: $((SECONDS - t0)) s"
         t0=$SECONDS
         CTR_ENV+=(-e "OPENPETE_BIN=$exe" -e "OPENPETE_DISC=$CUE")
         [[ -n "${OPENPETE_FRAME_LIMIT:-}" ]] && CTR_ENV+=(-e "OPENPETE_FRAME_LIMIT=$OPENPETE_FRAME_LIMIT")

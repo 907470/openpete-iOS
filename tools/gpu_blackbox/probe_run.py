@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""probe_run.py - run GP0 command lists on duckstation-regtest's software GPU
+"""probe_run.py - run GP0 command lists on the reference test binary's software GPU
 and return the VRAM pixels each one wrote.
 
 A case is (x, y, w, h, words): the GP0 words to send and the VRAM rect to
@@ -7,7 +7,7 @@ read back (x and w multiples of 16; the rect is filled with 0 before the
 next case). A sparse case (w and h at most 256) returns the nonzero pixels;
 h | DENSE returns every pixel of the rect; w = 0 is a setup case (texture
 upload) that reads nothing back and returns None. run_cases() builds probe.c into a PS-EXE with
-the cases linked in, boots it in duckstation-regtest, dumps main RAM at
+the cases linked in, boots it in the reference test binary, dumps main RAM at
 probe_done's entry (-ram-dump-at) and returns, per case, a dict mapping
 (column, row) in VRAM to the 16-bit halfword there. Cases that would not fit
 the free RAM in one boot are split over several boots.
@@ -25,22 +25,22 @@ DENSE = 0x80000000
 CROSS = "mipsel-linux-gnu-"
 
 
-def regtest_path():
-    """The duckstation-regtest binary: $OPENPETE_DS_REGTEST, else the main checkout's build."""
-    p = os.environ.get("OPENPETE_DS_REGTEST")
+def reference_path():
+    """The reference test binary: $OPENPETE_REFERENCE_BIN, else the main checkout's build."""
+    p = os.environ.get("OPENPETE_REFERENCE_BIN")
     if p:
         return pathlib.Path(p)
     root = HERE.parent.parent
     for cand in (root, root.parent.parent):   # a worktree sits at <main>/worktrees/<name>
-        b = cand / "third_party/duckstation/build-regtest/bin/duckstation-regtest"
+        b = cand / "third_party/reference/build/bin/reference-test"
         if b.exists():
             return b
-    raise SystemExit("duckstation-regtest not found; set OPENPETE_DS_REGTEST")
+    raise SystemExit("the reference test binary not found; set OPENPETE_REFERENCE_BIN")
 
 
 def applied_head():
-    """The applied DuckStation head recorded in the patch series."""
-    return (HERE.parent.parent / "third_party/duckstation-patches/applied-head.txt").read_text().strip()
+    """The recorded reference head."""
+    return (HERE.parent.parent / "tests/harness/reference-head.txt").read_text().strip()
 
 
 def _build(work, cases):
@@ -81,13 +81,13 @@ def _boot(work, syms, frames):
     for f in (dump, work / "ram.bin.txt"):
         if f.exists():
             f.unlink()
-    exe = regtest_path()
+    exe = reference_path()
     env = dict(os.environ, LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER="llvmpipe")
     cmd = [str(exe), "-frames", str(frames), "-console",
            "-ram-dump-at", "0x%08X=%s" % (syms["probe_done"], dump), str(work / "probe.exe")]
     r = subprocess.run(["sh", "-c", 'ulimit -c 0; "$@" 2>&1; exit 0', "_", *cmd], cwd=exe.parent,
                        capture_output=True, text=True)
-    (work / "regtest.log").write_text("".join(l + "\n" for l in r.stdout.splitlines() if "I/CPU" not in l))
+    (work / "reference.log").write_text("".join(l + "\n" for l in r.stdout.splitlines() if "I/CPU" not in l))
     if not dump.exists():
         return None, None
     m = re.search(r" frame (\d+) ", (work / "ram.bin.txt").read_text())

@@ -68,7 +68,7 @@ libegl-mesa0
 libgl1-mesa-dri
 mesa-vulkan-drivers
 libvulkan1
-# The DuckStation oracle build (scripts/setup_duckstation.sh); clang-19
+# The reference build (scripts/setup_reference.sh); clang-19
 # comes from apt.llvm.org (dev-image.sh).
 libcurl4-openssl-dev
 [mingw]

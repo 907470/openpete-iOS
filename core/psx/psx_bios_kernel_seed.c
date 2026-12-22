@@ -7,7 +7,7 @@
  * 16 x 0x2C) and the kernel heap from 0xE000 (the exception chain at
  * 0xE004, the event table at 0xE028, the process block at 0xE294 and the
  * four thread blocks at 0xE29C, each behind its allocation header). Read
- * from a DuckStation SCPH-1001 RAM image taken at the EXE entry of Spyro 2
+ * from a reference SCPH-1001 RAM image taken at the EXE entry of Spyro 2
  * and of Spyro 3, which agree on every word here. The words of file 2 that
  * depend on the disc (the boot EXE's open) are seeded separately. Values
  * of the form 0xBFCxxxxx are ROM addresses; the code at them is not

@@ -2783,14 +2783,14 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
     # PSX oracle gate - verify openpete gameplay-state RAM matches a
-    # DuckStation (real SCPH1001) baseline tick-for-tick over the 20k-tick
+    # reference emulator (real SCPH1001) baseline tick-for-tick over the 20k-tick
     # attract-demo soak (4+ level loads + gameplay). The 3 CD-load pool
     # regions are tolerated only while a load transient heals; every other
     # region must match bit-exact (see check_psx_oracle.sh / the manifest's
     # cd_load_transient flag). The golden is generated, not committed: the
-    # script captures it from the pinned DuckStation fork on the first run
+    # script captures it from the reference emulator on the first run
     # (about fifteen minutes, hence the timeout) and skips when the fork is
-    # not built (see docs/src/developer/duckstation-oracle.md).
+    # not built (see docs/src/developer/psx-oracle.md).
     add_test(NAME psx_oracle_match
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh)
     set_tests_properties(psx_oracle_match PROPERTIES
@@ -2835,9 +2835,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             ENVIRONMENT "OPENPETE_BIN=${_gbin}")
     endforeach()
 
-    # Live controller input against DuckStation, one row per game: the
+    # Live controller input against the reference emulator, one row per game: the
     # game's timed pad stream (tests/livepad/) through openpete's live input
-    # path and through DuckStation's live mapping (-bk2-phys), Spyro's
+    # path and through the reference's live mapping (-bk2-phys), Spyro's
     # position and every region compared per record on the clock row
     # (tests/harness/check_livepad.sh) under openpete's default
     # --stick-response, console; skips on a build without the flag, or
@@ -3237,11 +3237,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-    # The Spyro 2 save along s2-create-save.bk2 against the DuckStation fork's
+    # The Spyro 2 save along s2-create-save.bk2 against the reference emulator's
     # capture of the same movie (games/spyro-2/oracle-card-save.conf): every
     # record's gameplay-state regions, the card image each side left, and
     # the 40 sectors of the save each side wrote. The capture is generated on
-    # the first run; skips (exit 64) without DuckStation, the binary or the
+    # the first run; skips (exit 64) without the reference emulator, the binary or the
     # disc.
     add_test(NAME card_save_reference
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh

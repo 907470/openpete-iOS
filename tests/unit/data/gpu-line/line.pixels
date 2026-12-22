@@ -1,10 +1,10 @@
 # The pixels the reference GPU draws for a line: a measurement, not a derivation.
 # Taken by tools/gpu_blackbox/measure_lines.py: a PS-EXE (tools/gpu_blackbox/probe.c) booted in the
-# oracle reference test binary duckstation-regtest (third_party/duckstation-patches, applied head
+# oracle reference test binary (build
 # 3b91a21ba3e2559d67f743cd062f4d38e515de63), software GPU renderer, sends one GP0 0x40 monochrome line per case
 # (colour 0xFFFFFF, drawing area (0, 0)-(1023, 511), drawing offset 0, no mask) from the start pixel
 # (100, 100) to (100 + dx, 100 + dy) and reads VRAM back (GP0 0xC0) over the line's bounding box
-# widened by 2 pixels; main RAM is dumped at the end (regtest -ram-dump-at).
+# widened by 2 pixels; main RAM is dumped at the end (reference -ram-dump-at).
 # Regenerate (openpete checkout root, about two minutes): tools/gpu_blackbox/measure_lines.py WORKDIR
 # Every case drew; each drew exactly one pixel for every major-axis coordinate from the start to
 # the end pixel inclusive (the major axis is x when |dx| >= |dy|, else y), both endpoints included,

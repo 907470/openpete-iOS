@@ -165,8 +165,8 @@ if [[ $WIN -eq 1 || $CONTAINER -eq 0 ]]; then
 fi
 # A checked-out submodule at a commit other than the pin the tree records
 # (`+` in git submodule status; `U` a merge conflict) would package sources
-# the commit does not name. An uninitialised one (`-`, duckstation in a
-# worktree) is not read by the build.
+# the commit does not name. An uninitialised one (`-`) is not
+# read by the build.
 while IFS= read -r line; do
     read -r sha path _ <<<"${line:1}"
     case "${line:0:1}" in

@@ -11,7 +11,7 @@
  * v2 always carries hashes; an optional RAM payload (header flag bit 1)
  * enables per-byte attribution when a hash mismatch fires. Header flag
  * bit 2 adds the FNV-1a-64 of the region table the capture hashed with,
- * bit 3 the git hash of the capturing DuckStation build; open() refuses a
+ * bit 3 the git hash of the capturing reference build; open() refuses a
  * trace without bit 2, one whose table hash or region names differ from
  * the registered table, and one carrying a flag bit this reader does not
  * know (its header block would misalign the records).

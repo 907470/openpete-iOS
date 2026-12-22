@@ -9,7 +9,7 @@ between them localizes a GTE math bug to one engine. Two rows per logged op:
 | `rec`    | openpete's GTE (`core/psx/gte.c`) |
 | `psy`    | PsyCross's GTE (`third_party/PsyCross/src/gte/PsyX_GTE.cpp`) |
 
-A bug shared by both engines survives the diff; the DuckStation fork's
+A bug shared by both engines survives the diff; the reference emulator's
 `-psxtrace-gte-log` and the live pcsx-redux replay below are independent
 third references.
 

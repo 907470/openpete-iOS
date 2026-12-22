@@ -1,7 +1,7 @@
 # The developer image: the build environment of scripts/container.sh.
 #
 # Two stages. `developer` builds the engine, the games, the fences, the
-# documentation site, PSXRecomp and the DuckStation oracle fork; `mingw`
+# documentation site, PSXRecomp and the reference emulator; `mingw`
 # adds the Windows cross toolchain. The install steps are
 # packaging/dev-image.sh, one call per stage, over the package names in
 # packaging/dev-image-packages.txt (the native apt line of building.md).

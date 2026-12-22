@@ -1,9 +1,9 @@
 # --stick-response console: the oracle reference's live stick response, a
 # measurement, not a derivation; it is not a measurement of a DualShock.
 # For every SDL axis value (-32768..32767) the byte the game read from the port 1
-# analog pad when the reference test binary (third_party/duckstation-patches,
-# applied head 3b91a21ba3e2559d67f743cd062f4d38e515de63) delivered the value through its live
-# input path (regtest -bk2-phys) at its default settings, on every stick axis.
+# analog pad when the reference test binary (build
+# 3b91a21ba3e2559d67f743cd062f4d38e515de63) delivered the value through its live
+# input path (reference -bk2-phys) at its default settings, on every stick axis.
 # Taken by tools/stick_response_measure.py: four sweeps (ascending, axes paired
 # with the mirrored value, descending, each value followed by the centre), 65536
 # values on each of four axes per sweep, every axis and sweep the same table.

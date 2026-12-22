@@ -1,6 +1,6 @@
 /* core/diag/psxtrace_schedule.c - the reference's timing, replayed.
  *
- * A golden captured with the DuckStation fork's recorders carries sidecars
+ * A golden captured with the reference emulator's recorders carries sidecars
  * beside the trace: `<trace>.vsync` (every libetc VSync call: a waited
  * call with the VBLANK count at entry and return, a query with the
  * counter it returned, runs of equal queries as one row with a count),

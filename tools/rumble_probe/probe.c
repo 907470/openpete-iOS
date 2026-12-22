@@ -16,7 +16,7 @@
  * outer loop (the large byte changes on every poll), then every pair with
  * the large byte in the outer loop (the small byte changes on every poll);
  * then (0,0), after which the probe idles. The emulator's motor log
- * (regtest -motor-log) records each change of a motor's state with the
+ * (reference -motor-log) records each change of a motor's state with the
  * other motor's state, so the two sweeps give every (byte, other byte)
  * combination for each motor.
  *

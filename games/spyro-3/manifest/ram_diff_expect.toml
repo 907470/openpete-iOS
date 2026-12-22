@@ -1,5 +1,5 @@
 # games/spyro-3/manifest/ram_diff_expect.toml - what a whole-RAM diff against
-# the DuckStation reference is expected to show at this game's anchors
+# the reference is expected to show at this game's anchors
 # (scripts/check_ram_diff.sh, tools/ram_diff.py).
 #
 # A range leaves this file only by a fix that makes the bytes agree, never
@@ -17,7 +17,7 @@ args = []
 # Same configuration as Spyro 2: no card on either side.
 card = "none"
 # The reference module's configuration these baselines were taken under:
-# SCPH-1001 BIOS with the regtest host's fast-boot patch, NTSC-U disc, analog
+# SCPH-1001 BIOS with the reference host's fast-boot patch, NTSC-U disc, analog
 # controller in port 1. A changed setting moves the kernel and bios_stack
 # baselines; state the change here when it happens.
 bios      = "SCPH-1001"

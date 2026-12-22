@@ -4,9 +4,9 @@ Run PCSX-Redux to a chosen PC and capture its 2 MB main RAM plus CPU
 state; run openpete from the same seed to the same PC; byte-diff the two
 RAMs. Any diverging byte is a candidate recompiler or PSYQ-thunk defect.
 
-## Relationship to the DuckStation oracle
+## Relationship to the PSX oracle
 
-The canonical PSX oracle is DuckStation ([`duckstation-oracle.md`](duckstation-oracle.md),
+The canonical PSX oracle is a reference emulator ([`psx-oracle.md`](psx-oracle.md),
 `tests/harness/check_psx_oracle.sh`): real SCPH1001 BIOS, per-tick hashes of
 the regions in `games/spyro-1/manifest/gameplay_state_regions.toml`, 20k-tick soak.
 PCSX-Redux runs OpenBIOS and its GPU emulation wedges in Spyro 1's
@@ -17,14 +17,14 @@ image at an exact instant, over the whole address space rather than the
 manifest regions, with a matching CPU-register dump. That is the tool for
 attributing a byte-level difference to a specific function, and for
 verifying a PSYQ thunk writes what the real PSYQ library writes. The
-DuckStation oracle names the first divergent tick and region; this names
-the bytes. `scripts/capture_psx_oracle_ds.sh` supersedes
+PSX oracle names the first divergent tick and region; this names
+the bytes. `scripts/capture_reference_trace.sh` supersedes
 `scripts/capture_psx_oracle.sh` for trace capture; the PCSX-Redux path
 below is kept for these single-shot dumps.
 
-The DuckStation module now takes the same single-shot dump
+The reference module now takes the same single-shot dump
 (`-dump-ram-at-anchor`), and `scripts/check_ram_diff.sh` runs both sides
-and classifies the diff (see `duckstation-oracle.md`, "Whole-RAM diff at
+and classifies the diff (see `psx-oracle.md`, "Whole-RAM diff at
 an anchor"); the PCSX-Redux path below is the forensic fallback.
 
 Companion to [gte-trace-vs-reference](gte-trace-vs-reference.md), which
@@ -180,7 +180,7 @@ pending across many VBLs. Immediately after a large read, openpete's
 target buffer is populated and PCSX-Redux's is not; the diff converges as
 PCSX-Redux catches up. The affected ranges are the `buf=` addresses in
 openpete's `thunks: CdRead` log lines. This is a timing skew, not a
-recompiler defect. The same skew is why the DuckStation oracle flags the
+recompiler defect. The same skew is why the PSX oracle flags the
 three CD-load pool regions `cd_load_transient` in
 `games/spyro-1/manifest/gameplay_state_regions.toml`.
 

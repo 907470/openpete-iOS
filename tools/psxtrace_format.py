@@ -31,7 +31,7 @@ Layout (little-endian throughout):
                                   regions file the capture hashed from
                                   (gen_state_regions.py --out-flat)
    ...                        if (flags & FLAG_SCM_HASH): u8 len, len bytes ASCII
-                                  git hash of the capturing DuckStation build
+                                  git hash of the capturing reference build
 
   Per-frame record (variable):
 

@@ -11,7 +11,7 @@ over SIO0 with interrupts off: it enters configuration mode, selects analog
 mode, maps actuator byte 0 to the small motor and byte 1 to the large one,
 then polls every byte pair twice, once with the small byte in the outer loop
 and once with the large byte in the outer loop (see probe.c). The reference
-test binary runs it with -motor-log (third_party/duckstation-patches),
+test binary runs it with -motor-log (not part of this repository),
 which writes one row per change of a motor's state: the motor, its new byte,
 the other motor's byte and the intensity's bits. The table is written only
 when every (byte, other byte) combination of each motor was logged, the
@@ -21,8 +21,8 @@ bits).
 
 usage (from the repo root):
   tools/rumble_response_measure.py WORKDIR [--out PATH]
-Needs the patched DuckStation test binary (scripts/setup_duckstation.sh;
-OPENPETE_DS_DIR names another checkout), its SCPH-1001 BIOS and
+Needs the reference test binary (scripts/setup_reference.sh;
+OPENPETE_REFERENCE_DIR names another checkout), its SCPH-1001 BIOS and
 mipsel-linux-gnu-gcc. About ten seconds.
 """
 
@@ -71,15 +71,15 @@ def build_exe(work: str) -> str:
 
 def capture(work: str, exe: str) -> str:
     """Run the probe under the reference with the motor log; return the log path."""
-    ds_dir = os.environ.get("OPENPETE_DS_DIR", os.path.join(REPO, "third_party/duckstation"))
-    ds_bin = os.path.join(ds_dir, "build-regtest/bin/duckstation-regtest")
-    if not os.access(ds_bin, os.X_OK):
-        raise SystemExit(f"rumble_response_measure: {ds_bin} missing; run scripts/setup_duckstation.sh")
+    ref_dir = os.environ.get("OPENPETE_REFERENCE_DIR", os.path.join(REPO, "third_party/reference"))
+    ref_bin = os.path.join(ref_dir, "build/bin/reference-test")
+    if not os.access(ref_bin, os.X_OK):
+        raise SystemExit(f"rumble_response_measure: {ref_bin} missing; run scripts/setup_reference.sh")
     log = os.path.join(work, "probe.motor")
     if os.path.exists(log):
         os.remove(log)
     env = dict(os.environ, LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER=os.environ.get("GALLIUM_DRIVER", "llvmpipe"))
-    cmd = [ds_bin, "-frames", str(VBLS), "-motor-log", log, "-console", exe]
+    cmd = [ref_bin, "-frames", str(VBLS), "-motor-log", log, "-console", exe]
     with open(os.path.join(work, "capture.log"), "w") as out:
         subprocess.run(["sh", "-c", '"$@" 2>&1; exit 0', "_"] + cmd, stdout=out, stderr=subprocess.STDOUT,
                        env=env, check=False)
@@ -148,12 +148,12 @@ def main() -> int:
             "# The oracle reference's motor intensity per actuator byte: a measurement, not\n"
             "# a derivation, and not a measurement of a DualShock motor.\n"
             "# For each actuator byte the intensity (0..1, IEEE-754 single bits in hex) the\n"
-            "# reference test binary's port 1 analog controller (third_party/duckstation-\n"
-            f"# patches, applied head {build}) hands its host input\n"
+            "# reference test binary's port 1 analog controller (build\n"
+            f"# {build}) hands its host input\n"
             "# layer at its default settings, for the small and the large motor.\n"
             "# Taken by tools/rumble_response_measure.py: the PS-EXE tools/rumble_probe/ sends\n"
             "# every byte pair through the controller protocol (analog mode, byte 0 small\n"
-            f"# motor, byte 1 large motor) under regtest -motor-log; {rows} logged\n"
+            f"# motor, byte 1 large motor) under the reference's -motor-log; {rows} logged\n"
             "# changes cover all 65536 pairs for each motor, and each motor's intensity\n"
             "# depends on its own byte alone.\n"
             "# Regenerate (repo root, about ten seconds): tools/rumble_response_measure.py WORKDIR\n"

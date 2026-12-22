@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Fence: the tree names other emulators as tools, never their internals.
 
-The PSX oracle is a patched DuckStation test binary, and PCSX-Redux is the
-older forensic reference. openpete may name either program as a tool it runs:
-its name, its binaries, the flags and scripting calls openpete passes, the
-patch series and recorders openpete wrote, the data they record, the pinned
-revision and the licence. openpete text never carries another program's
+PCSX-Redux is a forensic reference. openpete may name such a program as a tool
+it runs: its name, its binaries, the flags and scripting calls openpete passes,
+the recorders openpete wrote, the data they record, the pinned revision and
+the licence. openpete text never carries another program's
 internals: an upstream source path or line, an upstream function, class,
 variable or constant name, or a statement of how that program computes a
 value. A behaviour of the reference is stated as a measurement with its
@@ -22,8 +21,7 @@ A hit is allowed when ALLOW holds a row for its path and line, each row with
 the reason that use is a tool use or an attributed licence use. A line
 carrying `provenance-census: <reason>` is exempt; the reason is required.
 
-Scope: every tracked text file, except the patch series (its files name the
-hook points they attach to), third-party trees openpete vendors unchanged,
+Scope: every tracked text file, except third-party trees openpete vendors unchanged,
 the decomp checkouts, and this fence's own files (they hold the token list).
 third_party/psxrecomp is in scope: openpete edits it.
 
@@ -46,38 +44,6 @@ MARKER = re.compile(r"provenance-census:\s*(.*?)\s*(?:\*/|-->)?\s*$")
 # (token, owner). Identifiers specific to one program; a generic hardware or
 # programming term is never listed (false positives teach people to bypass).
 TOKENS = (
-    # DuckStation source: files, classes, functions, constants.
-    ("AnalogController", "duckstation"),
-    ("GetMotorStrength", "duckstation"),
-    ("DEFAULT_LARGE_MOTOR_VIBRATION_BIAS", "duckstation"),
-    ("DEFAULT_SMALL_MOTOR_VIBRATION_BIAS", "duckstation"),
-    ("analog_controller", "duckstation"),
-    ("sdl_input_source", "duckstation"),
-    ("gpu_sw_rasterizer", "duckstation"),
-    ("ATTRIB_DETERMINANT", "duckstation"),
-    ("ATTRIB_STEP", "duckstation"),
-    ("UVStepper", "duckstation"),
-    ("UpdateADSREnvelope", "duckstation"),
-    ("GetNextADSRPhase", "duckstation"),
-    ("TickADSR", "duckstation"),
-    ("VolumeEnvelope", "duckstation"),
-    ("regtest_host", "duckstation"),
-    ("cpu_core", "duckstation"),
-    ("timing_event", "duckstation"),
-    ("TimingEvents", "duckstation"),
-    ("GetGlobalTickCounter", "duckstation"),
-    ("GetPendingTicks", "duckstation"),
-    ("CommitGlobalTicks", "duckstation"),
-    ("AddBreakpointWithCallback", "duckstation"),
-    ("UpdateDebugDispatcherFlag", "duckstation"),
-    ("CheckForExecutionModeChange", "duckstation"),
-    ("OpenGLContextEGL", "duckstation"),
-    ("opengl_context_egl", "duckstation"),
-    ("gen_scmversion", "duckstation"),
-    ("NTSC_TICKS_PER_LINE_PAIR", "duckstation"),
-    ("g_instruction_hook", "duckstation (hook the patch series adds)"),
-    ("g_exception_hook", "duckstation (hook the patch series adds)"),
-    ("g_command_hook", "duckstation (hook the patch series adds)"),
     # PCSX-Redux source.
     ("r3000a", "pcsx-redux"),
     ("LWL_SHIFT", "pcsx-redux"),
@@ -112,14 +78,7 @@ TOKENS = (
     ("SPUAL_ADSR_DECAY", "PsyCross fork, retired envelope"),
     ("SPUAL_ADSR_SUSTAIN", "PsyCross fork, retired envelope"),
     ("SPUAL_ADSR_RELEASE", "PsyCross fork, retired envelope"),
-    ("counter_increment", "duckstation (the retired envelope's field)"),
-    ("phase_invert", "duckstation (the retired envelope's field)"),
-    ("ForceOff", "duckstation"),
     ("PGXP_mem", "pcsx-redux"),
-    ("Bus::g_ram", "duckstation"),
-    ("AudioBackend", "duckstation"),
-    ("BreakpointType", "duckstation"),
-    ("ExecuteInstruction", "duckstation"),
     ("Debug::process", "pcsx-redux"),
     ("checkBP", "pcsx-redux"),
     ("m_failed", "pcsx-redux"),
@@ -131,7 +90,7 @@ TOKENS = (
     ("3.637978807091713e-11", "Pokopom"),
 )
 
-NAMES = re.compile(r"(?i)duckstation|pcsx|mednafen|swanstation")
+NAMES = re.compile(r"(?i)pcsx|mednafen")
 FORMS = re.compile(r"\.(?:cpp|cc|inl|h|hpp|lua)\s*:\s*\d"
                    r"|(?<![\w.])src/(?:core|util|common|support|gpu|spu)/"
                    r"|\b[A-Z][A-Za-z0-9]*::[A-Za-z_]\w*")
@@ -155,7 +114,6 @@ ALLOW = (
 
 # Path prefixes outside scope, each with its reason.
 EXCLUDE = (
-    ("third_party/duckstation-patches/", "the patch series names the hook points it attaches to"),
     ("third_party/dear_bindings/", "vendored upstream, unchanged"),
     ("third_party/imgui/", "vendored upstream, unchanged"),
     ("third_party/glad/", "vendored upstream, unchanged"),

@@ -24,7 +24,7 @@ sys.path.insert(0, FENCES)
 
 import provenance_census as pc  # noqa: E402
 
-PLANT = "/* steps like UVStepper */\n"
+PLANT = "/* steps like InterpretedCPU */\n"
 
 
 def kind(line, rel="core/x.c"):
@@ -34,20 +34,20 @@ def kind(line, rel="core/x.c"):
 
 class LineTest(unittest.TestCase):
     def test_token_refused(self):
-        self.assertEqual(kind("/* as in AnalogController */"), "refused")
+        self.assertEqual(kind("/* as in execBlock */"), "refused")
         self.assertEqual(kind("see r3000a.h"), "refused")
 
     def test_token_whole_word_only(self):
-        self.assertIsNone(kind("my_UVStepper_like = 1;"))
+        self.assertIsNone(kind("my_InterpretedCPU_like = 1;"))
         self.assertIsNone(kind("static int ds_line_count;"))
 
     def test_form_refused(self):
-        self.assertEqual(kind("# DuckStation src/core/gpu.h has it"), "refused")
+        self.assertEqual(kind("# pcsx-redux src/core/gpu.h has it"), "refused")
         self.assertEqual(kind("pcsx-redux foo.cpp:120 does this"), "refused")
-        self.assertEqual(kind("DuckStation's Foo::Bar computes it"), "refused")
+        self.assertEqual(kind("PCSX-Redux's Foo::Bar computes it"), "refused")
 
     def test_tool_use_passes(self):
-        self.assertIsNone(kind("# Runs duckstation-regtest with -psxtrace PATH"))
+        self.assertIsNone(kind("# Runs pcsx-redux with -exe PATH"))
         self.assertIsNone(kind("scripts/pcsx-redux-ram-dump.lua writes the dump"))
         self.assertIsNone(kind("third_party/psxrecomp/src/code_generator.cpp:1973"))
 
@@ -57,11 +57,10 @@ class LineTest(unittest.TestCase):
         self.assertEqual(kind(line, "core/x.c"), "refused")
 
     def test_marker(self):
-        self.assertEqual(kind("UVStepper  /* provenance-census: quoting the audit's term */"), "marked")
-        self.assertEqual(kind("UVStepper  /* provenance-census: */"), "refused")
+        self.assertEqual(kind("InterpretedCPU  /* provenance-census: quoting the audit's term */"), "marked")
+        self.assertEqual(kind("InterpretedCPU  /* provenance-census: */"), "refused")
 
     def test_scope(self):
-        self.assertFalse(pc.in_scope("third_party/duckstation-patches/0001-x.patch"))
         self.assertFalse(pc.in_scope("games/spyro-1/spyro-1/src/main.c"))
         self.assertTrue(pc.in_scope("third_party/psxrecomp/runner/src/runtime.c"))
         self.assertTrue(pc.in_scope("docs/src/developer/x.md"))
@@ -86,7 +85,7 @@ class RepoTest(unittest.TestCase):
         self.root = self.tmp.name
         git(self.root, "init", "-q")
         with open(os.path.join(self.root, "clean.c"), "w") as fh:
-            fh.write("/* captured with duckstation-regtest -psxtrace */\nint x;\n")
+            fh.write("/* captured with pcsx-redux */\nint x;\n")
         git(self.root, "add", "clean.c")
         git(self.root, "commit", "-q", "-m", "init")
 

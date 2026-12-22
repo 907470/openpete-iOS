@@ -1,38 +1,22 @@
-# DuckStation as the openpete PSX oracle
+# The openpete PSX oracle
 
-The oracle is the gate that decides whether a change lands: a
-DuckStation capture of Spyro 1 running on a real Sony SCPH1001 BIOS is the
+The oracle is the gate that decides whether a change lands: a capture of
+Spyro 1 in a reference emulator running a real Sony SCPH1001 BIOS is the
 project's proxy for hardware, and openpete must reproduce its
 gameplay-state hashes tick for tick. This document covers both halves - the
-capture side (DuckStation with the psxtrace series) and the verify side
+capture side (the reference emulator with the psxtrace recorders) and the verify side
 (`tests/harness/check_psx_oracle.sh`).
 
-## Why DuckStation
+## The reference build
 
-DuckStation replaced PCSX-Redux as the capture emulator for two reasons.
-
-1. Game compatibility. PCSX-Redux's GPU emulation stops on Spyro 1's
-   cyclorama renderer (`func_8004EBA8`, about 120 VBLs in): the GPU
-   thread stalls on a `DR_ENV` linked-list packet it cannot decode, VSync
-   IRQs stop, and the capture wedges. DuckStation runs the same code
-   headless at several thousand VBLs per second.
-2. BIOS. DuckStation runs Sony SCPH1001; the PCSX-Redux setup ran OpenBIOS,
-   an open-source reimplementation with its own bug-compatibility
-   differences. The north star is byte-identity with hardware, so
-   the retail BIOS is the correct reference.
-
-## The series
-
-DuckStation is a submodule at `third_party/duckstation` that pins upstream
-`https://github.com/stenzek/duckstation.git` at `e4c55ad0283f`, licensed
-CC BY-NC-ND 4.0. That licence does not permit sharing adapted material, so
-openpete's changes to DuckStation are not distributed and no golden can be
-captured from this revision of openpete. The sections below that describe a
-capture need a DuckStation build with those changes, which:
+The reference emulator runs Sony's SCPH1001 BIOS headless. It is not part of
+this repository, and no golden can be captured from this revision of
+openpete. The sections below that describe a capture need a build of it
+which:
 
 1. Makes the EGL context available on every Linux build, which a
    surfaceless headless build needs.
-2. Adds the psxtrace capture module to `duckstation-regtest` plus its CLI
+2. Adds the psxtrace capture module to its test binary plus its CLI
    flags - `-psxtrace PATH`, `-psxtrace-anchor-pc HEX`
    (default `0x8001ED5C`, Spyro 1 GamestateDraw), `-psxtrace-anchor-hit N`
    (default 1), `-psxtrace-frames N` (0 = bound by `-frames`), and
@@ -43,23 +27,15 @@ capture need a DuckStation build with those changes, which:
 3. Makes NTSC lines alternate 3413 and 3412 GPU ticks and PAL lines 3405
    (Known artefacts).
 
-`third_party/duckstation-patches/applied-head.txt` names the commit of the
-build that captured the existing goldens. DuckStation's build stamps that
-commit into the binary, so every trace header carries it.
+`tests/harness/reference-head.txt` names the commit of the build that
+captured the existing goldens. The build stamps that commit into the binary,
+so every trace header carries it.
 
-openpete text names DuckStation as a tool (its
-binary, the flags openpete passes, the recorders the series adds, the data
-they record) and never by its internals: no upstream source path or line,
-no upstream symbol, no account of how it computes a value. A behaviour of
-the reference is stated as a measurement with its instrument.
-`scripts/fences/provenance_census.py` refuses a staged line (pre-commit)
-or tracked line (the `openpete_provenance_census` build target) carrying a
-listed internal name, or an emulator's name beside an upstream source form,
-outside its allow-list rows.
-
-`duckstation-regtest` is upstream's headless regression-test target. Its
-default settings are already what the oracle needs: software GPU renderer,
-no audio output, and a non-persistent memory card.
+openpete text states a behaviour of the reference as a measurement with its
+instrument. `scripts/fences/provenance_census.py` refuses a staged line
+(pre-commit) or tracked line (the `openpete_provenance_census` build target)
+carrying a listed internal name of another emulator, or an emulator's name
+beside an upstream source form, outside its allow-list rows.
 
 ### Capture mechanism
 
@@ -94,7 +70,7 @@ scratch immediately before each capture.
 Two hashes travel in the trace header (flag bits 2 and 3, each a block
 after the names blob): the FNV-1a-64 of the regions file, which the
 generator also emits as `OPENPETE_STATE_REGIONS_TABLE_HASH`, and the git
-hash of the capturing DuckStation build. `openpete_psxtrace_open` refuses
+hash of the capturing reference build. `openpete_psxtrace_open` refuses
 a golden with no table hash, one whose table hash differs from the
 registered table ("manifest differs from capture": an edited
 start/length/mask under a stable name would otherwise fail at record 0
@@ -156,7 +132,7 @@ return and three later queries at 2315778078); the recorders add the
 ticks the CPU has run since, and the same rows read 2315787079, 2315787088,
 2315787208 and 2315789070. A tick divided by 768 is an SPU sample.
 
-`--vblpos` (capture script; DuckStation `-psxtrace-vblpos SPANS
+`--vblpos` (capture script; the reference's `-psxtrace-vblpos SPANS
 -psxtrace-vblpos-skip LIST`) writes `<trace>.vblpos`: one row per VBLANK
 interrupt the CPU takes while no waited VSync call (mode >= 0) is pending
 on the VSync recorder's stack, so it needs `--vsync-pc`. Columns:
@@ -219,7 +195,7 @@ Spyro 1, record 1555: `83 1555 4092 nested 0x8005DCF8 0x8005DBC4 21
 inside a `VSync(-1)` query; delivered at the first entry of
 `0x80058CC0`).
 
-`--spuq KIND:HEX` (repeatable; DuckStation `-psxtrace-spuq`) writes
+`--spuq KIND:HEX` (repeatable; the reference's `-psxtrace-spuq`) writes
 `<trace>.spuq`: one row per libspu call that reads or moves voice
 envelope state, at the entry KIND names (`setkey` SpuSetKey,
 `keystatus` SpuGetKeyStatus, `allkeys` SpuGetAllKeysStatus, `voiceattr`
@@ -245,7 +221,7 @@ interpolation fraction). A streaming ring refill is placed against the
 head of the voice that plays the ring. The header and the trailer name
 the kind only when it is armed.
 
-`--spureg KIND:HEX` (repeatable; DuckStation `-psxtrace-spureg`) writes
+`--spureg KIND:HEX` (repeatable; the reference's `-psxtrace-spureg`) writes
 `<trace>.spureg`: one row per execution of the libspu instruction at HEX
 that accesses an SPU register, `kon` a store to the key-on register
 (0x1F801D88 or 0x1F801D8A), `pitch` a store to a voice's sample rate
@@ -327,7 +303,7 @@ is a schedule failure: `hard fail: schedule` with the record. The gate
 script refuses a run whose consumption summary is missing or failed.
 `OPENPETE_SCHED_LOG=path` writes every consumed row with openpete's hit.
 
-`--psxtrace-verify` refuses a VBL-stamped golden (every DuckStation-fork
+`--psxtrace-verify` refuses a VBL-stamped golden (every reference
 capture) when `.vsync`, `.loads` or `.srand` does not load beside it,
 naming the golden and each missing sidecar; unscheduled, the replay
 diverges at the first load. `OPENPETE_PSXTRACE_UNSCHEDULED=1` verifies
@@ -417,7 +393,7 @@ GTE; a difference in its outputs on equal inputs is a GTE defect.
 ### GTE hash row
 
 Every capture writes `<trace>.gte` (`-psxtrace-gte`, passed by
-`capture_psx_oracle_ds.sh` unconditionally): row k folds the GTE
+`capture_reference_trace.sh` unconditionally): row k folds the GTE
 instructions executed after record k's anchor hit up to record k+1's, so
 the row aligns on the record, not on a VBL count (openpete reaches some
 records one VBL behind the reference). Per instruction the fold takes
@@ -462,7 +438,7 @@ tools.psxtrace_format gte A B`); `OPENPETE_GTE_HASH_POKE=REC:REG:XOR`
 corrupts one register of the first instruction of interval REC in the
 fold only, the negative control, which must fail at REC.
 
-Diagnosis of a mismatching record: `capture_psx_oracle_ds.sh --out
+Diagnosis of a mismatching record: `capture_reference_trace.sh --out
 <scratch> --frames <rec+2> --gte-dump REC-REC` writes the reference's
 instructions of that record to `<out>.gtedump`, and
 `OPENPETE_GTE_HASH_DUMP=REC-REC:PATH` writes openpete's in the same
@@ -473,22 +449,22 @@ first differing instruction register by register.
 ### Build provenance
 
 A golden is reproducible only from the head recorded in
-`third_party/duckstation-patches/applied-head.txt`.
-`scripts/capture_psx_oracle_ds.sh` refuses when the binary's build stamp
-differs from the DuckStation checkout's HEAD, when that HEAD is not the
-recorded head, or when the DuckStation worktree is dirty (the stamp cannot
+`tests/harness/reference-head.txt`.
+`scripts/capture_reference_trace.sh` refuses when the binary's build stamp
+differs from the reference checkout's HEAD, when that HEAD is not the
+recorded head, or when the reference worktree is dirty (the stamp cannot
 see dirtiness: `git describe --dirty` finds no tag in the checkout). The
 gate refuses a golden whose build hash differs from the recorded head
 unless `OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason>` names why.
 
 ## Setup
 
-`scripts/setup_duckstation.sh` and `scripts/capture_psx_oracle_ds.sh`
-refuse: the capture needs changes to DuckStation that are not distributed.
+`scripts/setup_reference.sh` and `scripts/capture_reference_trace.sh`
+refuse: the reference build is not part of this repository.
 
 ## Capturing a golden
 
-A golden is not committed. It is a function of the disc, the applied DuckStation
+A golden is not committed. It is a function of the disc, the reference
 head, the region manifest and the recipe, and two captures from the
 same inputs are byte-identical (trace and every sidecar), so a checkout
 generates its own: `tests/golden/*/psxtrace-*` is ignored by git, and the
@@ -498,9 +474,9 @@ record count, disc, manifest, anchor, the recorder options, and the
 openpete flags the gate run adds):
 
 ```sh
-scripts/capture_psx_oracle_ds.sh --game spyro-1
-scripts/capture_psx_oracle_ds.sh --game spyro-2
-scripts/capture_psx_oracle_ds.sh --game spyro-3
+scripts/capture_reference_trace.sh --game spyro-1
+scripts/capture_reference_trace.sh --game spyro-2
+scripts/capture_reference_trace.sh --game spyro-3
 ```
 
 Options on the command line override the recipe's; `--recipe PATH` (with
@@ -522,7 +498,7 @@ writes a missing fixture with it before a capture or a run. Without
 `--game`, `--out`, `--disc` and `--manifest` (or `OPENPETE_DISC`,
 `OPENPETE_REGIONS_MANIFEST`) name the inputs directly.
 
-`--frames` is the number of records (anchor hits) to capture. DuckStation's
+`--frames` is the number of records (anchor hits) to capture. The reference's
 own `-frames` counts presentation frames, so the script passes
 `1000 + 4 × --frames` as the runtime cap: the pre-title splash logos run
 four VBLs per tick, while the attract demo itself is 1:1.
@@ -540,9 +516,9 @@ and prints `tools.psxtrace_format info` on it.
 A reference that must reach a state past the menus (a cutscene after
 starting a new game) cannot replay a per-VBL input log recorded under
 openpete's load timing: under the drive's load times the presses land in
-another state. `--pad-script PATH` (DuckStation `-pad-script`) drives the
+another state. `--pad-script PATH` (the reference's `-pad-script`) drives the
 port 1 controller from steps that wait on guest RAM, advanced once per
-VBL (DuckStation's frame counter, the `vbl` column of every sidecar)
+VBL (the reference's frame counter, the `vbl` column of every sidecar)
 before the VBL's emulation:
 
 | step | effect |
@@ -592,7 +568,7 @@ the record-215 divergence is a hard failure in a strict region, which no
 [ratchet](#event-ratchet) list expresses:
 
 ```sh
-scripts/capture_psx_oracle_ds.sh --game spyro-2 --recipe games/spyro-2/oracle-cutscene-intro.conf
+scripts/capture_reference_trace.sh --game spyro-2 --recipe games/spyro-2/oracle-cutscene-intro.conf
 OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1 \
   tests/harness/check_psx_oracle.sh --game spyro-2 --recipe games/spyro-2/oracle-cutscene-intro.conf
 ```
@@ -620,11 +596,11 @@ the set on which both of openpete's stick responses, `linear` and
    consume-keyed).
 2. `tools/livepad.py phys` turns each recorded stick byte back into the
    stream value that produced it.
-3. DuckStation plays those rows with `--bk2-phys` (regtest `-bk2-phys`):
-   each axis value goes through DuckStation's live input path
+3. The reference emulator plays those rows with `--bk2-phys` (its `-bk2-phys`):
+   each axis value goes through the reference's live input path
    at its default settings, keyed on the game's pad-ring consumer one VBL
    early.
-   `--words HEX:3` (regtest `-psxtrace-words`) records Spyro's position at
+   `--words HEX:3` (its `-psxtrace-words`) records Spyro's position at
    every record.
 4. openpete replays the recorded bytes against that capture on the clock
    row with every divergent region logged, and writes Spyro's position at
@@ -636,22 +612,22 @@ run unless `games/G/livepad-exclusions.txt` lists it with a record range
 and its reason (every listed exclusion is printed on each run; one no
 divergence matched is reported stale); a GTE hash mismatch fails it. Zero
 stream events delivered, zero delivered inside a VBL, zero recorded rows
-with the left stick off centre, zero rows DuckStation applied off centre
-or zero records compared is VACUOUS (exit 3). The DuckStation side reads
+with the left stick off centre, zero rows the reference emulator applied off centre
+or zero records compared is VACUOUS (exit 3). The reference side reads
 the rows openpete's guest consumed, so the harness tests what each
 emulator makes of the same stick and button state, not the VBL at which a
 live sample is latched. `--mapping` selects openpete's `--stick-response`:
 `console` (openpete's default, and the harness's) is the response
-measured from DuckStation's live input path, `linear` the negative
+measured from the reference's live input path, `linear` the negative
 control, which diverges. The
 rows are `ctest -L livepad` (labelled `slow`); each skips (64) on a build
 without `--stick-response` or a reference binary without `-bk2-phys`.
-`OPENPETE_DS_DIR` points the harness and `scripts/capture_psx_oracle_ds.sh`
-at another DuckStation checkout.
+`OPENPETE_REFERENCE_DIR` points the harness and `scripts/capture_reference_trace.sh`
+at another reference checkout.
 
 The console response is specified by a measurement,
 `tests/unit/data/stick-response/console.runs`: for every SDL axis
-value, the byte the game reads when DuckStation's test binary delivers it
+value, the byte the game reads when the reference delivers it
 through `-bk2-phys` at its default settings. `tools/stick_response_measure.py
 WORKDIR` regenerates it (about 15 minutes): Spyro 1 boots under sweep movies
 that hold each axis value for two VBLs and carry the value's position in
@@ -662,11 +638,11 @@ descending, each value followed by the centre) must each cover all 65536
 values on all four axes with one table, and the table must be monotonic.
 The header records the applied head and the centre byte an axis reads from
 power-on. The name `console` states the intended feel; the response is
-DuckStation's at its default settings with a modern controller, and no
+the reference's at its default settings with a modern controller, and no
 DualShock has been measured against it.
 
 Re-blessing a golden (deleting it so the gate recaptures it under a new
-DuckStation head, manifest or recipe) is only legal for an intentional
+reference head, manifest or recipe) is only legal for an intentional
 gameplay-behaviour change, after reviewing the diff. A golden is
 never blind-overwritten to make a red gate go green.
 
@@ -686,7 +662,7 @@ golden path, the disc (`OPENPETE_DISC` overrides), the binary
 `OPENPETE_BIN` overrides) and the flags the run adds before the caller's
 (Spyro 3: `--no-card`). A missing default golden is captured first, which
 takes about fifteen minutes for 20000 records; the script exits 64 when
-DuckStation is not built. An explicit trace path is never captured.
+the reference is not built. An explicit trace path is never captured.
 `OPENPETE_ORACLE_WINDOWED=1` is the windowed row (ctest
 `psx_oracle_windowed`, Spyro 1): the same golden verified with the native
 renderer drawing into a real window under llvmpipe (`VK_ICD_FILENAMES`
@@ -851,12 +827,12 @@ the trace, the script passes them as `--seed-ram`, `--seed-cpu`, and
 `--bk2`, aligning openpete's start state and controller input to the
 oracle's. Those artifacts come from the PCSX-Redux capture path
 (`scripts/capture_psx_oracle.sh`, a two-stage Lua capture). The shipped
-DuckStation golden has none: it is captured from power-on and openpete
+reference golden has none: it is captured from power-on and openpete
 replays the same boot.
 
 ### CD read recorder
 
-`capture_psx_oracle_ds.sh --cd-read-pc HEX --cd-read-cb-slot HEX` (the
+`capture_reference_trace.sh --cd-read-pc HEX --cd-read-cb-slot HEX` (the
 game's `CdRead` entry from `psyq.toml`, and `recomp.conf`'s
 `CD_READ_CB_ADDR`, the guest word libcd's `CdReadCallback` stores the
 game's handler in) writes `<trace>.loads`: one line per read with the
@@ -1085,16 +1061,16 @@ tripwire for that audit.
 ## Known artefacts
 
 - Mesa GL TLS-destructor SIGABRT on shutdown. On WSL2 with llvmpipe,
-  DuckStation's software-renderer path aborts inside `swrast_dri.so` during
-  pthread thread-local-storage cleanup, after the regtest has logged
+  the reference's software-renderer path aborts inside `swrast_dri.so` during
+  pthread thread-local-storage cleanup, after the reference has logged
   `Exiting with success.` and the trace file has been finalised.
-  `capture_psx_oracle_ds.sh` runs the capture under a wrapper `sh` that
+  `capture_reference_trace.sh` runs the capture under a wrapper `sh` that
   swallows the abort, and sets `ulimit -c 0`. It does not reproduce on
   systems with a hardware GL stack.
 - Screenshots are black in the headless software path. PSX render
   output reaches VRAM, but the GL present step on llvmpipe does not capture
   it. The oracle hashes RAM, not VRAM, so this does not affect it; it would
-  need fixing before regtest could drive visual regression tests.
+  need fixing before the reference could drive visual regression tests.
 
 - The NTSC line is 227.5 colour-subcarrier cycles, 3412.5 GPU ticks, the
   period `core/include/openpete_time.h` encodes (2250000/37609 Hz). The
