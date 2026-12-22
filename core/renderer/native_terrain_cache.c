@@ -10,6 +10,7 @@
 #include "openpete_time.h"            /* op_now: the growth event timings */
 #include "openpete_tile_census.h"     /* tc_tri_in_view: the near-cut census's view test */
 #include "openpete_profile.h"         /* OP_PROF_SCOPE: the device service's parts */
+#include <SDL3/SDL.h>                 /* the neighbour table's publish lock */
 
 #include <math.h>
 #include <stdatomic.h>
@@ -357,6 +358,17 @@ static struct {
     float       (*hd_tmp)[16];        /* the copy buffer, hd_cap entries      */
     rhi_buffer   *hd_old[4];
     uint64_t      hd_old_serial[4];
+    /* The texel filter's neighbour table at set 4 binding 2 (tc_nbr_flush):
+     * one buffer per publish, sized to it; nbr_old holds the replaced ones
+     * until their frames retire. NULL until a filter publishes a table:
+     * binding 2 then shows 16 bytes of hd_buf, which the shaders read as
+     * no table. */
+    rhi_buffer   *nbr_buf;
+    uint32_t      nbr_bytes;          /* bytes nbr_buf holds                  */
+    uint32_t      nbr_w_gen;          /* the publish generation it holds      */
+    int           nbr_old_n;          /* replaced buffers not yet destroyed   */
+    rhi_buffer   *nbr_old[4];
+    uint64_t      nbr_old_serial[4];
     _Atomic(tc_store *) prev_live;    /* previous-tick store (set 2, binding 1):
                                        * corner records and colour tables     */
     uint32_t      shadow_cap;         /* units prev_shadow holds (>= prev_cap) */
@@ -857,6 +869,131 @@ static void tc_store_free(rhi_device *dev, tc_store *st)
  * was last bound RHI_FRAMES_IN_FLIGHT frames ago (one write per frame). */
 #define TC_HD_SLICES (RHI_FRAMES_IN_FLIGHT + 1)
 _Static_assert(TC_HD_SLICES <= 4, "terrain-cache fold table: hd_slice_serial holds 4 slices");
+/* The neighbour table's published copy (openpete_tercache_nbr_publish):
+ * its words and word count, and its generation (0 none published). */
+static const op_lock_cap_t s_nbr_lock;
+static SDL_Mutex *s_nbr_mx;
+static atomic_int s_nbr_once;
+static uint32_t *s_nbr_words OP_GUARDED_BY_CAP(s_nbr_lock);
+static uint32_t s_nbr_nwords OP_GUARDED_BY_CAP(s_nbr_lock);
+static _Atomic(uint32_t) s_nbr_gen;   /* thread-roles: stepped by the publishing sim thread, read by the device thread */
+
+/** @brief Lock the neighbour table's published copy, creating its mutex on first use from any thread. */
+static void tc_nbr_lock(void) OP_ACQUIRE_CAP(s_nbr_lock) OP_NO_THREAD_SAFETY_ANALYSIS
+{
+    if (atomic_load_explicit(&s_nbr_once, memory_order_acquire) != 2) {
+        if (atomic_compare_exchange_strong(&s_nbr_once, &(int){0}, 1)) {
+            s_nbr_mx = SDL_CreateMutex();
+            atomic_store_explicit(&s_nbr_once, 2, memory_order_release);
+        } else {
+            while (atomic_load_explicit(&s_nbr_once, memory_order_acquire) != 2) SDL_Delay(0);
+        }
+    }
+    SDL_LockMutex(s_nbr_mx);
+}
+
+/** @brief Release the lock tc_nbr_lock takes. */
+static void tc_nbr_unlock(void) OP_RELEASE_CAP(s_nbr_lock) OP_NO_THREAD_SAFETY_ANALYSIS { SDL_UnlockMutex(s_nbr_mx); }
+
+/** @brief Return the neighbour-table mode under a filter, from the harness variable OPENPETE_TEXFILTER_NBR, read at the first call and latched.
+ *
+ * Unset: the in-face and the face-border resolves (OPTC_NBR_MODE_REC |
+ * OPTC_NBR_MODE_FACE). 0: off, no table. 1: the in-face resolve. 2: both.
+ * t: the table with every resolve off (OPTC_NBR_MODE_TABLE).
+ * @return OPTC_NBR_MODE_* bits. */
+static uint32_t tc_nbr_env(void)
+{
+    static _Atomic(int) s_mode = -1;   /* thread-roles: latched once; any thread reads it */
+    int v = s_mode;
+    if (v < 0) {
+        const char *e = op_envrow_get("OPENPETE_TEXFILTER_NBR");
+        v = (int)(OPTC_NBR_MODE_REC | OPTC_NBR_MODE_FACE);
+        if (e && strcmp(e, "0") == 0) v = 0;
+        else if (e && strcmp(e, "1") == 0) v = (int)OPTC_NBR_MODE_REC;
+        else if (e && strcmp(e, "t") == 0) v = (int)OPTC_NBR_MODE_TABLE;
+        if (e) fprintf(stderr, "[tercache] neighbour table mode %d (OPENPETE_TEXFILTER_NBR=%s)\n", v, e);
+        s_mode = v;
+    }
+    return (uint32_t)v;
+}
+
+uint32_t openpete_tercache_nbr_mode(void)
+{
+    return rhi_tex_filter() != RHI_TEX_FILTER_NEAREST ? tc_nbr_env() : 0u;
+}
+
+void openpete_tercache_nbr_publish(const uint32_t *words, uint32_t n)
+{
+    if (!openpete_tercache_nbr_mode() || !words || n < OPTC_NBR_HEAD_WORDS) return;
+    uint32_t *w = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
+    if (!w) return;
+    memcpy(w, words, (size_t)n * sizeof(uint32_t));
+    tc_nbr_lock();
+    uint32_t *old = s_nbr_words;
+    s_nbr_words = w;
+    s_nbr_nwords = n;
+    atomic_fetch_add_explicit(&s_nbr_gen, 1u, memory_order_release);
+    tc_nbr_unlock();
+    free(old);
+}
+
+/** @brief Destroy the replaced neighbour-table buffers whose frames retired, or every one at shutdown.
+ * @param fs The frame serial; UINT64_MAX destroys every one. */
+static void tc_nbr_retire(uint64_t fs)
+{
+    for (int i = 0; i < 4; i++)
+        if (s_tc.nbr_old[i] && (fs == UINT64_MAX || s_tc.nbr_old_serial[i] + RHI_FRAMES_IN_FLIGHT <= fs)) {
+            rhi_destroy_buffer(s_tc.dev, s_tc.nbr_old[i]);
+            s_tc.nbr_old[i] = NULL;
+            s_tc.nbr_old_n--;
+        }
+}
+
+/** @brief Bring set 4 binding 2 up to the last published neighbour table; once per frame, inside it.
+ *
+ * A generation that moved since the bound buffer was written takes the
+ * published words out under the lock (the generation read with them), and
+ * outside it a new buffer of their size, written in place, which draws
+ * bind from now on; the replaced buffer is destroyed once its frames
+ * retire. A publish meanwhile installs new words and a new generation, so
+ * the next frame takes those; otherwise the words go back, so a cache
+ * brought up again uploads them. Without a publish (every run at nearest)
+ * this is one atomic load and a compare. A failed allocation, or a
+ * replaced-buffer list with no free entry, keeps the bound buffer and
+ * retries at the next frame.
+ * @param fs The frame serial. */
+static void tc_nbr_flush(uint64_t fs)
+{
+    if (s_tc.nbr_old_n) tc_nbr_retire(fs);
+    if (atomic_load_explicit(&s_nbr_gen, memory_order_acquire) == s_tc.nbr_w_gen) return;
+    int k = -1;
+    for (int i = 0; i < 4 && s_tc.nbr_buf; i++) if (!s_tc.nbr_old[i]) { k = i; break; }
+    if (s_tc.nbr_buf && k < 0) return;
+    tc_nbr_lock();
+    const uint32_t g = atomic_load_explicit(&s_nbr_gen, memory_order_acquire);
+    uint32_t *words = s_nbr_words;
+    const uint32_t bytes = s_nbr_nwords * (uint32_t)sizeof(uint32_t);
+    s_nbr_words = NULL;
+    s_nbr_nwords = 0;
+    tc_nbr_unlock();
+    rhi_buffer *b = words && bytes ? rhi_create_storage_buffer_device(s_tc.dev, bytes) : NULL;
+    if (b) rhi_update_buffer_range(b, words, 0, bytes);
+    tc_nbr_lock();
+    const int keep = !s_nbr_words;
+    if (keep) { s_nbr_words = words; s_nbr_nwords = bytes / (uint32_t)sizeof(uint32_t); }
+    tc_nbr_unlock();
+    if (!keep) free(words);
+    if (!b) return;
+    if (s_tc.nbr_buf) {
+        s_tc.nbr_old[k] = s_tc.nbr_buf;
+        s_tc.nbr_old_serial[k] = rhi_frame_serial(s_tc.dev);
+        s_tc.nbr_old_n++;
+    }
+    s_tc.nbr_buf = b;
+    s_tc.nbr_bytes = bytes;
+    s_tc.nbr_w_gen = g;
+}
+
 /* The fold table's first capacity in entries; it doubles to fit. */
 #define TC_HD_CAP0 512u
 /* Bytes per fold entry: 4 vec4. */
@@ -955,7 +1092,7 @@ static void tc_hd_write(uint64_t fs, int32_t n, uint32_t gen, uint32_t ep)
     s_tc.hd_avail = got;
 }
 
-/** @brief Bring the bound fold table slice up to the selected state's entries; once per frame, inside it.
+/** @brief Bring the bound fold table slice, and the neighbour table (tc_nbr_flush), up to the selected state's entries; once per frame, inside it.
  *
  * Destroys replaced buffers whose frames retired. When the state's
  * generation, count or the fold epoch moved since the slice was written,
@@ -968,6 +1105,7 @@ static void tc_hd_write(uint64_t fs, int32_t n, uint32_t gen, uint32_t ep)
 static int tc_hd_flush(uint64_t fs)
 {
     tc_hd_retire(fs);
+    tc_nbr_flush(fs);
     const int32_t n = s_tc.sel.hd_n > 0 ? s_tc.sel.hd_n : 0;
     const uint32_t gen = s_tc.sel.hd_gen, ep = openpete_native_hdfold_epoch();
     if (n != s_tc.hd_w_n || gen != s_tc.hd_w_gen || ep != s_tc.hd_w_epoch) {
@@ -1181,10 +1319,10 @@ static const char *const k_tc_twin[5][2] = {
 
 /** @brief Report whether texel census v cannot draw, with a log line when refused: the control vertex stages are selected, or a census vertex stage is missing from the build.
  *
- * Only the censuses that read the tile word (1 to 3) need the census
+ * Only the censuses that read the tile word (1 to 3, 5 to 8) need the census
  * vertex stages; the coverage view (4, terrain_cutview.frag) draws with the
  * stock ones and is never refused.
- * @param v The census OPENPETE_TERRAIN_TEXCENSUS selects, 1 to 4.
+ * @param v The census OPENPETE_TERRAIN_TEXCENSUS selects, 1 to 8.
  * @return true when refused. */
 static bool tc_texcensus_refused(int v)
 {
@@ -1208,18 +1346,24 @@ static bool tc_texcensus_refused(int v)
  * A harness variable: 1 the census (terrain_texcensus*.frag), 2 its
  * positive control (terrain_texcensus_ctl*.frag), 3 the out-of-block
  * detail (terrain_texcensus_oob*.frag), 4 the coverage view
- * (terrain_cutview*.frag: texel and blend class per pixel), anything else
- * 0, off. Refused, 0 with one log line, where the census vertex stages
- * cannot draw it (tc_texcensus_refused): the pipelines keep their stock
- * stages. The latch makes the line print once.
- * @return 0 to 4. */
+ * (terrain_cutview*.frag: texel and blend class per pixel), 5 the
+ * neighbour census (terrain_texcensus_nbr*.frag: the face's record,
+ * quadrant and face fold, the neighbour taps by class), 6 the same with
+ * blended faces discarded (the opaque layer beneath them), 7 the
+ * neighbour coverage census (terrain_texcensus_nbr_why*.frag: why a face
+ * has no neighbour form), 8 the neighbour census with fragments that read
+ * no neighbour discarded (terrain_texcensus_nbr_rd*.frag: the last layer
+ * drawn that read), anything else 0, off. Refused, 0 with one log line,
+ * where the census vertex stages cannot draw it (tc_texcensus_refused): the
+ * pipelines keep their stock stages. The latch makes the line print once.
+ * @return 0 to 8. */
 static int tc_texcensus(void)
 {
     static _Atomic int s_mode = -1;   /* thread-roles: latched once; any pipeline-creating thread reads it */
     int v = s_mode;
     if (v < 0) {
         const char *e = op_envrow_get("OPENPETE_TERRAIN_TEXCENSUS");
-        v = (e && e[0] >= '1' && e[0] <= '4' && e[1] == '\0') ? e[0] - '0' : 0;
+        v = (e && e[0] >= '1' && e[0] <= '8' && e[1] == '\0') ? e[0] - '0' : 0;
         if (v > 0 && tc_texcensus_refused(v)) v = 0;
         s_mode = v;
     }
@@ -1228,7 +1372,7 @@ static int tc_texcensus(void)
 
 /** @brief Swap a census pipeline's stock terrain vertex stage for its TERRAIN_TEX_CARRIER twin (k_tc_twin).
  *
- * The censuses 1 to 3 read the tile word at nearest too. The twin has no
+ * The censuses 1 to 3 and 5 to 8 read the tile word at nearest too. The twin has no
  * whole-create stage, so the pipeline compiles from it. A stage with no
  * twin cannot carry the word: the swap is refused, with one log line per
  * run, and the caller draws that pipeline stock.
@@ -1256,7 +1400,7 @@ static bool tc_census_vert(rhi_pipeline_desc *dd)
  * stage terrain.frag, with or without the fold data) takes, with blending
  * off, terrain_faceid.frag under OPENPETE_TERRAIN_FACEID, else the census
  * or coverage stage under OPENPETE_TERRAIN_TEXCENSUS (tc_texcensus), its fold form
- * matching, a census (1 to 3) with the census vertex stage (tc_census_vert;
+ * matching, a census (1 to 3, 5 to 8) with the census vertex stage (tc_census_vert;
  * a stage without one draws the shipped pipeline); its layout and every
  * other state, and under the face-identity stage or the coverage view its
  * vertex stage, stay the shipped pipeline's.
@@ -1265,11 +1409,15 @@ static bool tc_census_vert(rhi_pipeline_desc *dd)
  * @param out The slot. */
 static void tc_pipe(rhi_device *dev, const rhi_pipeline_desc *d, rhi_pipeline **out)
 {
-    static const char *const k_census[4][2] = {
+    static const char *const k_census[8][2] = {
         { "terrain_texcensus.frag.spv", "terrain_texcensus_nofold.frag.spv" },
         { "terrain_texcensus_ctl.frag.spv", "terrain_texcensus_ctl_nofold.frag.spv" },
         { "terrain_texcensus_oob.frag.spv", "terrain_texcensus_oob_nofold.frag.spv" },
         { "terrain_cutview.frag.spv", "terrain_cutview_nofold.frag.spv" },
+        { "terrain_texcensus_nbr.frag.spv", "terrain_texcensus_nbr_nofold.frag.spv" },
+        { "terrain_texcensus_nbr_opq.frag.spv", "terrain_texcensus_nbr_opq_nofold.frag.spv" },
+        { "terrain_texcensus_nbr_why.frag.spv", "terrain_texcensus_nbr_why_nofold.frag.spv" },
+        { "terrain_texcensus_nbr_rd.frag.spv", "terrain_texcensus_nbr_rd_nofold.frag.spv" },
     };
     rhi_pipeline_desc dd = *d;
     const bool fold = dd.frag_spv && strcmp(dd.frag_spv, TC_FRAG) == 0;
@@ -1281,7 +1429,7 @@ static void tc_pipe(rhi_device *dev, const rhi_pipeline_desc *d, rhi_pipeline **
     } else if (colour && census > 0) {
         dd.frag_spv = k_census[census - 1][fold ? 0 : 1];
         dd.blend = RHI_BLEND_NONE;
-        if (census <= 3 && !tc_census_vert(&dd)) dd = *d;
+        if (census != 4 && !tc_census_vert(&dd)) dd = *d;
     }
     *out = NULL;
     (void)rhi_create_pipeline_slot(dev, &dd, NULL, 0, NULL, 0, (void **)out, NULL);
@@ -1738,6 +1886,10 @@ void openpete_tercache_shutdown(rhi_device *dev)
     tc_destroy_pipes(dev, &s_tc.ps);
     if (s_tc.ubo)             rhi_destroy_ubo(dev, s_tc.ubo);
     tc_hd_free_all(dev);
+    tc_nbr_retire(UINT64_MAX);
+    if (s_tc.nbr_buf) rhi_destroy_buffer(dev, s_tc.nbr_buf);
+    s_tc.nbr_buf = NULL;
+    s_tc.nbr_w_gen = 0;
     tc_store_free(dev, atomic_load_explicit(&s_tc.prev_live, memory_order_relaxed));
     tc_store_free(dev, s_tc.prev_new);
     tc_store_free(dev, s_tc.rz_store);
@@ -4732,7 +4884,9 @@ static void tc_bind_keys(const openpete_tercache_keys *keys)
  * The VRAM page, the key-contest images, the prop key image with the
  * previous-corner record store at set 2, the HD-fold atlas at set 4 (the
  * init-time 1x1 dummy when no fold entry exists: terrain.frag references the
- * set statically and vHd == 0 fragments never sample it), and the two
+ * set statically and vHd == 0 fragments never sample it) beside the fold
+ * entries and the neighbour table (16 bytes of the fold buffer, which the
+ * shaders read as no table, until a filter publishes one), and the two
  * terrain blocks at sets 5/6 - not the contract set 3, whose binding 1 is a
  * mod's own uniform block, and a descriptor set views one buffer per binding.
  * @param vram VRAM texture, or NULL to leave the binding.
@@ -4757,8 +4911,10 @@ static int tc_bind_draw_inputs(rhi_texture *vram, const openpete_tercache_keys *
     }
     rhi_texture *at = openpete_native_hdfold_atlas();
     if (!at) at = s_tc.hd_dummy;
-    if (rhi_bind_texture_storage(s_tc.dev, at, s_tc.hd_buf, s_tc.hd_stride, 4,
-                                 (uint32_t)s_tc.hd_cur * s_tc.hd_stride) != 0) {
+    rhi_buffer *nb = s_tc.nbr_buf ? s_tc.nbr_buf : s_tc.hd_buf;
+    const uint32_t nr = s_tc.nbr_buf ? s_tc.nbr_bytes : 16u;
+    if (rhi_bind_texture_storage2(s_tc.dev, at, s_tc.hd_buf, s_tc.hd_stride, 4,
+                                  (uint32_t)s_tc.hd_cur * s_tc.hd_stride, nb, nr) != 0) {
         atomic_fetch_add_explicit(&s_tc.bind_refusals, 1u, memory_order_relaxed);
         return -1;
     }
@@ -5635,9 +5791,10 @@ static int tc_preview_bind(openpete_tercache_preview_gpu *g, int pipe, int i, co
     if (rhi_bind_texture_storage(g->dev, g->dummy, g->store,
                                  (uint32_t)(OPTC_PREV_REC_WORDS * sizeof(uint32_t)), 2, 0) != 0)
         return -1;
-    /* Set 4's storage is never read: the preview's globals name no fold entry. */
-    if (rhi_bind_texture_storage(g->dev, g->dummy, g->store,
-                                 (uint32_t)(OPTC_PREV_REC_WORDS * sizeof(uint32_t)), 4, 0) != 0)
+    /* Set 4's storage is never read: the preview's globals name no fold
+     * entry, and 16 bytes at binding 2 are read as no neighbour table. */
+    if (rhi_bind_texture_storage2(g->dev, g->dummy, g->store,
+                                  (uint32_t)(OPTC_PREV_REC_WORDS * sizeof(uint32_t)), 4, 0, g->store, 16u) != 0)
         return -1;
     rhi_ubo_bind_at(g->dev, g->b[i].ubo, 5, 0);
     rhi_ubo_bind_at(g->dev, g->b[i].ubo, 6, 1);

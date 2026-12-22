@@ -1640,6 +1640,9 @@ void          rhi_set_moby_truescope(int on);
  * @param filter An RHI_TEX_FILTER_* value; RHI_TEX_FILTER_NEAREST is the
  *               default, and a value out of range selects it. */
 void          rhi_set_tex_filter(int filter);
+/** @brief Return the texel filter rhi_set_tex_filter or the last variant swap selected.
+ * @return An RHI_TEX_FILTER_* value. */
+int           rhi_tex_filter(void);
 /** @brief Report whether a pipeline stage of this .spv name can be loaded: a readable file under OPENPETE_SHADER_DIR or a blob embedded in the binary.
  *
  * Logs nothing; for a caller that refuses a feature whose stage a build
@@ -3284,6 +3287,25 @@ void rhi_bind_depth_sampler(rhi_device *dev, rhi_texture *rt, uint32_t set);
  * @return 0 when bound (or nothing to do outside a frame), -1 when refused. */
 int rhi_bind_texture_storage(rhi_device *dev, rhi_texture *tex, rhi_buffer *store,
                              uint32_t range, uint32_t set, uint32_t offset);
+/** @brief Bind a terrain pipeline's set 4: rhi_bind_texture_storage's image and dynamic storage range, plus a storage buffer at binding 2.
+ *
+ * The set is a three-binding set (the terrain pipelines' set 4 layout)
+ * whose binding 2 is a plain storage buffer spanning @p range2 bytes of
+ * @p store2 from offset 0; it is made at the first bind of its key (the
+ * binding-1 store and range, the binding-2 store and range) and kept on
+ * the texture like a rhi_bind_texture_storage set. With @p store2 NULL it
+ * binds the two-binding set rhi_bind_texture_storage binds.
+ * @param dev Device.
+ * @param tex Image for binding 0.
+ * @param store Storage buffer for binding 1.
+ * @param range Bytes binding 1 spans.
+ * @param set Descriptor set index.
+ * @param offset Dynamic offset of binding 1, in bytes.
+ * @param store2 Storage buffer for binding 2, or NULL.
+ * @param range2 Bytes binding 2 spans.
+ * @return As rhi_bind_texture_storage. */
+int rhi_bind_texture_storage2(rhi_device *dev, rhi_texture *tex, rhi_buffer *store, uint32_t range,
+                              uint32_t set, uint32_t offset, rhi_buffer *store2, uint32_t range2);
 /** @brief Return the device's minimum storage-buffer offset alignment in bytes.
  * @param dev Device.
  * @return The alignment, at least 1. */

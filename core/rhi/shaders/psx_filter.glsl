@@ -46,7 +46,8 @@
  * OP_FILTER_DECODE (terrain_shade.glsl: ter_decode555) and its VRAM image in
  * OP_FILTER_VRAM (u_vram), so the decode is the stage's own; the per-face and
  * per-fragment values op_tap reads (page, CLUT, depth, ladder row, STP class,
- * bound) it writes into op_tap_ctx before op_filter_run.
+ * bound) it writes into op_tap_ctx before op_filter_run, and it defines
+ * op_tap_resolve, the neighbour resolve op_tap tries before the bound.
  *
  * A coverage stage that includes a colour stage's code defines
  * OP_TEX_FILTER_OFF before the include: the constant is then not declared,
@@ -209,25 +210,39 @@ bool op_tap_in_art(ivec2 t)
 }
 #endif
 
+/* The includer's neighbour resolve, defined by the includer
+ * (terrain_shade.glsl): whether page texel t, outside the texels the face
+ * draws, is read from the texture the neighbouring face draws there; page,
+ * clut and bppc are replaced by the neighbour's and tt receives its texel.
+ * A false return leaves the face's own bound to apply. */
+bool op_tap_resolve(ivec2 t, inout ivec2 page, inout ivec2 clut, inout uint bppc, out ivec2 tt);
+
 /* The tap of texel t (page-relative) for the fragment op_tap_ctx describes:
- * t moved by the bound, decoded through the face's depth, CLUT and ladder
- * row; excluded (a = 0, rgb and key 0) when t lies beyond OP_TAP_RADIUS of
- * the texel under p, when the texel is the transparent sentinel, or, on a
- * blended face, when its STP class is not the fragment's. */
+ * t resolved into a neighbour's texture where the includer's op_tap_resolve
+ * resolves it, else moved by the bound, decoded through the depth, CLUT and
+ * ladder row; excluded (a = 0, rgb and key 0) when t lies beyond
+ * OP_TAP_RADIUS of the texel under p, when the texel is the transparent
+ * sentinel, or, on a blended face, when its STP class is not the
+ * fragment's. */
 OpTap op_tap(ivec2 t)
 {
     OpTap r = OpTap(vec3(0.0), 0.0, 0u);
     const ivec2 d = abs(t - op_tap_ctx.centre);
     if (max(d.x, d.y) > OP_TAP_RADIUS) return r;
-    const ivec2 b = op_tap_bound(t);
+    ivec2 page = op_tap_ctx.page, clut = op_tap_ctx.clut;
+    uint bppc = op_tap_ctx.bppc;
+    ivec2 b;
+    const bool nb = op_tap_resolve(t, page, clut, bppc, b);
+    if (!nb) b = op_tap_bound(t);
     uint key;
-    const vec4 c = op_filter_texel(OP_FILTER_VRAM, op_tap_ctx.page, op_tap_ctx.clut, op_tap_ctx.bppc,
+    const vec4 c = op_filter_texel(OP_FILTER_VRAM, page, clut, bppc,
                                    b, op_tap_ctx.lad, op_tap_ctx.lrow, op_tap_ctx.lfrac, key);
 #ifdef OP_TEX_CENSUS
     /* A V wrap over a scrolled tile's ring lands on a periodic copy of the
-     * same row, so only a clamp counts as a move. */
-    op_tap_moved = op_tap_moved || b.x != t.x || (op_tap_ctx.wrap == 0 && b.y != t.y);
-    op_tap_outside = op_tap_outside || (op_tap_ctx.art && !op_tap_in_art(b));
+     * same row, so only a clamp counts as a move; a resolved tap is the
+     * neighbour's own texel. */
+    op_tap_moved = op_tap_moved || (!nb && (b.x != t.x || (op_tap_ctx.wrap == 0 && b.y != t.y)));
+    op_tap_outside = op_tap_outside || (!nb && op_tap_ctx.art && !op_tap_in_art(b));
 #endif
     if (c.a == 0.0) return r;
     if (op_tap_ctx.stp >= 0 && (c.a < 1.0 ? 1 : 0) != op_tap_ctx.stp) {

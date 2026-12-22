@@ -437,6 +437,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:texture_pack.c@F@reg_unlock") /* thread-roles: releases s_reg_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:texture_pack.c@F@dump_lock") /* thread-roles: acquires s_dump_lock through SDL_LockMutex */ \
     ACCESSOR("c:texture_pack.c@F@dump_unlock") /* thread-roles: releases s_dump_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:native_terrain_cache.c@F@tc_nbr_lock") /* thread-roles: acquires s_nbr_lock through SDL_LockMutex */ \
+    ACCESSOR("c:native_terrain_cache.c@F@tc_nbr_unlock") /* thread-roles: releases s_nbr_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:camlock.c@F@mb_lock") /* thread-roles: acquires s_mb_lock through SDL_LockMutex */ \
     ACCESSOR("c:camlock.c@F@mb_unlock") /* thread-roles: releases s_mb_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:freecam.c@F@pose_lock") /* thread-roles: acquires s_pose_lock through SDL_LockMutex */ \

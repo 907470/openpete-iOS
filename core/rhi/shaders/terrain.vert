@@ -386,12 +386,12 @@ layout(constant_id = 4) const bool SLOT_CONTEST = false;
  * configuration, so the driver drops each tint branch from the stage. */
 layout(constant_id = 9) const int TER_TINT = 0;
 /* Spec-constant 10, as psx_filter.glsl: the texel filter (RHI_TEX_FILTER_*).
- * The tile block word (vTexBlock) is read only by a filtered fragment
- * stage, so under nearest the stage neither computes nor writes it
- * (TER_TEX_CARRIER false); kill_vert, whose vertex draws nothing, leaves it
- * unwritten too. The census vertex stages (TERRAIN_TEX_CARRIER,
- * native_terrain_cache.c tc_pipe) write it under every filter: the texel
- * censuses read it at nearest. */
+ * The tile block word (vTexBlock) and the neighbour word (vNbr) are read
+ * only by a filtered fragment stage, so under nearest the stage neither
+ * computes nor writes them (TER_TEX_CARRIER false); kill_vert, whose
+ * vertex draws nothing, leaves them unwritten too. The census vertex
+ * stages (TERRAIN_TEX_CARRIER, native_terrain_cache.c tc_pipe) write them
+ * under every filter: the texel censuses read them at nearest. */
 layout(constant_id = 10) const int TER_TEX_FILTER = 0;
 #ifdef TERRAIN_TEX_CARRIER
 const bool TER_TEX_CARRIER = true;
@@ -445,6 +445,7 @@ layout(location = 4, component = 0) flat out uint  vHd;    /* HD-fold: entry id 
 layout(location = 4, component = 1) flat out uint  vRim;   /* 1 + accepting plane of an inner rim discarded
                                                             * per fragment (terrain.frag); 0 = not rim */
 layout(location = 4, component = 2) flat out uint  vTexBlock; /* texture block word (tex_block_word) */
+layout(location = 4, component = 3) flat out uint  vNbr;      /* neighbour word (nbr_word) */
 #endif
 #ifdef TERRAIN_OUT_FOLD
 layout(location = 5, component = 0)      out vec3  vKd;    /* fold position D x vQ                 */
@@ -1373,6 +1374,73 @@ uint tex_block_word(uint mat0, vec2 uv, uint sbase, bool scr, bool hq, float dv)
     uint dq = uint(int(round(dv * 256.0))) & 0xFFFFu;
     return ub | (vb << 3) | ((sbase & 63u) << 6) | (cls << 12) | 0x8000u | (dq << 16);
 }
+
+#ifdef TERRAIN_OUT_SHADE
+/* The texel filter's neighbour table at set 4 binding 2
+ * (openpete_terrain_cache.h OPTC_NBR_*), read for its face slots only
+ * under a filter or a census (TER_TEX_CARRIER). */
+layout(std430, set = 4, binding = 2) readonly buffer NbrTable { uvec4 nbr_w[]; };
+
+/* The face slot word of the face whose world corners (x4 fixed, i0..i3,
+ * i3 == i2 on a triangle) are c, or 0: the slot keyed by two hashes of the
+ * twelve coordinates (terrain.c tnbr_face_key), probed linearly from key a
+ * up to the table's probe bound. 0 without a table, without face slots, or
+ * when the table's mode names neither the face-border resolve nor the
+ * table-only control. */
+uint nbr_face(ivec3 c[4])
+{
+    if (nbr_w.length() < 2 + 128 * 4) return 0u;
+    const uvec4 h = nbr_w[0];
+    if (h.x != 0x4E425232u || h.w != ~0x4E425232u || (h.y & 10u) == 0u) return 0u;
+    const uvec4 h1 = nbr_w[1];
+    const uint ns = h1.x;
+    if (ns == 0u || nbr_w.length() < 2 + 128 * 4 + int(ns)) return 0u;
+    uint ha = 2166136261u, hb = 0x9E3779B9u;
+    for (int k = 0; k < 4; k++)
+        for (int a = 0; a < 3; a++) {
+            const uint v = uint(c[k][a]);
+            ha = (ha ^ v) * 16777619u;
+            hb ^= v + 0x7F4A7C15u + (hb << 6) + (hb >> 2);
+        }
+    ha ^= ha >> 16; ha *= 0x85EBCA6Bu; ha ^= ha >> 13; ha *= 0xC2B2AE35u; ha ^= ha >> 16;
+    hb |= 1u;
+    const uint np = min(h1.y, 64u);
+    for (uint i = 0u; i < np; i++) {
+        const uvec4 e = nbr_w[2 + 128 * 4 + int((ha + i) & (ns - 1u))];
+        if (e.y == 0u) return 0u;
+        if (e.x == ha && e.y == hb) return e.z;
+    }
+    return 0u;
+}
+
+/* The texel filter's neighbour word (terrain_shade.glsl op_nbr_setup):
+ * bits 0-1 the form (0 none, 1 a flat tile of a native textured face, 2 an
+ * HQ 2x2 quadrant of a native textured quad), 2-8 the HQ record id, 9-10
+ * the quadrant (flat: bit 9 the near half), 11-14 the face slot's
+ * continuation bits for the drawn form and half (quadrant: the face's top,
+ * right, bottom, left edge continue the record in the same frame; flat:
+ * the tile's U min, U max, V min, V max side continues the tile), 15 a
+ * slot was found. nearh: the drawn LOD half is the near one; c: the face's
+ * world corners. */
+uint nbr_word(uint f16, uint ff, bool hqv, bool cellv, bool quad, bool lp, uint mat0, int subq, bool nearh,
+              ivec3 c[4])
+{
+    if (lp || cellv || (ff & FF_BORROWED) != 0u || (mat0 & (1u << 23)) == 0u || (f16 & 0x1000u) == 0u)
+        return 0u;
+    uint w;
+    if (hqv) {
+        if (!quad) return 0u;
+        w = 2u | (((f16 >> 5) & 0x7Fu) << 2) | (uint(subq) << 9);
+    } else {
+        w = 1u | (nearh ? 1u << 9 : 0u);
+    }
+    const uint fw = nbr_face(c);
+    if (fw == 0u) return w;
+    const uint sh = nearh ? 4u : 0u;
+    const uint edges = hqv ? (fw >> 8) & 15u : (fw >> sh) & 15u;
+    return w | (edges << 11) | (1u << 15);
+}
+#endif
 
 void kill_vert() {
 #ifdef TERRAIN_READBACK
@@ -3385,6 +3453,29 @@ void main()
 #endif
 
 #ifdef TERRAIN_OUT_SHADE
+    /* The texel filter's neighbour word (nbr_word), written under a filter
+     * or a census (TER_TEX_CARRIER) only: no nearest fragment stage reads
+     * it. */
+    if (TER_TEX_CARRIER)
+        vNbr = nbr_word(f16, ff, hqv, is4 || ist, quad, lp, mat0, subq, dbg_half == 1u,
+                        ivec3[4](wo + cc0, wo + cc1, wo + cc2, wo + cc3));
+#ifdef TERRAIN_TEX_CARRIER
+    /* Census stages only: bits 24-30 hold 7 bits of the fold of the face's
+     * corners (attr_word bits 14-20), which the neighbour census uses to
+     * tell two faces apart (terrain_shade.glsl op_nbr_census_word); bit 31
+     * marks the animated-vertex stage; a word of form 0 carries in bits
+     * 16-18 why nbr_word gave none: 1 a low-poly face, 2 a cell or
+     * sub-triangle record, 3 a borrowed face, 4 untextured, 5 no tile id, 6
+     * an HQ triangle (terrain_shade.glsl op_nbr_why_word). */
+    vNbr |= ((attr_word(slot, lp, hqv, is4, false) >> 14) & 0x7Fu) << 24;
+#ifdef TERRAIN_ANIM
+    vNbr |= 1u << 31;
+#endif
+    if ((vNbr & 3u) == 0u)
+        vNbr |= (lp ? 1u : (is4 || ist) ? 2u : (ff & FF_BORROWED) != 0u ? 3u : (mat0 & (1u << 23)) == 0u ? 4u
+                 : (f16 & 0x1000u) == 0u ? 5u : 6u) << 16;
+#endif
+
     /* Debug tint mode 7 (face attribution): bits 8-29 of vRim carry this
      * face's identity word (attr_word) for terrain_shade.glsl's ter_attr. */
     if ((TER_TINT & (1 << 29)) != 0 && ((TER_TINT >> 26) & 7) == 7) {

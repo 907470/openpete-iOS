@@ -143,6 +143,10 @@ uint64_t rhi_pc_desc_hash(const rhi_pipeline_desc *d)
         h = pc_mix(h, 0x544f504f00ull | (uint64_t)d->topology);       /* "TOPO" */
     if (d->color_format != RHI_COLOR_FORMAT_SCENE)
         h = pc_mix(h, 0x434f4c4600ull | (uint64_t)d->color_format);   /* "COLF" */
+    /* A terrain pipeline's layout holds set 4 with three bindings (the
+     * texel filter's neighbour table at binding 2), so its key names that
+     * layout. */
+    if (d->terrain_pipeline) h = pc_mix(h, 0x5453423433ull);   /* "TSB43" */
     return h;
 }
 

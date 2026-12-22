@@ -121,6 +121,11 @@ layout(location = 4, component = 1) flat in uint vRim;
  * the stock vertex stage leaves it unwritten and no nearest fragment stage
  * reads it. Read by ter_tex_block. */
 layout(location = 4, component = 2) flat in uint vTexBlock;
+#ifndef OP_TEX_FILTER_OFF
+/* The face's neighbour word (terrain.vert nbr_word), read by op_nbr_setup:
+ * written only under a filter or by a census twin, like vTexBlock. */
+layout(location = 4, component = 3) flat in uint op_nbr_word;
+#endif
 
 #define OP_COVER_SRC g
 #include "portal_cover.glsl"
@@ -352,6 +357,200 @@ void ter_texel_grad_init()
 }
 
 #ifndef OP_TEX_FILTER_OFF
+/* The texel filter's neighbour table at set 4 binding 2
+ * (openpete_terrain_cache.h OPTC_NBR_*), in uvec4 entries: 2 header entries
+ * (OPTC_NBR_MAGIC 0x4E425232, mode, record count, magic inverted; face slot
+ * count, probe bound), then 512 entries, per HQ record (128) and quadrant
+ * one (material page and depth bits with bit 31 on a textured entry, raw
+ * CLUT, TL and TR corner UV bytes, BL and BR), then the face slots the
+ * vertex stage reads. */
+layout(std430, set = 4, binding = 2) readonly buffer op_nbr_table { uvec4 w[]; } op_nbr_t;
+
+/* The fragment's neighbour state, set by op_nbr_setup. form: 0 the filter
+ * did not run, 1 no neighbour form or no table, 2 an HQ quadrant the table
+ * names, 3 an HQ quadrant the table refused, 4 a flat tile with a face
+ * slot. on: a tap may resolve. rec, sub: the HQ record and quadrant. tl,
+ * ex, ey: the quadrant's TL corner UV and its texel-space unit steps along
+ * the face's TL->TR and TL->BL edges. dclut: the drawn CLUT minus the
+ * entry's. edges: the face edges (quadrant: top, right, bottom, left) or
+ * tile sides (flat: U min, U max, V min, V max) whose neighbour continues
+ * the texture, gated by the table's mode. lo: the tile's block. ring: 0, or
+ * a scrolled tile's V ring, over which V wraps and across which no tap
+ * resolves in V. */
+struct op_nbr_ctx {
+    int   form;
+    bool  on;
+    int   rec;
+    int   sub;
+    ivec2 tl;
+    ivec2 ex;
+    ivec2 ey;
+    ivec2 dclut;
+    uint  edges;
+    ivec2 lo;
+    int   ring;
+};
+op_nbr_ctx op_nbr;
+#ifdef OP_TEX_CENSUS
+/* Neighbour taps of this fragment: 1 a tap read a sibling quadrant whose
+ * art continues the face's in VRAM, 2 one whose art does not, 4 a tap read
+ * across a face edge. */
+uint op_nbr_hits = 0u;
+#endif
+
+/* Entry q of record rec in the neighbour table. */
+uvec4 op_nbr_rec(int rec, int q)
+{
+    return op_nbr_t.w[2 + rec * 4 + q];
+}
+
+/* Whether entry e of the neighbour table names a textured quadrant whose
+ * corner UVs are an axis-aligned 31-texel square; tl, ex and ey its TL
+ * corner and unit steps along TL->TR and TL->BL. */
+bool op_nbr_frame(uvec4 e, out ivec2 tl, out ivec2 ex, out ivec2 ey)
+{
+    tl = ivec2(int(e.z & 255u), int((e.z >> 8) & 255u));
+    const ivec2 dx = ivec2(int((e.z >> 16) & 255u), int(e.z >> 24)) - tl;
+    const ivec2 dy = ivec2(int(e.w & 255u), int((e.w >> 8) & 255u)) - tl;
+    ex = dx / 31;
+    ey = dy / 31;
+    return (e.x >> 31) != 0u && ex * 31 == dx && ey * 31 == dy && abs(ex.x) + abs(ex.y) == 1
+        && abs(ey.x) + abs(ey.y) == 1 && ex.x * ey.x + ex.y * ey.y == 0;
+}
+
+/* Set op_nbr for this fragment from its neighbour word (op_nbr_word,
+ * terrain.vert nbr_word) and the table; lo and ring are the tile's block
+ * and V ring (ter_tex_block). Off without a table and on a quadrant whose
+ * table entry disagrees with the drawn material or block. Returns
+ * op_nbr.form. */
+int op_nbr_setup(ivec2 lo, int ring)
+{
+    op_nbr.on = false;
+    op_nbr.edges = 0u;
+    op_nbr.lo = lo;
+    op_nbr.ring = ring;
+    const uint w = op_nbr_word;
+    const uint f = w & 3u;
+    if (f == 0u) return 1;
+    if (op_nbr_t.w.length() < 2 + 512) return f == 2u ? 3 : 1;
+    const uvec4 h = op_nbr_t.w[0];
+    if (h.x != 0x4E425232u || h.w != ~0x4E425232u) return f == 2u ? 3 : 1;
+    op_nbr.edges = (h.y & 2u) != 0u ? (w >> 11) & 15u : 0u;
+    if (f == 1u) {
+        op_nbr.on = op_nbr.edges != 0u;
+        return (w & (1u << 15)) != 0u ? 4 : 1;
+    }
+    const int rec = int((w >> 2) & 127u);
+    if (rec >= int(min(h.z, 128u))) return 3;
+    op_nbr.rec = rec;
+    op_nbr.sub = int((w >> 9) & 3u);
+    const uvec4 e = op_nbr_rec(rec, op_nbr.sub);
+    if (!op_nbr_frame(e, op_nbr.tl, op_nbr.ex, op_nbr.ey)) return 3;
+    if ((e.x & 0x1FFFFFu) != (vMat.x & 0x1FFFFFu)) return 3;
+    if (min(op_nbr.tl, op_nbr.tl + 31 * (op_nbr.ex + op_nbr.ey)) != lo) return 3;
+    op_nbr.dclut = ivec2(int(vMat.y & 0xFFFFu) - int(e.y & 0x3Fu) * 16,
+                         int(vMat.y >> 16) - int((e.y >> 6) & 0x1FFu));
+    op_nbr.on = (h.y & 3u) != 0u;
+    return 2;
+}
+
+/* Row v of a scrolled tile's ring that starts at block row b: the art
+ * bound's V wrap (op_tap_bound). */
+int op_nbr_wrap(int v, int b)
+{
+    return b + ((v - b) & (op_nbr.ring - 1));
+}
+
+/* The flat-tile resolve of page texel t (op_tap_resolve): l = t - lo, drawn
+ * texels 0 to 30 per axis. An axis past a tile side whose neighbour
+ * continues the tile wraps by 31 (the neighbour's texel j at virtual
+ * texel 31 + j); the other axis is clamped to the drawn texels. On a
+ * scrolled tile only U sides resolve, and V wraps over the ring as the art
+ * bound wraps it: the neighbour draws the same tile at the same phase. */
+bool op_nbr_flat(ivec2 t, out ivec2 tt)
+{
+    ivec2 l = t - op_nbr.lo;
+    tt = t;
+    const int cu = l.x > 30 ? 1 : (l.x < 0 ? -1 : 0);
+    const int cv = op_nbr.ring != 0 ? 0 : (l.y > 30 ? 1 : (l.y < 0 ? -1 : 0));
+    const uint su = cu < 0 ? 1u : (cu > 0 ? 2u : 0u);
+    const uint sv = cv < 0 ? 4u : (cv > 0 ? 8u : 0u);
+    const bool oku = (op_nbr.edges & su) != 0u;
+    const bool okv = (op_nbr.edges & sv) != 0u;
+    if (!oku && !okv) return false;
+    l.x = oku ? l.x - 31 * cu : clamp(l.x, 0, 30);
+    l.y = okv ? l.y - 31 * cv : clamp(l.y, 0, 30);
+    tt = op_nbr.lo + l;
+    if (op_nbr.ring != 0) tt.y = op_nbr_wrap(t.y, op_nbr.lo.y);
+#ifdef OP_TEX_CENSUS
+    op_nbr_hits |= 4u;
+#endif
+    return true;
+}
+
+/* The tap of page texel t resolved into the texture the face's neighbour
+ * draws there: the resolve op_tap calls (psx_filter.glsl). A quadrant places
+ * the tap's texel centre in its frame, g = (c - tl) . (ex, ey), drawn
+ * texels 0 to 30; a centre past 31 or below 0 moves by 31 into the sibling
+ * quadrant on that side, inside the face or, where the face edge's bit says
+ * the face across continues the record in the same frame, in that face
+ * (the sibling column or row wrapped); it is placed by that quadrant's own
+ * corners, page, depth and CLUT (the drawn CLUT's ladder offset kept). An
+ * axis that cannot cross is clamped to the drawn texels when the other one
+ * crosses. On a scrolled tile only a crossing along the face's TL->TR axis
+ * resolves, where that axis runs along U, into a quadrant of the same
+ * orientation: the quadrant across lies in the same quadrant row, so it
+ * scrolls at the same phase, and the tap keeps its row, wrapped over that
+ * quadrant's ring. A flat tile resolves through op_nbr_flat. Returns
+ * false, tt = t, where nothing resolves: the caller's bound applies.
+ * Quadrant coordinates are doubled so texel centres stay integers. */
+bool op_tap_resolve(ivec2 t, inout ivec2 page, inout ivec2 clut, inout uint bppc, out ivec2 tt)
+{
+    tt = t;
+    if (!op_nbr.on) return false;
+    if (op_nbr.form != 2) return op_nbr_flat(t, tt);
+    const bool scr = op_nbr.ring != 0;
+    if (scr && op_nbr.ex.y != 0) return false;
+    const ivec2 d = 2 * t + ivec2(1) - 2 * op_nbr.tl;
+    int gx = d.x * op_nbr.ex.x + d.y * op_nbr.ex.y;
+    int gy = d.x * op_nbr.ey.x + d.y * op_nbr.ey.y;
+    int cx = gx > 62 ? 1 : (gx < 0 ? -1 : 0);
+    int cy = scr ? 0 : (gy > 62 ? 1 : (gy < 0 ? -1 : 0));
+    if (cx == 0 && cy == 0) return false;
+    int col = (op_nbr.sub & 1) + cx, row = (op_nbr.sub >> 1) + cy;
+    const bool facex = col < 0 ? (op_nbr.edges & 8u) != 0u : (col > 1 && (op_nbr.edges & 2u) != 0u);
+    const bool facey = row < 0 ? (op_nbr.edges & 1u) != 0u : (row > 1 && (op_nbr.edges & 4u) != 0u);
+    const bool okx = cx != 0 && ((col >= 0 && col <= 1) || facex);
+    const bool oky = cy != 0 && ((row >= 0 && row <= 1) || facey);
+    if (!okx && !oky) return false;
+    if (!okx) { gx = clamp(gx, 1, 61); cx = 0; col = op_nbr.sub & 1; }
+    if (!oky) { gy = scr ? gy : clamp(gy, 1, 61); cy = 0; row = op_nbr.sub >> 1; }
+    const int q = (col & 1) | ((row & 1) << 1);
+    const uvec4 e = op_nbr_rec(op_nbr.rec, q);
+    ivec2 tl, ex, ey;
+    if (!op_nbr_frame(e, tl, ex, ey) || (scr && ey != op_nbr.ey)) return false;
+    gx -= cx * 62;
+    gy -= cy * 62;
+    tt = (2 * tl + gx * ex + gy * ey - ivec2(1)) >> 1;
+    if (scr) tt.y = op_nbr_wrap(t.y - op_nbr.tl.y + tl.y, min(tl.y, tl.y + 31 * ey.y) & ~31);
+    const ivec2 pg = ivec2(int(e.x & 0x3FFu), int((e.x >> 10) & 0x1FFu));
+    const ivec2 cl = ivec2(int(e.y & 0x3Fu) * 16, int((e.y >> 6) & 0x1FFu)) + op_nbr.dclut;
+    const uint bp = (e.x >> 19) & 3u;
+#ifdef OP_TEX_CENSUS
+    if ((okx && facex) || (oky && facey)) {
+        op_nbr_hits |= 4u;
+    } else {
+        const ivec2 dt = abs(tt - t);
+        op_nbr_hits |= (pg == page && cl == clut && bp == bppc && (scr ? dt.x <= 1 && dt.y == 0 : dt.x + dt.y <= 1))
+                        ? 1u : 2u;
+    }
+#endif
+    page = pg;
+    clut = cl;
+    bppc = bp;
+    return true;
+}
+
 /* Write op_tap_ctx's art and bound for this face from vTexBlock: the art
  * is the block (or a scrolled tile's V ring); bound is OP_TAP_BOUND_*. The
  * drawn texels are the block's 0 to 30 per axis (a tile's UV span is 31 from
@@ -402,6 +601,11 @@ vec3 ter_filter_shade(vec2 uvq, vec4 cn, ivec2 page, ivec2 clut, uint bppc, bool
     op_tap_ctx.lfrac = lfrac;
     op_tap_ctx.stp = ((vMat.x >> 21) & 3u) != 0u ? (cn.a < 1.0 ? 1 : 0) : -1;
     ter_tap_bound_set(op_tex_filter_bound());
+    ivec2 lo;
+    int ring, sbase;
+    float dv;
+    op_nbr.on = false;
+    op_nbr.form = ter_tex_block(lo, ring, sbase, dv) ? op_nbr_setup(lo, ring) : 0;
     return op_filter_run(uvq, ter_texel_grad, cn.rgb);
 }
 #endif
@@ -429,7 +633,87 @@ vec3 ter_filter_shade(vec2 uvq, vec4 cn, ivec2 page, ivec2 clut, uint bppc, bool
  * control, the word is read with bit 15 cleared and the U block flipped and
  * the tap one texel to the right, so flags 2, 4 and 16 are set at almost
  * every fragment. */
+/* OP_TEX_CENSUS 5 to 8 select the neighbour censuses
+ * (OPENPETE_TERRAIN_TEXCENSUS of the same value): 5 the neighbour word
+ * (op_nbr_census_word), 6 the same with blended faces discarded, 7 the
+ * coverage word (op_nbr_why_word), 8 the neighbour word with fragments no
+ * tap of which read a neighbour discarded. */
+#if (OP_TEX_CENSUS + 0) >= 5
+uvec3 ter_census = uvec3(0u);
+#else
 uvec3 ter_census = uvec3(0x80u, 0u, (0x80u * 37u + 90u) & 255u);
+#endif
+
+#if (OP_TEX_CENSUS + 0) >= 5
+/* Whether quadrant q2 of the fragment's record continues its quadrant's
+ * art in VRAM across their shared edge: same page, depth and CLUT, same
+ * orientation, and its TL corner 31 texels (contiguous) or 32 texels (the
+ * next 32-texel block) along the step from this quadrant to it. Called
+ * only where op_nbr_setup returned 2. */
+bool op_nbr_cont(int q2)
+{
+    const uvec4 a = op_nbr_rec(op_nbr.rec, op_nbr.sub);
+    const uvec4 b = op_nbr_rec(op_nbr.rec, q2);
+    ivec2 tlb, exb, eyb;
+    if (!op_nbr_frame(b, tlb, exb, eyb)) return false;
+    if ((a.x & 0x1FFFFFu) != (b.x & 0x1FFFFFu) || (a.y & 0xFFFFu) != (b.y & 0xFFFFu)
+        || exb != op_nbr.ex || eyb != op_nbr.ey) return false;
+    const ivec2 dq = ivec2((q2 & 1) - (op_nbr.sub & 1), (q2 >> 1) - (op_nbr.sub >> 1));
+    const ivec2 step = dq.x * op_nbr.ex + dq.y * op_nbr.ey;
+    const ivec2 off = tlb - op_nbr.tl;
+    return off == 31 * step || off == 32 * step;
+}
+
+/* The neighbour census word of this fragment (OPENPETE_TERRAIN_TEXCENSUS=5),
+ * 24 bits written R, G, B low byte first: bits 0-1 the form (0 no VRAM
+ * fetch, 1 a face with no quadrant form, 2 an HQ quadrant the table names,
+ * 3 an HQ quadrant the table refused or lacks); bits 2-8 on a quadrant the
+ * HQ record, on a flat face the side bits (2-5), 0 (6-7) and a found face
+ * slot (8); 9-10 the quadrant (flat: bit 9 the near half); 11-13
+ * op_nbr_hits bits 0-2; 14 a scrolled tile; 15 the border to the
+ * horizontal sibling quadrant continues in VRAM (op_nbr_cont), 16 the
+ * border to the vertical sibling does; 17-23 seven bits of the census
+ * vertex stage's corner fold (terrain.vert nbr_word's word, bits 24-30).
+ * At nearest the filter does not run, so the form is taken here. */
+uvec3 op_nbr_census_word()
+{
+    const uint w = op_nbr_word;
+    ivec2 lo;
+    int ring, sbase;
+    float dv;
+    const bool set = ter_tex_block(lo, ring, sbase, dv);
+    if (OP_TEX_FILTER == OP_TEX_FILTER_NEAREST) op_nbr.form = set ? op_nbr_setup(lo, ring) : 1;
+    const int fm = op_nbr.form;
+    const uint form = fm == 4 ? 1u : uint(max(fm, 1));
+    uint cls = 0u;
+    if (form == 2u) cls = (op_nbr_cont(op_nbr.sub ^ 1) ? 1u : 0u) | (op_nbr_cont(op_nbr.sub ^ 2) ? 2u : 0u);
+    const uint mid = form == 1u ? (((w >> 11) & 15u) | (((w >> 15) & 1u) << 6)) : ((w >> 2) & 127u);
+    const uint fold = (w >> 24) & 127u;
+    const uint word = form | (mid << 2) | (((w >> 9) & 3u) << 9) | ((op_nbr_hits & 7u) << 11)
+                    | ((set && ring != 0) ? 1u << 14 : 0u) | (cls << 15) | (fold << 17);
+    return uvec3(word & 255u, (word >> 8) & 255u, (word >> 16) & 255u);
+}
+
+/* The coverage census word of this fragment (OPENPETE_TERRAIN_TEXCENSUS=7),
+ * written R, G low byte first: bits 0-1 the form as op_nbr_census_word;
+ * 2-4 why the vertex stage gave no neighbour form (terrain.vert census
+ * twin: 1 low-poly, 2 cell or sub-triangle record, 3 borrowed, 4
+ * untextured, 5 no tile id, 6 HQ triangle; 0 a form was given); 5 the
+ * animated-vertex stage drew it; 6 a scrolled tile; 7 a face slot was
+ * found; 8 a tap read neighbour data; 9 a blended face; 15 set on every
+ * fetched fragment. */
+uvec3 op_nbr_why_word()
+{
+    const uvec3 cw = op_nbr_census_word();
+    const uint c = cw.x | (cw.y << 8) | (cw.z << 16);
+    const uint w = op_nbr_word;
+    const uint why = (w & 3u) == 0u ? (w >> 16) & 7u : 0u;
+    const uint word = (c & 3u) | (why << 2) | ((w >> 31) << 5) | (((c >> 14) & 1u) << 6)
+                    | (((w >> 15) & 1u) << 7) | (((c >> 11) & 7u) != 0u ? 1u << 8 : 0u)
+                    | (((vMat.x >> 21) & 3u) != 0u ? 1u << 9 : 0u) | 0x8000u;
+    return uvec3(word & 255u, (word >> 8) & 255u, 0u);
+}
+#endif
 
 /* The out-of-block detail byte (ter_census G under OP_TEX_CENSUS_OOB) of a
  * fragment at texel coordinate uvq whose unscrolled V coordinate is vq, for
@@ -458,6 +742,19 @@ uint ter_census_oob(vec2 uvq, float vq, ivec2 lo, bool uout, bool vout)
 void ter_tex_census(ivec2 ti, vec2 uvq, vec4 c, vec3 cf, ivec2 page, ivec2 clut, uint bppc, bool lad,
                     int lrow, float lpos)
 {
+#if (OP_TEX_CENSUS + 0) == 6
+    if (((vMat.x >> 21) & 3u) != 0u) discard;
+#endif
+#if (OP_TEX_CENSUS + 0) == 7
+    ter_census = op_nbr_why_word();
+    return;
+#elif (OP_TEX_CENSUS + 0) >= 5
+    ter_census = op_nbr_census_word();
+#if (OP_TEX_CENSUS + 0) == 8
+    if (op_nbr_hits == 0u) discard;
+#endif
+    return;
+#endif
     ivec2 lo;
     int ring, sbase;
     float dv;

@@ -316,6 +316,40 @@ endforeach()
 # is refused. All go through the same SSA passes: the NVIDIA memory-form
 # fault is a property of the stage's form.
 option(OPENPETE_HARNESS_SHADERS "Embed the terrain census vertex stages (terrain_*_carrier.vert)" ON)
+# terrain_texcensus_nbr[_opq|_why|_rd][_nofold].frag: terrain.frag compiled with
+# OP_TEX_CENSUS=5, the texel filter's neighbour census (terrain_shade.glsl
+# op_nbr_census_word), selected by OPENPETE_TERRAIN_TEXCENSUS=5 with the
+# census vertex stages; _opq with both at 6 (blended faces discarded), _why
+# with both at 7 (the coverage word op_nbr_why_word), _rd with both at 8
+# (fragments that read no neighbour discarded); harness only.
+if(OPENPETE_HARNESS_SHADERS)
+    foreach(kind IN ITEMS nbr nbr_opq nbr_why nbr_rd)
+        foreach(f IN ITEMS fold nofold)
+            set(defs --define-macro OP_TEX_CENSUS=5)
+            if(kind STREQUAL "nbr_opq")
+                set(defs --define-macro OP_TEX_CENSUS=6)
+            elseif(kind STREQUAL "nbr_why")
+                set(defs --define-macro OP_TEX_CENSUS=7)
+            elseif(kind STREQUAL "nbr_rd")
+                set(defs --define-macro OP_TEX_CENSUS=8)
+            endif()
+            set(name terrain_texcensus_${kind})
+            if(f STREQUAL "nofold")
+                list(APPEND defs --define-macro TERRAIN_NOFOLD=1)
+                set(name ${name}_nofold)
+            endif()
+            add_custom_command(
+                OUTPUT ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+                COMMAND ${GLSLANG_VALIDATOR} -V -I${RHI_SHADER_SRC_DIR} ${defs}
+                        ${RHI_SHADER_SRC_DIR}/terrain.frag
+                        -o ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+                DEPENDS ${RHI_SHADER_SRC_DIR}/terrain.frag ${RHI_SHADER_INCLUDES}
+                COMMENT "glslangValidator terrain.frag (texcensus_${kind}, ${f}) -> ${name}.frag.spv"
+                VERBATIM)
+            list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${name}.frag.spv)
+        endforeach()
+    endforeach()
+endif()
 set(RHI_TERRAIN_VERT_FORMS
     plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
     plain:rb anim:rb near:rb cells_near:rb cells_anim:rb
