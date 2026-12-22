@@ -10,10 +10,14 @@
 # CJ_LEG_PEAK_MIB for an unknown LOD mode.
 #
 # Admission: jobs of known prices are queued through cj_admit under a budget
-# and a core cap; each job writes its start and end time. The interval
-# record proves that the running prices never summed past the budget (a lone
-# job excepted), that the core cap held, that two or more jobs ran at once
-# (the queue was not serialised) and that memory held a start back
+# and a core cap. The queue appends a start line when cj_admit returns and
+# each job appends an end line as its last act, to one log whose line order is
+# the order of the events: a job is running at least from its start line to
+# its end line, so a start that waited for a job's exit follows that job's end
+# line. No clock is read, since the wall clock can step backwards during the
+# run. Replaying the log proves that the running prices never summed past the
+# budget (a lone job excepted), that the core cap held, that two or more jobs
+# ran at once (the queue was not serialised) and that memory held a start back
 # (engagement).
 #
 # Exit 0 pass, 1 fail.
@@ -65,29 +69,28 @@ log="$(mktemp -t check-corpus-jobs.XXXXXX)"
 trap 'rm -f "${log:?}"' EXIT
 CORPUS_JOBS=3 CJ_BUDGET_MIB=1000
 job() {  # mib
-    local t0="$EPOCHREALTIME"
     sleep 0.4
-    echo "$t0 $EPOCHREALTIME $1" >>"$log"
+    echo "end $1" >>"$log"
 }
-for mib in 600 300 600 300 100 900 100 100 1500 200; do
+# The last five fit the budget together, so only the core cap holds them.
+for mib in 600 300 600 300 100 900 100 100 1500 200 100 100 100 100; do
     cj_admit "$mib"
+    echo "start $mib" >>"$log"
     job "$mib" &
     cj_admitted "$!" "$mib"
 done
 wait
 read -r maxsum maxn alone < <(awk '
-    { s[NR] = $1; e[NR] = $2; m[NR] = $3 }
-    END {
-        for (i = 1; i <= NR; i++) {
-            sum = 0; n = 0
-            for (j = 1; j <= NR; j++) if (s[j] <= s[i] && e[j] > s[i]) { sum += m[j]; n++ }
-            if (n > 1 && sum > ms) ms = sum
-            if (n > mn) mn = n
-            if (m[i] > 1000 && n == 1) al++
-        }
-        print ms + 0, mn + 0, al + 0
-    }' "$log")
-expect "jobs recorded" 10 "$(wc -l <"$log")"
+    $1 == "start" {
+        sum += $2; n++
+        if (n > 1 && sum > ms) ms = sum
+        if (n > mn) mn = n
+        if ($2 > 1000 && n == 1) al++
+    }
+    $1 == "end" { sum -= $2; n-- }
+    END { print ms + 0, mn + 0, al + 0 }' "$log")
+expect "jobs started" 14 "$(grep -c '^start ' "$log")"
+expect "jobs ended" 14 "$(grep -c '^end ' "$log")"
 (( maxsum <= CJ_BUDGET_MIB )) && echo "  ok   shared running sum $maxsum <= $CJ_BUDGET_MIB" ||
     { echo "  FAIL shared running sum $maxsum > $CJ_BUDGET_MIB"; fail=1; }
 (( maxn >= 2 && maxn <= CORPUS_JOBS )) && echo "  ok   concurrency peaked at $maxn of $CORPUS_JOBS" ||
