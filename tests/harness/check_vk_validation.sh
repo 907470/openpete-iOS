@@ -237,6 +237,11 @@ errors=$(wc -l <"$ERR_LINES")
 #   terrain_dspec_fill.vert, terrain_anim_dspec_fill.vert,
 #   terrain_near_dspec_fill.vert
 #                    terrain.frag (vKoff, vKcls, vHd, vRim, vTexBlock, vQ)
+#   terrain.vert, terrain_anim.vert, terrain_near.vert,
+#   terrain_cells_anim.vert, terrain_cells_near.vert and the _dspec form of
+#   each, against terrain_prepass_cutout.frag
+#                    terrain.frag, terrain_nofold.frag (vNbr, read by the
+#                    texel filter, which the coverage stage compiles out)
 OUTPUT_PAIRS='
 psx_scene.vert.spv psx_scene.frag.spv
 psx_scene.vert.spv psx_scene_cover.frag.spv
@@ -264,6 +269,16 @@ terrain_cells_near.vert.spv terrain_key_cache_nofold.frag.spv
 terrain_dspec_fill.vert.spv terrain_prepass.frag.spv
 terrain_anim_dspec_fill.vert.spv terrain_prepass.frag.spv
 terrain_near_dspec_fill.vert.spv terrain_prepass.frag.spv
+terrain.vert.spv terrain_prepass_cutout.frag.spv
+terrain_anim.vert.spv terrain_prepass_cutout.frag.spv
+terrain_near.vert.spv terrain_prepass_cutout.frag.spv
+terrain_cells_anim.vert.spv terrain_prepass_cutout.frag.spv
+terrain_cells_near.vert.spv terrain_prepass_cutout.frag.spv
+terrain_dspec.vert.spv terrain_prepass_cutout.frag.spv
+terrain_anim_dspec.vert.spv terrain_prepass_cutout.frag.spv
+terrain_near_dspec.vert.spv terrain_prepass_cutout.frag.spv
+terrain_cells_anim_dspec.vert.spv terrain_prepass_cutout.frag.spv
+terrain_cells_near_dspec.vert.spv terrain_prepass_cutout.frag.spv
 '
 FIND_LINES="$OUT/findings.txt"
 rm -f "$FIND_LINES"
