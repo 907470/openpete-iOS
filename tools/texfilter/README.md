@@ -140,17 +140,30 @@ and an unset variable writes nothing):
   default) also across a face edge whose neighbour continues the same
   record in the same frame, and a flat tile's side whose neighbour
   continues the tile. `t` the table with every resolve off (the census's
-  identity at the art bound). Nothing is built or published at nearest.
+  identity at the art bound). Nothing is built or published at nearest. A
+  table is published only when a word of it differs from the last one
+  published; the words of an HQ record no 2x2 quad of the scene draws are 0.
 - `OPENPETE_TEXFILTER_NBR_CENSUS=1|2` (`games/common/renderer/terrain.c`
   `tnbr_census`): `1` logs a `[tcnbr] publish` line per neighbour-table
   publish (records, sectors, faces, faces with a word, slots, load,
-  longest probe, dropped faces, bytes, face pass, its ns) and a `[tcnbr]
-  counts` line every 512 terrain builds, both with the ticks so far
-  (`openpete_loop_anchor_ticks`), the builds that reached the table, their
-  total ns, and the sub-tick and unseen builds refused; `2` also
-  compares the face state with a fresh build at every build that kept it
-  and logs `[tcnbr] check` where faces' corners (outside poly-anim
-  sectors), words or slots differ.
+  longest probe, dropped faces, bytes, face pass, its ns, and on a whole
+  build the ns of its decode, pairing, verdicts and placement, and of the
+  publish) and a `[tcnbr] counts` line every 512 terrain builds, both with
+  the ticks so far (`openpete_loop_anchor_ticks`), the builds that reached
+  the table, their total ns, the sub-tick and unseen builds refused,
+  publishes, whole builds, bytes published, and `avoided`: builds where the
+  face pass or a record's words moved and the table equalled the published
+  one. `2` also compares, at every build, the face state with a fresh build
+  (`[tcnbr] check` where faces' corners outside poly-anim sectors, words,
+  slots or used records differ) and the published table with the state
+  (`[tcnbr] pubcheck` where any word differs; `pub_checks` and `pub_bad`
+  count them).
+- `OPENPETE_TEXFILTER_NBR_EMPTY=FROM-TO` (`games/common/renderer/terrain.c`
+  `tnbr_held_empty`): from `openpete_frame` FROM up to but not including TO
+  the header-only table is published, as when the texture tables lie outside
+  main RAM, and every lookup keeps the art bound. The frame is the one of
+  the census's `frame=` fields; a screenshot key counts host loop VBLs and
+  runs ahead of it.
 - `OPENPETE_TEXCENSUS_DIR=<dir>` (`games/common/renderer/terrain.c`
   `terrain_texcensus`, `tcz_*`; `games/common/renderer/render_paths.c`
   `spc_*`): on each level load, 90 canonical builds after the terrain

@@ -351,7 +351,9 @@ int  openpete_tercache_faceid(void);
  * entries, per record and HQ quadrant (record * 4 + quadrant): the page and
  * depth bits of material word 0 (bits 0-20) with bit 31 set on a textured
  * entry, the raw CLUT word, the corner UV bytes u, v of TL, TR (word 2) and
- * BL, BR (word 3), orientation applied and no scroll; then the face slots
+ * BL, BR (word 3), orientation applied and no scroll, all 0 (untextured)
+ * on a record no 2x2 quad of the scene's own sectors draws when the table
+ * has face slots; then the face slots
  * (key a, key b, the face word, 0), open addressing from key a, every face
  * found within the probe bound. A buffer shorter than the header and the
  * records, or whose entry 0 lacks the magic and its inverse, is no table:
@@ -377,12 +379,15 @@ uint32_t openpete_tercache_nbr_mode(void);
  *
  * Copies the words; the device thread writes them into a new buffer of
  * that size and binds it at set 4 binding 2 from then on (tc_nbr_flush).
+ * The words stay held until the next publish, so a terrain cache torn down
+ * and brought up again uploads them without another publish.
  * A table of the header alone with entry 0 zero is the published "no
  * table": every lookup keeps the art bound. Does nothing at mode 0 or for
  * fewer words than the header.
  * @param words The table, laid out as OPTC_NBR_MAGIC describes.
- * @param n Its word count. */
-void openpete_tercache_nbr_publish(const uint32_t *words, uint32_t n);
+ * @param n Its word count.
+ * @return 1 when the table was taken, 0 when nothing was done or the copy could not be allocated. */
+int openpete_tercache_nbr_publish(const uint32_t *words, uint32_t n);
 /** @brief Destroy the terrain cache's device objects and zero its state, keeping the final stats.
  *
  * The stats are snapshotted first so a census printed after teardown

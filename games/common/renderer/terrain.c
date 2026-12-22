@@ -13846,12 +13846,18 @@ enum { TNBR_PH_NONE = -1, TNBR_PH_DECODE, TNBR_PH_PAIRS, TNBR_PH_VERDICTS, TNBR_
  * the faces placed), the tiles' content generations (s_tcgen) the verdicts
  * were taken at, and the signature of the sector table, the table addresses
  * and the decode cache's rewrite count it was built from (sig, valid when
- * have). vh and eh are the position and the edge hash of a build, mark an
- * update's face marks. The arrays keep their allocations between builds,
- * each with its capacity in elements. Census (tnbr_census): builds that
- * reached the table and their time, the sub-tick and the unseen builds
- * refused, publishes, whole face builds; while timed, the time of each
- * phase of this build (ph). */
+ * have). used holds one bit per HQ record a quad of the scene draws 2x2. vh
+ * and eh are the position and the edge hash of a build, mark an update's
+ * face marks. The arrays keep their allocations between builds, each with
+ * its capacity in elements. pub is the table last handed to the terrain
+ * cache, pub_n its word count: NULL and 0 before the first and after a
+ * failed publish. Census (tnbr_census): builds that reached the table and
+ * their time, the sub-tick and the unseen builds refused, publishes and
+ * their bytes, whole face builds, the hash of every record's words
+ * (raw_sig), the builds whose face pass or record words moved and left the
+ * table equal to pub (avoided), and the comparisons of pub with the state
+ * and those that found a difference (tnbr_pub_check); while timed, the time
+ * of each phase of this build (ph). */
 typedef struct {
     tnbr_face_t*  f;
     tnbr_vert_t*  vx;
@@ -13867,12 +13873,19 @@ typedef struct {
     tnbr_tile_t   tile[128];
     uint8_t       tdone[128];
     uint32_t      gen[128];
+    uint32_t      used[4];
+    uint32_t*     pub;
+    uint32_t      pub_n;
     uint64_t      sig;
     int           have;
     int           timed;
     uint64_t      ph[TNBR_PHASES];
     uint64_t      builds, build_ns, skip_sub, skip_unseen, pubs, full;
+    uint64_t      pub_bytes, raw_sig, avoided, pub_checks, pub_bad;
 } tnbr_state_t;
+
+/* The words of a table before its face slots. */
+#define TNBR_FIX_WORDS (OPTC_NBR_HEAD_WORDS + OPTC_NBR_REC_WORDS)
 
 /** @brief While the state is timed, store the time since t as a phase's and return the present wall time; else return 0.
  * @param st The state.
@@ -14035,8 +14048,11 @@ static uint32_t tnbr_vert(tnbr_state_t* st, const tnbr_vert_t* p) {
     return st->vh[i] - 1u;
 }
 
-/** @brief Append every textured HP face of one sector to the state's list.
+/** @brief Append every textured HP face of one sector to the state's list, and mark the HQ records its quads draw 2x2.
  *
+ * A quad draws its record's quadrants when the bake makes them
+ * (tgpu_bake_hp_face: every index in the bank, tgpu_hq_elig), its tile
+ * textured or not.
  * The sector's words are read from RAM, not from the decode cache, which
  * holds the sectors the walk last read and evicts them.
  * @param st The state, with room for the sector's vertices and faces.
@@ -14063,14 +14079,16 @@ static void tnbr_sector(tnbr_state_t* st, CPUState* cpu, uint32_t sp, uint32_t l
     for (int k = 0; k < nF; k++) {
         const uint32_t at = hf + (uint32_t)k * 16u, w3 = tw_rd(&src, at + 12u);
         const thp_face_t H = thp_face_unpack(tw_rd(&src, at), tw_rd(&src, at + 8u), w3);
-        if (H.tb == -1 || H.i[0] >= nV || H.i[1] >= nV || H.i[2] >= nV || H.i[3] >= nV) continue;
-        const int quad = H.i[2] != H.i[3], t = H.tb & 0x7F;
+        if (H.i[0] >= nV || H.i[1] >= nV || H.i[2] >= nV || H.i[3] >= nV) continue;
+        const int quad = H.i[2] != H.i[3], hqe = quad && !tface_near_excl(w3), t = H.tb & 0x7F;
+        st->used[H.hq >> 5] |= (uint32_t)hqe << (H.hq & 31u);
+        if (H.tb == -1) continue;
         if (!st->tdone[t]) { st->tdone[t] = 1; tnbr_tile_decode(cpu, lqTable, t, &st->tile[t]); }
         const uint32_t v[4] = { id[H.i[0]], id[H.i[1]], id[H.i[2]], id[H.i[3]] };
         st->f[st->n++] = (tnbr_face_t){
             .v = { v[0], v[1], v[2], v[3] }, .sp = sp, .slot = TNBR_NO_SLOT,
             .nc = quad ? 4u : 3u, .map = quad ? 4u : H.rot, .hq = H.hq,
-            .hqe = (uint8_t)(quad && !tface_near_excl(w3)), .tile = (uint8_t)t,
+            .hqe = (uint8_t)hqe, .tile = (uint8_t)t,
             .dup = (uint8_t)(v[0] == v[1] || v[0] == v[2] || v[1] == v[2]
                              || (quad && (v[3] == v[0] || v[3] == v[1] || v[3] == v[2]))) };
     }
@@ -14345,6 +14363,7 @@ static int tnbr_state_build(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr,
     st->n = st->nvx = st->npr = 0;
     st->ns = 0;
     memset(st->tdone, 0, sizeof st->tdone);
+    memset(st->used, 0, sizeof st->used);
     memcpy(st->gen, s_tcgen, sizeof st->gen);
     if (nsec > TNBR_SECTORS || !tnbr_ram_ok(sectorPtr, nsec * 4u)) return 0;
     op_time_t t = tnbr_lap(st, TNBR_PH_NONE, 0);
@@ -14403,7 +14422,9 @@ static int tnbr_state_update(tnbr_state_t* st, CPUState* cpu, uint32_t lqTable) 
  *
  * 0 (unset): nothing counted or logged. 1: a [tcnbr] publish line per
  * publish and a counts line every 512 builds (tnbr_counts). 2: also the
- * self-check (tnbr_check) at every build that kept the state.
+ * self-checks: the state against a fresh build at every build that kept it
+ * (tnbr_check), the published table against the state at every build
+ * (tnbr_pub_check).
  * @return The level. */
 static int tnbr_census(void) OP_REQUIRES(sim) {
     static int s_lv OP_GUARDED_BY(sim) = -1;
@@ -14414,15 +14435,36 @@ static int tnbr_census(void) OP_REQUIRES(sim) {
     return s_lv;
 }
 
-/** @brief Print the census counts: game ticks begun, builds that reached the table and their total time, builds refused as sub-tick and as unseen, publishes and whole face builds.
+/** @brief Return whether OPENPETE_TEXFILTER_NBR_EMPTY=FROM-TO holds the table empty at this VBL: a harness variable, read at the first call and latched.
+ *
+ * From openpete_frame FROM up to but not including TO (the frame of the
+ * [tcnbr] check lines, not the host loop's screenshot key) the texture
+ * tables count as outside main RAM, so the header-only table is published
+ * and every lookup keeps the art bound.
+ * @return 1 while held. */
+static int tnbr_held_empty(void) OP_REQUIRES(sim) {
+    static int s_read OP_GUARDED_BY(sim);
+    static unsigned s_from OP_GUARDED_BY(sim), s_to OP_GUARDED_BY(sim);
+    if (!s_read) {
+        const char* e = op_envrow_get("OPENPETE_TEXFILTER_NBR_EMPTY");
+        if (e && sscanf(e, "%u-%u", &s_from, &s_to) != 2) s_from = s_to = 0u;
+        if (e) fprintf(stderr, "[tcnbr] table held empty from VBL %u to %u\n", s_from, s_to);
+        s_read = 1;
+    }
+    return openpete_frame >= s_from && openpete_frame < s_to;
+}
+
+/** @brief Print the census counts: game ticks begun, builds that reached the table and their total time, builds refused as sub-tick and as unseen, publishes, whole face builds, bytes published, publishes avoided, and the checks of the published table and how many differed.
  * @param st The state.
  * @param what The line's name.
  * @param tail Text after the counts. */
 static void tnbr_counts(const tnbr_state_t* st, const char* what, const char* tail) {
     fprintf(stderr, "[tcnbr] %s ticks=%u builds=%llu builds_ns_total=%llu skip_sub=%llu skip_unseen=%llu pubs=%llu"
-            " full=%llu%s\n", what, openpete_loop_anchor_ticks(), (unsigned long long)st->builds,
-            (unsigned long long)st->build_ns, (unsigned long long)st->skip_sub, (unsigned long long)st->skip_unseen,
-            (unsigned long long)st->pubs, (unsigned long long)st->full, tail);
+            " full=%llu bytes_total=%llu avoided=%llu pub_checks=%llu pub_bad=%llu%s\n", what,
+            openpete_loop_anchor_ticks(), (unsigned long long)st->builds, (unsigned long long)st->build_ns,
+            (unsigned long long)st->skip_sub, (unsigned long long)st->skip_unseen, (unsigned long long)st->pubs,
+            (unsigned long long)st->full, (unsigned long long)st->pub_bytes, (unsigned long long)st->avoided,
+            (unsigned long long)st->pub_checks, (unsigned long long)st->pub_bad, tail);
 }
 
 /** @brief Return whether this build publishes no table: a sub-tick re-extract, or a replayed or runahead draw nobody sees.
@@ -14461,7 +14503,8 @@ static int tnbr_same_corners(const tnbr_state_t* a, const tnbr_state_t* b, int f
  * sector the decode cache does not hold for a poly-anim descriptor,
  * corners_anim those in a poly-anim sector (their vertices move every
  * tick), words_differ faces whose word differs, slots_wrong faces whose
- * slot does not hold their word.
+ * slot does not hold their word, used_differ the 32-record groups whose
+ * used bits differ.
  * @param st The state.
  * @param cpu The guest CPU state.
  * @param sectorPtr The scene's sector table.
@@ -14483,9 +14526,11 @@ static void tnbr_check(const tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr
         diff += st->f[f].fw != fresh.f[f].fw;
         if (st->f[f].fw && (st->f[f].slot == TNBR_NO_SLOT || st->slots[st->f[f].slot * 4u + 2u] != st->f[f].fw)) slots++;
     }
-    if (upd > 0 || diff || slots || moved || st->n != fresh.n)
+    int used = 0;
+    for (int g = 0; g < 4; g++) used += st->used[g] != fresh.used[g];
+    if (upd > 0 || diff || slots || moved || used || st->n != fresh.n)
         fprintf(stderr, "[tcnbr] check frame=%u faces=%d fresh=%d corners_differ=%d corners_anim=%d words_differ=%d"
-                " slots_wrong=%d\n", openpete_frame, st->n, fresh.n, moved, anim, diff, slots);
+                " slots_wrong=%d used_differ=%d\n", openpete_frame, st->n, fresh.n, moved, anim, diff, slots, used);
     tnbr_state_free(&fresh);
 }
 
@@ -14521,31 +14566,71 @@ static int tnbr_state_sync(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, 
     return -1;
 }
 
-/** @brief Assemble the neighbour table (header, record words, the state's slots when faces) and publish it, logging its sizes ([tcnbr]) under the census.
- * @param st The face state.
- * @param faces Whether the table carries face slots.
+/** @brief Fill a table's words before its face slots: the header, and the record words with the records no drawn quadrant reads left 0.
+ *
+ * Without face slots (the in-face mode, or a face build that made none) no
+ * list of the drawn records exists and every record keeps its words.
+ * @param st The face state; under the census its raw_sig takes the hash of
+ *           every record's words.
+ * @param cpu The guest CPU state.
+ * @param hqTable The HQ record table.
+ * @param ns The face slots the table carries.
  * @param mode The mode bits.
  * @param cnt The record count.
- * @param w The record words.
+ * @param w Receives TNBR_FIX_WORDS words.
+ * @return 1 under the census when any record's words changed since the last call, else 0. */
+static int tnbr_fix_words(tnbr_state_t* st, CPUState* cpu, uint32_t hqTable, uint32_t ns, uint32_t mode,
+                          uint32_t cnt, uint32_t* w) OP_REQUIRES(sim) {
+    memset(w, 0, OPTC_NBR_HEAD_WORDS * sizeof(uint32_t));
+    w[0] = OPTC_NBR_MAGIC; w[1] = mode; w[2] = cnt; w[3] = ~OPTC_NBR_MAGIC;
+    w[4] = ns; w[5] = ns ? st->probe : 0u;
+    uint32_t* rec = w + OPTC_NBR_HEAD_WORDS;
+    tnbr_rec_words(cpu, hqTable, cnt, rec);
+    int moved = 0;
+    if (tnbr_census()) {
+        uint64_t sig = 1469598103934665603ull;
+        for (uint32_t i = 0; i < OPTC_NBR_REC_WORDS; i++) sig = (sig ^ rec[i]) * 0x100000001B3ull;
+        moved = sig != st->raw_sig;
+        st->raw_sig = sig;
+    }
+    for (uint32_t r = 0; ns && r < cnt; r++)
+        if (!(st->used[r >> 5] & (1u << (r & 31u)))) memset(rec + r * 16u, 0, 16u * sizeof(uint32_t));
+    return moved;
+}
+
+/** @brief Hand a table to the terrain cache and keep it as the published one; a refused or missing table leaves none, so the next build publishes again.
+ * @param st The state; its pub and pub_n are replaced.
+ * @param tab The table, malloc'd; owned here from the call on. NULL is a failed allocation.
+ * @param n Its word count. */
+static void tnbr_put(tnbr_state_t* st, uint32_t* tab, uint32_t n) {
+    if (tab && !openpete_tercache_nbr_publish(tab, n)) { free(tab); tab = NULL; }
+    free(st->pub);
+    st->pub = tab;
+    st->pub_n = tab ? n : 0u;
+}
+
+/** @brief Publish the header alone, zero (no table), unless that is what is published, and drop the face state.
+ * @param st The state. */
+static void tnbr_put_none(tnbr_state_t* st) OP_REQUIRES(sim) {
+    st->have = 0;
+    if (st->pub_n == OPTC_NBR_HEAD_WORDS) return;
+    tnbr_put(st, calloc(OPTC_NBR_HEAD_WORDS, sizeof(uint32_t)), OPTC_NBR_HEAD_WORDS);
+    if (!tnbr_census() || !st->pub) return;
+    st->pubs++;
+    st->pub_bytes += OPTC_NBR_HEAD_WORDS * 4u;
+    tnbr_counts(st, "publish", " bytes=32 empty=1");
+}
+
+/** @brief Log a publish's sizes ([tcnbr] publish) and step the census counts.
+ * @param st The face state.
+ * @param w The table's words before its slots.
  * @param fchanged What tnbr_state_sync returned (logged as face_pass).
  * @param face_ns The face state's time at this publish, ns.
  * @param nsec The sector count. */
-static void tnbr_emit(tnbr_state_t* st, int faces, uint32_t mode, uint32_t cnt, const uint32_t* w,
-                      int fchanged, uint64_t face_ns, uint32_t nsec) OP_REQUIRES(sim) {
-    const uint32_t ns = faces ? st->ns : 0u;
-    const uint32_t n = OPTC_NBR_HEAD_WORDS + OPTC_NBR_REC_WORDS + ns * 4u;
-    const op_time_t t = tnbr_lap(st, TNBR_PH_NONE, 0);
-    uint32_t* tab = calloc(n, sizeof(uint32_t));
-    if (tab) {
-        tab[0] = OPTC_NBR_MAGIC; tab[1] = mode; tab[2] = cnt; tab[3] = ~OPTC_NBR_MAGIC;
-        tab[4] = ns; tab[5] = ns ? st->probe : 0u;
-        memcpy(tab + OPTC_NBR_HEAD_WORDS, w, OPTC_NBR_REC_WORDS * sizeof(uint32_t));
-        if (ns) memcpy(tab + OPTC_NBR_HEAD_WORDS + OPTC_NBR_REC_WORDS, st->slots, (size_t)ns * 4u * sizeof(uint32_t));
-        openpete_tercache_nbr_publish(tab, n);
-        free(tab);
-    }
-    tnbr_lap(st, TNBR_PH_EMIT, t);
-    if (!tnbr_census()) return;
+static void tnbr_log(tnbr_state_t* st, const uint32_t* w, int fchanged, uint64_t face_ns, uint32_t nsec)
+    OP_REQUIRES(sim) {
+    const uint32_t ns = w[4], bytes = (TNBR_FIX_WORDS + ns * 4u) * 4u;
+    const int faces = (w[1] & (OPTC_NBR_MODE_FACE | OPTC_NBR_MODE_TABLE)) != 0u;
     uint32_t nw = 0, lost = 0;
     for (int f = 0; faces && f < st->n; f++) {
         nw += st->f[f].fw != 0u;
@@ -14554,31 +14639,77 @@ static void tnbr_emit(tnbr_state_t* st, int faces, uint32_t mode, uint32_t cnt, 
     char tail[384];
     snprintf(tail, sizeof tail, " records=%u sectors=%u faces=%d faces_word=%u slots=%u load=%.3f probe_max=%u"
              " dropped=%u bytes=%u face_pass=%d face_ns=%llu decode_ns=%llu pairs_ns=%llu verdicts_ns=%llu"
-             " place_ns=%llu emit_ns=%llu", cnt, nsec, faces ? st->n : 0, nw, ns,
-             ns ? (double)st->placed / (double)ns : 0.0, ns ? st->probe : 0u, lost, n * 4u, fchanged,
-             (unsigned long long)face_ns, (unsigned long long)st->ph[TNBR_PH_DECODE],
-             (unsigned long long)st->ph[TNBR_PH_PAIRS], (unsigned long long)st->ph[TNBR_PH_VERDICTS],
-             (unsigned long long)st->ph[TNBR_PH_PLACE], (unsigned long long)st->ph[TNBR_PH_EMIT]);
+             " place_ns=%llu emit_ns=%llu", w[2], nsec, faces ? st->n : 0, nw, ns,
+             ns ? (double)st->placed / (double)ns : 0.0, w[5], lost, bytes, fchanged, (unsigned long long)face_ns,
+             (unsigned long long)st->ph[TNBR_PH_DECODE], (unsigned long long)st->ph[TNBR_PH_PAIRS],
+             (unsigned long long)st->ph[TNBR_PH_VERDICTS], (unsigned long long)st->ph[TNBR_PH_PLACE],
+             (unsigned long long)st->ph[TNBR_PH_EMIT]);
     st->pubs++;
+    st->pub_bytes += bytes;
     tnbr_counts(st, "publish", tail);
 }
 
-/** @brief Publish the texel filter's neighbour table under a filter when its inputs changed.
+/** @brief Publish the state's table unless it equals the published one.
+ *
+ * The words before the slots are compared at every build; the slots only
+ * when the face pass changed something (fchanged), since they are written
+ * nowhere else and pub is dropped when a publish fails. An update that
+ * re-decoded a tile's faces to the same words therefore publishes nothing.
+ * @param st The face state.
+ * @param w The table's words before its slots (tnbr_fix_words).
+ * @param fchanged What tnbr_state_sync returned.
+ * @return 1 when a table was published. */
+static int tnbr_emit(tnbr_state_t* st, const uint32_t* w, int fchanged) {
+    const uint32_t sw = w[4] * 4u, n = TNBR_FIX_WORDS + sw;
+    if (st->pub_n == n && memcmp(st->pub, w, TNBR_FIX_WORDS * sizeof(uint32_t)) == 0
+        && (!fchanged || !sw || memcmp(st->pub + TNBR_FIX_WORDS, st->slots, (size_t)sw * sizeof(uint32_t)) == 0))
+        return 0;
+    uint32_t* tab = malloc((size_t)n * sizeof(uint32_t));
+    if (tab) {
+        memcpy(tab, w, TNBR_FIX_WORDS * sizeof(uint32_t));
+        if (sw) memcpy(tab + TNBR_FIX_WORDS, st->slots, (size_t)sw * sizeof(uint32_t));
+    }
+    tnbr_put(st, tab, n);
+    return st->pub != NULL;
+}
+
+/** @brief Compare the published table with the state's words, every word of both, and log a difference ([tcnbr] pubcheck): a publish that was owed and not made.
+ * @param st The state; its check counts step.
+ * @param w The table's words before its slots. */
+static void tnbr_pub_check(tnbr_state_t* st, const uint32_t* w) {
+    const uint32_t n = TNBR_FIX_WORDS + w[4] * 4u;
+    uint32_t head = 0, slots = 0;
+    for (uint32_t i = 0; i < n && i < st->pub_n; i++) {
+        if (i < TNBR_FIX_WORDS) head += st->pub[i] != w[i];
+        else slots += st->pub[i] != st->slots[i - TNBR_FIX_WORDS];
+    }
+    st->pub_checks++;
+    if (!head && !slots && st->pub_n == n) return;
+    st->pub_bad++;
+    fprintf(stderr, "[tcnbr] pubcheck frame=%u words=%u published=%u fix_differ=%u slots_differ=%u\n", openpete_frame,
+            n, st->pub_n, head, slots);
+}
+
+/** @brief Publish the texel filter's neighbour table under a filter when a word of it changed.
  *
  * The record words (tnbr_rec_words) every build; under the face-border
  * mode or the table-only control, the face slots of the scene's own
  * sectors (tnbr_state_sync): rebuilt whole when the sector table, the
  * table addresses or a cached sector's vertex words change, and, for the faces of
  * a tile whose content changed (s_tcgen, which a scroll step does not
- * move) and their partners, brought up to date in place. A change of the
- * record words alone republishes with the slots kept. Verdicts are taken
- * in the bake's stored texel coordinates, so none depends on the scroll
- * phase. Runs on the canonical build of a presented scene only: a sub-tick
- * re-extract (s_vanim_sub) and a replayed or runahead draw nobody sees
- * (s_tgpu_unseen) publish nothing. Reads only tables that lie in main RAM,
- * and nothing when openpete_tercache_nbr_mode is 0; texture tables outside
- * main RAM publish the header alone with entry 0 zero (no table), once, so
- * no lookup reads the previous level's table.
+ * move) and their partners, brought up to date in place. The words of a
+ * record no 2x2 quad of those sectors draws are 0: a quadrant looks up its
+ * own record alone, so an animated record no face names moves no word. The
+ * table is handed over only when it differs from the last one handed over
+ * (tnbr_emit), which the terrain cache holds and uploads again when it is
+ * brought up again. Verdicts are taken in the bake's stored texel
+ * coordinates, so none depends on the scroll phase. Runs on the canonical
+ * build of a presented scene only: a sub-tick re-extract (s_vanim_sub) and
+ * a replayed or runahead draw nobody sees (s_tgpu_unseen) publish nothing.
+ * Reads only tables that lie in main RAM, and nothing when
+ * openpete_tercache_nbr_mode is 0; texture tables outside main RAM publish
+ * the header alone with entry 0 zero (no table), once, so no lookup reads
+ * the previous level's table.
  * @param cpu The guest CPU state.
  * @param lqTable The LQ Tiledef table's guest address.
  * @param hqTable The HQ record table's guest address.
@@ -14586,40 +14717,36 @@ static void tnbr_emit(tnbr_state_t* st, int faces, uint32_t mode, uint32_t cnt, 
  * @param nsec Its sector count. */
 static void tnbr_publish(CPUState* cpu, uint32_t lqTable, uint32_t hqTable, uint32_t sectorPtr,
                          uint32_t nsec) OP_REQUIRES(sim) {
-    static uint32_t s_w[OPTC_NBR_REC_WORDS] OP_GUARDED_BY(sim);
-    static int s_have OP_GUARDED_BY(sim);
     static tnbr_state_t s_st OP_GUARDED_BY(sim);
     const uint32_t mode = openpete_tercache_nbr_mode();
     if (!mode || tnbr_refused(&s_st)) return;
     const uint32_t texCnt = tenv_rd(cpu, game_layout.env.tex_count);
     const uint32_t cnt = texCnt < OPTC_NBR_RECS ? texCnt : OPTC_NBR_RECS;
     if (!hqTable || !lqTable || !tnbr_ram_ok(hqTable, cnt * game_layout.terrain.hq_stride)
-        || !tnbr_ram_ok(lqTable, cnt * game_layout.terrain.tex_stride)) {
-        if (s_have) {
-            const uint32_t none[OPTC_NBR_HEAD_WORDS] = { 0u };
-            openpete_tercache_nbr_publish(none, OPTC_NBR_HEAD_WORDS);
-        }
-        s_have = 0;
-        s_st.have = 0;
+        || !tnbr_ram_ok(lqTable, cnt * game_layout.terrain.tex_stride) || tnbr_held_empty()) {
+        tnbr_put_none(&s_st);
         return;
     }
     const int faces = (mode & (OPTC_NBR_MODE_FACE | OPTC_NBR_MODE_TABLE)) != 0u;
-    const int timed = tnbr_census() > 0;
-    s_st.timed = timed;
+    const int census = tnbr_census();
+    s_st.timed = census > 0;
     memset(s_st.ph, 0, sizeof s_st.ph);
-    const op_time_t t0 = timed ? op_now() : 0;   /* clock-guard: wall (neighbour table census) */
-    uint32_t w[OPTC_NBR_REC_WORDS];
-    tnbr_rec_words(cpu, hqTable, cnt, w);
-    const op_time_t t1 = timed ? op_now() : 0;   /* clock-guard: wall (neighbour table census) */
+    const op_time_t t0 = tnbr_lap(&s_st, TNBR_PH_NONE, 0);
     const int fchanged = faces ? tnbr_state_sync(&s_st, cpu, sectorPtr, nsec, lqTable, hqTable, cnt) : 0;
-    const op_time_t t2 = timed ? op_now() : 0;   /* clock-guard: wall (neighbour table census) */
+    const op_time_t t1 = tnbr_lap(&s_st, TNBR_PH_NONE, 0);
+    uint32_t w[TNBR_FIX_WORDS];
+    const int moved = tnbr_fix_words(&s_st, cpu, hqTable, faces ? s_st.ns : 0u, mode, cnt, w);
+    const op_time_t te = tnbr_lap(&s_st, TNBR_PH_NONE, 0);
+    const int sent = tnbr_emit(&s_st, w, fchanged);
+    const op_time_t t2 = tnbr_lap(&s_st, TNBR_PH_EMIT, te);
+    if (!census) return;
     s_st.build_ns += (uint64_t)(t2 - t0);
     s_st.full += fchanged < 0;
-    if (faces && fchanged >= 0 && tnbr_census() >= 2) tnbr_check(&s_st, cpu, sectorPtr, nsec, lqTable, fchanged);
-    if (s_have && !fchanged && memcmp(w, s_w, sizeof w) == 0) return;
-    s_have = 1;
-    memcpy(s_w, w, sizeof w);
-    tnbr_emit(&s_st, faces, mode, cnt, w, fchanged, (uint64_t)(t2 - t1), nsec);
+    s_st.avoided += !sent && (fchanged || moved);
+    if (sent) tnbr_log(&s_st, w, fchanged, (uint64_t)(t1 - t0), nsec);
+    if (census < 2) return;
+    if (faces && fchanged >= 0) tnbr_check(&s_st, cpu, sectorPtr, nsec, lqTable, fchanged);
+    tnbr_pub_check(&s_st, w);
 }
 
 /* Sub-quad q's sides (top, right, bottom, left) that lie on the parent's

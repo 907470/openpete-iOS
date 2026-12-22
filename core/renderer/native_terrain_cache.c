@@ -922,11 +922,11 @@ uint32_t openpete_tercache_nbr_mode(void)
     return rhi_tex_filter() != RHI_TEX_FILTER_NEAREST ? tc_nbr_env() : 0u;
 }
 
-void openpete_tercache_nbr_publish(const uint32_t *words, uint32_t n)
+int openpete_tercache_nbr_publish(const uint32_t *words, uint32_t n)
 {
-    if (!openpete_tercache_nbr_mode() || !words || n < OPTC_NBR_HEAD_WORDS) return;
+    if (!openpete_tercache_nbr_mode() || !words || n < OPTC_NBR_HEAD_WORDS) return 0;
     uint32_t *w = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
-    if (!w) return;
+    if (!w) return 0;
     memcpy(w, words, (size_t)n * sizeof(uint32_t));
     tc_nbr_lock();
     uint32_t *old = s_nbr_words;
@@ -935,6 +935,7 @@ void openpete_tercache_nbr_publish(const uint32_t *words, uint32_t n)
     atomic_fetch_add_explicit(&s_nbr_gen, 1u, memory_order_release);
     tc_nbr_unlock();
     free(old);
+    return 1;
 }
 
 /** @brief Destroy the replaced neighbour-table buffers whose frames retired, or every one at shutdown.
