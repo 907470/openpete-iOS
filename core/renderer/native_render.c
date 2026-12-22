@@ -26813,9 +26813,11 @@ typedef struct { unsigned gen; int ahead; int nearcut; } freeze_bd_render_t;
  *
  * The slot is selected as the composed scene (s_ps_slot), with its material
  * view, geometry and retained terrain state; the caller's selection is
- * restored after. With @p tally the headless backdrop tally is taken while
- * the slot is selected (census_backdrop_settle). The caller keeps the slot
- * from being refilled for the call.
+ * restored after. With @p tally the render records the retained cache's
+ * near-cut census and the headless backdrop tally is taken while the slot is
+ * selected (census_backdrop_settle), which keeps that census's arm; nothing
+ * else reads it, so a render without @p tally records none. The caller keeps
+ * the slot from being refilled for the call.
  * @param t The target record.
  * @param wf The widen.
  * @param base The base the target holds, or NULL.
@@ -26823,7 +26825,7 @@ typedef struct { unsigned gen; int ahead; int nearcut; } freeze_bd_render_t;
  * @param vram The VRAM the slot's scene was drawn against (hold_entry_keep_vram), or NULL to
  *        sample the device VRAM the journal brought up to the slot's scene id.
  * @param tally Nonzero to take the headless backdrop tally.
- * @param out Receives the VRAM-ahead verdict and the near-cut arm. */
+ * @param out Receives the VRAM-ahead verdict and, under @p tally, the near-cut arm. */
 static void freeze_bd_render_slot(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
                                   const scene_slot_t *sl, const uint16_t *vram, int tally,
                                   freeze_bd_render_t *out)
@@ -26834,7 +26836,7 @@ static void freeze_bd_render_slot(freeze_target_t *t, float wf, const openpete_r
     ps_apply_geometry();
     openpete_tercache_frame_select(sl->stamp);
     out->ahead = !vram && s_nr.vj_applied_set && (int32_t)(s_nr.vj_applied - sl->scene_id) > 0;
-    freeze_render_at(t, wf, base, 0, &out->nearcut, vram);
+    freeze_render_at(t, wf, base, 0, tally ? &out->nearcut : NULL, vram);
     if (tally) census_backdrop_settle(out->nearcut, t->wf);
     freeze_bd_dump(t, s_nr.headless ? "shot" : "live", sl->frame);
     s_ps_slot = prev;
