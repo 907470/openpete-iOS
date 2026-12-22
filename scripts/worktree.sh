@@ -77,7 +77,7 @@ cmd_inputs() {
         done
     done
     echo "third_party/psxrecomp/build"
-    [[ -d "$ROOT/third_party/ffmpeg-mingw" ]] && echo "third_party/ffmpeg-mingw"
+    if [[ -d "$ROOT/third_party/ffmpeg-mingw" ]]; then echo "third_party/ffmpeg-mingw"; fi
 }
 
 # ---- create -----------------------------------------------------------------
