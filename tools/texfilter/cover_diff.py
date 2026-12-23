@@ -19,7 +19,7 @@ import sys
 
 import numpy as np
 
-from cover_identity import img, info_word, layer_counts
+from cover_identity import bare_base, img, info_word, layer_counts, same_shape, strips
 
 
 def main():
@@ -29,18 +29,28 @@ def main():
         ap.add_argument(n)
     ap.add_argument("--expect-diff", action="store_true")
     a = ap.parse_args()
-    pa, pb = img(a.a), img(a.b)
-    d = np.abs(pa - pb).max(axis=-1)
-    layers, _, _ = layer_counts(img(a.layers))
-    b0, b1, valid = info_word(img(a.word0))
-    engaged = valid & ((b0 & 3) != 0)
-    under, rest = int((d[layers > 0] > 0).sum()), int((d[layers == 0] > 0).sum())
-    print(f"differ: {under + rest} of {d.size} px, largest step {int(d.max())}; under a blended layer {under} of "
-          f"{int((layers > 0).sum())}, elsewhere {rest} of {int((layers == 0).sum())}")
-    print(f"engaged: {int(engaged.sum())} blended textured px (ABR 0 {int((engaged & ((b0 & 3) == 1)).sum())}, "
-          f"B+F or B+F/4 {int((engaged & ((b0 & 3) == 2)).sum())}, B-F {int((engaged & ((b0 & 3) == 3)).sum())}), "
-          f"{int((engaged & ((b1 & 15) != 15)).sum())} with a transparent tap")
-    if not engaged.any():
+    shots = pa, pb, layers, word0 = [img(p) for p in (a.a, a.b, a.layers, a.word0)]
+    same_shape(shots)
+    base, size = bare_base(layers), pa.shape[0] * pa.shape[1]
+    under = rest = step = layered = holes = 0
+    engaged = dict.fromkeys((1, 2, 3), 0)
+    for rows in strips(pa.shape):
+        d = np.abs(pa[rows].astype(np.int64) - pb[rows]).max(axis=-1)
+        blended = layer_counts(layers[rows], base)[0] > 0
+        b0, b1, valid = info_word(word0[rows])
+        on = valid & ((b0 & 3) != 0)
+        step = max(step, int(d.max()))
+        layered += int(blended.sum())
+        under += int((d[blended] > 0).sum())
+        rest += int((d[~blended] > 0).sum())
+        holes += int((on & ((b1 & 15) != 15)).sum())
+        for k in engaged:
+            engaged[k] += int((on & ((b0 & 3) == k)).sum())
+    print(f"differ: {under + rest} of {size} px, largest step {step}; under a blended layer {under} of "
+          f"{layered}, elsewhere {rest} of {size - layered}")
+    print(f"engaged: {sum(engaged.values())} blended textured px (ABR 0 {engaged[1]}, "
+          f"B+F or B+F/4 {engaged[2]}, B-F {engaged[3]}), {holes} with a transparent tap")
+    if not any(engaged.values()):
         print("cover_diff: no blended textured pixel in the picture: the comparison proves nothing", file=sys.stderr)
         return 3
     if a.expect_diff:

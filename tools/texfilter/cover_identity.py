@@ -52,13 +52,28 @@ from PIL import Image
 from texdecode import VW, load_vram
 
 
+STRIP = 64   # rows compared at a time
+
+
 def img(path):
-    """The capture as an (H, W, 3) int64 array."""
-    return np.asarray(Image.open(path).convert("RGB")).astype(np.int64)
+    """The capture as an (H, W, 3) uint8 array."""
+    return np.asarray(Image.open(path).convert("RGB"))
+
+
+def strips(shape):
+    """The row slices, top to bottom, that a comparison of pictures of this shape works through."""
+    return [slice(y, min(y + STRIP, shape[0])) for y in range(0, shape[0], STRIP)]
+
+
+def same_shape(shots):
+    """Exit unless every capture has the first one's shape: a strip of a smaller one would be compared in silence."""
+    if any(s.shape != shots[0].shape for s in shots):
+        sys.exit("cover_identity: the captures differ in size: " + ", ".join(str(s.shape[:2]) for s in shots))
 
 
 def word(a):
     """A census capture's 24-bit words, R the low byte."""
+    a = a.astype(np.int64)
     return a[..., 0] | (a[..., 1] << 8) | (a[..., 2] << 16)
 
 
@@ -68,16 +83,20 @@ def rgb5(w):
     return ((c << 3) | (c >> 2)) / 255.0
 
 
-def layer_counts(a):
-    """The blended layers and the drawn ones per pixel of a census 10 capture, and the mask of pixels no opaque terrain covers.
+def bare_base(a):
+    """The clear colour of a whole census 10 capture: the least R, G and B where no opaque terrain covers, 0 where terrain covers everything.
 
     Opaque terrain writes black and a layer adds 8 to R and G, so blue stays 0
-    on terrain and stays the clear colour's elsewhere; there the counts start
-    at the least R and G, the bare background's.
+    on terrain and stays the clear colour's elsewhere.
     """
     bare = a[..., 2] != 0
-    base = a[bare].min(axis=0) if bare.any() else np.zeros(3, np.int64)
-    n = a - np.where(bare[..., None], base, 0)
+    return a[bare].min(axis=0).astype(np.int64) if bare.any() else np.zeros(3, np.int64)
+
+
+def layer_counts(a, base):
+    """The blended layers and the drawn ones per pixel of rows of a census 10 capture, and the mask of pixels no opaque terrain covers, which count from base (bare_base of the whole capture)."""
+    bare = a[..., 2] != 0
+    n = a.astype(np.int64) - np.where(bare[..., None], base, 0)
     if (n[..., :2] % 8).any():
         sys.exit("cover_identity: the layer capture holds other draws than terrain, or a clear colour without blue")
     return n[..., 0] // 8, n[..., 1] // 8, bare
@@ -90,12 +109,24 @@ def info_word(a):
     return b0, b1, ((info >> 16) == ((b0 * 37 + b1 * 11 + 90) & 255)) & ((b0 & 128) != 0)
 
 
-class Census:
-    """The fields of the coverage census of one present, per pixel."""
+class Captures:
+    """The 18 census captures of one present, whole, a byte a channel; Census decodes them a strip of rows at a time."""
 
     def __init__(self, d, prefix):
-        """Read the 18 captures of directory d whose names start with prefix."""
-        w = [img(os.path.join(d, f"{prefix}9_{k}.png")) for k in range(16)]
+        """Read the captures of directory d whose names start with prefix."""
+        self.words = [img(os.path.join(d, f"{prefix}9_{k}.png")) for k in range(16)]
+        self.layers = img(os.path.join(d, f"{prefix}10.png"))
+        self.behind = img(os.path.join(d, f"{prefix}11.png"))
+        self.base = bare_base(self.layers)
+        same_shape([*self.words, self.layers, self.behind])
+
+
+class Census:
+    """The fields of the coverage census of one present, per pixel of some of its rows."""
+
+    def __init__(self, shots, rows):
+        """Decode the rows (a slice) of the captures shots."""
+        w = [a[rows].astype(np.int64) for a in shots.words]
         b0, b1, self.valid = info_word(w[0])
         self.cls = np.where(self.valid, b0 & 3, 0)
         self.lad = (b0 & 4) != 0
@@ -114,8 +145,8 @@ class Census:
         self.clut = np.stack([word(w[8 + k]) for k in range(4)], axis=-1)
         self.fac = ((w[12] << 8) | w[13]) / 65535.0 * 8.0
         self.off = ((w[14] << 8) | w[15]) / 65535.0 * 8.0 - 4.0
-        self.layers, self.drawn, self.background = layer_counts(img(os.path.join(d, f"{prefix}10.png")))
-        self.behind = img(os.path.join(d, f"{prefix}11.png"))
+        self.layers, self.drawn, self.background = layer_counts(shots.layers[rows], shots.base)
+        self.behind = shots.behind[rows].astype(np.int64)
 
 
 def tap_texels(c, vr):
@@ -157,6 +188,120 @@ def nearest_cover(c, comp, solid, behind):
     return np.clip(np.where(c.near_cut[..., None], behind, mean), 0.0, 1.0) * 255.0
 
 
+LEFT_OUT = ("more than one layer", "no census word", "both STP classes", "a tap clamps", "result clamps", "auxiliary bank")
+CLASSES = ((1, "avg", "ABR 0"), (2, "add", "B+F or B+F/4"), (3, "sub", "B-F"))
+
+
+class Tally:
+    """What the strips add up to: counts, and per compared pixel, top to bottom, its error and its marks."""
+
+    def __init__(self):
+        """Start at nothing."""
+        self.blended = self.stale = self.hidden = 0
+        self.left_out = dict.fromkeys(LEFT_OUT, 0)
+        self.wdiff = None   # the largest weight difference, None before a drawn pixel is compared
+        self.marks = {}     # mark name to a list of boolean arrays over the compared pixels
+        self.err = []
+
+    def add(self, use, err, **marks):
+        """Append one strip's compared pixels (the mask use) with their errors and marks."""
+        self.err.append(err[use])
+        for k, m in marks.items():
+            self.marks.setdefault(k, []).append(m[use])
+
+    def close(self):
+        """Join the strips' arrays."""
+        self.err = np.concatenate(self.err)
+        self.marks = {k: np.concatenate(v) for k, v in self.marks.items()}
+
+
+def tally_strip(t, c, pic, vr, a):
+    """Compare one strip of the picture with the computed composite: c its census, pic its rows, vr the texture memory, a the options. Adds to t and returns the strip's errors, 0 where not compared."""
+    w0, w1, held = tap_texels(c, vr)
+    solid, stp = w0 != 0, (w0 >> 15) != 0
+    stale = held & ((solid != c.solid) | (stp != c.stp))
+    wsum = (c.w * solid).sum(-1)
+    wdiff = np.maximum(np.abs(c.weights[..., 0] / 255.0 - wsum), np.abs(c.weights[..., 1] / 255.0 - (1.0 - wsum)))
+    behind = c.behind / 255.0
+    comp = composite(c.cls, shades(c, w0, w1), stp, behind, a.quarter)
+    comp = np.where(solid[..., None], comp, behind[..., None, :])
+    want = np.clip((comp * c.w[..., None]).sum(axis=2), 0.0, 1.0) * 255.0
+
+    blended = c.layers > 0
+    edge = ((c.cls == 2)[..., None, None] & (comp > 1.0)) | ((c.cls == 3)[..., None, None] & (comp < 0.0))
+    edge = (edge & solid[..., None]).any(axis=(2, 3))
+    undrawn = (c.layers == 1) & (c.drawn == 0)
+    want = np.where(undrawn[..., None], c.behind, want)
+    out = np.zeros(blended.shape, dtype=bool)
+    t.blended += int(blended.sum())
+    for name, m in zip(LEFT_OUT, (c.layers > 1, (c.layers == 1) & (c.drawn > 0) & ((c.cls == 0) | ~c.valid), ~undrawn & c.mixed,
+                                  ~undrawn & c.clamped, ~undrawn & edge, ~undrawn & ~held.all(-1))):
+        m = m & blended & ~out
+        out |= m
+        t.left_out[name] += int(m.sum())
+    use = blended & ~out
+    drawn = use & ~undrawn
+    t.stale += int(stale[drawn].sum())
+    if drawn.any():
+        t.wdiff = max(t.wdiff or 0.0, float(wdiff[drawn].max()))
+    between = (c.cov > 0) & (c.cov < 1)
+    t.hidden += int((blended & ~undrawn & (c.layers == 1) & between & (c.clamped | edge)).sum())
+    err = np.abs(pic - want).max(axis=-1)
+    gap = np.abs(nearest_cover(c, comp, solid, behind) - want).max(axis=-1) if a.expect_fail else np.zeros(use.shape)
+    t.add(use, err, partial=drawn & between, full=drawn & (c.cov >= 1), undrawn=undrawn, near_cut=drawn & c.near_cut,
+          neighbour=drawn & c.neighbour, must=drawn & between & (gap > a.tol + 1.0),
+          **{name: drawn & (c.cls == k) for k, name, _ in CLASSES})
+    return np.where(use, err, 0.0)
+
+
+def report(t, a, heat, size):
+    """Print the counts of tally t over a picture of size pixels, write the error picture heat when one is asked for, and return the exit code."""
+    print(f"blended pixels {t.blended} of {size}")
+    for name in LEFT_OUT:
+        print(f"  left out, {name}: {t.left_out[name]}")
+    print(f"  taps whose class in the texture memory is not the census's: {t.stale}")
+    if t.wdiff is not None:
+        print(f"  census weights ws and wt less the host's: at most {t.wdiff:.4f}")
+    print(f"  of the pixels with coverage in (0, 1), hidden by a clamp: {t.hidden}")
+    err, marks = t.err, t.marks
+    if not err.size:
+        print("cover_identity: no pixel compared", file=sys.stderr)
+        return 2
+    for name, e in (("compared", err), ("  coverage in (0, 1)", err[marks["partial"]]), ("  coverage 1", err[marks["full"]]),
+                    ("  no solid tap, the picture behind", err[marks["undrawn"]]),
+                    ("  nearest texel transparent", err[marks["near_cut"]]), ("  a tap from a neighbour", err[marks["neighbour"]])):
+        if e.size:
+            print(f"{name}: {e.size} px, over {a.tol:g}: {int((e > a.tol).sum())}, max {e.max():.2f}, "
+                  f"mean {e.mean():.3f}, p99.9 {np.percentile(e, 99.9):.2f}")
+        else:
+            print(f"{name}: 0 px")
+    for _, claim, name in CLASSES:
+        print(f"  class {name}: {int(marks[claim].sum())} px, partial {int((marks['partial'] & marks[claim]).sum())}")
+    unproven = [claim for _, claim, _ in CLASSES if claim in a.claim.split(",") and not (marks["partial"] & marks[claim]).any()]
+    if unproven:
+        print(f"cover_identity: no partial pixel of class {', '.join(unproven)}: not proven", file=sys.stderr)
+        return 3
+    if a.heat:
+        Image.fromarray(heat).save(a.heat)
+    return verdict(err, marks, a)
+
+
+def verdict(err, marks, a):
+    """Print the verdict, or the control's, over the compared pixels' errors and marks and return the exit code."""
+    partial = int(marks["partial"].sum())
+    if a.expect_fail:
+        n_must, missed = int(marks["must"].sum()), int((err[marks["must"]] > a.tol).sum())
+        print(f"control: misses {missed} of the {n_must} pixels where it has to, of {partial} partial")
+        if not n_must:
+            print("cover_identity: no pixel tells the two forms apart: the control proves nothing", file=sys.stderr)
+            return 3
+        return 0 if missed == n_must else 1
+    bad = int((err > a.tol).sum())
+    ok = bad == 0 and partial >= a.min_partial
+    print(f"verdict: {'PASS' if ok else 'FAIL'} ({bad} over, {partial} partial, minimum {a.min_partial})")
+    return 0 if ok else 1
+
+
 def main():
     """Compare one picture with the computed composite and print the counts."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -171,76 +316,16 @@ def main():
     ap.add_argument("--quarter", action="store_true")
     ap.add_argument("--heat")
     a = ap.parse_args()
-    c = Census(a.dir, a.prefix)
-    pic = img(a.picture)
-    w0, w1, held = tap_texels(c, load_vram(a.vram))
-    solid, stp = w0 != 0, (w0 >> 15) != 0
-    stale = held & ((solid != c.solid) | (stp != c.stp))
-    wsum = (c.w * solid).sum(-1)
-    wdiff = np.maximum(np.abs(c.weights[..., 0] / 255.0 - wsum), np.abs(c.weights[..., 1] / 255.0 - (1.0 - wsum)))
-    shade = shades(c, w0, w1)
-    behind = c.behind / 255.0
-    comp = composite(c.cls, shade, stp, behind, a.quarter)
-    comp = np.where(solid[..., None], comp, behind[..., None, :])
-    want = np.clip((comp * c.w[..., None]).sum(axis=2), 0.0, 1.0) * 255.0
-
-    blended = c.layers > 0
-    edge = ((c.cls == 2)[..., None, None] & (comp > 1.0)) | ((c.cls == 3)[..., None, None] & (comp < 0.0))
-    edge = (edge & solid[..., None]).any(axis=(2, 3))
-    out = np.zeros(blended.shape, dtype=bool)
-    print(f"blended pixels {int(blended.sum())} of {blended.size}")
-    undrawn = (c.layers == 1) & (c.drawn == 0)
-    want = np.where(undrawn[..., None], c.behind, want)
-    for name, m in (("more than one layer", c.layers > 1), ("no census word", (c.layers == 1) & (c.drawn > 0) & ((c.cls == 0) | ~c.valid)),
-                    ("both STP classes", ~undrawn & c.mixed), ("a tap clamps", ~undrawn & c.clamped),
-                    ("result clamps", ~undrawn & edge), ("auxiliary bank", ~undrawn & ~held.all(-1))):
-        m = m & blended & ~out
-        out |= m
-        print(f"  left out, {name}: {int(m.sum())}")
-    use = blended & ~out
-    print(f"  taps whose class in the texture memory is not the census's: {int(stale[use & ~undrawn].sum())}")
-    if (use & ~undrawn).any():
-        print(f"  census weights ws and wt less the host's: at most {wdiff[use & ~undrawn].max():.4f}")
-    held_back = blended & ~undrawn & (c.layers == 1) & (c.cov > 0) & (c.cov < 1) & (c.clamped | edge)
-    print(f"  of the pixels with coverage in (0, 1), hidden by a clamp: {int(held_back.sum())}")
-    err = np.abs(pic - want).max(axis=-1)
-    partial = use & ~undrawn & (c.cov > 0) & (c.cov < 1)
-    n, np_ = int(use.sum()), int(partial.sum())
-    if not n:
-        print("cover_identity: no pixel compared", file=sys.stderr)
-        return 2
-    for name, m in (("compared", use), ("  coverage in (0, 1)", partial), ("  coverage 1", use & ~undrawn & (c.cov >= 1)),
-                    ("  no solid tap, the picture behind", use & undrawn),
-                    ("  nearest texel transparent", use & ~undrawn & c.near_cut),
-                    ("  a tap from a neighbour", use & ~undrawn & c.neighbour)):
-        e = err[m]
-        if e.size:
-            print(f"{name}: {e.size} px, over {a.tol:g}: {int((e > a.tol).sum())}, max {e.max():.2f}, "
-                  f"mean {e.mean():.3f}, p99.9 {np.percentile(e, 99.9):.2f}")
-        else:
-            print(f"{name}: 0 px")
-    for k, name in ((1, "ABR 0"), (2, "B+F or B+F/4"), (3, "B-F")):
-        print(f"  class {name}: {int((use & ~undrawn & (c.cls == k)).sum())} px, partial {int((partial & (c.cls == k)).sum())}")
-    unproven = [n for k, n in ((1, "avg"), (2, "add"), (3, "sub"))
-                if n in a.claim.split(",") and not (partial & (c.cls == k)).any()]
-    if unproven:
-        print(f"cover_identity: no partial pixel of class {', '.join(unproven)}: not proven", file=sys.stderr)
-        return 3
-    if a.heat:
-        Image.fromarray(np.where(use, np.clip(err * 32, 0, 255), 0).astype(np.uint8)).save(a.heat)
-    bad = int((err[use] > a.tol).sum())
-    if a.expect_fail:
-        gap = np.abs(nearest_cover(c, comp, solid, behind) - want).max(axis=-1)
-        must = partial & (gap > a.tol + 1.0)
-        n_must, missed = int(must.sum()), int((err[must] > a.tol).sum())
-        print(f"control: misses {missed} of the {n_must} pixels where it has to, of {np_} partial")
-        if not n_must:
-            print("cover_identity: no pixel tells the two forms apart: the control proves nothing", file=sys.stderr)
-            return 3
-        return 0 if missed == n_must else 1
-    ok = bad == 0 and np_ >= a.min_partial
-    print(f"verdict: {'PASS' if ok else 'FAIL'} ({bad} over, {np_} partial, minimum {a.min_partial})")
-    return 0 if ok else 1
+    shots, pic, vr = Captures(a.dir, a.prefix), img(a.picture), load_vram(a.vram)
+    same_shape([shots.layers, pic])
+    t = Tally()
+    heat = np.zeros(pic.shape[:2] if a.heat else (0, 0), np.uint8)
+    for rows in strips(pic.shape):
+        err = tally_strip(t, Census(shots, rows), pic[rows].astype(np.int64), vr, a)
+        if a.heat:
+            heat[rows] = np.clip(err * 32, 0, 255).astype(np.uint8)
+    t.close()
+    return report(t, a, heat, pic.shape[0] * pic.shape[1])
 
 
 if __name__ == "__main__":
