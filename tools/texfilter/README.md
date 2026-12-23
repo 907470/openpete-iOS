@@ -139,10 +139,17 @@ and an unset variable writes nothing):
   filtered coverage (`terrain_cover.glsl`); `3ic` is `3i` with nearest
   coverage on blended terrain too, the coverage's control; `4i` integer
   centres, unbounded; `4ib` integer centres clamped to the art; `1t`
-  half-integer centres, unbounded. Any other value is ignored with a
-  warning. `--texture-filter nearest|bilinear` is the player's setting and
-  selects `0` or `3i`. A run starts with, in this order: the flag typed on
-  the command line or in a movie's `.args` sidecar, this variable,
+  half-integer centres, unbounded. The names from `3s` draw terrain as `3i`
+  and filter the scene's faces as well: `3s` bounded to the triangle's texels
+  or the rectangle of its art, `3sf` unbounded, `3sc`, `3sd` and `3sr`
+  controls of the bound, `3su` the control of the coverage of blended faces,
+  `3sb` those faces left out, `3sp` a census.
+  Every form reads each texel by itself. Cost figures labelled `3st` are of
+  today's `3s`; figures labelled `3s` next to a `3st` are of a form that read
+  the four palette indices in one gather, drew the same picture and is gone.
+  Any other value is ignored with a warning. `--texture-filter
+  nearest|bilinear` is the player's setting and selects `0` or `3s`. A run
+  starts with, in this order: the flag typed on the command line or in a movie's `.args` sidecar, this variable,
   `texture_filter` in the config file or its `[saved]` block, nearest. A
   live change (menu, overlay, `OPENPETE_LIVE_SWITCH` row `texture-filter`)
   replaces whatever the run started with. Set by `capture.sh`, `win_shot.sh`, `cost.sh` and through

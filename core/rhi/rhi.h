@@ -2054,21 +2054,20 @@ enum {
     /* From here on the terrain stages draw HALF_ART and the scene stages
      * filter the faces that carry a texel bound (psx_filter_scene.glsl);
      * under the values above a scene stage draws nearest. */
-    RHI_TEX_FILTER_SCENE_ONE = 7,           /* bounded taps, their indices in one read */
-    RHI_TEX_FILTER_SCENE_TAP = 8,           /* the same picture, each texel read by itself */
-    RHI_TEX_FILTER_SCENE_FREE = 9,          /* no bound */
-    RHI_TEX_FILTER_SCENE_CLEAR = 10,         /* control: every edge closed */
-    RHI_TEX_FILTER_SCENE_DIAG = 11,         /* control: a quad's shared edge always open */
-    RHI_TEX_FILTER_SCENE_PAINT = 12,        /* census: the filtered fragments painted */
-    RHI_TEX_FILTER_SCENE_REACH = 13,        /* control: taps past the end of an open edge kept */
-    RHI_TEX_FILTER_SCENE_UNCOVERED = 14,         /* control: nearest coverage on blended faces but terrain */
-    RHI_TEX_FILTER_SCENE_BEHIND = 15,       /* census: blended faces but terrain left out */
+    RHI_TEX_FILTER_SCENE_BOUND = 7,         /* bounded taps */
+    RHI_TEX_FILTER_SCENE_FREE = 8,          /* no bound */
+    RHI_TEX_FILTER_SCENE_CLEAR = 9,         /* control: every edge closed */
+    RHI_TEX_FILTER_SCENE_DIAG = 10,         /* control: a quad's shared edge always open */
+    RHI_TEX_FILTER_SCENE_PAINT = 11,        /* census: the filtered fragments painted */
+    RHI_TEX_FILTER_SCENE_REACH = 12,        /* control: taps past the end of an open edge kept */
+    RHI_TEX_FILTER_SCENE_UNCOVERED = 13,    /* control: nearest coverage on blended faces but terrain */
+    RHI_TEX_FILTER_SCENE_BEHIND = 14,       /* census: blended faces but terrain left out */
     RHI_TEX_FILTERS
 };
 /** @brief Return whether a texel filter covers model faces, so that a filtered scene stage reads texel bounds.
  * @param filter An RHI_TEX_FILTER_* value.
- * @return Nonzero from RHI_TEX_FILTER_SCENE_ONE up. */
-static inline int rhi_tex_filter_on_models(int filter) { return filter >= RHI_TEX_FILTER_SCENE_ONE; }
+ * @return Nonzero from RHI_TEX_FILTER_SCENE_BOUND up. */
+static inline int rhi_tex_filter_on_models(int filter) { return filter >= RHI_TEX_FILTER_SCENE_BOUND; }
 
 /* Specialization constant id of the texel filter. Ids 0-5 are the other
  * per-view constants, 6-9 the process-wide ones. */

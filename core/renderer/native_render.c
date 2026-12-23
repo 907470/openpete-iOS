@@ -2321,13 +2321,12 @@ static _Atomic(int) s_tex_filter        = 0;   /* thread-roles: written at init 
  * the tile's art, blended terrain at filtered coverage; 3ic is 3i with
  * nearest coverage everywhere; 4i integer centres, unbounded; 4ib integer centres
  * bounded to the art; 1t half-integer centres, unbounded. The names from 3s
- * draw terrain as 3i and filter moby and player faces as well: 3s bounded, the
- * taps' indices in one read; 3st the same picture with each texel read by
- * itself; 3sf unbounded; 3sc, 3sd and 3sr the controls with every edge closed,
- * with every quad's shared edge open and without the joint box; 3su the
- * control with nearest coverage on blended faces other than terrain; 3sb the
- * picture behind those; 3sp the filtered fragments painted. A named filter is
- * logged, any other value warned about.
+ * draw terrain as 3i and filter the scene's faces as well: 3s bounded; 3sf
+ * unbounded; 3sc, 3sd and 3sr the controls with every edge closed, with every
+ * quad's shared edge open and without the joint box; 3su the control with
+ * nearest coverage on blended faces other than terrain; 3sb the picture behind
+ * those; 3sp the filtered fragments painted. A named filter is logged, any
+ * other value warned about.
  * @return An RHI_TEX_FILTER_* value, or -1. */
 static int tex_filter_from_env(void)
 {
@@ -2339,8 +2338,7 @@ static int tex_filter_from_env(void)
         { "4i", RHI_TEX_FILTER_BILINEAR_INT },
         { "4ib", RHI_TEX_FILTER_BILINEAR_INT_ART },
         { "1t", RHI_TEX_FILTER_BILINEAR_HALF_FREE },
-        { "3s", RHI_TEX_FILTER_SCENE_ONE },
-        { "3st", RHI_TEX_FILTER_SCENE_TAP },
+        { "3s", RHI_TEX_FILTER_SCENE_BOUND },
         { "3sf", RHI_TEX_FILTER_SCENE_FREE },
         { "3sc", RHI_TEX_FILTER_SCENE_CLEAR },
         { "3sd", RHI_TEX_FILTER_SCENE_DIAG },
@@ -2366,7 +2364,7 @@ static int tex_filter_from_env(void)
  * @return An RHI_TEX_FILTER_* value. */
 static int tex_filter_of(int bilinear)
 {
-    return bilinear ? RHI_TEX_FILTER_SCENE_ONE : RHI_TEX_FILTER_NEAREST;
+    return bilinear ? RHI_TEX_FILTER_SCENE_BOUND : RHI_TEX_FILTER_NEAREST;
 }
 
 /** @brief Return a filter's name in the log: the --texture-filter value, or "harness form" for a filter only OPENPETE_TEXFILTER selects.
@@ -2376,7 +2374,7 @@ static int tex_filter_of(int bilinear)
 static const char *tex_filter_name(int filter)
 {
     if (filter == RHI_TEX_FILTER_NEAREST) return "nearest";
-    return filter == RHI_TEX_FILTER_SCENE_ONE ? "bilinear" : "harness form";
+    return filter == RHI_TEX_FILTER_SCENE_BOUND ? "bilinear" : "harness form";
 }
 
 /** @brief Return the texel filter a run starts with.

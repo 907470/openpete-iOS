@@ -49,20 +49,20 @@
 #endif
 
 /* The filter constant of a scene stage (RHI_SPEC_TEX_FILTER, rhi.h). The
- * filter is an RHI_TEX_FILTER_* value: 0 nearest; from 6 up the forms below.
+ * filter is an RHI_TEX_FILTER_* value: 0 nearest, 7 the bounded taps; above it
+ * the forms below.
  * The blend is the pipeline's: 0 opaque, 1 one that reads the source's alpha
  * (PSX ABR 0), 2 one whose source factor is constant. */
 layout(constant_id = 10) const int OP_SCENE_FILTER_WORD = 0;
 const int OP_SCENE_FILTER = OP_SCENE_FILTER_WORD & 255;
 const int OP_SCENE_BLEND = OP_SCENE_FILTER_WORD >> 8;
-const int OP_SF_TAP = 8;     /* each texel read by itself */
-const int OP_SF_FREE = 9;    /* no bound */
-const int OP_SF_CLEAR = 10;   /* control: every mask bit clear */
-const int OP_SF_DIAG = 11;   /* control: a quad's shared edge open without the side test */
-const int OP_SF_PAINT = 12;  /* census: the filtered fragments painted */
-const int OP_SF_REACH = 13;  /* control: the joint box not asked */
-const int OP_SF_UNCOVERED = 14;   /* control: nearest coverage on blended faces */
-const int OP_SF_BEHIND = 15; /* census: blended faces left out, the picture behind them */
+const int OP_SF_FREE = 8;       /* no bound */
+const int OP_SF_CLEAR = 9;      /* control: every mask bit clear */
+const int OP_SF_DIAG = 10;      /* control: a quad's shared edge open without the side test */
+const int OP_SF_PAINT = 11;     /* census: the filtered fragments painted */
+const int OP_SF_REACH = 12;     /* control: the joint box not asked */
+const int OP_SF_UNCOVERED = 13; /* control: nearest coverage on blended faces */
+const int OP_SF_BEHIND = 14;    /* census: blended faces left out, the picture behind them */
 
 layout(location = 11) flat in uvec2 vTf;
 
@@ -86,15 +86,6 @@ bool op_sf_covers()
  * colour in the fog band's second row, c's own where the face has none; cov:
  * the coverage as ter_cover returns it, 1 on a face without. */
 struct OpSceneTexel { vec4 c; vec3 c2; float cov; };
-
-/* The four words of the VRAM image at texel v and its right, lower and
- * diagonal neighbours, in components w, z, x, y; a coordinate past the image
- * reads its border texel. The image a bounded face samples is the scene's,
- * 1024 by 1024. */
-uvec4 op_sf_quad(ivec2 v)
-{
-    return textureGather(u_vram, (vec2(v) + 1.0) * (1.0 / 1024.0));
-}
 
 /* Whether texel x lies in the box b: its low corner in xy, its high in zw. */
 bool op_sf_in(vec2 x, vec4 b)
@@ -150,21 +141,7 @@ vec4 op_sf_counts(ivec2 t, int near)
  * (e1; 0 where dr is 0). idx holds the taps' CLUT indices. */
 void op_sf_entries(uvec4 idx, int r0, int dr, out uvec4 e0, out uvec4 e1)
 {
-    if (OP_SCENE_FILTER != OP_SF_TAP) {
-        /* One gather a tap holds two rows: r0 and the next, or the one before
-         * it and r0 when the second row is that one. */
-        const int y = dr == -1 ? r0 - 1 : r0;
-        const uvec2 g0 = op_sf_quad(ivec2(OP_SF_CLUT.x + int(idx.x), y)).wx;
-        const uvec2 g1 = op_sf_quad(ivec2(OP_SF_CLUT.x + int(idx.y), y)).wx;
-        const uvec2 g2 = op_sf_quad(ivec2(OP_SF_CLUT.x + int(idx.z), y)).wx;
-        const uvec2 g3 = op_sf_quad(ivec2(OP_SF_CLUT.x + int(idx.w), y)).wx;
-        const uvec4 up = uvec4(g0.x, g1.x, g2.x, g3.x), dn = uvec4(g0.y, g1.y, g2.y, g3.y);
-        e0 = dr == -1 ? dn : up;
-        e1 = dr == -1 ? up : dn;
-        if (abs(dr) <= 1) return;
-    } else {
-        for (int i = 0; i < 4; i++) e0[i] = texelFetch(u_vram, ivec2(OP_SF_CLUT.x + int(idx[i]), r0), 0).r;
-    }
+    for (int i = 0; i < 4; i++) e0[i] = texelFetch(u_vram, ivec2(OP_SF_CLUT.x + int(idx[i]), r0), 0).r;
     e1 = uvec4(0u);
     if (dr != 0)
         for (int i = 0; i < 4; i++) e1[i] = texelFetch(u_vram, ivec2(OP_SF_CLUT.x + int(idx[i]), r0 + dr), 0).r;
@@ -176,15 +153,9 @@ uvec4 op_sf_indices(ivec2 t)
     const int sh = OP_SF_BPP == 8 ? 1 : OP_SF_BPP == 16 ? 0 : 2, bits = 16 >> sh, m = (1 << sh) - 1;
     const int u = OP_SF_PAGE.x * (1 << sh) + t.x, y = OP_SF_PAGE.y + t.y;
     const int s0 = (u & m) * bits, s1 = ((u + 1) & m) * bits;
-    uvec4 w;
-    if (OP_SCENE_FILTER != OP_SF_TAP) {
-        const uvec4 g = op_sf_quad(ivec2(u >> sh, y));
-        w = s1 == 0 ? g.wzxy : g.wwxx;
-    } else {
-        const int c0 = u >> sh, c1 = (u + 1) >> sh;
-        w = uvec4(texelFetch(u_vram, ivec2(c0, y), 0).r, texelFetch(u_vram, ivec2(c1, y), 0).r,
-                  texelFetch(u_vram, ivec2(c0, y + 1), 0).r, texelFetch(u_vram, ivec2(c1, y + 1), 0).r);
-    }
+    const int c0 = u >> sh, c1 = (u + 1) >> sh;
+    const uvec4 w = uvec4(texelFetch(u_vram, ivec2(c0, y), 0).r, texelFetch(u_vram, ivec2(c1, y), 0).r,
+                          texelFetch(u_vram, ivec2(c0, y + 1), 0).r, texelFetch(u_vram, ivec2(c1, y + 1), 0).r);
     return (w >> uvec4(s0, s1, s0, s1)) & ((1u << bits) - 1u);
 }
 

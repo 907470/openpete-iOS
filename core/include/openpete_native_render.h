@@ -901,7 +901,7 @@ int  openpete_native_texture_mapping_drawn(void);
  * tile's border is built by the first canonical terrain build after this
  * call; a swap that lands before that build bounds the filter to each tile's
  * own art until the table is there.
- * Bilinear is RHI_TEX_FILTER_SCENE_ONE whatever form
+ * Bilinear is RHI_TEX_FILTER_SCENE_BOUND whatever form
  * OPENPETE_TEXFILTER named at start. Renderer state only.
  * @param bilinear Non-zero for bilinear, zero for nearest. */
 void openpete_native_set_texture_filter(int bilinear);
