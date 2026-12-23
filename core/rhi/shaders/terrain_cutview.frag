@@ -1,6 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #define OP_TERRAIN_ACTOR_KEY 1
+/* The view reports the nearest texel's class, not the filtered coverage. */
+#define OP_TER_COVER_OFF 1
 #include "terrain_shade.glsl"
 
 /* Coverage view of the retained terrain cache's colour pipelines

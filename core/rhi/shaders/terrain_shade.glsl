@@ -101,7 +101,7 @@ layout(push_constant) uniform TerrainPC {
     int  pad0;
     uint kflags;         /* OPTC_KEYS_*: 1 the prop key image is all clear,
                           * 2 no actor key owner texel is key-order marked */
-    int  pad2;
+    int  cword;          /* the word census 9 writes (terrain_cover_census.glsl) */
     vec4 fc;             /* gl_FragCoord -> PSX screen: x = fc.x * fx + fc.y, y = fc.z * fy + fc.w (the portal discards and ter_key_plane_init) */
 } ter_pc;
 
@@ -612,6 +612,10 @@ vec3 ter_filter_shade(vec2 uvq, vec4 cn, ivec2 page, ivec2 clut, uint bppc, bool
 }
 #endif
 
+#ifndef OP_TEX_FILTER_OFF
+#include "terrain_cover.glsl"
+#endif
+
 #ifdef OP_TEX_CENSUS
 /* Census code of this fragment (OPENPETE_TERRAIN_TEXCENSUS, terrain.frag
  * compiled with OP_TEX_CENSUS), written R, G, B with B = (R * 37 + G * 11 +
@@ -639,11 +643,16 @@ vec3 ter_filter_shade(vec2 uvq, vec4 cn, ivec2 page, ivec2 clut, uint bppc, bool
  * (OPENPETE_TERRAIN_TEXCENSUS of the same value): 5 the neighbour word
  * (op_nbr_census_word), 6 the same with blended faces discarded, 7 the
  * coverage word (op_nbr_why_word), 8 the neighbour word with fragments no
- * tap of which read a neighbour discarded. */
+ * tap of which read a neighbour discarded. 9 and 10 are the coverage
+ * censuses (terrain_cover_census.glsl). */
 #if (OP_TEX_CENSUS + 0) >= 5
 uvec3 ter_census = uvec3(0u);
 #else
 uvec3 ter_census = uvec3(0x80u, 0u, (0x80u * 37u + 90u) & 255u);
+#endif
+
+#if (OP_TEX_CENSUS + 0) >= 9
+#include "terrain_cover_census.glsl"
 #endif
 
 #if (OP_TEX_CENSUS + 0) >= 5
@@ -832,10 +841,12 @@ vec4 ter_modtex_shade(vec4 hc, vec4 col, vec4 fogA, vec4 fogB)
 }
 
 #if !defined(OP_TEX_FILTER_OFF) && !defined(OP_TEX_CENSUS)
-/* The one-read form of filter value 2 (bilinear, half-integer centres, art
- * bound, neighbour resolve): the picture of op_filter_run over op_tap, with
- * the nearest texel taken from the same reads. */
-const bool TER_ONE = OP_TEX_FILTER == OP_TEX_FILTER_BILINEAR_HALF_ART;
+/* The one-read form of filter values 2 and 6 (bilinear, half-integer centres,
+ * art bound, neighbour resolve): the picture of op_filter_run over op_tap,
+ * with the nearest texel taken from the same reads; under value 2 a blended
+ * face takes filtered coverage (terrain_cover.glsl). */
+const bool TER_ONE = OP_TEX_FILTER == OP_TEX_FILTER_BILINEAR_HALF_ART
+                  || OP_TEX_FILTER == OP_TEX_FILTER_BILINEAR_HALF_ART_CUT;
 
 /* The first source block of the neighbour table, in its uvec4 entries
  * (openpete_terrain_cache.h OPTC_NBR_SRC_WORDS). A block holds 8 source
@@ -919,9 +930,10 @@ float ter_one_counts(uint e, int stp)
 }
 
 /* The bilinear colour (rgb) of texel coordinate uvq under half-integer
- * centres, with the nearest texel's alpha in a: 0 where that texel is the
- * sentinel, and the caller discards. ti is the nearest texel (op_texel),
- * the rest the values the stock fetch uses.
+ * centres. a is the nearest texel's alpha, 0 where that texel is the
+ * sentinel, or, on a blended face under TER_COVER, the coverage ter_cover
+ * returns, 0 where no tap is solid; the caller discards at 0. ti is the
+ * nearest texel (op_texel), the rest the values the stock fetch uses.
  *
  * A fragment whose four taps lie in the tile (0 to 30 per axis; a scrolled
  * tile's V in its ring) reads their index words in one gather. Any other
@@ -937,8 +949,9 @@ float ter_one_counts(uint e, int stp)
  * -0.5, on a tile at column or row 0 of the page, where op_texel truncates
  * to texel 0 and the taps are both before it.
  *
- * On a blended face only taps of the nearest texel's STP class count. The
- * nearest texel, when it is a tap, weighs about a quarter or more, so the
+ * On a blended face only taps of the drawn STP class count: under TER_COVER
+ * the class ter_cover picks from the taps, for which the nearest texel is
+ * not read by itself, else the nearest texel's. The nearest texel, when it is a tap, weighs about a quarter or more, so the
  * weights sum to 0 only where it is not one; the colour is then its own. A
  * gather repeats the image's last column where a tap lies past it, and the
  * stock path's fetch does not, so a quad that reaches past it is fetched. */
@@ -949,6 +962,7 @@ vec4 ter_one_shade(vec2 uvq, ivec2 ti, ivec2 page, ivec2 clut, uint bppc, bool l
     int ring, sbase;
     float dv;
     const bool art = ter_tex_block(lo, ring, sbase, dv);
+    const bool cover = TER_COVER && blended;
     const vec2 q = uvq - 0.5;
     const ivec2 t = ivec2(floor(q)), l = t - lo;
     const int rowm = ring != 0 ? ring - 1 : -1;
@@ -969,7 +983,7 @@ vec4 ter_one_shade(vec2 uvq, ivec2 ti, ivec2 page, ivec2 clut, uint bppc, bool l
         a = uvec4(bitfieldExtract(g.w, s0, 4 << int(bppc)), bitfieldExtract(r.x, s1, 4 << int(bppc)),
                   bitfieldExtract(g.x, s0, 4 << int(bppc)), bitfieldExtract(r.y, s1, 4 << int(bppc))) | (cw << 16);
     } else {
-        if (past) {
+        if (past && !cover) {
             own = ter_one_index(uvec2(0u), n, at, bppc, cw, -1);
             own = bppc == 2u ? own & 0xFFFFu : ter_one_entry(own, lad, lrow);
         }
@@ -1016,23 +1030,31 @@ vec4 ter_one_shade(vec2 uvq, ivec2 ti, ivec2 page, ivec2 clut, uint bppc, bool l
     }
     uint en = d.y == 0 ? (d.x == 0 ? a.x : a.y) : (d.x == 0 ? a.z : a.w);
     if (past) en = own;
-    if ((en & 0xFFFFu) == 0u) return vec4(0.0);
-    const int stp = blended ? int(en >> 15) & 1 : -1;
     const float lf = lad ? lfrac : 0.0;
     const vec2 f = fract(q);
-    const vec4 w = vec4((1.0 - f.x) * (1.0 - f.y) * ter_one_counts(a.x, stp), f.x * (1.0 - f.y) * ter_one_counts(a.y, stp),
-                        (1.0 - f.x) * f.y * ter_one_counts(a.z, stp), f.x * f.y * ter_one_counts(a.w, stp));
+    vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    float alpha;
+    if (cover) {
+        alpha = ter_cover(w, a);
+        if (alpha == 0.0) return vec4(0.0);
+    } else {
+        if ((en & 0xFFFFu) == 0u) return vec4(0.0);
+        const int stp = blended ? int(en >> 15) & 1 : -1;
+        w *= vec4(ter_one_counts(a.x, stp), ter_one_counts(a.y, stp), ter_one_counts(a.z, stp), ter_one_counts(a.w, stp));
+        alpha = 1.0 - 0.5 * float((en >> 15) & 1u);
+    }
     const float ws = w.x + w.y + w.z + w.w;
     vec3 c = (ter_one_colour(a.x, lf) * w.x + ter_one_colour(a.y, lf) * w.y + ter_one_colour(a.z, lf) * w.z
               + ter_one_colour(a.w, lf) * w.w) / ws;
     c = ws > 0.0 ? clamp(c, 0.0, 1.0) : ter_one_colour(en, lf);
-    return vec4(c, 1.0 - 0.5 * float((en >> 15) & 1u));
+    return vec4(c, alpha);
 }
 #endif
 
 /* The stock colour for this fragment. a == 0 marks a texel the PSX treats
  * as transparent (the sentinel, or an HD replacement's cut-out); the
- * caller discards it. Untextured faces (LP, flat-gouraud HP) are the
+ * caller discards it. On a blended face under TER_COVER the coverage is
+ * already in the alpha (ABR 0) or the colour (ter_cover_out). Untextured faces (LP, flat-gouraud HP) are the
  * vertex colour at alpha 1, except blend class 1 (mat0 bits 21-22, PSX
  * ABR 0), which takes alpha 128/255 so the alpha arena's SRC_ALPHA blend
  * draws (B+F)/2, the vertex alpha the scene intake stores for the same
@@ -1102,12 +1124,18 @@ vec4 ter_stock_shade()
     int lrow = int(floor(lpos));
 #if !defined(OP_TEX_FILTER_OFF) && !defined(OP_TEX_CENSUS)
     if (TER_ONE) {
+        const uint cls = (mat0 >> 21) & 3u;
         vec4 cf = ter_one_shade(uvq, ti, ivec2(tpx, tpy), ivec2(clx, cly), bppc, lad, lrow, lpos - float(lrow),
-                                ((mat0 >> 21) & 3u) != 0u);
+                                cls != 0u);
         if (cf.a == 0.0) return vec4(0.0);
         cf.rgb = NOTEX ? vec3(128.0 / 255.0) : op_hq_fog(cf.rgb, vMat.z, vMat.w, vz, g.hd_lad.x, g.hd_lad.y);
-        return vec4(clamp(cf.rgb * col.rgb * (255.0 / 128.0), 0.0, 1.0), cf.a);
+        cf.rgb = clamp(cf.rgb * col.rgb * (255.0 / 128.0), 0.0, 1.0);
+        return TER_COVER && cls != 0u ? ter_cover_out(cf.rgb, cf.a, cls) : cf;
     }
+#endif
+#if defined(OP_TEX_CENSUS) && (OP_TEX_CENSUS + 0) >= 9
+    return vec4(vec3(0.0), ter_cover_census(ti, uvq, col.rgb, vz, ivec2(tpx, tpy), ivec2(clx, cly), bppc, lad, lrow,
+                                            lpos - float(lrow)));
 #endif
     uint p;
     int idx = 0;

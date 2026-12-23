@@ -2012,10 +2012,11 @@ unsigned       rhi_precompile_ahead_returned(const rhi_device *dev);
 enum {
     RHI_TEX_FILTER_NEAREST = 0,             /* the one texel the truncated coordinate selects */
     RHI_TEX_FILTER_BILINEAR_HALF_DRAWN = 1, /* bilinear, half-integer centres, the drawn texels */
-    RHI_TEX_FILTER_BILINEAR_HALF_ART = 2,   /* bilinear, half-integer centres, the tile's art */
+    RHI_TEX_FILTER_BILINEAR_HALF_ART = 2,   /* bilinear, half-integer centres, the tile's art, filtered coverage on blended terrain */
     RHI_TEX_FILTER_BILINEAR_INT = 3,        /* bilinear, integer centres, unbounded */
     RHI_TEX_FILTER_BILINEAR_INT_ART = 4,    /* bilinear, integer centres, the tile's art */
     RHI_TEX_FILTER_BILINEAR_HALF_FREE = 5,  /* bilinear, half-integer centres, unbounded */
+    RHI_TEX_FILTER_BILINEAR_HALF_ART_CUT = 6, /* HALF_ART with nearest coverage on blended faces */
     RHI_TEX_FILTERS
 };
 

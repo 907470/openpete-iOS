@@ -2312,7 +2312,8 @@ static _Atomic(int) s_tex_filter = 0;   /* thread-roles: written once at init, r
  *
  * Names (rhi.h RHI_TEX_FILTER_*): 0 nearest; 3 bilinear, half-integer
  * centres, taps bounded to the face's drawn texels; 3i the same bounded to
- * the tile's art; 4i integer centres, unbounded; 4ib integer centres
+ * the tile's art, blended terrain at filtered coverage; 3ic is 3i with
+ * nearest coverage everywhere; 4i integer centres, unbounded; 4ib integer centres
  * bounded to the art; 1t half-integer centres, unbounded. A named filter
  * is logged.
  * @return An RHI_TEX_FILTER_* value. */
@@ -2322,6 +2323,7 @@ static int tex_filter_from_env(void)
         { "0", RHI_TEX_FILTER_NEAREST },
         { "3", RHI_TEX_FILTER_BILINEAR_HALF_DRAWN },
         { "3i", RHI_TEX_FILTER_BILINEAR_HALF_ART },
+        { "3ic", RHI_TEX_FILTER_BILINEAR_HALF_ART_CUT },
         { "4i", RHI_TEX_FILTER_BILINEAR_INT },
         { "4ib", RHI_TEX_FILTER_BILINEAR_INT_ART },
         { "1t", RHI_TEX_FILTER_BILINEAR_HALF_FREE },

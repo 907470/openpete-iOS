@@ -1156,7 +1156,8 @@ typedef struct {
     int32_t snap;          /* 1 = integer vertex precision (screen-point floor) */
     int32_t cover;         /* 1 = portal cover discard (terrain.frag) */
     int32_t pad_[3];       /* [1]: OPTC_KEYS_* of the pass's key images (terrain.frag
-                            * kflags); terrain_faceid.frag reads all three as its words */
+                            * kflags), [2]: the word texel census 9 writes (cword);
+                            * terrain_faceid.frag reads all three as its words */
     float   fc[4];         /* gl_FragCoord -> PSX screen affine, read by the portal discards */
     uint32_t cls_mask[8];  /* mat_pass >= 0: bit c keeps the faces of resolution class c */
     int32_t depth_rev;     /* the bound pipeline's depth convention, set at push (tc_push) */
@@ -1307,6 +1308,30 @@ void openpete_tercache_hold_counts(unsigned *takes, unsigned *misses, unsigned *
 
 static int tc_stage_row(void);
 
+/* The fragment stages of the texel censuses OPENPETE_TERRAIN_TEXCENSUS
+ * selects, 1 up, each with the fold data and without. carrier: it reads the
+ * tile word at nearest too, so it draws with the census vertex stages
+ * (k_tc_twin); the others draw with the stock ones. add: blended faces draw
+ * B+F; every other census draws with blending off. */
+typedef struct {
+    const char *frag[2];
+    bool        carrier, add;
+} tc_census_stage;
+static const tc_census_stage k_tc_census[] = {
+    { { "terrain_texcensus.frag.spv", "terrain_texcensus_nofold.frag.spv" }, true, false },
+    { { "terrain_texcensus_ctl.frag.spv", "terrain_texcensus_ctl_nofold.frag.spv" }, true, false },
+    { { "terrain_texcensus_oob.frag.spv", "terrain_texcensus_oob_nofold.frag.spv" }, true, false },
+    { { "terrain_cutview.frag.spv", "terrain_cutview_nofold.frag.spv" }, false, false },
+    { { "terrain_texcensus_nbr.frag.spv", "terrain_texcensus_nbr_nofold.frag.spv" }, true, false },
+    { { "terrain_texcensus_nbr_opq.frag.spv", "terrain_texcensus_nbr_opq_nofold.frag.spv" }, true, false },
+    { { "terrain_texcensus_nbr_why.frag.spv", "terrain_texcensus_nbr_why_nofold.frag.spv" }, true, false },
+    { { "terrain_texcensus_nbr_rd.frag.spv", "terrain_texcensus_nbr_rd_nofold.frag.spv" }, true, false },
+    { { "terrain_cover_words.frag.spv", "terrain_cover_words_nofold.frag.spv" }, false, false },
+    { { "terrain_cover_layers.frag.spv", "terrain_cover_layers_nofold.frag.spv" }, false, true },
+    { { "terrain_cover_behind.frag.spv", "terrain_cover_behind_nofold.frag.spv" }, false, false },
+};
+enum { TC_CENSUSES = (int)(sizeof k_tc_census / sizeof k_tc_census[0]) };
+
 /* The census vertex stages (TERRAIN_TEX_CARRIER) of the five stock terrain
  * vertex stages, which write the texel filter's tile word under every
  * filter; the stock stages write it only under a filter. */
@@ -1318,16 +1343,21 @@ static const char *const k_tc_twin[5][2] = {
     { "terrain_cells_near.vert.spv", "terrain_cells_near_carrier.vert.spv" },
 };
 
-/** @brief Report whether texel census v cannot draw, with a log line when refused: the control vertex stages are selected, or a census vertex stage is missing from the build.
+/** @brief Report whether texel census v cannot draw, with a log line when refused: its fragment stage or a census vertex stage is missing from the build, or the control vertex stages are selected.
  *
- * Only the censuses that read the tile word (1 to 3, 5 to 8) need the census
- * vertex stages; the coverage view (4, terrain_cutview.frag) draws with the
- * stock ones and is never refused.
- * @param v The census OPENPETE_TERRAIN_TEXCENSUS selects, 1 to 8.
+ * Only the censuses that read the tile word (tc_census_stage.carrier) need
+ * the census vertex stages; the others draw with the stock ones.
+ * @param v The census OPENPETE_TERRAIN_TEXCENSUS selects, 1 to TC_CENSUSES.
  * @return true when refused. */
 static bool tc_texcensus_refused(int v)
 {
-    if (v == 4) return false;
+    const tc_census_stage *c = &k_tc_census[v - 1];
+    if (!rhi_shader_available(c->frag[0])) {
+        fprintf(stderr, "[tercache] OPENPETE_TERRAIN_TEXCENSUS=%d refused: the census stage %s is not in "
+                        "this build\n", v, c->frag[0]);
+        return true;
+    }
+    if (!c->carrier) return false;
     if (tc_stage_row() != 0) {
         fprintf(stderr, "[tercache] OPENPETE_TERRAIN_TEXCENSUS=%d refused: OPENPETE_TERRAIN_SECDELTA selects "
                         "the control vertex stages, which carry no texel filter word\n", v);
@@ -1354,26 +1384,47 @@ static bool tc_texcensus_refused(int v)
  * neighbour coverage census (terrain_texcensus_nbr_why*.frag: why a face
  * has no neighbour form), 8 the neighbour census with fragments that read
  * no neighbour discarded (terrain_texcensus_nbr_rd*.frag: the last layer
- * drawn that read), anything else 0, off. Refused, 0 with one log line,
- * where the census vertex stages cannot draw it (tc_texcensus_refused): the
- * pipelines keep their stock stages. The latch makes the line print once.
- * @return 0 to 8. */
+ * drawn that read), 9 the coverage census (terrain_cover_words*.frag; "9:W"
+ * names word W of terrain_cover_census.glsl, tc_texcensus_word), 10 the
+ * blended layers per pixel (terrain_cover_layers*.frag), 11 the shipped
+ * picture with blended faces discarded (terrain_cover_behind*.frag), anything
+ * else 0, off. 9 and 10 describe the filtered coverage and are drawn under
+ * OPENPETE_TEXFILTER=3i. Refused, 0 with one log line, where the build cannot
+ * draw it (tc_texcensus_refused): the pipelines keep their stock stages. The
+ * latch makes the line print once.
+ * @return 0 to TC_CENSUSES. */
 static int tc_texcensus(void)
 {
     static _Atomic int s_mode = -1;   /* thread-roles: latched once; any pipeline-creating thread reads it */
     int v = s_mode;
     if (v < 0) {
         const char *e = op_envrow_get("OPENPETE_TERRAIN_TEXCENSUS");
-        v = (e && e[0] >= '1' && e[0] <= '8' && e[1] == '\0') ? e[0] - '0' : 0;
+        char *end = NULL;
+        const long n = e ? strtol(e, &end, 10) : 0;
+        v = (n >= 1 && n <= TC_CENSUSES && (*end == '\0' || (n == 9 && *end == ':'))) ? (int)n : 0;
         if (v > 0 && tc_texcensus_refused(v)) v = 0;
         s_mode = v;
     }
     return v;
 }
 
+/** @brief Return the word texel census 9 writes, the number after the colon of OPENPETE_TERRAIN_TEXCENSUS, latched at the first call.
+ * @return The word, 0 without one. */
+static int tc_texcensus_word(void)
+{
+    static _Atomic int s_word = -1;   /* thread-roles: latched once to one value; any drawing thread reads it */
+    int w = s_word;
+    if (w < 0) {
+        const char *e = tc_texcensus() == 9 ? strchr(op_envrow_get("OPENPETE_TERRAIN_TEXCENSUS"), ':') : NULL;
+        w = e ? atoi(e + 1) & 15 : 0;
+        s_word = w;
+    }
+    return w;
+}
+
 /** @brief Swap a census pipeline's stock terrain vertex stage for its TERRAIN_TEX_CARRIER twin (k_tc_twin).
  *
- * The censuses 1 to 3 and 5 to 8 read the tile word at nearest too. The twin has no
+ * Such a census reads the tile word at nearest too. The twin has no
  * whole-create stage, so the pipeline compiles from it. A stage with no
  * twin cannot carry the word: the swap is refused, with one log line per
  * run, and the caller draws that pipeline stock.
@@ -1399,27 +1450,16 @@ static bool tc_census_vert(rhi_pipeline_desc *dd)
  * The create is the one rhi_create_pipeline makes; the slot is NULL until
  * it installs, and stays NULL when it fails. A colour pipeline (fragment
  * stage terrain.frag, with or without the fold data) takes, with blending
- * off, terrain_faceid.frag under OPENPETE_TERRAIN_FACEID, else the census
- * or coverage stage under OPENPETE_TERRAIN_TEXCENSUS (tc_texcensus), its fold form
- * matching, a census (1 to 3, 5 to 8) with the census vertex stage (tc_census_vert;
- * a stage without one draws the shipped pipeline); its layout and every
- * other state, and under the face-identity stage or the coverage view its
- * vertex stage, stay the shipped pipeline's.
+ * off, terrain_faceid.frag under OPENPETE_TERRAIN_FACEID, else the stage of
+ * the census OPENPETE_TERRAIN_TEXCENSUS selects (k_tc_census), its fold form
+ * matching, with the blending and the vertex stage the census names
+ * (tc_census_vert; a vertex stage without a census twin draws the shipped
+ * pipeline); its layout and every other state stay the shipped pipeline's.
  * @param dev Device.
  * @param d Pipeline description, copied.
  * @param out The slot. */
 static void tc_pipe(rhi_device *dev, const rhi_pipeline_desc *d, rhi_pipeline **out)
 {
-    static const char *const k_census[8][2] = {
-        { "terrain_texcensus.frag.spv", "terrain_texcensus_nofold.frag.spv" },
-        { "terrain_texcensus_ctl.frag.spv", "terrain_texcensus_ctl_nofold.frag.spv" },
-        { "terrain_texcensus_oob.frag.spv", "terrain_texcensus_oob_nofold.frag.spv" },
-        { "terrain_cutview.frag.spv", "terrain_cutview_nofold.frag.spv" },
-        { "terrain_texcensus_nbr.frag.spv", "terrain_texcensus_nbr_nofold.frag.spv" },
-        { "terrain_texcensus_nbr_opq.frag.spv", "terrain_texcensus_nbr_opq_nofold.frag.spv" },
-        { "terrain_texcensus_nbr_why.frag.spv", "terrain_texcensus_nbr_why_nofold.frag.spv" },
-        { "terrain_texcensus_nbr_rd.frag.spv", "terrain_texcensus_nbr_rd_nofold.frag.spv" },
-    };
     rhi_pipeline_desc dd = *d;
     const bool fold = dd.frag_spv && strcmp(dd.frag_spv, TC_FRAG) == 0;
     const bool colour = fold || (dd.frag_spv && strcmp(dd.frag_spv, TC_FRAG_NOFOLD) == 0);
@@ -1428,9 +1468,10 @@ static void tc_pipe(rhi_device *dev, const rhi_pipeline_desc *d, rhi_pipeline **
         dd.frag_spv = "terrain_faceid.frag.spv";
         dd.blend = RHI_BLEND_NONE;
     } else if (colour && census > 0) {
-        dd.frag_spv = k_census[census - 1][fold ? 0 : 1];
-        dd.blend = RHI_BLEND_NONE;
-        if (census != 4 && !tc_census_vert(&dd)) dd = *d;
+        const tc_census_stage *c = &k_tc_census[census - 1];
+        dd.frag_spv = c->frag[fold ? 0 : 1];
+        dd.blend = c->add && d->blend != RHI_BLEND_NONE ? RHI_BLEND_ADD : RHI_BLEND_NONE;
+        if (c->carrier && !tc_census_vert(&dd)) dd = *d;
     }
     *out = NULL;
     (void)rhi_create_pipeline_slot(dev, &dd, NULL, 0, NULL, 0, (void **)out, NULL);
@@ -4499,8 +4540,9 @@ static uint32_t tc_arena_high(int arena)
  * Zeroes the block, copies the clip mapping's extents, band and freeze
  * factor, the portal cover flag and fragment affine, and stamps the material
  * pass (s_tc_mat_pass) with its class mask (s_tc_mat_mask), the vertex
- * precision snap latched for this present (s_tc_snap) and the key-image
- * flags of the draw in progress (s_tc.kflags).
+ * precision snap latched for this present (s_tc_snap), the key-image
+ * flags of the draw in progress (s_tc.kflags) and the word of texel census 9
+ * (tc_texcensus_word).
  * @param pc Out: the block to fill.
  * @param pass_sel Pass selector.
  * @param c Clip mapping; must not be NULL. */
@@ -4517,6 +4559,7 @@ static void tc_pc_fill(tc_pc *pc, int pass_sel, const openpete_tercache_clip *c)
     pc->snap = s_tc_snap;
     pc->cover = c->cover;
     pc->pad_[1] = (int32_t)s_tc.kflags;
+    pc->pad_[2] = tc_texcensus_word();
     memcpy(pc->fc, c->fc, sizeof pc->fc);
 }
 

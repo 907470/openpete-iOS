@@ -12,6 +12,13 @@ layout(location = 0) out vec4 outColor;
 
 void main()
 {
+#ifdef OP_TER_NO_BLENDED
+    /* The picture behind the blended terrain (OPENPETE_TERRAIN_TEXCENSUS=11). */
+    if (((vMat.x >> 21) & 3u) != 0u) discard;
+#endif
+#if defined(OP_TEX_CENSUS) && (OP_TEX_CENSUS + 0) >= 9
+    ter_census = ter_cover_unfetched();
+#endif
     ter_texel_grad_init();
     ter_key_plane_init();
     if (OP_TEX_FILTER == OP_TEX_FILTER_NEAREST) ter_key_fetch();

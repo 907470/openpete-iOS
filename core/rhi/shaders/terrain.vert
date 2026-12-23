@@ -1446,7 +1446,7 @@ uvec2 nbr_face(uvec2 key)
 
 #ifndef TERRAIN_TEX_CARRIER
 /* Whether the fragment stage draws the one-read form (terrain_shade.glsl). */
-const bool TER_ONE = TER_TEX_FILTER == 2;
+const bool TER_ONE = TER_TEX_FILTER == 2 || TER_TEX_FILTER == 6;
 
 /* The source block (openpete_terrain_cache.h OPTC_NBR_SRC_WORDS) of a face
  * whose neighbour word is w, or 0 where every tap keeps the face's own art:

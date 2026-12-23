@@ -39,6 +39,8 @@ set(RHI_SHADER_INCLUDES ${RHI_SHADER_SRC_DIR}/psx_clut.glsl
                         ${RHI_SHADER_SRC_DIR}/portal_cover.glsl
                         ${RHI_SHADER_SRC_DIR}/portal_cover_scene.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_shade.glsl
+                        ${RHI_SHADER_SRC_DIR}/terrain_cover.glsl
+                        ${RHI_SHADER_SRC_DIR}/terrain_cover_census.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_filter.glsl
                         ${RHI_SHADER_SRC_DIR}/prepass_pack.glsl
                         ${RHI_SHADER_SRC_DIR}/moby_shell.glsl
@@ -321,9 +323,12 @@ option(OPENPETE_HARNESS_SHADERS "Embed the terrain census vertex stages (terrain
 # op_nbr_census_word), selected by OPENPETE_TERRAIN_TEXCENSUS=5 with the
 # census vertex stages; _opq with both at 6 (blended faces discarded), _why
 # with both at 7 (the coverage word op_nbr_why_word), _rd with both at 8
-# (fragments that read no neighbour discarded); harness only.
+# (fragments that read no neighbour discarded). terrain_cover_words and
+# terrain_cover_layers[_nofold].frag: the coverage censuses 9 and 10
+# (terrain_cover_census.glsl); terrain_cover_behind[_nofold].frag: the shipped
+# colour stage with blended faces discarded (11). Harness only.
 if(OPENPETE_HARNESS_SHADERS)
-    foreach(kind IN ITEMS nbr nbr_opq nbr_why nbr_rd)
+    foreach(kind IN ITEMS nbr nbr_opq nbr_why nbr_rd words layers behind)
         foreach(f IN ITEMS fold nofold)
             set(defs --define-macro OP_TEX_CENSUS=5)
             if(kind STREQUAL "nbr_opq")
@@ -332,8 +337,17 @@ if(OPENPETE_HARNESS_SHADERS)
                 set(defs --define-macro OP_TEX_CENSUS=7)
             elseif(kind STREQUAL "nbr_rd")
                 set(defs --define-macro OP_TEX_CENSUS=8)
+            elseif(kind STREQUAL "words")
+                set(defs --define-macro OP_TEX_CENSUS=9)
+            elseif(kind STREQUAL "layers")
+                set(defs --define-macro OP_TEX_CENSUS=10)
+            elseif(kind STREQUAL "behind")
+                set(defs --define-macro OP_TER_NO_BLENDED=1)
             endif()
             set(name terrain_texcensus_${kind})
+            if(NOT kind MATCHES "^nbr")
+                set(name terrain_cover_${kind})
+            endif()
             if(f STREQUAL "nofold")
                 list(APPEND defs --define-macro TERRAIN_NOFOLD=1)
                 set(name ${name}_nofold)
