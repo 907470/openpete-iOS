@@ -14072,7 +14072,7 @@ static uint32_t tnbr_vert(tnbr_state_t* st, const tnbr_vert_t* p) {
     return st->vh[i] - 1u;
 }
 
-/** @brief One step of a face key: FNV-1a 32 on key a, an additive mix on key b (terrain.vert nbr_face).
+/** @brief One step of a face key: FNV-1a 32 on key a, an additive mix on key b (terrain.vert nbr_keys).
  * @param a Key a.
  * @param b Key b.
  * @param v The word. */

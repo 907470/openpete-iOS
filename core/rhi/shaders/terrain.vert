@@ -1385,25 +1385,17 @@ layout(std430, set = 4, binding = 2) readonly buffer NbrTable { uvec4 nbr_w[]; }
 bool ring_face();   /* this vertex's face reads the position ring (ringOn) */
 #endif
 
-/* The face slot word (x) and source group (y) of the face whose world
- * corners (x4 fixed, i0..i3, i3 == i2 on a triangle) are c, or 0: the slot
- * keyed by two hashes of the twelve coordinates (terrain.c tnbr_corner_key),
- * probed linearly from key a up to the table's probe bound. A ring face's
- * corners move from tick to tick, so its hashes, from other starting values,
- * take the sector's origin, the four bank indices of the vertex input and
- * the tile number in flags16 (tnbr_ring_key), and one slot answers at every
- * pose. 0 without a table, without face slots, when faces with one key have
- * different words or records, or when the table's mode names neither the
- * face-border resolve nor the table-only control. */
-uvec2 nbr_face(ivec3 c[4])
+/* The two keys of the face whose world corners (x4 fixed, i0..i3, i3 == i2
+ * on a triangle) are c: two hashes of the twelve coordinates (terrain.c
+ * tnbr_corner_key). A ring face's corners move from tick to tick, so its
+ * hashes, from other starting values, take the sector's origin, the four
+ * bank indices of the vertex input and the tile number in flags16
+ * (tnbr_ring_key), and one slot answers at every pose. main() takes them as
+ * soon as it has the corners: only the two keys, not the corners, then stay
+ * live to the neighbour word at its end, and a compiler short of registers
+ * spills less. */
+uvec2 nbr_keys(ivec3 c[4])
 {
-    if (nbr_w.length() < 2 + 128 * 4) return uvec2(0u);
-    const uvec4 h = nbr_w[0];
-    if (h.x != 0x4E425232u || h.w != ~0x4E425232u || (h.y & 10u) == 0u) return uvec2(0u);
-    const uvec4 h1 = nbr_w[1];
-    const uint ns = h1.x;
-    const int base = 2 + 128 * 4 + int(h1.z) * 4;
-    if (ns == 0u || nbr_w.length() < base + int(ns)) return uvec2(0u);
     uint ha = 2166136261u, hb = 0x9E3779B9u;
 #ifdef TERRAIN_RINGV
     if (ring_face()) {
@@ -1425,12 +1417,29 @@ uvec2 nbr_face(ivec3 c[4])
             hb ^= v + 0x7F4A7C15u + (hb << 6) + (hb >> 2);
         }
     ha ^= ha >> 16; ha *= 0x85EBCA6Bu; ha ^= ha >> 13; ha *= 0xC2B2AE35u; ha ^= ha >> 16;
-    hb |= 1u;
+    return uvec2(ha, hb | 1u);
+}
+
+/* The face slot word (x) and source group (y) of the face whose keys
+ * (nbr_keys) are key, or 0: the slot is probed linearly from the first key
+ * up to the table's probe bound. 0 without a table, without face slots,
+ * when faces with one key have different words or records, or when the
+ * table's mode names neither the face-border resolve nor the table-only
+ * control. */
+uvec2 nbr_face(uvec2 key)
+{
+    if (nbr_w.length() < 2 + 128 * 4) return uvec2(0u);
+    const uvec4 h = nbr_w[0];
+    if (h.x != 0x4E425232u || h.w != ~0x4E425232u || (h.y & 10u) == 0u) return uvec2(0u);
+    const uvec4 h1 = nbr_w[1];
+    const uint ns = h1.x;
+    const int base = 2 + 128 * 4 + int(h1.z) * 4;
+    if (ns == 0u || nbr_w.length() < base + int(ns)) return uvec2(0u);
     const uint np = min(h1.y, 64u);
     for (uint i = 0u; i < np; i++) {
-        const uvec4 e = nbr_w[base + int((ha + i) & (ns - 1u))];
+        const uvec4 e = nbr_w[base + int((key.x + i) & (ns - 1u))];
         if (e.y == 0u) return uvec2(0u);
-        if (e.x == ha && e.y == hb) return e.zw;
+        if (e.xy == key) return e.zw;
     }
     return uvec2(0u);
 }
@@ -1473,10 +1482,10 @@ uint nbr_src(uint w, uint grp, uint mat0, uint blk)
  * the tile's U min, U max, V min, V max side continues the tile), 15 a
  * slot was found, 16-31 the source block of the one-read filter (nbr_src;
  * left 0 in the census stages, which keep their own bits there). nearh: the
- * drawn LOD half is the near one; c: the face's world corners; blk: its
+ * drawn LOD half is the near one; key: the face's keys (nbr_keys); blk: its
  * texture block word. */
 uint nbr_word(uint f16, uint ff, bool hqv, bool cellv, bool quad, bool lp, uint mat0, int subq, bool nearh,
-              ivec3 c[4], uint blk)
+              uvec2 key, uint blk)
 {
     if (lp || cellv || (ff & FF_BORROWED) != 0u || (mat0 & (1u << 23)) == 0u || (f16 & 0x1000u) == 0u)
         return 0u;
@@ -1487,7 +1496,7 @@ uint nbr_word(uint f16, uint ff, bool hqv, bool cellv, bool quad, bool lp, uint 
     } else {
         w = 1u | (nearh ? 1u << 9 : 0u);
     }
-    const uvec2 fw = nbr_face(c);
+    const uvec2 fw = nbr_face(key);
     if (fw.x != 0u) {
         const uint sh = nearh ? 4u : 0u;
         const uint edges = hqv ? (fw.x >> 8) & 15u : (fw.x >> sh) & 15u;
@@ -2485,6 +2494,10 @@ void main()
     /* Sector origins are uint16 world/16 values, exact in the float o.xyz;
      * x4 makes them the corners' scale. */
     ivec3 wo = ivec3(s.sec[slot].o.xyz) * 4;
+#ifdef TERRAIN_OUT_SHADE
+    /* The face's keys in the neighbour table, for nbr_word below. */
+    const uvec2 nbrKey = TER_TEX_CARRIER ? nbr_keys(ivec3[4](wo + cc0, wo + cc1, wo + cc2, wo + cc3)) : uvec2(0u);
+#endif
 #ifdef TERRAIN_SECDELTA
     ctl_wo = wo;
 #endif
@@ -3518,8 +3531,7 @@ void main()
      * or a census (TER_TEX_CARRIER) only: no nearest fragment stage reads
      * it. */
     if (TER_TEX_CARRIER)
-        vNbr = nbr_word(f16, ff, hqv, is4 || ist, quad, lp, mat0, subq, dbg_half == 1u,
-                        ivec3[4](wo + cc0, wo + cc1, wo + cc2, wo + cc3), vTexBlock);
+        vNbr = nbr_word(f16, ff, hqv, is4 || ist, quad, lp, mat0, subq, dbg_half == 1u, nbrKey, vTexBlock);
 #ifdef TERRAIN_TEX_CARRIER
     /* Census stages only: bits 24-30 hold 7 bits of the fold of the face's
      * corners (attr_word bits 14-20), which the neighbour census uses to
