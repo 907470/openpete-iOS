@@ -102,6 +102,15 @@ class Verdicts(unittest.TestCase):
             self.assertIn(a, log)
             self.assertIn(check, {f["check"] for f in ov.judge(want, log.replace(a, b, 1))["findings"]}, (row, a))
 
+        want, log = oracle_fake.healthy("windowed")
+        texts = [f["text"] for f in ov.judge(want, log.replace("37 scene(s) presented", "0 scene(s) presented"))["findings"]]
+        self.assertIn("windowed: the present thread never presented", texts)
+        want, log = oracle_fake.healthy()
+        row = next(x for x in log.splitlines() if "gte: records=" in x)
+        for name in ("mismatches", "ops_hashed", "ref_ops", "skipped"):
+            found = ov.judge(want, log.replace(row, row.replace(f" {name}=", f" no_{name}=")))["findings"]
+            self.assertIn("gte: unreadable summary line", [f["text"] for f in found], name)
+
     def test_short_runs_of_other_checks(self):
         """A short run's clock counts add up, its music line can be read."""
         want, log = oracle_fake.healthy("clock", reached=21)
@@ -391,6 +400,8 @@ class Lists(unittest.TestCase):
 
     def test_one_place_has_one_row(self):
         """A list or a log with two rows for one place cannot be read."""
+        self.file.write_text(tolerated.format_list(self.listed).replace("[bursts]", 'other = [\n    "11 3 1",\n]\n\n[bursts]'))
+        self.assertRaises(tolerated.Malformed, tolerated.read_list, self.file)
         self.listed["vbl"] = {"11 3 1": "voice-end", "11 3 2": "voice-end"}
         self.file.write_text(tolerated.format_list(self.listed))
         self.assertRaises(tolerated.Malformed, tolerated.read_list, self.file)

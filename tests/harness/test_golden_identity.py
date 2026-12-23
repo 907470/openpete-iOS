@@ -163,6 +163,11 @@ class GoldenIdentity(unittest.TestCase):
         was = oracle_goldens.disc_digest(self.disc)
         (self.dir / "disc.bin").write_bytes(b"other")
         self.assertNotEqual(oracle_goldens.disc_digest(self.disc), was)
+        # A cue that names its track by another name: the tracks beside it count.
+        self.disc.write_text('FILE "dumped as.bin" BINARY\n')
+        was = oracle_goldens.disc_digest(self.disc)
+        (self.dir / "disc.bin").write_bytes(b"a third")
+        self.assertNotEqual(oracle_goldens.disc_digest(self.disc), was)
         with unittest.mock.patch.object(oracle_goldens, "PINS", self.dir / "pins"), \
                 unittest.mock.patch.object(sys, "argv", ["x", "pin", "spyro-1", str(self.golden)]):
             self.assertEqual(oracle_goldens.main(), 2)
