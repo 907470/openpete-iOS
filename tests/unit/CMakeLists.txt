@@ -1636,6 +1636,42 @@ target_compile_options(spual_interp_test PRIVATE -Wno-unused-parameter -Wno-mayb
 set_target_properties(spual_interp_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME spual_interp_test COMMAND spual_interp_test)
 
+# spual_keyon_test - the SPU's key-on timeline against values measured on
+# consoles: the service on a two-sample grid, the first envelope step four
+# samples later, the three header reads, and key-off, restart and loop beside
+# them. The TU includes PsyX_SPUAL.cpp and stubs its other dependencies.
+add_executable(spual_keyon_test spual_keyon_test.cpp
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio/PsyX_SPUEnvelope.cpp)
+target_include_directories(spual_keyon_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio
+    ${OPENAL_INCLUDE_DIR})
+target_link_libraries(spual_keyon_test PRIVATE SDL3::SDL3-static ${OPENAL_LIBRARY})
+target_compile_options(spual_keyon_test PRIVATE -Wno-unused-parameter -Wno-maybe-uninitialized)
+set_target_properties(spual_keyon_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME spual_keyon_test COMMAND spual_keyon_test)
+
+# spual_voice_start_test - how an SPU voice starts: the grid key-ons are
+# serviced on, the wait, the header reads, the silent samples, the head's
+# start position, key-offs and overrides beside a key-on, saved states, the
+# host's grid phase, and random writes against a model derived from the write
+# times. The TU includes PsyX_SPUAL.cpp and stubs its other PsyCross
+# dependencies.
+add_executable(spual_voice_start_test spual_voice_start_test.cpp
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio/PsyX_SPUEnvelope.cpp)
+target_include_directories(spual_voice_start_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio)
+target_include_directories(spual_voice_start_test PRIVATE ${OPENAL_INCLUDE_DIR})
+target_link_libraries(spual_voice_start_test PRIVATE SDL3::SDL3-static ${OPENAL_LIBRARY})
+target_compile_options(spual_voice_start_test PRIVATE -Wno-unused-parameter -Wno-maybe-uninitialized)
+set_target_properties(spual_voice_start_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME spual_voice_start_test COMMAND spual_voice_start_test)
+
 # spu_envelope_test - the SPU level generators of PsyX_SPUEnvelope.cpp (a
 # voice's ADSR envelope, its ENVX, and the volume-register sweeps) against
 # the reference's measured levels, every 44.1 kHz boundary of every case of

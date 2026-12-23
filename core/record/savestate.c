@@ -168,10 +168,12 @@ extern int g_cdXaStartVBL;
 /* Bytes of the header's game id field; an id fills at most LEN - 1. */
 #define OPENPETE_STATE_GAME_LEN 12
 
-/* Curated state-layout ABI. Bump on ANY change to a section's layout
+/* Curated state-layout ABI. Bump on any change to a section's layout
  * (header fields, SPUALVoiceState packing, cd_state_t, mods-section
- * framing, arena ledger, ...). Part of the ident hash, so a bump cleanly
- * orphans older files. 4 = arena section, MSv2 mods framing.
+ * framing, arena ledger, ...) except one: a field that takes padding older
+ * files hold as zero, moves no other field and whose zero reads as the old
+ * behaviour. Part of the ident hash, so a bump cleanly orphans older files.
+ * 4 = arena section, MSv2 mods framing.
  * 5 = virtual XA music-head anchor joined the CD section. */
 /* 6 = arena section v2: high-arena ledger + the arena's used bytes.
  * 7 = arena section v3: one ledger with allocation + stream-handle rows;

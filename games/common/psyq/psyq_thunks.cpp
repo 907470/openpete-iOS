@@ -632,10 +632,10 @@ static uint32_t s_pad_buf0 = 0;          /* the first port's pad buffer (PadInit
  * clock (a wait's return, a query, a CdSync poll, a libspu call) moves the
  * clock, except inside a load window, where the waits run on openpete's own
  * count and each VBL charges the same period. */
-static int      s_spu_clk_seeded = 0;
-static uint64_t s_spu_clk = 0;          /* reference SPU samples charged to */
-static uint64_t s_spu_clk_frac = 0;     /* remainder of the samples per VBL, in 1/715909 samples */
-static uint64_t s_spu_clk_charges = 0, s_spu_clk_samples = 0;
+static int      s_spu_clk_seeded OP_GUARDED_BY(sim) = 0;
+static uint64_t s_spu_clk OP_GUARDED_BY(sim) = 0;          /* reference SPU samples charged to */
+static uint64_t s_spu_clk_frac OP_GUARDED_BY(sim) = 0;     /* remainder of the samples per VBL, in 1/715909 samples */
+static uint64_t s_spu_clk_charges OP_GUARDED_BY(sim) = 0, s_spu_clk_samples OP_GUARDED_BY(sim) = 0;
 
 /** @brief Charge the SPU envelope to the reference clock tick: the samples from the SPU clock to tick / 768.
  *
@@ -643,8 +643,15 @@ static uint64_t s_spu_clk_charges = 0, s_spu_clk_samples = 0;
  * clock). The first tick after open and after every load-window skip
  * seeds the clock instead of charging. A tick behind the clock charges
  * nothing. The audio dump drains after each charge.
+ *
+ * Each charge first states the phase of the SPU's key-on grid from the
+ * clock: the sample generated next has the clock's own number, and the even
+ * ones service key-ons. The numbers run on between charges, so a repeat
+ * states the phase the grid already has; it moves only after SpuInit, which
+ * restarts it, and after a load window, whose VBLs charge samples the clock
+ * does not count. A wait in progress there can take a third sample.
  * @param tick The reference's exact CPU clock at the event. */
-static void spu_clock_charge(uint64_t tick) {
+static void spu_clock_charge(uint64_t tick) OP_REQUIRES(sim) {
     if (tick == 0 || !openpete_sched_clock_replay()) return;
     const uint64_t s = tick / 768u;
     if (openpete_sched_clock_reseed_take() || !s_spu_clk_seeded) {
@@ -654,6 +661,7 @@ static void spu_clock_charge(uint64_t tick) {
         return;
     }
     if (s <= s_spu_clk) return;
+    PsyX_SPUAL_SetKeyOnGrid((s_spu_clk & 1u) == 0);
     PsyX_SPUAL_TickEnvelope((int)(s - s_spu_clk));
     /* A load window can charge more than the capture ring holds between
      * two VBL bodies: the dump drains after every charge. */
@@ -670,7 +678,7 @@ static void spu_clock_charge(uint64_t tick) {
  * sample: 527722650/715909 samples (737.136), carried as a remainder.
  * @param wait VBLs being run.
  * @return Samples to charge. */
-static int spu_vbl_samples(int wait) {
+static int spu_vbl_samples(int wait) OP_REQUIRES(sim) {
     if (s_spu_clk_seeded && !openpete_sched_in_load()) return 0;
     const uint64_t acc = s_spu_clk_frac + (uint64_t)wait * 527722650u;
     s_spu_clk_frac = acc % 715909u;
@@ -695,7 +703,7 @@ static openpete_park_site_t s_wait_site = {0u, 0u};
  * Advances the device VBL count first, so the drive head reads the VBLANK
  * being run. Under the oracle's seeded clock replay the reference's clock
  * charges the SPU instead (spu_vbl_samples). */
-static void vbl_device_head(void) {
+static void vbl_device_head(void) OP_REQUIRES(sim) {
     SDL_AddAtomicInt(&openpete_vbl_device, 1);
     openpete_vbl_leaf_begin();
     /* Run the SPU for the VBL's output samples: the voices' envelopes and
@@ -992,7 +1000,7 @@ static int hold_window_takes(vbl_src src) {
 
 /** @brief Hold one VBLANK: run its device half, count it on the position and in D, latch it.
  * @param src The delivery's source. */
-static void hold_vbl(vbl_src src) {
+static void hold_vbl(vbl_src src) OP_REQUIRES(sim) {
     vbl_device_head();
     vbl_device_mmio();
     openpete_vbl_leaf_begin();
@@ -4551,7 +4559,7 @@ static void sfx_key_log_attr(const SpuVoiceAttr* attr) {
  * @param a0 First matched argument.
  * @param a1 Second matched argument.
  * @return 1 when the call matched a row, else 0. */
-static int spu_clock_at_call(int kind, uint32_t ra, uint32_t a0, uint32_t a1) {
+static int spu_clock_at_call(int kind, uint32_t ra, uint32_t a0, uint32_t a1) OP_REQUIRES(sim) {
     uint64_t tick = 0;
     if (!openpete_sched_spuq(kind, ra, a0, a1, &tick)) return 0;
     spu_clock_charge(tick);
@@ -4566,14 +4574,14 @@ static int spu_clock_at_call(int kind, uint32_t ra, uint32_t a0, uint32_t a1) {
  * when the reference recorded no such access for the call.
  * @param kind 0 KON store, 1 sample-rate store, 2 ENVX load.
  * @param unit The KON half (0 voices 0-15, 1 voices 16-23) for kind 0, else the voice. */
-static void spu_clock_at_reg(int kind, int unit) {
+static void spu_clock_at_reg(int kind, int unit) OP_REQUIRES(sim) {
     uint64_t tick = 0;
     if (openpete_sched_spureg(kind, unit, &tick)) spu_clock_charge(tick);
 }
 
 /** @brief Key on the voices of mask, each KON half after charging the SPU clock to the reference's store of that half.
  * @param mask Voice bits 0-23. */
-static void spu_key_on_at_kon(uint32_t mask) {
+static void spu_key_on_at_kon(uint32_t mask) OP_REQUIRES(sim) {
     for (int half = 0; half < 2; half++) {
         const uint32_t voices = mask & (half ? 0xFF0000u : 0xFFFFu);
         spu_clock_at_reg(0, half);
@@ -4586,7 +4594,7 @@ static void spu_key_on_at_kon(uint32_t mask) {
  * The other fields apply first, at the clock of the call's entry; PsyCross
  * applies the pitch after them within one attribute set as well.
  * @param attr The guest's attribute set; its mask has SPU_VOICE_PITCH. */
-static void spu_voice_attr_at_pitch(const SpuVoiceAttr* attr) {
+static void spu_voice_attr_at_pitch(const SpuVoiceAttr* attr) OP_REQUIRES(sim) {
     SpuVoiceAttr a = *attr;
     a.mask = attr->mask & ~(unsigned long)SPU_VOICE_PITCH;
     if (a.mask) SpuSetVoiceAttr(&a);
@@ -4628,7 +4636,7 @@ static int spu_libspu_key_status(int voice) {
  * OPENPETE_AUDIO_HEAD_LOG a pitch change of a running voice logs a `p`
  * line before it applies.
  * @param cpu Guest CPU state; a0 is the SpuVoiceAttr. */
-void psyq_SpuSetVoiceAttr(CPUState* cpu) {
+void psyq_SpuSetVoiceAttr(CPUState* cpu) OP_REQUIRES(sim) {
     const SpuVoiceAttr* attr = (const SpuVoiceAttr*)SPAN(cpu->a0, sizeof(SpuVoiceAttr));
     if (!attr) return;
     sfx_key_log_attr(attr);
@@ -4668,7 +4676,7 @@ void psyq_SpuGetVoiceVolume(CPUState* cpu) {
  * openpete_frame, the VBL count, a0, the mask and ra is written to stderr;
  * under OPENPETE_AUDIO_HEAD_LOG a `k` line per voice in the mask.
  * @param cpu Guest CPU state. */
-void psyq_SpuSetKey(CPUState* cpu) {
+void psyq_SpuSetKey(CPUState* cpu) OP_REQUIRES(sim) {
     if (spu_clock_at_call(0, cpu->ra, cpu->a0, cpu->a1) && cpu->a0 == SPU_ON) spu_key_on_at_kon(cpu->a1);
     else SpuSetKey((int)cpu->a0, (unsigned int)cpu->a1);
     audio_head_log_key(cpu->a0 == SPU_ON, cpu->a1);
@@ -4690,7 +4698,7 @@ void psyq_SpuSetKey(CPUState* cpu) {
  * frees the sound slot and writes the sound-ref byte, so two runs whose
  * logs match played every voice to the same guest-visible end.
  * @param cpu Guest CPU state; v0 receives the status. */
-void psyq_SpuGetKeyStatus(CPUState* cpu) {
+void psyq_SpuGetKeyStatus(CPUState* cpu) OP_REQUIRES(sim) {
     unsigned int mask = (unsigned int)cpu->a0;
     if (spu_clock_at_call(1, cpu->ra, mask, 0u) && (mask & 0xFFFFFFu)) spu_clock_at_reg(2, __builtin_ctz(mask));
     if (openpete_sched_clock_replay()) cpu->v0 = (mask & 0xFFFFFFu) ? (uint32_t)spu_libspu_key_status(__builtin_ctz(mask)) : 0xFFFFFFFFu;
@@ -4717,7 +4725,7 @@ void psyq_SpuGetKeyStatus(CPUState* cpu) {
  * logs one line with openpete_frame and the trace record index when the
  * new status is SPU_ON or SPU_RESET, the same line SpuGetKeyStatus writes.
  * @param cpu Guest CPU state. */
-void psyq_SpuGetAllKeysStatus(CPUState* cpu) {
+void psyq_SpuGetAllKeysStatus(CPUState* cpu) OP_REQUIRES(sim) {
     /* One status byte per SPU voice. */
     char* status = (char*)SPAN(cpu->a0, 24u);
     if (!status) return;

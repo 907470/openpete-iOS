@@ -94,5 +94,33 @@ evaluated at an input offset and output scale fitted to the measured table;
 the source comment and `NOTICE.md` credit it, and its licence ships as
 `licences/Pokopom.txt`.
 
+The start of an SPU voice in `third_party/PsyCross/src/audio/PsyX_SPUAL.cpp`
+follows measurements of consoles published with PCSX-Redux's hardware tests
+(https://github.com/grumpycoders/pcsx-redux, `src/mips/tests/spu`), none of
+whose files is in this repository:
+
+- `konlatch/spu-konlatch.c` states the timeline, measured on SCPH-1001,
+  SCPH-5501 and SCPH-7001: a key-on is serviced on every other sample, 1.9 to
+  3.0 samples after the write, the first block's header is read on three
+  samples, and the envelope takes its first step four samples after the
+  service. `tests/unit/spual_keyon_test.cpp` holds the port to it.
+- `spu/sine_pitch_*.test.pcm` and `spu/sine7_pitch_1300.test.pcm` are
+  recordings of a voice's first output; the files do not name the console.
+  `tools/spu_keyon_fit.py <checkout>` fits the head's start to them: source
+  sample 3, one output before the envelope, gives all 655 recorded outputs
+  at six pitches within one unit.
+
+The code was written from a specification of the behaviour, its evidence and
+its unknowns, by a writer that opened no emulator's source and none of the
+files above. The author of the specification had read the implementations of
+the same behaviour in PCSX-Redux and ares; the specification holds no code,
+name or structure of either. `tests/unit/spual_voice_start_test.cpp` is the
+writer's, `spual_keyon_test.cpp` the specification author's.
+
+Not measured: the phase of the two-sample grid from power-on, which sound a
+key-off beside a waiting key-on reaches, and by how many samples ENVX leads
+or trails the output it belongs to; no measurement bounds that offset, and
+the capture buffer's own offset suggests up to about 3 samples.
+
 The rest of PsyCross's SPU (reverb, interpolation, noise, ADPCM) and its XA
 decoder follow psx-spx.
