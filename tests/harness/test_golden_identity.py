@@ -10,11 +10,15 @@ reach the stub. No disc, BIOS, reference build or openpete build is needed.
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import hostenv  # noqa: E402
+
 ARGS = ["--entry-pc", "0x80010000", "--vsync-pc", "0x80010100"]
 RECIPE = """REFERENCE={reference}
 GOLDEN="{golden}"
@@ -155,4 +159,5 @@ class GoldenIdentity(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    hostenv.sandbox()
     unittest.main()

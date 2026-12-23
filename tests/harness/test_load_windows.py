@@ -30,6 +30,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import hostenv  # noqa: E402
+
 RECIPE = "games/spyro-1/reference-ares/oracle.conf"
 GOLDEN = ROOT / "tests/golden/spyro-1/ares/psxtrace-demo-20k.bin"
 # case, region, record, reason the verifier gives.
@@ -81,6 +84,7 @@ def gate(golden: Path, binary: str) -> subprocess.CompletedProcess:
 
 def main() -> int:
     """Run every case."""
+    hostenv.sandbox()
     binary = os.environ.get("OPENPETE_BIN", "build/linux-release/openpete")
     for need in (GOLDEN, ROOT / binary):
         if not need.is_file():
