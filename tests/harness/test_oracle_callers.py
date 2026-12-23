@@ -148,9 +148,9 @@ class Gate(identity.GoldenIdentity):
                 code, printed, result = self.run_gate(log, *args, env=env, more=more, game=game)
                 self.assertEqual(code, 4 if kind == "short" else 0, printed)
                 self.assertEqual(result["owed"], owed)
-                extra = oracle_fake.ROWS.get(kind, ({}, ""))[1]
-                if extra:
-                    self.assertIn(self.run_gate(log.replace(extra, ""), *args, env=env, more=more, game=game)[0], (2, 3))
+                for line in oracle_fake.ROWS.get(kind, ({}, ""))[1].splitlines(keepends=True):
+                    code = self.run_gate(log.replace(line, ""), *args, env=env, more=more, game=game)[0]
+                    self.assertIn(code, (2, 3), f"passes without {line!r}")
 
     def test_card_is_compared(self):
         """A card openpete leaves with one byte changed is red."""
