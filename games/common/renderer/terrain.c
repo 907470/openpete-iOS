@@ -13862,10 +13862,10 @@ enum { TNBR_PH_NONE = -1, TNBR_PH_DECODE, TNBR_PH_PAIRS, TNBR_PH_VERDICTS, TNBR_
  * groups are made, from the record words src_rec and scroll marks src_scr. vh
  * and eh are the position and the edge hash of a build, mark an update's
  * face marks. The arrays keep their allocations between builds, each with
- * its capacity in elements. pub is the table last handed to the terrain
- * cache, pub_n its word count: NULL and 0 before the first and after a
- * failed publish. Census (tnbr_census): builds that reached the table and
- * their time, the sub-tick and the unseen builds refused, publishes and
+ * its capacity in elements; sized is set once tnbr_presize ran. pub holds
+ * the table last handed to the terrain cache, pub_n its word count: 0 before
+ * the first and after a failed publish. Census (tnbr_census): builds that
+ * reached the table and their time, the sub-tick and the unseen builds refused, publishes and
  * their bytes, whole face builds, the hash of every record's words
  * (raw_sig), the builds whose face pass or record words moved and left the
  * table equal to pub (avoided), and the comparisons of pub with the state
@@ -13897,7 +13897,9 @@ typedef struct {
     uint32_t      src_rec[OPTC_NBR_REC_WORDS];
     uint8_t       src_scr[128];
     uint32_t*     pub;
+    size_t        pub_cap;
     uint32_t      pub_n;
+    int           sized;
     uint64_t      sig;
     int           have;
     int           timed;
@@ -13935,12 +13937,58 @@ static int tnbr_room(void** p, size_t* cap, size_t need, size_t elem) {
     return *p != NULL;
 }
 
+/* The scene tnbr_presize gives the arrays room for: more faces than any level
+ * of the three games has (8,160), and the vertices, slots and source groups
+ * such a level takes. A larger scene grows them. */
+#define TNBR_ROOM_FACES 9216u
+#define TNBR_ROOM_VERTS 12288u
+#define TNBR_ROOM_SLOTS 16384u
+#define TNBR_ROOM_GROUPS 512u
+
+/** @brief Give an array room and write all of it, so that its pages are mapped here and not in the build that first uses them.
+ *
+ * The fill is not 0: a compiler may join an allocation and a clear into
+ * calloc, which maps nothing.
+ * @param p The array; its contents are dropped when it grows.
+ * @param cap Its capacity in elements.
+ * @param need The elements.
+ * @param elem The element size. */
+static void tnbr_touch(void** p, size_t* cap, size_t need, size_t elem) {
+    if (*cap < need && tnbr_room(p, cap, need, elem)) memset(*p, 0xFF, need * elem);
+}
+
+/** @brief Give the state's arrays room for the largest level, once, at the first build under a filter.
+ *
+ * With the filter on from the start that is the boot scene's build, which
+ * has fewer faces than a level's, and no level load pays for the
+ * allocations and their first touch. An allocation that fails here is made
+ * again, at the size needed, by the build that needs it.
+ * @param st The state, before its first build; its pub_n becomes 0. */
+static void tnbr_presize(tnbr_state_t* st) {
+    if (st->sized) return;
+    st->sized = 1;
+    st->pub_n = 0u;
+    const size_t nf = TNBR_ROOM_FACES, src = (OPTC_NBR_SRC_FLAT + TNBR_ROOM_GROUPS * 4u) * OPTC_NBR_SRC_WORDS;
+    tnbr_touch((void**)&st->f, &st->f_cap, nf, sizeof *st->f);
+    tnbr_touch((void**)&st->mark, &st->mark_cap, nf, sizeof *st->mark);
+    tnbr_touch((void**)&st->vx, &st->vx_cap, TNBR_ROOM_VERTS, sizeof *st->vx);
+    tnbr_touch((void**)&st->pr, &st->pr_cap, 2u * nf, sizeof *st->pr);
+    tnbr_touch((void**)&st->vh, &st->vh_cap, (size_t)1 << 15, sizeof *st->vh);
+    tnbr_touch((void**)&st->eh, &st->eh_cap, (size_t)1 << 16, sizeof *st->eh);
+    tnbr_touch((void**)&st->slots, &st->slots_cap, TNBR_ROOM_SLOTS, 4u * sizeof(uint32_t));
+    tnbr_touch((void**)&st->own, &st->own_cap, TNBR_ROOM_SLOTS, sizeof(uint32_t));
+    tnbr_touch((void**)&st->src, &st->src_cap, src, sizeof(uint32_t));
+    tnbr_touch((void**)&st->pub, &st->pub_cap, TNBR_FIX_WORDS + src + TNBR_ROOM_SLOTS * 4u, sizeof(uint32_t));
+}
+_Static_assert(2u * TNBR_ROOM_VERTS <= 1u << 15 && 3u * 4u * TNBR_ROOM_FACES <= 2u << 16,
+               "neighbour table: the first room of the hashes is what tnbr_reserve asks for");
+
 /** @brief Free a state's arrays.
  * @param st The state; not usable until zeroed. */
 static void tnbr_state_free(tnbr_state_t* st) {
     free(st->f); free(st->vx); free(st->pr); free(st->slots); free(st->own);
     free(st->vh); free(st->eh); free(st->mark);
-    free(st->src);
+    free(st->src); free(st->pub);
 }
 
 /** @brief Fill the neighbour table's record words: per record and HQ quadrant the bake's decode of that quadrant (tgpu_hq_quadrant).
@@ -14558,6 +14606,46 @@ static void tnbr_groups_reset(tnbr_state_t* st) {
     st->src_have = 0;
 }
 
+/* What one tnbr_src_sync has made of a record: its decoded quadrants, and
+ * per quadrant and state of the two face edges it lies on (tnbr_src_edges)
+ * the block that holds its words, 0 for none. */
+typedef struct {
+    tnbr_quad_t Q[4];
+    uint32_t    at[4][4];
+} tnbr_made_t;
+
+/** @brief The edge bits of a group that a quadrant's block depends on: the horizontal and the vertical face edge it lies on (tnbr_src_across).
+ * @param q The quadrant.
+ * @param edges The group's face edges (1 top, 2 right, 4 bottom, 8 left).
+ * @return Bit 0 the edge on its left or right, bit 1 the edge above or below. */
+static uint32_t tnbr_src_edges(int q, uint32_t edges) {
+    return ((edges & (q & 1 ? 2u : 8u)) != 0u) | (uint32_t)((edges & (q >> 1 ? 4u : 1u)) != 0u) << 1;
+}
+
+/** @brief Begin a record: decode its quadrants, no block made.
+ * @param rec The record's 16 words.
+ * @param R Receives the record. */
+static void tnbr_made_begin(const uint32_t* rec, tnbr_made_t* R) {
+    memset(R->at, 0, sizeof R->at);
+    for (uint32_t q = 0; q < 4u; q++) tnbr_quad(&rec[q * 4u], &R->Q[q]);
+}
+
+/** @brief Write a group's four source blocks, copying each one this pass already made for its record.
+ * @param src The source blocks.
+ * @param g The group.
+ * @param key Its key (tnbr_state_t.gkey).
+ * @param R What this pass made of the group's record. */
+static void tnbr_src_group(uint32_t* src, uint32_t g, uint32_t key, tnbr_made_t* R) {
+    for (int q = 0; q < 4; q++) {
+        const uint32_t b = OPTC_NBR_SRC_FLAT + g * 4u + (uint32_t)q;
+        uint32_t* at = &R->at[q][tnbr_src_edges(q, key >> 7)];
+        uint32_t* w = &src[b * OPTC_NBR_SRC_WORDS];
+        if (*at) { memcpy(w, &src[*at * OPTC_NBR_SRC_WORDS], OPTC_NBR_SRC_WORDS * sizeof(uint32_t)); continue; }
+        tnbr_src_block(R->Q, q, key >> 7, s_tscroll_tile[key & 127u] != 0, w);
+        *at = b;
+    }
+}
+
 /** @brief Bring the source blocks up to the record words and scroll marks: the groups of a record whose words or mark changed, and every new group, are made again.
  * @param st The state; src, src_rec, src_scr and src_have are written.
  * @param rec The record words the table carries.
@@ -14578,14 +14666,13 @@ static uint32_t tnbr_src_sync(tnbr_state_t* st, const uint32_t* rec, int* made) 
         moved[r] = !!s_tscroll_tile[r] != st->src_scr[r]
                 || memcmp(&rec[r * 16u], &st->src_rec[r * 16u], 16u * sizeof(uint32_t)) != 0;
     *made = 0;
+    tnbr_made_t R[OPTC_NBR_RECS];
+    uint8_t begun[OPTC_NBR_RECS] = { 0 };
     for (uint32_t g = 0; g < st->ngrp; g++) {
         const uint32_t r = st->gkey[g] & 127u;
         if (g < keep && !moved[r]) continue;
-        tnbr_quad_t Q[4];
-        for (uint32_t q = 0; q < 4u; q++) tnbr_quad(&rec[(r * 4u + q) * 4u], &Q[q]);
-        for (int q = 0; q < 4; q++)
-            tnbr_src_block(Q, q, st->gkey[g] >> 7, s_tscroll_tile[r] != 0,
-                           &st->src[(OPTC_NBR_SRC_FLAT + g * 4u + (uint32_t)q) * OPTC_NBR_SRC_WORDS]);
+        if (!begun[r]) { begun[r] = 1; tnbr_made_begin(&rec[r * 16u], &R[r]); }
+        tnbr_src_group(st->src, g, st->gkey[g], &R[r]);
         *made = 1;
     }
     memcpy(st->src_rec, rec, sizeof st->src_rec);
@@ -15068,15 +15155,20 @@ static int tnbr_fix_words(tnbr_state_t* st, CPUState* cpu, uint32_t hqTable, uin
     return moved;
 }
 
-/** @brief Hand a table to the terrain cache and keep it as the published one; a refused or missing table leaves none, so the next build publishes again.
- * @param st The state; its pub and pub_n are replaced.
- * @param tab The table, malloc'd; owned here from the call on. NULL is a failed allocation.
- * @param n Its word count. */
-static void tnbr_put(tnbr_state_t* st, uint32_t* tab, uint32_t n) {
-    if (tab && !openpete_tercache_nbr_publish(tab, n)) { free(tab); tab = NULL; }
-    free(st->pub);
-    st->pub = tab;
-    st->pub_n = tab ? n : 0u;
+/** @brief Make room for a table in the published copy, which then counts as not published until tnbr_put.
+ * @param st The state; its pub_n becomes 0.
+ * @param n The table's word count.
+ * @return The copy's words, or NULL when the allocation failed. */
+static uint32_t* tnbr_take(tnbr_state_t* st, uint32_t n) {
+    st->pub_n = 0u;
+    return tnbr_room((void**)&st->pub, &st->pub_cap, n, sizeof(uint32_t)) ? st->pub : NULL;
+}
+
+/** @brief Hand the table written to the published copy (tnbr_take) to the terrain cache; a refused one counts as not published, so the next build publishes again.
+ * @param st The state; its pub_n is written.
+ * @param n The table's word count. */
+static void tnbr_put(tnbr_state_t* st, uint32_t n) {
+    st->pub_n = openpete_tercache_nbr_publish(st->pub, n) ? n : 0u;
 }
 
 /** @brief Publish the header alone, zero (no table), unless that is what is published, and drop the face state.
@@ -15084,8 +15176,11 @@ static void tnbr_put(tnbr_state_t* st, uint32_t* tab, uint32_t n) {
 static void tnbr_put_none(tnbr_state_t* st) OP_REQUIRES(sim) {
     st->have = 0;
     if (st->pub_n == OPTC_NBR_HEAD_WORDS) return;
-    tnbr_put(st, calloc(OPTC_NBR_HEAD_WORDS, sizeof(uint32_t)), OPTC_NBR_HEAD_WORDS);
-    if (!tnbr_census() || !st->pub) return;
+    uint32_t* tab = tnbr_take(st, OPTC_NBR_HEAD_WORDS);
+    if (!tab) return;
+    memset(tab, 0, OPTC_NBR_HEAD_WORDS * sizeof(uint32_t));
+    tnbr_put(st, OPTC_NBR_HEAD_WORDS);
+    if (!tnbr_census() || !st->pub_n) return;
     st->pubs++;
     st->pub_bytes += OPTC_NBR_HEAD_WORDS * 4u;
     tnbr_counts(st, "publish", " bytes=32 empty=1");
@@ -15137,14 +15232,13 @@ static int tnbr_emit(tnbr_state_t* st, const uint32_t* w, int made, int fchanged
         && (!made || !bw || memcmp(st->pub + TNBR_FIX_WORDS, st->src, (size_t)bw * sizeof(uint32_t)) == 0)
         && (!fchanged || !sw || memcmp(st->pub + at, st->slots, (size_t)sw * sizeof(uint32_t)) == 0))
         return 0;
-    uint32_t* tab = malloc((size_t)n * sizeof(uint32_t));
-    if (tab) {
-        memcpy(tab, w, TNBR_FIX_WORDS * sizeof(uint32_t));
-        if (bw) memcpy(tab + TNBR_FIX_WORDS, st->src, (size_t)bw * sizeof(uint32_t));
-        if (sw) memcpy(tab + at, st->slots, (size_t)sw * sizeof(uint32_t));
-    }
-    tnbr_put(st, tab, n);
-    return st->pub != NULL;
+    uint32_t* tab = tnbr_take(st, n);
+    if (!tab) return 0;
+    memcpy(tab, w, TNBR_FIX_WORDS * sizeof(uint32_t));
+    if (bw) memcpy(tab + TNBR_FIX_WORDS, st->src, (size_t)bw * sizeof(uint32_t));
+    if (sw) memcpy(tab + at, st->slots, (size_t)sw * sizeof(uint32_t));
+    tnbr_put(st, n);
+    return st->pub_n != 0u;
 }
 
 /** @brief Make the four source blocks of a record under a set of face edges from the record words alone.
@@ -15206,7 +15300,7 @@ static void tnbr_pub_check(tnbr_state_t* st, const uint32_t* w) {
         else if (i < at) src += st->pub[i] != st->src[i - TNBR_FIX_WORDS];
         else slots += st->pub[i] != st->slots[i - at];
     }
-    const int wrong = st->pub && st->pub_n == n ? tnbr_src_wrong(st, w) : 0;
+    const int wrong = st->pub_n == n ? tnbr_src_wrong(st, w) : 0;
     st->pub_checks++;
     if (!head && !src && !slots && !wrong && st->pub_n == n) return;
     st->pub_bad++;
@@ -15258,6 +15352,7 @@ static void tnbr_publish(CPUState* cpu, uint32_t lqTable, uint32_t hqTable, uint
     s_st.timed = census > 0;
     memset(s_st.ph, 0, sizeof s_st.ph);
     const op_time_t t0 = tnbr_lap(&s_st, TNBR_PH_NONE, 0);
+    tnbr_presize(&s_st);
     if (!faces && s_st.nrec != cnt) { s_st.nrec = cnt; tnbr_groups_reset(&s_st); }
     s_st.nrec = cnt;
     const int fchanged = faces ? tnbr_state_sync(&s_st, cpu, sectorPtr, nsec, lqTable, hqTable, cnt) : 0;
