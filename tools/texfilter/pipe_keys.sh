@@ -7,7 +7,8 @@
 set -u
 BINDIR="$1"; OUT="$2"; GAME="$3"; LEVEL="$4"; shift 4
 declare -A DISC=([spyro-1]=games/spyro-1/spyro-1/build/SCUS-94228.cue
-                 [spyro-2]=games/spyro-2/spyro-2/build/SCUS-94425.cue)
+                 [spyro-2]=games/spyro-2/spyro-2/build/SCUS-94425.cue
+                 [spyro-3]=games/spyro-3/spyro-3/build/SCUS-94467.cue)
 rm -rf -- "${OUT:?}"; mkdir -p "$OUT/cache"
 export OPENPETE_SANDBOX_CACHE="$OUT/cache"
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

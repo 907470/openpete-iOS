@@ -454,11 +454,12 @@ def edge_words(m, i, e, j, rule, vr, C):
 def judge(models, tris, rule="drawn", vr=None, pairs=True, forms=FORMS, design="box4"):
     """Judges every form: {class: {form: Counter}}. Raises KeyError for a drawn
     row whose model or half no M row describes, ValueError for a bound that is
-    not the half's own UVs. A reflection row without a bound is left out: it
-    draws at nearest, and its face may have no texture of its own."""
+    not the half's own UVs. A reflection row is left out unless its bound is a
+    triangle's: without one it draws at nearest, and a rectangle is the map's,
+    which no M row describes (scene_taps.py judges it)."""
     R = collections.defaultdict(lambda: {f: collections.Counter() for f in FORMS})
     for t in tris:
-        if t.cls == "reflection" and t.kind == "none":
+        if t.cls == "reflection" and t.kind != "tri":
             continue
         m = models[t.model]
         i = m.at[t.face, t.half]
@@ -794,6 +795,7 @@ def selftest():
     check("a T row of 26 or 27 fields is read, one of 28 refused", got == [None, 10, "refused"])
     far = ts[0]._replace(cls="reflection", face=9, kind="none")
     check("a reflection row without a bound is left out", "reflection" not in judge(ms, [far] + ts, pairs=False))
+    check("a reflection row bound by its map is left out", "reflection" not in judge(ms, [far._replace(kind="rect")] + ts, pairs=False))
     try:
         judge(ms, [far._replace(kind="tri")])
         check("a reflection row with a bound and no M row is refused", False)
