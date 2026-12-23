@@ -14,7 +14,10 @@
  *      texels (the 32-texel block's 0 to 30 per axis; a scrolled tile's
  *      drawn V rows).
  *   2  bilinear, half-integer centres, taps bounded to the tile's art (the
- *      block's 0 to 31 per axis; a scrolled tile's V ring, wrapped).
+ *      block's 0 to 31 per axis; a scrolled tile's V ring, wrapped). The
+ *      terrain colour stages draw it by a form of their own that reads each
+ *      texel once (terrain_shade.glsl ter_one_shade), with this body's
+ *      picture; this file's body serves their censuses.
  *   3  bilinear, integer centres, taps unbounded.
  *   4  bilinear, integer centres, taps bounded to the tile's art (value 3's
  *      reference: the two differ only where an integer tap leaves the art).

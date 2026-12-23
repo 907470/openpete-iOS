@@ -1377,31 +1377,33 @@ uint tex_block_word(uint mat0, vec2 uv, uint sbase, bool scr, bool hq, float dv)
 
 #ifdef TERRAIN_OUT_SHADE
 /* The texel filter's neighbour table at set 4 binding 2
- * (openpete_terrain_cache.h OPTC_NBR_*), read for its face slots only
- * under a filter or a census (TER_TEX_CARRIER). */
+ * (openpete_terrain_cache.h OPTC_NBR_*), read for its face slots and the
+ * identities of its source blocks, only under a filter or a census
+ * (TER_TEX_CARRIER). */
 layout(std430, set = 4, binding = 2) readonly buffer NbrTable { uvec4 nbr_w[]; };
 #ifdef TERRAIN_RINGV
 bool ring_face();   /* this vertex's face reads the position ring (ringOn) */
 #endif
 
-/* The face slot word of the face whose world corners (x4 fixed, i0..i3,
- * i3 == i2 on a triangle) are c, or 0: the slot keyed by two hashes of the
- * twelve coordinates (terrain.c tnbr_corner_key), probed linearly from key
- * a up to the table's probe bound. A ring face's corners move from tick to
- * tick, so its hashes, from other starting values, take the sector's
- * origin, the four bank indices of the vertex input and the tile number in
- * flags16 (tnbr_ring_key), and one slot answers at every pose. 0 without a
- * table, without face slots, when faces with one key have different words,
- * or when the table's mode names neither the face-border resolve nor the
- * table-only control. */
-uint nbr_face(ivec3 c[4])
+/* The face slot word (x) and source group (y) of the face whose world
+ * corners (x4 fixed, i0..i3, i3 == i2 on a triangle) are c, or 0: the slot
+ * keyed by two hashes of the twelve coordinates (terrain.c tnbr_corner_key),
+ * probed linearly from key a up to the table's probe bound. A ring face's
+ * corners move from tick to tick, so its hashes, from other starting values,
+ * take the sector's origin, the four bank indices of the vertex input and
+ * the tile number in flags16 (tnbr_ring_key), and one slot answers at every
+ * pose. 0 without a table, without face slots, when faces with one key have
+ * different words or records, or when the table's mode names neither the
+ * face-border resolve nor the table-only control. */
+uvec2 nbr_face(ivec3 c[4])
 {
-    if (nbr_w.length() < 2 + 128 * 4) return 0u;
+    if (nbr_w.length() < 2 + 128 * 4) return uvec2(0u);
     const uvec4 h = nbr_w[0];
-    if (h.x != 0x4E425232u || h.w != ~0x4E425232u || (h.y & 10u) == 0u) return 0u;
+    if (h.x != 0x4E425232u || h.w != ~0x4E425232u || (h.y & 10u) == 0u) return uvec2(0u);
     const uvec4 h1 = nbr_w[1];
     const uint ns = h1.x;
-    if (ns == 0u || nbr_w.length() < 2 + 128 * 4 + int(ns)) return 0u;
+    const int base = 2 + 128 * 4 + int(h1.z) * 4;
+    if (ns == 0u || nbr_w.length() < base + int(ns)) return uvec2(0u);
     uint ha = 2166136261u, hb = 0x9E3779B9u;
 #ifdef TERRAIN_RINGV
     if (ring_face()) {
@@ -1426,12 +1428,41 @@ uint nbr_face(ivec3 c[4])
     hb |= 1u;
     const uint np = min(h1.y, 64u);
     for (uint i = 0u; i < np; i++) {
-        const uvec4 e = nbr_w[2 + 128 * 4 + int((ha + i) & (ns - 1u))];
-        if (e.y == 0u) return 0u;
-        if (e.x == ha && e.y == hb) return e.z;
+        const uvec4 e = nbr_w[base + int((ha + i) & (ns - 1u))];
+        if (e.y == 0u) return uvec2(0u);
+        if (e.x == ha && e.y == hb) return e.zw;
     }
-    return 0u;
+    return uvec2(0u);
 }
+
+#ifndef TERRAIN_TEX_CARRIER
+/* Whether the fragment stage draws the one-read form (terrain_shade.glsl). */
+const bool TER_ONE = TER_TEX_FILTER == 2;
+
+/* The source block (openpete_terrain_cache.h OPTC_NBR_SRC_WORDS) of a face
+ * whose neighbour word is w, or 0 where every tap keeps the face's own art:
+ * grp the source group of its slot, mat0 the drawn material word 0, blk its
+ * texture block word. A flat tile's block is its edge bits. A quadrant's is
+ * its record's, or its slot's group's where the table's mode reads across
+ * face edges, and holds only where the block was made for the drawn page,
+ * depth, 32-texel block and scroll state. */
+uint nbr_src(uint w, uint grp, uint mat0, uint blk)
+{
+    if (w == 0u || nbr_w.length() < 2 + 128 * 4) return 0u;
+    const uvec4 h = nbr_w[0];
+    const uint nb = nbr_w[1].z;
+    if (h.x != 0x4E425232u || h.w != ~0x4E425232u || (h.y & 3u) == 0u
+        || nbr_w.length() < 2 + 128 * 4 + int(nb) * 4) return 0u;
+    const bool across = (h.y & 2u) != 0u;
+    if ((w & 3u) == 1u) return across && nb != 0u ? (w >> 11) & 15u : 0u;
+    const uint rec = (w >> 2) & 127u;
+    const uint b = 16u + (across && (w & (1u << 15)) != 0u ? grp : rec) * 4u + ((w >> 9) & 3u);
+    if (rec >= min(h.z, 128u) || b >= nb) return 0u;
+    const uvec4 e = nbr_w[2 + 128 * 4 + int(b) * 4];
+    const uint id = (mat0 & 0x1FFFFFu) | ((blk & 63u) << 21) | ((blk & 0x3000u) != 0u ? 1u << 27 : 0u) | (1u << 28);
+    return ((e.y >> 16) | (e.w & 0xFFFF0000u)) == id ? b : 0u;
+}
+#endif
 
 /* The texel filter's neighbour word (terrain_shade.glsl op_nbr_setup):
  * bits 0-1 the form (0 none, 1 a flat tile of a native textured face, 2 an
@@ -1440,10 +1471,12 @@ uint nbr_face(ivec3 c[4])
  * continuation bits for the drawn form and half (quadrant: the face's top,
  * right, bottom, left edge continue the record in the same frame; flat:
  * the tile's U min, U max, V min, V max side continues the tile), 15 a
- * slot was found. nearh: the drawn LOD half is the near one; c: the face's
- * world corners. */
+ * slot was found, 16-31 the source block of the one-read filter (nbr_src;
+ * left 0 in the census stages, which keep their own bits there). nearh: the
+ * drawn LOD half is the near one; c: the face's world corners; blk: its
+ * texture block word. */
 uint nbr_word(uint f16, uint ff, bool hqv, bool cellv, bool quad, bool lp, uint mat0, int subq, bool nearh,
-              ivec3 c[4])
+              ivec3 c[4], uint blk)
 {
     if (lp || cellv || (ff & FF_BORROWED) != 0u || (mat0 & (1u << 23)) == 0u || (f16 & 0x1000u) == 0u)
         return 0u;
@@ -1454,11 +1487,16 @@ uint nbr_word(uint f16, uint ff, bool hqv, bool cellv, bool quad, bool lp, uint 
     } else {
         w = 1u | (nearh ? 1u << 9 : 0u);
     }
-    const uint fw = nbr_face(c);
-    if (fw == 0u) return w;
-    const uint sh = nearh ? 4u : 0u;
-    const uint edges = hqv ? (fw >> 8) & 15u : (fw >> sh) & 15u;
-    return w | (edges << 11) | (1u << 15);
+    const uvec2 fw = nbr_face(c);
+    if (fw.x != 0u) {
+        const uint sh = nearh ? 4u : 0u;
+        const uint edges = hqv ? (fw.x >> 8) & 15u : (fw.x >> sh) & 15u;
+        w |= (edges << 11) | (1u << 15);
+    }
+#ifndef TERRAIN_TEX_CARRIER
+    if (TER_ONE) w |= nbr_src(w, fw.y, mat0, blk) << 16;
+#endif
+    return w;
 }
 #endif
 
@@ -3481,7 +3519,7 @@ void main()
      * it. */
     if (TER_TEX_CARRIER)
         vNbr = nbr_word(f16, ff, hqv, is4 || ist, quad, lp, mat0, subq, dbg_half == 1u,
-                        ivec3[4](wo + cc0, wo + cc1, wo + cc2, wo + cc3));
+                        ivec3[4](wo + cc0, wo + cc1, wo + cc2, wo + cc3), vTexBlock);
 #ifdef TERRAIN_TEX_CARRIER
     /* Census stages only: bits 24-30 hold 7 bits of the fold of the face's
      * corners (attr_word bits 14-20), which the neighbour census uses to

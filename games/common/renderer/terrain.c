@@ -13842,7 +13842,8 @@ _Static_assert(TNBR_SECTORS * 255u < (1u << 18), "neighbour table: a position in
 #define TNBR_EDGE_PAIRED (1ull << 56)
 
 /* The timed phases of a build and its publish. */
-enum { TNBR_PH_NONE = -1, TNBR_PH_DECODE, TNBR_PH_PAIRS, TNBR_PH_VERDICTS, TNBR_PH_PLACE, TNBR_PH_EMIT, TNBR_PHASES };
+enum { TNBR_PH_NONE = -1, TNBR_PH_DECODE, TNBR_PH_PAIRS, TNBR_PH_VERDICTS, TNBR_PH_PLACE, TNBR_PH_SRC, TNBR_PH_EMIT,
+       TNBR_PHASES };
 
 /* The face part of the neighbour table between publishes, owned by the
  * sim thread: the scene's faces, their distinct corner positions, the tiles
@@ -13853,17 +13854,23 @@ enum { TNBR_PH_NONE = -1, TNBR_PH_DECODE, TNBR_PH_PAIRS, TNBR_PH_VERDICTS, TNBR_
  * the sector table, the table addresses and the decode cache's rewrite
  * count it was built from (sig, valid when have). ring holds one bit per
  * sector keyed as one of ring faces, used one bit per HQ record a quad of the
- * scene draws 2x2. vh and eh are the position and the edge hash of a build,
- * mark an update's face marks. The arrays keep their allocations between
- * builds, each with its capacity in elements. pub is the table last handed to
- * the terrain cache, pub_n its word count: NULL and 0 before the first and
- * after a failed publish. Census (tnbr_census): builds that reached the table
- * and their time, the sub-tick and the unseen builds refused, publishes and
- * their bytes, whole face builds, the hash of every record's words (raw_sig),
- * the builds whose face pass or record words moved and left the table equal
- * to pub (avoided), and the comparisons of pub with the state and those that
- * found a difference (tnbr_pub_check); while timed, the time of each phase of
- * this build (ph). */
+ * scene draws 2x2.
+ * The table's source blocks (OPTC_NBR_SRC_WORDS) are src: grp names the
+ * group of each record and set of 2x2 edges, 0xFFFF for none, gkey each
+ * group's record (bits 0-6) and edges (7-10); of the ngrp groups the first
+ * nrec, the record count, are the records' own without an edge; src_have
+ * groups are made, from the record words src_rec and scroll marks src_scr. vh
+ * and eh are the position and the edge hash of a build, mark an update's
+ * face marks. The arrays keep their allocations between builds, each with
+ * its capacity in elements. pub is the table last handed to the terrain
+ * cache, pub_n its word count: NULL and 0 before the first and after a
+ * failed publish. Census (tnbr_census): builds that reached the table and
+ * their time, the sub-tick and the unseen builds refused, publishes and
+ * their bytes, whole face builds, the hash of every record's words
+ * (raw_sig), the builds whose face pass or record words moved and left the
+ * table equal to pub (avoided), and the comparisons of pub with the state
+ * and those that found a difference (tnbr_pub_check); while timed, the time
+ * of each phase of this build (ph). */
 typedef struct {
     tnbr_face_t*  f;
     tnbr_vert_t*  vx;
@@ -13882,6 +13889,13 @@ typedef struct {
     uint32_t      gen[128];
     uint32_t      used[4];
     uint32_t      ring[TNBR_SECTORS / 32u];
+    uint32_t*     src;
+    size_t        src_cap;
+    uint16_t      grp[128][16];
+    uint16_t      gkey[128 * 16];
+    uint32_t      ngrp, nrec, src_have;
+    uint32_t      src_rec[OPTC_NBR_REC_WORDS];
+    uint8_t       src_scr[128];
     uint32_t*     pub;
     uint32_t      pub_n;
     uint64_t      sig;
@@ -13892,7 +13906,7 @@ typedef struct {
     uint64_t      pub_bytes, raw_sig, avoided, pub_checks, pub_bad;
 } tnbr_state_t;
 
-/* The words of a table before its face slots. */
+/* The words of a table before its source blocks. */
 #define TNBR_FIX_WORDS (OPTC_NBR_HEAD_WORDS + OPTC_NBR_REC_WORDS)
 
 /** @brief While the state is timed, store the time since t as a phase's and return the present wall time; else return 0.
@@ -13926,6 +13940,7 @@ static int tnbr_room(void** p, size_t* cap, size_t need, size_t elem) {
 static void tnbr_state_free(tnbr_state_t* st) {
     free(st->f); free(st->vx); free(st->pr); free(st->slots); free(st->own);
     free(st->vh); free(st->eh); free(st->mark);
+    free(st->src);
 }
 
 /** @brief Fill the neighbour table's record words: per record and HQ quadrant the bake's decode of that quadrant (tgpu_hq_quadrant).
@@ -14331,23 +14346,282 @@ static uint32_t tnbr_find(const tnbr_state_t* st, const tnbr_face_t* A, uint32_t
     }
 }
 
-/** @brief The word a face's slot holds: the face's own when every face on the slot has the same word, else 0.
+/* One HQ quadrant of a record as the source words need it: valid (textured,
+ * its corner UVs an axis-aligned 31-texel square), the block origin lo, the
+ * unit steps ex and ey along TL->TR and TL->BL in texels, the first texel of
+ * the block in the VRAM image (column in units of the depth, row), the depth
+ * class, the material bits of the drawn face's word 0 and the packed CLUT. */
+typedef struct {
+    int      ok;
+    int      lo[2], ex[2], ey[2], at[2];
+    uint32_t bp, mat, clut;
+} tnbr_quad_t;
+
+/** @brief Decode one record entry of the table (tnbr_rec_words) into a quadrant.
+ * @param e The entry's four words.
+ * @param Q Receives the quadrant; only ok is meaningful when it is 0. */
+static void tnbr_quad(const uint32_t* e, tnbr_quad_t* Q) {
+    int unit = 1;
+    Q->bp = (e[0] >> 19) & 3u; Q->mat = e[0] & 0x1FFFFFu; Q->clut = e[1] & 0x7FFFu;
+    for (int a = 0; a < 2; a++) {
+        const int tl = (int)(e[2] >> (8 * a) & 255u);
+        const int dx = (int)(e[2] >> (16 + 8 * a) & 255u) - tl, dy = (int)(e[3] >> (8 * a) & 255u) - tl;
+        Q->ex[a] = dx / 31; Q->ey[a] = dy / 31;
+        unit &= Q->ex[a] * 31 == dx && Q->ey[a] * 31 == dy;
+        const int end = tl + 31 * (Q->ex[a] + Q->ey[a]);
+        Q->lo[a] = end < tl ? end : tl;
+    }
+    Q->ok = (e[0] >> 31) && unit && abs(Q->ex[0]) + abs(Q->ex[1]) == 1 && abs(Q->ey[0]) + abs(Q->ey[1]) == 1
+            && Q->ex[0] * Q->ey[0] + Q->ex[1] * Q->ey[1] == 0;
+    Q->at[0] = (int)((e[0] & 0x3FFu) << (Q->bp < 2u ? 2u - Q->bp : 0u)) + Q->lo[0];
+    Q->at[1] = (int)(e[0] >> 10 & 0x1FFu) + Q->lo[1];
+}
+
+/* The texel a tap reads, as an affine map of its block-relative texel l: m l
+ * + t, relative to the block's first texel. m holds units, one per row and
+ * column at most; a column of zeros is an axis the tap is clamped on. */
+typedef struct {
+    int m[2][2], t[2];
+} tnbr_map_t;
+
+/** @brief Pack word x of a source word (OPTC_NBR_SRC_WORDS): on a clamped axis the consumer holds the tap at the texel next to the side, -1 or 31, which the offset takes out.
+ * @param M The map.
+ * @param s The U and V side the tap lies past: -1 min, 1 max, 0 none.
+ * @param dep The depth class xor the face's.
+ * @return The word. */
+static uint32_t tnbr_src_pack(const tnbr_map_t* M, const int s[2], uint32_t dep) {
+    const int swap = (M->m[0][1] | M->m[1][0]) != 0;
+    uint32_t w = dep << 25 | (uint32_t)swap << 27, off[2];
+    for (int a = 0; a < 2; a++) {
+        const int in = swap ? 1 - a : a, step = M->m[a][in];
+        off[a] = (uint32_t)(M->t[a] - (step ? 0 : s[in] < 0 ? -1 : 31));
+        w |= (uint32_t)(step < 0) << (28 + a) | (uint32_t)(step == 0) << (30 + in);
+    }
+    return w | (off[0] & 0x3FFFu) | (off[1] & 0x7FFu) << 14;
+}
+
+/** @brief The map of a tap that stays in the face's own tile: an axis past a side that continues the tile wraps by 31, beside it the other is clamped to the drawn texels (0 to 30), and with neither both are clamped to the art's 32.
+ * @param s The sides the tap lies past.
+ * @param on Whether the side of each axis continues the tile.
+ * @param M Receives the map. */
+static void tnbr_map_tile(const int s[2], const int on[2], tnbr_map_t* M) {
+    memset(M, 0, sizeof *M);
+    for (int a = 0; a < 2; a++) {
+        const int held = s[a] && !on[a];
+        M->m[a][a] = !held;
+        M->t[a] = on[a] ? -31 * s[a] : held && s[a] > 0 ? 31 - (on[0] | on[1]) : 0;
+    }
+}
+
+/** @brief The map of a tap into the quadrant across: into its own quadrant's frame, 31 back along each axis that resolved, and out by the other quadrant's corners.
+ *
+ * In a quadrant's frame texel (j, k) runs 0 to 30 along TL->TR and TL->BL.
+ * An axis that crosses and does not resolve is clamped to those texels.
+ * @param A The tap's quadrant.
+ * @param B The quadrant across.
+ * @param out The crossing along TL->TR and TL->BL: -1, 0 or 1.
+ * @param c The part of it that resolved (tnbr_src_across).
+ * @param M Receives the map. */
+static void tnbr_map_quad(const tnbr_quad_t* A, const tnbr_quad_t* B, const int out[2], const int c[2], tnbr_map_t* M) {
+    memset(M, 0, sizeof *M);
+    for (int a = 0; a < 2; a++) M->t[a] = B->at[a] - A->at[a] + (B->ex[a] + B->ey[a] < 0 ? 30 : 0);
+    for (int i = 0; i < 2; i++) {
+        const int* from = i ? A->ey : A->ex; const int* to = i ? B->ey : B->ex;
+        const int held = out[i] && !c[i];
+        const int g = held ? (out[i] > 0 ? 30 : 0) : (from[0] + from[1] < 0 ? 30 : 0) - 31 * c[i];
+        for (int a = 0; a < 2; a++) {
+            M->t[a] += to[a] * g;
+            for (int in = 0; !held && in < 2; in++) M->m[a][in] += to[a] * from[in];
+        }
+    }
+}
+
+/** @brief Return the quadrant a tap past a quadrant's side reads, or -1 where the art bound applies.
+ *
+ * A crossing inside the face always resolves, one over a face edge where the
+ * group's edge bit is set; of two crossings one may resolve alone. A
+ * scrolled quadrant resolves along its TL->TR axis alone, where that axis
+ * runs along U, into a quadrant of the same TL->BL step.
+ * @param Q The record's quadrants.
+ * @param q The quadrant.
+ * @param edges The group's face edges (1 top, 2 right, 4 bottom, 8 left).
+ * @param scr Whether the record scrolls.
+ * @param c The crossing along TL->TR and TL->BL, -1, 0 or 1 each; an axis that does not resolve becomes 0.
+ * @return The quadrant. */
+static int tnbr_src_across(const tnbr_quad_t Q[4], int q, uint32_t edges, int scr, int c[2]) {
+    const int at[2] = { (q & 1) + c[0], (q >> 1) + c[1] };
+    const uint32_t lo[2] = { 8u, 1u }, hi[2] = { 2u, 4u };
+    int to[2];
+    if (scr && Q[q].ex[1]) return -1;
+    for (int a = 0; a < 2; a++) {
+        if (at[a] < 0 || at[a] > 1) c[a] = edges & (at[a] < 0 ? lo[a] : hi[a]) ? c[a] : 0;
+        to[a] = (c[a] ? at[a] : a ? q >> 1 : q) & 1;
+    }
+    const int b = to[0] | to[1] << 1;
+    if ((!c[0] && !c[1]) || !Q[b].ok) return -1;
+    if (scr && (Q[b].ey[0] != Q[q].ey[0] || Q[b].ey[1] != Q[q].ey[1] || (Q[b].lo[1] & 31))) return -1;
+    return b;
+}
+
+/** @brief The source word of the taps past one side or corner of a quadrant: the resolve of terrain_shade.glsl op_tap_resolve, made once.
+ * @param Q The record's quadrants, q valid.
+ * @param q The quadrant.
+ * @param edges The group's face edges.
+ * @param scr Whether the record scrolls.
+ * @param s The U and V side the tap lies past: -1 min, 1 max, 0 none.
+ * @param w Receives the two words. */
+static void tnbr_src_word(const tnbr_quad_t Q[4], int q, uint32_t edges, int scr, const int s[2], uint32_t w[2]) {
+    const tnbr_quad_t* A = &Q[q];
+    const int out[2] = { A->ex[0] * s[0] + A->ex[1] * s[1], A->ey[0] * s[0] + A->ey[1] * s[1] }, none[2] = { 0, 0 };
+    int c[2] = { out[0], out[1] };
+    const int b = tnbr_src_across(Q, q, edges, scr, c);
+    tnbr_map_t M;
+    if (b < 0) tnbr_map_tile(s, none, &M);
+    else tnbr_map_quad(A, &Q[b], out, c, &M);
+    w[0] = tnbr_src_pack(&M, s, b < 0 ? 0u : Q[b].bp ^ A->bp);
+    w[1] = b < 0 ? 0u : (Q[b].clut - A->clut) & 0xFFFFu;
+}
+
+/** @brief The sides the taps of word k of a source block lie past: k + 1 is the U side plus 3 times the V side, each 0 none, 1 min, 2 max.
+ * @param k The word.
+ * @param d Receives the U and the V side: -1 min, 1 max, 0 none. */
+static void tnbr_src_sides(int k, int d[2]) {
+    const int side[2] = { (k + 1) % 3, (k + 1) / 3 };
+    for (int a = 0; a < 2; a++) d[a] = (side[a] == 2) - (side[a] == 1);
+}
+
+/** @brief Write one source block: the 8 words of a quadrant under a group's edges, and in the high halves of words 1 and 3 the drawn face the block holds for.
+ *
+ * That identity (OPTC_NBR_SRC_ID) is 0, which no face has, on a quadrant
+ * that is not valid or not on a 32-texel block.
+ * @param Q The record's quadrants.
+ * @param q The quadrant.
+ * @param edges The group's face edges.
+ * @param scr Whether the record scrolls.
+ * @param w Receives the block's 16 words. */
+static void tnbr_src_block(const tnbr_quad_t Q[4], int q, uint32_t edges, int scr, uint32_t* w) {
+    memset(w, 0, OPTC_NBR_SRC_WORDS * sizeof(uint32_t));
+    if (!Q[q].ok || ((Q[q].lo[0] | Q[q].lo[1]) & 31)) return;
+    for (int k = 0; k < (scr ? 2 : 8); k++) {
+        int d[2];
+        tnbr_src_sides(k, d);
+        tnbr_src_word(Q, q, edges, scr, d, &w[2 * k]);
+    }
+    const uint32_t id = OPTC_NBR_SRC_ID(Q[q].mat, (uint32_t)Q[q].lo[0] >> 5 | (uint32_t)Q[q].lo[1] >> 5 << 3, scr);
+    w[1] |= id << 16;
+    w[3] |= id & 0xFFFF0000u;
+}
+
+/** @brief Write the source blocks of the flat tiles: block 0 zero, block n the sides n names (1 U min, 2 U max, 4 V min, 8 V max) continuing the tile (terrain_shade.glsl op_nbr_flat).
+ * @param w Receives OPTC_NBR_SRC_FLAT blocks. */
+static void tnbr_src_flat(uint32_t* w) {
+    memset(w, 0, OPTC_NBR_SRC_FLAT * OPTC_NBR_SRC_WORDS * sizeof(uint32_t));
+    for (uint32_t n = 1; n < OPTC_NBR_SRC_FLAT; n++)
+        for (int k = 0; k < 8; k++) {
+            tnbr_map_t M;
+            int d[2], on[2];
+            tnbr_src_sides(k, d);
+            for (int a = 0; a < 2; a++) on[a] = d[a] ? (int)(n >> (2 * a + (d[a] > 0)) & 1u) : 0;
+            tnbr_map_tile(d, on, &M);
+            w[n * OPTC_NBR_SRC_WORDS + (uint32_t)k * 2u] = tnbr_src_pack(&M, d, 0u);
+        }
+}
+
+/** @brief Return the source group a face's record and 2x2 edges have.
+ * @param st The state.
+ * @param A The face, its slot word built.
+ * @return The group; the record's own for a face without a 2x2 edge, 0 for a record past the count, which no lookup reads, 0xFFFF for a pair without a group. */
+static uint32_t tnbr_group_of(const tnbr_state_t* st, const tnbr_face_t* A) {
+    const uint32_t edges = A->fw >> 8 & 15u;
+    if (A->hq >= st->nrec) return 0u;
+    return edges ? st->grp[A->hq][edges] : A->hq;
+}
+
+/** @brief Return the source group of a face's record and 2x2 edges, adding one for a pair no face had.
+ * @param st The state.
+ * @param A The face, its slot word built.
+ * @return The group (tnbr_group_of). */
+static uint32_t tnbr_group(tnbr_state_t* st, const tnbr_face_t* A) {
+    const uint32_t edges = A->fw >> 8 & 15u, g = tnbr_group_of(st, A);
+    if (g != 0xFFFFu) return g;
+    st->grp[A->hq][edges] = (uint16_t)st->ngrp;
+    st->gkey[st->ngrp] = (uint16_t)(A->hq | edges << 7);
+    return st->ngrp++;
+}
+
+/** @brief Drop the source groups but the records' own.
+ * @param st The state, its nrec set. */
+static void tnbr_groups_reset(tnbr_state_t* st) {
+    memset(st->grp, 0xFF, sizeof st->grp);
+    for (uint32_t r = 0; r < st->nrec; r++) st->gkey[r] = (uint16_t)r;
+    st->ngrp = st->nrec;
+    st->src_have = 0;
+}
+
+/** @brief Bring the source blocks up to the record words and scroll marks: the groups of a record whose words or mark changed, and every new group, are made again.
+ * @param st The state; src, src_rec, src_scr and src_have are written.
+ * @param rec The record words the table carries.
+ * @param made Receives whether a block was written.
+ * @return The table's source block count, 0 when the blocks could not be allocated. */
+static uint32_t tnbr_src_sync(tnbr_state_t* st, const uint32_t* rec, int* made) {
+    const uint32_t nb = OPTC_NBR_SRC_FLAT + st->ngrp * 4u;
+    const size_t cap = st->src_cap;
+    *made = 1;
+    if (!tnbr_room((void**)&st->src, &st->src_cap, (size_t)nb * OPTC_NBR_SRC_WORDS, sizeof(uint32_t))) {
+        st->src_have = 0;
+        return 0u;
+    }
+    const uint32_t keep = st->src_cap == cap ? st->src_have : 0u;   /* a grown array starts empty */
+    uint8_t moved[OPTC_NBR_RECS];
+    if (!keep) tnbr_src_flat(st->src);
+    for (uint32_t r = 0; r < st->nrec; r++)
+        moved[r] = !!s_tscroll_tile[r] != st->src_scr[r]
+                || memcmp(&rec[r * 16u], &st->src_rec[r * 16u], 16u * sizeof(uint32_t)) != 0;
+    *made = 0;
+    for (uint32_t g = 0; g < st->ngrp; g++) {
+        const uint32_t r = st->gkey[g] & 127u;
+        if (g < keep && !moved[r]) continue;
+        tnbr_quad_t Q[4];
+        for (uint32_t q = 0; q < 4u; q++) tnbr_quad(&rec[(r * 4u + q) * 4u], &Q[q]);
+        for (int q = 0; q < 4; q++)
+            tnbr_src_block(Q, q, st->gkey[g] >> 7, s_tscroll_tile[r] != 0,
+                           &st->src[(OPTC_NBR_SRC_FLAT + g * 4u + (uint32_t)q) * OPTC_NBR_SRC_WORDS]);
+        *made = 1;
+    }
+    memcpy(st->src_rec, rec, sizeof st->src_rec);
+    for (uint32_t r = 0; r < st->nrec; r++) st->src_scr[r] = s_tscroll_tile[r] != 0;
+    st->src_have = st->ngrp;
+    return nb;
+}
+
+/** @brief The word a face's slot holds: the face's own when every face on the slot has the same word and HQ record, else 0.
  *
  * A lookup cannot tell faces with equal keys apart, so a slot whose faces
  * disagree answers none of them (terrain.vert nbr_word treats 0 as no slot)
- * and each keeps its tile's art. The word depends on the set of faces, not
- * on their order, and the slot stays held while they disagree, so an update
- * that makes their words equal or different writes it in place.
+ * and each keeps its tile's art. The record counts because the slot's source
+ * group (tnbr_group) is one record's. The word depends on the set of faces,
+ * not on their order, and the slot stays held while they disagree, so an
+ * update that makes them equal or different writes it in place.
  * @param st The state.
  * @param f A face with a slot.
  * @return The word. */
 static uint32_t tnbr_slot_word(const tnbr_state_t* st, int f) {
-    for (uint32_t g = st->f[f].twin; g != (uint32_t)f; g = st->f[g].twin)
-        if (st->f[g].fw != st->f[f].fw) return 0u;
-    return st->f[f].fw;
+    const tnbr_face_t* A = &st->f[f];
+    for (uint32_t g = A->twin; g != (uint32_t)f; g = st->f[g].twin)
+        if (st->f[g].fw != A->fw || st->f[g].hq != A->hq) return 0u;
+    return A->fw;
 }
 
-/** @brief Put a face on the used slot that holds its keys, and write the slot's word.
+/** @brief Write the word and the source group of a face's slot; the group is 0 beside the word 0.
+ * @param st The state.
+ * @param f A face with a slot. */
+static void tnbr_slot_put(tnbr_state_t* st, int f) {
+    uint32_t* e = &st->slots[st->f[f].slot * 4u];
+    e[2] = tnbr_slot_word(st, f);
+    e[3] = e[2] ? tnbr_group(st, &st->f[f]) : 0u;
+}
+
+/** @brief Put a face on the used slot that holds its keys, and write the slot.
  * @param st The state.
  * @param f The face, on no slot.
  * @param s The slot. */
@@ -14356,10 +14630,10 @@ static void tnbr_join(tnbr_state_t* st, int f, uint32_t s) {
     A->slot = s;
     A->twin = B->twin;
     B->twin = (uint32_t)f;
-    st->slots[s * 4u + 2u] = tnbr_slot_word(st, f);
+    tnbr_slot_put(st, f);
 }
 
-/** @brief Place one face in the state's slots by linear probing from key a and write its word, or join the slot that holds its keys (tnbr_join).
+/** @brief Place one face in the state's slots by linear probing from key a and write its word and source group, or join the slot that holds its keys (tnbr_join).
  *
  * Raises the state's probe bound to the probe this face took.
  * @param st The state; a free slot must exist.
@@ -14370,9 +14644,10 @@ static void tnbr_place_one(tnbr_state_t* st, int f) {
     const uint32_t s = tnbr_find(st, A, &probes);
     uint32_t* e = &st->slots[s * 4u];
     if (e[1]) { tnbr_join(st, f, s); return; }
-    e[0] = A->ha; e[1] = A->hb; e[2] = A->fw; e[3] = 0u;
+    e[0] = A->ha; e[1] = A->hb;
     A->slot = s;
     st->own[s] = (uint32_t)f;
+    tnbr_slot_put(st, f);
     st->placed++;
     if (probes > st->probe) st->probe = probes;
 }
@@ -14506,6 +14781,7 @@ static int tnbr_ring_kept(const tnbr_state_t* st, CPUState* cpu, uint32_t sp, ui
 static int tnbr_state_build(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, uint32_t nsec, uint32_t lqTable) {
     st->n = st->nvx = st->npr = 0;
     st->ns = 0;
+    tnbr_groups_reset(st);
     memset(st->tdone, 0, sizeof st->tdone);
     memset(st->used, 0, sizeof st->used);
     memcpy(st->gen, s_tcgen, sizeof st->gen);
@@ -14558,7 +14834,7 @@ static int tnbr_state_update(tnbr_state_t* st, CPUState* cpu, uint32_t lqTable) 
         if (!mark[f]) continue;
         n++;
         const tnbr_face_t* A = &st->f[f];
-        if (A->slot != TNBR_NO_SLOT) st->slots[A->slot * 4u + 2u] = tnbr_slot_word(st, f);
+        if (A->slot != TNBR_NO_SLOT) tnbr_slot_put(st, f);
         else if (A->fw && 2u * (st->placed + 1u) > st->ns) return -1;
         else if (A->fw) tnbr_adopt(st, f);
     }
@@ -14570,8 +14846,8 @@ static int tnbr_state_update(tnbr_state_t* st, CPUState* cpu, uint32_t lqTable) 
  * 0 (unset): nothing counted or logged. 1: a [tcnbr] publish line per
  * publish and a counts line every 512 builds (tnbr_counts). 2: also the
  * self-checks: the state against a fresh build at every build that kept it
- * (tnbr_check), the published table against the state at every build
- * (tnbr_pub_check).
+ * (tnbr_check), the published table against the state and its source blocks
+ * against ones made again at every build (tnbr_pub_check).
  * @return The level. */
 static int tnbr_census(void) OP_REQUIRES(sim) {
     static int s_lv OP_GUARDED_BY(sim) = -1;
@@ -14658,7 +14934,7 @@ static void tnbr_pose_faces(const tnbr_state_t* st, uint8_t* pose) {
     free(at);
 }
 
-/** @brief Count the faces whose lookup does not read the word the state means for them: the slot's word on a placed face, none on any other.
+/** @brief Count the faces whose lookup does not read what the state means for them: the slot's word and source group on a placed face, none on any other.
  * @param st The state, with slots.
  * @return The count. */
 static int tnbr_slots_wrong(const tnbr_state_t* st) {
@@ -14668,7 +14944,8 @@ static int tnbr_slots_wrong(const tnbr_state_t* st) {
         uint32_t probes;
         const uint32_t* e = &st->slots[tnbr_find(st, A, &probes) * 4u];
         const int placed = A->slot != TNBR_NO_SLOT;
-        wrong += placed ? e != &st->slots[A->slot * 4u] || e[2] != tnbr_slot_word(st, f) || probes > st->probe
+        wrong += placed ? e != &st->slots[A->slot * 4u] || e[2] != tnbr_slot_word(st, f)
+                               || (e[2] && e[3] != tnbr_group_of(st, A)) || probes > st->probe
                         : e[1] != 0u || A->fw != 0u;
     }
     return wrong;
@@ -14696,6 +14973,7 @@ static void tnbr_check(const tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr
                        int upd) {
     tnbr_state_t fresh;
     memset(&fresh, 0, sizeof fresh);
+    fresh.nrec = st->nrec;
     (void)tnbr_state_build(&fresh, cpu, sectorPtr, nsec, lqTable);
     const int n = st->n < fresh.n ? st->n : fresh.n;
     uint8_t* pose = calloc((size_t)n + 1u, 1);
@@ -14758,7 +15036,7 @@ static int tnbr_state_sync(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, 
     return -1;
 }
 
-/** @brief Fill a table's words before its face slots: the header, and the record words with the records no drawn quadrant reads left 0.
+/** @brief Fill a table's words before its source blocks: the header, and the record words with the records no drawn quadrant reads left 0.
  *
  * Without face slots (the in-face mode, or a face build that made none) no
  * list of the drawn records exists and every record keeps its words.
@@ -14815,13 +15093,13 @@ static void tnbr_put_none(tnbr_state_t* st) OP_REQUIRES(sim) {
 
 /** @brief Log a publish's sizes ([tcnbr] publish) and step the census counts.
  * @param st The face state.
- * @param w The table's words before its slots.
+ * @param w The table's words before its source blocks.
  * @param fchanged What tnbr_state_sync returned (logged as face_pass).
  * @param face_ns The face state's time at this publish, ns.
  * @param nsec The sector count. */
 static void tnbr_log(tnbr_state_t* st, const uint32_t* w, int fchanged, uint64_t face_ns, uint32_t nsec)
     OP_REQUIRES(sim) {
-    const uint32_t ns = w[4], bytes = (TNBR_FIX_WORDS + ns * 4u) * 4u;
+    const uint32_t ns = w[4], bytes = (TNBR_FIX_WORDS + w[6] * OPTC_NBR_SRC_WORDS + ns * 4u) * 4u;
     const int faces = (w[1] & (OPTC_NBR_MODE_FACE | OPTC_NBR_MODE_TABLE)) != 0u;
     uint32_t nw = 0, lost = 0;
     for (int f = 0; faces && f < st->n; f++) {
@@ -14831,11 +15109,11 @@ static void tnbr_log(tnbr_state_t* st, const uint32_t* w, int fchanged, uint64_t
     char tail[384];
     snprintf(tail, sizeof tail, " records=%u sectors=%u faces=%d faces_word=%u slots=%u load=%.3f probe_max=%u"
              " dropped=%u bytes=%u face_pass=%d face_ns=%llu decode_ns=%llu pairs_ns=%llu verdicts_ns=%llu"
-             " place_ns=%llu emit_ns=%llu", w[2], nsec, faces ? st->n : 0, nw, ns,
+             " place_ns=%llu src_ns=%llu emit_ns=%llu groups=%u", w[2], nsec, faces ? st->n : 0, nw, ns,
              ns ? (double)st->placed / (double)ns : 0.0, w[5], lost, bytes, fchanged, (unsigned long long)face_ns,
              (unsigned long long)st->ph[TNBR_PH_DECODE], (unsigned long long)st->ph[TNBR_PH_PAIRS],
              (unsigned long long)st->ph[TNBR_PH_VERDICTS], (unsigned long long)st->ph[TNBR_PH_PLACE],
-             (unsigned long long)st->ph[TNBR_PH_EMIT]);
+             (unsigned long long)st->ph[TNBR_PH_SRC], (unsigned long long)st->ph[TNBR_PH_EMIT], st->ngrp);
     st->pubs++;
     st->pub_bytes += bytes;
     tnbr_counts(st, "publish", tail);
@@ -14843,53 +15121,109 @@ static void tnbr_log(tnbr_state_t* st, const uint32_t* w, int fchanged, uint64_t
 
 /** @brief Publish the state's table unless it equals the published one.
  *
- * The words before the slots are compared at every build; the slots only
- * when the face pass changed something (fchanged), since they are written
- * nowhere else and pub is dropped when a publish fails. An update that
+ * The header and the record words are compared at every build; the source
+ * blocks only when one was made again (made), and the slots only when the
+ * face pass changed something (fchanged), since they are written nowhere
+ * else and pub is dropped when a publish fails. An update that
  * re-decoded a tile's faces to the same words therefore publishes nothing.
  * @param st The face state.
- * @param w The table's words before its slots (tnbr_fix_words).
+ * @param w The table's words before its source blocks (tnbr_fix_words).
+ * @param made Whether tnbr_src_sync wrote a block.
  * @param fchanged What tnbr_state_sync returned.
  * @return 1 when a table was published. */
-static int tnbr_emit(tnbr_state_t* st, const uint32_t* w, int fchanged) {
-    const uint32_t sw = w[4] * 4u, n = TNBR_FIX_WORDS + sw;
+static int tnbr_emit(tnbr_state_t* st, const uint32_t* w, int made, int fchanged) {
+    const uint32_t sw = w[4] * 4u, bw = w[6] * OPTC_NBR_SRC_WORDS, at = TNBR_FIX_WORDS + bw, n = at + sw;
     if (st->pub_n == n && memcmp(st->pub, w, TNBR_FIX_WORDS * sizeof(uint32_t)) == 0
-        && (!fchanged || !sw || memcmp(st->pub + TNBR_FIX_WORDS, st->slots, (size_t)sw * sizeof(uint32_t)) == 0))
+        && (!made || !bw || memcmp(st->pub + TNBR_FIX_WORDS, st->src, (size_t)bw * sizeof(uint32_t)) == 0)
+        && (!fchanged || !sw || memcmp(st->pub + at, st->slots, (size_t)sw * sizeof(uint32_t)) == 0))
         return 0;
     uint32_t* tab = malloc((size_t)n * sizeof(uint32_t));
     if (tab) {
         memcpy(tab, w, TNBR_FIX_WORDS * sizeof(uint32_t));
-        if (sw) memcpy(tab + TNBR_FIX_WORDS, st->slots, (size_t)sw * sizeof(uint32_t));
+        if (bw) memcpy(tab + TNBR_FIX_WORDS, st->src, (size_t)bw * sizeof(uint32_t));
+        if (sw) memcpy(tab + at, st->slots, (size_t)sw * sizeof(uint32_t));
     }
     tnbr_put(st, tab, n);
     return st->pub != NULL;
 }
 
-/** @brief Compare the published table with the state's words, every word of both, and log a difference ([tcnbr] pubcheck): a publish that was owed and not made.
+/** @brief Make the four source blocks of a record under a set of face edges from the record words alone.
+ * @param rec The table's record words.
+ * @param r The record.
+ * @param edges The face edges that continue it.
+ * @param w Receives four blocks. */
+static void tnbr_src_want(const uint32_t* rec, uint32_t r, uint32_t edges, uint32_t* w) {
+    tnbr_quad_t Q[4];
+    for (uint32_t q = 0; q < 4u; q++) tnbr_quad(&rec[(r * 4u + q) * 4u], &Q[q]);
+    for (int q = 0; q < 4; q++) tnbr_src_block(Q, q, edges, s_tscroll_tile[r] != 0, &w[(uint32_t)q * OPTC_NBR_SRC_WORDS]);
+}
+
+/** @brief Count the reads of the published table's source blocks that would not find what the faces and the record words mean: the flat tiles' blocks, each record's own, and per face with a word the blocks its slot names.
+ *
+ * What a read should find is made again from the record words and the face's
+ * record and edges, without the state's groups, group numbers or kept
+ * blocks, so a block left stale and a slot with another group's number both
+ * count.
+ * @param st The state; its published table is the size w states.
+ * @param w The table's words before its source blocks.
+ * @return The count; 1 when memory for the comparison was refused. */
+static int tnbr_src_wrong(const tnbr_state_t* st, const uint32_t* w) {
+    enum { WORDS = 4 * OPTC_NBR_SRC_WORDS };
+    const uint32_t* rec = w + OPTC_NBR_HEAD_WORDS; const uint32_t* blk = st->pub + TNBR_FIX_WORDS;
+    const uint32_t* own = blk + OPTC_NBR_SRC_FLAT * OPTC_NBR_SRC_WORDS; const uint32_t* slots = blk + w[6] * OPTC_NBR_SRC_WORDS;
+    const uint32_t ng = w[6] < OPTC_NBR_SRC_FLAT ? 0u : (w[6] - OPTC_NBR_SRC_FLAT) / 4u;
+    uint32_t flat[OPTC_NBR_SRC_FLAT * OPTC_NBR_SRC_WORDS];
+    uint32_t* want = malloc((size_t)OPTC_NBR_RECS * 16u * WORDS * sizeof(uint32_t));   /* per record and edge set */
+    uint8_t made[OPTC_NBR_RECS * 16u] = { 0 };
+    if (!want || ng < st->nrec) { free(want); return 1; }
+    tnbr_src_flat(flat);
+    int wrong = memcmp(blk, flat, sizeof flat) != 0;
+    for (uint32_t r = 0; r < st->nrec; r++) {
+        uint32_t b[WORDS];
+        tnbr_src_want(rec, r, 0u, b);
+        wrong += memcmp(&own[r * WORDS], b, sizeof b) != 0;
+    }
+    for (int f = 0; w[4] && f < st->n; f++) {
+        const tnbr_face_t* A = &st->f[f];
+        if (A->slot == TNBR_NO_SLOT || A->hq >= st->nrec || !slots[A->slot * 4u + 2u]) continue;
+        const uint32_t edges = A->fw >> 8 & 15u, k = A->hq * 16u + edges, g = slots[A->slot * 4u + 3u];
+        if (!made[k]) tnbr_src_want(rec, A->hq, edges, &want[k * WORDS]);
+        made[k] = 1;
+        wrong += g >= ng || memcmp(&own[g * WORDS], &want[k * WORDS], WORDS * sizeof(uint32_t)) != 0;
+    }
+    free(want);
+    return wrong;
+}
+
+/** @brief Compare the published table with the state's words, every word of both, and its source blocks with ones made again (tnbr_src_wrong), and log a difference ([tcnbr] pubcheck): a publish that was owed and not made, or a block that is not the one its readers need.
  * @param st The state; its check counts step.
- * @param w The table's words before its slots. */
+ * @param w The table's words before its source blocks. */
 static void tnbr_pub_check(tnbr_state_t* st, const uint32_t* w) {
-    const uint32_t n = TNBR_FIX_WORDS + w[4] * 4u;
-    uint32_t head = 0, slots = 0;
+    const uint32_t at = TNBR_FIX_WORDS + w[6] * OPTC_NBR_SRC_WORDS, n = at + w[4] * 4u;
+    uint32_t head = 0, src = 0, slots = 0;
     for (uint32_t i = 0; i < n && i < st->pub_n; i++) {
         if (i < TNBR_FIX_WORDS) head += st->pub[i] != w[i];
-        else slots += st->pub[i] != st->slots[i - TNBR_FIX_WORDS];
+        else if (i < at) src += st->pub[i] != st->src[i - TNBR_FIX_WORDS];
+        else slots += st->pub[i] != st->slots[i - at];
     }
+    const int wrong = st->pub && st->pub_n == n ? tnbr_src_wrong(st, w) : 0;
     st->pub_checks++;
-    if (!head && !slots && st->pub_n == n) return;
+    if (!head && !src && !slots && !wrong && st->pub_n == n) return;
     st->pub_bad++;
-    fprintf(stderr, "[tcnbr] pubcheck frame=%u words=%u published=%u fix_differ=%u slots_differ=%u\n", openpete_frame,
-            n, st->pub_n, head, slots);
+    fprintf(stderr, "[tcnbr] pubcheck frame=%u words=%u published=%u fix_differ=%u src_differ=%u"
+            " slots_differ=%u src_wrong=%d\n", openpete_frame, n, st->pub_n, head, src, slots, wrong);
 }
 
 /** @brief Publish the texel filter's neighbour table under a filter when a word of it changed.
  *
  * The record words (tnbr_rec_words) every build; under the face-border
  * mode or the table-only control, the face slots of the scene's own
- * sectors (tnbr_state_sync): rebuilt whole when the sector table, the
- * table addresses or a cached sector's vertex words change, and, for the faces of
- * a tile whose content changed (s_tcgen, which a scroll step does not
- * move) and their partners, brought up to date in place. The words of a
+ * sectors (tnbr_state_sync), and the source blocks of the records and of
+ * the edge sets those faces hold (tnbr_src_sync). The faces are rebuilt
+ * whole when the sector table, the table addresses or a cached sector's
+ * vertex words change, and, for the faces of a tile whose content changed
+ * (s_tcgen, which a scroll step does not move) and their partners, brought
+ * up to date in place. The words of a
  * record no 2x2 quad of those sectors draws are 0: a quadrant looks up its
  * own record alone, so an animated record no face names moves no word. The
  * table is handed over only when it differs from the last one handed over
@@ -14924,12 +15258,17 @@ static void tnbr_publish(CPUState* cpu, uint32_t lqTable, uint32_t hqTable, uint
     s_st.timed = census > 0;
     memset(s_st.ph, 0, sizeof s_st.ph);
     const op_time_t t0 = tnbr_lap(&s_st, TNBR_PH_NONE, 0);
+    if (!faces && s_st.nrec != cnt) { s_st.nrec = cnt; tnbr_groups_reset(&s_st); }
+    s_st.nrec = cnt;
     const int fchanged = faces ? tnbr_state_sync(&s_st, cpu, sectorPtr, nsec, lqTable, hqTable, cnt) : 0;
     const op_time_t t1 = tnbr_lap(&s_st, TNBR_PH_NONE, 0);
     uint32_t w[TNBR_FIX_WORDS];
     const int moved = tnbr_fix_words(&s_st, cpu, hqTable, faces ? s_st.ns : 0u, mode, cnt, w);
-    const op_time_t te = tnbr_lap(&s_st, TNBR_PH_NONE, 0);
-    const int sent = tnbr_emit(&s_st, w, fchanged);
+    op_time_t te = tnbr_lap(&s_st, TNBR_PH_NONE, 0);
+    int made;
+    w[6] = tnbr_src_sync(&s_st, w + OPTC_NBR_HEAD_WORDS, &made);
+    te = tnbr_lap(&s_st, TNBR_PH_SRC, te);
+    const int sent = tnbr_emit(&s_st, w, made, fchanged);
     const op_time_t t2 = tnbr_lap(&s_st, TNBR_PH_EMIT, te);
     if (!census) return;
     s_st.build_ns += (uint64_t)(t2 - t0);

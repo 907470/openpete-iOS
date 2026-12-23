@@ -146,11 +146,12 @@ and an unset variable writes nothing):
 - `OPENPETE_TEXFILTER_NBR_CENSUS=1|2` (`games/common/renderer/terrain.c`
   `tnbr_census`): `1` logs a `[tcnbr] publish` line per neighbour-table
   publish (records, sectors, faces, faces with a word, slots, load,
-  longest probe, dropped faces, bytes, face pass, its ns, and on a whole
-  build the ns of its decode, pairing, verdicts and placement, and of the
-  publish) and a `[tcnbr] counts` line every 512 terrain builds, both with
-  the ticks so far (`openpete_loop_anchor_ticks`), the builds that reached
-  the table, their total ns, the sub-tick and unseen builds refused,
+  longest probe, dropped faces, bytes, face pass, its ns, on a whole build
+  the ns of its decode, pairing, verdicts and placement, the ns of the
+  source blocks and of the publish, and the source groups) and a `[tcnbr]
+  counts` line every 512 terrain builds, both with the ticks so far
+  (`openpete_loop_anchor_ticks`), the builds that reached the table, their
+  total ns, the sub-tick and unseen builds refused,
   publishes, whole builds, bytes published, and `avoided`: builds where the
   face pass or a record's words moved and the table equalled the published
   one. `2` also compares, at every build, the face state with a fresh build
@@ -158,9 +159,11 @@ and an unset variable writes nothing):
   or used records differ; `index_moved` counts the faces of animated sectors
   that moved under a key that did not, `words_anim` the words among those
   that differ because the state keeps the verdicts of the pose it was built
-  at) and the published table with the state
-  (`[tcnbr] pubcheck` where any word differs; `pub_checks` and `pub_bad`
-  count them).
+  at), the published table with the state, and its source blocks, read
+  through each face's slot, with blocks made again from the record words and
+  the face's own record and edges (`[tcnbr] pubcheck` where any word differs
+  or `src_wrong` counts such a block; `pub_checks` and `pub_bad` count
+  them).
 - `OPENPETE_TEXFILTER_NBR_EMPTY=FROM-TO` (`games/common/renderer/terrain.c`
   `tnbr_held_empty`): from `openpete_frame` FROM up to but not including TO
   the header-only table is published, as when the texture tables lie outside

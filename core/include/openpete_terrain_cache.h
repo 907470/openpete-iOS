@@ -347,26 +347,54 @@ int  openpete_tercache_faceid(void);
  * (terrain.vert) and colour stages (terrain_shade.glsl op_nbr_*) only
  * under a filter. In uvec4 units: entry 0 (OPTC_NBR_MAGIC, the mode bits,
  * the record count, the magic inverted); entry 1 (the face slot count, a
- * power of two or 0, the probe bound, 0, 0); OPTC_NBR_RECS * 4 record
- * entries, per record and HQ quadrant (record * 4 + quadrant): the page and
- * depth bits of material word 0 (bits 0-20) with bit 31 set on a textured
- * entry, the raw CLUT word, the corner UV bytes u, v of TL, TR (word 2) and
+ * power of two or 0, the probe bound, the source block count, 0);
+ * OPTC_NBR_RECS * 4 record entries, per record and HQ quadrant (record * 4 +
+ * quadrant): the page and depth bits of material word 0 (bits 0-20) with
+ * bit 31 set on a textured entry, the raw CLUT word, the corner UV bytes
+ * u, v of TL, TR (word 2) and
  * BL, BR (word 3), orientation applied and no scroll, all 0 (untextured)
  * on a record no 2x2 quad of the scene's own sectors draws when the table
- * has face slots; then the face slots
- * (key a, key b, the face word, 0), open addressing from key a, every face
- * found within the probe bound. The keys hash the face's twelve world corner
- * coordinates (x4 fixed), or on a ring face (OPTC_FACE_F_RING), whose
- * corners move, its sector's origin, its four bank indices and its tile
- * number, from the starting values OPTC_NBR_RING_KEY_A and _B. Faces that
- * share both keys share a slot, whose word is theirs when all of them have
- * the same one and else 0, which reads as no slot. A buffer shorter than
- * the header and the records, or whose entry 0 lacks the magic and its inverse, is no table:
- * every consumer keeps the art bound. */
+ * has face slots; then the source blocks, 4 entries each (below); then the
+ * face slots (key a, key b, the face word, the face's source group), open
+ * addressing from key a, every face found within the probe bound. The keys
+ * hash the face's twelve world corner coordinates (x4 fixed), or on a ring
+ * face (OPTC_FACE_F_RING), whose corners move, its sector's origin, its four
+ * bank indices and its tile number, from the starting values
+ * OPTC_NBR_RING_KEY_A and _B. Faces that share both keys share a slot, which
+ * holds their word and group when all of them have the same word and HQ
+ * record, and else the word 0, which reads as no slot. A buffer shorter than
+ * the header and the records, or whose entry 0 lacks the magic and its
+ * inverse, is no table: every consumer keeps the art bound.
+ *
+ * A source block says where the bilinear taps past one tile's edge are read,
+ * every resolve and every clamp taken: 8 source words of two words each,
+ * word k for the taps past the U side (k + 1) % 3 and the V side (k + 1) / 3,
+ * 0 none, 1 min, 2 max (k 0 and 1 the U sides alone). A source word maps a
+ * tap's texel l relative to the tile's 32-texel block to a texel relative to
+ * the block's first: word x bits 0-13 the U offset in texels and 14-24 the V
+ * offset in rows, signed, 25-26 the depth class xor the face's, 27 the axes
+ * of l swapped first, 28 U and 29 V subtracted, 30 and 31 l clamped to -1 to
+ * 31 in U and in V before all of it; word y bits 0-15 what is added to the
+ * face's CLUT word. The consumer takes every tap for the face's own kind,
+ * direct colour or paletted: a record that mixes the two would read a tap
+ * across that border wrongly, and nothing here refuses one. Block 0 is zero,
+ * the face's own art; blocks
+ * 1 to 15 are a flat tile's whose sides of that bit set continue it; from
+ * block 16 on each group has four, one per HQ quadrant, group n below the
+ * record count being record n with no face edge continued, the others a
+ * record and a set of edges some face has. A quadrant's block holds for the
+ * drawn face whose OPTC_NBR_SRC_ID is in the high halves of its words 1 (low
+ * 16 bits) and 3. */
 #define OPTC_NBR_MAGIC       0x4E425232u
 #define OPTC_NBR_RECS        128u
 #define OPTC_NBR_HEAD_WORDS  8u
 #define OPTC_NBR_REC_WORDS   (OPTC_NBR_RECS * 4u * 4u)
+#define OPTC_NBR_SRC_WORDS   16u  /* a source block's words */
+#define OPTC_NBR_SRC_FLAT    16u  /* the source blocks before the groups' */
+/* The identity of a drawn quadrant: material word 0's page and depth bits,
+ * the U and V index of its 32-texel block, whether it scrolls. */
+#define OPTC_NBR_SRC_ID(mat, block, scroll) \
+    (((mat) & 0x1FFFFFu) | (block) << 21 | ((scroll) ? 1u << 27 : 0u) | 1u << 28)
 #define OPTC_NBR_PROBE_MAX   64u  /* the vertex stage's probe loop bound */
 #define OPTC_NBR_RING_KEY_A  0x52494E47u  /* key a of a ring face before its first word */
 #define OPTC_NBR_RING_KEY_B  0xB7E15163u  /* key b */
@@ -1657,8 +1685,10 @@ void openpete_tercache_preview_free(openpete_tercache_preview *p);
  * Display owner only (rhi_compile_job_new). Each description is the cache's
  * own (the world and cell-record sets) at the device's precision row, so a pipeline the
  * ahead walk compiled is a pipeline-cache hit; the SLOT_CONTEST value is
- * the job's own and the process-wide setting is left as it is. The jobs run
- * on any thread (rhi_compile_job_run).
+ * the job's own and the process-wide setting is left as it is. The texel
+ * filter is nearest, whatever the session's: the preview's VRAM image has
+ * 512 rows and the filters read one of 1024. The jobs run on any thread
+ * (rhi_compile_job_run).
  * @param dev The device.
  * @param slot_contest The game's terrain.slot_ot_contest.
  * @param jobs Receives OPTC_PREVIEW_PIPES jobs; a NULL entry failed.
