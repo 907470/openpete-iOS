@@ -71,6 +71,28 @@ class CaptureLog(unittest.TestCase):
         self.assertIn("no bk2 line", run.stdout)
 
 
+class All(unittest.TestCase):
+    """soak_oracle.sh --all over a made-up list of two sessions."""
+
+    def test_no_code_of_a_session_is_lost(self) -> None:
+        """The exit is green only when every session's is 0, whatever way one of them ended."""
+        with tempfile.TemporaryDirectory() as scratch:
+            tree = Path(scratch)
+            for sub in ("tests/harness", "games/spyro-2"):
+                (tree / sub).mkdir(parents=True)
+            (tree / "scripts").symlink_to(ROOT / "scripts")
+            (tree / "games/spyro-2/soak-sessions.txt").write_text("one 0 100\ntwo 0 100\n")
+            # The loop calls $0 for each session: here a program that ends as told.
+            session = tree / "tests/harness/session"
+            for codes, green in (((0, 0), True), ((0, 1), False), ((2, 0), False), ((3, 0), False), ((0, 64), False), ((4, 0), False),
+                                 ((0, 5), False), ((75, 0), False), ((0, 127), False), ((137, 0), False)):
+                session.write_text(f'#!/bin/sh\ncase "$*" in *"--level one"*) exit {codes[0]} ;; *) exit {codes[1]} ;; esac\n')
+                session.chmod(0o755)
+                run = subprocess.run(["bash", "-c", f'source "{ROOT}/tests/harness/soak_oracle.sh"', str(session), "check", "--game", "spyro-2", "--all"],
+                                     cwd=tree, capture_output=True, text=True)
+                self.assertEqual((run.returncode == 0, run.stdout.count("check rc=")), (green, 2), f"{codes}: {run.stdout}{run.stderr}")
+
+
 class Session(unittest.TestCase):
     """The whole row of a made-up session."""
 

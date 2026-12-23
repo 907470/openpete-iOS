@@ -93,6 +93,9 @@ if [[ $ALL -eq 1 ]]; then
         "$0" "$MODE" --game "$GAME" --level "$lv" --seed "$sd" --span "$sp"
         rc=$?
         echo "[soak-oracle] $GAME $lv s$sd: $MODE rc=$rc"
+        # A code of no meaning here (a signal, a missing program, a busy build)
+        # is a session that was not judged: a failure like any other.
+        case $rc in 0|1|2|3|64) ;; *) rc=1 ;; esac
         for c in 1 2 3 64; do
             [[ $rc -eq $c || $worst -eq $c ]] && { worst=$c; break; }
         done
