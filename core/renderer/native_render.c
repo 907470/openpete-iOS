@@ -21767,9 +21767,12 @@ int openpete_native_get_texture_mapping(void) { return op_live_get(&s_texmap_wan
 
 int openpete_native_texture_mapping_drawn(void) { return s_texmap_affine_prod; }
 
-/* Queued like the texture mapping. */
+/* Queued like the texture mapping, and announced so that the model decodes
+ * build their faces' bounds from now on, not from the rebuild request. */
 void openpete_native_set_texture_filter(int bilinear) {
-    op_live_set(&s_texfilter_want, tex_filter_of(bilinear));
+    const int filter = tex_filter_of(bilinear);
+    op_live_set(&s_texfilter_want, filter);
+    rhi_announce_tex_filter(filter);
 }
 
 int openpete_native_get_texture_filter(void) {

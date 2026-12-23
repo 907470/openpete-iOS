@@ -1655,7 +1655,14 @@ void          rhi_set_tex_filter(int filter);
 /** @brief Return the texel filter rhi_set_tex_filter or the last variant swap selected.
  * @return An RHI_TEX_FILTER_* value. */
 int           rhi_tex_filter(void);
-/** @brief Return whether the texel filter pipelines draw with now, or the one a live rebuild is compiling, covers model faces.
+/** @brief Name the texel filter a live change will ask for, before its rebuild request.
+ *
+ * Any thread; no pipeline changes. Producers of the filtered stages' data
+ * start at once (rhi_tex_filter_models_wanted), so a rebuild that finishes
+ * inside one tick finds it.
+ * @param filter An RHI_TEX_FILTER_* value; one out of range selects nearest. */
+void          rhi_announce_tex_filter(int filter);
+/** @brief Return whether the texel filter pipelines draw with now, or the one last announced or requested, covers model faces.
  *
  * Any thread. A producer builds what the filtered stages read while this
  * holds, so the present that installs the filtered pipelines has it.

@@ -8736,12 +8736,22 @@ void rhi_set_moby_truescope(int on) { variant_store(&s_fs_moby_truescope, on ? V
  * (variant_show); the untextured and wireframe views receive 0
  * (pipe_variant_view). */
 static _Atomic uint8_t s_tex_filter = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by the setter and the rebuild swap, read by job and walk setup */
-/* The filter of the variant last requested of a live rebuild. */
-static _Atomic uint8_t s_tex_filter_target = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by the rebuild request, read by rhi_tex_filter_models_wanted on any thread */
+/* The filter last announced, or of the variant last requested of a live rebuild. */
+static _Atomic uint8_t s_tex_filter_target = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by rhi_announce_tex_filter on any thread and by the rebuild request, read by rhi_tex_filter_models_wanted on any thread */
+
+/** @brief Return a filter value as the stages take it: nearest for one out of range.
+ * @param filter An RHI_TEX_FILTER_* value.
+ * @return The value. */
+static uint8_t tex_filter_valid(int filter)
+{
+    return (filter > 0 && filter < RHI_TEX_FILTERS) ? (uint8_t)filter : (uint8_t)RHI_TEX_FILTER_NEAREST;
+}
+
+void rhi_announce_tex_filter(int filter) { s_tex_filter_target = tex_filter_valid(filter); }
 
 void rhi_set_tex_filter(int filter)
 {
-    const uint8_t v = (filter > 0 && filter < RHI_TEX_FILTERS) ? (uint8_t)filter : (uint8_t)RHI_TEX_FILTER_NEAREST;
+    const uint8_t v = tex_filter_valid(filter);
     s_tex_filter_target = v;
     if (atomic_exchange(&s_tex_filter, v) != v) atomic_fetch_add(&s_variant_epoch, 1u);
 }
