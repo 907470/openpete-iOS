@@ -3,7 +3,7 @@
 of a textured triangle and of a textured sprite.
 
 Plays textured triangles (GP0 0x25, raw texture, opaque) and sprites
-(GP0 0x65) on duckstation-regtest's software GPU (probe_run.py) over two
+(GP0 0x65) on the reference test binary's software GPU (probe_run.py) over two
 15-bit direct texture pages whose texels hold their own coordinates: page A
 (VRAM x 512) holds 0x8000 | u | (v & 0x7F) << 8, page B (VRAM x 768) holds
 0x8000 | u | (v >> 1) << 8. Every case is drawn once on each page; a pixel's
@@ -342,11 +342,11 @@ def main():
     lines = [
         "# The texel the reference GPU reads at each pixel of a textured triangle or sprite: a measurement,",
         "# not a derivation. Taken by tools/gpu_blackbox/measure_uv.py: a PS-EXE (tools/gpu_blackbox/probe.c)",
-        "# booted in the oracle reference test binary duckstation-regtest (third_party/duckstation-patches,",
-        "# applied head %s), software GPU renderer, uploads two 15-bit texture pages whose" % applied_head(),
+        "# booted in the oracle reference test binary (build",
+        "# %s), software GPU renderer, uploads two 15-bit texture pages whose" % applied_head(),
         "# texels encode their own (u, v), draws each case on both (GP0 0x25 raw-texture opaque triangle, or",
         "# GP0 0x65 raw-texture sprite after GP0 0xE1; texture window none, drawing area (0, 0)-(1023, 511),",
-        "# offset 0, no dither) and reads VRAM back (GP0 0xC0); main RAM is dumped at the end (regtest -ram-dump-at).",
+        "# offset 0, no dither) and reads VRAM back (GP0 0xC0); main RAM is dumped at the end (reference -ram-dump-at).",
         "# Re-measure these cases and compare (openpete checkout root, a few minutes):",
         "#   tools/gpu_blackbox/measure_uv.py WORKDIR --verify tests/unit/data/gpu-uv/uv.texels",
         "# Regenerate from a new census: tools/gpu_blackbox/measure_uv.py WORKDIR --census <logs> (the logs'",

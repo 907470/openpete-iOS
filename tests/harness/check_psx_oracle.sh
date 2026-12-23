@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # tests/harness/check_psx_oracle.sh - run openpete --psxtrace-verify against a
-# DuckStation (real SCPH1001 BIOS) baseline trace. The trace's per-tick
+# The reference emulator (real SCPH1001 BIOS) baseline trace. The trace's per-tick
 # oracle hashes (one per gameplay-state region) are value-equality
 # compared against openpete's live hashes; first mismatch = first leak.
 #
@@ -23,10 +23,10 @@
 #
 # --game SLUG (default spyro-1) sources games/SLUG/oracle.conf: the golden's
 # path, the disc, the openpete binary and the flags the run needs. The
-# golden is derived from the disc and the patched DuckStation build and is
+# golden is derived from the disc and the reference build and is
 # not committed: when it is missing the script captures it first
-# (scripts/capture_psx_oracle_ds.sh --game SLUG, ~15 min for 20k records)
-# and exits 64 when DuckStation is not built (scripts/setup_duckstation.sh).
+# (scripts/capture_reference_trace.sh --game SLUG, ~15 min for 20k records)
+# and exits 64 when the reference emulator is not built (scripts/setup_reference.sh).
 # --recipe PATH sources another recipe of the game in place of its
 # oracle.conf (games/spyro-3/oracle-card.conf: the card-present golden),
 # and the missing-golden capture uses the same recipe. A recipe that sets
@@ -250,29 +250,29 @@ if [[ -n "$CARD1_FIXTURE" && ! -f "$CARD1_FIXTURE" ]] && declare -F card1_fixtur
 fi
 
 # The golden is generated, not committed: a missing default golden is
-# captured from the patched DuckStation build here, so a fresh checkout's
+# captured from the reference build here, so a fresh checkout's
 # first gate run produces its own reference. An explicit trace path is never captured.
 if [[ ! -f "$TRACE" ]]; then
     if [[ "$TRACE" != "$GOLDEN" ]]; then
         echo "[psx-oracle] trace not found: $TRACE" >&2
         exit 64
     fi
-    if [[ ! -x third_party/duckstation/build-regtest/bin/duckstation-regtest ]]; then
-        echo "[psx-oracle] golden $TRACE missing and DuckStation is not built" >&2
-        echo "[psx-oracle] run scripts/setup_duckstation.sh, then rerun (the golden is captured on the first run)" >&2
+    if [[ ! -x third_party/reference/build/bin/reference-test ]]; then
+        echo "[psx-oracle] golden $TRACE missing and the reference emulator is not built" >&2
+        echo "[psx-oracle] run scripts/setup_reference.sh, then rerun (the golden is captured on the first run)" >&2
         exit 64
     fi
     # A reference that boots on a card another recipe's capture left
     # (CARD1_IMPORT, written by CARD1_SOURCE_RECIPE) captures that recipe first.
     if [[ -n "$CARD1_IMPORT" && ! -f "$CARD1_IMPORT" && -n "$CARD1_SOURCE_RECIPE" ]]; then
         echo "[psx-oracle] card $CARD1_IMPORT missing: capturing $CARD1_SOURCE_RECIPE first"
-        scripts/capture_psx_oracle_ds.sh --game "$GAME" --recipe "$CARD1_SOURCE_RECIPE" || {
+        scripts/capture_reference_trace.sh --game "$GAME" --recipe "$CARD1_SOURCE_RECIPE" || {
             echo "[psx-oracle] capture of $CARD1_SOURCE_RECIPE failed" >&2
             exit 64
         }
     fi
-    echo "[psx-oracle] golden $TRACE missing: capturing it (scripts/capture_psx_oracle_ds.sh --game $GAME ${CAPTURE_RECIPE[*]})"
-    scripts/capture_psx_oracle_ds.sh --game "$GAME" "${CAPTURE_RECIPE[@]}" || {
+    echo "[psx-oracle] golden $TRACE missing: capturing it (scripts/capture_reference_trace.sh --game $GAME ${CAPTURE_RECIPE[*]})"
+    scripts/capture_reference_trace.sh --game "$GAME" "${CAPTURE_RECIPE[@]}" || {
         echo "[psx-oracle] capture failed" >&2
         exit 64
     }
@@ -309,14 +309,13 @@ bin_path() {
     if (( WIN_EXE )); then wslpath -w "$(realpath "$1")"; else printf '%s\n' "$1"; fi
 }
 
-# The golden names the DuckStation build that captured it; a golden from a
-# commit other than the patch series applied onto the pinned upstream
-# commit (the head scripts/setup_duckstation.sh produces and records in
-# applied-head.txt) is evidence no rebuild reproduces.
+# The golden names the reference build that captured it; a golden from a
+# commit other than the one tests/harness/reference-head.txt records is
+# evidence no rebuild reproduces.
 # OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason> is the declared escape.
-DS_PIN="$(tr -d ' \n' < third_party/duckstation-patches/applied-head.txt 2>/dev/null || true)"
-if [[ ! "$DS_PIN" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "[psx-oracle] third_party/duckstation-patches/applied-head.txt holds no commit id" >&2
+REF_PIN="$(tr -d ' \n' < tests/harness/reference-head.txt 2>/dev/null || true)"
+if [[ ! "$REF_PIN" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "[psx-oracle] tests/harness/reference-head.txt holds no commit id" >&2
     exit 64
 fi
 TRACE_BUILD="$(python3 -m tools.psxtrace_format info "$TRACE" | sed -n 's/^scm_hash=//p')"
@@ -324,13 +323,13 @@ if [[ -z "$TRACE_BUILD" ]]; then
     echo "[psx-oracle] golden $TRACE carries no capturing-build hash; recapture" >&2
     exit 64
 fi
-if [[ "$TRACE_BUILD" != "$DS_PIN" ]]; then
+if [[ "$TRACE_BUILD" != "$REF_PIN" ]]; then
     if [[ -n "${OPENPETE_ORACLE_ALLOW_FORK_DRIFT:-}" ]]; then
-        echo "[psx-oracle] WARNING: golden captured by fork $TRACE_BUILD, pinned $DS_PIN;" \
+        echo "[psx-oracle] WARNING: golden captured by reference build $TRACE_BUILD, pinned $REF_PIN;" \
              "allowed: $OPENPETE_ORACLE_ALLOW_FORK_DRIFT"
     else
-        echo "[psx-oracle] golden captured by DuckStation build $TRACE_BUILD but the applied patch series is $DS_PIN" >&2
-        echo "[psx-oracle] recapture (rm $GOLDEN*, rerun after scripts/setup_duckstation.sh), or set OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason>" >&2
+        echo "[psx-oracle] golden captured by reference build $TRACE_BUILD but the recorded head is $REF_PIN" >&2
+        echo "[psx-oracle] recapture (rm $GOLDEN*, rerun after scripts/setup_reference.sh), or set OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason>" >&2
         exit 64
     fi
 fi

@@ -114,18 +114,20 @@ foreach(s IN ITEMS terrain terrain_key_cache)
         VERBATIM)
     list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${s}_nofold.frag.spv)
 endforeach()
-# terrain_texcensus[_ctl][_nofold].frag: terrain.frag (with and without the
-# fold data) compiled with OP_TEX_CENSUS, the texel-filter carrier census
-# (terrain_shade.glsl ter_tex_census), and with OP_TEX_CENSUS_CTL, its
-# positive control. A harness variable selects them
-# (OPENPETE_TERRAIN_TEXCENSUS, native_terrain_cache.c tc_pipe); no shipped
-# configuration does.
-foreach(v IN ITEMS texcensus texcensus_ctl)
+# terrain_texcensus[_ctl|_oob][_nofold].frag: terrain.frag (with and without
+# the fold data) compiled with OP_TEX_CENSUS, the texel-filter carrier and
+# tap census (terrain_shade.glsl ter_tex_census), with OP_TEX_CENSUS_CTL, its
+# positive control, and with OP_TEX_CENSUS_OOB, the out-of-block detail. A
+# harness variable selects them (OPENPETE_TERRAIN_TEXCENSUS,
+# native_terrain_cache.c tc_pipe); no shipped configuration does.
+foreach(v IN ITEMS texcensus texcensus_ctl texcensus_oob)
     foreach(f IN ITEMS fold nofold)
         set(defs --define-macro OP_TEX_CENSUS=1)
         set(name terrain_${v})
         if(v STREQUAL "texcensus_ctl")
             list(APPEND defs --define-macro OP_TEX_CENSUS_CTL=1)
+        elseif(v STREQUAL "texcensus_oob")
+            list(APPEND defs --define-macro OP_TEX_CENSUS_OOB=1)
         endif()
         if(f STREQUAL "nofold")
             list(APPEND defs --define-macro TERRAIN_NOFOLD=1)
@@ -141,6 +143,27 @@ foreach(v IN ITEMS texcensus texcensus_ctl)
             VERBATIM)
         list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${name}.frag.spv)
     endforeach()
+endforeach()
+# terrain_cutview[_nofold].frag: the coverage view of the retained terrain's
+# colour stage (texel class and blend class per pixel, blending off), with
+# and without the fold data. Selected by OPENPETE_TERRAIN_TEXCENSUS=4
+# (native_terrain_cache.c tc_pipe); no shipped configuration does.
+foreach(f IN ITEMS fold nofold)
+    set(defs "")
+    set(name terrain_cutview)
+    if(f STREQUAL "nofold")
+        set(defs --define-macro TERRAIN_NOFOLD=1)
+        set(name ${name}_nofold)
+    endif()
+    add_custom_command(
+        OUTPUT ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+        COMMAND ${GLSLANG_VALIDATOR} -V -I${RHI_SHADER_SRC_DIR} ${defs}
+                ${RHI_SHADER_SRC_DIR}/terrain_cutview.frag
+                -o ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+        DEPENDS ${RHI_SHADER_SRC_DIR}/terrain_cutview.frag ${RHI_SHADER_INCLUDES}
+        COMMENT "glslangValidator terrain_cutview.frag (${f}) -> ${name}.frag.spv"
+        VERBATIM)
+    list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${name}.frag.spv)
 endforeach()
 # <stage>_rim.frag: the fragment stage of every CPU-fed opaque terrain
 # pipeline (WORLD, its stencil-MARK twin, the HD cutouts and the LP hole-fill)
@@ -284,15 +307,62 @@ endforeach()
 # pipeline draws with (0, 1 and 2) instead of the push constant's; shipped as
 # the stock pipelines' whole-create stages (rhi_pipeline_desc.vert_spv_whole),
 # which the background optimized pipelines compile. A cell record draws no
-# hole fill and has no _dspec_fill stage. All go through the same SSA
-# passes: the NVIDIA memory-form fault is a property of the stage's form.
-foreach(vv plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
-           plain:rb anim:rb near:rb cells_near:rb cells_anim:rb
-           plain:ctl:rb anim:ctl:rb near:ctl:rb cells_near:ctl:rb cells_anim:ctl:rb
-           anim:ff:rb near:ff:rb cells_near:ff:rb cells_anim:ff:rb
-           plain:dspec anim:dspec near:dspec cells_near:dspec cells_anim:dspec
-           plain:dspec_fill anim:dspec_fill near:dspec_fill
-           plain:dspec_key anim:dspec_key near:dspec_key cells_near:dspec_key cells_anim:dspec_key)
+# hole fill and has no _dspec_fill stage. <variant>_carrier.vert: the five
+# stock stages with TERRAIN_TEX_CARRIER, which write the texel filter's tile
+# word under every filter; the texel censuses (OPENPETE_TERRAIN_TEXCENSUS,
+# native_terrain_cache.c tc_pipe) draw with them, since the stock stages
+# write the word only under a filter. They are built and embedded only under
+# OPENPETE_HARNESS_SHADERS, off in the distribution presets, where a census
+# is refused. All go through the same SSA passes: the NVIDIA memory-form
+# fault is a property of the stage's form.
+option(OPENPETE_HARNESS_SHADERS "Embed the terrain census vertex stages (terrain_*_carrier.vert)" ON)
+# terrain_texcensus_nbr[_opq|_why|_rd][_nofold].frag: terrain.frag compiled with
+# OP_TEX_CENSUS=5, the texel filter's neighbour census (terrain_shade.glsl
+# op_nbr_census_word), selected by OPENPETE_TERRAIN_TEXCENSUS=5 with the
+# census vertex stages; _opq with both at 6 (blended faces discarded), _why
+# with both at 7 (the coverage word op_nbr_why_word), _rd with both at 8
+# (fragments that read no neighbour discarded); harness only.
+if(OPENPETE_HARNESS_SHADERS)
+    foreach(kind IN ITEMS nbr nbr_opq nbr_why nbr_rd)
+        foreach(f IN ITEMS fold nofold)
+            set(defs --define-macro OP_TEX_CENSUS=5)
+            if(kind STREQUAL "nbr_opq")
+                set(defs --define-macro OP_TEX_CENSUS=6)
+            elseif(kind STREQUAL "nbr_why")
+                set(defs --define-macro OP_TEX_CENSUS=7)
+            elseif(kind STREQUAL "nbr_rd")
+                set(defs --define-macro OP_TEX_CENSUS=8)
+            endif()
+            set(name terrain_texcensus_${kind})
+            if(f STREQUAL "nofold")
+                list(APPEND defs --define-macro TERRAIN_NOFOLD=1)
+                set(name ${name}_nofold)
+            endif()
+            add_custom_command(
+                OUTPUT ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+                COMMAND ${GLSLANG_VALIDATOR} -V -I${RHI_SHADER_SRC_DIR} ${defs}
+                        ${RHI_SHADER_SRC_DIR}/terrain.frag
+                        -o ${RHI_SHADER_OUT_DIR}/${name}.frag.spv
+                DEPENDS ${RHI_SHADER_SRC_DIR}/terrain.frag ${RHI_SHADER_INCLUDES}
+                COMMENT "glslangValidator terrain.frag (texcensus_${kind}, ${f}) -> ${name}.frag.spv"
+                VERBATIM)
+            list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${name}.frag.spv)
+        endforeach()
+    endforeach()
+endif()
+set(RHI_TERRAIN_VERT_FORMS
+    plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
+    plain:rb anim:rb near:rb cells_near:rb cells_anim:rb
+    plain:ctl:rb anim:ctl:rb near:ctl:rb cells_near:ctl:rb cells_anim:ctl:rb
+    anim:ff:rb near:ff:rb cells_near:ff:rb cells_anim:ff:rb
+    plain:dspec anim:dspec near:dspec cells_near:dspec cells_anim:dspec
+    plain:dspec_fill anim:dspec_fill near:dspec_fill
+    plain:dspec_key anim:dspec_key near:dspec_key cells_near:dspec_key cells_anim:dspec_key)
+if(OPENPETE_HARNESS_SHADERS)
+    list(APPEND RHI_TERRAIN_VERT_FORMS
+         plain:carrier anim:carrier near:carrier cells_near:carrier cells_anim:carrier)
+endif()
+foreach(vv IN LISTS RHI_TERRAIN_VERT_FORMS)
     string(REPLACE ":" ";" vp "${vv}")
     list(GET vp 0 v)
     set(defs "")
@@ -308,6 +378,10 @@ foreach(vv plain:ctl anim:ctl near:ctl cells_near:ctl cells_anim:ctl
     if(vv MATCHES ":rb$")
         list(APPEND defs --define-macro TERRAIN_READBACK=1)
         set(sfx ${sfx}rb)
+    endif()
+    if(vv MATCHES ":carrier$")
+        list(APPEND defs --define-macro TERRAIN_TEX_CARRIER=1)
+        set(sfx carrier)
     endif()
     if(vv MATCHES ":(dspec.*)$")
         set(sfx ${CMAKE_MATCH_1})

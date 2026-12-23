@@ -2304,6 +2304,39 @@ static int s_notex_pending  = 0;
 static int s_texmap_pending = 0;
 static int s_wireframe         = 0;   /* line-mode scene pipelines + NOTEX colour */
 static int s_wireframe_pending = 0;
+/* The texel filter (spec-const 10, an RHI_TEX_FILTER_* value), set once at
+ * init from the OPENPETE_TEXFILTER harness variable (tex_filter_from_env). */
+static _Atomic(int) s_tex_filter = 0;   /* thread-roles: written once at init, read by the presenting thread */
+
+/** @brief Return the texel filter the OPENPETE_TEXFILTER harness variable names, nearest when it is unset or names none.
+ *
+ * Names (rhi.h RHI_TEX_FILTER_*): 0 nearest; 3 bilinear, half-integer
+ * centres, taps bounded to the face's drawn texels; 3i the same bounded to
+ * the tile's art; 4i integer centres, unbounded; 4ib integer centres
+ * bounded to the art; 1t half-integer centres, unbounded. A named filter
+ * is logged.
+ * @return An RHI_TEX_FILTER_* value. */
+static int tex_filter_from_env(void)
+{
+    static const struct { const char *name; int filter; } k_names[] = {
+        { "0", RHI_TEX_FILTER_NEAREST },
+        { "3", RHI_TEX_FILTER_BILINEAR_HALF_DRAWN },
+        { "3i", RHI_TEX_FILTER_BILINEAR_HALF_ART },
+        { "4i", RHI_TEX_FILTER_BILINEAR_INT },
+        { "4ib", RHI_TEX_FILTER_BILINEAR_INT_ART },
+        { "1t", RHI_TEX_FILTER_BILINEAR_HALF_FREE },
+    };
+    const char *e = op_envrow_get("OPENPETE_TEXFILTER");
+    if (!e || !*e) return RHI_TEX_FILTER_NEAREST;
+    for (size_t i = 0; i < sizeof k_names / sizeof k_names[0]; i++) {
+        if (strcmp(e, k_names[i].name) != 0) continue;
+        OPL_INFO_F("native", "texture filter: %s (%d, OPENPETE_TEXFILTER)", e, k_names[i].filter);
+        return k_names[i].filter;
+    }
+    OPL_WARN_F("native", "OPENPETE_TEXFILTER=%s names no filter; nearest", e);
+    return RHI_TEX_FILTER_NEAREST;
+}
+
 /* The setters' wanted values of the three queued fields above, latched into
  * the *_pending fields by present_knobs_latch. */
 static _Atomic(int) s_texmap_want    = 0;
@@ -8997,6 +9030,8 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     s_wireframe = s_wireframe_pending = (opts->wireframe != 0);
     op_live_set(&s_wireframe_want, s_wireframe_pending);
     rhi_set_wireframe(s_wireframe);
+    s_tex_filter = tex_filter_from_env();
+    rhi_set_tex_filter(s_tex_filter);
 
     /* Render aspect from --aspect (W/H); 0 -> AUTO (follow the window shape,
      * filling it live on resize). >0 fixes the Hor+ amount + letterbox/
@@ -10094,6 +10129,27 @@ static void ensure_native_rtt_size(void)
         OPL_INFO_F("native", "native render target %dx%d (%s)", w, h, p ? "resolution base" : "reference size");
 }
 
+/* The capture extent multiplier, -1 until the first reference size is derived. */
+static OP_ONCE_INT s_shot_scale = -1;
+
+/** @brief Return the capture extent multiplier OPENPETE_SHOT_SCALE (a harness variable), 1 when unset or not positive.
+ *
+ * Multiplies the reference height the game-state derivations give (two
+ * rows per drawn line), so a headless capture with no reference image is
+ * written at that multiple: 2 gives 1280x896 for the 640x448 base. Read
+ * once; later calls return the latched value.
+ * @return The multiplier, 1 or more. */
+static int nr_shot_scale(void)
+{
+    int v = op_once_int_get(&s_shot_scale);
+    if (v < 0) {
+        const char *e = op_envrow_get("OPENPETE_SHOT_SCALE");
+        const int n = e ? atoi(e) : 0;
+        v = op_once_int_fill(&s_shot_scale, n > 0 && n <= 16 ? n : 1);
+    }
+    return v;
+}
+
 /** @brief Derive the reference size from game state when no reference has set it.
  *
  * The bars-free display is 4:3 corrected for the vertical overscan crop at
@@ -10104,7 +10160,7 @@ static void ref_size_from_state(void)
     if (s_nr.ref_w > 0 && s_nr.ref_h > 0) return;
     int dh = s_nr.disp_h > 0 ? s_nr.disp_h : 240;
     int ch = s_nr.clip_h > 0 ? s_nr.clip_h : 224;
-    int rh = ch * 2;
+    int rh = ch * 2 * nr_shot_scale();
     int rw = (int)((double)rh * (4.0 / 3.0) * (double)dh / (double)ch + 0.5);
     if (rw > 0 && rh > 0) { s_nr.ref_w = rw; s_nr.ref_h = rh; }
 }
@@ -20204,6 +20260,228 @@ static void cz_hud6_vb_dbg(const compose_t* c)
     }
 }
 
+/* Textured-triangle dump (harness variables OPENPETE_TF_DUMP=<dir> and
+ * OPENPETE_TF_DUMP_KEYS=<key,key,...|all>): at a listed feed key, every
+ * textured triangle of the composed scene, one row each, with its edge
+ * continuity mask, into <dir>/tf-<feed key>.tsv. Edge e joins member e and
+ * member (e + 1) % 3; it is continuous when another textured triangle of
+ * the scene has an edge with the same two endpoints (screen position, true
+ * view-Z, U and V, compared bitwise) on the same page, CLUT and depth. */
+enum { TF_FLAG_INT = 1u, TF_FLAG_MOBY = 2u };
+
+/* One endpoint of an edge as compared for continuity: the bit patterns of
+ * its screen X and Y, true view-Z, U and V. */
+typedef struct { uint32_t w[5]; } tf_end_t;
+/* One triangle edge: its key hash, triangle (scene index) and edge number. */
+typedef struct { uint64_t h; int t, e; } tf_edge_t;
+
+/* 1 when the dump is armed, 0 when not, -1 before the first compose reads
+ * the environment. */
+static OP_ONCE_INT s_tfd_on = -1;
+
+/* The key list's buffer in tf_dump (the list framed by commas), and the most
+ * files one run writes: OPENPETE_TF_DUMP_KEYS=all writes one per compose. */
+enum { TF_DUMP_LIST_BYTES = 1024, TF_DUMP_MAX_FILES = 2048 };
+
+/* Files the dump has written this run; past TF_DUMP_MAX_FILES it writes no
+ * more. */
+static _Atomic int s_tfd_files;
+
+/** @brief Return whether the textured-triangle dump is armed: OPENPETE_TF_DUMP and OPENPETE_TF_DUMP_KEYS both set and non-empty, read at the first call.
+ *
+ * The first call latches the answer, so an unarmed run pays one atomic load
+ * and branch per compose. A key list too long for tf_dump's buffer is
+ * refused with a log line, and the dump stays off, rather than cut.
+ * @return true when armed. */
+static bool tf_dump_armed(void)
+{
+    int v = op_once_int_get(&s_tfd_on);
+    if (v < 0) {
+        const char *dir = op_envrow_get("OPENPETE_TF_DUMP");
+        const char *keys = op_envrow_get("OPENPETE_TF_DUMP_KEYS");
+        bool on = dir && dir[0] && keys && keys[0];
+        if (on && strlen(keys) + 3 > TF_DUMP_LIST_BYTES) {
+            fprintf(stderr, "[tf-dump] OPENPETE_TF_DUMP_KEYS is %zu bytes, past the %d the dump "
+                            "reads: dump refused\n", strlen(keys), TF_DUMP_LIST_BYTES - 3);
+            on = false;
+        }
+        v = op_once_int_fill(&s_tfd_on, on ? 1 : 0);
+    }
+    return v == 1;
+}
+
+/** @brief Return endpoint k of scene triangle st as compared for continuity.
+ * @param st Triangle.
+ * @param k Member, 0 to 2.
+ * @return The endpoint. */
+static tf_end_t tf_end(const scene_tri_t *st, int k)
+{
+    const float f[5] = { st->v[k].sx, st->v[k].sy, st->v[k].pvz, st->v[k].u, st->v[k].v };
+    tf_end_t r;
+    memcpy(r.w, f, sizeof r.w);
+    return r;
+}
+
+/** @brief Order the endpoints of edge e of st bytewise into lo and hi.
+ * @param st Triangle.
+ * @param e Edge.
+ * @param lo Receives the lesser.
+ * @param hi Receives the greater. */
+static void tf_edge_ends(const scene_tri_t *st, int e, tf_end_t *lo, tf_end_t *hi)
+{
+    const tf_end_t a = tf_end(st, e), b = tf_end(st, (e + 1) % 3);
+    const bool le = memcmp(&a, &b, sizeof a) <= 0;
+    *lo = le ? a : b;
+    *hi = le ? b : a;
+}
+
+/** @brief Return whether edge e of triangle a and edge f of triangle b join the same endpoints on the same page, CLUT and depth.
+ * @param a First triangle.
+ * @param e Its edge.
+ * @param b Second triangle.
+ * @param f Its edge.
+ * @return true when they do. */
+static bool tf_edge_same(const scene_tri_t *a, int e, const scene_tri_t *b, int f)
+{
+    if (a->tpage_x != b->tpage_x || a->tpage_y != b->tpage_y || a->clut_x != b->clut_x ||
+        a->clut_y != b->clut_y || a->bpp != b->bpp)
+        return false;
+    tf_end_t al, ah, bl, bh;
+    tf_edge_ends(a, e, &al, &ah);
+    tf_edge_ends(b, f, &bl, &bh);
+    return memcmp(&al, &bl, sizeof al) == 0 && memcmp(&ah, &bh, sizeof ah) == 0;
+}
+
+/** @brief Return the key hash of edge e of st: FNV-1a over the sorted endpoints and the page, CLUT and depth.
+ * @param st Triangle.
+ * @param e Edge.
+ * @return The hash. */
+static uint64_t tf_edge_hash(const scene_tri_t *st, int e)
+{
+    struct { tf_end_t lo, hi; int m[5]; } k;
+    memset(&k, 0, sizeof k);
+    tf_edge_ends(st, e, &k.lo, &k.hi);
+    k.m[0] = st->tpage_x; k.m[1] = st->tpage_y; k.m[2] = st->clut_x; k.m[3] = st->clut_y;
+    k.m[4] = st->bpp;
+    return openpete_fnv1a64(&k, sizeof k);
+}
+
+/** @brief qsort order of tf_edge_t by hash.
+ * @param a First.
+ * @param b Second.
+ * @return Negative, zero or positive. */
+static int tf_edge_cmp(const void *a, const void *b)
+{
+    const uint64_t x = ((const tf_edge_t *)a)->h, y = ((const tf_edge_t *)b)->h;
+    return x < y ? -1 : x > y;
+}
+
+/** @brief Return the flag bits of a scene triangle: TF_FLAG_INT when its UVs are integers in 0 to 255, TF_FLAG_MOBY on a moby or player face.
+ * @param st Triangle.
+ * @return TF_FLAG_* bits. */
+static uint32_t tf_flags(const scene_tri_t *st)
+{
+    uint32_t f = TF_FLAG_INT;
+    for (int k = 0; k < 3; k++) {
+        const float u = st->v[k].u, v = st->v[k].v;
+        if (u != floorf(u) || v != floorf(v) || u < 0.0f || v < 0.0f || u > 255.0f || v > 255.0f)
+            f &= ~TF_FLAG_INT;
+    }
+    if (st->category == OPENPETE_SCENE_ACTOR || st->category == OPENPETE_SCENE_PLAYER ||
+        st->category == OPENPETE_SCENE_ACTOR_FRONT)
+        f |= TF_FLAG_MOBY;
+    return f;
+}
+
+/** @brief Set mask bit e of word[a.t] and bit f of word[b.t] for every pair of edges in one hash run that join the same endpoints.
+ * @param scene Scene.
+ * @param ed The run's first edge.
+ * @param n Edges in the run.
+ * @param word Per scene index: mask in bits 0-2, flags from bit 3; updated. */
+static void tf_mask_run(const scene_tri_t *scene, const tf_edge_t *ed, int n, uint32_t *word)
+{
+    for (int a = 0; a < n; a++)
+        for (int b = a + 1; b < n; b++) {
+            if (ed[a].t == ed[b].t ||
+                !tf_edge_same(&scene[ed[a].t], ed[a].e, &scene[ed[b].t], ed[b].e))
+                continue;
+            word[ed[a].t] |= 1u << ed[a].e;
+            word[ed[b].t] |= 1u << ed[b].e;
+        }
+}
+
+/** @brief Fill word with each textured triangle's continuity mask (bits 0-2) and flags (from bit 3); 0 for an untextured one.
+ * @param scene Scene.
+ * @param n Triangles.
+ * @param word Per scene index, n entries; written.
+ * @return false when the edge table could not be allocated. */
+static bool tf_mask_build(const scene_tri_t *scene, int n, uint32_t *word)
+{
+    tf_edge_t *ed = malloc(sizeof *ed * (size_t)n * 3u);
+    if (!ed) return false;
+    int ne = 0;
+    for (int t = 0; t < n; t++) {
+        word[t] = scene[t].textured ? tf_flags(&scene[t]) << 3 : 0u;
+        for (int e = 0; scene[t].textured && e < 3; e++)
+            ed[ne++] = (tf_edge_t){ tf_edge_hash(&scene[t], e), t, e };
+    }
+    qsort(ed, (size_t)ne, sizeof *ed, tf_edge_cmp);
+    for (int i = 0, j; i < ne; i = j) {
+        for (j = i + 1; j < ne && ed[j].h == ed[i].h; j++) {}
+        tf_mask_run(scene, ed + i, j - i, word);
+    }
+    free(ed);
+    return true;
+}
+
+/** @brief Write tf-<feed key>.tsv under OPENPETE_TF_DUMP for a scene composed at a listed feed key: one row per textured triangle.
+ *
+ * Columns: scene index, category, moby identity and ordinal, page, CLUT,
+ * depth, blend, continuity mask, flags, then per member screen X and Y,
+ * true view-Z, U and V. Called only while tf_dump_armed; a later compose
+ * at the same feed key rewrites the file. Past TF_DUMP_MAX_FILES writes in
+ * one run it writes nothing more and logs the refusal once.
+ * @param scene Scene.
+ * @param n Triangles. */
+static void tf_dump(const scene_tri_t *scene, int n)
+{
+    const char *dir = op_envrow_get("OPENPETE_TF_DUMP");
+    const char *keys = op_envrow_get("OPENPETE_TF_DUMP_KEYS");
+    const unsigned key = openpete_feed_key_now();
+    char want[24], list[TF_DUMP_LIST_BYTES];
+    snprintf(want, sizeof want, ",%u,", key);
+    snprintf(list, sizeof list, ",%s,", keys ? keys : "");
+    if (n <= 0 || !dir || (strcmp(list, ",all,") != 0 && !strstr(list, want))) return;
+    const int nf = s_tfd_files++;
+    if (nf >= TF_DUMP_MAX_FILES) {
+        if (nf == TF_DUMP_MAX_FILES)
+            fprintf(stderr, "[tf-dump] %d files written: feed key %u and later refused\n",
+                    TF_DUMP_MAX_FILES, key);
+        return;
+    }
+    uint32_t *word = malloc(sizeof *word * (size_t)n);
+    if (!word || !tf_mask_build(scene, n, word)) { free(word); return; }
+    char path[600];
+    snprintf(path, sizeof path, "%s/tf-%u.tsv", dir, key);
+    FILE *f = fopen(path, "w");
+    if (!f) { free(word); return; }
+    fprintf(f, "t\tcat\tmid\tmord\ttpx\ttpy\tcx\tcy\tbpp\tblend\tmask\tflags"
+               "\tsx0\tsy0\tz0\tu0\tv0\tsx1\tsy1\tz1\tu1\tv1\tsx2\tsy2\tz2\tu2\tv2\n");
+    for (int t = 0; t < n; t++) {
+        const scene_tri_t *st = &scene[t];
+        if (!st->textured) continue;
+        fprintf(f, "%d\t%d\t%u\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%u", t, st->category, st->mid,
+                st->mordinal, st->tpage_x, st->tpage_y, st->clut_x, st->clut_y, st->bpp, st->blend,
+                word[t] & 7u, word[t] >> 3);
+        for (int k = 0; k < 3; k++)
+            fprintf(f, "\t%.9g\t%.9g\t%.9g\t%.9g\t%.9g", (double)st->v[k].sx, (double)st->v[k].sy,
+                    (double)st->v[k].pvz, (double)st->v[k].u, (double)st->v[k].v);
+        fputc('\n', f);
+    }
+    fclose(f);
+    free(word);
+}
+
 /** @brief Pack the scene into scene_vb's layout and upload it.
  *
  * The background fill quad at vertex 0 when bg is set, then in vertex
@@ -20224,6 +20502,7 @@ static void compose_pack(compose_t* c, uint32_t freeze)
     NR_PROF_BEGIN("cmp.scatter");
     compose_scatter(c);
     NR_PROF_END();
+    if (tf_dump_armed()) tf_dump(c->scene, c->scene_n);
     NR_PROF_BEGIN("cmp.build_ut");
     c->n = 0;
     if (c->bg != 0) cz_emit_quad(c, OPENPETE_DEPTH_VIEWZ_FAR, OPENPETE_DEPTH_VIEWZ_FAR, c->bg, 0.0f, 0.0f, 0.0f);
@@ -21395,7 +21674,8 @@ static void variant_request_init(void) {
     if (s_variant_req_set) return;
     s_variant_req = (rhi_pipe_variant){ .affine = s_texmap_affine != 0, .notex = s_notex != 0,
                                         .wireframe = s_wireframe != 0,
-                                        .truescope = s_moby_truescope != 0 };
+                                        .truescope = s_moby_truescope != 0,
+                                        .filter = (uint8_t)s_tex_filter };
     s_variant_req_set = true;
 }
 
@@ -21460,7 +21740,8 @@ static void variant_apply_pending(void) {
     if (!s_nr.dev) return;
     const rhi_pipe_variant want = { .affine = s_texmap_pending != 0, .notex = s_notex_pending != 0,
                                     .wireframe = s_wireframe_pending != 0,
-                                    .truescope = truescope_wanted() != 0 };
+                                    .truescope = truescope_wanted() != 0,
+                                    .filter = (uint8_t)s_tex_filter };
     variant_request(want, openpete_interp_deterministic());
     rhi_precompile_walk_step(s_nr.dev);
     rhi_pipeline_lto_step(s_nr.dev, openpete_interp_deterministic());
@@ -21479,7 +21760,8 @@ static void truescope_apply_pending(void) {
         const rhi_pipe_variant want = { .affine = s_texmap_pending != 0,
                                         .notex = s_notex_pending != 0,
                                         .wireframe = s_wireframe_pending != 0,
-                                        .truescope = truescope_wanted() != 0 };
+                                        .truescope = truescope_wanted() != 0,
+                                        .filter = (uint8_t)s_tex_filter };
         variant_request(want, true);
         return;
     }
@@ -25884,7 +26166,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     if (!have_ref && s_nr.scene_live) {
         int dh = s_nr.disp_h > 0 ? s_nr.disp_h : 240;
         int ch = s_nr.clip_h > 0 ? s_nr.clip_h : 224;
-        int rh = ch * 2;
+        int rh = ch * 2 * nr_shot_scale();
         int rw = (int)((double)rh * (4.0 / 3.0) * (double)dh / (double)ch + 0.5);
         if (rw > 0 && rh > 0) { s_nr.ref_w = rw; s_nr.ref_h = rh; }
     }
@@ -26531,9 +26813,11 @@ typedef struct { unsigned gen; int ahead; int nearcut; } freeze_bd_render_t;
  *
  * The slot is selected as the composed scene (s_ps_slot), with its material
  * view, geometry and retained terrain state; the caller's selection is
- * restored after. With @p tally the headless backdrop tally is taken while
- * the slot is selected (census_backdrop_settle). The caller keeps the slot
- * from being refilled for the call.
+ * restored after. With @p tally the render records the retained cache's
+ * near-cut census and the headless backdrop tally is taken while the slot is
+ * selected (census_backdrop_settle), which keeps that census's arm; nothing
+ * else reads it, so a render without @p tally records none. The caller keeps
+ * the slot from being refilled for the call.
  * @param t The target record.
  * @param wf The widen.
  * @param base The base the target holds, or NULL.
@@ -26541,7 +26825,7 @@ typedef struct { unsigned gen; int ahead; int nearcut; } freeze_bd_render_t;
  * @param vram The VRAM the slot's scene was drawn against (hold_entry_keep_vram), or NULL to
  *        sample the device VRAM the journal brought up to the slot's scene id.
  * @param tally Nonzero to take the headless backdrop tally.
- * @param out Receives the VRAM-ahead verdict and the near-cut arm. */
+ * @param out Receives the VRAM-ahead verdict and, under @p tally, the near-cut arm. */
 static void freeze_bd_render_slot(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
                                   const scene_slot_t *sl, const uint16_t *vram, int tally,
                                   freeze_bd_render_t *out)
@@ -26552,7 +26836,7 @@ static void freeze_bd_render_slot(freeze_target_t *t, float wf, const openpete_r
     ps_apply_geometry();
     openpete_tercache_frame_select(sl->stamp);
     out->ahead = !vram && s_nr.vj_applied_set && (int32_t)(s_nr.vj_applied - sl->scene_id) > 0;
-    freeze_render_at(t, wf, base, 0, &out->nearcut, vram);
+    freeze_render_at(t, wf, base, 0, tally ? &out->nearcut : NULL, vram);
     if (tally) census_backdrop_settle(out->nearcut, t->wf);
     freeze_bd_dump(t, s_nr.headless ? "shot" : "live", sl->frame);
     s_ps_slot = prev;
@@ -27665,7 +27949,7 @@ static void occl_service_headless(void)
     if (s_nr.ref_w <= 0 || s_nr.ref_h <= 0) {
         int dh = s_nr.disp_h > 0 ? s_nr.disp_h : 240;
         int ch = s_nr.clip_h > 0 ? s_nr.clip_h : 224;
-        int rh = ch * 2;
+        int rh = ch * 2 * nr_shot_scale();
         int rw = (int)((double)rh * (4.0 / 3.0) * (double)dh / (double)ch + 0.5);
         if (rw > 0 && rh > 0) { s_nr.ref_w = rw; s_nr.ref_h = rh; }
     }
@@ -28787,7 +29071,7 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
     if (!have_ref) {
         int dh = s_nr.disp_h > 0 ? s_nr.disp_h : 240;
         int ch = s_nr.clip_h > 0 ? s_nr.clip_h : 224;
-        int rh = ch * 2;
+        int rh = ch * 2 * nr_shot_scale();
         int rw = (int)((double)rh * (4.0 / 3.0) * (double)dh / (double)ch + 0.5);
         if (rw > 0 && rh > 0) { s_nr.ref_w = rw; s_nr.ref_h = rh; }
     }

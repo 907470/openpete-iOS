@@ -51,7 +51,7 @@ expectation is silent (RMS below --min-rms, where any signal correlates),
 is listed and not judged. This is self-consistency: the
 expectation is the engine's own payload, not a hardware reference.
 
-Reference (with --ref TRACE, a DuckStation capture with the spuwrite
+Reference (with --ref TRACE, a reference capture with the spuwrite
 .spuq kind, the watched stream word and its mix WAV; the first ring run
 only): the same overwrite, stale and lead are read from the reference's
 voice head at each ring SpuWrite (ring position only: the start, current
@@ -202,7 +202,7 @@ def correlate(mono, exp, pos, margin=2048):
 
 
 class Ref:
-    """A DuckStation reference capture (scripts/capture_psx_oracle_ds.sh with
+    """A reference capture (scripts/capture_reference_trace.sh with
     the spuwrite .spuq kind, the watched stream word and --spu-dump)."""
 
     def __init__(self, trace):
@@ -330,7 +330,7 @@ def main():
     ap.add_argument("--expect-runs", type=int, default=0)
     ap.add_argument("--voice", type=int, default=-1)
     ap.add_argument("--tag", default="")
-    ap.add_argument("--ref", help="DuckStation reference capture (the .bin; reads .spuq, .watch, .wav)")
+    ap.add_argument("--ref", help="reference capture (the .bin; reads .spuq, .watch, .wav)")
     a = ap.parse_args()
 
     recs = parse(a.head_log)

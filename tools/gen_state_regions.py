@@ -8,7 +8,7 @@ Outputs: <out_dir>/gameplay_state_regions.gen.h
 
 `flatten_regions()` is the one place the manifest's per-kind fields are
 reduced to the runtime table row. `--out-flat` writes the same rows as the
-line-per-region text the DuckStation capture module reads at capture time
+line-per-region text the reference capture module reads at capture time
 (`-psxtrace-regions`), so both sides hash from one reduction; the FNV-1a-64
 of that text is emitted into the header as
 OPENPETE_STATE_REGIONS_TABLE_HASH and written by the module into the trace,
@@ -192,7 +192,7 @@ def main() -> int:
     ap.add_argument("--out",
                     help="C header with the table and OPENPETE_STATE_REGIONS_TABLE_HASH")
     ap.add_argument("--out-flat",
-                    help="line-per-region text the DuckStation capture module reads "
+                    help="line-per-region text the reference capture module reads "
                          "(-psxtrace-regions)")
     ap.add_argument("--out-lua",
                     help="optional: emit a Lua-table mirror for the "

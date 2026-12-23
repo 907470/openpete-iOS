@@ -1207,11 +1207,6 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME provenance_census_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_provenance_census.py)
     set_tests_properties(provenance_census_selftest PROPERTIES LABELS "fence")
-    # The upstream-text fence's own tests: a line planted from a scratch
-    # upstream file fails tree and hook mode; the clean series passes.
-    add_test(NAME upstream_text_census_selftest
-             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_upstream_text_census.py)
-    set_tests_properties(upstream_text_census_selftest PROPERTIES LABELS "fence")
     # The thread-role fence's own tests: the text scans and rewrites.
     add_test(NAME thread_roles_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_thread_roles.py)
@@ -1946,18 +1941,27 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
-    # Vulkan validation errors on the boot-to-level path. One headless run per
-    # game under --renderer vk with VK_LAYER_KHRONOS_validation loaded, from
+    # Vulkan validation errors, two legs per game: the boot-to-level path, and
+    # the same with the retained terrain cache forced on, whose pipelines the
+    # software rasteriser otherwise never creates. One headless run each under
+    # --renderer vk with VK_LAYER_KHRONOS_validation loaded, from
     # boot through --skip-to-level to a native screenshot, asserting zero
     # error-severity messages. API misuse the driver tolerates changes no
     # pixel and no gameplay byte, so neither the presentation golden nor the
-    # oracle can see it. Skips when the binary or the disc is missing; fails as
-    # vacuous when the layer did not load or the render path drew nothing.
+    # oracle can see it. Skips when the binary or the disc is missing, and the
+    # cache leg also when the layer predates pipeline libraries
+    # (scripts/setup_vk_validation.sh installs one that does not); fails as
+    # vacuous when the layer did not load, the render path drew nothing or the
+    # cache baked nothing.
     foreach(_vkval_game spyro-1 spyro-2 spyro-3)
         add_test(NAME vk_validation_${_vkval_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
                          --game ${_vkval_game} --build-dir=${CMAKE_BINARY_DIR})
-        set_tests_properties(vk_validation_${_vkval_game} PROPERTIES
+        add_test(NAME vk_validation_cache_${_vkval_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
+                         --game ${_vkval_game} --leg=cache --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(vk_validation_${_vkval_game} vk_validation_cache_${_vkval_game}
+            PROPERTIES
             LABELS "presentation;validation"
             TIMEOUT 900
             SKIP_RETURN_CODE 64
@@ -2779,14 +2783,14 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
     # PSX oracle gate - verify openpete gameplay-state RAM matches a
-    # DuckStation (real SCPH1001) baseline tick-for-tick over the 20k-tick
+    # reference emulator (real SCPH1001) baseline tick-for-tick over the 20k-tick
     # attract-demo soak (4+ level loads + gameplay). The 3 CD-load pool
     # regions are tolerated only while a load transient heals; every other
     # region must match bit-exact (see check_psx_oracle.sh / the manifest's
     # cd_load_transient flag). The golden is generated, not committed: the
-    # script captures it from the pinned DuckStation fork on the first run
+    # script captures it from the reference emulator on the first run
     # (about fifteen minutes, hence the timeout) and skips when the fork is
-    # not built (see docs/src/developer/duckstation-oracle.md).
+    # not built (see docs/src/developer/psx-oracle.md).
     add_test(NAME psx_oracle_match
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh)
     set_tests_properties(psx_oracle_match PROPERTIES
@@ -2831,9 +2835,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             ENVIRONMENT "OPENPETE_BIN=${_gbin}")
     endforeach()
 
-    # Live controller input against DuckStation, one row per game: the
+    # Live controller input against the reference emulator, one row per game: the
     # game's timed pad stream (tests/livepad/) through openpete's live input
-    # path and through DuckStation's live mapping (-bk2-phys), Spyro's
+    # path and through the reference's live mapping (-bk2-phys), Spyro's
     # position and every region compared per record on the clock row
     # (tests/harness/check_livepad.sh) under openpete's default
     # --stick-response, console; skips on a build without the flag, or
@@ -3233,11 +3237,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-    # The Spyro 2 save along s2-create-save.bk2 against the DuckStation fork's
+    # The Spyro 2 save along s2-create-save.bk2 against the reference emulator's
     # capture of the same movie (games/spyro-2/oracle-card-save.conf): every
     # record's gameplay-state regions, the card image each side left, and
     # the 40 sectors of the save each side wrote. The capture is generated on
-    # the first run; skips (exit 64) without DuckStation, the binary or the
+    # the first run; skips (exit 64) without the reference emulator, the binary or the
     # disc.
     add_test(NAME card_save_reference
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh

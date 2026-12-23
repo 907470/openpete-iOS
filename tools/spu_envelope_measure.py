@@ -4,7 +4,7 @@
 Regenerates tests/unit/data/spu-envelope/reference.env: for each case below,
 the level of one SPU level register of voice 0 (its ENVX, its current left
 volume, or the current main left volume) at every 44.1 kHz sample boundary
-of the case, as the reference test binary (third_party/duckstation-patches)
+of the case, as the reference test binary (not part of this repository)
 reports it to a program polling the register.
 
 Method. tools/spu_envelope_probe is a PS-EXE (built here with
@@ -14,7 +14,7 @@ samples after the case start (a time in the middle of a sample period),
 and polls the level register every few dozen CPU cycles against root
 counter 2, logging each change with the counter time of the poll that saw
 it and the time since the poll before. The reference boots the PS-EXE in
-place of a disc (scripts/capture_psx_oracle_ds.sh --disc), and the log
+place of a disc (scripts/capture_reference_trace.sh --disc), and the log
 leaves through the capture's words recorder (--words), 63 words per
 record. This script maps each change to the sample boundary inside its
 poll interval: the boundaries lie on one grid of 768 system clocks, whose
@@ -23,8 +23,8 @@ interval holds no grid point or more than one is refused.
 
 usage (from the repo root):
   tools/spu_envelope_measure.py WORKDIR [--out PATH]
-Needs the patched DuckStation test binary (scripts/setup_duckstation.sh;
-OPENPETE_DS_DIR names another checkout's) and mipsel-linux-gnu-gcc.
+Needs the reference test binary (scripts/setup_reference.sh;
+OPENPETE_REFERENCE_DIR names another checkout's) and mipsel-linux-gnu-gcc.
 About two minutes.
 """
 
@@ -194,7 +194,7 @@ def capture(work: str, exe: str, anchor: int, records: int, vbls: int) -> str:
     words = out + ".words"
     if os.path.exists(words):
         os.remove(words)
-    cmd = ["scripts/capture_psx_oracle_ds.sh", "--disc", exe, "--out", out, "--anchor-pc", "0x%08X" % anchor,
+    cmd = ["scripts/capture_reference_trace.sh", "--disc", exe, "--out", out, "--anchor-pc", "0x%08X" % anchor,
            "--frames", str(records), "--max-runtime-frames", str(vbls), "--no-card",
            "--words", "0x%08X:64" % WINDOW]
     with open(os.path.join(work, "capture.log"), "w") as log:
@@ -329,7 +329,7 @@ def decode_case(c: dict, period: float) -> dict:
 
 
 def applied_head() -> str:
-    with open(os.path.join(REPO, "third_party/duckstation-patches/applied-head.txt")) as f:
+    with open(os.path.join(REPO, "tests/harness/reference-head.txt")) as f:
         return f.read().strip()
 
 
@@ -348,7 +348,7 @@ def write_out(path: str, dec: list[dict], period: float) -> None:
     maxgap = max(d["maxgap"] for d in dec)
     lines = [
         "# SPU envelope levels of the oracle reference: a measurement, not a derivation.",
-        "# The reference test binary (third_party/duckstation-patches, applied head",
+        "# The reference test binary (build",
         "# %s) ran tools/spu_envelope_probe, a PS-EXE that" % applied_head(),
         "# programs voice 0 and polls one level register of the SPU in a loop with",
         "# interrupts off; tools/spu_envelope_measure.py maps every change it saw to",

@@ -34,7 +34,7 @@ presentation layer.
 - `tools/` - code generators and analysis scripts.
 - `third_party/` - vendored dependencies (psxrecomp, libco, stb, volk,
   Vulkan headers, miniz, tomlc99, xxhash, dear_bindings, the MinGW OpenAL
-  prebuilt) and submodules (PsyCross, SDL, cubeb, duckstation, glslang,
+  prebuilt) and submodules (PsyCross, SDL, cubeb, glslang,
   imgui).
 - `docs/` - this site: `docs/mkdocs.yml` and the source under `docs/src/`.
 - `packaging/` - the release inputs: the shipped README template and

@@ -21,8 +21,8 @@ at --at REV. Per blessed revision the rows name:
     `scripts/worktree.sh create <name> --ref REV` (under --from-archive,
     `git worktree add` against the archive golden-ref.state names,
     submodules fetched from their remotes). Every untracked build input
-    `scripts/worktree.sh inputs` names, except the oracle goldens and the
-    DuckStation trees, must be absent there or a real path inside it: a
+    `scripts/worktree.sh inputs` names, except the oracle goldens and
+    card fixtures, must be absent there or a real path inside it: a
     link refuses. The game's five inputs are then created as real paths
     below. Teardown is `scripts/worktree.sh remove <name> --force`.
  3. decomp inputs: the decomp's own submodules (tools/maspsx) as worktrees
@@ -92,11 +92,10 @@ _spec.loader.exec_module(pb)
 ROOT = pb.repo_root()
 STEPS = ("disc", "worktree", "decomp", "psxrecomp", "regen", "identity",
          "build")
-# Oracle goldens, memory-card fixtures and DuckStation trees: inputs of the
-# oracle and card checks, never of a regen or a presentation capture.
+# Oracle goldens and memory-card fixtures: inputs of the oracle
+# and card checks, never of a regen or a presentation capture.
 EXCLUDED_LINK_RE = re.compile(r"^(tests/golden/[^/]+/psxtrace-|"
-                              r"tests/golden/[^/]+/card-[^/]*\.mcd$|"
-                              r"third_party/duckstation/)")
+                              r"tests/golden/[^/]+/card-[^/]*\.mcd$)")
 CTEST_MARKERS = ("CTEST_INTERACTIVE_DEBUG_MODE", "DASHBOARD_TEST_FROM_CTEST")
 
 
@@ -295,8 +294,6 @@ def make_worktree(rev, name, from_archive, logf):
                   r"^submodule\..*\.path$", cwd=wt) or ""
     for line in subs.splitlines():
         s = line.split()[1]
-        if s == "third_party/duckstation":
-            continue
         run(["git", "-C", wt, "submodule", "update", "--init", "--", s],
             logf=logf, what="submodule update --init %s" % s)
     return wt
@@ -318,7 +315,7 @@ def remove_worktree(wt, name, from_archive, logf):
 
 def input_paths(game):
     """The untracked build inputs `worktree.sh inputs` names, minus the
-    oracle goldens and the DuckStation trees. Returns (all, this game's)."""
+    oracle goldens and card fixtures. Returns (all, this game's)."""
     p = subprocess.run(["bash", worktree_script(), "inputs"],
                        env=dict(os.environ, OPENPETE_ROOT=main_checkout()),
                        capture_output=True, text=True)

@@ -1,0 +1,3 @@
+('lq', 'entries') 6746
+('quad', 'entries') 13492
+('quad', 'rotated') 13492

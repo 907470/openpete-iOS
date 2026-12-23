@@ -686,7 +686,7 @@ function(openpete_add_game GAME_ID)
 
     # Gameplay-state region table: the manifest the oracle hashes, generated
     # into the C header the build record compiles, the flat text the
-    # DuckStation capture module reads (-psxtrace-regions), and the
+    # reference's capture module reads (-psxtrace-regions), and the
     # PCSX-Redux Lua mirror. A game without the manifest registers an empty
     # table and no oracle golden can verify it.
     set(_regions_manifest ${CMAKE_CURRENT_SOURCE_DIR}/manifest/gameplay_state_regions.toml)

@@ -228,7 +228,7 @@ one and continues, which enumerates the untranslated surface in one run.
 symbols of the executable, which none is since the stubs compile once as
 strong symbols, so it reports no stub.
 
-`scripts/check_ram_diff.sh <game>` compares whole RAM against DuckStation at
+`scripts/check_ram_diff.sh <game>` compares whole RAM against the reference emulator at
 an anchor, under the game's oracle golden when it exists.
 
 The oracle gate is per game. `games/<game>/manifest/gameplay_state_regions.toml`
@@ -242,11 +242,11 @@ one source of the game's disc and boot flags for the shell and Python
 harnesses (`scripts/presentation-game.sh`, `scripts/lib/game_conf.py`).
 The golden itself is generated, never committed:
 `tests/harness/check_psx_oracle.sh --game <game>` captures it from the
-pinned DuckStation fork on the first run and verifies against it after; a
+reference build on the first run and verifies against it after; a
 ctest row `psx_oracle_match_<game>` runs it under `ctest -L oracle`. A new
 game's acceptance is the gate at PASS over 20000 records with a POKE
 negative control failing at its record
-([`duckstation-oracle.md`](duckstation-oracle.md)).
+([`psx-oracle.md`](psx-oracle.md)).
 
 The game's harness inputs live in its directory: `games/<game>/bk2/`
 (movies; the perf corpus of `tests/harness/bench-corpus.py --game`) and

@@ -208,7 +208,7 @@ nav:
       - Glossary: developer/glossary.md
       - History: developer/history.md
       - Provenance: developer/provenance.md
-      - DuckStation oracle: developer/duckstation-oracle.md
+      - PSX oracle: developer/psx-oracle.md
       - GTE: developer/gte.md
       - GTE trace vs reference: developer/gte-trace-vs-reference.md
       - RAM diff vs pcsx-redux: developer/ram-diff-vs-pcsxr.md

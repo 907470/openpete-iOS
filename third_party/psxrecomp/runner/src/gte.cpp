@@ -975,7 +975,7 @@ uint32_t gte_cfc2(GTEState* gte, uint8_t reg) {
 //
 // Diff with: awk -F, '$2=="rec"' trace.csv > rec; '$2=="psy"' > psy;
 //            diff rec psy.
-// The last column is the guest PC of the instruction; the DuckStation fork's
+// The last column is the guest PC of the instruction; the reference emulator's
 // -psxtrace-gte-log writes the same columns (engine "ds") from the reference
 // under -cpu Interpreter, so the two sides diff row for row.
 // ---------------------------------------------------------------------------

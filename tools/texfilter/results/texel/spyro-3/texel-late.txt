@@ -1,0 +1,1 @@
+levels with a late dump 75 of 76; 31-span tiles compared (per level) 22945; tiles whose words changed between the record dump and ~510 builds later: 0

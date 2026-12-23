@@ -1,0 +1,44 @@
+levels 79 unique blocks 1360 meta {'animated_models': 1593, 'simple_models': 4937, 'bad_models': 2762, 'blocks_raw': 2376}
+('moby', 'blocks', 'textured') 1161
+('moby', 'box', 'quadhalf', 'box-exceeds-own') 165
+('moby', 'box', 'quadhalf', 'overlap-texels') 18353
+('moby', 'box', 'quadhalf', 'overlaps-other-face') 138
+('moby', 'box', 'quadhalf', 'total') 36088
+('moby', 'box', 'tri', 'box-exceeds-own') 23764
+('moby', 'box', 'tri', 'overlap-texels') 9492203
+('moby', 'box', 'tri', 'overlaps-other-face') 21331
+('moby', 'box', 'tri', 'total') 23764
+('moby', 'edge', 'boundary') 44740
+('moby', 'edge', 'continuous') 8418
+('moby', 'edge', 'inconsistent') 21383
+('moby', 'edge', 'matdiff') 7056
+('moby', 'edge', 'nonmanifold') 1882
+('moby', 'edge', 'translated') 21369
+('moby', 'edge', 'untextured-side') 74363
+('moby', 'faces', 'quad', 'tex') 18044
+('moby', 'faces', 'quad', 'untex') 25271
+('moby', 'faces', 'tri', 'tex') 23764
+('moby', 'faces', 'tri', 'untex') 23777
+('moby', 'flat', 'quad') 8
+('moby', 'flat', 'tri') 17
+('spyro', 'blocks', 'textured') 1
+('spyro', 'box', 'quadhalf', 'box-exceeds-own') 18
+('spyro', 'box', 'quadhalf', 'overlap-texels') 3786
+('spyro', 'box', 'quadhalf', 'overlaps-other-face') 18
+('spyro', 'box', 'quadhalf', 'total') 152
+('spyro', 'box', 'tri', 'box-exceeds-own') 279
+('spyro', 'box', 'tri', 'overlap-texels') 122084
+('spyro', 'box', 'tri', 'overlaps-other-face') 275
+('spyro', 'box', 'tri', 'total') 279
+('spyro', 'edge', 'boundary') 58
+('spyro', 'edge', 'continuous') 103
+('spyro', 'edge', 'inconsistent') 212
+('spyro', 'edge', 'matdiff') 107
+('spyro', 'edge', 'nonmanifold') 24
+('spyro', 'edge', 'translated') 82
+('spyro', 'faces', 'quad', 'tex') 76
+('spyro', 'faces', 'tri', 'tex') 279
+('spyro', 'flat', 'tri') 2
+moby span histogram (per axis, top 24): [(31, 75615), (3, 5452), (15, 781), (16, 618), (63, 408), (10, 134), (12, 118), (19, 69), (11, 63), (21, 36), (9, 36), (13, 33), (0, 29), (18, 28), (14, 28), (17, 25), (6, 24), (8, 18), (7, 15), (26, 14), (27, 11), (23, 10), (25, 10), (20, 10)]
+simple span histogram (per axis, top 24): []
+spyro span histogram (per axis, top 24): [(31, 660), (13, 10), (15, 6), (18, 5), (14, 5), (23, 4), (21, 3), (0, 2), (26, 2), (24, 2), (12, 2), (16, 2), (17, 2), (28, 1), (27, 1), (19, 1), (30, 1), (25, 1)]

@@ -7,7 +7,7 @@ Reads a session directory tests/harness/soak_oracle.sh wrote (D):
   trace.bin.card1.mcd  the card as the reference booted with it
   trace.bin.loads  the reference's CdRead rows; a row ending in `pending` is
                    a read still open at the trace's end
-  capture.log      the capture's [capture-ds] lines (bk2 lead passes)
+  capture.log      the capture's [capture-ref] lines (bk2 lead passes)
   rec.bk2          the recorded consume-keyed movie
   check/verify.log openpete's verify log (OPENPETE_ORACLE_LOG)
   check/check.out  check_psx_oracle.sh's output
@@ -197,7 +197,7 @@ def main():
     if resident < a.min_resident and not (first_hard and first_hard[0] < limit):
         why.append(f"{resident} resident records below the cut, fewer than {a.min_resident}")
 
-    bk2 = re.findall(r"^\[capture-ds\] bk2: (.*)$", cap, re.M)
+    bk2 = re.findall(r"^\[capture-ref\] bk2: (.*)$", cap, re.M)
     bk2 = bk2[-1] if bk2 else ""
     lead_misses = int(last(r"lead_misses=(\d+)", bk2, default="-1"))
     passes = last(r"passes=(\d+)", bk2, default="?")

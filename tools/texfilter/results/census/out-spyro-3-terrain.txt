@@ -1,0 +1,120 @@
+levels 81 records 5867 scroll-records 42
+entries {'far': 5867, 'near': 5867, 'quad': 23468, 'tri2': 93872, 'tri4': 375488}
+flat {}
+cell_kind {}
+lq_ori {False: 5867}
+tri_flat {}
+spans {('quad', 31, 31): 23468, ('far', 31, 31): 5867, ('near', 31, 31): 5867}
+tri_spans {('tri4', 15, 15): 375488, ('tri2', 31, 31): 93872}
+orient {('far', 'id'): 5867, ('near', 'id'): 5867, ('quad', 'id'): 22920, ('quad', 'flipU'): 384, ('quad', 'rot90'): 30, ('quad', 'rot180'): 55, ('quad', 'flipV'): 46, ('quad', 'rot270'): 20, ('quad', 'transpose'): 4, ('quad', 'antitranspose'): 9}
+origin {('far', True, True): 5825, ('near', True, True): 5825, ('quad', True, True): 23300, ('tri2', True, True): 93216, ('tri4', True, True): 372864, ('far', True, False): 42, ('near', True, False): 42, ('quad', True, False): 168, ('tri2', True, False): 656, ('tri4', True, False): 2624}
+origin_scrolled {('far', 'unbased', True, True): 42, ('near', 'unbased', True, True): 42, ('quad', 'unbased', True, True): 168}
+scroll_after {('far', 32, True, 32): 19, ('near', 32, True, 32): 19, ('quad', 16, True, 32): 76, ('far', 32, True, 64): 9, ('near', 32, True, 64): 9, ('quad', 32, True, 64): 36, ('far', 32, True, 128): 11, ('near', 32, True, 128): 11, ('quad', 32, True, 128): 44, ('far', 32, True, 81): 1, ('near', 32, True, 81): 1, ('quad', 32, True, 81): 4, ('far', 32, True, 77): 2, ('near', 32, True, 77): 2, ('quad', 32, True, 77): 8}
+border (False, 'edges', 'nonmanifold') 4112
+border (False, 'edges', 'shared2') 546369
+border (False, 'edges', 'single') 34248
+border (False, 'far', 'face', 'otherRec', 'inconsistent') 16
+border (False, 'far', 'face', 'otherRec', 'matdiff') 219602
+border (False, 'far', 'face', 'otherRec', 'wrap') 125
+border (False, 'far', 'face', 'sameRecOtherOri', 'continuous') 12028
+border (False, 'far', 'face', 'sameRecOtherOri', 'inconsistent') 86765
+border (False, 'far', 'face', 'sameRecSameOri', 'wrap') 227833
+border (False, 'near2', 'face', 'otherRec', 'adjacent1') 2082
+border (False, 'near2', 'face', 'otherRec', 'continuous') 2955
+border (False, 'near2', 'face', 'otherRec', 'inconsistent') 26507
+border (False, 'near2', 'face', 'otherRec', 'matdiff') 357981
+border (False, 'near2', 'face', 'otherRec', 'translated') 48597
+border (False, 'near2', 'face', 'otherRec', 'wrap') 1364
+border (False, 'near2', 'face', 'sameRecOtherOri', 'continuous') 24330
+border (False, 'near2', 'face', 'sameRecOtherOri', 'inconsistent') 143246
+border (False, 'near2', 'face', 'sameRecOtherOri', 'matdiff') 29982
+border (False, 'near2', 'face', 'sameRecOtherOri', 'translated') 28
+border (False, 'near2', 'face', 'sameRecSameOri', 'adjacent1') 1361
+border (False, 'near2', 'face', 'sameRecSameOri', 'continuous') 7766
+border (False, 'near2', 'face', 'sameRecSameOri', 'inconsistent') 1247
+border (False, 'near2', 'face', 'sameRecSameOri', 'matdiff') 109330
+border (False, 'near2', 'face', 'sameRecSameOri', 'translated') 308047
+border (False, 'near2', 'face', 'sameRecSameOri', 'wrap') 27915
+border (False, 'near2', 'inside', 'quadrant', 'adjacent1') 168556
+border (False, 'near2', 'inside', 'quadrant', 'continuous') 11001
+border (False, 'near2', 'inside', 'quadrant', 'inconsistent') 2890
+border (False, 'near2', 'inside', 'quadrant', 'matdiff') 274703
+border (False, 'near2', 'inside', 'quadrant', 'translated') 500128
+border (False, 'near2', 'inside', 'quadrant', 'wrap') 45638
+border (False, 'near2', 'inside', 'tri2-sub-sametile', 'continuous') 46105
+border (False, 'near2', 'inside', 'tri2-sub-xtile', 'adjacent1') 13048
+border (False, 'near2', 'inside', 'tri2-sub-xtile', 'continuous') 888
+border (False, 'near2', 'inside', 'tri2-sub-xtile', 'inconsistent') 192
+border (False, 'near2', 'inside', 'tri2-sub-xtile', 'matdiff') 24437
+border (False, 'near2', 'inside', 'tri2-sub-xtile', 'translated') 48230
+border (False, 'near2', 'inside', 'tri2-sub-xtile', 'wrap') 5415
+border (False, 'nearLQ', 'face', 'otherRec', 'inconsistent') 16
+border (False, 'nearLQ', 'face', 'otherRec', 'matdiff') 219602
+border (False, 'nearLQ', 'face', 'otherRec', 'wrap') 125
+border (False, 'nearLQ', 'face', 'sameRecOtherOri', 'continuous') 12028
+border (False, 'nearLQ', 'face', 'sameRecOtherOri', 'inconsistent') 86765
+border (False, 'nearLQ', 'face', 'sameRecSameOri', 'wrap') 227833
+border (True, 'cells', 'face', 'otherRec', 'adjacent1') 4
+border (True, 'cells', 'face', 'otherRec', 'continuous') 84
+border (True, 'cells', 'face', 'otherRec', 'inconsistent') 1888
+border (True, 'cells', 'face', 'otherRec', 'matdiff') 9876
+border (True, 'cells', 'face', 'otherRec', 'translated') 720
+border (True, 'cells', 'face', 'sameRecOtherOri', 'continuous') 10800
+border (True, 'cells', 'face', 'sameRecOtherOri', 'inconsistent') 60648
+border (True, 'cells', 'face', 'sameRecOtherOri', 'matdiff') 9708
+border (True, 'cells', 'face', 'sameRecSameOri', 'adjacent1') 8
+border (True, 'cells', 'face', 'sameRecSameOri', 'continuous') 110
+border (True, 'cells', 'face', 'sameRecSameOri', 'inconsistent') 4
+border (True, 'cells', 'face', 'sameRecSameOri', 'matdiff') 538
+border (True, 'cells', 'face', 'sameRecSameOri', 'translated') 2000
+border (True, 'cells', 'inside', 'tri4-sub-sametile', 'adjacent1') 368840
+border (True, 'cells', 'inside', 'tri4-sub-sametile', 'continuous') 276630
+border (True, 'cells', 'inside', 'tri4-sub-xtile', 'adjacent1') 26096
+border (True, 'cells', 'inside', 'tri4-sub-xtile', 'continuous') 1776
+border (True, 'cells', 'inside', 'tri4-sub-xtile', 'inconsistent') 384
+border (True, 'cells', 'inside', 'tri4-sub-xtile', 'matdiff') 48874
+border (True, 'cells', 'inside', 'tri4-sub-xtile', 'translated') 107290
+border (True, 'edges', 'nonmanifold') 4112
+border (True, 'edges', 'shared2') 546369
+border (True, 'edges', 'single') 34248
+border (True, 'far', 'face', 'otherRec', 'inconsistent') 16
+border (True, 'far', 'face', 'otherRec', 'matdiff') 219602
+border (True, 'far', 'face', 'otherRec', 'wrap') 125
+border (True, 'far', 'face', 'sameRecOtherOri', 'continuous') 12028
+border (True, 'far', 'face', 'sameRecOtherOri', 'inconsistent') 86765
+border (True, 'far', 'face', 'sameRecSameOri', 'wrap') 227833
+border (True, 'near2', 'face', 'otherRec', 'adjacent1') 2082
+border (True, 'near2', 'face', 'otherRec', 'continuous') 2955
+border (True, 'near2', 'face', 'otherRec', 'inconsistent') 26507
+border (True, 'near2', 'face', 'otherRec', 'matdiff') 357981
+border (True, 'near2', 'face', 'otherRec', 'translated') 48597
+border (True, 'near2', 'face', 'otherRec', 'wrap') 1364
+border (True, 'near2', 'face', 'sameRecOtherOri', 'continuous') 24330
+border (True, 'near2', 'face', 'sameRecOtherOri', 'inconsistent') 143246
+border (True, 'near2', 'face', 'sameRecOtherOri', 'matdiff') 29982
+border (True, 'near2', 'face', 'sameRecOtherOri', 'translated') 28
+border (True, 'near2', 'face', 'sameRecSameOri', 'adjacent1') 1361
+border (True, 'near2', 'face', 'sameRecSameOri', 'continuous') 7766
+border (True, 'near2', 'face', 'sameRecSameOri', 'inconsistent') 1247
+border (True, 'near2', 'face', 'sameRecSameOri', 'matdiff') 109330
+border (True, 'near2', 'face', 'sameRecSameOri', 'translated') 308047
+border (True, 'near2', 'face', 'sameRecSameOri', 'wrap') 27915
+border (True, 'near2', 'inside', 'quadrant', 'adjacent1') 168556
+border (True, 'near2', 'inside', 'quadrant', 'continuous') 11001
+border (True, 'near2', 'inside', 'quadrant', 'inconsistent') 2890
+border (True, 'near2', 'inside', 'quadrant', 'matdiff') 274703
+border (True, 'near2', 'inside', 'quadrant', 'translated') 500128
+border (True, 'near2', 'inside', 'quadrant', 'wrap') 45638
+border (True, 'near2', 'inside', 'tri2-sub-sametile', 'continuous') 46105
+border (True, 'near2', 'inside', 'tri2-sub-xtile', 'adjacent1') 13048
+border (True, 'near2', 'inside', 'tri2-sub-xtile', 'continuous') 888
+border (True, 'near2', 'inside', 'tri2-sub-xtile', 'inconsistent') 192
+border (True, 'near2', 'inside', 'tri2-sub-xtile', 'matdiff') 24437
+border (True, 'near2', 'inside', 'tri2-sub-xtile', 'translated') 48230
+border (True, 'near2', 'inside', 'tri2-sub-xtile', 'wrap') 5415
+border (True, 'nearLQ', 'face', 'otherRec', 'inconsistent') 16
+border (True, 'nearLQ', 'face', 'otherRec', 'matdiff') 219602
+border (True, 'nearLQ', 'face', 'otherRec', 'wrap') 125
+border (True, 'nearLQ', 'face', 'sameRecOtherOri', 'continuous') 12028
+border (True, 'nearLQ', 'face', 'sameRecOtherOri', 'inconsistent') 86765
+border (True, 'nearLQ', 'face', 'sameRecSameOri', 'wrap') 227833

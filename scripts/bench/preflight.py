@@ -51,7 +51,7 @@ Checks:
                 -fsanitize (a Windows-local copy is judged by --source-exe, and
                 must be byte-identical to it)
   idle-linux    no game, emulator, compiler, linker or profiler by process name
-  idle-windows  no openpete / duckstation exe on the Windows side (tasklist)
+  idle-windows  no openpete / reference-test exe on the Windows side (tasklist)
   load-linux    CPU busy over 2 s (/proc/stat) at most 10% of all cores, and no
                 single process above 50% of one core (/proc/<pid>/stat)
   load-windows  Windows CPU load, 3 s typeperf mean, at most 20%
@@ -175,10 +175,10 @@ WINDOW_TRIES = 3
 # Exact Linux process names (15-character comm) that load the machine: game
 # processes, the emulator, compilers and linkers, the build drivers, and
 # profilers. A sanitizer or instrumented game binary keeps an openpete name.
-LINUX_BUSY_RE = (r"openpete|openpete-spyro[0-9]|duckstation.*|cc1|cc1plus|clang.*"
+LINUX_BUSY_RE = (r"openpete|openpete-spyro[0-9]|reference-test|cc1|cc1plus|clang.*"
                  r"|ld|ld\.lld|lld|ninja|make|memcheck-.*|callgrind-.*|cachegrind-.*"
                  r"|perf|podman|conmon|x86_64-w64-min.*")
-WIN_BUSY_RE = r"openpete(-spyro[0-9])?\.exe|duckstation.*\.exe"
+WIN_BUSY_RE = r"openpete(-spyro[0-9])?\.exe|reference-test\.exe"
 OPENPETE_EXE_RE = re.compile(r"(^|/)openpete(-spyro[0-9])?(\.exe)?$")
 
 
@@ -635,7 +635,7 @@ def check_idle_windows():
     busy = sorted({n for n in names if re.fullmatch(WIN_BUSY_RE, n, re.I)})
     if busy:
         return Check("idle-windows", "FAIL", "running: " + ", ".join(busy))
-    return Check("idle-windows", "PASS", "no openpete or duckstation exe (%d processes)" % len(names))
+    return Check("idle-windows", "PASS", "no openpete or reference-test exe (%d processes)" % len(names))
 
 
 def check_load_windows():

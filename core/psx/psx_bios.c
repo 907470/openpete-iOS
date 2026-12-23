@@ -670,7 +670,7 @@ static void mc_handler_error(CPUState* cpu, uint32_t flag_addr, uint32_t spec) {
 #define MC_R_FT_FIRST  10u
 #define MC_R_STEPS     139u
 #define MC_I_STEPS     3u
-/* The byte cadence in CPU ticks, measured on the reference (DuckStation
+/* The byte cadence in CPU ticks, measured on the reference (the emulator
  * SCPH-1001, Spyro 3's card-present attract demo, the median over the
  * transfers its anchors fall in, with the main thread idle in its VSync
  * wait): from the active store to state 2, between handler states, from

@@ -25,6 +25,9 @@
 #include "openpete_mods.h"           /* openpete_mods_set_level */
 #include "openpete_thread_roles.h"
 #include "openpete_log.h"            /* table-full warning */
+#include "openpete_env_rows.h"       /* op_envrow_get: the sprite census directory */
+#include <SDL3/SDL_mutex.h>           /* spc_table_t.lock: the sprite census table's lock */
+#include <SDL3/SDL_timer.h>           /* SDL_Delay: the exit write's bounded wait */
 
 static const char* const k_names[RP_COUNT] = {
     "cyclorama", "spyro", "moby", "terrain", "shadow", "flame", "particles", "tracer",
@@ -139,8 +142,246 @@ void render_path_mark_drawn(render_path_t p) {
     s_mark_tick[p] = openpete_loop_anchor_ticks();
 }
 
+/* Sprite census (harness variable OPENPETE_TEXCENSUS_DIR=<dir>): every
+ * textured primitive a 2D path (any path but terrain, moby, Spyro and
+ * cyclorama) writes into the polybuf, counted by (path, class, axis-aligned,
+ * U span, V span, screen size minus UV span per axis), written to
+ * <dir>/sprites.tsv every SPC_WRITE_EVERY recorded ranges and at exit. An
+ * instrument: it reads the game's primitives, never draws from them. */
+#define SPC_SLOTS 65536
+#define SPC_WRITE_EVERY 500
+
+/* The guest CPU the crash report prints (crash.c); the polybuf reads go through it. */
+extern CPUState* openpete_psx_diag_cpu(void);
+
+/* One textured primitive as the census keys it: class (3 FT3, 4 FT4, 5 GT3,
+ * 6 GT4, 7 SPRT, 8 SPRT8, 9 SPRT16), vertex count, and per vertex U, V and
+ * screen X, Y; four-vertex primitives in TL, TR, BL, BR order. */
+typedef struct { int cls, n, u[4], v[4], x[4], y[4]; } spc_prim_t;
+
+/* The census table, allocated when the census arms; written on the thread
+ * that records the paths and read there and at exit, each under lock. */
+typedef struct {
+    SDL_Mutex* lock;              /* held while a thread updates or writes the table */
+    char path[512];               /* OPENPETE_TEXCENSUS_DIR */
+    long prims, calls;
+    uint64_t key[SPC_SLOTS], cnt[SPC_SLOTS];
+    uint64_t uv0[SPC_SLOTS];      /* low 5 bits of u0 (bits 0-31) and v0 (bits 32-63) seen */
+} spc_table_t;
+static spc_table_t* _Atomic s_spc;
+/* 1 when the census is armed, 0 when not, -1 before the first recorded range. */
+static OP_ONCE_INT s_spc_on = -1;
+
+/** @brief Write the sprite census table to sprites.tsv; the caller holds its lock.
+ * @param t The table. */
+static void spc_write(const spc_table_t* t) {
+    char fn[600]; snprintf(fn, sizeof fn, "%s/sprites.tsv", t->path);
+    FILE* f = fopen(fn, "w");
+    if (!f) return;
+    fprintf(f, "path\tcls\taligned\tuspan\tvspan\trelu\trelv\tcount\tu0mod32set\tv0mod32set\n");
+    for (int i = 0; i < SPC_SLOTS; i++) {
+        if (!t->cnt[i]) continue;
+        const uint64_t k = t->key[i];
+        const int path = (int)(k & 0xFF);
+        fprintf(f, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%llu\t%08x\t%08x\n", path < RP_COUNT ? k_names[path] : "?",
+                (int)((k >> 8) & 0xFF), (int)((k >> 16) & 1), (int)(int16_t)((k >> 17) & 0xFFFF),
+                (int)(int16_t)((k >> 33) & 0xFFFF), (int)((k >> 49) & 0x7F) - 64, (int)((k >> 56) & 0x7F) - 64,
+                (unsigned long long)t->cnt[i], (unsigned)(t->uv0[i] & 0xFFFFFFFFu),
+                (unsigned)(t->uv0[i] >> 32));
+    }
+    fprintf(f, "#prims\t%ld\n#calls\t%ld\n", t->prims, t->calls);
+    fclose(f);
+}
+
+/** @brief Write the sprite census table at process exit, once the recording thread is between ranges.
+ *
+ * Takes the table's lock, trying for up to 500 ms while the recording
+ * thread counts a range; past that it skips the write with a log line, and
+ * sprites.tsv keeps the table's last periodic write (SPC_WRITE_EVERY). The
+ * wait is bounded because exit handlers can run while the recording thread
+ * is stopped inside a range, holding the lock. */
+static void spc_write_at_exit(void) {
+    const spc_table_t* t = s_spc;
+    if (!t) return;
+    for (int ms = 0; !SDL_TryLockMutex(t->lock); ms++) {
+        if (ms >= 500) {
+            fprintf(stderr, "[texcensus] sprites.tsv at exit skipped: the table stayed busy\n");
+            return;
+        }
+        SDL_Delay(1);
+    }
+    spc_write(t);
+    SDL_UnlockMutex(t->lock);
+}
+
+/** @brief Return whether the sprite census is armed, reading OPENPETE_TEXCENSUS_DIR at the first call and latching the answer.
+ * @return 1 when armed. */
+static int spc_armed(void) {
+    const int v = op_once_int_get(&s_spc_on);
+    if (v >= 0) return v;
+    const char* d = op_envrow_get("OPENPETE_TEXCENSUS_DIR");
+    spc_table_t* t = (d && *d) ? calloc(1, sizeof *t) : NULL;
+    if (t && !(t->lock = SDL_CreateMutex())) {
+        free(t);
+        t = NULL;
+    }
+    if (t) {
+        snprintf(t->path, sizeof t->path, "%s", d);
+        s_spc = t;
+        atexit(spc_write_at_exit);
+    }
+    return op_once_int_fill(&s_spc_on, t ? 1 : 0);
+}
+
+/** @brief Store the U and V spans of a primitive's bounding box in us and vs.
+ * @param p The primitive.
+ * @param us Receives the U span.
+ * @param vs Receives the V span. */
+static void spc_span(const spc_prim_t* p, int* us, int* vs) {
+    int a = p->u[0], b = p->u[0], c = p->v[0], d = p->v[0];
+    for (int k = 1; k < p->n; k++) {
+        a = p->u[k] < a ? p->u[k] : a; b = p->u[k] > b ? p->u[k] : b;
+        c = p->v[k] < c ? p->v[k] : c; d = p->v[k] > d ? p->v[k] : d;
+    }
+    *us = b - a; *vs = d - c;
+}
+
+/** @brief Return whether a four-vertex primitive is an axis-aligned rectangle in both screen and UV.
+ * @param p The primitive.
+ * @return 1 when aligned. */
+static int spc_aligned(const spc_prim_t* p) {
+    return p->n == 4 && p->u[0] == p->u[2] && p->u[1] == p->u[3] && p->v[0] == p->v[1] && p->v[2] == p->v[3] &&
+           p->x[0] == p->x[2] && p->x[1] == p->x[3] && p->y[0] == p->y[1] && p->y[2] == p->y[3];
+}
+
+/** @brief Return a screen-minus-UV size difference as the census keys it: the difference within 8, else 50.
+ * @param d The difference.
+ * @return The keyed value. */
+static int spc_rel(int d) {
+    return (d >= -8 && d <= 8) ? d : 50;
+}
+
+/** @brief Count one textured primitive of path in the census table.
+ * @param path The path.
+ * @param p The primitive. */
+static void spc_add(int path, const spc_prim_t* p) {
+    spc_table_t* t = s_spc;
+    const int al = spc_aligned(p);
+    int us, vs, ru = 99, rv = 99;
+    if (al) {
+        us = p->u[1] - p->u[0]; vs = p->v[2] - p->v[0];
+        ru = spc_rel(abs(p->x[1] - p->x[0]) - abs(us));
+        rv = spc_rel(abs(p->y[2] - p->y[0]) - abs(vs));
+    } else {
+        spc_span(p, &us, &vs);
+    }
+    const uint64_t k = (uint64_t)(path & 0xFF) | ((uint64_t)(p->cls & 0xFF) << 8) | ((uint64_t)al << 16)
+                     | ((uint64_t)(uint16_t)us << 17) | ((uint64_t)(uint16_t)vs << 33)
+                     | ((uint64_t)((ru + 64) & 0x7F) << 49) | ((uint64_t)((rv + 64) & 0x7F) << 56);
+    const uint64_t h = (k * 0x9E3779B97F4A7C15ull) >> 48;
+    for (int q = 0; q < SPC_SLOTS; q++) {
+        const uint64_t i = (h + (uint64_t)q) & (SPC_SLOTS - 1);
+        if (t->cnt[i] && t->key[i] != k) continue;
+        t->key[i] = k; t->cnt[i]++;
+        t->uv0[i] |= (1ull << (p->u[0] & 31)) | (1ull << (32 + (p->v[0] & 31)));
+        break;
+    }
+    t->prims++;
+}
+
+/** @brief Set vertex k of p from the primitive word pair at q[xy] (screen) and q[uv] (texture).
+ * @param p The primitive.
+ * @param k The vertex.
+ * @param q The primitive's words from its command word.
+ * @param xy The screen word's index.
+ * @param uv The texture word's index. */
+static void spc_vert(spc_prim_t* p, int k, const uint32_t* q, int xy, int uv) {
+    p->x[k] = (int)(int16_t)(q[xy] & 0xFFFF); p->y[k] = (int)(int16_t)(q[xy] >> 16);
+    p->u[k] = (int)(q[uv] & 0xFF); p->v[k] = (int)((q[uv] >> 8) & 0xFF);
+}
+
+/** @brief Complete a rectangle primitive from its top-left vertex and its width and height.
+ * @param p The primitive; vertex 0 set.
+ * @param w The width.
+ * @param h The height. */
+static void spc_rect(spc_prim_t* p, int w, int h) {
+    p->n = 4;
+    p->x[1] = p->x[0] + w; p->y[1] = p->y[0]; p->u[1] = p->u[0] + w; p->v[1] = p->v[0];
+    p->x[2] = p->x[0]; p->y[2] = p->y[0] + h; p->u[2] = p->u[0]; p->v[2] = p->v[0] + h;
+    p->x[3] = p->x[1]; p->y[3] = p->y[2]; p->u[3] = p->u[1]; p->v[3] = p->v[2];
+}
+
+/** @brief Decode a textured GPU primitive from its words; return its class, 0 for an untextured or short one.
+ * @param q The primitive's words from its command word.
+ * @param rem The words available.
+ * @param p Receives the primitive.
+ * @return The class. */
+static int spc_decode(const uint32_t* q, uint32_t rem, spc_prim_t* p) {
+    const uint32_t op = (q[0] >> 24) & 0xFC;
+    static const int k_poly[4][4][2] = {   /* per class 3 to 6: the screen and UV word per vertex */
+        { {1, 2}, {3, 4}, {5, 6}, {0, 0} }, { {1, 2}, {3, 4}, {5, 6}, {7, 8} },
+        { {1, 2}, {4, 5}, {7, 8}, {0, 0} }, { {1, 2}, {4, 5}, {7, 8}, {10, 11} },
+    };
+    static const uint32_t k_op[4] = { 0x24, 0x2C, 0x34, 0x3C }, k_len[4] = { 7, 9, 9, 12 };
+    memset(p, 0, sizeof *p);
+    for (int c = 0; c < 4; c++) {
+        if (op != k_op[c] || rem < k_len[c]) continue;
+        p->cls = 3 + c; p->n = (c & 1) ? 4 : 3;
+        for (int k = 0; k < p->n; k++) spc_vert(p, k, q, k_poly[c][k][0], k_poly[c][k][1]);
+        return p->cls;
+    }
+    if (op == 0x64 && rem >= 4) {
+        spc_vert(p, 0, q, 1, 2);
+        spc_rect(p, (int)(q[3] & 0x3FF), (int)((q[3] >> 16) & 0x1FF));
+        p->cls = 7;
+    } else if ((op == 0x74 || op == 0x7C) && rem >= 3) {
+        spc_vert(p, 0, q, 1, 2);
+        spc_rect(p, op == 0x74 ? 8 : 16, op == 0x74 ? 8 : 16);
+        p->cls = op == 0x74 ? 8 : 9;
+    }
+    return p->cls;
+}
+
+/** @brief Count the textured primitive of one polybuf packet: skip its leading draw-mode words (E1 to E6) and decode the rest.
+ * @param cpu The guest CPU state.
+ * @param path The path.
+ * @param a The packet's tag word address.
+ * @param len The packet's word count. */
+static void spc_packet(CPUState* cpu, int path, uint32_t a, uint32_t len) {
+    uint32_t w[16];
+    const uint32_t nw = len < 15u ? len : 15u;
+    for (uint32_t i = 0; i < nw; i++) w[i] = cpu->read_word(a + 4u + i * 4u);
+    uint32_t j = 0;
+    while (j < nw && (w[j] >> 24) >= 0xE1u && (w[j] >> 24) <= 0xE6u) j++;
+    spc_prim_t p;
+    if (j < nw && spc_decode(&w[j], nw - j, &p)) spc_add(path, &p);
+}
+
+/** @brief Walk a 2D path's polybuf range and count every textured primitive in it; rewrite the table every SPC_WRITE_EVERY ranges.
+ * @param p The path.
+ * @param start The range start.
+ * @param end The range end. */
+static void spc_walk(render_path_t p, uint32_t start, uint32_t end) {
+    if (p == RP_TERRAIN || p == RP_MOBY || p == RP_SPYRO || p == RP_CYCLORAMA) return;
+    CPUState* cpu = openpete_psx_diag_cpu();
+    if (!cpu || end - start > 0x100000u) return;
+    spc_table_t* t = s_spc;
+    SDL_LockMutex(t->lock);
+    t->calls++;
+    int guard = 0;
+    for (uint32_t a = start; a + 8u <= end && guard++ < 100000;) {
+        const uint32_t len = cpu->read_word(a) >> 24;
+        if (len == 0) { a += 4u; continue; }
+        spc_packet(cpu, (int)p, a, len);
+        a += 4u + len * 4u;
+    }
+    if (t->calls % SPC_WRITE_EVERY == 0) spc_write(t);
+    SDL_UnlockMutex(t->lock);
+}
+
 void render_path_record(render_path_t p, uint32_t start, uint32_t end) {
     if (end <= start) return;
+    if (spc_armed()) spc_walk(p, start, end);
     /* OPENPETE_RENDER_PATH_IVDUMP=frame: print every recorded polybuf interval
      * on that openpete_frame with its path name (OT-prim producer attribution). */
     {

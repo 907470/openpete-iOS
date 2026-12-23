@@ -385,34 +385,81 @@ layout(constant_id = 4) const bool SLOT_CONTEST = false;
  * 26-28, bit 25 the mode-7 verdict-class word. 0 in every shipped
  * configuration, so the driver drops each tint branch from the stage. */
 layout(constant_id = 9) const int TER_TINT = 0;
+/* Spec-constant 10, as psx_filter.glsl: the texel filter (RHI_TEX_FILTER_*).
+ * The tile block word (vTexBlock) and the neighbour word (vNbr) are read
+ * only by a filtered fragment stage, so under nearest the stage neither
+ * computes nor writes them (TER_TEX_CARRIER false); kill_vert, whose
+ * vertex draws nothing, leaves them unwritten too. The census vertex
+ * stages (TERRAIN_TEX_CARRIER, native_terrain_cache.c tc_pipe) write them
+ * under every filter: the texel censuses read them at nearest. */
+layout(constant_id = 10) const int TER_TEX_FILTER = 0;
+#ifdef TERRAIN_TEX_CARRIER
+const bool TER_TEX_CARRIER = true;
+#else
+const bool TER_TEX_CARRIER = TER_TEX_FILTER != 0;
+#endif
+
+/* The outputs a form declares are those its fragment stages read; one left
+ * out is not computed either.
+ *   TERRAIN_OUT_KEY    all but vMat, which every form writes, and the two
+ *                      groups below: not in the readback forms, whose
+ *                      terrain_readback.frag reads vMat alone.
+ *   TERRAIN_OUT_SHADE  location 4, which only the colour stages read: not in
+ *                      the key pass's forms either (terrain_key_cache.frag,
+ *                      terrain_key_cache_nofold.frag).
+ *   TERRAIN_OUT_FOLD   the fold data: not in a cell record's key form either,
+ *                      whose pipeline takes terrain_key_cache_nofold.frag.
+ * A form without TERRAIN_PASS serves every pass and declares them all. */
+#ifndef TERRAIN_READBACK
+#define TERRAIN_OUT_KEY
+#if !defined(TERRAIN_PASS) || TERRAIN_PASS != 2
+#define TERRAIN_OUT_SHADE
+#endif
+#if defined(TERRAIN_OUT_SHADE) || !defined(TERRAIN_CELLS)
+#define TERRAIN_OUT_FOLD
+#endif
+#endif
 
 /* Outputs, component-packed into eleven locations: the interpolated
  * values share locations 0 and 5 with each other's free components, the
  * flat scalars share locations 3 and 4. vQ is also the divisor of vKfl and
  * vKd, which interpolate as the UV does (psx_key_contest.glsl).
  * terrain_shade.glsl and terrain_key_cache.frag declare the same layout. */
+#ifdef TERRAIN_OUT_KEY
 layout(location = 0, component = 0)      out vec2  vUV;    /* pre-multiplied by q (scene contract) */
 layout(location = 0, component = 2)      out vec2  vKfl;   /* drain face-local coordinate x vQ    */
 layout(location = 1)                     out vec4  vColor; /* pre-multiplied by q                  */
+#endif
 layout(location = 2)                flat out uvec4 vMat;   /* x: mat0, y: clx | cly<<16 (post-ladder),
                                                             * zw: HQ ladder-fade words (psx_hq_fog.glsl) */
+#ifdef TERRAIN_OUT_KEY
 layout(location = 3, component = 0) flat out float vKoff;  /* og OT key (feed koff mirror)         */
 /* The face's terrain class byte (psx_key_contest.glsl op_key_class): the
  * key pass writes it beside the key, the scene stages bound the override
  * with it. OP_KEY_CLASS_NONE on an unkeyed face. */
 layout(location = 3, component = 1) flat out float vKcls;
+#endif
+#ifdef TERRAIN_OUT_SHADE
 layout(location = 4, component = 0) flat out uint  vHd;    /* HD-fold: entry id (bits 0-15, 0=none)
                                                             * | ladder-face 1<<16 | fogbias 1<<17  */
 layout(location = 4, component = 1) flat out uint  vRim;   /* 1 + accepting plane of an inner rim discarded
                                                             * per fragment (terrain.frag); 0 = not rim */
 layout(location = 4, component = 2) flat out uint  vTexBlock; /* texture block word (tex_block_word) */
+layout(location = 4, component = 3) flat out uint  vNbr;      /* neighbour word (nbr_word) */
+#endif
+#ifdef TERRAIN_OUT_FOLD
 layout(location = 5, component = 0)      out vec3  vKd;    /* fold position D x vQ                 */
+#endif
+#ifdef TERRAIN_OUT_KEY
 layout(location = 5, component = 3)      out float vQ;     /* q (frag divides UV/colour by it)     */
 layout(location = 6)                flat out uvec4 vKc0;   /* drain sub-cell key table            */
 layout(location = 7)                flat out uvec4 vKc1;   /*   (psx_key_contest.glsl)            */
+#endif
+#ifdef TERRAIN_OUT_FOLD
 layout(location = 8)                flat out vec4  vKn0;   /* fold corners TL.xyz TR.x             */
 layout(location = 9)                flat out vec4  vKn1;   /*   TR.yz BL.xy                        */
 layout(location = 10)               flat out vec4  vKn2;   /*   BL.z BR.xyz                        */
+#endif
 
 /* Select emitted as OpSelect (mix with a bool), never as a branch: t when
  * c holds, else f, for every input including NaN. The position chain's
@@ -1328,6 +1375,93 @@ uint tex_block_word(uint mat0, vec2 uv, uint sbase, bool scr, bool hq, float dv)
     return ub | (vb << 3) | ((sbase & 63u) << 6) | (cls << 12) | 0x8000u | (dq << 16);
 }
 
+#ifdef TERRAIN_OUT_SHADE
+/* The texel filter's neighbour table at set 4 binding 2
+ * (openpete_terrain_cache.h OPTC_NBR_*), read for its face slots only
+ * under a filter or a census (TER_TEX_CARRIER). */
+layout(std430, set = 4, binding = 2) readonly buffer NbrTable { uvec4 nbr_w[]; };
+#ifdef TERRAIN_RINGV
+bool ring_face();   /* this vertex's face reads the position ring (ringOn) */
+#endif
+
+/* The face slot word of the face whose world corners (x4 fixed, i0..i3,
+ * i3 == i2 on a triangle) are c, or 0: the slot keyed by two hashes of the
+ * twelve coordinates (terrain.c tnbr_corner_key), probed linearly from key
+ * a up to the table's probe bound. A ring face's corners move from tick to
+ * tick, so its hashes, from other starting values, take the sector's
+ * origin, the four bank indices of the vertex input and the tile number in
+ * flags16 (tnbr_ring_key), and one slot answers at every pose. 0 without a
+ * table, without face slots, when faces with one key have different words,
+ * or when the table's mode names neither the face-border resolve nor the
+ * table-only control. */
+uint nbr_face(ivec3 c[4])
+{
+    if (nbr_w.length() < 2 + 128 * 4) return 0u;
+    const uvec4 h = nbr_w[0];
+    if (h.x != 0x4E425232u || h.w != ~0x4E425232u || (h.y & 10u) == 0u) return 0u;
+    const uvec4 h1 = nbr_w[1];
+    const uint ns = h1.x;
+    if (ns == 0u || nbr_w.length() < 2 + 128 * 4 + int(ns)) return 0u;
+    uint ha = 2166136261u, hb = 0x9E3779B9u;
+#ifdef TERRAIN_RINGV
+    if (ring_face()) {
+        const ivec3 o = ivec3(s.sec[inFaceFlags & FF_SLOT_MASK].o.xyz) * 4;
+        const uvec4 ix = uvec4(inC0A) & 0xFFu;
+        const uint w[5] = uint[5](uint(o.x), uint(o.y), uint(o.z), ix.x << 24 | ix.y << 16 | ix.z << 8 | ix.w,
+                                  (uint(inPosA.w) >> 5) & 0x7Fu);
+        ha = 0x52494E47u; hb = 0xB7E15163u;
+        for (int k = 0; k < 5; k++) {
+            ha = (ha ^ w[k]) * 16777619u;
+            hb ^= w[k] + 0x7F4A7C15u + (hb << 6) + (hb >> 2);
+        }
+    } else
+#endif
+    for (int k = 0; k < 4; k++)
+        for (int a = 0; a < 3; a++) {
+            const uint v = uint(c[k][a]);
+            ha = (ha ^ v) * 16777619u;
+            hb ^= v + 0x7F4A7C15u + (hb << 6) + (hb >> 2);
+        }
+    ha ^= ha >> 16; ha *= 0x85EBCA6Bu; ha ^= ha >> 13; ha *= 0xC2B2AE35u; ha ^= ha >> 16;
+    hb |= 1u;
+    const uint np = min(h1.y, 64u);
+    for (uint i = 0u; i < np; i++) {
+        const uvec4 e = nbr_w[2 + 128 * 4 + int((ha + i) & (ns - 1u))];
+        if (e.y == 0u) return 0u;
+        if (e.x == ha && e.y == hb) return e.z;
+    }
+    return 0u;
+}
+
+/* The texel filter's neighbour word (terrain_shade.glsl op_nbr_setup):
+ * bits 0-1 the form (0 none, 1 a flat tile of a native textured face, 2 an
+ * HQ 2x2 quadrant of a native textured quad), 2-8 the HQ record id, 9-10
+ * the quadrant (flat: bit 9 the near half), 11-14 the face slot's
+ * continuation bits for the drawn form and half (quadrant: the face's top,
+ * right, bottom, left edge continue the record in the same frame; flat:
+ * the tile's U min, U max, V min, V max side continues the tile), 15 a
+ * slot was found. nearh: the drawn LOD half is the near one; c: the face's
+ * world corners. */
+uint nbr_word(uint f16, uint ff, bool hqv, bool cellv, bool quad, bool lp, uint mat0, int subq, bool nearh,
+              ivec3 c[4])
+{
+    if (lp || cellv || (ff & FF_BORROWED) != 0u || (mat0 & (1u << 23)) == 0u || (f16 & 0x1000u) == 0u)
+        return 0u;
+    uint w;
+    if (hqv) {
+        if (!quad) return 0u;
+        w = 2u | (((f16 >> 5) & 0x7Fu) << 2) | (uint(subq) << 9);
+    } else {
+        w = 1u | (nearh ? 1u << 9 : 0u);
+    }
+    const uint fw = nbr_face(c);
+    if (fw == 0u) return w;
+    const uint sh = nearh ? 4u : 0u;
+    const uint edges = hqv ? (fw >> 8) & 15u : (fw >> sh) & 15u;
+    return w | (edges << 11) | (1u << 15);
+}
+#endif
+
 void kill_vert() {
 #ifdef TERRAIN_READBACK
     gl_Position = vec4(-2.0, -2.0, 0.5, 1.0);   /* a point outside the view: no pixel */
@@ -1335,12 +1469,20 @@ void kill_vert() {
 #else
     gl_Position = vec4(0.0, 0.0, 0.0, 1.0);   /* degenerate: no raster */
 #endif
-    vUV = vec2(0.0); vColor = vec4(0.0); vMat = uvec4(0u);
+#ifdef TERRAIN_OUT_KEY
+    vUV = vec2(0.0); vColor = vec4(0.0);
+#endif
+    vMat = uvec4(0u);
+#ifdef TERRAIN_OUT_KEY
     vKoff = 0.0; vKcls = OP_KEY_CLASS_NONE; vQ = 1.0;
     vKfl = vec2(0.0); vKc0 = uvec4(0u); vKc1 = uvec4(0u);
+#endif
+#ifdef TERRAIN_OUT_FOLD
     vKd = vec3(0.0); vKn0 = vec4(0.0); vKn1 = vec4(0.0); vKn2 = vec4(0.0);
+#endif
+#ifdef TERRAIN_OUT_SHADE
     vRim = 0u;
-    vTexBlock = 0u;
+#endif
 #ifdef TERRAIN_READBACK
     if (pc.pad0 == 2) rb_store();   /* a killed vertex's reads are recorded too */
 #endif
@@ -1633,6 +1775,9 @@ uint coltab_col(uint slot, int arr, uint idx)
 bool  ringOn = false;
 bool  ringBad = false;
 ivec3 ringP0, ringP1, ringP2, ringP3;
+#if defined(TERRAIN_RINGV) && defined(TERRAIN_OUT_SHADE)
+bool ring_face() { return ringOn; }
+#endif
 /* The two sign-extended int16 halves of a ring word, low first. */
 ivec2 ring_s16x2(uint w) {
     return ivec2(bitfieldExtract(int(w), 0, 16), bitfieldExtract(int(w), 16, 16));
@@ -2215,7 +2360,9 @@ void rb_store() {
 
 void main()
 {
+#ifdef TERRAIN_OUT_SHADE
     vRim = 0u;
+#endif
 #ifdef TERRAIN_CELLS
     if (!DRAWS_BEFORE_FETCH(inCellCB.z) || !cells_fetch()) { kill_vert(); return; }
 #else
@@ -2771,7 +2918,9 @@ void main()
             rimv = rim_classified(sa, sb, sc, ta.z, tb.z, tc2.z);
         }
         if (rimv == 1) { kill_vert(); return; }
+#ifdef TERRAIN_OUT_SHADE
         vRim = rimv >= 2 ? uint(rimv - 1) : 0u;
+#endif
     }
 #endif
 
@@ -2814,6 +2963,7 @@ void main()
         uv = mix(tj_rec_uv(r, tjR[tjP], nh, sbase), tj_rec_uv(r, tjR[tjQ], nh, sbase), float(tjT));
     }
 #endif
+#ifdef TERRAIN_OUT_SHADE
     /* HD-fold entry select: the bake stores one entry id per LOD half in
      * the clut words' upper 16 bits (0 = no replacement); the drawn half's
      * id ships to the fragment stage with the CONT-fog flags (ladder faces
@@ -2825,6 +2975,7 @@ void main()
             vHd = hid | ((ladderFace && !blendClear && !fogOff) ? 0x10000u : 0u)
                       | (((ff >> 10) & 1u) << 17);
     }
+#endif
     /* env UV-scroll: per-tile fractional V offset for THIS build. Flat
      * faces: the LQ dv (both LOD halves share one offset - the game writes
      * the same scroll byte into all four V slots); HQ sub-quads: the
@@ -2842,11 +2993,15 @@ void main()
              : hqv ? g.sdv[stile][(subq >> 1) + 1] : g.sdv[stile].x;
         uv.y += uvdv;
     }
-    /* The tile bound of the texel filter (terrain_shade.glsl ter_tex_block):
-     * a tile scrolls where the stage added a scroll base (the condition
-     * above sbase). */
-    vTexBlock = tex_block_word(mat0, uvBase, sbase,
-                               !lp && sacc != 0u && (ff & FF_BORROWED) == 0u, hqv, uvdv);
+#ifdef TERRAIN_OUT_SHADE
+    /* The tile bound of the texel filter (terrain_shade.glsl ter_tex_block),
+     * written under a filter or a census (TER_TEX_CARRIER) only: no nearest
+     * fragment stage reads it. A tile scrolls where the stage added a scroll
+     * base (the condition above sbase). */
+    if (TER_TEX_CARRIER)
+        vTexBlock = tex_block_word(mat0, uvBase, sbase,
+                                   !lp && sacc != 0u && (ff & FF_BORROWED) == 0u, hqv, uvdv);
+#endif
     bool blendOff = blendFar && !ladderFace;
     vMat = uvec4(mat0, (clut & 0x3Fu) * 16u | (((clut >> 6) & 0x1FFu) << 16),
                  (hpFog && !waterFar && (!blendFar || (blendOff && mblend == 1u))
@@ -3135,7 +3290,9 @@ void main()
                  sc = scr_of(outv[e2]);
             int rimv = rim_classified(sa, sb, sc, outv[e0].m.z, outv[e1].m.z, outv[e2].m.z);
             if (rimv == 1) { kill_vert(); return; }
+#ifdef TERRAIN_OUT_SHADE
             vRim = rimv >= 2 ? uint(rimv - 1) : 0u;
+#endif
         }
         cvx V = outv[self == 0 ? e0 : (self == 1 ? e1 : e2)];
         mo  = V.m;
@@ -3212,6 +3369,7 @@ void main()
     }
 #endif
 
+#ifdef TERRAIN_OUT_KEY   /* the readback forms draw no key pass (native_terrain_cache.c tc_rb_draw_entry) */
     /* ---- og OT key (feed koff mirror; ambient per face / per HQ sub-quad) ---- */
     precise float koff = 0.0;
     float kcls = OP_KEY_CLASS_NONE;
@@ -3298,18 +3456,48 @@ void main()
      * (psx_key_contest.glsl op_drain_record), which an untextured face
      * lacks. A folded quadrant's triangle also carries the face's corners
      * and its position D in the fold test's homogeneous screen space. */
+#ifdef TERRAIN_OUT_FOLD
     vKn0 = vec4(0.0); vKn1 = vec4(0.0); vKn2 = vec4(0.0);
+#endif
     if (koff > 0.25 && ktab.n > 0 && (mat0 & (1u << 23)) != 0u) {
         vKc0 = ktab.t0; vKc1 = ktab.t1;
         if (hqv && !is4) vKc0.x |= uint(subq) << 30;   /* the drawn quadrant */
+#ifdef TERRAIN_OUT_FOLD
         uint fw = subq < 2 ? vKc0.y : vKc0.z;           /* entry 2 + subq, bit 14 */
         if (hqv && !is4 && ((fw >> (uint(subq & 1) * 16u + 14u)) & 1u) != 0u) {
             vec3 cTL = fold_h(m0), cTR = fold_h(m1), cBL = fold_h(m3c), cBR = fold_h(m2);
             vKn0 = vec4(cTL, cTR.x); vKn1 = vec4(cTR.yz, cBL.xy); vKn2 = vec4(cBL.z, cBR);
         }
+#endif
     }
     else                           { vKc0 = uvec4(0u); vKc1 = uvec4(0u); }
+#ifdef TERRAIN_OUT_FOLD
     vec3 kd = vec3(sscr, 1.0) * float(mo.z);
+#endif
+
+#ifdef TERRAIN_OUT_SHADE
+    /* The texel filter's neighbour word (nbr_word), written under a filter
+     * or a census (TER_TEX_CARRIER) only: no nearest fragment stage reads
+     * it. */
+    if (TER_TEX_CARRIER)
+        vNbr = nbr_word(f16, ff, hqv, is4 || ist, quad, lp, mat0, subq, dbg_half == 1u,
+                        ivec3[4](wo + cc0, wo + cc1, wo + cc2, wo + cc3));
+#ifdef TERRAIN_TEX_CARRIER
+    /* Census stages only: bits 24-30 hold 7 bits of the fold of the face's
+     * corners (attr_word bits 14-20), which the neighbour census uses to
+     * tell two faces apart (terrain_shade.glsl op_nbr_census_word); bit 31
+     * marks the animated-vertex stage; a word of form 0 carries in bits
+     * 16-18 why nbr_word gave none: 1 a low-poly face, 2 a cell or
+     * sub-triangle record, 3 a borrowed face, 4 untextured, 5 no tile id, 6
+     * an HQ triangle (terrain_shade.glsl op_nbr_why_word). */
+    vNbr |= ((attr_word(slot, lp, hqv, is4, false) >> 14) & 0x7Fu) << 24;
+#ifdef TERRAIN_ANIM
+    vNbr |= 1u << 31;
+#endif
+    if ((vNbr & 3u) == 0u)
+        vNbr |= (lp ? 1u : (is4 || ist) ? 2u : (ff & FF_BORROWED) != 0u ? 3u : (mat0 & (1u << 23)) == 0u ? 4u
+                 : (f16 & 0x1000u) == 0u ? 5u : 6u) << 16;
+#endif
 
     /* Debug tint mode 7 (face attribution): bits 8-29 of vRim carry this
      * face's identity word (attr_word) for terrain_shade.glsl's ter_attr. */
@@ -3333,6 +3521,7 @@ void main()
             vRim = (vRim & 0xFFu) | (cw << 8);
         }
     }
+#endif
 
     /* ---- KEY pass: the flat og key's face (terrain_key.vert mirror) ----
      * terrain_key.vert receives the key K as view-Z from the CPU feed; the
@@ -3362,9 +3551,12 @@ void main()
         vColor = vec4(1.0 / max(fvz, 1.0), 0.0, 0.0, 1.0);
         /* p interpolates as the UV does (psx_key_contest.glsl). */
         vKfl = mfl / wq;
+#ifdef TERRAIN_OUT_FOLD
         vKd  = kd / wq;
+#endif
         return;
     }
+#endif
 
 #ifndef TERRAIN_NEAR
     /* ---- colour: GTE-exact DPCS fog (flat HP); baked raw otherwise. The
@@ -3436,11 +3628,15 @@ void main()
     const bool depthRev = pc.depth_rev != 0;
 #endif
     gl_Position = op_scene_clip(clip_of(sscr), vzo, AFFINE_UV, depthRev);
+#ifdef TERRAIN_OUT_KEY
     vUV    = uv * q;
     vColor = col * q;
     vQ     = q;
     vKfl = mfl * q;      /* p interpolates as the UV does (psx_key_contest.glsl) */
+#endif
+#ifdef TERRAIN_OUT_FOLD
     vKd  = kd * q;
+#endif
 #ifdef TERRAIN_READBACK
     rb_emit(rbk, slot);
 #endif

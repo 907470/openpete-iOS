@@ -81,7 +81,6 @@ libbsd (`usr/lib/libbsd.so.0`)	appimage	lib:libbsd	-	-
 libmd (`usr/lib/libmd.so.0`)	appimage	lib:libmd	-	-
 AppImage type-2 runtime	appimage	packaging/licences/appimage-runtime.txt	appimage-runtime.txt	-
 third_party/cubeb	none	third_party/cubeb/LICENSE	-	third_party/cubeb
-third_party/duckstation	none	third_party/duckstation/LICENSE	-	third_party/duckstation
 third_party/psxrecomp/recompiler/lib/toml11	none	third_party/psxrecomp/recompiler/lib/toml11/LICENSE	-	third_party/psxrecomp/recompiler/lib/toml11
 third_party/psxrecomp/recompiler/lib/ELFIO	none	third_party/psxrecomp/recompiler/lib/ELFIO/LICENSE.txt	-	third_party/psxrecomp/recompiler/lib/ELFIO
 third_party/SDL/src/hidapi	none	third_party/SDL/src/hidapi/LICENSE.txt	hidapi's statement of its three licence options; the BSD option ships as SDL-hidapi.txt	third_party/SDL/src/hidapi
@@ -90,4 +89,3 @@ third_party/SDL/src/hidapi	none	third_party/SDL/src/hidapi/LICENSE-orig.txt	the 
 third_party/SDL/test	none	third_party/SDL/test/COPYING	SDL_TEST is off; the test programs are not compiled	third_party/SDL/test
 third_party/SDL/test	none	third_party/SDL/test/LICENSE.txt	SDL_TEST is off; the test programs are not compiled	third_party/SDL/test
 third_party/imgui/examples	none	third_party/imgui/examples/libs/glfw/COPYING.txt	the examples and their GLFW copy are not compiled	third_party/imgui/examples
-third_party/duckstation-patches	none	-	openpete's series: its own files (MIT, the root LICENSE) and lines it inserts into upstream DuckStation files; it carries no upstream text	third_party/duckstation-patches

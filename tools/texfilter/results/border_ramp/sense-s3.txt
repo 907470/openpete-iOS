@@ -1,0 +1,114 @@
+cellsA face-otherRec total 12112
+    ('diag|min', 'na')                    3816  31.51%
+    ('max|min', 'par')                    2058  16.99%
+    ('min|min', 'par')                    1868  15.42%
+    ('min|min', 'anti')                   1426  11.77%
+    ('max|min', 'anti')                    944   7.79%
+    ('diag|max', 'na')                     896   7.40%
+    ('diag|diag', 'na')                    884   7.30%
+    ('max|max', 'par')                     140   1.16%
+    ('max|max', 'anti')                     80   0.66%
+cellsA face-sameRecOtherOri total 78448
+    ('diag|min', 'na')                   38498  49.07%
+    ('min|min', 'par')                   15938  20.32%
+    ('diag|diag', 'na')                  10820  13.79%
+    ('min|min', 'anti')                   7084   9.03%
+    ('diag|max', 'na')                    4414   5.63%
+    ('max|max', 'par')                     976   1.24%
+    ('max|min', 'anti')                    526   0.67%
+    ('max|min', 'par')                     104   0.13%
+    ('max|max', 'anti')                     88   0.11%
+cellsA face-sameRecSameOri total 2616
+    ('max|min', 'par')                    2502  95.64%
+    ('min|min', 'par')                     110   4.20%
+    ('min|min', 'anti')                      4   0.15%
+cellsA tri4-sub-xtile total 177160
+    ('max|min', 'par')                  174946  98.75%
+    ('max|max', 'par')                    1742   0.98%
+    ('max|max', 'anti')                    260   0.15%
+    ('max|min', 'anti')                    176   0.10%
+    ('min|min', 'par')                      36   0.02%
+far face-otherRec total 208301
+    ('max|min', 'par')                  112017  53.78%
+    ('max|min', 'anti')                  29004  13.92%
+    ('min|min', 'par')                   16539   7.94%
+    ('min|min', 'anti')                  15373   7.38%
+    ('max|max', 'par')                   13266   6.37%
+    ('max|max', 'anti')                  11620   5.58%
+    ('diag|min', 'na')                    6163   2.96%
+    ('diag|max', 'na')                    4098   1.97%
+    ('diag|diag', 'na')                    221   0.11%
+far face-sameRecOtherOri total 93262
+    ('diag|min', 'na')                   21044  22.56%
+    ('min|min', 'par')                   19195  20.58%
+    ('max|min', 'anti')                  15335  16.44%
+    ('min|min', 'anti')                  12342  13.23%
+    ('max|max', 'par')                    8518   9.13%
+    ('max|max', 'anti')                   6736   7.22%
+    ('diag|max', 'na')                    6074   6.51%
+    ('diag|diag', 'na')                   2705   2.90%
+    ('max|min', 'par')                    1313   1.41%
+far face-sameRecSameOri total 214278
+    ('max|min', 'par')                  214278 100.00%
+near2 face-otherRec total 416602
+    ('max|min', 'par')                  221841  53.25%
+    ('max|min', 'anti')                  59504  14.28%
+    ('min|min', 'par')                   34172   8.20%
+    ('min|min', 'anti')                  31215   7.49%
+    ('max|max', 'par')                   25974   6.23%
+    ('max|max', 'anti')                  22932   5.50%
+    ('diag|min', 'na')                   12409   2.98%
+    ('diag|max', 'na')                    8113   1.95%
+    ('diag|diag', 'na')                    442   0.11%
+near2 face-sameRecOtherOri total 186524
+    ('diag|min', 'na')                   42228  22.64%
+    ('min|min', 'par')                   38890  20.85%
+    ('max|min', 'anti')                  30515  16.36%
+    ('min|min', 'anti')                  24601  13.19%
+    ('max|max', 'par')                   16926   9.07%
+    ('max|max', 'anti')                  13292   7.13%
+    ('diag|max', 'na')                   12008   6.44%
+    ('diag|diag', 'na')                   5410   2.90%
+    ('max|min', 'par')                    2654   1.42%
+near2 face-sameRecSameOri total 428556
+    ('max|min', 'par')                  419556  97.90%
+    ('min|min', 'par')                    7935   1.85%
+    ('min|min', 'anti')                    672   0.16%
+    ('max|max', 'par')                     253   0.06%
+    ('max|min', 'anti')                    119   0.03%
+    ('max|max', 'anti')                     21   0.00%
+near2 quadrant total 945036
+    ('max|min', 'par')                  930122  98.42%
+    ('max|max', 'par')                   11295   1.20%
+    ('max|min', 'anti')                   1603   0.17%
+    ('max|max', 'anti')                   1088   0.12%
+    ('min|min', 'par')                     822   0.09%
+    ('min|min', 'anti')                    106   0.01%
+near2 tri2-sub-xtile total 88580
+    ('max|min', 'par')                   87473  98.75%
+    ('max|max', 'par')                     871   0.98%
+    ('max|max', 'anti')                    130   0.15%
+    ('max|min', 'anti')                     88   0.10%
+    ('min|min', 'par')                      18   0.02%
+nearLQ face-otherRec total 208301
+    ('max|min', 'par')                  112017  53.78%
+    ('max|min', 'anti')                  29004  13.92%
+    ('min|min', 'par')                   16539   7.94%
+    ('min|min', 'anti')                  15373   7.38%
+    ('max|max', 'par')                   13266   6.37%
+    ('max|max', 'anti')                  11620   5.58%
+    ('diag|min', 'na')                    6163   2.96%
+    ('diag|max', 'na')                    4098   1.97%
+    ('diag|diag', 'na')                    221   0.11%
+nearLQ face-sameRecOtherOri total 93262
+    ('diag|min', 'na')                   21044  22.56%
+    ('min|min', 'par')                   19195  20.58%
+    ('max|min', 'anti')                  15335  16.44%
+    ('min|min', 'anti')                  12342  13.23%
+    ('max|max', 'par')                    8518   9.13%
+    ('max|max', 'anti')                   6736   7.22%
+    ('diag|max', 'na')                    6074   6.51%
+    ('diag|diag', 'na')                   2705   2.90%
+    ('max|min', 'par')                    1313   1.41%
+nearLQ face-sameRecSameOri total 214278
+    ('max|min', 'par')                  214278 100.00%

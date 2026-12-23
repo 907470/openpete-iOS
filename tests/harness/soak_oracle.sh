@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests/harness/soak_oracle.sh - one random-input soak session compared
-# record by record against DuckStation on the clock row.
+# record by record against the reference emulator on the clock row.
 #
 # A session is (game, level, seed): the level's save fixture, which the
 # title's load enters, and a soak movie with the title-load prefix
@@ -20,7 +20,7 @@
 #             recipe.conf: FRAMES the anchor entries less 50, and the root
 #             counter 2 recorder when the recording entered the game's
 #             counter read (the template names it).
-#          4. The capture: scripts/capture_psx_oracle_ds.sh on recipe.conf;
+#          4. The capture: scripts/capture_reference_trace.sh on recipe.conf;
 #             the card the reference booted must equal the fixture.
 #   check  check_psx_oracle.sh on the stored recipe, clock row
 #          (OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1), with
@@ -45,12 +45,12 @@
 #   span`, `#` comments), one run each; the exit is the worst of the rows'
 #   (1, then 2, 3, 64, 0).
 # Env: OPENPETE_BIN (default build/linux-release/openpete),
-#   OPENPETE_DS_DIR (DuckStation checkout, default third_party/duckstation),
+#   OPENPETE_REFERENCE_DIR (the reference checkout, default third_party/reference),
 #   OPENPETE_SOAK_ORACLE_DIR (default tests/golden/<game>/soak): the session
 #   is <dir>/<level>-s<seed>/, generated, never committed.
 # Exit: 0 PASS (bless: blessed); 2 divergence or a refused session (bless:
 #   the recording left for another level, or the reference booted another
-#   card); 3 VACUOUS; 64 SKIP (binary, disc, DuckStation or a blessed
+#   card); 3 VACUOUS; 64 SKIP (binary, disc, reference build or a blessed
 #   session missing); 1 a step failed.
 set -uo pipefail
 export OPENPETE_VIBRATION=0
@@ -98,7 +98,7 @@ if [[ $ALL -eq 1 ]]; then
 fi
 [[ -n "$LEVEL_ARG" ]] || { echo "[soak-oracle] --level or --all required" >&2; exit 64; }
 BIN="${OPENPETE_BIN:-build/linux-release/openpete}"
-DS_DIR="${OPENPETE_DS_DIR:-third_party/duckstation}"
+REF_DIR="${OPENPETE_REFERENCE_DIR:-third_party/reference}"
 ROOT="${OPENPETE_SOAK_ORACLE_DIR:-tests/golden/$GAME/soak}"
 [[ -x "$BIN" ]] || { echo "[soak-oracle] SKIP: binary missing: $BIN" >&2; exit 64; }
 [[ -f "$DISC" ]] || { echo "[soak-oracle] SKIP: disc missing: $DISC" >&2; exit 64; }
@@ -190,10 +190,10 @@ PYEOF
         "games/$GAME/oracle-soak.conf.in" > "$D/recipe.conf"
     # 4. The capture.
     local t1=$SECONDS
-    OPENPETE_DS_DIR="$DS_DIR" scripts/capture_psx_oracle_ds.sh --game "$GAME" --recipe "$D/recipe.conf" \
+    OPENPETE_REFERENCE_DIR="$REF_DIR" scripts/capture_reference_trace.sh --game "$GAME" --recipe "$D/recipe.conf" \
         > "$D/capture.log" 2>&1
     rc=$?
-    grep -E '^\[capture-ds\] (bk2|FAIL|recorded [0-9]+ root)' "$D/capture.log" | sed "s/^\[capture-ds\]/[soak-oracle] $TAG: reference:/"
+    grep -E '^\[capture-ref\] (bk2|FAIL|recorded [0-9]+ root)' "$D/capture.log" | sed "s/^\[capture-ref\]/[soak-oracle] $TAG: reference:/"
     [[ $rc -eq 0 && -s "$D/trace.bin" ]] || {
         echo "[soak-oracle] $TAG: capture failed (rc=$rc); see $D/capture.log" >&2; return 1; }
     cmp -s "$D/trace.bin.card1.mcd" "$D/fixture.mcr" || {

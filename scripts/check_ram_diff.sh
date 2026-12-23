@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/check_ram_diff.sh - whole-RAM diff, DuckStation vs openpete, at a
+# scripts/check_ram_diff.sh - whole-RAM diff, reference vs openpete, at a
 # translated function's entry.
 #
 # Usage:
@@ -9,14 +9,14 @@
 # Everything after `--` is passed to the openpete run only (a presentation
 # flag under census, e.g. `-- --renderer vk`); the reference run is stock.
 #
-# Runs the DuckStation regtest module on the game's disc with
+# Runs the reference test binary on the game's disc with
 # -dump-ram-at-anchor and openpete with --halt-at-pc (under the golden's
 # schedule when the golden exists, so a post-load hit is aligned), then
 # classifies every
 # differing range with tools/ram_diff.py against
 # games/<game>/manifest/ram_diff_expect.toml. The anchor must be an entry in
 # the game's generated dispatch table, and its entry block must not be a
-# loop head (DuckStation counts per execution of the instruction, openpete
+# loop head (the reference emulator counts per execution of the instruction, openpete
 # per call).
 #
 # Exit 0 PASS, 2 an unexpected range, a populated mirror that differs, a
@@ -30,7 +30,7 @@ ROOT="$(pwd)"
 source scripts/lib/scratch_cards.sh
 # A signal to this script stops the processes it started (op_own_run).
 source scripts/lib/own_children.sh
-# DuckStation's GL runs on llvmpipe.
+# The reference's GL runs on llvmpipe.
 # shellcheck source=scripts/lib/swrender.sh
 source scripts/lib/swrender.sh
 sw_render_env
@@ -58,9 +58,9 @@ GDIR="$ROOT/games/$GAME"
 EXPECT="$GDIR/manifest/ram_diff_expect.toml"
 [[ -f "$EXPECT" ]] || { echo "[ram-diff] SKIP: no $EXPECT" >&2; exit 64; }
 BIN="$ROOT/build/linux-release/openpete"
-DS_BIN="$ROOT/third_party/duckstation/build-regtest/bin/duckstation-regtest"
+REF_BIN="$ROOT/third_party/reference/build/bin/reference-test"
 [[ -x "$BIN" ]]    || { echo "[ram-diff] SKIP: binary missing: $BIN" >&2; exit 64; }
-[[ -x "$DS_BIN" ]] || { echo "[ram-diff] SKIP: module missing: $DS_BIN (scripts/setup_duckstation.sh)" >&2; exit 64; }
+[[ -x "$REF_BIN" ]] || { echo "[ram-diff] SKIP: module missing: $REF_BIN (scripts/setup_reference.sh)" >&2; exit 64; }
 
 # Expectation file fields the run needs: disc id, card, anchors, run args.
 read_toml() { python3 - "$EXPECT" "$1" <<'PY'
@@ -150,8 +150,8 @@ mkdir -p "$WORK"
 REF="$WORK/ref.bin"; OP="$WORK/op.bin"; OPLOG="$WORK/op.log"; DSLOG="$WORK/ds.log"
 rm -f "$REF" "$OP" "$OPLOG" "$DSLOG" "$WORK/throwaway.psxtrace"
 
-DS_CARD=()
-[[ "$CARD" == "none" ]] && DS_CARD=(-card1 none)
+REF_CARD=()
+[[ "$CARD" == "none" ]] && REF_CARD=(-card1 none)
 OP_CARD=()
 [[ "$CARD" == "none" ]] && OP_CARD=(--no-card)
 
@@ -167,7 +167,7 @@ python3 "$ROOT/tools/gen_state_regions.py" --manifest "$REGIONS_TOML" --out-flat
 echo "[ram-diff] $GAME anchor=$ANCHOR pc=$PC hit=$HIT ref-hit=$REF_HIT card=${CARD:-nonpersistent}"
 ulimit -c 0
 # The module aborts on exit after a capture; its exit status is not the verdict.
-sh -c '"$@" >/dev/null 2>&1; exit 0' _ "$DS_BIN" \
+sh -c '"$@" >/dev/null 2>&1; exit 0' _ "$REF_BIN" \
     -frames 20000 \
     -psxtrace "$WORK/throwaway.psxtrace" \
     -psxtrace-anchor-pc "$PC" \
@@ -175,10 +175,10 @@ sh -c '"$@" >/dev/null 2>&1; exit 0' _ "$DS_BIN" \
     -psxtrace-frames 1 \
     -psxtrace-regions "$WORK/regions.flat" \
     -dump-ram-at-anchor "$REF" \
-    "${DS_CARD[@]}" \
+    "${REF_CARD[@]}" \
     -console \
     "$DISC" &
-DS_PID=$!
+REF_PID=$!
 
 set +e
 OPENPETE_VIBRATION=0 op_own_run timeout -k 10 900 "$BIN" --headless --no-config --mods "" --mute 1 --vibration 0 \
@@ -187,7 +187,7 @@ OPENPETE_VIBRATION=0 op_own_run timeout -k 10 900 "$BIN" --headless --no-config 
     "${SCHED[@]}" "${EXTRA_ARGS[@]}" \
     --frame-limit 200000 > "$OPLOG" 2>&1
 OP_RC=$?
-wait "$DS_PID"
+wait "$REF_PID"
 set -e
 
 [[ -s "$REF" ]] || { echo "[ram-diff] FAIL: reference dump not produced (anchor never hit?)" >&2; exit 2; }

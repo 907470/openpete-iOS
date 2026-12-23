@@ -702,10 +702,11 @@ static int override_cb(int voice, unsigned int addr, int stock_samples,
         const char* v = op_envrow_get("OPENPETE_SFXPACK_LOG");
         s_log = (v && *v && *v != '0') ? 1 : 0;
     }
-    if (entry_count() == 0) return 0;
     /* Late asset roots (a mod enabled mid-session) become sources here,
-     * the way the texture pack does it. */
+     * the way the texture pack does it, before the empty-table exit: such a
+     * root can hold the first sound file. */
     if (openpete_mods_asset_root_count() > s_seen_roots) { rescan(); worker_kick(); }
+    if (entry_count() == 0) return 0;
     const sp_ident* id = ident_lookup(addr);
     if (!openpete_speculative && id) s_census.resolved++;
     int base_pitch = s_pitch_reader ? s_pitch_reader(voice) : 0;

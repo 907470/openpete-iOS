@@ -2,7 +2,7 @@
 """stick_response_measure.py - measure the oracle reference's live stick response.
 
 Regenerates tests/unit/data/stick-response/console.runs, the byte the
-reference emulator's live input path (regtest -bk2-phys, the path
+reference emulator's live input path (reference -bk2-phys, the path
 tests/harness/check_livepad.sh compares against) gives the game for every
 SDL axis value, on every stick axis, at its default settings.
 
@@ -25,7 +25,7 @@ every poll against the power-on rule the header states.
 
 usage (from the repo root):
   tools/stick_response_measure.py WORKDIR [--out PATH] [--jobs N]
-Needs the patched DuckStation test binary (scripts/setup_duckstation.sh) and
+Needs the reference test binary (scripts/setup_reference.sh) and
 the Spyro 1 disc build. About 15 minutes at two jobs.
 """
 
@@ -102,7 +102,7 @@ def capture(work: str, name: str, vbls: int) -> str:
     words = out + ".words"
     if os.path.exists(words):
         os.remove(words)
-    cmd = ["scripts/capture_psx_oracle_ds.sh", "--game", "spyro-1", "--recipe", recipe, "--out", out,
+    cmd = ["scripts/capture_reference_trace.sh", "--game", "spyro-1", "--recipe", recipe, "--out", out,
            "--frames", str(vbls * 8), "--max-runtime-frames", str(vbls), "--no-card",
            "--bk2", os.path.join(work, name + ".bk2"), "--bk2-phys", "--words", PAD_BUFFER + ":2"]
     with open(os.path.join(work, name + ".log"), "w") as log:
@@ -228,7 +228,7 @@ def main() -> int:
     os.makedirs(a.work, exist_ok=True)
     with open(os.path.join(a.work, "recipe.conf"), "w") as f:
         f.write(RECIPE.format(pc=PAD_COPY_PC))
-    head = open(os.path.join(REPO, "third_party/duckstation-patches/applied-head.txt")).read().strip()
+    head = open(os.path.join(REPO, "tests/harness/reference-head.txt")).read().strip()
 
     def one(kind: str) -> dict[str, list[int]]:
         n = sweep_movie(os.path.join(a.work, kind + ".bk2"), kind)
@@ -253,9 +253,9 @@ def main() -> int:
             "# --stick-response console: the oracle reference's live stick response, a\n"
             "# measurement, not a derivation; it is not a measurement of a DualShock.\n"
             "# For every SDL axis value (-32768..32767) the byte the game read from the port 1\n"
-            "# analog pad when the reference test binary (third_party/duckstation-patches,\n"
-            f"# applied head {head}) delivered the value through its live\n"
-            "# input path (regtest -bk2-phys) at its default settings, on every stick axis.\n"
+            "# analog pad when the reference test binary (build\n"
+            f"# {head}) delivered the value through its live\n"
+            "# input path (reference -bk2-phys) at its default settings, on every stick axis.\n"
             "# Taken by tools/stick_response_measure.py: four sweeps (ascending, axes paired\n"
             "# with the mirrored value, descending, each value followed by the centre), 65536\n"
             "# values on each of four axes per sweep, every axis and sweep the same table.\n"

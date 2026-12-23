@@ -6,9 +6,9 @@
 # B(33h) lseek, B(34h) read, B(35h) write and B(36h) close on the bu device,
 # with _bu_init (A(70h)) loading the directory inside the call.
 #
-# Fixture: tests/golden/spyro-3/card-v6-blank.mcd, the card the DuckStation
+# Fixture: tests/golden/spyro-3/card-v6-blank.mcd, the card the reference emulator
 # fork formats, exported before the first frame by
-#   scripts/capture_psx_oracle_ds.sh --game spyro-3 \
+#   scripts/capture_reference_trace.sh --game spyro-3 \
 #       --recipe games/spyro-3/oracle-card.conf
 # (generated, never committed; a blank formatted card, so both games use
 # it). Each row copies it to a scratch card under its own output directory
@@ -36,9 +36,9 @@
 #         are read. Engagement: bu calls (B(32h)-B(36h)) seen; 0 is
 #         VACUOUS.
 #   save-ref  The save row's movie on both sides: openpete against the
-#         DuckStation fork's capture along it (games/spyro-2/oracle-card-save.conf,
+#         the reference's capture along it (games/spyro-2/oracle-card-save.conf,
 #         consume-keyed, the fork one VBL early). The capture is generated on
-#         the first run (needs scripts/setup_duckstation.sh).
+#         the first run (needs scripts/setup_reference.sh).
 #         Instrument: the oracle's per-tick region compare over the capture's
 #         records (tests/harness/check_psx_oracle.sh, every record compared),
 #         the card image each side left after the last record, and the card
@@ -184,7 +184,7 @@ done
 
 FIXTURE="tests/golden/spyro-3/card-v6-blank.mcd"
 [[ "$(stat -L -c %s "$FIXTURE" 2>/dev/null || echo 0)" == 131072 ]] ||
-    { echo "card-boot: SKIP (no card fixture $FIXTURE; scripts/capture_psx_oracle_ds.sh --game spyro-3 --recipe games/spyro-3/oracle-card.conf writes it)"; exit 64; }
+    { echo "card-boot: SKIP (no card fixture $FIXTURE; scripts/capture_reference_trace.sh --game spyro-3 --recipe games/spyro-3/oracle-card.conf writes it)"; exit 64; }
 
 # row_boot: the Spyro 3 title's card probe. Prints the verdict line; returns 0, 1 or 64.
 row_boot() {
@@ -317,7 +317,7 @@ row_save_ref() {
         OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 "${clock_env[@]}" \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
-    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and DuckStation not built; see $OUT/$ROW.out)"; return 64; }
+    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
     python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$ROW" "$GAME" "$SAVE_NAME" "$SAVE_SECTORS" <<'PY'
@@ -384,7 +384,7 @@ row_format_ref() {
         OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 "${clock_env[@]}" \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
-    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and DuckStation not built; see $OUT/$ROW.out)"; return 64; }
+    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
     python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$ROW" "$GAME" "$CLOCK" <<'PY'
@@ -457,7 +457,7 @@ row_full_save_ref() {
         OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1 \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
-    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and DuckStation not built; see $OUT/$ROW.out)"; return 64; }
+    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
     python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$CARD1_FIXTURE" "$rc" "$ROW" "$GAME" <<'PY'
@@ -541,7 +541,7 @@ row_load_ref() {
         OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 "${clock_env[@]}" \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
-    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and DuckStation not built; see $OUT/$ROW.out)"; return 64; }
+    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_FIXTURE" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
     python3 - "$LOG" "$CW" "$CARD" "$CARD1_FIXTURE" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$GAME" "$SAVE_NAME" "$ROW" <<'PY'

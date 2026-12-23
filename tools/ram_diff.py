@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Whole-RAM diff between a DuckStation dump and an openpete dump taken at the
+"""Whole-RAM diff between a reference dump and an openpete dump taken at the
 same anchor, classified by the game's expectation file.
 
 Every differing byte is classified on its own, then bytes of one class at
@@ -127,7 +127,7 @@ def cd_reads_in_flight(loads_path, hit):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--ref", required=True, help="reference (DuckStation) 2 MB dump")
+    ap.add_argument("--ref", required=True, help="reference 2 MB dump")
     ap.add_argument("--op", required=True, help="openpete 2 MB dump")
     ap.add_argument("--expect", required=True, help="games/<game>/manifest/ram_diff_expect.toml")
     ap.add_argument("--anchor", required=True,

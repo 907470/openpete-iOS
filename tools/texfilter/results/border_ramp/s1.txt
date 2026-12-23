@@ -1,0 +1,25 @@
+cells   cell32                 n=  2690304 s30=11.68 s31=10.16 iM_A= 9.69 iM_B=10.18 iM_max=12.91 intA=10.21 intB=10.10
+cells   cell32-xquad           n=  1343292 s30=11.44 s31= 9.75 iM_A= 9.77 iM_B= 9.82 iM_max=12.68 intA=10.06 intB= 9.92
+cells   face-otherRec          n=   145948 s30=19.84 s31=17.78 iM_A=13.61 iM_B=13.47 iM_max=17.12 intA=10.12 intB=10.60
+cells   face-sameRecOtherOri   n=    53196 s30=22.43 s31=22.38 iM_A=15.01 iM_B=14.93 iM_max=18.76 intA=12.78 intB=13.04
+cells   face-sameRecSameOri    n=   832784 s30=12.89 s31=12.67 iM_A=10.16 iM_B=10.64 iM_max=13.27 intA=10.52 intB=10.17
+cells   tri4-sub-xtile         n=   952320 s30=14.08 s31=12.75 iM_A=11.94 iM_B=12.26 iM_max=15.69 intA=13.12 intB=12.86
+cellsA  cell32                 n=  2690304 s30=11.68 s31=10.16 iM_A= 9.69 iM_B=10.18 iM_max=12.91 intA=10.21 intB=10.10
+cellsA  cell32-xquad           n=  1343292 s30=11.44 s31= 9.75 iM_A= 9.77 iM_B= 9.82 iM_max=12.68 intA=10.06 intB= 9.92
+cellsA  cellQ                  n= 37782000 s30=11.05 s31= 8.17 iM_A= 9.07 iM_B= 9.21 iM_max=12.15 intA= 7.99 intB= 8.10
+cellsA  cellQ-xquad            n= 18642810 s30=11.12 s31= 8.45 iM_A= 8.99 iM_B= 9.34 iM_max=12.10 intA= 7.84 intB= 8.22
+cellsA  face-otherRec          n=  5194024 s30=27.91 s31=27.33 iM_A=17.08 iM_B=17.94 iM_max=22.01 intA=10.12 intB=10.91
+cellsA  face-sameRecOtherOri   n=   646926 s30=18.34 s31=18.76 iM_A=11.82 iM_B=12.01 iM_max=15.19 intA= 8.56 intB= 9.56
+cellsA  face-sameRecSameOri    n=  9844664 s30=12.26 s31=11.28 iM_A= 9.16 iM_B= 9.38 iM_max=12.06 intA= 7.93 intB= 8.59
+cellsA  tri4-sub-xtile         n=  6307080 s30=11.90 s31= 9.31 iM_A= 9.73 iM_B=10.06 iM_max=13.06 intA= 8.98 intB= 9.19
+far     face-otherRec          n=  2588407 s30=27.12 s31=26.24 iM_A=17.47 iM_B=17.60 iM_max=22.45 intA=10.03 intB=11.13
+far     face-sameRecOtherOri   n=   319486 s30=15.60 s31=15.98 iM_A=10.69 iM_B=10.49 iM_max=13.71 intA= 7.56 intB= 9.21
+far     face-sameRecSameOri    n=  4928380 s30=11.03 s31= 9.59 iM_A= 8.75 iM_B= 9.10 iM_max=11.88 intA= 7.23 intB= 8.32
+near2   face-otherRec          n=  5151332 s30=27.98 s31=27.41 iM_A=17.12 iM_B=17.97 iM_max=22.05 intA=10.11 intB=10.91
+near2   face-sameRecOtherOri   n=   640119 s30=18.07 s31=18.46 iM_A=11.60 iM_B=11.77 iM_max=14.91 intA= 8.24 intB= 9.28
+near2   face-sameRecSameOri    n=  9728668 s30=12.16 s31=11.09 iM_A= 9.07 iM_B= 9.29 iM_max=11.96 intA= 7.73 intB= 8.45
+near2   quadrant               n= 19935883 s30=11.10 s31= 8.43 iM_A= 8.98 iM_B= 9.33 iM_max=12.08 intA= 7.90 intB= 8.22
+near2   tri2-sub-xtile         n=  1988836 s30=11.18 s31= 8.38 iM_A= 9.10 iM_B= 9.16 iM_max=11.98 intA= 8.11 intB= 8.28
+nearLQ  face-otherRec          n=  2588407 s30=27.12 s31=26.24 iM_A=17.47 iM_B=17.60 iM_max=22.45 intA=10.03 intB=11.13
+nearLQ  face-sameRecOtherOri   n=   319486 s30=15.60 s31=15.98 iM_A=10.69 iM_B=10.49 iM_max=13.71 intA= 7.56 intB= 9.21
+nearLQ  face-sameRecSameOri    n=  4928380 s30=11.03 s31= 9.59 iM_A= 8.75 iM_B= 9.10 iM_max=11.88 intA= 7.23 intB= 8.32

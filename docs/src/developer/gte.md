@@ -165,7 +165,7 @@ instrument and the hash read it.
 
 The oracle capture writes `<trace>.gte` beside the golden; the recorder,
 the read view and the gate wiring are described in
-[DuckStation oracle](duckstation-oracle.md#gte-hash-row).
+[PSX oracle](psx-oracle.md#gte-hash-row).
 `check_psx_oracle.sh` exports `OPENPETE_GTE_HASH=1` when the sidecar
 exists; `gte_execute` then passes the pre- and post-command files to
 `openpete_gte_hash_op`, which folds the instruction word
@@ -202,7 +202,7 @@ the negative control, which must report `first_mismatch=REC`;
 `OPENPETE_GTE_HASH_DUMP=LO-HI:PATH` writes full rows for those records.
 
 Reading a `gtedump-diff`: capture the reference's rows with
-`scripts/capture_psx_oracle_ds.sh --out <scratch> --frames <REC+2>
+`scripts/capture_reference_trace.sh --out <scratch> --frames <REC+2>
 --gte-dump REC-REC`, openpete's with `OPENPETE_GTE_HASH_DUMP=REC-REC:PATH`
 on the gate's run line, then run `python3 -m tools.psxtrace_format
 gtedump-diff REF OP`. Both files hold 532-byte rows `{rec, pc, instr,

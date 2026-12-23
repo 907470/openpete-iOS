@@ -911,6 +911,7 @@ struct rhi_device {
     VkDescriptorSetLayout ubo1_set_layout;            /* one dynamic binding    */
     VkDescriptorSetLayout ssbo1_set_layout;           /* one dynamic storage binding */
     VkDescriptorSetLayout texssbo_set_layout;         /* sampler at 0 + dynamic storage at 1 */
+    VkDescriptorSetLayout texssbo2_set_layout;        /* texssbo + a storage buffer at 2 (terrain set 4) */
     /* The 16-byte zero storage buffer every rhi_ubo set shows at binding 2
      * (rhi_ubo_data); created with the first rhi_ubo. */
     struct rhi_buffer *ubo_data_zero;
@@ -1270,11 +1271,15 @@ struct rhi_texture {
      * range at binding 1 (texssbo_set_layout), one set per (store uid,
      * range) pair, made at the pair's first bind; store_serial is the last
      * frame serial that bound the set. A replaced store takes another entry,
-     * so the set the in-flight frames bound stays valid until they retire. */
+     * so the set the in-flight frames bound stays valid until they retire.
+     * rhi_bind_texture_storage2 sets (texssbo2_set_layout) also key on the
+     * binding-2 store's uid and range (store2_uid 0 on a two-binding set). */
     VkDescriptorSet  store_set[RHI_TEX_STORE_SETS];
     VkDescriptorPool store_pool[RHI_TEX_STORE_SETS];
     uint64_t         store_uid[RHI_TEX_STORE_SETS];
     uint32_t         store_range[RHI_TEX_STORE_SETS];
+    uint64_t         store2_uid[RHI_TEX_STORE_SETS];
+    uint32_t         store2_range[RHI_TEX_STORE_SETS];
     uint64_t         store_serial[RHI_TEX_STORE_SETS];
     bool            census;    /* counted in s_census (create_sampled_image) */
     int64_t         census_dev_bytes;
@@ -3398,6 +3403,20 @@ static bool create_descriptor_infra(rhi_device *dev)
                                     &dev->texssbo_set_layout) != VK_SUCCESS) {
         RHI_LOG("vkCreateDescriptorSetLayout (texssbo) failed\n"); return false;
     }
+    /* The terrain pipelines' set 4: the texssbo pair plus a vertex- and
+     * fragment-visible storage buffer at binding 2 (rhi_bind_texture_storage2). */
+    VkDescriptorSetLayoutBinding tsb2[3] = {
+        tsb[0], tsb[1],
+        { .binding = 2, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+          .descriptorCount = 1,
+          .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
+    };
+    tsli.bindingCount = 3;
+    tsli.pBindings = tsb2;
+    if (vkCreateDescriptorSetLayout(dev->device, &tsli, NULL,
+                                    &dev->texssbo2_set_layout) != VK_SUCCESS) {
+        RHI_LOG("vkCreateDescriptorSetLayout (texssbo2) failed\n"); return false;
+    }
     {
         VkPhysicalDeviceProperties props;
         vkGetPhysicalDeviceProperties(dev->phys, &props);
@@ -4783,6 +4802,7 @@ static void device_objects_destroy(rhi_device *dev)
     if (dev->ubo1_set_layout) vkDestroyDescriptorSetLayout(dev->device, dev->ubo1_set_layout, NULL);
     vkDestroyDescriptorSetLayout(dev->device, dev->ssbo1_set_layout, NULL);   /* VK_NULL_HANDLE is a no-op */
     vkDestroyDescriptorSetLayout(dev->device, dev->texssbo_set_layout, NULL);
+    vkDestroyDescriptorSetLayout(dev->device, dev->texssbo2_set_layout, NULL);   /* VK_NULL_HANDLE is a no-op */
     if (dev->pair_set_layout) vkDestroyDescriptorSetLayout(dev->device, dev->pair_set_layout, NULL);
     vkDestroyDescriptorSetLayout(dev->device, dev->trio_set_layout, NULL);   /* VK_NULL_HANDLE is a no-op */
     vkDestroyDescriptorSetLayout(dev->device, dev->quad_set_layout, NULL);
@@ -8564,6 +8584,23 @@ static const void *stage_bytes(const uint32_t *words, size_t nw, const char *nam
     return spv;
 }
 
+bool rhi_shader_available(const char *name)
+{
+    if (!name) return false;
+    const char *dir = rhi_env("OPENPETE_SHADER_DIR");
+    if (dir && dir[0]) {
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+        size_t n = 0;
+        void *buf = read_whole_file(path, &n);
+        const bool ok = buf != NULL;
+        free(buf);
+        if (ok) return true;
+    }
+    size_t n = 0;
+    return find_embedded_shader(name, &n) != NULL;
+}
+
 /* Shared pipeline builder: both public entry points store their shader
  * sources on the rhi_pipeline and land in pipeline_compile, which (re)creates
  * the Vulkan objects from those stored sources - the same path
@@ -8682,12 +8719,22 @@ static bool pipeline_wire_view(const rhi_pipeline_desc *desc, bool wireframe)
 static VkBool32 s_fs_moby_truescope = VK_TRUE;
 void rhi_set_moby_truescope(int on) { variant_store(&s_fs_moby_truescope, on ? VK_TRUE : VK_FALSE); }
 
-/* Fragment-stage specialization constant 10 (`OP_TEX_FILTER`,
- * psx_filter.glsl): the texel filter of the 3D colour stages, an
- * RHI_TEX_FILTER_* value. Changed only through a rebuild request
+/* Specialization constant 10 (`OP_TEX_FILTER`, psx_filter.glsl; the
+ * terrain vertex stage's TER_TEX_FILTER, which writes the filter's tile
+ * word only under a filter): the texel filter of the 3D colour
+ * stages, an RHI_TEX_FILTER_* value. Set before the pipelines are built
+ * (rhi_set_tex_filter), changed live through a rebuild request
  * (variant_show); the untextured and wireframe views receive 0
  * (pipe_variant_view). */
-static _Atomic uint8_t s_tex_filter = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by the rebuild swap, read by job and walk setup */
+static _Atomic uint8_t s_tex_filter = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by the setter and the rebuild swap, read by job and walk setup */
+
+void rhi_set_tex_filter(int filter)
+{
+    const uint8_t v = (filter > 0 && filter < RHI_TEX_FILTERS) ? (uint8_t)filter : (uint8_t)RHI_TEX_FILTER_NEAREST;
+    if (atomic_exchange(&s_tex_filter, v) != v) atomic_fetch_add(&s_variant_epoch, 1u);
+}
+
+int rhi_tex_filter(void) { return (int)atomic_load(&s_tex_filter); }
 
 /* Fragment-stage specialization constant 4 (`SLOT_CONTEST`): the key
  * contest compares 128-world ordering-table slot indices instead of world
@@ -8862,7 +8909,8 @@ static uint32_t rhi_max_u32(uint32_t a, uint32_t b) { return a > b ? a : b; }
  * the terrain key set at set 2 and the actor key set at set 5 (quad). A
  * terrain layout pairs the terrain key depth
  * with its owner attributes at set 1 and holds the HD atlas beside the fold
- * entry table at set 4 (the image-plus-storage layout).
+ * entry table and the texel filter's neighbour table at set 4 (the
+ * image-plus-two-storage layout).
  * @param dev Device holding the set layouts.
  * @param desc Pipeline description.
  * @param out The pipeline's eight set layouts, rewritten in place. */
@@ -8876,7 +8924,7 @@ static void pair_set_layouts(const rhi_device *dev, const rhi_pipeline_desc *des
     }
     if (desc->terrain_pipeline) {
         out[1] = dev->pair_set_layout;
-        out[4] = dev->texssbo_set_layout;
+        out[4] = dev->texssbo2_set_layout;
         return;
     }
     if (!desc->uses_vram3 || desc->postfx || desc->mod_pipeline)
@@ -9063,8 +9111,13 @@ static VkRenderPass pipe_render_pass(const rhi_device *dev, const rhi_pipeline_d
  * edges carry the gouraud vertex colour; NOTEX is otherwise the variant's.
  * The texel filter is the variant's on a textured view and nearest on the
  * untextured and wireframe views, so those views do not multiply by the
- * filter count. A constant no stage of the pipeline declares is not handed
- * over and reads 0 here. Reads only the arguments and device fields fixed at device
+ * filter count. It reaches a pipeline only through a fragment stage that
+ * declares it: a vertex stage's constant 10 (terrain.vert) selects only the
+ * word that stage writes for the fragment stage's filter, so a pipeline
+ * whose fragment stage does not filter (a prepass, key, readback or
+ * face-identity pipeline) takes nearest and one create for every filter.
+ * A constant no stage of the pipeline declares is not handed over and
+ * reads 0 here. Reads only the arguments and device fields fixed at device
  * creation, so any thread may call it.
  * @param dev Device the pipeline lives on.
  * @param d Its description.
@@ -9089,7 +9142,7 @@ static void pipe_variant_view(const rhi_device *dev, const rhi_pipeline_desc *d,
         .render_pass = (uint64_t)(uintptr_t)pipe_render_pass(dev, d),
     };
     for (int i = 0; i < 6; i++) v->consts[i] = ((v->declared >> i) & 1u) ? c[i] : 0u;
-    v->filter = ((v->declared >> RHI_SPEC_TEX_FILTER) & 1u) ? filter : 0u;
+    v->filter = ((info->fs_ids >> RHI_SPEC_TEX_FILTER) & 1u) ? filter : 0u;
 }
 
 rhi_pipe_variant rhi_pipe_variant_current(void)
@@ -14004,18 +14057,22 @@ uint32_t rhi_storage_offset_align(const rhi_device *dev)
     return dev && dev->ssbo_align ? (uint32_t)dev->ssbo_align : 1u;
 }
 
-/** @brief Pick the texture's descriptor-set entry for a (store, range) pair: its own, else an empty or retired one.
+/** @brief Pick the texture's descriptor-set entry for a (store, range) pair, and the binding-2 pair: its own, else an empty or retired one.
  * @param tex Texture.
  * @param uid The store's uid.
  * @param range Bytes binding 1 spans.
- * @param made Receives 1 when the entry already describes the pair.
+ * @param uid2 The binding-2 store's uid, 0 for a two-binding set.
+ * @param range2 Bytes binding 2 spans.
+ * @param made Receives 1 when the entry already describes the pairs.
  * @return The entry index, or -1 when every entry is bound by an unretired frame. */
-static int texture_store_slot(const rhi_texture *tex, uint64_t uid, uint32_t range, int *made)
+static int texture_store_slot(const rhi_texture *tex, uint64_t uid, uint32_t range, uint64_t uid2,
+                              uint32_t range2, int *made)
 {
     int pick = -1;
     *made = 0;
     for (int i = 0; i < RHI_TEX_STORE_SETS; i++) {
-        if (tex->store_set[i] && tex->store_uid[i] == uid && tex->store_range[i] == range) {
+        if (tex->store_set[i] && tex->store_uid[i] == uid && tex->store_range[i] == range
+            && tex->store2_uid[i] == uid2 && tex->store2_range[i] == range2) {
             *made = 1;
             return i;
         }
@@ -14026,22 +14083,27 @@ static int texture_store_slot(const rhi_texture *tex, uint64_t uid, uint32_t ran
     return pick;
 }
 
-/** @brief Make or reuse the texture's image-plus-storage descriptor set for one (store, range) pair.
+/** @brief Make or reuse the texture's image-plus-storage descriptor set for one (store, range) pair, with an optional binding-2 store.
  *
  * Each texture keeps RHI_TEX_STORE_SETS sets keyed by the store's uid and
- * the range. A pair without a set takes an empty entry, or one no unretired
- * frame bound (its set is freed first); with every entry in flight the pair
- * is refused (logged once).
+ * the range, and by the binding-2 store's uid and range. A key without a
+ * set takes an empty entry, or one no unretired frame bound (its set is
+ * freed first); with every entry in flight the key is refused (logged
+ * once). With store2 the set is a texssbo2_set_layout set whose binding 2
+ * (a plain storage buffer) spans range2 bytes of store2 from offset 0.
  * @param dev Device.
  * @param tex Texture.
  * @param store Storage buffer.
  * @param range Bytes binding 1 spans.
- * @return The entry describing the pair, or -1. */
+ * @param store2 Binding 2's storage buffer, or NULL for a two-binding set.
+ * @param range2 Bytes binding 2 spans.
+ * @return The entry describing the key, or -1. */
 static int texture_store_set(rhi_device *dev, rhi_texture *tex, const rhi_buffer *store,
-                             uint32_t range)
+                             uint32_t range, const rhi_buffer *store2, uint32_t range2)
 {
     int made;
-    const int i = texture_store_slot(tex, store->uid, range, &made);
+    const uint64_t uid2 = store2 ? store2->uid : 0u;
+    const int i = texture_store_slot(tex, store->uid, range, uid2, store2 ? range2 : 0u, &made);
     if (made) return i;
     if (i < 0) {
         static bool once;
@@ -14052,7 +14114,8 @@ static int texture_store_set(rhi_device *dev, rhi_texture *tex, const rhi_buffer
         vkFreeDescriptorSets(dev->device, tex->store_pool[i], 1, &tex->store_set[i]);
         tex->store_set[i] = VK_NULL_HANDLE;
     }
-    if (!desc_alloc(dev, dev->texssbo_set_layout, &tex->store_set[i], &tex->store_pool[i])) {
+    if (!desc_alloc(dev, store2 ? dev->texssbo2_set_layout : dev->texssbo_set_layout, &tex->store_set[i],
+                    &tex->store_pool[i])) {
         RHI_LOG("rhi_bind_texture_storage: descriptor set allocation failed\n");
         return -1;
     }
@@ -14062,25 +14125,38 @@ static int texture_store_set(rhi_device *dev, rhi_texture *tex, const rhi_buffer
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
     VkDescriptorBufferInfo bi = { .buffer = store->buffer, .offset = 0, .range = range };
-    VkWriteDescriptorSet w[2] = {
+    VkDescriptorBufferInfo bi2 = { .buffer = store2 ? store2->buffer : VK_NULL_HANDLE, .offset = 0,
+                                   .range = range2 };
+    VkWriteDescriptorSet w[3] = {
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = tex->store_set[i],
           .dstBinding = 0, .descriptorCount = 1,
           .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii },
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = tex->store_set[i],
           .dstBinding = 1, .descriptorCount = 1,
           .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, .pBufferInfo = &bi },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = tex->store_set[i],
+          .dstBinding = 2, .descriptorCount = 1,
+          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi2 },
     };
-    vkUpdateDescriptorSets(dev->device, 2, w, 0, NULL);
+    vkUpdateDescriptorSets(dev->device, store2 ? 3u : 2u, w, 0, NULL);
     tex->store_uid[i] = store->uid;
     tex->store_range[i] = range;
+    tex->store2_uid[i] = uid2;
+    tex->store2_range[i] = store2 ? range2 : 0u;
     return i;
 }
 
 int rhi_bind_texture_storage(rhi_device *dev, rhi_texture *tex, rhi_buffer *store,
                              uint32_t range, uint32_t set, uint32_t offset)
 {
+    return rhi_bind_texture_storage2(dev, tex, store, range, set, offset, NULL, 0u);
+}
+
+int rhi_bind_texture_storage2(rhi_device *dev, rhi_texture *tex, rhi_buffer *store, uint32_t range,
+                              uint32_t set, uint32_t offset, rhi_buffer *store2, uint32_t range2)
+{
     if (!dev || !tex || !store || !dev->frame_active || !dev->cur_layout) return 0;
-    const int i = texture_store_set(dev, tex, store, range);
+    const int i = texture_store_set(dev, tex, store, range, store2, range2);
     if (i < 0) return -1;
     tex->store_serial[i] = s_frame_serial;
     vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS,

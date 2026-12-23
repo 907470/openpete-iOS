@@ -60,7 +60,7 @@ other input is missing exits 64, which CTest reports as skipped.
 | The disc | Determinism and savestate checks; `determinism_matrix`, `determinism_soak` and `aspect_screenshot_symmetry` fail, not skip, without it | `ctest --test-dir build/linux-release -L determinism` |
 | The disc | Mod ladder | `tests/harness/check_mods.sh` (`ctest -L mods`) |
 | The disc, and podman or docker | Presentation golden, captured inside the image `tests/harness/linux-capture.Dockerfile` | `tests/harness/check_presentation_golden.sh [--game G]` |
-| The disc and the DuckStation fork (`scripts/setup_duckstation.sh`) | Oracle; the first run captures the golden trace (about 15 minutes) | `tests/harness/check_psx_oracle.sh [--game G]` (`ctest -L oracle`) |
+| The disc and the reference emulator (`scripts/setup_reference.sh`) | Oracle; the first run captures the golden trace (about 15 minutes) | `tests/harness/check_psx_oracle.sh [--game G]` (`ctest -L oracle`) |
 | `mkdocs-material` | Documentation site: runs `tools/gen_mod_docs.py` and `tools/gen_code_docs.py` (the `build/linux-release` compile database), then `mkdocs build --strict`; exits 0 without building the site when mkdocs is not installed | `scripts/build-docs.sh` |
 
 ## Code conventions

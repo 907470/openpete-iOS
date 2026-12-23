@@ -20,7 +20,7 @@ sandbox is owed by every scripted run: rumble_guard's `launches` (the binary
 named by path), and a Python file that spawns a process and builds an argv
 list or tuple holding two or more of the game's own flags (GAME_FLAGS), which
 catches the launchers that take the binary from --exe/--bin or join it from a
-build directory. A file holding one such flag is not counted: the DuckStation
+build directory. A file holding one such flag is not counted: the
 measurement tools pass a lone --disc or --bk2 to the reference emulator, and
 a driver hands a lone --bk2 to a sandboxed sub-harness.
 

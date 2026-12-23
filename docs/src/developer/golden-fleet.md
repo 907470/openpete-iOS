@@ -785,12 +785,16 @@ main checkout's build directories stay free for landings while the batch
 runs. From `openpete/`:
 
 ```sh
-../.claude/skills/orchestrate/scripts/worktree-setup.sh gate-<batch> --ref <batch-sha>   # detached at the batch commit, configured, not built
-cd worktrees/gate-<batch> && python3 scripts/golden-fleet.py run --all --expect <file> \
+scripts/worktree.sh create gate-<batch> --ref <batch-sha>   # detached at the batch commit; no link, configure or build
+scripts/worktree.sh inputs                                  # lists the untracked build inputs the worktree lacks
+cd worktrees/gate-<batch> && cmake --preset linux-release && python3 scripts/golden-fleet.py run --all --all-tiers --expect <file> \
   --commits <base>..<batch-sha> --queries <queries dir>
 ```
 
-`--commits` and `--queries` are needed only when the batch's query files
+Link each path `worktree.sh inputs` prints to the main checkout's copy
+(for a directory the worktree already holds, its untracked children)
+before the configure. `--all-tiers` adds the spyro-1 `dragons` tier, which
+`--all` alone leaves out. `--commits` and `--queries` are needed only when the batch's query files
 are scored afterwards (`golden-census.py score --run <local fleet_root>/runs/<run-id>`).
 The census store lies under the local `fleet_root`, not in the worktree,
 so a gate worktree's unfiltered run feeds the same store as a run from the

@@ -38,25 +38,9 @@ headers (`core/include/psxrt/`). PSXRecomp's runner
 ## The oracle reference
 
 The oracle gate (`tests/harness/check_psx_oracle.sh`) compares openpete with
-a trace captured from DuckStation, licensed CC BY-NC-ND 4.0, running the
-retail SCPH-1001 BIOS ([DuckStation oracle](duckstation-oracle.md)).
-
-- `third_party/duckstation` is a submodule: the repository records the
-  upstream commit it pins and holds none of DuckStation's files.
-  `scripts/setup_duckstation.sh` initialises the submodule from upstream
-  at that commit on a developer's machine.
-- `third_party/duckstation-patches/` is openpete's series: whole files of
-  its own (`files/`, MIT like the rest of openpete, each with an SPDX
-  header), copied into the reference tree at paths upstream lacks, and
-  `hooks.txt`, a list of inserted lines, each located by a
-  salted hash of a window of upstream text. The series carries no upstream
-  context, removed or modified line; an inserted line, once applied, is
-  part of an upstream file under DuckStation's licence.
-  `scripts/duckstation_hooks.py`, run by
-  the setup script, applies it to the pinned commit and builds the test
-  binary locally; the applied head is a function of the pin and the applied
-  tree.
-- No package built from this revision contains DuckStation or any part of it.
+a trace captured from a reference emulator running the retail SCPH-1001 BIOS
+([PSX oracle](psx-oracle.md)). The reference emulator is not part of this
+repository, and no package contains it or any part of it.
 
 Data the reference produced (the trace goldens under `tests/golden/`, which
 are generated and not committed, and the measured tables below) records the
@@ -84,7 +68,7 @@ Method. The work is split between two parties.
 
 1. The measurer may read the reference's source. It builds the instrument (a
    PS-EXE probe booted in the reference's test binary, or a recorder in the
-   patch series), runs it over the whole input domain or a stated sample,
+   recorders), runs it over the whole input domain or a stated sample,
    and hands over the measured table, the interface (signatures, types,
    units, domain), stub files and the test. The hand-over carries no
    formula, constant, identifier or comment from the reference or from the

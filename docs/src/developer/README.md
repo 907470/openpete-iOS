@@ -54,8 +54,8 @@ entry point.
 
 ## Determinism, oracle and debugging
 
-- [`duckstation-oracle.md`](duckstation-oracle.md) - the PSX oracle end to
-  end: the DuckStation fork and capture mechanism, `check_psx_oracle.sh`
+- [`psx-oracle.md`](psx-oracle.md) - the PSX oracle end to
+  end: the reference emulator and capture mechanism, `check_psx_oracle.sh`
   exit codes and knobs, and the CD-load transient carve-out.
 - [`gte.md`](gte.md) - the GTE (`core/psx/gte.c`): what it implements and
   how, what the recompiler's inline register moves own, the instruments,
@@ -66,7 +66,7 @@ entry point.
   the live pcsx-redux replay for input-side divergence.
 - [`ram-diff-vs-pcsxr.md`](ram-diff-vs-pcsxr.md) - single-shot 2 MiB RAM and
   CPU diff against pcsx-redux at one PC: byte-level attribution the
-  DuckStation oracle cannot give.
+  PSX oracle cannot give.
 - [`bug-reports.md`](bug-reports.md) - the bug-report zip: its members,
   `tools/bugreport.py`, `--bug-report-replay` and its exit codes, the
   replay routes, the release archive, and the harness variables.

@@ -26,7 +26,7 @@
 # chunk, 0 slip steps, body correlation >= 0.95 on every chunk with signal,
 # the expected ring-run count, every run ending in a key-off.
 #
-# Body reference: a row with a DuckStation capture
+# Body reference: a row with a reference capture
 # (REF_DIR/<game>/psxtrace-cutscene-<name>.bin with its .spuq, .watch and
 # .wav; generated from games/<game>/oracle-cutscene-<name>.conf, never
 # committed) correlates openpete's mix over each chunk against the

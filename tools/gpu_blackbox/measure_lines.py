@@ -2,7 +2,7 @@
 """measure_lines.py - measure which pixels the reference GPU draws for a line.
 
 Plays every line from the start pixel (100, 100) to each end offset
-(dx, dy) in [-64, 64]^2 on duckstation-regtest's software GPU (probe_run.py)
+(dx, dy) in [-64, 64]^2 on the reference test binary's software GPU (probe_run.py)
 and writes tests/unit/data/gpu-line/line.pixels. The same sweep is repeated
 with the vertices in reverse order, from two other start pixels and as a
 two-colour (Gouraud) line; the script reports whether each repeat covers the
@@ -106,11 +106,11 @@ def main():
     hdr = [
         "# The pixels the reference GPU draws for a line: a measurement, not a derivation.",
         "# Taken by tools/gpu_blackbox/measure_lines.py: a PS-EXE (tools/gpu_blackbox/probe.c) booted in the",
-        "# oracle reference test binary duckstation-regtest (third_party/duckstation-patches, applied head",
+        "# oracle reference test binary (build",
         "# %s), software GPU renderer, sends one GP0 0x40 monochrome line per case" % applied_head(),
         "# (colour 0xFFFFFF, drawing area (0, 0)-(1023, 511), drawing offset 0, no mask) from the start pixel",
         "# (100, 100) to (100 + dx, 100 + dy) and reads VRAM back (GP0 0xC0) over the line's bounding box",
-        "# widened by 2 pixels; main RAM is dumped at the end (regtest -ram-dump-at).",
+        "# widened by 2 pixels; main RAM is dumped at the end (reference -ram-dump-at).",
         "# Regenerate (openpete checkout root, about two minutes): tools/gpu_blackbox/measure_lines.py WORKDIR",
         "# Every case drew; each drew exactly one pixel for every major-axis coordinate from the start to",
         "# the end pixel inclusive (the major axis is x when |dx| >= |dy|, else y), both endpoints included,",

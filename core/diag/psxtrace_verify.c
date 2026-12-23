@@ -123,7 +123,7 @@ static uint32_t gte_orgb_field(uint32_t ir) {
  * IR1-3; data 31 reads the leading-bit count of data 30; control 31 (FLAG)
  * reads bits 30-12 with bit 31 the OR of bits 30-23 and 18-13. Every other
  * register, data 23 (RES1) included, reads its stored word. The capture's
- * recorder applies the same function to DuckStation's register file.
+ * recorder applies the same function to the reference's register file.
  * @param d Stored data registers.
  * @param c Stored control registers.
  * @param v Receives the 64 read values. */
@@ -349,7 +349,7 @@ static void gte_hash_summary(void) {
 
 /** @brief Refuse a VBL-stamped golden whose schedule sidecars did not all load.
  *
- * Every DuckStation-fork capture stamps each record's VBLANK
+ * Every reference capture stamps each record's VBLANK
  * (PSXTRACE_FLAG_VBL_STAMP), and every capture recipe records the
  * `.vsync`, `.loads` and `.srand` sidecars with it. Without them the replay
  * runs under openpete's own VBL, read and seed timing and diverges at the
@@ -698,7 +698,7 @@ int openpete_psxtrace_skip_to(openpete_psxtrace_t* t, uint32_t rec) {
  *
  * OPENPETE_PSXTRACE_WORDS=HEX:N:PATH writes `rec vbl w0 .. wN-1` (signed
  * decimal) for every compared record, read where the record is hashed, in
- * the layout of the reference's <trace>.words (regtest -psxtrace-words), so
+ * the layout of the reference's <trace>.words (its -psxtrace-words), so
  * a harness compares a value (Spyro's position) record by record. Records
  * inside a load window are not compared and get no row. Reads guest RAM
  * only.
