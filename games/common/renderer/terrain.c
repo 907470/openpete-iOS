@@ -15382,10 +15382,12 @@ static void tnbr_pub_check(tnbr_state_t* st, const uint32_t* w) {
  * coordinates, so none depends on the scroll phase. Runs on the canonical
  * build of a presented scene only: a sub-tick re-extract (s_vanim_sub) and
  * a replayed or runahead draw nobody sees (s_tgpu_unseen) publish nothing.
- * Reads only tables that lie in main RAM, and nothing when
- * openpete_tercache_nbr_mode is 0; texture tables outside main RAM publish
- * the header alone with entry 0 zero (no table), once, so no lookup reads
- * the previous level's table.
+ * When openpete_tercache_nbr_mode is 0 it reads no table and builds
+ * nothing; the header alone replaces a table published under a filter that
+ * was switched off, so a later switch on, perhaps in another level, starts
+ * from no table. Reads only tables that lie in main RAM; texture tables
+ * outside main RAM publish the header alone with entry 0 zero (no table),
+ * once, so no lookup reads the previous level's table.
  * @param cpu The guest CPU state.
  * @param lqTable The LQ Tiledef table's guest address.
  * @param hqTable The HQ record table's guest address.
@@ -15395,7 +15397,11 @@ static void tnbr_publish(CPUState* cpu, uint32_t lqTable, uint32_t hqTable, uint
                          uint32_t nsec) OP_REQUIRES(sim) {
     static tnbr_state_t s_st OP_GUARDED_BY(sim);
     const uint32_t mode = openpete_tercache_nbr_mode();
-    if (!mode || tnbr_refused(&s_st)) return;
+    if (!mode) {
+        if (s_st.pub) tnbr_put_none(&s_st);   /* switched off: a later switch on starts from no table */
+        return;
+    }
+    if (tnbr_refused(&s_st)) return;
     const uint32_t texCnt = tenv_rd(cpu, game_layout.env.tex_count);
     const uint32_t cnt = texCnt < OPTC_NBR_RECS ? texCnt : OPTC_NBR_RECS;
     if (!hqTable || !lqTable || !tnbr_ram_ok(hqTable, cnt * game_layout.terrain.hq_stride)

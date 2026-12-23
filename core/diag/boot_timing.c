@@ -144,7 +144,7 @@ void openpete_boot_tick(void)
 /* One OPENPETE_LIVE_SWITCH entry. */
 typedef struct {
     unsigned vbl;
-    int      row;     /* 0 texture-mapping, 1 notex, 2 wireframe */
+    int      row;     /* index into k_live_rows */
     int      value;
     int      fired;
 } live_switch;
@@ -153,6 +153,15 @@ typedef struct {
 static live_switch s_ls[LIVE_SWITCH_MAX];
 static int         s_ls_n = -1;   /* -1 until parsed */
 
+/* The rows a schedule entry names, with the setter each queues. */
+static const struct { const char *name; void (*set)(int); } k_live_rows[] = {
+    { "texture-mapping", openpete_native_set_texture_mapping },
+    { "notex",           openpete_native_set_notex },
+    { "wireframe",       openpete_native_set_wireframe },
+    { "texture-filter",  openpete_native_set_texture_filter },
+};
+#define LIVE_ROWS ((int)(sizeof k_live_rows / sizeof k_live_rows[0]))
+
 /** @brief Parse one "<vbl>:<row>=<value>" entry.
  *
  * @param tok The entry text.
@@ -160,13 +169,12 @@ static int         s_ls_n = -1;   /* -1 until parsed */
  * @return 1 on success, 0 when malformed. */
 static int live_switch_parse_one(const char *tok, live_switch *out)
 {
-    static const char *const k_rows[3] = { "texture-mapping", "notex", "wireframe" };
     char row[32];
     unsigned vbl = 0;
     int value = 0;
     if (sscanf(tok, "%u:%31[a-z-]=%d", &vbl, row, &value) != 3) return 0;
-    for (int r = 0; r < 3; r++) {
-        if (strcmp(row, k_rows[r]) != 0) continue;
+    for (int r = 0; r < LIVE_ROWS; r++) {
+        if (strcmp(row, k_live_rows[r].name) != 0) continue;
         *out = (live_switch){ vbl, r, value != 0, 0 };
         return 1;
     }
@@ -196,8 +204,6 @@ void openpete_live_switch_poll(unsigned vbl)
         if (ls->fired || vbl < ls->vbl) continue;
         ls->fired = 1;
         OPL_INFO_F("live-switch", "vbl %u: row %d -> %d", vbl, ls->row, ls->value);
-        if (ls->row == 0) openpete_native_set_texture_mapping(ls->value);
-        else if (ls->row == 1) openpete_native_set_notex(ls->value);
-        else openpete_native_set_wireframe(ls->value);
+        k_live_rows[ls->row].set(ls->value);
     }
 }

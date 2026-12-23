@@ -919,12 +919,14 @@ static uint32_t tc_nbr_env(void)
 
 uint32_t openpete_tercache_nbr_mode(void)
 {
-    return rhi_tex_filter() != RHI_TEX_FILTER_NEAREST ? tc_nbr_env() : 0u;
+    const int on = rhi_tex_filter() != RHI_TEX_FILTER_NEAREST || openpete_native_get_texture_filter();
+    return on ? tc_nbr_env() : 0u;
 }
 
 int openpete_tercache_nbr_publish(const uint32_t *words, uint32_t n)
 {
-    if (!openpete_tercache_nbr_mode() || !words || n < OPTC_NBR_HEAD_WORDS) return 0;
+    if (!words || n < OPTC_NBR_HEAD_WORDS) return 0;
+    if (n != OPTC_NBR_HEAD_WORDS && !openpete_tercache_nbr_mode()) return 0;
     uint32_t *w = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
     if (!w) return 0;
     memcpy(w, words, (size_t)n * sizeof(uint32_t));

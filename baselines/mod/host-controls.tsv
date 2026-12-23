@@ -55,12 +55,14 @@ spyro-1	launcher_fullscreen	release
 spyro-1	launcher_window	release	
 spyro-1	load_delay	release	
 spyro-1	lod	release	original,extended
+spyro-1	lod_translucent_far	release	
 spyro-1	log_file	release	
 spyro-1	log_format	debug	plain,json
 spyro-1	log_level	debug	
 spyro-1	mod_hot_reload	release	
 spyro-1	mods	release	
 spyro-1	mods_dir	release	
+spyro-1	monitor	release	
 spyro-1	mouse	release	
 spyro-1	mouse_sensitivity	release	
 spyro-1	music	release	
@@ -116,12 +118,17 @@ spyro-1	stick_response	release	linear,console
 spyro-1	teleport	release	
 spyro-1	terrain_cache	release	
 spyro-1	texpack_dir	release	
+spyro-1	texture_filter	release	nearest,bilinear
 spyro-1	texture_mapping	release	perspective,affine
 spyro-1	tick_scale	release	
 spyro-1	turbo	release	
+spyro-1	update_auto_check	release	
+spyro-1	update_check	release	
+spyro-1	update_check_interval	release	launch,daily,weekly
 spyro-1	version_osd	release	
 spyro-1	vertex_precision	release	subpixel,integer
 spyro-1	vibration	release	
+spyro-1	vrr	release	
 spyro-1	vsync	release	
 spyro-1	warp_go	release	
 spyro-1	warp_level	release	
@@ -179,12 +186,14 @@ spyro-2	launcher_fullscreen	release
 spyro-2	launcher_window	release	
 spyro-2	load_delay	release	
 spyro-2	lod	release	original,extended
+spyro-2	lod_translucent_far	release	
 spyro-2	log_file	release	
 spyro-2	log_format	debug	plain,json
 spyro-2	log_level	debug	
 spyro-2	mod_hot_reload	release	
 spyro-2	mods	release	
 spyro-2	mods_dir	release	
+spyro-2	monitor	release	
 spyro-2	mouse	release	
 spyro-2	mouse_sensitivity	release	
 spyro-2	music	release	
@@ -240,12 +249,17 @@ spyro-2	stick_response	release	linear,console
 spyro-2	teleport	release	
 spyro-2	terrain_cache	release	
 spyro-2	texpack_dir	release	
+spyro-2	texture_filter	release	nearest,bilinear
 spyro-2	texture_mapping	release	perspective,affine
 spyro-2	tick_scale	release	
 spyro-2	turbo	release	
+spyro-2	update_auto_check	release	
+spyro-2	update_check	release	
+spyro-2	update_check_interval	release	launch,daily,weekly
 spyro-2	version_osd	release	
 spyro-2	vertex_precision	release	subpixel,integer
 spyro-2	vibration	release	
+spyro-2	vrr	release	
 spyro-2	vsync	release	
 spyro-2	warp_go	release	
 spyro-2	warp_level	release	
@@ -303,12 +317,14 @@ spyro-3	launcher_fullscreen	release
 spyro-3	launcher_window	release	
 spyro-3	load_delay	release	
 spyro-3	lod	release	original,extended
+spyro-3	lod_translucent_far	release	
 spyro-3	log_file	release	
 spyro-3	log_format	debug	plain,json
 spyro-3	log_level	debug	
 spyro-3	mod_hot_reload	release	
 spyro-3	mods	release	
 spyro-3	mods_dir	release	
+spyro-3	monitor	release	
 spyro-3	mouse	release	
 spyro-3	mouse_sensitivity	release	
 spyro-3	music	release	
@@ -364,12 +380,17 @@ spyro-3	stick_response	release	linear,console
 spyro-3	teleport	release	
 spyro-3	terrain_cache	release	
 spyro-3	texpack_dir	release	
+spyro-3	texture_filter	release	nearest,bilinear
 spyro-3	texture_mapping	release	perspective,affine
 spyro-3	tick_scale	release	
 spyro-3	turbo	release	
+spyro-3	update_auto_check	release	
+spyro-3	update_check	release	
+spyro-3	update_check_interval	release	launch,daily,weekly
 spyro-3	version_osd	release	
 spyro-3	vertex_precision	release	subpixel,integer
 spyro-3	vibration	release	
+spyro-3	vrr	release	
 spyro-3	vsync	release	
 spyro-3	warp_area	release	
 spyro-3	warp_area_go	release	

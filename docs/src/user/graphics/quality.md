@@ -52,6 +52,32 @@ Under an `N` resolution the scene is already drawn on the original pixel
 grid, so pixelation (`--raster-quantize`) has no effect. Under a `WxH`
 resolution pixelation is off unless you set it.
 
+## Texture filter
+
+The original draws each texture as sharp square dots, which show up close.
+`bilinear` blends the four nearest dots at every pixel, so textures look
+smooth instead.
+
+| | |
+| --- | --- |
+| Settings menu | **TEX FILTER**: **NEAREST**, **BILINEAR** |
+| Dev overlay | **Texture filter** |
+| Flag | `--texture-filter nearest\|bilinear` <!-- id: knob:texture_filter home --> |
+| Default | `nearest` (sharp) <!-- id: knob:texture_filter --> |
+
+For now it covers the level's ground and walls only.
+
+It costs most on integrated graphics. On a handheld with Intel graphics each
+picture took the GPU 17% to 25% longer at 1080p; with a target of 60 pictures a
+second, the handheld still drew as many as without it, within one a second,
+in four test views. On a fast graphics card it took 3% to 12% longer.
+
+A [texture pack](../customizing/texture-packs.md) image whose size is a whole
+multiple of the original's stays sharp.
+
+A change applies while the game runs: the old picture keeps drawing until the
+new pipelines are ready. The native renderer only.
+
 ## Level of detail
 
 The game draws distant parts of a level with simpler geometry and switches

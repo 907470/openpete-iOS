@@ -402,7 +402,8 @@ void openpete_native_precreate_window(const openpete_options_t *opts,
  * no capture consumer: the game-side scene feeders, the canonical capture
  * and the per-VBL headless device services then run every tick as they do
  * under a window, and nothing is composed unless a capture asks. Otherwise it
- * applies the texture-mapping, notex, wireframe and aspect settings, creates
+ * applies the texture-mapping, texture-filter, notex, wireframe and aspect
+ * settings, creates
  * the device (adopting a precreated window when one was handed over), the
  * scene pipelines and buffers, subscribes to PsyCross VRAM writes, starts
  * the terrain sector cache when --terrain-cache is on and the device is a
@@ -890,6 +891,26 @@ int  openpete_native_get_texture_mapping(void);
  * producer reads this value so every feed of one tick bakes for one mode.
  * @return 1 for PSX affine, 0 for perspective-correct. */
 int  openpete_native_texture_mapping_drawn(void);
+
+/** @brief Queue the texel filter: bilinear or nearest.
+ *
+ * The filter is a specialization constant of the terrain cache's colour
+ * stages, so the setter only queues it, by the pipeline rebuild
+ * openpete_native_set_texture_mapping uses: the old pipelines keep drawing
+ * while the new ones compile. The neighbour table the filter reads across a
+ * tile's border is built by the first canonical terrain build after this
+ * call; a swap that lands before that build bounds the filter to each tile's
+ * own art until the table is there.
+ * Bilinear is RHI_TEX_FILTER_BILINEAR_HALF_ART whatever form
+ * OPENPETE_TEXFILTER named at start. Renderer state only.
+ * @param bilinear Non-zero for bilinear, zero for nearest. */
+void openpete_native_set_texture_filter(int bilinear);
+/** @brief Return the chosen texel filter: the boot one or the last value queued by openpete_native_set_texture_filter.
+ *
+ * For the settings rows and the settings save; the pipelines change at a
+ * later present (rhi_tex_filter).
+ * @return 1 for bilinear (any filter OPENPETE_TEXFILTER names included), 0 for nearest. */
+int  openpete_native_get_texture_filter(void);
 
 /** @brief Queue the untextured lighting view on or off.
  *

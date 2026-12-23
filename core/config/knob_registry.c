@@ -300,6 +300,7 @@ static int perfstats_set(knob_desc_t *k, double v) {
 
 static const char *const k_vprec_names[] = { "subpixel", "integer" };
 static const char *const k_texmap_names[] = { "perspective", "affine" };
+static const char *const k_texfilter_names[] = { "nearest", "bilinear" };
 static const char *const k_stick_names[] = { "linear", "console" };
 /** @brief The stick response the live pad decode applies: 0 linear, 1 console.
  * @param k The row.
@@ -333,6 +334,14 @@ static int vprec_set(knob_desc_t *k, double v) {
     return 0;
 }
 
+/** @brief The parsed --texture-mapping as the row's index. */
+static double texmap_opt(const struct openpete_options *opts) {
+    return opts->texture_mapping == OPENPETE_TEXTURE_MAPPING_AFFINE;
+}
+/** @brief The parsed --texture-filter as the row's index. */
+static double texfilter_opt(const struct openpete_options *opts) {
+    return opts->texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR;
+}
 /** @brief The chosen texture mapping: 0 perspective, 1 affine.
  *
  * Returns the stored value until the native renderer is up, the renderer's
@@ -349,6 +358,25 @@ static double texmap_get(const knob_desc_t *k) {
  * stores the mode, which texmap_get reads until the native renderer is up. */
 static int texmap_set(knob_desc_t *k, double v) {
     openpete_native_set_texture_mapping((int)v == 1);
+    k->stored_num = ((int)v == 1);
+    return 0;
+}
+
+/** @brief The chosen texel filter: 0 nearest, 1 bilinear.
+ *
+ * Read as texmap_get reads the mapping: the stored value until the native
+ * renderer is up, its chosen filter after that, which the pipelines take at
+ * a later present. A filter only the harness variable names reads 1. */
+static double texfilter_get(const knob_desc_t *k) {
+    KNOB_LIVE_OR_STORED(k);
+    return openpete_native_get_texture_filter();
+}
+/** @brief Queue the texel filter from `v`: 1 is bilinear, any other value nearest.
+ *
+ * The renderer applies it with a pipeline rebuild at a later present. The row
+ * stores the filter, which texfilter_get reads until the native renderer is up. */
+static int texfilter_set(knob_desc_t *k, double v) {
+    openpete_native_set_texture_filter((int)v == 1);
     k->stored_num = ((int)v == 1);
     return 0;
 }
@@ -1688,12 +1716,28 @@ static const knob_desc_t g_builtin[] = {
       "pipeline at the next present (brief hitch).",
       KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_texmap_names), 0, 0,
       texmap_get, texmap_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .opt_num = texmap_opt,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
       .def_str = "perspective",
       .help_arg = "MODE", .help_order = 320,
       .help_text = "texture/colour interpolation: {def} (default = modern\n"
           "perspective-correct) | affine (PSX screen-linear = the original\n"
           "PS1 texture swim/warp). Native renderer only." },
+
+    { "texture_filter", "Texture filter", "Display", "--texture-filter", NULL,
+      "nearest = the texel under each pixel, sharp as on the PSX; bilinear = "
+      "a blend of the four texels around it on the level's ground and walls. "
+      "Costs most on integrated graphics. Applying rebuilds the pipelines "
+      "while the old picture keeps drawing.",
+      KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_texfilter_names), 0, 0,
+      texfilter_get, texfilter_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .opt_num = texfilter_opt,
+      .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
+      .def_str = "nearest",
+      .help_arg = "MODE", .help_order = 325,
+      .help_text = "texture filter: {def} (default = sharp texels, as on the PSX) |\n"
+          "bilinear (blend the four texels around each pixel; the level's\n"
+          "ground and walls only). Native renderer only." },
 
     { "lod", "LOD", "Display", "--lod", NULL,
       "original = authentic PSX detail bands; extended = full detail at any "
@@ -3981,7 +4025,9 @@ void knob_registry_init(const struct openpete_options *opts) {
          * sentinel would be a second implementation of the precedence rules,
          * free to drift from the first. The post-pass below asks the
          * resolver. */
-        if (!strcmp(k->id, "fullscreen")) {
+        if (k->opt_num) {
+            k->stored_num = k->opt_num(opts);
+        } else if (!strcmp(k->id, "fullscreen")) {
             k->stored_num = opts->fullscreen ? 1 : 0;
         } else if (!strcmp(k->id, "aspect")) {
             if (opts->aspect_w_over_h > 0.0f) {
@@ -4021,8 +4067,6 @@ void knob_registry_init(const struct openpete_options *opts) {
                           : (opts->vertex_precision == OPENPETE_VERTEX_PRECISION_INTEGER ? 1 : 0);
         } else if (!strcmp(k->id, "dither")) {
             k->stored_num = opts->dither ? 1 : 0;
-        } else if (!strcmp(k->id, "texture_mapping")) {
-            k->stored_num = (opts->texture_mapping == OPENPETE_TEXTURE_MAPPING_AFFINE);
         } else if (!strcmp(k->id, "lod")) {
             k->stored_num = (opts->lod != OPENPETE_LOD_ORIGINAL);
         } else if (!strcmp(k->id, "sector_visibility")) {

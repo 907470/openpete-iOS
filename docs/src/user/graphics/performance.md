@@ -29,6 +29,7 @@ overlay's **Performance stats** row sets all three levels.
 | --- | --- |
 | [Frame rate](smoothness.md#frame-rate) | GPU and CPU work per picture, times pictures per second. **UNLIMITED** with VSync off draws as many as the GPU can. |
 | [Supersampling](quality.md#supersampling) | GPU work and memory grow with N squared: 4X draws 16 pixels per shown pixel. |
+| [Texture filter](quality.md#texture-filter) `bilinear` | GPU work per pixel, felt most on integrated graphics. |
 | [Level of detail](quality.md#level-of-detail) `extended` | Many more triangles in wide views over large levels. |
 | [Runahead](smoothness.md#runahead) | About N extra ticks of CPU work per tick. |
 | [Rewind](../playing/saves.md#rewind) | About 3 MiB of memory per second of window, plus what enabled code mods change each second. |

@@ -401,13 +401,15 @@ int  openpete_tercache_faceid(void);
 #define OPTC_NBR_MODE_REC    1u   /* quadrant borders inside one face */
 #define OPTC_NBR_MODE_FACE   2u   /* face borders to the same record, same frame */
 #define OPTC_NBR_MODE_TABLE  8u   /* the table alone, every resolve off (census) */
-/** @brief Return the neighbour-table mode bits (OPTC_NBR_MODE_*) while a texel filter is on, else 0.
+/** @brief Return the neighbour-table mode bits (OPTC_NBR_MODE_*) while a texel filter is drawn or chosen, else 0.
  *
  * Under a filter both resolves are on unless the harness variable
  * OPENPETE_TEXFILTER_NBR names another mode (0 off, 1 in-face only, 2
  * both, t the table with every resolve off); read at the first call and
- * latched. 0 whenever rhi_tex_filter() is nearest, so nothing is built or
- * written at nearest.
+ * latched. A filter chosen live counts from the choice, before the rebuilt
+ * pipelines draw it, so the table is there when they do; one switched off
+ * counts until nearest draws. 0 at nearest, so nothing is built or written
+ * there.
  * @return The mode bits. */
 uint32_t openpete_tercache_nbr_mode(void);
 /** @brief Publish a neighbour table for the device thread to upload at its next frame.
@@ -417,8 +419,9 @@ uint32_t openpete_tercache_nbr_mode(void);
  * The words stay held until the next publish, so a terrain cache torn down
  * and brought up again uploads them without another publish.
  * A table of the header alone with entry 0 zero is the published "no
- * table": every lookup keeps the art bound. Does nothing at mode 0 or for
- * fewer words than the header.
+ * table": every lookup keeps the art bound. Does nothing for fewer words
+ * than the header, and at mode 0 for more: only the header alone, which
+ * drops the table of a filter switched off, is taken there.
  * @param words The table, laid out as OPTC_NBR_MAGIC describes.
  * @param n Its word count.
  * @return 1 when the table was taken, 0 when nothing was done or the copy could not be allocated. */

@@ -133,8 +133,13 @@ and an unset variable writes nothing):
   filtered coverage (`terrain_cover.glsl`); `3ic` is `3i` with nearest
   coverage on blended terrain too, the coverage's control; `4i` integer
   centres, unbounded; `4ib` integer centres clamped to the art; `1t`
-  half-integer centres, unbounded. Any other value selects nearest with a
-  warning. Set by `capture.sh`, `win_shot.sh`, `cost.sh` and through
+  half-integer centres, unbounded. Any other value is ignored with a
+  warning. `--texture-filter nearest|bilinear` is the player's setting and
+  selects `0` or `3i`. A run starts with, in this order: the flag typed on
+  the command line or in a movie's `.args` sidecar, this variable,
+  `texture_filter` in the config file or its `[saved]` block, nearest. A
+  live change (menu, overlay, `OPENPETE_LIVE_SWITCH` row `texture-filter`)
+  replaces whatever the run started with. Set by `capture.sh`, `win_shot.sh`, `cost.sh` and through
   `CAP_ENV` by `pose_cap.sh`.
 - `OPENPETE_TEXFILTER_NBR` (`core/renderer/native_terrain_cache.c`
   `tc_nbr_env`, `games/common/renderer/terrain.c` `tnbr_publish`): the

@@ -2307,11 +2307,14 @@ static int s_notex_pending  = 0;
 static int s_texmap_pending = 0;
 static int s_wireframe         = 0;   /* line-mode scene pipelines + NOTEX colour */
 static int s_wireframe_pending = 0;
-/* The texel filter (spec-const 10, an RHI_TEX_FILTER_* value), set once at
- * init from the OPENPETE_TEXFILTER harness variable (tex_filter_from_env). */
-static _Atomic(int) s_tex_filter = 0;   /* thread-roles: written once at init, read by the presenting thread */
+/* The texel filter (spec-const 10, an RHI_TEX_FILTER_* value), queued and
+ * drawn as the texture mapping is: the setters' wanted value, the value
+ * present_knobs_latch took, and the drawn one. */
+static _Atomic(int) s_texfilter_want    = 0;
+static _Atomic(int) s_texfilter_pending = 0;   /* thread-roles: written at init and by the presenting thread */
+static _Atomic(int) s_tex_filter        = 0;   /* thread-roles: written at init and by the presenting thread */
 
-/** @brief Return the texel filter the OPENPETE_TEXFILTER harness variable names, nearest when it is unset or names none.
+/** @brief Return the texel filter the OPENPETE_TEXFILTER harness variable names, -1 when it is unset or names none.
  *
  * Names (rhi.h RHI_TEX_FILTER_*): 0 nearest; 3 bilinear, half-integer
  * centres, taps bounded to the face's drawn texels; 3i the same bounded to
@@ -2322,8 +2325,9 @@ static _Atomic(int) s_tex_filter = 0;   /* thread-roles: written once at init, r
  * taps' indices in one read; 3st the same picture with each texel read by
  * itself; 3sf unbounded; 3sc, 3sd and 3sr the controls with every edge closed,
  * with every quad's shared edge open and without the joint box; 3sp the
- * filtered fragments painted. A named filter is logged.
- * @return An RHI_TEX_FILTER_* value. */
+ * filtered fragments painted. A named filter is logged, any other value warned
+ * about.
+ * @return An RHI_TEX_FILTER_* value, or -1. */
 static int tex_filter_from_env(void)
 {
     static const struct { const char *name; int filter; } k_names[] = {
@@ -2343,17 +2347,53 @@ static int tex_filter_from_env(void)
         { "3sr", RHI_TEX_FILTER_SCENE_REACH },
     };
     const char *e = op_envrow_get("OPENPETE_TEXFILTER");
-    if (!e || !*e) return RHI_TEX_FILTER_NEAREST;
+    if (!e || !*e) return -1;
     for (size_t i = 0; i < sizeof k_names / sizeof k_names[0]; i++) {
         if (strcmp(e, k_names[i].name) != 0) continue;
         OPL_INFO_F("native", "texture filter: %s (%d, OPENPETE_TEXFILTER)", e, k_names[i].filter);
         return k_names[i].filter;
     }
-    OPL_WARN_F("native", "OPENPETE_TEXFILTER=%s names no filter; nearest", e);
-    return RHI_TEX_FILTER_NEAREST;
+    OPL_WARN_F("native", "OPENPETE_TEXFILTER=%s names no filter; ignored", e);
+    return -1;
 }
 
-/* The setters' wanted values of the three queued fields above, latched into
+/** @brief Return the RHI filter a --texture-filter value stands for: bilinear is half-integer centres bounded to the tile's art.
+ *
+ * @param bilinear Non-zero for bilinear.
+ * @return An RHI_TEX_FILTER_* value. */
+static int tex_filter_of(int bilinear)
+{
+    return bilinear ? RHI_TEX_FILTER_BILINEAR_HALF_ART : RHI_TEX_FILTER_NEAREST;
+}
+
+/** @brief Return a filter's name in the log: the --texture-filter value, or "harness form" for a filter only OPENPETE_TEXFILTER selects.
+ *
+ * @param filter An RHI_TEX_FILTER_* value.
+ * @return The name. */
+static const char *tex_filter_name(int filter)
+{
+    if (filter == RHI_TEX_FILTER_NEAREST) return "nearest";
+    return filter == RHI_TEX_FILTER_BILINEAR_HALF_ART ? "bilinear" : "harness form";
+}
+
+/** @brief Return the texel filter a run starts with.
+ *
+ * In order: --texture-filter typed on the command line or in a movie's
+ * sidecar, OPENPETE_TEXFILTER when it names a filter, the config file's or
+ * the saved texture_filter, nearest.
+ * @param opts The parsed options, whose field holds the winner of the
+ *             flag's own layers.
+ * @return An RHI_TEX_FILTER_* value. */
+static int tex_filter_boot(const openpete_options_t *opts)
+{
+    if (!openpete_config_knob_pinned("texture_filter")) {
+        const int named = tex_filter_from_env();
+        if (named >= 0) return named;
+    }
+    return tex_filter_of(opts->texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR);
+}
+
+/* The setters' wanted values of the three other queued fields above, latched into
  * the *_pending fields by present_knobs_latch. */
 static _Atomic(int) s_texmap_want    = 0;
 static _Atomic(int) s_notex_want     = 0;
@@ -8450,6 +8490,7 @@ int openpete_native_launcher_precompile_start(const openpete_options_t *opts)
     /* The game-neutral options carry the flag, the global scopes and [saved];
      * a [game.*] or [disc.*] scope is not known before the pick. */
     const bool affine = opts->texture_mapping == OPENPETE_TEXTURE_MAPPING_AFFINE;
+    rhi_set_tex_filter(tex_filter_boot(opts));   /* the walk's views take the current filter */
     s_ahead.event = SDL_RegisterEvents(1);
     const int keys = rhi_precompile_ahead_start(dev, affine, nr_ahead_wake);
     s_ahead.on = keys >= 0;
@@ -8986,6 +9027,49 @@ bool openpete_native_headless_consumer(const openpete_options_t *opts)
            openpete_ident_audit_armed() || nr_headless_native_armed();
 }
 
+/** @brief Set the pipeline variant a run starts with: texture mapping, untextured view, wireframe view and texel filter.
+ *
+ * Each is a specialization constant or raster state the pipelines bake, so
+ * this runs before the first of them is created and before the dev overlay
+ * reads its rows' boot values. A live change queues through the setting's
+ * setter and rebuilds the pipelines (variant_apply_pending).
+ * @param opts The parsed options. */
+static void pipe_variant_boot(const openpete_options_t *opts)
+{
+    /* --texture-mapping: PSX-affine UV/colour interpolation (vertex spec-
+     * constant 1, w=1 in the scene vertex stages; depth values identical in
+     * both modes). Resolved here, before the dev-overlay init snapshots knob
+     * boot values and before the pipelines below bake the constant. Live
+     * changes queue via openpete_native_set_texture_mapping and re-bake all
+     * pipelines at the next present. */
+    s_texmap_affine = s_texmap_pending = s_texmap_affine_prod =
+        (opts->texture_mapping == OPENPETE_TEXTURE_MAPPING_AFFINE);
+    op_live_set(&s_texmap_want, s_texmap_pending);
+    op_live_set(&s_texmap_drawn_pub, s_texmap_affine);
+    rhi_set_affine_uv(s_texmap_affine);
+    if (s_texmap_affine)
+        OPL_INFO_F("native", "%s", "texture-mapping: affine (PSX screen-linear)");
+
+    /* Untextured lighting view (--notex / OPENPETE_NOTEX, fragment
+     * spec-constant 2): textured scene fragments output the raw gouraud
+     * vertex colour. Live changes queue via openpete_native_set_notex. */
+    s_notex = s_notex_pending = (opts->notex > 0);
+    op_live_set(&s_notex_want, s_notex_pending);
+    rhi_set_notex(s_notex);
+    if (s_notex)
+        OPL_INFO_F("native", "%s", "notex: untextured lighting view ON");
+    s_wireframe = s_wireframe_pending = (opts->wireframe != 0);
+    op_live_set(&s_wireframe_want, s_wireframe_pending);
+    rhi_set_wireframe(s_wireframe);
+    /* --texture-filter (fragment and terrain vertex spec-constant 10). Live
+     * changes queue via openpete_native_set_texture_filter. */
+    s_tex_filter = s_texfilter_pending = tex_filter_boot(opts);
+    op_live_set(&s_texfilter_want, s_tex_filter);
+    rhi_set_tex_filter(s_tex_filter);
+    if (s_tex_filter)
+        OPL_INFO_F("native", "texture-filter: %s", tex_filter_name(s_tex_filter));
+}
+
 static int nr_link_pool_submit(void (*run)(void* tag), void* tag);
 
 int openpete_native_render_init(const openpete_options_t *opts, int win_w, int win_h)
@@ -9031,33 +9115,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * a no-op (falls back to OPENPETE_TEXPACK_DIR env, then the built-in dir). */
     texture_pack_set_dir_override(opts->texpack_dir);
 
-    /* --texture-mapping: PSX-affine UV/colour interpolation (vertex spec-
-     * constant 1, w=1 in the scene vertex stages; depth values identical in
-     * both modes). Resolved here, before the dev-overlay init snapshots knob
-     * boot values and before the pipelines below bake the constant. Live
-     * changes queue via openpete_native_set_texture_mapping and re-bake all
-     * pipelines at the next present. */
-    s_texmap_affine = s_texmap_pending = s_texmap_affine_prod =
-        (opts->texture_mapping == OPENPETE_TEXTURE_MAPPING_AFFINE);
-    op_live_set(&s_texmap_want, s_texmap_pending);
-    op_live_set(&s_texmap_drawn_pub, s_texmap_affine);
-    rhi_set_affine_uv(s_texmap_affine);
-    if (s_texmap_affine)
-        OPL_INFO_F("native", "%s", "texture-mapping: affine (PSX screen-linear)");
-
-    /* Untextured lighting view (--notex / OPENPETE_NOTEX, fragment
-     * spec-constant 2): textured scene fragments output the raw gouraud
-     * vertex colour. Live changes queue via openpete_native_set_notex. */
-    s_notex = s_notex_pending = (opts->notex > 0);
-    op_live_set(&s_notex_want, s_notex_pending);
-    rhi_set_notex(s_notex);
-    if (s_notex)
-        OPL_INFO_F("native", "%s", "notex: untextured lighting view ON");
-    s_wireframe = s_wireframe_pending = (opts->wireframe != 0);
-    op_live_set(&s_wireframe_want, s_wireframe_pending);
-    rhi_set_wireframe(s_wireframe);
-    s_tex_filter = tex_filter_from_env();
-    rhi_set_tex_filter(s_tex_filter);
+    pipe_variant_boot(opts);
 
     /* Render aspect from --aspect (W/H); 0 -> AUTO (follow the window shape,
      * filling it live on resize). >0 fixes the Hor+ amount + letterbox/
@@ -9139,7 +9197,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * Per-game data, baked here before the pipelines below are built. */
     rhi_set_slot_contest(game_layout.terrain.slot_ot_contest);
     openpete_boot_mark(OP_BOOT_SLOT_CONTEST);
-    /* (--texture-mapping was resolved near the top of this function - before
+    /* (--texture-mapping was resolved by pipe_variant_boot above - before
      * the dev overlay snapshotted knob boot values - so every pipeline below
      * bakes the right AFFINE_UV constant.) */
 
@@ -21709,6 +21767,15 @@ int openpete_native_get_texture_mapping(void) { return op_live_get(&s_texmap_wan
 
 int openpete_native_texture_mapping_drawn(void) { return s_texmap_affine_prod; }
 
+/* Queued like the texture mapping. */
+void openpete_native_set_texture_filter(int bilinear) {
+    op_live_set(&s_texfilter_want, tex_filter_of(bilinear));
+}
+
+int openpete_native_get_texture_filter(void) {
+    return op_live_get(&s_texfilter_want) != RHI_TEX_FILTER_NEAREST;
+}
+
 /* Key-contest scoping (MOBY_TRUESCOPE, fragment spec-constant 3), DEFAULT ON:
  * a moby og key claims a pixel only when it also beats the covering
  * fragment's own TRUE view-Z. og's authored OT compounding (moby pull +
@@ -21777,12 +21844,15 @@ static void variant_shown(const rhi_rebuild_stats* st) {
     if ((int)v.truescope != s_moby_truescope)
         OPL_INFO_F("native", "moby key contest -> %s (pipelines re-baked)",
                    v.truescope ? "true-depth scoped" : "og compound painter (A/B)");
+    if ((int)v.filter != s_tex_filter)
+        OPL_INFO_F("native", "texture-filter -> %s (pipelines re-baked)", tex_filter_name(v.filter));
     const bool wire_changed = (int)v.wireframe != s_wireframe;
     s_texmap_affine = v.affine;
     op_live_set(&s_texmap_drawn_pub, s_texmap_affine);
     s_notex = v.notex;
     s_wireframe = v.wireframe;
     s_moby_truescope = v.truescope;
+    s_tex_filter = v.filter;
     if (wire_changed) {
         OPL_INFO_F("native", "wireframe -> %s (pipelines re-baked)", s_wireframe ? "on" : "off");
         wireframe_report(s_nr.dev);
@@ -21826,8 +21896,8 @@ static void variant_request(rhi_pipe_variant want, bool sync) {
  * dump compose. A changed aspect resets update_layout's change cache, which
  * keys on sizes only; a changed vsync preference reaches the device here,
  * which rebuilds the swapchain at its next frame; the queued texture-mapping,
- * notex and wireframe values become the variant the caller then requests;
- * the vertex precision takes its present copy (openpete_native_vertex_snap_present),
+ * texture-filter, notex and wireframe values become the variant the caller
+ * then requests; the vertex precision takes its present copy (openpete_native_vertex_snap_present),
  * which the sim thread latches separately for the feeds. A new present-read
  * setter stores a wanted value and adds its latch here. */
 static void present_knobs_latch(void) {
@@ -21837,6 +21907,7 @@ static void present_knobs_latch(void) {
     (void)op_live_latch(&s_rr_want, &s_rr.bits);
     (void)op_live_latch(&s_perf_stats_want, &s_perf_stats);
     (void)op_live_latch(&s_texmap_want, &s_texmap_pending);
+    s_texfilter_pending = op_live_get(&s_texfilter_want);
     (void)op_live_latch(&s_notex_want, &s_notex_pending);
     (void)op_live_latch(&s_wireframe_want, &s_wireframe_pending);
     (void)op_live_latch(&s_vertex_snap_want, &s_vertex_snap_present);
@@ -21847,9 +21918,9 @@ static void present_knobs_latch(void) {
 /** @brief Request a rebuild for a changed queued variant and install a finished one.
  *
  * Runs between frames, before any command buffer records. The queued
- * texture-mapping, notex and wireframe values and OPENPETE_MOBY_TRUESCOPE
- * form the wanted variant; when it differs from the last request it is
- * requested (rhi_rebuild_request), which compiles on the compile pool while
+ * texture-mapping, texture-filter, notex and wireframe values and
+ * OPENPETE_MOBY_TRUESCOPE form the wanted variant; when it differs from
+ * the last request it is requested (rhi_rebuild_request), which compiles on the compile pool while
  * the old variant keeps drawing. A deterministic capture requests it
  * synchronously, so the swap lands at this present whatever the workers'
  * timing. When the rebuild's set is complete rhi_rebuild_poll swaps it at
@@ -21865,7 +21936,7 @@ static void variant_apply_pending(void) {
     const rhi_pipe_variant want = { .affine = s_texmap_pending != 0, .notex = s_notex_pending != 0,
                                     .wireframe = s_wireframe_pending != 0,
                                     .truescope = truescope_wanted() != 0,
-                                    .filter = (uint8_t)s_tex_filter };
+                                    .filter = (uint8_t)s_texfilter_pending };
     variant_request(want, openpete_interp_deterministic());
     rhi_precompile_walk_step(s_nr.dev);
     rhi_pipeline_lto_step(s_nr.dev, openpete_interp_deterministic());
@@ -21874,7 +21945,7 @@ static void variant_apply_pending(void) {
 /** @brief Apply a queued variant change before a dump compose, synchronously: the swap lands before this compose.
  *
  * Headless runs reach the pipelines only through the dump compose, so there
- * every queued field (texture mapping, notex, wireframe, the
+ * every queued field (texture mapping, texture filter, notex, wireframe, the
  * OPENPETE_MOBY_TRUESCOPE value) applies here. A windowed run applies only
  * an OPENPETE_MOBY_TRUESCOPE change; its live presents apply the rest. */
 static void truescope_apply_pending(void) {
@@ -21885,7 +21956,7 @@ static void truescope_apply_pending(void) {
                                         .notex = s_notex_pending != 0,
                                         .wireframe = s_wireframe_pending != 0,
                                         .truescope = truescope_wanted() != 0,
-                                        .filter = (uint8_t)s_tex_filter };
+                                        .filter = (uint8_t)s_texfilter_pending };
         variant_request(want, true);
         return;
     }

@@ -332,6 +332,26 @@ static void resolved_env_fields(void) {
     unsetenv_portable("OPENPETE_NOTEX");
 }
 
+/** @brief --texture-filter: nearest unset, both values from the command line and the config file, a bad value refused, and only the typed flag pinned, which is what ranks it over OPENPETE_TEXFILTER. */
+static void texture_filter_values(void) {
+    openpete_options_t o;
+    static const char* const none[] = { "--no-config" };
+    static const char* const bi[]   = { "--no-config", "--texture-filter", "bilinear" };
+    static const char* const ne[]   = { "--no-config", "--texture-filter", "nearest" };
+    static const char* const bad[]  = { "--no-config", "--texture-filter", "3i" };
+    g_case = "texture filter";
+    CHECK(parse(&o, 1, none) == OPENPETE_EXIT_OK && o.texture_filter == OPENPETE_TEXTURE_FILTER_NEAREST &&
+          !openpete_config_knob_pinned("texture_filter"), "unset: %d", (int)o.texture_filter);
+    CHECK(parse(&o, 3, bi) == OPENPETE_EXIT_OK && o.texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR &&
+          openpete_config_knob_pinned("texture_filter"), "typed bilinear: %d", (int)o.texture_filter);
+    CHECK(parse(&o, 3, ne) == OPENPETE_EXIT_OK && o.texture_filter == OPENPETE_TEXTURE_FILTER_NEAREST &&
+          openpete_config_knob_pinned("texture_filter"), "typed nearest: %d", (int)o.texture_filter);
+    CHECK(parse(&o, 3, bad) == OPENPETE_EXIT_SETUP_ERROR, "a harness form parsed as a flag value");
+    CHECK(parse_cfg(&o, "texture_filter = \"bilinear\"\n", 0, NULL) == OPENPETE_EXIT_OK &&
+          o.texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR &&
+          !openpete_config_knob_pinned("texture_filter"), "config bilinear: %d", (int)o.texture_filter);
+}
+
 /** @brief openpete_options_effective resolves each admitted sentinel and leaves typed values alone. */
 static void effective_resolves_sentinels(void) {
     openpete_options_t o, e;
@@ -584,6 +604,7 @@ int main(void) {
     window_values();
     resolved_env_fields();
     disc_cache_modes();
+    texture_filter_values();
     effective_resolves_sentinels();
     tick_scale_range();
     mod_hot_reload_spellings();
