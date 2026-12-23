@@ -43,6 +43,7 @@ set(RHI_SHADER_INCLUDES ${RHI_SHADER_SRC_DIR}/psx_clut.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_cover_census.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_filter.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_filter_scene.glsl
+                        ${RHI_SHADER_SRC_DIR}/psx_scene_census.glsl
                         ${RHI_SHADER_SRC_DIR}/prepass_pack.glsl
                         ${RHI_SHADER_SRC_DIR}/moby_shell.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_moby_snap.glsl
@@ -347,7 +348,28 @@ endforeach()
 # OPENPETE_HARNESS_SHADERS, off in the distribution presets, where a census
 # is refused. All go through the same SSA passes: the NVIDIA memory-form
 # fault is a property of the stage's form.
-option(OPENPETE_HARNESS_SHADERS "Embed the terrain census vertex stages (terrain_*_carrier.vert)" ON)
+option(OPENPETE_HARNESS_SHADERS "Embed the census stages (terrain_*_carrier.vert, psx_scene*_census*_filt.frag)" ON)
+# <stage>_census[ctl]_filt.frag: the filtered fragment twins above compiled
+# with OP_SCENE_CENSUS, the hole census (psx_scene_census.glsl), and with
+# OP_SCENE_CENSUS_CTL as well, its control. OPENPETE_SCENE_HOLECENSUS draws with
+# them in place of the twins (rhi_vulkan.c job_twin_stages).
+if(OPENPETE_HARNESS_SHADERS)
+    foreach(kind IN ITEMS census censusctl)
+        set(on OP_SCENE_CENSUS)
+        if(kind STREQUAL "censusctl")
+            list(APPEND on OP_SCENE_CENSUS_CTL)
+        endif()
+        rhi_scene_filt(psx_scene_${kind} frag psx_scene.frag ${on})
+        rhi_scene_filt(psx_scene_cover_${kind} frag psx_scene.frag ${on} OP_PORTAL_COVER)
+        rhi_scene_filt(psx_scene_key_${kind} frag psx_scene_key.frag ${on})
+        rhi_scene_filt(psx_scene_key_cover_${kind} frag psx_scene_key.frag ${on} OP_PORTAL_COVER)
+        rhi_scene_filt(psx_scene_key_actor_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE)
+        rhi_scene_filt(psx_scene_key_shell_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE OP_MOBY_SHELL)
+        rhi_scene_filt(psx_scene_key_actor_snap_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE OP_MOBY_SNAP)
+        rhi_scene_filt(psx_scene_key_shell_snap_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE OP_MOBY_SNAP OP_MOBY_SHELL)
+        rhi_scene_filt(psx_scene_key_snapb_${kind} frag psx_scene_key.frag ${on} OP_MOBY_SNAP OP_PORTAL_COVER)
+    endforeach()
+endif()
 # terrain_texcensus_nbr[_opq|_why|_rd][_nofold].frag: terrain.frag compiled with
 # OP_TEX_CENSUS=5, the texel filter's neighbour census (terrain_shade.glsl
 # op_nbr_census_word), selected by OPENPETE_TERRAIN_TEXCENSUS=5 with the

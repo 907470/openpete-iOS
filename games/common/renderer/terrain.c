@@ -11404,6 +11404,7 @@ typedef struct {
     uint32_t seen[TCZ_SEEN_MAX];
     int nseen, first;
     long faces;
+    uint32_t bad[768][3];   /* rejected model-table entries: class, pointer, leading word */
     moby_wface_t face[TCZ_FACES_MAX];
 } tcz_models_t;
 
@@ -11424,16 +11425,46 @@ static void tcz_seen_add(tcz_models_t* m, uint32_t fb) {
     if (m->nseen < TCZ_SEEN_MAX) m->seen[m->nseen++] = fb;
 }
 
+/** @brief Count the transparent texels of a textured face's UV box, least corner in and greatest out, by the renderer's own texel decode (texrec_blit32).
+ * @param w The face.
+ * @return The count, -1 for an untextured face, without a VRAM model, or on a page that runs past its right edge. */
+static int tcz_box_holes(const moby_wface_t* w) {
+    const uint16_t* vr = openpete_vram_data();
+    if (!w->textured || !vr) return -1;
+    int lo[2] = { 255, 255 }, hi[2] = { 0, 0 }, n = 0;
+    for (int k = 0; k < 4; k++) {
+        const int c[2] = { w->u[k], w->v[k] };
+        for (int a = 0; a < 2; a++) {
+            if (c[a] < lo[a]) lo[a] = c[a];
+            if (c[a] > hi[a]) hi[a] = c[a];
+        }
+    }
+    tmat m;
+    memset(&m, 0, sizeof m);
+    m.tpx = w->tpx; m.tpy = w->tpy; m.clx = w->clx; m.cly = w->cly; m.bpp = w->bpp;
+    if (w->tpx + (w->bpp == 16 ? 256 : w->bpp == 8 ? 128 : 64) > OPENPETE_VRAM_W) return -1;
+    unsigned char px[32 * 32 * 4];
+    for (int v = lo[1] & ~31; v < hi[1]; v += 32)
+        for (int u = lo[0] & ~31; u < hi[0]; u += 32) {
+            texrec_blit32(vr, &m, u, v, px, 32, 0, 0);
+            for (int k = 0; k < 32 * 32; k++) {
+                const int x = u + k % 32, y = v + k / 32;
+                n += x >= lo[0] && x < hi[0] && y >= lo[1] && y < hi[1] && px[k * 4 + 3] == 0;
+            }
+        }
+    return n;
+}
+
 /** @brief Write the faces array of one faceblock object and close the object.
  * @param f The output file.
  * @param w The faces.
  * @param n Their count. */
 static void tcz_faces_json(FILE* f, const moby_wface_t* w, int n) {
     for (int i = 0; i < n; i++, w++)
-        fprintf(f, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", i ? "," : "",
+        fprintf(f, "%s[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]", i ? "," : "",
                 w->i0, w->i1, w->i2, w->i3, w->fresh, w->textured, w->tpx, w->tpy, w->clx, w->cly, w->bpp,
                 w->u[0], w->u[1], w->u[2], w->u[3], w->v[0], w->v[1], w->v[2], w->v[3],
-                w->blendbit, w->hl, w->untested, w->bit0);
+                w->blendbit, w->hl, w->untested, w->bit0, tcz_box_holes(w));
     fprintf(f, "]}");
 }
 
@@ -11480,10 +11511,17 @@ static void tcz_faceblock(CPUState* cpu, tcz_models_t* m, const char* kind, int 
     m->faces += n;
 }
 
+/** @brief The entries of the game's model table: 512 on Spyro 1 (g_Models), 768 on Spyro 2 and 3; the words past them are other globals.
+ * @return The count. */
+static int tcz_model_entries(void) {
+    return game_layout.terrain.face_layout == TERRAIN_FACES_SPYRO3 ? 768 : 512;
+}
+
 /** @brief List the HP and LP faceblocks of every animation of every animated model in the model table.
  *
  * bad counts the model-table entries model_is_animated accepts whose
- * leading animation-count word is not in 1 to 256; they list nothing.
+ * leading animation-count word is not in 1 to 256; they list nothing but
+ * their class, pointer and leading word, kept in m->bad.
  * @param cpu The guest CPU state.
  * @param m The models file state; extended.
  * @param nmodels Receives the animated models listed.
@@ -11492,13 +11530,17 @@ static void tcz_faceblock(CPUState* cpu, tcz_models_t* m, const char* kind, int 
 static void tcz_models_animated(CPUState* cpu, tcz_models_t* m, int* nmodels, int* nsimple, int* nbad) {
     const uint32_t tab = game_layout.moby.model_table;
     const uint32_t hpo = game_layout.moby.anim_ptr_block + 4u, lpo = game_layout.moby.anim_ptr_block + 12u;
-    for (int cls = 0; cls < 768; cls++) {
+    for (int cls = 0; cls < tcz_model_entries(); cls++) {
         uint32_t md = rd(cpu, tab + (uint32_t)cls * 4u);
         if (!md || (md | 0x80000000u) >= 0x80200000u || (md | 0x80000000u) < 0x80010000u) continue;
         if (!moby_game.model_is_animated || !moby_game.model_is_animated(cpu, md)) { (*nsimple)++; continue; }
         md |= 0x80000000u;
         int na = (int)rd(cpu, md);
-        if (na <= 0 || na > 256) { (*nbad)++; continue; }
+        if (na <= 0 || na > 256) {
+            const uint32_t e[3] = { (uint32_t)cls, md, (uint32_t)na };
+            memcpy(m->bad[(*nbad)++], e, sizeof e);
+            continue;
+        }
         (*nmodels)++;
         for (int a = 0; a < na; a++) {
             uint32_t h = rd(cpu, md + game_layout.moby.model_anims_off + (uint32_t)a * 4u);
@@ -11571,7 +11613,7 @@ static int tcz_simple_block(CPUState* cpu, tcz_models_t* m, int cls, int var, in
 static int tcz_models_simple(CPUState* cpu, tcz_models_t* m) {
     if (game_layout.terrain.face_layout != TERRAIN_FACES_SPYRO3) return 0;
     int blocks = 0;
-    for (int cls = 0; cls < 768; cls++) {
+    for (int cls = 0; cls < tcz_model_entries(); cls++) {
         uint32_t md = rd(cpu, game_layout.moby.model_table + (uint32_t)cls * 4u);
         if (!md || (md & 0x80000000u)) continue;
         md |= 0x80000000u;
@@ -11586,11 +11628,27 @@ static int tcz_models_simple(CPUState* cpu, tcz_models_t* m) {
     return blocks;
 }
 
-/** @brief List Spyro's faceblocks on Spyro 2 and 3: the 256-entry Animation table, faces at +0x08.
+/** @brief List Spyro's faceblocks on Spyro 1: the animation headers of model 0 from +0x38, faces at +0x14, up to the first word that is no pointer.
+ *
+ * tcz_models_animated lists model 0 in the boot scene only, and a block it
+ * listed is not listed again.
+ * @param cpu The guest CPU state.
+ * @param m The models file state; extended. */
+static void tcz_models_spyro1(CPUState* cpu, tcz_models_t* m) {
+    const uint32_t md = rd(cpu, game_layout.moby.model_table) | 0x80000000u;
+    for (int a = 0; a < 256 && tcz_ram_ok(md, 0x38u + 256u * 4u); a++) {
+        const uint32_t h = rd(cpu, md + 0x38u + (uint32_t)a * 4u);
+        if (h < 0x80010000u || !tcz_ram_ok(h, 0x18u)) break;
+        tcz_faceblock(cpu, m, "spyro", 0, a, "hp", rd(cpu, h + 0x14u), player_game.decode_faces);
+    }
+}
+
+/** @brief List Spyro's faceblocks: tcz_models_spyro1 on Spyro 1; on Spyro 2 and 3 the 256-entry Animation table, faces at +0x08.
  * @param cpu The guest CPU state.
  * @param m The models file state; extended. */
 static void tcz_models_spyro(CPUState* cpu, tcz_models_t* m) {
-    if (game_layout.terrain.face_layout != TERRAIN_FACES_SPYRO3 || !player_game_s23.anim_table) return;
+    if (game_layout.terrain.face_layout != TERRAIN_FACES_SPYRO3) { tcz_models_spyro1(cpu, m); return; }
+    if (!player_game_s23.anim_table) return;
     uint32_t at = rd(cpu, player_game_s23.anim_table);
     for (int a = 0; at >= 0x80000000u && tcz_ram_ok(at, 256u * 4u) && a < 256; a++) {
         uint32_t an = rd(cpu, at + (uint32_t)a * 4u);
@@ -11616,6 +11674,9 @@ static void tcz_models(CPUState* cpu, uint32_t lvl, uint32_t sig) OP_REQUIRES(si
     tcz_models_animated(cpu, m, &nmodels, &nsimple, &nbad);
     int nsimple_blocks = tcz_models_simple(cpu, m);
     tcz_models_spyro(cpu, m);
+    fprintf(m->f, "],\"bad\":[");
+    for (int i = 0; i < nbad; i++)
+        fprintf(m->f, "%s[%u,%u,%u]", i ? "," : "", m->bad[i][0], m->bad[i][1], m->bad[i][2]);
     fprintf(m->f, "],\"animated_models\":%d,\"simple_models\":%d,\"bad_models\":%d,\"simple_blocks\":%d}\n",
             nmodels, nsimple, nbad, nsimple_blocks);
     fclose(m->f);

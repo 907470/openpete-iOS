@@ -90,6 +90,10 @@ Scoring and analysis:
 | `handcheck.py` | hand decode of terrain tiledef entries by the game's emit arithmetic against the census decode | census `terrain-*.json` | `results/census/out-<game>-handcheck.txt` |
 | `terrain_census.py` | terrain records, spans, orientation, scroll, face and quadrant border classes | census `terrain-*.json`, `scroll-*.json` | `results/census/out-<game>-terrain.txt` |
 | `model_census.py` | moby mesh-edge UV continuity, overlapping UV boxes, flat axes | census `models-*.json` | `results/census/out-<game>-models.txt` |
+| `model_census.py --holes DIR GAME` | textured faces whose drawn texels hold a transparent one, by class, opaque and blended apart; the port's own count of the same face's UV box compared on every face; the rejected model-table entries by reason (`--holes-selftest` plants a hole) | census `models-*.json`, `vram-*.bin` | stdout, exit 1 on a mismatch or an empty class |
+| `scene_bound.py` | the texel bound and edge mask of filtered scene faces against the model's own face data: foreign taps kept, own taps lost, continuous edges whose bit is clear, per class, for the given mask and rule, the four side bits of an engine dump, and the candidate and control forms (`--selftest` synthetic models) | a scene bound dump (`dump`), or census dumps (`models`) | stdout, exit 1 when a class fails or cannot be judged |
+| `holecount.py` | visible pixels of opaque scene faces whose four taps hold solid and transparent texels, by class, as a share of the textured scene pixels, and the pixels a verdict at one half adds and drops; `--control`, `--stock` | `OPENPETE_SCENE_HOLECENSUS` captures | stdout, exit 1 without a marked model pixel |
+| `hole_kinds.py` | transparent holes in opaque model faces by width (one texel, a line, wider), and the area, gaps and breaks each keeps under the nearest verdict, one half coverage and the cut that keeps a lone texel's area (`--picture` draws models, `--selftest` planted holes) | census `models-*.json`, `vram-*.bin` | stdout, PNG, exit 1 without a hole |
 | `texel_census.py` | texel-space border steps s30, s31, sh and interior per class, texel-31 outliers, scrolled-tile art extent, decode calibration | census `terrain-*.json`, `vram-*.bin`, `vramlate-*.bin`, `calib-*.bin`, `scroll-*.json` | `results/texel/` |
 | `border_ramp.py` | ramps of the integer and half-integer shared-border rules per class (`--eq`: equal two-texel window) | as `texel_census.py` | `results/border_ramp/s1.txt`, `s3.txt`, `s1eq.txt` |
 | `border_sense.py` | border side and tangential sense shares per class | census `terrain-*.json` | `results/border_ramp/sense-s<n>.txt` |
@@ -188,7 +192,9 @@ and an unset variable writes nothing):
   every sector's vertices and faces), `models-<level>-<sig>.json` (moby,
   simple-moby and Spyro faceblocks; `bad_models` counts model-table
   entries the game's animated-model test accepts whose leading
-  animation-count word is outside 1 to 256), `vram-<level>-<sig>.bin`
+  animation-count word is outside 1 to 256, and `bad` lists each as class,
+  pointer and that word; a face's last number is the transparent texels of
+  its UV box by the renderer's decode, -1 where it has none), `vram-<level>-<sig>.bin`
   (1024x512 16-bit VRAM, little-endian), `calib-<level>-<sig>.bin` (per
   record the far and q0 entry decoded by `texrec_blit32`, a 16-byte header
   and 32x32 RGBA each); 600 builds after, `vramlate-<level>-<sig>.bin`;
@@ -243,6 +249,17 @@ and an unset variable writes nothing):
   `OPENPETE_TERRAIN_SECDELTA` refuses `1` to `3` and `5` to `8`.
   Capture with `--render-paths terrain` (`CAP_ARGS` of `pose_cap.sh`) so
   that no other draw carries the check byte.
+- `OPENPETE_SCENE_HOLECENSUS=1|2` (`core/rhi/rhi_vulkan.c`
+  `rhi_scene_holecensus`): the scene pipelines that draw model faces take the
+  census form of their filtered fragment twins
+  (`core/rhi/shaders/psx_scene_census.glsl`), `2` its control. Which taps
+  count is the filter's own answer (`psx_filter_scene.glsl` `op_sf_counts`),
+  so the run needs `OPENPETE_TEXFILTER=3s` and is refused with a log line under
+  a filter that covers no model face. The vertex colour carries the class and
+  the blend flag instead of a colour. Blended faces and draws are left out,
+  and 2D primitives, which no filtered stage draws, carry no code.
+  Read by `holecount.py`. A build with `OPENPETE_HARNESS_SHADERS=OFF` holds
+  no census stage and refuses it with a log line.
 - `OPENPETE_SHOT_SCALE=<n>` (`core/renderer/native_render.c`
   `nr_shot_scale`): capture extent multiplier of a headless capture with no
   reference image (1: 640x448, 2: 1280x896). `capture.sh` (`SCALE`,

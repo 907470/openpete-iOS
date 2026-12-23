@@ -20620,6 +20620,39 @@ static void tf_dump(const scene_tri_t *scene, int n)
     free(word);
 }
 
+/* Classes of the hole census: a face's tag path (OPENPETE_TAG_*), except: */
+enum { HC_REFLECTION = 10, HC_HUD3D = 11, HC_HUD_MOBY = 12, HC_UNTAGGED = 13 };
+
+/** @brief Return the hole census class of a textured scene triangle.
+ * @param st Triangle.
+ * @return 1 to 15. */
+static uint32_t hc_class(const scene_tri_t *st)
+{
+    const uint32_t path = st->tag >> 28;
+    if (st->category == OPENPETE_SCENE_HUD3D) return HC_HUD3D;
+    if (path == 0u) return HC_UNTAGGED;
+    if (path == 1u && st->category == OPENPETE_SCENE_HUD) return HC_HUD_MOBY;
+    if ((path == 1u || path == 3u) && (st->cbits & OPENPETE_CB_MOBY_ENV)) return HC_REFLECTION;
+    return path;
+}
+
+/** @brief Write the hole census's class and blend flag over the colour of the packed textured run (psx_scene_census.glsl).
+ *
+ * Alpha stays full, the code of a face without a second fogged CLUT row.
+ * @param c The compose, its textured run packed. */
+static void hc_pack_run(compose_t *c)
+{
+    for (int i = 0; i < c->txtri; i++) {
+        const scene_tri_t *st = &c->scene[s_txscene[i]];
+        const uint32_t rgba = hc_class(st) | (st->blend ? 0xFF00u : 0u) | 0xFF000000u;
+        for (int k = 0; k < 3; k++) {
+            rhi_vertex *o = &c->buf[c->tx_start + i * 3 + k];
+            o->rgba = rgba;
+            o->rgbq = 0.0f;
+        }
+    }
+}
+
 /** @brief Write the bound dump of a scene composed at a listed feed key: every textured triangle that carries a bound identity (openpete_scene_bound.h).
  *
  * Also counts, on one line, the textured model triangles by the layer that
@@ -20706,6 +20739,7 @@ static void compose_pack(compose_t* c, uint32_t freeze)
         c->pfar_first = cz_emit_quad(c, OPENPETE_DEPTH_VIEWZ_FAR, OPENPETE_DEPTH_VIEWZ_FAR, 0, 0.0f, 0.0f, 0.0f);
     NR_PROF_END();   /* cmp.build_ut */
     cz_emit_textured(c);
+    if (rhi_scene_holecensus()) hc_pack_run(c);
     cz_emit_covers(c, freeze);
     cz_hud6_vb_dbg(c);
     NR_PROF_BEGIN("cmp.upload");

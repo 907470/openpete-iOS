@@ -1668,6 +1668,15 @@ void          rhi_announce_tex_filter(int filter);
  * holds, so the present that installs the filtered pipelines has it.
  * @return Nonzero when it does. */
 int           rhi_tex_filter_models_wanted(void);
+/** @brief Return the hole census of the textured scene stages the harness variable OPENPETE_SCENE_HOLECENSUS selects.
+ *
+ * Under it the filtered fragment twins are their census forms
+ * (psx_scene_census.glsl), which read a face's class and blend flag from the
+ * vertex colour. Latched at the first call, which follows the choice of the
+ * texel filter. Refused, 0 with one log line, in a build without the census
+ * stages and under a filter that does not cover model faces.
+ * @return 1 the census, 2 its control, 0 off. */
+int           rhi_scene_holecensus(void);
 /** @brief Report whether a pipeline stage of this .spv name can be loaded: a readable file under OPENPETE_SHADER_DIR or a blob embedded in the binary.
  *
  * Logs nothing; for a caller that refuses a feature whose stage a build

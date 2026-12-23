@@ -62,6 +62,12 @@ class SceneFilterGuard(unittest.TestCase):
         """A twin that holds no filter is refused."""
         self.refused("psx_scene_filt.frag.spv", tree()["psx_scene.frag.spv"], "does not declare")
 
+    def test_census_form(self):
+        """A twin's census form is a twin of the same stage; without the filter's parts it is refused."""
+        name = "psx_scene_census_filt.frag.spv"
+        self.assertEqual(guard.check(tree() | {name: tree()["psx_scene_filt.frag.spv"]}), ([], 2, 3))
+        self.refused(name, tree()["psx_scene.frag.spv"], "does not declare")
+
     def test_vacuous(self):
         """A set without twins is refused."""
         m = {k: v for k, v in tree().items() if "_filt" not in k}

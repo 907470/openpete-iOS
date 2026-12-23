@@ -9,6 +9,8 @@ filter is on, so it holds no part of the filter: it declares no constant 10
 vertex input the attached words feed, and 11, the varying). Its filtered twin
 <stem>_filt (core/rhi/CMakeLists.txt rhi_scene_filt) declares the varying
 always, the input in the vertex stage and the constant in a fragment stage.
+A twin's census forms <stem>_census_filt and <stem>_censusctl_filt (harness
+builds) are judged as twins of the same stage.
 
 Every twin is also judged by the plain stage's rule and must break it, so a
 scan that finds nothing in a module that holds the filter fails here. The
@@ -16,6 +18,7 @@ scan refuses to pass without both vertex stages and one fragment twin.
 Writes STAMP on success.
 """
 import os
+import re
 import struct
 import sys
 
@@ -66,7 +69,7 @@ def check(modules):
             bad += [f"{name} declares {p}, which only a filtered twin may" for p in parts]
             continue
         twins.add((stem, vertex))
-        if name.replace("_filt.", ".") not in modules:
+        if re.sub(r"(_census(ctl)?)?_filt\.", ".", name) not in modules:
             bad.append(f"{name} has no plain stage")
         need = {"the bound's varying", "the bound's vertex input"} if vertex else {"the bound's varying", "constant 10"}
         bad += [f"{name} does not declare {p}" for p in sorted(need - set(parts))]

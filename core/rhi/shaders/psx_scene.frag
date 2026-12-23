@@ -71,6 +71,9 @@ uint sample_word(int u, int v)
  * is that of a source without a filter. */
 #ifdef OP_SCENE_FILT
 #include "psx_filter_scene.glsl"
+#ifdef OP_SCENE_CENSUS
+#include "psx_scene_census.glsl"
+#endif
 #define OP_SF_PICK(filtered, own) (filt ? (filtered) : (own))
 #else
 #define OP_SF_PICK(filtered, own) (own)
@@ -101,6 +104,10 @@ void main()
     bool lad = !NOTEX && pc.bpp != 16 && op_hq_ladder_on(pc.hqfog_a, pc.hqfog_b);
     float lpos = lad ? op_hq_ladder_pos(pc.hqfog_a, vz, pc.lad_ts, pc.lad_tb) : 0.0;
     int lrow = int(floor(lpos));
+#ifdef OP_SCENE_CENSUS
+    outColor = op_scene_census(uv, ti, ivec2(pc.clut_x, lad ? (pc.clut_y + lrow) & 511 : pc.clut_y), col);
+    return;
+#endif
 #ifdef OP_SCENE_FILT
     const bool filt = op_sf_on(lad);
     OpSceneTexel sf;

@@ -10708,8 +10708,25 @@ static bool job_whole_stage(rhi_compile_job *job, const char *name)
     return true;
 }
 
+int rhi_scene_holecensus(void)
+{
+    static OP_ONCE_INT s_holecensus = -1;
+    int v = op_once_int_get(&s_holecensus);
+    if (v >= 0) return v;
+    const char *e = rhi_env("OPENPETE_SCENE_HOLECENSUS");
+    v = e && (e[0] == '1' || e[0] == '2') && e[1] == '\0' ? e[0] - '0' : 0;
+    const char *why = !v ? NULL
+                    : !rhi_shader_available("psx_scene_census_filt.frag.spv") ? "the census stages are not in this build"
+                    : !rhi_tex_filter_on_models(rhi_tex_filter()) ? "the texel filter covers no model face (OPENPETE_TEXFILTER=3s does)"
+                    : NULL;
+    if (why) fprintf(stderr, "[holecensus] refused: %s\n", why);
+    return op_once_int_fill(&s_holecensus, why ? 0 : v);
+}
+
 /** @brief Resolve the filtered twins of a filter_twin job's two stages: "<stem>_filt.<rest>" for each .spv name "<stem>.<rest>".
  *
+ * Under the hole census (rhi_scene_holecensus) the fragment twin is
+ * "<stem>_census_filt.<rest>", or "<stem>_censusctl_filt.<rest>".
  * Display owner only (stage_bytes). A job with a stage given words has
  * none; a name that resolves to no bytes leaves the job without twins, and
  * its pipeline nearest under every filter (stage_bytes logs it).
@@ -10718,9 +10735,11 @@ static void job_twin_stages(rhi_compile_job *job)
 {
     if (!job->desc.filter_twin || !job->vert_name || !job->frag_name) return;
     const char *const src[2] = { job->vert_name, job->frag_name };
+    static const char *const k_census[3] = { "", "_census", "_censusctl" };
     for (int i = 0; i < 2; i++) {
         const int stem = (int)strcspn(src[i], ".");
-        snprintf(job->tname[i], sizeof job->tname[i], "%.*s_filt%s", stem, src[i], src[i] + stem);
+        snprintf(job->tname[i], sizeof job->tname[i], "%.*s%s_filt%s", stem, src[i],
+                 i == 1 ? k_census[rhi_scene_holecensus()] : "", src[i] + stem);
         job->tb[i] = stage_bytes(NULL, 0, job->tname[i], &job->tbn[i], &job->town[i]);
     }
     if (!job->tb[0] || !job->tb[1]) job->tb[0] = job->tb[1] = NULL;
