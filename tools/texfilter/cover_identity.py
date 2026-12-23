@@ -23,8 +23,11 @@ PICTURE is the capture under test. VRAM is a texture-memory dump of the level
 Options: --prefix P (default "") names the capture files; --tol N the
 tolerance in 8-bit levels (default 2); --min-partial N the least number of
 compared pixels with coverage strictly between 0 and 1 (default 50000);
---expect-fail inverts the verdict on the partial pixels (the control: a form
-without filtered coverage has to miss there); --claim avg,add,sub names the blend
+--expect-fail is the control, for a capture of filter value 6 (3ic), which
+keeps the nearest texel's coverage: the host predicts that form too, and
+PICTURE has to miss the coverage form's prediction at every partial pixel
+where the two predictions are more than the tolerance and one level of
+rounding apart; --claim avg,add,sub names the blend
 classes the run is to prove (default add), each of which needs a compared
 partial pixel; --quarter reads class 2, which the census gives B+F and B+F/4
 alike, as B+F/4; --heat OUT.png writes the error times 32.
@@ -36,7 +39,8 @@ auxiliary texture bank, which the dump does not hold.
 
 Exit 0 when every compared pixel is within the tolerance and the partial
 pixels reach the minimum, 1 otherwise, 2 when nothing was compared, 3 when a
-claimed blend class has no partial pixel, whatever the errors say.
+claimed blend class has no partial pixel, or the control no pixel where it has
+to miss, whatever the errors say.
 """
 import argparse
 import os
@@ -146,6 +150,13 @@ def composite(cls, shade, stp, behind, quarter):
     return np.where(k == 1, shade * alpha + b * (1 - alpha), np.where(k == 2, b + shade * (0.25 if quarter else 1.0), b - shade))
 
 
+def nearest_cover(c, comp, solid, behind):
+    """What the form with nearest coverage leaves (0 to 255): the taps' mean at full strength, or the picture behind where the nearest texel is transparent."""
+    w = c.w * solid
+    mean = (comp * w[..., None]).sum(axis=2) / np.maximum(w.sum(-1), 1e-9)[..., None]
+    return np.clip(np.where(c.near_cut[..., None], behind, mean), 0.0, 1.0) * 255.0
+
+
 def main():
     """Compare one picture with the computed composite and print the counts."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -190,6 +201,8 @@ def main():
     print(f"  taps whose class in the texture memory is not the census's: {int(stale[use & ~undrawn].sum())}")
     if (use & ~undrawn).any():
         print(f"  census weights ws and wt less the host's: at most {wdiff[use & ~undrawn].max():.4f}")
+    held_back = blended & ~undrawn & (c.layers == 1) & (c.cov > 0) & (c.cov < 1) & (c.clamped | edge)
+    print(f"  of the pixels with coverage in (0, 1), hidden by a clamp: {int(held_back.sum())}")
     err = np.abs(pic - want).max(axis=-1)
     partial = use & ~undrawn & (c.cov > 0) & (c.cov < 1)
     n, np_ = int(use.sum()), int(partial.sum())
@@ -217,9 +230,14 @@ def main():
         Image.fromarray(np.where(use, np.clip(err * 32, 0, 255), 0).astype(np.uint8)).save(a.heat)
     bad = int((err[use] > a.tol).sum())
     if a.expect_fail:
-        miss = int((err[partial] > a.tol).sum())
-        print(f"control: {miss} of {np_} partial pixels miss")
-        return 0 if miss > np_ // 2 else 1
+        gap = np.abs(nearest_cover(c, comp, solid, behind) - want).max(axis=-1)
+        must = partial & (gap > a.tol + 1.0)
+        n_must, missed = int(must.sum()), int((err[must] > a.tol).sum())
+        print(f"control: misses {missed} of the {n_must} pixels where it has to, of {np_} partial")
+        if not n_must:
+            print("cover_identity: no pixel tells the two forms apart: the control proves nothing", file=sys.stderr)
+            return 3
+        return 0 if missed == n_must else 1
     ok = bad == 0 and np_ >= a.min_partial
     print(f"verdict: {'PASS' if ok else 'FAIL'} ({bad} over, {np_} partial, minimum {a.min_partial})")
     return 0 if ok else 1
