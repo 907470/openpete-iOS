@@ -7,6 +7,7 @@
 #include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "game_layout.h"           /* cam.base, sin_table */
 #include "openpete_native_render.h"
+#include "openpete_scene_bound.h"  /* a sprite's texel bound */
 #include "renderer/orchestrator.h" /* openpete_native_interp_pos */
 
 #include <stdio.h>
@@ -445,6 +446,7 @@ void ngte_mat_mul3_f(const float A[3][3], const float B[3][3], float O[3][3]) {
 /* ---- texture page / CLUT bitfields -------------------------------------- */
 
 void ngte_decode_tpage(unsigned tp, unsigned clut, unsigned flags, ngte_tpage* out) {
+    memset(out->art, 0, sizeof out->art);
     out->mode = (int)((tp >> 7) & 3u);
     out->abr  = (int)((tp >> 5) & 3u);
     if ((flags & NGTE_TP_REPLACED_ID) && out->mode == 3) {
@@ -475,12 +477,26 @@ int ngte_abr_blend(int abr, ngte_abr_policy policy) {
 
 /* ---- flat-depth screen primitive feed ----------------------------------- */
 
+/** @brief The box of a captured polygon's texture coordinates.
+ * @param p The primitive.
+ * @param art Receives the least U and V, then the greatest. */
+static void prim_art(const ngte_prim* p, int art[4]) {
+    art[0] = art[2] = p->u[0]; art[1] = art[3] = p->v[0];
+    for (int k = 1; k < p->nv; k++) {
+        if (p->u[k] < art[0]) art[0] = p->u[k];
+        if (p->v[k] < art[1]) art[1] = p->v[k];
+        if (p->u[k] > art[2]) art[2] = p->u[k];
+        if (p->v[k] > art[3]) art[3] = p->v[k];
+    }
+}
+
 int ngte_prim_tpage_blend(const ngte_prim* p, ngte_tpage* tp) {
     if (!p->textured) {
         memset(tp, 0, sizeof *tp);
         return p->stp ? 1 : 0;
     }
     ngte_decode_tpage((unsigned)p->tpage, (unsigned)p->clut, 0u, tp);
+    prim_art(p, tp->art);
     return p->stp ? ngte_abr_blend(tp->abr, NGTE_ABR_QUARTER_AS_ADD) : 0;
 }
 
@@ -495,6 +511,7 @@ int ngte_feed_flat_quad_q(const float x[4], const float y[4], const float u[4],
                           float depth, const ngte_tpage* tp, int blend, int nv, int bucket) OP_REQUIRES(sim) {
     static const int split[2][3] = { {0, 1, 2}, {1, 3, 2} };
     const int ntri = (nv == 4) ? 2 : 1;
+    const int bounds = tp && openpete_bound_wanted();
     int fed = 0;
     for (int s = 0; s < ntri; s++) {
         openpete_scene_tri st = {0};
@@ -512,6 +529,7 @@ int ngte_feed_flat_quad_q(const float x[4], const float y[4], const float u[4],
             st.clut_x  = tp->clx; st.clut_y  = tp->cly; st.bpp = tp->bpp;
         }
         st.blend = blend;
+        if (bounds) openpete_bound_rect(st.tf, tp->art[0], tp->art[1], tp->art[2], tp->art[3]);
         openpete_scene_tri_set_bucket(&st, bucket, blend == 2);
         openpete_native_scene_add_tri(&st, OPENPETE_SCENE_WORLD, 0);
         fed++;

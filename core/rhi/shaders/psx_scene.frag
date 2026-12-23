@@ -131,7 +131,7 @@ void main()
     /* PSX texture modulation: texel * vertexColour / 128 (clamped). */
     vec3 rgb = clamp(c.rgb * col.rgb * (255.0 / 128.0), 0.0, 1.0);
     rgb = OP_SF_PICK(op_sf_band(rgb, sf.c2, col), clut_fog_mix(rgb, col, ti.x, ti.y));
-    outColor = op_src_tint_scene(vec4(rgb, c.a), vSrcWalk);
+    outColor = op_src_tint_scene(OP_SF_PICK(op_sf_out(rgb, sf), vec4(rgb, c.a)), vSrcWalk);
 #ifdef OP_SCENE_FILT
     if (OP_SCENE_FILTER == OP_SF_PAINT && filt) outColor = op_sf_paint(uv, ti, col.a);
 #endif

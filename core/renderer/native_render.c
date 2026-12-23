@@ -2324,9 +2324,10 @@ static _Atomic(int) s_tex_filter        = 0;   /* thread-roles: written at init 
  * draw terrain as 3i and filter moby and player faces as well: 3s bounded, the
  * taps' indices in one read; 3st the same picture with each texel read by
  * itself; 3sf unbounded; 3sc, 3sd and 3sr the controls with every edge closed,
- * with every quad's shared edge open and without the joint box; 3sp the
- * filtered fragments painted. A named filter is logged, any other value warned
- * about.
+ * with every quad's shared edge open and without the joint box; 3su the
+ * control with nearest coverage on blended faces other than terrain; 3sb the
+ * picture behind those; 3sp the filtered fragments painted. A named filter is
+ * logged, any other value warned about.
  * @return An RHI_TEX_FILTER_* value, or -1. */
 static int tex_filter_from_env(void)
 {
@@ -2345,6 +2346,8 @@ static int tex_filter_from_env(void)
         { "3sd", RHI_TEX_FILTER_SCENE_DIAG },
         { "3sp", RHI_TEX_FILTER_SCENE_PAINT },
         { "3sr", RHI_TEX_FILTER_SCENE_REACH },
+        { "3su", RHI_TEX_FILTER_SCENE_UNCOVERED },
+        { "3sb", RHI_TEX_FILTER_SCENE_BEHIND },
     };
     const char *e = op_envrow_get("OPENPETE_TEXFILTER");
     if (!e || !*e) return -1;
@@ -2674,6 +2677,18 @@ void openpete_native_scene_count_kind(uint32_t tag, int n) OP_REQUIRES(sim) {
 void openpete_native_scene_commit_stored(int n, unsigned pvz_missing, int category) OP_REQUIRES(sim) {
     scene_pvz_missing_note(pvz_missing, category, 0u);
     s_scene_n += n;
+}
+
+void openpete_scene_tri_bound_box(openpete_scene_tri *st)
+{
+    if (!st->textured || !openpete_bound_wanted()) return;
+    float lo[2] = { 255.0f, 255.0f }, hi[2] = { 0.0f, 0.0f };
+    for (int k = 0; k < 3; k++) {
+        lo[0] = fminf(lo[0], st->v[k].u); hi[0] = fmaxf(hi[0], st->v[k].u);
+        lo[1] = fminf(lo[1], st->v[k].v); hi[1] = fmaxf(hi[1], st->v[k].v);
+    }
+    openpete_bound_rect(st->tf, (int)floorf(fmaxf(lo[0], 0.0f)), (int)floorf(fmaxf(lo[1], 0.0f)),
+                        (int)ceilf(fminf(hi[0], 255.0f)), (int)ceilf(fminf(hi[1], 255.0f)));
 }
 
 void openpete_native_scene_add_tri(const openpete_scene_tri *tri, int category, int carry) OP_REQUIRES(sim) {
@@ -20295,8 +20310,7 @@ static void pack_bound_words(const scene_tri_t *scene, const int *idx, int n, ui
 {
     for (int i = 0; i < n; i++) {
         const scene_tri_t *st = &scene[idx[i]];
-        const uint32_t w1 = st->tf[1] | (uint32_t)(st->blend != 0) * OPENPETE_BOUND_BLEND;
-        for (int k = 0; k < 3; k++) { out[i * 3 + k][0] = st->tf[0]; out[i * 3 + k][1] = w1; }
+        for (int k = 0; k < 3; k++) { out[i * 3 + k][0] = st->tf[0]; out[i * 3 + k][1] = st->tf[1]; }
     }
 }
 

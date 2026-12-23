@@ -12,7 +12,9 @@
  * parts of a face cut at the near plane included.
  *
  * A face whose UVs a present computes over one picture (an environment map)
- * has neither; its bound is that picture's rectangle (openpete_bound_rect). */
+ * has neither; its bound is that picture's rectangle (openpete_bound_rect).
+ * A sprite's, a flame strand's and a drop shadow's is the rectangle of their
+ * art, whose corners name its first and last texel. */
 #ifndef OPENPETE_SCENE_BOUND_H
 #define OPENPETE_SCENE_BOUND_H
 
@@ -31,7 +33,6 @@
  *                 again as its third corner, so that the filter reads a
  *                 triangle without area, whose box ends one texel later
  *     bits 21-22  1 + the edge a quad's halves share, 0 on a triangle
- *     bit 23      the triangle blends (set where the vertex is packed)
  *     bit 24      the texture continues across that shared edge into the
  *                 face's own other half
  *     bits 25-28  the texture runs on past the triangle's own UV box: below it
@@ -48,7 +49,6 @@
 #define OPENPETE_BOUND_MASK_SHIFT  16u
 #define OPENPETE_BOUND_KIND_SHIFT  19u
 #define OPENPETE_BOUND_DIAG_SHIFT  21u
-#define OPENPETE_BOUND_BLEND       (1u << 23)
 #define OPENPETE_BOUND_DIAG_RUNS   (1u << 24)
 #define OPENPETE_BOUND_PAST_SHIFT  25u
 #define OPENPETE_BOUND_KIND_NONE   0u   /* no bound: the triangle draws nearest */

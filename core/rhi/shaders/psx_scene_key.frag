@@ -253,7 +253,7 @@ void main()
     else c.rgb = op_hq_fog(c.rgb, pc.hqfog_a, pc.hqfog_b, own, pc.lad_ts, pc.lad_tb);
     vec3 rgb = clamp(c.rgb * col.rgb * (255.0 / 128.0), 0.0, 1.0);
     rgb = OP_SF_PICK(op_sf_band(rgb, sf.c2, col), clut_fog_mix(rgb, col, ti.x, ti.y));
-    outColor = ko == 2 ? vec4(1.0, 0.0, 1.0, 1.0) : vec4(rgb, c.a);
+    outColor = ko == 2 ? vec4(1.0, 0.0, 1.0, 1.0) : OP_SF_PICK(op_sf_out(rgb, sf), vec4(rgb, c.a));
 #ifdef OP_SCENE_FILT
     if (OP_SCENE_FILTER == OP_SF_PAINT && filt) outColor = op_sf_paint(uv, ti, col.a);
 #endif

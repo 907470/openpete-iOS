@@ -531,6 +531,9 @@ typedef struct {
     int abr;           /* raw semi-transparency rate, 0..3 */
     int mode;          /* raw colour-depth field, 0..3 */
     int replaced_id;   /* replaced-texture id, or -1 when there is none */
+    int art[4];        /* first and last texel of a primitive's art on the page,
+                        * u0, v0, u1, v1 (ngte_prim_tpage_blend); 0 from the
+                        * decode of the words alone */
 } ngte_tpage;
 
 /* Colour depth 3 is reserved by the hardware, so an emitter can spend it on
@@ -699,7 +702,9 @@ void ngte_walk_prims(CPUState* cpu, uint32_t start, uint32_t end,
  * A textured primitive decodes its page (no flags) and, when
  * semi-transparent, blends by its ABR with rate 3 drawn additive
  * (NGTE_ABR_QUARTER_AS_ADD); an untextured one zeroes `tp` and blends with
- * code 1 when semi-transparent. Opaque is 0.
+ * code 1 when semi-transparent. Opaque is 0. The page's art is the box of the
+ * primitive's own UVs, whose corners name the first and last texel; it holds
+ * for every part a feeder cuts the primitive into.
  * @param p The captured primitive.
  * @param tp Receives the decoded page; zeroed for an untextured primitive.
  * @return The native blend code. */

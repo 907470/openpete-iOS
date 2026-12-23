@@ -1624,11 +1624,11 @@ typedef struct {
                   * feed from the triangle's texel plane, 0 from every other
                   * feeder. The texture-pack query box leaves that column
                   * or row out (tp_tri_match).                              */
-    uint32_t tf[2];/* the texel bound of a textured model triangle
+    uint32_t tf[2];/* the texel bound of a textured model or sprite triangle
                   * (openpete_scene_bound.h): which texels the bilinear
                   * filter may read around it. 0 = none, the triangle draws
-                  * nearest: every feeder but the moby and player walks, and
-                  * those while no filter covers model faces.              */
+                  * nearest: the walked terrain, the 2D layers, and every
+                  * triangle while no filter covers model faces.           */
     uint32_t tf_id;/* the bound's identity in the bound dump
                   * (openpete_bound_half.id), 0 unless it is armed.        */
 } openpete_scene_tri;
@@ -1678,6 +1678,14 @@ typedef struct {
  * constant; a float expression casts it to float. */
 #define OPENPETE_OT_SLOT_WORLD 128.0
 
+/** @brief Give a sprite's textured triangle the texel bound of its art: the box of its own UVs, first and last texel included.
+ *
+ * The corners of a sprite name the first and the last texel of its art, and
+ * both halves of an upright quad span the art's whole box. Leaves an
+ * untextured triangle, and every one while no texel filter covers model
+ * faces, without a bound.
+ * @param st The triangle, its UVs and texture flag set. */
+void openpete_scene_tri_bound_box(openpete_scene_tri* st);
 /** @brief Stamps a world triangle with the ordering-table bucket the game links it at and, when asked, the aura contest by that bucket.
  *
  * A bucket of 0 or more is carried in ot_slot1. With `contest` and a bucket

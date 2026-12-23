@@ -1827,6 +1827,29 @@ set_tests_properties(rhi_compile_stress PROPERTIES SKIP_RETURN_CODE 77 LABELS "v
 add_test(NAME rhi_compile_pool_boot COMMAND rhi_compile_stress 0 0 - boot)
 set_tests_properties(rhi_compile_pool_boot PROPERTIES SKIP_RETURN_CODE 77 LABELS "vulkan")
 
+# rhi_filter_const_test - constant 10 of a filtered twin carries its
+# pipeline's blend class, over every blend mode and texel filter, in the job's
+# key and in the copy it compiles from. Compiles rhi_vulkan.c in for its static
+# functions; no Vulkan device.
+get_property(OPENPETE_RHI_SOURCES GLOBAL PROPERTY OPENPETE_RHI_SOURCES)
+set(RHI_FILTER_CONST_SOURCES ${OPENPETE_RHI_SOURCES})
+list(FILTER RHI_FILTER_CONST_SOURCES EXCLUDE REGEX "rhi_vulkan\\.c$")
+foreach(src IN LISTS RHI_FILTER_CONST_SOURCES)
+    if(src MATCHES "rhi_shaders_embedded\\.c$")
+        set_source_files_properties(${src} PROPERTIES GENERATED TRUE)
+    endif()
+endforeach()
+add_executable(rhi_filter_const_test rhi_filter_const_test.c ${RHI_FILTER_CONST_SOURCES}
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(rhi_filter_const_test PRIVATE ${RHI_STRESS_INCLUDES})
+target_compile_definitions(rhi_filter_const_test PRIVATE VK_NO_PROTOTYPES)
+target_link_libraries(rhi_filter_const_test PRIVATE SDL3::SDL3-static ${CMAKE_DL_LIBS})
+add_dependencies(rhi_filter_const_test openpete_rhi)
+set_target_properties(rhi_filter_const_test PROPERTIES C_STANDARD 11)
+add_test(NAME rhi_filter_const_test COMMAND rhi_filter_const_test)
+
 # The same harness with the RHI compiled in under ThreadSanitizer. Built on
 # request only (cmake --build --preset linux-release --target
 # rhi_compile_stress_tsan); run under `setarch "$(uname -m)" -R` where the

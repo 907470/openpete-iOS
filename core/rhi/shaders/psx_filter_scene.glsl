@@ -26,18 +26,34 @@
  * from one picture is that picture's rectangle: a tap in it counts. A
  * transparent texel never does, and on a blended face neither does one of the
  * other STP class. The weights of the taps that count are divided by their
- * sum, so no texel the model does not draw there enters the colour. */
+ * sum, so no texel the model does not draw there enters the colour.
+ *
+ * A face keeps the nearest texel's silhouette, which depth, key and rank
+ * read. A blended sprite writes none of them: its drawn class and its
+ * coverage are ter_cover's (terrain_cover.glsl), over the taps the bound
+ * keeps. */
 #ifndef OPENPETE_PSX_FILTER_SCENE_GLSL
 #define OPENPETE_PSX_FILTER_SCENE_GLSL
 
-/* RHI_TEX_FILTER_* (rhi.h): 0 nearest; from 6 up the forms below. */
-layout(constant_id = 10) const int OP_SCENE_FILTER = 0;
+/* The coverage of a blended fragment; the terrain's own switch stays off. */
+#define OP_TER_COVER_OFF
+#include "terrain_cover.glsl"
+
+/* The filter constant of a scene stage (RHI_SPEC_TEX_FILTER, rhi.h). The
+ * filter is an RHI_TEX_FILTER_* value: 0 nearest; from 6 up the forms below.
+ * The blend is the pipeline's: 0 opaque, 1 one that reads the source's alpha
+ * (PSX ABR 0), 2 one whose source factor is constant. */
+layout(constant_id = 10) const int OP_SCENE_FILTER_WORD = 0;
+const int OP_SCENE_FILTER = OP_SCENE_FILTER_WORD & 255;
+const int OP_SCENE_BLEND = OP_SCENE_FILTER_WORD >> 8;
 const int OP_SF_TAP = 8;     /* each texel read by itself */
 const int OP_SF_FREE = 9;    /* no bound */
 const int OP_SF_CLEAR = 10;   /* control: every mask bit clear */
 const int OP_SF_DIAG = 11;   /* control: a quad's shared edge open without the side test */
 const int OP_SF_PAINT = 12;  /* census: the filtered fragments painted */
 const int OP_SF_REACH = 13;  /* control: the joint box not asked */
+const int OP_SF_UNCOVERED = 14;   /* control: nearest coverage on blended faces */
+const int OP_SF_BEHIND = 15; /* census: blended faces left out, the picture behind them */
 
 layout(location = 11) flat in uvec2 vTf;
 
@@ -49,10 +65,19 @@ bool op_sf_on(bool lad)
     return OP_SCENE_FILTER != 0 && ((vTf.y >> 19) & 3u) != 0u && pc.bpp != 32 && !lad;
 }
 
-/* The filtered texel. c: straight colour in the face's CLUT row and the
- * nearest texel's alpha, 0 where that texel is transparent; c2: the colour in
- * the fog band's second row, c's own where the face has none. */
-struct OpSceneTexel { vec4 c; vec3 c2; };
+/* Whether this fragment's face takes filtered coverage: a blended one that
+ * draws a rectangle of art (a sprite). */
+bool op_sf_covers()
+{
+    return OP_SCENE_BLEND != 0 && ((vTf.y >> 19) & 3u) == 2u && OP_SCENE_FILTER != OP_SF_UNCOVERED;
+}
+
+/* The filtered texel. c: straight colour in the face's CLUT row and the alpha
+ * of a texel of the drawn class, 0 where nothing draws: at a transparent
+ * nearest texel, on a face with coverage where no tap is solid; c2: the
+ * colour in the fog band's second row, c's own where the face has none; cov:
+ * the coverage as ter_cover returns it, 1 on a face without. */
+struct OpSceneTexel { vec4 c; vec3 c2; float cov; };
 
 /* The four words of the VRAM image at texel v and its right, lower and
  * diagonal neighbours, in components w, z, x, y; a coordinate past the image
@@ -185,11 +210,20 @@ OpSceneTexel op_sf_shade(vec2 uv, ivec2 ti, float alpha)
     const uint en = e0[near];
     o.c = vec4(0.0);
     o.c2 = vec3(0.0);
-    if (en == 0u) return o;
-    w *= vec4(notEqual(e0, uvec4(0u)));
-    if ((vTf.y & (1u << 23)) != 0u) w *= vec4(equal(e0 >> 15, uvec4(en >> 15)));
+    o.cov = 1.0;
+    if (OP_SCENE_FILTER == OP_SF_BEHIND && OP_SCENE_BLEND != 0) return o;
+    float a = 1.0 - 0.5 * float(en >> 15);
+    if (op_sf_covers()) {
+        o.cov = ter_cover(w, e0);
+        if (o.cov == 0.0) return o;
+        a = o.cov < 0.0 ? 0.5 : 1.0;
+    } else {
+        if (en == 0u) return o;
+        w *= vec4(notEqual(e0, uvec4(0u)));
+        if (OP_SCENE_BLEND != 0) w *= vec4(equal(e0 >> 15, uvec4(en >> 15)));
+    }
     w /= w.x + w.y + w.z + w.w;
-    o.c = vec4(op_sf_sum(e0, w), 1.0 - 0.5 * float(en >> 15));
+    o.c = vec4(op_sf_sum(e0, w), a);
     o.c2 = band ? op_sf_sum(mix(e1, e0, equal(e1, uvec4(0u))), w) : o.c.rgb;
     return o;
 }
@@ -201,6 +235,14 @@ vec3 op_sf_band(vec3 rgb, vec3 c2, vec4 col)
     const uint code = uint(round(clamp(col.a, 0.0, 1.0) * 255.0));
     if ((code >> 4) == 15u || (code & 15u) == 0u || pc.bpp == 16) return rgb;
     return mix(rgb, clamp(c2 * col.rgb * (255.0 / 128.0), 0.0, 1.0), float(code & 15u) / 30.0);
+}
+
+/* The output of a filtered fragment, its colour rgb after fog and modulation:
+ * on a face with coverage the blend's source scaled by it, the alpha where
+ * the blend reads it and the colour elsewhere. */
+vec4 op_sf_out(vec3 rgb, OpSceneTexel o)
+{
+    return op_sf_covers() ? ter_cover_out(rgb, o.cov, uint(OP_SCENE_BLEND)) : vec4(rgb, o.c.a);
 }
 
 /* The census colour of a filtered fragment (OP_SF_PAINT): red 255; green 64

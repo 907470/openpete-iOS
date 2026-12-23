@@ -9146,6 +9146,22 @@ static uint32_t pipe_filter_of(const rhi_pipeline_desc *d, uint32_t filter)
     return scene && d->filter_twin ? filter : (uint32_t)RHI_TEX_FILTER_NEAREST;
 }
 
+/** @brief Return the blend class of a pipeline's filtered twin, at its place in the filter constant (RHI_SPEC_TEX_FILTER_BLEND_SHIFT).
+ *
+ * A constant and not a word of the vertex, so that an opaque pipeline's
+ * stage holds no coverage code. Read from the description alone: a job
+ * compiles from a copy whose own stages are the twins (job_twin_view) and
+ * must get the key the registered pipeline has.
+ * @param d The pipeline's description.
+ * @param filter The filter the pipeline draws with (pipe_filter_of).
+ * @return The class, shifted; 0 on a terrain pipeline and at nearest. */
+static uint32_t pipe_filter_blend(const rhi_pipeline_desc *d, uint32_t filter)
+{
+    if (d->terrain_pipeline || filter == RHI_TEX_FILTER_NEAREST) return 0u;
+    const uint32_t cls = d->blend == RHI_BLEND_NONE ? 0u : d->blend == RHI_BLEND_ALPHA ? 1u : 2u;
+    return cls << RHI_SPEC_TEX_FILTER_BLEND_SHIFT;
+}
+
 /** @brief Describe the create info a pipeline gets for a variant: the dedupe fields, the constants each stage receives and the polygon mode.
  *
  * A pipeline the wireframe view selects (pipeline_wire_view) rasterizes as
@@ -9189,7 +9205,7 @@ static void pipe_variant_view(const rhi_device *dev, const rhi_pipeline_desc *d,
         .render_pass = (uint64_t)(uintptr_t)pipe_render_pass(dev, d),
     };
     for (int i = 0; i < 6; i++) v->consts[i] = ((v->declared >> i) & 1u) ? c[i] : 0u;
-    v->filter = ((fs_ids >> RHI_SPEC_TEX_FILTER) & 1u) ? filter : 0u;
+    v->filter = ((fs_ids >> RHI_SPEC_TEX_FILTER) & 1u) ? filter | pipe_filter_blend(d, filter) : 0u;
 }
 
 rhi_pipe_variant rhi_pipe_variant_current(void)

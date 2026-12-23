@@ -2061,6 +2061,8 @@ enum {
     RHI_TEX_FILTER_SCENE_DIAG = 11,         /* control: a quad's shared edge always open */
     RHI_TEX_FILTER_SCENE_PAINT = 12,        /* census: the filtered fragments painted */
     RHI_TEX_FILTER_SCENE_REACH = 13,        /* control: taps past the end of an open edge kept */
+    RHI_TEX_FILTER_SCENE_UNCOVERED = 14,         /* control: nearest coverage on blended faces but terrain */
+    RHI_TEX_FILTER_SCENE_BEHIND = 15,       /* census: blended faces but terrain left out */
     RHI_TEX_FILTERS
 };
 /** @brief Return whether a texel filter covers model faces, so that a filtered scene stage reads texel bounds.
@@ -2071,6 +2073,10 @@ static inline int rhi_tex_filter_on_models(int filter) { return filter >= RHI_TE
 /* Specialization constant id of the texel filter. Ids 0-5 are the other
  * per-view constants, 6-9 the process-wide ones. */
 #define RHI_SPEC_TEX_FILTER 10
+/* A scene stage's filter constant holds the RHI_TEX_FILTER_* value in bits
+ * 0-7 and from here up the class of its pipeline's blend: 0 opaque, 1 a blend
+ * that reads the source's alpha, 2 one whose source factor is constant. */
+#define RHI_SPEC_TEX_FILTER_BLEND_SHIFT 8
 
 /* Variant inputs of one compile, the creation-time state the variant
  * setters (rhi_set_affine_uv, rhi_set_notex, rhi_set_wireframe,

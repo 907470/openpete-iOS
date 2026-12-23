@@ -1,7 +1,8 @@
-/* terrain_cover.glsl - blended coverage of a filtered terrain fragment.
- * Included by terrain_shade.glsl; not a mod-facing interface.
+/* terrain_cover.glsl - blended coverage of a filtered fragment.
+ * Included by terrain_shade.glsl for terrain and by psx_filter_scene.glsl for
+ * every other blended face, with OP_TER_COVER_OFF; not a mod-facing interface.
  *
- * A blended terrain face draws in the colour stage alone: it writes no
+ * A blended face draws in the colour stage alone: it writes no
  * depth, no pre-pass colour and no key, so which fragments it paints, and how
  * strongly, can follow the texel filter. Its four bilinear taps split into
  * three weights: ws, solid texels of the drawn STP class; wt, transparent
@@ -9,7 +10,7 @@
  * class is that of the solid tap of greatest weight. Under half-integer
  * centres the nearest texel is the tap of greatest weight, so where it is
  * solid the drawn class is its class; the two part only at an exact tie,
- * inside op_texel's snap, and where the nearest texel is no tap (past the
+ * inside op_texel's snap, and where the nearest texel is no tap (past a
  * tile's drawn texels, ter_one_shade). A tie between the classes draws the
  * STP-set one. It lies on the line where the drawn class changes, the
  * nearest texel's own border where both are solid, so a tie draws what one
