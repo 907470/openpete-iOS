@@ -30,8 +30,8 @@
  * other STP class. The weights of the taps that count are divided by their
  * sum, so no texel the model does not draw there enters the colour.
  *
- * A face keeps the nearest texel's silhouette, which depth, key and rank
- * read. A blended sprite writes none of them: its drawn class and its
+ * An opaque face keeps the nearest texel's silhouette, which depth, key and
+ * rank read. A blended one writes none of them: its drawn class and its
  * coverage are ter_cover's (terrain_cover.glsl), over the taps the bound
  * keeps. */
 #ifndef OPENPETE_PSX_FILTER_SCENE_GLSL
@@ -74,11 +74,10 @@ bool op_sf_on(bool lad)
     return OP_SCENE_FILTER != 0 && ((vTf.y >> 19) & 3u) != 0u && OP_SF_BPP != 32 && !lad;
 }
 
-/* Whether this fragment's face takes filtered coverage: a blended one that
- * draws a rectangle of art (a sprite). */
+/* Whether this fragment's face takes filtered coverage: a blended one. */
 bool op_sf_covers()
 {
-    return OP_SCENE_BLEND != 0 && ((vTf.y >> 19) & 3u) == 2u && OP_SCENE_FILTER != OP_SF_UNCOVERED;
+    return OP_SCENE_BLEND != 0 && OP_SCENE_FILTER != OP_SF_UNCOVERED;
 }
 
 /* The filtered texel. c: straight colour in the face's CLUT row and the alpha
