@@ -66,7 +66,7 @@ FIELDS = {
     "reextract": (bool, "the re-extract row"),
     "native_feed": (bool, "the native renderer is fed"),
     "terrain_cache": (bool, "the terrain cache is forced on"),
-    "sector_filled": (bool, "filled sector visibility owes an engaged window"),
+    "sector_filled": (str, "`engaged` for a call that asks for filled sector visibility, `walked` where it is the default, else `-`"),
     "runahead": (int, "the forwarded --runahead depth"),
     "scan_watch": (bool, "the anti-piracy store watch is armed"),
     "ident_audit": (bool, "OPENPETE_IDENT_AUDIT is set"),
@@ -464,12 +464,20 @@ def check_terrain_cache(run):
 
 
 def check_sector_filled(run):
-    """Filled sector visibility drew a sector the game's verdict hid."""
+    """Filled sector visibility walked the levels and computed on the ticks that have visibility data.
+
+    Where a call asks for it, a load window drew a sector the game's verdict
+    hid; by default a run may show only levels where the fill adds none."""
     for line in re.findall(r"\[sector-filled-window\].*", run.log):
         run.note(line)
     row = run.last(r"^(sector-filled: .*)")
     run.note(row or "sector-filled: no exit row")
-    return [] if run.fields(row, "engaged")[0] > 0 else [vacuous("sector-filled: no engaged load window")]
+    engaged, walks, ticks, computes = run.fields(row, "engaged", "walks", "ticks", "computes")
+    if walks <= 0 or ticks < 0 or (ticks > 0 and computes <= 0):
+        return [vacuous("sector-filled: it never walked, or computed nothing on the ticks with visibility data")]
+    if run.want["sector_filled"] == "engaged" and engaged <= 0:
+        return [vacuous("sector-filled: no engaged load window")]
+    return []
 
 
 def check_runahead(run):
@@ -493,7 +501,9 @@ def check_ident_audit(run):
 
 
 def check_card(run):
-    """The card openpete left equals the card the reference left, byte for byte."""
+    """openpete read the scratch card, and the card it left equals the card the reference left, byte for byte."""
+    if not re.search(ENGAGED["card"], run.log, re.M):
+        return [vacuous("card image: openpete never loaded the row's card")]
     if run.want["card_reference"] == "-":
         run.note("card image: the capture exported none; not compared")
         return []
@@ -586,7 +596,7 @@ ENGAGED = {
     "load-windows": r"psxtrace: load windows: \d+ closed",
     "native-feed": r"native-feed: captures=\d+ fed=[1-9]",
     "terrain-cache": r"tercache: bakes=[1-9]",
-    "sector-filled": r"^sector-filled: .*engaged=[1-9]",
+    "sector-filled": r"^sector-filled: .*walks=[1-9]",
     "runahead": r"runahead: armed: leading presentation by",
     "ident-audit": r"^\[ident-audit ",
     "windowed": r"present-thread: started",
@@ -622,7 +632,7 @@ CHECKS = (
     ("antipiracy", lambda want, complete: True, check_antipiracy),
     ("native-feed", lambda want, complete: want["native_feed"], check_native_feed),
     ("terrain-cache", lambda want, complete: want["terrain_cache"], check_terrain_cache),
-    ("sector-filled", lambda want, complete: want["sector_filled"], check_sector_filled),
+    ("sector-filled", lambda want, complete: want["sector_filled"] != "-", check_sector_filled),
     ("runahead", lambda want, complete: want["runahead"] > 0, check_runahead),
     ("ident-audit", lambda want, complete: want["ident_audit"], check_ident_audit),
     ("card", lambda want, complete: want["card_left"] != "-", check_card),

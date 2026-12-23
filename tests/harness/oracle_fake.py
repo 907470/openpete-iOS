@@ -16,6 +16,7 @@ CLOCK = ("psxtrace: clock: vblpos delivered=11 covered=2 late=1 skipped=0 pendin
          " spuq charged=22 unmatched=1 unmade=0 of 22; key-on rows before the SPU clock's seed=0 (seed tick 1);"
          " spureg charged=33 of 33; vblpos read rows=0 loads counted=0 delivered=0\n")
 GUARD = "subtick-view: RAM guard: armed_presents=37 armed_windows=37 hits=0\n"
+FILLED = "sector-filled: windows=4 engaged=2 walks=90 notree=30 ticks=60 computes=5\n"
 ROWS = {
     "stock": ({}, ""),
     "clock": ({"clock": True}, CLOCK),
@@ -32,10 +33,11 @@ ROWS = {
     "re-extract": ({"reextract": True, "ram_guard": True}, "headless-rex: re-extracts=9 view_opens=9 view_restores=9 spans=12\n" + GUARD),
     "runahead": ({"runahead": 2}, "runahead: armed: leading presentation by 2\nsavestate: in-memory state load refused\n"),
     "cache": ({"terrain_cache": True}, "tercache: bakes=5 grow=0\n"),
-    "filled": ({"sector_filled": True}, "sector-filled: windows=4 engaged=2\n"),
-    "watch": ({"scan_watch": True}, "[s3-scan] watch: in-range stores=7 hits=0 (recompiler=0)\n"),
+    "filled": ({"sector_filled": "engaged"}, FILLED),
+    "walked": ({"sector_filled": "walked"}, FILLED.replace("engaged=2", "engaged=0")),
+    "watch": ({"scan_watch": True, "sector_filled": "walked"}, FILLED + "[s3-scan] watch: in-range stores=7 hits=0 (recompiler=0)\n"),
     "audit": ({"ident_audit": True}, "[ident-audit 7] same\n"),
-    "card": ({}, "memcard: loaded card 0 from /tmp/psx-oracle-card.x/card1.mcr\n"),
+    "card": ({"sector_filled": "walked", "card_left": "a card whose capture exported none"}, FILLED + "memcard: loaded card 0 from /tmp/psx-oracle-card.x/card1.mcr\n"),
 }
 
 BASE = """boot: PSX EXE: pc=0x8005478C gp=0
@@ -74,7 +76,7 @@ def healthy(row="stock", records=RECORDS, reached=None, golden="golden.bin", bui
     want = {"schema": 3, "game": "spyro-2", "golden": golden, "opened": golden, "golden_build": build, "reference": "ares",
             "reference_id": build, "binary": "b" * 64, "disc": "d" * 64, "records": records,
             "truncate": 0 if reached is None else 100, "reach": 0 if reached is None else reached - 3, "exit_code": 0, "gte": True, "tolerated": "strict", "clock": False, "load_windows": False, "schedule": True, "windowed": False, "ram_guard": False,
-            "reextract": False, "native_feed": True, "terrain_cache": False, "sector_filled": False, "runahead": 0, "scan_watch": False,
+            "reextract": False, "native_feed": True, "terrain_cache": False, "sector_filled": "-", "runahead": 0, "scan_watch": False,
             "ident_audit": False, "clock_counts": "-", "card_left": "-", "card_reference": "-", "music_rt_cleared_min": 1, "music_rt_clear_max": 0,
             "constant_regions": {}, "constant_reason": "-", "allowed": []}
     want.update(owes)
@@ -190,6 +192,9 @@ SPOILS = {
     "music-too-few": ("stock", "music", sub("mode_rt_cleared=2", "mode_rt_cleared=0")),
     "music-unreadable": ("stock", "music", sub("mode_rt_cleared=2 ", "")),
     "scan-failed": ("stock", "antipiracy", sub("^native-feed", "antipiracy: FAIL level scan\nnative-feed")),
+    "card-never-loaded": ("card", "card", drop("memcard: loaded card")),
+    "never-walked": ("walked", "sector-filled", sub("walks=90", "walks=0")),
+    "never-computed": ("walked", "sector-filled", sub("computes=5", "computes=0")),
     "watch-hit": ("watch", "antipiracy", sub("hits=0 \\(", "hits=2 (")),
     "no-watch-line": ("watch", "antipiracy", drop("s3-scan")),
     "no-feed-line": ("stock", "native-feed", drop("native-feed")),

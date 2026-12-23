@@ -1,0 +1,148 @@
+# Every record at which openpete differs from this golden, with the values of
+# both sides. Written by `python3 tools/oracle_tolerated.py rewrite LOG FILE`
+# from a complete run and reviewed as a change; no value is edited by hand.
+# docs/src/developer/psx-oracle.md, "Tolerated differences".
+
+[measured]
+golden = "1c62683ec7bf7884a8a78266824f3c477b540812aad26b96cc053437cc26dfd4"
+records = 20000
+build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
+
+[causes]
+demo-letters = "The eight letters of DEMO MODE (func_80018908) turn by g_LevelTicks * 4, and g_LevelTicks counts VBLANKs. The first tick of a demo takes 2 or 3 VBLANKs on the reference and 1 here, so the letters are 1 or 2 VBLANKs apart in that record; the next record takes as many more."
+sound-end = "This row runs the SPU on openpete's own clock, so a sound ends a record earlier than on the reference: SoundsUpdate computes one distance fewer (one SQR in VecMagnitude 0x80017218) and frees the voice in g_Spu.m_ActiveSounds. The reference computes the voice's m_StereoVolume once more, and the free slot keeps that value until its next sound."
+title-to-demo = "The tick that leaves the title for a demo takes 3 VBLANKs on the reference and 2 here, the next one 1 and 2; g_DeltaTime holds the count."
+
+[gte]
+demo-letters = [
+    "1941 13916/d079cdff57df08d4/ffffffffff7fff67 13915/cfacd689667c1b69/ffffffffff7fff67",
+    "4388 10299/5043ae1fcd1d453c/ffffffffff7fff7f 10306/2f69dd637094f081/ffffffffff7fff7f",
+    "9582 9680/894fd8cf8b467f0f/ffffffffff7fff7f 9687/e1cd94658c83d508/ffffffffff7fff7f",
+    "12159 13883/ff2843ddbf21c4bb/ffffffffff7fff7f 13882/c5816c2c2623ec5c/ffffffffff7fff7f",
+    "14606 10327/f0f081b469735d22/ffffffffff7fff7f 10334/081acfbdd3ed8db7/ffffffffff7fff7f",
+    "19800 9689/0e0d221f003aa08a/ffffffffff7fff7f 9696/7b20bf117e00d21d/ffffffffff7fff7f",
+]
+sound-end = [
+    "1979 14057/dc2e1d55aff63339/ffffffffff7fff77 14056/b09450a447616e29/ffffffffff7fff77",
+    "2004 14260/7a2a8faa4333043a/ffffffffff7fff77 14259/af32f259b34a34e7/ffffffffff7fff77",
+    "2324 8050/4b49215b2054548a/ffffffffff7fff7f 8049/92cd7aa51fad49af/ffffffffff7fff7f",
+    "4683 10420/927de1f6ce1aa147/ffffffffff7fff7f 10419/a0d853217093cfd5/ffffffffff7fff7f",
+    "4759 11849/fb44910d568922ba/ffffffffff7fff7f 11848/632e72c2ab2b224c/ffffffffff7fff7f",
+    "4969 10686/c4f258cd05dee523/ffffffffff7fff7f 10685/fd61ab5f4614e12e/ffffffffff7fff7f",
+    "5025 8025/7eed395069042f27/ffffffffff7fff7f 8024/e42e22b6563d1843/ffffffffff7fff7f",
+    "9823 9820/a32d879f7bffc4fc/ffffffffff7fff7f 9819/29c5eb13830070ff/ffffffffff7fff7f",
+    "10144 8534/9095a62a7afbd2d4/ffffffffff7fff7f 8533/9258ae6b5e4b5fe1/ffffffffff7fff7f",
+    "10210 8600/191963e6996db51e/ffffffffff7fff7f 8599/2b9223636b5787a1/ffffffffff7fff7f",
+    "10273 9166/9d57ddda99335085/ffffffffff7fff7f 9165/3531b7e8b6f66c68/ffffffffff7fff7f",
+    "10520 8029/0547571263be08ed/ffffffffff7fff7f 8028/b31b6d3337bb0719/ffffffffff7fff7f",
+    "12197 14045/f39e004448002ab6/ffffffffff7fff7f 14044/f16d40859d1f39c8/ffffffffff7fff7f",
+    "12222 14274/89b0ed23ba56c4a9/ffffffffff7fff7f 14273/86a80850dde44dc2/ffffffffff7fff7f",
+    "12542 8050/a5d1868fa56e8771/ffffffffff7fff7f 8049/a7e7b26ef0186bfe/ffffffffff7fff7f",
+    "14901 10409/0f9a1538ab17ca4b/ffffffffff7fff7f 10408/d5f46ade04464d51/ffffffffff7fff7f",
+    "14977 11849/2b366d92b9c74087/ffffffffff7fff7f 11848/3e994bde13bf6253/ffffffffff7fff7f",
+    "15187 10679/41c5d1b6f9cbd160/ffffffffff7fff7f 10678/ea8093485dd92573/ffffffffff7fff7f",
+    "15243 8048/2a42bf3b4db6a457/ffffffffff7fff7f 8047/c9d5b4ec00363633/ffffffffff7fff7f",
+]
+
+[vbl]
+demo-letters = [
+    "1941 3 1",
+    "1942 2 4",
+    "4388 2 1",
+    "4389 2 3",
+    "9582 2 1",
+    "9583 2 3",
+    "12159 3 1",
+    "12160 2 4",
+    "14606 2 1",
+    "14607 2 3",
+    "19800 2 1",
+    "19801 2 3",
+]
+title-to-demo = [
+    "1555 3 2",
+    "1556 1 2",
+    "4002 3 2",
+    "4003 1 2",
+    "6689 3 2",
+    "6690 1 2",
+    "9196 3 2",
+    "9197 1 2",
+    "11773 3 2",
+    "11774 1 2",
+    "14220 3 2",
+    "14221 1 2",
+    "16907 3 2",
+    "16908 1 2",
+    "19414 3 2",
+    "19415 1 2",
+]
+
+[bursts]
+sound-end = [
+    "g_Spu 1980 1988 65d17b77dfaba9b8",
+    "g_Spu 2005 2011 5ec2b0f7bf479572",
+    "g_Spu 2325 2326 2bb5547a21cb1e40",
+    "g_Spu 2493 2494 a154b84ae04490e1",
+    "g_Spu 3017 3018 ed10fa4fa5ccdcca",
+    "g_Spu 4684 4705 4ff66cde86fc9fee",
+    "g_Spu 4760 4764 f5f6862647f56fdf",
+    "g_Spu 4869 4870 b1cc0155583eb3f3",
+    "g_Spu 4970 5053 003373b3ae1ce33a",
+    "g_Spu 8211 8212 976571cbc04465ff",
+    "g_Spu 9731 9734 72749612dea386d8",
+    "g_Spu 9739 9740 044c2056c9b8e68d",
+    "g_Spu 9771 9772 cb4eed5609c7e9d4",
+    "g_Spu 9822 9843 2ebe3eab75777f5e",
+    "g_Spu 9865 9866 bcfd8ca2481687dc",
+    "g_Spu 10145 10165 68c4c9f1c1e246a4",
+    "g_Spu 10211 10249 1ff619667333d2c0",
+    "g_Spu 10261 10262 434b2af4b00bf532",
+    "g_Spu 10271 10299 752e8e8894566dec",
+    "g_Spu 10521 10564 05f292f55f4ac0f6",
+    "g_Spu 10788 10789 dabb68997baba628",
+    "g_Spu 12198 12206 fad7a513a1c9d88d",
+    "g_Spu 12223 12229 485812832bd588b6",
+    "g_Spu 12543 12544 39c928942b6b46d1",
+    "g_Spu 12711 12712 73a558d6f33fbd7d",
+    "g_Spu 13235 13236 7b6bc3a9f336ce42",
+    "g_Spu 14902 14923 f4720b8b7e4c6f92",
+    "g_Spu 14978 14982 d43762203035ad55",
+    "g_Spu 15087 15088 f75e91b22f29a2db",
+    "g_Spu 15188 15271 8b6b4af665b571aa",
+    "g_Spu 18429 18430 f4318f542c0b7417",
+    "g_Spu 19949 19952 997e98a6b67f6380",
+    "g_Spu 19957 19958 3282b8eb57954791",
+    "g_Spu 19989 19990 576caf34ed8f75e4",
+]
+title-to-demo = [
+    "g_DeltaTime 1555 1555 5cc52ab10eb787cd",
+    "g_DeltaTime 4002 4002 7ee58fc5ef18b992",
+    "g_DeltaTime 6689 6689 0dda8aa99429eec3",
+    "g_DeltaTime 9196 9196 e849ea80d5abcd4c",
+    "g_DeltaTime 11773 11773 87d5a3530c73a1a7",
+    "g_DeltaTime 14220 14220 14f989f7ddb874ec",
+    "g_DeltaTime 16907 16907 fb69530ecacbfc75",
+    "g_DeltaTime 19414 19414 7454a5db2c63bcfe",
+]
+
+[regions]
+"g_CDMaxReadTime" = "2450 0 19727 4a03b3c1e7b175f3"
+"g_CDReadTime" = "2412 1 19727 410e74bb43ab6d41"
+"g_CdMusic_head" = "244 1 18249 57651da7d3be3757"
+"g_CdMusic_tail" = "244 1 18249 f8fafbf9d9fc53d3"
+"g_CdState" = "2606 0 19727 ff41bdd6a138e443"
+"g_DeltaTime" = "8 1555 19414 4d83c2b417201841"
+"g_DynMobys_pool" = "971 2807 19686 8df6051715de1ba1"
+"g_Environment_g_Buffers" = "2202 1561 19708 63674736ff5f2e85"
+"g_LevelMobys_pool" = "1422 4008 19599 a81698a655624d92"
+"g_LoadStage" = "2392 1558 19730 c21acd0a40cf64b1"
+"g_NewCyclorama" = "1594 1561 19631 84e725aee11a4909"
+"g_Sparx_moby" = "980 2807 19702 943ca7dfb23aec5d"
+"g_Spu" = "2061 1 19990 20675be88ca5e404"
+"g_TitlescreenState" = "252 1 18250 3baa463bf63b03da"
+"level_tables" = "2202 1561 19708 ca041b2c3164d87a"
+"libcd_CdLastCom" = "2471 0 19727 2985a393b64b9040"
+"render_prim_cursor" = "6 1942 19801 496f5fda31ebd081"
+
+[counts]

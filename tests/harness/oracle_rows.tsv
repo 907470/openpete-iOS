@@ -16,6 +16,8 @@ re-extract	spyro-1	OPENPETE_ORACLE_REEXTRACT=1	asked golden entry exit records v
 runahead	spyro-1	-- --runahead 2	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed runahead
 cache	spyro-1	OPENPETE_TERRAIN_CACHE_FORCE=1	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed terrain-cache
 filled	spyro-2	-- --sector-visibility filled	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed sector-filled
+walked	spyro-2		asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed sector-filled
+as-the-game	spyro-2	-- --sector-visibility game	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed
 audit	spyro-1	OPENPETE_IDENT_AUDIT=7	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed ident-audit
-watch	spyro-3		asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed
-card	spyro-2	CARD	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed card
+watch	spyro-3		asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed sector-filled
+card	spyro-2	CARD	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed sector-filled card

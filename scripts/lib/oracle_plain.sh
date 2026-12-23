@@ -27,6 +27,7 @@ if [[ "$REF_CAPTURE" == never ]]; then
 fi
 _constants="$(for _r in "${!CONSTANT_REGION_REASON[@]}"; do printf '%s\t%s\n' "$_r" "${CONSTANT_REGION_REASON[$_r]}"; done |
     python3 -c 'import json, sys; print(json.dumps(dict(l.rstrip("\n").split("\t", 1) for l in sys.stdin)))')"
+_filled=-; [[ "$_game" == spyro-1 ]] || _filled=walked
 _schedule=0; [[ -f "$_golden.vsync" ]] && _schedule=1
 _build="$(python3 -m tools.psxtrace_format info "$_golden" | sed -n 's/^scm_hash=//p')"
 _disc="$(python3 tools/oracle_goldens.py disc "${OPENPETE_DISC:-$DISC}")"
@@ -36,7 +37,7 @@ python3 tools/oracle_verdict.py expect "$_dir/expect.json" \
     game="$_game" golden="$_golden" opened="$_golden" golden_build="$_build" reference="$REFERENCE" reference_id="$REF_ID" \
     records="${FRAMES:-20000}" truncate=0 reach=0 exit_code="$_code" binary="$(sha256sum < "$_program" | cut -c1-64)" disc="$_disc" \
     gte=0 tolerated=- clock=0 clock_counts=- load_windows=0 schedule="$_schedule" windowed=0 ram_guard=0 reextract=0 native_feed=0 \
-    terrain_cache=0 sector_filled=0 runahead=0 scan_watch=0 ident_audit=0 card_left=- card_reference=- \
+    terrain_cache=0 sector_filled="$_filled" runahead=0 scan_watch=0 ident_audit=0 card_left=- card_reference=- \
     music_rt_cleared_min="${MODE_RT_CLEARED_MIN:--1}" music_rt_clear_max="${READS_RT_CLEAR_MAX:--1}" \
     constant_regions="$_constants" constant_reason="${CONSTANT_REGIONS_REASON:--}" allowed='[]' || exit 2
 python3 tools/oracle_verdict.py judge "$_dir/expect.json" "$_log"

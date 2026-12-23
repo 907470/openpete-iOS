@@ -392,6 +392,7 @@ fi
 # file, the anchor, the capture's options and address lists, the disc and
 # the BIOS are held to it.
 if [[ "$REF_CAPTURE" == yes ]]; then
+    [[ -z "${OPENPETE_BIOS:-}" || -f "$OPENPETE_BIOS" ]] || wrong "OPENPETE_BIOS=$OPENPETE_BIOS is not a file"
     _bios="${OPENPETE_BIOS:-.tools/pcsx-redux/scph1001.bin}"
     [[ -f "$_bios" ]] && _bios=(--bios "$_bios") || _bios=()
     _lists_dir="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-lists.XXXXXX")"
@@ -657,8 +658,7 @@ set -e
 
 # What the row owes, then the verdict (tools/oracle_verdict.py). The forwarded
 # flags decide some of it: the renderer the run selected (vk by default) owes
-# a fed scene, a runahead depth a speculation, filled sector visibility on a
-# game with a position-keyed PVS (Spyro 2 and 3) an engaged load window. The
+# a fed scene, a runahead depth a speculation. The
 # last occurrence of a flag counts, as in the options parser.
 flag_value() {
     local name="$1" value="$2" i
@@ -675,7 +675,15 @@ is() { local v; for v in "$@"; do [[ -n "$v" && "$v" != 0 ]] || { echo 0; return
 json_lines() { python3 -c 'import json, sys; print(json.dumps([l for l in sys.stdin.read().split("\n") if l]))'; }
 
 _native=1; [[ "$(flag_value --renderer vk)" == psycross ]] && _native=0
-_filled=0; [[ "$GAME" != spyro-1 && "$(flag_value --sector-visibility '')" =~ ^(filled|auto)$ ]] && _filled=1
+# Filled sector visibility is the default on the games with a position-keyed
+# PVS; a call that names it owes a sector it drew, a default run its walks.
+_filled=-
+if [[ "$GAME" != spyro-1 && "$_native" == 1 ]]; then
+    case "$(flag_value --sector-visibility "${OPENPETE_SECTOR_VISIBILITY:-default}")" in
+        filled) _filled=engaged ;;
+        default|auto) _filled=walked ;;
+    esac
+fi
 _runahead="$(flag_value --runahead 0)"
 _schedule=0; [[ -f "$TRACE.vsync" ]] && _schedule=1
 _card_left=- _card_reference=-

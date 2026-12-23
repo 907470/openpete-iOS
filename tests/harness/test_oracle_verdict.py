@@ -29,8 +29,6 @@ class Verdicts(unittest.TestCase):
         """Every kind of row passes with nothing wrong, and says how many checks ran."""
         for row in oracle_fake.ROWS:
             want, log = oracle_fake.healthy(row)
-            if row == "card":
-                want["card_left"] = "a card whose capture exported none"
             result = ov.judge(want, log)
             self.assertEqual((result["verdict"], result["findings"]), ("PASS", []), row)
             self.assertEqual(result["ran"], result["owed"])

@@ -150,7 +150,7 @@ class Gate(identity.GoldenIdentity):
                 self.assertEqual(result["owed"], owed)
                 extra = oracle_fake.ROWS.get(kind, ({}, ""))[1]
                 if extra:
-                    self.assertIn(self.run_gate(log.replace(extra, ""), *args, env=env, more=more, game=game)[0], (2, 3) if kind != "card" else (0,))
+                    self.assertIn(self.run_gate(log.replace(extra, ""), *args, env=env, more=more, game=game)[0], (2, 3))
 
     def test_card_is_compared(self):
         """A card openpete leaves with one byte changed is red."""

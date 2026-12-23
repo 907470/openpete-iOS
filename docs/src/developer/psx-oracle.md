@@ -439,9 +439,9 @@ or no register access charged as VACUOUS (exit 3).
 `scripts/check_psx_oracle_all.sh` runs a `clock` row beside each game's
 `stock` row and one for every `oracle-*-clock.conf` and
 `oracle-cutscene-*.conf` recipe; the stock row's GTE events, VBL events and gameplay bursts
-(see [Event ratchet](#event-ratchet)) measure the in-tick timing the
-shipped engine leaves unreplayed, and the clock row holds each at zero, but
-for the named differences of the earlier reference (Event ratchet). Under
+([Tolerated differences](#tolerated-differences)) measure the in-tick timing the
+shipped engine leaves unreplayed. The clock row has none of them against
+`ares`, and against `earlier` the ones its list explains. Under
 `OPENPETE_SCHED_LOG` each delivery (`vblpos`, `vblpos-late`) and each
 libspu match (`spuq`, `spuq-unmatched`) and register access (`spureg`) is
 logged.
@@ -630,7 +630,7 @@ capture's last record. Every store the cutscene run makes into the four
 writes the bytes already there. The table runs the recipe as the
 `cutscene-intro-clock` row only; its stock row is OUT (`STOCK_ROW_OUT`):
 the record-215 divergence is a hard failure in a strict region, which no
-[ratchet](#event-ratchet) list expresses:
+list of [tolerated differences](#tolerated-differences) expresses:
 
 ```sh
 scripts/capture_reference_trace.sh --game spyro-2 --recipe games/spyro-2/oracle-cutscene-intro.conf
@@ -1219,6 +1219,15 @@ same change, and check in its diff that the same records differ, that the
 reference's side is unchanged, and that each changed row is explained by the
 change; a new record, or a change of a row the change cannot reach, is a
 defect until it is explained.
+
+A listed difference is explained, not removed by moving openpete towards the
+recording: two references that both keep the consoles' order of events place
+them in different VBLANKs. Of the 25 records at which Spyro 1's stock row
+differs from the golden of `earlier`, `ares` has that golden's GTE hash at 12
+and another at 13, and the two differ from each other at 4,777 of 19,999. With
+the timing of `ares` replayed, openpete computes every GTE command of its
+golden: 0 of 19,999 records differ. A difference on a stock row is a defect of
+a calculation only if it stays when the reference's timing is replayed.
 
 Controls: `OPENPETE_GTE_HASH_POKE=5000:30:1` on Spyro 1 fails with
 `ratchet-gte: record 5000`; `OPENPETE_PSXTRACE_POKE=0x800756CC:0x07:2200`

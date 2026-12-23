@@ -132,7 +132,7 @@ def by_code():
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=0"))
         elif field in ("runahead", "reach"):
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=0"))
-        elif field in ("card_left", "card_reference", "tolerated"):
+        elif field in ("card_left", "card_reference", "tolerated", "sector_filled", "clock_counts"):
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=-"))
     return out
 
