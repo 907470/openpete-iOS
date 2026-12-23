@@ -3524,6 +3524,9 @@ const moby_game_t moby_game_spyro23 = {
     /* The heading the mode-1 bias reads is game_layout.moby.env_bias_word
      * (cam_heading 0); the routine keeps its bits 3-10, a period of 2048. */
     .cam_heading_period = 2048u,
+    /* A picture of 128 by 128 texels, read inside the disc of radius 64
+     * about its centre. */
+    .env_map           = { 0, 0, 127, 127 },
     .material_tint     = s23_material_tint,
     .record_face_sign  = s23_record_face_sign,
     .water_plane       = s23_water_plane,

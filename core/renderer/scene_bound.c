@@ -387,9 +387,9 @@ static void dump_model_row(FILE *o, const dump_half *d)
 static void dump_drawn_row(FILE *o, const dump_half *d, const openpete_bound_row *r)
 {
     const uint32_t a = r->w[0], b = r->w[1];
-    const int tri = (b >> OPENPETE_BOUND_KIND_SHIFT & 3u) == OPENPETE_BOUND_KIND_TRI;
+    static const char *const k_kind[4] = { "none", "tri", "rect", "none" };
     fprintf(o, "T\t%s\t%x\t%d\t%d\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%d\t%d\t%d\t%d\t%d\t%d", r->cls, d->model, d->face, d->half,
-            tri ? "tri" : "none", b >> OPENPETE_BOUND_MASK_SHIFT & 7u, a & 255u, a >> 8 & 255u, a >> 16 & 255u, a >> 24,
+            k_kind[b >> OPENPETE_BOUND_KIND_SHIFT & 3u], b >> OPENPETE_BOUND_MASK_SHIFT & 7u, a & 255u, a >> 8 & 255u, a >> 16 & 255u, a >> 24,
             b & 255u, b >> 8 & 255u, r->tpx, r->tpy, r->clx, r->cly, r->bpp, r->blend);
     for (int k = 0; k < 3; k++) fprintf(o, "\t%.9g\t%.9g", (double)r->q[k][0], (double)r->q[k][1]);
     const float ax = r->s[1][0] - r->s[0][0], ay = r->s[1][1] - r->s[0][1];
@@ -412,7 +412,7 @@ void openpete_bound_dump_write(const char *game, unsigned key, const openpete_bo
     for (int i = 0; used && i < n; i++) {
         const dump_half *d = &s_reg[rows[i].id - 1u];
         dump_drawn_row(o, d, &rows[i]);
-        tri += (rows[i].w[1] >> OPENPETE_BOUND_KIND_SHIFT & 3u) == OPENPETE_BOUND_KIND_TRI;
+        tri += (rows[i].w[1] >> OPENPETE_BOUND_KIND_SHIFT & 3u) != OPENPETE_BOUND_KIND_NONE;
         models += !used[d->model];
         used[d->model] = 1;
     }

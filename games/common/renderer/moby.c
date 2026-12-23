@@ -13811,16 +13811,22 @@ typedef struct {
 
 /** @brief Give a scene triangle the texel bound of the half it was emitted from.
  *
- * None on an untextured face, and none on one whose UVs a treatment computed
- * from the view (OPENPETE_CB_MOBY_ENV): the bound's are the face record's. A
- * face drawn from a substitute page keeps its own UVs, and its bound opens
- * onto its own other half alone.
+ * None on an untextured face. A face whose UVs a treatment computed from the
+ * view (OPENPETE_CB_MOBY_ENV) takes the reflection map's rectangle
+ * (moby_game.env_map): the half's bound names the face record's UVs, and
+ * neighbouring faces share none. A face drawn from a substitute page keeps
+ * its own UVs, and its bound opens onto its own other half alone.
  * @param t The scene triangle, its texture flag and class bits set.
  * @param w The walk triangle. */
 static void moby_tri_bound(openpete_scene_tri* t, const ntri_t* w) {
     if (!w->tb || !t->textured) return;
     t->tf_id = w->tb->id;
-    if ((t->cbits & OPENPETE_CB_MOBY_ENV) || t->bpp == 32) return;
+    if (t->bpp == 32) return;
+    if (t->cbits & OPENPETE_CB_MOBY_ENV) {
+        const uint8_t* m = moby_game.env_map;
+        openpete_bound_rect(t->tf, m[0], m[1], m[2], m[3]);
+        return;
+    }
     t->tf[0] = w->tb->w[0];
     t->tf[1] = w->alone ? openpete_bound_alone(w->tb->w[1]) : w->tb->w[1];
 }

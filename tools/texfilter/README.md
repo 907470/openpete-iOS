@@ -212,9 +212,12 @@ and an unset variable writes nothing):
   (`core/renderer/native_render.c` `tf_dump`): at each listed feed key,
   `<dir>/tf-<feed key>.tsv`, one row per textured scene triangle with
   columns `t cat mid mord tpx tpy cx cy bpp blend mask flags sx0 sy0 z0 u0
-  v0 sx1 sy1 z1 u1 v1 sx2 sy2 z2 u2 v2` (`mask` the 3-bit edge continuity
-  mask, `flags` 1 integer UVs, 2 a moby or player face). Independent of
-  `OPENPETE_TEXFILTER`. Read by `calib.py`, `calib_all.py`; `capture.sh`
+  v0 sx1 sy1 z1 u1 v1 sx2 sy2 z2 u2 v2 tag cbits w0 w1 c0 c1 c2` (`mask` the
+  3-bit edge continuity mask, `flags` 1 integer UVs, 2 a moby or player face;
+  in hexadecimal the provenance tag, the class bits, the texel-bound words,
+  0 0 without one, and the vertex colours). The rows do not depend on
+  `OPENPETE_TEXFILTER` but for `w0 w1`, which are 0 unless it covers model
+  faces. Read by `calib.py`, `calib_all.py`; `capture.sh`
   passes both through.
 - `OPENPETE_TERRAIN_TEXCENSUS=1` to `11` (`core/renderer/native_terrain_cache.c`
   `tc_texcensus`, `tc_pipe`): the retained terrain's colour pipelines draw

@@ -20576,9 +20576,11 @@ static bool tf_mask_build(const scene_tri_t *scene, int n, uint32_t *word)
  *
  * Columns: scene index, category, moby identity and ordinal, page, CLUT,
  * depth, blend, continuity mask, flags, then per member screen X and Y,
- * true view-Z, U and V. Called only while tf_dump_armed; a later compose
- * at the same feed key rewrites the file. Past TF_DUMP_MAX_FILES writes in
- * one run it writes nothing more and logs the refusal once.
+ * true view-Z, U and V, then the provenance tag, class bits, texel-bound
+ * words and vertex colours in hexadecimal. Called only while tf_dump_armed;
+ * a later compose at the same feed key rewrites the file. Past
+ * TF_DUMP_MAX_FILES writes in one run it writes nothing more and logs the
+ * refusal once.
  * @param scene Scene.
  * @param n Triangles. */
 static void tf_dump(const scene_tri_t *scene, int n)
@@ -20604,7 +20606,8 @@ static void tf_dump(const scene_tri_t *scene, int n)
     FILE *f = fopen(path, "w");
     if (!f) { free(word); return; }
     fprintf(f, "t\tcat\tmid\tmord\ttpx\ttpy\tcx\tcy\tbpp\tblend\tmask\tflags"
-               "\tsx0\tsy0\tz0\tu0\tv0\tsx1\tsy1\tz1\tu1\tv1\tsx2\tsy2\tz2\tu2\tv2\n");
+               "\tsx0\tsy0\tz0\tu0\tv0\tsx1\tsy1\tz1\tu1\tv1\tsx2\tsy2\tz2\tu2\tv2"
+               "\ttag\tcbits\tw0\tw1\tc0\tc1\tc2\n");
     for (int t = 0; t < n; t++) {
         const scene_tri_t *st = &scene[t];
         if (!st->textured) continue;
@@ -20614,7 +20617,8 @@ static void tf_dump(const scene_tri_t *scene, int n)
         for (int k = 0; k < 3; k++)
             fprintf(f, "\t%.9g\t%.9g\t%.9g\t%.9g\t%.9g", (double)st->v[k].sx, (double)st->v[k].sy,
                     (double)st->v[k].pvz, (double)st->v[k].u, (double)st->v[k].v);
-        fputc('\n', f);
+        fprintf(f, "\t%08x\t%x\t%08x\t%08x\t%08x\t%08x\t%08x\n", st->tag, st->cbits, st->tf[0], st->tf[1],
+                st->v[0].rgba, st->v[1].rgba, st->v[2].rgba);
     }
     fclose(f);
     free(word);

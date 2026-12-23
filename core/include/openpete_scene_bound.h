@@ -1,4 +1,4 @@
-/* openpete_scene_bound.h - the texel bound of a model triangle: which texels
+/* openpete_scene_bound.h - the texel bound of a scene triangle: which texels
  * around a fragment the bilinear filter may read.
  *
  * A model face samples a triangle of a texture page it shares with other
@@ -9,7 +9,10 @@
  *
  * Both are properties of the model, not of a present: they are built once per
  * decode of a face block and carried by every triangle the face emits, the
- * parts of a face cut at the near plane included. */
+ * parts of a face cut at the near plane included.
+ *
+ * A face whose UVs a present computes over one picture (an environment map)
+ * has neither; its bound is that picture's rectangle (openpete_bound_rect). */
 #ifndef OPENPETE_SCENE_BOUND_H
 #define OPENPETE_SCENE_BOUND_H
 
@@ -22,7 +25,11 @@
  *   word 1: u2 | v2 << 8, then
  *     bits 16-18  bit e: the texture continues across the edge from corner e
  *                 to corner (e + 1) % 3
- *     bits 19-20  the kind, OPENPETE_BOUND_KIND_*
+ *     bits 19-20  the kind, OPENPETE_BOUND_KIND_*; of the rectangle kind word
+ *                 0 is the first and the last texel, u0 | v0 << 8 |
+ *                 u1 << 16 | v1 << 24, and word 1 holds the first
+ *                 again as its third corner, so that the filter reads a
+ *                 triangle without area, whose box ends one texel later
  *     bits 21-22  1 + the edge a quad's halves share, 0 on a triangle
  *     bit 23      the triangle blends (set where the vertex is packed)
  *     bit 24      the texture continues across that shared edge into the
@@ -46,6 +53,7 @@
 #define OPENPETE_BOUND_PAST_SHIFT  25u
 #define OPENPETE_BOUND_KIND_NONE   0u   /* no bound: the triangle draws nearest */
 #define OPENPETE_BOUND_KIND_TRI    1u   /* the triangle and its mask */
+#define OPENPETE_BOUND_KIND_RECT   2u   /* a rectangle of texels, its first and last included */
 
 /* One decoded face of a model, as the builder reads it. A quad's halves are
  * (v0, v1, v2) and (v1, v3, v2); a triangle has the first alone. */
@@ -96,6 +104,18 @@ static inline uint32_t openpete_bound_alone(uint32_t w1)
     const uint32_t d = (w1 >> OPENPETE_BOUND_DIAG_SHIFT) & 3u;
     const uint32_t open = (w1 & OPENPETE_BOUND_DIAG_RUNS) && d ? 1u << (d - 1u) : 0u;
     return (w1 & ~(7u << OPENPETE_BOUND_MASK_SHIFT | 15u << OPENPETE_BOUND_PAST_SHIFT)) | open << OPENPETE_BOUND_MASK_SHIFT;
+}
+
+/** @brief Write the bound of a rectangle of texels, its corner texels included.
+ * @param w Receives the two words.
+ * @param u0 The first column, 0 to 255.
+ * @param v0 The first row, 0 to 255.
+ * @param u1 The last column, u0 to 255.
+ * @param v1 The last row, v0 to 255. */
+static inline void openpete_bound_rect(uint32_t w[2], int u0, int v0, int u1, int v1)
+{
+    w[0] = (uint32_t)u0 | (uint32_t)v0 << 8 | (uint32_t)u1 << 16 | (uint32_t)v1 << 24;
+    w[1] = (uint32_t)u0 | (uint32_t)v0 << 8 | OPENPETE_BOUND_KIND_RECT << OPENPETE_BOUND_KIND_SHIFT;
 }
 
 /* The store: bounds kept for models whose decode is not itself cached, keyed

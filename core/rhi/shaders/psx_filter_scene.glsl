@@ -22,7 +22,8 @@
  * further out. A coordinate that rounding puts just outside the triangle has
  * the same taps; one more than half a texel outside would reach a column
  * further, which no box holds, so that tap is left out. The nearest texel
- * always counts, inside the boxes or not. A
+ * always counts, inside the boxes or not. The bound of a face that draws
+ * from one picture is that picture's rectangle: a tap in it counts. A
  * transparent texel never does, and on a blended face neither does one of the
  * other STP class. The weights of the taps that count are divided by their
  * sum, so no texel the model does not draw there enters the colour. */
@@ -45,7 +46,7 @@ layout(location = 11) flat in uvec2 vTf;
  * read. */
 bool op_sf_on(bool lad)
 {
-    return OP_SCENE_FILTER != 0 && ((vTf.y >> 19) & 3u) == 1u && pc.bpp != 32 && !lad;
+    return OP_SCENE_FILTER != 0 && ((vTf.y >> 19) & 3u) != 0u && pc.bpp != 32 && !lad;
 }
 
 /* The filtered texel. c: straight colour in the face's CLUT row and the
@@ -72,18 +73,20 @@ bool op_sf_in(vec2 x, vec4 b)
  * texel t; near is the nearest texel's place in it. */
 vec4 op_sf_counts(ivec2 t, int near)
 {
+    const vec4 uv01 = vec4((uvec4(vTf.x) >> uvec4(0u, 8u, 16u, 24u)) & 255u);
+    const vec2 q = vec2(t);
     uint mask = (vTf.y >> 16) & 7u;
     const uint diag = (vTf.y >> 21) & 3u;
     if (OP_SCENE_FILTER == OP_SF_CLEAR) mask = 0u;
     if (OP_SCENE_FILTER == OP_SF_DIAG && diag != 0u) mask |= 1u << (diag - 1u);
-    const vec4 uv01 = vec4((uvec4(vTf.x) >> uvec4(0u, 8u, 16u, 24u)) & 255u);
     const vec2 p0 = uv01.xy, p1 = uv01.zw;
     const vec2 p2 = vec2((uvec2(vTf.y) >> uvec2(0u, 8u)) & 255u);
-    /* The UV box, one texel wide where the UVs share a coordinate. */
-    const vec2 lo = min(min(p0, p1), p2), hi = max(max(max(p0, p1), p2), lo + 1.0);
+    /* The UV box, one texel wide where the UVs share a coordinate; a
+     * rectangle's corners name its first and last texel, so its box ends one
+     * past the last. */
+    const vec2 lo = min(min(p0, p1), p2), hi = max(max(max(p0, p1), p2) + float((vTf.y >> 20) & 1u), lo + 1.0);
     const vec4 past = vec4((uvec4(vTf.y) >> uvec4(25u, 27u, 26u, 28u)) & 1u);
     const vec4 own = vec4(lo, hi), joint = vec4(lo - past.xy, hi + past.zw);
-    const vec2 q = vec2(t);
     const vec2 a = p1 - p0, b = p2 - p0;
     const float area = a.x * b.y - a.y * b.x;
     /* Per edge, the edge function at the first tap's low corner, positive
