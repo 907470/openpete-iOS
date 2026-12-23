@@ -2128,11 +2128,10 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
-    # Spyro 2 has no shadow row: its two candidate movies carry only shadows
-    # whose moby is static in the world or none at all over the window, and a
-    # blob that cannot move measures nothing. The harness SKIPs there for want
-    # of the manifest until a movie with a moving shadowed moby is recorded.
-    foreach(_subtick_game spyro-1 spyro-3)
+    # Spyro 2's row judges the shadow's size alone: no corpus movie there has a
+    # moving shadowed moby, and a blob that cannot move says nothing about the
+    # position.
+    foreach(_subtick_game spyro-1 spyro-2 spyro-3)
         add_test(NAME shadow_subtick_${_subtick_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_subtick.sh
                          --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR})

@@ -19281,8 +19281,14 @@ int moby_record_world_offset(uint32_t moby, double out[3]) {
     return 1;
 }
 
+/** @brief Whether the sub-tick view holds a moby at its previous tick on this present, so its record's bytes read through the view are that tick's (moby_game.moby_held).
+ * @param moby The Moby address.
+ * @return 1 when held, 0 otherwise and on a game whose view stages no moby record. */
+static int moby_view_holds(uint32_t moby) { return moby_game.moby_held && moby_game.moby_held(moby); }
+
 int moby_record_halfword_offset(uint32_t moby, uint32_t off, double* out) {
     *out = 0.0;
+    if (moby_view_holds(moby)) return 0;   /* the live read is prev's already */
     double t = 0.0;
     const openpete_interp_obj_t* o = moby_record_pair(moby, &t);
     if (!o || off + 2u > (uint32_t)o->blob_len) return 0;
@@ -19291,6 +19297,79 @@ int moby_record_halfword_offset(uint32_t moby, uint32_t off, double* out) {
     memcpy(&cv, o->curr + off, 2);
     if (pv == 0 || cv == 0) return 0;
     *out = ((double)pv - (double)cv) * (1.0 - t);
+    return 1;
+}
+
+/** @brief A byte of the keyframe record one animation state names, blended between the state's two keyframes as the vertex decode blends their vertices.
+ *
+ * The keyframe pair and the blend are moby_pose_derive's, keyframe B's from
+ * its own header, so a state that blends out of one clip into another blends
+ * the two clips' bytes. The weight is the decode's IR0 over 4096. The byte
+ * of keyframe A is returned whole at a zero blend.
+ * @param cpu The guest CPU state, read only.
+ * @param cls The class the state belongs to.
+ * @param st The five animation state bytes, live or from an interp snapshot.
+ * @param off The byte's offset in the keyframe record.
+ * @param pose Receives the pose the state derives.
+ * @param out Receives the value; unwritten when 0 is returned.
+ * @return 0 for a class without a model, a simple model, or a state that names no keyframe, else 1. */
+static int moby_state_keyframe_byte(CPUState* cpu, uint32_t cls, const uint8_t st[5], uint32_t off,
+                                    moby_pose_t* pose, double* out) {
+    const uint32_t model = cpu->read_word(game_layout.moby.model_table + cls * 4u);
+    if (model < 0x80000000u || !moby_game.model_is_animated(cpu, model) ||
+        !moby_pose_derive(cpu, model, st, pose)) return 0;
+    const uint32_t rec = game_layout.moby.anim_frames + off, stride = game_layout.moby.anim_frame_stride;
+    const double a = (double)(cpu->read_byte(pose->header + rec + st[2] * stride) & 0xFFu);
+    const uint32_t blend = ((pose->blend << 8) >> game_layout.moby.blend_shift) & game_layout.moby.blend_mask;
+    *out = a;
+    if (blend) {
+        const double b = (double)(cpu->read_byte(pose->header_b + rec + st[3] * stride) & 0xFFu);
+        *out = a + (b - a) * (double)blend / 4096.0;
+    }
+    return 1;
+}
+
+/** @brief The phase a value of the previous pose is shown at where the previous pose sits in another clip.
+ *
+ * The rule the shape lerp takes for the same switch (moby_prev_keyframe):
+ * the present shows the current pose where the clip the moby left no longer
+ * holds the content a canonical pass drew it with or that pass held no
+ * vertices for it, and the previous pose until alpha 1 where the two clips'
+ * vertex counts differ. Counts nothing in the clip-switch census.
+ * @param cpu The guest CPU state, read only.
+ * @param moby The Moby address.
+ * @param prev The previous pose; its held fields are written.
+ * @param curr The current pose.
+ * @param t The pair's phase, below 1.
+ * @return t within one clip and across a shared mesh, 1 for a snap, 0 for a hold. */
+static double moby_clip_switch_phase(CPUState* cpu, uint32_t moby, moby_pose_t* prev,
+                                     const moby_pose_t* curr, double t) {
+    if (prev->header == curr->header) return t;
+    pose_hold_find(moby, prev);
+    if (fade_header_intact(cpu, s_fade_snap, s_fade_snap_n, moby, prev->header) != 1 ||
+        (pose_hold_on() && !prev->held)) return 1.0;
+    int np = 0, nc = 0;
+    return moby_clip_switch_kind(cpu, prev->header, curr->header, &np, &nc) == MOBY_CLIP_COUNTSW ? 0.0 : t;
+}
+
+int moby_keyframe_byte_at_present(CPUState* cpu, uint32_t moby, uint32_t off, int subtick, double* out) {
+    const uint32_t as = game_layout.moby.anim_state_off, cls = cpu->read_half(moby + game_layout.moby.class_off);
+    uint8_t live[5];
+    for (uint32_t k = 0; k < 5u; k++) live[k] = cpu->read_byte(moby + as + k);
+    const uint8_t* st = live;
+    moby_pose_t pc, pp;
+    const int viewed = !subtick || moby_view_holds(moby);
+    const openpete_interp_obj_t* o = viewed ? NULL : moby_interp_find(moby);
+    uint16_t ccls = 0;
+    if (o) memcpy(&ccls, o->curr + game_layout.moby.class_off, 2);
+    if (o && ccls == (uint16_t)cls) st = o->curr + as;
+    if (!moby_state_keyframe_byte(cpu, cls, st, off, &pc, out)) return 0;
+    if (st == live) return 1;
+    double t = 1.0, prev;
+    o = moby_record_pair(moby, &t);
+    if (!o || t >= 1.0 || !moby_state_keyframe_byte(cpu, cls, o->prev + as, off, &pp, &prev)) return 1;
+    t = moby_clip_switch_phase(cpu, moby, &pp, &pc, t < 0.0 ? 0.0 : t);
+    *out = prev + (*out - prev) * t;
     return 1;
 }
 

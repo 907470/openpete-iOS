@@ -714,10 +714,11 @@ static int shadow_screen_reject(const ngte_view* v, int32_t anchor, const int32_
     return rej;
 }
 
-/** @brief Reports whether the moby-shadow walk applies the record own-motion offsets; OPENPETE_SHADOW_INTERP=0 turns them off.
+/** @brief Reports whether the moby-shadow walk applies the record own-motion offsets and the blended radius; OPENPETE_SHADOW_INTERP=0 turns them off.
  *
  * Latched on the first call. Off, every entry the spine does not interpolate
- * stays at the newest tick's world pose. It is the engagement leg of
+ * stays at the newest tick's world pose, and every shadow is drawn at the
+ * game's size word on every present. It is the engagement leg of
  * tests/harness/check_feeder_subtick.sh --path shadow: the harness reads the
  * whole tick step back under it.
  * @return 1 when on, else 0. */
@@ -741,16 +742,16 @@ typedef struct { double px, py, gnd; uint32_t sd; } shadow_entry_pose;
  * interpolated camera would place a moving moby's shadow one whole tick ahead
  * of the world it falls on. Two sources carry the entry back onto the pose the
  * present shows. A game whose interpolation spine answers for this object
- * hands over its lerped position directly. Otherwise the record own-motion
- * offsets do it: moby_record_world_offset on the position, and its sibling on
- * the ground halfword, which a moby crossing a step in the terrain changes as
- * fast as it changes its position. Both are zero at the end of the tick's own
- * interval and neither is read under the tick's own camera, so the canonical
- * feed is the unmodified one.
+ * hands over its lerped position directly; otherwise the record own-motion
+ * offset moby_record_world_offset does it. The spine carries no ground height,
+ * so on every game its sibling moby_record_halfword_offset moves the ground
+ * halfword, which a moby walking a slope changes as fast as it changes its
+ * position. Both offsets are zero at the end of the tick's own interval and
+ * neither is read under the tick's own camera, so the canonical feed is the
+ * unmodified one.
  *
- * The entry's radius word and the list membership stay the tick's: both live
- * in the list record rather than in the Moby, and no per-tick copy of the list
- * exists to pair them against.
+ * The entry's radius is shadow_record_radius's. The list membership stays the
+ * tick's.
  *
  * @param cpu The guest CPU state.
  * @param v The projection view; supplies the camera-interpolation flag.
@@ -768,11 +769,11 @@ static int shadow_entry_world(CPUState* cpu, const ngte_view* v, uint32_t mob,
     if (e->gnd == 0.0) return 0;
     e->px = (double)(int32_t)cpu->read_word(mob + off_pos + 0);
     e->py = (double)(int32_t)cpu->read_word(mob + off_pos + 4);
-    double mf[3];
-    if (openpete_native_interp_pos(mob, mf)) { e->px = mf[0]; e->py = mf[1]; return 1; }
-    if (!v->cam_interp || !shadow_interp_on()) return 1;
-    double mw[3];
-    if (moby_record_world_offset(mob, mw)) { e->px += mw[0]; e->py += mw[1]; }
+    double mf[3], mw[3];
+    const int spine = openpete_native_interp_pos(mob, mf);
+    if (spine) { e->px = mf[0]; e->py = mf[1]; }
+    if (!(spine || v->cam_interp) || !shadow_interp_on()) return 1;
+    if (!spine && moby_record_world_offset(mob, mw)) { e->px += mw[0]; e->py += mw[1]; }
     double dg;
     if (moby_record_halfword_offset(mob, off_gnd, &dg)) e->gnd += dg;
     return 1;
@@ -780,8 +781,8 @@ static int shadow_entry_world(CPUState* cpu, const ngte_view* v, uint32_t mob,
 
 /* One walk's invariants: the projection view, the camera in world/4 units
  * (fractional for the drawn geometry, the game's floored camera/4 for the
- * integer evaluation), the GTE's H, the FT3 material the fans share, and the
- * screen-test mode. */
+ * integer evaluation), the GTE's H, the FT3 material the fans share, the
+ * screen-test mode, and whether the walk runs for a sub-tick present. */
 typedef struct {
     const ngte_view* v;
     int C[3][3];
@@ -792,6 +793,7 @@ typedef struct {
     int tpx, tpy, clx, cly, bpp, blend;
     shadow_wide_census* cs;
     int game_only;
+    int subtick;
 } shadow_walk;
 
 /* One admitted list record: the projected ground anchor, the four diamond
@@ -938,11 +940,37 @@ static int shadow_record_verdict(CPUState* cpu, const shadow_walk* w, const shad
     return SHADOW_ADMIT;
 }
 
+/** @brief The radius one list record's shadow is drawn at, in the record's size-word units.
+ *
+ * The cull writes keyframe A's radius byte alone, which holds for the whole
+ * interval between two keyframes while the mesh blends from one to the other,
+ * and then steps. The drawn radius takes the mesh's blend instead, at the
+ * pose this present shows (moby_keyframe_byte_at_present), so it equals the
+ * word where the pose is keyframe A alone or the two keyframes' bytes agree.
+ * The word itself is drawn on the walk the GTE comparison reads
+ * (shadow_walk.game_only), with OPENPETE_SHADOW_INTERP=0, on a layout without
+ * shadow.frame_radius_off, and for a moby whose state names no keyframe. The
+ * admission (shadow_record_verdict) reads the word in every case, so the blend
+ * neither adds a shadow nor removes one.
+ * @param cpu The guest CPU state, read only.
+ * @param w The walk.
+ * @param rec The list record.
+ * @return The radius, fractional between keyframes and between ticks. */
+static double shadow_record_radius(CPUState* cpu, const shadow_walk* w, const shadow_list_rec* rec) {
+    double r = (double)rec->size;
+    if (!w->game_only && game_layout.shadow.frame_radius_off && shadow_interp_on())
+        (void)moby_keyframe_byte_at_present(cpu, rec->moby, game_layout.shadow.frame_radius_off,
+                                            w->subtick, &r);
+    return r;
+}
+
 /** @brief Projects one list record's shadow in float: the ground anchor, its view-space Z and the four corners.
  *
- * The corners are V0 = (0, 0, r), V1 = (r.lo, r.hi, 0), V2 = (0, 0, -r),
+ * The corners are V0 = (0, 0, r), V1 = (r, 0, 0), V2 = (0, 0, -r),
  * V3 = (-r, 0, 0) through the oriented-quad matrix from the ground word's two
- * angle indices; r is the record's size word shifted by shadow.size_shl.
+ * angle indices; r is shadow_record_radius shifted by shadow.size_shl. The
+ * size word is a byte, so the high half the game loads as V1's second
+ * component is zero.
  * @param cpu The guest CPU state, read only.
  * @param w The walk; supplies the fractional camera.
  * @param rec The list record.
@@ -959,12 +987,11 @@ static void shadow_record_project(CPUState* cpu, const shadow_walk* w, const sha
     shadow_project(w->C, ZERO, ofx, ofy, w->v, vx, vy, vz, &f->anchor);
     int Rp[3][3];
     assemble_matrix(cpu, w->C, (int)((ep->sd >> 22) & 0x3F), (int)((ep->sd >> 16) & 0x3F), Rp);
-    const uint32_t radius = rec->size << game_layout.shadow.size_shl;
-    const int rlo = shadow_s16((int)(radius & 0xFFFF)), rhi = shadow_s16((int)((radius >> 16) & 0xFFFF));
-    shadow_project(Rp, TR, ofx, ofy, w->v,  0,    0,    rlo, &f->c[0]);
-    shadow_project(Rp, TR, ofx, ofy, w->v,  rlo,  rhi,  0,   &f->c[1]);
-    shadow_project(Rp, TR, ofx, ofy, w->v,  0,    0,   -rlo, &f->c[2]);
-    shadow_project(Rp, TR, ofx, ofy, w->v, -rlo,  0,    0,   &f->c[3]);
+    const double r = shadow_record_radius(cpu, w, rec) * (double)(1 << game_layout.shadow.size_shl);
+    shadow_project(Rp, TR, ofx, ofy, w->v,  0.0, 0.0,  r,   &f->c[0]);
+    shadow_project(Rp, TR, ofx, ofy, w->v,  r,   0.0,  0.0, &f->c[1]);
+    shadow_project(Rp, TR, ofx, ofy, w->v,  0.0, 0.0, -r,   &f->c[2]);
+    shadow_project(Rp, TR, ofx, ofy, w->v, -r,   0.0,  0.0, &f->c[3]);
     f->trz = TR[2];
 }
 
@@ -1048,7 +1075,7 @@ static void shadow_list_refresh(CPUState* cpu, uint32_t desc, shadow_wide_census
  * shadow_list_refresh. Pushes the decal camera parameters. Reads PSX RAM only.
  * @param cpu The guest CPU state.
  * @param cs Tallies the screen tests for the census; NULL off the canonical
- *        walk.
+ *        walk, where a walk that is not game_only is a sub-tick present's.
  * @param game_only 1 walks the game's records alone under the game's own
  *        screen test, the form the GTE comparison needs. */
 static void shadow_moby_build(CPUState* cpu, shadow_wide_census* cs, int game_only) OP_REQUIRES(sim) {
@@ -1056,7 +1083,7 @@ static void shadow_moby_build(CPUState* cpu, shadow_wide_census* cs, int game_on
     const uint32_t desc = game_layout.shadow.desc;
     if (!desc || !s_list_base) return;
     ngte_view view; ngte_view_build(cpu, &view);   /* one projection view per walk */
-    shadow_walk w = { .cs = cs, .game_only = game_only };
+    shadow_walk w = { .cs = cs, .game_only = game_only, .subtick = !cs && !game_only };
     shadow_walk_init(cpu, desc, &view, &w);
     /* Hand the depth-aware decal the camera-reconstruction params so the TEXTURED
      * moby-shadow decal (shadow_decal_tex.frag) can reject wall/steep/raised

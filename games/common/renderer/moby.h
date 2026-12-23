@@ -288,11 +288,32 @@ void moby_replay_world_offset(uint32_t moby, double out[3]);
  * @param off The field's byte offset inside the captured record.
  * @param out Receives the offset; zeroed when 0 is returned.
  * @return 0 when there is no usable prev/curr pair (as for
- *         moby_record_world_offset), when off lies past the captured blob, or
- *         when either state reads 0, which every such field uses as its
- *         absent value and which would otherwise sweep the object toward an
- *         origin it never held; 1 otherwise. */
+ *         moby_record_world_offset), when the sub-tick view holds the moby at
+ *         its previous tick (the caller's own read is that tick's), when off
+ *         lies past the captured blob, or when either state reads 0, which
+ *         every such field uses as its absent value and which would otherwise
+ *         sweep the object toward an origin it never held; 1 otherwise. */
 int moby_record_halfword_offset(uint32_t moby, uint32_t off, double* out);
+/** @brief A byte of a moby's current keyframe record at the pose this present shows, at full precision.
+ *
+ * The value of one animation state is the byte blended between the state's
+ * two keyframes with the vertex decode's own pair and weight, so a quantity
+ * the game reads from keyframe A alone moves with the mesh. On a canonical
+ * present the state is the moby's live one. On a sub-tick present it is the
+ * snapshot pair's two states, lerped at the phase the moby's position takes
+ * (moby_record_world_offset), so a teleport, a held cut, a stale pair and a
+ * slot that changed class or allocation show the state the position shows; a
+ * phase before the current stamp takes the previous value rather than
+ * extrapolating past it. A clip switch the shape lerp refuses or holds is
+ * refused or held here too. A moby the sub-tick view holds at its previous
+ * tick is read through the view.
+ * @param cpu The guest CPU state, read only.
+ * @param moby The Moby address.
+ * @param off The byte's offset in the keyframe record.
+ * @param subtick 1 on a sub-tick present, 0 on a canonical one.
+ * @param out Receives the value; unwritten when 0 is returned.
+ * @return 0 for a moby without an animated model or a keyframe its state names, else 1. */
+int moby_keyframe_byte_at_present(struct CPUState* cpu, uint32_t moby, uint32_t off, int subtick, double* out);
 /** @brief The moby's three euler axes at the present's phase, as GTE sin/cos pairs.
  *
  * Each axis is interpolated by the shortest arc between the object's prev and

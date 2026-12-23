@@ -3126,8 +3126,9 @@ static const knob_desc_t g_builtin_debug[] = {
     ENVROW_LATCHED("SHADOW_PLAYER", "Debug", "1",
         "Player ground-shadow leg feed enable (default 1); the guest draw runs either way."),
     ENVROW_LATCHED("SHADOW_INTERP", "Debug", "1",
-        "Moby drop-shadow own-motion offsets under an interpolated camera (default 1); "
-        "0 leaves every shadow at the newest tick's world pose."),
+        "Moby drop-shadow own-motion offsets under an interpolated camera and radius "
+        "blended between keyframes (default 1); 0 leaves every shadow at the newest "
+        "tick's world pose and at the game's keyframe radius."),
     ENVROW_LATCHED("PORTAL3_INTERP", "Debug", "1",
         "Spyro 2 and Spyro 3 portal-preview sub-tick interpolation (default 1); "
         "0 replays every preview at the state its tick captured."),

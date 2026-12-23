@@ -191,7 +191,16 @@
 #   UNMOVED  the statistic's canonical step is below its own floor, so no
 #            reading of it separates a lerp from a hold
 # The centroid keeps the `tol` bound, which is what decides PASS or FAIL; the
-# area and colour cells assert only where the row sets `atol` or `ctol`.
+# area and colour cells assert only where the row sets `atol`, `ctol` or
+# `size=1`.
+#
+# A `size=1` row judges the blob's size. V is the first tick of a new keyframe
+# of the blob's owner, the tick at which a size the game reads from keyframe A
+# alone steps. The area cell must read LERPED at every judged alpha below 1 and
+# reproduce canon(V)'s pixel count at alpha 1, and the canonical step must stay
+# at or below `amax`: a size that holds through the keyframe interval and steps
+# at its end exceeds it even where the sub-tick presents lerp across that step.
+# Its engagement leg asks for `own` of the pixel count, not of the centroid.
 #
 # The colour cell of a translating additive blob reads its own colour blended
 # over whatever it covers, which changes as it moves: a colour verdict is
@@ -264,6 +273,10 @@
 #                that does not move between the two ticks passes every alpha
 #                whatever the producer does, so a row below this floor is
 #                VACUOUS rather than a pass. Default 4.
+#   size=1       judge the blob's pixel count too (above); needs amax
+#   amax=<px>    bound on the canonical step of a size=1 blob's pixel count
+#   astep=<px>   floor on that step, default 40; a size=1 blob below it is
+#                VACUOUS
 #   engage=0     this row runs no code the path's suppress knob reaches, so the
 #                engagement leg below is captured and reported but asserts
 #                nothing. It is how a control row on a game that takes another
@@ -1371,6 +1384,10 @@ engage = opts.get('engage', '1') != '0'
 # written for the centroid alone keeps its verdict.
 atol = float(opts['atol']) if 'atol' in opts else None
 ctol = float(opts['ctol']) if 'ctol' in opts else None
+size_row = opts.get('size', '0') != '0'
+if size_row and 'amax' not in opts:
+    raise SystemExit("[%s] a size=1 row needs amax=" % tag)
+amax = float(opts.get('amax', 'inf'))
 # Per-statistic floors on the canonical step. A statistic that barely moves
 # over the interval cannot separate a lerp from a hold, so it is classified
 # UNMOVED rather than LERPED. Area is in mask pixels, colour in 0-255 levels
@@ -1549,6 +1566,26 @@ if probe:
     print("[%s] probe game=%s bk2=%s V=%d maskpx=%d" % (tag, game, bk2, V, maskpx))
     sys.exit(0)
 
+
+def judge_size(name, c0, c1, shown):
+    """A size=1 blob's pixel count against the size criterion: the canonical
+    step between its floor and amax, LERPED at each judged alpha below 1, the
+    canonical count at alpha 1."""
+    step = abs(c1[2] - c0[2])
+    if step < area_floor:
+        vacuous.append("%s: area step %d px below the %.0f px floor" % (name, step, area_floor))
+        return
+    if step > amax:
+        bad.append("%s: canonical area step %d px above the %.0f px bound" % (name, step, amax))
+    for a in sorted(judged & set(shown)):
+        r = abs(shown[a][2] - (c0[2] + (c1[2] - c0[2]) * float(a)))
+        if a == "1" and r > 0:
+            bad.append("%s: alpha 1 area %d px is not canon's %d" % (name, shown[a][2], c1[2]))
+        elif a != "1" and verdict(r, (1.0 - float(a)) * step) != "LERPED":
+            bad.append("%s: alpha=%s area %d px stands %.1f px from the lerp of a %d px step"
+                       % (name, a, shown[a][2], r, step))
+
+
 worst = 0.0
 engaged = 0
 engaged_stats = 0
@@ -1689,6 +1726,9 @@ for gi, (gx, gy) in enumerate(gems):
                         % (fmt(s0) + "->" + fmt(s1), sname, sstep,
                            " ".join(parts), ident, own, vd))
 
+    if size_row:
+        judge_size("blob (%.1f,%.1f)" % (gx, gy), c0, c1, shown)
+
     # own: how far the alpha-0 leg stands from the pose the previous tick drew.
     # A producer that carries its own motion reads near zero, one that holds
     # its tick pose reads the whole step.
@@ -1709,7 +1749,8 @@ for gi, (gx, gy) in enumerate(gems):
             cs = cand[0][1]
             own_s = ((cs[0] - c0[0]) ** 2 + (cs[1] - c0[1]) ** 2) ** 0.5
             rows_out.append("  %s=0 own=%.2f of step=%.2f %dpx" % (suppress, own_s, step, cs[2]))
-            if own_s >= 0.75 * step:
+            astep, own_a = abs(c1[2] - c0[2]), abs(cs[2] - c0[2])
+            if (astep >= area_floor and own_a >= 0.75 * astep) if size_row else own_s >= 0.75 * step:
                 engaged += 1
 
 if suppress and engage and not engaged:

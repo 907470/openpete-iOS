@@ -1,6 +1,7 @@
 # Sub-tick interpolation of the moby ground shadows
 # (tests/harness/check_shadow_subtick.sh).
 #   <bk2> | <V> | blob=<x>,<y> ... [tol=<px>] [step=<px>] [judge=<a>,...]
+#                 [size=1 amax=<px>]
 # V is the canonical VBL the intermediate present at V+1 sits above; V-2 opens
 # the interval that present covers. V is odd because a tick spans two VBLs
 # opening on an odd VBL here: the intermediate present at V+1 has to fall inside
@@ -15,10 +16,14 @@
 # only that one of a row's blobs hold its tick pose under
 # OPENPETE_SHADOW_INTERP=0: the static one cannot.
 #
-# The bound is 1.0 px, twice the glint harness's, because the decal's size is a
-# channel this fix does not carry: the drawn-moby list's per-entry radius word
-# and its membership are the newest tick's, so the mask's area ramps across the
-# interval and the visible centroid follows it wherever the decal is clipped by
-# terrain.
-sheilas-alp-sheila-water-invisible.bk2 | 5105 | blob=490.2,271.4 blob=397.4,314.5 tol=1.0
-sheilas-alp-sheila-water-invisible.bk2 | 5107 | blob=469.2,274.0 blob=391.5,320.8 tol=1.0
+# The bound is 0.5 px: the residual, 0.35 px at most, is the visible centroid of
+# a decal that terrain and mobys clip.
+sheilas-alp-sheila-water-invisible.bk2 | 5105 | blob=490.2,271.4 blob=397.4,314.5 tol=0.5
+sheilas-alp-sheila-water-invisible.bk2 | 5107 | blob=469.2,274.0 blob=391.5,320.8 tol=0.5
+#
+# The size of the drop shadow of a Cloud Spires moby (class 0xBD) that stands
+# still under a held camera. V is the first tick of its keyframe 0x1F, whose
+# radius byte is 64 after 76. The game's word holds 76 for both ticks of the
+# interval and steps, 2537 -> 1748 px of visible shadow; the blend passes 70 on
+# the way and steps 347 px. amax is half of the held word's step.
+cloud-spires-moby-size | 1933 | level=cloud_spires pose=61960,45270,10000,1024,540 blob=274.8,244.7 size=1 amax=394
