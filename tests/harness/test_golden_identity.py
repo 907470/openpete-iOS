@@ -73,10 +73,10 @@ class GoldenIdentity(unittest.TestCase):
         """Make the golden one of another game."""
         self.manifest(game)
 
-    def manifest(self, game: str = "spyro-1") -> None:
-        """Write the golden's manifest over the files it has."""
+    def manifest(self, game: str = "spyro-1", records: int = RECORDS) -> None:
+        """Write the golden's manifest over the files it has, claiming RECORDS records."""
         subprocess.run([ROOT / "tools/reference/golden_manifest.py", "write", self.golden, "--reference", "ares", "--id", self.id,
-                        "--game", game, "--records", str(RECORDS), "--anchor-pc", "0x80010200", "--bios", self.bios, "--disc", self.disc, "--", *ARGS],
+                        "--game", game, "--records", str(records), "--anchor-pc", "0x80010200", "--bios", self.bios, "--disc", self.disc, "--", *ARGS],
                        check=True, capture_output=True)
 
     def side(self, suffix: str, text: str) -> None:

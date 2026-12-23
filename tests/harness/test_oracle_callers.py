@@ -73,18 +73,18 @@ class Gate(identity.GoldenIdentity):
         """Make the golden, and a stub that prints LOG and exits with CODE."""
         super().setUp()
         self.log, self.code = self.dir / "log.txt", self.dir / "code.txt"
-        self.stub.write_text(f'#!/bin/sh\ncat "{self.log}"\nexit "$(cat "{self.code}")"\n')
+        self.stub.write_text(f'#!/bin/sh\n[ -n "$OPENPETE_PSXTRACE_RATCHET" ] || exit 9\ncat "{self.log}"\nexit "$(cat "{self.code}")"\n')
 
     def healthy(self, row="stock", reached=None):
         """Return the log of a healthy run of ROW on this golden."""
         return oracle_fake.healthy(row, reached=reached, golden=str(self.golden), build=self.id)[1]
 
-    def run_gate(self, log, *args, code=0, env=None, script=GATE, more="", game="spyro-1"):
+    def run_gate(self, log, *args, code=0, env=None, script=GATE, more="", game="spyro-1", reference="ares"):
         """Run the gate on LOG and return (exit code, output, verdict file or None); MORE is added to the recipe."""
         self.log.write_text(log)
         self.code.write_text(str(code))
         recipe = self.dir / "recipe.conf"
-        recipe.write_text(identity.RECIPE.format(reference="ares", golden=self.golden, disc=self.disc, args=" ".join(identity.ARGS),
+        recipe.write_text(identity.RECIPE.format(reference=reference, golden=self.golden, disc=self.disc, args=" ".join(identity.ARGS),
                                                  anchor="0x80010200") + "MODE_RT_CLEARED_MIN=1\nREADS_RT_CLEAR_MAX=0\n" + more)
         out = self.dir / "verdict.json"
         out.unlink(missing_ok=True)
@@ -166,8 +166,28 @@ class Gate(identity.GoldenIdentity):
     def test_golden_of_short_or_broken_files(self):
         """A golden with another record count, or without a sidecar the recipe records, is refused."""
         self.assertEqual(self.run_gate(self.healthy(), more="FRAMES=41\n")[0], 2)
-        Path(str(self.golden) + ".gte").unlink()
-        self.assertEqual(self.run_gate(self.healthy())[0], 2)
+        # With a manifest that agrees, the gate's own look at the files is what refuses.
+        self.manifest(records=41)
+        code, printed, _ = self.run_gate(self.healthy(), more="FRAMES=41\n")
+        self.assertEqual((code, "holds 40 records, expected 41" in printed), (2, True), printed)
+        for side, says in (("gte", "has no .gte sidecar"), ("vsync", f"are missing: {self.golden}.vsync")):
+            path = Path(f"{self.golden}.{side}")
+            text = path.read_text()
+            path.unlink()
+            self.manifest()
+            code, printed, _ = self.run_gate(self.healthy())
+            self.assertEqual((code, says in printed), (2, True), printed)
+            path.write_text(text)
+
+    def test_frozen_golden_needs_its_pin(self):
+        """A golden of the reference no script runs any more is refused when it is not the pinned one."""
+        earlier = (ROOT / "tests/harness/reference-head.txt").read_text().split()[0]
+        self.golden.write_bytes(identity.trace(earlier))
+        for side in ("vsync", "gte"):
+            path = Path(f"{self.golden}.{side}")
+            path.write_text(path.read_text().replace(self.id, earlier))
+        code, printed, _ = self.run_gate(oracle_fake.healthy(golden=str(self.golden), build=earlier)[1], reference="earlier")
+        self.assertEqual((code, "is not the one that was captured" in printed), (2, True), printed)
 
     def test_evidence_is_the_runs_own(self):
         """The log at the caller's path is a copy made at the end: what another run writes there is not judged."""
@@ -320,6 +340,8 @@ class Callers(unittest.TestCase):
             shutil.copy(ROOT / "scripts/check_psx_oracle_all.sh", tree / "scripts")
             (tree / "games/spyro-9/oracle.conf").write_text("")
             gate = tree / GATE
+            gate.write_text("#!/bin/sh\nexit 0\n")
+            gate.chmod(0o755)
             for knob in ("CLOCK", "WINDOWED", "REEXTRACT", "LOG", "ALLOW_KNOBS"):
                 run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True,
                                      env=dict(os.environ, **{"OPENPETE_ORACLE_" + knob: "1"}))
@@ -376,7 +398,7 @@ class Callers(unittest.TestCase):
                 self.assertTrue(why or vac, name)
                 verdict = soak_oracle_row.judge(why, vac, False)
                 self.assertIn(verdict, ("FAIL", "VACUOUS"), name)
-                if {f["kind"] for f in result["findings"]} - soak_oracle_row.STOPPED:
+                if {f["kind"] for f in result["findings"]} - {"stopped", "divergence"}:
                     self.assertNotEqual(soak_oracle_row.gate_reasons(path, result["exit"], True), ([], []), name)
             for text in (None, "", "{}", '{"verdict": "PASS"}'):
                 path.unlink(missing_ok=True)

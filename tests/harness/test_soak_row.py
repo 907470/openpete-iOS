@@ -71,6 +71,35 @@ class CaptureLog(unittest.TestCase):
         self.assertIn("no bk2 line", run.stdout)
 
 
+class Session(unittest.TestCase):
+    """The whole row of a made-up session."""
+
+    def test_the_gates_findings_decide(self) -> None:
+        """A session with nothing wrong of its own is what the gate's verdict file says."""
+        import argparse
+        import json
+        import unittest.mock as mock
+        log = ("clock: vblpos delivered=5\nspuq charged=5\nspureg charged=5\npsxtrace: summary: records=3\n"
+               "psxtrace: verifier end: clean (hard_failed=0\nopenpete-exit: reason=psxtrace-eof\n")
+        clean = {"schema": 3, "verdict": "PASS", "exit": 0, "ran": ["records"], "owed": ["records"], "findings": []}
+        lost = {**clean, "verdict": "FAIL", "exit": 2, "findings": [{"level": "FAIL", "check": "records", "kind": "", "text": "lost"}]}
+        with tempfile.TemporaryDirectory() as scratch:
+            session = Path(scratch)
+            (session / "check").mkdir()
+            for name, text in (("check/verify.log", log), ("check/check.out", log + "[psx-oracle] card image: identical\n"), ("capture.log", LINE % "ref"),
+                               ("trace.bin.loads", ""), ("trace.bin.card1.mcd", "card"), ("fixture.mcr", "card"),
+                               ("check/level.rows", "".join(f"{n} 0 1 1 1\n" for n in range(3)))):
+                (session / name).write_text(text)
+            args = argparse.Namespace(game="spyro-2", dir=scratch, level_name="x", level=1, seed="0", frames=3, attract="none", repo=".",
+                                      min_resident=1, known=False, gate_exit=0)
+            for result, code in ((clean, 0), (lost, 2)):
+                (session / "check/verdict.json").write_text(json.dumps(result))
+                args.gate_exit = result["exit"]
+                with mock.patch.multiple(soak_oracle_row, card_level=lambda *_: 1, pending_cut=lambda _: None, off_centre_rows=lambda _: 1,
+                                         new_funcs=lambda *_: 0), mock.patch.object(argparse.ArgumentParser, "parse_args", return_value=args):
+                    self.assertEqual(soak_oracle_row.main(), code, result)
+
+
 class Verdicts(unittest.TestCase):
     """The verdict of a session with and without a list of its own."""
 
