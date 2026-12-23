@@ -944,6 +944,13 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME golden_identity_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_golden_identity.py)
 
+    # The soak row's reader of stored capture logs: the lead passes under any
+    # capture tag, the line the capture script prints today, and every log of
+    # a session on this machine.
+    add_test(NAME soak_row_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_soak_row.py)
+    set_tests_properties(soak_row_selftest PROPERTIES LABELS "oracle")
+
     # Bug-report bundle reader: info, extract, refusals of malformed
     # bundles, diff-hashes and the replay route on synthetic bundles.
     add_test(NAME bugreport_reader_selftest

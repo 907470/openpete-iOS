@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""test_soak_row.py - scripts/soak_oracle_row.py reads the lead passes of every
+capture log it can meet.
+
+A session's capture.log is written once and read by later versions of the
+script, so the reader is held to logs of both ages: a line under each tag a
+capture script has used or may use, the line scripts/capture_reference_trace.sh
+prints today, and every capture.log of a session on this machine. A log
+without such a line is reported as unreadable, not as a run without groups.
+
+Run: python3 tests/harness/test_soak_row.py (exit 0 = every case passes).
+"""
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import soak_oracle_row  # noqa: E402  (the path is set above)
+
+LINE = "[capture-%s] bk2: /x/rec.bk2 (entries=1599 groups=1649 closed=1599 lead_misses=0 passes=2)\n"
+
+
+class CaptureLog(unittest.TestCase):
+    """The reader against stored and fresh capture logs."""
+
+    def test_any_tag(self) -> None:
+        """The passes are read whatever the capture script called itself, from the last line."""
+        for tag in ("ref", "a", "earlier"):
+            text = soak_oracle_row.capture_passes(LINE.replace("passes=2", "passes=1") % tag + "noise\n" + LINE % tag)
+            self.assertIsNotNone(text, tag)
+            self.assertIn("passes=2", text)
+
+    def test_other_lines_are_not_read(self) -> None:
+        """A log without a bk2 line, or with one that is not the capture script's, has no passes."""
+        for text in ("", "[capture-ref] recorded 16 srand calls\n", "bk2: rows=3\n", "[other-tool] bk2: rows=3\n"):
+            self.assertIsNone(soak_oracle_row.capture_passes(text), text)
+
+    def test_what_the_capture_script_prints(self) -> None:
+        """The bk2 line of today's capture script is one the reader accepts."""
+        script = (ROOT / "scripts/capture_reference_trace.sh").read_text()
+        printed = re.findall(r'echo "(\[[^]"]+\] bk2: )\$', script)
+        self.assertTrue(printed, "scripts/capture_reference_trace.sh prints no bk2 line")
+        for head in printed:
+            self.assertIsNotNone(soak_oracle_row.capture_passes(head + "passes=1\n"), head)
+
+    def test_stored_logs(self) -> None:
+        """Every session's log on this machine that has a bk2 line is readable; a refused capture leaves none."""
+        logs = sorted(ROOT.glob("tests/golden/*/soak/*/capture.log"))
+        if not logs:
+            self.skipTest("no soak session on this machine")
+        texts = {str(p): p.read_text(errors="replace") for p in logs}
+        with_line = {p: t for p, t in texts.items() if re.search(r"^\[[^\]]+\] bk2: ", t, re.M)}
+        self.assertTrue(with_line, "no stored log has a bk2 line under any tag")
+        self.assertEqual([p for p, t in with_line.items() if soak_oracle_row.capture_passes(t) is None], [])
+
+    def test_unreadable_log_is_reported(self) -> None:
+        """A session whose log has no bk2 line exits 64 and says so."""
+        with tempfile.TemporaryDirectory() as scratch:
+            session = Path(scratch)
+            (session / "check").mkdir()
+            for name in ("check/verify.log", "check/check.out", "capture.log"):
+                (session / name).write_text("nothing\n")
+            run = subprocess.run([sys.executable, ROOT / "scripts/soak_oracle_row.py", "--game", "spyro-2", "--dir", scratch,
+                                  "--level-name", "x", "--level", "1", "--seed", "0", "--frames", "1", "--attract", "none"],
+                                 cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 64, run.stdout + run.stderr)
+        self.assertIn("no bk2 line", run.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

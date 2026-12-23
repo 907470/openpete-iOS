@@ -7,7 +7,9 @@ Reads a session directory tests/harness/soak_oracle.sh wrote (D):
   trace.bin.card1.mcd  the card as the reference booted with it
   trace.bin.loads  the reference's CdRead rows; a row ending in `pending` is
                    a read still open at the trace's end
-  capture.log      the capture's [capture-ref] lines (bk2 lead passes)
+  capture.log      the capture script's bk2 line (lead passes); the tag before
+                   it is the script's name for itself, and any is read, since
+                   a stored log outlives a rename
   rec.bk2          the recorded consume-keyed movie
   check/verify.log openpete's verify log (OPENPETE_ORACLE_LOG)
   check/check.out  check_psx_oracle.sh's output
@@ -46,7 +48,8 @@ groups closed, off-centre stick rows). FAIL otherwise. A run stopped by a
 hard divergence below the cut reports the resident records it compared and
 is not held to the minimum.
 
-Exit 0 PASS, 2 FAIL, 3 VACUOUS, 64 when an input is missing.
+Exit 0 PASS, 2 FAIL, 3 VACUOUS, 64 when an input is missing or the capture
+log has no bk2 line.
 """
 import argparse
 import os
@@ -126,6 +129,12 @@ def new_funcs(game, repo, cover, attract):
     return len(funcs(cover) - funcs(attract))
 
 
+def capture_passes(log):
+    """Returns the text of a capture log's last bk2 line, or None when it has none."""
+    found = re.findall(r"^\[capture-[a-z]+\] bk2: (.*)$", log, re.M)
+    return found[-1] if found else None
+
+
 def main():
     """Parses the arguments, derives the row and exits with the verdict's code."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -146,6 +155,11 @@ def main():
     if not log or not out or not cap:
         print(f"[soak-oracle] row: game={a.game} level={a.level_name}({a.level}) seed={a.seed} verdict=SKIP "
               "(no verify log, check output or capture log)")
+        return 64
+    bk2 = capture_passes(cap)
+    if bk2 is None:
+        print(f"[soak-oracle] row: game={a.game} level={a.level_name}({a.level}) seed={a.seed} verdict=SKIP "
+              "(the capture log has no bk2 line this script can read)")
         return 64
     why, vac = [], []
 
@@ -197,8 +211,6 @@ def main():
     if resident < a.min_resident and not (first_hard and first_hard[0] < limit):
         why.append(f"{resident} resident records below the cut, fewer than {a.min_resident}")
 
-    bk2 = re.findall(r"^\[capture-ref\] bk2: (.*)$", cap, re.M)
-    bk2 = bk2[-1] if bk2 else ""
     lead_misses = int(last(r"lead_misses=(\d+)", bk2, default="-1"))
     passes = last(r"passes=(\d+)", bk2, default="?")
     groups = int(last(r" groups=(\d+)", bk2, default="0"))
