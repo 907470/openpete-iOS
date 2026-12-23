@@ -9,9 +9,12 @@ records = 20000
 build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
 
 [causes]
-demo-letters = "The eight letters of DEMO MODE (func_80018908) turn by g_LevelTicks * 4, and g_LevelTicks counts VBLANKs. The first tick of a demo takes 2 or 3 VBLANKs on the reference and 1 here, so the letters are 1 or 2 VBLANKs apart in that record; the next record takes as many more."
-sound-end = "This row runs the SPU on openpete's own clock, so a sound ends a record earlier than on the reference: SoundsUpdate computes one distance fewer (one SQR in VecMagnitude 0x80017218) and frees the voice in g_Spu.m_ActiveSounds. The reference computes the voice's m_StereoVolume once more, and the free slot keeps that value until its next sound."
+demo-letters = "The eight letters of DEMO MODE (func_80018908) turn by g_LevelTicks * 4, and g_LevelTicks counts VBLANKs. The first tick of a demo takes 2 or 3 VBLANKs on the reference and 1 here, so the letters are 1 or 2 VBLANKs apart in that record; the next record takes as many more. render_prim_cursor differs in the record after each."
+load = "Differs while a CD load runs: openpete's loads take other records than the reference's. The verifier admits it for this region then (cd_load_transient); a differing record outside a load is a row of [bursts]."
+sound-end = "This row runs the SPU on openpete's own clock, so a sound of a moby ends a record earlier than on the reference and SoundsUpdate computes one distance fewer (one SQR in VecMagnitude 0x80017218). The same rows differ with the voice start of before; under the reference's replayed timing none does."
 title-to-demo = "The tick that leaves the title for a demo takes 3 VBLANKs on the reference and 2 here, the next one 1 and 2; g_DeltaTime holds the count."
+voice-freed = "This row runs the SPU on openpete's own clock, so a sound ends a record earlier than on the reference and SoundsUpdate frees its voice in g_Spu.m_ActiveSounds. Where the sound follows a moby, the reference computes m_StereoVolume once more, and the free voice keeps that value until its next sound: the long bursts. The same bursts differ with the voice start of before."
+voice-freed-either = "As voice-freed, by either one alone: the stock timing with the voice start of before, or today's voice start under the reference's replayed timing."
 
 [gte]
 demo-letters = [
@@ -79,7 +82,17 @@ title-to-demo = [
 ]
 
 [bursts]
-sound-end = [
+title-to-demo = [
+    "g_DeltaTime 1555 1555 5cc52ab10eb787cd",
+    "g_DeltaTime 4002 4002 7ee58fc5ef18b992",
+    "g_DeltaTime 6689 6689 0dda8aa99429eec3",
+    "g_DeltaTime 9196 9196 e849ea80d5abcd4c",
+    "g_DeltaTime 11773 11773 87d5a3530c73a1a7",
+    "g_DeltaTime 14220 14220 14f989f7ddb874ec",
+    "g_DeltaTime 16907 16907 fb69530ecacbfc75",
+    "g_DeltaTime 19414 19414 7454a5db2c63bcfe",
+]
+voice-freed = [
     "g_Spu 1980 1988 65d17b77dfaba9b8",
     "g_Spu 2005 2011 5ec2b0f7bf479572",
     "g_Spu 2325 2326 2bb5547a21cb1e40",
@@ -97,7 +110,6 @@ sound-end = [
     "g_Spu 9865 9866 bcfd8ca2481687dc",
     "g_Spu 10145 10165 68c4c9f1c1e246a4",
     "g_Spu 10211 10249 1ff619667333d2c0",
-    "g_Spu 10261 10262 434b2af4b00bf532",
     "g_Spu 10271 10299 752e8e8894566dec",
     "g_Spu 10521 10564 05f292f55f4ac0f6",
     "g_Spu 10788 10789 dabb68997baba628",
@@ -115,34 +127,33 @@ sound-end = [
     "g_Spu 19957 19958 3282b8eb57954791",
     "g_Spu 19989 19990 576caf34ed8f75e4",
 ]
-title-to-demo = [
-    "g_DeltaTime 1555 1555 5cc52ab10eb787cd",
-    "g_DeltaTime 4002 4002 7ee58fc5ef18b992",
-    "g_DeltaTime 6689 6689 0dda8aa99429eec3",
-    "g_DeltaTime 9196 9196 e849ea80d5abcd4c",
-    "g_DeltaTime 11773 11773 87d5a3530c73a1a7",
-    "g_DeltaTime 14220 14220 14f989f7ddb874ec",
-    "g_DeltaTime 16907 16907 fb69530ecacbfc75",
-    "g_DeltaTime 19414 19414 7454a5db2c63bcfe",
+voice-freed-either = [
+    "g_Spu 10261 10262 434b2af4b00bf532",
 ]
 
 [regions]
-"g_CDMaxReadTime" = "2450 0 19727 4a03b3c1e7b175f3"
-"g_CDReadTime" = "2412 1 19727 410e74bb43ab6d41"
-"g_CdMusic_head" = "244 1 18249 57651da7d3be3757"
-"g_CdMusic_tail" = "244 1 18249 f8fafbf9d9fc53d3"
-"g_CdState" = "2606 0 19727 ff41bdd6a138e443"
-"g_DeltaTime" = "8 1555 19414 4d83c2b417201841"
-"g_DynMobys_pool" = "971 2807 19686 8df6051715de1ba1"
-"g_Environment_g_Buffers" = "2202 1561 19708 63674736ff5f2e85"
-"g_LevelMobys_pool" = "1422 4008 19599 a81698a655624d92"
-"g_LoadStage" = "2392 1558 19730 c21acd0a40cf64b1"
-"g_NewCyclorama" = "1594 1561 19631 84e725aee11a4909"
-"g_Sparx_moby" = "980 2807 19702 943ca7dfb23aec5d"
-"g_Spu" = "2061 1 19990 20675be88ca5e404"
-"g_TitlescreenState" = "252 1 18250 3baa463bf63b03da"
-"level_tables" = "2202 1561 19708 ca041b2c3164d87a"
-"libcd_CdLastCom" = "2471 0 19727 2985a393b64b9040"
-"render_prim_cursor" = "6 1942 19801 496f5fda31ebd081"
+demo-letters = [
+    "render_prim_cursor 6 1942 19801 496f5fda31ebd081",
+]
+load = [
+    "g_CDMaxReadTime 2450 0 19727 4a03b3c1e7b175f3",
+    "g_CDReadTime 2412 1 19727 410e74bb43ab6d41",
+    "g_CdMusic_head 244 1 18249 57651da7d3be3757",
+    "g_CdMusic_tail 244 1 18249 f8fafbf9d9fc53d3",
+    "g_CdState 2606 0 19727 ff41bdd6a138e443",
+    "g_DynMobys_pool 971 2807 19686 8df6051715de1ba1",
+    "g_Environment_g_Buffers 2202 1561 19708 63674736ff5f2e85",
+    "g_LevelMobys_pool 1422 4008 19599 a81698a655624d92",
+    "g_LoadStage 2392 1558 19730 c21acd0a40cf64b1",
+    "g_NewCyclorama 1594 1561 19631 84e725aee11a4909",
+    "g_Sparx_moby 980 2807 19702 943ca7dfb23aec5d",
+    "g_Spu 2061 1 19990 20675be88ca5e404",
+    "g_TitlescreenState 252 1 18250 3baa463bf63b03da",
+    "level_tables 2202 1561 19708 ca041b2c3164d87a",
+    "libcd_CdLastCom 2471 0 19727 2985a393b64b9040",
+]
+title-to-demo = [
+    "g_DeltaTime 8 1555 19414 4d83c2b417201841",
+]
 
 [counts]

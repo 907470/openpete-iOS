@@ -7,6 +7,7 @@ without a game. A caller is held to every exit code the gate has: CALLERS
 names each script that starts the gate and what it takes for green, and a
 script that starts it and is not in the table fails this test."""
 import ast
+import hashlib
 import json
 import os
 import re
@@ -18,10 +19,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "scripts"), str(ROOT / "tools"), str(ROOT / "tests/harness")]
+sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "scripts"), str(ROOT / "tools"), str(ROOT / "tools/reference"), str(ROOT / "tests/harness")]
 import hostenv  # noqa: E402
 import modtest  # noqa: E402
 import oracle_fake  # noqa: E402
+import oracle_goldens  # noqa: E402
 import oracle_tolerated as tolerated  # noqa: E402
 import soak_oracle_row  # noqa: E402
 import test_golden_identity as identity  # noqa: E402
@@ -66,32 +68,42 @@ def starts_gate(path):
     return any(names.search(line) and not re.search(r"^\s*#|\becho\b", line) for line in text.splitlines())
 
 
+# What every row passes to openpete: the arguments `...` stands for in oracle_rows.tsv, and the variables.
+EVERY = "--no-config --mods '' --disc DISC --disc-cache 0 --mute 1 --input-lock 1 --psxtrace-verify GOLDEN --frame-limit".split()
+EVERY_SET = {"OPENPETE_GTE_HASH=1", "OPENPETE_HEADLESS_NATIVE=1", "OPENPETE_PRESENT_RAM_ASSERT=1", "OPENPETE_PSXTRACE_RATCHET=strict",
+             "OPENPETE_THREAD_ROLE_FATAL=1", "OPENPETE_VIBRATION=0"}
+
+
 class Gate(identity.GoldenIdentity):
     """The gate itself on a run that is healthy or has one fault."""
 
     def setUp(self):
-        """Make the golden, and a stub that prints LOG and exits with CODE."""
+        """Make the golden, and a stub that writes down what it is given, prints LOG and exits with CODE."""
         super().setUp()
-        self.log, self.code = self.dir / "log.txt", self.dir / "code.txt"
-        self.stub.write_text(f'#!/bin/sh\n[ -n "$OPENPETE_PSXTRACE_RATCHET" ] || exit 9\ncat "{self.log}"\nexit "$(cat "{self.code}")"\n')
+        self.log, self.code, self.module = self.dir / "log.txt", self.dir / "code.txt", self.dir / "spyro.so"
+        self.args, self.given = self.dir / "args.txt", self.dir / "env.txt"
+        self.module.write_bytes(b"module")
+        self.stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.args}"\nenv | grep "^OPENPETE_" | sort > "{self.given}"\n'
+                             f'cat "{self.log}"\nexit "$(cat "{self.code}")"\n')
 
     def healthy(self, row="stock", reached=None):
         """Return the log of a healthy run of ROW on this golden."""
-        return oracle_fake.healthy(row, reached=reached, golden=str(self.golden), build=self.id)[1]
+        return oracle_fake.healthy(row, reached=reached, golden=str(self.golden), build=self.id, module=str(self.module))[1]
 
-    def run_gate(self, log, *args, code=0, env=None, script=GATE, more="", game="spyro-1", reference="ares"):
-        """Run the gate on LOG and return (exit code, output, verdict file or None); MORE is added to the recipe."""
+    def run_gate(self, log, *args, code=0, env=None, script=GATE, more="", game="spyro-1", reference="ares", cwd=ROOT):
+        """Run the gate on LOG and return (exit code, output, verdict file or None); MORE is added to the recipe, CWD is the checkout."""
         self.log.write_text(log)
         self.code.write_text(str(code))
         recipe = self.dir / "recipe.conf"
         recipe.write_text(identity.RECIPE.format(reference=reference, golden=self.golden, disc=self.disc, args=" ".join(identity.ARGS),
-                                                 anchor="0x80010200") + "MODE_RT_CLEARED_MIN=1\nREADS_RT_CLEAR_MAX=0\n" + more)
+                                                 anchor="0x80010200") 
+                          + f'MODE_RT_CLEARED_MIN=1\nREADS_RT_CLEAR_MAX=0\nVBL_OFFSET=11\nREPLAY="{oracle_fake.replay_file()}"\n' + more)
         out = self.dir / "verdict.json"
         out.unlink(missing_ok=True)
-        full = {k: v for k, v in os.environ.items() if not re.match(r"OPENPETE_(ORACLE|PSXTRACE|GTE|DISC|FRAME|LOG|IDENT|TERRAIN|SUBTICK|HEADLESS)", k)}
+        full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_") or re.match(r"OPENPETE_(SANDBOX|CARD_|BACKGROUND)", k)}
         full.update({"OPENPETE_BIN": str(self.stub), "OPENPETE_BIOS": str(self.bios), "OPENPETE_ORACLE_RESULT": str(out), **(env or {})})
         short = [args[0]] if script != GATE else []
-        run = subprocess.run([ROOT / script, *short, "--game", game, "--recipe", recipe, *args[len(short):]], cwd=ROOT, env=full, text=True,
+        run = subprocess.run([cwd / script, *short, "--game", game, "--recipe", recipe, *args[len(short):]], cwd=cwd, env=full, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return run.returncode, run.stdout, json.loads(out.read_text()) if out.exists() else None
 
@@ -110,11 +122,11 @@ class Gate(identity.GoldenIdentity):
             self.assertNotIn("verdict: PASS", printed, name)
 
     def kinds(self):
-        """Yield (kind, game, environment, arguments, recipe lines, owed checks) of tests/harness/oracle_rows.tsv."""
+        """Yield (kind, game, environment, arguments, recipe lines, owed checks, words passed) of tests/harness/oracle_rows.tsv."""
         for line in (ROOT / "tests/harness/oracle_rows.tsv").read_text().splitlines():
             if line.startswith("#"):
                 continue
-            kind, game, call, owed = line.split("\t")
+            kind, game, call, owed, passed = line.split("\t")
             words, more = call.split(), ""
             if "REFERENCE_CLOCK=1" in words:
                 words.remove("REFERENCE_CLOCK=1")
@@ -125,36 +137,43 @@ class Gate(identity.GoldenIdentity):
                 card.write_bytes(bytes(131072))
                 more = f'CARD1_FIXTURE="{card}"\nCARD1_END="{card}"\n'
             env = dict(w.split("=", 1) for w in words if re.match(r"[A-Z_]+=", w))
-            more += self.counts(game)
-            yield kind, game, env, [w for w in words if not re.match(r"[A-Z_]+=", w)], more, owed.split()
+            yield kind, game, env, [w for w in words if not re.match(r"[A-Z_]+=", w)], more, owed.split(), passed.split()
 
-    def counts(self, game):
-        """Return the recipe line that points a clock row at the numbers of the made-up golden."""
-        return f'CLOCK_COUNTS="{oracle_fake.counts_file(game + "/" + self.golden.name.rsplit(".", 1)[0])}"\n'
+    def was_passed(self):
+        """Return the arguments the stub was given, and the OPENPETE_ variables but the test's own as a set."""
+        said = self.args.read_text()
+        for path, name in ((self.golden, "GOLDEN"), (self.disc, "DISC")):
+            said = said.replace(str(path), name)
+        said = re.sub(r"\S+/psx-oracle-card\.\w+/", "CARD/", said).replace("\n\n", "\n''\n")
+        own = re.compile(r"OPENPETE_(SANDBOX|CARD_DIR|CARD_GUARD|BACKGROUND|THREAD_ROLE_REPORT|ORACLE_RESULT|BIN|BIOS)")
+        return said.split(), {x for x in self.given.read_text().splitlines() if not own.match(x)}
 
     def clock_sidecars(self):
         """Give the golden the three sidecars a clock row needs, and its manifest with them."""
-        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 1 100")):
-            self.side(side, "psxtrace-%s 1 build=%s\n%s\n" % (side, self.id, row))
+        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100 - -"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 - 100")):
+            self.side(side, "psxtrace-%s 1 build=%s\n%s\n# rows=1 records=40\n" % (side, self.id, row))
         self.manifest()
 
     def test_each_kind_owes_its_checks(self):
         """Each kind of row owes exactly the checks written down for it, and is red without the evidence of any."""
         self.clock_sidecars()
-        for kind, game, env, args, more, owed in self.kinds():
+        for kind, game, env, args, more, owed, passed in self.kinds():
             with self.subTest(kind=kind):
                 self.golden_of(game)
                 log = self.healthy(kind if kind in oracle_fake.ROWS else "stock", 21 if kind == "short" else None)
                 code, printed, result = self.run_gate(log, *args, env=env, more=more, game=game)
                 self.assertEqual(code, 4 if kind == "short" else 0, printed)
                 self.assertEqual(result["owed"], owed)
+                at = passed.index("...")
+                last = next((n for n, w in enumerate(passed) if w.startswith("OPENPETE_")), len(passed))
+                self.assertEqual(self.was_passed(), (passed[:at] + EVERY + passed[at + 1:last], EVERY_SET | set(passed[last:])))
                 for line in oracle_fake.ROWS.get(kind, ({}, ""))[1].splitlines(keepends=True):
                     code = self.run_gate(log.replace(line, ""), *args, env=env, more=more, game=game)[0]
                     self.assertIn(code, (2, 3), f"passes without {line!r}")
 
     def test_card_is_compared(self):
         """A card openpete leaves with one byte changed is red."""
-        for kind, game, env, args, more, _ in self.kinds():
+        for kind, game, env, args, more, *_ in self.kinds():
             if kind != "card":
                 continue
             self.golden_of(game)
@@ -186,7 +205,7 @@ class Gate(identity.GoldenIdentity):
         for side in ("vsync", "gte"):
             path = Path(f"{self.golden}.{side}")
             path.write_text(path.read_text().replace(self.id, earlier))
-        code, printed, _ = self.run_gate(oracle_fake.healthy(golden=str(self.golden), build=earlier)[1], reference="earlier")
+        code, printed, _ = self.run_gate(oracle_fake.healthy(golden=str(self.golden), build=earlier, module=str(self.module))[1], reference="earlier")
         self.assertEqual((code, "is not the one that was captured" in printed), (2, True), printed)
 
     def test_evidence_is_the_runs_own(self):
@@ -207,8 +226,9 @@ class Gate(identity.GoldenIdentity):
         self.assertEqual(self.run_gate(self.healthy("card"), more=more, game="spyro-2", env={"OPENPETE_ORACLE_CARD_OUT": str(end)})[0], 2)
 
     def test_modes_of_somebody_else(self):
-        """The re-extract's switch and the log's level from outside are refused; a guard that is on is owed."""
-        for knob in ("OPENPETE_HEADLESS_REEXTRACT", "OPENPETE_LOG", "OPENPETE_LOG_FILE"):
+        """The re-extract's switch, the log's level, a configuration and another module or timing from outside are refused; a guard that is on is owed."""
+        for knob in ("OPENPETE_HEADLESS_REEXTRACT", "OPENPETE_LOG", "OPENPETE_LOG_FILE", "OPENPETE_CONFIG", "OPENPETE_RUN_RECOMP", "OPENPETE_LOAD_DELAY",
+                     "OPENPETE_SCHED_BOOT_OWN"):
             self.assertEqual(self.run_gate(self.healthy(), env={knob: "1"})[0], 2, knob)
         written = self.healthy() + oracle_fake.GUARD.replace("hits=0", "hits=317")
         self.assertEqual(self.run_gate(written)[0], 2)
@@ -258,11 +278,193 @@ class Gate(identity.GoldenIdentity):
     def test_forwarded_flags(self):
         """A forwarded flag that would change what is judged is refused, in both spellings."""
         log = self.healthy()
-        for flag in ("--psxtrace-verify", "--psxtrace-keep-going", "--frame-limit", "--disc"):
+        for flag in ("--psxtrace-verify", "--psxtrace-keep-going", "--frame-limit", "--max-runtime-seconds", "--disc", "--game", "--config", "--log-level",
+                     "--log-file", "--no-log-file", "--log-format", "--recomp-module", "--load-delay", "--seed-ram", "--seed-cpu", "--test-recomp-call",
+                     "--state-load-input", "--help", "--version"):
             for args in ([flag, "9"], [flag + "=9"]):
                 code, printed, _ = self.run_gate(log, "--", *args)
                 self.assertEqual(code, 2, args)
                 self.assertIn("cannot be forwarded", printed)
+
+    def tree(self, game):
+        """Return a checkout of its own games, pins and tools; the rest is linked."""
+        tree = self.dir / "tree"
+        if not tree.exists():
+            (tree / "baselines/oracle").mkdir(parents=True)
+            shutil.copytree(ROOT / "tools", tree / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+            for part in ("scripts", "tests", "packaging"):
+                (tree / part).symlink_to(ROOT / part)
+        (tree / f"games/{game}").mkdir(parents=True, exist_ok=True)
+        return tree
+
+    def frozen(self):
+        """Make the golden one of the reference no script runs any more, pinned with a card and a movie; return
+        (tree, recipe lines, the files that are pinned)."""
+        self.id = (ROOT / "tests/harness/reference-head.txt").read_text().split()[0]
+        self.golden.write_bytes(identity.trace(self.id))
+        self.side("vsync", "psxtrace-vsync 3 build=%s\n0 0 0 5 6 100 200 1\n# calls=1 records=40\n" % self.id)
+        self.side("gte", "# psxtrace-gte 1 build=%s\n" % self.id + "".join("%d 0 0 0 0 1\n" % n for n in range(identity.RECORDS)))
+        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100 - -"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 - 100")):
+            self.side(side, "psxtrace-%s 1 build=%s\n%s\n# rows=1 records=40\n" % (side, self.id, row))
+        card, movie = self.dir / "card.mcd", self.dir / "movie.bk2"
+        card.write_bytes(bytes(131072))
+        movie.write_bytes(b"movie")
+        Path(f"{movie}.args").write_text("--no-card2\n")
+        tree = self.tree("spyro-2")
+        subprocess.run([tree / "tools/oracle_goldens.py", "pin", "spyro-2", self.golden, f"card={card}", f"movie={movie}", f"movie-flags={movie}.args"], check=True)
+        return tree, f'CARD1_FIXTURE="{card}"\nMOVIE="{movie}"\n', [card, movie, Path(f"{movie}.args"), Path(f"{self.golden}.gte"), self.golden]
+
+    def test_frozen_golden(self):
+        """A pinned golden runs, and is refused once any file it is pinned with has changed."""
+        tree, more, files = self.frozen()
+        run = lambda **k: self.run_gate(self.healthy("card"), more=more, game="spyro-2", reference="earlier", cwd=tree, **k)  # noqa: E731
+        code, printed, _ = run()
+        self.assertEqual(code, 0, printed)
+        for path in files:
+            was = path.read_bytes()
+            path.write_bytes(was[:-1] + b"\1" if path == self.golden else was[:-1] + b"x")
+            code, printed, _ = run()
+            self.assertEqual((code, "its files are not the pinned ones" in printed), (2, True), f"{path}: {printed}")
+            path.write_bytes(was)
+
+    def test_record_count_escape(self):
+        """A record count of the caller's own is told, and the run is ALTERED."""
+        tree, more, _ = self.frozen()
+        code, printed, result = self.run_gate(self.healthy("card"), more=more + "FRAMES=41\n", game="spyro-2", reference="earlier", cwd=tree,
+                                              env={"OPENPETE_ORACLE_RECORDS": "40"})
+        self.assertEqual((code, result["allowed"]), (5, ["OPENPETE_ORACLE_RECORDS=40, the recipe says 41"]), printed)
+
+    def test_which_list(self):
+        """A stock row takes the golden's list, a clock row the one ending in -clock or none, a golden of another reference its own."""
+        tree, more, _ = self.frozen()
+        lists = tree / "games/spyro-2/manifest/tolerated"
+        lists.mkdir(parents=True)
+        def named(**k):
+            """Return the list the gate says it holds the run to."""
+            return re.search(r"tolerated differences: (\S+)", self.run_gate(self.healthy("card"), game="spyro-2", cwd=tree, **k)[1])[1]
+        (lists / "golden.toml").write_text("")
+        clock = {"OPENPETE_ORACLE_CLOCK": "1"}
+        self.assertEqual(named(more=more, reference="earlier"), "games/spyro-2/manifest/tolerated/golden.toml")
+        self.assertEqual(named(more=more, reference="earlier", env=clock), "strict")
+        (lists / "golden-clock.toml").write_text("")
+        self.assertEqual(named(more=more, reference="earlier", env=clock), "games/spyro-2/manifest/tolerated/golden-clock.toml")
+
+    def test_every_sidecar_is_needed(self):
+        """Each sidecar the recipe's options record must be there, and the clock row's three."""
+        code, printed, _ = self.run_gate(self.healthy(), env={"OPENPETE_ORACLE_CLOCK": "1"})
+        self.assertEqual((code, f"no {self.golden}.vblpos" in printed), (2, True), printed)
+        tree, more, _ = self.frozen()
+        table = re.search(r"declare -A _SC_OF=\((.*?)\)\n", (ROOT / GATE).read_text(), re.S)[1]
+        sides = dict(re.findall(r"\[(--[\w-]+)\]=(\w+)", table))
+        self.assertEqual(set(sides.values()), {k.split()[0] for k in __import__("sidecar_check").FORMS})
+        for flag, side in sides.items():
+            if Path(f"{self.golden}.{side}").exists():
+                continue
+            code, printed, _ = self.run_gate(self.healthy("card"), more=more + f"CAPTURE_ARGS=({flag} 1)\n", game="spyro-2", reference="earlier", cwd=tree)
+            self.assertEqual((code, f"are missing: {self.golden}.{side}" in printed), (2, True), f"{flag}: {printed}")
+
+    def test_the_build_is_held(self):
+        """The gate does not start on a program whose build directory a build holds."""
+        with tempfile.TemporaryDirectory() as d:
+            shim = Path(d)
+            (shim / "python3").write_text(f'#!/bin/sh\ncase "$1" in *build_lock.py) exit 75 ;; esac\nexec "{sys.executable}" "$@"\n')
+            (shim / "python3").chmod(0o755)
+            self.assertEqual(self.run_gate(self.healthy(), env={"PATH": f"{shim}:{os.environ['PATH']}"})[0], 75)
+
+    def run_plain(self, log, code=0, env=None, game="spyro-1"):
+        """Judge LOG as a package's own run, in a tree whose recipe names the made-up golden; return (exit code, output)."""
+        tree = self.tree(game)
+        (tree / f"games/{game}/oracle.conf").write_text(
+            identity.RECIPE.format(reference="ares", golden=self.golden, disc=self.disc, args=" ".join(identity.ARGS), anchor="0x80010200")
+            + f'MODE_RT_CLEARED_MIN=1\nREADS_RT_CLEAR_MAX=0\nREPLAY="{oracle_fake.replay_file()}"\n')
+        self.log.write_text(log)
+        full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_")}
+        full.update({"OPENPETE_BIOS": str(self.bios), **(env or {})})
+        run = subprocess.run([ROOT / "scripts/lib/oracle_plain.sh", game, self.stub, self.golden, str(code), self.log], cwd=tree, env=full, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return run.returncode, run.stdout
+
+    def plain(self):
+        """Return the log of a healthy run made without the gate's hooks."""
+        log = self.healthy("psycross")
+        for gone in ("gte: records", "gte: 40 reference rows", "ratchet: key=", "ratchet: strict"):
+            log = oracle_fake.drop(gone)(log)
+        return log
+
+    def test_plain_judge(self):
+        """A package's run is judged by the same program: green only when healthy, and its line says that no list was applied."""
+        log = self.plain()
+        for game in ("spyro-1", "spyro-2"):
+            shutil.rmtree(self.dir / "tree", ignore_errors=True)
+            self.golden_of(game)
+            code, printed = self.run_plain(log, game=game)
+            self.assertEqual(code, 0, printed)
+            self.assertIn("with: no list: tolerated differences are not compared", printed.strip().splitlines()[-1])
+        shutil.rmtree(self.dir / "tree")
+        self.golden_of("spyro-1")
+        for name in ("verifier-failed", "short-count", "schedule-wait-left", "sidecar-cut", "constant-region", "no-music-line", "no-module", "other-golden"):
+            self.assertIn(self.run_plain(oracle_fake.SPOILS[name][2](log))[0], (2, 3), name)
+        self.assertEqual(self.run_plain(log, code=134)[0], 2)
+        for knob in ("OPENPETE_PSXTRACE_HEAL_WINDOW", "OPENPETE_CONFIG", "OPENPETE_LOG"):
+            self.assertEqual(self.run_plain(log, env={knob: "1"})[0], 2, knob)
+        self.assertEqual(self.run_plain(log, env={"OPENPETE_PSXTRACE_HEAL_WINDOW": "1", "OPENPETE_ORACLE_ALLOW_KNOBS": "a trial"})[0], 5)
+        self.side("vsync", Path(f"{self.golden}.vsync").read_text() + "\n")
+        code, printed = self.run_plain(log)
+        self.assertEqual((code, "is not the one that was captured" in printed), (2, True), printed)
+
+    def test_what_was_added_is_named(self):
+        """The verdict line names each flag and each variable a caller added, and none of the harness's own."""
+        code, printed, result = self.run_gate(self.healthy(), "--", "--render-fps", "60", env={"OPENPETE_NOT_YET_THOUGHT_OF": "7", "OPENPETE_VIBRATION": "0"})
+        self.assertEqual((code, result["with"]), (0, ["--render-fps", "60", "OPENPETE_NOT_YET_THOUGHT_OF=7"]), printed)
+        self.assertIn("; with: --render-fps 60 OPENPETE_NOT_YET_THOUGHT_OF=7", printed.strip().splitlines()[-1])
+        self.assertEqual(self.run_gate(self.healthy())[2]["with"], [])
+
+    def test_no_text_prints_a_verdict(self):
+        """A line break in a variable or an escape's reason is refused before it is printed."""
+        for env in ({"OPENPETE_X": "a\n[psx-oracle] verdict: PASS"}, {"OPENPETE_PSXTRACE_POKE": "1", "OPENPETE_ORACLE_ALLOW_KNOBS": "a\n[psx-oracle] verdict: PASS"},
+                    {"OPENPETE_ORACLE_LOG": "a\n[psx-oracle] verdict: PASS"}):
+            code, printed, _ = self.run_gate(self.healthy(), env=env)
+            self.assertEqual(code, 2)
+            self.assertNotRegex(printed, r"(?m)^\[psx-oracle\] verdict: PASS")
+
+    def test_outputs_are_not_inputs(self):
+        """No output variable may name a file the row reads; every one of them is left as it was."""
+        self.golden_of("spyro-2")
+        card, end = self.dir / "card.mcd", self.dir / "end.mcd"
+        card.write_bytes(bytes(131072))
+        end.write_bytes(bytes(131072))
+        more = f'CARD1_FIXTURE="{card}"\nCARD1_END="{end}"\n'
+        inputs = [card, end, self.golden, Path(f"{self.golden}.gte"), Path(f"{self.golden}.json"), self.disc, self.stub, self.dir / "recipe.conf"]
+        for knob in ("OPENPETE_ORACLE_CARD_OUT", "OPENPETE_ORACLE_LOG", "OPENPETE_ORACLE_RESULT"):
+            for path in inputs:
+                was = path.read_bytes()
+                code, printed, _ = self.run_gate(self.healthy("card"), more=more, game="spyro-2", env={knob: str(path)})
+                self.assertEqual(code, 2, f"{knob} {path}")
+                self.assertEqual(path.read_bytes() if path != self.dir / "recipe.conf" else was, was, f"{knob} {path}")
+                self.assertRegex(printed, "is an input of the row|exists and is no verdict")
+
+    def test_the_module_is_the_programs(self):
+        """A run that attached another module than the one beside the program is red, and the verdict names both digests."""
+        _, printed, result = self.run_gate(self.healthy())
+        self.assertEqual((result["binary"], result["module"]), tuple(hashlib.sha256(p.read_bytes()).hexdigest() for p in (self.stub, self.module)))
+        self.assertEqual(result["disc"], oracle_goldens.disc_digest(self.disc))
+        self.assertIn(f"program {result['binary'][:16]}, module {result['module'][:16]}, disc", printed)
+        other = self.dir / "elsewhere/spyro.so"
+        other.parent.mkdir()
+        other.write_bytes(b"another")
+        code, printed, _ = self.run_gate(self.healthy().replace(str(self.module), str(other)))
+        self.assertEqual((code, "FAIL module" in printed), (2, True), printed)
+
+    def test_short_run_needs_the_offset(self):
+        """A recipe that does not say how the golden's VBLANKs lie to openpete's has no short run."""
+        code, printed, _ = self.run_gate(self.healthy(reached=21), "--truncate", "9", more="VBL_OFFSET=\n")
+        self.assertEqual((code, "gives no VBL_OFFSET" in printed), (2, True), printed)
+        self.assertEqual(self.run_gate(self.healthy(reached=20), "--truncate", "9")[0], 2)
+
+    def test_livepad_skips(self):
+        """The live input check says that it cannot run, and why, as a skip."""
+        run = subprocess.run([ROOT / "tests/harness/check_livepad.sh", "--game", "spyro-2"], cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual((run.returncode, "SKIP: the stream is played live on the reference 'earlier'" in run.stderr), (64, True), run.stderr)
 
     def test_list_of_differences(self):
         """A run with differences passes with its list and fails without one, or with one that is not there."""
@@ -271,10 +473,12 @@ class Gate(identity.GoldenIdentity):
         d = oracle_fake.DIFFERS
         file.write_text(tolerated.format_list({
             "measured": {"golden": tolerated.golden_digest(self.golden), "records": oracle_fake.RECORDS, "build": "b"},
-            "causes": {"c": "a cause"}, "regions": d["regions"], "counts": {}, **{cls: {d[cls]: "c"} for cls in tolerated.CLASSES}}))
+            "causes": {"c": "a cause"}, **{cls: {d[cls]: "c"} if cls in d else {} for cls in tolerated.CLASSES}}))
         log = oracle_fake.differing(healthy)
-        self.assertEqual(self.run_gate(log, "--tolerated", str(file))[0], 0)
-        self.assertEqual(self.run_gate(log)[0], 2)
+        more = f'REPLAY="{oracle_fake.replay_file(True)}"\n'
+        code, printed, _ = self.run_gate(log, "--tolerated", str(file), more=more)
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.run_gate(log, more=more)[0], 2)
         self.assertEqual(self.run_gate(healthy, "--tolerated", str(file))[0], 2)
         self.assertEqual(self.run_gate(healthy, "--tolerated", str(self.dir / "none.toml"))[0], 2)
 
@@ -354,14 +558,39 @@ class Callers(unittest.TestCase):
                 self.assertEqual(len(re.findall(r"^spyro-9 .* PASS ", run.stdout, re.M)), 2 if code == 0 else 0, run.stdout)
 
     def test_dist_gate(self):
-        """The package check ends at once on any verdict but PASS, and oracle_plain.sh passes the judge's code on."""
+        """The package check ends at once on any verdict but PASS."""
         text = (ROOT / "scripts/check_dist_first_boot.sh").read_text()
-        call = re.findall(r'^scripts/lib/oracle_plain\.sh "\$GAME" "\$\{APP\[-1\]\}" "\$TRACE_ABS" "\$oracle_rc" "\$WORK/oracle\.log" \\\n'
+        call = re.findall(r'^scripts/lib/oracle_plain\.sh "\$GAME" "\$BIN" "\$TRACE_ABS" "\$oracle_rc" "\$WORK/oracle\.log" \\\n'
                           r'    \|\| \{ echo [^\n]*;\n[^\n]*exit 2; \}$', text, re.M)
         self.assertEqual(len(call), 1)
-        plain = (ROOT / "scripts/lib/oracle_plain.sh").read_text().rstrip().splitlines()
-        self.assertEqual(plain[-1], 'python3 tools/oracle_verdict.py judge "$_dir/expect.json" "$_log"')
-        self.assertIn("set -euo pipefail", plain)
+
+    def test_guard_and_ubsan_rows(self):
+        """The RAM guard's row and the UBSan row are green on the gate's 0 alone, whatever the log says."""
+        with tempfile.TemporaryDirectory() as d:
+            tree = Path(d)
+            (tree / "tests/harness/tsan").mkdir(parents=True)
+            for part in ("scripts", "games", "tools"):
+                (tree / part).symlink_to(ROOT / part)
+            for name in ("check_subtick_ram_guard.sh", "check_ubsan.sh"):
+                shutil.copy(ROOT / "tests/harness" / name, tree / "tests/harness")
+            shim, build = tree / "bin", tree / "build/linux-ubsan-clang"
+            shim.mkdir()
+            build.mkdir(parents=True)
+            said = {"nm": "x T __ubsan_handle_type_mismatch_v1\nU __ubsan_handle_x_abort", "llvm-symbolizer-19": "", "xvfb-run": ""}
+            for path, text in [(shim / k, f"printf '{v}\\n'") for k, v in said.items()] + [(build / "openpete", ""), (build / "spyro1-recomp.so", "")]:
+                path.write_text(f"#!/bin/sh\n{text}\n")
+                path.chmod(0o755)
+            (tree / "disc.cue").write_text("")
+            gate = tree / GATE
+            for code in CODES:
+                gate.write_text('#!/bin/sh\ncat > "$OPENPETE_ORACLE_LOG" <<X\nsub-tick: 9 re-extract(s) presented\n'
+                                f'RAM guard: armed_presents=9 armed_windows=9 hits=0\nopenpete-exit: reason=psxtrace-eof\nX\nexit {code}\n')
+                gate.chmod(0o755)
+                env = dict(os.environ, PATH=f"{shim}:{os.environ['PATH']}", OPENPETE_DISC=str(tree / "disc.cue"))
+                env.pop("OPENPETE_BIN", None)
+                for name in ("check_subtick_ram_guard.sh", "check_ubsan.sh"):
+                    run = subprocess.run([tree / "tests/harness" / name], cwd=tree, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    self.assertEqual(run.returncode == 0, code == 0, f"{name} {code}: {run.stdout}")
 
     def test_mod_runner(self):
         """A mod expecting no difference needs 4; one expecting a divergence needs 2 and the verifier's finding."""

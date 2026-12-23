@@ -17,7 +17,7 @@ import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "tools")]
+sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "tools"), str(ROOT / "tools/reference")]
 import hostenv  # noqa: E402
 
 RECORDS = 40
@@ -60,7 +60,7 @@ class GoldenIdentity(unittest.TestCase):
         self.stub = self.dir / "openpete"
         self.id = tree_id()
         self.golden.write_bytes(trace(self.id))
-        self.side("vsync", "psxtrace-vsync 3 build=%s\n0 0 0 5 6 100 200 1\n" % self.id)
+        self.side("vsync", "psxtrace-vsync 3 build=%s\n0 0 0 5 6 100 200 1\n# calls=1 records=40 pending=0 dropped=0 query_skipped=0\n" % self.id)
         self.side("gte", "# psxtrace-gte 1 build=%s\n" % self.id + "".join("%d 0 0 0 0 1\n" % n for n in range(RECORDS)))
         (self.dir / "disc.bin").write_bytes(b"data")
         self.disc.write_text('FILE "disc.bin" BINARY\n')
@@ -85,15 +85,44 @@ class GoldenIdentity(unittest.TestCase):
 
     def test_unsound_sidecars_are_not_accepted(self) -> None:
         """No manifest is written over a sidecar that is empty, cut, doubled, out of order or at tick 0."""
-        good = "psxtrace-spuq 1 build=x\n0 1 5 setkey 0x1 0x2 100 1 1\n1 2 6 setkey 0x1 0x2 200 1 1\n"
+        rows, end = "psxtrace-spuq 1 build=x\n0 1 5 setkey 0x1 0x2 100 1 1\n1 2 6 setkey 0x1 0x2 200 1 1\n", "# rows=2 records=40\n"
+        good = rows + end
         self.side("spuq", good)
         self.manifest()
-        for what, text in (("empty", "psxtrace-spuq 1 build=x\n"), ("cut", good[:-6]), ("other kind", good.replace("spuq", "spureg")),
+        for what, text in (("empty", "psxtrace-spuq 1 build=x\n# rows=0 records=40\n"), ("cut", good[:-6]), ("other kind", good.replace("spuq", "spureg")),
                            ("tick 0", good.replace(" 100 ", " 0 ")), ("tick back", good.replace(" 200 ", " 99 ")), ("record back", good.replace("1 2 6", "1 0 6")),
-                           ("twice", good + good.splitlines()[2] + "\n"), ("columns", good.replace(" 0x2 200 1 1", " 0x2")), ("words", good.replace("1 2 6", "1 x 6"))):
+                           ("twice", rows + rows.splitlines()[2] + "\n" + end), ("a row lost", good.replace("0 1 5 setkey 0x1 0x2 100 1 1\n", "")),
+                           ("last row lost", good.replace("1 2 6 setkey 0x1 0x2 200 1 1\n", "")), ("no count", rows), ("no tick", good.replace(" 100 ", " - ")),
+                           ("hash for address", good.replace("0x1", "zz", 1)), ("columns", good.replace(" 0x2 200 1 1", " 0x2")), ("words", good.replace("1 2 6", "1 x 6"))):
             self.side("spuq", text)
             with self.assertRaises(subprocess.CalledProcessError, msg=what):
                 self.manifest()
+
+    def test_every_kind_of_sidecar(self) -> None:
+        """A sound row of each kind is accepted; without its count, with a word for its first number or a gap in its numbers it is not."""
+        import sidecar_check
+        rows = {"vsync": ("0 0 0 5 6 100 200 1", "calls"), "loads": ("0 0 5 100 1 7 0x1 0x80 - - - - pending", "reads issued"),
+                "srand": ("0 0 5 0x1f", "calls"), "cdsync": ("0 0 5 1 1 1 0x1 100", "calls"), "vblpos": ("0 0 5 irq 0x1 - 0 0x1 0 1 100 - -", "rows"),
+                "spuq": ("0 0 5 setkey 0x1 0x2 100 1 1", "rows"), "spureg": ("0 0 5 0 kon 0x1 0x2 - 100", "rows"), "padcmd": ("0 0 5 1 0x42", "commands"),
+                "sio0": ("0 0 5 1", "served"), "rcnt2": ("0 0 5 0x1 0x2", "reads"), "card": ("0 0 5 1 9", "starts"), "watch": ("0 0 5 0x1 0x2 0x3 1", "writes")}
+        self.assertEqual({k.split()[0] for k in sidecar_check.FORMS} - set(rows), {"cdirq"})
+        for kind, (row, count) in rows.items():
+            def verdict(text: str, kind: str = kind) -> str | None:
+                """Return what the check says of a sidecar holding TEXT."""
+                path = self.dir / f"x.{kind}"
+                path.write_text(f"psxtrace-{kind} 1 build=x\n{text}")
+                return sidecar_check.problem(path)
+            self.assertIsNone(verdict(f"{row}\n# {count}=1\n"), kind)
+            for bad in (f"{row}\n", f"{row}\n# {count}=2\n", f"x{row}\n# {count}=1\n", f"{row} zz zz!\n# {count}=1\n" if kind not in ("spuq", "card") else "",
+                        "1" + row[1:] + f"\n# {count}=1\n" if kind not in ("vsync", "cdsync") else ""):
+                self.assertIsNotNone(verdict(bad), (kind, bad))
+        path = self.dir / "x.cdirq"
+        good = "psxtrace-cdirq 1 build=x\nC 0 0 5 0x1 0x2 1\nI 0 0 5 1 1\nR 0 0 5 0x1 1 0x2\nC 1 0 5 0x1 0x2 1\n# commands=2 interrupts=1 reads=1 records=40\n"
+        path.write_text(good)
+        self.assertIsNone(sidecar_check.problem(path))
+        for bad in (good.replace("C 0 0 5 0x1 0x2 1\n", ""), good.replace("I 0", "I 1"), good.replace("reads=1", "reads=2"), good.replace("R 0", "Q 0")):
+            path.write_text(bad)
+            self.assertIsNotNone(sidecar_check.problem(path), bad)
 
     def test_names(self) -> None:
         """A golden is named by its game, its reference's folder and its session, wherever the session's folder lies."""
@@ -119,8 +148,42 @@ class GoldenIdentity(unittest.TestCase):
             card.write_bytes(b"other")
             self.assertEqual((run("check", f"card={card}"), run("pin", f"card={card}")), (2, 2))
             card.write_bytes(b"card")
-            self.side("srand", "psxtrace-srand 1 build=%s\n0 0 5 1f\n" % self.id)
+            self.side("srand", "psxtrace-srand 1 build=%s\n0 0 5 0x1f\n# calls=1 records=40\n" % self.id)
             self.assertEqual(run("check", f"card={card}"), 2)
+
+    def test_what_a_pin_covers(self) -> None:
+        """A pin covers every kind of sidecar, a disc's digest its tracks, and no unsound golden is pinned."""
+        import oracle_goldens
+        import sidecar_check
+        for kind in sorted({k.split()[0] for k in sidecar_check.FORMS} | {"cdctl", "card1.mcd"}):
+            was = oracle_goldens.digest(self.golden, [])
+            self.side(kind, Path(f"{self.golden}.{kind}").read_text() + "x" if Path(f"{self.golden}.{kind}").exists() else "x")
+            self.assertNotEqual(oracle_goldens.digest(self.golden, []), was, kind)
+        was = oracle_goldens.disc_digest(self.disc)
+        (self.dir / "disc.bin").write_bytes(b"other")
+        self.assertNotEqual(oracle_goldens.disc_digest(self.disc), was)
+        with unittest.mock.patch.object(oracle_goldens, "PINS", self.dir / "pins"), \
+                unittest.mock.patch.object(sys, "argv", ["x", "pin", "spyro-1", str(self.golden)]):
+            self.assertEqual(oracle_goldens.main(), 2)
+            self.assertFalse((self.dir / "pins").exists())
+
+    def test_a_session_is_pinned_whole(self) -> None:
+        """A session's pin covers its folder: the recipe and the movie's flags too, but no log of a run."""
+        import oracle_goldens
+        folder = self.dir / "spyro-1/soak/a-s0"
+        folder.mkdir(parents=True)
+        for name in ("trace.bin", "trace.bin.gte", "recipe.conf", "rec.bk2.args", "rec.log"):
+            (folder / name).write_text(name)
+        def digest() -> str:
+            """Return the session's digest."""
+            return oracle_goldens.digest(folder / "trace.bin", [])
+        was = digest()
+        (folder / "rec.log").write_text("another")
+        self.assertEqual(digest(), was)
+        for name in ("recipe.conf", "rec.bk2.args", "trace.bin.gte"):
+            (folder / name).write_text("another")
+            self.assertNotEqual(digest(), was, name)
+            (folder / name).write_text(name)
 
     def test_unsound_trace_is_not_accepted(self) -> None:
         """No manifest is written over a trace with a record twice, or .gte rows that are not one per record."""
@@ -176,7 +239,7 @@ class GoldenIdentity(unittest.TestCase):
 
     def test_added_and_missing_sidecars(self) -> None:
         """A sidecar the capture did not write, or one it did that is gone, is refused."""
-        self.side("srand", "psxtrace-srand 1 build=%s\n0 0 5 1f\n" % self.id)
+        self.side("srand", "psxtrace-srand 1 build=%s\n0 0 5 0x1f\n# calls=1 records=40\n" % self.id)
         self.refused("golden.bin.srand: not part of the capture")
         Path("%s.srand" % self.golden).unlink()
         Path("%s.gte" % self.golden).unlink()

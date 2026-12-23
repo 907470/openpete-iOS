@@ -6,13 +6,20 @@ change to that log. A log line has the wording openpete prints."""
 import atexit
 import functools
 import os
-import tempfile
 import re
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import oracle_replay  # noqa: E402
+import oracle_tolerated  # noqa: E402
 
 RECORDS = 40
 
 # What each kind of row owes beyond the stock row, and the lines that show it.
-CLOCK = ("psxtrace: clock: vblpos delivered=11 covered=2 late=1 skipped=0 pending=0 of 14;"
+CLOCK_LOADED = "psxtrace: clock replay: 14 in-work VBLANK rows (3 at a load), 22 libspu rows, 33 SPU register rows (0 unlinked)\n"
+CLOCK = (CLOCK_LOADED + "psxtrace: clock: vblpos delivered=11 covered=2 late=1 skipped=0 pending=0 of 14;"
          " spuq charged=22 unmatched=1 unmade=0 of 22; key-on rows before the SPU clock's seed=0 (seed tick 1);"
          " spureg charged=33 of 33; vblpos read rows=0 loads counted=0 delivered=0\n")
 GUARD = "subtick-view: RAM guard: armed_presents=37 armed_windows=37 hits=0\n"
@@ -43,12 +50,17 @@ ROWS = {
 BASE = """boot: PSX EXE: pc=0x8005478C gp=0
 psxtrace: opened {golden}: v2 frames={records} regions=1 flags=0x3c has_ram=0 anchor_pc=0x80010200 table=0x1 build={build}
 psxtrace: ratchet: strict, every differing row fails
+recomp: shared recomp module attached: {module}
+cdrom: controller replay: 12 commands, 30 interrupts, 7 reads by the game's own code from {golden}.cdirq
+{loaded}psxtrace: schedule: 5 game reads of root counter 2
+psxtrace: schedule: 9 waited VSync rows and 4 queries, 3 reads, 1 seeds
+psxtrace: gte: {records} reference rows from {golden}.gte
+psxtrace: anchor armed: PC=0x80010200 hit=1
 boot: game fiber: dispatching 0x8005478C
+cd: schedule: 1-sector read charged to reference VBLANK 7 synchronously
 {extra}psxtrace: summary: records={n} frames_compared={n} not_compared=0 skipped=0 hash_mismatches=0 first_div_frame=0 first_non_neutral_div=none frame=0
 psxtrace: zero-change regions justified (constant_ok): crt0_heap
 psxtrace: zero-change regions unjustified: none
-cdrom: controller replay: 12 commands, 30 interrupts, 7 reads by the game's own code from {golden}.cdirq
-psxtrace: schedule: 5 game reads of root counter 2
 psxtrace: schedule: consumed 9/9 waited VSync rows, 3/3 reads (3 sync, 0 async), 1/1 seeds
 psxtrace: schedule: root counter 2: 5/5 game reads answered from the reference, 0 read(s) with no row in their record, 0 row(s) passed unread
 cdrom: controller: 2 commands from the game's own code (2 replayed from the reference, 0 answered from the table); reads: 7 replayed, 0 answered by the model, 0 of the reference's unmade; library queries: 9 answered from the reference's responses, 0 of the reference's unmade
@@ -61,31 +73,39 @@ music: summary: stream_starts=3 mode_rt_cleared=2 reads_rt_clear=0 cd_input_fram
 
 
 @functools.lru_cache
-def counts_file(name="spyro-2/golden"):
-    """Return the path of a clock-counts.tsv that holds CLOCK's numbers for golden NAME; it is removed at exit."""
-    path = tempfile.NamedTemporaryFile("w", suffix=".tsv", delete=False)
-    with path:
-        path.write(f"{name}\t2\t1\t1\n")
-    atexit.register(os.unlink, path.name)
-    return path.name
+def replay_file(differs=False):
+    """Return the path of a replay.txt that holds how the made-up golden is replayed, stock and clock, or by the
+    run of differing() for DIFFERS; it is removed at exit."""
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as file:
+        atexit.register(os.unlink, file.name)
+    rows = {f"golden {timing}": oracle_replay.read_log(differing(text(timing)) if differs else text(timing)) for timing in ("stock", "clock")}
+    oracle_replay.write_file(file.name, rows)
+    return file.name
 
 
-def healthy(row="stock", records=RECORDS, reached=None, golden="golden.bin", build="0" * 40):
-    """Return (expectation, log) of a run of ROW with nothing wrong; REACHED makes it a short run asked for."""
+def text(row, records=RECORDS, reached=None, golden="golden.bin", build="0" * 40, module="spyro.so"):
+    """Return the log of a run of ROW with nothing wrong."""
     owes, extra = ROWS[row]
-    want = {"schema": 3, "game": "spyro-2", "golden": golden, "opened": golden, "golden_build": build, "reference": "ares",
-            "reference_id": build, "binary": "b" * 64, "disc": "d" * 64, "records": records,
-            "truncate": 0 if reached is None else 100, "reach": 0 if reached is None else reached - 3, "exit_code": 0, "gte": True, "tolerated": "strict", "clock": False, "load_windows": False, "schedule": True, "windowed": False, "ram_guard": False,
-            "reextract": False, "native_feed": True, "terrain_cache": False, "sector_filled": "-", "runahead": 0, "scan_watch": False,
-            "ident_audit": False, "clock_counts": "-", "card_left": "-", "card_reference": "-", "music_rt_cleared_min": 1, "music_rt_clear_max": 0,
-            "constant_regions": {}, "constant_reason": "-", "allowed": []}
-    want.update(owes)
-    if want["clock"]:
-        want["clock_counts"] = f"{counts_file()}:spyro-2/golden"
     n = records if reached is None else reached
-    feed = "native-feed: captures=40 fed=40 tris=1 headless=1\n" if want["native_feed"] else ""
-    return want, BASE.format(extra=extra, feed=feed, golden=golden, build=build, records=records, n=n, i=n - 1,
-                             reason="psxtrace-eof" if reached is None else "frame-limit")
+    loaded = CLOCK_LOADED if CLOCK_LOADED in extra else ""
+    return BASE.format(extra=extra.replace(CLOCK_LOADED, ""), loaded=loaded, golden=golden, build=build, records=records, n=n, i=n - 1, module=module,
+                       feed="native-feed: captures=40 fed=40 tris=1 headless=1\n" if owes.get("native_feed", True) else "",
+                       reason="psxtrace-eof" if reached is None else "frame-limit")
+
+
+def healthy(row="stock", records=RECORDS, reached=None, golden="golden.bin", build="0" * 40, module="spyro.so"):
+    """Return (expectation, log) of a run of ROW with nothing wrong; REACHED makes it a short run asked for."""
+    owes = ROWS[row][0]
+    want = {"schema": 4, "game": "spyro-2", "golden": golden, "opened": golden, "golden_build": build, "reference": "ares",
+            "reference_id": build, "binary": "b" * 64, "module": "c" * 64, "module_ran": "c" * 64, "disc": "d" * 64, "records": records,
+            "truncate": 0 if reached is None else 100, "reach": reached or 0, "exit_code": 0, "gte": True, "tolerated": "strict", "clock": False,
+            "load_windows": False, "schedule": True, "windowed": False, "ram_guard": False,
+            "reextract": False, "native_feed": True, "terrain_cache": False, "sector_filled": "-", "runahead": 0, "scan_watch": False,
+            "ident_audit": False, "card_left": "-", "card_reference": "-", "music_rt_cleared_min": 1, "music_rt_clear_max": 0,
+            "constant_regions": {}, "constant_reason": "-", "allowed": [], "with": []}
+    want.update(owes)
+    want["replay"] = f"{replay_file()}:golden {'clock' if want['clock'] else 'stock'}"
+    return want, text(row, records, reached, golden, build, module)
 
 
 def sub(pattern, replacement):
@@ -109,14 +129,13 @@ DIFFERS = {
     "gte": "7 9/00000000000000aa/00000000000000ff 7/00000000000000bb/00000000000000ff",
     "vbl": "11 3 1",
     "bursts": "g_Spu 20 21 00000000000000cc",
-    "regions": {"g_Spu": "2 20 21 00000000000000dd", "spu_voice_table": "5 3 19 00000000000000ee"},
+    "regions": "spu_voice_table 5 3 19 00000000000000ee",
 }
 
 
 def differing(log):
     """Return LOG with the rows of DIFFERS, as a run held to a list `golden` has them."""
-    rows = "".join(f"psxtrace: {word} row: {DIFFERS[cls]}\n" for cls, word in (("gte", "gte"), ("vbl", "vbl"), ("bursts", "burst")))
-    rows += "".join(f"psxtrace: region row: {region} {row}\n" for region, row in DIFFERS["regions"].items())
+    rows = "".join(f"psxtrace: {word} row: {DIFFERS[cls]}\n" for cls, word in oracle_tolerated.LOG_WORD.items())
     log = log.replace("mismatches=0 ops_hashed", "mismatches=1 ops_hashed")
     return log.replace("psxtrace: ratchet: key=strict armed=1 gte rows=0 vbl rows=0 bursts=0",
                        rows + "psxtrace: ratchet: key=golden armed=1 gte rows=1 vbl rows=1 bursts=1")
@@ -165,11 +184,30 @@ SPOILS = {
     "clock-call-lost": ("clock", "clock", sub("unmade=0 of 22", "unmade=0 of 23")),
     "clock-access-not-made": ("clock", "tolerated", sub("spureg charged=33 of 33", "spureg charged=32 of 33")),
     "clock-call-not-made": ("clock", "tolerated", sub("charged=22 unmatched=1 unmade=0", "charged=21 unmatched=1 unmade=1")),
-    "clock-one-more-covered": ("clock", "clock", sub("delivered=11 covered=2", "delivered=10 covered=3")),
-    "clock-one-more-late": ("clock", "clock", sub("delivered=11 covered=2 late=1", "delivered=10 covered=2 late=2")),
-    "clock-one-more-unmatched": ("clock", "clock", sub("unmatched=1", "unmatched=2")),
+    "clock-one-more-covered": ("clock", "replay", sub("delivered=11 covered=2", "delivered=10 covered=3")),
+    "clock-one-more-late": ("clock", "replay", sub("delivered=11 covered=2 late=1", "delivered=10 covered=2 late=2")),
+    "clock-one-more-unmatched": ("clock", "replay", sub("unmatched=1", "unmatched=2")),
     "clock-no-spu": ("clock", "clock", sub("spuq charged=22", "spuq charged=0")),
     "clock-no-register": ("clock", "clock", sub("spureg charged=33", "spureg charged=0")),
+    "clock-rows-not-loaded": ("clock", "replay", drop("clock replay: 14")),
+    "no-module": ("stock", "module", drop("module attached")),
+    "two-modules": ("stock", "module", sub("^(recomp: shared .*)$", r"\1\n\1")),
+    "replay-line-twice": ("stock", "replay", sub("^(psxtrace: schedule: 5 game .*)$", r"\1\n\1")),
+    "replay-line-new": ("stock", "replay", sub("^(psxtrace: schedule: 5 game .*)$", r"\1\npsxtrace: schedule: 1 CdSync poll rows")),
+    "sidecar-not-loaded": ("stock", "replay", drop("schedule: 5 game reads")),
+    "controller-not-loaded": ("stock", "replay", drop("controller replay: ")),
+    "sidecar-cut": ("stock", "replay", sub("12 commands", "11 commands")),
+    "no-anchor": ("stock", "replay", drop("anchor armed")),
+    "waits-one-of-one": ("stock", "replay", sub("consumed 9/9", "consumed 1/1")),
+    "waits-none-of-none": ("stock", "replay", sub("consumed 9/9", "consumed 0/0")),
+    "library-query-unmade": ("stock", "replay", sub("9 answered from the reference's responses, 0 of", "8 answered from the reference's responses, 1 of")),
+    "gte-one-command-fewer": ("stock", "replay", sub("ops_hashed=900", "ops_hashed=899")),
+    "disc-read-elsewhere": ("stock", "replay", sub("VBLANK 7 sync", "VBLANK 8 sync")),
+    "disc-read-gone": ("stock", "replay", drop("cd: schedule: 1-sector")),
+    "failed-end-before-a-clean-one": ("stock", "once", sub("^(psxtrace: verifier end: )", r"\1failed (hard_failed=1)\n\1")),
+    "two-exits": ("stock", "once", sub("^(openpete-exit: reason=)", r"\1crash\n\1")),
+    "two-music-lines": ("stock", "once", sub("^(music: .*)$", r"\1\n\1")),
+    "watch-unasked": ("stock", "asked", sub("^native-feed", "[s3-scan] watch: in-range stores=0 hits=0 (recompiler=0)\nnative-feed")),
     "no-window-line": ("windows", "load-windows", drop("load windows: 3 closed")),
     "windows-without-list": ("windows", "load-windows", sub("^native-feed", "psxtrace: region row: g_Spu 1 2 2 00000000000000aa\nnative-feed")),
     "no-window-closed": ("windows", "load-windows", sub("3 closed", "0 closed")),

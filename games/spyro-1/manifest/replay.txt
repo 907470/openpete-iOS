@@ -1,0 +1,30 @@
+# How a green run replays each golden: every number openpete prints about it, by
+# golden and timing. Written by `python3 tools/oracle_replay.py write LOG FILE ROW`
+# and reviewed as a change; no number is edited by hand.
+# docs/src/developer/psx-oracle.md, "The replay's numbers".
+
+[ares/psxtrace-demo-20k clock]
+loaded clock replay in work VBLANK rows = 19508 134 40788 88075 0
+loaded schedule waited VSync rows and queries = 21009 31171156 123 16
+loaded gte reference rows = 19999
+loaded anchor armed PC hit = 0x8001ED5C 1
+ended vbl deltas mismatches reference openpete = 0 1 3073 2 16881 3 30 16 15 1 3073 2 16881 3 30 16 15
+ended schedule long frames charged at the = 0 0 0 0
+ended schedule consumed waited VSync rows reads = 21009 21009 123 123 123 0 16 16 3 0 34804 31171156 0 31136350 41 1699 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+ended clock vblpos delivered covered late skipped = 6484 3461 9563 0 0 19508 40788 6 0 40788 0 279014731 88075 88075 134 4 0
+ended loop quanta delivered no row due = 0 0 0 0 0 0
+ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 124827959 124827959 0 0 0 0
+ended card transfers held for an anchor = 0 0 0 0
+ended disc reads = 154 18b0d52670049678
+
+[psxtrace-demo-20k stock]
+loaded schedule waited VSync rows and queries = 29984 8879883 123 16
+loaded gte reference rows = 19999
+loaded anchor armed PC hit = 0x8001ED5C 1
+ended vbl deltas mismatches reference openpete = 28 1 3074 2 16900 3 10 16 15 1 3072 2 16906 3 4 4 2 16 15
+ended schedule long frames charged at the = 14 0 0 0
+ended schedule consumed waited VSync rows reads = 29984 29984 123 123 123 0 16 16 3 0 43779 8879883 0 8836098 144 59343 0 0 0 14 0 0 0 0 0 0 0 0 0 0 0 0 0
+ended loop quanta delivered no row due = 0 0 0 0 0 0
+ended gte records mismatches ops_hashed ref_ops skipped = 19999 25 124827268 124827261 0 25 25 0 1941 13916 13915 d079cdff57df08d4 cfacd689667c1b69 ffffffffff7fff67 ffffffffff7fff67
+ended card transfers held for an anchor = 0 0 0 0
+ended disc reads = 154 08ab8f027756da58

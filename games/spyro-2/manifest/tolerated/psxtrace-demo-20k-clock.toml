@@ -9,8 +9,10 @@ records = 20000
 build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
 
 [causes]
-slot-swap = "A sound that ended a record earlier than on the reference has freed its slot of spu_voice_table, and the next sound takes that slot; the game walks the slots in order. The record's GTE commands are the same set on both sides, two of func_8001BA20's distances (SQR at 0x8001BAA4) stand in each other's place."
-voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample; the sound ends some samples earlier and the game reads its end one record earlier, so one distance calculation (func_8001BA20, two SQR at 0x8001BAA4) is missing."
+slot-swap = "A sound that ended a record earlier than on the reference has freed its slot of spu_voice_table, and the next sound takes that slot; the game walks the slots in order. The GTE commands are the same set on both sides, two distances of func_8001BA20 (SQR at 0x8001BAA4) stand in each other's place. 2983 to 2992 follow the sound that ended at 2981, 8790 to 8794 the one at 8788, and the same one demo loop later."
+voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier, and the game reads its end a record earlier: one distance of func_8001BA20 (two SQR at 0x8001BAA4) is missing. With the voice start of before no row of this list differs."
+voice-start-calls = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier. The game then makes a voice's libspu calls and their register accesses for another voice or in another record, or not at all. With the voice start of before both numbers are 0."
+voice-table = "The table holds each voice's owner and envelope. It differs from the record on in which a sound ended earlier or later than on the reference, until its slot, and the slot the next sound took instead, are used again."
 
 [gte]
 slot-swap = [
@@ -39,8 +41,12 @@ voice-start = [
 [bursts]
 
 [regions]
-"spu_voice_table" = "116 2994 19092 6a88b6dc9e23531d"
+voice-table = [
+    "spu_voice_table 116 2994 19092 6a88b6dc9e23531d",
+]
 
 [counts]
-accesses_not_made = 22
-calls_not_made = 32
+voice-start-calls = [
+    "accesses_not_made 22",
+    "calls_not_made 32",
+]

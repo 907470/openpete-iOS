@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# scripts/lib/oracle_inputs.sh - what an oracle row may be given, for the gate
+# (tests/harness/check_psx_oracle.sh) and for a run judged without it
+# (scripts/lib/oracle_plain.sh). Sourced from the checkout's root; the caller
+# defines `wrong TEXT`, which refuses the row and does not return.
+
+# The OPENPETE_* variables the caller's shell held when this file was sourced,
+# before the row exports its own.
+OP_INHERITED="$(compgen -e | grep '^OPENPETE_' | sort || true)"
+# Declared escapes in force, and what the caller added to the row; the verdict
+# line names both.
+ALLOWED=()
+WITH=()
+
+# op_oracle_environment: hold the inherited variables. One that changes what is
+# compared, what it is compared with, when the reference's timing applies, what
+# the log says or which program runs is refused; OPENPETE_ORACLE_ALLOW_KNOBS=
+# REASON admits it and alters the verdict. The harness's own are its business;
+# any other is named in the verdict line.
+op_oracle_environment() {
+    local k reason
+    # A line break in one could print a line that reads as the gate's own.
+    for k in $OP_INHERITED; do
+        [[ "${!k:-}" != *[[:cntrl:]]* ]] || wrong "$k holds a control character"
+    done
+    reason="${OPENPETE_ORACLE_ALLOW_KNOBS:-}"
+    for k in $OP_INHERITED; do
+        [[ -n "${!k:-}" ]] || continue
+        case "$k" in
+            OPENPETE_FRAME_LIMIT) wrong "$k=${!k} is set in the environment: a short run is asked for with --truncate VBLS" ;;
+            # The log is what the verdict is read from, and the re-extract's
+            # switch is the gate's own (OPENPETE_ORACLE_REEXTRACT).
+            OPENPETE_LOG|OPENPETE_LOG_FILE|OPENPETE_HEADLESS_REEXTRACT)
+                wrong "$k is set in the environment; it changes what the run logs or does" ;;
+            OPENPETE_PSXTRACE_*|OPENPETE_GTE_*|OPENPETE_CONFIG|OPENPETE_LOAD_DELAY|OPENPETE_SCHED_BOOT_OWN|OPENPETE_RUN_RECOMP)
+                [[ -n "$reason" ]] || wrong "$k is set in the environment; unset it or set OPENPETE_ORACLE_ALLOW_KNOBS=<reason>"
+                echo "[psx-oracle] WARNING: $k=${!k} from the environment; allowed: $reason"
+                ALLOWED+=("$k=${!k}: $reason") ;;
+            OPENPETE_ORACLE_*|OPENPETE_BIN|OPENPETE_DISC|OPENPETE_BIOS|OPENPETE_SANDBOX*|OPENPETE_CARD_DIR|OPENPETE_CARD_GUARD|\
+            OPENPETE_BACKGROUND|OPENPETE_VIBRATION|OPENPETE_HARNESS_*|OPENPETE_REFERENCE_DIR|OPENPETE_TSAN_*|OPENPETE_THREAD_ROLE_*) ;;
+            *) WITH+=("$k=${!k}") ;;
+        esac
+    done
+}
+
+# op_oracle_flags FLAG...: hold the flags a caller forwards. They come after
+# the row's own and win, so one that names another golden, disc, module, end,
+# log level or configuration would be judged as if it had not.
+op_oracle_flags() {
+    local a
+    for a in "$@"; do
+        [[ "$a" != *[[:cntrl:]]* ]] || wrong "an argument holds a control character"
+        case "${a%%=*}" in
+            --psxtrace*|--frame-limit|--max-runtime-seconds|--disc|--game|--config|--log-level|--log-file|--no-log-file|--log-format|\
+            --recomp-module|--load-delay|--seed-ram|--seed-cpu|--test-recomp*|--state-*|--help|--version)
+                wrong "$a cannot be forwarded: it changes what the run is judged by (the trace path, --truncate and OPENPETE_DISC say it to the gate)" ;;
+        esac
+        WITH+=("$a")
+    done
+}
+
+# op_oracle_outputs INPUT...: refuse an output path of the caller's that is a
+# file the row reads.
+op_oracle_outputs() {
+    local k input
+    for k in OPENPETE_ORACLE_LOG OPENPETE_ORACLE_RESULT OPENPETE_ORACLE_CARD_OUT; do
+        [[ -n "${!k:-}" ]] || continue
+        for input in "$@"; do
+            [[ -z "$input" || ! "${!k}" -ef "$input" ]] || wrong "$k=${!k} is an input of the row ($input)"
+        done
+    done
+}
+
+# op_golden_accepted GAME TRACE: whether the golden is the one that was
+# captured. One no script can capture again is held to its pinned digest over
+# every file of it and what else the row reads; one of a reference this
+# checkout builds to its manifest: every file, the anchor, the capture's
+# options and address lists, the disc and the BIOS. Reads the recipe's
+# variables and what op_reference left (REFERENCE, REF_ID, REF_CAPTURE).
+op_golden_accepted() {
+    local game="$1" trace="$2" extra=() lists=() bios dir f rc=0
+    if [[ "$REF_CAPTURE" != yes ]]; then
+        [[ -n "${CARD1_FIXTURE:-}" && -f "$CARD1_FIXTURE" ]] && extra+=("card=$CARD1_FIXTURE")
+        [[ -n "${MOVIE:-}" && -f "$MOVIE" ]] && extra+=("movie=$MOVIE")
+        [[ -n "${MOVIE:-}" && -f "$MOVIE.args" ]] && extra+=("movie-flags=$MOVIE.args")
+        python3 tools/oracle_goldens.py check "$game" "$trace" "${extra[@]}"
+        return
+    fi
+    if [[ -n "${OPENPETE_BIOS:-}" && ! -f "$OPENPETE_BIOS" ]]; then
+        echo "[psx-oracle] OPENPETE_BIOS=$OPENPETE_BIOS is not a file" >&2
+        return 1
+    fi
+    bios="${OPENPETE_BIOS:-.tools/pcsx-redux/scph1001.bin}"
+    [[ -f "$bios" ]] && bios=(--bios "$bios") || bios=()
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-lists.XXXXXX")"
+    if op_reference_lists "$game" "$dir" "${CAPTURE_ARGS[@]}"; then
+        for f in "${REF_LISTS[@]}"; do lists+=(--list "$f"); done
+        python3 tools/reference/golden_manifest.py verify "$trace" --reference "$REFERENCE" --id "$REF_ID" --game "$game" \
+            --records "$FRAMES" --anchor-pc "$ANCHOR_PC" "${lists[@]}" "${bios[@]}" --disc "$DISC" -- "${CAPTURE_ARGS[@]}" || rc=1
+    else
+        rc=1
+    fi
+    rm -rf "${dir:?}"
+    return "$rc"
+}
+
+# op_module_digests PROGRAM LOG: set MODULE to the digest of the recompiled
+# module beside PROGRAM and MODULE_RAN to that of the one the run in LOG
+# attached, each `-` when there is none.
+op_module_digests() {
+    local ran
+    MODULE=- MODULE_RAN=-
+    ran="$(grep -a 'shared recomp module attached: ' "$2" 2>/dev/null | tail -1 | sed 's/.*shared recomp module attached: //' || true)"
+    [[ "$ran" == [A-Za-z]:\\* || "$ran" == \\\\* ]] && ran="$(wslpath -u "$ran")"
+    [[ -n "$ran" && -f "$ran" ]] || return 0
+    MODULE_RAN="$(sha256sum < "$ran" | cut -c1-64)"
+    [[ -f "$(dirname "$1")/$(basename "$ran")" ]] && MODULE="$(sha256sum < "$(dirname "$1")/$(basename "$ran")" | cut -c1-64)"
+    return 0
+}

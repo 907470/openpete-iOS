@@ -1,3 +1,0 @@
-# How a green clock row replays each golden's timing: VBLANKs covered by a wait, VBLANKs late,
-# libspu calls without their row; `tools/oracle_tolerated.py clock LOG FILE NAME` writes it.
-spyro-1/ares/psxtrace-demo-20k	3461	9563	6

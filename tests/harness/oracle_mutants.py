@@ -30,6 +30,10 @@ JUDGE = "tools/oracle_verdict.py"
 LISTS = "tools/oracle_tolerated.py"
 PINS = "tools/oracle_goldens.py"
 GATE = "tests/harness/check_psx_oracle.sh"
+REPLAY = "tools/oracle_replay.py"
+INPUTS = "scripts/lib/oracle_inputs.sh"
+PLAIN = "scripts/lib/oracle_plain.sh"
+SOUND = "tools/reference/sidecar_check.py"
 TESTS = ("test_oracle_verdict.py", "test_golden_identity.py", "test_soak_row.py", "test_oracle_callers.py")
 
 # (name, file, text, replacement)
@@ -39,7 +43,7 @@ BY_HAND = [
     ("one compared passes", JUDGE, "elif run.compared != run.records or", "elif"),
     ("too many records pass", JUDGE, "if run.records > want:", "if False:"),
     ("an early end passes", JUDGE, 'if run.records != want and (run.reason == "psxtrace-eof" or not run.want["truncate"]):', "if False:"),
-    ("no least reach", JUDGE, 'if run.want["truncate"] and run.records < run.want["reach"]:', "if False:"),
+    ("a short run may miss its reach", JUDGE, 'if run.want["truncate"] and run.records != run.want["reach"]:', 'if run.want["truncate"] and run.records < run.want["reach"] - 2:'),
     ("exit code 134 passes", JUDGE, "    if code != 0:", "    if code in (1, 2):"),
     ("another end passes", JUDGE, "if run.reason not in allowed:", "if not run.reason:"),
     ("another golden passes", JUDGE, "== want else [fail(f\"the run opened {path}", "!= () else [fail(f\"the run opened {path}"),
@@ -53,9 +57,23 @@ BY_HAND = [
     ("an unexplained cause passes", JUDGE, "if tolerated.unexplained(listed):", "if False:"),
     ("windows need no list", JUDGE, 'if run.want["tolerated"] == "strict" and "psxtrace: region row: " in run.log:', "if False:"),
     ("clock sum not checked", JUDGE, "if delivered + covered + late + skipped + pending != positions or registers > all_registers:", "if False:"),
-    ("clock numbers not compared", JUDGE, "if stored != (covered, late, unmatched):", "if stored is None:"),
-    ("clock numbers need no row", JUDGE, "if stored != (covered, late, unmatched):", "if stored and stored != (covered, late, unmatched):"),
-    ("calls not made pass", LISTS, "(accesses - charged, calls))", "(accesses - charged, 0))"),
+    ("the replay needs no row", JUDGE, "    if not stored:\n        return [fail(", "    if not stored:\n        return [] and [fail("),
+    ("a full run is held as a short one", JUDGE, 'short=run.want["truncate"] > 0,', "short=True,"),
+    ("a missing GTE line passes", JUDGE, 'gte=run.want["gte"])\n    run.note(f"replay', 'gte=False)\n    run.note(f"replay'),
+    ("a replay line twice passes", REPLAY, "        if key in out:", "        if False:"),
+    ("a stored line twice passes", REPLAY, "or (m[1], m[2]) in block", ""),
+    ("a stored block twice passes", REPLAY, " and line[1:-1] not in out:", ":"),
+    ("a new replay line passes", REPLAY, "dict.fromkeys([*stored, *seen])", "stored"),
+    ("a missing replay line passes", REPLAY, "dict.fromkeys([*stored, *seen])", "[k for k in stored if k in seen]"),
+    ("loaded numbers of a short run pass", REPLAY, 'if not short or key[0] == "loaded" else', "if not short else"),
+    ("end lines of a short run are not owed", REPLAY, "(want is None) == (got is None)", "True"),
+    ("only a line's first number is compared", REPLAY, 'out[key] = " ".join(NUMBER.findall(text))', 'out[key] = " ".join(NUMBER.findall(text)[:1])'),
+    ("disc reads are only counted", REPLAY, 'f"{len(reads)} {hashlib', 'f"{len(reads)}" or f"{len(reads)} {hashlib'),
+    ("another module passes", JUDGE, 'attached != 1 or run.want["module_ran"] != run.want["module"]', "attached != 1"),
+    ("two modules pass", JUDGE, "attached != 1 or", "attached < 1 or"),
+    ("an unasked schedule passes", JUDGE, '    "scan-watch": r"', '    "scan-watch-off": r"'),
+    ("only the first added word is named", JUDGE, 'one_line(" ".join(result["with"]))', 'one_line(result["with"][0])'),
+    ("calls not made pass", LISTS, '("calls_not_made", calls))', '("calls_not_made", 0))'),
     ("clock left over passes", JUDGE, "if pending or skipped or calls + unmade != all_calls:", "if False:"),
     ("clock engagement by one count", JUDGE, "if min(delivered, calls, registers) <= 0:", "if delivered <= 0:"),
     ("schedule left over passes", JUDGE, "if m[i] != m[i + 1]]", "if False]"),
@@ -66,11 +84,11 @@ BY_HAND = [
     ("constant region passes", JUDGE, "    if constant - set(declared):", "    if False:"),
     ("a stale constant region passes", JUDGE, "    if set(declared) - constant:", "    if False:"),
     ("guard judged by its lines alone", JUDGE, "if lines or hits > 0:", "if lines:"),
-    ("re-extract judged by one count", JUDGE, "if min(counts) <= 0 else []\n\n\n# What openpete", "if counts[0] <= 0 else []\n\n\n# What openpete"),
+    ("re-extract judged by one count", JUDGE, "if min(counts) <= 0 else []\n\n\ndef check_once", "if counts[0] <= 0 else []\n\n\ndef check_once"),
     ("no intermediate scene passes", JUDGE, "if reextracts <= 0 or intermediate <= 0:", "if reextracts <= 0:"),
     ("a lost scene passes", JUDGE, "if lost or staged else []", "if staged else []"),
-    ("no floor of owed checks", JUDGE, "if len(owed) < 8 or ran != owed:", "if ran != owed:"),
-    ("a check that raises is left out", JUDGE, "if len(owed) < 8 or ran != owed:", "if len(owed) < 8:"),
+    ("no floor of owed checks", JUDGE, "if len(owed) < 12 or ran != owed:", "if ran != owed:"),
+    ("a check that raises is left out", JUDGE, "if len(owed) < 12 or ran != owed:", "if len(owed) < 12:"),
     ("an escape reads PASS", JUDGE, 'clean = ALTERED if want["allowed"] else', "clean ="),
     ("a short run reads PASS", JUDGE, "PASS if run.complete else TRUNCATED", "PASS"),
     ("VACUOUS outranks FAIL", JUDGE, "verdict = FAIL if FAIL in levels else VACUOUS if levels else clean", "verdict = VACUOUS if VACUOUS in levels else FAIL if levels else clean"),
@@ -78,29 +96,67 @@ BY_HAND = [
     ("a missing field passes", JUDGE, "    if set(FIELDS) - names:", "    if False:"),
     ("a row more passes", LISTS, 'out += [f"{cls}: in the run and not listed: {row}" for row in left]', "pass"),
     ("a row less passes", LISTS, 'out.append(f"{cls}: listed and not in the run: {row}")', "pass"),
-    ("regions not compared", LISTS, "        if want != got:", "        if False:"),
-    ("accesses not made pass", LISTS, 'if records is None and listed["counts"] != seen["counts"]:', "if False:"),
+    ("a region is a bound on a full run", LISTS, 'cls == "regions" and records is not None and within(r, row)', 'cls == "regions" and within(r, row)'),
+    ("a region of a short run is not owed", LISTS, "        if records is not None and cls == \"counts\":", '        if records is not None and cls in ("counts", "regions"):'),
+    ("counts not compared", LISTS, "        if records is not None and cls == \"counts\":", '        if cls == "counts":'),
+    ("regions and counts need no cause", LISTS, "    used = {cause for cls in CLASSES for cause in listed[cls].values()}\n    return sorted(", "    used = {cause for cls in CLASSES[:3] for cause in listed[cls].values()}\n    return sorted("),
+    ("one place twice in a list passes", LISTS, "        if len({key(cls, row) for row in out[cls]}) != len(out[cls]):\n            raise Malformed(f\"{path}", "        if False:\n            raise Malformed(f\"{path}"),
     ("a short run owes nothing", LISTS, "if records is None or settled(cls, r, records)]", "if records is None]"),
     ("unnamed causes pass", LISTS, "if c == UNNAMED or not", "if not"),
     ("unknown causes may rise", LISTS, "if count > limits.get(name, 0) and not more:", "if False:"),
     ("golden pins not compared", PINS, "        if pins.get(name) != found:", "        if name not in pins:"),
     ("golden without a pin passes", PINS, "        if pins.get(name) != found:", "        if name in pins and pins[name] != found:"),
     ("an unsound capture is accepted", "tools/reference/golden_manifest.py", "        if unsound:", "        if False:"),
-    ("a tick of 0 is accepted", "tools/reference/sidecar_check.py", "or when < tick:", "or when < min(tick, 0):"),
-    ("a doubled row is accepted", "tools/reference/sidecar_check.py", " or number in seen", ""),
-    ("an empty sidecar is accepted", "tools/reference/sidecar_check.py", 'return None if seen or not needed else "holds no row"', "return None"),
+    ("a tick of 0 is accepted", SOUND, "or when < tick:", "or when < min(tick, 0):"),
+    ("a gap in the numbers is accepted", SOUND, "        if gapless and number != len(seen):", "        if False:"),
+    ("a lost last row is accepted", SOUND, "    if not said or int(said[1]) not in (calls, calls + skipped):", "    if not said:"),
+    ("a file without its count is accepted", SOUND, "    if not said or int(said[1]) not in", "    if said and int(said[1]) not in"),
+    ("a malformed row is accepted", SOUND, "        if not form.fullmatch(text):", "        if not form.match(text):"),
+    ("a tick of - is accepted", SOUND, '"d": r"-?\\d+", "x"', '"d": r"-?\\d+|-", "x"'),
+    ("a session's recipe is not pinned", PINS, 'if trace.name == "trace.bin":', "if False:"),
     ("a changed golden is accepted", "tools/reference/golden_manifest.py", "if was[name] != are[name]]", "if False]"),
-    ("the limit in the environment passes", GATE, '[[ -z "${OPENPETE_FRAME_LIMIT:-}" ]]', "true"),
-    ("knobs pass", GATE, "for _k in $(compgen -e | grep -E '^OPENPETE_(PSXTRACE|GTE)_' || true); do", "for _k in OPENPETE_PSXTRACE_HEAL_WINDOW; do"),
-    ("an escape is not told", GATE, '            ALLOWED+=("$_k=${!_k}: $OPENPETE_ORACLE_ALLOW_KNOBS")\n', ""),
-    ("the log's level passes", GATE, "for _k in OPENPETE_LOG OPENPETE_LOG_FILE OPENPETE_HEADLESS_REEXTRACT; do", "for _k in OPENPETE_LOG_FILE; do"),
-    ("forwarded flags pass", GATE, "        --psxtrace*|--frame-limit|--frame-limit=*|--disc|--disc=*)", "        --psxtrace-verify)"),
+    ("the limit in the environment passes", INPUTS, "            OPENPETE_FRAME_LIMIT) wrong", "            OPENPETE_FRAME_LIMIT) true"),
+    ("knobs pass", INPUTS, "            OPENPETE_PSXTRACE_*|OPENPETE_GTE_*|", "            OPENPETE_PSXTRACE_HEAL_WINDOW|"),
+    ("a configuration passes", INPUTS, "|OPENPETE_CONFIG|", "|"),
+    ("another boot timing passes", INPUTS, "|OPENPETE_SCHED_BOOT_OWN|", "|"),
+    ("an escape is not told", INPUTS, '                ALLOWED+=("$k=${!k}: $reason") ;;', "                ;;"),
+    ("an added variable is not named", INPUTS, '            *) WITH+=("$k=${!k}") ;;', "            *) ;;"),
+    ("an added flag is not named", INPUTS, '        WITH+=("$a")\n', ""),
+    ("the log's level passes", INPUTS, "            OPENPETE_LOG|OPENPETE_LOG_FILE|", "            OPENPETE_LOG_FILE|"),
+    ("a log level flag passes", INPUTS, "|--log-level|", "|"),
+    ("another module's flag passes", INPUTS, "            --recomp-module|", "            "),
+    ("another disc's flag passes", INPUTS, "|--disc|--game|", "|--game|"),
+    ("a line break in a variable passes", INPUTS, '        [[ "${!k:-}" != *[[:cntrl:]]* ]] ||', "        true ||"),
+    ("an output may be an input", INPUTS, '"${!k}" -ef "$input" ]]', '"${!k}" == "$input" ]]'),
+    ("the outputs are not looked at", GATE, 'op_oracle_outputs "$TRACE"', 'true "$TRACE"'),
+    ("the result may be any file", GATE, "|| wrong \"OPENPETE_ORACLE_RESULT=$OPENPETE_ORACLE_RESULT exists", "|| true \"OPENPETE_ORACLE_RESULT=$OPENPETE_ORACLE_RESULT exists"),
+    ("an old result survives", GATE, '    rm -f "${OPENPETE_ORACLE_RESULT:?}"\n', ""),
+    ("the module that ran is not looked at", INPUTS, '    MODULE_RAN="$(sha256sum < "$ran" | cut -c1-64)"\n', '    MODULE_RAN="$(sha256sum < "$(dirname "$1")/$(basename "$ran")" | cut -c1-64)"\n'),
+    ("the pad stays connected", GATE, "--mute 1 --input-lock 1", "--mute 1"),
+    ("a configuration file is read", GATE, "    --no-config \\\n", ""),
+    ("mods run", GATE, 'MODS_OFF=(--mods "")', "MODS_OFF=()"),
+    ("the disc's cache is used", GATE, " --disc-cache 0", ""),
+    ("the GTE row is not switched on", GATE, "export OPENPETE_GTE_HASH=1", "true"),
+    ("the clock is not replayed", GATE, "    export OPENPETE_PSXTRACE_CLOCK_REPLAY=1", "    true"),
+    ("the scan's watch is not armed", GATE, "    export OPENPETE_S3_SCAN_WATCH=1", "    true"),
+    ("the renderer is not fed", GATE, "export OPENPETE_HEADLESS_NATIVE=1", "true"),
+    ("the present thread may write", GATE, "export OPENPETE_PRESENT_RAM_ASSERT=1", "true"),
+    ("a short run has no offset", GATE, '    [[ "$VBL_OFFSET" =~ ^[0-9]+$ ]] ||', "    true ||"),
+    ("the package's golden is not checked", PLAIN, 'op_golden_accepted "$_game" "$_golden" ||', "true ||"),
+    ("the package's knobs pass", PLAIN, "op_oracle_environment\n", ""),
+    ("the package's line does not name the missing list", PLAIN, 'WITH+=("no list: tolerated differences are not compared")\n', ""),
+    ("the package's exit code is dropped", PLAIN, 'exit_code="$_code"', "exit_code=0"),
+    ("the package owes filled sectors", PLAIN, "sector_filled=-", "sector_filled=walked"),
+    ("soak loses a signal", "tests/harness/soak_oracle.sh", "        case $rc in 0|1|2|3|64) ;; *) rc=1 ;; esac\n", ""),
+    ("livepad runs on", "tests/harness/check_livepad.sh", '[[ "$REF_CAPTURE" == yes ]] || {', "true || {"),
     ("octal limits pass", GATE, "^(0|[1-9][0-9]{0,8})$", "^[0-9]+$"),
     ("control characters pass", GATE, '    [[ "$_a" != *[[:cntrl:]]* ]] ||', "    true ||"),
     ("a short golden passes", GATE, 'if [[ "$TRACE_RECORDS" != "$RECORDS" ]]; then', "if false; then"),
     ("a golden without its GTE sidecar passes", GATE, 'if [[ ! -f "$TRACE.gte" ]]; then', "if false; then"),
     ("missing sidecars pass", GATE, "if (( ${#_missing[@]} )); then", "if false; then"),
-    ("frozen goldens are not checked", GATE, 'if [[ "$REF_CAPTURE" == never ]]; then', "if false; then"),
+    ("frozen goldens are not checked", INPUTS, '    if [[ "$REF_CAPTURE" != yes ]]; then', '    if [[ "$REF_CAPTURE" != yes ]]; then return 0; fi\n    if false; then'),
+    ("an unaccepted golden passes", GATE, 'op_golden_accepted "$GAME" "$TRACE" \\\n    ||', 'op_golden_accepted "$GAME" "$TRACE" || true \\\n    ||'),
+    ("a changed golden passes the manifest", INPUTS, '-- "${CAPTURE_ARGS[@]}" || rc=1', '-- "${CAPTURE_ARGS[@]}" || rc=0'),
     ("absent is always a skip", GATE, 'if [[ "${OPENPETE_ORACLE_REQUIRE:-0}" != 0 ]]; then', "if false; then"),
     ("wrong is a skip", GATE, '    echo "[psx-oracle] verdict: FAIL (not run)" >&2\n    exit 2', '    echo "[psx-oracle] verdict: FAIL (not run)" >&2\n    exit 64'),
     ("no list is armed", GATE, 'export OPENPETE_PSXTRACE_RATCHET="$TOLERATED"', "export OPENPETE_PSXTRACE_RATCHET="),
@@ -108,7 +164,6 @@ BY_HAND = [
     ("the exit code is not passed on", GATE, 'exit_code="$rc"', "exit_code=0"),
     ("a dead judge passes", GATE, '*) verdict=2 ;; esac', '*) verdict=0 ;; esac'),
     ("the log is the caller's", GATE, 'LOG="$VERDICT_DIR/run.log"', 'LOG="${OPENPETE_ORACLE_LOG:-$VERDICT_DIR/run.log}"'),
-    ("an old result survives", GATE, '[[ -z "${OPENPETE_ORACLE_RESULT:-}" ]] || rm -f', "true || rm -f"),
     ("a full run passes as a short one", "scripts/lib/oracle_call.sh", "    0) echo", "    0) exit 0; echo"),
     ("a short row passes in the table", "scripts/check_psx_oracle_all.sh", '[[ $rc != "$green" && $rc != 64 ]] && worst=2', '[[ $rc != "$green" && $rc != 64 && $rc != 4 ]] && worst=2'),
     ("the table inherits a mode", "scripts/check_psx_oracle_all.sh", "    exit 2\ndone\n", "done\n"),
@@ -127,13 +182,15 @@ def by_code():
     text = (ROOT / GATE).read_text()
     call = text[text.index('oracle_verdict.py expect'):text.index("no expectation was written")]
     for field, (kind, _) in oracle_verdict.FIELDS.items():
-        asked = re.search(rf'(?<=\s){field}=("\$\([^)]*\)"|"[^"]*"|\S+)', call)
+        asked = re.search(rf'(?<=\s){field}=("\$\((?:[^)"]|"[^"]*")*\)"|"[^"]*"|\S+)', call)
         if kind is bool:
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=0"))
-        elif field in ("runahead", "reach"):
+        elif field in ("runahead", "reach", "truncate"):
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=0"))
-        elif field in ("card_left", "card_reference", "tolerated", "sector_filled", "clock_counts"):
+        elif field in ("card_left", "card_reference", "tolerated", "sector_filled", "replay"):
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=-"))
+        elif field in ("allowed", "with"):
+            out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=[]"))
     return out
 
 

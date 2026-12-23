@@ -41,9 +41,13 @@ def name_of(game, trace):
 def digest(trace, extra=()):
     """Return one SHA-256 over the names and contents of every file of the golden at TRACE and the EXTRA (label, path) pairs."""
     trace = Path(trace)
-    files = [(p.name[len(trace.name):] or "trace", p) for p in trace.parent.iterdir()
-             if p.name.startswith(trace.name) and p.name[len(trace.name):len(trace.name) + 1] in ("", ".")
-             and p.is_file() and not p.name.endswith(LEFT_OUT)]
+    if trace.name == "trace.bin":
+        # A session's folder is the golden's own: its recipe, card, movies and their flags too.
+        files = [(p.name, p) for p in trace.parent.iterdir() if p.is_file() and not p.name.endswith(LEFT_OUT)]
+    else:
+        files = [(p.name[len(trace.name):] or "trace", p) for p in trace.parent.iterdir()
+                 if p.name.startswith(trace.name) and p.name[len(trace.name):len(trace.name) + 1] in ("", ".")
+                 and p.is_file() and not p.name.endswith(LEFT_OUT)]
     whole = hashlib.sha256()
     for label, path in sorted(files) + sorted((f"={label}", Path(path)) for label, path in extra):
         whole.update(f"{label} {hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())

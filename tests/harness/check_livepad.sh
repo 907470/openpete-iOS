@@ -88,6 +88,12 @@ REF_DIR="${OPENPETE_REFERENCE_DIR:-third_party/reference}"
 REF_BIN="$REF_DIR/build/bin/reference-test"
 OUT="${OPENPETE_LIVEPAD_OUT:-build/livepad/$GAME-$MAPPING}"
 
+# The stream is played live on the reference, and the check knows the flags of
+# the earlier one alone, which no script can run any more.
+source scripts/lib/reference.sh
+op_reference "${REFERENCE:-earlier}" || exit 1
+[[ "$REF_CAPTURE" == yes ]] || {
+    echo "[livepad] SKIP: the stream is played live on the reference '${REFERENCE:-earlier}', which cannot be run any more; ares has no live input recipe yet" >&2; exit 64; }
 [[ -x "$BIN" ]] || { echo "[livepad] SKIP: binary missing: $BIN" >&2; exit 64; }
 [[ -f "$DISC" ]] || { echo "[livepad] SKIP: disc missing: $DISC" >&2; exit 64; }
 [[ -x "$REF_BIN" ]] || { echo "[livepad] SKIP: no reference build: $REF_BIN (no script here builds it; OPENPETE_REFERENCE_DIR names a checkout that has it)" >&2; exit 64; }

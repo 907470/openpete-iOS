@@ -501,12 +501,12 @@ def compare_sidecars(a_trace: str, b_trace: str) -> int:
 
 
 def reach(path: str, vbls: int) -> int:
-    """Return how many records of the trace at PATH the reference had made when its VBLANK count passed VBLS; at least 1."""
+    """Return how many records of the trace at PATH the reference had made when its VBLANK count passed VBLS."""
     with open(path, "rb") as fp:
         hdr = read_header(fp)
         if not hdr.flags & 0x10:
             raise ValueError(f"{path}: the records carry no VBLANK count")
-        return max(1, sum(1 for rec in read_records(fp, hdr) if rec.pad2 <= vbls))
+        return sum(1 for rec in read_records(fp, hdr) if rec.pad2 <= vbls)
 
 
 def main_cli(argv: Optional[list] = None) -> int:

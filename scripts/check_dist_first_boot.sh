@@ -402,7 +402,7 @@ echo "[dist-gate] full 20k oracle on the dist exe + self-built module..."
 "${APP[@]}" --headless \
       --psxtrace-verify "$TRACE_ABS" \
       --frame-limit 200000 "${RUN_ARGS[@]}" > "$WORK/oracle.log" 2>&1 && oracle_rc=0 || oracle_rc=$?
-scripts/lib/oracle_plain.sh "$GAME" "${APP[-1]}" "$TRACE_ABS" "$oracle_rc" "$WORK/oracle.log" \
+scripts/lib/oracle_plain.sh "$GAME" "$BIN" "$TRACE_ABS" "$oracle_rc" "$WORK/oracle.log" \
     || { echo "[dist-gate] FAIL: the oracle's verdict is not PASS" >&2;
          tail -20 "$WORK/oracle.log" >&2; exit 2; }
 

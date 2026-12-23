@@ -103,7 +103,7 @@ class Session(unittest.TestCase):
         import unittest.mock as mock
         log = ("clock: vblpos delivered=5\nspuq charged=5\nspureg charged=5\npsxtrace: summary: records=3\n"
                "psxtrace: verifier end: clean (hard_failed=0\nopenpete-exit: reason=psxtrace-eof\n")
-        clean = {"schema": 3, "verdict": "PASS", "exit": 0, "ran": ["records"], "owed": ["records"], "findings": []}
+        clean = {"schema": 4, "verdict": "PASS", "exit": 0, "ran": ["records"], "owed": ["records"], "findings": []}
         lost = {**clean, "verdict": "FAIL", "exit": 2, "findings": [{"level": "FAIL", "check": "records", "kind": "", "text": "lost"}]}
         with tempfile.TemporaryDirectory() as scratch:
             session = Path(scratch)

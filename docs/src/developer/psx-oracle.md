@@ -641,7 +641,9 @@ OPENPETE_ORACLE_CLOCK=1 \
 ### Live controller input
 
 `tests/harness/check_livepad.sh --game G` compares the two emulators'
-live input paths. The input is a committed timed stream,
+live input paths. It plays the stream on the reference, knows the flags of
+`earlier` alone, and exits 64 with that reason until `ares` has a recipe for
+it. The input is a committed timed stream,
 `tests/livepad/G.stream` (`tools/livepad.py gen G`): one
 `<t> <control> <value>` event per line, t on openpete's VBL clock with a
 fractional part, the control an SDL gamepad axis or button name. It holds
@@ -801,10 +803,7 @@ and a half minutes.
 The golden must hold `OPENPETE_ORACLE_RECORDS` records (default 20000)
 and a PASS requires the run to have consumed every one; a capture cut
 short by `-frames` is self-consistent (the module patches the header to
-the records written) and is refused. `OPENPETE_PSXTRACE_HEAL_WINDOW` and
-`OPENPETE_PSXTRACE_VBL_POLICY` in the caller's environment are refused
-unless `OPENPETE_ORACLE_ALLOW_KNOBS=<reason>` is set, since either changes
-the verdict.
+the records written) and is refused.
 
 The script runs openpete `--headless --no-config
 --mute 1 --psxtrace-verify <trace> --frame-limit <N>`. `--no-config` keeps
@@ -846,25 +845,34 @@ the script's. Each owed check returns findings and the worst one is the
 verdict, so no check lifts another's result. An expectation that is
 missing, cut or holds an unknown field, a log without the verifier's end
 line (`verifier end: clean`), and a check that does not run are each a FAIL;
-the verdict line states how many checks ran and how many were owed.
+the verdict line states how many checks ran and how many were owed. A line
+that a check reads must be in the log once. The errors and warnings of the run
+are printed before the verdict, each kind once with its count; they decide
+nothing.
 
 What the row owes and what openpete did are compared both ways: a part that
 is owed and never engaged is VACUOUS, one that engaged and is not owed is a
 FAIL. `tests/harness/oracle_rows.tsv` writes down, for each kind of row,
-exactly the checks it owes, and a test walks each kind through the gate.
+exactly the checks it owes and what openpete is given for it, arguments and
+variables, and a test walks each kind through the gate with a program that
+writes down what it was given.
 
 A run's evidence is its own: its log, its expectation and its verdict lie in a
 directory made for it, and the paths a caller names (`OPENPETE_ORACLE_LOG`,
 `OPENPETE_ORACLE_RESULT`, `OPENPETE_ORACLE_CARD_OUT`) receive copies after the
-verdict. The result names the program and the disc by digest.
+verdict; one that names a file the row reads is refused. The result names the
+program, the recompiled module it attached and the disc by digest, and the
+module must be the one beside the program.
 
 A golden is checked before openpete starts. One of `ares` is held to its
 manifest; one of `earlier`, which no script can capture again, to its line in
 `baselines/oracle/earlier-goldens.sha256`, a digest over all of its files, the card it
-boots with and its movie (`tools/oracle_goldens.py`).
-A golden is accepted once: `tools/reference/sidecar_check.py` refuses to write
-a manifest or a pin over a trace or a sidecar that is empty, cut, doubled, out
-of order or at tick 0.
+boots with, its movie and the movie's flags; for a soak session, over its whole
+folder, the recipe among them (`tools/oracle_goldens.py`).
+A golden is accepted once: `tools/reference/sidecar_check.py` refuses a
+manifest or a pin over a trace or a sidecar that is empty, cut, doubled or out
+of order, has a tick of 0 or none, a row not of its kind's columns, a gap in
+its numbers, or other rows than its last line counts.
 
 | Code | Verdict | Meaning |
 | --- | --- | --- |
@@ -882,17 +890,27 @@ checks that ran as JSON.
 
 `--truncate VBLS` asks for a short run: `--truncate 8000` is a roughly
 20-second smoke run of about 4000 ticks, which reaches no level load. Its
-best verdict is TRUNCATED, so it never stands for a full row, and it must
-reach the record the reference itself had reached at that VBLANK count. A caller for
+best verdict is TRUNCATED, so it never stands for a full row. It must consume
+exactly the records the golden's VBLANK stamps give for the limit: the golden
+counts from power-on, openpete from its own start, and the two counts differ by
+one number over the whole golden, the recipe's `VBL_OFFSET`. A caller for
 which a short run is the point goes through `scripts/lib/oracle_call.sh
 VBLS ...`, which passes on exit 4 alone: the windowed rows and the mod
 checks.
 
-No `OPENPETE_PSXTRACE_*` or `OPENPETE_GTE_*` variable is inherited, since
-each changes what is compared, and `--psxtrace-*`, `--frame-limit` and
-`--disc` cannot be forwarded after `--`. `OPENPETE_ORACLE_ALLOW_KNOBS=REASON`
-admits the variables for a trial or a negative control; such a run is at best
-ALTERED.
+`scripts/lib/oracle_inputs.sh` holds what a row may be given. A variable that
+changes what is compared, when the reference's timing applies or which code
+runs (`OPENPETE_PSXTRACE_*`, `OPENPETE_GTE_*`, `OPENPETE_CONFIG`,
+`OPENPETE_LOAD_DELAY`, `OPENPETE_SCHED_BOOT_OWN`, `OPENPETE_RUN_RECOMP`) is
+refused; `OPENPETE_ORACLE_ALLOW_KNOBS=REASON` admits it for a trial or a
+negative control, and such a run is at best ALTERED. One that changes the log
+is refused always, as is a forwarded flag that names another trace, disc, game,
+module, configuration, end, seed or log level. Every other flag and variable a
+caller adds is named after `with:` in the verdict line and in the result file.
+
+A package's own run (`scripts/check_dist_first_boot.sh`) is judged by
+`scripts/lib/oracle_plain.sh`: the same program, golden check and refusals. It
+has no GTE row and is held to no list, which its verdict line says.
 
 A caller decides on the exit code or the result file, never on words in
 the output. `tests/harness/test_oracle_callers.py` names every script that
@@ -903,7 +921,7 @@ is not named; it and `test_oracle_verdict.py` walk the faults of
 requires those tests to notice: every check switched off, every part of the
 expectation forgotten, and a list of weakenings by hand. Run it for a change
 to the gate, the verdict program or a caller (ctest `oracle_mutants`, label
-`oracle-mutants`; minutes, no game).
+`oracle-mutants`; about an hour on two cores, no game).
 
 The ctest name is `psx_oracle_match`, labels `slow;oracle`, timeout 600 s
 (`CMakeLists.txt`). On divergence openpete names the first divergent
@@ -943,15 +961,6 @@ distinguishable from a flickering one.
   alone). `tools/psxtrace_loads.py vbl TRACE PATH` prints both histograms
   and the first mismatching record.
 
-### Sidecar artifacts
-
-If `<trace>.seed.ram`, `<trace>.seed.cpu`, or `<trace>.bk2` exist beside
-the trace, the script passes them as `--seed-ram`, `--seed-cpu`, and
-`--bk2`, aligning openpete's start state and controller input to the
-oracle's. Those artifacts come from the PCSX-Redux capture path
-(`scripts/capture_psx_oracle.sh`, a two-stage Lua capture). The shipped
-reference golden has none: it is captured from power-on and openpete
-replays the same boot.
 
 ### CD read recorder
 
@@ -1152,6 +1161,37 @@ load window: records 1557..1916, 339 differed, at record 1917 every region is eq
 The rule needs no stored count, so a golden with longer loads needs no
 raised one.
 
+## The replay's numbers
+
+A replayed run is deterministic: which sidecars it loaded, and how many waits,
+queries, reads, seeds, VBLANK positions, libspu calls, register accesses,
+controller commands and GTE commands it met, answered or left over depend on
+the golden, the game and openpete's timing, not on the renderer, the window or
+the build. `games/<game>/manifest/replay.txt` holds every number of those
+lines, one block for each golden and timing:
+
+```
+[psxtrace-demo-20k clock]
+loaded schedule waited VSync rows and queries = 29409 763691 175 23
+ended loop quanta delivered no row due = 0 0 0 0 0 0
+```
+
+A line is named by its first words. `loaded` lines come before the first
+record, `ended` lines after the last. A row says exactly the lines of its
+block; one that is missing, twice there, new or with another number fails it,
+and so does a golden without a block. A run cut short says the same `loaded`
+lines, and each `ended` line once with numbers of its own. A line that a
+renderer change moves (scenes fed, sectors baked) does not belong in the file.
+
+```sh
+python3 tools/oracle_replay.py show /tmp/s2.log games/spyro-2/manifest/replay.txt "psxtrace-demo-20k stock"
+python3 tools/oracle_replay.py write /tmp/s2.log games/spyro-2/manifest/replay.txt "psxtrace-demo-20k stock"
+```
+
+`write` prints what changes and stores the block of a full run. A change of
+openpete that moves a number is explained in the change that stores it, as a
+tolerated difference is.
+
 ## Tolerated differences
 
 A golden with known differences has one list per row of the gate, in
@@ -1168,23 +1208,15 @@ A list holds every record that differs, with the values of both sides:
 | `[gte]` | `REC ops/hash/written ops/hash/written` | a GTE interval, the reference's side first (see [GTE hash row](#gte-hash-row)) |
 | `[vbl]` | `REC reference openpete` | the VBLs since the last record |
 | `[bursts]` | `REGION FIRST LAST digest` | a `cd_load_transient` burst that opens outside a load span |
-| `[regions]` | `REGION = "count first last digest"` | every tolerated region that differs, load transients included |
-
-`[counts]` holds, on a clock row, `accesses_not_made` and `calls_not_made`: the
-SPU register accesses the reference made and openpete did not, and its libspu
-calls that openpete did not make with the same record, call site and arguments.
-Without the entry both are 0.
-
-`games/<game>/manifest/clock-counts.tsv` holds how a green clock row replays
-each golden's timing: VBLANKs covered by a wait, VBLANKs late, libspu calls
-without a row of the reference's. A full clock row equals its line, and has
-one. `python3 tools/oracle_tolerated.py clock LOG FILE NAME` writes it from a
-run whose change was reviewed.
+| `[regions]` | `REGION COUNT FIRST LAST digest` | every tolerated region that differs, load transients included |
+| `[counts]` | `accesses_not_made N`, `calls_not_made N` | on a clock row, the SPU register accesses the reference made and openpete did not, and its libspu calls that openpete did not make with the same record, call site and arguments; without a row 0 |
 
 A digest folds openpete's hash of the region at each differing record. Rows
 stand under the name of their cause, and `[causes]` explains each name.
 `[measured]` names the golden by its digest, its record count, and the build
-by the ids of its code.
+by the ids of its code. Where a cause was found by changing one thing at a
+time, its sentence names the combinations, so that a reader can run them:
+"either one alone", "only both together".
 
 The verifier (`OPENPETE_PSXTRACE_RATCHET`, `core/diag/psxtrace_ratchet.c`)
 stops a run at the first row the list does not hold.

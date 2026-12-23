@@ -6,23 +6,48 @@
 A golden is held to the bytes it was accepted with, so a capture that went
 wrong must not be accepted: golden_manifest.py runs this before it writes a
 manifest, oracle_goldens.py before it pins a digest. A sound sidecar names its
-kind, ends in a whole line, holds a row at least, and every row has its
-columns, a number of its own, a record and a tick not below the row before,
-and no tick of 0. The trace's records are numbered without a gap, and its .gte
-holds one row for each. A .cdirq numbers its commands (C), interrupts (I) and reads (R)
-each for itself. The .cdctl dump is left out: openpete does not read it.
+kind and ends in a whole line; its rows have the columns of their kind, are
+numbered without a gap, name a record and a tick not below the row before and
+no tick of 0, and are as many as its last line says. The trace's records are
+numbered without a gap, and its .gte holds one row for each. A .cdirq numbers
+its commands (C), interrupts (I) and reads (R) each for itself. The .cdctl
+dump is left out: openpete does not read it.
 """
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.psxtrace_format import FLAG_VBL_STAMP, read_header, read_records  # noqa: E402
 
-# extension: least columns, the tick column the rows are written in order of.
-# A .vsync row is written when the wait returns, after the queries inside it.
-FORMS = {"vsync": (8, 6), "loads": (10, 3), "srand": (4, None), "cdsync": (8, 7), "vblpos": (10, 10), "spuq": (8, 6),
-         "spureg": (9, 8), "padcmd": (5, None), "sio0": (4, None), "rcnt2": (5, None), "card": (4, None),
-         "watch": (6, None), "cdirq": (5, None)}
+# One letter a column: d a number, x a hexadecimal one, w a word, D X W the same
+# or `-` where the recorder has nothing to say; `*` lets more columns follow.
+# A tick is always a number.
+COLUMN = {"d": r"-?\d+", "x": r"0x[0-9A-Fa-f]+", "w": r"[a-z]+", "D": r"-?\d+|-", "X": r"0x[0-9A-Fa-f]+|-", "W": r"[a-z]+|\d+|-"}
+# kind: columns, those a row may end before, the tick column its rows are written
+# in order of (a .vsync row when its wait returns, after the queries inside it),
+# whether the numbering has no gap, and the trailer's name for the row count.
+# A row of the kinds in RUNS stands for as many calls as the named column says;
+# the queries a recorder skips are in a .vsync trailer alone, among its calls
+# (`earlier`) or beside them (`ares`).
+RUNS = {"vsync": 8, "cdsync": 5, "sio0": 3}
+FORMS = {
+    "vsync": ("dddddddddx", 2, 6, False, "calls"),
+    "loads": ("ddddddxxDDDDW", 3, 3, True, "reads issued"),
+    "srand": ("dddx", 0, None, True, "calls"),
+    "cdsync": ("ddddddxd", 0, 7, False, "calls"),
+    "vblpos": ("dddwxXdXDDdXD", 2, 10, True, "rows"),
+    "spuq": ("dddwxxd*", 0, 6, True, "rows"),
+    "spureg": ("ddddwxxXd", 0, 8, True, "rows"),
+    "padcmd": ("ddddx", 0, None, True, "commands"),
+    "sio0": ("dddd", 0, None, True, "served"),
+    "rcnt2": ("dddxx", 0, None, True, "reads"),
+    "card": ("dddd*", 0, None, True, "starts"),
+    "watch": ("dddxxxd", 1, None, True, "writes"),
+    "cdirq C": ("dddxxd*", 0, None, True, "commands"),
+    "cdirq I": ("ddddd*", 0, None, True, "interrupts"),
+    "cdirq R": ("dddxdx", 0, None, True, "reads"),
+}
 
 
 def trace_problem(path):
@@ -42,44 +67,65 @@ def trace_problem(path):
     return None
 
 
+def pattern(kind):
+    """Return the regular expression a row of KIND matches whole."""
+    columns, optional, *_ = FORMS[kind]
+    more = columns.endswith("*")
+    parts = [f"(?:{COLUMN[c]})" for c in columns.rstrip("*")]
+    fixed = parts[:len(parts) - optional]
+    tail = "".join(f"(?: {p}" for p in parts[len(fixed):]) + ")?" * optional
+    return re.compile(" ".join(fixed) + tail + (r"(?: \S+)*" if more else ""))
+
+
+def rows_problem(kind, lines, trailer):
+    """Return what is wrong with the rows LINES of KIND, or None."""
+    _, _, column, gapless, counted = FORMS[kind]
+    form, record, tick, seen, calls = pattern(kind), 0, 1, set(), 0
+    run = RUNS.get(kind)
+    for line in lines:
+        text = " ".join(line.split())
+        if not form.fullmatch(text):
+            return f"row {line[:80]!r} is not of the form {FORMS[kind][0]}"
+        row = text.split(" ")
+        number, at, when = int(row[0]), int(row[1]), int(row[column]) if column else tick
+        if gapless and number != len(seen):
+            return f"row {line[:80]!r} is not number {len(seen)}"
+        if number in seen or kind != "vsync" and at < record or when < tick:
+            return f"row {line[:80]!r} is out of order, twice there or at tick 0"
+        seen.add(number)
+        record, tick = at, when
+        calls += int(row[run]) if run is not None and len(row) > run else 1
+    skipped = sum(int(n) for n in re.findall(r"\b(?:pending|dropped|query_skipped)=(\d+)", trailer))
+    said = re.search(rf"\b{counted}=(\d+)", trailer)
+    if not said or int(said[1]) not in (calls, calls + skipped):
+        return f"accounts for {calls}, its last line says {counted}={said[1] if said else 'nothing'}"
+    return None
+
+
 def problem(path):
     """Return what is wrong with the sidecar at PATH, or None."""
     kind = path.name.rsplit(".", 1)[1]
-    least, column = FORMS[kind]
     text = path.read_text(errors="replace")
     if not text.startswith("psxtrace-" + kind):
         return f"does not begin with psxtrace-{kind}"
     if not text.endswith("\n"):
         return "ends inside a row"
-    if kind == "cdirq":
-        return next(filter(None, (rows_problem(kind, [line[1:] for line in text.splitlines() if line[:1] == part], least, column) for part in "CI")), None) \
-            or rows_problem(kind, [line[1:] for line in text.splitlines() if line[:1] == "R"], least, column, False)
-    return rows_problem(kind, [line for line in text.splitlines() if line[:1] not in ("#", "p")], least, column)
-
-
-def rows_problem(kind, lines, least, column, needed=True):
-    """Return what is wrong with the rows LINES of one numbering of a sidecar, or None; none at all is wrong when NEEDED."""
-    seen, record, tick = set(), 0, 1
-    for line in lines:
-        row = line.split()
-        try:
-            number, at = int(row[0]), int(row[1])
-            when = int(row[column]) if column and len(row) > column and row[column] != "-" else tick
-        except (IndexError, ValueError):
-            return f"row {line[:80]!r} cannot be read"
-        if len(row) < least:
-            return f"row {line[:80]!r} has {len(row)} columns of {least}"
-        if kind != "vsync" and at < record or number in seen or when < tick:
-            return f"row {line[:80]!r} is out of order, twice there or at tick 0"
-        seen.add(number)
-        record, tick = at, when
-    return None if seen or not needed else "holds no row"
+    lines = text.splitlines()[1:]
+    trailer = lines[-1] if lines and lines[-1].startswith("# ") else ""
+    rows = [line for line in lines if line and line[0] != "#"]
+    if not rows:
+        return "holds no row"
+    if kind != "cdirq":
+        return rows_problem(kind, rows, trailer)
+    if any(line[:2] not in ("C ", "I ", "R ") for line in rows):
+        return "holds a row that is no command, interrupt or read"
+    return next(filter(None, (rows_problem(f"cdirq {part}", [line[2:] for line in rows if line[0] == part], trailer) for part in "CIR")), None)
 
 
 def problems(golden):
     """Return one line per unsound sidecar of the trace at GOLDEN."""
     golden = Path(golden)
-    paths = [Path(f"{golden}.{kind}") for kind in FORMS]
+    paths = [Path(f"{golden}.{kind}") for kind in dict.fromkeys(k.split()[0] for k in FORMS)]
     found = [(golden.name, trace_problem(golden))] + [(p.name, problem(p)) for p in paths if p.exists()]
     return [f"{name}: {what}" for name, what in found if what]
 

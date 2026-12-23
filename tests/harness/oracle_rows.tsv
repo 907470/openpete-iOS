@@ -1,23 +1,26 @@
 # What each kind of row of the oracle gate owes: the second source beside the
 # gate's own reckoning. test_oracle_callers.py walks each kind through the
-# real gate with a made-up game and requires exactly these checks, so a gate
-# that stops asking for one fails there. Tab-separated:
+# real gate with a made-up game and requires exactly these checks and what
+# openpete is given, so a gate that stops asking for one fails there. Tab-separated:
 #   kind    the row, a key of oracle_fake.ROWS
 #   game    the game whose rules apply
 #   call    what makes the gate run it: environment, then arguments
 #   owed    the checks, in the order of tools/oracle_verdict.py CHECKS
-stock	spyro-1		asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed
-clock	spyro-1	OPENPETE_ORACLE_CLOCK=1	asked golden entry exit records verifier gte tolerated clock schedule regions music antipiracy native-feed
-windows	spyro-1	REFERENCE_CLOCK=1	asked golden entry exit records verifier gte tolerated clock load-windows schedule regions music antipiracy native-feed
-short	spyro-1	--truncate 9	asked golden entry exit records verifier gte tolerated music antipiracy native-feed
-psycross	spyro-1	-- --renderer psycross	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy
-windowed	spyro-1	OPENPETE_ORACLE_WINDOWED=1 OPENPETE_SUBTICK_RAM_GUARD=1	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed windowed ram-guard
-re-extract	spyro-1	OPENPETE_ORACLE_REEXTRACT=1	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed re-extract ram-guard
-runahead	spyro-1	-- --runahead 2	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed runahead
-cache	spyro-1	OPENPETE_TERRAIN_CACHE_FORCE=1	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed terrain-cache
-filled	spyro-2	-- --sector-visibility filled	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed sector-filled
-walked	spyro-2		asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed sector-filled
-as-the-game	spyro-2	-- --sector-visibility game	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed
-audit	spyro-1	OPENPETE_IDENT_AUDIT=7	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed ident-audit
-watch	spyro-3		asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed sector-filled
-card	spyro-2	CARD	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed sector-filled card
+#   passed  what openpete is given, exactly: its arguments, `...` for those every
+#           row has (test_oracle_callers.py EVERY), then the variables beside
+#           those every row has (EVERY_SET)
+stock	spyro-1		asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed complaints once	--headless ... 200000
+clock	spyro-1	OPENPETE_ORACLE_CLOCK=1	asked golden module entry exit records verifier gte tolerated clock replay schedule regions music antipiracy native-feed complaints once	--headless ... 200000 OPENPETE_ORACLE_CLOCK=1 OPENPETE_PSXTRACE_CLOCK_REPLAY=1
+windows	spyro-1	REFERENCE_CLOCK=1	asked golden module entry exit records verifier gte tolerated clock replay load-windows schedule regions music antipiracy native-feed complaints once	--headless ... 200000 OPENPETE_ORACLE_CLOCK=1 OPENPETE_PSXTRACE_CLOCK_REPLAY=1 OPENPETE_PSXTRACE_LOAD_WINDOWS=1
+short	spyro-1	--truncate 9	asked golden module entry exit records verifier gte tolerated replay music antipiracy native-feed complaints once	--headless ... 9
+psycross	spyro-1	-- --renderer psycross	asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy complaints once	--headless ... 200000 --renderer psycross
+windowed	spyro-1	OPENPETE_ORACLE_WINDOWED=1 OPENPETE_SUBTICK_RAM_GUARD=1	asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed windowed ram-guard complaints once	--renderer vk --window 640x480 ... 200000 OPENPETE_ORACLE_WINDOWED=1 OPENPETE_SUBTICK_RAM_GUARD=1
+re-extract	spyro-1	OPENPETE_ORACLE_REEXTRACT=1	asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed re-extract ram-guard complaints once	--headless ... 200000 OPENPETE_ORACLE_REEXTRACT=1 OPENPETE_HEADLESS_REEXTRACT=1 OPENPETE_SUBTICK_RAM_GUARD=1
+runahead	spyro-1	-- --runahead 2	asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed runahead complaints once	--headless ... 200000 --runahead 2
+cache	spyro-1	OPENPETE_TERRAIN_CACHE_FORCE=1	asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed terrain-cache complaints once	--headless ... 200000 OPENPETE_TERRAIN_CACHE_FORCE=1
+filled	spyro-2	-- --sector-visibility filled	asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed sector-filled complaints once	--headless ... 200000 --sector-visibility filled
+walked	spyro-2		asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed sector-filled complaints once	--headless ... 200000
+as-the-game	spyro-2	-- --sector-visibility game	asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed complaints once	--headless ... 200000 --sector-visibility game
+audit	spyro-1	OPENPETE_IDENT_AUDIT=7	asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed ident-audit complaints once	--headless ... 200000 OPENPETE_IDENT_AUDIT=7
+watch	spyro-3		asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed sector-filled complaints once	--headless ... 200000 OPENPETE_S3_SCAN_WATCH=1
+card	spyro-2	CARD	asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed sector-filled card complaints once	--headless ... 200000 --card1 CARD/card1.mcr

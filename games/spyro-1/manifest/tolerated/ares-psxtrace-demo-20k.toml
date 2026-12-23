@@ -9,6 +9,7 @@ records = 20000
 build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
 
 [causes]
+load-window = "Differs only inside the golden's load windows, from a CdRead of the reference to the end of its read: openpete's loads take no time."
 
 [gte]
 
@@ -17,18 +18,22 @@ build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
 [bursts]
 
 [regions]
-"g_CDMaxReadTime" = "2494 0 19740 1342f31de7f98df9"
-"g_CDReadTime" = "2455 1 19740 6998df91dbec1c4b"
-"g_CdMusic_head" = "260 1 18250 59023bac8cfb638d"
-"g_CdMusic_tail" = "260 1 18250 bc7da6e6be0a2951"
-"g_CdState" = "2724 0 19740 30ab32fe820cd481"
-"g_DynMobys_pool" = "1019 2807 19698 ae40087e3388ac4e"
-"g_Environment_g_Buffers" = "2304 1561 19721 ac24ae77d7a3d1db"
-"g_LevelMobys_pool" = "1492 4008 19607 ed8ec654ccebab7c"
-"g_LoadStage" = "2500 1558 19744 f562c3eb5e29e77f"
-"g_NewCyclorama" = "1675 1561 19641 12db544f13251509"
-"g_Sparx_moby" = "1024 2807 19714 aba7ba5295afd81b"
-"g_Spu" = "1691 1 19641 17de59ec738bc7ae"
-"g_TitlescreenState" = "268 1 18251 8dc19f69f64f415c"
-"level_tables" = "2304 1561 19721 416bef7d85274082"
-"libcd_CdLastCom" = "2513 0 19740 e92d0097cb2d69c3"
+load-window = [
+    "g_CDMaxReadTime 2494 0 19740 1342f31de7f98df9",
+    "g_CDReadTime 2455 1 19740 6998df91dbec1c4b",
+    "g_CdMusic_head 260 1 18250 59023bac8cfb638d",
+    "g_CdMusic_tail 260 1 18250 bc7da6e6be0a2951",
+    "g_CdState 2724 0 19740 30ab32fe820cd481",
+    "g_DynMobys_pool 1019 2807 19698 ae40087e3388ac4e",
+    "g_Environment_g_Buffers 2304 1561 19721 ac24ae77d7a3d1db",
+    "g_LevelMobys_pool 1492 4008 19607 ed8ec654ccebab7c",
+    "g_LoadStage 2500 1558 19744 f562c3eb5e29e77f",
+    "g_NewCyclorama 1675 1561 19641 12db544f13251509",
+    "g_Sparx_moby 1024 2807 19714 aba7ba5295afd81b",
+    "g_Spu 1691 1 19641 17de59ec738bc7ae",
+    "g_TitlescreenState 268 1 18251 8dc19f69f64f415c",
+    "level_tables 2304 1561 19721 416bef7d85274082",
+    "libcd_CdLastCom 2513 0 19740 e92d0097cb2d69c3",
+]
+
+[counts]
