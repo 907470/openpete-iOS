@@ -8,6 +8,8 @@
 #                                          recompile, build, boot check;
 #                                          --oracle adds the 20k oracle gate
 #   scripts/container.sh windows <game>    the MinGW cross build of <game>
+#   scripts/container.sh reference         the oracle's reference emulator
+#                                          (scripts/setup_reference.sh fetches it)
 #   scripts/container.sh shell [cmd...]    a shell (or cmd) in the developer
 #                                          image, set up for commits
 #
@@ -53,7 +55,8 @@
 # GIT_COMMITTER_* and runs scripts/setup.sh once (it arms the hooks).
 #
 # Timing window: every image build and container run first waits out
-# another job's timing window (scripts/lib/timing_gate.sh); with
+# another job's timing window (scripts/lib/timing_gate.sh), and a container
+# run then holds it shut, which an image build does not; with
 # OPENPETE_TIMING_GATE_TIMEOUT=<seconds> set it gives up at the limit and the
 # script exits 75 without launching. The host's timing-window directory is
 # mounted into every container (ctr_timing_env), so a gated launch inside it
@@ -83,11 +86,18 @@ say() { echo "[container] $*"; }
 # Wait out another job's timing window before a build or launch; exit with
 # the gate's status (75) when OPENPETE_TIMING_GATE_TIMEOUT is reached.
 timing_gate() { op_timing_gate "container $form${game:+ $game}" >&2 || exit $?; }
+# The same wait without holding the window shut afterwards, for the image
+# build: its time is the network's, and a timing job would wait it out.
+timing_wait() {
+    local args=(wait --label "container $form image")
+    [[ -n "${OPENPETE_TIMING_GATE_TIMEOUT:-}" ]] && args+=(--timeout "$OPENPETE_TIMING_GATE_TIMEOUT")
+    python3 scripts/bench/timing_lock.py "${args[@]}" >&2 || exit $?
+}
 
 form="${1:-}"; shift || true
 game="" oracle=0
 case "$form" in
-    engine) [[ $# -eq 0 ]] || usage ;;
+    engine|reference) [[ $# -eq 0 ]] || usage ;;
     decomp|windows)
         game="${1:-}"; shift || true
         [[ $# -eq 0 ]] || usage ;;
@@ -99,7 +109,7 @@ case "$form" in
     -h|--help|"") usage ;;
     *) usage ;;
 esac
-if [[ -n "$form" && "$form" != engine && "$form" != shell ]]; then
+if [[ -n "$form" && "$form" != engine && "$form" != reference && "$form" != shell ]]; then
     case "$game" in
         spyro-1|spyro-2|spyro-3) ;;
         *) refuse "unknown game '${game}' (spyro-1, spyro-2 or spyro-3)" ;;
@@ -124,7 +134,7 @@ dev_images() {
     if ctr_image_exists "$DEV_IMAGE" && { (( ! want_mingw )) || ctr_image_exists "$MINGW_IMAGE"; }; then
         return
     fi
-    timing_gate
+    timing_wait
     ctx="$(mktemp -d)"
     cp packaging/dev-image.sh packaging/dev-image-packages.txt "$ctx/"
     local t0=$SECONDS
@@ -221,6 +231,14 @@ form_engine() {
     say "engine: PASS ($((SECONDS - t0)) s)"
 }
 
+form_reference() {
+    dev_images 0
+    local t0=$SECONDS
+    CTR_ENV+=(-e "OPENPETE_REFERENCE_JOBS=$JOBS")
+    in_image "$DEV_IMAGE" none "tools/reference/build.sh" || fail "reference build"
+    say "reference: PASS ($((SECONDS - t0)) s)"
+}
+
 form_decomp() {
     local dir="games/$game/$game"
     [[ -f "$dir/Dockerfile" ]] || refuse "$dir is not checked out; run: git submodule update --init --recursive -- $dir"
@@ -273,6 +291,8 @@ form_game() {
         || refuse "games/$game/$game/build/psx.map is absent; run: scripts/container.sh decomp $game"
     resolve_disc
     if (( oracle )); then
+        [[ -f "games/$game/reference-ares/oracle.conf" ]] \
+            || refuse "$game has no golden this checkout can record yet (games/$game/reference-ares/oracle.conf)"
         local bios="${OPENPETE_BIOS:-$TREE/.tools/pcsx-redux/scph1001.bin}"
         [[ -f "$bios" ]] || refuse "no SCPH-1001 BIOS at $bios; set OPENPETE_BIOS to your own copy"
         local bios_target="$TREE/.tools/pcsx-redux/scph1001.bin"
@@ -332,7 +352,9 @@ form_game() {
         t0=$SECONDS
         CTR_ENV+=(-e "OPENPETE_BIN=$exe" -e "OPENPETE_DISC=$CUE")
         [[ -n "${OPENPETE_FRAME_LIMIT:-}" ]] && CTR_ENV+=(-e "OPENPETE_FRAME_LIMIT=$OPENPETE_FRAME_LIMIT")
-        in_image "$DEV_IMAGE" none "tests/harness/check_psx_oracle.sh --game $game" \
+        # A fresh checkout can record only the goldens of the reference it builds.
+        local recipe="games/$game/reference-ares/oracle.conf"
+        in_image "$DEV_IMAGE" none "tests/harness/check_psx_oracle.sh --game $game --recipe $recipe" \
             || fail "oracle $game"
         say "oracle $game: PASS ($((SECONDS - t0)) s)"
     fi
@@ -386,6 +408,7 @@ form_shell() {
 
 case "$form" in
     engine)  form_engine ;;
+    reference) form_reference ;;
     decomp)  form_decomp ;;
     game)    form_game ;;
     windows) form_windows ;;

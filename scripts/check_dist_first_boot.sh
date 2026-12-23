@@ -19,7 +19,7 @@
 # the golden (GOLDEN) and the flags the golden's capture ran under
 # (RUN_ARGS, e.g. --no-card for a cardless golden), which the replay
 # passes. A missing default golden is captured with
-# scripts/capture_reference_trace.sh --game <game>. --all-shipped packages
+# scripts/capture_golden.sh. --all-shipped packages
 # once and runs every game of games/shipped.toml against that one
 # artifact, then prints one verdict row per game. --dry-run stops each game
 # after its input checks: it prints the disc, golden and replay flags, refuses
@@ -166,13 +166,12 @@ MODULE_SO="${GAME//-/}-recomp.so"
 echo "[dist-gate] game $GAME: disc $DISC, golden $TRACE, replay flags: ${RUN_ARGS[*]:-none}"
 [[ -f "$DISC" ]] || { echo "[dist-gate] $GAME: disc missing: $DISC" >&2; exit 64; }
 # The golden is generated, not committed: a missing default golden is
-# captured as the oracle gate does; an explicit OPENPETE_TRACE never is.
-if [[ $DRY_RUN -eq 0 && ! -f "$TRACE" && "$TRACE" == "$GOLDEN" && -x scripts/capture_reference_trace.sh ]]; then
-    [[ -x third_party/reference/build/bin/reference-test ]] \
-        || { echo "[dist-gate] golden missing: $TRACE and the reference emulator is not built" \
-                  "(scripts/setup_reference.sh)" >&2; exit 64; }
-    echo "[dist-gate] golden $TRACE missing: capturing it (scripts/capture_reference_trace.sh --game $GAME)"
-    scripts/capture_reference_trace.sh --game "$GAME" \
+# captured as the oracle gate does, when its recipe's reference can still be
+# (scripts/capture_golden.sh refuses otherwise and says why); an explicit
+# OPENPETE_TRACE never is.
+if [[ $DRY_RUN -eq 0 && ! -f "$TRACE" && "$TRACE" == "$GOLDEN" && -x scripts/capture_golden.sh ]]; then
+    echo "[dist-gate] golden $TRACE missing: capturing it (scripts/capture_golden.sh --game $GAME)"
+    scripts/capture_golden.sh --game "$GAME" --recipe "$CONF" \
         || { echo "[dist-gate] golden capture failed" >&2; exit 64; }
 fi
 [[ -f "$TRACE" ]] || { echo "[dist-gate] $GAME: golden missing: $TRACE (tests/harness/check_psx_oracle.sh --game $GAME captures it)" >&2; exit 64; }

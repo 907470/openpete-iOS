@@ -90,9 +90,9 @@ OUT="${OPENPETE_LIVEPAD_OUT:-build/livepad/$GAME-$MAPPING}"
 
 [[ -x "$BIN" ]] || { echo "[livepad] SKIP: binary missing: $BIN" >&2; exit 64; }
 [[ -f "$DISC" ]] || { echo "[livepad] SKIP: disc missing: $DISC" >&2; exit 64; }
-[[ -x "$REF_BIN" ]] || { echo "[livepad] SKIP: no reference build: $REF_BIN (scripts/setup_reference.sh)" >&2; exit 64; }
+[[ -x "$REF_BIN" ]] || { echo "[livepad] SKIP: no reference build: $REF_BIN (no script here builds it; OPENPETE_REFERENCE_DIR names a checkout that has it)" >&2; exit 64; }
 for _f in -bk2-phys -psxtrace-words; do
-    grep -aq -- "$_f" "$REF_BIN" || { echo "[livepad] SKIP: $REF_BIN lacks $_f (rerun scripts/setup_reference.sh)" >&2; exit 64; }
+    grep -aq -- "$_f" "$REF_BIN" || { echo "[livepad] SKIP: $REF_BIN lacks $_f" >&2; exit 64; }
 done
 STICK_FLAG=()
 HELP="$("$BIN" --help 2>&1 || true)"

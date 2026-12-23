@@ -333,6 +333,20 @@ add_test(NAME psxtrace_schedule_sync_spin COMMAND psxtrace_schedule_test sync-sp
 add_test(NAME psxtrace_schedule_vblpos_covered COMMAND psxtrace_schedule_test vblpos-covered)
 set_tests_properties(psxtrace_schedule_bounds PROPERTIES TIMEOUT 30)
 
+# psxtrace_loads_test - the windows a golden's own reads give a region to
+# differ in: a read's length from its sectors and speed, the first and last
+# record inside, a long read outlasting a later short one, and the sidecars
+# that are refused. Compiles psxtrace_loads.c directly.
+add_executable(psxtrace_loads_test
+    psxtrace_loads_test.c
+    ${CMAKE_SOURCE_DIR}/core/diag/psxtrace_loads.c)
+target_include_directories(psxtrace_loads_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(psxtrace_loads_test PROPERTIES C_STANDARD 11)
+add_test(NAME psxtrace_loads_test
+         COMMAND psxtrace_loads_test ${CMAKE_CURRENT_BINARY_DIR}/psxtrace_loads_test.bin)
+
 # psxtrace_ratchet_test - the oracle's event ratchet: a row's listed GTE
 # events, VBL events and gameplay bursts pass, an unlisted one is new, a
 # listed one the run never produced is stale; and the carry, VBL-event and

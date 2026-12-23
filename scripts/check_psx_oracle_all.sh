@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/check_psx_oracle_all.sh - run every oracle recipe of every game
 # (tests/harness/check_psx_oracle.sh --game SLUG --recipe R for each
-# games/*/oracle*.conf) and print one table: game, row, verdict, records,
+# games/*/oracle*.conf and games/*/reference-*/oracle*.conf) and print one table: game, row, verdict, records,
 # GTE events over GTE mismatching records, VBL events over VBL-delta
 # mismatches, gameplay bursts (cd_load_transient bursts opening outside a
 # load span), clock replay engagement, first divergence. Each row's events
@@ -15,6 +15,9 @@
 #                           (`cutscene-intro-clock`)
 #   oracle-card-with-save.conf  one stock row `card+save`
 #   any other oracle-*.conf one stock row named by the recipe (`card-load`)
+#   reference-NAME/oracle.conf  one clock row `NAME`, on the golden of the
+#                           reference NAME; reference-NAME/oracle-ROW.conf
+#                           one clock row `NAME-ROW`
 # A stock row: the shipped path with the caller's flags; its GTE events, VBL
 # events and gameplay bursts measure the in-tick interrupt and envelope
 # timing the shipped engine does not replay. A clock row:
@@ -118,6 +121,11 @@ for g in "${GAMES[@]}"; do
             *)          add_row "$g" "$stem" "$r" stock ;;
         esac
     done
+    for r in games/"$g"/reference-*/oracle*.conf; do
+        [[ -f "$r" ]] || continue
+        name="$(basename "$(dirname "$r")")"; stem="$(basename "$r" .conf)"
+        add_row "$g" "${name#reference-}${stem#oracle}" "$r" clock
+    done
 done
 
 # stock_out RECIPE: the recipe's STOCK_ROW_OUT reason, empty when it has a stock row.
@@ -141,7 +149,7 @@ for i in "${!ROW_NAME[@]}"; do
         reason="$(stock_out "$recipe")"
         if [[ -n "$reason" ]]; then OUT_REASON[$i]="$reason"; continue; fi
     fi
-    recipe_args=(); [[ "$recipe" == */oracle.conf ]] || recipe_args=(--recipe "$recipe")
+    recipe_args=(); [[ "$recipe" == "games/$g/oracle.conf" ]] || recipe_args=(--recipe "$recipe")
     if [[ "${ROW_MODE[$i]}" == clock ]]; then
         env_args=(OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1); flags=()
     else

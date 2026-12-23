@@ -31,6 +31,26 @@ extern "C" {
 #define OPENPETE_PSXTRACE_REGION_NAME_MAX  64
 #define OPENPETE_PSXTRACE_MAX_REGIONS      128
 
+/* VBLANKs a region may keep differing after the last read's data is in: the
+ * game's own work on it, and the CD commands it sends next. The goldens in use
+ * need up to 27, in Spyro 1's level loads; the rest is margin. Every run
+ * prints the most it used. */
+#define OPENPETE_LOAD_SLACK_VBL 32u
+
+/* One CdRead of a golden: the record it was issued in, and the VBLANK its data
+ * was in memory by. */
+typedef struct {
+    uint32_t rec, end_vbl;
+} openpete_load_read_t;
+
+/* A golden's reads in issue order, and how far the run has come through them. */
+typedef struct {
+    openpete_load_read_t* reads;
+    uint32_t n, cap;
+    uint32_t next;     /* the first read not yet issued at the last record asked about */
+    uint32_t end_vbl;  /* the latest end of the reads issued by then */
+} openpete_load_windows_t;
+
 typedef struct {
     FILE*       fp;
     const char* path;
@@ -113,6 +133,19 @@ typedef struct {
     uint64_t vbl_events;                 /* records that opened a VBL deficit */
     uint64_t neutral_bursts;             /* gameplay_neutral / host_precision bursts */
     uint32_t heal_window;
+
+    /* OPENPETE_PSXTRACE_LOAD_WINDOWS=1: a region may differ only inside the
+     * windows the golden's reads give (openpete_load_window_contains); any
+     * divergence outside them hard-fails (reason "outside-load-window"). Inside
+     * them each region keeps its class's rule. No diverge_baseline applies. */
+    int      load_windows_on;
+    openpete_load_windows_t load_windows;
+    int      load_window_open;
+    uint32_t load_window_first;
+    uint32_t load_window_diverged;
+    uint32_t load_windows_closed;
+    uint32_t load_slack_used;            /* largest use, and the record it was at */
+    uint32_t load_slack_rec;
 
     /* Per-record VBL stamps (header flag bit 4: the trace's pad2 is the
      * reference's VBLANK count at the hit; openpete stamps its own
@@ -205,6 +238,8 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t);
  * "unhealed-eof"). When the run ended before the trace did, an open
  * transient is logged as unverified and not promoted. An open burst in a
  * gameplay_neutral or host_precision region is logged and never promoted.
+ * Under OPENPETE_PSXTRACE_LOAD_WINDOWS=1 no baseline is held; the windows
+ * the run closed are counted instead.
  * Then logs the scheduler, CD-ROM MMIO and GTE summaries and the ratchet's
  * (a stale list entry fails a complete run under
  * OPENPETE_PSXTRACE_RATCHET_STRICT=1, reason "ratchet-stale"), the first
@@ -827,6 +862,36 @@ int      openpete_ratchet_vbl_event(int scheduled, int64_t deficit_before, int64
  * @param load_bursts_open cd_load_transient bursts opened inside a span and not yet healed.
  * @return 1 inside a span, else 0. */
 int      openpete_ratchet_span_open(int read_issued, uint32_t load_bursts_open);
+
+/** @brief Return the time a read's sectors take at the drive's data rate, rounded up.
+ *
+ * @param sectors The read's sector count.
+ * @param mode The read's CdlMode byte; bit 7 is double speed.
+ * @return The time in VBLANKs. */
+uint32_t openpete_load_read_vbls(uint32_t sectors, uint32_t mode);
+/** @brief Read a golden's load windows from its `.loads` sidecar.
+ *
+ * @param lw Receives the windows; what it held is not freed.
+ * @param trace_path Path of the golden trace.
+ * @return The number of reads, or -1 when the sidecar is missing, holds none, or holds them out of issue order. */
+int      openpete_load_windows_open(openpete_load_windows_t* lw, const char* trace_path);
+/** @brief Decide whether a record lies in the window of a read issued at or before it.
+ *
+ * Records must be asked about in increasing order.
+ * @param lw The windows.
+ * @param rec Record index.
+ * @param vbl The record's VBLANK stamp in the golden.
+ * @return 1 inside a window, else 0. */
+int      openpete_load_window_contains(openpete_load_windows_t* lw, uint32_t rec, uint32_t vbl);
+/** @brief Return how far a record inside a window lies past the end of the reads that opened it.
+ *
+ * @param lw The windows, last asked about this record.
+ * @param vbl The record's VBLANK stamp in the golden.
+ * @return VBLANKs past the end, 0 before it. */
+uint32_t openpete_load_window_slack_used(const openpete_load_windows_t* lw, uint32_t vbl);
+/** @brief Free the load windows.
+ * @param lw The windows. */
+void     openpete_load_windows_close(openpete_load_windows_t* lw);
 
 #ifdef __cplusplus
 }

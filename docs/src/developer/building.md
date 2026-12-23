@@ -56,8 +56,10 @@ scripts/container.sh shell                   # interactive shell, set up for com
   For Spyro 1 it also builds `linux-release-launcher` and boots it the same
   way, which compiles the first-boot recompiled module with the image's
   `cc`. `--oracle` then runs `scripts/setup_reference.sh` and
-  `tests/harness/check_psx_oracle.sh --game <game>` on the container
-  binary.
+  `tests/harness/check_psx_oracle.sh --game <game> --recipe
+  games/<game>/reference-ares/oracle.conf` on the container binary; a game
+  without that recipe has no golden a fresh checkout can record, and the
+  option refuses.
 - `windows <game>` refuses, naming `game <game>`, until the game's
   recompiled C exists. It configures `windows-mingw` with
   `-DOPENPETE_GAMES=<game>` in the image's MinGW stage, and its check reads

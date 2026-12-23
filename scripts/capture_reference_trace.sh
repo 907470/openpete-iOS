@@ -206,6 +206,14 @@ if [[ -n "$GAME" ]]; then
     GOLDEN=""; CAPTURE_ARGS=()
     # shellcheck disable=SC1090
     source "$CONF"
+    # A recipe of a reference this checkout builds has its own capture script.
+    if [[ "${REFERENCE:-earlier}" != earlier ]]; then
+        _out=()
+        for ((_i = 0; _i < ${#_args[@]} - 1; _i++)); do
+            [[ "${_args[$_i]}" == "--out" ]] && _out=(--out "${_args[$((_i + 1))]}")
+        done
+        exec scripts/capture_golden.sh --game "$GAME" --recipe "$CONF" "${_out[@]}"
+    fi
     # A recipe whose card fixture is derived (`card1_fixture_make DST`, a
     # deterministic writer) writes it when it is missing, before the import.
     if [[ -n "${CARD1_FIXTURE:-}" && ! -f "$CARD1_FIXTURE" ]] && declare -F card1_fixture_make >/dev/null; then
@@ -269,7 +277,7 @@ REF_BIN="$REF_DIR/build/bin/reference-test"
 
 if [[ ! -x "$REF_BIN" ]]; then
     echo "[capture-ref] binary missing: $REF_BIN" >&2
-    echo "[capture-ref] run scripts/setup_reference.sh first."     >&2
+    echo "[capture-ref] no script here builds it; OPENPETE_REFERENCE_DIR names a checkout that has it." >&2
     exit 1
 fi
 [[ -f "$DISC" ]] || { echo "[capture-ref] disc missing: $DISC" >&2; exit 1; }
@@ -286,10 +294,10 @@ if [[ -z "$REF_BUILD" ]]; then
     echo "[capture-ref] refusing: no git hash stamped in $REF_BIN" >&2; exit 1
 fi
 if [[ "$REF_BUILD" != "$REF_HEAD" ]]; then
-    echo "[capture-ref] refusing: binary built from $REF_BUILD, the reference checkout is $REF_HEAD (run scripts/setup_reference.sh)" >&2; exit 1
+    echo "[capture-ref] refusing: binary built from $REF_BUILD, the reference checkout is $REF_HEAD" >&2; exit 1
 fi
 if [[ "$REF_HEAD" != "$REF_PIN" ]]; then
-    echo "[capture-ref] refusing: the reference checkout $REF_HEAD is not the recorded head $REF_PIN (run scripts/setup_reference.sh)" >&2; exit 1
+    echo "[capture-ref] refusing: the reference checkout $REF_HEAD is not the recorded head $REF_PIN" >&2; exit 1
 fi
 if [[ -n "$(git -C "$REF_DIR" status --porcelain)" ]]; then
     echo "[capture-ref] refusing: the reference checkout has uncommitted changes" >&2; exit 1

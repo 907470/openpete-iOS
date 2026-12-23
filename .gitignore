@@ -91,3 +91,6 @@ tests/golden/*/soak/
 # (scripts/presentation-blessed.py). The identity baselines stay committed.
 # scripts/fences/golden-png-guard.py refuses a staged image here.
 tests/golden/**/*.png
+# The reference emulator: its checkout and build, and the goldens it makes.
+third_party/reference/
+tests/golden/*/ares/

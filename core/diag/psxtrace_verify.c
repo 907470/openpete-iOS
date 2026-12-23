@@ -435,6 +435,24 @@ static void read_ahead_stamps(openpete_psxtrace_t* t, long save) {
     if (t->anchor_ticks) openpete_sched_set_anchor_ticks(t->anchor_ticks, n);
 }
 
+/** @brief Read OPENPETE_PSXTRACE_LOAD_WINDOWS and, when it is 1, the golden's load windows.
+ *
+ * @param t The trace being opened.
+ * @param path Path of the golden trace.
+ * @return 0 when the rule is off or its windows loaded, -1 when `<path>.loads` gives none. */
+static int load_windows_configure(openpete_psxtrace_t* t, const char* path) {
+    const char* e = op_envrow_get("OPENPETE_PSXTRACE_LOAD_WINDOWS");
+    if (!e || strcmp(e, "1") != 0) return 0;
+    const int reads = openpete_load_windows_open(&t->load_windows, path);
+    if (reads < 0) {
+        OPL_ERROR_F("psxtrace", "load windows: %s.loads holds no reads in issue order", path);
+        return -1;
+    }
+    t->load_windows_on = 1;
+    OPL_INFO_F("psxtrace", "load windows: %d reads; a divergence outside their windows fails, and no baseline applies", reads);
+    return 0;
+}
+
 int openpete_psxtrace_open(openpete_psxtrace_t* t, const char* path) {
     memset(t, 0, sizeof(*t));
     t->path = path;
@@ -462,6 +480,7 @@ int openpete_psxtrace_open(openpete_psxtrace_t* t, const char* path) {
             return -1;
         }
     }
+    if (load_windows_configure(t, path)) return -1;
     t->fp = fopen(path, "rb");
     if (!t->fp) {
         OPL_ERROR_F("psxtrace", "open %s failed: %s", path, strerror(errno));
@@ -652,6 +671,24 @@ fail:
     free(t->ram_buf);
     t->ram_buf = NULL;
     return -1;
+}
+
+/** @brief Latch a run's first hard failure on a hash mismatch; a later one changes nothing.
+ *
+ * @param t The trace.
+ * @param frame_no Record index of the mismatch.
+ * @param region Region index, -1 for the hash over all of them.
+ * @param op openpete's hash.
+ * @param oracle The reference's hash.
+ * @param reason The failure's name in the verdict. */
+static void hard_fail_hash(openpete_psxtrace_t* t, uint32_t frame_no, int32_t region, uint64_t op, uint64_t oracle, const char* reason) {
+    if (t->hard_failed) return;
+    t->hard_failed      = 1;
+    t->hard_fail_frame  = frame_no;
+    t->hard_fail_region = region;
+    t->hard_fail_oracle = oracle;
+    t->hard_fail_op     = op;
+    t->hard_fail_reason = reason;
 }
 
 /** @brief Latch a hard failure for an event the row's ratchet list does not hold, logging what and where.
@@ -846,6 +883,90 @@ static void transient_burst_heal(openpete_psxtrace_t* t, uint32_t r, uint32_t fr
                r, t->region_names[r], (long long)start, frame_no - 1u, len, t->heal_window);
 }
 
+/** @brief Count one region's mismatch at a record, open or age its burst, and say whether it fails the run by itself.
+ *
+ * A region that is neither transient nor neutral fails at once; a
+ * cd_load_transient burst fails when it outlives the heal window.
+ * @param t The trace.
+ * @param r Region index.
+ * @param frame_no Record index.
+ * @param op openpete's hash.
+ * @param oracle The reference's hash.
+ * @param transient Nonzero when the region may differ for a time.
+ * @param neutral Nonzero for a gameplay_neutral or host_precision region, whose bursts have no time limit.
+ * @param in_span Nonzero inside a load span.
+ * @return The failure's reason, NULL when the mismatch is tolerated so far. */
+static const char* region_mismatch(openpete_psxtrace_t* t, uint32_t r, uint32_t frame_no, uint64_t op, uint64_t oracle, int transient,
+                                   int neutral, int in_span) {
+    t->hashes_diverged++;
+    t->per_region_diverge_count[r]++;
+    if (!t->diverged) {
+        t->diverged = 1;
+        t->first_divergent_frame  = frame_no;
+        t->first_divergent_region = (int32_t)r;
+        t->first_divergent_oracle = oracle;
+        t->first_divergent_op     = op;
+    }
+    if (!neutral && !t->strict_diverged) {
+        t->strict_diverged = 1;
+        t->first_strict_divergent_frame  = frame_no;
+        t->first_strict_divergent_region = (int32_t)r;
+    }
+    if (!transient) return "non-transient";
+    if (t->transient_open_frame[r] < 0) {
+        transient_burst_open(t, r, frame_no, neutral, in_span);
+        return NULL;
+    }
+    const int64_t age = (int64_t)frame_no - t->transient_open_frame[r];
+    return !neutral && age > (int64_t)t->heal_window ? "unhealed" : NULL;
+}
+
+/** @brief Follow the golden's load windows and log each one as it closes: its records, and how many of them differed.
+ *
+ * The record after a window is compared like any other, so a region still
+ * different there has already failed the run.
+ * @param t The trace.
+ * @param frame_no Record index.
+ * @param vbl The record's VBLANK stamp in the golden.
+ * @param in_window Nonzero when the record is inside a window.
+ * @param differs Nonzero when any region differed at it. */
+static void load_window_note(openpete_psxtrace_t* t, uint32_t frame_no, uint32_t vbl, int in_window, int differs) {
+    if (in_window) {
+        if (!t->load_window_open) {
+            t->load_window_open  = 1;
+            t->load_window_first = frame_no;
+            t->load_window_diverged = 0;
+        }
+        if (!differs) return;
+        t->load_window_diverged++;
+        const uint32_t used = openpete_load_window_slack_used(&t->load_windows, vbl);
+        if (used > t->load_slack_used) {
+            t->load_slack_used = used;
+            t->load_slack_rec  = frame_no;
+        }
+        return;
+    }
+    if (!t->load_window_open) return;
+    t->load_window_open = 0;
+    t->load_windows_closed++;
+    OPL_INFO_F("psxtrace", "load window: records %u..%u, %u differed, at record %u %s", t->load_window_first, frame_no - 1u,
+               t->load_window_diverged, frame_no, differs ? "a region still differs" : "every region is equal");
+}
+
+/** @brief Hold each tolerated region's divergence count over a complete run to the baseline its manifest row records.
+ *
+ * @param t The trace. */
+static void baselines_check(openpete_psxtrace_t* t) {
+    for (uint32_t r = 0; r < t->region_count && r < (uint32_t)openpete_state_region_count; r++) {
+        const int32_t base = openpete_state_regions[r].diverge_baseline;
+        const uint64_t n = t->per_region_diverge_count[r];
+        if (base < 0 || n <= (uint64_t)base) continue;
+        OPL_ERROR_F("psxtrace", "ratchet: region=%u (%s) diverged on %llu records, baseline %d", r, t->region_names[r],
+                    (unsigned long long)n, base);
+        hard_fail_hash(t, t->frame_count, (int32_t)r, 0u, 0u, "ratchet");
+    }
+}
+
 int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
     if (!t->fp) return -1;
     /* A card transfer the reference had in flight at this record's anchor
@@ -874,7 +995,7 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
         return -1;
     }
     /* Read oracle's per-region hashes. */
-    uint64_t oracle_per[OPENPETE_PSXTRACE_MAX_REGIONS];
+    uint64_t oracle_per[OPENPETE_PSXTRACE_MAX_REGIONS] = {0};
     for (uint32_t r = 0; r < t->region_count; r++) {
         if (read_u64_le(t->fp, &oracle_per[r])) {
             OPL_ERROR_F("psxtrace",
@@ -1003,6 +1124,7 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
      * at this record, or a load burst still open) is a CD-load transient;
      * one that opens outside is a gameplay burst. */
     const int in_span = openpete_ratchet_span_open(openpete_sched_read_issued_at(frame_no), t->load_bursts_open);
+    const int in_window = !t->load_windows_on || openpete_load_window_contains(&t->load_windows, frame_no, pad2);
     int any_mism = 0;
     for (uint32_t r = 0; r < t->region_count; r++) {
         const int in_range = (r < (uint32_t)openpete_state_region_count);
@@ -1019,8 +1141,6 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
 
         if (op_per[r] != oracle_per[r]) {
             any_mism = 1;
-            t->hashes_diverged++;
-            t->per_region_diverge_count[r]++;
             if (s_dump) {
                 OPL_INFO_F("psxtrace",
                            "frame=%u region=%u (%s) op=0x%016llx oracle=0x%016llx",
@@ -1028,43 +1148,9 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
                            (unsigned long long)op_per[r],
                            (unsigned long long)oracle_per[r]);
             }
-            if (!t->diverged) {
-                t->diverged = 1;
-                t->first_divergent_frame  = frame_no;
-                t->first_divergent_region = (int32_t)r;
-                t->first_divergent_oracle = oracle_per[r];
-                t->first_divergent_op     = op_per[r];
-            }
-            if (!neutral && !t->strict_diverged) {
-                t->strict_diverged = 1;
-                t->first_strict_divergent_frame  = frame_no;
-                t->first_strict_divergent_region = (int32_t)r;
-            }
-            if (!transient) {
-                /* A non-transient region differing is a hard regression. */
-                if (!t->hard_failed) {
-                    t->hard_failed     = 1;
-                    t->hard_fail_frame = frame_no;
-                    t->hard_fail_region = (int32_t)r;
-                    t->hard_fail_oracle = oracle_per[r];
-                    t->hard_fail_op     = op_per[r];
-                    t->hard_fail_reason = "non-transient";
-                }
-            } else if (t->transient_open_frame[r] < 0) {
-                transient_burst_open(t, r, frame_no, neutral, in_span);
-            } else if (!neutral && (int64_t)frame_no - t->transient_open_frame[r]
-                       > (int64_t)t->heal_window) {
-                /* Burst outlived the tolerance window: treat as a real
-                 * (non-healing) divergence. */
-                if (!t->hard_failed) {
-                    t->hard_failed     = 1;
-                    t->hard_fail_frame = frame_no;
-                    t->hard_fail_region = (int32_t)r;
-                    t->hard_fail_oracle = oracle_per[r];
-                    t->hard_fail_op     = op_per[r];
-                    t->hard_fail_reason = "unhealed";
-                }
-            }
+            const char* why = region_mismatch(t, r, frame_no, op_per[r], oracle_per[r], transient, neutral, in_span);
+            if (!why && !in_window) why = "outside-load-window";
+            if (why) hard_fail_hash(t, frame_no, (int32_t)r, op_per[r], oracle_per[r], why);
         } else if (transient && t->transient_open_frame[r] >= 0) {
             transient_burst_heal(t, r, frame_no, neutral);
         }
@@ -1080,15 +1166,9 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
             t->first_divergent_oracle = total_oracle;
             t->first_divergent_op     = total_op;
         }
-        if (!t->hard_failed) {
-            t->hard_failed     = 1;
-            t->hard_fail_frame = frame_no;
-            t->hard_fail_region = -1;
-            t->hard_fail_oracle = total_oracle;
-            t->hard_fail_op     = total_op;
-            t->hard_fail_reason = "total-only";
-        }
+        hard_fail_hash(t, frame_no, -1, total_op, total_oracle, "total-only");
     }
+    if (t->load_windows_on) load_window_note(t, frame_no, pad2, in_window, any_mism);
     gte_hash_on_record(t->records_consumed, 1, (uint32_t)SDL_GetAtomicInt(&openpete_vbl_device));
     gte_ratchet_check(t);
     t->frames_compared++;
@@ -1139,28 +1219,14 @@ void openpete_psxtrace_finalize(openpete_psxtrace_t* t) {
      * crash, fast smoke) before the trace's end, an open burst is merely
      * unverified, not a failure - only promote when we actually hit EOF. */
     int eof_reached = (t->records_consumed >= t->frame_count);
-    /* Ratchet: a tolerated row's divergence count over the full run may
-     * not exceed the baseline its manifest row records. */
-    if (eof_reached) {
-        for (uint32_t r = 0; r < t->region_count; r++) {
-            if (r >= (uint32_t)openpete_state_region_count) break;
-            int32_t base = openpete_state_regions[r].diverge_baseline;
-            if (base < 0) continue;
-            uint64_t n = t->per_region_diverge_count[r];
-            if (n > (uint64_t)base) {
-                OPL_ERROR_F("psxtrace",
-                            "ratchet: region=%u (%s) diverged on %llu records, "
-                            "baseline %d",
-                            r, t->region_names[r], (unsigned long long)n, base);
-                if (!t->hard_failed) {
-                    t->hard_failed      = 1;
-                    t->hard_fail_frame  = t->frame_count;
-                    t->hard_fail_region = (int32_t)r;
-                    t->hard_fail_reason = "ratchet";
-                }
-            }
-        }
-    }
+    /* Under the load windows every tolerated divergence is held to the
+     * golden's own reads, so no stored count applies. */
+    if (t->load_windows_on)
+        OPL_INFO_F("psxtrace", "load windows: %u closed%s; regions differed up to %u of %u VBLs past a read's end (record %u)",
+                   t->load_windows_closed, t->load_window_open ? ", one open at the end" : "", t->load_slack_used, OPENPETE_LOAD_SLACK_VBL,
+                   t->load_slack_rec);
+    else if (eof_reached)
+        baselines_check(t);
     for (uint32_t r = 0; r < t->region_count; r++) {
         if (t->transient_open_frame[r] < 0) continue;
         const int neutral = (r < (uint32_t)openpete_state_region_count)
@@ -1236,6 +1302,7 @@ void openpete_psxtrace_close(openpete_psxtrace_t* t) {
     t->stamps = NULL;
     free(t->anchor_ticks);
     t->anchor_ticks = NULL;
+    openpete_load_windows_close(&t->load_windows);
 }
 
 /** @brief Log the per-region divergence frequency: how many compared records each region diverged on.

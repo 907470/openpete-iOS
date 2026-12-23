@@ -1,0 +1,9 @@
+# The emulators an oracle golden may come from, one per line, tab-separated:
+#   name     the REFERENCE a recipe names (a recipe without one means `earlier`)
+#   id       where the id its goldens carry comes from: `tree`, what
+#            tools/reference/reference_id.sh computes from this checkout, or
+#            `head`, the commit in tests/harness/reference-head.txt
+#   capture  `yes`, or `never` for a reference no script can run: its goldens
+#            stay usable and a missing one is not replaced
+earlier	head	never
+ares	tree	yes

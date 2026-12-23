@@ -37,8 +37,8 @@
 #         VACUOUS.
 #   save-ref  The save row's movie on both sides: openpete against the
 #         the reference's capture along it (games/spyro-2/oracle-card-save.conf,
-#         consume-keyed, the fork one VBL early). The capture is generated on
-#         the first run (needs scripts/setup_reference.sh).
+#         consume-keyed, the fork one VBL early). The capture is one of the
+#         earlier reference: a missing one is not replaced, and the row skips.
 #         Instrument: the oracle's per-tick region compare over the capture's
 #         records (tests/harness/check_psx_oracle.sh, every record compared),
 #         the card image each side left after the last record, and the card

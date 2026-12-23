@@ -25,8 +25,14 @@
 # path, the disc, the openpete binary and the flags the run needs. The
 # golden is derived from the disc and the reference build and is
 # not committed: when it is missing the script captures it first
-# (scripts/capture_reference_trace.sh --game SLUG, ~15 min for 20k records)
+# (scripts/capture_golden.sh, about 20 min for 20k records)
 # and exits 64 when the reference emulator is not built (scripts/setup_reference.sh).
+# A recipe names the emulator its golden comes from (REFERENCE, a row of
+# tests/harness/references.tsv; without one, `earlier`): the golden and every
+# sidecar must carry that reference's id, a reference the table marks `never`
+# is not captured again, and a golden scripts/capture_golden.sh made must
+# match its manifest (tools/reference/golden_manifest.py). REFERENCE_CLOCK=1
+# in a recipe makes its row the clock row (OPENPETE_ORACLE_CLOCK below).
 # --recipe PATH sources another recipe of the game in place of its
 # oracle.conf (games/spyro-3/oracle-card.conf: the card-present golden),
 # and the missing-golden capture uses the same recipe. A recipe that sets
@@ -39,7 +45,7 @@
 # byte-identical to it; OPENPETE_ORACLE_CARD_OUT=PATH keeps openpete's card.
 # A recipe whose reference imports CARD1_IMPORT, the card another recipe's
 # capture left (CARD1_SOURCE_RECIPE, e.g. games/spyro-3/oracle-card-save.conf),
-# has that recipe captured first when the card is missing.
+# needs that recipe's golden first when the card is missing.
 #
 # Anything after `--` is forwarded verbatim to the openpete binary, so the
 # same golden can be used to prove a feature with a game-side producer is
@@ -130,8 +136,9 @@
 #   OPENPETE_PSXTRACE_RATCHET_STRICT=1 a listed ratchet entry the complete
 #                         run did not produce fails it (exit 2)
 #   OPENPETE_ORACLE_ALLOW_KNOBS=<reason> admits OPENPETE_PSXTRACE_HEAL_WINDOW,
-#                         OPENPETE_PSXTRACE_VBL_POLICY and
-#                         OPENPETE_PSXTRACE_CLOCK_REPLAY from the caller's
+#                         OPENPETE_PSXTRACE_VBL_POLICY,
+#                         OPENPETE_PSXTRACE_CLOCK_REPLAY and
+#                         OPENPETE_PSXTRACE_LOAD_WINDOWS from the caller's
 #                         environment; otherwise the run refuses them, since
 #                         each weakens or changes the verdict
 #   OPENPETE_ORACLE_CLOCK=1 the clock row: sets OPENPETE_PSXTRACE_CLOCK_REPLAY=1,
@@ -220,11 +227,17 @@ CONF="${RECIPE:-games/$GAME/oracle.conf}"
 [[ -f "$CONF" ]] || { echo "[psx-oracle] no recipe: $CONF" >&2; exit 64; }
 CAPTURE_RECIPE=()
 [[ -n "$RECIPE" ]] && CAPTURE_RECIPE=(--recipe "$RECIPE")
-GOLDEN=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""
+GOLDEN=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; REFERENCE=earlier; REFERENCE_CLOCK=0
 declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
 TRACE="${TRACE:-$GOLDEN}"
+# shellcheck source=scripts/lib/reference.sh
+source scripts/lib/reference.sh
+op_reference "$REFERENCE" || exit 64
+if [[ "$REFERENCE_CLOCK" != 0 ]]; then
+    export OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1
+fi
 BIN="${OPENPETE_BIN:-build/linux-release/openpete}"
 # Spyro 3: arm the store watch over the code ranges the anti-piracy scans
 # hash (games/spyro-3/scan_watch.h). A store there logs `antipiracy: FAIL
@@ -257,22 +270,17 @@ if [[ ! -f "$TRACE" ]]; then
         echo "[psx-oracle] trace not found: $TRACE" >&2
         exit 64
     fi
-    if [[ ! -x third_party/reference/build/bin/reference-test ]]; then
+    if [[ "$REF_CAPTURE" != yes ]]; then
+        echo "[psx-oracle] golden $TRACE missing, and its reference ('$REFERENCE') cannot be captured any more" >&2
+        exit 64
+    fi
+    if [[ ! -x third_party/reference/build/reference-capture ]]; then
         echo "[psx-oracle] golden $TRACE missing and the reference emulator is not built" >&2
         echo "[psx-oracle] run scripts/setup_reference.sh, then rerun (the golden is captured on the first run)" >&2
         exit 64
     fi
-    # A reference that boots on a card another recipe's capture left
-    # (CARD1_IMPORT, written by CARD1_SOURCE_RECIPE) captures that recipe first.
-    if [[ -n "$CARD1_IMPORT" && ! -f "$CARD1_IMPORT" && -n "$CARD1_SOURCE_RECIPE" ]]; then
-        echo "[psx-oracle] card $CARD1_IMPORT missing: capturing $CARD1_SOURCE_RECIPE first"
-        scripts/capture_reference_trace.sh --game "$GAME" --recipe "$CARD1_SOURCE_RECIPE" || {
-            echo "[psx-oracle] capture of $CARD1_SOURCE_RECIPE failed" >&2
-            exit 64
-        }
-    fi
-    echo "[psx-oracle] golden $TRACE missing: capturing it (scripts/capture_reference_trace.sh --game $GAME ${CAPTURE_RECIPE[*]})"
-    scripts/capture_reference_trace.sh --game "$GAME" "${CAPTURE_RECIPE[@]}" || {
+    echo "[psx-oracle] golden $TRACE missing: capturing it (scripts/capture_golden.sh --game $GAME --recipe $CONF)"
+    scripts/capture_golden.sh --game "$GAME" --recipe "$CONF" || {
         echo "[psx-oracle] capture failed" >&2
         exit 64
     }
@@ -309,29 +317,48 @@ bin_path() {
     if (( WIN_EXE )); then wslpath -w "$(realpath "$1")"; else printf '%s\n' "$1"; fi
 }
 
-# The golden names the reference build that captured it; a golden from a
-# commit other than the one tests/harness/reference-head.txt records is
-# evidence no rebuild reproduces.
+# The golden and its sidecars name the reference that captured them; one of
+# another id is evidence no capture reproduces.
 # OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason> is the declared escape.
-REF_PIN="$(tr -d ' \n' < tests/harness/reference-head.txt 2>/dev/null || true)"
-if [[ ! "$REF_PIN" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "[psx-oracle] tests/harness/reference-head.txt holds no commit id" >&2
-    exit 64
-fi
-TRACE_BUILD="$(python3 -m tools.psxtrace_format info "$TRACE" | sed -n 's/^scm_hash=//p')"
-if [[ -z "$TRACE_BUILD" ]]; then
-    echo "[psx-oracle] golden $TRACE carries no capturing-build hash; recapture" >&2
-    exit 64
-fi
-if [[ "$TRACE_BUILD" != "$REF_PIN" ]]; then
+_foreign=()
+_build="$(python3 -m tools.psxtrace_format info "$TRACE" | sed -n 's/^scm_hash=//p')"
+[[ "$_build" == "$REF_ID" ]] || _foreign+=("$TRACE (${_build:-no id})")
+for _f in "$TRACE".*; do
+    _build="$(head -c 400 "$_f" | head -1 | tr -d '\0' | grep -aoE '\bbuild=[0-9a-f]{40}' | cut -d= -f2 || true)"
+    [[ -z "$_build" || "$_build" == "$REF_ID" ]] || _foreign+=("$_f ($_build)")
+done
+if (( ${#_foreign[@]} )); then
     if [[ -n "${OPENPETE_ORACLE_ALLOW_FORK_DRIFT:-}" ]]; then
-        echo "[psx-oracle] WARNING: golden captured by reference build $TRACE_BUILD, pinned $REF_PIN;" \
+        echo "[psx-oracle] WARNING: not captured by reference '$REFERENCE' $REF_ID: ${_foreign[*]};" \
              "allowed: $OPENPETE_ORACLE_ALLOW_FORK_DRIFT"
     else
-        echo "[psx-oracle] golden captured by reference build $TRACE_BUILD but the recorded head is $REF_PIN" >&2
-        echo "[psx-oracle] recapture (rm $GOLDEN*, rerun after scripts/setup_reference.sh), or set OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason>" >&2
+        echo "[psx-oracle] not captured by reference '$REFERENCE' $REF_ID: ${_foreign[*]}" >&2
+        echo "[psx-oracle] restore the golden's own files, or delete all of them to capture it again where its reference allows" >&2
         exit 64
     fi
+fi
+# A golden of a reference this checkout builds carries a manifest: every
+# file, the anchor, the capture's options and address lists, the disc and
+# the BIOS are held to it.
+if [[ "$REF_CAPTURE" == yes ]]; then
+    _bios="${OPENPETE_BIOS:-.tools/pcsx-redux/scph1001.bin}"
+    [[ -f "$_bios" ]] && _bios=(--bios "$_bios") || _bios=()
+    _lists_dir="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-lists.XXXXXX")"
+    _list_args=() _manifest_rc=0
+    if op_reference_lists "$GAME" "$_lists_dir" "${CAPTURE_ARGS[@]}"; then
+        for _f in "${REF_LISTS[@]}"; do _list_args+=(--list "$_f"); done
+        python3 tools/reference/golden_manifest.py verify "$TRACE" --reference "$REFERENCE" --id "$REF_ID" --game "$GAME" \
+            --records "$FRAMES" --anchor-pc "$ANCHOR_PC" "${_list_args[@]}" "${_bios[@]}" --disc "$DISC" -- "${CAPTURE_ARGS[@]}" \
+            || _manifest_rc=64
+    else
+        _manifest_rc=64
+    fi
+    rm -rf "${_lists_dir:?}"
+    (( _manifest_rc == 0 )) || exit "$_manifest_rc"
+fi
+if [[ ! -f "$TRACE.gte" ]]; then
+    echo "[psx-oracle] golden $TRACE has no .gte sidecar: the GTE hash row could not run" >&2
+    exit 64
 fi
 
 # The golden must be the full run: its header record count equals the
@@ -346,7 +373,7 @@ if [[ "$TRACE_RECORDS" != "$RECORDS" ]]; then
 fi
 
 # Verifier knobs that change the verdict are not inherited from the shell.
-for _k in OPENPETE_PSXTRACE_HEAL_WINDOW OPENPETE_PSXTRACE_VBL_POLICY OPENPETE_PSXTRACE_CLOCK_REPLAY; do
+for _k in OPENPETE_PSXTRACE_HEAL_WINDOW OPENPETE_PSXTRACE_VBL_POLICY OPENPETE_PSXTRACE_CLOCK_REPLAY OPENPETE_PSXTRACE_LOAD_WINDOWS; do
     if [[ -n "${!_k:-}" ]]; then
         if [[ -n "${OPENPETE_ORACLE_ALLOW_KNOBS:-}" ]]; then
             echo "[psx-oracle] WARNING: $_k=${!_k} from the environment; allowed: $OPENPETE_ORACLE_ALLOW_KNOBS"
@@ -372,6 +399,10 @@ if [[ "$CLOCK" != "0" ]]; then
         fi
     done
     export OPENPETE_PSXTRACE_CLOCK_REPLAY=1
+    # A golden whose recipe asks for the clock row is held to its own reads:
+    # a region may differ only while a recorded load runs, and no stored
+    # count applies (core/diag/psxtrace_loads.c).
+    if [[ "$REFERENCE_CLOCK" != 0 ]]; then export OPENPETE_PSXTRACE_LOAD_WINDOWS=1; fi
     echo "[psx-oracle] clock replay: $TRACE.vblpos $TRACE.spuq $TRACE.spureg"
 fi
 
@@ -411,15 +442,12 @@ fi
 for _sc in vsync loads srand cdctl cdirq padcmd cdsync sio0 card watch; do
     [[ -f "$TRACE.$_sc" ]] && echo "[psx-oracle] schedule: $TRACE.$_sc"
 done
-# The GTE hash row: whenever the golden carries a <trace>.gte sidecar the
+# The GTE hash row: from the golden's <trace>.gte sidecar the
 # run folds every gte_execute call per record interval and the verifier
 # compares it with the reference's row (core/diag/psxtrace_verify.c).
-GTE_ROW=0
-if [[ -f "$TRACE.gte" ]]; then
-    GTE_ROW=1
-    export OPENPETE_GTE_HASH=1
-    echo "[psx-oracle] gte hash: $TRACE.gte"
-fi
+GTE_ROW=1
+export OPENPETE_GTE_HASH=1
+echo "[psx-oracle] gte hash: $TRACE.gte"
 
 # The event ratchet: the stock row may produce only the GTE events, VBL
 # events and gameplay bursts (cd_load_transient bursts opening outside a

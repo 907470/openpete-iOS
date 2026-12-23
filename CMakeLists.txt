@@ -938,6 +938,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_disc_boot_order.py)
     set_tests_properties(disc_boot_order_selftest PROPERTIES LABELS "disc")
 
+    # The oracle gate against made-up goldens: a trace, sidecar, manifest,
+    # option, disc or BIOS that is not the captured one is refused by name
+    # before openpete starts.
+    add_test(NAME golden_identity_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_golden_identity.py)
+
     # Bug-report bundle reader: info, extract, refusals of malformed
     # bundles, diff-hashes and the replay route on synthetic bundles.
     add_test(NAME bugreport_reader_selftest
@@ -2800,6 +2806,23 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
+
+    # The same demo on the golden of the reference this checkout builds, as a
+    # clock row held to load windows, and its negative control: a golden with
+    # one flipped bit. The first run captures the golden (about 20 minutes).
+    add_test(NAME psx_oracle_match_spyro-1_ares
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
+                     --game spyro-1 --recipe games/spyro-1/reference-ares/oracle.conf)
+    add_test(NAME psx_oracle_load_windows
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_load_windows.py)
+    set_tests_properties(psx_oracle_match_spyro-1_ares psx_oracle_load_windows PROPERTIES
+        LABELS "slow;oracle"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 5400
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
+    set_tests_properties(psx_oracle_load_windows PROPERTIES DEPENDS psx_oracle_match_spyro-1_ares)
 
     # One row per game with a recipe; the Spyro 1 row keeps its name above.
     foreach(_g spyro-2 spyro-3)

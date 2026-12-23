@@ -58,9 +58,9 @@ GDIR="$ROOT/games/$GAME"
 EXPECT="$GDIR/manifest/ram_diff_expect.toml"
 [[ -f "$EXPECT" ]] || { echo "[ram-diff] SKIP: no $EXPECT" >&2; exit 64; }
 BIN="$ROOT/build/linux-release/openpete"
-REF_BIN="$ROOT/third_party/reference/build/bin/reference-test"
+REF_BIN="${OPENPETE_REFERENCE_DIR:-$ROOT/third_party/reference}/build/bin/reference-test"
 [[ -x "$BIN" ]]    || { echo "[ram-diff] SKIP: binary missing: $BIN" >&2; exit 64; }
-[[ -x "$REF_BIN" ]] || { echo "[ram-diff] SKIP: module missing: $REF_BIN (scripts/setup_reference.sh)" >&2; exit 64; }
+[[ -x "$REF_BIN" ]] || { echo "[ram-diff] SKIP: module missing: $REF_BIN (no script here builds it; OPENPETE_REFERENCE_DIR names a checkout that has it)" >&2; exit 64; }
 
 # Expectation file fields the run needs: disc id, card, anchors, run args.
 read_toml() { python3 - "$EXPECT" "$1" <<'PY'

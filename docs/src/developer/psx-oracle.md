@@ -7,29 +7,93 @@ gameplay-state hashes tick for tick. This document covers both halves - the
 capture side (the reference emulator with the psxtrace recorders) and the verify side
 (`tests/harness/check_psx_oracle.sh`).
 
-## The reference build
+## The references
 
-The reference emulator runs Sony's SCPH1001 BIOS headless. It is not part of
-this repository, and no golden can be captured from this revision of
-openpete. The sections below that describe a capture need a build of it
-which:
+A golden comes from one emulator, its reference. A recipe names it
+(`REFERENCE`), and `tests/harness/references.tsv` lists the names:
 
-1. Makes the EGL context available on every Linux build, which a
-   surfaceless headless build needs.
-2. Adds the psxtrace capture module to its test binary plus its CLI
-   flags - `-psxtrace PATH`, `-psxtrace-anchor-pc HEX`
-   (default `0x8001ED5C`, Spyro 1 GamestateDraw), `-psxtrace-anchor-hit N`
-   (default 1), `-psxtrace-frames N` (0 = bound by `-frames`), and
-   `-dump-ram-at-anchor PATH` (2 MB main-RAM dump on the first armed
-   hit) - the region table file, the recorders described below, the pad
-   script, movie playback, card import and export, `-card1 none`, the
-   motor log, and an `OPENPETE_SPU_DUMP` final-mix WAV dump.
-3. Makes NTSC lines alternate 3413 and 3412 GPU ticks and PAL lines 3405
-   (Known artefacts).
+| name | goldens | capture |
+| --- | --- | --- |
+| `ares` | recipes under `games/<game>/reference-ares/` | built and run by this checkout |
+| `earlier` | every recipe without a `REFERENCE` line | none: the emulator is not part of this repository; its goldens stay usable, and a missing one is not replaced |
 
-`tests/harness/reference-head.txt` names the commit of the build that
-captured the existing goldens. The build stamps that commit into the binary,
-so every trace header carries it.
+### ares
+
+`scripts/setup_reference.sh` fetches ares at the commit in
+`tools/reference/ares/COMMIT`, applies `tools/reference/ares/ares.patch` and
+builds its PlayStation core with a headless host inside the developer image
+(`scripts/container.sh reference`). ares is under the ISC licence
+(`tools/reference/ares/LICENSE`); nothing of it is part of openpete.
+
+| file under `tools/reference/` | what it does |
+| --- | --- |
+| `recorder.hpp` | writes the golden and its sidecars from hooks; names no emulator |
+| `ares/host.cpp` | boots the console, connects the hooks, parses a recipe's `CAPTURE_ARGS` |
+| `ares/ares.patch` | adds the hooks and the changes below |
+| `reference_id.sh` | prints the reference id |
+| `golden_manifest.py` | writes and verifies `<golden>.json` |
+
+The patch changes what the emulator computes in six places:
+
+- The DualShock starts in analog mode, as openpete's pad does. ares starts
+  it in digital mode.
+- A stick at rest reads `80h`; ares's rounding gives `7Fh`.
+- Power-on RAM is zero. ares fills it with noise. With noise, 3 of the
+  20,000 tick lengths of Spyro 1's demo change, and openpete passes on that
+  recording too.
+- RTPS and RTPT multiply the quotient by IR1 in integers for screen X, as
+  they do for screen Y. ares passes that product through a 32-bit float,
+  whose 24-bit mantissa drops low bits of a product above 2^24, and screen X
+  is then one pixel off on some inputs. `core/psx/gte.c` computes the same
+  integer product, so this reference cannot find an error in that choice. It
+  rests on psx-spx and on two other emulators, which return the integer
+  result on all 33 inputs that tell the two apart, not on a console.
+- The devices are synchronised every 4 CPU cycles, not 4096. Tick lengths
+  depend on the interval; at 16, 4 and 1 they are equal over Spyro 1's demo,
+  a few dozen records in load timing and sound ends are not, and openpete
+  passes on each. The patch's header gives the figures.
+- A voice's key-on is serviced on every other sample and its head starts at
+  source sample 3, one output before the envelope, as measured on consoles.
+  openpete's SPU follows the same measurements, so this reference cannot find
+  an error in them; `spual_keyon_test` and `tools/spu_keyon_fit.py` check
+  openpete against the measurements themselves.
+
+The first three set the console up as openpete's is; no console measurement
+stands behind them.
+
+The console boots fast (the BIOS shell is skipped), with a pad in port 1,
+nothing in port 2 and no memory card.
+
+openpete takes its VBLANKs from the golden, so a pass says nothing about how
+long the reference's ticks are. 30 of the 20,000 ticks of Spyro 1's demo take
+3 VBLANKs. That count rests on ares's cost of a texture cache refill, 13
+cycles fitted to one console log: at 4 cycles it is 14.
+
+The reference id is a hash over the commit, the patch, the host, the
+recorder, the build script and the developer image's recipe. A change to
+any of them, a package added to the image included, obliges a recapture of
+every golden of this reference (15 to 20 minutes for 20,000 records). The build
+compiles it into the program, which writes it into every file of a golden.
+The gate computes it again from the checkout and refuses a golden or a
+sidecar with another id. `<golden>.json` holds what the id does not cover:
+the anchor, the capture's options, the machine's configuration and the
+SHA-256 of every file, the BIOS, the disc's data and, for `--vblpos`, the two
+address lists of `tools/psxtrace_selfentry.py`. The gate refuses a golden
+that differs from it.
+
+`tools/reference/build.sh` refuses a checkout that is not exactly the pinned
+commit with the patch, before the first compile and after the last. The
+recorder refuses a capture in which an event it was armed for never happened:
+a VSync, CdRead or srand call, a GTE command, a VBLANK interrupt, or any
+single `--spuq` or `--spureg` address; and a `--spureg` instruction that
+accesses another register than its kind names.
+
+### earlier
+
+The sections below that describe `-psxtrace-*` options, movie playback, card
+import and export, pad scripts and `--spuq` argument lists describe the
+capture module of the earlier reference. `tests/harness/reference-head.txt`
+names the commit that captured its goldens.
 
 openpete text states a behaviour of the reference as a measurement with its
 instrument. `scripts/fences/provenance_census.py` refuses a staged line
@@ -182,7 +246,9 @@ their own way. The trailer
 self_entry_skipped= shadow_dropped= records= read_resolved=` (rows with
 an `rt`) accounts for every VBLANK
 after arming (`vbl_irqs = rows + in_wait`, and equals the VBLANK span of
-the capture); the capture refuses `vbl_irqs=0`. The recorder runs on the
+the capture); the capture refuses `vbl_irqs=0`. On `ares` the `entry` and
+`insns` columns are not computed (`-` and `0`), and the trailer has no
+`shadow_dropped=`. The recorder runs on the
 interpreter through two hooks the series adds to the CPU core: one called
 before each instruction and one called when an exception is raised, with
 CAUSE and EPC.
@@ -206,10 +272,12 @@ rest as `voiceattr_skipped`. Columns: `idx rec vbl kind pc ra tick`, then
 per kind `on voices` (setkey), `voice` (keystatus), `buf` (allkeys), or
 `voice mask pitch note sample_note a_mode s_mode r_mode ar dr sr rr sl
 adsr1 adsr2` (voiceattr; a field outside the mask is whatever the
-caller's struct held). Rows are written from boot: a call before the
+caller's struct held; `ares` writes `voice mask` alone, the two openpete
+matches a call by). Rows are written from boot: a call before the
 anchor's first hit carries `rec` 0, as a `.loads` row does, so a voice the
 game keys on before the first record is charged to the reference's clock.
-The capture refuses a run with zero rows.
+The capture refuses a run with zero rows, on `ares` zero rows at any one
+address.
 
 KIND `spuwrite` (SpuWrite, a main-RAM to SPU-RAM transfer) adds `src size
 n` and then `n` voice heads `v:start:cur:counter`, one per voice whose
@@ -412,7 +480,7 @@ as 0 until the game has changed its read view (observed at instruction
 boundaries, BIOS-ROM instructions excluded), so reset residue never
 reaches the hash; each row carries that written bitmap and a hash of the
 unwritten registers. Columns: `rec ops hash written residue vbl`; the
-trailer `# rows= ops= rom_ops= records=`. The capture refuses a run that
+trailer `# rows= ops= rom_ops= records=` (`ares` writes no `rom_ops=`). The capture refuses a run that
 hashed zero instructions.
 
 The gate exports `OPENPETE_GTE_HASH=1` whenever the golden has the
@@ -446,21 +514,15 @@ instructions of that record to `<out>.gtedump`, and
 view); `python3 -m tools.psxtrace_format gtedump-diff REF OP` prints the
 first differing instruction register by register.
 
-### Build provenance
-
-A golden is reproducible only from the head recorded in
-`tests/harness/reference-head.txt`.
-`scripts/capture_reference_trace.sh` refuses when the binary's build stamp
-differs from the reference checkout's HEAD, when that HEAD is not the
-recorded head, or when the reference worktree is dirty (the stamp cannot
-see dirtiness: `git describe --dirty` finds no tag in the checkout). The
-gate refuses a golden whose build hash differs from the recorded head
-unless `OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason>` names why.
-
 ## Setup
 
-`scripts/setup_reference.sh` and `scripts/capture_reference_trace.sh`
-refuse: the reference build is not part of this repository.
+```sh
+scripts/setup_reference.sh        # fetch, patch and build ares
+```
+
+It needs podman or docker, and network access for the fetch and the first
+build of the developer image. The BIOS is the SCPH-1001 image at
+`.tools/pcsx-redux/scph1001.bin`, or the file `OPENPETE_BIOS` names.
 
 ## Capturing a golden
 
@@ -474,10 +536,14 @@ record count, disc, manifest, anchor, the recorder options, and the
 openpete flags the gate run adds):
 
 ```sh
-scripts/capture_reference_trace.sh --game spyro-1
-scripts/capture_reference_trace.sh --game spyro-2
-scripts/capture_reference_trace.sh --game spyro-3
+scripts/capture_golden.sh --game spyro-1 --recipe games/spyro-1/reference-ares/oracle.conf
+tests/harness/check_psx_oracle.sh --recipe games/spyro-1/reference-ares/oracle.conf
 ```
+
+`capture_golden.sh` writes into a scratch directory and moves the golden into
+place when it is complete. It never replaces one: delete the golden and its
+sidecars to capture it again. The rest of this section describes the
+recipes of the `earlier` reference.
 
 Options on the command line override the recipe's; `--recipe PATH` (with
 `--game`) sources another recipe of the game in place of `oracle.conf`.
@@ -623,7 +689,8 @@ control, which diverges. The
 rows are `ctest -L livepad` (labelled `slow`); each skips (64) on a build
 without `--stick-response` or a reference binary without `-bk2-phys`.
 `OPENPETE_REFERENCE_DIR` points the harness and `scripts/capture_reference_trace.sh`
-at another reference checkout.
+at the checkout that has the earlier reference's test binary; no script
+here builds it, and the rows skip without it.
 
 The console response is specified by a measurement,
 `tests/unit/data/stick-response/console.runs`: for every SDL axis
@@ -702,7 +769,8 @@ recipe (`card-load-clock`); `oracle-cutscene-*.conf` a stock row and a
 clock row (`cutscene-intro`, `cutscene-intro-clock`);
 `oracle-card-with-save.conf` the stock row `card+save`; any other
 `oracle-*.conf` one stock row named by the recipe (`card-load`,
-`card-save`, `card-format`). A recipe setting `STOCK_ROW_OUT` to a reason
+`card-save`, `card-format`); `reference-NAME/oracle.conf` one clock row
+`NAME`, on the golden of that reference (`ares`). A recipe setting `STOCK_ROW_OUT` to a reason
 has its stock row printed `OUT` with that reason and not run. The flags
 after `--` reach the stock rows only. Exit 0 when every row ran and
 passed, 2 when any row fails, is VACUOUS or errors, 64 when none does and
@@ -713,7 +781,7 @@ linux-release build:
 
 | Game | Rows | Records | Seconds per row |
 |---|---|---|---|
-| Spyro 1 | stock, clock | 20000 | 165 |
+| Spyro 1 | stock, clock, ares | 20000 | 165 |
 | Spyro 2 | stock, clock, card, card+save | 20000 | 195 |
 | Spyro 2 | cutscene-intro-clock | 1247 | 11 |
 | Spyro 2 | card-load, card-save | 320, 420 | 3, 5 |
@@ -990,6 +1058,44 @@ and, on a FAIL, the row and reason (`non-transient`, `unhealed`,
 `unhealed-eof`, `ratchet`, `ratchet-gte`, `ratchet-vbl`, `ratchet-burst`,
 `ratchet-stale`). The verdict line also carries `gameplay bursts=N
 [REGION=n ...]`.
+
+### Load windows
+
+A recipe with `REFERENCE_CLOCK=1` runs as the clock row and is held to load
+windows instead of `diverge_baseline` counts
+(`OPENPETE_PSXTRACE_LOAD_WINDOWS=1`, `core/diag/psxtrace_loads.c`). Each
+CdRead in the golden's `.loads` opens a window at the record it was issued
+in. The read ends at its recorded completion or, where the sidecar has none
+(Spyro 1), after the time its sectors take at the read's speed (150 a second
+at double speed). The window lasts `OPENPETE_LOAD_SLACK_VBL` (32) longer.
+
+- Outside every window, a region that differs fails the run
+  (`outside-load-window`), whatever its class.
+- Inside one, each region keeps its class's rule: only a
+  `cd_load_transient`, `gameplay_neutral` or `host_precision` region may
+  differ, and a load region for at most the heal window.
+
+The windows of Spyro 1's demo cover 3,056 of its 20,000 records. Inside one,
+a load region that is wrong and equal again by the window's end passes: the
+rule shows that a load ends in the right state, not that its course is the
+reference's. The `diverge_baseline` count of the other rows could catch such
+a change, as a count above the stored one.
+
+`tests/harness/test_load_windows.py` (ctest `psx_oracle_load_windows`) flips
+one bit of the golden in a neutral and in a load region outside every window,
+and in a strict region inside one, and requires the gate to fail at each.
+
+The log prints each window as it closes, with the number of records that
+differed and whether every region was equal at the next one, and at the end
+the largest use of the slack. The per-region counts of differing records are
+printed as on every row; nothing is judged on them.
+
+```
+load window: records 1557..1916, 339 differed, at record 1917 every region is equal
+```
+
+The rule needs no stored count, so a golden with longer loads needs no
+raised one.
 
 ## Event ratchet
 
