@@ -71,9 +71,11 @@ cmd_inputs() {
         echo "games/$g/manifest/globals.toml"
         echo "games/$g/manifest/symbols.toml"
         echo "games/$g/$g/build"
-        for f in "$ROOT"/tests/golden/"$g"/psxtrace-* "$ROOT"/tests/golden/"$g"/card-*.mcd; do
+        # A golden of the reference this checkout builds sits one level down,
+        # in the folder of its reference.
+        for f in "$ROOT"/tests/golden/"$g"/psxtrace-* "$ROOT"/tests/golden/"$g"/*/psxtrace-* "$ROOT"/tests/golden/"$g"/card-*.mcd; do
             [[ -e "$f" ]] || continue
-            echo "tests/golden/$g/$(basename "$f")"
+            echo "${f#"$ROOT"/}"
         done
     done
     echo "third_party/psxrecomp/build"
