@@ -3,9 +3,7 @@
 #
 # The reference emulator supersedes PCSX-Redux as the openpete oracle: real Sony
 # SCPH1001 BIOS, runs Spyro past the cyclorama (where PCSX-Redux chokes
-# at frame ~120), captures at 6000+ FPS headless. The PCSX-Redux
-# wrapper (scripts/capture_psx_oracle.sh) is kept for forensic single-
-# shot RAM dumps.
+# at frame ~120), captures at 6000+ FPS headless.
 #
 # Usage:
 #   scripts/capture_reference_trace.sh --game spyro-3
