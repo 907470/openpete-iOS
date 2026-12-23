@@ -12,6 +12,12 @@
 #                  of the `-I sdk/games/spyro-1 -I sdk` build; no
 #                  game-selected line opens a root dispatcher; a one-game
 #                  SDK refuses a line naming another game with #error.
+#   object damage  an emptied and a cut-short object beside its valid stamp,
+#                  and a one-line stamp, each compile once and load; a sound
+#                  object compiles nothing; a rebuild that cannot be written
+#                  keeps a one-line stamped object loading; with no SDK to
+#                  compile against, a prebuilt loads and a damaged one is
+#                  refused by name.
 #   header edit    an edit to a per-game header rebuilds a mod that
 #                  includes it at the next boot and during hot reload.
 #   --compile-mods OPENPETE_MOD_SDK_DIR points --compile-mods at the test
@@ -126,6 +132,82 @@ else
     bad "sdk-probe did not compile and report $PG_GAME"
     printf '%s\n' "$out" | grep -E 'sdk-probe|error' | head -5
 fi
+
+# ── S1c. a damaged object beside a valid stamp ───────────────────────────
+# Each leg edits the object S1 built or its stamp and boots once. The
+# compile count is of "compiling" lines, so a boot that trusts a damaged
+# object shows as 0 compiles and no entry line.
+say "object damage: a bad object is compiled again, a good one is not"
+DMG_DIR="$WORK/sdkprobe-src/sdk-probe/.build/$PG_GAME"
+DMG_SO="$DMG_DIR/sdk-probe.so"; DMG_STAMP="$DMG_DIR/sdk-probe.hash"
+# dmg_leg <name> <want compiles> <want entered 0|1> [VAR=value...]: one boot.
+dmg_leg() {
+    local name="$1" want_c="$2" want_e="$3"; shift 3
+    out="$( PG_CAPTURE_ENV=("$@"); run_game "$WORK/sdkprobe" $((120 + KEY0)) )"
+    local rc=$? c e
+    c="$(printf '%s\n' "$out" | grep -c "sdk-probe \[$PG_GAME\]: compiling")"
+    e="$(printf '%s\n' "$out" | grep -c "sdk-probe: game=$PG_GAME")"
+    if [ "$rc" -eq 0 ] && [ "$c" -eq "$want_c" ] && [ "$e" -eq "$want_e" ]; then
+        ok "$name: $c compile(s), entry ran $e time(s)"
+    else
+        bad "$name: rc $rc, $c compile(s), entry ran $e time(s) (want 0, $want_c, $want_e)"
+        printf '%s\n' "$out" | grep -E 'sdk-probe' | head -6
+    fi
+}
+# dmg_log <name> <text>: the last leg's log holds a line with the text.
+dmg_log() {
+    if printf '%s\n' "$out" | grep -qF -- "$2"; then ok "$1: logs \"$2\""
+    else bad "$1: no log line with \"$2\""; fi
+}
+ulimit -c 0
+dmg_leg "sound object" 0 1
+dmg_size="$(stat -c %s "$DMG_SO")"
+cp "$DMG_SO" "$WORK/dmg-good.so"; cp "$DMG_STAMP" "$WORK/dmg-good.hash"
+: > "$DMG_SO"
+dmg_leg "emptied object" 1 1
+dmg_leg "boot after it" 0 1
+truncate -s $((dmg_size / 3)) "$DMG_SO"
+dmg_leg "cut object" 1 1
+dmg_leg "boot after it" 0 1
+rm -f "${DMG_SO:?}"
+dmg_leg "missing object" 1 1
+# The one-line stamp: the build key alone.
+sed -i 1q "$DMG_STAMP"
+dmg_leg "one-line stamp, sound object" 1 1
+dmg_leg "boot after it" 0 1
+sed -i 1q "$DMG_STAMP"; : > "$DMG_SO"
+dmg_leg "one-line stamp, emptied object" 1 1
+sed -i 1q "$DMG_STAMP"
+# The prepare pass compiles, and init tries once more after a failure that is
+# no verdict of the compiler, then loads the object in place.
+dmg_leg "one-line stamp, rebuild cannot be written" 2 1 OPENPETE_WRITE_FAIL=sdk-probe.so
+dmg_leg "boot after it" 1 1
+if [ -z "$(find "$DMG_DIR" -name '*.new-*' -o -name '*.tmp-*')" ]; then
+    ok "no temporary object is left in .build/$PG_GAME/"
+else
+    bad "temporaries left: $(ls "$DMG_DIR")"
+fi
+# A link of the binary in a directory with no sdk/ has nothing to compile
+# against and takes the prebuilt path on every platform.
+DMG_BOOT="$WORK/dmgbin"; mkdir -p "$DMG_BOOT"
+ln "$(realpath "$BIN")" "$DMG_BOOT/" 2>/dev/null || cp "$(realpath "$BIN")" "$DMG_BOOT/"
+[ -d "$(dirname "$BIN")/assets" ] && ln -sfn "$(realpath "$(dirname "$BIN")/assets")" "$DMG_BOOT/assets"
+for mod in "$(dirname "$BIN")"/*-recomp.so; do
+    [ -f "$mod" ] && ln -sfn "$(realpath "$mod")" "$DMG_BOOT/$(basename "$mod")"
+done
+DMG_KEEP="$PG_BIN"; PG_BIN="$DMG_BOOT/$(basename "$BIN")"
+cp "$WORK/dmg-good.so" "$DMG_SO"; rm -f "${DMG_STAMP:?}"
+dmg_leg "prebuilt, nothing to compile with, no stamp" 0 1
+printf '%064d\n' 0 > "$DMG_STAMP"
+dmg_leg "prebuilt, nothing to compile with, foreign stamp" 0 1
+truncate -s $((dmg_size / 3)) "$DMG_SO"
+dmg_leg "cut prebuilt, nothing to compile with" 0 0
+dmg_log "cut prebuilt" "sdk-probe: $WORK/sdkprobe/sdk-probe/.build/$PG_GAME/sdk-probe.so is damaged"
+: > "$DMG_SO"
+dmg_leg "empty prebuilt, nothing to compile with" 0 0
+dmg_log "empty prebuilt" "the file is empty"
+PG_BIN="$DMG_KEEP"
+cp "$WORK/dmg-good.so" "$DMG_SO"; cp "$WORK/dmg-good.hash" "$DMG_STAMP"
 
 # ── S1b. root dispatchers: -I sdk alone, game-selected lines, one-game SDK ──
 # The root openpete_sdk_symbols.h, openpete_sdk_wrappers.h and

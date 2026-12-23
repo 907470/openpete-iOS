@@ -48,6 +48,7 @@
 #include "mod_prepare.h"       /* the off-thread prepare of a live enable */
 #include "mod_link_prefetch.h"  /* the link-cache prefetch started at load */
 #include "mod_shader_stamp.h"  /* openpete_mod_shader_list_dir_sorted */
+#include "mod_object.h"        /* MOD_DL_EXT, the object stamp and placement */
 #include "openpete_osd.h"
 #include "../host/texture_pack.h"   /* texpack_fog_shift */
 #include "openpete_input_log.h"
@@ -90,7 +91,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
-#define MOD_DL_EXT ".dll"
+#include <process.h> /* _getpid */
+#define mod_getpid() ((int)_getpid())
 #define mod_mkdir(p) _mkdir(p)
 /** @brief Load a mod's shared object with LoadLibraryA.
  *
@@ -123,8 +125,8 @@ static const char* mod_dlerror(void) {
 }
 #else
 #include <dlfcn.h>
-#include <unistd.h> /* rmdir */
-#define MOD_DL_EXT ".so"
+#include <unistd.h> /* rmdir, getpid */
+#define mod_getpid() ((int)getpid())
 #define mod_mkdir(p) mkdir((p), 0755)
 /** @brief Load a mod's shared object with dlopen, binding every symbol now and keeping them local.
  *
@@ -5329,10 +5331,13 @@ static int config_compute_key(const char* mod_dir, char key_out[65]) {
     return 0;
 }
 
-/* Stamp suffixes: MOD_STAMP_OK holds the build key of the cached object,
- * MOD_STAMP_FAIL the build key whose compile the compiler rejected. */
+/* Stamp suffixes: MOD_STAMP_OK holds the build key and the size of the
+ * cached object (mod_object.h), MOD_STAMP_FAIL the build key whose compile
+ * the compiler rejected. */
 #define MOD_STAMP_OK   ".hash"
 #define MOD_STAMP_FAIL ".fail"
+/* A mod directory, the game id, the mod id and a suffix. */
+#define MOD_STAMP_PATH_MAX (MOD_PATH_MAX + 128)
 
 /** @brief Format the path of a mod's build-key stamp, <mod_dir>/.build/<game-id>/<id> plus @p suffix.
  *
@@ -5345,38 +5350,28 @@ static void mod_stamp_path(const char* mod_dir, const char* id,
              suffix);
 }
 
-/** @brief Read the build key a mod's stamp file holds.
+/** @brief Read a mod's stamp file.
  *
- * Reads at most 64 bytes and drops one trailing newline.
  * @param suffix MOD_STAMP_OK or MOD_STAMP_FAIL.
- * @param stamped Output buffer of 65 bytes, always NUL-terminated; empty
- *        when the stamp file does not open. */
+ * @param out Receives the content; an empty key when the file does not open. */
 static void mod_read_stamp(const char* mod_dir, const char* id,
-                           const char* suffix, char stamped[65]) {
-    stamped[0] = '\0';
-    char stamp_path[MOD_PATH_MAX + 16];
+                           const char* suffix, openpete_mod_stamp_t* out) {
+    char stamp_path[MOD_STAMP_PATH_MAX];
     mod_stamp_path(mod_dir, id, suffix, stamp_path, sizeof stamp_path);
-    FILE* f = fopen(stamp_path, "rb");
-    if (!f) return;
-    size_t got = fread(stamped, 1, 64, f);
-    stamped[got] = '\0';
-    if (got && stamped[got - 1] == '\n') stamped[got - 1] = '\0';
-    fclose(f);
+    openpete_mod_stamp_read(stamp_path, out);
 }
 
-/** @brief Test whether a mod's cached object is current for a build key.
+/** @brief Classify a mod's cached object for the running game against a build key.
  *
- * @return 1 when `.build/<game-id>/<id>` plus the platform object
- *         extension exists and `.build/<game-id>/<id>.hash` holds `key`,
- *         0 otherwise. */
-static int mod_key_cached(const char* mod_dir, const char* id,
-                          const char* key) {
-    char so_path[MOD_PATH_MAX];
-    if (mod_obj_path(mod_dir, id, so_path, sizeof so_path) != 0) return 0;
-    if (file_mtime(so_path) == (time_t)-1) return 0;
-    char stamped[65];
-    mod_read_stamp(mod_dir, id, MOD_STAMP_OK, stamped);
-    return strcmp(stamped, key) == 0;
+ * @return openpete_mod_object_state of `.build/<game-id>/<id>` plus the
+ *         platform object extension and `.build/<game-id>/<id>.hash`;
+ *         MOD_OBJECT_STALE when the object's path does not fit. */
+static openpete_mod_object_state_t mod_key_state(const char* mod_dir, const char* id,
+                                                 const char* key) {
+    char so_path[MOD_PATH_MAX], stamp_path[MOD_STAMP_PATH_MAX];
+    if (mod_obj_path(mod_dir, id, so_path, sizeof so_path) != 0) return MOD_OBJECT_STALE;
+    mod_stamp_path(mod_dir, id, MOD_STAMP_OK, stamp_path, sizeof stamp_path);
+    return openpete_mod_object_state(id, so_path, stamp_path, key);
 }
 
 /** @brief Test whether the compiler already rejected a mod's sources under a build key.
@@ -5389,20 +5384,30 @@ static int mod_key_cached(const char* mod_dir, const char* id,
  * @return 1 when `.build/<game-id>/<id>.fail` holds `key`, 0 otherwise. */
 static int mod_key_failed(const char* mod_dir, const char* id,
                           const char* key) {
-    char stamped[65];
-    mod_read_stamp(mod_dir, id, MOD_STAMP_FAIL, stamped);
-    return strcmp(stamped, key) == 0;
+    openpete_mod_stamp_t stamped;
+    mod_read_stamp(mod_dir, id, MOD_STAMP_FAIL, &stamped);
+    return strcmp(stamped.key, key) == 0;
 }
 
-/** @brief Write a build key, newline-terminated, to a mod's stamp file.
+/** @brief Format the path the compiler writes a mod's object to.
  *
- * @param suffix MOD_STAMP_OK or MOD_STAMP_FAIL. */
-static void mod_write_stamp(const char* mod_dir, const char* id,
-                            const char* suffix, const char* key) {
-    char stamp_path[MOD_PATH_MAX + 16], line[80];
-    mod_stamp_path(mod_dir, id, suffix, stamp_path, sizeof stamp_path);
-    int ln = snprintf(line, sizeof line, "%s\n", key);
-    (void)op_atomic_write_file(stamp_path, line, (size_t)ln);
+ * A stamped build goes to `<id>.new-<pid>` beside @p out_path, so neither a
+ * killed compiler nor a second process compiling the same mod touches the
+ * object in use; openpete_mod_object_publish moves it into place. An
+ * unstamped one (a hot-reload object, whose name is its own) is written to
+ * @p out_path itself.
+ * @param build_dir The mod's `.build/<game-id>`.
+ * @param out_path The object's final path.
+ * @param stamp mod_compile's.
+ * @param out Output buffer; truncated to @p cap.
+ * @param cap Size of @p out. */
+static void mod_built_path(const char* build_dir, const char* id,
+                           const char* out_path, int stamp, char* out,
+                           size_t cap) {
+    if (stamp)
+        snprintf(out, cap, "%s/%s.new-%d" MOD_DL_EXT, build_dir, id, mod_getpid());
+    else
+        snprintf(out, cap, "%s", out_path);
 }
 
 /** @brief Write the compiler response file listing a mod's sources.
@@ -5453,18 +5458,20 @@ static int write_sources_rsp(const char* rsp_path, const mod_fvec* srcs,
  * sources, the builtins archive, so the build reads nothing from the
  * host. Log lines carry the
  * label `<id> [<game-id>]`. `stamp`
- * = 1 records the build key on success so an unchanged mod never
+ * = 1 compiles beside the object (mod_built_path), puts the result in place
+ * and records the build key, so an unchanged mod never
  * recompiles (0 = hot-reload .hotN objects on Windows, where the base DLL
  * is file-locked and must go stale until the next boot). A failed compile
- * removes the stamp and keeps any existing object; with `stamp` = 1 and a
+ * leaves the existing object and its stamp, which names the sources that
+ * object came from; with `stamp` = 1 and a
  * compiler exit status it records the key in the `.fail` stamp
  * (mod_key_failed), which a later success removes. The compiler runs
  * stoppable (openpete_host_spawn_argv_stoppable): a stop (the player quit
- * the launcher's progress view) kills it, removes the stamp and the object
- * it was writing, and records no `.fail` stamp, so the next pick compiles
- * the mod again.
+ * the launcher's progress view) kills it, removes the file it was writing,
+ * and records no `.fail` stamp, so the next pick compiles the mod again.
  * @return 0 on success, -1 when there are no sources, no compiler, the
- *         response file cannot be written, or the compile fails. */
+ *         response file cannot be written, the compile fails, or the
+ *         object cannot be put in place. */
 static int mod_compile(const char* mod_dir, const char* id,
                        const char* sdk_dir, const char* key,
                        const char* out_path, int stamp) {
@@ -5492,9 +5499,12 @@ static int mod_compile(const char* mod_dir, const char* id,
     mod_game_build_dir(mod_dir, build_dir, sizeof build_dir);
     const char* game = mods_build_game();
 
-    char stamp_path[MOD_PATH_MAX + 16], fail_path[MOD_PATH_MAX + 16];
+    char stamp_path[MOD_STAMP_PATH_MAX], fail_path[MOD_STAMP_PATH_MAX];
     mod_stamp_path(mod_dir, id, MOD_STAMP_OK, stamp_path, sizeof stamp_path);
     mod_stamp_path(mod_dir, id, MOD_STAMP_FAIL, fail_path, sizeof fail_path);
+
+    char built[MOD_PATH_MAX + MOD_ID_MAX + 32];
+    mod_built_path(build_dir, id, out_path, stamp, built, sizeof built);
 
     /* The sources go in a response file, not on the command line, whose
      * length the platform limits (32767 characters on Windows). The ABI
@@ -5558,7 +5568,7 @@ static int mod_compile(const char* mod_dir, const char* id,
     argv[argc++] = inc_game;
     argv[argc++] = inc;
     argv[argc++] = "-o";
-    argv[argc++] = out_path;
+    argv[argc++] = built;
     argv[argc++] = rsp_arg;
     /* After the sources, so the archive members they reference link. */
     if (sys->ok) argv[argc++] = sys->builtins;
@@ -5569,37 +5579,55 @@ static int mod_compile(const char* mod_dir, const char* id,
     int rc = openpete_host_spawn_argv_stoppable(argv, log_path, NULL, 0);
     if (rc == OPENPETE_HOST_SPAWN_STOPPED) {
         OPL_INFO_F("mods", "%s [%s]: compile stopped; the mod stays stale", id, game);
-        remove(stamp_path);
-        remove(out_path);
+        remove(built);
         return -1;
     }
     if (rc != 0) {
         OPL_ERROR_F("mods", "%s [%s]: compile failed (see %s/compile.log) "
                     "- disabled", id, game, build_dir);
-        /* Remove the STAMP only: nothing may cache-hit a failed build,
-         * but the object file survives - it may be an author-shipped
+        /* The object in place survives - it may be an author-shipped
          * prebuilt (cross-build handoff) that a no-compiler boot can
-         * still fall back to. Deleting it here destroyed exactly that
-         * artifact once; don't repeat it. */
-        remove(stamp_path);
+         * still fall back to. */
+        remove(built);
         /* A compiler exit status rejects these inputs; -1 (not started,
          * killed by a signal) says nothing about them and is not
          * recorded. */
         if (stamp && rc > 0)
-            mod_write_stamp(mod_dir, id, MOD_STAMP_FAIL, key);
+            (void)openpete_mod_stamp_write(fail_path, key, -1);
         return -1;
     }
-    if (stamp) {
-        mod_write_stamp(mod_dir, id, MOD_STAMP_OK, key);
-        remove(fail_path);
+    if (!stamp) return 0;
+    if (openpete_mod_object_publish(built, out_path, stamp_path, key) != 0) {
+        OPL_ERROR_F("mods", "%s [%s]: cannot put the compiled object at %s", id, game,
+                    out_path);
+        return -1;
     }
+    remove(fail_path);
+    return 0;
+}
+
+/** @brief Keep a mod on its unproven object when no rebuild of it can be had.
+ *
+ * An object whose stamp holds the wanted key but records no size came from
+ * these very sources; a compiler that no longer accepts them, or a mods
+ * directory that cannot be written, is no reason to lose the mod.
+ * @param state The object's state before the rebuild.
+ * @return 0 when the object in place is to be loaded, else -1. */
+static int mod_keep_unproven(const char* id, const char* so_path,
+                             openpete_mod_object_state_t state) {
+    if (state != MOD_OBJECT_UNPROVEN) return -1;
+    OPL_WARN_F("mods", "%s: not rebuilt; loading the existing %s, built from "
+               "the same sources", id, so_path);
     return 0;
 }
 
 /** @brief Build a mod's src/ C files into `.build/<game-id>/<id>` plus the object extension when the build key differs from the stamped one.
  *
  * Stores the computed key in mod->build_key, fills so_path with the
- * object path and mod->obj_kind with its mod_obj_kind_t. A key the
+ * object path and mod->obj_kind with its mod_obj_kind_t. A missing, empty
+ * or cut-short object counts as not built (mod_key_state). An object whose
+ * stamp records no size is rebuilt once, and kept when that fails
+ * (mod_keep_unproven). A key the
  * compiler already rejected (mod_key_failed) is not compiled again. With no
  * compiler resolved, the prebuilt object mod_find_prebuilt finds is used,
  * with a warning when it is the per-game object and its stamp exists and
@@ -5618,7 +5646,8 @@ static int build_mod(struct openpete_mod* mod, const char* sdk_dir,
 
     if (mod_obj_path(mod->dir, mod->id, so_path, so_path_len) != 0) return -1;
     mod->obj_kind = MOD_OBJ_GAME;
-    if (mod_key_cached(mod->dir, mod->id, key)) {
+    const openpete_mod_object_state_t state = mod_key_state(mod->dir, mod->id, key);
+    if (state == MOD_OBJECT_CURRENT) {
         OPL_DEBUG_F("mods", "%s: cached %s up to date (key %.12s)",
                     mod->id, so_path, key);
         return 0;
@@ -5629,7 +5658,7 @@ static int build_mod(struct openpete_mod* mod, const char* sdk_dir,
                     "the SDK or the compiler changes, or --compile-mods - "
                     "disabled", mod->id, mods_build_game(), mod->dir,
                     mods_build_game());
-        return -1;
+        return mod_keep_unproven(mod->id, so_path, state);
     }
 
     {
@@ -5644,10 +5673,10 @@ static int build_mod(struct openpete_mod* mod, const char* sdk_dir,
             const int kind = mod_find_prebuilt(mod->dir, mod->id, so_path,
                                                so_path_len);
             if (kind >= 0) {
-                char stamped[65];
+                openpete_mod_stamp_t stamped;
                 mod->obj_kind = kind;
-                mod_read_stamp(mod->dir, mod->id, MOD_STAMP_OK, stamped);
-                if (kind == MOD_OBJ_GAME && stamped[0])
+                mod_read_stamp(mod->dir, mod->id, MOD_STAMP_OK, &stamped);
+                if (kind == MOD_OBJ_GAME && stamped.key[0])
                     OPL_WARN_F("mods", "%s: %s was built from DIFFERENT "
                                "sources/SDK than what is on disk - "
                                "loading it anyway (rebuild the DLL to "
@@ -5662,7 +5691,8 @@ static int build_mod(struct openpete_mod* mod, const char* sdk_dir,
             return -1;
         }
     }
-    return mod_compile(mod->dir, mod->id, sdk_dir, key, so_path, 1);
+    if (mod_compile(mod->dir, mod->id, sdk_dir, key, so_path, 1) == 0) return 0;
+    return mod_keep_unproven(mod->id, so_path, state);
 }
 
 typedef int (*mod_entry_fn)(const openpete_mod_api_t*, openpete_mod_t*);
@@ -5816,6 +5846,24 @@ static void mod_register_levels(struct openpete_mod* mod) {
     }
 }
 
+/** @brief Open a mod's object, refusing a damaged one before the platform's loader maps it.
+ *
+ * Each failure logs the mod, the file and the reason.
+ * @return The handle, or NULL. */
+static void* mod_open_object(const char* id, const char* path) {
+    char why[128];
+    if (openpete_mod_object_damaged(path, why, sizeof why)) {
+        OPL_ERROR_F("mods", "%s: %s is damaged: %s - disabled; reinstall the "
+                    "mod to replace it", id, path, why);
+        return NULL;
+    }
+    void* dl = mod_dlopen(path);
+    if (!dl)
+        OPL_ERROR_F("mods", "%s: dlopen of %s failed: %s - disabled", id, path,
+                    mod_dlerror());
+    return dl;
+}
+
 /** @brief Load one parsed mod: register its custom levels, obtain and dlopen its object, and optionally enter it.
  *
  * The object comes from build_mod when the mod has src/ and the SDK is
@@ -5884,12 +5932,8 @@ static int load_mod(struct openpete_mod* mod, const char* sdk_dir,
             return -1;
     }
 
-    mod->dl = mod_dlopen(so_path);
-    if (!mod->dl) {
-        OPL_ERROR_F("mods", "%s: dlopen failed: %s - disabled", mod->id,
-                    mod_dlerror());
-        return -1;
-    }
+    mod->dl = mod_open_object(mod->id, so_path);
+    if (!mod->dl) return -1;
     snprintf(mod->obj_path, sizeof mod->obj_path, "%s", so_path);
     if (mod_check_abi(mod->dl, mod->id, so_path) != 0 ||
         mod_check_game(mod, mod->dl, so_path, mod->obj_kind) != 0 ||
@@ -7124,7 +7168,7 @@ int openpete_mods_prepare(const openpete_options_t* opts,
         const mod_ref_t* r = ref_at(&c.refs, i);
         if (mod_compute_key(r->dir, c.sdk_dir, key) != 0)
             continue; /* assets-only or binary-only mod */
-        if (mod_key_cached(r->dir, r->id, key) ||
+        if (mod_key_state(r->dir, r->id, key) == MOD_OBJECT_CURRENT ||
             mod_key_failed(r->dir, r->id, key))
             continue; /* current, or rejected before: init reports it */
         memcpy(((mod_key_row_t*)mod_fvec_at(&c.keys, (size_t)i))->k, key,
@@ -7173,7 +7217,7 @@ static int compile_all_for_game(const char* mods_dir, const char* sdk_dir) {
         char key[65];
         if (mod_compute_key(r.dir, sdk_dir, key) != 0)
             continue; /* assets-only or binary-only mod: nothing to do */
-        if (mod_key_cached(r.dir, r.id, key)) {
+        if (mod_key_state(r.dir, r.id, key) == MOD_OBJECT_CURRENT) {
             n_cached++;
             continue;
         }

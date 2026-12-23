@@ -1366,6 +1366,26 @@ set_target_properties(mod_games_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_games_test COMMAND mod_games_test)
 set_tests_properties(mod_games_test PROPERTIES LABELS "mods")
 
+# mod_object_test - a mod's compiled object against its stamp
+# (core/mods/mod_object.c): an emptied, cut or missing object is stale, a
+# one-line stamp is unproven, and a failed write never leaves an object
+# under another build's key. mod_object_probe is the object it cuts.
+add_library(mod_object_probe MODULE mod_object_probe.c)
+add_executable(mod_object_test
+    mod_object_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_object.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(mod_object_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_object_test PROPERTIES C_STANDARD 11)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_object_scratch)
+add_test(NAME mod_object_test COMMAND mod_object_test $<TARGET_FILE:mod_object_probe>
+                                      ${CMAKE_CURRENT_BINARY_DIR}/mod_object_scratch)
+set_tests_properties(mod_object_test PROPERTIES LABELS "mods")
+
 # tracer_snapshot_test - the Spyro 1 tracer set copy clamps the guest set
 # count to the game's four-entry tables (fake bus, no game link).
 add_executable(tracer_snapshot_test
