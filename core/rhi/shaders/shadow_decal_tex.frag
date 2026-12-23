@@ -77,6 +77,15 @@ uint sample_word(int u, int v)
                          bpp_of(), u, v);
 }
 
+/* The filtered twin (shadow_decal_tex_filt.frag): the sprite's texel at the
+ * coverage of its four taps (psx_filter_scene.glsl). */
+#ifdef OP_SCENE_FILT
+#define OP_SF_PAGE ivec2(tpage_x(), tpage_y())
+#define OP_SF_CLUT ivec2(clut_x(), clut_y())
+#define OP_SF_BPP bpp_of()
+#include "psx_filter_scene.glsl"
+#endif
+
 /* ---- world reconstruction (shadow_decal.frag) ----------------------------- */
 /* Scene depth convention of the FAN's own gl_FragCoord.z (RHI spec constant
  * 0, written by shadow_decal_tex.vert): reversed z = 1/vz, forward z = 1 - 1/vz. */
@@ -150,7 +159,17 @@ void main()
 
     /* Sprite texel: gates the soft fan shape (transparent sentinel -> discard)
      * and carries the grey the subtract blend removes from the ground. */
+#ifdef OP_SCENE_FILT
+    const bool filt = op_sf_on(false);
+#ifdef OP_SCENE_CENSUS
+    if (filt) discard;   /* the hole census draws no blended face */
+#endif
+    OpSceneTexel sf;
+    if (filt) sf = op_sf_shade(vUV, ivec2(vUV), 1.0);
+    vec4 c = filt ? sf.c : op_decode555(sample_word(int(vUV.x), int(vUV.y)));
+#else
     vec4 c = op_decode555(sample_word(int(vUV.x), int(vUV.y)));
+#endif
     if (c.a == 0.0) discard;
 
     /* Depth-aware occlusion - mirror shadow_decal.frag. */
@@ -225,4 +244,7 @@ void main()
     /* PSX texture modulation (texel * vertexColour / 128) -> subtract blend. */
     vec3 rgb = clamp(c.rgb * vColor.rgb * (255.0 / 128.0), 0.0, 1.0);
     outColor = vec4(rgb, c.a);
+#ifdef OP_SCENE_FILT
+    if (filt) outColor = OP_SCENE_FILTER == OP_SF_PAINT ? op_sf_paint(vUV, ivec2(vUV), 1.0) : op_sf_out(rgb, sf);
+#endif
 }

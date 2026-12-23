@@ -1539,6 +1539,7 @@ static void shadow_moby_feed_native(CPUState* cpu, shadow_wide_census* cs) OP_RE
         st.textured = 1; st.tpage_x = m->tpx; st.tpage_y = m->tpy;
         st.clut_x = m->clx; st.clut_y = m->cly; st.bpp = m->bpp; st.blend = m->blend;
         st.koff = shadow_slot_koff(m->slot);           /* the fan triangle's ordering-table slot; the decal does not read it */
+        openpete_scene_tri_bound_box(&st);             /* every fan triangle has the sprite's three corners */
         openpete_native_scene_add_tri(&st, OPENPETE_SCENE_SHADOW, 0);
     }
     openpete_native_scene_set_tag(0);

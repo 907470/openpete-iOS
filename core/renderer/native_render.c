@@ -7751,7 +7751,7 @@ static void nr_eager_descs_init(nr_eager_descs *d)
         .frag_spv = "shadow_decal_tex.frag.spv",
         .blend = RHI_BLEND_SUBTRACT, .depth_test = false, .wire_scene = true,
         /* set 0 = opaque_depth; set 1 = VRAM + the terrain key image */
-        .uses_vram = true, .set1_vram_depth = true,
+        .filter_twin = true, .uses_vram = true, .set1_vram_depth = true,
         .push_const_size = sizeof(shadow_decal_tex_pc),
     };
     /* HUD overlay pipelines (depth_test = false): HUD/UI mobys are a 2D overlay

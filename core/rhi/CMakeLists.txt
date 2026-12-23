@@ -250,7 +250,7 @@ foreach(s IN ITEMS quad_key psx_scene_key)
         VERBATIM)
     list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${s}_snapb.frag.spv)
 endforeach()
-# <stage>_filt: the filtered twin of a scene stage (OP_SCENE_FILT,
+# <stage>_filt: the filtered twin of a scene stage or of the drop shadow's (OP_SCENE_FILT,
 # psx_filter_scene.glsl), which a pipeline with rhi_pipeline_desc.filter_twin
 # draws with under a texel filter that covers model faces; the stage itself
 # holds no filter code. One for the vertex stage and one for every fragment
@@ -279,6 +279,8 @@ rhi_scene_filt(psx_scene_key_shell frag psx_scene_key.frag OP_ACTOR_TIE OP_MOBY_
 rhi_scene_filt(psx_scene_key_actor_snap frag psx_scene_key.frag OP_ACTOR_TIE OP_MOBY_SNAP)
 rhi_scene_filt(psx_scene_key_shell_snap frag psx_scene_key.frag OP_ACTOR_TIE OP_MOBY_SNAP OP_MOBY_SHELL)
 rhi_scene_filt(psx_scene_key_snapb frag psx_scene_key.frag OP_MOBY_SNAP OP_PORTAL_COVER)
+rhi_scene_filt(shadow_decal_tex vert shadow_decal_tex.vert)
+rhi_scene_filt(shadow_decal_tex frag shadow_decal_tex.frag)
 # terrain_anim.vert: terrain.vert recompiled with the poly-anim vertex-lerp
 # path (second vertex binding = previous-tick positions/corners).
 add_custom_command(
@@ -368,6 +370,7 @@ if(OPENPETE_HARNESS_SHADERS)
         rhi_scene_filt(psx_scene_key_actor_snap_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE OP_MOBY_SNAP)
         rhi_scene_filt(psx_scene_key_shell_snap_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE OP_MOBY_SNAP OP_MOBY_SHELL)
         rhi_scene_filt(psx_scene_key_snapb_${kind} frag psx_scene_key.frag ${on} OP_MOBY_SNAP OP_PORTAL_COVER)
+        rhi_scene_filt(shadow_decal_tex_${kind} frag shadow_decal_tex.frag ${on})
     endforeach()
 endif()
 # terrain_texcensus_nbr[_opq|_why|_rd][_nofold].frag: terrain.frag compiled with

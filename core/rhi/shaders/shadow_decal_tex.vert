@@ -19,6 +19,12 @@ layout(location = 5) in float inKoff;     /* the triangle's ordering-table slot 
 layout(location = 0) out vec2 vUV;
 layout(location = 1) out vec4 vColor;
 layout(location = 2) flat out float vKoff;
+#ifdef OP_SCENE_FILT
+/* The triangle's texel bound (openpete_scene_bound.h), from the second vertex
+ * buffer, equal on its three vertices. */
+layout(location = 8) in uvec2 inTf;
+layout(location = 11) flat out uvec2 vTf;
+#endif
 
 /* Scene depth convention (RHI spec constant 0) - see psx_scene.vert. */
 layout(constant_id = 0) const bool DEPTH_REVERSED = false;
@@ -36,4 +42,7 @@ void main()
     vUV = inUV;
     vColor = op_unorm8(inColor);
     vKoff = inKoff;
+#ifdef OP_SCENE_FILT
+    vTf = inTf;
+#endif
 }

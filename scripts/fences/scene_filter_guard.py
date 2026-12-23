@@ -3,8 +3,9 @@
 
   scene_filter_guard.py STAMP SPV...
 
-A scene stage (psx_scene*.spv) draws every textured model face while no texel
-filter is on, so it holds no part of the filter: it declares no constant 10
+A scene stage (psx_scene*.spv) draws every textured model face, and the drop
+shadow's stage (shadow_decal_tex*.spv) its sprite, while no texel filter is
+on, so each holds no part of the filter: it declares no constant 10
 (OP_SCENE_FILTER) and no variable at the texel bound's locations (8, the
 vertex input the attached words feed, and 11, the varying). Its filtered twin
 <stem>_filt (core/rhi/CMakeLists.txt rhi_scene_filt) declares the varying
@@ -14,7 +15,8 @@ builds) are judged as twins of the same stage.
 
 Every twin is also judged by the plain stage's rule and must break it, so a
 scan that finds nothing in a module that holds the filter fails here. The
-scan refuses to pass without both vertex stages and one fragment twin.
+scan refuses to pass without the vertex twin and a fragment twin of each
+family (FAMILIES).
 Writes STAMP on success.
 """
 import os
@@ -27,6 +29,7 @@ BOUND_INPUT, BOUND_VARYING = 8, 11
 OP_VARIABLE, OP_DECORATE = 59, 71
 DEC_SPEC_ID, DEC_LOCATION = 1, 30
 STORAGE = {1: "input", 3: "output"}
+FAMILIES = ("psx_scene", "shadow_decal_tex")
 
 
 def declarations(data):
@@ -73,7 +76,8 @@ def check(modules):
             bad.append(f"{name} has no plain stage")
         need = {"the bound's varying", "the bound's vertex input"} if vertex else {"the bound's varying", "constant 10"}
         bad += [f"{name} does not declare {p}" for p in sorted(need - set(parts))]
-    if not plain or ("psx_scene_filt", True) not in twins or not any(not v for _, v in twins):
+    if not plain or any((f + "_filt", True) not in twins or not any(s.startswith(f) and not v for s, v in twins)
+                        for f in FAMILIES):
         bad.append("VACUOUS: the scene stages and their twins were not all scanned")
     return bad, plain, len(twins)
 
@@ -83,7 +87,7 @@ def main(argv):
     if len(argv) < 3:
         print(__doc__, file=sys.stderr)
         return 2
-    names = [p for p in argv[2:] if os.path.basename(p).startswith("psx_scene")]
+    names = [p for p in argv[2:] if os.path.basename(p).startswith(FAMILIES)]
     bad, plain, twins = check({os.path.basename(p): open(p, "rb").read() for p in names})
     print(f"scene-filter: {plain} plain scene stages hold no filter part, {twins} filtered twins hold theirs"
           if not bad else f"scene-filter: {plain} plain scene stages, {twins} filtered twins scanned")

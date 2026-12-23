@@ -26,7 +26,11 @@ def tree():
     return {"psx_scene.vert.spv": module(io=[("input", 7), ("output", 5)]),
             "psx_scene_filt.vert.spv": module(io=[("input", 7), ("input", 8), ("output", 11)]),
             "psx_scene.frag.spv": module(spec=[1, 2], io=[("input", 5)]),
-            "psx_scene_filt.frag.spv": module(spec=[1, 2, 10], io=[("input", 5), ("input", 11)])}
+            "psx_scene_filt.frag.spv": module(spec=[1, 2, 10], io=[("input", 5), ("input", 11)]),
+            "shadow_decal_tex.vert.spv": module(io=[("input", 5), ("output", 2)]),
+            "shadow_decal_tex_filt.vert.spv": module(io=[("input", 5), ("input", 8), ("output", 11)]),
+            "shadow_decal_tex.frag.spv": module(spec=[0], io=[("input", 2)]),
+            "shadow_decal_tex_filt.frag.spv": module(spec=[0, 10], io=[("input", 2), ("input", 11)])}
 
 
 class SceneFilterGuard(unittest.TestCase):
@@ -40,11 +44,20 @@ class SceneFilterGuard(unittest.TestCase):
 
     def test_passes(self):
         """The unchanged set has no complaint."""
-        self.assertEqual(guard.check(tree()), ([], 2, 2))
+        self.assertEqual(guard.check(tree()), ([], 4, 4))
 
     def test_plain_with_constant(self):
         """A plain fragment stage with constant 10 is refused."""
         self.refused("psx_scene.frag.spv", module(spec=[1, 10]), "constant 10")
+
+    def test_shadow_with_constant(self):
+        """The shadow's plain fragment stage with constant 10 is refused."""
+        self.refused("shadow_decal_tex.frag.spv", module(spec=[0, 10]), "constant 10")
+
+    def test_family_missing(self):
+        """A set without the shadow's twins is refused."""
+        m = {k: v for k, v in tree().items() if not k.startswith("shadow_decal_tex_filt")}
+        self.assertTrue(any("VACUOUS" in b for b in guard.check(m)[0]))
 
     def test_plain_with_input(self):
         """A plain vertex stage with the bound's input is refused."""
@@ -65,7 +78,7 @@ class SceneFilterGuard(unittest.TestCase):
     def test_census_form(self):
         """A twin's census form is a twin of the same stage; without the filter's parts it is refused."""
         name = "psx_scene_census_filt.frag.spv"
-        self.assertEqual(guard.check(tree() | {name: tree()["psx_scene_filt.frag.spv"]}), ([], 2, 3))
+        self.assertEqual(guard.check(tree() | {name: tree()["psx_scene_filt.frag.spv"]}), ([], 4, 5))
         self.refused(name, tree()["psx_scene.frag.spv"], "does not declare")
 
     def test_vacuous(self):

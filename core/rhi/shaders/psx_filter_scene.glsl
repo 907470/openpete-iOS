@@ -2,8 +2,10 @@
  * carries a texel bound (openpete_scene_bound.h).
  *
  * Included by the filtered twins of psx_scene.frag and psx_scene_key.frag
- * (OP_SCENE_FILT) after u_vram and pc. A face without a bound takes the
- * stage's own fetch of the one nearest texel.
+ * (OP_SCENE_FILT) after u_vram and pc, and by the drop shadow's twin, which
+ * packs its material and so defines OP_SF_PAGE, OP_SF_CLUT and OP_SF_BPP
+ * first. A face without a bound takes the stage's own fetch of the one
+ * nearest texel.
  *
  * Texel k covers k to k + 1 and is centred at k + 0.5; the taps are the four
  * texels whose centres surround the coordinate. The nearest texel, which
@@ -39,6 +41,13 @@
 #define OP_TER_COVER_OFF
 #include "terrain_cover.glsl"
 
+/* The draw's texture page and CLUT origins and its texel depth. */
+#ifndef OP_SF_PAGE
+#define OP_SF_PAGE ivec2(pc.tpage_x, pc.tpage_y)
+#define OP_SF_CLUT ivec2(pc.clut_x, pc.clut_y)
+#define OP_SF_BPP pc.bpp
+#endif
+
 /* The filter constant of a scene stage (RHI_SPEC_TEX_FILTER, rhi.h). The
  * filter is an RHI_TEX_FILTER_* value: 0 nearest; from 6 up the forms below.
  * The blend is the pipeline's: 0 opaque, 1 one that reads the source's alpha
@@ -62,7 +71,7 @@ layout(location = 11) flat in uvec2 vTf;
  * read. */
 bool op_sf_on(bool lad)
 {
-    return OP_SCENE_FILTER != 0 && ((vTf.y >> 19) & 3u) != 0u && pc.bpp != 32 && !lad;
+    return OP_SCENE_FILTER != 0 && ((vTf.y >> 19) & 3u) != 0u && OP_SF_BPP != 32 && !lad;
 }
 
 /* Whether this fragment's face takes filtered coverage: a blended one that
@@ -146,27 +155,27 @@ void op_sf_entries(uvec4 idx, int r0, int dr, out uvec4 e0, out uvec4 e1)
         /* One gather a tap holds two rows: r0 and the next, or the one before
          * it and r0 when the second row is that one. */
         const int y = dr == -1 ? r0 - 1 : r0;
-        const uvec2 g0 = op_sf_quad(ivec2(pc.clut_x + int(idx.x), y)).wx;
-        const uvec2 g1 = op_sf_quad(ivec2(pc.clut_x + int(idx.y), y)).wx;
-        const uvec2 g2 = op_sf_quad(ivec2(pc.clut_x + int(idx.z), y)).wx;
-        const uvec2 g3 = op_sf_quad(ivec2(pc.clut_x + int(idx.w), y)).wx;
+        const uvec2 g0 = op_sf_quad(ivec2(OP_SF_CLUT.x + int(idx.x), y)).wx;
+        const uvec2 g1 = op_sf_quad(ivec2(OP_SF_CLUT.x + int(idx.y), y)).wx;
+        const uvec2 g2 = op_sf_quad(ivec2(OP_SF_CLUT.x + int(idx.z), y)).wx;
+        const uvec2 g3 = op_sf_quad(ivec2(OP_SF_CLUT.x + int(idx.w), y)).wx;
         const uvec4 up = uvec4(g0.x, g1.x, g2.x, g3.x), dn = uvec4(g0.y, g1.y, g2.y, g3.y);
         e0 = dr == -1 ? dn : up;
         e1 = dr == -1 ? up : dn;
         if (abs(dr) <= 1) return;
     } else {
-        for (int i = 0; i < 4; i++) e0[i] = texelFetch(u_vram, ivec2(pc.clut_x + int(idx[i]), r0), 0).r;
+        for (int i = 0; i < 4; i++) e0[i] = texelFetch(u_vram, ivec2(OP_SF_CLUT.x + int(idx[i]), r0), 0).r;
     }
     e1 = uvec4(0u);
     if (dr != 0)
-        for (int i = 0; i < 4; i++) e1[i] = texelFetch(u_vram, ivec2(pc.clut_x + int(idx[i]), r0 + dr), 0).r;
+        for (int i = 0; i < 4; i++) e1[i] = texelFetch(u_vram, ivec2(OP_SF_CLUT.x + int(idx[i]), r0 + dr), 0).r;
 }
 
 /* The indices of the four taps from texel t (their colour words at 16 bpp). */
 uvec4 op_sf_indices(ivec2 t)
 {
-    const int sh = pc.bpp == 8 ? 1 : pc.bpp == 16 ? 0 : 2, bits = 16 >> sh, m = (1 << sh) - 1;
-    const int u = pc.tpage_x * (1 << sh) + t.x, y = pc.tpage_y + t.y;
+    const int sh = OP_SF_BPP == 8 ? 1 : OP_SF_BPP == 16 ? 0 : 2, bits = 16 >> sh, m = (1 << sh) - 1;
+    const int u = OP_SF_PAGE.x * (1 << sh) + t.x, y = OP_SF_PAGE.y + t.y;
     const int s0 = (u & m) * bits, s1 = ((u + 1) & m) * bits;
     uvec4 w;
     if (OP_SCENE_FILTER != OP_SF_TAP) {
@@ -201,11 +210,11 @@ OpSceneTexel op_sf_shade(vec2 uv, ivec2 ti, float alpha)
     vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
     if (OP_SCENE_FILTER != OP_SF_FREE) w *= op_sf_counts(t, near);
     const uint code = uint(round(clamp(alpha, 0.0, 1.0) * 255.0));
-    const bool band = pc.bpp != 16 && (code >> 4) != 15u && (code & 15u) != 0u;
+    const bool band = OP_SF_BPP != 16 && (code >> 4) != 15u && (code & 15u) != 0u;
     uvec4 e0 = op_sf_indices(t), e1 = uvec4(0u);
-    if (pc.bpp != 16) {
+    if (OP_SF_BPP != 16) {
         const uvec4 idx = e0;
-        op_sf_entries(idx, pc.clut_y, band ? int(code >> 4) - 7 : 0, e0, e1);
+        op_sf_entries(idx, OP_SF_CLUT.y, band ? int(code >> 4) - 7 : 0, e0, e1);
     }
     const uint en = e0[near];
     o.c = vec4(0.0);
@@ -233,7 +242,7 @@ OpSceneTexel op_sf_shade(vec2 uv, ivec2 ti, float alpha)
 vec3 op_sf_band(vec3 rgb, vec3 c2, vec4 col)
 {
     const uint code = uint(round(clamp(col.a, 0.0, 1.0) * 255.0));
-    if ((code >> 4) == 15u || (code & 15u) == 0u || pc.bpp == 16) return rgb;
+    if ((code >> 4) == 15u || (code & 15u) == 0u || OP_SF_BPP == 16) return rgb;
     return mix(rgb, clamp(c2 * col.rgb * (255.0 / 128.0), 0.0, 1.0), float(code & 15u) / 30.0);
 }
 
