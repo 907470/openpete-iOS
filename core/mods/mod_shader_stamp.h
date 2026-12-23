@@ -7,13 +7,26 @@
  * absent is still absent. The stamp text is
  *
  *     <key>
- *     deps <n>
- *     <sha256 hex> <path>      one per file read
- *     - <path>                 one per path probed absent
+ *     files <n>
+ *     <sha256 hex> <name>      one per file read
+ *     - <name>                 one per path probed absent
  *
  * so an edit to any include, in the SDK or beside the shader, in any
- * directory, invalidates exactly the modules that read it. A stamp
- * without the deps line (written before it existed) is never current.
+ * directory, invalidates exactly the modules that read it.
+ *
+ * A name is `<sdk>/...` for a path under the SDK root, `<mod>/...` for one
+ * under the mod's directory (the tags are written literally), and the path
+ * itself for one under neither. A check puts the current SDK root and the
+ * directory the stamp lies in for the tags, so it probes the paths a
+ * compile now would probe: a mod directory copied into another
+ * installation, or read by two, is checked against the SDK of the one
+ * that runs, and an SDK or a mod that moved with its content unchanged
+ * keeps its cache. What follows the tag is kept as the compile spelled it,
+ * `..` included, since the same text resolves the include after a move.
+ *
+ * A stamp whose second line is not `files <n>` is never current. The older
+ * form, `deps <n>` over absolute paths, names the files of the installation
+ * that wrote it; a reader of that form refuses this one the same way.
  *
  * The interface hash a prebuilt `<path>.spv.ihash` sidecar must hold covers
  * every `.glsl` staged under `<sdk>/shaders`, since a prebuilt module's
@@ -42,24 +55,26 @@ int openpete_mod_shader_list_dir_sorted(const char* dir, const char* exts, char 
 
 /** @brief Write a compile's stamp: the build key and the files its include resolution probed, each with its current content hash.
  *
- * @param stamp_path The stamp file, written atomically.
+ * @param stamp_path The stamp file, `<mod>/.build/shaders/<name>.hash`, written atomically; `<mod>` is the root of the `<mod>` names.
  * @param key The build key, 64 hex characters.
+ * @param sdk_dir The SDK root the compile resolved includes in; empty names no file `<sdk>`.
  * @param deps The probed files; NULL for a compile that read none.
  * @return 0, or -1 when the list overflowed, a recorded file no longer reads, or the write fails (no stamp is left then). */
-int openpete_mod_shader_stamp_write(const char* stamp_path, const char* key,
+int openpete_mod_shader_stamp_write(const char* stamp_path, const char* key, const char* sdk_dir,
                                     const openpete_mod_glsl_deps_t* deps);
 
 /** @brief Report whether a stamp names a build key and every file it records is unchanged.
  *
  * @param stamp_path The stamp file.
  * @param key The build key.
- * @return 1 when current, 0 otherwise (missing, another key, no deps line, a file changed, read or appeared). */
-int openpete_mod_shader_stamp_current(const char* stamp_path, const char* key);
+ * @param sdk_dir The current SDK root, put for `<sdk>`.
+ * @return 1 when current, 0 otherwise (missing, another key, another form, a file changed, went away or appeared). */
+int openpete_mod_shader_stamp_current(const char* stamp_path, const char* key, const char* sdk_dir);
 
 /** @brief A dependency lookup openpete_mod_shader_stamp_current uses in place of reading the file (openpete_mod_shader_stamp_dep_hook).
  *
  * @param ud The hook's user data.
- * @param path The dependency path as the stamp records it.
+ * @param path The dependency's path, its root put in.
  * @param hex Receives the content's SHA-256 hex digest when the file reads.
  * @return 1 when the file reads (hex filled), 0 when it does not. */
 typedef int (*openpete_mod_shader_dep_fn)(void* ud, const char* path, char hex[65]);
@@ -82,11 +97,23 @@ int openpete_mod_shader_file_hex(const char* path, char hex[65]);
 /** @brief Call a function with the path of every dependency line of a stamp, in file order, without checking any file.
  *
  * @param stamp_path The stamp file.
- * @param fn Called once per dependency path.
+ * @param sdk_dir The current SDK root, put for `<sdk>`.
+ * @param fn Called once per dependency path, its root put in.
  * @param ud Passed to @p fn.
- * @return The number of dependency lines, or -1 when the stamp does not read. */
-int openpete_mod_shader_stamp_each_dep(const char* stamp_path, void (*fn)(void* ud, const char* path),
-                                       void* ud);
+ * @return The number of dependency lines, or -1 when the stamp does not read or has another form. */
+int openpete_mod_shader_stamp_each_dep(const char* stamp_path, const char* sdk_dir,
+                                       void (*fn)(void* ud, const char* path), void* ud);
+
+/** @brief Call a function with the path of every file a stamp's text says the compile read; paths probed absent are skipped.
+ *
+ * @param text The stamp's text, NUL-terminated.
+ * @param stamp_path The path the text was read from.
+ * @param sdk_dir The current SDK root, put for `<sdk>`.
+ * @param fn Called once per file read, its root put in.
+ * @param ud Passed to @p fn.
+ * @return The number of calls, or -1 when the text has another form. */
+int openpete_mod_shader_stamp_text_each_read(const char* text, const char* stamp_path, const char* sdk_dir,
+                                             void (*fn)(void* ud, const char* path), void* ud);
 
 /** @brief Hash the shader interface a prebuilt module must match: the mod API version and every `.glsl` under `<sdk_dir>/shaders`, name and content, in strcmp order.
  *

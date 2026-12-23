@@ -8,8 +8,17 @@
  * is current; an edit to each included file (the nested SDK one, the local
  * one, the subdirectory one) makes it stale and restoring the bytes makes it
  * current again; a file appearing in the SDK under a mod-local include's
- * name makes it stale; another key and a stamp without the deps line are
+ * name makes it stale; another key and a stamp without the files line are
  * never current.
+ *
+ * Installations: two shaders behind a stamp check and a compile, as the
+ * engine runs them, counted by which compiled. A mod directory copied into,
+ * or shared with, an installation whose SDK differs in one header compiles
+ * exactly the shader that reads it, and an SDK or a mod directory that moved
+ * unchanged compiles nothing; the files checked are those of the SDK and the
+ * mod in use, for reads and for absent probes, through `..` and through a
+ * linked SDK directory. A stamp in the older absolute form is rebuilt once.
+ * A warm check opens the stamp and each file it lists, once.
  *
  * Staged SDK (argv[1]) and a shipped material shader (argv[2]): the
  * shader's terrain profile compiled against a copy of the SDK records
@@ -91,7 +100,7 @@ static int compile_stamp(const char* src_path, const char* sdk, const char* prea
     free(src);
     free(words);
     if (n == 0) { fprintf(stderr, "compile of %s failed, see %s\n", src_path, log); return -1; }
-    return openpete_mod_shader_stamp_write(stamp, key, deps);
+    return openpete_mod_shader_stamp_write(stamp, key, sdk, deps);
 }
 
 /** @brief Report whether a dependency list holds a path ending in a name with the given presence.
@@ -111,18 +120,19 @@ static int has_dep(const openpete_mod_glsl_deps_t* d, const char* tail, int pres
 /** @brief An edit to one file makes the stamp stale; restoring the bytes makes it current again.
  * @param stamp The stamp.
  * @param key Its key.
+ * @param sdk The SDK root.
  * @param path The file edited.
  * @param what The check's name. */
-static void edit_restore(const char* stamp, const char* key, const char* path, const char* what) {
+static void edit_restore(const char* stamp, const char* key, const char* sdk, const char* path, const char* what) {
     char* orig = slurp(path);
     append(path, "\n// edited\n");
     char msg[256];
     snprintf(msg, sizeof msg, "edit to %s makes the stamp stale", what);
-    check(!openpete_mod_shader_stamp_current(stamp, key), msg);
+    check(!openpete_mod_shader_stamp_current(stamp, key, sdk), msg);
     put(path, orig);
     free(orig);
     snprintf(msg, sizeof msg, "restoring %s makes it current again", what);
-    check(openpete_mod_shader_stamp_current(stamp, key), msg);
+    check(openpete_mod_shader_stamp_current(stamp, key, sdk), msg);
 }
 
 /** @brief Copy every regular file of one directory into another (existing) one.
@@ -178,24 +188,257 @@ static void synthetic(const char* root) {
           "mod-local include recorded with its absent SDK probe");
     check(has_dep(deps, "/mod/shaders/lib/sub.glsl", 1), "subdirectory include recorded");
     free(deps);
-    check(openpete_mod_shader_stamp_current(stamp, k_key), "stamp current after the compile");
-    check(!openpete_mod_shader_stamp_current(stamp, "ff" "23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+    check(openpete_mod_shader_stamp_current(stamp, k_key, sdk), "stamp current after the compile");
+    check(!openpete_mod_shader_stamp_current(stamp, "ff" "23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", sdk),
           "another key is not current");
     snprintf(p, sizeof p, "%s/sdk/shaders/inner.glsl", root);
-    edit_restore(stamp, k_key, p, "the nested SDK include");
+    edit_restore(stamp, k_key, sdk, p, "the nested SDK include");
     snprintf(p, sizeof p, "%s/mod/shaders/local.glsl", root);
-    edit_restore(stamp, k_key, p, "the mod-local include");
+    edit_restore(stamp, k_key, sdk, p, "the mod-local include");
     snprintf(p, sizeof p, "%s/mod/shaders/lib/sub.glsl", root);
-    edit_restore(stamp, k_key, p, "the subdirectory include");
+    edit_restore(stamp, k_key, sdk, p, "the subdirectory include");
     snprintf(p, sizeof p, "%s/sdk/shaders/local.glsl", root);
     put(p, "vec4 local(vec4 c) { return c; }\n");
-    check(!openpete_mod_shader_stamp_current(stamp, k_key), "an SDK file shadowing a local include makes it stale");
+    check(!openpete_mod_shader_stamp_current(stamp, k_key, sdk), "an SDK file shadowing a local include makes it stale");
     unlink(p);
-    check(openpete_mod_shader_stamp_current(stamp, k_key), "removing the shadow makes it current again");
+    check(openpete_mod_shader_stamp_current(stamp, k_key, sdk), "removing the shadow makes it current again");
     char old[200];
     snprintf(old, sizeof old, "%s\n", k_key);
     put(stamp, old);
-    check(!openpete_mod_shader_stamp_current(stamp, k_key), "a stamp without the deps line is not current");
+    check(!openpete_mod_shader_stamp_current(stamp, k_key, sdk), "a stamp without the files line is not current");
+}
+
+/** @brief Create an SDK of three headers under a directory: outer.glsl including inner.glsl, and other.glsl.
+ * @param dir The SDK root to create.
+ * @param inner The body of inner.glsl. */
+static void make_sdk(const char* dir, const char* inner) {
+    char p[1100];
+    mkdir(dir, 0755);
+    snprintf(p, sizeof p, "%.900s/shaders", dir); mkdir(p, 0755);
+    snprintf(p, sizeof p, "%.900s/shaders/outer.glsl", dir);
+    put(p, "#include \"inner.glsl\"\nvec4 outer(vec4 c) { return inner(c); }\n");
+    snprintf(p, sizeof p, "%.900s/shaders/inner.glsl", dir);
+    put(p, inner);
+    snprintf(p, sizeof p, "%.900s/shaders/other.glsl", dir);
+    put(p, "vec4 other(vec4 c) { return c * 0.75; }\n");
+}
+
+/** @brief Create a mod of two shaders under a directory: x.frag reads outer.glsl, its own local.glsl and ../shared.glsl, y.frag reads other.glsl.
+ * @param dir The mod directory to create. */
+static void make_mod(const char* dir) {
+    static const char k_head[] = "#version 450\n#extension GL_GOOGLE_include_directive : require\n"
+                                 "layout(location = 0) out vec4 o;\n";
+    char p[1100], src[600];
+    mkdir(dir, 0755);
+    snprintf(p, sizeof p, "%.900s/shaders", dir); mkdir(p, 0755);
+    snprintf(p, sizeof p, "%.900s/.build", dir); mkdir(p, 0755);
+    snprintf(p, sizeof p, "%.900s/.build/shaders", dir); mkdir(p, 0755);
+    snprintf(p, sizeof p, "%.900s/shaders/local.glsl", dir);
+    put(p, "vec4 local(vec4 c) { return c + 0.25; }\n");
+    snprintf(p, sizeof p, "%.900s/shared.glsl", dir);
+    put(p, "vec4 shared_(vec4 c) { return c - 0.5; }\n");
+    snprintf(p, sizeof p, "%.900s/shaders/x.frag", dir);
+    snprintf(src, sizeof src, "%s#include \"outer.glsl\"\n#include \"local.glsl\"\n#include \"../shared.glsl\"\n"
+             "void main() { o = shared_(local(outer(vec4(1.0)))); }\n", k_head);
+    put(p, src);
+    snprintf(p, sizeof p, "%.900s/shaders/y.frag", dir);
+    snprintf(src, sizeof src, "%s#include \"other.glsl\"\nvoid main() { o = other(vec4(1.0)); }\n", k_head);
+    put(p, src);
+}
+
+#define SH_X 1
+#define SH_Y 2
+
+/** @brief Boot a mod against an SDK as the engine does: each shader whose stamp is not current compiles and is stamped.
+ * @param mod The mod directory.
+ * @param sdk The SDK root.
+ * @return The SH_* mask of the shaders compiled, -1 when a compile fails. */
+static int boot(const char* mod, const char* sdk) {
+    static const char* const k_name[2] = { "x", "y" };
+    openpete_mod_glsl_deps_t* deps = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *deps);
+    int compiled = 0;
+    for (int i = 0; i < 2 && compiled >= 0; i++) {
+        char src[1000], stamp[1000];
+        snprintf(src, sizeof src, "%.900s/shaders/%s.frag", mod, k_name[i]);
+        snprintf(stamp, sizeof stamp, "%.900s/.build/shaders/shaders_%s.frag.hash", mod, k_name[i]);
+        if (openpete_mod_shader_stamp_current(stamp, k_key, sdk)) continue;
+        compiled = compile_stamp(src, sdk, NULL, stamp, k_key, deps) == 0 ? compiled | 1 << i : -1;
+    }
+    free(deps);
+    return compiled;
+}
+
+/** @brief Check which shaders a boot compiles.
+ * @param mod The mod directory.
+ * @param sdk The SDK root.
+ * @param want The SH_* mask expected.
+ * @param what The check's name. */
+static void boot_check(const char* mod, const char* sdk, int want, const char* what) {
+    const int got = boot(mod, sdk);
+    char msg[300];
+    snprintf(msg, sizeof msg, "%s (compiled mask %d, expected %d)", what, got, want);
+    check(got == want, msg);
+}
+
+/** @brief Copy a directory tree with cp -r.
+ * @param from The directory.
+ * @param to The copy, not existing yet. */
+static void copy_tree(const char* from, const char* to) {
+    char cmd[1300];
+    snprintf(cmd, sizeof cmd, "cp -r -- '%.600s' '%.600s'", from, to);
+    if (system(cmd) != 0) { fprintf(stderr, "failed: %s\n", cmd); exit(1); }
+}
+
+/** @brief Rename a path; exits on failure.
+ * @param from The path.
+ * @param to Its new name. */
+static void move(const char* from, const char* to) {
+    if (rename(from, to) != 0) { perror(from); exit(1); }
+}
+
+static int s_reads;
+
+/** @brief Count one file read and leave it to the file (an openpete_mod_glsl_read_hook_fn).
+ * @param path Unused.
+ * @param len_out Unused.
+ * @return NULL. */
+static char* count_read(const char* path, size_t* len_out) {
+    (void)path;
+    (void)len_out;
+    s_reads++;
+    return NULL;
+}
+
+static const char k_inner_a[] = "vec4 inner(vec4 c) { return c * 0.5; }\n";
+static const char k_inner_b[] = "vec4 inner(vec4 c) { return c * 0.25; }\n";
+
+/** @brief The checks of a mod cache across installations: copied, shared, and moved.
+ * @param root A fresh temporary directory. */
+static void installations(const char* root) {
+    char sdk_a[600], sdk_b[600], sdk_c[600], mod[600], mod2[600], mod3[600], p[1100];
+    snprintf(sdk_a, sizeof sdk_a, "%.500s/inst-a-sdk", root);
+    snprintf(sdk_b, sizeof sdk_b, "%.500s/inst-b-sdk", root);
+    snprintf(sdk_c, sizeof sdk_c, "%.500s/inst-c-sdk", root);
+    snprintf(mod, sizeof mod, "%.500s/m", root);
+    snprintf(mod2, sizeof mod2, "%.500s/m-copied", root);
+    snprintf(mod3, sizeof mod3, "%.500s/m-moved", root);
+    make_sdk(sdk_a, k_inner_a);
+    make_sdk(sdk_b, k_inner_b);
+    make_mod(mod);
+    boot_check(mod, sdk_a, SH_X | SH_Y, "a cold cache compiles both shaders");
+    s_reads = 0;
+    openpete_mod_glsl_read_hook_set(count_read);
+    boot_check(mod, sdk_a, 0, "a warm cache compiles none");
+    openpete_mod_glsl_read_hook_set(NULL);
+    /* x: outer, inner, two absent SDK probes, local, shared; y: other. */
+    check(s_reads == 2 + 6 + 1, "a warm check opens each stamp and each file it lists once");
+
+    copy_tree(mod, mod2);
+    boot_check(mod2, sdk_b, SH_X, "a mod copied beside a differing SDK compiles the shader that reads the header");
+    boot_check(mod2, sdk_b, 0, "and none at the next boot");
+    snprintf(p, sizeof p, "%.600s/shaders/local.glsl", mod2);
+    append(p, "// edited\n");
+    boot_check(mod2, sdk_b, SH_X, "an edit to the copied mod's own include compiles its reader");
+    snprintf(p, sizeof p, "%.600s/shaders/local.glsl", mod);
+    append(p, "// edited\n");
+    boot_check(mod2, sdk_b, 0, "an edit in the mod it was copied from compiles nothing");
+    boot_check(mod, sdk_a, SH_X, "but does in that mod itself");
+
+    boot_check(mod, sdk_b, SH_X, "a mod shared with a differing SDK compiles the shader that reads the header");
+    boot_check(mod, sdk_a, SH_X, "and again under the first SDK");
+    make_sdk(sdk_c, k_inner_a);
+    boot_check(mod, sdk_c, 0, "an SDK of equal content elsewhere compiles none");
+
+    snprintf(p, sizeof p, "%.600s/shaders/local.glsl", sdk_a);
+    put(p, "vec4 local(vec4 c) { return c; }\n");
+    boot_check(mod, sdk_c, 0, "a file appearing in another SDK compiles nothing");
+    unlink(p);
+    snprintf(p, sizeof p, "%.600s/shaders/local.glsl", sdk_c);
+    put(p, "vec4 local(vec4 c) { return c; }\n");
+    boot_check(mod, sdk_c, SH_X, "a file appearing in the SDK in use compiles its prober");
+    unlink(p);
+    boot_check(mod, sdk_c, SH_X, "and so does its removal");
+
+    snprintf(p, sizeof p, "%.500s/inst-moved-sdk", root);
+    move(sdk_c, p);
+    boot_check(mod, p, 0, "an SDK moved with its content compiles none");
+    move(p, sdk_c);
+    snprintf(p, sizeof p, "%.500s/inst-linked-sdk", root);
+    if (symlink(sdk_c, p) != 0) { perror(p); exit(1); }
+    boot_check(mod, p, 0, "an SDK reached through a link compiles none");
+
+    move(mod, mod3);
+    boot_check(mod3, sdk_c, 0, "a mod moved with its cache compiles none");
+    snprintf(p, sizeof p, "%.600s/shared.glsl", mod3);
+    append(p, "// edited\n");
+    boot_check(mod3, sdk_c, SH_X, "an edit to an include through .. compiles its reader after the move");
+    snprintf(p, sizeof p, "%.600s/shaders/other.glsl", sdk_c);
+    append(p, "// edited\n");
+    boot_check(mod3, sdk_c, SH_Y, "an edit to the other SDK header compiles the other shader alone");
+}
+
+/** @brief A stamp in the older form, `deps <n>` over absolute paths that all hold, is rebuilt once, and the new form's second line does not read as the older one.
+ * @param root A fresh temporary directory. */
+static void old_form(const char* root) {
+    char sdk[600], mod[600], other[1000], stamp[1000], text[1400], hex[65];
+    snprintf(sdk, sizeof sdk, "%.500s/old-sdk", root);
+    snprintf(mod, sizeof mod, "%.500s/old-mod", root);
+    make_sdk(sdk, k_inner_a);
+    make_mod(mod);
+    (void)boot(mod, sdk);
+    snprintf(other, sizeof other, "%.600s/shaders/other.glsl", sdk);
+    snprintf(stamp, sizeof stamp, "%.600s/.build/shaders/shaders_y.frag.hash", mod);
+    check(openpete_mod_shader_file_hex(other, hex) == 0, "the old stamp's file hashes");
+    snprintf(text, sizeof text, "%s\ndeps 1\n%s %s\n", k_key, hex, other);
+    put(stamp, text);
+    boot_check(mod, sdk, SH_Y, "a stamp in the older form compiles its shader");
+    boot_check(mod, sdk, 0, "and is current after that");
+    char* now = slurp(stamp);
+    const char* second = strchr(now, '\n');
+    int n;
+    check(second && sscanf(second + 1, "deps %d", &n) != 1, "a reader of the older form refuses the new one");
+    free(now);
+}
+
+/* The paths a stamp walk named, one per line. */
+static char s_walk[2000];
+
+/** @brief Append a path to s_walk (a stamp walk callback).
+ * @param ud Unused.
+ * @param path The path. */
+static void walk_add(void* ud, const char* path) {
+    (void)ud;
+    const size_t n = strlen(s_walk);
+    snprintf(s_walk + n, sizeof s_walk - n, "%s\n", path);
+}
+
+/** @brief The names a stamp writes and the paths a walk returns, over Windows spellings: an SDK root with a drive letter and backslashes, a directory whose name starts with the root's, a path under neither root.
+ * @param root A fresh temporary directory. */
+static void names(const char* root) {
+    static const char k_sdk[] = "C:\\Games\\New\\sdk";
+    static const char k_text[] = "k\nfiles 3\n"
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef <sdk>/shaders/a.glsl\n"
+        "- <sdk>/shaders/b.glsl\n"
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef <mod>/shaders/../b.glsl\n";
+    static const char k_win_stamp[] = "D:\\mods/m/.build/shaders/x.hash";
+    char stamp[700];
+    snprintf(stamp, sizeof stamp, "%.600s/names.hash", root);
+    openpete_mod_glsl_deps_t* d = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *d);
+    d->n = 3;   /* all absent */
+    snprintf(d->path[0], sizeof d->path[0], "%s/shaders/a.glsl", k_sdk);
+    snprintf(d->path[1], sizeof d->path[1], "%s2/shaders/a.glsl", k_sdk);
+    snprintf(d->path[2], sizeof d->path[2], "D:\\lib/b.glsl");
+    check(openpete_mod_shader_stamp_write(stamp, "k", k_sdk, d) == 0, "a stamp of three absent paths writes");
+    free(d);
+    char* t = slurp(stamp);
+    check(!strcmp(t, "k\nfiles 3\n- <sdk>/shaders/a.glsl\n- C:\\Games\\New\\sdk2/shaders/a.glsl\n- D:\\lib/b.glsl\n"),
+          "only a path under the SDK root is named from it");
+    free(t);
+    check(openpete_mod_shader_stamp_current(stamp, "k", k_sdk), "and the stamp is current");
+    s_walk[0] = '\0';
+    check(openpete_mod_shader_stamp_text_each_read(k_text, k_win_stamp, k_sdk, walk_add, NULL) == 2 &&
+          !strcmp(s_walk, "C:\\Games\\New\\sdk/shaders/a.glsl\nD:\\mods/m/shaders/../b.glsl\n"),
+          "a walk of the files read puts the current roots in and skips absent paths");
 }
 
 /** @brief The staged SDK's checks: psx_hq_fog.glsl reaches a material shader's terrain profile and every staged file keys the interface hash.
@@ -219,7 +462,7 @@ static void staged_sdk(const char* root, const char* staged, const char* materia
     check(!deps->overflow, "dependency list did not overflow");
     free(deps);
     snprintf(fog, sizeof fog, "%s/psx_hq_fog.glsl", to);
-    edit_restore(stamp, k_key, fog, "the staged psx_hq_fog.glsl");
+    edit_restore(stamp, k_key, sdk, fog, "the staged psx_hq_fog.glsl");
 
     char names[128][128];
     const int n = openpete_mod_shader_list_dir_sorted(to, ".glsl", names, 128);
@@ -251,6 +494,9 @@ int main(int argc, char** argv) {
     char root[] = "/tmp/mod_shader_stamp_test.XXXXXX";
     if (!mkdtemp(root)) { perror("mkdtemp"); return 1; }
     synthetic(root);
+    installations(root);
+    old_form(root);
+    names(root);
     staged_sdk(root, argv[1], argv[2]);
     char cmd[200];
     snprintf(cmd, sizeof cmd, "rm -rf -- '%s'", root);

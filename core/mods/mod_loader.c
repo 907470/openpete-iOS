@@ -7402,7 +7402,7 @@ static void mods_link_prefetch_start(void) {
     int k = 0;
     for (int i = 0; i < n; i++)
         if (atomic_load(&mod_at(i)->enabled)) dirs[k++] = mod_at(i)->dir;
-    openpete_mod_link_prefetch_start(dirs, k);
+    openpete_mod_link_prefetch_start(dirs, k, s_sdk_dir);
     free(dirs);
 }
 

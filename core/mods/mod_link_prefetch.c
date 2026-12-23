@@ -3,6 +3,7 @@
 #include "mod_link_prefetch.h"
 #include "mod_glsl.h"
 #include "mod_prepare.h"
+#include "mod_shader_stamp.h"
 #include "openpete_thread_roles.h"
 
 #include <SDL3/SDL.h>
@@ -30,6 +31,7 @@ typedef struct {
     int       next;     /* the worker's cursor: no entry before it is PF_QUEUED */
     char**    dirs;     /* the mod directories to list */
     int       n_dirs;
+    char*     sdk_dir;  /* the SDK root the stamps' names resolve in */
     int       refs;     /* the publication, the worker's job and each waiting reader */
     int       ended;    /* withdrawn: the worker starts no further read */
     openpete_mod_link_prefetch_stats_t st;
@@ -61,6 +63,7 @@ static void pf_free(pf_table_t* t) {
     }
     for (int i = 0; i < t->n_dirs; i++) free(t->dirs[i]);
     free(t->dirs);
+    free(t->sdk_dir);
     free(t->e);
     free(t);
 }
@@ -127,24 +130,18 @@ static void pf_list_dir(pf_table_t* t, const char* mod_dir) {
     closedir(d);
 }
 
-/** @brief Append each hashed dependency a stamp lists (its `<sha256 hex> <path>` lines) to a table under s_pf_lock.
+/** @brief Append one file a stamp's compile read to a table (an openpete_mod_shader_stamp_text_each_read callback).
  *
- * The stamp's first two lines (the key, `deps <n>`) and its `- <path>`
- * lines, which name files probed absent, list nothing.
- * @param t The table.
- * @param text The stamp's text, NUL-terminated. */
-static void pf_add_deps_locked(pf_table_t* t, const char* text) OP_REQUIRES_CAP(s_pf_lock) {
-    const char* nl = strchr(text, '\n');
-    nl = nl ? strchr(nl + 1, '\n') : NULL;
-    while (nl && nl[1]) {
-        const char* line = nl + 1;
-        nl = strchr(line, '\n');
-        const size_t n = nl ? (size_t)(nl - line) : strlen(line);
-        if (n > 65 && line[64] == ' ' && line[0] != '-') pf_add_locked(t, line + 65, n - 65);
-    }
+ * Takes s_pf_lock for the append.
+ * @param ud The table, held by the worker.
+ * @param path The file, as the resolve's stamp check names it. */
+static void pf_add_dep(void* ud, const char* path) {
+    pf_lock();
+    pf_add_locked((pf_table_t*)ud, path, strlen(path));
+    pf_unlock();
 }
 
-/** @brief Read one PF_READING entry's file on the worker and publish the bytes, or mark it failed; a stamp's dependencies join the table.
+/** @brief Read one PF_READING entry's file on the worker and publish the bytes, or mark it failed; a stamp's dependencies join the table first.
  *
  * An entry dropped while it was read is left PF_GONE and the bytes freed.
  * @param t The table, held by the worker.
@@ -153,13 +150,14 @@ static void pf_add_deps_locked(pf_table_t* t, const char* text) OP_REQUIRES_CAP(
 static void pf_read_one(pf_table_t* t, int i, const char* path) {
     size_t len = 0;
     char* data = openpete_mod_glsl_read_file(path, &len);
+    if (data && pf_ends_with(path, ".hash"))
+        (void)openpete_mod_shader_stamp_text_each_read(data, path, t->sdk_dir, pf_add_dep, t);
     pf_lock();
     pf_ent_t* e = &t->e[i];
     if (e->state == PF_READING && data) {
         *e = (pf_ent_t){ e->path, PF_DONE, data, len };
         t->st.files++;
         t->st.bytes += len;
-        if (pf_ends_with(path, ".hash")) pf_add_deps_locked(t, data);   /* may move t->e */
         data = NULL;
     } else if (e->state == PF_READING) {
         e->state = PF_FAILED;
@@ -236,14 +234,16 @@ static char* pf_read_hook(const char* path, size_t* len_out) {
     return data;
 }
 
-void openpete_mod_link_prefetch_start(const char* const* mod_dirs, int n) {
+void openpete_mod_link_prefetch_start(const char* const* mod_dirs, int n, const char* sdk_dir) {
     (void)openpete_mod_link_prefetch_end(NULL);
     if (n <= 0) return;
     if (!s_pf_mx) s_pf_mx = SDL_CreateMutex();
     if (!s_pf_cv) s_pf_cv = SDL_CreateCondition();
     pf_table_t* t = s_pf_mx && s_pf_cv ? (pf_table_t*)calloc(1, sizeof *t) : NULL;
-    if (t) t->dirs = (char**)calloc((size_t)n, sizeof *t->dirs);
-    if (!t || !t->dirs) { free(t); return; }
+    if (!t) return;
+    t->dirs = (char**)calloc((size_t)n, sizeof *t->dirs);
+    t->sdk_dir = strdup(sdk_dir);
+    if (!t->dirs || !t->sdk_dir) { pf_free(t); return; }
     for (int i = 0; i < n; i++)
         if ((t->dirs[t->n_dirs] = strdup(mod_dirs[i])) != NULL) t->n_dirs++;
     t->refs = 2;   /* the publication and the job */

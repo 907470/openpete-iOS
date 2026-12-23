@@ -366,7 +366,7 @@ static size_t cache_load(const char* build_dir, const char* flat, const char* su
     snprintf(spv_path, sizeof spv_path, "%s/%s%s.spv", build_dir, flat, suffix);
     snprintf(stamp_path, sizeof stamp_path, "%s/%s%s.hash", build_dir, flat, suffix);
     MOD_LT_BEGIN(lt);
-    const int current = openpete_mod_shader_stamp_current(stamp_path, key);
+    const int current = openpete_mod_shader_stamp_current(stamp_path, key, openpete_mods_sdk_dir());
     MOD_LT_END(MOD_LT_STAMP, lt);
     if (!current) return 0;
     size_t len = 0;
@@ -546,7 +546,7 @@ static size_t compile_profile(const char* src, int stage,
      * .spv landed whole; a failed .spv write, a lost dependency list or a
      * failed stamp write leaves no stamp and the next boot compiles again. */
     if (!deps || op_atomic_write_file(spv_path, *out_words, n * 4) != 0 ||
-        openpete_mod_shader_stamp_write(stamp_path, key, deps) != 0)
+        openpete_mod_shader_stamp_write(stamp_path, key, openpete_mods_sdk_dir(), deps) != 0)
         remove(stamp_path);
     free(deps);
     OPL_INFO_F("mods", "%s: shader %s%s compiled (%zu words)", id, path,
@@ -1103,12 +1103,12 @@ static int park_collect(prep_park_t* pk, const shader_paths_t* p) {
     park_add_file(pk, p->src_path);
     for (int i = 0; i < MOD_SHADER_PROFILES; i++) {
         snprintf(stamp, sizeof stamp, "%s/%s%s.hash", p->build_dir, p->flat, k_suffix[i]);
-        if (mod[i] && openpete_mod_shader_stamp_each_dep(stamp, park_add_file, pk) < 0) return -1;
+        if (mod[i] && openpete_mod_shader_stamp_each_dep(stamp, openpete_mods_sdk_dir(), park_add_file, pk) < 0) return -1;
     }
     if (pk->oom || shader_compute_key(pk->sh.mod_dir, pk->sh.path, key) != 0) return -1;
     for (int i = 0; i < MOD_SHADER_PROFILES; i++) {
         snprintf(stamp, sizeof stamp, "%s/%s%s.hash", p->build_dir, p->flat, k_suffix[i]);
-        if (mod[i] && !openpete_mod_shader_stamp_current(stamp, key)) return -1;
+        if (mod[i] && !openpete_mod_shader_stamp_current(stamp, key, openpete_mods_sdk_dir())) return -1;
     }
     return 0;
 }
