@@ -14804,15 +14804,17 @@ static void tnbr_adopt(tnbr_state_t* st, int f) {
  * without a word needs no slot, but would read the word of one that shares
  * its keys.
  * @param st The state.
- * @return 0 when no table could be made (no slots, and every face on none), else 1. */
+ * @return 1 when every face with a word has a slot; else no face has one, and the value is
+ *         -1 after an allocation failure, 0 when no table up to 2^20 slots keeps the probe bound. */
 static int tnbr_place(tnbr_state_t* st) {
     uint32_t nw = 0;
+    int rc = 0;
     for (int f = 0; f < st->n; f++) nw += st->f[f].fw != 0u;
     uint32_t ns = 64u;
     while (ns < 2u * nw) ns *= 2u;
     for (; ns <= (1u << 20); ns *= 2u) {
         if (!tnbr_room((void**)&st->slots, &st->slots_cap, ns, 4u * sizeof(uint32_t))
-            || !tnbr_room((void**)&st->own, &st->own_cap, ns, sizeof(uint32_t))) break;
+            || !tnbr_room((void**)&st->own, &st->own_cap, ns, sizeof(uint32_t))) { rc = -1; break; }
         st->ns = ns;
         memset(st->slots, 0, (size_t)ns * 4u * sizeof(uint32_t));
         st->probe = 0;
@@ -14837,7 +14839,7 @@ static int tnbr_place(tnbr_state_t* st) {
     }
     st->placed = st->probe = 0;
     st->ns = 0;
-    return 0;
+    return rc;
 }
 
 /** @brief Give the state's build arrays room for the scene and empty its hashes.
@@ -14915,7 +14917,8 @@ static int tnbr_ring_kept(const tnbr_state_t* st, CPUState* cpu, uint32_t sp, ui
  * @param sectorPtr The scene's sector table.
  * @param nsec Its sector count.
  * @param lqTable The LQ Tiledef table.
- * @return 1 when the state holds slots, else 0 (no table: levels above 1,024 sectors, an allocation failure). */
+ * @return 1 when the state holds slots, 0 when no table can hold the scene (above 1,024 sectors, a sector
+ *         table outside main RAM, the probe bound), -1 after an allocation failure. */
 static int tnbr_state_build(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, uint32_t nsec, uint32_t lqTable) {
     st->n = st->nvx = st->npr = 0;
     st->ns = 0;
@@ -14925,7 +14928,7 @@ static int tnbr_state_build(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr,
     memcpy(st->gen, s_tcgen, sizeof st->gen);
     if (nsec > TNBR_SECTORS || !tnbr_ram_ok(sectorPtr, nsec * 4u)) return 0;
     op_time_t t = tnbr_lap(st, TNBR_PH_NONE, 0);
-    if (!tnbr_reserve(st, cpu, sectorPtr, nsec)) return 0;
+    if (!tnbr_reserve(st, cpu, sectorPtr, nsec)) return -1;
     tnbr_ring_sectors(cpu, sectorPtr, nsec, st->ring);
     for (uint32_t i = 0; i < nsec; i++)
         tnbr_sector(st, cpu, rd(cpu, sectorPtr + i * 4u), lqTable, (int)(st->ring[i >> 5] >> (i & 31u) & 1u));
@@ -14934,9 +14937,9 @@ static int tnbr_state_build(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr,
     t = tnbr_lap(st, TNBR_PH_PAIRS, t);
     tnbr_verdicts(st, NULL);
     t = tnbr_lap(st, TNBR_PH_VERDICTS, t);
-    const int ok = tnbr_place(st);
+    const int rc = tnbr_place(st);
     tnbr_lap(st, TNBR_PH_PLACE, t);
-    return ok;
+    return rc;
 }
 
 /** @brief Bring the face part up to the tiles' content generations: decode the changed tiles again, rebuild the words of the faces on them and of their partners, and rewrite those slots.
@@ -14944,7 +14947,7 @@ static int tnbr_state_build(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr,
  * A face whose word turns nonzero without a slot is placed, and the
  * unplaced faces with its keys join it (tnbr_adopt); when that would fill
  * more than half the slots or pass the probe bound, the caller rebuilds the
- * state.
+ * state. A state kept without slots has none to rewrite and stays as it is.
  * @param st The state.
  * @param cpu The guest CPU state.
  * @param lqTable The LQ Tiledef table.
@@ -14958,7 +14961,7 @@ static int tnbr_state_update(tnbr_state_t* st, CPUState* cpu, uint32_t lqTable) 
         any |= ch[t];
     }
     memcpy(st->gen, s_tcgen, sizeof st->gen);
-    if (!any) return 0;
+    if (!any || st->ns == 0u) return 0;
     uint8_t* mark = st->mark;
     for (int f = 0; f < st->n; f++) mark[f] = ch[st->f[f].tile];
     for (int i = 0; i < st->npr; i++) {
@@ -15146,8 +15149,8 @@ static void tnbr_check(const tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr
  * tiles' content generations are the update's (tnbr_state_update), which
  * falls back to a rebuild when a placed face would overfill the slots. A
  * build that ran out of memory is not kept, so the next call builds again; a
- * scene no table can hold (too many sectors, or a sector table outside main
- * RAM) is kept without one until the signature changes.
+ * scene no table can hold (tnbr_state_build) is kept without one until the
+ * signature changes.
  * @param st The state.
  * @param cpu The guest CPU state.
  * @param sectorPtr The scene's sector table.
@@ -15171,7 +15174,7 @@ static int tnbr_state_sync(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, 
         const int n = tnbr_state_update(st, cpu, lqTable);
         if (n >= 0) return n;
     }
-    st->have = tnbr_state_build(st, cpu, sectorPtr, nsec, lqTable) || !listed;
+    st->have = tnbr_state_build(st, cpu, sectorPtr, nsec, lqTable) >= 0;
     st->sig = sig;
     return -1;
 }
