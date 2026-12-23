@@ -458,12 +458,23 @@ echo "[psx-oracle] gte hash: $TRACE.gte"
 # row, a game without the file, and a golden without a table hold every
 # list at zero. tools/oracle_ratchet.py tightens a table from a run's log.
 RATCHET_FILE="games/$GAME/manifest/oracle_ratchet.toml"
-if [[ "$CLOCK" != "0" || ! -f "$RATCHET_FILE" ]]; then
+# A clock row fails on every event unless its golden is of the earlier
+# reference and the file has a table KEY-clock: the named differences between
+# that reference and the measured console behaviour openpete follows. The row
+# then produces exactly those: an event the table does not list and one it
+# lists and the run does not produce both fail, and each line of the table's
+# `expected` array must be in the run's log.
+CLOCK_KEY=""
+if [[ "$CLOCK" != "0" && "$REFERENCE" == earlier && -f "$RATCHET_FILE" ]] \
+    && grep -qxF "[$(basename "$TRACE" .bin)-clock]" "$RATCHET_FILE"; then
+    CLOCK_KEY="$(basename "$TRACE" .bin)-clock"
+    export OPENPETE_PSXTRACE_RATCHET="$RATCHET_FILE" OPENPETE_PSXTRACE_RATCHET_STRICT=1
+elif [[ "$CLOCK" != "0" || ! -f "$RATCHET_FILE" ]]; then
     export OPENPETE_PSXTRACE_RATCHET=strict
 else
     export OPENPETE_PSXTRACE_RATCHET="$RATCHET_FILE"
 fi
-OPENPETE_PSXTRACE_RATCHET_KEY="$(basename "$TRACE" .bin)"
+OPENPETE_PSXTRACE_RATCHET_KEY="${CLOCK_KEY:-$(basename "$TRACE" .bin)}"
 export OPENPETE_PSXTRACE_RATCHET_KEY
 echo "[psx-oracle] ratchet: $OPENPETE_PSXTRACE_RATCHET [$OPENPETE_PSXTRACE_RATCHET_KEY]"
 
@@ -649,7 +660,7 @@ if [[ "$GTE_ROW" == 1 ]]; then
         [[ "$rc" == 0 ]] && rc=3
     else
         echo "[psx-oracle] $GTE_LINE"
-        if [[ "${OPENPETE_ORACLE_GTE_STRICT:-0}" != 0 && "${GTE_MISM:-0}" != 0 && "$rc" == 0 ]]; then
+        if [[ "${OPENPETE_ORACLE_GTE_STRICT:-0}" != 0 && -z "$CLOCK_KEY" && "${GTE_MISM:-0}" != 0 && "$rc" == 0 ]]; then
             echo "[psx-oracle] gte hash: $GTE_MISM mismatching record(s) under OPENPETE_ORACLE_GTE_STRICT" >&2
             rc=2
         fi
@@ -658,6 +669,28 @@ fi
 
 # The ratchet's summary: every run that finalized prints it; the
 # verifier itself fails an unlisted event.
+if [[ -n "$CLOCK_KEY" ]]; then
+    _named=0
+    while IFS= read -r _want; do
+        [[ -n "$_want" ]] || continue
+        _named=$((_named + 1))
+        if ! grep -qF -- "$_want" "$LOG"; then
+            echo "[psx-oracle] named difference not in this run: $_want" >&2
+            [[ "$rc" == 0 ]] && rc=2
+        fi
+    done < <(python3 - "$RATCHET_FILE" "$CLOCK_KEY" <<'PY'
+import sys
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+with open(sys.argv[1], "rb") as f:
+    print("\n".join(tomllib.load(f)[sys.argv[2]]["expected"]))
+PY
+    )
+    echo "[psx-oracle] clock row: $_named named difference(s) of the reference [$CLOCK_KEY]"
+    [[ "$_named" == 0 && "$rc" == 0 ]] && rc=2
+fi
 RATCHET_LINE=$(grep -o 'psxtrace: ratchet: key=.*' "$LOG" | tail -1 || true)
 if [[ -z "$RATCHET_LINE" ]]; then
     echo "[psx-oracle] ratchet: no summary line" >&2

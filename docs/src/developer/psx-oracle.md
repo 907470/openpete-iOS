@@ -440,7 +440,8 @@ or no register access charged as VACUOUS (exit 3).
 `stock` row and one for every `oracle-*-clock.conf` and
 `oracle-cutscene-*.conf` recipe; the stock row's GTE events, VBL events and gameplay bursts
 (see [Event ratchet](#event-ratchet)) measure the in-tick timing the
-shipped engine leaves unreplayed, and the clock row holds each at zero. Under
+shipped engine leaves unreplayed, and the clock row holds each at zero, but
+for the named differences of the earlier reference (Event ratchet). Under
 `OPENPETE_SCHED_LOG` each delivery (`vblpos`, `vblpos-late`) and each
 libspu match (`spuq`, `spuq-unmatched`) and register access (`spureg`) is
 logged.
@@ -1115,7 +1116,19 @@ The gate passes the file and the table to the verifier
 `core/diag/psxtrace_ratchet.c`), which fails the run at the first event
 the table does not list, naming the class and record. The clock row, a
 game without the file and a golden without a table run with every list
-empty. The summary line is `ratchet: key= armed= gte events= vbl
+empty.
+
+A clock row on a golden of the earlier reference may have a table
+`[<golden>-clock]`. Its entries are differences between that reference and
+console behaviour openpete follows by measurement, each with its cause in a
+comment: the reference starts a voice on the sample after its key-on, so some
+sounds end later on it than on openpete (`provenance.md`). The row must
+produce exactly these: an unlisted event fails, so does a listed one that
+does not occur, and each line of the table's `expected` array, which holds
+the record and both command counts, must be in the run's log. A row on
+`ares` has no such table.
+
+The summary line is `ratchet: key= armed= gte events= vbl
 events= gameplay bursts=; new= stale=`. A listed entry a complete run did
 not produce is stale (`ratchet: stale ... entry`): the row improved and
 the table is due a tighten. A stale entry fails the run only under

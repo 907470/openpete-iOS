@@ -24,40 +24,91 @@
 # each on a host-SPU `spu_voice_table` burst (21 op-count rows, 4 carries
 # folded, 26 hash-only rows). The clock row holds 0.
 
+# accepted: 8804 and 19078: the voice start measured on consoles ends a sound earlier than
+# the reference does, and the read falls in between.
 [psxtrace-demo-20k]
 gte = [
     1830, 2981, 2983, 2984, 2985, 2986, 2987, 2988,
     2989, 2991, 2992, 2993, 2997, 3459, 3525, 5137,
-    8321, 8788, 8790, 8791, 8792, 8793, 8794, 10505,
-    12104, 13255, 13257, 13258, 13259, 13260, 13261, 13262,
-    13263, 13265, 13266, 13267, 13271, 13733, 13799, 15411,
-    18595, 19062, 19064, 19065, 19066, 19067, 19068,
+    8321, 8788, 8790, 8791, 8792, 8793, 8794, 8804,
+    10505, 12104, 13255, 13257, 13258, 13259, 13260, 13261,
+    13262, 13263, 13265, 13266, 13267, 13271, 13733, 13799,
+    15411, 18595, 19062, 19064, 19065, 19066, 19067, 19068,
+    19078,
 ]
 vbl = []
 gameplay_bursts = []
 
 # accepted: the stock row's 47 GTE events, at the same records.
+# accepted: 8804, 10014 and 19078: the voice start measured on consoles ends a sound earlier than
+# the reference does, and the read falls in between.
 [psxtrace-demo-20k-card]
 gte = [
     1830, 2981, 2983, 2984, 2985, 2986, 2987, 2988,
     2989, 2991, 2992, 2993, 2997, 3459, 3525, 5137,
-    8321, 8788, 8790, 8791, 8792, 8793, 8794, 10505,
-    12104, 13255, 13257, 13258, 13259, 13260, 13261, 13262,
-    13263, 13265, 13266, 13267, 13271, 13733, 13799, 15411,
-    18595, 19062, 19064, 19065, 19066, 19067, 19068,
+    8321, 8788, 8790, 8791, 8792, 8793, 8794, 8804,
+    10014, 10505, 12104, 13255, 13257, 13258, 13259, 13260,
+    13261, 13262, 13263, 13265, 13266, 13267, 13271, 13733,
+    13799, 15411, 18595, 19062, 19064, 19065, 19066, 19067,
+    19068, 19078,
 ]
 vbl = []
 gameplay_bursts = []
 
 # accepted: the stock row's 47 GTE events, at the same records.
+# accepted: 8804, 10014 and 19078: the voice start measured on consoles ends a sound earlier than
+# the reference does, and the read falls in between.
 [psxtrace-demo-20k-card-with-save]
 gte = [
     1830, 2981, 2983, 2984, 2985, 2986, 2987, 2988,
     2989, 2991, 2992, 2993, 2997, 3459, 3525, 5137,
-    8321, 8788, 8790, 8791, 8792, 8793, 8794, 10505,
-    12104, 13255, 13257, 13258, 13259, 13260, 13261, 13262,
-    13263, 13265, 13266, 13267, 13271, 13733, 13799, 15411,
-    18595, 19062, 19064, 19065, 19066, 19067, 19068,
+    8321, 8788, 8790, 8791, 8792, 8793, 8794, 8804,
+    10014, 10505, 12104, 13255, 13257, 13258, 13259, 13260,
+    13261, 13262, 13263, 13265, 13266, 13267, 13271, 13733,
+    13799, 15411, 18595, 19062, 19064, 19065, 19066, 19067,
+    19068, 19078,
 ]
 vbl = []
 gameplay_bursts = []
+
+# The clock row's named differences. The reference that made this golden starts
+# a voice on the sample after its key-on, at the sound's first sample; consoles
+# service it on a two-sample grid, keep it silent for three samples and start
+# it at source sample 3, and openpete follows them (docs/src/developer/
+# provenance.md). A sound at a low pitch then ends some samples earlier than in
+# the reference, and where the game reads its status in between, the reference
+# still has it on. Each entry gives the sound's pitch, how many samples before
+# the read openpete ended it, and how many after that the reference's rule does.
+[psxtrace-demo-20k-clock]
+# 2993: pitch 2ECh, 8 before, 13 after; two GTE commands fewer.
+# 3525: pitch 400h, 2 before, 9 after; two GTE commands fewer.
+# 8788: pitch 3B7h, 0 before, 10 after; two GTE commands fewer.
+# 13267: pitch 2ECh, 9 before, 14 after; two GTE commands fewer.
+# 13799: pitch 400h, 3 before, 9 after; two GTE commands fewer.
+# 19062: pitch 3B7h, 0 before, 10 after; two GTE commands fewer.
+# 8790 to 8794 and 19064 to 19068 follow 8788 and 19062 with equal counts, as
+# they do on the stock row.
+gte = [
+    2993, 3525, 8788, 8790, 8791, 8792, 8793, 8794,
+    13267, 13799, 19062, 19064, 19065, 19066, 19067, 19068,
+]
+vbl = []
+gameplay_bursts = []
+expected = [
+    "gte event: record 2993 ops ref=6056 op=6054",
+    "gte event: record 3525 ops ref=6668 op=6666",
+    "gte event: record 8788 ops ref=10940 op=10938",
+    "gte event: record 13267 ops ref=6056 op=6054",
+    "gte event: record 13799 ops ref=6668 op=6666",
+    "gte event: record 19062 ops ref=10940 op=10938",
+    "gte event: record 8790 ops ref=10250 op=10250",
+    "gte event: record 8791 ops ref=10638 op=10638",
+    "gte event: record 8792 ops ref=9944 op=9944",
+    "gte event: record 8793 ops ref=9223 op=9223",
+    "gte event: record 8794 ops ref=9342 op=9342",
+    "gte event: record 19064 ops ref=10250 op=10250",
+    "gte event: record 19065 ops ref=10638 op=10638",
+    "gte event: record 19066 ops ref=9944 op=9944",
+    "gte event: record 19067 ops ref=9223 op=9223",
+    "gte event: record 19068 ops ref=9342 op=9342",
+]

@@ -57,3 +57,18 @@ gameplay_bursts = [
     "g_DeltaTime@16907", "g_Spu@18429", "g_DeltaTime@19414", "g_Spu@19949",
     "g_Spu@19957", "g_Spu@19989",
 ]
+
+# The clock row's named differences. The reference that made this golden starts
+# a voice on the sample after its key-on, at the sound's first sample; consoles
+# service it on a two-sample grid, keep it silent for three samples and start
+# it at source sample 3, and openpete follows them (docs/src/developer/
+# provenance.md). A sound at a low pitch then ends some samples earlier than in
+# the reference, and where the game reads its status in between, the reference
+# still has it on. Each entry gives the sound's pitch, how many samples before
+# the read openpete ended it, and how many after that the reference's rule does.
+[psxtrace-demo-20k-clock]
+gte = []
+vbl = []
+# 10261: pitch 400h, 6 before, 9 after; the slot is freed one tick early.
+gameplay_bursts = ["g_Spu@10261"]
+expected = ["gameplay burst healed: region=10 (g_Spu) ticks 10261..10262 (len=2)"]

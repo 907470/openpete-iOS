@@ -28,3 +28,36 @@ gte = [
 ]
 vbl = []
 gameplay_bursts = []
+
+# The clock row's named differences. The reference that made this golden starts
+# a voice on the sample after its key-on, at the sound's first sample; consoles
+# service it on a two-sample grid, keep it silent for three samples and start
+# it at source sample 3, and openpete follows them (docs/src/developer/
+# provenance.md). A sound at a low pitch then ends some samples earlier than in
+# the reference, and where the game reads its status in between, the reference
+# still has it on. Each entry gives the sound's pitch, how many samples before
+# the read openpete ended it, and how many after that the reference's rule does.
+[psxtrace-demo-20k-clock]
+# 9788: pitch 41Bh, 6 before, 7 after. 14167: pitch 2B8h, 14 before, 15 after.
+# Two GTE commands fewer on each.
+gte = [9788, 14167]
+vbl = []
+gameplay_bursts = []
+expected = [
+    "gte event: record 9788 ops ref=5613 op=5611",
+    "gte event: record 14167 ops ref=14414 op=14412",
+]
+
+# accepted: 17794: the voice start measured on consoles ends a sound earlier than
+# the reference does, and the read falls in between.
+[psxtrace-demo-20k-card]
+gte = [17794]
+vbl = []
+gameplay_bursts = []
+
+# accepted: 17794: the voice start measured on consoles ends a sound earlier than
+# the reference does, and the read falls in between.
+[psxtrace-demo-20k-card-with-save]
+gte = [17794]
+vbl = []
+gameplay_bursts = []
