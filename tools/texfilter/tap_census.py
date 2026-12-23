@@ -9,7 +9,8 @@ partner bound's. G (filter census): 1 filter ran | taps << 1 (bits 1-3) | 16
 moved by the bound | 32 outside the art after the bound | 64 fell back to
 nearest | 128 an STP-excluded tap. G under --oob (OPENPETE_TERRAIN_TEXCENSUS=3):
 0 in block; else 128 | 64 max side | pixels outside the UV range * 8 (cap 63).
-Engagement: exit 1 when no census pixel is found."""
+Engagement: exit 1 when no census pixel lies on the VRAM path, the only one the
+tallies read."""
 import sys, os, re, collections
 import numpy as np
 from PIL import Image
@@ -83,4 +84,6 @@ else:
     for name, b in (('moved', 16), ('outside_art', 32), ('fell_back', 64), ('stp_excluded', 128)):
         c = sum(v for k, v in G.items() if (k & 1) and (k & b))
         print(f"  G {name}: {c} ({100.0 * c / max(ran, 1):.4f}% of filtered)")
-sys.exit(0 if tot_cen else 1)
+if not vram:
+    print(f"NOT ENGAGED: {tot_cen} census pixels, none on the VRAM path")
+sys.exit(0 if vram else 1)

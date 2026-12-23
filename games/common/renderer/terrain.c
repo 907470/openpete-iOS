@@ -14758,7 +14758,7 @@ static void tnbr_adopt(tnbr_state_t* st, int f) {
  * without a word needs no slot, but would read the word of one that shares
  * its keys.
  * @param st The state.
- * @return 0 when no table could be made (no slots), else 1. */
+ * @return 0 when no table could be made (no slots, and every face on none), else 1. */
 static int tnbr_place(tnbr_state_t* st) {
     uint32_t nw = 0;
     for (int f = 0; f < st->n; f++) nw += st->f[f].fw != 0u;
@@ -14785,6 +14785,11 @@ static int tnbr_place(tnbr_state_t* st) {
         }
         return 1;
     }
+    for (int f = 0; f < st->n; f++) {   /* no face keeps a slot of an array a failed growth freed */
+        st->f[f].slot = TNBR_NO_SLOT;
+        st->f[f].twin = (uint32_t)f;
+    }
+    st->placed = st->probe = 0;
     st->ns = 0;
     return 0;
 }
@@ -15093,7 +15098,10 @@ static void tnbr_check(const tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr
  * sector decoded since the build can bake as the other kind of face than it
  * was keyed as (tnbr_ring_kept), which its lookups would miss. The
  * tiles' content generations are the update's (tnbr_state_update), which
- * falls back to a rebuild when a placed face would overfill the slots.
+ * falls back to a rebuild when a placed face would overfill the slots. A
+ * build that ran out of memory is not kept, so the next call builds again; a
+ * scene no table can hold (too many sectors, or a sector table outside main
+ * RAM) is kept without one until the signature changes.
  * @param st The state.
  * @param cpu The guest CPU state.
  * @param sectorPtr The scene's sector table.
@@ -15104,7 +15112,7 @@ static void tnbr_check(const tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr
  * @return -1 when the state was rebuilt, else the faces whose word the update rebuilt. */
 static int tnbr_state_sync(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, uint32_t nsec, uint32_t lqTable,
                            uint32_t hqTable, uint32_t cnt) OP_REQUIRES_SHARED(sim) {
-    uint64_t sig = ((uint64_t)lqTable << 32 | hqTable) ^ cnt;
+    uint64_t sig = (((uint64_t)lqTable << 32 | hqTable) ^ cnt) * 0x100000001B3ull;
     sig = (sig ^ s_tsc_rewrites) * 0x100000001B3ull;
     const int listed = nsec <= TNBR_SECTORS && tnbr_ram_ok(sectorPtr, nsec * 4u);
     int kept = 1;
@@ -15117,8 +15125,7 @@ static int tnbr_state_sync(tnbr_state_t* st, CPUState* cpu, uint32_t sectorPtr, 
         const int n = tnbr_state_update(st, cpu, lqTable);
         if (n >= 0) return n;
     }
-    (void)tnbr_state_build(st, cpu, sectorPtr, nsec, lqTable);
-    st->have = 1;
+    st->have = tnbr_state_build(st, cpu, sectorPtr, nsec, lqTable) || !listed;
     st->sig = sig;
     return -1;
 }
