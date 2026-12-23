@@ -952,6 +952,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME oracle_callers_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_callers.py)
 
+    # Weakened copies of the gate against those tests; for a change to the
+    # gate, the verdict program or a caller (ctest -L oracle-mutants).
+    add_test(NAME oracle_mutants
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/oracle_mutants.py -j 4)
+    set_tests_properties(oracle_mutants PROPERTIES LABELS "slow;oracle-mutants" TIMEOUT 5400)
+
     # The soak row's reader of stored capture logs: the lead passes under any
     # capture tag, the line the capture script prints today, and every log of
     # a session on this machine.

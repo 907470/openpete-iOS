@@ -13,6 +13,10 @@ golden, each with the values of both sides, under the cause that explains it:
   [vbl]       "REC reference openpete"                  VBLs since the last record
   [bursts]    "REGION FIRST LAST digest"                a burst outside a load
   [regions]   REGION = "count first last digest"        every tolerated region
+  [counts]    NAME = N                                  on a clock row, what of the
+              reference's openpete did not make: accesses_not_made (SPU
+              registers), calls_not_made (libspu calls with the same record,
+              site and arguments)
 
 A digest folds openpete's hash of the region at each differing record. A run
 must produce exactly these rows (tools/oracle_verdict.py), so an entry admits
@@ -26,7 +30,10 @@ LOG is the gate's log of a complete run (OPENPETE_ORACLE_LOG), made with
 PSXTRACE_KEEP_GOING=1 when the list does not hold yet. `rewrite` prints the
 difference first. A row keeps the cause its record had; a new one takes the
 first --assign whose REGEX matches `CLASS ROW`, else it goes under `unnamed`,
-which the gate refuses. Nothing runs this for you: a rewrite is a change to
+which the gate refuses. A cause that was looked for and not found is
+`unknown`, with a sentence that says what is known: the verdict line counts
+those rows, baselines/oracle/unknown-causes.tsv holds each list to its number,
+and `rewrite` raises one only with --more-unknown. Nothing runs this for you: a rewrite is a change to
 review, row by row, and no hash is edited by hand.
 """
 import argparse
@@ -44,7 +51,9 @@ except ModuleNotFoundError:  # pragma: no cover
 
 ROOT = Path(__file__).resolve().parents[1]
 CLASSES = ("gte", "vbl", "bursts")
-UNNAMED = "unnamed"
+UNNAMED = "unnamed"      # not looked at: refused
+UNKNOWN = "unknown"      # looked at and not explained: counted, and the count may only fall
+LIMITS = ROOT / "baselines/oracle/unknown-causes.tsv"
 SIDE = r"\d+/[0-9a-f]{16}/[0-9a-f]{16}"
 FORM = {
     "gte": re.compile(rf"(?P<rec>\d+) {SIDE} {SIDE}"),
@@ -52,6 +61,7 @@ FORM = {
     "bursts": re.compile(r"(?P<region>\S+) (?P<rec>\d+) (?P<last>\d+) [0-9a-f]{16}"),
     "regions": re.compile(r"(?P<count>\d+) (?P<rec>\d+) (?P<last>\d+) [0-9a-f]{16}"),
 }
+COUNTS = ("accesses_not_made", "calls_not_made")
 LOG_WORD = {"gte": "gte", "vbl": "vbl", "bursts": "burst"}
 
 HEADER = """# Every record at which openpete differs from this golden, with the values of
@@ -87,11 +97,14 @@ def read_list(path):
         data = tomllib.loads(Path(path).read_text())
     except (OSError, ValueError) as e:
         raise Malformed(f"{path}: {e}") from e
-    if set(data) - {"measured", "causes", "regions", *CLASSES} or not isinstance(data.get("measured"), dict):
+    if set(data) - {"measured", "causes", "regions", "counts", *CLASSES} or not isinstance(data.get("measured"), dict):
         raise Malformed(f"{path}: unknown or missing table")
     out = {"measured": data["measured"], "causes": data.get("causes", {}), "regions": data.get("regions", {})}
     if set(out["measured"]) != {"golden", "records", "build"}:
         raise Malformed(f"{path}: [measured] holds golden, records and build")
+    out["counts"] = data.get("counts", {})
+    if set(out["counts"]) - set(COUNTS) or any(type(n) is not int or n <= 0 for n in out["counts"].values()):
+        raise Malformed(f"{path}: [counts] holds {' and '.join(COUNTS)}, numbers above 0")
     for region, row in out["regions"].items():
         if not isinstance(row, str) or not FORM["regions"].fullmatch(row):
             raise Malformed(f"{path}: [regions] {region}: {row!r}")
@@ -105,20 +118,69 @@ def read_list(path):
     return out
 
 
+def unknown(listed):
+    """Return how many of a list's rows stand under `unknown`."""
+    return sum(cause == UNKNOWN for cls in CLASSES for cause in listed[cls].values())
+
+
+def read_limits():
+    """Return {list's path in the repository: the most rows it may hold under `unknown`}."""
+    lines = LIMITS.read_text().splitlines() if LIMITS.exists() else []
+    return {p: int(n) for p, n in (line.split("\t") for line in lines if line and not line.startswith("#"))}
+
+
+def keep_limit(path, count, more):
+    """Store COUNT as the limit of the list at PATH; raise Malformed when it is more than before and MORE is not set."""
+    name = str(Path(path).resolve().relative_to(ROOT))
+    limits = read_limits()
+    if count > limits.get(name, 0) and not more:
+        raise Malformed(f"{name}: {count} rows of unknown cause, {limits.get(name, 0)} before; --more-unknown accepts it")
+    limits[name] = count
+    LIMITS.parent.mkdir(parents=True, exist_ok=True)
+    LIMITS.write_text("# rows of unknown cause per list of tolerated differences; tools/oracle_tolerated.py writes it\n"
+                      + "".join(f"{p}\t{n}\n" for p, n in sorted(limits.items()) if n))
+
+
 def unexplained(listed):
     """Return the causes used by a list's rows that have no sentence, `unnamed` always among them."""
     used = {cause for cls in CLASSES for cause in listed[cls].values()}
     return sorted(c for c in used if c == UNNAMED or not str(listed["causes"].get(c, "")).strip())
 
 
+def clock_counts(log):
+    """Return (covered, late, unmatched) of the last clock line in LOG, or None: how the replay of the reference's timing went."""
+    row = re.findall(r"clock: vblpos delivered=\d+ covered=(\d+) late=(\d+) .*? spuq charged=\d+ unmatched=(\d+) ", log)
+    return tuple(map(int, row[-1])) if row else None
+
+
+def read_clock_counts(path):
+    """Return {golden name: (covered, late, unmatched)} of a clock-counts.tsv; an absent file holds none."""
+    rows = [line.split("\t") for line in Path(path).read_text().splitlines() if line and not line.startswith("#")] if Path(path).exists() else []
+    out = {row[0]: tuple(map(int, row[1:])) for row in rows}
+    if len(out) != len(rows) or any(len(row) != 3 for row in out.values()):
+        raise Malformed(f"{path}: a golden twice, or a row that is not a name and three numbers")
+    return out
+
+
+def store_clock_counts(path, name, counts):
+    """Write COUNTS as the row of golden NAME in PATH."""
+    rows = dict(read_clock_counts(path), **{name: counts})
+    Path(path).write_text("# How a green clock row replays each golden's timing: VBLANKs covered by a wait, VBLANKs late,\n"
+                          "# libspu calls without their row; `tools/oracle_tolerated.py clock LOG FILE NAME` writes it.\n"
+                          + "".join("\t".join(map(str, (n, *row))) + "\n" for n, row in sorted(rows.items())))
+
+
 def read_log(log):
-    """Return the rows of a run's LOG text: {gte, vbl, bursts: [rows], regions: {region: row}}, or raise Malformed."""
+    """Return the rows of a run's LOG text: {gte, vbl, bursts: [rows], regions: {region: row}, counts}, or raise Malformed."""
     out = {}
     for cls, word in LOG_WORD.items():
         out[cls] = re.findall(rf"psxtrace: {word} row: (.*?)(?: NOT LISTED)?$", log, re.M)
         bad = [row for row in out[cls] if not FORM[cls].fullmatch(row)]
         if bad:
             raise Malformed(f"the log's {word} row {bad[0]!r} is malformed")
+    made = re.findall(r" unmade=(\d+) of \d+;.* spureg charged=(\d+) of (\d+)", log)
+    calls, charged, accesses = map(int, made[-1]) if made else (0, 0, 0)
+    out["counts"] = {name: n for name, n in zip(COUNTS, (accesses - charged, calls)) if n}
     out["regions"] = {}
     for region, row in re.findall(r"psxtrace: region row: (\S+) (.*)$", log, re.M):
         if not FORM["regions"].fullmatch(row) or region in out["regions"]:
@@ -142,6 +204,9 @@ def differences(listed, seen, records=None):
             else:
                 out.append(f"{cls}: listed and not in the run: {row}")
         out += [f"{cls}: in the run and not listed: {row}" for row in left]
+    if records is None and listed["counts"] != seen["counts"]:
+        out += [f"counts: {name}: listed {listed['counts'].get(name, 0)}, in the run {seen['counts'].get(name, 0)}"
+                for name in COUNTS if listed["counts"].get(name, 0) != seen["counts"].get(name, 0)]
     for region in sorted(set(listed["regions"]) | set(seen["regions"])):
         want, got = listed["regions"].get(region), seen["regions"].get(region)
         if records is not None and (got is None or (want and within(got, want))):
@@ -199,6 +264,7 @@ def format_list(listed):
             rows = [f"    {quote(row)}," for row, c in listed[cls].items() if c == cause]
             out += [f"{cause} = ["] + rows + ["]"]
     out += ["", "[regions]"] + [f"{quote(region)} = {quote(row)}" for region, row in sorted(listed["regions"].items())]
+    out += ["", "[counts]"] + [f"{k} = {n}" for k, n in listed["counts"].items()]
     return "\n".join(out) + "\n"
 
 
@@ -219,31 +285,39 @@ def complete_run(log):
 def main():
     """Run the command and return the exit code: 0 the same, 1 a difference shown, 2 an unusable input."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("verb", choices=("show", "rewrite"))
+    ap.add_argument("verb", choices=("show", "rewrite", "clock"))
     ap.add_argument("log")
     ap.add_argument("file")
+    ap.add_argument("name", nargs="?", help="with `clock`: the golden's name in the clock-counts.tsv FILE")
     ap.add_argument("--cause", action="append", default=[], metavar="NAME=TEXT", help="the sentence for a cause")
+    ap.add_argument("--more-unknown", action="store_true", help="accept more rows of unknown cause than before")
     ap.add_argument("--assign", action="append", default=[], metavar="REGEX=NAME", help="the cause of new rows that match")
     a = ap.parse_args()
     try:
         log = Path(a.log).read_text(errors="replace")
         golden, records = complete_run(log)
+        if a.verb == "clock":
+            if not a.name or clock_counts(log) is None:
+                raise Malformed("a name and the log of a clock row are needed")
+            store_clock_counts(a.file, a.name, clock_counts(log))
+            return 0
         seen = read_log(log)
-        old = read_list(a.file) if Path(a.file).exists() else dict({c: {} for c in CLASSES}, causes={}, regions={})
+        old = read_list(a.file) if Path(a.file).exists() else dict({c: {} for c in CLASSES}, causes={}, regions={}, counts={})
         found = differences(old, seen)
         print("\n".join(found) or "the run and the list hold the same rows")
         if a.verb == "show":
             return 1 if found else 0
         new = carry_causes(old, seen, [tuple(x.rsplit("=", 1)) for x in a.assign])
         new["causes"] = dict(old["causes"], **dict(x.split("=", 1) for x in a.cause))
-        new["regions"] = seen["regions"]
+        new["regions"], new["counts"] = seen["regions"], seen["counts"]
         new["measured"] = {"golden": golden_digest(golden), "records": records, "build": build_id()}
-    except (OSError, Malformed) as e:
+        keep_limit(a.file, unknown(new), a.more_unknown)
+    except (OSError, ValueError, Malformed) as e:
         print(f"oracle_tolerated: {e}", file=sys.stderr)
         return 2
     Path(a.file).parent.mkdir(parents=True, exist_ok=True)
     Path(a.file).write_text(format_list(new))
-    print(f"oracle_tolerated: wrote {a.file}: " + ", ".join(f"{len(new[c])} {c}" for c in CLASSES) + f", {len(new['regions'])} regions")
+    print(f"oracle_tolerated: wrote {a.file}: " + ", ".join(f"{len(new[c])} {c}" for c in CLASSES) + f", {len(new['regions'])} regions; {unknown(new)} of unknown cause")
     if unexplained(new):
         print("oracle_tolerated: the gate refuses it until these causes are explained: " + " ".join(unexplained(new)))
     return 0

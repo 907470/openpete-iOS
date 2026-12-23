@@ -100,7 +100,7 @@ if want hold-on; then
     hard_why=$(field "$h" 's/.*psxtrace:   hard fail: \([a-z-]*\) at frame=.*/\1/p')
     hard_rec=$(field "$h" 's/.*psxtrace:   hard fail: [a-z-]* at frame=\([0-9]*\) .*/\1/p')
     vbl_new=$(grep -c 'psxtrace: vbl row: .* NOT LISTED' "$h")
-    other_new=$(grep -cE 'psxtrace: ratchet-(gte|burst): record' "$h")
+    other_new=$(grep -cE 'psxtrace: (gte|burst) row: .* NOT LISTED' "$h")
     vd_rec=$(field "$h" 's/.*first vbl-delta mismatch: record \([0-9]*\) .*/\1/p')
     vd_ref=$(field "$h" 's/.*first vbl-delta mismatch: record [0-9]* reference \([0-9]*\) openpete [0-9]*.*/\1/p')
     vd_op=$(field "$h" 's/.*first vbl-delta mismatch: record [0-9]* reference [0-9]* openpete \([0-9]*\).*/\1/p')

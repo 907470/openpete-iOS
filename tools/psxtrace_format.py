@@ -500,6 +500,15 @@ def compare_sidecars(a_trace: str, b_trace: str) -> int:
     return rc
 
 
+def reach(path: str, vbls: int) -> int:
+    """Return how many records of the trace at PATH the reference had made when its VBLANK count passed VBLS; at least 1."""
+    with open(path, "rb") as fp:
+        hdr = read_header(fp)
+        if not hdr.flags & 0x10:
+            raise ValueError(f"{path}: the records carry no VBLANK count")
+        return max(1, sum(1 for rec in read_records(fp, hdr) if rec.pad2 <= vbls))
+
+
 def main_cli(argv: Optional[list] = None) -> int:
     import argparse
     p = argparse.ArgumentParser(description="psxtrace inspector")
@@ -514,6 +523,9 @@ def main_cli(argv: Optional[list] = None) -> int:
     p_gd = sub.add_parser("gtedump-diff", help="first differing op of two .gtedump files")
     p_gd.add_argument("ref")
     p_gd.add_argument("op")
+    p_reach = sub.add_parser("reach", help="records the reference had made at a VBLANK count")
+    p_reach.add_argument("path")
+    p_reach.add_argument("vbls", type=int)
     p_cmp = sub.add_parser("compare", help="first differing record and region of two traces")
     p_cmp.add_argument("a")
     p_cmp.add_argument("b")
@@ -522,6 +534,9 @@ def main_cli(argv: Optional[list] = None) -> int:
     p_sc.add_argument("a", help="trace path of capture A (its sidecars are A.vsync, A.loads, ...)")
     p_sc.add_argument("b")
     args = p.parse_args(argv)
+    if args.cmd == "reach":
+        print(reach(args.path, args.vbls))
+        return 0
     if args.cmd == "compare":
         return compare_traces(args.a, args.b)
     if args.cmd == "sidecar-compare":

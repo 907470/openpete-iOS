@@ -848,6 +848,24 @@ missing, cut or holds an unknown field, a log without the verifier's end
 line (`verifier end: clean`), and a check that does not run are each a FAIL;
 the verdict line states how many checks ran and how many were owed.
 
+What the row owes and what openpete did are compared both ways: a part that
+is owed and never engaged is VACUOUS, one that engaged and is not owed is a
+FAIL. `tests/harness/oracle_rows.tsv` writes down, for each kind of row,
+exactly the checks it owes, and a test walks each kind through the gate.
+
+A run's evidence is its own: its log, its expectation and its verdict lie in a
+directory made for it, and the paths a caller names (`OPENPETE_ORACLE_LOG`,
+`OPENPETE_ORACLE_RESULT`, `OPENPETE_ORACLE_CARD_OUT`) receive copies after the
+verdict. The result names the program and the disc by digest.
+
+A golden is checked before openpete starts. One of `ares` is held to its
+manifest; one of `earlier`, which no script can capture again, to its line in
+`baselines/oracle/earlier-goldens.sha256`, a digest over all of its files, the card it
+boots with and its movie (`tools/oracle_goldens.py`).
+A golden is accepted once: `tools/reference/sidecar_check.py` refuses to write
+a manifest or a pin over a trace or a sidecar that is empty, cut, doubled, out
+of order or at tick 0.
+
 | Code | Verdict | Meaning |
 | --- | --- | --- |
 | 0 | PASS | every record compared, every owed check ran, nothing found |
@@ -864,7 +882,8 @@ checks that ran as JSON.
 
 `--truncate VBLS` asks for a short run: `--truncate 8000` is a roughly
 20-second smoke run of about 4000 ticks, which reaches no level load. Its
-best verdict is TRUNCATED, so it never stands for a full row. A caller for
+best verdict is TRUNCATED, so it never stands for a full row, and it must
+reach the record the reference itself had reached at that VBLANK count. A caller for
 which a short run is the point goes through `scripts/lib/oracle_call.sh
 VBLS ...`, which passes on exit 4 alone: the windowed rows and the mod
 checks.
@@ -880,6 +899,11 @@ the output. `tests/harness/test_oracle_callers.py` names every script that
 starts the gate with the codes it takes for green, and fails for one that
 is not named; it and `test_oracle_verdict.py` walk the faults of
 `oracle_fake.py` through the gate without a game.
+`tests/harness/oracle_mutants.py` weakens the gate in one place at a time and
+requires those tests to notice: every check switched off, every part of the
+expectation forgotten, and a list of weakenings by hand. Run it for a change
+to the gate, the verdict program or a caller (ctest `oracle_mutants`, label
+`oracle-mutants`; minutes, no game).
 
 The ctest name is `psx_oracle_match`, labels `slow;oracle`, timeout 600 s
 (`CMakeLists.txt`). On divergence openpete names the first divergent
@@ -1146,6 +1170,17 @@ A list holds every record that differs, with the values of both sides:
 | `[bursts]` | `REGION FIRST LAST digest` | a `cd_load_transient` burst that opens outside a load span |
 | `[regions]` | `REGION = "count first last digest"` | every tolerated region that differs, load transients included |
 
+`[counts]` holds, on a clock row, `accesses_not_made` and `calls_not_made`: the
+SPU register accesses the reference made and openpete did not, and its libspu
+calls that openpete did not make with the same record, call site and arguments.
+Without the entry both are 0.
+
+`games/<game>/manifest/clock-counts.tsv` holds how a green clock row replays
+each golden's timing: VBLANKs covered by a wait, VBLANKs late, libspu calls
+without a row of the reference's. A full clock row equals its line, and has
+one. `python3 tools/oracle_tolerated.py clock LOG FILE NAME` writes it from a
+run whose change was reviewed.
+
 A digest folds openpete's hash of the region at each differing record. Rows
 stand under the name of their cause, and `[causes]` explains each name.
 `[measured]` names the golden by its digest, its record count, and the build
@@ -1171,6 +1206,12 @@ python3 tools/oracle_tolerated.py rewrite /tmp/s2.log $F    # print it and write
 A row whose place was listed keeps its cause. A new one goes under
 `unnamed`, which the gate refuses, unless `--assign REGEX=NAME` gives it a
 cause; `--cause NAME=TEXT` gives a cause its sentence.
+
+A cause that was looked for and not found is `unknown`, with a sentence that
+says what is known. Such rows pass and are counted in the verdict line.
+`baselines/oracle/unknown-causes.tsv` holds each list to its number of them; a
+higher one takes `--more-unknown`. A row of load windows needs a list, since
+the verifier lets every tolerated region differ freely inside them.
 
 A change of openpete that is meant to alter what a listed record computes
 changes that row's openpete side and fails the gate. Rewrite the list in the

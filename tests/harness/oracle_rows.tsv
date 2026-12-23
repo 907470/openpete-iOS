@@ -1,0 +1,21 @@
+# What each kind of row of the oracle gate owes: the second source beside the
+# gate's own reckoning. test_oracle_callers.py walks each kind through the
+# real gate with a made-up game and requires exactly these checks, so a gate
+# that stops asking for one fails there. Tab-separated:
+#   kind    the row, a key of oracle_fake.ROWS
+#   game    the game whose rules apply
+#   call    what makes the gate run it: environment, then arguments
+#   owed    the checks, in the order of tools/oracle_verdict.py CHECKS
+stock	spyro-1		asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed
+clock	spyro-1	OPENPETE_ORACLE_CLOCK=1	asked golden entry exit records verifier gte tolerated clock schedule regions music antipiracy native-feed
+windows	spyro-1	REFERENCE_CLOCK=1	asked golden entry exit records verifier gte tolerated clock load-windows schedule regions music antipiracy native-feed
+short	spyro-1	--truncate 9	asked golden entry exit records verifier gte tolerated music antipiracy native-feed
+psycross	spyro-1	-- --renderer psycross	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy
+windowed	spyro-1	OPENPETE_ORACLE_WINDOWED=1 OPENPETE_SUBTICK_RAM_GUARD=1	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed windowed ram-guard
+re-extract	spyro-1	OPENPETE_ORACLE_REEXTRACT=1	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed re-extract ram-guard
+runahead	spyro-1	-- --runahead 2	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed runahead
+cache	spyro-1	OPENPETE_TERRAIN_CACHE_FORCE=1	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed terrain-cache
+filled	spyro-2	-- --sector-visibility filled	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed sector-filled
+audit	spyro-1	OPENPETE_IDENT_AUDIT=7	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed ident-audit
+watch	spyro-3		asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed
+card	spyro-2	CARD	asked golden entry exit records verifier gte tolerated schedule regions music antipiracy native-feed card

@@ -150,19 +150,21 @@ def capture_passes(log):
     return found[-1] if found else None
 
 
-# What a run that stops at a divergence says about the stop itself.
-STOPPED = {"exit", "records", "verifier"}
+# The kinds of finding that say no more than that the run stopped at a
+# divergence: the verifier's failure that names its record, and the exit code,
+# the reason and the short count that follow from it.
+STOPPED = {"stopped", "divergence"}
 
 
 def gate_reasons(path, code, stop_allowed):
     """Returns (reasons, vacuous reasons) of the gate's verdict file, for the exit code the gate returned.
 
-    With stop_allowed the findings in STOPPED are left to the caller, which
-    has established where and why the run stopped. A verdict that is missing,
+    With stop_allowed the findings of a kind in STOPPED are left to the
+    caller, which has established where the run stopped. A verdict that is missing,
     malformed, short, or not the exit code's is a reason."""
     try:
         result = json.loads(read(path))
-        verdict, findings = result["verdict"], [(f["level"], f["check"], f["text"]) for f in result["findings"]]
+        verdict, findings = result["verdict"], [(f["level"], f["kind"], f["text"]) for f in result["findings"]]
         if result["exit"] != code or result["owed"] != result["ran"] or not result["ran"]:
             return [f"the gate's verdict file does not match its exit code {code}"], []
     except (ValueError, KeyError, TypeError) as e:

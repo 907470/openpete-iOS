@@ -156,7 +156,7 @@ fi
 [[ -n "$GAME" ]] || { echo "[dist-gate] name the game: --game ID or --all-shipped" >&2; exit 64; }
 CONF="games/$GAME/oracle.conf"
 [[ -f "$CONF" ]] || { echo "[dist-gate] no oracle recipe for $GAME: $CONF" >&2; exit 64; }
-GOLDEN=""; DISC=""; FRAMES=""; RUN_ARGS=(); CONSTANT_REGIONS_REASON=""
+GOLDEN=""; DISC=""; RUN_ARGS=()
 declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
@@ -402,21 +402,7 @@ echo "[dist-gate] full 20k oracle on the dist exe + self-built module..."
 "${APP[@]}" --headless \
       --psxtrace-verify "$TRACE_ABS" \
       --frame-limit 200000 "${RUN_ARGS[@]}" > "$WORK/oracle.log" 2>&1 && oracle_rc=0 || oracle_rc=$?
-# The package runs as a player's does, without the gate's own hooks: no GTE
-# row, no event list, no native feed. The verifier, the record count, the
-# schedule, the regions and the music are held as in the gate, by the same
-# program (tools/oracle_verdict.py).
-_constants="$(for _r in "${!CONSTANT_REGION_REASON[@]}"; do printf '%s\t%s\n' "$_r" "${CONSTANT_REGION_REASON[$_r]}"; done |
-    python3 -c 'import json, sys; print(json.dumps(dict(l.rstrip("\n").split("\t", 1) for l in sys.stdin)))')"
-_schedule=0; [[ -f "$TRACE_ABS.vsync" ]] && _schedule=1
-python3 tools/oracle_verdict.py expect "$WORK/oracle.expect" \
-    game="$GAME" golden="$TRACE_ABS" reference="${REFERENCE:-earlier}" reference_id=- records="${FRAMES:-20000}" \
-    truncate=0 exit_code="$oracle_rc" gte=0 tolerated=- clock=0 load_windows=0 \
-    schedule="$_schedule" windowed=0 ram_guard=0 reextract=0 native_feed=0 terrain_cache=0 sector_filled=0 \
-    runahead=0 scan_watch=0 ident_audit=0 card_left=- card_reference=- \
-    music_rt_cleared_min="${MODE_RT_CLEARED_MIN:--1}" music_rt_clear_max="${READS_RT_CLEAR_MAX:--1}" \
-    constant_regions="$_constants" constant_reason="${CONSTANT_REGIONS_REASON:--}" allowed='[]' \
-  && python3 tools/oracle_verdict.py judge "$WORK/oracle.expect" "$WORK/oracle.log" | sed 's/^/[dist-gate]   /' \
+scripts/lib/oracle_plain.sh "$GAME" "${APP[-1]}" "$TRACE_ABS" "$oracle_rc" "$WORK/oracle.log" \
     || { echo "[dist-gate] FAIL: the oracle's verdict is not PASS" >&2;
          tail -20 "$WORK/oracle.log" >&2; exit 2; }
 

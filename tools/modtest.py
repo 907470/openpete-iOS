@@ -244,16 +244,16 @@ def resolve_game(game: str):
 def oracle_mismatch(mode: str, code: int, result: Path) -> str:
     """Why a short oracle run is not what `mode` expects, or '' when it is.
 
-    "pass" is the gate's exit 4 alone. "fail" is a divergence the verifier
-    found: exit 2 with a finding of the verifier's, not a run that could not
-    be judged or never engaged."""
+    "pass" is the gate's exit 4 alone. "fail" is a divergence from the golden:
+    exit 2 with a hard failure of the verifier's that names a record, not a
+    run that died, could not be judged or never engaged."""
     if mode == "pass":
         return "" if code == 4 else f"oracle exit {code}, expected 4 (no difference in a short run)"
     try:
-        found = {f["check"] for f in json.loads(result.read_text())["findings"]}
+        found = {f["kind"] for f in json.loads(result.read_text())["findings"]}
     except (OSError, ValueError, KeyError) as e:
         return f"oracle exit {code} and no verdict to read ({e})"
-    return "" if code == 2 and "verifier" in found else f"oracle exit {code} without the divergence expected"
+    return "" if code == 2 and "divergence" in found else f"oracle exit {code} without the divergence expected"
 
 
 def run_one(mod_dir: Path, game, verbose: bool, emit,

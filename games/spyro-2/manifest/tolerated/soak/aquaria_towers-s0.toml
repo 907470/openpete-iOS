@@ -1,0 +1,29 @@
+# Every record at which openpete differs from this golden, with the values of
+# both sides. Written by `python3 tools/oracle_tolerated.py rewrite LOG FILE`
+# from a complete run and reviewed as a change; no value is edited by hand.
+# docs/src/developer/psx-oracle.md, "Tolerated differences".
+
+[measured]
+golden = "75c15c6f0ed55951cbc9f2c139a28a449eb75654c583446bc749fea2215563c7"
+records = 1599
+build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
+
+[causes]
+voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample; the sound ends some samples earlier and the game reads its status in between."
+
+[gte]
+voice-start = [
+    "846 8095/f1c2418b1617b39c/ffffffffff7fff7f 8093/ec47d3c3a7c6c050/ffffffffff7fff7f",
+    "1215 5276/87b23ade49773720/ffffffffff7fff7f 5274/e258d1590b341cf9/ffffffffff7fff7f",
+]
+
+[vbl]
+
+[bursts]
+
+[regions]
+"spu_voice_table" = "8 847 1220 5a393474cf1c2c34"
+
+[counts]
+accesses_not_made = 2
+calls_not_made = 4

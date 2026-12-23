@@ -20,6 +20,10 @@ verdict, so no check can lift another's result:
   exit 5  ALTERED    no finding in a run under a declared escape, which changes
                      what is judged; never a full row's result
 
+What the gate asks for and what openpete did are held against each other both
+ways: a part that is owed and did not engage is VACUOUS, and one that engaged
+and is not owed is a FAIL, so a gate that forgets to ask is seen.
+
 A missing, empty or malformed expectation, a field it does not know, a log
 without the verifier's end line, a check that raises and a row whose owed
 checks did not all run are each a FAIL. The verdict line carries the count of
@@ -34,7 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle_tolerated as tolerated  # noqa: E402
 
-SCHEMA = 2
+SCHEMA = 3
 PASS, FAIL, VACUOUS, TRUNCATED, ALTERED = "PASS", "FAIL", "VACUOUS", "TRUNCATED", "ALTERED"
 EXIT = {PASS: 0, FAIL: 2, VACUOUS: 3, TRUNCATED: 4, ALTERED: 5}
 TAG = "[psx-oracle]"
@@ -43,16 +47,20 @@ TAG = "[psx-oracle]"
 FIELDS = {
     "game": (str, "the game slug"),
     "golden": (str, "the golden's path"),
+    "opened": (str, "the path openpete was given for it"),
+    "golden_build": (str, "the id in the golden's header"),
     "reference": (str, "the reference that captured it"),
     "reference_id": (str, "that reference's id"),
     "records": (int, "records the golden holds and a full run consumes"),
     "truncate": (int, "VBLs after which the caller asked the run to stop, 0 for a full run"),
+    "reach": (int, "records the golden's own VBL stamps give for that limit, 0 for a full run"),
     "exit_code": (int, "the game process's exit code"),
     "gte": (bool, "the GTE hash row runs"),
     "tolerated": (str, "the list of tolerated differences: its file, `strict` for none tolerated, `-` when the run was held to no list"),
     "clock": (bool, "the clock row"),
     "load_windows": (bool, "regions may differ only inside the golden's load windows"),
     "schedule": (bool, "the golden carries the reference's schedule"),
+    "clock_counts": (str, "FILE:NAME, the stored numbers of a clock row's replay, `-` on another row"),
     "windowed": (bool, "the windowed row"),
     "ram_guard": (bool, "the sub-tick RAM guard is armed"),
     "reextract": (bool, "the re-extract row"),
@@ -63,12 +71,14 @@ FIELDS = {
     "scan_watch": (bool, "the anti-piracy store watch is armed"),
     "ident_audit": (bool, "OPENPETE_IDENT_AUDIT is set"),
     "card_left": (str, "the card openpete left, `-` for none"),
-    "card_reference": (str, "the card the reference left, `-` for none"),
+    "card_reference": (str, "the card the reference left, `-` when its capture exported none"),
     "music_rt_cleared_min": (int, "least mode_rt_cleared of a full run, -1 when the recipe has none"),
     "music_rt_clear_max": (int, "most reads_rt_clear of a full run, -1 when the recipe has none"),
     "constant_regions": (dict, "regions the recipe declares constant, with their reasons"),
     "constant_reason": (str, "the reason every region may be constant, `-` for none"),
     "allowed": (list, "declared escapes in force"),
+    "binary": (str, "the digest of the program that ran"),
+    "disc": (str, "the digest of the disc it read"),
 }
 
 
@@ -107,8 +117,10 @@ def check_expectation(data):
         # bool is an int to isinstance; the types are compared exactly.
         if type(data[name]) is not kind:
             raise Unreadable(f"expectation: {name} is not a {kind.__name__}")
-    if data["records"] <= 0 or data["truncate"] < 0:
-        raise Unreadable("expectation: records or truncate out of range")
+    if data["records"] <= 0 or data["truncate"] < 0 or data["runahead"] < 0:
+        raise Unreadable("expectation: records, truncate or runahead out of range")
+    if (data["reach"] > 0) != (data["truncate"] > 0) or data["reach"] > data["records"]:
+        raise Unreadable("expectation: reach does not go with truncate")
 
 
 def read_expectation(path):
@@ -126,7 +138,7 @@ class Run:
 
     def __init__(self, want, log):
         """Hold the expectation WANT and the text LOG of the run."""
-        self.want, self.log, self.notes = want, log, []
+        self.want, self.log, self.notes, self.unknown = want, log, [], 0
         self.records = self.number(self.last(r"psxtrace: summary: records=(\d+)"))
         self.compared = self.number(self.last(r"psxtrace: summary: records=\d+ frames_compared=(\d+)"))
         self.left_out = self.fields(self.row(r"psxtrace: summary: "), "not_compared", "skipped")
@@ -160,14 +172,14 @@ class Run:
         self.notes.append(text)
 
 
-def fail(text):
-    """A finding that makes the run a FAIL."""
-    return (FAIL, text)
+def fail(text, kind=""):
+    """A finding that makes the run a FAIL; KIND names it for a caller that must tell findings of one check apart."""
+    return (FAIL, text, kind)
 
 
 def vacuous(text):
     """A finding that makes the run VACUOUS."""
-    return (VACUOUS, text)
+    return (VACUOUS, text, "")
 
 
 def check_entry(run):
@@ -179,16 +191,29 @@ def check_entry(run):
     return []
 
 
+def check_golden(run):
+    """openpete opened the golden the row names, once, with its record count and id."""
+    opened = re.findall(r"psxtrace: opened (.*?): v\d+ frames=(\d+) .*?\bbuild=(\S+)", run.log)
+    if len(opened) != 1:
+        return [fail(f"the run opened {len(opened)} goldens")]
+    path, frames, build = opened[0]
+    want = (run.want["opened"], str(run.want["records"]), run.want["golden_build"])
+    return [] if (path, frames, build) == want else [fail(f"the run opened {path} ({frames} records, build {build}), not {' '.join(want)}")]
+
+
 def check_exit(run):
     """The process ended by itself with code 0, at the trace's end or at the limit asked for."""
     out = []
     code = run.want["exit_code"]
     run.note(f"exit code={code}")
     if code != 0:
-        out.append(fail(f"the run exited with code {code} (reason {run.reason or 'none'})"))
+        # A verifier that stops at a divergence ends the process with 2.
+        stopped = code == 2 and run.reason in ("psxtrace-divergence", "psxtrace-eof")
+        out.append(fail(f"the run exited with code {code} (reason {run.reason or 'none'})", "stopped" if stopped else ""))
     allowed = {"psxtrace-eof"} | ({"frame-limit"} if run.want["truncate"] else set())
     if run.reason not in allowed:
-        out.append(fail(f"the run ended with reason {run.reason or 'none'}, not {' or '.join(sorted(allowed))}"))
+        out.append(fail(f"the run ended with reason {run.reason or 'none'}, not {' or '.join(sorted(allowed))}",
+                        "stopped" if run.reason == "psxtrace-divergence" else ""))
     return out
 
 
@@ -199,7 +224,9 @@ def check_records(run):
         return [fail("no summary line: the verifier did not report")]
     out = []
     if run.records != want and (run.reason == "psxtrace-eof" or not run.want["truncate"]):
-        out.append(fail(f"the run consumed {run.records} of {want} records"))
+        out.append(fail(f"the run consumed {run.records} of {want} records", "stopped" if run.reason == "psxtrace-divergence" else ""))
+    if run.want["truncate"] and run.records < run.want["reach"]:
+        out.append(fail(f"the run consumed {run.records} records in {run.want['truncate']} VBLs; the golden itself reached {run.want['reach']}"))
     if run.records > want:
         out.append(fail(f"the run consumed {run.records} records, the golden holds {want}"))
     if run.compared <= 0:
@@ -209,6 +236,10 @@ def check_records(run):
     return out
 
 
+# The hard failures that name a record at which the run and the golden differ.
+DIVERGENCE = re.compile(r"(?:non-transient|unhealed|outside-load-window|total-only|ratchet-gte|ratchet-vbl|ratchet-burst|vbl-delta) at frame=\d+ ")
+
+
 def check_verifier(run):
     """The verifier reached its end and found nothing."""
     end = run.row(r"psxtrace: verifier end: ")
@@ -216,7 +247,8 @@ def check_verifier(run):
         return [fail("no end line of the verifier")]
     run.note(end.replace("psxtrace: ", "", 1))
     if not re.match(r"psxtrace: verifier end: clean \(hard_failed=0,", end):
-        return [fail("the verifier failed: " + (run.last(r"psxtrace:   hard fail: (.*)") or "no reason given"))]
+        reason = run.last(r"psxtrace:   hard fail: (.*)")
+        return [fail("the verifier failed: " + (reason or "no reason given"), "divergence" if DIVERGENCE.match(reason) else "")]
     return []
 
 
@@ -260,7 +292,8 @@ def check_tolerated(run):
     try:
         seen = tolerated.read_log(run.log)
         if path == "strict":
-            return out + [fail(f"{cls}: a difference on a row that tolerates none: {r}") for cls in tolerated.CLASSES for r in seen[cls][:5]]
+            nothing = {"regions": seen["regions"], "counts": {}, **{cls: {} for cls in tolerated.CLASSES}}
+            return out + [fail(f"a row that tolerates none: {text}") for text in tolerated.differences(nothing, seen, None if run.complete else run.records)[:10]]
         listed = tolerated.read_list(path)
         if listed["measured"]["golden"] != tolerated.golden_digest(run.want["golden"]) or listed["measured"]["records"] != run.want["records"]:
             out.append(fail(f"{path} was measured on another golden"))
@@ -271,29 +304,57 @@ def check_tolerated(run):
         out.append(fail(f"{path}: no cause is given for: " + " ".join(tolerated.unexplained(listed))))
     run.note("tolerated: %s: " % list_name(path) + ", ".join(f"{len(seen[c])} of {len(listed[c])} {c}" for c in tolerated.CLASSES)
              + f", {len(seen['regions'])} of {len(listed['regions'])} regions")
+    run.unknown = tolerated.unknown(listed)
     return out
 
 
+CLOCK_ROW = re.compile(
+    r"clock: vblpos delivered=(\d+) covered=(\d+) late=(\d+) skipped=(\d+) pending=(\d+) of (\d+);"
+    r" spuq charged=(\d+) unmatched=(\d+) unmade=(\d+) of (\d+);.* spureg charged=(\d+) of (\d+)")
+
+
 def check_clock(run):
-    """The reference's VBLANK positions were delivered and its SPU clock charged."""
+    """Every recorded VBLANK position, libspu call and SPU register access of the reference is accounted for.
+
+    A position is delivered, covered by a wait, late or skipped, and none is
+    left at a full run's end; a libspu call is charged or not made. A call or a
+    register access that openpete does not make is a difference of the run's, so
+    its count is a row of the golden's list. How the replay went (covered, late,
+    calls without a row) equals the numbers stored for the golden."""
     row = run.row(r"clock: vblpos delivered=")
-    if not row:
-        return [vacuous("clock replay: no summary line")]
+    m = CLOCK_ROW.match(row)
+    if not m:
+        return [vacuous("clock replay: no summary line, or one that cannot be read")]
     run.note(row)
-    delivered = run.number(run.last(r"vblpos delivered=(\d+)"))
-    calls = run.number(run.last(r"spuq charged=(\d+)"))
-    registers = run.number(run.last(r"spureg charged=(\d+)"))
+    delivered, covered, late, skipped, pending, positions, calls, unmatched, unmade, all_calls, registers, all_registers = map(int, m.groups())
     if min(delivered, calls, registers) <= 0:
         return [vacuous("clock replay: a count is zero")]
-    return []
+    out = []
+    if delivered + covered + late + skipped + pending != positions or registers > all_registers:
+        out.append(fail("clock replay: the counts do not add up"))
+    if not run.complete:
+        return out
+    path, _, name = run.want["clock_counts"].rpartition(":")
+    try:
+        stored = tolerated.read_clock_counts(path).get(name)
+    except (OSError, ValueError, tolerated.Malformed) as e:
+        return out + [fail(f"clock replay: the stored numbers cannot be read: {e}")]
+    if stored != (covered, late, unmatched):
+        out.append(fail(f"clock replay: covered, late, unmatched {(covered, late, unmatched)}, stored for {name}: {stored or 'none'}"))
+    if pending or skipped or calls + unmade != all_calls:
+        out.append(fail(f"clock replay: {pending} positions left over, {skipped} skipped, {all_calls - calls - unmade} libspu calls unaccounted for"))
+    return out
 
 
 def check_load_windows(run):
-    """The golden's load windows were in force, and none is open at a full run's end."""
+    """The golden's load windows were in force, none is open at a full run's end, and a list says what differs in them."""
     row = run.row(r"load windows: \d+ closed")
     if not row:
         return [fail("load windows: no summary line")]
     run.note(row)
+    # Inside a window the verifier lets every tolerated region differ freely.
+    if run.want["tolerated"] == "strict" and "psxtrace: region row: " in run.log:
+        return [fail("load windows: regions differ inside them and no list holds how")]
     if run.number(run.last(r"load windows: (\d+) closed")) == 0:
         return [vacuous("load windows: none closed")]
     if run.complete and "one open at the end" in row:
@@ -302,7 +363,8 @@ def check_load_windows(run):
 
 
 def check_schedule(run):
-    """A golden with a schedule was consumed to its end."""
+    """A golden with a schedule was consumed to its end: every wait, read and seed of the reference, and every
+    hardware access of the game's own code that the golden records."""
     row = run.last(r"psxtrace: schedule: (consumed .*)")
     if not row:
         return [fail("schedule: no consumption summary")]
@@ -310,7 +372,30 @@ def check_schedule(run):
     loop = run.last(r"psxtrace: (loop: .*)")
     if loop:
         run.note(loop)
-    return [fail("schedule: a row was left over or a read is missing")] if "FAILED" in row else []
+    m = re.match(r"consumed (\d+)/(\d+) waited VSync rows, (\d+)/(\d+) reads \(.*?\), (\d+)/(\d+) seeds", row)
+    if not m or "FAILED" in row:
+        return [fail("schedule: it failed, or its summary cannot be read")]
+    left = [f"{m[i + 1]} {what}, {m[i]} consumed" for i, what in ((1, "waits"), (3, "reads"), (5, "seeds")) if m[i] != m[i + 1]]
+    return ([fail("schedule: the reference made " + "; ".join(left))] if left else []) + replay_findings(run)
+
+
+def replay_findings(run):
+    """The game's own commands to the disc controller, its reads of it and of root counter 2 each met the reference's."""
+    out = []
+    for starts, ends, zeros in (
+            (r"cdrom: controller replay: ", r"cdrom: controller: \d+ commands ",
+             r"\((\d+) replayed from the reference, (\d+) answered from the table\); reads: \d+ replayed, (\d+) answered by the model, (\d+) of the reference's unmade;"),
+            (r"schedule: \d+ game reads of root counter 2", r"schedule: root counter 2: ",
+             r": (\d+)/\d+ game reads .*?, (\d+) read\(s\) with no row in their record, (\d+) row\(s\) passed unread")):
+        if not re.search(starts, run.log):
+            continue
+        row = run.row(ends)
+        counts = re.search(zeros, row)
+        run.note(row or f"no row of {ends}")
+        # The first number is what was met; the others say what was not.
+        if not counts or any(int(n) for n in counts.groups()[1:]):
+            out.append(fail("schedule: a hardware read or command of the game without the reference's row, or no row that says so"))
+    return out
 
 
 def check_regions(run):
@@ -358,10 +443,9 @@ def check_antipiracy(run):
     out = [fail("anti-piracy: " + line.strip()) for line in bad[:5]]
     if run.want["scan_watch"]:
         row = run.row(r"\[s3-scan\] watch: ")
-        if not row:
-            out.append(fail("anti-piracy: the store watch printed no exit row"))
-        else:
-            run.note(row)
+        run.note(row or "anti-piracy: no exit row of the store watch")
+        if run.fields(row, "hits") != [0]:
+            out.append(fail("anti-piracy: the store watch did not report 0 hits"))
     return out
 
 
@@ -410,6 +494,9 @@ def check_ident_audit(run):
 
 def check_card(run):
     """The card openpete left equals the card the reference left, byte for byte."""
+    if run.want["card_reference"] == "-":
+        run.note("card image: the capture exported none; not compared")
+        return []
     try:
         left = Path(run.want["card_left"]).read_bytes()
         reference = Path(run.want["card_reference"]).read_bytes()
@@ -422,17 +509,15 @@ def check_card(run):
     return []
 
 
-def guard_findings(run, name):
-    """The RAM guard's findings: a write into guest RAM, or a guard that armed nothing."""
+def check_ram_guard(run):
+    """The sub-tick RAM guard armed presents and saw no store into guest RAM."""
     row = run.row(r"RAM guard: armed_presents=")
     armed, hits = run.fields(row, "armed_presents", "hits")
     lines = re.findall(r".*GUEST RAM WRITTEN.*", run.log)
-    run.note(f"{name}: {row or 'no RAM guard row'}; guard_lines={len(lines)}")
+    run.note(f"{row or 'RAM guard: no exit row'}; guard_lines={len(lines)}")
     if lines or hits > 0:
-        return [fail(f"{name}: guest RAM written inside a guarded present: {(lines or ['no line'])[0].strip()}")]
-    if armed <= 0 or hits < 0:
-        return [vacuous(f"{name}: the RAM guard armed no present")]
-    return []
+        return [fail(f"RAM guard: guest RAM written inside a guarded present: {(lines or ['no line'])[0].strip()}")]
+    return [vacuous("RAM guard: it armed no present")] if armed <= 0 or hits < 0 else []
 
 
 def count(row, pattern):
@@ -480,8 +565,6 @@ def check_windowed(run):
         out.append(vacuous("windowed: no sub-tick scene was presented; the run verified the canonical path only"))
     if "present-ram: write refusal armed" not in run.log:
         out.append(vacuous("windowed: the present thread's write refusal never armed"))
-    if run.want["ram_guard"]:
-        out += guard_findings(run, "windowed")
     return out + scene_accounting(run, presents, ring)
 
 
@@ -491,15 +574,40 @@ def check_reextract(run):
     run.note(row or "re-extract: no headless-rex exit row")
     counts = run.fields(row, "re-extracts", "view_opens", "view_restores", "spans")
     counts += run.fields(run.row(r"RAM guard: armed_presents="), "armed_windows")
-    out = guard_findings(run, "re-extract")
-    if min(counts) <= 0:
-        out.append(vacuous("re-extract: an engagement count is zero"))
-    return out
+    return [vacuous("re-extract: an engagement count is zero")] if min(counts) <= 0 else []
+
+
+# What openpete prints when a part of it engaged, by the check that judges it.
+# A log that shows one the row does not owe is a gate that forgot to ask.
+ENGAGED = {
+    "gte": r"psxtrace: gte: records=",
+    "tolerated": r"ratchet: key=\S+ armed=1",
+    "clock": r"clock: vblpos delivered=[1-9]",
+    "load-windows": r"psxtrace: load windows: \d+ closed",
+    "native-feed": r"native-feed: captures=\d+ fed=[1-9]",
+    "terrain-cache": r"tercache: bakes=[1-9]",
+    "sector-filled": r"^sector-filled: .*engaged=[1-9]",
+    "runahead": r"runahead: armed: leading presentation by",
+    "ident-audit": r"^\[ident-audit ",
+    "windowed": r"present-thread: started",
+    "re-extract": r"headless-rex: re-extracts=[1-9]",
+    "ram-guard": r"RAM guard: armed_presents=[1-9]|GUEST RAM WRITTEN",
+    "card": r"memcard: loaded card 0 from \S*psx-oracle-card\.",
+}
+
+
+def check_asked(run):
+    """Nothing engaged that the row does not owe."""
+    owed = {name for name, owes, _ in CHECKS if owes(run.want, run.complete)}
+    unasked = [name for name, sign in ENGAGED.items() if name not in owed and re.search(sign, run.log, re.M)]
+    return [fail("engaged and not owed: " + " ".join(unasked))] if unasked else []
 
 
 # Every check: its name, when a row owes it, and what runs it. `complete` is
 # whether the run reached the golden's end with every record.
 CHECKS = (
+    ("asked", lambda want, complete: True, check_asked),
+    ("golden", lambda want, complete: True, check_golden),
     ("entry", lambda want, complete: True, check_entry),
     ("exit", lambda want, complete: True, check_exit),
     ("records", lambda want, complete: True, check_records),
@@ -517,9 +625,10 @@ CHECKS = (
     ("sector-filled", lambda want, complete: want["sector_filled"], check_sector_filled),
     ("runahead", lambda want, complete: want["runahead"] > 0, check_runahead),
     ("ident-audit", lambda want, complete: want["ident_audit"], check_ident_audit),
-    ("card", lambda want, complete: want["card_reference"] != "-", check_card),
+    ("card", lambda want, complete: want["card_left"] != "-", check_card),
     ("windowed", lambda want, complete: want["windowed"], check_windowed),
     ("re-extract", lambda want, complete: want["reextract"], check_reextract),
+    ("ram-guard", lambda want, complete: want["ram_guard"], check_ram_guard),
 )
 
 
@@ -545,16 +654,16 @@ def judge(want, log, checks=CHECKS):
         if found is None:
             continue
         ran.append(name)
-        findings += [{"level": level, "check": name, "text": text} for level, text in found]
-    if len(owed) < 6 or ran != owed:
+        findings += [{"level": level, "check": name, "text": text, "kind": kind} for level, text, kind in found]
+    if len(owed) < 8 or ran != owed:
         missing = [n for n in owed if n not in ran]
-        findings.append({"level": FAIL, "check": "count", "text": "owed checks that did not run: " + (" ".join(missing) or "the row owes too few")})
+        findings.append({"level": FAIL, "check": "count", "kind": "", "text": "owed checks that did not run: " + (" ".join(missing) or "the row owes too few")})
     levels = {f["level"] for f in findings}
     clean = ALTERED if want["allowed"] else PASS if run.complete else TRUNCATED
     verdict = FAIL if FAIL in levels else VACUOUS if levels else clean
     return {"schema": SCHEMA, "verdict": verdict, "exit": EXIT[verdict], "game": want["game"], "golden": want["golden"],
-            "reference_id": want["reference_id"], "records": run.records, "compared": run.compared, "golden_records": want["records"],
-            "owed": owed, "ran": ran, "findings": findings, "notes": run.notes, "allowed": want["allowed"]}
+            "reference_id": want["reference_id"], "binary": want["binary"], "disc": want["disc"], "records": run.records, "compared": run.compared, "golden_records": want["records"],
+            "owed": owed, "ran": ran, "unknown_causes": run.unknown, "findings": findings, "notes": run.notes, "allowed": want["allowed"]}
 
 
 def verdict_line(result):
@@ -567,16 +676,23 @@ def verdict_line(result):
         line = f"verdict: {result['verdict']}, no difference in {span} records ({checks})"
     else:
         line = f"verdict: {result['verdict']} ({checks}, {span} records compared, {len(result['findings'])} finding(s))"
+    if result["unknown_causes"]:
+        line += f"; {result['unknown_causes']} tolerated difference(s) of unknown cause"
     if result["allowed"]:
-        line += "; allowed: " + "; ".join(result["allowed"])
+        line += "; allowed: " + one_line("; ".join(result["allowed"]))
     return line
+
+
+def one_line(text):
+    """Return TEXT with its control characters shown, so that it prints as one line."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
 
 
 def unreadable(reason):
     """Return the FAIL for an input that cannot be judged."""
-    return {"schema": SCHEMA, "verdict": FAIL, "exit": EXIT[FAIL], "game": "-", "golden": "-", "reference_id": "-", "records": -1,
-            "compared": -1, "golden_records": -1, "owed": [], "ran": [], "notes": [], "allowed": [],
-            "findings": [{"level": FAIL, "check": "input", "text": reason}]}
+    return {"schema": SCHEMA, "verdict": FAIL, "exit": EXIT[FAIL], "game": "-", "golden": "-", "reference_id": "-", "binary": "-", "disc": "-", "records": -1,
+            "compared": -1, "golden_records": -1, "owed": [], "ran": [], "unknown_causes": 0, "notes": [], "allowed": [],
+            "findings": [{"level": FAIL, "check": "input", "text": reason, "kind": ""}]}
 
 
 def cmd_judge(args):
@@ -594,10 +710,13 @@ def cmd_judge(args):
         result = unreadable(str(e))
     if args.out:
         Path(args.out).write_text(json.dumps(result, indent=1) + "\n")
+    if result["binary"] != "-":
+        print(TAG, f"program {result['binary'][:16]}, disc {result['disc'][:16]}")
+    # One line each: no text from outside can print a line that is not ours.
     for text in result["notes"]:
-        print(TAG, text)
+        print(TAG, one_line(text))
     for f in result["findings"]:
-        print(f"{TAG} {f['level']} {f['check']}: {f['text']}")
+        print(f"{TAG} {f['level']} {f['check']}: {one_line(f['text'])}")
     print(TAG, verdict_line(result), flush=True)
     return result["exit"]
 

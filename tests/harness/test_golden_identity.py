@@ -13,10 +13,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts/lib"))
+sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "tools")]
 import hostenv  # noqa: E402
 
 RECORDS = 40
@@ -59,20 +60,74 @@ class GoldenIdentity(unittest.TestCase):
         self.stub = self.dir / "openpete"
         self.id = tree_id()
         self.golden.write_bytes(trace(self.id))
-        self.side("vsync", "psxtrace-vsync 3 build=%s\n" % self.id)
-        self.side("gte", "# psxtrace-gte 1 build=%s\n" % self.id)
+        self.side("vsync", "psxtrace-vsync 3 build=%s\n0 0 0 5 6 100 200 1\n" % self.id)
+        self.side("gte", "# psxtrace-gte 1 build=%s\n" % self.id + "".join("%d 0 0 0 0 1\n" % n for n in range(RECORDS)))
         (self.dir / "disc.bin").write_bytes(b"data")
         self.disc.write_text('FILE "disc.bin" BINARY\n')
         self.bios.write_bytes(b"bios")
         self.stub.write_text("#!/bin/sh\necho STUB RAN\nexit 9\n")
         self.stub.chmod(0o755)
+        self.manifest()
+
+    def golden_of(self, game: str) -> None:
+        """Make the golden one of another game."""
+        self.manifest(game)
+
+    def manifest(self, game: str = "spyro-1") -> None:
+        """Write the golden's manifest over the files it has."""
         subprocess.run([ROOT / "tools/reference/golden_manifest.py", "write", self.golden, "--reference", "ares", "--id", self.id,
-                        "--game", "spyro-1", "--records", str(RECORDS), "--anchor-pc", "0x80010200", "--bios", self.bios, "--disc", self.disc, "--", *ARGS],
+                        "--game", game, "--records", str(RECORDS), "--anchor-pc", "0x80010200", "--bios", self.bios, "--disc", self.disc, "--", *ARGS],
                        check=True, capture_output=True)
 
     def side(self, suffix: str, text: str) -> None:
         """Write one sidecar of the golden."""
         Path("%s.%s" % (self.golden, suffix)).write_text(text)
+
+    def test_unsound_sidecars_are_not_accepted(self) -> None:
+        """No manifest is written over a sidecar that is empty, cut, doubled, out of order or at tick 0."""
+        good = "psxtrace-spuq 1 build=x\n0 1 5 setkey 0x1 0x2 100 1 1\n1 2 6 setkey 0x1 0x2 200 1 1\n"
+        self.side("spuq", good)
+        self.manifest()
+        for what, text in (("empty", "psxtrace-spuq 1 build=x\n"), ("cut", good[:-6]), ("other kind", good.replace("spuq", "spureg")),
+                           ("tick 0", good.replace(" 100 ", " 0 ")), ("tick back", good.replace(" 200 ", " 99 ")), ("record back", good.replace("1 2 6", "1 0 6")),
+                           ("twice", good + good.splitlines()[2] + "\n"), ("columns", good.replace(" 0x2 200 1 1", " 0x2")), ("words", good.replace("1 2 6", "1 x 6"))):
+            self.side("spuq", text)
+            with self.assertRaises(subprocess.CalledProcessError, msg=what):
+                self.manifest()
+
+    def test_pins(self) -> None:
+        """A golden no script captures again is held to its pinned digest: every file, the card, and that a pin is there."""
+        import oracle_goldens
+        card = self.dir / "card"
+        card.write_bytes(b"card")
+
+        def run(verb: str, *extra: str) -> int:
+            """Run a command of oracle_goldens.py on the golden and return its exit code."""
+            with unittest.mock.patch.object(sys, "argv", ["x", verb, "spyro-1", str(self.golden), *extra]):
+                return oracle_goldens.main()
+
+        with unittest.mock.patch.object(oracle_goldens, "PINS", self.dir / "pins"):
+            self.assertEqual(run("check", f"card={card}"), 2)
+            self.assertEqual((run("pin", f"card={card}"), run("check", f"card={card}"), run("check")), (0, 0, 2))
+            card.write_bytes(b"other")
+            self.assertEqual((run("check", f"card={card}"), run("pin", f"card={card}")), (2, 2))
+            card.write_bytes(b"card")
+            self.side("srand", "psxtrace-srand 1 build=%s\n0 0 5 1f\n" % self.id)
+            self.assertEqual(run("check", f"card={card}"), 2)
+
+    def test_unsound_trace_is_not_accepted(self) -> None:
+        """No manifest is written over a trace with a record twice, or .gte rows that are not one per record."""
+        whole, gte = self.golden.read_bytes(), Path("%s.gte" % self.golden)
+        rows = gte.read_text()
+        last = whole[whole.rindex(b"FRMR"):]
+        self.golden.write_bytes(whole[:whole.rindex(b"FRMR", 0, len(whole) - len(last))] + last * 2)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.manifest()
+        self.golden.write_bytes(whole)
+        for bad in (rows + rows.splitlines()[-1] + "\n", rows.splitlines()[0] + "\n", rows.replace("\n1 0", "\n2 0")):
+            gte.write_text(bad)
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.manifest()
 
     def gate(self, reference: str = "ares", args: list[str] | None = None, anchor: str = "0x80010200") -> subprocess.CompletedProcess:
         """Run the gate on the golden and return the finished process, stderr in stdout."""
@@ -114,7 +169,7 @@ class GoldenIdentity(unittest.TestCase):
 
     def test_added_and_missing_sidecars(self) -> None:
         """A sidecar the capture did not write, or one it did that is gone, is refused."""
-        self.side("srand", "psxtrace-srand 1 build=%s\n" % self.id)
+        self.side("srand", "psxtrace-srand 1 build=%s\n0 0 5 1f\n" % self.id)
         self.refused("golden.bin.srand: not part of the capture")
         Path("%s.srand" % self.golden).unlink()
         Path("%s.gte" % self.golden).unlink()

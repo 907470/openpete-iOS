@@ -28,6 +28,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sidecar_check  # noqa: E402
+
 VERSION = 1
 # What host.cpp and ares.patch fix; the reference id covers their source.
 MACHINE = {
@@ -117,6 +120,11 @@ def main() -> int:
     if args.action == "write":
         if not args.bios:
             parser.error("write needs --bios")
+        unsound = sidecar_check.problems(args.golden)
+        for line in unsound:
+            print(f"[golden-manifest] {line}; the capture is not accepted", file=sys.stderr)
+        if unsound:
+            return 1
         path.write_text(json.dumps(describe(args), indent=1) + "\n")
         print(f"[golden-manifest] wrote {path}")
         return 0

@@ -168,7 +168,7 @@ set -e
 python3 - "$OUT/verdict.json" "$VERIFY_RC" <<'PY' || { echo "[livepad] verdict: FAIL (the verify run)"; exit 2; }
 import json, sys
 result = json.load(open(sys.argv[1]))
-left = [f for f in result["findings"] if f["check"] not in ("verifier", "exit", "tolerated")]
+left = [f for f in result["findings"] if f["kind"] not in ("divergence", "stopped") and f["check"] != "tolerated"]
 for f in left:
     print("[livepad] gate:", f["check"], f["text"])
 sys.exit(bool(left) or result["exit"] != int(sys.argv[2]) or result["ran"] != result["owed"] or not result["ran"])

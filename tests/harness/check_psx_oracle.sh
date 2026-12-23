@@ -251,7 +251,10 @@ wrong() {
     echo "[psx-oracle] verdict: FAIL (not run)" >&2
     exit 2
 }
-[[ "$TRUNCATE" =~ ^[0-9]+$ ]] && (( ! _truncate_next && ! _game_next && ! _recipe_next && ! _tolerated_next )) \
+for _a in "$@"; do
+    [[ "$_a" != *[[:cntrl:]]* ]] || wrong "an argument holds a control character"
+done
+[[ "$TRUNCATE" =~ ^(0|[1-9][0-9]{0,8})$ && ( "$TRUNCATE" != 0 || " $* " != *" --truncate "* ) ]] && (( ! _truncate_next && ! _game_next && ! _recipe_next && ! _tolerated_next )) \
     || wrong "--truncate, --game, --recipe and --tolerated each need a value, --truncate a count of VBLs"
 # A forwarded flag comes after the gate's own and wins: one that names another
 # golden, disc or end would be judged as if it had not.
@@ -263,13 +266,18 @@ for _a in "${PASSTHRU[@]}"; do
 done
 [[ -z "${OPENPETE_FRAME_LIMIT:-}" ]] \
     || wrong "OPENPETE_FRAME_LIMIT=$OPENPETE_FRAME_LIMIT is set in the environment: a short run is asked for with --truncate VBLS"
+# The log is what the verdict is read from, and the re-extract's switch is the
+# gate's own (OPENPETE_ORACLE_REEXTRACT): neither comes from the environment.
+for _k in OPENPETE_LOG OPENPETE_LOG_FILE OPENPETE_HEADLESS_REEXTRACT; do
+    [[ -z "${!_k:-}" ]] || wrong "$_k is set in the environment; it changes what the run logs or does"
+done
 # Declared escapes in force; the verdict line names them.
 ALLOWED=()
 CONF="${RECIPE:-games/$GAME/oracle.conf}"
 [[ -f "$CONF" ]] || wrong "no recipe: $CONF"
 CAPTURE_RECIPE=()
 [[ -n "$RECIPE" ]] && CAPTURE_RECIPE=(--recipe "$RECIPE")
-GOLDEN=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; REFERENCE=earlier; REFERENCE_CLOCK=0
+GOLDEN=""; CLOCK_COUNTS=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; REFERENCE=earlier; REFERENCE_CLOCK=0
 declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
@@ -355,6 +363,7 @@ bin_path() {
 # OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason> is the declared escape.
 _foreign=()
 _build="$(python3 -m tools.psxtrace_format info "$TRACE" | sed -n 's/^scm_hash=//p')"
+GOLDEN_BUILD="${_build:--}"
 [[ "$_build" == "$REF_ID" ]] || _foreign+=("$TRACE (${_build:-no id})")
 for _f in "$TRACE".*; do
     _build="$(head -c 400 "$_f" | head -1 | tr -d '\0' | grep -aoE '\bbuild=[0-9a-f]{40}' | cut -d= -f2 || true)"
@@ -369,6 +378,15 @@ if (( ${#_foreign[@]} )); then
         echo "[psx-oracle] restore the golden's own files, or delete all of them to capture it again where its reference allows" >&2
         wrong "not captured by reference '$REFERENCE' $REF_ID: ${_foreign[*]}"
     fi
+fi
+# A golden no script can capture again is held to its pinned digest, over
+# every file of it and what else the row reads.
+if [[ "$REF_CAPTURE" == never ]]; then
+    _extra=()
+    [[ -n "$CARD1_FIXTURE" && -f "$CARD1_FIXTURE" ]] && _extra+=("card=$CARD1_FIXTURE")
+    [[ -n "$MOVIE" && -f "$MOVIE" ]] && _extra+=("movie=$MOVIE")
+    python3 tools/oracle_goldens.py check "$GAME" "$TRACE" "${_extra[@]}" \
+        || wrong "golden $TRACE is not the one that was captured"
 fi
 # A golden of a reference this checkout builds carries a manifest: every
 # file, the anchor, the capture's options and address lists, the disc and
@@ -519,23 +537,21 @@ if (( TRUNCATE )); then
     LIMIT="$TRUNCATE"
     echo "[psx-oracle] short run: --truncate $TRUNCATE; its verdict is at best TRUNCATED (exit 4)"
 fi
-# The console log, which the verdict is read from;
-# OPENPETE_ORACLE_LOG keeps it at a path of your choosing, else it is deleted.
-if [[ -n "${OPENPETE_ORACLE_LOG:-}" ]]; then
-    LOG="$OPENPETE_ORACLE_LOG"
-else
-    LOG="${TMPDIR:-/tmp}/psx-oracle.$$.log"
-fi
+# The evidence of this run alone: its console log, its expectation and its
+# verdict lie in a directory no other run knows. What the caller asked for by
+# path (OPENPETE_ORACLE_LOG, _RESULT, _CARD_OUT) is copied there at the end,
+# after the verdict.
+VERDICT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-run.XXXXXX")"
+LOG="$VERDICT_DIR/run.log"
 # The temporary log and the card scratch copy go with the run.
 _oracle_cleanup() {
-    [[ -n "${OPENPETE_ORACLE_LOG:-}" ]] || rm -f "${LOG:?}"
+    [[ -z "${OPENPETE_ORACLE_LOG:-}" || ! -f "$LOG" ]] || cp "$LOG" "$OPENPETE_ORACLE_LOG" || true
     [[ -z "$CARD_DIR" ]] || rm -rf "${CARD_DIR:?}"
     [[ -z "$VERDICT_DIR" ]] || rm -rf "${VERDICT_DIR:?}"
     op_scratch_cards_cleanup
 }
-VERDICT_DIR=""
 trap _oracle_cleanup EXIT
-rm -f "${LOG:?}"
+[[ -z "${OPENPETE_ORACLE_LOG:-}" ]] || rm -f "${OPENPETE_ORACLE_LOG:?}"
 
 # OPENPETE_ORACLE_WINDOWED=1: the windowed row. Headless never starts the
 # present thread, native extraction's live path or eager production, so a
@@ -639,8 +655,6 @@ rc=$?
 
 set -e
 
-if [[ -n "$CARD_DIR" && -n "${OPENPETE_ORACLE_CARD_OUT:-}" ]]; then cp "$CARD_DIR/card1.mcr" "$OPENPETE_ORACLE_CARD_OUT"; fi
-
 # What the row owes, then the verdict (tools/oracle_verdict.py). The forwarded
 # flags decide some of it: the renderer the run selected (vk by default) owes
 # a fed scene, a runahead depth a speculation, filled sector visibility on a
@@ -665,16 +679,23 @@ _filled=0; [[ "$GAME" != spyro-1 && "$(flag_value --sector-visibility '')" =~ ^(
 _runahead="$(flag_value --runahead 0)"
 _schedule=0; [[ -f "$TRACE.vsync" ]] && _schedule=1
 _card_left=- _card_reference=-
-[[ -n "$CARD_DIR" && -n "$CARD1_END" ]] && _card_left="$CARD_DIR/card1.mcr" _card_reference="$CARD1_END"
+[[ -n "$CARD_DIR" ]] && _card_left="$CARD_DIR/card1.mcr" _card_reference="${CARD1_END:--}"
+# How far the golden itself is at the limit: openpete, whose loads take no
+# time, is never behind it.
+_counts=-
+[[ "$CLOCK" == 0 ]] || _counts="${CLOCK_COUNTS:-games/$GAME/manifest/clock-counts.tsv}:$(python3 tools/oracle_goldens.py name "$GAME" "$TRACE")"
+_reach=0
+(( TRUNCATE == 0 )) || _reach="$(python3 -m tools.psxtrace_format reach "$TRACE" "$TRUNCATE")"
+_disc="$(python3 tools/oracle_goldens.py disc "$DISC")"
 _constants="$(for _r in "${!CONSTANT_REGION_REASON[@]}"; do printf '%s\t%s\n' "$_r" "${CONSTANT_REGION_REASON[$_r]}"; done |
     python3 -c 'import json, sys; print(json.dumps(dict(l.rstrip("\n").split("\t", 1) for l in sys.stdin)))')"
-VERDICT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-verdict.XXXXXX")"
-RESULT="${OPENPETE_ORACLE_RESULT:-$VERDICT_DIR/verdict.json}"
+RESULT="$VERDICT_DIR/verdict.json"
 python3 tools/oracle_verdict.py expect "$VERDICT_DIR/expect.json" \
-    game="$GAME" golden="$TRACE" reference="$REFERENCE" reference_id="$REF_ID" records="$RECORDS" truncate="$TRUNCATE" exit_code="$rc" \
+    game="$GAME" golden="$TRACE" opened="$(bin_path "$TRACE")" golden_build="$GOLDEN_BUILD" reference="$REFERENCE" reference_id="$REF_ID" \
+    records="$RECORDS" truncate="$TRUNCATE" reach="$_reach" exit_code="$rc" binary="$(sha256sum < "$BIN" | cut -c1-64)" disc="$_disc" \
     gte=1 tolerated="$TOLERATED" \
-    clock="$(is "$CLOCK")" load_windows="$(is "${OPENPETE_PSXTRACE_LOAD_WINDOWS:-0}")" schedule="$_schedule" \
-    windowed="$(is "$WINDOWED")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" reextract="$(is "$REEXTRACT")" \
+    clock="$(is "$CLOCK")" clock_counts="$_counts" load_windows="$(is "${OPENPETE_PSXTRACE_LOAD_WINDOWS:-0}")" schedule="$_schedule" \
+    windowed="$(is "$WINDOWED")" reextract="$(is "$REEXTRACT")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" \
     native_feed="$_native" terrain_cache="$(is "$_native" "${OPENPETE_TERRAIN_CACHE_FORCE:-0}")" sector_filled="$_filled" \
     runahead="$_runahead" scan_watch="$SCAN_WATCH" ident_audit="$(is "${OPENPETE_IDENT_AUDIT:-}")" \
     card_left="$_card_left" card_reference="$_card_reference" \
@@ -685,4 +706,6 @@ verdict=0
 python3 tools/oracle_verdict.py judge "$VERDICT_DIR/expect.json" "$LOG" --out "$RESULT" || verdict=$?
 # Any other code is a judge that died; green needs its result file.
 case "$verdict" in 0|3|4|5) [[ -s "$RESULT" ]] || verdict=2 ;; *) verdict=2 ;; esac
+[[ -z "${OPENPETE_ORACLE_RESULT:-}" || ! -f "$RESULT" ]] || cp "$RESULT" "$OPENPETE_ORACLE_RESULT"
+[[ -z "${OPENPETE_ORACLE_CARD_OUT:-}" || -z "$CARD_DIR" ]] || cp "$CARD_DIR/card1.mcr" "$OPENPETE_ORACLE_CARD_OUT"
 exit "$verdict"

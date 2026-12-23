@@ -3,62 +3,87 @@
 `healthy(row)` is the expectation and the log of a run with nothing wrong, for
 each kind of row the gate has; SPOILS are the faults a run can have, each one
 change to that log. A log line has the wording openpete prints."""
+import atexit
+import functools
+import os
+import tempfile
 import re
 
 RECORDS = 40
 
 # What each kind of row owes beyond the stock row, and the lines that show it.
+CLOCK = ("psxtrace: clock: vblpos delivered=11 covered=2 late=1 skipped=0 pending=0 of 14;"
+         " spuq charged=22 unmatched=1 unmade=0 of 22; key-on rows before the SPU clock's seed=0 (seed tick 1);"
+         " spureg charged=33 of 33; vblpos read rows=0 loads counted=0 delivered=0\n")
+GUARD = "subtick-view: RAM guard: armed_presents=37 armed_windows=37 hits=0\n"
 ROWS = {
     "stock": ({}, ""),
-    "clock": ({"clock": True},
-              "psxtrace: clock: vblpos delivered=11 covered=2 late=0 skipped=0 pending=0 of 13; spuq charged=22 unmatched=0 unmade=0 of 22;"
-              " key-on rows before the SPU clock's seed=0 (seed tick 1); spureg charged=33 of 33;\n"),
+    "clock": ({"clock": True}, CLOCK),
     "windows": ({"clock": True, "load_windows": True},
-                "psxtrace: load windows: 3 closed; regions differed up to 22 of 32 VBLs past a read's end (record 7)\n"
-                "psxtrace: clock: vblpos delivered=11 covered=2; spuq charged=22 unmatched=0; spureg charged=33 of 33;\n"),
+                "psxtrace: load windows: 3 closed; regions differed up to 22 of 32 VBLs past a read's end (record 7)\n" + CLOCK),
+    "psycross": ({"native_feed": False}, ""),
     "windowed": ({"windowed": True, "ram_guard": True},
                  "present-ram: write refusal armed: the present thread resolves guest RAM read-only\n"
                  "present-thread: started: eager scenes present on their own targets\n"
                  "present-thread: 37 scene(s) presented, 1 refused by the swapchain, 1 render(s) refused, 1 staged frame(s) discarded;"
                  " 2 presented late (3.8 ms mean, 59.9 ms max), 1 dropped to drain the queue; 18 intermediate scene(s) presented\n"
                  "scene-ring: 43 scene(s) published, 40 presented, 2 superseded unpresented, 0 refused (ring full)\n"
-                 "sub-tick: 18 re-extract(s) presented: 18 eager, 0 inline\n"
-                 "subtick-view: RAM guard: armed_presents=37 armed_windows=37 hits=0\n"),
-    "re-extract": ({"reextract": True, "ram_guard": True},
-                   "headless-rex: re-extracts=9 view_opens=9 view_restores=9 spans=12\n"
-                   "subtick-view: RAM guard: armed_presents=9 armed_windows=9 hits=0\n"),
+                 "sub-tick: 18 re-extract(s) presented: 18 eager, 0 inline\n" + GUARD),
+    "re-extract": ({"reextract": True, "ram_guard": True}, "headless-rex: re-extracts=9 view_opens=9 view_restores=9 spans=12\n" + GUARD),
     "runahead": ({"runahead": 2}, "runahead: armed: leading presentation by 2\nsavestate: in-memory state load refused\n"),
-    "extras": ({"terrain_cache": True, "sector_filled": True, "scan_watch": True, "ident_audit": True},
-               "tercache: bakes=5 grow=0\nsector-filled: windows=4 engaged=2\n[s3-scan] watch: armed=1 hits=0\n[ident-audit 7] same\n"),
+    "cache": ({"terrain_cache": True}, "tercache: bakes=5 grow=0\n"),
+    "filled": ({"sector_filled": True}, "sector-filled: windows=4 engaged=2\n"),
+    "watch": ({"scan_watch": True}, "[s3-scan] watch: in-range stores=7 hits=0 (recompiler=0)\n"),
+    "audit": ({"ident_audit": True}, "[ident-audit 7] same\n"),
+    "card": ({}, "memcard: loaded card 0 from /tmp/psx-oracle-card.x/card1.mcr\n"),
 }
 
 BASE = """boot: PSX EXE: pc=0x8005478C gp=0
+psxtrace: opened {golden}: v2 frames={records} regions=1 flags=0x3c has_ram=0 anchor_pc=0x80010200 table=0x1 build={build}
 psxtrace: ratchet: strict, every differing row fails
 boot: game fiber: dispatching 0x8005478C
 {extra}psxtrace: summary: records={n} frames_compared={n} not_compared=0 skipped=0 hash_mismatches=0 first_div_frame=0 first_non_neutral_div=none frame=0
 psxtrace: zero-change regions justified (constant_ok): crt0_heap
 psxtrace: zero-change regions unjustified: none
+cdrom: controller replay: 12 commands, 30 interrupts, 7 reads by the game's own code from {golden}.cdirq
+psxtrace: schedule: 5 game reads of root counter 2
 psxtrace: schedule: consumed 9/9 waited VSync rows, 3/3 reads (3 sync, 0 async), 1/1 seeds
+psxtrace: schedule: root counter 2: 5/5 game reads answered from the reference, 0 read(s) with no row in their record, 0 row(s) passed unread
+cdrom: controller: 2 commands from the game's own code (2 replayed from the reference, 0 answered from the table); reads: 7 replayed, 0 answered by the model, 0 of the reference's unmade; library queries: 9 answered from the reference's responses, 0 of the reference's unmade
 psxtrace: gte: records={i} mismatches=0 ops_hashed=900 ref_ops=900 skipped=0 mism_ops=0 mism_hash=0 mism_written=0 first_mismatch=-
 psxtrace: ratchet: key=strict armed=1 gte rows=0 vbl rows=0 bursts=0; new=0 stale=0
 psxtrace: verifier end: clean (hard_failed=0, CD-load transients absorbed=0, gameplay bursts=0, heal_window=600 ticks, neutral bursts=0)
-native-feed: captures=40 fed=40 tris=1 headless=1
-openpete-exit: reason={reason} frames=9 key=9 key_kind=vbl ms=1 code=0
+{feed}openpete-exit: reason={reason} frames=9 key=9 key_kind=vbl ms=1 code=0
 music: summary: stream_starts=3 mode_rt_cleared=2 reads_rt_clear=0 cd_input_frames=1
 """
 
 
-def healthy(row="stock", records=RECORDS, reached=None):
+@functools.lru_cache
+def counts_file(name="spyro-2/golden"):
+    """Return the path of a clock-counts.tsv that holds CLOCK's numbers for golden NAME; it is removed at exit."""
+    path = tempfile.NamedTemporaryFile("w", suffix=".tsv", delete=False)
+    with path:
+        path.write(f"{name}\t2\t1\t1\n")
+    atexit.register(os.unlink, path.name)
+    return path.name
+
+
+def healthy(row="stock", records=RECORDS, reached=None, golden="golden.bin", build="0" * 40):
     """Return (expectation, log) of a run of ROW with nothing wrong; REACHED makes it a short run asked for."""
     owes, extra = ROWS[row]
-    want = {"schema": 2, "game": "spyro-2", "golden": "golden.bin", "reference": "ares", "reference_id": "0" * 40, "records": records,
-            "truncate": 0 if reached is None else 100, "exit_code": 0, "gte": True, "tolerated": "strict", "clock": False, "load_windows": False, "schedule": True, "windowed": False, "ram_guard": False,
+    want = {"schema": 3, "game": "spyro-2", "golden": golden, "opened": golden, "golden_build": build, "reference": "ares",
+            "reference_id": build, "binary": "b" * 64, "disc": "d" * 64, "records": records,
+            "truncate": 0 if reached is None else 100, "reach": 0 if reached is None else reached - 3, "exit_code": 0, "gte": True, "tolerated": "strict", "clock": False, "load_windows": False, "schedule": True, "windowed": False, "ram_guard": False,
             "reextract": False, "native_feed": True, "terrain_cache": False, "sector_filled": False, "runahead": 0, "scan_watch": False,
-            "ident_audit": False, "card_left": "-", "card_reference": "-", "music_rt_cleared_min": 1, "music_rt_clear_max": 0,
+            "ident_audit": False, "clock_counts": "-", "card_left": "-", "card_reference": "-", "music_rt_cleared_min": 1, "music_rt_clear_max": 0,
             "constant_regions": {}, "constant_reason": "-", "allowed": []}
     want.update(owes)
+    if want["clock"]:
+        want["clock_counts"] = f"{counts_file()}:spyro-2/golden"
     n = records if reached is None else reached
-    return want, BASE.format(extra=extra, n=n, i=n - 1, reason="psxtrace-eof" if reached is None else "frame-limit")
+    feed = "native-feed: captures=40 fed=40 tris=1 headless=1\n" if want["native_feed"] else ""
+    return want, BASE.format(extra=extra, feed=feed, golden=golden, build=build, records=records, n=n, i=n - 1,
+                             reason="psxtrace-eof" if reached is None else "frame-limit")
 
 
 def sub(pattern, replacement):
@@ -99,6 +124,12 @@ def differing(log):
 SPOILS = {
     "no-entry": ("stock", "entry", drop("game fiber")),
     "other-entry": ("stock", "entry", sub("dispatching 0x8005478C", "dispatching 0x80054784")),
+    "no-golden-opened": ("stock", "golden", drop("psxtrace: opened")),
+    "other-golden": ("stock", "golden", sub(r"opened (\S+): v2", r"opened \1x: v2")),
+    "other-golden-id": ("stock", "golden", sub(r" build=(\S+)$", r" build=\1f")),
+    "other-golden-count": ("stock", "golden", sub("frames=40 regions", "frames=39 regions")),
+    "two-goldens": ("stock", "golden", sub("^(psxtrace: opened .*)$", r"\1\n\1")),
+    "engaged-unasked": ("stock", "asked", sub("^native-feed", "headless-rex: re-extracts=9\nnative-feed")),
     "no-exit-line": ("stock", "exit", drop("openpete-exit")),
     "stopped-early": ("stock", "exit", sub("reason=psxtrace-eof", "reason=frame-limit")),
     "short-count": ("stock", "records", sub("records=40 frames_compared=40", "records=21 frames_compared=21")),
@@ -114,6 +145,8 @@ SPOILS = {
     "clean-but-failed": ("stock", "verifier", sub(r"clean \(hard_failed=0", "clean (hard_failed=1")),
     "no-gte-line": ("stock", "gte", drop("gte: records")),
     "gte-not-hashed": ("stock", "gte", sub("records=39 mismatches=0 (.*)ops_hashed=900", r"records=0 mismatches=0 \1ops_hashed=0")),
+    "gte-reference-empty": ("stock", "gte", sub("ref_ops=900", "ref_ops=0")),
+    "gte-one-skipped": ("stock", "gte", sub("records=39 (.*)skipped=0", r"records=38 \1skipped=1")),
     "gte-rows-missing": ("stock", "gte", sub("records=39 (.*)skipped=0", r"records=30 \1skipped=9")),
     "gte-rows-lost": ("stock", "gte", sub("gte: records=39", "gte: records=30")),
     "gte-mismatch-without-row": ("stock", "gte", sub("mismatches=0 ops_hashed", "mismatches=1 ops_hashed")),
@@ -124,36 +157,62 @@ SPOILS = {
     "malformed-row": ("stock", "tolerated", sub("^native-feed", "psxtrace: gte row: 7\nnative-feed")),
     "no-clock-line": ("clock", "clock", drop("vblpos delivered")),
     "clock-no-vblank": ("clock", "clock", sub("delivered=11", "delivered=0")),
+    "clock-sum-off": ("clock", "clock", sub("delivered=11 covered=2", "delivered=10 covered=2")),
+    "clock-left-over": ("clock", "clock", sub("late=1 skipped=0 pending=0", "late=0 skipped=0 pending=1")),
+    "clock-skipped": ("clock", "clock", sub("late=1 skipped=0", "late=0 skipped=1")),
+    "clock-call-lost": ("clock", "clock", sub("unmade=0 of 22", "unmade=0 of 23")),
+    "clock-access-not-made": ("clock", "tolerated", sub("spureg charged=33 of 33", "spureg charged=32 of 33")),
+    "clock-call-not-made": ("clock", "tolerated", sub("charged=22 unmatched=1 unmade=0", "charged=21 unmatched=1 unmade=1")),
+    "clock-one-more-covered": ("clock", "clock", sub("delivered=11 covered=2", "delivered=10 covered=3")),
+    "clock-one-more-late": ("clock", "clock", sub("delivered=11 covered=2 late=1", "delivered=10 covered=2 late=2")),
+    "clock-one-more-unmatched": ("clock", "clock", sub("unmatched=1", "unmatched=2")),
     "clock-no-spu": ("clock", "clock", sub("spuq charged=22", "spuq charged=0")),
     "clock-no-register": ("clock", "clock", sub("spureg charged=33", "spureg charged=0")),
     "no-window-line": ("windows", "load-windows", drop("load windows: 3 closed")),
+    "windows-without-list": ("windows", "load-windows", sub("^native-feed", "psxtrace: region row: g_Spu 1 2 2 00000000000000aa\nnative-feed")),
     "no-window-closed": ("windows", "load-windows", sub("3 closed", "0 closed")),
     "window-open": ("windows", "load-windows", sub("3 closed", "3 closed, one open at the end")),
     "no-schedule-line": ("stock", "schedule", drop("schedule: consumed")),
-    "schedule-left-over": ("stock", "schedule", sub("1/1 seeds", "1/1 seeds FAILED")),
+    "schedule-failed": ("stock", "schedule", sub("1/1 seeds", "1/1 seeds FAILED")),
+    "controller-read-modelled": ("stock", "schedule", sub("7 replayed, 0 answered", "6 replayed, 1 answered")),
+    "controller-read-left": ("stock", "schedule", sub("model, 0 of the reference's unmade; library", "model, 1 of the reference's unmade; library")),
+    "controller-command-from-table": ("stock", "schedule", sub("0 answered from the table", "1 answered from the table")),
+    "controller-says-nothing": ("stock", "schedule", drop("cdrom: controller: ")),
+    "counter-read-without-row": ("stock", "schedule", sub("0 read\\(s\\) with no row", "1 read(s) with no row")),
+    "counter-row-unread": ("stock", "schedule", sub("0 row\\(s\\) passed", "1 row(s) passed")),
+    "schedule-wait-left": ("stock", "schedule", sub("9/9 waited", "8/9 waited")),
+    "schedule-read-left": ("stock", "schedule", sub("3/3 reads", "3/4 reads")),
+    "schedule-seed-left": ("stock", "schedule", sub("1/1 seeds", "1/2 seeds")),
     "no-region-line": ("stock", "regions", drop("zero-change regions unjustified")),
     "constant-region": ("stock", "regions", sub("unjustified: none", "unjustified: g_Spyro")),
     "no-music-line": ("stock", "music", drop("music: summary")),
     "music-out-of-bounds": ("stock", "music", sub("reads_rt_clear=0", "reads_rt_clear=4")),
+    "music-too-few": ("stock", "music", sub("mode_rt_cleared=2", "mode_rt_cleared=0")),
     "music-unreadable": ("stock", "music", sub("mode_rt_cleared=2 ", "")),
     "scan-failed": ("stock", "antipiracy", sub("^native-feed", "antipiracy: FAIL level scan\nnative-feed")),
-    "no-watch-line": ("extras", "antipiracy", drop("s3-scan")),
+    "watch-hit": ("watch", "antipiracy", sub("hits=0 \\(", "hits=2 (")),
+    "no-watch-line": ("watch", "antipiracy", drop("s3-scan")),
     "no-feed-line": ("stock", "native-feed", drop("native-feed")),
     "nothing-fed": ("stock", "native-feed", sub("fed=40", "fed=0")),
-    "no-bake": ("extras", "terrain-cache", sub("bakes=5", "bakes=0")),
-    "no-filled-window": ("extras", "sector-filled", sub("engaged=2", "engaged=0")),
-    "no-ident-row": ("extras", "ident-audit", drop("ident-audit")),
+    "no-bake": ("cache", "terrain-cache", sub("bakes=5", "bakes=0")),
+    "no-filled-window": ("filled", "sector-filled", sub("engaged=2", "engaged=0")),
+    "no-ident-row": ("audit", "ident-audit", drop("ident-audit")),
+    "guard-unarmed-re-extract": ("re-extract", "ram-guard", sub("armed_presents=37", "armed_presents=0")),
     "never-speculated": ("runahead", "runahead", drop("state load refused")),
     "runahead-disarmed": ("runahead", "runahead", sub("^savestate", "runahead: disarmed\nsavestate")),
     "never-presented": ("windowed", "windowed", drop("present-thread: started")),
     "no-sub-tick": ("windowed", "windowed", drop("^sub-tick")),
+    "no-intermediate-scene": ("windowed", "windowed", sub("18 intermediate", "0 intermediate")),
     "refusal-unarmed": ("windowed", "windowed", drop("write refusal armed")),
-    "ram-written": ("windowed", "windowed", sub("^sub-tick", "GUEST RAM WRITTEN at 0x1\nsub-tick")),
-    "guard-hit": ("windowed", "windowed", sub("hits=0", "hits=1")),
-    "guard-unarmed": ("windowed", "windowed", sub("armed_presents=37", "armed_presents=0")),
+    "ram-written": ("windowed", "ram-guard", sub("^sub-tick", "GUEST RAM WRITTEN at 0x1\nsub-tick")),
+    "guard-hit": ("windowed", "ram-guard", sub("hits=0", "hits=1")),
+    "guard-unarmed": ("windowed", "ram-guard", sub("armed_presents=37", "armed_presents=0")),
     "scene-lost": ("windowed", "windowed", sub("43 scene", "44 scene")),
     "stage-lost": ("windowed", "windowed", sub("1 staged", "0 staged")),
     "nothing-re-extracted": ("re-extract", "re-extract", sub("re-extracts=9", "re-extracts=0")),
-    "no-window-armed": ("re-extract", "re-extract", sub("armed_windows=9", "armed_windows=0")),
-    "ram-written-headless": ("re-extract", "re-extract", sub("^headless-rex", "GUEST RAM WRITTEN at 0x1\nheadless-rex")),
+    "no-view-opened": ("re-extract", "re-extract", sub("view_opens=9", "view_opens=0")),
+    "no-view-restored": ("re-extract", "re-extract", sub("view_restores=9", "view_restores=0")),
+    "no-span": ("re-extract", "re-extract", sub("spans=12", "spans=0")),
+    "no-window-armed": ("re-extract", "re-extract", sub("armed_windows=37", "armed_windows=0")),
+    "ram-written-headless": ("re-extract", "ram-guard", sub("^headless-rex", "GUEST RAM WRITTEN at 0x1\nheadless-rex")),
 }
