@@ -95,6 +95,13 @@ class GoldenIdentity(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError, msg=what):
                 self.manifest()
 
+    def test_names(self) -> None:
+        """A golden is named by its game, its reference's folder and its session, wherever the session's folder lies."""
+        import oracle_goldens
+        for path, name in (("g/spyro-1/demo.bin", "spyro-1/demo"), ("g/spyro-1/ares/demo.bin", "spyro-1/ares/demo"),
+                           ("g/spyro-1/soak/a-s0/trace.bin", "spyro-1/soak/a-s0"), ("/mirror/spyro-1/a-s0/trace.bin", "spyro-1/soak/a-s0")):
+            self.assertEqual(oracle_goldens.name_of("spyro-1", path), name)
+
     def test_pins(self) -> None:
         """A golden no script captures again is held to its pinned digest: every file, the card, and that a pin is there."""
         import oracle_goldens

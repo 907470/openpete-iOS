@@ -33,7 +33,7 @@ LEFT_OUT = (".log", ".lock", ".json")
 def name_of(game, trace):
     """Return the golden's name: a soak session's is its folder's, one of a reference's folder carries the reference."""
     trace = Path(trace)
-    if trace.parent.parent.name == game:
+    if trace.name != "trace.bin" and trace.parent.parent.name == game:
         return f"{game}/{trace.parent.name}/{trace.name.rsplit('.', 1)[0]}"
     return f"{game}/soak/{trace.parent.name}" if trace.name == "trace.bin" else f"{game}/{trace.name.rsplit('.', 1)[0]}"
 
