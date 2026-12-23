@@ -17,6 +17,20 @@ ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 124827959 1248
 ended card transfers held for an anchor = 0 0 0 0
 ended disc reads = 154 18b0d52670049678
 
+[psxtrace-demo-20k clock]
+loaded clock replay in work VBLANK rows = 10196 126 40776 88061 0
+loaded schedule waited VSync rows and queries = 29984 8879883 123 16
+loaded gte reference rows = 19999
+loaded anchor armed PC hit = 0x8001ED5C 1
+ended vbl deltas mismatches reference openpete = 0 1 3074 2 16900 3 10 16 15 1 3074 2 16900 3 10 16 15
+ended schedule long frames charged at the = 0 0 0 0
+ended schedule consumed waited VSync rows reads = 29984 29984 123 123 123 0 16 16 3 0 43779 8879883 0 8836098 144 59343 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+ended clock vblpos delivered covered late skipped = 6658 3123 415 0 0 10196 40773 7 3 40776 0 233350696 88059 88061 126 0 0
+ended loop quanta delivered no row due = 0 0 0 0 0 0
+ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 124827261 124827261 0 0 0 0
+ended card transfers held for an anchor = 0 0 0 0
+ended disc reads = 154 27a240e2e09e9b18
+
 [psxtrace-demo-20k stock]
 loaded schedule waited VSync rows and queries = 29984 8879883 123 16
 loaded gte reference rows = 19999

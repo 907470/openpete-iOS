@@ -249,7 +249,7 @@ class Gate(identity.GoldenIdentity):
         self.assertEqual(code, 2)
         self.assertIn("--truncate", printed)
         for bad in (["--truncate"], ["--truncate", "x"], ["--truncate", "-1"], ["--truncate", "08"], ["--truncate", "0"],
-                    ["--", "a\n[psx-oracle] verdict: PASS"]):
+                    ["--", "a\n[psx-oracle] verdict: PASS"], ["a\n[psx-oracle] verdict: PASS"]):
             code, printed, _ = self.run_gate(self.healthy(), *bad)
             self.assertEqual(code, 2, bad)
             self.assertNotRegex(printed, r"(?m)^\[psx-oracle\] verdict: PASS")
@@ -442,6 +442,13 @@ class Gate(identity.GoldenIdentity):
                 self.assertEqual(code, 2, f"{knob} {path}")
                 self.assertEqual(path.read_bytes() if path != self.dir / "recipe.conf" else was, was, f"{knob} {path}")
                 self.assertRegex(printed, "is an input of the row|exists and is no verdict")
+        # The same file under another name is the same file.
+        other = self.dir / "link"
+        other.symlink_to(end)
+        for name in (other, self.dir / "x/../end.mcd"):
+            (self.dir / "x").mkdir(exist_ok=True)
+            code, printed, _ = self.run_gate(self.healthy("card"), more=more, game="spyro-2", env={"OPENPETE_ORACLE_CARD_OUT": str(name)})
+            self.assertEqual((code, "is an input of the row" in printed), (2, True), printed)
 
     def test_the_module_is_the_programs(self):
         """A run that attached another module than the one beside the program is red, and the verdict names both digests."""
@@ -501,6 +508,9 @@ class Gate(identity.GoldenIdentity):
         call = "scripts/lib/oracle_call.sh"
         self.assertEqual(self.run_gate(short, "9", script=call)[0], 0)
         self.assertEqual(self.run_gate(full, "9", script=call)[0], 2)
+        # A limit past the golden's end is no short run: the gate says PASS, and this call wanted a short one.
+        code, printed, _ = self.run_gate(full, "9999", script=call)
+        self.assertEqual((code, "verdict: PASS" in printed), (2, True), printed)
         for name in ("verifier-failed", "nothing-fed"):
             self.assertIn(self.run_gate(oracle_fake.SPOILS[name][2](short), "9", script=call)[0], (2, 3))
         self.assertEqual(self.run_gate(short, "9", script=call, env={"OPENPETE_BIN": "/none"})[0], 64)

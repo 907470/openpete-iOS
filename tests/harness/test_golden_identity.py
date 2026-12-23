@@ -8,6 +8,7 @@ exit 64 before the stub runs, naming that thing. The unspoiled golden must
 reach the stub. No disc, BIOS, reference build or openpete build is needed.
 """
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -113,7 +114,7 @@ class GoldenIdentity(unittest.TestCase):
                 path.write_text(f"psxtrace-{kind} 1 build=x\n{text}")
                 return sidecar_check.problem(path)
             self.assertIsNone(verdict(f"{row}\n# {count}=1\n"), kind)
-            for bad in (f"{row}\n", f"{row}\n# {count}=2\n", f"x{row}\n# {count}=1\n", f"{row} zz zz!\n# {count}=1\n" if kind not in ("spuq", "card") else "",
+            for bad in (f"{row}\n", re.sub(r" (100|5) ", " - ", f"{row} ", count=1).strip() + f"\n# {count}=1\n", f"{row}\n# {count}=2\n", f"x{row}\n# {count}=1\n", f"{row} zz zz!\n# {count}=1\n" if kind not in ("spuq", "card") else "",
                         "1" + row[1:] + f"\n# {count}=1\n" if kind not in ("vsync", "cdsync") else ""):
                 self.assertIsNotNone(verdict(bad), (kind, bad))
         path = self.dir / "x.cdirq"

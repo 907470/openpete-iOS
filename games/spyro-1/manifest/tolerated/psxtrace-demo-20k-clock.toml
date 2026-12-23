@@ -1,0 +1,48 @@
+# Every record at which openpete differs from this golden, with the values of
+# both sides. Written by `python3 tools/oracle_tolerated.py rewrite LOG FILE`
+# from a complete run and reviewed as a change; no value is edited by hand.
+# docs/src/developer/psx-oracle.md, "Tolerated differences".
+
+[measured]
+golden = "1c62683ec7bf7884a8a78266824f3c477b540812aad26b96cc053437cc26dfd4"
+records = 20000
+build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
+
+[causes]
+load = "Differs while a CD load runs: openpete's loads take other records than the reference's. The verifier admits it for this region then (cd_load_transient); a differing record outside a load is a row of [bursts]."
+voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier, and SoundsUpdate frees the voice in g_Spu.m_ActiveSounds a record earlier. With the voice start of before the row does not differ."
+voice-start-calls = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier. The libspu calls and register accesses the reference made for that voice in the record between are not made. With the voice start of before both numbers are 0."
+
+[gte]
+
+[vbl]
+
+[bursts]
+voice-start = [
+    "g_Spu 10261 10262 434b2af4b00bf532",
+]
+
+[regions]
+load = [
+    "g_CDMaxReadTime 2450 0 19727 4a03b3c1e7b175f3",
+    "g_CDReadTime 2412 1 19727 410e74bb43ab6d41",
+    "g_CdMusic_head 244 1 18249 57651da7d3be3757",
+    "g_CdMusic_tail 244 1 18249 f8fafbf9d9fc53d3",
+    "g_CdState 2606 0 19727 ff41bdd6a138e443",
+    "g_DynMobys_pool 971 2807 19686 8df6051715de1ba1",
+    "g_Environment_g_Buffers 2202 1561 19708 63674736ff5f2e85",
+    "g_LevelMobys_pool 1422 4008 19599 a81698a655624d92",
+    "g_LoadStage 2392 1558 19730 c21acd0a40cf64b1",
+    "g_NewCyclorama 1594 1561 19631 84e725aee11a4909",
+    "g_Sparx_moby 980 2807 19702 943ca7dfb23aec5d",
+    "g_Spu 1612 1 19631 895fab2ab213ea7d",
+    "g_TitlescreenState 252 1 18250 3baa463bf63b03da",
+    "level_tables 2202 1561 19708 ca041b2c3164d87a",
+    "libcd_CdLastCom 2471 0 19727 2985a393b64b9040",
+]
+
+[counts]
+voice-start-calls = [
+    "accesses_not_made 2",
+    "calls_not_made 3",
+]

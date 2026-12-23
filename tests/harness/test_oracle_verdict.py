@@ -87,9 +87,12 @@ class Verdicts(unittest.TestCase):
         """Each part whose sign is in the log of a row that does not owe it is named."""
         want, log = oracle_fake.healthy("psycross")
         want.update(gte=False, tolerated="-", schedule=False)
+        log = log.replace("key=strict armed=1", "key=x armed=1")
         signs = "".join(extra for _, extra in oracle_fake.ROWS.values()) + "native-feed: captures=40 fed=40 tris=1 headless=1\n"
         found = next(f["text"] for f in ov.judge(want, signs + log)["findings"] if f["check"] == "asked")
-        self.assertEqual(set(found.split(": ")[1].split()), set(ov.ENGAGED))
+        self.assertEqual(set(found.split(": ")[1].split()), {
+            "gte", "tolerated", "clock", "load-windows", "schedule", "scan-watch", "native-feed", "terrain-cache", "sector-filled",
+            "runahead", "ident-audit", "windowed", "re-extract", "ram-guard", "card"})
 
     def test_numbers_that_cannot_be_read(self):
         """A count that is not there is no zero, and a count of zero is no engagement."""
@@ -127,7 +130,7 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(ov.judge(dict(want, replay=replay), log)["verdict"], "FAIL")
         with tempfile.TemporaryDirectory() as d:
             copy, good = Path(d) / "replay.txt", Path(path).read_text()
-            for bad in (good + f"[{name}]\n", good + "nothing\n", good + good.splitlines()[-1] + "\n", "loaded x = 1\n" + good):
+            for bad in (good + f"[{name}]\n", good + good[good.index("["):], good + "nothing\n", good + good.splitlines()[-1] + "\n", "loaded x = 1\n" + good):
                 copy.write_text(bad)
                 self.assertEqual(ov.judge(dict(want, replay=f"{copy}:{name}"), log)["verdict"], "FAIL")
 
@@ -385,6 +388,13 @@ class Lists(unittest.TestCase):
             if text is not None:
                 self.file.write_text(text)
             self.assertEqual(ov.judge(self.want, self.log)["verdict"], "FAIL", text)
+
+    def test_one_place_has_one_row(self):
+        """A list or a log with two rows for one place cannot be read."""
+        self.listed["vbl"] = {"11 3 1": "voice-end", "11 3 2": "voice-end"}
+        self.file.write_text(tolerated.format_list(self.listed))
+        self.assertRaises(tolerated.Malformed, tolerated.read_list, self.file)
+        self.assertRaises(tolerated.Malformed, tolerated.read_log, self.log + "psxtrace: vbl row: 11 3 2\n")
 
     def test_rewrite_keeps_causes(self):
         """A row whose place was listed keeps its cause, a new one is assigned or unnamed."""
