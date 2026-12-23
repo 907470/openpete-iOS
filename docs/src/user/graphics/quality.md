@@ -65,10 +65,11 @@ smooth instead.
 | Flag | `--texture-filter nearest\|bilinear` <!-- id: knob:texture_filter home --> |
 | Default | `nearest` (sharp) <!-- id: knob:texture_filter --> |
 
-For now it covers the level's ground and walls only.
+It covers the level, Spyro and the other characters. Menus, text and flat
+pictures stay sharp.
 
-It costs most on integrated graphics. On a handheld with Intel graphics each
-picture took the GPU 17% to 25% longer at 1080p; with a target of 60 pictures a
+It costs most on integrated graphics. With only the level's ground and walls
+filtered, on a handheld with Intel graphics each picture took the GPU 17% to 25% longer at 1080p; with a target of 60 pictures a
 second, the handheld still drew as many as without it, within one a second,
 in four test views. On a fast graphics card it took 3% to 12% longer.
 

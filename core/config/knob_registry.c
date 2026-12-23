@@ -1726,7 +1726,8 @@ static const knob_desc_t g_builtin[] = {
 
     { "texture_filter", "Texture filter", "Display", "--texture-filter", NULL,
       "nearest = the texel under each pixel, sharp as on the PSX; bilinear = "
-      "a blend of the four texels around it on the level's ground and walls. "
+      "a blend of the four texels around it on the level, Spyro and the other "
+      "characters; menus, text and pictures stay sharp. "
       "Costs most on integrated graphics. Applying rebuilds the pipelines "
       "while the old picture keeps drawing.",
       KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_texfilter_names), 0, 0,
@@ -1736,8 +1737,8 @@ static const knob_desc_t g_builtin[] = {
       .def_str = "nearest",
       .help_arg = "MODE", .help_order = 325,
       .help_text = "texture filter: {def} (default = sharp texels, as on the PSX) |\n"
-          "bilinear (blend the four texels around each pixel; the level's\n"
-          "ground and walls only). Native renderer only." },
+          "bilinear (blend the four texels around each pixel of the level and\n"
+          "its characters; 2D stays sharp). Native renderer only." },
 
     { "lod", "LOD", "Display", "--lod", NULL,
       "original = authentic PSX detail bands; extended = full detail at any "

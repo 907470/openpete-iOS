@@ -2357,13 +2357,13 @@ static int tex_filter_from_env(void)
     return -1;
 }
 
-/** @brief Return the RHI filter a --texture-filter value stands for: bilinear is half-integer centres bounded to the tile's art.
+/** @brief Return the RHI filter a --texture-filter value stands for: bilinear filters terrain, bounded to the tile's art, and moby and player faces, bounded to the triangle's.
  *
  * @param bilinear Non-zero for bilinear.
  * @return An RHI_TEX_FILTER_* value. */
 static int tex_filter_of(int bilinear)
 {
-    return bilinear ? RHI_TEX_FILTER_BILINEAR_HALF_ART : RHI_TEX_FILTER_NEAREST;
+    return bilinear ? RHI_TEX_FILTER_SCENE_ONE : RHI_TEX_FILTER_NEAREST;
 }
 
 /** @brief Return a filter's name in the log: the --texture-filter value, or "harness form" for a filter only OPENPETE_TEXFILTER selects.
@@ -2373,7 +2373,7 @@ static int tex_filter_of(int bilinear)
 static const char *tex_filter_name(int filter)
 {
     if (filter == RHI_TEX_FILTER_NEAREST) return "nearest";
-    return filter == RHI_TEX_FILTER_BILINEAR_HALF_ART ? "bilinear" : "harness form";
+    return filter == RHI_TEX_FILTER_SCENE_ONE ? "bilinear" : "harness form";
 }
 
 /** @brief Return the texel filter a run starts with.

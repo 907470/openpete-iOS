@@ -895,13 +895,13 @@ int  openpete_native_texture_mapping_drawn(void);
 /** @brief Queue the texel filter: bilinear or nearest.
  *
  * The filter is a specialization constant of the terrain cache's colour
- * stages, so the setter only queues it, by the pipeline rebuild
+ * stages and of the filtered twins of the scene stages, so the setter only queues it, by the pipeline rebuild
  * openpete_native_set_texture_mapping uses: the old pipelines keep drawing
  * while the new ones compile. The neighbour table the filter reads across a
  * tile's border is built by the first canonical terrain build after this
  * call; a swap that lands before that build bounds the filter to each tile's
  * own art until the table is there.
- * Bilinear is RHI_TEX_FILTER_BILINEAR_HALF_ART whatever form
+ * Bilinear is RHI_TEX_FILTER_SCENE_ONE whatever form
  * OPENPETE_TEXFILTER named at start. Renderer state only.
  * @param bilinear Non-zero for bilinear, zero for nearest. */
 void openpete_native_set_texture_filter(int bilinear);
