@@ -105,6 +105,18 @@ uint sample_word(int u, int v)
                          ivec2(pc.clut_x, pc.clut_y), pc.bpp, u, v);
 }
 
+/* OP_SCENE_FILT compiles the stage's filtered twin (<stage>_filt.frag): filt
+ * tells whether this fragment's face is filtered and sf holds its texel.
+ * OP_SF_PICK is the filtered value where filt is set and the stage's own
+ * elsewhere; without the define it is the stage's own alone, and the module
+ * is that of a source without a filter. */
+#ifdef OP_SCENE_FILT
+#include "psx_filter_scene.glsl"
+#define OP_SF_PICK(filtered, own) (filt ? (filtered) : (own))
+#else
+#define OP_SF_PICK(filtered, own) (own)
+#endif
+
 /* The second fogged-CLUT row of a textured face (op_clut_fog_mix); the
  * untextured lighting view keeps the vertex colour alone. */
 vec3 clut_fog_mix(vec3 rgb, vec4 col, int u, int v)
@@ -215,12 +227,17 @@ void main()
     bool lad = !NOTEX && pc.bpp != 16 && op_hq_ladder_on(pc.hqfog_a, pc.hqfog_b);
     float lpos = lad ? op_hq_ladder_pos(pc.hqfog_a, own, pc.lad_ts, pc.lad_tb) : 0.0;
     int lrow = int(floor(lpos));
-    vec4 c = op_decode555(lad ? op_texel_word(u_vram, ivec2(pc.tpage_x, pc.tpage_y),
-                                              ivec2(pc.clut_x, (pc.clut_y + lrow) & 511),
-                                              pc.bpp, ti.x, ti.y)
-                              : sample_word(ti.x, ti.y));
+#ifdef OP_SCENE_FILT
+    const bool filt = op_sf_on(lad);
+    OpSceneTexel sf;
+    if (filt) sf = op_sf_shade(uv, ti, col.a);
+#endif
+    vec4 c = OP_SF_PICK(sf.c, op_decode555(lad ? op_texel_word(u_vram, ivec2(pc.tpage_x, pc.tpage_y),
+                                                               ivec2(pc.clut_x, (pc.clut_y + lrow) & 511),
+                                                               pc.bpp, ti.x, ti.y)
+                                               : sample_word(ti.x, ti.y)));
     if (c.a == 0.0) discard;
-    if (lad && lpos > float(lrow)) {
+    if (OP_SF_PICK(false, lad) && lpos > float(lrow)) {
         uint w1 = op_texel_word(u_vram, ivec2(pc.tpage_x, pc.tpage_y),
                                 ivec2(pc.clut_x, (pc.clut_y + lrow + 1) & 511), pc.bpp, ti.x, ti.y);
         if (w1 != 0u) c.rgb = mix(c.rgb, op_decode555(w1).rgb, lpos - float(lrow));
@@ -228,8 +245,11 @@ void main()
     if (NOTEX) c.rgb = vec3(128.0 / 255.0);
     else c.rgb = op_hq_fog(c.rgb, pc.hqfog_a, pc.hqfog_b, own, pc.lad_ts, pc.lad_tb);
     vec3 rgb = clamp(c.rgb * col.rgb * (255.0 / 128.0), 0.0, 1.0);
-    rgb = clut_fog_mix(rgb, col, ti.x, ti.y);
+    rgb = OP_SF_PICK(op_sf_band(rgb, sf.c2, col), clut_fog_mix(rgb, col, ti.x, ti.y));
     outColor = ko == 2 ? vec4(1.0, 0.0, 1.0, 1.0) : vec4(rgb, c.a);
+#ifdef OP_SCENE_FILT
+    if (OP_SCENE_FILTER == OP_SF_PAINT && filt) outColor = op_sf_paint(uv, ti, col.a);
+#endif
     if (op_key_tier_hit >= 0.0) outColor = op_key_tier_mark(op_key_tier_hit);
     outColor = op_src_tint_scene(outColor, vSrcWalk);
     outColor = op_key_blend_paint(outColor);

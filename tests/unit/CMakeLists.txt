@@ -105,6 +105,20 @@ target_include_directories(input_stage_test PRIVATE ${CMAKE_SOURCE_DIR}/core/inc
 set_target_properties(input_stage_test PROPERTIES C_STANDARD 11)
 add_test(NAME input_stage_test COMMAND input_stage_test)
 
+
+# scene_bound_test - scene_bound.c alone. Which edges of a model's faces the
+# texture continues across, and the store that keeps the bounds per model.
+add_executable(scene_bound_test scene_bound_test.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/scene_bound.c)
+target_include_directories(scene_bound_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/rhi)
+if(NOT WIN32)
+    target_link_libraries(scene_bound_test PRIVATE m)
+endif()
+set_target_properties(scene_bound_test PROPERTIES C_STANDARD 11)
+add_test(NAME scene_bound_test COMMAND scene_bound_test)
+
 # moby_patch_list_test - header-only. The keyframe patch-list walk under
 # each game's copy loop: a count-0 entry copies one word where the loop runs
 # its body first (Spyro 2/3) and none where it tests first (Spyro 1).

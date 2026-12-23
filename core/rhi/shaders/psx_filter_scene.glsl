@@ -1,0 +1,215 @@
+/* psx_filter_scene.glsl - the bilinear texel filter of a scene face that
+ * carries a texel bound (openpete_scene_bound.h).
+ *
+ * Included by the filtered twins of psx_scene.frag and psx_scene_key.frag
+ * (OP_SCENE_FILT) after u_vram and pc. A face without a bound takes the
+ * stage's own fetch of the one nearest texel.
+ *
+ * Texel k covers k to k + 1 and is centred at k + 0.5; the taps are the four
+ * texels whose centres surround the coordinate. The nearest texel, which
+ * alone decides coverage and alpha, is always one of them: the coordinate
+ * lies in the triangle's UV hull, so it is not under -0.5, and op_texel's
+ * snap moves it by at most OP_TEXEL_SNAP.
+ *
+ * A tap counts when the triangle draws its texel (the texel's square meets
+ * the triangle's inside: no edge has the whole square on or past it, and the
+ * square lies in the UV box), or when the texture continues across every edge
+ * the texel's centre lies past and the texel lies in the joint UV box of the
+ * triangle and the halves it runs on into round its corners: past the end of an open edge a
+ * centre lies beyond that edge alone, over texels neither half draws. The
+ * joint box is the triangle's, one texel wider on each side a bit marks
+ * (OPENPETE_BOUND_PAST_SHIFT): no tap of a coordinate in the triangle lies
+ * further out. A coordinate that rounding puts just outside the triangle has
+ * the same taps; one more than half a texel outside would reach a column
+ * further, which no box holds, so that tap is left out. The nearest texel
+ * always counts, inside the boxes or not. A
+ * transparent texel never does, and on a blended face neither does one of the
+ * other STP class. The weights of the taps that count are divided by their
+ * sum, so no texel the model does not draw there enters the colour. */
+#ifndef OPENPETE_PSX_FILTER_SCENE_GLSL
+#define OPENPETE_PSX_FILTER_SCENE_GLSL
+
+/* RHI_TEX_FILTER_* (rhi.h): 0 nearest; from 6 up the forms below. */
+layout(constant_id = 10) const int OP_SCENE_FILTER = 0;
+const int OP_SF_TAP = 8;     /* each texel read by itself */
+const int OP_SF_FREE = 9;    /* no bound */
+const int OP_SF_CLEAR = 10;   /* control: every mask bit clear */
+const int OP_SF_DIAG = 11;   /* control: a quad's shared edge open without the side test */
+const int OP_SF_PAINT = 12;  /* census: the filtered fragments painted */
+const int OP_SF_REACH = 13;  /* control: the joint box not asked */
+
+layout(location = 11) flat in uvec2 vTf;
+
+/* Whether this fragment's face is filtered. bpp 32 is a mod texture; lad the
+ * per-pixel CLUT ladder, a terrain face's, whose rows op_sf_shade does not
+ * read. */
+bool op_sf_on(bool lad)
+{
+    return OP_SCENE_FILTER != 0 && ((vTf.y >> 19) & 3u) == 1u && pc.bpp != 32 && !lad;
+}
+
+/* The filtered texel. c: straight colour in the face's CLUT row and the
+ * nearest texel's alpha, 0 where that texel is transparent; c2: the colour in
+ * the fog band's second row, c's own where the face has none. */
+struct OpSceneTexel { vec4 c; vec3 c2; };
+
+/* The four words of the VRAM image at texel v and its right, lower and
+ * diagonal neighbours, in components w, z, x, y; a coordinate past the image
+ * reads its border texel. The image a bounded face samples is the scene's,
+ * 1024 by 1024. */
+uvec4 op_sf_quad(ivec2 v)
+{
+    return textureGather(u_vram, (vec2(v) + 1.0) * (1.0 / 1024.0));
+}
+
+/* Whether texel x lies in the box b: its low corner in xy, its high in zw. */
+bool op_sf_in(vec2 x, vec4 b)
+{
+    return all(greaterThanEqual(x, b.xy)) && all(lessThan(x, b.zw));
+}
+
+/* 1 for each tap that counts, in the order (0,0), (1,0), (0,1), (1,1) from
+ * texel t; near is the nearest texel's place in it. */
+vec4 op_sf_counts(ivec2 t, int near)
+{
+    uint mask = (vTf.y >> 16) & 7u;
+    const uint diag = (vTf.y >> 21) & 3u;
+    if (OP_SCENE_FILTER == OP_SF_CLEAR) mask = 0u;
+    if (OP_SCENE_FILTER == OP_SF_DIAG && diag != 0u) mask |= 1u << (diag - 1u);
+    const vec4 uv01 = vec4((uvec4(vTf.x) >> uvec4(0u, 8u, 16u, 24u)) & 255u);
+    const vec2 p0 = uv01.xy, p1 = uv01.zw;
+    const vec2 p2 = vec2((uvec2(vTf.y) >> uvec2(0u, 8u)) & 255u);
+    /* The UV box, one texel wide where the UVs share a coordinate. */
+    const vec2 lo = min(min(p0, p1), p2), hi = max(max(max(p0, p1), p2), lo + 1.0);
+    const vec4 past = vec4((uvec4(vTf.y) >> uvec4(25u, 27u, 26u, 28u)) & 1u);
+    const vec4 own = vec4(lo, hi), joint = vec4(lo - past.xy, hi + past.zw);
+    const vec2 q = vec2(t);
+    const vec2 a = p1 - p0, b = p2 - p0;
+    const float area = a.x * b.y - a.y * b.x;
+    /* Per edge, the edge function at the first tap's low corner, positive
+     * inside: its greatest value over the texel's square is at + the positive
+     * parts of the normal, its value at the centre at + half the normal's
+     * sum. A triangle without area has no inside: its texels are its box's,
+     * and nothing runs on past it. */
+    const float s = area < 0.0 ? -1.0 : 1.0;
+    const vec2 d0 = s * a, d1 = s * (p2 - p1), d2 = s * -b;
+    const vec3 nx = -vec3(d0.y, d1.y, d2.y), ny = vec3(d0.x, d1.x, d2.x);
+    const vec3 at = nx * (q.x - vec3(p0.x, p1.x, p2.x)) + ny * (q.y - vec3(p0.y, p1.y, p2.y));
+    const vec3 inside = at + max(nx, 0.0) + max(ny, 0.0) + (area == 0.0 ? 1e9 : 0.0);
+    const vec3 centre = at + 0.5 * (nx + ny) + vec3(notEqual(uvec3(mask) & uvec3(1u, 2u, 4u), uvec3(0u))) * 1e9
+                      - (area == 0.0 ? 4e9 : 0.0);
+    vec4 r;
+    for (int i = 0; i < 4; i++) {
+        const vec3 e = ((i & 1) != 0 ? nx : vec3(0.0)) + ((i & 2) != 0 ? ny : vec3(0.0));
+        const vec3 c = inside + e, m = centre + e;
+        const vec2 x = q + vec2(float(i & 1), float(i >> 1));
+        const bool drawn = op_sf_in(x, own) && min(min(c.x, c.y), c.z) > 0.0;
+        const bool runs = (OP_SCENE_FILTER == OP_SF_REACH || op_sf_in(x, joint)) && min(min(m.x, m.y), m.z) >= 0.0;
+        r[i] = drawn || runs || i == near ? 1.0 : 0.0;
+    }
+    return r;
+}
+
+/* The CLUT entries of the four taps in row r0 (e0) and in the row dr from it
+ * (e1; 0 where dr is 0). idx holds the taps' CLUT indices. */
+void op_sf_entries(uvec4 idx, int r0, int dr, out uvec4 e0, out uvec4 e1)
+{
+    if (OP_SCENE_FILTER != OP_SF_TAP) {
+        /* One gather a tap holds two rows: r0 and the next, or the one before
+         * it and r0 when the second row is that one. */
+        const int y = dr == -1 ? r0 - 1 : r0;
+        const uvec2 g0 = op_sf_quad(ivec2(pc.clut_x + int(idx.x), y)).wx;
+        const uvec2 g1 = op_sf_quad(ivec2(pc.clut_x + int(idx.y), y)).wx;
+        const uvec2 g2 = op_sf_quad(ivec2(pc.clut_x + int(idx.z), y)).wx;
+        const uvec2 g3 = op_sf_quad(ivec2(pc.clut_x + int(idx.w), y)).wx;
+        const uvec4 up = uvec4(g0.x, g1.x, g2.x, g3.x), dn = uvec4(g0.y, g1.y, g2.y, g3.y);
+        e0 = dr == -1 ? dn : up;
+        e1 = dr == -1 ? up : dn;
+        if (abs(dr) <= 1) return;
+    } else {
+        for (int i = 0; i < 4; i++) e0[i] = texelFetch(u_vram, ivec2(pc.clut_x + int(idx[i]), r0), 0).r;
+    }
+    e1 = uvec4(0u);
+    if (dr != 0)
+        for (int i = 0; i < 4; i++) e1[i] = texelFetch(u_vram, ivec2(pc.clut_x + int(idx[i]), r0 + dr), 0).r;
+}
+
+/* The indices of the four taps from texel t (their colour words at 16 bpp). */
+uvec4 op_sf_indices(ivec2 t)
+{
+    const int sh = pc.bpp == 8 ? 1 : pc.bpp == 16 ? 0 : 2, bits = 16 >> sh, m = (1 << sh) - 1;
+    const int u = pc.tpage_x * (1 << sh) + t.x, y = pc.tpage_y + t.y;
+    const int s0 = (u & m) * bits, s1 = ((u + 1) & m) * bits;
+    uvec4 w;
+    if (OP_SCENE_FILTER != OP_SF_TAP) {
+        const uvec4 g = op_sf_quad(ivec2(u >> sh, y));
+        w = s1 == 0 ? g.wzxy : g.wwxx;
+    } else {
+        const int c0 = u >> sh, c1 = (u + 1) >> sh;
+        w = uvec4(texelFetch(u_vram, ivec2(c0, y), 0).r, texelFetch(u_vram, ivec2(c1, y), 0).r,
+                  texelFetch(u_vram, ivec2(c0, y + 1), 0).r, texelFetch(u_vram, ivec2(c1, y + 1), 0).r);
+    }
+    return (w >> uvec4(s0, s1, s0, s1)) & ((1u << bits) - 1u);
+}
+
+/* The weighted sum of the taps' colours. */
+vec3 op_sf_sum(uvec4 e, vec4 w)
+{
+    return op_decode555(e.x).rgb * w.x + op_decode555(e.y).rgb * w.y
+         + op_decode555(e.z).rgb * w.z + op_decode555(e.w).rgb * w.w;
+}
+
+/* The filtered texel at coordinate uv, whose nearest texel is ti. A face in
+ * the moby fog band (colour alpha alpha, op_clut_fog_mix) has a second CLUT
+ * row, whose colour c2 returns; where a texel is transparent there, its first
+ * row's stands. The weights come first, so that the bound's edge functions
+ * are dead before the texel reads. */
+OpSceneTexel op_sf_shade(vec2 uv, ivec2 ti, float alpha)
+{
+    OpSceneTexel o;
+    const vec2 q = uv - 0.5, f = fract(q);
+    const ivec2 t = ivec2(floor(q)), d = clamp(ti - t, ivec2(0), ivec2(1));
+    const int near = d.x + 2 * d.y;
+    vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    if (OP_SCENE_FILTER != OP_SF_FREE) w *= op_sf_counts(t, near);
+    const uint code = uint(round(clamp(alpha, 0.0, 1.0) * 255.0));
+    const bool band = pc.bpp != 16 && (code >> 4) != 15u && (code & 15u) != 0u;
+    uvec4 e0 = op_sf_indices(t), e1 = uvec4(0u);
+    if (pc.bpp != 16) {
+        const uvec4 idx = e0;
+        op_sf_entries(idx, pc.clut_y, band ? int(code >> 4) - 7 : 0, e0, e1);
+    }
+    const uint en = e0[near];
+    o.c = vec4(0.0);
+    o.c2 = vec3(0.0);
+    if (en == 0u) return o;
+    w *= vec4(notEqual(e0, uvec4(0u)));
+    if ((vTf.y & (1u << 23)) != 0u) w *= vec4(equal(e0 >> 15, uvec4(en >> 15)));
+    w /= w.x + w.y + w.z + w.w;
+    o.c = vec4(op_sf_sum(e0, w), 1.0 - 0.5 * float(en >> 15));
+    o.c2 = band ? op_sf_sum(mix(e1, e0, equal(e1, uvec4(0u))), w) : o.c.rgb;
+    return o;
+}
+
+/* A filtered fragment's modulated colour rgb blended toward its colour in
+ * the fog band's second row, as op_clut_fog_mix does for one texel. */
+vec3 op_sf_band(vec3 rgb, vec3 c2, vec4 col)
+{
+    const uint code = uint(round(clamp(col.a, 0.0, 1.0) * 255.0));
+    if ((code >> 4) == 15u || (code & 15u) == 0u || pc.bpp == 16) return rgb;
+    return mix(rgb, clamp(c2 * col.rgb * (255.0 / 128.0), 0.0, 1.0), float(code & 15u) / 30.0);
+}
+
+/* The census colour of a filtered fragment (OP_SF_PAINT): red 255; green 64
+ * times the taps the bound leaves out; blue 64, or 128 where the fog band's
+ * second row has weight. */
+vec4 op_sf_paint(vec2 uv, ivec2 ti, float alpha)
+{
+    const ivec2 t = ivec2(floor(uv - 0.5)), d = clamp(ti - t, ivec2(0), ivec2(1));
+    const vec4 k = op_sf_counts(t, d.x + 2 * d.y);
+    const uint code = uint(round(clamp(alpha, 0.0, 1.0) * 255.0));
+    const bool band = (code >> 4) != 15u && (code & 15u) != 0u;
+    return vec4(1.0, (4.0 - dot(k, vec4(1.0))) * 64.0 / 255.0, (band ? 128.0 : 64.0) / 255.0, 1.0);
+}
+
+#endif /* OPENPETE_PSX_FILTER_SCENE_GLSL */

@@ -42,6 +42,7 @@ set(RHI_SHADER_INCLUDES ${RHI_SHADER_SRC_DIR}/psx_clut.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_cover.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_cover_census.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_filter.glsl
+                        ${RHI_SHADER_SRC_DIR}/psx_filter_scene.glsl
                         ${RHI_SHADER_SRC_DIR}/prepass_pack.glsl
                         ${RHI_SHADER_SRC_DIR}/moby_shell.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_moby_snap.glsl
@@ -248,6 +249,35 @@ foreach(s IN ITEMS quad_key psx_scene_key)
         VERBATIM)
     list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${s}_snapb.frag.spv)
 endforeach()
+# <stage>_filt: the filtered twin of a scene stage (OP_SCENE_FILT,
+# psx_filter_scene.glsl), which a pipeline with rhi_pipeline_desc.filter_twin
+# draws with under a texel filter that covers model faces; the stage itself
+# holds no filter code. One for the vertex stage and one for every fragment
+# variant above that draws model faces: the _rim stage draws terrain alone.
+function(rhi_scene_filt stem ext src)
+    set(out ${RHI_SHADER_OUT_DIR}/${stem}_filt.${ext}.spv)
+    set(defs --define-macro OP_SCENE_FILT=1)
+    foreach(d IN LISTS ARGN)
+        list(APPEND defs --define-macro ${d}=1)
+    endforeach()
+    add_custom_command(
+        OUTPUT ${out}
+        COMMAND ${GLSLANG_VALIDATOR} -V -I${RHI_SHADER_SRC_DIR} ${defs} ${RHI_SHADER_SRC_DIR}/${src} -o ${out}
+        DEPENDS ${RHI_SHADER_SRC_DIR}/${src} ${RHI_SHADER_INCLUDES}
+        COMMENT "glslangValidator ${src} (OP_SCENE_FILT) -> ${stem}_filt.${ext}.spv"
+        VERBATIM)
+    set(RHI_SHADER_SPV ${RHI_SHADER_SPV} ${out} PARENT_SCOPE)
+endfunction()
+rhi_scene_filt(psx_scene vert psx_scene.vert)
+rhi_scene_filt(psx_scene frag psx_scene.frag)
+rhi_scene_filt(psx_scene_cover frag psx_scene.frag OP_PORTAL_COVER)
+rhi_scene_filt(psx_scene_key frag psx_scene_key.frag)
+rhi_scene_filt(psx_scene_key_cover frag psx_scene_key.frag OP_PORTAL_COVER)
+rhi_scene_filt(psx_scene_key_actor frag psx_scene_key.frag OP_ACTOR_TIE)
+rhi_scene_filt(psx_scene_key_shell frag psx_scene_key.frag OP_ACTOR_TIE OP_MOBY_SHELL)
+rhi_scene_filt(psx_scene_key_actor_snap frag psx_scene_key.frag OP_ACTOR_TIE OP_MOBY_SNAP)
+rhi_scene_filt(psx_scene_key_shell_snap frag psx_scene_key.frag OP_ACTOR_TIE OP_MOBY_SNAP OP_MOBY_SHELL)
+rhi_scene_filt(psx_scene_key_snapb frag psx_scene_key.frag OP_MOBY_SNAP OP_PORTAL_COVER)
 # terrain_anim.vert: terrain.vert recompiled with the poly-anim vertex-lerp
 # path (second vertex binding = previous-tick positions/corners).
 add_custom_command(
@@ -452,6 +482,15 @@ add_custom_command(
     DEPENDS ${RHI_SHADER_SOURCES} ${RHI_FP64_GUARD}
     COMMENT "shader fp64 fence: no fp64 spelling in the shader sources"
     VERBATIM)
+# The scene stages hold no part of the texel filter and their filtered twins
+# hold all of it (scene_filter_guard.py), read from the compiled modules.
+set(RHI_SCENE_FILTER_GUARD ${CMAKE_SOURCE_DIR}/scripts/fences/scene_filter_guard.py)
+add_custom_command(
+    OUTPUT ${RHI_SHADER_OUT_DIR}/scene_filter.stamp
+    COMMAND python3 ${RHI_SCENE_FILTER_GUARD} ${RHI_SHADER_OUT_DIR}/scene_filter.stamp ${RHI_SHADER_SPV}
+    DEPENDS ${RHI_SHADER_SPV} ${RHI_SCENE_FILTER_GUARD}
+    COMMENT "scene filter fence: no filter part in a plain scene stage"
+    VERBATIM)
 # Embed the compiled .spv into the binary: a build-time step
 # (embed_shaders.py) turns the SPIR-V into a generated C source (byte arrays
 # + a name->blob table), which is compiled into the library. The renderer
@@ -466,6 +505,7 @@ add_custom_command(
     COMMAND python3 ${RHI_EMBED_PY} ${RHI_EMBED_C} ${RHI_SHADER_SPV}
     DEPENDS ${RHI_SHADER_SPV} ${RHI_EMBED_PY}
             ${RHI_SHADER_OUT_DIR}/fp64_capability.stamp ${RHI_SHADER_OUT_DIR}/fp64_source.stamp
+            ${RHI_SHADER_OUT_DIR}/scene_filter.stamp
     COMMENT "Embedding SPIR-V shaders -> rhi_shaders_embedded.c"
     VERBATIM)
 

@@ -296,6 +296,7 @@ add_library(openpete_core STATIC
     # Native Vulkan renderer. Host-side display consumer built on core/rhi;
     # never writes PSX RAM.
     renderer/native_render.c
+    renderer/scene_bound.c
     renderer/render_res.c
     renderer/launcher_title_pass.c
     renderer/launcher_shape_pass.c

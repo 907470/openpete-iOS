@@ -1197,6 +1197,17 @@ typedef struct rhi_pipeline_desc {
                                  * with bit 15 clear only, 2 texels with bit
                                  * 15 set only (OPENPETE_STP_*). Shaders that
                                  * do not declare it ignore it.               */
+    bool           filter_twin; /* under a texel filter that covers model
+                                 * faces the pipeline draws with the filtered
+                                 * twins of both its stages, <stage>_filt,
+                                 * and reads a pair of words a vertex at
+                                 * binding 1 (rhi_vertex_buffer_attach); it is
+                                 * the pipeline of the plain stages under
+                                 * every other filter and in the views
+                                 * without texture. Ignored when a stage is
+                                 * given SPIR-V words. Not in the desc's
+                                 * hash: the stages' hashes tell the two
+                                 * apart.                                    */
     bool           uses_vram;   /* layout includes a sampler at set 0          */
     bool           uses_vram2;  /* second sampler at set 1 (e.g. the diff pass:
                                  * set 0 = native render, set 1 = reference)   */
@@ -1634,8 +1645,9 @@ void          rhi_set_moby_truescope(int on);
 /** @brief Select the texel filter (specialization constant 10, OP_TEX_FILTER) for pipelines created after this call.
  *
  * Reaches only the pipelines whose fragment stage declares the constant (the
- * terrain colour stages), and their vertex stage with it; the untextured and
- * wireframe views receive nearest. A live change goes through
+ * terrain colour stages and the filtered twins of the scene stages,
+ * rhi_pipeline_desc.filter_twin), and their vertex stage with it; the
+ * untextured and wireframe views receive nearest. A live change goes through
  * rhi_rebuild_request. Global.
  * @param filter An RHI_TEX_FILTER_* value; RHI_TEX_FILTER_NEAREST is the
  *               default, and a value out of range selects it. */
@@ -1643,6 +1655,12 @@ void          rhi_set_tex_filter(int filter);
 /** @brief Return the texel filter rhi_set_tex_filter or the last variant swap selected.
  * @return An RHI_TEX_FILTER_* value. */
 int           rhi_tex_filter(void);
+/** @brief Return whether the texel filter pipelines draw with now, or the one a live rebuild is compiling, covers model faces.
+ *
+ * Any thread. A producer builds what the filtered stages read while this
+ * holds, so the present that installs the filtered pipelines has it.
+ * @return Nonzero when it does. */
+int           rhi_tex_filter_models_wanted(void);
 /** @brief Report whether a pipeline stage of this .spv name can be loaded: a readable file under OPENPETE_SHADER_DIR or a blob embedded in the binary.
  *
  * Logs nothing; for a caller that refuses a feature whose stage a build
@@ -2017,8 +2035,22 @@ enum {
     RHI_TEX_FILTER_BILINEAR_INT_ART = 4,    /* bilinear, integer centres, the tile's art */
     RHI_TEX_FILTER_BILINEAR_HALF_FREE = 5,  /* bilinear, half-integer centres, unbounded */
     RHI_TEX_FILTER_BILINEAR_HALF_ART_CUT = 6, /* HALF_ART with nearest coverage on blended faces */
+    /* From here on the terrain stages draw HALF_ART and the scene stages
+     * filter the faces that carry a texel bound (psx_filter_scene.glsl);
+     * under the values above a scene stage draws nearest. */
+    RHI_TEX_FILTER_SCENE_ONE = 7,           /* bounded taps, their indices in one read */
+    RHI_TEX_FILTER_SCENE_TAP = 8,           /* the same picture, each texel read by itself */
+    RHI_TEX_FILTER_SCENE_FREE = 9,          /* no bound */
+    RHI_TEX_FILTER_SCENE_CLEAR = 10,         /* control: every edge closed */
+    RHI_TEX_FILTER_SCENE_DIAG = 11,         /* control: a quad's shared edge always open */
+    RHI_TEX_FILTER_SCENE_PAINT = 12,        /* census: the filtered fragments painted */
+    RHI_TEX_FILTER_SCENE_REACH = 13,        /* control: taps past the end of an open edge kept */
     RHI_TEX_FILTERS
 };
+/** @brief Return whether a texel filter covers model faces, so that a filtered scene stage reads texel bounds.
+ * @param filter An RHI_TEX_FILTER_* value.
+ * @return Nonzero from RHI_TEX_FILTER_SCENE_ONE up. */
+static inline int rhi_tex_filter_on_models(int filter) { return filter >= RHI_TEX_FILTER_SCENE_ONE; }
 
 /* Specialization constant id of the texel filter. Ids 0-5 are the other
  * per-view constants, 6-9 the process-wide ones. */
@@ -3550,6 +3582,16 @@ void rhi_bind_pipeline(rhi_device *dev, rhi_pipeline *pipe);
  * @param dev Device whose current frame records the bind.
  * @param buf Vertex buffer; must not be NULL inside a frame. */
 void rhi_bind_vertex_buffer(rhi_device *dev, rhi_buffer *buf);
+/** @brief Attach a second ring buffer to a vertex buffer: every later bind of the first binds the second at binding 1 with it.
+ *
+ * The second holds one element for each vertex of the first at the same
+ * index, written over any range (rhi_update_buffer_range); only a pipeline
+ * whose vertex input declares binding 1 reads it
+ * (rhi_pipeline_desc.filter_twin). Display owner only.
+ * @param buf The vertex buffer.
+ * @param words Its attachment, or NULL for none; not owned, and detached
+ *              by the caller before it is destroyed. */
+void rhi_vertex_buffer_attach(rhi_buffer *buf, rhi_buffer *words);
 /** @brief Bind two vertex buffers at bindings 0 and 1 (terrain_anim pipelines: current vertices and their previous twin).
  *
  * A ring buffer binds at its current frame slot and generation, a

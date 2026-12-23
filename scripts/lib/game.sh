@@ -111,5 +111,11 @@ pg_capture() {
         echo "pg_capture: run produced no $o (see $log)" >&2
         return 1
     done
+    # The texel bounds of model faces are packed and uploaded under a filter
+    # that reads them alone (native_render.c cz_words_upload).
+    if grep -qaE '^bound-words: presents=[1-9][0-9]* .*models_filter=0' "$log"; then
+        echo "pg_capture: bound words uploaded without a filter on model faces (see $log)" >&2
+        return 1
+    fi
     return $rc
 }

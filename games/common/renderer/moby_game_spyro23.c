@@ -1651,6 +1651,7 @@ typedef struct {
     float    Rf[3][3];      /* the rotation at unit scale the projection places the vertices with */
     double   TR[3];         /* the projection's translation, world / 2 */
     int      deferred;      /* 1 when the job projects the record (moby_simple_project_defer) */
+    const openpete_bound_pair* tb;   /* the texel bounds of its face run, NULL for none */
     moby_simple_proj_t pj;  /* the deferred projection */
 } s23_simple_job;
 /* The records of the decode in progress and their emit scopes, in queue order. */
@@ -1680,6 +1681,7 @@ typedef struct {
     uint32_t fkey;
     int32_t  otk;
     int      face;
+    const openpete_bound_half* tb;   /* the half's texel bound, NULL for none */
 } s23_held_tri;
 
 /* One walk worker's scratch for the face walk, resolve and emit of the record
@@ -1831,7 +1833,7 @@ static int s23_abr_flush(moby_simple_emit* se, s23_simple_ws* W, const s23_simpl
         moby_simple_world_bucket(se, l < 0 ? -1 : J->single ? J->key
                                                  : moby_otk_splice_bucket(J->key, 2, ltop, l));
         moby_simple_tri(se, T->vi, T->rgb, T->u, T->v, T->textured, T->tpx, T->tpy,
-                        T->clx, T->cly, T->bpp, T->blend, T->fkey, T->otk);
+                        T->clx, T->cly, T->bpp, T->blend, T->fkey, T->otk, T->tb);
     }
     return W->held_n;
 }
@@ -2177,9 +2179,11 @@ static void s23_simple_hold_half(s23_simple_ws* W, int face, s23_held_tri* T, co
  * @param J The record.
  * @param iv The record's paint-key RTPS.
  * @param ctab The record's colours.
- * @param fw The face's words; its vertex indices are each below J->nv. */
+ * @param fw The face's words; its vertex indices are each below J->nv.
+ * @param tb The face's texel bounds, or NULL. */
 static void s23_simple_face(const moby_simple_emit* se, s23_simple_ws* W, const s23_simple_job* J,
-                            const moby_otk_vert_t* iv, const uint32_t* ctab, const s23_face_words* fw) {
+                            const moby_otk_vert_t* iv, const uint32_t* ctab, const s23_face_words* fw,
+                            const openpete_bound_pair* tb) {
     const uint32_t f0 = fw->f0, f1 = fw->f1;
     const int idx[4] = { (int)((f0 >> 21) & 0x7Fu), (int)((f0 >> 14) & 0x7Fu),
                          (int)((f0 >>  7) & 0x7Fu), (int)( f0        & 0x7Fu) };
@@ -2196,9 +2200,10 @@ static void s23_simple_face(const moby_simple_emit* se, s23_simple_ws* W, const 
     if (sh.textured) s23_simple_face_texture(fw, J->clut_bias, u, v, &T);
     const int32_t otk = s23_simple_face_otk(J->ork, iv, idx, tri, f0, f1, J->nb_lift);
     static const int k_half[2][3] = { { 0, 1, 2 }, { 1, 3, 2 } };
-    if (sh.emit_a) { T.otk = otk; s23_simple_hold_half(W, face, &T, idx, k_half[0], sh.col, u, v); }
+    if (sh.emit_a) { T.otk = otk; T.tb = tb ? &tb->h[0] : NULL; s23_simple_hold_half(W, face, &T, idx, k_half[0], sh.col, u, v); }
     if (sh.emit_b) {
         T.otk = moby_otk_second(otk, sh.emit_a);
+        T.tb = tb ? &tb->h[1] : NULL;
         s23_simple_hold_half(W, face, &T, idx, k_half[1], sh.col, u, v);
     }
 }
@@ -2230,6 +2235,41 @@ static int s23_pool_room(void** buf, int used, int* cap, int n, size_t elem) {
     *buf = p;
     *cap = c;
     return 1;
+}
+
+/** @brief The texel bounds of a record's face run, kept across decodes while its face words stay the same.
+ *
+ * The bounds are the model's: they name the page and CLUT of the face words,
+ * without the record's CLUT row bias. A flat-lit face draws untextured and
+ * takes none.
+ * @param faces The face list's address.
+ * @param fw The kept faces.
+ * @param n Their count.
+ * @return The pairs, valid past the next decode; NULL when there is no face or
+ *         an allocation failed. */
+static const openpete_bound_pair* s23_simple_bounds(uint32_t faces, const s23_face_words* fw, int n) {
+    if (n <= 0) return NULL;
+    const size_t len = sizeof *fw * (size_t)n;
+    const openpete_bound_pair* p = openpete_bound_store_find(faces, fw, len);
+    openpete_bound_face* f = p ? NULL : malloc(sizeof *f * (size_t)n);
+    if (!f) return p;
+    for (int i = 0; i < n; i++) {
+        s23_held_tri T = { 0 };
+        int u[4] = { 0 }, v[4] = { 0 };
+        const int textured = (int32_t)fw[i].f1 < 0 && !(fw[i].f1 & 2u);
+        if (textured) s23_simple_face_texture(&fw[i], 0, u, v, &T);
+        f[i] = (openpete_bound_face){ .tpx = (int16_t)T.tpx, .tpy = (int16_t)T.tpy, .clx = (int16_t)T.clx,
+                                      .cly = (int16_t)T.cly, .bpp = (uint8_t)T.bpp,
+                                      .textured = textured && T.bpp != 32 };
+        for (int k = 0; k < 4; k++) {
+            f[i].i[k] = (uint16_t)(fw[i].f0 >> (21 - 7 * k) & 0x7Fu);
+            f[i].u[k] = (uint8_t)u[k]; f[i].v[k] = (uint8_t)v[k];
+        }
+        f[i].quad = f[i].i[2] != f[i].i[3];
+    }
+    p = openpete_bound_store_add(faces, fw, len, f, n);
+    free(f);
+    return p;
 }
 
 /** @brief Reserve a record's runs in the decode's pools: nv vertices and paint-key RTPS, the colour table and the face list's upper bound.
@@ -2304,7 +2344,7 @@ static void s23_simple_job_run(moby_simple_emit* se, int rec, int worker, void* 
         moby_simple_project_run(&J->pj, (const double (*)[3])(s_s23_pool.vm + J->vm_off),
                                 s_s23_pool.iv + J->iv_off, worker);
     s23_abr_begin(W);
-    for (int i = 0; i < J->face_n; i++) s23_simple_face(se, W, J, iv, ctab, &fw[i]);
+    for (int i = 0; i < J->face_n; i++) s23_simple_face(se, W, J, iv, ctab, &fw[i], J->tb ? &J->tb[i] : NULL);
     W->n.held += s23_abr_flush(se, W, J, (const double (*)[3])(s_s23_pool.vm + J->vm_off));
 }
 
@@ -2364,6 +2404,7 @@ typedef struct {
     long   faces;       /* the faces the jobs will walk */
     int    nb_census;   /* OPENPETE_NEAR_BAND_CENSUS counts this decode */
     int    nb_lift;     /* moby_near_band_lift, read once per decode */
+    int    bounds;      /* openpete_bound_wanted, read once per decode */
 } s23_prefix;
 
 /** @brief Count a record into the near-band census when its face list holds a near-band face.
@@ -2481,6 +2522,7 @@ static int s23_simple_prefix_record(CPUState* cpu, s23_prefix* P, int r, s23_sim
     J->single = s23_simple_flat_reload(cpu, moby, P->flat_w) != 0u;
     memcpy(J->flat_w, P->flat_w, sizeof J->flat_w);
     J->face_n = s23_simple_read_faces(cpu, faces, nv, s_s23_pool.face + J->face_off);
+    J->tb = P->bounds ? s23_simple_bounds(faces, s_s23_pool.face + J->face_off, J->face_n) : NULL;
     ngte_view view;
     ngte_view_build(cpu, &view);
     J->ofx = view.ofx; J->ofy = view.ofy; J->H = view.H_canon;
@@ -2527,6 +2569,8 @@ static int s23_simple_decode(CPUState* cpu) OP_REQUIRES(sim) {
     s_s23_pool.vm_n = s_s23_pool.iv_n = s_s23_pool.col_n = s_s23_pool.face_n = 0;
 
     P.nb_lift = moby_near_band_lift();
+    P.bounds = openpete_bound_wanted();
+    openpete_bound_store_pass();
     P.nb_census = moby_near_band_census_on() && !s_sq_ghost_only;
     if (P.nb_census) moby_near_band_census_begin(P.bracketed);
     int nrec = 0;

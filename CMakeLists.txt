@@ -1224,6 +1224,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME env_write_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_env_write_guard.py)
     set_tests_properties(env_write_guard_selftest PROPERTIES LABELS "fence")
+    # The scene filter fence's own tests: a plain stage with any part of the
+    # texel filter, a twin without it and a set without twins refuse.
+    add_test(NAME scene_filter_guard_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_scene_filter_guard.py)
+    set_tests_properties(scene_filter_guard_selftest PROPERTIES LABELS "fence")
     # The realloc fence's own tests: planted bad forms refuse, the accepted
     # forms pass, a root with no call is VACUOUS.
     add_test(NAME realloc_guard_selftest

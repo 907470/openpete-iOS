@@ -1603,6 +1603,13 @@ typedef struct {
                   * feed from the triangle's texel plane, 0 from every other
                   * feeder. The texture-pack query box leaves that column
                   * or row out (tp_tri_match).                              */
+    uint32_t tf[2];/* the texel bound of a textured model triangle
+                  * (openpete_scene_bound.h): which texels the bilinear
+                  * filter may read around it. 0 = none, the triangle draws
+                  * nearest: every feeder but the moby and player walks, and
+                  * those while no filter covers model faces.              */
+    uint32_t tf_id;/* the bound's identity in the bound dump
+                  * (openpete_bound_half.id), 0 unless it is armed.        */
 } openpete_scene_tri;
 
 /* Axis bits of openpete_scene_tri.uv_max_unread. */

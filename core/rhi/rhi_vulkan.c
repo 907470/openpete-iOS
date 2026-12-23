@@ -1018,6 +1018,7 @@ struct rhi_buffer {
                                   * descriptor cached for a buffer keys on it, since a
                                   * freed buffer's address can be reused by the next */
     rhi_device    *dev;        /* for frame indexing in rhi_update_buffer */
+    rhi_buffer    *words;      /* bound at binding 1 with this buffer (rhi_vertex_buffer_attach), or NULL */
 };
 
 /* Same-frame rewrite accounting (engagement evidence for the generation
@@ -1135,11 +1136,15 @@ uint64_t rhi_ring_gen_overflows(void) { return s_ring_gen_overflows; }
  * and the same for the whole-create vertex stage (vert_spv_whole; wvs_hash
  * 0 when the desc names none). vs_unread / wvs_unread hold the vertex input
  * locations the vertex stage does not declare (rhi_pc_unread_inputs), which
- * pipe_state_fill leaves out of the attribute list; 0 keeps every attribute. */
+ * pipe_state_fill leaves out of the attribute list; 0 keeps every attribute.
+ * tvs_ and tfs_ hold the same of the filtered twins (filter_twin), tfs_hash 0
+ * without them; words marks the facts of a view that draws with them
+ * (job_twin_view), whose vertex input reads binding 1. */
 typedef struct {
-    uint64_t desc_hash, vs_hash, fs_hash, wvs_hash;
-    uint32_t vs_ids, fs_ids, wvs_ids;
-    uint32_t vs_unread, wvs_unread;
+    uint64_t desc_hash, vs_hash, fs_hash, wvs_hash, tvs_hash, tfs_hash;
+    uint32_t vs_ids, fs_ids, wvs_ids, tvs_ids, tfs_ids;
+    uint32_t vs_unread, wvs_unread, tvs_unread;
+    bool     words;
 } pipe_stage_info;
 
 /* How a pipeline's objects were made: created whole from its stages, fast
@@ -1208,6 +1213,10 @@ struct rhi_compile_job {
                                       * read; wb the whole-create vertex stage's, or NULL */
     size_t           vbn, fbn, wbn;  /* their byte counts                          */
     void            *vown, *fown, *wown; /* OPENPETE_SHADER_DIR file bytes read at the job's making */
+    char             tname[2][64];   /* the filtered twins' .spv names, vertex and fragment (filter_twin) */
+    const void      *tb[2];          /* their bytes, NULL without twins */
+    size_t           tbn[2];
+    void            *town[2];
     pipe_stage_info  info;
     rhi_pipe_variant variant;
     VkBool32         slot_contest;   /* SLOT_CONTEST at the job's making           */
@@ -8727,14 +8736,22 @@ void rhi_set_moby_truescope(int on) { variant_store(&s_fs_moby_truescope, on ? V
  * (variant_show); the untextured and wireframe views receive 0
  * (pipe_variant_view). */
 static _Atomic uint8_t s_tex_filter = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by the setter and the rebuild swap, read by job and walk setup */
+/* The filter of the variant last requested of a live rebuild. */
+static _Atomic uint8_t s_tex_filter_target = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by the rebuild request, read by rhi_tex_filter_models_wanted on any thread */
 
 void rhi_set_tex_filter(int filter)
 {
     const uint8_t v = (filter > 0 && filter < RHI_TEX_FILTERS) ? (uint8_t)filter : (uint8_t)RHI_TEX_FILTER_NEAREST;
+    s_tex_filter_target = v;
     if (atomic_exchange(&s_tex_filter, v) != v) atomic_fetch_add(&s_variant_epoch, 1u);
 }
 
 int rhi_tex_filter(void) { return (int)atomic_load(&s_tex_filter); }
+
+int rhi_tex_filter_models_wanted(void)
+{
+    return rhi_tex_filter_on_models(rhi_tex_filter()) || rhi_tex_filter_on_models((int)atomic_load(&s_tex_filter_target));
+}
 
 /* Fragment-stage specialization constant 4 (`SLOT_CONTEST`): the key
  * contest compares 128-world ordering-table slot indices instead of world
@@ -9104,6 +9121,21 @@ static VkRenderPass pipe_render_pass(const rhi_device *dev, const rhi_pipeline_d
     return d->color_format == RHI_COLOR_FORMAT_RGBA32_UINT ? dev->rt_u32_rp : dev->off_rp;
 }
 
+/** @brief Return the texel filter one pipeline draws under the session's.
+ *
+ * A terrain stage draws HALF_ART under every filter that covers model faces;
+ * a filter_twin pipeline draws nearest under the terrain-only ones, and every
+ * other pipeline under all.
+ * @param d The pipeline's description.
+ * @param filter The session's filter, an RHI_TEX_FILTER_* value.
+ * @return The pipeline's. */
+static uint32_t pipe_filter_of(const rhi_pipeline_desc *d, uint32_t filter)
+{
+    const bool scene = rhi_tex_filter_on_models((int)filter);
+    if (d->terrain_pipeline) return scene ? (uint32_t)RHI_TEX_FILTER_BILINEAR_HALF_ART : filter;
+    return scene && d->filter_twin ? filter : (uint32_t)RHI_TEX_FILTER_NEAREST;
+}
+
 /** @brief Describe the create info a pipeline gets for a variant: the dedupe fields, the constants each stage receives and the polygon mode.
  *
  * A pipeline the wireframe view selects (pipeline_wire_view) rasterizes as
@@ -9116,6 +9148,8 @@ static VkRenderPass pipe_render_pass(const rhi_device *dev, const rhi_pipeline_d
  * word that stage writes for the fragment stage's filter, so a pipeline
  * whose fragment stage does not filter (a prepass, key, readback or
  * face-identity pipeline) takes nearest and one create for every filter.
+ * A filter_twin pipeline under a filter takes the stage facts of its
+ * twins, so its create info differs from the nearest one by the stages.
  * A constant no stage of the pipeline declares is not handed over and
  * reads 0 here. Reads only the arguments and device fields fixed at device
  * creation, so any thread may call it.
@@ -9133,16 +9167,19 @@ static void pipe_variant_view(const rhi_device *dev, const rhi_pipeline_desc *d,
     const uint32_t c[6] = { dev->depth_rev[d->depth_class], var.affine,
                             (var.notex || w) ? 1u : 0u, var.truescope, slot_contest,
                             (uint32_t)d->texel_stp_select };
-    const uint32_t filter = (var.notex || w) ? (uint32_t)RHI_TEX_FILTER_NEAREST : var.filter;
+    const uint32_t filter = (var.notex || w) ? (uint32_t)RHI_TEX_FILTER_NEAREST : pipe_filter_of(d, var.filter);
+    const bool twin = info->tfs_hash && !d->terrain_pipeline && filter != RHI_TEX_FILTER_NEAREST;
+    const uint32_t fs_ids = twin ? info->tfs_ids : info->fs_ids;
     *v = (rhi_pc_variant){
-        .desc_hash = info->desc_hash, .vs_hash = info->vs_hash, .fs_hash = info->fs_hash,
-        .declared = info->vs_ids | info->fs_ids,
+        .desc_hash = info->desc_hash,
+        .vs_hash = twin ? info->tvs_hash : info->vs_hash, .fs_hash = twin ? info->tfs_hash : info->fs_hash,
+        .declared = (twin ? info->tvs_ids : info->vs_ids) | fs_ids,
         .poly_mode = (uint32_t)((w && dev->has_fill_non_solid) ? VK_POLYGON_MODE_LINE
                                                                : VK_POLYGON_MODE_FILL),
         .render_pass = (uint64_t)(uintptr_t)pipe_render_pass(dev, d),
     };
     for (int i = 0; i < 6; i++) v->consts[i] = ((v->declared >> i) & 1u) ? c[i] : 0u;
-    v->filter = ((info->fs_ids >> RHI_SPEC_TEX_FILTER) & 1u) ? filter : 0u;
+    v->filter = ((fs_ids >> RHI_SPEC_TEX_FILTER) & 1u) ? filter : 0u;
 }
 
 rhi_pipe_variant rhi_pipe_variant_current(void)
@@ -9421,7 +9458,7 @@ static int pipeline_create_failed(rhi_device *dev, VkResult r, VkPipeline pipeli
 typedef struct {
     stage_spec                             vspec, fspec;
     VkPipelineShaderStageCreateInfo        stages[2];
-    VkVertexInputBindingDescription        bind;
+    VkVertexInputBindingDescription        bind[2];
     VkVertexInputAttributeDescription      attrs[16];   /* the widest list: k_terrain_cell_attrs */
     VkPipelineVertexInputStateCreateInfo   vi;
     VkPipelineInputAssemblyStateCreateInfo ia;
@@ -9649,15 +9686,19 @@ static bool pipe_state_fill(const rhi_device *dev, const rhi_pipeline_desc *desc
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .pName = "main",
         .pSpecializationInfo = stage_spec_fill(&st->fspec, info->fs_ids, var) };
-    st->bind = (VkVertexInputBindingDescription){
+    st->bind[0] = (VkVertexInputBindingDescription){
         .binding = 0, .stride = sizeof(rhi_vertex), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX };
+    st->bind[1] = (VkVertexInputBindingDescription){
+        .binding = 1, .stride = 2 * sizeof(uint32_t), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX };
     /* The full rhi_vertex attribute list; vertex_input_keep_declared then
      * drops the locations the vertex stage does not declare. Location 3 is
      * the moby paint rank/ordinal pair, 4 the perspective W (true view-Z), 5
      * the terrain og-key slot offset (rhi_vertex.koff), 6 the
      * moby-against-moby key offset of an actor face (rhi_vertex.akc), 7 the
-     * colour residual of any face (rhi_vertex.rgbq). */
-    static const VkVertexInputAttributeDescription k_attrs[8] = {
+     * colour residual of any face (rhi_vertex.rgbq). Location 8, a model
+     * triangle's texel bound, is the attached buffer's and only a filtered
+     * twin's (info->words). */
+    static const VkVertexInputAttributeDescription k_attrs[9] = {
         { .location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(rhi_vertex, x) },
         { .location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT,    .offset = offsetof(rhi_vertex, u) },
         { .location = 2, .binding = 0, .format = VK_FORMAT_R8G8B8A8_UNORM,   .offset = offsetof(rhi_vertex, rgba) },
@@ -9666,11 +9707,12 @@ static bool pipe_state_fill(const rhi_device *dev, const rhi_pipeline_desc *desc
         { .location = 5, .binding = 0, .format = VK_FORMAT_R32_SFLOAT,       .offset = offsetof(rhi_vertex, koff) },
         { .location = 6, .binding = 0, .format = VK_FORMAT_R32_SFLOAT,       .offset = offsetof(rhi_vertex, akc) },
         { .location = 7, .binding = 0, .format = VK_FORMAT_R32_SFLOAT,       .offset = offsetof(rhi_vertex, rgbq) },
+        { .location = 8, .binding = 1, .format = VK_FORMAT_R32G32_UINT,      .offset = 0 },
     };
     st->vi = (VkPipelineVertexInputStateCreateInfo){
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-        .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &st->bind,
-        .vertexAttributeDescriptionCount = 8, .pVertexAttributeDescriptions = k_attrs,
+        .vertexBindingDescriptionCount = info->words ? 2u : 1u, .pVertexBindingDescriptions = st->bind,
+        .vertexAttributeDescriptionCount = info->words ? 9u : 8u, .pVertexAttributeDescriptions = k_attrs,
     };
     if (desc->terrain_pipeline) terrain_vertex_input(desc, &st->vi);
     if (desc->postfx) {   /* fullscreen triangle: no vertex buffer at all */
@@ -10375,6 +10417,34 @@ static bool job_whole_view(const rhi_compile_job *job, rhi_compile_job *w)
     return true;
 }
 
+/** @brief Make the stage view a filter_twin job compiles under a filter: the job with the filtered twins in place of its stages.
+ *
+ * A shallow copy that shares the job's buffers, without a whole-create
+ * stage and with no twins of its own; it is compiled in the job's place and
+ * its result moved to the job. Its create-info key is the one
+ * pipe_variant_view gives the job.
+ * @param job The job.
+ * @param w Receives the view.
+ * @return false when the job's variant draws the plain stages (w is untouched). */
+static bool job_twin_view(const rhi_compile_job *job, rhi_compile_job *w)
+{
+    const bool plain = job->variant.notex || pipeline_wire_view(&job->desc, job->variant.wireframe);
+    if (!job->tb[1] || plain || pipe_filter_of(&job->desc, job->variant.filter) == RHI_TEX_FILTER_NEAREST) return false;
+    *w = *job;
+    w->vb = job->tb[0]; w->vbn = job->tbn[0];
+    w->fb = job->tb[1]; w->fbn = job->tbn[1];
+    w->wb = NULL;
+    w->tb[0] = w->tb[1] = NULL;
+    w->desc.vert_spv = job->tname[0];
+    w->desc.frag_spv = job->tname[1];
+    w->desc.vert_spv_whole = NULL;
+    const pipe_stage_info *in = &job->info;
+    w->info = (pipe_stage_info){ .desc_hash = in->desc_hash, .vs_hash = in->tvs_hash, .fs_hash = in->tfs_hash,
+                                 .vs_ids = in->tvs_ids, .fs_ids = in->tfs_ids, .vs_unread = in->tvs_unread,
+                                 .words = true };
+    return true;
+}
+
 /** @brief Create the layout a pipeline's parts describe.
  *
  * @param dev Device.
@@ -10533,8 +10603,8 @@ static int pipeline_compile_linked(rhi_device *dev, rhi_compile_job *job, const 
  *                per-compare count leaves out.
  * @return 0 on success, 1 when a probe found the create info uncached,
  *         -1 on failure. */
-static int pipeline_compile(rhi_device *dev, rhi_compile_job *job, VkPipelineCreateFlags flags,
-                            bool variant)
+static int pipeline_compile_stages(rhi_device *dev, rhi_compile_job *job, VkPipelineCreateFlags flags,
+                                   bool variant)
 {
     rhi_pc_variant var;
     pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->slot_contest, &var);
@@ -10556,6 +10626,24 @@ static int pipeline_compile(rhi_device *dev, rhi_compile_job *job, VkPipelineCre
     return r == -1 ? pipeline_compile_whole(dev, job, whole, flags, key) : r;
 }
 
+/** @brief Compile a job's pipeline from the stages its variant draws with: the filtered twins (job_twin_view) or its own.
+ *
+ * Any thread (pipeline_compile_stages).
+ * @param dev Device the objects are created on.
+ * @param job The job; job->out receives the result.
+ * @param flags Pipeline create flags.
+ * @param variant True for a precompile variant.
+ * @return pipeline_compile_stages's result. */
+static int pipeline_compile(rhi_device *dev, rhi_compile_job *job, VkPipelineCreateFlags flags,
+                            bool variant)
+{
+    rhi_compile_job tw;
+    if (!job_twin_view(job, &tw)) return pipeline_compile_stages(dev, job, flags, variant);
+    const int r = pipeline_compile_stages(dev, &tw, flags, variant);
+    job->out = tw.out;
+    return r;
+}
+
 /** @brief Free a compile job's owned copies and the job; its result is left to the caller.
  *
  * @param job The job, or NULL. */
@@ -10565,6 +10653,7 @@ static void job_free(rhi_compile_job *job)
     free(job->vert_name); free(job->frag_name); free(job->whole_name);
     free(job->vert_words); free(job->frag_words);
     free(job->vown); free(job->fown); free(job->wown);
+    free(job->town[0]); free(job->town[1]);
     free(job);
 }
 
@@ -10609,6 +10698,24 @@ static bool job_whole_stage(rhi_compile_job *job, const char *name)
     return true;
 }
 
+/** @brief Resolve the filtered twins of a filter_twin job's two stages: "<stem>_filt.<rest>" for each .spv name "<stem>.<rest>".
+ *
+ * Display owner only (stage_bytes). A job with a stage given words has
+ * none; a name that resolves to no bytes leaves the job without twins, and
+ * its pipeline nearest under every filter (stage_bytes logs it).
+ * @param job The job, its own stages resolved. */
+static void job_twin_stages(rhi_compile_job *job)
+{
+    if (!job->desc.filter_twin || !job->vert_name || !job->frag_name) return;
+    const char *const src[2] = { job->vert_name, job->frag_name };
+    for (int i = 0; i < 2; i++) {
+        const int stem = (int)strcspn(src[i], ".");
+        snprintf(job->tname[i], sizeof job->tname[i], "%.*s_filt%s", stem, src[i], src[i] + stem);
+        job->tb[i] = stage_bytes(NULL, 0, job->tname[i], &job->tbn[i], &job->town[i]);
+    }
+    if (!job->tb[0] || !job->tb[1]) job->tb[0] = job->tb[1] = NULL;
+}
+
 /** @brief Make a job holding copies of a desc and its stage sources, with its stage bytes resolved.
  *
  * Display owner only: stage_bytes reads OPENPETE_SHADER_DIR and its file
@@ -10649,6 +10756,7 @@ static rhi_compile_job *job_make(const rhi_pipeline_desc *desc,
         job_free(job);
         return NULL;
     }
+    job_twin_stages(job);
     /* Latch every knob a run reads here, never in a run: the census level,
      * and the specialization constants stage_spec_fill passes (ids 6 up). */
     (void)rhi_pc_level();
@@ -10733,6 +10841,11 @@ rhi_compile_job *rhi_compile_job_new(rhi_device *dev, const rhi_pipeline_desc *d
     }
     in->wvs_hash = stage_facts(dev, job->wb, job->wbn, &in->wvs_ids, &in->wvs_unread);
     if (!job->wb) in->wvs_hash = 0u;
+    if (job->tb[1]) {
+        uint32_t fs_unread;
+        in->tvs_hash = stage_facts(dev, job->tb[0], job->tbn[0], &in->tvs_ids, &in->tvs_unread);
+        in->tfs_hash = stage_facts(dev, job->tb[1], job->tbn[1], &in->tfs_ids, &fs_unread);
+    }
     return job;
 }
 
@@ -12199,6 +12312,7 @@ int rhi_rebuild_request(rhi_device *dev, rhi_pipe_variant var, bool sync)
     }
     atomic_fetch_add(&s_variant_epoch, 1u);
     rb->target = var;
+    s_tex_filter_target = var.filter;
     rb->requests++;
     const uint32_t epoch = rhi_pipe_variant_epoch();
     t_in_rebuild = true;
@@ -14277,8 +14391,14 @@ void rhi_bind_vertex_buffer(rhi_device *dev, rhi_buffer *buf)
     if (!dev->frame_active) return;
     /* Dynamic ring buffers bind the current frame's slot and generation
      * (see rhi_buffer); a static buffer has ring_stride 0. */
+    if (buf->words) { rhi_bind_vertex_buffer2(dev, buf, buf->words); return; }
     VkDeviceSize off = buf->ring_stride ? buf->ring_stride * ring_bind_slot(buf) : 0;
     vkCmdBindVertexBuffers(dev->cmd[dev->frame], 0, 1, &buf->buffer, &off);
+}
+
+void rhi_vertex_buffer_attach(rhi_buffer *buf, rhi_buffer *words)
+{
+    if (buf) buf->words = words;
 }
 
 void rhi_bind_vertex_buffer2(rhi_device *dev, rhi_buffer *buf, rhi_buffer *prev)

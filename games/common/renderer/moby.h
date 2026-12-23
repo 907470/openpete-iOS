@@ -10,6 +10,7 @@
 #define OPENPETE_COMMON_RENDERER_MOBY_H
 
 #include <stdint.h>
+#include "openpete_scene_bound.h"  /* openpete_bound_half: a triangle's texel bound */
 #include "renderer/moby_game.h"   /* moby_wface_t: the shared face record */
 #include "renderer/moby_rank.h"   /* paint-key records and vertices */
 #include "renderer/native_gte.h"  /* ngte_euler_sc: the composed rotation's sin/cos */
@@ -735,12 +736,13 @@ void moby_native_stage_add(int which, uint64_t t0);
  * @param fkey The face identity key.
  * @param otk The triangle's bucket word in the record's paint order
  *        (moby_rank.h: the face's moby_otk_face_bucket, MOBY_OTK_Q2 set on the
- *        second triangle of one prim), -1 for none. */
+ *        second triangle of one prim), -1 for none.
+ * @param tb The texel bound of the half the triangle is, or NULL. */
 void moby_simple_tri(moby_simple_emit* se, const int vi[3], const uint32_t rgb[3],
                      const int u[3], const int v[3],
                      int textured, int tpage_x, int tpage_y,
                      int clut_x, int clut_y, int bpp, int blend,
-                     uint32_t fkey, int32_t otk);
+                     uint32_t fkey, int32_t otk, const openpete_bound_half* tb);
 /** @brief A simple-model face's two facing values over the bound record's projection, by the animated walk's rule.
  *
  * NCLIP1 is (v0, v1, v2) and NCLIP2 is (v3, v1, v2), on the float screen
@@ -912,6 +914,14 @@ int    moby_player_sort_pull_on(void);
  * @param td2 The third.
  * @param F Receives the u/v pairs, blend mode, page, depth and CLUT fields. */
 void   moby_tiledef_decode(uint32_t td0, uint32_t td1, uint32_t td2, moby_wface_t* F);
+/** @brief Restate decoded faces as the texel-bound builder reads them (openpete_bound_build).
+ *
+ * A strip face is its first half alone; a face with four indices of its own
+ * has both. A mod-textured face (bpp 32) takes no bound.
+ * @param F The faces.
+ * @param n Their count.
+ * @param out Receives n faces. */
+void   moby_bound_faces(const moby_wface_t* F, int n, openpete_bound_face* out);
 /** @brief Decide from two NCLIP areas which triangles of a face draw, and in which vertex order.
  *
  * A fresh (quad-capable) face tests NCLIP1 on (v0,v1,v2) and NCLIP2 on
