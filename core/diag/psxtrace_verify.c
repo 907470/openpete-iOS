@@ -1285,9 +1285,9 @@ void openpete_psxtrace_finalize(openpete_psxtrace_t* t) {
     char gp[512];
     gameplay_burst_breakdown(t, gp, sizeof(gp));
     OPL_INFO_F("psxtrace",
-               "verdict: %s (hard_failed=%d, CD-load transients absorbed=%llu, "
+               "verifier end: %s (hard_failed=%d, CD-load transients absorbed=%llu, "
                "gameplay bursts=%llu%s, heal_window=%u ticks, neutral bursts=%llu)",
-               t->hard_failed ? "FAIL" : "PASS", t->hard_failed,
+               t->hard_failed ? "failed" : "clean", t->hard_failed,
                (unsigned long long)t->transient_healed_bursts,
                (unsigned long long)t->gameplay_bursts, gp,
                t->heal_window,

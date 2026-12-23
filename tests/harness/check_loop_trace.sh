@@ -23,7 +23,7 @@
 # Engagement: each row reports its counts per present kind, runahead outcome
 # and shed verdict, and its covers terms must hold; a row that misses one is
 # VACUOUS, which fails. A setup-ftl row also asserts the movie it was asked to
-# record over is byte-unchanged; a setup-pace row asserts no `verdict: PASS`
+# record over is byte-unchanged; a setup-pace row asserts no `verifier end: clean`
 # line (it replays the oracle golden, and SKIPs when the golden is absent).
 #
 # Windowed rows (Xvfb, the virtual clock, 32-56 min each for t3) run only
@@ -171,7 +171,7 @@ covers_unmet() {
     done
     case "$kind" in
         setup-ftl) sha256sum -c --status "$dir/movie.sha" || echo "movie-unchanged" ;;
-        setup-pace) grep -q 'verdict: PASS' "$dir/run.log" && echo "no-verdict-pass" ;;
+        setup-pace) grep -q 'verifier end: clean' "$dir/run.log" && echo "no-clean-end" ;;
     esac
     return 0
 }

@@ -4,7 +4,7 @@
 #
 #   scripts/container.sh engine            core libraries + unit tests
 #   scripts/container.sh decomp <game>     the game's decompilation build
-#   scripts/container.sh game <game> [--oracle]
+#   scripts/container.sh game <game> [--oracle [--truncate VBLS]]
 #                                          recompile, build, boot check;
 #                                          --oracle adds the 20k oracle gate
 #   scripts/container.sh windows <game>    the MinGW cross build of <game>
@@ -95,7 +95,7 @@ timing_wait() {
 }
 
 form="${1:-}"; shift || true
-game="" oracle=0
+game="" oracle=0 truncate=""
 case "$form" in
     engine|reference) [[ $# -eq 0 ]] || usage ;;
     decomp|windows)
@@ -104,6 +104,7 @@ case "$form" in
     game)
         game="${1:-}"; shift || true
         if [[ "${1:-}" == --oracle ]]; then oracle=1; shift; fi
+        if (( oracle )) && [[ "${1:-}" == --truncate ]]; then truncate="${2:?--truncate needs VBLs}"; shift 2; fi
         [[ $# -eq 0 ]] || usage ;;
     shell) ;;
     -h|--help|"") usage ;;
@@ -351,12 +352,14 @@ form_game() {
         say "setup_reference: $((SECONDS - t0)) s"
         t0=$SECONDS
         CTR_ENV+=(-e "OPENPETE_BIN=$exe" -e "OPENPETE_DISC=$CUE")
-        [[ -n "${OPENPETE_FRAME_LIMIT:-}" ]] && CTR_ENV+=(-e "OPENPETE_FRAME_LIMIT=$OPENPETE_FRAME_LIMIT")
         # A fresh checkout can record only the goldens of the reference it builds.
         local recipe="games/$game/reference-ares/oracle.conf"
-        in_image "$DEV_IMAGE" none "tests/harness/check_psx_oracle.sh --game $game --recipe $recipe" \
-            || fail "oracle $game"
-        say "oracle $game: PASS ($((SECONDS - t0)) s)"
+        # Nothing may be absent here: the reference was built above.
+        CTR_ENV+=(-e OPENPETE_ORACLE_REQUIRE=1)
+        local gate="tests/harness/check_psx_oracle.sh" said=PASS
+        [[ -n "$truncate" ]] && gate="scripts/lib/oracle_call.sh $truncate" said="TRUNCATED at $truncate VBLs, no difference"
+        in_image "$DEV_IMAGE" none "$gate --game $game --recipe $recipe" || fail "oracle $game"
+        say "oracle $game: $said ($((SECONDS - t0)) s)"
     fi
     say "game $game: PASS"
 }

@@ -13,6 +13,8 @@ Reads a session directory tests/harness/soak_oracle.sh wrote (D):
   rec.bk2          the recorded consume-keyed movie
   check/verify.log openpete's verify log (OPENPETE_ORACLE_LOG)
   check/check.out  check_psx_oracle.sh's output
+  check/verdict.json  its verdict (OPENPETE_ORACLE_RESULT); --gate-exit is
+                   its exit code
   check/level.rows OPENPETE_SOAK_LEVEL_ROWS: record vbl level_word live
                    resident
   check/check.cov  OPENPETE_GUEST_COVER of the verify run
@@ -29,6 +31,12 @@ loadStage, each -1; pause and menu screens included; the pass criterion's
 count), live those of them where the game's live predicate
 (game_is_gameplay_live) also holds (information only), on_level those with
 the level word equal, resident_from the first resident record.
+
+The gate's verdict comes first and this row only adds demands: VACUOUS
+inside is VACUOUS here, and every finding of the gate stands, save the three
+that say no more than that the run stopped where it did (the process's exit
+code, the records consumed, the verifier's failure) when it stopped at a hard
+divergence at or past the cut, or at the event of a listed session.
 
 The verdict counts records below the cut: the issue record of the first
 read still open at the trace's end (no completion row, so the replay
@@ -49,13 +57,14 @@ hard divergence below the cut reports the resident records it compared and
 is not held to the minimum.
 
 KNOWN when games/<game>/soak-known.txt lists the session, the run stopped at
-the event the list names (its record and both command counts) and no other
-reason stands. A listed session that passes is a FAIL: its row is stale.
+the event the list names (its record and both command counts), that is the
+only mismatch it met, and no other reason stands. A listed session that passes is a FAIL: its row is stale.
 
-Exit 0 PASS or KNOWN, 2 FAIL, 3 VACUOUS, 64 when an input is missing or the capture
-log has no bk2 line.
+Exit 0 PASS or KNOWN, 2 FAIL (an input that is missing or cannot be read
+included), 3 VACUOUS.
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -148,6 +157,29 @@ def known_event(path, level, seed):
     return None
 
 
+# What a run that stops at a divergence says about the stop itself.
+STOPPED = {"exit", "records", "verifier"}
+
+
+def gate_reasons(path, code, stop_allowed):
+    """Returns (reasons, vacuous reasons) of the gate's verdict file, for the exit code the gate returned.
+
+    With stop_allowed the findings in STOPPED are left to the caller, which
+    has established where and why the run stopped. A verdict that is missing,
+    malformed, short, or not the exit code's is a reason."""
+    try:
+        result = json.loads(read(path))
+        verdict, findings = result["verdict"], [(f["level"], f["check"], f["text"]) for f in result["findings"]]
+        if result["exit"] != code or result["owed"] != result["ran"] or not result["ran"]:
+            return [f"the gate's verdict file does not match its exit code {code}"], []
+    except (ValueError, KeyError, TypeError) as e:
+        return [f"the gate returned {code} and no verdict to read ({type(e).__name__})"], []
+    if verdict not in ("PASS", "FAIL", "VACUOUS") or (verdict == "PASS") == bool(findings):
+        return [f"the gate's verdict is {verdict} with {len(findings)} finding(s)"], []
+    kept = [f for f in findings if not (stop_allowed and f[0] == "FAIL" and f[1] in STOPPED)]
+    return [f"gate: {t}" for level, _, t in kept if level != "VACUOUS"], [f"gate: {t}" for level, _, t in kept if level == "VACUOUS"]
+
+
 def judge(why, vac, known, log):
     """Returns the verdict and its reasons, given the reasons against the run and its listed event."""
     if vac:
@@ -158,7 +190,8 @@ def judge(why, vac, known, log):
         return "FAIL", ["listed in soak-known.txt and passes: take its row out"]
     first = re.search(r"gte event: record (\d+) ops ref=(\d+) op=(\d+)", log)
     at = {f"hard divergence at record {known[0]} region <total>", f"GTE hash mismatch from record {known[0]}"}
-    if first and tuple(int(x) for x in first.groups()) == known and set(why) == at:
+    single = re.findall(r"gte: records=\d+ mismatches=(\d+)", log)[-1:] == ["1"]
+    if first and tuple(int(x) for x in first.groups()) == known and single and set(why) == at:
         return "KNOWN", why
     return "FAIL", why + [f"not the event soak-known.txt names: record {known[0]}, commands {known[1]} against {known[2]}"]
 
@@ -175,20 +208,21 @@ def main():
     ap.add_argument("--attract", required=True, help="the attract-demo run's OPENPETE_GUEST_COVER file")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--min-resident", type=int, default=1000)
+    ap.add_argument("--gate-exit", type=int, required=True, help="the gate's exit code")
     a = ap.parse_args()
     d = a.dir
     log = read(os.path.join(d, "check", "verify.log"))
     out = read(os.path.join(d, "check", "check.out"))
     cap = read(os.path.join(d, "capture.log"))
     if not log or not out or not cap:
-        print(f"[soak-oracle] row: game={a.game} level={a.level_name}({a.level}) seed={a.seed} verdict=SKIP "
+        print(f"[soak-oracle] row: game={a.game} level={a.level_name}({a.level}) seed={a.seed} verdict=FAIL "
               "(no verify log, check output or capture log)")
-        return 64
+        return 2
     bk2 = capture_passes(cap)
     if bk2 is None:
-        print(f"[soak-oracle] row: game={a.game} level={a.level_name}({a.level}) seed={a.seed} verdict=SKIP "
+        print(f"[soak-oracle] row: game={a.game} level={a.level_name}({a.level}) seed={a.seed} verdict=FAIL "
               "(the capture log has no bk2 line this script can read)")
-        return 64
+        return 2
     why, vac = [], []
 
     with open(os.path.join(d, "trace.bin.card1.mcd"), "rb") as f:
@@ -206,8 +240,7 @@ def main():
 
     hard = re.search(r"hard fail: (.*?) at frame=(\d+) region=(-?\d+) \(([^)]*)\)", log)
     first_hard = (int(hard.group(2)), hard.group(4)) if hard else None
-    verdict_line = last(r"psxtrace: verdict: (\w+)", log)
-    if first_hard is None and verdict_line == "FAIL":
+    if first_hard is None and last(r"psxtrace: verifier end: (\w+)", log) == "failed":
         first_hard = (int(last(r"first_div_frame=(\d+)", log, default="0")), "unnamed")
     consumed = int(last(r"psxtrace: summary: records=(\d+)", log, default="0"))
     eof = "openpete-exit: reason=psxtrace-eof" in log
@@ -259,6 +292,15 @@ def main():
             vac.append(name)
 
     known = known_event(os.path.join(a.repo, "games", a.game, "soak-known.txt"), a.level_name, a.seed)
+    stopped = "openpete-exit: reason=psxtrace-divergence" in log
+    past_cut = first_hard is not None and first_hard[0] >= limit
+    at_known = known is not None and first_hard is not None and first_hard[0] == known[0]
+    gate_why, gate_vac = gate_reasons(os.path.join(d, "check", "verdict.json"), a.gate_exit, stopped and (past_cut or at_known))
+    # A strict row's mismatch count is the listed event itself.
+    if at_known and gte_mism == 1:
+        gate_why = [w for w in gate_why if not w.startswith("gate: gte: 1 mismatching record(s)")]
+    why += gate_why
+    vac += gate_vac
     verdict, why = judge(why, vac, known, log)
     fh = f"{first_hard[0]}:{first_hard[1]}" if first_hard else "-"
     print(f"[soak-oracle] row: game={a.game} level={a.level_name}({a.level}) seed={a.seed} verdict={verdict} "
@@ -269,13 +311,13 @@ def main():
           f"groups={closed}/{groups} vblpos={vblpos} spuq={spuq} spureg={spureg} gte_mism={gte_mism} "
           f"off_centre={off} new_funcs={nf if nf is not None else '?'}")
     for v in vac:
-        print(f"[soak-oracle]   vacuous: zero {v}")
+        print(f"[soak-oracle]   vacuous: {v if v.startswith('gate: ') else 'zero ' + v}")
     for w in why:
         print(f"[soak-oracle]   {w}")
     if first_hard and first_hard[0] >= limit:
         print(f"[soak-oracle]   information: hard divergence at record {first_hard[0]} region {first_hard[1]}, "
               f"at or past the cut {limit}")
-    for info in re.findall(r"^\[psx-oracle\] (music routing: .*|region engagement: .*)$", out, re.M):
+    for info in re.findall(r"^\[psx-oracle\] (region engagement: .*)$", out, re.M):
         print(f"[soak-oracle]   information: {info}")
     return {"PASS": 0, "KNOWN": 0, "FAIL": 2, "VACUOUS": 3}[verdict]
 

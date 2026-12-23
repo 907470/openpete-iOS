@@ -217,13 +217,14 @@ check() {
     rm -rf "${C:?}"
     mkdir -p "$C"
     env -u OPENPETE_SOAK_MENU_EXIT -u OPENPETE_SOAK_STOP OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1 \
-        OPENPETE_ORACLE_LOG="$C/verify.log" OPENPETE_GUEST_COVER="$C/check.cov" \
+        OPENPETE_ORACLE_LOG="$C/verify.log" OPENPETE_ORACLE_RESULT="$C/verdict.json" OPENPETE_GUEST_COVER="$C/check.cov" \
         OPENPETE_SOAK_LEVEL_ROWS="${LEVEL_WORD#0x}:$C/level.rows" OPENPETE_BIN="$BIN" \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$D/recipe.conf" > "$C/check.out" 2>&1
     local rc=$?
+    # A blessed session whose gate skips has lost its binary or its disc.
     [[ $rc -eq 64 ]] && { tail -3 "$C/check.out" >&2; echo "[soak-oracle] SKIP: the verify run skipped" >&2; return 64; }
     python3 scripts/soak_oracle_row.py --game "$GAME" --dir "$D" --level-name "$LEVEL_NAME" --level "$LEVEL" \
-        --seed "$SEED" --frames "$FRAMES" --attract "$ROOT/attract.cov" | tee "$C/row.txt"
+        --seed "$SEED" --frames "$FRAMES" --attract "$ROOT/attract.cov" --gate-exit "$rc" | tee "$C/row.txt"
     rc=${PIPESTATUS[0]}
     echo "[soak-oracle] $TAG: check $((SECONDS - t0)) s (check_psx_oracle.sh $C/check.out)"
     return "$rc"

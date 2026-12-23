@@ -19,10 +19,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 import hostenv  # noqa: E402
 
+RECORDS = 40
 ARGS = ["--entry-pc", "0x80010000", "--vsync-pc", "0x80010100"]
 RECIPE = """REFERENCE={reference}
 GOLDEN="{golden}"
-FRAMES=2
+FRAMES=40
 DISC="{disc}"
 MANIFEST="games/spyro-1/manifest/gameplay_state_regions.toml"
 ANCHOR_PC={anchor}
@@ -37,11 +38,11 @@ def tree_id() -> str:
 
 
 def trace(reference_id: str) -> bytes:
-    """Return a two-record trace of one region that carries an id."""
+    """Return a trace of RECORDS records of one region that carries an id."""
     name = b"region"
-    head = b"PSXTRACE" + struct.pack("<7I", 2, 2, 0x200000, 0x3C, 1, 1 + len(name), 0)
+    head = b"PSXTRACE" + struct.pack("<7I", 2, RECORDS, 0x200000, 0x3C, 1, 1 + len(name), 0)
     head += bytes([len(name)]) + name + struct.pack("<Q", 1) + bytes([40]) + reference_id.encode()
-    return head + b"".join(b"FRMR" + struct.pack("<4IQQ", i, 0, i, 0x80010200, 5, 5) for i in range(2))
+    return head + b"".join(b"FRMR" + struct.pack("<4IQQ", i, 0, i, 0x80010200, 5, 5) for i in range(RECORDS))
 
 
 class GoldenIdentity(unittest.TestCase):
@@ -66,7 +67,7 @@ class GoldenIdentity(unittest.TestCase):
         self.stub.write_text("#!/bin/sh\necho STUB RAN\nexit 9\n")
         self.stub.chmod(0o755)
         subprocess.run([ROOT / "tools/reference/golden_manifest.py", "write", self.golden, "--reference", "ares", "--id", self.id,
-                        "--game", "spyro-1", "--records", "2", "--anchor-pc", "0x80010200", "--bios", self.bios, "--disc", self.disc, "--", *ARGS],
+                        "--game", "spyro-1", "--records", str(RECORDS), "--anchor-pc", "0x80010200", "--bios", self.bios, "--disc", self.disc, "--", *ARGS],
                        check=True, capture_output=True)
 
     def side(self, suffix: str, text: str) -> None:
@@ -83,10 +84,10 @@ class GoldenIdentity(unittest.TestCase):
         return subprocess.run([ROOT / "tests/harness/check_psx_oracle.sh", "--recipe", recipe], cwd=ROOT, env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
-    def refused(self, reason: str, **gate) -> None:
-        """Require exit 64 with a reason, before openpete starts."""
+    def refused(self, reason: str, code: int = 2, **gate) -> None:
+        """Require a failure with a reason, before openpete starts; what is only absent is code 64."""
         run = self.gate(**gate)
-        self.assertEqual(run.returncode, 64, run.stdout)
+        self.assertEqual(run.returncode, code, run.stdout)
         self.assertIn(reason, run.stdout)
         self.assertNotIn("STUB RAN", run.stdout)
 
@@ -155,7 +156,7 @@ class GoldenIdentity(unittest.TestCase):
     def test_frozen_reference_is_not_captured(self) -> None:
         """A missing golden of a frozen reference is reported, not captured."""
         self.golden.unlink()
-        self.refused("cannot be captured any more", reference="earlier")
+        self.refused("cannot be captured any more", 64, reference="earlier")
 
 
 if __name__ == "__main__":

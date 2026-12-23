@@ -70,7 +70,7 @@ if want hold-on; then
             tests/harness/check_psx_oracle.sh --game spyro-2 >"$ROOT/hold-on-$leg.oracle" 2>&1
         orc=$?
         [[ $orc -eq 64 ]] && { echo "[vbl-hold] hold-on: $leg oracle SKIP ($ROOT/hold-on-$leg.oracle)" >&2; exit 64; }
-        [[ -s "$ROOT/hold-on-$leg.log" ]] || { echo "[vbl-hold] hold-on: no $leg log" >&2; exit 64; }
+        [[ -s "$ROOT/hold-on-$leg.log" ]] || { echo "[vbl-hold] hold-on: FAIL, no $leg log (oracle exit $orc)" >&2; exit 2; }
         orc_of[$leg]=$orc
     done
     h="$ROOT/hold-on-hold.log" d="$ROOT/hold-on-dry.log"

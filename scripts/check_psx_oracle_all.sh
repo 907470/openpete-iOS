@@ -30,13 +30,13 @@
 # row closes, which no ratchet entry expresses).
 #
 # Usage:
-#   scripts/check_psx_oracle_all.sh [--windows-smoke] [-- <extra openpete flags>]
+#   scripts/check_psx_oracle_all.sh [--windows-smoke [--truncate VBLS]] [-- <extra openpete flags>]
 #
 # OPENPETE_ORACLE_JOBS (default 3) caps the gates running at once.
 #
 # --windows-smoke: the stock row of every game on the Windows exe of
 # build/windows-mingw (OPENPETE_WIN_BUILD; the gate forwards its knobs
-# through WSLENV), truncated at OPENPETE_FRAME_LIMIT (default 8000 VBLs,
+# through WSLENV), stopped after 8000 VBLs (--truncate N changes it;
 # about 3000 records per game, no level-load coverage; about a minute),
 # two games at a time (OPENPETE_ORACLE_JOBS default 2). It catches a
 # Windows-only divergence (host input, CRT or compiler differences) that the
@@ -47,10 +47,11 @@
 # tests/harness/check_psx_oracle.sh forwards every OPENPETE_* variable
 # through WSLENV and checks each crossed (wslenv-guard: no-launch).
 #
-# Exit 0 when every row ran and PASSed, 2 when any row diverged, was
-# VACUOUS or errored, 64 when none did and at least one row SKIPped (its
-# prerequisite missing: golden, sidecar, fixture, binary, disc); the
-# SKIPped rows and their reasons are repeated on stderr. OUT rows do not
+# Exit 0 when every row ran and PASSed (SHORT in the Windows smoke), 2 when
+# any row diverged, was VACUOUS, SHORT or errored, or its golden, binary or
+# disc is absent. Under OPENPETE_ORACLE_REQUIRE=0 and in the Windows smoke an
+# absence SKIPs the row: 64 when no row failed; the SKIPped rows and their
+# reasons are repeated on stderr. OUT rows do not
 # count. The table is followed by the checks on the same goldens that this
 # script does not run, with the command for each: they are not part of the
 # exit code. Logs: $OPENPETE_ORACLE_LOG_DIR/<game>.log (stock),
@@ -60,7 +61,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 WIN_SMOKE=0
-if [[ "${1:-}" == --windows-smoke ]]; then WIN_SMOKE=1; shift; fi
+TRUNCATE=0
+if [[ "${1:-}" == --windows-smoke ]]; then
+    WIN_SMOKE=1 TRUNCATE=8000; shift
+    if [[ "${1:-}" == --truncate ]]; then TRUNCATE="${2:?--truncate needs VBLs}"; shift 2; fi
+fi
+# A row whose golden, binary or disc is absent fails the full table;
+# OPENPETE_ORACLE_REQUIRE=0 lets it be skipped, with exit 64.
+(( WIN_SMOKE )) || export OPENPETE_ORACLE_REQUIRE="${OPENPETE_ORACLE_REQUIRE:-1}"
 PASSTHRU=("$@")
 JOBS="${OPENPETE_ORACLE_JOBS:-$(( WIN_SMOKE ? 2 : 3 ))}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "[psx-oracle-all] OPENPETE_ORACLE_JOBS=$JOBS is not a positive count" >&2; exit 64; }
@@ -95,8 +103,7 @@ if (( WIN_SMOKE )); then
         echo "[psx-oracle-all] SKIP: openpete already runs on Windows: $(tr '\n' ' ' <<<"$_busy")" >&2
         exit 64
     fi
-    export OPENPETE_FRAME_LIMIT="${OPENPETE_FRAME_LIMIT:-8000}"
-    echo "[psx-oracle-all] windows smoke: stock rows, frame limit $OPENPETE_FRAME_LIMIT, $JOBS at a time"
+    echo "[psx-oracle-all] windows smoke: stock rows, $TRUNCATE VBLs each, $JOBS at a time"
 fi
 
 if [[ -n "${OPENPETE_ORACLE_LOG_DIR:-}" ]]; then
@@ -157,7 +164,7 @@ for i in "${!ROW_NAME[@]}"; do
     else
         env_args=(); flags=("${PASSTHRU[@]}")
     fi
-    (( WIN_SMOKE )) && env_args+=(OPENPETE_BIN="${WIN_BIN[$g]}")
+    (( WIN_SMOKE )) && env_args+=(OPENPETE_BIN="${WIN_BIN[$g]}") && recipe_args+=(--truncate "$TRUNCATE")
     (( running < JOBS )) || reap_one
     rm -f "${LOGDIR:?}/${logname:?}"
     env "${env_args[@]}" tests/harness/check_psx_oracle.sh --game "$g" "${recipe_args[@]}" "${flags[@]}" \
@@ -200,9 +207,12 @@ for i in "${!ROW_NAME[@]}"; do
             SKIPS+=("$g $row: $(grep -m1 '^\[psx-oracle\]' "$log" | cut -c14-)") ;;
         2)  verdict=FAIL; ran=1 ;;
         3)  verdict=VACUOUS; ran=1 ;;
+        4)  verdict=SHORT; ran=1 ;;
         *)  verdict="ERR($rc)"; ran=1 ;;
     esac
-    [[ $rc != 0 && $rc != 64 ]] && worst=2
+    # A short run is the Windows smoke's green and red in the full table.
+    green=0; (( WIN_SMOKE )) && green=4
+    [[ $rc != "$green" && $rc != 64 ]] && worst=2
     printf "$fmt" "$g" "$row" "$verdict" "${records:--}" \
         "${gte:--}" "${vbld:--}" "${gpb:--}" "${clock:--}" "${first:-none}"
 done

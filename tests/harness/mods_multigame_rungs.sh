@@ -129,14 +129,14 @@ int openpete_mod_entry(const openpete_mod_api_t* a, openpete_mod_t* self) {
 }
 EOF_ANCHOR
 echo anchor-link > "$WORK/anchorlink/enabled.txt"
-out="$(OPENPETE_MOD_LINK_CALLS=1 OPENPETE_FRAME_LIMIT=$SMOKE_FRAMES \
-        tests/harness/check_psx_oracle.sh --game "$PG_GAME" -- --mods-dir "$WORK/anchorlink" 2>&1)"
+out="$(OPENPETE_MOD_LINK_CALLS=1 \
+        scripts/lib/oracle_call.sh "$SMOKE_FRAMES" --game "$PG_GAME" -- --mods-dir "$WORK/anchorlink" 2>&1)" && oracle=0 || oracle=$?
 n_link="$(link_calls "$out" anchor-link)"
 n_redis="$(printf '%s\n' "$out" | sed -n 's/.*re-dispatches past the entry observers: \([0-9]*\).*/\1/p' | tail -1)"
-if printf '%s\n' "$out" | grep -q "verdict: PASS" && [ "$n_link" -gt 0 ] && [ "${n_redis:-0}" -gt 0 ]; then
-    ok "anchor link on $ANCHOR: oracle PASS, $n_link link calls, $n_redis re-dispatches past the observers"
+if (( oracle == 0 )) && [ "$n_link" -gt 0 ] && [ "${n_redis:-0}" -gt 0 ]; then
+    ok "anchor link on $ANCHOR: oracle finds no difference, $n_link link calls, $n_redis re-dispatches past the observers"
 else
-    bad "anchor link on $ANCHOR: oracle not PASS or not engaged ($n_link link calls, ${n_redis:-?} re-dispatches)"
+    bad "anchor link on $ANCHOR: oracle exit $oracle or not engaged ($n_link link calls, ${n_redis:-?} re-dispatches)"
     printf '%s\n' "$out" | grep -E "verdict|hard_fail|first divergence|anchor-link" | head -4
 fi
 
@@ -887,12 +887,12 @@ if [ "$PG_GAME" != "spyro-1" ]; then
     # (Update on Spyro 3), and a pass-through link there fails the oracle
     # at record 1 as well.
     fixture "$WORK/observers-$PG_GAME" hello-anchor raw-probe chain-duo-a chain-duo-b
-    out="$(OPENPETE_FRAME_LIMIT=$SMOKE_FRAMES tests/harness/check_psx_oracle.sh \
-            --game "$PG_GAME" -- --mods-dir "$WORK/observers-$PG_GAME" 2>&1)"
-    if printf '%s\n' "$out" | grep -q "verdict: PASS"; then
-        ok "oracle PASS with 4 observer mods enabled"
+    out="$(scripts/lib/oracle_call.sh "$SMOKE_FRAMES" \
+            --game "$PG_GAME" -- --mods-dir "$WORK/observers-$PG_GAME" 2>&1)" && oracle=0 || oracle=$?
+    if (( oracle == 0 )); then
+        ok "oracle finds no difference with 4 observer mods enabled"
     else
-        bad "oracle did not PASS with observers enabled"
+        bad "oracle exit $oracle with observers enabled"
         printf '%s\n' "$out" | grep -E "verdict|hard_fail|diverg" | head -3
     fi
     if printf '%s\n' "$out" | grep -q "raw probe #"; then
@@ -1052,19 +1052,19 @@ PY_P7
 
     say "imgui-panel: the tick arm samples the moby array on $PG_GAME"
     fixture "$WORK/imgui-$PG_GAME" imgui-panel
-    out="$(OPENPETE_MOD_LINK_CALLS=1 OPENPETE_FRAME_LIMIT=$SMOKE_FRAMES \
-            tests/harness/check_psx_oracle.sh --game "$PG_GAME" -- \
-            --mods-dir "$WORK/imgui-$PG_GAME" 2>&1)"
+    out="$(OPENPETE_MOD_LINK_CALLS=1 \
+            scripts/lib/oracle_call.sh "$SMOKE_FRAMES" --game "$PG_GAME" -- \
+            --mods-dir "$WORK/imgui-$PG_GAME" 2>&1)" && oracle=0 || oracle=$?
     n="$(link_calls "$out" imgui-panel)"
     live="$(printf '%s\n' "$out" |
         sed -n 's/.*imgui-panel: hovered [0-9]*\/[0-9]* presents, \([0-9]*\) live mobys.*/\1/p' |
         sort -n | tail -1)"
-    if printf '%s\n' "$out" | grep -q "verdict: PASS" &&
+    if (( oracle == 0 )) &&
        printf '%s\n' "$out" | grep -q "imgui-panel: ImGui bound" &&
        [ "$n" -gt 0 ] && [ "${live:-0}" -gt 0 ] && [ "${live:-0}" -lt 4096 ]; then
-        ok "imgui-panel: oracle PASS, $n tick calls, at most $live live mobys in a sample"
+        ok "imgui-panel: oracle finds no difference, $n tick calls, at most $live live mobys in a sample"
     else
-        bad "imgui-panel: oracle, bind, $n tick calls or ${live:-no} live mobys"
+        bad "imgui-panel: oracle exit $oracle, bind, $n tick calls or ${live:-no} live mobys"
         printf '%s\n' "$out" | grep -E "verdict|imgui-panel" | head -5
     fi
 fi

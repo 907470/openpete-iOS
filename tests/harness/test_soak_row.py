@@ -58,22 +58,22 @@ class CaptureLog(unittest.TestCase):
         self.assertEqual([p for p, t in with_line.items() if soak_oracle_row.capture_passes(t) is None], [])
 
     def test_unreadable_log_is_reported(self) -> None:
-        """A session whose log has no bk2 line exits 64 and says so."""
+        """A session whose log has no bk2 line is a FAIL and says so."""
         with tempfile.TemporaryDirectory() as scratch:
             session = Path(scratch)
             (session / "check").mkdir()
             for name in ("check/verify.log", "check/check.out", "capture.log"):
                 (session / name).write_text("nothing\n")
             run = subprocess.run([sys.executable, ROOT / "scripts/soak_oracle_row.py", "--game", "spyro-2", "--dir", scratch,
-                                  "--level-name", "x", "--level", "1", "--seed", "0", "--frames", "1", "--attract", "none"],
+                                  "--level-name", "x", "--level", "1", "--seed", "0", "--frames", "1", "--gate-exit", "0", "--attract", "none"],
                                  cwd=ROOT, capture_output=True, text=True)
-        self.assertEqual(run.returncode, 64, run.stdout + run.stderr)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn("no bk2 line", run.stdout)
 
 
 KNOWN = (846, 8095, 8093)
 STOP = ["hard divergence at record 846 region <total>", "GTE hash mismatch from record 846"]
-EVENT = "psxtrace: gte event: record %d ops ref=%d op=%d hash NOT IN RATCHET\n"
+EVENT = "psxtrace: gte event: record %d ops ref=%d op=%d hash NOT IN RATCHET\npsxtrace: gte: records=9 mismatches=1 events=1\n"
 
 
 class KnownSessions(unittest.TestCase):
@@ -98,6 +98,11 @@ class KnownSessions(unittest.TestCase):
         self.assertEqual(self.verdict(STOP, known=None), "FAIL")
         self.assertEqual(self.verdict(STOP, vac=["resident records"]), "VACUOUS")
         self.assertEqual(self.verdict([], (), None), "PASS")
+
+    def test_later_error_is_not_known(self) -> None:
+        """A second mismatch after the listed event, met by a run that kept going, is a FAIL."""
+        log = EVENT % KNOWN + "psxtrace: gte event: record 1100 ops ref=5 op=5 hash\npsxtrace: gte: records=9 mismatches=2 events=2\n"
+        self.assertEqual(soak_oracle_row.judge(STOP, [], KNOWN, log)[0], "FAIL")
 
     def test_lists(self) -> None:
         """Every row of both lists parses, names a session once, and is found by its level and seed."""

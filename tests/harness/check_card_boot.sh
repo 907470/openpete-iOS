@@ -156,10 +156,10 @@
 # Verdict lines:
 #   [card-boot] row=boot game=spyro-3 exit=<rc> opens=<n> lseeks=<n> watchdog_vbl=<v|-> verdict=...
 #   [card-boot] row=save game=spyro-2 exit=<rc> bu_calls=<n> creat=<fd|-1|-> ... verdict=...
-#   [card-boot] row=save-ref game=<game> records=<n> verifier=<PASS|FAIL> hard_failed=<n> ... card_bytes_differ=<n> written=<op>/<ref> verdict=...
+#   [card-boot] row=save-ref game=<game> records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> written=<op>/<ref> verdict=...
 #   [card-boot] row=save-ref-clock game=spyro-2 records=<n> ... verdict=...
-#   [card-boot] row=format-ref|format-ref-clock game=spyro-2 records=<n> verifier=<PASS|FAIL> hard_failed=<n> ... card_bytes_differ=<n> commands=<op>/<ref> written=<op>/<ref> [vblpos_delivered=<n> gte_ops=<n>] verdict=...
-#   [card-boot] row=full-save-ref-clock game=spyro-2 records=<n> verifier=<PASS|FAIL> hard_failed=<n> ... card_bytes_differ=<n> commands=<op>/<ref> written=<op sectors>/<ref sectors> foreign_kept=<op>/<ref> save_frames=<op>/<ref> vblpos_delivered=<n> gte_ops=<n> verdict=...
+#   [card-boot] row=format-ref|format-ref-clock game=spyro-2 records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> commands=<op>/<ref> written=<op>/<ref> [vblpos_delivered=<n> gte_ops=<n>] verdict=...
+#   [card-boot] row=full-save-ref-clock game=spyro-2 records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> commands=<op>/<ref> written=<op sectors>/<ref sectors> foreign_kept=<op>/<ref> save_frames=<op>/<ref> vblpos_delivered=<n> gte_ops=<n> verdict=...
 #   [card-boot] row=load-ref|load-ref-clock game=<game> records=<n> ... fd=<fds> reads=<bytes@offset:sectors/cadence,...> ref_sectors=<n> ... verdict=...
 #   [card-boot] row=autosave game=spyro-2 exit=<rc> trip=<addr|-> selected=<0|1|-> released=<0|1> quanta=<n> write=<bytes@offset:result|-> written=<n>/12 changed=<n> verdict=...
 #
@@ -328,7 +328,7 @@ text = open(log, errors='replace').read()
 m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ hash_mismatches=(\d+)', text)
 records, mism = (int(m[-1][0]), int(m[-1][1])) if m else (0, -1)
 div = sorted({int(x) for x in re.findall(r'DIVERGED[^\n]*?at frame=(\d+)', text)})
-v = re.findall(r'psxtrace: verdict: (PASS|FAIL) \(hard_failed=(\d+)', text)
+v = re.findall(r'psxtrace: verifier end: (clean|failed) \(hard_failed=(\d+)', text)
 verdict, hard = (v[-1][0], int(v[-1][1])) if v else ('none', -1)
 a, b = open(card, 'rb').read(), open(ref_card, 'rb').read()
 diff = [i for i in range(min(len(a), len(b))) if a[i] != b[i]] + list(range(min(len(a), len(b)), max(len(a), len(b))))
@@ -349,7 +349,7 @@ head = ('[card-boot] row=%s game=%s records=%d verifier=%s hard_failed=%d hash_m
            ','.join(map(str, secs[:12])) or '-', opn, refn, rc))
 if opn == 0 or refn == 0:
     print(head + ' verdict=VACUOUS: a side wrote none of the save block'); sys.exit(1)
-ok = (records > 0 and verdict == 'PASS' and hard == 0 and not diff
+ok = (records > 0 and verdict == 'clean' and hard == 0 and not diff
       and opn == save_sectors and refn == save_sectors and rc == '0')
 print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
 sys.exit(0 if ok else 1)
@@ -394,7 +394,7 @@ text = open(log, errors='replace').read()
 m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ hash_mismatches=(\d+)', text)
 records, mism = (int(m[-1][0]), int(m[-1][1])) if m else (0, -1)
 div = sorted({int(x) for x in re.findall(r'DIVERGED[^\n]*?at frame=(\d+)', text)})
-v = re.findall(r'psxtrace: verdict: (PASS|FAIL) \(hard_failed=(\d+)', text)
+v = re.findall(r'psxtrace: verifier end: (clean|failed) \(hard_failed=(\d+)', text)
 verdict, hard = (v[-1][0], int(v[-1][1])) if v else ('none', -1)
 a, b = open(card, 'rb').read(), open(ref_card, 'rb').read()
 diff = [i for i in range(min(len(a), len(b))) if a[i] != b[i]] + list(range(min(len(a), len(b)), max(len(a), len(b))))
@@ -425,7 +425,7 @@ if clock == '1':
 head += ' oracle_exit=%s' % rc
 if vacuous:
     print(head + ' verdict=VACUOUS: ' + '; '.join(vacuous)); sys.exit(1)
-ok = records > 0 and verdict == 'PASS' and hard == 0 and not diff and rc == '0'
+ok = records > 0 and verdict == 'clean' and hard == 0 and not diff and rc == '0'
 print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
 sys.exit(0 if ok else 1)
 PY
@@ -467,7 +467,7 @@ text = open(log, errors='replace').read()
 m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ hash_mismatches=(\d+)', text)
 records, mism = (int(m[-1][0]), int(m[-1][1])) if m else (0, -1)
 div = sorted({int(x) for x in re.findall(r'DIVERGED[^\n]*?at frame=(\d+)', text)})
-v = re.findall(r'psxtrace: verdict: (PASS|FAIL) \(hard_failed=(\d+)', text)
+v = re.findall(r'psxtrace: verifier end: (clean|failed) \(hard_failed=(\d+)', text)
 verdict, hard = (v[-1][0], int(v[-1][1])) if v else ('none', -1)
 a, b, fx = open(card, 'rb').read(), open(ref_card, 'rb').read(), open(fixture, 'rb').read()
 diff = [i for i in range(min(len(a), len(b))) if a[i] != b[i]] + list(range(min(len(a), len(b)), max(len(a), len(b))))
@@ -508,7 +508,7 @@ if ops == 0:
     vacuous.append('no GTE op hashed')
 if vacuous:
     print(head + ' verdict=VACUOUS: ' + '; '.join(vacuous)); sys.exit(1)
-ok = (records > 0 and verdict == 'PASS' and hard == 0 and not diff and rc == '0'
+ok = (records > 0 and verdict == 'clean' and hard == 0 and not diff and rc == '0'
       and ka == 15 and kb == 15 and sa == 0 and sb == 0
       and opw == refw and all(s < 64 for s in opw))
 print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
@@ -550,7 +550,7 @@ log, cw, card, fixture, ref_card, ref_cw, rc, game, save_name, row = sys.argv[1:
 text = open(log, errors='replace').read()
 m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ hash_mismatches=(\d+)', text)
 records, mism = (int(m[-1][0]), int(m[-1][1])) if m else (0, -1)
-v = re.findall(r'psxtrace: verdict: (PASS|FAIL) \(hard_failed=(\d+)', text)
+v = re.findall(r'psxtrace: verifier end: (clean|failed) \(hard_failed=(\d+)', text)
 verdict, hard = (v[-1][0], int(v[-1][1])) if v else ('none', -1)
 img, a, b = open(fixture, 'rb').read(), open(card, 'rb').read(), open(ref_card, 'rb').read()
 card_diff = sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))
@@ -636,7 +636,7 @@ head = ('[card-boot] row=%s game=%s records=%d verifier=%s hard_failed=%d hash_m
            ','.join(summ) or '-', len(ref), rc))
 if not calls:
     print(head + ' verdict=VACUOUS: no asynchronous read of the save'); sys.exit(1)
-ok = (records > 0 and verdict == 'PASS' and hard == 0 and card_diff == 0 and rc == '0'
+ok = (records > 0 and verdict == 'clean' and hard == 0 and card_diff == 0 and rc == '0'
       and fds == {2} and not bad)
 print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
 for x in bad[:8]:

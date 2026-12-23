@@ -375,7 +375,7 @@ script refuses a run whose consumption summary is missing or failed.
 capture) when `.vsync`, `.loads` or `.srand` does not load beside it,
 naming the golden and each missing sidecar; unscheduled, the replay
 diverges at the first load. `OPENPETE_PSXTRACE_UNSCHEDULED=1` verifies
-such a golden unscheduled on purpose. `check_psx_oracle.sh` exits 64 when
+such a golden unscheduled on purpose. `check_psx_oracle.sh` fails when
 any sidecar its recipe's capture flags record is absent, and
 `check_dist_first_boot.sh` exits 64 when one of the three is absent.
 
@@ -737,8 +737,8 @@ renderer drawing into a real window under llvmpipe (`VK_ICD_FILENAMES`
 set to the lvp ICD), the eager present thread active. Headless never
 starts the present thread, native extraction's live path or eager
 production, so a write that path could make into a hashed row is
-reachable only here. The run paces to the display, so the row carries
-`OPENPETE_FRAME_LIMIT=6000` (about 3000 records, the first level load
+reachable only here. The run paces to the display, so the row runs
+with `--truncate 6000` (about 3000 records, the first level load
 included, ~95 s); it fails as VACUOUS unless the log carries
 `present-thread: started` and a nonzero `scene(s) presented`, and SKIPs
 without a display or the lvp ICD. Its controls: `OPENPETE_EAGER=0` trips
@@ -774,9 +774,9 @@ clock row (`cutscene-intro`, `cutscene-intro-clock`);
 `NAME`, on the golden of that reference (`ares`). A recipe setting `STOCK_ROW_OUT` to a reason
 has its stock row printed `OUT` with that reason and not run. The flags
 after `--` reach the stock rows only. Exit 0 when every row ran and
-passed, 2 when any row fails, is VACUOUS or errors, 64 when none does and
-at least one row is SKIP (a golden, sidecar, fixture, binary or disc
-missing), with each SKIP row and its reason repeated on stderr; OUT rows
+passed, 2 when any row fails, is VACUOUS, short or errors, or its golden,
+binary or disc is absent (under `OPENPETE_ORACLE_REQUIRE=0` an absence skips
+the row and the exit is 64, with the reasons repeated on stderr); OUT rows
 do not count. Below the table the script names the checks on the same goldens
 that it does not run, the soak sessions among them, with their commands. The rows, with each row's openpete run time on a
 linux-release build:
@@ -838,14 +838,43 @@ to the windowed oracle row.
 A flag that takes a value needs the `--` separator, otherwise its value is
 read as the trace path.
 
-### Exit codes
+### The verdict
 
-| Code | Meaning |
-| --- | --- |
-| 0 | every non-tolerated region matched on every record |
-| 2 | divergence - `OPENPETE_EXIT_DIVERGENCE` (`core/include/openpete.h:22`) |
-| 64 | trace, binary, or disc missing; ctest `SKIP_RETURN_CODE` |
-| other | build or runtime error |
+The script prepares and launches; `tools/oracle_verdict.py` decides. The
+script writes what the row owes to an expectation file (`expect`: the
+record count, a short run's limit, the engagement each mode and forwarded
+flag owes) and hands it with the run's log to `judge`, whose exit code is
+the script's. Each owed check returns findings and the worst one is the
+verdict, so no check lifts another's result. An expectation that is
+missing, cut or holds an unknown field, a log without the verifier's end
+line (`verifier end: clean`), and a check that does not run are each a FAIL;
+the verdict line states how many checks ran and how many were owed.
+
+| Code | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | PASS | every record compared, every owed check ran, nothing found |
+| 2 | FAIL | a difference, a fault, a run that ended early, or an input that is there and is wrong: a golden or sidecar of another capture, another BIOS or disc, a missing sidecar, a refused knob |
+| 3 | VACUOUS | something the row owes never engaged |
+| 4 | TRUNCATED | a run asked to be short found nothing in the records it reached |
+| 64 | SKIP | the golden, the reference build, the binary, the disc or the display is absent; ctest `SKIP_RETURN_CODE` |
+
+ctest counts a skipped row with the passes. `OPENPETE_ORACLE_REQUIRE=1`
+turns an absence into a FAIL; `scripts/check_psx_oracle_all.sh` sets it.
+`OPENPETE_ORACLE_RESULT=PATH` writes the verdict, its findings and the
+checks that ran as JSON.
+
+`--truncate VBLS` asks for a short run: `--truncate 8000` is a roughly
+20-second smoke run of about 4000 ticks, which reaches no level load. Its
+best verdict is TRUNCATED, so it never stands for a full row. A caller for
+which a short run is the point goes through `scripts/lib/oracle_call.sh
+VBLS ...`, which passes on exit 4 alone: the windowed rows and the mod
+checks.
+
+A caller decides on the exit code or the result file, never on words in
+the output. `tests/harness/test_oracle_callers.py` names every script that
+starts the gate with the codes it takes for green, and fails for one that
+is not named; it and `test_oracle_verdict.py` walk the faults of
+`oracle_fake.py` through the gate without a game.
 
 The ctest name is `psx_oracle_match`, labels `slow;oracle`, timeout 600 s
 (`CMakeLists.txt`). On divergence openpete names the first divergent
@@ -856,12 +885,8 @@ distinguishable from a flickering one.
 ### Environment knobs
 
 - `OPENPETE_BIN`, `OPENPETE_DISC` - binary and disc overrides.
-- `OPENPETE_FRAME_LIMIT` - passed as `--frame-limit`; default 200000. This
-  is a safety belt only, since `psxtrace-eof` ends the run first: the
-  20k-record demo reaches EOF at about 37000 openpete frames (VBLs, roughly
-  two per tick). Setting `OPENPETE_FRAME_LIMIT=8000` cuts the run to a
-  roughly 20-second smoke pass covering about 4000 ticks, which reaches no
-  level load and therefore clears nothing.
+- `OPENPETE_FRAME_LIMIT` - refused; a short run is asked for with
+  `--truncate VBLS`.
 - `PSXTRACE_KEEP_GOING=1` - passes `--psxtrace-keep-going`, comparing every
   record instead of stopping at the first divergence. Used to census which
   regions diverge and for how long.
@@ -872,10 +897,9 @@ distinguishable from a flickering one.
   hashes are taken. A run under it must fail at that frame in the region
   holding the address; a PASS means the gate is not looking at that byte.
   For example `OPENPETE_PSXTRACE_POKE=0x8007582C:7:2000` with
-  `OPENPETE_FRAME_LIMIT=8000` fails at tick 2000 in `g_SpyroLifeCount`.
+  `--truncate 8000` fails at tick 2000 in `g_SpyroLifeCount`.
 - `OPENPETE_ORACLE_LOG` - keep the run's full console log at this path
-  (default: a temp file the script deletes). The script reads the exit-time
-  `music: summary:` line from it.
+  (default: a temp file the script deletes). The verdict is read from it.
 - `OPENPETE_PSXTRACE_VBL_POLICY=exact|log` - how a per-record VBL-delta
   mismatch is judged (default `log`). Every record carries the reference's
   VBLANK count at the hit (header flag bit 4, in `pad2`); openpete stamps

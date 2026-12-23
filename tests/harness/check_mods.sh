@@ -285,12 +285,12 @@ fi
 # ── 1. observer-neutrality oracle: all log-only mods stacked ────────────
 say "observer-neutrality: hello-anchor + raw-probe + chain-duo vs oracle"
 fixture "$WORK/observers" hello-anchor raw-probe chain-duo-a chain-duo-b
-out="$(OPENPETE_FRAME_LIMIT=$SMOKE_FRAMES tests/harness/check_psx_oracle.sh -- \
-        --mods-dir "$WORK/observers" 2>&1)"
-if printf '%s\n' "$out" | grep -q "verdict: PASS"; then
-    ok "oracle PASS with 4 observer mods enabled"
+out="$(scripts/lib/oracle_call.sh "$SMOKE_FRAMES" -- \
+        --mods-dir "$WORK/observers" 2>&1)" && oracle=0 || oracle=$?
+if (( oracle == 0 )); then
+    ok "oracle finds no difference with 4 observer mods enabled"
 else
-    bad "oracle did not PASS with observers enabled"
+    bad "oracle exit $oracle with observers enabled"
     printf '%s\n' "$out" | grep -E "verdict|hard_fail" | head -3
 fi
 if printf '%s\n' "$out" | grep -q "raw probe #"; then
@@ -689,18 +689,18 @@ if python3 tools/extract_wad_entry.py --disc "$DISC" --level 11 \
     mkdir -p "$WORK/wadid"
     ln -sfn "$WORK/wadsrc/wad-identity" "$WORK/wadid/wad-identity"
     printf 'wad-identity\n' > "$WORK/wadid/enabled.txt"
-    out="$(OPENPETE_FRAME_LIMIT=$SMOKE_FRAMES tests/harness/check_psx_oracle.sh -- \
-            --mods-dir "$WORK/wadid" 2>&1)"
+    out="$(scripts/lib/oracle_call.sh "$SMOKE_FRAMES" -- \
+            --mods-dir "$WORK/wadid" 2>&1)" && oracle=0 || oracle=$?
     if printf '%s\n' "$out" | grep -q "wad overlay: level 11 data served from wad-identity"; then
         ok "level-11 (demo 1) data served through the CdRead chokepoint"
     else
         bad "wad overlay never served"
         printf '%s\n' "$out" | grep -i wadmod | head -3
     fi
-    if printf '%s\n' "$out" | grep -q "verdict: PASS"; then
+    if (( oracle == 0 )); then
         ok "byte-identical override is oracle-exact (transparent chokepoint)"
     else
-        bad "oracle did not PASS with the identity blob"
+        bad "oracle exit $oracle with the identity blob"
     fi
 else
     bad "extract_wad_entry.py failed against $DISC"

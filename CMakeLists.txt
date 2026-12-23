@@ -944,6 +944,14 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME golden_identity_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_golden_identity.py)
 
+    # The gate's verdict program on made-up runs, each with one fault, and the
+    # same faults through the gate and its callers: a red run stays red, and a
+    # script that starts the gate is in the table of its callers.
+    add_test(NAME oracle_verdict_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_verdict.py)
+    add_test(NAME oracle_callers_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_callers.py)
+
     # The soak row's reader of stored capture logs: the lead passes under any
     # capture tag, the line the capture script prints today, and every log of
     # a session on this machine.
@@ -2899,15 +2907,17 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # (check_psx_oracle.sh). Negative controls: OPENPETE_SUBTICK_FAULT_STORE=1
     # and OPENPETE_PRESENT_FAULT_STORE=1 each fail every windowed row.
     set(_windowed_guards "OPENPETE_ORACLE_WINDOWED=1;OPENPETE_SUBTICK_RAM_GUARD=1;OPENPETE_PRESENT_RAM_ASSERT=1")
+    # The windowed rows are short runs by design: scripts/lib/oracle_call.sh
+    # passes only on the gate's exit code for one.
     add_test(NAME psx_oracle_windowed
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh)
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/oracle_call.sh 6000)
     set_tests_properties(psx_oracle_windowed PROPERTIES
         LABELS "slow;oracle"
         RESOURCE_LOCK openpete_game
         TIMEOUT 1800
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin};${_windowed_guards};OPENPETE_FRAME_LIMIT=6000")
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin};${_windowed_guards}")
 
     # The Spyro 3 windowed row. Same contract as the row above on the Spyro 3
     # golden: --render-fps 60 is above the 29.913 Hz tick rate, so every
@@ -2917,7 +2927,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # 2903-3475 in the golden's load schedule), so the sub-tick leg is
     # verified across a load transient and not only in steady gameplay.
     add_test(NAME psx_oracle_windowed_spyro-3
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/oracle_call.sh 4000
                      --game spyro-3 -- --render-fps 60)
     set_tests_properties(psx_oracle_windowed_spyro-3 PROPERTIES
         LABELS "slow;oracle"
@@ -2925,13 +2935,13 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         TIMEOUT 1800
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        ENVIRONMENT "OPENPETE_BIN=${_spyro3_bin};${_windowed_guards};OPENPETE_FRAME_LIMIT=4000")
+        ENVIRONMENT "OPENPETE_BIN=${_spyro3_bin};${_windowed_guards}")
 
     # The Spyro 2 windowed row, on the contract of the Spyro 3 row. The frame
     # limit reaches VBL 5000, past the demo's first level load (the bulk
     # reads at VBLs 3678-4219 in the golden's load schedule).
     add_test(NAME psx_oracle_windowed_spyro-2
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/oracle_call.sh 5000
                      --game spyro-2 -- --render-fps 60)
     set_tests_properties(psx_oracle_windowed_spyro-2 PROPERTIES
         LABELS "slow;oracle"
@@ -2939,7 +2949,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         TIMEOUT 1800
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        ENVIRONMENT "OPENPETE_BIN=${_spyro2_bin};${_windowed_guards};OPENPETE_FRAME_LIMIT=5000")
+        ENVIRONMENT "OPENPETE_BIN=${_spyro2_bin};${_windowed_guards}")
 
     # The sub-tick RAM-write row: the windowed oracle over the full Spyro 1
     # golden on a private Xvfb display, --render-fps 60, with

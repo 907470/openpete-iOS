@@ -121,8 +121,8 @@ and the hook refuses a staged path there, naming the configure it needs.
 | Presentation golden | `tests/harness/check_presentation_golden.sh --game <game>` | `scripts/golden-capture-container.sh gate -- tests/harness/check_presentation_golden.sh --build-dir=build/linux-release-container --game <game>` (the capture image, the only image a bless or promote is accepted from) |
 | Documentation | `scripts/build-docs.sh` | `scripts/container.sh shell scripts/build-docs.sh` |
 
-`game <game> --oracle` passes `OPENPETE_FRAME_LIMIT` into the container
-when it is set (the reduced smoke run, which has no level-load coverage).
+`game <game> --oracle --truncate VBLS` runs the reduced smoke run, which has
+no level-load coverage and never counts as the full row.
 
 The presentation golden captures the stock configuration: no `OPENPETE_*`
 variable of the caller's environment reaches the game, and the run prints
