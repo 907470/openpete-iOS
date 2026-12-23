@@ -19,7 +19,7 @@
 # re-converges, is a hard failure.
 #
 # Usage:
-#   tests/harness/check_psx_oracle.sh [--game SLUG [--recipe PATH]] [--truncate VBLS] [trace-path] [-- <extra openpete flags>]
+#   tests/harness/check_psx_oracle.sh [--game SLUG [--recipe PATH]] [--truncate VBLS] [--tolerated FILE] [trace-path] [-- <extra openpete flags>]
 #
 # --game SLUG (default spyro-1) sources games/SLUG/oracle.conf: the golden's
 # path, the disc, the openpete binary and the flags the run needs. The
@@ -130,26 +130,19 @@
 #   OPENPETE_ORACLE_RESULT=PATH writes the verdict there as JSON
 #   OPENPETE_ORACLE_RECORDS (default 20000) - the record count the golden
 #                         must carry and the run must consume for a PASS
-#   PSXTRACE_KEEP_GOING=1   diff every frame, don't stop on first mismatch
-#   OPENPETE_ORACLE_GTE_STRICT=1 a GTE hash mismatch fails the run (exit 2);
-#                         without it a GTE event fails the run unless the
-#                         row's ratchet table lists it (see below)
-#   OPENPETE_PSXTRACE_RATCHET_STRICT=1 a listed ratchet entry the complete
-#                         run did not produce fails it (exit 2)
-#   OPENPETE_ORACLE_ALLOW_KNOBS=<reason> admits OPENPETE_PSXTRACE_HEAL_WINDOW,
-#                         OPENPETE_PSXTRACE_VBL_POLICY,
-#                         OPENPETE_PSXTRACE_CLOCK_REPLAY and
-#                         OPENPETE_PSXTRACE_LOAD_WINDOWS from the caller's
-#                         environment; otherwise the run refuses them, since
-#                         each weakens or changes the verdict
+#   PSXTRACE_KEEP_GOING=1   compare every record, don't stop at the first
+#                         difference no list holds
+#   OPENPETE_PSXTRACE_*, OPENPETE_GTE_*  refused: the verifier's knobs change
+#                         the verdict. OPENPETE_ORACLE_ALLOW_KNOBS=<reason>
+#                         admits them, and the verdict is then ALTERED (exit
+#                         5) at best
 #   OPENPETE_ORACLE_CLOCK=1 the clock row: sets OPENPETE_PSXTRACE_CLOCK_REPLAY=1,
 #                         so openpete delivers the reference's in-work
 #                         VBLANKs (<trace>.vblpos) at their recorded function
 #                         entries and charges the SPU envelope to the
 #                         reference's exact clock (<trace>.spuq) and its SPU
 #                         register accesses (<trace>.spureg); needs
-#                         OPENPETE_ORACLE_GTE_STRICT=1 and the three
-#                         sidecars (else 64); zero VBLANKs delivered, zero
+#                         the three sidecars; zero VBLANKs delivered, zero
 #                         libspu calls or zero register accesses charged is
 #                         VACUOUS (exit 3)
 #
@@ -168,6 +161,7 @@
 #       reference, a wrong BIOS or disc, a missing sidecar, a refused knob)
 #   3   VACUOUS: something the row owes never engaged
 #   4   TRUNCATED: a run asked to be short found nothing in what it compared
+#   5   ALTERED: a run under a declared escape found nothing
 #   64  SKIP: the golden, the reference build, the binary, the disc or the
 #       display is absent; ctest counts it with the passes
 #   75  the build directory is held by a build
@@ -219,6 +213,8 @@ RECIPE=""
 _recipe_next=0
 TRUNCATE=0
 _truncate_next=0
+TOLERATED=""
+_tolerated_next=0
 for _a in "$@"; do
     if   (( _game_next ));      then GAME="$_a"; _game_next=0
     elif (( _recipe_next ));    then RECIPE="$_a"; _recipe_next=0
@@ -228,6 +224,8 @@ for _a in "$@"; do
     elif (( _truncate_next ));  then TRUNCATE="$_a"; _truncate_next=0
     elif [[ "$_a" == "--recipe" ]]; then _recipe_next=1
     elif [[ "$_a" == "--truncate" ]]; then _truncate_next=1
+    elif (( _tolerated_next )); then TOLERATED="$_a"; _tolerated_next=0
+    elif [[ "$_a" == "--tolerated" ]]; then _tolerated_next=1
     elif [[ -z "$TRACE" ]];     then TRACE="$_a"
     else                             PASSTHRU+=("$_a")
     fi
@@ -253,8 +251,16 @@ wrong() {
     echo "[psx-oracle] verdict: FAIL (not run)" >&2
     exit 2
 }
-[[ "$TRUNCATE" =~ ^[0-9]+$ ]] && (( ! _truncate_next && ! _game_next && ! _recipe_next )) \
-    || wrong "--truncate, --game and --recipe each need a value, --truncate a count of VBLs"
+[[ "$TRUNCATE" =~ ^[0-9]+$ ]] && (( ! _truncate_next && ! _game_next && ! _recipe_next && ! _tolerated_next )) \
+    || wrong "--truncate, --game, --recipe and --tolerated each need a value, --truncate a count of VBLs"
+# A forwarded flag comes after the gate's own and wins: one that names another
+# golden, disc or end would be judged as if it had not.
+for _a in "${PASSTHRU[@]}"; do
+    case "$_a" in
+        --psxtrace*|--frame-limit|--frame-limit=*|--disc|--disc=*)
+            wrong "$_a cannot be forwarded: it changes what the run is judged by (the trace path, --truncate and OPENPETE_DISC say it to the gate)" ;;
+    esac
+done
 [[ -z "${OPENPETE_FRAME_LIMIT:-}" ]] \
     || wrong "OPENPETE_FRAME_LIMIT=$OPENPETE_FRAME_LIMIT is set in the environment: a short run is asked for with --truncate VBLS"
 # Declared escapes in force; the verdict line names them.
@@ -272,7 +278,7 @@ TRACE="${TRACE:-$GOLDEN}"
 source scripts/lib/reference.sh
 op_reference "$REFERENCE" || wrong "$CONF names the reference '$REFERENCE'"
 if [[ "$REFERENCE_CLOCK" != 0 ]]; then
-    export OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1
+    export OPENPETE_ORACLE_CLOCK=1
 fi
 BIN="${OPENPETE_BIN:-build/linux-release/openpete}"
 # Spyro 3: arm the store watch over the code ranges the anti-piracy scans
@@ -398,8 +404,9 @@ if [[ "$TRACE_RECORDS" != "$RECORDS" ]]; then
     wrong "golden $TRACE holds ${TRACE_RECORDS:-?} records, expected $RECORDS (OPENPETE_ORACLE_RECORDS)"
 fi
 
-# Verifier knobs that change the verdict are not inherited from the shell.
-for _k in OPENPETE_PSXTRACE_HEAL_WINDOW OPENPETE_PSXTRACE_VBL_POLICY OPENPETE_PSXTRACE_CLOCK_REPLAY OPENPETE_PSXTRACE_LOAD_WINDOWS; do
+# No knob of the verifier or of the GTE row is inherited from the shell: each
+# changes what is compared, what it is compared with or what the log says.
+for _k in $(compgen -e | grep -E '^OPENPETE_(PSXTRACE|GTE)_' || true); do
     if [[ -n "${!_k:-}" ]]; then
         if [[ -n "${OPENPETE_ORACLE_ALLOW_KNOBS:-}" ]]; then
             echo "[psx-oracle] WARNING: $_k=${!_k} from the environment; allowed: $OPENPETE_ORACLE_ALLOW_KNOBS"
@@ -414,9 +421,6 @@ done
 # on the strict GTE hash row.
 CLOCK="${OPENPETE_ORACLE_CLOCK:-0}"
 if [[ "$CLOCK" != "0" ]]; then
-    if [[ "${OPENPETE_ORACLE_GTE_STRICT:-0}" == "0" ]]; then
-        wrong "OPENPETE_ORACLE_CLOCK=1 needs OPENPETE_ORACLE_GTE_STRICT=1"
-    fi
     for _sc in vblpos spuq spureg; do
         if [[ ! -f "$TRACE.$_sc" ]]; then
             wrong "OPENPETE_ORACLE_CLOCK=1: no $TRACE.$_sc (recapture the golden)"
@@ -471,49 +475,21 @@ done
 export OPENPETE_GTE_HASH=1
 echo "[psx-oracle] gte hash: $TRACE.gte"
 
-# The event ratchet: the stock row may produce only the GTE events, VBL
-# events and gameplay bursts (cd_load_transient bursts opening outside a
-# load span) its table in games/GAME/manifest/oracle_ratchet.toml lists,
-# keyed by the golden's file name without `.bin`; the verifier fails the
-# run on any other and reports listed entries the run did not produce
-# (stale; a failure under OPENPETE_PSXTRACE_RATCHET_STRICT=1). The clock
-# row, a game without the file, and a golden without a table hold every
-# list at zero. tools/oracle_ratchet.py tightens a table from a run's log.
-RATCHET_FILE="games/$GAME/manifest/oracle_ratchet.toml"
-# A clock row fails on every event unless its golden is of the earlier
-# reference and the file has a table KEY-clock: the named differences between
-# that reference and the measured console behaviour openpete follows. The row
-# then produces exactly those: an event the table does not list and one it
-# lists and the run does not produce both fail, and each line of the table's
-# `expected` array must be in the run's log.
-CLOCK_KEY=""
-NAMED='[]'
-if [[ "$CLOCK" != "0" && "$REFERENCE" == earlier && -f "$RATCHET_FILE" ]] \
-    && grep -qxF "[$(basename "$TRACE" .bin)-clock]" "$RATCHET_FILE"; then
-    CLOCK_KEY="$(basename "$TRACE" .bin)-clock"
-    export OPENPETE_PSXTRACE_RATCHET="$RATCHET_FILE" OPENPETE_PSXTRACE_RATCHET_STRICT=1
-    NAMED="$(python3 - "$RATCHET_FILE" "$CLOCK_KEY" <<'PY'
-import json
-import sys
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
-with open(sys.argv[1], "rb") as f:
-    named = tomllib.load(f)[sys.argv[2]]["expected"]
-if not named:
-    sys.exit("no named difference")
-print(json.dumps(named))
-PY
-    )" || wrong "$RATCHET_FILE [$CLOCK_KEY] names no difference in \`expected\`"
-elif [[ "$CLOCK" != "0" || ! -f "$RATCHET_FILE" ]]; then
-    export OPENPETE_PSXTRACE_RATCHET=strict
-else
-    export OPENPETE_PSXTRACE_RATCHET="$RATCHET_FILE"
+# The tolerated differences: the row's own list when it has one, else none.
+# The verifier stops the run at a row the list does not hold, and the verdict
+# compares the whole run with it (tools/oracle_tolerated.py). The list's name
+# is the golden's, with its reference before it for one this checkout builds
+# and `-clock` after it for a clock row of the earlier reference.
+if [[ -z "$TOLERATED" ]]; then
+    _row="$(basename "$TRACE" .bin)"
+    if [[ "$REFERENCE" != earlier ]]; then _row="$REFERENCE-$_row"; elif [[ "$CLOCK" != "0" ]]; then _row+=-clock; fi
+    TOLERATED="games/$GAME/manifest/tolerated/$_row.toml"
+    [[ -f "$TOLERATED" ]] || TOLERATED=strict
+elif [[ "$TOLERATED" != strict && ! -f "$TOLERATED" ]]; then
+    wrong "no list of tolerated differences: $TOLERATED"
 fi
-OPENPETE_PSXTRACE_RATCHET_KEY="${CLOCK_KEY:-$(basename "$TRACE" .bin)}"
-export OPENPETE_PSXTRACE_RATCHET_KEY
-echo "[psx-oracle] ratchet: $OPENPETE_PSXTRACE_RATCHET [$OPENPETE_PSXTRACE_RATCHET_KEY]"
+export OPENPETE_PSXTRACE_RATCHET="$TOLERATED"
+echo "[psx-oracle] tolerated differences: $TOLERATED"
 
 # A card-present recipe: openpete runs on a scratch copy of the card the
 # reference booted with, so a write the game makes never reaches the fixture
@@ -696,7 +672,7 @@ VERDICT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-verdict.XXXXXX")"
 RESULT="${OPENPETE_ORACLE_RESULT:-$VERDICT_DIR/verdict.json}"
 python3 tools/oracle_verdict.py expect "$VERDICT_DIR/expect.json" \
     game="$GAME" golden="$TRACE" reference="$REFERENCE" reference_id="$REF_ID" records="$RECORDS" truncate="$TRUNCATE" exit_code="$rc" \
-    gte=1 gte_strict="$(is "${OPENPETE_ORACLE_GTE_STRICT:-0}")" ratchet_key="$OPENPETE_PSXTRACE_RATCHET_KEY" named="$NAMED" \
+    gte=1 tolerated="$TOLERATED" \
     clock="$(is "$CLOCK")" load_windows="$(is "${OPENPETE_PSXTRACE_LOAD_WINDOWS:-0}")" schedule="$_schedule" \
     windowed="$(is "$WINDOWED")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" reextract="$(is "$REEXTRACT")" \
     native_feed="$_native" terrain_cache="$(is "$_native" "${OPENPETE_TERRAIN_CACHE_FORCE:-0}")" sector_filled="$_filled" \
@@ -708,5 +684,5 @@ python3 tools/oracle_verdict.py expect "$VERDICT_DIR/expect.json" \
 verdict=0
 python3 tools/oracle_verdict.py judge "$VERDICT_DIR/expect.json" "$LOG" --out "$RESULT" || verdict=$?
 # Any other code is a judge that died; green needs its result file.
-case "$verdict" in 0|3|4) [[ -s "$RESULT" ]] || verdict=2 ;; *) verdict=2 ;; esac
+case "$verdict" in 0|3|4|5) [[ -s "$RESULT" ]] || verdict=2 ;; *) verdict=2 ;; esac
 exit "$verdict"

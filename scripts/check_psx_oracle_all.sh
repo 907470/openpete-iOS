@@ -2,11 +2,10 @@
 # scripts/check_psx_oracle_all.sh - run every oracle recipe of every game
 # (tests/harness/check_psx_oracle.sh --game SLUG --recipe R for each
 # games/*/oracle*.conf and games/*/reference-*/oracle*.conf) and print one table: game, row, verdict, records,
-# GTE events over GTE mismatching records, VBL events over VBL-delta
-# mismatches, gameplay bursts (cd_load_transient bursts opening outside a
-# load span), clock replay engagement, first divergence. Each row's events
-# and bursts are held to its table in
-# games/<game>/manifest/oracle_ratchet.toml.
+# GTE intervals and VBL deltas that differ, gameplay bursts
+# (cd_load_transient bursts opening outside a load span), clock replay
+# engagement, first divergence. Each row must differ in exactly the records
+# its list in games/<game>/manifest/tolerated/ holds.
 #
 # Rows, from the recipe's file name:
 #   oracle.conf             `stock` and `clock`
@@ -21,7 +20,7 @@
 # A stock row: the shipped path with the caller's flags; its GTE events, VBL
 # events and gameplay bursts measure the in-tick interrupt and envelope
 # timing the shipped engine does not replay. A clock row:
-# OPENPETE_ORACLE_CLOCK=1 with OPENPETE_ORACLE_GTE_STRICT=1 and stock flags
+# OPENPETE_ORACLE_CLOCK=1 with and stock flags
 # only, the reference's in-work VBLANK positions and libspu clocks
 # replayed; its clock column is `.vblpos` rows delivered, `.spuq` rows
 # charged and `.spureg` rows charged. A recipe that sets STOCK_ROW_OUT to a
@@ -48,7 +47,7 @@
 # through WSLENV and checks each crossed (wslenv-guard: no-launch).
 #
 # Exit 0 when every row ran and PASSed (SHORT in the Windows smoke), 2 when
-# any row diverged, was VACUOUS, SHORT or errored, or its golden, binary or
+# any row diverged, was VACUOUS, SHORT, ALTERED or errored, or its golden, binary or
 # disc is absent. Under OPENPETE_ORACLE_REQUIRE=0 and in the Windows smoke an
 # absence SKIPs the row: 64 when no row failed; the SKIPped rows and their
 # reasons are repeated on stderr. OUT rows do not
@@ -160,7 +159,7 @@ for i in "${!ROW_NAME[@]}"; do
     fi
     recipe_args=(); [[ "$recipe" == "games/$g/oracle.conf" ]] || recipe_args=(--recipe "$recipe")
     if [[ "${ROW_MODE[$i]}" == clock ]]; then
-        env_args=(OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1); flags=()
+        env_args=(OPENPETE_ORACLE_CLOCK=1); flags=()
     else
         env_args=(); flags=("${PASSTHRU[@]}")
     fi
@@ -187,11 +186,9 @@ for i in "${!ROW_NAME[@]}"; do
     rc=${RC[$i]}
     log="${LOGS[i]}"
     records=$(sed -n 's/.*psxtrace: summary: records=\([0-9]*\) .*/\1/p' "$log" | tail -1)
-    gte=$(sed -n 's/.*gte: records=[0-9]* mismatches=\([0-9]*\) events=\([0-9]*\) .*/\2\/\1/p' "$log" | tail -1)
+    gte=$(sed -n 's/.*gte: records=[0-9]* mismatches=\([0-9]*\) .*/\1/p' "$log" | tail -1)
     vbld=$(sed -n 's/.*vbl deltas: policy=[a-z]* mismatches=\([0-9]*\).*/\1/p' "$log" | tail -1)
-    vble=$(sed -n 's/.*ratchet: key=.* vbl events=\([0-9]*\) .*/\1/p' "$log" | tail -1)
-    [[ -n "$vbld" ]] && vbld="${vble:-?}/$vbld"
-    gpb=$(sed -n 's/.*ratchet: key=.* gameplay bursts=\([0-9]*\);.*/\1/p' "$log" | tail -1)
+    gpb=$(sed -n 's/.*ratchet: key=.* bursts=\([0-9]*\);.*/\1/p' "$log" | tail -1)
     clock=-
     if [[ "${ROW_MODE[$i]}" == clock ]]; then
         clock=$(sed -n 's/.*clock: vblpos delivered=\([0-9]*\) .*spuq charged=\([0-9]*\) .*spureg charged=\([0-9]*\) .*/\1\/\2\/\3/p' "$log" | tail -1)
@@ -208,6 +205,7 @@ for i in "${!ROW_NAME[@]}"; do
         2)  verdict=FAIL; ran=1 ;;
         3)  verdict=VACUOUS; ran=1 ;;
         4)  verdict=SHORT; ran=1 ;;
+        5)  verdict=ALTERED; ran=1 ;;
         *)  verdict="ERR($rc)"; ran=1 ;;
     esac
     # A short run is the Windows smoke's green and red in the full table.
@@ -225,7 +223,7 @@ if (( ! WIN_SMOKE )); then
         held=("tests/golden/$g/soak"/*/trace.bin)
         [[ -f "${held[0]}" ]] || held=()
         echo "  $g soak sessions: ${#held[@]} recorded here, $(grep -cvE '^(#|$)' "$list") listed (tests/harness/soak_oracle.sh check --game $g --all)," \
-             "$(grep -cvE '^(#|$)' "games/$g/soak-known.txt" 2>/dev/null || true) known to differ"
+             "$(find "games/$g/manifest/tolerated/soak" -name '*.toml' 2>/dev/null | wc -l) known to differ"
     done
     echo "  runahead, windowed, re-extract, RAM guard, VBL hold and load-window rows (ctest -L oracle)"
     echo "  the cards the games leave (ctest -L card), loop trace (ctest -L loop-trace), drive head (ctest -L cd), cutscene audio (ctest -R cutscene_audio)"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """test_soak_row.py - scripts/soak_oracle_row.py reads the lead passes of every
-capture log it can meet, and excuses a listed session its one event alone.
+capture log it can meet, and KNOWN stands for PASS alone.
 
 A session's capture.log is written once and read by later versions of the
 script, so the reader is held to logs of both ages: a line under each tag a
@@ -71,48 +71,16 @@ class CaptureLog(unittest.TestCase):
         self.assertIn("no bk2 line", run.stdout)
 
 
-KNOWN = (846, 8095, 8093)
-STOP = ["hard divergence at record 846 region <total>", "GTE hash mismatch from record 846"]
-EVENT = "psxtrace: gte event: record %d ops ref=%d op=%d hash NOT IN RATCHET\npsxtrace: gte: records=9 mismatches=1 events=1\n"
+class Verdicts(unittest.TestCase):
+    """The verdict of a session with and without a list of its own."""
 
-
-class KnownSessions(unittest.TestCase):
-    """The verdict of a session games/<game>/soak-known.txt lists."""
-
-    def verdict(self, why: list[str], event: tuple = KNOWN, known: tuple | None = KNOWN, vac: list[str] | None = None) -> str:
-        """Return judge()'s verdict on a run with one event in its log."""
-        return soak_oracle_row.judge(why, vac or [], known, EVENT % event if event else "")[0]
-
-    def test_listed_event_is_known(self) -> None:
-        """A listed session that stops at its event, and only there, is KNOWN."""
-        self.assertEqual(self.verdict(STOP), "KNOWN")
-
-    def test_anything_else_fails(self) -> None:
-        """Another record, other counts, a further reason, a pass and an unlisted session are not excused."""
-        elsewhere = [s.replace("846", "900") for s in STOP]
-        self.assertEqual(self.verdict(elsewhere, (900, 8095, 8093)), "FAIL")
-        self.assertEqual(self.verdict(STOP, (846, 8095, 8094)), "FAIL")
-        self.assertEqual(self.verdict(STOP + ["card image: 3 bytes differ"]), "FAIL")
-        self.assertEqual(self.verdict(["hard divergence at record 846 region g_Spyro"]), "FAIL")
-        self.assertEqual(self.verdict([], ()), "FAIL")
-        self.assertEqual(self.verdict(STOP, known=None), "FAIL")
-        self.assertEqual(self.verdict(STOP, vac=["resident records"]), "VACUOUS")
-        self.assertEqual(self.verdict([], (), None), "PASS")
-
-    def test_later_error_is_not_known(self) -> None:
-        """A second mismatch after the listed event, met by a run that kept going, is a FAIL."""
-        log = EVENT % KNOWN + "psxtrace: gte event: record 1100 ops ref=5 op=5 hash\npsxtrace: gte: records=9 mismatches=2 events=2\n"
-        self.assertEqual(soak_oracle_row.judge(STOP, [], KNOWN, log)[0], "FAIL")
-
-    def test_lists(self) -> None:
-        """Every row of both lists parses, names a session once, and is found by its level and seed."""
-        for game in ("spyro-2", "spyro-3"):
-            path = ROOT / "games" / game / "soak-known.txt"
-            rows = [line.split() for line in path.read_text().splitlines() if line and not line.startswith("#")]
-            self.assertTrue(rows, path)
-            self.assertEqual(len({(r[0], r[1]) for r in rows}), len(rows), path)
-            for r in rows:
-                self.assertEqual(soak_oracle_row.known_event(path, r[0], r[1]), tuple(int(x) for x in r[2:]), r)
+    def test_known_stands_for_pass_alone(self) -> None:
+        """KNOWN replaces PASS; no reason against the run is excused by it."""
+        judge = soak_oracle_row.judge
+        self.assertEqual((judge([], [], False), judge([], [], True)), ("PASS", "KNOWN"))
+        for known in (False, True):
+            self.assertEqual(judge(["900 resident records"], [], known), "FAIL")
+            self.assertEqual(judge(["900 resident records"], ["no command was hashed"], known), "VACUOUS")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import contextlib
 import copy
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests/harness")]
 import oracle_fake  # noqa: E402
+import oracle_tolerated as tolerated  # noqa: E402
 import oracle_verdict as ov  # noqa: E402
 
 
@@ -68,12 +70,15 @@ class Verdicts(unittest.TestCase):
         for first, second in (("nothing-fed", "short-count"), ("short-count", "nothing-fed")):
             self.assertEqual(ov.judge(want, oracle_fake.SPOILS[second][2](oracle_fake.SPOILS[first][2](log)))["verdict"], "FAIL")
 
-    def test_named_differences(self):
-        """A named difference that is not in the log fails the row."""
-        want, log = oracle_fake.healthy("clock")
-        want["named"] = ["gte event: record 7 ops ref=9 op=7 hash"]
-        self.assertEqual(ov.judge(want, log)["verdict"], "FAIL")
-        self.assertEqual(ov.judge(want, log + "psxtrace: gte event: record 7 ops ref=9 op=7 hash\n")["verdict"], "PASS")
+    def test_escape(self):
+        """A run under a declared escape is ALTERED at best, and its line does not say PASS."""
+        for reached in (None, 21):
+            want, log = oracle_fake.healthy(reached=reached)
+            want["allowed"] = ["OPENPETE_PSXTRACE_HEAL_WINDOW=20000: a trial"]
+            result = ov.judge(want, log)
+            self.assertEqual((result["verdict"], result["exit"]), ("ALTERED", 5))
+            self.assertTrue(ov.verdict_line(result).startswith("verdict: ALTERED, no difference"))
+            self.assertEqual(ov.judge(want, oracle_fake.SPOILS["nothing-fed"][2](log))["verdict"], "VACUOUS")
 
     def test_constant_regions(self):
         """A region declared constant is accepted, one that changed after all is not."""
@@ -113,6 +118,93 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(ov.judge(want, "")["verdict"], "FAIL")
 
 
+class Lists(unittest.TestCase):
+    """A row held to a list of tolerated differences."""
+
+    def setUp(self):
+        """Make a golden and the list of a run that differs from it."""
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.dir = Path(scratch.name)
+        golden = self.dir / "golden.bin"
+        golden.write_bytes(b"trace")
+        Path(str(golden) + ".gte").write_bytes(b"rows")
+        self.file = self.dir / "golden.toml"
+        self.want, log = oracle_fake.healthy()
+        self.want.update(golden=str(golden), tolerated=str(self.file))
+        self.log = oracle_fake.differing(log)
+        d = oracle_fake.DIFFERS
+        self.listed = {"measured": {"golden": tolerated.golden_digest(golden), "records": oracle_fake.RECORDS, "build": "b"},
+                       "causes": {"voice-end": "a voice ends early"}, "regions": dict(d["regions"]),
+                       **{cls: {d[cls]: "voice-end"} for cls in tolerated.CLASSES}}
+
+    def judge(self, log=None):
+        """Write the list and return the verdict on LOG."""
+        self.file.write_text(tolerated.format_list(self.listed))
+        return ov.judge(self.want, log or self.log)
+
+    def test_exact(self):
+        """The listed run passes, and the file reads back as it was written."""
+        self.assertEqual(self.judge()["findings"], [])
+        self.assertEqual(tolerated.read_list(self.file), self.listed)
+
+    def test_any_other_value_fails(self):
+        """Each value of each row, a row more, a row less and a row twice are all red."""
+        d = oracle_fake.DIFFERS
+        rows = [d[cls] for cls in tolerated.CLASSES] + list(d["regions"].values())
+        for row in rows:
+            for m in re.finditer(r"[0-9a-f]+", row):
+                if not re.fullmatch(r"\d+|[0-9a-f]{16}", m[0]):
+                    continue
+                last = "1" if m[0][-1] != "1" else "2"
+                other = row[:m.end() - 1] + last + row[m.end():]
+                self.assertEqual(self.judge(self.log.replace(row, other))["verdict"], "FAIL", other)
+            line = next(x for x in self.log.splitlines(True) if row in x)
+            self.assertEqual(self.judge(self.log.replace(line, ""))["verdict"], "FAIL", "without " + line)
+            self.assertEqual(self.judge(self.log.replace(line, line * 2))["verdict"], "FAIL", "twice " + line)
+
+    def test_short_run(self):
+        """A short run owes the rows it settled, and a region no more than its listed count."""
+        self.want.update(truncate=100)
+        short = self.log.replace("records=40 frames_compared=40", "records=16 frames_compared=16").replace("gte: records=39", "gte: records=15")
+        short = short.replace("reason=psxtrace-eof", "reason=frame-limit").replace("psxtrace: burst row: %s\n" % oracle_fake.DIFFERS["bursts"], "")
+        short = short.replace("psxtrace: region row: g_Spu 2 20 21 00000000000000dd\n", "").replace("5 3 19", "4 3 15")
+        self.assertEqual(self.judge(short)["findings"], [])
+        self.assertEqual(self.judge(short)["verdict"], "TRUNCATED")
+        for a, b in (("4 3 15", "6 3 15"), ("4 3 15", "4 2 15"), ("psxtrace: vbl row: 11 3 1\n", ""), ("vbl row: 11 3 1", "vbl row: 11 3 2")):
+            self.assertEqual(self.judge(short.replace(a, b))["verdict"], "FAIL", (a, b))
+
+    def test_other_golden(self):
+        """A list measured on another golden, or a changed GTE sidecar, is red."""
+        Path(self.want["golden"] + ".gte").write_bytes(b"other")
+        self.assertEqual(self.judge()["verdict"], "FAIL")
+
+    def test_unexplained(self):
+        """A row under `unnamed`, or under a cause without a sentence, is red."""
+        self.listed["vbl"] = {oracle_fake.DIFFERS["vbl"]: tolerated.UNNAMED}
+        self.listed["causes"][tolerated.UNNAMED] = "something"
+        self.assertEqual(self.judge()["verdict"], "FAIL")
+        self.listed["vbl"] = {oracle_fake.DIFFERS["vbl"]: "voice-end"}
+        self.listed["causes"] = {"voice-end": " "}
+        self.assertEqual(self.judge()["verdict"], "FAIL")
+
+    def test_unreadable_list(self):
+        """A missing, empty or malformed list is red."""
+        for text in (None, "", "[measured]\n", tolerated.format_list(self.listed) + "[more]\nx = 1\n",
+                     tolerated.format_list(self.listed).replace("11 3 1", "11 3")):
+            self.file.unlink(missing_ok=True)
+            if text is not None:
+                self.file.write_text(text)
+            self.assertEqual(ov.judge(self.want, self.log)["verdict"], "FAIL", text)
+
+    def test_rewrite_keeps_causes(self):
+        """A row whose place was listed keeps its cause, a new one is assigned or unnamed."""
+        seen = tolerated.read_log(self.log)
+        seen["vbl"] = ["11 3 2", "12 1 3", "30 2 1"]
+        new = tolerated.carry_causes(self.listed, seen, [(r"^vbl 12 ", "start")])
+        self.assertEqual(new["vbl"], {"11 3 2": "voice-end", "12 1 3": "start", "30 2 1": tolerated.UNNAMED})
+
+
 class Inputs(unittest.TestCase):
     """The command line on inputs that cannot be judged."""
 
@@ -143,7 +235,7 @@ class Inputs(unittest.TestCase):
             less = copy.deepcopy(self.want)
             del less[name]
             spoiled.append(json.dumps(less))
-        spoiled += [json.dumps(dict(self.want, **more)) for more in ({"new": 1}, {"gte": 1}, {"records": 0}, {"records": True}, {"named": "x"})]
+        spoiled += [json.dumps(dict(self.want, **more)) for more in ({"new": 1}, {"gte": 1}, {"records": 0}, {"records": True}, {"allowed": "x"})]
         for text in spoiled:
             self.expect.unlink(missing_ok=True)
             if text is not None:

@@ -22,11 +22,12 @@ sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "scripts"), str(ROOT / "to
 import hostenv  # noqa: E402
 import modtest  # noqa: E402
 import oracle_fake  # noqa: E402
+import oracle_tolerated as tolerated  # noqa: E402
 import soak_oracle_row  # noqa: E402
 import test_golden_identity as identity  # noqa: E402
 
 GATE = "tests/harness/check_psx_oracle.sh"
-CODES = (0, 1, 2, 3, 4, 64, 75, 134)
+CODES = (0, 1, 2, 3, 4, 5, 64, 75, 134)
 STOCK = [name for name, (row, _, _) in oracle_fake.SPOILS.items() if row == "stock"]
 
 # Every script that starts the gate -> the gate's exit codes it takes for
@@ -130,6 +131,41 @@ class Gate(identity.GoldenIdentity):
         self.bios.write_bytes(b"another")
         self.assertEqual(self.run_gate(log)[0], 2)
 
+    def test_knobs_and_escapes(self):
+        """Every knob of the verifier is refused; under a declared escape the run is ALTERED, exit 5."""
+        log = oracle_fake.healthy()[1]
+        for knob in ("OPENPETE_PSXTRACE_UNSCHEDULED", "OPENPETE_PSXTRACE_POKE", "OPENPETE_PSXTRACE_RATCHET", "OPENPETE_PSXTRACE_HEAL_WINDOW",
+                     "OPENPETE_GTE_HASH_POKE", "OPENPETE_GTE_NOT_YET_THOUGHT_OF"):
+            code, printed, _ = self.run_gate(log, env={knob: "1"})
+            self.assertEqual(code, 2, knob)
+            self.assertIn(knob, printed)
+        code, printed, _ = self.run_gate(log, env={"OPENPETE_PSXTRACE_HEAL_WINDOW": "20000", "OPENPETE_ORACLE_ALLOW_KNOBS": "a trial"})
+        self.assertEqual(code, 5, printed)
+        self.assertNotIn("verdict: PASS", printed)
+
+    def test_forwarded_flags(self):
+        """A forwarded flag that would change what is judged is refused, in both spellings."""
+        log = oracle_fake.healthy()[1]
+        for flag in ("--psxtrace-verify", "--psxtrace-keep-going", "--frame-limit", "--disc"):
+            for args in ([flag, "9"], [flag + "=9"]):
+                code, printed, _ = self.run_gate(log, "--", *args)
+                self.assertEqual(code, 2, args)
+                self.assertIn("cannot be forwarded", printed)
+
+    def test_list_of_differences(self):
+        """A run with differences passes with its list and fails without one, or with one that is not there."""
+        healthy = oracle_fake.healthy()[1]
+        file = self.dir / "golden.toml"
+        d = oracle_fake.DIFFERS
+        file.write_text(tolerated.format_list({
+            "measured": {"golden": tolerated.golden_digest(self.golden), "records": oracle_fake.RECORDS, "build": "b"},
+            "causes": {"c": "a cause"}, "regions": d["regions"], **{cls: {d[cls]: "c"} for cls in tolerated.CLASSES}}))
+        log = oracle_fake.differing(healthy)
+        self.assertEqual(self.run_gate(log, "--tolerated", str(file))[0], 0)
+        self.assertEqual(self.run_gate(log)[0], 2)
+        self.assertEqual(self.run_gate(healthy, "--tolerated", str(file))[0], 2)
+        self.assertEqual(self.run_gate(healthy, "--tolerated", str(self.dir / "none.toml"))[0], 2)
+
     def test_old_result_does_not_survive(self):
         """A gate that refuses to start leaves no verdict file of an earlier run."""
         old = self.dir / "old.json"
@@ -227,7 +263,7 @@ class Callers(unittest.TestCase):
                 path.write_text(json.dumps(result))
                 why, vac = soak_oracle_row.gate_reasons(path, result["exit"], False)
                 self.assertTrue(why or vac, name)
-                verdict = soak_oracle_row.judge(why, vac, None, "")[0]
+                verdict = soak_oracle_row.judge(why, vac, False)
                 self.assertIn(verdict, ("FAIL", "VACUOUS"), name)
                 if oracle_fake.SPOILS[name][1] not in soak_oracle_row.STOPPED:
                     self.assertNotEqual(soak_oracle_row.gate_reasons(path, result["exit"], True), ([], []), name)

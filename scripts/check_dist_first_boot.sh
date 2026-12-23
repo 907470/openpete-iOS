@@ -411,7 +411,7 @@ _constants="$(for _r in "${!CONSTANT_REGION_REASON[@]}"; do printf '%s\t%s\n' "$
 _schedule=0; [[ -f "$TRACE_ABS.vsync" ]] && _schedule=1
 python3 tools/oracle_verdict.py expect "$WORK/oracle.expect" \
     game="$GAME" golden="$TRACE_ABS" reference="${REFERENCE:-earlier}" reference_id=- records="${FRAMES:-20000}" \
-    truncate=0 exit_code="$oracle_rc" gte=0 gte_strict=0 ratchet_key=- named='[]' clock=0 load_windows=0 \
+    truncate=0 exit_code="$oracle_rc" gte=0 tolerated=- clock=0 load_windows=0 \
     schedule="$_schedule" windowed=0 ram_guard=0 reextract=0 native_feed=0 terrain_cache=0 sector_filled=0 \
     runahead=0 scan_watch=0 ident_audit=0 card_left=- card_reference=- \
     music_rt_cleared_min="${MODE_RT_CLEARED_MIN:--1}" music_rt_clear_max="${READS_RT_CLEAR_MAX:--1}" \

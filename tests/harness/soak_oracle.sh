@@ -23,7 +23,7 @@
 #          4. The capture: scripts/capture_reference_trace.sh on recipe.conf;
 #             the card the reference booted must equal the fixture.
 #   check  check_psx_oracle.sh on the stored recipe, clock row
-#          (OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1), with
+#          (OPENPETE_ORACLE_CLOCK=1), with
 #          OPENPETE_GUEST_COVER and OPENPETE_SOAK_LEVEL_ROWS, then
 #          scripts/soak_oracle_row.py prints the verdict row: the level
 #          byte, the records resident in the level (level word equal and
@@ -48,9 +48,10 @@
 #   OPENPETE_REFERENCE_DIR (the reference checkout, default third_party/reference),
 #   OPENPETE_SOAK_ORACLE_DIR (default tests/golden/<game>/soak): the session
 #   is <dir>/<level>-s<seed>/, generated, never committed.
-# games/<game>/soak-known.txt names the sessions whose recording is known to
-# differ and the event each stops at: such a session gives KNOWN, exit 0. A
-# listed one that passes or stops elsewhere fails.
+# games/<game>/manifest/tolerated/soak/<level>-s<seed>.toml lists every
+# difference of a session whose recording is known to differ: such a session
+# runs to its end, gives KNOWN and exit 0 when it differs in exactly those,
+# and fails otherwise.
 # Exit: 0 PASS or KNOWN (bless: blessed); 2 divergence or a refused session (bless:
 #   the recording left for another level, or the reference booted another
 #   card); 3 VACUOUS; 64 SKIP (binary, disc, reference build or a blessed
@@ -216,15 +217,18 @@ check() {
     local C="$D/check"
     rm -rf "${C:?}"
     mkdir -p "$C"
-    env -u OPENPETE_SOAK_MENU_EXIT -u OPENPETE_SOAK_STOP OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1 \
+    # A session whose recording is known to differ has its own list.
+    local list="games/$GAME/manifest/tolerated/soak/$LEVEL_NAME-s$SEED.toml" listed=()
+    [[ -f "$list" ]] && listed=(--tolerated "$list")
+    env -u OPENPETE_SOAK_MENU_EXIT -u OPENPETE_SOAK_STOP OPENPETE_ORACLE_CLOCK=1 \
         OPENPETE_ORACLE_LOG="$C/verify.log" OPENPETE_ORACLE_RESULT="$C/verdict.json" OPENPETE_GUEST_COVER="$C/check.cov" \
         OPENPETE_SOAK_LEVEL_ROWS="${LEVEL_WORD#0x}:$C/level.rows" OPENPETE_BIN="$BIN" \
-        tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$D/recipe.conf" > "$C/check.out" 2>&1
+        tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$D/recipe.conf" "${listed[@]}" > "$C/check.out" 2>&1
     local rc=$?
     # A blessed session whose gate skips has lost its binary or its disc.
     [[ $rc -eq 64 ]] && { tail -3 "$C/check.out" >&2; echo "[soak-oracle] SKIP: the verify run skipped" >&2; return 64; }
     python3 scripts/soak_oracle_row.py --game "$GAME" --dir "$D" --level-name "$LEVEL_NAME" --level "$LEVEL" \
-        --seed "$SEED" --frames "$FRAMES" --attract "$ROOT/attract.cov" --gate-exit "$rc" | tee "$C/row.txt"
+        --seed "$SEED" --frames "$FRAMES" --attract "$ROOT/attract.cov" --gate-exit "$rc" ${listed:+--known} | tee "$C/row.txt"
     rc=${PIPESTATUS[0]}
     echo "[soak-oracle] $TAG: check $((SECONDS - t0)) s (check_psx_oracle.sh $C/check.out)"
     return "$rc"

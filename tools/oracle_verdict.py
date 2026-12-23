@@ -17,6 +17,8 @@ verdict, so no check can lift another's result:
   exit 3  VACUOUS    something the row owes never engaged
   exit 4  TRUNCATED  no finding in a run the caller asked to be short; never a
                      full row's result
+  exit 5  ALTERED    no finding in a run under a declared escape, which changes
+                     what is judged; never a full row's result
 
 A missing, empty or malformed expectation, a field it does not know, a log
 without the verifier's end line, a check that raises and a row whose owed
@@ -29,9 +31,12 @@ import re
 import sys
 from pathlib import Path
 
-SCHEMA = 1
-PASS, FAIL, VACUOUS, TRUNCATED = "PASS", "FAIL", "VACUOUS", "TRUNCATED"
-EXIT = {PASS: 0, FAIL: 2, VACUOUS: 3, TRUNCATED: 4}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oracle_tolerated as tolerated  # noqa: E402
+
+SCHEMA = 2
+PASS, FAIL, VACUOUS, TRUNCATED, ALTERED = "PASS", "FAIL", "VACUOUS", "TRUNCATED", "ALTERED"
+EXIT = {PASS: 0, FAIL: 2, VACUOUS: 3, TRUNCATED: 4, ALTERED: 5}
 TAG = "[psx-oracle]"
 
 # The expectation's fields: name -> (type, what it says).
@@ -44,9 +49,7 @@ FIELDS = {
     "truncate": (int, "VBLs after which the caller asked the run to stop, 0 for a full run"),
     "exit_code": (int, "the game process's exit code"),
     "gte": (bool, "the GTE hash row runs"),
-    "gte_strict": (bool, "no GTE mismatch is tolerated"),
-    "ratchet_key": (str, "the table of tolerated events the run was held to, `-` when it was held to none"),
-    "named": (list, "lines the log must hold: the named differences of a clock row"),
+    "tolerated": (str, "the list of tolerated differences: its file, `strict` for none tolerated, `-` when the run was held to no list"),
     "clock": (bool, "the clock row"),
     "load_windows": (bool, "regions may differ only inside the golden's load windows"),
     "schedule": (bool, "the golden carries the reference's schedule"),
@@ -126,6 +129,7 @@ class Run:
         self.want, self.log, self.notes = want, log, []
         self.records = self.number(self.last(r"psxtrace: summary: records=(\d+)"))
         self.compared = self.number(self.last(r"psxtrace: summary: records=\d+ frames_compared=(\d+)"))
+        self.left_out = self.fields(self.row(r"psxtrace: summary: "), "not_compared", "skipped")
         self.reason = self.last(r"^openpete-exit: reason=(\S+)")
         self.complete = self.reason == "psxtrace-eof" and self.records == want["records"]
 
@@ -189,7 +193,7 @@ def check_exit(run):
 
 
 def check_records(run):
-    """A full run consumed and compared every record; a short one compared something."""
+    """Every record the run consumed was compared, none was passed over, and a full run consumed them all."""
     want = run.want["records"]
     if run.records < 0:
         return [fail("no summary line: the verifier did not report")]
@@ -200,8 +204,8 @@ def check_records(run):
         out.append(fail(f"the run consumed {run.records} records, the golden holds {want}"))
     if run.compared <= 0:
         out.append(vacuous("no record was compared"))
-    elif run.compared != run.records:
-        run.note(f"records: {run.records} consumed, {run.compared} compared")
+    elif run.compared != run.records or run.left_out != [0, 0]:
+        out.append(fail(f"of {run.records} records {run.compared} were compared, {run.left_out[0]} not compared and {run.left_out[1]} passed over"))
     return out
 
 
@@ -231,33 +235,42 @@ def check_gte(run):
     # Records k and k+1 close interval k, so a run of N compared records has N-1.
     if rows + skipped != run.records - 1:
         out.append(fail(f"gte: {rows} rows and {skipped} skipped do not make the {run.records - 1} intervals of the run"))
-    uncompared = run.records - run.compared
-    if skipped > 2 * uncompared:
+    if skipped:
         out.append(fail(f"gte: {skipped} intervals have no row in the golden's sidecar"))
-    if run.want["gte_strict"] and not run.want["named"] and mismatches:
-        out.append(fail(f"gte: {mismatches} mismatching record(s) on a strict row"))
+    if mismatches != len(re.findall(r"psxtrace: gte row: ", run.log)):
+        out.append(fail(f"gte: {mismatches} mismatching record(s) and another number of rows"))
     return out
 
 
-def check_events(run):
-    """The event list the run was held to is the row's, and each named difference is there."""
+def list_name(path):
+    """Return the name the verifier gives a list: its file's name without `.toml`."""
+    return Path(path).name.rsplit(".", 1)[0]
+
+
+def check_tolerated(run):
+    """The run differs from the golden in exactly the rows its list holds, and each has a cause."""
     row = run.row(r"ratchet: key=")
+    path = run.want["tolerated"]
     if not row:
         return [fail("ratchet: no summary line")]
     run.note(row)
     out = []
-    key = run.last(r"ratchet: key=(\S+)")
-    if key != run.want["ratchet_key"]:
-        out.append(fail(f"ratchet: the run was held to table {key}, not {run.want['ratchet_key']}"))
-    if run.fields(row, "armed")[0] != 1:
-        out.append(fail("ratchet: not armed: an unlisted event would pass"))
-    for line in re.findall(r"psxtrace: (ratchet: stale .*)", run.log):
-        run.note(line)
-    for line in run.want["named"]:
-        if line not in run.log:
-            out.append(fail(f"named difference not in this run: {line}"))
-    if run.want["named"]:
-        run.note(f"clock row: {len(run.want['named'])} named difference(s) of the reference")
+    if run.last(r"ratchet: key=(\S+)") != list_name(path) or run.fields(row, "armed", "new") != [1, 0]:
+        out.append(fail(f"ratchet: the run was not held to {path} alone, or met a row it does not hold"))
+    try:
+        seen = tolerated.read_log(run.log)
+        if path == "strict":
+            return out + [fail(f"{cls}: a difference on a row that tolerates none: {r}") for cls in tolerated.CLASSES for r in seen[cls][:5]]
+        listed = tolerated.read_list(path)
+        if listed["measured"]["golden"] != tolerated.golden_digest(run.want["golden"]) or listed["measured"]["records"] != run.want["records"]:
+            out.append(fail(f"{path} was measured on another golden"))
+    except (OSError, tolerated.Malformed) as e:
+        return out + [fail(f"tolerated differences: {e}")]
+    out += [fail(text) for text in tolerated.differences(listed, seen, None if run.complete else run.records)]
+    if tolerated.unexplained(listed):
+        out.append(fail(f"{path}: no cause is given for: " + " ".join(tolerated.unexplained(listed))))
+    run.note("tolerated: %s: " % list_name(path) + ", ".join(f"{len(seen[c])} of {len(listed[c])} {c}" for c in tolerated.CLASSES)
+             + f", {len(seen['regions'])} of {len(listed['regions'])} regions")
     return out
 
 
@@ -492,7 +505,7 @@ CHECKS = (
     ("records", lambda want, complete: True, check_records),
     ("verifier", lambda want, complete: True, check_verifier),
     ("gte", lambda want, complete: want["gte"], check_gte),
-    ("events", lambda want, complete: want["ratchet_key"] != "-", check_events),
+    ("tolerated", lambda want, complete: want["tolerated"] != "-", check_tolerated),
     ("clock", lambda want, complete: want["clock"], check_clock),
     ("load-windows", lambda want, complete: want["load_windows"], check_load_windows),
     ("schedule", lambda want, complete: want["schedule"] and complete, check_schedule),
@@ -537,7 +550,8 @@ def judge(want, log, checks=CHECKS):
         missing = [n for n in owed if n not in ran]
         findings.append({"level": FAIL, "check": "count", "text": "owed checks that did not run: " + (" ".join(missing) or "the row owes too few")})
     levels = {f["level"] for f in findings}
-    verdict = FAIL if FAIL in levels else VACUOUS if levels else PASS if run.complete else TRUNCATED
+    clean = ALTERED if want["allowed"] else PASS if run.complete else TRUNCATED
+    verdict = FAIL if FAIL in levels else VACUOUS if levels else clean
     return {"schema": SCHEMA, "verdict": verdict, "exit": EXIT[verdict], "game": want["game"], "golden": want["golden"],
             "reference_id": want["reference_id"], "records": run.records, "compared": run.compared, "golden_records": want["records"],
             "owed": owed, "ran": ran, "findings": findings, "notes": run.notes, "allowed": want["allowed"]}
@@ -549,8 +563,8 @@ def verdict_line(result):
     span = f"{result['compared']} of {result['golden_records']}"
     if result["verdict"] == PASS:
         line = f"verdict: PASS ({checks}, {span} records compared)"
-    elif result["verdict"] == TRUNCATED:
-        line = f"verdict: TRUNCATED, no difference in {span} records ({checks})"
+    elif result["verdict"] in (TRUNCATED, ALTERED):
+        line = f"verdict: {result['verdict']}, no difference in {span} records ({checks})"
     else:
         line = f"verdict: {result['verdict']} ({checks}, {span} records compared, {len(result['findings'])} finding(s))"
     if result["allowed"]:

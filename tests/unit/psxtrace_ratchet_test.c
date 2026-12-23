@@ -1,14 +1,12 @@
-/* tests/unit/psxtrace_ratchet_test.c - the oracle's event ratchet and its
- * event classification on synthetic inputs.
+/* tests/unit/psxtrace_ratchet_test.c - the oracle's list of tolerated rows
+ * on synthetic inputs.
  *
- * The verifier tolerates three event classes on a row only when the row's
- * table in oracle_ratchet.toml lists them: GTE events, VBL events and
- * gameplay bursts. This test writes a table, feeds events, and checks that
- * a listed event passes, an unlisted one is new, a listed one never fed is
- * stale, an unarmed ratchet fails nothing, a `strict` one fails everything,
- * and that the carry, VBL-event and load-span rules classify a synthetic
- * record sequence as the verifier does.
- */
+ * A difference passes only when its whole row equals a listed one. This test
+ * writes a list, feeds rows, and checks that a listed row passes once, that a
+ * row differing from it in any one value does not, that a listed row never
+ * fed is stale, that an unarmed list fails nothing and a `strict` one
+ * everything, and that the load-span rule classifies a synthetic record
+ * sequence as the verifier does. */
 #include "openpete_psxtrace.h"
 
 #include <stdint.h>
@@ -29,78 +27,66 @@ static void check(int ok, const char* what) {
     }
 }
 
-/** @brief Check the list lookups: listed events pass, unlisted ones are new, unfed entries are stale.
+#define GTE_ROW "10 7419/6554b55dfbd6335b/ffff7fffff7fff77 7417/fdedf66b41db3af9/ffff7fffff7fff77"
+#define BURST_ROW "g_Spu 100 101 0123456789abcdef"
+
+/** @brief Write a list file.
  *
- * @param path Scratch file the table is written to. */
-static void test_lists(const char* path) {
+ * @param path Its path.
+ * @param text Its text. */
+static void put(const char* path, const char* text) {
     FILE* fp = fopen(path, "w");
-    if (!fp) { check(0, "write the table"); return; }
-    fputs("[other]\ngte = [5]\n\n[row]\ngte = [10, 20]\nvbl = [7]\n"
-          "gameplay_bursts = [\"g_Spu@100\", \"g_DeltaTime@200\"]\n", fp);
+    if (!fp) { check(0, "write the list"); return; }
+    fputs(text, fp);
     fclose(fp);
-    check(openpete_ratchet_load(path, "row") == 0, "load the row's table");
-    check(openpete_ratchet_armed(), "a loaded table arms the ratchet");
-    check(openpete_ratchet_note(OPENPETE_RATCHET_GTE, 10, NULL) == 1, "listed GTE event passes");
-    check(openpete_ratchet_note(OPENPETE_RATCHET_GTE, 5, NULL) == 0, "another table's GTE event is new");
-    check(openpete_ratchet_note(OPENPETE_RATCHET_VBL, 7, NULL) == 1, "listed VBL event passes");
-    check(openpete_ratchet_note(OPENPETE_RATCHET_VBL, 10, NULL) == 0, "a GTE record is not a VBL entry");
-    check(openpete_ratchet_note(OPENPETE_RATCHET_BURST, 100, "g_Spu") == 1, "listed burst passes");
-    check(openpete_ratchet_note(OPENPETE_RATCHET_BURST, 100, "g_DeltaTime") == 0, "a burst in another region is new");
-    check(openpete_ratchet_note(OPENPETE_RATCHET_BURST, 101, "g_Spu") == 0, "a burst at another record is new");
-    /* gte 20 and g_DeltaTime@200 were never fed. */
-    check(openpete_ratchet_report(1) == 2, "two stale entries on a complete run");
-    check(openpete_ratchet_report(0) == 0, "no stale entry on a run cut short");
+}
 
-    check(openpete_ratchet_load(path, "absent") == 0, "a missing table loads");
-    check(openpete_ratchet_note(OPENPETE_RATCHET_GTE, 10, NULL) == 0, "a missing table lists nothing");
+/** @brief Check that a listed row passes once and that any other value at its record does not.
+ *
+ * @param path Scratch file the list is written to. */
+static void test_exact(const char* path) {
+    put(path, "[gte]\nvoice = [\"" GTE_ROW "\"]\nother = [\"11 5/1/2 5/3/2\"]\n"
+              "[vbl]\nstart = [\"7 3 1\"]\n[bursts]\nvoice = [\"" BURST_ROW "\"]\n");
+    check(openpete_ratchet_load(path) == 0 && openpete_ratchet_armed(), "load arms the list");
+    check(openpete_ratchet_note(OPENPETE_RATCHET_GTE, GTE_ROW) == 1, "the listed row passes");
+    check(openpete_ratchet_note(OPENPETE_RATCHET_GTE, GTE_ROW) == 0, "an entry admits one row");
+    /* The same record with another hash, count or mask, on either side. */
+    static const char* const wrong[] = {
+        "11 5/1/2 5/4/2", "11 5/9/2 5/3/2", "11 6/1/2 5/3/2", "11 5/1/2 4/3/2", "11 5/1/2 5/3/3", "12 5/1/2 5/3/2", "11", ""};
+    for (size_t i = 0; i < sizeof(wrong) / sizeof(wrong[0]); i++)
+        check(openpete_ratchet_note(OPENPETE_RATCHET_GTE, wrong[i]) == 0, wrong[i]);
+    check(openpete_ratchet_note(OPENPETE_RATCHET_VBL, "7 3 2") == 0, "another VBL delta is new");
+    check(openpete_ratchet_note(OPENPETE_RATCHET_VBL, "7 3 1") == 1, "the listed VBL delta passes");
+    check(openpete_ratchet_note(OPENPETE_RATCHET_GTE, "7 3 1") == 0, "a class does not admit another's row");
+    check(openpete_ratchet_burst_opens("g_Spu", 100) == 1, "a listed burst opens");
+    check(openpete_ratchet_burst_opens("g_Spu", 10) == 0, "a burst at another record does not");
+    check(openpete_ratchet_burst_opens("g_Sp", 100) == 0, "a burst in another region does not");
+    check(openpete_ratchet_note(OPENPETE_RATCHET_BURST, "g_Spu 100 102 0123456789abcdef") == 0, "a longer burst is new");
+    check(openpete_ratchet_note(OPENPETE_RATCHET_BURST, "g_Spu 100 101 0123456789abcdee") == 0, "a burst with other bytes is new");
+    /* "11 5/1/2 5/3/2" and the burst were never matched. */
+    check(openpete_ratchet_report(1) == 2, "two stale rows on a complete run");
+    check(openpete_ratchet_report(0) == 0, "no stale row on a run cut short");
+}
 
-    check(openpete_ratchet_load("strict", "row") == 0, "strict loads");
-    check(openpete_ratchet_note(OPENPETE_RATCHET_VBL, 7, NULL) == 0, "strict lists nothing");
-
-    check(openpete_ratchet_load(NULL, NULL) == 0 && !openpete_ratchet_armed(), "no file leaves it unarmed");
-    check(openpete_ratchet_note(OPENPETE_RATCHET_GTE, 99, NULL) == 1, "unarmed fails nothing");
-
-    fp = fopen(path, "w");
-    if (fp) { fputs("[row]\ngameplay_bursts = [\"g_Spu\"]\n", fp); fclose(fp); }
-    check(openpete_ratchet_load(path, "row") == -1, "a burst without @RECORD is refused");
-    check(openpete_ratchet_load("/nonexistent/oracle_ratchet.toml", "row") == -1, "an unreadable file is refused");
+/** @brief Check the lists that are empty, absent or malformed.
+ *
+ * @param path Scratch file the list is written to. */
+static void test_files(const char* path) {
+    check(openpete_ratchet_load("strict") == 0 && openpete_ratchet_armed(), "strict loads");
+    check(openpete_ratchet_note(OPENPETE_RATCHET_VBL, "7 3 1") == 0, "strict lists nothing");
+    check(openpete_ratchet_burst_opens("g_Spu", 100) == 0, "strict lists no burst");
+    check(openpete_ratchet_load(NULL) == 0 && !openpete_ratchet_armed(), "no file leaves it unarmed");
+    check(openpete_ratchet_note(OPENPETE_RATCHET_GTE, GTE_ROW) == 1, "unarmed fails nothing");
+    static const char* const bad[] = {"[gte]\nvoice = [10]\n", "[gte]\nvoice = \"10\"\n", "[gte\n"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        put(path, bad[i]);
+        check(openpete_ratchet_load(path) == -1, bad[i]);
+    }
+    put(path, "[gte]\nvoice = [\"0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+              "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\"]\n");
+    check(openpete_ratchet_load(path) == -1, "a row too long to compare whole is refused");
+    check(openpete_ratchet_load("/nonexistent/list.toml") == -1, "an unreadable file is refused");
     openpete_ratchet_reset();
-}
-
-/** @brief Check the GTE carry rule on a synthetic run of record mismatches. */
-static void test_gte_carry(void) {
-    check(openpete_ratchet_gte_carry(1, 0, 1, 0) == 1, "hash-only after op-count is a carry");
-    check(openpete_ratchet_gte_carry(0, 0, 1, 0) == 0, "hash-only with no op-count before is an event");
-    check(openpete_ratchet_gte_carry(1, 1, 1, 0) == 0, "op-count after op-count is its own event");
-    check(openpete_ratchet_gte_carry(1, 0, 1, 1) == 0, "a written-mask difference is its own event");
-    /* Records 1..6 as the verifier sees them: {d_ops, d_hash, d_written}.
-     * 1 op-count, 2 its carry, 3 hash-only (no op-count at 2: an event),
-     * 4 match, 5 op-count, 6 hash-only (a carry). Events: 1, 3, 5. */
-    static const int rows[6][3] = {{1, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 0, 0}, {1, 1, 0}, {0, 1, 0}};
-    int prev_ops = 0, events = 0, carries = 0;
-    for (int i = 0; i < 6; i++) {
-        const int* d = rows[i];
-        const int mism = d[0] || d[1] || d[2];
-        if (mism && openpete_ratchet_gte_carry(prev_ops, d[0], d[1], d[2])) carries++;
-        else if (mism) events++;
-        prev_ops = d[0];
-    }
-    check(events == 3 && carries == 2, "synthetic GTE run: 3 events, 2 carries");
-}
-
-/** @brief Check the VBL-event rule on a long tick charged at the next wait. */
-static void test_vbl_events(void) {
-    /* Reference 3,1 against openpete 2,2, then 2,2: one event at the first record. */
-    static const int64_t tr[4] = {2, 3, 1, 2}, op[4] = {2, 2, 2, 2};
-    int64_t deficit = 0;
-    int events = 0, mism = 0;
-    for (int i = 0; i < 4; i++) {
-        events += openpete_ratchet_vbl_event(1, deficit, tr[i], op[i]);
-        mism += tr[i] != op[i];
-        deficit += tr[i] - op[i];
-    }
-    check(mism == 2 && events == 1, "a long tick is two mismatching records and one event");
-    check(openpete_ratchet_vbl_event(0, 5, 3, 2) == 1, "unscheduled: every mismatch is an event");
 }
 
 /** @brief Check the load-span rule over a synthetic record sequence with bursts. */
@@ -127,13 +113,12 @@ static void test_span(void) {
 /** @brief Run every case; exit 0 when all pass.
  *
  * @param argc Unused.
- * @param argv argv[1], when given, is the scratch file for the table.
+ * @param argv argv[1], when given, is the scratch file for the list.
  * @return 0 on success, 1 on any failed check. */
 int main(int argc, char** argv) {
     const char* path = argc > 1 ? argv[1] : "psxtrace_ratchet_test.toml";
-    test_lists(path);
-    test_gte_carry();
-    test_vbl_events();
+    test_exact(path);
+    test_files(path);
     test_span();
     remove(path);
     printf("%s\n", g_fail ? "psxtrace_ratchet_test: FAIL" : "psxtrace_ratchet_test: PASS");

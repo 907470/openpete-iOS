@@ -36,7 +36,7 @@ The gate's verdict comes first and this row only adds demands: VACUOUS
 inside is VACUOUS here, and every finding of the gate stands, save the three
 that say no more than that the run stopped where it did (the process's exit
 code, the records consumed, the verifier's failure) when it stopped at a hard
-divergence at or past the cut, or at the event of a listed session.
+divergence at or past the cut.
 
 The verdict counts records below the cut: the issue record of the first
 read still open at the trace's end (no completion row, so the replay
@@ -56,9 +56,11 @@ groups closed, off-centre stick rows). FAIL otherwise. A run stopped by a
 hard divergence below the cut reports the resident records it compared and
 is not held to the minimum.
 
-KNOWN when games/<game>/soak-known.txt lists the session, the run stopped at
-the event the list names (its record and both command counts), that is the
-only mismatch it met, and no other reason stands. A listed session that passes is a FAIL: its row is stale.
+KNOWN in place of PASS when the session has a list of its own in
+games/<game>/manifest/tolerated/soak/: the gate has then found the run to
+differ from the recording in exactly the listed records, to its end, and
+every demand above holds as for any session. A listed session that no longer
+differs fails.
 
 Exit 0 PASS or KNOWN, 2 FAIL (an input that is missing or cannot be read
 included), 3 VACUOUS.
@@ -148,15 +150,6 @@ def capture_passes(log):
     return found[-1] if found else None
 
 
-def known_event(path, level, seed):
-    """Returns (record, reference commands, openpete commands) of a listed session's first event, or None."""
-    for line in read(path).splitlines():
-        p = line.split()
-        if len(p) == 5 and not line.startswith("#") and p[:2] == [level, str(seed)]:
-            return tuple(int(x) for x in p[2:])
-    return None
-
-
 # What a run that stops at a divergence says about the stop itself.
 STOPPED = {"exit", "records", "verifier"}
 
@@ -180,20 +173,9 @@ def gate_reasons(path, code, stop_allowed):
     return [f"gate: {t}" for level, _, t in kept if level != "VACUOUS"], [f"gate: {t}" for level, _, t in kept if level == "VACUOUS"]
 
 
-def judge(why, vac, known, log):
-    """Returns the verdict and its reasons, given the reasons against the run and its listed event."""
-    if vac:
-        return "VACUOUS", why
-    if known is None:
-        return ("FAIL" if why else "PASS"), why
-    if not why:
-        return "FAIL", ["listed in soak-known.txt and passes: take its row out"]
-    first = re.search(r"gte event: record (\d+) ops ref=(\d+) op=(\d+)", log)
-    at = {f"hard divergence at record {known[0]} region <total>", f"GTE hash mismatch from record {known[0]}"}
-    single = re.findall(r"gte: records=\d+ mismatches=(\d+)", log)[-1:] == ["1"]
-    if first and tuple(int(x) for x in first.groups()) == known and single and set(why) == at:
-        return "KNOWN", why
-    return "FAIL", why + [f"not the event soak-known.txt names: record {known[0]}, commands {known[1]} against {known[2]}"]
+def judge(why, vac, known):
+    """Returns the verdict on a session: KNOWN stands for PASS when the gate held it to a list of its own."""
+    return "VACUOUS" if vac else "FAIL" if why else "KNOWN" if known else "PASS"
 
 
 def main():
@@ -208,6 +190,7 @@ def main():
     ap.add_argument("--attract", required=True, help="the attract-demo run's OPENPETE_GUEST_COVER file")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--min-resident", type=int, default=1000)
+    ap.add_argument("--known", action="store_true", help="the gate held the session to its own list of differences")
     ap.add_argument("--gate-exit", type=int, required=True, help="the gate's exit code")
     a = ap.parse_args()
     d = a.dir
@@ -249,10 +232,7 @@ def main():
     elif not eof and not first_hard:
         why.append(f"the replay consumed {consumed} of {a.frames} records")
 
-    gte_first = last(r"gte: records=\d+ mismatches=\d+ .*first_mismatch=(\S+)", log, default="-")
     gte_mism = int(last(r"gte: records=\d+ mismatches=(\d+)", log, default="0"))
-    if gte_first not in ("-", None) and gte_first.isdigit() and int(gte_first) < limit:
-        why.append(f"GTE hash mismatch from record {gte_first}")
 
     card = last(r"\[psx-oracle\] card image: (.*)$", out, default="no comparison")
     if not card.startswith("identical"):
@@ -291,17 +271,11 @@ def main():
         if not v:
             vac.append(name)
 
-    known = known_event(os.path.join(a.repo, "games", a.game, "soak-known.txt"), a.level_name, a.seed)
-    stopped = "openpete-exit: reason=psxtrace-divergence" in log
-    past_cut = first_hard is not None and first_hard[0] >= limit
-    at_known = known is not None and first_hard is not None and first_hard[0] == known[0]
-    gate_why, gate_vac = gate_reasons(os.path.join(d, "check", "verdict.json"), a.gate_exit, stopped and (past_cut or at_known))
-    # A strict row's mismatch count is the listed event itself.
-    if at_known and gte_mism == 1:
-        gate_why = [w for w in gate_why if not w.startswith("gate: gte: 1 mismatching record(s)")]
+    past_cut = first_hard is not None and first_hard[0] >= limit and "openpete-exit: reason=psxtrace-divergence" in log
+    gate_why, gate_vac = gate_reasons(os.path.join(d, "check", "verdict.json"), a.gate_exit, past_cut)
     why += gate_why
     vac += gate_vac
-    verdict, why = judge(why, vac, known, log)
+    verdict = judge(why, vac, a.known)
     fh = f"{first_hard[0]}:{first_hard[1]}" if first_hard else "-"
     print(f"[soak-oracle] row: game={a.game} level={a.level_name}({a.level}) seed={a.seed} verdict={verdict} "
           f"level_byte={level_byte} records={consumed}/{a.frames} cut={cut if cut is not None else '-'} "

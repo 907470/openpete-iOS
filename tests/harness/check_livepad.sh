@@ -154,8 +154,9 @@ cp "$OUT/live.bk2" "$TRACE.bk2"
 
 # ---- 4. openpete's replay against the capture, on the clock row -----------------
 set +e
-OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1 OPENPETE_ORACLE_RECORDS="$LIVEPAD_RECORDS" \
+OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_RECORDS="$LIVEPAD_RECORDS" \
 PSXTRACE_KEEP_GOING=1 OPENPETE_PSXTRACE_DUMP=1 OPENPETE_ORACLE_LOG="$OUT/verify.log" OPENPETE_ORACLE_RESULT="$OUT/verdict.json" \
+OPENPETE_ORACLE_ALLOW_KNOBS="the row reads the regions and words it dumps" \
 OPENPETE_PSXTRACE_WORDS="${LIVEPAD_POS_WORDS}:$OUT/op.words" OPENPETE_BIN="$BIN" \
     tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" "$TRACE" \
     -- --position-log "$OUT/replay.pos" > "$OUT/verify.out" 2>&1
@@ -167,7 +168,7 @@ set -e
 python3 - "$OUT/verdict.json" "$VERIFY_RC" <<'PY' || { echo "[livepad] verdict: FAIL (the verify run)"; exit 2; }
 import json, sys
 result = json.load(open(sys.argv[1]))
-left = [f for f in result["findings"] if f["check"] not in ("verifier", "exit", "gte")]
+left = [f for f in result["findings"] if f["check"] not in ("verifier", "exit", "tolerated")]
 for f in left:
     print("[livepad] gate:", f["check"], f["text"])
 sys.exit(bool(left) or result["exit"] != int(sys.argv[2]) or result["ran"] != result["owed"] or not result["ran"])

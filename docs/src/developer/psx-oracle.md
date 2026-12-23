@@ -395,7 +395,7 @@ behind on those records.
 ### Clock replay
 
 `OPENPETE_PSXTRACE_CLOCK_REPLAY=1` (set by the gate under
-`OPENPETE_ORACLE_CLOCK=1` with `OPENPETE_ORACLE_GTE_STRICT=1`, refused from
+`OPENPETE_ORACLE_CLOCK=1`, refused from
 the caller's environment) replays the two clock positions the shipped
 engine does not model, from `.vblpos`, `.spuq` and `.spureg`:
 
@@ -488,19 +488,17 @@ The gate exports `OPENPETE_GTE_HASH=1` whenever the golden has the
 sidecar; openpete then folds every `gte_execute` call by the same rule
 and the verifier compares row k when it consumes record k+1, skipping an
 interval a load window or a re-alignment cut. The summary line
-`gte: records= mismatches= events= carries= ops_hashed= ref_ops= skipped=
+`gte: records= mismatches= ops_hashed= ref_ops= skipped=
 mism_ops= mism_hash= mism_written= first_mismatch=` follows the schedule
 summary; the gate exits 3 (VACUOUS) when it is missing or `ops_hashed` is
-0. A mismatching record is one GTE event, logged as `gte event: record N`,
-except a carry: the recorder folds every written register's read view
-after each instruction, so an interval that ran a different instruction
-count leaves different LZCS/LZCR words behind and the next interval's
-first instructions fold them. A hash-only mismatch (equal instruction
-counts and written masks) directly after an op-count mismatch is that
-event's carry, logged as `gte carry: record N` and not counted again. An
-event the row's ratchet table does not list fails the run (`hard fail:
-ratchet-gte`); `OPENPETE_ORACLE_GTE_STRICT=1` fails any mismatching
-record.
+0. Each mismatching record is logged as a `gte row:` with both sides' count,
+hash and written mask, and fails the run (`hard fail: ratchet-gte`) unless
+the golden's list holds exactly that row ([Tolerated
+differences](#tolerated-differences)). The recorder folds every written
+register's read view after each instruction, so an interval that ran a
+different instruction count leaves different LZCS/LZCR words behind, and the
+next interval, with equal counts and masks, has another hash: two rows of one
+cause.
 openpete knobs: `OPENPETE_GTE_HASH_OUT=PATH` writes openpete's own rows
 in the sidecar's format (two runs compare with `python3 -m
 tools.psxtrace_format gte A B`); `OPENPETE_GTE_HASH_POKE=REC:REG:XOR`
@@ -617,7 +615,7 @@ final-mix dump, over 1247 records (14 past the start of the load that
 follows the cutscene). The stock run diverges at record 215 in
 `main_bss_80068328`, after the load into the cutscene takes 272 VBLANKs
 inside work; the clock row
-(`OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1`) matches every
+(`OPENPETE_ORACLE_CLOCK=1`) matches every
 region over every record. Four regions hold one value over the 1247
 records, each with its reason in the recipe's `CONSTANT_REGION_REASON`
 (see [Checking the gate is not vacuous](#checking-the-gate-is-not-vacuous)),
@@ -636,7 +634,7 @@ the record-215 divergence is a hard failure in a strict region, which no
 
 ```sh
 scripts/capture_reference_trace.sh --game spyro-2 --recipe games/spyro-2/oracle-cutscene-intro.conf
-OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1 \
+OPENPETE_ORACLE_CLOCK=1 \
   tests/harness/check_psx_oracle.sh --game spyro-2 --recipe games/spyro-2/oracle-cutscene-intro.conf
 ```
 
@@ -856,6 +854,7 @@ the verdict line states how many checks ran and how many were owed.
 | 2 | FAIL | a difference, a fault, a run that ended early, or an input that is there and is wrong: a golden or sidecar of another capture, another BIOS or disc, a missing sidecar, a refused knob |
 | 3 | VACUOUS | something the row owes never engaged |
 | 4 | TRUNCATED | a run asked to be short found nothing in the records it reached |
+| 5 | ALTERED | a run under a declared escape found nothing |
 | 64 | SKIP | the golden, the reference build, the binary, the disc or the display is absent; ctest `SKIP_RETURN_CODE` |
 
 ctest counts a skipped row with the passes. `OPENPETE_ORACLE_REQUIRE=1`
@@ -869,6 +868,12 @@ best verdict is TRUNCATED, so it never stands for a full row. A caller for
 which a short run is the point goes through `scripts/lib/oracle_call.sh
 VBLS ...`, which passes on exit 4 alone: the windowed rows and the mod
 checks.
+
+No `OPENPETE_PSXTRACE_*` or `OPENPETE_GTE_*` variable is inherited, since
+each changes what is compared, and `--psxtrace-*`, `--frame-limit` and
+`--disc` cannot be forwarded after `--`. `OPENPETE_ORACLE_ALLOW_KNOBS=REASON`
+admits the variables for a trial or a negative control; such a run is at best
+ALTERED.
 
 A caller decides on the exit code or the result file, never on words in
 the output. `tests/harness/test_oracle_callers.py` names every script that
@@ -1082,7 +1087,7 @@ bursts=` the bursts on neutral and host-precision rows. The summary names
 the first divergence in a row that is neither (`first_non_neutral_div=`)
 and, on a FAIL, the row and reason (`non-transient`, `unhealed`,
 `unhealed-eof`, `ratchet`, `ratchet-gte`, `ratchet-vbl`, `ratchet-burst`,
-`ratchet-stale`). The verdict line also carries `gameplay bursts=N
+`ratchet-stale`). The end line also carries `gameplay bursts=N
 [REGION=n ...]`.
 
 ### Load windows
@@ -1123,69 +1128,63 @@ load window: records 1557..1916, 339 differed, at record 1917 every region is eq
 The rule needs no stored count, so a golden with longer loads needs no
 raised one.
 
-## Event ratchet
+## Tolerated differences
 
-Three event classes are tolerated on a stock row only by name, in
-`games/<game>/manifest/oracle_ratchet.toml`, one table per golden (its
-file name without `.bin`, e.g. `[psxtrace-demo-20k]`,
-`[psxtrace-demo-20k-card]`):
+A golden with known differences has one list per row of the gate, in
+`games/<game>/manifest/tolerated/`: `<golden>.toml` for the stock row,
+`<golden>-clock.toml` for its clock row, `<reference>-<golden>.toml` for a
+golden of a reference this checkout builds, `soak/<level>-s<seed>.toml` for a
+soak session. A row without a list tolerates nothing but the regions its
+manifest declares neutral or transient, up to their `diverge_baseline`.
 
-| List | Entry | Event |
+A list holds every record that differs, with the values of both sides:
+
+| Table | Row | What it is |
 |---|---|---|
-| `gte` | record | a GTE hash row mismatch, its carry folded (see [GTE hash row](#gte-hash-row)) |
-| `vbl` | record | the record where the VBL deficit against the reference leaves 0 (`vbl event: record N`); the record that closes it is the same event |
-| `gameplay_bursts` | `"REGION@RECORD"` | a `cd_load_transient` burst opening outside a load span |
+| `[gte]` | `REC ops/hash/written ops/hash/written` | a GTE interval, the reference's side first (see [GTE hash row](#gte-hash-row)) |
+| `[vbl]` | `REC reference openpete` | the VBLs since the last record |
+| `[bursts]` | `REGION FIRST LAST digest` | a `cd_load_transient` burst that opens outside a load span |
+| `[regions]` | `REGION = "count first last digest"` | every tolerated region that differs, load transients included |
 
-The gate passes the file and the table to the verifier
-(`OPENPETE_PSXTRACE_RATCHET`, `OPENPETE_PSXTRACE_RATCHET_KEY`,
-`core/diag/psxtrace_ratchet.c`), which fails the run at the first event
-the table does not list, naming the class and record. The clock row, a
-game without the file and a golden without a table run with every list
-empty.
+A digest folds openpete's hash of the region at each differing record. Rows
+stand under the name of their cause, and `[causes]` explains each name.
+`[measured]` names the golden by its digest, its record count, and the build
+by the ids of its code.
 
-A clock row on a golden of the earlier reference may have a table
-`[<golden>-clock]`. Its entries are differences between that reference and
-console behaviour openpete follows by measurement, each with its cause in a
-comment: the reference starts a voice on the sample after its key-on, so some
-sounds end later on it than on openpete (`provenance.md`). The row must
-produce exactly these: an unlisted event fails, so does a listed one that
-does not occur, and each line of the table's `expected` array, which holds
-the record and both command counts, must be in the run's log. A row on
-`ares` has no such table.
+The verifier (`OPENPETE_PSXTRACE_RATCHET`, `core/diag/psxtrace_ratchet.c`)
+stops a run at the first row the list does not hold.
+`tools/oracle_verdict.py` compares the whole run with the list, in both
+directions: a row more, a row less, another value at a listed record, a
+cause without its sentence and another golden all fail. A run cut short owes
+the rows it reached. The gate finds the list by the golden's name;
+`--tolerated FILE` names another, `--tolerated strict` none.
 
-The summary line is `ratchet: key= armed= gte events= vbl
-events= gameplay bursts=; new= stale=`. A listed entry a complete run did
-not produce is stale (`ratchet: stale ... entry`): the row improved and
-the table is due a tighten. A stale entry fails the run only under
-`OPENPETE_PSXTRACE_RATCHET_STRICT=1`.
-
-Tightening a table after a fix, from a complete run's log:
+A list is written by one command from a complete run's log, never by hand:
 
 ```sh
-OPENPETE_ORACLE_LOG=/tmp/s1.log tests/harness/check_psx_oracle.sh --game spyro-1
-python3 tools/oracle_ratchet.py show /tmp/s1.log       # events, new and stale entries
-python3 tools/oracle_ratchet.py tighten /tmp/s1.log    # drop the stale entries
+PSXTRACE_KEEP_GOING=1 OPENPETE_ORACLE_LOG=/tmp/s2.log tests/harness/check_psx_oracle.sh --game spyro-2
+F=games/spyro-2/manifest/tolerated/psxtrace-demo-20k.toml
+python3 tools/oracle_tolerated.py show /tmp/s2.log $F       # what differs
+python3 tools/oracle_tolerated.py rewrite /tmp/s2.log $F    # print it and write the file
 ```
 
-`tighten` refuses a log with an event the table does not list.
-`tighten --accept REASON LOG` writes every event the log holds, new ones
-included, with REASON as a comment above the table; measuring a new row
-takes a `PSXTRACE_KEEP_GOING=1` run, which logs every event past the
-first unlisted one. The tables' counts at their measurement:
+A row whose place was listed keeps its cause. A new one goes under
+`unnamed`, which the gate refuses, unless `--assign REGEX=NAME` gives it a
+cause; `--cause NAME=TEXT` gives a cause its sentence.
 
-| Game | Row | `gte` (records) | `vbl` (mismatches) | `gameplay_bursts` |
-|---|---|---|---|---|
-| Spyro 1 | stock | 25 (25) | 14 (28) | 37 |
-| Spyro 2 | stock, card, card+save | 47 (51; 4 carries) | 0 | 0 |
-| Spyro 3 | stock | 1 (2; 1 carry) | 0 | 0 |
+A change of openpete that is meant to alter what a listed record computes
+changes that row's openpete side and fails the gate. Rewrite the list in the
+same change, and check in its diff that the same records differ, that the
+reference's side is unchanged, and that each changed row is explained by the
+change; a new record, or a change of a row the change cannot reach, is a
+defect until it is explained.
 
-Spyro 3 card, card+save, and both card-load rows hold every list at 0.
-Negative controls: `OPENPETE_GTE_HASH_POKE=5000:30:1` on Spyro 1 fails
-with `ratchet-gte: record 5000`;
-`OPENPETE_PSXTRACE_POKE=0x800756CC:0x07:2200` (`g_DeltaTime` in demo
-gameplay) fails with `ratchet-burst: record 2200 region g_DeltaTime`.
-ctest `psxtrace_ratchet_test` covers the list lookups, the stale count
-and the carry, VBL-event and span rules on synthetic records.
+Controls: `OPENPETE_GTE_HASH_POKE=5000:30:1` on Spyro 1 fails with
+`ratchet-gte: record 5000`; `OPENPETE_PSXTRACE_POKE=0x800756CC:0x07:2200`
+(`g_DeltaTime` in demo gameplay) fails with `ratchet-burst: record 2200
+region g_DeltaTime` (both under `OPENPETE_ORACLE_ALLOW_KNOBS`). ctest
+`psxtrace_ratchet_test` covers the verifier's side,
+`oracle_verdict_selftest` the comparison.
 
 Each manifest carries a `[derivation]` table (the `--named`, `--overlay`
 and `min_row` arguments its direct rows were derived with);
