@@ -48,7 +48,11 @@ groups closed, off-centre stick rows). FAIL otherwise. A run stopped by a
 hard divergence below the cut reports the resident records it compared and
 is not held to the minimum.
 
-Exit 0 PASS, 2 FAIL, 3 VACUOUS, 64 when an input is missing or the capture
+KNOWN when games/<game>/soak-known.txt lists the session, the run stopped at
+the event the list names (its record and both command counts) and no other
+reason stands. A listed session that passes is a FAIL: its row is stale.
+
+Exit 0 PASS or KNOWN, 2 FAIL, 3 VACUOUS, 64 when an input is missing or the capture
 log has no bk2 line.
 """
 import argparse
@@ -133,6 +137,30 @@ def capture_passes(log):
     """Returns the text of a capture log's last bk2 line, or None when it has none."""
     found = re.findall(r"^\[capture-[a-z]+\] bk2: (.*)$", log, re.M)
     return found[-1] if found else None
+
+
+def known_event(path, level, seed):
+    """Returns (record, reference commands, openpete commands) of a listed session's first event, or None."""
+    for line in read(path).splitlines():
+        p = line.split()
+        if len(p) == 5 and not line.startswith("#") and p[:2] == [level, str(seed)]:
+            return tuple(int(x) for x in p[2:])
+    return None
+
+
+def judge(why, vac, known, log):
+    """Returns the verdict and its reasons, given the reasons against the run and its listed event."""
+    if vac:
+        return "VACUOUS", why
+    if known is None:
+        return ("FAIL" if why else "PASS"), why
+    if not why:
+        return "FAIL", ["listed in soak-known.txt and passes: take its row out"]
+    first = re.search(r"gte event: record (\d+) ops ref=(\d+) op=(\d+)", log)
+    at = {f"hard divergence at record {known[0]} region <total>", f"GTE hash mismatch from record {known[0]}"}
+    if first and tuple(int(x) for x in first.groups()) == known and set(why) == at:
+        return "KNOWN", why
+    return "FAIL", why + [f"not the event soak-known.txt names: record {known[0]}, commands {known[1]} against {known[2]}"]
 
 
 def main():
@@ -230,7 +258,8 @@ def main():
         if not v:
             vac.append(name)
 
-    verdict = "VACUOUS" if vac else ("FAIL" if why else "PASS")
+    known = known_event(os.path.join(a.repo, "games", a.game, "soak-known.txt"), a.level_name, a.seed)
+    verdict, why = judge(why, vac, known, log)
     fh = f"{first_hard[0]}:{first_hard[1]}" if first_hard else "-"
     print(f"[soak-oracle] row: game={a.game} level={a.level_name}({a.level}) seed={a.seed} verdict={verdict} "
           f"level_byte={level_byte} records={consumed}/{a.frames} cut={cut if cut is not None else '-'} "
@@ -248,7 +277,7 @@ def main():
               f"at or past the cut {limit}")
     for info in re.findall(r"^\[psx-oracle\] (music routing: .*|region engagement: .*)$", out, re.M):
         print(f"[soak-oracle]   information: {info}")
-    return 3 if vac else (2 if why else 0)
+    return {"PASS": 0, "KNOWN": 0, "FAIL": 2, "VACUOUS": 3}[verdict]
 
 
 if __name__ == "__main__":

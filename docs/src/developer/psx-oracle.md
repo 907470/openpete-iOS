@@ -777,7 +777,8 @@ after `--` reach the stock rows only. Exit 0 when every row ran and
 passed, 2 when any row fails, is VACUOUS or errors, 64 when none does and
 at least one row is SKIP (a golden, sidecar, fixture, binary or disc
 missing), with each SKIP row and its reason repeated on stderr; OUT rows
-do not count. The rows, with each row's openpete run time on a
+do not count. Below the table the script names the checks on the same goldens
+that it does not run, the soak sessions among them, with their commands. The rows, with each row's openpete run time on a
 linux-release build:
 
 | Game | Rows | Records | Seconds per row |

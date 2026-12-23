@@ -51,7 +51,9 @@
 # VACUOUS or errored, 64 when none did and at least one row SKIPped (its
 # prerequisite missing: golden, sidecar, fixture, binary, disc); the
 # SKIPped rows and their reasons are repeated on stderr. OUT rows do not
-# count. Logs: $OPENPETE_ORACLE_LOG_DIR/<game>.log (stock),
+# count. The table is followed by the checks on the same goldens that this
+# script does not run, with the command for each: they are not part of the
+# exit code. Logs: $OPENPETE_ORACLE_LOG_DIR/<game>.log (stock),
 # <game>.<row>.log otherwise (default a temporary directory, deleted on
 # exit).
 set -euo pipefail
@@ -204,6 +206,21 @@ for i in "${!ROW_NAME[@]}"; do
     printf "$fmt" "$g" "$row" "$verdict" "${records:--}" \
         "${gte:--}" "${vbld:--}" "${gpb:--}" "${clock:--}" "${first:-none}"
 done
+if (( ! WIN_SMOKE )); then
+    echo
+    echo "[psx-oracle-all] not run by this script:"
+    for g in "${GAMES[@]}"; do
+        list="games/$g/soak-sessions.txt"
+        [[ -f "$list" ]] || continue
+        held=("tests/golden/$g/soak"/*/trace.bin)
+        [[ -f "${held[0]}" ]] || held=()
+        echo "  $g soak sessions: ${#held[@]} recorded here, $(grep -cvE '^(#|$)' "$list") listed (tests/harness/soak_oracle.sh check --game $g --all)," \
+             "$(grep -cvE '^(#|$)' "games/$g/soak-known.txt" 2>/dev/null || true) known to differ"
+    done
+    echo "  runahead, windowed, re-extract, RAM guard, VBL hold and load-window rows (ctest -L oracle)"
+    echo "  the cards the games leave (ctest -L card), loop trace (ctest -L loop-trace), drive head (ctest -L cd), cutscene audio (ctest -R cutscene_audio)"
+    echo "  live pad (ctest -L livepad): records from the earlier reference on every run, whose test binary no script here builds"
+fi
 if (( skipped )); then
     echo "[psx-oracle-all] SKIPPED ${#SKIPS[@]} row(s); the table is not a full pass:" >&2
     printf '[psx-oracle-all]   %s\n' "${SKIPS[@]}" >&2

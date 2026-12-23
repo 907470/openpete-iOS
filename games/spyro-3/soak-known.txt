@@ -1,0 +1,24 @@
+# Soak sessions of Spyro 3 whose recording is known to differ. One row per
+# session: level, seed, and the first event of the check: its record and the
+# GTE commands of the reference and of openpete.
+#
+# One cause for all: the reference that made these recordings starts a voice
+# on the sample after its key-on, at the sound's first sample, and openpete
+# starts it where consoles do (docs/src/developer/provenance.md). A sound at a
+# low pitch ends some samples earlier than in the recording, and in these
+# sessions the game reads its status in between.
+#
+# tests/harness/soak_oracle.sh check gives such a session the verdict KNOWN
+# when it stops at this event and nothing else is wrong with it. It fails when
+# a listed session passes or stops elsewhere, and when an unlisted one fails.
+# KNOWN says nothing about what follows that event: the check ends there, and
+# the rest of the session is not compared. A session recorded again loses its
+# row.
+buzzs_dungeon   0  1416   8704   8702
+buzzs_dungeon   3  1917   9365   9363
+harbor_speedway 3  2104   6408   6406
+lost_fleet      1  1457  12447  12445
+scorchs_pit     0  1915   6516   6514
+scorchs_pit     1  1619   9658   9656
+seashell_shore  1  1912   3903   3901
+spikes_arena    3  1896   8270   8268

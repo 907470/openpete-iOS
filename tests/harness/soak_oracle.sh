@@ -48,7 +48,10 @@
 #   OPENPETE_REFERENCE_DIR (the reference checkout, default third_party/reference),
 #   OPENPETE_SOAK_ORACLE_DIR (default tests/golden/<game>/soak): the session
 #   is <dir>/<level>-s<seed>/, generated, never committed.
-# Exit: 0 PASS (bless: blessed); 2 divergence or a refused session (bless:
+# games/<game>/soak-known.txt names the sessions whose recording is known to
+# differ and the event each stops at: such a session gives KNOWN, exit 0. A
+# listed one that passes or stops elsewhere fails.
+# Exit: 0 PASS or KNOWN (bless: blessed); 2 divergence or a refused session (bless:
 #   the recording left for another level, or the reference booted another
 #   card); 3 VACUOUS; 64 SKIP (binary, disc, reference build or a blessed
 #   session missing); 1 a step failed.
