@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# check_tercache_env_gate.sh - which environment variables take the terrain
+# from the retained GPU cache back to the CPU walk, headless on llvmpipe.
+#
+# The table k_tn_knobs (games/common/renderer/terrain.c) holds the variables
+# whose value the cache cannot draw, each with its default. One set to its
+# default must leave the cache on and the picture as it is without the
+# variable; one set to anything else must turn the cache off for the walk.
+#
+# Table check, no run: the variables of the code's table and of ROWS below are
+# the same set; the default spelling here is the one the dev overlay shows
+# (core/config/knob_registry.c), and the table re-reads a variable during a
+# run exactly when its registry row is live.
+#
+# Runs, one pose at one pinned VBL, the cache forced on under software vk:
+#   plain      no variable
+#   defaults   every variable that has a default, set to it, all at once
+#   other      LP_ADMIT=0
+# Pass: defaults equals plain at every pixel. Engagement, from the last
+# [tgpu-cen] and [nearcen] lines: plain and defaults drew retained sectors;
+# other drew none and drew terrain on the host.
+#
+# --each runs every variable by itself, at its default and at its other value,
+# with the same criteria (two runs a variable, over an hour in all).
+# --ref-bin BIN, with --each, also draws the other value with BIN, an earlier
+# build, and fails when the two pictures differ.
+#
+# Usage: tests/harness/check_tercache_env_gate.sh [--game spyro-1] [--out DIR]
+#            [--each [--only SUBSTR] [--ref-bin BIN]]
+# Exit: 0 pass, 1 failures, 64 skip (no binary, disc or PIL, or another game).
+set -uo pipefail
+
+cd "$(dirname "$0")/../.."
+# shellcheck source=scripts/lib/game.sh
+source scripts/lib/game.sh
+
+OUT="" EACH=0 ONLY="" REF="" ARGS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --out) OUT="$2"; shift 2 ;;
+        --each) EACH=1; shift ;;
+        --only) ONLY="$2"; shift 2 ;;
+        --ref-bin) REF="$2"; shift 2 ;;
+        *) ARGS+=("$1"); shift ;;
+    esac
+done
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+pg_resolve "$GAME"
+case "$GAME" in
+    spyro-1) LEVEL=dream_weavers POSE="pos=(78707, 18103, 11657) yaw=291 pitch=86" ;;
+    *) echo "[env-gate] SKIP: no pose for $GAME"; exit 64 ;;
+esac
+[ -x "$PG_BIN" ] || { echo "[env-gate] SKIP: no binary at $PG_BIN"; exit 64; }
+[ -f "$PG_DISC" ] || { echo "[env-gate] SKIP: no disc at $PG_DISC"; exit 64; }
+python3 -c "import PIL, numpy" 2>/dev/null || { echo "[env-gate] SKIP: PIL or numpy unavailable"; exit 64; }
+
+# variable | default ("-": any value blocks) | a value that is not the default
+ROWS="
+OPENPETE_TERRAIN_TIERCOLOR|0|1
+OPENPETE_TERRAIN_NOTEX|0|1
+OPENPETE_TERRAIN_FLAT|0|1
+OPENPETE_TERRAIN_TIERONLY|0|1
+OPENPETE_TERRAIN_TEXTBL|0|1
+OPENPETE_TERRAIN_CULL|3|1
+OPENPETE_TERRAIN_LP_FARCULL|1|0
+OPENPETE_TERRAIN_LP_ADMIT|1|0
+OPENPETE_TERRAIN_HP_DROP|1|0
+OPENPETE_TERRAIN_FILL_DILATE|0|2
+OPENPETE_TERRAIN_FILL_FOGSLACK|0|4096
+OPENPETE_TERRAIN_FILL_UP|0.7|3
+OPENPETE_TERRAIN_FILL_THINPX|16|64
+OPENPETE_TERRAIN_HQSCALE|4.0|1
+OPENPETE_TERRAIN_NEARZ|1.0|40
+OPENPETE_TERRAIN_HIDETAIL|-1|1
+OPENPETE_TERRAIN_LOD_FAITHFUL|1|0
+OPENPETE_TERRAIN_NEARBAND_CONTEST|1|0
+OPENPETE_TERRAIN_FOGDPCS|1|0
+OPENPETE_TERRAIN_FOGSCALE|-|2.0
+OPENPETE_PORTAL_GUARD|0|1
+OPENPETE_MOBY_TRUESCOPE|1|0
+OPENPETE_TRUE_W|7|3
+OPENPETE_TERRAIN_VERIFY|0|1
+OPENPETE_TERRAIN_FARDBG|0|100000
+OPENPETE_TERRAIN_SECTORDUMP|0|1
+OPENPETE_TERRAIN_CALDBG|0|1
+OPENPETE_TERRAIN_NEARQ|0|1
+OPENPETE_TERRAIN_CULLDBG|0|100000,0,0,9,9
+OPENPETE_TERRAIN_NEARDBG|0|1
+OPENPETE_TERRAIN_BINDBG|0|1
+OPENPETE_TERRAIN_LPKEEP|0|1
+OPENPETE_TERRAIN_LPKEEPDBG|0|100000
+OPENPETE_TERRAIN_PORTAL_CONFORM_DBG|0|5,5
+OPENPETE_TERRAIN_HPDROP_CENSUS|-1|100000
+"
+
+ROWS="$ROWS" python3 - <<'PY' || exit 1
+import os, re, sys
+rows = {v: d for v, d, _ in (r.split("|") for r in os.environ["ROWS"].split())}
+src = open("games/common/renderer/terrain.c").read()
+body = re.search(r"k_tn_knobs\[TK_COUNT\] = \{\n(.*?)\n\};", src, re.S)
+code = {m[0]: int(m[1]) for m in re.findall(
+    r'\{ "(OPENPETE_\w+)",[^}]*?,\s+([01]) \}', body.group(1))} if body else {}
+count = len(re.findall(r"^\s*\[TK_\w+\]", body.group(1), re.M)) if body else 0
+reg = {"OPENPETE_" + m[1]: (m[0] == "LIVE", m[2]) for m in re.findall(
+    r'ENVROW_(LIVE|LATCHED)\("(\w+)", "[^"]*", "([^"]*)"', open("core/config/knob_registry.c").read())}
+bad = [] if code and len(code) == count else [f"read {len(code)} of the code's {count} rows"]
+bad += [f"{v} is in k_tn_knobs and not in this script" for v in sorted(code.keys() - rows.keys())]
+bad += [f"{v} is in this script and not in k_tn_knobs" for v in sorted(rows.keys() - code.keys())]
+for v in sorted(code.keys() & rows.keys() & reg.keys()):
+    live, shown = reg[v]
+    if live != bool(code[v]):
+        bad.append(f"{v}: the registry row is {'live' if live else 'latched'}, the table's is not")
+    if rows[v] not in ("-", shown):
+        bad.append(f"{v}: default {rows[v]} here, {shown} in the registry")
+for b in bad:
+    print("[env-gate] FAIL: table:", b)
+print(f"[env-gate] table: {len(code)} variables, {len(code.keys() & reg.keys())} with a registry row")
+sys.exit(1 if bad else 0)
+PY
+
+WORK="${OUT:-${TMPDIR:-/tmp}/openpete-env-gate.$$}"
+mkdir -p "$WORK"
+[ -n "$OUT" ] || trap 'rm -rf "${WORK:?}"; op_sandbox_cleanup' EXIT
+fail=0
+VBL=1900
+
+# leg <tag> [env...]: one capture at $WORK/<tag>-vk.png, the log beside it.
+leg() {
+    local tag="$1"; shift
+    local -a PG_CAPTURE_ENV=(OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TERRAIN_GPU_CENSUS=1
+                             OPENPETE_TERRAIN_NEARCEN=1 "$@")
+    local PG_CAPTURE_TIMEOUT=900
+    pg_capture "$WORK/$tag.log" "$WORK/$tag-vk.png" -- \
+        --mute 1 --vibration 0 --no-card --renderer vk --lod original --aspect 4:3 \
+        --skip-to-level "$LEVEL" --freecam-pose "$POSE" --screenshot-native-only \
+        --screenshot-on-frame "$VBL" --screenshot-output "$WORK/$tag.png" \
+        --frame-limit $((VBL + 20)) ||
+        { echo "[env-gate] FAIL: $tag: run failed (log $WORK/$tag.log)"; fail=1; return 1; }
+}
+
+# judge <tag> <cache|walk> [picture to equal]: the feed the leg drew with, and its picture.
+judge() {
+    python3 - "$WORK" "$@" <<'PY' || fail=1
+import re, sys
+import numpy as np
+from PIL import Image
+w, tag, want = sys.argv[1:4]
+log = open(f"{w}/{tag}.log", errors="replace").read()
+last = lambda pat: int((re.findall(pat, log) or ["0"])[-1])
+secs = last(r"\[tgpu-cen f=\d+\] sub=\d+ secs=(\d+)")
+tris = last(r"\[nearcen\] frame=\d+ nearFaces=\d+ subTris=\d+ terrainTris=(\d+)")
+ok = secs > 0 if want == "cache" else secs == 0 and tris > 0
+msg = f"retained sectors {secs}, walked triangles {tris}"
+pic = lambda t: np.asarray(Image.open(f"{w}/{t}-vk.png").convert("RGB")).astype(int)
+for ref in sys.argv[4:]:
+    a, b = pic(tag), pic(ref)
+    px = int((np.abs(a - b).max(axis=2) > 0).sum()) if a.shape == b.shape else -1
+    msg += f", {px} px against {ref}"
+    ok = ok and px == 0
+print(f"[env-gate] {'ok  ' if ok else 'FAIL:'} {tag}: {msg}")
+sys.exit(0 if ok else 1)
+PY
+}
+
+leg plain && judge plain cache
+[ "$fail" = 0 ] || exit 1
+if [ "$EACH" = 0 ]; then
+    all=()
+    for r in $ROWS; do
+        IFS='|' read -r var def _ <<<"$r"
+        [ "$def" = - ] || all+=("$var=$def")
+    done
+    leg defaults "${all[@]}" && judge defaults cache plain
+    leg other OPENPETE_TERRAIN_LP_ADMIT=0 && judge other walk
+else
+    for r in $ROWS; do
+        IFS='|' read -r var def other <<<"$r"
+        [[ "$var" == *"$ONLY"* ]] || continue
+        if [ "$def" != - ]; then
+            leg "$var-default" "$var=$def" && judge "$var-default" cache plain
+        fi
+        leg "$var-other" "$var=$other" || continue
+        if [ -n "$REF" ]; then
+            PG_BIN="$REF" leg "$var-ref" "$var=$other" && judge "$var-other" walk "$var-ref"
+        else
+            judge "$var-other" walk
+        fi
+    done
+fi
+[ "$fail" = 0 ] && echo "[env-gate] $GAME PASS" || echo "[env-gate] $GAME FAIL"
+exit "$fail"

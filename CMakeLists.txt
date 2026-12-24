@@ -3653,6 +3653,21 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # The environment variables that take the terrain back to the CPU walk
+    # (terrain.c k_tn_knobs): one set to its default leaves the retained cache
+    # on and the picture as it is, and the script's list is the code's. Three
+    # headless runs. Skips (exit 64) without a binary, a disc or PIL.
+    add_test(NAME tercache_env_gate_spyro-1
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_tercache_env_gate.sh
+                     --game spyro-1)
+    set_tests_properties(tercache_env_gate_spyro-1 PROPERTIES
+        LABELS "slow;presentation;terrain"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 3000
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Retained terrain cache state against a fresh bake of the current guest
     # data (OPENPETE_TERRAIN_AUDIT), headless on llvmpipe: Spyro 2 Summer
     # Forest to VBL 2000 with the cache forced on, a row whose sectors both

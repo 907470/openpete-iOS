@@ -78,8 +78,8 @@ the residue's triangles against the walk leg's, and the pixel difference
 of its capture against the walk leg's. The cache's contest (terrain.vert,
 terrain_key_cache.frag, terrain_shade.glsl) mirrors the walk's keys, so
 the walk leg's census stands for the cache where the two captures agree.
-OPENPETE_TERRAIN_NEARBAND_CONTEST set to any value blocks the cache
-(terrain.c tgpu_env_block), so a cache leg under it is the walk.
+OPENPETE_TERRAIN_NEARBAND_CONTEST=0 blocks the cache (terrain.c
+tgpu_env_block), so a cache leg under it is the walk.
 
 Not modelled: texture cutout (a transparent texel neither keys nor draws),
 blended terrain (it contests but never emits; it is not a depth winner

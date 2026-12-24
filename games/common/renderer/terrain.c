@@ -696,6 +696,21 @@ static int s_cull = -1, s_flat = -1;              /* debug toggles (env) */
  * cache and re-resolves when the registry env epoch changes (one read per
  * edit). */
 typedef struct { int v; unsigned ep; } tn_envvbl_t;
+
+/* How a variable's text reads: anything but "0", an integer, a number, or by
+ * the row's own function (k_tn_knobs). */
+enum { TKP_FLAG, TKP_INT, TKP_NUM, TKP_OWN };
+/** @brief Reads an environment variable as a flag, an integer or a number.
+ * @param name The variable.
+ * @param parse TKP_FLAG (1 for anything but a leading '0'), TKP_INT or TKP_NUM.
+ * @param def The value when it is unset or empty.
+ * @return The value. */
+static double tn_env_parse(const char* name, int parse, double def) {
+    const char* e = op_envrow_get(name);
+    if (!e || !*e) return def;
+    if (parse == TKP_FLAG) return *e != '0';
+    return parse == TKP_INT ? (double)atoi(e) : atof(e);
+}
 /** @brief Returns a policy toggle's value, re-reading the variable only when the registry env epoch changed.
  *
  * @param c The site's parse cache, zero-initialised.
@@ -704,18 +719,147 @@ typedef struct { int v; unsigned ep; } tn_envvbl_t;
  * @param boolean 1 to parse as a flag (anything but "0"), 0 as an integer.
  * @return The value. */
 static int tn_env_vbl(tn_envvbl_t* c, const char* name, int def, int boolean) {
-    if (knob_env_epoch_stale(&c->ep)) {
-        const char* e = op_envrow_get(name);
-        c->v = (e && *e) ? (boolean ? (*e != '0') : atoi(e)) : def;
-    }
+    if (knob_env_epoch_stale(&c->ep))
+        c->v = (int)tn_env_parse(name, boolean ? TKP_FLAG : TKP_INT, def);
     return c->v;
 }
 
-/** @brief Whether OPENPETE_TERRAIN_VERIFY arms the deferred-queue oracle, re-read when the registry env epoch changes. */
-static int terrain_verify_env(void) {
-    static tn_envvbl_t c;
-    return tn_env_vbl(&c, "OPENPETE_TERRAIN_VERIFY", 0, 1);
+/** @brief Returns whether OPENPETE_TERRAIN_FOGSCALE forces the walk's fog curve.
+ * @return 1 when it is set and nonempty, else 0. */
+static int tn_fogscale_forced(void) {
+    const char* e = op_envrow_get("OPENPETE_TERRAIN_FOGSCALE");
+    return e && *e;
 }
+
+/** @brief Returns the detail level OPENPETE_TERRAIN_HIDETAIL forces into the sector decode.
+ * @return The level, 0 when unset or negative. */
+static int tn_hidetail_env(void) {
+    const int v = (int)tn_env_parse("OPENPETE_TERRAIN_HIDETAIL", TKP_INT, -1);
+    return v > 0 ? v : 0;
+}
+
+/** @brief Parses OPENPETE_TERRAIN_CULLDBG, the rect to log culled faces in.
+ * @param cd Receives the VBL, x0, y0, x1, y1 (PSX screen).
+ * @return 1 when all five numbers are given, else 0. */
+static int tn_culldbg_rect(long cd[5]) {
+    const char* e = op_envrow_get("OPENPETE_TERRAIN_CULLDBG");
+    return e && sscanf(e, "%ld,%ld,%ld,%ld,%ld", &cd[0], &cd[1], &cd[2], &cd[3], &cd[4]) == 5;
+}
+
+/** @brief Returns whether OPENPETE_TERRAIN_CULLDBG names a rect.
+ * @return 1 when it does, else 0. */
+static int tn_culldbg_armed(void) {
+    long cd[5];
+    return tn_culldbg_rect(cd);
+}
+
+static float s_pcdbg_x, s_pcdbg_y;   /* OPENPETE_TERRAIN_PORTAL_CONFORM_DBG: the probe pixel */
+/** @brief Returns whether OPENPETE_TERRAIN_PORTAL_CONFORM_DBG names a probe pixel, parsing it into s_pcdbg_x and s_pcdbg_y.
+ * @return 1 when both numbers are given, else 0. */
+static int tn_pconform_dbg_armed(void) {
+    const char* e = op_envrow_get("OPENPETE_TERRAIN_PORTAL_CONFORM_DBG");
+    return e && sscanf(e, "%f,%f", &s_pcdbg_x, &s_pcdbg_y) == 2;
+}
+
+/* The variables whose value the retained terrain cache cannot draw: their
+ * meaning lives in the CPU walk, or they change walk math the shader mirrors
+ * at the default alone. Each row holds the variable's one default. The walk
+ * reads the value through tn_knob, and the cache's gate (tgpu_env_block)
+ * compares that same value with the default, so a variable that is set to its
+ * default blocks nothing.
+ *
+ * parse   how the text reads. TKP_OWN calls `own`: a value another module
+ *         reads, one whose spellings do not map one to one, a variable of
+ *         several numbers (1 once they all parse), or FOGSCALE, whose unset
+ *         value follows --fog-scale, so that no number is its default and
+ *         any value blocks.
+ * live    1 for a KNOB_LIVE registry row, re-read when the registry env epoch
+ *         changes. The others are read once. */
+typedef enum {
+    TK_TIERCOLOR, TK_NOTEX, TK_FLAT, TK_TIERONLY, TK_TEXTBL, TK_CULL, TK_LP_FARCULL, TK_LP_ADMIT,
+    TK_HP_DROP, TK_FILL_DILATE, TK_FILL_FOGSLACK, TK_FILL_UP, TK_FILL_THINPX, TK_HQSCALE, TK_NEARZ,
+    TK_HIDETAIL, TK_LOD_FAITHFUL, TK_NEARBAND_CONTEST, TK_FOGDPCS, TK_FOGSCALE, TK_PORTAL_GUARD,
+    TK_MOBY_TRUESCOPE, TK_TRUE_W, TK_VERIFY, TK_FARDBG, TK_SECTORDUMP, TK_CALDBG, TK_NEARQ,
+    TK_CULLDBG, TK_NEARDBG, TK_BINDBG, TK_LPKEEP, TK_LPKEEPDBG, TK_PORTAL_CONFORM_DBG,
+    TK_HPDROP_CENSUS, TK_COUNT
+} tn_knob_id;
+typedef struct {
+    const char* env;
+    double def;
+    int (*own)(void);
+    uint8_t parse, live;
+} tn_knob_row;
+static const tn_knob_row k_tn_knobs[TK_COUNT] = {
+    /* what the walk computes or draws */
+    [TK_TIERCOLOR]        = { "OPENPETE_TERRAIN_TIERCOLOR",        0,   NULL, TKP_FLAG, 1 },
+    [TK_NOTEX]            = { "OPENPETE_TERRAIN_NOTEX",            0,   NULL, TKP_FLAG, 1 },
+    [TK_FLAT]             = { "OPENPETE_TERRAIN_FLAT",             0,   NULL, TKP_FLAG, 1 },
+    [TK_TIERONLY]         = { "OPENPETE_TERRAIN_TIERONLY",         0,   NULL, TKP_INT,  1 },
+    [TK_TEXTBL]           = { "OPENPETE_TERRAIN_TEXTBL",           0,   NULL, TKP_INT,  1 },
+    [TK_CULL]             = { "OPENPETE_TERRAIN_CULL",             3,   NULL, TKP_INT,  1 },
+    [TK_LP_FARCULL]       = { "OPENPETE_TERRAIN_LP_FARCULL",       1,   NULL, TKP_FLAG, 1 },
+    [TK_LP_ADMIT]         = { "OPENPETE_TERRAIN_LP_ADMIT",         1,   NULL, TKP_FLAG, 1 },
+    [TK_HP_DROP]          = { "OPENPETE_TERRAIN_HP_DROP",          1,   NULL, TKP_FLAG, 1 },
+    [TK_FILL_DILATE]      = { "OPENPETE_TERRAIN_FILL_DILATE",      0,   NULL, TKP_NUM,  0 },
+    [TK_FILL_FOGSLACK]    = { "OPENPETE_TERRAIN_FILL_FOGSLACK",    0,   NULL, TKP_INT,  0 },
+    [TK_FILL_UP]          = { "OPENPETE_TERRAIN_FILL_UP",          0.7, NULL, TKP_NUM,  0 },
+    [TK_FILL_THINPX]      = { "OPENPETE_TERRAIN_FILL_THINPX",      16,  NULL, TKP_NUM,  0 },
+    [TK_HQSCALE]          = { "OPENPETE_TERRAIN_HQSCALE",          4,   NULL, TKP_NUM,  0 },
+    [TK_NEARZ]            = { "OPENPETE_TERRAIN_NEARZ",            1,   NULL, TKP_NUM,  0 },
+    [TK_HIDETAIL]         = { "OPENPETE_TERRAIN_HIDETAIL",         0,   tn_hidetail_env, TKP_OWN, 0 },
+    [TK_LOD_FAITHFUL]     = { "OPENPETE_TERRAIN_LOD_FAITHFUL",     1,   NULL, TKP_FLAG, 0 },
+    [TK_NEARBAND_CONTEST] = { "OPENPETE_TERRAIN_NEARBAND_CONTEST", 1,   NULL, TKP_FLAG, 0 },
+    [TK_FOGDPCS]          = { "OPENPETE_TERRAIN_FOGDPCS",          1,   NULL, TKP_FLAG, 0 },
+    [TK_FOGSCALE]         = { "OPENPETE_TERRAIN_FOGSCALE",         0,   tn_fogscale_forced, TKP_OWN, 0 },
+    [TK_PORTAL_GUARD]     = { "OPENPETE_PORTAL_GUARD",             0,   NULL, TKP_FLAG, 0 },
+    [TK_MOBY_TRUESCOPE]   = { "OPENPETE_MOBY_TRUESCOPE",           1,   openpete_native_truescope_env, TKP_OWN, 1 },
+    [TK_TRUE_W]           = { "OPENPETE_TRUE_W",                   7,   openpete_native_true_w_mask, TKP_OWN, 0 },
+    /* dumps and censuses of the walk */
+    [TK_VERIFY]           = { "OPENPETE_TERRAIN_VERIFY",           0,   NULL, TKP_FLAG, 0 },
+    [TK_FARDBG]           = { "OPENPETE_TERRAIN_FARDBG",           0,   NULL, TKP_INT,  0 },
+    [TK_SECTORDUMP]       = { "OPENPETE_TERRAIN_SECTORDUMP",       0,   NULL, TKP_FLAG, 0 },
+    [TK_CALDBG]           = { "OPENPETE_TERRAIN_CALDBG",           0,   NULL, TKP_FLAG, 0 },
+    [TK_NEARQ]            = { "OPENPETE_TERRAIN_NEARQ",            0,   NULL, TKP_FLAG, 0 },
+    [TK_CULLDBG]          = { "OPENPETE_TERRAIN_CULLDBG",          0,   tn_culldbg_armed, TKP_OWN, 0 },
+    [TK_NEARDBG]          = { "OPENPETE_TERRAIN_NEARDBG",          0,   NULL, TKP_FLAG, 0 },
+    [TK_BINDBG]           = { "OPENPETE_TERRAIN_BINDBG",           0,   NULL, TKP_FLAG, 0 },
+    [TK_LPKEEP]           = { "OPENPETE_TERRAIN_LPKEEP",           0,   NULL, TKP_FLAG, 0 },
+    [TK_LPKEEPDBG]        = { "OPENPETE_TERRAIN_LPKEEPDBG",        0,   NULL, TKP_INT,  0 },
+    [TK_PORTAL_CONFORM_DBG] = { "OPENPETE_TERRAIN_PORTAL_CONFORM_DBG", 0, tn_pconform_dbg_armed, TKP_OWN, 0 },
+    [TK_HPDROP_CENSUS]    = { "OPENPETE_TERRAIN_HPDROP_CENSUS",    -1,  NULL, TKP_INT,  0 },   /* a VBL, 0 included */
+};
+/* Each row's value and the epoch it was read at, 0 before the first read. */
+static _Atomic(double)   s_tn_knob_v[TK_COUNT];    /* thread-roles: stored before the row's epoch; the walk workers read it */
+static _Atomic(unsigned) s_tn_knob_ep[TK_COUNT];   /* thread-roles: released after the value; the walk workers read it */
+
+/** @brief Returns the value of a k_tn_knobs variable, its default when unset or empty.
+ *
+ * A live row is re-read when the registry env epoch changed, any other row at
+ * the first call alone. Any thread may call it: the value is stored before
+ * the epoch that announces it, and two first readers store the same one.
+ * @param id The row.
+ * @return The value. */
+static double tn_knob(tn_knob_id id) {
+    const tn_knob_row* r = &k_tn_knobs[id];
+    const unsigned seen = atomic_load_explicit(&s_tn_knob_ep[id], memory_order_acquire);
+    if (!seen || (r->live && seen != knob_registry_env_epoch())) {
+        const unsigned ep = knob_registry_env_epoch();   /* ahead of the read: an edit in between is read again */
+        const double v = r->own ? r->own() : tn_env_parse(r->env, r->parse, r->def);
+        atomic_store_explicit(&s_tn_knob_v[id], v, memory_order_relaxed);
+        atomic_store_explicit(&s_tn_knob_ep[id], ep, memory_order_release);
+        return v;
+    }
+    return atomic_load_explicit(&s_tn_knob_v[id], memory_order_relaxed);
+}
+
+/** @brief Returns the value of a k_tn_knobs flag or integer.
+ * @param id The row.
+ * @return The value. */
+static int tn_knob_i(tn_knob_id id) { return (int)tn_knob(id); }
+
+/** @brief Returns the SZ3 scale of the near/HQ keys (SZ3 = hqscale * m3), OPENPETE_TERRAIN_HQSCALE or 4.
+ * @return The scale. */
+static double tface_hqscale(void) { return tn_knob(TK_HQSCALE); }
 
 /** @brief Latches the OPENPETE_TERRAIN_CULL and OPENPETE_TERRAIN_FLAT toggles into s_cull and s_flat.
  *
@@ -740,9 +884,8 @@ static void terrain_dbg_init(void) {
      * (i0,i1,i2)/(i3,i1,i2), fixed strict signs, w0 bit7 double-sided - see
      * the emit-site comment). The old "mixed winding" LP failure was the HP
      * corner order and sign applied to the LP walk. "0" disables everything. */
-    static tn_envvbl_t cc, fc;
-    s_cull = tn_env_vbl(&cc, "OPENPETE_TERRAIN_CULL", 3, 0);
-    s_flat = tn_env_vbl(&fc, "OPENPETE_TERRAIN_FLAT", 0, 1);
+    s_cull = tn_knob_i(TK_CULL);
+    s_flat = tn_knob_i(TK_FLAT);
 }
 
 /* Captured prim corner colours = the .s DPCS-fogged output, used as the ORACLE
@@ -2465,7 +2608,6 @@ static int is_deferred(uint32_t faceRecPtr) { return defer_find(s_defer, s_defer
  */
 static int is_deferred4(uint32_t faceRecPtr) { return defer_find(s_defer4, s_defer4_n, faceRecPtr); }
 
-static double s_hqscale = -1.0;   /* SZ3 = s_hqscale * m3 (env OPENPETE_TERRAIN_HQSCALE) */
 /* The two face word-3 bits the defer classifier reads, by the role the game's
  * descriptor gives them rather than by a bit position: the hard exclusion from
  * the near/HQ queues, and the refusal of the no-near-corner half of the
@@ -2505,7 +2647,7 @@ static inline int tface_near_tier2(uint32_t w3) {
  * the four terms from the game's terrain descriptor; a game whose classifier
  * reads no face word-3 bits leaves both flag terms 0 and defers on depth
  * alone. Depths are GTE SZ3 (world/4) and m3 is world/16, so
- * SZ3 = HQSCALE * m3, HQSCALE 4 or OPENPETE_TERRAIN_HQSCALE (latched). Each
+ * SZ3 = HQSCALE * m3, HQSCALE 4 or OPENPETE_TERRAIN_HQSCALE (tface_hqscale). Each
  * corner saturates at 0 as the GTE's unsigned SZ3 does, so a corner behind
  * the camera adds 0 and the face still classifies near. The game's leading
  * "m_LodDistance - depthSum <= 0 skips" gate never fires for a near face
@@ -2519,10 +2661,7 @@ static inline int tface_near_tier2(uint32_t w3) {
  * @param word3 The HP face record's word 3.
  * @return 1 when the game defers the face, else 0. */
 static int face_is_near_canonical(double z0, double z1, double z2, double z3, uint32_t word3) {
-    if (s_hqscale < 0.0) {
-        const char* e = op_envrow_get("OPENPETE_TERRAIN_HQSCALE"); s_hqscale = (e && *e) ? atof(e) : 4.0;
-    }
-    double s = s_hqscale;
+    double s = tface_hqscale();
     /* Per-corner SATURATION at 0 mirrors the GTE: SZ3 is an unsigned clamped
      * register, so a corner behind the camera contributes 0 to the .s's
      * depthSum and the face still classifies NEAR (it is the closest thing on
@@ -2599,10 +2738,7 @@ static int face_is_near(double z0, double z1, double z2, double z3, uint32_t wor
      * near subdivide at every distance; face_near_tier4 picks the subdivide
      * (4x4 cells or 2x2). */
     if (hq_pin_active()) {
-        if (s_hqscale < 0.0) {
-            const char* e = op_envrow_get("OPENPETE_TERRAIN_HQSCALE"); s_hqscale = (e && *e) ? atof(e) : 4.0;
-        }
-        double s = s_hqscale;
+        double s = tface_hqscale();
         double sz0 = z0 > 0.0 ? z0*s : 0.0, sz1 = z1 > 0.0 ? z1*s : 0.0;
         double sz2 = z2 > 0.0 ? z2*s : 0.0, sz3 = z3 > 0.0 ? z3*s : 0.0;
         if (sz0 + sz1 + sz2 + sz3 <= 0.0) return 0;    /* FULLY behind camera */
@@ -2635,18 +2771,6 @@ typedef struct {
     int rot;              /* triangle UV rotation (word 2 >> 8 & 3) */
     int bank;             /* borrowed face: source table, no texture animation */
 } tn_nearface;
-
-/** @brief Returns the SZ3 scale of the near/HQ keys (SZ3 = hqscale * m3).
- *
- * OPENPETE_TERRAIN_HQSCALE when set and nonempty, else 4.0; latched in
- * s_hqscale on first use.
- * @return The scale. */
-static double tface_hqscale(void) {
-    if (s_hqscale < 0.0) {
-        const char* e = op_envrow_get("OPENPETE_TERRAIN_HQSCALE"); s_hqscale = (e && *e) ? atof(e) : 4.0;
-    }
-    return s_hqscale;
-}
 
 /* The always-HQ pin sends a face to the 4x4 cells at every distance only
  * where the cells show texels the 2x2 does not: its HQ record's cell tiles
@@ -13214,49 +13338,21 @@ static void tgpu_resize_adopt_prepare(void) {
     memset(s_bud_age, 0, sizeof s_bud_age);   /* the next level's sector indices */
 }
 
-/** @brief Tests whether a debug or A/B environment variable forces the pure-CPU terrain path.
+/** @brief Returns the environment variable that forces the pure-CPU terrain walk, if any.
  *
- * The listed OPENPETE_TERRAIN_* variables have semantics that live in the
- * CPU walk, or change walk math the shader mirrors only at the default;
- * any of them set and nonempty blocks the GPU cache. So do
- * OPENPETE_TERRAIN_FOGDPCS=0, OPENPETE_TERRAIN_CULL other than 3,
- * OPENPETE_PORTAL_GUARD nonzero, OPENPETE_MOBY_TRUESCOPE=0 and
- * OPENPETE_TRUE_W set. The untextured and wireframe views do not block it:
- * terrain_shade.glsl takes the scene pipelines' NOTEX specialization
- * constant. The verdict is latched on the first call.
- * @return 1 when the GPU cache is blocked, else 0. */
-static int tgpu_env_block(void) {
-    static int v = -1;
-    if (v >= 0) return v;
-    static const char* const keys[] = {
-        "TIERCOLOR", "NOTEX", "FLAT", "TIERONLY", "FARDBG", "SECTORDUMP",
-        "CALDBG", "NEARQ", "VERIFY", "CULLDBG", "NEARDBG", "BINDBG",
-        "LPKEEP", "LPKEEPDBG", "FILL_DILATE", "FILL_FOGSLACK", "FILL_UP",
-        "FILL_THINPX", "GAPFILL_EXCL", "FOGSCALE", "HQSCALE", "NEARZ",
-        "HIDETAIL", "TEXTBL", "PORTAL_CONFORM_DBG", "HPDROP_CENSUS",
-        /* A/B levers whose non-default value changes walk math the shader
-         * mirrors only at the shipped default: */
-        "LP_FARCULL", "LP_ADMIT", "HP_DROP", "LOD_FAITHFUL",
-        "NEARBAND_CONTEST",
-    };
-    v = 0;
-    for (unsigned k = 0; k < sizeof(keys) / sizeof(keys[0]) && !v; k++) {
-        char name[64];
-        snprintf(name, sizeof name, "OPENPETE_TERRAIN_%s", keys[k]);
-        const char* e = op_envrow_get(name);
-        if (e && *e) v = 1;
-    }
-    if (!v) { const char* e = op_envrow_get("OPENPETE_TERRAIN_FOGDPCS");   /* =0: legacy lerp fog */
-              if (e && *e && *e == '0') v = 1; }
-    if (!v) { const char* e = op_envrow_get("OPENPETE_TERRAIN_CULL");      /* non-default cull mask */
-              if (e && *e && atoi(e) != 3) v = 1; }
-    if (!v) { const char* e = op_envrow_get("OPENPETE_PORTAL_GUARD");      /* guard re-feed needs CPU tris */
-              if (e && *e && *e != '0') v = 1; }
-    if (!v) { const char* e = op_envrow_get("OPENPETE_MOBY_TRUESCOPE");    /* terrain.frag mirrors scope ON */
-              if (e && *e && *e == '0') v = 1; }
-    if (!v) { const char* e = op_envrow_get("OPENPETE_TRUE_W");            /* W-mask bisect instrument */
-              if (e && *e) v = 1; }
-    return v;
+ * It is the first k_tn_knobs row whose value is not its default. The verdict is taken again when the registry env epoch changes, so an edit
+ * in the dev overlay turns the cache off or on at the next walk. The
+ * untextured and wireframe views do not block it: terrain_shade.glsl takes
+ * the scene pipelines' NOTEX specialization constant.
+ * @return The variable's name, or NULL when the cache may draw. */
+static const char* tgpu_env_block(void) OP_REQUIRES(sim) {
+    static unsigned seen OP_GUARDED_BY(sim);
+    static const char* var OP_GUARDED_BY(sim);
+    if (!knob_env_epoch_stale(&seen)) return var;
+    var = NULL;
+    for (int k = 0; k < TK_COUNT && !var; k++)
+        if (tn_knob((tn_knob_id)k) != k_tn_knobs[k].def) var = k_tn_knobs[k].env;
+    return var;
 }
 
 /** @brief Packs a material's texture page, depth, blend and textured flag into vertex material word 0.
@@ -16651,9 +16747,7 @@ static void tj_level_refresh(CPUState* cpu, uint32_t sectorPtr, uint32_t n, uint
     if (s_tj.gen && key == s_tj.key) return;
     if (!s_tj.gen) atexit(tj_use_at_exit);
     s_tj.key = key;
-    const char* e = op_envrow_get("OPENPETE_TERRAIN_HIDETAIL");
-    const int hidet = e ? atoi(e) : -1;
-    const tj_lvl L = { sectorPtr, n, lqTable, hqTable, texTblMode, hidet >= 0 ? hidet : 0 };
+    const tj_lvl L = { sectorPtr, n, lqTable, hqTable, texTblMode, tn_knob_i(TK_HIDETAIL) };
     tj_level_build(cpu, &L);
 }
 
@@ -21500,13 +21594,10 @@ static int s_hpc_frame = -2;
 static int s_hpc_done;
 static unsigned long s_hpc[8];
 
-/** @brief Returns the HP drop census frame, latched from OPENPETE_TERRAIN_HPDROP_CENSUS.
+/** @brief Returns the HP drop census frame, OPENPETE_TERRAIN_HPDROP_CENSUS, and stores it in s_hpc_frame.
  * @return The frame, or -1 when the census is off. */
 static int tn_hpc_frame(void) {
-    if (s_hpc_frame == -2) {
-        const char* e = op_envrow_get("OPENPETE_TERRAIN_HPDROP_CENSUS");
-        s_hpc_frame = (e && *e) ? atoi(e) : -1;
-    }
+    s_hpc_frame = tn_knob_i(TK_HPDROP_CENSUS);
     return s_hpc_frame;
 }
 
@@ -21732,17 +21823,11 @@ static void tn_face_classify(const tn_facectx* c, tn_facegate* g) {
  * @param c The face.
  * @return "lpfar" when the face drops, else NULL. */
 static const char* tn_lp_handoff_far_drop(const tn_facectx* c) {
-    static int s_lpkeep = -2, s_lpkeepdbg;
-    if (s_lpkeep == -2) {
-        const char* e = op_envrow_get("OPENPETE_TERRAIN_LPKEEP");
-        s_lpkeep = (e && *e && *e != '0');
-        e = op_envrow_get("OPENPETE_TERRAIN_LPKEEPDBG");   /* = frame to log at */
-        s_lpkeepdbg = (e && *e) ? atoi(e) : 0;
-    }
+    const int lpkeepdbg = tn_knob_i(TK_LPKEEPDBG);   /* the first VBL to log at */
     const tsface_t* F = c->F;
-    if (!s_lpkeep && !(s_gapfill_en && F->gapfill)) return "lpfar";
-    if (!s_lpkeepdbg || openpete_frame < (unsigned)s_lpkeepdbg
-        || openpete_frame >= (unsigned)s_lpkeepdbg + 4u) return NULL;
+    if (!tn_knob_i(TK_LPKEEP) && !(s_gapfill_en && F->gapfill)) return "lpfar";
+    if (!lpkeepdbg || openpete_frame < (unsigned)lpkeepdbg
+        || openpete_frame >= (unsigned)lpkeepdbg + 4u) return NULL;
     const int nc = F->quad ? 4 : 3;
     const int ci[4] = { F->i0, F->i1, F->i2, F->i3 };
     float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
@@ -21821,10 +21906,8 @@ static const char* tn_fill_face_drop(const tn_facectx* c, const tn_facegate* g) 
     const tsface_t* F = c->F;
     if (F->mat.blend) return "fill";
     if (tn_lp_face_farcull(c->G, F, g->cz, F->quad)) return "farcull";
-    static int s_fogslack = -1;
-    if (s_fogslack < 0) { const char* e = op_envrow_get("OPENPETE_TERRAIN_FILL_FOGSLACK"); s_fogslack = (e && *e) ? atoi(e) : 0; }
-    static float s_thin = -1.0f;
-    if (s_thin < 0.0f) { const char* e = op_envrow_get("OPENPETE_TERRAIN_FILL_THINPX"); s_thin = (e && *e) ? (float)atof(e) : 16.0f; }
+    const int fogslack = tn_knob_i(TK_FILL_FOGSLACK);
+    const float thin = (float)tn_knob(TK_FILL_THINPX);
     const int nc = F->quad ? 4 : 3;
     const int ci[4] = { F->i0, F->i1, F->i2, F->i3 };
     int fogged = 1, thinOk = 1;
@@ -21832,12 +21915,12 @@ static const char* tn_fill_face_drop(const tn_facectx* c, const tn_facegate* g) 
     for (int q = 0; q < nc; q++) {
         const lvert* V = &c->sv[ci[q]];
         const int ir0 = c->fogRef - (int)(V->m3 * 4.0);
-        if (ir0 > s_fogslack) return "fill";
+        if (ir0 > fogslack) return "fill";
         fogged &= (ir0 <= 0);
         thinOk &= (V->m3 > 0.0);
         ty0 = fminf(ty0, V->sy); ty1 = fmaxf(ty1, V->sy);
     }
-    if (!fogged && (!thinOk || ty1 - ty0 > s_thin)) return "fill";
+    if (!fogged && (!thinOk || ty1 - ty0 > thin)) return "fill";
     return NULL;
 }
 
@@ -22471,8 +22554,8 @@ static void walk_sector(tn_wctx* W, tn_wcfg* G, int vi) {
             int near = g.near0;
             {   /* OPENPETE_TERRAIN_NEARDBG: census of STRADDLING foreground quads
                  * (a corner behind the camera) by route - near/HQ vs LQ fall-through. */
-                static int s_ndbg = -1; static long s_nd_near, s_nd_excl, s_nd_lq; static int s_nd_n;
-                ENV_FLAG_LATCH(s_ndbg, "OPENPETE_TERRAIN_NEARDBG");
+                const int s_ndbg = tn_knob_i(TK_NEARDBG);
+                static long s_nd_near, s_nd_excl, s_nd_lq; static int s_nd_n;
                 int vis_straddle = straddle && (sv[i0].m3 > 0.0 || sv[i1].m3 > 0.0 ||
                                                 sv[i2].m3 > 0.0 || sv[i3].m3 > 0.0);
                 if (s_ndbg && faceStride == 16 && quad && vis_straddle) {
@@ -22520,13 +22603,8 @@ static void walk_sector(tn_wctx* W, tn_wcfg* G, int vi) {
             const int cullable = g.cullable;
             {   /* OPENPETE_TERRAIN_CULLDBG="frame,x0,y0,x1,y1" (PSX screen rect):
                  * log every back-verdict face whose bbox intersects the rect. */
-                static int s_cdbg = -2; static long s_cd[5];
-                if (s_cdbg == -2) {
-                    const char* e = op_envrow_get("OPENPETE_TERRAIN_CULLDBG");
-                    s_cdbg = (e && sscanf(e, "%ld,%ld,%ld,%ld,%ld",
-                              &s_cd[0], &s_cd[1], &s_cd[2], &s_cd[3], &s_cd[4]) == 5);
-                }
-                if (s_cdbg > 0 && !cfront && openpete_frame >= (unsigned)s_cd[0]
+                long s_cd[5];
+                if (tn_knob_i(TK_CULLDBG) && !cfront && tn_culldbg_rect(s_cd) && openpete_frame >= (unsigned)s_cd[0]
                     && openpete_frame < (unsigned)s_cd[0] + 2u) {
                     float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
                     const int ci[4] = { i0, i1, i2, i3 };
@@ -22643,8 +22721,8 @@ static void walk_sector(tn_wctx* W, tn_wcfg* G, int vi) {
       }  /* pass (LP / HP) */
         {   /* OPENPETE_TERRAIN_BINDBG: calibrate the binning-centre projection
              * against the sector's ACTUAL projected vertex-Z range (one frame). */
-            static int s_bindbg = -1; static unsigned s_bin_f; static int s_bin_lines;
-            ENV_FLAG_LATCH(s_bindbg, "OPENPETE_TERRAIN_BINDBG");
+            const int s_bindbg = tn_knob_i(TK_BINDBG);
+            static unsigned s_bin_f; static int s_bin_lines;
             (void)s_bin_f;
             if (s_bindbg && nvis >= 20 && s_bin_lines < 200) {
                 s_bin_lines++;
@@ -24209,7 +24287,7 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
     memset(s_drain_skip, 0, sizeof(s_drain_skip));
     s_drain_skip_legacy = openpete_native_terrain_drain_legacy();
     s_near_q_agree = s_near_c_only = 0;
-    ENV_FLAG_LATCH(s_sectordump, "OPENPETE_TERRAIN_SECTORDUMP");
+    s_sectordump = tn_knob_i(TK_SECTORDUMP);
     s_sd_n = 0;
     /* Fire the sector dump once, on the target frame (OPENPETE_TERRAIN_VERIFY_FRAME). */
     { static int s_sd_fired = 0; static unsigned s_sd_frame = 0xFFFFFFFFu;
@@ -24217,15 +24295,15 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
                                        s_sd_frame = e ? (unsigned)strtoul(e, NULL, 0) : 0; }
       s_sd_active = (s_sectordump > 0 && !s_sd_fired && openpete_frame >= s_sd_frame);
       if (s_sd_active) s_sd_fired = 1; }
-    ENV_FLAG_LATCH(s_caldbg, "OPENPETE_TERRAIN_CALDBG");
-    if (s_nearq == -2) { const char* e = op_envrow_get("OPENPETE_TERRAIN_NEARQ"); s_nearq = (e && *e && *e != '0') ? 1 : -1; }
+    s_caldbg = tn_knob_i(TK_CALDBG);
+    s_nearq = tn_knob_i(TK_NEARQ) ? 1 : -1;
     s_cal_qn = 0; s_cal_qsum_max = 0; s_cal_qmin_max = 0; s_cal_nqsum_min = 1e18;
     /* The render decision uses face_is_near (gamestate); the deferred QUEUE is read
      * ONLY as a verify oracle / for the NEARQ debug path - never in the shipping
      * feed path, which does not consume the .s's per-frame output. */
     int wantOracle = terrain_game.portal_sky_recent() ||   /* portal guard reads the queue */
                      s_caldbg || s_nearq > 0 ||
-                     terrain_verify_env();
+                     tn_knob_i(TK_VERIFY);
     terrain_dbg_init();
     /* FAITHFUL LOD (OPENPETE_TERRAIN_LOD_FAITHFUL, DEFAULT ON): mirror the .s
      * sector binning - HP list = lodThr > centreZ − radius (HP ends at the LOD
@@ -24242,25 +24320,15 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
      * --no-lod: HP-everywhere IS that mode's intent. NB the bin uses the raw
      * lodThr - under a user-stretched --fog-scale the per-face tests ride the
      * curve and this doesn't; stock is exact. =0 restores admission-only. */
-    if (s_tier_faithful < 0) {
-        const char* e = op_envrow_get("OPENPETE_TERRAIN_LOD_FAITHFUL");
-        s_tier_faithful = (e && *e) ? (*e != '0') : 1;
-    }
+    s_tier_faithful = tn_knob_i(TK_LOD_FAITHFUL);
     /* no-lod override applied per walk (not baked into the latch): the
      * draw-distance toggle can flip openpete_no_lod mid-level. */
     int tier_faithful = s_tier_faithful && !openpete_no_lod;
-    if (s_fogscale < 0.0) {  /* viewZ = m3 (m3 already in SZ3 scale); env-tunable */
-        const char* e = op_envrow_get("OPENPETE_TERRAIN_FOGSCALE");
-        s_fogscale = (e && *e) ? atof(e) : 1.0;
-    }
-    if (s_fogdpcs < 0) {
-        /* DEFAULT ON: the exact decode is per-corner exact at every band. It
-         * pairs with the CLUT-row fog (s_clutfog); without that row fog the
-         * under-fogged lerp partly compensates and the exact decode alone
-         * over-brightens vistas. */
-        const char* e = op_envrow_get("OPENPETE_TERRAIN_FOGDPCS");
-        s_fogdpcs = (e && *e) ? (*e != '0') : 1;
-    }
+    /* DEFAULT ON: the exact decode is per-corner exact at every band. It
+     * pairs with the CLUT-row fog (s_clutfog); without that row fog the
+     * under-fogged lerp partly compensates and the exact decode alone
+     * over-brightens vistas. */
+    s_fogdpcs = tn_knob_i(TK_FOGDPCS);
     /* The whole fog model rides ONE user knob, --fog-scale (fog-distance
      * multiplier k; openpete_fog_scale: explicit --fog-scale wins, else 1
      * under either LOD mode). Internally SZ = s_fogscale·m3 with
@@ -24273,12 +24341,8 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
      * a boot-latched value would keep the handoff at the boot mode's
      * saturation distance after a toggle. OPENPETE_TERRAIN_FOGSCALE
      * force-overrides (debug). */
-    {
-        static int s_fs_env = -1;
-        if (s_fs_env < 0) s_fs_env = op_envrow_get("OPENPETE_TERRAIN_FOGSCALE") ? 1 : 0;
-        if (s_fogdpcs && !s_fs_env)
-            s_fogscale = 4.0 / (double)openpete_fog_scale;
-    }
+    if (tn_knob_i(TK_FOGSCALE)) s_fogscale = tn_env_parse("OPENPETE_TERRAIN_FOGSCALE", TKP_NUM, 1.0);
+    else s_fogscale = s_fogdpcs ? 4.0 / (double)openpete_fog_scale : 1.0;
     if (s_clutfog < 0) {
         const char* e = op_envrow_get("OPENPETE_TERRAIN_CLUTFOG");
         s_clutfog = (e && *e) ? (*e != '0') : 1;
@@ -24312,10 +24376,7 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
      * sector-boundary seam. Original LOD keeps the handoff verbatim - this local
      * equals s_lod_handoff there, so that path stays byte-for-byte unchanged. */
     int lod_handoff = s_lod_handoff && !openpete_no_lod;
-    if (s_nearz < 0.0) {     /* near plane in world/16 view-Z (env-tunable) */
-        const char* e = op_envrow_get("OPENPETE_TERRAIN_NEARZ");
-        s_nearz = (e && *e) ? atof(e) : 1.0;
-    }
+    s_nearz = tn_knob(TK_NEARZ);   /* near plane in world/16 view-Z */
     { static tn_envvbl_t fog_c; s_fogdbg = tn_env_vbl(&fog_c, "OPENPETE_TERRAIN_FOGDBG", 0, 1); }
     /* Far-band identity instrument (fog decode): one-shot full dump of
      * per-sector binning state + per-face corner records (screen xy, m3, raw
@@ -24323,7 +24384,7 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
      * captured .s prims (which self-classify LP/HP by prim code 0x30/0x38 vs
      * 0x34/0x3C). Use with OPENPETE_TERRAIN_VERIFY (no feed) so the single
      * build is the canonical verify one. */
-    if (s_fardbg < 0) { const char* e = op_envrow_get("OPENPETE_TERRAIN_FARDBG"); s_fardbg = (e && *e) ? atoi(e) : 0; }
+    s_fardbg = tn_knob_i(TK_FARDBG);
     /* value > 1 = fire at that openpete_frame (feed mode, pairs with a
      * --screenshot-on-frame of the same number); 1 = first build (verify mode) */
     if (s_fardbg_budget < 0) { const char* e = op_envrow_get("OPENPETE_TERRAIN_FARDBG_N");
@@ -24450,8 +24511,7 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
     tsc_tile_content_gens(cpu, lqTable, hqTable, tenv_rd(cpu, game_layout.env.tex_count));
     tface_differ_refresh(cpu, hqTable, tenv_rd(cpu, game_layout.env.tex_count));
     /* OPENPETE_TERRAIN_TEXTBL: 0=auto(near->HQ,far->LQ) 1=force LQ 2=force HQ (debug) */
-    static tn_envvbl_t textbl_c;
-    int texTblMode = tn_env_vbl(&textbl_c, "OPENPETE_TERRAIN_TEXTBL", 0, 0);
+    int texTblMode = tn_knob_i(TK_TEXTBL);
     if (s_nearhq < 0) {      /* near/HQ subdivide pass enable (Route 2, default ON) */
         const char* e = op_envrow_get("OPENPETE_TERRAIN_NEARHQ");
         s_nearhq = (e && *e) ? (*e != '0') : 1;
@@ -24550,11 +24610,11 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
     G.hqTable = hqTable;
     G.visidx = visidx; G.nvis = nvis;
     G.SC = s_pre_SC; G.secptr = s_pre_sec;
-    {   static tn_envvbl_t hole_c, fc_c, adm_c, hpd_c;
+    {   static tn_envvbl_t hole_c;
         G.holefill   = tn_env_vbl(&hole_c, "OPENPETE_TERRAIN_HOLEFILL", 1, 1);
-        G.lp_farcull = tn_env_vbl(&fc_c,  "OPENPETE_TERRAIN_LP_FARCULL", 1, 1);
-        G.lp_admit   = tn_env_vbl(&adm_c, "OPENPETE_TERRAIN_LP_ADMIT", 1, 1);
-        G.hp_drop    = tn_env_vbl(&hpd_c, "OPENPETE_TERRAIN_HP_DROP", 1, 1);
+        G.lp_farcull = tn_knob_i(TK_LP_FARCULL);
+        G.lp_admit   = tn_knob_i(TK_LP_ADMIT);
+        G.hp_drop    = tn_knob_i(TK_HP_DROP);
     }
     G.verd = s_pre_verd;
     G.own  = s_tgpu_own;
@@ -24562,8 +24622,8 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
      * When ON, unclaimed sectors skip the CPU face walk and render from
      * their retained GPU chunks; terrain.vert mirrors every per-face
      * verdict. Whole-walk fallback triggers: renderer-side conditions
-     * (openpete_native_tercache_usable), any debug env whose semantics live
-     * in the CPU walk, the fill-tag inspector (every face must project to be
+     * (openpete_native_tercache_usable), a variable whose value the cache
+     * cannot draw (tgpu_env_block), the fill-tag inspector (every face must project to be
      * pickable), and non-default texture-table modes. Portal recency claims
      * per-SECTOR (the outline broad-phase below), not the whole walk. */
     /* One canonical tick can invoke this hook SEVERAL times, appending to
@@ -24743,15 +24803,14 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
         s_pre_sec[vi] = s;
         if (!s) continue;
         /* Tier-1 sector decode cache: static level data unpacked once. */
-        static int s_hidet = -2;
-        if (s_hidet == -2) { const char* e = op_envrow_get("OPENPETE_TERRAIN_HIDETAIL"); s_hidet = e ? atoi(e) : -1; }
+        const int hidet = tn_knob_i(TK_HIDETAIL);
         static int gid_ = -1;
         ter_prof_open(&gid_, "ter.tsc_get");
         tscache_t* SC = tsc_get(cpu, s, lqTable, hqTable, texTblMode,
-                                s_hidet >= 0 ? s_hidet : 0,
+                                hidet,
                                 sectorPtr, sectorCnt);
         tsc_refresh_anim(cpu, SC, lqTable, hqTable, texTblMode,
-                         s_hidet >= 0 ? s_hidet : 0);
+                         hidet);
         ter_prof_close();   /* ter.tsc_get */
 
         /* Sector occlusion cull - the extended-LOD win. A sector whose entire
@@ -25313,8 +25372,6 @@ static int s_pplane_slot[6];
 
 /* Conform one built tri against the active portal skies. Returns 1 and fills
  * ovz[3] (world/16 scale, the ttri unit) when the face is sky-covered. */
-static int s_pconform_dbg = -1;   /* OPENPETE_TERRAIN_PORTAL_CONFORM_DBG=x,y probe pixel */
-static float s_pcdbg_x, s_pcdbg_y;
 /* ---- portal inner-rim detection -------------------------------------------
  * Some arches carry a thin band of terrain lying IN the portal's opening plane.
  * It is coincident with the destination-sky preview, so no depth ordering can
@@ -26235,11 +26292,9 @@ static void tn_tridump(void) {
  * @return The key + 0.5 (emits and contests), -(corner mean + 0.5)
  *     (near-band contest-only), or 0. */
 static float tn_tri_koff(const ttri* t, int blend) {
-    static int s_nbc = -1;   /* OPENPETE_TERRAIN_NEARBAND_CONTEST=0 disables the near-band contest-only keys (A/B) */
     if (!s_otbias_on || t->fill || !openpete_native_key_resolve_on()) return 0.0f;
-    if (s_nbc < 0) { const char* e = op_envrow_get("OPENPETE_TERRAIN_NEARBAND_CONTEST");
-        s_nbc = (e && *e) ? (*e != '0') : 1; }
-    if (blend || (t->nearband && !s_nbc)) return 0.0f;
+    /* OPENPETE_TERRAIN_NEARBAND_CONTEST=0 disables the near-band contest-only keys (A/B) */
+    if (blend || (t->nearband && !tn_knob_i(TK_NEARBAND_CONTEST))) return 0.0f;
     const double mean = (t->otkey > 0.0f) ? (double)t->otkey
                       : (t->vz[0] + t->vz[1] + t->vz[2]) * 16.0 / 3.0;
     if (t->nearband && !game_layout.terrain.nearband_ot_keys)
@@ -26267,18 +26322,13 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
     OP_PROF_SCOPE("ter.feed");
     openpete_native_scene_mark_terrain_feed();
     {
-        static tn_envvbl_t nt_c, tc_c, to_c, ob_c;
-        s_notex     = tn_env_vbl(&nt_c, "OPENPETE_TERRAIN_NOTEX", 0, 1);
-        s_tiercolor = tn_env_vbl(&tc_c, "OPENPETE_TERRAIN_TIERCOLOR", 0, 1);
-        s_tieronly  = tn_env_vbl(&to_c, "OPENPETE_TERRAIN_TIERONLY", 0, 0);
+        static tn_envvbl_t ob_c;
+        s_notex     = tn_knob_i(TK_NOTEX);
+        s_tiercolor = tn_knob_i(TK_TIERCOLOR);
+        s_tieronly  = tn_knob_i(TK_TIERONLY);
         s_otbias_on = tn_env_vbl(&ob_c, "OPENPETE_TERRAIN_OT_BIAS", 1, 1);
     }
     if (s_pconform < 0) { const char* e = op_envrow_get("OPENPETE_TERRAIN_PORTAL_CONFORM"); s_pconform = (e && *e) ? (*e != '0') : 1; }
-    if (s_pconform_dbg < 0) {
-        const char* e = op_envrow_get("OPENPETE_TERRAIN_PORTAL_CONFORM_DBG");
-        s_pconform_dbg = 0;
-        if (e && *e && sscanf(e, "%f,%f", &s_pcdbg_x, &s_pcdbg_y) == 2) s_pconform_dbg = 1;
-    }
     /* Active portal-sky opening planes, derived against THIS present's camera
      * bracket (canonical or sub-tick interpolated) so plane and verts agree. */
     s_pplane_n = s_pconform ? terrain_game.portal_sky_planes(cpu, &s_view, s_pplane, 6) : 0;
@@ -26302,7 +26352,7 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
     }
     rim_frames_derive(cpu);
     rim_sector_cands();
-    if (s_pconform_dbg > 0 && s_pplane_n > 0) {
+    if (s_pplane_n > 0 && tn_knob_i(TK_PORTAL_CONFORM_DBG)) {
         static int lines = 0;
         if (lines < 24) {
             lines++;
@@ -26485,11 +26535,10 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
           }
         }
       } }
-    static float s_fill_dilate = -1.0f;  /* OPENPETE_TERRAIN_FILL_DILATE px (0 disables) */
-    if (s_fill_dilate < 0.0f) {
-        const char* e = op_envrow_get("OPENPETE_TERRAIN_FILL_DILATE");
-        s_fill_dilate = (e && *e) ? (float)atof(e) : 0.0f;  /* quantize/grow OFF by default (they cause silhouette ghosting/spikes + sub-tick crawl; envs re-enable for experiments) */
-    }
+    /* px. 0, the default, neither quantizes nor grows a fill: both cause
+     * silhouette ghosting and spikes, and crawl on sub-tick presents. */
+    const float fill_dilate = (float)tn_knob(TK_FILL_DILATE);
+    const float fill_up = (float)tn_knob(TK_FILL_UP);   /* px grown upward */
     /* Level push (idempotent after the build's), then the member of every
      * terrain class the retained bake stamped, for this present, on this
      * thread, after the frame reset: the retained passes read the
@@ -26585,7 +26634,7 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
          * slivers). Stencil==0 confines the growth to genuine holes. */
         float dsx[3], dsy[3];
         for (int k = 0; k < 3; k++) { dsx[k] = t->sx[k]; dsy[k] = t->sy[k]; }
-        if (t->fill && s_fill_dilate > 0.0f) {
+        if (t->fill && fill_dilate > 0.0f) {
             /* FILL coords are floor-QUANTIZED to mirror the PSX's truncating
              * GTE (pixbox forensics f2730: the same LP quads sit +0.2..+1.0px
              * below the PSX integer coords with per-row VARIANCE - at the
@@ -26601,8 +26650,6 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
              * additionally growing UP pushed the fill's fully-fogged LP-only
              * strips ABOVE the terrain silhouette into the sky (a dark fringe
              * on the peace-keepers cliff line at tick 4888). */
-            static float s_fill_up = -1.0f;   /* OPENPETE_TERRAIN_FILL_UP: upward growth px */
-            if (s_fill_up < 0.0f) { const char* e = op_envrow_get("OPENPETE_TERRAIN_FILL_UP"); s_fill_up = (e && *e) ? (float)atof(e) : 0.7f; }
             /* CONTINUOUS growth (the DEFAULT, not a floor()-quantize):
              * floor() snapped the fill verts to the pixel
              * grid EVERY PRESENT, so under the sub-tick spine the fill fringe
@@ -26618,11 +26665,11 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
             float cx = (dsx[0]+dsx[1]+dsx[2]) / 3.0f, cy = (dsy[0]+dsy[1]+dsy[2]) / 3.0f;
             for (int k = 0; k < 3; k++) {
                 if (s_fill_quant) {
-                    dsx[k] = floorf(dsx[k]) + (dsx[k] > cx ? s_fill_dilate : -s_fill_dilate);
-                    dsy[k] = floorf(dsy[k]) + (dsy[k] > cy ? s_fill_dilate : -s_fill_up);
+                    dsx[k] = floorf(dsx[k]) + (dsx[k] > cx ? fill_dilate : -fill_dilate);
+                    dsy[k] = floorf(dsy[k]) + (dsy[k] > cy ? fill_dilate : -fill_up);
                 } else {
-                    dsx[k] += (dsx[k] > cx ? s_fill_dilate : -s_fill_dilate);
-                    dsy[k] += -0.55f + (dsy[k] > cy ? s_fill_dilate : -s_fill_up);
+                    dsx[k] += (dsx[k] > cx ? fill_dilate : -fill_dilate);
+                    dsy[k] += -0.55f + (dsy[k] > cy ? fill_dilate : -fill_up);
                 }
             }
         }
@@ -26726,9 +26773,7 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
              * ~+12k strong-diff px - the mask/drain model is incomplete
              * (open question: PsyCross FBO stencil attachment + drain-vs-
              * DrawOTag split order). */
-            static int gen = -1;
-            ENV_FLAG_LATCH(gen, "OPENPETE_PORTAL_GUARD");
-            if (gen && t->guard && tri.blend == 0 && terrain_game.portal_sky_recent())
+            if (tn_knob_i(TK_PORTAL_GUARD) && t->guard && tri.blend == 0 && terrain_game.portal_sky_recent())
                 openpete_native_scene_add_tri(&tri, OPENPETE_SCENE_PORTAL_GUARD, 0);
         }
         openpete_native_scene_set_key_cells(NULL, NULL);
@@ -27087,13 +27132,6 @@ static void terrain_compare(void) {
 }
 
 /* ---- gating --------------------------------------------------------------- */
-/** @brief Returns whether OPENPETE_TERRAIN_VERIFY is set, latched on first use.
- * @return Nonzero when the verify dumps are enabled. */
-static int terrain_verify_enabled(void) {
-    static int v = -1;
-    ENV_FLAG_LATCH(v, "OPENPETE_TERRAIN_VERIFY");
-    return v;
-}
 /** @brief Returns the VBL from which the verify path runs, from OPENPETE_TERRAIN_VERIFY_FRAME.
  *
  * Read on the first call (0 when unset) and cached.
@@ -27211,7 +27249,7 @@ static void terrain_native_build_feed_or_defer(CPUState* cpu, int32_t occGroup) 
 static int on_world_draw_terrain(CPUState* cpu, uint32_t addr) {
     OP_ROLE_ASSERT(sim);
     (void)addr;
-    int verify = terrain_verify_enabled();
+    int verify = tn_knob_i(TK_VERIFY);
     int feed   = openpete_native_scene_enabled();
     if (!verify && !feed && !render_paths_active()) return 0;  /* inert: normal dispatch */
     static int s_in = 0; if (s_in) return 0; s_in = 1;

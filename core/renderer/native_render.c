@@ -2494,20 +2494,20 @@ static void scene_abr0_alpha(scene_tri_t *s) {
         s->v[k].rgba = (s->v[k].rgba & 0x00FFFFFFu) | (0x80u << 24);
 }
 
-/** @brief The OPENPETE_TRUE_W mask, read once: which categories keep their stated perspective W.
+/* The OPENPETE_TRUE_W mask; documented at the declaration.
  *
- * OPENPETE_TRUE_W is a kill switch and bisect mask for openpete_scene_vert.pvz:
+ * It is a kill switch and bisect mask for openpete_scene_vert.pvz:
  * 0 replaces every feeder's value with the vertex's ordering view-Z (W from
  * the ordering depth); a bitmask keeps it for selected categories only (1 =
  * PLAYER, 2 = ACTOR/HUD3D mobys, 4 = WORLD terrain), which attributes a
  * divergence to one feeder without a rebuild. The parse is masked to 0..7 so
- * the latch holds; 7, the default, keeps every category.
- * @return The mask. */
-static int scene_true_w_mask(void) {
-    static int s_tw = -1;
-    if (s_tw < 0) { const char* e = op_envrow_get("OPENPETE_TRUE_W");
-                    s_tw = (e && *e) ? ((int)strtol(e, NULL, 0) & 7) : 7; }
-    return s_tw;
+ * the latch holds. */
+int openpete_native_true_w_mask(void) {
+    static _Atomic(int) s_tw = -1;   /* thread-roles: latched once to one value; any feeding thread reads it */
+    int tw = s_tw;
+    if (tw < 0) { const char* e = op_envrow_get("OPENPETE_TRUE_W");
+                  s_tw = tw = (e && *e) ? ((int)strtol(e, NULL, 0) & 7) : 7; }
+    return tw;
 }
 
 /** @brief Fill one stored scene triangle from a feeder triangle and the routing state, without counting it.
@@ -2600,7 +2600,7 @@ static void scene_tri_fill(scene_tri_t* d, const openpete_scene_tri* tri, int ca
         (*pvz_missing)++;
         d->v[k].pvz = d->v[k].z;
     }
-    const int tw = scene_true_w_mask();
+    const int tw = openpete_native_true_w_mask();
     if (tw != 7) {
         int bit = (category == OPENPETE_SCENE_PLAYER) ? 1
                 : (category == OPENPETE_SCENE_ACTOR ||
@@ -2653,7 +2653,7 @@ void openpete_native_scene_add_tri_grouped(const openpete_scene_tri *tri, int ca
 int openpete_native_scene_reserve(int n) OP_REQUIRES_SHARED(sim) {
     if (n < 0 || (s_scene_n + n > (int)s_scene_v.cap && !scene_room(s_scene_n + n))) return -1;
     (void)tag_tint_on();
-    (void)scene_true_w_mask();
+    (void)openpete_native_true_w_mask();
     return s_scene_n;
 }
 
@@ -22061,16 +22061,18 @@ int openpete_native_get_texture_filter(void) {
  * texture-mapping. */
 static int s_moby_truescope = 1;   /* the value the drawn pipelines carry (they start at 1) */
 
+int openpete_native_truescope_env(void) {
+    const char* e = op_envrow_get("OPENPETE_MOBY_TRUESCOPE");
+    return (e && *e) ? (*e != '0') : 1;
+}
+
 /** @brief Return the MOBY_TRUESCOPE value OPENPETE_MOBY_TRUESCOPE asks for; the knob is re-read when the registry env epoch changes.
  *
  * @return 1 to scope (unset or nonzero), 0 for og's painter. */
 static int truescope_wanted(void) {
     static int want = 1;
     static unsigned seen = 0;
-    if (knob_env_epoch_stale(&seen)) {
-        const char* e = op_envrow_get("OPENPETE_MOBY_TRUESCOPE");
-        want = (e && *e) ? (*e != '0') : 1;
-    }
+    if (knob_env_epoch_stale(&seen)) want = openpete_native_truescope_env();
     return want;
 }
 

@@ -911,6 +911,15 @@ void openpete_native_set_texture_filter(int bilinear);
  * later present (rhi_tex_filter).
  * @return 1 for bilinear (any filter OPENPETE_TEXFILTER names included), 0 for nearest. */
 int  openpete_native_get_texture_filter(void);
+/** @brief Read OPENPETE_MOBY_TRUESCOPE: whether moby ordering keys yield to true depth.
+ *
+ * Reads the variable at each call and keeps nothing, so any thread may call
+ * it.
+ * @return 1 when unset or nonzero, 0 for the original's painter order. */
+int  openpete_native_truescope_env(void);
+/** @brief Return the OPENPETE_TRUE_W mask, read once: which categories keep their stated perspective W.
+ * @return A bitmask, 1 player, 2 mobys, 4 terrain; 7, every category, by default. */
+int  openpete_native_true_w_mask(void);
 
 /** @brief Queue the untextured lighting view on or off.
  *
