@@ -729,7 +729,7 @@ def open_plan(out, cand, ref):
 
 def run(a):
     """The whole check; the exit code."""
-    t0 = time.time()
+    t0 = time.monotonic()
     cfg = preflight._fleet_hosts().get(HOST)
     if not cfg or cfg.get("transport") != "ssh":
         raise Skip("%s is not in fleet-hosts.toml" % HOST)
@@ -775,7 +775,7 @@ def run(a):
     if (after["profile"], after["platform"]) != (info["profile"], info["platform"]):
         print("NOTE: the power profile went from %s to %s during the run; this tool does not "
               "set it" % (info["profile"], after["profile"]))
-    print("wall time %.1f min" % ((time.time() - t0) / 60))
+    print("wall time %.1f min" % ((time.monotonic() - t0) / 60))
     return judge(out)
 
 

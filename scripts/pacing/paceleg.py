@@ -50,7 +50,7 @@ def run_leg(exe, disc, name, flags, seconds, out_dir, headless, extra,
     if headless:
         cmd.append("--headless")
         env_knobs["OPENPETE_FORCE_PACING"] = "1"  # headless is unpaced otherwise
-    t0 = time.time()
+    t0 = time.monotonic()
     r = subprocess.run(cmd, capture_output=True, text=True,
                        env=child_env(env_knobs),
                        timeout=seconds * 4 + 300)
@@ -59,5 +59,5 @@ def run_leg(exe, disc, name, flags, seconds, out_dir, headless, extra,
         tail = (r.stderr or r.stdout or "")[-400:]
         print(f"  {name}: FAILED (rc={r.returncode}) {tail}", file=sys.stderr)
         return None
-    print(f"  {name}: {time.time()-t0:.0f}s wall, {log.stat().st_size//1024} KiB")
+    print(f"  {name}: {time.monotonic()-t0:.0f}s wall, {log.stat().st_size//1024} KiB")
     return log

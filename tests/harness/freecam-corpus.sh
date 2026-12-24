@@ -151,7 +151,7 @@ run_leg() {  # slug frame_limit leg flag target lodmode level pose launch row-li
   # independent of any openpete.toml in the capturing machine's home.
   local png="${slug}__${tag}${leg}__${target}-vk.png"
   pg_census_clear "$OUTDIR" "$png"
-  local t_start="${EPOCHREALTIME:-$(date +%s.%N)}"
+  local t_start; t_start="$(op_mono_now)"
   local -a cmd=(env "${leg_env[@]}" "${ROW_ENV[@]}" timeout -k 10 "$LEG_TIMEOUT" "$BIN" --headless --no-config --disc "$DISC" --disc-cache 0 --renderer vk
     --mute 1 --aspect "$CAP_ASPECT" --lod "$lod" "${PG_RUN_ARGS[@]}"
     "${PG_SKIP_ARGS[@]}" --freecam-pose "$pose"

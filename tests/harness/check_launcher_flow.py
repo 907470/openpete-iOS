@@ -637,8 +637,8 @@ def case_lock(a):
     t = threading.Thread(target=first)
     t.start()
     tmp = os.path.join(d, "data", "openpete", "library")
-    deadline = time.time() + 60
-    while time.time() < deadline and not glob.glob(os.path.join(tmp, "ingest-tmp-*", "disc.bin")):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and not glob.glob(os.path.join(tmp, "ingest-tmp-*", "disc.bin")):
         time.sleep(0.05)
     copying = bool(glob.glob(os.path.join(tmp, "ingest-tmp-*", "disc.bin")))
     rc2, log2 = cl.launch(a.binary, d, "second", ["--launcher-window", "1280x800"],
@@ -1746,8 +1746,8 @@ def case_quit_east_once(a):
 def launcher_pid(d, timeout=60.0):
     """The pid of the openpete process whose sandbox root is the case's (cl.root_env), or None."""
     want = ("OPENPETE_SANDBOX=" + os.path.abspath(d)).encode()
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         for pid in os.listdir("/proc"):
             if not pid.isdigit():
                 continue
@@ -1777,8 +1777,8 @@ def case_quit_page_sigterm(a):
     log = os.path.join(d, "run.log")
     # Idle is the page after its launch-time job: the entry's box picture renders first, and a terrain pipeline
     # creation in flight is not interruptible, so a SIGTERM during it measures the compile, not the page.
-    deadline, idle = time.time() + 120, False
-    while time.time() < deadline and t.is_alive():
+    deadline, idle = time.monotonic() + 120, False
+    while time.monotonic() < deadline and t.is_alive():
         text = open(log, errors="replace").read() if os.path.isfile(log) else ""
         if "stamp list_shown" in text and "launcher assets of spyro-1 ready (launch-time)" in text:
             idle = True
@@ -2390,8 +2390,8 @@ def case_exit_close(a):
                                                                        timeout=600)))
             t.start()
             path, sent = os.path.join(d, tag + ".log"), False
-            deadline = time.time() + 300
-            while t.is_alive() and not sent and time.time() < deadline:
+            deadline = time.monotonic() + 300
+            while t.is_alive() and not sent and time.monotonic() < deadline:
                 time.sleep(0.2)
                 try:
                     with open(path, errors="replace") as f:

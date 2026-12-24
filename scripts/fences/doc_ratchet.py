@@ -515,7 +515,7 @@ def score_entry(task):
     ci = lib.libclang()
     L = ci.conf.lib
     K = ci.CursorKind
-    t0 = time.time()
+    t0 = time.monotonic()
     os.chdir(cwd)
     tu = ci.Index.create().parse(src_abs, flags + DOC_FLAGS)
 
@@ -593,7 +593,7 @@ def score_entry(task):
                                  wdoc_by_file))
     return dict(tu=tu_rel, errors=errors, wdoc=wdoc, defs=defs,
                 hdecls={k: sorted(v) for k, v in hdecls.items()},
-                seconds=time.time() - t0)
+                seconds=time.monotonic() - t0)
 
 
 def classify(ci, ctx, c, f, group, source, attached_starts, wdoc_by_file):
@@ -1104,7 +1104,7 @@ def candidate_headers(root, paths):
 
 
 def mode_hook(root):
-    t0 = time.time()
+    t0 = time.monotonic()
     lib.refuse_temporary_index()
     changes, base = lib.staged_changes(root)
     scope = lib.scope_changes(changes, FENCE.in_scope)
@@ -1235,7 +1235,7 @@ def mode_hook(root):
         "controls; baseline source: %s; %d accepted rows; %.1f s" % (
             corpus.scored, "full corpus" if full else "staged TUs",
             corpus.definitions, len(acted), controls, source_name,
-            sum(1 for v in new_rows.values() if v[1]), time.time() - t0))
+            sum(1 for v in new_rows.values() if v[1]), time.monotonic() - t0))
     lib.print_bins({k: v for k, v in bins.items()
                     if k in ("RETIRED", "FORM", "ACCEPTED", "WDOC", "DIRTY",
                              "DIRTY-HEADER")}, quiet=("RETIRED", "FORM"))
@@ -1349,7 +1349,7 @@ def list_population(root, corpus, before, bins, dirty_keys, nhi):
 
 
 def mode_check(root, argv):
-    t0 = time.time()
+    t0 = time.monotonic()
     ctest, listing = "--ctest" in argv, "--list" in argv
     entries, version, controls, corpus, present, dirty, stale, unconfigured = \
         corpus_inputs(root, ctest)
@@ -1377,7 +1377,7 @@ def mode_check(root, argv):
         "accepted rows %d; %.1f s" % (
             len(clean_tus), len(entries), corpus.definitions, meets, controls,
             row_counts(before), macro, filtered,
-            sum(1 for v in before.values() if v[1]), time.time() - t0))
+            sum(1 for v in before.values() if v[1]), time.monotonic() - t0))
     lib.report_unconfigured(FENCE, unconfigured, held)
     if listing:
         list_population(root, corpus, before, bins, dirty_keys, nhi)

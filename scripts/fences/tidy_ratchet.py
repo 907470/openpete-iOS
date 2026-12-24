@@ -289,7 +289,7 @@ def load_corpus(root, db_path, jobs):
     c.config = FENCE.config
     tool, c.version = find_tool()
     c.cfg_hash = config_hash(root)
-    t0 = time.time()
+    t0 = time.monotonic()
     c.entries = db_entries(root, db_path, tool, os.path.join(root, CONFIG))
     if not c.entries:
         raise Refusal("VACUOUS: the database holds no in-scope entry")
@@ -297,7 +297,7 @@ def load_corpus(root, db_path, jobs):
     c.shared = len(c.entries) - len(todo)
     if todo:
         wr.dep_pass(todo, jobs)
-    c.t_dep = time.time() - t0
+    c.t_dep = time.monotonic() - t0
     c.missing = sorted({d for e in c.entries for d in e.missing})
     c.dep_errors = [e for e in c.entries if e.dep_error]
     c.hasher = wr.Hasher(root)
@@ -346,12 +346,12 @@ def split_altered(c, altered, staged_abs, cap, shash):
 
 def measure_corpus(c, root, jobs, ids=None):
     """Measure every entry (those in ids, when given), then the rows."""
-    t0 = time.time()
+    t0 = time.monotonic()
     todo = [e for e in c.entries if ids is None or e.id in ids]
     c.results, c.compiled, c.hits = wr.measure_all(
         todo, c.cache_dir, cache_version(c), script_hash(),
         c.hasher, jobs, measure_fn=measure)
-    c.t_measure = time.time() - t0
+    c.t_measure = time.monotonic() - t0
     c.after, c.contrib, c.locs, c.errors, c.ndiag = rows_of(todo, c.results, root)
 
 
@@ -482,7 +482,7 @@ def mode_hook(root):
                                path, [n for a, b in ranges for n in range(a, b + 1)])
     if nol:
         raise Refusal("NOLINT escapes:\n    " + "\n    ".join(nol))
-    t0 = time.time()
+    t0 = time.monotonic()
     jobs = lib.jobs("OPENPETE_TIDY_JOBS", max(1, (os.cpu_count() or 4) // 4))
     db_path = lib.linux_db(root, FENCE)
     c, note = ready_corpus(root, db_path, jobs, True)
@@ -554,17 +554,17 @@ def mode_hook(root):
     if c.compiled + c.hits == 0 and altered:
         raise Refusal("VACUOUS: zero entries measured")
     if not altered and deferred:
-        say("tidy-ratchet: DEFERRED (%.1f s): no entry measured" % (time.time() - t0))
+        say("tidy-ratchet: DEFERRED (%.1f s): no entry measured" % (time.monotonic() - t0))
         return 0
     if rc:
-        say("tidy-ratchet: REFUSED (%.1f s)" % (time.time() - t0))
+        say("tidy-ratchet: REFUSED (%.1f s)" % (time.monotonic() - t0))
         return 1
     # Unchanged rows keep the source file as it is: a staged tighten or
     # baseline file keeps its written-by line, so the next hook still reads it.
     if rows != before_all:
         lib.write_staged(root, TSV, render_tsv(c, rows, "hook", head_sha(root)),
                          staged_text)
-    say("tidy-ratchet: PASS (%.1f s)" % (time.time() - t0))
+    say("tidy-ratchet: PASS (%.1f s)" % (time.monotonic() - t0))
     return 0
 
 

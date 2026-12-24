@@ -1307,6 +1307,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME sandbox_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_sandbox_guard.py)
     set_tests_properties(sandbox_guard_selftest PROPERTIES LABELS "fence")
+    # The harnesses' durations under a wall clock that steps back: a leg's
+    # recorded seconds, the elapsed-time helper and a crashed leg's core file.
+    # Stand-in clock and files; no game runs.
+    add_test(NAME mono_clock_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/tests/test_mono_clock.py)
     # The knob read-path fence: no registered OPENPETE_* variable is read
     # both by getenv (or a wrapper of it) and by openpete_config_env (or a
     # wrapper of it), so a config file [env] value has one source of truth.

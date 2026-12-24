@@ -524,7 +524,7 @@ def run_suite(cm, name, spec, depth, fault):
     kinds = Counter()
     marks = Counter()
     failures = []
-    t0 = time.time()
+    t0 = time.monotonic()
     for d in range(depth):
         nxt = []
         for py, c, truth, path in frontier:
@@ -572,7 +572,7 @@ def run_suite(cm, name, spec, depth, fault):
         if len(failures) > 20 or not frontier:
             break
     stats["states"] = len(seen)
-    stats["seconds"] = round(time.time() - t0, 1)
+    stats["seconds"] = round(time.monotonic() - t0, 1)
     return stats, statuses, kinds, marks, failures
 
 

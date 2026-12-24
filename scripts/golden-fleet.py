@@ -4069,18 +4069,18 @@ class Coordinator:
             if hs.host.local:
                 self.skew[hs.name] = 0.0
                 continue
-            t0 = time.time()
+            t0, m0 = time.time(), time.monotonic()
             try:
                 cp = hs.host.run_script("date +%s.%N", timeout=30, retry=False)
                 remote = float(cp.stdout.strip())
             except (FleetError, ValueError):
                 print(f"[fleet] {hs.name}: clock skew not measured")
                 continue
-            t1 = time.time()
-            self.skew[hs.name] = remote - (t0 + t1) / 2
-            self.log_stream(f"# skew {hs.name} {self.skew[hs.name]:+.3f} bound {(t1 - t0) / 2:.3f}")
+            half = (time.monotonic() - m0) / 2
+            self.skew[hs.name] = remote - (t0 + half)
+            self.log_stream(f"# skew {hs.name} {self.skew[hs.name]:+.3f} bound {half:.3f}")
             print(f"[fleet] {hs.name}: clock {self.skew[hs.name]:+.3f} s from this machine "
-                  f"(+-{(t1 - t0) / 2:.3f} s)")
+                  f"(+-{half:.3f} s)")
 
     def take_stream(self, att, data):
         """Take an attempt's new stream bytes: complete lines are recorded, logged and queued for pulls."""
