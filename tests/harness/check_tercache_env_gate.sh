@@ -6,19 +6,29 @@
 # whose value the cache cannot draw, each with its default. One set to its
 # default must leave the cache on and the picture as it is without the
 # variable; one set to anything else must turn the cache off for the walk.
+# With a texture filter chosen, which walked ground does not carry, the log
+# then names the reason, once (tgpu_walk_note).
 #
 # Table check, no run: the variables of the code's table and of ROWS below are
 # the same set; the default spelling here is the one the dev overlay shows
 # (core/config/knob_registry.c), and the table re-reads a variable during a
 # run exactly when its registry row is live.
 #
-# Runs, one pose at one pinned VBL, the cache forced on under software vk:
+# Runs, one pose at one pinned VBL, the cache forced on under software vk,
+# --texture-filter bilinear:
 #   plain      no variable
 #   defaults   every variable that has a default, set to it, all at once
 #   other      LP_ADMIT=0
-# Pass: defaults equals plain at every pixel. Engagement, from the last
+#   switched   LP_ADMIT=0 in the attract demo, the filter off at the start,
+#              on at VBL 100, off at 160, on at 220
+# Pass: defaults equals plain at every pixel; the log names no reason in plain
+# and defaults, LP_ADMIT=0 once in other, and once after each switch that
+# turned the filter on in switched. Engagement, from the last
 # [tgpu-cen] and [nearcen] lines: plain and defaults drew retained sectors;
 # other drew none and drew terrain on the host.
+#
+# --reasons runs the other reasons instead: the cache switched off, a software
+# renderer, and a variable the native renderer reads, one short run each.
 #
 # --each runs every variable by itself, at its default and at its other value,
 # with the same criteria (two runs a variable, over an hour in all).
@@ -26,7 +36,7 @@
 # build, and fails when the two pictures differ.
 #
 # Usage: tests/harness/check_tercache_env_gate.sh [--game spyro-1] [--out DIR]
-#            [--each [--only SUBSTR] [--ref-bin BIN]]
+#            [--reasons | --each [--only SUBSTR] [--ref-bin BIN]]
 # Exit: 0 pass, 1 failures, 64 skip (no binary, disc or PIL, or another game).
 set -uo pipefail
 
@@ -34,11 +44,12 @@ cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
-OUT="" EACH=0 ONLY="" REF="" ARGS=()
+OUT="" EACH=0 REASONS=0 ONLY="" REF="" ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --each) EACH=1; shift ;;
+        --reasons) REASONS=1; shift ;;
         --only) ONLY="$2"; shift 2 ;;
         --ref-bin) REF="$2"; shift 2 ;;
         *) ARGS+=("$1"); shift ;;
@@ -125,6 +136,7 @@ fail=0
 VBL=1900
 
 # leg <tag> [env...]: one capture at $WORK/<tag>-vk.png, the log beside it.
+# short <tag> <filter> <flags> [env...]: 300 VBLs of the attract demo.
 leg() {
     local tag="$1"; shift
     local -a PG_CAPTURE_ENV=(OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TERRAIN_GPU_CENSUS=1
@@ -132,10 +144,35 @@ leg() {
     local PG_CAPTURE_TIMEOUT=900
     pg_capture "$WORK/$tag.log" "$WORK/$tag-vk.png" -- \
         --mute 1 --vibration 0 --no-card --renderer vk --lod original --aspect 4:3 \
+        --texture-filter bilinear \
         --skip-to-level "$LEVEL" --freecam-pose "$POSE" --screenshot-native-only \
         --screenshot-on-frame "$VBL" --screenshot-output "$WORK/$tag.png" \
         --frame-limit $((VBL + 20)) ||
         { echo "[env-gate] FAIL: $tag: run failed (log $WORK/$tag.log)"; fail=1; return 1; }
+}
+
+short() {
+    local tag="$1" filter="$2" flags="$3"; shift 3
+    local -a PG_CAPTURE_ENV=(OPENPETE_TERRAIN_NEARCEN=1 "$@")
+    local PG_CAPTURE_TIMEOUT=900
+    # shellcheck disable=SC2086
+    pg_capture "$WORK/$tag.log" "$WORK/$tag-vk.png" -- \
+        --mute 1 --vibration 0 --no-card --renderer vk --texture-filter "$filter" $flags \
+        --screenshot-native-only --screenshot-on-frame 290 --screenshot-output "$WORK/$tag.png" \
+        --frame-limit 300 ||
+        { echo "[env-gate] FAIL: $tag: run failed (log $WORK/$tag.log)"; fail=1; return 1; }
+}
+
+# noted <tag> <count> [text]: how often the log says why the ground stays sharp, each time with the text.
+noted() {
+    local all with
+    all="$(grep -ac 'texture filter: the ground stays sharp' "$WORK/$1.log")"
+    with="$(grep -a 'texture filter: the ground stays sharp' "$WORK/$1.log" | grep -cF -- "${3:-}")"
+    if [ "$all" = "$2" ] && [ "$with" = "$2" ]; then
+        echo "[env-gate] ok   $1: reason logged $all time(s)${3:+: $3}"
+    else
+        echo "[env-gate] FAIL: $1: reason logged $all time(s), $with with '${3:-}'; $2 wanted"; fail=1
+    fi
 }
 
 # judge <tag> <cache|walk> [picture to equal]: the feed the leg drew with, and its picture.
@@ -162,7 +199,16 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-leg plain && judge plain cache
+if [ "$REASONS" = 1 ]; then
+    short off bilinear "--terrain-cache 0" OPENPETE_TERRAIN_CACHE_FORCE=1 && noted off 1 "--terrain-cache 0"
+    short software bilinear "" && noted software 1 "software renderer"
+    short box bilinear "" OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_SCENE_BOXDBG=0,0,9,9,1,2 &&
+        noted box 1 "OPENPETE_SCENE_BOXDBG=0,0,9,9,1,2 "
+    [ "$fail" = 0 ] && echo "[env-gate] $GAME reasons PASS" || echo "[env-gate] $GAME reasons FAIL"
+    exit "$fail"
+fi
+
+leg plain && judge plain cache && noted plain 0
 [ "$fail" = 0 ] || exit 1
 if [ "$EACH" = 0 ]; then
     all=()
@@ -170,8 +216,12 @@ if [ "$EACH" = 0 ]; then
         IFS='|' read -r var def _ <<<"$r"
         [ "$def" = - ] || all+=("$var=$def")
     done
-    leg defaults "${all[@]}" && judge defaults cache plain
-    leg other OPENPETE_TERRAIN_LP_ADMIT=0 && judge other walk
+    leg defaults "${all[@]}" && judge defaults cache plain && noted defaults 0
+    leg other OPENPETE_TERRAIN_LP_ADMIT=0 && judge other walk &&
+        noted other 1 "OPENPETE_TERRAIN_LP_ADMIT=0 "
+    short switched nearest "" OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TERRAIN_LP_ADMIT=0 \
+        OPENPETE_LIVE_SWITCH=100:texture-filter=1,160:texture-filter=0,220:texture-filter=1 &&
+        noted switched 2 "OPENPETE_TERRAIN_LP_ADMIT=0 "
 else
     for r in $ROWS; do
         IFS='|' read -r var def other <<<"$r"
@@ -180,6 +230,7 @@ else
             leg "$var-default" "$var=$def" && judge "$var-default" cache plain
         fi
         leg "$var-other" "$var=$other" || continue
+        noted "$var-other" 1 "$var=$other "
         if [ -n "$REF" ]; then
             PG_BIN="$REF" leg "$var-ref" "$var=$other" && judge "$var-other" walk "$var-ref"
         else

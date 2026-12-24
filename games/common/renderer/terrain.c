@@ -13355,6 +13355,44 @@ static const char* tgpu_env_block(void) OP_REQUIRES(sim) {
     return var;
 }
 
+/** @brief Returns why the CPU walk draws every sector of this build.
+ *
+ * Valid for a build that could have driven the cache and did not. The
+ * conditions stand in the order of the walk's gate (tgpu_on).
+ * @return The reason, `why` never NULL. */
+static openpete_tercache_off tgpu_walk_reason(void) OP_REQUIRES(sim) {
+    const openpete_tercache_off core = openpete_native_tercache_off();
+    if (core.why) return core;
+    const char* var = tgpu_env_block();
+    if (var) return (openpete_tercache_off){ "it cannot draw what this variable asks for", var };
+    return (openpete_tercache_off){ "the fill inspector is open", NULL };
+}
+
+/** @brief Logs, once per change, why the ground stays sharp while a texture filter is chosen.
+ *
+ * Every filter covers terrain, but only the retained cache's stages carry
+ * it: ground the CPU walk draws is nearest. Quiet while the cache draws, so
+ * a filter switched on again, or a cache lost again, is reported again.
+ * Sectors claimed back to the walk one at a time are not reported.
+ * @param drives Nonzero for a build that may drive the cache; any other, the
+ *               second of a tick, is walked as a rule and says nothing.
+ * @param tgpu_on Nonzero when this build feeds the cache. */
+static void tgpu_walk_note(int drives, int tgpu_on) OP_REQUIRES(sim) {
+    static char s_said[256] OP_GUARDED_BY(sim);
+    char line[256] = "";
+    if (!drives) return;
+    if (!tgpu_on && openpete_native_get_texture_filter()) {
+        const openpete_tercache_off off = tgpu_walk_reason();
+        const char* val = off.var ? op_envrow_get(off.var) : NULL;
+        if (val) snprintf(line, sizeof line, "%s=%s is set, in the environment or under [env] in openpete.toml", off.var, val);
+        else     snprintf(line, sizeof line, "%s", off.why);
+    }
+    if (strcmp(line, s_said) == 0) return;
+    memcpy(s_said, line, sizeof s_said);
+    if (*line)
+        OPL_INFO_F("terrain", "texture filter: the ground stays sharp, since the terrain cache is off: %s", line);
+}
+
 /** @brief Packs a material's texture page, depth, blend and textured flag into vertex material word 0.
  *
  * Bits 0-9 tpx, 10-18 tpy, 19-20 depth code (4 bpp 0, 8 bpp 1, else 2),
@@ -24644,6 +24682,7 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
                && !tgpu_env_block()
                && !s_fp_on
                && texTblMode == 0;
+    tgpu_walk_note(tb_first, tgpu_on);
     /* A refused set-2 bind skipped a present's cache draws: this build
      * claims every sector to the CPU walk, so no retained draw reads the
      * store until a bind succeeds again. */

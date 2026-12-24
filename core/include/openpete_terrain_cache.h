@@ -717,6 +717,14 @@ void openpete_tercache_frame_slots(char *out, int cap);
  * portal recency).
  * @return 1 when the retained path is usable for this present, else 0. */
 int  openpete_native_tercache_usable(void) OP_REQUIRES_SHARED(sim);
+/* Why the CPU walk draws the terrain: a clause for the log, and the
+ * environment variable that asks for it, NULL when none does. */
+typedef struct { const char *why, *var; } openpete_tercache_off;
+/** @brief Return the first renderer-side condition that keeps the terrain cache from drawing.
+ *
+ * The conditions of openpete_native_tercache_usable, in its order.
+ * @return The condition; `why` is NULL when the cache is usable. */
+openpete_tercache_off openpete_native_tercache_off(void) OP_REQUIRES_SHARED(sim);
 /** @brief Run the terrain cache's device service on the headless path.
  *
  * The host loop calls it once per VBL. Headless never reaches the present

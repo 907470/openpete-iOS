@@ -85,7 +85,9 @@ What it does not change:
 - Right after a new scene appears, part of the ground can stay sharp for a
   moment.
 - With `--terrain-cache 0` <!-- id: knob:terrain_cache --> the ground stays sharp
-  throughout.
+  throughout. So it does with a software renderer, and with some of the
+  `OPENPETE_TERRAIN_` variables for debugging set. The log names the reason on
+  a line that starts with `texture filter: the ground stays sharp`.
 - A mod's material that brings its own vertex shader stays sharp; the log names
   it.
 

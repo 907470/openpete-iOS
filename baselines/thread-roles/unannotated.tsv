@@ -1678,7 +1678,6 @@ core/renderer/native_render.c	openpete_native_scene_front_end	tail	local	-
 core/renderer/native_render.c	openpete_native_scene_note_game_capture	s_cen	local	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	openpete_native_set_clear_color	s_census	local	-	
 core/renderer/native_render.c	openpete_native_set_draw_clip	s_clip_checked	local	-	
-core/renderer/native_render.c	openpete_native_tercache_usable	s_force	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	openpete_phase_now_us	us_per_tick	local	-	
 core/renderer/native_render.c	overlay_alpha_trace	s_oadbg	local	once	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	pc_trace_on	on	local	once	= -1, one filler, first reference tests it

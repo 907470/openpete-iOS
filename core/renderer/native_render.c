@@ -6383,6 +6383,7 @@ typedef struct { unsigned list, gen; float rw, rh; const rhi_pipeline *pipe; } o
 
 static struct {
     bool          enabled;
+    bool          tercache_asked;   /* --terrain-cache, as bring-up read it */
     /* Native scene extraction and interpolation are running: the feature
      * modules feed the scene ring, the sub-tick spine re-extracts, and compose
      * draws that scene. False in PsyCross display mode, where the native window
@@ -9457,6 +9458,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * spend the arenas there either - except under the FORCE waiver the
      * llvmpipe parity harness uses (nr_tercache_device_ok). A failed init
      * logs + leaves the CPU walk in place. */
+    s_nr.tercache_asked = opts->terrain_cache != 0;
     if (opts->terrain_cache && nr_tercache_device_ok(dev))
         openpete_tercache_init(dev, nr_eager_batch);
 
@@ -9479,23 +9481,51 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     return 0;
 }
 
-/* Retained terrain path availability; documented at the declaration. */
-int openpete_native_tercache_usable(void) OP_REQUIRES_SHARED(sim)
+/** @brief Return whether OPENPETE_TERRAIN_CACHE_FORCE waives the software-device exclusion, read once.
+ *
+ * llvmpipe draws the retained path correctly, only slowly; the headless
+ * parity harnesses compare its pictures.
+ * @return 1 when it does, else 0. */
+static int nr_tercache_forced(void)
 {
-    /* OPENPETE_TERRAIN_CACHE_FORCE=1: waive the software-GPU exclusion (dev -
-     * llvmpipe renders the path correctly, just slowly; the WSL parity
-     * harness diffs screenshots at low frame counts). */
-    static int s_force = -1;
+    static _Atomic(int) s_force = -1;   /* thread-roles: latched once to one value; any thread reads it */
     if (s_force < 0) {
         const char* e = openpete_config_env("OPENPETE_TERRAIN_CACHE_FORCE");
         s_force = (e && *e && *e != '0');
     }
-    return s_nr.enabled
-        && openpete_tercache_ready()
-        && scene_delay_depth() == 0
-        && !tag_split_dev()
-        && !scene_box_armed()
-        && (s_force || !rhi_device_is_software(s_nr.dev));
+    return s_force;
+}
+
+/** @brief Return why the terrain cache did not come up at bring-up.
+ * @return The reason, never NULL. */
+static const char *nr_tercache_absent_why(void)
+{
+    if (!s_nr.tercache_asked) return "it is switched off (--terrain-cache 0, or terrain_cache in openpete.toml)";
+    if (!nr_tercache_forced() && rhi_device_is_software(s_nr.dev))
+        return "the graphics device is a software renderer";
+    return "it did not start on this graphics device";
+}
+
+openpete_tercache_off openpete_native_tercache_off(void) OP_REQUIRES_SHARED(sim)
+{
+    if (!s_nr.enabled) return (openpete_tercache_off){ "the native renderer is off", NULL };
+    if (!openpete_tercache_ready()) return (openpete_tercache_off){ nr_tercache_absent_why(), NULL };
+    if (scene_delay_depth() != 0)
+        return (openpete_tercache_off){ "an earlier scene is drawn", "OPENPETE_NATIVE_SCENE_DELAY" };
+    if (tag_split_dev())
+        return (openpete_tercache_off){ "a tag instrument is on",
+                                        s_tag_split_env > 0 ? "OPENPETE_TAG_SPLIT" : "OPENPETE_TAG_TINT" };
+    if (scene_box_armed())
+        return (openpete_tercache_off){ "the box instrument is on", "OPENPETE_SCENE_BOXDBG" };
+    if (!nr_tercache_forced() && rhi_device_is_software(s_nr.dev))
+        return (openpete_tercache_off){ nr_tercache_absent_why(), NULL };
+    return (openpete_tercache_off){ NULL, NULL };
+}
+
+/* Retained terrain path availability; documented at the declaration. */
+int openpete_native_tercache_usable(void) OP_REQUIRES_SHARED(sim)
+{
+    return !openpete_native_tercache_off().why;
 }
 
 void openpete_native_tercache_service_headless(void) OP_REQUIRES_SHARED(sim)

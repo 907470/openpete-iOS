@@ -3655,7 +3655,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
 
     # The environment variables that take the terrain back to the CPU walk
     # (terrain.c k_tn_knobs): one set to its default leaves the retained cache
-    # on and the picture as it is, and the script's list is the code's. Three
+    # on and the picture as it is, and the script's list is the code's; with a
+    # texture filter chosen the log names the variable that does not. Four
     # headless runs. Skips (exit 64) without a binary, a disc or PIL.
     add_test(NAME tercache_env_gate_spyro-1
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_tercache_env_gate.sh
