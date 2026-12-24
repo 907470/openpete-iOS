@@ -9,10 +9,9 @@
 # modsave_state_model_indep runs it against the second reference,
 # model_ref_indep.py. The search loads the module through ctypes from
 # modsave_model_py.
-# A quick row ends at --cpu-limit seconds of processor time (it uses about
-# 40), which a loaded machine does not consume; its wall TIMEOUT only ends a
-# process that is blocked. The full rows' timeouts are twice the measured
-# wall time (326 s).
+# A row ends at --cpu-limit seconds of processor time (a quick one uses about
+# 40, a full one about 235), which a loaded machine does not consume; its wall
+# TIMEOUT only ends a process that is blocked.
 # Every test here carries the `unit` label, as in tests/unit; the full-depth
 # variants are also `slow`, which the landing's unit set excludes.
 cmake_language(DEFER CALL openpete_label_directory_tests unit)
@@ -38,12 +37,12 @@ set_tests_properties(modsave_state_model PROPERTIES LABELS "mods" TIMEOUT 1500)
 
 add_test(NAME modsave_state_model_full
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/state_search.py
-                 --lib $<TARGET_FILE:modsave_model_py>
+                 --lib $<TARGET_FILE:modsave_model_py> --cpu-limit 900
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(modsave_state_model_full PROPERTIES LABELS "slow;mods" TIMEOUT 660)
+set_tests_properties(modsave_state_model_full PROPERTIES LABELS "slow;mods" TIMEOUT 5400)
 
 # The same search against model_ref_indep.py, the second reference written
-# apart from model_ref.py and the C module (full 372 s).
+# apart from model_ref.py and the C module.
 add_test(NAME modsave_state_model_indep
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/state_search.py
                  --lib $<TARGET_FILE:modsave_model_py> --quick --cpu-limit 240 --ref indep
@@ -52,9 +51,9 @@ set_tests_properties(modsave_state_model_indep PROPERTIES LABELS "mods" TIMEOUT 
 
 add_test(NAME modsave_state_model_indep_full
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/state_search.py
-                 --lib $<TARGET_FILE:modsave_model_py> --ref indep
+                 --lib $<TARGET_FILE:modsave_model_py> --cpu-limit 900 --ref indep
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(modsave_state_model_indep_full PROPERTIES LABELS "slow;mods" TIMEOUT 750)
+set_tests_properties(modsave_state_model_indep_full PROPERTIES LABELS "slow;mods" TIMEOUT 5400)
 
 # Calibration (LAW §13): each seeded rule defect must be reported by the
 # check that guards it; the test passes only when it is.
