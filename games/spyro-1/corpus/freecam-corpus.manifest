@@ -342,3 +342,6 @@ misty_bog@tcforce | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | | OPENPETE_T
 toasty@tcforce | pos=(92116, 101099, 17370) yaw=6207 pitch=111 | | OPENPETE_TERRAIN_CACHE_FORCE=1
 # moby drop shadow drawn through nearer terrain below its plane, camera under the plane (user 2026-12-02)
 magic_crafters@shadow-below | pos=(101711, 112297, 29307) yaw=-916 pitch=-35
+# Texture filter on, a wide view: distant ground tiles under minification, their
+# borders and the water. Without the filter this view is misty_bog@tcforce.
+misty_bog@bilinear | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | | --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
