@@ -35,6 +35,15 @@ def _contend(bench_dir, barrier, results, rounds):
             h.release()
 
 
+def _acquire_after_launch(purpose):
+    """The window, taken once a launch that has just exited lets go: its
+    holder process releases on seeing the exit, some time after it."""
+    h = timing_lock.acquire(purpose, timeout=60)
+    if h is None:
+        raise AssertionError("a finished launch still holds the window shut")
+    return h
+
+
 class TimingLockTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="timing-lock-test.")
@@ -183,7 +192,7 @@ class TimingLockTest(unittest.TestCase):
         env = dict(os.environ, OPENPETE_TIMING_GATE_TIMEOUT="1")
         free = subprocess.run(["bash", "-c", sh], env=env, capture_output=True, text=True)
         self.assertIn("rc=0", free.stdout)
-        h = timing_lock.try_acquire("other job")
+        h = _acquire_after_launch("other job")
         held = subprocess.run(["bash", "-c", sh], env=env, capture_output=True, text=True)
         self.assertIn("rc=75", held.stdout, held.stderr)
         self.assertIn("other job", held.stderr)
@@ -238,7 +247,7 @@ class TimingLockTest(unittest.TestCase):
         self.assertEqual(len(self._launches()), 1, err)
         os.remove(self.engine_log)
 
-        h = timing_lock.try_acquire("timing leg")
+        h = _acquire_after_launch("timing leg")
         try:
             proc = self._capture_container("run", "--golden", "--", "true")
             time.sleep(3)
@@ -254,7 +263,7 @@ class TimingLockTest(unittest.TestCase):
         self.assertIn("timing leg", err)
 
         os.remove(self.engine_log)
-        h = timing_lock.try_acquire("timing leg")
+        h = _acquire_after_launch("timing leg")
         try:
             refused = self._capture_container("run", "--golden", "--", "true",
                                               env_extra={"OPENPETE_TIMING_GATE_TIMEOUT": "1"})
@@ -313,7 +322,7 @@ class TimingLockTest(unittest.TestCase):
         self.assertEqual(len(first), want_runs, out + err)
         os.remove(self.engine_log)
 
-        h = timing_lock.try_acquire("timing leg")
+        h = _acquire_after_launch("timing leg")
         try:
             proc = launch()
             time.sleep(3)
@@ -327,7 +336,7 @@ class TimingLockTest(unittest.TestCase):
         self.assertIn("timing leg", err)
 
         os.remove(self.engine_log)
-        h = timing_lock.try_acquire("timing leg")
+        h = _acquire_after_launch("timing leg")
         try:
             refused = launch({"OPENPETE_TIMING_GATE_TIMEOUT": "1"})
             out, err = refused.communicate(timeout=60)
@@ -526,6 +535,46 @@ class LaunchHoldTest(unittest.TestCase):
         open(self.f("w.go"), "w").close()
         self.assertEqual(w.wait(timeout=20), 0, w.stderr.read())
         _wait_for(self.f("second"))
+
+    def test_wanted_window_names_every_launch_holding_it_shut(self):
+        """While a timing job waits, `status`, a waiting launch and the
+        waiting timing job name each launch that holds the window shut, by
+        pid, label and age, and mark a suspended one."""
+        shell = self.bash('source "$GATE"; op_timing_gate capture-batch || exit 9; touch "$D/a"; '
+                          'until [ -e "$D/release" ]; do sleep 0.05; done')
+        shared = subprocess.Popen(
+            [sys.executable, TL, "shared", "--label", "warm-up", "--", "bash", "-c",
+             'touch "$D/b"; until [ -e "$D/release" ]; do sleep 0.05; done'],
+            env=dict(os.environ, D=self.dir))
+        self.procs.append(shared)
+        _wait_for(self.f("a"))
+        _wait_for(self.f("b"))
+        rows = {r["pid"]: r for r in timing_lock.launches()}
+        self.assertEqual({p: r["label"] for p, r in rows.items()},
+                         {shell.pid: "capture-batch", shared.pid: "warm-up"})
+        w = self.writer("w")
+        end = time.monotonic() + 20
+        while not timing_lock.state()["wanted"] and time.monotonic() < end:
+            time.sleep(0.05)
+        os.kill(shared.pid, signal.SIGSTOP)
+        try:
+            os.waitpid(shared.pid, os.WUNTRACED)     # returns once it is suspended
+            status = subprocess.run([sys.executable, TL, "status"], capture_output=True, text=True)
+            late = subprocess.run([sys.executable, TL, "shared", "--label", "late", "--timeout", "0",
+                                   "--", "true"], capture_output=True, text=True)
+        finally:
+            os.kill(shared.pid, signal.SIGCONT)
+        self.assertEqual(status.returncode, 1, status.stdout)
+        self.assertEqual(late.returncode, timing_lock.EXIT_TIMEOUT, late.stderr)
+        for text in (status.stdout, late.stderr):
+            self.assertIn("held shut by 2 launch(es)", text)
+            self.assertRegex(text, r"pid %d capture-batch, \d+ s(;|$)" % shell.pid)
+            self.assertRegex(text, r"pid %d warm-up, \d+ s, stopped" % shared.pid)
+        open(self.f("release"), "w").close()
+        self.assertEqual(w.wait(timeout=20), 0)
+        said = w.stderr.read()
+        self.assertIn("pid %d capture-batch" % shell.pid, said)
+        self.assertIn("pid %d warm-up" % shared.pid, said)
 
     def test_child_of_a_held_launch_does_not_wait(self):
         harness = self.bash('source "$GATE"; op_timing_gate parent || exit 9; touch "$D/held"; '

@@ -62,6 +62,22 @@ def ppid(pid):
         return 0
 
 
+def process(pid):
+    """{"argv", "state" (the /proc state letter), "age_s"} of `pid`, or None
+    when it is gone."""
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            argv = [a.decode(errors="replace") for a in f.read().rstrip(b"\0").split(b"\0")]
+        with open("/proc/%d/stat" % pid) as f:
+            w = f.read().rsplit(")", 1)[1].split()
+        with open("/proc/uptime") as f:
+            up = float(f.read().split()[0])
+    except (OSError, IndexError, ValueError):
+        return None
+    return {"argv": argv, "state": w[0],
+            "age_s": max(0.0, up - int(w[19]) / os.sysconf("SC_CLK_TCK"))}
+
+
 def lineage(pid=None):
     """`pid` (default this process) and its ancestors, nearest first, without
     pid 1."""
