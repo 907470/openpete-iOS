@@ -676,7 +676,7 @@ static int s_fardbg_budget = -1;   /* OPENPETE_TERRAIN_FARDBG_N: walks still to 
 static int s_fardbg_lean = -1;     /* OPENPETE_TERRAIN_FARDBG_LEAN: skip the per-prim/per-tri lines */
 static int s_fardbg_walk = 0;      /* serial of the walk being dumped, 0-based */
 static long s_fardbg_occl0 = 0;    /* s_tocc_culled at the dumped walk's start */
-static int s_facemap = -1, s_facemap_done = 0, s_facemap_active = 0;  /* OPENPETE_TERRAIN_FACEMAP */
+static int s_facemap_done = 0, s_facemap_active = 0;  /* OPENPETE_TERRAIN_FACEMAP */
 
 /* OPENPETE_TERRAIN_SECTORDUMP: per-sector coverage record for the LP<->HP gap probe */
 typedef struct {
@@ -761,12 +761,13 @@ static int tn_pconform_dbg_armed(void) {
     return e && sscanf(e, "%f,%f", &s_pcdbg_x, &s_pcdbg_y) == 2;
 }
 
-/* The variables whose value the retained terrain cache cannot draw: their
- * meaning lives in the CPU walk, or they change walk math the shader mirrors
- * at the default alone. Each row holds the variable's one default. The walk
- * reads the value through tn_knob, and the cache's gate (tgpu_env_block)
- * compares that same value with the default, so a variable that is set to its
- * default blocks nothing.
+/* The variables that change how the terrain walk runs. Those of TKG_CACHE hold
+ * a value the retained terrain cache cannot draw: their meaning lives in the
+ * CPU walk, or they change walk math the shader mirrors at the default alone.
+ * Those of TKG_SERIAL are instruments of the walk. Each row holds the
+ * variable's one default. The walk reads the value through tn_knob, and the
+ * two gates (tgpu_env_block, tn_walk_env_serial) compare that same value with
+ * the default, so a variable that is set to its default changes nothing.
  *
  * parse   how the text reads. TKP_OWN calls `own`: a value another module
  *         reads, one whose spellings do not map one to one, a variable of
@@ -774,59 +775,69 @@ static int tn_pconform_dbg_armed(void) {
  *         value follows --fog-scale, so that no number is its default and
  *         any value blocks.
  * live    1 for a KNOB_LIVE registry row, re-read when the registry env epoch
- *         changes. The others are read once. */
+ *         changes. The others are read once.
+ * gate    what a value other than the default does to the walk: TKG_CACHE
+ *         takes the ground from the retained cache, TKG_SERIAL keeps the walk
+ *         on the calling thread, for an instrument whose counters and dumps
+ *         are whole-walk statics in sector order. */
 typedef enum {
     TK_TIERCOLOR, TK_NOTEX, TK_FLAT, TK_TIERONLY, TK_TEXTBL, TK_CULL, TK_LP_FARCULL, TK_LP_ADMIT,
     TK_HP_DROP, TK_FILL_DILATE, TK_FILL_FOGSLACK, TK_FILL_UP, TK_FILL_THINPX, TK_HQSCALE, TK_NEARZ,
     TK_HIDETAIL, TK_LOD_FAITHFUL, TK_NEARBAND_CONTEST, TK_FOGDPCS, TK_FOGSCALE, TK_PORTAL_GUARD,
     TK_MOBY_TRUESCOPE, TK_TRUE_W, TK_VERIFY, TK_FARDBG, TK_SECTORDUMP, TK_CALDBG, TK_NEARQ,
     TK_CULLDBG, TK_NEARDBG, TK_BINDBG, TK_LPKEEP, TK_LPKEEPDBG, TK_PORTAL_CONFORM_DBG,
-    TK_HPDROP_CENSUS, TK_COUNT
+    TK_HPDROP_CENSUS, TK_TIMERS, TK_FACEMAP, TK_FOGDBG, TK_BINCHECK, TK_COUNT
 } tn_knob_id;
+enum { TKG_CACHE = 1, TKG_SERIAL = 2, TKG_BOTH = TKG_CACHE | TKG_SERIAL };
 typedef struct {
     const char* env;
     double def;
     int (*own)(void);
-    uint8_t parse, live;
+    uint8_t parse, live, gate;
 } tn_knob_row;
 static const tn_knob_row k_tn_knobs[TK_COUNT] = {
     /* what the walk computes or draws */
-    [TK_TIERCOLOR]        = { "OPENPETE_TERRAIN_TIERCOLOR",        0,   NULL, TKP_FLAG, 1 },
-    [TK_NOTEX]            = { "OPENPETE_TERRAIN_NOTEX",            0,   NULL, TKP_FLAG, 1 },
-    [TK_FLAT]             = { "OPENPETE_TERRAIN_FLAT",             0,   NULL, TKP_FLAG, 1 },
-    [TK_TIERONLY]         = { "OPENPETE_TERRAIN_TIERONLY",         0,   NULL, TKP_INT,  1 },
-    [TK_TEXTBL]           = { "OPENPETE_TERRAIN_TEXTBL",           0,   NULL, TKP_INT,  1 },
-    [TK_CULL]             = { "OPENPETE_TERRAIN_CULL",             3,   NULL, TKP_INT,  1 },
-    [TK_LP_FARCULL]       = { "OPENPETE_TERRAIN_LP_FARCULL",       1,   NULL, TKP_FLAG, 1 },
-    [TK_LP_ADMIT]         = { "OPENPETE_TERRAIN_LP_ADMIT",         1,   NULL, TKP_FLAG, 1 },
-    [TK_HP_DROP]          = { "OPENPETE_TERRAIN_HP_DROP",          1,   NULL, TKP_FLAG, 1 },
-    [TK_FILL_DILATE]      = { "OPENPETE_TERRAIN_FILL_DILATE",      0,   NULL, TKP_NUM,  0 },
-    [TK_FILL_FOGSLACK]    = { "OPENPETE_TERRAIN_FILL_FOGSLACK",    0,   NULL, TKP_INT,  0 },
-    [TK_FILL_UP]          = { "OPENPETE_TERRAIN_FILL_UP",          0.7, NULL, TKP_NUM,  0 },
-    [TK_FILL_THINPX]      = { "OPENPETE_TERRAIN_FILL_THINPX",      16,  NULL, TKP_NUM,  0 },
-    [TK_HQSCALE]          = { "OPENPETE_TERRAIN_HQSCALE",          4,   NULL, TKP_NUM,  0 },
-    [TK_NEARZ]            = { "OPENPETE_TERRAIN_NEARZ",            1,   NULL, TKP_NUM,  0 },
-    [TK_HIDETAIL]         = { "OPENPETE_TERRAIN_HIDETAIL",         0,   tn_hidetail_env, TKP_OWN, 0 },
-    [TK_LOD_FAITHFUL]     = { "OPENPETE_TERRAIN_LOD_FAITHFUL",     1,   NULL, TKP_FLAG, 0 },
-    [TK_NEARBAND_CONTEST] = { "OPENPETE_TERRAIN_NEARBAND_CONTEST", 1,   NULL, TKP_FLAG, 0 },
-    [TK_FOGDPCS]          = { "OPENPETE_TERRAIN_FOGDPCS",          1,   NULL, TKP_FLAG, 0 },
-    [TK_FOGSCALE]         = { "OPENPETE_TERRAIN_FOGSCALE",         0,   tn_fogscale_forced, TKP_OWN, 0 },
-    [TK_PORTAL_GUARD]     = { "OPENPETE_PORTAL_GUARD",             0,   NULL, TKP_FLAG, 0 },
-    [TK_MOBY_TRUESCOPE]   = { "OPENPETE_MOBY_TRUESCOPE",           1,   openpete_native_truescope_env, TKP_OWN, 1 },
-    [TK_TRUE_W]           = { "OPENPETE_TRUE_W",                   7,   openpete_native_true_w_mask, TKP_OWN, 0 },
+    [TK_TIERCOLOR]        = { "OPENPETE_TERRAIN_TIERCOLOR",        0,   NULL, TKP_FLAG, 1, TKG_CACHE },
+    [TK_NOTEX]            = { "OPENPETE_TERRAIN_NOTEX",            0,   NULL, TKP_FLAG, 1, TKG_CACHE },
+    [TK_FLAT]             = { "OPENPETE_TERRAIN_FLAT",             0,   NULL, TKP_FLAG, 1, TKG_CACHE },
+    [TK_TIERONLY]         = { "OPENPETE_TERRAIN_TIERONLY",         0,   NULL, TKP_INT,  1, TKG_CACHE },
+    [TK_TEXTBL]           = { "OPENPETE_TERRAIN_TEXTBL",           0,   NULL, TKP_INT,  1, TKG_CACHE },
+    [TK_CULL]             = { "OPENPETE_TERRAIN_CULL",             3,   NULL, TKP_INT,  1, TKG_CACHE },
+    [TK_LP_FARCULL]       = { "OPENPETE_TERRAIN_LP_FARCULL",       1,   NULL, TKP_FLAG, 1, TKG_CACHE },
+    [TK_LP_ADMIT]         = { "OPENPETE_TERRAIN_LP_ADMIT",         1,   NULL, TKP_FLAG, 1, TKG_CACHE },
+    [TK_HP_DROP]          = { "OPENPETE_TERRAIN_HP_DROP",          1,   NULL, TKP_FLAG, 1, TKG_CACHE },
+    [TK_FILL_DILATE]      = { "OPENPETE_TERRAIN_FILL_DILATE",      0,   NULL, TKP_NUM,  0, TKG_CACHE },
+    [TK_FILL_FOGSLACK]    = { "OPENPETE_TERRAIN_FILL_FOGSLACK",    0,   NULL, TKP_INT,  0, TKG_CACHE },
+    [TK_FILL_UP]          = { "OPENPETE_TERRAIN_FILL_UP",          0.7, NULL, TKP_NUM,  0, TKG_CACHE },
+    [TK_FILL_THINPX]      = { "OPENPETE_TERRAIN_FILL_THINPX",      16,  NULL, TKP_NUM,  0, TKG_CACHE },
+    [TK_HQSCALE]          = { "OPENPETE_TERRAIN_HQSCALE",          4,   NULL, TKP_NUM,  0, TKG_CACHE },
+    [TK_NEARZ]            = { "OPENPETE_TERRAIN_NEARZ",            1,   NULL, TKP_NUM,  0, TKG_CACHE },
+    [TK_HIDETAIL]         = { "OPENPETE_TERRAIN_HIDETAIL",         0,   tn_hidetail_env, TKP_OWN, 0, TKG_CACHE },
+    [TK_LOD_FAITHFUL]     = { "OPENPETE_TERRAIN_LOD_FAITHFUL",     1,   NULL, TKP_FLAG, 0, TKG_CACHE },
+    [TK_NEARBAND_CONTEST] = { "OPENPETE_TERRAIN_NEARBAND_CONTEST", 1,   NULL, TKP_FLAG, 0, TKG_CACHE },
+    [TK_FOGDPCS]          = { "OPENPETE_TERRAIN_FOGDPCS",          1,   NULL, TKP_FLAG, 0, TKG_CACHE },
+    [TK_FOGSCALE]         = { "OPENPETE_TERRAIN_FOGSCALE",         0,   tn_fogscale_forced, TKP_OWN, 0, TKG_CACHE },
+    [TK_PORTAL_GUARD]     = { "OPENPETE_PORTAL_GUARD",             0,   NULL, TKP_FLAG, 0, TKG_CACHE },
+    [TK_MOBY_TRUESCOPE]   = { "OPENPETE_MOBY_TRUESCOPE",           1,   openpete_native_truescope_env, TKP_OWN, 1, TKG_CACHE },
+    [TK_TRUE_W]           = { "OPENPETE_TRUE_W",                   7,   openpete_native_true_w_mask, TKP_OWN, 0, TKG_CACHE },
     /* dumps and censuses of the walk */
-    [TK_VERIFY]           = { "OPENPETE_TERRAIN_VERIFY",           0,   NULL, TKP_FLAG, 0 },
-    [TK_FARDBG]           = { "OPENPETE_TERRAIN_FARDBG",           0,   NULL, TKP_INT,  0 },
-    [TK_SECTORDUMP]       = { "OPENPETE_TERRAIN_SECTORDUMP",       0,   NULL, TKP_FLAG, 0 },
-    [TK_CALDBG]           = { "OPENPETE_TERRAIN_CALDBG",           0,   NULL, TKP_FLAG, 0 },
-    [TK_NEARQ]            = { "OPENPETE_TERRAIN_NEARQ",            0,   NULL, TKP_FLAG, 0 },
-    [TK_CULLDBG]          = { "OPENPETE_TERRAIN_CULLDBG",          0,   tn_culldbg_armed, TKP_OWN, 0 },
-    [TK_NEARDBG]          = { "OPENPETE_TERRAIN_NEARDBG",          0,   NULL, TKP_FLAG, 0 },
-    [TK_BINDBG]           = { "OPENPETE_TERRAIN_BINDBG",           0,   NULL, TKP_FLAG, 0 },
-    [TK_LPKEEP]           = { "OPENPETE_TERRAIN_LPKEEP",           0,   NULL, TKP_FLAG, 0 },
-    [TK_LPKEEPDBG]        = { "OPENPETE_TERRAIN_LPKEEPDBG",        0,   NULL, TKP_INT,  0 },
-    [TK_PORTAL_CONFORM_DBG] = { "OPENPETE_TERRAIN_PORTAL_CONFORM_DBG", 0, tn_pconform_dbg_armed, TKP_OWN, 0 },
-    [TK_HPDROP_CENSUS]    = { "OPENPETE_TERRAIN_HPDROP_CENSUS",    -1,  NULL, TKP_INT,  0 },   /* a VBL, 0 included */
+    [TK_VERIFY]           = { "OPENPETE_TERRAIN_VERIFY",           0,   NULL, TKP_FLAG, 0, TKG_BOTH },
+    [TK_FARDBG]           = { "OPENPETE_TERRAIN_FARDBG",           0,   NULL, TKP_INT,  0, TKG_BOTH },
+    [TK_SECTORDUMP]       = { "OPENPETE_TERRAIN_SECTORDUMP",       0,   NULL, TKP_FLAG, 0, TKG_BOTH },
+    [TK_CALDBG]           = { "OPENPETE_TERRAIN_CALDBG",           0,   NULL, TKP_FLAG, 0, TKG_BOTH },
+    [TK_NEARQ]            = { "OPENPETE_TERRAIN_NEARQ",            0,   NULL, TKP_FLAG, 0, TKG_BOTH },
+    [TK_CULLDBG]          = { "OPENPETE_TERRAIN_CULLDBG",          0,   tn_culldbg_armed, TKP_OWN, 0, TKG_BOTH },
+    [TK_NEARDBG]          = { "OPENPETE_TERRAIN_NEARDBG",          0,   NULL, TKP_FLAG, 0, TKG_BOTH },
+    [TK_BINDBG]           = { "OPENPETE_TERRAIN_BINDBG",           0,   NULL, TKP_FLAG, 0, TKG_BOTH },
+    [TK_LPKEEP]           = { "OPENPETE_TERRAIN_LPKEEP",           0,   NULL, TKP_FLAG, 0, TKG_CACHE },
+    [TK_LPKEEPDBG]        = { "OPENPETE_TERRAIN_LPKEEPDBG",        0,   NULL, TKP_INT,  0, TKG_BOTH },
+    [TK_PORTAL_CONFORM_DBG] = { "OPENPETE_TERRAIN_PORTAL_CONFORM_DBG", 0, tn_pconform_dbg_armed, TKP_OWN, 0, TKG_CACHE },
+    [TK_HPDROP_CENSUS]    = { "OPENPETE_TERRAIN_HPDROP_CENSUS",    -1,  NULL, TKP_INT,  0, TKG_CACHE },   /* a VBL, 0 included */
+    /* instruments the cache draws beside */
+    [TK_TIMERS]           = { "OPENPETE_TERRAIN_TIMERS",           0,   NULL, TKP_FLAG, 0, TKG_SERIAL },
+    [TK_FACEMAP]          = { "OPENPETE_TERRAIN_FACEMAP",          0,   NULL, TKP_INT,  0, TKG_SERIAL },
+    [TK_FOGDBG]           = { "OPENPETE_TERRAIN_FOGDBG",           0,   NULL, TKP_FLAG, 1, TKG_SERIAL },
+    [TK_BINCHECK]         = { "OPENPETE_TERRAIN_BINCHECK",         0,   NULL, TKP_INT,  0, TKG_SERIAL },
 };
 /* Each row's value and the epoch it was read at, 0 before the first read. */
 static _Atomic(double)   s_tn_knob_v[TK_COUNT];    /* thread-roles: stored before the row's epoch; the walk workers read it */
@@ -856,6 +867,26 @@ static double tn_knob(tn_knob_id id) {
  * @param id The row.
  * @return The value. */
 static int tn_knob_i(tn_knob_id id) { return (int)tn_knob(id); }
+
+/** @brief Returns the first k_tn_knobs variable of a gate whose value is not its default.
+ * @param gate TKG_CACHE or TKG_SERIAL.
+ * @return The variable's name, or NULL when every one is at its default. */
+static const char* tn_knob_off_default(int gate) {
+    for (int k = 0; k < TK_COUNT; k++)
+        if ((k_tn_knobs[k].gate & gate) && tn_knob((tn_knob_id)k) != k_tn_knobs[k].def) return k_tn_knobs[k].env;
+    return NULL;
+}
+
+/** @brief Returns whether an instrument keeps the terrain walk on the calling thread.
+ *
+ * The verdict is taken again when the registry env epoch changes.
+ * @return 1 when a TKG_SERIAL variable is not at its default, else 0. */
+static int tn_walk_env_serial(void) OP_REQUIRES(sim) {
+    static unsigned seen OP_GUARDED_BY(sim);   /* thread-roles: the walk's build asks, on sim */
+    static int serial OP_GUARDED_BY(sim);      /* thread-roles: written and returned by the same call on sim */
+    if (knob_env_epoch_stale(&seen)) serial = tn_knob_off_default(TKG_SERIAL) != NULL;
+    return serial;
+}
 
 /** @brief Returns the SZ3 scale of the near/HQ keys (SZ3 = hqscale * m3), OPENPETE_TERRAIN_HQSCALE or 4.
  * @return The scale. */
@@ -11203,10 +11234,9 @@ static int terrain_vislist(CPUState* cpu, uint32_t sectorCnt, uint16_t* out, int
     {   /* OPENPETE_TERRAIN_BINCHECK=<frame>: engagement window, the two
          * presents from that frame. Every candidate-set mode reports the
          * sector count it admitted on those presents. */
-        static int s_binchk = -2;
-        ENV_INT_LATCH(s_binchk, "OPENPETE_TERRAIN_BINCHECK", 0);
-        s_vis_engage = (s_binchk && openpete_frame >= (unsigned)s_binchk
-                        && openpete_frame < (unsigned)s_binchk + 2u);
+        const int at = tn_knob_i(TK_BINCHECK);
+        s_vis_engage = (at && openpete_frame >= (unsigned)at
+                        && openpete_frame < (unsigned)at + 2u);
     }
     {
         const int k = terrain_vislist_allvis(sectorCnt, out);
@@ -13340,18 +13370,16 @@ static void tgpu_resize_adopt_prepare(void) {
 
 /** @brief Returns the environment variable that forces the pure-CPU terrain walk, if any.
  *
- * It is the first k_tn_knobs row whose value is not its default. The verdict is taken again when the registry env epoch changes, so an edit
- * in the dev overlay turns the cache off or on at the next walk. The
+ * It is the first TKG_CACHE variable whose value is not its default. The
+ * verdict is taken again when the registry env epoch changes, so an edit in
+ * the dev overlay turns the cache off or on at the next walk. The
  * untextured and wireframe views do not block it: terrain_shade.glsl takes
  * the scene pipelines' NOTEX specialization constant.
  * @return The variable's name, or NULL when the cache may draw. */
 static const char* tgpu_env_block(void) OP_REQUIRES(sim) {
     static unsigned seen OP_GUARDED_BY(sim);
     static const char* var OP_GUARDED_BY(sim);
-    if (!knob_env_epoch_stale(&seen)) return var;
-    var = NULL;
-    for (int k = 0; k < TK_COUNT && !var; k++)
-        if (tn_knob((tn_knob_id)k) != k_tn_knobs[k].def) var = k_tn_knobs[k].env;
+    if (knob_env_epoch_stale(&seen)) var = tn_knob_off_default(TKG_CACHE);
     return var;
 }
 
@@ -21494,10 +21522,9 @@ static const char* s_bc_refuse = "no world draw ran in the window";
 /** @brief Returns whether the OPENPETE_TERRAIN_BINCHECK window holds this frame.
  * @return 1 on the two frames from the requested one (not under --no-lod), else 0. */
 static int tn_bincheck_window(void) {
-    static int s_binchk = -2;
-    ENV_INT_LATCH(s_binchk, "OPENPETE_TERRAIN_BINCHECK", 0);
-    return s_binchk && openpete_frame >= (unsigned)s_binchk &&
-           openpete_frame < (unsigned)s_binchk + 2u && !openpete_no_lod;
+    const int at = tn_knob_i(TK_BINCHECK);
+    return at && openpete_frame >= (unsigned)at &&
+           openpete_frame < (unsigned)at + 2u && !openpete_no_lod;
 }
 
 /** @brief Returns the arena the world draw writes its sector lists into, read before the draw runs.
@@ -24415,7 +24442,7 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
      * equals s_lod_handoff there, so that path stays byte-for-byte unchanged. */
     int lod_handoff = s_lod_handoff && !openpete_no_lod;
     s_nearz = tn_knob(TK_NEARZ);   /* near plane in world/16 view-Z */
-    { static tn_envvbl_t fog_c; s_fogdbg = tn_env_vbl(&fog_c, "OPENPETE_TERRAIN_FOGDBG", 0, 1); }
+    s_fogdbg = tn_knob_i(TK_FOGDBG);
     /* Far-band identity instrument (fog decode): one-shot full dump of
      * per-sector binning state + per-face corner records (screen xy, m3, raw
      * colour words per tier) for the offline identity JOIN against the
@@ -24442,8 +24469,8 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
      * the fill-face list. Forces a dump-only LP walk for sectors whose LP pass
      * would not otherwise run, so DROPPED candidates are attributable too -
      * the pixels needing attribution are exactly the ones nothing drew. */
-    if (s_facemap < 0) { const char* e = op_envrow_get("OPENPETE_TERRAIN_FACEMAP"); s_facemap = (e && *e) ? atoi(e) : 0; }
-    s_facemap_active = s_facemap && !s_facemap_done && openpete_feed_key_now() >= (unsigned)s_facemap;
+    const int facemap = tn_knob_i(TK_FACEMAP);
+    s_facemap_active = facemap && !s_facemap_done && openpete_feed_key_now() >= (unsigned)facemap;
     int M[3][3]; memcpy(M, s_view.cam_M, sizeof M);   /* m_ProjectionMatrix */
     int Mbin[3][3]; ngte_read_matrix(cpu, game_layout.cam.view_matrix, Mbin); /* .s sector-binning matrix (LP/HP LOD lists) */
     {   /* World->view scale bound for the rim broadphase's sphere radius: M is
@@ -24603,8 +24630,7 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
      * the terrain feeder's µs to individual sectors (accounted at the top of
      * the NEXT iteration so every exit path of the huge loop body is covered)
      * and names the top offenders. Inert unless the env is set. */
-    static int tt_on = -1;
-    ENV_FLAG_LATCH(tt_on, "OPENPETE_TERRAIN_TIMERS");
+    const int tt_on = tn_knob_i(TK_TIMERS);
     static uint32_t tt_us[1024], tt_tris[1024];      /* window-accumulated per sector */
     static uint64_t tt_win_us, tt_report_t;
     static uint32_t tt_presents, tt_nvis_sum, tt_nvis_max, tt_pres_max_us;
@@ -24743,22 +24769,10 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
     static int s_cen = -1;
     ENV_FLAG_LATCH(s_cen, "OPENPETE_TERRAIN_GPU_CENSUS");
     long cen0[13] = { 0 };
-    /* Any active walk instrument forces serial: their censuses/dumps are
-     * whole-walk statics with serial semantics (per-sector timing, ordered
-     * dumps), and several latch mid-walk. */
-    static int s_dbg_env = -1;
-    if (s_dbg_env < 0)
-        s_dbg_env = (op_envrow_get("OPENPETE_TERRAIN_TIMERS")   || op_envrow_get("OPENPETE_TERRAIN_SECTORDUMP") ||
-                     op_envrow_get("OPENPETE_TERRAIN_FARDBG")   || op_envrow_get("OPENPETE_TERRAIN_FACEMAP") ||
-                     op_envrow_get("OPENPETE_TERRAIN_CALDBG")   || op_envrow_get("OPENPETE_TERRAIN_NEARQ") ||
-                     op_envrow_get("OPENPETE_TERRAIN_FOGDBG")   || op_envrow_get("OPENPETE_TERRAIN_CULLDBG") ||
-                     op_envrow_get("OPENPETE_TERRAIN_BINDBG")   || op_envrow_get("OPENPETE_TERRAIN_BINCHECK") ||
-                     op_envrow_get("OPENPETE_TERRAIN_NEARDBG")  || op_envrow_get("OPENPETE_TERRAIN_LPKEEPDBG") ||
-                     op_envrow_get("OPENPETE_TERRAIN_VERIFY")) ? 1 : 0;
     static int s_first_walk = 1;
     int nw = openpete_workpool_threads();
     if (nw > TN_MAX_WORKERS) nw = TN_MAX_WORKERS;
-    int wserial = s_dbg_env || s_fp_on || s_first_walk || nw <= 1;
+    int wserial = tn_walk_env_serial() || s_fp_on || s_first_walk || nw <= 1;
     s_first_walk = 0;
   tn_retry_serial:;
     /* Per-walk counters reset AFTER the retry label: an eviction-conflict
@@ -25130,20 +25144,21 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
     tn_fogcen_print();
     tn_snap_latch(&G, nw_used);
     {   /* OPENPETE_TERRAIN_NEARCEN=1: one line per terrain walk carrying the
-         * near/HQ routing counts and the walk's triangle total. Headless runs
-         * one walk per tick, so the line is that tick's per-present count. */
+         * near/HQ routing counts, the walk's triangle total and the number of
+         * threads the walk was split over (1 when serial). Headless runs one
+         * walk per tick, so the line is that tick's per-present count. */
         static int s_ncen = -1;
         if (s_ncen < 0) { const char* e = op_envrow_get("OPENPETE_TERRAIN_NEARCEN"); s_ncen = (e && *e && *e != '0'); }
         if (s_ncen)
             fprintf(stderr, "[nearcen] frame=%u nearFaces=%d subTris=%d terrainTris=%d sectors=%d "
                     "tri4Faces=%d tri4Subs=%d tri4StraddleCulls=%d tri4MatDiff=%d "
                     "tri2Faces=%d tri2Subs=%d tri2StraddleCulls=%d tri2MatDiff=%d "
-                    "cells4Faces=%d cells4Pinned=%d tri4Lq=%d tri2Lq=%d\n",
+                    "cells4Faces=%d cells4Pinned=%d tri4Lq=%d tri2Lq=%d workers=%d\n",
                     openpete_feed_key_now(), s_dbg_spike, s_dbg_spike_tris, s_tri_n, s_walk_sectors,
                     s_trisplit_faces[0], s_trisplit_subs[0], s_trisplit_scull[0],
                     s_trisplit_matdiff[0], s_trisplit_faces[1], s_trisplit_subs[1],
                     s_trisplit_scull[1], s_trisplit_matdiff[1], s_cells4_faces[0],
-                    s_cells4_faces[1], s_tri_lq[0], s_tri_lq[1]);
+                    s_cells4_faces[1], s_tri_lq[0], s_tri_lq[1], nw_used);
     }
     if (tgpu_on) {
         tgpu_migrate_idle_slots();
