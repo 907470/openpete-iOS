@@ -307,8 +307,7 @@ def check_tolerated(run):
     try:
         seen = tolerated.read_log(run.log)
         if path == "strict":
-            # The verifier judges a region against the manifest where no list does.
-            nothing = {cls: dict.fromkeys(seen[cls] if cls == "regions" else []) for cls in tolerated.CLASSES}
+            nothing = {cls: {} for cls in tolerated.CLASSES}
             return out + [fail(f"a row that tolerates none: {text}") for text in tolerated.differences(nothing, seen, **part)[:10]]
         listed = tolerated.read_list(path)
         if listed["measured"]["golden"] != tolerated.golden_digest(run.want["golden"]) or listed["measured"]["records"] != run.want["records"]:
@@ -368,14 +367,11 @@ def check_replay(run):
 
 
 def check_load_windows(run):
-    """The golden's load windows were in force, none is open at a full run's end, and a list says what differs in them."""
+    """The golden's load windows were in force, and none is open at a full run's end."""
     row = run.row(r"load windows: \d+ closed")
     if not row:
         return [fail("load windows: no summary line")]
     run.note(row)
-    # Inside a window the verifier lets every tolerated region differ freely.
-    if run.want["tolerated"] == "strict" and "psxtrace: region row: " in run.log:
-        return [fail("load windows: regions differ inside them and no list holds how")]
     if run.number(run.last(r"load windows: (\d+) closed")) == 0:
         return [vacuous("load windows: none closed")]
     if run.complete and "one open at the end" in row:
@@ -460,7 +456,7 @@ def check_music(run):
 
 def check_antipiracy(run):
     """No anti-piracy scan failed and no watched code byte was written; an armed watch reported."""
-    bad = re.findall(r".*antipiracy: FAIL.*", run.log)
+    bad = [line for line in run.log.split("\n") if "antipiracy: FAIL" in line]
     out = [fail("anti-piracy: " + line.strip()) for line in bad[:5]]
     if run.want["scan_watch"]:
         row = run.row(r"\[s3-scan\] watch: ")

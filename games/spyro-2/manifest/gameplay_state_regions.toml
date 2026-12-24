@@ -130,7 +130,6 @@ class  = "gameplay"
 # start on hardware and openpete does not model (stream_timing; heals
 # when the stream plays).
 cd_load_transient = true
-diverge_baseline = 380
 
 # .bss extent 9: 6 symbols
 [[region]]
@@ -156,7 +155,6 @@ start  = 0x80069A10
 length = 0x420
 class  = "gameplay"
 host_precision = true
-diverge_baseline = 946
 description = "SPU voice table D_80069A10..D_80069E30 (spu/func_80050720, func_80050B74, func_80050D38): per-voice envelope and allocation state from the host SPU"
 
 # .bss extent 11: after the voice table, 576 symbols
@@ -235,7 +233,6 @@ length      = 0x1
 class       = "psyq_mirror"
 description = "libcd block 0x80066700: CD status byte (CdStatus); reads 0x42 (seeking) on hardware for ~14 ticks at every XA stream start where the thunk mirrors 0x22, and the game's readers test only bit 0x10"
 cd_load_transient = true
-diverge_baseline = 311
 
 [[region]]
 name        = "libcd_CdLastPos"
@@ -251,7 +248,6 @@ length      = 0x2
 class       = "psyq_mirror"
 description = "libcd block 0x80066700: drive mode (mode | 0x20 after a CdRead) and last command; the last command differs for the stream's seek phase (Nop on hardware, GetlocP in the thunk)"
 cd_load_transient = true
-diverge_baseline = 311
 
 # crt0 mirrors, set once at boot.
 [[region]]

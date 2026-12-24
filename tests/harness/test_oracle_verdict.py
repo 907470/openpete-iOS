@@ -9,6 +9,7 @@ import copy
 import io
 import json
 import re
+import signal
 import sys
 import tempfile
 import unittest
@@ -93,6 +94,29 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(set(found.split(": ")[1].split()), {
             "gte", "tolerated", "clock", "load-windows", "schedule", "scan-watch", "native-feed", "terrain-cache", "sector-filled",
             "runahead", "ident-audit", "windowed", "re-extract", "ram-guard", "card"})
+
+    def test_long_logs(self):
+        """A log of very many empty lines, or with one very long line, is judged in the time its length asks for."""
+        want, log = oracle_fake.healthy()
+
+        def late(*_):
+            """Stop a judge that takes the square of it."""
+            raise TimeoutError
+        was = signal.signal(signal.SIGALRM, late)
+        try:
+            for text in ("\n" * 200000 + log, log + "\0" * 500000 + "\n"):
+                signal.alarm(10)
+                self.assertEqual(ov.judge(want, text)["verdict"], "PASS")
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, was)
+
+    def test_strict_refuses_a_region(self):
+        """Without a list no region may differ, whatever its class and however rarely, in a full and in a short run."""
+        for reached in (None, 21):
+            want, log = oracle_fake.healthy(reached=reached)
+            result = ov.judge(want, log.replace("psxtrace: summary", "psxtrace: region row: g_Spu 1 7 7 00000000000000aa\npsxtrace: summary"))
+            self.assertEqual([(f["check"], "g_Spu 1 7 7" in f["text"]) for f in result["findings"]], [("tolerated", True)])
 
     def test_numbers_that_cannot_be_read(self):
         """A count that is not there is no zero, and a count of zero is no engagement."""
@@ -337,7 +361,7 @@ class Lists(unittest.TestCase):
             self.assertNotEqual(listed(log.replace(a, b)), [], a)
         self.want["tolerated"] = "strict"
         bare = re.sub(r"psxtrace: (gte|vbl|burst) row: .*\n", "", log).replace("key=golden", "key=strict")
-        self.assertEqual([t.split(":")[-1] for t in listed(bare)], [" listed none, in the run ['calls_not_made 2']"])
+        self.assertEqual([t.split(":")[-1] for t in listed(bare)], [" spu_voice_table 5 3 19 00000000000000ee", " listed none, in the run ['calls_not_made 2']"])
 
     def test_list_up_to_a_cut(self):
         """--cut takes the rows that end before the record, and the calls; a run that did not get there is refused."""

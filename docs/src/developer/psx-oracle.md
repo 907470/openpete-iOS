@@ -1105,11 +1105,10 @@ replacement table hashes every byte the previous one hashed. A residual
 inside a row becomes a `mask_offsets` entry with its owner in
 `mask_reason`, never a dropped row.
 
-Every tolerated row (`cd_load_transient`, `gameplay_neutral` or
-`host_precision`) carries `diverge_baseline = N`, the records it diverged
-on over the golden it was measured against; a run that reaches the
-trace's end with a higher count fails (`hard fail: ratchet`). The
-generator refuses the field on a strict row. `host_precision` marks a
+A row flagged `cd_load_transient`, `gameplay_neutral` or `host_precision`
+does not stop the verifier when it diverges, a load row as long as it heals.
+The verdict then holds every record of it to the golden's list
+([Tolerated differences](#tolerated-differences)). `host_precision` marks a
 row holding the state of a host device model coarser than hardware (the
 SPU envelope at whole-VBL granularity: Spyro 2 `spu_voice_table`, Spyro 3
 `g_ActiveSounds`); it is tolerated like `gameplay_neutral` and is a named
@@ -1119,14 +1118,14 @@ tolerance classes apart: `CD-load transients absorbed=` is the
 bursts=` the bursts on neutral and host-precision rows. The summary names
 the first divergence in a row that is neither (`first_non_neutral_div=`)
 and, on a FAIL, the row and reason (`non-transient`, `unhealed`,
-`unhealed-eof`, `ratchet`, `ratchet-gte`, `ratchet-vbl`, `ratchet-burst`,
+`unhealed-eof`, `ratchet-gte`, `ratchet-vbl`, `ratchet-burst`,
 `ratchet-stale`). The end line also carries `gameplay bursts=N
 [REGION=n ...]`.
 
 ### Load windows
 
 A recipe with `REFERENCE_CLOCK=1` runs as the clock row and is held to load
-windows instead of `diverge_baseline` counts
+windows
 (`OPENPETE_PSXTRACE_LOAD_WINDOWS=1`, `core/diag/psxtrace_loads.c`). Each
 CdRead in the golden's `.loads` opens a window at the record it was issued
 in. The read ends at its recorded completion or, where the sidecar has none
@@ -1142,8 +1141,8 @@ at double speed). The window lasts `OPENPETE_LOAD_SLACK_VBL` (32) longer.
 The windows of Spyro 1's demo cover 3,056 of its 20,000 records. Inside one,
 a load region that is wrong and equal again by the window's end passes: the
 rule shows that a load ends in the right state, not that its course is the
-reference's. The `diverge_baseline` count of the other rows could catch such
-a change, as a count above the stored one.
+reference's. The list of the golden catches such a change: it holds the
+digest of every record at which the region differs.
 
 `tests/harness/test_load_windows.py` (ctest `psx_oracle_load_windows`) flips
 one bit of the golden in a neutral and in a load region outside every window,
@@ -1198,8 +1197,8 @@ A golden with known differences has one list per row of the gate, in
 `games/<game>/manifest/tolerated/`: `<golden>.toml` for the stock row,
 `<golden>-clock.toml` for its clock row, `<reference>-<golden>.toml` for a
 golden of a reference this checkout builds, `soak/<level>-s<seed>.toml` for a
-soak session. A row without a list tolerates nothing but the regions its
-manifest declares neutral or transient, up to their `diverge_baseline`.
+soak session. A row without a list tolerates nothing, a region its manifest
+declares neutral or transient included.
 
 A list holds every record that differs, with the values of both sides:
 

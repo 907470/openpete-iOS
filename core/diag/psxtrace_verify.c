@@ -449,7 +449,7 @@ static int load_windows_configure(openpete_psxtrace_t* t, const char* path) {
         return -1;
     }
     t->load_windows_on = 1;
-    OPL_INFO_F("psxtrace", "load windows: %d reads; a divergence outside their windows fails, and no baseline applies", reads);
+    OPL_INFO_F("psxtrace", "load windows: %d reads; a divergence outside their windows fails", reads);
     return 0;
 }
 
@@ -853,8 +853,8 @@ static void transient_burst_open(openpete_psxtrace_t* t, uint32_t r, uint32_t fr
 
 /** @brief Close a tolerated region's burst at the record it re-converged on and count it by its class.
  *
- * A neutral row's burst is tolerated by its class (bounded only by its
- * diverge_baseline), a cd_load_transient row's by the heal window; a load
+ * A neutral row's burst is tolerated by its class, a cd_load_transient
+ * row's by the heal window; a load
  * burst is counted as an absorbed CD-load transient and releases its hold
  * on the load span, a gameplay burst is logged apart, so the CD-load count
  * measures the load tolerance alone.
@@ -961,20 +961,6 @@ static void load_window_note(openpete_psxtrace_t* t, uint32_t frame_no, uint32_t
     t->load_windows_closed++;
     OPL_INFO_F("psxtrace", "load window: records %u..%u, %u differed, at record %u %s", t->load_window_first, frame_no - 1u,
                t->load_window_diverged, frame_no, differs ? "a region still differs" : "every region is equal");
-}
-
-/** @brief Hold each tolerated region's divergence count over a complete run to the baseline its manifest row records.
- *
- * @param t The trace. */
-static void baselines_check(openpete_psxtrace_t* t) {
-    for (uint32_t r = 0; r < t->region_count && r < (uint32_t)openpete_state_region_count; r++) {
-        const int32_t base = openpete_state_regions[r].diverge_baseline;
-        const uint64_t n = t->per_region_diverge_count[r];
-        if (base < 0 || n <= (uint64_t)base) continue;
-        OPL_ERROR_F("psxtrace", "ratchet: region=%u (%s) diverged on %llu records, baseline %d", r, t->region_names[r],
-                    (unsigned long long)n, base);
-        hard_fail_hash(t, t->frame_count, (int32_t)r, 0u, 0u, "ratchet");
-    }
 }
 
 int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
@@ -1224,14 +1210,10 @@ void openpete_psxtrace_finalize(openpete_psxtrace_t* t) {
      * crash, fast smoke) before the trace's end, an open burst is merely
      * unverified, not a failure - only promote when we actually hit EOF. */
     int eof_reached = (t->records_consumed >= t->frame_count);
-    /* Under the load windows every tolerated divergence is held to the
-     * golden's own reads, so no stored count applies. */
     if (t->load_windows_on)
         OPL_INFO_F("psxtrace", "load windows: %u closed%s; regions differed up to %u of %u VBLs past a read's end (record %u)",
                    t->load_windows_closed, t->load_window_open ? ", one open at the end" : "", t->load_slack_used, OPENPETE_LOAD_SLACK_VBL,
                    t->load_slack_rec);
-    else if (eof_reached)
-        baselines_check(t);
     for (uint32_t r = 0; r < t->region_count; r++) {
         if (t->transient_open_frame[r] < 0) continue;
         const int neutral = (r < (uint32_t)openpete_state_region_count)

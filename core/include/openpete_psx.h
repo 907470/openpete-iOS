@@ -152,7 +152,8 @@ typedef struct {
      * coarser precision than the hardware (the SPU envelope, advanced per
      * VBLANK where hardware advances it per sample), so on some ticks its
      * bytes lead or lag the reference's by a tick. Its divergence is
-     * counted against diverge_baseline and never hard-fails the gate;
+     * logged and never stops the verifier; the golden's list of tolerated
+     * differences holds each record of it;
      * every gameplay region that consumes the row's answers stays
      * strict. Set per-region in the manifest (`host_precision = true`)
      * with the mechanism named. */
@@ -163,13 +164,6 @@ typedef struct {
      * gate fails a PASS that lists one without this flag. The manifest row
      * carries `constant_ok = true` and the reason. */
     uint8_t     constant_ok;
-    /* Ratchet for a tolerated row (cd_load_transient, gameplay_neutral or
-     * host_precision):
-     * the most records the row may diverge on over a full run. A run that
-     * reaches the trace's end with a higher count fails; -1 = unbounded.
-     * The manifest row carries `diverge_baseline = N` from the measured
-     * golden. */
-    int32_t     diverge_baseline;
 } OpenpeteStateRegion;
 extern const OpenpeteStateRegion* openpete_state_regions;
 extern size_t                     openpete_state_region_count;

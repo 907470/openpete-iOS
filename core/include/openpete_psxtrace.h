@@ -136,7 +136,7 @@ typedef struct {
     /* OPENPETE_PSXTRACE_LOAD_WINDOWS=1: a region may differ only inside the
      * windows the golden's reads give (openpete_load_window_contains); any
      * divergence outside them hard-fails (reason "outside-load-window"). Inside
-     * them each region keeps its class's rule. No diverge_baseline applies. */
+     * them each region keeps its class's rule. */
     int      load_windows_on;
     openpete_load_windows_t load_windows;
     int      load_window_open;
@@ -239,14 +239,12 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t);
 
 /** @brief Settle the trace compare after the last openpete_psxtrace_advance() and log the verifier's end line.
  *
- * When every record was consumed: a region whose divergence count exceeds
- * its manifest row's diverge_baseline sets @c hard_failed (reason
- * "ratchet"), and a CD-load transient still open sets it (reason
- * "unhealed-eof"). When the run ended before the trace did, an open
+ * When every record was consumed, a CD-load transient still open sets
+ * @c hard_failed (reason "unhealed-eof"). When the run ended before the trace did, an open
  * transient is logged as unverified and not promoted. An open burst in a
  * gameplay_neutral or host_precision region is logged and never promoted.
- * Under OPENPETE_PSXTRACE_LOAD_WINDOWS=1 no baseline is held; the windows
- * the run closed are counted instead.
+ * Under OPENPETE_PSXTRACE_LOAD_WINDOWS=1 the windows the run closed are
+ * logged.
  * Then logs the scheduler, CD-ROM MMIO and GTE summaries and the list's (a
  * listed row a complete run did not produce fails it, reason
  * "ratchet-stale"), the first hard failure, and the `verifier end:` line with the absorbed-transient,

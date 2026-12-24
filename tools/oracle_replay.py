@@ -33,9 +33,9 @@ HEADER = """# How a green run replays each golden: every number openpete prints 
 """
 # The lines that depend on the golden and on nothing a renderer change moves.
 # A `gte row:` or `vbl row:` belongs to the list of tolerated differences.
-LINE = re.compile(r"^(?:\s*[\d.]+ \[\w+ *\] )?((?:psxtrace: +(?:schedule|clock replay|clock|loop|card|vbl deltas|gte|anchor armed): "
+LINE = re.compile(r"^(?: *[\d.]+ \[\w+ *\] )?((?:psxtrace: +(?:schedule|clock replay|clock|loop|card|vbl deltas|gte|anchor armed): "
                   r"|cdrom: controller).*)$", re.M)
-READ = re.compile(r"^(?:\s*[\d.]+ \[\w+ *\] )?(cd: schedule: .*)$", re.M)
+READ = re.compile(r"^(?: *[\d.]+ \[\w+ *\] )?(cd: schedule: .*)$", re.M)
 # The last line before the first record.
 START = "psxtrace: anchor armed: "
 NUMBER = re.compile(r"0x[0-9A-Fa-f]+|\b[0-9a-f]{16}\b|(?<![\w.])-?\d+(?!\w)")

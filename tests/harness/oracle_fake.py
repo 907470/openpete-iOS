@@ -209,7 +209,7 @@ SPOILS = {
     "two-music-lines": ("stock", "once", sub("^(music: .*)$", r"\1\n\1")),
     "watch-unasked": ("stock", "asked", sub("^native-feed", "[s3-scan] watch: in-range stores=0 hits=0 (recompiler=0)\nnative-feed")),
     "no-window-line": ("windows", "load-windows", drop("load windows: 3 closed")),
-    "windows-without-list": ("windows", "load-windows", sub("^native-feed", "psxtrace: region row: g_Spu 1 2 2 00000000000000aa\nnative-feed")),
+    "windows-without-list": ("windows", "tolerated", sub("^native-feed", "psxtrace: region row: g_Spu 1 2 2 00000000000000aa\nnative-feed")),
     "no-window-closed": ("windows", "load-windows", sub("3 closed", "0 closed")),
     "window-open": ("windows", "load-windows", sub("3 closed", "3 closed, one open at the end")),
     "no-schedule-line": ("stock", "schedule", drop("schedule: consumed")),

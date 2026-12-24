@@ -97,7 +97,6 @@ start  = 0x8006FCE4
 length = 0x420
 class  = "gameplay"
 host_precision = true
-diverge_baseline = 7401
 description = "g_ActiveSounds[24] (ActiveSound, stride 0x2C): the sound allocator's voice slots, resolved from the host SPU's whole-VBL envelope"
 
 # .bss extent 5: 443 symbols; named: eggsCollectedArray, spyro, g_Spyro, g_CheatBuffer, demoPadState, progressFlags, g_CollisionData, g_Hud, pad2, levelWadHeader, loadingData

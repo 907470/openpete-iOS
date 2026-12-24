@@ -29,9 +29,8 @@
 # window 600 ticks); the flags come off once openpete charges the
 # reference's VBLs per read. No CdRead destination lies inside the main
 # image (the level images load at 0x8007AA38 and 0x8007DDE8), so no
-# partial sector landing reaches these rows. Every tolerated row carries
-# diverge_baseline, the records it diverged on over the golden; a full
-# run exceeding it fails.
+# partial sector landing reaches these rows. The golden's list of
+# tolerated differences holds the records each of them diverges on.
 #
 # render_scratch rows are the five render-side ranges inside the main
 # image: the four channels audited in games/spyro-1/manifest/render_channels.toml
@@ -115,7 +114,6 @@ length            = 0x4
 class             = "gameplay"
 description       = "VBLs elapsed since the previous tick, as the game measured them; the first tick after a load counts the read wait on the reference"
 cd_load_transient = true
-diverge_baseline  = 8
 
 [[region]]
 name              = "g_CDMaxReadTime"
@@ -124,7 +122,6 @@ length            = 0x4
 class             = "gameplay"
 description       = "Longest CdRead wait the load code has seen, in VBLs"
 cd_load_transient = true
-diverge_baseline  = 2450
 
 [[region]]
 name        = "g_UnprocessedFrames"
@@ -147,7 +144,6 @@ description      = "D_800757B0: the primitive-buffer bump cursor the renderers a
 # g_LevelTicks-dependent angle. Classified gameplay_neutral; the count is
 # the ratchet.
 gameplay_neutral = true
-diverge_baseline = 6
 
 [[region]]
 name              = "g_LoadStage"
@@ -156,7 +152,6 @@ length            = 0x4
 class             = "gameplay"
 description       = "Level-load state machine stage"
 cd_load_transient = true
-diverge_baseline  = 2392
 
 [[region]]
 name              = "g_CDReadTime"
@@ -165,7 +160,6 @@ length            = 0x4
 class             = "gameplay"
 description       = "VBLs the current CdRead has been waiting"
 cd_load_transient = true
-diverge_baseline  = 2412
 
 [[region]]
 name        = "g_LevelIndex"
@@ -188,7 +182,6 @@ length            = 0x340
 class             = "gameplay"
 description       = "SpuCommonAttr (+0x0), m_ActiveSounds[24] (+0x28, stride 0x1C) and the sound-definition and volume state (+0x2C8); the level load fills the definition pointers"
 cd_load_transient = true
-diverge_baseline  = 2061
 
 [[region]]
 name              = "level_tables"
@@ -197,7 +190,6 @@ length            = 0x900
 class             = "gameplay"
 description       = "D_80076278 and g_Models (model table): tables the level load fills as its sectors arrive"
 cd_load_transient = true
-diverge_baseline  = 2202
 
 [[region]]
 name              = "g_CdState"
@@ -206,7 +198,6 @@ length            = 0x30
 class             = "gameplay"
 description       = "CD load bookkeeping: current read position, sector counts and the wait counter"
 cd_load_transient = true
-diverge_baseline  = 2606
 
 [[region]]
 name              = "g_CdMusic_head"
@@ -215,7 +206,6 @@ length            = 0x208
 class             = "gameplay"
 description       = "XA music stream state before the music_head carve-out (+0x208..+0x214): track, filter and the request the load code re-arms"
 cd_load_transient = true
-diverge_baseline  = 244
 
 [[region]]
 name              = "g_CdMusic_tail"
@@ -224,7 +214,6 @@ length            = 0x14
 class             = "gameplay"
 description       = "XA music stream state after the music_head carve-out: the stream start flags"
 cd_load_transient = true
-diverge_baseline  = 244
 
 [[region]]
 name              = "g_NewCyclorama"
@@ -233,7 +222,6 @@ length            = 0x14
 class             = "gameplay"
 description       = "Cyclorama pointers the load code publishes when the sky sectors land"
 cd_load_transient = true
-diverge_baseline  = 1594
 
 [[region]]
 name        = "render_dedup_flags"
@@ -263,7 +251,6 @@ length            = 0x60
 class             = "gameplay"
 description       = "g_Environment and g_Buffers: level environment header and buffer pointers set as the load lands them"
 cd_load_transient = true
-diverge_baseline  = 2202
 
 [[region]]
 name         = "g_Spyro"
@@ -281,7 +268,6 @@ length            = 0x5C
 class             = "gameplay"
 description       = "Title-screen sequence state; +0xC..+0x11 advance while the reference is still loading the demo level"
 cd_load_transient = true
-diverge_baseline  = 252
 
 # .data extent 0: 206 symbols; named: spyro_StateDefaultAnimation, spyro_AnimationDetails, spyro_FlameBlockedInAnimation, g_HudMobyTargetPos, g_HudEggTargetRect, g_HudOpeningOffsets, g_HudClosingOffsets, g_LifeOrbXYTarget, g_CutscenePitchTable, g_DemoLevelIds, g_DemoLengths, g_DemoStartPositions, g_GameOverTextXY, g_GameOverTextZ, g_GrayscalePalette, g_FairyDialogueBoxSizes, g_TargetDragonCounts, g_TargetGemCounts, g_TargetEggCounts, g_MemCardSaveHeader, g_DragonNames, g_HomeworldNames, g_LevelNames, g_BalloonistNames, g_BalloonistDialogueIndices, g_BalloonistDialogue, g_TitlescreenAnimIn, g_TitlescreenAnimOut, g_TitlescreenSPUOffsets, g_TitlescreenSelColors, g_TitlescreenSprites, g_SonyImage
 [[region]]
@@ -536,7 +522,6 @@ mask_reason       = "Moby.m_SoundChannel: the SPU voice the host allocator answe
 # for the load's duration against the hardware-timed reference, then
 # re-converges.
 cd_load_transient = true
-diverge_baseline = 1422
 
 [[region]]
 name             = "g_DynMobys_pool"
@@ -550,7 +535,6 @@ description      = "Dynamic-spawn moby pool behind *g_DynMobys; the Moby starts 
 mask_per_element = [0x6C]
 mask_reason      = "Moby.m_SoundChannel (Moby at +0x18 in the 0x70 stride)"
 cd_load_transient = true
-diverge_baseline = 971
 
 [[region]]
 name             = "g_Sparx_moby"
@@ -563,7 +547,6 @@ description      = "Sparx companion: the single Moby behind *g_Sparx"
 mask_per_element = [0x54]
 mask_reason      = "Moby.m_SoundChannel: the SPU voice the host allocator answered"
 cd_load_transient = true
-diverge_baseline = 980
 
 # ─── libcd mirror ──────────────────────────────────────────────────────
 # Of libcd's state block (0x80074E38, written by the shared CD thunks) the
@@ -584,7 +567,6 @@ length      = 0x1
 class       = "psyq_mirror"
 description = "libcd block 0x80074E38: last command byte (CdLastCom), read by music.c"
 cd_load_transient = true
-diverge_baseline = 2471
 
 # crt0 mirrors, set once at boot.
 [[region]]

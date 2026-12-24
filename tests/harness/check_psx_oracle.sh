@@ -14,9 +14,9 @@
 # record, or a load burst still open); one opening outside is a gameplay
 # burst, held to the row's ratchet table like GTE and VBL events.
 # Rows flagged gameplay_neutral or host_precision are hashed and logged and
-# never fail on a divergence; their per-record divergence count is bounded
-# by the row's diverge_baseline. Any other row differing, or a transient that never
-# re-converges, is a hard failure.
+# never stop the verifier. Any other row differing, or a transient that never
+# re-converges, does. The verdict holds every one of these divergences to the
+# golden's list of tolerated differences, and a golden without one to none.
 #
 # Usage:
 #   tests/harness/check_psx_oracle.sh [--game SLUG [--recipe PATH]] [--truncate VBLS] [--tolerated FILE] [trace-path] [-- <extra openpete flags>]
