@@ -11,3 +11,13 @@
 # tick's moby and player captures stale, and the led re-extract then carries
 # no actor or player triangle (A=0 P=0, 8921 pixels off the canonical one).
 beast_makers_wall.bk2 | 1828 | 2
+#
+# stone-hill-entry at 1811 is the arrival glide at depth 1, where the player is
+# drawn in the front layer. The draws of one tick share the near-plane cap of
+# that layer, and at depth 1 the led tick and the committed tick after it draw
+# at one VBL: counted as one tick, they lower the next tick's cap to the tick
+# before it, and the player's ordering depth is 178 units off (4 edge pixels).
+# Depths 2 and 3 have another VBL between the two. Its rex field is -: the
+# camera moves across 1811..1813, and the presented camera rides the committed
+# timeline under runahead.
+stone-hill-entry.bk2 | 1811 | 1 | | | -
