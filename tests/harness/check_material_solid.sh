@@ -10,7 +10,9 @@
 # mods/mat-fx-solid paints every channel, so that little art is left in the
 # picture that the filter could change by itself. Its colour depends on the
 # depth: one colour everywhere, averaged with itself, would hide the coverage
-# of a (B+F)/2 face. Four cases, all on Spyro 2:
+# of a (B+F)/2 face. A run at a coordinate below 0 spoils its pixel
+# (solid.frag), so equal pictures also show that there is none. Four cases,
+# all on Spyro 2:
 #   terrain-add  winter_tundra at its waterfall: additive terrain with holes,
 #                where an engine that scales a painted colour by the texture's
 #                coverage fails on tens of thousands of pixels

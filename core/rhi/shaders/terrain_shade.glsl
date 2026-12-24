@@ -37,26 +37,12 @@ layout(std430, set = 4, binding = 1) readonly buffer TerrainHdFold { vec4 hd_ent
 
 /* terrain.vert's component-packed output layout. vQ divides vKfl and vKd
  * as it divides vUV. */
-#ifdef OP_TER_COVER_APART
-/* The material contract's stage reads both through a copy, which a filter run
- * (psx_tap_run.glsl) points at its own texel. */
-layout(location = 0, component = 0)      in vec2  vUV_in;
-layout(location = 2)                flat in uvec4 vMat_in;
-vec2  vUV;
-uvec4 vMat;
-/* The upper bound of a modulated colour. */
-#define TER_HI op_tap_hi_
-#else
-#define TER_HI 1.0
 layout(location = 0, component = 0)      in vec2  vUV;    /* x vQ (divide by vQ)            */
-#endif
 layout(location = 0, component = 2)      in vec2  vKfl;   /* drain face-local coordinate x vQ */
 layout(location = 1)                     in vec4  vColor; /* x vQ (divide by vQ)            */
-#ifndef OP_TER_COVER_APART
 layout(location = 2)                flat in uvec4 vMat;   /* x: tpx|tpy<<10|bppc<<19|textured<<23,
                                                            * y: clx | cly<<16, zw: HQ ladder-fade
                                                            * words (psx_hq_fog.glsl) */
-#endif
 layout(location = 3, component = 0) flat in float vKoff;  /* OT key (0 = out of contest) */
 layout(location = 3, component = 1) flat in float vKcls;  /* the face's terrain class byte */
 layout(location = 4, component = 0) flat in uint  vHd;    /* HD-fold entry id | flags */
@@ -363,8 +349,36 @@ int ter_key_order()
 #endif
 
 /* The texel coordinate's screen gradient (op_texel_grad) for ter_stock_shade,
- * set by ter_texel_grad_init at the top of main(), before any discard. */
+ * set by ter_texel_grad_init at the top of main(), before any discard. The
+ * material contract's stage sets it before the material's globals too, without
+ * a call: a table a material holds in a global that is not const moves to a
+ * buffer only when nothing is called before it is filled (mod_spv_cdata.c). */
+#ifndef OP_TER_COVER_APART
 vec2 ter_texel_grad;
+#else
+vec2 ter_texel_grad = fwidth(vUV / vQ);
+#endif
+
+/* The texel coordinate, its gradient and the material words ter_stock_shade
+ * reads, and the upper bound of a modulated colour. In the material contract's
+ * stage they are globals that a filter run (psx_tap_run.glsl) points at its
+ * own texel; their initialisers, and the gradient's above, give them the
+ * pixel's own values before those of the material's globals, which follow in
+ * the source. */
+#ifdef OP_TER_COVER_APART
+vec2  op_run_uv_   = vUV / vQ;
+vec2  op_run_grad_ = ter_texel_grad;
+uvec4 op_run_mat_  = vMat;
+#define TER_RUN_UV   op_run_uv_
+#define TER_RUN_GRAD op_run_grad_
+#define TER_RUN_MAT  op_run_mat_
+#define TER_HI op_tap_hi_
+#else
+#define TER_RUN_UV   (vUV / vQ)
+#define TER_RUN_GRAD ter_texel_grad
+#define TER_RUN_MAT  vMat
+#define TER_HI 1.0
+#endif
 
 /* Set ter_texel_grad from this fragment's texel coordinate. Called first in
  * main(): a screen derivative needs every lane of the 2x2 quad live. */
@@ -1136,7 +1150,7 @@ vec4 ter_one_shade(vec2 uvq, ivec2 ti, ivec2 page, ivec2 clut, uint bppc, bool l
  * face on the CPU walk. */
 vec4 ter_stock_shade()
 {
-    uint mat0 = vMat.x;
+    uint mat0 = TER_RUN_MAT.x;
     vec4 col = vColor / vQ;
     if ((mat0 & (1u << 23)) == 0u)            /* untextured: plain gouraud */
         return vec4(col.rgb, ((mat0 >> 21) & 3u) == 1u ? 128.0 / 255.0 : 1.0);
@@ -1155,7 +1169,7 @@ vec4 ter_stock_shade()
         vec4 arect = hd_ent[ei + 1u];
         vec4 fogA  = hd_ent[ei + 2u];
         vec4 fogB  = hd_ent[ei + 3u];
-        vec2 uvh = vUV / vQ;
+        vec2 uvh = TER_RUN_UV;
         vec2 t = clamp((uvh - rect.xy) / rect.zw, 0.0, 1.0);
         vec4 hc;
         if (fogA.w > 0.5) {   /* linear-class file: manual bilinear (atlas is NEAREST) */
@@ -1184,18 +1198,18 @@ vec4 ter_stock_shade()
     int tpx  = int(mat0 & 0x3FFu);
     int tpy  = int((mat0 >> 10) & 0x1FFu) + int(mat0 >> 31) * 512;   /* bit 31: auxiliary bank */
     uint bppc = (mat0 >> 19) & 3u;
-    int clx  = int(vMat.y & 0xFFFFu);
-    int cly  = int(vMat.y >> 16);
+    int clx  = int(TER_RUN_MAT.y & 0xFFFFu);
+    int cly  = int(TER_RUN_MAT.y >> 16);
 
-    vec2 uvq = vUV / vQ;
-    ivec2 ti = op_texel(uvq, ter_texel_grad);
+    vec2 uvq = TER_RUN_UV;
+    ivec2 ti = op_texel(uvq, TER_RUN_GRAD);
     int u = ti.x, v = ti.y;
     float vz = op_vz_from_depth(gl_FragCoord.z, DEPTH_REVERSED);
     /* Per-pixel CLUT ladder (psx_hq_fog.glsl): the row at this fragment's
      * depth, lerped toward the next one, inside the CLUT's VRAM bank (a
      * borrowed face's rows sit 512 below). */
-    bool lad = !NOTEX && bppc != 2u && op_hq_ladder_on(vMat.z, vMat.w);
-    float lpos = lad ? op_hq_ladder_pos(vMat.z, vz, g.hd_lad.x, g.hd_lad.y) : 0.0;
+    bool lad = !NOTEX && bppc != 2u && op_hq_ladder_on(TER_RUN_MAT.z, TER_RUN_MAT.w);
+    float lpos = lad ? op_hq_ladder_pos(TER_RUN_MAT.z, vz, g.hd_lad.x, g.hd_lad.y) : 0.0;
     int lrow = int(floor(lpos));
 #if !defined(OP_TEX_FILTER_OFF) && !defined(OP_TEX_CENSUS) && !defined(OP_TER_COVER_APART)
     if (TER_ONE) {
@@ -1203,7 +1217,7 @@ vec4 ter_stock_shade()
         vec4 cf = ter_one_shade(uvq, ti, ivec2(tpx, tpy), ivec2(clx, cly), bppc, lad, lrow, lpos - float(lrow),
                                 cls != 0u);
         if (cf.a == 0.0) return vec4(0.0);
-        cf.rgb = NOTEX ? vec3(128.0 / 255.0) : op_hq_fog(cf.rgb, vMat.z, vMat.w, vz, g.hd_lad.x, g.hd_lad.y);
+        cf.rgb = NOTEX ? vec3(128.0 / 255.0) : op_hq_fog(cf.rgb, TER_RUN_MAT.z, TER_RUN_MAT.w, vz, g.hd_lad.x, g.hd_lad.y);
         cf.rgb = clamp(cf.rgb * col.rgb * (255.0 / 128.0), 0.0, 1.0);
         return TER_COVER && cls != 0u ? ter_cover_out(cf.rgb, cf.a, cls) : cf;
     }
@@ -1248,7 +1262,7 @@ vec4 ter_stock_shade()
     ter_tex_census(ti, uvq, cn, c.rgb, ivec2(tpx, tpy), ivec2(clx, cly), bppc, lad, lrow, lpos);
 #endif
     if (NOTEX) c.rgb = vec3(128.0 / 255.0);
-    else c.rgb = op_hq_fog(c.rgb, vMat.z, vMat.w, vz, g.hd_lad.x, g.hd_lad.y);
+    else c.rgb = op_hq_fog(c.rgb, TER_RUN_MAT.z, TER_RUN_MAT.w, vz, g.hd_lad.x, g.hd_lad.y);
     /* PSX texture modulation: texel * vertexColour / 128 (clamped). */
     return vec4(clamp(c.rgb * col.rgb * (255.0 / 128.0), 0.0, TER_HI), c.a);
 }

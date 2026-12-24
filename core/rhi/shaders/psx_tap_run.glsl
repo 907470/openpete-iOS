@@ -77,6 +77,13 @@ vec4 op_tap_once_()
  * coverage and drawn class (terrain_cover.glsl) over the results, the class of
  * a result being that of its base.
  *
+ * A component that is no number counts as 0, as a target stores it: in the sums
+ * it would spoil the pixel. The test is a comparison with a number no colour
+ * lies under and not isnan(), which a compiler that takes every value for a
+ * number may drop. A maximum with 0 would be wrong: a base with the distance
+ * fade taken out can lie below 0. A run of weight 0 enters no sum, whatever it
+ * returns.
+ *
  * Every tap runs, one of weight 0 too, so that all lanes of a derivative quad,
  * which share the face and the draw, take the first four runs and a derivative
  * the material takes of anything but op_uv() is defined there. A fragment
@@ -117,11 +124,13 @@ vec4 op_tap_runs_(vec4 w, int n, int near, bool on, bool blended, bool cover, ou
         if (on) b.rgb = OP_TAP_UNFADE(mix(min(OP_TAP_FADE(b.rgb), 1.0), vec3(1.0), stp ? r1 : r0));
         vec4 c = op_material(b);
         if (op_tap_dead_) c.a = 0.0;
+        c = mix(vec4(0.0), c, greaterThan(c, vec4(-1e9)));
         if (i == near) {
             cn = c;
             sn = stp;
         }
         const float wi = i < 4 ? w[i] : 0.0;
+        if (!(wi > 0.0)) c = vec4(0.0);
         if (c.a == 0.0) {
             clear += wi;
         } else if (stp) {

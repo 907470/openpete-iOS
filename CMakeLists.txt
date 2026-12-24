@@ -514,6 +514,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                          --game ${_mfg})
     endforeach()
 
+    # A terrain material's runs under the filter: its own texel past a tile's
+    # edge, its globals, and a run that returns no number. Nine headless runs.
+    add_test(NAME material_runs_spyro1
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_runs.sh)
+
     # A terrain tile off the 32-texel layout: named in the log and drawn at the
     # nearest texel under the texture filter; the attract loop without a mod
     # names none. Six headless runs per game.
@@ -523,7 +528,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_terrain_odd_tile.sh
                          --game ${_otg})
     endforeach()
-    set_tests_properties(material_solid_spyro2
+    set_tests_properties(material_solid_spyro2 material_runs_spyro1
                          material_fog_spyro1 material_fog_spyro2 material_fog_spyro3
                          terrain_odd_tile_spyro1 terrain_odd_tile_spyro2 terrain_odd_tile_spyro3
         PROPERTIES

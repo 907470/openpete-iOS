@@ -160,15 +160,20 @@ void op_sf_entries(uvec4 idx, int r0, int dr, out uvec4 e0, out uvec4 e1)
         for (int i = 0; i < 4; i++) e1[i] = texelFetch(u_vram, ivec2(OP_SF_CLUT.x + int(idx[i]), r0 + dr), 0).r;
 }
 
-/* The indices of the four taps from texel t (their colour words at 16 bpp). */
+/* The indices of the four taps from texel t (their colour words at 16 bpp).
+ * A coordinate under half a texel has taps at -1, which no bound reaches, so
+ * their weight is 0: they read texel 0 instead, since a fetch outside the
+ * image is not allowed without robust image access. */
 uvec4 op_sf_indices(ivec2 t)
 {
     const int sh = OP_SF_BPP == 8 ? 1 : OP_SF_BPP == 16 ? 0 : 2, bits = 16 >> sh, m = (1 << sh) - 1;
-    const int u = OP_SF_PAGE.x * (1 << sh) + t.x, y = OP_SF_PAGE.y + t.y;
-    const int s0 = (u & m) * bits, s1 = ((u + 1) & m) * bits;
-    const int c0 = u >> sh, c1 = (u + 1) >> sh;
-    const uvec4 w = uvec4(texelFetch(u_vram, ivec2(c0, y), 0).r, texelFetch(u_vram, ivec2(c1, y), 0).r,
-                          texelFetch(u_vram, ivec2(c0, y + 1), 0).r, texelFetch(u_vram, ivec2(c1, y + 1), 0).r);
+    const ivec2 a = max(t, ivec2(0)), b = max(t + 1, ivec2(0));
+    const int u0 = OP_SF_PAGE.x * (1 << sh) + a.x, u1 = OP_SF_PAGE.x * (1 << sh) + b.x;
+    const int y0 = OP_SF_PAGE.y + a.y, y1 = OP_SF_PAGE.y + b.y;
+    const int s0 = (u0 & m) * bits, s1 = (u1 & m) * bits;
+    const int c0 = u0 >> sh, c1 = u1 >> sh;
+    const uvec4 w = uvec4(texelFetch(u_vram, ivec2(c0, y0), 0).r, texelFetch(u_vram, ivec2(c1, y0), 0).r,
+                          texelFetch(u_vram, ivec2(c0, y1), 0).r, texelFetch(u_vram, ivec2(c1, y1), 0).r);
     return (w >> uvec4(s0, s1, s0, s1)) & ((1u << bits) - 1u);
 }
 

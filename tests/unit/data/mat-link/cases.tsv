@@ -16,6 +16,11 @@ member	has-main/main.frag	stock	has-main
 member	unused-block/unused.frag	all	ok
 member	ext/ext.frag	all	ok
 member	uv-exact/exact.frag	all	ok
+member	uv-exact/input.frag	all	ok
+# Compiled and linked alone, in no combine row: interpolateAtCentroid() needs the
+# device feature sampleRateShading, which the device is created without, so no
+# pipeline may hold it.
+member	uv-exact/centroid.frag	all	ok
 member	raw-texel/raw.frag	all	ok
 member	uv-exact/exact_decal.frag	stock	ok
 member	decal-a/decal.frag	stock	ok
@@ -32,6 +37,8 @@ combine	stock	discard	shared-a/flame.frag	discard/discard.frag
 combine	terrain	ok	shared-a/flame.frag	shared-b/flame.frag
 combine	stock	ok	shared-a/flame.frag	uv-exact/exact.frag
 combine	terrain	ok	shared-a/flame.frag	uv-exact/exact.frag
+combine	stock	ok	shared-a/flame.frag	uv-exact/input.frag
+combine	terrain	ok	uv-exact/input.frag	uv-exact/exact.frag
 combine	stock	ok	decal-a/decal.frag	uv-exact/exact_decal.frag
 combine	stock	ok	raw-texel/raw.frag	shared-a/flame.frag
 combine	terrain	ok	raw-texel/raw.frag	shared-a/flame.frag

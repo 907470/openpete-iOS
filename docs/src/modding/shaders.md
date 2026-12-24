@@ -329,15 +329,21 @@ filtered without a change. Everything it does runs once for each texel the
 filter reads, on that texel, as with the filter off; the engine blends the
 results.
 
-- `op_uv()` is the position of the texel this run is for, and
+- `op_uv()` is the position of the texel this run is for, never below 0, and
   `op_psx_texel(ivec2(op_uv()))` reads it. `base`, `op_psx_shade()` and
   `op_pack_shade()` are the colour of that one texel, not filtered. Beside a
   highlight they can be a little brighter than with the filter off.
 - `op_uv_exact()` is the pixel's own position, the same in every run. Use it
-  for a curve or a pattern you draw yourself, and to read a texel that must
-  stay hard. With the filter off it equals `op_uv()`. The SDK that has it
-  defines `OP_HAS_UV_EXACT`, whether a filter is on or not; where the macro is
-  missing, use `op_uv()`.
+  for a curve or a pattern you draw yourself. With the filter off it equals
+  `op_uv()`.
+- `op_psx_texel_exact()` is the pixel's own texel, the one it shows with the
+  filter off, the same in every run. Use it for a texel that must stay hard.
+  `op_psx_texel()` reads the texture of the run's texel, which past the edge of
+  a ground tile is the neighbouring tile's.
+
+The SDK that has these two defines `OP_HAS_UV_EXACT`, whether a filter is on or
+not. Where the macro is missing, use `op_uv()` and
+`op_psx_texel(ivec2(op_uv()))`.
 
 Draw a curve from the pixel's own position. From `op_uv()` it would get the
 texture's resolution and a soft edge:
@@ -355,12 +361,12 @@ vec4 op_material(vec4 base)
 ```
 
 On a textured face, read a texel that must keep its hard edges, such as a
-letter or a pixel pattern, at the same position:
+letter or a pixel pattern, with `op_psx_texel_exact()`:
 
 ```glsl
 vec4 op_material(vec4 base)
 {
-    vec4 t = op_psx_texel(ivec2(op_uv_exact()));             // the same texel in every run
+    vec4 t = op_psx_texel_exact();                           // the same texel in every run
     return vec4(op_psx_modulate(t.rgb, op_color().rgb), t.a);
 }
 ```
@@ -372,7 +378,10 @@ vec4 op_material(vec4 base)
     and it shows a seam.
 
 The runs do not see each other: give a global variable its value at the
-start of `op_material`. To draw nothing, return alpha 0.
+start of `op_material`. A value a global gets where it is declared is set once
+a pixel, before the runs, so `vec2 at = op_uv();` there holds the pixel's own
+position. To draw nothing, return alpha 0. A `discard` ends the drawing of its
+own run but does not leave a loop, so leave the loop yourself.
 
 A see-through face (water, glass, a waterfall) fades out towards its
 transparent texels when you return `base.a`, because the runs on them draw

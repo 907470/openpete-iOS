@@ -24,7 +24,7 @@
  * material cannot paint a shadow through a wall.
  *
  * Under the texture filter op_material() runs once per filter tap, as in
- * openpete_psx_material.glsl: op_uv(), and vUV, lie in the run's texel, base
+ * openpete_psx_material.glsl: op_uv() lies in the run's texel, base
  * is that texel's, and op_uv_exact() is the pixel's own position. The sprite
  * fades out at its transparent texels: main() scales the blended result by
  * the share of the runs that drew, so a material scales nothing. The source
@@ -85,23 +85,21 @@ int op_clut_x()  { return  op_pc.clut         & 0x3FF; }
 int op_clut_y()  { return (op_pc.clut  >> 10) & 0x1FF; }
 int op_bpp()     { return 4 << ((op_pc.clut >> 20) & 3); }   /* 0/1/2 -> 4/8/16 */
 
-#ifdef OP_SCENE_FILT
-layout(location = 0) in vec2 vUV_in;
-vec2 vUV;   /* vUV_in, or in a filter run the coordinate of the run's texel */
-#else
 layout(location = 0) in vec2 vUV;
+#ifdef OP_SCENE_FILT
+/* vUV, or in a filter run the coordinate of the run's texel. */
+vec2 op_run_uv_ = vUV;
+#define OP_RUN_UV_ op_run_uv_
+#else
+#define OP_RUN_UV_ vUV
 #endif
 layout(location = 1) in vec4 vColor;
 layout(location = 2) flat in float op_vkoff;   /* the fan triangle's slot key */
 
 /* Texel coords within the texture page; in a filter run the run's texel. */
-vec2 op_uv() { return vUV; }
+vec2 op_uv() { return OP_RUN_UV_; }
 /* The same of the pixel itself, in every run: without a filter, op_uv(). */
-#ifdef OP_SCENE_FILT
-vec2 op_uv_exact() { return vUV_in; }
-#else
 vec2 op_uv_exact() { return vUV; }
-#endif
 
 /* ---- PSX VRAM decode ------------------------------------------------ */
 uint  op_vram_at(int x, int y) { return texelFetch(op_vram, ivec2(x, y), 0).r; }
@@ -156,7 +154,7 @@ uint op_decal_word(int u, int v)
  * quad would paint. */
 vec4 op_decal_shade()
 {
-    vec4 c = op_decode555(op_decal_word(int(vUV.x), int(vUV.y)));
+    vec4 c = op_decode555(op_decal_word(int(OP_RUN_UV_.x), int(OP_RUN_UV_.y)));
     if (c.a == 0.0) return c;
     return vec4(clamp(c.rgb * vColor.rgb * (255.0 / 128.0), 0.0, OP_HI_), c.a);
 }
@@ -275,7 +273,9 @@ layout(location = 0) out vec4 op_out_color;
 /* The first of the four taps. */
 ivec2 op_tap_t_;
 
-void op_tap_at_(int i) { vUV = vec2(op_tap_t_ + ivec2(i & 1, i >> 1)) + OP_TAP_AT; }
+/* A tap at -1, whose weight is 0 (op_sf_indices), runs on texel 0: the
+ * material sees no coordinate below 0. */
+void op_tap_at_(int i) { op_run_uv_ = vec2(max(op_tap_t_ + ivec2(i & 1, i >> 1), ivec2(0))) + OP_TAP_AT; }
 
 vec4 op_tap_base_() { return op_decal_shade(); }
 
@@ -292,9 +292,6 @@ vec4 op_decal_runs_(out float cov)
 
 void main()
 {
-#ifdef OP_SCENE_FILT
-    vUV = vUV_in;
-#endif
     if (!op_decal_visible()) discard;
 #ifdef OP_SCENE_FILT
     float op_cov_;
