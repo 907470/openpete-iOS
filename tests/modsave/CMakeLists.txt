@@ -9,7 +9,10 @@
 # modsave_state_model_indep runs it against the second reference,
 # model_ref_indep.py. The search loads the module through ctypes from
 # modsave_model_py.
-# Timeouts are twice the measured wall time (quick 49 s, full 326 s).
+# A quick row ends at --cpu-limit seconds of processor time (it uses about
+# 40), which a loaded machine does not consume; its wall TIMEOUT only ends a
+# process that is blocked. The full rows' timeouts are twice the measured
+# wall time (326 s).
 # Every test here carries the `unit` label, as in tests/unit; the full-depth
 # variants are also `slow`, which the landing's unit set excludes.
 cmake_language(DEFER CALL openpete_label_directory_tests unit)
@@ -29,9 +32,9 @@ set_tests_properties(modsave_model_test PROPERTIES LABELS "mods")
 
 add_test(NAME modsave_state_model
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/state_search.py
-                 --lib $<TARGET_FILE:modsave_model_py> --quick
+                 --lib $<TARGET_FILE:modsave_model_py> --quick --cpu-limit 240
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(modsave_state_model PROPERTIES LABELS "mods" TIMEOUT 120)
+set_tests_properties(modsave_state_model PROPERTIES LABELS "mods" TIMEOUT 1500)
 
 add_test(NAME modsave_state_model_full
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/state_search.py
@@ -40,12 +43,12 @@ add_test(NAME modsave_state_model_full
 set_tests_properties(modsave_state_model_full PROPERTIES LABELS "slow;mods" TIMEOUT 660)
 
 # The same search against model_ref_indep.py, the second reference written
-# apart from model_ref.py and the C module (quick 45 s, full 372 s).
+# apart from model_ref.py and the C module (full 372 s).
 add_test(NAME modsave_state_model_indep
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/state_search.py
-                 --lib $<TARGET_FILE:modsave_model_py> --quick --ref indep
+                 --lib $<TARGET_FILE:modsave_model_py> --quick --cpu-limit 240 --ref indep
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(modsave_state_model_indep PROPERTIES LABELS "mods" TIMEOUT 120)
+set_tests_properties(modsave_state_model_indep PROPERTIES LABELS "mods" TIMEOUT 1500)
 
 add_test(NAME modsave_state_model_indep_full
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/state_search.py

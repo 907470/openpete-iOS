@@ -37,10 +37,12 @@ and on the reference state, invariants written apart from both models:
       plays, from the first tick after the reset.
 
 Usage: state_search.py --lib PATH [--suite NAME ...] [--quick] [--fault N]
-                       [--ref model_ref|indep] [--list]
+                       [--ref model_ref|indep] [--cpu-limit S] [--list]
   --quick      each suite at its quick depth (the ctest default)
   --ref        the reference model (default model_ref, or MODSAVE_REF); faults
                2 and 3 patch model_ref internals and need --ref model_ref
+  --cpu-limit  dump the stack and end the run after S seconds of processor
+               time, which other processes' load does not consume
   --fault N    calibration: seed defect N (see FAULTS) and require that the
                search reports it
 Exit 0 every suite passed with nonzero engagement, 1 a check failed,
@@ -48,8 +50,12 @@ Exit 0 every suite passed with nonzero engagement, 1 a check failed,
 """
 import argparse
 import ctypes
+import faulthandler
+import gc
 import importlib
 import os
+import resource
+import signal
 import sys
 import time
 from collections import Counter
@@ -79,6 +85,7 @@ class CModel:
         self.fx = ctypes.create_string_buffer(4096)
         self.canon_buf = ctypes.create_string_buffer(8192)
         self.fault = ctypes.c_int.in_dll(self.lib, "msm_seed_fault")
+        self.encoded = {}              # event -> its msm_event_t bytes
 
     def init(self, cfg, loaded):
         st = ctypes.create_string_buffer(self.size)
@@ -88,6 +95,14 @@ class CModel:
         return st.raw
 
     def encode(self, ev):
+        """The C form of an event, built once per event and reused: the
+        module takes it const."""
+        e = self.encoded.get(ev)
+        if e is None:
+            e = self.encoded[ev] = self._encode(ev)
+        return e
+
+    def _encode(self, ev):
         kind, args = ev[0], ev[1:]
         a = [0, 0, 0, 0]
         if kind in ("WRITE", "ISSUE"):
@@ -484,6 +499,11 @@ def _short(ev):
     return ev[0] + ("(" + ",".join(str(x) for x in ev[1:]) + ")" if len(ev) > 1 else "")
 
 
+def _where(path, ev):
+    """The event path to a failing edge, for its message."""
+    return " <- " + " ".join(_short(x) for x in path + (ev,))
+
+
 # ── search ────────────────────────────────────────────────────────────────
 
 def run_suite(cm, name, spec, depth, fault):
@@ -520,9 +540,9 @@ def run_suite(cm, name, spec, depth, fault):
                 stats["edges"] += 1
                 kinds[ev[0]] += 1
                 marks.update(edge_marks(ev, py))
-                where = " <- " + " ".join(_short(x) for x in path + (ev,))
                 if fx_py != fx_c:
-                    failures.append(f"reference: {ev} effects C {fx_c} vs reference {fx_py}{where}")
+                    failures.append(f"reference: {ev} effects C {fx_c} vs reference {fx_py}"
+                                    f"{_where(path, ev)}")
                 for x in fx_py:
                     if x.startswith("R"):
                         statuses[x.split(":")[1]] += 1
@@ -531,7 +551,7 @@ def run_suite(cm, name, spec, depth, fault):
                     stats["effects"] += 1
                 t2 = _truth_step(truth, ev, py, py2, fx_py)
                 for msg in check_edge(ev, py, py2, fx_py, truth, t2):
-                    failures.append(f"{msg}{where}")
+                    failures.append(f"{msg}{_where(path, ev)}")
                 stats["invariant_checks"] += 7
                 kc, kp = cm.canon(c2), M.canon(py2)
                 if kc in seen:
@@ -562,9 +582,18 @@ def main(argv):
     ap.add_argument("--suite", action="append")
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--fault", type=int, default=0)
+    ap.add_argument("--cpu-limit", type=int, default=0)
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--ref", choices=sorted(REFS), default=os.environ.get("MODSAVE_REF", "model_ref"))
     a = ap.parse_args(argv[1:])
+    if a.cpu_limit:
+        # The soft limit dumps the stack; the hard limit kills a second later
+        # without the core file SIGXCPU's default action writes.
+        faulthandler.register(signal.SIGXCPU)
+        resource.setrlimit(resource.RLIMIT_CPU, (a.cpu_limit, a.cpu_limit + 1))
+    # The search keeps every state it reaches and its states hold no reference
+    # cycles, so a collection walks a growing heap and frees nothing.
+    gc.disable()
     global M
     M = importlib.import_module(REFS[a.ref])
     print(f"[state-model] reference: {REFS[a.ref]}")
