@@ -1174,56 +1174,85 @@ static int     s_site_kept OP_GUARDED_BY(sim);          /* thread-roles: resolve
 static uint8_t s_presented_env[4] OP_GUARDED_BY(sim);    /* thread-roles: latched by the commit on sim */
 static int     s_presented_env_valid OP_GUARDED_BY(sim); /* thread-roles: latched by the commit on sim */
 
-/** @brief Return the PSYQ DRAWENV in the draw buffer g_CurDB points at, read through the sub-tick view.
+/* What the canonical commit reads of guest RAM: the PSYQ DRAWENV (through b0
+ * at +0x1B: the clip RECT at +0x00, isbg at +0x18, r0/g0/b0 at +0x19) and the
+ * DISPENV's display RECT of the draw buffer g_CurDB points at, and
+ * g_Cyclorama.m_BackgroundColor. */
+typedef struct {
+    int      draw_ok, disp_ok, bg_ok;   /* the field below was read */
+    uint8_t  drawenv[0x1C];
+    int16_t  disp[4];
+    uint32_t bg;
+} cyc_present_env_t;
+
+/* The record at the led head of the runahead speculation that followed the
+ * tick of VBL frame. The commit of that VBL runs after the rollback and
+ * presents the led tick, whose draw buffer committed RAM does not name. */
+static struct {
+    unsigned          frame;   /* openpete_frame of the committed tick */
+    int               led;     /* env holds the presented led head */
+    cyc_present_env_t env;
+} s_led_env OP_GUARDED_BY(sim);
+
+/** @brief Read the present record from guest RAM through the sub-tick view.
  *
- * Reads g_CurDB (game_layout.db.cur_ptr), then the 0x1C-byte DRAWENV at the
- * buffer's game_layout.db.drawenv offset: the clip RECT at +0x00, isbg at
- * +0x18, r0/g0/b0 at +0x19..+0x1B.
- * @return The DRAWENV bytes, or NULL when the layout names no pair or
- *         g_CurDB points at neither of its two buffers. */
-static const uint8_t* cur_db_drawenv(void) {
-    if (!game_layout.db.cur_ptr) return NULL;   /* no draw-buffer pair located */
-    const uint8_t* curp = (const uint8_t*)openpete_subtick_host_span(game_layout.db.cur_ptr, 4u);
-    if (!curp) return NULL;
+ * The draw buffer is the one g_CurDB (game_layout.db.cur_ptr) points at; its
+ * DRAWENV and DISPENV sit at game_layout.db.drawenv and .dispenv.
+ * @param e Receives the record; draw_ok and disp_ok stay 0 when the layout
+ *          names no pair or g_CurDB points at neither of its two buffers. */
+static void present_env_read(cyc_present_env_t* e) {
+    memset(e, 0, sizeof *e);
+    const void* bg = openpete_psx_to_host_span(game_layout.cyc.bg_colour, 4u);
+    if (bg) { memcpy(&e->bg, bg, 4); e->bg_ok = 1; }
+    if (!game_layout.db.cur_ptr) return;   /* no draw-buffer pair located */
+    const void* curp = openpete_subtick_host_span(game_layout.db.cur_ptr, 4u);
+    if (!curp) return;
     uint32_t curdb;
     memcpy(&curdb, curp, 4);
     if (curdb != game_layout.db.base && curdb != game_layout.db.base + game_layout.db.stride)
-        return NULL;   /* not a valid DB* yet */
-    /* PSYQ DRAWENV through b0 @+0x1B: 0x1C bytes. */
-    return (const uint8_t*)openpete_subtick_host_span(curdb + game_layout.db.drawenv, 0x1Cu);
+        return;   /* not a valid DB* yet */
+    const void* de = openpete_subtick_host_span(curdb + game_layout.db.drawenv, sizeof e->drawenv);
+    if (!de) return;
+    memcpy(e->drawenv, de, sizeof e->drawenv);
+    e->draw_ok = 1;
+    const void* di = openpete_subtick_host_span(curdb + game_layout.db.dispenv, sizeof e->disp);
+    if (di) { memcpy(e->disp, di, sizeof e->disp); e->disp_ok = 1; }
 }
 
-/** @brief Read isbg, r0, g0, b0 of the DRAWENV in the draw buffer g_CurDB points at.
+/** @brief Return the record of the tick the canonical present shows: the led head's when a speculation followed this VBL's tick, else guest RAM's now.
  *
- * @param env Receives isbg, r0, g0, b0 when the function returns 1.
- * @return 1 when the layout names the pair and g_CurDB points at one of its
- *         two buffers, else 0. */
-static int cur_db_env(uint8_t env[4]) {
-    const uint8_t* e = cur_db_drawenv();
-    if (!e) return 0;
-    memcpy(env, e + 0x18, 4);
-    return 1;
+ * An adopted speculation leaves openpete_frame at the led VBL, so its present
+ * reads guest RAM, which is the led head.
+ * @param now Storage for the record read from guest RAM.
+ * @return The led record or @p now. */
+static const cyc_present_env_t* present_env_of(cyc_present_env_t* now) OP_REQUIRES_SHARED(sim) {
+    if (s_led_env.led && s_led_env.frame == openpete_frame) return &s_led_env.env;
+    present_env_read(now);
+    return now;
 }
 
-/** @brief Report what the draw area the DISPENV in the buffer g_CurDB points at shows holds, read through the sub-tick view.
+void cyclorama_native_spec_begin(void) OP_REQUIRES(sim) {
+    s_led_env.led = 0;
+    s_led_env.frame = openpete_frame;
+}
+
+void cyclorama_native_led_head(int release) OP_REQUIRES(sim) {
+    s_led_env.led = release;
+    if (release) present_env_read(&s_led_env.env);
+}
+
+/** @brief Report what the draw area a present record's DISPENV shows holds.
  *
- * The DISPENV (game_layout.db.dispenv; its display RECT at +0x00) is the
- * one the game puts with the next table; it names the area the last table
- * was drawn into (openpete_native_shown_area_content).
+ * The DISPENV is the one the game puts with the next table; it names the area
+ * the last table was drawn into (openpete_native_shown_area_content).
+ * @param e The present record.
  * @param disp Receives the display rect x, y, w, h; x and y -1 and w, h 0 when no buffer is named.
  * @return 1 content, 0 the fill of an empty table, -1 unknown. */
-static int cur_db_shown_content(int disp[4]) {
+static int env_shown_content(const cyc_present_env_t* e, int disp[4]) {
     disp[0] = disp[1] = -1; disp[2] = disp[3] = 0;
-    if (!cur_db_drawenv()) return -1;   /* no valid g_CurDB */
-    const uint8_t* curp = (const uint8_t*)openpete_subtick_host_span(game_layout.db.cur_ptr, 4u);
-    uint32_t curdb;
-    memcpy(&curdb, curp, 4);
-    const uint8_t* de = (const uint8_t*)openpete_subtick_host_span(curdb + game_layout.db.dispenv, 8u);
-    if (!de) return -1;
-    int16_t r[4];
-    memcpy(r, de, sizeof r);
-    for (int i = 0; i < 4; i++) disp[i] = r[i];
-    return openpete_native_shown_area_content(r[0], r[1], r[2], r[3]);
+    if (!e->disp_ok) return -1;
+    for (int i = 0; i < 4; i++) disp[i] = e->disp[i];
+    return openpete_native_shown_area_content(disp[0], disp[1], disp[2], disp[3]);
 }
 
 /** @brief Report whether OPENPETE_REPEAT_CENSUS is set to a value other than one starting with `0`, read once.
@@ -1259,8 +1288,11 @@ void cyclorama_native_repeat_resolve(void) OP_REQUIRES(sim) {
     s_site_env_valid = 0;
     s_site_kept = 0;
     if (!openpete_native_scene_canon_repeat()) return;
+    cyc_present_env_t now;
+    const cyc_present_env_t* e = present_env_of(&now);
+    if (!e->draw_ok) return;                   /* nothing names the env: hold */
     uint8_t env[4];
-    if (!cur_db_env(env)) return;              /* nothing names the env: hold */
+    memcpy(env, e->drawenv + 0x18, sizeof env);
     const int mode = repeat_site_mode();
     /* The DRAWENV clears the area the next table draws into, which is not
      * on screen yet: the display shows the area the buffer's DISPENV names,
@@ -1271,7 +1303,7 @@ void cyclorama_native_repeat_resolve(void) OP_REQUIRES(sim) {
      * over VRAM the game may have reloaded since. */
     extern unsigned openpete_frame;
     int disp[4];
-    const int shown = cur_db_shown_content(disp);
+    const int shown = env_shown_content(e, disp);
     const int disp_y = disp[1];
     const int kept = mode == REPEAT_SITE_NONE && env[0] && shown == 1 && repeat_shown_on();
     if (repeat_census_on())
@@ -1312,7 +1344,10 @@ void cyclorama_native_repeat_resolve(void) OP_REQUIRES(sim) {
 int cyclorama_native_present_env(uint8_t env[4]) OP_REQUIRES_SHARED(sim) {
     if (openpete_native_drawn_env(env)) return 1;   /* the scene's DrawOTag already ran */
     if (s_site_env_valid) { memcpy(env, s_site_env, sizeof s_site_env); return 1; }
-    return cur_db_env(env);
+    cyc_present_env_t now;
+    const cyc_present_env_t* e = present_env_of(&now);
+    if (e->draw_ok) memcpy(env, e->drawenv + 0x18, 4);
+    return e->draw_ok;
 }
 
 /* The background of the last two canonical renders, [0] tick N and [1] tick
@@ -1346,24 +1381,26 @@ uint32_t cyclorama_native_bg_word(CPUState* cpu) {
 static void cyc_tick_bg_note(void) OP_REQUIRES(sim) {
     if (!openpete_native_scene_canon_repeat()) s_tick_bg[1] = s_tick_bg[0];
     s_tick_bg[0].clear = openpete_native_clear_color();
-    const uint8_t* bg = (const uint8_t*)openpete_psx_to_host_span(game_layout.cyc.bg_colour, 4u);
-    if (bg) memcpy(&s_tick_bg[0].bg, bg, 4);
+    cyc_present_env_t now;
+    const cyc_present_env_t* e = present_env_of(&now);
+    if (e->bg_ok) s_tick_bg[0].bg = e->bg;
 }
 
 /** @brief Sync the native clear and the present draw area from the DRAWENV the presented scene's OT applies. */
 static void cyc_env_clear_sync(void) OP_REQUIRES(sim) {
     /* The area the presented scene's OT draws into: the held-fade sum the
      * capture presents is that area's, not the PutDrawEnv latch's. */
-    const uint8_t* de = cur_db_drawenv();
+    cyc_present_env_t now;
+    const cyc_present_env_t* e = present_env_of(&now);
     if (s_site_kept) {
         /* A kept repeat draws no table: the present shows the displayed area
          * as it stands, so its fade is that area's sum, not the next one's. */
         openpete_native_note_present_shown_area(s_site_kept_disp[0], s_site_kept_disp[1],
                                                 s_site_kept_disp[2], s_site_kept_disp[3]);
-    } else if (de) {
+    } else if (e->draw_ok) {
         int16_t clip[4];
-        memcpy(clip, de, sizeof clip);
-        openpete_native_note_present_draw_area(clip[0], clip[1], clip[2], clip[3], de[0x18]);
+        memcpy(clip, e->drawenv, sizeof clip);
+        openpete_native_note_present_draw_area(clip[0], clip[1], clip[2], clip[3], e->drawenv[0x18]);
     } else {
         openpete_native_note_present_draw_area(0, 0, 0, 0, 1);
     }
