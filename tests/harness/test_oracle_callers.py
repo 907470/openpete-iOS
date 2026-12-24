@@ -209,13 +209,15 @@ class Gate(identity.GoldenIdentity):
         self.assertEqual((code, "is not the one that was captured" in printed), (2, True), printed)
 
     def test_evidence_is_the_runs_own(self):
-        """What another run writes at the caller's path while this one runs is not judged: this one says nothing."""
+        """What another run writes at the caller's path while this one runs is not judged: this one says nothing of a run."""
         shared = self.dir / "shared.log"
         (self.dir / "other.txt").write_text(self.healthy())
-        self.stub.write_text(f'#!/bin/sh\ncat "{self.dir}/other.txt" > "$OPENPETE_ORACLE_LOG"\nexit 0\n')
+        # A gate that keeps its log there clears the file when it opens it, and reads what openpete prints only then:
+        # past more lines than the pipes between them hold, the file is open. The other run then writes over its beginning.
+        self.stub.write_text(f'#!/bin/sh\nyes x | head -c 1000000\ncat "{self.dir}/other.txt" 1<> "$OPENPETE_ORACLE_LOG"\nexit 0\n')
         code, printed, _ = self.run_gate("", env={"OPENPETE_ORACLE_LOG": str(shared)})
         self.assertEqual(code, 2, printed)
-        self.assertEqual(shared.read_text(), "")
+        self.assertEqual(set(shared.read_text().splitlines()), {"x"})
 
     def test_the_reference_card_is_not_overwritten(self):
         """OPENPETE_ORACLE_CARD_OUT naming the reference's card does not turn a difference into a match."""
