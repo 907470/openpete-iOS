@@ -175,7 +175,7 @@ run_leg() {  # tag balloon-spec frame-limit level extra-env...
     local -a envs=(OPENPETE_VIBRATION=0 OPENPETE_TERRAIN_GPU_DBG=1 "$@")
     [[ -n "$balloon" ]] && envs+=("OPENPETE_RHI_BALLOON=$balloon")
     wslenv_forward "${envs[@]}"
-    timeout "$LEG_TIMEOUT" env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" \
+    op_mem_run timeout "$LEG_TIMEOUT" env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" \
         --disc "$DISC_ARG" --no-config --no-card --mute 1 \
         --vibration 0 --input-lock --perf-stats off --osd off \
         --renderer vk --window 664x448 --vsync 0 \

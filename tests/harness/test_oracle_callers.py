@@ -735,4 +735,5 @@ class Callers(unittest.TestCase):
 
 if __name__ == "__main__":
     hostenv.sandbox()
+    hostenv.private_claims()
     unittest.main()

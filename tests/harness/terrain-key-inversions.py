@@ -132,7 +132,7 @@ except ImportError:
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "scripts", "lib"))
-from hostenv import sandbox_run_root  # noqa: E402
+from hostenv import mem_claim, sandbox_run_root  # noqa: E402
 
 GAMES = ["spyro-1", "spyro-2", "spyro-3"]
 FREECAM_START = {"spyro-1": 1900, "spyro-2": 2473, "spyro-3": 2473}
@@ -288,8 +288,9 @@ def run_leg(job):
         with open(log, "w") as lf:
             lf.write("# " + " ".join(shlex.quote(c) for c in cmd) + "\n")
             lf.flush()
-            rc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env,
-                                cwd=ROOT).returncode
+            with mem_claim(cmd, env):
+                rc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env,
+                                    cwd=ROOT).returncode
     return rc
 
 

@@ -100,7 +100,7 @@ run() {
     mkdir -p "$d"
     movie "$d/presses.bk2" "${DELAY[$game]}" "$limit" "$presses"
     if [[ ! -f "$d/presses.bk2" ]]; then echo 1 >"$d/rc"; return; fi
-    env OPENPETE_LEVELWARP_TEST="$trigger:$target" OPENPETE_STATE_WATCH="${WATCH[$game]}" \
+    op_mem_run env OPENPETE_LEVELWARP_TEST="$trigger:$target" OPENPETE_STATE_WATCH="${WATCH[$game]}" \
         timeout -k 10 600 "$bin" --headless --no-config --disc "$disc" \
         "${RUNARGS[@]}" --no-card --mute 1 --input-lock --vibration 0 \
         --bk2 "$d/presses.bk2" "${bootv[@]}" \

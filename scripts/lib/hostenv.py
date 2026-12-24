@@ -13,11 +13,14 @@ default. scripts/fences/wslenv_guard.py refuses a script that sets an
 OPENPETE_* knob near a Windows launch without going through here.
 """
 import atexit
+import contextlib
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 
 
 # Knobs a gate harness exports that cross with every forward, with their
@@ -98,7 +101,6 @@ def timing_gate(label=None):
     (timing_lock.gate) until it exits, yielding at a later call while a
     timing job waits for it.
     """
-    import sys
     bench = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench")
     if bench not in sys.path:
         sys.path.insert(0, bench)
@@ -107,6 +109,65 @@ def timing_gate(label=None):
     if not timing_lock.gate(label=label or os.path.basename(sys.argv[0]),
                             timeout=float(t) if t else None):
         sys.exit(timing_lock.EXIT_TIMEOUT)
+
+
+MEM_CLAIM_SH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mem_claim.sh")
+CACHE_FORCE = "OPENPETE_TERRAIN_CACHE_FORCE"
+
+
+@contextlib.contextmanager
+def mem_claim(cmd, env=None):
+    """Hold `cmd`'s share of the machine's memory for the body of a `with`.
+
+    Waits, outside any timeout the body gives the run, until the class price
+    of the game launch `cmd` (its argv; `env` its environment, default this
+    process's) fits beside the claims of the games running on the machine,
+    then claims it until the body ends or this process dies. The rules, the
+    wait's bounds and its message are scripts/lib/mem_claim.sh's; a `cmd` that
+    is no game launch, or one of a Windows exe, passes at once. Each attempt
+    follows timing_gate, so nothing is held while a timing window is open.
+
+    The body's value is the environment entry that puts a process under the
+    claim, for a body that starts a harness which claims for itself.
+    """
+    # The run's environment decides the class only: the claims directory and
+    # the claim above this process are the harness's, and a process carrying
+    # the run's sandbox root would count as one of the run's.
+    child = dict(os.environ)
+    child.pop(CACHE_FORCE, None)
+    if (os.environ if env is None else env).get(CACHE_FORCE):
+        child[CACHE_FORCE] = (os.environ if env is None else env)[CACHE_FORCE]
+    child["CJ_CLAIMANT"] = f"pid {os.getpid()} {os.path.basename(sys.argv[0]) or 'python'}"
+    waited, t0 = 0, time.monotonic()
+    while True:
+        timing_gate()
+        p = subprocess.Popen(["bash", MEM_CLAIM_SH, "--hold", str(waited)]
+                             + [str(a) for a in cmd],
+                             env=child, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        word, _, claim = p.stdout.readline().strip().partition(" ")
+        if word == "claimed":
+            break
+        p.communicate()
+        if p.returncode != 75:
+            raise RuntimeError(f"{MEM_CLAIM_SH} exited {p.returncode}")
+        time.sleep(1)
+        waited = max(1, int(time.monotonic() - t0))
+    try:
+        yield {"CJ_CLAIM": claim} if claim else {}
+    finally:
+        p.communicate()
+
+
+def private_claims():
+    """Take the memory claims of this process and its children off the shared books.
+
+    For a test whose games are stand-ins: they hold no memory, so they
+    neither wait for the machine's games nor make those wait.
+    """
+    d = tempfile.mkdtemp(prefix="openpete-claims.")
+    atexit.register(shutil.rmtree, d, True)
+    os.environ["CJ_CLAIMS_DIR"] = d
+    os.environ["CJ_BUDGET_MIB"] = "1048576"
 
 
 def sandbox():

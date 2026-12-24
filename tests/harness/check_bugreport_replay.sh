@@ -550,7 +550,7 @@ fi
 LOG="$OUT/replay-no-disc.log"
 rm -f "${OUT:?}/replay-no-disc.log"
 mkdir -p "$OUT/cards-no-disc"
-env OPENPETE_VIBRATION=0 "OPENPETE_CARD_DIR=$OUT/cards-no-disc" "OPENPETE_BUGREPORT_REPLAY_DIR=$OUT/scratch-no-disc" \
+op_mem_run env OPENPETE_VIBRATION=0 "OPENPETE_CARD_DIR=$OUT/cards-no-disc" "OPENPETE_BUGREPORT_REPLAY_DIR=$OUT/scratch-no-disc" \
     timeout 120 "$PG_BIN" --game "$GAME" --headless --no-config --mute 1 --bug-report-replay "$plain_zip" \
     </dev/null >"$LOG" 2>&1
 RC=$?

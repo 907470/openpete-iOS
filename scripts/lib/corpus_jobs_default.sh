@@ -33,6 +33,11 @@
 # then starts one leg regardless: a leg can keep its claim while it waits for
 # a timing job that this run's hold on the timing window keeps waiting.
 #
+# CJ_CLAIM names the claim a process runs under: cj_admit exports it to the
+# job, and scripts/lib/mem_claim.sh, which takes a claim for every launch
+# outside the corpus runs, takes none below a live one. The name is no
+# OPENPETE_* one, so a gate's knob screen keeps it.
+#
 # Leg classes (cj_leg_mib). A leg is one game process; its class is read from
 # its launch fields, never from its row name: the game, the LOD mode it runs
 # (the leg's --lod, overridden by a later --lod or --no-lod among the run's
@@ -55,8 +60,23 @@
 # hardware Vulkan device draws through the cache on every leg, so it would
 # need the cache price on unforced legs; the corpus captures run on llvmpipe.
 #
+# OPENPETE_PIPELINE_LIBRARY=0 takes about a quarter off a forced-cache leg's
+# peak and nothing off a walk leg's; the picture is the same (MiB; one level
+# at original LOD, cold pipeline cache, one leg at a time):
+#
+#                   library on  library off
+#   spyro-1 cache         3297         2565
+#   spyro-2 cache         3385         2575
+#
+# The captures keep the library: without it these legs took about 1.6 times as
+# long, on a loaded host, and hardware devices draw through the libraries by
+# default, so the captures have to. A caller that turns it off pays the same
+# price.
+#
 # Environment:
 #   CJ_CLAIM_WAIT_S  the wait above, seconds (default 1200).
+#   CJ_CLAIMS_DIR    the claims directory, in place of the shared one (a test
+#                    whose legs are stand-ins that hold no memory).
 #   CJ_MEMAVAIL_KIB  MemAvailable in KiB, used in place of /proc/meminfo
 #                    (tests; the fleet passes a remote host's probed value).
 #
@@ -159,12 +179,12 @@ cj_default_jobs() {
 # another job; the claims found by _cj_read_claims and their sum; the
 # descriptors of the claims lock and of the claim cj_admit has just taken.
 _cj_held=0 _cj_peak_sum=0 _cj_claims=0 _cj_claimed=0 _cj_claimants=""
-_cj_lock_fd="" _cj_claim_fd=""
+_cj_lock_fd="" _cj_claim_fd="" _cj_claim_file="" _cj_outer="" _cj_budget=0
 
 # _cj_lock_claims: enter the claims directory's critical section, making the
 # directory; sets _cj_dir. _cj_unlock_claims leaves it.
 _cj_lock_claims() {
-    _cj_dir="${OPENPETE_BENCH_DIR:-$HOME/.local/share/openpete/bench}/corpus-mem"
+    _cj_dir="${CJ_CLAIMS_DIR:-${OPENPETE_BENCH_DIR:-$HOME/.local/share/openpete/bench}/corpus-mem}"
     mkdir -p "$_cj_dir" && exec {_cj_lock_fd}>>"$_cj_dir/lock" && flock "$_cj_lock_fd" || {
         echo "[corpus-jobs] cannot lock $_cj_dir/lock" >&2
         exit 1
@@ -174,34 +194,55 @@ _cj_unlock_claims() { exec {_cj_lock_fd}>&-; }
 
 # _cj_read_claims: with the lock held, set _cj_claims, _cj_claimed (MiB) and
 # _cj_claimants from the claims whose leg still runs, and remove the others.
+# The claim this process runs under (CJ_CLAIM) is left out: its holder waits
+# for this process, so waiting for it would never end.
 _cj_read_claims() {
     local f mib who
     _cj_claims=0 _cj_claimed=0 _cj_claimants=""
     for f in "$_cj_dir"/claim.*; do
         [[ -e "$f" ]] || continue
         if flock -n "$f" true; then rm -f "${f:?}"; continue; fi
+        [[ "$f" == "${CJ_CLAIM:-}" ]] && continue
         read -r mib who <"$f"
         _cj_claims=$((_cj_claims + 1)) _cj_claimed=$((_cj_claimed + mib))
         _cj_claimants+="${_cj_claimants:+, }$who $mib"
     done
 }
 
-# cj_shared_budget_mib: print the budget this run admits against:
+# _cj_read_budget: with the lock held and the claims read, set _cj_budget:
 # cj_mem_budget_mib when no leg runs on the machine, else the budget read
 # when none did, capped at what is left now plus the running legs' claims.
-cj_shared_budget_mib() {
+# What is left now is a lower bound whatever part of the claims is in use, so
+# memory freed since the first reading counts.
+_cj_read_budget() {
     local now first
-    _cj_lock_claims
-    _cj_read_claims
     now="$(cj_mem_budget_mib)"
+    _cj_budget=$now
     if (( _cj_claims )) && read -r first 2>/dev/null <"$_cj_dir/budget"; then
-        now=$(( now + _cj_claimed ))
-        (( first < now )) && now=$first
+        (( first > now )) && _cj_budget=$first
+        (( _cj_budget > now + _cj_claimed )) && _cj_budget=$(( now + _cj_claimed ))
     else
         echo "$now" >"$_cj_dir/budget"
     fi
+    return 0
+}
+
+# cj_shared_budget_mib: print the budget this run admits against
+# (_cj_read_budget).
+cj_shared_budget_mib() {
+    _cj_lock_claims
+    _cj_read_claims
+    _cj_read_budget
     _cj_unlock_claims
-    echo "$now"
+    echo "$_cj_budget"
+}
+
+# _cj_write_claim MIB: with the lock held, claim MIB: a locked claim file on
+# _cj_claim_fd, named by _cj_claim_file, naming its claimant (CJ_CLAIMANT,
+# default this script and its pid). Returns 1 when it cannot be written.
+_cj_write_claim() {
+    _cj_claim_file="$(mktemp "$_cj_dir/claim.XXXXXX")" && exec {_cj_claim_fd}>"$_cj_claim_file" &&
+        flock -n "$_cj_claim_fd" && echo "$1 ${CJ_CLAIMANT:-pid $$ ${0##*/}}" >&"$_cj_claim_fd"
 }
 
 # _cj_pause JOBS: block until a refused admission is worth another try, JOBS
@@ -224,7 +265,7 @@ _cj_pause() {
 # CJ_CLAIM_WAIT_S), then claim MIB. The caller starts
 # the job, which inherits the claim, and calls cj_admitted.
 cj_admit() {
-    local need="$1" n held=0 told=0 claim idle_since=$SECONDS
+    local need="$1" n held=0 told=0 idle_since=$SECONDS
     while :; do
         n=0 _cj_claims=0
         for _ in $(jobs -rp 2>/dev/null); do n=$((n + 1)); done
@@ -234,14 +275,15 @@ cj_admit() {
             _cj_read_claims
             if (( _cj_claims == 0 || _cj_claimed + need <= CJ_BUDGET_MIB ||
                   (n == 0 && SECONDS - idle_since >= ${CJ_CLAIM_WAIT_S:-1200}) )); then
-                claim="$(mktemp "$_cj_dir/claim.XXXXXX")" && exec {_cj_claim_fd}>"$claim" &&
-                    flock -n "$_cj_claim_fd" && echo "$need pid $$ ${0##*/}" >&"$_cj_claim_fd" || {
+                _cj_write_claim "$need" || {
                     echo "[corpus-jobs] cannot write a claim in $_cj_dir" >&2
                     exit 1
                 }
                 _cj_unlock_claims
                 (( _cj_claims > 0 && _cj_claimed + need > _cj_peak_sum )) &&
                     _cj_peak_sum=$((_cj_claimed + need))
+                _cj_outer="${CJ_CLAIM:-}"
+                export CJ_CLAIM="$_cj_claim_file"
                 return 0
             fi
             _cj_unlock_claims
@@ -259,6 +301,7 @@ cj_admit() {
 # cj_admitted: leave the claim cj_admit took to the job just started.
 cj_admitted() {
     exec {_cj_claim_fd}>&-
+    if [[ -n "$_cj_outer" ]]; then export CJ_CLAIM="$_cj_outer"; else unset CJ_CLAIM; fi
 }
 
 # cj_admission_note: print how many starts memory held back and the largest

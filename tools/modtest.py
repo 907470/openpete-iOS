@@ -60,7 +60,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts" / "lib"))
-from hostenv import sandbox_run_root  # noqa: E402
+from hostenv import mem_claim, sandbox_run_root  # noqa: E402
 import build_lock  # noqa: E402
 
 ARR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -320,8 +320,11 @@ def run_one(mod_dir: Path, game, verbose: bool, emit,
             cmd += shlex.split(test["args"])
 
 
-        r = subprocess.run(cmd, cwd=REPO, env=env, timeout=600,
-                           capture_output=True, text=True)
+        # Claimed here, outside the timeout, for the oracle harness too, which
+        # takes none of its own below this one.
+        with mem_claim([bin_path, "--game", slug, "--headless"], env) as cover:
+            r = subprocess.run(cmd, cwd=REPO, env={**env, **cover}, timeout=600,
+                               capture_output=True, text=True)
         out = r.stdout + r.stderr
 
         # The oracle reports 64 when the golden trace, the binary, or the

@@ -22,6 +22,9 @@
 # those still alive after OP_OWN_GRACE seconds (default 10). The harness
 # then exits 128 + the signal number, which runs its EXIT trap.
 
+# shellcheck source=scripts/lib/mem_claim.sh
+source "$(dirname "${BASH_SOURCE[0]}")/mem_claim.sh"
+
 OP_OWN_GRACE="${OP_OWN_GRACE:-10}"
 # The script's stderr at source time: the trap's messages go there, not to
 # the log a redirected op_own_run call is writing when the signal arrives.
@@ -94,16 +97,23 @@ _op_own_on_signal() {
 # through (a background job's stdin is otherwise /dev/null). Called from a
 # subshell (a command substitution, a pipeline stage, a backgrounded
 # function), which a signal to the harness does not reach, CMD runs in the
-# foreground as written.
+# foreground as written. A game launch first takes its share of the machine's
+# memory (scripts/lib/mem_claim.sh), before any `timeout` in CMD starts.
 op_own_run() {
-    if [[ "$BASHPID" != "$$" ]]; then
-        "$@"
-        return
+    local pid rc=0 game=0
+    if op_mem_game "$@"; then
+        game=1
+        op_mem_claim "$(op_mem_price "$@")" "a game" || return
     fi
-    local pid
-    { "$@" <&3 3<&- {OP_OWN_ERR}>&- & } 3<&0
-    pid=$!
-    wait "$pid"
+    if [[ "$BASHPID" != "$$" ]]; then
+        "$@" || rc=$?
+    else
+        { "$@" <&3 3<&- {OP_OWN_ERR}>&- & } 3<&0
+        pid=$!
+        wait "$pid" || rc=$?
+    fi
+    if (( game )); then op_mem_release; fi
+    return "$rc"
 }
 
 trap '_op_own_on_signal TERM 143' TERM

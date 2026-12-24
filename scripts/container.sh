@@ -75,6 +75,8 @@ TREE="$PWD"
 source scripts/lib/container.sh
 # shellcheck source=scripts/lib/timing_gate.sh
 source scripts/lib/timing_gate.sh
+# shellcheck source=scripts/lib/mem_claim.sh
+source scripts/lib/mem_claim.sh
 
 usage() {
     sed -n '2,/^set -euo/s/^# \{0,1\}//p' "$0" | sed '$d' >&2
@@ -209,9 +211,13 @@ boot_check() {
     # The game's own boot flags (RUN_ARGS of its oracle recipe).
     read -ra run_args <<<"$(bash -c 'source "$1"; echo "${RUN_ARGS[@]}"' _ "games/$game/oracle.conf")"
     rm -f "$log"
+    # The claim's descriptor is closed for the engine: rootless podman leaves
+    # helper processes behind, which would keep the claim.
+    op_mem_claim "$(cj_leg_mib "$game" original)" "the $game boot check" || exit $?
     in_image "$DEV_IMAGE" none "\"\$@\" >$(printf %q "$log") 2>&1" _ \
         "$exe" --headless --no-config --disc "$CUE" "${run_args[@]}" "$@" --frame-limit "$limit" \
-        || code=$?
+        {_cj_claim_fd}>&- || code=$?
+    op_mem_release
     [[ -f "$log" ]] || fail "boot check wrote no log $log"
     local line
     line="$(grep -m1 '^openpete-exit:' "$log" || true)"

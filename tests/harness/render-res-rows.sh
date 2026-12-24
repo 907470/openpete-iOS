@@ -72,7 +72,7 @@ leg() {
   local sb="${OPENPETE_SANDBOX:?}/rr-out"
   mkdir -p "$sb"
   rm -f "${sb:?}/${tag}"__*.png
-  env "${envs[@]}" nice -n 10 "$BIN" --game "$GAME" --headless --no-config --disc "$DISC" \
+  op_mem_run env "${envs[@]}" nice -n 10 "$BIN" --game "$GAME" --headless --no-config --disc "$DISC" \
     --renderer vk --lod original --no-card --mute 1 --dither 0 "${POSE[@]}" \
     --screenshot-on-frame "$F" --screenshot-output "$sb/${tag}__{n}.png" \
     --frame-limit "$((F + 10))" "$@" >"$OUT/${tag}.log" 2>&1

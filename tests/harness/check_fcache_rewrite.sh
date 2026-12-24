@@ -66,7 +66,7 @@ for row in "${ROWS[@]}"; do
   log="$OUT/$name.log" shot="$OUT/$name.png"
   rm -f "$log" "$shot"
   OPENPETE_SANDBOX="$(op_sandbox_run_root)" OPENPETE_FCACHE_CHECK=1 \
-    timeout -k 10 600 "$PG_BIN" --game "$game" --headless --no-config --disc "$PG_DISC" \
+    op_mem_run timeout -k 10 600 "$PG_BIN" --game "$game" --headless --no-config --disc "$PG_DISC" \
       --disc-cache 0 --renderer vk --mute 1 --aspect 4:3 --lod original --no-card \
       "${PG_RUN_ARGS[@]}" --skip-to-level "$level" \
       --screenshot-native-only --screenshot-on-frame 2300 --screenshot-output "$shot" \

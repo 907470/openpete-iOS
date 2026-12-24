@@ -203,6 +203,7 @@ trap 'rm -rf "$WORK"' EXIT
 # Python without tomllib); only the artifact sees the scratch home.
 PYTHONUSERBASE="$(python3 -m site --user-base)"
 export PYTHONUSERBASE
+BENCH_DIR="${OPENPETE_BENCH_DIR:-$HOME/.local/share/openpete/bench}"
 export HOME="$WORK/home"
 export XDG_CONFIG_HOME="$HOME/.config"
 export XDG_STATE_HOME="$HOME/.local/state"
@@ -327,6 +328,12 @@ real_card_stamp() {
     stat -c '%n %Y %s' "$d"/* 2>/dev/null | sort
 }
 REAL_CARD_STAMP="$(real_card_stamp)"
+# One claim for the game processes below, which run one after another; the
+# first runs with an empty PATH, under which no claim can be taken. The
+# claims directory is the account's, not the scratch HOME's.
+# shellcheck source=scripts/lib/mem_claim.sh
+source scripts/lib/mem_claim.sh
+OPENPETE_BENCH_DIR="$BENCH_DIR" op_mem_claim "$(cj_leg_mib "$GAME" original)" "the $GAME first boot check" || exit $?
 echo "[dist-gate] first boot (--ingest)..."
 if [[ $APPIMAGE -eq 1 ]]; then
     # An empty PATH is how the gate proves self-containment: the image

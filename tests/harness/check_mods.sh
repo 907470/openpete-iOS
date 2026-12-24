@@ -1616,8 +1616,11 @@ CEOF
 mkdir -p "$WORK/hot"
 ln -sfn "$WORK/hotsrc/hot-greeter" "$WORK/hot/hot-greeter"
 echo hot-greeter > "$WORK/hot/enabled.txt"
+# Claimed before the start, so that the edit below counts from the launch.
+op_mem_claim "$(cj_leg_mib "$PG_GAME" original)" "a game" || exit $?
 OPENPETE_MOD_HOT_RELOAD=1 run_game "$WORK/hot" 9000 > "$WORK/hot.log" 2>&1 &
 hotpid=$!
+op_mem_release
 sleep 6
 sed -i 's/v1 alive/v2 alive/' "$WORK/hotsrc/hot-greeter/src/greet.c"
 wait "$hotpid"
@@ -1827,7 +1830,7 @@ done
 printf 'this is not glsl\n' > "$pd/prep-bad/shaders/scale.frag"
 rm -f "${WORK:?}/prepare.log"
 prep_root="$(op_sandbox_run_root)" && op_sandbox_xdg "$prep_root" &&
-env OPENPETE_VIBRATION=0 OPENPETE_SANDBOX="$prep_root" OPENPETE_CARD_DIR="$prep_root/cards" \
+op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_SANDBOX="$prep_root" OPENPETE_CARD_DIR="$prep_root/cards" \
     "${OP_SANDBOX_XDG_ENV[@]}" OPENPETE_PRECOMPILE_FORCE=1 \
     OPENPETE_MODS_TOGGLE='150:prep-ok:1,150:prep-cancel:1,150:prep-cancel:0,250:prep-bad:1' \
     timeout -k 10 300 "${OP_XVFB[@]}" \

@@ -26,7 +26,7 @@ except ModuleNotFoundError:
     sys.exit(64)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts", "lib"))
-from hostenv import sandbox_run_root, sw_render_env  # noqa: E402
+from hostenv import mem_claim, sandbox_run_root, sw_render_env  # noqa: E402
 
 
 def run_game(binary, disc, case, gapfill, outdir, tag):
@@ -73,7 +73,8 @@ def run_game(binary, disc, case, gapfill, outdir, tag):
                  "--screenshot-output", out,
                  "--frame-limit", str(frame + 10), "--max-runtime-seconds", "240"]
         shots = [os.path.join(outdir, f"{tag}-{frame}-vk.png")]
-    r = subprocess.run(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with mem_claim(args, env):
+        r = subprocess.run(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     missing = [s for s in shots if not os.path.exists(s)]
     if r.returncode != 0 or missing:
         raise RuntimeError(f"game run failed (rc={r.returncode}, missing={missing})")

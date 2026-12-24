@@ -19,7 +19,8 @@ source scripts/lib/swrender.sh
 sw_render_env
 while (( $(free -g | awk '/^Mem:/ {print $7}') < 5 )); do sleep 120; done
 root="$(op_sandbox_run_root)" || exit 1
-flock "$LOCK" env OPENPETE_SANDBOX="$root" OPENPETE_VIBRATION=0 OPENPETE_TERRAIN_CACHE_FORCE=1 \
+# The claim is taken inside the lock: a run that waits for the lock holds none.
+flock "$LOCK" scripts/lib/mem_claim.sh env OPENPETE_SANDBOX="$root" OPENPETE_VIBRATION=0 OPENPETE_TERRAIN_CACHE_FORCE=1 \
   OPENPETE_PRECOMPILE_FORCE=1 OPENPETE_PIPE_CENSUS=2 "$@" \
   timeout -k 10 1500 nice -n 10 "$BINDIR/openpete" --game "$GAME" --headless --no-config \
   --vibration 0 --disc "${DISC[$GAME]}" --disc-cache 0 --renderer vk --mute 1 --no-card \

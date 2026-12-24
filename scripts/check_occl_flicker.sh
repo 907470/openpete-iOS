@@ -205,7 +205,7 @@ for LEG in $LEGS; do
     attempt=1
     while :; do
         rm -f "$LOG"
-        env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" \
+        op_mem_run env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" \
             --vibration 0 --input-lock --no-config --mute 1 --no-card --disc "$DISC_ABS" \
             --renderer vk --skip-to-level "$LEVEL" --lod extended \
             --vsync 0 --render-fps 60 \
@@ -425,7 +425,7 @@ for LEG in $BK2_LEGS; do
     done
     wslenv_forward "${BENVS[@]}"
     rm -f "$LOG"
-    env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" \
+    op_mem_run env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" \
         --vibration 0 --input-lock --no-config --mute 1 --no-card --disc "$DISC_ABS" \
         --renderer vk --lod extended --sector-visibility game \
         --tick-scale "$TSCALE" --vsync 0 --render-fps 60 \

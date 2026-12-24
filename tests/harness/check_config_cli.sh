@@ -85,7 +85,7 @@ fail=0
 leg() {
     local tag="$1" want="$2"; shift 2
     local rc=0
-    OPENPETE_VIBRATION=0 "$PG_BIN" "$@" >/dev/null 2>"$OUT/$tag.err" || rc=$?
+    OPENPETE_VIBRATION=0 op_mem_run "$PG_BIN" "$@" >/dev/null 2>"$OUT/$tag.err" || rc=$?
     [[ -f "$OUT/$tag.err" ]] || { echo "[config-cli] FAIL: $tag wrote no stderr file"; fail=1; return 1; }
     if [[ "$rc" != "$want" ]]; then
         echo "[config-cli] FAIL: $tag exited $rc, expected $want"; fail=1; return 1

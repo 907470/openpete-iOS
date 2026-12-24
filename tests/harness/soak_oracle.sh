@@ -132,7 +132,7 @@ ensure_attract() {
     rm -f "${cov:?}.tmp"
     echo "[soak-oracle] $GAME: attract-demo cover ($ATTRACT_VBLS VBLs) -> $cov"
     OPENPETE_SANDBOX="$(op_sandbox_run_root)" OPENPETE_GUEST_COVER="$cov.tmp" \
-        timeout -k 10 900 "$BIN" --game "$GAME" --headless --no-config --disc "$DISC" --disc-cache 0 \
+        op_mem_run timeout -k 10 900 "$BIN" --game "$GAME" --headless --no-config --disc "$DISC" --disc-cache 0 \
         --no-card --mute 1 --input-lock --vibration 0 --frame-limit "$ATTRACT_VBLS" \
         > "$ROOT/attract.log" 2>&1
     [[ -s "$cov.tmp" ]] || { echo "[soak-oracle] attract run wrote no cover; see $ROOT/attract.log" >&2; return 1; }
@@ -160,7 +160,7 @@ bless() {
     menu="$(python3 scripts/soak_random_input.py menu-exit --game "$GAME")"
     OPENPETE_SANDBOX="$(op_sandbox_run_root)" OPENPETE_SOAK_MENU_EXIT="$menu" \
         OPENPETE_SOAK_STOP="${LEVEL_WORD#0x}:$LEVEL:$SPAN" OPENPETE_GUEST_COVER="$D/rec.cov" \
-        timeout -k 10 900 "$BIN" --game "$GAME" --headless --no-config --disc "$DISC" --disc-cache 0 \
+        op_mem_run timeout -k 10 900 "$BIN" --game "$GAME" --headless --no-config --disc "$DISC" --disc-cache 0 \
         --mute 1 --input-lock --vibration 0 --card1 "$D/rec-card1.mcr" --no-card2 \
         --bk2 "$D/soak.bk2" --bk2-record "$D/rec.bk2" --frame-limit "$vbls" > "$D/rec.log" 2>&1
     rc=$?

@@ -68,7 +68,7 @@ run_leg() {
   local log="$OUT/$leg.log" shot="$OUT/$leg.png"
   rm -f "$log" "$shot"
   OPENPETE_SANDBOX="$(op_sandbox_run_root)" OPENPETE_MOBY_TIE_CENSUS="$mode" \
-    timeout -k 10 600 "$PG_BIN" --game "$GAME" --headless --no-config --disc "$PG_DISC" \
+    op_mem_run timeout -k 10 600 "$PG_BIN" --game "$GAME" --headless --no-config --disc "$PG_DISC" \
       --disc-cache 0 --renderer vk --mute 1 --aspect 4:3 --lod original --no-card \
       "${PG_RUN_ARGS[@]}" --skip-to-level "$LEVEL" --player-pose "$POSE" \
       --screenshot-native-only --screenshot-on-frame 1810 --screenshot-output "$shot" \

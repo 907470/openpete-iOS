@@ -165,6 +165,9 @@ ctr_timing_env() {
     # runs. A gate inside cannot see that hold; waiting there for a timing
     # job that waits on it would never end.
     CTR_ENV+=(-e "OPENPETE_TIMING_COVERED=1")
+    # A memory claim this process runs under (scripts/lib/mem_claim.sh)
+    # covers the launches inside; its directory lies in the one mounted here.
+    [[ -n "${CJ_CLAIM:-}" ]] && CTR_ENV+=(-e "CJ_CLAIM=$d/corpus-mem/${CJ_CLAIM##*/}")
     return 0
 }
 

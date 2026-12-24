@@ -201,7 +201,7 @@ row_boot() {
     local rc
     rc="$(
         set -o pipefail
-        env OPENPETE_VIBRATION=0 OPENPETE_BIOS_CENSUS=2 timeout -k 10 900 \
+        op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_BIOS_CENSUS=2 timeout -k 10 900 \
             "$PG_BIN" --game "$GAME" --headless --no-config --disc "$PG_DISC" --disc-cache 0 \
             --no-log-file --mute 1 --vibration 0 \
             --card1 "$CARD" --no-card2 --frame-limit "$LIMIT" </dev/null 2>&1 |

@@ -503,7 +503,7 @@ hold_rung() {  # hold_rung <scene> <frame-limit> <toggle tick>
     # The window goes to a private Xvfb display (scripts/lib/xvfb.sh).
     # OPENPETE_PRECOMPILE_FORCE=1: a software device skips the boot precompile,
     # which a GPU runs, so every draw before the toggle would wait on a late compile.
-    env -u OPENPETE_MODS OPENPETE_VIBRATION=0 OPENPETE_PRECOMPILE_FORCE=1 \
+    op_mem_run env -u OPENPETE_MODS OPENPETE_VIBRATION=0 OPENPETE_PRECOMPILE_FORCE=1 \
         OPENPETE_CARD_DIR="$cards" OPENPETE_MODS_DIR="$md" OPENPETE_MATERIAL_STATS=1 \
         OPENPETE_MODS_TOGGLE="$tick:mat-chain-dt-b:1" \
         timeout -k 10 900 "${OP_XVFB[@]}" \

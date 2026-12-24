@@ -53,7 +53,7 @@ for spec in "${POSES[@]}"; do
     [ -n "$pose" ] && args+=(--freecam-pose "$pose")
     # Headless composes the canonical-LAG scene once per screenshot; arm the
     # dump below the lag label so that compose trips it.
-    OPENPETE_SCENEDUMP=$((frame - 10)) "$BIN" "${args[@]}" > "$log" 2>&1
+    OPENPETE_SCENEDUMP=$((frame - 10)) op_mem_run "$BIN" "${args[@]}" > "$log" 2>&1
   fi
   line=$(python3 scripts/moby_contact_gate.py --scenedump "$log" \
            --heat "$OUT/$name-heat.png" --label "$name")

@@ -58,7 +58,7 @@ pair() {
   local sb="${OPENPETE_SANDBOX:?}/ab-out"
   mkdir -p "$sb"
   rm -f "${sb:?}/${tag}"__*.png "${OUT:?}/${tag}"__*.png "${OUT:?}/${tag}.log"
-  env "${envs[@]}" OPENPETE_RENDER_RES_AB="$spec" nice -n 10 "${OP_XVFB[@]}" \
+  op_mem_run env "${envs[@]}" OPENPETE_RENDER_RES_AB="$spec" nice -n 10 "${OP_XVFB[@]}" \
     "$BIN" --game "$GAME" --no-config --disc "$DISC" --renderer vk --lod original --no-card --mute 1 \
     --input-lock --vibration 0 --window "$WIN" --aspect auto --perf-stats off --osd 0 --version-osd 0 \
     --screenshot-native-only "${POSE[@]}" --screenshot-on-frame "$F" \

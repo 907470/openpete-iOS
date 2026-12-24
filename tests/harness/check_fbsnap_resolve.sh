@@ -81,7 +81,7 @@ EOF
 # leg TAG [ENV...]: one headless run of the movie; log and capture under OUT.
 leg() {
     local tag="$1"; shift
-    env "$@" OPENPETE_FBSNAP_CENSUS=1 OPENPETE_LEVELWARP_TEST=3300:molten_crater \
+    op_mem_run env "$@" OPENPETE_FBSNAP_CENSUS=1 OPENPETE_LEVELWARP_TEST=3300:molten_crater \
         timeout -k 10 600 "$PG_BIN" --game spyro-3 --headless --no-config --disc "$PG_DISC" \
         ${PG_RUN_ARGS[@]+"${PG_RUN_ARGS[@]}"} --no-card --mute 1 --input-lock --vibration 0 \
         --renderer vk --aspect 4:3 --lod original --bk2 "$OUT/movie.bk2" \

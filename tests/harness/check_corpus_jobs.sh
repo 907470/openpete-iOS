@@ -40,7 +40,7 @@ expect() {  # label want got
 }
 
 echo "[corpus-jobs] classification"
-unset OPENPETE_TERRAIN_CACHE_FORCE
+unset OPENPETE_TERRAIN_CACHE_FORCE CJ_CLAIM CJ_CLAIMS_DIR
 # Distinct synthetic prices, so every class and game is told apart whatever
 # the measured table holds.
 CJ_PEAK_MIB=(

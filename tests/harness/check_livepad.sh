@@ -122,7 +122,7 @@ rm -f "${TRACE:?}" "${TRACE:?}".*
 echo "[livepad] $GAME mapping=$MAPPING ($MAPPING_SRC) stream=$LIVEPAD_STREAM (last event at VBL $STREAM_END)"
 set +e
 OPENPETE_INPUT_VGAMEPAD=1 OPENPETE_PAD_STREAM="$LIVEPAD_STREAM" \
-    "$BIN" --game "$GAME" --headless --no-config --mods "" --disc "$DISC" --no-card --mute 1 \
+    op_mem_run "$BIN" --game "$GAME" --headless --no-config --mods "" --disc "$DISC" --no-card --mute 1 \
     --vibration 0 --pad-unfocused 1 "${STICK_FLAG[@]}" \
     --bk2-record "$OUT/live.bk2" --position-log "$OUT/live.pos" \
     --frame-limit "$((STREAM_END + 120))" > "$OUT/live.log" 2>&1

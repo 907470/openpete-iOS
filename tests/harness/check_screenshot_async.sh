@@ -71,7 +71,7 @@ run_leg() {
     root="$(op_sandbox_run_root)" || return 1
     rm -f "${OUT:?}/${tag:?}.log" "${OUT:?}/${tag:?}-feed.log"
     rm -rf "${OUT:?}/${tag:?}-shots"
-    env OPENPETE_SANDBOX="$root" OPENPETE_CARD_DIR="$root/cards" ALSOFT_DRIVERS=null \
+    op_mem_run env OPENPETE_SANDBOX="$root" OPENPETE_CARD_DIR="$root/cards" ALSOFT_DRIVERS=null \
         OPENPETE_PRECOMPILE_FORCE=1 OPENPETE_MOUSE_INJECT="$inject" \
         OPENPETE_AUDIO_FEED_LOG="$OUT/$tag-feed.log" OPENPETE_SHOT_WRITE_DELAY_MS=40 "$@" \
         timeout -k 10 600 "${OP_XVFB[@]}" \

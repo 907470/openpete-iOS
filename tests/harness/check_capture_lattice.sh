@@ -62,7 +62,7 @@ leg() {
   local sb="${OPENPETE_SANDBOX:?}/lat-out"
   mkdir -p "$sb"
   rm -f "${sb:?}/${tag}"__*.png
-  nice -n 10 "$BIN" --game spyro-1 --headless --no-config --disc "$DISC" \
+  op_mem_run nice -n 10 "$BIN" --game spyro-1 --headless --no-config --disc "$DISC" \
     --renderer vk --lod original --no-card --mute 1 --dither 0 --raster-quantize 1 \
     --screenshot-native-only --skip-to-level artisans --freecam-pose 84992,45582,9948,1024,160 \
     --screenshot-on-frame "$F" --screenshot-output "$sb/${tag}__{n}.png" \

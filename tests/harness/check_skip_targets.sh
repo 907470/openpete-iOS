@@ -107,7 +107,7 @@ run() {
         if ! op_xvfb_set 1280x720; then
             echo "$OP_XVFB_WHY" >"$OUT/$tag.log"; echo 127 >"$OUT/$tag.rc"; return
         fi
-        env OPENPETE_CARRY_EPOCH_PROBE=1 "$@" \
+        op_mem_run env OPENPETE_CARRY_EPOCH_PROBE=1 "$@" \
             timeout -k 10 900 "${OP_XVFB[@]}" \
             "$PG_BIN" --no-config --disc "$PG_DISC" "${PG_RUN_ARGS[@]}" \
             --no-card --mute 1 --input-lock --vibration 0 --renderer vk \
@@ -115,7 +115,7 @@ run() {
             --window 1280x720 "${argv[@]}" \
             --frame-limit "$frames" >"$OUT/$tag.log" 2>&1
     else
-        env "$@" timeout -k 10 900 "$PG_BIN" --headless --no-config --disc "$PG_DISC" \
+        op_mem_run env "$@" timeout -k 10 900 "$PG_BIN" --headless --no-config --disc "$PG_DISC" \
             "${PG_RUN_ARGS[@]}" --no-card --mute 1 "${argv[@]}" \
             --frame-limit "$frames" >"$OUT/$tag.log" 2>&1
     fi

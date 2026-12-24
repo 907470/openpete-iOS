@@ -48,7 +48,7 @@ os.environ.setdefault("OPENPETE_VIBRATION", "0")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts", "lib"))
-from hostenv import sandbox  # noqa: E402
+from hostenv import mem_claim, sandbox  # noqa: E402
 KEY_PREFIX = "OpenpeteFeedKey "
 NEW_KEY = "consume"
 COLS = {"frame": 0, "vbl": 1, "consume": 2}
@@ -102,7 +102,8 @@ def cmd_map(a):
         cmd += a.args
         sandbox()
         env = dict(os.environ, OPENPETE_FEED_MAP=mlog)
-        r = subprocess.run(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        with mem_claim(cmd, env):
+            r = subprocess.run(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if not os.path.exists(mlog):
             die(f"no map from {' '.join(cmd)} (rc {r.returncode})")
         shutil.copyfile(mlog, a.out + ".tmp")

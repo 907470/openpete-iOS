@@ -2365,6 +2365,18 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         TIMEOUT 60
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # The same claims taken by every other scripted launch
+    # (scripts/lib/mem_claim.sh), with stand-in games: two launches that do
+    # not fit together run one after the other, a nested one and a group do
+    # not wait for themselves, a killed harness leaves the claim to its game,
+    # and nothing is held while a timing window is open.
+    add_test(NAME mem_claim
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mem_claim.sh)
+    set_tests_properties(mem_claim PROPERTIES
+        LABELS "unit;tooling"
+        TIMEOUT 180
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Freeze-backdrop source frame, windowed. Per row of
     # games/<slug>/corpus/freeze-backdrop-corpus.manifest, one windowed replay
     # of a bk2 that enters the pause menu, counting the composed presents the

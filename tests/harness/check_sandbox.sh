@@ -190,7 +190,7 @@ run() {
         pre+=("${env[@]}")
     fi
     rm -f "${OUT:?}/$tag.log"
-    "${pre[@]}" timeout -k 10 900 "$BIN" --headless --disc "$DISC_ARG" --disc-cache 0 \
+    op_mem_run "${pre[@]}" timeout -k 10 900 "$BIN" --headless --disc "$DISC_ARG" --disc-cache 0 \
         --renderer vk --mute 1 --input-lock "$@" >"$OUT/$tag.log" 2>&1
     RC=$?
     (( RC == want )) || fail+=("$tag: exit $RC, want $want (see $OUT/$tag.log)")

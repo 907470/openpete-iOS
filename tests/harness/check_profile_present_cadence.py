@@ -69,7 +69,7 @@ import bench_guard  # noqa: E402
 import game_conf  # noqa: E402
 import pacelog  # noqa: E402
 from _opp_reader import read_opp, OppTraceError  # noqa: E402
-from hostenv import child_env, sandbox, sw_render_env, xvfb_prefix  # noqa: E402
+from hostenv import child_env, mem_claim, sandbox, sw_render_env, xvfb_prefix  # noqa: E402
 
 ROW = "s1_h0_r1"
 GAME = "spyro-1"
@@ -126,8 +126,9 @@ def run_row(platform, exe, out, frames, prefix=()):
     if platform == "linux":
         sw_render_env(env)
     try:
-        p = subprocess.run(list(prefix) + argv, cwd=os.path.dirname(exe), env=env, timeout=330,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        with mem_claim(argv, env):
+            p = subprocess.run(list(prefix) + argv, cwd=os.path.dirname(exe), env=env, timeout=330,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         text, rc = p.stdout.decode("utf-8", "replace"), p.returncode
     except subprocess.TimeoutExpired as e:
         text, rc = (e.stdout or b"").decode("utf-8", "replace"), "timeout"

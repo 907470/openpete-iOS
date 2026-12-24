@@ -62,7 +62,7 @@ for row in "${ROWS[@]}"; do
     tag="${size}_${aspect//:/x}"
     png="$OUT/${tag}__${VBL}-vk.png"; log="$OUT/${tag}.log"
     rm -f "${png:?}" "${log:?}"
-    OPENPETE_LOG="native:debug,*:info" timeout 600 \
+    OPENPETE_LOG="native:debug,*:info" op_mem_run timeout 600 \
         "${OP_XVFB[@]}" \
         "$BIN" --game spyro-2 --no-config --disc "$DISC" --no-card --mute 1 \
             --input-lock --vibration 0 --renderer vk --lod original \

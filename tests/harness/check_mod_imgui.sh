@@ -159,7 +159,7 @@ run_leg() {
     local extra=()
     local -a envs=()
     [[ -n "${LEG_INJECT:-}" ]] && envs+=(OPENPETE_DEVUI_INJECT_MOUSE="$LEG_INJECT")
-    env "${envs[@]}" "${OP_XVFB[@]}" "$BIN" --disc "$DISC" --disc-cache 0 \
+    op_mem_run env "${envs[@]}" "${OP_XVFB[@]}" "$BIN" --disc "$DISC" --disc-cache 0 \
            "${PG_RUN_ARGS[@]}" \
            --renderer vk --window "${WIN_W}x${WIN_H}" \
            --devui-open "${LEG_OPEN:-1}" \

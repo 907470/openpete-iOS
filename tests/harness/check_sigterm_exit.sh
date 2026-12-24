@@ -70,11 +70,13 @@ launch() {
     local -a envs=()
     while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
     [[ "${1:-}" == "--" ]] && shift
+    op_mem_claim "$(cj_leg_mib "$PG_GAME" original "${envs[*]} $*")" "a game" || exit $?
     env OPENPETE_VIBRATION=0 "${envs[@]}" "$PG_BIN" --headless --no-config \
         --disc "$PG_DISC" --disc-cache 0 "${PG_RUN_ARGS[@]}" --renderer vk \
         --mute 1 --no-card --vibration 0 --frame-limit 1000000 "$@" \
         >"$log" 2>&1 </dev/null &
     RUN_PID=$!
+    op_mem_release
 }
 
 # wait_line LOG PATTERN SECS: status 0 once LOG holds PATTERN, 1 when the

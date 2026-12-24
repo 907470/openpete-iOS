@@ -95,7 +95,7 @@ run_leg() {
     if [[ "$plat" == linux ]]; then
         local margs=()
         [[ "$mods" != - ]] && margs=(--mods-dir "$mods")
-        env OPENPETE_VIBRATION=0 "${LEG_ENV[@]}" OPENPETE_HANG_TRACE="$dir/hang-trace.bin" \
+        op_mem_run env OPENPETE_VIBRATION=0 "${LEG_ENV[@]}" OPENPETE_HANG_TRACE="$dir/hang-trace.bin" \
             OPENPETE_HANG_RAM="$dir/hang-ram.bin" timeout -k 10 "$to" \
             "$PG_BIN" --game "$GAME" --headless --no-config --disc "$PG_DISC" \
             --no-log-file --mute 1 --vibration 0 --no-card "${margs[@]}" "$@" \

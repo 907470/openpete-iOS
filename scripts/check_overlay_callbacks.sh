@@ -103,7 +103,7 @@ for game in "${GAMES[@]}"; do
     case "$game" in spyro-2|spyro-3) key0=573;; esac
     export OPENPETE_BOOT_FRAMES_RESOLVED="$((BOOT_FRAMES + key0))"
     while read -r name _ flag; do echo "$name ${flag:---skip-to-level}"; done < "$rows" \
-        | xargs -P "$JOBS" -L1 bash -c 'run_row "$5" "$1" "$2" "$3" "$4" "$6"' _ "$exe" "$disc" "$dir" "$((FRAMES + key0))"
+        | xargs -P "$JOBS" -L1 bash -c 'source scripts/lib/own_children.sh; run_row "$5" "$1" "$2" "$3" "$4" "$6"' _ "$exe" "$disc" "$dir" "$((FRAMES + key0))"
 
     if ! python3 - "$game" "$dir" "$rows" <<'EOF'; then status=1; fi
 import re, sys

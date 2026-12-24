@@ -28,6 +28,7 @@ NICE=${NICE:-}
 ROOT=${1:?root}; SPV=${2:?spv dir}; OUT=${3:?out dir}
 B="$ROOT/bin"; D="$ROOT/disc1/SCUS-94228.cue"
 mkdir -p "$OUT"
+CLAIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/lib/mem_claim.sh"
 read -r -a drv <<<"$DRVDBG"
 read -r -a nice <<<"$NICE"
 run() {
@@ -35,7 +36,7 @@ run() {
     local -a ex=()
     [[ -n "$extra" ]] && read -r -a ex <<<"$extra"
     rm -f "${OUT:?}/drv-$tag.err" "${OUT:?}/drv-$tag.out" "${OUT:?}/shot-$tag-"*.png
-    env "${drv[@]}" SDL_VIDEO_DRIVER=offscreen OPENPETE_VIBRATION=0 OPENPETE_COMPILE_POOL=1 \
+    "$CLAIM" env "${drv[@]}" SDL_VIDEO_DRIVER=offscreen OPENPETE_VIBRATION=0 OPENPETE_COMPILE_POOL=1 \
         OPENPETE_SANDBOX="$OUT/sandbox-$tag" \
         OPENPETE_SHADER_DIR="$SPV" MESA_SHADER_CACHE_DISABLE=true \
         LD_LIBRARY_PATH="$ROOT/lib" "$@" \

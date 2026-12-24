@@ -108,7 +108,7 @@ run() {
     local name="$1" bk2="games/spyro-3/bk2/$1.bk2"
     if [[ ! -f "$bk2" ]]; then echo "missing $bk2" >"$OUT/$name.log"; echo 66 >"$OUT/$name.rc"; return; fi
     cp "$CARD" "$OUT/$name.mcr"
-    env OPENPETE_S3_STATE_LOG=1 timeout -k 10 900 "$PG_BIN" --headless --no-config --disc "$PG_DISC" \
+    op_mem_run env OPENPETE_S3_STATE_LOG=1 timeout -k 10 900 "$PG_BIN" --headless --no-config --disc "$PG_DISC" \
         "${RUN_ARGS[@]}" --card1 "$OUT/$name.mcr" --no-card2 --mute 1 --mods "" \
         --bk2 "$bk2" --bk2-stop-on-end --frame-limit 20000 >"$OUT/$name.log" 2>&1
     echo $? >"$OUT/$name.rc"

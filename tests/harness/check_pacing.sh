@@ -138,7 +138,7 @@ run_leg() {   # name, mode(headless|windowed), extra env assignments...
   # silent - the run proceeds with the default and reports numbers about a
   # configuration nobody asked for.
   wslenv_forward "$@"
-  if ! env "${WSLENV_ARGS[@]}" "${pre[@]}" "$EXE" --disc "$DISC" --frame-limit "$VBLS" \
+  if ! op_mem_run env "${WSLENV_ARGS[@]}" "${pre[@]}" "$EXE" --disc "$DISC" --frame-limit "$VBLS" \
        --pace-log "$log" "${extra[@]}" >"$OUT/$name.out" 2>&1; then
     echo "[pacing] FAIL: leg $name did not run; see $OUT/$name.out" >&2
     return 1
@@ -194,7 +194,7 @@ if [ $level_possible -eq 1 ]; then
     wslenv_forward "${COMMON[@]}"
     local -a pre=()
     [ "$PLATFORM" != windows ] && pre=("${OP_XVFB[@]}")
-    env "${WSLENV_ARGS[@]}" "${pre[@]}" "$EXE" --disc "$DISC" --skip-to-level "$LEVEL" \
+    op_mem_run env "${WSLENV_ARGS[@]}" "${pre[@]}" "$EXE" --disc "$DISC" --skip-to-level "$LEVEL" \
         --frame-limit "$LEVEL_VBLS" --pace-log "$log" --input-lock \
         >"$OUT/in-level.out" 2>&1 || return 1
     [ -s "$log" ] || return 1

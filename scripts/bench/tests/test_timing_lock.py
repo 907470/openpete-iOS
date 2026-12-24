@@ -350,7 +350,8 @@ class TimingLockTest(unittest.TestCase):
         tree = self._scratch_tree({
             "copy": ["scripts/container.sh", "scripts/lib/container.sh",
                      "scripts/lib/conmon-no-session-bus", "scripts/lib/timing_gate.sh",
-                     "scripts/lib/flock_hold.py",
+                     "scripts/lib/flock_hold.py", "scripts/lib/mem_claim.sh",
+                     "scripts/lib/corpus_jobs_default.sh",
                      "scripts/bench/timing_lock.py", "packaging/dev-image.Dockerfile",
                      "packaging/dev-image.sh", "packaging/dev-image-packages.txt"],
             "stub": []})
