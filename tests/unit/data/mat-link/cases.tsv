@@ -15,6 +15,9 @@ member	iface-second/second.frag	all	interface
 member	has-main/main.frag	stock	has-main
 member	unused-block/unused.frag	all	ok
 member	ext/ext.frag	all	ok
+member	uv-exact/exact.frag	all	ok
+member	raw-texel/raw.frag	all	ok
+member	uv-exact/exact_decal.frag	stock	ok
 member	decal-a/decal.frag	stock	ok
 member	decal-b/decal.frag	stock	ok
 member	fp64/fp64.frag	all	compile
@@ -27,6 +30,12 @@ combine	stock	tables>=4	tables/tables.frag	tables-local/atlas.frag
 combine	stock	ok	shared-a/flame.frag	shared-b/flame.frag	shadow/shadow.frag	struct-block/struct.frag	ext/ext.frag	unused-block/unused.frag
 combine	stock	discard	shared-a/flame.frag	discard/discard.frag
 combine	terrain	ok	shared-a/flame.frag	shared-b/flame.frag
+combine	stock	ok	shared-a/flame.frag	uv-exact/exact.frag
+combine	terrain	ok	shared-a/flame.frag	uv-exact/exact.frag
+combine	stock	ok	decal-a/decal.frag	uv-exact/exact_decal.frag
+combine	stock	ok	raw-texel/raw.frag	shared-a/flame.frag
+combine	terrain	ok	raw-texel/raw.frag	shared-a/flame.frag
+combine	portal	ok	raw-texel/raw.frag	shared-a/flame.frag
 combine	terrain	tables>=4	tables/tables.frag	tables-local/atlas.frag
 combine	terrain	ok	shared-a/flame.frag	shared-b/flame.frag	shadow/shadow.frag	struct-block/struct.frag	ext/ext.frag	unused-block/unused.frag
 combine	terrain	discard	shared-a/flame.frag	discard/discard.frag

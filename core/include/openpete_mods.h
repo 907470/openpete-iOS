@@ -2107,6 +2107,44 @@ typedef struct openpete_mod_cdata {
     void**      gpu;
 } openpete_mod_cdata_t;
 
+/* The filtered twins of a material's walked fragment modules
+ * (core/mods/mod_twin.h): the same source compiled with the texture filter in,
+ * drawn in the module's place while the filter covers model faces. Profiles:
+ * a decal material and a combined decal module have the first alone. */
+#define OPENPETE_MOD_TWIN_STOCK    0
+#define OPENPETE_MOD_TWIN_PORTAL   1
+#define OPENPETE_MOD_TWIN_ACTOR    2
+#define OPENPETE_MOD_TWIN_PROFILES 3
+/* A twin record's build. */
+#define OPENPETE_MOD_TWIN_NONE     0   /* nobody asked for it yet */
+#define OPENPETE_MOD_TWIN_BUILDING 1
+#define OPENPETE_MOD_TWIN_READY    2
+struct openpete_mod_twin;
+/** @brief Return a twin record's build state; a NULL record (a material without twins) is ready.
+ *
+ * @param t The record, or NULL.
+ * @return OPENPETE_MOD_TWIN_NONE, _BUILDING or _READY. */
+int  openpete_mods_twin_state(const struct openpete_mod_twin* t);
+/** @brief Claim a twin record's build: true for the one caller that is to run or queue openpete_mods_twin_build.
+ *
+ * Any thread.
+ * @param t The record, or NULL.
+ * @return 1 when claimed, 0 when already claimed, built or NULL. */
+int  openpete_mods_twin_claim(struct openpete_mod_twin* t);
+/** @brief Compile a claimed twin record's modules through the shader compile cache and publish them; a profile that fails is logged and has none.
+ *
+ * Any thread. The claim keeps the record alive until this returns, whatever
+ * becomes of its shader.
+ * @param t The record. */
+void openpete_mods_twin_build(struct openpete_mod_twin* t);
+/** @brief Return one profile's filtered module of a built twin record.
+ *
+ * @param t The record, or NULL.
+ * @param profile OPENPETE_MOD_TWIN_STOCK, _PORTAL or _ACTOR.
+ * @param n Receives the word count, 0 for none.
+ * @return The words, valid as long as the record's shader, or NULL. */
+const uint32_t* openpete_mods_twin_words(const struct openpete_mod_twin* t, int profile, size_t* n);
+
 /* Material selectors (declarative and per-instance) - draw-time resolve
  * for the batcher.
  * NULL spv side = keep the stock stage (executor falls back to the
@@ -2138,6 +2176,7 @@ typedef struct {
     void** pipeline_actor_slot[OPENPETE_MATERIAL_ACTOR_PIPES];
     /* The moved tables of the stock, portal and actor fragment profiles. */
     openpete_mod_cdata_t frag_cdata, frag_portal_cdata, frag_actor_cdata;
+    struct openpete_mod_twin* twin;   /* the modules' filtered twins, or NULL for a stage without */
     const char* owner;
     int   uniform_slot;
     unsigned generation;  /* the material's slot generation: moves when its pipelines are retired */
@@ -2416,6 +2455,10 @@ void openpete_mods_material_chain_install(int module);
  * @param out Receives the description, chain -1.
  * @return 0, or -1 for an unknown module or variant. */
 int  openpete_mods_material_chain_gpu(int module, int vvar, openpete_mod_material_gpu_t* out);
+/** @brief Return the number of combined module sets built this session; their ids are 0 to it less one.
+ *
+ * @return The count. */
+int  openpete_mods_material_chain_modules(void);
 /** @brief Describe one module set's decal-contract module and vertex variant as a decal draw's GPU description.
  *
  * @param module The module id.

@@ -489,6 +489,50 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # Materials under the texture filter: a painted colour over transparent
+    # texels draws as with the filter off (mat-fx-solid, sixteen headless
+    # runs), and base and a shading written by hand equal the engine's under
+    # the fog and under the filter (mat-fx-fog, nine runs per game). A change
+    # to the filter or to core/mods/mod_mat_link.c runs `ctest -L mod-filter`.
+    # One case alone, four runs of the attract demo, stays in "mods".
+    add_test(NAME material_solid_spyro2
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_solid.sh)
+    add_test(NAME material_solid_quick_spyro2
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_solid.sh
+                     --case model-add)
+    set_tests_properties(material_solid_quick_spyro2 PROPERTIES
+        LABELS "mods"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 900
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    foreach(_mfg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _mftag "${_mfg}")
+        add_test(NAME material_fog_${_mftag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_fog.sh
+                         --game ${_mfg})
+    endforeach()
+
+    # A terrain tile off the 32-texel layout: named in the log and drawn at the
+    # nearest texel under the texture filter. Five headless runs per game.
+    foreach(_otg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _ottag "${_otg}")
+        add_test(NAME terrain_odd_tile_${_ottag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_terrain_odd_tile.sh
+                         --game ${_otg})
+    endforeach()
+    set_tests_properties(material_solid_spyro2
+                         material_fog_spyro1 material_fog_spyro2 material_fog_spyro3
+                         terrain_odd_tile_spyro1 terrain_odd_tile_spyro2 terrain_odd_tile_spyro3
+        PROPERTIES
+        LABELS "mod-filter;slow"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 3600
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Mod textures on animated model faces: mods/model-texture-probe points one
     # moby class's textured faces at a registered texture; the renderer's
     # census must count model triangles drawn with it, none without the mod,

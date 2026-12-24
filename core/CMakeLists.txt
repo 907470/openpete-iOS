@@ -250,6 +250,7 @@ add_library(openpete_core STATIC
     mods/mod_shader.c
     mods/mod_shader_stamp.c
     mods/mod_object.c
+    mods/mod_twin.c
     mods/mod_link_prefetch.c
     mods/mod_material_resolve.c
     ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c

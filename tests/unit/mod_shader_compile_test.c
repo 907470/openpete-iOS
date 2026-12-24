@@ -4,12 +4,20 @@
  * (<sdk>/shaders, then the shader's own dir) and the same profiles (every
  * stage once; a material fragment a second time under the retained-terrain
  * preamble, a third under the portal preamble and a fourth under the actor
- * preamble).
+ * preamble; the stock, portal and actor profiles of a material and the one of
+ * a decal fragment again with the texture filter's define, core/mods/
+ * mod_twin.h).
  *
  * Every fragment profile then goes through the constant-table move the
  * engine applies at registration (core/mods/mod_spv_cdata.c); a module it
  * rewrites is written to a temporary file and checked with spirv-val
  * (--target-env vulkan1.0) when a validator path is given.
+ *
+ * A walked or decal profile compiled without the filter's define names no
+ * part of the filter (specialization constant 10, the bound's varying at
+ * location 11), and one compiled with it names both, so a run that looks at
+ * the wrong decorations fails too. The terrain profile holds its filter behind
+ * the constant.
  *
  * Usage: mod_shader_compile_test <mods-dir> <sdk-dir> [<spirv-val> [--expect-moved]]
  * Exit 0 when every profile compiles, every rewritten module validates,
@@ -20,6 +28,7 @@
 
 #include "mod_glsl.h"
 #include "mod_spv_cdata.h"
+#include "mod_twin.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -115,6 +124,40 @@ static int move_one(const shader_ref_t* r, const char* profile, const uint32_t* 
     return bad;
 }
 
+/** @brief Return whether a fragment module names the texture filter: bit 0 its specialization constant (id 10), bit 1 an input or output at location 11, the texel bound's.
+ *
+ * @param w The module.
+ * @param n Its word count. */
+static int filter_parts(const uint32_t* w, size_t n) {
+    enum { OP_DECORATE = 71, DEC_SPEC_ID = 1, DEC_LOCATION = 30 };
+    int parts = 0;
+    for (size_t i = 5; i < n && (w[i] >> 16) != 0; i += w[i] >> 16) {
+        if ((w[i] & 0xFFFFu) != OP_DECORATE || (w[i] >> 16) < 4 || i + 3 >= n) continue;
+        if (w[i + 2] == DEC_SPEC_ID && w[i + 3] == 10u) parts |= 1;
+        if (w[i + 2] == DEC_LOCATION && w[i + 3] == 11u) parts |= 2;
+    }
+    return parts;
+}
+
+/** @brief Fail a material or decal profile that names the texture filter without its define, or lacks a part of it with the define.
+ *
+ * @param r The shader.
+ * @param src Its source.
+ * @param profile The profile's name; the terrain profile is not judged.
+ * @param preamble Its preamble, or NULL.
+ * @param w The module.
+ * @param n Its word count.
+ * @return 0, or 1 when it fails. */
+static int filter_one(const shader_ref_t* r, const char* src, const char* profile, const char* preamble,
+                      const uint32_t* w, size_t n) {
+    if (!strstr(src, "openpete_psx_material.glsl") && !strstr(src, "openpete_psx_decal.glsl")) return 0;
+    if (strcmp(profile, "terrain") == 0) return 0;
+    const int want = preamble && strstr(preamble, "OP_SCENE_FILT") ? 3 : 0, have = filter_parts(w, n);
+    if (have == want) return 0;
+    printf("FAIL %s %s [%s] names filter parts %d, wanted %d\n", r->mod, r->path, profile, have, want);
+    return 1;
+}
+
 /* One profile; prints the verdict line, and the glslang log on failure. */
 static int compile_one(const shader_ref_t* r, const char* src, int stage,
                        const openpete_mod_glsl_include_t* inc,
@@ -130,9 +173,55 @@ static int compile_one(const shader_ref_t* r, const char* src, int stage,
         return 1;
     }
     printf("ok   %s %s [%s] %zu words\n", r->mod, r->path, profile, n);
-    const int bad = stage == OPENPETE_MOD_GLSL_STAGE_FRAG ? move_one(r, profile, words, n) : 0;
+    const int bad = stage == OPENPETE_MOD_GLSL_STAGE_FRAG &&
+                    (move_one(r, profile, words, n) | filter_one(r, src, profile, preamble, words, n));
     free(words);
     return bad;
+}
+
+/* The contract a shader is written against, as a bit. */
+enum { CONTRACT_NONE = 1, CONTRACT_MATERIAL = 2, CONTRACT_DECAL = 4 };
+
+/* The profiles the engine compiles, and the contracts that have each. */
+static const struct { const char* name; const char* preamble; unsigned contracts; } k_profiles[] = {
+    { "stock",       NULL, CONTRACT_NONE | CONTRACT_MATERIAL | CONTRACT_DECAL },
+    { "terrain",     OPENPETE_MOD_GLSL_TERRAIN_PREAMBLE, CONTRACT_MATERIAL },
+    { "portal",      OPENPETE_MOD_GLSL_PORTAL_PREAMBLE, CONTRACT_MATERIAL },
+    { "actor",       OPENPETE_MOD_GLSL_ACTOR_PREAMBLE, CONTRACT_MATERIAL },
+    { "filt",        OPENPETE_MOD_TWIN_PREAMBLE, CONTRACT_MATERIAL | CONTRACT_DECAL },
+    { "portal filt", OPENPETE_MOD_GLSL_PORTAL_PREAMBLE OPENPETE_MOD_TWIN_PREAMBLE, CONTRACT_MATERIAL },
+    { "actor filt",  OPENPETE_MOD_GLSL_ACTOR_PREAMBLE OPENPETE_MOD_TWIN_PREAMBLE, CONTRACT_MATERIAL },
+};
+
+/** @brief Return the contract bit of a shader source: a material or a decal fragment, or neither.
+ *
+ * @param src The source.
+ * @param stage Its stage. */
+static unsigned shader_contract(const char* src, int stage) {
+    if (openpete_mod_glsl_has_terrain_profile(src, stage)) return CONTRACT_MATERIAL;
+    return stage == OPENPETE_MOD_GLSL_STAGE_FRAG && strstr(src, "openpete_psx_decal.glsl") ? CONTRACT_DECAL
+                                                                                          : CONTRACT_NONE;
+}
+
+/** @brief Compile and check every profile a shader's contract has.
+ *
+ * @param r The shader.
+ * @param src Its source.
+ * @param stage Its stage.
+ * @param contract Its contract bit.
+ * @param inc The include resolver, set to the shader's directory.
+ * @param log_path The compile log.
+ * @param profiles Increased by the number compiled.
+ * @return The number that failed. */
+static int compile_profiles(const shader_ref_t* r, const char* src, int stage, unsigned contract,
+                            const openpete_mod_glsl_include_t* inc, const char* log_path, int* profiles) {
+    int failed = 0;
+    for (size_t i = 0; i < sizeof k_profiles / sizeof k_profiles[0]; i++) {
+        if (!(k_profiles[i].contracts & contract)) continue;
+        failed += compile_one(r, src, stage, inc, k_profiles[i].name, k_profiles[i].preamble, log_path);
+        ++*profiles;
+    }
+    return failed;
 }
 
 int main(int argc, char** argv) {
@@ -176,16 +265,9 @@ int main(int argc, char** argv) {
         int stage = openpete_mod_glsl_stage_from_path(r->path);
         openpete_mod_glsl_include_t inc;
         openpete_mod_glsl_include_init(&inc, r->path, sdk_dir);
-        failed += compile_one(r, src, stage, &inc, "stock", NULL, log_path);
-        profiles++;
-        if (openpete_mod_glsl_has_terrain_profile(src, stage)) {
-            failed += compile_one(r, src, stage, &inc, "terrain",
-                                  OPENPETE_MOD_GLSL_TERRAIN_PREAMBLE, log_path);
-            failed += compile_one(r, src, stage, &inc, "portal",
-                                  OPENPETE_MOD_GLSL_PORTAL_PREAMBLE, log_path);
-            failed += compile_one(r, src, stage, &inc, "actor",
-                                  OPENPETE_MOD_GLSL_ACTOR_PREAMBLE, log_path);
-            profiles += 3;
+        const unsigned contract = shader_contract(src, stage);
+        failed += compile_profiles(r, src, stage, contract, &inc, log_path, &profiles);
+        if (contract & CONTRACT_MATERIAL) {
             materials++;
             if (!strstr(material_mods, r->mod)) {
                 strncat(material_mods, " ", sizeof material_mods - strlen(material_mods) - 1);

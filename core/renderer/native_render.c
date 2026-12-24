@@ -15244,6 +15244,7 @@ typedef struct {
 #define NR_SCENE_REQS_MAX 13
 
 static void nr_material_bind(const openpete_mod_material_gpu_t* mg, int portal, int actor);
+static int nr_scene_reqs(const openpete_mod_material_gpu_t* mg, nr_mat_req* q);
 
 /** @brief Return the material slot that caches the pipeline of one request.
  *
@@ -15611,6 +15612,44 @@ static void late_shutdown(void) {
                    s_late.enum_before_draw, s_late.enum_after_draw);
 }
 
+/** @brief Compile-pool task: build a claimed twin record (openpete_mods_twin_build). */
+static void nr_twin_task(void* tag) {
+    openpete_mods_twin_build((struct openpete_mod_twin*)tag);
+}
+
+/** @brief Return whether a material's filtered twins are built, starting their build when nobody has.
+ *
+ * As nr_chain_compiled: with @p now the build runs here, or this waits for
+ * the pool task that holds it; otherwise it is queued on the compile pool
+ * and no glslang runs on this thread.
+ * @param t The record, or NULL for a material without twins.
+ * @param now Nonzero to finish the build before returning.
+ * @return 1 when built, 0 when not yet. */
+static int nr_twin_built(struct openpete_mod_twin* t, int now) {
+    if (openpete_mods_twin_state(t) == OPENPETE_MOD_TWIN_READY) return 1;
+    if (openpete_mods_twin_claim(t)) {
+        if (now) openpete_mods_twin_build(t);
+        else rhi_compile_pool_submit_task(s_nr.dev, nr_twin_task, t);
+    } else if (now) {
+        rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
+    }
+    return openpete_mods_twin_state(t) == OPENPETE_MOD_TWIN_READY;
+}
+
+/** @brief Return the filtered module that takes the place of the fragment module one draw-site request uses.
+ *
+ * @param mg Resolved or enumerated mod material, its twins built.
+ * @param q The request.
+ * @param n Receives the word count, 0 for none.
+ * @return The words, or NULL: a portal sky is untextured and has none. */
+static const uint32_t* nr_material_twin(const openpete_mod_material_gpu_t* mg, const nr_mat_req* q, size_t* n) {
+    *n = 0;
+    if (q->kind == NR_MAT_SKY) return NULL;
+    return openpete_mods_twin_words(mg->twin, q->kind == NR_MAT_PORTAL ? OPENPETE_MOD_TWIN_PORTAL
+                                            : q->kind == NR_MAT_ACTOR  ? OPENPETE_MOD_TWIN_ACTOR
+                                                                       : OPENPETE_MOD_TWIN_STOCK, n);
+}
+
 /** @brief Return a mod material's pipeline for one draw-site request, building it into its slot when the slot is empty.
  *
  * The one description builder of the mod material scene sites, shared by
@@ -15629,7 +15668,10 @@ static void late_shutdown(void) {
  * dynamic bias state. The slot is filled through openpete_native_lazy_pipe:
  * a failed build is logged and cached as PFX_PIPE_FAILED, never retried; a
  * build queued on the open pipeline batch leaves the slot NULL until the
- * batch ends, and a late compile leaves it pending.
+ * batch ends, and a late compile leaves it pending. While a texture filter
+ * covers model faces, or is about to (rhi_tex_filter_models_wanted), the
+ * description names the fragment module's filtered twin, and a request whose
+ * twins are not built yet is pending without a change to its slot.
  * @param mg Resolved or enumerated mod material.
  * @param q The request.
  * @return The slot's content: an rhi_pipeline*, PFX_PIPE_FAILED,
@@ -15667,6 +15709,11 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
             .mod_pipeline = true, .set1_vram_depth = true,
             .push_const_size = sizeof(shadow_decal_tex_pc),
         };
+    }
+    md.filter_twin = q->kind != NR_MAT_SKY;
+    if (md.filter_twin && rhi_tex_filter_models_wanted()) {
+        if (!nr_twin_built(mg->twin, late_sync())) return OPENPETE_POSTFX_PIPE_PENDING;
+        md.frag_twin_words = nr_material_twin(mg, q, &md.frag_twin_n);
     }
     const int chain = mg->chain_module >= 0;
     const openpete_lazy_ref ref = { .kind = chain ? OPENPETE_LAZY_CHAIN : OPENPETE_LAZY_MATERIAL,
@@ -21869,6 +21916,61 @@ void openpete_native_set_wireframe(int on) {
 
 int openpete_native_get_wireframe(void) { return s_wireframe; }
 
+/** @brief Give the pipelines one material or combined module already has their filtered twins, building the twins first.
+ *
+ * A material without a pipeline needs nothing: the one it gets while the
+ * filter is wanted names its twins (nr_material_pipe). A late compile still
+ * out was queued without them, so it is waited for.
+ * @param mg The material or module.
+ * @param q Its draw-site requests.
+ * @param nq Their count.
+ * @param now Nonzero to finish every build before returning.
+ * @return 1 when each of its pipelines has what it can have, 0 when a build or a late compile is still out. */
+static int nr_twins_give(const openpete_mod_material_gpu_t* mg, const nr_mat_req* q, int nq, int now) {
+    int have = 0;
+    for (int k = 0; k < nq; k++) {
+        void** slot = nr_material_slot(mg, &q[k]);
+        if (now && *slot == OPENPETE_POSTFX_PIPE_PENDING) late_wait(slot);
+        if (*slot == OPENPETE_POSTFX_PIPE_PENDING) return 0;
+        have |= nr_pipe_of(*slot) != NULL;
+    }
+    if (!have) return 1;
+    if (!nr_twin_built(mg->twin, now)) return 0;
+    for (int k = 0; k < nq; k++) {
+        size_t n = 0;
+        const uint32_t* words = nr_material_twin(mg, &q[k], &n);
+        rhi_pipeline* p = nr_pipe_of(*nr_material_slot(mg, &q[k]));
+        if (p && words) (void)rhi_pipeline_twin_set(s_nr.dev, p, words, n);
+    }
+    return 1;
+}
+
+/** @brief Give every mod material pipeline its filtered twins before a filter that covers model faces is requested (nr_twins_give).
+ *
+ * Visits each live material and each combined module set, under the registry
+ * read side.
+ * @param now Nonzero to finish every build before returning.
+ * @return 1 when nothing is still out, so one rebuild moves the mods' draws with the engine's. */
+static int nr_twins_settle(int now) {
+    static const nr_mat_req k_decal = { NR_MAT_DECAL, 0, 0, 0 };
+    openpete_mod_material_gpu_t mg;
+    nr_mat_req q[NR_SCENE_REQS_MAX];
+    int done = 1, contract = 0;
+    openpete_mods_registry_read_lock();
+    for (int i = 0; i < openpete_mods_material_enum_count(); i++) {
+        if (openpete_mods_material_enum_at(i, &contract, NULL, &mg) != 0) continue;
+        const int decal = contract == OPENPETE_MATERIAL_CONTRACT_DECAL;
+        done &= decal ? nr_twins_give(&mg, &k_decal, 1, now) : nr_twins_give(&mg, q, nr_scene_reqs(&mg, q), now);
+    }
+    for (int m = 0; m < openpete_mods_material_chain_modules(); m++) {
+        if (openpete_mods_material_chain_gpu(m, 0, &mg) == 0 && mg.frag_words)
+            done &= nr_twins_give(&mg, q, nr_scene_reqs(&mg, q), now);
+        if (openpete_mods_material_chain_decal_gpu(m, 0, &mg) == 0) done &= nr_twins_give(&mg, &k_decal, 1, now);
+    }
+    openpete_mods_registry_read_unlock();
+    return done;
+}
+
 /* The variant last requested of the rhi (rhi_rebuild_request). */
 static rhi_pipe_variant s_variant_req;
 static bool             s_variant_req_set;
@@ -21925,12 +22027,26 @@ static void variant_request_init(void) {
     s_variant_req_set = true;
 }
 
+/** @brief Return the texel filter a request may name now: the wanted one, except that the first filter covering model faces waits until the mod materials have their twins (nr_twins_settle).
+ *
+ * @param want The wanted filter.
+ * @param now true finishes the twins here, so the wanted filter is returned.
+ * @return @p want, or the last requested filter while a twin is still out. */
+static uint8_t variant_filter_now(uint8_t want, bool now) {
+    if (!rhi_tex_filter_on_models(want) || rhi_tex_filter_on_models(s_variant_req.filter)) return want;
+    return nr_twins_settle(now) ? want : s_variant_req.filter;
+}
+
 /** @brief Request a variant when it differs from the last request, then install a finished rebuild.
  *
+ * A filter that covers model faces is requested once the mod materials'
+ * filtered twins are built (variant_filter_now); the old picture stays until
+ * then.
  * @param want The variant to draw.
  * @param sync true waits for the rebuild's compiles, so the swap lands in this call. */
 static void variant_request(rhi_pipe_variant want, bool sync) {
     variant_request_init();
+    want.filter = variant_filter_now(want.filter, sync);
     s_nr.words_filter |= rhi_tex_filter_on_models(want.filter);
     if (!variant_same(want, s_variant_req)) {
         s_variant_req = want;
@@ -24492,7 +24608,6 @@ static rhi_ubo* s_chain_ubo;
 static unsigned s_dt_chain_written[OPENPETE_MATERIAL_DT_CHAINS];
 
 static void fill_chain_entries(int first, int n, const void* eng, uint32_t eng_len);
-static int nr_scene_reqs(const openpete_mod_material_gpu_t* mg, nr_mat_req* q);
 
 /** @brief Write a draw-time chain entry's blocks the first time a draw binds it under the current draw-time generation.
  *

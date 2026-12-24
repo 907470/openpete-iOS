@@ -246,6 +246,12 @@ The GLSL uniform-block layout rule a mod's shader block follows: a `vec3`
 or `vec4` starts on a 16-byte boundary and every array element takes 16
 bytes, so a block of `vec4` members matches a C array of floats.
 
+### texture filter
+
+How a textured face takes its colour between texels: from the one texel a
+pixel lies in, or blended from the four around it. The player sets it with
+`--texture-filter` (`nearest` or `bilinear`).
+
 ### tick
 
 One simulation step, 29.913 per second (NTSC 1125000/37609). Gameplay

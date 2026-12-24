@@ -392,8 +392,12 @@ static _Atomic(header_shared_t*) s_header_shared[2][OPENPETE_MOD_LINK_PROFILES];
 
 static const char* const k_contract_header[2] = { "openpete_psx_material.glsl",
                                                   "openpete_psx_decal.glsl" };
-static const char* const k_contract_guard[2] = { "#define OPENPETE_PSX_MATERIAL_GLSL 1\n",
-                                                 "#define OPENPETE_PSX_DECAL_GLSL 1\n" };
+/* What a member's own text is preprocessed under: the contract header's guard,
+ * so that the header's text stays out of it, and the macros the header offers a
+ * source to test. */
+static const char* const k_contract_guard[2] = {
+    "#define OPENPETE_PSX_MATERIAL_GLSL 1\n#define OP_HAS_UV_EXACT 1\n",
+    "#define OPENPETE_PSX_DECAL_GLSL 1\n#define OP_HAS_UV_EXACT 1\n" };
 
 const char* openpete_mod_link_profile_preamble(int contract, int profile) {
     if (contract != OPENPETE_MOD_LINK_CONTRACT_SCENE) return NULL;
@@ -999,13 +1003,15 @@ static void emit_extensions(const order_t* ord, int n, sbuf_t* out) {
  *
  * Position 0 receives the engine's base and each later position the
  * previous position's output; a case id the module lacks passes the colour
- * through. */
+ * through. The contract header's OP_CHAIN_STEP runs before each, told whether
+ * it is the last. */
 static void emit_dispatcher(int cases, sbuf_t* out) {
     sb_str(out, "vec4 op_material(vec4 base)\n{\n"
                 "    vec4 op_chain_c = base;\n");
     sb_fmt(out, "    uint op_chain_k = min(op_chain_n, %du);\n", OPENPETE_MATERIAL_CHAIN_CAP, 0);
     sb_str(out, "    for (uint op_chain_i = 0u; op_chain_i < op_chain_k; op_chain_i++) {\n"
                 "        op_chain_pos = op_chain_i;\n"
+                "        OP_CHAIN_STEP(op_chain_i + 1u == op_chain_k);\n"
                 "        switch (op_chain_ids[op_chain_i >> 2u][op_chain_i & 3u]) {\n");
     for (int k = 0; k < cases; k++)
         sb_fmt(out, "        case %du: op_chain_c = m%d_op_material(op_chain_c); break;\n", k, k);

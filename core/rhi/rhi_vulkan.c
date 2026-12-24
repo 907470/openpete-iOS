@@ -1183,6 +1183,7 @@ struct rhi_pipeline {
     char            *vert_name, *frag_name;   /* owned filename copies      */
     char            *whole_name;              /* owned desc.vert_spv_whole copy */
     uint32_t        *vert_words, *frag_words; /* owned SPIR-V word copies   */
+    uint32_t        *twin_words;              /* owned desc.frag_twin_words copy */
     size_t           vert_n, frag_n;          /* word counts                */
     struct rhi_pipeline *prev, *next;         /* device-wide rebuild registry */
     uint64_t         swap_serial;  /* s_frame_serial when a rebuild installed the objects */
@@ -1208,12 +1209,14 @@ struct rhi_compile_job {
     char            *vert_name, *frag_name;     /* owned .spv name copies (built-in stages) */
     char            *whole_name;                /* owned desc.vert_spv_whole copy            */
     uint32_t        *vert_words, *frag_words;   /* owned SPIR-V word copies (mod stages)    */
+    uint32_t        *twin_words;                /* owned desc.frag_twin_words copy          */
     size_t           vert_n, frag_n;            /* word counts                               */
     const void      *vb, *fb, *wb;   /* resolved stage bytes: the words, an embedded blob or a file
                                       * read; wb the whole-create vertex stage's, or NULL */
     size_t           vbn, fbn, wbn;  /* their byte counts                          */
     void            *vown, *fown, *wown; /* OPENPETE_SHADER_DIR file bytes read at the job's making */
-    char             tname[2][64];   /* the filtered twins' .spv names, vertex and fragment (filter_twin) */
+    char             tname[2][64];   /* the filtered twins' .spv names, vertex and fragment (filter_twin);
+                                      * the second empty for a twin given as words */
     const void      *tb[2];          /* their bytes, NULL without twins */
     size_t           tbn[2];
     void            *town[2];
@@ -10462,7 +10465,7 @@ static bool job_twin_view(const rhi_compile_job *job, rhi_compile_job *w)
     w->wb = NULL;
     w->tb[0] = w->tb[1] = NULL;
     w->desc.vert_spv = job->tname[0];
-    w->desc.frag_spv = job->tname[1];
+    w->desc.frag_spv = job->tname[1][0] ? job->tname[1] : NULL;
     w->desc.vert_spv_whole = NULL;
     const pipe_stage_info *in = &job->info;
     w->info = (pipe_stage_info){ .desc_hash = in->desc_hash, .vs_hash = in->tvs_hash, .fs_hash = in->tfs_hash,
@@ -10677,7 +10680,7 @@ static void job_free(rhi_compile_job *job)
 {
     if (!job) return;
     free(job->vert_name); free(job->frag_name); free(job->whole_name);
-    free(job->vert_words); free(job->frag_words);
+    free(job->vert_words); free(job->frag_words); free(job->twin_words);
     free(job->vown); free(job->fown); free(job->wown);
     free(job->town[0]); free(job->town[1]);
     free(job);
@@ -10705,6 +10708,21 @@ static bool job_copy_stage(const uint32_t *words, size_t n, const char *name,
     if (!name) return true;
     *out_name = strdup(name);
     return *out_name != NULL;
+}
+
+/** @brief Copy the twin's words of a filter_twin job whose fragment stage was given words, and point its desc at the copy; any other job's desc names none.
+ *
+ * @param job The job, its desc copied and its own stages taken.
+ * @return false on allocation failure. */
+static bool job_copy_twin(rhi_compile_job *job)
+{
+    const uint32_t *src = job->frag_words && job->desc.filter_twin ? job->desc.frag_twin_words : NULL;
+    size_t n = 0;
+    char *none = NULL;
+    const bool ok = job_copy_stage(src, src ? job->desc.frag_twin_n : 0, NULL, &job->twin_words, &n, &none);
+    job->desc.frag_twin_words = job->twin_words;
+    job->desc.frag_twin_n = n;
+    return ok;
 }
 
 /** @brief Resolve a job's whole-create vertex stage (rhi_pipeline_desc.vert_spv_whole) into an owned name copy and wb.
@@ -10743,16 +10761,18 @@ int rhi_scene_holecensus(void)
  *
  * Under the hole census (rhi_scene_holecensus) the fragment twin is
  * "<stem>_census_filt.<rest>", or "<stem>_censusctl_filt.<rest>".
- * Display owner only (stage_bytes). A job with a stage given words has
- * none; a name that resolves to no bytes leaves the job without twins, and
- * its pipeline nearest under every filter (stage_bytes logs it).
+ * Display owner only (stage_bytes). A fragment stage given words takes the
+ * desc's frag_twin_words, and a job without them, or whose vertex stage was
+ * given words, has no twins; a name that resolves to no bytes leaves the job
+ * without twins, and its pipeline nearest under every filter (stage_bytes logs it).
  * @param job The job, its own stages resolved. */
 static void job_twin_stages(rhi_compile_job *job)
 {
-    if (!job->desc.filter_twin || !job->vert_name || !job->frag_name) return;
+    if (!job->desc.filter_twin || !job->vert_name || !(job->frag_name || job->twin_words)) return;
     const char *const src[2] = { job->vert_name, job->frag_name };
     static const char *const k_census[3] = { "", "_census", "_censusctl" };
-    for (int i = 0; i < 2; i++) {
+    job->tb[1] = stage_bytes(job->twin_words, job->desc.frag_twin_n, NULL, &job->tbn[1], &job->town[1]);
+    for (int i = 0; i < 2 && src[i]; i++) {
         const int stem = (int)strcspn(src[i], ".");
         snprintf(job->tname[i], sizeof job->tname[i], "%.*s%s_filt%s", stem, src[i],
                  i == 1 ? k_census[rhi_scene_holecensus()] : "", src[i] + stem);
@@ -10788,7 +10808,8 @@ static rhi_compile_job *job_make(const rhi_pipeline_desc *desc,
     if (!job_copy_stage(vert_words, vert_n, desc->vert_spv, &job->vert_words, &job->vert_n,
                         &job->vert_name) ||
         !job_copy_stage(frag_words, frag_n, desc->frag_spv, &job->frag_words, &job->frag_n,
-                        &job->frag_name)) {
+                        &job->frag_name) ||
+        !job_copy_twin(job)) {
         job_free(job);
         return NULL;
     }
@@ -10858,6 +10879,19 @@ static uint64_t stage_facts(rhi_device *dev, const void *b, size_t n, uint32_t *
     return f->hash;
 }
 
+/** @brief Record the stage facts of a job's filtered twins; a job without them leaves the facts as they are.
+ *
+ * @param dev Device holding the embedded-stage memo.
+ * @param job The job, its twins resolved.
+ * @param in Receives the tvs_ and tfs_ fields. */
+static void twin_facts(rhi_device *dev, const rhi_compile_job *job, pipe_stage_info *in)
+{
+    if (!job->tb[1]) return;
+    uint32_t fs_unread;   /* a fragment stage's inputs are varyings, not attributes */
+    in->tvs_hash = stage_facts(dev, job->tb[0], job->tbn[0], &in->tvs_ids, &in->tvs_unread);
+    in->tfs_hash = stage_facts(dev, job->tb[1], job->tbn[1], &in->tfs_ids, &fs_unread);
+}
+
 void rhi_compile_job_set_slot_contest(rhi_compile_job *job, int on)
 {
     if (job) job->slot_contest = on ? VK_TRUE : VK_FALSE;
@@ -10886,11 +10920,7 @@ rhi_compile_job *rhi_compile_job_new(rhi_device *dev, const rhi_pipeline_desc *d
     }
     in->wvs_hash = stage_facts(dev, job->wb, job->wbn, &in->wvs_ids, &in->wvs_unread);
     if (!job->wb) in->wvs_hash = 0u;
-    if (job->tb[1]) {
-        uint32_t fs_unread;
-        in->tvs_hash = stage_facts(dev, job->tb[0], job->tbn[0], &in->tvs_ids, &in->tvs_unread);
-        in->tfs_hash = stage_facts(dev, job->tb[1], job->tbn[1], &in->tfs_ids, &fs_unread);
-    }
+    twin_facts(dev, job, in);
     return job;
 }
 
@@ -11000,7 +11030,7 @@ static void lto_note_install(rhi_device *dev, rhi_pipeline *p, pipe_link link)
 static void pipeline_free(rhi_pipeline *p)
 {
     free(p->vert_name); free(p->frag_name); free(p->whole_name);
-    free(p->vert_words); free(p->frag_words);
+    free(p->vert_words); free(p->frag_words); free(p->twin_words);
     free(p);
 }
 
@@ -11020,9 +11050,10 @@ rhi_pipeline *rhi_compile_job_install(rhi_device *dev, rhi_compile_job *job)
     p->vert_name = job->vert_name;   p->frag_name = job->frag_name;
     p->whole_name = job->whole_name;
     p->vert_words = job->vert_words; p->frag_words = job->frag_words;
+    p->twin_words = job->twin_words;
     p->vert_n = job->vert_n;         p->frag_n = job->frag_n;
     job->vert_name = job->frag_name = job->whole_name = NULL;
-    job->vert_words = job->frag_words = NULL;
+    job->vert_words = job->frag_words = job->twin_words = NULL;
     p->info = job->info;
     p->pipeline = job->out.pipeline;
     p->layout = job->out.layout;
@@ -11035,6 +11066,27 @@ rhi_pipeline *rhi_compile_job_install(rhi_device *dev, rhi_compile_job *job)
     registry_link(dev, p);
     rebuild_join(dev, p);
     return p;
+}
+
+bool rhi_pipeline_twin_set(rhi_device *dev, rhi_pipeline *pipe, const uint32_t *words, size_t n)
+{
+    if (!dev || !pipe || !pipe->desc.filter_twin) return false;
+    if (pipe->info.tfs_hash) return true;
+    if (!pipe->frag_words || !words || !n) return false;
+    seam_check("pipeline_twin_set");   /* the registry is the display owner's */
+    pipe->desc.frag_twin_words = words;
+    pipe->desc.frag_twin_n = n;
+    rhi_compile_job *job = rhi_compile_job_of(dev, pipe, rhi_pipe_variant_current(), 0u,
+                                              rhi_pipe_variant_epoch());
+    if (job) {
+        twin_facts(dev, job, &pipe->info);
+        pipe->twin_words = job->twin_words;
+        job->twin_words = NULL;
+        rhi_compile_job_discard(dev, job);
+    }
+    pipe->desc.frag_twin_words = pipe->twin_words;
+    if (!pipe->twin_words) pipe->desc.frag_twin_n = 0;
+    return pipe->info.tfs_hash != 0;
 }
 
 /** @brief Retire a pipeline and layout by frame serial: destroyed once every frame that may have bound them has retired.

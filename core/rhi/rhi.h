@@ -1204,10 +1204,18 @@ typedef struct rhi_pipeline_desc {
                                  * binding 1 (rhi_vertex_buffer_attach); it is
                                  * the pipeline of the plain stages under
                                  * every other filter and in the views
-                                 * without texture. Ignored when a stage is
-                                 * given SPIR-V words. Not in the desc's
-                                 * hash: the stages' hashes tell the two
-                                 * apart.                                    */
+                                 * without texture. A fragment stage given
+                                 * SPIR-V words has the twin
+                                 * frag_twin_words names and none without;
+                                 * a vertex stage given words has none. Not
+                                 * in the desc's hash: the stages' hashes
+                                 * tell the two apart.                       */
+    const uint32_t *frag_twin_words; /* the filtered twin of a fragment stage
+                                 * given SPIR-V words, or NULL
+                                 * (filter_twin); copied, not in the desc's
+                                 * hash. rhi_pipeline_twin_set gives it to a
+                                 * pipeline that exists                      */
+    size_t         frag_twin_n; /* its word count                            */
     bool           uses_vram;   /* layout includes a sampler at set 0          */
     bool           uses_vram2;  /* second sampler at set 1 (e.g. the diff pass:
                                  * set 0 = native render, set 1 = reference)   */
@@ -2223,6 +2231,18 @@ void          rhi_compile_job_discard(rhi_device *dev, rhi_compile_job *job);
  * @param dev Device that created the pipeline.
  * @param pipe The pipeline, or NULL (ignored). */
 void          rhi_retire_pipeline(rhi_device *dev, rhi_pipeline *pipe);
+/** @brief Give a filter_twin pipeline whose fragment stage was given SPIR-V words the filtered twin of that stage.
+ *
+ * The installed objects stay: the next variant change to a texel filter that
+ * covers model faces builds the pipeline from its twins. Does nothing on a
+ * pipeline that has them, or whose vertex stage was given words. Display
+ * owner only.
+ * @param dev Device the pipeline lives on.
+ * @param pipe The pipeline.
+ * @param words The twin's words, copied.
+ * @param n Their count.
+ * @return true when the pipeline has twins. */
+bool          rhi_pipeline_twin_set(rhi_device *dev, rhi_pipeline *pipe, const uint32_t *words, size_t n);
 
 /* What the debounced first-use cache save did (rhi_pcache_autosave_stats). */
 typedef struct {

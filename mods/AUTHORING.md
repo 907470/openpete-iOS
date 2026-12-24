@@ -376,7 +376,42 @@ vec4 op_material(vec4 base) { return vec4(mix(base.rgb, tint.rgb, tint.a), base.
 replacement + fog; untextured = interpolated vertex colour. Helpers:
 `op_psx_shade()`, `op_pack_shade()` (samples the HD pack, falls back to
 stock; prefer it or the material seams against HD neighbours),
-`op_psx_texel(ivec2)`, `op_uv()`, `op_color()`. Moby drop shadows use
+`op_psx_texel(ivec2)`, `op_uv()`, `op_uv_exact()`, `op_color()`.
+
+Texture filter (`--texture-filter`): a material needs no change. Everything it
+does runs once per filter tap, on that tap's texel, as with the filter off;
+the engine blends the results. In a run `op_uv()` is the tap's texel and
+`base`, `op_psx_shade()`, `op_pack_shade()` and `op_psx_texel(ivec2(op_uv()))`
+are that texel's own (beside a highlight a little brighter than with the
+filter off). `op_uv_exact()` is the pixel's own position, the same in every
+run: use it for a curve or pattern you draw yourself, and to read a texel that
+must stay hard.
+
+```glsl
+float d = distance(op_uv_exact(), ring.xy);          // a drawn curve keeps its edge
+vec4  t = op_psx_texel(ivec2(op_uv_exact()));        // a texel that stays hard
+```
+
+`OP_HAS_UV_EXACT` names the SDK the mod is built against, not whether a filter
+is on. For a mod that also ships to an older release:
+
+```glsl
+#ifdef OP_HAS_UV_EXACT
+    vec2 at = op_uv_exact();
+#else
+    vec2 at = op_uv();
+#endif
+```
+
+Decide one thing with one coordinate: a curve on `op_uv_exact()` and a texel
+choice on `op_uv()` that decide the same edge disagree along it. Globals: set
+at the start of `op_material`, nothing carries over. Holes: return alpha 0 (or
+`base.a`); an alpha of your own over a transparent texel is solid, as with the
+filter off; never scale by coverage. One run: filter off, an HD-pack image, an
+untextured face. Prebuilt `.spv` alone: unfiltered. Every channel has the
+player's setting in this release; do not assume that all channels share one.
+
+Moby drop shadows use
 `openpete_psx_decal.glsl` (engine picks it per path; body unchanged;
 subtractive blend, brighter tint = darker ground). Terrain is compiled twice
 (per-present walk and retained GPU arenas); colour must be a function of the

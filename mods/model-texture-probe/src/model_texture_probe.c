@@ -50,6 +50,7 @@ static const openpete_mod_api_t* g_api;
 static openpete_mod_t*           g_self;
 static uint32_t s_delay, s_live;
 static int s_cls, s_simple, s_level = -1, s_logged;
+static int s_reblend = -1;   /* 0 to 3: the blend mode semi-transparent faces take */
 
 /** @brief Return whether a word is a pointer into main RAM.
  * @param a The word. @return 1 when it is. */
@@ -57,9 +58,20 @@ static int in_ram(uint32_t a) {
     return a >= 0x80000000u && a < 0x80200000u;
 }
 
-/** @brief Walk one faceblock, counting its textured records and, when asked, retargeting them to PROBE_ID.
+/** @brief Set a textured record's blend mode to s_reblend (tpage bits 5-6) when the record is semi-transparent already.
+ * @param td1 The address of the word that holds its tpage halfword.
+ * @return 1 for a semi-transparent record. */
+static unsigned reblend_face(uint32_t td1) {
+    const uint32_t v = op_read_u32(g_api, td1);
+    if (!(v >> 31)) return 0;
+    const uint32_t w = (v & ~(3u << 21)) | ((uint32_t)s_reblend & 3u) << 21;
+    if (w != v) op_write_u32(g_api, td1, w);
+    return 1;
+}
+
+/** @brief Walk one faceblock, counting its textured records and, when asked, retargeting them to PROBE_ID or, under `reblend`, setting their blend mode.
  * @param fb The faceblock's address. @param write 1 to rewrite the texture words.
- * @return The textured records seen. */
+ * @return The textured records seen; under `reblend` the semi-transparent ones. */
 static unsigned walk_faces(uint32_t fb, int write) {
     if (!in_ram(fb)) return 0;
     const uint32_t bc = op_read_u32(g_api, fb);
@@ -67,7 +79,9 @@ static unsigned walk_faces(uint32_t fb, int write) {
     unsigned n = 0;
     for (uint32_t fp = fb + 4u, end = fb + 4u + bc; fp + 8u <= end;) {
         const int textured = (int32_t)op_read_u32(g_api, fp + 4u) < 0;
-        if (textured) {
+        if (textured && s_reblend >= 0) {
+            n += reblend_face(fp + 12u);
+        } else if (textured) {
             n++;
             const uint32_t td0 = op_read_u32(g_api, fp + 8u), td1 = op_read_u32(g_api, fp + 12u);
             if (write && (td0 >> 16) != PROBE_ID) {
@@ -134,11 +148,38 @@ static void patch(void) {
     }
 }
 
+/** @brief Set the blend mode of every semi-transparent face of every live moby's current header, animated and simple models alike. */
+static void reblend(void) {
+    const uint32_t arr = op_read_u32(g_api, MOBY_ARRAY);
+    if (!in_ram(arr)) return;
+    unsigned faces = 0;
+    for (uint32_t i = 0; i < MOBY_SCAN; i++) {
+        const uint32_t m = arr + MOBY_STRIDE * i;
+        const int8_t state = (int8_t)op_read_u8(g_api, m + MOBY_STATE);
+        if (state == -1) break;
+        if (state < 0) continue;
+        for (s_simple = 0; s_simple < 2; s_simple++) {
+            const uint32_t h = moby_header(m);
+            if (!h) continue;
+            const uint32_t hp = face_list(h, 0), lp = face_list(h, 1);
+            faces += walk_faces(hp, 1);
+            if (lp != hp) faces += walk_faces(lp, 1);
+        }
+    }
+    if (!s_logged && faces) {
+        s_logged = 1;
+        g_api->log(g_self, OP_MOD_LOG_INFO, "model-texture-probe: %u semi-transparent faces take blend mode %d", faces, s_reblend);
+    }
+}
+
 /** @brief Count live ticks of each level and retarget once the delay has run. @param cpu Guest CPU. */
 static void on_tick(CPUState* cpu) {
     const int level = g_api->level_id(g_self, cpu);
     if (level != s_level) { s_level = level; s_live = 0; }
-    if (g_api->gameplay_live(g_self, cpu) && ++s_live > s_delay) patch();
+    if (g_api->gameplay_live(g_self, cpu) && ++s_live > s_delay) {
+        if (s_reblend >= 0) reblend();
+        else patch();
+    }
     g_api->base(cpu);
 }
 
@@ -152,6 +193,7 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     s_cls = api->config_int(self, "cls", -1);
     s_simple = api->config_bool(self, "simple", 0);
     s_delay = (uint32_t)api->config_int(self, "delay", 30);
+    s_reblend = api->config_int(self, "reblend", -1);
     for (int y = 0; y < TEX_DIM; y++)
         for (int x = 0; x < TEX_DIM; x++) {
             unsigned char* p = px + 4 * (y * TEX_DIM + x);

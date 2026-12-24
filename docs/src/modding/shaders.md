@@ -292,9 +292,10 @@ vec4 op_material(vec4 base)          // base = the engine's own result
 
 `base` is the face as the engine would draw it: [CLUT](glossary.md#clut) decode, perspective
 divide, PSX modulation, and any installed HD texture replacement applied.
-For untextured draws it is the interpolated vertex colour. Return
-`base.a` unchanged unless the material means to change transparency; the
-engine discards the PSX transparent-texel sentinel before the call.
+For untextured draws it is the interpolated vertex colour. `base.a` is 0
+at a transparent texel. Return it unchanged unless the material means to
+change transparency: after the call the engine draws nothing where the
+returned alpha is 0, and any other alpha paints over the hole.
 
 The engine owns `main()`. The stock fragment stage also runs the
 per-pixel surface verdicts that decide which surface exists at a pixel; a
@@ -320,6 +321,68 @@ Descriptor bindings these pages do not name are the engine's as well. A
 material's own block is `op_instance`, at set 3 binding 1. A block at one
 of the engine's bindings, such as set 4 binding 2, compiles without an
 error and reads the engine's data instead of yours.
+
+### Texture filter
+
+Under a [texture filter](glossary.md#texture-filter) your material is
+filtered without a change. Everything it does runs once for each texel the
+filter reads, on that texel, as with the filter off; the engine blends the
+results.
+
+- `op_uv()` is the position of the texel this run is for, and
+  `op_psx_texel(ivec2(op_uv()))` reads it. `base`, `op_psx_shade()` and
+  `op_pack_shade()` are the colour of that one texel, not filtered. Beside a
+  highlight they can be a little brighter than with the filter off.
+- `op_uv_exact()` is the pixel's own position, the same in every run. Use it
+  for a curve or a pattern you draw yourself, and to read a texel that must
+  stay hard. With the filter off it equals `op_uv()`. The SDK that has it
+  defines `OP_HAS_UV_EXACT`, whether a filter is on or not; where the macro is
+  missing, use `op_uv()`.
+
+Draw a curve from the pixel's own position. From `op_uv()` it would get the
+texture's resolution and a soft edge:
+
+```glsl
+layout(set = 3, binding = 1, std140) uniform op_instance { vec4 tint, ring; };
+
+vec4 op_material(vec4 base)
+{
+    if (base.a == 0.0) return base;                          // a hole stays a hole
+    float d = distance(op_uv_exact(), ring.xy);              // texels from the centre
+    float on = step(ring.z, d) * step(d, ring.z + 0.75);     // a line 0.75 texels wide
+    return vec4(mix(base.rgb, tint.rgb, on), base.a);
+}
+```
+
+On a textured face, read a texel that must keep its hard edges, such as a
+letter or a pixel pattern, at the same position:
+
+```glsl
+vec4 op_material(vec4 base)
+{
+    vec4 t = op_psx_texel(ivec2(op_uv_exact()));             // the same texel in every run
+    return vec4(op_psx_modulate(t.rgb, op_color().rgb), t.a);
+}
+```
+
+!!! warning
+    Decide one thing with one coordinate. When a curve tested with
+    `op_uv_exact()` and a texel chosen with `op_uv()` decide the same thing,
+    such as which side of an edge is painted, they disagree along that edge
+    and it shows a seam.
+
+The runs do not see each other: give a global variable its value at the
+start of `op_material`. To draw nothing, return alpha 0.
+
+A see-through face (water, glass, a waterfall) fades out towards its
+transparent texels when you return `base.a`, because the runs on them draw
+nothing. A material that returns an alpha of its own there is as solid as
+with the filter off. Do not scale a colour by coverage yourself.
+
+A face that shows an image of an HD texture pack runs the material once.
+Each channel can have a filter of its own; in this release every channel has
+the player's setting, `--texture-filter`. A material shipped as a prebuilt
+`.spv` alone is not filtered.
 
 ### Distance fade
 

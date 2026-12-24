@@ -39,6 +39,7 @@
 #include "mod_material_resolve.h"
 #include "mod_prepare.h"
 #include "mod_link_prefetch.h"
+#include "mod_twin.h"
 
 #ifndef OPENPETE_NO_GLSLANG
 #include <glslang/build_info.h>
@@ -158,6 +159,11 @@ typedef struct {
      * profile count prepared, 0 for anything else. */
     openpete_mod_link_member_t link[OPENPETE_MOD_LINK_PROFILES];
     int         link_n;
+    /* The build key of the source the modules came from, empty for a
+     * prebuilt; and the filtered twins of the walked profiles, made with the
+     * table entry of a material fragment built from source. */
+    char        key[65];
+    openpete_mod_twin* twin;
     int         live;        /* 0 = swept slot (stale handle) */
 } mod_shader_t;
 
@@ -938,14 +944,13 @@ static void shader_paths(const char* mod_dir, const char* path, shader_paths_t* 
 static int shader_build_source(const char* id, const char* mod_dir, const char* path, int stage,
                                const shader_paths_t* p, const char* src, uint32_t** words,
                                size_t* n_words, mod_shader_t* prof) {
-    char key[65] = "";
-    if (shader_compute_key(mod_dir, path, key) != 0) return -2;
+    if (shader_compute_key(mod_dir, path, prof->key) != 0) return -2;
     openpete_mod_glsl_include_t ctx;
     openpete_mod_glsl_include_init(&ctx, p->src_path, openpete_mods_sdk_dir());
-    *n_words = compile_profile(src, stage, &ctx, key, p->build_dir, p->flat, "", NULL,
+    *n_words = compile_profile(src, stage, &ctx, prof->key, p->build_dir, p->flat, "", NULL,
                                p->log_path, id, path, words);
     if (*n_words == 0) return -1;
-    compile_material_profiles(src, stage, &ctx, key, p->build_dir, p->flat, p->log_path, id,
+    compile_material_profiles(src, stage, &ctx, prof->key, p->build_dir, p->flat, p->log_path, id,
                               path, prof);
     return 0;
 }
@@ -976,6 +981,7 @@ static void shader_fill(mod_shader_t* sh, const char* mod_dir, const char* path,
     sh->contract = shader_spv_contract(words, n_words);
     memcpy(sh->link, prof->link, sizeof sh->link);
     sh->link_n = prof->link_n;
+    memcpy(sh->key, prof->key, sizeof sh->key);
 }
 
 /** @brief Free a shader record's modules, moved tables and composition members, and clear them. */
@@ -993,6 +999,67 @@ static void shader_slot_free(mod_shader_t* sh) {
     }
     for (int p = 0; p < sh->link_n; p++) openpete_mod_link_member_free(&sh->link[p]);
     sh->link_n = 0;
+    mod_twin_release(sh->twin);
+    sh->twin = NULL;
+}
+
+/* What a shader's twin build reads: where the source is and the key the plain
+ * modules were built under. */
+typedef struct {
+    char path[MOD_SHADER_PATH_MAX];
+    char mod_dir[MOD_SHADER_PATH_MAX * 2];
+    char key[65];
+} shader_twin_in_t;
+
+/** @brief Compile a shader's filtered twins from its source through the shader compile cache (a mod_twin_build_fn).
+ *
+ * The cache files take the profile's suffix and `.filt`. A source edited
+ * since its shader was registered has another build key: the shader then has
+ * no twins until the edit is registered.
+ * @param t The record; its input is the shader_twin_in_t. */
+static void shader_twin_build(openpete_mod_twin* t) {
+    static const char* const k_suffix[OPENPETE_MOD_TWIN_PROFILES] = { ".filt", ".portal.filt", ".actor.filt" };
+    static const char* const k_preamble[OPENPETE_MOD_TWIN_PROFILES] = {
+        OPENPETE_MOD_TWIN_PREAMBLE, OPENPETE_MOD_GLSL_PORTAL_PREAMBLE OPENPETE_MOD_TWIN_PREAMBLE,
+        OPENPETE_MOD_GLSL_ACTOR_PREAMBLE OPENPETE_MOD_TWIN_PREAMBLE };
+    const shader_twin_in_t* in = (const shader_twin_in_t*)t->in;
+    shader_paths_t p;
+    char key[65];
+    shader_paths(in->mod_dir, in->path, &p);
+    char* src = openpete_mod_glsl_read_file(p.src_path, NULL);
+    if (!src || shader_compute_key(in->mod_dir, in->path, key) != 0 || strcmp(key, in->key) != 0) {
+        OPL_WARN_F("mods", "%s: shader %s: the source changed since it was registered - its draws stay "
+                   "unfiltered", t->owner, in->path);
+        free(src);
+        return;
+    }
+    openpete_mod_glsl_include_t ctx;
+    openpete_mod_glsl_include_init(&ctx, p.src_path, openpete_mods_sdk_dir());
+    for (int i = 0; i < OPENPETE_MOD_TWIN_PROFILES; i++) {
+        if (!(t->has & (1u << i))) continue;
+        uint32_t* words = NULL;
+        const size_t n = compile_profile(src, MOD_SHADER_STAGE_FRAG, &ctx, key, p.build_dir, p.flat, k_suffix[i],
+                                         k_preamble[i], p.log_path, t->owner, in->path, &words);
+        mod_twin_take(t, i, words, n, in->path);
+    }
+    free(src);
+}
+
+/** @brief Give a table entry its twin record when it is a material fragment built from source; on allocation failure it has none and draws unfiltered.
+ *
+ * @param sh The entry, its modules finished. */
+static void shader_twin_attach(mod_shader_t* sh) {
+    if (!sh->key[0] || !shader_is_material(sh->stage, sh->spv, sh->spv_words)) return;
+    shader_twin_in_t* in = (shader_twin_in_t*)calloc(1, sizeof *in);
+    if (!in) return;
+    snprintf(in->path, sizeof in->path, "%s", sh->path);
+    snprintf(in->mod_dir, sizeof in->mod_dir, "%s", sh->mod_dir);
+    memcpy(in->key, sh->key, sizeof in->key);
+    sh->twin = mod_twin_new(shader_twin_build, sh->owner, in, 1);
+    if (!sh->twin) { free(in); return; }
+    mod_twin_plain(sh->twin, OPENPETE_MOD_TWIN_STOCK, &sh->cdata[0]);
+    if (sh->spv_portal) mod_twin_plain(sh->twin, OPENPETE_MOD_TWIN_PORTAL, &sh->cdata[2]);
+    if (sh->spv_actor) mod_twin_plain(sh->twin, OPENPETE_MOD_TWIN_ACTOR, &sh->cdata[MOD_SHADER_ACTOR]);
 }
 
 /** @brief Append a finished shader record to the table under a mod's ownership, log its moved tables, and decide its composition members when OPENPETE_MATERIAL_LINK_EAGER is set.
@@ -1015,6 +1082,7 @@ static int shader_table_add(mod_shader_t* built, const char* id, unsigned moved)
     *sh = *built;
     sh->owner = id;
     sh->live = 1;
+    shader_twin_attach(sh);
     shader_tables_log(sh, id, moved);
     if (link_eager()) shader_link_decide(sh);
     return shader_count() - 1;
@@ -1970,6 +2038,7 @@ static int material_fill_gpu(int best, int uniform_slot,
     shader_cdata(m->frag, 0, &out->frag_cdata);
     shader_cdata(m->frag, 2, &out->frag_portal_cdata);
     shader_cdata(m->frag, MOD_SHADER_ACTOR, &out->frag_actor_cdata);
+    out->twin = m->frag >= 0 && m->frag < shader_count() ? shader_at(m->frag)->twin : NULL;
     out->owner = m->owner;
     out->generation = m->generation;
     out->index = best;
@@ -2112,6 +2181,10 @@ typedef struct {
     /* Retained-terrain pipelines of the terrain module, one per (arena
      * vertex stage x colour slot), as a material's pipeline_ter. */
     void*    pipeline_ter[OPENPETE_MATERIAL_TER_PIPES];
+    /* The filtered twins of the scene modules and of the decal module
+     * (OPENPETE_MOD_TWIN_STOCK), made when the set's compile ends. */
+    openpete_mod_twin* twin;
+    openpete_mod_twin* twin_decal;
     unsigned generation;                 /* slot generation of every pipeline slot */
     /* The member lists the sync asked for (chain_find_built matches on
      * them), and what the compile needs off the sync's thread. */
@@ -2283,6 +2356,55 @@ static int chain_compile_module(chain_module_t* cm, openpete_mod_link_module_t* 
     return -1;
 }
 
+/** @brief Compile one filtered twin of a combined module from the module's own text.
+ *
+ * @param cm The module set.
+ * @param m The module.
+ * @param t The record, claimed.
+ * @param profile The twin's profile.
+ * @param name The cache files' profile name.
+ * @param preamble The profile's preamble with the filter's define. */
+static void chain_twin_module(const chain_module_t* cm, const openpete_mod_link_module_t* m, openpete_mod_twin* t,
+                              int profile, const char* name, const char* preamble) {
+    if (!(t->has & (1u << profile))) return;
+    const chain_cache_t c = { cm, name };
+    char log_path[sizeof cm->build_dir + 32];
+    snprintf(log_path, sizeof log_path, "%s/chain-%s.log", cm->build_dir, name);
+    uint32_t* words = NULL;
+    const size_t n = chain_compile_cached((void*)&c, m->text, preamble, log_path, &words);
+    mod_twin_take(t, profile, words, n, name);
+}
+
+/** @brief Compile the filtered twins of a set's scene modules (a mod_twin_build_fn). */
+static void chain_twin_build(openpete_mod_twin* t) {
+    const chain_module_t* cm = (const chain_module_t*)t->in;
+    chain_twin_module(cm, &cm->mod[0], t, OPENPETE_MOD_TWIN_STOCK, "stock-filt", OPENPETE_MOD_TWIN_PREAMBLE);
+    chain_twin_module(cm, &cm->mod[1], t, OPENPETE_MOD_TWIN_PORTAL, "portal-filt",
+                      OPENPETE_MOD_GLSL_PORTAL_PREAMBLE OPENPETE_MOD_TWIN_PREAMBLE);
+    chain_twin_module(cm, &cm->actor, t, OPENPETE_MOD_TWIN_ACTOR, "actor-filt",
+                      OPENPETE_MOD_GLSL_ACTOR_PREAMBLE OPENPETE_MOD_TWIN_PREAMBLE);
+}
+
+/** @brief Compile the filtered twin of a set's decal module (a mod_twin_build_fn). */
+static void chain_twin_build_decal(openpete_mod_twin* t) {
+    const chain_module_t* cm = (const chain_module_t*)t->in;
+    chain_twin_module(cm, &cm->mod[OPENPETE_MATERIAL_CHAIN_DECAL], t, OPENPETE_MOD_TWIN_STOCK, "decal-filt",
+                      OPENPETE_MOD_TWIN_PREAMBLE);
+}
+
+/** @brief Give a compiled set its twin records, one for the scene modules and one for the decal module.
+ *
+ * @param cm The set, its modules compiled and not yet published. */
+static void chain_twins_attach(chain_module_t* cm) {
+    const openpete_mod_link_module_t* m[OPENPETE_MOD_TWIN_PROFILES] = { &cm->mod[0], &cm->mod[1], &cm->actor };
+    if (m[0]->words) cm->twin = mod_twin_new(chain_twin_build, "material composition", cm, 0);
+    for (int p = 0; cm->twin && p < OPENPETE_MOD_TWIN_PROFILES; p++)
+        if (m[p]->words) mod_twin_plain(cm->twin, p, &m[p]->cdata);
+    const openpete_mod_link_module_t* d = &cm->mod[OPENPETE_MATERIAL_CHAIN_DECAL];
+    if (d->words) cm->twin_decal = mod_twin_new(chain_twin_build_decal, "material composition", cm, 0);
+    if (cm->twin_decal) mod_twin_plain(cm->twin_decal, OPENPETE_MOD_TWIN_STOCK, &d->cdata);
+}
+
 /** @brief Drop one profile from a set whose module failed: its members take no case in that profile. */
 static void chain_drop_profile(chain_module_t* cm, int profile) {
     for (int k = 0; k < cm->set.n; k++) cm->set.case_id[profile][k] = -1;
@@ -2319,6 +2441,7 @@ void openpete_mods_material_chain_compile(int module) {
         cm->nd = 0;
     }
     (void)chain_compile_module(cm, &cm->actor, -1);
+    chain_twins_attach(cm);
     const double ms = (double)(SDL_GetTicksNS() - t0) / 1e6;  /* clock-guard: wall: compile duration for the log */
     OPL_INFO_F("mods", "material composition: combined module %d compiled in %.3f ms on %s: %u glslang "
                "compile(s), %u cache hit(s); stock %zu words, portal %zu, terrain %zu, decal %zu, actor %zu",
@@ -3126,6 +3249,7 @@ static void chain_fill_gpu(chain_module_t* cm, int vvar, openpete_mod_material_g
     out->frag_actor_words = cm->actor.words;
     for (int b = 0; b < OPENPETE_MATERIAL_ACTOR_PIPES; b++)
         out->pipeline_actor_slot[b] = &cm->pipeline_actor[vvar][b];
+    out->twin = cm->twin;
     if (cm->actor.cdata.len) {
         out->frag_actor_cdata.bytes = cm->actor.cdata.bytes;
         out->frag_actor_cdata.len = cm->actor.cdata.len;
@@ -3145,6 +3269,8 @@ static void chain_fill_gpu(chain_module_t* cm, int vvar, openpete_mod_material_g
     out->chain_module = cm->set.module;
     out->chain_vvar = vvar;
 }
+
+int openpete_mods_material_chain_modules(void) { return s_chain_mod_n; }
 
 int openpete_mods_material_chain_gpu(int module, int vvar, openpete_mod_material_gpu_t* out) {
     if (!out || module < 0 || module >= s_chain_mod_n ||
@@ -3166,6 +3292,7 @@ static void chain_fill_gpu_decal(chain_module_t* cm, int vvar, openpete_mod_mate
     out->frag_spv = dm->spv;
     out->frag_words = dm->words;
     out->pipeline_slot[OPENPETE_MATERIAL_PIPE_DECAL] = &cm->pipeline[vvar][OPENPETE_MATERIAL_PIPE_DECAL];
+    out->twin = cm->twin_decal;
     if (dm->cdata.len) {
         out->frag_cdata.bytes = dm->cdata.bytes;
         out->frag_cdata.len = dm->cdata.len;

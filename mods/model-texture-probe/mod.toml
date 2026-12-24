@@ -13,8 +13,11 @@
 # halfwords change; the face words that give the record stride (w1's sign)
 # are left as they are, so the game's own walks of the faceblock keep their
 # alignment. With `register = false` the faces select the id but nothing
-# registers it: the control leg, which draws nothing for them. Face words
-# are gameplay-readable model data, so the mod is mutative.
+# registers it: the control leg, which draws nothing for them. A `reblend` of
+# 0 to 3 selects no mod texture and sets the PSX blend mode of the
+# semi-transparent faces of every live moby, of both kinds, instead
+# (check_material_solid.sh). Face words are gameplay-readable model data, so
+# the mod is mutative.
 
 [mod]
 id      = "model-texture-probe"
@@ -52,3 +55,10 @@ type = "bool"
 default = true
 label = "Register the texture"
 help = "false = faces select the id but nothing registers it (control)."
+
+[[config]]
+key = "reblend"
+type = "int"
+default = -1
+label = "Blend mode of see-through faces"
+help = "0 to 3: every textured face that is semi-transparent already takes this PSX blend mode and keeps its art; no mod texture is selected. -1 = off."

@@ -137,6 +137,19 @@ vec4 op_sf_counts(ivec2 t, int near)
     return r;
 }
 
+/* The weights of the four taps around coordinate uv, whose nearest texel is ti,
+ * in the order of op_sf_counts and 0 for a tap that does not count: t the
+ * first tap, near the nearest texel's place among them. */
+vec4 op_sf_taps(vec2 uv, ivec2 ti, out ivec2 t, out int near)
+{
+    const vec2 q = uv - 0.5, f = fract(q);
+    t = ivec2(floor(q));
+    const ivec2 d = clamp(ti - t, ivec2(0), ivec2(1));
+    near = d.x + 2 * d.y;
+    const vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    return OP_SCENE_FILTER != OP_SF_FREE ? w * op_sf_counts(t, near) : w;
+}
+
 /* The CLUT entries of the four taps in row r0 (e0) and in the row dr from it
  * (e1; 0 where dr is 0). idx holds the taps' CLUT indices. */
 void op_sf_entries(uvec4 idx, int r0, int dr, out uvec4 e0, out uvec4 e1)
@@ -174,11 +187,9 @@ vec3 op_sf_sum(uvec4 e, vec4 w)
 OpSceneTexel op_sf_shade(vec2 uv, ivec2 ti, float alpha)
 {
     OpSceneTexel o;
-    const vec2 q = uv - 0.5, f = fract(q);
-    const ivec2 t = ivec2(floor(q)), d = clamp(ti - t, ivec2(0), ivec2(1));
-    const int near = d.x + 2 * d.y;
-    vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
-    if (OP_SCENE_FILTER != OP_SF_FREE) w *= op_sf_counts(t, near);
+    ivec2 t;
+    int near;
+    vec4 w = op_sf_taps(uv, ti, t, near);
     const uint code = uint(round(clamp(alpha, 0.0, 1.0) * 255.0));
     const bool band = OP_SF_BPP != 16 && (code >> 4) != 15u && (code & 15u) != 0u;
     uvec4 e0 = op_sf_indices(t), e1 = uvec4(0u);
