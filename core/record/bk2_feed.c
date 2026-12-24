@@ -204,6 +204,12 @@ unsigned bk2_feed_iter_take(unsigned* e, unsigned* e_last, unsigned* j,
     return n;
 }
 
+const bk2_pad_write_t* bk2_feed_iter_last_pad(void) {
+    const unsigned n = s_feed.iter_writes;
+    if (n == 0u) return NULL;
+    return &s_feed.iter_pads[n < BK2_FEED_ITER_PADS ? n - 1u : BK2_FEED_ITER_PADS - 1u];
+}
+
 void bk2_feed_map_present(void) {
     if (!s_feed.map) return;
     fprintf(s_feed.map, "P %u %d %u %u\n", openpete_frame, SDL_GetAtomicInt(&openpete_vbl),

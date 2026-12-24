@@ -97,6 +97,14 @@ endif()
 set_target_properties(moby_snap_rule_test PROPERTIES C_STANDARD 99)
 add_test(NAME moby_snap_rule_test COMMAND moby_snap_rule_test)
 
+# input_stage_test - header-only (openpete_input_log.h). The verdict on slot
+# 0's pad buffer after a tick: the game's own rest pad over the delivered
+# bytes is told apart from every real disagreement.
+add_executable(input_stage_test input_stage_test.c)
+target_include_directories(input_stage_test PRIVATE ${CMAKE_SOURCE_DIR}/core/include)
+set_target_properties(input_stage_test PROPERTIES C_STANDARD 11)
+add_test(NAME input_stage_test COMMAND input_stage_test)
+
 # moby_patch_list_test - header-only. The keyframe patch-list walk under
 # each game's copy loop: a count-0 entry copies one word where the loop runs
 # its body first (Spyro 2/3) and none where it tests first (Spyro 1).

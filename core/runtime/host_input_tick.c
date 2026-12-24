@@ -231,6 +231,9 @@ unsigned long long s_synth_rewind_mismatches = 0;
  * in-tick slot-0 read would see bytes the log never recorded. */
 static unsigned long long s_p1_stage_checks = 0;
 static unsigned long long s_p1_stage_mismatches = 0;
+/* Checks that found the game's own rest pad over the delivered one
+ * (INPUT_STAGE_GAME_REST): counted apart, not a disagreement. */
+static unsigned long long s_p1_stage_game_rests OP_GUARDED_BY(sim) = 0;
 /* First disagreement, kept for the report: a count alone cannot say whether
  * the cause is a one-off boot transient or a live decode path. */
 static unsigned s_p1_stage_first_frame = 0;
@@ -240,13 +243,14 @@ static unsigned char s_p1_stage_first_staged_axes[4] = {0};
 static unsigned char s_p1_stage_first_read_axes[4] = {0};
 
 /* Documented at the declaration in host_input_tick.h. */
-void host_input_exit_report(void) {
+void host_input_exit_report(void) OP_REQUIRES(sim) {
     /* Staged-vs-readback equality for slot 0. Zero checks means the override
      * channel was never stamped before a tick (no host-owned input at all),
      * which makes the mismatch count uninformative rather than clean. */
     OPL_INFO_F("input-log",
-               "slot-0 staging: %llu check(s), %llu mismatch(es)",
-               s_p1_stage_checks, s_p1_stage_mismatches);
+               "slot-0 staging: %llu check(s), %llu mismatch(es), "
+               "%llu buffer(s) the game reset",
+               s_p1_stage_checks, s_p1_stage_mismatches, s_p1_stage_game_rests);
     OPL_INFO_F("input-log",
                "pad slots present (VBLs): p1=%llu p2=%llu p3=%llu p4=%llu",
                s_slot_present_vbls[0], s_slot_present_vbls[1],
@@ -707,18 +711,28 @@ void host_input_latch(const host_session_t* S, host_iter_t* it) OP_REQUIRES(sim)
  * override was stamped pre-yield the staged bytes are that same value
  * published early, and the counter proves it: a nonzero mismatch means an
  * in-tick slot-0 read saw bytes the log never recorded, which would desync
- * replay. The first mismatch is kept for the exit report.
+ * replay. The first mismatch is kept for the exit report. A buffer the game
+ * itself reset is counted apart (input_stage_verdict).
  * @param p1_staged Slot 0 was staged before the yield.
  * @param frame_before_yield openpete_frame before the yield, the VBL the synthetic stream was staged for.
  * @param bits Player 1 pad bits the guest read.
  * @param bk2axes Player 1 axes the guest read, in the log's order. */
 static void input_census_staging(bool p1_staged, unsigned frame_before_yield,
-                                 uint16_t bits, const unsigned char bk2axes[4])
+                                 uint16_t bits, const unsigned char bk2axes[4]) OP_REQUIRES(sim)
 {
     if (p1_staged) {
         const openpete_input_port_t* st = &input_log_staged()->port[0];
+        openpete_input_port_t rb = { bits, { 0 }, 1 }, dlv = { 0xFFFFu, { 0 }, 1 };
+        memcpy(rb.axes, bk2axes, sizeof rb.axes);
+        const bk2_pad_write_t* w = bk2_feed_iter_last_pad();
+        if (w) {
+            dlv.bits = w->bits;
+            memcpy(dlv.axes, w->axes, sizeof dlv.axes);
+        }
         s_p1_stage_checks++;
-        if (st->bits != bits || memcmp(st->axes, bk2axes, 4) != 0) {
+        const input_stage_verdict_t v = input_stage_verdict(st, w ? &dlv : NULL, &rb);
+        s_p1_stage_game_rests += v == INPUT_STAGE_GAME_REST;
+        if (v == INPUT_STAGE_MISMATCH) {
             if (s_p1_stage_mismatches == 0) {
                 s_p1_stage_first_frame = openpete_frame;
                 s_p1_stage_first_staged_bits = st->bits;

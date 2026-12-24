@@ -143,7 +143,7 @@ int bk2_replay_load(const openpete_options_t* opts, bk2_movie_t* bk2, int* offse
 void bk2_record_exit_flush(void);
 
 /** @brief Log the input-log census: slot-0 staging checks, per-slot presence and independence, the synthetic slots, and the first staging mismatch. */
-void host_input_exit_report(void);
+void host_input_exit_report(void) OP_REQUIRES(sim);
 
 /** @brief Reset the input tick's latches to their start-of-run state: no overlay held the pad, and no movie bits logged. */
 void host_input_latch_init(void);
