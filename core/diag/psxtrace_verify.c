@@ -389,13 +389,15 @@ static int psxtrace_schedule_missing(const char* path, int has_vbl_stamps) {
  * the reference's, so the per-record delta compare is exact unless
  * OPENPETE_PSXTRACE_VBL_POLICY=log. A VBL-stamped golden whose `.vsync`,
  * `.loads` or `.srand` did not load is refused (psxtrace_schedule_missing),
- * as is one whose event table contradicts openpete's (openpete_psxtrace_take_events).
+ * as is one whose event table contradicts openpete's (openpete_psxtrace_take_events)
+ * or whose `.mem` lacks a record (openpete_memory_rows_open).
  * @param t Trace being opened, with its header read.
  * @param path Path of the golden trace.
  * @return 0 when the trace may be verified, -1 when it is refused. */
 static int psxtrace_open_schedule(openpete_psxtrace_t* t, const char* path) {
     (void)openpete_cdrom_mmio_open(path);
     if (openpete_psxtrace_take_events(path, openpete_psx_get_ram()) < 0) return -1;
+    if (openpete_memory_rows_open(&t->memory, path, t->frame_count) < 0) return -1;
     if (openpete_sched_open(path) && t->has_vbl_stamps) {
         const char* vp = op_envrow_get("OPENPETE_PSXTRACE_VBL_POLICY");
         if (!(vp && strcmp(vp, "log") == 0)) t->vbl_policy_exact = 1;
@@ -455,8 +457,46 @@ static int load_windows_configure(openpete_psxtrace_t* t, const char* path) {
     return 0;
 }
 
+/** @brief Read the two knobs that act on one record: OPENPETE_PSXTRACE_POKE=ADDR:BYTE:FRAME and OPENPETE_PSXTRACE_RAM_DUMP=FRAME:PATH.
+ * @param t The trace, its record_poke and record_dump written. */
+static void record_knobs_read(openpete_psxtrace_t* t) {
+    openpete_record_poke_t* p = &t->record_poke;
+    const char*             e = op_envrow_get("OPENPETE_PSXTRACE_POKE");
+    p->on = e && sscanf(e, "%i:%i:%u", &p->addr, &p->value, &p->record) == 3;
+    openpete_record_dump_t* d = &t->record_dump;
+    e     = op_envrow_get("OPENPETE_PSXTRACE_RAM_DUMP");
+    d->on = e && sscanf(e, "%u:%511s", &d->record, d->path) == 2;
+}
+
+/** @brief Write the poke's byte into guest RAM at its record, before the hashes are taken.
+ *
+ * The harness's negative control: a verify run under it must report a
+ * non-transient divergence at that record in the region or the `.mem` piece
+ * holding the address; a PASS means the gate is not looking at that byte.
+ * @param p The poke.
+ * @param record Record index. */
+static void record_poke(const openpete_record_poke_t* p, uint32_t record) {
+    if (!p->on || record != p->record) return;
+    uint8_t* byte = openpete_psx_get_ram() + ((uint32_t)p->addr & (OPENPETE_PSX_RAM_SIZE - 1u));
+    OPL_INFO_F("psxtrace", "poke: frame=%u 0x%08X: 0x%02X -> 0x%02X", record, (uint32_t)p->addr, *byte, (uint8_t)p->value);
+    *byte = (uint8_t)p->value;
+}
+
+/** @brief Write openpete's RAM to the dump's file at its record, as it is hashed for that record.
+ *
+ * For a byte diff against the reference's dump at the same hit.
+ * @param d The dump.
+ * @param record Record index. */
+static void record_ram_dump(const openpete_record_dump_t* d, uint32_t record) {
+    if (!d->on || record != d->record) return;
+    FILE* fp = fopen(d->path, "wb");
+    if (fp) { fwrite(openpete_psx_get_ram(), 1, OPENPETE_PSX_RAM_SIZE, fp); fclose(fp); }
+    OPL_INFO_F("psxtrace", "ram dump: frame=%u -> %s%s", record, d->path, fp ? "" : " (open failed)");
+}
+
 int openpete_psxtrace_open(openpete_psxtrace_t* t, const char* path) {
     memset(t, 0, sizeof(*t));
+    record_knobs_read(t);
     t->path = path;
     t->first_divergent_region = -1;
     t->first_strict_divergent_region = -1;
@@ -1038,34 +1078,7 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
         t->prev_trace_vbl = pad2;
         t->prev_op_vbl = op_vbl;
     }
-    /* Negative control (harness): OPENPETE_PSXTRACE_POKE=ADDR:BYTE:FRAME
-     * writes one byte into guest RAM at the anchor of that frame, before
-     * the hashes are taken. A verify run under it must report a
-     * non-transient divergence at that frame in the region holding ADDR;
-     * a PASS means the gate is not looking at that byte. */
-    {
-        static int      s_poke_parsed = 0;
-        static uint32_t s_poke_addr = 0, s_poke_frame = 0;
-        static uint8_t  s_poke_val = 0;
-        if (!s_poke_parsed) {
-            s_poke_parsed = 1;
-            const char* e = op_envrow_get("OPENPETE_PSXTRACE_POKE");
-            if (e && *e) {
-                unsigned a = 0, v = 0, f = 0;
-                if (sscanf(e, "%i:%i:%u", &a, &v, &f) == 3) {
-                    s_poke_addr = a; s_poke_val = (uint8_t)v; s_poke_frame = f;
-                    s_poke_parsed = 2;
-                }
-            }
-        }
-        if (s_poke_parsed == 2 && frame_no == s_poke_frame) {
-            uint8_t* ram = openpete_psx_get_ram();
-            uint32_t off = s_poke_addr & (OPENPETE_PSX_RAM_SIZE - 1u);
-            OPL_INFO_F("psxtrace", "poke: frame=%u 0x%08X: 0x%02X -> 0x%02X",
-                       frame_no, s_poke_addr, ram[off], s_poke_val);
-            ram[off] = s_poke_val;
-        }
-    }
+    record_poke(&t->record_poke, frame_no);
     {
         const char* why = NULL;
         if (openpete_sched_failed(&why) && !t->hard_failed) {
@@ -1089,22 +1102,7 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
         openpete_psx_bios_card_anchor_end();
         return 1;
     }
-    /* OPENPETE_PSXTRACE_RAM_DUMP=FRAME:PATH writes openpete's RAM as it is
-     * hashed for that record, for a byte diff against the reference's
-     * dump at the same hit. */
-    {
-        static int s_rd_parsed = 0; static unsigned s_rd_frame = 0; static char s_rd_path[512];
-        if (!s_rd_parsed) {
-            s_rd_parsed = 1;
-            const char* e = op_envrow_get("OPENPETE_PSXTRACE_RAM_DUMP");
-            if (e && *e && sscanf(e, "%u:%511s", &s_rd_frame, s_rd_path) == 2) s_rd_parsed = 2;
-        }
-        if (s_rd_parsed == 2 && frame_no == s_rd_frame) {
-            FILE* fp = fopen(s_rd_path, "wb");
-            if (fp) { fwrite(openpete_psx_get_ram(), 1, OPENPETE_PSX_RAM_SIZE, fp); fclose(fp); }
-            OPL_INFO_F("psxtrace", "ram dump: frame=%u -> %s%s", frame_no, s_rd_path, fp ? "" : " (open failed)");
-        }
-    }
+    record_ram_dump(&t->record_dump, frame_no);
     psxtrace_words_row(frame_no, (uint32_t)SDL_GetAtomicInt(&openpete_vbl_device));
     /* Compute openpete's hashes for THIS frame. */
     uint64_t op_per[OPENPETE_PSXTRACE_MAX_REGIONS];
@@ -1165,6 +1163,7 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
         }
         hard_fail_hash(t, frame_no, -1, total_op, total_oracle, "total-only");
     }
+    if (!openpete_memory_rows_compare(&t->memory, frame_no, openpete_psx_get_ram())) hard_fail_hash(t, frame_no, -1, 0u, 0u, "memory");
     if (t->load_windows_on) load_window_note(t, frame_no, pad2, in_window, any_mism);
     gte_hash_on_record(t->records_consumed, 1, (uint32_t)SDL_GetAtomicInt(&openpete_vbl_device));
     gte_ratchet_check(t);
@@ -1292,6 +1291,7 @@ void openpete_psxtrace_close(openpete_psxtrace_t* t) {
     free(t->anchor_ticks);
     t->anchor_ticks = NULL;
     openpete_load_windows_close(&t->load_windows);
+    openpete_memory_rows_close(&t->memory);
 }
 
 /** @brief Log each region that differed as a row: how many records, the first and the last, and a digest over them.
@@ -1373,6 +1373,9 @@ void openpete_psxtrace_exit_report(openpete_psxtrace_t* t) {
                t->strict_diverged ? t->region_names[t->first_strict_divergent_region] : "none",
                t->strict_diverged ? t->first_strict_divergent_frame : 0u);
     report_region_divergence(t);
+    if (t->memory.hash)
+        OPL_INFO_F("psxtrace", "schedule: memory: %u records compared, %u differ (first %u, last %u)", t->memory.compared, t->memory.differed,
+                   t->memory.first, t->memory.last);
     report_zero_change_regions(t);
     report_vbl_deltas(t);
     openpete_psxtrace_finalize(t);

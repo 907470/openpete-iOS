@@ -3,10 +3,10 @@
  * A golden is `<out>` (a PSXTRACE file: one hash per gameplay region at every
  * hit of the anchor PC) and the sidecars beside it that hold the reference's
  * schedule: `.vsync`, `.loads`, `.srand`, `.gte`, `.spuq`, `.spureg`,
- * `.vblpos`, `.cdsync`, `.cdirq`, `.padcmd`, `.sio0` and `.evcb`.
+ * `.vblpos`, `.cdsync`, `.cdirq`, `.padcmd`, `.sio0`, `.evcb` and `.mem`.
  * docs/src/developer/psx-oracle.md describes each format;
- * core/diag/psxtrace_schedule.c, core/diag/psxtrace_events.c and
- * core/psx/cdrom_mmio.c read them.
+ * core/diag/psxtrace_schedule.c, psxtrace_events.c and psxtrace_memory.c there,
+ * and core/psx/cdrom_mmio.c read them.
  *
  * Nothing here names an emulator. A host calls exec() before the instruction
  * at every armed PC, step() before every instruction when wantsSteps(),
@@ -43,6 +43,11 @@ struct Place {
     uint32_t    rows = 0;
 };
 
+/* A piece of main RAM, its ends word-aligned RAM offsets, the upper one not in it. */
+struct Span {
+    uint32_t low, high;
+};
+
 /* What to record: the recipe's capture options. PCs are main-RAM offsets. */
 struct Config {
     std::string        out, regions, referenceId, librarySpans, selfEntries;
@@ -55,6 +60,7 @@ struct Config {
     bool               eventTable = false; /* the kernel's event table at the game's first instruction */
     std::vector<Place> spuCalls, spuRegisters;
     std::vector<Place> vsyncCallbacks; /* the functions that register a VSync callback */
+    std::vector<Span>  memory; /* the pieces of RAM one hash per record covers */
     bool               vblankPositions = false;
 };
 
@@ -748,7 +754,7 @@ public:
         finishDevices();
         trace_.seek(countAt_);
         trace_.put(records_);
-        for (Output* f : {&trace_, &vsync_, &loadsFile_, &srand_, &spuCalls_, &spuRegisters_, &cdSync_, &drive_, &pads_, &handler_}) f->close();
+        for (Output* f : {&trace_, &vsync_, &loadsFile_, &srand_, &spuCalls_, &spuRegisters_, &cdSync_, &drive_, &pads_, &handler_, &memory_}) f->close();
         checkRecorded();
     }
 
@@ -890,6 +896,7 @@ private:
             handler_.open(c_.out + ".sio0");
             handler_.print("psxtrace-sio0 1 build=%s addr=0x%08X\n# idx rec vbl n\n", id, kKseg0 | c_.handlerWord);
         }
+        if (!c_.memory.empty()) openMemory();
         if (c_.vblankPositions) positions.open(c_);
     }
     /** @brief Read a word of guest RAM.
@@ -916,8 +923,27 @@ private:
         trace_.put(guest.pc);
         trace_.put(total);
         for (uint64_t h : hashes_) trace_.put(h);
+        if (memory_.on()) memory_.print("%u %u %016llx\n", records_, records_, static_cast<unsigned long long>(memoryHash()));
         gte_.anchor(records_, vbl_);
         done_ = ++records_ >= c_.records;
+    }
+    /** @brief Hash the recipe's pieces of RAM, in its order, as one run of words.
+     * @return The FNV-1a hash over 32-bit words. */
+    uint64_t memoryHash() const {
+        uint64_t h = kFnvBasis;
+        for (const Span& s : c_.memory)
+            for (uint32_t at = s.low; at < s.high; at += 4) h = (h ^ word(at)) * kFnvPrime;
+        return h;
+    }
+    /** @brief Create `.mem`, whose header names the pieces, or refuse one that is empty, unaligned or outside RAM. */
+    void openMemory() {
+        memory_.open(c_.out + ".mem");
+        memory_.print("psxtrace-mem 1 build=%s fold=fnv1a64-u32", c_.referenceId.c_str());
+        for (const Span& s : c_.memory) {
+            if (s.low >= s.high || s.high > kRamSize || (s.low | s.high) % 4) throw std::runtime_error("--memory: not a piece of RAM");
+            memory_.print(" 0x%08X:0x%08X", kKseg0 | s.low, kKseg0 | s.high);
+        }
+        memory_.print("%s", "\n# idx rec hash\n");
     }
     /** @brief Note a VSync call and arm its return address.
      * @param guest The guest at the function's first instruction. */
@@ -1044,6 +1070,7 @@ private:
         if (drive_.on())
             drive_.print("# commands=%u interrupts=%u reads=%u records=%u\n", driveCommands_, driveInterrupts_, driveReads_, records_);
         if (pads_.on()) pads_.print("# commands=%u records=%u\n", padCommands_, records_);
+        if (memory_.on()) memory_.print("# rows=%u records=%u\n", records_, records_);
         if (handler_.on()) {
             flushHandled();
             handler_.print("# served=%u records=%u\n", handledCount_, records_);
@@ -1148,7 +1175,7 @@ private:
     std::function<void(uint32_t)> arm_;
     Regions                       regions_;
     GteRow                        gte_;
-    Output                        trace_, vsync_, loadsFile_, srand_, spuCalls_, spuRegisters_, cdSync_, drive_, pads_, handler_;
+    Output                        trace_, vsync_, loadsFile_, srand_, spuCalls_, spuRegisters_, cdSync_, drive_, pads_, handler_, memory_;
     std::vector<uint64_t>         hashes_;
     std::vector<Wait>             waits_, polling_; /* VSync and CdSync calls not yet returned */
     std::vector<Load>             loads_;

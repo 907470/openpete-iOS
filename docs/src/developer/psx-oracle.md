@@ -199,6 +199,17 @@ entry in use refuses the golden, so the sidecar also checks
 records of Spyro 2 and 3 only the kernel's own code loads from the table, and
 none of the words taken.
 
+`--memory LOW:HIGH` (at most four of them) writes `<trace>.mem`: per record one
+64-bit FNV-1a hash over the 32-bit words of the pieces of RAM named, taken with
+the region hashes at the anchor. The recipes of Spyro 2 and 3 name RAM that no
+region of the manifest holds: the level's data and what the game keeps beside
+it, without the drawing buffers and the stack. openpete hashes the same pieces
+(`core/diag/psxtrace_memory.c`); a record that differs is a divergence like a
+region's, printed as `memory`, and the `schedule: memory:` line counts the
+records compared. The hash does not say where a difference lies:
+`OPENPETE_PSXTRACE_RAM_DUMP` writes openpete's RAM at a record. Spyro 1's
+recipe names no piece, so its row does not compare this RAM.
+
 ### Exact tick, VBLANK positions and libspu calls
 
 Every tick column (`.vsync` `entry_tick` and `ret_tick`, `.loads`

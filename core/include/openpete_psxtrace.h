@@ -51,6 +51,29 @@ typedef struct {
     uint32_t end_vbl;  /* the latest end of the reads issued by then */
 } openpete_load_windows_t;
 
+/* One byte written into guest RAM at a record, and guest RAM written to a file
+ * at one: the verifier's knobs OPENPETE_PSXTRACE_POKE and _RAM_DUMP. */
+typedef struct {
+    int      on, addr, value;
+    uint32_t record;
+} openpete_record_poke_t;
+typedef struct {
+    int      on;
+    uint32_t record;
+    char     path[512];
+} openpete_record_dump_t;
+
+#define OPENPETE_MEMORY_SPANS 4u
+
+/* The golden's `.mem` rows: one hash per record over pieces of main RAM that
+ * lie in no region (core/diag/psxtrace_memory.c). */
+typedef struct {
+    uint32_t  low[OPENPETE_MEMORY_SPANS], high[OPENPETE_MEMORY_SPANS]; /* RAM offsets, high not in the piece */
+    uint32_t  spans, records;
+    uint64_t* hash;     /* NULL without the sidecar */
+    uint32_t  compared, differed, first, last;
+} openpete_memory_rows_t;
+
 typedef struct {
     FILE*       fp;
     const char* path;
@@ -139,6 +162,9 @@ typedef struct {
      * them each region keeps its class's rule. */
     int      load_windows_on;
     openpete_load_windows_t load_windows;
+    openpete_memory_rows_t  memory;
+    openpete_record_poke_t  record_poke;
+    openpete_record_dump_t  record_dump;
     int      load_window_open;
     uint32_t load_window_first;
     uint32_t load_window_diverged;
@@ -644,6 +670,30 @@ uint32_t openpete_psxtrace_current_record(void);
  * @return The result of openpete_psxtrace_skip_to (0 on success, -1 on
  *         failure), or -1 when no trace is active. */
 int      openpete_psxtrace_skip_current_to(uint32_t rec);
+/** @brief Read `<trace>.mem`.
+ * @param m Receives the rows; holds none when the return is not 1.
+ * @param trace Path of the golden trace.
+ * @param records The golden's record count.
+ * @return 0 without the sidecar, 1 when it was read, -1 when it does not hold one hash for each record. */
+int openpete_memory_rows_open(openpete_memory_rows_t* m, const char* trace, uint32_t records);
+
+/** @brief Hash the sidecar's pieces of a RAM image as the reference did.
+ * @param m The rows.
+ * @param ram Guest RAM.
+ * @return The hash. */
+uint64_t openpete_memory_hash(const openpete_memory_rows_t* m, const uint8_t* ram);
+
+/** @brief Compare a record's hash with RAM and count it.
+ * @param m The rows.
+ * @param record The record.
+ * @param ram Guest RAM at its anchor.
+ * @return 1 when equal or without the sidecar, 0 when not. */
+int openpete_memory_rows_compare(openpete_memory_rows_t* m, uint32_t record, const uint8_t* ram);
+
+/** @brief Release the rows.
+ * @param m The rows. */
+void openpete_memory_rows_close(openpete_memory_rows_t* m);
+
 /** @brief Take from `<trace>.evcb` the words the reference's boot left in the free entries of the kernel's event table.
  *
  * Without the sidecar nothing is done. An entry is free when both tables hold

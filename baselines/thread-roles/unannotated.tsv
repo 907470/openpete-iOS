@@ -314,13 +314,6 @@ core/diag/psxtrace_verify.c	-	openpete_gte_hash_on	extern	atomic	1 storing funct
 core/diag/psxtrace_verify.c	-	s_gh	static	-	
 core/diag/psxtrace_verify.c	gte_hash_on_record	s_open_vbl	local	-	
 core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_dump	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_poke_addr	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_poke_frame	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_poke_parsed	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_poke_val	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_rd_frame	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_rd_parsed	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_rd_path	local	-	
 core/diag/psxtrace_verify.c	psxtrace_words_row	s_addr	local	-	owed: declared with no form and no row before the new-global refusal
 core/diag/psxtrace_verify.c	psxtrace_words_row	s_fp	local	-	owed: declared with no form and no row before the new-global refusal
 core/diag/psxtrace_verify.c	psxtrace_words_row	s_n	local	-	owed: declared with no form and no row before the new-global refusal

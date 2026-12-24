@@ -250,7 +250,7 @@ def check_records(run):
 
 
 # The hard failures that name a record at which the run and the golden differ.
-DIVERGENCE = re.compile(r"(?:non-transient|unhealed|outside-load-window|total-only|ratchet-gte|ratchet-vbl|ratchet-burst|vbl-delta) at frame=\d+ ")
+DIVERGENCE = re.compile(r"(?:non-transient|unhealed|outside-load-window|memory|total-only|ratchet-gte|ratchet-vbl|ratchet-burst|vbl-delta) at frame=\d+ ")
 
 
 def check_verifier(run):

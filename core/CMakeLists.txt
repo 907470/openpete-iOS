@@ -33,6 +33,7 @@ add_library(openpete_core STATIC
     diag/openpete_frame_time_log.c
     diag/psxtrace_events.c
     diag/psxtrace_loads.c
+    diag/psxtrace_memory.c
     diag/psxtrace_ratchet.c
     diag/psxtrace_schedule.c
     diag/psxtrace_verify.c

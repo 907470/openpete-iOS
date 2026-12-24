@@ -20,10 +20,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.psxtrace_format import FLAG_VBL_STAMP, read_header, read_records  # noqa: E402
 
-# One letter a column: d a number, x a hexadecimal one, w a word, D X W the same
+# One letter a column: d a number, x a hexadecimal one, h a hash, w a word, D X W the same
 # or `-` where the recorder has nothing to say; `*` lets more columns follow.
 # A tick is always a number.
-COLUMN = {"d": r"-?\d+", "x": r"0x[0-9A-Fa-f]+", "w": r"[a-z]+", "D": r"-?\d+|-", "X": r"0x[0-9A-Fa-f]+|-", "W": r"[a-z]+|\d+|-"}
+COLUMN = {"d": r"-?\d+", "x": r"0x[0-9A-Fa-f]+", "w": r"[a-z]+", "D": r"-?\d+|-", "X": r"0x[0-9A-Fa-f]+|-", "W": r"[a-z]+|\d+|-", "h": r"[0-9a-f]{16}"}
 # kind: columns, those a row may end before, the tick column its rows are written
 # in order of (a .vsync row when its wait returns, after the queries inside it),
 # whether the numbering has no gap, and the trailer's name for the row count.
@@ -43,6 +43,7 @@ FORMS = {
     "sio0": ("dddd", 0, None, True, "served"),
     "rcnt2": ("dddxx", 0, None, True, "reads"),
     "card": ("dddd*", 0, None, True, "starts"),
+    "mem": ("ddh", 0, None, True, "rows"),
     "evcb": ("ddxx", 0, None, True, "words"),
     "watch": ("dddxxxd", 1, None, True, "writes"),
     "cdirq C": ("dddxxd*", 0, None, True, "commands"),

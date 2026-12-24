@@ -246,6 +246,11 @@ static Options parse(int argc, char** argv) {
         else if (name == "--records") c.records = static_cast<uint32_t>(std::stoul(value));
         else if (name == "--vblank-limit") o.vblankLimit = static_cast<uint32_t>(std::stoul(value));
         else if (name == "--cd-read-pc-min") c.driveReadsFrom = static_cast<uint32_t>(std::stoul(value, nullptr, 0));
+        else if (name == "--memory") {
+            unsigned low, high;
+            if (sscanf(value.c_str(), "%x:%x", &low, &high) != 2) throw std::runtime_error("expected LOW:HIGH, got " + value);
+            c.memory.push_back({oracle::ramOffset(low), oracle::ramOffset(high)});
+        }
         else if (name == "--vsync-cb-pc") c.vsyncCallbacks.push_back({oracle::ramOffset(static_cast<uint32_t>(std::stoul(value, nullptr, 0))), ""});
         else if (name == "--spuq") c.spuCalls.push_back(place(value));
         else if (name == "--spureg") c.spuRegisters.push_back(place(value));

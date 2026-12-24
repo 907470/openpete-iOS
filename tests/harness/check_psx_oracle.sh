@@ -410,7 +410,7 @@ EXTRA=()
 # reference's schedule and diverges in a way that reads as an engine defect.
 declare -A _SC_OF=([--cd-read-pc]=loads [--vsync-pc]=vsync [--srand-pc]=srand [--watch-word]=watch
     [--cd-irq]=cdirq [--pad-cmds]=padcmd [--cdsync-pc]=cdsync [--sio0-word]=sio0
-    [--card-active]=card [--event-table]=evcb [--rcnt2-pc]=rcnt2 [--vblpos]=vblpos [--spuq]=spuq [--spureg]=spureg)
+    [--card-active]=card [--event-table]=evcb [--memory]=mem [--rcnt2-pc]=rcnt2 [--vblpos]=vblpos [--spuq]=spuq [--spureg]=spureg)
 _missing=()
 for _a in "${CAPTURE_ARGS[@]}"; do
     _sc="${_SC_OF[$_a]:-}"

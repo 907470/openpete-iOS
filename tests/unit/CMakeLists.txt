@@ -387,6 +387,19 @@ add_test(NAME psxtrace_events_count
 set_tests_properties(psxtrace_events_count PROPERTIES PASS_REGULAR_EXPRESSION
     "event table: 0 words taken from 0 free entries of 17, 5 entries in use equal.*event table: 3 words taken from 3 free entries of 17, 5 entries in use equal")
 
+# psxtrace_memory_test - which bytes of RAM a golden's `.mem` rows compare, and
+# the sidecars that are refused. Compiles psxtrace_memory.c directly.
+add_executable(psxtrace_memory_test
+    psxtrace_memory_test.c
+    ${CMAKE_SOURCE_DIR}/core/diag/psxtrace_memory.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(psxtrace_memory_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(psxtrace_memory_test PROPERTIES C_STANDARD 11)
+add_test(NAME psxtrace_memory_test
+         COMMAND psxtrace_memory_test ${CMAKE_CURRENT_BINARY_DIR}/psxtrace_memory_test.bin)
+
 # psxtrace_loads_test - the windows a golden's own reads give a region to
 # differ in: a read's length from its sectors and speed, the first and last
 # record inside, a long read outlasting a later short one, and the sidecars
