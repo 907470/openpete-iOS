@@ -122,7 +122,8 @@ coordinator:
      land-train.sh or sched_gate.py runs, a game process outside the fleet's
      containers runs, or MemAvailable is under one slot plus a 4 GiB
      reserve; --local-anyway keeps it. When no host is usable and a host is
-     dropped only for another holder's golden lock or a busy local host,
+     dropped only for another holder's golden lock (short memory or free space
+     beside a held lock is judged once the lock is free) or a busy local host,
      preflight re-runs every 60 s for up to --host-wait S (default 21600),
      printing the holders; --no-host-wait exits 64 "no usable host" at once;
   2. builds on the fastest host with build = true: in the checkout through
@@ -461,7 +462,14 @@ LOCAL_MEM_RESERVE_KIB = 4 * GIB_KIB
 # HOST_WAIT_POLL_S until a host is usable or --host-wait S elapses.
 HOST_WAIT_S = 6 * 3600
 HOST_WAIT_POLL_S = 60
-WAIT_REASONS = ("golden lock held", "golden lock taken since preflight", "local busy")
+LOCK_HELD = "golden lock held"
+WAIT_REASONS = (LOCK_HELD, "golden lock taken since preflight", "local busy")
+# Reasons the run holding a host's golden lock can cause by what it uses up:
+# its legs' memory, its snapshot and candidates on disk. They end with that
+# run, so beside a held lock they do not end the wait; the preflight that
+# finds the lock free judges them. Every other reason (disabled, unreachable,
+# no engine, calibration, governor, logind) stands whoever holds the lock.
+HOLDER_REASONS = ("MemAvailable", "free space")
 # Local processes that make the local host busy: a landing (also detected by
 # its lock, land-train.lock in the checkout's git common directory) and the
 # scheduler gate; and a game process outside the fleet's containers.
@@ -1220,9 +1228,17 @@ def local_busy(tree, memavail_kib, procs=None, me=None):
     return reasons
 
 
-def waitable(reasons):
-    """True when every drop reason of a host is transient (WAIT_REASONS): the host may become usable by waiting."""
-    return bool(reasons) and all(r.startswith(WAIT_REASONS) for r in reasons)
+def waited_for(reasons):
+    """Return the drop reasons a wait for the host is for, empty when waiting cannot make it usable.
+
+    Each reason must be transient (WAIT_REASONS) or, while the host's golden
+    lock is held, one its holder can cause (HOLDER_REASONS). The latter are
+    not returned: their figures change with every probe.
+    """
+    held = any(r.startswith(LOCK_HELD) for r in reasons)
+    if not all(r.startswith(WAIT_REASONS + (HOLDER_REASONS if held else ())) for r in reasons):
+        return []
+    return [r for r in reasons if r.startswith(WAIT_REASONS)]
 
 
 # ---- preflight --------------------------------------------------------------
@@ -1290,7 +1306,7 @@ def preflight(hosts, need_bytes=0, require_calibration=True, info=None):
                            "(KillUserProcesses=yes) and lingering is off; run "
                            "`loginctl enable-linger` on the host")
         if i.get("lock") == "busy":
-            reasons.append(f"golden lock held: {i.get('lock_holder', '').strip()}")
+            reasons.append(f"{LOCK_HELD}: {i.get('lock_holder', '').strip()}")
         results.append((h, i, reasons, slots))
     return results
 
@@ -1614,7 +1630,7 @@ def add_from_timings(a, path, hosts, host, cfg):
     timings = json.load(open(a.timings))
     (_h, info, reasons, _s), = preflight([host], need_bytes=CALIB_NEED_BYTES,
                                          require_calibration=False)
-    reasons = [r for r in reasons if not r.startswith("golden lock held")]
+    reasons = [r for r in reasons if not r.startswith(LOCK_HELD)]
     for r in reasons:
         print(f"[fleet] {host.name}: preflight: {r}")
     if reasons:
@@ -2947,11 +2963,12 @@ class Coordinator:
     def prepare_hosts(self, src_bytes):
         """Preflight, take the local golden lock, clean each host and ship the image; wait while every host is held.
 
-        When no host is usable and some host is dropped only for a transient
-        reason (WAIT_REASONS: another run's golden lock, a busy local host),
-        preflight re-runs every HOST_WAIT_POLL_S, a stop request polled each
-        STOP_POLL_S, for up to --host-wait S (HOST_WAIT_S); --no-host-wait,
-        or no waitable host, exits 64 "no usable host" at once.
+        When no host is usable and waiting can make some host usable
+        (waited_for: another run's golden lock, with the memory and disk that
+        run uses, or a busy local host), preflight re-runs every
+        HOST_WAIT_POLL_S, a stop request polled each STOP_POLL_S, for up to
+        --host-wait S (HOST_WAIT_S); --no-host-wait, or no such host, exits 64
+        "no usable host" at once.
         """
         _path, hosts = load_hosts()
         sel = self.pick_hosts(hosts)
@@ -3003,7 +3020,7 @@ class Coordinator:
                         results[k] = (h, i, busy, slots)
         usable = print_preflight(results)
         infos = {h.name: i for h, i, _r, _s in results}
-        held = [f"{h.name}: {r}" for h, _i, reasons, _s in results if waitable(reasons) for r in reasons]
+        held = [f"{h.name}: {r}" for h, _i, reasons, _s in results for r in waited_for(reasons)]
         for h, slots in usable:
             hs = HostState(h, infos[h.name], slots, self.run_id)
             if h.local:
@@ -3577,7 +3594,7 @@ class Coordinator:
         ((_h, info, reasons, slots),) = preflight([h], self.need_bytes(self.src_bytes))
         have = self.host_state(name)
         if have and h.local:
-            reasons = [r for r in reasons if not r.startswith("golden lock held")]
+            reasons = [r for r in reasons if not r.startswith(LOCK_HELD)]
         if reasons:
             raise FleetError(f"{name}: " + "; ".join(reasons))
         if have:
@@ -5124,7 +5141,7 @@ class Calibrator(Coordinator):
         for h, i, reasons, _slots in results:
             self.infos[h.name] = i
             if self.dry_run or (h.local and not self.local_legs()):
-                reasons = [r for r in reasons if not r.startswith("golden lock held")]
+                reasons = [r for r in reasons if not r.startswith(LOCK_HELD)]
             for r in reasons:
                 print(f"[fleet] {h.name}: preflight: {r}")
             if reasons:
