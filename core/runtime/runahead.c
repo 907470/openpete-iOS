@@ -167,6 +167,7 @@ static struct {
     int have;                    /* pbits and pax hold a previous speculation's input */
     int anchored;                /* the speculation counts loop-anchor ticks */
     uint32_t t0;                 /* the loop-anchor count at the speculation's start */
+    int held;                    /* discarded leads in a row whose tick was not presented (ra_present_note) */
 } s_ra;
 
 /* Wait sites kept per main-loop turn; a turn's sites past these are not recorded. */
@@ -335,7 +336,7 @@ void ra_end_log(int left, int adopted) OP_REQUIRES(sim) {
     if (left) s_ra_left[adopted ? 1 : 0]++;
     if (!adopted)
         OPL_INFO_F("runahead", "speculation left gameplay; rolled back at the snapshot's "
-                   "park site (led f=%u)", openpete_frame);
+                   "park site, the image on screen stays (committed f=%u)", openpete_frame);
     else if (left)
         OPL_INFO_F("runahead",
                    "speculation left gameplay and parked at another site than the "
@@ -542,11 +543,38 @@ static draw_run_t s_ra_run OP_GUARDED_BY(sim) = { 0u, DRAW_RUN_NONE, 2u, 0, 0, 0
  * A loop nested in one main-loop turn is not led: the loop-anchor count that
  * ends a speculation stands still in it, so a speculation would run to the
  * loop's exit, whose wait is another site, and the loop's frames would never
- * be presented.
+ * be presented. A tick after as many held presents as the depth is not led
+ * either: the committed timeline has reached the tick on screen, and with
+ * live input a speculation can leave gameplay again and again where the
+ * committed ticks stay in it, which would hold the image for as long.
  * @return 1 when it may, else 0. */
 static int ra_live(void) OP_REQUIRES(sim)
 {
-    return s_ra.n > 0 && s_ra.snap && !ra_in_inner_loop() && game_is_gameplay_live(&g_game.cpu);
+    return s_ra.n > 0 && s_ra.snap && s_ra.held < s_ra.n && !ra_in_inner_loop() &&
+           game_is_gameplay_live(&g_game.cpu);
+}
+
+/* Documented at the declaration in runahead.h. */
+int runahead_image_held(void) OP_REQUIRES(sim) { return s_ra.held > 0; }
+
+/** @brief Hold the image on screen when the lead was discarded, else end the hold at the tick's present.
+ *
+ * The last lead presented ran up to N ticks ahead of the committed tick, so
+ * the image on screen is the committed tick's or a later one, while the
+ * scene accumulator and the producers' captures hold the discarded
+ * speculation's renders. The committed tick's present is therefore not made:
+ * the image stands until the committed timeline passes it, the presentation
+ * keeps the state of that image, and nothing has to be put back.
+ * @param outcome The lead's outcome. */
+static void ra_present_note(runahead_outcome_t outcome) OP_REQUIRES(sim)
+{
+    if (outcome == RA_LEFT) {
+        s_ra.held++;
+        openpete_present_pending = 0;
+        openpete_native_scene_fed_discarded();
+    } else if (openpete_present_pending) {
+        s_ra.held = 0;
+    }
 }
 
 /* Documented at the declaration in openpete_fiber.h. */
@@ -648,12 +676,14 @@ static int ra_speculate(int* left) OP_REQUIRES(sim)
     return ra_adopted;
 }
 
-/** @brief End a speculation that left gameplay or was adopted: no rollback follows, pending predictions die and the presentation snaps.
+/** @brief End a speculation that left gameplay or was adopted: no rollback follows and pending predictions die; an adopted one snaps the presentation.
  *
  * A speculation that left gameplay and was not adopted leads into a
- * transition the committed ticks reach N ticks later: it is rolled back
- * here, so the capture takes the committed state as on a tick without
- * speculation. An adopted speculation's VBLs are the real timeline.
+ * transition the committed ticks reach up to N ticks later: it is rolled
+ * back here, and its tick is neither captured nor presented
+ * (ra_present_note), so the interp rings still hold the tick on screen and
+ * the next presented tick pairs with it. An adopted speculation's VBLs are
+ * the real timeline.
  * @param left Nonzero when the speculation left gameplay.
  * @param adopted Nonzero when it was adopted. */
 static void ra_end_away(int left, int adopted) OP_REQUIRES(sim)
@@ -668,18 +698,19 @@ static void ra_end_away(int left, int adopted) OP_REQUIRES(sim)
         ra_card_settle(ra_rc);
     }
     if (!left && !adopted) return;
-    /* Either way the rollback in runahead_settle is skipped, predictions
-     * pending against the led branch die, and the presentation drops its
-     * pairs and snaps (a fade is starting), so no lerp pairs a led state
-     * with the committed ticks that follow. */
+    /* Either way the rollback in runahead_settle is skipped and predictions
+     * pending against the led branch die. */
     ra_pc_invalidate_all();
     openpete_ra_input_edge = 0;
-    /* Presentation-only reset (NOT the guest-discontinuity
-     * broadcast - the timeline is continuous forward, and
-     * the broadcast would finalize an in-progress bk2
-     * recording). */
-    openpete_interp_reset();
-    openpete_interp_objs_reset();
+    if (s_ra_rows.kept) {
+        /* The speculation stayed the timeline, which jumped over ticks no
+         * present showed: the presentation drops its pairs and snaps.
+         * Presentation-only reset (NOT the guest-discontinuity broadcast -
+         * the timeline is continuous forward, and the broadcast would
+         * finalize an in-progress bk2 recording). */
+        openpete_interp_reset();
+        openpete_interp_objs_reset();
+    }
     ra_end_log(left, adopted);
     host_trace_ra_end(left, adopted);
 }
@@ -723,16 +754,20 @@ runahead_lead_t runahead_lead(void) OP_REQUIRES(sim)
         host_trace_ra(HT_RA_SPECULATED);
     }
     ra_end_away(ra_left, ra_adopted);
-    /* The scene the present shows is complete unless a speculation is owed. */
-    if (!s_ra.owed && draw_run_close(&s_ra_run, &s_ra_unseen_presented, &s_ra_seen_early)) {
+    /* The scene the present shows is complete unless a speculation is owed.
+     * A discarded lead presents none, so its draws are not counted. */
+    unsigned long long unshown[2] = { 0, 0 };
+    const int discarded = ra_left && !ra_adopted;
+    if (!s_ra.owed && draw_run_close(&s_ra_run, discarded ? &unshown[0] : &s_ra_unseen_presented,
+                                     discarded ? &unshown[1] : &s_ra_seen_early) && !discarded) {
         s_ra_unseen_left += (unsigned long long)(ra_left != 0);
         OPL_DEBUG_F("runahead", "presented draw at f=%u was predicted unseen (speculated=%d "
                     "left=%d adopted=%d anchor ticks=%u)", openpete_frame, ra_speculated, ra_left,
                     ra_adopted, openpete_loop_anchor_ticks() - s_ra.t0);
     }
-    r.skip_capture = (ra_want && !ra_speculated && !ra_left) || ra_adopted;
     if (ra_speculated)
         r.outcome = ra_adopted ? RA_ADOPTED : ra_left ? RA_LEFT : RA_SPECULATED;
+    r.skip_capture = ra_want && r.outcome != RA_SPECULATED;
     return r;
 }
 
@@ -744,6 +779,7 @@ void runahead_settle(runahead_lead_t r) OP_REQUIRES(sim)
      * was rolled back already. The head of an adopted speculation is the
      * tick the present shows. */
     if (r.outcome != RA_NONE) openpete_native_scene_led_head(r.outcome != RA_LEFT);
+    ra_present_note(r.outcome);
     /* Captures done at the led head - roll back to the committed tick
      * before anything else observes RAM. */
     if (r.outcome != RA_SPECULATED) return;

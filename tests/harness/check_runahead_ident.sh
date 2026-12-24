@@ -37,6 +37,13 @@
 # captures to differ, so the row tells the committed picture from the led one.
 # An empty lead field is 2*<depth>; any other value is a FAIL.
 #
+# Discarded lead: a speculation that leaves gameplay is rolled back and its
+# tick is not presented; the last led image stays on screen until the
+# committed timeline passes it. A capture whose VBL falls in such a hold is
+# taken at the first present after it. At the hold's first VBL that is the
+# picture 2N VBLs later, so the row leaves the lead field empty, and a present
+# made from the discarded lead fails it.
+#
 # Pass criterion: 0 differing pixels. The contract is exact, so there is no
 # tolerance; a row that does not meet it names a latch written under
 # speculation.

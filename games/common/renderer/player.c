@@ -1933,8 +1933,10 @@ static void epoch_add_pairing_aux(rec_list_t* epoch, const openpete_interp_snaps
  *
  * A model record is appended from the ring's bytes when no hook observed the
  * ring's tick-end position (the avatar was not drawn this tick, or the
- * epoch had no call); under --runahead with led fires the led list supplies
- * the shown state instead (epoch_take_led) and no model record is added.
+ * epoch had no call); under --runahead with led fires of a later VBL than
+ * the committed list's the led list supplies the shown state instead
+ * (epoch_take_led) and no model record is added. Fires no later than the
+ * list are a discarded lead's, whose tick was not presented.
  * Then the ring's avatar's missing auxiliary records are added
  * (epoch_add_pairing_aux).
  * @param epoch The committed list.
@@ -1945,7 +1947,7 @@ static void epoch_add_pairing(rec_list_t* epoch, const openpete_interp_snapshot_
     int seen = 0;
     for (int k = 0; k < epoch->n; k++)
         if (memcmp(epoch->r[k].spyro + PL.pos_off, ring + PL.pos_off, 12) == 0) { seen = 1; break; }
-    if (openpete_runahead_get() > 0 && epoch->n > 0 && s_led_fires_epoch > 0) {
+    if (openpete_runahead_get() > 0 && epoch->n > 0 && s_led_fires_epoch > 0 && s_led.frame > epoch->frame) {
         epoch_take_led(epoch, curr);
         seen = 1;
     }

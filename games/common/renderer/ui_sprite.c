@@ -2320,7 +2320,7 @@ static void led_drop_committed(void) OP_REQUIRES(sim) {
  * last capture stands for the presented one
  * (openpete_native_scene_fed_presented), so the capture is a repeat. With
  * release clear (the speculation left gameplay and was rolled back, so its
- * led state is not presented) the committed 2D stays. The led batch is empty
+ * tick is not presented) nothing is fed or dropped here. The led batch is empty
  * afterwards either way.
  * @param release 1 when RAM is the presented led head, else 0. */
 static void on_led_head(int release) OP_REQUIRES(sim) {

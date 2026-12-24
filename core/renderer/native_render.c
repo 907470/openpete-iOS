@@ -4182,6 +4182,13 @@ void openpete_native_scene_fed_presented(void) OP_REQUIRES(sim) {
     s_canon_repeat = -1;
 }
 
+void openpete_native_scene_fed_discarded(void) OP_REQUIRES(sim) {
+    if (s_overlay_precapture) s_overlay_precapture();
+    openpete_native_scene_fed_presented();
+    s_scene_game_tick.otag_fed = 1;   /* the next game feed opens a scene, at this scene's VBL too */
+    for (int i = 0; i < DRAWN_AREA_MAX; i++) s_drawn_area[i].unpresented = 0;
+}
+
 void openpete_native_scene_hold_2d(void) OP_REQUIRES(sim) {
     if (s_overlay_precapture) s_overlay_precapture();
     const int old = s_held_2d_mark < s_overlay_accum_n ? s_held_2d_mark : s_overlay_accum_n;

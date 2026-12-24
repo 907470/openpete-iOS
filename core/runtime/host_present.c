@@ -11,6 +11,7 @@
 #include "host_pacer.h"
 #include "host_hotkeys.h"
 #include "run_internal.h"
+#include "runahead.h"
 
 #include "openpete_fb_snapshot.h"
 #include "openpete_fiber.h"
@@ -967,13 +968,16 @@ static void paused_reextract(const host_session_t* S, openpete_native_reextract_
  * non-drawing iteration produces whatever of the plan still fits 0.5 ms
  * before it; nothing is presented from here. The inline intermediate
  * present runs only at a render rate above the sim rate, on an iteration
- * that made no canonical present, outside a skip fast-forward.
+ * that made no canonical present, outside a skip fast-forward. While the
+ * image is held over a discarded runahead lead (runahead_image_held) nothing
+ * is produced, presented or repainted.
  * @param S The session.
  * @param it The iteration. */
 static void present_between(host_session_t* S, const host_iter_t* it) OP_REQUIRES(sim)
 {
     openpete_native_reextract_fn native_re = openpete_native_get_reextract();
     eager_disengage_check(S);
+    if (runahead_image_held()) return;
     /* openpete_unlock_fps is computed at the loop tail, so on the first
      * iteration it does not yet reflect a skip fast-forward armed at
      * boot; read the fast-forward flag directly as well. */

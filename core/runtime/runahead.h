@@ -197,10 +197,10 @@ void runahead_check_predictions(void);
  * final yield that owes it: the led state advances once per game tick, so
  * speculating on the update VBL would cost a speculation for a capture that
  * dedupes away, inside the present-critical iteration. A ticked iteration
- * with runahead armed that does not speculate skips the interp captures,
- * since the ring must never see a real-timeline (led-minus-N) state. A
- * speculation that left gameplay and was not adopted is rolled back here;
- * one that was adopted stays.
+ * with runahead armed that does not speculate, or whose lead is discarded,
+ * skips the interp captures, since the ring must never see a real-timeline
+ * (led-minus-N) state. A speculation that left gameplay and was not adopted
+ * is rolled back here; one that was adopted stays.
  * @return The outcome and whether the interp captures skip this tick. */
 runahead_lead_t runahead_lead(void) OP_REQUIRES(sim);
 
@@ -224,6 +224,17 @@ int runahead_kept_rows_emit(FILE* fp) OP_REQUIRES(sim);
  * that speculated first runs the led-head callback
  * (openpete_native_scene_led_head), with 0 for RA_LEFT, rolled back already,
  * and 1 for the others, whose head is presented; the rollback is a no-op for
- * every outcome but RA_SPECULATED.
+ * every outcome but RA_SPECULATED. An RA_LEFT tick's owed present is dropped
+ * (runahead_image_held).
  * @param r The lead's verdict. */
 void runahead_settle(runahead_lead_t r) OP_REQUIRES(sim);
+
+/** @brief Report whether the image on screen stands in for ticks whose lead was discarded.
+ *
+ * Raised by the settle of an RA_LEFT lead, whose present is not made, and
+ * cleared by the settle of the next tick that is presented. While it is
+ * raised the scene accumulator holds the discarded speculation's render, so
+ * no sub-tick present or repaint may be composed, and a pause waits for the
+ * hold to end.
+ * @return 1 while the image is held, else 0. */
+int runahead_image_held(void) OP_REQUIRES(sim);

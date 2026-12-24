@@ -3578,6 +3578,15 @@ void openpete_native_scene_hold_2d(void) OP_REQUIRES(sim);
  * inputs of the repeat verdict (openpete_native_scene_canon_repeat); the
  * scene itself is left as it is. */
 void openpete_native_scene_fed_presented(void) OP_REQUIRES(sim);
+/** @brief End the renders the game fed since the last canonical capture without a present: the screen keeps its image.
+ *
+ * The 2D feeder's deferred primitive is flushed as a capture flushes it, the
+ * inputs of the repeat verdict are cleared
+ * (openpete_native_scene_fed_presented), and no draw area is left owing a
+ * present. The accumulator keeps the last scene fed, which no present may
+ * compose: the game's next feed opens a scene of its own and supersedes it,
+ * as a render that no present showed is superseded. */
+void openpete_native_scene_fed_discarded(void) OP_REQUIRES(sim);
 /** @brief Report whether the canonical present in flight repeats the previous one: no game render since the last capture.
  *
  * The game's render made no begin_frame (it opened and fed no scene) and
