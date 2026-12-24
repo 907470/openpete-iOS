@@ -10,6 +10,7 @@
 #include "openpete_time.h"            /* op_now: the growth event timings */
 #include "openpete_tile_census.h"     /* tc_tri_in_view: the near-cut census's view test */
 #include "openpete_profile.h"         /* OP_PROF_SCOPE: the device service's parts */
+#include "shaders/terrain_variant.glsl" /* the variant select's terms, shared with terrain.vert */
 #include <SDL3/SDL.h>                 /* the neighbour table's publish lock */
 
 #include <math.h>
@@ -197,6 +198,10 @@ _Static_assert(sizeof(tc_globals_ubo) <= 65536 &&
                "terrain-cache UBO block exceeds the 64 KB UBO-range floor");
 /* The fragment mirror (terrain_shade.glsl) declares the 4 vec4 after mrow2
  * and the 264 vec4 between fog and hd_lad as padding. */
+_Static_assert(OPTV_GF_NEARHQ == OPTC_GF_NEARHQ && OPTV_GF_CULLHP == OPTC_GF_CULLHP &&
+               OPTV_GF_HQPIN == OPTC_GF_HQPIN && OPTV_GF_TRI2 == OPTC_GF_TRI2 &&
+               OPTV_FF_TIER_LP == OPTC_FF_TIER_LP && OPTV_FF_QUAD == OPTC_FF_QUAD,
+               "terrain_variant.glsl and openpete_terrain_cache.h name different flag bits");
 _Static_assert(offsetof(tc_globals_ubo, fog) == 7 * 16 &&
                offsetof(tc_globals_ubo, hd_lad) - offsetof(tc_globals_ubo, sdv) == 264 * 16,
                "terrain-cache globals: terrain_shade.glsl's padding no longer matches");
@@ -211,9 +216,11 @@ _Static_assert(offsetof(tc_globals_ubo, fog) == 7 * 16 &&
 /* Draw ranges of one state: per pass class and (arena, buffer), the
  * element spans holding a chunk the state's sector flags select for that
  * class, in ascending order, adjacent spans closer than the arena's merge
- * gap joined. A span is `nofold` only when the fold rule cleared every chunk
- * in it (tc_chunk_never_folds); spans of different verdicts are not joined.
- * Class TC_RC_DRAW serves pass_sel 0 and 2, class TC_RC_FILL
+ * gap joined. A chunk's opening run of flat variants or closing run of finer
+ * ones is left out where the state draws none of it (tc_run_dead). A span is
+ * `nofold` only when the fold rule cleared every chunk in it
+ * (tc_chunk_never_folds); spans of different verdicts are not joined. Class
+ * TC_RC_DRAW serves pass_sel 0 and 2, class TC_RC_FILL
  * pass_sel 1 (tc_chunk_class_drawn). Built at frame_commit from the
  * builder's chunk registry. n < 0 means no list (a build still open, or
  * more spans than TC_RANGE_MAX): the state draws every buffer's whole
@@ -250,6 +257,15 @@ typedef struct {
     tc_ranges      rl;                /* last: see tc_ranges */
 } tc_state;
 
+/* A run of a chunk's vertices that one variant select decides
+ * (terrain_variant.glsl): its length, whether it holds a triangle face, and
+ * the sector-local x4 bounds of its faces' corners. */
+typedef struct {
+    uint32_t n;
+    int16_t  lo[3], hi[3];
+    uint8_t  tri;
+} tc_run;
+
 /* One chunk in the builder's registry: its element span in one arena
  * buffer and the sector slot, generation and tier (OPTC_FF_TIER_LP) its
  * elements carry in face_flags. `uniform` is 0 when the elements disagree
@@ -261,6 +277,7 @@ typedef struct {
     uint8_t  lp;                      /* the elements are low-poly tier faces */
     uint8_t  folds;                   /* holds faces whose quadrants may fold (tc_chunk_fold_bounds) */
     int16_t  lo[3], hi[3];            /* sector-local x4 bounds of those faces' corners */
+    tc_run   flat, fine;              /* plain opaque arena: its variant runs (tc_chunk_runs) */
 } tc_chunk;
 
 /* Builder-owned chunk registry of one arena buffer, sorted by `first`. */
@@ -500,6 +517,7 @@ static struct {
     uint32_t         ranges_max;
     uint32_t         range_overflows; /* builds whose range lists overflowed TC_RANGE_MAX */
     uint64_t         class_dropped[TC_RC_N]; /* elements a class list left out by sector admission */
+    uint64_t         runs_dead;       /* elements of variant runs the draw class proved dead, summed over builds */
     uint32_t         consolidations, prev_grow, sealed_draws, sealed_allocs, migrate_ticks;
     /* Growth answered while a replacement retires: the device counts the
      * buffers and stores it answers in RETIRE (retire_answers) and any
@@ -1913,14 +1931,16 @@ void openpete_tercache_shutdown(rhi_device *dev)
             fprintf(stderr, "[tercache] submit census: presents=%llu "
                     "verts_per_present=%.0f whole_range_verts_per_present=%.0f "
                     "draws_per_present=%.1f nolist_draws=%u range_draw=%d "
-                    "class_dropped_draw=%llu class_dropped_fill=%llu range_overflows=%u\n",
+                    "class_dropped_draw=%llu class_dropped_fill=%llu range_overflows=%u "
+                    "runs_dead=%llu\n",
                     (unsigned long long)s_tc.cen_presents,
                     (double)s_tc.cen_verts / (double)s_tc.cen_presents,
                     (double)s_tc.cen_verts_whole / (double)s_tc.cen_presents,
                     (double)s_tc.cen_draws / (double)s_tc.cen_presents,
                     s_tc.cen_nolist, tc_range_draw_on(),
                     (unsigned long long)s_tc.class_dropped[TC_RC_DRAW],
-                    (unsigned long long)s_tc.class_dropped[TC_RC_FILL], s_tc.range_overflows);
+                    (unsigned long long)s_tc.class_dropped[TC_RC_FILL], s_tc.range_overflows,
+                    (unsigned long long)s_tc.runs_dead);
     }
     for (int a = 0; a < OPTC_ARENA_COUNT; a++)
         for (int b = 0; b < TC_BUF_SLOTS; b++) free(s_tc.reg[a][b].c);
@@ -2359,7 +2379,7 @@ static tc_chunk tc_chunk_of(uint32_t first, int count, const uint8_t *ff, size_t
     memcpy(&f0, ff, sizeof f0);
     tc_chunk c = { first, (uint32_t)count, (uint16_t)(f0 & OPTC_SLOT_DEAD),
                    (uint8_t)((f0 >> 29) & 7u), 1, (uint8_t)((f0 & OPTC_FF_TIER_LP) != 0u),
-                   0, { 0, 0, 0 }, { 0, 0, 0 } };
+                   0, { 0, 0, 0 }, { 0, 0, 0 }, { 0 }, { 0 } };
     const uint32_t mask = OPTC_SLOT_DEAD | OPTC_FF_TIER_LP | 0xE0000000u;
     const uint32_t key = f0 & mask;
     for (int i = 1; i < count && c.uniform; i++) {
@@ -2368,6 +2388,54 @@ static tc_chunk tc_chunk_of(uint32_t first, int count, const uint8_t *ff, size_t
         if ((f & mask) != key) c.uniform = 0;
     }
     return c;
+}
+
+/** @brief Empty a corner box, or grow it by a vertex's four face corners.
+ * @param lo The box's low corner.
+ * @param hi Its high corner.
+ * @param v The vertex, or NULL to empty the box. */
+static void tc_corner_box(int16_t lo[3], int16_t hi[3], const rhi_terrain_vertex *v)
+{
+    if (!v) {
+        for (int a = 0; a < 3; a++) { lo[a] = INT16_MAX; hi[a] = INT16_MIN; }
+        return;
+    }
+    const int16_t k[12] = { v->c0x, v->c0y, v->c0z, v->c1x, v->c1y, v->c1z,
+                            v->c2x, v->c2y, v->c2z, v->c3x, v->c3y, v->c3z };
+    for (int j = 0; j < 12; j++) {
+        if (k[j] < lo[j % 3]) lo[j % 3] = k[j];
+        if (k[j] > hi[j % 3]) hi[j % 3] = k[j];
+    }
+}
+
+/** @brief Grow a variant run by one vertex.
+ * @param r The run.
+ * @param v The vertex. */
+static void tc_run_add(tc_run *r, const rhi_terrain_vertex *v)
+{
+    r->n++;
+    r->tri |= !(v->face_flags & OPTV_FF_QUAD);
+    tc_corner_box(r->lo, r->hi, v);
+}
+
+/** @brief Record a plain opaque chunk's two variant runs: its opening flat variants of faces that also hold a finer one, and its closing finer variants.
+ *
+ * The bake orders a chunk so (terrain.c tgpu_join_runs). The runs are read
+ * off the vertices themselves, so a chunk in any other order has shorter
+ * ones; each is cut to whole triangles.
+ * @param c The chunk; flat and fine are written.
+ * @param v Its vertices.
+ * @param count Vertex count, whole triangles. */
+static void tc_chunk_runs(tc_chunk *c, const rhi_terrain_vertex *v, int count)
+{
+    int a = 0, b = count;
+    tc_corner_box(c->flat.lo, c->flat.hi, NULL);
+    tc_corner_box(c->fine.lo, c->fine.hi, NULL);
+    for (; a < count && OPTV_FLAT_OF_NEAR(v[a].face_flags, v[a].flags16, v[a].mat_far0); a++)
+        tc_run_add(&c->flat, &v[a]);
+    for (; b > a && OPTV_FINE(v[b - 1].flags16); b--) tc_run_add(&c->fine, &v[b - 1]);
+    c->flat.n -= c->flat.n % 3u;
+    c->fine.n -= c->fine.n % 3u;
 }
 
 /** @brief Record whether a plain-family chunk holds faces whose drain quadrants may fold, and those faces' corner bounds.
@@ -2381,16 +2449,11 @@ static tc_chunk tc_chunk_of(uint32_t first, int count, const uint8_t *ff, size_t
 static void tc_chunk_fold_bounds(tc_chunk *c, const rhi_terrain_vertex *v, int count)
 {
     const uint32_t want = OPTC_FF_QUAD | OPTC_FF_KEYCELLS;
-    for (int a = 0; a < 3; a++) { c->lo[a] = INT16_MAX; c->hi[a] = INT16_MIN; }
+    tc_corner_box(c->lo, c->hi, NULL);
     for (int i = 0; i < count; i++) {
         if ((v[i].face_flags & want) != want || !(v[i].flags16 & 1u)) continue;
         c->folds = 1;
-        const int16_t k[12] = { v[i].c0x, v[i].c0y, v[i].c0z, v[i].c1x, v[i].c1y, v[i].c1z,
-                                v[i].c2x, v[i].c2y, v[i].c2z, v[i].c3x, v[i].c3y, v[i].c3z };
-        for (int j = 0; j < 12; j++) {
-            if (k[j] < c->lo[j % 3]) c->lo[j % 3] = k[j];
-            if (k[j] > c->hi[j % 3]) c->hi[j % 3] = k[j];
-        }
+        tc_corner_box(c->lo, c->hi, &v[i]);
     }
 }
 
@@ -2454,41 +2517,127 @@ static uint32_t tc_range_gap(int arena)
  * view-Z m3 under H_canon / 8). Only a tier-4 face has a cell table, one with a
  * corner's m3 under 320 / 4 (nc4_tier4). */
 #define TC_FOLD_TIER4_VZ 80.0
-#define TC_FOLD_SCREEN   1023.0
+
+/* A state's camera as linear forms over a corner's world position in x4
+ * units, elements 0-2 the coefficients and 3 the constant: the view-Z m3, and
+ * the four sides of the GTE's screen range (x low and high, y low and high),
+ * each non-negative where the corner projects a unit inside it. `front` is
+ * the least view-Z in front of the divide-overflow distance, a unit past it. */
+typedef struct { double vz[4], side[4][4], front; } tc_view;
+
+/** @brief Build a state's camera forms.
+ * @param g The state's globals, final. */
+static tc_view tc_view_of(const tc_globals_ubo *g)
+{
+    const float *row[3] = { g->mrow0, g->mrow1, g->mrow2 };
+    const double H = (double)g->ofH[2];
+    double m[3][4];   /* camera space x, y, z */
+    for (int r = 0; r < 3; r++) {
+        m[r][0] = (double)row[r][2] / (4.0 * 4096.0);
+        m[r][1] = -(double)row[r][0] / (4.0 * 4096.0);
+        m[r][2] = -(double)row[r][1] / (4.0 * 4096.0);
+        m[r][3] = 0.0;
+        for (int a = 0; a < 3; a++)
+            m[r][3] -= m[r][a] * ((double)g->cam_int_x4[a] + (double)g->cam_frac_x4[a]);
+    }
+    tc_view V;
+    for (int i = 0; i < 4; i++) {
+        V.vz[i] = m[2][i];
+        for (int s = 0; s < 2; s++) {
+            const double p = m[s][i] * H + (double)g->ofH[s] * m[2][i];   /* the screen coordinate times view-Z */
+            V.side[s * 2][i] = p - (OPTV_SCREEN_LO + 1.0) * m[2][i];
+            V.side[s * 2 + 1][i] = (OPTV_SCREEN_HI - 1.0) * m[2][i] - p;
+        }
+    }
+    V.front = fmax((double)g->aux[1] / OPTV_FLAG_HDIV + 1.0, 1.0);
+    return V;
+}
+
+/** @brief Return the least value of a linear form over a sector-local corner box.
+ *
+ * The form is linear, so it is at least this over every corner in the box.
+ * @param f The form (tc_view).
+ * @param o The sector's origin, world/16.
+ * @param lo The box's low corner, x4 units.
+ * @param hi Its high corner. */
+static double tc_box_min(const double f[4], const float o[4], const int16_t lo[3], const int16_t hi[3])
+{
+    double m = f[3];
+    for (int a = 0; a < 3; a++)
+        m += f[a] * ((double)o[a] * 4.0 + (double)(f[a] > 0.0 ? lo[a] : hi[a]));
+    return m;
+}
+
+/** @brief Return 1 when every corner in a sector-local box lies past a view-Z, or projects inside the GTE's screen range in front of the divide-overflow distance.
+ *
+ * Both tests keep a margin of one unit (view-Z, or projected pixel) over
+ * the vertex stage's float rounding.
+ * @param V The camera forms.
+ * @param vz The view-Z.
+ * @param o The sector's origin, world/16.
+ * @param lo The box's low corner, x4 units.
+ * @param hi Its high corner. */
+static int tc_box_clear(const tc_view *V, double vz, const float o[4], const int16_t lo[3], const int16_t hi[3])
+{
+    const double z = tc_box_min(V->vz, o, lo, hi);
+    if (z >= vz + 1.0) return 1;
+    int in = z >= V->front;
+    for (int s = 0; s < 4 && in; s++) in = tc_box_min(V->side[s], o, lo, hi) >= 0.0;
+    return in;
+}
 
 /** @brief Return 1 when no face of a plain-family chunk can fold a drain quadrant under a state's camera.
  *
- * Every corner of the chunk's foldable faces lies in the box [lo, hi], and
- * the camera transform is affine, so a half-space that holds the box's
- * eight corners holds every face corner. The box clears when the eight lie
- * past the tier-4 distance, or when all of them project inside the GTE's
- * screen range in front of the divide-overflow distance. Both tests keep a
- * margin of one unit (view-Z, or projected pixel) over the stage's float
- * rounding. A chunk mixing slots, generations or tiers never clears.
- * @param T The state, its globals and sector origins final.
+ * Every corner of the chunk's foldable faces lies in the box [lo, hi],
+ * which clears past the tier-4 distance or inside the screen range
+ * (tc_box_clear). A chunk mixing slots, generations or tiers never clears.
+ * @param T The state, its sector origins final.
+ * @param V Its camera forms.
  * @param c The chunk. */
-static int tc_chunk_never_folds(const tc_state *T, const tc_chunk *c)
+static int tc_chunk_never_folds(const tc_state *T, const tc_view *V, const tc_chunk *c)
 {
     if (!c->uniform) return 0;
     if (!c->folds) return 1;
-    const tc_globals_ubo *g = &T->g;
-    const float *row[3] = { g->mrow0, g->mrow1, g->mrow2 }, *o = T->sec[c->slot].o;
-    const double H = (double)g->ofH[2], lim = TC_FOLD_SCREEN - 1.0;
-    const double front = fmax((double)g->aux[1] / 8.0 + 1.0, 1.0);
-    int far_all = 1, in_all = 1;
-    for (int i = 0; i < 8; i++) {
-        double w[3], m[3];   /* world minus camera, x4; camera space */
-        for (int a = 0; a < 3; a++)
-            w[a] = (double)o[a] * 4.0 + (double)((i >> a) & 1 ? c->hi[a] : c->lo[a]) -
-                   (double)g->cam_int_x4[a] - (double)g->cam_frac_x4[a];
-        for (int r = 0; r < 3; r++)
-            m[r] = ((double)row[r][2] * w[0] - (double)row[r][0] * w[1] - (double)row[r][1] * w[2]) /
-                   (4.0 * 4096.0);
-        far_all &= m[2] >= TC_FOLD_TIER4_VZ + 1.0;
-        in_all &= m[2] >= front && fabs(m[0] * H + (double)g->ofH[0] * m[2]) <= lim * m[2] &&
-                  fabs(m[1] * H + (double)g->ofH[1] * m[2]) <= lim * m[2];
+    return tc_box_clear(V, TC_FOLD_TIER4_VZ, T->sec[c->slot].o, c->lo, c->hi);
+}
+
+/** @brief Return 1 when OPENPETE_TERRAIN_SPAN_FAULT=1 has every variant run taken as dead, the control of the readback's span count.
+ *
+ * Read once, unregistered. The faces of the run that draws then vanish from
+ * the image, and tc_rb_unlisted must count them. */
+static int tc_span_fault(void)
+{
+    static _Atomic int s_on = -1;
+    if (s_on < 0) {
+        const char *e = op_envrow_get("OPENPETE_TERRAIN_SPAN_FAULT");
+        s_on = e && *e == '1';
     }
-    return far_all || in_all;
+    return s_on;
+}
+
+/** @brief Return 1 when the vertex stage drops every vertex of one of a plain opaque chunk's variant runs under a state's camera.
+ *
+ * terrain_variant.glsl states why. Pinned, the flat run is dead where no
+ * corner can carry the GTE vertex flag: the corner box clears past the
+ * flag's distance or inside the screen range (tc_box_clear). Not pinned, the
+ * finer run is dead where the box lies past the near distance, by a unit of
+ * view-Z over the stage's float rounding. A run not proven dead is drawn,
+ * and so is every run of a chunk mixing slots, generations or tiers.
+ * @param T The state, its globals and sector origins final.
+ * @param V Its camera forms.
+ * @param c The chunk.
+ * @param r Its flat or its fine run. */
+static int tc_run_dead(const tc_state *T, const tc_view *V, const tc_chunk *c, const tc_run *r)
+{
+    const uint32_t gf = (uint32_t)T->g.fog[1];
+    const float *o = T->sec[c->slot].o;
+    if (r->n == 0u || tc_span_fault()) return r->n != 0u;
+    if (!c->uniform) return 0;
+    if (r == &c->flat)
+        return (gf & OPTV_GF_CULLHP) != 0u && OPTV_PINNED(gf, r->tri) &&
+               tc_box_clear(V, OPTV_FLAG_VZ, o, r->lo, r->hi);
+    if (!(gf & OPTV_GF_NEARHQ)) return 1;
+    return !(gf & OPTV_GF_HQPIN) && tc_box_min(V->vz, o, r->lo, r->hi) >= OPTV_NEAR_VZ + 1.0;
 }
 
 /** @brief Append one span to a state's range list.
@@ -2506,14 +2655,18 @@ static int tc_range_push(tc_state *T, uint32_t lo, uint32_t hi, int nofold)
 
 /** @brief Append one arena buffer's spans a pass class selects to a state's range list.
  *
- * The plain opaque arena's chunks carry the fold rule's verdict; every other
- * arena's spans leave `nofold` clear.
+ * The plain opaque arena's chunks carry the fold rule's verdict and lose a
+ * variant run where tc_run_dead proves it dead, which leaves one span a
+ * chunk, the runs lying at its ends; every other arena's spans leave
+ * `nofold` clear. A dead run shorter than the merge gap between two joined
+ * spans is drawn like any other gap.
  * @param T The state.
+ * @param V Its camera forms.
  * @param cls TC_RC_DRAW or TC_RC_FILL.
  * @param arena Arena index.
  * @param buf Buffer index.
  * @return 0, or -1 when the list is full. */
-static int tc_ranges_add_buf(tc_state *T, int cls, int arena, int buf)
+static int tc_ranges_add_buf(tc_state *T, const tc_view *V, int cls, int arena, int buf)
 {
     const tc_chunk_list *l = &s_tc.reg[arena][buf];
     const uint32_t gap = tc_range_gap(arena);
@@ -2527,13 +2680,18 @@ static int tc_ranges_add_buf(tc_state *T, int cls, int arena, int buf)
             s_tc.class_dropped[cls] += c->count;
             continue;
         }
-        const int nf = ruled && tc_chunk_never_folds(T, c);
-        if (open && nf == nofold && c->first <= hi + gap) {
-            if (c->first + c->count > hi) hi = c->first + c->count;
+        const int nf = ruled && tc_chunk_never_folds(T, V, c);
+        const uint32_t head = ruled && tc_run_dead(T, V, c, &c->flat) ? c->flat.n : 0u;
+        const uint32_t tail = ruled && tc_run_dead(T, V, c, &c->fine) ? c->fine.n : 0u;
+        const uint32_t from = c->first + head, end = c->first + c->count - tail;
+        s_tc.runs_dead += head + tail;
+        if (from == end) continue;
+        if (open && nf == nofold && from <= hi + gap) {
+            if (end > hi) hi = end;
             continue;
         }
         if (open && tc_range_push(T, lo, hi, nofold) != 0) return -1;
-        open = 1; nofold = nf; lo = c->first; hi = c->first + c->count;
+        open = 1; nofold = nf; lo = from; hi = end;
     }
     return open ? tc_range_push(T, lo, hi, nofold) : 0;
 }
@@ -2548,11 +2706,12 @@ static void tc_ranges_build(tc_state *T)
 {
     T->rl.n = 0;
     if (s_tc.reg_broken) { T->rl.n = -1; return; }
+    const tc_view V = tc_view_of(&T->g);
     for (int cls = 0; cls < TC_RC_N; cls++) {
         for (int a = 0; a < OPTC_ARENA_COUNT; a++)
             for (int b = 0; b < TC_BUF_SLOTS; b++) {
                 T->rl.off[cls][a * TC_BUF_SLOTS + b] = (uint16_t)T->rl.n;
-                if (tc_ranges_add_buf(T, cls, a, b) != 0) {
+                if (tc_ranges_add_buf(T, &V, cls, a, b) != 0) {
                     T->rl.n = -1;
                     s_tc.range_overflows++;
                     return;
@@ -2639,7 +2798,10 @@ void openpete_tercache_chunk_write(int arena, int buf, uint32_t first,
                             (size_t)count * sizeof(rhi_terrain_vertex));
     if (count > 0) {
         tc_chunk c = tc_chunk_of(first, count, (const uint8_t *)&v[0].face_flags, sizeof v[0]);
-        if (arena == OPTC_ARENA_OPAQUE) tc_chunk_fold_bounds(&c, v, count);
+        if (arena == OPTC_ARENA_OPAQUE) {
+            tc_chunk_fold_bounds(&c, v, count);
+            tc_chunk_runs(&c, v, count);
+        }
         tc_reg_add(arena, buf, c);
     }
 }
@@ -4393,8 +4555,10 @@ static void tc_faceid_issue(const tc_pc *pc, int arena, int bi, int cells, uint3
     }
 }
 
-/* Set while openpete_tercache_readback_record draws: every arena draw is
- * then issued once, as a plain draw. */
+/* Set while a readback recording draws (tc_rb_record): every arena draw is
+ * then issued once, as a plain draw. TC_RB_WHOLE: it covers the buffer's
+ * whole range, the elements the state's spans leave out included. */
+enum { TC_RB_SPANS = 1, TC_RB_WHOLE };
 static int s_tc_rb_drawing;
 
 /** @brief Issue one arena draw over elements [first, first + n) of the bound buffer, tc_dup_draw times.
@@ -4498,7 +4662,7 @@ static void tc_draw_buf(int arena, int bi, const tc_buf *b, const tc_pc *pc)
     const uint32_t per = OPTC_ARENA_IS_CELL_ANIM(arena) ? RHI_TERRAIN_CELL_VERTS_ANIM
                                                         : RHI_TERRAIN_CELL_VERTS_NEAR;
     const tc_ranges *rl = &s_tc.sel.rl;
-    const int listed = rl->n >= 0 && tc_range_draw_on();
+    const int listed = rl->n >= 0 && tc_range_draw_on() && s_tc_rb_drawing != TC_RB_WHOLE;
     const int k = arena * TC_BUF_SLOTS + bi;
     const uint16_t *off = rl->off[pc->pass_sel == 1 ? TC_RC_FILL : TC_RC_DRAW];
     if (listed && off[k] == off[k + 1]) {
@@ -4513,7 +4677,7 @@ static void tc_draw_buf(int arena, int bi, const tc_buf *b, const tc_pc *pc)
     if (arena == OPTC_ARENA_LP) tc_fold_bind(1);
     if (!listed) {
         if (arena == OPTC_ARENA_OPAQUE) tc_fold_bind(0);
-        s_tc.cen_nolist++;
+        s_tc.cen_nolist += s_tc_rb_drawing != TC_RB_WHOLE;
         tc_issue(pc, arena, bi, cells, per, 0, nverts);
     } else {
         tc_draw_spans(pc, arena, bi, per, nverts, off[k], off[k + 1]);
@@ -5102,7 +5266,12 @@ void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
  * its gl_Position bits and once with its readback key, into one RGBA32_UINT
  * target the harness pairs on the host (tools/terrain_readback.py). Under
  * OPENPETE_TERRAIN_STORE_CHECK (tc_store_check) the one draw writes the
- * vertex's store-read record to the key's pixel instead. */
+ * vertex's store-read record to the key's pixel instead.
+ *
+ * The position and key passes draw every buffer's whole range, so the dump
+ * also holds the verdict of the shipped stage on the elements the state's
+ * draw spans leave out: each of those must be a killed vertex
+ * (tc_rb_unlisted). */
 
 /* The TERRAIN_READBACK stages per arena family (k_tc_vert order): row 0 on
  * the shipped stage, row 1 on the TERRAIN_SECDELTA control, row 2 on the
@@ -5135,6 +5304,7 @@ typedef struct {
     uint32_t       elems;       /* elements laid out */
     int            n;
     tc_rb_entry    ent[TC_RB_MAXENT];
+    tc_ranges      rl;          /* the drawn state's spans, of a whole-range recording */
 } tc_rb_rec;
 
 static struct {
@@ -5302,7 +5472,8 @@ static int tc_rb_record(tc_rb_rec *r, int near_only, int row, const openpete_ter
     if (!tc_rb_target(r, tc_rb_layout(r, near_only))) return 0;
     tc_ubo_flush_frame();
     rhi_begin_render_target(s_tc.dev, r->rt, 0.0f, 0.0f, 0.0f, 0.0f);
-    s_tc_rb_drawing = 1;
+    s_tc_rb_drawing = r->store || near_only ? TC_RB_SPANS : TC_RB_WHOLE;
+    if (s_tc_rb_drawing == TC_RB_WHOLE) r->rl = s_tc.sel.rl;
     const int mat_was = s_tc_mat_pass;
     s_tc_mat_pass = -1;
     int bound = -1;
@@ -5342,6 +5513,33 @@ static uint32_t *tc_rb_read(tc_rb_rec *r)
     return tex;
 }
 
+/** @brief Count the vertices of a whole-range recording that lie outside the draw class's spans, and those of them the stage drew.
+ *
+ * The second count is 0 when the spans leave out only what the vertex stage
+ * kills. A state without a span list leaves nothing out.
+ * @param r The recording.
+ * @param tex Its texels (tc_rb_read).
+ * @param drawn Receives the vertices outside the spans that the stage drew.
+ * @return The vertices outside the spans. */
+static uint32_t tc_rb_unlisted(const tc_rb_rec *r, const uint32_t *tex, uint32_t *drawn)
+{
+    uint32_t out = 0;
+    *drawn = 0;
+    for (int i = 0; i < r->n && r->rl.n >= 0; i++) {
+        const tc_rb_entry *e = &r->ent[i];
+        const uint32_t per = e->per ? e->per : 1u;
+        const uint16_t *off = &r->rl.off[TC_RC_DRAW][e->arena * TC_BUF_SLOTS + e->buf];
+        uint32_t at = 0;
+        for (int s = off[0]; s <= off[1]; s++) {   /* the gap before each span, then the rest */
+            const tc_range *q = s < off[1] ? &r->rl.r[s] : NULL;
+            const uint32_t end = q && q->first * per < e->count ? q->first * per : e->count;
+            for (; at < end; at++, out++) *drawn += tex[8u * (size_t)(e->base + at) + 3u] != 0u;
+            if (q) at = (q->first + q->count) * per;
+        }
+    }
+    return out;
+}
+
 int openpete_tercache_readback_record(const openpete_tercache_clip *clip, rhi_texture *vram)
 {
     const int row = tc_rb_row();
@@ -5378,6 +5576,12 @@ int openpete_tercache_readback_write(const char *path)
              fwrite(r->ent, sizeof(tc_rb_entry), (size_t)r->n, f) == (size_t)r->n &&
              fwrite(tex, sizeof(uint32_t), words, f) == words;
     if (f && fclose(f) != 0) ok = 0;
+    if (!r->store) {
+        uint32_t drawn;
+        const uint32_t out = tc_rb_unlisted(r, tex, &drawn);
+        fprintf(stderr, "[tc-readback] spans=%d unlisted=%u unlisted_drawn=%u runs_dead=%llu\n",
+                r->rl.n, out, drawn, (unsigned long long)s_tc.runs_dead);
+    }
     free(tex);
     fprintf(stderr, "[tc-readback] %s %s elements=%u\n", ok ? "wrote" : "FAILED writing",
             path, r->elems);

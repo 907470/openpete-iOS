@@ -68,6 +68,7 @@
 #include "no_lod.h"  /* openpete_no_lod + openpete_fog_scale (--fog-scale) */
 #include "openpete_fillpick.h"       /* LP fill-tag inspector (P): session verdicts + pick */
 #include "rhi.h"                     /* rhi_terrain_vertex (the chunk packer) */
+#include "shaders/terrain_variant.glsl" /* OPTV_FLAT_OF_NEAR: the bake's grouping */
 #include "openpete_terrain_cache.h"  /* terrain sector-mesh GPU cache (retained terrain) */
 
 #include "renderer/terrain_game.h" /* per-game data: portal sky planes, fill tags, level names, art fixes */
@@ -13542,6 +13543,12 @@ typedef struct { rhi_terrain_vertex* v; rhi_terrain_prev* pv;
                  int nearv; /* fill cx alongside v (near-variant chunk) */
                  uint8_t* rec;  /* cell arenas: n records of rsz bytes (v unused) */
                  size_t rsz; } tgpu_buf;
+/* A sector bake's buffers: one per arena, and two that collect the plain
+ * opaque arena's flat variants of faces with a finer one, and its finer
+ * variants, until tgpu_join_runs puts them at the arena's two ends. */
+#define TGPU_BUF_FLAT OPTC_ARENA_COUNT
+#define TGPU_BUF_FINE (OPTC_ARENA_COUNT + 1)
+#define TGPU_BUFS     (OPTC_ARENA_COUNT + 2)
 /** @brief Appends one vertex and its side records to a retained-cache buffer, growing the buffer when full.
  *
  * Capacity starts at 256 vertices and doubles. The vertex array grows with
@@ -13810,9 +13817,21 @@ static int tgpu_emit_tri_near(tgpu_buf* b, const tgpu_face_t* F,
  * plain chunks draw only while no face of it can be near. */
 static int s_tgpu_near_only;
 
+/** @brief Returns the buffer a face's plain or anim triangles bake into: its arena's, or in the plain opaque arena the buffer of their variant run.
+ *
+ * @param buf The sector's bake buffers (TGPU_BUFS).
+ * @param arena The plain or anim arena.
+ * @param F The face template.
+ * @return The buffer. */
+static tgpu_buf* tgpu_plain_buf(tgpu_buf* buf, int arena, const tgpu_face_t* F) {
+    if (arena != OPTC_ARENA_OPAQUE) return &buf[arena];
+    if (OPTV_FINE(F->flags16)) return &buf[TGPU_BUF_FINE];
+    return &buf[OPTV_FLAT_OF_NEAR(F->face_flags, F->flags16, F->matf0) ? TGPU_BUF_FLAT : arena];
+}
+
 /** @brief Emits one triangle into a sector's chunk buffers, with its near-variant twin while the sector carries one.
  *
- * The plain triangle goes to buf[arena + ab] unless s_tgpu_near_only is
+ * The plain triangle goes to tgpu_plain_buf's buffer unless s_tgpu_near_only is
  * set; with with_var set, the twin goes to buf[arena + OPTC_ARENA_NEAR_BASE]
  * through tgpu_emit_tri_near.
  * @param buf The sector's bake buffers, indexed by arena.
@@ -13828,7 +13847,7 @@ static int s_tgpu_near_only;
 static int tgpu_emit_face_tri(tgpu_buf* buf, int arena, int ab, int with_var,
                               const tgpu_face_t* F, tgpu_corner_t a,
                               tgpu_corner_t c1, tgpu_corner_t c2, int tri2) {
-    if (!s_tgpu_near_only && tgpu_emit_tri(&buf[arena + ab], F, a, c1, c2, tri2) != 0) return -1;
+    if (!s_tgpu_near_only && tgpu_emit_tri(tgpu_plain_buf(buf, arena + ab, F), F, a, c1, c2, tri2) != 0) return -1;
     if (with_var && tgpu_emit_tri_near(&buf[arena + (int)OPTC_ARENA_NEAR_BASE],
                                        F, a, c1, c2, tri2) != 0) return -1;
     return 0;
@@ -17929,7 +17948,7 @@ static int tgpu_emit_face_split(tgpu_buf* buf, int arena, int ab, int with_var, 
                                 const tgpu_corner_t rc[4], uint32_t* rec) {
     if (!(n[0] | n[1] | n[2]))
         return tgpu_emit_face_tri(buf, arena, ab, with_var, F, base[0], base[1], base[2], tri2);
-    tgpu_buf* P = &buf[arena + ab];
+    tgpu_buf* P = tgpu_plain_buf(buf, arena + ab, F);
     if (!s_tgpu_near_only && *rec == OPTC_PREV_REC_NONE) {
         *rec = tgpu_split_rec(F, rc, P->anim);
         s_tj_bake_split++;
@@ -18058,8 +18077,8 @@ static const char* const k_taud_pass[4] = { "lp", "lp-borrowed", "hp", "hp-borro
  * bakes only) the face that baked each element. */
 typedef struct {
     tgpu_buf buf[OPTC_ARENA_COUNT];
-    uint32_t* fid[OPTC_ARENA_COUNT];   /* pass << 16 | face, per element */
-    int fcap[OPTC_ARENA_COUNT], marked[OPTC_ARENA_COUNT], cap[OPTC_ARENA_COUNT];
+    uint32_t* fid[TGPU_BUFS];          /* pass << 16 | face, per element */
+    int fcap[TGPU_BUFS], marked[TGPU_BUFS], cap[OPTC_ARENA_COUNT];
     uint32_t* pw; int pn, pcap;        /* previous-corner and split records */
     uint32_t* tw; int tn, tcap;        /* colour-table entry words */
     uint32_t* rw; int rn, rcap;        /* position-ring entry words */
@@ -18258,25 +18277,57 @@ static void taud_tab_capture(const tgpu_slot_t* T, const uint32_t* w, int ent) O
     if (taud_copy((void**)&H->b.tw, &H->b.tcap, w, H->b.tn, sizeof(uint32_t)) != 0) H->b.tn = 0;
 }
 
+/** @brief Makes room for n face identities of one bake buffer, doubling past the need.
+ * @param K The fresh bake.
+ * @param a The buffer's index.
+ * @param n The identities.
+ * @return 0, or -1 when the reallocation fails. */
+static int taud_fid_room(taud_bake* K, int a, int n) {
+    if (n <= K->fcap[a]) return 0;
+    uint32_t* p = (uint32_t*)realloc(K->fid[a], sizeof *p * (size_t)n * 2u);
+    if (!p) return -1;
+    K->fid[a] = p; K->fcap[a] = n * 2;
+    return 0;
+}
+
+/** @brief Appends one bake buffer's face identities to another's, as tgpu_run_append appends the vertices.
+ *
+ * Returns at once outside the audit's fresh bake.
+ * @param to The buffer that grows.
+ * @param from The buffer appended. */
+static void taud_run_append(int to, int from) {
+    taud_bake* K = s_taud_sink;
+    const int n = K ? K->marked[from] : 0;
+    if (n == 0 || taud_fid_room(K, to, K->marked[to] + n) != 0) return;
+    memcpy(K->fid[to] + K->marked[to], K->fid[from], sizeof(uint32_t) * (size_t)n);
+    K->marked[to] += n;
+}
+
+/** @brief Exchanges the face identities of two bake buffers.
+ * @param a The one.
+ * @param b The other. */
+static void taud_run_swap(int a, int b) {
+    taud_bake* K = s_taud_sink;
+    if (!K) return;
+    uint32_t* const p = K->fid[a]; K->fid[a] = K->fid[b]; K->fid[b] = p;
+    const int c = K->fcap[a]; K->fcap[a] = K->fcap[b]; K->fcap[b] = c;
+    const int n = K->marked[a]; K->marked[a] = K->marked[b]; K->marked[b] = n;
+}
+
 /** @brief Tags the elements a face appended to the audit's fresh bake with the face's identity.
  *
- * Every element of every arena past the last mark takes pass << 16 | face.
+ * Every element of every buffer past the last mark takes pass << 16 | face.
  * Returns at once outside the audit's fresh bake.
- * @param buf The bake buffers, indexed by arena.
+ * @param buf The bake buffers (TGPU_BUFS).
  * @param pass 0 LP, 1 borrowed LP, 2 HP, 3 borrowed HP.
  * @param f The face's index in its list. */
 static void taud_face_mark(const tgpu_buf* buf, int pass, int f) {
     taud_bake* K = s_taud_sink;
     if (!K) return;
     int any = 0;
-    for (int a = 0; a < OPTC_ARENA_COUNT; a++) {
+    for (int a = 0; a < TGPU_BUFS; a++) {
         const int n = buf[a].n;
-        if (n <= K->marked[a]) continue;
-        if (n > K->fcap[a]) {
-            uint32_t* p = (uint32_t*)realloc(K->fid[a], sizeof *p * (size_t)n * 2u);
-            if (!p) continue;
-            K->fid[a] = p; K->fcap[a] = n * 2;
-        }
+        if (n <= K->marked[a] || taud_fid_room(K, a, n) != 0) continue;
         for (int i = K->marked[a]; i < n; i++) K->fid[a][i] = (uint32_t)pass << 16 | (uint32_t)f;
         K->marked[a] = n;
         any = 1;
@@ -18558,7 +18609,8 @@ static taud_shadow* taud_due(int slot) OP_REQUIRES(sim) {
 static int taud_fresh(CPUState* cpu, const tscache_t* SC, uint32_t hqTable, int sec_index, taud_bake* K) {
     const int slot = (int)(SC - s_tsc);
     const tgpu_slot_t* T = &s_tgpu[slot];
-    for (int a = 0; a < OPTC_ARENA_COUNT; a++) { K->buf[a].n = 0; K->marked[a] = 0; }
+    for (int a = 0; a < OPTC_ARENA_COUNT; a++) K->buf[a].n = 0;
+    for (int a = 0; a < TGPU_BUFS; a++) K->marked[a] = 0;
     K->faces = 0; K->pn = 0; K->tn = 0;
     s_taud_sink = K;
     s_ring_bake = T->bakeRing;
@@ -19135,13 +19187,51 @@ static uint32_t tgpu_bake_gen(int slot) { return s_tpv_sink ? 0u : ((uint32_t)s_
 
 static _Thread_local uint32_t* s_tgpu_dry;   /* bound census dry bake: per-arena tally, else NULL */
 
+/** @brief Appends one vertex buffer to another.
+ * @param buf The sector's bake buffers (TGPU_BUFS).
+ * @param to The buffer that grows; neither buffer holds twin records.
+ * @param from The buffer appended.
+ * @return 0, or -1 when the reallocation fails. */
+static int tgpu_run_append(tgpu_buf* buf, int to, int from) {
+    tgpu_buf *P = &buf[to], *T = &buf[from];
+    const int n = P->n + T->n;
+    if (n > P->cap) {
+        rhi_terrain_vertex* v = (rhi_terrain_vertex*)realloc(P->v, sizeof *v * (size_t)n);
+        if (!v) return -1;
+        P->v = v; P->cap = n;
+    }
+    if (T->n > 0) memcpy(P->v + P->n, T->v, sizeof *T->v * (size_t)T->n);
+    P->n = n;
+    taud_run_append(to, from);
+    return 0;
+}
+
+/** @brief Puts the plain opaque arena's chunk together: its flat variants of faces with a finer one, its other triangles, its finer variants.
+ *
+ * Each run keeps its bake order. The cache leaves out of a draw the run at
+ * either end that the vertex stage would drop whole
+ * (native_terrain_cache.c tc_run_dead). The order decides a fragment only
+ * between two overlapping faces of one plane, at equal key and depth; two
+ * such faces draw in bake order unless one draws its finer variant and the
+ * other its flat one, across the near distance.
+ * @param buf The sector's bake buffers (TGPU_BUFS).
+ * @return 0, or -1 when a reallocation fails. */
+static int tgpu_join_runs(tgpu_buf* buf) {
+    const int flat = TGPU_BUF_FLAT, rest = OPTC_ARENA_OPAQUE;
+    if (tgpu_run_append(buf, flat, rest) != 0 || tgpu_run_append(buf, flat, TGPU_BUF_FINE) != 0) return -1;
+    const tgpu_buf t = buf[rest]; buf[rest] = buf[flat]; buf[flat] = t;
+    taud_run_swap(rest, flat);
+    return 0;
+}
+
 /** @brief Hands a finished bake to its destination: the preview's sink on its thread, else the cache slot's chunks.
  * @param slot The decode slot.
  * @param sec_index The level sector index (the face dump's key).
  * @param SC The decoded sector.
- * @param buf The bake buffers, indexed by arena.
+ * @param buf The bake buffers (TGPU_BUFS); the plain opaque arena's runs are joined first.
  * @return 1 when the bake landed, else 0. */
 static int tgpu_bake_deliver(int slot, int sec_index, const tscache_t* SC, tgpu_buf* buf) {
+    if (tgpu_join_runs(buf) != 0) return 0;
     if (s_tgpu_dry) {   /* bound census: count, upload nothing */
         for (int a = 0; a < OPTC_ARENA_COUNT; a++) s_tgpu_dry[a] += (uint32_t)buf[a].n;
         return 1;
@@ -19188,7 +19278,7 @@ static int tgpu_build_sector(CPUState* cpu, int slot, const tscache_t* SC,
      * adds back the base of the current accumulator and the fractional
      * offset from the globals' per-tile table (flags16 carries the face's
      * tile id), so a scroll step re-bakes nothing. */
-    tgpu_buf buf[OPTC_ARENA_COUNT];
+    tgpu_buf buf[TGPU_BUFS];
     memset(buf, 0, sizeof(buf));
     int ok = 0;
     int fail = 1;                     /* claim code when !ok (1 = arena-full) */
@@ -19291,7 +19381,7 @@ done:
     s_prev_bake = 0;
     s_ring_face = 0;
     s_coltab_bake = 0;
-    for (int a = 0; a < OPTC_ARENA_COUNT; a++) {
+    for (int a = 0; a < TGPU_BUFS; a++) {
         free(buf[a].v); free(buf[a].pv); free(buf[a].cx); free(buf[a].rec);
     }
     return ok ? 0 : fail;

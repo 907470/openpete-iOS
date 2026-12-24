@@ -3,6 +3,7 @@
 #include "psx_unorm8.glsl"
 #include "psx_viewz.glsl"
 #include "psx_key_contest.glsl"
+#include "terrain_variant.glsl"
 
 /* Position-chain precision. The camera-space chain and every verdict on it
  * run in fp32 with no Float64 capability: a corner's world position is
@@ -291,20 +292,20 @@ layout(std140, set = 5, binding = 0) uniform TerrainGlobals {
 #define G_FOGS g.aux.w
 
 /* g.fog.y bits - keep in sync with openpete_terrain_cache.h OPTC_GF_* */
-#define GF_NEARHQ    1
+#define GF_NEARHQ    int(OPTV_GF_NEARHQ)
 #define GF_CLUTFOG   2
-#define GF_CULLHP    4
+#define GF_CULLHP    int(OPTV_GF_CULLHP)
 #define GF_HANDOFF   8
 #define GF_GAPFILL   16
 #define GF_NOLOD     32
 #define GF_CULLLP    64
 #define GF_KEYON     128
-#define GF_HQPIN     256
+#define GF_HQPIN     int(OPTV_GF_HQPIN)
 #define GF_LADNEAR   512
 #define GF_NBKEYS    1024
 #define GF_CELLS4    2048
 #define GF_TRI4      4096
-#define GF_TRI2      8192
+#define GF_TRI2      int(OPTV_GF_TRI2)
 #define GF_LPNEAROUT 16384
 #define GF_HQFOG     32768
 #define GF_HPRAW     65536
@@ -339,19 +340,19 @@ layout(std140, set = 6, binding = 0) uniform TerrainSectors {
 
 /* face_flags bits - keep in sync with rhi_terrain_vertex (rhi.h) */
 #define FF_SLOT_MASK  0x1FFu
-#define FF_TIER_LP    (1u << 9)
+#define FF_TIER_LP    OPTV_FF_TIER_LP
 #define FF_FOGBIAS    (1u << 10)
 #define FF_GAPFILL    (1u << 11)
 #define FF_BORROWED   (1u << 11)   /* HP: borrowed from the HP source level
                                     * (bit 11 is FF_GAPFILL on LP faces) */
 #define FF_DSIDE      (1u << 12)
 #define FF_FLIP       (1u << 13)
-#define FF_QUAD       (1u << 14)
+#define FF_QUAD       OPTV_FF_QUAD
 #define FF_W3_40      (1u << 15)
 #define FF_W3_80      (1u << 16)
 #define FF_LPUNCOVX   (1u << 16)   /* LP: off the HP mesh and the borrowed HP
                                     * faces (bit 16 is FF_W3_80 on HP faces) */
-#define FF_HQELIG     (1u << 17)
+#define FF_HQELIG     OPTV_FF_HQELIG
 #define FF_LPRIDE     (1u << 17)   /* LP: uncovX and no stand-in for the scene's
                                     * HP surface, drawn by the uncov-only ride
                                     * (bit 17 is FF_HQELIG on HP faces) */
@@ -362,7 +363,7 @@ layout(std140, set = 6, binding = 0) uniform TerrainSectors {
                                     * key-only records (OPTC_ARENA_KN / KA) */
 #define FF_LPKEY      (1u << 22)   /* HP: a borrowed face standing in for an
                                     * uncov LP face; keys with the LP base term */
-#define FF_WATER      (1u << 23)   /* HP: a semi-transparent face of a sector
+#define FF_WATER      OPTV_FF_WATER   /* HP: a semi-transparent face of a sector
                                     * the game draws in its second walk
                                     * (terrain.c tn_face_water) */
 /* admit (LP): bits 19-23; otbias: bits 24-28 */
@@ -978,9 +979,10 @@ float nsat(float v, bool unr_ovf) {
  * saturated, or the UNR divide overflow (m3 < H_canon / 8). */
 bool gte_flag(float mz, vec2 p) {
     if (mz <= 0.0) return true;
-    if (mz >= 384.0) return false;
-    if (p.x < -1024.0 || p.x > 1023.0 || p.y < -1024.0 || p.y > 1023.0) return true;
-    return mz < PDIV(G_HCAN, 8.0);
+    if (mz >= OPTV_FLAG_VZ) return false;
+    if (p.x < OPTV_SCREEN_LO || p.x > OPTV_SCREEN_HI ||
+        p.y < OPTV_SCREEN_LO || p.y > OPTV_SCREEN_HI) return true;
+    return mz < PDIV(G_HCAN, OPTV_FLAG_HDIV);
 }
 
 /* ngte_dpcs_ch mirror (GTE-exact DPCS fog, one channel; pure int math). */
@@ -1067,7 +1069,7 @@ bool near_canonical(float z0, float z1, float z2, float z3, uint w3_40, uint w3_
     precise float sum = sz0 + sz1 + sz2 + sz3;
     if (sum <= 0.0) return false;                 /* fully behind camera */
     if (w3_80 != 0u) return false;                  /* hard-excluded from HQ */
-    if (sum >= 8192.0) return false;              /* not foreground (0x2000) */
+    if (sum >= OPTV_NEAR_SUM) return false;       /* not foreground (0x2000) */
     float mn = min(min(sz0, sz1), min(sz2, sz3));
     if (mn < 320.0) return true;                  /* a corner SZ3 < 0x140 */
     return w3_40 == 0u;
@@ -2754,7 +2756,7 @@ void main()
     bool near = false;
     if (!lp && !fillPass && waterFar == waterHQ && !blendFar && (gf & GF_NEARHQ) != 0 && quad
         && (waterHQ || (straddle ? front3d : (front || front2))) && (ff & FF_HQELIG) != 0u) {
-        if ((gf & GF_HQPIN) != 0) {
+        if (OPTV_PINNED(uint(gf), false)) {
             /* --no-lod: HQ pinned ON for every eligible face at every
              * distance; only the behind-camera guard and the w3&0x80
              * exclusion remain (the latter is folded into FF_HQELIG at pack
@@ -2773,7 +2775,9 @@ void main()
      * tface_cells_pin, baked per face) the tier-4 distance
      * terms drop and the flag term stays: a near face with w3 & 0x40 clear
      * takes the cells (the walk's face_near_tier4 pinned branch; w3 & 0x80
-     * is folded into FF_HQELIG). */
+     * is folded into FF_HQELIG). The CPU leaves out of the draw spans the
+     * runs of vertices this kill and the NCLIP cull below drop whole
+     * (terrain_variant.glsl; native_terrain_cache.c tc_run_dead). */
     bool pin = (gf & GF_HQPIN) != 0 && (ff & FF_PINCELLS) != 0u;
     bool t4 = near && (gf & GF_CELLS4) != 0 && (ff & FF_CELLOK) != 0u &&
               (pin ? (ff & FF_W3_40) == 0u
@@ -2792,7 +2796,7 @@ void main()
               && (pin ? ((ff & FF_W3_40) == 0u && trifront)
                       : nc4_tier4(m0.z, m1.z, m2.z, m2.z, ff & FF_W3_40, ff & FF_W3_80));
     bool t2tri = trinear && !t4tri && (gf & GF_TRI2) != 0
-              && ((gf & GF_HQPIN) != 0 ? trifront
+              && (OPTV_PINNED(uint(gf), true) ? trifront
                                        : near_canonical(m0.z, m1.z, m2.z, m2.z,
                                                         ff & FF_W3_40, ff & FF_W3_80));
     /* Extended LOD (GF_HPRAW, terrain.c s_hp_raw): an HP face draws its

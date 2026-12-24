@@ -1300,8 +1300,8 @@ void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
 /** @brief Record the shared-vertex position readback of the selected retained terrain state into its own target, under OPENPETE_TERRAIN_READBACK.
  *
  * Diagnostic; the variable is read with getenv at the first call and
- * latched, and is unregistered. With it set and not "0", every arena buffer's drawn
- * spans of the WORLD pass are drawn twice as points with the
+ * latched, and is unregistered. With it set and not "0", every arena buffer's
+ * high-water range is drawn twice as points with the
  * TERRAIN_READBACK stage of their family (the shipped stage's, or the
  * per-sector control's under OPENPETE_TERRAIN_SECDELTA) into an RGBA32_UINT target:
  * element e of a buffer whose base is b owns pixels 2(b + e) (the bits of
@@ -1322,7 +1322,10 @@ int  openpete_tercache_readback_record(const openpete_tercache_clip *clip,
                                        struct rhi_texture *vram);
 /** @brief Write the last recorded shared-vertex readback to a file and disarm it.
  *
- * Waits the device idle and reads the target back. The file holds the
+ * Waits the device idle and reads the target back. Except under the store
+ * check, one stderr line gives the vertices the WORLD pass's draw spans
+ * leave out (unlisted) and those of them the stage drew (unlisted_drawn, 0
+ * unless a span rule is wrong). The file holds the
  * magic "TCRB", the words version (1), target width, target height, entry
  * count and stage row (1 the shipped stage, 2 the per-sector control, 3 the
  * fetch-before-test control), one entry of

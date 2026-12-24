@@ -25,6 +25,15 @@
 # each the pairs drawn by two different sectors (xsec); `same` compares a
 # leg's two captures.
 #
+# The readback draws every arena buffer's whole range, so each capture also
+# counts the vertices the state's draw spans leave out and those of them the
+# stage drew (`[tc-readback] spans= unlisted= unlisted_drawn= runs_dead=`):
+# the span rules (native_terrain_cache.c tc_chunk_selected,
+# tc_chunk_class_drawn, tc_run_dead) restate the stage's kills on the CPU,
+# and an f32 leg must read unlisted_drawn=0. The ctl arm also sets
+# OPENPETE_TERRAIN_SPAN_FAULT=1, which takes every chunk's variant runs as
+# dead, the drawn one too: its unlisted_drawn must be nonzero at each tier.
+#
 # --jitter=J sets OPENPETE_TERRAIN_CAM_JITTER=J (world/16 units) on every
 # leg: a freecam camera is integral, and with an integral camera both
 # combines are exact, so the control cannot engage without a fraction. The
@@ -68,10 +77,13 @@
 # The per-pair lines give the poses that compared the pair and those whose
 # control mismatched on it.
 #
-# Exit 0 PASS: every f32 pair agrees, every leg's two captures agree, and
-# every pair is engaged or carved out. 1 FAIL: an f32 mismatch, a
-# nondeterministic leg, or a missing capture. 2 VACUOUS: no row, or a pair
-# blind or unseen without a carve-out. 64 SKIP (no binary, disc or numpy).
+# Exit 0 PASS: every f32 pair agrees, every leg's two captures agree, every
+# pair is engaged or carved out, and no f32 leg drew a vertex outside its
+# spans. 1 FAIL: an f32 mismatch, a vertex drawn outside the spans, a
+# nondeterministic leg, or a missing capture. 2 VACUOUS: no row, a pair
+# blind or unseen without a carve-out, or a tier whose span count cannot fail
+# (no variant run left out on its f32 legs, or a fault its ctl legs did not
+# count). 64 SKIP (no binary, disc or numpy).
 set -u
 
 # Unattended launcher: every run this script starts is silenced.
@@ -126,7 +138,8 @@ leg() {  # tag level pose start lod control(0|1)
     pg_skip_args "$level"
     rm -f "${OUT:?}/$tag.png" "${OUT:?}/$tag-vk.png" "${OUT:?}/$tag-readback.bin"
     local -a env=(OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TERRAIN_READBACK=1
-                  "OPENPETE_TERRAIN_SECDELTA=$prec" "OPENPETE_TERRAIN_CAM_JITTER=$JITTER")
+                  "OPENPETE_TERRAIN_SECDELTA=$prec" "OPENPETE_TERRAIN_SPAN_FAULT=$prec"
+                  "OPENPETE_TERRAIN_CAM_JITTER=$JITTER")
     local -a args=(--no-card --mute 1 --vibration 0 --mods "" --renderer vk --lod "$lod" --aspect 4:3
         --vertex-precision subpixel --texture-mapping perspective
         "${PG_SKIP_ARGS[@]}" --freecam-pose "$pose"
@@ -148,6 +161,13 @@ leg() {  # tag level pose start lod control(0|1)
     PG_CAPTURE_ENV=("${env[@]}")
     PG_CAPTURE_TIMEOUT=900
     pg_capture "$OUT/$tag.log" "$OUT/$tag-readback.bin" -- "${args[@]}"
+}
+
+# span_field TAG NAME: the NAME= count of a leg's span line, 0 when absent.
+span_field() {
+    local v
+    v="$(sed -n "s/^\[tc-readback\] spans=.* $2=\([0-9]*\).*/\1/p" "$OUT/$1.log" | tail -1)"
+    echo "${v:-0}"
 }
 
 # The manifest is read into arrays before any run: a child that inherits the
@@ -179,6 +199,8 @@ for c in ${CARVE//,/ }; do CARVES+=(--carve "$c=named by --carve-out"); done
 for i in "${!CARVE_PAIRS[@]}"; do CARVES+=(--carve "${CARVE_PAIRS[$i]}=${CARVE_WHY[$i]}"); done
 LEGS=()
 missing=0 nondet=0 rows=0
+SPAN_OUT=0 SPAN_DRAWN=0
+declare -A SPAN_DEAD=() SPAN_CTL=()
 for i in "${!SLUGS[@]}"; do
     for lod in $LODS; do
         rows=$((rows + 1))
@@ -193,6 +215,14 @@ for i in "${!SLUGS[@]}"; do
             if [[ $ok == 0 ]]; then
                 echo "[readback] row=${SLUGS[$i]} lod=$lod arm=$arm NO-CAPTURE"
                 missing=$((missing + 1)); continue
+            fi
+            drawn="$(span_field "${base}__r1" unlisted_drawn)"
+            if [[ $arm == f32 ]]; then
+                SPAN_OUT=$((SPAN_OUT + $(span_field "${base}__r1" unlisted)))
+                SPAN_DRAWN=$((SPAN_DRAWN + drawn))
+                SPAN_DEAD[$lod]=$((${SPAN_DEAD[$lod]:-0} + $(span_field "${base}__r1" runs_dead)))
+            else
+                SPAN_CTL[$lod]=$((${SPAN_CTL[$lod]:-0} + drawn))
             fi
             same="$(python3 "$TOOL" same "$OUT/${base}__r1-readback.bin" "$OUT/${base}__r2-readback.bin")"
             [[ "$same" == same=1* ]] || nondet=$((nondet + 1))
@@ -212,9 +242,15 @@ grade="$(python3 "$TOOL" grade --game "$PG_GAME" "${CARVES[@]}" "${LEGS[@]}")"
 grc=$?
 echo "$grade"
 verdict=PASS rc=0
-if [[ $grc -eq 1 || $nondet -ne 0 || $missing -ne 0 ]]; then
+span_vacuous=0
+for lod in $LODS; do
+    echo "[readback] spans: lod=$lod runs_dead=${SPAN_DEAD[$lod]:-0} control_drawn=${SPAN_CTL[$lod]:-0}"
+    (( ${SPAN_DEAD[$lod]:-0} && ${SPAN_CTL[$lod]:-0} )) || span_vacuous=1
+done
+echo "[readback] spans: unlisted=$SPAN_OUT unlisted_drawn=$SPAN_DRAWN"
+if [[ $grc -eq 1 || $nondet -ne 0 || $missing -ne 0 || $SPAN_DRAWN -ne 0 ]]; then
     verdict=FAIL rc=1
-elif [[ $grc -ne 0 ]]; then
+elif [[ $grc -ne 0 || $span_vacuous -ne 0 ]]; then
     verdict=VACUOUS rc=2
 fi
 summary="$(tail -n 1 <<<"$grade")"

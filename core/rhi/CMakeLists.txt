@@ -41,6 +41,7 @@ set(RHI_SHADER_INCLUDES ${RHI_SHADER_SRC_DIR}/psx_clut.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_shade.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_cover.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_cover_census.glsl
+                        ${RHI_SHADER_SRC_DIR}/terrain_variant.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_filter.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_filter_scene.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_scene_census.glsl
