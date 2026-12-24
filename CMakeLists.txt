@@ -2011,6 +2011,16 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             TIMEOUT 900
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        # The attract loop across the load that ends a demo: the readers of
+        # the animation registry and of the last walk's sector table.
+        add_test(NAME heavy_fog_scan_attract_${_hfs_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_heavy_fog_scan.sh
+                         --game ${_hfs_game} --leg attract --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(heavy_fog_scan_attract_${_hfs_game} PROPERTIES
+            LABELS "presentation;terrain"
+            TIMEOUT 900
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
     # Runahead prediction contract. Per row of

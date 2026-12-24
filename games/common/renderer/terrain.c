@@ -399,6 +399,24 @@ static const uint8_t* tn_sector_rec(uint32_t sec, uint32_t* len_out) {
  * @return 1 for an imported sector. */
 static int tsv_is_virtual(uint32_t s) { return s >= TSRC_TERR_BASE && s < TSRC_TEX_BASE; }
 
+/** @brief Resolves entry i of a sector table as a host pointer to the record it names.
+ *
+ * The table is a guest one, or the walk's extended table at TSV_TABLE_BASE.
+ * A guest table is any address and its entries any words once a level load
+ * has overwritten them (tn_sector_rec), so a table kept from an earlier walk
+ * resolves only the entries that still name a record.
+ * @param cpu The guest CPU state, read only.
+ * @param table The table's address.
+ * @param i The entry index.
+ * @return The record's bytes, at least its 7-word header, or NULL when the
+ *         entry lies outside main RAM or names no record. */
+static const uint8_t* tn_table_rec(CPUState* cpu, uint32_t table, uint32_t i) {
+    const uint32_t ea = table + i * 4u;
+    if (ea < TSV_TABLE_BASE && !tn_ram_span(ea, 4u)) return NULL;
+    const uint32_t s = rd(cpu, ea);
+    return tsv_is_virtual(s) ? (const uint8_t*)tn_host_span(s, 0x1Cu) : tn_sector_rec(s, NULL);
+}
+
 /** @brief Prints a stderr census of the game's terrain state: header counts, a few sectors, sample prims.
  *
  * Prints the VBL, sector, occlusion-group and texture counts, the LQ and HQ
@@ -5510,6 +5528,37 @@ static void tsc_tags_current(tscache_t* C, int reason) {
  * A count ceiling of 1024 rejects a header read while the level data is being
  * swapped, when the pointer can be anything. */
 #define ENV_ANIM_COUNT_MAX 1024u
+
+/** @brief Reads a {count, descriptor-pointer array} pair of the animation registry.
+ *
+ * The game leaves a pair as the last level set it, so between levels (a
+ * load, the title screen after a demo) the array can lie in memory the game
+ * has since reused. An array that leaves main RAM is no list; its entries
+ * are validated one by one (tn_desc_at).
+ * @param cpu The guest CPU state, read only.
+ * @param reg The pair's address, or 0 when the layout locates none.
+ * @param cnt Receives the entry count.
+ * @param arr Receives the array's address.
+ * @return 1 when the pair names a list of 1..ENV_ANIM_COUNT_MAX entries, else 0. */
+static int tn_desc_list(CPUState* cpu, uint32_t reg, uint32_t* cnt, uint32_t* arr) {
+    if (!reg) return 0;
+    *cnt = rd(cpu, reg);
+    *arr = rd(cpu, reg + 4u);
+    return *cnt != 0 && *cnt <= ENV_ANIM_COUNT_MAX && tn_ram_span(*arr, *cnt * 4u) != NULL;
+}
+
+/** @brief Returns entry k of a registry descriptor array, or 0 when it names no descriptor.
+ *
+ * A descriptor is a word-aligned address whose two leading words, the ones
+ * every descriptor kind has, lie in main RAM.
+ * @param cpu The guest CPU state, read only.
+ * @param arr The array's address (tn_desc_list).
+ * @param k The entry index.
+ * @return The descriptor's guest address, or 0. */
+static uint32_t tn_desc_at(CPUState* cpu, uint32_t arr, uint32_t k) {
+    const uint32_t desc = rd(cpu, arr + k * 4u);
+    return tn_ram_span(desc, 8u) ? desc : 0u;
+}
 typedef struct {
     CPUState* cpu;
     uint32_t  sectorCnt;
@@ -5548,9 +5597,9 @@ static void env_anim_iter_init(env_anim_iter_t* it, CPUState* cpu, uint32_t sect
 /** @brief Opens the next located, non-empty one of the four {count, pointer} descriptor pairs the game walks.
  *
  * The four are LP and HP geometry, then LP and HP colour; the first two open
- * as ENV_ANIM_KIND_VERT, the last two as ENV_ANIM_KIND_COLOUR. A pair with
- * no layout offset, a null pointer, a zero count or a count above
- * ENV_ANIM_COUNT_MAX is skipped. The opened list carries no walker model.
+ * as ENV_ANIM_KIND_VERT, the last two as ENV_ANIM_KIND_COLOUR. A pair that
+ * names no list (tn_desc_list) is skipped. The opened list carries no walker
+ * model.
  * @param it The iterator.
  * @return 1 when a list is open, 0 when the four pairs are spent. */
 static int env_anim_lists_open(env_anim_iter_t* it) {
@@ -5558,10 +5607,8 @@ static int env_anim_lists_open(env_anim_iter_t* it) {
                               game_layout.env_anim.lp_col,  game_layout.env_anim.hp_col };
     while (it->dl < 4) {
         int l = it->dl++;
-        if (!off[l]) continue;                       /* list not located */
-        uint32_t cnt  = rd(it->cpu, off[l]);
-        uint32_t base = rd(it->cpu, off[l] + 4);
-        if (!base || cnt == 0 || cnt > ENV_ANIM_COUNT_MAX) continue;
+        uint32_t cnt, base;
+        if (!tn_desc_list(it->cpu, off[l], &cnt, &base)) continue;
         it->cnt = cnt; it->base = base; it->k = 0;
         it->kind = l < 2 ? ENV_ANIM_KIND_VERT : ENV_ANIM_KIND_COLOUR;
         it->skip_top = 0;
@@ -5578,22 +5625,24 @@ static int env_anim_lists_open(env_anim_iter_t* it) {
  * ENV_ANIM_LISTS delegates to env_anim_lists_open over its four pairs.
  * ENV_ANIM_ARENA opens the next used sub-list row of the block (indirect rows
  * read their list offset from the header word) whose count is
- * 1..ENV_ANIM_COUNT_MAX, then the four keyframe descriptor pairs; an
- * unresolved block (outside KSEG0) opens no sub-list.
+ * 1..ENV_ANIM_COUNT_MAX, then the four keyframe descriptor pairs; a header,
+ * count or entry array outside main RAM opens no sub-list.
  * @param it The iterator.
  * @return 1 when a list is open, 0 when the registry is exhausted. */
 static int env_anim_iter_open(env_anim_iter_t* it) {
     CPUState* cpu = it->cpu;
     if (game_layout.env_anim.form == ENV_ANIM_LISTS) return env_anim_lists_open(it);
     if (game_layout.env_anim.form != ENV_ANIM_ARENA) return 0;
-    while (it->blk >= 0x80000000u && it->list < ENV_ANIM_SUBLISTS) {
+    while (it->blk && it->list < ENV_ANIM_SUBLISTS) {
         const env_anim_sublist_t* S = &game_layout.env_anim.sub[it->list];
         it->list++;
         if (!S->entry_off) continue;                 /* unused row */
         uint32_t hdr = it->blk + S->hdr_off;
+        if (!tn_ram_span(hdr, 4u)) continue;
         uint32_t lst = S->indirect ? it->blk + rd(cpu, hdr) : hdr;
+        if (!tn_ram_span(lst, 4u)) continue;
         uint32_t cnt = rd(cpu, lst);
-        if (cnt == 0 || cnt > ENV_ANIM_COUNT_MAX) continue;
+        if (cnt == 0 || cnt > ENV_ANIM_COUNT_MAX || !tn_ram_span(lst + S->entry_off, cnt * 4u)) continue;
         it->cnt = cnt; it->base = lst + S->entry_off; it->k = 0;
         it->kind = S->kind;
         it->skip_top = S->skip_top;
@@ -5608,8 +5657,8 @@ static int env_anim_iter_open(env_anim_iter_t* it) {
 /** @brief Decodes the sector index one entry of the iterator's open list names.
  *
  * A descriptor entry is a pointer, the sector in the u16 at +4 (the byte at
- * +4 for a geometry descriptor of a poly_sec_u8 game); a null pointer names
- * nothing. An ENV_ANIM_ARENA sub-list entry carries the sector in the low
+ * +4 for a geometry descriptor of a poly_sec_u8 game); a pointer that is null
+ * or leaves main RAM names nothing. An ENV_ANIM_ARENA sub-list entry carries the sector in the low
  * byte; a list that skips bit-31 entries names nothing with one, and, unless
  * `listed` is set, an entry whose liveness byte has bit 0 clear names
  * nothing.
@@ -5620,7 +5669,7 @@ static int env_anim_iter_open(env_anim_iter_t* it) {
 static int env_anim_entry_sector(const env_anim_iter_t* it, uint32_t w, uint32_t* idx) {
     CPUState* cpu = it->cpu;
     if (it->desc) {
-        if (!w) return 0;                            /* empty descriptor slot */
+        if (!tn_ram_span(w, 8u)) return 0;           /* empty slot, or no descriptor */
         *idx = (it->kind == ENV_ANIM_KIND_VERT && game_layout.env_anim.poly_sec_u8)
              ? cpu->read_byte(w + 4) : cpu->read_half(w + 4);
         return 1;
@@ -5741,19 +5790,17 @@ static int envm_mask_any4(const uint32_t m[8], uint32_t a, uint32_t b, uint32_t 
 
 /** @brief Marks the tile each descriptor of one {count, descriptor-pointer array} texture list names.
  *
- * A list with no layout address, a null array, or a count of 0 or above
- * ENV_ANIM_COUNT_MAX marks nothing; a null descriptor and a tile of 128 or
- * above are skipped.
+ * A pair that names no list (tn_desc_list) marks nothing; an entry that
+ * names no descriptor (tn_desc_at) and a tile of 128 or above are skipped.
  * @param cpu The guest CPU state, read only.
  * @param reg The list's count address, or 0.
  * @param half 1 when the tile is the u16 at desc+4, 0 when it is the word.
  * @param kind The ENVM_* bit to set. */
 static void tsc_envm_tiles(CPUState* cpu, uint32_t reg, int half, uint8_t kind) {
-    if (!reg) return;
-    uint32_t cnt = rd(cpu, reg), arr = rd(cpu, reg + 4u);
-    if (!arr || cnt == 0 || cnt > ENV_ANIM_COUNT_MAX) return;
+    uint32_t cnt, arr;
+    if (!tn_desc_list(cpu, reg, &cnt, &arr)) return;
     for (uint32_t k = 0; k < cnt; k++) {
-        uint32_t desc = rd(cpu, arr + k * 4u);
+        const uint32_t desc = tn_desc_at(cpu, arr, k);
         if (!desc) continue;
         uint32_t t = rd(cpu, desc + 4u);
         if (half) t &= 0xFFFFu;
@@ -5763,9 +5810,9 @@ static void tsc_envm_tiles(CPUState* cpu, uint32_t reg, int half, uint8_t kind) 
 
 /** @brief Marks what each descriptor of one registry geometry or colour list rewrites.
  *
- * A list with no layout address, a null array, or a count of 0 or above
- * ENV_ANIM_COUNT_MAX marks nothing; a null descriptor and a sector at or
- * past s_envm_cnt are skipped. A descriptor marks the words its keyframe
+ * A pair that names no list (tn_desc_list) marks nothing; an entry that
+ * names no descriptor (tn_desc_at) and a sector at or past s_envm_cnt are
+ * skipped. A descriptor marks the words its keyframe
  * pack writes, stride = u16 at +6 bytes per keyframe: a geometry
  * descriptor of a game whose walkers read the sector byte (poly_sec_u8)
  * from bank index byte +5, any other geometry or LP colour descriptor from
@@ -5778,12 +5825,11 @@ static void tsc_envm_tiles(CPUState* cpu, uint32_t reg, int half, uint8_t kind) 
  * @param hp 1 for an HP list, 0 for an LP list.
  * @param colour 1 for a colour list, 0 for a geometry list. */
 static void tsc_envm_registry(CPUState* cpu, uint32_t reg, int hp, int colour) {
-    if (!reg) return;
-    uint32_t cnt = rd(cpu, reg), arr = rd(cpu, reg + 4u);
-    if (!arr || cnt == 0 || cnt > ENV_ANIM_COUNT_MAX) return;
+    uint32_t cnt, arr;
+    if (!tn_desc_list(cpu, reg, &cnt, &arr)) return;
     const int u8 = !colour && game_layout.env_anim.poly_sec_u8;
     for (uint32_t k = 0; k < cnt; k++) {
-        uint32_t desc = rd(cpu, arr + k * 4u);
+        const uint32_t desc = tn_desc_at(cpu, arr, k);
         if (!desc) continue;
         uint32_t sec = u8 ? cpu->read_byte(desc + 4u) : cpu->read_half(desc + 4u);
         if (sec >= s_envm_cnt) continue;
@@ -5965,7 +6011,8 @@ static uint32_t tsc_kf_bank(CPUState* cpu, uint32_t s, int b, uint32_t* n) {
  * Bit 7 of the bank's pending byte set means the bank holds the latest
  * posted pose. A clear byte is the descriptor's index in the bank's
  * registry; a game without that registry, an index at or past the registry
- * count, a null entry and a descriptor that names another sector return 0.
+ * count, an entry that names no descriptor (tn_desc_at) and a descriptor
+ * that names another sector return 0.
  * A vertex descriptor of a poly_sec_u8 game names its sector in the byte at
  * +4, any other descriptor in the u16 there.
  * @param cpu The guest CPU state, read only.
@@ -5977,9 +6024,9 @@ static uint32_t tsc_kf_pending(CPUState* cpu, uint32_t s, int b) {
     if (!reg) return 0;
     const uint32_t p = cpu->read_byte(s + TSC_KF_PEND + (uint32_t)b);
     if (p & 0x80u) return 0;
-    const uint32_t cnt = rd(cpu, reg), arr = rd(cpu, reg + 4u);
-    if (!arr || p >= cnt || cnt > ENV_ANIM_COUNT_MAX) return 0;
-    const uint32_t desc = rd(cpu, arr + p * 4u);
+    uint32_t cnt, arr;
+    if (!tn_desc_list(cpu, reg, &cnt, &arr) || p >= cnt) return 0;
+    const uint32_t desc = tn_desc_at(cpu, arr, p);
     if (!desc) return 0;
     const int vert = b == TSC_KF_LPV || b == TSC_KF_HPV;
     const uint32_t sec = (vert && game_layout.env_anim.poly_sec_u8) ? cpu->read_byte(desc + 4u)
@@ -9130,11 +9177,11 @@ static uint32_t acen_kf_desc(CPUState* cpu, uint32_t s, uint32_t idx, int b) {
     const uint32_t reg = tsc_kf_registry(b);
     if (!reg) return 0;
     if (!(cpu->read_byte(s + TSC_KF_PEND + (uint32_t)b) & 0x80u)) return tsc_kf_pending(cpu, s, b);
-    const uint32_t cnt = rd(cpu, reg), arr = rd(cpu, reg + 4u);
-    if (!arr || cnt > ENV_ANIM_COUNT_MAX) return 0;
+    uint32_t cnt, arr;
+    if (!tn_desc_list(cpu, reg, &cnt, &arr)) return 0;
     const int u8 = (b == TSC_KF_LPV || b == TSC_KF_HPV) && game_layout.env_anim.poly_sec_u8;
     for (uint32_t k = 0; k < cnt; k++) {
-        const uint32_t d = rd(cpu, arr + k * 4u);
+        const uint32_t d = tn_desc_at(cpu, arr, k);
         if (d && (u8 ? cpu->read_byte(d + 4u) : cpu->read_half(d + 4u)) == idx) return d;
     }
     return 0;
@@ -9474,9 +9521,8 @@ static int tsc_scroll_desc(CPUState* cpu, uint32_t desc, int pair,
 /** @brief Publishes the tile state of every UV-scroll descriptor for this build.
  *
  * Clears the previous build's s_tanim_* and s_tscroll_* state. When the
- * layout locates env_anim.scroll, reads its count and list base (a base of
- * 0, or a count of 0 or above 1024, publishes nothing) and calls
- * tsc_scroll_desc on each nonzero descriptor. The sweep toward the previous
+ * layout's env_anim.scroll pair names a list (tn_desc_list), calls
+ * tsc_scroll_desc on each entry that names a descriptor (tn_desc_at). The sweep toward the previous
  * accumulator is enabled on a sub-tick build with s_tanim_en and a positive
  * present clock. Prints a [tanim-scan] line under OPENPETE_TERRAIN_TANIMDBG.
  * @param cpu The guest CPU state. */
@@ -9489,17 +9535,15 @@ static void tsc_scroll_refresh(CPUState* cpu) {
     memset(s_tscroll_tile, 0, sizeof(s_tscroll_tile));
     int dbg_desc = 0, dbg_paired = 0;
     {
-    if (!game_layout.env_anim.scroll) goto scan;     /* no scroll list located */
-    uint32_t cnt  = rd(cpu, game_layout.env_anim.scroll);
-    uint32_t base = rd(cpu, game_layout.env_anim.scroll + 4);
-    if (!base || cnt == 0 || cnt > 1024) goto scan;
+    uint32_t cnt, base;
+    if (!tn_desc_list(cpu, game_layout.env_anim.scroll, &cnt, &base)) goto scan;
     /* The fractional position is published on every build; only the sweep
      * toward the previous accumulator needs a bracketed sub-tick present. */
     int pair = (s_vanim_sub && s_tanim_en);
     op_time_t now = pair ? openpete_interp_present_now() : 0;
     if (pair && now <= 0) pair = 0;
     for (uint32_t k = 0; k < cnt; k++) {
-        uint32_t desc = rd(cpu, base + k * 4);
+        const uint32_t desc = tn_desc_at(cpu, base, k);
         if (!desc) continue;
         dbg_desc++;
         dbg_paired += tsc_scroll_desc(cpu, desc, pair, now, s_tdbg);
@@ -10103,8 +10147,8 @@ static void sf_second_walk_set(CPUState* cpu, uint32_t table, uint32_t n, uint8_
     memset(out, 0, 256);
     if (!game_layout.terrain.second_pass_flag || !table) return;
     for (uint32_t i = 0; i < n && i < 256u; i++) {
-        const uint32_t sp = rd(cpu, table + i * 4u);
-        out[i] = sp && thdr_second_walk(thdr_flags(rd(cpu, sp + 4u))) ? 0xFFu : 0u;
+        const uint8_t* rec = tn_table_rec(cpu, table, i);
+        out[i] = rec && thdr_second_walk(thdr_flags(rd_host(rec, 0x1Cu, 4u))) ? 0xFFu : 0u;
     }
 }
 
@@ -10279,7 +10323,9 @@ int terrain_sector_pvs_shown(uint32_t i) OP_REQUIRES(sim) {
  *
  * The sphere is the sector header's centre (words 0 and 1, sixteenths of a
  * world unit) and radius (thdr_radius) read from the sector table
- * s_sf_sector_ptr; a null table entry contains nothing.
+ * s_sf_sector_ptr. That table is the last walk's: on the ticks between a
+ * level load's overwrite of it and the next walk an entry can be any word,
+ * and one that names no record (tn_table_rec) contains nothing.
  * @param cpu The guest CPU state, read only.
  * @param i The sector index, below s_sf_sector_n.
  * @param x The point, world X.
@@ -10287,9 +10333,9 @@ int terrain_sector_pvs_shown(uint32_t i) OP_REQUIRES(sim) {
  * @param z The point, world Z.
  * @return 1 inside, 0 outside or no sector. */
 static int sf_sphere_holds(CPUState* cpu, uint32_t i, int32_t x, int32_t y, int32_t z) OP_REQUIRES(sim) {
-    const uint32_t sp = rd(cpu, s_sf_sector_ptr + i * 4u);
-    if (!sp) return 0;
-    const uint32_t w0 = rd(cpu, sp), w1 = rd(cpu, sp + 4u);
+    const uint8_t* rec = tn_table_rec(cpu, s_sf_sector_ptr, i);
+    if (!rec) return 0;
+    const uint32_t w0 = rd_host(rec, 0x1Cu, 0u), w1 = rd_host(rec, 0x1Cu, 4u);
     const double cx = 16.0 * thdr_s16(w0 >> 16) - x, cy = 16.0 * thdr_s16(w0) - y,
                  cz = 16.0 * thdr_s16(w1 >> 16) - z, r = 16.0 * thdr_radius(w1);
     return cx * cx + cy * cy + cz * cz <= r * r;
