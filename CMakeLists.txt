@@ -1382,6 +1382,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME build_lock_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/tests/test_build_lock.py)
     set_tests_properties(build_lock_selftest PROPERTIES LABELS "fence")
+    # A Windows launch WSL refuses (scripts/lib/wslenv.sh win_launch): the logs
+    # that read as one, the bounded tries, and check_record_minimize.sh end to
+    # end over shell stand-ins, whose NOT STARTED is neither FAIL nor PASS.
+    add_test(NAME win_launch_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/tests/test_win_launch.py)
+    set_tests_properties(win_launch_selftest PROPERTIES LABELS "fence")
     # The regen guard: regen-recomp.sh and regen-manifest.sh refuse in a
     # worktree whose outputs link the main checkout, and on the main checkout
     # while a linking worktree builds or runs a fleet run (--busy-ok

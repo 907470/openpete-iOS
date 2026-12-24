@@ -219,20 +219,17 @@ while IFS='|' read -r name pose start _; do
     STARTS+=("${START:-${start:-$PG_FREECAM_START}}")
 done < "$MAN"
 
-# A leg whose run ends without its capture is retried once when the launch
-# itself failed: the WSL interop accept timeout that stops a Windows exe
-# before it starts (UtilAcceptVsock ... accept4 failed), or a process that
+# A launch WSL refuses is tried again by win_launch (scripts/lib/wslenv.sh). A
+# leg whose run ends without its capture is retried once when the process
 # exited without writing a log line. A leg still without its capture is
 # LEG-FAILED, with the run's exit status and the log's last line; the
 # compare step counts it as failed, never as a difference.
-leg_log_unlaunched() {  # log
-    [[ ! -s "$1" ]] || grep -qE 'UtilAcceptVsock|accept4 failed' "$1"
-}
 run_line() {
     local tag i lod prec lto fid kind rc=0 retry=""
     IFS='|' read -r tag i lod prec lto fid kind <<<"$1"
-    leg "$tag" "${LEVELS[$i]}" "${POSES[$i]}" "${STARTS[$i]}" "$lod" "$prec" "$lto" "$fid" "$kind" || rc=$?
-    if [[ $rc -ne 0 ]] && leg_log_unlaunched "$OUT/$tag.log"; then
+    win_launch "$OUT/$tag.log" \
+        leg "$tag" "${LEVELS[$i]}" "${POSES[$i]}" "${STARTS[$i]}" "$lod" "$prec" "$lto" "$fid" "$kind" || rc=$?
+    if [[ $rc -ne 0 && ! -s "$OUT/$tag.log" ]]; then
         echo "[hole-census] leg=$tag RETRY rc=$rc (launch failed: $(leg_last_line "$OUT/$tag.log"))"
         retry=" retried=1"; rc=0
         leg "$tag" "${LEVELS[$i]}" "${POSES[$i]}" "${STARTS[$i]}" "$lod" "$prec" "$lto" "$fid" "$kind" || rc=$?
