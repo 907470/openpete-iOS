@@ -345,3 +345,6 @@ magic_crafters@shadow-below | pos=(101711, 112297, 29307) yaw=-916 pitch=-35
 # Texture filter on, a wide view: distant ground tiles under minification, their
 # borders and the water. Without the filter this view is misty_bog@tcforce.
 misty_bog@bilinear | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | | --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
+# The same view with the ground drawn by the CPU walk, as on a software renderer and with the terrain cache off:
+# there the filter stops at a tile's edge, where the retained ground reads the tile beside it.
+misty_bog@bilinear-walk | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | | --texture-filter bilinear --terrain-cache 0

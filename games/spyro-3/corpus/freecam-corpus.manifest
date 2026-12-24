@@ -280,3 +280,6 @@ enchanted_towers@byrd-star | pos=(148704, 82793, 19364) yaw=1616 pitch=96
 # forced on: animated water whose tiles meet along borders the filter reads
 # across.
 sunrise_spring@bilinear | pos=(45559, 29220, 16378) yaw=1474 pitch=379 | | --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
+# The ground drawn by the CPU walk, which filters each tile inside its own edges, past a portal whose inner rim is
+# terrain.
+sunrise_spring@bilinear-walk | pos=(25844, 47069, 20665) yaw=729 pitch=123 | | --texture-filter bilinear --terrain-cache 0
