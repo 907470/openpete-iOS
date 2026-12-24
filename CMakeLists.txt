@@ -2073,18 +2073,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
-    # Vulkan validation errors, two legs per game: the boot-to-level path, and
+    # Vulkan validation errors, three legs per game: the boot-to-level path,
     # the same with the retained terrain cache forced on, whose pipelines the
-    # software rasteriser otherwise never creates. One headless run each under
+    # software rasteriser otherwise never creates, and that with the texture
+    # filter on, whose programs are others. One headless run each under
     # --renderer vk with VK_LAYER_KHRONOS_validation loaded, from
     # boot through --skip-to-level to a native screenshot, asserting zero
     # error-severity messages. API misuse the driver tolerates changes no
     # pixel and no gameplay byte, so neither the presentation golden nor the
     # oracle can see it. Skips when the binary or the disc is missing, and the
-    # cache leg also when the layer predates pipeline libraries
+    # cache and filter legs also when the layer predates pipeline libraries
     # (scripts/setup_vk_validation.sh installs one that does not); fails as
-    # vacuous when the layer did not load, the render path drew nothing or the
-    # cache baked nothing.
+    # vacuous when the layer did not load, the render path drew nothing, the
+    # cache baked nothing or no filtered pipeline was created.
     foreach(_vkval_game spyro-1 spyro-2 spyro-3)
         add_test(NAME vk_validation_${_vkval_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
@@ -2092,7 +2093,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         add_test(NAME vk_validation_cache_${_vkval_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
                          --game ${_vkval_game} --leg=cache --build-dir=${CMAKE_BINARY_DIR})
+        add_test(NAME vk_validation_filter_${_vkval_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
+                         --game ${_vkval_game} --leg=filter --build-dir=${CMAKE_BINARY_DIR})
         set_tests_properties(vk_validation_${_vkval_game} vk_validation_cache_${_vkval_game}
+                             vk_validation_filter_${_vkval_game}
             PROPERTIES
             LABELS "presentation;validation"
             TIMEOUT 900
