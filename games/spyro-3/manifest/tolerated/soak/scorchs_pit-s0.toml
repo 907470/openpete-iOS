@@ -1,0 +1,43 @@
+# Every record at which openpete differs from this golden, with the values of
+# both sides. Written by `python3 tools/oracle_tolerated.py rewrite LOG FILE`
+# from a complete run and reviewed as a change; no value is edited by hand.
+# docs/src/developer/psx-oracle.md, "Tolerated differences".
+
+[measured]
+golden = "11836aad712f97e559ba4d59553ff1f77c0d6f065aad850fd623df99035da1d7"
+records = 2777
+build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
+
+[causes]
+after-voice-start = "Follows a sound that ended a record earlier: the next sound takes the slot it freed, and the game walks the slots in order, so its distances come in another order or for another sound. With the voice start of before no row of this list differs. Which commands differ was looked at on the demo (Spyro 2, records 8790 to 8794), not for each row here."
+voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier, and the game reads its end a record earlier: one distance of func_8004EDE8 (two SQR at 0x8004EE6C) is missing. With the voice start of before no row of this list differs."
+voice-start-calls = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier. The game then makes a voice's libspu calls and their register accesses for another voice or in another record, or not at all. With the voice start of before every call is made."
+voice-table = "The game's table of its sounding voices. It differs from the record on in which a sound ended earlier or later than on the reference, until its slot, and the slot the next sound took instead, are used again."
+
+[gte]
+after-voice-start = [
+    "1918 6959/8d71a5ffe58c3de7/ffffffffff7fff77 6959/f04551f7f6de7b93/ffffffffff7fff77",
+    "1919 6722/08a446d71ab1b5bb/ffffffffff7fff77 6722/290102b2f50b6d93/ffffffffff7fff77",
+    "1920 7057/fc2dbc46a9a10a7a/ffffffffff7fff77 7057/459c8186bc9d3d8a/ffffffffff7fff77",
+]
+voice-start = [
+    "1915 6516/614d4162dcf5e83b/ffffffffff7fff77 6514/fcce818423b166a6/ffffffffff7fff77",
+    "1917 6748/01796237426f971f/ffffffffff7fff77 6746/98e5d0f0534a9e73/ffffffffff7fff77",
+    "1927 6701/028da3a6a29d0c4c/ffffffffff7fff77 6699/a2436767710b4cf0/ffffffffff7fff77",
+    "2723 10791/7069601511c24f73/ffffffffff7fff7f 10789/e2e0b552a45b7662/ffffffffff7fff7f",
+]
+
+[vbl]
+
+[bursts]
+
+[regions]
+voice-table = [
+    "g_ActiveSounds 310 1916 2728 331ea934ebb7a299",
+]
+
+[counts]
+voice-start-calls = [
+    "accesses_not_made 19",
+    "calls_not_made 25",
+]

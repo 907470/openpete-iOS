@@ -1,0 +1,94 @@
+# Every record at which openpete differs from this golden, with the values of
+# both sides. Written by `python3 tools/oracle_tolerated.py rewrite LOG FILE`
+# from a complete run and reviewed as a change; no value is edited by hand.
+# docs/src/developer/psx-oracle.md, "Tolerated differences".
+
+[measured]
+golden = "d402a2bc663e72188833437cf534a2612d55b75a37a50d624381f92f9d0c896e"
+records = 20000
+build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
+
+[causes]
+carry = "Only LZCS and LZCR differ, from the record's first command to its first distance: the last distance of the record before was that of another sound and left other values in them."
+slot-swap = "A sound that ended a record earlier than on the reference has freed its slot of spu_voice_table, and the next sound takes that slot; the game walks the slots in order. The GTE commands are the same set on both sides, two distances of func_8001BA20 (SQR at 0x8001BAA4) stand in each other's place. 2983 to 2992 follow the sound that ended at 2981, 8790 to 8794 the one at 8788, and the same one demo loop later."
+sound-end-both = "Only both together: the row differs with today's voice start on the stock timing, and with neither the voice start of before on the stock timing nor today's under the reference's replayed timing. One distance of func_8001BA20 (two SQR at 0x8001BAA4) is missing, the sound having ended before the game's read. Measured on this golden, by the four combinations of voice start and timing."
+sound-end-either = "Either one alone, with the same missing distance of func_8001BA20 (two SQR at 0x8001BAA4): the stock timing with the voice start of before, or today's voice start under the reference's replayed timing. With the voice start of before under the replayed timing the row does not differ. Measured on this golden, by the four combinations of voice start and timing."
+sound-end-stock-timing = "The stock timing alone: the row differs with the voice start of before and with today's, and with neither when the reference's timing is replayed. This row runs the SPU on openpete's own clock, so a sound ends in another record, and func_8001BA20 (two SQR at 0x8001BAA4) computes a distance more or fewer. Measured on this golden, by the four combinations of voice start and timing. 8788 and 19062 are of this kind here; on the golden without a card today's voice start alone brings them too."
+voice-table = "The game's table of its sounding voices. It differs from the record on in which a sound ended earlier or later than on the reference, until its slot, and the slot the next sound took instead, are used again."
+
+[gte]
+carry = [
+    "1831 7669/d93a2fc6aa2ae6cb/ffff7fffff7fff77 7669/edfff65df6ccfaaf/ffff7fffff7fff77",
+    "12105 7669/460ff7f32b0649cb/ffffffffff7fff7f 7669/a5c944ad6eeb7faf/ffffffffff7fff7f",
+]
+slot-swap = [
+    "2983 5858/22084a16747406c0/ffffffffff7fff7f 5858/25c6a9f387aac774/ffffffffff7fff7f",
+    "2984 6245/989f79821aeaa1ec/ffffffffff7fff7f 6245/c197d0541cedf8ec/ffffffffff7fff7f",
+    "2985 6715/f0df201bebfb659b/ffffffffff7fff7f 6715/0951610e82cbf69b/ffffffffff7fff7f",
+    "2986 6556/3a1f086d4f1e8fe2/ffffffffff7fff7f 6556/d526c9d43446c09e/ffffffffff7fff7f",
+    "2987 6696/6c54411caddabe6b/ffffffffff7fff7f 6696/7c844309249fe993/ffffffffff7fff7f",
+    "2988 6558/e5514f8273d5a2bd/ffffffffff7fff7f 6558/95673f3767dd2a85/ffffffffff7fff7f",
+    "2990 6798/77369646efff5e62/ffffffffff7fff7f 6798/d5889f4bca5cddc2/ffffffffff7fff7f",
+    "2991 5946/8ed252ec7c4523e2/ffffffffff7fff7f 5946/7ed6ed1df9a7b946/ffffffffff7fff7f",
+    "2992 5669/c54a6bbff339435a/ffffffffff7fff7f 5669/6d37f093313f8d4a/ffffffffff7fff7f",
+    "8790 10250/5d4155dc6b9a512e/ffffffffff7fff7f 10250/89a395031ebf38d6/ffffffffff7fff7f",
+    "8791 10638/293f6fe37363ecac/ffffffffff7fff7f 10638/1798fb4d72715950/ffffffffff7fff7f",
+    "8792 9944/ba86d2cf36a9d479/ffffffffff7fff7f 9944/21b99b8c7c91137d/ffffffffff7fff7f",
+    "8793 9223/82d9ca0ac0baac76/ffffffffff7fff7f 9223/34e0e50062df979e/ffffffffff7fff7f",
+    "8794 9342/b526b9152089e43a/ffffffffff7fff7f 9342/6f246162827b9f86/ffffffffff7fff7f",
+    "13257 5858/22084a16747406c0/ffffffffff7fff7f 5858/25c6a9f387aac774/ffffffffff7fff7f",
+    "13258 6245/989f79821aeaa1ec/ffffffffff7fff7f 6245/c197d0541cedf8ec/ffffffffff7fff7f",
+    "13259 6715/f0df201bebfb659b/ffffffffff7fff7f 6715/0951610e82cbf69b/ffffffffff7fff7f",
+    "13260 6556/3a1f086d4f1e8fe2/ffffffffff7fff7f 6556/d526c9d43446c09e/ffffffffff7fff7f",
+    "13261 6696/6c54411caddabe6b/ffffffffff7fff7f 6696/7c844309249fe993/ffffffffff7fff7f",
+    "13262 6558/e5514f8273d5a2bd/ffffffffff7fff7f 6558/95673f3767dd2a85/ffffffffff7fff7f",
+    "13264 6798/77369646efff5e62/ffffffffff7fff7f 6798/d5889f4bca5cddc2/ffffffffff7fff7f",
+    "13265 5946/8ed252ec7c4523e2/ffffffffff7fff7f 5946/7ed6ed1df9a7b946/ffffffffff7fff7f",
+    "13266 5669/c54a6bbff339435a/ffffffffff7fff7f 5669/6d37f093313f8d4a/ffffffffff7fff7f",
+    "19064 10250/5d4155dc6b9a512e/ffffffffff7fff7f 10250/89a395031ebf38d6/ffffffffff7fff7f",
+    "19065 10638/293f6fe37363ecac/ffffffffff7fff7f 10638/1798fb4d72715950/ffffffffff7fff7f",
+    "19066 9944/ba86d2cf36a9d479/ffffffffff7fff7f 9944/21b99b8c7c91137d/ffffffffff7fff7f",
+    "19067 9223/82d9ca0ac0baac76/ffffffffff7fff7f 9223/34e0e50062df979e/ffffffffff7fff7f",
+    "19068 9342/b526b9152089e43a/ffffffffff7fff7f 9342/6f246162827b9f86/ffffffffff7fff7f",
+]
+sound-end-both = [
+    "8804 6575/9cf0bfa2d0eacbf8/ffffffffff7fff7f 6573/bcc8fc4639f1373a/ffffffffff7fff7f",
+    "10014 8111/0b70480daf156f3f/ffffffffff7fff7f 8109/df2cb70129b45a58/ffffffffff7fff7f",
+    "19078 6575/9cf0bfa2d0eacbf8/ffffffffff7fff7f 6573/bcc8fc4639f1373a/ffffffffff7fff7f",
+]
+sound-end-either = [
+    "2993 6056/849385cde90dc0e1/ffffffffff7fff7f 6054/5f0693322ab772a8/ffffffffff7fff7f",
+    "3525 6668/21732589ee38d57b/ffffffffff7fff7f 6666/91e6c29e06e5fee2/ffffffffff7fff7f",
+    "13267 6056/849385cde90dc0e1/ffffffffff7fff7f 6054/5f0693322ab772a8/ffffffffff7fff7f",
+    "13799 6668/21732589ee38d57b/ffffffffff7fff7f 6666/91e6c29e06e5fee2/ffffffffff7fff7f",
+]
+sound-end-stock-timing = [
+    "1830 7419/6554b55dfbd6335b/ffff7fffff7fff77 7417/fdedf66b41db3af9/ffff7fffff7fff77",
+    "2981 5761/d5c6ae4ad7bb1b7d/ffffffffff7fff7f 5759/e8881ce2ee5b54fa/ffffffffff7fff7f",
+    "2989 6864/84484d4ef510b148/ffffffffff7fff7f 6860/058048be88457d76/ffffffffff7fff7f",
+    "2997 6086/7376faaae817d08d/ffffffffff7fff7f 6084/ce46e8af8936ddd1/ffffffffff7fff7f",
+    "3459 8250/ea5e98bde06154eb/ffffffffff7fff7f 8248/2977ae08d798d949/ffffffffff7fff7f",
+    "5137 8946/d772096ac41f3345/ffffffffff7fff7f 8944/258d86f821788246/ffffffffff7fff7f",
+    "8321 9257/0ae37bedc4f8d118/ffffffffff7fff7f 9255/112837ac26f917d5/ffffffffff7fff7f",
+    "8788 10940/b96624aafa56ba3b/ffffffffff7fff7f 10938/b27d602a7f66aa76/ffffffffff7fff7f",
+    "10505 6188/bb3418b355281c7b/ffffffffff7fff7f 6190/fb8947dd92ee799a/ffffffffff7fff7f",
+    "12104 7419/aad7476918a0cc5b/ffffffffff7fff7f 7417/d6f0451e8864edf9/ffffffffff7fff7f",
+    "13255 5761/d5c6ae4ad7bb1b7d/ffffffffff7fff7f 5759/e8881ce2ee5b54fa/ffffffffff7fff7f",
+    "13263 6864/84484d4ef510b148/ffffffffff7fff7f 6860/058048be88457d76/ffffffffff7fff7f",
+    "13271 6086/7376faaae817d08d/ffffffffff7fff7f 6084/ce46e8af8936ddd1/ffffffffff7fff7f",
+    "13733 8250/ea5e98bde06154eb/ffffffffff7fff7f 8248/2977ae08d798d949/ffffffffff7fff7f",
+    "15411 8946/d772096ac41f3345/ffffffffff7fff7f 8944/258d86f821788246/ffffffffff7fff7f",
+    "18595 9257/0ae37bedc4f8d118/ffffffffff7fff7f 9255/112837ac26f917d5/ffffffffff7fff7f",
+    "19062 10940/b96624aafa56ba3b/ffffffffff7fff7f 10938/b27d602a7f66aa76/ffffffffff7fff7f",
+]
+
+[vbl]
+
+[bursts]
+
+[regions]
+voice-table = [
+    "spu_voice_table 501 1831 19092 a48bdaea001a5671",
+]
+
+[counts]

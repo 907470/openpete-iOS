@@ -10,7 +10,7 @@ build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
 
 [causes]
 load = "Differs while a CD load runs: openpete's loads take other records than the reference's. The verifier admits it for this region then (cd_load_transient); a differing record outside a load is a row of [bursts]."
-voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier, and SoundsUpdate frees the voice in g_Spu.m_ActiveSounds a record earlier. With the voice start of before the row does not differ."
+voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier, and SoundsUpdate frees the voice in g_Spu.m_ActiveSounds a record earlier. With the voice start of before the row does not differ. Measured at 10261: pitch 400h, 6 samples between the end and the read, 9 from the read to the end by the rule of before."
 voice-start-calls = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier. The libspu calls and register accesses the reference made for that voice in the record between are not made. With the voice start of before both numbers are 0."
 
 [gte]

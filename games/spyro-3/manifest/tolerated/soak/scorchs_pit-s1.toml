@@ -1,0 +1,69 @@
+# Every record at which openpete differs from this golden, with the values of
+# both sides. Written by `python3 tools/oracle_tolerated.py rewrite LOG FILE`
+# from a complete run and reviewed as a change; no value is edited by hand.
+# docs/src/developer/psx-oracle.md, "Tolerated differences".
+
+[measured]
+golden = "a8147c7bae8bf899df4bebddf221128f46fae03f3264b8e310ebdf48f24f834d"
+records = 2565
+build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
+
+[causes]
+after-voice-start = "Follows a sound that ended a record earlier: the next sound takes the slot it freed, and the game walks the slots in order, so its distances come in another order or for another sound. With the voice start of before no row of this list differs. Which commands differ was looked at on the demo (Spyro 2, records 8790 to 8794), not for each row here."
+voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier, and the game reads its end a record earlier: one distance of func_8004EDE8 (two SQR at 0x8004EE6C) is missing. With the voice start of before no row of this list differs."
+voice-start-calls = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier. The game then makes a voice's libspu calls and their register accesses for another voice or in another record, or not at all. With the voice start of before every call is made."
+voice-table = "The game's table of its sounding voices. It differs from the record on in which a sound ended earlier or later than on the reference, until its slot, and the slot the next sound took instead, are used again."
+
+[gte]
+after-voice-start = [
+    "1665 10177/011721fa97a2e043/ffffffffff7fff7f 10177/8e6a64d8efe5b39f/ffffffffff7fff7f",
+    "1666 10362/bbee906e8b31dbea/ffffffffff7fff7f 10362/452cd397efa7d536/ffffffffff7fff7f",
+    "1667 10097/ffd31f01a0c982a4/ffffffffff7fff7f 10097/3544140fea5dc644/ffffffffff7fff7f",
+    "1673 10003/027e9785999e6c14/ffffffffff7fff7f 10003/3791fcd3e10696e4/ffffffffff7fff7f",
+    "1674 10087/55eb6a337bcd75f5/ffffffffff7fff7f 10087/44b9107b9a4ebd49/ffffffffff7fff7f",
+    "1675 9707/8db032cd6e52e8d6/ffffffffff7fff7f 9707/ae3981f2284bea06/ffffffffff7fff7f",
+    "1676 9981/d2d8d0357ca2eaf1/ffffffffff7fff7f 9981/e8a743f8cc38d7a1/ffffffffff7fff7f",
+    "1677 10003/7f16414741a0409f/ffffffffff7fff7f 10003/78fa6272f121927f/ffffffffff7fff7f",
+    "2006 11884/a04e7e6d5afa1402/ffffffffff7fff7f 11884/4aa6c5ad28f1f17a/ffffffffff7fff7f",
+    "2007 12058/c66088ccf43e778e/ffffffffff7fff7f 12058/c7b8f528022b7db6/ffffffffff7fff7f",
+    "2008 11700/6b2726aada14668d/ffffffffff7fff7f 11700/a2b36bcce55e12e1/ffffffffff7fff7f",
+    "2009 11936/4b87fa66ed5b7f9d/ffffffffff7fff7f 11936/04fb4a3320bee0b9/ffffffffff7fff7f",
+    "2014 12164/f511f9b6dd8074e5/ffffffffff7fff7f 12164/77f3b53ad316373d/ffffffffff7fff7f",
+    "2015 11906/a7e851bb32af7e9f/ffffffffff7fff7f 11906/27c7182d23280fa3/ffffffffff7fff7f",
+    "2016 12049/65d29bf0deef0578/ffffffffff7fff7f 12049/1d464f224cd0eaa0/ffffffffff7fff7f",
+    "2017 12290/1d384b021ef97909/ffffffffff7fff7f 12290/4630eac19aff9295/ffffffffff7fff7f",
+    "2018 11941/07f82df8394090f5/ffffffffff7fff7f 11941/27ddead1c8a9f651/ffffffffff7fff7f",
+    "2019 12338/41a487f86075c63a/ffffffffff7fff7f 12338/6bfd586968432c92/ffffffffff7fff7f",
+    "2020 11797/4509462553a4bc27/ffffffffff7fff7f 11797/89496cb4351aec4f/ffffffffff7fff7f",
+    "2021 12330/1984795252fc2bc1/ffffffffff7fff7f 12330/a2cb09dc417ac599/ffffffffff7fff7f",
+    "2022 11965/bed73babf744c2b8/ffffffffff7fff7f 11965/c31da07350bafd4c/ffffffffff7fff7f",
+    "2023 12346/dd533435e793fd29/ffffffffff7fff7f 12346/c65fdc47c8e24c15/ffffffffff7fff7f",
+    "2030 13724/735f49989a36f788/ffffffffff7fff7f 13724/b1e99c903f1ea04c/ffffffffff7fff7f",
+    "2031 14142/34159ae1c7d88dfa/ffffffffff7fff7f 14142/2be510c66ad192d2/ffffffffff7fff7f",
+    "2034 13667/61d92166ddce3edc/ffffffffff7fff7f 13667/ce3543b8ca35f7c4/ffffffffff7fff7f",
+    "2035 13525/e268f5787d230469/ffffffffff7fff7f 13525/163e6f126b53a735/ffffffffff7fff7f",
+    "2036 13963/e19cbcc17c18da5a/ffffffffff7fff7f 13963/83cad2b14c4a9b6e/ffffffffff7fff7f",
+    "2037 14120/fb1a294e9b06cf45/ffffffffff7fff7f 14120/1a193dd199642191/ffffffffff7fff7f",
+    "2038 13799/114672edb6c7d816/ffffffffff7fff7f 13799/12f65b78b0100132/ffffffffff7fff7f",
+    "2042 14162/1d8ef491a517b15a/ffffffffff7fff7f 14162/85c4b1db27d22b8a/ffffffffff7fff7f",
+]
+voice-start = [
+    "1619 9658/d740ae4f56282675/ffffffffff7fff77 9656/eeb89a6dfd226cba/ffffffffff7fff77",
+    "1663 10170/d9736146200bbff0/ffffffffff7fff7f 10168/5ebe819b82e48bf8/ffffffffff7fff7f",
+    "2004 11863/9e91ef14d2cd1324/ffffffffff7fff7f 11861/3a15291846d3e792/ffffffffff7fff7f",
+]
+
+[vbl]
+
+[bursts]
+
+[regions]
+voice-table = [
+    "g_ActiveSounds 131 1620 2105 474563fa64fca6ef",
+]
+
+[counts]
+voice-start-calls = [
+    "accesses_not_made 107",
+    "calls_not_made 121",
+]

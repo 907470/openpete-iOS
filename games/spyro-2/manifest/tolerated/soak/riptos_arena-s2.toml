@@ -1,0 +1,40 @@
+# Every record at which openpete differs from this golden, with the values of
+# both sides. Written by `python3 tools/oracle_tolerated.py rewrite LOG FILE`
+# from a complete run and reviewed as a change; no value is edited by hand.
+# docs/src/developer/psx-oracle.md, "Tolerated differences".
+
+[measured]
+golden = "d6573dba53e59cdc2ee5333ae44cc19dcc935c9e0d863c2f7dbf207e8da76658"
+records = 1552
+build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
+
+[causes]
+after-voice-start = "Follows a sound that ended a record earlier: the next sound takes the slot it freed, and the game walks the slots in order, so its distances come in another order or for another sound. With the voice start of before no row of this list differs. Which commands differ was looked at on the demo (Spyro 2, records 8790 to 8794), not for each row here."
+voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier, and the game reads its end a record earlier: one distance of func_8001BA20 (two SQR at 0x8001BAA4) is missing. With the voice start of before no row of this list differs."
+voice-start-calls = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier. The game then makes a voice's libspu calls and their register accesses for another voice or in another record, or not at all. With the voice start of before every call is made."
+voice-table = "The game's table of its sounding voices. It differs from the record on in which a sound ended earlier or later than on the reference, until its slot, and the slot the next sound took instead, are used again."
+
+[gte]
+after-voice-start = [
+    "698 11034/be2a20a02826e398/ffff7fffff7fff77 11034/d3f77211b6431f34/ffff7fffff7fff77",
+    "1521 10973/387ef161df01a5bf/ffff7fffff7fff7f 10973/caf947873a1d1edd/ffff7fffff7fff7f",
+]
+voice-start = [
+    "697 10720/2cd4b099fa035171/ffff7fffff7fff77 10718/e3c899fac47be4c8/ffff7fffff7fff77",
+    "1520 10412/07d2a630e69d21a5/ffff7fffff7fff7f 10410/962ca593da8bef34/ffff7fffff7fff7f",
+]
+
+[vbl]
+
+[bursts]
+
+[regions]
+voice-table = [
+    "spu_voice_table 31 698 1528 12b210cd79f268e3",
+]
+
+[counts]
+voice-start-calls = [
+    "accesses_not_made 2",
+    "calls_not_made 5",
+]

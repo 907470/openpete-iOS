@@ -1,0 +1,29 @@
+# Every record at which openpete differs from this golden, with the values of
+# both sides. Written by `python3 tools/oracle_tolerated.py rewrite LOG FILE`
+# from a complete run and reviewed as a change; no value is edited by hand.
+# docs/src/developer/psx-oracle.md, "Tolerated differences".
+
+[measured]
+golden = "2e42955cd56ef877750ff01dd382a05bc302cd49004075a1cd2597dbf5a63d51"
+records = 20000
+build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
+
+[causes]
+sound-end-both = "Only both together: the row differs with today's voice start on the stock timing, and with neither the voice start of before on the stock timing nor today's under the reference's replayed timing. One distance of func_8004EDE8 (two SQR at 0x8004EE6C) is missing, the sound having ended before the game's read. Measured on this golden, by the four combinations of voice start and timing."
+voice-table = "The game's table of its sounding voices. It differs from the record on in which a sound ended earlier or later than on the reference, until its slot, and the slot the next sound took instead, are used again."
+
+[gte]
+sound-end-both = [
+    "17794 4185/0588e8d63ace606a/ffffffffff7fff7f 4183/51f0b29956247f3f/ffffffffff7fff7f",
+]
+
+[vbl]
+
+[bursts]
+
+[regions]
+voice-table = [
+    "g_ActiveSounds 22 1585 19359 1a7b598a6b120d44",
+]
+
+[counts]
