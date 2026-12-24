@@ -376,8 +376,7 @@ vec4 op_material(vec4 base) { return vec4(mix(base.rgb, tint.rgb, tint.a), base.
 replacement + fog; untextured = interpolated vertex colour. Helpers:
 `op_psx_shade()`, `op_pack_shade()` (samples the HD pack, falls back to
 stock; prefer it or the material seams against HD neighbours),
-`op_psx_texel(ivec2)`, `op_psx_texel_exact()`, `op_uv()`, `op_uv_exact()`,
-`op_color()`.
+`op_psx_texel(ivec2)`, `op_uv()`, `op_uv_exact()`, `op_color()`.
 
 Texture filter (`--texture-filter`): a material needs no change. Everything it
 does runs once per filter tap, on that tap's texel, as with the filter off;
@@ -385,15 +384,14 @@ the engine blends the results. In a run `op_uv()` is the tap's texel and
 `base`, `op_psx_shade()`, `op_pack_shade()` and `op_psx_texel(ivec2(op_uv()))`
 are that texel's own (beside a highlight a little brighter than with the
 filter off). `op_uv_exact()` is the pixel's own position, the same in every
-run: use it for a curve or pattern you draw yourself. `op_psx_texel_exact()` is
-the pixel's own texel: use it for one that must stay hard, called outside
-branches and before any `discard`, as it takes a derivative. `op_psx_texel()`
-reads the page and CLUT of the run's texel, past a terrain tile's edge the
-neighbouring tile's.
+run: use it for a curve or pattern you draw yourself, and for a texel that must
+stay hard on anything but terrain. Terrain has no hard texel under the filter:
+`op_psx_texel()` reads the page and CLUT of the run's texel, past a terrain
+tile's edge the neighbouring tile's.
 
 ```glsl
 float d = distance(op_uv_exact(), ring.xy);          // a drawn curve keeps its edge
-vec4  t = op_psx_texel_exact();                      // a texel that stays hard
+vec4  t = op_psx_texel(ivec2(op_uv_exact()));        // a texel that stays hard, not on terrain
 ```
 
 `OP_HAS_UV_EXACT` names the SDK the mod is built against, not whether a filter

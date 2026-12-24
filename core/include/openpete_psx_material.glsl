@@ -33,12 +33,13 @@
  * tap's texel, and the engine blends the results. In a run op_uv() lies in
  * that texel; base, op_psx_texel(ivec2(op_uv())) and op_psx_shade() are its
  * own. op_uv_exact() is the pixel's own position, the same in every run: a
- * curve or a pattern the material draws itself reads it.
- * op_psx_texel_exact() is the pixel's own texel, for one that shall stay hard:
+ * curve or a pattern the material draws itself reads it, and off the terrain a
+ * texel that shall stay hard, op_psx_texel(ivec2(op_uv_exact())). On terrain
  * op_psx_texel() reads the page and CLUT of the run's texel, which past a
- * terrain tile's edge are the neighbouring tile's. What one test decides
- * reads one of the two. A discard ends its own run. The material's globals
- * are initialised once a pixel, before the runs, with the pixel's own values.
+ * tile's edge are the neighbouring tile's, so a texel read that way is not
+ * the same in every run there. What one test decides reads one of the two. A
+ * discard ends its own run. The material's globals are initialised once a
+ * pixel, before the runs, with the pixel's own values.
  *
  * base is bounded by 1 in every run. Beside a texel whose colour that bound
  * cuts it can be a little brighter than without the filter, so that the taps'
@@ -108,8 +109,8 @@
 #ifndef OPENPETE_PSX_MATERIAL_GLSL
 #define OPENPETE_PSX_MATERIAL_GLSL
 
-/* Defined where op_uv_exact() and op_psx_texel_exact() exist, for a source
- * that also compiles against an SDK without them. */
+/* Defined where op_uv_exact() exists, for a source that also compiles against
+ * an SDK without it. */
 #define OP_HAS_UV_EXACT 1
 
 /* c as the blend reads it at coverage cov: the alpha where the blend reads the
@@ -157,9 +158,12 @@ vec3 op_psx_modulate(vec3 texel, vec3 vcol)
     return clamp(texel * vcol * (255.0 / 128.0), 0.0, op_tap_hi_);
 }
 
-/* op_psx_texel() under the material words mat (vMat). */
-vec4 op_page_texel_(uvec2 mat, ivec2 uv)
+/* Raw texel at page-relative texel coords through this face's page and
+ * CLUT, in a filter run those of the run's texel. An untextured face has no
+ * page and returns the transparent sentinel. */
+vec4 op_psx_texel(ivec2 uv)
 {
+    uvec2 mat = op_run_mat_.xy;
     uint mat0 = mat.x;
     if ((mat0 & (1u << 23)) == 0u) return vec4(0.0);
     int  tpx  = int(mat0 & 0x3FFu);
@@ -180,18 +184,6 @@ vec4 op_page_texel_(uvec2 mat, ivec2 uv)
         p = ter_vram_at(clx + int(nib), cly);
     }
     return ter_decode555(p);
-}
-
-/* Raw texel at page-relative texel coords through this face's page and
- * CLUT, in a filter run those of the run's texel. An untextured face has no
- * page and returns the transparent sentinel. */
-vec4 op_psx_texel(ivec2 uv) { return op_page_texel_(op_run_mat_.xy, uv); }
-
-/* The pixel's own raw texel, the one it shows without a filter, the same in
- * every run. */
-vec4 op_psx_texel_exact()
-{
-    return op_page_texel_(vMat.xy, op_texel(op_uv_exact(), ter_texel_grad));
 }
 
 /* The stock result for this fragment from VRAM alone, without the texture
@@ -479,14 +471,6 @@ vec4 op_psx_texel(ivec2 uv)
     return op_decode555(op_texel_word(op_vram, ivec2(op_pc.tpage_x, op_pc.tpage_y),
                                       ivec2(op_pc.clut_x, op_pc.clut_y), op_pc.bpp,
                                       uv.x, uv.y));
-}
-
-/* The pixel's own raw texel, the one it shows without a filter, the same in
- * every run. */
-vec4 op_psx_texel_exact()
-{
-    vec2 uv = op_uv_exact();
-    return op_psx_texel(op_texel(uv, op_texel_grad(uv)));
 }
 
 #ifdef OP_SCENE_FILT

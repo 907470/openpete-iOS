@@ -336,15 +336,9 @@ results.
 - `op_uv_exact()` is the pixel's own position, the same in every run. Use it
   for a curve or a pattern you draw yourself. With the filter off it equals
   `op_uv()`.
-- `op_psx_texel_exact()` is the pixel's own texel, the one it shows with the
-  filter off, the same in every run. Use it for a texel that must stay hard.
-  Call it like `fwidth()`: outside branches and before any `discard`.
-  `op_psx_texel()` reads the texture of the run's texel, which past the edge of
-  a ground tile is the neighbouring tile's.
 
-The SDK that has these two defines `OP_HAS_UV_EXACT`, whether a filter is on or
-not. Where the macro is missing, use `op_uv()` and
-`op_psx_texel(ivec2(op_uv()))`.
+The SDK that has `op_uv_exact()` defines `OP_HAS_UV_EXACT`, whether a filter is
+on or not. Where the macro is missing, use `op_uv()`.
 
 Draw a curve from the pixel's own position. From `op_uv()` it would get the
 texture's resolution and a soft edge:
@@ -366,16 +360,20 @@ texel and a whole texel or more across its border. For the size of a pixel in
 texels, as a line of constant width needs, take `fwidth(op_uv_exact())`, which is
 the same in every run. Take it before any `return`.
 
-On a textured face, read a texel that must keep its hard edges, such as a
-letter or a pixel pattern, with `op_psx_texel_exact()`:
+On a textured face of a moby or of Spyro, read a texel that must keep its hard
+edges, such as a letter or a pixel pattern, at the pixel's own position:
 
 ```glsl
 vec4 op_material(vec4 base)
 {
-    vec4 t = op_psx_texel_exact();                           // the same texel in every run
+    vec4 t = op_psx_texel(ivec2(op_uv_exact()));             // the same texel in every run
     return vec4(op_psx_modulate(t.rgb, op_color().rgb), t.a);
 }
 ```
+
+Terrain has no hard texel under the filter. `op_psx_texel()` reads the texture
+of the run's texel, which past the edge of a ground tile is the neighbouring
+tile's, so along those edges the same line mixes in a texel of the wrong tile.
 
 !!! warning
     Decide one thing with one coordinate. When a curve tested with

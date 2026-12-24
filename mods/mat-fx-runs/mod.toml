@@ -3,12 +3,11 @@
 # below 0 (tests/harness/check_material_runs.sh).
 #
 # One terrain row. hard.frag is the Modding pages' example of a texel that
-# keeps its hard edges. own.frag draws stripes at a coordinate that params.x
-# picks: 0 a global initialised from op_uv(), 1 op_uv() read inside
-# op_material, 2 op_uv_exact(). run.frag, the harness's control, reads the
-# texel at the pixel's position through the page of the run's texel. nan.frag
-# divides 0 by 0 at dark texels. below.frag marks the pixels one of whose runs
-# lies below 0; it runs on the player and the mobys, for which the harness
+# keeps its hard edges, with params.x = 1 the run's texel in its place. own.frag
+# draws stripes at a coordinate that params.x picks: 0 a global initialised from
+# op_uv(), 1 op_uv() read inside op_material, 2 op_uv_exact(). nan.frag divides
+# 0 by 0 at dark texels. below.frag marks the pixels one of whose runs lies
+# below 0. hard.frag and below.frag run on the player, for which the harness
 # renames the row's channel. The harness names the shader and params per leg.
 # Never enable it to play.
 
