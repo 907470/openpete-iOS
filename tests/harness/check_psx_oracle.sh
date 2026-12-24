@@ -276,6 +276,10 @@ TRACE="${TRACE:-$GOLDEN}"
 # shellcheck source=scripts/lib/reference.sh
 source scripts/lib/reference.sh
 op_reference "$REFERENCE" || wrong "$CONF names the reference '$REFERENCE'"
+# What to do about a golden that is not whole. One of a reference no script can
+# run is the only record of it.
+RESTORE="restore its own files from a copy and delete none: reference '$REFERENCE' cannot be captured again"
+[[ "$REF_CAPTURE" != yes ]] || RESTORE="restore its own files, or delete the golden with its sidecars, and the next run captures it again"
 if [[ "$REFERENCE_CLOCK" != 0 ]]; then
     export OPENPETE_ORACLE_CLOCK=1
 fi
@@ -360,7 +364,7 @@ for _f in "$TRACE".*; do
     [[ -z "$_build" || "$_build" == "$REF_ID" ]] || _foreign+=("$_f ($_build)")
 done
 if (( ${#_foreign[@]} )); then
-    echo "[psx-oracle] restore the golden's own files, or delete all of them to capture it again where its reference allows" >&2
+    echo "[psx-oracle] $RESTORE" >&2
     wrong "not captured by reference '$REFERENCE' $REF_ID: ${_foreign[*]}"
 fi
 op_golden_accepted "$GAME" "$TRACE" \
@@ -386,7 +390,7 @@ CLOCK="${OPENPETE_ORACLE_CLOCK:-0}"
 if [[ "$CLOCK" != "0" ]]; then
     for _sc in vblpos spuq spureg; do
         if [[ ! -f "$TRACE.$_sc" ]]; then
-            wrong "OPENPETE_ORACLE_CLOCK=1: no $TRACE.$_sc (recapture the golden)"
+            wrong "OPENPETE_ORACLE_CLOCK=1: no $TRACE.$_sc; $RESTORE"
         fi
     done
     export OPENPETE_PSXTRACE_CLOCK_REPLAY=1
@@ -412,7 +416,7 @@ for _a in "${CAPTURE_ARGS[@]}"; do
     [[ -n "$_sc" && ! -f "$TRACE.$_sc" && " ${_missing[*]} " != *" $TRACE.$_sc "* ]] && _missing+=("$TRACE.$_sc")
 done
 if (( ${#_missing[@]} )); then
-    echo "[psx-oracle] copy them with the golden, or recapture (delete the golden and its sidecars, rerun)" >&2
+    echo "[psx-oracle] copy them with the golden; $RESTORE" >&2
     wrong "golden $TRACE: sidecars its recipe $CONF records are missing: ${_missing[*]}"
 fi
 # The reference's schedule: openpete consumes these beside the golden and
@@ -449,7 +453,7 @@ CARD_DIR=""
 if [[ -n "$CARD1_FIXTURE" ]]; then
     # -L: a worktree links its fixtures; the size is the target's.
     if [[ "$(stat -L -c %s "$CARD1_FIXTURE" 2>/dev/null || echo 0)" != 131072 ]]; then
-        wrong "card fixture $CARD1_FIXTURE is missing or not 131072 bytes; recapture (rm $GOLDEN*)"
+        wrong "card fixture $CARD1_FIXTURE is missing or not 131072 bytes; $RESTORE"
     fi
     CARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-card.XXXXXX")"
     cp "$CARD1_FIXTURE" "$CARD_DIR/card1.mcr"

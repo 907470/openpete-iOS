@@ -363,6 +363,9 @@ class Gate(identity.GoldenIdentity):
                 continue
             code, printed, _ = self.run_gate(self.healthy("card"), more=more + f"CAPTURE_ARGS=({flag} 1)\n", game="spyro-2", reference="earlier", cwd=tree)
             self.assertEqual((code, f"are missing: {self.golden}.{side}" in printed), (2, True), f"{flag}: {printed}")
+            # Nobody is told to delete the only record of a reference that cannot run.
+            self.assertIn("delete none", printed)
+            self.assertNotIn("captures it again", printed)
 
     def test_the_build_is_held(self):
         """The gate does not start on a program whose build directory a build holds."""
