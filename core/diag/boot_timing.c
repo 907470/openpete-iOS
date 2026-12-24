@@ -143,7 +143,8 @@ void openpete_boot_tick(void)
 
 /* One OPENPETE_LIVE_SWITCH entry. */
 typedef struct {
-    unsigned vbl;
+    unsigned vbl;     /* or, of a paused entry, the count of paused repaints */
+    int      paused;
     int      row;     /* index into k_live_rows */
     int      value;
     int      fired;
@@ -162,7 +163,7 @@ static const struct { const char *name; void (*set)(int); } k_live_rows[] = {
 };
 #define LIVE_ROWS ((int)(sizeof k_live_rows / sizeof k_live_rows[0]))
 
-/** @brief Parse one "<vbl>:<row>=<value>" entry.
+/** @brief Parse one "<vbl>:<row>=<value>" entry, or "p<n>:<row>=<value>" for the n-th repaint of a paused run.
  *
  * @param tok The entry text.
  * @param out Receives the entry.
@@ -172,10 +173,11 @@ static int live_switch_parse_one(const char *tok, live_switch *out)
     char row[32];
     unsigned vbl = 0;
     int value = 0;
-    if (sscanf(tok, "%u:%31[a-z-]=%d", &vbl, row, &value) != 3) return 0;
+    const int paused = *tok == 'p';
+    if (sscanf(tok + paused, "%u:%31[a-z-]=%d", &vbl, row, &value) != 3) return 0;
     for (int r = 0; r < LIVE_ROWS; r++) {
         if (strcmp(row, k_live_rows[r].name) != 0) continue;
-        *out = (live_switch){ vbl, r, value != 0, 0 };
+        *out = (live_switch){ vbl, paused, r, value != 0, 0 };
         return 1;
     }
     return 0;
@@ -196,14 +198,23 @@ static void live_switch_parse(void)
     OPL_INFO_F("live-switch", "%d switch(es) scheduled", s_ls_n);
 }
 
-void openpete_live_switch_poll(unsigned vbl)
+/** @brief Fire the entries of one count that are due: the VBL's or the paused repaints'. */
+static void live_switch_fire(unsigned at, int paused)
 {
     if (s_ls_n < 0) live_switch_parse();
     for (int i = 0; i < s_ls_n; i++) {
         live_switch *ls = &s_ls[i];
-        if (ls->fired || vbl < ls->vbl) continue;
+        if (ls->fired || ls->paused != paused || at < ls->vbl) continue;
         ls->fired = 1;
-        OPL_INFO_F("live-switch", "vbl %u: row %d -> %d", vbl, ls->row, ls->value);
+        OPL_INFO_F("live-switch", "%s %u: row %d -> %d", paused ? "paused repaint" : "vbl", at, ls->row, ls->value);
         k_live_rows[ls->row].set(ls->value);
     }
+}
+
+void openpete_live_switch_poll(unsigned vbl) { live_switch_fire(vbl, 0); }
+
+void openpete_live_switch_poll_paused(void) OP_REQUIRES(sim)
+{
+    static unsigned n OP_GUARDED_BY(sim);
+    live_switch_fire(++n, 1);
 }

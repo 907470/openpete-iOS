@@ -537,7 +537,16 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # inside the rebuild that turns it on. Three headless runs.
     add_test(NAME filter_flip_spyro1
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_flip.sh --game spyro-1)
-    set_tests_properties(bound_words_spyro1 filter_flip_spyro1 material_solid_spyro2 material_runs_spyro1
+    # The texture filter switched while the sim is paused reaches the mobys of
+    # the held scene. Two windowed runs on a private Xvfb per game.
+    foreach(_fpg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _fptag "${_fpg}")
+        add_test(NAME filter_pause_${_fptag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_pause.sh
+                         --game ${_fpg})
+    endforeach()
+    set_tests_properties(filter_pause_spyro1 filter_pause_spyro2 filter_pause_spyro3
+                         bound_words_spyro1 filter_flip_spyro1 material_solid_spyro2 material_runs_spyro1
                          material_fog_spyro1 material_fog_spyro2 material_fog_spyro3
                          terrain_odd_tile_spyro1 terrain_odd_tile_spyro2 terrain_odd_tile_spyro3
         PROPERTIES

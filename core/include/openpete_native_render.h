@@ -1969,6 +1969,12 @@ void openpete_native_producer_knobs_latch(void);
  * order the game render last recorded, because the blend equations do not
  * commute once a channel clamps and the replay emits one producer at a time. */
 void openpete_native_scene_mark_replay(void) OP_REQUIRES(sim);
+/** @brief Report whether the scene accumulated last was fed without texel bounds that a texture filter now wants.
+ * @return Nonzero when a re-extract would give its faces the bounds. */
+int openpete_native_scene_lacks_bounds(void) OP_REQUIRES(sim);
+/** @brief Return the display instant the scene accumulated last was re-extracted for.
+ * @return The instant on the op_now() clock, 0 for the game render's own scene. */
+op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim);
 /** @brief Begin the game render's scene accumulation for a VBL, once per VBL.
  *
  * Starts a new scene when @p frame differs from the last call's, or when a

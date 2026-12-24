@@ -27,6 +27,7 @@
 #include "openpete_overlay_anchor.h"
 #include "openpete_osd.h"
 #include "openpete_build_id.h"
+#include "openpete_fnv1a64.h"
 #include "openpete_boot_timing.h" /* precompile start and end marks */
 #include "openpete_knobs.h"   /* env-epoch for cached live knobs */
 #include "openpete_mutex_once.h"
@@ -1637,6 +1638,11 @@ void openpete_native_scene_note_torder(uint32_t mid) {
  * same geometry in different orders: the game render in the order the guest
  * links its primitives, the re-extract in its fixed producer order. */
 static int s_scene_replay OP_GUARDED_BY(sim);
+/* Whether the scene's faces were given their texel bounds as it was fed
+ * (openpete_bound_wanted as it began), and the instant a re-extract built it
+ * for (openpete_interp_present_now), 0 for the game render's own. */
+static int       s_scene_bounded OP_GUARDED_BY(sim);
+static op_time_t s_scene_instant OP_GUARDED_BY(sim);
 static void scene_game_retain(void) OP_REQUIRES_SHARED(sim);
 void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
     /* The scene about to be wiped is the game render's own accumulation the
@@ -1657,7 +1663,11 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
      * same VBL is then a no-op and cannot clear what earlier producers fed. */
     extern unsigned openpete_frame;
     openpete_native_scene_begin_frame(openpete_frame);
+    s_scene_bounded = openpete_bound_wanted();
+    s_scene_instant = openpete_interp_present_now();
 }
+int openpete_native_scene_lacks_bounds(void) OP_REQUIRES(sim) { return !s_scene_bounded && openpete_bound_wanted(); }
+op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim) { return s_scene_instant; }
 
 /* VBL stamp of the scene accumulating in s_scene; 0xFFFFFFFF before the
  * first openpete_native_scene_begin_frame. */
@@ -2099,6 +2109,8 @@ void openpete_native_scene_begin_frame(unsigned frame) OP_REQUIRES(sim) {
         atomic_store_explicit(&s_scene_frame_pub, frame, memory_order_relaxed);
         s_scene_fade_prim = 0;
         s_scene_replay = 0;
+        s_scene_bounded = openpete_bound_wanted();
+        s_scene_instant = 0;
         /* Per-instance material slots are per-feed-cycle: reset here (the
          * canonical present's reset) as well as in scene_begin (the sub-tick
          * one). Without this, a TIME-VARYING per-instance uniform (e.g. an
@@ -6477,6 +6489,12 @@ static struct {
         unsigned over;       /* composes whose textured block exceeds that */
         unsigned overrun;    /* of those, the ones that wrote words */
     } words_plant;
+    /* OPENPETE_BOUND_CENSUS=1 (bound_census). */
+    struct {
+        int      mode;       /* 0 unread, -1 off, 1 on */
+        mod_fvec last;       /* float[6]: the last compose's screen coordinates */
+        int      last_n;     /* its triangles */
+    } bound_census;
     /* OPENPETE_FILTER_FLIP_PLANT=1: the texture filter turned on, off and on
      * again while the first rebuild compiles, by hand and on one thread. The
      * run's first capture requests the filter and turns it off before it
@@ -20432,6 +20450,44 @@ static void cz_words_upload(const compose_t *c)
     s_nr.words_verts += (unsigned)c->txtri * 3u;
 }
 
+/** @brief Print the texel-bound census of a compose (OPENPETE_BOUND_CENSUS=1): the filter shown, its textured moby and Spyro faces, how many have no bound, a hash of the scene's vertices, which the bounds are not part of, and how far a vertex moved since the compose before.
+ *
+ * The hash does not depend on the triangles' order, in which the game's own
+ * render and a re-extract of it differ. The distance is the largest of the
+ * screen coordinates' changes in PSX pixels, triangle by triangle in that
+ * order, -1 when the two composes hold a different count of triangles.
+ * @param c The compose, packed. */
+static void bound_census(const compose_t *c)
+{
+    if (!s_nr.bound_census.mode) {
+        const char *e = op_envrow_get("OPENPETE_BOUND_CENSUS");
+        s_nr.bound_census.mode = e && *e == '1' ? 1 : -1;
+    }
+    if (s_nr.bound_census.mode < 0) return;
+    mod_fvec *const kept = &s_nr.bound_census.last;
+    int faces = 0, bare = 0;
+    for (int i = 0; i < c->txtri; i++) {
+        const scene_tri_t *st = &c->scene[s_txscene[i]];
+        if (st->category != OPENPETE_SCENE_ACTOR && st->category != OPENPETE_SCENE_PLAYER) continue;
+        faces++;
+        bare += !(st->tf[1] >> OPENPETE_BOUND_KIND_SHIFT & 3u);
+    }
+    if (!kept->elem_size) mod_fvec_init(kept, 6 * sizeof(float), SCENE_RUN_INIT, "bound_census", 0);
+    if (mod_fvec_reserve_noted(kept, (size_t)c->scene_n) != 0) return;
+    float (*last)[6] = (float (*)[6])kept->data, moved = s_nr.bound_census.last_n == c->scene_n ? 0.0f : -1.0f;
+    uint64_t h = 0;
+    for (int t = 0; t < c->scene_n; t++) {
+        const scene_tri_t *st = &c->scene[t];
+        const float now[6] = { st->v[0].sx, st->v[0].sy, st->v[1].sx, st->v[1].sy, st->v[2].sx, st->v[2].sy };
+        for (int k = 0; k < 6 && moved >= 0.0f; k++) moved = fmaxf(moved, fabsf(now[k] - last[t][k]));
+        memcpy(last[t], now, sizeof now);
+        h += openpete_fnv1a64(st->v, sizeof st->v);
+    }
+    s_nr.bound_census.last_n = c->scene_n;
+    fprintf(stderr, "[bound-census] frame=%u shown=%d faces=%d bare=%d scene=%016llx moved=%.4f\n", ps_frame(),
+            rhi_tex_filter(), faces, bare, (unsigned long long)h, (double)moved);
+}
+
 /** @brief Plant the filter's state ahead of a compose's answer: announced until a first compose packed, not announced from then on. */
 static void words_plant_before(void)
 {
@@ -21653,6 +21709,7 @@ static bool draw_native_scene(bool full_extent)
     words_plant_after(&c);
     compose_pack(&c, scene_freeze);
     words_plant_check(&c);
+    bound_census(&c);
     compose_draw(&c);
     s_render_full_extent = 0;
     return true;

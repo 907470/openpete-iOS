@@ -28,12 +28,15 @@
  *
  * The harness knob OPENPETE_LIVE_SWITCH=<vbl>:<row>=<value>[,...] (rows
  * texture-mapping, notex, wireframe, texture-filter; value 0 or 1,
- * texture-mapping 1 = affine, texture-filter 1 = bilinear) queues the named live switch when the VBL counter reaches <vbl>;
+ * texture-mapping 1 = affine, texture-filter 1 = bilinear) queues the named live switch when the VBL counter reaches <vbl>,
+ * or, written p<n>, at the n-th repaint of a paused run, where no VBL passes;
  * each switch then rebuilds the pipelines on the present path as a settings
  * change does.
  */
 #ifndef OPENPETE_BOOT_TIMING_H
 #define OPENPETE_BOOT_TIMING_H
+
+#include "openpete_thread_roles.h"   /* OP_REQUIRES */
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,6 +76,9 @@ void openpete_boot_tick(void);
  * reaches its VBL. An unparsable entry is logged and skipped.
  * @param vbl The VBL counter. */
 void openpete_live_switch_poll(unsigned vbl);
+
+/** @brief Apply the OPENPETE_LIVE_SWITCH schedule for one repaint of a paused run: the entries written p<n>, by the count of its calls. */
+void openpete_live_switch_poll_paused(void) OP_REQUIRES(sim);
 
 #ifdef __cplusplus
 }
