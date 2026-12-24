@@ -15,7 +15,8 @@ for a reflection the map (MAPS).
 Per class: captures it was seen in, triangles, kept taps, foreign ones, the
 control's foreign ones, texels of the art the bound leaves out (lost; a flame
 strand's taps in the next strand), nearest texels outside the art, triangles
-without a rectangle. Exit 0 when every class seen has no foreign tap, a
+without a rectangle. A tool run by hand on dumps, wired to no test: the bound's
+gate is tests/harness/check_texel_bound.sh. Exit 0 when every class seen has no foreign tap, a
 rectangle on every triangle and a control that shows some; 1 otherwise, also
 when nothing was seen.
 """

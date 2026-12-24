@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The capture helper and three harnesses on it refuse a failed run: no game, a
+# The capture helper and four harnesses on it refuse a failed run: no game, a
 # stand-in program in its place (OPENPETE_BIN, OPENPETE_DISC).
 #
 # A harness that reads a picture without asking how its run ended can judge the
@@ -14,8 +14,8 @@
 # It must also accept noline from a run that owes no line: one without a native
 # picture, one that leaves at --halt-at-pc, and one of a program that does not
 # hold the line's text at all.
-# check_material_fog.sh, check_material_solid.sh and check_terrain_odd_tile.sh
-# must each exit 1 on exit42, shot42 and noline over an --out directory that
+# check_material_fog.sh, check_material_solid.sh, check_terrain_odd_tile.sh and
+# check_texel_bound.sh must each exit 1 on exit42, shot42 and noline over an --out directory that
 # holds pictures under every name they read, and say that a run failed; the
 # fog harness must refuse two as well.
 #
@@ -106,6 +106,7 @@ harness() {
 }
 harness check_material_fog.sh spyro-2 "exit42 shot42 noline two" spyro-2-{stock,base,modulate,stockC,flatC,stockF,baseF,modulateF,hardF}
 harness check_material_solid.sh spyro-2 "exit42 shot42 noline" {terrain,model}-{add,avg}-{solid,holes,black}-{nearest,bilinear}
-harness check_terrain_odd_tile.sh spyro-1 "exit42 shot42 noline" plain smooth odd oddf mark
+harness check_terrain_odd_tile.sh spyro-1 "exit42 shot42 noline" plain smooth odd oddf mark area
+harness check_texel_bound.sh spyro-3 "exit42 shot42 noline" bound behind hard free
 [ "$fail" = 0 ] && echo "[capture] PASS" || echo "[capture] FAIL"
 exit "$fail"

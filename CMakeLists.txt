@@ -520,9 +520,15 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME material_runs_spyro1
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_runs.sh)
 
+    # The texel bound of model faces: the filtered see-through mobys of Spyro 3's
+    # attract demo against a computation from their triangles and the texture
+    # memory, and the filter without the bound as the control. Four headless runs.
+    add_test(NAME texel_bound_spyro3
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_texel_bound.sh)
+
     # A terrain tile off the 32-texel layout: named in the log and drawn at the
     # nearest texel under the texture filter; the attract loop without a mod
-    # names none. Six headless runs per game.
+    # names none. Seven headless runs per game.
     foreach(_otg spyro-1 spyro-2 spyro-3)
         string(REPLACE "-" "" _ottag "${_otg}")
         add_test(NAME terrain_odd_tile_${_ottag}
@@ -546,7 +552,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                          --game ${_fpg})
     endforeach()
     set_tests_properties(filter_pause_spyro1 filter_pause_spyro2 filter_pause_spyro3
-                         bound_words_spyro1 filter_flip_spyro1 material_solid_spyro2 material_runs_spyro1
+                         bound_words_spyro1 filter_flip_spyro1 texel_bound_spyro3
+                         material_solid_spyro2 material_runs_spyro1
                          material_fog_spyro1 material_fog_spyro2 material_fog_spyro3
                          terrain_odd_tile_spyro1 terrain_odd_tile_spyro2 terrain_odd_tile_spyro3
         PROPERTIES
@@ -1297,6 +1304,10 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME scene_filter_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_scene_filter_guard.py)
     set_tests_properties(scene_filter_guard_selftest PROPERTIES LABELS "fence")
+    # The texel bound's reference on synthetic faces, the design and its faults.
+    add_test(NAME scene_bound_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/texfilter/scene_bound.py --selftest)
+    set_tests_properties(scene_bound_selftest PROPERTIES LABELS "fence")
     # The realloc fence's own tests: planted bad forms refuse, the accepted
     # forms pass, a root with no call is VACUOUS.
     add_test(NAME realloc_guard_selftest
@@ -1342,8 +1353,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     set_tests_properties(wslenv_guard_selftest PROPERTIES LABELS "fence")
     # The capture helper: a run that exits nonzero, writes no picture or lacks
     # the renderer's bound-words line is refused by pg_capture and by the
-    # material fog, solid and odd-tile harnesses, over a used --out directory
-    # too. A stand-in program; no game runs.
+    # material fog, solid, odd-tile and texel-bound harnesses, over a used --out
+    # directory too. A stand-in program; no game runs.
     add_test(NAME capture_selftest
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_capture_selftest.sh)
     set_tests_properties(capture_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64

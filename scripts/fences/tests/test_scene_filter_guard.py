@@ -8,6 +8,8 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import scene_filter_guard as guard  # noqa: E402
 
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
+
 
 def module(spec=(), io=()):
     """Return a SPIR-V module that declares these specialization ids and (storage, location) variables."""
@@ -31,6 +33,13 @@ def tree():
             "shadow_decal_tex_filt.vert.spv": module(io=[("input", 5), ("input", 8), ("output", 11)]),
             "shadow_decal_tex.frag.spv": module(spec=[0], io=[("input", 2)]),
             "shadow_decal_tex_filt.frag.spv": module(spec=[0, 10], io=[("input", 2), ("input", 11)])}
+
+
+def census_tree():
+    """Return a passing set of a harness build, whose fragment twins have both census forms."""
+    m = tree()
+    return m | {k.replace("_filt", c + "_filt"): v for k, v in m.items() if k.endswith("_filt.frag.spv")
+                for c in guard.CENSUS}
 
 
 class SceneFilterGuard(unittest.TestCase):
@@ -77,9 +86,38 @@ class SceneFilterGuard(unittest.TestCase):
 
     def test_census_form(self):
         """A twin's census form is a twin of the same stage; without the filter's parts it is refused."""
-        name = "psx_scene_census_filt.frag.spv"
-        self.assertEqual(guard.check(tree() | {name: tree()["psx_scene_filt.frag.spv"]}), ([], 4, 5))
-        self.refused(name, tree()["psx_scene.frag.spv"], "does not declare")
+        m = census_tree()
+        self.assertEqual(guard.check(m), ([], 4, 8))
+        m["psx_scene_census_filt.frag.spv"] = tree()["psx_scene.frag.spv"]
+        self.assertTrue(any("does not declare" in b for b in guard.check(m)[0]))
+
+    def test_twin_removed(self):
+        """Each twin of a passing set, its census forms included, is missed when it is not there."""
+        for full in (tree(), census_tree()):
+            for name in [n for n in full if "_filt" in n]:
+                bad = guard.check({k: v for k, v in full.items() if k != name})[0]
+                self.assertTrue(any(f"no filtered twin {name}" in b for b in bad), (name, bad))
+
+    def test_new_variant(self):
+        """A plain variant built without a twin is refused, but for a stage that draws terrain alone."""
+        plain = tree()["psx_scene.frag.spv"]
+        self.assertTrue(any("no filtered twin psx_scene_new_filt" in b
+                            for b in guard.check(tree() | {"psx_scene_new.frag.spv": plain})[0]))
+        self.assertEqual(guard.check(tree() | {"psx_scene_key_rim.frag.spv": plain}), ([], 5, 4))
+
+    def test_pipelines(self):
+        """Every stage the renderer's filter_twin pipelines name is of a family the guard scans."""
+        with open(os.path.join(ROOT, "core", "renderer", "native_render.c"), encoding="utf-8") as f:
+            stages = guard.pipeline_stages(f.read())
+        self.assertLessEqual({"psx_scene.vert.spv", "psx_scene.frag.spv", "psx_scene_key.frag.spv",
+                              "shadow_decal_tex.vert.spv", "shadow_decal_tex.frag.spv"}, stages)
+        self.assertEqual([s for s in stages if not s.startswith(guard.FAMILIES)], [])
+
+    def test_pipeline_stages(self):
+        """Only a description with filter_twin set gives its stages."""
+        text = ('a = (rhi_pipeline_desc){ .vert_spv = "a.vert.spv", .frag_spv = "a.frag.spv", .filter_twin = true };'
+                'b = (rhi_pipeline_desc){ .vert_spv = "b.vert.spv", .frag_spv = "b.frag.spv" };')
+        self.assertEqual(guard.pipeline_stages(text), {"a.vert.spv", "a.frag.spv"})
 
     def test_vacuous(self):
         """A set without twins is refused."""

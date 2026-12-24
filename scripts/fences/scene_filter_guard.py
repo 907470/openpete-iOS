@@ -14,7 +14,14 @@ A twin's census forms <stem>_census_filt and <stem>_censusctl_filt (harness
 builds) are judged as twins of the same stage.
 
 Every twin is also judged by the plain stage's rule and must break it, so a
-scan that finds nothing in a module that holds the filter fails here. The
+scan that finds nothing in a module that holds the filter fails here.
+
+Every plain stage scanned owes a twin: a pipeline whose twin is missing draws
+at the nearest texel under every filter and only logs it. The _rim stages owe
+none, for they draw terrain alone (TERRAIN_ONLY). Where one census form of a
+twin is built, every fragment twin owes both. The selftest compares the
+families with the stages the renderer's filter_twin pipelines name
+(pipeline_stages). The
 scan refuses to pass without the vertex twin and a fragment twin of each
 family (FAMILIES).
 Writes STAMP on success.
@@ -30,6 +37,8 @@ OP_VARIABLE, OP_DECORATE = 59, 71
 DEC_SPEC_ID, DEC_LOCATION = 1, 30
 STORAGE = {1: "input", 3: "output"}
 FAMILIES = ("psx_scene", "shadow_decal_tex")
+TERRAIN_ONLY = "_rim"
+CENSUS = ("_census", "_censusctl")
 
 
 def declarations(data):
@@ -61,6 +70,26 @@ def filter_parts(data, vertex):
     return [name for name, found in want.items() if found]
 
 
+def pipeline_stages(source):
+    """Return the .spv names of the pipelines a C source describes with filter_twin set."""
+    return {name for block in source.split("};") if re.search(r"\.filter_twin\s*=\s*true", block)
+            for name in re.findall(r'\.(?:vert|frag)_spv\s*=\s*"([^"]+)"', block[block.rfind("rhi_pipeline_desc"):])}
+
+
+def missing_twins(modules):
+    """Return a complaint per twin a plain stage of {file name: bytes} owes and lacks."""
+    census = any(f"{c}_filt." in name for name in modules for c in CENSUS)
+    bad = []
+    for name in sorted(modules):
+        stem, rest = name.split(".", 1)
+        if stem.endswith(("_filt", TERRAIN_ONLY)):
+            continue
+        forms = ("",) + (CENSUS if census and rest.startswith("frag") else ())
+        bad += [f"{name} has no filtered twin {stem}{c}_filt.{rest}" for c in forms
+                if f"{stem}{c}_filt.{rest}" not in modules]
+    return bad
+
+
 def check(modules):
     """Judge {file name: bytes}; return the complaints and the counts of plain stages and twins."""
     bad, plain, twins = [], 0, set()
@@ -79,7 +108,7 @@ def check(modules):
     if not plain or any((f + "_filt", True) not in twins or not any(s.startswith(f) and not v for s, v in twins)
                         for f in FAMILIES):
         bad.append("VACUOUS: the scene stages and their twins were not all scanned")
-    return bad, plain, len(twins)
+    return bad + missing_twins(modules), plain, len(twins)
 
 
 def main(argv):
