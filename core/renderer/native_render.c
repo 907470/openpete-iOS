@@ -6477,6 +6477,15 @@ static struct {
         unsigned over;       /* composes whose textured block exceeds that */
         unsigned overrun;    /* of those, the ones that wrote words */
     } words_plant;
+    /* OPENPETE_FILTER_FLIP_PLANT=1: the texture filter turned on, off and on
+     * again while the first rebuild compiles, by hand and on one thread. The
+     * run's first capture requests the filter and turns it off before it
+     * composes; the second turns it on again. Read by
+     * tests/harness/check_filter_flip.sh; a distribution build reads no plant. */
+    struct {
+        int      step;       /* 0 unread, -1 off, 1 turned on, 2 turned off, 3 on again */
+        unsigned made;       /* mod material pipelines asked for the first time in step 2 */
+    } flip_plant;
     int           words_filter; /* 1 once a requested variant's texel filter covered model faces */
     float         p0_cx, p0_hx, p0_hy; /* panel-0 fitted rect (clip space, cy=0) - the 4:3 CONTENT sub-rect */
     /* Target display aspect (W/H), from --aspect. 0 = AUTO (the default):
@@ -15671,6 +15680,22 @@ static const uint32_t* nr_material_twin(const openpete_mod_material_gpu_t* mg, c
                                                                        : OPENPETE_MOD_TWIN_STOCK, n);
 }
 
+/* The variant last requested of the rhi (rhi_rebuild_request). */
+static rhi_pipe_variant s_variant_req;
+static bool             s_variant_req_set;
+
+/** @brief Return whether the description of a mod material pipeline made now must name its filtered twin.
+ *
+ * The filter requested decides beside the one wanted: while a rebuild to a
+ * filter that covers model faces is in flight, the wanted one can change
+ * away and back between two presents, which requests nothing new. Without
+ * such a request the next one waits until every pipeline made so far has its
+ * twin (variant_filter_now), so no pipeline is left out either way.
+ * @return Nonzero when it must. */
+static int nr_twin_wanted(void) {
+    return rhi_tex_filter_on_models(s_variant_req.filter) || rhi_tex_filter_models_wanted();
+}
+
 /** @brief Return a mod material's pipeline for one draw-site request, building it into its slot when the slot is empty.
  *
  * The one description builder of the mod material scene sites, shared by
@@ -15690,7 +15715,7 @@ static const uint32_t* nr_material_twin(const openpete_mod_material_gpu_t* mg, c
  * a failed build is logged and cached as PFX_PIPE_FAILED, never retried; a
  * build queued on the open pipeline batch leaves the slot NULL until the
  * batch ends, and a late compile leaves it pending. While a texture filter
- * covers model faces, or is about to (rhi_tex_filter_models_wanted), the
+ * covers model faces, or is about to (nr_twin_wanted), the
  * description names the fragment module's filtered twin, and a request whose
  * twins are not built yet is pending without a change to its slot.
  * @param mg Resolved or enumerated mod material.
@@ -15700,6 +15725,7 @@ static const uint32_t* nr_material_twin(const openpete_mod_material_gpu_t* mg, c
 static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_mat_req* q) {
     void** slot = nr_material_slot(mg, q);
     if (*slot && *slot != OPENPETE_POSTFX_PIPE_PENDING) return *slot;
+    s_nr.flip_plant.made += !*slot && s_nr.flip_plant.step == 2;
     const int b = (q->blend_class >= 0 && q->blend_class < 4) ? q->blend_class : 0;
     rhi_pipeline_desc md = {
         .vert_spv = "psx_scene.vert.spv",
@@ -15732,7 +15758,7 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
         };
     }
     md.filter_twin = q->kind != NR_MAT_SKY;
-    if (md.filter_twin && rhi_tex_filter_models_wanted()) {
+    if (md.filter_twin && nr_twin_wanted()) {
         if (!nr_twin_built(mg->twin, late_sync())) return OPENPETE_POSTFX_PIPE_PENDING;
         md.frag_twin_words = nr_material_twin(mg, q, &md.frag_twin_n);
     }
@@ -22053,10 +22079,6 @@ static int nr_twins_settle(int now) {
     return done;
 }
 
-/* The variant last requested of the rhi (rhi_rebuild_request). */
-static rhi_pipe_variant s_variant_req;
-static bool             s_variant_req_set;
-
 /** @brief Return whether two pipeline variants are equal.
  *
  * @param a A variant.
@@ -22119,6 +22141,22 @@ static uint8_t variant_filter_now(uint8_t want, bool now) {
     return nr_twins_settle(now) ? want : s_variant_req.filter;
 }
 
+/** @brief Plant the filter's changes ahead of a capture's latch: on at the first capture, on again at the second, which waits for the rebuild. */
+static void flip_plant_latch(void) {
+    if (!s_nr.flip_plant.step) {
+#ifdef OPENPETE_HIDE_DEBUG_FLAGS
+        const char* e = NULL;
+#else
+        const char* e = op_envrow_get("OPENPETE_FILTER_FLIP_PLANT");
+#endif
+        s_nr.flip_plant.step = e && *e == '1' ? 1 : -1;
+    } else if (s_nr.flip_plant.step == 2) {
+        rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
+        s_nr.flip_plant.step = 3;
+    } else return;
+    if (s_nr.flip_plant.step > 0) openpete_native_set_texture_filter(1);
+}
+
 /** @brief Request a variant when it differs from the last request, then install a finished rebuild.
  *
  * A filter that covers model faces is requested once the mod materials'
@@ -22132,7 +22170,12 @@ static void variant_request(rhi_pipe_variant want, bool sync) {
     s_nr.words_filter |= rhi_tex_filter_on_models(want.filter);
     if (!variant_same(want, s_variant_req)) {
         s_variant_req = want;
-        rhi_rebuild_request(s_nr.dev, want, sync);
+        rhi_rebuild_request(s_nr.dev, want, sync && s_nr.flip_plant.step != 1);
+    }
+    if (s_nr.flip_plant.step == 1) {   /* planted: the capture composes with the rebuild in flight and the filter off */
+        openpete_native_set_texture_filter(0);
+        s_nr.flip_plant.step = 2;
+        return;
     }
     rhi_rebuild_stats st;
     if (rhi_rebuild_poll(s_nr.dev, &st)) variant_shown(&st);
@@ -22152,6 +22195,7 @@ static void variant_request(rhi_pipe_variant want, bool sync) {
  * which the sim thread latches separately for the feeds. A new present-read
  * setter stores a wanted value and adds its latch here. */
 static void present_knobs_latch(void) {
+    flip_plant_latch();
     (void)op_live_latch(&s_raster_mult_want, &s_raster_mult);
     (void)op_live_latch(&s_dither_want, &s_dither);
     (void)op_live_latch(&s_ssaa_want, &s_nr.ssaa);
@@ -29801,6 +29845,8 @@ void openpete_native_render_shutdown(void)
     fprintf(stderr, "bound-words: presents=%u verts=%u models_filter=%d refused=%u\n",
             s_nr.words_presents, s_nr.words_verts, s_nr.words_filter, s_nr.words_refused);
     words_plant_report();
+    if (s_nr.flip_plant.step > 0)
+        fprintf(stderr, "filter-flip-plant: step=%d made=%u\n", s_nr.flip_plant.step, s_nr.flip_plant.made);
     if (s_frz.settled || s_frz.flips)
         fprintf(stderr, "freeze-src: settled=%u flips=%u verify_match=%u verify_differ=%u\n",
                 s_frz.settled, s_frz.flips, s_frz.vmatch, s_frz.vdiff);
