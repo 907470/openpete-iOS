@@ -3070,6 +3070,12 @@ void main()
     if (TER_TEX_CARRIER)
         vTexBlock = oddTile != 0u ? 0u : tex_block_word(mat0, uvBase, sbase,
                                    !lp && sacc != 0u && (ff & FF_BORROWED) == 0u, hqv, uvdv);
+    /* The texel filter's neighbour word (nbr_word), under the same condition.
+     * It is made here, where its inputs are in use anyway: held to the end of
+     * the stage, which is over its registers already, they cost more than the
+     * lookup does. */
+    if (TER_TEX_CARRIER)
+        vNbr = oddTile != 0u ? 0u : nbr_word(f16, ff, hqv, is4 || ist, quad, lp, mat0, subq, dbg_half == 1u, nbrKey, vTexBlock);
 #endif
     bool blendOff = blendFar && !ladderFace;
     vMat = uvec4(mat0, (clut & 0x3Fu) * 16u | (((clut >> 6) & 0x1FFu) << 16),
@@ -3545,11 +3551,6 @@ void main()
 #endif
 
 #ifdef TERRAIN_OUT_SHADE
-    /* The texel filter's neighbour word (nbr_word), written under a filter
-     * or a census (TER_TEX_CARRIER) only: no nearest fragment stage reads
-     * it. */
-    if (TER_TEX_CARRIER)
-        vNbr = oddTile != 0u ? 0u : nbr_word(f16, ff, hqv, is4 || ist, quad, lp, mat0, subq, dbg_half == 1u, nbrKey, vTexBlock);
 #ifdef TERRAIN_TEX_CARRIER
     /* Census stages only: bits 24-30 hold 7 bits of the fold of the face's
      * corners (attr_word bits 14-20), which the neighbour census uses to
