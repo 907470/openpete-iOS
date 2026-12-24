@@ -64,8 +64,9 @@
 # native renderer and is exempt. With OPENPETE_TERRAIN_CACHE_FORCE set to a
 # value other than 0 the run must also print a `tercache:` exit row with
 # bakes > 0, else VACUOUS (exit 3): the forced leg never baked a sector into
-# the terrain cache (llvmpipe refuses the cache without FORCE, and
-# `--terrain-cache 0` turns it off). A forwarded `--sector-visibility filled`
+# the terrain cache (llvmpipe refuses the cache without FORCE). A Windows exe
+# renders on the machine's GPU, where the cache is on by itself, and owes the
+# row without FORCE; `--terrain-cache 0` turns the cache off. A forwarded `--sector-visibility filled`
 # or `auto` on Spyro 2 or 3 owes a `sector-filled:` exit row with an engaged
 # load window, else VACUOUS (exit 3). A forwarded `--runahead N` owes the
 # armed line, no disarm and at least one speculation, else VACUOUS (exit 3);
@@ -561,8 +562,20 @@ if (( WIN_EXE )); then
     wslenv_forward "${_fwd[@]}"
     LAUNCH_ENV=(env "${WSLENV_ARGS[@]}")
     # Engagement: a Windows process started with the same environment must
-    # read every name; one that does not cross makes the run VACUOUS.
-    _seen="$(cd /mnt/c 2>/dev/null; "${LAUNCH_ENV[@]}" cmd.exe /d /c set OPENPETE_ 2>/dev/null | tr -d '\r' || true)"
+    # read every name; one that does not cross makes the run VACUOUS. A
+    # cmd.exe that prints nothing at all has not answered: it is asked up to
+    # three times, what it said instead is printed, and the verdict line names
+    # the try that succeeded.
+    for _try in 1 2 3; do
+        _seen="$(cd /mnt/c 2>/dev/null; "${LAUNCH_ENV[@]}" cmd.exe /d /c set OPENPETE_ 2>"$VERDICT_DIR/cmd.err" | tr -d '\r' || true)"
+        [[ -z "$_seen" ]] || break
+        echo "[psx-oracle] windows exe: cmd.exe gave no answer (try $_try of 3): $(tr -d '\r' < "$VERDICT_DIR/cmd.err" | tr '\n' ' ')" >&2
+    done
+    if [[ -z "$_seen" ]]; then
+        echo "[psx-oracle] verdict: VACUOUS (not run)" >&2
+        exit 3
+    fi
+    (( _try == 1 )) || WITH+=("cmd.exe answered on try $_try")
     _lost=()
     for _k in "${_names[@]}"; do
         grep -q "^$_k=" <<<"$_seen" || _lost+=("$_k")
@@ -623,6 +636,10 @@ if [[ "$GAME" != spyro-1 && "$_native" == 1 ]]; then
         default|auto) _filled=walked ;;
     esac
 fi
+# The terrain cache is owed when it is forced, and by a Windows exe, whose GPU
+# takes it without, unless the call turns it off.
+_cache="$(is "$_native" "${OPENPETE_TERRAIN_CACHE_FORCE:-0}")"
+if (( WIN_EXE )); then _cache="$(is "$_native" "$(flag_value --terrain-cache "${OPENPETE_TERRAIN_CACHE:-1}")")"; fi
 _runahead="$(flag_value --runahead 0)"
 _schedule=0; [[ -f "$TRACE.vsync" ]] && _schedule=1
 _card_left=- _card_reference=-
@@ -645,7 +662,7 @@ python3 tools/oracle_verdict.py expect "$VERDICT_DIR/expect.json" \
     gte=1 tolerated="$TOLERATED" \
     clock="$(is "$CLOCK")" replay="$_replay" load_windows="$(is "${OPENPETE_PSXTRACE_LOAD_WINDOWS:-0}")" schedule="$_schedule" \
     windowed="$(is "$WINDOWED")" reextract="$(is "$REEXTRACT")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" \
-    native_feed="$_native" terrain_cache="$(is "$_native" "${OPENPETE_TERRAIN_CACHE_FORCE:-0}")" sector_filled="$_filled" \
+    native_feed="$_native" terrain_cache="$_cache" sector_filled="$_filled" \
     runahead="$_runahead" scan_watch="$SCAN_WATCH" ident_audit="$(is "${OPENPETE_IDENT_AUDIT:-}")" \
     card_left="$_card_left" card_reference="$_card_reference" \
     music_rt_cleared_min="${MODE_RT_CLEARED_MIN:--1}" music_rt_clear_max="${READS_RT_CLEAR_MAX:--1}" \

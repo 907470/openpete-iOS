@@ -54,8 +54,8 @@
 # count. The table is followed by the checks on the same goldens that this
 # script does not run, with the command for each: they are not part of the
 # exit code. Logs: $OPENPETE_ORACLE_LOG_DIR/<game>.log (stock),
-# <game>.<row>.log otherwise (default a temporary directory, deleted on
-# exit).
+# <game>.<row>.log otherwise (default a temporary directory, deleted on exit
+# when no row is red; else its path is printed).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -116,7 +116,14 @@ if [[ -n "${OPENPETE_ORACLE_LOG_DIR:-}" ]]; then
     LOGDIR="$OPENPETE_ORACLE_LOG_DIR"; mkdir -p "$LOGDIR"
 else
     LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-all.XXXXXX")"
-    trap 'rm -rf "${LOGDIR:?}"' EXIT
+    # drop_logs: delete the logs of a table without a red row, keep and name the others.
+    drop_logs() {
+        case $? in
+            0|64) rm -rf "${LOGDIR:?}" ;;
+            *) echo "[psx-oracle-all] logs kept: $LOGDIR" >&2 ;;
+        esac
+    }
+    trap drop_logs EXIT
 fi
 
 # The row list: one "game row recipe mode" entry per row, in table order.

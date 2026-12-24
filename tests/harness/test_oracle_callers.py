@@ -420,8 +420,8 @@ class Gate(identity.GoldenIdentity):
         code, printed = self.run_plain(log)
         self.assertEqual((code, "is not the one that was captured" in printed), (2, True), printed)
 
-    def test_plain_judge_of_a_windows_run(self):
-        """An openpete.exe names its files by Windows paths and ends its lines with CRLF; the golden it opened is still held to the one named."""
+    def pretend_windows(self):
+        """Make the stub an openpete.exe beside a wslpath and a cmd.exe of the test; return the environment and how the exe writes a text."""
         shim = self.dir / "shim"
         shim.mkdir()
         (shim / "wslpath").write_text(f"""#!{sys.executable}
@@ -429,15 +429,50 @@ import sys
 mode, path = sys.argv[1:]
 print("C:" + path.replace("/", chr(92)) if mode == "-w" else path[2:].replace(chr(92), "/"))
 """)
-        (shim / "wslpath").chmod(0o755)
-        self.stub = self.dir / "openpete.exe"
-        self.stub.write_bytes(b"exe")
+        (shim / "cmd.exe").write_text("#!/bin/sh\nenv | grep '^OPENPETE_'\n")
+        for tool in ("wslpath", "cmd.exe"):
+            (shim / tool).chmod(0o755)
+        self.stub = self.stub.rename(self.dir / "openpete.exe")
+
         def windows(text):
             """Return TEXT as the exe writes it."""
             for path in (self.golden, self.module):
                 text = text.replace(str(path), "C:" + str(path.resolve()).replace("/", chr(92)))
             return text.replace("\n", "\r\n")
-        env = {"PATH": f"{shim}:{os.environ['PATH']}"}
+        return {"PATH": f"{shim}:{os.environ['PATH']}"}, windows
+
+    def test_gate_of_a_windows_run(self):
+        """The gate on an openpete.exe: Windows paths, CRLF, the list named by its whole path, and a terrain cache it owes unless the call turns it off."""
+        env, windows = self.pretend_windows()
+        baked = oracle_fake.ROWS["cache"][1]
+        log = self.healthy().replace("ratchet: key=strict ", "ratchet: key=C:\\some where\\strict ")
+        with_cache = windows(log.replace("openpete-exit: ", baked + "openpete-exit: "))
+        code, printed, result = self.run_gate(with_cache, env=env)
+        self.assertEqual((code, "on try" in printed), (0, False), printed)
+        self.assertIn("terrain-cache", result["owed"])
+        for text, args, expected in ((windows(log), (), 3), (windows(log), ("--", "--terrain-cache", "0"), 0),
+                                     (with_cache, ("--", "--terrain-cache", "0"), 2), (windows(log), ("--", "--renderer", "psycross"), 2)):
+            self.assertEqual(self.run_gate(text, *args, env=env)[0], expected, args)
+
+    def test_what_crosses_to_windows(self):
+        """A cmd.exe that says nothing is asked again and named; a variable it does not hold stops the row at once."""
+        env, windows = self.pretend_windows()
+        log = windows(self.healthy().replace("openpete-exit: ", oracle_fake.ROWS["cache"][1] + "openpete-exit: "))
+        asked, shim = self.dir / "asked", self.dir / "shim/cmd.exe"
+        answer = "env | grep '^OPENPETE_'"
+        for silent, says, code, tries in ((2, answer, 0, 3), (9, answer, 3, 3), (0, answer + " | grep -v GTE_HASH", 3, 1)):
+            asked.write_text("")
+            shim.write_text(f"#!/bin/sh\necho x >> '{asked}'\nif [ $(wc -l < '{asked}') -le {silent} ]; then echo broken pipe >&2; exit 1; fi\n{says}\n")
+            got, printed, _ = self.run_gate(log, env=env)
+            self.assertEqual((got, len(asked.read_text().split())), (code, tries), printed)
+            self.assertEqual(printed.count("gave no answer (try"), min(silent, 3))
+            self.assertEqual("broken pipe" in printed, silent > 0)
+            self.assertEqual(re.findall(r"verdict: PASS .*cmd\.exe answered on try (\d)", printed), ["3"] if silent == 2 else [])
+            self.assertEqual(re.findall(r"did not cross WSLENV: (.*)", printed), [] if silent else ["OPENPETE_GTE_HASH"])
+
+    def test_plain_judge_of_a_windows_run(self):
+        """An openpete.exe names its files by Windows paths and ends its lines with CRLF; the golden it opened is still held to the one named."""
+        env, windows = self.pretend_windows()
         code, printed = self.run_plain(windows(self.plain()), env=env)
         self.assertEqual(code, 0, printed)
         self.assertIn(f"module {hashlib.sha256(b'module').hexdigest()[:16]}", printed)
@@ -578,7 +613,7 @@ class Callers(unittest.TestCase):
                 self.assertFalse(re.search(r'(grep|in out|re\.\w+\().*verdict: PASS', line), f"{name}: {line.strip()}")
 
     def test_all_rows(self):
-        """check_psx_oracle_all.sh in a scratch tree whose gate returns each code: green on 0 alone."""
+        """check_psx_oracle_all.sh in a scratch tree whose gate returns each code: green on 0 alone, in the Windows smoke on 4 alone; a red table keeps its logs."""
         with tempfile.TemporaryDirectory() as d:
             tree = Path(d)
             for sub in ("scripts", "tests/harness", "games/spyro-9"):
@@ -595,9 +630,29 @@ class Callers(unittest.TestCase):
             for code in CODES:
                 gate.write_text(f"#!/bin/sh\necho '[psx-oracle] verdict: PASS'\nexit {code}\n")
                 gate.chmod(0o755)
-                run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True)
+                logs = tree / "logs"
+                logs.mkdir()
+                run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True, env=dict(os.environ, TMPDIR=str(logs)))
                 self.assertEqual(run.returncode == 0, code == 0, f"{code}: {run.stdout}{run.stderr}")
                 self.assertEqual(len(re.findall(r"^spyro-9 .* PASS ", run.stdout, re.M)), 2 if code == 0 else 0, run.stdout)
+                kept = re.search(r"logs kept: (\S+)", run.stderr)
+                self.assertEqual((kept is not None, len(list(logs.glob("*/spyro-9.log")))), (run.returncode == 2,) + (int(run.returncode == 2),), run.stderr)
+                if kept:
+                    self.assertIn("verdict: PASS", (Path(kept[1]) / "spyro-9.log").read_text())
+                shutil.rmtree(logs)
+            for path, text in (("scripts/bench/timing_lock.py", "print('free')\n"), ("bin/tasklist.exe", "#!/bin/sh\n"),
+                               ("build/windows-mingw/openpete.exe", "")):
+                (tree / path).parent.mkdir(parents=True, exist_ok=True)
+                (tree / path).write_text(text)
+                (tree / path).chmod(0o755)
+            (tree / "scripts/lib").mkdir()
+            shutil.copy(ROOT / "scripts/lib/wslenv.sh", tree / "scripts/lib")
+            for code in CODES:
+                gate.write_text(f"#!/bin/sh\necho '[psx-oracle] a reason'\nexit {code}\n")
+                gate.chmod(0o755)
+                run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh", "--windows-smoke"], text=True, capture_output=True,
+                                     env=dict(os.environ, TMPDIR=d, PATH=f"{tree / 'bin'}:{os.environ['PATH']}"))
+                self.assertEqual(run.returncode, {4: 0, 64: 64}.get(code, 2), f"{code}: {run.stdout}{run.stderr}")
 
     def test_dist_gate(self):
         """The package check ends at once on any verdict but PASS."""

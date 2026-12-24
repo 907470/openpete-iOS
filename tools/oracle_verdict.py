@@ -66,7 +66,7 @@ FIELDS = {
     "ram_guard": (bool, "the sub-tick RAM guard is armed"),
     "reextract": (bool, "the re-extract row"),
     "native_feed": (bool, "the native renderer is fed"),
-    "terrain_cache": (bool, "the terrain cache is forced on"),
+    "terrain_cache": (bool, "the terrain cache is on: forced, or a Windows exe on its GPU"),
     "sector_filled": (str, "`engaged` for a call that asks for filled sector visibility, `walked` where it is the default, else `-`"),
     "runahead": (int, "the forwarded --runahead depth"),
     "scan_watch": (bool, "the anti-piracy store watch is armed"),
@@ -302,7 +302,9 @@ def check_tolerated(run):
     out = []
     # A short run was asked for; any other that is not complete stopped by itself.
     part = {} if run.complete else {"records": run.records, "stopped": run.want["truncate"] == 0}
-    if run.last(r"ratchet: key=(\S+)") != list_name(path) or run.fields(row, "armed", "new") != [1, 0]:
+    # The verifier cuts a path at `/` alone, so openpete.exe names the list by its whole Windows path.
+    named = (run.last(r"ratchet: key=(.*?) armed=") or "").rsplit("\\", 1)[-1]
+    if named != list_name(path) or run.fields(row, "armed", "new") != [1, 0]:
         out.append(fail(f"ratchet: the run was not held to {path} alone, or met a row it does not hold"))
     try:
         seen = tolerated.read_log(run.log)
@@ -474,10 +476,10 @@ def check_native_feed(run):
 
 
 def check_terrain_cache(run):
-    """The forced terrain cache baked at least one sector."""
+    """The terrain cache baked at least one sector."""
     row = run.row(r"tercache: bakes=")
     run.note(row or "terrain cache: no exit row")
-    return [] if run.fields(row, "bakes")[0] > 0 else [vacuous("terrain cache: forced on and no sector was baked")]
+    return [] if run.fields(row, "bakes")[0] > 0 else [vacuous("terrain cache: owed and no sector was baked")]
 
 
 def check_sector_filled(run):
@@ -629,7 +631,7 @@ ENGAGED = {
     "schedule": r"psxtrace: schedule: \d+ waited VSync rows and",
     "scan-watch": r"\[s3-scan\] watch: ",
     "gte": r"psxtrace: gte: records=",
-    "tolerated": r"ratchet: key=\S+ armed=1",
+    "tolerated": r"ratchet: key=.+ armed=1",
     "clock": r"clock: vblpos delivered=[1-9]",
     "load-windows": r"psxtrace: load windows: \d+ closed",
     "native-feed": r"native-feed: captures=\d+ fed=[1-9]",

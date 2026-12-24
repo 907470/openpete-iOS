@@ -95,6 +95,13 @@ class Verdicts(unittest.TestCase):
             "gte", "tolerated", "clock", "load-windows", "schedule", "scan-watch", "native-feed", "terrain-cache", "sector-filled",
             "runahead", "ident-audit", "windowed", "re-extract", "ram-guard", "card"})
 
+    def test_a_list_named_by_a_windows_path(self):
+        """openpete.exe names the list by its whole path, which may hold blanks; a list of another name still fails."""
+        for key, held in (("C:\\some one\\strict", True), ("\\\\wsl.localhost\\U\\strict", True), ("C:\\strict\\other", False), ("C:\\not-strict", False)):
+            want, log = oracle_fake.healthy()
+            result = ov.judge(want, log.replace("ratchet: key=strict ", f"ratchet: key={key} "))
+            self.assertEqual([f["check"] for f in result["findings"]], [] if held else ["tolerated"], key)
+
     def test_long_logs(self):
         """A log of very many empty lines, or with one very long line, is judged in the time its length asks for."""
         want, log = oracle_fake.healthy()
