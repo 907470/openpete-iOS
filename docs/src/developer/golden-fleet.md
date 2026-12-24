@@ -201,7 +201,8 @@ scripts/golden-fleet.py clean --all --hosts box2  # every fleet file on box2
    when it must ship), its golden lock is held, or its `MemAvailable` fits
    no leg of the dearest class (`cj_mem_jobs`). A host's slots are its
    core cap: the corpus runner on the host admits a leg only while the
-   class peaks of its running legs plus the new leg's fit the host's
+   class peaks of the legs running there, those of other corpus runs
+   included, plus the new leg's fit the host's
    `MemAvailable` minus the reserve (`scripts/corpus-jobs.sh`; the class
    peaks, read from a leg's game, `--lod` and `OPENPETE_TERRAIN_CACHE_FORCE`, are
    in `scripts/lib/corpus_jobs_default.sh`). The local host is

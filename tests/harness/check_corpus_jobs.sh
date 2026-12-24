@@ -18,7 +18,14 @@
 # run. Replaying the log proves that the running prices never summed past the
 # budget (a lone job excepted), that the core cap held, that two or more jobs
 # ran at once (the queue was not serialised) and that memory held a start back
-# (engagement).
+# (engagement). A job ends only when an admission blocks, never on a clock.
+#
+# Two runs: two shells with one MemAvailable reading each queue a leg that
+# fits the budget alone; the second waits, passing the timing gate, until the
+# first's leg ends, and a run that starts beside a running leg takes the
+# budget read before it.
+#
+# Environment: a golden gate keeps the name of the claims directory.
 #
 # Exit 0 pass, 1 fail.
 set -u
@@ -65,20 +72,34 @@ expect "budget" 6144 "$(cj_mem_budget_mib $(( 8 * 1024 * 1024 )))"
 expect "budget floor" 0 "$(cj_mem_budget_mib 1024)"
 
 echo "[corpus-jobs] admission"
-log="$(mktemp -t check-corpus-jobs.XXXXXX)"
-trap 'rm -f "${log:?}"' EXIT
+dir="$(mktemp -d -t check-corpus-jobs.XXXXXX)"
+trap 'rm -rf "${dir:?}"' EXIT
+export OPENPETE_BENCH_DIR="$dir/bench"
+log="$dir/log"
 CORPUS_JOBS=3 CJ_BUDGET_MIB=1000
-job() {  # mib
-    sleep 0.4
-    echo "end $1" >>"$log"
+job() {  # index mib
+    until [[ -e "$dir/end.$1" ]]; do sleep 0.02; done
+    echo "end $2" >>"$log"
+}
+# Every blocked admission ends the oldest running job, and nothing else ends
+# one, so the starts held back do not depend on how fast this shell runs.
+eval "_cj_wait_real() $(declare -f _cj_pause | tail -n +2)"   # the library's body under another name
+ended=0
+_cj_pause() {
+    ended=$((ended + 1))
+    touch "$dir/end.$ended"
+    _cj_wait_real "$@"
 }
 # The last five fit the budget together, so only the core cap holds them.
+k=0
 for mib in 600 300 600 300 100 900 100 100 1500 200 100 100 100 100; do
     cj_admit "$mib"
     echo "start $mib" >>"$log"
-    job "$mib" &
-    cj_admitted "$!" "$mib"
+    k=$((k + 1))
+    job "$k" "$mib" &
+    cj_admitted
 done
+while (( ended < k )); do ended=$((ended + 1)); touch "$dir/end.$ended"; done
 wait
 read -r maxsum maxn alone < <(awk '
     $1 == "start" {
@@ -99,6 +120,69 @@ expect "over-budget job ran alone" 1 "$alone"
 (( _cj_held > 0 )) && echo "  ok   memory held $_cj_held start(s)" ||
     { echo "  FAIL memory held no start (admission not engaged)"; fail=1; }
 cj_admission_note
+
+echo "[corpus-jobs] two runs"
+# Two shells that read the same MemAvailable each queue a leg that fits the
+# budget alone and not beside the other's.
+wait_any() {  # file...: until one exists, at most 60 s
+    local f end=$((SECONDS + 60))
+    while (( SECONDS < end )); do
+        for f in "$@"; do [[ -e "$f" ]] && return 0; done
+        sleep 0.02
+    done
+    echo "  FAIL none of ${*##*/} appeared in 60 s"; fail=1
+    return 1
+}
+unset CJ_CLAIM_WAIT_S
+run_of_one() {  # name: a corpus run of one 600 MiB leg, which runs until end.NAME
+    CORPUS_JOBS=3 CJ_MEMAVAIL_KIB=$(( (1000 + CJ_RESERVE_MIB) * 1024 )) \
+        bash -c '
+            source scripts/lib/corpus_jobs_default.sh
+            CJ_BUDGET_MIB="$(cj_shared_budget_mib)"
+            d="$1" me="$2"
+            op_timing_gate() { touch "$d/blocked.$me"; }
+            touch "$d/ready.$me"
+            until [[ -e "$d/queue.$me" ]]; do sleep 0.02; done
+            cj_admit 600
+            { touch "$d/started.$me"; until [[ -e "$d/end.$me" ]]; do sleep 0.02; done; } &
+            cj_admitted
+            wait' corpus-run "$dir" "$1" 2>"$dir/err.$1" &
+}
+run_of_one A
+run_of_one B
+wait_any "$dir/ready.A" && wait_any "$dir/ready.B"
+touch "$dir/queue.A"
+wait_any "$dir/started.A"
+touch "$dir/queue.B"
+wait_any "$dir/started.B" "$dir/blocked.B"
+expect "second run's leg beside the first's" held "$([[ -e "$dir/started.B" ]] && echo started || echo held)"
+expect "it says what it waits for" 1 "$(grep -c '600 MiB waits for memory: 600 of 1000 MiB claimed (pid [0-9]* corpus-run 600)' "$dir/err.B")"
+# A run that starts now reads less MemAvailable, the first leg's pages being
+# in use, and takes the budget read before that leg ran.
+expect "budget beside a running leg" 1000 "$(CJ_MEMAVAIL_KIB=$(( (500 + CJ_RESERVE_MIB) * 1024 )) cj_shared_budget_mib)"
+expect "budget after other growth" 700 "$(CJ_MEMAVAIL_KIB=$(( (100 + CJ_RESERVE_MIB) * 1024 )) cj_shared_budget_mib)"
+touch "$dir/queue.C"
+CJ_CLAIM_WAIT_S=1 run_of_one C
+wait_any "$dir/started.C" && echo "  ok   a run with no leg starts one after CJ_CLAIM_WAIT_S"
+expect "it waited first" 1 "$([[ -e "$dir/blocked.C" ]] && echo 1 || echo 0)"
+touch "$dir/end.C" "$dir/end.A"
+wait_any "$dir/started.B" && echo "  ok   the second run's leg started once the first's ended"
+touch "$dir/end.B"
+wait
+expect "budget with no leg running" 100 "$(CJ_MEMAVAIL_KIB=$(( (100 + CJ_RESERVE_MIB) * 1024 )) cj_shared_budget_mib)"
+expect "claims left behind" 0 "$(find "$dir/bench/corpus-mem" -name 'claim.*' | wc -l)"
+
+echo "[corpus-jobs] a gate's environment"
+# A gate unsets every OPENPETE_* name that is no harness variable. The claims
+# directory has to pass, or each run would count its own legs alone; the
+# timing names pass with it.
+kept="$(export OPENPETE_BENCH_DIR="$dir/gate" OPENPETE_TIMING_COVERED=1 OPENPETE_TIMING_TOKEN=t \
+               OPENPETE_TIMING_GATE_TIMEOUT=5 OPENPETE_FOG=0
+        source scripts/presentation-game.sh
+        pg_knob_screen --no-harness-rows check >/dev/null
+        echo "${OPENPETE_BENCH_DIR:-} ${OPENPETE_TIMING_COVERED:-} ${OPENPETE_TIMING_TOKEN:-}" \
+             "${OPENPETE_TIMING_GATE_TIMEOUT:-} ${OPENPETE_FOG:-dropped}")"
+expect "names a gate keeps" "$dir/gate 1 t 5 dropped" "$kept"
 
 (( fail )) && { echo "[corpus-jobs] FAIL"; exit 1; }
 echo "[corpus-jobs] PASS"
