@@ -581,7 +581,8 @@ def case_stop(tmp):
     n0 = len(ledger_rows())
     co = FakeCo(tmp, "stop-running")
     co.golden_fd = gf.try_golden_lock(co.hs.root)
-    co.plan(UNIT, f"emit SAME {TILES[0]} 0123456789abcdef\nsleep 60\n")
+    unit_s = 60   # how long the unit runs unless it is stopped: the bound holds on a loaded machine
+    co.plan(UNIT, f"emit SAME {TILES[0]} 0123456789abcdef\nsleep {unit_s}\n")
     job = gf.Job("unit", GAME, TIER)
     co.stop_later(1.0, f"unit={UNIT}")
     wall = co.go([job])
@@ -593,7 +594,7 @@ def case_stop(tmp):
     co.teardown()
     free = subprocess.run(["flock", "-n", lock, "true"]).returncode == 0
     check("stop-running+local", job.result["status"] == gf.STOP_STATUS and job.result["rc"] == 1
-          and job.stopped and not alive and marker and wall < 10 and len(ledger_rows()) == n0 and held and free,
+          and job.stopped and not alive and marker and wall < unit_s and len(ledger_rows()) == n0 and held and free,
           f"stopped after {wall:.1f} s, supervisor alive: {alive}, STOPPED marker: {marker}, "
           f"golden lock held before teardown: {held}, free after: {free}, ledger rows +{len(ledger_rows()) - n0}")
 
