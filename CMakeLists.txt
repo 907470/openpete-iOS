@@ -528,7 +528,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_terrain_odd_tile.sh
                          --game ${_otg})
     endforeach()
-    set_tests_properties(material_solid_spyro2 material_runs_spyro1
+    # A texel filter announced in the middle of a compose writes no texel-bound
+    # words past their run. Two headless runs.
+    add_test(NAME bound_words_spyro1
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_bound_words.sh --game spyro-1)
+    set_tests_properties(bound_words_spyro1 material_solid_spyro2 material_runs_spyro1
                          material_fog_spyro1 material_fog_spyro2 material_fog_spyro3
                          terrain_odd_tile_spyro1 terrain_odd_tile_spyro2 terrain_odd_tile_spyro3
         PROPERTIES

@@ -6459,6 +6459,24 @@ static struct {
                                  * covers model faces (cz_words_upload) */
     mod_fvec      scene_wordv;  /* its host side */
     unsigned      words_presents, words_verts;   /* composes that uploaded words, and their vertices */
+    unsigned      words_refused; /* uploads refused because the host side held fewer vertices (cz_words_upload) */
+    /* OPENPETE_BOUND_WORDS_PLANT: the texel filter announced by another thread
+     * in the middle of a compose, without the thread. The first compose runs
+     * with the filter announced throughout and sizes the words' run for its
+     * scene. Every later present starts without it, its key and depth passes
+     * included, whose reserves would else grow the run, and has it announced
+     * after the reserve of its compose. `late` plants the announcement alone;
+     * `force` also turns the compose's answer over after the reserve, the
+     * state cz_words_upload refuses. Read by
+     * tests/harness/check_bound_words.sh; a distribution build reads no plant. */
+    struct {
+        int      mode;       /* 0 unread, -1 off, 1 late, 2 force */
+        unsigned composes;
+        unsigned uploads;    /* words_presents ahead of the pack */
+        unsigned room;       /* vertices the words' run holds ahead of the pack */
+        unsigned over;       /* composes whose textured block exceeds that */
+        unsigned overrun;    /* of those, the ones that wrote words */
+    } words_plant;
     int           words_filter; /* 1 once a requested variant's texel filter covered model faces */
     float         p0_cx, p0_hx, p0_hy; /* panel-0 fitted rect (clip space, cy=0) - the 4:3 CONTENT sub-rect */
     /* Target display aspect (W/H), from --aspect. 0 = AUTO (the default):
@@ -10890,7 +10908,7 @@ static mod_fvec s_cz_codev;   /* uint32_t: one entry per triangle, the compose's
 #define s_cz_code ((uint32_t *)s_cz_codev.data)
 static int s_cz_tris;    /* entries every index run holds */
 static int s_cz_verts;   /* vertices every vertex run and scene GPU buffer holds */
-static int compose_reserve(int scene_n);
+static int compose_reserve(int scene_n, int words);
 
 /** @brief Recreate occl_rows, the moby occlusion grid's row-reduced source, at the grid's width by opaque_depth's height.
  *
@@ -11137,7 +11155,7 @@ static void native_depth_prepass(od_serve_t sv)
     }
     if (scene_n <= 0) return;
     if (freeze_ & (1u << 31)) return;   /* freeze backdrop: gameplay groups skipped, no shadow drawn */
-    scene_n = compose_reserve(scene_n);
+    scene_n = compose_reserve(scene_n, 0);
     if (!scene_has_spyro_shadow(scene, scene_n) && !occl_active()) return;
 
     /* Raster extent = the ensure_opaque_depth sizing, clamped to the allocation. */
@@ -13316,7 +13334,7 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
     if (vh > s_nr.tk_h) vh = s_nr.tk_h;
     int scene_n; uint32_t bg_, fade_, freeze_; int hud_;
     const scene_tri_t* scene = scene_present_buf(&scene_n, &bg_, &fade_, &freeze_, &hud_, NULL);
-    scene_n = compose_reserve(scene_n);
+    scene_n = compose_reserve(scene_n, 0);
     NR_PROF_BEGIN("key.drain");
     drain_records_build(scene, scene_n);
     glow_order_census(scene, scene_n);
@@ -14504,15 +14522,16 @@ static int cz_run_reserve(const cz_run_t *r, int scene_n, int want_v)
     (void)mod_fvec_reserve_noted(r->v, (size_t)scene_n * (size_t)r->per_tri);
     return (int)(r->v->cap / (size_t)r->per_tri);
 }
-/** @brief Make and grow the texel-bound words' buffer and host run for a scene, while a texel filter covers model faces, and attach the buffer to scene_vb.
+/** @brief Make and grow the texel-bound words' buffer and host run for a scene whose compose uploads words, and attach the buffer to scene_vb.
  *
  * The buffer stays attached once made: a filtered pipeline whose rebuild
  * back to nearest failed still has a buffer to read.
  * @param want_v Vertices to hold.
- * @return Vertices held; want_v when no filter needs the words. */
-static int cz_words_reserve(int want_v)
+ * @param words The compose's answer (compose_t.words).
+ * @return Vertices held; want_v when the compose uploads no words. */
+static int cz_words_reserve(int want_v, int words)
 {
-    if (!s_nr.scene_vb || !rhi_tex_filter_models_wanted()) return want_v;
+    if (!s_nr.scene_vb || !words) return want_v;
     const size_t el = 2 * sizeof(uint32_t);
     if (!s_nr.scene_words) {
         s_nr.scene_words = rhi_create_vertex_buffer_dynamic_gens(s_nr.dev, el * SCENE_VB_WAS, 1u);
@@ -14534,10 +14553,12 @@ static int cz_words_reserve(int want_v)
  * the smallest capacity any run or GPU buffer slot reached, and records the
  * smallest vertex and triangle capacities in s_cz_verts and s_cz_tris.
  * @param scene_n Scene triangle count; a negative count is 0.
+ * @param words Nonzero when the caller uploads the texel-bound words
+ *        (compose_t.words); a pass that packs none passes 0.
  * @return The triangle count the compose can draw: scene_n unless an
  *         allocation failed, in which case the prefix that fits; the failure
  *         is logged by the run or the RHI with the run's name. */
-static int compose_reserve(int scene_n)
+static int compose_reserve(int scene_n, int words)
 {
     const cz_run_t runs[] = {
         { &s_cz_vb,       sizeof(rhi_vertex), 1, "compose.scene_vb", 1 },
@@ -14573,7 +14594,7 @@ static int compose_reserve(int scene_n)
         const int slot_v = (int)(rhi_vertex_buffer_slot_bytes(gpu[i]) / sizeof(rhi_vertex));
         if (slot_v < held_v) held_v = slot_v;
     }
-    const int words_v = cz_words_reserve(want_v);
+    const int words_v = cz_words_reserve(want_v, words);
     if (words_v < held_v) held_v = words_v;
     s_cz_verts = held_v; s_cz_tris = held_t;
     int fit = (held_v - SCENE_VB_EXTRA) / 3;
@@ -19903,6 +19924,8 @@ typedef struct {
     int scene_n;
     int full_extent;
     int split;                         /* tag_split_on() at the pack    */
+    int words;                         /* rhi_tex_filter_models_wanted(), asked once ahead of the reserve:
+                                        * another thread may announce a filter before the pack */
     rhi_vertex* buf;
     int n;                             /* vertices packed               */
     int slot_cnt[CS_N], slot_at[CS_N]; /* members of each slot, offset  */
@@ -20359,20 +20382,75 @@ static void pack_bound_words(const scene_tri_t *scene, const int *idx, int n, ui
     }
 }
 
-/** @brief Upload the textured block's texel-bound words at the block's own vertex indices, while a texel filter covers model faces.
+/** @brief Upload the textured block's texel-bound words at the block's own vertex indices, in a compose that reserved them (compose_t.words).
  *
  * The rest of scene_vb is drawn by stages that read no words, and its range
- * of scene_words is not written. Under every other filter nothing is
- * packed, uploaded or attached.
+ * of scene_words is not written. In every other compose nothing is packed,
+ * uploaded or attached. A host run that holds fewer vertices than the block
+ * is refused and counted, and the first refusal logged: the block keeps the
+ * words of an earlier compose.
  * @param c The compose, its textured block packed. */
 static void cz_words_upload(const compose_t *c)
 {
-    if (!s_nr.scene_words || !rhi_tex_filter_models_wanted()) return;
+    if (!s_nr.scene_words || !c->words) return;
+    if ((size_t)c->txtri * 3u > s_nr.scene_wordv.cap) {
+        if (!s_nr.words_refused++)
+            OPL_ERROR_F("native", "texel-bound words: %d vertices do not fit the %zu reserved; not uploaded",
+                        c->txtri * 3, s_nr.scene_wordv.cap);
+        return;
+    }
     uint32_t (*w)[2] = (uint32_t (*)[2])s_nr.scene_wordv.data;
     pack_bound_words(c->scene, s_txscene, c->txtri, w);
     rhi_update_buffer_range(s_nr.scene_words, w, sizeof *w * (size_t)c->tx_start, sizeof *w * (size_t)c->txtri * 3u);
     s_nr.words_presents++;
     s_nr.words_verts += (unsigned)c->txtri * 3u;
+}
+
+/** @brief Plant the filter's state ahead of a compose's answer: announced until a first compose packed, not announced from then on. */
+static void words_plant_before(void)
+{
+    if (!s_nr.words_plant.mode) {
+#ifdef OPENPETE_HIDE_DEBUG_FLAGS
+        const char *e = NULL;
+#else
+        const char *e = op_envrow_get("OPENPETE_BOUND_WORDS_PLANT");
+#endif
+        s_nr.words_plant.mode = !e ? -1 : !strcmp(e, "late") ? 1 : !strcmp(e, "force") ? 2 : -1;
+    }
+    if (s_nr.words_plant.mode > 0)
+        rhi_announce_tex_filter(s_nr.words_plant.composes ? RHI_TEX_FILTER_NEAREST : RHI_TEX_FILTER_SCENE_BOUND);
+}
+
+/** @brief Plant the announcement between a compose's reserve and its pack, and note what the words' run holds.
+ * @param c The compose, its answer taken. */
+static void words_plant_after(compose_t *c)
+{
+    if (s_nr.words_plant.mode <= 0) return;
+    rhi_announce_tex_filter(RHI_TEX_FILTER_SCENE_BOUND);
+    if (s_nr.words_plant.mode == 2) c->words = 1;
+    s_nr.words_filter = 1;   /* the bound-words line's reader takes words without a filter for a fault */
+    s_nr.words_plant.composes++;
+    s_nr.words_plant.uploads = s_nr.words_presents;
+    s_nr.words_plant.room = (unsigned)s_nr.scene_wordv.cap;
+}
+
+/** @brief Count a compose whose textured block exceeds the words' run, and whether it wrote words, and take the planted announcement back.
+ * @param c The compose, packed. */
+static void words_plant_check(const compose_t *c)
+{
+    if (s_nr.words_plant.mode <= 0) return;
+    rhi_announce_tex_filter(RHI_TEX_FILTER_NEAREST);
+    if ((unsigned)c->txtri * 3u <= s_nr.words_plant.room) return;
+    s_nr.words_plant.over++;
+    s_nr.words_plant.overrun += s_nr.words_presents != s_nr.words_plant.uploads;
+}
+
+/** @brief Print the plant's counts at shutdown. */
+static void words_plant_report(void)
+{
+    if (s_nr.words_plant.mode <= 0) return;
+    fprintf(stderr, "bound-words-plant: composes=%u over=%u overrun=%u\n",
+            s_nr.words_plant.composes, s_nr.words_plant.over, s_nr.words_plant.overrun);
 }
 
 /** @brief Append a screen-covering quad (cover_rect) of one vertex template at the first free vertex.
@@ -21502,7 +21580,10 @@ static bool draw_native_scene(bool full_extent)
     NR_PROF_BEGIN("cmp.pre");
     int scene_n; uint32_t scene_bg, scene_fade, scene_freeze; int hud_under = 0, actor_front = 0;
     const scene_tri_t* scene = scene_present_buf(&scene_n, &scene_bg, &scene_fade, &scene_freeze, &hud_under, &actor_front);
-    scene_n = compose_reserve(scene_n);
+    compose_t c;
+    words_plant_before();
+    c.words = rhi_tex_filter_models_wanted();
+    scene_n = compose_reserve(scene_n, c.words);
     scene_probes((scene_tri_t*)scene, scene_n);   /* per-present: sees intermediates too */
     depth_transport_census_scene(scene, scene_n);
     fbsnap_present_census(scene, scene_n);
@@ -21534,7 +21615,6 @@ static bool draw_native_scene(bool full_extent)
     if (vram) return false;
     census_submit_note(scene, scene_n);
 
-    compose_t c;
     c.scene = scene; c.scene_n = scene_n; c.full_extent = full_extent ? 1 : 0;
     c.split = tag_split_on();
     c.buf = (rhi_vertex *)s_cz_vb.data;
@@ -21544,7 +21624,9 @@ static bool draw_native_scene(bool full_extent)
     c.backdrop_defer = backdrop_defer_on();
     cz_group_pipes(&c);
     s_render_full_extent = full_extent ? 1 : 0;
+    words_plant_after(&c);
     compose_pack(&c, scene_freeze);
+    words_plant_check(&c);
     compose_draw(&c);
     s_render_full_extent = 0;
     return true;
@@ -29716,8 +29798,9 @@ void openpete_native_render_shutdown(void)
     hold_report();
     /* Read by pg_capture (scripts/lib/game.sh): a run whose filter never
      * covered model faces uploads no words. */
-    fprintf(stderr, "bound-words: presents=%u verts=%u models_filter=%d\n",
-            s_nr.words_presents, s_nr.words_verts, s_nr.words_filter);
+    fprintf(stderr, "bound-words: presents=%u verts=%u models_filter=%d refused=%u\n",
+            s_nr.words_presents, s_nr.words_verts, s_nr.words_filter, s_nr.words_refused);
+    words_plant_report();
     if (s_frz.settled || s_frz.flips)
         fprintf(stderr, "freeze-src: settled=%u flips=%u verify_match=%u verify_differ=%u\n",
                 s_frz.settled, s_frz.flips, s_frz.vmatch, s_frz.vdiff);
