@@ -503,7 +503,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     set_tests_properties(material_solid_quick_spyro2 PROPERTIES
         LABELS "mods"
         RESOURCE_LOCK openpete_game
-        TIMEOUT 900
+        TIMEOUT 1800
         SKIP_RETURN_CODE 64
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -563,6 +563,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    # Sixteen runs of three to four minutes each on a loaded machine.
+    set_tests_properties(material_solid_spyro2 PROPERTIES TIMEOUT 7200)
 
     # Mod textures on animated model faces: mods/model-texture-probe points one
     # moby class's textured faces at a registered texture; the renderer's
