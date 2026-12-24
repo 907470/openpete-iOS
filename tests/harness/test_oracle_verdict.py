@@ -79,6 +79,7 @@ class Verdicts(unittest.TestCase):
         """Only a hard failure that names a record is called a divergence."""
         want, log = oracle_fake.healthy()
         for reason, kind in (("ratchet-gte at frame=7 region=-1 (<total>)", "divergence"), ("non-transient at frame=7 region=3 (g_Spu)", "divergence"),
+                             ("memory at frame=7 region=-1 (<total>)", "divergence"),
                              ("schedule at frame=7 region=-1 (<total>)", ""), ("ratchet-stale at frame=40 region=-1 (<total>)", ""), ("", "")):
             text = log.replace("verifier end: clean (hard_failed=0", "verifier end: failed (hard_failed=1")
             text = text.replace("psxtrace: verifier end", f"psxtrace:   hard fail: {reason}\npsxtrace: verifier end") if reason else text

@@ -105,7 +105,8 @@ class GoldenIdentity(unittest.TestCase):
         rows = {"vsync": ("0 0 0 5 6 100 200 1", "calls"), "loads": ("0 0 5 100 1 7 0x1 0x80 - - - - pending", "reads issued"),
                 "srand": ("0 0 5 0x1f", "calls"), "cdsync": ("0 0 5 1 1 1 0x1 100", "calls"), "vblpos": ("0 0 5 irq 0x1 - 0 0x1 0 1 100 - -", "rows"),
                 "spuq": ("0 0 5 setkey 0x1 0x2 100 1 1", "rows"), "spureg": ("0 0 5 0 kon 0x1 0x2 - 100", "rows"), "padcmd": ("0 0 5 1 0x42", "commands"),
-                "sio0": ("0 0 5 1", "served"), "rcnt2": ("0 0 5 0x1 0x2", "reads"), "card": ("0 0 5 1 9", "starts"), "watch": ("0 0 5 0x1 0x2 0x3 1", "writes")}
+                "sio0": ("0 0 5 1", "served"), "rcnt2": ("0 0 5 0x1 0x2", "reads"), "card": ("0 0 5 1 9", "starts"), "watch": ("0 0 5 0x1 0x2 0x3 1", "writes"),
+                "evcb": ("0 5 0x1 0x2", "words"), "mem": ("0 5 00c0ffee00c0ffee", "rows")}
         self.assertEqual({k.split()[0] for k in sidecar_check.FORMS} - set(rows), {"cdirq"})
         for kind, (row, count) in rows.items():
             def verdict(text: str, kind: str = kind) -> str | None:
@@ -117,6 +118,10 @@ class GoldenIdentity(unittest.TestCase):
             for bad in (f"{row}\n", re.sub(r" (100|5) ", " - ", f"{row} ", count=1).strip() + f"\n# {count}=1\n", f"{row}\n# {count}=2\n", f"x{row}\n# {count}=1\n", f"{row} zz zz!\n# {count}=1\n" if kind not in ("spuq", "card") else "",
                         "1" + row[1:] + f"\n# {count}=1\n" if kind not in ("vsync", "cdsync") else ""):
                 self.assertIsNotNone(verdict(bad), (kind, bad))
+        path = self.dir / "x.mem"
+        for hashed in ("c0ffee00c0ffee", "00C0FFEE00C0FFEE", "0x00c0ffee00c0ff", "00c0ffee00c0ffee0"):
+            path.write_text(f"psxtrace-mem 1 build=x\n0 0 {hashed}\n# rows=1\n")
+            self.assertIsNotNone(sidecar_check.problem(path), hashed)
         path = self.dir / "x.cdirq"
         good = "psxtrace-cdirq 1 build=x\nC 0 0 5 0x1 0x2 1\nI 0 0 5 1 1\nR 0 0 5 0x1 1 0x2\nC 1 0 5 0x1 0x2 1\n# commands=2 interrupts=1 reads=1 records=40\n"
         path.write_text(good)

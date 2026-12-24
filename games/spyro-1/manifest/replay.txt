@@ -12,6 +12,7 @@ ended vbl deltas mismatches reference openpete = 0 1 3073 2 16881 3 30 16 15 1 3
 ended schedule long frames charged at the = 0 0 0 0
 ended schedule consumed waited VSync rows reads = 21009 21009 123 123 123 0 16 16 3 0 34804 31171156 0 31136350 41 1699 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 ended clock vblpos delivered covered late skipped = 6484 3461 9563 0 0 19508 40788 6 0 40788 0 279014731 88075 88075 134 4 0
+ended clock late rows whose target the = 0 9563
 ended loop quanta delivered no row due = 0 0 0 0 0 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 124827959 124827959 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0

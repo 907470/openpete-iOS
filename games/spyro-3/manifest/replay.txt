@@ -3,6 +3,29 @@
 # and reviewed as a change; no number is edited by hand.
 # docs/src/developer/psx-oracle.md, "The replay's numbers".
 
+[ares/psxtrace-demo-20k clock]
+loaded cdrom controller replay commands interrupts reads = 17039 44381 196
+loaded schedule event table words taken from = 3 3 17 5
+loaded schedule memory hashes over pieces of = 20000 2 1238320
+loaded clock replay in work VBLANK rows = 23869 2521 31884 491193 0
+loaded schedule controller commands known from vblank = 626 49440
+loaded schedule controller handler vblanks known from = 3 49440
+loaded schedule CdSync poll rows = 21404
+loaded schedule waited VSync rows and queries = 24478 19346324 235 37
+loaded gte reference rows = 19999
+loaded anchor armed PC hit = 0x80055400 1
+ended schedule memory records compared differ first = 20000 0 0 0
+ended vbl deltas mismatches reference openpete = 0 0 12 1 1 2 19010 3 904 4 12 7 12 16 48 0 12 1 1 2 19010 3 904 4 12 7 12 16 48
+ended schedule long frames charged at the = 0 0 0 0
+ended schedule consumed waited VSync rows reads = 24478 24478 235 235 119 116 37 37 3 0 52563 19346324 1 19293759 325 51020 26 26 0 0 0 0 0 0 0 0 47844 1056 47759 1056 518070 0 138
+ended clock vblpos delivered covered late skipped = 15334 6603 1932 0 0 23869 31884 2 0 31884 0 253044121 491193 491193 2521 0 0
+ended clock late rows whose target the = 0 1932
+ended loop quanta delivered no row due = 108 9 492 108 0 360612747
+ended cdrom controller commands from the game = 13 13 0 196 0 0 16987 1
+ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 126100950 126100950 0 0 0 0
+ended card transfers held for an anchor = 0 0 0 0
+ended disc reads = 235 b8df9f7a44f2cd5f
+
 [psxtrace-card-load stock]
 loaded cdrom controller replay commands interrupts reads = 809 2776 164
 loaded schedule load windows from the watched = 0

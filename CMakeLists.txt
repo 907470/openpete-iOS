@@ -3037,6 +3037,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
             ENVIRONMENT "OPENPETE_BIN=${_gbin}")
+
+        # The demo on the golden of the reference this checkout builds, level
+        # memory included. The first run captures the golden (about 30 minutes).
+        add_test(NAME psx_oracle_match_${_g}_ares
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
+                         --game ${_g} --recipe games/${_g}/reference-ares/oracle.conf)
+        set_tests_properties(psx_oracle_match_${_g}_ares PROPERTIES
+            LABELS "slow;oracle"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 5400
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            ENVIRONMENT "OPENPETE_BIN=${_gbin}")
     endforeach()
 
     # The runahead rows, Spyro 2 and 3: the full golden under --runahead 3.

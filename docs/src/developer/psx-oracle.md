@@ -17,6 +17,11 @@ A golden comes from one emulator, its reference. A recipe names it
 | `ares` | recipes under `games/<game>/reference-ares/` | built and run by this checkout |
 | `earlier` | every recipe without a `REFERENCE` line | none: the emulator is not part of this repository; its goldens stay usable, and a missing one is not replaced |
 
+Each game has one recipe on `ares`, its attract demo as a clock row. The rows
+of Spyro 2 and 3 compare every record, those inside a load too, and beside the
+regions the level's memory (`--memory`, below). Spyro 1's row lets a load's
+regions differ inside a load window and does not compare that memory.
+
 ### ares
 
 `scripts/setup_reference.sh` fetches ares at the commit in
