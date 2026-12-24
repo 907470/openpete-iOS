@@ -56,7 +56,7 @@ python3 -c "import PIL, numpy" 2>/dev/null || { echo "[matsolid] SKIP: PIL or nu
 MINHOLES="${MINHOLES:-500}"
 WORK="${OUT:-${TMPDIR:-/tmp}/openpete-matsolid.$$}"
 mkdir -p "$WORK"
-[ -n "$OUT" ] || trap 'rm -rf "${WORK:?}"' EXIT
+[ -n "$OUT" ] || trap 'rm -rf "${WORK:?}"; op_sandbox_cleanup' EXIT
 fail=0
 
 # leg <case> <solid|holes|black> <filter>: one capture at $WORK/<case>-<look>-<filter>-vk.png, its log beside it.

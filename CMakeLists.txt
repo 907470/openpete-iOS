@@ -1316,6 +1316,14 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME wslenv_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_wslenv_guard.py)
     set_tests_properties(wslenv_guard_selftest PROPERTIES LABELS "fence")
+    # The capture helper: a run that exits nonzero, writes no picture or lacks
+    # the renderer's bound-words line is refused by pg_capture and by the
+    # material fog, solid and odd-tile harnesses, over a used --out directory
+    # too. A stand-in program; no game runs.
+    add_test(NAME capture_selftest
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_capture_selftest.sh)
+    set_tests_properties(capture_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64
+                         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     # The timing window and the benchmark preflight: one winner between two
     # contenders, stale-lock recovery after SIGKILL, a hand-written marker
     # holding the window, the shell gate, and every unreadable precondition

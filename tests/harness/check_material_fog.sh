@@ -32,12 +32,13 @@
 # sunrise_spring, and for Spyro 2 a pose near two mobys in the fog of
 # mystic_marsh.
 # Usage: tests/harness/check_material_fog.sh [--game spyro-1|spyro-2|spyro-3] [--out DIR]
-# Exit: 0 pass, 1 fail, 64 skip (no binary, disc or PIL).
+# Exit: 0 pass, 1 fail (a run that exits nonzero included), 64 skip (no binary,
+# disc or PIL).
 set -uo pipefail
 
 cd "$(dirname "$0")/../.."
-# shellcheck source=scripts/lib/sandbox.sh
-source scripts/lib/sandbox.sh
+# shellcheck source=scripts/lib/game.sh
+source scripts/lib/game.sh
 
 GAMES=(spyro-1 spyro-2 spyro-3)
 OUT=""
@@ -48,8 +49,6 @@ while [ $# -gt 0 ]; do
         *) echo "usage: $0 [--game G] [--out DIR]"; exit 64 ;;
     esac
 done
-BIN=build/linux-release/openpete
-[ -x "$BIN" ] || { echo "[matfog] SKIP: no binary at $BIN"; exit 64; }
 python3 -c "import PIL, numpy" 2>/dev/null || { echo "[matfog] SKIP: PIL or numpy unavailable"; exit 64; }
 WORK="${OUT:-${TMPDIR:-/tmp}/openpete-matfog.$$}"
 mkdir -p "$WORK"
@@ -59,11 +58,11 @@ FLAT_RGB=0x783CC8          # C = (200, 60, 120), 0x00BBGGRR
 FLAT_F="0.78431, 0.23529, 0.47059"
 MAXPASS="${MAXPASS:-0}" MAXFLAT="${MAXFLAT:-1}" MAXFILT="${MAXFILT:-1}" MINHARD="${MINHARD:-500}"
 
-row_args() {   # game -> disc|level|pose|vbl
+row_args() {   # game -> level|pose|vbl
     case "$1" in
-        spyro-1) echo "games/spyro-1/spyro-1/build/SCUS-94228.cue|beast_makers|pos=(91882, 121695, 19026) yaw=1256 pitch=7|2600" ;;
-        spyro-2) echo "games/spyro-2/spyro-2/build/SCUS-94425.cue|mystic_marsh|pos=(69053, 80629, 20029) yaw=-1425 pitch=28|2600" ;;
-        spyro-3) echo "games/spyro-3/spyro-3/build/SCUS-94467.cue|harbor_speedway||2600" ;;
+        spyro-1) echo "beast_makers|pos=(91882, 121695, 19026) yaw=1256 pitch=7|2600" ;;
+        spyro-2) echo "mystic_marsh|pos=(69053, 80629, 20029) yaw=-1425 pitch=28|2600" ;;
+        spyro-3) echo "harbor_speedway||2600" ;;
     esac
 }
 
@@ -75,12 +74,13 @@ filter_args() {   # game -> level|pose|vbl of the legs under the texture filter
     esac
 }
 
-# leg <game> <name> <mode or -> <flat 0|1> [texture filter]
+# leg <game> <name> <mode or -> <flat 0|1> [texture filter]: one capture at
+# $WORK/<game>-<name>-vk.png, its log beside it. Fails when the run exits
+# nonzero or leaves any number of pictures but that one.
 leg() {
-    local g="$1" name="$2" mode="$3" flat="$4" filter="${5:-nearest}" disc level pose shot md root f
-    IFS='|' read -r disc level pose shot <<< "$(row_args "$g")"
+    local g="$1" name="$2" mode="$3" flat="$4" filter="${5:-nearest}" level pose shot md
+    IFS='|' read -r level pose shot <<< "$(row_args "$g")"
     [ "$filter" = nearest ] || IFS='|' read -r level pose shot <<< "$(filter_args "$g")"
-    [ -f "$disc" ] || { echo "[matfog] SKIP: no disc $disc"; return 64; }
     md="$WORK/$g-$name-mods"
     rm -rf "${md:?}"
     mkdir -p "$md"
@@ -88,39 +88,37 @@ leg() {
         : > "$md/enabled.txt"
     else
         cp -r mods/mat-fx-fog "$md/"
+        rm -rf "${md:?}/mat-fx-fog/.build"
         echo mat-fx-fog > "$md/enabled.txt"
         sed -i "s/^params  = .*/params  = [$mode.0, $FLAT_F]/" "$md/mat-fx-fog/mod.toml"
     fi
-    rm -f "$WORK/$g-$name.png" "$WORK/$g-$name.log"
+    rm -f "$WORK/$g-$name-"*.png "$WORK/$g-$name.log"
     local -a posearg=()
     [ -n "$pose" ] && posearg=(--freecam-pose "$pose")
-    root="$(op_sandbox_run_root)"
-    (
-    [ "$flat" = 1 ] && export OPENPETE_HFOG_FLAT_RGB="$FLAT_RGB"
-    OPENPETE_SANDBOX="$root" OPENPETE_CARD_DIR="$root/cards" OPENPETE_VIBRATION=0 \
-        op_contain timeout -s KILL 600 "$BIN" --headless \
-        --no-config --game "$g" --disc "$disc" --renderer vk --aspect 4:3 --lod extended \
+    local -a PG_CAPTURE_ENV=() shots
+    [ "$flat" = 1 ] && PG_CAPTURE_ENV=("OPENPETE_HFOG_FLAT_RGB=$FLAT_RGB")
+    local PG_CAPTURE_TIMEOUT=600
+    pg_capture "$WORK/$g-$name.log" "$WORK/$g-$name-vk.png" -- \
+        --renderer vk --aspect 4:3 --lod extended \
         --no-card --mute 1 --vibration 0 --texture-filter "$filter" \
         --skip-to-level "$level" "${posearg[@]}" \
         --screenshot-native-only --screenshot-on-frame "$shot" \
-        --screenshot-output "$WORK/$g-$name-{n}.png" --frame-limit $((shot + 10)) \
-        --mods-dir "$md" > "$WORK/$g-$name.log" 2>&1
-    )
-    f="$(ls "$WORK/$g-$name-"*.png 2>/dev/null | head -1)"
-    [ -n "$f" ] || { echo "[matfog] FAIL: $g $name wrote no capture (log $WORK/$g-$name.log)"; return 1; }
-    mv "$f" "$WORK/$g-$name.png"
+        --screenshot-output "$WORK/$g-$name.png" --frame-limit $((shot + 10)) \
+        --mods-dir "$md" || { echo "[matfog] FAIL: $g $name: run failed (log $WORK/$g-$name.log)"; return 1; }
+    shots=("$WORK/$g-$name-"*.png)
+    [ "${#shots[@]}" = 1 ] || { echo "[matfog] FAIL: $g $name wrote ${#shots[@]} pictures, not one"; return 1; }
 }
 
 fail=0
 for g in "${GAMES[@]}"; do
+    pg_resolve "$g"
+    [ -x "$PG_BIN" ] || { echo "[matfog] SKIP: no binary at $PG_BIN"; exit 64; }
+    [ -f "$PG_DISC" ] || { echo "[matfog] SKIP: no disc at $PG_DISC"; exit 64; }
     gfail=0
     for spec in stock:-:0 base:0:0 modulate:1:0 stockC:3:1 flatC:2:1 \
                 stockF:-:0:bilinear baseF:0:0:bilinear modulateF:1:0:bilinear hardF:4:0:bilinear; do
         IFS=: read -r name mode flat filter <<< "$spec"
-        leg "$g" "$name" "$mode" "$flat" "${filter:-nearest}"
-        rc=$?
-        [ "$rc" = 64 ] && exit 64
-        [ "$rc" = 0 ] || gfail=1
+        leg "$g" "$name" "$mode" "$flat" "${filter:-nearest}" || gfail=1
     done
     if [ "$gfail" != 0 ]; then fail=1; continue; fi
     python3 - "$WORK" "$g" "$MAXPASS" "$MAXFLAT" "$MAXFILT" "$MINHARD" <<'PY' || fail=1
@@ -128,7 +126,7 @@ import sys
 import numpy as np
 from PIL import Image
 w, g, maxpass, maxflat = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-im = {k: np.asarray(Image.open(f"{w}/{g}-{k}.png").convert("RGB")).astype(int)
+im = {k: np.asarray(Image.open(f"{w}/{g}-{k}-vk.png").convert("RGB")).astype(int)
       for k in ("stock", "base", "modulate", "stockC", "flatC", "stockF", "baseF", "modulateF", "hardF")}
 maxfilt, minhard = int(sys.argv[5]), int(sys.argv[6])
 C = np.array([200, 60, 120])

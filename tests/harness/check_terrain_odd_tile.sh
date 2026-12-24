@@ -58,7 +58,7 @@ python3 -c "import PIL, numpy" 2>/dev/null || { echo "[oddtile] SKIP: PIL or num
 
 WORK="${OUT:-${TMPDIR:-/tmp}/openpete-oddtile.$$}"
 mkdir -p "$WORK"
-[ -n "$OUT" ] || trap 'rm -rf "${WORK:?}"' EXIT
+[ -n "$OUT" ] || trap 'rm -rf "${WORK:?}"; op_sandbox_cleanup' EXIT
 fail=0
 
 # leg <tag> <shift> <filter> [env]: one capture at $WORK/<tag>-vk.png, its log beside it.
