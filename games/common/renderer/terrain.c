@@ -81,6 +81,7 @@
 #include "openpete_disc_trace.h"    /* OPENPETE_DISC_TAG_TERRAIN: the HP source reads */
 #include "openpete_fnv1a64.h"       /* HP source face keys */
 #include "openpete_log.h"
+#include "dispatch_preamble.h"      /* game_resident_overlay_name: the odd-tile report */
 #include "renderer/wad_subfile.h"   /* the HP source level's sub-files */
 #include "renderer/moby_game.h"     /* moby faceblock decode for the texture census */
 #include "renderer/player_game.h"   /* Spyro faceblock decode for the texture census */
@@ -13333,7 +13334,9 @@ static uint32_t tgpu_pack_mat1(const tmat* m, const float* u, const float* v, in
 /** @brief Logs each texture tile of the level whose art the texel filter leaves alone, once a level and part.
  *
  * Runs after a terrain build, so a tile is named when a face that draws it
- * was first baked.
+ * was first baked. The line names the resident overlay beside the level id,
+ * which keeps the last level's value in a scene without one (the title
+ * screen after a demo).
  * @param cpu The guest state the level id is read from. */
 static void terrain_odd_tiles_report(CPUState* cpu) OP_REQUIRES(sim) {
     static const char* const k_part[4] = { "far", "near", "near quarter", "near split" };
@@ -13345,14 +13348,16 @@ static void terrain_odd_tiles_report(CPUState* cpu) OP_REQUIRES(sim) {
         memset(s_told, 0, sizeof s_told);
     }
     if (!atomic_exchange(&s_todd_new, 0u)) return;
+    uint32_t oid;
+    const char* const overlay = game_resident_overlay_name(&oid);
     for (int t = 0; t < 128; t++) {
         const unsigned now = atomic_exchange(&s_todd[t], 0u) & ~(unsigned)s_told[t];
         s_told[t] |= (uint8_t)now;
         for (int p = 0; p < 4; p++)
             if (now >> p & 1u)
-                OPL_WARN_F("terrain", "level %d: texture tile %d (%s): its art does not fill a square of 32%s texels that "
+                OPL_WARN_F("terrain", "level %d, overlay %s: texture tile %d (%s): its art does not fill a square of 32%s texels that "
                            "starts on a multiple of its size - it draws unfiltered under --texture-filter",
-                           level, t, k_part[p], p == 3 ? " or 16" : "");
+                           level, overlay ? overlay : "none", t, k_part[p], p == 3 ? " or 16" : "");
     }
 }
 

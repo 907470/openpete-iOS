@@ -515,7 +515,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     endforeach()
 
     # A terrain tile off the 32-texel layout: named in the log and drawn at the
-    # nearest texel under the texture filter. Five headless runs per game.
+    # nearest texel under the texture filter; the attract loop without a mod
+    # names none. Six headless runs per game.
     foreach(_otg spyro-1 spyro-2 spyro-3)
         string(REPLACE "-" "" _ottag "${_otg}")
         add_test(NAME terrain_odd_tile_${_ottag}

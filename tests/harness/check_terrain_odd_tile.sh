@@ -15,6 +15,12 @@
 #   oddf     shift 5, bilinear
 #   mark     as oddf under OPENPETE_TERRAIN_TEXCENSUS=1: per pixel whether the
 #            face drawn has a texel bound, and whether its texel lies in it
+#   stock    no mod: the attract loop through a demo and the load that ends it
+#            (on Spyro 1 into the title screen), every native path on. The
+#            title screen keeps the demo's scroll list, whose memory the game
+#            has reused: this leg holds only while the reader of that list
+#            tests that an entry lies in RAM, since a bad one reads as a
+#            scroll of tile 0 and moves its art off the layout
 # The faces of the planted tile are the pixels without a bound in mark. A pixel
 # the tile's own holes leave open belongs to the good tile behind it, so the
 # pictures alone cannot tell them.
@@ -22,7 +28,8 @@
 # changes has a bound its texel lies outside of, which a face of the planted
 # tile that skipped the rule would show (a good tile's face shows a few at its
 # edges, by rounding); the log names the tile once a part, and names none at
-# shift 32. Engagement: at least 2000 pixels without a bound, and smooth differs from
+# shift 32 or in stock. Engagement: stock baked terrain and ran to its end;
+# at least 2000 pixels without a bound, and smooth differs from
 # plain on at least a tenth of them.
 #
 # Usage: tests/harness/check_terrain_odd_tile.sh [--game SLUG] [--out DIR]
@@ -43,13 +50,13 @@ done
 GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
 pg_resolve "$GAME"
 case "$GAME" in
-    spyro-1) SLOT=39 FRAME=1900
+    spyro-1) SLOT=39 FRAME=1900 STOCK=7400
              POSE=(--skip-to-level artisans
                    --freecam-pose "pos=(84992, 45582, 9948) yaw=1024 pitch=160") ;;
-    spyro-2) SLOT=22 FRAME=2473
+    spyro-2) SLOT=22 FRAME=2473 STOCK=7900
              POSE=(--skip-to-level glimmer
                    --freecam-pose "pos=(30338, 87973, 7965) yaw=-194 pitch=52") ;;
-    spyro-3) SLOT=16 FRAME=1900 POSE=(--skip-to-level sunrise_spring) ;;
+    spyro-3) SLOT=16 FRAME=1900 STOCK=6600 POSE=(--skip-to-level sunrise_spring) ;;
     *) echo "[oddtile] SKIP: no pose for $GAME"; exit 64 ;;
 esac
 [ -x "$PG_BIN" ] || { echo "[oddtile] SKIP: no binary at $PG_BIN"; exit 64; }
@@ -85,6 +92,15 @@ leg smooth 32 bilinear
 leg odd 5 nearest
 leg oddf 5 bilinear
 leg mark 5 bilinear OPENPETE_TERRAIN_TEXCENSUS=1
+
+# stock: no capture, so OPENPETE_HEADLESS_NATIVE brings the renderer up.
+rm -rf "${WORK:?}/mods-stock"
+mkdir -p "$WORK/mods-stock"
+: > "$WORK/mods-stock/enabled.txt"
+PG_CAPTURE_ENV=(OPENPETE_HEADLESS_NATIVE=1 OPENPETE_TERRAIN_CACHE_FORCE=1) PG_CAPTURE_TIMEOUT=1800
+pg_capture "$WORK/stock.log" "" -- --mute 1 --vibration 0 --no-card --renderer vk \
+    --mods-dir "$WORK/mods-stock" --frame-limit "$STOCK" \
+    || { echo "[oddtile] FAIL: stock: run failed (log $WORK/stock.log)"; fail=1; }
 [ "$fail" = 0 ] || exit 1
 
 for tag in plain smooth odd oddf mark; do
@@ -98,6 +114,16 @@ for tag in plain smooth odd oddf mark; do
         echo "[oddtile]   $tag: tile $SLOT named for $n part(s), no other tile"
     fi
 done
+if grep -q "tercache: bakes=[1-9]" "$WORK/stock.log"; then
+    named="$(grep -o "level .* texture tile [0-9]* ([a-z ]*)" "$WORK/stock.log" | sort -u)"
+    if [ -n "$named" ]; then
+        echo "[oddtile] FAIL: stock: a tile of the game is named:"; sed 's/^/[oddtile]     /' <<< "$named"; fail=1
+    else
+        echo "[oddtile]   stock: no tile named to VBL $STOCK"
+    fi
+else
+    echo "[oddtile] FAIL: VACUOUS: stock baked no terrain"; fail=1
+fi
 python3 - "$WORK" <<'PY' || fail=1
 import sys
 import numpy as np
