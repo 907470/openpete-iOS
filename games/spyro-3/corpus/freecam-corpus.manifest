@@ -276,3 +276,7 @@ super_bonus_round@gemgate | pos=(113436, 110900, 20100) yaw=1024 pitch=-80 | 300
 # Door effect star (moby class 3, depth offset 4) 320-368 world behind the Sgt. Byrd tower's outer wall; the
 # game's sort order paints it through the wall.
 enchanted_towers@byrd-star | pos=(148704, 82793, 19364) yaw=1616 pitch=96
+# Texture filter on (--texture-filter bilinear), the retained terrain cache
+# forced on: animated water whose tiles meet along borders the filter reads
+# across.
+sunrise_spring@bilinear | pos=(45559, 29220, 16378) yaw=1474 pitch=379 | | --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1

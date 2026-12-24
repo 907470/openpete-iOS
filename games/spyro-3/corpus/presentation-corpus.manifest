@@ -481,9 +481,8 @@ sunrise-spring-runahead-jump-turn|1920|4||1920
 
 # @bilinear rows: the texture filter on (--texture-filter bilinear), the retained
 # terrain cache forced on, since a player's GPU draws terrain from it.
-# title-demo@bilinear: the attract demo at VBL 5280 and at VBL 28800, whose
-# water tiles meet along borders the filter reads across.
-title-demo@bilinear|28800|2||5280,28800|--texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1 PRESENTATION_LEG_TIMEOUT=1800
+# title-demo@bilinear: the attract demo at VBL 5280.
+title-demo@bilinear|5280|2||5280|--texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
 # sunrise-spring-material@bilinear: mods/declarative-example tints Spyro and the
 # animated terrain; its shader runs once per filter tap.
 sunrise-spring-material@bilinear|2473|2||2473|--skip-to-level sunrise_spring --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1 PRESENTATION_MOD=declarative-example
