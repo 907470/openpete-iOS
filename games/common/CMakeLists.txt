@@ -86,6 +86,9 @@ set(OPENPETE_GAME_COMMON_SOURCES
     # reached only through a game's feature list.
     features/kf_anim_ctl.c
     features/zoe_near.c
+    # The pad data an in-work VBLANK leaves for a raw read of the pad
+    # buffer, reached only through a game's feature list.
+    features/pad_reread.c
     # The title demo launchers of Spyro 2 and 3 played as a sample.
     features/demo_egg.c
     # OPENPETE_STATE_WATCH: a stderr line per change of named guest words,

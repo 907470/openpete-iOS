@@ -2717,6 +2717,24 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # A press ends the attract demo, one row per game: Start held inside the
+    # first demo sets the word the game's own press check sets within the tick
+    # that reads it, and the title state returns before the demo's recording
+    # ends; the 1-VBL taps are reported, not judged. Spyro 1, which stores no
+    # rest pad over its buffer, is the control. VACUOUS (exit 2) when the demo
+    # was not live at the press.
+    foreach(_g spyro-1 spyro-2 spyro-3)
+        add_test(NAME demo_press_${_g}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_demo_press.sh
+                         --game ${_g} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(demo_press_${_g} PROPERTIES
+            LABELS "slow;input"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # Performance benchmark pipeline smoke - replays a few bk2 movies through
     # the profiler (--profile-out) and asserts the trace/summary/rollup pipeline
     # runs and parses. NOT a perf-threshold gate (CI hardware varies); the

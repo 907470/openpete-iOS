@@ -755,6 +755,12 @@ static void pad_buf_put(CPUState* cpu, const uint8_t* src) {
     for (uint32_t k = 0; k < 8u; k++) cpu->write_byte(s_pad_buf0 + k, src[k]);
 }
 
+extern "C" const uint8_t* psyq_pad_rewrite_last(CPUState* cpu) {
+    if (!s_pad_buf0 || !s_pad_last_ok) return nullptr;
+    pad_buf_put(cpu, s_pad_last);
+    return s_pad_last;
+}
+
 /** @brief Take a vsync's pad verdicts after the card step.
  *
  * When the card driver held SIO0 at the VBLANK, the controller is sent no

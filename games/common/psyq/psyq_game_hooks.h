@@ -334,6 +334,17 @@ int  psyq_game_render_path_addr_visible(uint32_t addr);
  * into it. */
 void psyq_overlay_resync_from_ram(void);
 
+/** @brief Store libpad's last pad data into the first port's pad buffer, as its VBLANK handler does.
+ *
+ * libpad rewrites the buffer at every VBLANK from the last exchange that
+ * returned data. This is that store alone: no VBLANK is delivered, no
+ * counter moves and no exchange is made. Writes nothing before PadInitDirect
+ * or before the first exchange with pad data.
+ * @param cpu Guest CPU state.
+ * @return The eight bytes stored (status, id, the active-low button bytes,
+ *         the four stick bytes), or NULL when nothing was written. */
+const uint8_t* psyq_pad_rewrite_last(CPUState* cpu);
+
 /* --- Sound-effect slots ------------------------------------------------- */
 
 /* Where a game keeps its sound tables. All three games load a level's

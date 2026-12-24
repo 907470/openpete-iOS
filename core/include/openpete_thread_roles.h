@@ -270,6 +270,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:levelwarp.c@F@on_story", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:levelwarp.c@F@on_title_update", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:moby_update_all.c@F@mua_on_builder", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
+    ROW("c:pad_reread.c@F@pad_reread_on_entry", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:particle.c@F@on_800573C8_particles", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:particle.c@F@on_800580F4_glows", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:particle.c@F@on_800584C4_sparkles", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
@@ -341,6 +342,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:player_hide.c@F@player_hide_shutdown", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:portal.c@F@portal_native_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:portal_spyro23.c@F@portal_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
+    ROW("c:pad_reread.c@F@pad_reread_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
+    ROW("c:pad_reread.c@F@pad_reread_shutdown", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:polybuf_guard.c@F@polybuf_guard_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:polybuf_guard.c@F@polybuf_guard_shutdown", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:render_paths.c@F@render_paths_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \

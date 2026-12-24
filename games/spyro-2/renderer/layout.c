@@ -847,6 +847,11 @@ const game_layout_t spyro2_game_layout = {
      * D_800681D4; func_8002365C sets a descriptor's flags by id and
      * func_80023710 its keyframe over the same pairs. */
     .kf_anim = { .walker = 0x800225F8u, .registry = D_ENV_ANIM_REGISTRY, .pairs = 7u },
+    /* The playback step func_80012488 (src/pad.c) ends by storing a rest pad
+     * into g_PsyqPad (0x8006A95C); func_80013A14 (asm/draw.s), later in the
+     * tick, draws the scene and then, while 0x80067024 is 1, sets 0x80067178
+     * when g_PsyqPad holds a pressed button. */
+    .pad_reread = { .reader = 0x80013A14u, .gate_word = 0x80067024u, .gate_value = 1u },
 };
 
 /* The 2D UI layer (games/common/renderer/ui_sprite.c). The sprite, box, fade
