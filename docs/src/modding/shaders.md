@@ -338,6 +338,7 @@ results.
   `op_uv()`.
 - `op_psx_texel_exact()` is the pixel's own texel, the one it shows with the
   filter off, the same in every run. Use it for a texel that must stay hard.
+  Call it like `fwidth()`: outside branches and before any `discard`.
   `op_psx_texel()` reads the texture of the run's texel, which past the edge of
   a ground tile is the neighbouring tile's.
 

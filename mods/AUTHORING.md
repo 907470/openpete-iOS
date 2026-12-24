@@ -386,7 +386,8 @@ the engine blends the results. In a run `op_uv()` is the tap's texel and
 are that texel's own (beside a highlight a little brighter than with the
 filter off). `op_uv_exact()` is the pixel's own position, the same in every
 run: use it for a curve or pattern you draw yourself. `op_psx_texel_exact()` is
-the pixel's own texel: use it for one that must stay hard. `op_psx_texel()`
+the pixel's own texel: use it for one that must stay hard, called outside
+branches and before any `discard`, as it takes a derivative. `op_psx_texel()`
 reads the page and CLUT of the run's texel, past a terrain tile's edge the
 neighbouring tile's.
 
