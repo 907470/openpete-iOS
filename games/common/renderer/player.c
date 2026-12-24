@@ -212,6 +212,24 @@ void player_native_set_flat_key(uint32_t key) {
     s_flat_prev = s_flat_cur;
     s_flat_cur.key = key; s_flat_cur.calls = 0; s_flat_cur.min = 1e30;
 }
+/** @brief Return the flatten-cap group key of the game's draw running now: one simulated tick, a led one included.
+ *
+ * The key steps when the VBL or the loop-anchor count differs from the last
+ * draw's. Under runahead the led tick and the committed tick after it draw at
+ * one VBL, which the count tells apart; it never returns to an earlier value,
+ * since a rollback, a rewind step and a state load leave it as it is. A loop
+ * that draws without turning the main loop leaves the count standing, and its
+ * VBLs tell its draws apart. Even: a re-extract's keys are odd.
+ * @return The key. */
+static uint32_t player_flat_tick_key(void) OP_REQUIRES(sim) {
+    static struct { uint32_t vbl, tick, serial; } s_last OP_GUARDED_BY(sim);
+    const uint32_t tick = openpete_loop_anchor_ticks();
+    if (s_last.vbl != openpete_frame || s_last.tick != tick) {
+        s_last.vbl = openpete_frame; s_last.tick = tick;
+        s_last.serial++;
+    }
+    return s_last.serial << 1;
+}
 /** @brief The near-plane cap the front-layer flatten shares across a tick's calls.
  *
  * Counts the call into the current group and folds `own_min` into the group's
@@ -1342,7 +1360,7 @@ static int on_player_draw(CPUState* cpu, uint32_t addr) {
     int slot = 0;
     if (endp > startp) slot = player_records_model_append(cpu, startp, endp);
     player_native_set_player_slot(slot);
-    player_native_set_flat_key(openpete_frame << 1);
+    player_native_set_flat_key(player_flat_tick_key());
 
     int is_player = player_game.call_is_player ? player_game.call_is_player(cpu) : 1;
     /* The avatar's ordering-table slot and table, for the 2D layer's
