@@ -644,6 +644,18 @@ uint32_t openpete_psxtrace_current_record(void);
  * @return The result of openpete_psxtrace_skip_to (0 on success, -1 on
  *         failure), or -1 when no trace is active. */
 int      openpete_psxtrace_skip_current_to(uint32_t rec);
+/** @brief Take from `<trace>.evcb` the words the reference's boot left in the free entries of the kernel's event table.
+ *
+ * Without the sidecar nothing is done. An entry is free when both tables hold
+ * status 0 in it. A word that differs in any other entry, or a sidecar that
+ * does not name each word of the table once, refuses the golden: the reason
+ * is logged and RAM is left as it was. The words and entries taken are logged,
+ * also when there are none.
+ * @param trace Path of the golden trace.
+ * @param ram Guest RAM, its kernel tables seeded and no game instruction run.
+ * @return 0 without the sidecar, 1 when it was taken, -1 when it is refused. */
+int openpete_psxtrace_take_events(const char* trace, uint8_t* ram);
+
 /** @brief Record a schedule failure, keeping the first reason.
  *
  * Formats the reason into a 256-byte buffer, truncating, and logs it as an

@@ -388,12 +388,14 @@ static int psxtrace_schedule_missing(const char* path, int has_vbl_stamps) {
  * rows and the openpete_sched_open() inputs); under it openpete's VBLs are
  * the reference's, so the per-record delta compare is exact unless
  * OPENPETE_PSXTRACE_VBL_POLICY=log. A VBL-stamped golden whose `.vsync`,
- * `.loads` or `.srand` did not load is refused (psxtrace_schedule_missing).
+ * `.loads` or `.srand` did not load is refused (psxtrace_schedule_missing),
+ * as is one whose event table contradicts openpete's (openpete_psxtrace_take_events).
  * @param t Trace being opened, with its header read.
  * @param path Path of the golden trace.
  * @return 0 when the trace may be verified, -1 when it is refused. */
 static int psxtrace_open_schedule(openpete_psxtrace_t* t, const char* path) {
     (void)openpete_cdrom_mmio_open(path);
+    if (openpete_psxtrace_take_events(path, openpete_psx_get_ram()) < 0) return -1;
     if (openpete_sched_open(path) && t->has_vbl_stamps) {
         const char* vp = op_envrow_get("OPENPETE_PSXTRACE_VBL_POLICY");
         if (!(vp && strcmp(vp, "log") == 0)) t->vbl_policy_exact = 1;

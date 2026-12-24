@@ -364,6 +364,26 @@ target_include_directories(guest_regs_test PRIVATE
 set_target_properties(guest_regs_test PROPERTIES C_STANDARD 11)
 add_test(NAME guest_regs_test COMMAND guest_regs_test)
 
+# psxtrace_events_test - which words a run takes from the reference's event
+# table, and the tables it refuses. Compiles psxtrace_events.c directly.
+add_executable(psxtrace_events_test
+    psxtrace_events_test.c
+    ${CMAKE_SOURCE_DIR}/core/diag/psxtrace_events.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c
+    ${CMAKE_SOURCE_DIR}/core/psx/psx_bios_kernel_seed.c)
+target_include_directories(psxtrace_events_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/psx)
+set_target_properties(psxtrace_events_test PROPERTIES C_STANDARD 11)
+add_test(NAME psxtrace_events_test
+         COMMAND psxtrace_events_test ${CMAKE_CURRENT_BINARY_DIR}/psxtrace_events_test.bin)
+# What was taken is logged, for the numbers the oracle gate stores.
+add_test(NAME psxtrace_events_count
+         COMMAND psxtrace_events_test ${CMAKE_CURRENT_BINARY_DIR}/psxtrace_events_count.bin)
+set_tests_properties(psxtrace_events_count PROPERTIES PASS_REGULAR_EXPRESSION
+    "event table: 0 words taken from 0 free entries of 17, 5 entries in use equal.*event table: 3 words taken from 3 free entries of 17, 5 entries in use equal")
+
 # psxtrace_loads_test - the windows a golden's own reads give a region to
 # differ in: a read's length from its sectors and speed, the first and last
 # record inside, a long read outlasting a later short one, and the sidecars
