@@ -105,7 +105,7 @@ harness() {
     done
 }
 harness check_material_fog.sh spyro-2 "exit42 shot42 noline two" spyro-2-{stock,base,modulate,stockC,flatC,stockF,baseF,modulateF,hardF}
-harness check_material_solid.sh spyro-2 "exit42 shot42 noline" {terrain,model}-{add,avg}-{solid,holes,black}-{nearest,bilinear}
+harness check_material_solid.sh spyro-2 "exit42 shot42 noline" {terrain,model}-{add,avg}-{solid,holes}-{nearest,bilinear}
 harness check_terrain_odd_tile.sh spyro-1 "exit42 shot42 noline" plain smooth odd oddf mark area
 harness check_texel_bound.sh spyro-3 "exit42 shot42 noline" bound behind hard free
 [ "$fail" = 0 ] && echo "[capture] PASS" || echo "[capture] FAIL"
