@@ -56,8 +56,29 @@
 static const openpete_mod_api_t* g_api;
 static openpete_mod_t*           g_self;
 static uint32_t s_slot, s_delay, s_live, s_ids, s_next, s_base = PROBE_ID;
+static uint32_t s_shift;            /* above 0: move the tile's own entries by this many texels */
 static uint32_t s_tpage = 0x180u;   /* colour depth 3, and the blend bits when asked */
 static int s_level = -1, s_done;
+
+/** @brief Move one Tiledef entry's texel coordinates by s_shift in U and V, each wrapped to its byte; CLUT and page stay.
+ * @param e The entry's guest address. */
+static void shift_entry(uint32_t e) {
+    for (uint32_t w = 0; w < 8u; w += 4u) {
+        const uint32_t v = op_read_u32(g_api, e + w);
+        op_write_u32(g_api, e + w, (v & 0xFFFF0000u) | ((v + s_shift) & 0xFFu) | (((v >> 8) + s_shift) & 0xFFu) << 8);
+    }
+}
+
+/** @brief Move every entry of one tile (shift_entry): its LQ halves, HQ quadrants and cells.
+ * @param lq The LQ table. @param hq The HQ table. @param t The tile index. */
+static void shift_tile(uint32_t lq, uint32_t hq, uint32_t t) {
+    const uint32_t l = lq + LQ_STRIDE * t, h = hq + HQ_STRIDE * t;
+    shift_entry(l);
+    shift_entry(l + 8u);
+    if (HQ_QUAD0 == 8u) shift_entry(h);   /* Spyro 1's base entry */
+    for (uint32_t q = 0; q < 4; q++) shift_entry(h + HQ_QUAD0 + 8u * q);
+    for (uint32_t c = 0; HQ_CELLS && c < 16; c++) shift_entry(h + HQ_CELLS + 8u * c);
+}
 
 /** @brief Write one Tiledef entry selecting the next probe id over the square at (u0, v0) with the given span.
  *
@@ -93,6 +114,12 @@ static void patch_tile(uint32_t lq, uint32_t hq, uint32_t t) {
 static void patch_slot(void) {
     uint32_t lq = op_read_u32(g_api, LQ_PTR), hq = op_read_u32(g_api, HQ_PTR);
     if (!lq || !hq) return;
+    if (s_shift) {
+        shift_tile(lq, hq, s_slot);
+        s_done = 1;
+        g_api->log(g_self, OP_MOD_LOG_INFO, "terrain-texture-probe: tile %u moved by %u texels", s_slot, s_shift);
+        return;
+    }
 #ifdef TEX_COUNT
     const uint32_t tiles = op_read_u32(g_api, TEX_COUNT);
 #else
@@ -129,6 +156,7 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     g_self = self;
     s_slot = (uint32_t)api->config_int(self, "slot", 39) & 0x7Fu;
     s_delay = (uint32_t)api->config_int(self, "delay", 30);
+    s_shift = (uint32_t)api->config_int(self, "shift", 0) & 0xFFu;
     s_ids = (uint32_t)api->config_int(self, "ids", 1);
     if (s_ids < 1u) s_ids = 1u;
     if (s_ids > IDS_MAX) s_ids = IDS_MAX;

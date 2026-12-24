@@ -115,7 +115,7 @@ layout(location = 4, component = 1) flat in uint vRim;
  * 32-texel block holding the face's unscrolled tile, bits 6-11 the
  * whole-texel V scroll base, bits 12-13 the span class (0 the 32 by 32
  * block, 1 a scrolled tile's 32-row V ring, 2 its 64-row V ring), bit 15
- * set on every textured face, bits 16-31 the fractional V scroll offset
+ * set on every textured face with a bound, bits 16-31 the fractional V scroll offset
  * times 256 as an int16. 0 on an untextured face. Written only under a
  * filter or by a census twin (terrain.vert TER_TEX_CARRIER); under nearest
  * the stock vertex stage leaves it unwritten and no nearest fragment stage
@@ -179,7 +179,8 @@ vec4 ter_decode555(uint p)
  * unscrolled tile, whose art is the block lo to lo + 31, else the height of
  * the V ring a scrolled tile's art repeats over from lo.y (32 or 64); sbase
  * and dv the whole-texel and fractional V scroll the vertex stage added.
- * Returns whether the word is set: on every textured face. Called only
+ * Returns whether the word is set: on every textured face but one whose
+ * tile breaks that layout (terrain.vert oddTile). Called only
  * where the vertex stage writes the word (terrain.vert TER_TEX_CARRIER:
  * under a filter or a census). */
 bool ter_tex_block(out ivec2 lo, out int ring, out int sbase, out float dv)
@@ -963,7 +964,8 @@ vec4 ter_one_shade(vec2 uvq, ivec2 ti, ivec2 page, ivec2 clut, uint bppc, bool l
     float dv;
     const bool art = ter_tex_block(lo, ring, sbase, dv);
     const bool cover = TER_COVER && blended;
-    const vec2 q = uvq - 0.5;
+    /* Without a bound the fragment sits on its nearest texel's centre. */
+    const vec2 q = art ? uvq - 0.5 : vec2(ti);
     const ivec2 t = ivec2(floor(q)), l = t - lo;
     const int rowm = ring != 0 ? ring - 1 : -1;
     const int sh = 2 - int(bppc);

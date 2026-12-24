@@ -13276,6 +13276,86 @@ static uint32_t tgpu_pack_mat0(const tmat* m) {
          | ((uint32_t)(blend & 3) << 21)
          | ((uint32_t)(m->textured ? 1 : 0) << 23);
 }
+/* The texture tiles the texel filter leaves alone (tgpu_tile_odd): per tile
+ * id the parts found by the bakes of this level, one bit each (TODD_*), and
+ * whether any is new since terrain_odd_tiles_report last ran. The bake
+ * threads set bits, the sim thread reports and clears them. */
+enum { TODD_FAR = 1, TODD_NEAR = 2, TODD_QUADRANT = 4, TODD_SPLIT = 8 };
+static atomic_uint s_todd[128];
+static atomic_uint s_todd_new;
+
+/** @brief Returns whether a tile's art breaks the layout the texel filter's bound stands on: a square of 32 texels, or of 16 in a split piece, that starts on a multiple of its size on both axes.
+ *
+ * The filter reads the 32-texel block that holds the art, so art that starts
+ * elsewhere would have texels of its own cut off, and art that fills less
+ * would show the texels beside it. A split piece draws a sixteenth of its
+ * tile's 64 by 64 texels, or a whole quadrant of them (the tier-2 triangles,
+ * and a 4x4 cell whose entry selects the 32-texel spans).
+ * @param u The U texels of the n corners the piece draws.
+ * @param v Their V texels.
+ * @param n 4 for a quad, 3 for a triangle, whose corners span the square too.
+ * @param vb The whole-texel V scroll base v carries (tgpu_vbase).
+ * @param split Nonzero for a split piece.
+ * @return 1 when it does. */
+static int tgpu_tile_odd(const float* u, const float* v, int n, uint32_t vb, int split) {
+    uint32_t lo[2] = { 255u, 255u }, hi[2] = { 0u, 0u };
+    for (int k = 0; k < n; k++) {
+        const uint32_t c[2] = { (uint32_t)u[k] & 255u, ((uint32_t)v[k] - vb) & 255u };
+        for (int a = 0; a < 2; a++) {
+            lo[a] = c[a] < lo[a] ? c[a] : lo[a];
+            hi[a] = c[a] > hi[a] ? c[a] : hi[a];
+        }
+    }
+    const uint32_t last = hi[0] - lo[0];
+    return !(last == 31u || (split && last == 15u)) || hi[1] - lo[1] != last || ((lo[0] | lo[1]) & last) != 0u;
+}
+
+/** @brief Packs a material's CLUT halfword into vertex material word 1, with bit 15 set on a tile the texel filter leaves alone (tgpu_tile_odd), and notes such a tile for the report.
+ *
+ * The CLUT's column and row take bits 0-14; the caller's HD-fold entry takes
+ * bits 16-31. A registered texture (depth 32) has no tile layout.
+ * @param m The material.
+ * @param u The U texels of the corners the piece draws.
+ * @param v Their V texels, scroll base vb included.
+ * @param n The corner count, 4 or 3.
+ * @param vb The base.
+ * @param tile Its tile id or HQ record.
+ * @param part The part of it, a TODD_* bit.
+ * @return The packed word. */
+static uint32_t tgpu_pack_mat1(const tmat* m, const float* u, const float* v, int n, uint32_t vb, int tile,
+                               unsigned part) {
+    const uint32_t w = (uint32_t)(m->clut_raw & 0x7FFF);
+    if (!m->textured || m->bpp == 32 || !tgpu_tile_odd(u, v, n, vb, part == TODD_SPLIT)) return w;
+    if (!(atomic_fetch_or(&s_todd[tile & 0x7F], part) & part)) atomic_store(&s_todd_new, 1u);
+    return w | 0x8000u;
+}
+
+/** @brief Logs each texture tile of the level whose art the texel filter leaves alone, once a level and part.
+ *
+ * Runs after a terrain build, so a tile is named when a face that draws it
+ * was first baked.
+ * @param cpu The guest state the level id is read from. */
+static void terrain_odd_tiles_report(CPUState* cpu) OP_REQUIRES(sim) {
+    static const char* const k_part[4] = { "far", "near", "near quarter", "near split" };
+    static int s_level OP_GUARDED_BY(sim) = -1;
+    static uint8_t s_told[128] OP_GUARDED_BY(sim);
+    const int level = game_layout.level_id ? (int)(int32_t)rd(cpu, game_layout.level_id) : 0;
+    if (level != s_level) {
+        s_level = level;
+        memset(s_told, 0, sizeof s_told);
+    }
+    if (!atomic_exchange(&s_todd_new, 0u)) return;
+    for (int t = 0; t < 128; t++) {
+        const unsigned now = atomic_exchange(&s_todd[t], 0u) & ~(unsigned)s_told[t];
+        s_told[t] |= (uint8_t)now;
+        for (int p = 0; p < 4; p++)
+            if (now >> p & 1u)
+                OPL_WARN_F("terrain", "level %d: texture tile %d (%s): its art does not fill a square of 32%s texels that "
+                           "starts on a multiple of its size - it draws unfiltered under --texture-filter",
+                           level, t, k_part[p], p == 3 ? " or 16" : "");
+    }
+}
+
 /** @brief Returns a material's draw-class arena, chosen by its blend alone.
  *
  * Blend 1 to 4 (PSX ABR 0 to 3) take the alpha, additive, subtractive and
@@ -15583,12 +15663,12 @@ static int tgpu_bake_hq2(CPUState* cpu, tgpu_buf* buf, int ab, int with_var,
         /* HQ cells are sub-quads of this HP face: same Tiledef, so
          * the same bucket (the pack overwrites the whole word). */
         H.matf0 = tgpu_pack_mat0(&m) | ((uint32_t)hp_bucket << 24);
-        H.matf1 = (uint32_t)(m.clut_raw & 0xFFFF);
+        const uint32_t vb = tgpu_vbase(F->hq_idx, (q >> 1) << 1, T->face_flags, &m);
+        H.matf1 = tgpu_pack_mat1(&m, u, v, 4, vb, F->hq_idx, TODD_QUADRANT);
         /* near cells never re-select: the near-half slots carry the
          * face's ladder-fade words (terrain.vert hqw) */
         H.matn0 = 0u; H.matn1 = 0u;
         tgpu_corner_t c0 = sq[q][0], c1 = sq[q][1], c2 = sq[q][2], c3 = sq[q][3];
-        const uint32_t vb = tgpu_vbase(F->hq_idx, (q >> 1) << 1, T->face_flags, &m);
         c0.uf = (uint8_t)u[0]; c0.vf = (uint8_t)((uint32_t)v[0] - vb); c0.role = 0;
         c1.uf = (uint8_t)u[1]; c1.vf = (uint8_t)((uint32_t)v[1] - vb); c1.role = 1;
         c2.uf = (uint8_t)u[2]; c2.vf = (uint8_t)((uint32_t)v[2] - vb); c2.role = 2;
@@ -15640,8 +15720,8 @@ static int tgpu_cell_tile(CPUState* cpu, uint32_t e, int abe, int hp_bucket,
     decode_tiledef_span(cpu, e, abe, &m, u, v, 0x0F, TN_MODTEX_HQ);
     tiledef_apply_ori(cpu, e, u, v);
     t->mat0 = tgpu_pack_mat0(&m) | ((uint32_t)hp_bucket << 24);
-    t->mat1 = (uint32_t)(m.clut_raw & 0xFFFF);
     const uint32_t vb = tgpu_vbase((int)(vs & 0x7Fu), row, vs, &m);
+    t->mat1 = tgpu_pack_mat1(&m, u, v, 4, vb, (int)(vs & 0x7Fu), TODD_SPLIT);
     for (int q = 0; q < 4; q++) {
         t->uv[q * 2 + 0] = (uint8_t)u[q];
         t->uv[q * 2 + 1] = (uint8_t)((uint32_t)v[q] - vb);
@@ -15850,8 +15930,8 @@ static int tgpu_tri_tile(CPUState* cpu, const nt_sub* sub, int rot, int abe,
     tiledef_tri_uv(cpu, sub, rot, u, v, &matdiff);
     memset(t, 0, sizeof(*t));
     t->mat0 = tgpu_pack_mat0(&m) | ((uint32_t)hp_bucket << 24);
-    t->mat1 = (uint32_t)(m.clut_raw & 0xFFFF);
     const uint32_t vb = tgpu_vbase((int)(vs & 0x7Fu), row, vs, &m);
+    t->mat1 = tgpu_pack_mat1(&m, u, v, 3, vb, (int)(vs & 0x7Fu), TODD_SPLIT);
     for (int q = 0; q < 3; q++) {
         t->uv[q * 2 + 0] = (uint8_t)u[q];
         t->uv[q * 2 + 1] = (uint8_t)((uint32_t)v[q] - vb);
@@ -17394,6 +17474,18 @@ static void tgpu_flat_unbase(const tgpu_face_t* T, tgpu_corner_t* k, int n, cons
     }
 }
 
+/** @brief Packs material word 1 of a flat face's far or near half (tgpu_pack_mat1).
+ * @param F The face; an untextured one (tb -1) has no tile.
+ * @param near 1 for the near half.
+ * @param face_flags Its face_flags.
+ * @return The packed word. */
+static uint32_t tgpu_flat_mat1(const tsface_t* F, int near, uint32_t face_flags) {
+    const tmat* m = near ? &F->matN : &F->mat;
+    if (F->tb == -1) return (uint32_t)(m->clut_raw & 0x7FFF);
+    return tgpu_pack_mat1(m, near ? F->tuN : F->tu, near ? F->tvN : F->tv, 4, tgpu_vbase(F->tb, TSV_LQ, face_flags, m),
+                          F->tb, near ? TODD_NEAR : TODD_FAR);
+}
+
 /** @brief Emits an HP face's flat-variant triangles with their texel UVs and HD-fold entries.
  *
  * A quad emits (i0, i1, i3) and (i1, i3, i2) with the GT4 UV corners
@@ -18639,8 +18731,8 @@ static int tgpu_bake_hp_face(const tgpu_hpctx* X, const tgpu_hpset* S, const tsf
         (F->tb == -1 || S->ff) ? -1 : (F->tb & 0x7F), F->tb == -1,
         tface_envm(F, (uint32_t)X->sec_index, 0, S->ff != 0) != 0, 0);
     T.matf0 = tgpu_pack_mat0(&F->mat) | ((uint32_t)hp_bucket << 24);
-    T.matf1 = (uint32_t)(F->mat.clut_raw & 0xFFFF);
-    T.matn0 = tgpu_pack_mat0(&F->matN); T.matn1 = (uint32_t)(F->matN.clut_raw & 0xFFFF);
+    T.matf1 = tgpu_flat_mat1(F, 0, T.face_flags);
+    T.matn0 = tgpu_pack_mat0(&F->matN); T.matn1 = tgpu_flat_mat1(F, 1, T.face_flags);
     /* Scroll tile id (flags16 bits 5-12): the vertex stage adds the
      * per-build fractional V offset for this Tiledef (zero when the
      * tile isn't scrolling). */
@@ -24827,6 +24919,7 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
     /* After this build's sector decodes (tsc_get), so that a vertex rewrite
      * they found rebuilds the face slots in the build that re-bakes it. */
     tnbr_publish(cpu, lqTable, hqTable, guestPtr, guestCnt);
+    terrain_odd_tiles_report(cpu);
     if (!wserial) {
         /* Decode-cache eviction hazard: the prepass resolves EVERY visible
          * sector's slot before any walk, so two visible sectors colliding in

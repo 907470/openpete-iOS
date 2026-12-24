@@ -14,7 +14,10 @@
 # and 3 `abr` blends the faces and `alpha` gives the checker the three texel
 # alpha classes: the walked-against-cache blend leg. With `register = false`
 # the faces select the id but nothing registers it: the control leg, which
-# draws nothing for them. Tiledef words are gameplay-readable level data,
+# draws nothing for them. A `shift` above 0 selects no mod texture and moves
+# the texel coordinates of every entry of tile `slot` by that many texels
+# instead: 32 names another tile of the page, 5 one that starts on no
+# 32-texel boundary (check_terrain_odd_tile.sh). Tiledef words are gameplay-readable level data,
 # so the mod is mutative.
 
 [mod]
@@ -60,6 +63,13 @@ type = "bool"
 default = false
 label = "Texel alpha classes"
 help = "true = the white squares opaque, the red ones alpha 160 (semi-transparent), the left quarter alpha 64 (transparent)."
+
+[[config]]
+key = "shift"
+type = "int"
+default = 0
+label = "Texel shift"
+help = "Above 0: move tile slot's own entries by this many texels in U and V and select no mod texture."
 
 [[config]]
 key = "register"

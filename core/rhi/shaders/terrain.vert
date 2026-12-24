@@ -2978,6 +2978,9 @@ void main()
     /* ---- material: near-tile / CLUT-ladder row select (flat HP textured) ---- */
     uint mat0 = inMat.x;
     uint clut = inMat.y & 0xFFFFu;
+    /* Bit 15 of the drawn half's CLUT halfword: a tile whose art breaks the
+     * 32-texel layout (terrain.c tgpu_tile_odd), which no filter bounds. */
+    uint oddTile = inMat.y & 0x8000u;
     vec2 uv   = vec2(float(inUV.x), float((inUV.y + sbase) & 0xFFu));
     uint dbg_half = 0u, dbg_delta = 0u;
     int  dbg_t0k  = -99999;   /* tint mode 6: exact ladder key (t0k) probe */
@@ -2993,6 +2996,7 @@ void main()
             if ((inMat.z & (1u << 23)) != 0u) {   /* near half textured */
                 mat0 = inMat.z;
                 clut = inMat.w & 0xFFFFu;
+                oddTile = inMat.w & 0x8000u;
                 uv   = vec2(float(inUV.z), float((inUV.w + sbase) & 0xFFu));
                 dbg_half = 1u;
             }
@@ -3048,9 +3052,10 @@ void main()
     /* The tile bound of the texel filter (terrain_shade.glsl ter_tex_block),
      * written under a filter or a census (TER_TEX_CARRIER) only: no nearest
      * fragment stage reads it. A tile scrolls where the stage added a scroll
-     * base (the condition above sbase). */
+     * base (the condition above sbase). An odd tile has no bound and draws
+     * its nearest texel. */
     if (TER_TEX_CARRIER)
-        vTexBlock = tex_block_word(mat0, uvBase, sbase,
+        vTexBlock = oddTile != 0u ? 0u : tex_block_word(mat0, uvBase, sbase,
                                    !lp && sacc != 0u && (ff & FF_BORROWED) == 0u, hqv, uvdv);
 #endif
     bool blendOff = blendFar && !ladderFace;
@@ -3531,7 +3536,7 @@ void main()
      * or a census (TER_TEX_CARRIER) only: no nearest fragment stage reads
      * it. */
     if (TER_TEX_CARRIER)
-        vNbr = nbr_word(f16, ff, hqv, is4 || ist, quad, lp, mat0, subq, dbg_half == 1u, nbrKey, vTexBlock);
+        vNbr = oddTile != 0u ? 0u : nbr_word(f16, ff, hqv, is4 || ist, quad, lp, mat0, subq, dbg_half == 1u, nbrKey, vTexBlock);
 #ifdef TERRAIN_TEX_CARRIER
     /* Census stages only: bits 24-30 hold 7 bits of the fold of the face's
      * corners (attr_word bits 14-20), which the neighbour census uses to
