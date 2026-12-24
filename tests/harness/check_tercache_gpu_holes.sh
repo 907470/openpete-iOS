@@ -150,23 +150,6 @@ hostpath() {
 
 DISC_DIR="$(cd "$(dirname "$PG_DISC")" && pwd -P)"
 DISC_ABS="$DISC_DIR/$(basename "$PG_DISC")"
-# A cue whose FILE names a bin that is not beside it loads under the Linux
-# build (which resolves the sibling by the cue's own stem) but aborts part way
-# through the boot under the Windows one. Stage a cue naming the sibling that
-# is actually there, hard-linked so no disc image is copied.
-CUE_FILE="$(sed -n 's/^[[:space:]]*FILE[[:space:]]*"\([^"]*\)".*/\1/p' "$DISC_ABS" | head -1)"
-if [[ -n "$CUE_FILE" && ! -f "$DISC_DIR/$CUE_FILE" ]]; then
-    STEM="$(basename "$DISC_ABS" .cue)"
-    [[ -f "$DISC_DIR/$STEM.bin" ]] ||
-        { echo "tercache-holes: SKIP (cue names $CUE_FILE, absent, and no $STEM.bin beside it)"; exit 64; }
-    STAGE="$OUT/disc"
-    mkdir -p "$STAGE"
-    [[ -f "$STAGE/$STEM.bin" ]] || ln "$DISC_DIR/$STEM.bin" "$STAGE/$STEM.bin" 2>/dev/null ||
-        { echo "tercache-holes: SKIP (cannot stage $STEM.bin beside a cue)"; exit 64; }
-    sed "s|\"$CUE_FILE\"|\"$STEM.bin\"|" "$DISC_ABS" > "$STAGE/$STEM.cue"
-    DISC_ABS="$(cd "$STAGE" && pwd -P)/$STEM.cue"
-fi
-
 DISC_ARG="$(hostpath "$DISC_ABS")"
 
 # One leg. Its log and its PNG are deleted before the run and asserted after
