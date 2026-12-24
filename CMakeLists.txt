@@ -515,7 +515,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     endforeach()
 
     # A terrain material's runs under the filter: its own texel past a tile's
-    # edge, its globals, and a run that returns no number. Nine headless runs.
+    # edge, its globals, and a run that returns no number; a model material's runs
+    # below texel 0. Twelve headless runs.
     add_test(NAME material_runs_spyro1
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_runs.sh)
 

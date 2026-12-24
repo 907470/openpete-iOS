@@ -360,6 +360,11 @@ vec4 op_material(vec4 base)
 }
 ```
 
+A run's `op_uv()` is the middle of its texel, so `fwidth(op_uv())` is 0 inside a
+texel and a whole texel or more across its border. For the size of a pixel in
+texels, as a line of constant width needs, take `fwidth(op_uv_exact())`, which is
+the same in every run. Take it before any `return`.
+
 On a textured face, read a texel that must keep its hard edges, such as a
 letter or a pixel pattern, with `op_psx_texel_exact()`:
 
