@@ -300,6 +300,8 @@ def check_tolerated(run):
         return [fail("ratchet: no summary line")]
     run.note(row)
     out = []
+    # A short run was asked for; any other that is not complete stopped by itself.
+    part = {} if run.complete else {"records": run.records, "stopped": run.want["truncate"] == 0}
     if run.last(r"ratchet: key=(\S+)") != list_name(path) or run.fields(row, "armed", "new") != [1, 0]:
         out.append(fail(f"ratchet: the run was not held to {path} alone, or met a row it does not hold"))
     try:
@@ -307,13 +309,13 @@ def check_tolerated(run):
         if path == "strict":
             # The verifier judges a region against the manifest where no list does.
             nothing = {cls: dict.fromkeys(seen[cls] if cls == "regions" else []) for cls in tolerated.CLASSES}
-            return out + [fail(f"a row that tolerates none: {text}") for text in tolerated.differences(nothing, seen, None if run.complete else run.records)[:10]]
+            return out + [fail(f"a row that tolerates none: {text}") for text in tolerated.differences(nothing, seen, **part)[:10]]
         listed = tolerated.read_list(path)
         if listed["measured"]["golden"] != tolerated.golden_digest(run.want["golden"]) or listed["measured"]["records"] != run.want["records"]:
             out.append(fail(f"{path} was measured on another golden"))
     except (OSError, tolerated.Malformed) as e:
         return out + [fail(f"tolerated differences: {e}")]
-    out += [fail(text) for text in tolerated.differences(listed, seen, None if run.complete else run.records)]
+    out += [fail(text) for text in tolerated.differences(listed, seen, **part)]
     if tolerated.unexplained(listed):
         out.append(fail(f"{path}: no cause is given for: " + " ".join(tolerated.unexplained(listed))))
     run.note("tolerated: %s: " % list_name(path) + ", ".join(f"{len(seen[c])} of {len(listed[c])} {c}" for c in tolerated.CLASSES))

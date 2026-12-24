@@ -32,7 +32,9 @@ LOG is the gate's log of a complete run (OPENPETE_ORACLE_LOG), made with
 PSXTRACE_KEEP_GOING=1 when the list does not hold yet. `rewrite` prints the
 difference first. A row keeps the cause its record had; a new one takes the
 first --assign whose REGEX matches `CLASS ROW`, else it goes under `unnamed`,
-which the gate refuses. A cause that was looked for and not found is
+which the gate refuses. A recording that ends inside a disc read differs from
+there on in every run, which stops at that record: --cut RECORD writes the rows
+before it, and of the counts the calls. A cause that was looked for and not found is
 `unknown`, with a sentence that says what is known: the verdict line counts
 those rows, baselines/oracle/unknown-causes.tsv holds each list to its number,
 and `rewrite` raises one only with --more-unknown. Nothing runs this for you: a rewrite is a change to
@@ -160,18 +162,22 @@ def read_log(log):
     return out
 
 
-def differences(listed, seen, records=None):
+def differences(listed, seen, records=None, stopped=False):
     """Return the sentences that say where the rows SEEN differ from the ones LISTED; none when they are the same.
 
     RECORDS is the record count of a run cut short: rows that lie past what it
     settled are not owed, a region's row is a bound on its count and last
-    record, and what the reference made to its end cannot be counted."""
+    record, and what the reference made to its end cannot be counted. A run
+    STOPPED at a divergence made every call up to it, so its calls are compared;
+    a region that begins to differ in its last record is the divergence itself."""
     out = []
     for cls in CLASSES:
         if records is not None and cls == "counts":
+            calls = [[r for r in rows[cls] if r.startswith("calls_not_made ")] if stopped else [] for rows in (listed, seen)]
+            out += [f"counts: listed {calls[0] or 'none'}, in the run {calls[1] or 'none'}"] if calls[0] != calls[1] else []
             continue
         owed = [r for r in listed[cls] if records is None or settled(cls, r, records)]
-        left = list(seen[cls])
+        left = [r for r in seen[cls] if not (stopped and cls == "regions" and int(FORM[cls].fullmatch(r)["rec"]) == records - 1)]
         for row in owed:
             same = next((r for r in left if r == row or cls == "regions" and records is not None and within(r, row)), None)
             if same:
@@ -235,6 +241,21 @@ def format_list(listed):
     return "\n".join(out) + "\n"
 
 
+def before_cut(seen, cut):
+    """Return the rows of SEEN that lie before record CUT, and of the counts the calls."""
+    out = {cls: [r for r in seen[cls] if int(FORM[cls].fullmatch(r).groupdict().get("last") or key(cls, r)[0]) < cut] for cls in CLASSES if cls != "counts"}
+    return dict(out, counts=[r for r in seen["counts"] if r.startswith("calls_not_made ")])
+
+
+def cut_run(log, cut):
+    """Return (golden's path, record count) of a LOG that compared every record before CUT, or raise Malformed."""
+    opened = re.findall(r"psxtrace: opened (\S+): v\d+ frames=(\d+) ", log)
+    summary = re.findall(r"psxtrace: summary: records=(\d+) frames_compared=(\d+) not_compared=0 skipped=0 ", log)
+    if len(opened) != 1 or len(summary) != 1 or summary[0][0] != summary[0][1] or int(summary[0][0]) <= cut or "psxtrace: verifier end: " not in log:
+        raise Malformed(f"the log is not of a run that compared every record up to {cut}")
+    return opened[0][0], int(opened[0][1])
+
+
 def complete_run(log):
     """Return (golden's path, record count) of a LOG that ran to the golden's end with nothing but unlisted rows, or raise Malformed."""
     opened = re.findall(r"psxtrace: opened (\S+): v\d+ frames=(\d+) ", log)
@@ -258,11 +279,12 @@ def main():
     ap.add_argument("--cause", action="append", default=[], metavar="NAME=TEXT", help="the sentence for a cause")
     ap.add_argument("--more-unknown", action="store_true", help="accept more rows of unknown cause than before")
     ap.add_argument("--assign", action="append", default=[], metavar="REGEX=NAME", help="the cause of new rows that match")
+    ap.add_argument("--cut", type=int, metavar="RECORD", help="the record at which the recording's last read is open")
     a = ap.parse_args()
     try:
         log = Path(a.log).read_text(errors="replace")
-        golden, records = complete_run(log)
-        seen = read_log(log)
+        golden, records = complete_run(log) if a.cut is None else cut_run(log, a.cut)
+        seen = read_log(log) if a.cut is None else before_cut(read_log(log), a.cut)
         old = read_list(a.file) if Path(a.file).exists() else dict({c: {} for c in CLASSES}, causes={})
         found = differences(old, seen)
         print("\n".join(found) or "the run and the list hold the same rows")

@@ -1223,7 +1223,11 @@ stops a run at the first row the list does not hold.
 `tools/oracle_verdict.py` compares the whole run with the list, in both
 directions: a row more, a row less, another value at a listed record, a
 cause without its sentence and another golden all fail. A run cut short owes
-the rows it reached. The gate finds the list by the golden's name;
+the rows it reached. A soak recording that ends inside a disc read differs from
+that record on, and every run stops there: such a run owes the rows before the
+record and its unmade calls, and its list is written with `rewrite --cut RECORD`.
+What it did not reach any more, register accesses among it, is held by the
+numbers of its replay. The gate finds the list by the golden's name;
 `--tolerated FILE` names another, `--tolerated strict` none.
 
 A list is written by one command from a complete run's log, never by hand:

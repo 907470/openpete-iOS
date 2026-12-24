@@ -308,6 +308,8 @@ class Lists(unittest.TestCase):
         short = short.replace("5 3 19", "4 3 15")
         self.assertEqual(self.judge(short)["findings"], [])
         self.assertEqual(self.judge(short)["verdict"], "TRUNCATED")
+        # What begins to differ in its last record is no divergence that stopped it.
+        self.assertEqual(self.judge(short.replace("psxtrace: summary", "psxtrace: region row: g_Camera 1 15 15 00000000000000aa\npsxtrace: summary"))["verdict"], "FAIL")
         for a, b in (("4 3 15", "6 3 15"), ("4 3 15", "4 2 15"), ("4 3 15", "4 3 20"),
                      ("psxtrace: region row: spu_voice_table 4 3 15 00000000000000ee\n", ""), ("psxtrace: vbl row: 11 3 1\n", ""), ("vbl row: 11 3 1", "vbl row: 11 3 2")):
             self.assertEqual(self.judge(short.replace(a, b))["verdict"], "FAIL", (a, b))
@@ -319,6 +321,32 @@ class Lists(unittest.TestCase):
     def others(self, log):
         """Return the findings of every check but the replay's."""
         return [f for f in self.judge(log)["findings"] if f["check"] != "replay"]
+
+    def test_stopped_run(self):
+        """A run that stopped at a divergence owes the rows before it and its calls; what begins to differ there is the verifier's finding."""
+        self.want.update(clock=True, replay=self.replay_of())
+        log = self.log.replace("psxtrace: summary", oracle_fake.CLOCK.replace(oracle_fake.CLOCK_LOADED, "").replace(
+            "charged=22 unmatched=1 unmade=0", "charged=20 unmatched=1 unmade=2") + "psxtrace: region row: g_Camera 1 30 30 00000000000000aa\npsxtrace: summary")
+        log = log.replace("records=40 frames_compared=40", "records=31 frames_compared=31").replace("gte: records=39", "gte: records=30")
+        log = log.replace("reason=psxtrace-eof", "reason=psxtrace-divergence")
+        self.listed["counts"] = {"calls_not_made 2": "voice-end", "accesses_not_made 9": "voice-end"}
+        listed = lambda text: [f["text"] for f in self.judge(text)["findings"] if f["check"] == "tolerated"]  # noqa: E731
+        self.assertEqual(listed(log), [])
+        self.assertEqual(self.judge(log)["verdict"], "FAIL")
+        for a, b in (("unmade=2", "unmade=3"), ("g_Camera 1 30 30", "g_Camera 2 29 30"), ("psxtrace: vbl row: 11 3 1\n", "")):
+            self.assertNotEqual(listed(log.replace(a, b)), [], a)
+        self.want["tolerated"] = "strict"
+        bare = re.sub(r"psxtrace: (gte|vbl|burst) row: .*\n", "", log).replace("key=golden", "key=strict")
+        self.assertEqual([t.split(":")[-1] for t in listed(bare)], [" listed none, in the run ['calls_not_made 2']"])
+
+    def test_list_up_to_a_cut(self):
+        """--cut takes the rows that end before the record, and the calls; a run that did not get there is refused."""
+        seen = tolerated.read_log(self.log + "psxtrace: gte row: 30 9/00000000000000aa/00000000000000ff 7/00000000000000bb/00000000000000ff\n")
+        self.assertEqual({k: len(v) for k, v in tolerated.before_cut(dict(seen, counts=["accesses_not_made 9", "calls_not_made 2"]), 30).items()},
+                         {"gte": 1, "vbl": 1, "bursts": 1, "regions": 1, "counts": 1})
+        self.assertEqual(tolerated.before_cut(seen, 19)["regions"], [])
+        self.assertEqual(tolerated.cut_run(self.log, 30)[1], 40)
+        self.assertRaises(tolerated.Malformed, tolerated.cut_run, self.log, 40)
 
     def test_accesses_not_made(self):
         """SPU register accesses openpete does not make pass at exactly the listed number."""
