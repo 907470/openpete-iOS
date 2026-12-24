@@ -71,14 +71,14 @@ for game in "${GAMES[@]}"; do
     # table plus its cutscene table (credits: the short roll covers the
     # overlay); a game without the flag runs one plain boot.
     rows="$dir/rows.txt"
-    "$exe" --skip-to-level 2>&1 \
+    "$exe" --game "$game" --headless --no-config --skip-to-level 2>&1 \
         | awk '/^  [a-z]/ { name=$1; n=$2; gsub(/[()]/, "", n); print name, n }' \
         > "$rows.raw" || true
     : > "$rows"
     while read -r name n; do
         echo "$name level_$n --skip-to-level"
     done < "$rows.raw" >> "$rows"
-    cutscenes="$("$exe" --skip-to-cutscene 2>&1 || true)"
+    cutscenes="$("$exe" --game "$game" --headless --no-config --skip-to-cutscene 2>&1 || true)"
     if grep -q '^  credits ' <<< "$cutscenes"; then
         echo "credits credits --skip-to-cutscene" >> "$rows"
     fi

@@ -128,8 +128,10 @@ field() {     # $1 = log, $2 = sed capture on the recorder line
 
 echo "[rumble] movie: $MOVIE, $FRAMES VBLs per leg"
 
-FIXED_LOG="$(run_leg fixed)"
-LEGACY_LOG="$(run_leg legacy OPENPETE_RUMBLE_LEGACY=1)"
+run_leg fixed > /dev/null & fixed_pid=$!
+run_leg legacy OPENPETE_RUMBLE_LEGACY=1 > /dev/null || exit 1
+wait "$fixed_pid" || exit 1
+FIXED_LOG="$OUT/fixed.log" LEGACY_LOG="$OUT/legacy.log"
 
 fail=0
 note() { echo "[rumble] $*"; }
@@ -146,9 +148,9 @@ for leg in fixed legacy; do
         fail=1; continue
     fi
 
-    live="$(field "$log" 'recorder: live=\([0-9]*\)')"
-    calls="$(field "$log" 'recorder: live=[0-9]*, \([0-9]*\) callback')"
-    nonzero="$(field "$log" 'recorder: .*, \([0-9]*\) non-zero')"
+    live="$(field "$log" 'recorder: pad 0 live=\([0-9]*\)')"
+    calls="$(field "$log" 'recorder: pad 0 live=[0-9]*, \([0-9]*\) callback')"
+    nonzero="$(field "$log" 'recorder: pad 0 .*, \([0-9]*\) non-zero')"
     : "${live:=0}" "${calls:=0}" "${nonzero:=0}"
 
     if [[ "$live" != "1" ]]; then
@@ -165,8 +167,8 @@ done
 
 [[ $fail -eq 0 ]] || exit 1
 
-FIXED_NZ="$(field "$FIXED_LOG" 'recorder: .*, \([0-9]*\) non-zero')"
-LEGACY_NZ="$(field "$LEGACY_LOG" 'recorder: .*, \([0-9]*\) non-zero')"
+FIXED_NZ="$(field "$FIXED_LOG" 'recorder: pad 0 .*, \([0-9]*\) non-zero')"
+LEGACY_NZ="$(field "$LEGACY_LOG" 'recorder: pad 0 .*, \([0-9]*\) non-zero')"
 : "${FIXED_NZ:=0}" "${LEGACY_NZ:=0}"
 
 # The diagnosis itself, re-asserted every run: libpad's PadSetAct is a

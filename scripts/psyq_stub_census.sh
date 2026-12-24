@@ -77,7 +77,7 @@ sed -n 's/^ *{ "\(psyq_[A-Za-z0-9_]*\)", 0x[0-9A-Fa-f]*u },$/\1/p' "$TABLE" | so
 
 # Levels straight from the game's own resolver ("  name (number)"), so the
 # script needs no per-game table.
-mapfile -t LEVELS < <("$BIN" --skip-to-level 2>&1 | awk '/^ +[a-z0-9_]+ +\([0-9]+\)$/ {print $1}')
+mapfile -t LEVELS < <("$BIN" --game "$GAME" --headless --no-config --skip-to-level 2>&1 | awk '/^ +[a-z0-9_]+ +\([0-9]+\)$/ {print $1}')
 [[ -n "$FILTER" ]] && mapfile -t LEVELS < <(printf '%s\n' "${LEVELS[@]}" | grep -- "$FILTER")
 (( ${#LEVELS[@]} )) || { echo "[psyq-census] SKIP: $GAME lists no levels"; exit 64; }
 

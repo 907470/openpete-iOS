@@ -2377,6 +2377,30 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         TIMEOUT 180
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # Vibration arrives at the motors: SDL's virtual pad records what the game
+    # commands over a movie, with the actuator hook and without it.
+    add_test(NAME rumble
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_rumble.sh)
+    set_tests_properties(rumble PROPERTIES
+        LABELS "slow;input"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 600
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # Every overlay function the game reaches by a computed jump is a dispatch
+    # entry of the resident overlay, over a sweep of every level.
+    foreach(_g spyro-1 spyro-2 spyro-3)
+        add_test(NAME overlay_callbacks_${_g}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_overlay_callbacks.sh ${_g})
+        set_tests_properties(overlay_callbacks_${_g} PROPERTIES
+            LABELS "slow;recomp"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 3600
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # Freeze-backdrop source frame, windowed. Per row of
     # games/<slug>/corpus/freeze-backdrop-corpus.manifest, one windowed replay
     # of a bk2 that enters the pause menu, counting the composed presents the

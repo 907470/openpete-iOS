@@ -105,7 +105,7 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 
 # tr -d '\r': a Windows exe writes CRLF, and the trailing carriage return
 # defeats the anchored match, which then reports the game as having no levels.
-mapfile -t LEVELS < <(env "${WSLENV_ARGS[@]}" "$BIN" --skip-to-level 2>&1 | tr -d '\r' |
+mapfile -t LEVELS < <(env "${WSLENV_ARGS[@]}" "$BIN" --game "$GAME" --headless --no-config --skip-to-level 2>&1 | tr -d '\r' |
                       awk '/^ +[a-z0-9_]+ +\([0-9]+\)$/ {print $1}')
 [[ ${#LEVELS[@]} -gt 0 ]] || { echo "[psycross-corpus] SKIP: no levels" >&2; exit 64; }
 if [[ -n "$FILTER" ]]; then
