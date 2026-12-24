@@ -17,6 +17,7 @@ ended loop quanta delivered no row due = 0 0 0 0 0 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 124827959 124827959 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
 ended disc reads = 154 18b0d52670049678
+ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [psxtrace-demo-20k clock]
 loaded clock replay in work VBLANK rows = 10196 126 40776 88061 0
@@ -31,6 +32,7 @@ ended loop quanta delivered no row due = 0 0 0 0 0 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 124827261 124827261 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
 ended disc reads = 154 27a240e2e09e9b18
+ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [psxtrace-demo-20k stock]
 loaded schedule waited VSync rows and queries = 29984 8879883 123 16
@@ -43,3 +45,4 @@ ended loop quanta delivered no row due = 0 0 0 0 0 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 25 124827268 124827261 0 25 25 0 1941 13916 13915 d079cdff57df08d4 cfacd689667c1b69 ffffffffff7fff67 ffffffffff7fff67
 ended card transfers held for an anchor = 0 0 0 0
 ended disc reads = 154 08ab8f027756da58
+ended srand arguments replaced = 0 e3b0c44298fc1c14
