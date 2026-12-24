@@ -1916,7 +1916,10 @@ int openpete_mods_material_terrain_bucket_gpu(
  * Validates the selector, the shader handles and, for a refine material,
  * where the refine can take effect (mod_mat_refine_valid), then appends the material
  * through mod_mat_append, which registers it enabled, bumps the terrain
- * epoch when it could bucket terrain, and re-arms the tag split. */
+ * epoch when it could bucket terrain, and re-arms the tag split. A material
+ * with a vertex shader is logged as unfiltered: the texture filter reads
+ * words the engine's own vertex stage hands on. Terrain is always drawn with
+ * the engine's, so a terrain material is not. */
 static int openpete_mods_material_register_locked(openpete_mod_t* self,
                                     const openpete_mod_material_selector_t* sel,
                                     int vert_shader, int frag_shader,
@@ -1958,6 +1961,9 @@ static int openpete_mods_material_register_locked(openpete_mod_t* self,
                                    openpete_mods_api_pin_of(self),
                                    fits ? slot_generation_next() : 0u);
     if (idx >= 0 && frag_shader >= 0) shader_link_to_materials(frag_shader, shader_at(frag_shader));
+    if (idx >= 0 && vert_shader >= 0 && sel->channel != OP_CHAN_TERRAIN)
+        OPL_INFO_F("mods", "%s: material with vert %s: the texture filter does not reach it%s", id,
+                   shader_at(vert_shader)->path, sel->channel == -1 ? " outside terrain" : "");
     return idx;
 }
 int openpete_mods_material_register(openpete_mod_t* self,

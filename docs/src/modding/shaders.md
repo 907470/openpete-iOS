@@ -124,7 +124,7 @@ Every selector key is optional; an omitted key matches everything:
 
 | Key | Meaning |
 |---|---|
-| `frag`, `vert` | Shader paths relative to the mod |
+| `frag`, `vert` | Shader paths relative to the mod. A material with a `vert` stays unfiltered under a [texture filter](glossary.md#texture-filter), except on terrain, which always takes the engine's vertex stage; the log names it when the mod loads |
 | `channel` | `any`, `moby`, `terrain`, `player`, `flame`, `particle`, `sky`, `shadow`, `tracer`, `portal` |
 | `ident` | Channel-local identity: flame ribbon (0) or caps (1); particle `(kind << 8) \| sel` with kinds 0 quads, 1 lines, 2 glow rings, 3 sparkle flares, 4 sparkle lines, 5 dragon star (`OP_PART_*`; `sel` is the particle class of a quad or line on Spyro 1 and 0 for the other kinds; on Spyro 2 and 3 `sel` is reserved: a nonzero `sel` matches no draw and logs a warning at registration, and their quads and lines are reached by ident -1; the dragon star is Spyro 1 only); shadow caster kind; portal preview kind (Spyro 2 and 3 draw the background quad and the picture, no fogged dome); player kind, 0 Spyro, 1 his mirrored reflection on a reflective floor, 2 the part of him below the water surface while he swims (`OP_PLAYER_*`; 1 and 2 are Spyro 2 and 3 only); tracer producer, 0 ribbons, 1 meshes, 2 Zoe's zap (`OP_TRACER_*`; Spyro 1 draws ribbons only); on `moby`, the moby class |
 | `class` | Moby class |
