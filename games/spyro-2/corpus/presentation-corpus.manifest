@@ -47,6 +47,12 @@ attract-demo@tracerdepth|14580|2||14581
 # sets the width taper along the whole visible segment (about 700 px at 14299
 # and 14301).
 attract-demo@tracernear|14299|2||14299,14301
+# attract-demo@ladderbank: the title screen's far ground at the left edge comes
+# from Skelos Badlands, with its tiles and palettes in the auxiliary VRAM bank.
+# Under --lod original with --fog per-pixel its faces read the palette row for
+# each pixel's depth; a row taken from the first bank draws them green and
+# magenta (6575 px differ from the retained cache's picture at VBL 3000).
+attract-demo@ladderbank|3000|2||3000|--fog per-pixel
 #
 # autumn-plains-skelos-badlands-portal-entry: a portal entry from the home
 # world, the in-gameplay level change. 1723 is the portal transition, 1823 and
