@@ -12,10 +12,11 @@ enum {
     OP_TYPE_INT = 21, OP_TYPE_FLOAT = 22, OP_TYPE_VECTOR = 23,
     OP_TYPE_ARRAY = 28, OP_TYPE_STRUCT = 30, OP_TYPE_POINTER = 32,
     OP_CONSTANT = 43, OP_CONSTANT_COMPOSITE = 44, OP_CONSTANT_NULL = 46,
+    OP_SPEC_CONSTANT = 50,
     OP_FUNCTION = 54, OP_FUNCTION_CALL = 57, OP_VARIABLE = 59,
     OP_LOAD = 61, OP_STORE = 62, OP_ACCESS_CHAIN = 65,
     OP_IN_BOUNDS_ACCESS_CHAIN = 66, OP_DECORATE = 71, OP_MEMBER_DECORATE = 72,
-    OP_LABEL = 248,
+    OP_COMPOSITE_EXTRACT = 81, OP_LABEL = 248, OP_SWITCH = 251,
     SC_UNIFORM = 2, SC_PRIVATE = 6, SC_FUNCTION = 7, SC_STORAGE_BUFFER = 12,
     DEC_BLOCK = 2, DEC_BUFFER_BLOCK = 3, DEC_ARRAY_STRIDE = 6,
     DEC_NON_WRITABLE = 24, DEC_BINDING = 33, DEC_DESCRIPTOR_SET = 34,
@@ -208,7 +209,8 @@ static int find_candidates(spv_t* s) {
  *
  * Words [from, wc) are tested as ids without decoding the operand kinds, so
  * a literal equal to such an id also disqualifies; that costs a missed move,
- * never a wrong rewrite. The pointer operand of an OpLoad (word 3) is the
+ * never a wrong rewrite. scan_uses keeps the instructions whose literals take
+ * any value away from here. The pointer operand of an OpLoad (word 3) is the
  * one use an access-chain result may have. */
 static void scan_generic(spv_t* s, const uint32_t* ins, uint32_t from) {
     const uint32_t wc = ins[0] >> 16, op = ins[0] & 0xFFFFu;
@@ -282,7 +284,9 @@ static void scan_track(spv_t* s, const uint32_t* ins, uint32_t op) {
 /** @brief Scan every use of every candidate table, marking each table bad, dynamic, or filled by its one store.
  *
  * Debug names, decorations, entry-point interfaces and a candidate's own
- * declaration are not uses. */
+ * declaration are not uses. Nor is a scalar constant, a switch or a composite
+ * extraction: none of their id operands is a pointer, and their literals (a
+ * value, a case, an index) may equal a table's id. */
 static void scan_uses(spv_t* s) {
     for (size_t i = 5; i < s->n; i += s->w[i] >> 16) {
         const uint32_t* ins = &s->w[i];
@@ -290,6 +294,7 @@ static void scan_uses(spv_t* s) {
         scan_track(s, ins, op);
         switch (op) {
         case OP_NAME: case OP_DECORATE: case OP_MEMBER_DECORATE: case OP_ENTRY_POINT:
+        case OP_CONSTANT: case OP_SPEC_CONSTANT: case OP_SWITCH: case OP_COMPOSITE_EXTRACT:
             break;
         case OP_VARIABLE:
             if ((ins[0] >> 16) >= 3 && ins[2] < s->bound && s->var_tab[ins[2]]) break;

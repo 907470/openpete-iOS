@@ -43,6 +43,7 @@
 #include "mod_glsl.h"
 #include "mod_mat_link.h"
 #include "mod_material_link_vk.h"
+#include "mod_spv_cdata.h"
 #include "mod_twin.h"
 
 #include <dirent.h>
@@ -327,6 +328,61 @@ static int check_step(const char* name, int contract, int profile, const char* t
     return wrong || !control;
 }
 
+/** @brief Copy a module and add, for each of its variables, an integer constant whose value is that variable's id.
+ *
+ * The constants go before the first function; nothing reads them.
+ * @param w The module.
+ * @param n Its words.
+ * @param out_n Receives the copy's words.
+ * @return The malloc'd copy, or NULL on failure or when the module declares no 32-bit integer type. */
+static uint32_t* with_id_literals(const uint32_t* w, size_t n, size_t* out_n) {
+    enum { TYPE_INT = 21, CONSTANT = 43, FUNCTION = 54, VARIABLE = 59 };
+    uint32_t* o = (uint32_t*)malloc((n * 2 + 8) * sizeof *o);
+    size_t func_at = n;
+    uint32_t int_ty = 0;
+    for (size_t i = 5; i < n; i += w[i] >> 16) {
+        const uint32_t op = w[i] & 0xFFFFu;
+        if (op == TYPE_INT && w[i + 2] == 32) int_ty = w[i + 1];
+        if (op == FUNCTION && func_at == n) func_at = i;
+    }
+    if (!o || !int_ty) { free(o); return NULL; }
+    memcpy(o, w, func_at * sizeof *o);
+    size_t k = func_at;
+    for (size_t i = 5; i < n; i += w[i] >> 16) {
+        if ((w[i] & 0xFFFFu) != VARIABLE) continue;
+        const uint32_t ins[4] = { CONSTANT | (4u << 16), int_ty, o[3]++, w[i + 2] };
+        memcpy(o + k, ins, sizeof ins);
+        k += 4;
+    }
+    memcpy(o + k, w + func_at, (n - func_at) * sizeof *o);
+    *out_n = k + n - func_at;
+    return o;
+}
+
+/** @brief Check that the constant-table move takes a module's tables whatever numbers its constants hold.
+ *
+ * Ids shift with every edit of a header, so a constant equal to a table's id
+ * comes and goes by chance; here every variable's id is a constant's value.
+ * @param mod The module built from text, its tables moved.
+ * @return 0 when as many tables move as in mod. */
+static int check_id_literals(const char* name, int contract, int profile, const openpete_mod_link_module_t* mod) {
+    uint32_t *spv = NULL, *moved = NULL;
+    size_t n = compile_text(mod->text, contract, profile, 0, &spv), lit_n = 0, moved_n = 0;
+    uint32_t* lit = n ? with_id_literals(spv, n, &lit_n) : NULL;
+    openpete_mod_spv_cdata_t cdata = { 0 };
+    const char* wrong = NULL;
+    if (!lit) wrong = "no copy with id literals";
+    else if (spirv_val(lit, lit_n)) wrong = "spirv-val of the copy with id literals";
+    else if (openpete_mod_spv_cdata_extract(lit, lit_n, &moved, &moved_n, &cdata) <= 0 || cdata.tables != mod->cdata.tables)
+        wrong = "a constant equal to a table's id keeps the table";
+    if (wrong) fail(wrong, name);
+    free(cdata.bytes);
+    free(moved);
+    free(lit);
+    free(spv);
+    return wrong != NULL;
+}
+
 /** @brief Check a built module: spirv-val, member-order identity and, under --vk, the validation layer.
  *
  * @return 0 when every check passes. */
@@ -338,6 +394,7 @@ static int check_module(const char* name, const openpete_mod_link_member_t* cons
     if (spirv_val(mod->spv, mod->words)) { fail("spirv-val", name); bad = 1; }
     if (strstr(mod->text, "[[m")) { fail("an attribute name was prefixed", name); bad = 1; }
     if (n == 2 && check_step(name, contract, profile, mod->text)) bad = 1;
+    if (mod->cdata.tables && check_id_literals(name, contract, profile, mod)) bad = 1;
     int orders = 0;
     for (int t = 1; t < trials_for(n); t++, orders++) {
         int ord[MAX_MEMBERS];
