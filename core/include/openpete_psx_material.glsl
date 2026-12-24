@@ -167,7 +167,7 @@ vec4 op_psx_texel(ivec2 uv)
     uint mat0 = mat.x;
     if ((mat0 & (1u << 23)) == 0u) return vec4(0.0);
     int  tpx  = int(mat0 & 0x3FFu);
-    int  tpy  = int((mat0 >> 10) & 0x1FFu);
+    int  tpy  = int((mat0 >> 10) & 0x1FFu) + int(mat0 >> 31) * 512;   /* bit 31: auxiliary bank */
     uint bppc = (mat0 >> 19) & 3u;
     int  clx  = int(mat.y & 0xFFFFu);
     int  cly  = int(mat.y >> 16);
@@ -526,11 +526,11 @@ vec4 op_psx_shade()
     float lpos = lad ? op_hq_ladder_pos(op_pc.hq_a, vz, op_pc.lad.x, op_pc.lad.y) : 0.0;
     int lrow = int(floor(lpos));
     ivec2 page = ivec2(op_pc.tpage_x, op_pc.tpage_y);
-    vec4 c = op_decode555(op_texel_word(op_vram, page, ivec2(op_pc.clut_x, (op_pc.clut_y + lrow) & 511),
+    vec4 c = op_decode555(op_texel_word(op_vram, page, ivec2(op_pc.clut_x, op_hq_ladder_row(op_pc.clut_y, lrow)),
                                         op_pc.bpp, ti.x, ti.y));
     if (c.a == 0.0) return c;
     if (lad && lpos > float(lrow)) {
-        uint w1 = op_texel_word(op_vram, page, ivec2(op_pc.clut_x, (op_pc.clut_y + lrow + 1) & 511),
+        uint w1 = op_texel_word(op_vram, page, ivec2(op_pc.clut_x, op_hq_ladder_row(op_pc.clut_y, lrow + 1)),
                                 op_pc.bpp, ti.x, ti.y);
         if (w1 != 0u) c.rgb = mix(c.rgb, op_decode555(w1).rgb, lpos - float(lrow));
     }

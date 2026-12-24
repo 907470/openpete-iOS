@@ -105,7 +105,7 @@ void main()
     float lpos = lad ? op_hq_ladder_pos(pc.hqfog_a, vz, pc.lad_ts, pc.lad_tb) : 0.0;
     int lrow = int(floor(lpos));
 #ifdef OP_SCENE_CENSUS
-    outColor = op_scene_census(uv, ti, ivec2(pc.clut_x, lad ? (pc.clut_y + lrow) & 511 : pc.clut_y), col);
+    outColor = op_scene_census(uv, ti, ivec2(pc.clut_x, lad ? op_hq_ladder_row(pc.clut_y, lrow) : pc.clut_y), col);
     return;
 #endif
 #ifdef OP_SCENE_FILT
@@ -115,7 +115,7 @@ void main()
 #endif
     uint word = OP_SF_PICK(sf.c.a == 0.5 ? 0x8000u : 0u,
                            lad ? op_texel_word(u_vram, ivec2(pc.tpage_x, pc.tpage_y),
-                                               ivec2(pc.clut_x, (pc.clut_y + lrow) & 511), pc.bpp, ti.x, ti.y)
+                                               ivec2(pc.clut_x, op_hq_ladder_row(pc.clut_y, lrow)), pc.bpp, ti.x, ti.y)
                                : sample_word(ti.x, ti.y));
     vec4 c = OP_SF_PICK(sf.c, op_decode555(word));
     if (c.a == 0.0) discard;
@@ -123,7 +123,7 @@ void main()
     if (STP_SELECT == 2 && (word & 0x8000u) == 0u) discard;
     if (OP_SF_PICK(false, lad) && lpos > float(lrow)) {
         uint w1 = op_texel_word(u_vram, ivec2(pc.tpage_x, pc.tpage_y),
-                                ivec2(pc.clut_x, (pc.clut_y + lrow + 1) & 511), pc.bpp, ti.x, ti.y);
+                                ivec2(pc.clut_x, op_hq_ladder_row(pc.clut_y, lrow + 1)), pc.bpp, ti.x, ti.y);
         if (w1 != 0u) c.rgb = mix(c.rgb, op_decode555(w1).rgb, lpos - float(lrow));
     }
     if (NOTEX) c.rgb = vec3(128.0 / 255.0);

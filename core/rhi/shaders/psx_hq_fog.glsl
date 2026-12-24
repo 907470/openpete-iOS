@@ -73,4 +73,12 @@ float op_hq_ladder_pos(uint a, float vz, float ts, float tb)
     return clamp(15.0 * t - 0.5, 0.0, 15.0);
 }
 
+/* The VRAM row of ladder row `row` of the palette whose first row is y. The
+ * sum wraps inside y's 512-row bank: a borrowed terrain face has its palettes
+ * in the auxiliary bank, rows 512 to 1023. */
+int op_hq_ladder_row(int y, int row)
+{
+    return (y & 512) | ((y + row) & 511);
+}
+
 #endif /* OPENPETE_PSX_HQ_FOG_GLSL */
