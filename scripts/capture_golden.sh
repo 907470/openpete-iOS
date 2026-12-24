@@ -49,6 +49,19 @@ trap 'rm -rf "${WORK:?}"' EXIT
 mkdir "$WORK/golden" "$WORK/in"
 python3 tools/gen_state_regions.py --manifest "$MANIFEST" --out-flat "$WORK/in/regions.flat"
 op_reference_lists "$GAME" "$WORK/in" "${CAPTURE_ARGS[@]}"
+# The reference opens the track file by the name in the cue, openpete falls
+# back to the one named like the cue: where the first is not there, the
+# reference gets a link of that name beside a copy of the cue.
+REF_DISC="$DISC"
+TRACK="$(sed -n 's/^[[:space:]]*FILE "\(.*\)" BINARY.*/\1/p' "$DISC" | tr -d '\r')"
+if [[ ! -f "$(dirname "$DISC")/$TRACK" ]]; then
+    BESIDE="$(realpath "${DISC%.*}.bin")"
+    [[ -f "$BESIDE" && -n "$TRACK" && "$TRACK" != *[/$'\n']* ]] || refuse "$DISC names '$TRACK', which is not there, and $BESIDE cannot stand in for it"
+    mkdir "$WORK/in/disc"
+    ln -s "$BESIDE" "$WORK/in/disc/$TRACK"
+    REF_DISC="$WORK/in/disc/disc.cue"
+    cp "$DISC" "$REF_DISC"
+fi
 LISTS=()
 for f in "${REF_LISTS[@]}"; do LISTS+=(--list "$f"); done
 LIST_ARGS=()
@@ -57,7 +70,7 @@ LIST_ARGS=()
 source scripts/lib/timing_gate.sh
 op_timing_gate "capture $GAME"
 NAME="$(basename "$OUT")"
-"$BIN" --bios "$BIOS" --disc "$DISC" --out "$WORK/golden/$NAME" --regions "$WORK/in/regions.flat" --records "$FRAMES" \
+"$BIN" --bios "$BIOS" --disc "$REF_DISC" --out "$WORK/golden/$NAME" --regions "$WORK/in/regions.flat" --records "$FRAMES" \
     --anchor-pc "$ANCHOR_PC" "${LIST_ARGS[@]}" \
     "${CAPTURE_ARGS[@]}" > "$WORK/tty.txt" || { echo "[capture-golden] the capture failed; guest output:" >&2; tail -5 "$WORK/tty.txt" >&2; exit 1; }
 python3 tools/reference/golden_manifest.py write "$WORK/golden/$NAME" --reference "$REFERENCE" --id "$REF_ID" --game "$GAME" \

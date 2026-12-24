@@ -130,14 +130,15 @@ class Gate(identity.GoldenIdentity):
                 continue
             kind, game, call, owed, passed = line.split("\t")
             words, more = call.split(), ""
-            if "REFERENCE_CLOCK=1" in words:
-                words.remove("REFERENCE_CLOCK=1")
-                more = "REFERENCE_CLOCK=1\n"
+            for own in ("REFERENCE_CLOCK=1", "LOAD_WINDOWS=1"):
+                if own in words:
+                    words.remove(own)
+                    more += own + "\n"
             if "CARD" in words:
                 words.remove("CARD")
                 card = self.dir / "card.mcd"
                 card.write_bytes(bytes(131072))
-                more = f'CARD1_FIXTURE="{card}"\nCARD1_END="{card}"\n'
+                more += f'CARD1_FIXTURE="{card}"\nCARD1_END="{card}"\n'
             env = dict(w.split("=", 1) for w in words if re.match(r"[A-Z_]+=", w))
             yield kind, game, env, [w for w in words if not re.match(r"[A-Z_]+=", w)], more, owed.split(), passed.split()
 
@@ -172,6 +173,15 @@ class Gate(identity.GoldenIdentity):
                 for line in oracle_fake.ROWS.get(kind, ({}, ""))[1].splitlines(keepends=True):
                     code = self.run_gate(log.replace(line, ""), *args, env=env, more=more, game=game)[0]
                     self.assertIn(code, (2, 3), f"passes without {line!r}")
+
+    def test_windows_need_the_clock(self):
+        """A recipe that asks for load windows alone is refused; one that replays the clock alone has none."""
+        self.clock_sidecars()
+        log = self.healthy("clock")
+        code, printed, _ = self.run_gate(log, more="LOAD_WINDOWS=1\n")
+        self.assertEqual((code, "LOAD_WINDOWS without REFERENCE_CLOCK" in printed), (2, True), printed)
+        code, printed, result = self.run_gate(log, more="REFERENCE_CLOCK=1\n")
+        self.assertEqual((code, "load-windows" in result["owed"]), (0, False), printed)
 
     def test_card_is_compared(self):
         """A card openpete leaves with one byte changed is red."""

@@ -2,14 +2,16 @@
  *
  * A golden is `<out>` (a PSXTRACE file: one hash per gameplay region at every
  * hit of the anchor PC) and the sidecars beside it that hold the reference's
- * schedule: `.vsync`, `.loads`, `.srand`, `.gte`, `.spuq`, `.spureg` and
- * `.vblpos`. docs/src/developer/psx-oracle.md describes each format and
- * core/diag/psxtrace_schedule.c reads them.
+ * schedule: `.vsync`, `.loads`, `.srand`, `.gte`, `.spuq`, `.spureg`,
+ * `.vblpos`, `.cdsync`, `.cdirq`, `.padcmd`, `.sio0` and `.evcb`.
+ * docs/src/developer/psx-oracle.md describes each format;
+ * core/diag/psxtrace_schedule.c, core/diag/psxtrace_events.c and
+ * core/psx/cdrom_mmio.c read them.
  *
  * Nothing here names an emulator. A host calls exec() before the instruction
  * at every armed PC, step() before every instruction when wantsSteps(),
- * vblank() when VBLANK is raised, and gteWrite()/gteCommand() around COP2
- * work. The guest state a host passes must be what the instruction sees:
+ * vblank() when VBLANK is raised, gteWrite()/gteCommand() around COP2 work,
+ * and drive(), padCommand() and storedWord() at the devices' events. The guest state a host passes must be what the instruction sees:
  * stores that precede it applied to RAM, loads that precede it in the
  * registers. Ticks are CPU cycles since power-on. */
 #pragma once
@@ -46,7 +48,13 @@ struct Config {
     std::string        out, regions, referenceId, librarySpans, selfEntries;
     uint32_t           anchor = 0, entry = 0, records = 0;
     uint32_t           vsync = 0, cdRead = 0, srand = 0, skipLow = 0, skipHigh = 0;
+    uint32_t           cdReadCallback = 0, cdSync = 0; /* the slot of CdRead's callback; CdSync. 0: not recorded */
+    uint32_t           handlerWord = 0;                /* the word the kernel's pad and card handler stores each VBLANK it runs */
+    uint32_t           driveReadsFrom = 0;             /* the lowest PC (KSEG0) whose drive register reads are written */
+    bool               driveEvents = false, padCommands = false;
+    bool               eventTable = false; /* the kernel's event table at the game's first instruction */
     std::vector<Place> spuCalls, spuRegisters;
+    std::vector<Place> vsyncCallbacks; /* the functions that register a VSync callback */
     bool               vblankPositions = false;
 };
 
@@ -386,7 +394,7 @@ public:
         if (!spans || !selves) throw std::runtime_error("empty library-span or self-entry list");
         file_.open(config.out + ".vblpos");
         file_.print("psxtrace-vblpos 2 build=%s library_spans=%u self_entry=%u\n"
-                    "# idx rec vbl via epc entry insns t t_rec k tick rt rk\n",
+                    "# idx rec vbl via epc entry insns t t_rec k tick rt rk t_tick\n",
                     config.referenceId.c_str(), spans, selves);
     }
     /** @brief Report whether positions are being recorded.
@@ -422,7 +430,7 @@ public:
             if (afterGame_) bump(entries_[at], records);
             else touch(entries_[at], records);
         }
-        noteCallTarget(at, records);
+        noteCallTarget(at, records, guest.tick);
         if (game_[at]) noteLoad(instruction, guest.r, records);
         noteCall(instruction, at);
         afterGame_ = game_[at];
@@ -431,7 +439,7 @@ public:
      * @param records Records in the golden. */
     void finish(uint32_t records) {
         const uint32_t unresolved = static_cast<uint32_t>(open_.size());
-        for (const Row& row : open_) write(row, "- - -", false);
+        for (const Row& row : open_) write(row, "- - -", false, "-");
         open_.clear();
         file_.print("# rows=%u resolved=%u unresolved=%u vbl_irqs=%u nested=%u in_wait=%u self_entry_skipped=%u records=%u read_resolved=%u\n",
                     rows_, rows_ - unresolved, unresolved, taken_, nested_, inWait_, selfSkipped_, records, readResolved_);
@@ -525,8 +533,9 @@ private:
     }
     /** @brief Close the open rows when this instruction is the first game function called since they opened.
      * @param at The instruction's word index.
-     * @param records Records written so far. */
-    void noteCallTarget(uint32_t at, uint32_t records) {
+     * @param records Records written so far.
+     * @param tick The clock at the instruction. */
+    void noteCallTarget(uint32_t at, uint32_t records, uint64_t tick) {
         if (!callDelay_ || --callDelay_ || open_.empty() || !game_[at] || !game_[callSite_]) return;
         if (selfEntry_[at]) {
             selfSkipped_++;
@@ -534,7 +543,8 @@ private:
         }
         char target[48];
         snprintf(target, sizeof(target), "0x%08X %u %u", kKseg0 | at * 4, records, entries_[at].n);
-        for (const Row& row : open_) write(row, target, row.loadAt && row.loadRecord == records);
+        const std::string entered = std::to_string(tick);
+        for (const Row& row : open_) write(row, target, row.loadAt && row.loadRecord == records, entered.c_str());
         open_.clear();
         opened_.clear();
     }
@@ -569,15 +579,16 @@ private:
     /** @brief Write one row. The entry and instruction-count columns are not computed.
      * @param row The row.
      * @param target Its call target, record and ordinal, as text.
-     * @param byLoad Whether the row also names a load. */
-    void write(const Row& row, const char* target, bool byLoad) {
+     * @param byLoad Whether the row also names a load.
+     * @param entered The clock at the target's entry, as text. */
+    void write(const Row& row, const char* target, bool byLoad, const char* entered) {
         char load[32] = "- -";
         if (byLoad) {
             snprintf(load, sizeof(load), "0x%08X %u", row.loadAt, row.loadCount);
             readResolved_++;
         }
-        file_.print("%u %u %u %s 0x%08X - 0 %s %llu %s\n", rows_++, row.record, row.vbl, row.nested ? "nested" : "irq", row.exceptionPc,
-                    target, static_cast<unsigned long long>(row.tick), load);
+        file_.print("%u %u %u %s 0x%08X - 0 %s %llu %s %s\n", rows_++, row.record, row.vbl, row.nested ? "nested" : "irq", row.exceptionPc,
+                    target, static_cast<unsigned long long>(row.tick), load, entered);
     }
 
     Output                file_;
@@ -609,6 +620,8 @@ public:
         openTrace();
         openSidecars();
         for (uint32_t pc : {c_.entry, c_.anchor, c_.vsync, c_.cdRead, c_.srand + 4}) arm_(pc);
+        if (c_.cdSync) arm_(c_.cdSync);
+        for (const Place& p : c_.vsyncCallbacks) arm_(p.pc);
         for (const Place& p : c_.spuCalls) arm_(p.pc);
         for (const Place& p : c_.spuRegisters) arm_(p.pc);
     }
@@ -636,6 +649,7 @@ public:
     /** @brief Start watching the game: what the BIOS did before is not recorded.
      * @param gteView The 32 data and 32 control registers of the GTE. */
     void enterGame(const uint32_t* gteView) {
+        if (c_.eventTable && !inGame_) writeEventTable();
         inGame_ = true;
         gte_.rebase(gteView);
     }
@@ -650,6 +664,52 @@ public:
     void gteCommand(uint32_t instruction, const uint32_t* before, const uint32_t* after) {
         if (!done_) gte_.command(instruction, before, after, records_ > 0);
     }
+    /** @brief Note a command the drive's register took, with the parameters waiting for it.
+     * @param pc The storing instruction's address.
+     * @param command The command byte.
+     * @param parameters Its parameters.
+     * @param count Their count. */
+    void driveCommand(uint32_t pc, uint32_t command, const uint8_t* parameters, uint32_t count) {
+        if (!drive_.on() || done_) return;
+        drive_.print("C %u %u %u 0x%08X 0x%02X %u", driveCommands_++, records_, vbl_, pc, command, count);
+        driveBytes(parameters, count);
+    }
+    /** @brief Note the drive raising an interrupt, with its response.
+     * @param kind 1 data ready, 2 complete, 3 acknowledge, 4 end, 5 error.
+     * @param response The response bytes.
+     * @param count Their count. */
+    void driveInterrupt(uint32_t kind, const uint8_t* response, uint32_t count) {
+        if (!drive_.on() || done_) return;
+        drive_.print("I %u %u %u %u %u", driveInterrupts_++, records_, vbl_, kind, count);
+        driveBytes(response, count);
+    }
+    /** @brief Note a read of a drive register by code at or above the recipe's lowest PC; the BIOS ROM's are left out.
+     * @param pc The loading instruction's address.
+     * @param offset The register, 0-3.
+     * @param value The byte read. */
+    void driveRead(uint32_t pc, uint32_t offset, uint32_t value) {
+        if (!drive_.on() || done_ || !c_.driveReadsFrom || pc < c_.driveReadsFrom || pc >= 0xBF000000u) return;
+        drive_.print("R %u %u %u 0x%08X %u 0x%02X\n", driveReads_++, records_, vbl_, pc, offset, value);
+    }
+    /** @brief Note a command byte a pad accepted.
+     * @param port 0 or 1.
+     * @param command The byte after the pad's address. */
+    void padCommand(uint32_t port, uint32_t command) {
+        if (pads_.on() && !done_) pads_.print("%u %u %u %u 0x%02X\n", padCommands_++, records_, vbl_, port, command);
+    }
+    /** @brief Note a store to the word the kernel's pad and card handler flips: the handler ran on this VBLANK.
+     *
+     * VBLANKs that follow each other without a gap share one row. */
+    void storedWord() {
+        if (!handler_.on() || done_ || (handled_.n && vbl_ < handled_.vbl + handled_.n)) return;
+        handledCount_++;
+        if (handled_.n && vbl_ == handled_.vbl + handled_.n) {
+            handled_.n++;
+            return;
+        }
+        flushHandled();
+        handled_ = {records_, vbl_, 1};
+    }
     /** @brief Follow one instruction for the VBLANK positions; call after exec() for the same instruction.
      * @param guest The guest at it. */
     void step(const Guest& guest) {
@@ -661,9 +721,13 @@ public:
         if (done_) return;
         const uint32_t pc = ramOffset(guest.pc);
         endVsync(pc, guest);
+        endCdSync(pc, guest);
+        endRead(pc, guest);
+        vsyncCallback(pc, guest);
         spuEvent(pc, guest);
         if (pc == c_.vsync) beginVsync(guest);
-        else if (pc == c_.cdRead) loads_.push_back({records_, vbl_, guest.line, guest.r[4], guest.r[5], guest.r[6], guest.tick});
+        else if (pc == c_.cdRead) beginRead(guest);
+        else if (c_.cdSync && pc == c_.cdSync) beginCdSync(guest);
         else if (pc == c_.srand + 4 && inGame_) srand_.print("%u %u %u 0x%08X\n", seeds_++, records_, vbl_, guest.r[4]);
         else if (pc == c_.anchor && inGame_) record(guest);
     }
@@ -681,9 +745,10 @@ public:
         gte_.finish(records_);
         if (spuCalls_.on()) spuCalls_.print("# rows=%u voiceattr_skipped=%u records=%u\n", spuCallCount_, spuCallSkipped_, records_);
         if (spuRegisters_.on()) spuRegisters_.print("# rows=%u records=%u\n", spuRegisterCount_, records_);
+        finishDevices();
         trace_.seek(countAt_);
         trace_.put(records_);
-        for (Output* f : {&trace_, &vsync_, &loadsFile_, &srand_, &spuCalls_, &spuRegisters_}) f->close();
+        for (Output* f : {&trace_, &vsync_, &loadsFile_, &srand_, &spuCalls_, &spuRegisters_, &cdSync_, &drive_, &pads_, &handler_}) f->close();
         checkRecorded();
     }
 
@@ -698,10 +763,22 @@ private:
         uint32_t first, record, vbl, answer, ra, n;
         uint64_t entered, returned;
     };
-    /* A CdRead call. */
+    /* A CdRead call and, once its callback ran, where that was. */
     struct Load {
         uint32_t record, vbl, line, sectors, destination, mode;
         uint64_t tick;
+        bool     done = false;
+        uint32_t doneRecord = 0, doneVbl = 0, doneLine = 0, result = 0;
+        uint64_t doneTick = 0;
+    };
+    /* A run of CdSync calls with one mode, answer and caller: one `.cdsync` row, its tick the first call's entry. */
+    struct Polls {
+        uint32_t first, record, vbl, mode, answer, ra, n;
+        uint64_t tick;
+    };
+    /* VBLANKs without a gap on which the kernel's handler ran: one `.sio0` row. */
+    struct Handled {
+        uint32_t record, vbl, n;
     };
 
     /** @brief Refuse a kind the recorder does not know.
@@ -729,6 +806,15 @@ private:
         need(seeds_ > 0, "srand call");
         need(gte_.total() > 0, "GTE command");
         need(!c_.vblankPositions || positions.interrupts() > 0, "VBLANK interrupt");
+        need(!c_.cdReadCallback || std::any_of(loads_.begin(), loads_.end(), [](const Load& l) { return l.done; }), "end of a CdRead");
+        need(!c_.cdSync || pollCalls_ > 0, "CdSync call");
+        need(!c_.eventTable || eventWords_ > 0, "word of the kernel's event table");
+        need(!c_.driveEvents || (driveCommands_ > 0 && driveInterrupts_ > 0), "command or interrupt of the drive");
+        need(!c_.driveReadsFrom || driveReads_ > 0, "drive register read");
+        need(!c_.padCommands || padCommands_ > 0, "pad command");
+        need(!c_.handlerWord || handledCount_ > 0, "store to the handler's word");
+        need(c_.vsyncCallbacks.empty() || std::any_of(c_.vsyncCallbacks.begin(), c_.vsyncCallbacks.end(), [](const Place& p) { return p.rows > 0; }),
+             "registration of a VSync callback");
         needPlaces("--spuq", c_.spuCalls);
         needPlaces("--spureg", c_.spuRegisters);
         if (!wrongAccess_.empty()) throw std::runtime_error(wrongAccess_);
@@ -772,9 +858,9 @@ private:
                      "# idx rec mode entry_vbl ret_vbl entry_tick ret_tick v0 n ra\n",
                      id, kKseg0 | c_.vsync, c_.skipLow, c_.skipHigh);
         loadsFile_.open(c_.out + ".loads");
-        loadsFile_.print("psxtrace-loads 1 build=%s cd_read_pc=0x%08X cd_read_cb_slot=0x00000000\n"
+        loadsFile_.print("psxtrace-loads 1 build=%s cd_read_pc=0x%08X cd_read_cb_slot=0x%08X\n"
                          "# idx issue_rec issue_vbl issue_tick issue_line sectors dst mode done_rec done_vbl done_tick done_line intr\n",
-                         id, kKseg0 | c_.cdRead);
+                         id, kKseg0 | c_.cdRead, c_.cdReadCallback ? kKseg0 | c_.cdReadCallback : 0u);
         srand_.open(c_.out + ".srand");
         srand_.print("psxtrace-srand 1 build=%s srand_pc=0x%08X\n# idx rec vbl seed\n", id, kKseg0 | c_.srand);
         gte_.open(c_.out, c_.referenceId);
@@ -785,6 +871,24 @@ private:
         if (!c_.spuRegisters.empty()) {
             spuRegisters_.open(c_.out + ".spureg");
             spuRegisters_.print("psxtrace-spureg 1 build=%s\n# idx rec vbl spuq kind pc addr value tick\n", id);
+        }
+        if (c_.cdSync) {
+            cdSync_.open(c_.out + ".cdsync");
+            cdSync_.print("psxtrace-cdsync 1 build=%s cdsync_pc=0x%08X\n# idx rec vbl mode ret n ra tick\n", id, kKseg0 | c_.cdSync);
+        }
+        if (c_.driveEvents) {
+            drive_.open(c_.out + ".cdirq");
+            drive_.print("psxtrace-cdirq 2 build=%s read_pc_min=0x%08X\n"
+                         "# C idx rec vbl pc cmd nparams params... | I idx rec vbl int nresp response... | R idx rec vbl pc offset value\n",
+                         id, c_.driveReadsFrom);
+        }
+        if (c_.padCommands) {
+            pads_.open(c_.out + ".padcmd");
+            pads_.print("psxtrace-padcmd 1 build=%s\n# idx rec vbl port cmd\n", id);
+        }
+        if (c_.handlerWord) {
+            handler_.open(c_.out + ".sio0");
+            handler_.print("psxtrace-sio0 1 build=%s addr=0x%08X\n# idx rec vbl n\n", id, kKseg0 | c_.handlerWord);
         }
         if (c_.vblankPositions) positions.open(c_);
     }
@@ -839,6 +943,18 @@ private:
             return;
         }
     }
+    /** @brief Write a `.vsync` row of mode -2 for a VSync callback being registered at this instruction, if one is.
+     * @param pc The instruction's RAM offset.
+     * @param guest The guest at the function's first instruction. */
+    void vsyncCallback(uint32_t pc, const Guest& guest) {
+        for (Place& p : c_.vsyncCallbacks) {
+            if (p.pc != pc) continue;
+            flushQueries();
+            p.rows++;
+            vsync_.print("%u %u -2 %u %u %llu %llu %u 1 0x%08X\n", vsyncCalls_++, records_, vbl_, vbl_, static_cast<unsigned long long>(guest.tick),
+                         static_cast<unsigned long long>(guest.tick), guest.r[2], guest.r[31]);
+        }
+    }
     /** @brief Add a returned VSync(-1) to the open run, or start another when its answer or caller differs.
      *
      * Calls from the library's own span are counted and not written.
@@ -863,6 +979,101 @@ private:
         if (!q.n) return;
         vsync_.print("%u %u -1 %u %u %llu %llu %u %u 0x%08X\n", q.first, q.record, q.vbl, q.vbl, static_cast<unsigned long long>(q.entered),
                      static_cast<unsigned long long>(q.returned), q.answer, q.n, q.ra);
+    }
+    /** @brief Note a CdSync call and arm its return address.
+     * @param guest The guest at the function's first instruction. */
+    void beginCdSync(const Guest& guest) {
+        polling_.push_back({records_, guest.r[4], vbl_, guest.r[31], guest.r[29], guest.tick});
+        arm_(ramOffset(guest.r[31]));
+    }
+    /** @brief Add the CdSync call returning at this instruction, if one is, to the open run, or start another.
+     * @param pc The instruction's RAM offset.
+     * @param guest The guest at it. */
+    void endCdSync(uint32_t pc, const Guest& guest) {
+        for (size_t i = polling_.size(); i--;) {
+            const Wait w = polling_[i];
+            if (ramOffset(w.ra) != pc || w.sp != guest.r[29]) continue;
+            polling_.erase(polling_.begin() + static_cast<std::ptrdiff_t>(i));
+            if (polls_.n && polls_.record == w.record && polls_.vbl == vbl_ && polls_.mode == w.mode && polls_.answer == guest.r[2] &&
+                polls_.ra == w.ra) {
+                polls_.n++;
+            } else {
+                flushPolls();
+                polls_ = {pollCalls_, w.record, vbl_, w.mode, guest.r[2], w.ra, 1, w.tick};
+            }
+            pollCalls_++;
+            return;
+        }
+    }
+    /** @brief Write the open run of CdSync calls, if any. */
+    void flushPolls() {
+        const Polls p = std::exchange(polls_, {});
+        if (!p.n) return;
+        cdSync_.print("%u %u %u %d %d %u 0x%08X %llu\n", p.first, p.record, p.vbl, static_cast<int32_t>(p.mode), static_cast<int32_t>(p.answer), p.n,
+                      p.ra, static_cast<unsigned long long>(p.tick));
+    }
+    /** @brief Write the open run of VBLANKs the kernel's handler ran on, if any. */
+    void flushHandled() {
+        const Handled h = std::exchange(handled_, {});
+        if (h.n) handler_.print("%u %u %u %u\n", handledRows_++, h.record, h.vbl, h.n);
+    }
+    /** @brief Write `.evcb`: every word of the kernel's event table, whose place and size its table of tables holds. */
+    void writeEventTable() {
+        const uint32_t table = word(0x120), words = word(0x124) / 4;
+        Output file;
+        file.open(c_.out + ".evcb");
+        file.print("psxtrace-evcb 1 build=%s table=0x%08X bytes=%u\n# idx rec addr value\n", c_.referenceId.c_str(), table, words * 4);
+        for (uint32_t i = 0; i < words; i++) file.print("%u 0 0x%08X 0x%08X\n", i, table + i * 4, word(table + i * 4));
+        file.print("# words=%u\n", words);
+        file.close();
+        eventWords_ = words;
+    }
+    /** @brief End a drive row with its bytes.
+     * @param bytes The bytes.
+     * @param count Their count. */
+    void driveBytes(const uint8_t* bytes, uint32_t count) {
+        for (uint32_t i = 0; i < count; i++) drive_.print(" %02X", bytes[i]);
+        drive_.bytes("\n", 1);
+    }
+    /** @brief Write the trailers of the device sidecars. */
+    void finishDevices() {
+        if (cdSync_.on()) {
+            flushPolls();
+            cdSync_.print("# calls=%u records=%u\n", pollCalls_, records_);
+        }
+        if (drive_.on())
+            drive_.print("# commands=%u interrupts=%u reads=%u records=%u\n", driveCommands_, driveInterrupts_, driveReads_, records_);
+        if (pads_.on()) pads_.print("# commands=%u records=%u\n", padCommands_, records_);
+        if (handler_.on()) {
+            flushHandled();
+            handler_.print("# served=%u records=%u\n", handledCount_, records_);
+        }
+    }
+    /** @brief Note a CdRead call and arm the callback registered for its end, which the game may have changed since the last one.
+     * @param guest The guest at the function's first instruction. */
+    void beginRead(const Guest& guest) {
+        loads_.push_back({records_, vbl_, guest.line, guest.r[4], guest.r[5], guest.r[6], guest.tick});
+        if (!c_.cdReadCallback) return;
+        const uint32_t handler = word(c_.cdReadCallback);
+        readHandler_ = handler ? ramOffset(handler) : 0;
+        if (readHandler_) arm_(readHandler_);
+    }
+    /** @brief Close the last read still open when its callback is entered.
+     * @param pc The instruction's RAM offset.
+     * @param guest The guest at it; a0 holds the interrupt that ended the read. */
+    void endRead(uint32_t pc, const Guest& guest) {
+        if (!readHandler_ || pc != readHandler_) return;
+        const auto open = std::find_if(loads_.rbegin(), loads_.rend(), [](const Load& l) { return !l.done; });
+        if (open == loads_.rend()) {
+            strayCallbacks_++;
+            return;
+        }
+        open->done = true;
+        open->doneRecord = records_;
+        open->doneVbl = vbl_;
+        open->doneLine = guest.line;
+        open->doneTick = guest.tick;
+        open->result = guest.r[4];
     }
     /** @brief Write the sound events the recipe places at this instruction.
      * @param pc The instruction's RAM offset.
@@ -916,14 +1127,20 @@ private:
                             place.kind.c_str(), kKseg0 | place.pc, address, value,
                             static_cast<unsigned long long>(guest.tick));
     }
-    /** @brief Write the CdRead rows. A read's end is not observed: the next read, or the capture's end, closes it. */
+    /** @brief Write the CdRead rows. A read whose end was not seen was given up for the next one, or is pending at the capture's end. */
     void writeLoads() {
         for (size_t i = 0; i < loads_.size(); i++) {
             const Load& l = loads_[i];
-            loadsFile_.print("%zu %u %u %llu %u %u 0x%08X 0x%X - - - - %s\n", i, l.record, l.vbl, static_cast<unsigned long long>(l.tick), l.line,
-                             l.sectors, l.destination, l.mode, i + 1 < loads_.size() ? "reissued" : "pending");
+            loadsFile_.print("%zu %u %u %llu %u %u 0x%08X 0x%X ", i, l.record, l.vbl, static_cast<unsigned long long>(l.tick), l.line, l.sectors,
+                             l.destination, l.mode);
+            if (l.done)
+                loadsFile_.print("%u %u %llu %u %u\n", l.doneRecord, l.doneVbl, static_cast<unsigned long long>(l.doneTick), l.doneLine, l.result);
+            else
+                loadsFile_.print("- - - - %s\n", i + 1 < loads_.size() ? "reissued" : "pending");
         }
-        loadsFile_.print("# reads issued=%zu done=0 stray_callbacks=0 records=%u\n", loads_.size(), records_);
+        loadsFile_.print("# reads issued=%zu done=%zu stray_callbacks=%u records=%u\n", loads_.size(),
+                         static_cast<size_t>(std::count_if(loads_.begin(), loads_.end(), [](const Load& l) { return l.done; })), strayCallbacks_,
+                         records_);
     }
 
     Config                        c_;
@@ -931,16 +1148,20 @@ private:
     std::function<void(uint32_t)> arm_;
     Regions                       regions_;
     GteRow                        gte_;
-    Output                        trace_, vsync_, loadsFile_, srand_, spuCalls_, spuRegisters_;
+    Output                        trace_, vsync_, loadsFile_, srand_, spuCalls_, spuRegisters_, cdSync_, drive_, pads_, handler_;
     std::vector<uint64_t>         hashes_;
-    std::vector<Wait>             waits_;
+    std::vector<Wait>             waits_, polling_; /* VSync and CdSync calls not yet returned */
     std::vector<Load>             loads_;
     Queries                       queries_ = {};
+    Polls                         polls_ = {};
+    Handled                       handled_ = {};
     std::string                   wrongAccess_; /* the first --spureg access to another register, as a message */
     long                          countAt_ = 0;
     uint64_t                      vblankTick_ = 0;
     uint32_t                      records_ = 0, vbl_ = 0, vsyncCalls_ = 0, skipped_ = 0, seeds_ = 0;
     uint32_t                      spuCallCount_ = 0, spuCallSkipped_ = 0, spuRegisterCount_ = 0;
+    uint32_t                      pollCalls_ = 0, readHandler_ = 0, strayCallbacks_ = 0, handledCount_ = 0, handledRows_ = 0;
+    uint32_t                      driveCommands_ = 0, driveInterrupts_ = 0, driveReads_ = 0, padCommands_ = 0, eventWords_ = 0;
     bool                          inGame_ = false, done_ = false;
 };
 

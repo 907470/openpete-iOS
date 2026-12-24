@@ -59,11 +59,19 @@ def sidecars(golden: Path) -> list[Path]:
 
 
 def disc_hash(cue: Path) -> str:
-    """Return one SHA-256 over the hashes of the data files a cue sheet names, in order."""
+    """Return one SHA-256 over the hashes of the data files a cue sheet names, in order.
+
+    A cue may name its one file by the name it was dumped under: the file
+    named like the cue stands in for one that is not there."""
     names = re.findall(r'^\s*FILE\s+"([^"]+)"', cue.read_text(errors="replace"), re.M)
     if not names:
         raise SystemExit(f"[golden-manifest] {cue} names no data file")
-    return hashlib.sha256("".join(sha256(cue.parent / n) for n in names).encode()).hexdigest()
+    files = [cue.parent / n for n in names]
+    if len(files) == 1 and not files[0].is_file():
+        files = [cue.with_suffix(".bin")]
+    if not all(f.is_file() for f in files):
+        raise SystemExit(f"[golden-manifest] a data file {cue} names is not there")
+    return hashlib.sha256("".join(sha256(f) for f in files).encode()).hexdigest()
 
 
 def describe(args: argparse.Namespace) -> dict:

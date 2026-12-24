@@ -185,6 +185,20 @@ which no reader uses. `-psxtrace-watch-word HEX` rows
 (`psxtrace-watch 2`) end with the clock, so a store's place among the
 other recorded events of its record is readable.
 
+On `ares` the same sidecars are asked for with `--pad-cmds`, `--cdsync-pc`,
+`--cd-irq` (`--cd-read-pc-min` adds the register reads) and `--sio0-word`, in
+the same formats. `--event-table` writes `<trace>.evcb`: every word of the
+kernel's event table at the game's first instruction. An entry no event uses
+holds what the BIOS boot left there, which differs between references and
+between games (values such as a saved status register or a ROM address), and
+the region `kernel_evcb_e044` hashes it. Under `--psxtrace-verify` openpete
+takes the reference's words of the entries both tables mark free
+(`core/diag/psxtrace_events.c`) and logs how many; a word that differs in an
+entry in use refuses the golden, so the sidecar also checks
+`core/psx/psx_bios_kernel_seed.c` against this reference. In the first 300
+records of Spyro 2 and 3 only the kernel's own code loads from the table, and
+none of the words taken.
+
 ### Exact tick, VBLANK positions and libspu calls
 
 Every tick column (`.vsync` `entry_tick` and `ret_tick`, `.loads`
@@ -247,8 +261,9 @@ self_entry_skipped= shadow_dropped= records= read_resolved=` (rows with
 an `rt`) accounts for every VBLANK
 after arming (`vbl_irqs = rows + in_wait`, and equals the VBLANK span of
 the capture); the capture refuses `vbl_irqs=0`. On `ares` the `entry` and
-`insns` columns are not computed (`-` and `0`), and the trailer has no
-`shadow_dropped=`. The recorder runs on the
+`insns` columns are not computed (`-` and `0`), the trailer has no
+`shadow_dropped=`, and a last column `t_tick` holds the clock at the entry of
+`t` the row names. The recorder runs on the
 interpreter through two hooks the series adds to the CPU core: one called
 before each instruction and one called when an exception is raised, with
 CAUSE and EPC.
@@ -541,7 +556,9 @@ tests/harness/check_psx_oracle.sh --recipe games/spyro-1/reference-ares/oracle.c
 
 `capture_golden.sh` writes into a scratch directory and moves the golden into
 place when it is complete. It never replaces one: delete the golden and its
-sidecars to capture it again. The rest of this section describes the
+sidecars to capture it again. A cue may name its track by the name it was
+dumped under; the reference then gets a link of that name to the `.bin` beside
+the cue. The rest of this section describes the
 recipes of the `earlier` reference.
 
 Options on the command line override the recipe's; `--recipe PATH` (with
@@ -1124,7 +1141,8 @@ and, on a FAIL, the row and reason (`non-transient`, `unhealed`,
 
 ### Load windows
 
-A recipe with `REFERENCE_CLOCK=1` runs as the clock row and is held to load
+A recipe with `REFERENCE_CLOCK=1` runs as the clock row. With
+`LOAD_WINDOWS=1` beside it the row is held to load
 windows
 (`OPENPETE_PSXTRACE_LOAD_WINDOWS=1`, `core/diag/psxtrace_loads.c`). Each
 CdRead in the golden's `.loads` opens a window at the record it was issued

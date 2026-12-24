@@ -179,6 +179,8 @@ BY_HAND = [
     ("absent is always a skip", GATE, 'if [[ "${OPENPETE_ORACLE_REQUIRE:-0}" != 0 ]]; then', "if false; then"),
     ("wrong is a skip", GATE, '    echo "[psx-oracle] verdict: FAIL (not run)" >&2\n    exit 2', '    echo "[psx-oracle] verdict: FAIL (not run)" >&2\n    exit 64'),
     ("no list is armed", GATE, 'export OPENPETE_PSXTRACE_RATCHET="$TOLERATED"', "export OPENPETE_PSXTRACE_RATCHET="),
+    ("load windows without the clock pass", GATE, 'elif [[ "$LOAD_WINDOWS" != 0 ]]; then', "elif false; then"),
+    ("the clock brings load windows", GATE, 'if [[ "$LOAD_WINDOWS" != 0 ]]; then export', 'if [[ "$REFERENCE_CLOCK" != 0 ]]; then export'),
     ("load windows are not switched on", GATE, "then export OPENPETE_PSXTRACE_LOAD_WINDOWS=1; fi", "then :; fi"),
     ("the exit code is not passed on", GATE, 'exit_code="$rc"', "exit_code=0"),
     ("a dead judge passes", GATE, '*) verdict=2 ;; esac', '*) verdict=0 ;; esac'),

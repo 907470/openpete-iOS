@@ -3,8 +3,13 @@ Changes to ares's PlayStation core for openpete's reference recorder.
 Hooks (cpu.cpp, interpreter.cpp, gpu.cpp): a function pointer called before
 the instruction at each listed address, one called before every instruction,
 one before VBLANK is raised, one before and after each GTE command, and one at
-each GTE register write, plus a running cycle count. All are null unless a host
-sets them; they read state and change none.
+each GTE register write, plus a running cycle count. For the devices
+(write-queue.cpp, disc/, dualshock.cpp, peripheral.cpp): one when a store to
+one chosen word of RAM lands, one at each store to the drive's command
+register, one at each interrupt the drive raises, one at each load from a drive
+register, and one at each command byte a pad takes. A queued store carries the
+address of its instruction for them. All are null unless a host sets them; they
+read state and change none.
 
 Configuration (dualshock.cpp, system.cpp): the pad starts in analog mode with
 each axis at 80h while its input is zero, and power-on memory is zero.
@@ -45,10 +50,10 @@ loop_t1, is off by 3476 with and without the change. The grid's phase from power
 
 
 diff --git a/ares/ps1/cpu/cpu.cpp b/ares/ps1/cpu/cpu.cpp
-index a6f8819..e584bff 100644
+index a6f8819..a57a42e 100644
 --- a/ares/ps1/cpu/cpu.cpp
 +++ b/ares/ps1/cpu/cpu.cpp
-@@ -5,6 +5,16 @@
+@@ -5,6 +5,23 @@
  namespace ares::PlayStation {
  
  CPU cpu;
@@ -61,11 +66,18 @@ index a6f8819..e584bff 100644
 +void (*refVblankHook)() = nullptr;  //VBLANK is about to be raised
 +void (*refGTEHook)(u32 instruction, bool after) = nullptr;  //before and after each GTE command
 +void (*refGTEWriteHook)(bool control, u32 reg, u32 data) = nullptr;  //an MTC2, CTC2 or LWC2
++u32 refStoreWord = ~0u;  //the physical address of one word of RAM: refStoreHook runs when a CPU store to it lands
++void (*refStoreHook)() = nullptr;
++u32 refStorePC = 0;  //the address of the instruction whose store is landing
++void (*refDriveCommandHook)(u32 pc, u8 command, const u8* parameters, u32 count) = nullptr;  //a store to the drive's command register
++void (*refDriveInterruptHook)(u32 kind, const u8* response, u32 count) = nullptr;  //the drive raises interrupt 1-5
++void (*refDriveReadHook)(u32 pc, u32 offset, u8 value) = nullptr;  //a load from a drive register
++void (*refPadHook)(u32 port, u8 command) = nullptr;  //a pad takes the byte after its address
 +
  #include "delay-slots.cpp"
  #include "write-queue.cpp"
  #include "memory.cpp"
-@@ -35,6 +45,11 @@ auto CPU::unload() -> void {
+@@ -35,6 +52,11 @@ auto CPU::unload() -> void {
  }
  
  alwaysinline auto CPU::instructionPrologue(u32 instruction) -> void {
@@ -77,7 +89,7 @@ index a6f8819..e584bff 100644
    pipeline.address = ipu.pc;
    pipeline.instruction = instruction;
    u32 opcode = instruction >> 26;
-@@ -91,6 +106,7 @@ alwaysinline auto CPU::fetchAhead(u32 address, PrefetchedInstruction& slot) -> v
+@@ -91,6 +113,7 @@ alwaysinline auto CPU::fetchAhead(u32 address, PrefetchedInstruction& slot) -> v
  }
  
  auto CPU::queueGTEWrite(bool control, u8 reg, u32 data) -> void {
@@ -85,7 +97,7 @@ index a6f8819..e584bff 100644
    gte.latchWrite(control, reg, data);
    if(!gte.remaining && !gtePending.count) {
      if(control) gte.setControlRegister(reg, data);
-@@ -239,6 +255,7 @@ auto CPU::synchronize() -> void {
+@@ -239,6 +262,7 @@ auto CPU::synchronize() -> void {
    if(u32 clocks = peripheral.nextEvent()) setNextEvent(clocks);
    if(unlikely(expansion.connected())) expansion.step(accruedCycles);
    Thread::step(accruedCycles);
@@ -94,10 +106,18 @@ index a6f8819..e584bff 100644
    Thread::synchronize();
  }
 diff --git a/ares/ps1/cpu/cpu.hpp b/ares/ps1/cpu/cpu.hpp
-index 848ba74..92e182f 100644
+index 848ba74..8022486 100644
 --- a/ares/ps1/cpu/cpu.hpp
 +++ b/ares/ps1/cpu/cpu.hpp
-@@ -103,7 +103,7 @@ struct CPU : Thread {
+@@ -62,6 +62,7 @@ struct CPU : Thread {
+       u32 data = 0;
+       u32 size = 0;
+       u32 lanes = 0;
++      u32 pc = 0;  //the storing instruction's address, for refStorePC
+     } entries[4];
+     u32 head = 0;
+     u32 count = 0;
+@@ -103,7 +104,7 @@ struct CPU : Thread {
    auto cycleCount() const -> u64 { return clock() / scalar() + accruedCycles; }
    auto mulDivStall() -> void { if(mulDivRemaining) step(mulDivRemaining); }
    const s32 forceSyncInterval = 1024;
@@ -133,6 +153,140 @@ index 1cd7689..6ada6d3 100644
  }
  
  auto CPU::executeGTE() -> void {
+diff --git a/ares/ps1/cpu/write-queue.cpp b/ares/ps1/cpu/write-queue.cpp
+index 095fa57..e8f8b77 100644
+--- a/ares/ps1/cpu/write-queue.cpp
++++ b/ares/ps1/cpu/write-queue.cpp
+@@ -30,6 +30,7 @@ auto CPU::writeQueueWindow(u32 clocks) -> u32 {
+ 
+     writeQueue.head = (writeQueue.head + 1) & 3;
+     writeQueue.count--;
++    refStorePC = entry.pc;
+     commitWrite(entry.address, entry.data, entry.size, entry.lanes);
+   }
+   return min<u32>(clocks, writeQueue.remaining);
+@@ -146,6 +147,7 @@ auto CPU::queueWrite(u32 address, u32 data, u32 size, u32 lanes) -> void {
+     if(dma.active()) waitDMA();
+     writeQueue.page = ~0u;
+ 
++    refStorePC = ipu.pc;
+     commitWrite(physical, data, size, lanes);
+     step(bus.calcAccessTime<true, false>(physical, size));
+     busAccess = false;
+@@ -153,7 +155,7 @@ auto CPU::queueWrite(u32 address, u32 data, u32 size, u32 lanes) -> void {
+   }
+   while(writeQueue.count == 4) step(1);
+   auto& entry = writeQueue.entries[(writeQueue.head + writeQueue.count) & 3];
+-  entry = {physical, data, size, lanes};
++  entry = {physical, data, size, lanes, ipu.pc};
+   writeQueue.count++;
+ }
+ 
+@@ -167,6 +169,7 @@ auto CPU::commitWrite(u32 address, u32 data, u32 size, u32 lanes) -> void {
+     }
+   };
+   if(likely(address <= memory.ramLimit)) {
++    if(unlikely((address & ~3u) == refStoreWord) && refStoreHook) refStoreHook();
+     return writeMemory(ram);
+   }
+   if(address <= 0x007f'ffff) return;
+diff --git a/ares/ps1/disc/command.cpp b/ares/ps1/disc/command.cpp
+index 88c0374..843b142 100644
+--- a/ares/ps1/disc/command.cpp
++++ b/ares/ps1/disc/command.cpp
+@@ -43,6 +43,17 @@ auto Disc::loadResponseRing(const u8* response, u32 size) -> void {
+   fifo.responseLength = count;
+ }
+ 
++//report an interrupt being raised to a reference recorder.
++static auto refInterrupt(Disc::ResponseType type, const u8* response, u32 size) -> void {
++  if(!refDriveInterruptHook || type == Disc::ResponseType::None) return;
++  u32 kind = 5;
++  if(type == Disc::ResponseType::Ready)       kind = 1;
++  if(type == Disc::ResponseType::Complete)    kind = 2;
++  if(type == Disc::ResponseType::Acknowledge) kind = 3;
++  if(type == Disc::ResponseType::End)         kind = 4;
++  refDriveInterruptHook(kind, response, size);
++}
++
+ auto Disc::queueResponse(ResponseType type, std::initializer_list<u8> response) -> void {
+   queueResponse(type, response.begin(), (u32)response.size());
+ }
+@@ -77,6 +88,7 @@ auto Disc::queueResponse(ResponseType type, const u8* response, u32 size) -> voi
+   default: break;
+   }
+ 
++  refInterrupt(type, response, size);
+   irq.poll();
+ }
+ 
+@@ -105,6 +117,7 @@ auto Disc::flushDeferredResponse() -> void {
+     default: break;
+     }
+ 
++    refInterrupt(type, bytes, count);
+     irq.poll();
+     return true;
+   };
+diff --git a/ares/ps1/disc/disc.cpp b/ares/ps1/disc/disc.cpp
+index 82574a9..e7abd09 100644
+--- a/ares/ps1/disc/disc.cpp
++++ b/ares/ps1/disc/disc.cpp
+@@ -2,6 +2,11 @@
+ 
+ namespace ares::PlayStation {
+ 
++extern u32 refStorePC;
++extern void (*refDriveCommandHook)(u32 pc, u8 command, const u8* parameters, u32 count);
++extern void (*refDriveInterruptHook)(u32 kind, const u8* response, u32 count);
++extern void (*refDriveReadHook)(u32 pc, u32 offset, u8 value);
++
+ Disc disc;
+ #include "drive.cpp"
+ #include "cdda.cpp"
+diff --git a/ares/ps1/disc/disc.hpp b/ares/ps1/disc/disc.hpp
+index 82d11c5..b18264e 100644
+--- a/ares/ps1/disc/disc.hpp
++++ b/ares/ps1/disc/disc.hpp
+@@ -52,6 +52,7 @@ struct Disc : Memory::Interface {
+   auto canReadDMA() -> bool;
+   auto readDMA() -> u32;
+   auto readByte(u32 address) -> u32;
++  auto readRegister(u32 address) -> u32;
+   auto readHalf(u32 address) -> u32;
+   auto readWord(u32 address) -> u32;
+   auto writeByte(u32 address, u32 data) -> void;
+diff --git a/ares/ps1/disc/io.cpp b/ares/ps1/disc/io.cpp
+index 4ef4cfe..2e000cd 100644
+--- a/ares/ps1/disc/io.cpp
++++ b/ares/ps1/disc/io.cpp
+@@ -13,6 +13,12 @@ auto Disc::readDMA() -> u32 {
+ }
+ 
+ auto Disc::readByte(u32 address) -> u32 {
++  u8 value = readRegister(address);
++  if(refDriveReadHook) refDriveReadHook(cpu.ipu.pc, address & 3, value);
++  return value;
++}
++
++auto Disc::readRegister(u32 address) -> u32 {
+   n8 data = 0;
+ 
+   if(address == 0x1f80'1800) {
+@@ -96,6 +102,13 @@ auto Disc::writeByte(u32 address, u32 value) -> void {
+ 
+   //command register
+   if(address == 0x1f80'1801 && io.index == 0) {
++    if(refDriveCommandHook) {
++      auto waiting = fifo.parameter;  //a copy: reading it takes nothing from the drive
++      u8 parameters[16];
++      u32 count = 0;
++      while(!waiting.empty() && count < 16) parameters[count++] = waiting.read(0);
++      refDriveCommandHook(refStorePC, data, parameters, count);
++    }
+     if(!command.transfer.started) {
+       command.transfer.started = 1;
+       command.transfer.counter = 40'000;
 diff --git a/ares/ps1/gpu/gpu.cpp b/ares/ps1/gpu/gpu.cpp
 index f13c1d6..c2a041c 100644
 --- a/ares/ps1/gpu/gpu.cpp
@@ -155,7 +309,7 @@ index f13c1d6..c2a041c 100644
      scanout.queue();
    }
 diff --git a/ares/ps1/peripheral/dualshock/dualshock.cpp b/ares/ps1/peripheral/dualshock/dualshock.cpp
-index 45e4432..0166bd4 100644
+index 45e4432..93d09f4 100644
 --- a/ares/ps1/peripheral/dualshock/dualshock.cpp
 +++ b/ares/ps1/peripheral/dualshock/dualshock.cpp
 @@ -32,7 +32,7 @@ DualShock::DualShock(Node::Port parent) {
@@ -167,7 +321,15 @@ index 45e4432..0166bd4 100644
    newRumbleMode = 0;
    configMode = 0;
    modeLocked = modePressed = false;
-@@ -276,6 +276,12 @@ auto DualShock::bus(u8 data) -> u8 {
+@@ -218,6 +218,7 @@ auto DualShock::bus(u8 data) -> u8 {
+ 
+   case State::IDLower: {
+     command = input;
++    if(refPadHook) refPadHook(peripheral.io.slotNumber, input);
+ 
+     if(configMode) output = 0xf3;
+     else output = analogMode ? 0x73 : 0x41;
+@@ -276,6 +277,12 @@ auto DualShock::bus(u8 data) -> u8 {
    return output;
  }
  
@@ -180,7 +342,7 @@ index 45e4432..0166bd4 100644
  auto DualShock::readPad() -> std::vector<u8> {
    std::vector<u8> result;
    n8 output;
-@@ -358,8 +364,8 @@ auto DualShock::readPad() -> std::vector<u8> {
+@@ -358,8 +365,8 @@ auto DualShock::readPad() -> std::vector<u8> {
    arx = axis->counteractPrecisionError(arx);
    ary = axis->counteractPrecisionError(ary);
  
@@ -191,7 +353,7 @@ index 45e4432..0166bd4 100644
  
    platform->input(lx);
    platform->input(ly);
-@@ -388,8 +394,8 @@ auto DualShock::readPad() -> std::vector<u8> {
+@@ -388,8 +395,8 @@ auto DualShock::readPad() -> std::vector<u8> {
    alx = axis->counteractPrecisionError(alx);
    aly = axis->counteractPrecisionError(aly);
  
@@ -202,6 +364,19 @@ index 45e4432..0166bd4 100644
  
    return result;
  }
+diff --git a/ares/ps1/peripheral/peripheral.cpp b/ares/ps1/peripheral/peripheral.cpp
+index 3ca0d76..325fb7b 100644
+--- a/ares/ps1/peripheral/peripheral.cpp
++++ b/ares/ps1/peripheral/peripheral.cpp
+@@ -2,6 +2,8 @@
+ 
+ namespace ares::PlayStation {
+ 
++extern void (*refPadHook)(u32 port, u8 command);
++
+ Peripheral peripheral;
+ #include "io.cpp"
+ #include "serialization.cpp"
 diff --git a/ares/ps1/spu/spu.cpp b/ares/ps1/spu/spu.cpp
 index 8475be2..967b724 100644
 --- a/ares/ps1/spu/spu.cpp

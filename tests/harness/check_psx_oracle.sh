@@ -32,7 +32,8 @@
 # sidecar must carry that reference's id, a reference the table marks `never`
 # is not captured again, and a golden scripts/capture_golden.sh made must
 # match its manifest (tools/reference/golden_manifest.py). REFERENCE_CLOCK=1
-# in a recipe makes its row the clock row (OPENPETE_ORACLE_CLOCK below).
+# in a recipe makes its row the clock row (OPENPETE_ORACLE_CLOCK below), and
+# LOAD_WINDOWS=1 beside it lets a region differ inside the golden's load windows.
 # --recipe PATH sources another recipe of the game in place of its
 # oracle.conf (games/spyro-3/oracle-card.conf: the card-present golden),
 # and the missing-golden capture uses the same recipe. A recipe that sets
@@ -269,7 +270,7 @@ CONF="${RECIPE:-games/$GAME/oracle.conf}"
 [[ -f "$CONF" ]] || wrong "no recipe: $CONF"
 CAPTURE_RECIPE=()
 [[ -n "$RECIPE" ]] && CAPTURE_RECIPE=(--recipe "$RECIPE")
-GOLDEN=""; REPLAY=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; REFERENCE=earlier; REFERENCE_CLOCK=0
+GOLDEN=""; REPLAY=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; REFERENCE=earlier; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
 declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
@@ -283,6 +284,8 @@ RESTORE="restore its own files from a copy and delete none: reference '$REFERENC
 [[ "$REF_CAPTURE" != yes ]] || RESTORE="restore its own files, or delete the golden with its sidecars, and the next run captures it again"
 if [[ "$REFERENCE_CLOCK" != 0 ]]; then
     export OPENPETE_ORACLE_CLOCK=1
+elif [[ "$LOAD_WINDOWS" != 0 ]]; then
+    wrong "$CONF sets LOAD_WINDOWS without REFERENCE_CLOCK: the windows are those of the replayed reads"
 fi
 BIN="${OPENPETE_BIN:-build/linux-release/openpete}"
 # Spyro 3: arm the store watch over the code ranges the anti-piracy scans
@@ -393,10 +396,9 @@ if [[ "$CLOCK" != "0" ]]; then
         fi
     done
     export OPENPETE_PSXTRACE_CLOCK_REPLAY=1
-    # A golden whose recipe asks for the clock row is held to its own reads:
-    # a region may differ only while a recorded load runs, and no stored
-    # count applies (core/diag/psxtrace_loads.c).
-    if [[ "$REFERENCE_CLOCK" != 0 ]]; then export OPENPETE_PSXTRACE_LOAD_WINDOWS=1; fi
+    # With load windows a region may differ, but only while a recorded load
+    # runs (core/diag/psxtrace_loads.c).
+    if [[ "$LOAD_WINDOWS" != 0 ]]; then export OPENPETE_PSXTRACE_LOAD_WINDOWS=1; fi
     echo "[psx-oracle] clock replay: $TRACE.vblpos $TRACE.spuq $TRACE.spureg"
 fi
 
@@ -408,7 +410,7 @@ EXTRA=()
 # reference's schedule and diverges in a way that reads as an engine defect.
 declare -A _SC_OF=([--cd-read-pc]=loads [--vsync-pc]=vsync [--srand-pc]=srand [--watch-word]=watch
     [--cd-irq]=cdirq [--pad-cmds]=padcmd [--cdsync-pc]=cdsync [--sio0-word]=sio0
-    [--card-active]=card [--rcnt2-pc]=rcnt2 [--vblpos]=vblpos [--spuq]=spuq [--spureg]=spureg)
+    [--card-active]=card [--event-table]=evcb [--rcnt2-pc]=rcnt2 [--vblpos]=vblpos [--spuq]=spuq [--spureg]=spureg)
 _missing=()
 for _a in "${CAPTURE_ARGS[@]}"; do
     _sc="${_SC_OF[$_a]:-}"

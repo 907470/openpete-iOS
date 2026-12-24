@@ -11,7 +11,7 @@
 #           those every row has (EVERY_SET)
 stock	spyro-1		asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed complaints once	--headless ... 200000
 clock	spyro-1	OPENPETE_ORACLE_CLOCK=1	asked golden module entry exit records verifier gte tolerated clock replay schedule regions music antipiracy native-feed complaints once	--headless ... 200000 OPENPETE_ORACLE_CLOCK=1 OPENPETE_PSXTRACE_CLOCK_REPLAY=1
-windows	spyro-1	REFERENCE_CLOCK=1	asked golden module entry exit records verifier gte tolerated clock replay load-windows schedule regions music antipiracy native-feed complaints once	--headless ... 200000 OPENPETE_ORACLE_CLOCK=1 OPENPETE_PSXTRACE_CLOCK_REPLAY=1 OPENPETE_PSXTRACE_LOAD_WINDOWS=1
+windows	spyro-1	REFERENCE_CLOCK=1 LOAD_WINDOWS=1	asked golden module entry exit records verifier gte tolerated clock replay load-windows schedule regions music antipiracy native-feed complaints once	--headless ... 200000 OPENPETE_ORACLE_CLOCK=1 OPENPETE_PSXTRACE_CLOCK_REPLAY=1 OPENPETE_PSXTRACE_LOAD_WINDOWS=1
 short	spyro-1	--truncate 9	asked golden module entry exit records verifier gte tolerated replay music antipiracy native-feed complaints once	--headless ... 9
 psycross	spyro-1	-- --renderer psycross	asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy complaints once	--headless ... 200000 --renderer psycross
 windowed	spyro-1	OPENPETE_ORACLE_WINDOWED=1 OPENPETE_SUBTICK_RAM_GUARD=1	asked golden module entry exit records verifier gte tolerated replay schedule regions music antipiracy native-feed windowed ram-guard complaints once	--renderer vk --window 640x480 ... 200000 OPENPETE_ORACLE_WINDOWED=1 OPENPETE_SUBTICK_RAM_GUARD=1

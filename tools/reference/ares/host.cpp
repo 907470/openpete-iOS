@@ -23,6 +23,12 @@ extern u64   refCycles;
 extern void (*refVblankHook)();
 extern void (*refGTEHook)(u32 instruction, bool after);
 extern void (*refGTEWriteHook)(bool control, u32 reg, u32 data);
+extern u32   refStoreWord;
+extern void (*refStoreHook)();
+extern void (*refDriveCommandHook)(u32 pc, u8 command, const u8* parameters, u32 count);
+extern void (*refDriveInterruptHook)(u32 kind, const u8* response, u32 count);
+extern void (*refDriveReadHook)(u32 pc, u32 offset, u8 value);
+extern void (*refPadHook)(u32 port, u8 command);
 auto load(Node::System& node, string name) -> bool;
 auto option(string name, string value) -> bool;
 }
@@ -120,8 +126,24 @@ static void onGte(u32 instruction, bool after) {
     if (after) s_recorder->gteCommand(instruction, before, view);
 }
 
-/** @brief Set the core's hooks to drive the recorder. */
-static void connectHooks() {
+/** @brief Set the device hooks the recipe asks for.
+ * @param c The recording options. */
+static void connectDevices(const oracle::Config& c) {
+    if (c.handlerWord) {
+        core::refStoreHook = [] { s_recorder->storedWord(); };
+        core::refStoreWord = c.handlerWord;
+    }
+    if (c.padCommands) core::refPadHook = [](u32 port, u8 command) { s_recorder->padCommand(port, command); };
+    if (!c.driveEvents) return;
+    core::refDriveCommandHook = [](u32 pc, u8 command, const u8* bytes, u32 count) { s_recorder->driveCommand(pc, command, bytes, count); };
+    core::refDriveInterruptHook = [](u32 kind, const u8* bytes, u32 count) { s_recorder->driveInterrupt(kind, bytes, count); };
+    if (c.driveReadsFrom) core::refDriveReadHook = [](u32 pc, u32 offset, u8 value) { s_recorder->driveRead(pc, offset, value); };
+}
+
+/** @brief Set the core's hooks to drive the recorder.
+ * @param c The recording options. */
+static void connectHooks(const oracle::Config& c) {
+    connectDevices(c);
     core::refPCHook = onExec;
     core::refVblankHook = [] { s_recorder->vblank(core::refCycles); };
     core::refGTEHook = onGte;
@@ -188,6 +210,9 @@ static Options parse(int argc, char** argv) {
         if (name == "--vsync-pc") return &c.vsync;
         if (name == "--cd-read-pc") return &c.cdRead;
         if (name == "--srand-pc") return &c.srand;
+        if (name == "--cd-read-cb-slot") return &c.cdReadCallback;
+        if (name == "--cdsync-pc") return &c.cdSync;
+        if (name == "--sio0-word") return &c.handlerWord;
         return nullptr;
     };
     const auto textOption = [&](const std::string& name) -> std::string* {
@@ -199,10 +224,19 @@ static Options parse(int argc, char** argv) {
         if (name == "--self-entries") return &c.selfEntries;
         return nullptr;
     };
+    bool noCard = false; /* no card is ever in a slot, which a recipe may say */
+    const auto flagOption = [&](const std::string& name) -> bool* {
+        if (name == "--vblpos") return &c.vblankPositions;
+        if (name == "--cd-irq") return &c.driveEvents;
+        if (name == "--pad-cmds") return &c.padCommands;
+        if (name == "--event-table") return &c.eventTable;
+        if (name == "--no-card") return &noCard;
+        return nullptr;
+    };
     for (int i = 1; i < argc; i++) {
         const std::string name = argv[i];
-        if (name == "--vblpos") {
-            c.vblankPositions = true;
+        if (bool* flag = flagOption(name)) {
+            *flag = true;
             continue;
         }
         if (++i == argc) throw std::runtime_error(name + " needs a value");
@@ -211,6 +245,8 @@ static Options parse(int argc, char** argv) {
         else if (std::string* text = textOption(name)) *text = value;
         else if (name == "--records") c.records = static_cast<uint32_t>(std::stoul(value));
         else if (name == "--vblank-limit") o.vblankLimit = static_cast<uint32_t>(std::stoul(value));
+        else if (name == "--cd-read-pc-min") c.driveReadsFrom = static_cast<uint32_t>(std::stoul(value, nullptr, 0));
+        else if (name == "--vsync-cb-pc") c.vsyncCallbacks.push_back({oracle::ramOffset(static_cast<uint32_t>(std::stoul(value, nullptr, 0))), ""});
         else if (name == "--spuq") c.spuCalls.push_back(place(value));
         else if (name == "--spureg") c.spuRegisters.push_back(place(value));
         else if (name == "--vsync-query-skip") {
@@ -272,7 +308,7 @@ int main(int argc, char** argv) {
         static oracle::Recorder recorder(o.record, core::cpu.ram.data,
                                          [](uint32_t offset) { core::refPCBits[offset >> 5] |= 1 << (offset >> 2 & 7); });
         s_recorder = &recorder;
-        connectHooks();
+        connectHooks(o.record);
         uint32_t vblanks = 0;
         for (; vblanks < o.vblankLimit && !recorder.done(); vblanks++) root->run();
         recorder.finish();
