@@ -1459,6 +1459,20 @@ add_test(NAME mod_object_test COMMAND mod_object_test $<TARGET_FILE:mod_object_p
                                       ${CMAKE_CURRENT_BINARY_DIR}/mod_object_scratch)
 set_tests_properties(mod_object_test PROPERTIES LABELS "mods")
 
+# mod_deps_test - the files a mod's sources include (core/mods/mod_deps.c):
+# the make rules GCC and clang print, Windows paths included, become the list
+# the loader keeps, and the build key moves with the content and the presence of
+# each listed file.
+add_executable(mod_deps_test
+    mod_deps_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_deps.c
+    ${CMAKE_SOURCE_DIR}/core/host/sha256.c)
+target_include_directories(mod_deps_test PRIVATE ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_deps_test PROPERTIES C_STANDARD 11)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_deps_scratch)
+add_test(NAME mod_deps_test COMMAND mod_deps_test ${CMAKE_CURRENT_BINARY_DIR}/mod_deps_scratch)
+set_tests_properties(mod_deps_test PROPERTIES LABELS "mods")
+
 # tracer_snapshot_test - the Spyro 1 tracer set copy clamps the guest set
 # count to the game's four-entry tables (fake bus, no game link).
 add_executable(tracer_snapshot_test

@@ -1,0 +1,72 @@
+/* core/mods/mod_deps.h - the files a mod's compile reads besides its sources.
+ *
+ * The build key of a mod's object covers the SDK, the compile line and each
+ * src/<name>.c by content. What those sources include from the mod (a header, a
+ * table in an .inc, a source of a subdirectory, a header of another mod) is
+ * known to the compiler alone, so the loader asks it: before a compile it
+ * runs the compile line with OPENPETE_MOD_DEPS_ARGS, which preprocesses
+ * every source and prints one make rule for each on stdout. GCC and clang both do;
+ * neither can give the list as a by-product of a compile that takes many
+ * sources, since each source overwrites the dependency file of the one before.
+ *
+ * openpete_mod_deps_parse turns the rules into a list, one name per line,
+ * which the loader keeps beside the object as `<id>.deps`:
+ *
+ *   files <n>
+ *   <mod>/src/ladder.h
+ *
+ * `<mod>` stands for the mod's directory, so the list holds after a move; a
+ * file outside it keeps the compiler's spelling. The files of the SDK are
+ * left out, since the build key hashes the SDK, and so are the sources.
+ * A name need not exist: for each SDK header, and for each header the scan did
+ * not find, the list names that file in src/ and in the directory of every
+ * listed file, where a quoted include would find it first. The build key
+ * records whether each name opens.
+ *
+ * openpete_mod_deps_hash folds the list and the content behind it into a build
+ * key. The list is a function of the content it names and of the sources:
+ * while no byte of either changes, a new scan would give the same list.
+ * Not seen: a header asked for by __has_include alone, one below a header that
+ * marks itself `#pragma GCC system_header`, and a file read by `.incbin`.
+ * Engine-internal (mod_loader.c). */
+#ifndef OPENPETE_MOD_DEPS_H
+#define OPENPETE_MOD_DEPS_H
+
+#include "../host/sha256.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** The target name the scan's rules carry; tells them from diagnostics in the same output. */
+#define OPENPETE_MOD_DEPS_TARGET "op_dep"
+
+/** The arguments of a scan: rules for every file outside the system directories, missing ones included. */
+#define OPENPETE_MOD_DEPS_ARGS "-MM", "-MG", "-MT", OPENPETE_MOD_DEPS_TARGET
+
+/** @brief Turn a scan's output into the text of a dependency list.
+ *
+ * Lines that belong to no rule (the compiler's warnings and errors) are
+ * skipped. A name is listed once, with forward slashes.
+ * @param text The scan's output, NUL-terminated.
+ * @param mod_dir The mod's directory, as the compile line spells it.
+ * @param sdk_dir The SDK directory, as the compile line spells it.
+ * @param rules Receives the number of rules, one for every source that was scanned.
+ * @return The list's text, for the caller to free, or NULL when out of memory. */
+char* openpete_mod_deps_parse(const char* text, const char* mod_dir, const char* sdk_dir, int* rules);
+
+/** @brief Fold a dependency list and the files it names into a build key.
+ *
+ * Each name goes in with whether it opens and, when it does, the digest of
+ * its content.
+ * @param deps_path The list's file.
+ * @param mod_dir The mod's directory, put for `<mod>`.
+ * @param hc The key's state; untouched when the return value is negative.
+ * @return The number of names, or -1 when the file is missing or is no whole list. */
+int openpete_mod_deps_hash(const char* deps_path, const char* mod_dir, openpete_sha256_ctx* hc);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OPENPETE_MOD_DEPS_H */

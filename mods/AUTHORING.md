@@ -47,7 +47,7 @@ the exe if that dir exists and is writable, or `portable = true` in
 | `shaders/*.vert,*.frag` | GLSL, compiled on load; the hot-reload watch dir |
 | `assets/{textures,music,sfx,wad,levels}/` | Overlay roots, matched by filename |
 | `data/` | Per-mod persistent dir, created on first `api->data_dir()` |
-| `.build/` | Engine compile cache: `<game>/` holds `<id>.so|.dll`, `compile.log`, the `.hash` stamp and the `.fail` stamp per game; `shaders/<name>.log`. Not shipped |
+| `.build/` | Engine compile cache: `<game>/` holds `<id>.so|.dll`, `compile.log`, the `.hash` stamp, the `.fail` stamp and the `.deps` list per game; `shaders/<name>.log`. Not shipped |
 
 `<id>.zip` with `mod.toml` at root (or under one wrapping folder) loads
 identically; unpacked to `mods/.unpacked/<id>/`, re-unpacked only when the
@@ -71,7 +71,12 @@ Compiler: Windows archive and Linux AppImage bundle one; Linux tar uses
 compiler tree `toolchain`, SDK `sdk`, mod dir `mods/<id>`) so the object
 holds no machine path; Windows adds `-Wl,--export-all-symbols`, so
 a `dllexport` in a source does not drop the unmarked entry point and
-descriptors from the DLL. `sdk/games/<game>/` holds the game's
+descriptors from the DLL. The build key covers `src/*.c`, the SDK, the
+compiler, the flags and every file the sources include from outside the SDK
+and the system (headers, `.inc` tables, another mod's header), by content:
+`.build/<game>/<id>.deps` lists them, as the compiler reports them. An edit
+to a header alone recompiles; a touch does not. Not seen: a file only
+`__has_include` or `.incbin` names. `sdk/games/<game>/` holds the game's
 symbols, wrappers, structs and `openpete_game.h` (`OPENPETE_GAME_ID`,
 `OPENPETE_GAME_SPYRO1/2/3` as 1 or 0). Compile failure disables the mod,
 writes `.build/<game>/compile.log` and the `.fail` stamp (the build key
@@ -274,7 +279,7 @@ hangs it regardless of the native renderer.
 after a Mods-panel flip. Disabling freezes registrations but never rewinds
 guest state: restore stock bytes on `on = 0`. `OPENPETE_MOD_HOT_RELOAD=1`:
 `config.toml` / `shaders/` / `src/` edits reload the mod (source edits
-recompile; others re-enter against the cached object). A broken reload
+recompile, those of an included file too; others re-enter against the cached object). A broken reload
 keeps the running instance.
 
 ### Threads and shutdown

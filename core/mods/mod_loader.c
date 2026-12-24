@@ -15,8 +15,9 @@
 // game-neutral openpete_mod_api.h, psx_runtime.h, ...), staged there by
 // the build, into mods/<id>/.build/<game-id>/<id>.so, rebuilt when the
 // CONTENT-HASH build key (api version + compiler identity + game id +
-// compile flags + SDK files + sources) differs from the stamped one - mtime churn never
-// forces a rebuild. An object records the game it was built for
+// compile flags + SDK files + sources + the files the sources include,
+// which the compiler lists: mod_deps.h) differs from the stamped one -
+// mtime churn never forces a rebuild. An object records the game it was built for
 // (openpete_mod_game); the loader refuses one that does not fit the
 // running game (mod_check_game). Mods may also ship as <id>.zip
 // (unpacked to .unpacked/<id>/, content-stamped; "folder or zip,
@@ -49,6 +50,8 @@
 #include "mod_link_prefetch.h"  /* the link-cache prefetch started at load */
 #include "mod_shader_stamp.h"  /* openpete_mod_shader_list_dir_sorted */
 #include "mod_object.h"        /* MOD_DL_EXT, the object stamp and placement */
+#include "mod_deps.h"          /* what a mod's sources include */
+#include "mod_glsl.h"          /* openpete_mod_glsl_read_file */
 #include "openpete_osd.h"
 #include "../host/texture_pack.h"   /* texpack_fog_shift */
 #include "openpete_input_log.h"
@@ -1938,14 +1941,14 @@ static int mod_enter_deferred(struct openpete_mod* mod);
 
 static int build_mod(struct openpete_mod* mod, const char* sdk_dir,
                      char* so_path, size_t so_path_len);
-static int mod_compute_key(const char* mod_dir, const char* sdk_dir,
-                           char key_out[65]);
+static int mod_compute_key(const char* mod_dir, const char* id,
+                           const char* sdk_dir, char key_out[65]);
 static void sdk_prefix_recheck(const char* sdk_dir);
 static int mods_sdk_present(const char* sdk_dir);
 static void mods_sdk_missing_notice(const char* sdk_dir);
 static int config_compute_key(const char* mod_dir, char key_out[65]);
 static int mod_compile(const char* mod_dir, const char* id,
-                       const char* sdk_dir, const char* key,
+                       const char* sdk_dir, char key[65],
                        const char* out_path, int stamp);
 typedef int (*mod_entry_fn)(const openpete_mod_api_t*, openpete_mod_t*);
 static const openpete_mod_api_t s_api;
@@ -2040,7 +2043,7 @@ static void mod_hot_reload(struct openpete_mod* mod) {
     char key[65];
     atomic_store(&mod->reload_deferred, 0); /* the request is served from here */
     int need_compile = mod->build_key[0] != '\0' &&
-                       mod_compute_key(mod->dir, s_sdk_dir, key) == 0 &&
+                       mod_compute_key(mod->dir, mod->id, s_sdk_dir, key) == 0 &&
                        strcmp(key, mod->build_key) != 0;
     OPL_INFO_F("mods", "hot reload: %s (%s)", mod->id,
                need_compile ? "source change" : "config or shader change");
@@ -2073,12 +2076,13 @@ static void mod_hot_reload(struct openpete_mod* mod) {
          * straight to the unique .hotN name and skip the stamp - the
          * base DLL goes stale, so the next boot recompiles it once and
          * re-stamps. */
-        if (mod_compile(mod->dir, mod->id, s_sdk_dir, key, hot_path, 0) != 0) {
+        const int rc = mod_compile(mod->dir, mod->id, s_sdk_dir, key, hot_path, 0);
+        snprintf(mod->build_key, sizeof mod->build_key, "%s", key);
+        if (rc != 0) {
             OPL_ERROR_F("mods", "%s: reload compile failed - keeping the "
                         "running object", mod->id);
             return;
         }
-        snprintf(mod->build_key, sizeof mod->build_key, "%s", key);
         src_obj = hot_path;
         obj_kind = MOD_OBJ_GAME;
 #else
@@ -2248,7 +2252,7 @@ static void hot_reload_poll(void) {
          * too - a config-only edit reloads against the cached object, so
          * entry re-reads the fresh values. */
         char key[65], ckey[65], skey[65];
-        if (mod_compute_key(mod->dir, s_sdk_dir, key) != 0)
+        if (mod_compute_key(mod->dir, mod->id, s_sdk_dir, key) != 0)
             continue;
         (void)config_compute_key(mod->dir, ckey);
         (void)openpete_mods_shader_watch_key(mod->dir, skey);
@@ -5107,7 +5111,7 @@ static const char* src_path(const mod_fvec* v, int i) {
 
 /* CONTENT-HASH build key: api version + compiler identity + game id +
  * compile flags + SDK file bytes (each from the directory it resolves in) + sorted source
- * bytes. mtime churn (git checkout, cp, zip
+ * bytes + the files of the dependency list (mod_deps.h). mtime churn (git checkout, cp, zip
  * re-extract) never changes it; an SDK regen, api bump, toolchain swap,
  * or real source edit always does. Returns 0 with key_out filled, -1 if
  * the mod has no compilable sources. */
@@ -5282,32 +5286,77 @@ static const openpete_sha256_ctx* sdk_prefix(const char* sdk_dir) {
     return &s_sdk_prefix;
 }
 
-/** @brief Hash a mod's sources and the SDK headers into the hex build key of its compiled object.
+/* Stamp suffixes: MOD_STAMP_OK holds the build key and the size of the
+ * cached object (mod_object.h), MOD_STAMP_FAIL the build key whose compile
+ * the compiler rejected. MOD_DEPS_LIST names the files the sources read
+ * (mod_deps.h) when they were last given to the compiler. */
+#define MOD_STAMP_OK   ".hash"
+#define MOD_STAMP_FAIL ".fail"
+#define MOD_DEPS_LIST  ".deps"
+/* A mod directory, the game id, the mod id and a suffix. */
+#define MOD_STAMP_PATH_MAX (MOD_PATH_MAX + 128)
+
+/** @brief Format the path of a mod's build-key stamp or dependency list, <mod_dir>/.build/<game-id>/<id> plus @p suffix.
  *
- * The key covers every source file listed by mod_list_srcs plus the SDK
- * prefix hash of sdk_dir, so a source or SDK header change alters it and
+ * @param suffix MOD_STAMP_OK, MOD_STAMP_FAIL or MOD_DEPS_LIST.
+ * @param out Output buffer; the path is truncated to @p cap.
+ * @param cap Size of @p out. */
+static void mod_stamp_path(const char* mod_dir, const char* id,
+                           const char* suffix, char* out, size_t cap) {
+    snprintf(out, cap, "%s/.build/%s/%s%s", mod_dir, mods_build_game(), id,
+             suffix);
+}
+
+/** @brief Start a mod's build key: the SDK prefix, then the bytes of every source.
+ *
+ * An unreadable source is skipped by the hash.
+ * @param srcs The sources, from mod_list_srcs.
+ * @param sdk_dir SDK directory whose headers enter the prefix hash.
+ * @param hc Receives the state. */
+static void mod_key_begin(const mod_fvec* srcs, const char* sdk_dir, openpete_sha256_ctx* hc) {
+    *hc = *sdk_prefix(sdk_dir);
+    for (size_t i = 0; i < mod_fvec_count(srcs); i++)
+        (void)hash_file(hc, src_path(srcs, (int)i));
+}
+
+/** @brief Finish a mod's build key with the files its dependency list names.
+ *
+ * Without a list the key covers the SDK and the sources alone.
+ * @param hc mod_key_begin's state; spent by the call.
+ * @param key_out Receives 64 hex digits and a NUL. */
+static void mod_key_end(openpete_sha256_ctx* hc, const char* mod_dir, const char* id, char key_out[65]) {
+    char deps_path[MOD_STAMP_PATH_MAX];
+    mod_stamp_path(mod_dir, id, MOD_DEPS_LIST, deps_path, sizeof deps_path);
+    (void)openpete_mod_deps_hash(deps_path, mod_dir, hc);
+    uint8_t digest[32];
+    openpete_sha256_final(hc, digest);
+    openpete_sha256_hex(digest, key_out);
+}
+
+/** @brief Hash a mod's compile inputs into the hex build key of its compiled object.
+ *
+ * The key covers the SDK prefix hash of sdk_dir, every source file listed by
+ * mod_list_srcs and every file of the dependency list the last compile left
+ * (mod_deps.h), so a change to any of them alters it and
  * a config-only change does not. The result is compared with the stamp
- * beside the cached object to decide whether to recompile. An unreadable
- * source is skipped by the hash.
+ * beside the cached object to decide whether to recompile.
  * @param mod_dir Mod directory holding src/.
+ * @param id The mod id, which names the dependency list.
  * @param sdk_dir SDK directory whose headers enter the prefix hash.
  * @param key_out Receives 64 hex digits and a NUL; untouched on failure.
  * @return 0, or -1 when the mod has no source files. */
-static int mod_compute_key(const char* mod_dir, const char* sdk_dir,
-                           char key_out[65]) {
+static int mod_compute_key(const char* mod_dir, const char* id,
+                           const char* sdk_dir, char key_out[65]) {
     mod_fvec srcs;
     memset(&srcs, 0, sizeof srcs);
-    int n_srcs = mod_list_srcs(mod_dir, &srcs);
-    if (n_srcs <= 0) { mod_fvec_free(&srcs); return -1; }
-
-    openpete_sha256_ctx hc = *sdk_prefix(sdk_dir);
-    for (int i = 0; i < n_srcs; i++)
-        (void)hash_file(&hc, src_path(&srcs, i));
+    const int n_srcs = mod_list_srcs(mod_dir, &srcs);
+    if (n_srcs > 0) {
+        openpete_sha256_ctx hc;
+        mod_key_begin(&srcs, sdk_dir, &hc);
+        mod_key_end(&hc, mod_dir, id, key_out);
+    }
     mod_fvec_free(&srcs);
-    uint8_t digest[32];
-    openpete_sha256_final(&hc, digest);
-    openpete_sha256_hex(digest, key_out);
-    return 0;
+    return n_srcs > 0 ? 0 : -1;
 }
 
 /** @brief Hash a mod's config.toml into a hex key for the hot-reload watch.
@@ -5331,25 +5380,6 @@ static int config_compute_key(const char* mod_dir, char key_out[65]) {
     return 0;
 }
 
-/* Stamp suffixes: MOD_STAMP_OK holds the build key and the size of the
- * cached object (mod_object.h), MOD_STAMP_FAIL the build key whose compile
- * the compiler rejected. */
-#define MOD_STAMP_OK   ".hash"
-#define MOD_STAMP_FAIL ".fail"
-/* A mod directory, the game id, the mod id and a suffix. */
-#define MOD_STAMP_PATH_MAX (MOD_PATH_MAX + 128)
-
-/** @brief Format the path of a mod's build-key stamp, <mod_dir>/.build/<game-id>/<id> plus @p suffix.
- *
- * @param suffix MOD_STAMP_OK or MOD_STAMP_FAIL.
- * @param out Output buffer; the path is truncated to @p cap.
- * @param cap Size of @p out. */
-static void mod_stamp_path(const char* mod_dir, const char* id,
-                           const char* suffix, char* out, size_t cap) {
-    snprintf(out, cap, "%s/.build/%s/%s%s", mod_dir, mods_build_game(), id,
-             suffix);
-}
-
 /** @brief Read a mod's stamp file.
  *
  * @param suffix MOD_STAMP_OK or MOD_STAMP_FAIL.
@@ -5363,21 +5393,27 @@ static void mod_read_stamp(const char* mod_dir, const char* id,
 
 /** @brief Classify a mod's cached object for the running game against a build key.
  *
+ * An object with no dependency list beside it is not current: its key says
+ * nothing about the headers it was built from.
  * @return openpete_mod_object_state of `.build/<game-id>/<id>` plus the
  *         platform object extension and `.build/<game-id>/<id>.hash`;
+ *         MOD_OBJECT_UNPROVEN for a current object without a list, and
  *         MOD_OBJECT_STALE when the object's path does not fit. */
 static openpete_mod_object_state_t mod_key_state(const char* mod_dir, const char* id,
                                                  const char* key) {
-    char so_path[MOD_PATH_MAX], stamp_path[MOD_STAMP_PATH_MAX];
+    char so_path[MOD_PATH_MAX], stamp_path[MOD_STAMP_PATH_MAX], deps_path[MOD_STAMP_PATH_MAX];
     if (mod_obj_path(mod_dir, id, so_path, sizeof so_path) != 0) return MOD_OBJECT_STALE;
     mod_stamp_path(mod_dir, id, MOD_STAMP_OK, stamp_path, sizeof stamp_path);
-    return openpete_mod_object_state(id, so_path, stamp_path, key);
+    mod_stamp_path(mod_dir, id, MOD_DEPS_LIST, deps_path, sizeof deps_path);
+    const openpete_mod_object_state_t state = openpete_mod_object_state(id, so_path, stamp_path, key);
+    if (state == MOD_OBJECT_CURRENT && file_mtime(deps_path) == (time_t)-1) return MOD_OBJECT_UNPROVEN;
+    return state;
 }
 
 /** @brief Test whether the compiler already rejected a mod's sources under a build key.
  *
- * The key covers the sources, the SDK, the compile flags and the
- * compiler's identity, so an unchanged failing mod is not recompiled on
+ * The key covers the sources, the files they include, the SDK, the compile
+ * flags and the compiler's identity, so an unchanged failing mod is not recompiled on
  * every boot and any edit to those inputs compiles again. Inputs outside
  * the key (system headers and libraries) do not clear it; --compile-mods
  * recompiles regardless.
@@ -5440,40 +5476,150 @@ static int write_sources_rsp(const char* rsp_path, const mod_fvec* srcs,
     return ok ? 0 : -1;
 }
 
+/** @brief The part of a compiler command line that a compile and a dependency scan share.
+ *
+ * argv points into the other members, so the value is not copied. */
+typedef struct {
+    char cc[MOD_PATH_MAX];
+    char inc_game[MOD_PATH_MAX + 48], inc[MOD_PATH_MAX + 4], rsp_arg[MOD_PATH_MAX + 20];
+    char map_mod[2 * MOD_PATH_MAX + 64], map_sdk[MOD_PATH_MAX + 32];
+    char map_tc[MOD_PATH_MAX + 40], map_cwd[MOD_PATH_MAX + 32];
+    /* The shared part, then the caller's arguments and a NULL. */
+    const char* argv[MOD_CC_FLAG_COUNT + MOD_CC_MAP_COUNT + MOD_CC_SYSROOT_FLAG_COUNT + 14];
+    size_t argc;
+} mod_cc_line;
+
+/** @brief Build the arguments a mod's sources are read under, from the compiler to the include paths.
+ *
+ * `-I <sdk>/games/<game-id>` comes before `-I <sdk>` and `-Wundef` is on, so
+ * the running game's generated headers and openpete_game.h shadow any root
+ * copy and a misspelled game macro warns; on Windows
+ * `-Wl,--export-all-symbols` keeps every global the loader resolves
+ * exported when a source marks one `dllexport`; elsewhere `-D_GNU_SOURCE`
+ * makes glibc's headers declare its extensions (`RTLD_DEFAULT`, `dladdr`)
+ * to the mod's sources. The fixed flags come from mod_cc_flags, which the
+ * build key hashes; the path remaps of mod_cc_map_templates follow them. A
+ * compiler with a sysroot beside it (mods_cc_sysroot, the bundled Linux
+ * clang) adds mod_cc_sysroot_flags and `-isystem <sysroot>/include`, so the
+ * build reads nothing from the host.
+ * @param l Receives the line; cc is already set.
+ * @param rsp_path The response file listing the sources; rsp_arg receives its argument. */
+static void mod_cc_line_init(mod_cc_line* l, const char* mod_dir, const char* id,
+                             const char* sdk_dir, const char* rsp_path) {
+    snprintf(l->inc_game, sizeof l->inc_game, "-I%s/games/%s", sdk_dir, mods_build_game());
+    snprintf(l->inc, sizeof l->inc, "-I%s", sdk_dir);
+    snprintf(l->rsp_arg, sizeof l->rsp_arg, "@%s", rsp_path);
+    /* mod_cc_map_templates, filled in. The toolchain tree is the parent
+     * of the compiler's bin/ directory; a compiler named without a
+     * directory has none to map. */
+    char tree[MOD_PATH_MAX], cwd[MOD_PATH_MAX];
+    snprintf(l->map_mod, sizeof l->map_mod, "-ffile-prefix-map=%s=mods/%s", mod_dir, id);
+    snprintf(l->map_sdk, sizeof l->map_sdk, "-ffile-prefix-map=%s=sdk", sdk_dir);
+    snprintf(tree, sizeof tree, "%s", l->cc);
+    for (int up = 0; up < 2; up++) {
+        char* sl = strrchr(tree, '/');
+#ifdef _WIN32
+        char* bs = strrchr(tree, '\\');
+        if (bs && (!sl || bs > sl)) sl = bs;
+#endif
+        if (sl) *sl = '\0'; else tree[0] = '\0';
+    }
+    snprintf(l->map_tc, sizeof l->map_tc, "-ffile-prefix-map=%s=toolchain", tree);
+    if (!getcwd(cwd, sizeof cwd)) cwd[0] = '\0';
+    snprintf(l->map_cwd, sizeof l->map_cwd, "-ffile-prefix-map=%s=.", cwd);
+    l->argc = 0;
+    l->argv[l->argc++] = l->cc;
+    for (size_t i = 0; i < MOD_CC_FLAG_COUNT; i++)
+        l->argv[l->argc++] = mod_cc_flags[i];
+    if (cwd[0]) l->argv[l->argc++] = l->map_cwd;
+    if (tree[0]) l->argv[l->argc++] = l->map_tc;
+    l->argv[l->argc++] = l->map_sdk;
+    l->argv[l->argc++] = l->map_mod;
+    const mod_cc_sysroot_t* sys = mods_cc_sysroot();
+    if (sys->ok) {
+        for (size_t i = 0; i < MOD_CC_SYSROOT_FLAG_COUNT; i++)
+            l->argv[l->argc++] = mod_cc_sysroot_flags[i];
+        l->argv[l->argc++] = "-isystem";
+        l->argv[l->argc++] = sys->isystem;
+    }
+    l->argv[l->argc++] = l->inc_game;
+    l->argv[l->argc++] = l->inc;
+}
+
+/** @brief Run a command line, its shared part followed by some arguments.
+ *
+ * @param l The line; argc still counts the shared part after the call.
+ * @param args The arguments, up to a NULL.
+ * @param log_path Receives the compiler's output.
+ * @return openpete_host_spawn_argv_stoppable's result. */
+static int mod_cc_run(mod_cc_line* l, const char* const* args, const char* log_path) {
+    size_t n = l->argc;
+    while (*args) l->argv[n++] = *args++;
+    l->argv[n] = NULL;
+    return openpete_host_spawn_argv_stoppable(l->argv, log_path, NULL, 0);
+}
+
+/** @brief Ask the compiler what a mod's sources include and write the mod's dependency list.
+ *
+ * Preprocesses every source under the compile's own flags (mod_deps.h). A
+ * source with an error still gives its rule, so the list of a mod that does
+ * not compile is whole. A compiler that gives no rules leaves an empty
+ * list, under which the key covers the SDK and the sources alone, so the
+ * mod still compiles once and not at every start.
+ * @param l The shared command line.
+ * @param n_srcs The mod's source count.
+ * @return 1 when every source gave its rule, 0 when some did not or the list
+ *         could not be written, or OPENPETE_HOST_SPAWN_STOPPED. */
+static int mod_scan_deps(mod_cc_line* l, const char* mod_dir, const char* id,
+                         const char* sdk_dir, int n_srcs) {
+    char list_path[MOD_STAMP_PATH_MAX], out_path[MOD_STAMP_PATH_MAX];
+    mod_stamp_path(mod_dir, id, MOD_DEPS_LIST, list_path, sizeof list_path);
+    mod_stamp_path(mod_dir, id, ".scan", out_path, sizeof out_path);
+    const char* const args[] = { OPENPETE_MOD_DEPS_ARGS, l->rsp_arg, NULL };
+    const int rc = mod_cc_run(l, args, out_path);
+    if (rc == OPENPETE_HOST_SPAWN_STOPPED) {
+        remove(out_path);
+        return rc;
+    }
+    int rules = 0;
+    char* out = openpete_mod_glsl_read_file(out_path, NULL);
+    char* list = openpete_mod_deps_parse(out ? out : "", mod_dir, sdk_dir, &rules);
+    const int written = list && op_atomic_write_file(list_path, list, strlen(list)) == 0;
+    free(list);
+    free(out);
+    remove(out_path);
+    /* One rule more than the sources: the SDK's ABI descriptor. */
+    if (written && rules > n_srcs) return 1;
+    OPL_WARN_F("mods", "%s: the compiler listed the includes of %d of %d files; an edit to "
+               "a header it left out does not recompile the mod", id, rules, n_srcs + 1);
+    return 0;
+}
+
 /** @brief Compile a mod's src/ C files into out_path with the resolved compiler, its output in .build/<game-id>/compile.log.
  *
- * The compiler runs from an argument vector (openpete_host_spawn_argv),
- * the sources and the SDK's ABI descriptor from a response file, with
- * `-I <sdk>/games/<game-id>` before `-I <sdk>` and `-Wundef`, so the
- * running game's generated headers and openpete_game.h shadow any root
- * copy and a misspelled game macro warns; on Windows with
- * `-Wl,--export-all-symbols`, so every global the loader resolves stays
- * exported when a source marks one `dllexport`; elsewhere with
- * `-D_GNU_SOURCE`, so glibc's headers declare its extensions
- * (`RTLD_DEFAULT`, `dladdr`) to the mod's sources. The fixed flags come
- * from mod_cc_flags, which the build key hashes; the path remaps of
- * mod_cc_map_templates follow them. A compiler with a
- * sysroot beside it (mods_cc_sysroot, the bundled Linux clang) adds
- * mod_cc_sysroot_flags, `-isystem <sysroot>/include` and, after the
- * sources, the builtins archive, so the build reads nothing from the
- * host. Log lines carry the
+ * The command line is mod_cc_line_init's, the sources and the SDK's ABI
+ * descriptor in a response file, and, after them, the builtins archive of a
+ * compiler with a sysroot. mod_scan_deps lists what the sources include
+ * first, and the key under which the object is recorded covers that list.
+ * Log lines carry the
  * label `<id> [<game-id>]`. `stamp`
  * = 1 compiles beside the object (mod_built_path), puts the result in place
  * and records the build key, so an unchanged mod never
  * recompiles (0 = hot-reload .hotN objects on Windows, where the base DLL
  * is file-locked and must go stale until the next boot). A failed compile
  * leaves the existing object and its stamp, which names the sources that
- * object came from; with `stamp` = 1 and a
- * compiler exit status it records the key in the `.fail` stamp
- * (mod_key_failed), which a later success removes. The compiler runs
+ * object came from; with `stamp` = 1, a
+ * compiler exit status and a whole list it records the key in the `.fail`
+ * stamp (mod_key_failed), which a later success removes. The compiler runs
  * stoppable (openpete_host_spawn_argv_stoppable): a stop (the player quit
  * the launcher's progress view) kills it, removes the file it was writing,
  * and records no `.fail` stamp, so the next pick compiles the mod again.
+ * @param key Receives the build key of the inputs this call read.
  * @return 0 on success, -1 when there are no sources, no compiler, the
  *         response file cannot be written, the compile fails, or the
  *         object cannot be put in place. */
 static int mod_compile(const char* mod_dir, const char* id,
-                       const char* sdk_dir, const char* key,
+                       const char* sdk_dir, char key[65],
                        const char* out_path, int stamp) {
     mod_fvec srcs;
     memset(&srcs, 0, sizeof srcs);
@@ -5484,9 +5630,9 @@ static int mod_compile(const char* mod_dir, const char* id,
         return -1;
     }
 
-    char cc[MOD_PATH_MAX];
-    mods_resolve_cc(cc, sizeof cc);
-    if (!cc[0]) {
+    mod_cc_line line;
+    mods_resolve_cc(line.cc, sizeof line.cc);
+    if (!line.cc[0]) {
         OPL_ERROR_F("mods", "%s: no compiler - expected the bundled "
                     "toolchain at recomp/tools/ next to the exe, or set "
                     "OPENPETE_MOD_CC", id);
@@ -5518,65 +5664,27 @@ static int mod_compile(const char* mod_dir, const char* id,
         mod_fvec_free(&srcs);
         return -1;
     }
+    /* The sources are hashed before the scan reads them: one edited in
+     * between leaves a key no later start computes, and compiles again. */
+    openpete_sha256_ctx hc;
+    mod_key_begin(&srcs, sdk_dir, &hc);
     mod_fvec_free(&srcs);
 
     /* The compiler is started from an argument vector, never a shell: a
      * mods, SDK or output path holding a quote, a space, `%NAME%` or `$`
      * is one argument, taken literally. */
-    char inc_game[MOD_PATH_MAX + 48], inc[MOD_PATH_MAX + 4];
-    char rsp_arg[MOD_PATH_MAX + 20], log_path[MOD_PATH_MAX + 16];
-    snprintf(inc_game, sizeof inc_game, "-I%s/games/%s", sdk_dir, game);
-    snprintf(inc, sizeof inc, "-I%s", sdk_dir);
-    snprintf(rsp_arg, sizeof rsp_arg, "@%s", rsp_path);
+    char log_path[MOD_PATH_MAX + 16];
     snprintf(log_path, sizeof log_path, "%s/compile.log", build_dir);
-    const mod_cc_sysroot_t* sys = mods_cc_sysroot();
-    /* mod_cc_map_templates, filled in. The toolchain tree is the parent
-     * of the compiler's bin/ directory; a compiler named without a
-     * directory has none to map. */
-    char map_mod[2 * MOD_PATH_MAX + 64], map_sdk[MOD_PATH_MAX + 32];
-    char map_tc[MOD_PATH_MAX + 40], tree[MOD_PATH_MAX];
-    char map_cwd[MOD_PATH_MAX + 32], cwd[MOD_PATH_MAX];
-    snprintf(map_mod, sizeof map_mod, "-ffile-prefix-map=%s=mods/%s", mod_dir, id);
-    snprintf(map_sdk, sizeof map_sdk, "-ffile-prefix-map=%s=sdk", sdk_dir);
-    snprintf(tree, sizeof tree, "%s", cc);
-    for (int up = 0; up < 2; up++) {
-        char* sl = strrchr(tree, '/');
-#ifdef _WIN32
-        char* bs = strrchr(tree, '\\');
-        if (bs && (!sl || bs > sl)) sl = bs;
-#endif
-        if (sl) *sl = '\0'; else tree[0] = '\0';
-    }
-    snprintf(map_tc, sizeof map_tc, "-ffile-prefix-map=%s=toolchain", tree);
-    if (!getcwd(cwd, sizeof cwd)) cwd[0] = '\0';
-    snprintf(map_cwd, sizeof map_cwd, "-ffile-prefix-map=%s=.", cwd);
-    const char* argv[MOD_CC_FLAG_COUNT + MOD_CC_MAP_COUNT + MOD_CC_SYSROOT_FLAG_COUNT + 11];
-    size_t argc = 0;
-    argv[argc++] = cc;
-    for (size_t i = 0; i < MOD_CC_FLAG_COUNT; i++)
-        argv[argc++] = mod_cc_flags[i];
-    if (cwd[0]) argv[argc++] = map_cwd;
-    if (tree[0]) argv[argc++] = map_tc;
-    argv[argc++] = map_sdk;
-    argv[argc++] = map_mod;
-    if (sys->ok) {
-        for (size_t i = 0; i < MOD_CC_SYSROOT_FLAG_COUNT; i++)
-            argv[argc++] = mod_cc_sysroot_flags[i];
-        argv[argc++] = "-isystem";
-        argv[argc++] = sys->isystem;
-    }
-    argv[argc++] = inc_game;
-    argv[argc++] = inc;
-    argv[argc++] = "-o";
-    argv[argc++] = built;
-    argv[argc++] = rsp_arg;
-    /* After the sources, so the archive members they reference link. */
-    if (sys->ok) argv[argc++] = sys->builtins;
-    argv[argc] = NULL;
+    mod_cc_line_init(&line, mod_dir, id, sdk_dir, rsp_path);
 
     OPL_INFO_F("mods", "%s [%s]: compiling %d source file%s", id, game,
                n_srcs, n_srcs == 1 ? "" : "s");
-    int rc = openpete_host_spawn_argv_stoppable(argv, log_path, NULL, 0);
+    const int listed = mod_scan_deps(&line, mod_dir, id, sdk_dir, n_srcs);
+    mod_key_end(&hc, mod_dir, id, key);
+    const mod_cc_sysroot_t* sys = mods_cc_sysroot();
+    /* After the sources, so the archive members they reference link. */
+    const char* const args[] = { "-o", built, line.rsp_arg, sys->ok ? sys->builtins : NULL, NULL };
+    const int rc = listed == OPENPETE_HOST_SPAWN_STOPPED ? listed : mod_cc_run(&line, args, log_path);
     if (rc == OPENPETE_HOST_SPAWN_STOPPED) {
         OPL_INFO_F("mods", "%s [%s]: compile stopped; the mod stays stale", id, game);
         remove(built);
@@ -5591,8 +5699,8 @@ static int mod_compile(const char* mod_dir, const char* id,
         remove(built);
         /* A compiler exit status rejects these inputs; -1 (not started,
          * killed by a signal) says nothing about them and is not
-         * recorded. */
-        if (stamp && rc > 0)
+         * recorded, nor is a key that leaves out a file it was read from. */
+        if (stamp && rc > 0 && listed)
             (void)openpete_mod_stamp_write(fail_path, key, -1);
         return -1;
     }
@@ -5623,10 +5731,10 @@ static int mod_keep_unproven(const char* id, const char* so_path,
 
 /** @brief Build a mod's src/ C files into `.build/<game-id>/<id>` plus the object extension when the build key differs from the stamped one.
  *
- * Stores the computed key in mod->build_key, fills so_path with the
+ * Stores the key in mod->build_key, the one a compile recorded when there was one, fills so_path with the
  * object path and mod->obj_kind with its mod_obj_kind_t. A missing, empty
  * or cut-short object counts as not built (mod_key_state). An object whose
- * stamp records no size is rebuilt once, and kept when that fails
+ * stamp records no size, or with no dependency list, is rebuilt once, and kept when that fails
  * (mod_keep_unproven). A key the
  * compiler already rejected (mod_key_failed) is not compiled again. With no
  * compiler resolved, the prebuilt object mod_find_prebuilt finds is used,
@@ -5638,7 +5746,7 @@ static int mod_keep_unproven(const char* id, const char* so_path,
 static int build_mod(struct openpete_mod* mod, const char* sdk_dir,
                      char* so_path, size_t so_path_len) {
     char key[65];
-    if (mod_compute_key(mod->dir, sdk_dir, key) != 0) {
+    if (mod_compute_key(mod->dir, mod->id, sdk_dir, key) != 0) {
         OPL_ERROR_F("mods", "%s: no .c sources in src/", mod->id);
         return -1;
     }
@@ -5676,7 +5784,7 @@ static int build_mod(struct openpete_mod* mod, const char* sdk_dir,
                 openpete_mod_stamp_t stamped;
                 mod->obj_kind = kind;
                 mod_read_stamp(mod->dir, mod->id, MOD_STAMP_OK, &stamped);
-                if (kind == MOD_OBJ_GAME && stamped.key[0])
+                if (kind == MOD_OBJ_GAME && stamped.key[0] && strcmp(stamped.key, key) != 0)
                     OPL_WARN_F("mods", "%s: %s was built from DIFFERENT "
                                "sources/SDK than what is on disk - "
                                "loading it anyway (rebuild the DLL to "
@@ -5691,8 +5799,9 @@ static int build_mod(struct openpete_mod* mod, const char* sdk_dir,
             return -1;
         }
     }
-    if (mod_compile(mod->dir, mod->id, sdk_dir, key, so_path, 1) == 0) return 0;
-    return mod_keep_unproven(mod->id, so_path, state);
+    const int rc = mod_compile(mod->dir, mod->id, sdk_dir, key, so_path, 1);
+    snprintf(mod->build_key, sizeof mod->build_key, "%s", key);
+    return rc == 0 ? 0 : mod_keep_unproven(mod->id, so_path, state);
 }
 
 typedef int (*mod_entry_fn)(const openpete_mod_api_t*, openpete_mod_t*);
@@ -7152,7 +7261,7 @@ int openpete_mods_prepare(const openpete_options_t* opts,
     if (!mods_sdk_present(c.sdk_dir)) {
         for (int i = 0; i < n_refs; i++) {
             char key[65];
-            if (mod_compute_key(ref_at(&c.refs, i)->dir, c.sdk_dir, key) == 0) {
+            if (mod_compute_key(ref_at(&c.refs, i)->dir, ref_at(&c.refs, i)->id, c.sdk_dir, key) == 0) {
                 mods_sdk_missing_notice(c.sdk_dir); /* a src/ mod exists */
                 break;
             }
@@ -7166,7 +7275,7 @@ int openpete_mods_prepare(const openpete_options_t* opts,
         char key[65];
         int* slot;
         const mod_ref_t* r = ref_at(&c.refs, i);
-        if (mod_compute_key(r->dir, c.sdk_dir, key) != 0)
+        if (mod_compute_key(r->dir, r->id, c.sdk_dir, key) != 0)
             continue; /* assets-only or binary-only mod */
         if (mod_key_state(r->dir, r->id, key) == MOD_OBJECT_CURRENT ||
             mod_key_failed(r->dir, r->id, key))
@@ -7215,7 +7324,7 @@ static int compile_all_for_game(const char* mods_dir, const char* sdk_dir) {
         mod_ref_t r;
         mod_ref_resolve(mods_dir, id_row(&ids, i), &r);
         char key[65];
-        if (mod_compute_key(r.dir, sdk_dir, key) != 0)
+        if (mod_compute_key(r.dir, r.id, sdk_dir, key) != 0)
             continue; /* assets-only or binary-only mod: nothing to do */
         if (mod_key_state(r.dir, r.id, key) == MOD_OBJECT_CURRENT) {
             n_cached++;
