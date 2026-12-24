@@ -1,0 +1,9 @@
+# Synthetic movie (scripts/make_bk2.py, VBL-keyed, load delay 0): from
+# --skip-to-level glimmer, Start at VBL 1800, Down twice and Cross pick the
+# pause menu's Save Game at VBL 1940, then Cross at 2000 and 2090. L2, which
+# the menu ignores, is held every other VBL from 2002 to 2160. On a blank
+# formatted card the save's transfers hold the port at VBLANKs from 2034 to
+# 2100, so changes of the pad fall on vsyncs that get no pad data. The slot 1
+# card is given by the caller (--card1).
+--skip-to-level glimmer
+--no-card2

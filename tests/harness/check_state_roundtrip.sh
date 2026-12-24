@@ -56,11 +56,18 @@
 #                                 at L: the log names the state's card in a
 #                                 refusal and the hash log is byte-identical
 #                                 to clean (nothing was restored)
-# Per game, beside the rows: rewind-edge legs, each `movie:A:N`, a
+# Per game, beside the rows: rewind-edge legs, each `movie:A:N[:card]`, a
 # --rewind-hold A:N whose last replay crosses a change of the movie's pad
 # input. A replayed VBL must read the logged input from libpad's buffer, not
 # the bytes of the VBL the keyframe was saved at; the leg passes on one
 # backward jump and every row matching the clean run's row of its frame.
+# A leg with a card (the rows' card values) crosses changes that fall on
+# VBLs whose vsync got no pad data because the card driver held the port:
+# the game is shown the last pad data there and the new pad a vsync later,
+# so the log must hold the pad the host wrote and not the buffer after the
+# tick. It also requires the replay to have met such a write: a `pad-poll:
+# lost` VBL (OPENPETE_PAD_POLL_CENSUS) the rewind run logs more often than
+# the clean run; none is VACUOUS.
 #
 # Usage: tests/harness/check_state_roundtrip.sh [--game SLUG] [--row NAME]
 #                                                [movie.bk2 ...]
@@ -102,7 +109,8 @@ case "$PG_GAME" in
         RA_MOVIE=games/spyro-2/bk2/shady-oasis-flame.bk2
         XL_LEGS=(games/spyro-2/bk2/autumn-plains-skelos-badlands-portal-entry.bk2:rollback)
         HOLD=1500:40
-        EDGE_LEGS=(games/spyro-2/bk2/shady-oasis-flame.bk2:1450:2) ;;
+        EDGE_LEGS=(games/spyro-2/bk2/shady-oasis-flame.bk2:1450:2
+                   games/spyro-2/bk2/s2-pause-save-pad-change.bk2:2110:2:card-v6-blank.mcd) ;;
     spyro-3)
         XL_LEGS=(games/spyro-3/bk2/sunrise-spring-sunny-villa-portal-entry.bk2:rollback)
         EDGE_LEGS=(games/spyro-3/bk2/crystal-islands-flame.bk2:1655:2) ;;
@@ -190,9 +198,19 @@ done
 # --frame-limit overrides the harness default). A fixture is copied to a
 # scratch card under $OUT, deleted first: the run writes through to it.
 row_launch() { # $1 row index  $2 scratch card file name
-    local i="$1" card="${R_CARD[$1]}" t
-    ROW_BASE=("${PG_RUN_ARGS[@]}"); ROW_ARGS=(); ROW_FLAGS=()
-    if [ "${R_SRC[$i]}" != - ]; then ROW_ARGS+=(--bk2 "${R_SRC[$i]}" --bk2-stop-on-end); fi
+    local i="$1"
+    ROW_FLAGS=()
+    launch_card "${R_SRC[$i]}" "${R_CARD[$i]}" "$2" || return $?
+    # shellcheck disable=SC2206
+    if [ "${R_FLAGS[$i]}" != - ]; then ROW_FLAGS=(${R_FLAGS[$i]}); fi
+    return 0
+}
+
+# The part of a launch a source and a card give: sets ROW_BASE and ROW_ARGS.
+launch_card() { # $1 movie or -  $2 card value  $3 scratch card file name
+    local card="$2" t
+    ROW_BASE=("${PG_RUN_ARGS[@]}"); ROW_ARGS=()
+    if [ "$1" != - ]; then ROW_ARGS+=(--bk2 "$1" --bk2-stop-on-end); fi
     case "$card" in
         -) ;;
         none)
@@ -203,20 +221,18 @@ row_launch() { # $1 row index  $2 scratch card file name
             # A never-formatted card: 131072 zero bytes, written fresh.
             ROW_BASE=()
             for t in "${PG_RUN_ARGS[@]}"; do [ "$t" = --no-card ] || ROW_BASE+=("$t"); done
-            rm -f "${OUT:?}/$2" "${OUT:?}/$2.modset"
-            head -c 131072 /dev/zero > "$OUT/$2"
-            ROW_ARGS+=(--card1 "$OUT/$2" --no-card2) ;;
+            rm -f "${OUT:?}/$3" "${OUT:?}/$3.modset"
+            head -c 131072 /dev/zero > "$OUT/$3"
+            ROW_ARGS+=(--card1 "$OUT/$3" --no-card2) ;;
         *)
             local fx="tests/golden/$PG_GAME/$card"
             [ -f "$fx" ] || { echo "  SKIP: no card fixture $fx"; return 64; }
             ROW_BASE=()
             for t in "${PG_RUN_ARGS[@]}"; do [ "$t" = --no-card ] || ROW_BASE+=("$t"); done
-            rm -f "${OUT:?}/$2" "${OUT:?}/$2.modset"
-            cp "$fx" "$OUT/$2"
-            ROW_ARGS+=(--card1 "$OUT/$2" --no-card2) ;;
+            rm -f "${OUT:?}/$3" "${OUT:?}/$3.modset"
+            cp "$fx" "$OUT/$3"
+            ROW_ARGS+=(--card1 "$OUT/$3" --no-card2) ;;
     esac
-    # shellcheck disable=SC2206
-    if [ "${R_FLAGS[$i]}" != - ]; then ROW_FLAGS=(${R_FLAGS[$i]}); fi
     return 0
 }
 
@@ -562,17 +578,46 @@ sys.exit(0 if ok else 1)
 EOF
 fi
 
+# One run of a rewind-edge leg on its card value; each run takes a fresh copy
+# of a card fixture.
+edge_run() { # $1 movie  $2 card  $3 csv  $4 extra-args...
+    local movie="$1" card="$2" csv="$3"; shift 3
+    if [ "$card" = - ]; then run "$movie" "$csv" "$@"; return; fi
+    launch_card "$movie" "$card" "$(basename "$csv").mcr" || return $?
+    local -a PG_RUN_ARGS=("${ROW_BASE[@]}") PG_CAPTURE_ENV=(OPENPETE_PAD_POLL_CENSUS=1)
+    local PG_CAPTURE_TIMEOUT=600
+    pg_capture "$csv.log" "$csv" -- "${ROW_ARGS[@]}" --frame-limit 6000 \
+        --unlock-frames 0-6000 --gameplay-hash-log "$csv" "$@"
+}
+
+# The VBL of every host pad write the game was not shown, sorted.
+lost_vbls() { # $1 run log
+    sed -n 's/.*pad-poll: lost: vbl=\([0-9]*\) .*/\1/p' "$1" | sort
+}
+
 # Rewind-edge legs (see the header): a short hold whose replay crosses a pad
 # input change, against the clean run of the same movie.
 for e in "${EDGE_LEGS[@]}"; do
-    e_movie="${e%%:*}"; e_hold="${e#*:}"
+    IFS=: read -r e_movie e_at e_n e_card <<<"$e"
+    e_hold="$e_at:$e_n"; e_card="${e_card:--}"
     e_name="$(basename "$e_movie" .bk2)"
     echo "== rewind-edge ($e_name, hold@${e_hold%%:*} x${e_hold##*:})"
-    run "$e_movie" "$OUT/edge-$e_name-clean.csv" \
+    edge_run "$e_movie" "$e_card" "$OUT/edge-$e_name-clean.csv" \
         || { echo "  clean run FAILED"; fail=1; continue; }
-    run "$e_movie" "$OUT/edge-$e_name-rw.csv" \
+    edge_run "$e_movie" "$e_card" "$OUT/edge-$e_name-rw.csv" \
         --rewind 30 --rewind-hold "$e_hold" \
         || { echo "  edge run FAILED"; fail=1; continue; }
+    if [ "$e_card" != - ]; then
+        # The VBLs of the census lines, repeats kept: the replayed ones are
+        # the lines the clean run lacks.
+        e_lost="$(comm -13 <(lost_vbls "$OUT/edge-$e_name-clean.csv.log") \
+                           <(lost_vbls "$OUT/edge-$e_name-rw.csv.log") | wc -l)"
+        if [ "$e_lost" -eq 0 ]; then
+            echo "  rewind-edge: VACUOUS FAIL (no replayed pad write fell on a card-held VBL)"; fail=1
+        else
+            echo "  rewind-edge: replayed pad writes on card-held VBLs: $e_lost"
+        fi
+    fi
     python3 - "$OUT/edge-$e_name-clean.csv" "$OUT/edge-$e_name-rw.csv" <<'EOF' || fail=1
 import csv, sys
 clean = {r[0]: r[2] for r in csv.reader(open(sys.argv[1])) if r and r[0] != 'frame'}

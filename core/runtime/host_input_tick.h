@@ -72,13 +72,12 @@ void host_input_ovr_restore(const host_input_ovr_t* o);
  * Under the thread split main owns the pump, the SDL-state publish and the
  * pad sample, and this thread only latches what was published. The
  * staged record is published before the tick so a reader inside the tick
- * sees the bytes it consumes; the post-yield readback stays the truth the
- * log stores for slot 0.
+ * sees the bytes it consumes and the log stores.
  * @param S The session.
  * @param it The iteration; reads ovr_claimed, writes the latch record and p1_staged. */
 void host_input_latch(const host_session_t* S, host_iter_t* it) OP_REQUIRES(sim);
 
-/** @brief Commit the input log for the VBLs an iteration ticked: player 1's readback, the staging and slot census, and one log entry per yield with its bk2 row notes.
+/** @brief Commit the input log for the VBLs an iteration ticked: player 1's pad as the host wrote it, the staging and slot census, and one log entry per yield with its bk2 row notes.
  *
  * Called only on an iteration that advanced openpete_frame.
  * @param it The iteration; reads p1_staged and frame_before_yield. */
@@ -137,7 +136,7 @@ int bk2_replay_load(const openpete_options_t* opts, bk2_movie_t* bk2, int* offse
  * releases it: a flush on the monitor thread waits out a host-loop commit
  * in flight, and the host loop's next commit blocks until the process
  * ends. The yield the game fiber is inside has taken pad writes no commit
- * has noted; its player 1 readback is appended as one entry carrying them,
+ * has noted; its last player 1 pad is appended as one entry carrying them,
  * so the movie ends at the last pad write the guest took. Under a rewind
  * replay the log already holds that entry and none is appended. */
 void bk2_record_exit_flush(void);

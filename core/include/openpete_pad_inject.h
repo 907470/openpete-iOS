@@ -8,8 +8,8 @@
 // reads the writer's bits with the mask's buttons also pressed. The window
 // is keyed on openpete_frame, so a run replays it at the same yields and a
 // speculative (runahead) VBL applies the same window. The bk2 recorder
-// and the input log read the pad back from the buffer the guest read
-// (feed_pad_capture, pad_p1_readback), so a recorded movie carries the
+// and the input log take the pad from the buffer as the host wrote it
+// (feed_pad_capture), so a recorded movie carries the
 // injected presses as ordinary input; replaying it with the requester
 // armed again ORs the same bits and changes nothing. Until the first
 // request the stamp writes nothing.

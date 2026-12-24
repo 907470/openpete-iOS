@@ -18,10 +18,10 @@
  *     arbitrary savestate load is a foreign timeline, where truncating
  *     would fabricate a bogus input history; bk2_record's finalize-on-load
  *     guard handles that case instead).
- *   - runahead driver: source of held-input for speculative ticks.
+ *   - api->pad_read: the staged record, inside the tick (see Staging below).
  *
  * Entries use bk2 axis order (LX, LY, RX, RY) - the recorder's storage
- * order, converted from the PSX readback order by the producer.
+ * order, converted from the PSX pad buffer's order by the producer.
  *
  * Indices are absolute append counts for the process lifetime (no sliding
  * window yet). If a window is ever needed, add a base offset then - the
@@ -72,8 +72,10 @@ void input_port_clear(openpete_input_port_t* p);
  *
  * Slot 0 is staged from the pad override channel, which every producer
  * (live host decode, bk2 replay, the rewind burst, the settings menu) has
- * already stamped by then. The value the log stores for slot 0 is still the
- * post-yield guest readback, unchanged: staging only publishes it early. */
+ * already stamped by then. The log stores for slot 0 the pad the host wrote
+ * into the guest's buffer, the stamped channel, and not the buffer after the
+ * tick: a replay goes through the same write, and the game or libpad can
+ * have put other bytes in the buffer by then. */
 
 /** @brief Reset the staged record to empty ports and stamp the VBL of the tick about to run.
  *
@@ -90,14 +92,6 @@ void input_log_stage_reset(unsigned vbl);
  * @param bits PSX pad bitfield, 1 = released.
  * @param axes LX, LY, RX, RY in bk2 order, or NULL for centred sticks. */
 void input_log_stage_port(int slot, uint16_t bits, const uint8_t axes[4]);
-
-/** @brief Overwrite staged slot 0 with the post-yield guest readback and mark it present.
- *
- * The other ports are left as staged. The readback is the value the log
- * stores for slot 0; the pre-yield staging only published it early.
- * @param bits PSX pad bitfield read back from the guest, 1 = released.
- * @param axes LX, LY, RX, RY in bk2 order, or NULL for centred sticks. */
-void input_log_stage_p1_readback(uint16_t bits, const uint8_t axes[4]);
 
 /* How the pad buffer read back after a tick relates to the staged record. */
 typedef enum {

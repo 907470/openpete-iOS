@@ -113,13 +113,26 @@ static uint16_t pad_p1_readback(unsigned char bk2axes[4]) {
     return PsyX_Pad_GetLastP1Bits();
 }
 
+/** @brief Stage slot 0 as the log stores it: the pad the host last wrote since the previous commit, else the pad buffer read back.
+ *
+ * A replay puts the stored pad back through the host's write, so it is the
+ * written pad that reproduces the VBL. The buffer after the tick can hold
+ * other bytes: a vsync that got no pad data shows the last ones and keeps
+ * the write for the next vsync, and a demo step of Spyro 2 or 3 stores a
+ * rest pad over it. Called before input_log_commit_yields, which takes the
+ * writes. */
+static void input_log_stage_p1(void) {
+    unsigned char bk2axes[4];
+    const bk2_pad_write_t* w = bk2_feed_iter_last_pad();
+    const uint16_t bits = w ? w->bits : pad_p1_readback(bk2axes);
+    input_log_stage_port(0, bits, w ? w->axes : bk2axes);
+}
+
 /* Documented at the declaration in host_input_tick.h. */
 void bk2_record_exit_flush(void) {
     input_log_lock();
     if (!openpete_replaying) {
-        unsigned char bk2axes[4];
-        const uint16_t bits = pad_p1_readback(bk2axes);
-        input_log_stage_p1_readback(bits, bk2axes);
+        input_log_stage_p1();
         input_log_commit_yields(1u);
     }
     (void)bk2_record_finalize();
@@ -225,10 +238,10 @@ unsigned long long s_synth_rewind_checks = 0;
 unsigned long long s_synth_rewind_mismatches = 0;
 
 /* Pre-yield-staging equality instrument. The input record is staged before
- * the tick so an in-tick reader can see it, but the bytes the log stores for
- * slot 0 remain the post-yield guest readback. These count how often the two
- * were compared and how often they disagreed; a nonzero mismatch means an
- * in-tick slot-0 read would see bytes the log never recorded. */
+ * the tick so an in-tick reader can see it. These count how often it was
+ * compared with the pad buffer after the tick and how often they disagreed;
+ * a nonzero mismatch means an in-tick slot-0 read and the game can have seen
+ * different bytes. */
 static unsigned long long s_p1_stage_checks = 0;
 static unsigned long long s_p1_stage_mismatches = 0;
 /* Checks that found the game's own rest pad over the delivered one
@@ -676,11 +689,11 @@ void host_input_latch(const host_session_t* S, host_iter_t* it) OP_REQUIRES(sim)
      * empty until host sampling fills them.
      *
      * An inactive override means PsyCross decodes live inside the tick
-     * and there is nothing to stage yet; the post-yield readback
-     * (host_input_commit) fills slot 0 in that case. */
+     * and there is nothing to stage yet; host_input_commit fills slot 0
+     * in that case. */
     input_log_stage_reset(openpete_frame);
     /* Before the game calls PadInitDirect there is no pad buffer, so the
-     * post-yield readback reports PsyCross's no-buffer default rather
+     * pad noted for the log is PsyCross's no-buffer default rather
      * than anything the host stamped. Staging that same default keeps
      * the staged record equal to what the log will carry, instead of
      * publishing a host value the guest has nowhere to receive. */
@@ -707,11 +720,11 @@ void host_input_latch(const host_session_t* S, host_iter_t* it) OP_REQUIRES(sim)
 
 /** @brief Count the slot-0 staging check and the synthetic-stream check of one ticked iteration.
  *
- * The guest readback stays the truth the log stores for slot 0. When the
- * override was stamped pre-yield the staged bytes are that same value
- * published early, and the counter proves it: a nonzero mismatch means an
- * in-tick slot-0 read saw bytes the log never recorded, which would desync
- * replay. The first mismatch is kept for the exit report. A buffer the game
+ * The staged bytes are the pad the log stores, published before the tick.
+ * A mismatch means the pad buffer ended the tick with other bytes, so an
+ * in-tick slot-0 read and the game can have seen different pads: the game
+ * was shown the last pad data on a vsync that got none, or the host's write
+ * was not the stamped channel. The first mismatch is kept for the exit report. A buffer the game
  * itself reset is counted apart (input_stage_verdict).
  * @param p1_staged Slot 0 was staged before the yield.
  * @param frame_before_yield openpete_frame before the yield, the VBL the synthetic stream was staged for.
@@ -776,15 +789,14 @@ void host_input_commit(const host_iter_t* it) OP_REQUIRES(sim)
 {
     /* Per-VBL input log - ALWAYS on: one entry
      * per VBL the fiber consumed this iteration, all carrying the
-     * tick-latched bits (the same expansion the bk2 recorder used
-     * before the lift-out, so recorded movies stay byte-identical).
-     * Consumers: bk2_record (window [begin,finalize)), the rewind
-     * replay and the runahead inject drivers. */
+     * tick-latched bits. Slot 0 is the pad the host wrote. Consumers:
+     * bk2_record (window [begin,finalize)), which writes each pad write's
+     * own player 1 pad from its notes, and the rewind replay. */
     unsigned ticks = openpete_frame - it->frame_before_yield;
     unsigned char bk2axes[4];
     const uint16_t bits = pad_p1_readback(bk2axes);
     input_census_staging(it->p1_staged, it->frame_before_yield, bits, bk2axes);
-    input_log_stage_p1_readback(bits, bk2axes);
+    input_log_stage_p1();
     input_census_slots(ticks);
     input_log_commit_yields(ticks);
 }
