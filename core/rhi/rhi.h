@@ -952,7 +952,9 @@ typedef struct rhi_terrain_vertex {   /* tagged: forward-declared by the
                                  * blend(2)<<21 | textured(1)<<23
                                  * (bppc: 0=4bpp, 1=8bpp, 2=16bpp)           */
     uint32_t mat_far1;          /* clut_raw halfword (paletted only)         */
-    uint32_t mat_near0;         /* near-tile material, same packing          */
+    uint32_t mat_near0;         /* near-tile material, same packing; both
+                                 * near words are 0 on an HQ-subdivide vertex,
+                                 * which has no near half                    */
     uint32_t mat_near1;
     uint32_t face_flags;        /* sector_slot(9) | tier(1)<<9 | fogbias<<10 |
                                  * gapfill<<11 | dside<<12 (LP w0&0x80 /

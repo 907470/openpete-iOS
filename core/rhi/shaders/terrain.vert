@@ -629,7 +629,7 @@ bool ctl_alt = false;
 
 /* ---- 4x4 near cells (terrain.c nc4_* mirrors) ----------------------------
  * A tier-4 face (face_near_tier4) draws as a 5x5 node grid, 16 cells. A
- * cell vertex carries its cell in mat_near1 (bit 31 set, cell in bits 0-3)
+ * cell vertex (cells_fetch) carries its cell in inMat.w bits 0-3
  * and its corner slot [TL,TR,BL,BR] in the role bits; node (r, c) is
  * rebuilt from the transformed parent corners in the walk's halving order. */
 precise vec3 nc4_pt(vec3 a, vec3 b, int k) {
@@ -705,7 +705,7 @@ vec2 nc4_screen(int r, int c, vec3 TL, vec3 TR, vec3 BL, vec3 BR)
  * sub-triangles over 15 nodes, node (r, c) at A(4-r-c)/4 + Bc/4 + Cr/4; a
  * tier-2 triangle as 4 sub-triangles over the grid's nodes 0, 2, 4, 9, 11
  * and 14 (the corners and edge midpoints). A sub-triangle vertex carries
- * bit 30 beside the cell bit 31 in mat_near1, its sub-triangle in bits 4-8
+ * bit 30 of inMat.w (tri4_fetch), its sub-triangle in bits 4-8
  * (16-19: tier 2) and its cell or quadrant in bits 0-3; its member slot is
  * the role. NT_SUB is D_8006D0F8's node ids (A, B, C per sub-triangle),
  * then D_8006D0E8's mapped onto the 15-node numbering (k_nt2_node). */
@@ -2277,7 +2277,7 @@ bool tri4_fetch(uint info, int lc, int tri2, int k, bool spare) {
     inUV = uvec4(cell_uv(t, k), 0u, 0u);
     inColFar = cell_unorm(nt4_node_rgb(NT_SUB[sub * 3 + k], cellFar, false));
     inColNear = cell_unorm(nt4_node_rgb(NT_SUB[sub * 3 + k], cellNear, true));
-    inMat = uvec4(t.z, t.w, 0u, 0xC0000000u | (((t.y >> 24) & 3u) << 10) | (uint(sub) << 4) | cell);
+    inMat = uvec4(t.z, t.w, 0u, 0x40000000u | (((t.y >> 24) & 3u) << 10) | (uint(sub) << 4) | cell);
     inFaceFlags = inCellFace.x;
 #ifdef TERRAIN_ANIM
     inPrevPos = ivec4(inPrevC0.xyz, 0);
@@ -2324,7 +2324,7 @@ bool cells_fetch() {
     inUV = uvec4(cell_uv(t, role), 0u, 0u);
     inColFar = cell_unorm(cell_node_rgb(cr + (role >> 1), cq + (role & 1), cellFar));
     inColNear = cell_unorm(cell_node_rgb(cr + (role >> 1), cq + (role & 1), cellNear));
-    inMat = uvec4(t.z, t.w, 0u, 0x80000000u | uint(cell));
+    inMat = uvec4(t.z, t.w, 0u, uint(cell));
     inFaceFlags = inCellFace.x;
 #ifdef TERRAIN_ANIM
     inPrevPos = ivec4(inPrevC0.xyz, 0);
@@ -2431,13 +2431,22 @@ void main()
     bool lp   = (ff & FF_TIER_LP) != 0u;
     bool quad = (ff & FF_QUAD) != 0u;
     uint f16  = uint(inPos.w) & 0xFFFFu;   /* SINT attribute: strip the sign */
-    bool hqv  = (f16 & 1u) != 0u;             /* HQ-subdivide variant vertex */
     int  subq = int((f16 >> 1) & 3u);         /* HQ sub-quad index           */
     int  role = int((f16 >> 3) & 3u);         /* corner slot in the sub-quad */
-    bool is4  = hqv && (inMat.w & 0x80000000u) != 0u;   /* 4x4 near-cell vertex */
-    bool ist  = is4 && (inMat.w & 0x40000000u) != 0u;   /* tier-4 sub-triangle  */
+    /* hqv: an HQ-subdivide variant vertex; is4: one of a 4x4 near cell or a
+     * split sub-triangle (ist). The vertex family fixes the form: every
+     * vertex of a cell record is a cell's or a sub-triangle's (cells_fetch),
+     * and no chunk vertex is. */
+#ifdef TERRAIN_CELLS
+    const bool hqv = true, is4 = true;
+    bool ist  = (inMat.w & 0x40000000u) != 0u;
     int  cell = int(inMat.w & 15u);           /* its cell, row-major        */
     int  tsub = int((inMat.w >> 4) & 31u);    /* its sub-triangle (ist)     */
+#else
+    bool hqv  = (f16 & 1u) != 0u;
+    const bool is4 = false, ist = false;
+    const int cell = 0, tsub = 0;
+#endif
     bool ist2 = ist && tsub >= 16;            /* a tier-2 sub-triangle      */
     /* env UV-scroll, whole texels: the bake stored a scrolled tiledef's V
      * bytes with the game's scroll base taken out; sdv.w carries 1 + the

@@ -15753,8 +15753,7 @@ static const uint8_t k_tgpu_sq_side[4][4] = { {1,0,0,1}, {1,1,0,0}, {0,0,1,1}, {
  *
  * Corners TL=i0, TR=i1, BL=i3, BR=i2 take the raw near and far colours;
  * midpoint positions are exact ((a+b)>>1 on even x4 sums) and midpoint
- * colours, near and far, use the walk's (a+b)>>1. The far colours and the
- * near-half material slots, which carry the face's ladder-fade words, are
+ * colours, near and far, use the walk's (a+b)>>1. The far colours are
  * read only where the vertex stage fogs a face the HQ pin draws past the
  * game's near band. Sub-quad q uses the HQ tile at hq_sub0 + q*8 with
  * the D_8006D058 UV-orientation adjust (tgpu_hq_quadrant) and is
@@ -15832,8 +15831,7 @@ static int tgpu_bake_hq2(CPUState* cpu, tgpu_buf* buf, int ab, int with_var,
         H.matf0 = tgpu_pack_mat0(&m) | ((uint32_t)hp_bucket << 24);
         const uint32_t vb = tgpu_vbase(F->hq_idx, (q >> 1) << 1, T->face_flags, &m);
         H.matf1 = tgpu_pack_mat1(&m, u, v, 4, vb, F->hq_idx, TODD_QUADRANT);
-        /* near cells never re-select: the near-half slots carry the
-         * face's ladder-fade words (terrain.vert hqw) */
+        /* An HQ vertex has no near half (taud_form checks it). */
         H.matn0 = 0u; H.matn1 = 0u;
         tgpu_corner_t c0 = sq[q][0], c1 = sq[q][1], c2 = sq[q][2], c3 = sq[q][3];
         c0.uf = (uint8_t)u[0]; c0.vf = (uint8_t)((uint32_t)v[0] - vb); c0.role = 0;
@@ -17984,8 +17982,9 @@ static void tgpu_split_rebase(tgpu_buf* buf, uint32_t first) {
  * makes of the guest data now: a missed re-bake (UV scroll, a poly-anim or
  * colour roll, a moved generation), a stale record, or a corrupted upload.
  * Each mismatch names the sector, arena, element, the face that baked it
- * (the fresh bake's face map) and the field. The audit reads no walk
- * output. Sub-tick builds are skipped (they roll nothing and bake nothing).
+ * (the fresh bake's face map) and the field. A resident HQ vertex whose
+ * near-half words are not 0 is noted as well (taud_form). The audit reads no
+ * walk output. Sub-tick builds are skipped (they roll nothing and bake nothing).
  * The fresh bake runs the bake's census counters a second time.
  *
  * Controls (test only): OPENPETE_TERRAIN_AUDIT_POISON=<sector index> adds
@@ -18580,6 +18579,25 @@ static int taud_fresh(CPUState* cpu, const tscache_t* SC, uint32_t hqTable, int 
     return 0;
 }
 
+/** @brief Notes the first resident HQ-variant vertex of an arena whose near-half material words are not 0.
+ *
+ * An HQ vertex (flags16 bit 0) of a chunk draws its 2x2 sub-quad from the
+ * far words alone; the 4x4-cell form belongs to the cell records' stages,
+ * and no word of a chunk vertex can select it.
+ * @param R The resident arena.
+ * @param W Where (sector, slot, arena filled); a cell-record arena passes.
+ * @return 1 when one is found, else 0. */
+static int taud_form(const tgpu_buf* R, taud_where W) OP_REQUIRES(sim) {
+    W.arr = "vertex";
+    for (int i = 0; i < R->n && !OPTC_ARENA_IS_CELL(W.arena); i++) {
+        const rhi_terrain_vertex* v = &R->v[i];
+        if (!(v->flags16 & 1u) || !(v->mat_near0 | v->mat_near1)) continue;
+        taud_note(&W, i, "hq_near_words", (const uint8_t*)&v->mat_near0, NULL, 8);
+        return 1;
+    }
+    return 0;
+}
+
 /** @brief Compares a slot's shadow with a fresh bake: every arena, the record words (colour-table colours masked) and the colour-table entry.
  * @param H The slot's shadow.
  * @param K The fresh bake.
@@ -18590,7 +18608,10 @@ static int taud_compare(const taud_shadow* H, const taud_bake* K, const tgpu_slo
     static uint8_t* mask OP_GUARDED_BY(sim) OP_PT_GUARDED_BY(sim);
     static int mcap OP_GUARDED_BY(sim);
     int m = 0;
-    for (int a = 0; a < OPTC_ARENA_COUNT; a++) { W.arena = a; m += taud_cmp_arena(H, K, W); }
+    for (int a = 0; a < OPTC_ARENA_COUNT; a++) {
+        W.arena = a;
+        m += taud_cmp_arena(H, K, W) + taud_form(&H->b.buf[a], W);
+    }
     const int nw = H->b.pn * (int)OPTC_PREV_REC_WORDS;
     if (nw > mcap) {
         uint8_t* p = (uint8_t*)realloc(mask, (size_t)nw);
