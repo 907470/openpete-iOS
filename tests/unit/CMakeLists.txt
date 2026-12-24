@@ -353,6 +353,9 @@ add_test(NAME psxtrace_schedule_sync_sample_boot COMMAND psxtrace_schedule_test 
 add_test(NAME psxtrace_schedule_vblpos_anchor COMMAND psxtrace_schedule_test vblpos-anchor)
 add_test(NAME psxtrace_schedule_sync_spin COMMAND psxtrace_schedule_test sync-spin)
 add_test(NAME psxtrace_schedule_vblpos_covered COMMAND psxtrace_schedule_test vblpos-covered)
+add_test(NAME psxtrace_schedule_vblpos_missed COMMAND psxtrace_schedule_test vblpos-missed)
+set_tests_properties(psxtrace_schedule_vblpos_missed PROPERTIES PASS_REGULAR_EXPRESSION
+    "before the wait: 3 of 5.*vblpos-missed: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
 set_tests_properties(psxtrace_schedule_bounds PROPERTIES TIMEOUT 30)
 
 # guest_regs_test - a callback run for an interrupt keeps its frame on the

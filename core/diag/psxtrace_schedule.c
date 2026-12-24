@@ -1185,7 +1185,7 @@ int openpete_sched_next_srand(uint32_t* seed_out) {
  * `.spuq` holds every libspu call that reads or moves envelope state with
  * the exact clock. Gate hits are counted per target, so a guest call a
  * presentation flag adds or removes elsewhere does not move a delivery. */
-typedef struct { uint32_t rec, vbl, t, t_rec, k, insns, rt, rk; uint8_t has_rt; } sched_vblpos_t;
+typedef struct { uint32_t rec, vbl, t, t_rec, k, insns, rt, rk; uint64_t tick, t_tick; uint8_t has_rt, before_wait, missed; } sched_vblpos_t;
 typedef struct { uint32_t rec, ra, a0, a1, idx, reg_first, reg_n; uint64_t tick; uint8_t kind, used; } sched_spuq_t;
 /* A `.spureg` row: one SPU register access inside the libspu call of `.spuq`
  * row `spuq`; unit is the KON half (0 low, 1 high) for a key-on store and
@@ -1235,9 +1235,9 @@ static int load_vblpos(const char* trace) {
     for (char* line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
         if (line[0] == '#' || line[0] == 'p') continue;
         unsigned idx, rec, vbl;
-        char via[16], epc[16], entry[16], insns[16], t[16], t_rec[16], k[16], tick[24], rt[16] = "-", rk[16] = "-";
-        if (sscanf(line, "%u %u %u %15s %15s %15s %15s %15s %15s %15s %23s %15s %15s", &idx, &rec, &vbl, via, epc,
-                   entry, insns, t, t_rec, k, tick, rt, rk) < 10)
+        char via[16], epc[16], entry[16], insns[16], t[16], t_rec[16], k[16], tick[24] = "0", rt[16] = "-", rk[16] = "-", t_tick[24] = "-";
+        if (sscanf(line, "%u %u %u %15s %15s %15s %15s %15s %15s %15s %23s %15s %15s %23s", &idx, &rec, &vbl, via, epc,
+                   entry, insns, t, t_rec, k, tick, rt, rk, t_tick) < 10)
             continue;
         sched_vblpos_t* grown = openpete_rows_reserve(s_vp, &cap, s_vp_n + 1ull, sizeof(*s_vp), 4096u);
         if (!grown) {
@@ -1252,6 +1252,9 @@ static int load_vblpos(const char* trace) {
         r->t_rec = (t_rec[0] == '-') ? rec : (uint32_t)strtoul(t_rec, NULL, 10);
         r->k = (uint32_t)strtoul(k, NULL, 10);
         r->insns = (uint32_t)strtoul(insns, NULL, 10);
+        r->tick = strtoull(tick, NULL, 10);
+        r->t_tick = strtoull(t_tick, NULL, 10);  /* 0 for `-` or no such column */
+        r->before_wait = r->missed = 0;
         r->has_rt = (uint8_t)(rt[0] == '0');
         r->rt = r->has_rt ? (uint32_t)strtoul(rt, NULL, 16) & 0x1FFFFCu : 0u;  /* offset in main RAM */
         r->rk = r->has_rt ? (uint32_t)strtoul(rk, NULL, 10) : 0u;
@@ -1263,6 +1266,21 @@ static int load_vblpos(const char* trace) {
     }
     free(buf);
     return s_vp_n != 0;
+}
+
+/** @brief Mark the `.vblpos` rows whose target the reference entered before its first wait after the interrupt.
+ *
+ * openpete delivers a row at its target or, when it does not come by there,
+ * at the next wait. For a marked row the second is openpete's own fault: the
+ * reference's game code had been at the target by then. Both sidecars are in
+ * the clock's order. */
+static void vblpos_mark_before_wait(void) {
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < s_vp_n; i++) {
+        sched_vblpos_t* r = &s_vp[i];
+        while (w < s_vs_n && (s_vs[w].mode < 0 || s_vs[w].entry_tick <= r->tick)) w++;
+        r->before_wait = r->t_tick != 0u && (w == s_vs_n || r->t_tick < s_vs[w].entry_tick);
+    }
 }
 
 /** @brief Return the `.spuq` kind index of a kind column, -1 for an unknown kind.
@@ -1379,6 +1397,7 @@ static void clock_open(const char* trace) {
         OPL_ERROR_F("psxtrace", "clock replay: %s%s missing; the replay is off", vp ? "" : ".vblpos ", sq ? "" : ".spuq");
         return;
     }
+    vblpos_mark_before_wait();
     if (!load_spureg(trace))
         OPL_WARN_F("psxtrace", "clock replay: no .spureg rows; the SPU clock charges at libspu entries only");
     OPL_INFO_F("psxtrace", "clock replay: %u in-work VBLANK rows (%u at a load), %u libspu rows, %u SPU register rows (%u unlinked)",
@@ -1549,9 +1568,11 @@ uint32_t openpete_sched_vblpos_late(uint32_t bound) {
     const uint32_t rec = sched_cur_rec();
     uint32_t target = 0;
     while (s_vp_next < s_vp_n && (bound ? s_vp[s_vp_next].vbl <= bound : vblpos_due_at_anchor(&s_vp[s_vp_next], rec))) {
-        const uint32_t v = s_vp[s_vp_next++].vbl;
+        sched_vblpos_t* r = &s_vp[s_vp_next++];
+        const uint32_t v = r->vbl;
         if (v <= s_pos) { s_vp_covered++; continue; }
         s_vp_late++;
+        r->missed = bound ? r->before_wait : r->t_rec < rec;
         if (rec == s_lq_rec) s_lq_after++;
         if (v > target) target = v;
         if (s_log) fprintf(s_log, "vblpos-late rec=%u vbl=%u pos=%u at=%s\n", rec, v, s_pos, bound ? "wait" : "anchor");
@@ -1689,6 +1710,13 @@ static void clock_summary(void) {
                s_vp_delivered, s_vp_covered, s_vp_late, s_vp_skipped, s_vp_n - s_vp_next, s_vp_n,
                s_sq_charged, s_sq_unmatched, s_sq_unmade, s_sq_n, keyons_before, (unsigned long long)s_clock_seed_tick,
                s_sr_charged, s_sr_n, s_vp_read_rows, s_vp_read_counted, s_vp_read_delivered);
+    uint32_t clocked = 0, missed = 0;
+    for (uint32_t i = 0; i < s_vp_n; i++) {
+        clocked += s_vp[i].t_tick != 0u;
+        missed += s_vp[i].missed;
+    }
+    if (clocked)
+        OPL_INFO_F("psxtrace", "clock: late rows whose target the reference had entered before the wait: %u of %u", missed, s_vp_late);
 }
 
 void openpete_sched_summary(void) {

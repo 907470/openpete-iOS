@@ -263,7 +263,11 @@ after arming (`vbl_irqs = rows + in_wait`, and equals the VBLANK span of
 the capture); the capture refuses `vbl_irqs=0`. On `ares` the `entry` and
 `insns` columns are not computed (`-` and `0`), the trailer has no
 `shadow_dropped=`, and a last column `t_tick` holds the clock at the entry of
-`t` the row names. The recorder runs on the
+`t` the row names. With that column openpete also prints how many of the
+rows it delivered late, at a wait or an anchor, had a target the reference
+entered before it (`clock: late rows whose target the reference had entered
+before the wait: N of M`): such a row is one openpete should have reached. The
+number is one of the replay's. The recorder runs on the
 interpreter through two hooks the series adds to the CPU core: one called
 before each instruction and one called when an exception is raised, with
 CAUSE and EPC.
