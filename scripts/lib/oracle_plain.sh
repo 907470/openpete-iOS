@@ -4,10 +4,11 @@
 #
 #   scripts/lib/oracle_plain.sh GAME PROGRAM GOLDEN EXIT_CODE LOG
 #
-# PROGRAM is the file whose digest the verdict names: openpete, or the package
-# it was started from. The gate's own hooks are off in such a run: no GTE row,
-# no native feed, and no list of tolerated differences, so a difference the
-# game's list holds is neither compared nor refused; the verdict line says so.
+# PROGRAM is the file whose digest the verdict names: openpete, or openpete.exe,
+# which was given the golden's Windows path (wslpath -w of its real path). The
+# gate's own hooks are off in such a run: no GTE row, no native feed, and no
+# list of tolerated differences, so a difference the game's list holds is
+# neither compared nor refused; the verdict line says so.
 # The golden, the record count, the verifier, the schedule, the replay's stored
 # numbers, the regions and the music are held as in the gate, by the same
 # program (tools/oracle_verdict.py). Run from the checkout's root in the
@@ -41,7 +42,7 @@ _replay="$(python3 tools/oracle_goldens.py name "$_game" "$_golden")"
 _dir="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-plain.XXXXXX")"
 trap 'rm -rf "${_dir:?}"' EXIT
 python3 tools/oracle_verdict.py expect "$_dir/expect.json" \
-    game="$_game" golden="$_golden" opened="$_golden" golden_build="$(python3 -m tools.psxtrace_format info "$_golden" | sed -n 's/^scm_hash=//p')" \
+    game="$_game" golden="$_golden" opened="$(op_program_path "$_program" "$_golden")" golden_build="$(python3 -m tools.psxtrace_format info "$_golden" | sed -n 's/^scm_hash=//p')" \
     reference="$REFERENCE" reference_id="$REF_ID" records="${FRAMES:-20000}" truncate=0 reach=0 exit_code="$_code" \
     binary="$(sha256sum < "$_program" | cut -c1-64)" module="$MODULE" module_ran="$MODULE_RAN" disc="$(python3 tools/oracle_goldens.py disc "$DISC")" \
     gte=0 tolerated=- clock=0 replay="${REPLAY:-games/$_game/manifest/replay.txt}:${_replay#"$_game"/} stock" load_windows=0 schedule="$_schedule" \

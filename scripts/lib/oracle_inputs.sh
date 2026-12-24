@@ -2,7 +2,9 @@
 # scripts/lib/oracle_inputs.sh - what an oracle row may be given, for the gate
 # (tests/harness/check_psx_oracle.sh) and for a run judged without it
 # (scripts/lib/oracle_plain.sh). Sourced from the checkout's root; the caller
-# defines `wrong TEXT`, which refuses the row and does not return.
+# defines `wrong TEXT`, which refuses the row and does not return. Nothing is
+# started here; a Windows exe gets its variables from the gate
+# (wslenv-guard: no-launch).
 
 # The OPENPETE_* variables the caller's shell held when this file was sourced,
 # before the row exports its own.
@@ -104,13 +106,19 @@ op_golden_accepted() {
     return "$rc"
 }
 
+# op_program_path PROGRAM PATH: PATH as PROGRAM reads it and prints it, the
+# Windows spelling for a Windows exe.
+op_program_path() {
+    if [[ "$1" == *.exe ]]; then wslpath -w "$(realpath "$2")"; else printf '%s\n' "$2"; fi
+}
+
 # op_module_digests PROGRAM LOG: set MODULE to the digest of the recompiled
 # module beside PROGRAM and MODULE_RAN to that of the one the run in LOG
 # attached, each `-` when there is none.
 op_module_digests() {
     local ran
     MODULE=- MODULE_RAN=-
-    ran="$(grep -a 'shared recomp module attached: ' "$2" 2>/dev/null | tail -1 | sed 's/.*shared recomp module attached: //' || true)"
+    ran="$(grep -a 'shared recomp module attached: ' "$2" 2>/dev/null | tail -1 | tr -d '\r' | sed 's/.*shared recomp module attached: //' || true)"
     [[ "$ran" == [A-Za-z]:\\* || "$ran" == \\\\* ]] && ran="$(wslpath -u "$ran")"
     [[ -n "$ran" && -f "$ran" ]] || return 0
     MODULE_RAN="$(sha256sum < "$ran" | cut -c1-64)"

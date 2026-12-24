@@ -5,7 +5,9 @@ The gate runs here on a made-up golden with a stub for openpete that prints a
 made-up log, so its whole path from the arguments to the exit code is walked
 without a game. A caller is held to every exit code the gate has: CALLERS
 names each script that starts the gate and what it takes for green, and a
-script that starts it and is not in the table fails this test."""
+script that starts it and is not in the table fails this test. The openpete.exe
+here is a file whose digest is taken; no Windows program starts
+(wslenv-guard: no-launch)."""
 import ast
 import hashlib
 import json
@@ -417,6 +419,30 @@ class Gate(identity.GoldenIdentity):
         self.side("vsync", Path(f"{self.golden}.vsync").read_text() + "\n")
         code, printed = self.run_plain(log)
         self.assertEqual((code, "is not the one that was captured" in printed), (2, True), printed)
+
+    def test_plain_judge_of_a_windows_run(self):
+        """An openpete.exe names its files by Windows paths and ends its lines with CRLF; the golden it opened is still held to the one named."""
+        shim = self.dir / "shim"
+        shim.mkdir()
+        (shim / "wslpath").write_text(f"""#!{sys.executable}
+import sys
+mode, path = sys.argv[1:]
+print("C:" + path.replace("/", chr(92)) if mode == "-w" else path[2:].replace(chr(92), "/"))
+""")
+        (shim / "wslpath").chmod(0o755)
+        self.stub = self.dir / "openpete.exe"
+        self.stub.write_bytes(b"exe")
+        def windows(text):
+            """Return TEXT as the exe writes it."""
+            for path in (self.golden, self.module):
+                text = text.replace(str(path), "C:" + str(path.resolve()).replace("/", chr(92)))
+            return text.replace("\n", "\r\n")
+        env = {"PATH": f"{shim}:{os.environ['PATH']}"}
+        code, printed = self.run_plain(windows(self.plain()), env=env)
+        self.assertEqual(code, 0, printed)
+        self.assertIn(f"module {hashlib.sha256(b'module').hexdigest()[:16]}", printed)
+        for bad in (self.plain(), windows(oracle_fake.SPOILS["other-golden"][2](self.plain())), windows(oracle_fake.SPOILS["verifier-failed"][2](self.plain()))):
+            self.assertEqual(self.run_plain(bad, env=env)[0], 2)
 
     def test_what_was_added_is_named(self):
         """The verdict line names each flag and each variable a caller added, and none of the harness's own."""

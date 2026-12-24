@@ -151,6 +151,8 @@ BY_HAND = [
     ("the package's knobs pass", PLAIN, "op_oracle_environment\n", ""),
     ("the package's line does not name the missing list", PLAIN, 'WITH+=("no list: tolerated differences are not compared")\n', ""),
     ("the package's exit code is dropped", PLAIN, 'exit_code="$_code"', "exit_code=0"),
+    ("the package's exe is held to a Linux path", PLAIN, 'opened="$(op_program_path "$_program" "$_golden")"', 'opened="$_golden"'),
+    ("the end of a Windows line stays in the module's path", INPUTS, " | tr -d '\\r' | sed", " | sed"),
     ("the package owes filled sectors", PLAIN, "sector_filled=-", "sector_filled=walked"),
     ("soak loses a signal", "tests/harness/soak_oracle.sh", "        case $rc in 0|1|2|3|64) ;; *) rc=1 ;; esac\n", ""),
     ("livepad runs on", "tests/harness/check_livepad.sh", '[[ "$REF_CAPTURE" == yes ]] || {', "true || {"),

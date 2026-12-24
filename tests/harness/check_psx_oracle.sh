@@ -349,9 +349,7 @@ if [[ "$BIN" == *.exe ]]; then
     source scripts/lib/wslenv.sh
 fi
 # bin_path PATH: PATH as the binary reads it (the Windows spelling for an exe).
-bin_path() {
-    if (( WIN_EXE )); then wslpath -w "$(realpath "$1")"; else printf '%s\n' "$1"; fi
-}
+bin_path() { op_program_path "$BIN" "$1"; }
 
 # The golden and its sidecars name the reference that captured them; one of
 # another id is evidence no capture reproduces.
