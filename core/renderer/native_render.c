@@ -25408,7 +25408,7 @@ static void ps_apply_geometry(void) { nr_load_geometry(ps_geom()); }
  * For the capture entries the thread that runs the guest calls between
  * composes, where no ring slot is the compose source. The role is stated
  * here because passing the array reads no element the analysis sees. */
-static void nr_apply_live_geometry(void) OP_REQUIRES(sim) { nr_load_geometry(s_geom_in); }
+static void nr_apply_live_geometry(void) OP_REQUIRES_SHARED(sim) { nr_load_geometry(s_geom_in); }
 /** @brief The draw-environment clear colour of the composed scene: the slot's copy, the kept or history scene's under a framebuffer resolve, else the live value.
  *
  * A framebuffer resolve composes an earlier scene from the completed-scene
@@ -26813,9 +26813,11 @@ typedef struct { unsigned gen; int ahead; int nearcut; } freeze_bd_render_t;
  *
  * The slot is selected as the composed scene (s_ps_slot), with its material
  * view, geometry and retained terrain state; the caller's selection is
- * restored after. With @p tally the render records the retained cache's
- * near-cut census and the headless backdrop tally is taken while the slot is
- * selected (census_backdrop_settle), which keeps that census's arm; nothing
+ * restored after. A caller outside any compose has no selection whose
+ * geometry could be restored: s_nr keeps the slot's, and the caller loads
+ * the guest's (nr_apply_live_geometry). With @p tally the render records the
+ * retained cache's near-cut census and the headless backdrop tally is taken
+ * while the slot is selected (census_backdrop_settle), which keeps that census's arm; nothing
  * else reads it, so a render without @p tally records none. The caller keeps
  * the slot from being refilled for the call.
  * @param t The target record.
@@ -26841,7 +26843,7 @@ static void freeze_bd_render_slot(freeze_target_t *t, float wf, const openpete_r
     freeze_bd_dump(t, s_nr.headless ? "shot" : "live", sl->frame);
     s_ps_slot = prev;
     openpete_mods_material_view_set(prev ? &prev->matview : NULL);
-    ps_apply_geometry();
+    if (prev || s_ps_live) ps_apply_geometry();
 }
 
 /** @brief Render the pinned freeze-backdrop source, the newest canonical source scene, into a target.
@@ -26878,8 +26880,11 @@ static bool freeze_src_pending(void)
  * The render takes the capture widen of the newest source present, or 1
  * before any, and the capture's base under an explicit --resolution. No
  * VRAM drain: the render's upload applies the journal up to the pinned
- * scene. Under OPENPETE_FREEZE_SRC_VERIFY the image is compared with the
- * on-the-spot render of the newest source present. */
+ * scene. It runs outside any compose and leaves the guest's display and
+ * clip rectangles in s_nr, which the scene extraction before the next
+ * compose reads (openpete_native_visible_rows). Under
+ * OPENPETE_FREEZE_SRC_VERIFY the image is compared with the on-the-spot
+ * render of the newest source present. */
 static void freeze_src_settle(void) OP_REQUIRES_SHARED(sim) {
     if (!s_nr.enabled || !s_nr.dev || !freeze_src_pending()) return;
     const float wf = s_frz.wf >= 1.0f ? s_frz.wf : 1.0f;
@@ -26887,6 +26892,7 @@ static void freeze_src_settle(void) OP_REQUIRES_SHARED(sim) {
     const int base = rr_capture_plan(wf, &bp);
     freeze_bd_render_t r;
     const int drew = freeze_bd_render_pin(&s_nr.shot_frozen, wf, base ? &bp : NULL, 1, &r);
+    nr_apply_live_geometry();
     freeze_bd_note_render(drew, r.ahead);
     s_frz.gen = drew ? r.gen : hold_bd_gen();
     if (!drew) return;
