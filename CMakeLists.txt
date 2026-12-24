@@ -2953,6 +2953,18 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
     set_tests_properties(psx_oracle_load_windows PROPERTIES DEPENDS psx_oracle_match_spyro-1_ares)
 
+    # Every callback run for an interrupt starts on the stack the game's library
+    # sets up, read from its executable; no golden is needed.
+    add_test(NAME interrupt_stack
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_interrupt_stack.py)
+    set_tests_properties(interrupt_stack PROPERTIES
+        LABELS "slow;oracle"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 900
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
+
     # One row per game with a recipe; the Spyro 1 row keeps its name above.
     foreach(_g spyro-2 spyro-3)
         openpete_game_bin(${_g} _gbin _gargs)

@@ -142,6 +142,8 @@ static const psyq_game_hooks_t k_psyq = {
     /* D_8006D144 (psyq .bss): rand (func_80059D2C) steps it, srand
      * (func_80059D5C) overwrites it. */
     .rand_seed_addr   = 0x8006D144u,
+    /* 0x80054A68: s0 = 0x8006514C, sp = s0 + 0xFDC. */
+    .interrupt_sp     = 0x80066128u,
     /* The reference boot's `lhu` at 0x8001C2DC (func_8001C2D8, stdutil.s)
      * read this; it seeds srand. */
     .root_counter2    = 0x4876u,

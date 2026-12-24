@@ -520,7 +520,9 @@ static uint32_t g_vsync_cb       = 0;
  * Saves the general-purpose registers, hi and lo and restores them
  * afterwards, as the kernel's exception return does (openpete_guest_regs.h),
  * so the interrupted code's registers survive the call; the callee's return
- * value is discarded. ra is set to a sentinel, since the dispatcher runs the
+ * value is discarded. The callback runs on libapi's interrupt stack
+ * (psyq_game_interrupt_sp), since the interrupted code's sp may be a data
+ * pointer. ra is set to a sentinel, since the dispatcher runs the
  * body to its return. A zero cb_addr does nothing, and an address with no
  * compiled body logs a warning. The handler's gate hits are host-initiated
  * for the oracle's clock replay. OPENPETE_CB_DEBUG (read once) logs entry
@@ -534,6 +536,7 @@ static void invoke_psx_callback(CPUState* cpu, uint32_t cb_addr,
     if (cb_addr == 0) return;
     openpete_guest_regs_t saved;
     openpete_guest_regs_save(cpu, &saved);
+    openpete_guest_regs_interrupt_sp(cpu, psyq_game_interrupt_sp());
     cpu->a0 = a0; cpu->a1 = a1; cpu->ra = 0xDEADBEEF;
     static int s_cbdbg = -1; if (s_cbdbg < 0) s_cbdbg = op_envrow_get("OPENPETE_CB_DEBUG") ? 1 : 0;
     if (s_cbdbg) OPL_INFO_F("thunks", "DBG callback 0x%08X enter pos=%u sp=0x%08X", cb_addr, openpete_sched_pos(), cpu->sp);

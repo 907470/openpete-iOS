@@ -382,6 +382,13 @@ unsigned psyq_game_spu_bank_blast_len(void);
  * @return How many names were written; 0 when the game names no sounds. */
 int  psyq_game_sfx_slot_names(unsigned spu_addr, const char** out, int max);
 
+/** @brief Return the sp the game's libapi gives its interrupt handler.
+ *
+ * ResetCallback stores it in the jump buffer it hands the kernel
+ * (HookEntryInt); the callbacks it dispatches keep their frames below it.
+ * @return The address, 0 when the game names none. */
+uint32_t psyq_game_interrupt_sp(void);
+
 /* --- The game's descriptor --------------------------------------------- */
 
 /* recomp.conf's PSYQ addresses, generated into game_identity.c as
@@ -423,6 +430,7 @@ typedef struct psyq_game_hooks {
     void (*mirror_pad_slot2)(CPUState* cpu);
     void (*mirror_memcard_init)(CPUState* cpu);
     uint32_t rand_seed_addr;
+    uint32_t interrupt_sp;
     uint16_t root_counter2;
     uint32_t libgpu_env_addr;
     uint32_t libgpu_clear_block_addr;

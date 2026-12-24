@@ -355,6 +355,15 @@ add_test(NAME psxtrace_schedule_sync_spin COMMAND psxtrace_schedule_test sync-sp
 add_test(NAME psxtrace_schedule_vblpos_covered COMMAND psxtrace_schedule_test vblpos-covered)
 set_tests_properties(psxtrace_schedule_bounds PROPERTIES TIMEOUT 30)
 
+# guest_regs_test - a callback run for an interrupt keeps its frame on the
+# interrupt stack and gives the interrupted code its registers back.
+add_executable(guest_regs_test guest_regs_test.c)
+target_include_directories(guest_regs_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(guest_regs_test PROPERTIES C_STANDARD 11)
+add_test(NAME guest_regs_test COMMAND guest_regs_test)
+
 # psxtrace_loads_test - the windows a golden's own reads give a region to
 # differ in: a read's length from its sectors and speed, the first and last
 # record inside, a long read outlasting a later short one, and the sidecars

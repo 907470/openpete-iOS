@@ -205,6 +205,11 @@ route and the sound tables, plus the generated `<tag>_psyq_conf` and
 `<tag>_psyq_stub_table`. The shared `psyq_game_*` entries the thunk layer
 calls forward to it (`games/common/psyq/psyq_game_hooks.c`); a member left 0
 or NULL takes the inert default the header documents.
+`interrupt_sp` is the exception: left 0, the game's interrupt callbacks run on
+the interrupted code's sp and write their frames wherever it points. Its value
+is the sp the game's `ResetCallback` stores behind its `setjmp` call;
+`tests/harness/test_interrupt_stack.py` reads it from the executable and
+checks every callback.
 
 The shared entry builds the launcher's view of the game
 (`openpete_launcher_game`, `core/include/openpete_launcher.h`) from the
