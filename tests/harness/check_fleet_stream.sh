@@ -44,13 +44,14 @@
 # repository sync base (reuse from another checkout, checksum trust, recheck,
 # locks, concurrent runs, build seed, status and clean) with concurrent hosts.
 #
-# Exit: 0 every case holds, 1 a case failed (named).
+# Exit: 0 every case holds, 1 a case failed (named), 64 skip (no PIL).
 set -u
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/presentation-game.sh
 source scripts/presentation-game.sh
 # shellcheck source=scripts/corpus-resume.sh
 source scripts/corpus-resume.sh
+python3 -c "import PIL" 2>/dev/null || { echo "[fleet-stream] SKIP: PIL unavailable"; exit 64; }
 
 W="$(mktemp -d -t fleet-stream.XXXXXX)"
 trap 'rm -rf "${W:?}"' EXIT

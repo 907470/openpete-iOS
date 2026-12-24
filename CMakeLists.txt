@@ -2388,6 +2388,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         TIMEOUT 180
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # The golden fleet's self-test (scripts/golden-fleet.py and the row stream
+    # of scripts/corpus-resume.sh) on synthetic tiles, with a fake supervisor
+    # and simulated hosts: no binary, no disc, no remote host. TIMEOUT is about
+    # four times the longest wall time measured, 374 s on a busy machine. Skips (64) without
+    # PIL.
+    add_test(NAME fleet_stream
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_fleet_stream.sh)
+    set_tests_properties(fleet_stream PROPERTIES
+        LABELS "slow;unit;tooling"
+        TIMEOUT 1500
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "CORPUS_JOBS=1"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Vibration arrives at the motors: SDL's virtual pad records what the game
     # commands over a movie, with the actuator hook and without it.
     add_test(NAME rumble
