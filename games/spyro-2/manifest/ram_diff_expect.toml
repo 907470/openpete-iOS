@@ -81,8 +81,8 @@ owner  = "oracle CI"
 class  = "load_timing"
 start  = 0x8006700C
 end    = 0x80067010
-name   = "D_8006700C (title frame counter word; byte 1 follows the title's step timing)"
-reason = "advances per title-loop frame during the pre-anchor reads"
+name   = "D_8006700C (VBLANK counter of the title and of play, zeroed by the level loader; byte 1 follows the title's step timing)"
+reason = "advances per VBLANK during the pre-anchor reads"
 owner  = "per-game oracle"
 
 [[expect]]

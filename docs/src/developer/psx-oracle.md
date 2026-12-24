@@ -22,6 +22,13 @@ of Spyro 2 and 3 compare every record, those inside a load too, and beside the
 regions the level's memory (`--memory`, below). Spyro 1's row lets a load's
 regions differ inside a load window and does not compare that memory.
 
+What these rows do not compare: VRAM, SPU RAM, the scratchpad and the CPU's
+registers; the drawing buffers and the stack; the kernel's and the libraries'
+RAM outside the regions; and a value that is wrong between two anchors and
+right again at the next. Between two anchors the GTE row compares the commands,
+and 11 intervals of Spyro 2's demo and 12 of Spyro 3's have none (Spyro 1's:
+0), so there it compares only that openpete makes none either.
+
 ### ares
 
 `scripts/setup_reference.sh` fetches ares at the commit in
@@ -204,16 +211,20 @@ entry in use refuses the golden, so the sidecar also checks
 records of Spyro 2 and 3 only the kernel's own code loads from the table, and
 none of the words taken.
 
-`--memory LOW:HIGH` (at most four of them) writes `<trace>.mem`: per record one
+`--memory LOW:HIGH` (at most twelve of them) writes `<trace>.mem`: per record one
 64-bit FNV-1a hash over the 32-bit words of the pieces of RAM named, taken with
 the region hashes at the anchor. The recipes of Spyro 2 and 3 name RAM that no
 region of the manifest holds: the level's data and what the game keeps beside
 it, without the drawing buffers and the stack. openpete hashes the same pieces
 (`core/diag/psxtrace_memory.c`); a record that differs is a divergence like a
-region's, printed as `memory`, and the `schedule: memory:` line counts the
+region's, printed as `memory`; the gate requires every record of a run, a
+short one too, to be compared and equal. The `schedule: memory:` line counts the
 records compared. The hash does not say where a difference lies:
 `OPENPETE_PSXTRACE_RAM_DUMP` writes openpete's RAM at a record. Spyro 1's
-recipe names no piece, so its row does not compare this RAM.
+recipe names no piece, so its row does not compare this RAM. The ends of the
+pieces fit the levels of the attract demo; each recipe gives the reason for
+them. `tests/harness/test_level_memory.py` (ctest `psx_oracle_level_memory`)
+spoils one hash and one byte of every piece and requires both rows to go red.
 
 ### Exact tick, VBLANK positions and libspu calls
 
@@ -1217,8 +1228,21 @@ A line is named by its first words. `loaded` lines come before the first
 record, `ended` lines after the last. A row says exactly the lines of its
 block; one that is missing, twice there, new or with another number fails it,
 and so does a golden without a block. A run cut short says the same `loaded`
-lines, and each `ended` line once with numbers of its own. A line that a
+lines, and each `ended` line once with numbers of its own; a run given a limit
+that reaches the golden's end anyway is held to all of them. A line that a
 renderer change moves (scenes fed, sectors baked) does not belong in the file.
+
+Where the replay hands the game an answer of the reference, openpete's own is
+counted, so that a wrong one is not hidden by the right one that replaced it:
+
+- `srand arguments replaced`: the calls of `srand` whose argument was not the
+  reference's seed, and a digest of both values of each. The game seeds from
+  root counter 2, which openpete answers with one value; a call that passes a
+  constant is not among them.
+- `CdSync polls answered otherwise by openpete`: the polls openpete would
+  have answered otherwise, of those answered from the reference, and a digest
+  of which they were and what it would have said. openpete's reads complete at
+  once, so it says "complete" where the reference's drive was still busy.
 
 ```sh
 python3 tools/oracle_replay.py show /tmp/s2.log games/spyro-2/manifest/replay.txt "psxtrace-demo-20k stock"

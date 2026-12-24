@@ -4238,9 +4238,10 @@ void psyq_CdSync(CPUState* cpu) OP_REQUIRES(sim) {
      * Without rows for this record, a poll before the pending command's
      * completion answers "in progress", as libcd did until the drive's
      * second response arrived; a game that polls again with no VBL passed
-     * in between is spinning, and each such poll passes one VBL. */
+     * in between is spinning, and each such poll passes one VBL. openpete's
+     * own answer goes to the schedule, which counts where it differs. */
     int32_t ref_rc; uint32_t ref_vbl;
-    if (mode != 0 && openpete_sched_active() && openpete_sched_cdsync(mode, cpu->ra, &ref_rc, &ref_vbl)) {
+    if (mode != 0 && openpete_sched_active() && openpete_sched_cdsync(mode, cpu->ra, rc, &ref_rc, &ref_vbl)) {
         cd_defer_before_call(cpu);
         if (ref_vbl > openpete_sched_pos()) sched_charge_to(cpu, ref_vbl, "CdSync poll");
         spu_clock_charge(openpete_sched_last_tick());
@@ -5135,7 +5136,9 @@ void psyq_srand(CPUState* cpu) {
     uint32_t seed;
     if (openpete_sched_active() && openpete_sched_next_srand(&seed)) {
         /* The reference's seed: a game that seeds from a root counter reads
-         * hardware time, which openpete answers with 0. */
+         * hardware time, which openpete answers with one value
+         * (psyq_game_root_counter2). The gate stores the lines of the calls
+         * whose argument differed (tools/oracle_replay.py). */
         if (seed != cpu->a0)
             OPL_INFO_F("thunks", "schedule: srand(0x%08X) replaces the game's 0x%08X", seed, cpu->a0);
         cpu->a0 = seed;

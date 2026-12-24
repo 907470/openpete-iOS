@@ -503,8 +503,10 @@ static int load_sio0(const char* trace) {
  * the value of the next row of its record with its mode and site, and a
  * row whose VBLANK is ahead of the position charges the VBLs up to it (a
  * game spinning on the drive spent them in the spin). Rows of earlier
- * records are polls openpete's tick did not make. */
-typedef struct { uint32_t rec, vbl, ra, n; int32_t mode, ret; uint64_t tick; } sched_cdsync_t;
+ * records are polls openpete's tick did not make. own_differs counts the
+ * polls openpete would have answered with another value, own_hash folds each
+ * one's place in the run and that value (FNV-1a over 32-bit words). */
+typedef struct { uint32_t rec, vbl, ra, n; int32_t mode, ret; uint64_t tick, own_hash; uint32_t own_differs; } sched_cdsync_t;
 /* The reference's clock (CPU cycles) at the row the last waited VSync or
  * CdSync poll was answered from; 0 when the answer came from no row. An
  * event the reference recorded with a clock value (a read's completion
@@ -513,6 +515,8 @@ static uint64_t s_last_tick = 0, s_read_done_tick = 0;
 uint64_t openpete_sched_last_tick(void) { return s_last_tick; }
 uint64_t openpete_sched_read_done_tick(void) { return s_read_done_tick; }
 
+#define SCHED_FNV_BASIS 0xCBF29CE484222325ull
+#define SCHED_FNV_PRIME 0x100000001B3ull
 static sched_cdsync_t* s_cs = NULL; static uint32_t s_cs_n = 0, s_cs_next = 0, s_cs_left = 0;
 static uint32_t s_cs_answered = 0, s_cs_unmade = 0, s_cs_charged = 0;
 
@@ -535,13 +539,14 @@ static int load_cdsync(const char* trace) {
         if (!grown) { sidecar_oom(buf, s_cs, ".cdsync", s_cs_n); s_cs = NULL; s_cs_n = 0; return 0; }
         s_cs = grown;
         s_cs[s_cs_n].rec = rec; s_cs[s_cs_n].vbl = vbl; s_cs[s_cs_n].ra = ra; s_cs[s_cs_n].n = n;
-        s_cs[s_cs_n].mode = mode; s_cs[s_cs_n].ret = ret; s_cs[s_cs_n].tick = tick; s_cs_n++;
+        s_cs[s_cs_n].mode = mode; s_cs[s_cs_n].ret = ret; s_cs[s_cs_n].tick = tick;
+        s_cs[s_cs_n].own_differs = 0; s_cs[s_cs_n].own_hash = SCHED_FNV_BASIS; s_cs_n++;
     }
     free(buf);
     return s_cs_n != 0;
 }
 
-int openpete_sched_cdsync(int mode, uint32_t ra, int32_t* ret_out, uint32_t* target_out) {
+int openpete_sched_cdsync(int mode, uint32_t ra, int32_t own, int32_t* ret_out, uint32_t* target_out) {
     s_last_tick = 0;
     if (!s_active || !s_cs || s_failed) return 0;
     const uint32_t cur_rec = sched_cur_rec();
@@ -559,6 +564,10 @@ int openpete_sched_cdsync(int mode, uint32_t ra, int32_t* ret_out, uint32_t* tar
         if (cur_rec == s_lq_rec) s_lq_after++;
     }
     s_cs_answered++;
+    if (own != s_cs[k].ret) {
+        s_cs[k].own_differs++;
+        s_cs[k].own_hash = ((s_cs[k].own_hash ^ (s_cs[k].n - s_cs_left)) * SCHED_FNV_PRIME ^ (uint32_t)own) * SCHED_FNV_PRIME;
+    }
     if (--s_cs_left == 0) s_cs_next = k + 1;
     return 1;
 }
@@ -1719,6 +1728,20 @@ static void clock_summary(void) {
         OPL_INFO_F("psxtrace", "clock: late rows whose target the reference had entered before the wait: %u of %u", missed, s_vp_late);
 }
 
+/** @brief Log how many answered CdSync polls openpete would have answered otherwise, with one digest of which and how. */
+static void cdsync_own_summary(void) {
+    uint32_t differs = 0;
+    uint64_t h = SCHED_FNV_BASIS;
+    for (uint32_t i = 0; i < s_cs_n; i++) {
+        if (!s_cs[i].own_differs) continue;
+        differs += s_cs[i].own_differs;
+        h = ((h ^ i) * SCHED_FNV_PRIME ^ s_cs[i].own_hash) * SCHED_FNV_PRIME;
+    }
+    if (s_cs)
+        OPL_INFO_F("psxtrace", "schedule: CdSync polls answered otherwise by openpete: %u of %u, digest 0x%016llx", differs, s_cs_answered,
+                   (unsigned long long)h);
+}
+
 void openpete_sched_summary(void) {
     if (!s_active) return;
     OPL_INFO_F("psxtrace", "schedule: consumed %u/%u waited VSync rows, %u/%u reads (%u sync, %u async), %u/%u seeds, "
@@ -1745,6 +1768,7 @@ void openpete_sched_summary(void) {
         OPL_INFO_F("psxtrace", "schedule: root counter 2: %u/%u game reads answered from the reference, "
                    "%u read(s) with no row in their record, %u row(s) passed unread",
                    s_rc2_answered, s_rc2_n, s_rc2_unmade, s_rc2_skipped + (s_rc2_n - s_rc2_next));
+    cdsync_own_summary();
     clock_summary();
     loop_summary();
 }

@@ -74,7 +74,7 @@ static int write_file(const char* path, const char* ext, const char* text) {
 
 /** @brief Remove the sidecars and the captured log of a case. */
 static void cleanup(const char* path) {
-    const char* exts[] = { ".loads", ".vsync", ".padcmd", ".sio0", ".card", ".vblpos", ".spuq", ".log" };
+    const char* exts[] = { ".loads", ".vsync", ".cdsync", ".padcmd", ".sio0", ".card", ".vblpos", ".spuq", ".log" };
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
         char p[512];
         snprintf(p, sizeof(p), "%s%s", path, exts[i]);
@@ -334,6 +334,37 @@ static int run_sync_spin(void) {
     return g_fail;
 }
 
+/** @brief Run the cdsync-own case and return its exit status.
+ *
+ * Six polls take the reference's answers from three rows. openpete's own
+ * answer differs at the second and third poll of the first row and at the
+ * one of the last. The summary's count and digest are checked by the test's
+ * PASS_REGULAR_EXPRESSION; the digest is FNV-1a's over the polls' places and
+ * values, folded into one over the rows'.
+ * @param other Nonzero to give one differing poll another own answer, which moves the digest and not the count.
+ * @return 0 when every check passed, else 1. */
+static int run_cdsync_own(int other) {
+    const char* trace = "psxtrace_schedule_test.cdsync-own";
+    static const uint32_t stamps[2] = { 10, 20 };
+    cleanup(trace);
+    check(write_file(trace, ".vsync", "psxtrace-vsync v3\n0 1 -1 17 17 1600 1605 6 1 8001E89C\n"), "write .vsync");
+    check(write_file(trace, ".loads", "psxtrace-loads v1\n"), "write .loads");
+    check(write_file(trace, ".cdsync", "psxtrace-cdsync v2\n0 1 11 1 2 3 80001000 100\n1 1 11 1 0 2 80002000 200\n2 1 12 1 2 1 80001000 300\n"), "write .cdsync");
+    check(openpete_sched_open(trace) == 1, "schedule opens the sidecars");
+    openpete_sched_set_stamps(stamps, 2);
+    openpete_psxtrace_anchor_hits = 1;   /* record 1 */
+    const struct { uint32_t ra; int32_t own, ret; } polls[] = {
+        {0x80001000u, 2, 2}, {0x80001000u, 5, 2}, {0x80001000u, other ? 4 : 0, 2}, {0x80002000u, 0, 0}, {0x80002000u, 0, 0}, {0x80001000u, 5, 2}};
+    for (int i = 0; i < 6; i++) {
+        int32_t ret = -1; uint32_t vbl = 0;
+        check(openpete_sched_cdsync(1, polls[i].ra, polls[i].own, &ret, &vbl) == 1 && ret == polls[i].ret, "the poll takes the reference's answer");
+    }
+    openpete_sched_summary();
+    cleanup(trace);
+    printf("cdsync-own: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
 /** @brief Run the vblpos-covered case and return its exit status.
  *
  * Under the clock replay the read's in-work VBLANK 13 is due at the 40th
@@ -416,6 +447,8 @@ int main(int argc, char** argv) {
     if (strcmp(argv[1], "sync-sample-boot") == 0) return run_sync_sample(1);
     if (strcmp(argv[1], "vblpos-anchor") == 0) return run_vblpos_anchor();
     if (strcmp(argv[1], "sync-spin") == 0) return run_sync_spin();
+    if (strcmp(argv[1], "cdsync-own") == 0) return run_cdsync_own(0);
+    if (strcmp(argv[1], "cdsync-own-other") == 0) return run_cdsync_own(1);
     if (strcmp(argv[1], "vblpos-covered") == 0) return run_vblpos_covered();
     if (strcmp(argv[1], "vblpos-missed") == 0) return run_vblpos_missed();
     fprintf(stderr, "psxtrace_schedule_test: unknown case %s\n", argv[1]);

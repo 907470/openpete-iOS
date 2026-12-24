@@ -35,6 +35,8 @@ HEADER = """# How a green run replays each golden: every number openpete prints 
 # A `gte row:` or `vbl row:` belongs to the list of tolerated differences.
 LINE = re.compile(r"^(?: *[\d.]+ \[\w+ *\] )?((?:psxtrace: +(?:schedule|clock replay|clock|loop|card|vbl deltas|gte|anchor armed): "
                   r"|cdrom: controller).*)$", re.M)
+# A srand call whose own argument was not the reference's seed, which replaced it.
+SEED = re.compile(r"^(?: *[\d.]+ \[\w+ *\] )?(thunks: schedule: srand\(.*)$", re.M)
 READ = re.compile(r"^(?: *[\d.]+ \[\w+ *\] )?(cd: schedule: .*)$", re.M)
 # The last line before the first record.
 START = "psxtrace: anchor armed: "
@@ -65,8 +67,8 @@ def read_log(log):
             group = "ended"
     if group == "loaded":
         raise Malformed("the log does not say that the anchor was armed")
-    reads = READ.findall(log)
-    out[("ended", "disc reads")] = f"{len(reads)} {hashlib.sha256(chr(10).join(reads).encode()).hexdigest()[:16]}"
+    for name, lines in (("disc reads", READ.findall(log)), ("srand arguments replaced", SEED.findall(log))):
+        out[("ended", name)] = f"{len(lines)} {hashlib.sha256(chr(10).join(lines).encode()).hexdigest()[:16]}"
     return out
 
 

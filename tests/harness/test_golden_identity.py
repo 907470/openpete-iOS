@@ -118,8 +118,20 @@ class GoldenIdentity(unittest.TestCase):
             for bad in (f"{row}\n", re.sub(r" (100|5) ", " - ", f"{row} ", count=1).strip() + f"\n# {count}=1\n", f"{row}\n# {count}=2\n", f"x{row}\n# {count}=1\n", f"{row} zz zz!\n# {count}=1\n" if kind not in ("spuq", "card") else "",
                         "1" + row[1:] + f"\n# {count}=1\n" if kind not in ("vsync", "cdsync") else ""):
                 self.assertIsNotNone(verdict(bad), (kind, bad))
+        for kind, (row, count) in rows.items():
+            column = {"vsync": 6, "loads": 3, "cdsync": 7, "vblpos": 10, "spuq": 6, "spureg": 8}.get(kind)
+            self.assertEqual(sidecar_check.FORMS[kind][2], column, kind)
+            if column is None:
+                continue
+            tick = int(row.split()[column])
+            for later, sound in ((tick + 1, True), (tick - 1, False)):
+                second = row.split()
+                second[0], second[column] = "1", str(later)
+                path = self.dir / f"x.{kind}"
+                path.write_text(f"psxtrace-{kind} 1 build=x\n{row}\n{' '.join(second)}\n# {count}=2\n")
+                self.assertEqual(sidecar_check.problem(path) is None, sound, (kind, later))
         path = self.dir / "x.mem"
-        for hashed in ("c0ffee00c0ffee", "00C0FFEE00C0FFEE", "0x00c0ffee00c0ff", "00c0ffee00c0ffee0"):
+        for hashed in ("", "c0ffee00c0ffee", "00C0FFEE00C0FFEE", "0x00c0ffee00c0ff", "00c0ffee00c0ffee0"):
             path.write_text(f"psxtrace-mem 1 build=x\n0 0 {hashed}\n# rows=1\n")
             self.assertIsNotNone(sidecar_check.problem(path), hashed)
         path = self.dir / "x.cdirq"

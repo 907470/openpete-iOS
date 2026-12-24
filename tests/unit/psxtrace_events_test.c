@@ -16,7 +16,7 @@
 static uint8_t s_ram[0x200000], s_before[0x200000];
 static int     s_fail = 0;
 /* What a case changes in openpete's own kernel, and in the sidecar's addresses. */
-static uint32_t s_used_entry = 0, s_table_bytes = 0, s_wrong_row = ~0u, s_table_at = TABLE;
+static uint32_t s_used_entry = 0, s_table_bytes = 0, s_wrong_row = ~0u, s_late_row = ~0u, s_table_at = TABLE;
 
 /** @brief Print a failed check and mark the test failed.
  * @param ok The check's result.
@@ -73,7 +73,7 @@ static int take(const char* trace, const change_t* changes, int n, uint32_t rows
         uint32_t v = ram_word(s_table_at + i * 4u);
         for (int c = 0; c < n; c++)
             if (changes[c].word == i) v = changes[c].value;
-        fprintf(f, "%u 0 0x%08X 0x%08X\n", i + from, 0xA0000000u + s_table_at + i * 4u + (i == s_wrong_row ? 4u : 0u), v);
+        fprintf(f, "%u %u 0x%08X 0x%08X\n", i + from, i == s_late_row ? 1u : 0u, 0xA0000000u + s_table_at + i * 4u + (i == s_wrong_row ? 4u : 0u), v);
     }
     fprintf(f, "# words=%u\n", rows);
     fclose(f);
@@ -110,6 +110,7 @@ int main(int argc, char** argv) {
     const struct { const char* what; change_t change[2]; int n; } refused[] = {
         {"a word of an entry in use", {{1 * 7 + 2, 0x21u}, {0, 0}}, 1},
         {"an entry only the reference uses", {{17 * 7 + 1, 0x2000u}, {0, 0}}, 1},
+        {"an entry only the reference uses, by its status's upper half", {{17 * 7 + 1, 0x20000u}, {0, 0}}, 1},
         {"an entry only openpete uses", {{4 * 7 + 1, 0u}, {0, 0}}, 1},
         {"a used entry's word after a leftover", {{6 * 7, 5u}, {4 * 7 + 2, 5u}}, 2},
     };
@@ -126,6 +127,9 @@ int main(int argc, char** argv) {
     s_wrong_row = 100;
     check(take(trace, NULL, 0, WORDS, HEADER, 0) == -1, "a row of another address");
     s_wrong_row = ~0u;
+    s_late_row = 100;
+    check(take(trace, NULL, 0, WORDS, HEADER, 0) == -1, "a row of a later record");
+    s_late_row = ~0u;
     check(take(trace, NULL, 0, WORDS - 1u, HEADER, 0) == -1, "a missing row");
     check(take(trace, NULL, 0, WORDS + 1u, HEADER, 0) == -1, "an extra row");
     check(take(trace, NULL, 0, WORDS, HEADER, 1) == -1, "rows that do not start at 0");

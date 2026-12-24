@@ -69,6 +69,25 @@ class Verdicts(unittest.TestCase):
         found = ov.judge(want, log.replace("frames_compared=40", "frames_compared=0"))["findings"]
         self.assertIn(("records", "VACUOUS"), [(f["check"], f["level"]) for f in found])
 
+    def test_level_memory_of_a_short_run(self):
+        """A short run is held to its memory hashes: all compared, none differing."""
+        want, log = oracle_fake.healthy("clock", reached=21)
+        self.assertEqual(ov.judge(want, log)["verdict"], "TRUNCATED")
+        for text in ("21 records compared, 1 differ", "0 records compared, 0 differ", "40 records compared, 0 differ"):
+            spoiled = log.replace("21 records compared, 0 differ", text)
+            self.assertNotEqual(spoiled, log)
+            self.assertEqual([f["check"] for f in ov.judge(want, spoiled)["findings"]], ["records"], text)
+
+    def test_a_limit_past_the_end(self):
+        """A run that was given a limit and reached the golden's end owes the numbers of a full run."""
+        want, log = oracle_fake.healthy("clock")
+        want.update(truncate=10**6, reach=want["records"])
+        self.assertEqual(ov.judge(want, log)["verdict"], "PASS")
+        for name in ("late-row-missed", "cdsync-answers-other", "srand-argument-changed", "memory-not-compared", "schedule-wait-left"):
+            _, check, spoil = oracle_fake.SPOILS[name]
+            result = ov.judge(want, spoil(log))
+            self.assertEqual((result["verdict"], check in [f["check"] for f in result["findings"]]), ("FAIL", True), name)
+
     def test_music_bounds_are_needed(self):
         """A recipe without the music bounds is red, whatever was counted."""
         want, log = oracle_fake.healthy()

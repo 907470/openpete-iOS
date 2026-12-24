@@ -356,6 +356,12 @@ add_test(NAME psxtrace_schedule_vblpos_covered COMMAND psxtrace_schedule_test vb
 add_test(NAME psxtrace_schedule_vblpos_missed COMMAND psxtrace_schedule_test vblpos-missed)
 set_tests_properties(psxtrace_schedule_vblpos_missed PROPERTIES PASS_REGULAR_EXPRESSION
     "before the wait: 3 of 5.*vblpos-missed: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME psxtrace_schedule_cdsync_own COMMAND psxtrace_schedule_test cdsync-own)
+set_tests_properties(psxtrace_schedule_cdsync_own PROPERTIES PASS_REGULAR_EXPRESSION
+    "by openpete: 3 of 6, digest 0x45cc1591e5ef5c02.*cdsync-own: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME psxtrace_schedule_cdsync_own_other COMMAND psxtrace_schedule_test cdsync-own-other)
+set_tests_properties(psxtrace_schedule_cdsync_own_other PROPERTIES PASS_REGULAR_EXPRESSION
+    "by openpete: 3 of 6, digest 0x18da9e3aa3f807e6.*cdsync-own: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
 set_tests_properties(psxtrace_schedule_bounds PROPERTIES TIMEOUT 30)
 
 # guest_regs_test - a callback run for an interrupt keeps its frame on the

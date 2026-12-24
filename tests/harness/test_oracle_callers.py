@@ -50,6 +50,7 @@ CALLERS = {
     "scripts/container.sh": ({0}, "fail on any other"),
     "tests/harness/test_golden_identity.py": (set(), "a test of the gate"),
     "tests/harness/test_load_windows.py": (set(), "a test of the gate"),
+    "tests/harness/test_level_memory.py": (set(), "a test of the gate"),
     "tests/harness/test_oracle_callers.py": (set(), "this test"),
 }
 
@@ -171,7 +172,7 @@ class Gate(identity.GoldenIdentity):
                 last = next((n for n, w in enumerate(passed) if w.startswith("OPENPETE_")), len(passed))
                 self.assertEqual(self.was_passed(), (passed[:at] + EVERY + passed[at + 1:last], EVERY_SET | set(passed[last:])))
                 for line in oracle_fake.ROWS.get(kind, ({}, ""))[1].splitlines(keepends=True):
-                    code = self.run_gate(log.replace(line, ""), *args, env=env, more=more, game=game)[0]
+                    code = self.run_gate(log.replace(line.replace("@n@", str(oracle_fake.RECORDS)), ""), *args, env=env, more=more, game=game)[0]
                     self.assertIn(code, (2, 3), f"passes without {line!r}")
 
     def test_windows_need_the_clock(self):
@@ -650,6 +651,17 @@ class Callers(unittest.TestCase):
                 if kept:
                     self.assertIn("verdict: PASS", (Path(kept[1]) / "spyro-9.log").read_text())
                 shutil.rmtree(logs)
+            reference = tree / "games/spyro-9/reference-other"
+            reference.mkdir()
+            for name in ("oracle.conf", "oracle-card.conf"):
+                (reference / name).write_text("")
+            gate.write_text(f"#!/bin/sh\necho \"$@\" >> {tree}/calls\necho '[psx-oracle] verdict: PASS'\nexit 0\n")
+            run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True)
+            rows = re.findall(r"^spyro-9 +(\S+) +PASS ", run.stdout, re.M)
+            self.assertEqual((run.returncode, sorted(rows)), (0, ["clock", "other", "other-card", "stock"]), run.stdout)
+            for name in ("oracle.conf", "oracle-card.conf"):
+                self.assertIn(f"--recipe games/spyro-9/reference-other/{name}", (tree / "calls").read_text())
+            shutil.rmtree(reference)
             for path, text in (("scripts/bench/timing_lock.py", "print('free')\n"), ("bin/tasklist.exe", "#!/bin/sh\n"),
                                ("build/windows-mingw/openpete.exe", "")):
                 (tree / path).parent.mkdir(parents=True, exist_ok=True)

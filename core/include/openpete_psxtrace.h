@@ -63,7 +63,7 @@ typedef struct {
     char     path[512];
 } openpete_record_dump_t;
 
-#define OPENPETE_MEMORY_SPANS 4u
+#define OPENPETE_MEMORY_SPANS 12u
 
 /* The golden's `.mem` rows: one hash per record over pieces of main RAM that
  * lie in no region (core/diag/psxtrace_memory.c). */
@@ -617,12 +617,13 @@ int  openpete_sched_padcmd_at(uint32_t vbl, int* known);
  * which reads 0 when no row answered.
  * @param mode CdSync mode.
  * @param ra Call site of the poll.
+ * @param own What openpete answers without the row; one that differs is counted and digested for the summary.
  * @param ret_out Receives the reference's return value.
  * @param target_out Receives the VBLANK the reference's poll returned at.
  * @return 1 with both outputs set; 0 when the schedule is inactive or
  *         failed, no `.cdsync` sidecar loaded, or the record has no such
  *         row left. */
-int  openpete_sched_cdsync(int mode, uint32_t ra, int32_t* ret_out, uint32_t* target_out);
+int  openpete_sched_cdsync(int mode, uint32_t ra, int32_t own, int32_t* ret_out, uint32_t* target_out);
 /** @brief Return the reference's CPU clock at the row the last waited VSync or CdSync poll was answered from.
  *
  * A reference event recorded with a lower clock value, such as a read's

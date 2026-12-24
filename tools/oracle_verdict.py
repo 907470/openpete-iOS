@@ -231,7 +231,9 @@ def check_exit(run):
 
 
 def check_records(run):
-    """Every record the run consumed was compared, none was passed over, and a full run consumed them all."""
+    """Every record the run consumed was compared, none was passed over, and a full run consumed them all.
+
+    Where the golden has a hash of further RAM for each record, all of those were compared too and none differed."""
     want = run.want["records"]
     if run.records < 0:
         return [fail("no summary line: the verifier did not report")]
@@ -246,6 +248,11 @@ def check_records(run):
         out.append(vacuous("no record was compared"))
     elif run.compared != run.records or run.left_out != [0, 0]:
         out.append(fail(f"of {run.records} records {run.compared} were compared, {run.left_out[0]} not compared and {run.left_out[1]} passed over"))
+    if re.search(r"psxtrace: schedule: memory: \d+ hashes", run.log):
+        row = run.last(r"psxtrace: schedule: memory: (\d+ records compared, \d+ differ)")
+        run.note(f"level memory: {row or 'no end line'}")
+        if row != f"{run.records} records compared, 0 differ":
+            out.append(fail(f"level memory: of {run.records} records {row or 'none is said to be compared'}"))
     return out
 
 
@@ -363,7 +370,7 @@ def check_replay(run):
         return [fail(f"replay: {e}")]
     if not stored:
         return [fail(f"replay: {path} holds nothing for {row}; tools/oracle_replay.py writes it from a run that was looked at")]
-    found = replay.differences(stored, seen, short=run.want["truncate"] > 0, gte=run.want["gte"])
+    found = replay.differences(stored, seen, short=run.want["truncate"] > 0 and not run.complete, gte=run.want["gte"])
     run.note(f"replay: {len(seen)} lines, {len(found)} other than stored for {row}")
     return [fail("replay: " + text) for text in found[:12]]
 

@@ -3052,6 +3052,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             ENVIRONMENT "OPENPETE_BIN=${_gbin}")
     endforeach()
 
+    # The same rows go red on a spoiled hash and on a changed byte of each piece
+    # of the memory they compare: short runs, about four minutes.
+    add_test(NAME psx_oracle_level_memory
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_level_memory.py)
+    set_tests_properties(psx_oracle_level_memory PROPERTIES
+        LABELS "slow;oracle"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 5400
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        DEPENDS "psx_oracle_match_spyro-2_ares;psx_oracle_match_spyro-3_ares")
+
     # The runahead rows, Spyro 2 and 3: the full golden under --runahead 3.
     # The reference's schedule refuses every in-memory state load, so no
     # speculation rolls back and every speculative VBL is compared with the

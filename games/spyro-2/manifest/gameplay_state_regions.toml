@@ -38,7 +38,12 @@
 #               0x8007F169 (step index table), 0x8007F180-0x8007F185 (per-step
 #               flags) - the title sequence sits one step further on the
 #               reference at hit 1, its counters 6 VBLs ahead; removed
-#               once openpete charges the pre-anchor reads their VBLs
+#               once openpete charges the pre-anchor reads their VBLs.
+#               D_8006700C is a VBLANK counter of play too: func_800125C8
+#               adds one per VBLANK, demo playback (func_80012488) two per
+#               tick, the level loader zeroes it and levels' moby updates
+#               read it. No row but the one on ares compares it
+#               (reference-ares/oracle.conf, --memory)
 #   cd_timing   D_8006830C/D_80068310, D_80068324 - stream-seek countdown and
 #               head position; a stream-seek residual no read model removes
 
