@@ -42,7 +42,8 @@ checks every 64 [ticks](glossary.md#tick) and logs
 A reload compiles and opens the new object first; a compile failure is
 logged and the running object stays. Once the new object opens, the old
 object's shutdown hook runs, its registrations are removed, `mod.toml` and
-`config.toml` are read again and `openpete_mod_entry` runs again. A
+`config.toml` are read again, the `[[material]]` rows are registered again
+and `openpete_mod_entry` runs again. A
 failure from there leaves the mod inactive until the next successful
 reload. Host state the mod keeps in its own variables does not carry
 over; the [arena](glossary.md#arena) does. A mod disabled in the Mods tab

@@ -1951,7 +1951,7 @@ static int mod_compile(const char* mod_dir, const char* id,
                        const char* sdk_dir, char key[65],
                        const char* out_path, int stamp);
 typedef int (*mod_entry_fn)(const openpete_mod_api_t*, openpete_mod_t*);
-static const openpete_mod_api_t s_api;
+static int mod_call_entry(struct openpete_mod* mod, mod_entry_fn entry, openpete_mods_ctx ctx);
 
 /** @brief Open a hot-reload object and run every check a load runs, without touching the running object.
  *
@@ -2032,7 +2032,8 @@ static int mod_run_shutdown_hook(struct openpete_mod* mod, const char* why) {
  * loaded to the fresh name, so it needs neither the SDK nor a compiler.
  * Then strips every registration, clears and re-parses the manifest,
  * re-registers key defaults, reloads config, recomputes the config and
- * shader keys, and re-runs entry; a failure from there leaves the mod
+ * shader keys, and arms the [[material]] rows and re-runs entry
+ * (mod_call_entry); a failure from there leaves the mod
  * inert. The old object stays resident. The mod's own host state does not
  * cross the reload: entry re-derives it. On success the registration
  * surfaces take the mod's enabled state again and the toggle epoch is
@@ -2062,6 +2063,9 @@ static void mod_hot_reload(struct openpete_mod* mod) {
                     "the running object", mod->id, sizeof hot_path - 1);
         return;
     }
+    /* An object loaded from .build/any/ or .build/ has no directory of the
+     * running game beside it. */
+    mod_make_build_dir(mod->dir);
     const char* src_obj = mod->obj_path;
     int obj_kind = mod->obj_kind;   /* a compile below makes it MOD_OBJ_GAME */
     if (need_compile) {
@@ -2145,20 +2149,9 @@ static void mod_hot_reload(struct openpete_mod* mod) {
     openpete_mods_config_load(mod, mod->dir, mod->log_tag);
     (void)config_compute_key(mod->dir, mod->cfg_key);
     (void)openpete_mods_shader_watch_key(mod->dir, mod->shader_key);
-    mod_order_note(mod, OPENPETE_MODSET_EV_ENTRY, 0, 0);
-    openpete_mods_arena_entry_begin(mod->id); /* replay its allocations */
-    const openpete_mods_site_t site = openpete_mods_site_open(OPENPETE_MODS_CTX_RELOAD_ENTRY);
-    openpete_mods_guard_enter(mod->id);
-    mod->in_entry = 1;
-    const int entry_rc = entry(&s_api, mod);
-    mod->in_entry = 0;
-    openpete_mods_guard_leave();
-    openpete_mods_site_close(site);
-    openpete_mods_arena_entry_end(mod->id);
-    if (entry_rc != 0) {
+    if (mod_call_entry(mod, entry, OPENPETE_MODS_CTX_RELOAD_ENTRY) != 0) {
         OPL_ERROR_F("mods", "%s: reload entry failed - mod is now INERT",
                     mod->id);
-        mod_strip_registrations(mod);
         return;
     }
     mod->dl = dl; /* old object deliberately stays resident */
@@ -2641,9 +2634,9 @@ static void cfg_apply_schedule_run(unsigned canonical_tick) {
 
 /** @brief Serve the Apply-committed config changes at a tick boundary.
  *
- * An entered mod with an object and sources is reloaded so its entry
- * re-reads the fresh values (build key unchanged, so the compile is a
- * cache hit); while reload_must_defer holds the reload, cfg_reload_pending
+ * An entered mod with an object is reloaded so its entry re-reads the
+ * fresh values, from a copy of the loaded object when the sources are
+ * unchanged or not shipped; while reload_must_defer holds the reload, cfg_reload_pending
  * stays set and the next boundary retries. A mod that never entered
  * (deferred row, assets-only) re-parses the file: entry reads it on first
  * enable. */
@@ -2651,7 +2644,7 @@ static void cfg_reload_drain(void) {
     for (int i = 0; i < mod_count(); i++) {
         struct openpete_mod* mod = mod_at(i);
         if (!mod->cfg_reload_pending) continue;
-        if (!(mod->dl && mod->has_src && mod->entered)) {
+        if (!(mod->dl && mod->entered)) {
             mod->cfg_reload_pending = 0;
             openpete_mods_config_load(mod, mod->dir, mod->log_tag);
         } else if (!reload_must_defer(mod)) {
@@ -5804,22 +5797,43 @@ static int build_mod(struct openpete_mod* mod, const char* sdk_dir,
     return rc == 0 ? 0 : mod_keep_unproven(mod->id, so_path, state);
 }
 
-typedef int (*mod_entry_fn)(const openpete_mod_api_t*, openpete_mod_t*);
-
 static void mod_register_materials(struct openpete_mod* mod);
 
-/** @brief Arm a mod's [[material]] rows, run openpete_mod_entry and resolve its UI section.
+/** @brief Arm a mod's [[material]] rows and call its entry point, the one path of every entry: boot, first enable and hot reload.
  *
- * Shared by the boot load and the deferred first-enable path. The arena's
- * per-mod call cursor is reset before entry. A missing entry symbol or a
- * nonzero entry result disables the mod; the latter strips what the entry
- * registered. Sets entered on success.
- * @return 0, or -1 on failure. */
-static int mod_run_entry(struct openpete_mod* mod) {
+ * The arena's per-mod call cursor is reset before the call, so an entry
+ * run again replays its allocations. A nonzero result strips the rows and
+ * whatever the entry registered.
+ * @param mod The mod, its manifest and config read.
+ * @param entry Its entry point.
+ * @param ctx The dispatch site's kind: OPENPETE_MODS_CTX_ENTRY or _RELOAD_ENTRY.
+ * @return The entry's result. */
+static int mod_call_entry(struct openpete_mod* mod, mod_entry_fn entry, openpete_mods_ctx ctx) {
     /* Manifest rows register before the entry's C materials, so on one
      * selector the C registration wins from api pin 13 and the manifest row
      * below it (mod_mat_outranks). */
     mod_register_materials(mod);
+    mod_order_note(mod, OPENPETE_MODSET_EV_ENTRY, 0, 0);
+    openpete_mods_arena_entry_begin(mod->id);
+    const openpete_mods_site_t site = openpete_mods_site_open(ctx);
+    openpete_mods_guard_enter(mod->id);
+    mod->in_entry = 1;
+    const int rc = entry(&s_api, mod);
+    mod->in_entry = 0;
+    openpete_mods_guard_leave();
+    openpete_mods_site_close(site);
+    openpete_mods_arena_entry_end(mod->id);
+    if (rc != 0) mod_strip_registrations(mod);
+    return rc;
+}
+
+/** @brief Enter a mod for the first time: find openpete_mod_entry, run it (mod_call_entry) and resolve the UI section.
+ *
+ * Shared by the boot load and the deferred first-enable path. A missing
+ * entry symbol or a nonzero entry result disables the mod. Sets entered on
+ * success.
+ * @return 0, or -1 on failure. */
+static int mod_run_entry(struct openpete_mod* mod) {
     mod_entry_fn entry =
         (mod_entry_fn)mod_dlsym(mod->dl, "openpete_mod_entry");
     if (!entry) {
@@ -5827,20 +5841,10 @@ static int mod_run_entry(struct openpete_mod* mod) {
                     mod->id);
         return -1; /* keep the .so resident; it is inert without chains */
     }
-    mod_order_note(mod, OPENPETE_MODSET_EV_ENTRY, 0, 0);
-    openpete_mods_arena_entry_begin(mod->id);
-    const openpete_mods_site_t site = openpete_mods_site_open(OPENPETE_MODS_CTX_ENTRY);
-    openpete_mods_guard_enter(mod->id);
-    mod->in_entry = 1;
-    int rc = entry(&s_api, mod);
-    mod->in_entry = 0;
-    openpete_mods_guard_leave();
-    openpete_mods_site_close(site);
-    openpete_mods_arena_entry_end(mod->id);
+    const int rc = mod_call_entry(mod, entry, OPENPETE_MODS_CTX_ENTRY);
     if (rc != 0) {
         OPL_ERROR_F("mods", "%s: openpete_mod_entry returned %d - disabled",
                     mod->id, rc);
-        mod_strip_registrations(mod); /* whatever it registered before failing */
         return -1;
     }
     mod_resolve_ui_section(mod, mod->dl);

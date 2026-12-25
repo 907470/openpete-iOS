@@ -1956,6 +1956,65 @@ else
     ok "typo'd channel rejected by name; mod loaded, no selector armed"
 fi
 
+# A mod with [[material]] rows and an entry point arms its rows at every
+# entry: once at boot, once at the reload an Apply queues. The entry reads
+# `gen`, so its log line proves that it ran again with the applied value.
+# Two copies: one with src/, one shipped without it, its object at the
+# legacy .build/<id> place, so no directory of the running game holds it.
+say "declarative materials: rows survive an Apply, with src/ and without"
+mkdir -p "$WORK/matreload/mat-reload/src" "$WORK/matreload/mat-reload/shaders"
+cp mods/declarative-reshade/shaders/tint.frag "$WORK/matreload/mat-reload/shaders/"
+cat > "$WORK/matreload/mat-reload/mod.toml" <<TOML
+[mod]
+id = "mat-reload"
+version = "0.0.1"
+game = "$PG_GAME"
+api = $API_VER
+[[config]]
+key = "gen"
+type = "int"
+default = 0
+[[material]]
+frag = "shaders/tint.frag"
+channel = "moby"
+[[material]]
+frag = "shaders/tint.frag"
+channel = "player"
+TOML
+echo 'gen = 0' > "$WORK/matreload/mat-reload/config.toml"
+cat > "$WORK/matreload/mat-reload/src/mat_reload.c" <<'CEOF'
+#include <openpete_mod_api.h>
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    api->log(self, OP_MOD_LOG_INFO, "entry gen=%d", (int)api->config_int(self, "gen", -1));
+    return 0;
+}
+CEOF
+echo mat-reload > "$WORK/matreload/enabled.txt"
+# mat_reload_leg <mods dir> <what>: Apply gen=1 at tick 60 and check that the
+# entry ran twice and the two rows armed before and after the reload.
+mat_reload_leg() {
+    local log="$1.log" boot after
+    OPENPETE_MODS_CFG_APPLY=60:mat-reload:gen=1 \
+        run_game "$1" $((300 + KEY0)) --renderer vk > "$log" 2>&1
+    boot="$(sed '/hot reload: mat-reload (/,$d' "$log" | grep -c 'mat-reload: material selector armed')"
+    after="$(sed -n '/hot reload: mat-reload (/,$p' "$log" | grep -c 'mat-reload: material selector armed')"
+    if [ "$boot" = 2 ] && [ "$after" = 2 ] && grep -q 'entry gen=0' "$log" && grep -q 'entry gen=1' "$log" &&
+       grep -q 'hot reload: mat-reload live' "$log"; then
+        ok "$2: 2 rows at boot, 2 after Apply; the entry read the applied value"
+    else
+        bad "$2: rows boot=$boot after=$after, entries: $(grep -o 'entry gen=[-0-9]*' "$log" | paste -sd' ' -)"
+    fi
+}
+mat_reload_leg "$WORK/matreload" "with src/"
+mkdir -p "$WORK/matprebuilt"
+cp -r "$WORK/matreload/mat-reload" "$WORK/matprebuilt/"
+rm -rf "$WORK/matprebuilt/mat-reload/src" "$WORK/matprebuilt/mat-reload/.build"
+mkdir -p "$WORK/matprebuilt/mat-reload/.build"
+cp "$WORK/matreload/mat-reload/.build/$PG_GAME/mat-reload.so" "$WORK/matprebuilt/mat-reload/.build/mat-reload.so"
+echo 'gen = 0' > "$WORK/matprebuilt/mat-reload/config.toml"
+echo mat-reload > "$WORK/matprebuilt/enabled.txt"
+mat_reload_leg "$WORK/matprebuilt" "without src/"
+
 # One flame breath per game, sampled at a feed-key VBL inside the breath:
 # the player and flame rows both have geometry on screen. The Spyro 2 and
 # 3 VBLs are the flame peaks their presentation corpus pins.

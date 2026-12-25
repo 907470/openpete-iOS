@@ -142,7 +142,8 @@ Rows declare the mod's settings. The engine renders them in the M
 overlay's Mods tab as checkboxes, sliders, inputs, and combo boxes,
 grouped and tooltipped. Apply writes the edit into `config.toml` with
 comments preserved and reloads the mod at the next tick boundary, so the
-entry point re-reads the values through `api->config_*`.
+entry point re-reads the values through `api->config_*`. A mod shipped as
+a prebuilt object without `src/` is reloaded the same way.
 
 ``` toml
 [[config]]
