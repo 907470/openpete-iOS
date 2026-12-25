@@ -108,6 +108,9 @@ class HookTest(unittest.TestCase):
             self.env.pop(k, None)
         self.git("init", "-q", "-b", "main")
         self.write("core/tail.c", nest("tail", 8, 4))
+        # No windows-mingw preset here: a toolchain that names an absent compiler skips that database.
+        self.write("cmake/toolchains/mingw-w64.cmake", "set(CMAKE_C_COMPILER absent-mingw-gcc)\n")
+        os.utime(self.cdb)
         # Tracked tiles committed before the hook is armed, as on the real
         # tree through the interim: they stay in the index.
         for i in range(3):
@@ -116,7 +119,7 @@ class HookTest(unittest.TestCase):
         self.write("tests/golden/spyro-1/dragons/demo-1-vk.png", TINY_PNG)
         shutil.copy2(os.path.join(ROOT, ".clang-tidy"),
                      os.path.join(self.repo, ".clang-tidy"))
-        self.git("add", "githooks", "core", "tests", ".clang-tidy")
+        self.git("add", "githooks", "core", "cmake", "tests", ".clang-tidy")
         self.git("commit", "-q", "-m", "init")
         for fence in ("complexity_ratchet.py", "doc_ratchet.py", "warning_ratchet.py",
                       "tidy_ratchet.py"):

@@ -30,9 +30,10 @@ rule and its scope roots (`Fence`).
   - the libclang TU parse and the definition walk, with the comment
     accessors the python bindings do not export (ctypes).
 """
-# rumble-guard: no-launch  input-lock-guard: no-launch  (the one launch-like
-# name below is a CMake target named in a comment; the module runs cmake and
-# compilers, never the game)
+# rumble-guard: no-launch  input-lock-guard: no-launch  wslenv-guard: no-launch
+# (the one launch-like name below is a CMake target named in a comment; the
+# module runs cmake and compilers, never the game)
+import hashlib
 import json
 import os
 import re
@@ -326,6 +327,13 @@ NO_BUILD_ENV = "OPENPETE_FENCE_NO_BUILD"
 BUILD_JOBS_ENV = "OPENPETE_FENCE_BUILD_JOBS"
 HEADER_TARGET = "openpete_generated_headers"
 NICE = ["nice", "-n", "10"]
+# How long an on-demand build waits for the build directory's lock
+# (scripts/lib/build_lock.py, which holds the repository's lock order), and
+# how long while a timing job holds or wants the timing window: the commit may
+# keep that window shut. No fence takes a lock itself: this wait is the only
+# one.
+BUILD_LOCK_WAIT_S = 1800
+BUILD_LOCK_TIMED_WAIT_S = 300
 
 
 def may_build(build=True):
@@ -338,8 +346,11 @@ def _cmake(cmd, root, what):
     """Run a cmake command under nice -n 10. -> seconds taken; Refusal
     naming `what` with the output tail on a nonzero exit."""
     t0 = time.monotonic()
+    env = dict(os.environ)
+    env.setdefault("OPENPETE_BUILD_LOCK_WAIT_S", str(BUILD_LOCK_WAIT_S))
+    env.setdefault("OPENPETE_BUILD_LOCK_TIMED_WAIT_S", str(BUILD_LOCK_TIMED_WAIT_S))
     p = subprocess.run(NICE + cmd, cwd=root, capture_output=True, text=True,
-                       errors="replace")
+                       errors="replace", env=env)
     if p.returncode != 0:
         tail = (p.stdout + p.stderr).strip()[-1200:]
         raise Refusal("%s failed (rc %d, `%s`):\n%s"
@@ -402,6 +413,43 @@ def linux_db(root, fence, build=True):
     path = os.path.join(root, DB_DEFAULT)
     configure_db(root, fence, "linux-release", path, build)
     return path
+
+
+# --------------------------------------------------------------------------
+# One run of the pre-commit hook
+#
+# The hook runs the ratchets side by side, in a directory RUN_ENV names. Ahead
+# of them ratchet_run.py configures the databases, builds the inputs and
+# leaves each database's -M results there; after them it stages the baselines
+# they left there. A fence run by hand (no RUN_ENV) does all of it itself.
+# --------------------------------------------------------------------------
+RUN_ENV = "OPENPETE_RATCHET_RUN"
+LEFT = "left-baselines"     # in that directory: the paths of the baselines left there, a line each
+
+
+def _deps_file(db_path):
+    """-> where this hook run keeps the -M results of db_path, or None."""
+    run_dir = os.environ.get(RUN_ENV)
+    if not run_dir:
+        return None
+    return os.path.join(run_dir, "deps-%s.json" % hashlib.sha1(
+        os.path.realpath(db_path).encode()).hexdigest()[:16])
+
+
+def save_deps(db_path, deps):
+    """Keep {source|object: [dependencies, error]} for this hook run."""
+    with open(_deps_file(db_path), "w") as fh:
+        json.dump(deps, fh)
+
+
+def held_deps(db_path):
+    """-> the -M results save_deps kept of this database, or None. Kept
+    results also say that the database's build-produced inputs exist."""
+    path = _deps_file(db_path)
+    if path is None or not os.path.isfile(path):
+        return None
+    with open(path) as fh:
+        return json.load(fh)
 
 
 def missing_input_text(dbname, build_dir, missing, targets):
@@ -521,6 +569,8 @@ def ensure_db_inputs(root, fence, path, rels=None, jobs=8, build=True,
     a fence that compiles or parses the database's TUs as they are. dbname
     names the database in the messages. -> the note for the fence's output
     line: entries probed, seconds, and the build when one ran."""
+    if held_deps(path) is not None:
+        return "inputs: present"
     t0 = time.monotonic()
     probed = []
 
@@ -872,28 +922,98 @@ def staged_tsv(root, tsv, changes):
     return p.stdout if p.returncode == 0 else None
 
 
-def reset_stale_hook_tsv(root, fence, staged_text):
+def reset_stale_hook_tsv(root, fence, staged_text, tsv=None):
     """A commit with no scope path: a staged hook-written baseline was left
     by a commit that failed after its hook passed; landing it here would
-    revert rows tightened since. -> True when it was unstaged."""
+    revert rows tightened since. -> True when HEAD's was staged in its place."""
+    tsv = tsv or fence.tsv
     if staged_text is None or parse_header(staged_text).get("written-by") != "hook":
         return False
-    git(root, "restore", "--staged", "--", fence.tsv)
-    git(root, "checkout", "--", fence.tsv, check=False)
-    say("%s: unstaged a stale hook-written %s" % (fence.name, fence.tsv))
+    text = head_tsv(root, tsv)
+    if text is None:
+        raise Refusal("staged %s was written by a hook and HEAD has none. "
+                      "`git rm --cached %s`." % (tsv, tsv))
+    write_staged(root, tsv, text)
+    say("%s: unstaged a stale hook-written %s" % (fence.name, tsv))
     return True
 
 
-def write_staged(root, tsv, text, staged_text):
-    """Write the baseline and stage it when it differs from the working copy
-    or from the staged copy."""
-    path = os.path.join(root, tsv)
-    current = open(path).read() if os.path.isfile(path) else None
-    if text != current or staged_text not in (None, text):
+def _staged_blob(root, tsv):
+    p = git(root, "show", ":" + tsv, check=False)
+    return p.stdout if p.returncode == 0 else None
+
+
+def write_staged(root, tsv, text):
+    """Write the baseline and stage it. In a hook run the text is left in the
+    run's directory instead, and ratchet_run.py stages every baseline once
+    the ratchets have ended: git refuses a second writer of the index."""
+    run_dir = os.environ.get(RUN_ENV)
+    if not run_dir:
+        stage(root, {tsv: text})
+        return
+    # The list says what must be there; stage looks for nothing else.
+    with open(os.path.join(run_dir, LEFT), "a") as fh:
+        fh.write(tsv + "\n")
+    path = os.path.join(run_dir, tsv)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(text)
+
+
+def left_baselines():
+    """-> {path: text} of the baselines the ratchets of this hook run left.
+    Refusal when one of them, or their list, cannot be read."""
+    run_dir = os.environ[RUN_ENV]
+    texts, name = {}, LEFT
+    try:
+        with open(os.path.join(run_dir, LEFT)) as fh:
+            names = fh.read().splitlines()
+        for name in names:
+            with open(os.path.join(run_dir, name)) as fh:
+                texts[name] = fh.read()
+    except OSError as e:
+        raise Refusal("the ratchets' %s cannot be read back (%s); no baseline is staged. "
+                      "Commit again." % (name, e))
+    return texts
+
+
+def stage(root, texts):
+    """Write and stage {path: text}, those the working copy or the index does
+    not hold already. A working copy that differs from the index holds an
+    edit that is in neither: refused before anything is written. A failing
+    `git add` puts the working copies back."""
+    old, edited = {}, []
+    for tsv, text in texts.items():
+        path = os.path.join(root, tsv)
+        current = open(path).read() if os.path.isfile(path) else None
+        staged = _staged_blob(root, tsv)
+        if current not in (text, staged):
+            edited.append(tsv)
+        if current != text or staged != text:
+            old[tsv] = current
+    if edited:
+        raise Refusal("this commit changes %s, whose working copy holds an unstaged change; nothing "
+                      "is written. Keep the change elsewhere, `git checkout -- %s`, and commit "
+                      "again." % (", ".join(edited), " ".join(edited)))
+
+    def put(tsv, text):
+        path = os.path.join(root, tsv)
+        if text is None:
+            os.unlink(path)
+            return
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:
             fh.write(text)
-        git(root, "add", "--", tsv)
+    if not old:
+        return
+    for tsv in old:
+        put(tsv, texts[tsv])
+    try:
+        git(root, "add", "--", *sorted(old))
+    except Refusal:
+        for tsv, text in old.items():
+            put(tsv, text)
+        raise
 
 
 # --------------------------------------------------------------------------

@@ -1376,6 +1376,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME golden_png_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_golden_png_guard.py)
     set_tests_properties(golden_png_guard_selftest PROPERTIES LABELS "fence")
+    # The pre-commit dispatcher: the reports' order, every refusal aborting,
+    # which fences overlap, its time limit, the staging of the ratchets'
+    # baselines, and its on-demand build beside a running one.
+    add_test(NAME pre_commit_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_pre_commit.py)
+    set_tests_properties(pre_commit_selftest PROPERTIES LABELS "fence")
     # The WSLENV fence's own tests: the per-launch rule on Python sources
     # (refused and passing shapes), the shell file-wide clearance, and the
     # checkout clean.
@@ -4091,7 +4097,7 @@ endfunction()
 openpete_add_warning_ratchet()
 
 # Tidy ratchet (scripts/fences/tidy_ratchet.py). The pre-commit hook runs it
-# inside the warning ratchet's process over the entries a commit alters; the
+# over the entries a commit alters; the
 # whole-corpus `check` is the explicit target tidy_ratchet and the ctest
 # label `tidy`, not part of ALL: a cold run is minutes of clang-tidy.
 add_custom_target(tidy_ratchet

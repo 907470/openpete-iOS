@@ -14,8 +14,8 @@ reads one front-end and one middle-end row from it; skipped without gcc.
 
 OnDemandInputTest drives ratchet_lib's on-demand configure and build of
 build-produced inputs against a stub cmake, the mod SDK directory
-choice, the hook's windows-mingw SKIP reasons (no toolchain, no configured
-build directory), a compiler that did not end by itself leaving
+choice, the hook's windows-mingw SKIP (no toolchain; a directory not yet
+configured is configured), a compiler that did not end by itself leaving
 nothing in the cache, a windows-mingw database missing a generated header
 built and then decided, and a database older than a CMake file configured
 again (refused, naming the command, when it may not configure).
@@ -408,19 +408,14 @@ class OnDemandInputTest(unittest.TestCase):
                 fh.write("#!/bin/sh\nexit 0\n")
             os.chmod(exe, 0o755)
 
-    def test_mingw_skips_only_without_a_toolchain_or_a_configured_directory(self):
+    def test_mingw_skips_only_without_a_toolchain(self):
         self.mingw_toolchain("openpete-test-absent-mingw-gcc", False)
         path, why = wr.mingw_database(self.tmp)
         self.assertIsNone(path)
         self.assertIn("no mingw toolchain (openpete-test-absent-mingw-gcc", why)
         self.mingw_toolchain("openpete-test-mingw-gcc", True)
-        path, why = wr.mingw_database(self.tmp)
-        self.assertIsNone(path)
-        self.assertIn("no configured windows-mingw build directory", why)
         self.assertEqual(self.cmake_runs(), [])
         mdir = os.path.join(self.tmp, "build", "windows-mingw")
-        os.makedirs(mdir)
-        open(os.path.join(mdir, "CMakeCache.txt"), "w").close()
         db = os.path.join(mdir, "compile_commands.json")
         os.environ["STUB_CREATE"] = db
         self.assertEqual(wr.mingw_database(self.tmp), (db, None))
@@ -446,16 +441,16 @@ class OnDemandInputTest(unittest.TestCase):
         class Decided(Exception):
             pass
 
-        def stale_cmake(root, db_path, paths):
-            raise Decided(db_path)
-        saved = wr.load_corpus, wr.stale_cmake
-        wr.load_corpus, wr.stale_cmake = load_corpus, stale_cmake
+        def dirty_set(root):
+            raise Decided(db)
+        saved = wr.load_corpus, wr.dirty_set
+        wr.load_corpus, wr.dirty_set = load_corpus, dirty_set
         err = io.StringIO()
         try:
             with contextlib.redirect_stderr(err), self.assertRaises(Decided) as cm:
                 wr.hook_database(self.tmp, "windows-mingw", db, [], [], False, set(), {}, 2)
         finally:
-            wr.load_corpus, wr.stale_cmake = saved
+            wr.load_corpus, wr.dirty_set = saved
         self.assertEqual(str(cm.exception), db)
         self.assertEqual(loads, [[header], []])
         self.assertEqual(self.cmake_runs(), [
@@ -500,6 +495,17 @@ class OnDemandInputTest(unittest.TestCase):
                 fh.write("#!/bin/sh\n%s\n%s\n" % (score, end))
             with self.subTest("complexity: " + end), self.assertRaisesRegex(lib.Refusal, word):
                 cx.run_tidy(cc, src, [], self.tmp, self.tmp)
+
+    def test_two_commands_for_one_object_refuse_naming_the_source(self):
+        """Two database entries without -o: the second one's dependencies and findings would replace the first's."""
+        src = os.path.join(self.tmp, "a.c")
+        open(src, "w").close()
+        entries = [wr.Entry("linux-release|core/a.c|", "core/a.c", self.tmp, "gcc", flags, src)
+                   for flags in (["-DBAD"], ["-DBAD"], [])]
+        wr.dep_pass(entries[:2], 1, "db.json")
+        self.assertEqual(entries[0].deps[0], src)
+        with self.assertRaisesRegex(lib.Refusal, "db.json compiles core/a.c twice"):
+            wr.dep_pass(entries, 1, "db.json")
 
     def test_sdk_directory_choice(self):
         games = {"spyro-1", "spyro-2"}

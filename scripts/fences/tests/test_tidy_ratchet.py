@@ -5,8 +5,7 @@ TextTest covers the clang-tidy text parser (a warning with an aliased
 check list, a note, a compile error), the command rewrite (launcher,
 -c, -o, the source dropped), row attribution (a header finding seen from
 two entries counts once, an out-of-scope location is not counted, a
-compile error is an ERROR not a row), the NOLINT escape and the -M
-results taken from the warning ratchet's corpus of the same database. DecideTest
+compile error is an ERROR not a row) and the NOLINT escape. DecideTest
 drives warning_ratchet.decide with the tidy row keys: a rise refuses, an
 accepted rise carries its reason, only staged files' rows shrink. TsvTest
 round-trips the baseline. ToolTest runs clang-tidy 14 under the
@@ -93,25 +92,6 @@ class TextTest(unittest.TestCase):
         self.assertTrue(out[0].startswith("f.c:1:"))
         self.assertTrue(out[1].startswith("f.c:2:"))
         self.assertTrue(out[2].startswith("f.c:6:"))
-
-
-    def test_share_deps_reads_the_warning_corpus_of_the_same_database(self):
-        w = wr.Entry("linux-release|core/a.c|a.o", "core/a.c", "/r", "cc", [], "/r/core/a.c")
-        w.deps, w.missing = ["/r/core/a.c", "/r/core/a.h"], []
-        c = type("C", (), {"db_path": "/r/db.json", "entries": [w]})()
-        mine = Fake("core/a.c|a.o")
-        other = Fake("core/b.c|b.o")
-        saved = dict(wr.CORPORA)
-        wr.CORPORA.clear()
-        wr.CORPORA["linux-release"] = c
-        try:
-            self.assertEqual(tr.share_deps([mine, other], "/r/db.json"), [other])
-            self.assertEqual(mine.deps, w.deps)
-            self.assertEqual(len(tr.share_deps([Fake("core/a.c|a.o")], "/r/other.json")), 1)
-        finally:
-            wr.CORPORA.clear()
-            wr.CORPORA.update(saved)
-
 
 
 class SplitTest(unittest.TestCase):

@@ -741,7 +741,7 @@ def mode_hook(root):
         text = source_text
     else:
         text = render_tsv(new_rows, marked, "hook", head_sha(root))
-    lib.write_staged(root, TSV, text, staged_text)
+    lib.write_staged(root, TSV, text)
     say("complexity-ratchet: PASS")
     return 0
 

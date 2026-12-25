@@ -28,10 +28,7 @@ entry's -M -MG dependency set (warning_ratchet's Hasher and cache layout).
 Only entries whose key misses run clang-tidy.
 
 Modes:
-  hook              git pre-commit, run by `warning_ratchet.py hook` in its
-                    process after its own hook, reusing its -M results for
-                    the linux-release database (share_deps); run alone it
-                    makes its own -M pass. Runs when an in-scope source or header,
+  hook              git pre-commit. Runs when an in-scope source or header,
                     .clang-tidy or this fence is staged. An entry is
                     altered when its dependency set holds a staged path
                     (every entry, when .clang-tidy or this fence is staged).
@@ -51,9 +48,8 @@ Modes:
                     over entries whose dependencies are clean against HEAD;
                     any rise or new key refuses. Never builds or stages.
                     64 = SKIP (no database) under --ctest.
-  check --armed     exit 1 unless the tracked pre-commit hook calls
-                    warning_ratchet.py hook (which runs this fence) and the
-                    baselines' merge driver is configured.
+  check --armed     exit 1 unless the tracked pre-commit hook calls this fence
+                    and the baselines' merge driver is configured.
   tighten [--accept <key> "<reason>"]...
                     lowers rows to the measured counts; a rise or new key
                     is kept out unless named by --accept (key: the row's
@@ -261,30 +257,8 @@ class Corpus:
     pass
 
 
-def share_deps(entries, db_path):
-    """Copy the -M result of the warning ratchet's corpus of the same
-    database, loaded earlier in this process (wr.CORPORA), onto the entries
-    with the same source and object. -> the entries left without one."""
-    want = os.path.realpath(db_path)
-    shared = {}
-    for c in wr.CORPORA.values():
-        if os.path.realpath(c.db_path) != want:
-            continue
-        for e in c.entries:
-            shared[e.id.split("|", 1)[1]] = e
-    todo = []
-    for e in entries:
-        s = shared.get(e.id)
-        if s is None:
-            todo.append(e)
-        else:
-            e.deps, e.missing, e.dep_error = s.deps, s.missing, s.dep_error
-    return todo
-
-
 def load_corpus(root, db_path, jobs):
-    """Entries and their -M pass; the pass runs only for entries the
-    warning ratchet's corpus in this process does not cover. -> Corpus."""
+    """Entries and their -M pass (wr.dep_pass). -> Corpus."""
     c = Corpus()
     c.db_path = db_path
     FENCE.config = lib.read_configuration(root, db_path)
@@ -295,10 +269,7 @@ def load_corpus(root, db_path, jobs):
     c.entries = db_entries(root, db_path, tool, os.path.join(root, CONFIG))
     if not c.entries:
         raise Refusal("VACUOUS: the database holds no in-scope entry")
-    todo = share_deps(c.entries, db_path)
-    c.shared = len(c.entries) - len(todo)
-    if todo:
-        wr.dep_pass(todo, jobs)
+    wr.dep_pass(c.entries, jobs, db_path)
     c.t_dep = time.monotonic() - t0
     c.missing = sorted({d for e in c.entries for d in e.missing})
     c.dep_errors = [e for e in c.entries if e.dep_error]
@@ -361,7 +332,7 @@ def engagement(c, rows, decided):
     lib.report_engagement(FENCE, [("linux-release", [
         ("entries", len(c.entries)), ("measured", c.compiled), ("cache hits", c.hits),
         ("findings read", c.ndiag), ("rows", rows), ("rows decided", decided),
-        ("-M shared %d, -M pass %.1f s, clang-tidy %.1f s" % (c.shared, c.t_dep, c.t_measure),
+        ("-M pass %.1f s, clang-tidy %.1f s" % (c.t_dep, c.t_measure),
          "")])])
 
 
@@ -490,7 +461,7 @@ def mode_hook(root):
     c, note = ready_corpus(root, db_path, jobs, True)
     staged_abs = {os.path.normpath(os.path.join(root, p)) for p in staged}
     altered = ({e.id for e in c.entries} if fence_staged else
-               {e.id for e in c.entries if staged_abs & set(e.deps)})
+               wr.altered_by(c.entries, staged_abs))
     dirty = wr.dirty_set(root)
     dirty_abs = {os.path.normpath(os.path.join(root, p)): p for p in dirty}
     dirty_dep = sorted({dirty_abs[d] for e in c.entries if e.id in altered
@@ -564,8 +535,9 @@ def mode_hook(root):
     # Unchanged rows keep the source file as it is: a staged tighten or
     # baseline file keeps its written-by line, so the next hook still reads it.
     if rows != before_all:
-        lib.write_staged(root, TSV, render_tsv(c, rows, "hook", head_sha(root)),
-                         staged_text)
+        lib.write_staged(root, TSV, render_tsv(c, rows, "hook", head_sha(root)))
+    elif staged_text is not None and source == "HEAD":
+        lib.write_staged(root, TSV, htext)      # a hook that failed later left its own
     say("tidy-ratchet: PASS (%.1f s)" % (time.monotonic() - t0))
     return 0
 
@@ -693,7 +665,7 @@ def mode_armed(root):
     if os.environ.get("OPENPETE_NO_COMMITS") == "1":
         say("tidy-ratchet: OPENPETE_NO_COMMITS=1; hook arming not required.")
         return 0
-    why = lib.armed_reason(root, (wr.SCRIPT,))
+    why = lib.armed_reason(root, (SCRIPT,))
     arm = lib.ARM
     if not why:
         p = git(root, "config", "--get", "merge.%s.driver" % tsv_merge.DRIVER_NAME,

@@ -44,23 +44,16 @@ Modes:
                     mod source, CMake file or this fence is staged.
                     linux-release is always decided, its database
                     configured and its build-produced inputs built on
-                    demand (MISSING-INPUT below); windows-mingw likewise
-                    when its build directory is configured (its database
-                    is configured on demand when CMakeCache.txt exists).
-                    windows-mingw SKIPs, naming the reason, only with no
-                    mingw toolchain (the C compiler
-                    cmake/toolchains/mingw-w64.cmake names is not on PATH)
-                    or no configured build/windows-mingw. An entry is altered when its
+                    demand (MISSING-INPUT below), and so is windows-mingw. It
+                    SKIPs only with no mingw toolchain (the C compiler
+                    cmake/toolchains/mingw-w64.cmake names is not on PATH).
+                    An entry is altered when its
                     dependency set holds a staged path (every entry, when this
                     fence is staged), or when a staged CMake file changed its
                     command. A rise in a row an altered entry produces is
                     refused, staged file or not; a rise only unaltered entries
                     produce is INHERITED (reported). Only staged files' rows
                     shrink; the hook alone writes and stages the baseline.
-                    The command-line `hook` then runs tidy_ratchet.py's hook
-                    in this process, over this hook's -M pass; each fence
-                    prints and logs its own verdict, and the exit is nonzero
-                    when either refuses.
   check [--database <name>] [--no-mods] [--ctest]
                     every build of build/linux-release and
                     build/windows-mingw (the target depends on every compiling
@@ -447,16 +440,45 @@ class Hasher:
         return h
 
 
-def dep_pass(entries, jobs):
+def dep_key(e):
+    """-> `source|object`, the same for one compile in both ratchets' ids."""
+    return e.rel + e.id.split(e.rel, 1)[1]
+
+
+def dep_pass(entries, jobs, db_path):
     """Fill entry.deps (absolute paths) and entry.missing (dependencies -MG
-    could not find) for every entry."""
+    could not find) for every entry, from this hook run's kept results of the
+    database (lib.held_deps) where they hold the entry. Refusal when two
+    entries of one key differ in their command: one's results would stand for
+    both."""
+    held = lib.held_deps(db_path) or {}
+    commands = {}
+    for e in entries:
+        if commands.setdefault(dep_key(e), (e.dir, e.cc, e.flags)) != (e.dir, e.cc, e.flags):
+            raise Refusal("%s compiles %s twice into the same object with different commands; "
+                          "the ratchets cannot tell them apart. Give each its own object in CMake."
+                          % (db_path, e.rel))
+
     def one(e):
-        e.deps, e.dep_error = lib.make_deps(e.dep(), e.dir)
+        e.deps, e.dep_error = held.get(dep_key(e)) or lib.make_deps(e.dep(), e.dir)
         if e.dep_error:
             return
         e.missing = [d for d in e.deps if not os.path.exists(d)]
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
         list(ex.map(one, entries))
+
+
+def altered_by(entries, staged_abs):
+    """-> the ids of the entries whose dependency set holds a staged path.
+    Refusal when an entry's set lacks the entry's own source: -M always lists
+    it, so the set was not read, and a change would count as altering
+    nothing."""
+    unread = {e.rel: e.src in staged_abs for e in entries if not e.dep_error and e.src not in e.deps}
+    if unread:
+        raise Refusal("NOT-READ: the dependency list of %d source(s) lacks the source itself%s: %s. "
+                      "Commit again." % (len(unread), ", staged ones first" if any(unread.values()) else "",
+                                         ", ".join(sorted(unread, key=lambda r: (not unread[r], r))[:9])))
+    return {e.id for e in entries if staged_abs & set(e.deps)}
 
 
 # --------------------------------------------------------------------------
@@ -797,12 +819,6 @@ class Corpus:
     pass
 
 
-# The corpora this process loaded, by database name: the tidy ratchet, run
-# in this process after the hook, reads their -M results (tidy_ratchet
-# share_deps) instead of running a second pass.
-CORPORA = {}
-
-
 def load_corpus(root, dbname, db_path, mods=True, jobs=16):
     """Entries, the -M pass, the cached measurement and the rows of one
     database. -> Corpus."""
@@ -826,13 +842,12 @@ def load_corpus(root, dbname, db_path, mods=True, jobs=16):
     if not entries:
         raise Refusal("VACUOUS: the %s database holds no in-scope entry" % dbname)
     c.version = compiler_version(cc or entries[0].cc)
-    dep_pass(entries, jobs)
+    dep_pass(entries, jobs, db_path)
     c.t_dep = time.monotonic() - t0
     c.missing = sorted({d for e in entries for d in e.missing})
     c.dep_errors = [e for e in entries if e.dep_error]
     c.hasher = Hasher(root)
     c.cache_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)), CACHE_DIR)
-    CORPORA[dbname] = c
     return c
 
 
@@ -973,21 +988,12 @@ def mingw_compiler(root):
 
 def mingw_database(root):
     """The hook's windows-mingw database. -> (path, None) when it is decided
-    here, else (None, the reason it cannot be): no mingw toolchain, or no
-    configured build directory. A configured directory (CMakeCache.txt
-    present) missing its compile database is configured again."""
+    here, configured on demand, else (None, the reason): no mingw toolchain."""
     cc = mingw_compiler(root)
     if shutil.which(cc) is None:
         return None, "no mingw toolchain (%s, the C compiler %s names, is not on PATH)" % (
             cc, MINGW_TOOLCHAIN)
-    build_dir = os.path.dirname(os.path.join(root, lib.MINGW_DB))
-    configured = os.path.isfile(os.path.join(build_dir, "CMakeCache.txt"))
-    path = lib.mingw_db(root, FENCE, MINGW_DB_ENV, configure=configured)
-    if path is None:
-        return None, ("no configured windows-mingw build directory (%s holds no "
-                      "CMakeCache.txt; configure it: cmake --preset windows-mingw)"
-                      % build_dir)
-    return path, None
+    return lib.mingw_db(root, FENCE, MINGW_DB_ENV), None
 
 
 def baseline_source(root, dbname, staged_text, version, after):
@@ -1047,27 +1053,33 @@ def print_rise(c, bins, root):
             say("          at %s" % ":".join(str(x) for x in loc))
 
 
+def reconfigure_stale(root, dbname, db_path, staged_cmake):
+    """Configure the preset again when its database is older than a staged
+    CMake file and so holds the commands of the old configuration. -> True
+    when it was."""
+    stale = stale_cmake(root, db_path, staged_cmake)
+    if not stale:
+        return False
+    lib.reconfigure_db(root, FENCE, dbname, db_path, stale)
+    stale = stale_cmake(root, db_path, staged_cmake)
+    if stale:
+        raise Refusal("STALE-DB: `cmake --preset %s` left the database older than "
+                      "the staged CMake files %s." % (dbname, ", ".join(stale)))
+    return True
+
+
 def hook_database(root, dbname, db_path, staged, staged_cmake, fence_staged, deleted,
                   renames, jobs):
     """Decide one database for the hook. -> (rc, text to stage or None, the
     source paths its entries compile)."""
     tsv = tsv_path(dbname)
+    reconfigure_stale(root, dbname, db_path, staged_cmake)
     c, note = ready_corpus(root, dbname, db_path, True, jobs, True)
-    stale = stale_cmake(root, db_path, staged_cmake)
-    if stale:
-        # A database older than a staged CMake file holds the commands of the
-        # old configuration: configure the preset again and reload the corpus.
-        lib.reconfigure_db(root, FENCE, dbname, db_path, stale)
-        stale = stale_cmake(root, db_path, staged_cmake)
-        if stale:
-            raise Refusal("STALE-DB: `cmake --preset %s` left the database older than "
-                          "the staged CMake files %s." % (dbname, ", ".join(stale)))
-        c, note = ready_corpus(root, dbname, db_path, True, jobs, True)
     staged_abs = {os.path.normpath(os.path.join(root, p)) for p in staged}
     if fence_staged:
         altered = {e.id for e in c.entries}
     else:
-        altered = {e.id for e in c.entries if staged_abs & set(e.deps)}
+        altered = altered_by(c.entries, staged_abs)
         if staged_cmake:
             altered |= changed_commands(c)
     # DIRTY-DEP: an unstaged or untracked path read by an altered entry.
@@ -1129,7 +1141,7 @@ def hook_database(root, dbname, db_path, staged, staged_cmake, fence_staged, del
     if rows != before_all:
         text = render_tsv(dbname, c.version, rows, "hook", head_sha(root))
     elif staged_text is not None:
-        text = staged_text
+        text = staged_text if source != "HEAD" else lib.head_tsv(root, tsv)
     save_commands(c)
     return 0, text, known
 
@@ -1182,11 +1194,8 @@ def mode_hook(root):
     tsvs = [p for p in staged if p.startswith(TSV_DIR + "/")]
     if not scope and not staged_cmake and not fence_staged:
         for dbname in DATABASES:
-            st = lib.staged_tsv(root, tsv_path(dbname), changes)
-            if st is not None and lib.parse_header(st).get("written-by") == "hook":
-                git(root, "restore", "--staged", "--", tsv_path(dbname))
-                git(root, "checkout", "--", tsv_path(dbname), check=False)
-                say("warning-ratchet: unstaged a stale hook-written %s" % tsv_path(dbname))
+            lib.reset_stale_hook_tsv(root, FENCE, lib.staged_tsv(root, tsv_path(dbname), changes),
+                                     tsv_path(dbname))
         if not tsvs:
             return 0
     # DIRTY-HEADER: a staged path with unstaged hunks (the commit carries the
@@ -1236,8 +1245,7 @@ def mode_hook(root):
         say("warning-ratchet: REFUSED (%.1f s)" % (time.monotonic() - t0))
         return 1
     for dbname, text in texts.items():
-        staged_text = lib.staged_tsv(root, tsv_path(dbname), changes)
-        lib.write_staged(root, tsv_path(dbname), text, staged_text)
+        lib.write_staged(root, tsv_path(dbname), text)
     say("warning-ratchet: PASS (%.1f s)" % (time.monotonic() - t0))
     return 0
 
@@ -1490,32 +1498,6 @@ def mode_armed(root):
     return 0
 
 
-def hook_with_tidy(root):
-    """The pre-commit leg of both compile ratchets: this fence's hook, then
-    tidy_ratchet's in this process over the -M pass this hook ran. Each
-    prints and logs its own verdict. -> nonzero when either refuses."""
-    # Run as a script this module is __main__: tidy_ratchet's `import
-    # warning_ratchet` must bind this module, whose CORPORA the hook filled.
-    sys.modules.setdefault("warning_ratchet", sys.modules[__name__])
-    import tidy_ratchet
-    try:
-        code = mode_hook(root)
-    except Refusal as e:
-        say("%s: REFUSED: %s" % (FENCE.name, e))
-        code = 1
-    if code not in lib.NOT_REFUSED:
-        lib.log_refusal(FENCE, "hook", root, code)
-    del lib._FIRST_REFUSED[:]
-    try:
-        tcode = tidy_ratchet.mode_hook(root)
-    except Refusal as e:
-        say("%s: REFUSED: %s" % (tidy_ratchet.FENCE.name, e))
-        tcode = 1
-    if tcode not in lib.NOT_REFUSED:
-        lib.log_refusal(tidy_ratchet.FENCE, "hook", root, tcode)
-    return code if code != 0 else (1 if tcode not in lib.NOT_REFUSED else 0)
-
-
 def dispatch(root, mode, argv):
     if mode == "hook":
         return mode_hook(root)
@@ -1531,6 +1513,4 @@ def dispatch(root, mode, argv):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["hook"]:
-        sys.exit(hook_with_tidy(lib.repo_root(FENCE, "hook")))
     sys.exit(lib.run(FENCE, dispatch, __doc__))
