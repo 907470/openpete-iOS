@@ -352,6 +352,27 @@ static int fault_submit_due(void)
     return at > 0 && ++n == at;
 }
 
+/** @brief Return whether OPENPETE_VK_FAULT schedules a refusal of this offline frame.
+ *
+ * OPENPETE_VK_FAULT=offline:N makes the N-th rhi_begin_frame_offline of the
+ * process (N >= 1) return false, as a slot fence that outlives its wait
+ * does; the next one is served.
+ * @return true for the scheduled frame. */
+static bool fault_offline_due(void)
+{
+    static OP_ONCE_INT cache = -1;
+    static OP_ROLE_ATOMIC(int) opened;
+    int at = op_once_int_get(&cache);
+    if (at < 0) {
+        const char *e = rhi_env("OPENPETE_VK_FAULT");
+        const int v = (e && !strncmp(e, "offline:", 8)) ? atoi(e + 8) : 0;
+        at = op_once_int_fill(&cache, v > 0 ? v : 0);
+    }
+    if (at == 0 || atomic_fetch_add_explicit(&opened, 1, memory_order_relaxed) + 1 != at) return false;
+    RHI_LOG("fault injection: offline frame %d refused\n", at);
+    return true;
+}
+
 /** @brief Return whether OPENPETE_VK_FAULT=enumerate makes physical-device enumeration list no device.
  *
  * Exercises a missing or broken Vulkan driver on a working one: every
@@ -5619,7 +5640,7 @@ static bool begin_frame_impl(rhi_device *dev, bool acquire)
 bool rhi_begin_frame_offline(rhi_device *dev)
 {
     seam_check("begin_frame_offline");
-    if (s_device_lost) return false;
+    if (s_device_lost || fault_offline_due()) return false;
     if (!slot_fence_retired(dev, true)) return false;
     if (dev->gpu_timers) gpu_timers_harvest(dev);
     dev->frame_acquired = false;

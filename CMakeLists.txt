@@ -2546,6 +2546,21 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # A frozen backdrop whose render the device refuses
+    # (OPENPETE_VK_FAULT=offline:N) is rendered at a later present: a Spyro 1
+    # movie with two pauses, headless and windowed on a private Xvfb display,
+    # each against the same run without the fault. Exit 64 = no xvfb-run,
+    # binary or disc.
+    add_test(NAME freeze_backdrop_refused
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_freeze_backdrop_refused.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(freeze_backdrop_refused PROPERTIES
+        LABELS "slow;freeze;windowed"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 1200
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Paused repaint draws the retained terrain: one windowed row per game
     # pauses at a pinned VBL (OPENPETE_PAUSE_AT_VBL), steps one tick, resumes,
     # and compares every paused present's terrain-cache draw count with the

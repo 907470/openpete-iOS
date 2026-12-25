@@ -27292,7 +27292,8 @@ static int hold_bd_take(unsigned *gen);
 static void hold_bd_give(int k);
 static const scene_slot_t *hold_bd_slot(int k);
 static const uint16_t *hold_bd_vram(int k);
-static void freeze_bd_note_render(int drew, int ahead);
+typedef struct freeze_bd_render freeze_bd_render_t;
+static void freeze_bd_note_render(int drew, const freeze_bd_render_t *r);
 
 /** @brief Return whether OPENPETE_FREEZE_SRC_VERIFY is set to a non-zero value.
  *
@@ -27367,7 +27368,8 @@ static int freeze_target_fit(freeze_target_t *t, float cap_wf, int w, int h)
  * thread's tick boundaries: taken after the frame opened, which is where a
  * render waits for the device, and released before its submit. The lock does
  * not nest, so no caller holds it. Once rendered the record is valid and
- * holds the widen.
+ * holds the widen. A frame the device refuses leaves the record invalid: the
+ * image it held is another scene's.
  * @param t The target record.
  * @param wf The widen, at least 1; under @p base its render widen is used.
  * @param base The base the target holds, or NULL.
@@ -27376,12 +27378,13 @@ static int freeze_target_fit(freeze_target_t *t, float cap_wf, int w, int h)
  *        near-cut census (census_nearcut_record) and this receives whether
  *        it armed one.
  * @param vram When not NULL, the VRAM the scene was drawn against, sampled
- *        in place of the device VRAM for this render (vram_kept_begin). */
-static void freeze_render_at(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
+ *        in place of the device VRAM for this render (vram_kept_begin).
+ * @return 1 when the scene was rendered, 0 when the target has no texture or the device refused the frame. */
+static int freeze_render_at(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
                              int sync, int *nearcut, const uint16_t *vram)
 {
     if (base) wf = base->wf_render;
-    if (!freeze_target_fit(t, wf, base ? base->bw : 0, base ? base->bh : 0)) return;
+    if (!freeze_target_fit(t, wf, base ? base->bw : 0, base ? base->bh : 0)) return 0;
     int scene_n; uint32_t sbg, sfade;
     (void)scene_present_buf(&scene_n, &sbg, &sfade, NULL, NULL, NULL);
     if (sync) sync_vram_texture();
@@ -27420,8 +27423,11 @@ static void freeze_render_at(freeze_target_t *t, float wf, const openpete_render
         if (freeze_leg_probe())
             fprintf(stderr, "[freezeleg-render f=%u] stamp=%u kept=%d\n",
                     scene_frame_pub(), scene_present_stamp(), s_ps_slot ? 1 : 0);
+    } else {
+        t->valid = false;
     }
     s_render_freeze_wf = prev_wf;
+    return t->valid;
 }
 
 /** @brief Render the composed scene into a freeze-backdrop target at the capture's widen.
@@ -27437,7 +27443,7 @@ static void freeze_render_into(freeze_target_t *t, float cap_wf, int sync, int *
 {
     openpete_render_res_plan_t bp;
     const int base = rr_capture_plan(cap_wf, &bp);
-    freeze_render_at(t, cap_wf, base ? &bp : NULL, sync, nearcut, NULL);
+    (void)freeze_render_at(t, cap_wf, base ? &bp : NULL, sync, nearcut, NULL);
 }
 
 /** @brief Read a render target back into a malloc'd RGBA buffer.
@@ -27479,8 +27485,9 @@ static void freeze_bd_dump(const freeze_target_t *t, const char *tag, unsigned f
 }
 
 /* A render of the pinned source: its generation, whether the device's VRAM
- * was already uploaded past the pinned scene, and the near-cut census arm. */
-typedef struct { unsigned gen; int ahead; int nearcut; } freeze_bd_render_t;
+ * was already uploaded past the pinned scene, the near-cut census arm, and
+ * whether the render was refused (freeze_render_at), which leaves it owed. */
+struct freeze_bd_render { unsigned gen; int ahead; int nearcut; int refused; };
 
 /** @brief Render a kept scene slot into a freeze-backdrop target, with that scene standing in for the present's.
  *
@@ -27500,7 +27507,7 @@ typedef struct { unsigned gen; int ahead; int nearcut; } freeze_bd_render_t;
  * @param vram The VRAM the slot's scene was drawn against (hold_entry_keep_vram), or NULL to
  *        sample the device VRAM the journal brought up to the slot's scene id.
  * @param tally Nonzero to take the headless backdrop tally.
- * @param out Receives the VRAM-ahead verdict and, under @p tally, the near-cut arm. */
+ * @param out Receives the VRAM-ahead verdict, whether the render was refused and, under @p tally, the near-cut arm. */
 static void freeze_bd_render_slot(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
                                   const scene_slot_t *sl, const uint16_t *vram, int tally,
                                   freeze_bd_render_t *out)
@@ -27511,9 +27518,9 @@ static void freeze_bd_render_slot(freeze_target_t *t, float wf, const openpete_r
     ps_apply_geometry();
     openpete_tercache_frame_select(sl->stamp);
     out->ahead = !vram && s_nr.vj_applied_set && (int32_t)(s_nr.vj_applied - sl->scene_id) > 0;
-    freeze_render_at(t, wf, base, 0, tally ? &out->nearcut : NULL, vram);
-    if (tally) census_backdrop_settle(out->nearcut, t->wf);
-    freeze_bd_dump(t, s_nr.headless ? "shot" : "live", sl->frame);
+    out->refused = !freeze_render_at(t, wf, base, 0, tally ? &out->nearcut : NULL, vram);
+    if (tally && !out->refused) census_backdrop_settle(out->nearcut, t->wf);
+    if (!out->refused) freeze_bd_dump(t, s_nr.headless ? "shot" : "live", sl->frame);
     s_ps_slot = prev;
     openpete_mods_material_view_set(prev ? &prev->matview : NULL);
     if (prev || s_ps_live) ps_apply_geometry();
@@ -27528,12 +27535,12 @@ static void freeze_bd_render_slot(freeze_target_t *t, float wf, const openpete_r
  * @param wf The widen.
  * @param base The base the target holds, or NULL.
  * @param tally Nonzero to take the headless backdrop tally.
- * @param out Receives the pin generation rendered, the VRAM-ahead verdict and the near-cut arm.
- * @return 1 when a pinned scene was rendered, 0 when none is pinned. */
+ * @param out Receives the pin's generation, the VRAM-ahead verdict, the near-cut arm and whether the render was refused.
+ * @return 1 when a scene is pinned, 0 when none is. */
 static int freeze_bd_render_pin(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
                                 int tally, freeze_bd_render_t *out)
 {
-    *out = (freeze_bd_render_t){ 0, 0, 0 };
+    *out = (freeze_bd_render_t){ 0 };
     const int k = hold_bd_take(&out->gen);
     if (k < 0) return 0;
     freeze_bd_render_slot(t, wf, base, hold_bd_slot(k), hold_bd_vram(k), tally, out);
@@ -27555,7 +27562,8 @@ static bool freeze_src_pending(void)
  * VRAM drain: the render's upload applies the journal up to the pinned
  * scene. It runs outside any compose and leaves the guest's display and
  * clip rectangles in s_nr, which the scene extraction before the next
- * compose reads (openpete_native_visible_rows). Under
+ * compose reads (openpete_native_visible_rows). A refused render leaves the
+ * pin pending, so the next call renders it. Under
  * OPENPETE_FREEZE_SRC_VERIFY the image is compared with the on-the-spot
  * render of the newest source present. */
 static void freeze_src_settle(void) OP_REQUIRES_SHARED(sim) {
@@ -27566,7 +27574,8 @@ static void freeze_src_settle(void) OP_REQUIRES_SHARED(sim) {
     freeze_bd_render_t r;
     const int drew = freeze_bd_render_pin(&s_nr.shot_frozen, wf, base ? &bp : NULL, 1, &r);
     nr_apply_live_geometry();
-    freeze_bd_note_render(drew, r.ahead);
+    freeze_bd_note_render(drew, &r);
+    if (r.refused) return;
     s_frz.gen = drew ? r.gen : hold_bd_gen();
     if (!drew) return;
     s_frz.settled++;
@@ -27664,7 +27673,7 @@ static struct {
     int          bd_pin;                   /* pinned entry + 1, 0 none */
     unsigned     bd_gen;                   /* pins made; the pin's generation */
     int          bd_mode;                  /* OPENPETE_FREEZE_BD: 0 unread, 1 on, 2 off */
-    unsigned     bd_edges, bd_rendered, bd_lost, bd_nofree, bd_tc_miss, bd_vram_ahead;
+    unsigned     bd_edges, bd_rendered, bd_refused, bd_lost, bd_nofree, bd_tc_miss, bd_vram_ahead;
     int          slot_ref_mode;            /* OPENPETE_HOLD_SLOT_REF: 0 unread, 1 on, 2 off */
     long         stall_frame;              /* OPENPETE_HOLD_STALL_FRAME: 0 unread, frame + 1, -1 off */
 } s_hold;
@@ -27848,7 +27857,9 @@ static void freeze_bd_ref_fit(void)
  * inline, or showed a held scene) the source falls back to the canonical
  * pin, the newest canonical source scene. A present that is a source needs
  * no backdrop and is left alone. The render is at frozen_live_extent,
- * under a live --resolution base at the base. Clears the world-present
+ * under a live --resolution base at the base. A render the device refuses is
+ * tried again at the next such present, and this one shows no backdrop
+ * rather than the image of an earlier source. Clears the world-present
  * record compose_variant fills for freeze_bd_note_present. At the same
  * point the displayed-world reference of the kept slot is written
  * (OPENPETE_FREEZE_BD_DUMP), under OPENPETE_FREEZE_BD=0 too, which renders
@@ -27873,7 +27884,7 @@ static void freeze_bd_edge(void)
     int w = 0, h = 0;
     const float wf = frozen_live_extent(&w, &h);
     const openpete_render_res_plan_t *base = s_rr.plan.active ? &s_rr.plan : NULL;
-    freeze_bd_render_t r = { 0, 0, 0 };
+    freeze_bd_render_t r = { 0 };
     int drew = 1;
     if (ds >= 0) {
         const scene_slot_t *sl = &s_ring[ds];
@@ -27882,16 +27893,19 @@ static void freeze_bd_edge(void)
         const uint16_t *vram = s_bdl.vram_ok ? s_bdl.vram : NULL;
         SDL_UnlockMutex(vram_mx());
         freeze_bd_render_slot(&s_nr.frozen_tex, wf, base, sl, vram, 0, &r);
-        /* The render's GPU reads retire with the frame after it. */
+        /* The render's GPU reads retire with the frame after it; a refused
+         * render reads nothing and the serial then only holds the slot longer. */
         SDL_LockMutex(ring_mx());
         s_ring[ds].presented_serial = rhi_frame_serial(s_nr.dev) + 1u;
         SDL_UnlockMutex(ring_mx());
-        s_bdl.disp++;
+        s_bdl.disp += r.refused ? 0u : 1u;
     } else {
         drew = freeze_bd_render_pin(&s_nr.frozen_tex, wf, base, 0, &r);
-        s_bdl.fallback += drew ? 1u : 0u;
+        s_bdl.fallback += drew && !r.refused ? 1u : 0u;
     }
-    freeze_bd_note_render(drew, r.ahead);
+    /* The source stays owed: the next present that is not a source renders it. */
+    if (r.refused) s_bdl.key = 0;
+    freeze_bd_note_render(drew, &r);
 }
 
 /** @brief Keep the ring slot of a displayed world present as the live freeze-backdrop source, or drop the keep for a world present with no slot of its own.
@@ -27933,16 +27947,21 @@ static const scene_slot_t *hold_bd_slot(int k) { return &s_hold.e[k].sl; }
  * @return The copy, or NULL when the entry holds none for its scene. */
 static const uint16_t *hold_bd_vram(int k) { return s_hold.e[k].vram_ok ? s_hold.e[k].vram : NULL; }
 
-/** @brief Count one backdrop render request: rendered, or lost when nothing was pinned.
- * @param drew Nonzero when a pinned scene was rendered.
- * @param ahead Nonzero when the device's VRAM was already uploaded past the pinned scene. */
-static void freeze_bd_note_render(int drew, int ahead)
+/** @brief Count one backdrop render request: rendered, refused, or lost when nothing was pinned.
+ *
+ * The run's first refusal is logged.
+ * @param drew Nonzero when a scene was pinned or kept.
+ * @param r The render: whether it was refused, and whether the device's VRAM was already uploaded past its scene. */
+static void freeze_bd_note_render(int drew, const freeze_bd_render_t *r)
 {
     SDL_LockMutex(hold_mx());
     s_hold.bd_edges++;
-    if (drew) { s_hold.bd_rendered++; s_hold.bd_vram_ahead += ahead ? 1u : 0u; }
-    else s_hold.bd_lost++;
+    if (!drew) s_hold.bd_lost++;
+    else if (r->refused) s_hold.bd_refused++;
+    else { s_hold.bd_rendered++; s_hold.bd_vram_ahead += r->ahead ? 1u : 0u; }
+    const bool first = drew && r->refused && s_hold.bd_refused == 1;
     SDL_UnlockMutex(hold_mx());
+    if (first) OPL_WARN_F("native", "%s", "the device refused a frozen backdrop's render; it is tried again");
 }
 
 /** @brief Find the live area whose clip rect is exactly a rect.
@@ -28379,9 +28398,9 @@ static void hold_report(void)
             s_hold.stale_drops, tk, tm, td, hold_on() ? "" : " (OPENPETE_HOLD=0)",
             hold_slot_ref_on() ? "" : " (OPENPETE_HOLD_SLOT_REF=0)");
     fprintf(stderr, "[freeze-bd] rendered=%u edges=%u lost=%u nofree=%u tc_miss=%u vram_ahead=%u pins=%u"
-                    " displayed=%u fallback=%u keeps=%u keep_drops=%u%s\n",
+                    " displayed=%u fallback=%u keeps=%u keep_drops=%u refused=%u%s\n",
             s_hold.bd_rendered, s_hold.bd_edges, s_hold.bd_lost, s_hold.bd_nofree, s_hold.bd_tc_miss,
-            s_hold.bd_vram_ahead, s_hold.bd_gen, s_bdl.disp, s_bdl.fallback, s_bdl.pins, s_bdl.drops,
+            s_hold.bd_vram_ahead, s_hold.bd_gen, s_bdl.disp, s_bdl.fallback, s_bdl.pins, s_bdl.drops, s_hold.bd_refused,
             freeze_bd_on() ? "" : " (OPENPETE_FREEZE_BD=0)");
 }
 
