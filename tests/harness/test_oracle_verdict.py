@@ -203,6 +203,28 @@ class Verdicts(unittest.TestCase):
         for name in ("no-schedule-line", "sidecar-not-loaded", "controller-says-nothing", "replay-line-twice"):
             self.assertEqual(ov.judge(want, oracle_fake.SPOILS[name][2](log))["verdict"], "FAIL", name)
 
+    def test_line_a_session_does_not_hold_yet(self):
+        """The one line no soak session's block holds is a note there, and a finding in a demo's row or once it is stored with another number."""
+        want, log = oracle_fake.healthy("clock")
+        path, _, name = want["replay"].rpartition(":")
+        said = "cdrom: controller streams: 2 CdlReadS compared with the sector of the reference's CdlSetloc, 0 with none recorded\n"
+        more = log.replace("psxtrace: gte: records=", said + "psxtrace: gte: records=", 1)
+        self.assertNotEqual(more, log)
+        with tempfile.TemporaryDirectory() as d:
+            copy = Path(d) / "replay.txt"
+            text = Path(path).read_text().replace(f"[{name}]", "[soak/a-s0 clock]")
+            copy.write_text(text)
+            soak = dict(want, replay=f"{copy}:soak/a-s0 clock")
+            result = ov.judge(soak, more)
+            self.assertEqual(result["verdict"], ov.judge(soak, log)["verdict"], result["findings"])
+            self.assertFalse([f for f in result["findings"] if f["check"] == "replay"])
+            self.assertTrue([n for n in result["notes"] if "not stored yet for soak/a-s0 clock" in n])
+            self.assertEqual(ov.judge(want, more)["verdict"], "FAIL")
+            copy.write_text(text.replace("[soak/a-s0 clock]\n", "[soak/a-s0 clock]\nended cdrom controller streams CdlReadS compared with = 3 0\n"))
+            self.assertEqual(ov.judge(soak, more)["verdict"], "FAIL")
+            copy.write_text(text)
+            self.assertEqual(ov.judge(soak, more.replace(said, said + said.replace("streams", "others")))["verdict"], "FAIL")
+
     def test_replay_without_the_gte_row(self):
         """A run made without the gate says no GTE line, and is held to the others."""
         want, log = oracle_fake.healthy()

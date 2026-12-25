@@ -24,6 +24,7 @@ ended clock vblpos delivered covered late skipped = 6546 3399 9563 0 0 19508 407
 ended clock late rows whose target the = 0 9563
 ended loop quanta delivered no row due = 0 0 0 0 0 0
 ended cdrom controller commands from the game = 0 0 0 0 0 0 17352 93 0
+ended cdrom controller streams CdlReadS compared with = 24 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 124827959 124827959 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
 ended disc reads = 128 88fe3d93fdd6aa84

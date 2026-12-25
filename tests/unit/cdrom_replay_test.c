@@ -2,7 +2,9 @@
  * commands answers a command of libcd's, when libcd on the reference started a
  * read a second time and openpete's does not. argv[1] is a path to write beside. */
 #include "openpete_cdrom_mmio.h"
+#include "openpete_thread_roles.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -11,7 +13,13 @@ int g_cdNumFrames = 0;
 static uint32_t s_record = 7;
 int openpete_sched_active(void) { return 1; }
 uint32_t openpete_sched_current_record(void) { return s_record; }
-void openpete_sched_fail(const char* fmt, ...) { (void)fmt; }
+static char s_failed[128];
+void openpete_sched_fail(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(s_failed, sizeof(s_failed), fmt, args);
+    va_end(args);
+}
 
 static int s_fail = 0;
 
@@ -68,13 +76,38 @@ static const char ROWS[] =
     "C 16 9 140 0x80064EA8 0x09 0\n"
     "C 17 9 140 0x80064EA8 0x0E 1 80\nI 17 9 141 3 1 02\n"
     "C 18 9 150 0x80064EA8 0x09 0\nI 18 9 151 3 1 22\n"
-    "# commands=19 interrupts=20 reads=0 records=10\n";
+    "C 19 10 160 0x80064EA8 0x02 3 20 02 06\nI 19 10 161 3 1 02\n"
+    "C 20 11 162 0x80064EA8 0x0D 2 01 06\nI 20 11 163 3 1 02\n"
+    "C 21 11 163 0x80064EA8 0x1B 0\nI 21 11 164 3 1 02\n"
+    "C 22 12 170 0x80064EA8 0x02 3 20 02 06\nI 22 12 171 3 1 02\n"
+    "C 23 12 171 0x80064EA8 0x1B 0\nI 23 12 172 3 1 02\n"
+    "# commands=24 interrupts=25 reads=0 records=13\n";
+
+/** @brief Start streams as the sim thread: at the reference's sector, at another one, and one the reference did not start. */
+static void run_streams(void) {
+    OP_ROLE_BIND(sim);
+    /* A stream whose position the game sent two commands before, and one whose
+     * CdlSetloc libcd sent and openpete does not: 20:02:06 is sector 90006. */
+    s_record = 10;
+    sent(0x02, 3, 0x20, 0x02, 0x06, 161, "the stream's position");
+    s_record = 11;
+    sent(0x0D, 2, 0x01, 0x06, 0, 163, "its filter");
+    sent(0x1B, 0, 0, 0, 0, 164, "the stream");
+    openpete_cdrom_mmio_libcd_stream(1, 90006);
+    check(s_failed[0] == 0, "a stream at the recorded sector is right");
+    s_record = 12;
+    sent(0x1B, 0, 0, 0, 0, 172, "the next stream");
+    openpete_cdrom_mmio_libcd_stream(1, 97506);
+    check(strcmp(s_failed, "record 12: a CdlReadS starts at sector 97506, the reference's at 90006") == 0, "a stream elsewhere fails the schedule");
+    sent(0x1B, 0, 0, 0, 0, 0, "a stream the reference did not start has no row");
+    openpete_cdrom_mmio_libcd_stream(0, 90006);
+}
 
 /** @brief Run every case.
  *
  * The summary's count of the commands answered, passed over and left is
  * checked by the test's PASS_REGULAR_EXPRESSION: together they are the
- * library's eighteen.
+ * library's twenty-three.
  * @param argc Argument count.
  * @param argv argv[1] is the path the sidecar is written beside.
  * @return 0 when all hold. */
@@ -113,6 +146,8 @@ int main(int argc, char** argv) {
     sent(0x09, 0, 0, 0, 0, 0, "a pause the drive never answered gives no response");
     sent(0x0E, 1, 0x80, 0, 0, 141, "the mode sent in its place is answered");
     sent(0x09, 0, 0, 0, 0, 151, "the next pause meets its own row");
+
+    run_streams();
 
     openpete_cdrom_mmio_summary();
     remove(path);

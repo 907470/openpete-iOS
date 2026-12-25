@@ -414,6 +414,7 @@ set_tests_properties(psxtrace_events_count PROPERTIES PASS_REGULAR_EXPRESSION
 add_executable(cdrom_replay_test
     cdrom_replay_test.c
     ${CMAKE_SOURCE_DIR}/core/psx/cdrom_mmio.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
     ${CMAKE_SOURCE_DIR}/core/diag/log.c)
 target_include_directories(cdrom_replay_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
@@ -422,7 +423,7 @@ set_target_properties(cdrom_replay_test PROPERTIES C_STANDARD 11)
 add_test(NAME cdrom_replay_test
          COMMAND cdrom_replay_test ${CMAKE_CURRENT_BINARY_DIR}/cdrom_replay_test.bin)
 set_tests_properties(cdrom_replay_test PROPERTIES PASS_REGULAR_EXPRESSION
-    "library queries: 11 answered from the reference's responses, 7 of the reference's unmade, 0 left at the end.*cdrom_replay_test: PASS"
+    "library queries: 15 answered from the reference's responses, 7 of the reference's unmade, 1 left at the end.*controller streams: 2 CdlReadS compared .*, 1 with none recorded.*cdrom_replay_test: PASS"
     FAIL_REGULAR_EXPRESSION "FAIL")
 
 # psxtrace_memory_test - which bytes of RAM a golden's `.mem` rows compare, and

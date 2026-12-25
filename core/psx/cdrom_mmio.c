@@ -57,7 +57,8 @@ static uint32_t s_raw_pc_min = 0xFFFFFFFFu;
 static uint8_t  s_last_cmd = 0;
 
 /* The reference's rows: a command with the interrupts that followed it. */
-typedef struct { uint32_t rec, vbl, pc; uint8_t cmd, nparam, param[CD_FIFO]; uint32_t first_irq, irq_count; } cd_row_cmd_t;
+/* A command; setloc is the sector the last CdlSetloc before it names, -1 for none. */
+typedef struct { uint32_t rec, vbl, pc; uint8_t cmd, nparam, param[CD_FIFO]; uint32_t first_irq, irq_count; int32_t setloc; } cd_row_cmd_t;
 typedef struct { uint32_t rec, vbl; uint8_t irq, n, resp[CD_RESP]; } cd_row_irq_t;
 static cd_row_cmd_t* s_rc = NULL; static uint32_t s_rc_n = 0, s_rc_next = 0;
 static cd_row_irq_t* s_ri = NULL; static uint32_t s_ri_n = 0;
@@ -75,6 +76,16 @@ void openpete_cdrom_mmio_set_raw_pc_min(uint32_t pc) { s_raw_pc_min = pc; }
 
 /* Capacities of the three row tables while the sidecar loads. */
 typedef struct { uint32_t cmd, irq, read; } cd_row_caps_t;
+
+/** @brief Return the sector the drive stands at for the command after a row: a CdlSetloc's own, else the one in force at the row.
+ * @param r The row, not answered from yet.
+ * @return The sector, -1 for none. */
+static int32_t cd_row_setloc_after(const cd_row_cmd_t* r) {
+    if (r->cmd != 0x02u || r->nparam < 3u) return r->setloc;
+    int32_t part[3];
+    for (int i = 0; i < 3; i++) part[i] = (r->param[i] >> 4) * 10 + (r->param[i] & 0x0Fu);
+    return (part[0] * 60 + part[1]) * 75 + part[2] - 150;
+}
 
 /** @brief Append a `C` row (a command, its parameters and the index of its first interrupt) to s_rc.
  *
@@ -95,6 +106,7 @@ static int cd_row_cmd_add(const char* line, cd_row_caps_t* caps) {
     const char* p = line + off;
     for (unsigned i = 0; i < r->nparam; i++) { unsigned b; int k = 0; if (sscanf(p, " %x%n", &b, &k) != 1) break; r->param[i] = (uint8_t)b; p += k; }
     r->first_irq = s_ri_n;
+    r->setloc = s_rc_n > 1u ? cd_row_setloc_after(r - 1) : -1;
     return 1;
 }
 
@@ -518,6 +530,19 @@ int openpete_cdrom_mmio_libcd_response(const openpete_libcd_command_t* c, uint8_
     return 1;
 }
 
+/* The CdlReadS whose sector was compared, and those with no recorded one. */
+typedef struct { uint32_t met, open; } cd_streams_t;
+static cd_streams_t s_streams OP_GUARDED_BY(sim) = {0, 0};
+
+void openpete_cdrom_mmio_libcd_stream(int answered, int32_t sector) OP_REQUIRES(sim) {
+    if (!s_replay || !openpete_sched_active()) return;
+    const int32_t recorded = answered ? s_rc[s_lib_last_row].setloc : -1;
+    if (recorded < 0) { s_streams.open++; return; }
+    s_streams.met++;
+    if (sector != recorded)
+        openpete_sched_fail("record %u: a CdlReadS starts at sector %d, the reference's at %d", openpete_sched_current_record(), (int)sector, (int)recorded);
+}
+
 extern int g_cdNumFrames;   /* PsyCross's frame count of the loaded image */
 uint32_t openpete_cdrom_mmio_disc_sectors(void) { return g_cdNumFrames > 0 ? (uint32_t)g_cdNumFrames : 0u; }
 
@@ -536,4 +561,7 @@ void openpete_cdrom_mmio_summary(void) {
                "library queries: %u answered from the reference's responses, %u of the reference's unmade, %u left at the end",
                s_commands, s_replayed, s_defaulted, s_reads_replayed, s_reads_model, s_reads_unmade,
                s_lib_replayed, s_lib_unmade, cd_rows_left());
+    const cd_streams_t* streams = &s_streams;
+    if (streams->met || streams->open)
+        OPL_INFO_F("cdrom", "controller streams: %u CdlReadS compared with the sector of the reference's CdlSetloc, %u with none recorded", streams->met, streams->open);
 }

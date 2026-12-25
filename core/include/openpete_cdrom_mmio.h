@@ -5,6 +5,8 @@
 
 #include <stdint.h>
 
+#include "openpete_thread_roles.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -87,6 +89,14 @@ void openpete_cdrom_mmio_libcd_pass_before(uint32_t vbl);
  * @return 1 when a row with at least one interrupt was consumed; 0 when
  *         none matches or replay is not active. */
 int  openpete_cdrom_mmio_libcd_response(const openpete_libcd_command_t* c, uint8_t* out, uint32_t* n_out);
+/** @brief Compare the sector a CdlReadS starts at with the reference's last CdlSetloc before the same command; another one fails the schedule.
+ *
+ * On the reference libcd sends the CdlSetloc of a CdlReadS that carries a
+ * position itself; openpete's sends none, so that row answers no command and
+ * nothing else compares where a music track starts.
+ * @param answered Whether the last openpete_cdrom_mmio_libcd_response() was this command's and hit.
+ * @param sector The first sector read, an LBA. */
+void openpete_cdrom_mmio_libcd_stream(int answered, int32_t sector) OP_REQUIRES(sim);
 /** @brief Return the VBL of the last interrupt of the command the last openpete_cdrom_mmio_libcd_response() hit consumed, its completion on the reference.
  *
  * @return The VBL, 0 before any hit. */

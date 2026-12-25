@@ -3520,8 +3520,10 @@ static void cd_stream_host_sync(void) {
 /** @brief Start the drive head on a CdlReadS at `sector` and, under an XA mode, the music stream; return whether the command was consumed.
  *
  * @param sector The read's first LBA.
+ * @param ref_hit Whether the reference's row of the command answered it.
  * @return 1 when the read streams music (consumed here), else 0. */
-static int cd_read_stream(int sector) {
+static int cd_read_stream(int sector, int ref_hit) OP_REQUIRES(sim) {
+    openpete_cdrom_mmio_libcd_stream(ref_hit, sector);
     s_cd_reading = 1u;
     cd_head_read(sector, cd_mode_rate(s_cd_mode));
     if (!(s_cd_mode & CdlModeRT)) {
@@ -3639,7 +3641,7 @@ static int cd_command_host(u_char com, u_char* param) OP_REQUIRES(sim) {
             return 0;
         }
         case CdlReadS:
-            return cd_read_stream(loc);
+            return cd_read_stream(loc, ref_hit);
         case CdlPlay:
             cd_head_play(loc, cd_mode_rate(s_cd_mode));
             return 0;

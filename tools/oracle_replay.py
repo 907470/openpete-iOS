@@ -96,6 +96,17 @@ def write_file(path, rows):
     Path(path).write_text("\n".join(out))
 
 
+# A line the soak sessions' blocks do not hold yet, in every session that starts
+# a stream. A run without it stored says so in a note; the sweep that stores it
+# takes the entry out.
+PENDING = {("ended", "cdrom controller streams CdlReadS compared with")}
+
+
+def pending(row, stored, seen):
+    """Return the names of the lines of a soak session's ROW that SEEN holds, STORED does not, and no sweep has stored yet."""
+    return sorted(k for k in PENDING if row.startswith("soak/") and k in seen and k not in stored)
+
+
 def differences(stored, seen, short=False, gte=True):
     """Return one line per difference between a STORED block and what a run said.
 

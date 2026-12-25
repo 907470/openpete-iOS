@@ -21,7 +21,34 @@ Each game has one recipe on `ares`, its attract demo as a clock row. It compares
 every record, those inside a load too, and beside the regions the level's memory
 (`--memory`, below).
 
-What these rows do not compare: VRAM, SPU RAM, the scratchpad and the CPU's
+What the reference tells the game, the row does not test. The end of a read, the
+drive's status, position and responses, whether a CdSync or an SPU transfer is
+done, and the VBLANK of each are taken from the recording: openpete's own drive,
+load and transfer timing can be wrong in play and the row passes. The two rows of
+Spyro 1 on the earlier reference hold no drive answers. There openpete's own
+model of the drive's position answers the game, and both rows fail at record 1941
+when that model answers a constant; no row of Spyro 2 and 3 tests it. Before the
+ares row of Spyro 1 replayed the drive's answers it failed on that fault too, and
+passed on a music start 7,500 sectors off, on a CdlSetloc too many before every
+read and on a texture read one sector off (measured with the recording and the
+replay options that row had, in a run compared with one without the fault, not
+through the gate).
+
+What the rows let pass in a load:
+
+- The bytes of a read that are gone when the record is hashed, or lie outside the
+  hashed memory, textures on their way to VRAM among them. By the
+  recorded destinations 2,240 of the 12,699 sectors of Spyro 1's demo are not
+  hashed whole, 10,612 of 21,649 of Spyro 2's and 8,473 of 26,874 of Spyro 3's. A
+  read at a wrong position still leaves a recorded CdlSetloc unmade and changes
+  the count at the end of the run; the right position with wrong bytes does not.
+- A drive command or a poll of openpete's that the reference never made. The
+  model answers it, and nothing counts it.
+- Part of the CdSync polls the reference made and openpete did not. The line
+  `CdSync polls: ... of the reference's unmade` leaves out whole groups of them:
+  it says 22,341 for Spyro 1's demo, where 550,389 are left by the totals.
+
+What these rows do not compare at all: VRAM, SPU RAM, the scratchpad and the CPU's
 registers; the drawing buffers and the stack; the kernel's and the libraries'
 RAM outside the regions; and a value that is wrong between two anchors and
 right again at the next. Between two anchors the GTE row compares the commands,
@@ -1300,6 +1327,12 @@ counted, so that a wrong one is not hidden by the right one that replaced it:
   once, so it says "complete" where the reference's drive was still busy.
 - `SPU transfer polls answered otherwise by openpete`: the same for
   `SpuIsTransferCompleted`; a golden without `.spuxfer` has no such line.
+
+The drive's position, status and responses have no such count.
+`cdrom: controller streams` counts the CdlReadS whose first sector was compared
+with the reference's last CdlSetloc before it; another sector fails the schedule
+with the record and both. The blocks of the soak sessions do not hold this line
+yet: a session's run says so in a note (`PENDING` in `tools/oracle_replay.py`).
 
 ```sh
 python3 tools/oracle_replay.py show /tmp/s2.log games/spyro-2/manifest/replay.txt "psxtrace-demo-20k stock"
