@@ -26876,6 +26876,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
      * present blocks on the display, and a tick-boundary mutator on the
      * other thread must not wait behind a vblank. */
     openpete_mods_registry_read_lock();
+    openpete_devui_present_begin();
     late_present_begin();
     /* Retained terrain: select against the stamp of the scene this present
      * composes (freeze/lag included), so retained content follows the same

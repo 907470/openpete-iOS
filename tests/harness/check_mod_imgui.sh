@@ -9,7 +9,7 @@
 # the first present) and the imgui-panel fixture, and reads the verdict off
 # the log.
 #
-# Six legs, each its own session:
+# Seven legs, each its own session:
 #   engaged     stock fixture -> "ImGui engaged (N calls)", N > 0.
 #                               Without it every other leg is vacuous: a
 #                               bound table that nothing calls proves nothing.
@@ -34,6 +34,12 @@
 #   composite   crt-beans enabled alongside the fixture -> the engaged line
 #                               under a COMPOSITE postfx chain, which moves
 #                               the overlay to the post-chain render site.
+#   drain       crt-beans alone, overlay closed, 700 scripted pointer moves
+#                               -> the event queue's teardown line counts
+#                               at least 600 queued events and 0 dropped.
+#                               No imgui frame is wanted here, and the queue
+#                               holds 511, so a present that skips the drain
+#                               overflows it.
 #
 # Each leg opens a real 640x480 window on a private Xvfb display
 # (scripts/lib/xvfb.sh) and drives it unattended. Under
@@ -42,7 +48,7 @@
 #
 # Usage: tests/harness/check_mod_imgui.sh [--game SLUG] [--out=DIR] [--frames=N]
 #                                   [--keep]
-# Exit:  0 all six legs pass | 1 a leg failed | 64 skipped (missing
+# Exit:  0 all seven legs pass | 1 a leg failed | 64 skipped (missing
 #        binary / disc / xvfb-run / Vulkan loader)
 #
 # The fixture mod is Spyro 1's, so --game names the game whose binary and
@@ -80,7 +86,7 @@ for arg in "$@"; do
         --keep)     KEEP=1 ;;
         --game|--game=*) ;;   # consumed by pg_parse_game above
         spyro-*)         ;;   # the two-word --game SLUG spelling
-        --help|-h)  sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --help|-h)  sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown arg: $arg" >&2; exit 64 ;;
     esac
 done
@@ -147,7 +153,9 @@ verdict() {  # verdict LEG PASS|FAIL detail...
 # run_leg NAME [KEY=VALUE ...] - one session with the fixture configured by
 # the given config.toml rows. Leaves the log at $OUT_DIR/<name>.log.
 # LEG_OPEN (default 1) drives --devui-open; LEG_MODS (default imgui-panel)
-# the enabled modset; LEG_INJECT, when non-empty, OPENPETE_DEVUI_INJECT_MOUSE.
+# the enabled modset; LEG_INJECT, when non-empty, OPENPETE_DEVUI_INJECT_MOUSE;
+# LEG_SCRIPT, when non-empty, the OPENPETE_MOUSE_INJECT script. LEG_BOUND=0
+# accepts a leg that does not load the fixture.
 run_leg() {
     local name="$1"; shift
     local log="$OUT_DIR/$name.log"
@@ -159,6 +167,7 @@ run_leg() {
     local extra=()
     local -a envs=()
     [[ -n "${LEG_INJECT:-}" ]] && envs+=(OPENPETE_DEVUI_INJECT_MOUSE="$LEG_INJECT")
+    [[ -n "${LEG_SCRIPT:-}" ]] && envs+=(OPENPETE_MOUSE_INJECT="$LEG_SCRIPT")
     op_mem_run env "${envs[@]}" "${OP_XVFB[@]}" "$BIN" --disc "$DISC" --disc-cache 0 \
            "${PG_RUN_ARGS[@]}" \
            --renderer vk --window "${WIN_W}x${WIN_H}" \
@@ -175,7 +184,7 @@ run_leg() {
         tail -5 "$log" | sed 's/^/    /' >&2
         return 2
     fi
-    if ! grep -q "ImGui bound" "$log"; then
+    if [[ "${LEG_BOUND:-1}" == 1 ]] && ! grep -q "ImGui bound" "$log"; then
         echo "[mod-imgui] $name: the fixture never bound the table" >&2
         tail -5 "$log" | sed 's/^/    /' >&2
         return 2
@@ -284,10 +293,36 @@ else
     verdict composite FAIL "missing $COMPOSITE_MOD (the COMPOSITE chain leg has nothing to enable)"
 fi
 
+# ── leg 7: input is drained under a COMPOSITE chain with no imgui frame ───
+if [[ -d "$OUT_DIR/mods/crt-beans" ]]; then
+    script="$OUT_DIR/drain.txt"
+    for ((i = 0; i < 700; i++)); do
+        echo "$((3000 + 10 * i))ms move $((100 + i % 200)) $((100 + i % 150))"
+    done > "$script"
+    if LEG_OPEN=0 LEG_MODS=crt-beans LEG_BOUND=0 LEG_SCRIPT="$script" run_leg drain; then
+        read -r queued peak dropped <<< "$(sed -n \
+            's/.*event queue: \([0-9]\+\) queued, peak \([0-9]\+\) of [0-9]\+ waiting, \([0-9]\+\) dropped.*/\1 \2 \3/p' \
+            "$OUT_DIR/drain.log" | tail -1)"
+        if ! grep -q "crt-beans armed" "$OUT_DIR/drain.log"; then
+            verdict drain FAIL "the COMPOSITE chain never armed; see $OUT_DIR/drain.log"
+        elif [[ -z "${queued:-}" || $((queued + dropped)) -lt 600 ]]; then
+            verdict drain FAIL "vacuous: ${queued:-no} event(s) queued, 600 needed; see $OUT_DIR/drain.log"
+        elif [[ "$dropped" -ne 0 ]]; then
+            verdict drain FAIL "$dropped event(s) dropped of $((queued + dropped)), peak $peak waiting: presents under the chain do not drain the queue"
+        else
+            verdict drain PASS "$queued event(s) queued, peak $peak waiting, 0 dropped"
+        fi
+    else
+        verdict drain FAIL "session did not produce a usable log"
+    fi
+else
+    verdict drain FAIL "missing $COMPOSITE_MOD (the drain leg has nothing to enable)"
+fi
+
 if [[ $fails -eq 0 ]]; then
-    echo "[mod-imgui] verdict: PASS (6/6 legs)"
+    echo "[mod-imgui] verdict: PASS (7/7 legs)"
     [[ $KEEP == 1 ]] || rm -rf "$OUT_DIR"
     exit 0
 fi
-echo "[mod-imgui] verdict: FAIL ($fails/6 legs); logs kept under $OUT_DIR"
+echo "[mod-imgui] verdict: FAIL ($fails/7 legs); logs kept under $OUT_DIR"
 exit 1

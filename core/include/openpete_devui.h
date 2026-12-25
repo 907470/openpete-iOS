@@ -151,10 +151,22 @@ int  openpete_devui_open_requested(const struct openpete_options *opts);
  * @return 1 when the variable holds a parsable pair, else 0. */
 int  openpete_devui_inject_mouse_requested(float *x, float *y);
 
-/** @brief Report whether this present needs an imgui frame at all.
+/** @brief Take the present's input: decide whether it records an imgui frame, and empty the event ring whether or not it does.
  *
- * True when the overlay is open, the fill-tag inspector is active, or an
- * enabled mod carries an OPENPETE_MOD_UI_ALWAYS section. Every caller that
+ * Called once per present on the display's owner, inside the frame and
+ * before anything composes, whatever the compose path. A frame is wanted
+ * when the overlay or the note prompt is up, the fill-tag inspector is
+ * active, or an enabled mod carries an OPENPETE_MOD_UI_ALWAYS section; the
+ * answer holds for the whole present (openpete_devui_frame_wanted). The
+ * first present of an open or of the prompt starts from no key held.
+ * With no frame wanted, queued key and text events are discarded, mouse
+ * events keep the pointer current, and every capture want is published as
+ * 0. No-op before openpete_devui_init. */
+void openpete_devui_present_begin(void);
+
+/** @brief Report whether the present in progress records an imgui frame.
+ *
+ * The decision openpete_devui_present_begin took. Every caller that
  * gates a call to openpete_devui_render asks this and not
  * openpete_devui_is_open, or an always window disappears in that caller's
  * path.
@@ -216,8 +228,8 @@ int  openpete_devui_padnav_engaged(void);
  *
  * The pump and the imgui frame may run on different threads, so the event
  * goes into a single-producer, single-consumer ring of 512 slots that
- * openpete_devui_render drains on the frame's thread. A full ring drops the
- * newest event, not the oldest, so a press is never lost ahead of its
+ * openpete_devui_present_begin drains on the frame's thread. A full ring
+ * drops the newest event, not the oldest, so a press is never lost ahead of its
  * release; the drop count is logged on the first drop and every 256th.
  * Only the types imgui's SDL3 backend reads are queued; the rest are
  * ignored. No-op before openpete_devui_create.
@@ -293,13 +305,13 @@ int  openpete_devui_wants_mouse(void);
  *
  * Called from the live-present compose point, between rhi_begin_offscreen
  * (or rhi_begin_offscreen_load) and rhi_end_offscreen, at most once per
- * present. Drains the queued SDL events on every call after init, so imgui's
- * key and mouse state stays current while nothing is drawn. Draws the panel
- * when the overlay is open, the OPENPETE_MOD_UI_ALWAYS sections, and the
- * fill-tag inspector's crosshair and panel, then publishes the capture wants.
- * When none of the three is up, dev is not the init device, or the device
- * has no current command buffer, it records nothing and publishes every
- * want as 0. The first draw with the overlay open calls
+ * present, after openpete_devui_present_begin fed the present's events.
+ * Records nothing when that call wanted no frame. Draws the panel when the
+ * overlay is open, the OPENPETE_MOD_UI_ALWAYS sections, the fill-tag
+ * inspector's crosshair and panel and the note prompt, then publishes the
+ * capture wants. When dev is not the init device, or the device has no
+ * current command buffer, it records nothing and publishes every want
+ * as 0. The first draw with the overlay open calls
  * knob_registry_late_stamp once.
  * @param dev The device the overlay was initialised on. */
 void openpete_devui_render(struct rhi_device *dev);

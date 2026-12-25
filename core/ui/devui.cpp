@@ -331,6 +331,7 @@ int openpete_devui_init(struct rhi_device *dev, struct SDL_Window *win,
 }
 
 static void devui_tex_audit_report(const char *when);
+static void devui_evq_report(void);
 static void devui_tex_audit_forget(const ImTextureData *tex);
 
 /* The user textures openpete_devui_texture_retire took, each with the frame
@@ -384,6 +385,7 @@ static void devui_tex_retire_age(bool all)
 static void devui_teardown(bool platform_up)
 {
     devui_tex_audit_report("teardown");
+    devui_evq_report();
     devui_save_ini(true);
     s_ini_path[0] = '\0';
     ImGui_ImplVulkan_Shutdown();
@@ -470,6 +472,16 @@ static char       s_evq_text[DEVUI_EVQ_CAP][DEVUI_EVQ_TEXT];
 static SDL_AtomicInt s_evq_head;   /* producer writes */
 static SDL_AtomicInt s_evq_tail;   /* consumer writes */
 static unsigned   s_evq_dropped;
+static SDL_AtomicInt s_evq_queued; /* producer: events stored since the process began */
+static SDL_AtomicInt s_evq_peak;   /* producer: most events waiting after a store */
+
+/** @brief Log the event ring's totals: events queued, the most that waited at once, events dropped. */
+static void devui_evq_report(void)
+{
+    OPL_INFO_F("devui", "event queue: %d queued, peak %d of %d waiting, %u dropped",
+               SDL_GetAtomicInt(&s_evq_queued), SDL_GetAtomicInt(&s_evq_peak),
+               DEVUI_EVQ_CAP - 1, s_evq_dropped);
+}
 
 /** @brief Return whether imgui's SDL3 backend reads events of this type.
  *
@@ -528,6 +540,9 @@ static size_t devui_enqueue(const SDL_Event *ev)
     }
     SDL_MemoryBarrierRelease();          /* event visible before the index */
     SDL_SetAtomicInt(&s_evq_head, next);
+    SDL_AddAtomicInt(&s_evq_queued, 1);
+    const int waiting = (next - tail + DEVUI_EVQ_CAP) % DEVUI_EVQ_CAP;
+    if (waiting > SDL_GetAtomicInt(&s_evq_peak)) SDL_SetAtomicInt(&s_evq_peak, waiting);
     return stored;
 }
 
@@ -662,7 +677,7 @@ void openpete_devui_pump_text_input(void)
     s_text_active = want;
 }
 
-/* Frame-thread open state: the open flag at the last openpete_devui_render,
+/* Frame-thread open state: the open flag at the last openpete_devui_present_begin,
  * and a focus request for the panel's next Begin. */
 static bool s_frame_prev_open = false;
 static bool s_focus_panel     = false;
@@ -686,7 +701,7 @@ static void devui_reset_on_open(void)
 
 /** @brief Feed every queued SDL event to imgui's SDL3 backend and advance the ring's tail.
  *
- * Runs on the thread that records the imgui frame, immediately before it.
+ * Runs on the thread that records the imgui frame, before it.
  * While openpete_keymap_capture_active reads 1 the press, wheel, text and
  * axis events are dropped and the releases fed. Key and text events are
  * also dropped when no imgui frame follows: imgui consumes its input queue
@@ -754,7 +769,8 @@ static void devui_publish_io_wants(void)
 
 /** @brief Publish all three imgui capture wants (keyboard, text input, mouse) and pad navigation engagement as 0.
  *
- * Called on each early return of openpete_devui_render that skips
+ * Called by openpete_devui_present_begin when the present records no imgui
+ * frame, and on each early return of openpete_devui_render that skips
  * devui_publish_io_wants, so no want from an earlier drawn present stays
  * set: a stale mouse want would keep the overlay as the mouse's owner until
  * the next present that draws it. */
@@ -3911,12 +3927,39 @@ static void devui_tex_audit_report(const char *when)
                st->over, st->no_set_draws, st->drawn_destroys, st->unretired);
 }
 
+/* What openpete_devui_present_begin decided for the present in progress:
+ * whether it records an imgui frame, and whether that frame draws the note
+ * prompt. */
+static SDL_AtomicInt s_present_frame;
+static SDL_AtomicInt s_present_note;
+
+void openpete_devui_present_begin(void)
+{
+    if (!s_inited) return;
+    const bool open = s_open;
+    const bool note = note_active();
+    const bool frame = open || note || openpete_fillpick_active() != 0 ||
+                       openpete_mods_ui_always_count() > 0;
+    SDL_SetAtomicInt(&s_present_frame, frame ? 1 : 0);
+    if (open && !s_frame_prev_open) devui_reset_on_open();
+    s_frame_prev_open = open;
+    /* The prompt's first frame starts from no key held, as the overlay's
+     * open does, so the key that pressed the report types nothing. */
+    if (note && !SDL_GetAtomicInt(&s_present_note)) {
+        ImGui::GetIO().ClearInputKeys();
+        ImGui::ClearActiveID();
+    }
+    SDL_SetAtomicInt(&s_present_note, note ? 1 : 0);
+    /* Drained with or without a frame, so the ring never fills and drops;
+     * key events with no frame to consume them are discarded (see
+     * devui_drain_events), mouse events keep the pointer current. */
+    devui_drain_events(frame);
+    if (!frame) devui_publish_none();
+}
+
 int openpete_devui_frame_wanted(void)
 {
-    if (!s_inited) return 0;
-    if (s_open || note_active()) return 1;
-    if (openpete_fillpick_active()) return 1;
-    return openpete_mods_ui_always_count() > 0 ? 1 : 0;
+    return s_inited && SDL_GetAtomicInt(&s_present_frame) ? 1 : 0;
 }
 
 void openpete_devui_render(struct rhi_device *dev)
@@ -3924,28 +3967,10 @@ void openpete_devui_render(struct rhi_device *dev)
     /* The inspector's crosshair + panel ride the same imgui frame as the
      * config overlay, but must show with the overlay closed (aiming a camera
      * behind a 540px panel is not the workflow). */
-    if (!s_inited) return;
+    if (!openpete_devui_frame_wanted()) return;
 
-    bool fillpick = openpete_fillpick_active() != 0;
+    const bool fillpick = openpete_fillpick_active() != 0;
     const int always_n = openpete_mods_ui_always_count();
-    const bool note = note_active();
-    const bool frame = s_open || note || fillpick || always_n > 0;
-    if (s_open && !s_frame_prev_open) devui_reset_on_open();
-    s_frame_prev_open = s_open;
-    /* The prompt's first frame starts from no key held, as the overlay's
-     * open does, so the key that pressed the report types nothing. */
-    static bool s_note_prev = false;
-    if (note && !s_note_prev) {
-        ImGui::GetIO().ClearInputKeys();
-        ImGui::ClearActiveID();
-    }
-    s_note_prev = note;
-    /* Drain every present, open or not, so the ring never fills and drops;
-     * key events with no frame to consume them are discarded (see
-     * devui_drain_events), mouse events keep the pointer current. */
-    devui_drain_events(frame);
-
-    if (!frame) { devui_publish_none(); return; }
     if (dev != s_dev) { devui_publish_none(); return; }
     void *cb = rhi_current_command_buffer(dev);
     if (!cb) { devui_publish_none(); return; }
@@ -4001,7 +4026,7 @@ void openpete_devui_render(struct rhi_device *dev)
     else        openpete_keymap_capture_set_rect(0, 0, 0, 0);   /* no prompt drawn */
     if (always_n > 0) draw_always_sections();
     if (fillpick) { draw_fillpick_crosshair(); draw_fillpick_panel(); }
-    if (note) draw_note_prompt();
+    if (SDL_GetAtomicInt(&s_present_note)) draw_note_prompt();
     ImGui::Render();
     devui_save_ini(false);
     devui_publish_io_wants();
