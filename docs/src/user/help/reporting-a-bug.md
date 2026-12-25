@@ -124,7 +124,8 @@ following instead.
     ```
     <!-- id: flag:--config-report -->
 
-    lists every setting, where it came from, and every folder in use.
+    lists each setting that a file, a variable or a flag sets, where it
+    came from, and the folders in use.
     For a controls problem, add the output of {{ flag("flag:--keys-report") }}<!-- id: flag:--keys-report -->.
 3. **What happened.** The level, what you did, what you expected, and what
    you saw instead. For a visual problem, an ++f12++ [screenshot](glossary.md#screenshot)

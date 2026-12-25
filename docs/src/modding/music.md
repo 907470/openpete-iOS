@@ -18,7 +18,8 @@ directories, and within one directory the manifest mapping is tried
 first.
 
 The WAV is PCM 16-bit, mono or stereo, at 11025, 22050, 32000, 44100, or
-48000 Hz. It loads whole into RAM.
+48000 Hz. The engine streams it from the file, at most 2.7 s
+ahead at 48000 Hz, so a long file takes no more memory than a short one.
 
 ## Spyro 1 track indices
 

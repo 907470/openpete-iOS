@@ -41,6 +41,7 @@ Only the first pad has default bindings. Pads 2 to 4 (`[keys.pad2]` to
 | Open or close the dev overlay | {{ key("key:host.devui") }} <!-- id: key:host.devui --> | [Dev overlay](dev-overlay.md) |
 | Toggle fullscreen | ++alt+enter++ | [Display](../graphics/display.md#fullscreen) |
 | Screenshot | {{ key("key:host.screenshot") }} <!-- id: key:host.screenshot --> | [Recording](recording.md#screenshots) |
+| Save a bug report zip | {{ key("key:host.bug_report") }} <!-- id: key:host.bug_report --> | [Reporting a bug](../help/reporting-a-bug.md#the-bug-report-zip) |
 | Savestate: save to the active slot | {{ key("key:host.savestate_save") }} <!-- id: key:host.savestate_save --> | [Saves](saves.md#savestates) |
 | Savestate: load from the active slot | {{ key("key:host.savestate_load") }} <!-- id: key:host.savestate_load --> | [Saves](saves.md#savestates) |
 | Savestate: next slot | {{ key("key:host.savestate_cycle") }} <!-- id: key:host.savestate_cycle --> | [Saves](saves.md#savestates) |

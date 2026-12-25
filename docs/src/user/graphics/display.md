@@ -154,7 +154,7 @@ bottom centre for the whole session, and this setting does not hide it.
 <!-- id: knob:renderer -->) draws with OpenPete's native Vulkan renderer.
 `--renderer psycross` draws with the PsyCross OpenGL reference renderer,
 shown in the same window. The field of view, supersampling, level of detail,
-terrain visibility, vertex precision, texture mapping and texture filter
+sector visibility, vertex precision, texture mapping and texture filter
 settings apply to the native renderer only. The renderer is chosen at start.
 
 ## Graphics device

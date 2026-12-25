@@ -50,11 +50,14 @@ not exist yet.
 | Move the focus one box | ++left++ ++right++ | D-pad, left stick | point at a box |
 | Start the game, or add its disc to an empty box | ++enter++ | South face button (Xbox A) | click the box |
 | Add a disc | ++space++ | West face button (Xbox X) | drop a file on the window |
-| Move the focus to the **Mods** chip, and back to the boxes | ++up++, then ++down++ or ++right++ | D-pad, left stick | |
+| Move the focus to the **Mods** chip, and back to the boxes | ++up++, then ++down++ | D-pad, left stick | |
+| Move the focus from the **Mods** chip to the [update chip](updates.md), and back | ++right++, then ++left++ | D-pad, left stick | |
 | Open the mods folder | ++enter++ on the **Mods** chip | South face button on it | click the **Mods** chip |
+| Press the update chip | ++enter++ on the chip | South face button on it | click the chip |
 | Quit | ++esc++, or close the window | East face button (Xbox B), twice | |
 
-The focused **Mods** chip draws its name in orange. After a key or a pad button
+While the update chip is hidden, ++right++ on the **Mods** chip returns to the
+boxes. The focused **Mods** chip draws its name in orange. After a key or a pad button
 moves the focus, it stays on that box until the mouse moves. The first press
 of the East face button shows **Press again to quit**; a second press within
 2 seconds quits, and otherwise the message goes away.
@@ -74,23 +77,25 @@ The disc decides its box, not the box you chose it from: a Spyro 2 disc
 picked from the Spyro 1 box is added as Spyro 2, and the focus moves to the
 Spyro 2 box.
 
-Only `.bin`/`.cue` images are accepted: given a `.cue`, OpenPete uses the
-`.bin` of the same name beside it, or the only `.bin` in that folder.
+Only raw images are accepted: a `.cue`, or a `.bin`, `.img` or `.iso` of
+2352-byte sectors. Given a `.cue`, OpenPete reads the file its first `FILE`
+line names, or else the `.bin` of the same name beside it, or else the only
+`.bin` in that folder.
 
 The library holds one disc per game. OpenPete reads the disc before copying
 it and refuses, with nothing copied:
 
-- an image it cannot read, or one that is not a PlayStation game disc
+- an image it cannot read
   ([OP-E-DISC-READ](../help/troubleshooting.md#op-e-disc-read));
-- a disc of a game OpenPete does not run, or of a game this package does
-  not include ([OP-E-WRONG-DISC](../help/troubleshooting.md#op-e-wrong-disc));
-- a second disc of a game the library already holds, another region or
-  revision included; the message names the library's copy, which is left
+- a disc of a game or region OpenPete does not run, or one that is not a
+  PlayStation game disc
+  ([OP-E-DISC-BUILD](../help/troubleshooting.md#op-e-disc-build));
+- a disc of a game this package does not include
+  ([OP-E-WRONG-DISC](../help/troubleshooting.md#op-e-wrong-disc));
+- a disc of a game the library already holds, the same image or another
+  revision; the message names the library's copy, which is left
   unchanged ([OP-E-INGEST](../help/troubleshooting.md#op-e-ingest)). A copy
   whose game could not be built does not count: another disc can replace it.
-
-Adding the same disc image again copies it, finds it already in the library,
-removes the copy and focuses its box.
 
 ### The drawn file list (Steam Deck Gaming Mode)
 
@@ -121,14 +126,14 @@ above a bar. The first five steps share one bar, each step taking the part of
 it that matches its usual share of the time, so the bar moves at an even
 pace:
 
-| Step | What it does | Share of the bar |
-| --- | --- | --- |
-| **Copying disc to your library** | copies the image into the library, named by its SHA-256 | 14.5% |
-| **Reading game code from your disc** | reads the game's program and its level code from the copy | 2.1% |
-| **Translating game code** | turns the PlayStation code into C, one part at a time | 15.6% |
-| **Building for your PC** | compiles that C for your computer | 67.8%, with the next step |
-| **Linking** | joins the compiled parts into the game | |
-| **Rendering preview** | draws the box's level picture, shown only when it is still drawing after the build | a bar of its own |
+| Step | What it does | Share of the bar, Windows | Linux |
+| --- | --- | --- | --- |
+| **Copying disc to your library** | copies the image into the library, named by its SHA-256 | 18.8% | 9.1% |
+| **Reading game code from your disc** | reads the game's program and its level code from the copy | 2.3% | 1.9% |
+| **Translating game code** | turns the PlayStation code into C, one part at a time | 16.5% | 9.4% |
+| **Building for your PC** | compiles that C for your computer | 62.4%, with the next step | 79.6%, with the next step |
+| **Linking** | joins the compiled parts into the game | | |
+| **Rendering preview** | draws the box's level picture, shown only when it is still drawing after the build | a bar of its own | a bar of its own |
 
 Together these are the [first-run compile](../help/glossary.md#first-run-compile).
 Measured times: about 26 seconds on a 16-thread desktop, 45 to 90 seconds
@@ -139,7 +144,9 @@ needed again; the log says so. The library's location is listed under
 A disc dragged onto the window or chosen in a file dialog returns to the
 game page when the steps end, with its box focused; choosing the box then
 starts the game. A disc given on the command line or opened with the program
-starts its game straight away.
+starts its game straight away, unless it is an
+[unsupported disc](dumping-your-disc.md#unsupported-discs), whose warning
+shows on the game page first.
 
 ++esc++ or closing the window quits at once: the window closes and OpenPete
 exits as soon as the work in progress stops. The East face button asks
@@ -168,8 +175,9 @@ below stands for the file name:
 
 | Message | Error id |
 | --- | --- |
-| **... is not a disc image OpenPete can read.**, **... names no .bin disc image.**, **... is not a PlayStation game disc** | [OP-E-DISC-READ](../help/troubleshooting.md#op-e-disc-read) |
-| **... is not a disc of a game OpenPete runs.**, **... which this OpenPete package does not include.** | [OP-E-WRONG-DISC](../help/troubleshooting.md#op-e-wrong-disc) |
+| **... is not a disc image OpenPete can read.**, **... names no .bin disc image.** | [OP-E-DISC-READ](../help/troubleshooting.md#op-e-disc-read) |
+| **This disc ...**, **This disc image has no usable SYSTEM.CNF ...** | [OP-E-DISC-BUILD](../help/troubleshooting.md#op-e-disc-build) |
+| **... which this OpenPete package does not include.** | [OP-E-WRONG-DISC](../help/troubleshooting.md#op-e-wrong-disc) |
 | **... was not added: the library already holds a disc of ...**, **... could not be copied into the library.** | [OP-E-INGEST](../help/troubleshooting.md#op-e-ingest) |
 | **The library folder cannot be written:**, **... could not be added to the library folder.** | [OP-E-LIBRARY](../help/troubleshooting.md#op-e-library) |
 | **This copy of ... could not be added (step: ...).**, **... could not be built from its disc (step: ...).**, naming the game | [OP-E-MODULE](../help/troubleshooting.md#op-e-module) |
@@ -218,8 +226,9 @@ progress shows in the bottom-left corner of every other launcher screen.
 A start without `--game` or `--disc` always opens the game page, whatever
 the library holds. A launch that names its game with `--game` skips it and
 starts that game's disc; see
-[Installing](install.md#opening-a-disc-image-directly). Quitting the game
-closes OpenPete; the launcher does not come back.
+[Installing](install.md#opening-a-disc-image-directly). **EXIT GAME** in
+a game started from the game page returns to it; closing the window ends
+OpenPete ([Settings menu](../playing/settings-menu.md#exit-game)).
 
 ## Upgrades
 

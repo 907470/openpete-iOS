@@ -134,7 +134,7 @@ memory card.
 ### Input recording
 
 Codebase term: bk2 (a BizHawk movie file). A record of the controller input,
-one entry per VBL, that replays the same game.
+one entry each time the game reads the controller, that replays the same game.
 
 ### Library
 
@@ -175,7 +175,7 @@ clock each one counts.
 | `frame_step` (key action) | ticks: advances one tick |
 | `--record-frames N`<!-- id: flag:--record-frames --> | encoded video images of a recording |
 | `--frame-limit N`<!-- id: flag:--frame-limit --> | VBLs, per game as below (on Spyro 1 only the VBLs at which the game hands control back): exits once the count reaches N |
-| `--bk2-frame-offset N`<!-- id: flag:--bk2-frame-offset --> | VBLs: the VBL at which a recording's first input entry plays |
+| `--bk2-frame-offset N`<!-- id: flag:--bk2-frame-offset --> | the game's input steps, one per tick: the step at which a recording's first entry plays; VBLs for a recording made by an earlier version |
 | `--screenshot-on-frame N`<!-- id: flag:--screenshot-on-frame --> | VBLs |
 | `--screenshot-intermediate-on-frame N`<!-- id: flag:--screenshot-intermediate-on-frame --> | VBLs; captures an image between two ticks |
 | `--state-save-on-frame N`, `--state-load-on-frame N`<!-- id: flag:--state-save-on-frame --> | VBLs |

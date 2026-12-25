@@ -41,10 +41,10 @@ it; any release of the game counts, and the disc booted with `--disc`
 counts for the running game only.
 
 - `requires_games`: while a listed game is not installed the mod does
-  not load. The log names the mod and the game, the Mods tab lists
-  the mod as not loaded with the same reason, and the launcher's version
-  selector, when it shows, reads `MOD <ID> NEEDS <GAME> - ADD ITS DISC`;
-  dropping that game's disc on it adds the disc to the library. A mod that depends on a refused mod is
+  not load. The log names the mod and the game, and the Mods tab lists
+  the mod as not loaded with the same reason. The launcher's game page shows
+  no message; adding that game's disc there meets the requirement for the next
+  game started. A mod that depends on a refused mod is
   disabled as for a failed dependency. An id that names no game this
   build knows is warned about and, in `requires_games`, refuses the mod.
 - `optional_games`: the mod loads either way. While a listed game is not
@@ -215,8 +215,10 @@ the mod stays enabled. Bools read as 0/1 through `config_int` and
 `config_float`; ints read through `config_float`; floats truncate through
 `config_int`; strings never coerce.
 
-Read the config in the entry point. An edit to `config.toml` takes effect
-on the next launch.
+Read the config in the entry point. An edit to `config.toml` in a text editor
+takes effect on the next launch, or while the game runs under
+[`--mod-hot-reload`](testing-and-iteration.md#hot-reload); Apply in the Mods
+tab reloads the mod.
 
 ## enabled.txt and --mods
 

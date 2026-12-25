@@ -1,13 +1,13 @@
 # The dev overlay
 
-The dev overlay is a panel titled **openpete config** listing every setting
-OpenPete has, grouped by section on its **Settings** tab, with each row's
+The dev overlay is a panel titled **openpete config** listing OpenPete's
+settings, grouped by section on its **Settings** tab, with each row's
 current value and where it came from, and the installed mods on its **Mods**
 tab. It changes live settings without a restart, saves them to the
 config file, and carries the cheat buttons and the level warp.
 
-{{ key("key:host.devui") }} <!-- id: key:host.devui home --> opens it, and
-closes it when released. On a controller, hold Back (View on Xbox, Select
+{{ key("key:host.devui") }} <!-- id: key:host.devui home --> opens it; a
+second press closes it, when the key is released. On a controller, hold Back (View on Xbox, Select
 on PlayStation) for half a second; a tap of Back is still the PlayStation
 pad's Select. ++esc++ also closes it. It is drawn by the native renderer in
 the game window.
@@ -64,7 +64,10 @@ keys do.
 The Settings tab holds these sections, in this order. The graphics rows are
 described under [Graphics](../graphics/display.md); each Graphics page names
 its settings. Sections marked collapsed start closed; click a title to open
-it.
+it. The panel has no row for a few settings, which are set by flag or in the
+config file: among them the launcher's window and update check, the mouse and
+input lock switches, the version line, the background start, `--hide-player`
+<!-- id: knob:hide_player --> and the cheats applied at launch.
 
 | Section | Rows |
 | --- | --- |
@@ -73,7 +76,7 @@ it.
 | Gameplay | Freecam (with [Teleport](practice-tools.md#teleport) beside it), [Savestate](saves.md#savestates), Tick scale (with [Turbo](practice-tools.md#fast-forward) beside it), Pause sim (with Step tick beside it while paused), Runahead, Rewind, Level warp, Area warp (Spyro 3) |
 | Gameplay, Cheats (collapsed) | one button per cheat, on games that have them |
 | Audio (collapsed) | Mute, SFX volume, Music volume |
-| Input (collapsed) | Vibration, Pad while unfocused, Mouse sensitivity |
+| Input (collapsed) | Vibration, Pad while unfocused, [Stick response](../customizing/controllers.md#stick-response), Mouse sensitivity |
 | Controls (collapsed) | every binding of the PlayStation pad in port 1 and of OpenPete's keys; see [below](#controls) |
 | Info (collapsed) | the launch-only rows: Skip to level, Skip to cutscene, Skip to sub-area, Freecam pose, Player pose, bk2 replay, bk2 frame offset, bk2 recording, Renderer, [Terrain GPU cache](../graphics/performance.md#engine-settings), Extraction threads, Window size |
 | Info, Paths (collapsed) | every path and memory card row |
@@ -81,7 +84,7 @@ it.
 | Debug, Debug diagnostics (collapsed) | diagnostic settings |
 
 Button groups (Vertex precision, Color depth, Texture mapping, Texture
-filter, LOD, Terrain visibility) highlight the current choice. **Color depth** **15-bit** is the
+filter, LOD, Cadence, Sector visibility) highlight the current choice. **Color depth** **15-bit** is the
 dither setting on, **24-bit** off. **Runahead** has a checkbox; buttons for 1,
 2 and 3 ticks appear beside it while runahead is on. **Rewind** has a
 checkbox; the window in seconds appears beside it while rewind is on. The

@@ -5,8 +5,9 @@ Dragon (1998), Spyro 2: Ripto's Rage! (1999) and Spyro: Year of the Dragon
 (2000). The game code on your disc is recompiled for your machine on first
 run; OpenPete ships no game content. Gameplay state matches original PlayStation hardware
 [tick](help/glossary.md#tick) for tick, whatever the display settings: widescreen, high
-[frame rate](help/glossary.md#frame-rate), supersampling, texture packs and
-mods change the picture, not the game.
+[frame rate](help/glossary.md#frame-rate), supersampling and texture packs
+change the picture, not the game. A [code mod](help/glossary.md#code-mod) can
+change the game.
 
 ## Sections
 

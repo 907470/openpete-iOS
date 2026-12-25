@@ -22,7 +22,7 @@ l2    = "Left Ctrl"
 
 [keys.host]
 savestate_save = "F5"
-savestate_load = "F9"
+savestate_load = "F6"
 rewind         = "none"         # unbind
 
 [game.spyro-1.keys.host]
@@ -124,6 +124,7 @@ changes none of them.
 | `quit` | {{ key("key:host.quit") }}<!-- id: key:host.quit --> | quit the game |
 | `fullscreen` | {{ key("key:host.fullscreen") }}<!-- id: key:host.fullscreen --> | toggle fullscreen |
 | `screenshot` | {{ key("key:host.screenshot") }}<!-- id: key:host.screenshot --> | save a PNG of the image on screen |
+| `bug_report` | {{ key("key:host.bug_report") }}<!-- id: key:host.bug_report --> | save a [bug report](../help/glossary.md#bug-report) zip |
 | `savestate_save` | {{ key("key:host.savestate_save") }}<!-- id: key:host.savestate_save --> | quick-save to the active slot |
 | `savestate_load` | {{ key("key:host.savestate_load") }}<!-- id: key:host.savestate_load --> | quick-load from the active slot |
 | `savestate_cycle` | {{ key("key:host.savestate_cycle") }}<!-- id: key:host.savestate_cycle --> | select the next savestate slot |
@@ -142,7 +143,8 @@ changes none of them.
 | `interp_toggle` | {{ key("key:host.interp_toggle") }}<!-- id: key:host.interp_toggle --> | toggle [frame interpolation](../help/glossary.md#frame-interpolation) |
 | `lod_toggle` | {{ key("key:host.lod_toggle") }}<!-- id: key:host.lod_toggle --> | toggle [extended detail](../help/glossary.md#extended-detail) |
 
-++alt+enter++ always toggles fullscreen, whatever `fullscreen` is bound to.
+++alt+enter++ toggles fullscreen whatever `fullscreen` is bound to, except
+while the settings menu is open.
 ++escape++ always closes an open settings menu or [dev overlay](../help/glossary.md#dev-overlay) first. The
 window's close button always quits.
 

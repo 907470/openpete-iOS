@@ -23,7 +23,7 @@ mods, then the original game code.
 `--mods a,b` or `OPENPETE_MODS=a,b` replaces the list for one run.
 `--mods ""` runs without mods.
 
-The [dev overlay](glossary.md#dev-overlay) (hold ++m++; ++esc++ opens
+The [dev overlay](glossary.md#dev-overlay) (press ++m++; ++esc++ opens
 the separate settings menu) has a Mods tab that toggles a loaded mod at
 the next [tick](glossary.md#tick) boundary and edits its settings. It
 does not reorder mods or write `enabled.txt`. A mod enabled there that did
@@ -134,7 +134,7 @@ loads only from a prebuilt object ([Publishing](publishing.md#prebuilt-objects))
 3. Add `hello` to `mods/enabled.txt` and launch.
 
 The engine hashes the sources and every file they include, compiles them when the hash changed (a
-"COMPILING MODS" stage of the launcher's progress screen), loads the
+**Compiling mods (1/2)** step of the launcher's progress screen), loads the
 object, and runs `openpete_mod_entry`. A compile failure disables the mod and writes the
 error to `mods/hello/.build/<game>/compile.log`; the game still starts.
 Sources that failed are not compiled again until they, a file they include, the

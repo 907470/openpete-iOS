@@ -19,7 +19,7 @@ bytes, which host statics are not.
 
 ### bk2
 
-An input movie in BizHawk's `.bk2` format: the pad state of every VBL of a
+An input movie in BizHawk's `.bk2` format: the pad state of every pad read of a
 run, written by `--bk2-record` and replayed by `--bk2`. A replay of the
 same movie on the same build and mod set produces the same game, tick for
 tick.
@@ -193,7 +193,8 @@ renderer's `<out>-vk.png`.
 
 One family of draws of the native renderer that `--render-paths` selects:
 `cyclorama`, `spyro`, `moby`, `terrain`, `shadow`, `flame`, `particles`,
-`glow`, `sparkle`, `tracer`, `transition`, `portal`. A material selects
+`glow`, `sparkle`, `tracer`, `transition`, `portal`, `moby_shadow`, `ui`. A
+material selects
 draws by render channel instead ([Shaders](shaders.md)).
 
 ### rewind-replay tick

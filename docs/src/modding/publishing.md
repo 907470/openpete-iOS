@@ -86,7 +86,7 @@ addresses; each such call logs a warning.
 
 `<sdk>` is the engine's `sdk/` directory and `<game>` one of `spyro-1`,
 `spyro-2`, `spyro-3`; build once per game the manifest selects. These are
-the engine's own compile flags.
+the engine's own compile flags less `-g`.
 
 Linux:
 
