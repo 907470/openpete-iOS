@@ -278,10 +278,18 @@ TRACE="${TRACE:-$GOLDEN}"
 # shellcheck source=scripts/lib/reference.sh
 source scripts/lib/reference.sh
 op_reference "$REFERENCE" || wrong "$CONF names the reference '$REFERENCE'"
-# What to do about a golden that is not whole. One of a reference no script can
-# run is the only record of it.
+# What to do about a golden that is not whole or of another id: take the set of
+# the id asked for from the archive, else capture one into a new folder. One of
+# a reference no script can run is the only record of it.
 RESTORE="restore its own files from a copy and delete none: reference '$REFERENCE' cannot be captured again"
-[[ "$REF_CAPTURE" != yes ]] || RESTORE="restore its own files, or delete the golden with its sidecars, and the next run captures it again"
+if [[ "$REF_CAPTURE" == yes ]]; then
+    _archived="${XDG_DATA_HOME:-$HOME/.local/share}/openpete/golden-archive/$REFERENCE-${REF_ID:0:8}/$GAME/$(basename "$TRACE")"
+    if [[ -f "$_archived" ]]; then
+        RESTORE="the set of $REFERENCE ${REF_ID:0:8} lies in $(dirname "$_archived"): use its files in place of these, and delete none"
+    else
+        RESTORE="no set of $REFERENCE ${REF_ID:0:8} at $(dirname "$_archived"): capture one into a new folder, scripts/capture_golden.sh --game $GAME --recipe $CONF --out NEW_FOLDER/$(basename "$TRACE"), and delete none"
+    fi
+fi
 if [[ "$REFERENCE_CLOCK" != 0 ]]; then
     export OPENPETE_ORACLE_CLOCK=1
 elif [[ "$LOAD_WINDOWS" != 0 ]]; then

@@ -228,7 +228,7 @@ class GoldenIdentity(unittest.TestCase):
         recipe = self.dir / "recipe.conf"
         recipe.write_text(RECIPE.format(reference=reference, golden=self.golden, disc=self.disc, args=" ".join(args or ARGS), anchor=anchor))
         env = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_ORACLE") and not k.startswith("OPENPETE_PSXTRACE")}
-        env.update(OPENPETE_BIN=str(self.stub), OPENPETE_BIOS=str(self.bios))
+        env.update(OPENPETE_BIN=str(self.stub), OPENPETE_BIOS=str(self.bios), XDG_DATA_HOME=str(self.dir / "data"))
         env.pop("OPENPETE_DISC", None)
         return subprocess.run([ROOT / "tests/harness/check_psx_oracle.sh", "--recipe", recipe], cwd=ROOT, env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -250,6 +250,20 @@ class GoldenIdentity(unittest.TestCase):
         """A trace carrying another id is refused."""
         self.golden.write_bytes(trace("0" * 40))
         self.refused("golden.bin (%s)" % ("0" * 40))
+
+    def test_advice_on_another_id(self) -> None:
+        """The refusal names the archive's set of the id asked for, or the capture into a new folder, and never a deletion."""
+        self.golden.write_bytes(trace("0" * 40))
+        archive = self.dir / "data/openpete/golden-archive" / f"ares-{self.id[:8]}" / "spyro-1"
+        run = self.gate().stdout
+        self.assertIn(f"no set of ares {self.id[:8]} at {archive}: capture one into a new folder, scripts/capture_golden.sh --game spyro-1", run)
+        self.assertIn("--out NEW_FOLDER/golden.bin, and delete none", run)
+        archive.mkdir(parents=True)
+        (archive / "golden.bin").write_bytes(trace(self.id))
+        run = self.gate().stdout
+        self.assertIn(f"the set of ares {self.id[:8]} lies in {archive}: use its files in place of these, and delete none", run)
+        self.assertNotIn("capture one", run)
+        self.assertNotIn("or delete", run)
 
     def test_sidecar_of_unknown_id(self) -> None:
         """A sidecar carrying another id is refused."""

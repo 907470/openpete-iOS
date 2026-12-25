@@ -595,8 +595,12 @@ tests/harness/check_psx_oracle.sh --recipe games/spyro-1/reference-ares/oracle.c
 ```
 
 `capture_golden.sh` writes into a scratch directory and moves the golden into
-place when it is complete. It never replaces one: delete the golden and its
-sidecars to capture it again. A cue may name its track by the name it was
+place when it is complete. It never replaces one: `--out` names a file in a new
+folder for another capture. The gate accepts the sets of one recorder id, the
+checkout's. Refusing one of another id, it names the set to use instead,
+`golden-archive/<reference>-<first 8 digits of the id>/<game>/` in
+`${XDG_DATA_HOME:-~/.local/share}/openpete`, where that set has been put by hand,
+or else the command that captures it. A cue may name its track by the name it was
 dumped under; the reference then gets a link of that name to the `.bin` beside
 the cue. The rest of this section describes the
 recipes of the `earlier` reference.
