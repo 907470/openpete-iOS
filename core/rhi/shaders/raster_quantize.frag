@@ -145,6 +145,10 @@ void main() {
         }
     }
 
-    vec2 uv = rq_screen_uv((c0 + pick) / k);
-    op_color = vec4(texture(op_prev_pass, clamp(uv, vec2(0.0), vec2(1.0))).rgb, 1.0);
+    /* The sample is the one texel that holds the point, fetched unfiltered, so
+     * the cell is one input pixel whatever sampler is bound to op_prev_pass. */
+    vec2  uv = rq_screen_uv((c0 + pick) / k);
+    ivec2 sz = textureSize(op_prev_pass, 0);
+    ivec2 t  = clamp(ivec2(floor(uv * vec2(sz))), ivec2(0), sz - 1);
+    op_color = vec4(texelFetch(op_prev_pass, t, 0).rgb, 1.0);
 }
