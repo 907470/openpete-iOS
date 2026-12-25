@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "psx_key_contest.glsl"
 #include "psx_clut.glsl"
+#include "depth_slope.glsl"
 
 /* Textured depth-aware shadow decal - the MOBY drop-shadows.
  *
@@ -114,12 +115,14 @@ vec3 world_at(vec2 s, float vz)
     float V2 = (pc.col2x * M1 + pc.col2y * M2 + pc.col2z * M3) / 4096.0;
     return vec3(V2, -V0, -V1);
 }
-/* camera-relative world position at a pre-pass texel (constant camera-position
- * terms omitted - used only differentially, for the surface normal). */
-vec3 world_of_texel(ivec2 t)
+/* unit world normal of the opaque surface at a pre-pass texel. */
+vec3 terrain_normal(ivec2 t, ivec2 hi)
 {
-    return world_at(screen_of_texel(t),
-                    viewz_from_prepass_depth(texelFetch(uOpaqueDepth, t, 0).r));
+    return op_surface_normal(uOpaqueDepth, t, hi, screen_of_texel(t) - vec2(pc.ofx, pc.ofy),
+                             1.0 / vec2(pc.uax * pc.pvw, pc.vay * pc.pvh), pc.h,
+                             vec3(pc.col2x, pc.col2y, pc.col2z),
+                             -vec3(pc.col0x, pc.col0y, pc.col0z),
+                             -vec3(pc.col1x, pc.col1y, pc.col1z));
 }
 /* Whether the camera lies under the plane of the fan triangle this fragment
  * rasterizes. The fan's camera-relative world position at the fragment is
@@ -183,14 +186,7 @@ void main()
     float worldUpGround  = worldup_at(sOwn, fanViewZ);
     float height = worldUpTerrain - worldUpGround;
 
-    /* terrain surface normal from neighbouring pre-pass texels (world-position
-     * differences; camera-position constants cancel). */
-    vec3  P0 = world_of_texel(tx);
-    vec3  Px = world_of_texel(min(tx + ivec2(1, 0), hi));
-    vec3  Py = world_of_texel(min(tx + ivec2(0, 1), hi));
-    vec3  N  = cross(Px - P0, Py - P0);
-    float nlen = length(N);
-    float nup  = (nlen > 1e-6) ? abs(N.z) / nlen : 1.0;   /* vertical = P.z = -V1 */
+    float nup = abs(terrain_normal(tx, hi).z);   /* vertical = P.z = -V1 */
 
     if (pc.mode > 7.5) {                       /* lookup census (machine-read only) */
         /* Does the sampled pre-pass texel cover this fragment's own screen

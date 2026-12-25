@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "psx_key_contest.glsl"
 #include "psx_viewz.glsl"
+#include "depth_slope.glsl"
 
 /* Depth-aware shadow decal (UNTEXTURED) - the Spyro silhouette shadow.
  *
@@ -20,9 +21,8 @@
  *      this test (small dark notch at a wall base).
  *  (2) STEEPNESS (opt-in via steep_nup) - the notch pixels differ from
  *      own-ground by surface ORIENTATION: walkable ground has a large up
- *      normal, a wall face ≈ 0. The normal comes from neighbouring pre-pass
- *      texels (world-position differences - camera position constants
- *      cancel). Spyro's vertical is the z field/V1, not y/V0; fed terrain
+ *      normal, a wall face ≈ 0. The normal comes from the pre-pass depth's
+ *      slopes at the texel (depth_slope.glsl). Spyro's vertical is the z field/V1, not y/V0; fed terrain
  *      floors reconstruct flat to the unit, so the clause is sound.
  *
  * Reconstruction (the inverse of the game's GTE path, swizzle V=(-dy,-dz,dx)):
@@ -143,6 +143,16 @@ vec3 world_of_texel(ivec2 t)
     float V1 = (pc.col1x * M1 + pc.col1y * M2 + pc.col1z * M3) / 4096.0;
     float V2 = (pc.col2x * M1 + pc.col2y * M2 + pc.col2z * M3) / 4096.0;
     return vec3(V2, -V0, -V1);
+}
+
+/* Unit world normal of the opaque surface at a pre-pass texel. */
+vec3 terrain_normal(ivec2 t, ivec2 hi)
+{
+    return op_surface_normal(uOpaqueDepth, t, hi, screen_of_texel(t) - vec2(pc.ofx, pc.ofy),
+                             1.0 / vec2(pc.uax * pc.pvw, pc.vay * pc.pvh), pc.h,
+                             vec3(pc.col2x, pc.col2y, pc.col2z),
+                             -vec3(pc.col0x, pc.col0y, pc.col0z),
+                             -vec3(pc.col1x, pc.col1y, pc.col1z));
 }
 
 /* The fan's own surface at PSX screen point s: the first linked triangle
@@ -274,15 +284,10 @@ void main()
     float height  = worldUp - pc.ground_up;   /* terrain height above the shadow's ground */
     vec3  Tw      = vec3(V2, -V0, -V1);       /* camera-relative world point */
 
-    /* terrain surface normal from neighbouring pre-pass texels */
-    vec3 P0 = world_of_texel(tx);
-    vec3 Px = world_of_texel(min(tx + ivec2(1, 0), hi));
-    vec3 Py = world_of_texel(min(tx + ivec2(0, 1), hi));
-    vec3 N  = cross(Px - P0, Py - P0);
-    float nlen = length(N);
-    /* Up-component of the surface normal: P carries the vertical in .z
-     * (P = (V2, -V0, -V1), vertical = -V1). Degenerate -> "flat" (keep). */
-    float nup = (nlen > 1e-6) ? abs(N.z) / nlen : 1.0;
+    /* Up-component of the terrain surface normal: P carries the vertical in
+     * .z (P = (V2, -V0, -V1), vertical = -V1). */
+    vec3  N   = terrain_normal(tx, hi);
+    float nup = abs(N.z);
 
     float fanVz = 0.0, wA = 0.0;
     bool onFan = fan_hit(sOwn, fanVz, wA);
@@ -331,14 +336,14 @@ void main()
         return;
     }
     if (pc.mode > 5.5) {                       /* Y-STEP VIZ: |Py-P0| components (world axes) */
-        vec3 dy = Py - P0; float dl = length(dy);
+        vec3 dy = world_of_texel(min(tx + ivec2(0, 1), hi)) - world_of_texel(tx);
+        float dl = length(dy);
         vec3 dn = (dl > 1e-6) ? abs(dy) / dl : vec3(0.0);
         outColor = vec4(0.4 * dn.x, 0.4 * dn.y, 0.4 * dn.z, 1.0);
         return;
     }
     if (pc.mode > 4.5) {                       /* NORMAL VIZ: |N| components (world axes) */
-        vec3 nn = (nlen > 1e-6) ? abs(N) / nlen : vec3(0.0);
-        outColor = vec4(0.4 * nn.x, 0.4 * nn.y, 0.4 * nn.z, 1.0);
+        outColor = vec4(0.4 * abs(N), 1.0);
         return;
     }
     if (pc.mode > 3.5) {                       /* ROUNDTRIP VIZ: screen_of_texel error */

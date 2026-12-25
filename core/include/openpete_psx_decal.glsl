@@ -41,6 +41,7 @@
 #define OP_HAS_UV_EXACT 1
 
 #include "psx_key_contest.glsl"
+#include "depth_slope.glsl"
 
 layout(set = 0, binding = 0) uniform sampler2D  op_opaque_depth; /* terrain-opaque pre-pass */
 
@@ -238,12 +239,14 @@ bool op_decal_visible()
     float worldUpGround  = op_worldup_at(sOwn, fanViewZ);
     float height = worldUpTerrain - worldUpGround;
 
-    vec3  P0 = op_world_of_texel(tx);
-    vec3  Px = op_world_of_texel(min(tx + ivec2(1, 0), hi));
-    vec3  Py = op_world_of_texel(min(tx + ivec2(0, 1), hi));
-    vec3  N  = cross(Px - P0, Py - P0);
-    float nlen = length(N);
-    float nup  = (nlen > 1e-6) ? abs(N.z) / nlen : 1.0;
+    /* up component of the terrain surface's unit normal */
+    float nup = abs(op_surface_normal(op_opaque_depth, tx, hi,
+                                      op_screen_of_texel(tx) - vec2(op_pc.ofx, op_pc.ofy),
+                                      1.0 / vec2(op_pc.uax * op_pc.pvw, op_pc.vay * op_pc.pvh),
+                                      op_pc.h,
+                                      vec3(op_pc.col2x, op_pc.col2y, op_pc.col2z),
+                                      -vec3(op_pc.col0x, op_pc.col0y, op_pc.col0z),
+                                      -vec3(op_pc.col1x, op_pc.col1y, op_pc.col1z)).z);
 
     if (op_pc.mode > 0.5) {
         if (viewZ + op_pc.plat_slack < fanViewZ && height > op_pc.plat_eps) return false;

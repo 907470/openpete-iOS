@@ -60,6 +60,7 @@ set(OPENPETE_MOD_SDK_SHADERS
     ${CMAKE_SOURCE_DIR}/core/include/openpete_psx_material.glsl
     ${CMAKE_SOURCE_DIR}/core/include/openpete_psx_decal.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_key_contest.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/depth_slope.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_clut.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_texel.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_hq_fog.glsl
