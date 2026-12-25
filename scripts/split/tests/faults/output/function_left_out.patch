@@ -1,0 +1,14 @@
+A moved function reaches no file.
+expect: script lines code
+
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..6518bb8 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -64,6 +64,5 @@ int nr_carry_depth(int n,
+ 
+ /** @brief Say where the scratch stands.
+  * @param s The scratch. */
+-static void carry_note(const carry_scratch_t *s) { printf("[carry_depth] %d %s\n", s->depth, __FILE__); }
+ 
+ int nr_carry_deep(int n) { return 2 * n; }

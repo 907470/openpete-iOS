@@ -1,0 +1,16 @@
+The arm the Windows build compiles differs.
+expect: script lines code:windows
+
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..4d8e2f6 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -49,7 +49,7 @@ int nr_carry_depth(int n,
+ {
+     record_t r = { n };
+ #if defined(_WIN32)
+-    int base = 1;
++    int base = 4;
+ #elif defined(__APPLE__)
+     int base = 2;
+ #else

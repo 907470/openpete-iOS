@@ -1,0 +1,25 @@
+The source keeps a copy of a moved static.
+expect: script lines code
+
+diff --git a/core/renderer/big.c b/core/renderer/big.c
+index 6c6f529..72cc596 100644
+--- a/core/renderer/big.c
++++ b/core/renderer/big.c
+@@ -19,6 +19,17 @@ static int s_rows[BIG_ROWS];
+ /** @brief Lock the carry. */
+ static void carry_lock(void) OP_REQUIRES(sim) { s_rows[0]++; }
+ 
++static int carry_step(int n, const record_t *r)
++{
++    static int s_calls = 2;
++    OP_PROF_SCOPE("carry.step");
++    int step = n / CARRY_STEP;
++    int rest = n % CARRY_STEP;
++    s_calls++;
++    s_calls += rest;
++    return step + r->v + s_calls;
++}
++
+ /** @brief Return a number no other uses.
+  * @return It. */
+ static int big_other(void) { return BIG_BOUND + (int)g_nr_carry.at[0]; }

@@ -1,0 +1,28 @@
+Two headers define the macro, the first read wins, and the new file reads them in the other order.
+expect: code
+
+diff --git a/core/renderer/big.c b/core/renderer/big.c
+index b34a7cf..920b799 100644
+--- a/core/renderer/big.c
++++ b/core/renderer/big.c
+@@ -1,6 +1,7 @@
+ /* core/renderer/big.c - the file a move splits. */
+ 
+ #include "big.h"
++#include "deep.h"
+ #include "depth.h"
+ #include "record.h"
+ #include "prof.h"
+diff --git a/scripts/split/moves/carry.toml b/scripts/split/moves/carry.toml
+index 3394447..34ee7d2 100644
+--- a/scripts/split/moves/carry.toml
++++ b/scripts/split/moves/carry.toml
+@@ -14,7 +14,7 @@ path = "core/renderer/nr/nr_carry.c"
+ comment = """
+ /* core/renderer/nr/nr_carry.c - the carry, moved out of big.c. */"""
+ header = "core/renderer/nr/nr_carry.h"
+-includes = ['"depth.h"', '"record.h"', '"prof.h"', '<stdio.h>']
++includes = ['"depth.h"', '"deep.h"', '"record.h"', '"prof.h"', '<stdio.h>']
+ functions = ["carry_step", "carry_probe", "carry_depth", "carry_note", "carry_deep"]
+ macros = ["CARRY_STEP", "CARRY_UNUSED"]
+ variables = ["s_scratch", "s_carried"]

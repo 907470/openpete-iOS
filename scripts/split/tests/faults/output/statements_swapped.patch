@@ -1,0 +1,17 @@
+Two statements change places; every line is still there.
+expect: script code
+
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..343df8e 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -29,8 +29,8 @@ static int carry_step(int n, const record_t *r)
+     OP_PROF_SCOPE("carry.step");
+     int step = n / CARRY_STEP;
+     int rest = n % CARRY_STEP;
+-    s_calls++;
+     s_calls += rest;
++    s_calls++;
+     return step + r->v + s_calls;
+ }
+ 

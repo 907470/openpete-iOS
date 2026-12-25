@@ -1,0 +1,16 @@
+A comment inside a moved type is gone.
+expect: script lines
+
+diff --git a/core/renderer/nr/nr_carry.h b/core/renderer/nr/nr_carry.h
+index ea0c469..73f02e6 100644
+--- a/core/renderer/nr/nr_carry.h
++++ b/core/renderer/nr/nr_carry.h
+@@ -6,7 +6,7 @@
+ 
+ /* The scratch of a carry. */
+ typedef struct carry_scratch {
+-    int   depth;   /* reached so far */
++    int   depth;
+     float at[3];
+ } carry_scratch_t;
+ 

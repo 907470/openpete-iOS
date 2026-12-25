@@ -1,0 +1,16 @@
+A function that stays declares a moved static `extern` in its body.
+expect: code
+
+diff --git a/core/renderer/big.c b/core/renderer/big.c
+index b34a7cf..7426d71 100644
+--- a/core/renderer/big.c
++++ b/core/renderer/big.c
+@@ -93,7 +93,7 @@ static void carry_note(const carry_scratch_t *s) { printf("[carry_depth] %d %s\n
+ 
+ /** @brief Return a number no other uses.
+  * @return It. */
+-static int big_other(void) { return BIG_BOUND + (int)s_scratch.at[0]; }
++static int big_other(void) { extern int s_carried; return s_carried + BIG_BOUND + (int)s_scratch.at[0]; }
+ 
+ /** @brief Return twice n, the entry the carry calls last.
+  * @param n Entries.

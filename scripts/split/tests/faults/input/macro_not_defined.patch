@@ -1,0 +1,16 @@
+The new file lacks the header that defines a macro of the moved code.
+expect: code
+
+diff --git a/scripts/split/moves/carry.toml b/scripts/split/moves/carry.toml
+index 3394447..8f7ea7b 100644
+--- a/scripts/split/moves/carry.toml
++++ b/scripts/split/moves/carry.toml
+@@ -14,7 +14,7 @@ path = "core/renderer/nr/nr_carry.c"
+ comment = """
+ /* core/renderer/nr/nr_carry.c - the carry, moved out of big.c. */"""
+ header = "core/renderer/nr/nr_carry.h"
+-includes = ['"depth.h"', '"record.h"', '"prof.h"', '<stdio.h>']
++includes = ['"record.h"', '"prof.h"', '<stdio.h>']
+ functions = ["carry_step", "carry_probe", "carry_depth", "carry_note", "carry_deep"]
+ macros = ["CARRY_STEP", "CARRY_UNUSED"]
+ variables = ["s_scratch", "s_carried"]

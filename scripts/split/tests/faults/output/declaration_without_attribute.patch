@@ -1,0 +1,16 @@
+The new declaration lacks its definition's OP_REQUIRES, which clang alone expands.
+expect: script declare:clang
+
+diff --git a/core/renderer/nr/nr_carry.h b/core/renderer/nr/nr_carry.h
+index ea0c469..a8c6fdc 100644
+--- a/core/renderer/nr/nr_carry.h
++++ b/core/renderer/nr/nr_carry.h
+@@ -20,7 +20,7 @@ extern carry_scratch_t g_nr_carry;
+  *        one per step.
+  * @return The depth. */
+ int nr_carry_depth(int n,
+-                   const int *rows) OP_REQUIRES(sim);
++                   const int *rows);
+ 
+ /** @brief Return twice n, the entry the carry calls last.
+  * @param n Entries.

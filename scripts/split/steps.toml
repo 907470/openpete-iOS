@@ -1,0 +1,14 @@
+# The last steps of a move (move_code.py), in order.
+
+# Rows of the thread-role tables are keyed by file and name.
+[[step]]
+name = "thread-roles"
+run = ["scripts/fences/thread_roles_carry.py", "--before", "{before}", "--after", "{after}", "--renames", "{renames}", "--moves", "{moves}"]
+reads = [
+  "core/renderer/", "core/include/openpete_native_render", "core/include/openpete_thread_roles.h",
+  "baselines/thread-roles/unannotated.tsv", "baselines/thread-roles/deferred.tsv",
+]
+writes = [
+  "core/include/openpete_thread_roles.h",
+  "baselines/thread-roles/unannotated.tsv", "baselines/thread-roles/deferred.tsv",
+]

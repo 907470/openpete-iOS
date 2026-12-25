@@ -1,0 +1,16 @@
+A static turns extern and the manifest does not say so.
+expect: script lines code
+
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..e90d8a7 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -23,7 +23,7 @@ carry_scratch_t g_nr_carry = { .depth = DEPTH, .at = { 0.5f, 1.0f, 2.0f } };
+  * @param n Entries.
+  * @param r The record it starts from.
+  * @return The step. */
+-static int carry_step(int n, const record_t *r)
++int carry_step(int n, const record_t *r)
+ {
+     static int s_calls = 2;
+     OP_PROF_SCOPE("carry.step");

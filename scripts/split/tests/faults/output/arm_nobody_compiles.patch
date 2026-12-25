@@ -1,0 +1,16 @@
+An arm no configuration compiles differs.
+expect: script lines
+
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..4664b57 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -51,7 +51,7 @@ int nr_carry_depth(int n,
+ #if defined(_WIN32)
+     int base = 1;
+ #elif defined(__APPLE__)
+-    int base = 2;
++    int base = 5;
+ #else
+     int base = 3;
+ #endif

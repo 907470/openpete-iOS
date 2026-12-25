@@ -1,0 +1,13 @@
+The commit also edits a file the move does not write.
+expect: script
+
+diff --git a/core/include/depth.h b/core/include/depth.h
+index 1cce3f4..7bef879 100644
+--- a/core/include/depth.h
++++ b/core/include/depth.h
+@@ -1,4 +1,4 @@
+-/* The depth a carry reaches, unless a file chose its own first. */
++/* The depth a carry reaches unless a file chose its own first. */
+ #ifndef DEPTH
+ #define DEPTH 4
+ #endif

@@ -1,0 +1,10 @@
+A baseline that neither a step nor the pre-commit hook writes is changed.
+expect: script
+
+diff --git a/baselines/other.tsv b/baselines/other.tsv
+index 587be6b..975fbec 100644
+--- a/baselines/other.tsv
++++ b/baselines/other.tsv
+@@ -1 +1 @@
+-x
++y

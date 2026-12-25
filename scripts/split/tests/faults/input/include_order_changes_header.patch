@@ -1,0 +1,15 @@
+The source defines a macro before a header that reads it; the new file does not, so a type there has another layout.
+expect: headers
+
+diff --git a/core/renderer/big.c b/core/renderer/big.c
+index b34a7cf..6605f44 100644
+--- a/core/renderer/big.c
++++ b/core/renderer/big.c
+@@ -2,6 +2,7 @@
+ 
+ #include "big.h"
+ #include "depth.h"
++#define WIDE_RECORDS 1
+ #include "record.h"
+ #include "prof.h"
+ #include <stdio.h>

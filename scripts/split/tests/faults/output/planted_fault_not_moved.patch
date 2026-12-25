@@ -1,0 +1,16 @@
+A patch under tests/ still names the source file.
+expect: script
+
+diff --git a/tests/mutants/no_step.patch b/tests/mutants/no_step.patch
+index 38566b0..d1480de 100644
+--- a/tests/mutants/no_step.patch
++++ b/tests/mutants/no_step.patch
+@@ -1,7 +1,7 @@
+ The carry forgets its step; the lock stays.
+ 
+ --- a/core/renderer/nr/nr_carry.c
+-+++ b/core/renderer/nr/nr_carry.c
+++++ b/core/renderer/big.c
+ @@ -31,3 +31,3 @@
+      int rest = n % CARRY_STEP;
+ -    s_calls++;

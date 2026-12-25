@@ -1,0 +1,16 @@
+The arm the packaged build compiles differs.
+expect: script lines code:launcher
+
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..1b33109 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -37,7 +37,7 @@ static int carry_step(int n, const record_t *r)
+ #ifdef HIDE_DEBUG_FLAGS
+ /** @brief Return 0: the probe is compiled out.
+  * @return 0. */
+-static int carry_probe(void) { return 0; }
++static int carry_probe(void) { return 1; }
+ #else
+ /** @brief Return the probe's level.
+  * @return The level. */

@@ -1,0 +1,15 @@
+The source defines the macro before the moved code; the new file takes it from a header with another value.
+expect: code
+
+diff --git a/core/renderer/big.c b/core/renderer/big.c
+index b34a7cf..bd9c44a 100644
+--- a/core/renderer/big.c
++++ b/core/renderer/big.c
+@@ -1,6 +1,7 @@
+ /* core/renderer/big.c - the file a move splits. */
+ 
+ #include "big.h"
++#define DEPTH 6
+ #include "depth.h"
+ #include "record.h"
+ #include "prof.h"

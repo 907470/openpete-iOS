@@ -1,0 +1,14 @@
+The header declares an export twice.
+expect: script declare
+
+diff --git a/core/renderer/nr/nr_carry.h b/core/renderer/nr/nr_carry.h
+index ea0c469..441819b 100644
+--- a/core/renderer/nr/nr_carry.h
++++ b/core/renderer/nr/nr_carry.h
+@@ -26,5 +26,6 @@ int nr_carry_depth(int n,
+  * @param n Entries.
+  * @return The double. */
+ int nr_carry_deep(int n);
++int nr_carry_deep(int n);
+ 
+ #endif /* OPENPETE_NR_CARRY_H */

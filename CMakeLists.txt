@@ -1302,6 +1302,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME complexity_ratchet_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_complexity_ratchet.py)
     set_tests_properties(complexity_ratchet_selftest PROPERTIES LABELS "fence")
+    # The script that moves code between files and the checker of its commits
+    # (scripts/split/): the clean move of a small tree passes, and each planted
+    # fault fails the checks it names. Exit 64 = no clang.
+    add_test(NAME split_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/split/tests/test_split.py)
+    set_tests_properties(split_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
     # Function-documentation ratchet, the ctest spelling of the per-build
     # check (core/CMakeLists.txt, openpete_doc_ratchet). Exit 64 = no
     # compile database.

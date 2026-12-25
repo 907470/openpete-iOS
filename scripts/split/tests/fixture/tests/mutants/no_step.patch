@@ -1,0 +1,14 @@
+The carry forgets its step; the lock stays.
+
+--- a/core/renderer/big.c
++++ b/core/renderer/big.c
+@@ -45,3 +45,3 @@
+     int rest = n % CARRY_STEP;
+-    s_calls++;
++    s_calls--;
+     s_calls += rest;
+@@ -105,3 +105,3 @@
+     carry_lock();
+-    return carry_depth(n, s_rows) + big_other() + carry_deep(1);
++    return carry_depth(n, s_rows) + carry_deep(1);
+ }
