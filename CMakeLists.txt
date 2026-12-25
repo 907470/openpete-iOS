@@ -2099,7 +2099,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # Vulkan validation errors, three legs per game: the boot-to-level path,
     # the same with the retained terrain cache forced on, whose pipelines the
     # software rasteriser otherwise never creates, and that with the texture
-    # filter on, whose programs are others. One headless run each under
+    # filter on, whose programs are others; and one leg, on Spyro 1 alone
+    # since the bring-up is the same code for every game, in which the native
+    # renderer's bring-up fails and releases what it created. One headless run each under
     # --renderer vk with VK_LAYER_KHRONOS_validation loaded, from
     # boot through --skip-to-level to a native screenshot, asserting zero
     # error-severity messages. API misuse the driver tolerates changes no
@@ -2127,6 +2129,14 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
+    add_test(NAME vk_validation_bringup
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
+                     --game spyro-1 --leg=bringup --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(vk_validation_bringup PROPERTIES
+        LABELS "presentation;validation"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
     # Host reads across a level load. One headless run per game through
     # --skip-to-level under --render-paths moby, whose draw hooks run the

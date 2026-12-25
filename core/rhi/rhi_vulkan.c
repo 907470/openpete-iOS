@@ -368,6 +368,22 @@ static int fault_enumerate_due(void)
     return armed;
 }
 
+/** @brief Return whether OPENPETE_VK_FAULT=vram-image makes rhi_create_vram return no image.
+ *
+ * The renderer cannot run without its VRAM image, so its bring-up fails
+ * after its other objects exist and has to release every one of them.
+ * @return 1 when the fault is armed, else 0. */
+static int fault_vram_image_due(void)
+{
+    static OP_ONCE_INT cache = -1;
+    int armed = op_once_int_get(&cache);
+    if (armed >= 0) return armed;
+    const char *e = rhi_env("OPENPETE_VK_FAULT");
+    armed = (e && !strcmp(e, "vram-image")) ? 1 : 0;
+    if (armed) RHI_LOG("fault injection: the VRAM image creation fails\n");
+    return op_once_int_fill(&cache, armed);
+}
+
 /** @brief Route a fence wait or status result to the device-lost handler when it reports loss.
  *
  * @param r The vkWaitForFences or vkGetFenceStatus result.
@@ -6838,6 +6854,7 @@ rhi_texture *rhi_create_vram(rhi_device *dev, uint32_t width, uint32_t height)
 {
     /* R16_UINT: one uint per PSX VRAM pixel, sampled via texelFetch (the PSX
      * shader does its own integer indexing - no GPU filtering/normalization). */
+    if (fault_vram_image_due()) return NULL;
     return create_sampled_image(dev, width, height, VK_FORMAT_R16_UINT, 2, 1);
 }
 
