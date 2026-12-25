@@ -1655,7 +1655,6 @@ core/renderer/native_render.c	nr_tercache_keys	s_keys	local	-
 core/renderer/native_render.c	occl_cam_move	m	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	occl_cam_turn_trace	t	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	occl_camdbg	v	local	once	= -1, one filler, first reference tests it
-core/renderer/native_render.c	occl_census_present	raw	local	-	the grid readback buffer, moved with the body of openpete_native_occl_census_present
 core/renderer/native_render.c	occl_cull_enabled	on	local	-	
 core/renderer/native_render.c	occl_cull_enabled	seen	local	-	
 core/renderer/native_render.c	occl_service_headless	raw	local	-	the grid readback buffer, moved with the body of openpete_native_occl_service_headless

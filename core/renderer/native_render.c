@@ -28644,8 +28644,12 @@ static void occl_reduce_verify(const uint8_t *grid)
             mode, pvw, pvh, w, h, OCCL_GW * OCCL_GH, miss, near);
 }
 
-/** @brief Build and read back the headless occlusion grid of the scene a present composes (openpete_native_occl_service_headless). */
-static void occl_service_headless(void)
+/** @brief Build, read back and publish the headless occlusion grid of the scene a present composes.
+ *
+ * The step the headless service and the census present share.
+ * @return The grid's OCCL_GW*OCCL_GH RGBA texels, valid until the next call; NULL when the device
+ *         refused the frame, no grid was reduced or the read failed, and then nothing was published. */
+static const uint8_t *occl_service_headless(void)
 {
     ps_apply_geometry();
     if (s_nr.ref_w <= 0 || s_nr.ref_h <= 0) {
@@ -28658,7 +28662,7 @@ static void occl_service_headless(void)
     sync_vram_texture();
     const openpete_render_res_plan_t *sp = rr_service_plan();
     ensure_opaque_depth(od_serve(sp));
-    if (!rhi_begin_frame(s_nr.dev)) return;
+    if (!rhi_begin_frame(s_nr.dev)) return NULL;
     openpete_tercache_frame_select(scene_present_stamp());
     upload_synced_textures();
     native_depth_prepass(od_serve(sp));
@@ -28673,11 +28677,11 @@ static void occl_service_headless(void)
      * camera bound per tick would refuse every query. */
     static uint8_t raw[OCCL_GW * OCCL_GH * 4];
     int gw = 0, gh = 0;
-    if (presents && rhi_read_render_target(s_nr.dev, s_nr.occl_grid, raw, sizeof raw, &gw, &gh)
-        && gw == OCCL_GW && gh == OCCL_GH) {
-        occl_reduce_verify(raw);
-        occl_decode_publish(raw, &m, presents);
-    }
+    if (!presents || !rhi_read_render_target(s_nr.dev, s_nr.occl_grid, raw, sizeof raw, &gw, &gh)
+        || gw != OCCL_GW || gh != OCCL_GH)
+        return NULL;
+    occl_decode_publish(raw, &m, presents);
+    return raw;
 }
 
 #define OCCL_CENSUS_MAX 4
@@ -28698,24 +28702,8 @@ static void occl_census_present(void)
     const occl_grid_t saved_pub = s_occl_pub, saved_dec = s_occl_dec;
     const int saved_presents = SDL_GetAtomicInt(&s_occl_presents);
     const int saved_suspend = SDL_GetAtomicInt(&s_occl_suspend);
-    sync_vram_texture();
-    const openpete_render_res_plan_t *sp = rr_service_plan();
-    ensure_opaque_depth(od_serve(sp));
-    if (!rhi_begin_frame(s_nr.dev)) return;
-    openpete_tercache_frame_select(scene_present_stamp());
-    upload_synced_textures();
-    native_depth_prepass(od_serve(sp));
-    occl_meta_t m;
-    const unsigned presents = native_occl_reduce();
-    if (presents) occl_meta_now(&m, presents);
-    rhi_end_frame(s_nr.dev);
-    static uint8_t raw[OCCL_GW * OCCL_GH * 4];
-    int gw = 0, gh = 0;
-    if (presents && rhi_read_render_target(s_nr.dev, s_nr.occl_grid, raw, sizeof raw, &gw, &gh)
-        && gw == OCCL_GW && gh == OCCL_GH) {
-        occl_decode_publish(raw, &m, presents);
+    if (occl_service_headless())
         for (int i = 0; i < s_occl_census_n; i++) s_occl_census_fn[i]();
-    }
     SDL_SetAtomicInt(&s_occl_presents, saved_presents);
     SDL_SetAtomicInt(&s_occl_suspend, saved_suspend);
     s_occl_dec = saved_dec;
@@ -28731,7 +28719,8 @@ void openpete_native_occl_service_headless(void) OP_REQUIRES(sim)
     if (!s_nr.enabled || !s_nr.headless || !s_nr.dev) return;
     scene_live_t lv;
     const scene_live_t *prev = ps_live_begin(&lv);
-    occl_service_headless();
+    const uint8_t *grid = occl_service_headless();
+    if (grid) occl_reduce_verify(grid);
     ps_live_end(prev);
 }
 
