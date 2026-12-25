@@ -226,9 +226,10 @@ static int part_prim_sink(void* ctx, const ngte_prim* s) {
  * @param start Guest address of the first primitive.
  * @param end Guest address one past the last primitive. */
 static void part_capture_prims(CPUState* cpu, uint32_t start, uint32_t end) OP_REQUIRES(sim) {
-    /* The first capture of a new canonical epoch retires the current set. */
+    /* The first capture of a new canonical epoch retires the current set, if
+     * a present showed it. */
     const uint32_t epoch = spyro_native_canon_epoch_stamp();
-    if (s_item_epoch != epoch) part_item_swap();
+    if (s_item_epoch != epoch && cut_held_set_retires(&s_item_epoch, &s_item_prev.epoch)) part_item_swap();
     s_item_epoch  = epoch;
     s_item_ref_ns = atomic_load_explicit(&g_openpete_tick_stamp, memory_order_relaxed);
     s_item_n = 0;

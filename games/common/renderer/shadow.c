@@ -181,9 +181,13 @@ static int s_list_held = -1;
  * empty.
  * @param cpu The guest CPU state. */
 static void shadow_latch_list_base(CPUState* cpu) OP_REQUIRES(sim) {
-    /* The first copy of a new canonical epoch retires the current one. */
+    /* The first copy of a new canonical epoch retires the current one, if a
+     * present showed it. */
     const uint32_t epoch = spyro_native_canon_epoch_stamp();
-    if (s_list_epoch != epoch) { shadow_list_swap(); s_list_epoch = epoch; }
+    if (s_list_epoch != epoch) {
+        if (cut_held_set_retires(&s_list_epoch, &s_list_prev.epoch)) shadow_list_swap();
+        s_list_epoch = epoch;
+    }
     if (game_layout.shadow.list_source == SHADOW_LIST_GTE_DATA) {
         int r = game_layout.shadow.list_reg;
         if (r < 0 || r >= 32) { s_list_base = 0; s_list_n = 0; s_list_game_n = 0; return; }

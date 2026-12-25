@@ -96,20 +96,33 @@ static void cut_held_sets_exchange(cut_held_sets_t* s) {
     s->epoch[1] = e;
 }
 
+int cut_held_set_retires(uint32_t* curr_epoch, uint32_t* prev_epoch) OP_REQUIRES(sim) {
+    const uint32_t last = spyro_native_canon_epoch_stamp() - 1u;
+    const int unshown = *curr_epoch == last && !spyro_native_canon_epoch_fresh(last);
+    uint32_t* shown = unshown ? prev_epoch : curr_epoch;
+    /* Over a run of unshown renders the retired set already carries the stamp
+     * before the current one's. */
+    if (spyro_native_canon_epoch_fresh(*shown) || (unshown && *shown == last - 1u)) *shown = last;
+    return !unshown;
+}
+
 int cut_held_sets_capture(cut_held_sets_t* s) OP_REQUIRES(sim) {
     const uint32_t epoch = spyro_native_canon_epoch_stamp();
     if (s->epoch[0] == epoch) {
         /* A render never spans a VBL boundary: a new VBL in the epoch is a
          * speculative tick's render, which replaces the earlier one's set. */
-        if (spyro_native_canon_capture_open() || s->vbl == openpete_frame) return 0;
+        if (spyro_native_canon_capture_open() || s->vbl == openpete_frame) return CUT_SET_SAME;
         s->vbl = openpete_frame;
-        return 1;
+        return CUT_SET_REPLACED;
     }
-    s->swap();
-    s->epoch[1] = s->epoch[0];
+    const int retires = cut_held_set_retires(&s->epoch[0], &s->epoch[1]);
+    if (retires) {
+        s->swap();
+        s->epoch[1] = s->epoch[0];
+    }
     s->epoch[0] = epoch;
     s->vbl = openpete_frame;
-    return 1;
+    return retires ? CUT_SET_RETIRED : CUT_SET_REPLACED;
 }
 
 int cut_held_sets_enter(cut_held_sets_t* s, int hold) {
