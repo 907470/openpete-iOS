@@ -28264,7 +28264,8 @@ void openpete_native_hold_note_vram(int x, int y, int w, int h, int src_x, int s
     if (!hold_on() || w <= 0 || h <= 0) return;
     SDL_LockMutex(hold_mx());
     /* A copy of one whole area onto another whole area moves the image the
-     * source holds: the destination takes the source's writer and scene. */
+     * source holds: the destination takes the source's writer, scene and
+     * fill colour. */
     hold_area_t *from = src_x >= 0 ? hold_area_exact(src_x, src_y, w, h) : NULL;
     for (int i = 0; i < HOLD_AREAS; i++) {
         hold_area_t *a = &s_hold.a[i];
@@ -28272,7 +28273,7 @@ void openpete_native_hold_note_vram(int x, int y, int w, int h, int src_x, int s
         if (x >= a->x + a->w || y >= a->y + a->h || x + w <= a->x || y + h <= a->y) continue;
         hold_area_release(a);
         if (from && a->x == x && a->y == y && a->w == w && a->h == h) {
-            a->writer = from->writer; a->stale = from->stale;
+            a->writer = from->writer; a->stale = from->stale; a->clear = from->clear;
             if (from->entry >= 0) { a->entry = from->entry; s_hold.e[a->entry].refs++; }
             s_hold.inherits++;
         } else {
