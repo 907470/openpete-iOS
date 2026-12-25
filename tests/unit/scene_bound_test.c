@@ -164,6 +164,22 @@ static void store(void)
     expect(openpete_bound_store_count() < 3002 && openpete_bound_store_find(at + 4u, a, 4), "a full store drops the rest");
 }
 
+/** @brief The words of a tile's rectangle and of a scrolled tile's ring: the corners, a triangle without area, the ring's height, and no other field touched. */
+static void tiles(void)
+{
+    uint32_t w[2] = { 0, 0 };
+    openpete_bound_rect(w, 64, 96, 95, 127);
+    expect(w[0] == (64u | 96u << 8 | 95u << 16 | 127u << 24), "a tile's first and last texel");
+    expect(w[1] == (64u | 96u << 8 | OPENPETE_BOUND_KIND_RECT << OPENPETE_BOUND_KIND_SHIFT), "a tile has no ring, edge or side");
+    for (int ring = 32; ring <= 64; ring *= 2) {
+        openpete_bound_ring(w, 224, 255, ring);
+        expect(w[0] == (224u | 255u << 16 | (uint32_t)ring << 24), "a ring starts at row 0 and holds the first row again");
+        expect(16u << (w[1] >> OPENPETE_BOUND_RING_SHIFT & 3u) == (uint32_t)ring, "a ring's height");
+        expect((w[1] & ~(3u << OPENPETE_BOUND_RING_SHIFT)) == (224u | OPENPETE_BOUND_KIND_RECT << OPENPETE_BOUND_KIND_SHIFT),
+               "a ring sets no other field");
+    }
+}
+
 /** @brief Run every case. */
 int main(void)
 {
@@ -171,6 +187,7 @@ int main(void)
     diagonals();
     fans();
     store();
+    tiles();
     if (!s_failed) puts("scene_bound_test: PASS");
     return s_failed != 0;
 }

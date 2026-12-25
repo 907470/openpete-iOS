@@ -479,6 +479,9 @@ vec4 op_psx_texel(ivec2 uv)
 #define OP_SF_PAGE ivec2(op_pc.tpage_x, op_pc.tpage_y)
 #define OP_SF_CLUT ivec2(op_pc.clut_x, op_pc.clut_y)
 #define OP_SF_BPP op_pc.bpp
+#ifndef OP_PROFILE_ACTOR
+#define OP_SF_WALK
+#endif
 #include "psx_filter_scene.glsl"
 #undef u_vram
 #define OP_TAP_MAX 4

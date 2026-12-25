@@ -5,7 +5,9 @@
  * (OP_SCENE_FILT) after u_vram and pc, and by the drop shadow's twin, which
  * packs its material and so defines OP_SF_PAGE, OP_SF_CLUT and OP_SF_BPP
  * first. A face without a bound takes the stage's own fetch of the one
- * nearest texel.
+ * nearest texel. A stage that draws walked terrain defines OP_SF_WALK: such a
+ * face can have a scroll ring (op_sf_ring) and read its CLUT through the
+ * per-pixel ladder (op_sf_lad).
  *
  * Texel k covers k to k + 1 and is centred at k + 0.5; the taps are the four
  * texels whose centres surround the coordinate. The nearest texel, which
@@ -24,7 +26,8 @@
  * further out. A coordinate that rounding puts just outside the triangle has
  * the same taps; one more than half a texel outside would reach a column
  * further, which no box holds, so that tap is left out. The nearest texel
- * always counts, inside the boxes or not. The bound of a face that draws
+ * always counts, inside the boxes or not (on a rectangle not in every stage,
+ * OP_SF_NEAR). The bound of a face that draws
  * from one picture is that picture's rectangle: a tap in it counts. A
  * transparent texel never does, and on a blended face neither does one of the
  * other STP class. The weights of the taps that count are divided by their
@@ -33,7 +36,12 @@
  * An opaque face keeps the nearest texel's silhouette, which depth, key and
  * rank read. A blended one writes none of them: its drawn class and its
  * coverage are ter_cover's (terrain_cover.glsl), over the taps the bound
- * keeps. */
+ * keeps.
+ *
+ * A walked terrain tile's bound is the rectangle of its art, which is the rule
+ * the retained terrain takes without a neighbour table: there a tap past the
+ * tile reads the edge texel, here it is left out, and since the weights are a
+ * product of one per axis, dividing by the rest gives the same mean. */
 #ifndef OPENPETE_PSX_FILTER_SCENE_GLSL
 #define OPENPETE_PSX_FILTER_SCENE_GLSL
 
@@ -67,12 +75,43 @@ const int OP_SF_BEHIND = 14;    /* census: blended faces left out, the picture b
 layout(location = 11) flat in uvec2 vTf;
 
 /* Whether this fragment's face is filtered. bpp 32 is a mod texture; lad the
- * per-pixel CLUT ladder, a terrain face's, whose rows op_sf_shade does not
- * read. */
+ * per-pixel CLUT ladder, a terrain face's. */
 bool op_sf_on(bool lad)
 {
+#ifdef OP_SF_WALK
+    return OP_SCENE_FILTER != 0 && ((vTf.y >> 19) & 3u) != 0u && OP_SF_BPP != 32;
+#else
     return OP_SCENE_FILTER != 0 && ((vTf.y >> 19) & 3u) != 0u && OP_SF_BPP != 32 && !lad;
+#endif
 }
+
+#ifdef OP_SF_WALK
+/* The fragment's position on the per-pixel CLUT ladder (op_hq_ladder_pos), 0
+ * or more on it and negative off it; the stage sets it ahead of op_sf_shade. */
+float op_sf_lad = -1.0;
+#define OP_SF_LADDER(lad, lpos) op_sf_lad = (lad) ? (lpos) : -1.0
+
+/* The mask the first tap's row wraps by: a scrolled tile's art repeats every
+ * 32 or 64 rows from row 0 of its page, and its scroll moves the coordinate
+ * over several copies. The second tap's row is then at most the ring's height,
+ * the first row of the copy above it, which the bound's rectangle holds. */
+int op_sf_ring()
+{
+    const uint r = (vTf.y >> 29) & 3u;
+    return r != 0u ? int(16u << r) - 1 : -1;
+}
+#define OP_SF_WRAP(t) (t).y &= op_sf_ring()
+/* Whether the nearest texel counts outside the bound: not on a rectangle,
+ * where rounding puts a coordinate just past a tile's first texel and the
+ * nearest one is another tile's. Its silhouette stands all the same. */
+#define OP_SF_NEAR(is) ((is) && ((vTf.y >> 20) & 1u) == 0u)
+#define OP_SF_PAINT_WALK + (op_sf_ring() >= 0 ? 32.0 : 0.0) + (op_sf_lad >= 0.0 ? 16.0 : 0.0)
+#else
+#define OP_SF_LADDER(lad, lpos)
+#define OP_SF_WRAP(t)
+#define OP_SF_NEAR(is) (is)
+#define OP_SF_PAINT_WALK
+#endif
 
 /* Whether this fragment's face takes filtered coverage: a blended one. */
 bool op_sf_covers()
@@ -132,20 +171,22 @@ vec4 op_sf_counts(ivec2 t, int near)
         const vec2 x = q + vec2(float(i & 1), float(i >> 1));
         const bool drawn = op_sf_in(x, own) && min(min(c.x, c.y), c.z) > 0.0;
         const bool runs = (OP_SCENE_FILTER == OP_SF_REACH || op_sf_in(x, joint)) && min(min(m.x, m.y), m.z) >= 0.0;
-        r[i] = drawn || runs || i == near ? 1.0 : 0.0;
+        r[i] = drawn || runs || OP_SF_NEAR(i == near) ? 1.0 : 0.0;
     }
     return r;
 }
 
 /* The weights of the four taps around coordinate uv, whose nearest texel is ti,
  * in the order of op_sf_counts and 0 for a tap that does not count: t the
- * first tap, near the nearest texel's place among them. */
+ * first tap, its row inside a scrolled tile's ring, near the nearest texel's
+ * place among them. */
 vec4 op_sf_taps(vec2 uv, ivec2 ti, out ivec2 t, out int near)
 {
     const vec2 q = uv - 0.5, f = fract(q);
     t = ivec2(floor(q));
     const ivec2 d = clamp(ti - t, ivec2(0), ivec2(1));
     near = d.x + 2 * d.y;
+    OP_SF_WRAP(t);
     const vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
     return OP_SCENE_FILTER != OP_SF_FREE ? w * op_sf_counts(t, near) : w;
 }
@@ -187,8 +228,10 @@ vec3 op_sf_sum(uvec4 e, vec4 w)
 /* The filtered texel at coordinate uv, whose nearest texel is ti. A face in
  * the moby fog band (colour alpha alpha, op_clut_fog_mix) has a second CLUT
  * row, whose colour c2 returns; where a texel is transparent there, its first
- * row's stands. The weights come first, so that the bound's edge functions
- * are dead before the texel reads. */
+ * row's stands. A face on the per-pixel ladder (op_sf_lad), which is never in
+ * that band, reads the ladder row and, at a fraction above 0, the next one
+ * the same way, and c is the two mixed by the fraction. The weights come
+ * first, so that the bound's edge functions are dead before the texel reads. */
 OpSceneTexel op_sf_shade(vec2 uv, ivec2 ti, float alpha)
 {
     OpSceneTexel o;
@@ -196,11 +239,25 @@ OpSceneTexel op_sf_shade(vec2 uv, ivec2 ti, float alpha)
     int near;
     vec4 w = op_sf_taps(uv, ti, t, near);
     const uint code = uint(round(clamp(alpha, 0.0, 1.0) * 255.0));
-    const bool band = OP_SF_BPP != 16 && (code >> 4) != 15u && (code & 15u) != 0u;
+    bool band = OP_SF_BPP != 16 && (code >> 4) != 15u && (code & 15u) != 0u;
+#ifdef OP_SF_WALK
+    const bool lad = op_sf_lad >= 0.0;
+    const int lrow = int(op_sf_lad);
+    const float lfrac = lad ? op_sf_lad - float(lrow) : 0.0;
+    const int r0 = lad ? op_hq_ladder_row(OP_SF_CLUT.y, lrow) : OP_SF_CLUT.y;
+    int dr = band ? int(code >> 4) - 7 : 0;
+    if (lad) {
+        band = lfrac > 0.0;
+        dr = band ? op_hq_ladder_row(OP_SF_CLUT.y, lrow + 1) - r0 : 0;
+    }
+#define OP_SF_ROWS r0, dr
+#else
+#define OP_SF_ROWS OP_SF_CLUT.y, band ? int(code >> 4) - 7 : 0
+#endif
     uvec4 e0 = op_sf_indices(t), e1 = uvec4(0u);
     if (OP_SF_BPP != 16) {
         const uvec4 idx = e0;
-        op_sf_entries(idx, OP_SF_CLUT.y, band ? int(code >> 4) - 7 : 0, e0, e1);
+        op_sf_entries(idx, OP_SF_ROWS, e0, e1);
     }
     const uint en = e0[near];
     o.c = vec4(0.0);
@@ -217,9 +274,18 @@ OpSceneTexel op_sf_shade(vec2 uv, ivec2 ti, float alpha)
         w *= vec4(notEqual(e0, uvec4(0u)));
         if (OP_SCENE_BLEND != 0) w *= vec4(equal(e0 >> 15, uvec4(en >> 15)));
     }
+#ifdef OP_SF_WALK
+    /* The nearest texel counts for nothing there, and no other tap may be left. */
+    const float sum = w.x + w.y + w.z + w.w;
+    w = sum > 0.0 ? w / sum : vec4(equal(ivec4(0, 1, 2, 3), ivec4(near)));
+#else
     w /= w.x + w.y + w.z + w.w;
+#endif
     o.c = vec4(op_sf_sum(e0, w), a);
     o.c2 = band ? op_sf_sum(mix(e1, e0, equal(e1, uvec4(0u))), w) : o.c.rgb;
+#ifdef OP_SF_WALK
+    o.c.rgb = mix(o.c.rgb, o.c2, lfrac);
+#endif
     return o;
 }
 
@@ -242,14 +308,17 @@ vec4 op_sf_out(vec3 rgb, OpSceneTexel o)
 
 /* The census colour of a filtered fragment (OP_SF_PAINT): red 255; green 64
  * times the taps the bound leaves out; blue 64, or 128 where the fog band's
- * second row has weight. */
+ * second row has weight, plus on walked terrain 32 with a scroll ring and 16
+ * on the per-pixel ladder. */
 vec4 op_sf_paint(vec2 uv, ivec2 ti, float alpha)
 {
-    const ivec2 t = ivec2(floor(uv - 0.5)), d = clamp(ti - t, ivec2(0), ivec2(1));
+    ivec2 t = ivec2(floor(uv - 0.5));
+    const ivec2 d = clamp(ti - t, ivec2(0), ivec2(1));
+    OP_SF_WRAP(t);
     const vec4 k = op_sf_counts(t, d.x + 2 * d.y);
     const uint code = uint(round(clamp(alpha, 0.0, 1.0) * 255.0));
     const bool band = (code >> 4) != 15u && (code & 15u) != 0u;
-    return vec4(1.0, (4.0 - dot(k, vec4(1.0))) * 64.0 / 255.0, (band ? 128.0 : 64.0) / 255.0, 1.0);
+    return vec4(1.0, (4.0 - dot(k, vec4(1.0))) * 64.0 / 255.0, ((band ? 128.0 : 64.0) OP_SF_PAINT_WALK) / 255.0, 1.0);
 }
 
 #endif /* OPENPETE_PSX_FILTER_SCENE_GLSL */
