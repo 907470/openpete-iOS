@@ -1,5 +1,11 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+/* OP_STAGE_WALK: the stage draws walked terrain. Undefined in the variants the
+ * renderer binds for moby faces alone (<stage>_actor, _shell, _actor_snap,
+ * _shell_snap, _snapb). */
+#if !defined(OP_ACTOR_TIE) && !defined(OP_MOBY_SHELL) && !defined(OP_MOBY_SNAP)
+#define OP_STAGE_WALK
+#endif
 #include "psx_key_contest.glsl"
 #ifdef OP_MOBY_SHELL
 /* The _shell variant (opaque ACTOR faces): moby_shell.glsl. */
@@ -111,8 +117,8 @@ uint sample_word(int u, int v)
  * elsewhere; without the define it is the stage's own alone, and the module
  * is that of a source without a filter. */
 #ifdef OP_SCENE_FILT
-#if !defined(OP_ACTOR_TIE) && !defined(OP_MOBY_SNAP) && !defined(OP_MOBY_SHELL)
-#define OP_SF_WALK   /* the stage draws walked terrain, no variant for moby faces alone */
+#ifdef OP_STAGE_WALK
+#define OP_SF_WALK
 #endif
 #include "psx_filter_scene.glsl"
 #ifdef OP_SCENE_CENSUS
@@ -181,8 +187,15 @@ void main()
      * rank winner while the select kills everything under it (a hole to the
      * clear). The face still STAMPS its key, so keyed terrain keeps yielding
      * to it. */
+    /* A drain record belongs to a walked terrain triangle, whose vRank.y is
+     * its negative tag; a moby face's is an ordinal or identity, never below
+     * 0 (op_drain_record), so its variants carry no lookup. */
+#ifdef OP_STAGE_WALK
     float koff = op_drain_koff(ckoff, vRank.y, uv, u_drain);
     if (op_drain_discards(koff)) discard;   /* a sub-cell the drain skips */
+#else
+    float koff = ckoff;
+#endif
 #if defined(OP_PORTAL_COVER) && !defined(OP_PORTAL_RIM) && !defined(OP_MOBY_SNAP)
     /* The blended world variant: an unranked non-actor face is terrain. */
     op_key_blend_frag = !ranked && vRank.x > -0.5;
