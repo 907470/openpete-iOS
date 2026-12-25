@@ -14286,21 +14286,6 @@ void rhi_offscreen_resume_blit_src(rhi_device *dev)
                   VK_PIPELINE_STAGE_TRANSFER_BIT);
 }
 
-void rhi_offscreen_resume_attachment(rhi_device *dev)
-{
-    if (!dev || !dev->frame_active) return;
-    /* Fragment reads of off_image must finish before the re-begun offscreen
-     * pass writes it (off_rp initialLayout is UNDEFINED + loadOp CLEAR, so
-     * the layout value here only names the source scope). */
-    image_barrier(dev->cmd[dev->frame], dev->off_image,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                  VK_ACCESS_SHADER_READ_BIT,
-                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-}
-
 uint32_t rhi_storage_offset_align(const rhi_device *dev)
 {
     return dev && dev->ssbo_align ? (uint32_t)dev->ssbo_align : 1u;

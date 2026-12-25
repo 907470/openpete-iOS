@@ -3019,10 +3019,7 @@ void rhi_readback_destroy(rhi_device *dev, rhi_readback *rb);
 
 /* ---- offscreen-as-input (the COMPOSITE postfx point) ----------------
  * rhi_bind_offscreen_tex: bind off_image as the sampler at `set` (inside a
- * pass, after the pipeline bind). resume_attachment: the return barrier
- * before re-beginning the offscreen pass (fragment reads -> color writes) for
- * a chain's final pass, whose off_rp end restores TRANSFER_SRC for the
- * present blit. */
+ * pass, after the pipeline bind). */
 /** @brief Transition off_image from TRANSFER_SRC to SHADER_READ_ONLY so a postfx pass can sample the composed frame.
  *
  * Call between render passes. The offscreen pass's external dependency
@@ -3038,13 +3035,6 @@ void rhi_offscreen_to_sampled(rhi_device *dev);
  * @param dev Device whose current frame records the bind.
  * @param set Descriptor set index. */
 void rhi_bind_offscreen_tex(rhi_device *dev, uint32_t set);
-/** @brief Record the barrier that returns off_image from sampled to color-attachment use.
- *
- * Orders the fragment reads of a postfx pass before the re-begun offscreen
- * pass writes the image; that pass clears on load, so the layout value only
- * names the source scope. Does nothing outside an active frame or for NULL.
- * @param dev Device whose current frame records the barrier. */
-void rhi_offscreen_resume_attachment(rhi_device *dev);
 /** @brief Transition off_image from SHADER_READ_ONLY back to TRANSFER_SRC without re-rendering it.
  *
  * Restores the layout the present blit reads after a postfx chain that ran no
