@@ -319,30 +319,32 @@ def game_argv(spec):
 
 def cmd_build(spec):
     """One headless boot, which builds the module when the release has none."""
-    t0 = time.time()
+    t0 = time.monotonic()
     r = subprocess.run(game_argv(spec), cwd=spec["pkg"], env=game_env(spec),
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, timeout=spec["timeout"])
     text = r.stdout.decode(errors="replace").splitlines()
-    print(json.dumps({"rc": r.returncode, "wall_s": time.time() - t0,
+    print(json.dumps({"rc": r.returncode, "wall_s": time.monotonic() - t0,
                       "lines": [t for t in text if KEEP.search(t)][:20], "tail": text[-12:]}))
     return 0
 
 
 def sample_clock(path, panel, out, stop):
-    """Append [time, MHz, dpms] to `out` at CLOCK_HZ until `stop` is set."""
+    """Append [monotonic time, MHz, dpms] to `out` at CLOCK_HZ until `stop`
+    is set."""
     n = 0
     state = dpms(panel)
     while not stop.is_set():
         if n % 10 == 0:
             state = dpms(panel)
-        out.append([round(time.time(), 3), int(read(path, "0") or 0), state])
+        out.append([round(time.monotonic(), 3), int(read(path, "0") or 0), state])
         n += 1
         stop.wait(1.0 / CLOCK_HZ)
 
 
 def cmd_leg(spec):
-    """One windowed run, its kept lines timed and the GPU clock sampled."""
+    """One windowed run, its kept lines timed and the GPU clock sampled, all on
+    this machine's monotonic clock."""
     f = freq_dir()
     panel = panel_now()
     kscreen("--dpms", "on")
@@ -350,7 +352,7 @@ def cmd_leg(spec):
     clock, lines, tail, stop = [], [], [], threading.Event()
     sampler = threading.Thread(target=sample_clock, args=(f[0], panel["name"], clock, stop))
     log = open(os.path.join(spec["root"], spec["tag"] + ".log"), "wb")
-    t0 = time.time()
+    t0 = time.monotonic()
     p = subprocess.Popen(game_argv(spec), cwd=spec["pkg"], env=game_env(spec),
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT)
@@ -365,7 +367,7 @@ def cmd_leg(spec):
         t = raw.decode(errors="replace").rstrip()
         tail = (tail + [t])[-8:]
         if KEEP.search(t):
-            lines.append([round(time.time(), 3), t])
+            lines.append([round(time.monotonic(), 3), t])
             if spec.get("stop_after") and re.search(spec["stop_after"], t) and not stopper:
                 # The pipeline cache is written just after the walk ends.
                 stopper = threading.Timer(8.0, p.terminate)
@@ -377,7 +379,7 @@ def cmd_leg(spec):
     sampler.join()
     log.close()
     os.unlink(LEG_PID)
-    print(json.dumps({"rc": rc, "timed_out": timed_out, "start": t0, "end": time.time(),
+    print(json.dumps({"rc": rc, "timed_out": timed_out, "start": t0, "end": time.monotonic(),
                       "lines": lines, "clock": clock, "tail": tail, "panel": panel,
                       "power": before, "power_after": power()}))
     return 0

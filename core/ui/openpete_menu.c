@@ -33,7 +33,7 @@
 
 /* --- rows ---------------------------------------------------------------- */
 enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SSAA,
-       ROW_WOBBLE, ROW_PIXEL, ROW_TEXMAP, ROW_DITHER, ROW_LOD, ROW_FOG,
+       ROW_WOBBLE, ROW_PIXEL, ROW_TEXMAP, ROW_TEXFILTER, ROW_DITHER, ROW_LOD, ROW_FOG,
        ROW_FREECAM, ROW_ADVANCED, ROW_QUIT,
        ROW_COUNT,
        /* MODSEL/MODEN are parked past ROW_COUNT: hidden from display +
@@ -44,7 +44,7 @@ enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SS
 
 static const char* const ROW_LABEL[ROW_COUNT] = {
     "DISPLAY", "ASPECT", "FPS", "FOV", "SHOW FPS", "VSYNC", "SSAA", "WOBBLE",
-    "PIXELATION", "TEXTURES", "DITHER", "LOD", "FOG", "FREECAM",
+    "PIXELATION", "TEXTURES", "TEX FILTER", "DITHER", "LOD", "FOG", "FREECAM",
     "ADVANCED", "EXIT GAME",
 };
 
@@ -72,6 +72,7 @@ ROW_SURFACE[ROW_MODEN + 1] = {
     [ROW_WOBBLE]  = { "menu.wobble",     "vertex_precision", "SNAP CORNERS TO THE PSX PIXEL GRID",      1 },
     [ROW_PIXEL]   = { "menu.pixelation", "raster_quantize",  "DRAW THE SCENE ON THE PSX PIXEL GRID",    1 },
     [ROW_TEXMAP]  = { "menu.texmap",     "texture_mapping",  "AFFINE TEXTURES AS ON THE PSX",           1 },
+    [ROW_TEXFILTER] = { "menu.texfilter", "texture_filter",  "SMOOTH TEXTURES INSTEAD OF SHARP PIXELS",  1 },
     [ROW_DITHER]  = { "menu.dither",     "dither",           "PSX 15 BIT COLOUR AND DITHER",            1 },
     [ROW_LOD]     = { "menu.lod",        "lod",              "ORIGINAL OR FULL DETAIL AT ANY DISTANCE", 1 },
     [ROW_FOG]     = { "menu.fog",        "fog",              "DISTANCE FOG",                            1 },
@@ -314,6 +315,7 @@ static const char* value_str(int row, char* buf, int buflen) {
     case ROW_WOBBLE:   return on_off(s_wobble_idx);
     case ROW_PIXEL:    return s_pix_labels[s_pixel_idx];
     case ROW_TEXMAP:   return s_texmap_idx ? "AFFINE" : "CORRECT";
+    case ROW_TEXFILTER: return openpete_native_get_texture_filter() ? "BILINEAR" : "NEAREST";
     case ROW_DITHER:   return s_dither_idx ? "15-BIT" : "OFF";
     case ROW_LOD: return s_lod_idx ? "EXTENDED" : "ORIGINAL";
     case ROW_FOG:      return s_fog_labels[fog_idx_from_live()];
@@ -430,7 +432,8 @@ static void exit_game(void) {
  *
  * DISPLAY writes the opposite of the live window state, which the fullscreen
  * row's setter turns into the toggle request Alt+Enter raises; FOG writes the
- * entry @p step away from the live pin; FREECAM writes the engage request,
+ * entry @p step away from the live pin; TEX FILTER writes the filter the
+ * renderer has not chosen; FREECAM writes the engage request,
  * which the camera site applies only when it differs from the live state.
  * The other value rows write the entry their shadow index selects. ADVANCED
  * and EXIT act (open_advanced, exit_game); the mod rows apply nothing here:
@@ -460,6 +463,8 @@ static void apply_row(int row, int step) {
     /* Queued: the renderer re-bakes its pipelines at a later present (a
      * one-time device-idle hitch); the value string reads the local index. */
     case ROW_TEXMAP:   v = s_texmap_idx;                                     break;
+    /* Read live, as FOG: no shadow index to go stale under the overlay. */
+    case ROW_TEXFILTER: v = !openpete_native_get_texture_filter();           break;
     case ROW_DITHER:   v = s_dither_idx;                                     break;
     case ROW_LOD:      v = s_lod_idx;                                        break;
     /* Entry 0 unpins (OPENPETE_FOG_AUTO): the fog form follows LOD again. */
@@ -725,7 +730,7 @@ int openpete_menu_toggle(void) {
          * menu never shows a stale value: SHOW FPS (--perf-stats / the M
          * overlay's Performance stats row), LOD (the "L" toggle flips
          * the wanted LOD mode), and FREECAM (the "F" key / left-stick
-         * click). FOG reads the live pin and needs no re-sync. */
+         * click). FOG and TEX FILTER read the live value and need no re-sync. */
         s_showfps_idx = openpete_native_fps_overlay_enabled();
         s_lod_idx     = openpete_no_lod_wanted() ? 1 : 0;
         s_freecam_idx = openpete_freecam_active() ? 1 : 0;
@@ -767,10 +772,10 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
      * value ("FULLSCREEN") in the value column. It sits below the width the
      * column can take, so the clamp is a safety net for a future wider value
      * rather than what sizes the rows: while it is slack the rows draw at
-     * row_cap exactly. Spacing is the same multiple of the cap the
-     * pause-menu-tuned pitch was, so the list shortens with the glyphs instead
-     * of thinning them. */
-    const float spacing   = 0.0442f;   /* row-to-row, 1.49 x row_cap */
+     * row_cap exactly. The pitch divides a fixed block height over the rows
+     * above EXIT, so a further row tightens the list instead of running into
+     * the hint line under it. */
+    const float spacing   = 0.6188f / (float)(ROW_QUIT - 1);   /* row-to-row, 1.39 x row_cap at 16 rows above EXIT */
     const float top_pad   = 0.055f;   /* panel top -> title top, panel bottom -> EXIT bottom */
     const float title_gap = 0.070f;   /* title top -> first row (larger header needs more) */
     out->title_cap_h = title_cap;
@@ -875,7 +880,8 @@ void openpete_menu_adjust(int dx) {
     case ROW_TEXMAP:   s_texmap_idx = wrap_idx(s_texmap_idx + step, 2);           break;
     case ROW_DITHER:   s_dither_idx = wrap_idx(s_dither_idx + step, 2);           break;
     case ROW_LOD:      s_lod_idx    = wrap_idx(s_lod_idx    + step, 2);           break;
-    case ROW_FOG:      break;   /* apply_row steps from the live pin */
+    case ROW_TEXFILTER:
+    case ROW_FOG:      break;   /* apply_row steps from the live value */
     case ROW_FREECAM:  s_freecam_idx = wrap_idx(s_freecam_idx + step, 2);         break;
     case ROW_MODSEL:
         if (openpete_mods_count() > 0)

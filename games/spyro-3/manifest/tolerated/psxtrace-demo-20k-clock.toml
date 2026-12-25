@@ -1,0 +1,39 @@
+# Every record at which openpete differs from this golden, with the values of
+# both sides. Written by `python3 tools/oracle_tolerated.py rewrite LOG FILE`
+# from a complete run and reviewed as a change; no value is edited by hand.
+# docs/src/developer/psx-oracle.md, "Tolerated differences".
+
+[measured]
+golden = "727aca206097cbce80fe0087d3b2be9302864e02ad46dec5c9f23d230e9d4a01"
+records = 20000
+build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
+
+[causes]
+after-voice-start = "The record after 14167: as many commands on both sides, other values, because the last distance of the record before was that of another sound or was missing. With the voice start of before it does not differ."
+voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier, and the game reads its end a record earlier: one distance of func_8004EDE8 (two SQR at 0x8004EE6C) is missing. With the voice start of before no row of this list differs. Measured, as pitch, samples between the end and the read, samples from the read to the end by the rule of before: 9788 41Bh 6 7, 14167 2B8h 14 15."
+voice-start-calls = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier. The game then makes a voice's libspu calls and their register accesses for another voice or in another record, or not at all. With the voice start of before every call is made."
+voice-table = "The game's table of its sounding voices. It differs from the record on in which a sound ended earlier or later than on the reference, until its slot, and the slot the next sound took instead, are used again."
+
+[gte]
+after-voice-start = [
+    "14168 14580/62f4e35c79309821/ffffffffff7fff7f 14580/b7b4dac64993e2b5/ffffffffff7fff7f",
+]
+voice-start = [
+    "9788 5613/96ecbe1a60e4da62/ffffffffff7fff7f 5611/37e1dc7d5dba3ac6/ffffffffff7fff7f",
+    "14167 14414/6679ded3db3e4f10/ffffffffff7fff7f 14412/17c10e32784b934f/ffffffffff7fff7f",
+]
+
+[vbl]
+
+[bursts]
+
+[regions]
+voice-table = [
+    "g_ActiveSounds 22 3230 14446 bb487777624a5296",
+]
+
+[counts]
+voice-start-calls = [
+    "accesses_not_made 2",
+    "calls_not_made 6",
+]

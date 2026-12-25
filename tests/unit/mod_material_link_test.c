@@ -26,7 +26,10 @@
  * (--target-env vulkan1.0) when a validator is given, and every member order
  * tried (all orders up to five members, else rotations, the reversal and
  * eight shuffles) gives byte-identical text and SPIR-V and the same case
- * per member. With --vk the module's pipelines are created on a headless
+ * per member. A pair's dispatcher must bound the first member's colour in a
+ * filter run and change nothing in a module without a filter (judge_step); the
+ * same text without that line must be refused, and the pair's filtered twin
+ * passes spirv-val. With --vk the module's pipelines are created on a headless
  * device under the Khronos validation layer (mod_material_link_vk.c), and
  * any error-severity validation message fails the run.
  *
@@ -40,6 +43,8 @@
 #include "mod_glsl.h"
 #include "mod_mat_link.h"
 #include "mod_material_link_vk.h"
+#include "mod_spv_cdata.h"
+#include "mod_twin.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -259,6 +264,125 @@ static void dump_text(const char* name, const char* text) {
     if (f) { fputs(text, f); fclose(f); }
 }
 
+/** @brief Compile a combined module's text under its profile's preamble and, for a filtered twin, the filter's.
+ *
+ * @param text The text.
+ * @param filt Whether to compile the filtered twin.
+ * @param out Receives the malloc'd words.
+ * @return The word count, or 0 on failure. */
+static size_t compile_text(const char* text, int contract, int profile, int filt, uint32_t** out) {
+    const char* prof = openpete_mod_link_profile_preamble(contract, profile);
+    char preamble[256];
+    openpete_mod_glsl_include_t inc;
+    openpete_mod_glsl_include_init(&inc, NULL, s_sdk);
+    snprintf(preamble, sizeof preamble, "%s%s", prof ? prof : "", filt ? OPENPETE_MOD_TWIN_PREAMBLE : "");
+    return openpete_mod_glsl_compile(text, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc, preamble, s_log, out);
+}
+
+/* The dispatcher's line that bounds every member's colour but the last's in a
+ * filter run (mod_mat_link.c emit_dispatcher, psx_tap_run.glsl). */
+static const char k_step[] = "        OP_CHAIN_STEP(op_chain_i + 1u == op_chain_k);\n";
+
+/** @brief Judge whether a dispatcher's text bounds every member but the last in a filter run and changes nothing in a module without a filter.
+ *
+ * The text is compiled beside a text without the step: the words must differ
+ * in a module that holds a filter and be the same in one that holds none.
+ * @param text The text judged.
+ * @param without A text without the step.
+ * @return NULL when it does, else what is wrong. */
+static const char* judge_step(int contract, int profile, const char* text, const char* without) {
+    const char* wrong = NULL;
+    for (int filt = 0; filt < 2 && !wrong; filt++) {
+        uint32_t *a = NULL, *b = NULL;
+        const size_t na = compile_text(text, contract, profile, filt, &a);
+        const size_t nb = compile_text(without, contract, profile, filt, &b);
+        const int same = na == nb && na && memcmp(a, b, na * sizeof *a) == 0;
+        const int holds = filt || profile == OPENPETE_MOD_LINK_TERRAIN;
+        if (!na || !nb) wrong = "the filtered twin does not compile";
+        else if (filt && spirv_val(a, na)) wrong = "spirv-val of the filtered twin";
+        else if (holds && same) wrong = "a member before the last is not bounded under a filter";
+        else if (!holds && !same) wrong = "the step changes a module without a filter";
+        free(a);
+        free(b);
+    }
+    return wrong;
+}
+
+/** @brief Check the dispatcher's step on a combined module's text, and that the judge refuses the text without it.
+ *
+ * @return 0 when both hold. */
+static int check_step(const char* name, int contract, int profile, const char* text) {
+    const char* at = strstr(text, k_step);
+    if (!at || strstr(at + 1, k_step)) { fail("the dispatcher does not hold its step once", name); return 1; }
+    char* without = strdup(text);
+    if (!without) { fail("out of memory", name); return 1; }
+    char* cut = without + (at - text);
+    memmove(cut, cut + sizeof k_step - 1, strlen(cut + sizeof k_step - 1) + 1);
+    const char* wrong = judge_step(contract, profile, text, without);
+    const char* control = judge_step(contract, profile, without, without);
+    free(without);
+    if (wrong) fail(wrong, name);
+    if (!control) fail("control: a dispatcher without the step passes", name);
+    printf("step      %s: %s; control: %s\n", name, wrong ? wrong : "every member but the last is bounded",
+           control ? control : "PASSED");
+    return wrong || !control;
+}
+
+/** @brief Copy a module and add, for each of its variables, an integer constant whose value is that variable's id.
+ *
+ * The constants go before the first function; nothing reads them.
+ * @param w The module.
+ * @param n Its words.
+ * @param out_n Receives the copy's words.
+ * @return The malloc'd copy, or NULL on failure or when the module declares no 32-bit integer type. */
+static uint32_t* with_id_literals(const uint32_t* w, size_t n, size_t* out_n) {
+    enum { TYPE_INT = 21, CONSTANT = 43, FUNCTION = 54, VARIABLE = 59 };
+    uint32_t* o = (uint32_t*)malloc((n * 2 + 8) * sizeof *o);
+    size_t func_at = n;
+    uint32_t int_ty = 0;
+    for (size_t i = 5; i < n; i += w[i] >> 16) {
+        const uint32_t op = w[i] & 0xFFFFu;
+        if (op == TYPE_INT && w[i + 2] == 32) int_ty = w[i + 1];
+        if (op == FUNCTION && func_at == n) func_at = i;
+    }
+    if (!o || !int_ty) { free(o); return NULL; }
+    memcpy(o, w, func_at * sizeof *o);
+    size_t k = func_at;
+    for (size_t i = 5; i < n; i += w[i] >> 16) {
+        if ((w[i] & 0xFFFFu) != VARIABLE) continue;
+        const uint32_t ins[4] = { CONSTANT | (4u << 16), int_ty, o[3]++, w[i + 2] };
+        memcpy(o + k, ins, sizeof ins);
+        k += 4;
+    }
+    memcpy(o + k, w + func_at, (n - func_at) * sizeof *o);
+    *out_n = k + n - func_at;
+    return o;
+}
+
+/** @brief Check that the constant-table move takes a module's tables whatever numbers its constants hold.
+ *
+ * Ids shift with every edit of a header, so a constant equal to a table's id
+ * comes and goes by chance; here every variable's id is a constant's value.
+ * @param mod The module built from text, its tables moved.
+ * @return 0 when as many tables move as in mod. */
+static int check_id_literals(const char* name, int contract, int profile, const openpete_mod_link_module_t* mod) {
+    uint32_t *spv = NULL, *moved = NULL;
+    size_t n = compile_text(mod->text, contract, profile, 0, &spv), lit_n = 0, moved_n = 0;
+    uint32_t* lit = n ? with_id_literals(spv, n, &lit_n) : NULL;
+    openpete_mod_spv_cdata_t cdata = { 0 };
+    const char* wrong = NULL;
+    if (!lit) wrong = "no copy with id literals";
+    else if (spirv_val(lit, lit_n)) wrong = "spirv-val of the copy with id literals";
+    else if (openpete_mod_spv_cdata_extract(lit, lit_n, &moved, &moved_n, &cdata) <= 0 || cdata.tables != mod->cdata.tables)
+        wrong = "a constant equal to a table's id keeps the table";
+    if (wrong) fail(wrong, name);
+    free(cdata.bytes);
+    free(moved);
+    free(lit);
+    free(spv);
+    return wrong != NULL;
+}
+
 /** @brief Check a built module: spirv-val, member-order identity and, under --vk, the validation layer.
  *
  * @return 0 when every check passes. */
@@ -269,6 +393,8 @@ static int check_module(const char* name, const openpete_mod_link_member_t* cons
     dump_text(name, mod->text);
     if (spirv_val(mod->spv, mod->words)) { fail("spirv-val", name); bad = 1; }
     if (strstr(mod->text, "[[m")) { fail("an attribute name was prefixed", name); bad = 1; }
+    if (n == 2 && check_step(name, contract, profile, mod->text)) bad = 1;
+    if (mod->cdata.tables && check_id_literals(name, contract, profile, mod)) bad = 1;
     int orders = 0;
     for (int t = 1; t < trials_for(n); t++, orders++) {
         int ord[MAX_MEMBERS];

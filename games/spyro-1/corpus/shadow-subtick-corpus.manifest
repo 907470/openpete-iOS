@@ -6,16 +6,19 @@
 # alpha-1 identity leg is what catches a row of the wrong parity, and it does:
 # at V=1822 it finds no component anywhere on the interval.
 #
-# The control game. Spyro 1's interpolation spine answers for a moby's world
-# position, so the shadow walk reads a lerped position here and takes none of
-# the record own-motion offsets the other two games need. Argus walks across
-# the courtyard over this interval, 17.19 px of canonical step, and his shadow
-# tracks the lerp to about 1 px. engage=0 says so: OPENPETE_SHADOW_INTERP=0
-# reaches no code this row runs, so the suppressed leg is reported and asserts
-# nothing here.
+# Spyro 1's interpolation spine answers for a moby's world position, so the
+# shadow walk reads a lerped position here and takes the record own-motion
+# offset for the ground height alone. Argus walks across the courtyard over
+# this interval, 17.16 px of canonical step, and down a slope: with the ground
+# height left at the newest tick his shadow stands 1.88 px too low at alpha 0
+# and misses the bound at alpha 0.5. engage=0: OPENPETE_SHADOW_INTERP=0 leaves
+# the spine's position in place, so the suppressed leg is short of a held pose
+# and asserts nothing here.
+artisans-rescue-argus.bk2 | 1823 | blob=222.6,304.3 tol=0.5 engage=0
 #
-# The bound is 1.2 px rather than the other manifest's 1.0 because this row's
-# residual is the size channel at its widest: the decal's mask grows by a third
-# across the interval - 646 px at 1821 against 847 px at 1823 - while the
-# radius word stays the newest tick's, and the visible centroid moves with it.
-artisans-rescue-argus.bk2 | 1823 | blob=222.6,304.3 tol=1.2 engage=0
+# The size of the drop shadow of a Dream Weavers moby (class 0x82) that stands
+# still under a held camera. V is the first tick of its keyframe 0x10, whose
+# radius byte is 150 after 119. The game's word holds 119 for the seven ticks
+# of the interval and steps, 2188 -> 4965 px of visible shadow; the blend
+# steps 434 px. amax is half of the held word's step.
+dream-weavers-moby-size | 1829 | level=dream_weavers pose=51523,43675,14308,10493,162 blob=534.5,360.4 size=1 amax=1388

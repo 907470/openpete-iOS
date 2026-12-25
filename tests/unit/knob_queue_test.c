@@ -12,10 +12,11 @@
 // (thread, sequence) while the main thread drains; every request applies
 // once and each thread's sequence applies in order. Four threads set
 // mailbox poses while the main thread applies and publishes and a reader
-// thread reads the published pose. Built twice: plain, and with
-// -fsanitize=thread for the ThreadSanitizer rows; KNOB_QUEUE_PLANT=1 adds
-// an unsynchronized counter written by every producer, which the TSan row
-// must report.
+// thread reads the published pose; the writers run until the main thread has
+// taken MB_WANT poses and the reader has read as many. Built twice: plain,
+// and with -fsanitize=thread for the ThreadSanitizer rows; KNOB_QUEUE_PLANT=1
+// adds an unsynchronized counter written by every producer, which the TSan
+// row must report.
 
 #include "openpete_knobs.h"
 #include "openpete_camlock.h"
@@ -187,11 +188,26 @@ static int producer(void *p)
     return 0;
 }
 
-/** @brief Mailbox writer thread: set poses until the main thread stops. */
+#define MB_SETS 20000              /* poses each writer sets at least */
+#define MB_WANT 100                /* poses the drain takes, and the reader reads, before the writers stop */
+#define MB_GIVE_UP_NS (120ull * 1000000000ull)
+
+static SDL_AtomicInt s_mb_taken;   /* poses the drain thread took from the mailbox */
+static SDL_AtomicInt s_mb_read;    /* published poses the reader thread read */
+static Uint64 s_mb_deadline;       /* set before the threads start; read by the writers */
+
+/** @brief 1 while the mailbox case has not engaged on both sides and its give-up time has not passed. */
+static int mb_unengaged(void)
+{
+    return (SDL_GetAtomicInt(&s_mb_taken) < MB_WANT || SDL_GetAtomicInt(&s_mb_read) < MB_WANT) &&
+           SDL_GetTicksNS() < s_mb_deadline;
+}
+
+/** @brief Mailbox writer thread: set MB_SETS poses, then more until the case has engaged. */
 static int mb_writer(void *p)
 {
     const double base = (double)(intptr_t)p;
-    for (int i = 0; i < 20000; i++) {
+    for (int i = 0; i < MB_SETS || mb_unengaged(); i++) {
         const double v[5] = { base, base + 1, base + 2, (double)i, 0 };
         openpete_camlock_mailbox_set(OPENPETE_CAMLOCK_POSE_POS | OPENPETE_CAMLOCK_POSE_YAW, v);
     }
@@ -205,7 +221,9 @@ static int mb_reader(void *p)
     int *torn = p;
     while (SDL_GetAtomicInt(&s_done) < PRODUCERS) {
         double v[6];
-        if (openpete_camlock_published_pose(v) && (v[1] != v[0] + 1 || v[2] != v[0] + 2)) (*torn)++;
+        if (!openpete_camlock_published_pose(v)) continue;
+        SDL_AddAtomicInt(&s_mb_read, 1);
+        if (v[1] != v[0] + 1 || v[2] != v[0] + 2) (*torn)++;
     }
     return 0;
 }
@@ -227,19 +245,24 @@ static void thread_cases(void) OP_REQUIRES(sim)
     openpete_camlock_toggle();                       /* engage */
     openpete_camlock_set_pose(0, 1, 2, 0, 0);        /* latch */
     int torn = 0;
+    SDL_SetAtomicInt(&s_mb_taken, 0);
+    SDL_SetAtomicInt(&s_mb_read, 0);
+    s_mb_deadline = SDL_GetTicksNS() + MB_GIVE_UP_NS;
     SDL_Thread *r = SDL_CreateThread(mb_reader, "mb-reader", &torn);
     for (int i = 0; i < PRODUCERS; i++)
         t[i] = SDL_CreateThread(mb_writer, "mb-writer", (void *)(intptr_t)(i * 100));
-    int taken = 0;
     while (SDL_GetAtomicInt(&s_done) < PRODUCERS) {
-        taken += openpete_camlock_mailbox_apply();
+        if (openpete_camlock_mailbox_apply()) SDL_AddAtomicInt(&s_mb_taken, 1);
         openpete_camlock_publish();
     }
     for (int i = 0; i < PRODUCERS; i++) SDL_WaitThread(t[i], NULL);
     SDL_WaitThread(r, NULL);
-    expect(taken > 0, "the extraction took mailbox poses");
+    const int taken = SDL_GetAtomicInt(&s_mb_taken), reads = SDL_GetAtomicInt(&s_mb_read);
+    expect(taken >= MB_WANT, "the extraction took mailbox poses");
+    expect(reads >= MB_WANT, "the reader read published poses");
     expect(torn == 0, "no published pose read torn");
-    fprintf(stderr, "knob_queue_test: %ld calls applied, %d mailbox poses taken\n", s_applied, taken);
+    fprintf(stderr, "knob_queue_test: %ld calls applied, %d mailbox poses taken, %d read\n", s_applied,
+            taken, reads);
 }
 
 /** @brief The drain's thread: binds sim, as the host loop's thread holds it, and runs every case.

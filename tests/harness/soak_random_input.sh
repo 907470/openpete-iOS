@@ -111,6 +111,7 @@ run() {
     local root
     root="$(op_sandbox_run_root)" || return
     op_sandbox_xdg "$root" || return
+    op_mem_claim "$(cj_leg_mib "$GAME" original)" "a game" || return
     local t0=$SECONDS
     env OPENPETE_VIBRATION=0 "OPENPETE_SANDBOX=$root" "OPENPETE_CARD_DIR=$root/cards" \
         "${OP_SANDBOX_XDG_ENV[@]}" "OPENPETE_STATE_WATCH=$WATCH" "${MENU_ENV[@]}" \
@@ -120,6 +121,7 @@ run() {
         --disc-cache 0 "${PG_RUN_ARGS[@]}" --no-card --mute 1 --input-lock --vibration 0 \
         --bk2 "$d/movie.bk2" --frame-limit "$VBLS" >"$d/log.txt" 2>&1 &
     local pid=$!
+    op_mem_release
     echo "$pid $GAME $level $seed" >>"$OUT/pids"
     wait "$pid"
     local rc=$?

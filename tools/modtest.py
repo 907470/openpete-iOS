@@ -49,6 +49,7 @@ no [test] block executed at all.
 
 import argparse
 import concurrent.futures
+import json
 import os
 import re
 import shlex
@@ -59,7 +60,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts" / "lib"))
-from hostenv import sandbox_run_root  # noqa: E402
+from hostenv import mem_claim, sandbox_run_root  # noqa: E402
 import build_lock  # noqa: E402
 
 ARR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -240,6 +241,21 @@ def resolve_game(game: str):
     return bin_path, disc, shlex.split(run_args)
 
 
+def oracle_mismatch(mode: str, code: int, result: Path) -> str:
+    """Why a short oracle run is not what `mode` expects, or '' when it is.
+
+    "pass" is the gate's exit 4 alone. "fail" is a divergence from the golden:
+    exit 2 with a hard failure of the verifier's that names a record, not a
+    run that died, could not be judged or never engaged."""
+    if mode == "pass":
+        return "" if code == 4 else f"oracle exit {code}, expected 4 (no difference in a short run)"
+    try:
+        found = {f["kind"] for f in json.loads(result.read_text())["findings"]}
+    except (OSError, ValueError, KeyError) as e:
+        return f"oracle exit {code} and no verdict to read ({e})"
+    return "" if code == 2 and "divergence" in found else f"oracle exit {code} without the divergence expected"
+
+
 def run_one(mod_dir: Path, game, verbose: bool, emit,
             concurrent_run: bool = False):
     """Run one mod's [test] block. Returns ("pass"|"skip"|"fail", reason).
@@ -287,11 +303,12 @@ def run_one(mod_dir: Path, game, verbose: bool, emit,
         env["OPENPETE_CARD_DIR"] = os.path.join(sbroot, "cards")
         seed_library(sbroot, mod_games(mod_dir))
         if mode in ("pass", "fail"):
-            env["OPENPETE_FRAME_LIMIT"] = frames
+            result = Path(sbroot) / "verdict.json"
+            env["OPENPETE_ORACLE_RESULT"] = str(result)
             if concurrent_run and env.get("OPENPETE_ORACLE_LOG"):
                 env["OPENPETE_ORACLE_LOG"] += f".{mid}"
             cmd = [str(REPO / "tests/harness/check_psx_oracle.sh"),
-                   "--game", slug, "--", "--mods-dir", str(fixture)]
+                   "--game", slug, "--truncate", frames, "--", "--mods-dir", str(fixture)]
         else:
             cmd = [bin_path, "--headless", "--disc", disc, *run_args,
                    "--frame-limit", frames, "--mods-dir", str(fixture)]
@@ -303,8 +320,11 @@ def run_one(mod_dir: Path, game, verbose: bool, emit,
             cmd += shlex.split(test["args"])
 
 
-        r = subprocess.run(cmd, cwd=REPO, env=env, timeout=600,
-                           capture_output=True, text=True)
+        # Claimed here, outside the timeout, for the oracle harness too, which
+        # takes none of its own below this one.
+        with mem_claim([bin_path, "--game", slug, "--headless"], env) as cover:
+            r = subprocess.run(cmd, cwd=REPO, env={**env, **cover}, timeout=600,
+                               capture_output=True, text=True)
         out = r.stdout + r.stderr
 
         # The oracle reports 64 when the golden trace, the binary, or the
@@ -330,13 +350,11 @@ def run_one(mod_dir: Path, game, verbose: bool, emit,
                 emit(f"[modtest] {mid}: FAIL - "
                      "run printed no openpete-exit line")
                 ok = False
-        if mode == "pass" and "verdict: PASS" not in out:
-            emit(f"[modtest] {mid}: FAIL - oracle did not PASS")
-            ok = False
-        if mode == "fail" and "verdict: FAIL" not in out:
-            emit(f"[modtest] {mid}: FAIL - oracle did not FAIL "
-                 "(expected divergence missing)")
-            ok = False
+        if mode in ("pass", "fail"):
+            wrong = oracle_mismatch(mode, r.returncode, result)
+            if wrong:
+                emit(f"[modtest] {mid}: FAIL - {wrong}")
+                ok = False
         missing = [n for n in expect_log if n not in out]
         for needle in missing:
             emit(f"[modtest] {mid}: FAIL - log missing: {needle!r}")

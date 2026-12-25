@@ -47,7 +47,7 @@ run() {
   local sb="${OPENPETE_SANDBOX:?}/bd-out"
   mkdir -p "$sb"
   rm -f "${sb:?}/${tag}"__*.png "${OUT:?}/${tag}"__*.png "${OUT:?}/${tag}.log"
-  OPENPETE_RENDER_RES_AB="$ab" "${OP_XVFB[@]}" "$BIN" --game spyro-1 --no-config --disc "$DISC" \
+  OPENPETE_RENDER_RES_AB="$ab" op_mem_run "${OP_XVFB[@]}" "$BIN" --game spyro-1 --no-config --disc "$DISC" \
     --renderer vk --lod original --no-card --mute 1 --input-lock --vibration 0 --window "$win" \
     --aspect auto --perf-stats off --osd 0 --version-osd 0 --screenshot-native-only \
     --resolution "$val" --bk2 "$MOVIE" --screenshot-on-frame "$F" \

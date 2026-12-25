@@ -192,8 +192,8 @@ gte: records=N mismatches=M ops_hashed=O ref_ops=R skipped=S mism_ops=A mism_has
   GTE defect or a difference in the GTE's inputs.
 - `first_mismatch`: the first such record, with both sides' fields.
 
-A mismatch fails the gate only under `OPENPETE_ORACLE_GTE_STRICT=1`,
-which is off while the residual classes below are open. Knobs:
+A mismatch fails the gate unless the golden's list of tolerated differences
+holds exactly that row (`psx-oracle.md`). Knobs:
 `OPENPETE_GTE_HASH_OUT=PATH` writes openpete's rows in the sidecar
 format (`python3 -m tools.psxtrace_format gte A [B]` summarises one file
 or compares two); `OPENPETE_GTE_HASH_POKE=REC:REG:XOR` corrupts one

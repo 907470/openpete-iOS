@@ -31,6 +31,9 @@ add_library(openpete_core STATIC
     diag/ident_audit.c
     diag/tile_census.c
     diag/openpete_frame_time_log.c
+    diag/psxtrace_events.c
+    diag/psxtrace_loads.c
+    diag/psxtrace_memory.c
     diag/psxtrace_ratchet.c
     diag/psxtrace_schedule.c
     diag/psxtrace_verify.c
@@ -248,6 +251,9 @@ add_library(openpete_core STATIC
     mods/mod_mat_link.c
     mods/mod_shader.c
     mods/mod_shader_stamp.c
+    mods/mod_object.c
+    mods/mod_deps.c
+    mods/mod_twin.c
     mods/mod_link_prefetch.c
     mods/mod_material_resolve.c
     ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c
@@ -294,6 +300,7 @@ add_library(openpete_core STATIC
     # Native Vulkan renderer. Host-side display consumer built on core/rhi;
     # never writes PSX RAM.
     renderer/native_render.c
+    renderer/scene_bound.c
     renderer/render_res.c
     renderer/launcher_title_pass.c
     renderer/launcher_shape_pass.c

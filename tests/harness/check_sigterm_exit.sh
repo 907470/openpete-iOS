@@ -38,6 +38,8 @@ set -u
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
+# shellcheck source=scripts/lib/mono_clock.sh
+source scripts/lib/mono_clock.sh
 
 GAME=spyro-1
 for a in "$@"; do
@@ -61,11 +63,6 @@ STALL_LINE='OPENPETE_TEARDOWN_STALL_MS: stalling teardown'
 fail=0
 RUN_PID=""
 
-# now: wall seconds with fractions.
-now() { date +%s.%N; }
-# since T0: seconds elapsed since T0, two decimals.
-since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.2f", b - a }'; }
-
 # launch LOG ENV... -- ARGS...: start one headless run in the background;
 # RUN_PID is its PID (env execs the binary).
 launch() {
@@ -73,11 +70,13 @@ launch() {
     local -a envs=()
     while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
     [[ "${1:-}" == "--" ]] && shift
+    op_mem_claim "$(cj_leg_mib "$PG_GAME" original "${envs[*]} $*")" "a game" || exit $?
     env OPENPETE_VIBRATION=0 "${envs[@]}" "$PG_BIN" --headless --no-config \
         --disc "$PG_DISC" --disc-cache 0 "${PG_RUN_ARGS[@]}" --renderer vk \
         --mute 1 --no-card --vibration 0 --frame-limit 1000000 "$@" \
         >"$log" 2>&1 </dev/null &
     RUN_PID=$!
+    op_mem_release
 }
 
 # wait_line LOG PATTERN SECS: status 0 once LOG holds PATTERN, 1 when the
@@ -126,7 +125,7 @@ log="$OUT/leg-a.log"; RC=""
 launch "$log" OPENPETE_FAST_BOOT_HOLD=1 --
 if wait_line "$log" "$HOLD_LINE" 60; then
     sleep 1
-    t0="$(now)"; kill -TERM "$RUN_PID"; wait_exit 5; s="$(since "$t0")"
+    t0="$(op_mono_now)"; kill -TERM "$RUN_PID"; wait_exit 5; s="$(op_mono_since "$t0")"
     why=""
     grep -qF 'fast-boot ended' "$log" && why="fast boot ended despite the hold"
     [[ -z "$why" && "$RC" != 0 ]] && why="rc $RC, want 0 within 5 s"
@@ -141,7 +140,7 @@ log="$OUT/leg-b.log"; RC=""
 launch "$log" --
 if wait_line "$log" 'fast-boot ended' 60; then
     sleep 1
-    t0="$(now)"; kill -TERM "$RUN_PID"; wait_exit 5; s="$(since "$t0")"
+    t0="$(op_mono_now)"; kill -TERM "$RUN_PID"; wait_exit 5; s="$(op_mono_since "$t0")"
     why=""
     [[ "$RC" != 0 ]] && why="rc $RC, want 0 within 5 s"
     [[ -z "$why" ]] && ! grep -q 'openpete-exit: reason=user-quit' "$log" && why="no user-quit exit line"
@@ -156,7 +155,7 @@ launch "$log" OPENPETE_TEARDOWN_STALL_MS=60000 --
 if wait_line "$log" 'fast-boot ended' 60; then
     kill -TERM "$RUN_PID"
     if wait_line "$log" "$STALL_LINE" 10; then
-        t0="$(now)"; kill -TERM "$RUN_PID"; wait_exit 5; s="$(since "$t0")"
+        t0="$(op_mono_now)"; kill -TERM "$RUN_PID"; wait_exit 5; s="$(op_mono_since "$t0")"
         why=""
         [[ "$RC" != 130 ]] && why="rc $RC, want 130 within 5 s"
         verdict c "$s" "$why"
@@ -171,7 +170,7 @@ fi
 log="$OUT/leg-d.log"; RC=""
 launch "$log" OPENPETE_TEARDOWN_STALL_MS=60000 --
 if wait_line "$log" 'fast-boot ended' 60; then
-    t0="$(now)"; kill -TERM "$RUN_PID"; wait_exit 35; s="$(since "$t0")"
+    t0="$(op_mono_now)"; kill -TERM "$RUN_PID"; wait_exit 35; s="$(op_mono_since "$t0")"
     why=""
     grep -qF "$STALL_LINE" "$log" || why="no teardown stall line"
     [[ -z "$why" && "$RC" != 1 ]] && why="rc $RC, want 1 within 35 s"
@@ -184,9 +183,9 @@ fi
 
 # --- e: --max-runtime-seconds while fast boot holds ---------------------
 log="$OUT/leg-e.log"; RC=""
-t0="$(now)"
+t0="$(op_mono_now)"
 launch "$log" OPENPETE_FAST_BOOT_HOLD=1 -- --max-runtime-seconds 6
-wait_exit 11; s="$(since "$t0")"
+wait_exit 11; s="$(op_mono_since "$t0")"
 why=""
 grep -qF "$HOLD_LINE" "$log" || why="no hold engagement line"
 [[ -z "$why" ]] && grep -qF 'fast-boot ended' "$log" && why="fast boot ended despite the hold"

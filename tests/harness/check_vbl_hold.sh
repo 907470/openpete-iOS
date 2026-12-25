@@ -7,7 +7,7 @@
 # the window and one dry (the same four deliveries counted and taken). Pass:
 # the dry leg passes the oracle against the stock golden; the hold leg's
 # oracle run diverges in no region and fails only on the anchor record after
-# the flush, as the one VBL event the row's ratchet list does not hold
+# the flush, as the one VBL row the golden's list does not hold
 # (hard fail ratchet-vbl, or vbl-delta, at the first vbl-delta mismatch) and
 # no GTE or burst ratchet failure, with openpete ahead of the reference by exactly D VBLs (the
 # held VBLs the schedule does not place); the hold leg holds 4, flushes once, leaves D = 3 after the flush; each
@@ -70,7 +70,7 @@ if want hold-on; then
             tests/harness/check_psx_oracle.sh --game spyro-2 >"$ROOT/hold-on-$leg.oracle" 2>&1
         orc=$?
         [[ $orc -eq 64 ]] && { echo "[vbl-hold] hold-on: $leg oracle SKIP ($ROOT/hold-on-$leg.oracle)" >&2; exit 64; }
-        [[ -s "$ROOT/hold-on-$leg.log" ]] || { echo "[vbl-hold] hold-on: no $leg log" >&2; exit 64; }
+        [[ -s "$ROOT/hold-on-$leg.log" ]] || { echo "[vbl-hold] hold-on: FAIL, no $leg log (oracle exit $orc)" >&2; exit 2; }
         orc_of[$leg]=$orc
     done
     h="$ROOT/hold-on-hold.log" d="$ROOT/hold-on-dry.log"
@@ -99,8 +99,8 @@ if want hold-on; then
     hard=$(grep -c 'psxtrace:   hard fail:' "$h")
     hard_why=$(field "$h" 's/.*psxtrace:   hard fail: \([a-z-]*\) at frame=.*/\1/p')
     hard_rec=$(field "$h" 's/.*psxtrace:   hard fail: [a-z-]* at frame=\([0-9]*\) .*/\1/p')
-    vbl_new=$(grep -c 'psxtrace: vbl event: record [0-9]* .* NOT IN RATCHET' "$h")
-    other_new=$(grep -cE 'psxtrace: ratchet-(gte|burst): record' "$h")
+    vbl_new=$(grep -c 'psxtrace: vbl row: .* NOT LISTED' "$h")
+    other_new=$(grep -cE 'psxtrace: (gte|burst) row: .* NOT LISTED' "$h")
     vd_rec=$(field "$h" 's/.*first vbl-delta mismatch: record \([0-9]*\) .*/\1/p')
     vd_ref=$(field "$h" 's/.*first vbl-delta mismatch: record [0-9]* reference \([0-9]*\) openpete [0-9]*.*/\1/p')
     vd_op=$(field "$h" 's/.*first vbl-delta mismatch: record [0-9]* reference [0-9]* openpete \([0-9]*\).*/\1/p')

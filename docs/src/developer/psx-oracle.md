@@ -7,29 +7,105 @@ gameplay-state hashes tick for tick. This document covers both halves - the
 capture side (the reference emulator with the psxtrace recorders) and the verify side
 (`tests/harness/check_psx_oracle.sh`).
 
-## The reference build
+## The references
 
-The reference emulator runs Sony's SCPH1001 BIOS headless. It is not part of
-this repository, and no golden can be captured from this revision of
-openpete. The sections below that describe a capture need a build of it
-which:
+A golden comes from one emulator, its reference. A recipe names it
+(`REFERENCE`), and `tests/harness/references.tsv` lists the names:
 
-1. Makes the EGL context available on every Linux build, which a
-   surfaceless headless build needs.
-2. Adds the psxtrace capture module to its test binary plus its CLI
-   flags - `-psxtrace PATH`, `-psxtrace-anchor-pc HEX`
-   (default `0x8001ED5C`, Spyro 1 GamestateDraw), `-psxtrace-anchor-hit N`
-   (default 1), `-psxtrace-frames N` (0 = bound by `-frames`), and
-   `-dump-ram-at-anchor PATH` (2 MB main-RAM dump on the first armed
-   hit) - the region table file, the recorders described below, the pad
-   script, movie playback, card import and export, `-card1 none`, the
-   motor log, and an `OPENPETE_SPU_DUMP` final-mix WAV dump.
-3. Makes NTSC lines alternate 3413 and 3412 GPU ticks and PAL lines 3405
-   (Known artefacts).
+| name | goldens | capture |
+| --- | --- | --- |
+| `ares` | recipes under `games/<game>/reference-ares/` | built and run by this checkout |
+| `earlier` | every recipe without a `REFERENCE` line | none: the emulator is not part of this repository; its goldens stay usable, and a missing one is not replaced |
 
-`tests/harness/reference-head.txt` names the commit of the build that
-captured the existing goldens. The build stamps that commit into the binary,
-so every trace header carries it.
+Each game has one recipe on `ares`, its attract demo as a clock row. The rows
+of Spyro 2 and 3 compare every record, those inside a load too, and beside the
+regions the level's memory (`--memory`, below). Spyro 1's row lets a load's
+regions differ inside a load window and does not compare that memory.
+
+What these rows do not compare: VRAM, SPU RAM, the scratchpad and the CPU's
+registers; the drawing buffers and the stack; the kernel's and the libraries'
+RAM outside the regions; and a value that is wrong between two anchors and
+right again at the next. Between two anchors the GTE row compares the commands,
+and 11 intervals of Spyro 2's demo and 12 of Spyro 3's have none (Spyro 1's:
+0), so there it compares only that openpete makes none either.
+
+### ares
+
+`scripts/setup_reference.sh` fetches ares at the commit in
+`tools/reference/ares/COMMIT`, applies `tools/reference/ares/ares.patch` and
+builds its PlayStation core with a headless host inside the developer image
+(`scripts/container.sh reference`). ares is under the ISC licence
+(`tools/reference/ares/LICENSE`); nothing of it is part of openpete.
+
+| file under `tools/reference/` | what it does |
+| --- | --- |
+| `recorder.hpp` | writes the golden and its sidecars from hooks; names no emulator |
+| `ares/host.cpp` | boots the console, connects the hooks, parses a recipe's `CAPTURE_ARGS` |
+| `ares/ares.patch` | adds the hooks and the changes below |
+| `reference_id.sh` | prints the reference id |
+| `golden_manifest.py` | writes and verifies `<golden>.json` |
+
+The patch changes what the emulator computes in six places:
+
+- The DualShock starts in analog mode, as openpete's pad does. ares starts
+  it in digital mode.
+- A stick at rest reads `80h`; ares's rounding gives `7Fh`.
+- Power-on RAM is zero. ares fills it with noise. With noise, 3 of the
+  20,000 tick lengths of Spyro 1's demo change, and openpete passes on that
+  recording too.
+- RTPS and RTPT multiply the quotient by IR1 in integers for screen X, as
+  they do for screen Y. ares passes that product through a 32-bit float,
+  whose 24-bit mantissa drops low bits of a product above 2^24, and screen X
+  is then one pixel off on some inputs. `core/psx/gte.c` computes the same
+  integer product, so this reference cannot find an error in that choice. It
+  rests on psx-spx and on two other emulators, which return the integer
+  result on all 33 inputs that tell the two apart, not on a console.
+- The devices are synchronised every 4 CPU cycles, not 4096. Tick lengths
+  depend on the interval; at 16, 4 and 1 they are equal over Spyro 1's demo,
+  a few dozen records in load timing and sound ends are not, and openpete
+  passes on each. The patch's header gives the figures.
+- A voice's key-on is serviced on every other sample and its head starts at
+  source sample 3, one output before the envelope, as measured on consoles.
+  openpete's SPU follows the same measurements, so this reference cannot find
+  an error in them; `spual_keyon_test` and `tools/spu_keyon_fit.py` check
+  openpete against the measurements themselves.
+
+The first three set the console up as openpete's is; no console measurement
+stands behind them.
+
+The console boots fast (the BIOS shell is skipped), with a pad in port 1,
+nothing in port 2 and no memory card.
+
+openpete takes its VBLANKs from the golden, so a pass says nothing about how
+long the reference's ticks are. 30 of the 20,000 ticks of Spyro 1's demo take
+3 VBLANKs. That count rests on ares's cost of a texture cache refill, 13
+cycles fitted to one console log: at 4 cycles it is 14.
+
+The reference id is a hash over the commit, the patch, the host, the
+recorder, the build script and the developer image's recipe. A change to
+any of them, a package added to the image included, obliges a recapture of
+every golden of this reference (15 to 20 minutes for 20,000 records). The build
+compiles it into the program, which writes it into every file of a golden.
+The gate computes it again from the checkout and refuses a golden or a
+sidecar with another id. `<golden>.json` holds what the id does not cover:
+the anchor, the capture's options, the machine's configuration and the
+SHA-256 of every file, the BIOS, the disc's data and, for `--vblpos`, the two
+address lists of `tools/psxtrace_selfentry.py`. The gate refuses a golden
+that differs from it.
+
+`tools/reference/build.sh` refuses a checkout that is not exactly the pinned
+commit with the patch, before the first compile and after the last. The
+recorder refuses a capture in which an event it was armed for never happened:
+a VSync, CdRead or srand call, a GTE command, a VBLANK interrupt, or any
+single `--spuq` or `--spureg` address; and a `--spureg` instruction that
+accesses another register than its kind names.
+
+### earlier
+
+The sections below that describe `-psxtrace-*` options, movie playback, card
+import and export, pad scripts and `--spuq` argument lists describe the
+capture module of the earlier reference. `tests/harness/reference-head.txt`
+names the commit that captured its goldens.
 
 openpete text states a behaviour of the reference as a measurement with its
 instrument. `scripts/fences/provenance_census.py` refuses a staged line
@@ -121,6 +197,35 @@ which no reader uses. `-psxtrace-watch-word HEX` rows
 (`psxtrace-watch 2`) end with the clock, so a store's place among the
 other recorded events of its record is readable.
 
+On `ares` the same sidecars are asked for with `--pad-cmds`, `--cdsync-pc`,
+`--cd-irq` (`--cd-read-pc-min` adds the register reads) and `--sio0-word`, in
+the same formats. `--event-table` writes `<trace>.evcb`: every word of the
+kernel's event table at the game's first instruction. An entry no event uses
+holds what the BIOS boot left there, which differs between references and
+between games (values such as a saved status register or a ROM address), and
+the region `kernel_evcb_e044` hashes it. Under `--psxtrace-verify` openpete
+takes the reference's words of the entries both tables mark free
+(`core/diag/psxtrace_events.c`) and logs how many; a word that differs in an
+entry in use refuses the golden, so the sidecar also checks
+`core/psx/psx_bios_kernel_seed.c` against this reference. In the first 300
+records of Spyro 2 and 3 only the kernel's own code loads from the table, and
+none of the words taken.
+
+`--memory LOW:HIGH` (at most twelve of them) writes `<trace>.mem`: per record one
+64-bit FNV-1a hash over the 32-bit words of the pieces of RAM named, taken with
+the region hashes at the anchor. The recipes of Spyro 2 and 3 name RAM that no
+region of the manifest holds: the level's data and what the game keeps beside
+it, without the drawing buffers and the stack. openpete hashes the same pieces
+(`core/diag/psxtrace_memory.c`); a record that differs is a divergence like a
+region's, printed as `memory`; the gate requires every record of a run, a
+short one too, to be compared and equal. The `schedule: memory:` line counts the
+records compared. The hash does not say where a difference lies:
+`OPENPETE_PSXTRACE_RAM_DUMP` writes openpete's RAM at a record. Spyro 1's
+recipe names no piece, so its row does not compare this RAM. The ends of the
+pieces fit the levels of the attract demo; each recipe gives the reason for
+them. `tests/harness/test_level_memory.py` (ctest `psx_oracle_level_memory`)
+spoils one hash and one byte of every piece and requires both rows to go red.
+
 ### Exact tick, VBLANK positions and libspu calls
 
 Every tick column (`.vsync` `entry_tick` and `ret_tick`, `.loads`
@@ -182,7 +287,14 @@ their own way. The trailer
 self_entry_skipped= shadow_dropped= records= read_resolved=` (rows with
 an `rt`) accounts for every VBLANK
 after arming (`vbl_irqs = rows + in_wait`, and equals the VBLANK span of
-the capture); the capture refuses `vbl_irqs=0`. The recorder runs on the
+the capture); the capture refuses `vbl_irqs=0`. On `ares` the `entry` and
+`insns` columns are not computed (`-` and `0`), the trailer has no
+`shadow_dropped=`, and a last column `t_tick` holds the clock at the entry of
+`t` the row names. With that column openpete also prints how many of the
+rows it delivered late, at a wait or an anchor, had a target the reference
+entered before it (`clock: late rows whose target the reference had entered
+before the wait: N of M`): such a row is one openpete should have reached. The
+number is one of the replay's. The recorder runs on the
 interpreter through two hooks the series adds to the CPU core: one called
 before each instruction and one called when an exception is raised, with
 CAUSE and EPC.
@@ -206,10 +318,12 @@ rest as `voiceattr_skipped`. Columns: `idx rec vbl kind pc ra tick`, then
 per kind `on voices` (setkey), `voice` (keystatus), `buf` (allkeys), or
 `voice mask pitch note sample_note a_mode s_mode r_mode ar dr sr rr sl
 adsr1 adsr2` (voiceattr; a field outside the mask is whatever the
-caller's struct held). Rows are written from boot: a call before the
+caller's struct held; `ares` writes `voice mask` alone, the two openpete
+matches a call by). Rows are written from boot: a call before the
 anchor's first hit carries `rec` 0, as a `.loads` row does, so a voice the
 game keys on before the first record is charged to the reference's clock.
-The capture refuses a run with zero rows.
+The capture refuses a run with zero rows, on `ares` zero rows at any one
+address.
 
 KIND `spuwrite` (SpuWrite, a main-RAM to SPU-RAM transfer) adds `src size
 n` and then `n` voice heads `v:start:cur:counter`, one per voice whose
@@ -307,7 +421,7 @@ script refuses a run whose consumption summary is missing or failed.
 capture) when `.vsync`, `.loads` or `.srand` does not load beside it,
 naming the golden and each missing sidecar; unscheduled, the replay
 diverges at the first load. `OPENPETE_PSXTRACE_UNSCHEDULED=1` verifies
-such a golden unscheduled on purpose. `check_psx_oracle.sh` exits 64 when
+such a golden unscheduled on purpose. `check_psx_oracle.sh` fails when
 any sidecar its recipe's capture flags record is absent, and
 `check_dist_first_boot.sh` exits 64 when one of the three is absent.
 
@@ -327,7 +441,7 @@ behind on those records.
 ### Clock replay
 
 `OPENPETE_PSXTRACE_CLOCK_REPLAY=1` (set by the gate under
-`OPENPETE_ORACLE_CLOCK=1` with `OPENPETE_ORACLE_GTE_STRICT=1`, refused from
+`OPENPETE_ORACLE_CLOCK=1`, refused from
 the caller's environment) replays the two clock positions the shipped
 engine does not model, from `.vblpos`, `.spuq` and `.spureg`:
 
@@ -371,8 +485,9 @@ or no register access charged as VACUOUS (exit 3).
 `scripts/check_psx_oracle_all.sh` runs a `clock` row beside each game's
 `stock` row and one for every `oracle-*-clock.conf` and
 `oracle-cutscene-*.conf` recipe; the stock row's GTE events, VBL events and gameplay bursts
-(see [Event ratchet](#event-ratchet)) measure the in-tick timing the
-shipped engine leaves unreplayed, and the clock row holds each at zero. Under
+([Tolerated differences](#tolerated-differences)) measure the in-tick timing the
+shipped engine leaves unreplayed. The clock row has none of them against
+`ares`, and against `earlier` the ones its list explains. Under
 `OPENPETE_SCHED_LOG` each delivery (`vblpos`, `vblpos-late`) and each
 libspu match (`spuq`, `spuq-unmatched`) and register access (`spureg`) is
 logged.
@@ -412,26 +527,24 @@ as 0 until the game has changed its read view (observed at instruction
 boundaries, BIOS-ROM instructions excluded), so reset residue never
 reaches the hash; each row carries that written bitmap and a hash of the
 unwritten registers. Columns: `rec ops hash written residue vbl`; the
-trailer `# rows= ops= rom_ops= records=`. The capture refuses a run that
+trailer `# rows= ops= rom_ops= records=` (`ares` writes no `rom_ops=`). The capture refuses a run that
 hashed zero instructions.
 
 The gate exports `OPENPETE_GTE_HASH=1` whenever the golden has the
 sidecar; openpete then folds every `gte_execute` call by the same rule
 and the verifier compares row k when it consumes record k+1, skipping an
 interval a load window or a re-alignment cut. The summary line
-`gte: records= mismatches= events= carries= ops_hashed= ref_ops= skipped=
+`gte: records= mismatches= ops_hashed= ref_ops= skipped=
 mism_ops= mism_hash= mism_written= first_mismatch=` follows the schedule
 summary; the gate exits 3 (VACUOUS) when it is missing or `ops_hashed` is
-0. A mismatching record is one GTE event, logged as `gte event: record N`,
-except a carry: the recorder folds every written register's read view
-after each instruction, so an interval that ran a different instruction
-count leaves different LZCS/LZCR words behind and the next interval's
-first instructions fold them. A hash-only mismatch (equal instruction
-counts and written masks) directly after an op-count mismatch is that
-event's carry, logged as `gte carry: record N` and not counted again. An
-event the row's ratchet table does not list fails the run (`hard fail:
-ratchet-gte`); `OPENPETE_ORACLE_GTE_STRICT=1` fails any mismatching
-record.
+0. Each mismatching record is logged as a `gte row:` with both sides' count,
+hash and written mask, and fails the run (`hard fail: ratchet-gte`) unless
+the golden's list holds exactly that row ([Tolerated
+differences](#tolerated-differences)). The recorder folds every written
+register's read view after each instruction, so an interval that ran a
+different instruction count leaves different LZCS/LZCR words behind, and the
+next interval, with equal counts and masks, has another hash: two rows of one
+cause.
 openpete knobs: `OPENPETE_GTE_HASH_OUT=PATH` writes openpete's own rows
 in the sidecar's format (two runs compare with `python3 -m
 tools.psxtrace_format gte A B`); `OPENPETE_GTE_HASH_POKE=REC:REG:XOR`
@@ -446,21 +559,15 @@ instructions of that record to `<out>.gtedump`, and
 view); `python3 -m tools.psxtrace_format gtedump-diff REF OP` prints the
 first differing instruction register by register.
 
-### Build provenance
-
-A golden is reproducible only from the head recorded in
-`tests/harness/reference-head.txt`.
-`scripts/capture_reference_trace.sh` refuses when the binary's build stamp
-differs from the reference checkout's HEAD, when that HEAD is not the
-recorded head, or when the reference worktree is dirty (the stamp cannot
-see dirtiness: `git describe --dirty` finds no tag in the checkout). The
-gate refuses a golden whose build hash differs from the recorded head
-unless `OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason>` names why.
-
 ## Setup
 
-`scripts/setup_reference.sh` and `scripts/capture_reference_trace.sh`
-refuse: the reference build is not part of this repository.
+```sh
+scripts/setup_reference.sh        # fetch, patch and build ares
+```
+
+It needs podman or docker, and network access for the fetch and the first
+build of the developer image. The BIOS is the SCPH-1001 image at
+`.tools/pcsx-redux/scph1001.bin`, or the file `OPENPETE_BIOS` names.
 
 ## Capturing a golden
 
@@ -474,10 +581,16 @@ record count, disc, manifest, anchor, the recorder options, and the
 openpete flags the gate run adds):
 
 ```sh
-scripts/capture_reference_trace.sh --game spyro-1
-scripts/capture_reference_trace.sh --game spyro-2
-scripts/capture_reference_trace.sh --game spyro-3
+scripts/capture_golden.sh --game spyro-1 --recipe games/spyro-1/reference-ares/oracle.conf
+tests/harness/check_psx_oracle.sh --recipe games/spyro-1/reference-ares/oracle.conf
 ```
+
+`capture_golden.sh` writes into a scratch directory and moves the golden into
+place when it is complete. It never replaces one: delete the golden and its
+sidecars to capture it again. A cue may name its track by the name it was
+dumped under; the reference then gets a link of that name to the `.bin` beside
+the cue. The rest of this section describes the
+recipes of the `earlier` reference.
 
 Options on the command line override the recipe's; `--recipe PATH` (with
 `--game`) sources another recipe of the game in place of `oracle.conf`.
@@ -550,7 +663,7 @@ final-mix dump, over 1247 records (14 past the start of the load that
 follows the cutscene). The stock run diverges at record 215 in
 `main_bss_80068328`, after the load into the cutscene takes 272 VBLANKs
 inside work; the clock row
-(`OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1`) matches every
+(`OPENPETE_ORACLE_CLOCK=1`) matches every
 region over every record. Four regions hold one value over the 1247
 records, each with its reason in the recipe's `CONSTANT_REGION_REASON`
 (see [Checking the gate is not vacuous](#checking-the-gate-is-not-vacuous)),
@@ -565,18 +678,20 @@ capture's last record. Every store the cutscene run makes into the four
 writes the bytes already there. The table runs the recipe as the
 `cutscene-intro-clock` row only; its stock row is OUT (`STOCK_ROW_OUT`):
 the record-215 divergence is a hard failure in a strict region, which no
-[ratchet](#event-ratchet) list expresses:
+list of [tolerated differences](#tolerated-differences) expresses:
 
 ```sh
 scripts/capture_reference_trace.sh --game spyro-2 --recipe games/spyro-2/oracle-cutscene-intro.conf
-OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1 \
+OPENPETE_ORACLE_CLOCK=1 \
   tests/harness/check_psx_oracle.sh --game spyro-2 --recipe games/spyro-2/oracle-cutscene-intro.conf
 ```
 
 ### Live controller input
 
 `tests/harness/check_livepad.sh --game G` compares the two emulators'
-live input paths. The input is a committed timed stream,
+live input paths. It plays the stream on the reference, knows the flags of
+`earlier` alone, and exits 64 with that reason until `ares` has a recipe for
+it. The input is a committed timed stream,
 `tests/livepad/G.stream` (`tools/livepad.py gen G`): one
 `<t> <control> <value>` event per line, t on openpete's VBL clock with a
 fractional part, the control an SDL gamepad axis or button name. It holds
@@ -623,7 +738,8 @@ control, which diverges. The
 rows are `ctest -L livepad` (labelled `slow`); each skips (64) on a build
 without `--stick-response` or a reference binary without `-bk2-phys`.
 `OPENPETE_REFERENCE_DIR` points the harness and `scripts/capture_reference_trace.sh`
-at another reference checkout.
+at the checkout that has the earlier reference's test binary; no script
+here builds it, and the rows skip without it.
 
 The console response is specified by a measurement,
 `tests/unit/data/stick-response/console.runs`: for every SDL axis
@@ -669,8 +785,8 @@ renderer drawing into a real window under llvmpipe (`VK_ICD_FILENAMES`
 set to the lvp ICD), the eager present thread active. Headless never
 starts the present thread, native extraction's live path or eager
 production, so a write that path could make into a hashed row is
-reachable only here. The run paces to the display, so the row carries
-`OPENPETE_FRAME_LIMIT=6000` (about 3000 records, the first level load
+reachable only here. The run paces to the display, so the row runs
+with `--truncate 6000` (about 3000 records, the first level load
 included, ~95 s); it fails as VACUOUS unless the log carries
 `present-thread: started` and a nonzero `scene(s) presented`, and SKIPs
 without a display or the lvp ICD. Its controls: `OPENPETE_EAGER=0` trips
@@ -702,18 +818,20 @@ recipe (`card-load-clock`); `oracle-cutscene-*.conf` a stock row and a
 clock row (`cutscene-intro`, `cutscene-intro-clock`);
 `oracle-card-with-save.conf` the stock row `card+save`; any other
 `oracle-*.conf` one stock row named by the recipe (`card-load`,
-`card-save`, `card-format`). A recipe setting `STOCK_ROW_OUT` to a reason
+`card-save`, `card-format`); `reference-NAME/oracle.conf` one clock row
+`NAME`, on the golden of that reference (`ares`). A recipe setting `STOCK_ROW_OUT` to a reason
 has its stock row printed `OUT` with that reason and not run. The flags
 after `--` reach the stock rows only. Exit 0 when every row ran and
-passed, 2 when any row fails, is VACUOUS or errors, 64 when none does and
-at least one row is SKIP (a golden, sidecar, fixture, binary or disc
-missing), with each SKIP row and its reason repeated on stderr; OUT rows
-do not count. The rows, with each row's openpete run time on a
+passed, 2 when any row fails, is VACUOUS, short or errors, or its golden,
+binary or disc is absent (under `OPENPETE_ORACLE_REQUIRE=0` an absence skips
+the row and the exit is 64, with the reasons repeated on stderr); OUT rows
+do not count. Below the table the script names the checks on the same goldens
+that it does not run, the soak sessions among them, with their commands. The rows, with each row's openpete run time on a
 linux-release build:
 
 | Game | Rows | Records | Seconds per row |
 |---|---|---|---|
-| Spyro 1 | stock, clock | 20000 | 165 |
+| Spyro 1 | stock, clock, ares | 20000 | 165 |
 | Spyro 2 | stock, clock, card, card+save | 20000 | 195 |
 | Spyro 2 | cutscene-intro-clock | 1247 | 11 |
 | Spyro 2 | card-load, card-save | 320, 420 | 3, 5 |
@@ -733,10 +851,7 @@ and a half minutes.
 The golden must hold `OPENPETE_ORACLE_RECORDS` records (default 20000)
 and a PASS requires the run to have consumed every one; a capture cut
 short by `-frames` is self-consistent (the module patches the header to
-the records written) and is refused. `OPENPETE_PSXTRACE_HEAL_WINDOW` and
-`OPENPETE_PSXTRACE_VBL_POLICY` in the caller's environment are refused
-unless `OPENPETE_ORACLE_ALLOW_KNOBS=<reason>` is set, since either changes
-the verdict.
+the records written) and is refused.
 
 The script runs openpete `--headless --no-config
 --mute 1 --psxtrace-verify <trace> --frame-limit <N>`. `--no-config` keeps
@@ -768,14 +883,93 @@ to the windowed oracle row.
 A flag that takes a value needs the `--` separator, otherwise its value is
 read as the trace path.
 
-### Exit codes
+### The verdict
 
-| Code | Meaning |
-| --- | --- |
-| 0 | every non-tolerated region matched on every record |
-| 2 | divergence - `OPENPETE_EXIT_DIVERGENCE` (`core/include/openpete.h:22`) |
-| 64 | trace, binary, or disc missing; ctest `SKIP_RETURN_CODE` |
-| other | build or runtime error |
+The script prepares and launches; `tools/oracle_verdict.py` decides. The
+script writes what the row owes to an expectation file (`expect`: the
+record count, a short run's limit, the engagement each mode and forwarded
+flag owes) and hands it with the run's log to `judge`, whose exit code is
+the script's. Each owed check returns findings and the worst one is the
+verdict, so no check lifts another's result. An expectation that is
+missing, cut or holds an unknown field, a log without the verifier's end
+line (`verifier end: clean`), and a check that does not run are each a FAIL;
+the verdict line states how many checks ran and how many were owed. A line
+that a check reads must be in the log once. The errors and warnings of the run
+are printed before the verdict, each kind once with its count; they decide
+nothing.
+
+What the row owes and what openpete did are compared both ways: a part that
+is owed and never engaged is VACUOUS, one that engaged and is not owed is a
+FAIL. `tests/harness/oracle_rows.tsv` writes down, for each kind of row,
+exactly the checks it owes and what openpete is given for it, arguments and
+variables, and a test walks each kind through the gate with a program that
+writes down what it was given.
+
+A run's evidence is its own: its log, its expectation and its verdict lie in a
+directory made for it, and the paths a caller names (`OPENPETE_ORACLE_LOG`,
+`OPENPETE_ORACLE_RESULT`, `OPENPETE_ORACLE_CARD_OUT`) receive copies after the
+verdict; one that names a file the row reads is refused. The result names the
+program, the recompiled module it attached and the disc by digest, and the
+module must be the one beside the program.
+
+A golden is checked before openpete starts. One of `ares` is held to its
+manifest; one of `earlier`, which no script can capture again, to its line in
+`baselines/oracle/earlier-goldens.sha256`, a digest over all of its files, the card it
+boots with, its movie and the movie's flags; for a soak session, over its whole
+folder, the recipe among them (`tools/oracle_goldens.py`).
+A golden is accepted once: `tools/reference/sidecar_check.py` refuses a
+manifest or a pin over a trace or a sidecar that is empty, cut, doubled or out
+of order, has a tick of 0 or none, a row not of its kind's columns, a gap in
+its numbers, or other rows than its last line counts.
+
+| Code | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | PASS | every record compared, every owed check ran, nothing found |
+| 2 | FAIL | a difference, a fault, a run that ended early, or an input that is there and is wrong: a golden or sidecar of another capture, another BIOS or disc, a missing sidecar, a refused knob |
+| 3 | VACUOUS | something the row owes never engaged |
+| 4 | TRUNCATED | a run asked to be short found nothing in the records it reached |
+| 5 | ALTERED | a run under a declared escape found nothing |
+| 64 | SKIP | the golden, the reference build, the binary, the disc or the display is absent; ctest `SKIP_RETURN_CODE` |
+
+ctest counts a skipped row with the passes. `OPENPETE_ORACLE_REQUIRE=1`
+turns an absence into a FAIL; `scripts/check_psx_oracle_all.sh` sets it.
+`OPENPETE_ORACLE_RESULT=PATH` writes the verdict, its findings and the
+checks that ran as JSON.
+
+`--truncate VBLS` asks for a short run: `--truncate 8000` is a roughly
+20-second smoke run of about 4000 ticks, which reaches no level load. Its
+best verdict is TRUNCATED, so it never stands for a full row. It must consume
+exactly the records the golden's VBLANK stamps give for the limit: the golden
+counts from power-on, openpete from its own start, and the two counts differ by
+one number over the whole golden, the recipe's `VBL_OFFSET`. A caller for
+which a short run is the point goes through `scripts/lib/oracle_call.sh
+VBLS ...`, which passes on exit 4 alone: the windowed rows and the mod
+checks.
+
+`scripts/lib/oracle_inputs.sh` holds what a row may be given. A variable that
+changes what is compared, when the reference's timing applies or which code
+runs (`OPENPETE_PSXTRACE_*`, `OPENPETE_GTE_*`, `OPENPETE_CONFIG`,
+`OPENPETE_LOAD_DELAY`, `OPENPETE_SCHED_BOOT_OWN`, `OPENPETE_RUN_RECOMP`) is
+refused; `OPENPETE_ORACLE_ALLOW_KNOBS=REASON` admits it for a trial or a
+negative control, and such a run is at best ALTERED. One that changes the log
+is refused always, as is a forwarded flag that names another trace, disc, game,
+module, configuration, end, seed or log level. Every other flag and variable a
+caller adds is named after `with:` in the verdict line and in the result file.
+
+A package's own run (`scripts/check_dist_first_boot.sh`) is judged by
+`scripts/lib/oracle_plain.sh`: the same program, golden check and refusals. It
+has no GTE row and is held to no list, which its verdict line says.
+
+A caller decides on the exit code or the result file, never on words in
+the output. `tests/harness/test_oracle_callers.py` names every script that
+starts the gate with the codes it takes for green, and fails for one that
+is not named; it and `test_oracle_verdict.py` walk the faults of
+`oracle_fake.py` through the gate without a game.
+`tests/harness/oracle_mutants.py` weakens the gate in one place at a time and
+requires those tests to notice: every check switched off, every part of the
+expectation forgotten, and a list of weakenings by hand. Run it for a change
+to the gate, the verdict program or a caller (ctest `oracle_mutants`, label
+`oracle-mutants`; about an hour on two cores, no game).
 
 The ctest name is `psx_oracle_match`, labels `slow;oracle`, timeout 600 s
 (`CMakeLists.txt`). On divergence openpete names the first divergent
@@ -786,12 +980,8 @@ distinguishable from a flickering one.
 ### Environment knobs
 
 - `OPENPETE_BIN`, `OPENPETE_DISC` - binary and disc overrides.
-- `OPENPETE_FRAME_LIMIT` - passed as `--frame-limit`; default 200000. This
-  is a safety belt only, since `psxtrace-eof` ends the run first: the
-  20k-record demo reaches EOF at about 37000 openpete frames (VBLs, roughly
-  two per tick). Setting `OPENPETE_FRAME_LIMIT=8000` cuts the run to a
-  roughly 20-second smoke pass covering about 4000 ticks, which reaches no
-  level load and therefore clears nothing.
+- `OPENPETE_FRAME_LIMIT` - refused; a short run is asked for with
+  `--truncate VBLS`.
 - `PSXTRACE_KEEP_GOING=1` - passes `--psxtrace-keep-going`, comparing every
   record instead of stopping at the first divergence. Used to census which
   regions diverge and for how long.
@@ -802,10 +992,9 @@ distinguishable from a flickering one.
   hashes are taken. A run under it must fail at that frame in the region
   holding the address; a PASS means the gate is not looking at that byte.
   For example `OPENPETE_PSXTRACE_POKE=0x8007582C:7:2000` with
-  `OPENPETE_FRAME_LIMIT=8000` fails at tick 2000 in `g_SpyroLifeCount`.
+  `--truncate 8000` fails at tick 2000 in `g_SpyroLifeCount`.
 - `OPENPETE_ORACLE_LOG` - keep the run's full console log at this path
-  (default: a temp file the script deletes). The script reads the exit-time
-  `music: summary:` line from it.
+  (default: a temp file the script deletes). The verdict is read from it.
 - `OPENPETE_PSXTRACE_VBL_POLICY=exact|log` - how a per-record VBL-delta
   mismatch is judged (default `log`). Every record carries the reference's
   VBLANK count at the hit (header flag bit 4, in `pad2`); openpete stamps
@@ -820,15 +1009,6 @@ distinguishable from a flickering one.
   alone). `tools/psxtrace_loads.py vbl TRACE PATH` prints both histograms
   and the first mismatching record.
 
-### Sidecar artifacts
-
-If `<trace>.seed.ram`, `<trace>.seed.cpu`, or `<trace>.bk2` exist beside
-the trace, the script passes them as `--seed-ram`, `--seed-cpu`, and
-`--bk2`, aligning openpete's start state and controller input to the
-oracle's. Those artifacts come from the PCSX-Redux capture path
-(`scripts/capture_psx_oracle.sh`, a two-stage Lua capture). The shipped
-reference golden has none: it is captured from power-on and openpete
-replays the same boot.
 
 ### CD read recorder
 
@@ -973,11 +1153,10 @@ replacement table hashes every byte the previous one hashed. A residual
 inside a row becomes a `mask_offsets` entry with its owner in
 `mask_reason`, never a dropped row.
 
-Every tolerated row (`cd_load_transient`, `gameplay_neutral` or
-`host_precision`) carries `diverge_baseline = N`, the records it diverged
-on over the golden it was measured against; a run that reaches the
-trace's end with a higher count fails (`hard fail: ratchet`). The
-generator refuses the field on a strict row. `host_precision` marks a
+A row flagged `cd_load_transient`, `gameplay_neutral` or `host_precision`
+does not stop the verifier when it diverges, a load row as long as it heals.
+The verdict then holds every record of it to the golden's list
+([Tolerated differences](#tolerated-differences)). `host_precision` marks a
 row holding the state of a host device model coarser than hardware (the
 SPU envelope at whole-VBL granularity: Spyro 2 `spu_voice_table`, Spyro 3
 `g_ActiveSounds`); it is tolerated like `gameplay_neutral` and is a named
@@ -987,61 +1166,172 @@ tolerance classes apart: `CD-load transients absorbed=` is the
 bursts=` the bursts on neutral and host-precision rows. The summary names
 the first divergence in a row that is neither (`first_non_neutral_div=`)
 and, on a FAIL, the row and reason (`non-transient`, `unhealed`,
-`unhealed-eof`, `ratchet`, `ratchet-gte`, `ratchet-vbl`, `ratchet-burst`,
-`ratchet-stale`). The verdict line also carries `gameplay bursts=N
+`unhealed-eof`, `ratchet-gte`, `ratchet-vbl`, `ratchet-burst`,
+`ratchet-stale`). The end line also carries `gameplay bursts=N
 [REGION=n ...]`.
 
-## Event ratchet
+### Load windows
 
-Three event classes are tolerated on a stock row only by name, in
-`games/<game>/manifest/oracle_ratchet.toml`, one table per golden (its
-file name without `.bin`, e.g. `[psxtrace-demo-20k]`,
-`[psxtrace-demo-20k-card]`):
+A recipe with `REFERENCE_CLOCK=1` runs as the clock row. With
+`LOAD_WINDOWS=1` beside it the row is held to load
+windows
+(`OPENPETE_PSXTRACE_LOAD_WINDOWS=1`, `core/diag/psxtrace_loads.c`). Each
+CdRead in the golden's `.loads` opens a window at the record it was issued
+in. The read ends at its recorded completion or, where the sidecar has none
+(Spyro 1), after the time its sectors take at the read's speed (150 a second
+at double speed). The window lasts `OPENPETE_LOAD_SLACK_VBL` (32) longer.
 
-| List | Entry | Event |
-|---|---|---|
-| `gte` | record | a GTE hash row mismatch, its carry folded (see [GTE hash row](#gte-hash-row)) |
-| `vbl` | record | the record where the VBL deficit against the reference leaves 0 (`vbl event: record N`); the record that closes it is the same event |
-| `gameplay_bursts` | `"REGION@RECORD"` | a `cd_load_transient` burst opening outside a load span |
+- Outside every window, a region that differs fails the run
+  (`outside-load-window`), whatever its class.
+- Inside one, each region keeps its class's rule: only a
+  `cd_load_transient`, `gameplay_neutral` or `host_precision` region may
+  differ, and a load region for at most the heal window.
 
-The gate passes the file and the table to the verifier
-(`OPENPETE_PSXTRACE_RATCHET`, `OPENPETE_PSXTRACE_RATCHET_KEY`,
-`core/diag/psxtrace_ratchet.c`), which fails the run at the first event
-the table does not list, naming the class and record. The clock row, a
-game without the file and a golden without a table run with every list
-empty. The summary line is `ratchet: key= armed= gte events= vbl
-events= gameplay bursts=; new= stale=`. A listed entry a complete run did
-not produce is stale (`ratchet: stale ... entry`): the row improved and
-the table is due a tighten. A stale entry fails the run only under
-`OPENPETE_PSXTRACE_RATCHET_STRICT=1`.
+The windows of Spyro 1's demo cover 3,056 of its 20,000 records. Inside one,
+a load region that is wrong and equal again by the window's end passes: the
+rule shows that a load ends in the right state, not that its course is the
+reference's. The list of the golden catches such a change: it holds the
+digest of every record at which the region differs.
 
-Tightening a table after a fix, from a complete run's log:
+`tests/harness/test_load_windows.py` (ctest `psx_oracle_load_windows`) flips
+one bit of the golden in a neutral and in a load region outside every window,
+and in a strict region inside one, and requires the gate to fail at each.
 
-```sh
-OPENPETE_ORACLE_LOG=/tmp/s1.log tests/harness/check_psx_oracle.sh --game spyro-1
-python3 tools/oracle_ratchet.py show /tmp/s1.log       # events, new and stale entries
-python3 tools/oracle_ratchet.py tighten /tmp/s1.log    # drop the stale entries
+The log prints each window as it closes, with the number of records that
+differed and whether every region was equal at the next one, and at the end
+the largest use of the slack. The per-region counts of differing records are
+printed as on every row; nothing is judged on them.
+
+```
+load window: records 1557..1916, 339 differed, at record 1917 every region is equal
 ```
 
-`tighten` refuses a log with an event the table does not list.
-`tighten --accept REASON LOG` writes every event the log holds, new ones
-included, with REASON as a comment above the table; measuring a new row
-takes a `PSXTRACE_KEEP_GOING=1` run, which logs every event past the
-first unlisted one. The tables' counts at their measurement:
+The rule needs no stored count, so a golden with longer loads needs no
+raised one.
 
-| Game | Row | `gte` (records) | `vbl` (mismatches) | `gameplay_bursts` |
-|---|---|---|---|---|
-| Spyro 1 | stock | 25 (25) | 14 (28) | 37 |
-| Spyro 2 | stock, card, card+save | 47 (51; 4 carries) | 0 | 0 |
-| Spyro 3 | stock | 1 (2; 1 carry) | 0 | 0 |
+## The replay's numbers
 
-Spyro 3 card, card+save, and both card-load rows hold every list at 0.
-Negative controls: `OPENPETE_GTE_HASH_POKE=5000:30:1` on Spyro 1 fails
-with `ratchet-gte: record 5000`;
-`OPENPETE_PSXTRACE_POKE=0x800756CC:0x07:2200` (`g_DeltaTime` in demo
-gameplay) fails with `ratchet-burst: record 2200 region g_DeltaTime`.
-ctest `psxtrace_ratchet_test` covers the list lookups, the stale count
-and the carry, VBL-event and span rules on synthetic records.
+A replayed run is deterministic: which sidecars it loaded, and how many waits,
+queries, reads, seeds, VBLANK positions, libspu calls, register accesses,
+controller commands and GTE commands it met, answered or left over depend on
+the golden, the game and openpete's timing, not on the renderer, the window or
+the build. `games/<game>/manifest/replay.txt` holds every number of those
+lines, one block for each golden and timing:
+
+```
+[psxtrace-demo-20k clock]
+loaded schedule waited VSync rows and queries = 29409 763691 175 23
+ended loop quanta delivered no row due = 0 0 0 0 0 0
+```
+
+A line is named by its first words. `loaded` lines come before the first
+record, `ended` lines after the last. A row says exactly the lines of its
+block; one that is missing, twice there, new or with another number fails it,
+and so does a golden without a block. A run cut short says the same `loaded`
+lines, and each `ended` line once with numbers of its own; a run given a limit
+that reaches the golden's end anyway is held to all of them. A line that a
+renderer change moves (scenes fed, sectors baked) does not belong in the file.
+
+Where the replay hands the game an answer of the reference, openpete's own is
+counted, so that a wrong one is not hidden by the right one that replaced it:
+
+- `srand arguments replaced`: the calls of `srand` whose argument was not the
+  reference's seed, and a digest of both values of each. The game seeds from
+  root counter 2, which openpete answers with one value; a call that passes a
+  constant is not among them.
+- `CdSync polls answered otherwise by openpete`: the polls openpete would
+  have answered otherwise, of those answered from the reference, and a digest
+  of which they were and what it would have said. openpete's reads complete at
+  once, so it says "complete" where the reference's drive was still busy.
+
+```sh
+python3 tools/oracle_replay.py show /tmp/s2.log games/spyro-2/manifest/replay.txt "psxtrace-demo-20k stock"
+python3 tools/oracle_replay.py write /tmp/s2.log games/spyro-2/manifest/replay.txt "psxtrace-demo-20k stock"
+```
+
+`write` prints what changes and stores the block of a full run. A change of
+openpete that moves a number is explained in the change that stores it, as a
+tolerated difference is.
+
+## Tolerated differences
+
+A golden with known differences has one list per row of the gate, in
+`games/<game>/manifest/tolerated/`: `<golden>.toml` for the stock row,
+`<golden>-clock.toml` for its clock row, `<reference>-<golden>.toml` for a
+golden of a reference this checkout builds, `soak/<level>-s<seed>.toml` for a
+soak session. A row without a list tolerates nothing, a region its manifest
+declares neutral or transient included.
+
+A list holds every record that differs, with the values of both sides:
+
+| Table | Row | What it is |
+|---|---|---|
+| `[gte]` | `REC ops/hash/written ops/hash/written` | a GTE interval, the reference's side first (see [GTE hash row](#gte-hash-row)) |
+| `[vbl]` | `REC reference openpete` | the VBLs since the last record |
+| `[bursts]` | `REGION FIRST LAST digest` | a `cd_load_transient` burst that opens outside a load span |
+| `[regions]` | `REGION COUNT FIRST LAST digest` | every tolerated region that differs, load transients included |
+| `[counts]` | `accesses_not_made N`, `calls_not_made N` | on a clock row, the SPU register accesses the reference made and openpete did not, and its libspu calls that openpete did not make with the same record, call site and arguments; without a row 0 |
+
+A digest folds openpete's hash of the region at each differing record. Rows
+stand under the name of their cause, and `[causes]` explains each name.
+`[measured]` names the golden by its digest, its record count, and the build
+by the ids of its code. Where a cause was found by changing one thing at a
+time, its sentence names the combinations, so that a reader can run them:
+"either one alone", "only both together".
+
+The verifier (`OPENPETE_PSXTRACE_RATCHET`, `core/diag/psxtrace_ratchet.c`)
+stops a run at the first row the list does not hold.
+`tools/oracle_verdict.py` compares the whole run with the list, in both
+directions: a row more, a row less, another value at a listed record, a
+cause without its sentence and another golden all fail. A run cut short owes
+the rows it reached. A soak recording that ends inside a disc read differs from
+that record on, and every run stops there: such a run owes the rows before the
+record and its unmade calls, and its list is written with `rewrite --cut RECORD`.
+What it did not reach any more, register accesses among it, is held by the
+numbers of its replay. The gate finds the list by the golden's name;
+`--tolerated FILE` names another, `--tolerated strict` none.
+
+A list is written by one command from a complete run's log, never by hand:
+
+```sh
+PSXTRACE_KEEP_GOING=1 OPENPETE_ORACLE_LOG=/tmp/s2.log tests/harness/check_psx_oracle.sh --game spyro-2
+F=games/spyro-2/manifest/tolerated/psxtrace-demo-20k.toml
+python3 tools/oracle_tolerated.py show /tmp/s2.log $F       # what differs
+python3 tools/oracle_tolerated.py rewrite /tmp/s2.log $F    # print it and write the file
+```
+
+A row whose place was listed keeps its cause. A new one goes under
+`unnamed`, which the gate refuses, unless `--assign REGEX=NAME` gives it a
+cause; `--cause NAME=TEXT` gives a cause its sentence.
+
+A cause that was looked for and not found is `unknown`, with a sentence that
+says what is known. Such rows pass and are counted in the verdict line.
+`baselines/oracle/unknown-causes.tsv` holds each list to its number of them; a
+higher one takes `--more-unknown`. A row of load windows needs a list, since
+the verifier lets every tolerated region differ freely inside them.
+
+A change of openpete that is meant to alter what a listed record computes
+changes that row's openpete side and fails the gate. Rewrite the list in the
+same change, and check in its diff that the same records differ, that the
+reference's side is unchanged, and that each changed row is explained by the
+change; a new record, or a change of a row the change cannot reach, is a
+defect until it is explained.
+
+A listed difference is explained, not removed by moving openpete towards the
+recording: two references that both keep the consoles' order of events place
+them in different VBLANKs. Of the 25 records at which Spyro 1's stock row
+differs from the golden of `earlier`, `ares` has that golden's GTE hash at 12
+and another at 13, and the two differ from each other at 4,777 of 19,999. With
+the timing of `ares` replayed, openpete computes every GTE command of its
+golden: 0 of 19,999 records differ. A difference on a stock row is a defect of
+a calculation only if it stays when the reference's timing is replayed.
+
+Controls: `OPENPETE_GTE_HASH_POKE=5000:30:1` on Spyro 1 fails with
+`ratchet-gte: record 5000`; `OPENPETE_PSXTRACE_POKE=0x800756CC:0x07:2200`
+(`g_DeltaTime` in demo gameplay) fails with `ratchet-burst: record 2200
+region g_DeltaTime` (both under `OPENPETE_ORACLE_ALLOW_KNOBS`). ctest
+`psxtrace_ratchet_test` covers the verifier's side,
+`oracle_verdict_selftest` the comparison.
 
 Each manifest carries a `[derivation]` table (the `--named`, `--overlay`
 and `min_row` arguments its direct rows were derived with);

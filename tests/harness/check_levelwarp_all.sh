@@ -107,7 +107,7 @@ run() {
     mkdir -p "$d"
     root="$(op_sandbox_run_root)" || { echo 1 >"$d/rc"; return; }
     op_sandbox_xdg "$root" || { echo 1 >"$d/rc"; return; }
-    env "OPENPETE_SANDBOX=$root" "OPENPETE_CARD_DIR=$root/cards" "${OP_SANDBOX_XDG_ENV[@]}" \
+    op_mem_run env "OPENPETE_SANDBOX=$root" "OPENPETE_CARD_DIR=$root/cards" "${OP_SANDBOX_XDG_ENV[@]}" \
         OPENPETE_LEVELWARP_TEST="${TRIGGER[$game]}:$target" \
         OPENPETE_STATE_WATCH="${WATCH[$game]}" \
         timeout -k 10 900 "$bin" --headless --no-config --disc "$disc" \

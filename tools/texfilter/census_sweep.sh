@@ -45,7 +45,7 @@ for t in "$@"; do
     esac
     start=$(date +%s)
     OPENPETE_SANDBOX="$(op_sandbox_run_root)" OPENPETE_TEXCENSUS_DIR="$d" OPENPETE_HEADLESS_NATIVE=1 \
-        timeout -k 10 600 "$PG_BIN" --headless --no-config --disc "$PG_DISC" "${PG_RUN_ARGS[@]}" \
+        op_mem_run timeout -k 10 600 "$PG_BIN" --headless --no-config --disc "$PG_DISC" "${PG_RUN_ARGS[@]}" \
         --vibration 0 --mute 1 --no-card --input-lock --renderer vk "${boot[@]}" --frame-limit "$lim" \
         >"$d/log.txt" 2>&1
     rc=$?

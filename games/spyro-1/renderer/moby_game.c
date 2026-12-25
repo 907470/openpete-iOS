@@ -494,6 +494,9 @@ const moby_game_t spyro1_moby_game = {
     .player_pos      = G_SPYRO,
     .spec_light      = D_SPEC_LIGHT,
     .metal_tiledef   = D_METAL_TILEDEF,
+    /* The map is 128 texels round and 128 high; its first 64 columns stand
+     * again after the last, for the faces the seam unwrap moves past it. */
+    .env_map         = { 0, 0, 191, 127 },
 
     .props_off         = offsetof(Moby, m_Props),
     .renderer_off      = offsetof(Moby, m_Renderer),   /* low 6 bits = the LOD band */

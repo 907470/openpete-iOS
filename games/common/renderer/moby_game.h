@@ -491,6 +491,10 @@ typedef struct moby_game {
      * (0 = 4096). */
     uint32_t cam_heading;
     uint16_t cam_heading_period;
+    /* The reflection map's first and last texel on its page, u0, v0, u1, v1:
+     * the rectangle the texel filter keeps the taps of a face with
+     * environment-map UVs in (OPENPETE_CB_MOBY_ENV). */
+    uint8_t env_map[4];
     /* The simple models' base-colour tables, flat and metal. */
     uint32_t shade_coltab, metal_coltab;
 } moby_game_t;

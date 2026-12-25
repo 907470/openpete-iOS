@@ -140,6 +140,10 @@ typedef struct knob_desc {
     /* Registry-owned current value for rows without a live getter. */
     double stored_num;
 
+    /* The row's value in the parsed options, stored in stored_num by
+     * knob_registry_init. NULL = the init decides the row by its id. */
+    double (*opt_num)(const struct openpete_options *opts);
+
     /* The declared default in the vocabulary a user types: the CLI's for a
      * row with a flag, the overlay's value word ("on", "off") for a flagless
      * typed row, the variable's value for an env row (shown by the overlay as

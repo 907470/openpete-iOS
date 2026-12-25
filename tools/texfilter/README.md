@@ -75,11 +75,13 @@ Scoring and analysis:
 | `seam.py` | seam energy of a filtered capture against nearest (and the untextured mask); `selftest` | PNG pairs | seam-energy metric |
 | `score2.py` | seam-energy table per game and pin set (`--vars`, default `1t,3,3i,4i,4ib`), engagement and in-level filters, pairwise win counts | `seam2.sh` captures | `seam2-<game>-<pin>.tsv` (`results/seam2/`) |
 | `cutcount.py` | blended and opaque terrain pixels by nearest-texel class (cut out, STP half, opaque) and the coverage edges between classes; `--control` counts marker collisions on stock captures | `OPENPETE_TERRAIN_TEXCENSUS=4` captures | stdout |
+| `cover_identity.py` | blended coverage of value `3i` against the bilinear mean of what a nearest fragment of each tap leaves, computed per pixel from the coverage census, the picture behind and the texture memory: pixels over the tolerance by class (coverage in (0, 1), 1, no solid tap, transparent nearest texel, a neighbour's tap), every pixel left out by reason; `--expect-fail` for the control (`3ic` has to miss wherever the host's predictions of the two forms are apart); `--claim avg,add,sub` the blend classes to prove; refuses fewer than `--min-partial` partial pixels | captures of one present under `OPENPETE_TERRAIN_TEXCENSUS=9:0` to `9:15`, `10` and `11`, the picture, a `vram-*.bin` | stdout, exit 1 on a miss, 2 on zero pixels, 3 on a claimed class without a partial pixel |
+| `cover_diff.py` | pixels that differ between two terrain pictures of one present, under blended layers and elsewhere, with the blended textured pixels engaged by class; `--expect-diff` for a control | two captures, censuses `10` and `9:0` of the present | stdout, exit 1 on a difference, 3 on zero engaged pixels |
 | `clut_dups.py` | CLUTs in use whose entries share a colour word (all and used entries, group sizes); adjacent texel pairs where the index differs and the word is equal (distinct and face-weighted); fog-ladder merges on rows 1 to 15; late-VRAM changes; 16-bit direct faces; `--selftest`; refuses zero CLUTs, zero pairs or a bad index read | census dumps | counts per game for terrain and models |
 | `pixdiff.py` | exact RGB difference of two capture tags; `--engaged` refuses an identical pair | `pose_cap.sh` captures | stdout |
 | `nbrseam.py` | border steps at on-screen terrain borders by class (in-face quadrant borders whose art continues in VRAM or not, diagonal quadrants, two faces of one record, other faces, two faces both reading across, interior control) and the neighbour engagement census (reads by class, scrolled pixels); background dropped against the nearest capture; `selftest` | `OPENPETE_TERRAIN_TEXCENSUS=5` capture, filtered and nearest captures | stdout, `--json` |
 | `tap_census.py` | tally of the census code per pixel: carrier flags, contributing taps, taps moved by the bound, taps outside the art, fallbacks, partner-bound bit; `--oob` the out-of-block detail | `OPENPETE_TERRAIN_TEXCENSUS=1` and `=3` captures | stdout |
-| `keydiff.py` | pipeline keys of three `pipe_keys.sh` runs (pre-change nearest, post-change nearest, post-change `3i`) compared by stage pair and declared constants | `pipe_keys.sh` outputs | stdout, exit 1 on an unexpected key |
+| `keydiff.py` | pipeline keys of three `pipe_keys.sh` runs (pre-change nearest, post-change nearest, post-change `3i`) compared by stage pair and declared constants | `pipe_keys.sh` outputs | stdout, exit 1 on an unexpected or lost key and when no key declares the filter constant |
 | `diffcount.py` | pixels where captures differ from a reference capture; `--engaged` refuses an identical capture | captures | stdout |
 | `sheet.py` | crop grid of filters with a diff panel; refuses an identical diff pair | captures | PNG |
 | `cost_table.py` | cost table from the legs' GPU p50 (median of three repetitions), per-arm means; `--modes` splits a pose whose GPU time alternates between two states | cost legs | `results/cost/` |
@@ -88,6 +90,12 @@ Scoring and analysis:
 | `handcheck.py` | hand decode of terrain tiledef entries by the game's emit arithmetic against the census decode | census `terrain-*.json` | `results/census/out-<game>-handcheck.txt` |
 | `terrain_census.py` | terrain records, spans, orientation, scroll, face and quadrant border classes | census `terrain-*.json`, `scroll-*.json` | `results/census/out-<game>-terrain.txt` |
 | `model_census.py` | moby mesh-edge UV continuity, overlapping UV boxes, flat axes | census `models-*.json` | `results/census/out-<game>-models.txt` |
+| `model_census.py --holes DIR GAME` | textured faces whose drawn texels hold a transparent one, by class, opaque and blended apart; the port's own count of the same face's UV box compared on every face; the rejected model-table entries by reason (`--holes-selftest` plants a hole) | census `models-*.json`, `vram-*.bin` | stdout, exit 1 on a mismatch or an empty class |
+| `scene_bound.py` | the texel bound and edge mask of filtered scene faces against the model's own face data: foreign taps kept, own taps lost, continuous edges whose bit is clear, per class, for the given mask and rule, the four side bits of an engine dump, and the candidate and control forms (`--selftest` synthetic models) | a scene bound dump (`dump`), or census dumps (`models`) | stdout, exit 1 when a class fails or cannot be judged |
+| `scene_taps.py` | taps outside the art of the faces a rectangle bounds (reflections, sprites, flame, tracers, drop shadows), kept by the bound word and, the control, without it | `OPENPETE_TF_DUMP` directories | stdout, exit 1 on a foreign tap, a triangle without a rectangle or a silent control |
+| `scene_identity.py` | the filtered pixels of blended scene faces against the bilinear mean of what a nearest fragment of each tap leaves, computed per pixel from the drawn triangles, their bound words and the texture memory; needs the present under `3s`, `3sb` (blended faces left out) and `3su` (nearest coverage), and judges the controls `3su` and `3sf` under `--control` | an `OPENPETE_TF_DUMP` file, `vram-*.bin`, captures of one present | stdout, exit 1 on a pixel over the tolerance, 3 on a control that has nothing to miss |
+| `holecount.py` | visible pixels of opaque scene faces whose four taps hold solid and transparent texels, by class, as a share of the textured scene pixels, and the pixels a verdict at one half adds and drops; `--control`, `--stock` | `OPENPETE_SCENE_HOLECENSUS` captures | stdout, exit 1 without a marked model pixel |
+| `hole_kinds.py` | transparent holes in opaque model faces by width (one texel, a line, wider), and the area, gaps and breaks each keeps under the nearest verdict, one half coverage and the cut that keeps a lone texel's area (`--picture` draws models, `--selftest` planted holes) | census `models-*.json`, `vram-*.bin` | stdout, PNG, exit 1 without a hole |
 | `texel_census.py` | texel-space border steps s30, s31, sh and interior per class, texel-31 outliers, scrolled-tile art extent, decode calibration | census `terrain-*.json`, `vram-*.bin`, `vramlate-*.bin`, `calib-*.bin`, `scroll-*.json` | `results/texel/` |
 | `border_ramp.py` | ramps of the integer and half-integer shared-border rules per class (`--eq`: equal two-texel window) | as `texel_census.py` | `results/border_ramp/s1.txt`, `s3.txt`, `s1eq.txt` |
 | `border_sense.py` | border side and tangential sense shares per class | census `terrain-*.json` | `results/border_ramp/sense-s<n>.txt` |
@@ -127,10 +135,24 @@ and an unset variable writes nothing):
   constant 10, the colour stages only. Names (`core/rhi/rhi.h`
   `RHI_TEX_FILTER_*`): `0` nearest; `3` bilinear, half-integer centres,
   taps clamped to the face's drawn texels; `3i` the same clamped to the
-  tile's art (a scrolled tile's V wraps over its ring); `4i` integer
+  tile's art (a scrolled tile's V wraps over its ring), blended terrain at
+  filtered coverage (`terrain_cover.glsl`); `3ic` is `3i` with nearest
+  coverage on blended terrain too, the coverage's control; `4i` integer
   centres, unbounded; `4ib` integer centres clamped to the art; `1t`
-  half-integer centres, unbounded. Any other value selects nearest with a
-  warning. Set by `capture.sh`, `win_shot.sh`, `cost.sh` and through
+  half-integer centres, unbounded. The names from `3s` draw terrain as `3i`
+  and filter the scene's faces as well: `3s` bounded to the triangle's texels
+  or the rectangle of its art, `3sf` unbounded, `3sc`, `3sd` and `3sr`
+  controls of the bound, `3su` the control of the coverage of blended faces,
+  `3sb` those faces left out, `3sp` a census.
+  Every form reads each texel by itself. Cost figures labelled `3st` are of
+  today's `3s`; figures labelled `3s` next to a `3st` are of a form that read
+  the four palette indices in one gather, drew the same picture and is gone.
+  Any other value is ignored with a warning. `--texture-filter
+  nearest|bilinear` is the player's setting and selects `0` or `3s`. A run
+  starts with, in this order: the flag typed on the command line or in a movie's `.args` sidecar, this variable,
+  `texture_filter` in the config file or its `[saved]` block, nearest. A
+  live change (menu, overlay, `OPENPETE_LIVE_SWITCH` row `texture-filter`)
+  replaces whatever the run started with. Set by `capture.sh`, `win_shot.sh`, `cost.sh` and through
   `CAP_ENV` by `pose_cap.sh`.
 - `OPENPETE_TEXFILTER_NBR` (`core/renderer/native_terrain_cache.c`
   `tc_nbr_env`, `games/common/renderer/terrain.c` `tnbr_publish`): the
@@ -146,11 +168,12 @@ and an unset variable writes nothing):
 - `OPENPETE_TEXFILTER_NBR_CENSUS=1|2` (`games/common/renderer/terrain.c`
   `tnbr_census`): `1` logs a `[tcnbr] publish` line per neighbour-table
   publish (records, sectors, faces, faces with a word, slots, load,
-  longest probe, dropped faces, bytes, face pass, its ns, and on a whole
-  build the ns of its decode, pairing, verdicts and placement, and of the
-  publish) and a `[tcnbr] counts` line every 512 terrain builds, both with
-  the ticks so far (`openpete_loop_anchor_ticks`), the builds that reached
-  the table, their total ns, the sub-tick and unseen builds refused,
+  longest probe, dropped faces, bytes, face pass, its ns, on a whole build
+  the ns of its decode, pairing, verdicts and placement, the ns of the
+  source blocks and of the publish, and the source groups) and a `[tcnbr]
+  counts` line every 512 terrain builds, both with the ticks so far
+  (`openpete_loop_anchor_ticks`), the builds that reached the table, their
+  total ns, the sub-tick and unseen builds refused,
   publishes, whole builds, bytes published, and `avoided`: builds where the
   face pass or a record's words moved and the table equalled the published
   one. `2` also compares, at every build, the face state with a fresh build
@@ -158,9 +181,11 @@ and an unset variable writes nothing):
   or used records differ; `index_moved` counts the faces of animated sectors
   that moved under a key that did not, `words_anim` the words among those
   that differ because the state keeps the verdicts of the pose it was built
-  at) and the published table with the state
-  (`[tcnbr] pubcheck` where any word differs; `pub_checks` and `pub_bad`
-  count them).
+  at), the published table with the state, and its source blocks, read
+  through each face's slot, with blocks made again from the record words and
+  the face's own record and edges (`[tcnbr] pubcheck` where any word differs
+  or `src_wrong` counts such a block; `pub_checks` and `pub_bad` count
+  them).
 - `OPENPETE_TEXFILTER_NBR_EMPTY=FROM-TO` (`games/common/renderer/terrain.c`
   `tnbr_held_empty`): from `openpete_frame` FROM up to but not including TO
   the header-only table is published, as when the texture tables lie outside
@@ -176,7 +201,9 @@ and an unset variable writes nothing):
   every sector's vertices and faces), `models-<level>-<sig>.json` (moby,
   simple-moby and Spyro faceblocks; `bad_models` counts model-table
   entries the game's animated-model test accepts whose leading
-  animation-count word is outside 1 to 256), `vram-<level>-<sig>.bin`
+  animation-count word is outside 1 to 256, and `bad` lists each as class,
+  pointer and that word; a face's last number is the transparent texels of
+  its UV box by the renderer's decode, -1 where it has none), `vram-<level>-<sig>.bin`
   (1024x512 16-bit VRAM, little-endian), `calib-<level>-<sig>.bin` (per
   record the far and q0 entry decoded by `texrec_blit32`, a 16-byte header
   and 32x32 RGBA each); 600 builds after, `vramlate-<level>-<sig>.bin`;
@@ -194,11 +221,14 @@ and an unset variable writes nothing):
   (`core/renderer/native_render.c` `tf_dump`): at each listed feed key,
   `<dir>/tf-<feed key>.tsv`, one row per textured scene triangle with
   columns `t cat mid mord tpx tpy cx cy bpp blend mask flags sx0 sy0 z0 u0
-  v0 sx1 sy1 z1 u1 v1 sx2 sy2 z2 u2 v2` (`mask` the 3-bit edge continuity
-  mask, `flags` 1 integer UVs, 2 a moby or player face). Independent of
-  `OPENPETE_TEXFILTER`. Read by `calib.py`, `calib_all.py`; `capture.sh`
+  v0 sx1 sy1 z1 u1 v1 sx2 sy2 z2 u2 v2 tag cbits w0 w1 c0 c1 c2` (`mask` the
+  3-bit edge continuity mask, `flags` 1 integer UVs, 2 a moby or player face;
+  in hexadecimal the provenance tag, the class bits, the texel-bound words,
+  0 0 without one, and the vertex colours). The rows do not depend on
+  `OPENPETE_TEXFILTER` but for `w0 w1`, which are 0 unless it covers model
+  faces. Read by `calib.py`, `calib_all.py`; `capture.sh`
   passes both through.
-- `OPENPETE_TERRAIN_TEXCENSUS=1|2|3|4|5|6|7|8` (`core/renderer/native_terrain_cache.c`
+- `OPENPETE_TERRAIN_TEXCENSUS=1` to `11` (`core/renderer/native_terrain_cache.c`
   `tc_texcensus`, `tc_pipe`): the retained terrain's colour pipelines draw
   blending off with `1` the texel-filter carrier and tap census
   (`terrain_shade.glsl` `ter_tex_census`; code in R, G, B with B the check
@@ -213,17 +243,35 @@ and an unset variable writes nothing):
   `7` the neighbour coverage word (`op_nbr_why_word`: why a face has no
   neighbour form, animated-vertex stage, scrolled, slot found, read,
   blended), `8` the word of `5` with fragments that read no neighbour
-  discarded (the last layer drawn that read, under any layers above it). `1` and `3` are read by `tap_census.py`, `4` by `cutcount.py`,
+  discarded (the last layer drawn that read, under any layers above it),
+  `9` or `9:W` the coverage census (`terrain_cover_census.glsl`: word W, 0 to
+  15, of each fragment `3i` draws: the taps' classes, weights, coverage, index
+  and CLUT addresses, the fog and modulation), `10` the blended layers per
+  pixel (each adds 8 to R, one that draws 8 to G; blended faces draw B+F over
+  black), `11` the shipped picture with blended faces discarded; `9` to `11`
+  are drawn under `OPENPETE_TEXFILTER=3i` and read by `cover_identity.py` and `cover_diff.py`. `1` and `3` are read by `tap_census.py`, `4` by `cutcount.py`,
   `5`, `6` and `8` by `nbrseam.py`. Modes `1` to `3` and `5` to `8` draw with
   the census vertex stages
   (`terrain_*_carrier.vert`, which write `vTexBlock` at nearest too; the
   shipped stages write it only under a filter); `4` reads no `vTexBlock`
-  and draws with the shipped stages. A build configured with
+  and `9` to `11` read it under a filter alone, so they draw with the shipped
+  stages. A build configured with
   `OPENPETE_HARNESS_SHADERS=OFF` (the distribution presets) leaves the
-  census stages out and refuses `1` to `3` and `5` to `8` with a log line, as does
-  `OPENPETE_TERRAIN_SECDELTA`.
+  census stages out and refuses `1` to `3` and `5` to `11` with a log line;
+  `OPENPETE_TERRAIN_SECDELTA` refuses `1` to `3` and `5` to `8`.
   Capture with `--render-paths terrain` (`CAP_ARGS` of `pose_cap.sh`) so
   that no other draw carries the check byte.
+- `OPENPETE_SCENE_HOLECENSUS=1|2` (`core/rhi/rhi_vulkan.c`
+  `rhi_scene_holecensus`): the scene pipelines that draw model faces take the
+  census form of their filtered fragment twins
+  (`core/rhi/shaders/psx_scene_census.glsl`), `2` its control. Which taps
+  count is the filter's own answer (`psx_filter_scene.glsl` `op_sf_counts`),
+  so the run needs `OPENPETE_TEXFILTER=3s` and is refused with a log line under
+  a filter that covers no model face. The vertex colour carries the class and
+  the blend flag instead of a colour. Blended faces and draws are left out,
+  and 2D primitives, which no filtered stage draws, carry no code.
+  Read by `holecount.py`. A build with `OPENPETE_HARNESS_SHADERS=OFF` holds
+  no census stage and refuses it with a log line.
 - `OPENPETE_SHOT_SCALE=<n>` (`core/renderer/native_render.c`
   `nr_shot_scale`): capture extent multiplier of a headless capture with no
   reference image (1: 640x448, 2: 1280x896). `capture.sh` (`SCALE`,

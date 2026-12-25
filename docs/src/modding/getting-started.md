@@ -133,12 +133,12 @@ loads only from a prebuilt object ([Publishing](publishing.md#prebuilt-objects))
 
 3. Add `hello` to `mods/enabled.txt` and launch.
 
-The engine hashes the sources, compiles them when the hash changed (a
+The engine hashes the sources and every file they include, compiles them when the hash changed (a
 "COMPILING MODS" stage of the launcher's progress screen), loads the
 object, and runs `openpete_mod_entry`. A compile failure disables the mod and writes the
 error to `mods/hello/.build/<game>/compile.log`; the game still starts.
-Sources that failed are not compiled again until they, the SDK or the
-compiler change, or until `--compile-mods` runs. A
+Sources that failed are not compiled again until they, a file they include, the
+SDK or the compiler change, or until `--compile-mods` runs. A
 non-zero return from the entry point disables the mod.
 
 `api = N` is the minimum engine API version the mod needs. The loader

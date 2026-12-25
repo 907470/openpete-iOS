@@ -14,11 +14,17 @@
  *      texels (the 32-texel block's 0 to 30 per axis; a scrolled tile's
  *      drawn V rows).
  *   2  bilinear, half-integer centres, taps bounded to the tile's art (the
- *      block's 0 to 31 per axis; a scrolled tile's V ring, wrapped).
+ *      block's 0 to 31 per axis; a scrolled tile's V ring, wrapped). The
+ *      terrain colour stages draw it by a form of their own that reads each
+ *      texel once (terrain_shade.glsl ter_one_shade), with this body's
+ *      colour, and with filtered coverage on blended faces
+ *      (terrain_cover.glsl); this file's body serves their censuses.
  *   3  bilinear, integer centres, taps unbounded.
  *   4  bilinear, integer centres, taps bounded to the tile's art (value 3's
  *      reference: the two differ only where an integer tap leaves the art).
  *   5  bilinear, half-integer centres, taps unbounded (the bound's control).
+ *   6  value 2 with nearest coverage on blended faces too (the coverage's
+ *      control).
  *
  * The contract. A filter body is a function vec4 f(vec2 p, vec2 grad) that
  * returns straight colour (rgb) and coverage (a). p is the sample position in
@@ -120,6 +126,7 @@ const int OP_TEX_FILTER_BILINEAR_HALF_ART = 2;
 const int OP_TEX_FILTER_BILINEAR_INT = 3;
 const int OP_TEX_FILTER_BILINEAR_INT_ART = 4;
 const int OP_TEX_FILTER_BILINEAR_HALF_FREE = 5;
+const int OP_TEX_FILTER_BILINEAR_HALF_ART_CUT = 6;
 
 /* The contract's limits: op_tap calls per fragment, and the reach in texels
  * from the texel under p (an op_tap beyond it returns an excluded tap). */
@@ -285,7 +292,7 @@ vec4 op_filter_bilinear(vec2 p, vec2 grad)
  * (the contract above). */
 vec4 op_filter(vec2 p, vec2 grad)
 {
-    if (OP_TEX_FILTER >= OP_TEX_FILTER_BILINEAR_HALF_DRAWN && OP_TEX_FILTER <= OP_TEX_FILTER_BILINEAR_HALF_FREE)
+    if (OP_TEX_FILTER >= OP_TEX_FILTER_BILINEAR_HALF_DRAWN && OP_TEX_FILTER <= OP_TEX_FILTER_BILINEAR_HALF_ART_CUT)
         return op_filter_bilinear(p, grad);
     return vec4(0.0);
 }
@@ -302,7 +309,8 @@ bool op_tex_filter_int()
 int op_tex_filter_bound()
 {
     if (OP_TEX_FILTER == OP_TEX_FILTER_BILINEAR_HALF_DRAWN) return OP_TAP_BOUND_DRAWN;
-    if (OP_TEX_FILTER == OP_TEX_FILTER_BILINEAR_HALF_ART || OP_TEX_FILTER == OP_TEX_FILTER_BILINEAR_INT_ART)
+    if (OP_TEX_FILTER == OP_TEX_FILTER_BILINEAR_HALF_ART || OP_TEX_FILTER == OP_TEX_FILTER_BILINEAR_HALF_ART_CUT
+        || OP_TEX_FILTER == OP_TEX_FILTER_BILINEAR_INT_ART)
         return OP_TAP_BOUND_ART;
     return OP_TAP_BOUND_NONE;
 }

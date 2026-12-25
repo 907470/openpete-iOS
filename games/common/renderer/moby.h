@@ -10,6 +10,7 @@
 #define OPENPETE_COMMON_RENDERER_MOBY_H
 
 #include <stdint.h>
+#include "openpete_scene_bound.h"  /* openpete_bound_half: a triangle's texel bound */
 #include "renderer/moby_game.h"   /* moby_wface_t: the shared face record */
 #include "renderer/moby_rank.h"   /* paint-key records and vertices */
 #include "renderer/native_gte.h"  /* ngte_euler_sc: the composed rotation's sin/cos */
@@ -288,11 +289,32 @@ void moby_replay_world_offset(uint32_t moby, double out[3]);
  * @param off The field's byte offset inside the captured record.
  * @param out Receives the offset; zeroed when 0 is returned.
  * @return 0 when there is no usable prev/curr pair (as for
- *         moby_record_world_offset), when off lies past the captured blob, or
- *         when either state reads 0, which every such field uses as its
- *         absent value and which would otherwise sweep the object toward an
- *         origin it never held; 1 otherwise. */
+ *         moby_record_world_offset), when the sub-tick view holds the moby at
+ *         its previous tick (the caller's own read is that tick's), when off
+ *         lies past the captured blob, or when either state reads 0, which
+ *         every such field uses as its absent value and which would otherwise
+ *         sweep the object toward an origin it never held; 1 otherwise. */
 int moby_record_halfword_offset(uint32_t moby, uint32_t off, double* out);
+/** @brief A byte of a moby's current keyframe record at the pose this present shows, at full precision.
+ *
+ * The value of one animation state is the byte blended between the state's
+ * two keyframes with the vertex decode's own pair and weight, so a quantity
+ * the game reads from keyframe A alone moves with the mesh. On a canonical
+ * present the state is the moby's live one. On a sub-tick present it is the
+ * snapshot pair's two states, lerped at the phase the moby's position takes
+ * (moby_record_world_offset), so a teleport, a held cut, a stale pair and a
+ * slot that changed class or allocation show the state the position shows; a
+ * phase before the current stamp takes the previous value rather than
+ * extrapolating past it. A clip switch the shape lerp refuses or holds is
+ * refused or held here too. A moby the sub-tick view holds at its previous
+ * tick is read through the view.
+ * @param cpu The guest CPU state, read only.
+ * @param moby The Moby address.
+ * @param off The byte's offset in the keyframe record.
+ * @param subtick 1 on a sub-tick present, 0 on a canonical one.
+ * @param out Receives the value; unwritten when 0 is returned.
+ * @return 0 for a moby without an animated model or a keyframe its state names, else 1. */
+int moby_keyframe_byte_at_present(struct CPUState* cpu, uint32_t moby, uint32_t off, int subtick, double* out);
 /** @brief The moby's three euler axes at the present's phase, as GTE sin/cos pairs.
  *
  * Each axis is interpolated by the shortest arc between the object's prev and
@@ -714,12 +736,13 @@ void moby_native_stage_add(int which, uint64_t t0);
  * @param fkey The face identity key.
  * @param otk The triangle's bucket word in the record's paint order
  *        (moby_rank.h: the face's moby_otk_face_bucket, MOBY_OTK_Q2 set on the
- *        second triangle of one prim), -1 for none. */
+ *        second triangle of one prim), -1 for none.
+ * @param tb The texel bound of the half the triangle is, or NULL. */
 void moby_simple_tri(moby_simple_emit* se, const int vi[3], const uint32_t rgb[3],
                      const int u[3], const int v[3],
                      int textured, int tpage_x, int tpage_y,
                      int clut_x, int clut_y, int bpp, int blend,
-                     uint32_t fkey, int32_t otk);
+                     uint32_t fkey, int32_t otk, const openpete_bound_half* tb);
 /** @brief A simple-model face's two facing values over the bound record's projection, by the animated walk's rule.
  *
  * NCLIP1 is (v0, v1, v2) and NCLIP2 is (v3, v1, v2), on the float screen
@@ -891,6 +914,14 @@ int    moby_player_sort_pull_on(void);
  * @param td2 The third.
  * @param F Receives the u/v pairs, blend mode, page, depth and CLUT fields. */
 void   moby_tiledef_decode(uint32_t td0, uint32_t td1, uint32_t td2, moby_wface_t* F);
+/** @brief Restate decoded faces as the texel-bound builder reads them (openpete_bound_build).
+ *
+ * A strip face is its first half alone; a face with four indices of its own
+ * has both. A mod-textured face (bpp 32) takes no bound.
+ * @param F The faces.
+ * @param n Their count.
+ * @param out Receives n faces. */
+void   moby_bound_faces(const moby_wface_t* F, int n, openpete_bound_face* out);
 /** @brief Decide from two NCLIP areas which triangles of a face draw, and in which vertex order.
  *
  * A fresh (quad-capable) face tests NCLIP1 on (v0,v1,v2) and NCLIP2 on

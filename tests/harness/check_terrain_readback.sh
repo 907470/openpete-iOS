@@ -187,7 +187,8 @@ for i in "${!SLUGS[@]}"; do
             base="${SLUGS[$i]}__${lod}__${arm}"
             ok=1
             for r in r1 r2; do
-                leg "${base}__$r" "${LEVELS[$i]}" "${POSES[$i]}" "${STARTS[$i]}" "$lod" "$prec" || ok=0
+                win_launch "$OUT/${base}__$r.log" \
+                    leg "${base}__$r" "${LEVELS[$i]}" "${POSES[$i]}" "${STARTS[$i]}" "$lod" "$prec" || ok=0
             done
             if [[ $ok == 0 ]]; then
                 echo "[readback] row=${SLUGS[$i]} lod=$lod arm=$arm NO-CAPTURE"

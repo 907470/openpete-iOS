@@ -16,6 +16,41 @@
 # OPENPETE_CARD_GUARD, OPENPETE_CARD_DIR and OPENPETE_SANDBOX (both translated
 # to their Windows paths), when set in the caller's environment, are forwarded
 # too. Safe on native Linux: WSLENV is simply ignored there.
+#
+# Under local load WSL can also refuse the launch itself: the program never
+# starts, and its output holds WSL's own error alone. win_launch tries such a
+# launch again and has a status of its own when none started:
+#
+#   win_launch LOG CMD [ARG...]     # CMD (often a function) writes LOG
+
+# win_launch_refused LOG: true when LOG, the output of one Windows launch,
+# says that WSL refused it: the accept timeout, and no line but WSL's errors.
+# A program that printed anything had started, whatever WSL reported later.
+win_launch_refused() {
+  awk '/UtilAcceptVsock.*accept4 failed/ { refused = 1; next }
+       /^(<[0-9]+>)?WSL .*ERROR: / { next }
+       /[^[:space:]]/ { started = 1 }
+       END { exit !(refused && !started) }' "$1" 2>/dev/null
+}
+
+# win_launch LOG CMD [ARG...]: runs CMD, which writes the program's output to
+# LOG afresh, and again while WSL refuses the launch: WIN_LAUNCH_TRIES times in
+# all, WIN_LAUNCH_WAIT_S seconds apart, a NOT STARTED line on stderr for each
+# refusal. Returns CMD's status, or WIN_NOT_STARTED when no try started.
+WIN_NOT_STARTED=69
+win_launch() {
+  local log="$1" tries="${WIN_LAUNCH_TRIES:-4}" n=1 rc
+  shift
+  while :; do
+    rc=0
+    "$@" || rc=$?
+    win_launch_refused "$log" || return "$rc"
+    echo "NOT STARTED: WSL refused the launch, try $n of $tries ($log)" >&2
+    [ "$n" -lt "$tries" ] || return "$WIN_NOT_STARTED"
+    n=$((n + 1))
+    sleep "${WIN_LAUNCH_WAIT_S:-10}"
+  done
+}
 
 wslenv_forward() {
   WSLENV_ARGS=()

@@ -161,7 +161,7 @@ run_leg() {  # tag extra-args...
         wslenv_forward OPENPETE_VIBRATION=0 \
                        OPENPETE_TERRAIN_GPU_CENSUS=1 \
                        OPENPETE_TERRAIN_NEARCEN=1
-        timeout "$LEG_TIMEOUT" env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" \
+        op_mem_run timeout "$LEG_TIMEOUT" env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" \
             --disc "$DISC_ARG" --no-config --no-card --mute 1 \
             --vibration 0 --mouse 0 --input-lock --perf-stats off --osd off \
             --renderer vk --window "${WIDTH}x${HEIGHT}" --vsync 0 --render-fps 0 \

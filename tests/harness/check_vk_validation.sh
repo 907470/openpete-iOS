@@ -14,7 +14,7 @@
 # capture request that makes the native renderer draw a real level headless:
 # pipelines the terrain, moby and 2D feeders create only after a level load are
 # built, used and destroyed inside the run, so the shutdown path is measured
-# with them alive. Objects created only by a path neither leg takes (mod
+# with them alive. Objects created only by a path no leg takes (mod
 # pipelines) need their own row.
 #
 #   --leg=boot   (default) the game's first level as a software rasteriser
@@ -24,22 +24,29 @@
 #                pipeline libraries (VK_EXT_graphics_pipeline_library), the
 #                fast and the optimized links, and a level drawn from the
 #                baked meshes.
+#   --leg=filter the cache leg with --texture-filter bilinear: the filtered
+#                specializations of the terrain stages and the _filt twins of
+#                the scene stages, programs no other leg creates.
 #
 # Layer: VK_LAYER_PATH when the caller set it, else the pinned layer
 # scripts/setup_vk_validation.sh installs, else the system's. The verdict line
-# carries its version and which of the three it is. The cache leg needs a
+# carries its version and which of the three it is. The cache and filter legs need a
 # layer that knows VK_EXT_graphics_pipeline_library, read off the extension
 # name in the layer's library: one that predates it reads state pointers a
 # library part legally leaves NULL and faults inside the pipeline create, so
-# with such a layer the leg is a SKIP (64) naming the setup script.
+# with such a layer they are a SKIP (64) naming the setup script.
 #
 # Engagement, all required, else VACUOUS exit 3:
 #   layer=on  the engine printed `validation layer enabled`, so the layer is
 #             loaded into the instance and its messages reach the log. Without
 #             it every run reads zero errors and every build passes.
 #   the screenshot exists, so the native render path ran to a present.
-#   bakes>0   (cache leg) the `tercache: bakes=` exit line, so the cache baked
+#   bakes>0   (cache and filter legs) the `tercache: bakes=` exit line, so the cache baked
 #             sectors for the level rather than leaving terrain to the walk.
+#   filt_terrain>0 and filt_scene>0
+#             (filter leg) the `pipe-create` lines whose fragment stage is a
+#             terrain or a psx_scene stage with a nonzero texel filter
+#             (specialization constant 10).
 # libs= counts the pipeline-library parts created; it is reported, not
 # required, since a driver without the extension creates every pipeline whole.
 # msgs= counts the layer's messages of every severity, warnings included, and
@@ -76,15 +83,16 @@
 # other error, an unknown type outside that list included, still fails.
 #
 # Verdict line per game:
-#   [vk-validation] game=<g> leg=<boot|cache> level=<l> vbl=<n> layer=on|off
+#   [vk-validation] game=<g> leg=<boot|cache|filter> level=<l> vbl=<n> layer=on|off
 #                   layer_version=<v> layer_from=pinned|system|env msgs=<n>
 #                   errors=<n> stale=<n> unconsumed=<n> paired=<n>
-#                   findings=<n> [bakes=<n> libs=<n>] verdict=PASS|FAIL|VACUOUS
+#                   findings=<n> [bakes=<n> libs=<n>]
+#                   [filt_terrain=<n> filt_scene=<n>] verdict=PASS|FAIL|VACUOUS
 #
-# Usage: tests/harness/check_vk_validation.sh [--game SLUG] [--leg=boot|cache]
-#                                             [--build-dir=DIR]
-# Exit 0 PASS, 1 FAIL, 3 VACUOUS, 64 SKIP (binary, disc, or for the cache leg
-# a layer that knows pipeline libraries, missing).
+# Usage: tests/harness/check_vk_validation.sh [--game SLUG]
+#                        [--leg=boot|cache|filter] [--build-dir=DIR]
+# Exit 0 PASS, 1 FAIL, 3 VACUOUS, 64 SKIP (binary, disc, or for the cache
+# and filter legs a layer that knows pipeline libraries, missing).
 set -u
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
@@ -92,14 +100,17 @@ source scripts/lib/game.sh
 # shellcheck source=scripts/lib/tools_dir.sh
 source scripts/lib/tools_dir.sh
 
-LEG=boot
+LEG=boot CACHED=0
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
-        --leg=boot|--leg=cache) LEG="${a#--leg=}";;
-        --leg*) echo "vk-validation: unknown leg '$a' (--leg=boot or --leg=cache)" >&2; exit 2;;
+        --leg=boot|--leg=cache|--leg=filter) LEG="${a#--leg=}";;
+        --leg*) echo "vk-validation: unknown leg '$a' (--leg=boot, --leg=cache or --leg=filter)" >&2; exit 2;;
     esac
 done
+
+# The filter leg is the cache leg with a filter chosen.
+[[ "$LEG" == cache || "$LEG" == filter ]] && CACHED=1
 
 GAME="$(pg_parse_game "$@")" || exit 64
 pg_resolve "$GAME"
@@ -110,7 +121,7 @@ pg_resolve "$GAME"
 # which --skip-to-level has finished loading and the level is drawing.
 case "$GAME:$LEG" in
     spyro-1:boot)  LEVEL=artisans;       VBL=1900;;
-    spyro-1:cache) LEVEL=stone_hill;     VBL=1900;;
+    spyro-1:*)     LEVEL=stone_hill;     VBL=1900;;
     spyro-2:*)     LEVEL=summer_forest;  VBL=2473;;
     spyro-3:*)     LEVEL=sunrise_spring; VBL=2473;;
     *) echo "vk-validation: SKIP ($GAME has no level row)"; exit 64;;
@@ -170,7 +181,7 @@ for d in "${LAYER_DIRS[@]}"; do
     done
 done
 
-if [[ "$LEG" == cache && "$LAYER_GPL" != gpl ]]; then
+if ((CACHED)) && [[ "$LAYER_GPL" != gpl ]]; then
     echo "[vk-validation] game=$GAME leg=$LEG level=$LEVEL layer_version=$LAYER_VERSION layer_from=$LAYER_FROM verdict=SKIP: this validation layer does not know VK_EXT_graphics_pipeline_library, which the terrain cache's pipelines use; run scripts/setup_vk_validation.sh"
     exit 64
 fi
@@ -190,10 +201,12 @@ PG_CAPTURE_TIMEOUT=600
 # core/rhi/rhi_vulkan.c); without this every run reads layer=off.
 PG_CAPTURE_ENV=(OPENPETE_VK_VALIDATION=1 VK_LAYER_DUPLICATE_MESSAGE_LIMIT=2147483647)
 [[ -z "$LAYER_PATH" ]] || PG_CAPTURE_ENV+=("VK_LAYER_PATH=$LAYER_PATH")
-[[ "$LEG" == cache ]] && PG_CAPTURE_ENV+=(OPENPETE_TERRAIN_CACHE_FORCE=1)
+((CACHED)) && PG_CAPTURE_ENV+=(OPENPETE_TERRAIN_CACHE_FORCE=1)
+FILTER=()
+[[ "$LEG" == filter ]] && FILTER=(--texture-filter bilinear)
 rc=0
 pg_capture "$LOG" "$SHOT" -- \
-    --renderer vk --mute 1 --aspect 4:3 --lod original \
+    --renderer vk --mute 1 --aspect 4:3 --lod original ${FILTER[@]+"${FILTER[@]}"} \
     --skip-to-level "$LEVEL" --screenshot-native-only \
     --screenshot-on-frame "$VBL" --screenshot-output "$OUT/boot__{n}.png" \
     --frame-limit $((VBL + 10)) </dev/null || rc=$?
@@ -249,6 +262,8 @@ psx_scene.vert.spv moby_shell.frag.spv
 psx_scene.vert.spv moby_shell_intr.frag.spv
 psx_scene.vert.spv hd_tex.frag.spv
 psx_scene.vert.spv hd_tex_cover.frag.spv
+psx_scene_filt.vert.spv psx_scene_filt.frag.spv
+psx_scene_filt.vert.spv psx_scene_cover_filt.frag.spv
 quad.vert.spv quad.frag.spv
 quad.vert.spv quad_cover.frag.spv
 quad.vert.spv quad_rim.frag.spv
@@ -314,11 +329,18 @@ ids="$(grep '^\[rhi/vk\] validation: ' "$LOG" |
     sort | uniq -c | sort -rn | awk '{ printf "%s%sx%s", (NR > 1 ? " " : ""), $1, $2 }')"
 
 bakes=""
-[[ "$LEG" == cache ]] && bakes="$(sed -nE 's/^tercache: bakes=([0-9]+).*/\1/p' "$LOG" | tail -1)"
+((CACHED)) && bakes="$(sed -nE 's/^tercache: bakes=([0-9]+).*/\1/p' "$LOG" | tail -1)"
 head="[vk-validation] game=$GAME leg=$LEG level=$LEVEL vbl=$VBL layer=$layer layer_version=$LAYER_VERSION layer_from=$LAYER_FROM msgs=$msgs errors=$errors stale=$stale unconsumed=$unconsumed paired=$paired findings=$findings"
-if [[ "$LEG" == cache ]]; then
+if ((CACHED)); then
     libs="$(sed -nE 's/^\[rhi\/vk\] pipeline libraries: ([0-9]+) parts.*/\1/p' "$LOG" | tail -1)"
     head+=" bakes=${bakes:-none} libs=${libs:-0}"
+fi
+filt_terrain=0 filt_scene=0
+if [[ "$LEG" == filter ]]; then
+    # The filter is specialization constant 10 of the fragment stage.
+    filt_terrain=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=terrain[^ ]* fs\.spec=([0-9:,]*,)?10:[1-9]')
+    filt_scene=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=psx_scene[^ ]* fs\.spec=([0-9:,]*,)?10:[1-9]')
+    head+=" filt_terrain=$filt_terrain filt_scene=$filt_scene"
 fi
 
 if [[ "$layer" != on ]]; then
@@ -330,8 +352,12 @@ if [[ ! -f "$SHOT" ]]; then
     echo "$head verdict=VACUOUS: no screenshot at VBL $VBL, so the native render path did not run (rc=$rc); see $LOG"
     exit 3
 fi
-if [[ "$LEG" == cache ]] && ! ((${bakes:-0})); then
+if ((CACHED)) && ! ((${bakes:-0})); then
     echo "$head verdict=VACUOUS: the terrain cache baked nothing, so no cache pipeline drew; see $LOG"
+    exit 3
+fi
+if [[ "$LEG" == filter ]] && ! ((filt_terrain && filt_scene)); then
+    echo "$head verdict=VACUOUS: no filtered terrain or no filtered scene pipeline was created; see $LOG"
     exit 3
 fi
 

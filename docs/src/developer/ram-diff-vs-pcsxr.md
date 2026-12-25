@@ -18,9 +18,7 @@ manifest regions, with a matching CPU-register dump. That is the tool for
 attributing a byte-level difference to a specific function, and for
 verifying a PSYQ thunk writes what the real PSYQ library writes. The
 PSX oracle names the first divergent tick and region; this names
-the bytes. `scripts/capture_reference_trace.sh` supersedes
-`scripts/capture_psx_oracle.sh` for trace capture; the PCSX-Redux path
-below is kept for these single-shot dumps.
+the bytes.
 
 The reference module now takes the same single-shot dump
 (`-dump-ram-at-anchor`), and `scripts/check_ram_diff.sh` runs both sides

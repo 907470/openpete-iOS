@@ -36,7 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts", "lib"))
-from hostenv import scratch_cards, sw_render_env  # noqa: E402
+from hostenv import mem_claim, scratch_cards, sw_render_env  # noqa: E402
 
 # The player's memory cards are never opened: runs boot on scratch cards.
 scratch_cards()
@@ -134,8 +134,9 @@ def run_row(kind, slug, args, target_frame, lod, outdir, mods_dir=""):
     # against, which is how the blend carve-out survived its first review.
     cmd += ["--mods-dir", mods_dir] if mods_dir else ["--mods", ""]
     try:
-        p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True,
-                           text=True, timeout=300)
+        with mem_claim(cmd, env):
+            p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True,
+                               text=True, timeout=300)
     except subprocess.TimeoutExpired:
         return slug, None
     best = None

@@ -67,7 +67,7 @@ verdict() {
 
 # --- instance: no ICD, headless native capture ----------------------------
 log="$OUT/instance.log"
-env OPENPETE_VIBRATION=0 VK_DRIVER_FILES=/nonexistent-openpete-icd.json \
+op_mem_run env OPENPETE_VIBRATION=0 VK_DRIVER_FILES=/nonexistent-openpete-icd.json \
     VK_ICD_FILENAMES=/nonexistent-openpete-icd.json \
     timeout -s KILL 120 "$PG_BIN" --headless --no-config --disc "$PG_DISC" \
     --disc-cache 0 "${PG_RUN_ARGS[@]}" --renderer vk --mute 1 --no-card \
@@ -85,7 +85,7 @@ verdict instance "$rc" "$why"
 
 # --- surface: offscreen video driver, windowed ----------------------------
 log="$OUT/surface.log"
-env OPENPETE_VIBRATION=0 OPENPETE_MSGBOX_SKIP=1 SDL_VIDEO_DRIVER=offscreen \
+op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_MSGBOX_SKIP=1 SDL_VIDEO_DRIVER=offscreen \
     timeout -s KILL 120 "$PG_BIN" --no-config --disc "$PG_DISC" \
     --disc-cache 0 "${PG_RUN_ARGS[@]}" --renderer vk --mute 1 --no-card \
     --vibration 0 --input-lock --frame-limit 200 \

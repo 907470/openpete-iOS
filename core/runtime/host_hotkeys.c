@@ -11,6 +11,7 @@
 #include "host_loop_internal.h"
 
 #include "openpete.h"
+#include "openpete_boot_timing.h"
 #include "openpete_camlock.h"
 #include "openpete_devui.h"
 #include "openpete_fiber.h"
@@ -242,6 +243,7 @@ void host_pause_step(bool *paused, bool *step_one)
 void host_paused_repaint(const openpete_options_t *opts) OP_REQUIRES(sim)
 {
     s_pause_at.idle++;
+    openpete_live_switch_poll_paused();
     openpete_mods_toggle_drain_paused(&g_game.cpu);
     if (opts->headless || openpete_skip_present_until_level || eager_active())
         return;

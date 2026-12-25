@@ -92,6 +92,15 @@ typedef enum {
     OPENPETE_TEXTURE_MAPPING_AFFINE,           /* PSX screen-linear interpolation */
 } openpete_texture_mapping_t;
 
+/* Texel filter (`--texture-filter`). NEAREST draws the one texel under a
+ * fragment. BILINEAR blends the four texels around it on the surfaces whose
+ * colour stage carries the filter constant (rhi_set_tex_filter). Display-only,
+ * changed live through a pipeline rebuild. */
+typedef enum {
+    OPENPETE_TEXTURE_FILTER_NEAREST = 0,  /* default: one texel */
+    OPENPETE_TEXTURE_FILTER_BILINEAR,     /* four texels, half-integer centres */
+} openpete_texture_filter_t;
+
 /* Sector level-of-detail policy (`--lod original|extended`). ORIGINAL is the
  * authentic PSX behaviour: distance-based LOD swaps + the stock fog curve.
  * EXTENDED collapses the sector LOD band so every visible sector draws from
@@ -390,6 +399,12 @@ typedef struct openpete_options {
      * AFFINE = the PSX GPU's screen-linear interpolation (authentic texture
      * swim). Boot-latched; display-only (see openpete_texture_mapping_t). */
     openpete_texture_mapping_t texture_mapping;
+
+    /* Texel filter (`--texture-filter nearest|bilinear`). The boot value;
+     * display-only (see openpete_texture_filter_t). The harness variable
+     * OPENPETE_TEXFILTER ranks between a launch-tier value of this flag and
+     * a file or saved one (openpete_native_render_init). */
+    openpete_texture_filter_t texture_filter;
 
     /* Terrain sector-mesh GPU cache (`--terrain-cache 0|1`, EXPERIMENTAL,
      * default OFF): retain terrain as per-sector GPU meshes and move the

@@ -334,6 +334,17 @@ int  psyq_game_render_path_addr_visible(uint32_t addr);
  * into it. */
 void psyq_overlay_resync_from_ram(void);
 
+/** @brief Store libpad's last pad data into the first port's pad buffer, as its VBLANK handler does.
+ *
+ * libpad rewrites the buffer at every VBLANK from the last exchange that
+ * returned data. This is that store alone: no VBLANK is delivered, no
+ * counter moves and no exchange is made. Writes nothing before PadInitDirect
+ * or before the first exchange with pad data.
+ * @param cpu Guest CPU state.
+ * @return The eight bytes stored (status, id, the active-low button bytes,
+ *         the four stick bytes), or NULL when nothing was written. */
+const uint8_t* psyq_pad_rewrite_last(CPUState* cpu);
+
 /* --- Sound-effect slots ------------------------------------------------- */
 
 /* Where a game keeps its sound tables. All three games load a level's
@@ -382,6 +393,13 @@ unsigned psyq_game_spu_bank_blast_len(void);
  * @return How many names were written; 0 when the game names no sounds. */
 int  psyq_game_sfx_slot_names(unsigned spu_addr, const char** out, int max);
 
+/** @brief Return the sp the game's libapi gives its interrupt handler.
+ *
+ * ResetCallback stores it in the jump buffer it hands the kernel
+ * (HookEntryInt); the callbacks it dispatches keep their frames below it.
+ * @return The address, 0 when the game names none. */
+uint32_t psyq_game_interrupt_sp(void);
+
 /* --- The game's descriptor --------------------------------------------- */
 
 /* recomp.conf's PSYQ addresses, generated into game_identity.c as
@@ -423,6 +441,7 @@ typedef struct psyq_game_hooks {
     void (*mirror_pad_slot2)(CPUState* cpu);
     void (*mirror_memcard_init)(CPUState* cpu);
     uint32_t rand_seed_addr;
+    uint32_t interrupt_sp;
     uint16_t root_counter2;
     uint32_t libgpu_env_addr;
     uint32_t libgpu_clear_block_addr;

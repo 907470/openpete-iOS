@@ -79,7 +79,7 @@ OP_XVFB=()
 
 for fps in 0 60 480; do
     echo "[interp-visual] --render-fps $fps"
-    timeout 90s env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$BIN" \
+    op_mem_run timeout 90s env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$BIN" \
         --disc games/spyro-1/spyro-1/build/SCUS-94228.cue --disc-cache 0 \
         --render-fps "$fps" \
         --frame-limit "$FRAME_LIMIT" \

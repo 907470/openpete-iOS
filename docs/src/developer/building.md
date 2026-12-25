@@ -56,8 +56,10 @@ scripts/container.sh shell                   # interactive shell, set up for com
   For Spyro 1 it also builds `linux-release-launcher` and boots it the same
   way, which compiles the first-boot recompiled module with the image's
   `cc`. `--oracle` then runs `scripts/setup_reference.sh` and
-  `tests/harness/check_psx_oracle.sh --game <game>` on the container
-  binary.
+  `tests/harness/check_psx_oracle.sh --game <game> --recipe
+  games/<game>/reference-ares/oracle.conf` on the container binary; a game
+  without that recipe has no golden a fresh checkout can record, and the
+  option refuses.
 - `windows <game>` refuses, naming `game <game>`, until the game's
   recompiled C exists. It configures `windows-mingw` with
   `-DOPENPETE_GAMES=<game>` in the image's MinGW stage, and its check reads
@@ -119,8 +121,8 @@ and the hook refuses a staged path there, naming the configure it needs.
 | Presentation golden | `tests/harness/check_presentation_golden.sh --game <game>` | `scripts/golden-capture-container.sh gate -- tests/harness/check_presentation_golden.sh --build-dir=build/linux-release-container --game <game>` (the capture image, the only image a bless or promote is accepted from) |
 | Documentation | `scripts/build-docs.sh` | `scripts/container.sh shell scripts/build-docs.sh` |
 
-`game <game> --oracle` passes `OPENPETE_FRAME_LIMIT` into the container
-when it is set (the reduced smoke run, which has no level-load coverage).
+`game <game> --oracle --truncate VBLS` runs the reduced smoke run, which has
+no level-load coverage and never counts as the full row.
 
 The presentation golden captures the stock configuration: no `OPENPETE_*`
 variable of the caller's environment reaches the game, and the run prints

@@ -19,7 +19,7 @@
 # the golden (GOLDEN) and the flags the golden's capture ran under
 # (RUN_ARGS, e.g. --no-card for a cardless golden), which the replay
 # passes. A missing default golden is captured with
-# scripts/capture_reference_trace.sh --game <game>. --all-shipped packages
+# scripts/capture_golden.sh. --all-shipped packages
 # once and runs every game of games/shipped.toml against that one
 # artifact, then prints one verdict row per game. --dry-run stops each game
 # after its input checks: it prints the disc, golden and replay flags, refuses
@@ -144,7 +144,7 @@ print("\n".join(re.findall(r"\"([^\"]+)\"", m.group(1)) if m else []))')
             | tee "$ALLWORK/$g.log"
         rc=${PIPESTATUS[0]}
         set -e
-        verdict=$(grep -m1 -oE "psxtrace: verdict.*|dry run: inputs present" "$ALLWORK/$g.log" || echo "no verdict line")
+        verdict=$(grep -m1 -oE "\[psx-oracle\] verdict: .*|dry run: inputs present" "$ALLWORK/$g.log" || echo "no verdict line")
         rows+=("$(printf '%-8s rc=%-3s %s' "$g" "$rc" "$verdict")")
         (( rc > worst )) && worst=$rc
     done
@@ -157,6 +157,7 @@ fi
 CONF="games/$GAME/oracle.conf"
 [[ -f "$CONF" ]] || { echo "[dist-gate] no oracle recipe for $GAME: $CONF" >&2; exit 64; }
 GOLDEN=""; DISC=""; RUN_ARGS=()
+declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
 DISC="${OPENPETE_DISC:-$DISC}"
@@ -166,13 +167,12 @@ MODULE_SO="${GAME//-/}-recomp.so"
 echo "[dist-gate] game $GAME: disc $DISC, golden $TRACE, replay flags: ${RUN_ARGS[*]:-none}"
 [[ -f "$DISC" ]] || { echo "[dist-gate] $GAME: disc missing: $DISC" >&2; exit 64; }
 # The golden is generated, not committed: a missing default golden is
-# captured as the oracle gate does; an explicit OPENPETE_TRACE never is.
-if [[ $DRY_RUN -eq 0 && ! -f "$TRACE" && "$TRACE" == "$GOLDEN" && -x scripts/capture_reference_trace.sh ]]; then
-    [[ -x third_party/reference/build/bin/reference-test ]] \
-        || { echo "[dist-gate] golden missing: $TRACE and the reference emulator is not built" \
-                  "(scripts/setup_reference.sh)" >&2; exit 64; }
-    echo "[dist-gate] golden $TRACE missing: capturing it (scripts/capture_reference_trace.sh --game $GAME)"
-    scripts/capture_reference_trace.sh --game "$GAME" \
+# captured as the oracle gate does, when its recipe's reference can still be
+# (scripts/capture_golden.sh refuses otherwise and says why); an explicit
+# OPENPETE_TRACE never is.
+if [[ $DRY_RUN -eq 0 && ! -f "$TRACE" && "$TRACE" == "$GOLDEN" && -x scripts/capture_golden.sh ]]; then
+    echo "[dist-gate] golden $TRACE missing: capturing it (scripts/capture_golden.sh --game $GAME)"
+    scripts/capture_golden.sh --game "$GAME" --recipe "$CONF" \
         || { echo "[dist-gate] golden capture failed" >&2; exit 64; }
 fi
 [[ -f "$TRACE" ]] || { echo "[dist-gate] $GAME: golden missing: $TRACE (tests/harness/check_psx_oracle.sh --game $GAME captures it)" >&2; exit 64; }
@@ -203,6 +203,7 @@ trap 'rm -rf "$WORK"' EXIT
 # Python without tomllib); only the artifact sees the scratch home.
 PYTHONUSERBASE="$(python3 -m site --user-base)"
 export PYTHONUSERBASE
+BENCH_DIR="${OPENPETE_BENCH_DIR:-$HOME/.local/share/openpete/bench}"
 export HOME="$WORK/home"
 export XDG_CONFIG_HOME="$HOME/.config"
 export XDG_STATE_HOME="$HOME/.local/state"
@@ -327,6 +328,12 @@ real_card_stamp() {
     stat -c '%n %Y %s' "$d"/* 2>/dev/null | sort
 }
 REAL_CARD_STAMP="$(real_card_stamp)"
+# One claim for the game processes below, which run one after another; the
+# first runs with an empty PATH, under which no claim can be taken. The
+# claims directory is the account's, not the scratch HOME's.
+# shellcheck source=scripts/lib/mem_claim.sh
+source scripts/lib/mem_claim.sh
+OPENPETE_BENCH_DIR="$BENCH_DIR" op_mem_claim "$(cj_leg_mib "$GAME" original)" "the $GAME first boot check" || exit $?
 echo "[dist-gate] first boot (--ingest)..."
 if [[ $APPIMAGE -eq 1 ]]; then
     # An empty PATH is how the gate proves self-containment: the image
@@ -401,14 +408,9 @@ needed=$(objdump -p "$module" | awk '/NEEDED/ {print $2}' || true)
 echo "[dist-gate] full 20k oracle on the dist exe + self-built module..."
 "${APP[@]}" --headless \
       --psxtrace-verify "$TRACE_ABS" \
-      --frame-limit 200000 "${RUN_ARGS[@]}" > "$WORK/oracle.log" 2>&1 \
-    || { echo "[dist-gate] FAIL: oracle divergence or crash" >&2;
-         tail -20 "$WORK/oracle.log" >&2; exit 2; }
-# The verdict line is printed here because $WORK is removed on exit, and a
-# zero exit alone does not show that the replay reached its verdict.
-grep -E "psxtrace: (summary|verdict)" "$WORK/oracle.log" | tail -2 | sed 's/^/[dist-gate]   /'
-grep -q "verdict: PASS" "$WORK/oracle.log" \
-    || { echo "[dist-gate] FAIL: the oracle printed no 'verdict: PASS'" >&2;
+      --frame-limit 200000 "${RUN_ARGS[@]}" > "$WORK/oracle.log" 2>&1 && oracle_rc=0 || oracle_rc=$?
+scripts/lib/oracle_plain.sh "$GAME" "$BIN" "$TRACE_ABS" "$oracle_rc" "$WORK/oracle.log" \
+    || { echo "[dist-gate] FAIL: the oracle's verdict is not PASS" >&2;
          tail -20 "$WORK/oracle.log" >&2; exit 2; }
 
 if [[ $APPIMAGE -eq 1 ]]; then

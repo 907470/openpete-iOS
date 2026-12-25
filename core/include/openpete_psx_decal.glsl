@@ -23,11 +23,22 @@
  * main() applies the occlusion verdict before op_material() runs; a
  * material cannot paint a shadow through a wall.
  *
+ * Under the texture filter op_material() runs once per filter tap, as in
+ * openpete_psx_material.glsl: op_uv() lies in the run's texel, base
+ * is that texel's, and op_uv_exact() is the pixel's own position. The sprite
+ * fades out at its transparent texels: main() scales the blended result by
+ * the share of the runs that drew, so a material scales nothing. The source
+ * is compiled once more with OP_SCENE_FILT defined for it.
+ *
  * Reserved for the engine: push constants, sets 0-1, input locations 0-2.
  * The material's own uniform block is set 3 binding 1 (std140). */
 
 #ifndef OPENPETE_PSX_DECAL_GLSL
 #define OPENPETE_PSX_DECAL_GLSL
+
+/* Defined where op_uv_exact() exists, for a source that also compiles against
+ * an SDK without it. */
+#define OP_HAS_UV_EXACT 1
 
 #include "psx_key_contest.glsl"
 
@@ -75,8 +86,20 @@ int op_clut_y()  { return (op_pc.clut  >> 10) & 0x1FF; }
 int op_bpp()     { return 4 << ((op_pc.clut >> 20) & 3); }   /* 0/1/2 -> 4/8/16 */
 
 layout(location = 0) in vec2 vUV;
+#ifdef OP_SCENE_FILT
+/* vUV, or in a filter run the coordinate of the run's texel. */
+vec2 op_run_uv_ = vUV;
+#define OP_RUN_UV_ op_run_uv_
+#else
+#define OP_RUN_UV_ vUV
+#endif
 layout(location = 1) in vec4 vColor;
 layout(location = 2) flat in float op_vkoff;   /* the fan triangle's slot key */
+
+/* Texel coords within the texture page; in a filter run the run's texel. */
+vec2 op_uv() { return OP_RUN_UV_; }
+/* The same of the pixel itself, in every run: without a filter, op_uv(). */
+vec2 op_uv_exact() { return vUV; }
 
 /* ---- PSX VRAM decode ------------------------------------------------ */
 uint  op_vram_at(int x, int y) { return texelFetch(op_vram, ivec2(x, y), 0).r; }
@@ -106,14 +129,34 @@ uint op_decal_word(int u, int v)
     }
 }
 
+#ifdef OP_SCENE_FILT
+/* The texel filter of the shadow sprite (psx_filter_scene.glsl), its page,
+ * CLUT and depth this draw's. */
+#define u_vram op_vram
+#define OP_SF_PAGE ivec2(op_tpage_x(), op_tpage_y())
+#define OP_SF_CLUT ivec2(op_clut_x(), op_clut_y())
+#define OP_SF_BPP op_bpp()
+#include "psx_filter_scene.glsl"
+#undef u_vram
+/* A shadow has no distance fade. */
+#define OP_TAP_MAX 4
+#define OP_TAP_FADE(c) (c)
+#define OP_TAP_UNFADE(c) (c)
+#include "psx_tap_run.glsl"
+/* The upper bound of a modulated colour. */
+#define OP_HI_ op_tap_hi_
+#else
+#define OP_HI_ 1.0
+#endif
+
 /* The stock shadow colour: sprite texel * vertexColour / 128. Alpha 0 is
  * the transparent sentinel; main() discards it, otherwise the whole fan
  * quad would paint. */
 vec4 op_decal_shade()
 {
-    vec4 c = op_decode555(op_decal_word(int(vUV.x), int(vUV.y)));
+    vec4 c = op_decode555(op_decal_word(int(OP_RUN_UV_.x), int(OP_RUN_UV_.y)));
     if (c.a == 0.0) return c;
-    return vec4(clamp(c.rgb * vColor.rgb * (255.0 / 128.0), 0.0, 1.0), c.a);
+    return vec4(clamp(c.rgb * vColor.rgb * (255.0 / 128.0), 0.0, OP_HI_), c.a);
 }
 
 /* ---- world reconstruction ------------------------------------------- */
@@ -226,12 +269,49 @@ vec4 op_material(vec4 base);
 
 layout(location = 0) out vec4 op_out_color;
 
+#ifdef OP_SCENE_FILT
+/* The first of the four taps. */
+ivec2 op_tap_t_;
+
+/* A tap at -1, whose weight is 0 (op_sf_indices), runs on texel 0: the
+ * material sees no coordinate below 0. */
+void op_tap_at_(int i) { op_run_uv_ = vec2(max(op_tap_t_ + ivec2(i & 1, i >> 1), ivec2(0))) + OP_TAP_AT; }
+
+vec4 op_tap_base_() { return op_decal_shade(); }
+
+/* The material's colour under the texture filter, cov its coverage: a run per
+ * tap op_sf_shade reads (op_sf_taps). */
+vec4 op_decal_runs_(out float cov)
+{
+    const bool on = op_sf_on(false);
+    int near;
+    const vec4 w = op_sf_taps(vUV, ivec2(vUV), op_tap_t_, near);
+    return op_tap_runs_(w, on ? 4 : 1, on ? near : 0, on, OP_SCENE_BLEND != 0, op_sf_covers(), cov);
+}
+#endif
+
 void main()
 {
     if (!op_decal_visible()) discard;
+#ifdef OP_SCENE_FILT
+    float op_cov_;
+    vec4 c = op_decal_runs_(op_cov_);
+    c.rgb *= op_cov_;               /* the subtract blend's source factor is constant */
+#else
     vec4 c = op_material(op_decal_shade());
+#endif
     if (c.a == 0.0) discard;        /* PSX transparent-texel sentinel */
     op_out_color = c;
 }
+
+#ifdef OP_SCENE_FILT
+#define discard OP_TAP_DISCARD
+#endif
+
+/* What the engine runs before each of composed materials (psx_tap_run.glsl);
+ * nothing in a module without a filter. */
+#ifndef OP_CHAIN_STEP
+#define OP_CHAIN_STEP(last)
+#endif
 
 #endif /* OPENPETE_PSX_DECAL_GLSL */

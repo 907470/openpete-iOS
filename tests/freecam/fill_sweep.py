@@ -45,7 +45,7 @@ except ModuleNotFoundError:
     sys.exit(64)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts", "lib"))
-from hostenv import sandbox_run_root, sw_render_env  # noqa: E402
+from hostenv import mem_claim, sandbox_run_root, sw_render_env  # noqa: E402
 
 FRAME = 2101
 MIN_M3 = 4.0        # walk units: skip faces with a corner nearer than 64 world units
@@ -109,7 +109,8 @@ def run_leg(binary, disc, level, pose, leg, outdir, frame=FRAME):
     if rend == "vk":
         args.append("--screenshot-native-only")
     stderr = open(fmlog, "w") if leg == "M" else subprocess.DEVNULL
-    r = subprocess.run(args, env=env, stdout=subprocess.DEVNULL, stderr=stderr, timeout=400)
+    with mem_claim(args, env):
+        r = subprocess.run(args, env=env, stdout=subprocess.DEVNULL, stderr=stderr, timeout=400)
     if leg == "M":
         stderr.close()
     if r.returncode != 0 or not os.path.exists(art):

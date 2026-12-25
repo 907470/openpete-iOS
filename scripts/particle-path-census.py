@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 import corpus_manifest
-from hostenv import scratch_cards, sw_render_env  # noqa: E402
+from hostenv import mem_claim, scratch_cards, sw_render_env  # noqa: E402
 
 # The player's memory cards are never opened: runs boot on scratch cards.
 scratch_cards()
@@ -70,7 +70,8 @@ def run_row(slug, args, frame_limit, outdir, timeout_s):
     # run it is occasionally torn, so a row without one is run a second time.
     for attempt in range(2):
         try:
-            p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout_s)
+            with mem_claim(cmd, env):
+                p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout_s)
             err = p.stderr
         except subprocess.TimeoutExpired as e:
             err = e.stderr if isinstance(e.stderr, str) else (e.stderr or b"").decode("utf-8", "replace")

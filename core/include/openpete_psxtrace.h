@@ -31,6 +31,49 @@ extern "C" {
 #define OPENPETE_PSXTRACE_REGION_NAME_MAX  64
 #define OPENPETE_PSXTRACE_MAX_REGIONS      128
 
+/* VBLANKs a region may keep differing after the last read's data is in: the
+ * game's own work on it, and the CD commands it sends next. The goldens in use
+ * need up to 27, in Spyro 1's level loads; the rest is margin. Every run
+ * prints the most it used. */
+#define OPENPETE_LOAD_SLACK_VBL 32u
+
+/* One CdRead of a golden: the record it was issued in, and the VBLANK its data
+ * was in memory by. */
+typedef struct {
+    uint32_t rec, end_vbl;
+} openpete_load_read_t;
+
+/* A golden's reads in issue order, and how far the run has come through them. */
+typedef struct {
+    openpete_load_read_t* reads;
+    uint32_t n, cap;
+    uint32_t next;     /* the first read not yet issued at the last record asked about */
+    uint32_t end_vbl;  /* the latest end of the reads issued by then */
+} openpete_load_windows_t;
+
+/* One byte written into guest RAM at a record, and guest RAM written to a file
+ * at one: the verifier's knobs OPENPETE_PSXTRACE_POKE and _RAM_DUMP. */
+typedef struct {
+    int      on, addr, value;
+    uint32_t record;
+} openpete_record_poke_t;
+typedef struct {
+    int      on;
+    uint32_t record;
+    char     path[512];
+} openpete_record_dump_t;
+
+#define OPENPETE_MEMORY_SPANS 12u
+
+/* The golden's `.mem` rows: one hash per record over pieces of main RAM that
+ * lie in no region (core/diag/psxtrace_memory.c). */
+typedef struct {
+    uint32_t  low[OPENPETE_MEMORY_SPANS], high[OPENPETE_MEMORY_SPANS]; /* RAM offsets, high not in the piece */
+    uint32_t  spans, records;
+    uint64_t* hash;     /* NULL without the sidecar */
+    uint32_t  compared, differed, first, last;
+} openpete_memory_rows_t;
+
 typedef struct {
     FILE*       fp;
     const char* path;
@@ -110,9 +153,24 @@ typedef struct {
     uint32_t load_bursts_open;
     uint64_t gameplay_bursts;
     uint32_t per_region_gameplay_bursts[OPENPETE_PSXTRACE_MAX_REGIONS];
-    uint64_t vbl_events;                 /* records that opened a VBL deficit */
     uint64_t neutral_bursts;             /* gameplay_neutral / host_precision bursts */
     uint32_t heal_window;
+
+    /* OPENPETE_PSXTRACE_LOAD_WINDOWS=1: a region may differ only inside the
+     * windows the golden's reads give (openpete_load_window_contains); any
+     * divergence outside them hard-fails (reason "outside-load-window"). Inside
+     * them each region keeps its class's rule. */
+    int      load_windows_on;
+    openpete_load_windows_t load_windows;
+    openpete_memory_rows_t  memory;
+    openpete_record_poke_t  record_poke;
+    openpete_record_dump_t  record_dump;
+    int      load_window_open;
+    uint32_t load_window_first;
+    uint32_t load_window_diverged;
+    uint32_t load_windows_closed;
+    uint32_t load_slack_used;            /* largest use, and the record it was at */
+    uint32_t load_slack_rec;
 
     /* Per-record VBL stamps (header flag bit 4: the trace's pad2 is the
      * reference's VBLANK count at the hit; openpete stamps its own
@@ -142,6 +200,13 @@ typedef struct {
     uint64_t frames_compared;
     uint64_t hashes_diverged;            /* per-region mismatches across run */
     uint64_t per_region_diverge_count[OPENPETE_PSXTRACE_MAX_REGIONS];
+    /* The first and last record each region differed at, and a digest over
+     * those records and openpete's hash at each: the run's `region row:`. */
+    uint32_t per_region_diverge_first[OPENPETE_PSXTRACE_MAX_REGIONS];
+    uint32_t per_region_diverge_last[OPENPETE_PSXTRACE_MAX_REGIONS];
+    uint64_t per_region_digest[OPENPETE_PSXTRACE_MAX_REGIONS];
+    /* The same digest over the region's open burst alone. */
+    uint64_t transient_digest[OPENPETE_PSXTRACE_MAX_REGIONS];
 
     /* If header has RAM payload, last record's RAM is staged here and the
      * caller can byte-diff against live g_ram for attribution. NULL when
@@ -189,38 +254,38 @@ int openpete_psxtrace_open(openpete_psxtrace_t* t, const char* path);
  * policy, or a failed schedule sets @c hard_failed, which decides the exit
  * code. A cd_load_transient burst opening outside a load span (no CdRead
  * the reference issued at the record, no load burst open) is a gameplay
- * burst; it, a VBL event and a GTE event set @c hard_failed when the
- * row's ratchet list (openpete_ratchet_load) does not hold them. Inside a
+ * burst; it, a differing VBL delta and a differing GTE interval set
+ * @c hard_failed when the golden's list (openpete_ratchet_load) does not
+ * hold their row. Inside a
  * scheduler load window the record is consumed without a compare.
  * @param t Trace opened by openpete_psxtrace_open().
  * @return 1 when a record was consumed, 0 at EOF, -1 on a parse or I/O
  *         error. */
 int openpete_psxtrace_advance(openpete_psxtrace_t* t);
 
-/** @brief Settle the trace compare after the last openpete_psxtrace_advance() and log its PASS/FAIL line.
+/** @brief Settle the trace compare after the last openpete_psxtrace_advance() and log the verifier's end line.
  *
- * When every record was consumed: a region whose divergence count exceeds
- * its manifest row's diverge_baseline sets @c hard_failed (reason
- * "ratchet"), and a CD-load transient still open sets it (reason
- * "unhealed-eof"). When the run ended before the trace did, an open
+ * When every record was consumed, a CD-load transient still open sets
+ * @c hard_failed (reason "unhealed-eof"). When the run ended before the trace did, an open
  * transient is logged as unverified and not promoted. An open burst in a
  * gameplay_neutral or host_precision region is logged and never promoted.
- * Then logs the scheduler, CD-ROM MMIO and GTE summaries and the ratchet's
- * (a stale list entry fails a complete run under
- * OPENPETE_PSXTRACE_RATCHET_STRICT=1, reason "ratchet-stale"), the first
- * hard failure, and the `verdict:` line with the absorbed-transient,
+ * Under OPENPETE_PSXTRACE_LOAD_WINDOWS=1 the windows the run closed are
+ * logged.
+ * Then logs the scheduler, CD-ROM MMIO and GTE summaries and the list's (a
+ * listed row a complete run did not produce fails it, reason
+ * "ratchet-stale"), the first hard failure, and the `verifier end:` line with the absorbed-transient,
  * gameplay-burst (per region) and neutral-burst counts.
  * @param t Trace opened by openpete_psxtrace_open(). */
 void openpete_psxtrace_finalize(openpete_psxtrace_t* t);
 
-/** @brief Log the run's comparison summary, then finalize the verdict.
+/** @brief Log the run's comparison summary, then settle the trace compare.
  *
  * Logs the summary line (records consumed, records compared, hash
  * mismatches, the first divergent and first non-neutral divergent record),
  * the per-region divergence counts, the regions whose reference hash never
  * changed split by the manifest's constant_ok, and the VBL-delta
  * histograms with the schedule's charges; then runs
- * openpete_psxtrace_finalize, which logs the `verdict:` line.
+ * openpete_psxtrace_finalize, which logs the `verifier end:` line.
  * @param t Trace opened by openpete_psxtrace_open(). */
 void openpete_psxtrace_exit_report(openpete_psxtrace_t* t);
 
@@ -552,12 +617,13 @@ int  openpete_sched_padcmd_at(uint32_t vbl, int* known);
  * which reads 0 when no row answered.
  * @param mode CdSync mode.
  * @param ra Call site of the poll.
+ * @param own What openpete answers without the row; one that differs is counted and digested for the summary.
  * @param ret_out Receives the reference's return value.
  * @param target_out Receives the VBLANK the reference's poll returned at.
  * @return 1 with both outputs set; 0 when the schedule is inactive or
  *         failed, no `.cdsync` sidecar loaded, or the record has no such
  *         row left. */
-int  openpete_sched_cdsync(int mode, uint32_t ra, int32_t* ret_out, uint32_t* target_out);
+int  openpete_sched_cdsync(int mode, uint32_t ra, int32_t own, int32_t* ret_out, uint32_t* target_out);
 /** @brief Return the reference's CPU clock at the row the last waited VSync or CdSync poll was answered from.
  *
  * A reference event recorded with a lower clock value, such as a read's
@@ -605,6 +671,42 @@ uint32_t openpete_psxtrace_current_record(void);
  * @return The result of openpete_psxtrace_skip_to (0 on success, -1 on
  *         failure), or -1 when no trace is active. */
 int      openpete_psxtrace_skip_current_to(uint32_t rec);
+/** @brief Read `<trace>.mem`.
+ * @param m Receives the rows; holds none when the return is not 1.
+ * @param trace Path of the golden trace.
+ * @param records The golden's record count.
+ * @return 0 without the sidecar, 1 when it was read, -1 when it does not hold one hash for each record. */
+int openpete_memory_rows_open(openpete_memory_rows_t* m, const char* trace, uint32_t records);
+
+/** @brief Hash the sidecar's pieces of a RAM image as the reference did.
+ * @param m The rows.
+ * @param ram Guest RAM.
+ * @return The hash. */
+uint64_t openpete_memory_hash(const openpete_memory_rows_t* m, const uint8_t* ram);
+
+/** @brief Compare a record's hash with RAM and count it.
+ * @param m The rows.
+ * @param record The record.
+ * @param ram Guest RAM at its anchor.
+ * @return 1 when equal or without the sidecar, 0 when not. */
+int openpete_memory_rows_compare(openpete_memory_rows_t* m, uint32_t record, const uint8_t* ram);
+
+/** @brief Release the rows.
+ * @param m The rows. */
+void openpete_memory_rows_close(openpete_memory_rows_t* m);
+
+/** @brief Take from `<trace>.evcb` the words the reference's boot left in the free entries of the kernel's event table.
+ *
+ * Without the sidecar nothing is done. An entry is free when both tables hold
+ * status 0 in it. A word that differs in any other entry, or a sidecar that
+ * does not name each word of the table once, refuses the golden: the reason
+ * is logged and RAM is left as it was. The words and entries taken are logged,
+ * also when there are none.
+ * @param trace Path of the golden trace.
+ * @param ram Guest RAM, its kernel tables seeded and no game instruction run.
+ * @return 0 without the sidecar, 1 when it was taken, -1 when it is refused. */
+int openpete_psxtrace_take_events(const char* trace, uint8_t* ram);
+
 /** @brief Record a schedule failure, keeping the first reason.
  *
  * Formats the reason into a 256-byte buffer, truncating, and logs it as an
@@ -754,79 +856,92 @@ void openpete_gte_hash_op(uint32_t cmd, uint32_t pc,
  * is attached. */
 extern void (*openpete_psxtrace_dispatch_hook)(uint32_t addr);
 
-/* ---- Event ratchet (core/diag/psxtrace_ratchet.c) -------------------------
- * The row's committed list of tolerated events, one table per golden in
- * games/<game>/manifest/oracle_ratchet.toml. */
+/* ---- Tolerated rows (core/diag/psxtrace_ratchet.c) ------------------------
+ * The golden's committed list of known differences,
+ * games/<game>/manifest/tolerated/<row>.toml, each a row of text that states
+ * both sides. */
 enum {
-    OPENPETE_RATCHET_GTE   = 0,   /* GTE hash event, by record */
-    OPENPETE_RATCHET_VBL   = 1,   /* VBL deficit opening, by record */
-    OPENPETE_RATCHET_BURST = 2,   /* gameplay burst, by region and opening record */
+    OPENPETE_RATCHET_GTE   = 0,   /* a GTE interval: "REC ops/hash/written ops/hash/written" */
+    OPENPETE_RATCHET_VBL   = 1,   /* a VBL delta: "REC reference openpete" */
+    OPENPETE_RATCHET_BURST = 2,   /* a gameplay burst: "REGION FIRST LAST digest" */
     OPENPETE_RATCHET_CLASSES = 3
 };
-/** @brief Read the row's ratchet list and arm the ratchet.
+/* Bytes of the longest row, its terminator included. */
+#define OPENPETE_RATCHET_ROW_MAX 192
+/** @brief Read a list of tolerated rows and arm it.
  *
- * file NULL or empty leaves the ratchet unarmed: events are counted and
- * none fails. file `strict` arms it with empty lists. Otherwise the TOML
- * file's table named key holds the lists (`gte`, `vbl`: record indices;
- * `gameplay_bursts`: "REGION@RECORD" strings); a missing table arms empty
- * lists. Replaces any list loaded before.
- * @param file Path of the ratchet file, `strict`, or NULL.
- * @param key Table name: the golden's file name without `.bin`.
+ * file NULL or empty leaves the list unarmed: rows are counted and none
+ * fails. file `strict` arms an empty list. Otherwise the TOML file's tables
+ * `gte`, `vbl` and `bursts` hold arrays of rows, one per cause. Replaces any
+ * list loaded before.
+ * @param file Path of the list, `strict`, or NULL.
  * @return 0 on success, -1 when the file is unreadable or malformed. */
-int      openpete_ratchet_load(const char* file, const char* key);
-/** @brief Drop the loaded list and the counts, leaving the ratchet unarmed.
+int      openpete_ratchet_load(const char* file);
+/** @brief Drop the loaded list and the counts, leaving the list unarmed.
  *
  * Frees the list; a later openpete_ratchet_load starts from zero counts. */
 void     openpete_ratchet_reset(void);
-/** @brief Report whether a ratchet list is armed.
+/** @brief Report whether a list is armed.
  *
  * @return 1 when openpete_ratchet_load armed one, else 0. */
 int      openpete_ratchet_armed(void);
-/** @brief Count one event and look it up in the list, marking a listed entry seen.
+/** @brief Count one differing row and look its text up in the list, using up the entry it equals.
  *
  * @param cls OPENPETE_RATCHET_GTE, _VBL or _BURST.
- * @param rec The event's record index (a burst's opening record).
- * @param region The burst's region name; ignored for the other classes.
- * @return 1 when the event is listed or the ratchet is unarmed, 0 when it
- *         is new and fails the row. */
-int      openpete_ratchet_note(int cls, uint32_t rec, const char* region);
-/** @brief Log the ratchet's `ratchet:` summary line and, for a complete run, each listed entry no event matched.
+ * @param row The row's text.
+ * @return 1 when an unused entry equals the row or no list is armed, 0 when
+ *         the row is new and fails the run. */
+int      openpete_ratchet_note(int cls, const char* row);
+/** @brief Report whether a listed gameplay burst opens at a record.
+ *
+ * The burst's whole row is known when it heals; this decides at its first
+ * record, so that a run stops where an unlisted one opens.
+ * @param region The region's name.
+ * @param rec The opening record.
+ * @return 1 when a listed row begins with both or no list is armed, else 0. */
+int      openpete_ratchet_burst_opens(const char* region, uint32_t rec);
+/** @brief Log the list's `ratchet:` summary line and, for a complete run, each listed row the run did not produce.
  *
  * @param complete Nonzero when every record was consumed; a run cut short
- *        reports no stale entry, since its missing events may lie past the cut.
- * @return The number of stale entries (0 when complete is 0). */
+ *        reports no stale row, since its missing rows may lie past the cut.
+ * @return The number of stale rows (0 when complete is 0). */
 uint32_t openpete_ratchet_report(int complete);
-/** @brief Decide whether a GTE row mismatch is the carry of the previous record's op-count mismatch.
- *
- * The recorder folds every written register's read view after each op, so
- * an interval that ran a different op count leaves different LZCS/LZCR
- * words behind, and the next interval's first ops fold them: a hash-only
- * difference with equal op counts and written masks directly after an
- * op-count mismatch is that one event, counted once at its first record.
- * @param prev_ops_mismatch Nonzero when the previous record was compared and its op counts differed.
- * @param d_ops Nonzero when this record's op counts differ.
- * @param d_hash Nonzero when this record's hashes differ.
- * @param d_written Nonzero when this record's written masks differ.
- * @return 1 when the mismatch is a carry, else 0. */
-int      openpete_ratchet_gte_carry(int prev_ops_mismatch, int d_ops, int d_hash, int d_written);
-/** @brief Decide whether a record's VBL delta opens a VBL event.
- *
- * Under the schedule a VBL the reference spent inside a tick's work shows
- * as one record behind and the next ahead (or further records until the
- * deficit returns to 0): one event at the record where the deficit leaves
- * 0. Without a schedule every differing delta is an event.
- * @param scheduled Nonzero when the reference schedule is active.
- * @param deficit_before The reference's VBLs minus openpete's before this record.
- * @param d_trace The reference's delta at this record.
- * @param d_op openpete's delta at this record.
- * @return 1 when the record opens an event, else 0. */
-int      openpete_ratchet_vbl_event(int scheduled, int64_t deficit_before, int64_t d_trace, int64_t d_op);
 /** @brief Decide whether a record lies inside a load span.
  *
  * @param read_issued Nonzero when the reference issued a CdRead at the record.
  * @param load_bursts_open cd_load_transient bursts opened inside a span and not yet healed.
  * @return 1 inside a span, else 0. */
 int      openpete_ratchet_span_open(int read_issued, uint32_t load_bursts_open);
+
+/** @brief Return the time a read's sectors take at the drive's data rate, rounded up.
+ *
+ * @param sectors The read's sector count.
+ * @param mode The read's CdlMode byte; bit 7 is double speed.
+ * @return The time in VBLANKs. */
+uint32_t openpete_load_read_vbls(uint32_t sectors, uint32_t mode);
+/** @brief Read a golden's load windows from its `.loads` sidecar.
+ *
+ * @param lw Receives the windows; what it held is not freed.
+ * @param trace_path Path of the golden trace.
+ * @return The number of reads, or -1 when the sidecar is missing, holds none, or holds them out of issue order. */
+int      openpete_load_windows_open(openpete_load_windows_t* lw, const char* trace_path);
+/** @brief Decide whether a record lies in the window of a read issued at or before it.
+ *
+ * Records must be asked about in increasing order.
+ * @param lw The windows.
+ * @param rec Record index.
+ * @param vbl The record's VBLANK stamp in the golden.
+ * @return 1 inside a window, else 0. */
+int      openpete_load_window_contains(openpete_load_windows_t* lw, uint32_t rec, uint32_t vbl);
+/** @brief Return how far a record inside a window lies past the end of the reads that opened it.
+ *
+ * @param lw The windows, last asked about this record.
+ * @param vbl The record's VBLANK stamp in the golden.
+ * @return VBLANKs past the end, 0 before it. */
+uint32_t openpete_load_window_slack_used(const openpete_load_windows_t* lw, uint32_t vbl);
+/** @brief Free the load windows.
+ * @param lw The windows. */
+void     openpete_load_windows_close(openpete_load_windows_t* lw);
 
 #ifdef __cplusplus
 }

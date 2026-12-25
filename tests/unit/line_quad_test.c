@@ -18,6 +18,7 @@
 
 #include "renderer/native_gte.h"
 #include "openpete_native_render.h"
+#include "openpete_scene_bound.h"
 #include "renderer/orchestrator.h"
 #include "game_layout.h"
 #include "psx_gpu_line.h"
@@ -59,6 +60,9 @@ void openpete_native_fov_note_canon(double H_canon, double y_row) { (void)H_cano
  * @param out Unused.
  * @return 0, no interpolated position. */
 int openpete_native_interp_pos(unsigned int key, double out[3]) { (void)key; (void)out; return 0; }
+/** @brief Link stub.
+ * @return 0, no texel bound wanted. */
+int openpete_bound_wanted(void) { return 0; }
 
 #define RANGE 64            /* end offsets in [-RANGE, RANGE] on each axis */
 #define X0 100              /* start pixel */

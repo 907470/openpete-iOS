@@ -97,6 +97,28 @@ endif()
 set_target_properties(moby_snap_rule_test PROPERTIES C_STANDARD 99)
 add_test(NAME moby_snap_rule_test COMMAND moby_snap_rule_test)
 
+# input_stage_test - header-only (openpete_input_log.h). The verdict on slot
+# 0's pad buffer after a tick: the game's own rest pad over the delivered
+# bytes is told apart from every real disagreement.
+add_executable(input_stage_test input_stage_test.c)
+target_include_directories(input_stage_test PRIVATE ${CMAKE_SOURCE_DIR}/core/include)
+set_target_properties(input_stage_test PROPERTIES C_STANDARD 11)
+add_test(NAME input_stage_test COMMAND input_stage_test)
+
+
+# scene_bound_test - scene_bound.c alone. Which edges of a model's faces the
+# texture continues across, and the store that keeps the bounds per model.
+add_executable(scene_bound_test scene_bound_test.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/scene_bound.c)
+target_include_directories(scene_bound_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/rhi)
+if(NOT WIN32)
+    target_link_libraries(scene_bound_test PRIVATE m)
+endif()
+set_target_properties(scene_bound_test PROPERTIES C_STANDARD 11)
+add_test(NAME scene_bound_test COMMAND scene_bound_test)
+
 # moby_patch_list_test - header-only. The keyframe patch-list walk under
 # each game's copy loop: a count-0 entry copies one word where the loop runs
 # its body first (Spyro 2/3) and none where it tests first (Spyro 1).
@@ -331,7 +353,72 @@ add_test(NAME psxtrace_schedule_sync_sample_boot COMMAND psxtrace_schedule_test 
 add_test(NAME psxtrace_schedule_vblpos_anchor COMMAND psxtrace_schedule_test vblpos-anchor)
 add_test(NAME psxtrace_schedule_sync_spin COMMAND psxtrace_schedule_test sync-spin)
 add_test(NAME psxtrace_schedule_vblpos_covered COMMAND psxtrace_schedule_test vblpos-covered)
+add_test(NAME psxtrace_schedule_vblpos_missed COMMAND psxtrace_schedule_test vblpos-missed)
+set_tests_properties(psxtrace_schedule_vblpos_missed PROPERTIES PASS_REGULAR_EXPRESSION
+    "before the wait: 3 of 5.*vblpos-missed: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME psxtrace_schedule_cdsync_own COMMAND psxtrace_schedule_test cdsync-own)
+set_tests_properties(psxtrace_schedule_cdsync_own PROPERTIES PASS_REGULAR_EXPRESSION
+    "by openpete: 3 of 6, digest 0x45cc1591e5ef5c02.*cdsync-own: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME psxtrace_schedule_cdsync_own_other COMMAND psxtrace_schedule_test cdsync-own-other)
+set_tests_properties(psxtrace_schedule_cdsync_own_other PROPERTIES PASS_REGULAR_EXPRESSION
+    "by openpete: 3 of 6, digest 0x18da9e3aa3f807e6.*cdsync-own: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
 set_tests_properties(psxtrace_schedule_bounds PROPERTIES TIMEOUT 30)
+
+# guest_regs_test - a callback run for an interrupt keeps its frame on the
+# interrupt stack and gives the interrupted code its registers back.
+add_executable(guest_regs_test guest_regs_test.c)
+target_include_directories(guest_regs_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(guest_regs_test PROPERTIES C_STANDARD 11)
+add_test(NAME guest_regs_test COMMAND guest_regs_test)
+
+# psxtrace_events_test - which words a run takes from the reference's event
+# table, and the tables it refuses. Compiles psxtrace_events.c directly.
+add_executable(psxtrace_events_test
+    psxtrace_events_test.c
+    ${CMAKE_SOURCE_DIR}/core/diag/psxtrace_events.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c
+    ${CMAKE_SOURCE_DIR}/core/psx/psx_bios_kernel_seed.c)
+target_include_directories(psxtrace_events_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/psx)
+set_target_properties(psxtrace_events_test PROPERTIES C_STANDARD 11)
+add_test(NAME psxtrace_events_test
+         COMMAND psxtrace_events_test ${CMAKE_CURRENT_BINARY_DIR}/psxtrace_events_test.bin)
+# What was taken is logged, for the numbers the oracle gate stores.
+add_test(NAME psxtrace_events_count
+         COMMAND psxtrace_events_test ${CMAKE_CURRENT_BINARY_DIR}/psxtrace_events_count.bin)
+set_tests_properties(psxtrace_events_count PROPERTIES PASS_REGULAR_EXPRESSION
+    "event table: 0 words taken from 0 free entries of 17, 5 entries in use equal.*event table: 3 words taken from 3 free entries of 17, 5 entries in use equal")
+
+# psxtrace_memory_test - which bytes of RAM a golden's `.mem` rows compare, and
+# the sidecars that are refused. Compiles psxtrace_memory.c directly.
+add_executable(psxtrace_memory_test
+    psxtrace_memory_test.c
+    ${CMAKE_SOURCE_DIR}/core/diag/psxtrace_memory.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(psxtrace_memory_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(psxtrace_memory_test PROPERTIES C_STANDARD 11)
+add_test(NAME psxtrace_memory_test
+         COMMAND psxtrace_memory_test ${CMAKE_CURRENT_BINARY_DIR}/psxtrace_memory_test.bin)
+
+# psxtrace_loads_test - the windows a golden's own reads give a region to
+# differ in: a read's length from its sectors and speed, the first and last
+# record inside, a long read outlasting a later short one, and the sidecars
+# that are refused. Compiles psxtrace_loads.c directly.
+add_executable(psxtrace_loads_test
+    psxtrace_loads_test.c
+    ${CMAKE_SOURCE_DIR}/core/diag/psxtrace_loads.c)
+target_include_directories(psxtrace_loads_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(psxtrace_loads_test PROPERTIES C_STANDARD 11)
+add_test(NAME psxtrace_loads_test
+         COMMAND psxtrace_loads_test ${CMAKE_CURRENT_BINARY_DIR}/psxtrace_loads_test.bin)
 
 # psxtrace_ratchet_test - the oracle's event ratchet: a row's listed GTE
 # events, VBL events and gameplay bursts pass, an unlisted one is new, a
@@ -1352,6 +1439,40 @@ set_target_properties(mod_games_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_games_test COMMAND mod_games_test)
 set_tests_properties(mod_games_test PROPERTIES LABELS "mods")
 
+# mod_object_test - a mod's compiled object against its stamp
+# (core/mods/mod_object.c): an emptied, cut or missing object is stale, a
+# one-line stamp is unproven, and a failed write never leaves an object
+# under another build's key. mod_object_probe is the object it cuts.
+add_library(mod_object_probe MODULE mod_object_probe.c)
+add_executable(mod_object_test
+    mod_object_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_object.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(mod_object_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_object_test PROPERTIES C_STANDARD 11)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_object_scratch)
+add_test(NAME mod_object_test COMMAND mod_object_test $<TARGET_FILE:mod_object_probe>
+                                      ${CMAKE_CURRENT_BINARY_DIR}/mod_object_scratch)
+set_tests_properties(mod_object_test PROPERTIES LABELS "mods")
+
+# mod_deps_test - the files a mod's sources include (core/mods/mod_deps.c):
+# the make rules GCC and clang print, Windows paths included, become the list
+# the loader keeps, and the build key moves with the content and the presence of
+# each listed file.
+add_executable(mod_deps_test
+    mod_deps_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_deps.c
+    ${CMAKE_SOURCE_DIR}/core/host/sha256.c)
+target_include_directories(mod_deps_test PRIVATE ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_deps_test PROPERTIES C_STANDARD 11)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_deps_scratch)
+add_test(NAME mod_deps_test COMMAND mod_deps_test ${CMAKE_CURRENT_BINARY_DIR}/mod_deps_scratch)
+set_tests_properties(mod_deps_test PROPERTIES LABELS "mods")
+
 # tracer_snapshot_test - the Spyro 1 tracer set copy clamps the guest set
 # count to the game's four-entry tables (fake bus, no game link).
 add_executable(tracer_snapshot_test
@@ -1636,6 +1757,42 @@ target_compile_options(spual_interp_test PRIVATE -Wno-unused-parameter -Wno-mayb
 set_target_properties(spual_interp_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME spual_interp_test COMMAND spual_interp_test)
 
+# spual_keyon_test - the SPU's key-on timeline against values measured on
+# consoles: the service on a two-sample grid, the first envelope step four
+# samples later, the three header reads, and key-off, restart and loop beside
+# them. The TU includes PsyX_SPUAL.cpp and stubs its other dependencies.
+add_executable(spual_keyon_test spual_keyon_test.cpp
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio/PsyX_SPUEnvelope.cpp)
+target_include_directories(spual_keyon_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio
+    ${OPENAL_INCLUDE_DIR})
+target_link_libraries(spual_keyon_test PRIVATE SDL3::SDL3-static ${OPENAL_LIBRARY})
+target_compile_options(spual_keyon_test PRIVATE -Wno-unused-parameter -Wno-maybe-uninitialized)
+set_target_properties(spual_keyon_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME spual_keyon_test COMMAND spual_keyon_test)
+
+# spual_voice_start_test - how an SPU voice starts: the grid key-ons are
+# serviced on, the wait, the header reads, the silent samples, the head's
+# start position, key-offs and overrides beside a key-on, saved states, the
+# host's grid phase, and random writes against a model derived from the write
+# times. The TU includes PsyX_SPUAL.cpp and stubs its other PsyCross
+# dependencies.
+add_executable(spual_voice_start_test spual_voice_start_test.cpp
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio/PsyX_SPUEnvelope.cpp)
+target_include_directories(spual_voice_start_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio)
+target_include_directories(spual_voice_start_test PRIVATE ${OPENAL_INCLUDE_DIR})
+target_link_libraries(spual_voice_start_test PRIVATE SDL3::SDL3-static ${OPENAL_LIBRARY})
+target_compile_options(spual_voice_start_test PRIVATE -Wno-unused-parameter -Wno-maybe-uninitialized)
+set_target_properties(spual_voice_start_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME spual_voice_start_test COMMAND spual_voice_start_test)
+
 # spu_envelope_test - the SPU level generators of PsyX_SPUEnvelope.cpp (a
 # voice's ADSR envelope, its ENVX, and the volume-register sweeps) against
 # the reference's measured levels, every 44.1 kHz boundary of every case of
@@ -1697,6 +1854,7 @@ set(RHI_STRESS_SOURCES
     rhi_compile_stress.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
@@ -1734,6 +1892,29 @@ set_tests_properties(rhi_compile_stress PROPERTIES SKIP_RETURN_CODE 77 LABELS "v
 # per logical core before it, at most half of them running after it.
 add_test(NAME rhi_compile_pool_boot COMMAND rhi_compile_stress 0 0 - boot)
 set_tests_properties(rhi_compile_pool_boot PROPERTIES SKIP_RETURN_CODE 77 LABELS "vulkan")
+
+# rhi_filter_const_test - constant 10 of a filtered twin carries its
+# pipeline's blend class, over every blend mode and texel filter, in the job's
+# key and in the copy it compiles from. Compiles rhi_vulkan.c in for its static
+# functions; no Vulkan device.
+get_property(OPENPETE_RHI_SOURCES GLOBAL PROPERTY OPENPETE_RHI_SOURCES)
+set(RHI_FILTER_CONST_SOURCES ${OPENPETE_RHI_SOURCES})
+list(FILTER RHI_FILTER_CONST_SOURCES EXCLUDE REGEX "rhi_vulkan\\.c$")
+foreach(src IN LISTS RHI_FILTER_CONST_SOURCES)
+    if(src MATCHES "rhi_shaders_embedded\\.c$")
+        set_source_files_properties(${src} PROPERTIES GENERATED TRUE)
+    endif()
+endforeach()
+add_executable(rhi_filter_const_test rhi_filter_const_test.c ${RHI_FILTER_CONST_SOURCES}
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(rhi_filter_const_test PRIVATE ${RHI_STRESS_INCLUDES})
+target_compile_definitions(rhi_filter_const_test PRIVATE VK_NO_PROTOTYPES)
+target_link_libraries(rhi_filter_const_test PRIVATE SDL3::SDL3-static ${CMAKE_DL_LIBS})
+add_dependencies(rhi_filter_const_test openpete_rhi)
+set_target_properties(rhi_filter_const_test PROPERTIES C_STANDARD 11)
+add_test(NAME rhi_filter_const_test COMMAND rhi_filter_const_test)
 
 # The same harness with the RHI compiled in under ThreadSanitizer. Built on
 # request only (cmake --build --preset linux-release --target

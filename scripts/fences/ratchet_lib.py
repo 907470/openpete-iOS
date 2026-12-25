@@ -319,14 +319,14 @@ def may_build(build=True):
 def _cmake(cmd, root, what):
     """Run a cmake command under nice -n 10. -> seconds taken; Refusal
     naming `what` with the output tail on a nonzero exit."""
-    t0 = time.time()
+    t0 = time.monotonic()
     p = subprocess.run(NICE + cmd, cwd=root, capture_output=True, text=True,
                        errors="replace")
     if p.returncode != 0:
         tail = (p.stdout + p.stderr).strip()[-1200:]
         raise Refusal("%s failed (rc %d, `%s`):\n%s"
                       % (what, p.returncode, " ".join(cmd), tail))
-    return time.time() - t0
+    return time.monotonic() - t0
 
 
 def configure_db(root, fence, preset, path, build=True):
@@ -503,7 +503,7 @@ def ensure_db_inputs(root, fence, path, rels=None, jobs=8, build=True,
     a fence that compiles or parses the database's TUs as they are. dbname
     names the database in the messages. -> the note for the fence's output
     line: entries probed, seconds, and the build when one ran."""
-    t0 = time.time()
+    t0 = time.monotonic()
     probed = []
 
     def probe():
@@ -512,7 +512,7 @@ def ensure_db_inputs(root, fence, path, rels=None, jobs=8, build=True,
         return missing, []
     _, note = ensure_inputs(fence, dbname, path, probe, build)
     return "inputs: %d entries probed, %.1f s%s" % (
-        probed[-1], time.time() - t0, ", " + note if note else "")
+        probed[-1], time.monotonic() - t0, ", " + note if note else "")
 
 
 def mingw_db(root, fence, env_var, configure=True):

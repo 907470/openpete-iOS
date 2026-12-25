@@ -61,6 +61,7 @@ void psyq_game_mirror_memcard_init(CPUState* cpu) {
 }
 
 uint32_t psyq_game_rand_seed_addr(void) { return psyq_game_hooks()->rand_seed_addr; }
+uint32_t psyq_game_interrupt_sp(void) { return psyq_game_hooks()->interrupt_sp; }
 uint16_t psyq_game_root_counter2(void) { return psyq_game_hooks()->root_counter2; }
 uint32_t psyq_game_libgpu_env_addr(void) { return psyq_game_hooks()->libgpu_env_addr; }
 uint32_t psyq_game_libgpu_clear_block_addr(void) {

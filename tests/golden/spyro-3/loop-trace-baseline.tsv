@@ -1,7 +1,7 @@
 # Host-loop decision-trace baseline (tests/harness/check_loop_trace.sh --bless).
 # row	rc	records	sha256 of the compared fields	engagement (non-zero counts)
 t1	0	39429	fc94c395f3e7c0c8a9cdbf1b86b9666b41a6e91afa227c8023d81b75d8a6b585	none=19606 canon-inline=19821 iterations=39427 headers=1 close_steps=37
-t2-ra	0	2592	18abd72b96952e8d27cad466f143aa2791479b3aafcb0c004ba9a0ecc50ae745	none=1287 canon-inline=1303 speculated=475 left=4 iterations=2590 headers=1 close_steps=39
+t2-ra	0	2592	2f5da8ef106f07ff2eab3e977b1d3b495d82515ebfbabadb9dfb47ba46d26307	none=1291 canon-inline=1299 speculated=475 left=4 iterations=2590 headers=1 close_steps=39
 t2-stress	0	2592	b5221da51e6629dc946d1556935bbf85cf3e884894e3950d09cb5693f00babbb	none=1287 canon-inline=1303 iterations=2590 headers=1 close_steps=38
 t2-rw	0	3467	d15a51b3767d9930228b94eb1d7d932f96fac880094bf91eb3a60479cce8ccb8	none=1742 canon-inline=1723 rollbacks=35 iterations=3465 headers=1 close_steps=38
 t3	0	14855	7b16961146967e20e323c0a1f4195fb8cebb4f84a2c64777e0985200a3bd9f13	canon-lag=3737 intermediate=11116 v-strict=11100 iterations=14853 headers=1 close_steps=39

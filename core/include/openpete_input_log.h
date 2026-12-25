@@ -18,10 +18,10 @@
  *     arbitrary savestate load is a foreign timeline, where truncating
  *     would fabricate a bogus input history; bk2_record's finalize-on-load
  *     guard handles that case instead).
- *   - runahead driver: source of held-input for speculative ticks.
+ *   - api->pad_read: the staged record, inside the tick (see Staging below).
  *
  * Entries use bk2 axis order (LX, LY, RX, RY) - the recorder's storage
- * order, converted from the PSX readback order by the producer.
+ * order, converted from the PSX pad buffer's order by the producer.
  *
  * Indices are absolute append counts for the process lifetime (no sliding
  * window yet). If a window is ever needed, add a base offset then - the
@@ -32,6 +32,7 @@
 #define OPENPETE_INPUT_LOG_H
 
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -71,8 +72,10 @@ void input_port_clear(openpete_input_port_t* p);
  *
  * Slot 0 is staged from the pad override channel, which every producer
  * (live host decode, bk2 replay, the rewind burst, the settings menu) has
- * already stamped by then. The value the log stores for slot 0 is still the
- * post-yield guest readback, unchanged: staging only publishes it early. */
+ * already stamped by then. The log stores for slot 0 the pad the host wrote
+ * into the guest's buffer, the stamped channel, and not the buffer after the
+ * tick: a replay goes through the same write, and the game or libpad can
+ * have put other bytes in the buffer by then. */
 
 /** @brief Reset the staged record to empty ports and stamp the VBL of the tick about to run.
  *
@@ -90,13 +93,48 @@ void input_log_stage_reset(unsigned vbl);
  * @param axes LX, LY, RX, RY in bk2 order, or NULL for centred sticks. */
 void input_log_stage_port(int slot, uint16_t bits, const uint8_t axes[4]);
 
-/** @brief Overwrite staged slot 0 with the post-yield guest readback and mark it present.
+/* How the pad buffer read back after a tick relates to the staged record. */
+typedef enum {
+    INPUT_STAGE_MATCH = 0,   /* the buffer holds the staged bytes */
+    INPUT_STAGE_GAME_REST,   /* the game stored its rest pad over them */
+    INPUT_STAGE_MISMATCH     /* neither: the tick can have read bytes no one staged */
+} input_stage_verdict_t;
+
+/** @brief Compare the buttons and axes of two ports.
  *
- * The other ports are left as staged. The readback is the value the log
- * stores for slot 0; the pre-yield staging only published it early.
- * @param bits PSX pad bitfield read back from the guest, 1 = released.
- * @param axes LX, LY, RX, RY in bk2 order, or NULL for centred sticks. */
-void input_log_stage_p1_readback(uint16_t bits, const uint8_t axes[4]);
+ * @param a the first port.
+ * @param b the second port.
+ * @return 1 when they are equal, else 0. */
+static inline int input_port_same(const openpete_input_port_t* a, const openpete_input_port_t* b) {
+    return a->bits == b->bits && memcmp(a->axes, b->axes, sizeof a->axes) == 0;
+}
+
+/** @brief Classify slot 0's pad buffer after a tick against the record staged before it.
+ *
+ * A demo-playback step of Spyro 2 (func_80012488) and Spyro 3
+ * (func_8003A2B0) lends the game's pad buffer to the recorded input and
+ * ends by storing a rest pad into it: every button released, all four axes
+ * 0x7F, where the host's centred stick is 128. The bytes the host delivered
+ * were in the buffer until then, so the stage is right when the delivered
+ * pad is the staged one. Spyro 3's pad read stores the same centre over the
+ * sticks alone, before it reads them, on the VBL it first finds an analog
+ * pad (func_8003A010 calls func_80039E34), which happens after each demo;
+ * with no button held the buffer is then the rest pad too. Any other
+ * difference is a mismatch, a buffer one unit off the rest pad included.
+ * @param staged the staged port.
+ * @param delivered the pad the host's last write of the tick put into the
+ *        buffer, or NULL when the tick took none.
+ * @param readback the buffer after the tick.
+ * @return the verdict. */
+static inline input_stage_verdict_t input_stage_verdict(const openpete_input_port_t* staged,
+                                                        const openpete_input_port_t* delivered,
+                                                        const openpete_input_port_t* readback) {
+    static const openpete_input_port_t rest = { 0xFFFFu, { 0x7F, 0x7F, 0x7F, 0x7F }, 1 };
+    if (input_port_same(staged, readback)) return INPUT_STAGE_MATCH;
+    if (delivered && input_port_same(staged, delivered) && input_port_same(readback, &rest))
+        return INPUT_STAGE_GAME_REST;
+    return INPUT_STAGE_MISMATCH;
+}
 
 /** @brief Return the staged record.
  *

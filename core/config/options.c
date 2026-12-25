@@ -1044,6 +1044,7 @@ void openpete_options_init(openpete_options_t* opts) {
     opts->hide_classes = NULL;
     opts->psycross_native_raster = 0;  /* reference renders on the window-derived square-pixel grid */
     opts->texture_mapping = OPENPETE_TEXTURE_MAPPING_PERSPECTIVE;  /* --texture-mapping affine for the PSX texture swim */
+    opts->texture_filter  = OPENPETE_TEXTURE_FILTER_NEAREST;  /* --texture-filter bilinear blends the four texels around a fragment */
     /* Retained-terrain GPU cache (default on) and the resident disc image
      * (default auto); -1 = unset until resolve_env_spellings applies the env
      * spelling (OPENPETE_TERRAIN_CACHE, OPENPETE_DISC_CACHE) or the default. */
@@ -1471,6 +1472,17 @@ static int parse_one_flag(openpete_options_t* opts, int argc, char** argv,
             opts->texture_mapping = OPENPETE_TEXTURE_MAPPING_AFFINE;
         } else {
             fprintf(stderr, "openpete: --texture-mapping expects perspective|affine, got: %s\n", v);
+            return OPENPETE_EXIT_SETUP_ERROR;
+        }
+        i++;
+    } else if (strcmp(a, "--texture-filter") == 0) {
+        if (needs_value(a, argc, argv, i, &v) != 0) return OPENPETE_EXIT_SETUP_ERROR;
+        if (strcmp(v, "nearest") == 0) {
+            opts->texture_filter = OPENPETE_TEXTURE_FILTER_NEAREST;
+        } else if (strcmp(v, "bilinear") == 0) {
+            opts->texture_filter = OPENPETE_TEXTURE_FILTER_BILINEAR;
+        } else {
+            fprintf(stderr, "openpete: --texture-filter expects nearest|bilinear, got: %s\n", v);
             return OPENPETE_EXIT_SETUP_ERROR;
         }
         i++;

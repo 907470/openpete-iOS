@@ -55,7 +55,30 @@ source "$(dirname "${BASH_SOURCE[0]}")/../presentation-game.sh"
 #                       seconds later if it is still alive.
 #   PG_CAPTURE_STDOUT   file for stdout; unset sends it to LOG with stderr
 #
-# Returns the run's exit status, or 1 when a named output is missing.
+# Returns the run's exit status, or 1 when a named output is missing or when
+# the log contradicts or lacks the renderer's bound-words line (pg_owes_words).
+
+# pg_owes_words OUTPUTS <run args...>: whether a run that exits 0 must have
+# printed the renderer's `bound-words:` line. The engine prints it at every
+# shutdown (native_render.c openpete_native_render_shutdown), so a run that
+# asks for a native picture or arms the native renderer owes it. Two runs do
+# not: one that leaves at --halt-at-pc, past the shutdown, and one of a
+# program from outside this tree's build/ that predates the line.
+pg_owes_words() {
+    local outs="$1" a armed=0; shift
+    [[ "$outs" == *-vk.png* ]] && armed=1
+    for a in "OPENPETE_HEADLESS_NATIVE=${OPENPETE_HEADLESS_NATIVE:-}" ${PG_CAPTURE_ENV[@]+"${PG_CAPTURE_ENV[@]}"} "$@"; do
+        case "$a" in
+            --halt-at-pc*) return 1 ;;
+            --screenshot-on-frame*) armed=1 ;;
+            OPENPETE_HEADLESS_NATIVE= | OPENPETE_HEADLESS_NATIVE=0) ;;
+            OPENPETE_HEADLESS_NATIVE=*) armed=1 ;;
+        esac
+    done
+    [[ $armed = 1 ]] || return 1
+    [[ "$(realpath -m "$PG_BIN")" == "$(realpath -m build)"/* ]] || grep -qaF 'bound-words: presents=' "$PG_BIN"
+}
+
 pg_capture() {
     local log="$1" outs="$2"; shift 2
     [[ "${1:-}" == "--" ]] && shift
@@ -111,5 +134,15 @@ pg_capture() {
         echo "pg_capture: run produced no $o (see $log)" >&2
         return 1
     done
+    # The texel bounds of model faces are packed and uploaded under a filter
+    # that reads them alone (native_render.c cz_words_upload).
+    if grep -qaE '^bound-words: presents=[1-9][0-9]* .*models_filter=0' "$log"; then
+        echo "pg_capture: bound words uploaded without a filter on model faces (see $log)" >&2
+        return 1
+    fi
+    if [[ $rc -eq 0 ]] && ! grep -qa '^bound-words: presents=' "$log" && pg_owes_words "$outs" "$@"; then
+        echo "pg_capture: the run exited 0 without the renderer's bound-words line (see $log)" >&2
+        return 1
+    fi
     return $rc
 }

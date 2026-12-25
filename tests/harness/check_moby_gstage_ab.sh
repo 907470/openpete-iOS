@@ -174,7 +174,8 @@ for i in "${!SLUGS[@]}"; do
         for phase in $LEGS_SPEC; do
             legs=$((legs + 1))
             tag="${SLUGS[$i]}__${lod}__${phase}"
-            if ! leg "$tag" "${LEVELS[$i]}" "${POSES[$i]}" "${STARTS[$i]}" "$lod" "$phase" "${LAUNCH[$i]}"; then
+            if ! win_launch "$OUT/$tag.log" \
+                 leg "$tag" "${LEVELS[$i]}" "${POSES[$i]}" "${STARTS[$i]}" "$lod" "$phase" "${LAUNCH[$i]}"; then
                 echo "[gstage] leg=$tag NO-CAPTURE (log $OUT/$tag.log)"
                 missing=$((missing + 1)); continue
             fi

@@ -39,7 +39,11 @@ set(RHI_SHADER_INCLUDES ${RHI_SHADER_SRC_DIR}/psx_clut.glsl
                         ${RHI_SHADER_SRC_DIR}/portal_cover.glsl
                         ${RHI_SHADER_SRC_DIR}/portal_cover_scene.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_shade.glsl
+                        ${RHI_SHADER_SRC_DIR}/terrain_cover.glsl
+                        ${RHI_SHADER_SRC_DIR}/terrain_cover_census.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_filter.glsl
+                        ${RHI_SHADER_SRC_DIR}/psx_filter_scene.glsl
+                        ${RHI_SHADER_SRC_DIR}/psx_scene_census.glsl
                         ${RHI_SHADER_SRC_DIR}/prepass_pack.glsl
                         ${RHI_SHADER_SRC_DIR}/moby_shell.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_moby_snap.glsl
@@ -246,6 +250,37 @@ foreach(s IN ITEMS quad_key psx_scene_key)
         VERBATIM)
     list(APPEND RHI_SHADER_SPV ${RHI_SHADER_OUT_DIR}/${s}_snapb.frag.spv)
 endforeach()
+# <stage>_filt: the filtered twin of a scene stage or of the drop shadow's (OP_SCENE_FILT,
+# psx_filter_scene.glsl), which a pipeline with rhi_pipeline_desc.filter_twin
+# draws with under a texel filter that covers model faces; the stage itself
+# holds no filter code. One for the vertex stage and one for every fragment
+# variant above that draws model faces: the _rim stage draws terrain alone.
+function(rhi_scene_filt stem ext src)
+    set(out ${RHI_SHADER_OUT_DIR}/${stem}_filt.${ext}.spv)
+    set(defs --define-macro OP_SCENE_FILT=1)
+    foreach(d IN LISTS ARGN)
+        list(APPEND defs --define-macro ${d}=1)
+    endforeach()
+    add_custom_command(
+        OUTPUT ${out}
+        COMMAND ${GLSLANG_VALIDATOR} -V -I${RHI_SHADER_SRC_DIR} ${defs} ${RHI_SHADER_SRC_DIR}/${src} -o ${out}
+        DEPENDS ${RHI_SHADER_SRC_DIR}/${src} ${RHI_SHADER_INCLUDES}
+        COMMENT "glslangValidator ${src} (OP_SCENE_FILT) -> ${stem}_filt.${ext}.spv"
+        VERBATIM)
+    set(RHI_SHADER_SPV ${RHI_SHADER_SPV} ${out} PARENT_SCOPE)
+endfunction()
+rhi_scene_filt(psx_scene vert psx_scene.vert)
+rhi_scene_filt(psx_scene frag psx_scene.frag)
+rhi_scene_filt(psx_scene_cover frag psx_scene.frag OP_PORTAL_COVER)
+rhi_scene_filt(psx_scene_key frag psx_scene_key.frag)
+rhi_scene_filt(psx_scene_key_cover frag psx_scene_key.frag OP_PORTAL_COVER)
+rhi_scene_filt(psx_scene_key_actor frag psx_scene_key.frag OP_ACTOR_TIE)
+rhi_scene_filt(psx_scene_key_shell frag psx_scene_key.frag OP_ACTOR_TIE OP_MOBY_SHELL)
+rhi_scene_filt(psx_scene_key_actor_snap frag psx_scene_key.frag OP_ACTOR_TIE OP_MOBY_SNAP)
+rhi_scene_filt(psx_scene_key_shell_snap frag psx_scene_key.frag OP_ACTOR_TIE OP_MOBY_SNAP OP_MOBY_SHELL)
+rhi_scene_filt(psx_scene_key_snapb frag psx_scene_key.frag OP_MOBY_SNAP OP_PORTAL_COVER)
+rhi_scene_filt(shadow_decal_tex vert shadow_decal_tex.vert)
+rhi_scene_filt(shadow_decal_tex frag shadow_decal_tex.frag)
 # terrain_anim.vert: terrain.vert recompiled with the poly-anim vertex-lerp
 # path (second vertex binding = previous-tick positions/corners).
 add_custom_command(
@@ -315,15 +350,40 @@ endforeach()
 # OPENPETE_HARNESS_SHADERS, off in the distribution presets, where a census
 # is refused. All go through the same SSA passes: the NVIDIA memory-form
 # fault is a property of the stage's form.
-option(OPENPETE_HARNESS_SHADERS "Embed the terrain census vertex stages (terrain_*_carrier.vert)" ON)
+option(OPENPETE_HARNESS_SHADERS "Embed the census stages (terrain_*_carrier.vert, psx_scene*_census*_filt.frag)" ON)
+# <stage>_census[ctl]_filt.frag: the filtered fragment twins above compiled
+# with OP_SCENE_CENSUS, the hole census (psx_scene_census.glsl), and with
+# OP_SCENE_CENSUS_CTL as well, its control. OPENPETE_SCENE_HOLECENSUS draws with
+# them in place of the twins (rhi_vulkan.c job_twin_stages).
+if(OPENPETE_HARNESS_SHADERS)
+    foreach(kind IN ITEMS census censusctl)
+        set(on OP_SCENE_CENSUS)
+        if(kind STREQUAL "censusctl")
+            list(APPEND on OP_SCENE_CENSUS_CTL)
+        endif()
+        rhi_scene_filt(psx_scene_${kind} frag psx_scene.frag ${on})
+        rhi_scene_filt(psx_scene_cover_${kind} frag psx_scene.frag ${on} OP_PORTAL_COVER)
+        rhi_scene_filt(psx_scene_key_${kind} frag psx_scene_key.frag ${on})
+        rhi_scene_filt(psx_scene_key_cover_${kind} frag psx_scene_key.frag ${on} OP_PORTAL_COVER)
+        rhi_scene_filt(psx_scene_key_actor_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE)
+        rhi_scene_filt(psx_scene_key_shell_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE OP_MOBY_SHELL)
+        rhi_scene_filt(psx_scene_key_actor_snap_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE OP_MOBY_SNAP)
+        rhi_scene_filt(psx_scene_key_shell_snap_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE OP_MOBY_SNAP OP_MOBY_SHELL)
+        rhi_scene_filt(psx_scene_key_snapb_${kind} frag psx_scene_key.frag ${on} OP_MOBY_SNAP OP_PORTAL_COVER)
+        rhi_scene_filt(shadow_decal_tex_${kind} frag shadow_decal_tex.frag ${on})
+    endforeach()
+endif()
 # terrain_texcensus_nbr[_opq|_why|_rd][_nofold].frag: terrain.frag compiled with
 # OP_TEX_CENSUS=5, the texel filter's neighbour census (terrain_shade.glsl
 # op_nbr_census_word), selected by OPENPETE_TERRAIN_TEXCENSUS=5 with the
 # census vertex stages; _opq with both at 6 (blended faces discarded), _why
 # with both at 7 (the coverage word op_nbr_why_word), _rd with both at 8
-# (fragments that read no neighbour discarded); harness only.
+# (fragments that read no neighbour discarded). terrain_cover_words and
+# terrain_cover_layers[_nofold].frag: the coverage censuses 9 and 10
+# (terrain_cover_census.glsl); terrain_cover_behind[_nofold].frag: the shipped
+# colour stage with blended faces discarded (11). Harness only.
 if(OPENPETE_HARNESS_SHADERS)
-    foreach(kind IN ITEMS nbr nbr_opq nbr_why nbr_rd)
+    foreach(kind IN ITEMS nbr nbr_opq nbr_why nbr_rd words layers behind)
         foreach(f IN ITEMS fold nofold)
             set(defs --define-macro OP_TEX_CENSUS=5)
             if(kind STREQUAL "nbr_opq")
@@ -332,8 +392,17 @@ if(OPENPETE_HARNESS_SHADERS)
                 set(defs --define-macro OP_TEX_CENSUS=7)
             elseif(kind STREQUAL "nbr_rd")
                 set(defs --define-macro OP_TEX_CENSUS=8)
+            elseif(kind STREQUAL "words")
+                set(defs --define-macro OP_TEX_CENSUS=9)
+            elseif(kind STREQUAL "layers")
+                set(defs --define-macro OP_TEX_CENSUS=10)
+            elseif(kind STREQUAL "behind")
+                set(defs --define-macro OP_TER_NO_BLENDED=1)
             endif()
             set(name terrain_texcensus_${kind})
+            if(NOT kind MATCHES "^nbr")
+                set(name terrain_cover_${kind})
+            endif()
             if(f STREQUAL "nofold")
                 list(APPEND defs --define-macro TERRAIN_NOFOLD=1)
                 set(name ${name}_nofold)
@@ -438,6 +507,15 @@ add_custom_command(
     DEPENDS ${RHI_SHADER_SOURCES} ${RHI_FP64_GUARD}
     COMMENT "shader fp64 fence: no fp64 spelling in the shader sources"
     VERBATIM)
+# The scene stages hold no part of the texel filter and their filtered twins
+# hold all of it (scene_filter_guard.py), read from the compiled modules.
+set(RHI_SCENE_FILTER_GUARD ${CMAKE_SOURCE_DIR}/scripts/fences/scene_filter_guard.py)
+add_custom_command(
+    OUTPUT ${RHI_SHADER_OUT_DIR}/scene_filter.stamp
+    COMMAND python3 ${RHI_SCENE_FILTER_GUARD} ${RHI_SHADER_OUT_DIR}/scene_filter.stamp ${RHI_SHADER_SPV}
+    DEPENDS ${RHI_SHADER_SPV} ${RHI_SCENE_FILTER_GUARD}
+    COMMENT "scene filter fence: no filter part in a plain scene stage"
+    VERBATIM)
 # Embed the compiled .spv into the binary: a build-time step
 # (embed_shaders.py) turns the SPIR-V into a generated C source (byte arrays
 # + a name->blob table), which is compiled into the library. The renderer
@@ -452,6 +530,7 @@ add_custom_command(
     COMMAND python3 ${RHI_EMBED_PY} ${RHI_EMBED_C} ${RHI_SHADER_SPV}
     DEPENDS ${RHI_SHADER_SPV} ${RHI_EMBED_PY}
             ${RHI_SHADER_OUT_DIR}/fp64_capability.stamp ${RHI_SHADER_OUT_DIR}/fp64_source.stamp
+            ${RHI_SHADER_OUT_DIR}/scene_filter.stamp
     COMMENT "Embedding SPIR-V shaders -> rhi_shaders_embedded.c"
     VERBATIM)
 

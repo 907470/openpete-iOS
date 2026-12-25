@@ -1,5 +1,5 @@
 {
- "source_sha": "f5e695edbd72cab29128bca0a947147ca99f5c56",
+ "source_sha": "6946c1cc5752aad8e944ad9d69663f0cbc508e0e",
  "format": 1,
  "game": "spyro-2",
  "entries": [
@@ -911,6 +911,46 @@
    "knob": "texture_mapping",
    "build_cond": null,
    "def": "perspective",
+   "default_note": null
+  },
+  {
+   "id": "knob:texture_filter",
+   "flag": "--texture-filter",
+   "env": null,
+   "config_key": "texture_filter",
+   "schema_type": "enum",
+   "vocab": [
+    "nearest",
+    "bilinear"
+   ],
+   "aliases": [],
+   "type": "enum",
+   "mut": "live",
+   "effect": "presentation",
+   "replay": "render",
+   "hold": false,
+   "content_tokens": false,
+   "no_mod": false,
+   "mod_surface": true,
+   "tokens": [
+    "nearest",
+    "bilinear"
+   ],
+   "section": "Display",
+   "block": "release",
+   "build_cond": null,
+   "cli_only": false,
+   "def": "nearest",
+   "default_note": null,
+   "game": "core"
+  },
+  {
+   "id": "flag:--texture-filter",
+   "flag": "--texture-filter",
+   "takes_arg": "required",
+   "knob": "texture_filter",
+   "build_cond": null,
+   "def": "nearest",
    "default_note": null
   },
   {
@@ -2188,6 +2228,30 @@
    "build_cond": null,
    "def": null,
    "default_note": "env OPENPETE_TEXPACK_DIR, else assets/textures/<game> next to the executable"
+  },
+  {
+   "id": "knob:texpack_dump_dir",
+   "flag": null,
+   "env": "OPENPETE_TEXPACK_DUMP_DIR",
+   "config_key": null,
+   "schema_type": null,
+   "vocab": [],
+   "aliases": [],
+   "type": "string",
+   "mut": "restart",
+   "effect": "gameplay",
+   "replay": "latched",
+   "hold": false,
+   "content_tokens": false,
+   "no_mod": false,
+   "mod_surface": false,
+   "section": "Paths",
+   "block": "release",
+   "build_cond": null,
+   "cli_only": false,
+   "def": null,
+   "default_note": "unset: no dump",
+   "game": "core"
   },
   {
    "id": "knob:controller_db",
@@ -5188,6 +5252,30 @@
    "id": "knob:MOBY_OCCLUSION",
    "flag": null,
    "env": "OPENPETE_MOBY_OCCLUSION",
+   "config_key": null,
+   "schema_type": null,
+   "vocab": [],
+   "aliases": [],
+   "type": "string",
+   "mut": "live",
+   "effect": "gameplay",
+   "replay": "env",
+   "hold": false,
+   "content_tokens": false,
+   "no_mod": false,
+   "mod_surface": false,
+   "section": "Debug",
+   "block": "debug",
+   "build_cond": null,
+   "cli_only": false,
+   "def": "1",
+   "default_note": null,
+   "game": "core"
+  },
+  {
+   "id": "knob:DEPTH_PREPASS",
+   "flag": null,
+   "env": "OPENPETE_DEPTH_PREPASS",
    "config_key": null,
    "schema_type": null,
    "vocab": [],
@@ -12580,6 +12668,12 @@
    "displayed": true
   },
   {
+   "id": "menu:menu.texfilter",
+   "knob": "texture_filter",
+   "hint": "SMOOTH TEXTURES INSTEAD OF SHARP PIXELS",
+   "displayed": true
+  },
+  {
    "id": "menu:menu.dither",
    "knob": "dither",
    "hint": "PSX 15 BIT COLOUR AND DITHER",
@@ -14552,7 +14646,7 @@
  ],
  "selfcheck": {
   "flag": {
-   "checked": 57,
+   "checked": 58,
    "unchecked": 38,
    "failed": 0
   },
@@ -14568,7 +14662,7 @@
   },
   "env": {
    "checked": 0,
-   "unchecked": 321,
+   "unchecked": 323,
    "failed": 0
   },
   "failures": []

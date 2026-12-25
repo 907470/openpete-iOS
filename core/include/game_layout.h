@@ -1563,6 +1563,17 @@ typedef struct game_layout {
         uint32_t update_len;
         uint32_t near_dist;
     } zoe;
+
+    /* A function that reads the raw pad buffer in the tick that stored a
+     * rest pad over it, which games/common/features/pad_reread.c gives the
+     * buffer's last pad data at its entry. `reader` is the function (0 =
+     * none); it reads the buffer only while the word at `gate_word` holds
+     * `gate_value`. */
+    struct {
+        uint32_t reader;
+        uint32_t gate_word;
+        uint32_t gate_value;
+    } pad_reread;
 } game_layout_t;
 
 #define GAME_FONT_NONE            0

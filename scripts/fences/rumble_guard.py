@@ -105,7 +105,7 @@ SH_ASSIGN = re.compile(r"""(?:^\s*|[;&|(]\s*|\b(?:export|local|readonly|declare|
 # Words that may precede the executed word of a command: wrappers, their
 # numeric arguments, options, assignments and array expansions of a prefix.
 PREFIX_WORD = re.compile(r"""(?:env|exec|command|nohup|setsid|time|nice|timeout
-    |stdbuf|ionice|taskset|sudo|xvfb-run|op_own_run|!|then|do|else
+    |stdbuf|ionice|taskset|sudo|xvfb-run|op_own_run|op_mem_run|!|then|do|else
     |[\d.]+[smhd]?|-\S*|[A-Za-z_]\w*=\S*|"?\$\{\w+\[@\]\}"?)$""", re.X)
 # Text after a binary that marks it as executed: an option or forwarded
 # arguments.

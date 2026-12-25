@@ -30,8 +30,7 @@
 #   tests/harness/check_ubsan.sh --build-only [--build-dir=DIR]
 # --build-only configures DIR when it has no build.ninja and builds the
 # openpete target under nice 10 with OPENPETE_UBSAN_JOBS jobs (default: the
-# CPU count); a run never builds. OPENPETE_FRAME_LIMIT passes through to the
-# oracle harness; a truncated run never reaches psxtrace-eof and fails.
+# CPU count); a run never builds. The oracle row is always the full one.
 # Exit 0 PASS. 1 FAIL: a strict-TU report, an abort, an oracle divergence,
 # no psxtrace-eof, or a binary that is not strict-instrumented. 64 SKIP: no
 # clang-19, no binary, no disc or no golden capture tooling.

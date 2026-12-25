@@ -39,14 +39,6 @@ void input_log_stage_port(int slot, uint16_t bits, const uint8_t axes[4]) {
     p->present = 1;
 }
 
-void input_log_stage_p1_readback(uint16_t bits, const uint8_t axes[4]) {
-    openpete_input_port_t* p = &s_staged.port[0];
-    p->bits = bits;
-    if (axes) memcpy(p->axes, axes, 4);
-    else      p->axes[0] = p->axes[1] = p->axes[2] = p->axes[3] = 128;
-    p->present = 1;
-}
-
 const openpete_input_rec_t* input_log_staged(void) { return &s_staged; }
 
 unsigned input_log_staged_vbl(void) { return s_staged_vbl; }

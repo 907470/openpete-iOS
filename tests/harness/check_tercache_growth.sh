@@ -169,7 +169,7 @@ run_leg() {  # tag frame-limit envs... -- args...
     [[ "${1:-}" == "--" ]] && shift
     local log="$OUT/$tag.log"
     rm -f "$log"
-    env OPENPETE_VIBRATION=0 OPENPETE_HEADLESS_NATIVE=1 OPENPETE_TERRAIN_CACHE_FORCE=1 \
+    op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_HEADLESS_NATIVE=1 OPENPETE_TERRAIN_CACHE_FORCE=1 \
         "${envs[@]}" timeout 3600 "$EXE" "${PG_RUN_ARGS[@]}" --headless --no-config \
         --no-card --mute 1 --vibration 0 --renderer vk --disc-cache 0 --disc "$PG_DISC" \
         --frame-limit "$limit" "$@" < /dev/null > "$log" 2>&1

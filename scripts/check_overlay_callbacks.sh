@@ -71,14 +71,14 @@ for game in "${GAMES[@]}"; do
     # table plus its cutscene table (credits: the short roll covers the
     # overlay); a game without the flag runs one plain boot.
     rows="$dir/rows.txt"
-    "$exe" --skip-to-level 2>&1 \
+    "$exe" --game "$game" --headless --no-config --skip-to-level 2>&1 \
         | awk '/^  [a-z]/ { name=$1; n=$2; gsub(/[()]/, "", n); print name, n }' \
         > "$rows.raw" || true
     : > "$rows"
     while read -r name n; do
         echo "$name level_$n --skip-to-level"
     done < "$rows.raw" >> "$rows"
-    cutscenes="$("$exe" --skip-to-cutscene 2>&1 || true)"
+    cutscenes="$("$exe" --game "$game" --headless --no-config --skip-to-cutscene 2>&1 || true)"
     if grep -q '^  credits ' <<< "$cutscenes"; then
         echo "credits credits --skip-to-cutscene" >> "$rows"
     fi
@@ -103,7 +103,7 @@ for game in "${GAMES[@]}"; do
     case "$game" in spyro-2|spyro-3) key0=573;; esac
     export OPENPETE_BOOT_FRAMES_RESOLVED="$((BOOT_FRAMES + key0))"
     while read -r name _ flag; do echo "$name ${flag:---skip-to-level}"; done < "$rows" \
-        | xargs -P "$JOBS" -L1 bash -c 'run_row "$5" "$1" "$2" "$3" "$4" "$6"' _ "$exe" "$disc" "$dir" "$((FRAMES + key0))"
+        | xargs -P "$JOBS" -L1 bash -c 'source scripts/lib/own_children.sh; run_row "$5" "$1" "$2" "$3" "$4" "$6"' _ "$exe" "$disc" "$dir" "$((FRAMES + key0))"
 
     if ! python3 - "$game" "$dir" "$rows" <<'EOF'; then status=1; fi
 import re, sys

@@ -1,0 +1,27 @@
+# mat-fx-runs - fixture for a material's runs under the texture filter: what
+# they read of the pixel itself, a result that is no number, and a coordinate
+# below 0 (tests/harness/check_material_runs.sh).
+#
+# One terrain row. hard.frag is the Modding pages' example of a texel that
+# keeps its hard edges, with params.x = 1 the run's texel in its place. own.frag
+# draws stripes at a coordinate that params.x picks: 0 a global initialised from
+# op_uv(), 1 op_uv() read inside op_material, 2 op_uv_exact(). nan.frag divides
+# 0 by 0 at dark texels. below.frag marks the pixels one of whose runs lies
+# below 0. hard.frag and below.frag run on the player, for which the harness
+# renames the row's channel. The harness names the shader and params per leg.
+# Never enable it to play.
+
+[mod]
+id      = "mat-fx-runs"
+name    = "Material Fixture: Runs"
+version = "0.1.0"
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+api     = 13
+state    = "none"
+runahead = "pure"
+sim_mutative = false
+
+[[material]]
+frag    = "shaders/hard.frag"
+channel = "terrain"
+params  = [0.0, 0.0, 0.0, 0.0]

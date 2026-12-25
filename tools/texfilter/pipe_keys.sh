@@ -7,7 +7,8 @@
 set -u
 BINDIR="$1"; OUT="$2"; GAME="$3"; LEVEL="$4"; shift 4
 declare -A DISC=([spyro-1]=games/spyro-1/spyro-1/build/SCUS-94228.cue
-                 [spyro-2]=games/spyro-2/spyro-2/build/SCUS-94425.cue)
+                 [spyro-2]=games/spyro-2/spyro-2/build/SCUS-94425.cue
+                 [spyro-3]=games/spyro-3/spyro-3/build/SCUS-94467.cue)
 rm -rf -- "${OUT:?}"; mkdir -p "$OUT/cache"
 export OPENPETE_SANDBOX_CACHE="$OUT/cache"
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -18,7 +19,8 @@ source scripts/lib/swrender.sh
 sw_render_env
 while (( $(free -g | awk '/^Mem:/ {print $7}') < 5 )); do sleep 120; done
 root="$(op_sandbox_run_root)" || exit 1
-flock "$LOCK" env OPENPETE_SANDBOX="$root" OPENPETE_VIBRATION=0 OPENPETE_TERRAIN_CACHE_FORCE=1 \
+# The claim is taken inside the lock: a run that waits for the lock holds none.
+flock "$LOCK" scripts/lib/mem_claim.sh env OPENPETE_SANDBOX="$root" OPENPETE_VIBRATION=0 OPENPETE_TERRAIN_CACHE_FORCE=1 \
   OPENPETE_PRECOMPILE_FORCE=1 OPENPETE_PIPE_CENSUS=2 "$@" \
   timeout -k 10 1500 nice -n 10 "$BINDIR/openpete" --game "$GAME" --headless --no-config \
   --vibration 0 --disc "${DISC[$GAME]}" --disc-cache 0 --renderer vk --mute 1 --no-card \

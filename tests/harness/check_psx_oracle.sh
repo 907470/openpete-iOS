@@ -14,19 +14,26 @@
 # record, or a load burst still open); one opening outside is a gameplay
 # burst, held to the row's ratchet table like GTE and VBL events.
 # Rows flagged gameplay_neutral or host_precision are hashed and logged and
-# never fail on a divergence; their per-record divergence count is bounded
-# by the row's diverge_baseline. Any other row differing, or a transient that never
-# re-converges, is a hard failure.
+# never stop the verifier. Any other row differing, or a transient that never
+# re-converges, does. The verdict holds every one of these divergences to the
+# golden's list of tolerated differences, and a golden without one to none.
 #
 # Usage:
-#   tests/harness/check_psx_oracle.sh [--game SLUG [--recipe PATH]] [trace-path] [-- <extra openpete flags>]
+#   tests/harness/check_psx_oracle.sh [--game SLUG [--recipe PATH]] [--truncate VBLS] [--tolerated FILE] [trace-path] [-- <extra openpete flags>]
 #
 # --game SLUG (default spyro-1) sources games/SLUG/oracle.conf: the golden's
 # path, the disc, the openpete binary and the flags the run needs. The
 # golden is derived from the disc and the reference build and is
 # not committed: when it is missing the script captures it first
-# (scripts/capture_reference_trace.sh --game SLUG, ~15 min for 20k records)
+# (scripts/capture_golden.sh, about 20 min for 20k records)
 # and exits 64 when the reference emulator is not built (scripts/setup_reference.sh).
+# A recipe names the emulator its golden comes from (REFERENCE, a row of
+# tests/harness/references.tsv; without one, `earlier`): the golden and every
+# sidecar must carry that reference's id, a reference the table marks `never`
+# is not captured again, and a golden scripts/capture_golden.sh made must
+# match its manifest (tools/reference/golden_manifest.py). REFERENCE_CLOCK=1
+# in a recipe makes its row the clock row (OPENPETE_ORACLE_CLOCK below), and
+# LOAD_WINDOWS=1 beside it lets a region differ inside the golden's load windows.
 # --recipe PATH sources another recipe of the game in place of its
 # oracle.conf (games/spyro-3/oracle-card.conf: the card-present golden),
 # and the missing-golden capture uses the same recipe. A recipe that sets
@@ -39,7 +46,7 @@
 # byte-identical to it; OPENPETE_ORACLE_CARD_OUT=PATH keeps openpete's card.
 # A recipe whose reference imports CARD1_IMPORT, the card another recipe's
 # capture left (CARD1_SOURCE_RECIPE, e.g. games/spyro-3/oracle-card-save.conf),
-# has that recipe captured first when the card is missing.
+# needs that recipe's golden first when the card is missing.
 #
 # Anything after `--` is forwarded verbatim to the openpete binary, so the
 # same golden can be used to prove a feature with a game-side producer is
@@ -58,8 +65,9 @@
 # native renderer and is exempt. With OPENPETE_TERRAIN_CACHE_FORCE set to a
 # value other than 0 the run must also print a `tercache:` exit row with
 # bakes > 0, else VACUOUS (exit 3): the forced leg never baked a sector into
-# the terrain cache (llvmpipe refuses the cache without FORCE, and
-# `--terrain-cache 0` turns it off). A forwarded `--sector-visibility filled`
+# the terrain cache (llvmpipe refuses the cache without FORCE). A Windows exe
+# renders on the machine's GPU, where the cache is on by itself, and owes the
+# row without FORCE; `--terrain-cache 0` turns the cache off. A forwarded `--sector-visibility filled`
 # or `auto` on Spyro 2 or 3 owes a `sector-filled:` exit row with an engaged
 # load window, else VACUOUS (exit 3). A forwarded `--runahead N` owes the
 # armed line, no disarm and at least one speculation, else VACUOUS (exit 3);
@@ -79,16 +87,11 @@
 # gate on the Windows build from WSL. Every OPENPETE_* variable set when the
 # exe starts (the ones this script exports and the caller's) crosses through
 # scripts/lib/wslenv.sh, a value that names an existing path translated
-# to its Windows spelling; the disc, trace, seed, bk2 and card
+# to its Windows spelling; the disc, trace and card
 # arguments are passed as Windows paths. Flags forwarded after `--` are
 # passed verbatim. The exe's CRLF line ends are stripped from the log. The
 # windowed row (OPENPETE_ORACLE_WINDOWED) needs the Linux binary.
 #
-# Sibling artifacts (auto-detected - produced by pcsx-redux-trace.lua):
-#   <trace>.seed.ram   passed to openpete via --seed-ram (RAM at trace t0)
-#   <trace>.seed.cpu   passed via --seed-cpu (528B 'CSv1' CPU state at t0)
-#   <trace>.bk2        passed via --bk2 so openpete replays the same input
-#                      pcsx-redux-bk2-replay.lua drove on the oracle side
 #
 # Env knobs:
 #   OPENPETE_BIN, OPENPETE_DISC
@@ -104,7 +107,7 @@
 #                         OPENPETE_SUBTICK_RAM_GUARD=1 also FAIL on a `GUEST
 #                         RAM WRITTEN` line, a guard hit or zero armed
 #                         presents (needs a display and the lvp
-#                         ICD, else SKIP); pair with OPENPETE_FRAME_LIMIT since
+#                         ICD, else SKIP); pair with --truncate since
 #                         the run paces to the display, and with
 #                         `-- --render-fps N` above the tick rate so
 #                         intermediate presents are planned at all
@@ -118,48 +121,56 @@
 #                         re-extracts, view opens, view restores, staged
 #                         spans, armed presents or armed windows; not with
 #                         OPENPETE_ORACLE_WINDOWED
-#   OPENPETE_FRAME_LIMIT (default 200000 - safety belt; psxtrace-eof exits
-#                         first; a smaller value makes a smoke run that
-#                         cannot PASS as a full run)
+#   OPENPETE_FRAME_LIMIT  refused: a short run is asked for with --truncate
+#   OPENPETE_ORACLE_REQUIRE=1 an absent golden, binary, disc or display fails
+#                         the row instead of skipping it
+#   OPENPETE_ORACLE_RESULT=PATH writes the verdict there as JSON
 #   OPENPETE_ORACLE_RECORDS (default 20000) - the record count the golden
 #                         must carry and the run must consume for a PASS
-#   PSXTRACE_KEEP_GOING=1   diff every frame, don't stop on first mismatch
-#   OPENPETE_ORACLE_GTE_STRICT=1 a GTE hash mismatch fails the run (exit 2);
-#                         without it a GTE event fails the run unless the
-#                         row's ratchet table lists it (see below)
-#   OPENPETE_PSXTRACE_RATCHET_STRICT=1 a listed ratchet entry the complete
-#                         run did not produce fails it (exit 2)
-#   OPENPETE_ORACLE_ALLOW_KNOBS=<reason> admits OPENPETE_PSXTRACE_HEAL_WINDOW,
-#                         OPENPETE_PSXTRACE_VBL_POLICY and
-#                         OPENPETE_PSXTRACE_CLOCK_REPLAY from the caller's
-#                         environment; otherwise the run refuses them, since
-#                         each weakens or changes the verdict
+#   PSXTRACE_KEEP_GOING=1   compare every record, don't stop at the first
+#                         difference no list holds
+#   OPENPETE_PSXTRACE_*, OPENPETE_GTE_* and the rest scripts/lib/oracle_inputs.sh
+#                         lists are refused: they change the verdict.
+#                         OPENPETE_ORACLE_ALLOW_KNOBS=<reason> admits them, and
+#                         the verdict is then ALTERED (exit 5) at best. Any
+#                         other variable or forwarded flag is named after
+#                         `with:` in the verdict line
 #   OPENPETE_ORACLE_CLOCK=1 the clock row: sets OPENPETE_PSXTRACE_CLOCK_REPLAY=1,
 #                         so openpete delivers the reference's in-work
 #                         VBLANKs (<trace>.vblpos) at their recorded function
 #                         entries and charges the SPU envelope to the
 #                         reference's exact clock (<trace>.spuq) and its SPU
 #                         register accesses (<trace>.spureg); needs
-#                         OPENPETE_ORACLE_GTE_STRICT=1 and the three
-#                         sidecars (else 64); zero VBLANKs delivered, zero
+#                         the three sidecars; zero VBLANKs delivered, zero
 #                         libspu calls or zero register accesses charged is
 #                         VACUOUS (exit 3)
 #
+# --truncate VBLS stops the run after VBLS emulated VBLANKs. Such a run
+# compares the golden's first records only, exactly as many as the golden's
+# VBLANK stamps give (the recipe's VBL_OFFSET), and its best verdict is
+# TRUNCATED.
+#
+# This script prepares and launches; tools/oracle_verdict.py decides, from
+# what the row owes and the run's log. The last line of the output is
+# `[psx-oracle] verdict: ...`; only a full green row's begins with
+# `verdict: PASS`.
+#
 # Exit codes:
-#   0   bit-identical hashes for every traced frame
-#   2   divergence (openpete ran fine but a hash mismatched); or the
-#       re-extract row's RAM guard logged a store into guest RAM
-#   3   the GTE hash row is VACUOUS: the golden has a <trace>.gte sidecar
-#       and the run hashed zero GTE instructions or printed no row; or the
-#       clock row delivered no in-work VBLANK or charged no libspu call or
-#       SPU register access; or a vk run printed no `native-feed:` row or fed
-#       no scene; or a run with OPENPETE_TERRAIN_CACHE_FORCE printed no
-#       `tercache:` row or one with bakes=0; or the re-extract row counted
-#       zero re-extracts, view opens, view restores, staged spans, armed
-#       presents or armed windows
-#   64  prerequisites missing (trace / binary / disc) - ctest treats as SKIP
-#   *   build/runtime error
+#   0   PASS: every record compared, every owed check ran, nothing found
+#   2   FAIL: a difference, a fault, a run that ended early, or an input that
+#       is there and is not what the row needs (a golden or sidecar of another
+#       reference, a wrong BIOS or disc, a missing sidecar, a refused knob)
+#   3   VACUOUS: something the row owes never engaged
+#   4   TRUNCATED: a run asked to be short found nothing in what it compared
+#   5   ALTERED: a run under a declared escape found nothing
+#   64  SKIP: the golden, the reference build, the binary, the disc or the
+#       display is absent; ctest counts it with the passes
+#   75  the build directory is held by a build
 set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+# shellcheck source=scripts/lib/oracle_inputs.sh
+source scripts/lib/oracle_inputs.sh
 
 # Unattended launcher: silence controller vibration for every run this script
 # starts. Vibration ships on by default, which is right for a player and wrong
@@ -179,7 +190,6 @@ export OPENPETE_THREAD_ROLE_FATAL=1
 # run must abort.
 export OPENPETE_PRESENT_RAM_ASSERT=1
 
-cd "$(dirname "$0")/../.."
 # The player's memory cards are never opened: runs boot on scratch cards.
 source scripts/lib/scratch_cards.sh
 # A signal to this script stops the game process it started (op_own_run).
@@ -205,26 +215,78 @@ _sep=0
 _game_next=0
 RECIPE=""
 _recipe_next=0
+TRUNCATE=0
+_truncate_next=0
+TOLERATED=""
+_tolerated_next=0
 for _a in "$@"; do
     if   (( _game_next ));      then GAME="$_a"; _game_next=0
     elif (( _recipe_next ));    then RECIPE="$_a"; _recipe_next=0
     elif (( _sep ));            then PASSTHRU+=("$_a")
     elif [[ "$_a" == "--" ]];   then _sep=1
     elif [[ "$_a" == "--game" ]]; then _game_next=1
+    elif (( _truncate_next ));  then TRUNCATE="$_a"; _truncate_next=0
     elif [[ "$_a" == "--recipe" ]]; then _recipe_next=1
+    elif [[ "$_a" == "--truncate" ]]; then _truncate_next=1
+    elif (( _tolerated_next )); then TOLERATED="$_a"; _tolerated_next=0
+    elif [[ "$_a" == "--tolerated" ]]; then _tolerated_next=1
     elif [[ -z "$TRACE" ]];     then TRACE="$_a"
     else                             PASSTHRU+=("$_a")
     fi
 done
+# absent TEXT: something the row needs is not there. A skip, which ctest counts
+# with the passes; OPENPETE_ORACLE_REQUIRE=1 makes it a failure.
+# wrong TEXT: something is there and is not what the row needs, or the call is
+# malformed. Always a failure.
+absent() {
+    printf '[psx-oracle] %s\n' "$1" >&2
+    if [[ "${OPENPETE_ORACLE_REQUIRE:-0}" != 0 ]]; then
+        echo "[psx-oracle] verdict: FAIL (not run, and OPENPETE_ORACLE_REQUIRE is set)" >&2
+        exit 2
+    fi
+    echo "[psx-oracle] verdict: SKIP (nothing was compared)" >&2
+    exit 64
+}
+wrong() {
+    printf '[psx-oracle] %s\n' "$1" >&2
+    echo "[psx-oracle] verdict: FAIL (not run)" >&2
+    exit 2
+}
+# An older verdict never survives a run that stops before it has one; a path
+# that holds anything else is not the caller's to write.
+if [[ -n "${OPENPETE_ORACLE_RESULT:-}" && -e "$OPENPETE_ORACLE_RESULT" ]]; then
+    python3 -c 'import json, sys; sys.exit("verdict" not in json.load(open(sys.argv[1])))' "$OPENPETE_ORACLE_RESULT" 2>/dev/null \
+        || [[ ! -s "$OPENPETE_ORACLE_RESULT" ]] || wrong "OPENPETE_ORACLE_RESULT=$OPENPETE_ORACLE_RESULT exists and is no verdict"
+    rm -f "${OPENPETE_ORACLE_RESULT:?}"
+fi
+for _a in "$@"; do
+    [[ "$_a" != *[[:cntrl:]]* ]] || wrong "an argument holds a control character"
+done
+[[ "$TRUNCATE" =~ ^(0|[1-9][0-9]{0,8})$ && ( "$TRUNCATE" != 0 || " $* " != *" --truncate "* ) ]] && (( ! _truncate_next && ! _game_next && ! _recipe_next && ! _tolerated_next )) \
+    || wrong "--truncate, --game, --recipe and --tolerated each need a value, --truncate a count of VBLs"
+op_oracle_flags "${PASSTHRU[@]}"
+op_oracle_environment
 CONF="${RECIPE:-games/$GAME/oracle.conf}"
-[[ -f "$CONF" ]] || { echo "[psx-oracle] no recipe: $CONF" >&2; exit 64; }
+[[ -f "$CONF" ]] || wrong "no recipe: $CONF"
 CAPTURE_RECIPE=()
 [[ -n "$RECIPE" ]] && CAPTURE_RECIPE=(--recipe "$RECIPE")
-GOLDEN=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""
+GOLDEN=""; REPLAY=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; REFERENCE=earlier; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
 declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
 TRACE="${TRACE:-$GOLDEN}"
+# shellcheck source=scripts/lib/reference.sh
+source scripts/lib/reference.sh
+op_reference "$REFERENCE" || wrong "$CONF names the reference '$REFERENCE'"
+# What to do about a golden that is not whole. One of a reference no script can
+# run is the only record of it.
+RESTORE="restore its own files from a copy and delete none: reference '$REFERENCE' cannot be captured again"
+[[ "$REF_CAPTURE" != yes ]] || RESTORE="restore its own files, or delete the golden with its sidecars, and the next run captures it again"
+if [[ "$REFERENCE_CLOCK" != 0 ]]; then
+    export OPENPETE_ORACLE_CLOCK=1
+elif [[ "$LOAD_WINDOWS" != 0 ]]; then
+    wrong "$CONF sets LOAD_WINDOWS without REFERENCE_CLOCK: the windows are those of the replayed reads"
+fi
 BIN="${OPENPETE_BIN:-build/linux-release/openpete}"
 # Spyro 3: arm the store watch over the code ranges the anti-piracy scans
 # hash (games/spyro-3/scan_watch.h). A store there logs `antipiracy: FAIL
@@ -243,8 +305,7 @@ DISC="${OPENPETE_DISC:-$DISC}"
 if [[ -n "$CARD1_FIXTURE" && ! -f "$CARD1_FIXTURE" ]] && declare -F card1_fixture_make >/dev/null; then
     mkdir -p "$(dirname "$CARD1_FIXTURE")"
     card1_fixture_make "$CARD1_FIXTURE" || {
-        echo "[psx-oracle] card fixture $CARD1_FIXTURE: the recipe's card1_fixture_make failed" >&2
-        exit 64
+        wrong "card fixture $CARD1_FIXTURE: the recipe's card1_fixture_make failed"
     }
     echo "[psx-oracle] card fixture $CARD1_FIXTURE written by the recipe's card1_fixture_make"
 fi
@@ -254,84 +315,64 @@ fi
 # first gate run produces its own reference. An explicit trace path is never captured.
 if [[ ! -f "$TRACE" ]]; then
     if [[ "$TRACE" != "$GOLDEN" ]]; then
-        echo "[psx-oracle] trace not found: $TRACE" >&2
-        exit 64
+        wrong "trace not found: $TRACE"
     fi
-    if [[ ! -x third_party/reference/build/bin/reference-test ]]; then
-        echo "[psx-oracle] golden $TRACE missing and the reference emulator is not built" >&2
+    if [[ "$REF_CAPTURE" != yes ]]; then
+        absent "golden $TRACE missing, and its reference ('$REFERENCE') cannot be captured any more"
+    fi
+    if [[ ! -x third_party/reference/build/reference-capture ]]; then
         echo "[psx-oracle] run scripts/setup_reference.sh, then rerun (the golden is captured on the first run)" >&2
-        exit 64
+        absent "golden $TRACE missing and the reference emulator is not built"
     fi
-    # A reference that boots on a card another recipe's capture left
-    # (CARD1_IMPORT, written by CARD1_SOURCE_RECIPE) captures that recipe first.
-    if [[ -n "$CARD1_IMPORT" && ! -f "$CARD1_IMPORT" && -n "$CARD1_SOURCE_RECIPE" ]]; then
-        echo "[psx-oracle] card $CARD1_IMPORT missing: capturing $CARD1_SOURCE_RECIPE first"
-        scripts/capture_reference_trace.sh --game "$GAME" --recipe "$CARD1_SOURCE_RECIPE" || {
-            echo "[psx-oracle] capture of $CARD1_SOURCE_RECIPE failed" >&2
-            exit 64
-        }
-    fi
-    echo "[psx-oracle] golden $TRACE missing: capturing it (scripts/capture_reference_trace.sh --game $GAME ${CAPTURE_RECIPE[*]})"
-    scripts/capture_reference_trace.sh --game "$GAME" "${CAPTURE_RECIPE[@]}" || {
-        echo "[psx-oracle] capture failed" >&2
-        exit 64
+    echo "[psx-oracle] golden $TRACE missing: capturing it (scripts/capture_golden.sh --game $GAME --recipe $CONF)"
+    scripts/capture_golden.sh --game "$GAME" --recipe "$CONF" || {
+        wrong "capture failed"
     }
 fi
 if [[ ! -x "$BIN" ]]; then
-    echo "[psx-oracle] binary missing: $BIN - run cmake --build --preset linux-release" >&2
-    exit 64
+    absent "binary missing: $BIN - run cmake --build --preset linux-release"
 fi
 # Hold the build directory against a build for the whole run (build_lock.sh).
 # shellcheck source=scripts/lib/build_lock.sh
 source scripts/lib/build_lock.sh
 op_build_read_lock "$BIN" psx-oracle || exit 75
 if [[ ! -f "$DISC" ]]; then
-    echo "[psx-oracle] disc not found: $DISC (override with OPENPETE_DISC=)" >&2
-    exit 64
+    absent "disc not found: $DISC (override with OPENPETE_DISC=)"
 fi
 # A Windows exe reads only the environment WSLENV names and Windows paths.
 WIN_EXE=0
 if [[ "$BIN" == *.exe ]]; then
     WIN_EXE=1
     if ! command -v wslpath >/dev/null; then
-        echo "[psx-oracle] $BIN is a Windows exe and wslpath is missing (not WSL)" >&2
-        exit 64
+        absent "$BIN is a Windows exe and wslpath is missing (not WSL)"
     fi
     if [[ "${OPENPETE_ORACLE_WINDOWED:-0}" != 0 ]]; then
-        echo "[psx-oracle] OPENPETE_ORACLE_WINDOWED needs the Linux binary (llvmpipe under Xvfb)" >&2
-        exit 64
+        wrong "OPENPETE_ORACLE_WINDOWED needs the Linux binary (llvmpipe under Xvfb)"
     fi
     # shellcheck source=scripts/lib/wslenv.sh
     source scripts/lib/wslenv.sh
 fi
 # bin_path PATH: PATH as the binary reads it (the Windows spelling for an exe).
-bin_path() {
-    if (( WIN_EXE )); then wslpath -w "$(realpath "$1")"; else printf '%s\n' "$1"; fi
-}
+bin_path() { op_program_path "$BIN" "$1"; }
 
-# The golden names the reference build that captured it; a golden from a
-# commit other than the one tests/harness/reference-head.txt records is
-# evidence no rebuild reproduces.
-# OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason> is the declared escape.
-REF_PIN="$(tr -d ' \n' < tests/harness/reference-head.txt 2>/dev/null || true)"
-if [[ ! "$REF_PIN" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "[psx-oracle] tests/harness/reference-head.txt holds no commit id" >&2
-    exit 64
+# The golden and its sidecars name the reference that captured them; one of
+# another id is evidence no capture reproduces.
+_foreign=()
+_build="$(python3 -m tools.psxtrace_format info "$TRACE" | sed -n 's/^scm_hash=//p')"
+GOLDEN_BUILD="${_build:--}"
+[[ "$_build" == "$REF_ID" ]] || _foreign+=("$TRACE (${_build:-no id})")
+for _f in "$TRACE".*; do
+    _build="$(head -c 400 "$_f" | head -1 | tr -d '\0' | grep -aoE '\bbuild=[0-9a-f]{40}' | cut -d= -f2 || true)"
+    [[ -z "$_build" || "$_build" == "$REF_ID" ]] || _foreign+=("$_f ($_build)")
+done
+if (( ${#_foreign[@]} )); then
+    echo "[psx-oracle] $RESTORE" >&2
+    wrong "not captured by reference '$REFERENCE' $REF_ID: ${_foreign[*]}"
 fi
-TRACE_BUILD="$(python3 -m tools.psxtrace_format info "$TRACE" | sed -n 's/^scm_hash=//p')"
-if [[ -z "$TRACE_BUILD" ]]; then
-    echo "[psx-oracle] golden $TRACE carries no capturing-build hash; recapture" >&2
-    exit 64
-fi
-if [[ "$TRACE_BUILD" != "$REF_PIN" ]]; then
-    if [[ -n "${OPENPETE_ORACLE_ALLOW_FORK_DRIFT:-}" ]]; then
-        echo "[psx-oracle] WARNING: golden captured by reference build $TRACE_BUILD, pinned $REF_PIN;" \
-             "allowed: $OPENPETE_ORACLE_ALLOW_FORK_DRIFT"
-    else
-        echo "[psx-oracle] golden captured by reference build $TRACE_BUILD but the recorded head is $REF_PIN" >&2
-        echo "[psx-oracle] recapture (rm $GOLDEN*, rerun after scripts/setup_reference.sh), or set OPENPETE_ORACLE_ALLOW_FORK_DRIFT=<reason>" >&2
-        exit 64
-    fi
+op_golden_accepted "$GAME" "$TRACE" \
+    || wrong "golden $TRACE is not the one that was captured, or not with this checkout, BIOS and disc"
+if [[ ! -f "$TRACE.gte" ]]; then
+    wrong "golden $TRACE has no .gte sidecar: the GTE hash row could not run"
 fi
 
 # The golden must be the full run: its header record count equals the
@@ -339,105 +380,72 @@ fi
 # every record. A truncated capture is self-consistent (the capture module
 # patches the header to the records written) and would otherwise pass.
 RECORDS="${OPENPETE_ORACLE_RECORDS:-${FRAMES:-20000}}"
+[[ "$RECORDS" == "${FRAMES:-20000}" ]] || ALLOWED+=("OPENPETE_ORACLE_RECORDS=$RECORDS, the recipe says ${FRAMES:-20000}")
 TRACE_RECORDS="$(python3 -m tools.psxtrace_format info "$TRACE" | sed -n 's/^version=.* frames=\([0-9]*\) .*/\1/p')"
 if [[ "$TRACE_RECORDS" != "$RECORDS" ]]; then
-    echo "[psx-oracle] golden $TRACE holds ${TRACE_RECORDS:-?} records, expected $RECORDS (OPENPETE_ORACLE_RECORDS)" >&2
-    exit 64
+    wrong "golden $TRACE holds ${TRACE_RECORDS:-?} records, expected $RECORDS (OPENPETE_ORACLE_RECORDS)"
 fi
-
-# Verifier knobs that change the verdict are not inherited from the shell.
-for _k in OPENPETE_PSXTRACE_HEAL_WINDOW OPENPETE_PSXTRACE_VBL_POLICY OPENPETE_PSXTRACE_CLOCK_REPLAY; do
-    if [[ -n "${!_k:-}" ]]; then
-        if [[ -n "${OPENPETE_ORACLE_ALLOW_KNOBS:-}" ]]; then
-            echo "[psx-oracle] WARNING: $_k=${!_k} from the environment; allowed: $OPENPETE_ORACLE_ALLOW_KNOBS"
-        else
-            echo "[psx-oracle] $_k is set in the environment; unset it or set OPENPETE_ORACLE_ALLOW_KNOBS=<reason>" >&2
-            exit 64
-        fi
-    fi
-done
 
 # The clock row: the reference's recorded clock positions replayed, gated
 # on the strict GTE hash row.
 CLOCK="${OPENPETE_ORACLE_CLOCK:-0}"
 if [[ "$CLOCK" != "0" ]]; then
-    if [[ "${OPENPETE_ORACLE_GTE_STRICT:-0}" == "0" ]]; then
-        echo "[psx-oracle] OPENPETE_ORACLE_CLOCK=1 needs OPENPETE_ORACLE_GTE_STRICT=1" >&2
-        exit 64
-    fi
     for _sc in vblpos spuq spureg; do
         if [[ ! -f "$TRACE.$_sc" ]]; then
-            echo "[psx-oracle] OPENPETE_ORACLE_CLOCK=1: no $TRACE.$_sc (recapture the golden)" >&2
-            exit 64
+            wrong "OPENPETE_ORACLE_CLOCK=1: no $TRACE.$_sc; $RESTORE"
         fi
     done
     export OPENPETE_PSXTRACE_CLOCK_REPLAY=1
+    # With load windows a region may differ, but only while a recorded load
+    # runs (core/diag/psxtrace_loads.c).
+    if [[ "$LOAD_WINDOWS" != 0 ]]; then export OPENPETE_PSXTRACE_LOAD_WINDOWS=1; fi
     echo "[psx-oracle] clock replay: $TRACE.vblpos $TRACE.spuq $TRACE.spureg"
 fi
 
 EXTRA=()
 [[ "${PSXTRACE_KEEP_GOING:-0}" != "0" ]] && EXTRA+=(--psxtrace-keep-going)
 
-# Auto-detect sibling artifacts so a `${TRACE}.seed.{ram,cpu}` + `${TRACE}.bk2`
-# triple cleanly aligns openpete's start to the oracle's.
-SEED_RAM="${TRACE}.seed.ram"
-SEED_CPU="${TRACE}.seed.cpu"
-BK2="${TRACE}.bk2"
-
-[[ -f "$SEED_RAM" ]] && EXTRA+=(--seed-ram "$(bin_path "$SEED_RAM")") && \
-    echo "[psx-oracle] seed RAM: $SEED_RAM"
-[[ -f "$SEED_CPU" ]] && EXTRA+=(--seed-cpu "$(bin_path "$SEED_CPU")") && \
-    echo "[psx-oracle] seed CPU: $SEED_CPU"
-[[ -f "$BK2"      ]] && EXTRA+=(--bk2 "$(bin_path "$BK2")") && \
-    echo "[psx-oracle] bk2:      $BK2"
 # Every sidecar the recipe's capture flags record must sit beside the
 # golden: a golden copied without one replays without that part of the
 # reference's schedule and diverges in a way that reads as an engine defect.
 declare -A _SC_OF=([--cd-read-pc]=loads [--vsync-pc]=vsync [--srand-pc]=srand [--watch-word]=watch
     [--cd-irq]=cdirq [--pad-cmds]=padcmd [--cdsync-pc]=cdsync [--sio0-word]=sio0
-    [--card-active]=card [--rcnt2-pc]=rcnt2 [--vblpos]=vblpos [--spuq]=spuq [--spureg]=spureg)
+    [--card-active]=card [--event-table]=evcb [--memory]=mem [--rcnt2-pc]=rcnt2 [--vblpos]=vblpos [--spuq]=spuq [--spureg]=spureg)
 _missing=()
 for _a in "${CAPTURE_ARGS[@]}"; do
     _sc="${_SC_OF[$_a]:-}"
     [[ -n "$_sc" && ! -f "$TRACE.$_sc" && " ${_missing[*]} " != *" $TRACE.$_sc "* ]] && _missing+=("$TRACE.$_sc")
 done
 if (( ${#_missing[@]} )); then
-    echo "[psx-oracle] golden $TRACE: sidecars its recipe $CONF records are missing: ${_missing[*]}" >&2
-    echo "[psx-oracle] copy them with the golden, or recapture (delete the golden and its sidecars, rerun)" >&2
-    exit 64
+    echo "[psx-oracle] copy them with the golden; $RESTORE" >&2
+    wrong "golden $TRACE: sidecars its recipe $CONF records are missing: ${_missing[*]}"
 fi
 # The reference's schedule: openpete consumes these beside the golden and
 # runs under the reference's VBL, read and seed timing (psxtrace_schedule.c).
 for _sc in vsync loads srand cdctl cdirq padcmd cdsync sio0 card watch; do
     [[ -f "$TRACE.$_sc" ]] && echo "[psx-oracle] schedule: $TRACE.$_sc"
 done
-# The GTE hash row: whenever the golden carries a <trace>.gte sidecar the
+# The GTE hash row: from the golden's <trace>.gte sidecar the
 # run folds every gte_execute call per record interval and the verifier
 # compares it with the reference's row (core/diag/psxtrace_verify.c).
-GTE_ROW=0
-if [[ -f "$TRACE.gte" ]]; then
-    GTE_ROW=1
-    export OPENPETE_GTE_HASH=1
-    echo "[psx-oracle] gte hash: $TRACE.gte"
-fi
+export OPENPETE_GTE_HASH=1
+echo "[psx-oracle] gte hash: $TRACE.gte"
 
-# The event ratchet: the stock row may produce only the GTE events, VBL
-# events and gameplay bursts (cd_load_transient bursts opening outside a
-# load span) its table in games/GAME/manifest/oracle_ratchet.toml lists,
-# keyed by the golden's file name without `.bin`; the verifier fails the
-# run on any other and reports listed entries the run did not produce
-# (stale; a failure under OPENPETE_PSXTRACE_RATCHET_STRICT=1). The clock
-# row, a game without the file, and a golden without a table hold every
-# list at zero. tools/oracle_ratchet.py tightens a table from a run's log.
-RATCHET_FILE="games/$GAME/manifest/oracle_ratchet.toml"
-if [[ "$CLOCK" != "0" || ! -f "$RATCHET_FILE" ]]; then
-    export OPENPETE_PSXTRACE_RATCHET=strict
-else
-    export OPENPETE_PSXTRACE_RATCHET="$RATCHET_FILE"
+# The tolerated differences: the row's own list when it has one, else none.
+# The verifier stops the run at a row the list does not hold, and the verdict
+# compares the whole run with it (tools/oracle_tolerated.py). The list's name
+# is the golden's, with its reference before it for one this checkout builds
+# and `-clock` after it for a clock row of the earlier reference.
+if [[ -z "$TOLERATED" ]]; then
+    _row="$(basename "$TRACE" .bin)"
+    if [[ "$REFERENCE" != earlier ]]; then _row="$REFERENCE-$_row"; elif [[ "$CLOCK" != "0" ]]; then _row+=-clock; fi
+    TOLERATED="games/$GAME/manifest/tolerated/$_row.toml"
+    [[ -f "$TOLERATED" ]] || TOLERATED=strict
+elif [[ "$TOLERATED" != strict && ! -f "$TOLERATED" ]]; then
+    wrong "no list of tolerated differences: $TOLERATED"
 fi
-OPENPETE_PSXTRACE_RATCHET_KEY="$(basename "$TRACE" .bin)"
-export OPENPETE_PSXTRACE_RATCHET_KEY
-echo "[psx-oracle] ratchet: $OPENPETE_PSXTRACE_RATCHET [$OPENPETE_PSXTRACE_RATCHET_KEY]"
+export OPENPETE_PSXTRACE_RATCHET="$TOLERATED"
+echo "[psx-oracle] tolerated differences: $TOLERATED"
 
 # A card-present recipe: openpete runs on a scratch copy of the card the
 # reference booted with, so a write the game makes never reaches the fixture
@@ -446,8 +454,7 @@ CARD_DIR=""
 if [[ -n "$CARD1_FIXTURE" ]]; then
     # -L: a worktree links its fixtures; the size is the target's.
     if [[ "$(stat -L -c %s "$CARD1_FIXTURE" 2>/dev/null || echo 0)" != 131072 ]]; then
-        echo "[psx-oracle] card fixture $CARD1_FIXTURE is missing or not 131072 bytes; recapture (rm $GOLDEN*)" >&2
-        exit 64
+        wrong "card fixture $CARD1_FIXTURE is missing or not 131072 bytes; $RESTORE"
     fi
     CARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-card.XXXXXX")"
     cp "$CARD1_FIXTURE" "$CARD_DIR/card1.mcr"
@@ -458,27 +465,36 @@ fi
 # The recipe's flags first: a caller's pass-through flag overrides them (the
 # options parser takes the last occurrence).
 PASSTHRU=("${RUN_ARGS[@]}" "${PASSTHRU[@]}")
+[[ "${PSXTRACE_KEEP_GOING:-0}" == 0 ]] || WITH+=("PSXTRACE_KEEP_GOING=$PSXTRACE_KEEP_GOING")
 [[ ${#PASSTHRU[@]} -gt 0 ]] && \
     echo "[psx-oracle] openpete flags: ${PASSTHRU[*]}"
 
-# Safety belt only - psxtrace-eof exits first. The 20k-tick demo reaches
-# EOF at ~37k openpete frames, so the default must clear that comfortably.
-LIMIT="${OPENPETE_FRAME_LIMIT:-200000}"
-# Full console log, captured so the exit-time music summary can be checked;
-# OPENPETE_ORACLE_LOG keeps it at a path of your choosing, else it is deleted.
-if [[ -n "${OPENPETE_ORACLE_LOG:-}" ]]; then
-    LOG="$OPENPETE_ORACLE_LOG"
-else
-    LOG="${TMPDIR:-/tmp}/psx-oracle.$$.log"
+# Without --truncate only a belt: the run ends at the golden's last record,
+# which the 20k-tick demo reaches at about 37k VBLs.
+LIMIT=200000
+if (( TRUNCATE )); then
+    LIMIT="$TRUNCATE"
+    [[ "$VBL_OFFSET" =~ ^[0-9]+$ ]] || wrong "$CONF gives no VBL_OFFSET: how far a short run gets is not known for its golden"
+    echo "[psx-oracle] short run: --truncate $TRUNCATE; its verdict is at best TRUNCATED (exit 4)"
 fi
+# The card a run boots with, its end state and the rest of what the row reads
+# are never where an output goes.
+op_oracle_outputs "$TRACE" "$TRACE".* "$CARD1_FIXTURE" "$CARD1_END" "$CARD1_IMPORT" "$MOVIE" "${MOVIE:+$MOVIE.args}" "$CONF" "$DISC" "$BIN" "$TOLERATED" "${REPLAY:-games/$GAME/manifest/replay.txt}"
+# The evidence of this run alone: its console log, its expectation and its
+# verdict lie in a directory no other run knows. What the caller asked for by
+# path (OPENPETE_ORACLE_LOG, _RESULT, _CARD_OUT) is copied there at the end,
+# after the verdict.
+VERDICT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-run.XXXXXX")"
+LOG="$VERDICT_DIR/run.log"
 # The temporary log and the card scratch copy go with the run.
 _oracle_cleanup() {
-    [[ -n "${OPENPETE_ORACLE_LOG:-}" ]] || rm -f "${LOG:?}"
+    [[ -z "${OPENPETE_ORACLE_LOG:-}" || ! -f "$LOG" ]] || cp "$LOG" "$OPENPETE_ORACLE_LOG" || true
     [[ -z "$CARD_DIR" ]] || rm -rf "${CARD_DIR:?}"
+    [[ -z "$VERDICT_DIR" ]] || rm -rf "${VERDICT_DIR:?}"
     op_scratch_cards_cleanup
 }
 trap _oracle_cleanup EXIT
-rm -f "${LOG:?}"
+[[ -z "${OPENPETE_ORACLE_LOG:-}" ]] || rm -f "${OPENPETE_ORACLE_LOG:?}"
 
 # OPENPETE_ORACLE_WINDOWED=1: the windowed row. Headless never starts the
 # present thread, native extraction's live path or eager production, so a
@@ -491,10 +507,10 @@ OP_XVFB=()
 WINDOWED="${OPENPETE_ORACLE_WINDOWED:-0}"
 if [[ "$WINDOWED" != "0" ]]; then
     # The window is on a private Xvfb display (scripts/lib/xvfb.sh).
-    op_xvfb_prefix psx-oracle 1280x960
+    op_xvfb_set 1280x960 || absent "windowed row: $OP_XVFB_WHY"
+    echo "[psx-oracle] display: $OP_XVFB_DESC"
     if [[ "${VK_ICD_FILENAMES:-}" != *lvp_icd* ]]; then
-        echo "[psx-oracle] windowed row needs the llvmpipe Vulkan driver (lvp_icd.x86_64.json)" >&2
-        exit 64
+        absent "windowed row needs the llvmpipe Vulkan driver (lvp_icd.x86_64.json)"
     fi
     MODE=(--renderer vk --window 640x480)
     echo "[psx-oracle] windowed: native renderer under llvmpipe, present thread active"
@@ -507,8 +523,7 @@ fi
 REEXTRACT="${OPENPETE_ORACLE_REEXTRACT:-0}"
 if [[ "$REEXTRACT" != "0" ]]; then
     if [[ "$WINDOWED" != "0" ]]; then
-        echo "[psx-oracle] OPENPETE_ORACLE_REEXTRACT is a headless row; unset OPENPETE_ORACLE_WINDOWED" >&2
-        exit 64
+        wrong "OPENPETE_ORACLE_REEXTRACT is a headless row; unset OPENPETE_ORACLE_WINDOWED"
     fi
     export OPENPETE_HEADLESS_REEXTRACT=1
     export OPENPETE_SUBTICK_RAM_GUARD=1
@@ -549,14 +564,27 @@ if (( WIN_EXE )); then
     wslenv_forward "${_fwd[@]}"
     LAUNCH_ENV=(env "${WSLENV_ARGS[@]}")
     # Engagement: a Windows process started with the same environment must
-    # read every name; one that does not cross makes the run VACUOUS.
-    _seen="$(cd /mnt/c 2>/dev/null; "${LAUNCH_ENV[@]}" cmd.exe /d /c set OPENPETE_ 2>/dev/null | tr -d '\r' || true)"
+    # read every name; one that does not cross makes the run VACUOUS. A
+    # cmd.exe that prints nothing at all has not answered: it is asked up to
+    # three times, what it said instead is printed, and the verdict line names
+    # the try that succeeded.
+    for _try in 1 2 3; do
+        _seen="$(cd /mnt/c 2>/dev/null; "${LAUNCH_ENV[@]}" cmd.exe /d /c set OPENPETE_ 2>"$VERDICT_DIR/cmd.err" | tr -d '\r' || true)"
+        [[ -z "$_seen" ]] || break
+        echo "[psx-oracle] windows exe: cmd.exe gave no answer (try $_try of 3): $(tr -d '\r' < "$VERDICT_DIR/cmd.err" | tr '\n' ' ')" >&2
+    done
+    if [[ -z "$_seen" ]]; then
+        echo "[psx-oracle] verdict: VACUOUS (not run)" >&2
+        exit 3
+    fi
+    (( _try == 1 )) || WITH+=("cmd.exe answered on try $_try")
     _lost=()
     for _k in "${_names[@]}"; do
         grep -q "^$_k=" <<<"$_seen" || _lost+=("$_k")
     done
     if (( ${#_lost[@]} )); then
-        echo "[psx-oracle] windows exe: did not cross WSLENV: ${_lost[*]}; VACUOUS" >&2
+        echo "[psx-oracle] windows exe: did not cross WSLENV: ${_lost[*]}" >&2
+        echo "[psx-oracle] verdict: VACUOUS (not run)" >&2
         exit 3
     fi
     mapfile -t _recv < <(grep -E "^($(IFS='|'; echo "${_names[*]}"))=" <<<"$_seen")
@@ -580,414 +608,72 @@ op_own_run bash -c 'set -o pipefail; log="$1"; shift; "$@" 2>&1 | tr -d "\r" | t
     "${PASSTHRU[@]}"
 rc=$?
 
-# The run must have entered through the EXE header's entry (the crt0); an
-# explicit OPENPETE_RUN_RECOMP at main leaves the stack 8 bytes lower than hardware.
-HDR_PC=$(grep -o 'PSX EXE: pc=0x[0-9A-Fa-f]*' "$LOG" | head -1 | grep -o '0x.*')
-DISP_PC=$(grep -o 'game fiber: dispatching 0x[0-9A-Fa-f]*' "$LOG" | head -1 | grep -o '0x.*')
-if [[ -z "$HDR_PC" || "$HDR_PC" != "$DISP_PC" ]]; then
-    echo "[psx-oracle] FAIL: dispatched entry ${DISP_PC:-none} is not the EXE entry ${HDR_PC:-none}" >&2
-    exit 2
-fi
 set -e
-echo "[psx-oracle] exit code=$rc"
 
-# The card openpete left against the card the reference left.
-if [[ -n "$CARD_DIR" ]]; then
-    [[ -n "${OPENPETE_ORACLE_CARD_OUT:-}" ]] && cp "$CARD_DIR/card1.mcr" "$OPENPETE_ORACLE_CARD_OUT"
-    if [[ -n "$CARD1_END" ]]; then
-        if [[ ! -f "$CARD1_END" ]]; then
-            echo "[psx-oracle] card image: no reference card $CARD1_END; recapture the golden" >&2
-            [[ "$rc" == 0 ]] && rc=2
-        else
-            CARD_DIFF="$( (cmp -l "$CARD_DIR/card1.mcr" "$CARD1_END" 2>/dev/null || true) | wc -l)"
-            if [[ "$CARD_DIFF" != 0 ]]; then
-                echo "[psx-oracle] card image: $CARD_DIFF byte(s) differ from $CARD1_END" >&2
-                [[ "$rc" == 0 ]] && rc=2
-            else
-                echo "[psx-oracle] card image: identical to $CARD1_END"
-            fi
-        fi
-    fi
-fi
+# What the row owes, then the verdict (tools/oracle_verdict.py). The forwarded
+# flags decide some of it: the renderer the run selected (vk by default) owes
+# a fed scene, a runahead depth a speculation. The
+# last occurrence of a flag counts, as in the options parser.
+flag_value() {
+    local name="$1" value="$2" i
+    for (( i = 0; i < ${#PASSTHRU[@]}; i++ )); do
+        case "${PASSTHRU[$i]}" in
+            "$name")   value="${PASSTHRU[$((i + 1))]:-}" ;;
+            "$name"=*) value="${PASSTHRU[$i]#"$name"=}" ;;
+        esac
+    done
+    printf '%s\n' "$value"
+}
+# is VALUE...: 1 when every value is set and not 0, else 0.
+is() { local v; for v in "$@"; do [[ -n "$v" && "$v" != 0 ]] || { echo 0; return; }; done; echo 1; }
+json_lines() { python3 -c 'import json, sys; print(json.dumps([l for l in sys.stdin.read().split("\n") if l]))'; }
 
-# GTE hash row engagement: the row counts only when instructions were hashed
-# on compared intervals; zero is VACUOUS (exit 3), not a pass.
-if [[ "$GTE_ROW" == 1 ]]; then
-    GTE_LINE=$(grep -o 'gte: records=.*' "$LOG" | tail -1 || true)
-    GTE_OPS=$(sed -n 's/.* ops_hashed=\([0-9]*\).*/\1/p' <<<"$GTE_LINE")
-    GTE_MISM=$(sed -n 's/.* mismatches=\([0-9]*\).*/\1/p' <<<"$GTE_LINE")
-    if [[ -z "$GTE_LINE" || "${GTE_OPS:-0}" == 0 ]]; then
-        echo "[psx-oracle] gte hash: ${GTE_LINE:-no summary line}; VACUOUS" >&2
-        [[ "$rc" == 0 ]] && rc=3
-    else
-        echo "[psx-oracle] $GTE_LINE"
-        if [[ "${OPENPETE_ORACLE_GTE_STRICT:-0}" != 0 && "${GTE_MISM:-0}" != 0 && "$rc" == 0 ]]; then
-            echo "[psx-oracle] gte hash: $GTE_MISM mismatching record(s) under OPENPETE_ORACLE_GTE_STRICT" >&2
-            rc=2
-        fi
-    fi
-fi
-
-# The ratchet's summary: every run that finalized prints it; the
-# verifier itself fails an unlisted event.
-RATCHET_LINE=$(grep -o 'psxtrace: ratchet: key=.*' "$LOG" | tail -1 || true)
-if [[ -z "$RATCHET_LINE" ]]; then
-    echo "[psx-oracle] ratchet: no summary line" >&2
-    [[ "$rc" == 0 ]] && rc=2
-else
-    echo "[psx-oracle] ${RATCHET_LINE#psxtrace: }"
-    grep -o 'psxtrace: ratchet: stale .*' "$LOG" | sed 's/^psxtrace: /[psx-oracle] /' || true
-fi
-VERDICT_LINE=$(grep -o 'psxtrace: verdict: .*' "$LOG" | tail -1 || true)
-[[ -n "$VERDICT_LINE" ]] && echo "[psx-oracle] ${VERDICT_LINE#psxtrace: }"
-
-# Clock row engagement: a replay that delivered no in-work VBLANK or
-# charged no libspu call or SPU register access ran the stock timing under
-# another name.
-if [[ "$CLOCK" != "0" ]]; then
-    CLOCK_LINE=$(grep -o 'clock: vblpos delivered=.*' "$LOG" | tail -1 || true)
-    CLK_DELIV=$(sed -n 's/.*vblpos delivered=\([0-9]*\).*/\1/p' <<<"$CLOCK_LINE")
-    CLK_CHARGED=$(sed -n 's/.*spuq charged=\([0-9]*\).*/\1/p' <<<"$CLOCK_LINE")
-    CLK_REG=$(sed -n 's/.*spureg charged=\([0-9]*\).*/\1/p' <<<"$CLOCK_LINE")
-    if [[ -z "$CLOCK_LINE" || "${CLK_DELIV:-0}" == 0 || "${CLK_CHARGED:-0}" == 0 || "${CLK_REG:-0}" == 0 ]]; then
-        echo "[psx-oracle] clock replay: ${CLOCK_LINE:-no summary line}; VACUOUS" >&2
-        [[ "$rc" == 0 ]] && rc=3
-    else
-        echo "[psx-oracle] $CLOCK_LINE"
-    fi
-fi
-
-# Windowed engagement: the present thread must have started and
-# presented; a run whose scenes never left the sim thread verified the
-# headless path under another name.
-if [[ "$WINDOWED" != "0" && "$rc" == "0" ]]; then
-    PT_ROW=$(grep -o 'present-thread: [0-9]* scene(s) presented.*' "$LOG" | tail -1 || true)
-    PRESENTED=$(sed -n 's/^present-thread: \([0-9]*\) scene(s) presented.*/\1/p' <<<"$PT_ROW")
-    if ! grep -q 'present-thread: started' "$LOG" || [[ "${PRESENTED:-0}" == "0" ]]; then
-        echo "[psx-oracle] windowed: present thread never presented (started=$(grep -c 'present-thread: started' "$LOG"), presented=${PRESENTED:-0}); VACUOUS" >&2
-        rc=2
-    else
-        echo "[psx-oracle] windowed: $PRESENTED scene(s) presented by the present thread"
-    fi
-    # The windowed row exists for the sub-tick leg: a run whose presents were
-    # all canonical exercised the tick path at a display cadence and nothing
-    # else. The exit line counts the intermediate scenes eager production
-    # and the host loop's inline path re-extracted from interpolated
-    # gamestate; it is printed only when at least one ran, so an absent line
-    # is zero. The present thread's row counts the intermediate scenes that
-    # reached the display.
-    REX=$(sed -n 's/.*sub-tick: \([0-9]*\) re-extract(s) presented.*/\1/p' "$LOG" | tail -1)
-    INTER=$(sed -n 's/.* \([0-9]*\) intermediate scene(s) presented.*/\1/p' <<<"$PT_ROW")
-    if [[ "${REX:-0}" == "0" || "${INTER:-0}" == "0" ]]; then
-        echo "[psx-oracle] windowed: re-extracts=${REX:-0} intermediate presented=${INTER:-0}; the run verified the canonical path only; VACUOUS" >&2
-        rc=2
-    else
-        echo "[psx-oracle] windowed: $REX sub-tick re-extract(s), $INTER intermediate scene(s) presented"
-    fi
-    # The present-thread write refusal (OPENPETE_PRESENT_RAM_ASSERT, exported
-    # above) aborts the run on a store; a run where it never armed proved
-    # nothing about the present thread's stores.
-    if ! grep -q 'present-ram: write refusal armed' "$LOG"; then
-        echo "[psx-oracle] windowed: the present-thread write refusal never armed; VACUOUS" >&2
-        rc=2
-    fi
-    # The sub-tick RAM guard (OPENPETE_SUBTICK_RAM_GUARD) logs a store into
-    # guest RAM inside a bracketed present and lets it through, so a
-    # write-and-restore passes the hashes and fails only here.
-    if [[ "${OPENPETE_SUBTICK_RAM_GUARD:-0}" != 0 ]]; then
-        GUARD_ROW=$(grep -o 'RAM guard: armed_presents=.*' "$LOG" | tail -1 || true)
-        G_ARMED=$(sed -n 's/.*armed_presents=\([0-9]*\).*/\1/p' <<<"$GUARD_ROW")
-        G_HITS=$(sed -n 's/.* hits=\([0-9]*\).*/\1/p' <<<"$GUARD_ROW")
-        G_LINES=$(grep -c 'GUEST RAM WRITTEN' "$LOG" || true)
-        echo "[psx-oracle] windowed: ${GUARD_ROW:-no RAM guard row}; guard_lines=$G_LINES"
-        if (( G_LINES > 0 )) || [[ -n "$G_HITS" && "$G_HITS" != 0 ]]; then
-            echo "[psx-oracle] windowed: guest RAM written inside a guarded present:" >&2
-            grep -m 5 'GUEST RAM WRITTEN' "$LOG" | sed 's/^/    /' >&2 || true
-            rc=2
-        elif [[ "${G_ARMED:-0}" == 0 ]]; then
-            echo "[psx-oracle] windowed: the RAM guard armed no present; VACUOUS" >&2
-            rc=2
-        fi
-    fi
-    # Scene accounting. Every published scene leaves the ring rendered,
-    # declined at render, or superseded (an older pending scene retired by a
-    # pick or by a flush); every rendered scene is presented, declined by
-    # the swapchain, discarded with its stage, or dropped to drain the
-    # queue. The rows are printed after the present thread is joined, when
-    # the ring holds no pending scene and no frame is staged, so both sums
-    # are exact; a residual is a scene the counters lost.
-    RING_ROW=$(grep -o 'scene-ring: [0-9]* scene(s) published.*' "$LOG" | tail -1 || true)
-    R_PUB=$(sed -n 's/^scene-ring: \([0-9]*\) scene(s) published.*/\1/p' <<<"$RING_ROW")
-    R_REN=$(sed -n 's/.* published, \([0-9]*\) presented.*/\1/p' <<<"$RING_ROW")
-    R_SUP=$(sed -n 's/.* \([0-9]*\) superseded unpresented.*/\1/p' <<<"$RING_ROW")
-    PT_SWREF=$(sed -n 's/.* \([0-9]*\) refused by the swapchain.*/\1/p' <<<"$PT_ROW")
-    PT_RREF=$(sed -n 's/.* \([0-9]*\) render(s) refused.*/\1/p' <<<"$PT_ROW")
-    PT_DISC=$(sed -n 's/.* \([0-9]*\) staged frame(s) discarded.*/\1/p' <<<"$PT_ROW")
-    PT_DROP=$(sed -n 's/.* \([0-9]*\) dropped to drain the queue.*/\1/p' <<<"$PT_ROW")
-    if [[ -z "$RING_ROW" || -z "$PT_ROW" || -z "$R_REN" || -z "$R_SUP" || -z "$PT_SWREF" ||
-          -z "$PT_RREF" || -z "$PT_DISC" || -z "$PT_DROP" ]]; then
-        echo "[psx-oracle] accounting: ${RING_ROW:-no scene-ring row}; ${PT_ROW:-no present-thread row}; unparsed; FAIL" >&2
-        rc=2
-    else
-        RING_RES=$(( R_PUB - R_REN - PT_RREF - R_SUP ))
-        STAGE_RES=$(( R_REN - PRESENTED - PT_SWREF - PT_DISC - PT_DROP ))
-        echo "[psx-oracle] accounting: published=$R_PUB rendered=$R_REN render_refused=$PT_RREF superseded=$R_SUP residual=$RING_RES; presented=$PRESENTED swapchain_refused=$PT_SWREF discarded=$PT_DISC late_drops=$PT_DROP residual=$STAGE_RES"
-        if (( RING_RES != 0 || STAGE_RES != 0 )); then
-            echo "[psx-oracle] accounting: the scene counts do not reconcile; FAIL" >&2
-            rc=2
-        fi
-    fi
-    echo "[psx-oracle] windowed engagement: presented=${PRESENTED:-0} re_extracts=${REX:-0} armed_presents=${G_ARMED:-unguarded} intermediate=${INTER:-0}"
-fi
-
-# Re-extract engagement and the guard's verdict: the guard logs a store
-# into guest RAM and lets it through, so a write-and-restore passes the
-# oracle and fails only here.
-if [[ "$REEXTRACT" != "0" ]]; then
-    HRX_ROW=$(grep -o 'headless-rex: re-extracts=.*' "$LOG" | tail -1 || true)
-    HRX_REX=$(sed -n 's/.*re-extracts=\([0-9]*\).*/\1/p' <<<"$HRX_ROW")
-    HRX_OPENS=$(sed -n 's/.* view_opens=\([0-9]*\).*/\1/p' <<<"$HRX_ROW")
-    HRX_RESTORES=$(sed -n 's/.* view_restores=\([0-9]*\).*/\1/p' <<<"$HRX_ROW")
-    HRX_SPANS=$(sed -n 's/.* spans=\([0-9]*\).*/\1/p' <<<"$HRX_ROW")
-    GUARD_ROW=$(grep -o 'RAM guard: armed_presents=.*' "$LOG" | tail -1 || true)
-    G_ARMED=$(sed -n 's/.*armed_presents=\([0-9]*\).*/\1/p' <<<"$GUARD_ROW")
-    G_WINDOWS=$(sed -n 's/.* armed_windows=\([0-9]*\).*/\1/p' <<<"$GUARD_ROW")
-    G_HITS=$(sed -n 's/.* hits=\([0-9]*\).*/\1/p' <<<"$GUARD_ROW")
-    G_LINES=$(grep -c 'GUEST RAM WRITTEN' "$LOG" || true)
-    echo "[psx-oracle] re-extract: ${HRX_ROW:-no headless-rex: exit row}; ${GUARD_ROW:-no RAM guard row}; guard_lines=$G_LINES"
-    if (( G_LINES > 0 )) || [[ -n "$G_HITS" && "$G_HITS" != 0 ]]; then
-        echo "[psx-oracle] re-extract: guest RAM written inside a guarded window:" >&2
-        grep -m 5 'GUEST RAM WRITTEN' "$LOG" | sed 's/^/    /' >&2 || true
-        [[ "$rc" == 0 || "$rc" == 3 ]] && rc=2
-    elif [[ "${HRX_REX:-0}" == 0 || "${HRX_OPENS:-0}" == 0 || "${HRX_RESTORES:-0}" == 0 ||
-            "${HRX_SPANS:-0}" == 0 || "${G_ARMED:-0}" == 0 || "${G_WINDOWS:-0}" == 0 ]]; then
-        echo "[psx-oracle] re-extract: an engagement count is zero; VACUOUS" >&2
-        [[ "$rc" == 0 ]] && rc=3
-    fi
-fi
-
-# Music routing engagement: the shared CD body prints one summary
-# line at exit. The loader's data-mode CdlSetmode clears RT after a stream
-# start (mode_rt_cleared proves the mirrored mode byte is written), and no
-# CdlReadS is issued with RT clear (reads_rt_clear proves every restart
-# streams). The bounds are the recipe's MODE_RT_CLEARED_MIN and
-# READS_RT_CLEAR_MAX, measured on the game's golden and applied to a run
-# that reached the trace's end; a recipe without them fails with the
-# measured values printed so they can be recorded. A missing line means
-# the body never ran.
-if [[ "$rc" == "0" ]]; then
-    SUMMARY=$(grep -o 'music: summary: .*' "$LOG" | tail -1 || true)
-    if [[ -z "$SUMMARY" ]]; then
-        echo "[psx-oracle] music routing: no summary line (body never engaged)" >&2
-        rc=2
-    else
-        echo "[psx-oracle] $SUMMARY"
-        CLEARED=$(sed -n 's/.*mode_rt_cleared=\([0-9]*\).*/\1/p' <<<"$SUMMARY")
-        RTCLEAR=$(sed -n 's/.*reads_rt_clear=\([0-9]*\).*/\1/p' <<<"$SUMMARY")
-        if ! grep -q 'openpete-exit: reason=psxtrace-eof' "$LOG"; then
-            :   # a truncated run (OPENPETE_FRAME_LIMIT) proves engagement only
-        elif [[ -z "${MODE_RT_CLEARED_MIN:-}" || -z "${READS_RT_CLEAR_MAX:-}" ]]; then
-            echo "[psx-oracle] music routing: $CONF lacks MODE_RT_CLEARED_MIN / READS_RT_CLEAR_MAX;" \
-                 "measured mode_rt_cleared=$CLEARED reads_rt_clear=$RTCLEAR" >&2
-            rc=2
-        elif (( ${CLEARED:-0} < MODE_RT_CLEARED_MIN || ${RTCLEAR:-0} > READS_RT_CLEAR_MAX )); then
-            echo "[psx-oracle] music routing: mode_rt_cleared=$CLEARED reads_rt_clear=$RTCLEAR" \
-                 "(expected >= $MODE_RT_CLEARED_MIN and <= $READS_RT_CLEAR_MAX)" >&2
-            rc=2
-        fi
-    fi
-fi
-
-# Region engagement: a region whose oracle hash never changed over
-# the run was compared on a constant. The verifier names them; a row may be
-# constant only with `constant_ok = true` and its reason on the manifest row,
-# by a recipe entry CONSTANT_REGION_REASON[<region>]=<reason> (the run's
-# records never reach that region's writers; an entry naming a region the
-# run changed fails as stale), or over a whole run whose recipe sets
-# CONSTANT_REGIONS_REASON (a capture too short to reach the code that
-# changes them).
-# Runs that reach EOF only: a truncated smoke run leaves late-changing rows
-# constant for no reason of their own.
-if [[ "$rc" == "0" ]] && grep -q 'openpete-exit: reason=psxtrace-eof' "$LOG"; then
-    CONSUMED=$(sed -n 's/.*psxtrace: summary: records=\([0-9]*\) .*/\1/p' "$LOG" | tail -1)
-    if [[ "$CONSUMED" != "$RECORDS" ]]; then
-        echo "[psx-oracle] run consumed ${CONSUMED:-?} records, expected $RECORDS" >&2
-        rc=2
-    fi
-    # A golden with a schedule must have been consumed to its end: rows
-    # left over, or a read count short of the sidecar's, is a desync.
-    if [[ -f "$TRACE.vsync" ]]; then
-        SCHED=$(sed -n 's/.*psxtrace: schedule: consumed //p' "$LOG" | tail -1)
-        if [[ -z "$SCHED" ]]; then
-            echo "[psx-oracle] schedule: no consumption summary" >&2
-            rc=2
-        elif [[ "$SCHED" == *FAILED* ]]; then
-            echo "[psx-oracle] schedule: $SCHED" >&2
-            rc=2
-        else
-            echo "[psx-oracle] schedule: consumed $SCHED"
-        fi
-        # Polling-loop quanta under the schedule (reported, not a criterion).
-        LOOPQ=$(sed -n 's/.*psxtrace: loop: //p' "$LOG" | tail -1)
-        [[ -n "$LOOPQ" ]] && echo "[psx-oracle] loop: $LOOPQ"
-    fi
-    UNJUST=$(sed -n 's/.*zero-change regions unjustified: *//p' "$LOG" | tail -1)
-    if [[ -z "$UNJUST" ]]; then
-        echo "[psx-oracle] region engagement: no zero-change summary line" >&2
-        rc=2
-    elif (( ${#CONSTANT_REGION_REASON[@]} )); then
-        # Per-region reasons: every constant region named, every named region constant.
-        read -r -a _constant <<<"${UNJUST/#none/}"
-        _undeclared=(); _stale=()
-        for _r in "${_constant[@]}"; do
-            [[ -n "${CONSTANT_REGION_REASON[$_r]+set}" ]] || _undeclared+=("$_r")
-        done
-        for _r in "${!CONSTANT_REGION_REASON[@]}"; do
-            [[ " ${_constant[*]} " == *" $_r "* ]] || _stale+=("$_r")
-        done
-        for _r in "${_constant[@]}"; do
-            if [[ -n "${CONSTANT_REGION_REASON[$_r]+set}" ]]; then
-                echo "[psx-oracle] region engagement: $_r constant over the run: ${CONSTANT_REGION_REASON[$_r]}"
-            fi
-        done
-        if (( ${#_undeclared[@]} )); then
-            echo "[psx-oracle] region engagement: constant over the run without constant_ok or a recipe reason: ${_undeclared[*]}" >&2
-            rc=2
-        fi
-        if (( ${#_stale[@]} )); then
-            echo "[psx-oracle] region engagement: the recipe declares constant, the run changed: ${_stale[*]}" >&2
-            rc=2
-        fi
-    elif [[ "$UNJUST" != "none" && -n "$CONSTANT_REGIONS_REASON" ]]; then
-        echo "[psx-oracle] region engagement: constant over the run without constant_ok: $UNJUST;" \
-             "accepted by the recipe: $CONSTANT_REGIONS_REASON"
-    elif [[ "$UNJUST" != "none" ]]; then
-        echo "[psx-oracle] region engagement: constant over the run without constant_ok: $UNJUST" >&2
-        rc=2
-    fi
-fi
-
-# Anti-piracy verdicts: a failed level scan or a store-watch hit logs an
-# `antipiracy: FAIL` line (games/spyro-3/features/antipiracy_scan.h); such a
-# run fails whatever its hashes say.
-if grep -q 'antipiracy: FAIL' "$LOG"; then
-    echo "[psx-oracle] anti-piracy: $(grep -c 'antipiracy: FAIL' "$LOG") FAIL line(s):" >&2
-    grep 'antipiracy: FAIL' "$LOG" | head -5 | sed 's/^/    /' >&2
-    rc=2
-fi
-if [[ "$SCAN_WATCH" == 1 ]]; then
-    WATCH_ROW=$(grep -o '\[s3-scan\] watch: .*' "$LOG" | tail -1 || true)
-    if [[ -z "$WATCH_ROW" ]]; then
-        echo "[psx-oracle] anti-piracy: OPENPETE_S3_SCAN_WATCH=1 and no watch exit row (the watch never armed)" >&2
-        rc=2
-    else
-        echo "[psx-oracle] $WATCH_ROW"
-    fi
-fi
-
-# Native feed engagement: the renderer the run selected (the last
-# --renderer among the forwarded flags, vk by default) decides whether a
-# feed is owed. A vk run whose game render never fed a scene ran the gate
-# without the native path under its name.
-NATIVE_OWED=1
-for (( _i = 0; _i < ${#PASSTHRU[@]}; _i++ )); do
-    case "${PASSTHRU[$_i]}" in
-        --renderer)   NATIVE_OWED=$([[ "${PASSTHRU[$((_i + 1))]:-}" == psycross ]] && echo 0 || echo 1) ;;
-        --renderer=*) NATIVE_OWED=$([[ "${PASSTHRU[$_i]#--renderer=}" == psycross ]] && echo 0 || echo 1) ;;
+_native=1; [[ "$(flag_value --renderer vk)" == psycross ]] && _native=0
+# Filled sector visibility is the default on the games with a position-keyed
+# PVS; a call that names it owes a sector it drew, a default run its walks.
+_filled=-
+if [[ "$GAME" != spyro-1 && "$_native" == 1 ]]; then
+    case "$(flag_value --sector-visibility "${OPENPETE_SECTOR_VISIBILITY:-default}")" in
+        filled) _filled=engaged ;;
+        default|auto) _filled=walked ;;
     esac
-done
-if [[ "$NATIVE_OWED" == 1 ]]; then
-    FEED_ROW=$(grep -o 'native-feed: captures=.*' "$LOG" | tail -1 || true)
-    FEED_FED=$(sed -n 's/.* fed=\([0-9]*\).*/\1/p' <<<"$FEED_ROW")
-    if [[ -z "$FEED_ROW" || "${FEED_FED:-0}" == 0 ]]; then
-        echo "[psx-oracle] native feed: ${FEED_ROW:-no exit row (renderer never up)}; VACUOUS" >&2
-        [[ "$rc" == 0 ]] && rc=3
-    else
-        echo "[psx-oracle] $FEED_ROW"
-    fi
-else
-    echo "[psx-oracle] native feed: none owed (--renderer psycross)"
 fi
-
-# Runahead engagement: a forwarded `--runahead N` (N > 0) owes the
-# `runahead: armed` line, no later `runahead: disarmed`, and at least one
-# speculation. Under the reference's schedule every in-memory state load is
-# refused, so no speculation is rolled back and each refusal line marks one
-# speculation whose VBLs became the run: the leg compares speculative
-# execution against the reference, not the committed timeline of a run that
-# rolls back. Zero refusals is VACUOUS (exit 3).
-RA_DEPTH=0
-for (( _i = 0; _i < ${#PASSTHRU[@]}; _i++ )); do
-    case "${PASSTHRU[$_i]}" in
-        --runahead)   RA_DEPTH="${PASSTHRU[$((_i + 1))]:-0}" ;;
-        --runahead=*) RA_DEPTH="${PASSTHRU[$_i]#--runahead=}" ;;
-    esac
-done
-if [[ "$RA_DEPTH" =~ ^[0-9]+$ && "$RA_DEPTH" -gt 0 ]]; then
-    RA_ARMED=$(grep -c 'runahead: armed: leading presentation by' "$LOG" || true)
-    RA_DISARMED=$(grep -c 'runahead: disarmed' "$LOG" || true)
-    RA_SPEC=$(grep -c 'in-memory state load refused' "$LOG" || true)
-    echo "[psx-oracle] runahead: depth=$RA_DEPTH armed=${RA_ARMED:-0} disarmed=${RA_DISARMED:-0} speculations=${RA_SPEC:-0} (rollbacks refused under the reference schedule)"
-    if [[ "${RA_ARMED:-0}" == 0 || "${RA_DISARMED:-0}" != 0 || "${RA_SPEC:-0}" == 0 ]]; then
-        echo "[psx-oracle] runahead: the leg ran no speculation; VACUOUS" >&2
-        [[ "$rc" == 0 ]] && rc=3
-    fi
-fi
-
-# Terrain-cache engagement: a leg that forces the cache on (the oracle runs
-# on llvmpipe, where the cache is refused without OPENPETE_TERRAIN_CACHE_FORCE)
-# must have baked sectors into it, else the leg verified the CPU walk alone.
-if [[ "$NATIVE_OWED" == 1 && -n "${OPENPETE_TERRAIN_CACHE_FORCE:-}" &&
-      "${OPENPETE_TERRAIN_CACHE_FORCE}" != 0 ]]; then
-    TC_ROW=$(grep -o 'tercache: bakes=.*' "$LOG" | tail -1 || true)
-    TC_BAKES=$(sed -n 's/^tercache: bakes=\([0-9]*\).*/\1/p' <<<"$TC_ROW")
-    if [[ -z "$TC_ROW" || "${TC_BAKES:-0}" == 0 ]]; then
-        echo "[psx-oracle] terrain cache: ${TC_ROW:-no tercache: exit row} (OPENPETE_TERRAIN_CACHE_FORCE set); VACUOUS" >&2
-        [[ "$rc" == 0 ]] && rc=3
-    else
-        echo "[psx-oracle] $TC_ROW"
-    fi
-fi
-
-# Filled sector visibility engagement: a run forwarding
-# `--sector-visibility filled`, or `auto` (filled there), on a game with a
-# position-keyed PVS (Spyro 2 and 3) must print the `sector-filled:` exit row with at least one engaged
-# load window (a walk that computed the filled set and drew a sector the
-# game's verdict hid), else VACUOUS (exit 3). The per-window rows
-# (`[sector-filled-window]`) are echoed. On Spyro 1 filled is the frustum
-# path and nothing is owed.
-SV_FILLED=0
-for (( _i = 0; _i < ${#PASSTHRU[@]}; _i++ )); do
-    case "${PASSTHRU[$_i]}" in
-        --sector-visibility)   SV_FILLED=$([[ "${PASSTHRU[$((_i + 1))]:-}" =~ ^(filled|auto)$ ]] && echo 1 || echo 0) ;;
-        --sector-visibility=*) SV_FILLED=$([[ "${PASSTHRU[$_i]#--sector-visibility=}" =~ ^(filled|auto)$ ]] && echo 1 || echo 0) ;;
-    esac
-done
-if [[ "$SV_FILLED" == 1 && "$GAME" != spyro-1 ]]; then
-    grep -o '\[sector-filled-window\].*' "$LOG" | sed 's/^/[psx-oracle] /' || true
-    SF_ROW=$(grep -o '^sector-filled: .*' "$LOG" | tail -1 || true)
-    SF_ENG=$(sed -n 's/.* engaged=\([0-9]*\).*/\1/p' <<<"$SF_ROW")
-    if [[ -z "$SF_ROW" || "${SF_ENG:-0}" == 0 ]]; then
-        echo "[psx-oracle] sector-filled: ${SF_ROW:-no exit row (filled never walked)}; VACUOUS" >&2
-        [[ "$rc" == 0 ]] && rc=3
-    else
-        echo "[psx-oracle] $SF_ROW"
-    fi
-elif [[ "$SV_FILLED" == 1 ]]; then
-    echo "[psx-oracle] sector-filled: none owed ($GAME has no position-keyed PVS)"
-fi
-
-# Engaged form: with OPENPETE_IDENT_AUDIT=<VBL> set, the native
-# feeders compose every canonical present surfaceless and print one
-# `[ident-audit ..]` row per present. A PASS with zero rows never ran the
-# presentation diff the run was meant to clear.
-if [[ "$rc" == "0" && -n "${OPENPETE_IDENT_AUDIT:-}" ]]; then
-    ROWS=$(grep -c '^\[ident-audit ' "$LOG" || true)
-    if [[ "${ROWS:-0}" == "0" ]]; then
-        echo "[psx-oracle] ident-audit: 0 rows (native never composed; VACUOUS)" >&2
-        rc=2
-    else
-        echo "[psx-oracle] ident-audit: $ROWS presents composed"
-    fi
-fi
-exit "$rc"
+# The terrain cache is owed when it is forced, and by a Windows exe, whose GPU
+# takes it without, unless the call turns it off.
+_cache="$(is "$_native" "${OPENPETE_TERRAIN_CACHE_FORCE:-0}")"
+if (( WIN_EXE )); then _cache="$(is "$_native" "$(flag_value --terrain-cache "${OPENPETE_TERRAIN_CACHE:-1}")")"; fi
+_runahead="$(flag_value --runahead 0)"
+_schedule=0; [[ -f "$TRACE.vsync" ]] && _schedule=1
+_card_left=- _card_reference=-
+[[ -n "$CARD_DIR" ]] && _card_left="$CARD_DIR/card1.mcr" _card_reference="${CARD1_END:--}"
+# How the golden is replayed is stored for it, by golden and timing.
+_replay="$(python3 tools/oracle_goldens.py name "$GAME" "$TRACE")"
+_replay="${REPLAY:-games/$GAME/manifest/replay.txt}:${_replay#"$GAME"/} $( [[ "$CLOCK" == 0 ]] && echo stock || echo clock)"
+# The records a short run consumes: openpete's VBLANK count and the golden's
+# stamps differ by one number over the whole golden, the recipe's VBL_OFFSET.
+_reach=0
+(( TRUNCATE == 0 )) || _reach="$(python3 -m tools.psxtrace_format reach "$TRACE" "$((TRUNCATE + VBL_OFFSET))")"
+op_module_digests "$BIN" "$LOG"
+_disc="$(python3 tools/oracle_goldens.py disc "$DISC")"
+_constants="$(for _r in "${!CONSTANT_REGION_REASON[@]}"; do printf '%s\t%s\n' "$_r" "${CONSTANT_REGION_REASON[$_r]}"; done |
+    python3 -c 'import json, sys; print(json.dumps(dict(l.rstrip("\n").split("\t", 1) for l in sys.stdin)))')"
+RESULT="$VERDICT_DIR/verdict.json"
+python3 tools/oracle_verdict.py expect "$VERDICT_DIR/expect.json" \
+    game="$GAME" golden="$TRACE" opened="$(bin_path "$TRACE")" golden_build="$GOLDEN_BUILD" reference="$REFERENCE" reference_id="$REF_ID" \
+    records="$RECORDS" truncate="$TRUNCATE" reach="$_reach" exit_code="$rc" binary="$(sha256sum < "$BIN" | cut -c1-64)" module="$MODULE" module_ran="$MODULE_RAN" disc="$_disc" \
+    gte=1 tolerated="$TOLERATED" \
+    clock="$(is "$CLOCK")" replay="$_replay" load_windows="$(is "${OPENPETE_PSXTRACE_LOAD_WINDOWS:-0}")" schedule="$_schedule" \
+    windowed="$(is "$WINDOWED")" reextract="$(is "$REEXTRACT")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" \
+    native_feed="$_native" terrain_cache="$_cache" sector_filled="$_filled" \
+    runahead="$_runahead" scan_watch="$SCAN_WATCH" ident_audit="$(is "${OPENPETE_IDENT_AUDIT:-}")" \
+    card_left="$_card_left" card_reference="$_card_reference" \
+    music_rt_cleared_min="${MODE_RT_CLEARED_MIN:--1}" music_rt_clear_max="${READS_RT_CLEAR_MAX:--1}" \
+    constant_regions="$_constants" constant_reason="${CONSTANT_REGIONS_REASON:--}" allowed="$(printf '%s\n' "${ALLOWED[@]}" | json_lines)" with="$(printf '%s\n' "${WITH[@]}" | json_lines)" \
+    || echo "[psx-oracle] no expectation was written; the verdict below fails" >&2
+verdict=0
+python3 tools/oracle_verdict.py judge "$VERDICT_DIR/expect.json" "$LOG" --out "$RESULT" || verdict=$?
+# Any other code is a judge that died; green needs its result file.
+case "$verdict" in 0|3|4|5) [[ -s "$RESULT" ]] || verdict=2 ;; *) verdict=2 ;; esac
+[[ -z "${OPENPETE_ORACLE_RESULT:-}" || ! -f "$RESULT" ]] || cp "$RESULT" "$OPENPETE_ORACLE_RESULT"
+[[ -z "${OPENPETE_ORACLE_CARD_OUT:-}" || -z "$CARD_DIR" ]] || cp "$CARD_DIR/card1.mcr" "$OPENPETE_ORACLE_CARD_OUT"
+exit "$verdict"

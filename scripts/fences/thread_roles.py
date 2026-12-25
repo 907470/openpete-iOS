@@ -1057,7 +1057,7 @@ SEAL_ERR = re.compile(r"const-qualified|read-only|discards qualifiers|drops '?co
 def analyse(task):
     """Worker: one (rel, db name, directory, flags) entry. -> result dict."""
     ctx, rel, dbname, directory, flags = task
-    t0 = time.time()
+    t0 = time.monotonic()
     res = {"rel": rel, "db": dbname, "refusals": [], "parse": [], "decl_attrs": {},
            "rows_defined": [], "kinds": {}, "walked": False, "rewritten": False,
            "tsa": 0, "seal": 0, "diags": [], "slot_stores": []}
@@ -1159,7 +1159,7 @@ def analyse(task):
     if p.returncode != 0 and not res["refusals"] and not res["parse"]:
         res["parse"].append("%s: clang-19 exit %d: %s" % (rel, p.returncode,
                                                          p.stderr.strip()[-400:]))
-    res["sec"] = time.time() - t0
+    res["sec"] = time.monotonic() - t0
     return res
 
 
@@ -1212,11 +1212,11 @@ def run_scan(root, select, plan, snapshot=None, collect_refs=False):
     _SCAN = (ctx, plan)
     tasks = [(rel, db, d, f) for db, entries in select.items()
              for rel, lst in sorted(entries.items()) for d, f in lst]
-    t0 = time.time()
+    t0 = time.monotonic()
     with concurrent.futures.ProcessPoolExecutor(max_workers=jobs()) as ex:
         results = list(ex.map(scan_worker, tasks, chunksize=1))
     _SCAN = None
-    return results, time.time() - t0
+    return results, time.monotonic() - t0
 
 
 # --------------------------------------------------------------------------
@@ -1285,12 +1285,12 @@ def run_analysis(root, select, jobs, label, c2=None):
             for directory, flags in lst:
                 tasks.append((ctx, rel, dbname, directory, flags))
     results = []
-    t0 = time.time()
+    t0 = time.monotonic()
     if tasks:
         with concurrent.futures.ProcessPoolExecutor(max_workers=jobs) as ex:
             for r in ex.map(analyse, tasks, chunksize=1):
                 results.append(r)
-    wall = time.time() - t0
+    wall = time.monotonic() - t0
     subprocess.run(["rm", "-rf", "--", tmp])
     return tables, ctx, results, wall
 
@@ -1695,11 +1695,11 @@ def change_verdict(root, base, scope, hunks, un, dfr, label, rev):
     plan = c2_plan(root, hunks, set(linux) | set(mingw), read)
     tables, ctx, results, wall = run_analysis(root, sel, jobs(), mode, plan)
     rc, _ = report(root, tables, ctx, results, wall, set(scope), mode)
-    t0 = time.time()
+    t0 = time.monotonic()
     new_rc, extent_rc, _ = c2_verdict(root, [r["c2"] for r in results if r.get("c2")],
                                       hunks, un, dfr, read)
     say("  check 2: ruled in %.2f s over %d TU entries" % (
-        time.time() - t0, sum(1 for r in results if r.get("c2"))))
+        time.monotonic() - t0, sum(1 for r in results if r.get("c2"))))
     extent_rc = c2_exit(extent_rc)
     rc = rc or new_rc or extent_rc
     marks = marker_refusals(root, base, scope, rev)

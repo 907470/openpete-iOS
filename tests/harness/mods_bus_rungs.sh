@@ -93,7 +93,7 @@ bus_window() { # bus_window <mods dir> <log> <frame limit> [VAR=value...]
     op_xvfb_set 1024x768 || { echo "SKIP: $OP_XVFB_WHY" > "$log"; return 64; }
     root="$(op_sandbox_run_root)" || return 1
     op_sandbox_xdg "$root" || return 1
-    env -u OPENPETE_MODS OPENPETE_VIBRATION=0 "OPENPETE_SANDBOX=$root" \
+    op_mem_run env -u OPENPETE_MODS OPENPETE_VIBRATION=0 "OPENPETE_SANDBOX=$root" \
         "OPENPETE_CARD_DIR=$root/cards" "${OP_SANDBOX_XDG_ENV[@]}" \
         OPENPETE_MODS_DIR="$md" "$@" \
         timeout -k 10 600 "${OP_XVFB[@]}" \

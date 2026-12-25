@@ -895,6 +895,11 @@ const game_layout_t spyro3_game_layout = {
      * func_80055294 (src/update.c), walks the seven pairs at D_8006E350;
      * func_80021ED8 is the game's set-flags-by-id over the same pairs. */
     .kf_anim = { .walker = 0x80020E74u, .registry = 0x8006E350u, .pairs = 7u },
+    /* The playback step func_8003A2B0 (src/pad.c) ends by storing a rest pad
+     * into demoPadState (0x80071438); func_8001D274 (src/draw.c), later in
+     * the tick, draws the scene and then, while 0x8006C658 is 1, sets
+     * 0x8006C7E4 when demoPadState holds a pressed button. */
+    .pad_reread = { .reader = 0x8001D274u, .gate_word = 0x8006C658u, .gate_value = 1u },
     /* Zoe, class 0x110: the update the table holds for her is 0xB74 bytes
      * in every level (level_16: func_level_16_80077DD0, 0x80077DD0-
      * 0x80078944) and reads her distance to the player through

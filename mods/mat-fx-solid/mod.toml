@@ -1,0 +1,65 @@
+# mat-fx-solid - solid-colour fixture (tests/harness/check_material_solid.sh).
+#
+# One row per channel, so that every 3D face of the scene takes a colour that
+# depends on its depth alone, and the art beneath shows only where the
+# material lets it. params is the colour and a switch: 0 paints every texel,
+# transparent ones included, 1 leaves those open. The alpha is 1 and 0.5 in
+# turn over columns of 16 pixels, the opaque and the averaged texel of a
+# (B+F)/2 face. The colour is dark, so that additive faces drawn over each
+# other seldom reach full brightness. The harness rewrites params per leg.
+# Never enable it to play.
+
+[mod]
+id      = "mat-fx-solid"
+name    = "Material Fixture: Solid"
+version = "0.1.0"
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+api     = 13
+state    = "none"
+runahead = "pure"
+sim_mutative = false
+
+[[material]]
+frag    = "shaders/solid.frag"
+channel = "terrain"
+params  = [0.3, 0.15, 0.4, 0.0]
+
+[[material]]
+frag    = "shaders/solid.frag"
+channel = "moby"
+params  = [0.3, 0.15, 0.4, 0.0]
+
+[[material]]
+frag    = "shaders/solid.frag"
+channel = "player"
+params  = [0.3, 0.15, 0.4, 0.0]
+
+[[material]]
+frag    = "shaders/solid.frag"
+channel = "flame"
+params  = [0.3, 0.15, 0.4, 0.0]
+
+[[material]]
+frag    = "shaders/solid.frag"
+channel = "particle"
+params  = [0.3, 0.15, 0.4, 0.0]
+
+[[material]]
+frag    = "shaders/solid.frag"
+channel = "sky"
+params  = [0.3, 0.15, 0.4, 0.0]
+
+[[material]]
+frag    = "shaders/solid.frag"
+channel = "tracer"
+params  = [0.3, 0.15, 0.4, 0.0]
+
+[[material]]
+frag    = "shaders/solid.frag"
+channel = "portal"
+params  = [0.3, 0.15, 0.4, 0.0]
+
+[[material]]
+frag    = "shaders/solid_decal.frag"
+channel = "shadow"
+params  = [0.3, 0.15, 0.4, 0.0]

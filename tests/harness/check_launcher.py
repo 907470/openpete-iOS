@@ -385,18 +385,22 @@ def run_session(cmd, env, out, timeout, stdout=None):
     Its stderr goes to `out`, and its stdout too unless `stdout` names another destination.
 
     On return every process left in the session (a hung binary under an xvfb-run that was killed, the
-    window manager, a compiler driver) is ended, so no run outlives its case."""
-    p = subprocess.Popen(cmd, env=env, stdout=out if stdout is None else stdout,
-                         stderr=subprocess.STDOUT if stdout is None else out, start_new_session=True)
-    track_session(p.pid)
-    try:
-        rc = p.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        rc = -9
-    finally:
-        left = reap_session(p.pid)
-        p.wait()
-        untrack_session(p.pid)
+    window manager, a compiler driver) is ended, so no run outlives its case.
+
+    The session holds a memory claim at a game's price (hostenv.mem_claim): the launcher draws with the game's
+    renderer, and starts the game in its own process."""
+    with hostenv.mem_claim([*cmd, "--headless"], env):
+        p = subprocess.Popen(cmd, env=env, stdout=out if stdout is None else stdout,
+                             stderr=subprocess.STDOUT if stdout is None else out, start_new_session=True)
+        track_session(p.pid)
+        try:
+            rc = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            rc = -9
+        finally:
+            left = reap_session(p.pid)
+            p.wait()
+            untrack_session(p.pid)
     if rc == -9:
         print(f"[launcher] timeout after {timeout} s: {cmd[0]} and {left} process(es) of its session ended")
     return rc

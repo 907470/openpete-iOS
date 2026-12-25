@@ -212,6 +212,24 @@ void player_native_set_flat_key(uint32_t key) {
     s_flat_prev = s_flat_cur;
     s_flat_cur.key = key; s_flat_cur.calls = 0; s_flat_cur.min = 1e30;
 }
+/** @brief Return the flatten-cap group key of the game's draw running now: one simulated tick, a led one included.
+ *
+ * The key steps when the VBL or the loop-anchor count differs from the last
+ * draw's. Under runahead the led tick and the committed tick after it draw at
+ * one VBL, which the count tells apart; it never returns to an earlier value,
+ * since a rollback, a rewind step and a state load leave it as it is. A loop
+ * that draws without turning the main loop leaves the count standing, and its
+ * VBLs tell its draws apart. Even: a re-extract's keys are odd.
+ * @return The key. */
+static uint32_t player_flat_tick_key(void) OP_REQUIRES(sim) {
+    static struct { uint32_t vbl, tick, serial; } s_last OP_GUARDED_BY(sim);
+    const uint32_t tick = openpete_loop_anchor_ticks();
+    if (s_last.vbl != openpete_frame || s_last.tick != tick) {
+        s_last.vbl = openpete_frame; s_last.tick = tick;
+        s_last.serial++;
+    }
+    return s_last.serial << 1;
+}
 /** @brief The near-plane cap the front-layer flatten shares across a tick's calls.
  *
  * Counts the call into the current group and folds `own_min` into the group's
@@ -550,6 +568,7 @@ typedef struct {
     swv v[3];
     int textured, tpage_x, tpage_y, clut_x, clut_y, bpp, blend;
     int submerged;   /* the plane split's negative half */
+    const openpete_bound_half* tb;   /* the texel bound of its half, NULL for none */
 } swtri;
 #define MAX_SWTRI (MAX_SPROJ * 4)
 #define MAX_SWFACE 8192
@@ -609,7 +628,7 @@ static double player_depth_sum(const uint16_t idx[4], const int order[2][3], int
 
 /* The material one triangle carries, so the plane split can pass it along
  * without restating seven arguments per emit. */
-typedef struct { int tex, tpx, tpy, clx, cly, bpp, blend; } swmat;
+typedef struct { int tex, tpx, tpy, clx, cly, bpp, blend; const openpete_bound_half* tb; } swmat;
 
 /* One vertex on the way to the scene: a projected stream vertex, or a point
  * the plane cut produced, which has no stream index of its own. The shared
@@ -634,6 +653,7 @@ static void emit_raw(const pclv v[3], const swmat* m, int submerged) {
     t->textured=m->tex; t->tpage_x=m->tpx; t->tpage_y=m->tpy;
     t->clut_x=m->clx; t->clut_y=m->cly; t->bpp=m->bpp; t->blend=m->blend;
     t->submerged = submerged;
+    t->tb = m->tb;
 }
 
 /** @brief Cuts one triangle at the water plane and emits each half under its own policy.
@@ -689,10 +709,12 @@ static void plane_emit(const pclv in[3], const swmat* m) {
  * @param clx CLUT X.
  * @param cly CLUT Y.
  * @param bpp Texture depth in bits per pixel.
- * @param blend The semitransparency mode from moby_abr_blend, 0 for opaque. */
+ * @param blend The semitransparency mode from moby_abr_blend, 0 for opaque.
+ * @param tb The texel bound of the half the triangle is, or NULL. */
 static void emit_swtri(int i0,int i1,int i2, uint32_t c0,uint32_t c1,uint32_t c2,
                        int u0,int v0,int u1,int v1,int u2,int v2,
-                       int tex,int tpx,int tpy,int clx,int cly,int bpp,int blend) {
+                       int tex,int tpx,int tpy,int clx,int cly,int bpp,int blend,
+                       const openpete_bound_half* tb) {
     if (s_swtri_n >= MAX_SWTRI) return;
     if (i0 >= s_sproj_n || i1 >= s_sproj_n || i2 >= s_sproj_n) return;
     const int ii[3] = { i0, i1, i2 };
@@ -706,12 +728,46 @@ static void emit_swtri(int i0,int i1,int i2, uint32_t c0,uint32_t c1,uint32_t c2
         t[k].rgb = cc[k];
         t[k].pd = s_sproj[i].pd; t[k].idx = i;
     }
-    const swmat m = { tex, tpx, tpy, clx, cly, bpp, blend };
+    const swmat m = { tex, tpx, tpy, clx, cly, bpp, blend, tb };
     plane_emit(t, &m);
+}
+
+/** @brief The texel bounds of one part's faces, kept across builds while the part's face bytes stay the same.
+ *
+ * The key is every byte the decode read: the count word and the stream, and
+ * 16 bytes more where the decode ran past the stream's end.
+ * @param fb The part's face block.
+ * @param len Its byte count word.
+ * @param align The decode's end verdict (moby_face_stats_t.align).
+ * @param nf The faces the decode left in s_face.
+ * @return The pairs, valid past the next build; NULL when no filter wants them,
+ *         the bytes have no host span or an allocation failed. */
+static const openpete_bound_pair* player_part_bounds(uint32_t fb, uint32_t len, int align, int nf) {
+    if (!openpete_bound_wanted()) return NULL;
+    const uint32_t span = ((4u + len + 3u) & ~3u) + (align == 2 ? 16u : 0u);
+    const void* key = openpete_subtick_host_span(fb, span);
+    if (!key || nf <= 0) return NULL;
+    const openpete_bound_pair* p = openpete_bound_store_find(fb, key, span);
+    openpete_bound_face* f = p ? NULL : malloc(sizeof *f * (size_t)nf);
+    if (!f) return p;
+    moby_bound_faces(s_face, nf, f);
+    p = openpete_bound_store_add(fb, key, span, f, nf);
+    free(f);
+    return p;
+}
+
+/** @brief The texel bound of the half an emitted triangle is, by its first corner: only (v0, v1, v2) starts at v0.
+ * @param tbs The part's pairs, or NULL.
+ * @param fi The face.
+ * @param first The first corner's slot.
+ * @return The bound, or NULL. */
+static const openpete_bound_half* player_half(const openpete_bound_pair* tbs, int fi, int first) {
+    return tbs ? &tbs[fi].h[first != 0] : NULL;
 }
 
 int player_build_walk(CPUState* cpu) {
     s_swtri_n = 0;
+    openpete_bound_store_pass();
     s_eng_faces = 0;
     memset(s_plane_faces, 0, sizeof s_plane_faces);
     if (s_sproj_n <= 0 || !player_game.part_faces || !player_game.decode_faces) return 0;
@@ -733,6 +789,7 @@ int player_build_walk(CPUState* cpu) {
         moby_face_stats_t st;
         int nf = player_game.decode_faces(cpu, F.faces, len, s_face, MAX_SWFACE, &st);
         s_eng_faces += nf;
+        const openpete_bound_pair* tbs = player_part_bounds(F.faces, len, st.align, nf);
         for (int fi = 0; fi < nf; fi++) {
             const moby_wface_t* f = &s_face[fi];
             uint32_t c0 = player_face_colour(cpu, &F, f->c0);
@@ -785,7 +842,8 @@ int player_build_walk(CPUState* cpu) {
                 const int a = order[e][0], b = order[e][1], c = order[e][2];
                 emit_swtri(idx[a], idx[b], idx[c], col[a], col[b], col[c],
                            f->u[a], f->v[a], f->u[b], f->v[b], f->u[c], f->v[c],
-                           f->textured, f->tpx, f->tpy, f->clx, f->cly, f->bpp, blend);
+                           f->textured, f->tpx, f->tpy, f->clx, f->cly, f->bpp, blend,
+                           player_half(tbs, fi, a));
             }
         }
     }
@@ -834,6 +892,15 @@ static uint32_t player_tri_tag(const swtri* w) {
                         : w->submerged  ? OPENPETE_TAG_PLAYER_SUBMERGED
                         : OPENPETE_TAG_PLAYER_AVATAR;
     return OPENPETE_TAG_PLAYER(kind, (uint32_t)s_player_slot);
+}
+
+/** @brief Give a scene triangle the texel bound of the half it was emitted from, none when untextured.
+ * @param st The scene triangle.
+ * @param w The walk triangle. */
+static void player_tri_bound(openpete_scene_tri* st, const swtri* w) {
+    if (!w->tb || !w->textured) return;
+    st->tf[0] = w->tb->w[0]; st->tf[1] = w->tb->w[1];
+    st->tf_id = w->tb->id;
 }
 
 /** @brief Print the submitted walk's screen-space centroid and bounding box when OPENPETE_PLAYER_POSTRACE is set.
@@ -963,6 +1030,7 @@ static void player_feed_walk_ex(CPUState* cpu, int reproject) OP_REQUIRES(sim) {
           if (s_ut) w->textured = 0; }
         st.textured = w->textured; st.tpage_x = w->tpage_x; st.tpage_y = w->tpage_y;
         st.clut_x = w->clut_x; st.clut_y = w->clut_y; st.bpp = w->bpp; st.blend = w->blend;
+        player_tri_bound(&st, w);
         st.pkey = w->blend == 0 ? player_part_key(w->v[0].idx, sd) : 0.0f;
         openpete_native_scene_add_tri(&st, OPENPETE_SCENE_PLAYER, 0);
     }
@@ -1292,7 +1360,7 @@ static int on_player_draw(CPUState* cpu, uint32_t addr) {
     int slot = 0;
     if (endp > startp) slot = player_records_model_append(cpu, startp, endp);
     player_native_set_player_slot(slot);
-    player_native_set_flat_key(openpete_frame << 1);
+    player_native_set_flat_key(player_flat_tick_key());
 
     int is_player = player_game.call_is_player ? player_game.call_is_player(cpu) : 1;
     /* The avatar's ordering-table slot and table, for the 2D layer's
@@ -1865,8 +1933,10 @@ static void epoch_add_pairing_aux(rec_list_t* epoch, const openpete_interp_snaps
  *
  * A model record is appended from the ring's bytes when no hook observed the
  * ring's tick-end position (the avatar was not drawn this tick, or the
- * epoch had no call); under --runahead with led fires the led list supplies
- * the shown state instead (epoch_take_led) and no model record is added.
+ * epoch had no call); under --runahead with led fires of a later VBL than
+ * the committed list's the led list supplies the shown state instead
+ * (epoch_take_led) and no model record is added. Fires no later than the
+ * list are a discarded lead's, whose tick was not presented.
  * Then the ring's avatar's missing auxiliary records are added
  * (epoch_add_pairing_aux).
  * @param epoch The committed list.
@@ -1877,7 +1947,7 @@ static void epoch_add_pairing(rec_list_t* epoch, const openpete_interp_snapshot_
     int seen = 0;
     for (int k = 0; k < epoch->n; k++)
         if (memcmp(epoch->r[k].spyro + PL.pos_off, ring + PL.pos_off, 12) == 0) { seen = 1; break; }
-    if (openpete_runahead_get() > 0 && epoch->n > 0 && s_led_fires_epoch > 0) {
+    if (openpete_runahead_get() > 0 && epoch->n > 0 && s_led_fires_epoch > 0 && s_led.frame > epoch->frame) {
         epoch_take_led(epoch, curr);
         seen = 1;
     }

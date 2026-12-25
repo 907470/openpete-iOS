@@ -201,7 +201,8 @@ scripts/golden-fleet.py clean --all --hosts box2  # every fleet file on box2
    when it must ship), its golden lock is held, or its `MemAvailable` fits
    no leg of the dearest class (`cj_mem_jobs`). A host's slots are its
    core cap: the corpus runner on the host admits a leg only while the
-   class peaks of its running legs plus the new leg's fit the host's
+   class peaks of the legs running there, those of other corpus runs
+   included, plus the new leg's fit the host's
    `MemAvailable` minus the reserve (`scripts/corpus-jobs.sh`; the class
    peaks, read from a leg's game, `--lod` and `OPENPETE_TERRAIN_CACHE_FORCE`, are
    in `scripts/lib/corpus_jobs_default.sh`). The local host is
@@ -212,6 +213,8 @@ scripts/golden-fleet.py clean --all --hosts box2  # every fleet file on box2
    one slot plus a 4 GiB reserve; `--local-anyway` keeps it. When no host
    is usable and some host is dropped only for another holder's golden
    lock (the holder record names its pid, host and run) or for being busy,
+   with `MemAvailable` or free space short beside a held lock counted to its
+   holder and judged once the lock is free,
    the coordinator prints the holders and re-runs preflight every 60 s,
    polling the stop request, for up to `--host-wait S`; then, or at once
    under `--no-host-wait` or with no such host, the run exits 64 `no usable
@@ -879,7 +882,7 @@ set by hand does not reach a unit.
 | `dropped: not calibrated (no governor= in calibrated); run add` | Run `add` for the host. |
 | `dropped: governor X, calibrated at Y` | Restore the governor, or run `calibrate --hosts <host>` to recalibrate under the new one. |
 | `dropped: logind kills an ssh session's processes at logout (KillUserProcesses=yes) and lingering is off ...` | Run `loginctl enable-linger` on the host (SteamOS ships `KillUserProcesses=yes`). With lingering on, each supervisor runs as a transient unit of the user's systemd manager (`systemd-run --user`), outside the ssh session; without it, under `setsid`. |
-| `dropped: golden lock held: <holder>` | Another golden runs on that host; the holder record names it. |
+| `dropped: golden lock held: <holder>` | Another golden runs on that host; the holder record names it. A `MemAvailable` or `free space` drop beside it does not end the wait. |
 | `<host>: golden lock taken by another run since preflight; retrying in N s` | Another run took an ssh host's lock between this run's preflight (or its previous job there) and a launch; the job waits for the host within `--host-wait`, and the host is dropped after it (`golden lock busy for N s`). |
 | `<host>: out of automatic placement for the rest of the run (...)` | A `stop` freed the host; place a unit there with `move --to <host>`. |
 | `dropped: free space ... need ... (image ships)` | Free space under `fleet_root`, or run `clean`. |

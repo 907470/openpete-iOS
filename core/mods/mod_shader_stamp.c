@@ -64,18 +64,88 @@ int openpete_mod_shader_file_hex(const char* path, char hex[65]) {
     return 0;
 }
 
-int openpete_mod_shader_stamp_write(const char* stamp_path, const char* key,
+/* The tags a stamp writes for the two roots. No Windows path holds `<`,
+ * and every path a compile probes starts with one of the two roots. */
+static const char k_sdk_tag[] = "<sdk>";
+static const char k_mod_tag[] = "<mod>";
+#define ROOT_TAG_LEN (sizeof k_sdk_tag - 1)
+
+typedef struct {
+    const char* sdk;        /* the SDK root */
+    const char* mod;        /* the mod's directory, not terminated: a head of the stamp path */
+    size_t      sdk_len, mod_len;   /* 0 = no such root */
+} stamp_roots_t;
+
+/** @brief Return the roots of one stamp: the SDK root and the directory holding the stamp's `.build/shaders`. */
+static stamp_roots_t stamp_roots(const char* stamp_path, const char* sdk_dir) {
+    static const char k_cache[] = "/.build/shaders/";
+    stamp_roots_t r = { sdk_dir, stamp_path, strlen(sdk_dir), 0 };
+    for (const char* p = strstr(stamp_path, k_cache); p; p = strstr(p + 1, k_cache))
+        r.mod_len = (size_t)(p - stamp_path);
+    return r;
+}
+
+/** @brief Return whether a path lies under a root: the root's text, then a `/`.
+ *
+ * The comparison is of text. The compile builds each path it probes by
+ * appending to the root it is given, so the spelling of the root (drive
+ * letter, separators, case, links) is the same on both sides. */
+static int path_under(const char* path, const char* root, size_t n) {
+    return n > 0 && strncmp(path, root, n) == 0 && path[n] == '/';
+}
+
+/** @brief Split a probed path into the tag a stamp writes for its root ("" under neither) and the text after the root; of two nested roots the longer wins. */
+static const char* dep_name(const stamp_roots_t* r, const char* path, const char** rest) {
+    const int sdk = path_under(path, r->sdk, r->sdk_len);
+    const int mod = path_under(path, r->mod, r->mod_len);
+    const int use_mod = mod && (!sdk || r->mod_len > r->sdk_len);
+    *rest = path + (use_mod ? r->mod_len : sdk ? r->sdk_len : 0);
+    return use_mod ? k_mod_tag : sdk ? k_sdk_tag : "";
+}
+
+/** @brief Write the path a stamp's name stands for, its tag replaced by the current root.
+ *
+ * @param r The stamp's roots.
+ * @param name The name, @p n bytes.
+ * @param n Its length.
+ * @param out Receives the path.
+ * @param cap Capacity of @p out.
+ * @return 0, or -1 when the name is empty, its root is unknown or the path does not fit. */
+static int dep_path(const stamp_roots_t* r, const char* name, size_t n, char* out, size_t cap) {
+    const char* root = "";
+    size_t root_len = 0;
+    if (n > ROOT_TAG_LEN && name[ROOT_TAG_LEN] == '/') {
+        const int sdk = memcmp(name, k_sdk_tag, ROOT_TAG_LEN) == 0;
+        if (sdk || memcmp(name, k_mod_tag, ROOT_TAG_LEN) == 0) {
+            root = sdk ? r->sdk : r->mod;
+            root_len = sdk ? r->sdk_len : r->mod_len;
+            if (root_len == 0) return -1;
+            name += ROOT_TAG_LEN;
+            n -= ROOT_TAG_LEN;
+        }
+    }
+    if (n == 0 || root_len + n >= cap) return -1;
+    memcpy(out, root, root_len);
+    memcpy(out + root_len, name, n);
+    out[root_len + n] = '\0';
+    return 0;
+}
+
+int openpete_mod_shader_stamp_write(const char* stamp_path, const char* key, const char* sdk_dir,
                                     const openpete_mod_glsl_deps_t* deps) {
     const int n = deps ? deps->n : 0;
     if (deps && deps->overflow) { remove(stamp_path); return -1; }
     const size_t cap = 160 + (size_t)n * (sizeof deps->path[0] + 72);
     char* text = (char*)malloc(cap);
     if (!text) { remove(stamp_path); return -1; }
-    size_t len = (size_t)snprintf(text, cap, "%s\ndeps %d\n", key, n);
+    const stamp_roots_t roots = stamp_roots(stamp_path, sdk_dir);
+    size_t len = (size_t)snprintf(text, cap, "%s\nfiles %d\n", key, n);
     for (int i = 0; i < n && len < cap; i++) {
         char hex[65] = "-";
         if (deps->present[i] && openpete_mod_shader_file_hex(deps->path[i], hex) != 0) { free(text); remove(stamp_path); return -1; }
-        len += (size_t)snprintf(text + len, cap - len, "%s %s\n", hex, deps->path[i]);
+        const char* rest;
+        const char* tag = dep_name(&roots, deps->path[i], &rest);
+        len += (size_t)snprintf(text + len, cap - len, "%s %s%s\n", hex, tag, rest);
     }
     const int rc = len < cap ? op_atomic_write_file(stamp_path, text, len) : -1;
     free(text);
@@ -83,67 +153,120 @@ int openpete_mod_shader_stamp_write(const char* stamp_path, const char* key,
     return rc;
 }
 
-/** @brief Report whether one stamp dependency line still holds: a hashed file reads to that hash, a `-` path is absent.
+/** @brief Report whether one stamp dependency still holds: a hashed file reads to that hash, one recorded absent is absent.
  *
  * The calling thread's dependency lookup (openpete_mod_shader_stamp_dep_hook)
  * answers in place of the file when one is set.
- * @param line The line, without its newline: `<hex> <path>` or `- <path>`.
- * @return 1 when it holds, else 0 (also for a malformed line). */
-static int dep_line_current(const char* line) {
-    const char* sp = strchr(line, ' ');
-    if (!sp || !sp[1]) return 0;
-    const char* path = sp + 1;
+ * @param want The recorded digest's 64 characters, or NULL for a path recorded absent.
+ * @param path The dependency's path.
+ * @return 1 when it holds, else 0. */
+static int dep_current(const char* want, const char* path) {
     char hex[65];
     if (t_dep_fn) {
         const int present = t_dep_fn(t_dep_ud, path, hex);
-        if (sp - line == 1 && line[0] == '-') return !present;
-        return sp - line == 64 && present && memcmp(hex, line, 64) == 0;
+        return want ? present && memcmp(hex, want, 64) == 0 : !present;
     }
-    if (sp - line == 1 && line[0] == '-') {
-        size_t n = 0;
-        MOD_LT_BEGIN(lt);
-        char* d = openpete_mod_glsl_read_file(path, &n);
-        free(d);
-        MOD_LT_END(MOD_LT_S_DEP, lt);
-        return d == NULL;
-    }
-    return sp - line == 64 && openpete_mod_shader_file_hex(path, hex) == 0 && memcmp(hex, line, 64) == 0;
+    if (want) return openpete_mod_shader_file_hex(path, hex) == 0 && memcmp(hex, want, 64) == 0;
+    size_t n = 0;
+    MOD_LT_BEGIN(lt);
+    char* d = openpete_mod_glsl_read_file(path, &n);
+    free(d);
+    MOD_LT_END(MOD_LT_S_DEP, lt);
+    return d == NULL;
 }
 
-int openpete_mod_shader_stamp_current(const char* stamp_path, const char* key) {
-    size_t len = 0;
+/* A stamp text's dependency lines, read in order by stamp_next. */
+typedef struct {
+    stamp_roots_t roots;
+    const char*   at;       /* the next line */
+    int           left;     /* dependency lines the count still promises */
+    const char*   want;     /* the line's digest, 64 characters, or NULL for a path recorded absent */
+    char          path[OPENPETE_MOD_GLSL_PATH_MAX * 2];   /* the line's path, its root put in */
+} stamp_iter_t;
+
+/** @brief Start reading a stamp text's dependency lines.
+ *
+ * @param it The iterator.
+ * @param text The text; must outlive the iterator.
+ * @param stamp_path The path the text was read from.
+ * @param sdk_dir The current SDK root.
+ * @return 0, or -1 when the second line is not `files <n>`. */
+static int stamp_open(stamp_iter_t* it, const char* text, const char* stamp_path, const char* sdk_dir) {
+    const char* nl = strchr(text, '\n');
+    const char* end = nl ? strchr(nl + 1, '\n') : NULL;
+    if (!end || sscanf(nl + 1, "files %d", &it->left) != 1 || it->left < 0) return -1;
+    it->roots = stamp_roots(stamp_path, sdk_dir);
+    it->at = end + 1;
+    return 0;
+}
+
+/** @brief Read the next dependency line into the iterator's want and path.
+ *
+ * @param it The iterator.
+ * @return 1 for a line, 0 after the last one, -1 for a malformed line, a path that does not fit, or a line count other than the one recorded. */
+static int stamp_next(stamp_iter_t* it) {
+    if (it->left == 0) return *it->at ? -1 : 0;
+    const char* nl = strchr(it->at, '\n');
+    const char* sp = nl ? (const char*)memchr(it->at, ' ', (size_t)(nl - it->at)) : NULL;
+    if (!sp) return -1;
+    const size_t digest = (size_t)(sp - it->at);
+    if (digest != 64 && !(digest == 1 && it->at[0] == '-')) return -1;
+    it->want = digest == 64 ? it->at : NULL;
+    if (dep_path(&it->roots, sp + 1, (size_t)(nl - sp - 1), it->path, sizeof it->path) != 0) return -1;
+    it->at = nl + 1;
+    it->left--;
+    return 1;
+}
+
+int openpete_mod_shader_stamp_current(const char* stamp_path, const char* key, const char* sdk_dir) {
     MOD_LT_BEGIN(lt);
-    char* text = openpete_mod_glsl_read_file(stamp_path, &len);
+    char* text = openpete_mod_glsl_read_file(stamp_path, NULL);
     MOD_LT_END(MOD_LT_S_READ, lt);
     if (!text) return 0;
-    /* Lines: the key, "deps <n>", then exactly n dependency lines. */
-    int ok = 1, n = -1, line_no = 0;
-    for (char* line = text; ok && *line; line_no++) {
-        char* nl = strchr(line, '\n');
-        if (nl) *nl = '\0';
-        if (line_no == 0) ok = strcmp(line, key) == 0;
-        else if (line_no == 1) ok = sscanf(line, "deps %d", &n) == 1 && n >= 0;
-        else ok = line_no - 2 < n && dep_line_current(line);
-        line = nl ? nl + 1 : line + strlen(line);
-    }
+    const size_t kl = strlen(key);
+    stamp_iter_t it;
+    int more = strncmp(text, key, kl) == 0 && text[kl] == '\n' &&
+               stamp_open(&it, text, stamp_path, sdk_dir) == 0 ? 1 : -1;
+    while (more > 0 && (more = stamp_next(&it)) > 0)
+        if (!dep_current(it.want, it.path)) more = -1;
     free(text);
-    return ok && n >= 0 && line_no == n + 2;
+    return more == 0;
 }
 
-int openpete_mod_shader_stamp_each_dep(const char* stamp_path, void (*fn)(void* ud, const char* path),
-                                       void* ud) {
+/** @brief Call a function with the path of a stamp text's dependency lines.
+ *
+ * @param text The text.
+ * @param stamp_path The path the text was read from.
+ * @param sdk_dir The current SDK root.
+ * @param read_only Nonzero skips the paths recorded absent.
+ * @param fn Called per path.
+ * @param ud Passed to @p fn.
+ * @return The number of calls, or -1 when the text has another form. */
+static int text_each(const char* text, const char* stamp_path, const char* sdk_dir, int read_only,
+                     void (*fn)(void* ud, const char* path), void* ud) {
+    stamp_iter_t it;
+    if (stamp_open(&it, text, stamp_path, sdk_dir) != 0) return -1;
+    int n = 0;
+    while (stamp_next(&it) > 0) {
+        if (read_only && !it.want) continue;
+        fn(ud, it.path);
+        n++;
+    }
+    return n;
+}
+
+int openpete_mod_shader_stamp_each_dep(const char* stamp_path, const char* sdk_dir,
+                                       void (*fn)(void* ud, const char* path), void* ud) {
     char* text = openpete_mod_glsl_read_file(stamp_path, NULL);
     if (!text) return -1;
-    int n = 0, line_no = 0;
-    for (char* line = text; *line; line_no++) {
-        char* nl = strchr(line, '\n');
-        if (nl) *nl = '\0';
-        const char* sp = line_no >= 2 ? strchr(line, ' ') : NULL;
-        if (sp && sp[1]) { fn(ud, sp + 1); n++; }
-        line = nl ? nl + 1 : line + strlen(line);
-    }
+    const int n = text_each(text, stamp_path, sdk_dir, 0, fn, ud);
     free(text);
     return n;
+}
+
+int openpete_mod_shader_stamp_text_each_read(const char* text, const char* stamp_path, const char* sdk_dir,
+                                             void (*fn)(void* ud, const char* path), void* ud) {
+    return text_each(text, stamp_path, sdk_dir, 1, fn, ud);
 }
 
 void openpete_mod_shader_interface_hash(const char* sdk_dir, unsigned api_ver, char out_hex[65]) {

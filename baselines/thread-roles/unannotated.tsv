@@ -314,13 +314,6 @@ core/diag/psxtrace_verify.c	-	openpete_gte_hash_on	extern	atomic	1 storing funct
 core/diag/psxtrace_verify.c	-	s_gh	static	-	
 core/diag/psxtrace_verify.c	gte_hash_on_record	s_open_vbl	local	-	
 core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_dump	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_poke_addr	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_poke_frame	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_poke_parsed	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_poke_val	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_rd_frame	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_rd_parsed	local	-	
-core/diag/psxtrace_verify.c	openpete_psxtrace_advance	s_rd_path	local	-	
 core/diag/psxtrace_verify.c	psxtrace_words_row	s_addr	local	-	owed: declared with no form and no row before the new-global refusal
 core/diag/psxtrace_verify.c	psxtrace_words_row	s_fp	local	-	owed: declared with no form and no row before the new-global refusal
 core/diag/psxtrace_verify.c	psxtrace_words_row	s_n	local	-	owed: declared with no form and no row before the new-global refusal
@@ -1678,7 +1671,6 @@ core/renderer/native_render.c	openpete_native_scene_front_end	tail	local	-
 core/renderer/native_render.c	openpete_native_scene_note_game_capture	s_cen	local	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	openpete_native_set_clear_color	s_census	local	-	
 core/renderer/native_render.c	openpete_native_set_draw_clip	s_clip_checked	local	-	
-core/renderer/native_render.c	openpete_native_tercache_usable	s_force	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	openpete_phase_now_us	us_per_tick	local	-	
 core/renderer/native_render.c	overlay_alpha_trace	s_oadbg	local	once	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	pc_trace_on	on	local	once	= -1, one filler, first reference tests it
@@ -1719,7 +1711,6 @@ core/renderer/native_render.c	scene_probes	tc	local	-
 core/renderer/native_render.c	scene_probes	trgb	local	-	
 core/renderer/native_render.c	scene_pvz_missing_note	s_named	local	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	scene_sig_on	on	local	once	= -1, one filler, first reference tests it
-core/renderer/native_render.c	scene_true_w_mask	s_tw	local	once	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	seq_sort_census	on	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	seq_sort_on	v	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	seq_sort_runs	ix	local	-	
@@ -4011,7 +4002,6 @@ games/common/renderer/terrain.c	-	s_hq_hires_src	static	-
 games/common/renderer/terrain.c	-	s_hqfog_cen	static	-	
 games/common/renderer/terrain.c	-	s_hqfog_census_on	static	-	
 games/common/renderer/terrain.c	-	s_hqfog_en	static	-	
-games/common/renderer/terrain.c	-	s_hqscale	static	-	
 games/common/renderer/terrain.c	-	s_imp_census	static	-	
 games/common/renderer/terrain.c	-	s_lod_handoff	static	-	
 games/common/renderer/terrain.c	-	s_lpg_acc	static	-	
@@ -4044,7 +4034,6 @@ games/common/renderer/terrain.c	-	s_otbias_on	static	-
 games/common/renderer/terrain.c	-	s_pcdbg_x	static	-	
 games/common/renderer/terrain.c	-	s_pcdbg_y	static	-	
 games/common/renderer/terrain.c	-	s_pconform	static	-	
-games/common/renderer/terrain.c	-	s_pconform_dbg	static	-	
 games/common/renderer/terrain.c	-	s_pplane	static	-	
 games/common/renderer/terrain.c	-	s_pplane_n	static	-	
 games/common/renderer/terrain.c	-	s_pplane_slot	static	-	
@@ -4278,15 +4267,12 @@ games/common/renderer/terrain.c	terrain_animdbg	probeN	local	-
 games/common/renderer/terrain.c	terrain_animdbg	s18	local	-	
 games/common/renderer/terrain.c	terrain_animdbg	sch	local	-	
 games/common/renderer/terrain.c	terrain_animdbg	svh	local	-	
-games/common/renderer/terrain.c	terrain_build	adm_c	local	-	
 games/common/renderer/terrain.c	terrain_build	cap_cov	local	-	
-games/common/renderer/terrain.c	terrain_build	fc_c	local	-	
 games/common/renderer/terrain.c	terrain_build	fog_c	local	-	
 games/common/renderer/terrain.c	terrain_build	gc	local	-	
 games/common/renderer/terrain.c	terrain_build	gid_	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/terrain.c	terrain_build	hc	local	-	
 games/common/renderer/terrain.c	terrain_build	hole_c	local	-	
-games/common/renderer/terrain.c	terrain_build	hpd_c	local	-	
 games/common/renderer/terrain.c	terrain_build	id_	local	-	
 games/common/renderer/terrain.c	terrain_build	id_claims	local	-	
 games/common/renderer/terrain.c	terrain_build	id_secs	local	-	
@@ -4304,14 +4290,11 @@ games/common/renderer/terrain.c	terrain_build	s_ev_last	local	-
 games/common/renderer/terrain.c	terrain_build	s_ev_n	local	-	
 games/common/renderer/terrain.c	terrain_build	s_fanmin	local	-	
 games/common/renderer/terrain.c	terrain_build	s_first_walk	local	-	
-games/common/renderer/terrain.c	terrain_build	s_fs_env	local	-	
-games/common/renderer/terrain.c	terrain_build	s_hidet	local	-	
 games/common/renderer/terrain.c	terrain_build	s_lpg_lvl	local	-	
 games/common/renderer/terrain.c	terrain_build	s_ncen	local	-	
 games/common/renderer/terrain.c	terrain_build	s_sd_fired	local	-	
 games/common/renderer/terrain.c	terrain_build	s_sd_frame	local	-	
 games/common/renderer/terrain.c	terrain_build	s_tb_last_stamp	local	-	
-games/common/renderer/terrain.c	terrain_build	textbl_c	local	-	
 games/common/renderer/terrain.c	terrain_build	tocc_c	local	-	
 games/common/renderer/terrain.c	terrain_build	tt_nvis_max	local	-	
 games/common/renderer/terrain.c	terrain_build	tt_nvis_sum	local	-	
@@ -4329,21 +4312,15 @@ games/common/renderer/terrain.c	terrain_compare	cy	local	-
 games/common/renderer/terrain.c	terrain_compare	nn	local	-	
 games/common/renderer/terrain.c	terrain_compare	nn_on	local	-	
 games/common/renderer/terrain.c	terrain_compare	pr	local	-	
-games/common/renderer/terrain.c	terrain_dbg_init	cc	local	-	
-games/common/renderer/terrain.c	terrain_dbg_init	fc	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	cen	local	-	
-games/common/renderer/terrain.c	terrain_feed_native	gen	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	lines	local	-	
-games/common/renderer/terrain.c	terrain_feed_native	nt_c	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	ob_c	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	pf0	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	pf1	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	ppx	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	ppy	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	s_cap	local	-	
-games/common/renderer/terrain.c	terrain_feed_native	s_fill_dilate	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	s_fill_quant	local	-	
-games/common/renderer/terrain.c	terrain_feed_native	s_fill_up	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	s_fit	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	s_fit_f	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	s_peak	local	-	
@@ -4351,8 +4328,6 @@ games/common/renderer/terrain.c	terrain_feed_native	s_pxp	local	-
 games/common/renderer/terrain.c	terrain_feed_native	s_rim	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	s_rim_f	local	-	
 games/common/renderer/terrain.c	terrain_feed_native	s_show	local	-	
-games/common/renderer/terrain.c	terrain_feed_native	tc_c	local	-	
-games/common/renderer/terrain.c	terrain_feed_native	to_c	local	-	
 games/common/renderer/terrain.c	terrain_fog_blend	s_fs_n	local	-	
 games/common/renderer/terrain.c	terrain_native_build_feed_or_defer	s_census	local	-	
 games/common/renderer/terrain.c	terrain_reextract	canim_c	local	-	
@@ -4362,8 +4337,6 @@ games/common/renderer/terrain.c	terrain_snap_capture_listed	s_print	local	-	owed
 games/common/renderer/terrain.c	terrain_texrecords	off	local	-	
 games/common/renderer/terrain.c	terrain_texrecords	px	local	-	
 games/common/renderer/terrain.c	terrain_texrecords	sig	local	-	
-games/common/renderer/terrain.c	terrain_verify_enabled	v	local	-	
-games/common/renderer/terrain.c	terrain_verify_env	c	local	-	
 games/common/renderer/terrain.c	terrain_verify_frame	f	local	-	
 games/common/renderer/terrain.c	terrain_visdbg	inset	local	-	
 games/common/renderer/terrain.c	terrain_visdbg	s_done	local	-	
@@ -4381,7 +4354,6 @@ games/common/renderer/terrain.c	tgpu_content	member	local	-
 games/common/renderer/terrain.c	tgpu_content_classes	F	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/terrain.c	tgpu_dbg_rebuild	s_tcdbg	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/terrain.c	tgpu_ensure	bid_	local	-	owed: declared with no form and no row before the new-global refusal
-games/common/renderer/terrain.c	tgpu_env_block	v	local	once	= -1, one filler, first reference tests it
 games/common/renderer/terrain.c	tgpu_facedump	bake	local	-	
 games/common/renderer/terrain.c	tgpu_facedump	fp	local	-	
 games/common/renderer/terrain.c	tgpu_facedump	on	local	-	
@@ -4407,17 +4379,12 @@ games/common/renderer/terrain.c	tn_face_verdict_at	s_pok	local	-	owed: declared 
 games/common/renderer/terrain.c	tn_face_verdict_at	s_pp	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/terrain.c	tn_face_verdict_at	s_pv	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/terrain.c	tn_face_verdict_at	sv	local	-	owed: declared with no form and no row before the new-global refusal
-games/common/renderer/terrain.c	tn_fill_face_drop	s_fogslack	local	-	owed: declared with no form and no row before the new-global refusal
-games/common/renderer/terrain.c	tn_fill_face_drop	s_thin	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/terrain.c	tn_fp32emu_dump	s_fp	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/terrain.c	tn_fp32emu_dump	s_gen	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/terrain.c	tn_fp32emu_dump	s_on	local	-	owed: declared with no form and no row before the new-global refusal
-games/common/renderer/terrain.c	tn_lp_handoff_far_drop	s_lpkeep	local	-	owed: declared with no form and no row before the new-global refusal
-games/common/renderer/terrain.c	tn_lp_handoff_far_drop	s_lpkeepdbg	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/terrain.c	tn_rim_verdict	logged	local	-	
 games/common/renderer/terrain.c	tn_rim_verdict	s_cull	local	-	
 games/common/renderer/terrain.c	tn_snap_hp_only	v	local	once	owed: declared with no form and no row before the new-global refusal
-games/common/renderer/terrain.c	tn_tri_koff	s_nbc	local	once	= -1, one filler, first reference tests it
 games/common/renderer/terrain.c	tn_tridump	s_td	local	-	
 games/common/renderer/terrain.c	tn_tridump	s_td_f	local	-	
 games/common/renderer/terrain.c	tn_tridump	s_td_last	local	-	
@@ -4453,16 +4420,12 @@ games/common/renderer/terrain.c	tvis_subtick_union	adm	local	-
 games/common/renderer/terrain.c	tvis_subtick_union	cand	local	-	
 games/common/renderer/terrain.c	walk_sector	s_bin_f	local	-	
 games/common/renderer/terrain.c	walk_sector	s_bin_lines	local	-	
-games/common/renderer/terrain.c	walk_sector	s_bindbg	local	-	
-games/common/renderer/terrain.c	walk_sector	s_cd	local	-	
-games/common/renderer/terrain.c	walk_sector	s_cdbg	local	-	
 games/common/renderer/terrain.c	walk_sector	s_nd_excl	local	-	
 games/common/renderer/terrain.c	walk_sector	s_nd_lq	local	-	
 games/common/renderer/terrain.c	walk_sector	s_nd_n	local	-	
 games/common/renderer/terrain.c	walk_sector	s_nd_near	local	-	
 games/common/renderer/terrain.c	walk_sector	s_nd_q	local	-	
 games/common/renderer/terrain.c	walk_sector	s_nd_qtot	local	-	
-games/common/renderer/terrain.c	walk_sector	s_ndbg	local	-	
 games/common/renderer/terrain_game.h	-	terrain_game	extern	-	
 games/common/renderer/text_moby.c	-	s_menu_buf	static	-	
 games/common/renderer/text_moby.c	-	s_osd_buf	static	-	

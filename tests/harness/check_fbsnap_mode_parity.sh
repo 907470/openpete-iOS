@@ -91,10 +91,10 @@ ARGS=(--game spyro-3 --no-config --disc "$PG_DISC" ${PG_RUN_ARGS[@]+"${PG_RUN_AR
       --frame-limit "$LIMIT" --max-runtime-seconds 600)
 ENV=(OPENPETE_FBSNAP_CENSUS=1 OPENPETE_LEVELWARP_TEST=3300:molten_crater)
 
-env "${ENV[@]}" timeout -k 10 660 "$PG_BIN" --headless "${ARGS[@]}" \
+op_mem_run env "${ENV[@]}" timeout -k 10 660 "$PG_BIN" --headless "${ARGS[@]}" \
     --screenshot-native-only --screenshot-on-frame "$SHOT" --screenshot-output "$OUT/headless-{n}.png" \
     </dev/null >"$OUT/headless.log" 2>&1 &
-env "${ENV[@]}" "${OP_XVFB[@]}" timeout -k 10 660 "$PG_BIN" "${ARGS[@]}" \
+op_mem_run env "${ENV[@]}" "${OP_XVFB[@]}" timeout -k 10 660 "$PG_BIN" "${ARGS[@]}" \
     --background 1 --window 640x448 --vsync 0 --render-fps 120 \
     --perf-stats off --osd off </dev/null >"$OUT/eager.log" 2>&1 &
 wait

@@ -161,7 +161,7 @@ attempt=1
 limit=$((PRESENTS_START + 100))
 while :; do
     rm -f "$LOG" "$OUT_ABS/$GAME"__*.png
-    env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" --game "$GAME" \
+    op_mem_run env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" --game "$GAME" \
         --vibration 0 --input-lock --no-config --mute 1 --no-card --disc "$DISC_ABS" \
         --renderer vk --aspect "$ASPECT" --lod extended --terrain-cache 1 "${PATH_ARGS[@]}" \
         --skip-to-level "$LEVEL" --freecam-pose "$POSE" \
@@ -268,7 +268,7 @@ attempt=1
 limit=$((PATH_START + PATH_N + 100))
 while :; do
     rm -f "$PLOG" "$OUT_ABS/$GAME"-path__*.png
-    env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" --game "$GAME" \
+    op_mem_run env "${WSLENV_ARGS[@]}" "${OP_XVFB[@]}" "$EXE" --game "$GAME" \
         --vibration 0 --input-lock --no-config --mute 1 --no-card --disc "$DISC_ABS" \
         --renderer vk --aspect "$ASPECT" --lod extended --terrain-cache 1 "${PATH_ARGS[@]}" \
         --skip-to-level "$LEVEL" --freecam-path "$PATH_SPEC" \

@@ -2,7 +2,8 @@
 #
 # One channel-wide moby row. params.x picks what the material writes: 0
 # base, 1 op_psx_modulate(texel, op_color()), 2 the flat colour params.yzw,
-# 3 op_color(). The engine fades the result, so modes 0 and 1 must draw
+# 3 op_color(), 4 mode 1 with the texel under the pixel, which no texture
+# filter smooths. The engine fades the result, so modes 0 and 1 must draw
 # what the engine draws without the mod, and under OPENPETE_HFOG_FLAT_RGB
 # (every faded moby corner carries one colour before the fade) mode 2 must
 # draw the engine's fade of that colour. The harness rewrites params per

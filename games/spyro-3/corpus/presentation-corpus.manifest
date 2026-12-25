@@ -478,3 +478,17 @@ sunny-villa-skip-scene-split|573|2||573,1570|--skip-to-level sunny_villa
 # wrong rotation, and moving ones (Sparx, class 0x078) one tick behind.
 # Blessed pre-fix.
 sunrise-spring-runahead-jump-turn|1920|4||1920
+# title-demo@ladderbank: the title screen's castle wall at the left edge comes
+# from Fireworks Factory, with its tiles and palettes in the auxiliary VRAM
+# bank. Under --lod original with --fog per-pixel its faces read the palette row
+# for each pixel's depth; a row taken from the first bank leaves the wall out
+# (4268 px differ from the retained cache's picture at VBL 1800).
+title-demo@ladderbank|1800|2||1800|--fog per-pixel
+
+# @bilinear rows: the texture filter on (--texture-filter bilinear), the retained
+# terrain cache forced on, since a player's GPU draws terrain from it.
+# title-demo@bilinear: the attract demo at VBL 5280.
+title-demo@bilinear|5280|2||5280|--texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
+# sunrise-spring-material@bilinear: mods/declarative-example tints Spyro and the
+# animated terrain; its shader runs once per filter tap.
+sunrise-spring-material@bilinear|2473|2||2473|--skip-to-level sunrise_spring --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1 PRESENTATION_MOD=declarative-example

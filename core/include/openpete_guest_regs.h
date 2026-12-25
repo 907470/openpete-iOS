@@ -39,6 +39,23 @@ static inline void openpete_guest_regs_restore(CPUState* cpu, const openpete_gue
     memcpy(&cpu->zero, s->w, OPENPETE_GUEST_REGS_BYTES);
 }
 
+/* libapi's interrupt stack: 1004 words between its jump buffer and the address
+ * the kernel's exception exit loads into sp. */
+#define OPENPETE_INTERRUPT_STACK_BYTES 0xFB0u
+
+/** @brief Point sp at the interrupt stack, where a callback run for an interrupt keeps its frame.
+ *
+ * The interrupted code may hold a data address in sp: the games' hand-written
+ * drawing code uses it as a further pointer register, which is sound on the
+ * console because its interrupts never use the interrupted sp. A callback that
+ * runs inside another keeps the sp it has, below the outer one's frame.
+ * openpete_guest_regs_restore gives the interrupted code its sp back.
+ * @param cpu Guest CPU state, its registers saved.
+ * @param top The stack's initial sp, 0 for a game that names none, whose sp is left. */
+static inline void openpete_guest_regs_interrupt_sp(CPUState* cpu, uint32_t top) {
+    if (top && cpu->sp - (top - OPENPETE_INTERRUPT_STACK_BYTES) - 1u >= OPENPETE_INTERRUPT_STACK_BYTES) cpu->sp = top;
+}
+
 #ifdef __cplusplus
 }
 #endif

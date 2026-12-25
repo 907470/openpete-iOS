@@ -242,7 +242,7 @@ rumble_run() { # rumble_run <log> <env-assignments...> -- <run args...>
     while [ "$1" != "--" ]; do env_arr+=("$1"); shift; done
     shift
     rm -f "$log"
-    ( env OPENPETE_VIBRATION=10 "${env_arr[@]}" timeout 600 \
+    ( op_mem_run env OPENPETE_VIBRATION=10 "${env_arr[@]}" timeout 600 \
         "$PG_BIN" --headless --no-config --disc "$PG_DISC" --disc-cache 0 \
         "${PG_RUN_ARGS[@]}" "$@" ) > "$log" 2>&1 || true
     [ -s "$log" ] || { bad "run produced no log at $log"; return 1; }
@@ -316,7 +316,7 @@ fi
 say "leg h: leg f with the vibration strength at 0"
 fixture "$WORK/h" "" 1
 rm -f "$WORK/h.log"
-( env OPENPETE_VIBRATION=0 OPENPETE_INPUT_VGAMEPAD=2 timeout 600 \
+( op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_INPUT_VGAMEPAD=2 timeout 600 \
     "$PG_BIN" --headless --no-config --disc "$PG_DISC" --disc-cache 0 \
     "${PG_RUN_ARGS[@]}" --mods-dir "$WORK/h" "${RUMBLE_ARGS[@]}" ) \
     > "$WORK/h.log" 2>&1 || true

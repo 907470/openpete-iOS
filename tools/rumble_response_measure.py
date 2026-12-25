@@ -21,8 +21,8 @@ bits).
 
 usage (from the repo root):
   tools/rumble_response_measure.py WORKDIR [--out PATH]
-Needs the reference test binary (scripts/setup_reference.sh;
-OPENPETE_REFERENCE_DIR names another checkout), its SCPH-1001 BIOS and
+Needs the reference test binary, which no script here builds
+(OPENPETE_REFERENCE_DIR names the checkout that has it), its SCPH-1001 BIOS and
 mipsel-linux-gnu-gcc. About ten seconds.
 """
 
@@ -74,7 +74,7 @@ def capture(work: str, exe: str) -> str:
     ref_dir = os.environ.get("OPENPETE_REFERENCE_DIR", os.path.join(REPO, "third_party/reference"))
     ref_bin = os.path.join(ref_dir, "build/bin/reference-test")
     if not os.access(ref_bin, os.X_OK):
-        raise SystemExit(f"rumble_response_measure: {ref_bin} missing; run scripts/setup_reference.sh")
+        raise SystemExit(f"rumble_response_measure: {ref_bin} missing; no script here builds it; OPENPETE_REFERENCE_DIR names a checkout that has it")
     log = os.path.join(work, "probe.motor")
     if os.path.exists(log):
         os.remove(log)

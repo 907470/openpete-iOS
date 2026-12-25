@@ -428,6 +428,8 @@ extern "C" const psyq_game_hooks_t spyro1_psyq_hooks = {
     .mirror_memcard_init     = spyro1_mirror_memcard_init,
     /* PSYQ's rand seed, in the library's own data at D_80075AC0. */
     .rand_seed_addr          = 0x80075AC0u,
+    /* 0x8005DFD8: s0 = 0x80073960, sp = s0 + 0xFDC. */
+    .interrupt_sp            = 0x8007493Cu,
     /* No captured root-counter-2 count. */
     .root_counter2           = 0u,
     /* libgpu's environment block and fill-packet block (psx.map

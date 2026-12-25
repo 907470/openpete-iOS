@@ -25,7 +25,7 @@ every poll against the power-on rule the header states.
 
 usage (from the repo root):
   tools/stick_response_measure.py WORKDIR [--out PATH] [--jobs N]
-Needs the reference test binary (scripts/setup_reference.sh) and
+Needs the reference test binary, which no script here builds, and
 the Spyro 1 disc build. About 15 minutes at two jobs.
 """
 

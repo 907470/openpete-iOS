@@ -116,6 +116,11 @@ write. Cases (each prints its counts):
               wait with 64; a stop request ends it; a busy local host is
               left out as --no-local would (printed), kept by
               --local-anyway, admitted once a landing ends
+  host-wait-holder  real preflight() reasons over made-up probes: a held
+              lock with short memory and free space is waited for, and the
+              wait names the lock alone; either one without the lock, or
+              left once the lock is free, ends it; so does an unreachable
+              host, a missing engine or another governor beside the lock
   local-busy  local_busy over a fake process table: land-branch.sh and
               sched_gate.py processes and a game process outside the fleet
               count; a container's, a golden-fleet child's, a conmon
@@ -576,7 +581,8 @@ def case_stop(tmp):
     n0 = len(ledger_rows())
     co = FakeCo(tmp, "stop-running")
     co.golden_fd = gf.try_golden_lock(co.hs.root)
-    co.plan(UNIT, f"emit SAME {TILES[0]} 0123456789abcdef\nsleep 60\n")
+    unit_s = 60   # how long the unit runs unless it is stopped: the bound holds on a loaded machine
+    co.plan(UNIT, f"emit SAME {TILES[0]} 0123456789abcdef\nsleep {unit_s}\n")
     job = gf.Job("unit", GAME, TIER)
     co.stop_later(1.0, f"unit={UNIT}")
     wall = co.go([job])
@@ -588,7 +594,7 @@ def case_stop(tmp):
     co.teardown()
     free = subprocess.run(["flock", "-n", lock, "true"]).returncode == 0
     check("stop-running+local", job.result["status"] == gf.STOP_STATUS and job.result["rc"] == 1
-          and job.stopped and not alive and marker and wall < 10 and len(ledger_rows()) == n0 and held and free,
+          and job.stopped and not alive and marker and wall < unit_s and len(ledger_rows()) == n0 and held and free,
           f"stopped after {wall:.1f} s, supervisor alive: {alive}, STOPPED marker: {marker}, "
           f"golden lock held before teardown: {held}, free after: {free}, ledger rows +{len(ledger_rows()) - n0}")
 
@@ -1968,6 +1974,56 @@ def case_host_wait(tmp):
         gf.HOST_WAIT_POLL_S, gf.STOP_POLL_S = poll, stop_poll
 
 
+def preflight_reasons(**probed):
+    """The reasons preflight() gives a calibrated ssh host whose probe read probed over a free, idle host's readings."""
+    info = {"reachable": True, "root": "/r", "engine": "podman", "engine_ok": "1", "governor": "powersave",
+            "lock": "free", "memavail_kib": str(64 * gf.GIB_KIB), "free_bytes": str(2**40), **probed}
+    host = gf.Host("r", {"transport": "ssh", "ssh": "u@r", "calibrated": "2026-01-01 governor=powersave cpu=x"})
+    saved, gf.local_engine = gf.local_engine, lambda: None
+    try:
+        ((_h, _i, reasons, _s),) = gf.preflight([host], need_bytes=2**30, info={"r": info})
+    finally:
+        gf.local_engine = saved
+    return reasons
+
+
+def case_host_wait_holder(tmp):
+    """While a host's golden lock is held, what its holder uses up does not end the wait; it is judged once the lock is free, and a reason no holder causes ends the wait at once."""
+    poll, stop_poll = gf.HOST_WAIT_POLL_S, gf.STOP_POLL_S
+    gf.HOST_WAIT_POLL_S, gf.STOP_POLL_S = 0.1, 0.05
+    lock = {"lock": "busy", "lock_holder": "pid 9 host r golden-fleet r-1 spyro-1-presentation since y"}
+    mem, space = {"memavail_kib": str(int(5.6 * gf.GIB_KIB))}, {"free_bytes": "1"}
+
+    def wait(name, *probes):
+        """prepare_hosts over one preflight round per probe, the last repeated; returns (log, error, preflight calls, hosts)."""
+        co = HostWaitCo(tmp, f"hwh-{name}", [{"local": ["disabled (enabled = false)"], "r": preflight_reasons(**p)}
+                                            for p in probes])
+        log, err = with_fakes(co, lambda: co.prepare_hosts(0))
+        return log, err, co.calls, [h.name for h in co.hosts]
+    try:
+        for name, short in (("memory", mem), ("space", space), ("both", {**mem, **space})):
+            n = len(preflight_reasons(**lock, **short))
+            log, err, calls, hosts = wait(name, lock, {**lock, **short}, lock, {})
+            waits = [ln for ln in log.splitlines() if "waiting up to" in ln]
+            check(f"host-wait-holder-{name}", n == 1 + len(short) and err is None and calls == 4 and hosts == ["r"]
+                  and len(waits) == 1 and "golden lock held" in waits[0] and "MemAvailable" not in waits[0],
+                  f"{n} reasons with the lock held; error {err}; preflight calls {calls}; hosts {hosts}; "
+                  f"wait lines {len(waits)}")
+            _log, err, calls, _hosts = wait(f"{name}-alone", short)
+            check(f"host-wait-{name}-alone", err is not None and err.code == gf.EXIT_SKIP and calls == 1,
+                  f"no lock held: exit {err and err.code}, preflight calls {calls}")
+        _log, err, calls, _hosts = wait("then-short", {**lock, **mem}, mem)
+        check("host-wait-holder-then-short", err is not None and err.code == gf.EXIT_SKIP and calls == 2,
+              f"memory still short once the lock is free: exit {err and err.code}, preflight calls {calls}")
+        for name, probe in (("unreachable", {"reachable": False, "error": "ssh: connect refused"}),
+                            ("engine", {"engine_ok": "0", "engine": ""}), ("governor", {"governor": "performance"})):
+            _log, err, calls, _hosts = wait(name, {**lock, **mem, **probe})
+            check(f"host-wait-holder-{name}", err is not None and err.code == gf.EXIT_SKIP and calls == 1,
+                  f"beside a held lock: exit {err and err.code}, preflight calls {calls}")
+    finally:
+        gf.HOST_WAIT_POLL_S, gf.STOP_POLL_S = poll, stop_poll
+
+
 def case_local_busy(tmp):
     """local_busy over a fake process table: landing scripts, the scheduler gate, game processes outside the fleet, the land lock, memory."""
     def proc(pid, ppid, argv, exe="", cgroup="0::/user.slice"):
@@ -2323,7 +2379,7 @@ def main():
                      case_keep_and_resume_inputs, case_keep_exhausted, case_ledger, case_repeat,
                      case_sync_base, case_on_hosts,
                      case_takeover_rule, case_takeover, case_takeover_slow, case_takeover_race,
-                     case_host_wait, case_local_busy, case_record_every_end, case_new_rows,
+                     case_host_wait, case_host_wait_holder, case_local_busy, case_record_every_end, case_new_rows,
                      case_expect_variant, case_lock_busy, case_exclude, case_teardown_lock,
                      case_stop_moves, case_move_progress):
             case(tmp)

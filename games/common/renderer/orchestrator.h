@@ -86,6 +86,21 @@ void cyclorama_native_repeat_resolve(void) OP_REQUIRES(sim);
  *         or it points at neither draw buffer). */
 int cyclorama_native_present_env(uint8_t env[4]) OP_REQUIRES_SHARED(sim);
 
+/** @brief Note the committed tick a runahead speculation is about to follow.
+ *
+ * Called with guest RAM at that tick; ends the use of the previous
+ * speculation's record (cyclorama_native_led_head). */
+void cyclorama_native_spec_begin(void) OP_REQUIRES(sim);
+
+/** @brief Keep the draw buffer's envs and the background colour of a runahead led head for the canonical commit that presents it.
+ *
+ * Called at the led head, before the rollback. The canonical commit of the
+ * committed tick's VBL then takes the DRAWENV and DISPENV g_CurDB names and
+ * g_Cyclorama.m_BackgroundColor from this record instead of guest RAM, which
+ * by then holds the committed tick.
+ * @param release 1 when guest RAM is the led head the present shows, 0 when the led state is discarded and the commit reads guest RAM. */
+void cyclorama_native_led_head(int release) OP_REQUIRES(sim);
+
 /** @brief Set the native clear colour from the DRAWENV the game will apply to the scene being presented.
  *
  * Called once per canonical present by render_paths_commit, with the env

@@ -1,0 +1,62 @@
+# Every record at which openpete differs from this golden, with the values of
+# both sides. Written by `python3 tools/oracle_tolerated.py rewrite LOG FILE`
+# from a complete run and reviewed as a change; no value is edited by hand.
+# docs/src/developer/psx-oracle.md, "Tolerated differences".
+
+[measured]
+golden = "47e1c27f1c25638efdd0f811f4f65f430b0d0f845b6e8ba27ac8db9c59b3e359"
+records = 1646
+build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
+
+[causes]
+after-voice-start = "Follows a sound that ended a record earlier: the next sound takes the slot it freed, and the game walks the slots in order, so its distances come in another order or for another sound. With the voice start of before no row of this list differs. Which commands differ was looked at on the demo (Spyro 2, records 8790 to 8794), not for each row here."
+voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier, and the game reads its end a record earlier: one distance of func_8001BA20 (two SQR at 0x8001BAA4) is missing. With the voice start of before no row of this list differs."
+voice-start-calls = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier. The game then makes a voice's libspu calls and their register accesses for another voice or in another record, or not at all. With the voice start of before every call is made."
+voice-table = "The game's table of its sounding voices. It differs from the record on in which a sound ended earlier or later than on the reference, until its slot, and the slot the next sound took instead, are used again."
+
+[gte]
+after-voice-start = [
+    "417 9449/23d7d9fb3876d4e4/ffffffffff7fff77 9449/d6841324fdd937e0/ffffffffff7fff77",
+    "924 5952/b5480939a233e56a/ffffffffff7fff77 5952/89782eeb99ef8e4e/ffffffffff7fff77",
+    "925 6246/aadaed3624ba829e/ffffffffff7fff77 6246/7eb003545bd69742/ffffffffff7fff77",
+    "926 6431/c53e61e3cfba8b1e/ffffffffff7fff77 6431/44ee3595e5b8a0b2/ffffffffff7fff77",
+    "927 6352/4f264abc569b1ff0/ffffffffff7fff77 6352/670f305400e68a78/ffffffffff7fff77",
+    "928 6468/19a2a79b75afc06d/ffffffffff7fff77 6468/f1262103aa543a09/ffffffffff7fff77",
+    "929 6668/bdbe4637cfcc8058/ffffffffff7fff77 6668/07cfc130612db588/ffffffffff7fff77",
+    "941 7179/b71821727f131bba/ffffffffff7fff77 7179/1bbc0c2c1c244f92/ffffffffff7fff77",
+    "942 6642/b5757e89ed556c0d/ffffffffff7fff77 6642/1c75cfac657b580d/ffffffffff7fff77",
+    "943 7057/2f2bff879a4879ec/ffffffffff7fff77 7057/df8339750a1ccf74/ffffffffff7fff77",
+    "944 6837/09dc9f279e972b82/ffffffffff7fff77 6837/5763cf16a45b9fca/ffffffffff7fff77",
+    "945 6959/50c77393f2807500/ffffffffff7fff77 6959/c7765b92d8be3230/ffffffffff7fff77",
+    "965 7029/1d610cd3d87ebcd0/ffffffffff7fff77 7029/63817e790b084094/ffffffffff7fff77",
+    "966 6694/53e458789b1a2545/ffffffffff7fff77 6694/2abf5808b69b6411/ffffffffff7fff77",
+    "967 6815/f4a1c6edc8775aa9/ffffffffff7fff77 6815/547acd7b1726df71/ffffffffff7fff77",
+    "968 6754/f359968bfc816b27/ffffffffff7fff77 6754/97657f320c5cdc6f/ffffffffff7fff77",
+    "969 6132/89f6c705cdde88f3/ffffffffff7fff77 6132/e8c7e362ef21feaf/ffffffffff7fff77",
+    "973 4187/3a40a2290384c935/ffffffffff7fff77 4187/1b9d0c87613d5e55/ffffffffff7fff77",
+    "974 4059/91835f4914b6e85a/ffffffffff7fff77 4059/e38e561c5cc988aa/ffffffffff7fff77",
+    "975 3647/9f9ac48d2a8247b3/ffffffffff7fff77 3647/08b9e100d20553db/ffffffffff7fff77",
+    "976 3510/0137661a1a14e4df/ffffffffff7fff77 3510/c31bddbefee12c4f/ffffffffff7fff77",
+    "977 3441/17d8f3eec5bf8533/ffffffffff7fff77 3441/43dcb311f4705923/ffffffffff7fff77",
+    "978 3062/4f8ff3f09dc9a39a/ffffffffff7fff77 3062/d382fd56976a80fa/ffffffffff7fff77",
+]
+voice-start = [
+    "411 9722/60897f09ff5d62f7/ffffffffff7fff77 9720/32aba729e15b357e/ffffffffff7fff77",
+    "416 9320/d121678bbd427e2c/ffffffffff7fff77 9318/2611d9b91d3beec5/ffffffffff7fff77",
+    "922 6119/ab09750095ca7be4/ffffffffff7fff77 6117/88c8f3d78c3a0395/ffffffffff7fff77",
+]
+
+[vbl]
+
+[bursts]
+
+[regions]
+voice-table = [
+    "spu_voice_table 73 412 991 44ac957d3be83ecc",
+]
+
+[counts]
+voice-start-calls = [
+    "accesses_not_made 70",
+    "calls_not_made 78",
+]

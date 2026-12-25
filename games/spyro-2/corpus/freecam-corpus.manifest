@@ -354,3 +354,12 @@ shady_oasis@fogpop-ctl | pos=(44789, 80618, 29851) yaw=156 pitch=255 | | --aspec
 # camera and stay at their spawn point past the extended-LOD boundary and
 # outside the 4:3 window at 16:9 (user 2026-12-10). Blessed before the fix.
 skelos_badlands@staffparts | pos=(103834, 70051, 31763) yaw=-866 pitch=67
+# Texture filter on (--texture-filter bilinear), one kind of surface per row.
+# The frozen waterfall: additive scrolling tiles with transparent texels between opaque ice walls.
+winter_tundra@bilinear | pos=(62567, 63592, 27636) yaw=756 pitch=97 | | --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
+# The same view with the ground drawn by the CPU walk: scrolling and additive tiles, each filtered inside its own edges.
+winter_tundra@bilinear-walk | pos=(62567, 63592, 27636) yaw=756 pitch=97 | | --texture-filter bilinear --terrain-cache 0
+# A wide view with mobys in the distance fog, whose palettes carry the fog.
+mystic_marsh@bilinear | pos=(69053, 80629, 20029) yaw=-1425 pitch=28 | | --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
+# A bird's wing whose outline is transparent texels: the silhouette stays at the nearest texel, the art inside is filtered.
+breeze_harbor@bilinear | pos=(90905, 76685, 11074) yaw=3872 pitch=10 | | --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1

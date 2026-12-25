@@ -124,7 +124,7 @@ Every selector key is optional; an omitted key matches everything:
 
 | Key | Meaning |
 |---|---|
-| `frag`, `vert` | Shader paths relative to the mod |
+| `frag`, `vert` | Shader paths relative to the mod. A material with a `vert` stays unfiltered under a [texture filter](glossary.md#texture-filter), except on terrain, which always takes the engine's vertex stage; the log names it when the mod loads |
 | `channel` | `any`, `moby`, `terrain`, `player`, `flame`, `particle`, `sky`, `shadow`, `tracer`, `portal` |
 | `ident` | Channel-local identity: flame ribbon (0) or caps (1); particle `(kind << 8) \| sel` with kinds 0 quads, 1 lines, 2 glow rings, 3 sparkle flares, 4 sparkle lines, 5 dragon star (`OP_PART_*`; `sel` is the particle class of a quad or line on Spyro 1 and 0 for the other kinds; on Spyro 2 and 3 `sel` is reserved: a nonzero `sel` matches no draw and logs a warning at registration, and their quads and lines are reached by ident -1; the dragon star is Spyro 1 only); shadow caster kind; portal preview kind (Spyro 2 and 3 draw the background quad and the picture, no fogged dome); player kind, 0 Spyro, 1 his mirrored reflection on a reflective floor, 2 the part of him below the water surface while he swims (`OP_PLAYER_*`; 1 and 2 are Spyro 2 and 3 only); tracer producer, 0 ribbons, 1 meshes, 2 Zoe's zap (`OP_TRACER_*`; Spyro 1 draws ribbons only); on `moby`, the moby class |
 | `class` | Moby class |
@@ -292,9 +292,10 @@ vec4 op_material(vec4 base)          // base = the engine's own result
 
 `base` is the face as the engine would draw it: [CLUT](glossary.md#clut) decode, perspective
 divide, PSX modulation, and any installed HD texture replacement applied.
-For untextured draws it is the interpolated vertex colour. Return
-`base.a` unchanged unless the material means to change transparency; the
-engine discards the PSX transparent-texel sentinel before the call.
+For untextured draws it is the interpolated vertex colour. `base.a` is 0
+at a transparent texel. Return it unchanged unless the material means to
+change transparency: after the call the engine draws nothing where the
+returned alpha is 0, and any other alpha paints over the hole.
 
 The engine owns `main()`. The stock fragment stage also runs the
 per-pixel surface verdicts that decide which surface exists at a pixel; a
@@ -320,6 +321,81 @@ Descriptor bindings these pages do not name are the engine's as well. A
 material's own block is `op_instance`, at set 3 binding 1. A block at one
 of the engine's bindings, such as set 4 binding 2, compiles without an
 error and reads the engine's data instead of yours.
+
+### Texture filter
+
+Under a [texture filter](glossary.md#texture-filter) your material is
+filtered without a change. Everything it does runs once for each texel the
+filter reads, on that texel, as with the filter off; the engine blends the
+results.
+
+- `op_uv()` is the position of the texel this run is for, never below 0, and
+  `op_psx_texel(ivec2(op_uv()))` reads it. `base`, `op_psx_shade()` and
+  `op_pack_shade()` are the colour of that one texel, not filtered. Beside a
+  highlight they can be a little brighter than with the filter off.
+- `op_uv_exact()` is the pixel's own position, the same in every run. Use it
+  for a curve or a pattern you draw yourself. With the filter off it equals
+  `op_uv()`.
+
+The SDK that has `op_uv_exact()` defines `OP_HAS_UV_EXACT`, whether a filter is
+on or not. Where the macro is missing, use `op_uv()`.
+
+Draw a curve from the pixel's own position. From `op_uv()` it would get the
+texture's resolution and a soft edge:
+
+```glsl
+layout(set = 3, binding = 1, std140) uniform op_instance { vec4 tint, ring; };
+
+vec4 op_material(vec4 base)
+{
+    if (base.a == 0.0) return base;                          // a hole stays a hole
+    float d = distance(op_uv_exact(), ring.xy);              // texels from the centre
+    float on = step(ring.z, d) * step(d, ring.z + 0.75);     // a line 0.75 texels wide
+    return vec4(mix(base.rgb, tint.rgb, on), base.a);
+}
+```
+
+A run's `op_uv()` is the middle of its texel, so `fwidth(op_uv())` is 0 inside a
+texel and a whole texel or more across its border. For the size of a pixel in
+texels, as a line of constant width needs, take `fwidth(op_uv_exact())`, which is
+the same in every run. Take it before any `return`.
+
+On a textured face of a moby or of Spyro, read a texel that must keep its hard
+edges, such as a letter or a pixel pattern, at the pixel's own position:
+
+```glsl
+vec4 op_material(vec4 base)
+{
+    vec4 t = op_psx_texel(ivec2(op_uv_exact()));             // the same texel in every run
+    return vec4(op_psx_modulate(t.rgb, op_color().rgb), t.a);
+}
+```
+
+Terrain has no hard texel under the filter. `op_psx_texel()` reads the texture
+of the run's texel, which past the edge of a ground tile is the neighbouring
+tile's, so along those edges the same line mixes in a texel of the wrong tile.
+
+!!! warning
+    Decide one thing with one coordinate. When a curve tested with
+    `op_uv_exact()` and a texel chosen with `op_uv()` decide the same thing,
+    such as which side of an edge is painted, they disagree along that edge
+    and it shows a seam.
+
+The runs do not see each other: give a global variable its value at the
+start of `op_material`. A value a global gets where it is declared is set once
+a pixel, before the runs, so `vec2 at = op_uv();` there holds the pixel's own
+position. To draw nothing, return alpha 0. A `discard` ends the drawing of its
+own run but does not leave a loop, so leave the loop yourself.
+
+A see-through face (water, glass, a waterfall) fades out towards its
+transparent texels when you return `base.a`, because the runs on them draw
+nothing. A material that returns an alpha of its own there is as solid as
+with the filter off. Do not scale a colour by coverage yourself.
+
+A face that shows an image of an HD texture pack runs the material once.
+Each channel can have a filter of its own; in this release every channel has
+the player's setting, `--texture-filter`. A material shipped as a prebuilt
+`.spv` alone is not filtered.
 
 ### Distance fade
 

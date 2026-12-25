@@ -49,7 +49,9 @@ Commands:
         window that spans several separate shell commands.
   release --token T [--host H]
         stop the detached holder that owns token T.
-  status [--host H]      print the window's state; exit 0 free, 1 held.
+  status [--host H]      print the window's state; exit 0 free, 1 held. While
+        a timing job waits for launches that hold the window shut, each
+        launch is named (pid, label, age, stopped).
   wait [--host H] [--label L] [--timeout S]
         block while another job holds or wants the window; exit 0 when free,
         75 at the timeout. Never returns 0 while the window is held by
@@ -161,9 +163,56 @@ def _probe(path):
     return False, None
 
 
+def _given_label(argv):
+    """The --label a holder process or `timing_lock.py shared` was started
+    with, or None."""
+    own = argv[:argv.index("--")] if "--" in argv else argv
+    if not any(os.path.basename(a) in ("flock_hold.py", "timing_lock.py") for a in own[:3]):
+        return None
+    for i, a in enumerate(own):
+        if a.startswith("--label="):
+            return a.split("=", 1)[1]
+        if a == "--label" and own[i + 1:i + 2] not in ([], ["-"]):
+            return own[i + 1]
+    return None
+
+
+def launches(host=None):
+    """The launches holding the window shut, one record per granted LOCK_SH
+    in /proc/locks, oldest first: "pid" (the launch; for a holder process the
+    pid it serves), "label" (its --label, else its program and first
+    argument by base name), "age_s" (the age of the process that holds the
+    lock: exact for a holder process, an upper bound for `shared` and an
+    in-process gate(), whose process may have waited first) and "stopped"
+    (the launch is suspended by a signal). A lock taken in another pid
+    namespace that this process cannot see has no record."""
+    path = lock_path(host)
+    out = []
+    for pid in set(flock_hold.lockers(path, "READ")):
+        launch = flock_hold.served_pid(pid, path) or pid
+        holder, target = flock_hold.process(pid), flock_hold.process(launch)
+        if holder is None:
+            continue                         # exited since /proc/locks was read
+        label = _given_label(holder["argv"]) or " ".join(
+            os.path.basename(a) for a in (target or holder)["argv"][:2])
+        out.append({"pid": launch, "label": label, "age_s": holder["age_s"],
+                    "stopped": bool(target and target["state"] in "Tt")})
+    return sorted(out, key=lambda r: -r["age_s"])
+
+
+def describe_launches(rows):
+    """One line naming every launch in `rows` (launches())."""
+    return "; ".join("pid %d %s, %s%s" % (
+        r["pid"], r["label"],
+        "%.0f s" % r["age_s"] if r["age_s"] < 120 else "%.0f min" % (r["age_s"] / 60),
+        ", stopped" if r["stopped"] else "") for r in rows) or "none visible in /proc/locks"
+
+
 def state(host=None):
     """The window's state: {"held", "lock" (holder record or None),
-    "legacy" (a hand-written TIMING-WINDOW line or None), "mine"}.
+    "legacy" (a hand-written TIMING-WINDOW line or None), "mine", "wanted"
+    (the record of a timing job waiting for the window, or None), "launches"
+    (launches(), read only while the window is wanted)}.
 
     "mine" is True when this process's OPENPETE_TIMING_TOKEN is the holder's.
     A tagged indicator whose lock is free is stale and removed here."""
@@ -187,7 +236,7 @@ def state(host=None):
             wanted = winfo or {}
     return {"held": held or legacy is not None or wanted is not None,
             "lock": info if held else None, "legacy": legacy, "mine": mine,
-            "wanted": wanted}
+            "wanted": wanted, "launches": launches(host) if wanted is not None else []}
 
 
 def describe(st):
@@ -202,12 +251,13 @@ def describe(st):
             ", this job" if st["mine"] else "")
     if st["legacy"]:
         return "held by a hand-written TIMING-WINDOW marker: %s" % st["legacy"]
-    if st.get("readers") is not None:
-        return "free of timing jobs, held shut by %d launch(es) (pids %s)" % (
-            len(st["readers"]), " ".join(map(str, st["readers"][:8])) or "?")
+    shut = "held shut by %d launch(es): %s" % (
+        len(st["launches"]), describe_launches(st["launches"]))
     w = st["wanted"]
-    return "wanted by %s (pid %s, since %s), waiting for launches holding it shut" % (
-        w.get("purpose", "?"), w.get("pid", "?"), w.get("start", "?"))
+    if w is None:
+        return "free of timing jobs, " + shut
+    return "wanted by %s (pid %s, since %s), %s" % (
+        w.get("purpose", "?"), w.get("pid", "?"), w.get("start", "?"), shut)
 
 
 def _remove_indicator(token):
@@ -380,7 +430,7 @@ def acquire(purpose, host=None, timeout=None, ttl_s=None, owner=None):
                 return None
             st = state(host)
             if not st["held"]:
-                st = dict(st, held=True, readers=flock_hold.lockers(lock_path(host), "READ"))
+                st = dict(st, held=True, launches=launches(host))
             _waiting("acquire for " + purpose, st, None, since, last)
             time.sleep(POLL_S)
     finally:

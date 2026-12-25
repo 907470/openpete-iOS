@@ -27,6 +27,7 @@
 #include "openpete_env_rows.h"
 #include "psx_runtime_internal.h"   /* full CPUState (gte_ctrl, read_word, a0..) */
 #include "openpete_native_render.h"
+#include "openpete_scene_bound.h"  /* a strand's texel bound */
 #include "openpete_log.h"  /* OPL_ERROR_F - ABR/blend FIXME runtime alarms */
 #include "game_layout.h"
 #include "renderer/render_paths.h"  /* --render-paths isolation */
@@ -415,6 +416,7 @@ typedef struct {
     int   u[4], v[4];
     uint32_t rgb[4];
     int   tpx, tpy, clx, cly, bpp;
+    uint32_t tf[2];         /* the texel bound of its strand (flame_strand_bound) */
 } fquad;
 #define MAX_FQUAD 1024
 static fquad s_fquad[MAX_FQUAD]; static int s_fquad_n;
@@ -513,6 +515,25 @@ static int flame_first_cell(CPUState* cpu, uint32_t s7, int super,
     emit_cap(&t5, &e2, &e1, c0, c3, c2);             /* C: (t5,s0,t7) */
     emit_cap(&e0, &e1, &e2, c1, c2, c3);             /* D: (t6,t7,s0) */
     return 0;
+}
+
+/** @brief Give the quads of one strand their texel bound: the box of the whole strand's UVs.
+ *
+ * The strand is one upright rectangle of the flame's art cut across into its
+ * quads, so the texture runs on from each quad into the next and ends at the
+ * strand's own ends and sides.
+ * @param q0 The strand's first quad; it runs to the last one built. */
+static void flame_strand_bound(int q0) {
+    int lo[2] = { 255, 255 }, hi[2] = { 0, 0 };
+    for (int i = q0; i < s_fquad_n; i++)
+        for (int k = 0; k < 4; k++) {
+            const int uv[2] = { s_fquad[i].u[k], s_fquad[i].v[k] };
+            for (int a = 0; a < 2; a++) {
+                if (uv[a] < lo[a]) lo[a] = uv[a];
+                if (uv[a] > hi[a]) hi[a] = uv[a];
+            }
+        }
+    for (int i = q0; i < s_fquad_n; i++) openpete_bound_rect(s_fquad[i].tf, lo[0], lo[1], hi[0], hi[1]);
 }
 
 /** @brief Rebuild the native ribbon quads (s_fquad) and caps (s_fcap) from the flame state block.
@@ -657,6 +678,7 @@ static void flame_build_strip(CPUState* cpu) {
             byte2 -= 1;                   /* delay slot of bgtz (always runs) */
             if (last <= 0) { s7 += 8; s4 = 0x500u; s5step = 0x050505u; }
         }
+        flame_strand_bound(strand_q0);
         if (do_dbg)
             fprintf(stderr, "    [flame-dbg] strand %d cnt=%d conn=%08X byte1=%d byte2_init=%d quads=%d\n",
                     strand, cnt, conn, byte1, byte2_init, s_fquad_n - strand_q0);
@@ -768,6 +790,7 @@ static void flame_feed_native(CPUState* cpu, int slot, const char* src) OP_REQUI
     openpete_native_scene_begin_frame(openpete_frame);
     const uint32_t tslot = (uint32_t)(slot < 0 ? 0 : slot);   /* the model record it renders under */
 
+    const int bounds = openpete_bound_wanted();
     openpete_native_scene_set_tag(OPENPETE_TAG_FLAME(OPENPETE_TAG_FLAME_RIBBON, tslot));
     for (int i = 0; i < s_fquad_n; i++) {
         fquad* q = &s_fquad[i];
@@ -785,6 +808,7 @@ static void flame_feed_native(CPUState* cpu, int slot, const char* src) OP_REQUI
             }
             st.textured = 1; st.tpage_x = q->tpx; st.tpage_y = q->tpy;
             st.clut_x = q->clx; st.clut_y = q->cly; st.bpp = q->bpp; st.blend = 2; /* additive */
+            if (bounds) { st.tf[0] = q->tf[0]; st.tf[1] = q->tf[1]; }
             openpete_native_scene_add_tri(&st, OPENPETE_SCENE_WORLD, 0);
         }
     }

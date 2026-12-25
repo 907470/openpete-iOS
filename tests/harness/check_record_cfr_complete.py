@@ -67,7 +67,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "scripts", "lib"))
 import game_conf  # noqa: E402
-from hostenv import child_env, sandbox, sw_render_env, xvfb_prefix  # noqa: E402
+from hostenv import child_env, mem_claim, sandbox, sw_render_env, xvfb_prefix  # noqa: E402
 
 ROW = "s3_sunrise_high"
 GAME = "spyro-3"
@@ -137,9 +137,10 @@ def run_row(platform, exe, out, frames, window, ssaa, budget=0, prefix=()):
     if platform == "linux":
         sw_render_env(env)
     try:
-        p = subprocess.run(list(prefix) + argv, cwd=os.path.dirname(os.path.abspath(exe)), env=env,
-                           timeout=TIMEOUT[platform],
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        with mem_claim(argv, env):
+            p = subprocess.run(list(prefix) + argv, cwd=os.path.dirname(os.path.abspath(exe)), env=env,
+                               timeout=TIMEOUT[platform],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         text, rc = p.stdout.decode("utf-8", "replace"), p.returncode
     except subprocess.TimeoutExpired as e:
         text, rc = (e.stdout or b"").decode("utf-8", "replace"), "timeout"

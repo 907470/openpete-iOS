@@ -37,8 +37,8 @@
 #         VACUOUS.
 #   save-ref  The save row's movie on both sides: openpete against the
 #         the reference's capture along it (games/spyro-2/oracle-card-save.conf,
-#         consume-keyed, the fork one VBL early). The capture is generated on
-#         the first run (needs scripts/setup_reference.sh).
+#         consume-keyed, the fork one VBL early). The capture is one of the
+#         earlier reference: a missing one is not replaced, and the row skips.
 #         Instrument: the oracle's per-tick region compare over the capture's
 #         records (tests/harness/check_psx_oracle.sh, every record compared),
 #         the card image each side left after the last record, and the card
@@ -55,7 +55,7 @@
 #         runs games/spyro-3/oracle-card-save.conf along
 #         games/spyro-3/bk2/s3-create-save.bk2.
 #   save-ref-clock  Spyro 2's save-ref along 600 records under the clock
-#         row (OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1), on its
+#         row (OPENPETE_ORACLE_CLOCK=1), on its
 #         own capture (games/spyro-2/oracle-card-save-clock.conf): past the
 #         save, the level it returns to takes a VBLANK inside the game tick
 #         that only the clock row delivers where the reference took it.
@@ -77,7 +77,7 @@
 #         no card command or wrote no sector is VACUOUS. Run by name only;
 #         ctest card_format_reference.
 #   format-ref-clock  format-ref along 800 records under the clock row
-#         (OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1) on its own
+#         (OPENPETE_ORACLE_CLOCK=1) on its own
 #         capture (games/spyro-2/oracle-card-format-clock.conf): from record
 #         502 the level takes a VBLANK inside the game tick that only the
 #         clock row delivers where the reference took it. Pass as
@@ -87,7 +87,7 @@
 #   full-save-ref-clock  Spyro 2's save movie on a full card (15 foreign
 #         one-block saves, tests/harness/make_full_card.py over the blank
 #         fixture, written before each run) along 520 records under the
-#         clock row (OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1),
+#         clock row (OPENPETE_ORACLE_CLOCK=1),
 #         on its own capture (games/spyro-2/oracle-card-full-save-clock.conf).
 #         The game finds no free block and creates no save; past the card
 #         step the level takes a VBLANK inside the game tick that only the
@@ -122,7 +122,7 @@
 #         is VACUOUS. Run by name only; ctest card_load_reference (Spyro 2)
 #         and card_load_reference_s3.
 #   load-ref-clock  Spyro 2's load-ref into the level, 1300 records under
-#         the clock row (OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1)
+#         the clock row (OPENPETE_ORACLE_CLOCK=1)
 #         on its own capture (games/spyro-2/oracle-card-load-clock.conf): the
 #         level takes VBLANKs inside the game tick that only the clock row
 #         delivers where the reference took them. Instrument and pass as
@@ -156,10 +156,10 @@
 # Verdict lines:
 #   [card-boot] row=boot game=spyro-3 exit=<rc> opens=<n> lseeks=<n> watchdog_vbl=<v|-> verdict=...
 #   [card-boot] row=save game=spyro-2 exit=<rc> bu_calls=<n> creat=<fd|-1|-> ... verdict=...
-#   [card-boot] row=save-ref game=<game> records=<n> verifier=<PASS|FAIL> hard_failed=<n> ... card_bytes_differ=<n> written=<op>/<ref> verdict=...
+#   [card-boot] row=save-ref game=<game> records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> written=<op>/<ref> verdict=...
 #   [card-boot] row=save-ref-clock game=spyro-2 records=<n> ... verdict=...
-#   [card-boot] row=format-ref|format-ref-clock game=spyro-2 records=<n> verifier=<PASS|FAIL> hard_failed=<n> ... card_bytes_differ=<n> commands=<op>/<ref> written=<op>/<ref> [vblpos_delivered=<n> gte_ops=<n>] verdict=...
-#   [card-boot] row=full-save-ref-clock game=spyro-2 records=<n> verifier=<PASS|FAIL> hard_failed=<n> ... card_bytes_differ=<n> commands=<op>/<ref> written=<op sectors>/<ref sectors> foreign_kept=<op>/<ref> save_frames=<op>/<ref> vblpos_delivered=<n> gte_ops=<n> verdict=...
+#   [card-boot] row=format-ref|format-ref-clock game=spyro-2 records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> commands=<op>/<ref> written=<op>/<ref> [vblpos_delivered=<n> gte_ops=<n>] verdict=...
+#   [card-boot] row=full-save-ref-clock game=spyro-2 records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> commands=<op>/<ref> written=<op sectors>/<ref sectors> foreign_kept=<op>/<ref> save_frames=<op>/<ref> vblpos_delivered=<n> gte_ops=<n> verdict=...
 #   [card-boot] row=load-ref|load-ref-clock game=<game> records=<n> ... fd=<fds> reads=<bytes@offset:sectors/cadence,...> ref_sectors=<n> ... verdict=...
 #   [card-boot] row=autosave game=spyro-2 exit=<rc> trip=<addr|-> selected=<0|1|-> released=<0|1> quanta=<n> write=<bytes@offset:result|-> written=<n>/12 changed=<n> verdict=...
 #
@@ -201,7 +201,7 @@ row_boot() {
     local rc
     rc="$(
         set -o pipefail
-        env OPENPETE_VIBRATION=0 OPENPETE_BIOS_CENSUS=2 timeout -k 10 900 \
+        op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_BIOS_CENSUS=2 timeout -k 10 900 \
             "$PG_BIN" --game "$GAME" --headless --no-config --disc "$PG_DISC" --disc-cache 0 \
             --no-log-file --mute 1 --vibration 0 \
             --card1 "$CARD" --no-card2 --frame-limit "$LIMIT" </dev/null 2>&1 |
@@ -310,7 +310,7 @@ row_save_ref() {
     local LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
     rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
     local clock_env=()
-    [[ "$CLOCK" == 1 ]] && clock_env=(OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1)
+    [[ "$CLOCK" == 1 ]] && clock_env=(OPENPETE_ORACLE_CLOCK=1)
     # Every record is compared (keep going), so the run reaches the capture's
     # end and the card it leaves is the whole save.
     env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
@@ -325,10 +325,10 @@ import re, sys
 log, cw, card, ref_card, ref_cw, rc, row, game, save_name, save_sectors = sys.argv[1:11]
 save_sectors = int(save_sectors)
 text = open(log, errors='replace').read()
-m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ hash_mismatches=(\d+)', text)
+m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ .*hash_mismatches=(\d+)', text)
 records, mism = (int(m[-1][0]), int(m[-1][1])) if m else (0, -1)
 div = sorted({int(x) for x in re.findall(r'DIVERGED[^\n]*?at frame=(\d+)', text)})
-v = re.findall(r'psxtrace: verdict: (PASS|FAIL) \(hard_failed=(\d+)', text)
+v = re.findall(r'psxtrace: verifier end: (clean|failed) \(hard_failed=(\d+)', text)
 verdict, hard = (v[-1][0], int(v[-1][1])) if v else ('none', -1)
 a, b = open(card, 'rb').read(), open(ref_card, 'rb').read()
 diff = [i for i in range(min(len(a), len(b))) if a[i] != b[i]] + list(range(min(len(a), len(b)), max(len(a), len(b))))
@@ -349,7 +349,7 @@ head = ('[card-boot] row=%s game=%s records=%d verifier=%s hard_failed=%d hash_m
            ','.join(map(str, secs[:12])) or '-', opn, refn, rc))
 if opn == 0 or refn == 0:
     print(head + ' verdict=VACUOUS: a side wrote none of the save block'); sys.exit(1)
-ok = (records > 0 and verdict == 'PASS' and hard == 0 and not diff
+ok = (records > 0 and verdict == 'clean' and hard == 0 and not diff
       and opn == save_sectors and refn == save_sectors and rc == '0')
 print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
 sys.exit(0 if ok else 1)
@@ -379,7 +379,7 @@ row_format_ref() {
     local LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
     rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
     local clock_env=()
-    [[ "$CLOCK" == 1 ]] && clock_env=(OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1)
+    [[ "$CLOCK" == 1 ]] && clock_env=(OPENPETE_ORACLE_CLOCK=1)
     env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
         OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 "${clock_env[@]}" \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
@@ -391,10 +391,10 @@ row_format_ref() {
 import re, sys
 log, cw, card, ref_card, ref_cw, rc, row, game, clock = sys.argv[1:10]
 text = open(log, errors='replace').read()
-m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ hash_mismatches=(\d+)', text)
+m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ .*hash_mismatches=(\d+)', text)
 records, mism = (int(m[-1][0]), int(m[-1][1])) if m else (0, -1)
 div = sorted({int(x) for x in re.findall(r'DIVERGED[^\n]*?at frame=(\d+)', text)})
-v = re.findall(r'psxtrace: verdict: (PASS|FAIL) \(hard_failed=(\d+)', text)
+v = re.findall(r'psxtrace: verifier end: (clean|failed) \(hard_failed=(\d+)', text)
 verdict, hard = (v[-1][0], int(v[-1][1])) if v else ('none', -1)
 a, b = open(card, 'rb').read(), open(ref_card, 'rb').read()
 diff = [i for i in range(min(len(a), len(b))) if a[i] != b[i]] + list(range(min(len(a), len(b)), max(len(a), len(b))))
@@ -425,7 +425,7 @@ if clock == '1':
 head += ' oracle_exit=%s' % rc
 if vacuous:
     print(head + ' verdict=VACUOUS: ' + '; '.join(vacuous)); sys.exit(1)
-ok = records > 0 and verdict == 'PASS' and hard == 0 and not diff and rc == '0'
+ok = records > 0 and verdict == 'clean' and hard == 0 and not diff and rc == '0'
 print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
 sys.exit(0 if ok else 1)
 PY
@@ -454,7 +454,7 @@ row_full_save_ref() {
     rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
     env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
         OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 \
-        OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1 \
+        OPENPETE_ORACLE_CLOCK=1 \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
     (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
@@ -464,10 +464,10 @@ row_full_save_ref() {
 import re, sys
 log, cw, card, ref_card, ref_cw, fixture, rc, row, game = sys.argv[1:10]
 text = open(log, errors='replace').read()
-m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ hash_mismatches=(\d+)', text)
+m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ .*hash_mismatches=(\d+)', text)
 records, mism = (int(m[-1][0]), int(m[-1][1])) if m else (0, -1)
 div = sorted({int(x) for x in re.findall(r'DIVERGED[^\n]*?at frame=(\d+)', text)})
-v = re.findall(r'psxtrace: verdict: (PASS|FAIL) \(hard_failed=(\d+)', text)
+v = re.findall(r'psxtrace: verifier end: (clean|failed) \(hard_failed=(\d+)', text)
 verdict, hard = (v[-1][0], int(v[-1][1])) if v else ('none', -1)
 a, b, fx = open(card, 'rb').read(), open(ref_card, 'rb').read(), open(fixture, 'rb').read()
 diff = [i for i in range(min(len(a), len(b))) if a[i] != b[i]] + list(range(min(len(a), len(b)), max(len(a), len(b))))
@@ -508,7 +508,7 @@ if ops == 0:
     vacuous.append('no GTE op hashed')
 if vacuous:
     print(head + ' verdict=VACUOUS: ' + '; '.join(vacuous)); sys.exit(1)
-ok = (records > 0 and verdict == 'PASS' and hard == 0 and not diff and rc == '0'
+ok = (records > 0 and verdict == 'clean' and hard == 0 and not diff and rc == '0'
       and ka == 15 and kb == 15 and sa == 0 and sb == 0
       and opw == refw and all(s < 64 for s in opw))
 print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
@@ -536,7 +536,7 @@ row_load_ref() {
     local LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
     rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
     local clock_env=()
-    [[ "$CLOCK" == 1 ]] && clock_env=(OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1)
+    [[ "$CLOCK" == 1 ]] && clock_env=(OPENPETE_ORACLE_CLOCK=1)
     env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
         OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 "${clock_env[@]}" \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
@@ -548,9 +548,9 @@ row_load_ref() {
 import re, sys
 log, cw, card, fixture, ref_card, ref_cw, rc, game, save_name, row = sys.argv[1:11]
 text = open(log, errors='replace').read()
-m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ hash_mismatches=(\d+)', text)
+m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ .*hash_mismatches=(\d+)', text)
 records, mism = (int(m[-1][0]), int(m[-1][1])) if m else (0, -1)
-v = re.findall(r'psxtrace: verdict: (PASS|FAIL) \(hard_failed=(\d+)', text)
+v = re.findall(r'psxtrace: verifier end: (clean|failed) \(hard_failed=(\d+)', text)
 verdict, hard = (v[-1][0], int(v[-1][1])) if v else ('none', -1)
 img, a, b = open(fixture, 'rb').read(), open(card, 'rb').read(), open(ref_card, 'rb').read()
 card_diff = sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))
@@ -636,7 +636,7 @@ head = ('[card-boot] row=%s game=%s records=%d verifier=%s hard_failed=%d hash_m
            ','.join(summ) or '-', len(ref), rc))
 if not calls:
     print(head + ' verdict=VACUOUS: no asynchronous read of the save'); sys.exit(1)
-ok = (records > 0 and verdict == 'PASS' and hard == 0 and card_diff == 0 and rc == '0'
+ok = (records > 0 and verdict == 'clean' and hard == 0 and card_diff == 0 and rc == '0'
       and fds == {2} and not bad)
 print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
 for x in bad[:8]:

@@ -809,7 +809,7 @@ def load_corpus(root, dbname, db_path, mods=True, jobs=16):
     c.errset = errset
     c.config = lib.read_configuration(root, db_path)
     FENCE.config = c.config
-    t0 = time.time()
+    t0 = time.monotonic()
     entries, cc = db_entries(root, db_path, dbname, errset)
     c.db_rels = {e.rel for e in entries}
     c.mod_games = {}
@@ -824,7 +824,7 @@ def load_corpus(root, dbname, db_path, mods=True, jobs=16):
         raise Refusal("VACUOUS: the %s database holds no in-scope entry" % dbname)
     c.version = compiler_version(cc or entries[0].cc)
     dep_pass(entries, jobs)
-    c.t_dep = time.time() - t0
+    c.t_dep = time.monotonic() - t0
     c.missing = sorted({d for e in entries for d in e.missing})
     c.dep_errors = [e for e in entries if e.dep_error]
     c.hasher = Hasher(root)
@@ -834,12 +834,12 @@ def load_corpus(root, dbname, db_path, mods=True, jobs=16):
 
 
 def measure_corpus(c, jobs):
-    t0 = time.time()
+    t0 = time.monotonic()
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), SCRIPT), "rb") as fh:
         script_hash = hashlib.sha1(fh.read()).hexdigest()
     c.results, c.compiled, c.hits = measure_all(c.entries, c.cache_dir, c.version,
                                                 script_hash, c.hasher, jobs)
-    c.t_measure = time.time() - t0
+    c.t_measure = time.monotonic() - t0
     return c
 
 
@@ -1205,7 +1205,7 @@ def mode_hook(root):
     if prag:
         raise Refusal("diagnostic pragmas:\n    " + "\n    ".join(prag))
     jobs = lib.jobs("OPENPETE_WARNING_JOBS", JOBS)
-    t0 = time.time()
+    t0 = time.monotonic()
     linux_path = lib.linux_db(root, FENCE)
     mingw_path, mingw_skip = mingw_database(root)
     if mingw_skip:
@@ -1230,12 +1230,12 @@ def mode_hook(root):
         raise Refusal("VACUOUS: staged sources in no entry set: %s. Wire them into "
                       "CMake and re-run: %s" % (", ".join(lost), lib.CONFIGURE))
     if rc:
-        say("warning-ratchet: REFUSED (%.1f s)" % (time.time() - t0))
+        say("warning-ratchet: REFUSED (%.1f s)" % (time.monotonic() - t0))
         return 1
     for dbname, text in texts.items():
         staged_text = lib.staged_tsv(root, tsv_path(dbname), changes)
         lib.write_staged(root, tsv_path(dbname), text, staged_text)
-    say("warning-ratchet: PASS (%.1f s)" % (time.time() - t0))
+    say("warning-ratchet: PASS (%.1f s)" % (time.monotonic() - t0))
     return 0
 
 

@@ -1,0 +1,37 @@
+# Every record at which openpete differs from this golden, with the values of
+# both sides. Written by `python3 tools/oracle_tolerated.py rewrite LOG FILE`
+# from a complete run and reviewed as a change; no value is edited by hand.
+# docs/src/developer/psx-oracle.md, "Tolerated differences".
+
+[measured]
+golden = "db4cee92c7505b1674b9cb94a17fe9f3576aec77f304a010043d59a9793d1a11"
+records = 1598
+build = "core 6fef62ac7f5d, games/common f8588c17a16d, PsyCross 00396d9177ec"
+
+[causes]
+voice-start = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier, and the game reads its end a record earlier: one distance of func_8001BA20 (two SQR at 0x8001BAA4) is missing. With the voice start of before no row of this list differs."
+voice-start-calls = "openpete starts a voice where consoles do (docs/src/developer/provenance.md), the reference of this golden on the next sample, so at a low pitch the sound ends some samples earlier. The game then makes a voice's libspu calls and their register accesses for another voice or in another record, or not at all. With the voice start of before every call is made."
+voice-table = "The game's table of its sounding voices. It differs from the record on in which a sound ended earlier or later than on the reference, until its slot, and the slot the next sound took instead, are used again."
+
+[gte]
+voice-start = [
+    "660 8961/25275ad88a0d38f8/ffffffffff7fff77 8959/492b51f2c59fe574/ffffffffff7fff77",
+    "1080 8475/dde0726e77a76c01/ffffffffff7fff7f 8473/e9b8757474f14ab3/ffffffffff7fff7f",
+    "1090 8585/ada0569cfa3d8422/ffffffffff7fff7f 8583/c4f803c2c0e6f96e/ffffffffff7fff7f",
+    "1149 7684/217574d2eaa2557d/ffffffffff7fff7f 7682/e744af694499ce6d/ffffffffff7fff7f",
+]
+
+[vbl]
+
+[bursts]
+
+[regions]
+voice-table = [
+    "spu_voice_table 26 545 1159 f94e0727ba81e630",
+]
+
+[counts]
+voice-start-calls = [
+    "accesses_not_made 4",
+    "calls_not_made 9",
+]

@@ -65,6 +65,13 @@ layout(location = 5) flat out float vAkc;
 /* Colour residual (rhi_vertex.rgbq) of inColor's R, G and B (op_unorm8q). */
 layout(location = 7) in float inRgbq;
 
+#ifdef OP_SCENE_FILT
+/* A model triangle's texel bound, from the second vertex buffer
+ * (rhi_vertex_buffer_attach), equal on its three vertices. */
+layout(location = 8) in uvec2 inTf;
+layout(location = 11) flat out uvec2 vTf;
+#endif
+
 /* Scene depth convention, chosen at pipeline creation (RHI spec constant 0,
  * from the pipeline's depth class and the device's depth format): true =
  * reversed z_ndc = 1/vz, false = forward z_ndc = 1 - 1/vz (op_scene_clip). */
@@ -90,5 +97,8 @@ void main()
     vKoff = inKoff;
     vRank = inRank;
     vAkc = inAkc;
+#ifdef OP_SCENE_FILT
+    vTf = inTf;
+#endif
     vSrcWalk = op_src_tint_walked(inW);
 }

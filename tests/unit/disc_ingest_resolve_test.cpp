@@ -159,6 +159,23 @@ int main() {
     check(bin == (multi / "A (Track 1).bin").string(), "multi: A.cue resolved to " + bin);
     check(s == "SCUS-94228", "multi: serial " + s);
 
+    /* The named bin is absent (a renamed dump): the cue's own basename wins
+     * over the other .bin beside it. */
+    const fs::path renamed = root / "renamed";
+    fs::create_directories(renamed);
+    write_image(renamed / "A.bin", "SCUS_942.28");
+    write_image(renamed / "B.bin", "SCUS_944.25");
+    write_text(renamed / "A.cue", "FILE \"A (USA).bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n");
+    s = resolve_serial(renamed / "A.cue", bin);
+    check(bin == (renamed / "A.bin").string(), "renamed: A.cue resolved to " + bin);
+    check(s == "SCUS-94228", "renamed: serial " + s);
+
+    /* No bin of the cue's name either: the only .bin beside it. */
+    fs::rename(renamed / "A.bin", renamed / "C.img");
+    s = resolve_serial(renamed / "A.cue", bin);
+    check(bin == (renamed / "B.bin").string(), "lone: A.cue resolved to " + bin);
+    check(s == "SCUS-94425", "lone: serial " + s);
+
     /* No FILE line, no A.bin, two .bin files beside the cue: nothing, never a guess. */
     const fs::path none = root / "none";
     fs::create_directories(none);

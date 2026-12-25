@@ -30,7 +30,9 @@
 #
 # Usage: tests/harness/check_record_minimize.sh [--exe PATH] [--out DIR]
 # Exit 0 PASS, 1 FAIL, 2 VACUOUS, 3 REFUSED (an openpete process already runs on
-# Windows), 64 SKIP (no exe, no powershell.exe or no disc).
+# Windows), 64 SKIP (no exe, no powershell.exe or no disc), 69 NOT STARTED (WSL
+# refused every try of a launch, scripts/lib/wslenv.sh win_launch; a leg that
+# did start and failed is FAIL).
 
 # xvfb-guard: windows-only (the run is the Windows .exe on the Windows desktop)
 set -u
@@ -54,7 +56,7 @@ command -v powershell.exe >/dev/null || { echo "check_record_minimize: SKIP: no 
 wslenv_forward OPENPETE_VIBRATION=0
 mkdir -p "$OUT"
 rm -f "${OUT:?}"/rec.log "${OUT:?}"/norec.log "${OUT:?}"/clip-rec.mkv "${OUT:?}"/minwin.ps1 \
-    "${OUT:?}"/rec.min "${OUT:?}"/norec.min
+    "${OUT:?}"/rec.min "${OUT:?}"/norec.min "${OUT:?}"/running.log
 
 # minwin.ps1 reads one command per line: `min` (ShowWindow SW_MINIMIZE) or
 # `restore` (SW_RESTORE) on the window of the newest openpete process,
@@ -131,7 +133,9 @@ engage() {
 # arming line (rec) or for the level skip to resume presents (norec; during
 # the skip's fast-forward no frame begins, so a minimize there never reaches
 # the swapchain), minimizes until the deferral line appears, holds 1 s,
-# restores until a swapchain is rebuilt, and waits for the exit.
+# restores until a swapchain is rebuilt, and waits for the exit. When WSL
+# refuses the helper, its error becomes the leg's log and the exe is not
+# launched: win_launch runs the leg again.
 run_leg() {
     local leg=$1 log="$OUT/$1.log" extra=() limit=1700 trigger="level playable - presents resume" pid wpid ready=""
     if [[ $leg == rec ]]; then
@@ -142,6 +146,11 @@ run_leg() {
     coproc WIN { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$OUT/minwin.ps1")" 2>&1; }
     wpid=$WIN_PID   # bash unsets WIN_PID when the helper exits
     read -r -t 30 ready <&"${WIN[0]}"
+    echo "$ready" > "$log"
+    if win_launch_refused "$log"; then
+        wait "$wpid" 2>/dev/null
+        return 1
+    fi
     env "${WSLENV_ARGS[@]}" "$EXE" --game spyro-2 --no-config --disc "$(wslpath -w "$DISC")" \
         --renderer vk --no-card --mute 1 --skip-to-level glimmer \
         --frame-limit "$limit" --input-lock --vibration 0 --background 1 "${extra[@]}" > "$log" 2>&1 &
@@ -160,18 +169,35 @@ run_leg() {
     wait "$wpid" 2>/dev/null
 }
 
+# not_started WHAT: the end of a check whose WHAT WSL refused on every try.
+not_started() {
+    echo "check_record_minimize: NOT STARTED (WSL refused every launch of $1; nothing was measured on it)"
+    exit "$WIN_NOT_STARTED"
+}
+
+# count_running: writes the number of openpete processes on Windows to running.log.
+count_running() {
+    powershell.exe -NoProfile -Command "(Get-Process openpete -ErrorAction SilentlyContinue | Measure-Object).Count" \
+        > "$OUT/running.log" 2>&1
+}
+
 # Refuse while another openpete process runs on Windows: its window would be
 # a minimize target and the legs would race a session in use (exit 3).
-running=$(powershell.exe -NoProfile -Command "(Get-Process openpete -ErrorAction SilentlyContinue | Measure-Object).Count" 2>/dev/null | tr -d '\r')
+win_launch "$OUT/running.log" count_running
+(( $? == WIN_NOT_STARTED )) && not_started "the process count"
+running=$(tr -d '\r' < "$OUT/running.log" | grep -xE '[0-9]+' | tail -1)
 if [[ ${running:-0} -gt 0 ]]; then
     echo "check_record_minimize: REFUSED: $running openpete process(es) already running on Windows"
     exit 3
 fi
 
 verdict=0
-run_leg rec
-run_leg norec
-for leg in rec norec; do
+win_launch "$OUT/rec.log" run_leg rec
+(( $? == WIN_NOT_STARTED )) && not_started "leg rec"
+legs=(rec)
+win_launch "$OUT/norec.log" run_leg norec
+(( $? == WIN_NOT_STARTED )) || legs+=(norec)
+for leg in "${legs[@]}"; do
     log="$OUT/$leg.log"
     grep -q "^exit=0" "$OUT/$leg.min" || { echo "FAIL $leg: $(grep exit= "$OUT/$leg.min")"; verdict=1; }
     for step in minimize restore; do
@@ -190,6 +216,7 @@ if [[ -f "$OUT/clip-rec.mkv" ]]; then
 else
     echo "FAIL rec: no clip"; verdict=1
 fi
+(( verdict != 1 && ${#legs[@]} == 1 )) && not_started "leg norec"
 case $verdict in
     0) echo "check_record_minimize: PASS (captured $cap, dropped 0; both legs exit 0 through a confirmed minimize and restore)" ;;
     1) echo "check_record_minimize: FAIL" ;;

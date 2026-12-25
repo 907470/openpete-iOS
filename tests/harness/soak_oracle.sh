@@ -23,7 +23,7 @@
 #          4. The capture: scripts/capture_reference_trace.sh on recipe.conf;
 #             the card the reference booted must equal the fixture.
 #   check  check_psx_oracle.sh on the stored recipe, clock row
-#          (OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1), with
+#          (OPENPETE_ORACLE_CLOCK=1), with
 #          OPENPETE_GUEST_COVER and OPENPETE_SOAK_LEVEL_ROWS, then
 #          scripts/soak_oracle_row.py prints the verdict row: the level
 #          byte, the records resident in the level (level word equal and
@@ -48,7 +48,11 @@
 #   OPENPETE_REFERENCE_DIR (the reference checkout, default third_party/reference),
 #   OPENPETE_SOAK_ORACLE_DIR (default tests/golden/<game>/soak): the session
 #   is <dir>/<level>-s<seed>/, generated, never committed.
-# Exit: 0 PASS (bless: blessed); 2 divergence or a refused session (bless:
+# games/<game>/manifest/tolerated/soak/<level>-s<seed>.toml lists every
+# difference of a session whose recording is known to differ: such a session
+# runs to its end, gives KNOWN and exit 0 when it differs in exactly those,
+# and fails otherwise.
+# Exit: 0 PASS or KNOWN (bless: blessed); 2 divergence or a refused session (bless:
 #   the recording left for another level, or the reference booted another
 #   card); 3 VACUOUS; 64 SKIP (binary, disc, reference build or a blessed
 #   session missing); 1 a step failed.
@@ -89,6 +93,9 @@ if [[ $ALL -eq 1 ]]; then
         "$0" "$MODE" --game "$GAME" --level "$lv" --seed "$sd" --span "$sp"
         rc=$?
         echo "[soak-oracle] $GAME $lv s$sd: $MODE rc=$rc"
+        # A code of no meaning here (a signal, a missing program, a busy build)
+        # is a session that was not judged: a failure like any other.
+        case $rc in 0|1|2|3|64) ;; *) rc=1 ;; esac
         for c in 1 2 3 64; do
             [[ $rc -eq $c || $worst -eq $c ]] && { worst=$c; break; }
         done
@@ -125,7 +132,7 @@ ensure_attract() {
     rm -f "${cov:?}.tmp"
     echo "[soak-oracle] $GAME: attract-demo cover ($ATTRACT_VBLS VBLs) -> $cov"
     OPENPETE_SANDBOX="$(op_sandbox_run_root)" OPENPETE_GUEST_COVER="$cov.tmp" \
-        timeout -k 10 900 "$BIN" --game "$GAME" --headless --no-config --disc "$DISC" --disc-cache 0 \
+        op_mem_run timeout -k 10 900 "$BIN" --game "$GAME" --headless --no-config --disc "$DISC" --disc-cache 0 \
         --no-card --mute 1 --input-lock --vibration 0 --frame-limit "$ATTRACT_VBLS" \
         > "$ROOT/attract.log" 2>&1
     [[ -s "$cov.tmp" ]] || { echo "[soak-oracle] attract run wrote no cover; see $ROOT/attract.log" >&2; return 1; }
@@ -153,7 +160,7 @@ bless() {
     menu="$(python3 scripts/soak_random_input.py menu-exit --game "$GAME")"
     OPENPETE_SANDBOX="$(op_sandbox_run_root)" OPENPETE_SOAK_MENU_EXIT="$menu" \
         OPENPETE_SOAK_STOP="${LEVEL_WORD#0x}:$LEVEL:$SPAN" OPENPETE_GUEST_COVER="$D/rec.cov" \
-        timeout -k 10 900 "$BIN" --game "$GAME" --headless --no-config --disc "$DISC" --disc-cache 0 \
+        op_mem_run timeout -k 10 900 "$BIN" --game "$GAME" --headless --no-config --disc "$DISC" --disc-cache 0 \
         --mute 1 --input-lock --vibration 0 --card1 "$D/rec-card1.mcr" --no-card2 \
         --bk2 "$D/soak.bk2" --bk2-record "$D/rec.bk2" --frame-limit "$vbls" > "$D/rec.log" 2>&1
     rc=$?
@@ -213,14 +220,18 @@ check() {
     local C="$D/check"
     rm -rf "${C:?}"
     mkdir -p "$C"
-    env -u OPENPETE_SOAK_MENU_EXIT -u OPENPETE_SOAK_STOP OPENPETE_ORACLE_CLOCK=1 OPENPETE_ORACLE_GTE_STRICT=1 \
-        OPENPETE_ORACLE_LOG="$C/verify.log" OPENPETE_GUEST_COVER="$C/check.cov" \
+    # A session whose recording is known to differ has its own list.
+    local list="games/$GAME/manifest/tolerated/soak/$LEVEL_NAME-s$SEED.toml" listed=()
+    [[ -f "$list" ]] && listed=(--tolerated "$list")
+    env -u OPENPETE_SOAK_MENU_EXIT -u OPENPETE_SOAK_STOP OPENPETE_ORACLE_CLOCK=1 \
+        OPENPETE_ORACLE_LOG="$C/verify.log" OPENPETE_ORACLE_RESULT="$C/verdict.json" OPENPETE_GUEST_COVER="$C/check.cov" \
         OPENPETE_SOAK_LEVEL_ROWS="${LEVEL_WORD#0x}:$C/level.rows" OPENPETE_BIN="$BIN" \
-        tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$D/recipe.conf" > "$C/check.out" 2>&1
+        tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$D/recipe.conf" "${listed[@]}" > "$C/check.out" 2>&1
     local rc=$?
+    # A blessed session whose gate skips has lost its binary or its disc.
     [[ $rc -eq 64 ]] && { tail -3 "$C/check.out" >&2; echo "[soak-oracle] SKIP: the verify run skipped" >&2; return 64; }
     python3 scripts/soak_oracle_row.py --game "$GAME" --dir "$D" --level-name "$LEVEL_NAME" --level "$LEVEL" \
-        --seed "$SEED" --frames "$FRAMES" --attract "$ROOT/attract.cov" | tee "$C/row.txt"
+        --seed "$SEED" --frames "$FRAMES" --attract "$ROOT/attract.cov" --gate-exit "$rc" ${listed:+--known} | tee "$C/row.txt"
     rc=${PIPESTATUS[0]}
     echo "[soak-oracle] $TAG: check $((SECONDS - t0)) s (check_psx_oracle.sh $C/check.out)"
     return "$rc"

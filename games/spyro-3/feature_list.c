@@ -4,6 +4,7 @@
 
 extern const feature_module_t render_paths_module;
 extern const feature_module_t bash_demo_egg_module;
+extern const feature_module_t pad_reread_module;
 extern const feature_module_t moby_update_all_module;
 extern const feature_module_t kf_anim_ctl_module;
 extern const feature_module_t zoe_near_module;
@@ -40,6 +41,10 @@ static const feature_module_t* const k_modules[] = {
     /* The title's Crash Bash demo combination (L1 + R2 + Square): its
      * launch calls are skipped and a CRASHBSH.DAT sample plays instead. */
     &bash_demo_egg_module,
+    /* The raw pad read behind the scene build, given libpad's last pad data
+     * as the console's in-work VBLANK gives it: a press ends the attract
+     * demo. Inert outside the demo. */
+    &pad_reread_module,
     /* OPENPETE_D1: replaces the moby update-list builder game_layout
      * names with a build that lists every live moby (gameplay-divergent,
      * default off; unbound while off). */

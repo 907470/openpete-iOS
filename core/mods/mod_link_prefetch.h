@@ -40,8 +40,9 @@ typedef struct {
  * Without a worker the reads run on the calling thread before return.
  * Called on the thread that loads mods.
  * @param mod_dirs The enabled mods' directories, as their shaders record them.
- * @param n Their count; 0 publishes nothing. */
-void openpete_mod_link_prefetch_start(const char* const* mod_dirs, int n);
+ * @param n Their count; 0 publishes nothing.
+ * @param sdk_dir The SDK root the resolve checks stamps against. */
+void openpete_mod_link_prefetch_start(const char* const* mod_dirs, int n, const char* sdk_dir);
 
 /** @brief Drop a path's entry from the published table, so the next read of the path opens the file; no table or no entry does nothing.
  *

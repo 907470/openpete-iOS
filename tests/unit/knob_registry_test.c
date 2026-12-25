@@ -102,6 +102,7 @@ static int   s_native_vsnap  = 0;
 static int   s_native_rquant = 0;
 static int   s_native_dither = 0;
 static int   s_native_texmap = 0;
+static int   s_native_texfilter = 0;
 static int   s_native_ltfar  = 0;
 
 bool   openpete_native_render_enabled(void)    { return s_native_up; }
@@ -160,6 +161,8 @@ void   openpete_native_set_version_osd(int on) { s_native_version_osd = on ? 1 :
 int    openpete_native_version_osd(void)       { return s_native_version_osd; }
 int    openpete_native_get_texture_mapping(void)   { return s_native_texmap; }
 void   openpete_native_set_texture_mapping(int m)  { s_native_texmap = m ? 1 : 0; }
+int    openpete_native_get_texture_filter(void)    { return s_native_texfilter; }
+void   openpete_native_set_texture_filter(int m)   { s_native_texfilter = m ? 1 : 0; }
 int    openpete_native_get_notex(void)             { return 0; }
 void   openpete_native_set_notex(int on)           { (void)on; }
 int    openpete_native_get_wireframe(void)         { return 0; }
@@ -614,6 +617,7 @@ int main(void) {
             { "perf_stats",       "off"   },
             { "vertex_precision", "integer" },
             { "raster_quantize",  "1"     },
+            { "texture_filter",   "bilinear" },
         };
         openpete_options_t mopts;
         memset(&mopts, 0, sizeof mopts);
@@ -629,6 +633,7 @@ int main(void) {
         openpete_native_set_perf_stats(OPENPETE_PERF_OFF);
         openpete_native_set_vertex_precision(1);
         openpete_native_set_raster_quantize(1);
+        openpete_native_set_texture_filter(1);
 
         for (size_t i = 0; i < sizeof picks / sizeof picks[0]; i++) {
             const knob_desc_t *pk = find_row(picks[i].id, NULL);

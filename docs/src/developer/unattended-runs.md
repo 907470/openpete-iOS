@@ -204,6 +204,38 @@ replay, fails on a change, and requires each file under the run's root.
 Its controls: a root inside a per-user directory exits 66 with nothing
 written, and a run without a root changes the listing.
 
+## Memory claims
+
+A game on the software renderer holds about 1 GiB on the CPU terrain walk
+and 3 to 4 GiB with the terrain cache forced, so scripted launches share one
+budget per machine. Each takes a claim before it starts: a file under
+`$OPENPETE_BENCH_DIR/corpus-mem` (default
+`~/.local/share/openpete/bench/corpus-mem`) holding the price of its class
+(`cj_leg_mib` in `scripts/lib/corpus_jobs_default.sh`: game, LOD mode, cache
+forced or not), locked for as long as the game lives. A launch that does not
+fit beside the claims held waits and names what it waits for:
+
+```
+[mem-claim] a game of 1024 MiB waits for memory: 14336 of 14900 MiB claimed (pid 4242 check_mods.sh 1024, ...); it starts anyway after 1200 s
+```
+
+| Launch | Claim |
+|---|---|
+| `op_own_run CMD`, `pg_capture` | taken by itself |
+| a harness that starts the game in its own command | `op_mem_run CMD` |
+| a launch whose pid the harness needs, or several games that need each other | `op_mem_claim MIB`, the starts, `op_mem_release` |
+| Python | `with hostenv.mem_claim(cmd, env):` around the run |
+| by hand | `scripts/lib/mem_claim.sh CMD` |
+
+`sandbox.sh` and `own_children.sh` source `scripts/lib/mem_claim.sh`, whose
+header holds the rules. A launch under a claim (`CJ_CLAIM`) takes none of its
+own, so a corpus leg or a claimed group never waits for itself. A launch
+waits out a timing window before it claims, and holds nothing while it
+waits. A Windows exe takes no claim. `CJ_CLAIM_WAIT_S` and `CJ_ALONE_WAIT_S`
+bound the waits, `CJ_BUDGET_MIB` replaces the budget.
+`tests/harness/check_mem_claim.sh` (ctest `mem_claim`) covers the rules with
+stand-in games.
+
 ## Artifacts, not interaction
 
 An unattended run has no debugger attached and no one to press a button, so

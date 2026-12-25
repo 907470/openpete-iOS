@@ -628,7 +628,7 @@ def main():
     args = ap.parse_args()
     root = REPO
     out_dir = os.path.join(root, args.out)
-    t0 = time.time()
+    t0 = time.monotonic()
     db_path, db = lib.load_db(root, dr.FENCE)
     if db is None:
         sys.stderr.write("gen_code_docs: no compile database at %s; configure "
@@ -647,7 +647,7 @@ def main():
         "%d files, %d pages (%s); %.1f s -> %s\n" % (
             total, len(entries), len(failures), len(files), pages,
             ", ".join("%s %d" % kv for kv in sorted(top.items())),
-            time.time() - t0, args.out))
+            time.monotonic() - t0, args.out))
     if len(entries) + len(failures) != total:
         sys.stderr.write("gen_code_docs: REFUSED: entries + failures != corpus\n")
         return 1

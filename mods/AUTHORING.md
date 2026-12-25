@@ -47,7 +47,7 @@ the exe if that dir exists and is writable, or `portable = true` in
 | `shaders/*.vert,*.frag` | GLSL, compiled on load; the hot-reload watch dir |
 | `assets/{textures,music,sfx,wad,levels}/` | Overlay roots, matched by filename |
 | `data/` | Per-mod persistent dir, created on first `api->data_dir()` |
-| `.build/` | Engine compile cache: `<game>/` holds `<id>.so|.dll`, `compile.log`, the `.hash` stamp and the `.fail` stamp per game; `shaders/<name>.log`. Not shipped |
+| `.build/` | Engine compile cache: `<game>/` holds `<id>.so|.dll`, `compile.log`, the `.hash` stamp, the `.fail` stamp and the `.deps` list per game; `shaders/<name>.log`. Not shipped |
 
 `<id>.zip` with `mod.toml` at root (or under one wrapping folder) loads
 identically; unpacked to `mods/.unpacked/<id>/`, re-unpacked only when the
@@ -71,7 +71,12 @@ Compiler: Windows archive and Linux AppImage bundle one; Linux tar uses
 compiler tree `toolchain`, SDK `sdk`, mod dir `mods/<id>`) so the object
 holds no machine path; Windows adds `-Wl,--export-all-symbols`, so
 a `dllexport` in a source does not drop the unmarked entry point and
-descriptors from the DLL. `sdk/games/<game>/` holds the game's
+descriptors from the DLL. The build key covers `src/*.c`, the SDK, the
+compiler, the flags and every file the sources include from outside the SDK
+and the system (headers, `.inc` tables, another mod's header), by content:
+`.build/<game>/<id>.deps` lists them, as the compiler reports them. An edit
+to a header alone recompiles; a touch does not. Not seen: a file only
+`__has_include` or `.incbin` names. `sdk/games/<game>/` holds the game's
 symbols, wrappers, structs and `openpete_game.h` (`OPENPETE_GAME_ID`,
 `OPENPETE_GAME_SPYRO1/2/3` as 1 or 0). Compile failure disables the mod,
 writes `.build/<game>/compile.log` and the `.fail` stamp (the build key
@@ -274,7 +279,7 @@ hangs it regardless of the native renderer.
 after a Mods-panel flip. Disabling freezes registrations but never rewinds
 guest state: restore stock bytes on `on = 0`. `OPENPETE_MOD_HOT_RELOAD=1`:
 `config.toml` / `shaders/` / `src/` edits reload the mod (source edits
-recompile; others re-enter against the cached object). A broken reload
+recompile, those of an included file too; others re-enter against the cached object). A broken reload
 keeps the running instance.
 
 ### Threads and shutdown
@@ -376,7 +381,45 @@ vec4 op_material(vec4 base) { return vec4(mix(base.rgb, tint.rgb, tint.a), base.
 replacement + fog; untextured = interpolated vertex colour. Helpers:
 `op_psx_shade()`, `op_pack_shade()` (samples the HD pack, falls back to
 stock; prefer it or the material seams against HD neighbours),
-`op_psx_texel(ivec2)`, `op_uv()`, `op_color()`. Moby drop shadows use
+`op_psx_texel(ivec2)`, `op_uv()`, `op_uv_exact()`, `op_color()`.
+
+Texture filter (`--texture-filter`): a material needs no change. Everything it
+does runs once per filter tap, on that tap's texel, as with the filter off;
+the engine blends the results. In a run `op_uv()` is the tap's texel and
+`base`, `op_psx_shade()`, `op_pack_shade()` and `op_psx_texel(ivec2(op_uv()))`
+are that texel's own (beside a highlight a little brighter than with the
+filter off). `op_uv_exact()` is the pixel's own position, the same in every
+run: use it for a curve or pattern you draw yourself, and for a texel that must
+stay hard on anything but terrain. Terrain has no hard texel under the filter:
+`op_psx_texel()` reads the page and CLUT of the run's texel, past a terrain
+tile's edge the neighbouring tile's.
+
+```glsl
+float d = distance(op_uv_exact(), ring.xy);          // a drawn curve keeps its edge
+vec4  t = op_psx_texel(ivec2(op_uv_exact()));        // a texel that stays hard, not on terrain
+```
+
+`OP_HAS_UV_EXACT` names the SDK the mod is built against, not whether a filter
+is on. For a mod that also ships to an older release:
+
+```glsl
+#ifdef OP_HAS_UV_EXACT
+    vec2 at = op_uv_exact();
+#else
+    vec2 at = op_uv();
+#endif
+```
+
+Decide one thing with one coordinate: a curve on `op_uv_exact()` and a texel
+choice on `op_uv()` that decide the same edge disagree along it. Globals: set
+at the start of `op_material`, nothing carries over; an initialiser at the
+declaration runs once a pixel, before the runs, on the pixel's own values. Holes: return alpha 0 (or
+`base.a`); an alpha of your own over a transparent texel is solid, as with the
+filter off; never scale by coverage. One run: filter off, an HD-pack image, an
+untextured face. Prebuilt `.spv` alone: unfiltered. Every channel has the
+player's setting in this release; do not assume that all channels share one.
+
+Moby drop shadows use
 `openpete_psx_decal.glsl` (engine picks it per path; body unchanged;
 subtractive blend, brighter tint = darker ground). Terrain is compiled twice
 (per-present walk and retained GPU arenas); colour must be a function of the

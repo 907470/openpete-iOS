@@ -402,7 +402,8 @@ void openpete_native_precreate_window(const openpete_options_t *opts,
  * no capture consumer: the game-side scene feeders, the canonical capture
  * and the per-VBL headless device services then run every tick as they do
  * under a window, and nothing is composed unless a capture asks. Otherwise it
- * applies the texture-mapping, notex, wireframe and aspect settings, creates
+ * applies the texture-mapping, texture-filter, notex, wireframe and aspect
+ * settings, creates
  * the device (adopting a precreated window when one was handed over), the
  * scene pipelines and buffers, subscribes to PsyCross VRAM writes, starts
  * the terrain sector cache when --terrain-cache is on and the device is a
@@ -890,6 +891,35 @@ int  openpete_native_get_texture_mapping(void);
  * producer reads this value so every feed of one tick bakes for one mode.
  * @return 1 for PSX affine, 0 for perspective-correct. */
 int  openpete_native_texture_mapping_drawn(void);
+
+/** @brief Queue the texel filter: bilinear or nearest.
+ *
+ * The filter is a specialization constant of the terrain cache's colour
+ * stages and of the filtered twins of the scene stages, so the setter only queues it, by the pipeline rebuild
+ * openpete_native_set_texture_mapping uses: the old pipelines keep drawing
+ * while the new ones compile. The neighbour table the filter reads across a
+ * tile's border is built by the first canonical terrain build after this
+ * call; a swap that lands before that build bounds the filter to each tile's
+ * own art until the table is there.
+ * Bilinear is RHI_TEX_FILTER_SCENE_BOUND whatever form
+ * OPENPETE_TEXFILTER named at start. Renderer state only.
+ * @param bilinear Non-zero for bilinear, zero for nearest. */
+void openpete_native_set_texture_filter(int bilinear);
+/** @brief Return the chosen texel filter: the boot one or the last value queued by openpete_native_set_texture_filter.
+ *
+ * For the settings rows and the settings save; the pipelines change at a
+ * later present (rhi_tex_filter).
+ * @return 1 for bilinear (any filter OPENPETE_TEXFILTER names included), 0 for nearest. */
+int  openpete_native_get_texture_filter(void);
+/** @brief Read OPENPETE_MOBY_TRUESCOPE: whether moby ordering keys yield to true depth.
+ *
+ * Reads the variable at each call and keeps nothing, so any thread may call
+ * it.
+ * @return 1 when unset or nonzero, 0 for the original's painter order. */
+int  openpete_native_truescope_env(void);
+/** @brief Return the OPENPETE_TRUE_W mask, read once: which categories keep their stated perspective W.
+ * @return A bitmask, 1 player, 2 mobys, 4 terrain; 7, every category, by default. */
+int  openpete_native_true_w_mask(void);
 
 /** @brief Queue the untextured lighting view on or off.
  *
@@ -1603,6 +1633,13 @@ typedef struct {
                   * feed from the triangle's texel plane, 0 from every other
                   * feeder. The texture-pack query box leaves that column
                   * or row out (tp_tri_match).                              */
+    uint32_t tf[2];/* the texel bound of a textured model or sprite triangle
+                  * (openpete_scene_bound.h): which texels the bilinear
+                  * filter may read around it. 0 = none, the triangle draws
+                  * nearest: the walked terrain, the 2D layers, and every
+                  * triangle while no filter covers model faces.           */
+    uint32_t tf_id;/* the bound's identity in the bound dump
+                  * (openpete_bound_half.id), 0 unless it is armed.        */
 } openpete_scene_tri;
 
 /* Axis bits of openpete_scene_tri.uv_max_unread. */
@@ -1650,6 +1687,14 @@ typedef struct {
  * constant; a float expression casts it to float. */
 #define OPENPETE_OT_SLOT_WORLD 128.0
 
+/** @brief Give a sprite's textured triangle the texel bound of its art: the box of its own UVs, first and last texel included.
+ *
+ * The corners of a sprite name the first and the last texel of its art, and
+ * both halves of an upright quad span the art's whole box. Leaves an
+ * untextured triangle, and every one while no texel filter covers model
+ * faces, without a bound.
+ * @param st The triangle, its UVs and texture flag set. */
+void openpete_scene_tri_bound_box(openpete_scene_tri* st);
 /** @brief Stamps a world triangle with the ordering-table bucket the game links it at and, when asked, the aura contest by that bucket.
  *
  * A bucket of 0 or more is carried in ot_slot1. With `contest` and a bucket
@@ -1933,6 +1978,12 @@ void openpete_native_producer_knobs_latch(void);
  * order the game render last recorded, because the blend equations do not
  * commute once a channel clamps and the replay emits one producer at a time. */
 void openpete_native_scene_mark_replay(void) OP_REQUIRES(sim);
+/** @brief Report whether the scene accumulated last was fed without texel bounds that a texture filter now wants.
+ * @return Nonzero when a re-extract would give its faces the bounds. */
+int openpete_native_scene_lacks_bounds(void) OP_REQUIRES(sim);
+/** @brief Return the display instant the scene accumulated last was re-extracted for.
+ * @return The instant on the op_now() clock, 0 for the game render's own scene. */
+op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim);
 /** @brief Begin the game render's scene accumulation for a VBL, once per VBL.
  *
  * Starts a new scene when @p frame differs from the last call's, or when a
@@ -3536,6 +3587,15 @@ void openpete_native_scene_hold_2d(void) OP_REQUIRES(sim);
  * inputs of the repeat verdict (openpete_native_scene_canon_repeat); the
  * scene itself is left as it is. */
 void openpete_native_scene_fed_presented(void) OP_REQUIRES(sim);
+/** @brief End the renders the game fed since the last canonical capture without a present: the screen keeps its image.
+ *
+ * The 2D feeder's deferred primitive is flushed as a capture flushes it, the
+ * inputs of the repeat verdict are cleared
+ * (openpete_native_scene_fed_presented), and no draw area is left owing a
+ * present. The accumulator keeps the last scene fed, which no present may
+ * compose: the game's next feed opens a scene of its own and supersedes it,
+ * as a render that no present showed is superseded. */
+void openpete_native_scene_fed_discarded(void) OP_REQUIRES(sim);
 /** @brief Report whether the canonical present in flight repeats the previous one: no game render since the last capture.
  *
  * The game's render made no begin_frame (it opened and fed no scene) and

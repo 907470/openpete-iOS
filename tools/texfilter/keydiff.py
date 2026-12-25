@@ -5,9 +5,12 @@ and declared constant ids. Reports (1) pre nearest against post nearest: the
 changed keys by stage pair, each changed key's fragment stage expected to be a
 terrain colour stage (terrain.frag or terrain_nofold.frag, which compile the
 filter bodies in); (2) post nearest against post 3i: the changed keys, each
-expected to declare constant 10; (3) counts. Keys are joined by stage pair
-and link kind; a stage pair compiling to several keys (render passes, depth
-classes) is compared as a multiset."""
+expected to declare constant 10; (3) counts. A stage pair compiling to several
+keys (render passes, depth classes) is compared as a multiset: a changed key
+replaces another of the same stages and link kind, so a stage pair with fewer
+keys in the later run has lost some. Exit 1 on an unexpected or a lost key, on a
+run without keys, and when nothing engages: no key of a post run declares
+constant 10, or the filter changes no key."""
 import sys, re, collections
 
 COLOUR_FS = {'terrain.frag.spv', 'terrain_nofold.frag.spv'}
@@ -39,16 +42,22 @@ def compare(a, b, label, expect):
         print(f"   {n:4d} {p[0]} {p[1]}")
     for r in bad[:20]:
         print("   UNEXPECTED", *r)
-    return len(bad)
+    kind = lambda rows: collections.Counter((v[0], v[1], v[3]) for v in rows.values())
+    lost = kind(a) - kind(b)
+    for (vs, fs, link), n in sorted(lost.items()):
+        print(f"   LOST {n} {vs} {fs} link={link}")
+    return len(bad) + sum(lost.values()), len(only_b)
 
 
 pre, post, post3i = (load(d) for d in sys.argv[1:4])
 if not (pre and post and post3i):
     print("no pipe-key lines in a run"); sys.exit(1)
-d10 = sum(1 for v in post.values() if v[2] >> 10 & 1)
-print(f"post nearest keys declaring id 10: {d10}")
-nbad = compare(pre, post, "pre nearest -> post nearest (changed must have a terrain colour fragment stage)",
+d10, d10f = (sum(1 for v in r.values() if v[2] >> 10 & 1) for r in (post, post3i))
+print(f"keys declaring id 10: post nearest {d10}, post 3i {d10f}")
+nbad, _ = compare(pre, post, "pre nearest -> post nearest (changed must have a terrain colour fragment stage)",
                lambda r: r[1] in COLOUR_FS)
-nbad += compare(post, post3i, "post nearest -> post 3i (changed must declare id 10)",
-                lambda r: bool(r[2] >> 10 & 1))
-sys.exit(1 if nbad else 0)
+nbad3i, moved = compare(post, post3i, "post nearest -> post 3i (changed must declare id 10)",
+                        lambda r: bool(r[2] >> 10 & 1))
+if not (d10 and d10f and moved):
+    print("NOT ENGAGED: no key declares constant 10, or the filter changed no key"); sys.exit(1)
+sys.exit(1 if nbad + nbad3i else 0)

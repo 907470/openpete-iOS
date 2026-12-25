@@ -61,6 +61,9 @@
 
 # shellcheck source=scripts/lib/timing_gate.sh
 source "$(dirname "${BASH_SOURCE[0]}")/timing_gate.sh"
+# Every sandboxed launch can take its memory claim (op_mem_run, op_mem_claim).
+# shellcheck source=scripts/lib/mem_claim.sh
+source "$(dirname "${BASH_SOURCE[0]}")/mem_claim.sh"
 
 # op_sandbox_cache_dir: the shared pipeline-cache directory, created.
 op_sandbox_cache_dir() {

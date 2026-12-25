@@ -100,6 +100,9 @@ import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "lib"))
+import hostenv  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 
 SCHEMA = 2
@@ -1643,7 +1646,7 @@ def cmd_replay(args):
     log = work / "replay.log"
     log.unlink(missing_ok=True)
     try:
-        with open(log, "wb") as lf:
+        with open(log, "wb") as lf, hostenv.mem_claim(cmd, env):
             r = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env, timeout=args.timeout)
         rc = r.returncode
     except subprocess.TimeoutExpired:

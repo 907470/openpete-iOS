@@ -274,7 +274,7 @@ run_one() {  # name key frame_limit leg flag targets lodmode freeze launch row-l
   local -a pngs=() t; IFS=',' read -ra TS <<<"$targets"
   for t in "${TS[@]}"; do pngs+=("${name}__${tag}${leg}__${t}-vk.png"); done
   pg_census_clear "$OUTDIR" "${pngs[@]}"
-  local t_start="${EPOCHREALTIME:-$(date +%s.%N)}"
+  local t_start; t_start="$(op_mono_now)"
   local -a cmd=(env "${leg_env[@]}" "${run_env[@]}" "${ident_env[@]}" timeout -k 10 "$leg_timeout" "$BIN" --headless --no-config --disc "$DISC" --disc-cache 0 --renderer vk
     --mute 1 --aspect "$CAP_ASPECT" --lod "$lod" "${run_args[@]}"
     "${mod_args[@]}" "${bk2_arg[@]}" --screenshot-native-only

@@ -87,6 +87,11 @@ int  bk2_feed_stamped_row(void);
 unsigned bk2_feed_iter_take(unsigned* e, unsigned* e_last, unsigned* j,
                             const bk2_pad_write_t** pads);
 
+/** @brief Return player 1's pad at the last pad write since bk2_feed_iter_take, leaving the writes to be taken.
+ *
+ * @return The pad, valid until the next write; NULL when there was none. */
+const bk2_pad_write_t* bk2_feed_iter_last_pad(void);
+
 /** @brief Write a `P frame vbl e j` line to the OPENPETE_FEED_MAP log, when it is open. */
 void bk2_feed_map_present(void);
 

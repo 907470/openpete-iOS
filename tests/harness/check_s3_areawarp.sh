@@ -107,7 +107,7 @@ run() {
     mkdir -p "$d"
     if [[ "$from" == 0 ]]; then boot=(--skip-to-level "$level"); else boot=(--skip-to-area "$level:$from"); fi
     for ((v = SHOT_FIRST; v < LIMIT; v += 100)); do shots+="${shots:+,}$v"; done
-    env OPENPETE_AREAWARP_TEST="$TRIGGER:$level:$to" OPENPETE_STATE_WATCH="gs=8006E344" \
+    op_mem_run env OPENPETE_AREAWARP_TEST="$TRIGGER:$level:$to" OPENPETE_STATE_WATCH="gs=8006E344" \
         timeout -k 10 900 "$PG_BIN" --headless --no-config --disc "$PG_DISC" \
         "${PG_RUN_ARGS[@]}" --no-card --mute 1 --input-lock --vibration 0 \
         --renderer vk --bk2 "$OUT/presses.bk2" "${boot[@]}" \

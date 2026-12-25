@@ -88,7 +88,7 @@ run_one() {  # pin view
   local last="${keys##*,}"
   local root; root="$(op_sandbox_run_root)" || return 1
   flock "$LOCK" bash -c 'av=$(free -g | awk "/^Mem:/ {print \$7}"); (( av >= 5 )) || exit 75; exec "$@"' _ \
-    env OPENPETE_SANDBOX="$root" OPENPETE_VIBRATION=0 OPENPETE_TERRAIN_CACHE_FORCE=1 \
+    scripts/lib/mem_claim.sh env OPENPETE_SANDBOX="$root" OPENPETE_VIBRATION=0 OPENPETE_TERRAIN_CACHE_FORCE=1 \
     "${EXTRA[@]}" timeout -k 10 2400 nice -n 10 "$BINDIR/openpete" --game "$game" --headless \
     --no-config --disc "${DISC[$game]}" --disc-cache 0 --renderer vk --mute 1 --no-card \
     --vibration 0 --texture-mapping perspective --vertex-precision subpixel --dither 0 \

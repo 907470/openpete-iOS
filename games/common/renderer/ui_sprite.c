@@ -2152,6 +2152,7 @@ static void on_overlay_precapture(void) OP_REQUIRES(sim) {
  * alone opens a scene of its own, as it does after the capture of this tick
  * without runahead. */
 static void on_spec_begin(void) OP_REQUIRES(sim) {
+    cyclorama_native_spec_begin();
     if (s_claim_n) release_batch();
     s_presented_scene = openpete_native_scene_frame();
     s_presented_tick = openpete_native_scene_game_tick();
@@ -2319,10 +2320,11 @@ static void led_drop_committed(void) OP_REQUIRES(sim) {
  * last capture stands for the presented one
  * (openpete_native_scene_fed_presented), so the capture is a repeat. With
  * release clear (the speculation left gameplay and was rolled back, so its
- * led state is not presented) the committed 2D stays. The led batch is empty
+ * tick is not presented) nothing is fed or dropped here. The led batch is empty
  * afterwards either way.
  * @param release 1 when RAM is the presented led head, else 0. */
 static void on_led_head(int release) OP_REQUIRES(sim) {
+    cyclorama_native_led_head(release);
     CPUState* cpu = s_cpu;
     unsigned n = s_led_n;
     const unsigned frame = s_led_frame;

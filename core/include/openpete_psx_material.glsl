@@ -28,6 +28,33 @@
  * texture-pack replacement with its fog. Untextured draws arrive as the
  * interpolated vertex colour, so one op_material serves both paths.
  *
+ * Texture filter. A material needs nothing to be filtered. Where the channel
+ * being drawn has a filter, op_material() runs once per filter tap, on that
+ * tap's texel, and the engine blends the results. In a run op_uv() lies in
+ * that texel; base, op_psx_texel(ivec2(op_uv())) and op_psx_shade() are its
+ * own. op_uv_exact() is the pixel's own position, the same in every run: a
+ * curve or a pattern the material draws itself reads it, and off the terrain a
+ * texel that shall stay hard, op_psx_texel(ivec2(op_uv_exact())). On terrain
+ * op_psx_texel() reads the page and CLUT of the run's texel, which past a
+ * tile's edge are the neighbouring tile's, so a texel read that way is not
+ * the same in every run there. What one test decides reads one of the two. A
+ * discard ends its own run. The material's globals are initialised once a
+ * pixel, before the runs, with the pixel's own values.
+ *
+ * base is bounded by 1 in every run. Beside a texel whose colour that bound
+ * cuts it can be a little brighter than without the filter, so that the taps'
+ * bases blend to the stock picture. op_psx_modulate(), op_psx_shade() and
+ * op_pack_shade() may pass 1 in a run; the engine bounds the blended result.
+ *
+ * A blended face fades out towards the transparent texels under it: the
+ * engine scales the blended result by the share of the runs that drew, the
+ * alpha of a (B+F)/2 draw and the colour of an additive or subtractive one,
+ * after the distance fade. A run that returns alpha 0 did not draw; a
+ * material that returns a colour of its own there is drawn whole.
+ *
+ * A draw that shows an HD texture-pack image or a mod's texture, a face
+ * without a texture and every draw without a filter run the material once.
+ *
  * Distance fade. On a heavy-fog level under extended LOD the engine fades
  * each world moby triangle into the fog: toward the level's fog colour, or
  * toward black on an additive or subtractive draw, by a weight that grows
@@ -71,10 +98,28 @@
  * pull writes its true depth where the terrain key is in a strictly nearer
  * ordering-table slot, and a pickup sunk into the terrain it rests on
  * writes a depth in front of it. No profile adds anything the mod's source
- * sees or writes. */
+ * sees or writes.
+ *
+ * Each of the three walked compiles is made once more with OP_SCENE_FILT
+ * defined while a texture filter covers model faces: that module
+ * holds the filter (psx_filter_scene.glsl) and draws in place of the plain
+ * one, which names no part of it. The retained-terrain half holds its filter
+ * behind a specialization constant instead. */
 
 #ifndef OPENPETE_PSX_MATERIAL_GLSL
 #define OPENPETE_PSX_MATERIAL_GLSL
+
+/* Defined where op_uv_exact() exists, for a source that also compiles against
+ * an SDK without it. */
+#define OP_HAS_UV_EXACT 1
+
+/* c as the blend reads it at coverage cov: the alpha where the blend reads the
+ * source's alpha (by_alpha, PSX ABR 0), else the colour, whose source factor is
+ * constant. */
+vec4 op_cover_scale_(vec4 c, float cov, bool by_alpha)
+{
+    return by_alpha ? vec4(c.rgb, c.a * cov) : vec4(c.rgb * cov, c.a);
+}
 
 /* The terrain source tint diagnostic (psx_src_tint.glsl), applied by the
  * engine half after op_material(). */
@@ -83,12 +128,23 @@
 #ifdef OP_PROFILE_TERRAIN
 /* ---- engine half: the retained terrain pipelines --------------------- */
 
+/* A run on each of the four taps and, on an opaque face whose nearest texel is
+ * none of them, one on that. The retained terrain has no distance fade. */
+#define OP_TAP_MAX 5
+#define OP_TAP_FADE(c) (c)
+#define OP_TAP_UNFADE(c) (c)
+#include "psx_tap_run.glsl"
+
+#define OP_TER_COVER_APART 1
 #include "terrain_shade.glsl"
 
 layout(location = 0) out vec4 op_out_color;
 
-/* Perspective-correct texel coords within the texture page. */
-vec2 op_uv()    { return vUV / vQ; }
+/* Perspective-correct texel coords within the texture page; in a filter run
+ * the run's texel. */
+vec2 op_uv()    { return op_run_uv_; }
+/* The same of the pixel itself, in every run. */
+vec2 op_uv_exact() { return vUV / vQ; }
 /* Perspective-correct per-vertex modulate colour (R8G8B8A8 -> 0..1). */
 vec4 op_color() { return vColor / vQ; }
 
@@ -99,21 +155,22 @@ vec4 op_decode555(uint p)      { return ter_decode555(p); }
 /* PSX texture modulation: texel * vertexColour / 128 (128 = unchanged). */
 vec3 op_psx_modulate(vec3 texel, vec3 vcol)
 {
-    return clamp(texel * vcol * (255.0 / 128.0), 0.0, 1.0);
+    return clamp(texel * vcol * (255.0 / 128.0), 0.0, op_tap_hi_);
 }
 
 /* Raw texel at page-relative texel coords through this face's page and
- * CLUT. An untextured face has no page and returns the transparent
- * sentinel. */
+ * CLUT, in a filter run those of the run's texel. An untextured face has no
+ * page and returns the transparent sentinel. */
 vec4 op_psx_texel(ivec2 uv)
 {
-    uint mat0 = vMat.x;
+    uvec2 mat = op_run_mat_.xy;
+    uint mat0 = mat.x;
     if ((mat0 & (1u << 23)) == 0u) return vec4(0.0);
     int  tpx  = int(mat0 & 0x3FFu);
-    int  tpy  = int((mat0 >> 10) & 0x1FFu);
+    int  tpy  = int((mat0 >> 10) & 0x1FFu) + int(mat0 >> 31) * 512;   /* bit 31: auxiliary bank */
     uint bppc = (mat0 >> 19) & 3u;
-    int  clx  = int(vMat.y & 0xFFFFu);
-    int  cly  = int(vMat.y >> 16);
+    int  clx  = int(mat.y & 0xFFFFu);
+    int  cly  = int(mat.y >> 16);
     uint p;
     if (bppc == 2u) {          /* 16bpp direct */
         p = ter_vram_at(tpx + uv.x, tpy + uv.y);
@@ -134,7 +191,7 @@ vec4 op_psx_texel(ivec2 uv)
 vec4 op_psx_shade()
 {
     vec4 col = op_color();
-    if ((vMat.x & (1u << 23)) == 0u) return vec4(col.rgb, 1.0);
+    if ((op_run_mat_.x & (1u << 23)) == 0u) return vec4(col.rgb, 1.0);
     vec4 c = op_psx_texel(ivec2(op_uv()));
     return vec4(op_psx_modulate(c.rgb, col.rgb), c.a);
 }
@@ -161,9 +218,73 @@ vec4 op_pack_texel(vec2 page_uv)
  * without this material, and the value passed to op_material(). */
 vec4 op_pack_shade() { return ter_stock_shade(); }
 
-
 /* ---- the mod's half -------------------------------------------------- */
 vec4 op_material(vec4 base);
+
+/* Per run, the material words x and y a face drawing that texel itself would
+ * carry (vMat), and the texel within that page. */
+uvec2 op_ter_mat_[OP_TAP_MAX];
+ivec2 op_ter_ti_[OP_TAP_MAX];
+
+/* Set run i to the tap at place o. A tap that lies in the face's own page
+ * keeps it; any other is placed in the page column that starts at a multiple
+ * of 64. */
+void op_ter_tap_set_(int i, TerOneAt o, uint bppc, uvec2 mat)
+{
+    const int sh = 2 - o.bp;
+    int tpx = int(mat.x & 0x3FFu);
+    if (o.bp != int(bppc) || o.v.x < (tpx << sh) || o.v.x >= (tpx << sh) + 256) tpx = (o.v.x >> sh) & ~63;
+    op_ter_mat_[i] = uvec2((mat.x & 0x7FE00000u) | uint(tpx) | (uint(o.v.y & 256) << 10) | (uint(o.bp) << 19) |
+                               (uint(o.v.y & 512) << 22),
+                           ((o.cw & 63u) << 4) | (((o.cw >> 6) & 0x3FFu) << 16));
+    op_ter_ti_[i] = ivec2(o.v.x - (tpx << sh), o.v.y & 255);
+}
+
+void op_tap_at_(int i)
+{
+    op_run_mat_.xy = op_ter_mat_[i];
+    op_run_uv_ = vec2(op_ter_ti_[i]) + OP_TAP_AT;
+    op_run_grad_ = vec2(1.0);
+}
+
+vec4 op_tap_base_() { return op_pack_shade(); }
+
+/* The material's colour under the texture filter, cov its coverage: a run per
+ * tap ter_one_shade reads, which past a tile's edge is the neighbouring
+ * tile's texel under that tile's page and CLUT (ter_one_sources). */
+vec4 op_ter_runs_(out float cov)
+{
+    /* The module serves both states: off, a pipeline's constants leave of it
+     * what a module without the filter holds. */
+    cov = 1.0;
+    if (!TER_ONE) return op_tap_once_();
+    const uvec2 mat = vMat.xy;
+    const vec2 uvq = vUV / vQ;
+    const ivec2 ti = op_texel(uvq, ter_texel_grad);
+    const uint bppc = (mat.x >> 19) & 3u;
+    const TerOneTaps o = ter_one_taps(uvq, ti, ivec2(int(mat.x & 0x3FFu), int((mat.x >> 10) & 0x1FFu) + int(mat.x >> 31) * 512),
+                                      ivec2(int(mat.y & 0xFFFFu), int(mat.y >> 16)), bppc);
+    const bool hd = (vHd & 0xFFFFu) != 0u && float(vHd & 0xFFFFu) <= g.hd_lad.z;
+    const bool on = o.art && !hd && (mat.x & (1u << 23)) != 0u;
+    const bool blended = ((mat.x >> 21) & 3u) != 0u, cover = TER_COVER && blended;
+    vec4 w = vec4(1.0, 0.0, 0.0, 0.0);
+    int n = 1, near = 0;
+    if (on) {
+        uvec2 s0, s1, s2, s3;
+        ivec2 l0, l1;
+        ter_one_sources(o, s0, s1, s2, s3, l0, l1);
+        op_ter_tap_set_(0, ter_one_at(s0, l0, o.at, bppc, o.cw, o.rowm), bppc, mat);
+        op_ter_tap_set_(1, ter_one_at(s1, ivec2(l1.x, l0.y), o.at, bppc, o.cw, o.rowm), bppc, mat);
+        op_ter_tap_set_(2, ter_one_at(s2, ivec2(l0.x, l1.y), o.at, bppc, o.cw, o.rowm), bppc, mat);
+        op_ter_tap_set_(3, ter_one_at(s3, l1, o.at, bppc, o.cw, o.rowm), bppc, mat);
+        op_ter_mat_[4] = mat;
+        op_ter_ti_[4] = ti;
+        w = ter_one_weights(o.q);
+        near = o.past ? 4 : o.d.x + 2 * o.d.y;
+        n = o.past && !cover ? 5 : 4;
+    }
+    return op_tap_runs_(w, n, near, on, blended, cover, cov);
+}
 
 void main()
 {
@@ -178,11 +299,15 @@ void main()
      * terrain stage runs them. */
     if (ter_portal_discards()) discard;
     if (ter_key_loses()) discard;
-    c = op_material(op_pack_shade());
+    float op_cov_;
+    c = op_ter_runs_(op_cov_);
     if (c.a == 0.0) discard;        /* PSX transparent-texel sentinel */
+    if (TER_COVER) c = op_cover_scale_(c, op_cov_, ((vMat.x >> 21) & 3u) == 1u);
     op_out_color = op_src_tint_cache(c);
     if (ter_attr(c)) op_out_color = c;   /* debug tint mode 7 */
 }
+
+#define discard OP_TAP_DISCARD
 
 #else
 /* ---- engine half: the walked scene pipelines ------------------------- */
@@ -265,6 +390,14 @@ layout(push_constant) uniform op_psx_material {
 layout(location = 0) in vec2  vUV;     /* texel coords   x vQ */
 layout(location = 1) in vec4  vColor;  /* modulate 0..1  x vQ */
 layout(location = 2) in float vQ;      /* perspective ratio   */
+#ifdef OP_SCENE_FILT
+/* The interpolants as the runs read them, the divide made once; op_run_uv_ is
+ * in a filter run the coordinate of the run's texel. The initialisers give
+ * them the pixel's own values before the material's, which follow in the
+ * source. */
+vec2 op_run_uv_ = vUV / vQ;
+vec4 op_run_color_ = vColor / vQ;
+#endif
 layout(location = 3) flat in float vKoff;  /* this face's OT key channel     */
 layout(location = 4) flat in vec2  vRank;  /* own walk rank; moby ordinal or identity */
 layout(location = 5) flat in float vAkc;   /* moby-against-moby key offset (op_actor_key) */
@@ -308,11 +441,22 @@ vec3 op_unfade_(vec3 y)
     return w <= 0.0 ? y : (y - w * op_pc.fade.rgb) / (1.0 - w);
 }
 
-/* Perspective-correct texel coords within the texture page. */
+/* Perspective-correct texel coords within the texture page; in a filter run
+ * the run's texel. */
+#ifdef OP_SCENE_FILT
+vec2 op_uv()    { return op_run_uv_; }
+#else
 vec2 op_uv()    { return vUV / vQ; }
+#endif
+/* The same of the pixel itself, in every run: without a filter, op_uv(). */
+vec2 op_uv_exact() { return vUV / vQ; }
 /* Perspective-correct per-vertex modulate colour (R8G8B8A8 -> 0..1), without
  * the distance fade. */
+#ifdef OP_SCENE_FILT
+vec4 op_color() { return vec4(op_unfade_(op_run_color_.rgb), op_run_color_.a); }
+#else
 vec4 op_color() { vec4 c = vColor / vQ; return vec4(op_unfade_(c.rgb), c.a); }
+#endif
 
 uint op_vram_at(int x, int y) { return texelFetch(op_vram, ivec2(x, y), 0).r; }
 
@@ -329,11 +473,29 @@ vec4 op_psx_texel(ivec2 uv)
                                       uv.x, uv.y));
 }
 
+#ifdef OP_SCENE_FILT
+/* The texel filter of a walked face, its page, CLUT and depth this draw's. */
+#define u_vram op_vram
+#define OP_SF_PAGE ivec2(op_pc.tpage_x, op_pc.tpage_y)
+#define OP_SF_CLUT ivec2(op_pc.clut_x, op_pc.clut_y)
+#define OP_SF_BPP op_pc.bpp
+#include "psx_filter_scene.glsl"
+#undef u_vram
+#define OP_TAP_MAX 4
+#define OP_TAP_FADE(c) op_fade_(c)
+#define OP_TAP_UNFADE(c) op_unfade_(c)
+#include "psx_tap_run.glsl"
+/* The upper bound of a modulated colour. */
+#define OP_HI_ op_tap_hi_
+#else
+#define OP_HI_ 1.0
+#endif
+
 /* The modulation of a texel the fade words already apply to, as the stock
  * stage computes it from the faded vertex colour, with the fade taken out. */
 vec3 op_modulate_drawn_(vec3 texel, vec3 vcol)
 {
-    return op_unfade_(clamp(texel * op_fade_(vcol) * (255.0 / 128.0), 0.0, 1.0));
+    return op_unfade_(clamp(texel * op_fade_(vcol) * (255.0 / 128.0), 0.0, OP_HI_));
 }
 
 /* PSX texture modulation: texel * vertexColour / 128 (128 = unchanged), with
@@ -364,17 +526,17 @@ vec4 op_psx_shade()
     float lpos = lad ? op_hq_ladder_pos(op_pc.hq_a, vz, op_pc.lad.x, op_pc.lad.y) : 0.0;
     int lrow = int(floor(lpos));
     ivec2 page = ivec2(op_pc.tpage_x, op_pc.tpage_y);
-    vec4 c = op_decode555(op_texel_word(op_vram, page, ivec2(op_pc.clut_x, (op_pc.clut_y + lrow) & 511),
+    vec4 c = op_decode555(op_texel_word(op_vram, page, ivec2(op_pc.clut_x, op_hq_ladder_row(op_pc.clut_y, lrow)),
                                         op_pc.bpp, ti.x, ti.y));
     if (c.a == 0.0) return c;
     if (lad && lpos > float(lrow)) {
-        uint w1 = op_texel_word(op_vram, page, ivec2(op_pc.clut_x, (op_pc.clut_y + lrow + 1) & 511),
+        uint w1 = op_texel_word(op_vram, page, ivec2(op_pc.clut_x, op_hq_ladder_row(op_pc.clut_y, lrow + 1)),
                                 op_pc.bpp, ti.x, ti.y);
         if (w1 != 0u) c.rgb = mix(c.rgb, op_decode555(w1).rgb, lpos - float(lrow));
     }
     c.rgb = op_hq_fog(c.rgb, op_pc.hq_a, op_pc.hq_b, vz, op_pc.lad.x, op_pc.lad.y);
     vec4 cf = vec4(op_fade_(col.rgb), col.a);
-    vec3 rgb = clamp(c.rgb * cf.rgb * (255.0 / 128.0), 0.0, 1.0);
+    vec3 rgb = clamp(c.rgb * cf.rgb * (255.0 / 128.0), 0.0, OP_HI_);
     rgb = op_clut_fog_mix(op_vram, rgb, cf, page, ivec2(op_pc.clut_x, op_pc.clut_y), op_pc.bpp,
                           ti.x, ti.y);
     return vec4(op_unfade_(rgb), c.a);
@@ -412,6 +574,29 @@ vec4 op_pack_shade()
  * Supplied by the material. base = op_pack_shade(); return the colour to
  * write, keeping base.a unless the material changes transparency. */
 vec4 op_material(vec4 base);
+
+#ifdef OP_SCENE_FILT
+/* The first of the four taps. */
+ivec2 op_tap_t_;
+
+/* A tap at -1, whose weight is 0 (op_sf_indices), runs on texel 0: the
+ * material sees no coordinate below 0. */
+void op_tap_at_(int i) { op_run_uv_ = vec2(max(op_tap_t_ + ivec2(i & 1, i >> 1), ivec2(0))) + OP_TAP_AT; }
+
+vec4 op_tap_base_() { return op_pack_shade(); }
+
+/* The material's colour under the texture filter, cov its coverage: a run per
+ * tap op_sf_shade reads (op_sf_taps). */
+vec4 op_scene_runs_(out float cov)
+{
+    const bool lad = op_pc.bpp != 16 && op_hq_ladder_on(op_pc.hq_a, op_pc.hq_b);
+    const bool on = op_pc.bpp != 0 && op_pc.hd == 0 && op_sf_on(lad);
+    const vec2 uv = op_uv();
+    int near;
+    const vec4 w = op_sf_taps(uv, op_texel(uv, op_texel_grad(uv)), op_tap_t_, near);
+    return op_tap_runs_(w, on ? 4 : 1, on ? near : 0, on, OP_SCENE_BLEND != 0, op_sf_covers(), cov);
+}
+#endif
 
 void main()
 {
@@ -464,12 +649,30 @@ void main()
                 OP_MOBY_TRUESCOPE, OP_SLOT_CONTEST))
             discard;
     }
+#ifdef OP_SCENE_FILT
+    float op_cov_;
+    vec4 c = op_scene_runs_(op_cov_);
+#else
     vec4 c = op_material(op_pack_shade());
+#endif
     if (c.a == 0.0) discard;        /* PSX transparent-texel sentinel */
     c.rgb = op_fade_(c.rgb);        /* the distance fade (see the header) */
+#ifdef OP_SCENE_FILT
+    c = op_cover_scale_(c, op_cov_, OP_SCENE_BLEND == 1);   /* the texture filter (see the header) */
+#endif
     op_out_color = op_src_tint_scene(c, vSrcWalk);
 }
 
+#ifdef OP_SCENE_FILT
+#define discard OP_TAP_DISCARD
+#endif
+
 #endif /* OP_PROFILE_TERRAIN */
+
+/* What the engine runs before each of composed materials (psx_tap_run.glsl);
+ * nothing in a module without a filter. */
+#ifndef OP_CHAIN_STEP
+#define OP_CHAIN_STEP(last)
+#endif
 
 #endif /* OPENPETE_PSX_MATERIAL_GLSL */

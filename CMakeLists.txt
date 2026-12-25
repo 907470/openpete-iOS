@@ -489,6 +489,83 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # Materials under the texture filter: a painted colour over transparent
+    # texels draws as with the filter off (mat-fx-solid, sixteen headless
+    # runs), and base and a shading written by hand equal the engine's under
+    # the fog and under the filter (mat-fx-fog, nine runs per game). A change
+    # to the filter or to core/mods/mod_mat_link.c runs `ctest -L mod-filter`.
+    # One case alone, four runs of the attract demo, stays in "mods".
+    add_test(NAME material_solid_spyro2
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_solid.sh)
+    add_test(NAME material_solid_quick_spyro2
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_solid.sh
+                     --case model-add)
+    set_tests_properties(material_solid_quick_spyro2 PROPERTIES
+        LABELS "mods"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 1800
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    foreach(_mfg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _mftag "${_mfg}")
+        add_test(NAME material_fog_${_mftag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_fog.sh
+                         --game ${_mfg})
+    endforeach()
+
+    # A terrain material's runs under the filter: its globals and a run that
+    # returns no number; a model material's: a texel that stays hard and runs
+    # below texel 0. Thirteen headless runs.
+    add_test(NAME material_runs_spyro1
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_runs.sh)
+
+    # The texel bound of model faces: the filtered see-through mobys of Spyro 3's
+    # attract demo against a computation from their triangles and the texture
+    # memory, and the filter without the bound as the control. Four headless runs.
+    add_test(NAME texel_bound_spyro3
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_texel_bound.sh)
+
+    # A terrain tile off the 32-texel layout: named in the log and drawn at the
+    # nearest texel under the texture filter; the attract loop without a mod
+    # names none. Seven headless runs per game.
+    foreach(_otg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _ottag "${_otg}")
+        add_test(NAME terrain_odd_tile_${_ottag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_terrain_odd_tile.sh
+                         --game ${_otg})
+    endforeach()
+    # A texel filter announced in the middle of a compose writes no texel-bound
+    # words past their run. Two headless runs.
+    add_test(NAME bound_words_spyro1
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_bound_words.sh --game spyro-1)
+    # A mod material first drawn while the texture filter is off for a moment,
+    # inside the rebuild that turns it on. Three headless runs.
+    add_test(NAME filter_flip_spyro1
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_flip.sh --game spyro-1)
+    # The texture filter switched while the sim is paused reaches the mobys of
+    # the held scene. Two windowed runs on a private Xvfb per game.
+    foreach(_fpg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _fptag "${_fpg}")
+        add_test(NAME filter_pause_${_fptag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_pause.sh
+                         --game ${_fpg})
+    endforeach()
+    set_tests_properties(filter_pause_spyro1 filter_pause_spyro2 filter_pause_spyro3
+                         bound_words_spyro1 filter_flip_spyro1 texel_bound_spyro3
+                         material_solid_spyro2 material_runs_spyro1
+                         material_fog_spyro1 material_fog_spyro2 material_fog_spyro3
+                         terrain_odd_tile_spyro1 terrain_odd_tile_spyro2 terrain_odd_tile_spyro3
+        PROPERTIES
+        LABELS "mod-filter;slow"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 3600
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    # Sixteen runs of three to four minutes each on a loaded machine.
+    set_tests_properties(material_solid_spyro2 PROPERTIES TIMEOUT 7200)
+
     # Mod textures on animated model faces: mods/model-texture-probe points one
     # moby class's textured faces at a registered texture; the renderer's
     # census must count model triangles drawn with it, none without the mod,
@@ -938,6 +1015,33 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_disc_boot_order.py)
     set_tests_properties(disc_boot_order_selftest PROPERTIES LABELS "disc")
 
+    # The oracle gate against made-up goldens: a trace, sidecar, manifest,
+    # option, disc or BIOS that is not the captured one is refused by name
+    # before openpete starts.
+    add_test(NAME golden_identity_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_golden_identity.py)
+
+    # The gate's verdict program on made-up runs, each with one fault, and the
+    # same faults through the gate and its callers: a red run stays red, and a
+    # script that starts the gate is in the table of its callers.
+    add_test(NAME oracle_verdict_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_verdict.py)
+    add_test(NAME oracle_callers_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_callers.py)
+
+    # Weakened copies of the gate against those tests; for a change to the
+    # gate, the verdict program or a caller (ctest -L oracle-mutants).
+    add_test(NAME oracle_mutants
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/oracle_mutants.py -j 4)
+    set_tests_properties(oracle_mutants PROPERTIES LABELS "slow;oracle-mutants" TIMEOUT 5400)
+
+    # The soak row's reader of stored capture logs: the lead passes under any
+    # capture tag, the line the capture script prints today, and every log of
+    # a session on this machine.
+    add_test(NAME soak_row_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_soak_row.py)
+    set_tests_properties(soak_row_selftest PROPERTIES LABELS "oracle")
+
     # Bug-report bundle reader: info, extract, refusals of malformed
     # bundles, diff-hashes and the replay route on synthetic bundles.
     add_test(NAME bugreport_reader_selftest
@@ -1197,6 +1301,15 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME env_write_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_env_write_guard.py)
     set_tests_properties(env_write_guard_selftest PROPERTIES LABELS "fence")
+    # The scene filter fence's own tests: a plain stage with any part of the
+    # texel filter, a twin without it and a set without twins refuse.
+    add_test(NAME scene_filter_guard_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_scene_filter_guard.py)
+    set_tests_properties(scene_filter_guard_selftest PROPERTIES LABELS "fence")
+    # The texel bound's reference on synthetic faces, the design and its faults.
+    add_test(NAME scene_bound_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/texfilter/scene_bound.py --selftest)
+    set_tests_properties(scene_bound_selftest PROPERTIES LABELS "fence")
     # The realloc fence's own tests: planted bad forms refuse, the accepted
     # forms pass, a root with no call is VACUOUS.
     add_test(NAME realloc_guard_selftest
@@ -1240,6 +1353,14 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME wslenv_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_wslenv_guard.py)
     set_tests_properties(wslenv_guard_selftest PROPERTIES LABELS "fence")
+    # The capture helper: a run that exits nonzero, writes no picture or lacks
+    # the renderer's bound-words line is refused by pg_capture and by the
+    # material fog, solid, odd-tile and texel-bound harnesses, over a used --out
+    # directory too. A stand-in program; no game runs.
+    add_test(NAME capture_selftest
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_capture_selftest.sh)
+    set_tests_properties(capture_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64
+                         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     # The timing window and the benchmark preflight: one winner between two
     # contenders, stale-lock recovery after SIGKILL, a hand-written marker
     # holding the window, the shell gate, and every unreadable precondition
@@ -1261,6 +1382,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME build_lock_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/tests/test_build_lock.py)
     set_tests_properties(build_lock_selftest PROPERTIES LABELS "fence")
+    # A Windows launch WSL refuses (scripts/lib/wslenv.sh win_launch): the logs
+    # that read as one, the bounded tries, and check_record_minimize.sh end to
+    # end over shell stand-ins, whose NOT STARTED is neither FAIL nor PASS.
+    add_test(NAME win_launch_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/tests/test_win_launch.py)
+    set_tests_properties(win_launch_selftest PROPERTIES LABELS "fence")
     # The regen guard: regen-recomp.sh and regen-manifest.sh refuse in a
     # worktree whose outputs link the main checkout, and on the main checkout
     # while a linking worktree builds or runs a fleet run (--busy-ok
@@ -1280,6 +1407,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME sandbox_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_sandbox_guard.py)
     set_tests_properties(sandbox_guard_selftest PROPERTIES LABELS "fence")
+    # The harnesses' durations under a wall clock that steps back: a leg's
+    # recorded seconds, the elapsed-time helper and a crashed leg's core file.
+    # Stand-in clock and files; no game runs.
+    add_test(NAME mono_clock_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/tests/test_mono_clock.py)
     # The knob read-path fence: no registered OPENPETE_* variable is read
     # both by getenv (or a wrapper of it) and by openpete_config_env (or a
     # wrapper of it), so a config file [env] value has one source of truth.
@@ -1941,18 +2073,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
-    # Vulkan validation errors, two legs per game: the boot-to-level path, and
+    # Vulkan validation errors, three legs per game: the boot-to-level path,
     # the same with the retained terrain cache forced on, whose pipelines the
-    # software rasteriser otherwise never creates. One headless run each under
+    # software rasteriser otherwise never creates, and that with the texture
+    # filter on, whose programs are others. One headless run each under
     # --renderer vk with VK_LAYER_KHRONOS_validation loaded, from
     # boot through --skip-to-level to a native screenshot, asserting zero
     # error-severity messages. API misuse the driver tolerates changes no
     # pixel and no gameplay byte, so neither the presentation golden nor the
     # oracle can see it. Skips when the binary or the disc is missing, and the
-    # cache leg also when the layer predates pipeline libraries
+    # cache and filter legs also when the layer predates pipeline libraries
     # (scripts/setup_vk_validation.sh installs one that does not); fails as
-    # vacuous when the layer did not load, the render path drew nothing or the
-    # cache baked nothing.
+    # vacuous when the layer did not load, the render path drew nothing, the
+    # cache baked nothing or no filtered pipeline was created.
     foreach(_vkval_game spyro-1 spyro-2 spyro-3)
         add_test(NAME vk_validation_${_vkval_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
@@ -1960,7 +2093,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         add_test(NAME vk_validation_cache_${_vkval_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
                          --game ${_vkval_game} --leg=cache --build-dir=${CMAKE_BINARY_DIR})
+        add_test(NAME vk_validation_filter_${_vkval_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
+                         --game ${_vkval_game} --leg=filter --build-dir=${CMAKE_BINARY_DIR})
         set_tests_properties(vk_validation_${_vkval_game} vk_validation_cache_${_vkval_game}
+                             vk_validation_filter_${_vkval_game}
             PROPERTIES
             LABELS "presentation;validation"
             TIMEOUT 900
@@ -1980,6 +2117,16 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_heavy_fog_scan.sh
                          --game ${_hfs_game} --build-dir=${CMAKE_BINARY_DIR})
         set_tests_properties(heavy_fog_scan_${_hfs_game} PROPERTIES
+            LABELS "presentation;terrain"
+            TIMEOUT 900
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        # The attract loop across the load that ends a demo: the readers of
+        # the animation registry and of the last walk's sector table.
+        add_test(NAME heavy_fog_scan_attract_${_hfs_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_heavy_fog_scan.sh
+                         --game ${_hfs_game} --leg attract --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(heavy_fog_scan_attract_${_hfs_game} PROPERTIES
             LABELS "presentation;terrain"
             TIMEOUT 900
             SKIP_RETURN_CODE 64
@@ -2115,11 +2262,10 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
-    # Spyro 2 has no shadow row: its two candidate movies carry only shadows
-    # whose moby is static in the world or none at all over the window, and a
-    # blob that cannot move measures nothing. The harness SKIPs there for want
-    # of the manifest until a movie with a moving shadowed moby is recorded.
-    foreach(_subtick_game spyro-1 spyro-3)
+    # Spyro 2's row judges the shadow's size alone: no corpus movie there has a
+    # moving shadowed moby, and a blob that cannot move says nothing about the
+    # position.
+    foreach(_subtick_game spyro-1 spyro-2 spyro-3)
         add_test(NAME shadow_subtick_${_subtick_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_subtick.sh
                          --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR})
@@ -2229,6 +2375,56 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         LABELS "unit;tooling"
         TIMEOUT 60
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # The same claims taken by every other scripted launch
+    # (scripts/lib/mem_claim.sh), with stand-in games: two launches that do
+    # not fit together run one after the other, a nested one and a group do
+    # not wait for themselves, a killed harness leaves the claim to its game,
+    # and nothing is held while a timing window is open.
+    add_test(NAME mem_claim
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mem_claim.sh)
+    set_tests_properties(mem_claim PROPERTIES
+        LABELS "unit;tooling"
+        TIMEOUT 180
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # The golden fleet's self-test (scripts/golden-fleet.py and the row stream
+    # of scripts/corpus-resume.sh) on synthetic tiles, with a fake supervisor
+    # and simulated hosts: no binary, no disc, no remote host. TIMEOUT is about
+    # four times the longest wall time measured, 374 s on a busy machine. Skips (64) without
+    # PIL.
+    add_test(NAME fleet_stream
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_fleet_stream.sh)
+    set_tests_properties(fleet_stream PROPERTIES
+        LABELS "slow;unit;tooling"
+        TIMEOUT 1500
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "CORPUS_JOBS=1"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # Vibration arrives at the motors: SDL's virtual pad records what the game
+    # commands over a movie, with the actuator hook and without it.
+    add_test(NAME rumble
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_rumble.sh)
+    set_tests_properties(rumble PROPERTIES
+        LABELS "slow;input"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 600
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # Every overlay function the game reaches by a computed jump is a dispatch
+    # entry of the resident overlay, over a sweep of every level.
+    foreach(_g spyro-1 spyro-2 spyro-3)
+        add_test(NAME overlay_callbacks_${_g}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_overlay_callbacks.sh ${_g})
+        set_tests_properties(overlay_callbacks_${_g} PROPERTIES
+            LABELS "slow;recomp"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 3600
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
 
     # Freeze-backdrop source frame, windowed. Per row of
     # games/<slug>/corpus/freeze-backdrop-corpus.manifest, one windowed replay
@@ -2546,6 +2742,24 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # A press ends the attract demo, one row per game: Start held inside the
+    # first demo sets the word the game's own press check sets within the tick
+    # that reads it, and the title state returns before the demo's recording
+    # ends; the 1-VBL taps are reported, not judged. Spyro 1, which stores no
+    # rest pad over its buffer, is the control. VACUOUS (exit 2) when the demo
+    # was not live at the press.
+    foreach(_g spyro-1 spyro-2 spyro-3)
+        add_test(NAME demo_press_${_g}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_demo_press.sh
+                         --game ${_g} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(demo_press_${_g} PROPERTIES
+            LABELS "slow;input"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # Performance benchmark pipeline smoke - replays a few bk2 movies through
     # the profiler (--profile-out) and asserts the trace/summary/rollup pipeline
     # runs and parses. NOT a perf-threshold gate (CI hardware varies); the
@@ -2801,6 +3015,35 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
 
+    # The same demo on the golden of the reference this checkout builds, as a
+    # clock row held to load windows, and its negative control: a golden with
+    # one flipped bit. The first run captures the golden (about 20 minutes).
+    add_test(NAME psx_oracle_match_spyro-1_ares
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
+                     --game spyro-1 --recipe games/spyro-1/reference-ares/oracle.conf)
+    add_test(NAME psx_oracle_load_windows
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_load_windows.py)
+    set_tests_properties(psx_oracle_match_spyro-1_ares psx_oracle_load_windows PROPERTIES
+        LABELS "slow;oracle"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 5400
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
+    set_tests_properties(psx_oracle_load_windows PROPERTIES DEPENDS psx_oracle_match_spyro-1_ares)
+
+    # Every callback run for an interrupt starts on the stack the game's library
+    # sets up, read from its executable; no golden is needed.
+    add_test(NAME interrupt_stack
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_interrupt_stack.py)
+    set_tests_properties(interrupt_stack PROPERTIES
+        LABELS "slow;oracle"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 900
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
+
     # One row per game with a recipe; the Spyro 1 row keeps its name above.
     foreach(_g spyro-2 spyro-3)
         openpete_game_bin(${_g} _gbin _gargs)
@@ -2813,7 +3056,33 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
             ENVIRONMENT "OPENPETE_BIN=${_gbin}")
+
+        # The demo on the golden of the reference this checkout builds, level
+        # memory included. The first run captures the golden (about 30 minutes).
+        add_test(NAME psx_oracle_match_${_g}_ares
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
+                         --game ${_g} --recipe games/${_g}/reference-ares/oracle.conf)
+        set_tests_properties(psx_oracle_match_${_g}_ares PROPERTIES
+            LABELS "slow;oracle"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 5400
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            ENVIRONMENT "OPENPETE_BIN=${_gbin}")
     endforeach()
+
+    # The same rows go red on a spoiled hash and on a changed byte of each piece
+    # of the memory they compare: short runs, about four minutes.
+    add_test(NAME psx_oracle_level_memory
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_level_memory.py)
+    set_tests_properties(psx_oracle_level_memory PROPERTIES
+        LABELS "slow;oracle"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 5400
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        DEPENDS "psx_oracle_match_spyro-2_ares;psx_oracle_match_spyro-3_ares")
 
     # The runahead rows, Spyro 2 and 3: the full golden under --runahead 3.
     # The reference's schedule refuses every in-memory state load, so no
@@ -2870,15 +3139,17 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # (check_psx_oracle.sh). Negative controls: OPENPETE_SUBTICK_FAULT_STORE=1
     # and OPENPETE_PRESENT_FAULT_STORE=1 each fail every windowed row.
     set(_windowed_guards "OPENPETE_ORACLE_WINDOWED=1;OPENPETE_SUBTICK_RAM_GUARD=1;OPENPETE_PRESENT_RAM_ASSERT=1")
+    # The windowed rows are short runs by design: scripts/lib/oracle_call.sh
+    # passes only on the gate's exit code for one.
     add_test(NAME psx_oracle_windowed
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh)
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/oracle_call.sh 6000)
     set_tests_properties(psx_oracle_windowed PROPERTIES
         LABELS "slow;oracle"
         RESOURCE_LOCK openpete_game
         TIMEOUT 1800
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin};${_windowed_guards};OPENPETE_FRAME_LIMIT=6000")
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin};${_windowed_guards}")
 
     # The Spyro 3 windowed row. Same contract as the row above on the Spyro 3
     # golden: --render-fps 60 is above the 29.913 Hz tick rate, so every
@@ -2888,7 +3159,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # 2903-3475 in the golden's load schedule), so the sub-tick leg is
     # verified across a load transient and not only in steady gameplay.
     add_test(NAME psx_oracle_windowed_spyro-3
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/oracle_call.sh 4000
                      --game spyro-3 -- --render-fps 60)
     set_tests_properties(psx_oracle_windowed_spyro-3 PROPERTIES
         LABELS "slow;oracle"
@@ -2896,13 +3167,13 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         TIMEOUT 1800
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        ENVIRONMENT "OPENPETE_BIN=${_spyro3_bin};${_windowed_guards};OPENPETE_FRAME_LIMIT=4000")
+        ENVIRONMENT "OPENPETE_BIN=${_spyro3_bin};${_windowed_guards}")
 
     # The Spyro 2 windowed row, on the contract of the Spyro 3 row. The frame
     # limit reaches VBL 5000, past the demo's first level load (the bulk
     # reads at VBLs 3678-4219 in the golden's load schedule).
     add_test(NAME psx_oracle_windowed_spyro-2
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lib/oracle_call.sh 5000
                      --game spyro-2 -- --render-fps 60)
     set_tests_properties(psx_oracle_windowed_spyro-2 PROPERTIES
         LABELS "slow;oracle"
@@ -2910,7 +3181,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         TIMEOUT 1800
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        ENVIRONMENT "OPENPETE_BIN=${_spyro2_bin};${_windowed_guards};OPENPETE_FRAME_LIMIT=5000")
+        ENVIRONMENT "OPENPETE_BIN=${_spyro2_bin};${_windowed_guards}")
 
     # The sub-tick RAM-write row: the windowed oracle over the full Spyro 1
     # golden on a private Xvfb display, --render-fps 60, with
@@ -3431,6 +3702,23 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         # self-limited at --max-runtime-seconds 840.
         TIMEOUT 7200
         SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # The environment variables that take the terrain back to the CPU walk
+    # or keep the walk on one thread (terrain.c k_tn_knobs): one set to its
+    # default leaves the retained cache on, the walk on every thread and the
+    # picture as it is, and the script's list is the code's; with a texture
+    # filter chosen the log names the variable that does not. Five headless
+    # runs. Skips (exit 64) without a binary, a disc or PIL.
+    add_test(NAME tercache_env_gate_spyro-1
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_tercache_env_gate.sh
+                     --game spyro-1)
+    set_tests_properties(tercache_env_gate_spyro-1 PROPERTIES
+        LABELS "slow;presentation;terrain"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 3000
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
     # Retained terrain cache state against a fresh bake of the current guest

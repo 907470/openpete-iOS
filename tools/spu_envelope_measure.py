@@ -23,8 +23,8 @@ interval holds no grid point or more than one is refused.
 
 usage (from the repo root):
   tools/spu_envelope_measure.py WORKDIR [--out PATH]
-Needs the reference test binary (scripts/setup_reference.sh;
-OPENPETE_REFERENCE_DIR names another checkout's) and mipsel-linux-gnu-gcc.
+Needs the reference test binary, which no script here builds
+(OPENPETE_REFERENCE_DIR names the checkout that has it), and mipsel-linux-gnu-gcc.
 About two minutes.
 """
 

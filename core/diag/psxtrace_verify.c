@@ -84,9 +84,7 @@ static struct {
     int             open_ok;   /* that record was compared (not in a load window) */
     uint64_t        compared, mismatches, ops_hashed, ref_ops, skipped;
     uint64_t        mism_ops, mism_hash, mism_written;
-    uint64_t        events, carries;  /* mismatches counted once per event; carries folded */
-    int64_t         prev_ops_rec;     /* last compared record whose op counts differed */
-    int64_t         new_event_rec;    /* first event not on the row's ratchet list */
+    int64_t         new_event_rec;    /* first differing record not on the golden's list */
     int64_t         first_mismatch;
     gte_hash_row_t  first_ref, first_op;
     FILE*           out;       /* OPENPETE_GTE_HASH_OUT: openpete's own rows */
@@ -95,7 +93,7 @@ static struct {
     int             poke;      /* OPENPETE_GTE_HASH_POKE=REC:REG:XOR */
     uint32_t        poke_rec, poke_reg, poke_xor;
     int             poke_pending;
-} s_gh = { .open_rec = GTE_HASH_NO_REC, .prev_ops_rec = -1, .new_event_rec = -1, .first_mismatch = -1 };
+} s_gh = { .open_rec = GTE_HASH_NO_REC, .new_event_rec = -1, .first_mismatch = -1 };
 
 /** @brief Sign-extend the low 16 bits of a register word to 32 bits. */
 static uint32_t gte_sx16(uint32_t w) { return (uint32_t)(int32_t)(int16_t)(uint16_t)w; }
@@ -142,6 +140,15 @@ static void gte_read_view(const uint32_t d[32], const uint32_t c[32], uint32_t v
 
 /** @brief Fold one 32-bit word into an FNV-1a-64 state (one xor, one multiply per word). */
 static uint64_t gte_fold(uint64_t h, uint32_t w) { return (h ^ w) * GTE_HASH_FNV_PRIME; }
+
+/** @brief Fold one differing record of a region into a digest: the record and openpete's hash at it.
+ * @param h The digest so far.
+ * @param rec Record index.
+ * @param op openpete's hash of the region.
+ * @return The new digest. */
+static uint64_t region_fold(uint64_t h, uint32_t rec, uint64_t op) {
+    return gte_fold(gte_fold(gte_fold(h, rec), (uint32_t)op), (uint32_t)(op >> 32));
+}
 
 void openpete_gte_hash_op(uint32_t cmd, uint32_t pc,
                           const uint32_t pre_data[32], const uint32_t pre_ctrl[32],
@@ -251,14 +258,14 @@ static void gte_hash_open(const char* path, uint32_t records) {
                s_gh.poke ? " (negative control armed)" : "");
 }
 
-/** @brief Compare openpete's closed interval with the reference's row for record rec, count the result and hold an event to the ratchet.
+/** @brief Compare openpete's closed interval with the reference's row for record rec, count the result and hold a difference to the list.
  *
- * A mismatch is one event unless openpete_ratchet_gte_carry calls it the
- * carry of the previous record's op-count mismatch: a hash-only row
- * directly after an op-count row differs only by the LZCS/LZCR words the
- * differing op count left behind, and is folded into that event. Each
- * event is logged with its record and looked up in the row's ratchet
- * list; the first one not listed is kept in s_gh.new_event_rec.
+ * A difference is a row of text with both sides' op count, hash and written
+ * mask; the first one the golden's list does not hold is kept in
+ * s_gh.new_event_rec. An interval that ran another op count leaves other
+ * LZCS/LZCR words behind, which the next interval's first ops fold, so such
+ * a row is followed by one with equal counts and another hash: a row like
+ * any other.
  * @param rec Index of the record whose interval closed. */
 static void gte_hash_compare(uint32_t rec) {
     if (rec >= s_gh.row_count || !s_gh.have[rec]) { s_gh.skipped++; return; }
@@ -271,21 +278,15 @@ static void gte_hash_compare(uint32_t rec) {
     s_gh.mism_ops += (uint64_t)d_ops;
     s_gh.mism_hash += (uint64_t)d_hash;
     s_gh.mism_written += (uint64_t)d_w;
-    const int prev_ops = s_gh.prev_ops_rec >= 0 && (uint32_t)s_gh.prev_ops_rec + 1u == rec;
-    s_gh.prev_ops_rec = d_ops ? (int64_t)rec : -1;
     if (!(d_ops || d_hash || d_w)) return;
     s_gh.mismatches++;
-    if (openpete_ratchet_gte_carry(prev_ops, d_ops, d_hash, d_w)) {
-        s_gh.carries++;
-        OPL_INFO_F("psxtrace", "gte carry: record %u (hash only after the op-count event at %u; one event)",
-                   rec, rec - 1u);
-    } else {
-        s_gh.events++;
-        const int listed = openpete_ratchet_note(OPENPETE_RATCHET_GTE, rec, NULL);
-        OPL_INFO_F("psxtrace", "gte event: record %u ops ref=%u op=%u%s%s%s", rec, ref.ops, op.ops,
-                   d_hash ? " hash" : "", d_w ? " written" : "", listed ? "" : " NOT IN RATCHET");
-        if (!listed && s_gh.new_event_rec == -1) s_gh.new_event_rec = rec;
-    }
+    char row[OPENPETE_RATCHET_ROW_MAX];
+    snprintf(row, sizeof(row), "%u %u/%016llx/%016llx %u/%016llx/%016llx", rec,
+             ref.ops, (unsigned long long)ref.hash, (unsigned long long)ref.written,
+             op.ops, (unsigned long long)op.hash, (unsigned long long)op.written);
+    const int listed = openpete_ratchet_note(OPENPETE_RATCHET_GTE, row);
+    OPL_INFO_F("psxtrace", "gte row: %s%s", row, listed ? "" : " NOT LISTED");
+    if (!listed && s_gh.new_event_rec == -1) s_gh.new_event_rec = rec;
     if (s_gh.first_mismatch < 0) {
         s_gh.first_mismatch = rec;
         s_gh.first_ref = ref;
@@ -336,10 +337,9 @@ static void gte_hash_summary(void) {
                  (unsigned long long)s_gh.first_ref.hash, (unsigned long long)s_gh.first_op.hash,
                  (unsigned long long)s_gh.first_ref.written, (unsigned long long)s_gh.first_op.written);
     OPL_INFO_F("psxtrace",
-               "gte: records=%llu mismatches=%llu events=%llu carries=%llu ops_hashed=%llu ref_ops=%llu skipped=%llu "
+               "gte: records=%llu mismatches=%llu ops_hashed=%llu ref_ops=%llu skipped=%llu "
                "mism_ops=%llu mism_hash=%llu mism_written=%llu first_mismatch=%s",
                (unsigned long long)s_gh.compared, (unsigned long long)s_gh.mismatches,
-               (unsigned long long)s_gh.events, (unsigned long long)s_gh.carries,
                (unsigned long long)s_gh.ops_hashed, (unsigned long long)s_gh.ref_ops,
                (unsigned long long)s_gh.skipped, (unsigned long long)s_gh.mism_ops,
                (unsigned long long)s_gh.mism_hash, (unsigned long long)s_gh.mism_written, first);
@@ -388,12 +388,16 @@ static int psxtrace_schedule_missing(const char* path, int has_vbl_stamps) {
  * rows and the openpete_sched_open() inputs); under it openpete's VBLs are
  * the reference's, so the per-record delta compare is exact unless
  * OPENPETE_PSXTRACE_VBL_POLICY=log. A VBL-stamped golden whose `.vsync`,
- * `.loads` or `.srand` did not load is refused (psxtrace_schedule_missing).
+ * `.loads` or `.srand` did not load is refused (psxtrace_schedule_missing),
+ * as is one whose event table contradicts openpete's (openpete_psxtrace_take_events)
+ * or whose `.mem` lacks a record (openpete_memory_rows_open).
  * @param t Trace being opened, with its header read.
  * @param path Path of the golden trace.
  * @return 0 when the trace may be verified, -1 when it is refused. */
 static int psxtrace_open_schedule(openpete_psxtrace_t* t, const char* path) {
     (void)openpete_cdrom_mmio_open(path);
+    if (openpete_psxtrace_take_events(path, openpete_psx_get_ram()) < 0) return -1;
+    if (openpete_memory_rows_open(&t->memory, path, t->frame_count) < 0) return -1;
     if (openpete_sched_open(path) && t->has_vbl_stamps) {
         const char* vp = op_envrow_get("OPENPETE_PSXTRACE_VBL_POLICY");
         if (!(vp && strcmp(vp, "log") == 0)) t->vbl_policy_exact = 1;
@@ -435,8 +439,64 @@ static void read_ahead_stamps(openpete_psxtrace_t* t, long save) {
     if (t->anchor_ticks) openpete_sched_set_anchor_ticks(t->anchor_ticks, n);
 }
 
+/** @brief Read OPENPETE_PSXTRACE_LOAD_WINDOWS and, when it is 1, the golden's load windows.
+ *
+ * @param t The trace being opened.
+ * @param path Path of the golden trace.
+ * @return 0 when the rule is off or its windows loaded, -1 when `<path>.loads` gives none. */
+static int load_windows_configure(openpete_psxtrace_t* t, const char* path) {
+    const char* e = op_envrow_get("OPENPETE_PSXTRACE_LOAD_WINDOWS");
+    if (!e || strcmp(e, "1") != 0) return 0;
+    const int reads = openpete_load_windows_open(&t->load_windows, path);
+    if (reads < 0) {
+        OPL_ERROR_F("psxtrace", "load windows: %s.loads holds no reads in issue order", path);
+        return -1;
+    }
+    t->load_windows_on = 1;
+    OPL_INFO_F("psxtrace", "load windows: %d reads; a divergence outside their windows fails", reads);
+    return 0;
+}
+
+/** @brief Read the two knobs that act on one record: OPENPETE_PSXTRACE_POKE=ADDR:BYTE:FRAME and OPENPETE_PSXTRACE_RAM_DUMP=FRAME:PATH.
+ * @param t The trace, its record_poke and record_dump written. */
+static void record_knobs_read(openpete_psxtrace_t* t) {
+    openpete_record_poke_t* p = &t->record_poke;
+    const char*             e = op_envrow_get("OPENPETE_PSXTRACE_POKE");
+    p->on = e && sscanf(e, "%i:%i:%u", &p->addr, &p->value, &p->record) == 3;
+    openpete_record_dump_t* d = &t->record_dump;
+    e     = op_envrow_get("OPENPETE_PSXTRACE_RAM_DUMP");
+    d->on = e && sscanf(e, "%u:%511s", &d->record, d->path) == 2;
+}
+
+/** @brief Write the poke's byte into guest RAM at its record, before the hashes are taken.
+ *
+ * The harness's negative control: a verify run under it must report a
+ * non-transient divergence at that record in the region or the `.mem` piece
+ * holding the address; a PASS means the gate is not looking at that byte.
+ * @param p The poke.
+ * @param record Record index. */
+static void record_poke(const openpete_record_poke_t* p, uint32_t record) {
+    if (!p->on || record != p->record) return;
+    uint8_t* byte = openpete_psx_get_ram() + ((uint32_t)p->addr & (OPENPETE_PSX_RAM_SIZE - 1u));
+    OPL_INFO_F("psxtrace", "poke: frame=%u 0x%08X: 0x%02X -> 0x%02X", record, (uint32_t)p->addr, *byte, (uint8_t)p->value);
+    *byte = (uint8_t)p->value;
+}
+
+/** @brief Write openpete's RAM to the dump's file at its record, as it is hashed for that record.
+ *
+ * For a byte diff against the reference's dump at the same hit.
+ * @param d The dump.
+ * @param record Record index. */
+static void record_ram_dump(const openpete_record_dump_t* d, uint32_t record) {
+    if (!d->on || record != d->record) return;
+    FILE* fp = fopen(d->path, "wb");
+    if (fp) { fwrite(openpete_psx_get_ram(), 1, OPENPETE_PSX_RAM_SIZE, fp); fclose(fp); }
+    OPL_INFO_F("psxtrace", "ram dump: frame=%u -> %s%s", record, d->path, fp ? "" : " (open failed)");
+}
+
 int openpete_psxtrace_open(openpete_psxtrace_t* t, const char* path) {
     memset(t, 0, sizeof(*t));
+    record_knobs_read(t);
     t->path = path;
     t->first_divergent_region = -1;
     t->first_strict_divergent_region = -1;
@@ -462,6 +522,7 @@ int openpete_psxtrace_open(openpete_psxtrace_t* t, const char* path) {
             return -1;
         }
     }
+    if (load_windows_configure(t, path)) return -1;
     t->fp = fopen(path, "rb");
     if (!t->fp) {
         OPL_ERROR_F("psxtrace", "open %s failed: %s", path, strerror(errno));
@@ -636,7 +697,7 @@ int openpete_psxtrace_open(openpete_psxtrace_t* t, const char* path) {
     }
     if (t->has_vbl_stamps && !(t->flags & PSXTRACE_FLAG_HAS_RAM) && save >= 0) read_ahead_stamps(t, save);
     if (save >= 0) fseek(t->fp, save, SEEK_SET);
-    if (openpete_ratchet_load(op_envrow_get("OPENPETE_PSXTRACE_RATCHET"), op_envrow_get("OPENPETE_PSXTRACE_RATCHET_KEY")) != 0)
+    if (openpete_ratchet_load(op_envrow_get("OPENPETE_PSXTRACE_RATCHET")) != 0)
         goto fail;
     gte_hash_open(path, t->frame_count);
     OPL_INFO_F("psxtrace",
@@ -654,6 +715,24 @@ fail:
     return -1;
 }
 
+/** @brief Latch a run's first hard failure on a hash mismatch; a later one changes nothing.
+ *
+ * @param t The trace.
+ * @param frame_no Record index of the mismatch.
+ * @param region Region index, -1 for the hash over all of them.
+ * @param op openpete's hash.
+ * @param oracle The reference's hash.
+ * @param reason The failure's name in the verdict. */
+static void hard_fail_hash(openpete_psxtrace_t* t, uint32_t frame_no, int32_t region, uint64_t op, uint64_t oracle, const char* reason) {
+    if (t->hard_failed) return;
+    t->hard_failed      = 1;
+    t->hard_fail_frame  = frame_no;
+    t->hard_fail_region = region;
+    t->hard_fail_oracle = oracle;
+    t->hard_fail_op     = op;
+    t->hard_fail_reason = reason;
+}
+
 /** @brief Latch a hard failure for an event the row's ratchet list does not hold, logging what and where.
  *
  * @param t The trace.
@@ -661,7 +740,7 @@ fail:
  * @param region Region index of a gameplay burst, else -1.
  * @param reason "ratchet-gte", "ratchet-vbl" or "ratchet-burst". */
 static void ratchet_fail(openpete_psxtrace_t* t, uint32_t rec, int32_t region, const char* reason) {
-    OPL_ERROR_F("psxtrace", "%s: record %u%s%s%s is not in the row's ratchet list", reason, rec,
+    OPL_ERROR_F("psxtrace", "%s: record %u%s%s%s is not in the golden's list", reason, rec,
                 region >= 0 ? " region " : "", region >= 0 ? t->region_names[region] : "",
                 region >= 0 ? " (burst outside a load span)" : "");
     if (t->hard_failed) return;
@@ -733,15 +812,14 @@ static void psxtrace_words_row(uint32_t rec, uint32_t vbl) {
     fflush(s_fp);
 }
 
-/** @brief Compare one record's VBL delta with openpete's: histograms, the VBL event ratchet, the schedule's deficit, and the exact policy.
+/** @brief Compare one record's VBL delta with openpete's: histograms, the golden's list, the schedule's deficit, and the exact policy.
  *
  * Under the schedule a VBL the reference spent inside a tick's work is
  * charged by openpete at the next wait, so openpete reaches that record
  * one VBL behind and the next record one ahead: a deficit that opens and
  * closes within two records. A deficit that grows negative (openpete
  * ahead) or persists is a desync, a hard failure under the exact policy.
- * The record where the deficit leaves 0 is one VBL event, held to the
- * row's ratchet list.
+ * Every record whose delta differs is a row held to the golden's list.
  * @param t The trace.
  * @param frame_no The record's index.
  * @param d_trace The reference's VBLs since the previous record.
@@ -752,11 +830,11 @@ static void vbl_delta_compare(openpete_psxtrace_t* t, uint32_t frame_no, int64_t
     t->vbl_hist_trace[bt]++;
     t->vbl_hist_op[bo]++;
     int sched_ok = 0;
-    if (openpete_ratchet_vbl_event(openpete_sched_active(), t->vbl_deficit, d_trace, d_op)) {
-        t->vbl_events++;
-        const int listed = openpete_ratchet_note(OPENPETE_RATCHET_VBL, frame_no, NULL);
-        OPL_INFO_F("psxtrace", "vbl event: record %u reference %lld openpete %lld%s", frame_no,
-                   (long long)d_trace, (long long)d_op, listed ? "" : " NOT IN RATCHET");
+    if (d_trace != d_op) {
+        char row[OPENPETE_RATCHET_ROW_MAX];
+        snprintf(row, sizeof(row), "%u %lld %lld", frame_no, (long long)d_trace, (long long)d_op);
+        const int listed = openpete_ratchet_note(OPENPETE_RATCHET_VBL, row);
+        OPL_INFO_F("psxtrace", "vbl row: %s%s", row, listed ? "" : " NOT LISTED");
         if (!listed) ratchet_fail(t, frame_no, -1, "ratchet-vbl");
     }
     if (openpete_sched_active()) {
@@ -790,8 +868,9 @@ static void vbl_delta_compare(openpete_psxtrace_t* t, uint32_t frame_no, int64_t
  * A neutral (gameplay_neutral, host_precision) burst is only opened. A
  * cd_load_transient burst opening inside a load span is a load burst and
  * holds the span open until it heals; one opening outside is a gameplay
- * burst, counted per region, logged, and failed by the ratchet unless the
- * row's list holds it.
+ * burst, counted per region and logged; it fails the run here when the
+ * golden's list holds none that opens at this record, and at its end when
+ * its whole row is not listed.
  * @param t The trace.
  * @param r Region index.
  * @param frame_no The record the burst opens at.
@@ -799,6 +878,7 @@ static void vbl_delta_compare(openpete_psxtrace_t* t, uint32_t frame_no, int64_t
  * @param in_span Nonzero when the record lies inside a load span. */
 static void transient_burst_open(openpete_psxtrace_t* t, uint32_t r, uint32_t frame_no, int neutral, int in_span) {
     t->transient_open_frame[r] = (int64_t)frame_no;
+    t->transient_digest[r] = GTE_HASH_FNV_OFFSET;
     if (neutral) return;
     t->transient_is_load[r] = (uint8_t)(in_span != 0);
     if (in_span) {
@@ -807,16 +887,16 @@ static void transient_burst_open(openpete_psxtrace_t* t, uint32_t r, uint32_t fr
     }
     t->gameplay_bursts++;
     t->per_region_gameplay_bursts[r]++;
-    const int listed = openpete_ratchet_note(OPENPETE_RATCHET_BURST, frame_no, t->region_names[r]);
+    const int listed = openpete_ratchet_burst_opens(t->region_names[r], frame_no);
     OPL_INFO_F("psxtrace", "gameplay burst: region=%u (%s) opened at record %u outside a load span%s", r,
-               t->region_names[r], frame_no, listed ? "" : " NOT IN RATCHET");
+               t->region_names[r], frame_no, listed ? "" : " NOT LISTED");
     if (!listed) ratchet_fail(t, frame_no, (int32_t)r, "ratchet-burst");
 }
 
 /** @brief Close a tolerated region's burst at the record it re-converged on and count it by its class.
  *
- * A neutral row's burst is tolerated by its class (bounded only by its
- * diverge_baseline), a cd_load_transient row's by the heal window; a load
+ * A neutral row's burst is tolerated by its class, a cd_load_transient
+ * row's by the heal window; a load
  * burst is counted as an absorbed CD-load transient and releases its hold
  * on the load span, a gameplay burst is logged apart, so the CD-load count
  * measures the load tolerance alone.
@@ -836,14 +916,93 @@ static void transient_burst_heal(openpete_psxtrace_t* t, uint32_t r, uint32_t fr
         return;
     }
     if (!t->transient_is_load[r]) {
-        OPL_INFO_F("psxtrace", "gameplay burst healed: region=%u (%s) ticks %lld..%u (len=%lld)",
-                   r, t->region_names[r], (long long)start, frame_no - 1u, len);
+        char row[OPENPETE_RATCHET_ROW_MAX];
+        snprintf(row, sizeof(row), "%s %lld %u %016llx", t->region_names[r], (long long)start, frame_no - 1u,
+                 (unsigned long long)t->transient_digest[r]);
+        const int listed = openpete_ratchet_note(OPENPETE_RATCHET_BURST, row);
+        OPL_INFO_F("psxtrace", "burst row: %s%s", row, listed ? "" : " NOT LISTED");
+        if (!listed) ratchet_fail(t, frame_no - 1u, (int32_t)r, "ratchet-burst");
         return;
     }
     t->load_bursts_open--;
     t->transient_healed_bursts++;
     OPL_INFO_F("psxtrace", "CD-load transient absorbed: region=%u (%s) ticks %lld..%u (len=%lld, window=%u)",
                r, t->region_names[r], (long long)start, frame_no - 1u, len, t->heal_window);
+}
+
+/** @brief Count one region's mismatch at a record, open or age its burst, and say whether it fails the run by itself.
+ *
+ * A region that is neither transient nor neutral fails at once; a
+ * cd_load_transient burst fails when it outlives the heal window.
+ * @param t The trace.
+ * @param r Region index.
+ * @param frame_no Record index.
+ * @param op openpete's hash.
+ * @param oracle The reference's hash.
+ * @param transient Nonzero when the region may differ for a time.
+ * @param neutral Nonzero for a gameplay_neutral or host_precision region, whose bursts have no time limit.
+ * @param in_span Nonzero inside a load span.
+ * @return The failure's reason, NULL when the mismatch is tolerated so far. */
+static const char* region_mismatch(openpete_psxtrace_t* t, uint32_t r, uint32_t frame_no, uint64_t op, uint64_t oracle, int transient,
+                                   int neutral, int in_span) {
+    t->hashes_diverged++;
+    if (t->per_region_diverge_count[r]++ == 0) {
+        t->per_region_diverge_first[r] = frame_no;
+        t->per_region_digest[r] = GTE_HASH_FNV_OFFSET;
+    }
+    t->per_region_diverge_last[r] = frame_no;
+    t->per_region_digest[r] = region_fold(t->per_region_digest[r], frame_no, op);
+    if (!t->diverged) {
+        t->diverged = 1;
+        t->first_divergent_frame  = frame_no;
+        t->first_divergent_region = (int32_t)r;
+        t->first_divergent_oracle = oracle;
+        t->first_divergent_op     = op;
+    }
+    if (!neutral && !t->strict_diverged) {
+        t->strict_diverged = 1;
+        t->first_strict_divergent_frame  = frame_no;
+        t->first_strict_divergent_region = (int32_t)r;
+    }
+    if (!transient) return "non-transient";
+    const int opens = t->transient_open_frame[r] < 0;
+    if (opens) transient_burst_open(t, r, frame_no, neutral, in_span);
+    t->transient_digest[r] = region_fold(t->transient_digest[r], frame_no, op);
+    if (opens) return NULL;
+    const int64_t age = (int64_t)frame_no - t->transient_open_frame[r];
+    return !neutral && age > (int64_t)t->heal_window ? "unhealed" : NULL;
+}
+
+/** @brief Follow the golden's load windows and log each one as it closes: its records, and how many of them differed.
+ *
+ * The record after a window is compared like any other, so a region still
+ * different there has already failed the run.
+ * @param t The trace.
+ * @param frame_no Record index.
+ * @param vbl The record's VBLANK stamp in the golden.
+ * @param in_window Nonzero when the record is inside a window.
+ * @param differs Nonzero when any region differed at it. */
+static void load_window_note(openpete_psxtrace_t* t, uint32_t frame_no, uint32_t vbl, int in_window, int differs) {
+    if (in_window) {
+        if (!t->load_window_open) {
+            t->load_window_open  = 1;
+            t->load_window_first = frame_no;
+            t->load_window_diverged = 0;
+        }
+        if (!differs) return;
+        t->load_window_diverged++;
+        const uint32_t used = openpete_load_window_slack_used(&t->load_windows, vbl);
+        if (used > t->load_slack_used) {
+            t->load_slack_used = used;
+            t->load_slack_rec  = frame_no;
+        }
+        return;
+    }
+    if (!t->load_window_open) return;
+    t->load_window_open = 0;
+    t->load_windows_closed++;
+    OPL_INFO_F("psxtrace", "load window: records %u..%u, %u differed, at record %u %s", t->load_window_first, frame_no - 1u,
+               t->load_window_diverged, frame_no, differs ? "a region still differs" : "every region is equal");
 }
 
 int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
@@ -874,7 +1033,7 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
         return -1;
     }
     /* Read oracle's per-region hashes. */
-    uint64_t oracle_per[OPENPETE_PSXTRACE_MAX_REGIONS];
+    uint64_t oracle_per[OPENPETE_PSXTRACE_MAX_REGIONS] = {0};
     for (uint32_t r = 0; r < t->region_count; r++) {
         if (read_u64_le(t->fp, &oracle_per[r])) {
             OPL_ERROR_F("psxtrace",
@@ -919,34 +1078,7 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
         t->prev_trace_vbl = pad2;
         t->prev_op_vbl = op_vbl;
     }
-    /* Negative control (harness): OPENPETE_PSXTRACE_POKE=ADDR:BYTE:FRAME
-     * writes one byte into guest RAM at the anchor of that frame, before
-     * the hashes are taken. A verify run under it must report a
-     * non-transient divergence at that frame in the region holding ADDR;
-     * a PASS means the gate is not looking at that byte. */
-    {
-        static int      s_poke_parsed = 0;
-        static uint32_t s_poke_addr = 0, s_poke_frame = 0;
-        static uint8_t  s_poke_val = 0;
-        if (!s_poke_parsed) {
-            s_poke_parsed = 1;
-            const char* e = op_envrow_get("OPENPETE_PSXTRACE_POKE");
-            if (e && *e) {
-                unsigned a = 0, v = 0, f = 0;
-                if (sscanf(e, "%i:%i:%u", &a, &v, &f) == 3) {
-                    s_poke_addr = a; s_poke_val = (uint8_t)v; s_poke_frame = f;
-                    s_poke_parsed = 2;
-                }
-            }
-        }
-        if (s_poke_parsed == 2 && frame_no == s_poke_frame) {
-            uint8_t* ram = openpete_psx_get_ram();
-            uint32_t off = s_poke_addr & (OPENPETE_PSX_RAM_SIZE - 1u);
-            OPL_INFO_F("psxtrace", "poke: frame=%u 0x%08X: 0x%02X -> 0x%02X",
-                       frame_no, s_poke_addr, ram[off], s_poke_val);
-            ram[off] = s_poke_val;
-        }
-    }
+    record_poke(&t->record_poke, frame_no);
     {
         const char* why = NULL;
         if (openpete_sched_failed(&why) && !t->hard_failed) {
@@ -966,27 +1098,11 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
         gte_ratchet_check(t);
         t->prev_trace_vbl = pad2;
         t->prev_op_vbl = (uint32_t)SDL_GetAtomicInt(&openpete_vbl_device);
-        t->frames_compared++;
         t->records_consumed++;
         openpete_psx_bios_card_anchor_end();
         return 1;
     }
-    /* OPENPETE_PSXTRACE_RAM_DUMP=FRAME:PATH writes openpete's RAM as it is
-     * hashed for that record, for a byte diff against the reference's
-     * dump at the same hit. */
-    {
-        static int s_rd_parsed = 0; static unsigned s_rd_frame = 0; static char s_rd_path[512];
-        if (!s_rd_parsed) {
-            s_rd_parsed = 1;
-            const char* e = op_envrow_get("OPENPETE_PSXTRACE_RAM_DUMP");
-            if (e && *e && sscanf(e, "%u:%511s", &s_rd_frame, s_rd_path) == 2) s_rd_parsed = 2;
-        }
-        if (s_rd_parsed == 2 && frame_no == s_rd_frame) {
-            FILE* fp = fopen(s_rd_path, "wb");
-            if (fp) { fwrite(openpete_psx_get_ram(), 1, OPENPETE_PSX_RAM_SIZE, fp); fclose(fp); }
-            OPL_INFO_F("psxtrace", "ram dump: frame=%u -> %s%s", frame_no, s_rd_path, fp ? "" : " (open failed)");
-        }
-    }
+    record_ram_dump(&t->record_dump, frame_no);
     psxtrace_words_row(frame_no, (uint32_t)SDL_GetAtomicInt(&openpete_vbl_device));
     /* Compute openpete's hashes for THIS frame. */
     uint64_t op_per[OPENPETE_PSXTRACE_MAX_REGIONS];
@@ -1003,6 +1119,7 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
      * at this record, or a load burst still open) is a CD-load transient;
      * one that opens outside is a gameplay burst. */
     const int in_span = openpete_ratchet_span_open(openpete_sched_read_issued_at(frame_no), t->load_bursts_open);
+    const int in_window = !t->load_windows_on || openpete_load_window_contains(&t->load_windows, frame_no, pad2);
     int any_mism = 0;
     for (uint32_t r = 0; r < t->region_count; r++) {
         const int in_range = (r < (uint32_t)openpete_state_region_count);
@@ -1019,8 +1136,6 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
 
         if (op_per[r] != oracle_per[r]) {
             any_mism = 1;
-            t->hashes_diverged++;
-            t->per_region_diverge_count[r]++;
             if (s_dump) {
                 OPL_INFO_F("psxtrace",
                            "frame=%u region=%u (%s) op=0x%016llx oracle=0x%016llx",
@@ -1028,43 +1143,9 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
                            (unsigned long long)op_per[r],
                            (unsigned long long)oracle_per[r]);
             }
-            if (!t->diverged) {
-                t->diverged = 1;
-                t->first_divergent_frame  = frame_no;
-                t->first_divergent_region = (int32_t)r;
-                t->first_divergent_oracle = oracle_per[r];
-                t->first_divergent_op     = op_per[r];
-            }
-            if (!neutral && !t->strict_diverged) {
-                t->strict_diverged = 1;
-                t->first_strict_divergent_frame  = frame_no;
-                t->first_strict_divergent_region = (int32_t)r;
-            }
-            if (!transient) {
-                /* A non-transient region differing is a hard regression. */
-                if (!t->hard_failed) {
-                    t->hard_failed     = 1;
-                    t->hard_fail_frame = frame_no;
-                    t->hard_fail_region = (int32_t)r;
-                    t->hard_fail_oracle = oracle_per[r];
-                    t->hard_fail_op     = op_per[r];
-                    t->hard_fail_reason = "non-transient";
-                }
-            } else if (t->transient_open_frame[r] < 0) {
-                transient_burst_open(t, r, frame_no, neutral, in_span);
-            } else if (!neutral && (int64_t)frame_no - t->transient_open_frame[r]
-                       > (int64_t)t->heal_window) {
-                /* Burst outlived the tolerance window: treat as a real
-                 * (non-healing) divergence. */
-                if (!t->hard_failed) {
-                    t->hard_failed     = 1;
-                    t->hard_fail_frame = frame_no;
-                    t->hard_fail_region = (int32_t)r;
-                    t->hard_fail_oracle = oracle_per[r];
-                    t->hard_fail_op     = op_per[r];
-                    t->hard_fail_reason = "unhealed";
-                }
-            }
+            const char* why = region_mismatch(t, r, frame_no, op_per[r], oracle_per[r], transient, neutral, in_span);
+            if (!why && !in_window) why = "outside-load-window";
+            if (why) hard_fail_hash(t, frame_no, (int32_t)r, op_per[r], oracle_per[r], why);
         } else if (transient && t->transient_open_frame[r] >= 0) {
             transient_burst_heal(t, r, frame_no, neutral);
         }
@@ -1080,15 +1161,10 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t) {
             t->first_divergent_oracle = total_oracle;
             t->first_divergent_op     = total_op;
         }
-        if (!t->hard_failed) {
-            t->hard_failed     = 1;
-            t->hard_fail_frame = frame_no;
-            t->hard_fail_region = -1;
-            t->hard_fail_oracle = total_oracle;
-            t->hard_fail_op     = total_op;
-            t->hard_fail_reason = "total-only";
-        }
+        hard_fail_hash(t, frame_no, -1, total_op, total_oracle, "total-only");
     }
+    if (!openpete_memory_rows_compare(&t->memory, frame_no, openpete_psx_get_ram())) hard_fail_hash(t, frame_no, -1, 0u, 0u, "memory");
+    if (t->load_windows_on) load_window_note(t, frame_no, pad2, in_window, any_mism);
     gte_hash_on_record(t->records_consumed, 1, (uint32_t)SDL_GetAtomicInt(&openpete_vbl_device));
     gte_ratchet_check(t);
     t->frames_compared++;
@@ -1114,18 +1190,14 @@ static void gameplay_burst_breakdown(const openpete_psxtrace_t* t, char* out, si
     if (n && n + 1 < cap) snprintf(out + n, cap - n, "]");
 }
 
-/** @brief Log the ratchet summary and stale entries, and fail a complete run with stale entries under OPENPETE_PSXTRACE_RATCHET_STRICT=1.
+/** @brief Log the list's summary and stale rows, and fail a complete run that did not produce every listed row.
  *
- * A stale entry is a listed event the run did not produce: the row
- * improved and the list is due a tighten. It fails only in the strict mode.
  * @param t The trace.
  * @param eof_reached Nonzero when every record was consumed. */
 static void ratchet_finalize(openpete_psxtrace_t* t, int eof_reached) {
     const uint32_t stale = openpete_ratchet_report(eof_reached);
-    const char* e = op_envrow_get("OPENPETE_PSXTRACE_RATCHET_STRICT");
-    if (stale == 0 || !(e && strcmp(e, "1") == 0)) return;
-    OPL_ERROR_F("psxtrace", "ratchet: %u stale entr%s under OPENPETE_PSXTRACE_RATCHET_STRICT=1; tighten the list",
-                stale, stale == 1 ? "y" : "ies");
+    if (stale == 0) return;
+    OPL_ERROR_F("psxtrace", "ratchet: %u listed row%s this run did not produce", stale, stale == 1 ? "" : "s");
     if (t->hard_failed) return;
     t->hard_failed      = 1;
     t->hard_fail_frame  = t->frame_count;
@@ -1139,28 +1211,10 @@ void openpete_psxtrace_finalize(openpete_psxtrace_t* t) {
      * crash, fast smoke) before the trace's end, an open burst is merely
      * unverified, not a failure - only promote when we actually hit EOF. */
     int eof_reached = (t->records_consumed >= t->frame_count);
-    /* Ratchet: a tolerated row's divergence count over the full run may
-     * not exceed the baseline its manifest row records. */
-    if (eof_reached) {
-        for (uint32_t r = 0; r < t->region_count; r++) {
-            if (r >= (uint32_t)openpete_state_region_count) break;
-            int32_t base = openpete_state_regions[r].diverge_baseline;
-            if (base < 0) continue;
-            uint64_t n = t->per_region_diverge_count[r];
-            if (n > (uint64_t)base) {
-                OPL_ERROR_F("psxtrace",
-                            "ratchet: region=%u (%s) diverged on %llu records, "
-                            "baseline %d",
-                            r, t->region_names[r], (unsigned long long)n, base);
-                if (!t->hard_failed) {
-                    t->hard_failed      = 1;
-                    t->hard_fail_frame  = t->frame_count;
-                    t->hard_fail_region = (int32_t)r;
-                    t->hard_fail_reason = "ratchet";
-                }
-            }
-        }
-    }
+    if (t->load_windows_on)
+        OPL_INFO_F("psxtrace", "load windows: %u closed%s; regions differed up to %u of %u VBLs past a read's end (record %u)",
+                   t->load_windows_closed, t->load_window_open ? ", one open at the end" : "", t->load_slack_used, OPENPETE_LOAD_SLACK_VBL,
+                   t->load_slack_rec);
     for (uint32_t r = 0; r < t->region_count; r++) {
         if (t->transient_open_frame[r] < 0) continue;
         const int neutral = (r < (uint32_t)openpete_state_region_count)
@@ -1219,9 +1273,9 @@ void openpete_psxtrace_finalize(openpete_psxtrace_t* t) {
     char gp[512];
     gameplay_burst_breakdown(t, gp, sizeof(gp));
     OPL_INFO_F("psxtrace",
-               "verdict: %s (hard_failed=%d, CD-load transients absorbed=%llu, "
+               "verifier end: %s (hard_failed=%d, CD-load transients absorbed=%llu, "
                "gameplay bursts=%llu%s, heal_window=%u ticks, neutral bursts=%llu)",
-               t->hard_failed ? "FAIL" : "PASS", t->hard_failed,
+               t->hard_failed ? "failed" : "clean", t->hard_failed,
                (unsigned long long)t->transient_healed_bursts,
                (unsigned long long)t->gameplay_bursts, gp,
                t->heal_window,
@@ -1236,9 +1290,11 @@ void openpete_psxtrace_close(openpete_psxtrace_t* t) {
     t->stamps = NULL;
     free(t->anchor_ticks);
     t->anchor_ticks = NULL;
+    openpete_load_windows_close(&t->load_windows);
+    openpete_memory_rows_close(&t->memory);
 }
 
-/** @brief Log the per-region divergence frequency: how many compared records each region diverged on.
+/** @brief Log each region that differed as a row: how many records, the first and the last, and a digest over them.
  *
  * A region that diverges on every record is a persistent state difference;
  * one that flickers is aliasing or an intermittent leak.
@@ -1248,9 +1304,8 @@ static void report_region_divergence(const openpete_psxtrace_t* t) {
     for (uint32_t r = 0; r < t->region_count; r++) {
         const uint64_t n = t->per_region_diverge_count[r];
         if (n > 0)
-            OPL_INFO_F("psxtrace", "  region[%u] %s: %llu/%llu frames diverged",
-                       r, t->region_names[r], (unsigned long long)n,
-                       (unsigned long long)t->frames_compared);
+            OPL_INFO_F("psxtrace", "region row: %s %llu %u %u %016llx", t->region_names[r], (unsigned long long)n,
+                       t->per_region_diverge_first[r], t->per_region_diverge_last[r], (unsigned long long)t->per_region_digest[r]);
     }
 }
 
@@ -1307,16 +1362,20 @@ static void report_vbl_deltas(const openpete_psxtrace_t* t) {
 
 void openpete_psxtrace_exit_report(openpete_psxtrace_t* t) {
     OPL_INFO_F("psxtrace",
-               "summary: records=%u frames_compared=%llu "
+               "summary: records=%u frames_compared=%llu not_compared=%u skipped=%u "
                "hash_mismatches=%llu first_div_frame=%u "
                "first_non_neutral_div=%s frame=%u",
                t->records_consumed,
                (unsigned long long)t->frames_compared,
+               t->records_uncompared, t->records_skipped,
                (unsigned long long)t->hashes_diverged,
                t->diverged ? t->first_divergent_frame : 0u,
                t->strict_diverged ? t->region_names[t->first_strict_divergent_region] : "none",
                t->strict_diverged ? t->first_strict_divergent_frame : 0u);
     report_region_divergence(t);
+    if (t->memory.hash)
+        OPL_INFO_F("psxtrace", "schedule: memory: %u records compared, %u differ (first %u, last %u)", t->memory.compared, t->memory.differed,
+                   t->memory.first, t->memory.last);
     report_zero_change_regions(t);
     report_vbl_deltas(t);
     openpete_psxtrace_finalize(t);

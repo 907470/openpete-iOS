@@ -81,7 +81,7 @@ def run_once(label, unlock_spec, out_dir):
     if unlock_spec:
         cmd.extend(["--unlock-frames", unlock_spec])
     print(f"[run] {label}: unlock={unlock_spec or '(none)'}")
-    with open(log, "wb") as lf:
+    with open(log, "wb") as lf, hostenv.mem_claim(cmd):
         proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=240)
     if proc.returncode != 0:
         print(f"[run] {label}: FAILED rc={proc.returncode} (see {log})")

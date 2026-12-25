@@ -17,10 +17,13 @@
  * A synchronous read's charge stops before the first in-work VBLANK after
  * its completion that the reference took outside the read's spin
  * (sync-spin), and a `.vblpos` row the position already covers does not
- * hold back a later row's gate (vblpos-covered).
+ * hold back a later row's gate (vblpos-covered). Of the rows delivered late,
+ * those whose target the reference entered before its next wait, or in an
+ * earlier record than the anchor's, are counted (vblpos-missed).
  * The schedule keeps its state in file statics, so each case runs in its
  * own process (argv[1]: past-end, inside, bounds, bounds-ok, sync-sample,
- * sync-sample-boot, vblpos-anchor, sync-spin or vblpos-covered).
+ * sync-sample-boot, vblpos-anchor, sync-spin, vblpos-covered or
+ * vblpos-missed).
  */
 #include "openpete_psxtrace.h"
 
@@ -71,7 +74,7 @@ static int write_file(const char* path, const char* ext, const char* text) {
 
 /** @brief Remove the sidecars and the captured log of a case. */
 static void cleanup(const char* path) {
-    const char* exts[] = { ".loads", ".vsync", ".padcmd", ".sio0", ".card", ".vblpos", ".spuq", ".log" };
+    const char* exts[] = { ".loads", ".vsync", ".cdsync", ".padcmd", ".sio0", ".card", ".vblpos", ".spuq", ".log" };
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
         char p[512];
         snprintf(p, sizeof(p), "%s%s", path, exts[i]);
@@ -331,6 +334,37 @@ static int run_sync_spin(void) {
     return g_fail;
 }
 
+/** @brief Run the cdsync-own case and return its exit status.
+ *
+ * Six polls take the reference's answers from three rows. openpete's own
+ * answer differs at the second and third poll of the first row and at the
+ * one of the last. The summary's count and digest are checked by the test's
+ * PASS_REGULAR_EXPRESSION; the digest is FNV-1a's over the polls' places and
+ * values, folded into one over the rows'.
+ * @param other Nonzero to give one differing poll another own answer, which moves the digest and not the count.
+ * @return 0 when every check passed, else 1. */
+static int run_cdsync_own(int other) {
+    const char* trace = "psxtrace_schedule_test.cdsync-own";
+    static const uint32_t stamps[2] = { 10, 20 };
+    cleanup(trace);
+    check(write_file(trace, ".vsync", "psxtrace-vsync v3\n0 1 -1 17 17 1600 1605 6 1 8001E89C\n"), "write .vsync");
+    check(write_file(trace, ".loads", "psxtrace-loads v1\n"), "write .loads");
+    check(write_file(trace, ".cdsync", "psxtrace-cdsync v2\n0 1 11 1 2 3 80001000 100\n1 1 11 1 0 2 80002000 200\n2 1 12 1 2 1 80001000 300\n"), "write .cdsync");
+    check(openpete_sched_open(trace) == 1, "schedule opens the sidecars");
+    openpete_sched_set_stamps(stamps, 2);
+    openpete_psxtrace_anchor_hits = 1;   /* record 1 */
+    const struct { uint32_t ra; int32_t own, ret; } polls[] = {
+        {0x80001000u, 2, 2}, {0x80001000u, 5, 2}, {0x80001000u, other ? 4 : 0, 2}, {0x80002000u, 0, 0}, {0x80002000u, 0, 0}, {0x80001000u, 5, 2}};
+    for (int i = 0; i < 6; i++) {
+        int32_t ret = -1; uint32_t vbl = 0;
+        check(openpete_sched_cdsync(1, polls[i].ra, polls[i].own, &ret, &vbl) == 1 && ret == polls[i].ret, "the poll takes the reference's answer");
+    }
+    openpete_sched_summary();
+    cleanup(trace);
+    printf("cdsync-own: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
 /** @brief Run the vblpos-covered case and return its exit status.
  *
  * Under the clock replay the read's in-work VBLANK 13 is due at the 40th
@@ -356,13 +390,55 @@ static int run_vblpos_covered(void) {
     return g_fail;
 }
 
-/** @brief Run the case argv[1] names (past-end, inside, bounds, bounds-ok, sync-sample, sync-sample-boot, vblpos-anchor, sync-spin or vblpos-covered).
+/** @brief Run the vblpos-missed case and return its exit status.
+ *
+ * The reference waits at tick 1700. It took VBLANK 14 at 1400 and entered the
+ * row's target at 1500, before that wait, and 16 at 1620 with its target at
+ * 1650; it took 15 at 1600 and entered the target at 1800. All three are
+ * delivered at the wait, and 15 alone does not count. An earlier wait at 1100
+ * and a query at 1450 are not the wait meant.
+ * VBLANK 19's target lies in record 1 and it is delivered at record 2's
+ * anchor, which counts; VBLANK 20's target is that anchor, which does not.
+ * The summary's line is checked by the test's caller.
+ * @return 0 when every check passed, else 1. */
+static int run_vblpos_missed(void) {
+    const char* trace = "psxtrace_schedule_test.vblpos-missed";
+    cleanup(trace);
+    static const uint32_t stamps[3] = { 10, 21, 30 };
+    check(write_file(trace, ".loads", "psxtrace-loads v1\n0 1 12 1200 0 4 80010000 80 1 13 1300\n"), "write .loads");
+    check(write_file(trace, ".vsync", "psxtrace-vsync v3\n0 1 0 11 12 1100 1150 6 1 8001E89C\n"
+                                     "1 1 -1 13 13 1450 1460 6 1 8001E89C\n2 1 0 16 17 1700 1750 6 1 8001E89C\n"), "write .vsync");
+    check(write_file(trace, ".vblpos", "psxtrace-vblpos 2\n"
+                                       "0 1 14 irq 0x80000000 - 0 0x80001000 1 1 1400 - - 1500\n"
+                                       "1 1 15 irq 0x80000000 - 0 0x80001000 1 2 1600 - - 1800\n"
+                                       "2 1 16 irq 0x80000000 - 0 0x80003000 1 1 1620 - - 1650\n"
+                                       "3 1 19 irq 0x80000000 - 0 0x80002000 1 1 1900 - - 1950\n"
+                                       "4 1 20 irq 0x80000000 - 0 0x80055400 2 1 2000 - - 2050\n"), "write .vblpos");
+    check(write_file(trace, ".spuq", "psxtrace-spuq 1\n0 1 10 allkeys 80000000 80000000 1000 0 0\n"), "write .spuq");
+    static char clock_env[] = "OPENPETE_PSXTRACE_CLOCK_REPLAY=1";
+    putenv(clock_env);
+    check(openpete_sched_open(trace) == 1, "schedule opens the sidecars");
+    openpete_sched_set_stamps(stamps, 3);
+    openpete_psxtrace_anchor_pc = 0x80055400u;
+    uint32_t issue = 0, done = 0, done_rec = 0;
+    int sync = 0;
+    openpete_psxtrace_anchor_hits = 1;
+    check(openpete_sched_read(4, 0x80010000u, &issue, &done, &done_rec, &sync) == 1, "the read sets the position");
+    check(openpete_sched_vblpos_late(16u) == 16, "the VBLANKs before the wait's return are delivered at it");
+    openpete_psxtrace_anchor_hits = 2;
+    check(openpete_sched_vblpos_late(0u) == 20, "the other two are delivered at the anchor");
+    openpete_sched_summary();
+    cleanup(trace);
+    printf("vblpos-missed: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+/** @brief Run the case argv[1] names (past-end, inside, bounds, bounds-ok, sync-sample, sync-sample-boot, vblpos-anchor, sync-spin, vblpos-covered or vblpos-missed).
  *
  * @param argc Argument count.
  * @param argv Arguments.
  * @return 0 on PASS, 1 on a failed check, 64 on a usage error. */
 int main(int argc, char** argv) {
-    if (argc != 2) { fprintf(stderr, "usage: psxtrace_schedule_test past-end|inside|bounds|bounds-ok|sync-sample|sync-sample-boot|vblpos-anchor|sync-spin|vblpos-covered\n"); return 64; }
+    if (argc != 2) { fprintf(stderr, "usage: psxtrace_schedule_test past-end|inside|bounds|bounds-ok|sync-sample|sync-sample-boot|vblpos-anchor|sync-spin|vblpos-covered|vblpos-missed\n"); return 64; }
     if (strcmp(argv[1], "past-end") == 0) return run_case(1);
     if (strcmp(argv[1], "inside") == 0) return run_case(0);
     if (strcmp(argv[1], "bounds") == 0) return run_bounds(1);
@@ -371,7 +447,10 @@ int main(int argc, char** argv) {
     if (strcmp(argv[1], "sync-sample-boot") == 0) return run_sync_sample(1);
     if (strcmp(argv[1], "vblpos-anchor") == 0) return run_vblpos_anchor();
     if (strcmp(argv[1], "sync-spin") == 0) return run_sync_spin();
+    if (strcmp(argv[1], "cdsync-own") == 0) return run_cdsync_own(0);
+    if (strcmp(argv[1], "cdsync-own-other") == 0) return run_cdsync_own(1);
     if (strcmp(argv[1], "vblpos-covered") == 0) return run_vblpos_covered();
+    if (strcmp(argv[1], "vblpos-missed") == 0) return run_vblpos_missed();
     fprintf(stderr, "psxtrace_schedule_test: unknown case %s\n", argv[1]);
     return 64;
 }

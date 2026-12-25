@@ -12,8 +12,21 @@
 #                  of the `-I sdk/games/spyro-1 -I sdk` build; no
 #                  game-selected line opens a root dispatcher; a one-game
 #                  SDK refuses a line naming another game with #error.
+#   object damage  an emptied and a cut-short object beside its valid stamp,
+#                  and a one-line stamp, each compile once and load; a sound
+#                  object compiles nothing; a rebuild that cannot be written
+#                  keeps a one-line stamped object loading; with no SDK to
+#                  compile against, a prebuilt loads and a damaged one is
+#                  refused by name.
+#   own headers    a mod's header, .inc and source of a subdirectory, and a
+#                  header of another mod, each edited alone, rebuild the mod
+#                  once; a touch and a second boot build nothing; a mod whose
+#                  missing or broken header is mended builds again; an object
+#                  with no dependency list is built once more. With cc and,
+#                  where installed, the packaged clang.
 #   header edit    an edit to a per-game header rebuilds a mod that
-#                  includes it at the next boot and during hot reload.
+#                  includes it at the next boot and during hot reload; so
+#                  does one to the mod's own header during hot reload.
 #   --compile-mods OPENPETE_MOD_SDK_DIR points --compile-mods at the test
 #                  SDK directory; each staged game gets its own pass.
 #   wrappers       (spyro-1) the overlay-qualified and raw wrapper aliases
@@ -126,6 +139,162 @@ else
     bad "sdk-probe did not compile and report $PG_GAME"
     printf '%s\n' "$out" | grep -E 'sdk-probe|error' | head -5
 fi
+
+# ── S1c. a damaged object beside a valid stamp ───────────────────────────
+# Each leg edits the object S1 built or its stamp and boots once. The
+# compile count is of "compiling" lines, so a boot that trusts a damaged
+# object shows as 0 compiles and no entry line.
+say "object damage: a bad object is compiled again, a good one is not"
+DMG_DIR="$WORK/sdkprobe-src/sdk-probe/.build/$PG_GAME"
+DMG_SO="$DMG_DIR/sdk-probe.so"; DMG_STAMP="$DMG_DIR/sdk-probe.hash"
+# dmg_leg <name> <want compiles> <want entered 0|1> [VAR=value...]: one boot.
+dmg_leg() {
+    local name="$1" want_c="$2" want_e="$3"; shift 3
+    out="$( PG_CAPTURE_ENV=("$@"); run_game "$WORK/sdkprobe" $((120 + KEY0)) )"
+    local rc=$? c e
+    c="$(printf '%s\n' "$out" | grep -c "sdk-probe \[$PG_GAME\]: compiling")"
+    e="$(printf '%s\n' "$out" | grep -c "sdk-probe: game=$PG_GAME")"
+    if [ "$rc" -eq 0 ] && [ "$c" -eq "$want_c" ] && [ "$e" -eq "$want_e" ]; then
+        ok "$name: $c compile(s), entry ran $e time(s)"
+    else
+        bad "$name: rc $rc, $c compile(s), entry ran $e time(s) (want 0, $want_c, $want_e)"
+        printf '%s\n' "$out" | grep -E 'sdk-probe' | head -6
+    fi
+}
+# dmg_log <name> <text>: the last leg's log holds a line with the text.
+dmg_log() {
+    if printf '%s\n' "$out" | grep -qF -- "$2"; then ok "$1: logs \"$2\""
+    else bad "$1: no log line with \"$2\""; fi
+}
+ulimit -c 0
+dmg_leg "sound object" 0 1
+dmg_size="$(stat -c %s "$DMG_SO")"
+cp "$DMG_SO" "$WORK/dmg-good.so"; cp "$DMG_STAMP" "$WORK/dmg-good.hash"
+: > "$DMG_SO"
+dmg_leg "emptied object" 1 1
+dmg_leg "boot after it" 0 1
+truncate -s $((dmg_size / 3)) "$DMG_SO"
+dmg_leg "cut object" 1 1
+dmg_leg "boot after it" 0 1
+rm -f "${DMG_SO:?}"
+dmg_leg "missing object" 1 1
+# The one-line stamp: the build key alone.
+sed -i 1q "$DMG_STAMP"
+dmg_leg "one-line stamp, sound object" 1 1
+dmg_leg "boot after it" 0 1
+sed -i 1q "$DMG_STAMP"; : > "$DMG_SO"
+dmg_leg "one-line stamp, emptied object" 1 1
+sed -i 1q "$DMG_STAMP"
+# The prepare pass compiles, and init tries once more after a failure that is
+# no verdict of the compiler, then loads the object in place.
+dmg_leg "one-line stamp, rebuild cannot be written" 2 1 OPENPETE_WRITE_FAIL=sdk-probe.so
+dmg_leg "boot after it" 1 1
+if [ -z "$(find "$DMG_DIR" -name '*.new-*' -o -name '*.tmp-*')" ]; then
+    ok "no temporary object is left in .build/$PG_GAME/"
+else
+    bad "temporaries left: $(ls "$DMG_DIR")"
+fi
+# A link of the binary in a directory with no sdk/ has nothing to compile
+# against and takes the prebuilt path on every platform.
+DMG_BOOT="$WORK/dmgbin"; mkdir -p "$DMG_BOOT"
+ln "$(realpath "$BIN")" "$DMG_BOOT/" 2>/dev/null || cp "$(realpath "$BIN")" "$DMG_BOOT/"
+[ -d "$(dirname "$BIN")/assets" ] && ln -sfn "$(realpath "$(dirname "$BIN")/assets")" "$DMG_BOOT/assets"
+for mod in "$(dirname "$BIN")"/*-recomp.so; do
+    [ -f "$mod" ] && ln -sfn "$(realpath "$mod")" "$DMG_BOOT/$(basename "$mod")"
+done
+DMG_KEEP="$PG_BIN"; PG_BIN="$DMG_BOOT/$(basename "$BIN")"
+cp "$WORK/dmg-good.so" "$DMG_SO"; rm -f "${DMG_STAMP:?}"
+dmg_leg "prebuilt, nothing to compile with, no stamp" 0 1
+printf '%064d\n' 0 > "$DMG_STAMP"
+dmg_leg "prebuilt, nothing to compile with, foreign stamp" 0 1
+truncate -s $((dmg_size / 3)) "$DMG_SO"
+dmg_leg "cut prebuilt, nothing to compile with" 0 0
+dmg_log "cut prebuilt" "sdk-probe: $WORK/sdkprobe/sdk-probe/.build/$PG_GAME/sdk-probe.so is damaged"
+: > "$DMG_SO"
+dmg_leg "empty prebuilt, nothing to compile with" 0 0
+dmg_log "empty prebuilt" "the file is empty"
+PG_BIN="$DMG_KEEP"
+cp "$WORK/dmg-good.so" "$DMG_SO"; cp "$WORK/dmg-good.hash" "$DMG_STAMP"
+
+# ── S1d. the mod's own headers ───────────────────────────────────────────
+# deps-probe logs one number out of each file it includes, so a boot shows
+# both whether the mod was compiled and which content is running.
+DEP_SRC="$WORK/deps-src"; DEP_MOD="$DEP_SRC/deps-probe"; DEP_LIB="$DEP_SRC/deps-lib"
+DEP_BUILD="$DEP_MOD/.build/$PG_GAME"
+# dep_leg <name> <want compiles> <want numbers> [VAR=value...]: one boot.
+dep_leg() {
+    local name="$1" want_c="$2" want_v="$3" c v; shift 3
+    out="$( PG_CAPTURE_ENV=("OPENPETE_MOD_CC=$DEP_CC" "$@"); run_game "$WORK/deps" $((120 + KEY0)) )"
+    c="$(printf '%s\n' "$out" | grep -c "deps-probe \[$PG_GAME\]: compiling")"
+    v="$(printf '%s\n' "$out" | sed -n 's/.*deps-probe: values \([0-9 ]*\).*/\1/p' | head -1)"
+    if [ "$c" = "$want_c" ] && [ "$v" = "$want_v" ]; then ok "$name: $c compile(s), running '$v'"
+    else
+        bad "$name: $c compile(s), running '$v' (want $want_c, '$want_v')"
+        printf '%s\n' "$out" | grep -E 'deps-probe' | head -5
+    fi
+}
+# dep_put <file> <macro> <number>: a header defining one macro.
+dep_put() { printf '#define %s %s\n' "$2" "$3" > "$1"; }
+# scripts/setup_linux_clang.sh installs it in the main checkout.
+DEP_CLANG="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.tools/clang/bin/clang"
+for DEP_CC in "$CC_MOD" "$DEP_CLANG"; do
+    if [ "$DEP_CC" = "$DEP_CLANG" ] && [ ! -x "$DEP_CC" ]; then
+        say "own headers: SKIP the packaged clang - none at $DEP_CC"; continue
+    fi
+    say "own headers: an edit to a file a mod includes rebuilds it, compiler $DEP_CC"
+    rm -rf "${DEP_SRC:?}"; mkdir -p "$DEP_MOD/src/parts" "$DEP_LIB/include" "$WORK/deps"
+    mod_toml "$DEP_MOD" deps-probe "game = \"$PG_GAME\""
+    dep_put "$DEP_MOD/src/own.h" OWN 1
+    dep_put "$DEP_MOD/src/table one.inc" TABLE 1
+    dep_put "$DEP_LIB/include/lib.h" LIB 1
+    echo 'int part(void) { return 1; }' > "$DEP_MOD/src/parts/part.c"
+    printf '#include "own.h"\nint second(void) { return OWN; }\n' > "$DEP_MOD/src/b.c"
+    cat > "$DEP_MOD/src/a.c" <<'CEOF'
+#include <openpete_mod_api.h>
+#include "own.h"
+#include "table one.inc"
+#include "parts/part.c"
+#include "../../deps-lib/include/lib.h"
+int second(void);
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    api->log(self, OP_MOD_LOG_INFO, "deps-probe: values %d %d %d %d", OWN + second(), TABLE, part(), LIB);
+    return 0;
+}
+CEOF
+    ln -sfn "$DEP_MOD" "$WORK/deps/deps-probe"; ln -sfn "$DEP_LIB" "$WORK/deps/deps-lib"
+    echo deps-probe > "$WORK/deps/enabled.txt"
+    dep_leg "first boot" 1 "2 1 1 1"
+    dep_leg "second boot" 0 "2 1 1 1"
+    find "$DEP_SRC" -name '*.h' -o -name '*.inc' -o -name '*.c' | while IFS= read -r f; do touch "$f"; done
+    dep_leg "every file touched" 0 "2 1 1 1"
+    dep_put "$DEP_MOD/src/own.h" OWN 2
+    dep_leg "src/own.h edited" 1 "4 1 1 1"
+    dep_leg "boot after it" 0 "4 1 1 1"
+    dep_put "$DEP_MOD/src/table one.inc" TABLE 3
+    dep_leg "src/table one.inc edited" 1 "4 3 1 1"
+    echo 'int part(void) { return 4; }' > "$DEP_MOD/src/parts/part.c"
+    dep_leg "src/parts/part.c edited" 1 "4 3 4 1"
+    dep_put "$DEP_LIB/include/lib.h" LIB 5
+    dep_leg "another mod's header edited" 1 "4 3 4 5"
+    dep_leg "boot after them" 0 "4 3 4 5"
+    # A header the compiler rejects is not compiled again until it changes,
+    # and one that is missing until it appears.
+    echo '#error broken' > "$DEP_MOD/src/own.h"
+    dep_leg "src/own.h broken" 1 ""
+    dep_leg "boot after it" 0 ""
+    rm -f "${DEP_MOD:?}/src/own.h"
+    dep_leg "src/own.h removed" 1 ""
+    dep_leg "boot after it" 0 ""
+    dep_put "$DEP_MOD/src/own.h" OWN 6
+    dep_leg "src/own.h back" 1 "12 3 4 5"
+    # An object with a sound stamp and no list, as an earlier engine left it.
+    rm -f "${DEP_BUILD:?}/deps-probe.deps"
+    dep_leg "no dependency list" 1 "12 3 4 5"
+    dep_leg "boot after it" 0 "12 3 4 5"
+    if [ -s "$DEP_BUILD/deps-probe.deps" ] && [ ! -e "$DEP_BUILD/deps-probe.scan" ]; then
+        ok "the list holds $(sed -n 's/^files //p' "$DEP_BUILD/deps-probe.deps") names; no scan output is left"
+    else bad "list or scan output: $(ls "$DEP_BUILD")"; fi
+done
 
 # ── S1b. root dispatchers: -I sdk alone, game-selected lines, one-game SDK ──
 # The root openpete_sdk_symbols.h, openpete_sdk_wrappers.h and
@@ -317,6 +486,30 @@ if grep -q "hot reload: sdk-probe (source change)" "$WORK/sdk-hot.log" &&
 else
     bad "no hot reload on the header edit (see $WORK/sdk-hot.log)"
     grep -E "hot reload|sdk-probe" "$WORK/sdk-hot.log" | head -5
+fi
+
+# The mod's own header, the same way: deps-probe from S1d.
+say "own header: an edit to src/own.h hot-reloads a running mod"
+dep_put "$DEP_MOD/src/own.h" OWN 7
+( PG_CAPTURE_ENV=(OPENPETE_MOD_HOT_RELOAD=1)
+  PG_CAPTURE_TIMEOUT=300
+  pg_capture "$WORK/deps-hot.log" "" -- --frame-limit $((4000 + KEY0)) \
+      --mods-dir "$WORK/deps" ) &
+hotpid=$!
+for _ in $(seq 1 1200); do
+    grep -q "loaded deps-probe" "$WORK/deps-hot.log" 2>/dev/null && break
+    sleep 0.1
+done
+sleep 1
+dep_put "$DEP_MOD/src/own.h" OWN 8
+wait "$hotpid"
+if grep -q "deps-probe: values 14 " "$WORK/deps-hot.log" &&
+   grep -q "deps-probe: values 16 " "$WORK/deps-hot.log" &&
+   [ "$(grep -c "hot reload: deps-probe (source change)" "$WORK/deps-hot.log")" -eq 1 ]; then
+    ok "one reload on the edit; the entry logged 14, then 16"
+else
+    bad "no reload, or more than one, on the header edit (see $WORK/deps-hot.log)"
+    grep -E "hot reload|deps-probe" "$WORK/deps-hot.log" | head -8
 fi
 
 # ── S4. --compile-mods against the test SDK directory ───────────────────

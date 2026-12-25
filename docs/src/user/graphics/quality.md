@@ -52,6 +52,62 @@ Under an `N` resolution the scene is already drawn on the original pixel
 grid, so pixelation (`--raster-quantize`) has no effect. Under a `WxH`
 resolution pixelation is off unless you set it.
 
+## Texture filter
+
+The original draws each texture as sharp square dots, which show up close.
+`bilinear` blends the four nearest dots at every pixel, so textures look
+smooth instead.
+
+| | |
+| --- | --- |
+| Settings menu | **TEX FILTER**: **NEAREST**, **BILINEAR** |
+| Dev overlay | **Texture filter** |
+| Flag | `--texture-filter nearest\|bilinear` <!-- id: knob:texture_filter home --> |
+| Default | `nearest` (sharp) <!-- id: knob:texture_filter --> |
+
+It covers the level, Spyro and the other characters, reflections on metal,
+flames, sparkles and other effects, and the drop shadows of characters. What a
+[mod](../customizing/mods.md) paints on them is filtered with them. Menus,
+text and flat pictures stay sharp.
+
+What it does not change:
+
+- The outlines of characters, and shapes cut out of a texture such as the rim
+  of a wing, keep their steps. [Supersampling](#supersampling) smooths
+  outlines.
+- Surfaces far away still shimmer when the camera moves.
+- A [texture pack](../customizing/texture-packs.md) image whose size is a whole
+  multiple of the original's stays sharp.
+- Full-colour textures that a mod brings along are smoothed with either
+  setting.
+- In a level added by a mod, a ground tile laid out unlike the game's own stays
+  sharp; the log names it.
+- Right after a new scene appears, part of the ground can stay sharp for a
+  moment.
+- With `--terrain-cache 0` <!-- id: knob:terrain_cache --> the ground stays sharp
+  throughout. So it does with a software renderer, and with some of the
+  `OPENPETE_TERRAIN_` variables for debugging set. The log names the reason on
+  a line that starts with `texture filter: the ground stays sharp`.
+- A mod's material that brings its own vertex shader stays sharp; the log names
+  it.
+
+It costs most on integrated graphics. On a handheld with Intel graphics each
+picture took the GPU 17% to 33% longer at 1080p in seven test views, the most
+where the ground fills the picture. At 2880 by 1800, with the extended level of
+detail, that handheld drew 65 to 100 pictures a second in place of 82 to 120 in
+the four views that slowed down. In one of them a cap at 60 pictures a second
+still held. A mod that replaces Spyro's look can cost more than that when the
+camera is close to him. If a small machine gets too slow, set such a cap
+([Frame rate](smoothness.md#frame-rate)) or lower the
+[resolution](#resolution). On an RTX 4090 at 2560 by 1440 each picture took 4%
+to 13% longer in three test views.
+
+A change applies while the game runs: the old picture keeps drawing until the
+new pipelines are ready. The first change can take about half a minute on a
+handheld; later ones are immediate. If you change it while the game is held with
+++f7++ and interpolation is off, characters follow when the game goes on. The
+native renderer only.
+
 ## Level of detail
 
 The game draws distant parts of a level with simpler geometry and switches

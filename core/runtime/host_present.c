@@ -11,9 +11,12 @@
 #include "host_pacer.h"
 #include "host_hotkeys.h"
 #include "run_internal.h"
+#include "runahead.h"
 
 #include "openpete_fb_snapshot.h"
 #include "openpete_fiber.h"
+#include "openpete_fnv1a64.h"
+#include "openpete_psx.h"
 #include "openpete_host_mouse.h"
 #include "openpete_host_trace.h"
 #include "openpete_ident_audit.h"
@@ -916,6 +919,48 @@ static void headless_reextract_report(void)
                openpete_subtick_view_spans_total());
 }
 
+/** @brief Hash guest RAM and the scratchpad while OPENPETE_BOUND_CENSUS=1 asks for the paused re-extract's row.
+ * @return The hash, 0 without the census. */
+static uint64_t paused_guest_hash(void) OP_REQUIRES(sim)
+{
+    static int s_on OP_GUARDED_BY(sim) = -1;
+    if (s_on < 0) { const char* e = op_envrow_get("OPENPETE_BOUND_CENSUS"); s_on = e && *e == '1'; }
+    if (!s_on) return 0;
+    const void* ram = openpete_psx_to_host_span(OPENPETE_PSX_KSEG0_BASE, OPENPETE_PSX_RAM_SIZE);
+    const void* scratch = openpete_psx_to_host_span(0x1F800000u, 0x400u);
+    uint64_t h = openpete_fnv1a64_init();
+    if (ram) h = openpete_fnv1a64_update(h, ram, OPENPETE_PSX_RAM_SIZE);
+    if (scratch) h = openpete_fnv1a64_update(h, scratch, 0x400u);
+    return ram && scratch ? h : 0;
+}
+
+/** @brief Re-extract the held scene of a paused run when a texture filter turned on since: the faces of the held one have no texel bounds.
+ *
+ * No tick runs, so guest RAM and the snapshot ring are those of the held
+ * scene, and a re-extract for the same instant builds it again, with the
+ * bounds: once a switch, since the new scene has them. It reads the guest
+ * through the sub-tick view and leaves every byte as it was. Only a scene a
+ * re-extract built is built again: the game render's own, held where
+ * interpolation is off, holds mobys a re-extract leaves out, and its faces
+ * get their bounds at the next tick.
+ * @param S The session: the options.
+ * @param re The registered re-extract, or NULL. */
+static void paused_reextract(const host_session_t* S, openpete_native_reextract_fn re) OP_REQUIRES(sim)
+{
+    const op_time_t at = openpete_native_scene_instant();
+    if (S->opts->headless || !re || !at || !openpete_native_scene_enabled() || openpete_skip_present_until_level ||
+        !openpete_native_scene_lacks_bounds())
+        return;
+    const uint64_t guest = paused_guest_hash();
+    openpete_interp_set_present_target(at);
+    { OP_PROF_FLAGS_SCOPE("scene", OP_PROF_F_INTERMEDIATE);
+      re(&g_game.cpu); }
+    openpete_interp_set_present_target(0);
+    if (guest)
+        fprintf(stderr, "[paused-reextract] frame=%u guest=%s\n", openpete_frame,
+                paused_guest_hash() == guest ? "same" : "CHANGED");
+}
+
 /** @brief Fill the display between canonical presents: the eager disengage check, then eager production or the inline intermediate present, then the paused repaint.
  *
  * The present deadline is the next sim deadline the pacer will step to (on
@@ -923,13 +968,16 @@ static void headless_reextract_report(void)
  * non-drawing iteration produces whatever of the plan still fits 0.5 ms
  * before it; nothing is presented from here. The inline intermediate
  * present runs only at a render rate above the sim rate, on an iteration
- * that made no canonical present, outside a skip fast-forward.
+ * that made no canonical present, outside a skip fast-forward. While the
+ * image is held over a discarded runahead lead (runahead_image_held) nothing
+ * is produced, presented or repainted.
  * @param S The session.
  * @param it The iteration. */
 static void present_between(host_session_t* S, const host_iter_t* it) OP_REQUIRES(sim)
 {
     openpete_native_reextract_fn native_re = openpete_native_get_reextract();
     eager_disengage_check(S);
+    if (runahead_image_held()) return;
     /* openpete_unlock_fps is computed at the loop tail, so on the first
      * iteration it does not yet reflect a skip fast-forward armed at
      * boot; read the fast-forward flag directly as well. */
@@ -948,6 +996,7 @@ static void present_between(host_session_t* S, const host_iter_t* it) OP_REQUIRE
     }
     /* Paused repaint: no tick runs, so no other present fires. */
     if (S->paused && !S->step_one && !it->did_present) {
+        paused_reextract(S, native_re);
         host_paused_repaint(S->opts);
         host_trace_present(HT_P_PAUSED_REPAINT);
     }

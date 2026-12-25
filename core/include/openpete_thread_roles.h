@@ -270,6 +270,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:levelwarp.c@F@on_story", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:levelwarp.c@F@on_title_update", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:moby_update_all.c@F@mua_on_builder", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
+    ROW("c:pad_reread.c@F@pad_reread_on_entry", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:particle.c@F@on_800573C8_particles", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:particle.c@F@on_800580F4_glows", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:particle.c@F@on_800584C4_sparkles", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
@@ -341,6 +342,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:player_hide.c@F@player_hide_shutdown", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:portal.c@F@portal_native_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:portal_spyro23.c@F@portal_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
+    ROW("c:pad_reread.c@F@pad_reread_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
+    ROW("c:pad_reread.c@F@pad_reread_shutdown", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:polybuf_guard.c@F@polybuf_guard_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:polybuf_guard.c@F@polybuf_guard_shutdown", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:render_paths.c@F@render_paths_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
@@ -439,6 +442,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:texture_pack.c@F@dump_unlock") /* thread-roles: releases s_dump_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:native_terrain_cache.c@F@tc_nbr_lock") /* thread-roles: acquires s_nbr_lock through SDL_LockMutex */ \
     ACCESSOR("c:native_terrain_cache.c@F@tc_nbr_unlock") /* thread-roles: releases s_nbr_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:scene_bound.c@F@sb_lock") /* thread-roles: acquires s_sb_lock by spinning on s_sb_held */ \
+    ACCESSOR("c:scene_bound.c@F@sb_unlock") /* thread-roles: releases s_sb_lock by clearing s_sb_held */ \
     ACCESSOR("c:camlock.c@F@mb_lock") /* thread-roles: acquires s_mb_lock through SDL_LockMutex */ \
     ACCESSOR("c:camlock.c@F@mb_unlock") /* thread-roles: releases s_mb_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:freecam.c@F@pose_lock") /* thread-roles: acquires s_pose_lock through SDL_LockMutex */ \

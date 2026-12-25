@@ -112,7 +112,7 @@ import og_align  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
                                 "scripts", "lib"))
-from hostenv import sandbox_run_root  # noqa: E402
+from hostenv import mem_claim, sandbox_run_root  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
@@ -166,9 +166,10 @@ def capture(a, binary, envs, mode, d):
     cmd += ["--screenshot-on-frame", str(a.vbl), "--screenshot-output",
             os.path.join(d, "x__{n}.png"), "--frame-limit", str(a.vbl + 10)]
     m0 = os.stat(binary).st_mtime_ns
-    with open(os.path.join(d, "run.log"), "w") as log:
+    env = leg_env(envs)
+    with open(os.path.join(d, "run.log"), "w") as log, mem_claim(cmd, env):
         rc = subprocess.call(["timeout", "-k", "10", "900"] + cmd, cwd=ROOT,
-                             env=leg_env(envs), stdout=log,
+                             env=env, stdout=log,
                              stderr=subprocess.STDOUT)
     vk = os.path.join(d, "x__%d-vk.png" % a.vbl)
     og = os.path.join(d, "x__%d-og.png" % a.vbl)

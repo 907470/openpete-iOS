@@ -5,6 +5,6 @@ t2-ra	0	1018	11c955cb308ca5aa8342c9e9984815f3a794a79e20f6f5dea3572d607a0a843b	no
 t2-stress	0	1018	9c40e8f7981a16aec38822831f1edff9ac860155a31c2d4936007360c42e60d6	none=492 canon-inline=524 iterations=1016 headers=1 close_steps=38
 t2-rw	0	1193	efb8216985b333b024c185f2b0effd64ab1c3220f47ba40d6d103248340c4213	none=583 canon-inline=608 rollbacks=7 iterations=1191 headers=1 close_steps=38
 t2-hold	0	1138	1ed71dffea52fdcb8ca6c26df21af7aa5c9e9364170f25ab44a81c9f111fe18e	none=532 canon-inline=604 rewound=40 rollbacks=40 iterations=1136 headers=1 close_steps=38
-t2-xl-autumn	0	1779	07ff965d45063cbf45937c1839e5793db8759810d2f98c0f81884cd780029c8b	none=873 canon-inline=904 speculated=141 left=2 iterations=1777 headers=1 close_steps=38
+t2-xl-autumn	0	1779	170edaf75e9e92a3ba618dc43674c628436c43ef15128c5f69cc7ac30b6a5228	none=875 canon-inline=902 speculated=141 left=2 iterations=1777 headers=1 close_steps=38
 t3	0	14855	0f8579daad20743295fac33a1512c96a6d59c7ebbb5b4299eac25b7103b33e84	canon-lag=3760 intermediate=11093 v-strict=11077 iterations=14853 headers=1 close_steps=39
 t3b	0	14855	40b1f15596b96991ec608d9860850dc74ee42fd64a31bd0587bd8ce03a5f0eb2	canon-lag=3760 intermediate=305 late-admit=11 probe=308 shed=10469 v-strict=289 v-late=11 v-probe=308 v-shed=10469 iterations=14853 headers=1 close_steps=39

@@ -1355,6 +1355,7 @@ static void particle_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
             st.tpage_x = q->tpx; st.tpage_y = q->tpy;
             st.clut_x = q->clx; st.clut_y = q->cly; st.bpp = q->bpp;
             st.blend = q->blend;
+            openpete_scene_tri_bound_box(&st);
             openpete_native_scene_add_tri(&st, part_sel_layer(q->sel), 0);
         }
     }

@@ -1,0 +1,11 @@
+# Sub-tick interpolation of the moby ground shadows
+# (tests/harness/check_shadow_subtick.sh). Row grammar: see
+# games/spyro-3/corpus/shadow-subtick-corpus.manifest; the size=1 keys are
+# described in tests/harness/check_feeder_subtick.sh.
+#
+# The size of the drop shadow of a Sunny Beach moby (class 0xB2) that stands
+# still under a held camera. V is the first tick of its keyframe 0x11, whose
+# radius byte is 43 after 58. The game's word holds 58 for both ticks of the
+# interval and steps, 4031 -> 2127 px of shadow; the blend passes 50.5 on the
+# way and steps 841 px. amax is half of the held word's step.
+sunny-beach-moby-size | 1701 | level=sunny_beach pose=67481,17176,26688,1936,380 blob=384.6,238.6 size=1 amax=952

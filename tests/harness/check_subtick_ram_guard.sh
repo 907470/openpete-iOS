@@ -32,7 +32,7 @@
 # while the oracle itself passes.
 #
 # Env knobs:
-#   OPENPETE_BIN, OPENPETE_DISC, OPENPETE_FRAME_LIMIT  forwarded to the oracle
+#   OPENPETE_BIN, OPENPETE_DISC  forwarded to the oracle
 #   OPENPETE_RAMGUARD_LOG=PATH  keep the run's log at PATH (else deleted)
 #
 # Exit codes:

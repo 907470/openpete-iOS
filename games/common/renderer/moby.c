@@ -5463,6 +5463,10 @@ typedef struct {
     int blend;   /* 0 = opaque, 1 = semi-transparent (prim ABE bit) */
     uint8_t tmix;  /* second fogged-CLUT row and weight (moby_texel_fog_mix), 0 = none */
     uint8_t cut;   /* 1 = a part of a near-cut triangle: its source is mn_cut at its index */
+    uint8_t alone; /* 1 = drawn from a substitute page: its bound opens onto its own face only */
+    /* The texel bound of the half this is a triangle or a cut part of, in its
+     * face-cache entry, which outlives the walk's emit; NULL for none. */
+    const openpete_bound_half* tb;
 } ntri_t;
 #define MAX_NTRI (MAX_PRIMS * 2)              /* GT4 quad -> 2 tris */
 
@@ -5874,8 +5878,9 @@ static mn_emit s_ework[MN_MAX_WORKERS];
 
 /* The tags one triangle carries besides its geometry and material: the face
  * identity (packed vertex-index triple), the bucket word in its record's paint
- * order (-1 for none), the texel fog-row mix and the special-material id. */
-typedef struct { uint32_t fkey; int32_t otk; uint8_t tmix, special; } mn_tag;
+ * order (-1 for none), the texel fog-row mix, the special-material id and
+ * the texel bound (ntri_t.tb, ntri_t.alone). */
+typedef struct { uint32_t fkey; int32_t otk; uint8_t tmix, special, alone; const openpete_bound_half* tb; } mn_tag;
 
 /* A walk triangle's material: texture page, CLUT, depth and blend code. */
 typedef struct { int tex, tpx, tpy, clx, cly, bpp, blend; } mn_mat;
@@ -6128,6 +6133,7 @@ static void emit_wtri_store(mn_emit* E, const mn_tag* g, const proj_xy* const p[
     t->textured = m->tex; t->tpage_x = m->tpx; t->tpage_y = m->tpy;
     t->clut_x = m->clx; t->clut_y = m->cly; t->bpp = m->bpp; t->blend = m->blend;
     t->tmix = g->tmix;
+    t->tb = g->tb; t->alone = g->alone;
     mn_cut* oc = cs ? mn_out_cut(O) : NULL;
     t->cut = oc != NULL;
     if (oc) oc[i] = *cs;
@@ -6864,9 +6870,9 @@ void moby_simple_tri(moby_simple_emit* se, const int vi[3], const uint32_t rgb[3
                      const int u[3], const int v[3],
                      int textured, int tpage_x, int tpage_y,
                      int clut_x, int clut_y, int bpp, int blend,
-                     uint32_t fkey, int32_t otk) {
+                     uint32_t fkey, int32_t otk, const openpete_bound_half* tb) {
     proj_xy* const p = se->p;
-    const mn_tag g = { fkey, otk, 0u, 0u };
+    const mn_tag g = { fkey, otk, 0u, 0u, 0u, tb };
     const mn_mat m = { textured, tpage_x, tpage_y, clut_x, clut_y, bpp, blend };
     emit_wtri(se->E, &g, &p[vi[0]], &p[vi[1]], &p[vi[2]], rgb[0], rgb[1], rgb[2],
               u[0], v[0], u[1], v[1], u[2], v[2], &m);
@@ -7283,6 +7289,7 @@ typedef struct {
     uint32_t gen;                 /* resolve generation that last handed this entry out */
     uint32_t col_span;            /* bytes of the colour table f[] indexes: max corner offset + 4 */
     wface_t* f;
+    openpete_bound_pair* tb;      /* f[]'s texel bounds; NULL until fcache_bounds first builds them */
 } fcache_t;
 #define FC_SLOTS 512
 static fcache_t s_fcache[FC_SLOTS];
@@ -7452,6 +7459,8 @@ static int fcache_decode_into(CPUState* cpu, uint32_t fb, uint32_t bytecount,
     memcpy(arr, s_fc_tmp, sizeof(wface_t) * (size_t)n);
     if (key) memcpy((uint8_t*)arr + fbytes, key, keylen);
     free(C->f);
+    free(C->tb);
+    C->tb = NULL;
     C->fb = fb; C->bytecount = bytecount;
     C->keylen = keylen; C->key = key ? (const uint8_t*)arr + fbytes : NULL;
     C->nfaces = n; C->raw = st.raw; C->sprites = st.sprites; C->skips = st.skips;
@@ -7465,6 +7474,45 @@ static int fcache_decode_into(CPUState* cpu, uint32_t fb, uint32_t bytecount,
             if ((uint32_t)c[k] + 4u > C->col_span) C->col_span = (uint32_t)c[k] + 4u;
     }
     return 1;
+}
+
+void moby_bound_faces(const moby_wface_t* F, int n, openpete_bound_face* out) {
+    for (int i = 0; i < n; i++, F++)
+        out[i] = (openpete_bound_face){
+            .i = { F->i0, F->i1, F->i2, F->i3 }, .u = { F->u[0], F->u[1], F->u[2], F->u[3] },
+            .v = { F->v[0], F->v[1], F->v[2], F->v[3] }, .tpx = F->tpx, .tpy = F->tpy, .clx = F->clx,
+            .cly = F->cly, .bpp = F->bpp, .textured = F->textured && F->bpp != 32, .quad = F->fresh };
+}
+
+/** @brief Build the texel bounds of a cache entry's faces, at the first call after a decode.
+ *
+ * Called by the record prologue, on one thread, while a texel filter covers
+ * model faces; the walk workers read them. A failed allocation leaves the
+ * entry without bounds, and its records draw nearest.
+ * @param FC The entry, held by the open resolve pass.
+ * @param wanted 0 leaves an entry without bounds as it is (openpete_bound_wanted). */
+static void fcache_bounds(const fcache_t* FC, int wanted) {
+    fcache_t* C = (fcache_t*)FC;   /* the entry is this file's own */
+    if (!wanted || C->tb || C->nfaces <= 0) return;
+    openpete_bound_face* f = malloc(sizeof *f * (size_t)C->nfaces);
+    C->tb = malloc(sizeof *C->tb * (size_t)C->nfaces);
+    if (f && C->tb) {
+        moby_bound_faces(C->f, C->nfaces, f);
+        openpete_bound_build(f, C->nfaces, C->tb);
+    } else {
+        free(C->tb);
+        C->tb = NULL;
+    }
+    free(f);
+}
+
+/** @brief The texel bound of one half of a cache entry's face, NULL while the entry has none.
+ * @param FC The entry.
+ * @param fi The face.
+ * @param half 0 for (v0, v1, v2), 1 for (v1, v3, v2).
+ * @return The bound, valid as long as the entry. */
+static const openpete_bound_half* fcache_half(const fcache_t* FC, int fi, int half) {
+    return FC->tb ? &FC->tb[fi].h[half] : NULL;
 }
 
 /* ---- render-time faceblock patches (frame-driven transient) ---------------
@@ -8835,17 +8883,20 @@ static void walk_records(mn_emit* E, CPUState* cpu, int is_spec, int r0, int r1)
             }
 
             const mn_mat mat = { textured, tpx, tpy, clx, cly, bpp, blend };
+            /* The half's bound names its corners in the decode's order, so the
+             * lone (v3, v1, v2) triangle takes the second half's as it is. */
+            const uint8_t alone = (uint8_t)special_tex;
             if (emit_a) {
-                const mn_tag g = { PACK_FKEY(i0,i1,i2), moby_otk_tri(ot_bk, MOBY_OTK_TRI_A), tmix, special };
+                const mn_tag g = { PACK_FKEY(i0,i1,i2), moby_otk_tri(ot_bk, MOBY_OTK_TRI_A), tmix, special, alone, fcache_half(FC, fi, 0) };
                 emit_wtri(E, &g, p0,p1,p2, c0,c1,c2, u[0],v[0],u[1],v[1],u[2],v[2], &mat);
             }
             if (emit_b) {
                 int32_t otk_b = moby_otk_second(ot_bk, emit_a);
                 if (b_is_v3tri) {        /* tri-2nd (v3,v1,v2) */
-                    const mn_tag g = { PACK_FKEY(i3,i1,i2), moby_otk_tri(otk_b, MOBY_OTK_TRI_V3), tmix, special };
+                    const mn_tag g = { PACK_FKEY(i3,i1,i2), moby_otk_tri(otk_b, MOBY_OTK_TRI_V3), tmix, special, alone, fcache_half(FC, fi, 1) };
                     emit_wtri(E, &g, p3,p1,p2, c3,c1,c2, u[3],v[3],u[1],v[1],u[2],v[2], &mat);
                 } else {                 /* quad 2nd half (v1,v3,v2) */
-                    const mn_tag g = { PACK_FKEY(i1,i3,i2), moby_otk_tri(otk_b, MOBY_OTK_TRI_QUAD_B), tmix, special };
+                    const mn_tag g = { PACK_FKEY(i1,i3,i2), moby_otk_tri(otk_b, MOBY_OTK_TRI_QUAD_B), tmix, special, alone, fcache_half(FC, fi, 1) };
                     emit_wtri(E, &g, p1,p3,p2, c1,c3,c2, u[1],v[1],u[3],v[3],u[2],v[2], &mat);
                 }
             }
@@ -8969,6 +9020,7 @@ static long simple_fanout_min(void) {
 static int walk_prologue(CPUState* cpu, int is_spec) {
     long fc_miss0 = s_fc_miss, fp_miss0 = s_fp_miss;
     long faces = 0;
+    const int bounds = openpete_bound_wanted();
     /* Every pointer resolved below is read by the walk after this returns, so
      * the whole loop is one resolve pass and nothing it hands out is evicted
      * inside it. */
@@ -8991,6 +9043,7 @@ static int walk_prologue(CPUState* cpu, int is_spec) {
         s_pre_FC[r] = FC;
         if (!FC) continue;
         faces += FC->nfaces;
+        fcache_bounds(FC, bounds);
         const fcache_t* FCp = moby_clerp_prev_faces(cpu, R, FC);
         if (FCp) { s_pre_FCp[r] = FCp; s_pre_clra[r] = R->clr_alpha; s_clerp_recs++; moby_clerp_census(R); }
     }
@@ -13756,6 +13809,28 @@ typedef struct {
     uint8_t st;           /* moby_terrain_order_state */
 } moby_emit_run_t;
 
+/** @brief Give a scene triangle the texel bound of the half it was emitted from.
+ *
+ * None on an untextured face. A face whose UVs a treatment computed from the
+ * view (OPENPETE_CB_MOBY_ENV) takes the reflection map's rectangle
+ * (moby_game.env_map): the half's bound names the face record's UVs, and
+ * neighbouring faces share none. A face drawn from a substitute page keeps
+ * its own UVs, and its bound opens onto its own other half alone.
+ * @param t The scene triangle, its texture flag and class bits set.
+ * @param w The walk triangle. */
+static void moby_tri_bound(openpete_scene_tri* t, const ntri_t* w) {
+    if (!w->tb || !t->textured) return;
+    t->tf_id = w->tb->id;
+    if (t->bpp == 32) return;
+    if (t->cbits & OPENPETE_CB_MOBY_ENV) {
+        const uint8_t* m = moby_game.env_map;
+        openpete_bound_rect(t->tf, m[0], m[1], m[2], m[3]);
+        return;
+    }
+    t->tf[0] = w->tb->w[0];
+    t->tf[1] = w->alone ? openpete_bound_alone(w->tb->w[1]) : w->tb->w[1];
+}
+
 /** @brief Build walk face i's scene triangle from the face and its moby run, and name the steps it leaves to the commit.
  *
  * Fills the vertices (screen position, written and perspective depth, UV,
@@ -13810,6 +13885,7 @@ static int moby_emit_face(const moby_emit_env_t* E, const moby_emit_run_t* R, in
     t->blend    = w->blend;
     t->mid      = moby_scene_identity(s_wtri_moby[i]);
     t->cbits    = s_wtri_cbits[i];
+    moby_tri_bound(t, w);
     t->shell    = moby_shell_face(i, shell);
     t->ot_slot1 = moby_face_ot_slot1(s_wtri_wbk[i]);
     /* og OT key channel, moby twin of the terrain emit: the .s inserts each
@@ -17484,7 +17560,7 @@ static int metal_front_emit(mn_emit* E, const metal_tri* t, int abr, int blend_c
         pn[j] = mclip_tri(f, b, pc[j]);
         if (pn[j] >= 3) sum += mclip_area(pc[j], pn[j]);
     }
-    const mn_tag g = { t->fkey, t->otk, 0u, 0u };
+    const mn_tag g = { t->fkey, t->otk, 0u, 0u, 0u, NULL };
     if (mangled || fa <= 0.0 || fabs(sum - fa) > fa * 1e-3) {
         s_metal_cnt[8]++;
         const mn_mat m = { 0, 0, 0, 0, 0, 16, blend_class };
@@ -17532,10 +17608,10 @@ static void shaded_face_emit(mn_emit* E, proj_xy* p0, proj_xy* p1, proj_xy* p2, 
         if (!back) return;
     }
     const mn_mat m = { 0, 0, 0, 0, 0, 16, blend };
-    const mn_tag ga = { fkey, ot_bk, 0u, 0u };
+    const mn_tag ga = { fkey, ot_bk, 0u, 0u, 0u, NULL };
     emit_wtri(E, &ga, p0,p1,p2, c[0],c[1],c[2], 0,0,0,0,0,0, &m);
     if (!tri && s_gout.n < MAX_NTRI) {
-        const mn_tag gb = { fkey | 1u, moby_otk_second(ot_bk, 1), 0u, 0u };
+        const mn_tag gb = { fkey | 1u, moby_otk_second(ot_bk, 1), 0u, 0u, 0u, NULL };
         emit_wtri(E, &gb, p1,p3,p2, c[1],c[3],c[2], 0,0,0,0,0,0, &m);
     }
 }
@@ -19281,8 +19357,14 @@ int moby_record_world_offset(uint32_t moby, double out[3]) {
     return 1;
 }
 
+/** @brief Whether the sub-tick view holds a moby at its previous tick on this present, so its record's bytes read through the view are that tick's (moby_game.moby_held).
+ * @param moby The Moby address.
+ * @return 1 when held, 0 otherwise and on a game whose view stages no moby record. */
+static int moby_view_holds(uint32_t moby) { return moby_game.moby_held && moby_game.moby_held(moby); }
+
 int moby_record_halfword_offset(uint32_t moby, uint32_t off, double* out) {
     *out = 0.0;
+    if (moby_view_holds(moby)) return 0;   /* the live read is prev's already */
     double t = 0.0;
     const openpete_interp_obj_t* o = moby_record_pair(moby, &t);
     if (!o || off + 2u > (uint32_t)o->blob_len) return 0;
@@ -19291,6 +19373,79 @@ int moby_record_halfword_offset(uint32_t moby, uint32_t off, double* out) {
     memcpy(&cv, o->curr + off, 2);
     if (pv == 0 || cv == 0) return 0;
     *out = ((double)pv - (double)cv) * (1.0 - t);
+    return 1;
+}
+
+/** @brief A byte of the keyframe record one animation state names, blended between the state's two keyframes as the vertex decode blends their vertices.
+ *
+ * The keyframe pair and the blend are moby_pose_derive's, keyframe B's from
+ * its own header, so a state that blends out of one clip into another blends
+ * the two clips' bytes. The weight is the decode's IR0 over 4096. The byte
+ * of keyframe A is returned whole at a zero blend.
+ * @param cpu The guest CPU state, read only.
+ * @param cls The class the state belongs to.
+ * @param st The five animation state bytes, live or from an interp snapshot.
+ * @param off The byte's offset in the keyframe record.
+ * @param pose Receives the pose the state derives.
+ * @param out Receives the value; unwritten when 0 is returned.
+ * @return 0 for a class without a model, a simple model, or a state that names no keyframe, else 1. */
+static int moby_state_keyframe_byte(CPUState* cpu, uint32_t cls, const uint8_t st[5], uint32_t off,
+                                    moby_pose_t* pose, double* out) {
+    const uint32_t model = cpu->read_word(game_layout.moby.model_table + cls * 4u);
+    if (model < 0x80000000u || !moby_game.model_is_animated(cpu, model) ||
+        !moby_pose_derive(cpu, model, st, pose)) return 0;
+    const uint32_t rec = game_layout.moby.anim_frames + off, stride = game_layout.moby.anim_frame_stride;
+    const double a = (double)(cpu->read_byte(pose->header + rec + st[2] * stride) & 0xFFu);
+    const uint32_t blend = ((pose->blend << 8) >> game_layout.moby.blend_shift) & game_layout.moby.blend_mask;
+    *out = a;
+    if (blend) {
+        const double b = (double)(cpu->read_byte(pose->header_b + rec + st[3] * stride) & 0xFFu);
+        *out = a + (b - a) * (double)blend / 4096.0;
+    }
+    return 1;
+}
+
+/** @brief The phase a value of the previous pose is shown at where the previous pose sits in another clip.
+ *
+ * The rule the shape lerp takes for the same switch (moby_prev_keyframe):
+ * the present shows the current pose where the clip the moby left no longer
+ * holds the content a canonical pass drew it with or that pass held no
+ * vertices for it, and the previous pose until alpha 1 where the two clips'
+ * vertex counts differ. Counts nothing in the clip-switch census.
+ * @param cpu The guest CPU state, read only.
+ * @param moby The Moby address.
+ * @param prev The previous pose; its held fields are written.
+ * @param curr The current pose.
+ * @param t The pair's phase, below 1.
+ * @return t within one clip and across a shared mesh, 1 for a snap, 0 for a hold. */
+static double moby_clip_switch_phase(CPUState* cpu, uint32_t moby, moby_pose_t* prev,
+                                     const moby_pose_t* curr, double t) {
+    if (prev->header == curr->header) return t;
+    pose_hold_find(moby, prev);
+    if (fade_header_intact(cpu, s_fade_snap, s_fade_snap_n, moby, prev->header) != 1 ||
+        (pose_hold_on() && !prev->held)) return 1.0;
+    int np = 0, nc = 0;
+    return moby_clip_switch_kind(cpu, prev->header, curr->header, &np, &nc) == MOBY_CLIP_COUNTSW ? 0.0 : t;
+}
+
+int moby_keyframe_byte_at_present(CPUState* cpu, uint32_t moby, uint32_t off, int subtick, double* out) {
+    const uint32_t as = game_layout.moby.anim_state_off, cls = cpu->read_half(moby + game_layout.moby.class_off);
+    uint8_t live[5];
+    for (uint32_t k = 0; k < 5u; k++) live[k] = cpu->read_byte(moby + as + k);
+    const uint8_t* st = live;
+    moby_pose_t pc, pp;
+    const int viewed = !subtick || moby_view_holds(moby);
+    const openpete_interp_obj_t* o = viewed ? NULL : moby_interp_find(moby);
+    uint16_t ccls = 0;
+    if (o) memcpy(&ccls, o->curr + game_layout.moby.class_off, 2);
+    if (o && ccls == (uint16_t)cls) st = o->curr + as;
+    if (!moby_state_keyframe_byte(cpu, cls, st, off, &pc, out)) return 0;
+    if (st == live) return 1;
+    double t = 1.0, prev;
+    o = moby_record_pair(moby, &t);
+    if (!o || t >= 1.0 || !moby_state_keyframe_byte(cpu, cls, o->prev + as, off, &pp, &prev)) return 1;
+    t = moby_clip_switch_phase(cpu, moby, &pp, &pc, t < 0.0 ? 0.0 : t);
+    *out = prev + (*out - prev) * t;
     return 1;
 }
 

@@ -39,6 +39,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/scratch_cards.sh"
 # a game run started through op_own_run is stopped at once.
 # shellcheck source=scripts/lib/own_children.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/own_children.sh"
+# shellcheck source=scripts/lib/mono_clock.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/mono_clock.sh"
 
 PG_GAMES="spyro-1 spyro-2 spyro-3"
 
@@ -196,7 +198,11 @@ pg_enter_capture_image() {  # [--no-build|--no-engine] script args...
 #
 # PG_HARNESS_VARS matches the OPENPETE_* names the harness scripts and the
 # capture wrapper read or set themselves; they are not game knobs.
-PG_HARNESS_VARS='^OPENPETE_(BIN|DISC|CAP_ASPECT|CAP_LODS|MAX_SAMPLES|FREECAM_START|MANIFEST_DRY_RUN|FRAME_LIMIT|CAPTURE_[A-Z0-9_]+|CONTAINER_ENGINE|RESUME_RUN|STREAM_FILE|STREAM_POKE|GOLDEN_REF_DIR|GOLDEN_LOCK_HELD|FLEET_ROOT|HARNESS_REAL_DISPLAY|NO_COMMITS|SANDBOX|SANDBOX_CACHE|SANDBOX_PARENT|CARD_DIR|VIBRATION|THREAD_ROLE_FATAL|TOOLS_DIR|RELEASE_ARCHIVE_DIR)$'
+# OPENPETE_BENCH_DIR names the directory of the memory claims, which every
+# corpus run on the host shares, and of the timing window. The three
+# OPENPETE_TIMING_* names go with it: a gate that saw the window without
+# OPENPETE_TIMING_COVERED would wait for a timing job that waits for this run.
+PG_HARNESS_VARS='^OPENPETE_(BIN|DISC|CAP_ASPECT|CAP_LODS|MAX_SAMPLES|FREECAM_START|MANIFEST_DRY_RUN|FRAME_LIMIT|CAPTURE_[A-Z0-9_]+|CONTAINER_ENGINE|RESUME_RUN|STREAM_FILE|STREAM_POKE|GOLDEN_REF_DIR|GOLDEN_LOCK_HELD|FLEET_ROOT|HARNESS_REAL_DISPLAY|NO_COMMITS|SANDBOX|SANDBOX_CACHE|SANDBOX_PARENT|CARD_DIR|VIBRATION|THREAD_ROLE_FATAL|TOOLS_DIR|RELEASE_ARCHIVE_DIR|BENCH_DIR|TIMING_TOKEN|TIMING_GATE_TIMEOUT|TIMING_COVERED)$'
 PG_KNOBS_FILE=forwarded-knobs.txt
 
 # Check the --env KEY=VALUE arguments: KEY an OPENPETE_* name outside
@@ -482,12 +488,20 @@ pg_crash_init() {
   find "${1:?}" -maxdepth 1 -type f -name '*.crash.log' -delete
 }
 
-# Make a leg's scratch directory and print its path. The leg logs to
+# List the core files of the working directory, sorted: one line per file,
+# modification time, size and path.
+pg_core_files() {
+  find "$PWD" -maxdepth 1 -type f -name 'core*' -printf '%T@ %s %p\n' 2>/dev/null | LC_ALL=C sort
+}
+
+# Make a leg's scratch directory and print its path. Its .start holds the core
+# files that already exist, so a leg's own core is told without comparing file
+# times, which a step of the wall clock reorders. The leg logs to
 # <dir>/leg.log with pg_leg_env's entries in its environment; the caller
 # removes the directory after the leg. args: none
 pg_leg_begin() {
   local d; d="$(mktemp -d -t openpete-leg.XXXXXX)" || return 1
-  : >"$d/.start"
+  pg_core_files >"$d/.start"
   echo "$d"
 }
 
@@ -563,10 +577,9 @@ pg_census_settle() {
 
 # Append a finished leg's capture seconds to <outdir>/row-cost.tsv
 # (`kind<TAB>row key<TAB>lod-leg<TAB>seconds`), which the golden fleet merges
-# into its per-row cost cache. args: outdir kind key lod-leg start-epoch
+# into its per-row cost cache. args: outdir kind key lod-leg start(op_mono_now)
 pg_row_cost() {
-  local now="${EPOCHREALTIME:-$(date +%s.%N)}"
-  awk -v k="$2" -v r="$3" -v l="$4" -v a="$5" -v b="$now"     'BEGIN { printf "%s\t%s\t%s\t%.1f\n", k, r, l, b - a }' >>"$1/row-cost.tsv"
+  printf '%s\t%s\t%s\t%.1f\n' "$2" "$3" "$4" "$(op_mono_since "$5")" >>"$1/row-cost.tsv"
 }
 
 # Succeed when a leg's exit code is a signal's (128 + N) other than a stop of
@@ -628,7 +641,7 @@ pg_keep_crash_leg() {
   } >"$kept/rc.txt"
   while IFS= read -r c; do
     [[ -n "$c" ]] && mv -f -- "$c" "$kept/" && echo "core=${c##*/}" >>"$kept/rc.txt"
-  done < <(find "$PWD" -maxdepth 1 -type f -name 'core*' -newer "$legdir/.start" 2>/dev/null)
+  done < <(pg_core_files | LC_ALL=C comm -13 "$legdir/.start" - | cut -d' ' -f3-)
   mkdir -p "$(dirname "$PG_CRASH_LIST")"
   printf '%s\t%s\t%s\n' "$name" "$rc" "$kept" >>"$PG_CRASH_LIST"
   echo "  rc=$rc${sig:+ ($sig)}, crashed leg kept: $kept"

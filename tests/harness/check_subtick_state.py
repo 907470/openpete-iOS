@@ -78,7 +78,7 @@ os.environ.setdefault("OPENPETE_VIBRATION", "0")
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
-from hostenv import scratch_cards, sw_render_env  # noqa: E402
+from hostenv import mem_claim, scratch_cards, sw_render_env  # noqa: E402
 
 # The player's memory cards are never opened: runs boot on scratch cards.
 scratch_cards()
@@ -173,7 +173,8 @@ def run_leg(bk2, hashlog, frames, armed, shotdir, verbose, head=0):
     env = dict(os.environ)
     env.update(env_extra)
     sw_render_env(env)
-    p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600)
+    with mem_claim(cmd, env):
+        p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600)
     if verbose and p.returncode != 0:
         sys.stderr.write(p.stderr[-2000:])
     presents = 0

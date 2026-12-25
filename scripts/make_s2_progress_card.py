@@ -47,7 +47,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
-from hostenv import sandbox  # noqa: E402
+from hostenv import mem_claim, sandbox  # noqa: E402
 import level_table  # noqa: E402
 
 FILE_NAME = b"BASCUS-94425SP2RR"
@@ -82,8 +82,9 @@ def make_base(binary, disc, out):
            "--frame-limit", str(CREATE_LIMIT)]
     sandbox()
     env = dict(os.environ, OPENPETE_VIBRATION="0")
-    r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    with mem_claim(cmd, env):
+        r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if r.returncode != 0:
         sys.stdout.buffer.write(r.stdout[-4000:])
         sys.exit(f"base run exited {r.returncode}")

@@ -100,6 +100,9 @@ os.environ["OPENPETE_VIBRATION"] = "0"
 os.environ["OPENPETE_INPUT_LOCK"] = "1"
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools" / "bugreport.py"
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import hostenv  # noqa: E402
+hostenv.private_claims()
 _spec = importlib.util.spec_from_file_location("bugreport", TOOL)
 br = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(br)
