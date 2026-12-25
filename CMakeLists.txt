@@ -535,6 +535,24 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_terrain_odd_tile.sh
                          --game ${_otg})
     endforeach()
+    # The texture filter on terrain the CPU walk draws, against the retained
+    # cache without its neighbour table, whose rule at a tile's edge is the
+    # walk's (games/<game>/corpus/walk-filter.manifest). Then the planted
+    # wrong bounds, each of which has to fail its rows. Three or seven headless
+    # runs a row.
+    foreach(_wfg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _wftag "${_wfg}")
+        add_test(NAME walk_filter_${_wftag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_walk_filter.sh
+                         --game ${_wfg} --build-dir ${CMAKE_BINARY_DIR})
+        list(APPEND _wftests walk_filter_${_wftag})
+    endforeach()
+    foreach(_wfp outer inner noring)
+        add_test(NAME walk_filter_plant_${_wfp}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_walk_filter.sh
+                         --game spyro-2 --row winter_tundra --plant ${_wfp} --build-dir ${CMAKE_BINARY_DIR})
+        list(APPEND _wftests walk_filter_plant_${_wfp})
+    endforeach()
     # A texel filter announced in the middle of a compose writes no texel-bound
     # words past their run. Two headless runs.
     add_test(NAME bound_words_spyro1
@@ -556,6 +574,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                          material_solid_spyro2 material_runs_spyro1
                          material_fog_spyro1 material_fog_spyro2 material_fog_spyro3
                          terrain_odd_tile_spyro1 terrain_odd_tile_spyro2 terrain_odd_tile_spyro3
+                         ${_wftests}
         PROPERTIES
         LABELS "mod-filter;slow"
         RESOURCE_LOCK openpete_game
@@ -565,6 +584,10 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     # Sixteen runs of three to four minutes each on a loaded machine.
     set_tests_properties(material_solid_spyro2 PROPERTIES TIMEOUT 7200)
+    # Up to 26 runs, the ones with the retained cache on the software device the
+    # slowest.
+    set_tests_properties(walk_filter_spyro1 walk_filter_spyro2 walk_filter_spyro3
+                         PROPERTIES TIMEOUT 10800)
 
     # Mod textures on animated model faces: mods/model-texture-probe points one
     # moby class's textured faces at a registered texture; the renderer's

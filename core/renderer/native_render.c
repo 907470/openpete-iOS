@@ -20487,7 +20487,54 @@ static void cz_words_upload(const compose_t *c)
     s_nr.words_verts += (unsigned)c->txtri * 3u;
 }
 
-/** @brief Print the texel-bound census of a compose (OPENPETE_BOUND_CENSUS=1): the filter shown, its textured moby and Spyro faces, how many have no bound, a hash of the scene's vertices, which the bounds are not part of, and how far a vertex moved since the compose before.
+/** @brief Return whether a textured scene triangle spans at most 16 texels on both axes, as a 4x4 terrain cell and its parts do.
+ * @param st The triangle.
+ * @return Nonzero when it does. */
+static int tri_in_cell(const scene_tri_t *st)
+{
+    const float u = fmaxf(fmaxf(st->v[0].u, st->v[1].u), st->v[2].u) - fminf(fminf(st->v[0].u, st->v[1].u), st->v[2].u);
+    const float v = fmaxf(fmaxf(st->v[0].v, st->v[1].v), st->v[2].v) - fminf(fminf(st->v[0].v, st->v[1].v), st->v[2].v);
+    return u <= 16.0f && v <= 16.0f;
+}
+
+/** @brief Return whether a walked terrain triangle reads the per-pixel CLUT ladder (psx_hq_fog.glsl op_hq_ladder_on).
+ * @param st The triangle.
+ * @return Nonzero when it does. */
+static int tri_on_ladder(const scene_tri_t *st)
+{
+    return st->bpp != 16 && !(st->hqfog_a & OPENPETE_HQFOG_ENABLE) && st->hqfog_b >> 30 == 1u;
+}
+
+/** @brief Print the census of a compose's textured triangles of the CPU terrain walk: their count, those with a texel bound, and by class.
+ *
+ * The classes, which overlap: cell a triangle of at most 16 texels an axis,
+ * blend a semi-transparent one, lad one on the per-pixel CLUT ladder,
+ * ladblend both, bank one that reads the auxiliary VRAM bank, rim one on a
+ * portal's inner rim.
+ * @param c The compose, packed. */
+static void walk_bound_census(const compose_t *c)
+{
+    enum { WORD, CELL, BLEND, LAD, LADBLEND, BANK, RIM, CLASSES };
+    int tris = 0, n[CLASSES] = { 0 };
+    for (int i = 0; i < c->txtri; i++) {
+        const scene_tri_t *st = &c->scene[s_txscene[i]];
+        if ((st->category != OPENPETE_SCENE_WORLD && st->category != OPENPETE_SCENE_WORLD_FILL) || !st->textured) continue;
+        const int blend = st->blend != 0, lad = tri_on_ladder(st);
+        tris++;
+        n[WORD] += (st->tf[1] >> OPENPETE_BOUND_KIND_SHIFT & 3u) != 0u;
+        n[CELL] += tri_in_cell(st);
+        n[BLEND] += blend;
+        n[LAD] += lad;
+        n[LADBLEND] += lad & blend;
+        n[BANK] += st->tpage_y >= OPENPETE_VRAM_H;
+        n[RIM] += st->portal_rim != 0;
+    }
+    fprintf(stderr, "[walk-bound] frame=%u shown=%d tris=%d word=%d cell=%d blend=%d lad=%d ladblend=%d "
+            "bank=%d rim=%d\n", ps_frame(), rhi_tex_filter(), tris, n[WORD], n[CELL],
+            n[BLEND], n[LAD], n[LADBLEND], n[BANK], n[RIM]);
+}
+
+/** @brief Print the texel-bound census of a compose (OPENPETE_BOUND_CENSUS=1): the filter shown, its textured moby and Spyro faces, how many have no bound, a hash of the scene's vertices, which the bounds are not part of, and how far a vertex moved since the compose before; then the walked terrain's line (walk_bound_census).
  *
  * The hash does not depend on the triangles' order, in which the game's own
  * render and a re-extract of it differ. The distance is the largest of the
@@ -20523,6 +20570,7 @@ static void bound_census(const compose_t *c)
     s_nr.bound_census.last_n = c->scene_n;
     fprintf(stderr, "[bound-census] frame=%u shown=%d faces=%d bare=%d scene=%016llx moved=%.4f\n", ps_frame(),
             rhi_tex_filter(), faces, bare, (unsigned long long)h, (double)moved);
+    walk_bound_census(c);
 }
 
 /** @brief Plant the filter's state ahead of a compose's answer: announced until a first compose packed, not announced from then on. */
