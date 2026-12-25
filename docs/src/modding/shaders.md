@@ -96,7 +96,9 @@ else, and draws the text on top.
 Inputs: `op_prev_pass` (set 0), `op_scene_depth` (set 1; the opaque
 terrain pre-pass depth, meaningful at the `SCENE` point, no mobys),
 `op_prev_frame` (set 2, for temporal effects). The engine block
-`op_engine` at set 3 binding 0 carries time, the [tick](glossary.md#tick), the interpolation
+`op_engine` at set 3 binding 0 carries `op_time` (host seconds since the
+program started; a level load, a savestate load or a mod reload does not
+reset it), the [tick](glossary.md#tick), the interpolation
 alpha (the value present hooks see), the resolutions, and the aspect
 ratio. The mod's own block is set 3 binding 1: declare it
 [`std140`](glossary.md#std140) and

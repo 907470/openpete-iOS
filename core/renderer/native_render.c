@@ -24480,21 +24480,24 @@ typedef struct {   /* C mirror of op_engine_ubo - std140, offsets load-bearing *
  *
  * One fill serves every consumer (the postfx chain, mod meshes, the
  * material UBO), so a field added here reaches all of them. The block
- * carries the monotonic phase-clock time in seconds, the VBL stamp of the
+ * carries the seconds since the program started, the VBL stamp of the
  * composed scene (not a per-present count: sub-tick presents of one scene
  * share it), the tick, sub-tick alpha and
  * canonical flag of the present slot (or of the mod present context when no
  * slot is active), the pass and window resolutions and aspect, and
  * scene_rect and scene_grid: where the canonical PSX screen maps in the
  * pass image, mirroring scene_to_clip, and its display width, display
- * height, visible rows and widescreen factor.
+ * height, visible rows and widescreen factor. The time is SDL's 64-bit tick
+ * clock, whose origin the first SDL_Init sets and only SDL_Quit at exit
+ * clears, so the float's step grows with the run and not with the machine's
+ * uptime.
  * @param eng Block to fill; zeroed first.
  * @param w Pass width in pixels; 0 uses the offscreen width.
  * @param h Pass height in pixels; 0 uses the offscreen height. */
 static void fill_engine_block(pfx_engine_ubo_t* eng, int w, int h)
 {
     memset(eng, 0, sizeof *eng);
-    eng->time = (float)((double)openpete_phase_now_us() * 1e-6);
+    eng->time = (float)((double)SDL_GetTicksNS() * 1e-9); /* clock-guard: wall: op_time */
     eng->present = ps_frame();
     int canonical = 1;
     if (s_ps_slot) { eng->tick = s_ps_slot->pctx_tick; eng->alpha = s_ps_slot->pctx_alpha; canonical = s_ps_slot->pctx_canonical; }
