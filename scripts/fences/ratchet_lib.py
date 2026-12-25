@@ -218,6 +218,24 @@ def git(root, *args, check=True, env=None):
     return p
 
 
+def refuse_unfinished(cmd, src, rc, err, named_error):
+    """Refuse the run of a compiler or clang-tidy that did not end by itself:
+    what it printed until then is a part of its findings, so it is neither
+    judged nor cached. A signal (out of memory, an interrupt) shows as a
+    negative status, as a wrapper's 128+n, or, from GCC's driver, which
+    outlives its killed compiler proper, by name in err. Any other failure
+    counts as the source's own only when its output names an error
+    (named_error)."""
+    head = "%s on %s" % (os.path.basename(cmd[0]), src)
+    if rc < 0 or rc >= 128 or "signal terminated program" in err:
+        raise Refusal("KILLED: %s was ended by a signal (rc %d); nothing of it is kept. "
+                      "Commit again." % (head, rc))
+    if rc and not named_error:
+        raise Refusal("UNFINISHED: %s ended with rc %d and names no error in the source; nothing "
+                      "of it is kept. Commit again. Its output ends:\n%s"
+                      % (head, rc, err.strip()[-600:] or "(empty)"))
+
+
 def is_header(path):
     return path.endswith(HEADER_EXT)
 

@@ -15,7 +15,8 @@ reads one front-end and one middle-end row from it; skipped without gcc.
 OnDemandInputTest drives ratchet_lib's on-demand configure and build of
 build-produced inputs against a stub cmake, the mod SDK directory
 choice, the hook's windows-mingw SKIP reasons (no toolchain, no configured
-build directory), a windows-mingw database missing a generated header
+build directory), a compiler that did not end by itself leaving
+nothing in the cache, a windows-mingw database missing a generated header
 built and then decided, and a database older than a CMake file configured
 again (refused, naming the command, when it may not configure).
 
@@ -34,7 +35,9 @@ FENCES = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(FENCES))
 sys.path.insert(0, FENCES)
 
+import complexity_ratchet as cx  # noqa: E402
 import ratchet_lib as lib  # noqa: E402
+import tidy_ratchet as tr  # noqa: E402
 import warning_ratchet as wr  # noqa: E402
 
 ERRSET = {"-Werror=format", "-Wno-error=format-truncation",
@@ -458,6 +461,45 @@ class OnDemandInputTest(unittest.TestCase):
         self.assertEqual(self.cmake_runs(), [
             "--build %s --target openpete_generated_headers" % mdir])
         self.assertNotIn("SKIP", err.getvalue())
+
+    def test_an_unfinished_compiler_refuses_and_caches_nothing(self):
+        """The stand-in compiler and clang-tidy print one finding, then die by SIGKILL, themselves, below GCC's driver
+        (which exits 1 naming the signal) or below a wrapper (137), or fail naming no error in the source; the next
+        run is whole, and an error in the source is a result."""
+        cc, src = os.path.join(self.bindir, "cc"), os.path.join(self.tmp, "a.c")
+        open(src, "w").close()
+        cache = os.path.join(self.tmp, "cache")
+        finding = "echo '%s:1:1: warning: m [bugprone-x]'" % src
+
+        def measure(end, measure_fn):
+            with open(cc, "w") as fh:
+                fh.write("#!/bin/sh\n%s\n%s\n%s\n" % (finding, finding + " >&2", end))
+            os.chmod(cc, 0o755)
+            e = wr.Entry("core/a.c|a.o", "core/a.c", self.tmp, cc, [], src)
+            e.tidy = lambda: [cc, src]
+            return wr.measure_all([e], cache, "v", "s", wr.Hasher(self.tmp), 1, measure_fn=measure_fn)
+        ends = [("kill -9 $$", "KILLED"), ("exit 137", "KILLED"),
+                ("echo 'cc: fatal error: Killed signal terminated program cc1' >&2; exit 1", "KILLED"),
+                ("echo 'cc1: out of memory allocating 65536 bytes' >&2; exit 1", "UNFINISHED")]
+        for fn in (wr.measure, tr.measure):
+            for end, word in ends:
+                with self.subTest(fn.__module__ + ": " + end), self.assertRaisesRegex(lib.Refusal, word):
+                    measure(end, fn)
+            results, compiled, hits = measure("exit 0", fn)
+            self.assertEqual((len(results), compiled, hits), (1, 1, 0))
+            shutil.rmtree(cache)
+            error = "echo '%s:2:1: error: e [clang-diagnostic-error]'" % src
+            results, _, _ = measure("%s; %s >&2; exit 1" % (error, error), fn)
+            self.assertIn(results["core/a.c|a.o"]["rc"], (1, [1, 1]))
+            self.assertEqual(measure("%s; %s >&2; exit 1" % (error, error), fn)[1:], (0, 1))
+            shutil.rmtree(cache)
+        score = "echo \"%s:1:1: warning: function 'f' has cognitive complexity of 30 (threshold 0) [%s]\"" % (
+            src, cx.CHECK)
+        for end, word in ends:
+            with open(cc, "w") as fh:
+                fh.write("#!/bin/sh\n%s\n%s\n" % (score, end))
+            with self.subTest("complexity: " + end), self.assertRaisesRegex(lib.Refusal, word):
+                cx.run_tidy(cc, src, [], self.tmp, self.tmp)
 
     def test_sdk_directory_choice(self):
         games = {"spyro-1", "spyro-2"}

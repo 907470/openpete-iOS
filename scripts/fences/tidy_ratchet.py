@@ -225,7 +225,9 @@ def parse(stdout, directory):
 def measure(e):
     """-> {diags, rc, tail} of one clang-tidy run."""
     rc, out, err = wr.run(e.tidy(), e.dir)
-    return {"diags": parse(out, e.dir), "rc": rc,
+    diags = parse(out, e.dir)
+    lib.refuse_unfinished(e.tidy(), e.src, rc, err, any(d["sev"] == "error" for d in diags))
+    return {"diags": diags, "rc": rc,
             "tail": err.strip()[-600:] if rc else ""}
 
 

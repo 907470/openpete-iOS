@@ -550,7 +550,10 @@ def measure(e):
     """-> {fe: [diag], me: [diag], rc: (fe rc, me rc)} of one entry."""
     rc1, _, err1 = run(e.fe(), e.dir)
     rc2, _, err2 = run(e.me(), e.dir)
-    return {"fe": parse(err1, e.dir), "me": parse(err2, e.dir), "rc": [rc1, rc2],
+    fe, me = parse(err1, e.dir), parse(err2, e.dir)
+    for rc, err, diags in ((rc1, err1, fe), (rc2, err2, me)):
+        lib.refuse_unfinished([e.cc], e.src, rc, err, any(d["sev"] == "error" and d["path"] for d in diags))
+    return {"fe": fe, "me": me, "rc": [rc1, rc2],
             "tail": (err2 or err1).strip()[-600:] if (rc1 or rc2) else ""}
 
 
