@@ -285,7 +285,7 @@ RESTORE="restore its own files from a copy and delete none: reference '$REFERENC
 if [[ "$REF_CAPTURE" == yes ]]; then
     _archived="${XDG_DATA_HOME:-$HOME/.local/share}/openpete/golden-archive/$REFERENCE-${REF_ID:0:8}/$GAME/$(basename "$TRACE")"
     if [[ -f "$_archived" ]]; then
-        RESTORE="the set of $REFERENCE ${REF_ID:0:8} lies in $(dirname "$_archived"): use its files in place of these, and delete none"
+        RESTORE="the set of $REFERENCE ${REF_ID:0:8} lies in $(dirname "$_archived"): use its files here, and delete none"
     else
         RESTORE="no set of $REFERENCE ${REF_ID:0:8} at $(dirname "$_archived"): capture one into a new folder, scripts/capture_golden.sh --game $GAME --recipe $CONF --out NEW_FOLDER/$(basename "$TRACE"), and delete none"
     fi
@@ -320,13 +320,17 @@ fi
 
 # The golden is generated, not committed: a missing default golden is
 # captured from the reference build here, so a fresh checkout's
-# first gate run produces its own reference. An explicit trace path is never captured.
+# first gate run produces its own reference. One the archive holds is not
+# captured again: a link to it is missing. An explicit trace path is never captured.
 if [[ ! -f "$TRACE" ]]; then
     if [[ "$TRACE" != "$GOLDEN" ]]; then
         wrong "trace not found: $TRACE"
     fi
     if [[ "$REF_CAPTURE" != yes ]]; then
         absent "golden $TRACE missing, and its reference ('$REFERENCE') cannot be captured any more"
+    fi
+    if [[ -f "$_archived" ]]; then
+        absent "golden $TRACE missing; $RESTORE"
     fi
     if [[ ! -x third_party/reference/build/reference-capture ]]; then
         echo "[psx-oracle] run scripts/setup_reference.sh, then rerun (the golden is captured on the first run)" >&2

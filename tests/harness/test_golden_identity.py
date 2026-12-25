@@ -261,9 +261,28 @@ class GoldenIdentity(unittest.TestCase):
         archive.mkdir(parents=True)
         (archive / "golden.bin").write_bytes(trace(self.id))
         run = self.gate().stdout
-        self.assertIn(f"the set of ares {self.id[:8]} lies in {archive}: use its files in place of these, and delete none", run)
+        self.assertIn(f"the set of ares {self.id[:8]} lies in {archive}: use its files here, and delete none", run)
         self.assertNotIn("capture one", run)
         self.assertNotIn("or delete", run)
+
+    def test_missing_golden_the_archive_holds(self) -> None:
+        """A missing golden is refused, not captured, when the archive has its set; one of another id there does not count."""
+        self.golden.unlink()
+        self.disc.unlink()  # capture_golden.sh refuses for want of it before it starts the emulator
+        archive = self.dir / "data/openpete/golden-archive"
+        def put(reference_id: str) -> Path:
+            """Put a set of an id into the archive and return its folder."""
+            folder = archive / f"ares-{reference_id[:8]}" / "spyro-1"
+            folder.mkdir(parents=True)
+            (folder / "golden.bin").write_bytes(trace(reference_id))
+            return folder
+        put("0" * 40)
+        run = self.gate().stdout
+        self.assertNotIn("lies in", run)
+        self.assertRegex(run, "missing: capturing it|the reference emulator is not built")
+        folder = put(self.id)
+        self.refused(f"golden.bin missing; the set of ares {self.id[:8]} lies in {folder}: use its files here, and delete none", code=64)
+        self.assertNotIn("capturing it", self.gate().stdout)
 
     def test_sidecar_of_unknown_id(self) -> None:
         """A sidecar carrying another id is refused."""

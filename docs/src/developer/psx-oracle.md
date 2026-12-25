@@ -584,7 +584,8 @@ A golden is not committed. It is a function of the disc, the reference
 head, the region manifest and the recipe, and two captures from the
 same inputs are byte-identical (trace and every sidecar), so a checkout
 generates its own: `tests/golden/*/psxtrace-*` is ignored by git, and the
-gate captures a missing golden before verifying against it. Each game's
+gate captures a missing golden before verifying against it, unless the archive
+holds its set (below). Each game's
 recipe is `games/<game>/oracle.conf` (sourced as shell: golden path,
 record count, disc, manifest, anchor, the recorder options, and the
 openpete flags the gate run adds):
@@ -600,7 +601,8 @@ folder for another capture. The gate accepts the sets of one recorder id, the
 checkout's. Refusing one of another id, it names the set to use instead,
 `golden-archive/<reference>-<first 8 digits of the id>/<game>/` in
 `${XDG_DATA_HOME:-~/.local/share}/openpete`, where that set has been put by hand,
-or else the command that captures it. A cue may name its track by the name it was
+or else the command that captures it. A missing golden whose set lies there is
+refused the same way and not captured. A cue may name its track by the name it was
 dumped under; the reference then gets a link of that name to the `.bin` beside
 the cue. The rest of this section describes the
 recipes of the `earlier` reference.
@@ -789,7 +791,8 @@ tests/harness/check_psx_oracle.sh --game spyro-3
 golden path, the disc (`OPENPETE_DISC` overrides), the binary
 (`build/linux-release/openpete`,
 `OPENPETE_BIN` overrides) and the flags the run adds before the caller's
-(Spyro 3: `--no-card`). A missing default golden is captured first, which
+(Spyro 3: `--no-card`). A missing default golden that the
+archive does not hold is captured first, which
 takes about fifteen minutes for 20000 records; the script exits 64 when
 the reference is not built. An explicit trace path is never captured.
 `OPENPETE_ORACLE_WINDOWED=1` is the windowed row (ctest

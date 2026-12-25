@@ -183,6 +183,7 @@ BY_HAND = [
     ("a golden without its GTE sidecar passes", GATE, 'if [[ ! -f "$TRACE.gte" ]]; then', "if false; then"),
     ("missing sidecars pass", GATE, "if (( ${#_missing[@]} )); then", "if false; then"),
     ("frozen goldens are not checked", INPUTS, '    if [[ "$REF_CAPTURE" != yes ]]; then', '    if [[ "$REF_CAPTURE" != yes ]]; then return 0; fi\n    if false; then'),
+    ("a golden the archive holds is captured", GATE, '    if [[ -f "$_archived" ]]; then\n        absent', '    if false; then\n        absent'),
     ("an unaccepted golden passes", GATE, 'op_golden_accepted "$GAME" "$TRACE" \\\n    ||', 'op_golden_accepted "$GAME" "$TRACE" || true \\\n    ||'),
     ("a changed golden passes the manifest", INPUTS, '-- "${CAPTURE_ARGS[@]}" || rc=1', '-- "${CAPTURE_ARGS[@]}" || rc=0'),
     ("absent is always a skip", GATE, 'if [[ "${OPENPETE_ORACLE_REQUIRE:-0}" != 0 ]]; then', "if false; then"),
