@@ -1,5 +1,5 @@
 # tests/sched/present - the present-thread interleaving harness: the real
-# present_thread.c, the scene ring copied from native_render.c and the real
+# present_thread.c, the scene ring copied from the sources ring_sources.txt lists and the real
 # rhi_vulkan.c over a fake Vulkan device, under the scheduler of ../lib.
 #
 # The protocol objects are test copies compiled with -fsanitize=thread (the
@@ -12,14 +12,22 @@ set(PT_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 set(PT_GEN ${CMAKE_CURRENT_BINARY_DIR}/gen)
 file(MAKE_DIRECTORY ${PT_GEN})
 
+# The files the ring is copied from: every line of ring_sources.txt that is not a comment.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PT_DIR}/ring_sources.txt)
+file(STRINGS ${PT_DIR}/ring_sources.txt PT_RING_RELS REGEX "^[^#]")
+if(NOT PT_RING_RELS)
+    message(FATAL_ERROR "present_sched: ring_sources.txt lists no file")
+endif()
+list(TRANSFORM PT_RING_RELS PREPEND "${CMAKE_SOURCE_DIR}/" OUTPUT_VARIABLE PT_RING_SOURCES)
+
 add_custom_command(
     OUTPUT ${PT_GEN}/ring_extract.c ${PT_GEN}/pt_state.h
     COMMAND ${Python3_EXECUTABLE} ${PT_DIR}/extract_ring.py
-            ${CMAKE_SOURCE_DIR}/core/renderer/native_render.c
+            ${PT_RING_SOURCES}
             ${CMAKE_SOURCE_DIR}/core/runtime/present_thread.c
             ${PT_GEN}/ring_extract.c ${PT_GEN}/pt_state.h
     DEPENDS ${PT_DIR}/extract_ring.py
-            ${CMAKE_SOURCE_DIR}/core/renderer/native_render.c
+            ${PT_RING_SOURCES}
             ${CMAKE_SOURCE_DIR}/core/runtime/present_thread.c
     COMMENT "present_sched: copying the scene ring and the present thread's state"
     VERBATIM)
@@ -137,7 +145,8 @@ endif()
 
 # Negative controls: each mutant is a unified diff applied to a copy of one protocol file at build
 # time (apply_mutant.py refuses a patch that no longer applies, naming the mutant); its binary links
-# the mutated copy in place of the original. Mutants of present_thread.c and of the scene ring.
+# the mutated copy in place of the original. Mutants of present_thread.c and of the scene ring; a ring
+# mutant changes the ring source its patch names.
 set(PT_MUTANTS_PT claim_by_flag drain_no_release drain_no_busy_wait drain_release_before_claim
     drain_no_flush busy_exit_no_signal kick_no_signal)
 set(PT_MUTANTS_RING retire_early census_no_presented)
@@ -156,8 +165,17 @@ foreach(m IN LISTS PT_MUTANTS_PT PT_MUTANTS_RING PT_MUTANTS_NOISE)
         set(msrc ${CMAKE_SOURCE_DIR}/core/runtime/present_thread.c)
         set(mout ${mgen}/present_thread.c)
     else()
-        set(msrc ${CMAKE_SOURCE_DIR}/core/renderer/native_render.c)
-        set(mout ${mgen}/native_render.c)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PT_DIR}/mutants/${m}.patch)
+        file(STRINGS ${PT_DIR}/mutants/${m}.patch mrel REGEX "^\\+\\+\\+ b/")
+        string(REGEX REPLACE "^\\+\\+\\+ b/" "" mrel "${mrel}")
+        if(NOT mrel IN_LIST PT_RING_RELS)
+            message(FATAL_ERROR "present_sched: mutant ${m} changes '${mrel}', which ring_sources.txt does not list")
+        endif()
+        get_filename_component(mname ${mrel} NAME)
+        set(msrc ${CMAKE_SOURCE_DIR}/${mrel})
+        set(mout ${mgen}/${mname})
+        set(mring ${PT_RING_SOURCES})
+        list(TRANSFORM mring REPLACE "^.*/${mrel}$" "${mout}")
     endif()
     add_custom_command(
         OUTPUT ${mout}
@@ -190,9 +208,9 @@ foreach(m IN LISTS PT_MUTANTS_PT PT_MUTANTS_RING PT_MUTANTS_NOISE)
         add_custom_command(
             OUTPUT ${mgen}/ring_extract.c ${mgen}/pt_state.h
             COMMAND ${Python3_EXECUTABLE} ${PT_DIR}/extract_ring.py
-                    ${mout} ${CMAKE_SOURCE_DIR}/core/runtime/present_thread.c
+                    ${mring} ${CMAKE_SOURCE_DIR}/core/runtime/present_thread.c
                     ${mgen}/ring_extract.c ${mgen}/pt_state.h
-            DEPENDS ${PT_DIR}/extract_ring.py ${mout} ${CMAKE_SOURCE_DIR}/core/runtime/present_thread.c
+            DEPENDS ${PT_DIR}/extract_ring.py ${mring} ${CMAKE_SOURCE_DIR}/core/runtime/present_thread.c
             VERBATIM)
         present_sched_ring(present_sched_ring_${m} 48 ${mgen}/ring_extract.c)
         present_sched_harness(present_sched_${m} 48 present_sched_ring_${m} ${PT_GEN}/present_thread.sched.o)
@@ -221,7 +239,7 @@ add_custom_command(
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/fences/sched_seams.py check ${PT_SEAMS_ARGS}
             --stamp ${CMAKE_CURRENT_BINARY_DIR}/sched_seams.stamp
     DEPENDS ${CMAKE_SOURCE_DIR}/scripts/fences/sched_seams.py ${CMAKE_SOURCE_DIR}/scripts/fences/seam_guard.py
-            ${PT_DIR}/harness.c ${PT_DIR}/ring_epilogue.h ${PT_DIR}/extract_ring.py
+            ${PT_DIR}/harness.c ${PT_DIR}/ring_epilogue.h ${PT_DIR}/extract_ring.py ${PT_RING_SOURCES}
             ${CMAKE_SOURCE_DIR}/core/runtime/present_thread.c ${CMAKE_SOURCE_DIR}/core/renderer/native_render.c
             ${CMAKE_SOURCE_DIR}/core/rhi/rhi_vulkan.c
             ${PT_GEN}/present_thread.sched.o ${PT_GEN}/rhi_vulkan.sched.o
@@ -244,6 +262,9 @@ set_tests_properties(sched_seams PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
 add_test(NAME sched_seams_selftest
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/fences/tests/test_sched_seams.py)
 set_tests_properties(sched_seams_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
+
+add_test(NAME present_sched_extract_test
+         COMMAND ${Python3_EXECUTABLE} ${PT_DIR}/test_extract_ring.py)
 
 # The PCT soak (label slow): every scenario of the shipped ring and the random_clients scenario,
 # 2,000-step change-point range, ten minutes, base seed from the date; run at the end of a change to

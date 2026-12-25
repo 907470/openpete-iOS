@@ -12,7 +12,7 @@ the protocol exists to drift from it.
 | Part | Code under test |
 |---|---|
 | Present thread | `core/runtime/present_thread.c`, compiled whole |
-| Scene ring and display wrappers | 27 functions of `core/renderer/native_render.c`, copied by name by `tests/sched/present/extract_ring.py` |
+| Scene ring and display wrappers | the functions `tests/sched/present/extract_ring.py` lists (`RING_FUNCTIONS`), copied by name from the files `tests/sched/present/ring_sources.txt` lists |
 | RHI present path | `core/rhi/rhi_vulkan.c`, compiled whole, over a fake Vulkan device (`tests/sched/present/fakevk.c`) |
 | Compose | a stand-in for `render_frame_common` with its protocol calls under the same guards (`ring_epilogue.h`) |
 | Clients | a sim-thread driver script of the calls eager, the screenshot and capture brackets and stop make (`harness.c`) |
@@ -181,7 +181,7 @@ The target builds where the toolchain links `-fsanitize=thread`
 
 Each mutant is a unified diff `tests/sched/present/mutants/<mutant>.patch` (a
 description line, then the diff) against `present_thread.c` or
-`native_render.c`. At build time `apply_mutant.py` applies it to a copy,
+one of the ring sources (`ring_sources.txt`), named by its `+++` line. At build time `apply_mutant.py` applies it to a copy,
 and the copy is linked into `build/.../present/mutants/present_sched_<mutant>`.
 The context must match exactly; only the line offset may move. A patch that
 no longer applies fails the build with the mutant's name. `present_sched
@@ -225,7 +225,8 @@ in the same change set:
       in `config_setup` (`harness.c`); an `excluded` row is excluded there
       by `sched_watch_exclude`.
     - Extraction: `extract_ring.py` refuses a copied function that is
-      missing or defined twice. A new helper a copied function calls is a
+      missing or defined twice over the ring sources. A function that moves
+      to another file adds that file to `ring_sources.txt`. A new helper a copied function calls is a
       compile error naming it: stub it in `ring_prelude.h`.
     - Compose stand-in: `render_frame_common`'s protocol calls,
       `s_last_frame_presented` stores and returns, each with its enclosing

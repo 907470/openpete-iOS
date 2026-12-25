@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Copy the scene-ring and display-wrapper functions out of native_render.c, and the state structures out of present_thread.c, for the present-thread interleaving harness.
+"""Copy the scene-ring and display-wrapper functions out of the native renderer's sources, and the state structures out of present_thread.c, for the present-thread interleaving harness.
 
-usage: extract_ring.py <native_render.c> <present_thread.c> <ring_out.c> <pt_state_out.h>
+usage: extract_ring.py <ring source>... <present_thread.c> <ring_out.c> <pt_state_out.h>
+
+The ring sources are the files ring_sources.txt lists; a mutant passes its
+changed copy in place of one of them.
 
 ring_out.c includes ring_prelude.h (the ring's types, statics and stubbed
 helpers) and holds each function of RING_FUNCTIONS verbatim, so the harness
@@ -10,7 +13,8 @@ states (RING_DECLS), the constants the structures size by (PT_DECLS) and the tex
 of the same layout, so the harness reads present_thread.c's state after the
 build makes those statics global.
 Refuses (exit 1) when a listed function, structure or declaration is
-missing or defined twice.
+missing or defined twice, over all ring sources together: a function copied to
+a second file and left in the first is refused, naming both.
 """
 
 import re
@@ -52,7 +56,7 @@ PT_STATE = ["s_pt", "s_staged", "s_lat"]
 # Declarations of present_thread.c the state structures need, copied whole.
 PT_DECLS = [r"^enum \{ LAT_WINDOW[^\n]*\n"]
 
-# Declarations of native_render.c the ring's state needs, copied whole.
+# Declarations of the ring sources the ring's state needs, copied whole.
 RING_DECLS = [r"^enum \{ SS_FREE[^\n]*\n",
               r"^#define NR_RESIZE_IMMEDIATE_GRACE_NS[^\n]*\n",
               r"^#define NR_RESIZE_SETTLE_NS[^\n]*\n"]
@@ -86,10 +90,14 @@ def match_brace(text, i):
     raise SystemExit("extract_ring: unbalanced braces")
 
 
+def definition_pattern(name):
+    """Return the pattern of a function's definition at column 0, up to its opening brace."""
+    return re.compile(r"^[A-Za-z_][^;{}()\n]*?\b%s\s*\([^;{]*?\)\s*\{" % re.escape(name), re.M)
+
+
 def function_text(text, name):
     """Return the definition of function name: from its line's start (a definition at column 0) to its closing brace."""
-    pat = re.compile(r"^[A-Za-z_][^;{}()\n]*?\b%s\s*\([^;{]*?\)\s*\{" % re.escape(name), re.M)
-    hits = list(pat.finditer(text))
+    hits = list(definition_pattern(name).finditer(text))
     if not hits:
         raise SystemExit("extract_ring: function %s not defined in the input" % name)
     if len(hits) > 1:
@@ -98,6 +106,18 @@ def function_text(text, name):
     end = match_brace(text, m.end() - 1)
     line = text.count("\n", 0, m.start()) + 1
     return line, text[m.start():end]
+
+
+def function_in(sources, name):
+    """Return (path, line, definition) of a function defined once over the sources, a list of (path, text)."""
+    found = [(path, text) for path, text in sources if definition_pattern(name).search(text)]
+    if not found:
+        raise SystemExit("extract_ring: function %s not defined in any of: %s" % (
+            name, ", ".join(p for p, _ in sources)))
+    if len(found) > 1:
+        raise SystemExit("extract_ring: function %s defined in %s" % (name, " and ".join(p for p, _ in found)))
+    path, text = found[0]
+    return (path,) + function_text(text, name)
 
 
 def struct_text(text, name):
@@ -125,18 +145,20 @@ def decl_text(text, pattern):
 
 
 def main():
-    if len(sys.argv) != 5:
+    if len(sys.argv) < 5:
         raise SystemExit(__doc__)
-    nr_path, pt_path, ring_out, state_out = sys.argv[1:]
-    with open(nr_path, encoding="utf-8") as f:
-        nr = f.read()
+    ring_paths, (pt_path, ring_out, state_out) = sys.argv[1:-3], sys.argv[-3:]
+    sources = []
+    for path in ring_paths:
+        with open(path, encoding="utf-8") as f:
+            sources.append((path, f.read()))
     with open(pt_path, encoding="utf-8") as f:
         pt = f.read()
-    parts = ["/* Copied from %s by tests/sched/present/extract_ring.py; do not edit. */" % nr_path,
+    parts = ["/* Copied from %s by tests/sched/present/extract_ring.py; do not edit. */" % ", ".join(ring_paths),
              '#include "ring_prelude.h"', ""]
     for name in RING_FUNCTIONS:
-        line, body = function_text(nr, name)
-        parts.append("#line %d \"%s\"" % (line, nr_path))
+        path, line, body = function_in(sources, name)
+        parts.append("#line %d \"%s\"" % (line, path))
         parts.append(body)
         parts.append("")
     parts.append('#include "ring_epilogue.h"')
@@ -145,7 +167,7 @@ def main():
     hdr = ["/* Copied from %s by tests/sched/present/extract_ring.py; do not edit. */" % pt_path,
            "#ifndef PT_STATE_H", "#define PT_STATE_H", '#include "pt_state_prelude.h"', ""]
     for pattern in RING_DECLS:
-        hdr.append(decl_text(nr, pattern))
+        hdr.append(decl_text("\n".join(text for _, text in sources), pattern))
     for pattern in PT_DECLS:
         hdr.append(decl_text(pt, pattern))
     for name in PT_STATE:
