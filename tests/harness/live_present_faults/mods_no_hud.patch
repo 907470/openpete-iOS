@@ -1,0 +1,13 @@
+The direct arm leaves out the mod HUD.
+Rows: spyro-1:mods=FAIL spyro-1:direct=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24335,7 +24335,6 @@
+     /* SCENE point then mod HUD - vk variant, live + record composes. */
+     NR_PROF_BEGIN("cmp.chrome");
+     scene_postfx_split();
+-    draw_mod_overlay();
+     /* Chrome - the live present only, never screenshots or dumps, where
+      * s_overlay_live is 0. The dev overlay under a live COMPOSITE chain is
+      * re-drawn on top of the chain's output (present_native). */

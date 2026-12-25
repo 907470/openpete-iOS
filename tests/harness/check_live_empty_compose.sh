@@ -65,6 +65,8 @@ source scripts/lib/game.sh
 source scripts/lib/xvfb.sh
 # shellcheck source=scripts/lib/sandbox.sh
 source scripts/lib/sandbox.sh
+# shellcheck source=scripts/lib/live_leg.sh
+source scripts/lib/live_leg.sh
 
 # Unattended launcher: every run this script starts is silenced.
 # (scripts/fences/rumble_guard.py enforces this.)
@@ -97,8 +99,6 @@ WIDTH=640
 HEIGHT=432
 PX_LEVEL=8
 PX_MAX=8
-LEG_RUNTIME=840
-LEG_TIMEOUT=900
 
 MANIFEST="$(pg_corpus_manifest "$GAME" live-empty-compose-corpus.manifest)"
 pg_manifest "$MANIFEST" pipe
@@ -109,47 +109,22 @@ op_xvfb_prefix live-empty-compose "${WIDTH}x${HEIGHT}"
 [[ -n "$OUT" ]] || OUT="${PG_BUILD_DIR:-build/linux-release}/live-empty-compose/$GAME"
 mkdir -p "$OUT"
 
-# Pixels of A differing from B by more than PX_LEVEL in any channel, or
-# "shape" / "missing".
-px_diff() {
-    python3 - "$1" "$2" "$PX_LEVEL" <<'PY'
-import os, sys
-import numpy as np
-from PIL import Image
-a, b, lvl = sys.argv[1], sys.argv[2], int(sys.argv[3])
-if not (os.path.isfile(a) and os.path.isfile(b)):
-    print("missing"); sys.exit(0)
-A = np.asarray(Image.open(a).convert("RGB")).astype(int)
-B = np.asarray(Image.open(b).convert("RGB")).astype(int)
-print("shape" if A.shape != B.shape else int((np.abs(A - B) > lvl).any(axis=2).sum()))
-PY
-}
-
-# One leg. The leg's directory and log are deleted before the run and the
-# log asserted after it, so no output of an earlier run is read as this
-# one's. stdin is closed: the row loop reads the manifest on its own stdin.
+# One leg (scripts/lib/live_leg.sh).
 run_leg() {  # dir movie flim dump og mode(headless|live) scale slotref(1|0) stall(1|0)
-    local dir="$1" movie="$2" flim="$3" dump="$4" og="$5" mode="$6" scale="$7" ref="$8" stall="$9"
-    rm -rf "${dir:?}"; mkdir -p "$dir"
-    local -a env=(OPENPETE_VIBRATION=0 "${ROW_ENV[@]}")
-    local -a args=(--no-config --disc "$PG_DISC" --disc-cache 0 --mute 1 --vibration 0
-                   --renderer vk "${PG_RUN_ARGS[@]}" --bk2 "$movie"
-                   --frame-limit "$flim" --max-runtime-seconds "$LEG_RUNTIME" "${ROW_ARGS[@]}")
+    local dir="$1" movie="$2" flim="$3" dump="$4" og="$5" mode="$6" scale="$7" ref="$8" stall="$9" e
+    local -a env=()
+    for e in "${ROW_ENV[@]}"; do env+=(--env "$e"); done
+    local -a args=(--renderer vk --bk2 "$movie" --frame-limit "$flim" "${ROW_ARGS[@]}")
     if [[ "$mode" == headless ]]; then
-        op_own_run env "${env[@]}" timeout -k 10 "$LEG_TIMEOUT" "$PG_BIN" --headless \
-            "${args[@]}" --screenshot-on-frame "$og" --screenshot-output "$dir/shot__{n}.png" \
-            </dev/null >"$dir/run.log" 2>&1
-    else
-        (( stall )) && env+=(OPENPETE_HOLD_STALL_FRAME="$dump")
-        env+=(OPENPETE_HOLD_SLOT_REF="$ref"
-              OPENPETE_HOLD_CENSUS=1 OPENPETE_PT_DUMP="$dump"
-              OPENPETE_PT_DUMP_COUNT=1 OPENPETE_PT_DUMP_PATH="$dir")
-        op_own_run env "${env[@]}" "${OP_XVFB[@]}" timeout -k 10 "$LEG_TIMEOUT" "$PG_BIN" \
-            "${args[@]}" --input-lock --background 1 --window "${WIDTH}x${HEIGHT}" \
-            --vsync 0 --render-fps 120 --tick-scale "$scale" --perf-stats off --osd off \
-            </dev/null >"$dir/run.log" 2>&1
+        op_leg "$dir" headless "${env[@]}" -- "${args[@]}" \
+            --screenshot-on-frame "$og" --screenshot-output "$dir/shot__{n}.png"
+        return
     fi
-    [[ -s "$dir/run.log" ]]
+    (( stall )) && env+=(--env OPENPETE_HOLD_STALL_FRAME="$dump")
+    env+=(--env OPENPETE_HOLD_SLOT_REF="$ref" --env OPENPETE_HOLD_CENSUS=1 --env OPENPETE_PT_DUMP="$dump"
+          --env OPENPETE_PT_DUMP_COUNT=1 --env OPENPETE_PT_DUMP_PATH="$dir")
+    op_leg "$dir" live "${env[@]}" -- "${args[@]}" --window "${WIDTH}x${HEIGHT}" \
+        --vsync 0 --render-fps 120 --tick-scale "$scale" --perf-stats off --osd off
 }
 
 # A `hold-scene:` counter from a leg log, empty when absent.
@@ -207,7 +182,7 @@ while IFS='|' read -r bk2 flim dump og launch; do
         branch="$(grep -aE "^\[hold\] empty f=[0-9]+ scene=$dump .* slot=1 " "$log" 2>/dev/null |
                   head -1 | sed -nE 's/.* -> ([a-z-]+).*/\1/p')"
         lost="$(hold_count "$log" lost)"
-        px="$(px_diff "${png:-$d/none.png}" "$ref_png")"
+        px="$(op_px_diff "${png:-$d/none.png}" "$ref_png" "$PX_LEVEL")"
         eager=$(grep -ac 'eager: engaged' "$log" 2>/dev/null)
         verdict=PASS; why=""
         if (( eager == 0 )); then verdict=VACUOUS; why="eager not engaged"

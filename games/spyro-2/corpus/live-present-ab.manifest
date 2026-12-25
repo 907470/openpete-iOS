@@ -1,0 +1,10 @@
+# Live-present A/B corpus - tests/harness/check_live_present_ab.sh
+#
+# Summer Forest in a window wider than the display, with the walked terrain
+# and with the retained cache; and the eager ring and stage path. The arms
+# of the live compose are Spyro 1's rows.
+#
+#   <row> | <leg> | <first VBL> | <count> | <frame limit> | <want> | <launch tokens>
+wide       | inline | 1480 | 4 | 2080 | arm=direct wide shows=scene       | --window 960x432 --skip-to-level summer_forest
+wide-cache | inline | 1480 | 4 | 2080 | arm=direct wide cache shows=scene | --window 960x432 --skip-to-level summer_forest OPENPETE_TERRAIN_CACHE_FORCE=1
+eager      | eager  | -    | - | 2110 | staged                            | --window 640x432 --skip-to-level summer_forest --tick-scale 0.1

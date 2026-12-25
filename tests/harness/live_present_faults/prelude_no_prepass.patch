@@ -1,0 +1,13 @@
+The live present records no depth pre-pass.
+Rows: spyro-1:direct=FAIL
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -26915,7 +26915,6 @@
+     /* Shared WORLD-opaque depth pre-pass (its own render pass) - must record
+      * before every consumer pass; one raster serves rtt/SSAA/offscreen alike. */
+     NR_PROF_BEGIN("render.prepass");
+-    native_depth_prepass(od_serve(rr_live_base()));   /* GPU zones "prepass" + "prepass_depth" */
+     /* Moby occlusion grid: reduce + ring-readback (live presents only). */
+     rhi_gpu_zone_begin(s_nr.dev, "occl");
+     native_occl_downsample();

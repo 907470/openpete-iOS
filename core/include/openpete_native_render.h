@@ -661,7 +661,8 @@ int  openpete_native_fps_overlay_enabled(void);
  * rounded to the nearest integer. The overlay's FPS line prints it. A
  * headless run makes no presents and composes one scene per tick, so it
  * returns the NTSC tick rate 1125000/37609 Hz rounded (30), a value
- * independent of host speed.
+ * independent of host speed. OPENPETE_FPS_HOLD=N makes every call return N,
+ * so an image of the readout does not depend on the host.
  * @return Presents per second; 0 before the first window completes; the
  *         rounded tick rate under --headless. */
 int  openpete_native_fps_value(void);
@@ -1095,14 +1096,22 @@ void openpete_native_set_version_osd(int on);
  * @return 1 when the release build's line shows, else 0. */
 int  openpete_native_version_osd(void);
 
+/** @brief Return the text OPENPETE_VERSION_LINE_DEMO asks the version line to show, in any build.
+ *
+ * A harness gives two builds one text, since the line otherwise names the
+ * build's own commit or tag; it draws as an untagged build's line does.
+ * @return The text, or NULL when the variable is unset or empty. */
+const char *openpete_native_version_demo(void);
+
 /** @brief Return 1 when this build draws a version line.
  *
  * 0 for a build no distribution preset made (openpete_build_distributed):
  * such a build is never distributed. 1 for a
  * distribution build that is not a tagged release, whatever the knob: the
  * line is what names the build in a screenshot of it. For a tagged release,
- * the --version-osd value. The game-side builder asks before building glyph
- * geometry.
+ * the --version-osd value. 1 for any build given a demo text
+ * (openpete_native_version_demo). The game-side builder
+ * asks before building glyph geometry.
  * @return 1 when a version line is drawn, else 0. */
 int openpete_native_version_line_enabled(void);
 

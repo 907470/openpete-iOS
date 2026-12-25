@@ -1,0 +1,14 @@
+No finished scene moves into a ring slot.
+Rows: spyro-1:eager=VACUOUS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -26357,7 +26357,7 @@
+         const int cand = (s_ring_head + i) % SCENE_RING;
+         if (s_ring[cand].state == SS_FREE) { idx = cand; break; }
+     }
+-    if (idx < 0) {
++    if (idx < 0 || idx >= 0) {
+         s_ring_census.refused_full++; SDL_UnlockMutex(ring_mx());
+         scene_keep_refused_stamp();
+         return -1;

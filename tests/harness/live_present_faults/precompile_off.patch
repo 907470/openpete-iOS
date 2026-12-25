@@ -1,0 +1,16 @@
+The precompile never runs.
+Rows: spyro-1:precompile=VACUOUS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -7271,8 +7271,8 @@
+  * @return 1 to run the precompile. */
+ static int nr_precompile_wanted(const rhi_device *dev) {
+     const char* e = op_envrow_get("OPENPETE_PRECOMPILE_FORCE");
+-    if (e && *e) return *e != '0';
+-    return !s_nr.sync_run && !rhi_device_is_software(dev);
++    (void)e; (void)dev;
++    return 0;
+ }
+ 
+ /** @brief Return whether the variant walk runs in the background, stepped once per present after bring-up, instead of inside the boot wait.

@@ -1,0 +1,14 @@
+The retained terrain's own copy of the screen mapping is one line off.
+Rows: spyro-1:wide-cache=FAIL spyro-1:wide=PASS spyro-2:wide-cache=FAIL spyro-3:wide-cache=FAIL
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -10782,7 +10782,7 @@
+     out->disp_w = s_nr.disp_w > 0 ? (float)s_nr.disp_w : 512.0f;
+     float disp_h = s_nr.disp_h > 0 ? (float)s_nr.disp_h : 240.0f;
+     out->clip_h = s_nr.clip_h > 0 ? (float)s_nr.clip_h : 224.0f;
+-    out->band   = (disp_h - out->clip_h) * 0.5f;
++    out->band   = (disp_h - out->clip_h) * 0.5f + 1.0f;
+     out->x_base = s_nr.p0_cx - s_nr.p0_hx;
+     out->x_span = 2.0f * s_nr.p0_hx;
+     out->y_base = 0.0f + s_nr.p0_hy;

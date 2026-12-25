@@ -21870,8 +21870,20 @@ int  openpete_native_perf_stats_level(void) { return op_live_get(&s_perf_stats_w
 
 int  openpete_native_perf_stats_last(void) { return s_perf_stats_last; }
 int  openpete_native_fps_overlay_enabled(void) { return openpete_native_perf_stats_level() != OPENPETE_PERF_OFF; }
+/** @brief Return the rate OPENPETE_FPS_HOLD fixes the stats readout at, read once.
+ * @return The rate; 0 when the variable is unset or not positive. */
+static int fps_hold(void)
+{
+    static OP_ONCE_INT s_hold = -1;
+    const int v = op_once_int_get(&s_hold);
+    if (v >= 0) return v;
+    const char *e = op_envrow_get("OPENPETE_FPS_HOLD");
+    const int n = e ? atoi(e) : 0;
+    return op_once_int_fill(&s_hold, n > 0 ? n : 0);
+}
 int  openpete_native_fps_value(void)
 {
+    if (fps_hold() > 0) return fps_hold();
     /* A headless run makes no presents to count; it composes one scene per
      * tick, the rate the match-sim pacer it runs under presents at. Report
      * the NTSC tick rate rounded to the nearest integer as the live window
@@ -22568,8 +22580,15 @@ static int s_version_osd = 1;
 void openpete_native_set_version_osd(int on) { s_version_osd = on ? 1 : 0; }
 int  openpete_native_version_osd(void) { return s_version_osd; }
 
+/* The line's demo text; documented at the declaration. */
+const char *openpete_native_version_demo(void) {
+    const char *e = op_envrow_get("OPENPETE_VERSION_LINE_DEMO");
+    return (e && *e) ? e : NULL;
+}
+
 /* Version-line gate; documented at the declaration. */
 int openpete_native_version_line_enabled(void) {
+    if (openpete_native_version_demo()) return 1;
     if (!openpete_build_distributed()) return 0;
     if (!openpete_build_tagged()) return 1;
     return s_version_osd;
@@ -23890,6 +23909,11 @@ enum { PC_SCENE = 0, PC_VRAM, PC_REF, PC_CLEAR, PC_OUTCOMES };
 enum { PC_CANON = 0, PC_INTER, PC_INLINE, PC_KINDS };
 static const char *const s_pc_outcome_name[PC_OUTCOMES] = { "scene", "vram-fb", "psycross-ref", "clear" };
 static const char *const s_pc_kind_name[PC_KINDS] = { "canonical", "intermediate", "inline" };
+/* Which arm of the live compose drew the present: PsyCross's picture, the
+ * scene into the window image, through the supersampled target, or through
+ * the --resolution base at one sample or supersampled. */
+enum { PC_ARM_PSYCROSS = 0, PC_ARM_DIRECT, PC_ARM_SSAA, PC_ARM_BASE, PC_ARM_BASE_SSAA, PC_ARMS };
+static const char *const s_pc_arm_name[PC_ARMS] = { "psycross", "direct", "ssaa", "base", "base-ssaa" };
 static struct {
     unsigned n[PC_KINDS][PC_OUTCOMES];
     int      ext_w[PC_KINDS], ext_h[PC_KINDS];   /* first extent seen for this kind */
@@ -23908,10 +23932,16 @@ static struct {
     int      last_outcome, last_kind;
     unsigned begin_refused;        /* render_frame_common could not begin a frame */
     unsigned total;
+    int      arm;                  /* PC_ARM_* of the last compose */
+    unsigned arm_n[PC_ARMS];       /* presents tallied per arm */
+    unsigned staged;               /* of total, those that ended in a stage image */
 } s_pc = { .last_outcome = -1, .last_kind = -1 };
 /* What the compose put on screen, set by compose_variant, read once the
  * present is known to have gone out. -1 = no compose ran. */
 static int s_pc_cur = -1;
+/* The frame in progress ends in stage image `s_stage_target` instead of a
+ * present (rhi_end_frame_to_stage) when >= 0. */
+static int s_stage_target = -1;
 /* The clear colour and hold branch of the last compose (hold_redirect_begin), for the trace line. */
 static uint32_t s_pc_clear;
 static int      s_pc_hold = -1;
@@ -23974,7 +24004,7 @@ static void pc_ring_audit(int kind, int tc_drawn)
  * window extent, openpete_frame at the present, the non-2D and 2D triangles of
  * the composed scene, the clear colour the compose drew and
  * the hold branch it took (s_pc_hold: -1 its own scene, HOLD_V_CLEAR a
- * fill, else the held pool entry).
+ * fill, else the held pool entry) and the compose arm (s_pc.arm).
  * @param kind PC_CANON, PC_INTER or PC_INLINE.
  * @param outcome PC_SCENE, PC_VRAM, PC_REF or PC_CLEAR.
  * @param ntri Triangles of the composed scene.
@@ -23987,10 +24017,10 @@ static void pc_trace_print(int kind, int outcome, int ntri, int tc_drawn)
     const double alpha = s_ps_slot ? s_ps_slot->alpha : 0.0;
     const int paired = s_ps_slot ? s_ps_slot->paired : 0;
     fprintf(stderr, "[present] #%u kind=%s shows=%s frame=%u stamp=%08x n=%d tc=%d alpha=%.4f paired=%d %dx%d fe=%d"
-                    " now=%u world=%d twod=%d clear=%08x hold=%d\n",
+                    " now=%u world=%d twod=%d clear=%08x hold=%d arm=%s\n",
             s_pc.total, s_pc_kind_name[kind], s_pc_outcome_name[outcome], frame, scene_present_stamp(),
             ntri, tc_drawn, alpha, paired, s_nr.win_w, s_nr.win_h, s_render_full_extent,
-            openpete_frame_published(), pv.n - twod, twod, s_pc_clear, s_pc_hold);
+            openpete_frame_published(), pv.n - twod, twod, s_pc_clear, s_pc_hold, s_pc_arm_name[s_pc.arm]);
 }
 
 /** @brief Tally one composed present into the per-present census.
@@ -23998,7 +24028,7 @@ static void pc_trace_print(int kind, int outcome, int ntri, int tc_drawn)
  * Called by render_frame_common after the frame is submitted. It consumes
  * the outcome compose_variant recorded (no compose leaves nothing to tally)
  * and counts it under the scene kind (inline, canonical, intermediate), with
- * the full-extent count, the triangle and retained-terrain ranges, the
+ * the compose arm, the stage-image and full-extent counts, the triangle and retained-terrain ranges, the
  * target extent and the outcome and kind flip counts; under
  * OPENPETE_PRESENT_TRACE it also prints one trace line. A frame rendered into a stage image is
  * counted here, when composed; the swapchain can still decline its later
@@ -24012,6 +24042,8 @@ static void pc_note(void)
                    : s_ps_slot->kind == OP_PACE_CANONICAL ? PC_CANON : PC_INTER;
     s_pc.total++;
     s_pc.n[kind][outcome]++;
+    s_pc.arm_n[s_pc.arm]++;
+    s_pc.staged += s_stage_target >= 0;
     if (s_render_full_extent) s_pc.full_extent[kind]++;
     const int ntri = ps_ntri();
     int tc_drawn = 0, tc_hp = 0, tc_lp = 0, tc_nv = 0, tc_gen[8];
@@ -24065,6 +24097,11 @@ void openpete_native_present_census_report(void)
                "%u composed frame(s) total, %u showed something other than their predecessor, "
                "%u changed scene kind; %u frame(s) never began",
                s_pc.total, s_pc.outcome_flips, s_pc.kind_flips, s_pc.begin_refused);
+    OPL_INFO_F("present-census", "compose arms: psycross=%u direct=%u ssaa=%u base=%u base-ssaa=%u; "
+               "ends: stage=%u swapchain=%u",
+               s_pc.arm_n[PC_ARM_PSYCROSS], s_pc.arm_n[PC_ARM_DIRECT], s_pc.arm_n[PC_ARM_SSAA],
+               s_pc.arm_n[PC_ARM_BASE], s_pc.arm_n[PC_ARM_BASE_SSAA],
+               s_pc.staged, s_pc.total - s_pc.staged);
     if (s_ra.compared) {
         char per[256] = "";
         int at = 0;
@@ -24194,6 +24231,7 @@ static void compose_variant(void)
      * render, and there is none. A missing ref_tex (PsyCross has not presented
      * a frame yet) leaves the clear, one present long. */
     if (!s_nr.scene_live) {
+        s_pc.arm = PC_ARM_PSYCROSS;
         rhi_begin_offscreen(s_nr.dev, 0.0f, 0.0f, 0.0f, 1.0f);
         if (s_nr.ref_tex && s_nr.layout_ref_w > 0) {
             bind_scene_pipe(s_nr.blit_pipe);
@@ -24258,6 +24296,7 @@ static void compose_variant(void)
          * arbitrary clear colour defeats the fast-clear/compression path and
          * taxes every later colour write (~+130us on both the clear and the
          * WORLD group at 4K SSAA4), cancelling the saved quad. */
+        s_pc.arm = PC_ARM_SSAA;
         rhi_gpu_zone_begin(s_nr.dev, "sc.scene");
         { int kw, kh; rhi_texture_extent(s_nr.ss_rtt, &kw, &kh);
           native_terrain_key_pass(0, kw, kh); }
@@ -24301,6 +24340,7 @@ static void compose_variant(void)
      * draw_native_scene sampling frozen_tex - composes here too on menu frames. An
      * empty scene falls back to re-displaying the PSX VRAM framebuffer (loading
      * screens / transitions / pre-scene bootstrap). */
+    s_pc.arm = PC_ARM_DIRECT;
     native_terrain_key_pass(0, s_nr.win_w, s_nr.win_h);
     rhi_begin_offscreen(s_nr.dev, 0.0f, 0.0f, 0.0f, 1.0f);
     s_pc_cur = PC_CLEAR;                 /* no layout yet: the clear is the picture */
@@ -24705,6 +24745,7 @@ static bool rr_compose_into_base(const openpete_render_res_plan_t *p)
 static void compose_base(void)
 {
     const openpete_render_res_plan_t *p = &s_rr.plan;
+    s_pc.arm = p->s > 1 && s_nr.ss_rtt ? PC_ARM_BASE_SSAA : PC_ARM_BASE;
     s_rr.composes++;
     const bool drew = rr_compose_into_base(p);
     freeze_bd_world_note(s_bdl.world, drew);
@@ -26535,7 +26576,9 @@ void openpete_native_render_frame(uint64_t record_pts_us) OP_REQUIRES(sim)
       render_frame_common(record_pts_us, have_ref);
       hold_redirect_end(hk, prev);
       freeze_bd_note_present(-1, rhi_frame_serial(s_nr.dev) != b0);
-      pt_dump_maybe(rhi_frame_serial(s_nr.dev) != b0, s_scene_frame, s_scene_frame, s_scene_freeze, -1, 0, 0.0, 0, s_scene_n); }
+      /* PsyCross's picture has no scene to stamp: it is pinned by the VBL counter. */
+      const unsigned pin = s_nr.scene_live ? s_scene_frame : openpete_frame_published();
+      pt_dump_maybe(rhi_frame_serial(s_nr.dev) != b0, pin, pin, s_scene_freeze, -1, 0, 0.0, 0, s_scene_n); }
     ps_live_end(lprev);
 }
 
@@ -26547,10 +26590,6 @@ void openpete_native_render_frame(uint64_t record_pts_us) OP_REQUIRES(sim)
  * PRESENTED with the serial of the frame that carries it - or back to FREE
  * when the swapchain declined, which is a refused present, not a shown one.
  * Returns 1 if a present went out. */
-/* The frame in progress ends in stage image `s_stage_target` instead of a
- * present (rhi_end_frame_to_stage) when >= 0. */
-static int s_stage_target = -1;
-
 /** @brief Trace a rendered present and write its offscreen image under OPENPETE_PT_DUMP.
  *
  * OPENPETE_PT_DUMP=N (diagnostic) selects rendered scenes extracted at VBL N
@@ -26598,9 +26637,9 @@ static void pt_dump_maybe(int rendered, unsigned frame, uint32_t stamp, uint32_t
             else snprintf(path, sizeof path, "%s/p%05u-%s-f%u-s%08x.png",
                           tmpl, s_dump_seq, kname, frame, (unsigned)stamp);
         }
-        fprintf(stderr, "[pt-dump] seq=%u kind=%s stamp=%08x frame=%u freeze=%08x tri=%d target=%.3fms alpha=%.4f paired=%d%s%s\n",
+        fprintf(stderr, "[pt-dump] seq=%u kind=%s stamp=%08x frame=%u freeze=%08x tri=%d target=%.3fms alpha=%.4f paired=%d arm=%s%s%s\n",
                 s_dump_seq, kname, stamp, frame, freeze, ntri,
-                (double)target_ns / 1e6, alpha, paired, path[0] ? " -> " : "", path);
+                (double)target_ns / 1e6, alpha, paired, s_pc_arm_name[s_pc.arm], path[0] ? " -> " : "", path);
         if (path[0]) {
             size_t cap = (size_t)s_nr.win_w * (size_t)s_nr.win_h * 4u;
             unsigned char *buf = cap ? malloc(cap) : NULL;

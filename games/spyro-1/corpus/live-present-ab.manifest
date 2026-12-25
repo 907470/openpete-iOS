@@ -1,0 +1,22 @@
+# Live-present A/B corpus - tests/harness/check_live_present_ab.sh
+#
+# One inline row per arm of the live compose (direct, supersampled,
+# --resolution base at one sample and supersampled, PsyCross's picture), at
+# 4:3 in the reference window, over Artisans with the walked terrain; then
+# the direct arm in a window wider than the display, with the walked terrain
+# and with the retained cache; the boot precompile; the chrome blocks; and
+# the postfx points and the mod HUD.
+#
+#   <row> | <leg> | <first VBL> | <count> | <frame limit> | <want> | <launch tokens>
+direct     | inline | 1850 | 4 | 1870 | arm=direct shows=scene                    | --window 640x448 --aspect 4:3 --skip-to-level artisans
+ssaa       | inline | 1850 | 4 | 1870 | arm=ssaa shows=scene differs=direct       | --window 640x448 --aspect 4:3 --skip-to-level artisans --ssaa 2
+base       | inline | 1850 | 4 | 1870 | arm=base shows=scene differs=direct       | --window 640x448 --aspect 4:3 --skip-to-level artisans --resolution 320x224
+base-ssaa  | inline | 1850 | 4 | 1870 | arm=base-ssaa shows=scene differs=base    | --window 640x448 --aspect 4:3 --skip-to-level artisans --resolution 320x224 --ssaa 2
+psycross   | inline | 1850 | 4 | 1870 | arm=psycross shows=psycross-ref           | --window 640x448 --aspect 4:3 --skip-to-level artisans --renderer psycross
+wide       | inline | 1850 | 4 | 1870 | arm=direct wide                           | --window 960x448 --skip-to-level artisans
+wide-cache | inline | 1850 | 4 | 1870 | arm=direct wide cache                     | --window 960x448 --skip-to-level artisans OPENPETE_TERRAIN_CACHE_FORCE=1
+precompile | inline | 1850 | 4 | 1870 | arm=direct precompile differs=direct      | --window 640x448 --aspect 4:3 --skip-to-level artisans --dither 1 OPENPETE_PRECOMPILE_FORCE=1
+overlays   | inline | 1850 | 4 | 1870 | arm=direct overlays differs=direct        | --window 640x448 --aspect 4:3 --skip-to-level artisans --perf-stats fps --osd on OPENPETE_OSD_DEMO=2 OPENPETE_MENU_DEMO=1 OPENPETE_FPS_HOLD=60 OPENPETE_VERSION_LINE_DEMO=v0.0.0-ab
+mods       | inline | 1850 | 4 | 1870 | arm=direct differs=direct log=hud-stopwatch:_ticking | --window 640x448 --aspect 4:3 --skip-to-level artisans --mods scene-sepia,crt-filter,hud-stopwatch
+eager      | eager  | -    | - | 1900 | staged                                    | --window 640x448 --skip-to-level artisans --tick-scale 0.1 OPENPETE_TERRAIN_CACHE_FORCE=1
+unstaged   | eager  | -    | - | 1900 | unstaged                                  | --window 640x448 --skip-to-level artisans --tick-scale 0.1 OPENPETE_PT_STAGED=0

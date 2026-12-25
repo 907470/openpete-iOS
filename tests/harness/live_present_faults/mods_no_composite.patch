@@ -1,0 +1,14 @@
+The live present leaves out the COMPOSITE postfx point.
+Rows: spyro-1:mods=FAIL spyro-1:direct=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -26959,7 +26959,7 @@
+         pfx_drain_retired();
+         int pw = 0, ph = 0;
+         rhi_offscreen_extent(s_nr.dev, &pw, &ph);
+-        (void)native_postfx_run(0 /* COMPOSITE */, NULL, pw, ph);
++        (void)pw; (void)ph;
+         /* Dev overlay over the FILTERED composite: compose_variant skips
+          * it whenever this chain is active (same predicate), so screen
+          * filters (CRT masks) never render over the config panel - draw

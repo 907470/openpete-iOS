@@ -1,0 +1,14 @@
+The direct arm gives the key pass half the window width.
+Rows: spyro-1:direct=FAIL spyro-1:ssaa=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24318,7 +24318,7 @@
+      * empty scene falls back to re-displaying the PSX VRAM framebuffer (loading
+      * screens / transitions / pre-scene bootstrap). */
+     s_pc.arm = PC_ARM_DIRECT;
+-    native_terrain_key_pass(0, s_nr.win_w, s_nr.win_h);
++    native_terrain_key_pass(0, s_nr.win_w / 2, s_nr.win_h);
+     rhi_begin_offscreen(s_nr.dev, 0.0f, 0.0f, 0.0f, 1.0f);
+     s_pc_cur = PC_CLEAR;                 /* no layout yet: the clear is the picture */
+     bool scene_drew = false;

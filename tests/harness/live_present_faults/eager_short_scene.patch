@@ -1,0 +1,13 @@
+A ring slot composes half of its scene.
+Rows: spyro-1:eager=FAIL
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -26653,6 +26653,7 @@
+     scene_slot_t *sl = &s_ring[slot];
+     rhi_set_present_blocking(s_nr.dev, true);
+     variant_apply_pending();
++    sl->n /= 2;
+     s_ps_slot = sl;
+     openpete_mods_material_view_set(&sl->matview);
+     s_stage_target = stage;

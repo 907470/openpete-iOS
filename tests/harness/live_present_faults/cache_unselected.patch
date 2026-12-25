@@ -1,0 +1,14 @@
+The live present selects no retained terrain state.
+Rows: spyro-1:wide-cache=VACUOUS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -26896,7 +26896,7 @@
+      * destruction legal here and illegal on the builder's thread. */
+     NR_PROF_BEGIN("render.tercache");
+     openpete_tercache_present_service();
+-    openpete_tercache_frame_select(scene_present_stamp());
++    openpete_tercache_frame_select(0u);
+     NR_PROF_END();   /* render.tercache */
+     /* Tag this frame's GPU work with its RHI frame serial, so the frame-lagged
+      * harvest (next few frames) binds each zone set back to the frame that

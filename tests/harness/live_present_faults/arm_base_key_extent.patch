@@ -1,0 +1,14 @@
+The --resolution arm at one sample gives the key pass half the base's width.
+Rows: spyro-1:base=FAIL spyro-1:base-ssaa=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24699,7 +24699,7 @@
+             rhi_end_render_target(s_nr.dev, s_nr.native_rtt);
+         }
+     } else {
+-        native_terrain_key_pass(1, p->bw, p->bh);
++        native_terrain_key_pass(1, p->bw / 2, p->bh);
+         rhi_begin_render_target(s_nr.dev, s_nr.native_rtt, 0.0f, 0.0f, 0.0f, 1.0f);
+         drew = draw_scene_with_matview(true);
+         rhi_end_render_target(s_nr.dev, s_nr.native_rtt);

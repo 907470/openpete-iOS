@@ -1,0 +1,14 @@
+OPENPETE_PT_STAGED=0 no longer selects the unstaged path.
+Rows: spyro-1:unstaged=VACUOUS spyro-1:eager=PASS
+
+--- a/core/runtime/present_thread.c
++++ b/core/runtime/present_thread.c
+@@ -919,7 +919,7 @@
+     const char *staged_env = op_envrow_get("OPENPETE_PT_STAGED");
+     const char *acq_first_env = op_envrow_get("OPENPETE_PT_ACQ_FIRST");
+     SDL_LockMutex(s_pt.mx);
+-    s_pt.staged_on = !(staged_env && *staged_env == '0');
++    (void)staged_env; s_pt.staged_on = 1;
+     s_pt.acq_first_ok = !(acq_first_env && *acq_first_env == '0');
+     for (;;) {
+         if (s_pt.quit) break;

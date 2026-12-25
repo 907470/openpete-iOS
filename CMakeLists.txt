@@ -2731,6 +2731,65 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # The live present driver, windowed, which no headless golden reaches: per
+    # row of games/<slug>/corpus/live-present-ab.manifest an inline row runs
+    # the build against itself (every image of two runs equal, each compose arm
+    # engaged; --against=DIR, by hand, compares two builds), and an eager row
+    # checks the ring, stage and display-ownership counts. The selftest runs
+    # the judge on synthetic legs, and live_present_faults_apply applies every
+    # planted fault to the current sources; live_present_faults builds each
+    # fault and requires its row to refuse it (ctest -L live-present-faults,
+    # for a change to the harness or to the code a fault names). Private Xvfb
+    # display; exit 64 = SKIP (no xvfb-run, binary or disc).
+    add_test(NAME live_present_judge_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_live_present_judge.py)
+    add_test(NAME live_present_faults_apply
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/live_present_faults.py
+                     --check --out ${CMAKE_BINARY_DIR}/live-present-faults-apply)
+    set_tests_properties(live_present_judge_selftest live_present_faults_apply PROPERTIES LABELS "tooling")
+    add_test(NAME live_present_faults
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/live_present_faults.py
+                     --build-dir ${CMAKE_BINARY_DIR})
+    set_tests_properties(live_present_faults PROPERTIES
+        LABELS "slow;live-present-faults"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 10800
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    foreach(_lp_game spyro-1 spyro-2 spyro-3)
+        add_test(NAME live_present_${_lp_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_live_present_ab.sh
+                         --game ${_lp_game} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(live_present_${_lp_game} PROPERTIES
+            LABELS "slow;presentation;windowed"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 3600
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
+    # The live freeze backdrop is the image of the last world present shown,
+    # at three tick rates; and a live compose of an empty scene shows the
+    # scene its capture held. Windowed, eager; one row per game with the
+    # harness's manifest. Exit 64 = SKIP.
+    foreach(_lh freeze-backdrop empty-compose)
+        string(REPLACE "-" "_" _lh_file ${_lh})
+        foreach(_lh_game spyro-1 spyro-2 spyro-3)
+            if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/games/${_lh_game}/corpus/live-${_lh}-corpus.manifest)
+                continue()
+            endif()
+            add_test(NAME live_${_lh_file}_${_lh_game}
+                     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_live_${_lh_file}.sh
+                             --game ${_lh_game} --build-dir=${CMAKE_BINARY_DIR})
+            set_tests_properties(live_${_lh_file}_${_lh_game} PROPERTIES
+                LABELS "slow;presentation;windowed"
+                RESOURCE_LOCK openpete_game
+                TIMEOUT 7200
+                SKIP_RETURN_CODE 64
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        endforeach()
+    endforeach()
+
     # Display ownership under eager production: the Spyro 2 attract demo with
     # OPENPETE_IDENT_AUDIT=300 borrows the display from the present thread
     # once per canonical present; no device call may come from a thread that

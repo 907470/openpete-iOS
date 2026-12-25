@@ -1,0 +1,14 @@
+The supersampled --resolution arm gives the key pass the base's extent, not its target's.
+Rows: spyro-1:base-ssaa=FAIL spyro-1:base=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24684,7 +24684,7 @@
+     if (p->s > 1 && s_nr.ss_rtt) {
+         int kw, kh;
+         rhi_texture_extent(s_nr.ss_rtt, &kw, &kh);
+-        native_terrain_key_pass(1, kw, kh);
++        native_terrain_key_pass(1, p->bw, p->bh);
+         rhi_begin_render_target(s_nr.dev, s_nr.ss_rtt, 0.0f, 0.0f, 0.0f, 1.0f);
+         drew = draw_scene_with_matview(true);
+         rhi_end_render_target(s_nr.dev, s_nr.ss_rtt);
