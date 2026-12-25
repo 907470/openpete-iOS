@@ -42,7 +42,7 @@ builds.
 | INT | `get_num` | `set_num`: an integral value in range |
 | FLOAT | `get_num` | `set_num`: a finite value in range |
 | ENUM | `get_str`: the token; `get_num`: the token's index | `set_str`: a token; `set_num`: an index |
-| STRING | `get_str` | `set_str`; a row with a vocabulary takes its tokens, a comma list for `render_paths` |
+| STRING | `get_str` | `set_str`; a row with a vocabulary takes one of its tokens (`texture_filter`), or a comma list of them (`render_paths`) |
 | ACTION | `ready`: 1 when it can run | `fire` |
 
 A call outside the table returns -1. A range of 0 to 0 means no range.
@@ -54,6 +54,9 @@ shows. `host_control_token` lists the tokens; a token's index is valid for
 the session only, so a mod stores and compares tokens. `custom_level`'s
 tokens follow the custom levels the enabled mods register, and a mod reads
 them again after a mod set change.
+
+`texture_filter` is a STRING row with one token as its value. It has no
+index: `get_num` and `set_num` return -1.
 
 A read returns the value the row holds now. A write or fire queues a
 request and returns 0 for "queued", not "applied": the row's own setter or

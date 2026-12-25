@@ -759,9 +759,10 @@ int openpete_mods_hc_set_num(openpete_mod_t *self, openpete_mod_hc_t h, double v
     return hc_queue_num(self, k, v);
 }
 
-/** @brief Report whether every comma-separated item of a STRING value is a token of the row's vocabulary, or the value is empty or "none". */
+/** @brief Report whether a STRING row takes a text: any for a row without a vocabulary, one whole token for a one-token row, else a comma list of tokens, empty or "none". */
 static int hc_vocab_ok(const knob_desc_t *k, const char *v)
 {
+    if (k->flags & KNOB_FLAG_ONE_TOKEN) return knob_token_index(k, v) >= 0;
     if (!k->enum_values || !*v || !strcmp(v, "none")) return 1;
     char buf[KNOB_STR_MAX];
     snprintf(buf, sizeof buf, "%s", v);
@@ -773,16 +774,6 @@ static int hc_vocab_ok(const knob_desc_t *k, const char *v)
     return 1;
 }
 
-/** @brief Return the index of an ENUM row's token, or -1. */
-static int hc_token_index(const knob_desc_t *k, const char *v)
-{
-    for (int i = 0; i < k->enum_count; i++) {
-        const char *t = knob_enum_token(k, i);
-        if (t && !strcmp(t, v)) return i;
-    }
-    return -1;
-}
-
 /* Documented at openpete_mod_api::host_control_set_str. */
 int openpete_mods_hc_set_str(openpete_mod_t *self, openpete_mod_hc_t h, const char *v)
 {
@@ -791,7 +782,7 @@ int openpete_mods_hc_set_str(openpete_mod_t *self, openpete_mod_hc_t h, const ch
     if (pre) return pre;
     if (!v || (k->type != KNOB_STRING && k->type != KNOB_ENUM) || strlen(v) >= KNOB_STR_MAX)
         return -1;
-    const int idx = k->type == KNOB_ENUM ? hc_token_index(k, v) : 0;
+    const int idx = k->type == KNOB_ENUM ? knob_token_index(k, v) : 0;
     if (idx < 0 || (k->type == KNOB_STRING && !hc_vocab_ok(k, v))) return -1;
     const hc_verdict_t vd = hc_write_verdict(self, k, "host_control_set_str");
     if (vd != HC_GO) return vd == HC_NOOP ? 0 : -1;

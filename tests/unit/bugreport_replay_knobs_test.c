@@ -2,8 +2,10 @@
  * application (core/record/bugreport_replay_knobs.c) against a knobs.txt
  * that mislabels rows: the replay applies a recorded value only to a row
  * this build classifies `render` (core/runtime/bugknobs_class.c), whatever
- * class the bundle's line names. The registry is a stub of three live
- * rows declaring their replay class, each counting its setter's calls; br_read_file is a stub serving
+ * class the bundle's line names. A string row takes the recorded text,
+ * also from a bundle whose build held the row as a number. The registry is
+ * a stub of four live rows declaring their replay class, each counting its
+ * setter's calls; br_read_file is a stub serving
  * the member text. */
 
 #include "../../core/record/bugreport_internal.h"
@@ -23,6 +25,15 @@ static int set_vsync(knob_desc_t* k, double v) { (void)k; (void)v; s_set_vsync++
 /** @brief Count a setter call on the bloom row. */
 static int set_bloom(knob_desc_t* k, double v) { (void)k; (void)v; s_set_bloom++; return 0; }
 
+static char s_filter[64];
+/** @brief Append a text handed to the texture filter row. */
+static int set_filter(knob_desc_t* k, const char* v) {
+    (void)k;
+    strncat(s_filter, v, sizeof s_filter - strlen(s_filter) - 1);
+    strncat(s_filter, ";", sizeof s_filter - strlen(s_filter) - 1);
+    return 0;
+}
+
 static knob_desc_t s_rows[] = {
     { .id = "freecam", .cli = "--freecam", .type = KNOB_BOOL, .mut = KNOB_LIVE, .set_num = set_freecam,
       .replay = KNOB_REPLAY_SIM },
@@ -30,6 +41,8 @@ static knob_desc_t s_rows[] = {
       .replay = KNOB_REPLAY_HOST },
     { .id = "bloom", .cli = "--bloom", .type = KNOB_BOOL, .mut = KNOB_LIVE, .set_num = set_bloom,
       .replay = KNOB_REPLAY_RENDER },
+    { .id = "texture_filter", .cli = "--texture-filter", .type = KNOB_STRING, .mut = KNOB_LIVE,
+      .set_str = set_filter, .replay = KNOB_REPLAY_RENDER },
 };
 
 knob_desc_t* knob_registry(size_t* count) {
@@ -49,7 +62,8 @@ knob_desc_t* knob_registry_find(const char* id) {
 
 /* The member: freecam (sim) and vsync (host) labelled render, bloom
  * (render) labelled host; each changed live before the anchor (flag C) and
- * once more after it. Fields: knob id class value boot - - flags raw;
+ * once more after it. texture_filter carries the text and the number of a
+ * numbered row, then the "-" of a string row. Fields: knob id class value boot - - flags raw;
  * change frame - - t_s id old value old_raw raw. */
 static const char k_member[] =
     "session\tdropped=0\n"
@@ -58,7 +72,10 @@ static const char k_member[] =
     "knob\tbloom\thost\ton\toff\t-\t-\tC\t1\n"
     "change\t200\t-\t-\t6.6\tfreecam\ton\toff\t1\t0\n"
     "change\t200\t-\t-\t6.6\tvsync\toff\ton\t0\t1\n"
-    "change\t200\t-\t-\t6.6\tbloom\ton\toff\t1\t0\n";
+    "change\t200\t-\t-\t6.6\tbloom\ton\toff\t1\t0\n"
+    "knob\ttexture_filter\trender\tnearest\tnearest\t-\t-\tC\t0\n"
+    "change\t200\t-\t-\t6.6\ttexture_filter\tbilinear\tnearest\t1\t0\n"
+    "change\t210\t-\t-\t7.0\ttexture_filter\tnearest\tbilinear\t-\t-\n";
 
 int br_read_file(const char* path, uint8_t** out, size_t* len) {
     (void)path;
@@ -76,6 +93,10 @@ int main(void) {
     br_knobs_replay_report();
     if (s_set_freecam) { fprintf(stderr, "FAIL: sim row freecam applied %d times under a render label\n", s_set_freecam); fail = 1; }
     if (s_set_vsync) { fprintf(stderr, "FAIL: host row vsync applied %d times under a render label\n", s_set_vsync); fail = 1; }
+    if (strcmp(s_filter, "bilinear;nearest;bilinear;")) {
+        fprintf(stderr, "FAIL: texture_filter took \"%s\", want the recorded texts\n", s_filter);
+        fail = 1;
+    }
     if (s_set_bloom != 2) {
         fprintf(stderr, "FAIL: render row bloom applied %d times under a host label, want 2 (anchor, tick)\n", s_set_bloom);
         fail = 1;

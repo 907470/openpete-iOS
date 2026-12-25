@@ -1047,6 +1047,7 @@ static const char *src_word(knob_src_t s)
 }
 
 static double knob_num(const knob_desc_t *k);
+static bool   knob_is_choice(const knob_desc_t *k);
 
 /** @brief Format a knob's current value as its CLI or environment spelling, for the clipboard copy.
  *
@@ -1066,10 +1067,16 @@ static void format_value_token(const knob_desc_t *k, char *buf, size_t cap)
 
 /** @brief Report whether a knob's current value differs from its boot value.
  *
- * String and action rows never count as edited. */
+ * An action row, and a string row that is not a choice among entries, never
+ * count as edited. */
 static bool row_edited(const knob_desc_t *k)
 {
-    if (k->type == KNOB_STRING) return false;   /* strings are read-only v1 */
+    if (k->type == KNOB_STRING) {
+        char now[KNOB_STR_MAX];
+        if (!knob_is_choice(k)) return false;
+        knob_value_str(k, now, sizeof now);
+        return strcmp(now, k->boot_str) != 0;
+    }
     if (k->type == KNOB_ACTION) return false;   /* fires; holds no value */
     /* A row without a setter cannot be edited here; its getter may still
      * move after the boot snapshot (load_delay resolves to the game's own
@@ -1081,8 +1088,8 @@ static bool row_edited(const knob_desc_t *k)
 
 /** @brief Draw a knob row's right-click menu: reset to boot value and clipboard copies.
  *
- * Reset appears only for a live, settable, non-action knob and calls its
- * setter with the boot value. The copy items appear when the knob has a CLI
+ * Reset appears only for a live, settable knob that holds a number or a
+ * choice among entries, and queues a write of the boot value. The copy items appear when the knob has a CLI
  * spelling or an environment variable name, and put "<flag> <value>" or
  * "<var>=<value>" on the clipboard. */
 // host-control: drawer
@@ -1090,9 +1097,11 @@ static void row_context_menu(knob_desc_t *k)
 {
     if (!ImGui::BeginPopupContextItem("##ctx")) return;
     char val[KNOB_STR_MAX];
-    if (k->mut == KNOB_LIVE && k->set_num && k->type != KNOB_ACTION &&
+    const bool choice = knob_is_choice(k);
+    if (k->mut == KNOB_LIVE && (k->set_num || choice) && k->type != KNOB_ACTION &&
         ImGui::MenuItem("Reset to boot value")) {
-        knob_request_num(k, k->boot_num, knob_writer(KNOB_WRITER_OVERLAY));
+        if (choice) knob_request_str(k, k->boot_str, knob_writer(KNOB_WRITER_OVERLAY));
+        else knob_request_num(k, k->boot_num, knob_writer(KNOB_WRITER_OVERLAY));
         OPL_INFO_F("devui", "%s reset to boot value", k->id);
     }
     if (k->cli) {
@@ -1342,6 +1351,30 @@ static double knob_num(const knob_desc_t *k)
     return k->get_num ? k->get_num(k) : k->stored_num;
 }
 
+/** @brief Report whether a string knob holds one whole entry of its vocabulary, which draws as an enum's entries do. */
+static bool knob_is_choice(const knob_desc_t *k)
+{
+    return k->type == KNOB_STRING && (k->flags & KNOB_FLAG_ONE_TOKEN);
+}
+
+/** @brief Return the entry an enum or choice knob draws as selected, a queued write first (as knob_num); -1 for a text that is no entry. */
+static int knob_entry(const knob_desc_t *k)
+{
+    if (!knob_is_choice(k)) return (int)knob_num(k);
+    char v[KNOB_STR_MAX];
+    if (!knob_queue_pending_str(k, v, sizeof v)) knob_value_str(k, v, sizeof v);
+    return knob_token_index(k, v);
+}
+
+/** @brief Queue the pick of an enum or choice knob's entry: the index for an enum, the token for a choice.
+ * @return true when queued. */
+static bool knob_entry_write(knob_desc_t *k, int i)
+{
+    const knob_writer_t w = knob_writer(KNOB_WRITER_OVERLAY);
+    if (knob_is_choice(k)) return knob_request_str(k, knob_enum_token(k, i), w) == 0;
+    return k->set_num && knob_request_num(k, i, w) == 0;
+}
+
 /** @brief Draw a bool knob as a checkbox applied through its setter on each click.
  *
  * @param k The bool row.
@@ -1379,16 +1412,14 @@ static void knob_widget_int(knob_desc_t *k)
     if (ImGui::IsItemDeactivated() && s_edit_row == k) s_edit_row = nullptr;
 }
 
-/** @brief Draw an enum knob as a combo box applied through its setter on each pick. */
+/** @brief Draw an enum or choice knob as a combo box applied through its setter on each pick. */
 // host-control: drawer
 static void knob_widget_enum(knob_desc_t *k)
 {
-    int idx = (int)knob_num(k);
-    if (ImGui::Combo("##v", &idx, k->enum_values, k->enum_count) && k->set_num) {
-        if (knob_request_num(k, idx, knob_writer(KNOB_WRITER_OVERLAY)) == 0)
-            OPL_INFO_F("devui", "%s = %s", k->id,
-                       (idx >= 0 && idx < k->enum_count) ? k->enum_values[idx] : "?");
-    }
+    int idx = knob_entry(k);
+    if (ImGui::Combo("##v", &idx, k->enum_values, k->enum_count) && knob_entry_write(k, idx))
+        OPL_INFO_F("devui", "%s = %s", k->id,
+                   (idx >= 0 && idx < k->enum_count) ? k->enum_values[idx] : "?");
 }
 
 /** @brief Draw an action knob as a captioned button that fires its setter with 1.0; its status text is the button's tooltip.
@@ -1451,7 +1482,10 @@ static void knob_widget(knob_desc_t *k, const char *bool_caption = "##v")
     case KNOB_FLOAT:  knob_row_float(k);     break;
     case KNOB_ENUM:   knob_widget_enum(k);   break;
     case KNOB_ACTION: knob_widget_action(k); break;
-    case KNOB_STRING: knob_widget_string(k); break;
+    case KNOB_STRING:
+        if (knob_is_choice(k)) knob_widget_enum(k);
+        else knob_widget_string(k);
+        break;
     }
     if (disabled) ImGui::EndDisabled();
     if (k->type != KNOB_ACTION) row_tooltip(k);
@@ -2516,7 +2550,7 @@ static bool knob_matches(const ImGuiTextFilter &f, const knob_desc_t *k)
  * sections - so a new registry row always appears somewhere. */
 enum lay_kind {
     LAY_ROW,       /* ids[0] with its type's widget */
-    LAY_SEG,       /* ids[0] (enum or bool) as a row of buttons */
+    LAY_SEG,       /* ids[0] (enum, choice or bool) as a row of buttons */
     LAY_INLINE,    /* ids[0..2] side by side; ids[0] at 0 disables the rest */
     LAY_DRAWMODE,  /* ids[0] notex, ids[1] wireframe as one three-way combo */
     LAY_ONOFF,     /* ids[0] int, 0 = off: checkbox captioned `caption`, the
@@ -2788,7 +2822,7 @@ static bool lay_span_shows(const lay_ctx &c, const lay_row *rows, size_t from,
     return false;
 }
 
-/** @brief Draw an enum or bool knob as a row of equal-width buttons, the current value's highlighted.
+/** @brief Draw an enum, choice or bool knob as a row of equal-width buttons, the current value's highlighted.
  *
  * Clicking another button applies its value through the knob's setter.
  * @param k The knob.
@@ -2798,7 +2832,8 @@ static void seg_widget(knob_desc_t *k, const lay_row &r)
 {
     const int n = r.seg ? r.seg_n : k->enum_count;
     const char *const *caps = r.seg ? r.seg : k->enum_values;
-    double live = knob_num(k);
+    const bool choice = knob_is_choice(k);
+    double live = choice ? (double)knob_entry(k) : knob_num(k);
     if (k->type == KNOB_BOOL) live = (live != 0.0) ? 1.0 : 0.0;
     const float sp = ImGui::GetStyle().ItemInnerSpacing.x;
     const float w = (ImGui::GetContentRegionAvail().x - sp * (float)(n - 1)) / (float)n;
@@ -2815,7 +2850,9 @@ static void seg_widget(knob_desc_t *k, const lay_row &r)
         ImGui::PopID();
         if (on) ImGui::PopStyleColor();
         row_tooltip(k);
-        if (clicked && !on && k->set_num && knob_request_num(k, val, knob_writer(KNOB_WRITER_OVERLAY)) == 0)
+        if (!clicked || on) continue;
+        if (choice ? knob_entry_write(k, i)
+                   : k->set_num && knob_request_num(k, val, knob_writer(KNOB_WRITER_OVERLAY)) == 0)
             OPL_INFO_F("devui", "%s = %s", k->id, caps[i]);
     }
     if (disabled) ImGui::EndDisabled();

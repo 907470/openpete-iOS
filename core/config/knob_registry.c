@@ -362,22 +362,34 @@ static int texmap_set(knob_desc_t *k, double v) {
     return 0;
 }
 
-/** @brief The chosen texel filter: 0 nearest, 1 bilinear.
+/** @brief The chosen texel filter as its k_texfilter_names index.
  *
  * Read as texmap_get reads the mapping: the stored value until the native
  * renderer is up, its chosen filter after that, which the pipelines take at
  * a later present. A filter only the harness variable names reads 1. */
-static double texfilter_get(const knob_desc_t *k) {
+static double texfilter_index(const knob_desc_t *k) {
     KNOB_LIVE_OR_STORED(k);
     return openpete_native_get_texture_filter();
 }
-/** @brief Queue the texel filter from `v`: 1 is bilinear, any other value nearest.
+/** @brief Write the chosen texel filter's name.
+ * @param k The row.
+ * @param buf Receives the name.
+ * @param cap The capacity of buf. */
+static void texfilter_get_str(const knob_desc_t *k, char *buf, size_t cap) {
+    snprintf(buf, cap, "%s", k_texfilter_names[texfilter_index(k) != 0.0]);
+}
+/** @brief Queue the texel filter a name stands for; a number is no name.
  *
  * The renderer applies it with a pipeline rebuild at a later present. The row
- * stores the filter, which texfilter_get reads until the native renderer is up. */
-static int texfilter_set(knob_desc_t *k, double v) {
-    openpete_native_set_texture_filter((int)v == 1);
-    k->stored_num = ((int)v == 1);
+ * stores the filter, which texfilter_index reads until the native renderer is up.
+ * @param k The row.
+ * @param v The name.
+ * @return 0, or -1 for a text that names no filter. */
+static int texfilter_set_str(knob_desc_t *k, const char *v) {
+    const int i = knob_token_index(k, v);
+    if (i < 0) return -1;
+    openpete_native_set_texture_filter(i);
+    k->stored_num = i;
     return 0;
 }
 
@@ -1730,9 +1742,9 @@ static const knob_desc_t g_builtin[] = {
       "characters; menus, text and pictures stay sharp. "
       "Costs most on integrated graphics. Applying rebuilds the pipelines "
       "while the old picture keeps drawing.",
-      KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_texfilter_names), 0, 0,
-      texfilter_get, texfilter_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
-      .opt_num = texfilter_opt,
+      KNOB_STRING, KNOB_LIVE, ENUM_ROW(k_texfilter_names), 0, 0,
+      NULL, NULL, texfilter_get_str, texfilter_set_str, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .opt_num = texfilter_opt, .flags = KNOB_FLAG_ONE_TOKEN,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
       .def_str = "nearest",
       .help_arg = "MODE", .help_order = 325,

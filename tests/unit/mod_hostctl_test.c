@@ -74,9 +74,10 @@ static void text_get(const knob_desc_t* k, char* buf, size_t cap) { (void)k; snp
 /** @brief The text row's setter. */
 static int text_set(knob_desc_t* k, const char* v) { (void)k; snprintf(s_text, sizeof s_text, "%s", v); return 0; }
 
-#define ROW_N 3
+#define ROW_N 5
+static const char* const k_choice[] = { "nearest", "bilinear" };
 static knob_desc_t s_rows[ROW_N];
-/** @brief Fill the stub registry: one presentation row, one gameplay row, one text row. */
+/** @brief Fill the stub registry: one presentation row, one gameplay row, a text row, a one-token row and a comma-list row. */
 static void rows_init(void) {
     memset(s_rows, 0, sizeof s_rows);
     s_rows[0].id = "fov"; s_rows[0].type = KNOB_FLOAT; s_rows[0].mut = KNOB_LIVE;
@@ -90,6 +91,11 @@ static void rows_init(void) {
     s_rows[2].id = "text"; s_rows[2].type = KNOB_STRING; s_rows[2].mut = KNOB_LIVE;
     s_rows[2].get_str = text_get; s_rows[2].set_str = text_set;
     s_rows[2].effect = KNOB_EFFECT_PRESENTATION;
+    s_rows[3] = s_rows[2];
+    s_rows[3].id = "choice"; s_rows[3].enum_values = k_choice; s_rows[3].enum_count = 2;
+    s_rows[3].flags = KNOB_FLAG_ONE_TOKEN;
+    s_rows[4] = s_rows[3];
+    s_rows[4].id = "list"; s_rows[4].flags = 0;
 }
 knob_desc_t* knob_registry(size_t* n) { *n = ROW_N; return s_rows; }
 knob_desc_t* knob_registry_find(const char* id) {
@@ -299,6 +305,25 @@ static void case_restore_shared_text(void) OP_REQUIRES(sim) {
     CHECK(!strcmp(s_text, "plain"), "text after both are off: %s", s_text);
 }
 
+/** @brief A one-token row takes one of its tokens whole and no number; a row with a vocabulary and without the flag takes a comma list. */
+static void case_one_token(void) {
+    const openpete_mods_site_t site = openpete_mods_site_open(OPENPETE_MODS_CTX_TOGGLE);
+    const openpete_mod_hc_t h = openpete_mods_hc_find(&s_mod, "choice");
+    const openpete_mod_hc_t list = openpete_mods_hc_find(&s_mod, "list");
+    static const char* const bad[] = { "", "none", "1", "nearest,bilinear", "Nearest" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+        CHECK(openpete_mods_hc_set_str(&s_mod, h, bad[i]) == -1, "one-token row refuses \"%s\"", bad[i]);
+    double v = 0.0;
+    CHECK(openpete_mods_hc_set_num(&s_mod, h, 1.0) == -1 && openpete_mods_hc_get_num(&s_mod, h, &v) == -1,
+          "one-token row has no number");
+    CHECK(openpete_mods_hc_set_str(&s_mod, h, "bilinear") == 0, "one-token row takes a token");
+    CHECK(openpete_mods_hc_set_str(&s_mod, list, "nearest,bilinear") == 0, "a list row takes a list");
+    char tok[16] = "";
+    CHECK(openpete_mods_hc_token(&s_mod, h, 1, tok, sizeof tok) == 8 && !strcmp(tok, "bilinear"),
+          "token 1: %s", tok);
+    openpete_mods_site_close(site);
+}
+
 /** @brief Run every case on a thread that stands in for the host loop's, which drains the request queue. */
 static int cases_main(void* p) {
     (void)p;
@@ -307,6 +332,7 @@ static int cases_main(void* p) {
     case_freecam_pose_get();
     case_restore_shared_row();
     case_restore_shared_text();
+    case_one_token();
     return 0;
 }
 

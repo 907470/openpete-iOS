@@ -2144,7 +2144,8 @@ typedef struct openpete_mod_api {
      * @brief Queue a write of an ENUM control by token, or of a STRING control.
      *
      * An ENUM row takes one of its tokens; a STRING row with a vocabulary
-     * takes text built from its tokens (a comma list for `render_paths`).
+     * takes one of its tokens (`texture_filter`) or a comma list of them
+     * (`render_paths`).
      * Copies @p v on call. Applies, and is refused by context, as
      * host_control_set_num.
      * @param h The handle.

@@ -24,6 +24,7 @@
  */
 
 #include <stddef.h>
+#include <string.h>
 
 #include "openpete_thread_roles.h"
 
@@ -100,10 +101,13 @@ typedef enum {
  * (the key, a row write) and drops when none does. CONTENT_TOKENS: the enum
  * values are mod content claimed at run time, so a vocabulary that loses a
  * token between builds is not a removed control. NO_MOD: the row is outside
- * the mod surface. */
+ * the mod surface. ONE_TOKEN: a STRING row whose value is one whole entry of
+ * enum_values, drawn as a choice; the entry has no number a config, a mod
+ * or a bug bundle could hold, so entries may be added or reordered. */
 #define KNOB_FLAG_HOLD           0x01u
 #define KNOB_FLAG_CONTENT_TOKENS 0x02u
 #define KNOB_FLAG_NO_MOD         0x04u
+#define KNOB_FLAG_ONE_TOKEN      0x08u
 
 typedef struct knob_desc {
     const char *id;        /* stable slug; imgui ID scope */
@@ -118,7 +122,8 @@ typedef struct knob_desc {
 
     const char *const *enum_values;  /* KNOB_ENUM: display strings; KNOB_STRING:
                                       * the tokens of a comma-list value, one
-                                      * overlay toggle each (bind_vocab) */
+                                      * overlay toggle each (bind_vocab), or
+                                      * under KNOB_FLAG_ONE_TOKEN the values */
     int    enum_count;
     float  num_min, num_max;         /* numeric widget range (both 0 = free) */
 
@@ -582,6 +587,13 @@ int knob_queue_drain(void) OP_REQUIRES(sim);
  * @return 1 when a write is queued, else 0. */
 int knob_queue_pending_num(const knob_desc_t *k, double *out);
 
+/** @brief Report the text of the newest queued, not yet drained, write to a STRING row, as knob_queue_pending_num does a number.
+ * @param k The row.
+ * @param buf Receives the text.
+ * @param cap Capacity of @p buf.
+ * @return 1 when a write is queued, else 0. */
+int knob_queue_pending_str(const knob_desc_t *k, char *buf, size_t cap);
+
 /* Called after every knob_write_* with the row, the writer, the setter's
  * return code and the value written (numeric, or the text for a STRING
  * row). */
@@ -604,7 +616,22 @@ void knob_set_save_filter(int (*skip)(const knob_desc_t *k));
  * @param k The row.
  * @param i The entry index.
  * @return The token, or NULL for an index out of range or a row without entries. */
-const char *knob_enum_token(const knob_desc_t *k, int i);
+static inline const char *knob_enum_token(const knob_desc_t *k, int i) {
+    if (!k || i < 0 || i >= k->enum_count) return NULL;
+    if (k->enum_tokens) return k->enum_tokens[i];
+    return k->enum_values ? k->enum_values[i] : NULL;
+}
+
+/** @brief Return the index of the entry whose token is @p v, compared whole, or -1.
+ * @param k A row with enum_values.
+ * @param v The token. */
+static inline int knob_token_index(const knob_desc_t *k, const char *v) {
+    for (int i = 0; k && v && i < k->enum_count; i++) {
+        const char *t = knob_enum_token(k, i);
+        if (t && !strcmp(t, v)) return i;
+    }
+    return -1;
+}
 
 #ifdef __cplusplus
 }

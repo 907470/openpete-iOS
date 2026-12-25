@@ -9,6 +9,7 @@
 
 #include <SDL3/SDL.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -226,13 +227,20 @@ int knob_queue_pending_num(const knob_desc_t *k, double *out)
     return found;
 }
 
+int knob_queue_pending_str(const knob_desc_t *k, char *buf, size_t cap)
+{
+    if (!k || !k->id || !buf || !cap) return 0;
+    int found = 0;
+    kq_lock();
+    for (int i = s_kq_n - 1; i >= 0 && !found; i--)
+        if (s_kq[i].kind == KQ_STR && !strcmp(s_kq[i].id, k->id)) {
+            snprintf(buf, cap, "%s", s_kq[i].str);
+            found = 1;
+        }
+    kq_unlock();
+    return found;
+}
+
 void knob_set_write_observer(knob_write_observer_fn fn) { atomic_store(&s_observer, fn); }
 
 void knob_set_tick_source(unsigned (*fn)(void)) { atomic_store(&s_tick_fn, fn); }
-
-const char *knob_enum_token(const knob_desc_t *k, int i)
-{
-    if (!k || i < 0 || i >= k->enum_count) return NULL;
-    if (k->enum_tokens) return k->enum_tokens[i];
-    return k->enum_values ? k->enum_values[i] : NULL;
-}
