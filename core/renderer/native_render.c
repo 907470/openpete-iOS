@@ -27355,8 +27355,13 @@ static int freeze_target_fit(freeze_target_t *t, float cap_wf, int w, int h)
  * The target is sized first (freeze_target_fit). The scene is the one
  * scene_present_buf returns, so the caller points s_ps_slot at a kept slot
  * to render that slot. The render runs in its own offline frame, whose
- * upload applies the VRAM journal up to that scene. Once rendered the
- * record is valid and holds the widen.
+ * upload applies the VRAM journal up to that scene. The mod registry is held
+ * for reading while the frame records, since the scene draw resolves mod
+ * materials and a live backdrop renders on the present thread beside the sim
+ * thread's tick boundaries: taken after the frame opened, which is where a
+ * render waits for the device, and released before its submit. The lock does
+ * not nest, so no caller holds it. Once rendered the record is valid and
+ * holds the widen.
  * @param t The target record.
  * @param wf The widen, at least 1; under @p base its render widen is used.
  * @param base The base the target holds, or NULL.
@@ -27389,6 +27394,7 @@ static void freeze_render_at(freeze_target_t *t, float wf, const openpete_render
     float prev_wf = s_render_freeze_wf;
     s_render_freeze_wf = wf;
     if (rhi_begin_frame_offline(s_nr.dev)) {
+        openpete_mods_registry_read_lock();
         upload_synced_textures();
         uint16_t *displaced = vram ? vram_kept_begin(vram) : NULL;
         hd_flush_pending();
@@ -27401,6 +27407,7 @@ static void freeze_render_at(freeze_target_t *t, float wf, const openpete_render
         draw_scene_with_matview(true);
         rhi_end_render_target(s_nr.dev, t->tex);
         if (displaced) vram_kept_end(displaced);
+        openpete_mods_registry_read_unlock();
         rhi_end_frame(s_nr.dev);
         t->valid = true;
         t->wf = wf;

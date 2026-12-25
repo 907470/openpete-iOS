@@ -42,12 +42,21 @@
 # global from the reader thread and the sim thread: the run must then FAIL
 # with a report in bus_member.c (the mode's positive control).
 #
-# Reports go to OUT/<game>[-windowed|-mods].tsan.<pid>; suppressions are
+# --windowed --mods (Spyro 1): the windowed launch with the --mods fixtures and
+# a sixth mod, mt, written by this script: a terrain and a moby material it
+# turns off and on in turn from its present hook, which runs on the sim
+# thread, hot reloaded through config Applies. A movie pauses and resumes Stone Hill twelve times, so the
+# present thread draws the frozen backdrop, whose scene resolves mt's
+# materials, while the sim thread rewrites the material table.
+# Engagement: the --windowed counts, the backdrops rendered, mt's material
+# switches and reloads.
+#
+# Reports go to OUT/<game>[-windowed][-mods].tsan.<pid>; suppressions are
 # tests/harness/tsan/suppressions.txt (library-internal races only, each
 # read); tests/harness/tsan/summarize.py sorts them by module.
 #
 # Usage:
-#   tests/harness/check_tsan.sh [--game SLUG] [--windowed | --mods] [--build-dir=DIR] [--out DIR]
+#   tests/harness/check_tsan.sh [--game SLUG] [--windowed] [--mods] [--build-dir=DIR] [--out DIR]
 #   tests/harness/check_tsan.sh --build-only [--build-dir=DIR]
 # --build-only configures DIR when it has no build.ninja and builds the
 # openpete target and the mod SDK it stages (openpete_sdk_stage, which
@@ -90,6 +99,7 @@ done
 TAG=tsan
 [[ "$WINDOWED" == 1 ]] && TAG=tsan-windowed
 [[ "$MODS" == 1 ]] && TAG=tsan-mods
+[[ "$WINDOWED$MODS" == 11 ]] && TAG=tsan-windowed-mods
 
 if [[ "$BUILD_ONLY" == 1 ]]; then
     for c in clang-19 clang++-19 ninja; do
@@ -145,7 +155,7 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 STEM="$OUT/$GAME"
 [[ "$WINDOWED" == 1 ]] && STEM="$OUT/$GAME-windowed"
-[[ "$MODS" == 1 ]] && STEM="$OUT/$GAME-mods"
+[[ "$MODS" == 1 ]] && STEM="$STEM-mods"
 LOG="$STEM.log"
 PACE="$STEM.pace"
 rm -f "$LOG" "$PACE" "$STEM.symbolizer.err" "$STEM".tsan.* "${STEM}__"*.png
@@ -155,8 +165,9 @@ ENV=(OPENPETE_MOBY_PUSH_FANOUT_MIN=1 OPENPETE_MOBY_SIMPLE_FANOUT_MIN=1 OPENPETE_
      "OPENPETE_TSAN_SYMBOLIZER=$SYMB" "OPENPETE_TSAN_SYMBOLIZER_LOG=$STEM.symbolizer.err"
      "TSAN_OPTIONS=log_path=$STEM.tsan suppressions=$ROOT/tests/harness/tsan/suppressions.txt external_symbolizer_path=$ROOT/tests/harness/tsan/llvm-symbolizer history_size=4 second_deadlock_stack=1 halt_on_error=0 report_signal_unsafe=0")
 
-rc=0
-if [[ "$MODS" == 1 ]]; then
+# stage_mods: the fixture mods of --mods under MD, and MODS_ENV, their environment.
+stage_mods() {
+    local id src
     MD="$STEM.modsdir"
     rm -rf "${MD:?}"
     mkdir -p "$MD"
@@ -176,9 +187,104 @@ if [[ "$MODS" == 1 ]]; then
     [[ "${OPENPETE_TSAN_MODS_PLANT:-0}" == 1 ]] && echo 'plant_race = true' >> "$MD/m2/config.toml"
     # m3's GamestateDraw link encloses the fiber's park, which defers its
     # reload: it is toggled off around the Apply.
-    PG_CAPTURE_ENV=("${ENV[@]}" "OPENPETE_MOD_CC=$ROOT/tests/harness/mod-sanitize-cc" OPENPETE_MOD_SANITIZE=thread
-                    OPENPETE_MODS_TOGGLE='100:m3:0,300:m3:1,400:m1:0,500:m1:1,330:s1:0,450:s1:1'
-                    OPENPETE_MODS_CFG_APPLY='200:m3:gen=1,250:s1:gen=1')
+    MODS_ENV=("OPENPETE_MOD_CC=$ROOT/tests/harness/mod-sanitize-cc" OPENPETE_MOD_SANITIZE=thread
+              OPENPETE_MODS_TOGGLE='100:m3:0,300:m3:1,400:m1:0,500:m1:1,330:s1:0,450:s1:1')
+    MODS_APPLY='200:m3:gen=1,250:s1:gen=1'
+}
+
+# stage_material_mod: mt under MD, its reloads in MODS_APPLY, and the pause
+# movie MOVIE.
+stage_material_mod() {
+    local t gen=0
+    mkdir -p "$MD/mt/src" "$MD/mt/shaders"
+    cp mods/late-pipes/shaders/material.frag "$MD/mt/shaders/"
+    echo mt >> "$MD/enabled.txt"
+    cat > "$MD/mt/mod.toml" <<'EOF'
+[mod]
+id      = "mt"
+name    = "Material Switch"
+version = "0.1.0"
+game    = "spyro-1"
+api     = 5
+state    = "none"
+runahead = "pure"
+sim_mutative = false
+
+[[config]]
+key = "gen"
+type = "int"
+default = 0
+min = 0
+max = 1000
+label = "Generation"
+group = "Reload"
+help = "An Apply of a new value reloads the mod"
+EOF
+    cat > "$MD/mt/src/mt.c" <<'EOF'
+#include <openpete_mod_api.h>
+static const openpete_mod_api_t* g_api;
+static openpete_mod_t* g_self;
+static int g_mat[2] = { -1, -1 };
+static unsigned g_calls;
+/** @brief Turn one of the two materials off and the other on, the next call the reverse. */
+static void on_present(const openpete_present_ctx_t* ctx) {
+    (void)ctx;
+    g_calls++;
+    g_api->material_enable(g_self, g_mat[0], (int)(g_calls & 1u));
+    g_api->material_enable(g_self, g_mat[1], (int)(~g_calls & 1u));
+    if (g_calls % 64u == 0) g_api->log(g_self, OP_MOD_LOG_INFO, "mt: switches=%u", g_calls);
+}
+/** @brief Register the terrain and the moby material and the switch. */
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    g_api = api;
+    g_self = self;
+    const int fs = api->shader_register(self, "shaders/material.frag");
+    if (fs < 0) return 1;
+    for (int i = 0; i < 2; i++) {
+        openpete_mod_material_selector_t sel = openpete_mod_material_sel_any();
+        sel.channel = i ? OP_CHAN_MOBY : OP_CHAN_TERRAIN;
+        g_mat[i] = api->material_register(self, &sel, fs);
+    }
+    return api->register_present_hook(self, on_present);
+}
+EOF
+    for (( t = 270; t < 700; t += 20 )); do
+        gen=$(( gen + 1 ))
+        MODS_APPLY+=",$t:mt:gen=$gen"
+    done
+    MOVIE="$STEM.bk2"
+    rm -f "$MOVIE"
+    python3 - "$MOVIE" "$LIMIT" <<'EOF'
+import sys, zipfile
+path, n = sys.argv[1], int(sys.argv[2])
+press = range(1900, 2860, 40)   # Start: pause and resume in turn, twelve pauses
+key = ("LogKey:#Disc Select|Open|Close|Reset|#P1 LStick X|P1 LStick Y|P1 RStick X|"
+       "P1 RStick Y|P1 Up|P1 Down|P1 Left|P1 Right|P1 Select|P1 Start|P1 Square|"
+       "P1 Triangle|P1 Circle|P1 Cross|P1 L1|P1 R1|P1 L2|P1 R2|P1 L3|P1 R3|P1 MODE|")
+rows = ["|    1,...|  128,  128,  128,  128,%s|" %
+        "".join("S" if b == 5 and any(v <= i < v + 6 for v in press) else "." for b in range(17))
+        for i in range(n)]
+header = ("MovieVersion BizHawk v2.0\nAuthor openpete\nemuVersion openpete-bk2-record\n"
+          "Platform PSX\nCore Octoshock\nrerecordCount 0\nLoadDelay 0\nOpenpeteFeedKey vbl\n")
+with zipfile.ZipFile(path, "w") as z:
+    z.writestr("Header.txt", header)
+    z.writestr("Input Log.txt", "[Input]\n" + key + "\n" + "\n".join(rows) + "\n")
+EOF
+}
+
+rc=0
+EXTRA=()
+if [[ "$MODS" == 1 ]]; then
+    stage_mods
+    if [[ "$WINDOWED" == 1 ]]; then
+        stage_material_mod
+        ROW=(--skip-to-level stone_hill)
+        EXTRA=(--mods-dir "$MD" --bk2 "$MOVIE")
+    fi
+    ENV+=("${MODS_ENV[@]}" "OPENPETE_MODS_CFG_APPLY=$MODS_APPLY")
+fi
+if [[ "$MODS" == 1 && "$WINDOWED" == 0 ]]; then
+    PG_CAPTURE_ENV=("${ENV[@]}")
     PG_CAPTURE_TIMEOUT=$RUN_TIMEOUT
     pg_capture "$LOG" "" -- --mods-dir "$MD" --no-card --mute 1 --frame-limit 1200
     rc=$?
@@ -199,7 +305,7 @@ else
         "${OP_XVFB[@]}" timeout -k "$OP_OWN_GRACE" "$RUN_TIMEOUT" "$PG_BIN" \
         --no-config --disc "$PG_DISC" --disc-cache 0 "${PG_RUN_ARGS[@]}" \
         --no-card --mute 1 --vibration 0 --input-lock --background 1 \
-        --renderer vk --window 1280x720 --aspect 16:9 --lod extended "${ROW[@]}" \
+        --renderer vk --window 1280x720 --aspect 16:9 --lod extended "${ROW[@]}" ${EXTRA[@]+"${EXTRA[@]}"} \
         --pace-log "$PACE" --frame-limit "$LIMIT" --max-runtime-seconds "$(( RUN_TIMEOUT - 30 ))" \
         </dev/null >"$LOG" 2>&1
     rc=$?
@@ -237,7 +343,15 @@ if [[ "$MODS" == 1 ]]; then
     spolls="$(field "$sreader" polls)" spings="$(field "$sreader" pings)"
     (( ${polls:-0} > 0 && ${listed:-0} > 0 && ${runs:-0} > 0 && reloads > 0 && toggles == 4 )) || vac=1
     (( ${spolls:-0} > 0 && ${spings:-0} > 0 && sreloads > 0 && stoggles == 2 )) || vac=1
-elif [[ "$WINDOWED" == 0 ]]; then
+fi
+if [[ "$WINDOWED$MODS" == 11 ]]; then
+    drawn="$(field "$(grep -a '^\[freeze-bd\] rendered=' "$LOG" | tail -n 1)" rendered)"
+    switches="$(grep -o 'mt: switches=[0-9]*' "$LOG" | sed 's/.*=//' | sort -n | tail -n 1)"
+    mreloads=$(grep -c 'hot reload: mt live' "$LOG")
+    echo "$TAG: $GAME backdrops_rendered=${drawn:-0} mt_switches=${switches:-0} mt_reloads=$mreloads"
+    (( ${drawn:-0} > 0 && ${switches:-0} > 0 && mreloads > 0 )) || vac=1
+fi
+if [[ "$WINDOWED$MODS" == 00 ]]; then
     push="$(grep -m1 '^\[push-fanout-check final\]' "$LOG")"
     pose="$(grep -m1 '^\[pose-cache\]' "$LOG")"
     [[ -n "$push" && -n "$pose" ]] || { echo "$TAG: FAIL (no push-fanout or pose-cache total in $LOG)"; exit 1; }
@@ -257,7 +371,7 @@ elif [[ "$WINDOWED" == 0 ]]; then
         decodes="$(field "$simple" decodes)"
         (( ${decodes:-0} > 0 )) || vac=1
     fi
-else
+elif [[ "$WINDOWED" == 1 ]]; then
     started=$(grep -c 'present-thread.*started: eager' "$LOG")
     split=$(grep -c 'thread split: main owns window+pump' "$LOG")
     presented=$(grep -oE '[0-9]+ scene\(s\) presented' "$LOG" | tail -n 1 | grep -oE '^[0-9]+')

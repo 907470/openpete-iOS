@@ -1816,6 +1816,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # The windowed launch with those fixtures and a mod that keeps switching
+    # its materials and is hot reloaded, over twelve pauses: the
+    # present thread's frozen-backdrop renders against the sim thread's tick
+    # boundaries (Spyro 1; 3 to 5 min).
+    add_test(NAME tsan_windowed_mods_spyro-1
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_tsan.sh --game spyro-1 --windowed --mods)
+    set_tests_properties(tsan_windowed_mods_spyro-1 PROPERTIES
+        LABELS "slow;tsan"
+        FIXTURES_REQUIRED tsan_bin
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 1000
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # AddressSanitizer, label asan (and slow). asan_build configures and builds
     # the clang-19 ASan tree build/linux-asan-clang; asan_bus_mutation runs the
     # bus section's mutation legs (a member reloaded, reloaded with a failing
