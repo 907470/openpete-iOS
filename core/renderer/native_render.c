@@ -15981,23 +15981,25 @@ static int hd_defer_cmp(const void *a, const void *b)
 
 /** @brief Queue one HD sub-run for hd_defer_flush.
  *
- * The queue starts at 1024 entries and doubles; when the growth fails the
- * sub-run is dropped for this present.
+ * The queue starts at 1024 entries and doubles. When the growth fails the
+ * sub-run is not queued and the caller owes its draw.
  * @param tex Replacement texture.
  * @param pc Push constants of the sub-run, copied.
  * @param count Vertex count.
- * @param first First vertex. */
-static void hd_defer_push(rhi_texture *tex, const hd_pc *pc,
+ * @param first First vertex.
+ * @return 1 when queued, 0 when the queue could not grow. */
+static int hd_defer_push(rhi_texture *tex, const hd_pc *pc,
                           uint32_t count, uint32_t first)
 {
     if (s_hd_defer_n == s_hd_defer_cap) {
         int cap = s_hd_defer_cap ? s_hd_defer_cap * 2 : 1024;
         void *p = realloc(s_hd_defer, (size_t)cap * sizeof *s_hd_defer);
-        if (!p) return;                        /* sub-run drops for this present */
+        if (!p) return 0;
         s_hd_defer = p; s_hd_defer_cap = cap;
     }
     hd_defer_ent *e = &s_hd_defer[s_hd_defer_n++];
     e->tex = tex; e->pc = *pc; e->count = count; e->first = first;
+    return 1;
 }
 
 /** @brief Draw the queued HD sub-runs sorted by texture, then empty the queue.
@@ -17676,10 +17678,10 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                     };
                     tp_pack_fog(&r.m, h.cly, st->fog_delta, &h.id, &h.repl,
                                 pc.u0, pc.v0, &pc);
-                    if (hd_defer_ok) {
-                        hd_defer_push(tex, &pc, (uint32_t)(g * 3),
-                                      r.vert0 + (uint32_t)(t * 3));
-                    } else {
+                    /* A sub-run the queue does not take is drawn here, as
+                     * the groups that never defer are. */
+                    if (!hd_defer_ok || !hd_defer_push(tex, &pc, (uint32_t)(g * 3),
+                                                       r.vert0 + (uint32_t)(t * 3))) {
                         bind_scene_pipe(hd_pipe);
                         rhi_bind_vram(s_nr.dev, tex);
                         rhi_push_constants(s_nr.dev, &pc, sizeof pc);
