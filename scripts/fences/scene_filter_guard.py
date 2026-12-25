@@ -17,13 +17,11 @@ Every twin is also judged by the plain stage's rule and must break it, so a
 scan that finds nothing in a module that holds the filter fails here.
 
 Every plain stage scanned owes a twin: a pipeline whose twin is missing draws
-at the nearest texel under every filter and only logs it. The _rim stages owe
-none, for they draw terrain alone (TERRAIN_ONLY). Where one census form of a
-twin is built, every fragment twin owes both. The selftest compares the
-families with the stages the renderer's filter_twin pipelines name
-(pipeline_stages). The
-scan refuses to pass without the vertex twin and a fragment twin of each
-family (FAMILIES).
+at the nearest texel under every filter and only logs it. Where one census
+form of a twin is built, every fragment twin owes both. The selftest compares
+the families with the stages the renderer's filter_twin pipelines name
+(pipeline_stages). The scan refuses to pass without the vertex twin and a
+fragment twin of each family (FAMILIES).
 Writes STAMP on success.
 """
 import os
@@ -37,7 +35,6 @@ OP_VARIABLE, OP_DECORATE = 59, 71
 DEC_SPEC_ID, DEC_LOCATION = 1, 30
 STORAGE = {1: "input", 3: "output"}
 FAMILIES = ("psx_scene", "shadow_decal_tex")
-TERRAIN_ONLY = "_rim"
 CENSUS = ("_census", "_censusctl")
 
 
@@ -82,7 +79,7 @@ def missing_twins(modules):
     bad = []
     for name in sorted(modules):
         stem, rest = name.split(".", 1)
-        if stem.endswith(("_filt", TERRAIN_ONLY)):
+        if stem.endswith("_filt"):
             continue
         forms = ("",) + (CENSUS if census and rest.startswith("frag") else ())
         bad += [f"{name} has no filtered twin {stem}{c}_filt.{rest}" for c in forms

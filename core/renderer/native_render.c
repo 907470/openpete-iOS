@@ -6925,7 +6925,6 @@ static int cover_family_create(rhi_device* dev, const nr_cover_src* src, int n,
         rhi_pipeline_desc d = *src[i].desc;
         d.frag_spv = cover_frag_of(src[i].desc->frag_spv, src[i].rim);
         d.uniform_set5 = true;
-        d.filter_twin = d.filter_twin && !src[i].rim;   /* the rim stages draw terrain, which has no bound */
         out[k].stock = src[i].stock;
         out[k].rim = src[i].rim;
         out[k].cover = out[k].snap = NULL;

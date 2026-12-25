@@ -99,11 +99,11 @@ class SceneFilterGuard(unittest.TestCase):
                 self.assertTrue(any(f"no filtered twin {name}" in b for b in bad), (name, bad))
 
     def test_new_variant(self):
-        """A plain variant built without a twin is refused, but for a stage that draws terrain alone."""
+        """A plain variant built without a twin is refused, one that draws terrain alone too."""
         plain = tree()["psx_scene.frag.spv"]
-        self.assertTrue(any("no filtered twin psx_scene_new_filt" in b
-                            for b in guard.check(tree() | {"psx_scene_new.frag.spv": plain})[0]))
-        self.assertEqual(guard.check(tree() | {"psx_scene_key_rim.frag.spv": plain}), ([], 5, 4))
+        for stem in ("psx_scene_new", "psx_scene_key_rim"):
+            self.assertTrue(any(f"no filtered twin {stem}_filt" in b
+                                for b in guard.check(tree() | {f"{stem}.frag.spv": plain})[0]))
 
     def test_pipelines(self):
         """Every stage the renderer's filter_twin pipelines name is of a family the guard scans."""
