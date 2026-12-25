@@ -260,3 +260,8 @@ stone-hill-skip-fadein|1584|2||1584|--skip-to-level stone_hill
 # attract-scene-building@bilinear: the attract demo's VBL 13178, a building
 # close to the camera.
 attract-scene-building@bilinear|13178|2||13178|--texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
+
+# mod-postfx@crt-beans: mods/crt-beans over the docs-look pose. Its three
+# COMPOSITE passes read their inputs between pixels, so the row holds the
+# sampler of the chain's input and of each pass output. Blessed pre-fix.
+mod-postfx@crt-beans|1900|2||1900|--skip-to-level artisans --freecam-pose 84992,45582,9948,1024,160 PRESENTATION_MOD=crt-beans
