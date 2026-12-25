@@ -168,6 +168,7 @@ static int         s_item_n;
  * (particles_replay_prev). */
 static uint32_t  s_item_epoch;
 static op_time_t s_item_ref_ns;
+static unsigned  s_item_vbl OP_GUARDED_BY(sim);   /* the VBL of the render that captured the set */
 static struct { part_item* item; int n; uint32_t epoch; op_time_t ref_ns; } s_item_prev = { .item = s_item_buf[1] };
 /* While the previous set is replayed: its records show each pool slot's state
  * as of that set's draw, the pair's prev for a slot that rolled after
@@ -231,6 +232,7 @@ static void part_capture_prims(CPUState* cpu, uint32_t start, uint32_t end) OP_R
     const uint32_t epoch = spyro_native_canon_epoch_stamp();
     if (s_item_epoch != epoch && cut_held_set_retires(&s_item_epoch, &s_item_prev.epoch)) part_item_swap();
     s_item_epoch  = epoch;
+    s_item_vbl    = openpete_frame;
     s_item_ref_ns = atomic_load_explicit(&g_openpete_tick_stamp, memory_order_relaxed);
     s_item_n = 0;
     const ngte_walk_policy pol = {
@@ -2509,12 +2511,24 @@ static void part_draw_capture(CPUState* cpu, uint32_t startp, uint32_t endp, int
     part_census(startp, endp, fed_before);
 }
 
+/** @brief Whether the captured set is an earlier render's of the canonical epoch in flight.
+ *
+ * A runahead speculation renders its ticks inside the committed tick's epoch,
+ * and the present shows the last of them: when that render draws no particle,
+ * the committed tick's set must not stand in for it.
+ * @return 1 when a render of this epoch at another VBL left a set, else 0. */
+static int part_set_outrun(void) OP_REQUIRES(sim) {
+    return s_item_n > 0 && s_item_vbl != openpete_frame &&
+           s_item_epoch == spyro_native_canon_epoch_stamp();
+}
+
 /** @brief The particle draw hook: runs the guest draw once, then captures and feeds its primitives.
  *
  * Through hook_bracket_run the guest routine runs unchanged and reports the
  * polybuf interval it appended. When the interval is not empty, or the view
  * is wider than 4:3 or extended LOD is on and so can show a record the
- * routine appended nothing for,
+ * routine appended nothing for, or the set held is an earlier render's of this
+ * epoch (part_set_outrun), which an empty interval empties,
  * part_draw_capture captures, pairs and feeds the set. Guest memory is read
  * after the draw, never written.
  * @param cpu The guest CPU state.
@@ -2526,7 +2540,7 @@ static int on_particles_draw(CPUState* cpu, uint32_t addr) {
     uint32_t startp, endp; int feed, verify;
     if (!hook_bracket_run(cpu, addr, &k_bracket, &startp, &endp, &feed, &verify))
         return 0;
-    if (endp > startp || ngte_view_extended(cpu) || openpete_no_lod)
+    if (endp > startp || ngte_view_extended(cpu) || openpete_no_lod || part_set_outrun())
         part_draw_capture(cpu, startp, endp, feed);
     return hook_bracket_end(&k_bracket);
 }
