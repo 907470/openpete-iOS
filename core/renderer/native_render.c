@@ -6569,11 +6569,11 @@ static struct {
      * PutDispEnv thunk. The full disp is 512x240 double-buffered (origin flips
      * per frame). */
     int           disp_x, disp_y, disp_w, disp_h;
-    /* DRAWENV `clip` rect (VRAM px), from the PutDrawEnv thunk: the actually-
-     * drawn region. The visible viewport is clip.h tall (224) within the
-     * 240-tall disp; the 8px bands top+bottom are garbage overscan. Used to
-     * crop the native-display vertically to match the bars-free reference. */
-    int           clip_x, clip_y, clip_w, clip_h;
+    /* Height of the DRAWENV `clip` rect (VRAM px), from the PutDrawEnv thunk:
+     * the visible viewport is clip_h tall (224) within the 240-tall disp; the
+     * 8px bands top+bottom are garbage overscan. Used to crop the
+     * native-display vertically to match the bars-free reference. */
+    int           clip_h;
 
     /* Panel geometry: one VB of NR_PANELS*6 verts, rebuilt only when a panel's
      * content SIZE changes. The disp/clip origins flip every frame (double
@@ -26122,18 +26122,18 @@ static int  s_last_frame_presented;
 static SDL_Mutex *ring_mx(void) {
     return openpete_mutex_once(&s_ring_mx);
 }
-/** @brief Load display and clip rectangles in the s_geom_in layout into s_nr.
+/** @brief Load the display rectangle and the clip height of the s_geom_in layout into s_nr.
  * @param g Display x, y, w, h then clip x, y, w, h. */
 static void nr_load_geometry(const int g[8]) {
     s_nr.disp_x = g[0]; s_nr.disp_y = g[1]; s_nr.disp_w = g[2]; s_nr.disp_h = g[3];
-    s_nr.clip_x = g[4]; s_nr.clip_y = g[5]; s_nr.clip_w = g[6]; s_nr.clip_h = g[7];
+    s_nr.clip_h = g[7];
 }
 /** @brief Return the display and clip rectangles of the scene being composed: the ring slot's snapshot, else the live source's.
  * @return Display x, y, w, h then clip x, y, w, h. */
 static const int *ps_geom(void) { return s_ps_slot ? s_ps_slot->geom : ps_live()->geom; }
-/** @brief Load the display and clip rectangles of the scene being composed (ps_geom) into s_nr. */
+/** @brief Load the display rectangle and clip height of the scene being composed (ps_geom) into s_nr. */
 static void ps_apply_geometry(void) { nr_load_geometry(ps_geom()); }
-/** @brief Load the guest's current display and clip rectangles into s_nr, outside any compose.
+/** @brief Load the guest's current display rectangle and clip height into s_nr, outside any compose.
  *
  * For the capture entries the thread that runs the guest calls between
  * composes, where no ring slot is the compose source. The role is stated
@@ -27623,9 +27623,9 @@ static bool freeze_src_pending(void)
  * The render takes the capture widen of the newest source present, or 1
  * before any, and the capture's base under an explicit --resolution. No
  * VRAM drain: the render's upload applies the journal up to the pinned
- * scene. It runs outside any compose and leaves the guest's display and
- * clip rectangles in s_nr, which the scene extraction before the next
- * compose reads (openpete_native_visible_rows). A refused render leaves the
+ * scene. It runs outside any compose and leaves the guest's display
+ * rectangle and clip height in s_nr, which the scene extraction before the
+ * next compose reads (openpete_native_visible_rows). A refused render leaves the
  * pin pending, so the next call renders it. Under
  * OPENPETE_FREEZE_SRC_VERIFY the image is compared with the on-the-spot
  * render of the newest source present. */
