@@ -966,7 +966,30 @@ static int rp_card_args(rp_argv_t* a, int port)
     return (rp_arg(a, flag) || rp_arg(a, dst)) ? -1 : 0;
 }
 
-/** @brief Append the replay's own flags: headless, cards, mods root, config, anchor and segment.
+/** @brief Append --mods with the manifest's enabled mods in their recorded load order.
+ *
+ * The order is the mods' hook priority, and the bundle's mods/ alone does
+ * not hold it: a mods root without a list loads every mod by name. The flag
+ * outranks the tester's own --mods, which names the boot set and not the
+ * one at the press. No mod enabled appends an empty list.
+ * @return 0, or -1 on allocation failure. */
+static int rp_mods_args(rp_argv_t* a)
+{
+    const jv_t* mods = j_get(&R.man, "mods");
+    const int n = mods && mods->t == J_ARR ? mods->n : 0;
+    size_t cap = 1;
+    for (int i = 0; i < n; i++) cap += strlen(j_s(&mods->kid[i], "id")) + 1;
+    char* list = (char*)calloc(cap, 1);
+    if (!list) return -1;
+    size_t u = 0;
+    for (int i = 0; i < n; i++)
+        u += (size_t)snprintf(list + u, cap - u, "%s%s", i ? "," : "", j_s(&mods->kid[i], "id"));
+    const int rc = rp_arg(a, "--mods") | rp_arg(a, list);
+    free(list);
+    return rc ? -1 : 0;
+}
+
+/** @brief Append the replay's own flags: headless, cards, mods root and list, config, anchor and segment.
  * @return 0, or -1 on failure. */
 static int rp_replay_args(rp_argv_t* a)
 {
@@ -982,7 +1005,7 @@ static int rp_replay_args(rp_argv_t* a)
     rc |= rp_card_args(a, 1) | rp_card_args(a, 2);
     rp_join(p, sizeof p, R.scratch, "mods");
     if (rp_mkdirs(p) != 0) rc = -1;
-    rc |= rp_arg(a, "--mods-dir") | rp_arg(a, p);
+    rc |= rp_arg(a, "--mods-dir") | rp_arg(a, p) | rp_mods_args(a);
     char cfg[2][RP_PATH];
     rp_join(cfg[0], sizeof cfg[0], R.scratch, "config-files/exe-dir/openpete.toml");
     rp_join(cfg[1], sizeof cfg[1], R.scratch, "config-files/user/openpete.toml");

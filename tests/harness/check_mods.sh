@@ -1527,6 +1527,38 @@ else
     bad "bundle ${tb_bundle:-missing}: mods.txt row '${tb_line:-none}' (see $WORK/togglebundle.log)"
 fi
 
+# ── 15e. a bundle's replay loads the mods in their recorded order ───────
+# chain-duo-b is listed before chain-duo-a, against the alphabet, and both
+# hook one function, so the order decides which runs outermost. The bundle's
+# manifest records b,a and the replay of it loads b, then a.
+say "bug-report replay: mods load in the recorded order"
+fixture "$WORK/orderbundle" chain-duo-b chain-duo-a
+# load_order <log>: the ids of the loaded chain-duo mods, in load order.
+load_order() { grep -oE 'loaded chain-duo-[ab] ' "$1" | awk '{print $2}' | paste -sd, -; }
+RO_ROOT="$(op_sandbox_run_root)"
+PG_CAPTURE_ENV=("OPENPETE_SANDBOX=$RO_ROOT" "OPENPETE_CARD_DIR=$RO_ROOT/cards" OPENPETE_BUGREPORT_AT=200
+                OPENPETE_BUGREPORT_NOTE=0)
+run_game "$WORK/orderbundle" 230 > "$WORK/orderbundle.log" 2>&1
+unset PG_CAPTURE_ENV
+ro_bundle="$(compgen -G "$RO_ROOT/data/openpete/bugreports/bug-*.zip" | head -n 1)"
+ro_rec="$(python3 - "$ro_bundle" <<'PYEOF' 2>&1
+import json, sys, zipfile
+print(",".join(m["id"] for m in json.loads(zipfile.ZipFile(sys.argv[1]).read("manifest.json"))["mods"]))
+PYEOF
+)"
+if [ -n "$ro_bundle" ]; then
+    PG_CAPTURE_ENV=("OPENPETE_SANDBOX=$(op_sandbox_run_root)")
+    PG_CAPTURE_TIMEOUT=300 pg_capture "$WORK/orderreplay.log" "" -- --bug-report-replay "$ro_bundle" || true
+    unset PG_CAPTURE_ENV
+fi
+if [ "$ro_rec" = chain-duo-b,chain-duo-a ] &&
+   [ "$(load_order "$WORK/orderbundle.log")" = "$ro_rec" ] &&
+   [ "$(load_order "$WORK/orderreplay.log")" = "$ro_rec" ]; then
+    ok "recorded and replayed as $ro_rec"
+else
+    bad "bundle ${ro_bundle:-missing} records '$ro_rec', the replay loads '$(load_order "$WORK/orderreplay.log")' (see $WORK/orderreplay.log)"
+fi
+
 # ── 16. live modset toggle: tick-boundary disable/enable ────────────────
 # hello-anchor's CameraUpdate hook is scheduled off at canonical tick
 # 2200 and back on at 3300 (OPENPETE_MODS_TOGGLE); the per-mod timer
