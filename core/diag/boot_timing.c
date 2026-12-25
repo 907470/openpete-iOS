@@ -4,6 +4,7 @@
 #include "openpete_env_rows.h"
 
 #include "openpete_config.h"
+#include "openpete_knobs.h"
 #include "openpete_log.h"
 #include "openpete_native_render.h"
 #include "openpete_time.h"
@@ -145,12 +146,13 @@ void openpete_boot_tick(void)
 typedef struct {
     unsigned vbl;     /* or, of a paused entry, the count of paused repaints */
     int      paused;
-    int      row;     /* index into k_live_rows */
-    int      value;
+    int      row;     /* index into k_live_rows, -1 for a knob row */
+    char     knob[32]; /* the knob row's id */
+    double   value;
     int      fired;
 } live_switch;
 
-#define LIVE_SWITCH_MAX 16
+#define LIVE_SWITCH_MAX 32
 static live_switch s_ls[LIVE_SWITCH_MAX];
 static int         s_ls_n = -1;   /* -1 until parsed */
 
@@ -170,17 +172,12 @@ static const struct { const char *name; void (*set)(int); } k_live_rows[] = {
  * @return 1 on success, 0 when malformed. */
 static int live_switch_parse_one(const char *tok, live_switch *out)
 {
-    char row[32];
-    unsigned vbl = 0;
-    int value = 0;
-    const int paused = *tok == 'p';
-    if (sscanf(tok + paused, "%u:%31[a-z-]=%d", &vbl, row, &value) != 3) return 0;
-    for (int r = 0; r < LIVE_ROWS; r++) {
-        if (strcmp(row, k_live_rows[r].name) != 0) continue;
-        *out = (live_switch){ vbl, paused, r, value != 0, 0 };
-        return 1;
-    }
-    return 0;
+    live_switch ls = { .paused = *tok == 'p', .row = -1 };
+    if (sscanf(tok + ls.paused, "%u:%31[a-z_-]=%lf", &ls.vbl, ls.knob, &ls.value) != 3) return 0;
+    for (int r = 0; r < LIVE_ROWS; r++)
+        if (strcmp(ls.knob, k_live_rows[r].name) == 0) ls.row = r;
+    *out = ls;
+    return ls.row >= 0 || knob_registry_find(ls.knob) != NULL;
 }
 
 /** @brief Parse OPENPETE_LIVE_SWITCH into the schedule, logging each entry. */
@@ -206,8 +203,10 @@ static void live_switch_fire(unsigned at, int paused)
         live_switch *ls = &s_ls[i];
         if (ls->fired || ls->paused != paused || at < ls->vbl) continue;
         ls->fired = 1;
-        OPL_INFO_F("live-switch", "%s %u: row %d -> %d", paused ? "paused repaint" : "vbl", at, ls->row, ls->value);
-        k_live_rows[ls->row].set(ls->value);
+        OPL_INFO_F("live-switch", "%s %u: %s -> %g", paused ? "paused repaint" : "vbl", at, ls->knob, ls->value);
+        if (ls->row >= 0) k_live_rows[ls->row].set(ls->value != 0.0);
+        else if (knob_request_num(knob_registry_find(ls->knob), ls->value, knob_writer(KNOB_WRITER_HARNESS)) != 0)
+            OPL_WARN_F("live-switch", "%s takes no number live", ls->knob);
     }
 }
 

@@ -1641,6 +1641,18 @@ static int s_scene_replay OP_GUARDED_BY(sim);
  * for (openpete_interp_present_now), 0 for the game render's own. */
 static int       s_scene_bounded OP_GUARDED_BY(sim);
 static op_time_t s_scene_instant OP_GUARDED_BY(sim);
+/* The producers' settings as the scene began: the count of latches that
+ * changed one (s_prod_knobs, openpete_native_producer_knobs_latch) and the
+ * epoch of the OPENPETE_* rows. */
+static unsigned s_prod_knobs OP_GUARDED_BY(sim);
+static unsigned s_scene_prod_knobs OP_GUARDED_BY(sim);
+static unsigned s_scene_env_epoch OP_GUARDED_BY(sim);
+/** @brief Record the settings a scene is fed under, as it begins and after the producers' latch. */
+static void scene_note_settings(void) OP_REQUIRES(sim) {
+    s_scene_bounded = openpete_bound_wanted();
+    s_scene_prod_knobs = s_prod_knobs;
+    s_scene_env_epoch = knob_registry_env_epoch();
+}
 static void scene_game_retain(void) OP_REQUIRES_SHARED(sim);
 void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
     /* The scene about to be wiped is the game render's own accumulation the
@@ -1661,10 +1673,14 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
      * same VBL is then a no-op and cannot clear what earlier producers fed. */
     extern unsigned openpete_frame;
     openpete_native_scene_begin_frame(openpete_frame);
-    s_scene_bounded = openpete_bound_wanted();
+    scene_note_settings();
     s_scene_instant = openpete_interp_present_now();
 }
-int openpete_native_scene_lacks_bounds(void) OP_REQUIRES(sim) { return !s_scene_bounded && openpete_bound_wanted(); }
+int openpete_native_scene_stale(void) OP_REQUIRES(sim) {
+    openpete_native_producer_knobs_latch();
+    return s_scene_prod_knobs != s_prod_knobs || s_scene_env_epoch != knob_registry_env_epoch() ||
+           (!s_scene_bounded && openpete_bound_wanted());
+}
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim) { return s_scene_instant; }
 
 /* VBL stamp of the scene accumulating in s_scene; 0xFFFFFFFF before the
@@ -2106,7 +2122,7 @@ void openpete_native_scene_begin_frame(unsigned frame) OP_REQUIRES(sim) {
         atomic_store_explicit(&s_scene_frame_pub, frame, memory_order_relaxed);
         s_scene_fade_prim = 0;
         s_scene_replay = 0;
-        s_scene_bounded = openpete_bound_wanted();
+        scene_note_settings();
         s_scene_instant = 0;
         /* Per-instance material slots are per-feed-cycle: reset here (the
          * canonical present's reset) as well as in scene_begin (the sub-tick
@@ -21877,19 +21893,23 @@ static double fov_tan_of(float deg) {
     return deg > 0.0f ? tan((double)deg * 0.5 * 3.14159265358979323846 / 180.0) : 0.0;
 }
 
-void openpete_native_producer_knobs_latch(void) {
-    (void)op_live_latch(&s_vertex_snap_want, &s_vertex_snap);
-    (void)op_live_latch(&s_hide_player_want, &s_hide_player);
-    s_lod_trans_far = op_live_get(&s_lod_trans_far_want);
-    (void)op_live_latch(&s_terrain_vis_want, &s_terrain_vis);
-    (void)op_live_latch(&s_texmap_drawn_pub, &s_texmap_affine_prod);
-    (void)op_live_latch_f(&s_ws_factor_pub, &s_ws_factor_prod);
+void openpete_native_producer_knobs_latch(void) OP_REQUIRES(sim) {
+    const int trans_far = op_live_get(&s_lod_trans_far_want);
+    int changed = trans_far != s_lod_trans_far;
+    s_lod_trans_far = trans_far;
+    changed |= op_live_latch(&s_vertex_snap_want, &s_vertex_snap);
+    changed |= op_live_latch(&s_hide_player_want, &s_hide_player);
+    changed |= op_live_latch(&s_terrain_vis_want, &s_terrain_vis);
+    changed |= op_live_latch(&s_texmap_drawn_pub, &s_texmap_affine_prod);
+    changed |= op_live_latch_f(&s_ws_factor_pub, &s_ws_factor_prod);
     if (op_live_latch_f(&s_fov_want, &s_fov_deg)) {
+        changed = 1;
         s_fov_tan = fov_tan_of(s_fov_deg);
         /* The occlusion grid was built at the old H: every cached rect is wrong. */
         openpete_native_occl_suspend(2);
     }
-    openpete_no_lod_latch();
+    changed |= openpete_no_lod_latch();
+    s_prod_knobs += (unsigned)changed;
 }
 
 void openpete_native_set_fov(float deg) {

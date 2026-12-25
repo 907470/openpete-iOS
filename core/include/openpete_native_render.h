@@ -1966,11 +1966,14 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim);
  * precision, the FOV and its tangent, hide player, terrain visibility, the
  * LOD mode, fog multiplier and fog pin (openpete_no_lod_latch), the drawn
  * texture-mapping mode and the Hor+ factor the present published. A changed
- * FOV suspends the occlusion grid for two presents. Called by
+ * FOV suspends the occlusion grid for two presents. A setting a producer
+ * reads is latched here and nowhere else: openpete_native_scene_stale answers
+ * from the changes this makes, and through it a paused run draws the held
+ * scene again under the new value. Called by
  * game_on_frame_pre before every guest resume and by
  * openpete_native_scene_begin before a re-extract feeds; the guest renders a
  * tick inside one resume, so every reader of one tick sees one value. */
-void openpete_native_producer_knobs_latch(void);
+void openpete_native_producer_knobs_latch(void) OP_REQUIRES(sim);
 /** @brief Mark the scene now accumulating as a sub-tick or lag re-extract's rebuild.
  *
  * Called by the re-extract wrapper after the game's body has fed, so the
@@ -1979,9 +1982,15 @@ void openpete_native_producer_knobs_latch(void);
  * order the game render last recorded, because the blend equations do not
  * commute once a channel clamps and the replay emits one producer at a time. */
 void openpete_native_scene_mark_replay(void) OP_REQUIRES(sim);
-/** @brief Report whether the scene accumulated last was fed without texel bounds that a texture filter now wants.
- * @return Nonzero when a re-extract would give its faces the bounds. */
-int openpete_native_scene_lacks_bounds(void) OP_REQUIRES(sim);
+/** @brief Report whether a setting the producers read changed since the scene accumulated last began.
+ *
+ * Latches the producers' settings first (openpete_native_producer_knobs_latch),
+ * so call it only where that may run. Any setting latched there counts, an
+ * edit of an OPENPETE_* row (knob_registry_env_epoch) does, and so does a
+ * texture filter that wants texel bounds the scene was fed without. A setting
+ * only the present reads does not: the next compose of the same scene shows it.
+ * @return Nonzero when a re-extract would build another scene. */
+int openpete_native_scene_stale(void) OP_REQUIRES(sim);
 /** @brief Return the display instant the scene accumulated last was re-extracted for.
  * @return The instant on the op_now() clock, 0 for the game render's own scene. */
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim);

@@ -15,6 +15,7 @@
 #define OPENPETE_GAME_EXTRAS_H
 
 #include <stdint.h>
+#include "openpete_thread_roles.h"   /* OP_REQUIRES */
 
 #ifdef __cplusplus
 extern "C" {
@@ -85,7 +86,7 @@ void game_on_boot(CPUState* cpu);
  * (openpete_native_producer_knobs_latch).
  * @param cpu Guest CPU state.
  * @param frame_counter The openpete_frame counter before the tick. */
-void game_on_frame_pre(CPUState* cpu, uint32_t frame_counter);
+void game_on_frame_pre(CPUState* cpu, uint32_t frame_counter) OP_REQUIRES(sim);
 /** @brief Runs after the game fiber yields back, on host-loop iterations that ran a tick.
  *
  * Called before the runahead speculation of the iteration. No game fills

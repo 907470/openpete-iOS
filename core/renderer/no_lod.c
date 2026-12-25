@@ -105,10 +105,10 @@ float openpete_fog_scale_wanted(void) {
     return op_live_get_f(&s_fog_scale_want);
 }
 
-void openpete_no_lod_latch(void) {
-    (void)op_live_latch(&s_no_lod_want, &openpete_no_lod);
-    (void)op_live_latch_f(&s_fog_scale_want, &openpete_fog_scale);
-    (void)op_live_latch(&s_fog_pin_want, &s_fog_pin);
+int openpete_no_lod_latch(void) {
+    return op_live_latch(&s_no_lod_want, &openpete_no_lod) |
+           op_live_latch_f(&s_fog_scale_want, &openpete_fog_scale) |
+           op_live_latch(&s_fog_pin_want, &s_fog_pin);
 }
 
 int openpete_fog_mode(void) {

@@ -568,8 +568,14 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         add_test(NAME filter_pause_${_fptag}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_pause.sh
                          --game ${_fpg})
+        # The other settings the producers read, written in a pause and back: one
+        # re-extract a write, and none for a setting only the present reads.
+        add_test(NAME setting_pause_${_fptag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_setting_pause.sh
+                         --game ${_fpg})
     endforeach()
     set_tests_properties(filter_pause_spyro1 filter_pause_spyro2 filter_pause_spyro3
+                         setting_pause_spyro1 setting_pause_spyro2 setting_pause_spyro3
                          bound_words_spyro1 filter_flip_spyro1 texel_bound_spyro3
                          material_solid_spyro2 material_runs_spyro1
                          material_fog_spyro1 material_fog_spyro2 material_fog_spyro3
