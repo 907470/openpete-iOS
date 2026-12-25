@@ -62,6 +62,7 @@
 #include "renderer/render_paths.h"
 #include "renderer/hook_bracket.h"   /* hook_reextract_ready_held */
 #include "renderer/cut_guard.h"      /* cut_held_sets_t: the held cut's tick N-1 set */
+#include "renderer/orchestrator.h"   /* spyro_native_canon_capture_open */
 #include "renderer/native_gte.h"
 #include "renderer/portal_spyro23.h"
 #include "renderer/portal_plane.h"     /* openpete_portal_plane_margin */
@@ -101,7 +102,8 @@ typedef struct {
 typedef struct {
     p3_preview p[P3_MAX_PORTALS * 2];
     int n;
-    unsigned frame;
+    unsigned frame;                /* the VBL of the render captured, a speculative one's included */
+    unsigned tick;                 /* the VBL of the committed tick whose epoch holds the capture */
     int valid;
 } p3_tick;
 
@@ -1072,7 +1074,7 @@ static int p3_lod_picture(void) {
  * @param T The tick as captured (or lerped).
  * @param O Receives the previews to feed. */
 static void p3_lod_tick(const p3_tick* T, p3_tick* O) {
-    O->n = 0; O->frame = T->frame; O->valid = T->valid;
+    O->n = 0; O->frame = T->frame; O->tick = T->tick; O->valid = T->valid;
     for (int i = 0; i < T->n && O->n < P3_MAX_PORTALS * 2; i++) {
         O->p[O->n] = T->p[i];
         O->p[O->n++].ir0 = 0;
@@ -1901,8 +1903,9 @@ static void p3_sky_prefetch(CPUState* cpu) OP_REQUIRES(sim) {
  *
  * Returns 0 (the pass runs unhooked) when neither the native scene, a
  * --render-paths selection nor OPENPETE_PORTAL3_DBG is active, and on
- * re-entry. On a new openpete_frame the current tick becomes the previous one
- * (valid for up to 3 frames back) and the current list is emptied. Sets
+ * re-entry. The first pass of a render empties the current list, and the first
+ * of a canonical epoch makes the current tick the previous one, valid when its
+ * committed tick is at most 3 VBLs back (cut_held_sets_capture). Sets
  * s_in_pass so the leaf hook captures, dispatches the pass once, records the
  * pass's polybuf interval under RP_PORTAL, and feeds the captured previews
  * when the native scene is enabled, after queueing one record's destination
@@ -1921,14 +1924,15 @@ static int on_portal_pass(CPUState* cpu, uint32_t addr) {
     static int s_in = 0;
     if (s_in) return 0;
     s_in = 1;
-    if (openpete_frame != s_curr.frame) {
-        /* The epoch's first pass retires the current tick into s_prev; a
-         * speculative render inside the epoch replaces the current tick only. */
-        const uint32_t epoch = s_sets.epoch[0];
-        cut_held_sets_capture(&s_sets);
-        if (s_sets.epoch[0] != epoch)
-            s_prev.valid = s_prev.valid && (openpete_frame - s_prev.frame <= 3u);
+    /* A render's first pass empties the current tick, which the epoch's first
+     * retires into s_prev. The VBL alone does not name a render: the committed
+     * tick after a runahead lead draws at the VBL the led one drew at. */
+    const int opened = cut_held_sets_capture(&s_sets);
+    if (opened == CUT_SET_RETIRED)
+        s_prev.valid = s_prev.valid && (openpete_frame - s_prev.tick <= 3u);
+    if (opened != CUT_SET_SAME || openpete_frame != s_curr.frame) {
         s_curr.n = 0; s_curr.frame = openpete_frame; s_curr.valid = 1;
+        if (spyro_native_canon_capture_open()) s_curr.tick = openpete_frame;
     }
     s_leaf_calls = 0;
     s_rec_next = 0;
