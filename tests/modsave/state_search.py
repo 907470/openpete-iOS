@@ -44,7 +44,8 @@ Usage: state_search.py --lib PATH [--suite NAME ...] [--quick] [--fault N]
   --cpu-limit  dump the stack and end the run after S seconds of processor
                time, which other processes' load does not consume
   --fault N    calibration: seed defect N (see FAULTS) and require that the
-               search reports it
+               search reports it; the run ends with the first suite whose
+               failures name the check that guards it
 Exit 0 every suite passed with nonzero engagement, 1 a check failed,
 64 usage.
 """
@@ -642,6 +643,8 @@ def main(argv):
         caught.update(f.split(" ")[0].rstrip(":") for f in failures)
         if failures or not engaged:
             total_fail += 1
+        if a.fault and FAULTS[a.fault][1] in caught:
+            break
     if a.fault:
         want = FAULTS[a.fault][1]
         hit = want in caught
