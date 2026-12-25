@@ -3441,6 +3441,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # The same gate on Spyro 2's rows and legs (~400 s), and on Spyro 3's
+    # legs alone: its three rows are boots of 6000 VBLs with no movie.
+    add_test(NAME state_roundtrip_spyro-2
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_state_roundtrip.sh --game spyro-2)
+    add_test(NAME state_roundtrip_legs_spyro-3
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_state_roundtrip.sh --game spyro-3 --legs)
+    set_tests_properties(state_roundtrip_spyro-2 state_roundtrip_legs_spyro-3 PROPERTIES
+        LABELS "slow;determinism;savestate"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 7200
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # A host intervention inside the rewind window clears the rewind history:
     # a --player-pose placement (the teleport body) at feed key 2150 of
     # Spyro 1 level 10, then a --rewind-hold from 2200 far enough to cross

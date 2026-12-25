@@ -69,12 +69,13 @@
 # lost` VBL (OPENPETE_PAD_POLL_CENSUS) the rewind run logs more often than
 # the clean run; none is VACUOUS.
 #
-# Usage: tests/harness/check_state_roundtrip.sh [--game SLUG] [--row NAME]
-#                                                [movie.bk2 ...]
+# Usage: tests/harness/check_state_roundtrip.sh [--game SLUG]
+#                                    [--row NAME | --legs | movie.bk2 ...]
 #   (default: the manifest's rows; a movie argument is the row `movie|-|-|-`;
 #   --row runs only the manifest rows whose source file name, or `boot-<i>`
 #   for the movie-less row at index i, is NAME, and none of the game's
-#   runahead, transition or rewind-driver legs)
+#   runahead, transition or rewind-driver legs; --legs runs those legs and
+#   the rewind-edge ones, and no manifest row)
 # Exit 0 = all gates PASS. Runs from the repo root.
 
 set -u
@@ -130,6 +131,7 @@ trap 'rm -rf "$OUT"' EXIT
 # --game and its slug are consumed above; what remains is the movie list.
 MOVIES=()
 ROW_ONLY=""
+LEGS_ONLY=0
 skip_next=""
 for a in "$@"; do
     case "$skip_next" in
@@ -141,9 +143,18 @@ for a in "$@"; do
         --game=*) ;;
         --row)    skip_next=row ;;
         --row=*)  ROW_ONLY="${a#--row=}" ;;
+        --legs)   LEGS_ONLY=1 ;;
         *) MOVIES+=("$a") ;;
     esac
 done
+if [ $LEGS_ONLY = 1 ]; then
+    if [ -n "$ROW_ONLY" ] || [ ${#MOVIES[@]} -gt 0 ]; then
+        echo "FAIL: --legs takes neither --row nor a movie"; exit 64
+    fi
+    if [ -z "$RA_MOVIE" ] && [ $(( ${#XL_LEGS[@]} + ${#EDGE_LEGS[@]} )) -eq 0 ]; then
+        echo "FAIL: $PG_GAME has no leg beside its rows"; exit 1
+    fi
+fi
 if [ -n "$ROW_ONLY" ]; then RA_MOVIE=""; XL_LEGS=(); EDGE_LEGS=(); fi
 
 # One entry per row: source, card, boot flags, save key, deferral, load key,
@@ -154,7 +165,7 @@ if [ ${#MOVIES[@]} -gt 0 ]; then
     for m in "${MOVIES[@]}"; do
         R_SRC+=("$m"); R_CARD+=(-); R_FLAGS+=(-); R_KEY+=(-); R_DEF+=(-); R_LKEY+=(-); R_RW+=(-)
     done
-else
+elif [ $LEGS_ONLY = 0 ]; then
     pg_manifest "$MANIFEST" pipe
     while IFS='|' read -r f_src f_card f_flags f_key f_def f_lkey f_rw; do
         [[ -z "${f_src//[[:space:]]/}" ]] && continue
@@ -179,7 +190,7 @@ if [ -n "$ROW_ONLY" ]; then
     R_RW=("${K_RW[@]}")
     [ ${#R_SRC[@]} -gt 0 ] || { echo "FAIL: no row $ROW_ONLY in $MANIFEST"; exit 1; }
 fi
-[ ${#R_SRC[@]} -gt 0 ] || { echo "FAIL: no rows in $MANIFEST"; exit 1; }
+[ $LEGS_ONLY = 1 ] || [ ${#R_SRC[@]} -gt 0 ] || { echo "FAIL: no rows in $MANIFEST"; exit 1; }
 for i in "${!R_RW[@]}"; do
     case "${R_RW[$i]}" in
         -|no-gameplay) ;;
