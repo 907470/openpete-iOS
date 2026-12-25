@@ -429,8 +429,9 @@ typedef struct {
     int under_player; /* 1 = a flat 2D tri the game draws before the player
                        * (openpete_native_scene_mark_under_player): the compose
                        * draws it before the PLAYER group. */
-    uint32_t seq;   /* the ordering-table traversal rank for this frame (sticky
-                     * set_seq value; 0 for everything that is not 2D). The 2D
+    uint32_t seq;   /* the ordering-table traversal rank for this frame
+                     * (openpete_native_scene_rank_2d; 0 for everything that
+                     * carries no primitive address). The 2D
                      * layer is screen-space with the depth test off, so the
                      * order tris are composed in IS the painter order, and the
                      * two 2D emitters reach the scene at different points of
@@ -1000,9 +1001,6 @@ void openpete_native_scene_spec_begin(void) OP_REQUIRES(sim) {
 /* Provenance-tag state. s_tag_split_ext is armed by the material-
  * selector registry; the env flags are the dev instruments. */
 static uint32_t s_cur_tag;        /* sticky, stamped by add_tri */
-/* The ordering-table traversal rank of the tris added next (see scene_tri_t::seq).
- * Sticky, cleared at each frame boundary; a feeder that never sets it leaves 0. */
-static uint32_t s_cur_seq OP_GUARDED_BY(sim);
 static uint32_t s_cur_prim OP_GUARDED_BY(sim);       /* sticky, stamped by add_tri (see scene_tri_t::prim) */
 static int s_cur_stp_sel;         /* sticky, stamped by add_tri (see scene_tri_t::stp_sel) */
 static uint32_t s_cur_fb_cell OP_GUARDED_BY(sim);    /* sticky, stamped by add_tri (see scene_tri_t::fb_cell) */
@@ -2101,7 +2099,6 @@ void openpete_native_scene_begin_frame(unsigned frame) OP_REQUIRES(sim) {
             scene_close_completed(!superseded_same_vbl);
         s_scene_epoch++;
 
-        s_cur_seq = 0;
         s_cur_prim = 0;
         s_cur_fb_cell = 0;
         s_scene_clear_held = 0;
@@ -2474,7 +2471,6 @@ static int category_snaps_vertices(int category) {
  * once per category (with its feeder tag) on stderr, and takes its ordering
  * view-Z, so its W is the depth's own view-Z. */
 static unsigned s_pvz_missing = 0;
-unsigned openpete_native_scene_pvz_missing(void) { return s_pvz_missing; }
 /** @brief The blend class a stored triangle keeps: blend itself when it is 0..NR_BLEND_CLASSES-1, else 0 (opaque). */
 static int scene_blend_class(int blend) {
     return (blend >= 0 && blend < NR_BLEND_CLASSES) ? blend : 0;
@@ -2515,7 +2511,7 @@ int openpete_native_true_w_mask(void) {
  * Copies the feeder triangle (the stored layout's prefix), validates the
  * blend class, states the ABR 0 alpha, stamps the explicit routing (category,
  * carry, group, tag, heavy-fog words, host-added) and the sticky state the
- * feeders set around a feed (fog delta, seq, prim, STP selection, framebuffer
+ * feeders set around a feed (fog delta, prim, STP selection, framebuffer
  * cell, portal rim, key cells, terrain-feed mark), recolours by tag under
  * OPENPETE_TAG_TINT, snaps to the integer grid under --vertex-precision
  * integer, repairs a missing true view-Z (counted in *pvz_missing, logged by
@@ -2547,7 +2543,7 @@ static void scene_tri_fill(scene_tri_t* d, const openpete_scene_tri* tri, int ca
     d->hqfog_a = hq[0];
     d->hqfog_b = hq[1];
     d->fog_target = hq[2];
-    d->seq = s_cur_seq;              /* sticky (set_seq) */
+    d->seq = 0;                      /* set at the 2D rank */
     d->over_fade = 0;                /* set at the 2D rank */
     d->under_player = 0;             /* set at the 2D rank */
     d->prim = s_cur_prim;            /* sticky (set_prim) */
@@ -3194,7 +3190,6 @@ void openpete_native_scene_set_freeze_backdrop(int r, int g, int b, int fade) OP
     s_game_freeze = s_scene_freeze; game_signal_note(&s_game_freeze_seen);  /* the game set it this tick */
 }
 
-void openpete_native_scene_set_seq(uint32_t seq) OP_REQUIRES(sim) { s_cur_seq = seq; }
 void openpete_native_scene_set_prim(uint32_t prim) OP_REQUIRES(sim) { s_cur_prim = prim; }
 void openpete_native_scene_set_fb_cell(uint32_t cell) OP_REQUIRES(sim) { s_cur_fb_cell = cell; }
 void openpete_native_scene_set_stp_select(int sel) {
@@ -3585,8 +3580,8 @@ static void letterbox_append(double alpha, const char* leg) OP_REQUIRES(sim) {
         x1 = 256 + (int)(256.0f * F + kBleed);
     }
     const float ys[2][2] = { { g->top, g->top + h }, { g->bottom - h, g->bottom } };
-    const uint32_t prim = s_cur_prim, seq = s_cur_seq, cell = s_cur_fb_cell;
-    s_cur_prim = 0; s_cur_seq = 0; s_cur_fb_cell = 0;
+    const uint32_t prim = s_cur_prim, cell = s_cur_fb_cell;
+    s_cur_prim = 0; s_cur_fb_cell = 0;
     for (int b = 0; b < 2; b++) {
         const float sx[4] = { (float)x0, (float)x1, (float)x0, (float)x1 };
         const float sy[4] = { ys[b][0], ys[b][0], ys[b][1], ys[b][1] };
@@ -3603,7 +3598,7 @@ static void letterbox_append(double alpha, const char* leg) OP_REQUIRES(sim) {
             if (s_scene_n > n0) s_scene[n0].over_fade = g->over_fade;
         }
     }
-    s_cur_prim = prim; s_cur_seq = seq; s_cur_fb_cell = cell;
+    s_cur_prim = prim; s_cur_fb_cell = cell;
 }
 
 /** @brief Report whether OPENPETE_LOAD_CENSUS is set to a value other than one starting with `0`.
@@ -9654,25 +9649,6 @@ bool openpete_native_render_enabled(void)
 bool openpete_native_scene_enabled(void)
 {
     return s_nr.enabled && s_nr.scene_live;
-}
-
-/* A false begin_frame is a normal outcome, not an error. */
-int openpete_native_render_repeat_last(void)
-{
-    /* The present thread owns the device while eager production is active;
-     * a repeat present from any other thread would race it on the swapchain
-     * and queue. Refuse rather than fault - under eager the display is being
-     * fed continuously anyway, so there is nothing for a repaint to add. */
-    if (openpete_present_thread_active()) return 0;
-    if (!s_nr.enabled || !s_nr.dev) return 0;
-    /* A pending swapchain rebuild drives SDL window queries and a full
-     * teardown; that belongs to the thread that owns the window, so decline
-     * and let the next canonical present do it. */
-    if (rhi_needs_recreate(s_nr.dev)) return 0;
-    if (!rhi_begin_frame(s_nr.dev)) return 0;
-    rhi_blit_to_swapchain(s_nr.dev);
-    rhi_end_frame(s_nr.dev);
-    return 1;
 }
 
 /* The native window's fullscreen state as the window-owning thread last saw
@@ -21958,11 +21934,6 @@ double openpete_native_fov_h_scale(double H_canon, double y_row) {
 double openpete_native_fov_h_scale_at(double fov_deg, int rows, double H_canon, double y_row) {
     const double t = fov_deg > 0.0 ? tan(fov_deg * 0.5 * 3.14159265358979323846 / 180.0) : 0.0;
     return fov_h_scale_tan(t, rows, H_canon, y_row);
-}
-double openpete_native_fov_horizontal_deg(double H_canon, double y_row) {
-    double H_eff = H_canon * openpete_native_fov_h_scale(H_canon, y_row);
-    if (H_eff <= 0.0) return 0.0;
-    return 2.0 * atan(256.0 * (double)openpete_native_widescreen_factor() / H_eff) * 180.0 / 3.14159265358979323846;
 }
 
 void openpete_native_set_aspect(float w_over_h) {

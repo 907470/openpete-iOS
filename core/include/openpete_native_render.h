@@ -1339,8 +1339,8 @@ void openpete_native_set_draw_clip(int x, int y, int w, int h) OP_REQUIRES(sim);
  * texel over the snout. State the real view-Z here and `z` stays free to encode
  * ordering. MANDATORY (> 0): an unshifted feeder states the same value as `z`;
  * screen-space 2D content states 1.0. A vertex that reaches
- * openpete_native_scene_add_tri with pvz <= 0 is counted
- * (openpete_native_scene_pvz_missing) and takes its `z`. */
+ * openpete_native_scene_add_tri with pvz <= 0 takes
+ * its `z`; each is counted and the first per category is logged. */
 typedef struct {
     float sx, sy, z; float u, v; uint32_t rgba; float pvz;
     uint32_t rgbq;   /* the residual of rgba's R, G and B from the unrounded
@@ -2090,14 +2090,6 @@ int openpete_native_render_stamp_current(unsigned vbl, uint32_t rec_tick, unsign
  * @param frame The VBL the capture runs on (openpete_frame). */
 void openpete_native_scene_note_game_capture(unsigned frame) OP_REQUIRES(sim);
 
-/** @brief Set the ordering-table traversal rank stamped on the triangles added next.
- *
- * Sticky, cleared at each frame boundary; a feeder that never sets it leaves
- * 0. No feeder calls it: openpete_native_scene_rank_2d overwrites the rank of
- * every triangle that carries a primitive address.
- * @param seq The rank. */
-void openpete_native_scene_set_seq(uint32_t seq) OP_REQUIRES(sim);
-
 /** @brief Set the PSX address of the primitive the triangles added next were decoded from.
  *
  * Sticky, cleared at each frame boundary. openpete_native_scene_rank_2d
@@ -2475,11 +2467,6 @@ void openpete_native_scene_count_kind(uint32_t tag, int n) OP_REQUIRES(sim);
  * @param pvz_missing Vertices the stores repaired.
  * @param category The category the repair line names. */
 void openpete_native_scene_commit_stored(int n, unsigned pvz_missing, int category) OP_REQUIRES(sim);
-/** @brief Return the number of scene vertices that reached add_tri without a true view-Z since boot.
- *
- * Each such vertex (pvz <= 0) took its ordering view-Z instead.
- * @return The count; 0 when every feeder states pvz. */
-unsigned openpete_native_scene_pvz_missing(void);
 
 /** @brief Mark the triangles added next as host-added geometry.
  *
@@ -3031,15 +3018,6 @@ double openpete_native_fov_h_scale_at(double fov_deg, int rows, double H_canon, 
  * canonical vertical FOV from it.
  * @return The visible row count. */
 int    openpete_native_visible_rows(void);
-/** @brief Return the horizontal FOV in degrees the current window displays for a canonical projection.
- *
- * The value is 2·atan(256·F / H_eff), where F is the Hor+ widescreen factor
- * and H_eff = H_canon · openpete_native_fov_h_scale, which applies the FOV
- * tangent latched at scene begin.
- * @param H_canon The GTE's canonical H.
- * @param y_row The camera matrix's Y-row scale.
- * @return The horizontal FOV in degrees, or 0 when H_eff is not positive. */
-double openpete_native_fov_horizontal_deg(double H_canon, double y_row);
 /** @brief Record the projection the feeders last built a view from, as the FOV label's inputs.
  *
  * openpete_native_fov_angles derives the label's angles from these values.
@@ -3074,18 +3052,6 @@ int   openpete_native_fov_angles(double* v_deg, double* h_deg);
  *        presents later, so a recording holds the on-screen image at real
  *        speed. Unused when recording is inactive. */
 void openpete_native_render_frame(uint64_t record_pts_us) OP_REQUIRES(sim);
-
-/** @brief Re-present the last composed image without recomposing it.
- *
- * The offscreen image persists, so acquiring a swapchain image and blitting
- * it again shows the same image. Issues no scene work and reads no guest
- * state, so it is the one present a thread other than the guest's may make.
- * Refused while the present thread owns the display, while a swapchain
- * rebuild is pending (that belongs to the window's thread), and when
- * begin_frame declines (swapchain recreating, acquire budget spent,
- * minimized window).
- * @return 1 when a present went out, else 0. */
-int openpete_native_render_repeat_last(void);
 
 /* ---- eager scene ring ----------------------------------------------------
  * The thread running the guest extracts every scene of a span ahead of time
