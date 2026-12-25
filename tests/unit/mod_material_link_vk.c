@@ -174,17 +174,19 @@ int link_vk_pipelines(const uint32_t* w, size_t n, int contract, int profile, in
     if (!s_dev) return -1;
     rhi_pipeline_desc d[MAX_DESCS];
     const int count = descs_for(contract, profile, d);
+    void* slot[MAX_DESCS] = { 0 };
     int rc = 0;
     capture_begin();
+    /* One batch: the device's compile pool creates the module's pipelines side by side. */
+    rhi_pipeline_batch_begin(s_dev);
+    for (int i = 0; i < count; i++)
+        (void)rhi_create_pipeline_slot(s_dev, &d[i], NULL, 0, w, n, &slot[i], NULL);
+    rhi_pipeline_batch_end(s_dev, NULL, NULL, NULL);
     for (int i = 0; i < count; i++) {
-        void* slot = NULL;
-        if (rhi_create_pipeline_slot(s_dev, &d[i], NULL, 0, w, n, &slot, NULL) != 0 || !slot) {
-            rc = -1;
-            continue;
-        }
+        if (!slot[i]) { rc = -1; continue; }
         (*made)++;
         s_cell_pipes += d[i].terrain_cells;
-        rhi_destroy_pipeline(s_dev, (rhi_pipeline*)slot);
+        rhi_destroy_pipeline(s_dev, (rhi_pipeline*)slot[i]);
     }
     char* txt = capture_end();
     *errors = count_errors(txt);
