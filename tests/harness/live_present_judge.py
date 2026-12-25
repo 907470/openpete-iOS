@@ -18,6 +18,8 @@ import numpy as np
 from PIL import Image
 
 DUMP = re.compile(r"^\[pt-dump\] seq=\d+ kind=(\w+) stamp=([0-9a-f]+) frame=(\d+) .*? arm=([\w-]+) -> (.+)$")
+FREEZE = re.compile(r"^\[pt-dump\] .* freeze=([0-9a-f]+) .* -> ")
+BACKDROP = re.compile(r"^\[freeze-bd\] rendered=(\d+)")
 PRESENT = re.compile(r"^\[present\] #\d+ kind=(\w+) shows=([\w-]+) frame=(\d+) stamp=([0-9a-f]+) n=(-?\d+) tc=(\d+) .* arm=([\w-]+)$")
 EXIT_WF = re.compile(r"^\[render-res\] why=exit .* wf=([\d.]+) ")
 ARMS = re.compile(r"compose arms: (.*); ends: stage=(\d+) swapchain=(\d+)")
@@ -135,6 +137,17 @@ def want_overlays(leg, _value):
     return "glyphs=" + "/".join(str(best[k]) for k in ("perf", "menu", "osd", "version"))
 
 
+def want_frozen(leg, _value):
+    """Every dumped present holds the freeze bit and the run rendered a backdrop."""
+    words = [int(m.group(1), 16) for m in map(FREEZE.match, leg.lines) if m]
+    if not words or not all(w >> 31 for w in words):
+        raise Vacuous(f"{leg.name}: a dumped present draws no freeze backdrop")
+    n = int(leg.need(BACKDROP, "freeze-bd")[0])
+    if n <= 0:
+        raise Vacuous(f"{leg.name}: no backdrop was rendered")
+    return f"backdrops={n}"
+
+
 def want_log(leg, value):
     """The log holds the text (spaces written as `_`)."""
     text = value.replace("_", " ")
@@ -145,7 +158,7 @@ def want_log(leg, value):
 
 
 WANTS = {"arm": want_arm, "shows": want_shows, "wide": want_wide, "cache": want_cache,
-         "precompile": want_precompile, "overlays": want_overlays, "log": want_log}
+         "precompile": want_precompile, "overlays": want_overlays, "frozen": want_frozen, "log": want_log}
 
 
 def engaged(leg, tokens):

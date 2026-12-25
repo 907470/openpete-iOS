@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 JUDGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "live_present_judge.py")
-WANT = "arm=direct shows=scene wide cache precompile overlays log=mods_loaded"
+WANT = "arm=direct shows=scene wide cache precompile overlays frozen log=mods_loaded"
 INLINE = """[mods] mods loaded
 precompile: installed 4 lazy slots (0 mod postfx passes)
 [text-glyph vbl=1] consumer=perf verts=30 glyph_verts=30 source=disc
@@ -23,9 +23,9 @@ precompile: installed 4 lazy slots (0 mod postfx passes)
 """
 TRACE = ("[present] #{k} kind=inline shows=scene frame={f} stamp={f:08x} n=10 tc=5 alpha=0.0000 paired=0 "
          "8x8 fe=0 now={f} world=10 twod=0 clear=00000000 hold=-1 arm=direct\n"
-         "[pt-dump] seq={k} kind=inline stamp={f:08x} frame={f} freeze=00000000 tri=10 target=0.000ms "
+         "[pt-dump] seq={k} kind=inline stamp={f:08x} frame={f} freeze=80000000 tri=10 target=0.000ms "
          "alpha=0.0000 paired=0 arm=direct -> {p}\n")
-TAIL = "[render-res] why=exit value=window B=8x8 T=8x8 V=0,0,8x8 C=8x8 wf=1.5000 wf'=1.5000 crop=0.000\n"
+TAIL = "[render-res] why=exit value=window B=8x8 T=8x8 V=0,0,8x8 C=8x8 wf=1.5000 wf'=1.5000 crop=0.000\n[freeze-bd] rendered=1 edges=1\n"
 EAGER = """  1.0 [info ] eager: engaged
   2.0 [info ] scene-ring: 90 scene(s) published, 80 presented, 0 superseded unpresented, 0 refused (ring full)
   2.0 [info ] present-census: canonical: 30 frame(s): 30 scene
@@ -91,6 +91,8 @@ INLINE_CASES = [
     ("no retained sector", "VACUOUS", {"edit": swap(" tc=5 ", " tc=0 ")}),
     ("nothing precompiled", "VACUOUS", {"edit": swap("installed 4 lazy", "installed 0 lazy")}),
     ("no precompile line", "VACUOUS", {"edit": swap("precompile: installed", "precompile off")}),
+    ("no freeze bit", "VACUOUS", {"edit": swap("freeze=80000000", "freeze=00000000")}),
+    ("no backdrop", "VACUOUS", {"edit": swap("rendered=1 ", "rendered=0 ")}),
     ("no log text", "VACUOUS", {"edit": swap("mods loaded", "none")}),
 ] + [(f"no {c} glyphs", "VACUOUS", {"edit": swap(f"consumer={c} verts=30", f"consumer={c} verts=0")})
      for c in ("perf", "menu", "osd", "version")]

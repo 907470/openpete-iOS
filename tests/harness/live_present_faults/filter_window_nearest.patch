@@ -1,0 +1,14 @@
+A filter reads the window image through the nearest sampler.
+Rows: spyro-1:filter-taps=FAIL spyro-1:direct=PASS
+
+--- a/core/rhi/rhi_vulkan.c
++++ b/core/rhi/rhi_vulkan.c
+@@ -14232,7 +14232,7 @@
+         /* Safe to rewrite THIS slot's set: begin_frame fenced this slot, so
+          * no in-flight use remains (the other slot keeps its own set). */
+         VkDescriptorImageInfo ii = {
+-            .sampler = dev->linear_sampler,
++            .sampler = dev->vram_sampler,
+             .imageView = dev->off_view,
+             .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+         };

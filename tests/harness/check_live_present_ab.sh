@@ -42,10 +42,14 @@
 #   wide          the live layout widens above 1 ([render-res] why=exit wf=)
 #   cache         every dumped present draws retained terrain sectors
 #   precompile    the boot precompile installed pipelines
+#   frozen        every dumped present draws the freeze backdrop, and one was
+#                 rendered
 #   overlays      the stats, menu, toast and version blocks published glyphs
 #   log=TEXT      a log line holds TEXT (_ for a space)
 #   staged        a present ended in a stage image; unstaged: none did
-# --mods A,B in a row runs copies of those in-tree mods, one set per leg.
+# --mods A,B in a row runs copies of those mods, one set per leg, from
+# tests/harness/live_present_mods.sh (filters made for these rows, which
+# read neither time nor the last present) or else the in-tree mods/.
 # Overlay rows hold the stats readout at a fixed rate (OPENPETE_FPS_HOLD)
 # and give both builds one version text (OPENPETE_VERSION_LINE_DEMO).
 #
@@ -79,6 +83,10 @@
 #   eager_no_stage: The present thread never renders into a stage image.
 #   eager_stage_always: OPENPETE_PT_STAGED=0 no longer selects the unstaged path.
 #   eager_no_claim: The present thread uses the display without claiming it.
+#   filter_window_nearest: A filter reads the window image through the nearest sampler.
+#   filter_target_linear: A second filter pass reads the first one's target through the linear sampler.
+#   filter_rect_term: The width term of op_scene_rect holds the widened picture, not its 4:3 part.
+#   backdrop_span: The freeze backdrop is sampled over the span of a widen of 1.
 # The engagement tokens and the eager counts are proven on synthetic legs by
 # tests/harness/test_live_present_judge.py. The faults of the eager leg are
 # planted on Spyro 1 alone.
@@ -108,6 +116,8 @@ source scripts/lib/xvfb.sh
 source scripts/lib/sandbox.sh
 # shellcheck source=scripts/lib/live_leg.sh
 source scripts/lib/live_leg.sh
+# shellcheck source=tests/harness/live_present_mods.sh
+source tests/harness/live_present_mods.sh
 
 # Unattended launcher: every run this script starts is silenced.
 # (scripts/fences/rumble_guard.py enforces this.)
@@ -139,13 +149,15 @@ done
 [[ -n "$OUT" ]] || OUT="${PG_BUILD_DIR:-build/linux-release}/live-present/$GAME"
 mkdir -p "$OUT"
 
-# Copy the in-tree mods a row names into DIR and point ROW_MODS at them.
+# Copy the mods a row names into DIR and point ROW_MODS at them.
 row_mods() {  # dir
     local m
     ROW_MODS=()
     [[ -n "$MODS" ]] || return 0
     rm -rf "${1:?}"; mkdir -p "$1"
-    for m in ${MODS//,/ }; do cp -r "mods/$m" "$1/" || return 1; done
+    for m in ${MODS//,/ }; do
+        lp_write_mod "$m" "$1" || cp -r "mods/$m" "$1/" || return 1
+    done
     ROW_MODS=(--mods-dir "$1" --mods "$MODS")
 }
 

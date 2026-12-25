@@ -1,0 +1,14 @@
+The freeze backdrop is sampled over the span of a widen of 1.
+Rows: spyro-1:paused-wide=FAIL spyro-1:wide=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -18203,7 +18203,7 @@
+     *u0 = 0.0f; *u1 = 1.0f;
+     if (t->wf <= 0.0f) return;
+     const float wfc = s_render_full_extent ? s_render_freeze_wf : s_nr.ws_factor;
+-    const float cwf = wfc > 0.0f ? wfc : 1.0f;
++    const float cwf = wfc > 0.0f ? 1.0f : wfc;
+     const float k = cwf / t->wf;
+     if (k >= 1.0f - 1e-4f) return;
+     *u0 = 0.5f - 0.5f * k;
