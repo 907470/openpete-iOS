@@ -30311,6 +30311,9 @@ void openpete_native_render_shutdown(void)
     /* s_nr.vram_mirror is the static native VRAM model (native_vram.c) - not freed. */
     free(s_recbuf); s_recbuf = NULL; s_reccap = 0;   /* --record async ring host buffer */
 
+    /* The clear below forgets these tables; the table census keeps their addresses. */
+    mod_fvec_free(&s_nr.scene_wordv);
+    mod_fvec_free(&s_nr.bound_census.last);
     memset(&s_nr, 0, sizeof(s_nr));
     if (rhi_seam_violations())
         OPL_ERROR_F("native", "display-seam fence: %u call(s) reached the device "

@@ -11,10 +11,21 @@
 #include "openpete_log.h"
 #include "openpete_thread_roles.h"
 
+/* One named table. The list owns its records, so a table that is cleared
+ * without a free loses its own row and no other. */
+typedef struct mod_vec_rec {
+    struct mod_vec_rec* next;
+    const mod_vec_node_t* node;   /* the table's node, whose rec names this record */
+    const void* vec;              /* owning mod_cvec, mod_fvec or mod_fixed */
+    const char* name;
+    unsigned long was;
+    int kind;                     /* MOD_VEC_FVEC / _CVEC / _FIXED */
+} mod_vec_rec_t;
+
 /* Census list. Tables init from the mod loader, the simulation thread and
  * the display thread, so link and unlink hold a spin lock; the exit-time
  * walk runs after those threads have stopped. */
-static mod_vec_node_t* s_census_head;
+static mod_vec_rec_t* s_census_head;
 static int s_census_armed;
 static char s_census_lock;
 
@@ -28,10 +39,10 @@ static void census_unlock(void) {
     __atomic_clear(&s_census_lock, __ATOMIC_RELEASE);
 }
 
-/** @brief Fill a census node and link it into the census list when named.
+/** @brief Fill a census node and add the table's record to the census list when named.
  *
- * An unnamed table (NULL @p name) is filled but not linked, so the list and
- * the exit report never see it.
+ * An unnamed table (NULL @p name) gets no record, so the exit report never
+ * sees it; neither does a table whose record cannot be allocated.
  * @param n    Node embedded in the table.
  * @param vec  Owning table.
  * @param name Census name, or NULL.
@@ -39,35 +50,38 @@ static void census_unlock(void) {
  * @param kind MOD_VEC_FVEC, MOD_VEC_CVEC or MOD_VEC_FIXED. */
 static void census_link(mod_vec_node_t* n, const void* vec, const char* name,
                         unsigned long was, int kind) {
-    n->vec = vec;
+    mod_vec_rec_t* r;
+    n->rec = NULL;
     n->name = name;
     n->was = was;
-    n->kind = kind;
-    n->next = NULL;
-    n->linked = 0;
     if (!name) return;
+    r = (mod_vec_rec_t*)malloc(sizeof *r);
+    if (!r) return;
+    r->node = n;
+    r->vec = vec;
+    r->name = name;
+    r->was = was;
+    r->kind = kind;
+    n->rec = r;
     census_lock();
-    n->next = s_census_head;
-    s_census_head = n;
-    n->linked = 1;
+    r->next = s_census_head;
+    s_census_head = r;
     census_unlock();
 }
 
-/** @brief Remove a node from the census list when it is linked.
+/** @brief Remove a table's record from the census list and free it, when it has one.
  *
- * Clears the node's link state so a second call is a no-op.
+ * Clears the node's record so a second call is a no-op.
  * @param n Node embedded in the table. */
 static void census_unlink(mod_vec_node_t* n) {
-    mod_vec_node_t** p = &s_census_head;
-    if (!n->linked) return;
+    mod_vec_rec_t** p = &s_census_head;
+    if (!n->rec) return;
     census_lock();
-    while (*p) {
-        if (*p == n) { *p = n->next; break; }
-        p = &(*p)->next;
-    }
+    while (*p && *p != n->rec) p = &(*p)->next;
+    if (*p) *p = n->rec->next;
     census_unlock();
-    n->linked = 0;
-    n->next = NULL;
+    free(n->rec);
+    n->rec = NULL;
 }
 
 /** @brief Return the exponent of the smallest power of two at least @p n.
@@ -308,15 +322,21 @@ static FILE* census_open(int* needs_close) {
     return f;
 }
 
-/** @brief Print one census line for a linked table.
+/** @brief Print one census line for a recorded table.
  *
- * Count, peak and storage come from the table the node's kind names; grew
- * is 0 for a fixed table.
+ * Count, peak and storage come from the table the record's kind names; grew
+ * is 0 for a fixed table. A table whose node does not name the record was
+ * cleared or overwritten without a free: its line says LOST.
  * @param out Output stream.
- * @param n   Linked node. */
-static void census_row(FILE* out, const mod_vec_node_t* n) {
+ * @param n   The table's record. */
+static void census_row(FILE* out, const mod_vec_rec_t* n) {
     size_t count, peak, storage;
     unsigned long grew;
+    if (n->node->rec != n) {
+        fprintf(out, "mod-table: %s LOST: its struct was cleared or overwritten "
+                "before the table was freed\n", n->name);
+        return;
+    }
     if (n->kind == MOD_VEC_FIXED) {
         const mod_fixed* t = (const mod_fixed*)n->vec;
         count = t->count; peak = t->peak; storage = t->storage; grew = 0;
@@ -354,10 +374,10 @@ void mod_fixed_set(mod_fixed* t, size_t count) {
     if (count > t->peak) t->peak = count;
 }
 
-/* Writes the tables= line, then one row per linked table; see the header. */
+/* Writes the tables= line, then one row per recorded table; see the header. */
 void mod_vec_census_report(void) {
     OP_ROLE_ASSERT(sim);
-    const mod_vec_node_t* n;
+    const mod_vec_rec_t* n;
     size_t tables = 0;
     int needs_close = 0;
     FILE* out;

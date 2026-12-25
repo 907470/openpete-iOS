@@ -2277,16 +2277,44 @@ cen_toggles="${cen_toggles%,}"
 # stderr is dup2'd onto a pipe that the log pump drains, so a burst of
 # lines at exit races the pump and loses its tail. A file is not on that
 # pipe, so the report arrives whole.
+#
+# The texel filter and OPENPETE_BOUND_CENSUS make the renderer fill the two
+# tables that live in the state it clears at shutdown, before the report. A
+# table cleared without a free prints as LOST.
+#
+# The run is limited to a core of 1 byte: under a core_pattern that pipes to
+# a handler (WSL) the kernel ignores a limit of 0 and skips the dump at 1,
+# and a crash at exit would else leave a dump of about 2 GB per run.
 CEN_TXT="$WORK/census.txt"
 rm -f "$CEN_TXT"
+cen_core="$(prlimit --pid $$ --core --raw --noheadings --output SOFT 2>/dev/null || true)"
+[ -n "$cen_core" ] && prlimit --pid $$ --core=1:
 cen_t0=$SECONDS
-OPENPETE_MOD_TABLE_CENSUS="$CEN_TXT" OPENPETE_MODS_TOGGLE="$cen_toggles" \
+OPENPETE_MOD_TABLE_CENSUS="$CEN_TXT" OPENPETE_MODS_TOGGLE="$cen_toggles" OPENPETE_BOUND_CENSUS=1 \
     OPENPETE_TERRAIN_CACHE_FORCE=1 RUN_TIMEOUT=300 \
-    run_game "$CEN" $((900 + KEY0)) --skip-to-level "$CEN_LEVEL" \
+    run_game "$CEN" $((900 + KEY0)) --skip-to-level "$CEN_LEVEL" --texture-filter bilinear \
     --screenshot-on-frame $((880 + KEY0)) \
     --screenshot-output "$WORK/census-{n}.png" > "$WORK/census.log" 2>&1
+cen_rc=$?
+[ -n "$cen_core" ] && prlimit --pid $$ --core="$cen_core":
 CEN_SECS=$((SECONDS - cen_t0))
 cen_out="$(cat "$CEN_TXT" 2>/dev/null || true)"
+if [ "$cen_rc" -eq 0 ]; then
+    ok "census run exited 0"
+else
+    bad "census run exited $cen_rc"
+fi
+if grep -q '^bound-words: presents=[1-9]' "$WORK/census.log" && grep -q '^\[bound-census\] ' "$WORK/census.log"; then
+    ok "the run filled the renderer's own tables (bound words, bound census)"
+else
+    bad "the run filled no bound words or took no bound census"
+fi
+cen_lost="$(printf '%s\n' "$cen_out" | grep '^mod-table: .* LOST' || true)"
+if [ -n "$cen_lost" ]; then
+    bad "$cen_lost"
+elif [ -n "$cen_out" ]; then
+    ok "no table was cleared without a free"
+fi
 
 # A short report reads as a table that was never measured rather than as
 # a failure, so the row count is asserted against the header the report

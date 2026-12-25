@@ -46,9 +46,6 @@
 extern "C" {
 #endif
 
-/* Census node, embedded in each vec. A named vec links itself into the
- * process-wide census list at init and unlinks at free, so the list
- * never holds a pointer to released storage. */
 /* A superseded block index. The index array is published by
  * copy-then-swap so a concurrent reader never dereferences a freed
  * array; the old array is retained here and released with the table. */
@@ -61,13 +58,15 @@ typedef struct mod_vec_retired {
 #define MOD_VEC_CVEC  1
 #define MOD_VEC_FIXED 2
 
+/* Census node, embedded in each table. Init adds a record of a named table,
+ * with the table's address, to the process-wide census list; free removes
+ * it. A struct that holds a named table therefore frees the table before the
+ * struct is cleared, overwritten or released, and never moves by copy. The
+ * exit report prints a table whose node no longer names its record as LOST. */
 typedef struct mod_vec_node {
-    struct mod_vec_node* next;
-    const void* vec;            /* owning mod_cvec or mod_fvec */
+    struct mod_vec_rec* rec;    /* the table's census record, NULL while it has none */
     const char* name;           /* table name on the census line */
     unsigned long was;          /* capacity the table had as a fixed array */
-    int kind;                   /* MOD_VEC_FVEC / _CVEC / _FIXED */
-    int linked;                 /* node is in the census list */
 } mod_vec_node_t;
 
 /** Chunked, address-stable table. */
@@ -153,7 +152,7 @@ void mod_cvec_remove_at(mod_cvec* v, size_t i);
 void mod_cvec_clear(mod_cvec* v);
 
 /**
- * @brief Release the blocks, unlink the census node and zero the table.
+ * @brief Release the blocks, remove the census record and zero the table.
  * @param v Table.
  */
 void mod_cvec_free(mod_cvec* v);
@@ -264,7 +263,7 @@ void mod_fvec_truncate(mod_fvec* v, size_t n);
 void mod_fvec_clear(mod_fvec* v);
 
 /**
- * @brief Release the run, unlink the census node and zero the table.
+ * @brief Release the run, remove the census record and zero the table.
  * @param v Table.
  */
 void mod_fvec_free(mod_fvec* v);
@@ -334,7 +333,8 @@ void mod_vec_census_arm(void);
  * without knowing which tables to expect. Each table line is "mod-table:
  * {name} count={n} peak={p} was={former capacity} storage={blocks for a
  * cvec, capacity for an fvec or a fixed table} grew={k}" (grew is 0 for a
- * fixed table).
+ * fixed table). A table that was cleared or overwritten without a free has
+ * no counts left; its line is "mod-table: {name} LOST" with the reason.
  *
  * peak against was is what shows a table having carried more than its
  * former fixed capacity: count is the live size, which a table drained

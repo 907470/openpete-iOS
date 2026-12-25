@@ -200,12 +200,45 @@ static void test_census(void) {
     mod_fvec_free(&f);
 }
 
+/** @brief Clear a named table's struct without freeing it, and check that the census names it and still lists the tables linked before and after it. */
+static void test_census_lost(void) {
+    const char* path = "mod_vec_test_lost.txt";
+    static mod_fvec behind, lost, ahead;
+    char env[64], buf[1024];
+    FILE* fp;
+    size_t n;
+    mod_fvec_init(&behind, sizeof(elem_t), 2, "behind_table", 2);
+    mod_fvec_init(&lost, sizeof(elem_t), 2, "lost_table", 2);
+    mod_fvec_init(&ahead, sizeof(elem_t), 2, "ahead_table", 2);
+    memset(&lost, 0, sizeof lost);
+    remove(path);
+    snprintf(env, sizeof env, "OPENPETE_MOD_TABLE_CENSUS=%s", path);
+    putenv(env);
+    mod_vec_census_report();
+    putenv((char*)"OPENPETE_MOD_TABLE_CENSUS=");
+    fp = fopen(path, "rb");
+    CHECK(fp != NULL);
+    if (!fp) return;
+    n = fread(buf, 1, sizeof buf - 1, fp);
+    buf[n] = '\0';
+    fclose(fp);
+    remove(path);
+    printf("census output:\n%s", buf);
+    CHECK(strstr(buf, "mod-table: tables=3") != NULL);
+    CHECK(strstr(buf, "mod-table: ahead_table count=0") != NULL);
+    CHECK(strstr(buf, "mod-table: lost_table LOST") != NULL);
+    CHECK(strstr(buf, "mod-table: behind_table count=0") != NULL);
+    mod_fvec_free(&ahead);
+    mod_fvec_free(&behind);
+}
+
 int main(void) {
     openpete_log_init(OPENPETE_LOG_PLAIN, "*:info");
     test_cvec_growth_and_stability();
     test_fvec_growth_and_contiguity();
     test_zeroed();
     test_census();
+    test_census_lost();
     if (s_fail) { printf("mod_vec_test: %d failure(s)\n", s_fail); return 1; }
     printf("mod_vec_test: PASS\n");
     return 0;
