@@ -5172,6 +5172,10 @@ static int qmiss_is_held(uint32_t m) {
  * camera or motion verdict, not a candidate-list change). */
 static uint32_t s_trail_prevq[MAX_RECORDS]; static int s_trail_prevq_n;
 static uint32_t s_trail_epoch;
+/* The queue of the last pass latched, a runahead speculation's included, and
+ * its VBL: the tick before a speculated one. */
+static uint32_t s_trail_lastq[MAX_RECORDS] OP_GUARDED_BY(sim); static int s_trail_lastq_n OP_GUARDED_BY(sim);
+static unsigned s_trail_vbl OP_GUARDED_BY(sim);
 static uint32_t s_trail_cand[MAX_RECORDS];  static int s_trail_cand_n;
 
 /** @brief Whether moby m is a trailing-edge candidate of the newest tick.
@@ -5262,13 +5266,15 @@ static int moby_array_has(uint32_t m, uint32_t head, uint32_t slots) {
     return stride && m >= head && (m - head) % stride == 0u && (m - head) / stride < slots;
 }
 
-/** @brief Latch the trailing-edge candidates on a canonical regular pass.
+/** @brief Latch the trailing-edge candidates on a regular pass of the game's render.
  *
- * Runs after s_reg_moby holds the canonical queue set, while the guest view
- * holds the camera the cull ran under, once per canonical epoch: a runahead
- * epoch runs the pass more than once, and its sub-tick presents replay the
- * queue of the first run, so later runs of the same epoch are skipped. The
- * previous queue is the previous epoch's first-run queue. A moby of the previous queue that the new queue lacks becomes a
+ * Runs after s_reg_moby holds the pass's queue set, while the guest view
+ * holds the camera the cull ran under, once per render. A runahead epoch
+ * renders the committed tick and then the speculated ones. A game that replays
+ * a copy of the cull's queue shows the last render's copy, so each speculated
+ * render latches against the render before it; the Spyro 1 mirror replays the
+ * committed tick's queue, so it latches on that alone. A committed render's
+ * previous queue is the previous committed one's. A moby of the previous queue that the new queue lacks becomes a
  * candidate when the game's cull (qmiss_admits: the Spyro 1 mirror, or
  * cull_view_admits at 4:3), run with the drawn byte the previous queue left
  * set (bit 0, the cull's box hysteresis), rejects it at this camera; one the
@@ -5285,13 +5291,18 @@ static void moby_trail_latch(CPUState* cpu) OP_REQUIRES(sim) {
     const int s1_mirror = moby_game.host_reveal && !moby_game.cull_view_admits;
     if (!s1_mirror && !(moby_game.cull_view_admits && moby_game.reveal_record)) return;
     const uint32_t epoch = spyro_native_canon_epoch_stamp();
-    if (epoch == s_trail_epoch) return;           /* a speculated pass of the same epoch */
+    const int led = !spyro_native_canon_capture_open();
+    if (led && s1_mirror) return;
+    if (epoch == s_trail_epoch && (!led || s_trail_vbl == openpete_frame)) return;   /* a second pass of one render */
+    const uint32_t* prevq = led ? s_trail_lastq : s_trail_prevq;
+    const int prevq_n = led ? s_trail_lastq_n : s_trail_prevq_n;
     s_trail_epoch = epoch;
+    s_trail_vbl = openpete_frame;
     s_trail_cand_n = 0;
-    const uint32_t head = moby_array_head(cpu), slots = s_trail_prevq_n ? moby_array_slots(cpu, head) : 0u;
+    const uint32_t head = moby_array_head(cpu), slots = prevq_n ? moby_array_slots(cpu, head) : 0u;
     long kept = 0, gone = 0;
-    for (int i = 0; i < s_trail_prevq_n; i++) {
-        const uint32_t m = s_trail_prevq[i];
+    for (int i = 0; i < prevq_n; i++) {
+        const uint32_t m = prevq[i];
         int held = 0;
         for (int k = 0; k < s_reg_moby_n && !held; k++) held = s_reg_moby[k] == m;
         if (held) continue;
@@ -5299,8 +5310,12 @@ static void moby_trail_latch(CPUState* cpu) OP_REQUIRES(sim) {
         if (qmiss_admits(cpu, m, 1u) == 0) s_trail_cand[s_trail_cand_n++] = m;
         else kept++;
     }
-    memcpy(s_trail_prevq, s_reg_moby, (size_t)s_reg_moby_n * sizeof s_reg_moby[0]);
-    s_trail_prevq_n = s_reg_moby_n;
+    memcpy(s_trail_lastq, s_reg_moby, (size_t)s_reg_moby_n * sizeof s_reg_moby[0]);
+    s_trail_lastq_n = s_reg_moby_n;
+    if (!led) {
+        memcpy(s_trail_prevq, s_reg_moby, (size_t)s_reg_moby_n * sizeof s_reg_moby[0]);
+        s_trail_prevq_n = s_reg_moby_n;
+    }
     if (qmiss_census_on())
         fprintf(stderr, "[moby-trail key=%u leg=canon epoch=%u] queued=%d cand=%d other=%ld gone=%ld\n",
                 openpete_feed_key_now(), epoch, s_reg_moby_n, s_trail_cand_n, kept, gone);
@@ -15980,12 +15995,25 @@ static uint32_t wobble_step(CPUState* cpu, const game_moby_wobble_t* w, uint32_t
     return 0;
 }
 
+/** @brief The wobble timer of the tick a decode draws: guest memory's, or the newest capture's on a sub-tick present under --runahead.
+ *
+ * Such a present shows the led tick, whose angle bytes the moby's snapshot
+ * holds, while guest memory holds the committed tick's timer.
+ * @param cpu The guest CPU state, read only.
+ * @param w The wobble descriptor.
+ * @param bracketed 1 on a sub-tick present.
+ * @return The timer value. */
+static uint32_t wobble_timer_shown(CPUState* cpu, const game_moby_wobble_t* w, int bracketed) OP_REQUIRES_SHARED(sim) {
+    if (bracketed && s_wob_n && openpete_runahead_get() > 0) return s_wob_T[(s_wob_n - 1u) % WOB_HIST];
+    return cpu->read_word(w->timer);
+}
+
 int moby_wobble_angles(CPUState* cpu, uint32_t moby, int bracketed, double ang[3]) OP_REQUIRES_SHARED(sim) {
     const game_moby_wobble_t* w = &game_layout.moby.wobble;
     if (!w->cls || !game_layout.sin_table) return 0;
     if (cpu->read_half(moby + game_layout.moby.class_off) != w->cls) return 0;
     const uint32_t ao = game_layout.moby.angle_off;
-    const uint32_t T = cpu->read_word(w->timer);
+    const uint32_t T = wobble_timer_shown(cpu, w, bracketed);
     const uint8_t phase = cpu->read_byte(moby + w->phase_off);
     const uint8_t cb1 = cpu->read_byte(moby + w->cos_off), sb1 = cpu->read_byte(moby + w->sin_off);
     if (!wobble_matches(cpu, w, T, phase, cb1, sb1)) return 0;
