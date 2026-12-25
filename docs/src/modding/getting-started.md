@@ -44,23 +44,23 @@ it. The [Examples](reference/examples.md) page lists them first.
 | `src/*.c` | C sources, compiled on load against `<exe>/sdk/games/<game>/` and `<exe>/sdk/`. |
 | `shaders/*.vert`, `*.frag` | GLSL, compiled on load. See [Shaders](shaders.md). |
 | `assets/` | Replacement files: `textures/`, `music/`, `sfx/`, `wad/`, `levels/`. A mod for several games may ship `assets/<game>/` (for example `assets/spyro-2/`); the engine uses it in place of `assets/` on that game. See [Textures](textures.md), [Music](music.md), [Sounds](sounds.md), [Custom levels](levels.md). |
-| `data/` | Per-mod directory for files the mod writes, created on first `api->data_dir()` call. It persists across runs for a folder mod; for a zip mod see below. |
+| `data/` | Per-mod directory for files the mod writes, created on first `api->data_dir()` call. It persists across runs, and for a zip mod across a new version of the zip. |
 | `.build/` | The engine's compile cache, one `.build/<game>/` per game. Not part of a release. |
 
 An `<id>.zip` with `mod.toml` at the archive root, or inside a single
 top-level directory that wraps every entry (the layout "zip the folder"
 produces), loads the same way: the engine unpacks it under `mods/.unpacked/<id>/` and skips the unpack while
-the zip's hash is unchanged. A folder and a zip with the same ID resolve
-to the folder.
+the zip's hash is unchanged and every file is still there in full. A file
+that is missing, or shorter than in the zip, brings a fresh unpack at the next
+start and one line in the log, and so does one whose content is not the zip's
+at the one start that reads them all. Edits to unpacked files are lost that
+way: to change a mod, unzip it into `mods/<id>/` and edit that copy. A folder
+and a zip with the same ID resolve to the folder.
 
-!!! warning "A changed zip deletes the zip mod's data and settings"
-
-    A zip mod's directory is `mods/.unpacked/<id>/`, so its `data/`
-    (`api->data_dir()`) and the `config.toml` the Mods tab writes live
-    there. When the zip's hash changes (a new version dropped in), the
-    engine extracts it afresh and replaces the whole `.unpacked/<id>/`
-    tree: every file the mod wrote under `data/` and every setting the
-    player changed in the Mods tab is deleted. A folder mod keeps both.
+A zip mod's directory is `mods/.unpacked/<id>/`, so its `data/`
+(`api->data_dir()`) and the `config.toml` the Mods tab writes live there. Both
+outlast a fresh unpack and a new version of the zip: `data/` moves into the new
+tree, and so does a `config.toml` the player changed.
 
 ## A declarative mod
 

@@ -252,6 +252,7 @@ add_library(openpete_core STATIC
     mods/mod_shader.c
     mods/mod_shader_stamp.c
     mods/mod_object.c
+    mods/mod_unpack.c
     mods/mod_deps.c
     mods/mod_twin.c
     mods/mod_link_prefetch.c

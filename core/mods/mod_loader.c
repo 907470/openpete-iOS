@@ -77,7 +77,7 @@
 #include "../host/sha256.h"     /* content-hash build cache key */
 #include "../host/host_spawn.h" /* silent compiler spawn + cc identity */
 #include "openpete_atomic_file.h" /* the unpacked zip's stamp */
-#include "miniz.h"              /* zip mods (folder or zip, identical) */
+#include "mod_unpack.h"        /* zip mods (folder or zip, identical) */
 #include <SDL3/SDL.h>            /* SDL_OpenURL, SDL_CreateDirectory: the mods folder */
 
 #include <stdarg.h>
@@ -128,7 +128,7 @@ static const char* mod_dlerror(void) {
 }
 #else
 #include <dlfcn.h>
-#include <unistd.h> /* rmdir, getpid */
+#include <unistd.h> /* getpid */
 #define mod_getpid() ((int)getpid())
 #define mod_mkdir(p) mkdir((p), 0755)
 /** @brief Load a mod's shared object with dlopen, binding every symbol now and keeping them local.
@@ -6234,327 +6234,6 @@ static void mods_refuse_missing_games(topo_ctx_t* c) {
     }
 }
 
-/** @brief Remove a directory tree (or a file) at path, depth first, removing each link itself without following it.
- *
- * A link (a symbolic link, or a junction on Windows; openpete_paths_is_link)
- * is removed as an entry and never entered, so a link in the tree to a
- * directory outside it leaves that directory's contents alone. Entries that
- * cannot be removed (a DLL the process holds on Windows) are left, and the
- * removal of their parents then fails.
- * @param path The tree's root.
- * @return 0 when nothing remains at path, -1 otherwise. */
-static int mod_rmtree(const char* path) {
-    if (openpete_paths_is_link(path)) {
-        if (remove(path) == 0) return 0;
-#ifdef _WIN32
-        return _rmdir(path) == 0 ? 0 : -1; /* a directory link or junction */
-#else
-        return -1;
-#endif
-    }
-    struct stat st;
-    if (stat(path, &st) != 0) return 0;
-    if (!S_ISDIR(st.st_mode)) return remove(path) == 0 ? 0 : -1;
-    DIR* d = opendir(path);
-    if (d) {
-        struct dirent* e;
-        while ((e = readdir(d)) != NULL) {
-            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-            char child[MOD_PATH_MAX];
-            snprintf(child, sizeof child, "%s/%s", path, e->d_name);
-            (void)mod_rmtree(child);
-        }
-        closedir(d);
-    }
-#ifdef _WIN32
-    return _rmdir(path) == 0 ? 0 : -1;
-#else
-    return rmdir(path) == 0 ? 0 : -1;
-#endif
-}
-
-/** @brief Find the single top-level directory that wraps every entry of a zip with no root-level mod.toml.
- *
- * @param zip The open archive.
- * @param wrap Receives the wrapper with its trailing '/', or "".
- * @param cap Capacity of wrap.
- * @return The wrapper's length, 0 when the archive has none. */
-static size_t zip_wrapper_prefix(mz_zip_archive* zip, char* wrap, size_t cap) {
-    size_t wrap_len = 0;
-    int root_toml = 0, single = 1;
-    wrap[0] = '\0';
-    mz_uint n = mz_zip_reader_get_num_files(zip);
-    for (mz_uint i = 0; i < n && single; i++) {
-        mz_zip_archive_file_stat st;
-        if (!mz_zip_reader_file_stat(zip, i, &st)) { single = 0; break; }
-        if (strcmp(st.m_filename, "mod.toml") == 0) root_toml = 1;
-        const char* slash = strchr(st.m_filename, '/');
-        if (!slash) { single = 0; break; } /* root-level file */
-        size_t len = (size_t)(slash - st.m_filename) + 1;
-        if (wrap_len == 0) {
-            if (len >= cap) { single = 0; break; }
-            memcpy(wrap, st.m_filename, len);
-            wrap[len] = '\0';
-            wrap_len = len;
-        } else if (len != wrap_len || memcmp(wrap, st.m_filename, len) != 0) {
-            single = 0;
-        }
-    }
-    return (root_toml || !single) ? 0 : wrap_len;
-}
-
-/** @brief Extract every entry of a zip into dest, with the wrapper prefix stripped from each path.
- *
- * An entry path that is absolute or contains ".." aborts the extraction.
- * Intermediate directories are made as needed (zips may omit them).
- * @param zip The open archive.
- * @param dest Destination directory, existing.
- * @param wrap_len Length of the wrapper prefix to strip, 0 for none.
- * @param id Mod id, for log lines.
- * @param files Receives the number of files written.
- * @return 1 when every entry extracted, 0 otherwise. */
-static int zip_extract_all(mz_zip_archive* zip, const char* dest, size_t wrap_len,
-                           const char* id, int* files) {
-    mz_uint n = mz_zip_reader_get_num_files(zip);
-    *files = 0;
-    for (mz_uint i = 0; i < n; i++) {
-        mz_zip_archive_file_stat st;
-        if (!mz_zip_reader_file_stat(zip, i, &st)) return 0;
-        if (st.m_filename[0] == '/' || strstr(st.m_filename, "..")) {
-            OPL_ERROR_F("mods", "%s.zip: unsafe entry path \"%s\" - "
-                        "skipped archive", id, st.m_filename);
-            return 0;
-        }
-        const char* rel = st.m_filename + wrap_len;
-        if (!*rel) continue; /* the wrapper directory entry itself */
-        char out[MOD_PATH_MAX * 2];
-        snprintf(out, sizeof out, "%s/%s", dest, rel);
-        if (mz_zip_reader_is_file_a_directory(zip, i)) {
-            mod_mkdir(out);
-            continue;
-        }
-        for (char* p = out + strlen(dest) + 1; *p; p++) {
-            if (*p != '/') continue;
-            *p = '\0';
-            mod_mkdir(out);
-            *p = '/';
-        }
-        if (!mz_zip_reader_extract_to_file(zip, i, out, 0)) {
-            OPL_ERROR_F("mods", "%s.zip: extract failed for \"%s\"", id,
-                        st.m_filename);
-            return 0;
-        }
-        (*files)++;
-    }
-    return 1;
-}
-
-/** @brief SHA-256 of a file as hex.
- *
- * @param path The file.
- * @param hex Receives the digest.
- * @return 0, or -1 when the file does not open. */
-static int file_sha_hex(const char* path, char hex[65]) {
-    openpete_sha256_ctx hc;
-    openpete_sha256_init(&hc);
-    if (hash_file(&hc, path) != 0) return -1;
-    uint8_t digest[32];
-    openpete_sha256_final(&hc, digest);
-    openpete_sha256_hex(digest, hex);
-    return 0;
-}
-
-/* The player's state in an unpacked zip mod's tree: the data directory
- * api->data_dir returns (`<mod dir>/data`) and the config.toml the Mods
- * tab writes. A changed zip replaces the tree; these two move into the new
- * tree first, so data_dir keeps its path and its contents. */
-#define ZIP_KEEP_DATA "data"
-#define ZIP_KEEP_ZIPDATA ".zip-data"
-
-/** @brief Move every entry of the zip's own data directory that the player's lacks into the player's, then remove the rest.
- *
- * @param staging The staged tree, holding the player's data/ and the zip's under ZIP_KEEP_ZIPDATA. */
-static void zip_merge_data(const char* staging) {
-    char zd[MOD_PATH_MAX + 16], ud[MOD_PATH_MAX + 16];
-    snprintf(zd, sizeof zd, "%s/" ZIP_KEEP_ZIPDATA, staging);
-    snprintf(ud, sizeof ud, "%s/" ZIP_KEEP_DATA, staging);
-    DIR* d = opendir(zd);
-    if (d) {
-        struct dirent* e;
-        while ((e = readdir(d)) != NULL) {
-            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-            char from[MOD_PATH_MAX * 2], to[MOD_PATH_MAX * 2];
-            snprintf(from, sizeof from, "%s/%s", zd, e->d_name);
-            snprintf(to, sizeof to, "%s/%s", ud, e->d_name);
-            if (file_mtime(to) == (time_t)-1) (void)rename(from, to);
-        }
-        closedir(d);
-    }
-    (void)mod_rmtree(zd);
-}
-
-/** @brief Move the player's data directory and edited config.toml from the unpacked tree into the staged one.
- *
- * data/ moves whole (one rename); entries the zip ships under data/ that
- * the player's lacks join it. config.toml is copied over the zip's when the
- * player changed it: when its hash differs from the shipped copy's the
- * stamp recorded, or the stamp records none (an older stamp).
- * @param dest The unpacked tree.
- * @param staging The staged tree.
- * @param shipped_cfg The stamp's hash of the config.toml the previous zip shipped, "-" for none, "" when unrecorded.
- * @param id The mod id, for log lines.
- * @return 1 when data/ moved (zip_return_data puts it back if the swap fails), 0 when there was none, -1 when it could not move. */
-static int zip_carry_player_state(const char* dest, const char* staging, const char* shipped_cfg,
-                                  const char* id) {
-    char ucfg[MOD_PATH_MAX + 16], scfg[MOD_PATH_MAX + 16], hex[65];
-    snprintf(ucfg, sizeof ucfg, "%s/config.toml", dest);
-    snprintf(scfg, sizeof scfg, "%s/config.toml", staging);
-    if (file_sha_hex(ucfg, hex) == 0 && (!shipped_cfg[0] || strcmp(hex, shipped_cfg) != 0)) {
-        if (op_atomic_copy_file(ucfg, scfg) != 0) {
-            OPL_ERROR_F("mods", "%s.zip: cannot carry the player's config.toml into the new tree", id);
-            return -1;
-        }
-        OPL_INFO_F("mods", "%s.zip: kept the player's config.toml", id);
-    }
-    char udata[MOD_PATH_MAX + 16], sdata[MOD_PATH_MAX + 16], zdata[MOD_PATH_MAX + 16];
-    snprintf(udata, sizeof udata, "%s/" ZIP_KEEP_DATA, dest);
-    snprintf(sdata, sizeof sdata, "%s/" ZIP_KEEP_DATA, staging);
-    snprintf(zdata, sizeof zdata, "%s/" ZIP_KEEP_ZIPDATA, staging);
-    if (file_mtime(udata) == (time_t)-1) return 0;
-    const int zip_has = file_mtime(sdata) != (time_t)-1;
-    if (zip_has && rename(sdata, zdata) != 0) return -1;
-    if (rename(udata, sdata) != 0) {
-        OPL_ERROR_F("mods", "%s.zip: cannot move the player's data directory %s: %s", id, udata,
-                    strerror(errno));
-        if (zip_has) (void)rename(zdata, sdata);
-        return -1;
-    }
-    if (zip_has) zip_merge_data(staging);
-    OPL_INFO_F("mods", "%s.zip: kept the player's data directory", id);
-    return 1;
-}
-
-/** @brief Put the player's data directory back into the unpacked tree after a failed swap.
- *
- * @param dest The unpacked tree, still the previous one.
- * @param staging The staged tree holding the player's data/. */
-static void zip_return_data(const char* dest, const char* staging) {
-    char udata[MOD_PATH_MAX + 16], sdata[MOD_PATH_MAX + 16];
-    snprintf(udata, sizeof udata, "%s/" ZIP_KEEP_DATA, dest);
-    snprintf(sdata, sizeof sdata, "%s/" ZIP_KEEP_DATA, staging);
-    if (rename(sdata, udata) != 0)
-        OPL_ERROR_F("mods", "cannot return the player's data directory to %s: %s (it is at %s)", udata,
-                    strerror(errno), sdata);
-}
-
-/** @brief Unpack `<mods_dir>/<id>.zip` to `<mods_dir>/.unpacked/<id>/` so a zipped mod loads like a folder.
- *
- * The zip's SHA-256 is stamped at `.unpacked/<id>.hash`, so an unchanged
- * zip whose mod.toml is present is not re-extracted. mod.toml sits at the
- * zip root, or inside a single top-level directory that wraps every
- * entry (the layout zipping the folder produces); that wrapper is
- * stripped on extraction. A changed zip is extracted into
- * `.unpacked/<id>.new/`, which then replaces the previous tree whole by
- * renaming it aside (op_atomic_replace_dir), so a file the new version
- * dropped (a source, a texture, a shader) does not survive, and a failed
- * extraction or swap leaves the previous tree in place. The player's
- * data/ and an edited config.toml move into the new tree before the swap
- * (zip_carry_player_state), so they survive it at the same paths. The
- * stamp's second line records the hash of the config.toml the zip ships
- * (`config -` for none), which tells a player's edit from the shipped copy.
- * An entry path that is absolute or contains ".." aborts the archive.
- * @return 0 when unpacked or already current; -1 when the zip is missing
- *         or unreadable, an entry is unsafe or fails to extract, no
- *         mod.toml results, or the previous tree cannot be replaced. */
-static int mod_unpack_zip(const char* mods_dir, const char* id) {
-    char zip_path[MOD_PATH_MAX];
-    snprintf(zip_path, sizeof zip_path, "%s/%s.zip", mods_dir, id);
-
-    /* Content key. */
-    openpete_sha256_ctx hc;
-    openpete_sha256_init(&hc);
-    if (hash_file(&hc, zip_path) != 0) return -1;
-    uint8_t digest[32];
-    char key[65];
-    openpete_sha256_final(&hc, digest);
-    openpete_sha256_hex(digest, key);
-
-    char root[MOD_PATH_MAX], dest[MOD_PATH_MAX], stamp[MOD_PATH_MAX + 8];
-    snprintf(root, sizeof root, "%s/.unpacked", mods_dir);
-    snprintf(dest, sizeof dest, "%s/.unpacked/%s", mods_dir, id);
-    snprintf(stamp, sizeof stamp, "%s.hash", dest);
-
-    char stamped[65] = "", shipped_cfg[65] = "";
-    FILE* sf = fopen(stamp, "rb");
-    if (sf) {
-        char text[160] = "";
-        const size_t got = fread(text, 1, sizeof text - 1, sf);
-        text[got] = '\0';
-        fclose(sf);
-        char* nl = strchr(text, '\n');
-        if (nl) *nl = '\0';
-        snprintf(stamped, sizeof stamped, "%.64s", text);
-        if (nl && sscanf(nl + 1, "config %64s", shipped_cfg) != 1) shipped_cfg[0] = '\0';
-    }
-    char probe[MOD_PATH_MAX + 12];
-    snprintf(probe, sizeof probe, "%s/mod.toml", dest);
-    if (strcmp(stamped, key) == 0 && file_mtime(probe) != (time_t)-1)
-        return 0; /* current */
-
-    mz_zip_archive zip;
-    memset(&zip, 0, sizeof zip);
-    if (!mz_zip_reader_init_file(&zip, zip_path, 0)) {
-        OPL_ERROR_F("mods", "%s.zip: not a readable zip - skipped", id);
-        return -1;
-    }
-    char wrap[MOD_PATH_MAX];
-    size_t wrap_len = zip_wrapper_prefix(&zip, wrap, sizeof wrap);
-    if (wrap_len)
-        OPL_INFO_F("mods", "%s.zip: stripping wrapper directory \"%s\"", id, wrap);
-
-    char staging[MOD_PATH_MAX + 8], staged_toml[MOD_PATH_MAX + 20];
-    snprintf(staging, sizeof staging, "%s.new", dest);
-    snprintf(staged_toml, sizeof staged_toml, "%s/mod.toml", staging);
-    mod_mkdir(root);
-    (void)mod_rmtree(staging);
-    mod_mkdir(staging);
-    int files = 0;
-    int ok = zip_extract_all(&zip, staging, wrap_len, id, &files);
-    mz_zip_reader_end(&zip);
-    if (ok && file_mtime(staged_toml) == (time_t)-1) {
-        OPL_ERROR_F("mods", "%s.zip: no mod.toml at the archive root "
-                    "(or inside a single wrapper directory) - skipped", id);
-        ok = 0;
-    }
-    if (!ok) {
-        (void)mod_rmtree(staging);
-        return -1;
-    }
-    char new_cfg[65] = "-", staged_cfg[MOD_PATH_MAX + 24];
-    snprintf(staged_cfg, sizeof staged_cfg, "%s/config.toml", staging);
-    if (file_sha_hex(staged_cfg, new_cfg) != 0) snprintf(new_cfg, sizeof new_cfg, "-");
-    const int moved = zip_carry_player_state(dest, staging, shipped_cfg, id);
-    if (moved < 0) {
-        OPL_ERROR_F("mods", "%s.zip: the player's data could not move to the new version - previous "
-                    "tree kept, skipped", id);
-        (void)mod_rmtree(staging);
-        return -1;
-    }
-    if (op_atomic_replace_dir(staging, dest, mod_rmtree) != 0) {
-        OPL_ERROR_F("mods", "%s.zip: cannot replace %s (a file in it is in "
-                    "use?) - skipped", id, dest);
-        if (moved) zip_return_data(dest, staging);
-        (void)mod_rmtree(staging);
-        return -1;
-    }
-    char line[160];
-    int ln = snprintf(line, sizeof line, "%s\nconfig %s\n", key, new_cfg);
-    (void)op_atomic_write_file(stamp, line, (size_t)ln);
-    OPL_INFO_F("mods", "%s: unpacked %d file%s from %s.zip", id, files,
-               files == 1 ? "" : "s", id);
-    return 0;
-}
-
 /* ---- discovery (shared by prepare + init) ---------------------------- */
 
 typedef struct {
@@ -6782,7 +6461,7 @@ static int scan_keep_for_game(const char* mods_dir, const char* id) {
 /** @brief Scan the mods root for candidate ids and append one mod_id_row_t per candidate to @p ids.
  *
  * A candidate is a subdirectory holding mod.toml, or an <id>.zip archive
- * that mod_unpack_zip extracts to .unpacked/<id>/ (content-hash stamped,
+ * that openpete_mod_unpack_zip_once extracts to .unpacked/<id>/ (content-hash stamped,
  * so it re-extracts only when the zip changes). Names starting with '.'
  * are skipped. A folder and a zip with the same id each append a row, and
  * mod_ref_resolve resolves the id to the folder. A mod whose manifest
@@ -6804,7 +6483,7 @@ static int mods_scan(const char* mods_dir, mod_fvec* ids) {
         size_t nl = strlen(e->d_name);
         if (nl > 4 && strcmp(e->d_name + nl - 4, ".zip") == 0) {
             snprintf(id, sizeof id, "%.*s", (int)(nl - 4), e->d_name);
-            if (mod_unpack_zip(mods_dir, id) != 0 ||
+            if (openpete_mod_unpack_zip_once(mods_dir, id) != 0 ||
                 !scan_keep_for_game(mods_dir, id))
                 continue;
         } else {
