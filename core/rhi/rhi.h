@@ -979,7 +979,8 @@ typedef struct rhi_terrain_vertex {   /* tagged: forward-declared by the
                                  * sector the game draws in its second walk;
                                  * past the near split it takes that walk's
                                  * colour curve and drop) |
-                                 * otbias(5)<<24 (authored OT-slot bias)     */
+                                 * otbias(5)<<24 (authored OT-slot bias) |
+                                 * the chunk's generation(3)<<29             */
     int16_t  c0x, c0y, c0z;     /* parent face corners in i0,i1,i2,i3 order, */
     int16_t  c1x, c1y, c1z;     /* sector-local, same x4 fixed point         */
     int16_t  c2x, c2y, c2z;     /* (c2==c3 for tris)                         */
