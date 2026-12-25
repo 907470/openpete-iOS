@@ -166,10 +166,12 @@ static int kq_same_holder(knob_writer_t a, knob_writer_t b)
     return ha == hb || (ha && hb && !strcmp(ha, hb));
 }
 
-/** @brief Report whether a later request of the batch writes the same row's value, so this one is replaced.
+/** @brief Report whether a later request of the same holder in the batch writes the same row's value, so this one is replaced.
  *
- * On a HOLD row only a later request of the same holder replaces it, since
- * each holder's write sets its own hold.
+ * Another holder's later request leaves this one to apply before it: on a
+ * HOLD row each holder's write sets its own hold, and on any other the write
+ * observer records each mod's value, which the row returns to when the
+ * later mod is switched off.
  * @param b The batch.
  * @param n Its length.
  * @param i The request's index. */
@@ -178,10 +180,9 @@ static int kq_replaced(const kq_entry_t *b, int n, int i)
     if (b[i].kind == KQ_CALL) return 0;
     const knob_desc_t *k = knob_registry_find(b[i].id);
     if (!k || k->type == KNOB_ACTION) return 0;
-    const int hold = k->set_hold != NULL;
     for (int j = i + 1; j < n; j++)
         if (b[j].kind == b[i].kind && !strcmp(b[j].id, b[i].id) &&
-            (!hold || kq_same_holder(b[j].w, b[i].w)))
+            kq_same_holder(b[j].w, b[i].w))
             return 1;
     return 0;
 }

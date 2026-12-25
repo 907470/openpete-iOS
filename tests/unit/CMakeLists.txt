@@ -1042,10 +1042,13 @@ set_tests_properties(mod_bus_test PROPERTIES LABELS "mods")
 # mod_hostctl_test - the host-control entries' context classes over the
 # dispatch sites (a site under a shutdown hook or save-record callback
 # refuses, under a UI section takes its class) and freecam_pose_get's two
-# forms. Includes core/mods/mod_chain.c and mod_host_control.c whole; the
-# registry, queue and host services are stubs.
+# forms, and the values a row returns to as the mods that wrote it are
+# switched off in each order. Includes core/mods/mod_chain.c and
+# mod_host_control.c whole, over the real request queue; the registry and
+# host services are stubs.
 add_executable(mod_hostctl_test
     mod_hostctl_test.c
+    ${CMAKE_SOURCE_DIR}/core/config/knob_request.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
     ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
     ${CMAKE_SOURCE_DIR}/core/diag/log.c)

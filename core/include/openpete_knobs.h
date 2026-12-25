@@ -565,8 +565,10 @@ int knob_write_str(knob_desc_t *k, const char *v, knob_writer_t w);
 
 /** @brief Apply every queued request in queue order; the host loop calls it at the top of each iteration.
  *
- * A value write to a row that a later value write in the same drain
- * replaces is skipped, so the last applies at its own position. Requests
+ * A value write to a row that a later value write of the same holder (the
+ * same mod, or any writers that are not mods) replaces in the same drain is
+ * skipped, so the last applies at its own position; writes of two holders
+ * both apply, in order. Requests
  * queued by the calls the drain makes wait for the next drain.
  * @return The requests applied. */
 int knob_queue_drain(void) OP_REQUIRES(sim);
