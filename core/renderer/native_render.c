@@ -3506,7 +3506,8 @@ static void carry_prev_take(void)
 }
 
 struct carry_census;
-static void carry_compose(const int32_t *match, double oalpha, struct carry_census *cz) OP_REQUIRES(sim);
+struct carry_match;
+static void carry_compose(const struct carry_match *mt, double oalpha, struct carry_census *cz) OP_REQUIRES(sim);
 /* Tick-grid timestamps (openpete_interp_tick_stamp) of the two most-recent CANONICAL overlay captures, so
  * apply_overlay computes the position/fade interpolation alpha from the OVERLAY's
  * OWN cadence - NOT the camera-bracket alpha, which the re-extract leaves at 0
@@ -4742,9 +4743,10 @@ static void carry_key_counts(const uint32_t* key, int n, uint16_t* out);
  * whether the pair came from the rigid-run or the occupancy pass, both of which
  * name the partner by evidence the capture holds rather than by content alone;
  * `ambig[t]` whether the entry's content key is held by two or more entries in
- * either capture. */
-typedef struct {
+ * either capture. `prev_key[j]` is the content key of previous entry `j`. */
+typedef struct carry_match {
     int32_t*  match;
+    const uint32_t* prev_key;
     uint32_t* ckey;
     int8_t*   occupied;
     int8_t*   prev_taken;
@@ -4832,6 +4834,7 @@ static int carry_scratch_fit(int n) {
     carry_key_map_t* m = &s_carry.map;
     carry_match_t* mt = &s_carry.mt;
     m->key   = carry_arr(CARRY_ARR_MAP_KEY,   sizeof *m->key, n, &ok);
+    mt->prev_key = m->key;
     m->next  = carry_arr(CARRY_ARR_MAP_NEXT,  sizeof *m->next, n, &ok);
     m->pnext = carry_arr(CARRY_ARR_MAP_PNEXT, sizeof *m->pnext, n, &ok);
     mt->match      = carry_arr(CARRY_ARR_MATCH,      sizeof *mt->match, n, &ok);
@@ -5437,6 +5440,28 @@ static int carry_pair_all(const carry_key_map_t* m,
     return paired + carry_pair_snapshot(prev, prev_n, curr, curr_n, mt);
 }
 
+/** @brief Match the entries of one 2D capture to those of the previous one.
+ *
+ * Grows the scratch to the larger capture, builds the previous capture's key
+ * map and runs the passes (carry_pair_all). The scratch is one static, so
+ * the function is not reentrant and the match holds until the next call.
+ * @param prev Previous capture.
+ * @param prev_n Previous entry count.
+ * @param curr Current capture.
+ * @param curr_n Current entry count.
+ * @param st Receives the rigid-run pass's tallies.
+ * @param paired Receives the number of entries paired, 0 when nothing could be.
+ * @return The match, or NULL when the scratch cannot grow. */
+static const carry_match_t* carry_match_captures(const scene_tri_t* prev, int prev_n,
+                                                 const scene_tri_t* curr, int curr_n,
+                                                 carry_run_stats_t* st, int* paired) {
+    *paired = 0;
+    if (!carry_scratch_fit(prev_n > curr_n ? prev_n : curr_n)) return NULL;
+    carry_map_build(&s_carry.map, prev, prev_n);
+    *paired = carry_pair_all(&s_carry.map, prev, prev_n, curr, curr_n, &s_carry.mt, st);
+    return &s_carry.mt;
+}
+
 /* OPENPETE_CARRY_CENSUS=1: per-present audit of the 2D carry's position lerp.
  * The pairing slides one sprite from where it was last tick to where it is this
  * tick, so a lerped tri's applied position must sit on that segment: within a
@@ -5595,12 +5620,11 @@ static void carry_census_note(carry_census_t* cz, const scene_tri_t* prev,
  * pair from a repeated key), and nearer_twin is counted when
  * carry_nearer_twin holds.
  * @param cz Census being accumulated.
- * @param m Previous capture's key map.
  * @param mt This present's match.
  * @param t Current entry index; match[t] is its partner in s_overlay_prev.
  * @param app The entry's applied, interpolated triangle. */
-static void carry_census_pair(carry_census_t* cz, const carry_key_map_t* m,
-                              const carry_match_t* mt, int t, const scene_tri_t* app) {
+static void carry_census_pair(carry_census_t* cz, const carry_match_t* mt, int t,
+                              const scene_tri_t* app) {
     const int pi = mt->match[t];
     const scene_tri_t* p = &s_overlay_prev[pi];
     const scene_tri_t* c = &s_overlay_carry[t];
@@ -5609,8 +5633,8 @@ static void carry_census_pair(carry_census_t* cz, const carry_key_map_t* m,
         return;
     }
     carry_census_note(cz, p, c, app,
-                      carry_twin_of(s_overlay_prev, m->key, s_overlay_prev_n, c, 0, pi) >= 0,
-                      carry_twin_of(s_overlay_prev, m->key, s_overlay_prev_n, c,
+                      carry_twin_of(s_overlay_prev, mt->prev_key, s_overlay_prev_n, c, 0, pi) >= 0,
+                      carry_twin_of(s_overlay_prev, mt->prev_key, s_overlay_prev_n, c,
                                     mt->ckey[t], pi) >= 0,
                       !mt->anchored[t] && mt->ambig[t]);
     if (carry_nearer_twin(s_overlay_prev, s_overlay_prev_n, c, pi)) cz->nearer_twin++;
@@ -5716,19 +5740,15 @@ static void overlay_alpha_trace(double alpha, double oalpha) OP_REQUIRES_SHARED(
  * tick.
  * @param rst Receives the rigid-run pass's tallies.
  * @param paired Receives the number of entries paired.
- * @return The match (previous index per current entry, -1 for none), or NULL when nothing could be paired. */
-static const int32_t* carry_pair_present(carry_run_stats_t* rst, int* paired) OP_REQUIRES_SHARED(sim) {
-    const int pair_n = s_overlay_prev_n > s_overlay_carry_n ? s_overlay_prev_n : s_overlay_carry_n;
-    *paired = 0;
-    if (!carry_scratch_fit(pair_n)) {
+ * @return The match, or NULL when nothing could be paired. */
+static const carry_match_t* carry_pair_present(carry_run_stats_t* rst, int* paired) OP_REQUIRES_SHARED(sim) {
+    const carry_match_t* mt = carry_match_captures(s_overlay_prev, s_overlay_prev_n,
+                                                   s_overlay_carry, s_overlay_carry_n, rst, paired);
+    if (!mt)
         OPL_ERROR_F("native", "2D carry pairing scratch cannot grow to %d entries at frame %u: "
-                    "this present draws its 2D unlerped", pair_n, s_scene_frame);
-        return NULL;
-    }
-    carry_map_build(&s_carry.map, s_overlay_prev, s_overlay_prev_n);
-    *paired = carry_pair_all(&s_carry.map, s_overlay_prev, s_overlay_prev_n,
-                             s_overlay_carry, s_overlay_carry_n, &s_carry.mt, rst);
-    return s_carry.mt.match;
+                    "this present draws its 2D unlerped",
+                    s_overlay_prev_n > s_overlay_carry_n ? s_overlay_prev_n : s_overlay_carry_n, s_scene_frame);
+    return mt;
 }
 
 /** @brief Append the committed carry to the live scene as re-applied copies, lerping each paired entry from its partner.
@@ -5737,21 +5757,21 @@ static const int32_t* carry_pair_present(carry_run_stats_t* rst, int* paired) OP
  * An entry is marked carry 2, so the next capture does not accumulate it
  * again. The scene is grown first; entries past an allocation failure are
  * not appended.
- * @param match Previous-capture partner per entry, -1 for none, or NULL to lerp nothing.
+ * @param mt The match naming each entry's previous-capture partner, or NULL to lerp nothing.
  * @param oalpha Overlay alpha a paired entry is lerped by.
  * @param cz Carry census accumulating each lerped pair, or NULL. */
-static void carry_compose(const int32_t* match, double oalpha, carry_census_t* cz) OP_REQUIRES(sim) {
+static void carry_compose(const carry_match_t* mt, double oalpha, carry_census_t* cz) OP_REQUIRES(sim) {
     (void)scene_room(s_scene_n + s_overlay_carry_n);
     for (int t = 0; t < s_overlay_carry_n && s_scene_n < (int)s_scene_v.cap; t++) {
         scene_tri_t tri = s_overlay_carry[t];   /* curr; category already stamped */
-        const int pi = match ? match[t] : -1;
+        const int pi = mt ? mt->match[t] : -1;
         if (pi >= 0) {
             const scene_tri_t *p = &s_overlay_prev[pi];
             for (int k = 0; k < 3; k++) {
                 tri.v[k].sx = (float)(p->v[k].sx + (tri.v[k].sx - p->v[k].sx) * oalpha);
                 tri.v[k].sy = (float)(p->v[k].sy + (tri.v[k].sy - p->v[k].sy) * oalpha);
             }
-            if (cz) carry_census_pair(cz, &s_carry.map, &s_carry.mt, t, &tri);
+            if (cz) carry_census_pair(cz, mt, t, &tri);
         }
         tri.carry = 2;
         s_scene[s_scene_n++] = tri;
@@ -5807,12 +5827,12 @@ void openpete_native_scene_apply_overlay(double alpha) OP_REQUIRES(sim) {
     overlay_alpha_trace(alpha, oalpha);
     carry_run_stats_t rst = {0};
     int paired = 0;
-    const int32_t* match = carry_pair_present(&rst, &paired);
+    const carry_match_t* mt = carry_pair_present(&rst, &paired);
     carry_census_t cz = {0};
     const int census = carry_census_on();
     if (s_held_area >= 0)   /* the retained area's earlier ticks, under the carry */
         scene_insert_before_2d(s_held[s_held_area].t, s_held_replay);
-    carry_compose(match, oalpha, census ? &cz : NULL);
+    carry_compose(mt, oalpha, census ? &cz : NULL);
     if (census) carry_census_flush(&cz, s_overlay_carry_n, paired, oalpha, &rst);
     letterbox_append(oalpha, "apply");
     carry_apply_probe(paired);
