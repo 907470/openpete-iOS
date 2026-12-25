@@ -122,8 +122,25 @@
 #                    rex_hud_eq=<0|1|-> checked=<n> mismatch=<n>
 #                    ra_deferred=<owed>/<rollbacks> verdict=PASS|FAIL|VACUOUS
 #
+# Sweep (--sweep): the rows above look at one present each and skip the
+# re-extract pair where the camera moves, so a latch that is wrong only on some
+# ticks, or only at another depth, passes them. The sweep compares every tick of
+# a window instead. Per row of games/<slug>/corpus/runahead-sweep.manifest
+# (bk2 | first vbl | ticks | depths | launch, the last optional: ENV=VALUE and
+# arguments for every leg) one replay without runahead and one per
+# depth re-extract each tick at alpha 0.25, 0.5 and 0.75; runahead_sweep.py
+# compares the pictures at 0.5 and the scene censuses at all three. Both legs
+# run with OPENPETE_RA_CAM_COMMIT=0, which leaves the led camera in the ring, so
+# a led tick equals the tick it leads to whatever the camera does, and with
+# OPENPETE_RA_REBASE=0, which keeps Spyro 1 from rebasing that camera on an
+# input edge. --runahead is capped at 3, so no deeper lead exists. Pass
+# criterion: no differing pixel, triangle count or position on any tick.
+#   [runahead-sweep] game=<g> row=<bk2>@<vbl> depth=<n> ticks=<n> led=<n>
+#                    joins=<n> bracketed=<n> control_differs=<n> diff_ticks=<n>
+#                    diff_pictures=<n> maxpx=<n> verdict=PASS|FAIL|VACUOUS
+#
 # Usage: tests/harness/check_runahead_ident.sh [--game SLUG] [--filter SUBSTR]
-#                                        [--build-dir=DIR] [--help]
+#                                        [--sweep] [--build-dir=DIR] [--help]
 # Exit 0 PASS, 1 FAIL/VACUOUS or a missing corpus manifest (the message names
 # the path), 64 SKIP (binary, disc, bk2, python3 or PIL missing).
 set -u
@@ -131,9 +148,10 @@ cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
-FILTER=""
+FILTER="" SWEEP=0
 for a in "$@"; do
     case "$a" in
+        --sweep) SWEEP=1;;
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
         -h|--help) sed -n '2,/^set -u/{/^#/p}' "$0"; exit 0;;
     esac
@@ -148,7 +166,7 @@ done
 GAME="$(pg_parse_game "$@")" || exit 64
 pg_resolve "$GAME"
 
-MANIFEST="$(pg_corpus_manifest "$GAME" runahead-corpus.manifest)"
+MANIFEST="$(pg_corpus_manifest "$GAME" "runahead-$([[ $SWEEP = 1 ]] && echo sweep || echo corpus).manifest")"
 pg_manifest "$MANIFEST" pipe
 [[ -x "$PG_BIN" && -f "$PG_DISC" ]] || { echo "runahead-ident: SKIP (binary or disc missing)"; exit 64; }
 python3 -c 'import PIL' 2>/dev/null || { echo "runahead-ident: SKIP (python3 or PIL missing)"; exit 64; }
@@ -223,6 +241,54 @@ prep_card() {
     cmp -s "$FX" "$made" && { echo "card movie $movie wrote nothing to the card"; return 1; }
     FX="$made"
 }
+
+# sweep_leg PREFIX MOVIE LAST TARGETS [run args...]: one replay of a sweep row,
+# its captures, log and loop trace under PREFIX.
+sweep_leg() {
+    local pre="$1" movie="$2" last="$3" targets="$4"; shift 4
+    rm -f "${pre:?}.lt" "${pre:?}"-*-vk.png
+    PG_CAPTURE_ENV=(OPENPETE_SCENE_SIG=1 OPENPETE_SCENE_POS_SIG=1
+                    OPENPETE_RA_CAM_COMMIT=0 OPENPETE_RA_REBASE=0
+                    OPENPETE_INTERMEDIATE_PRE_ALPHA=0.25,0.75 OPENPETE_INTERMEDIATE_ALPHA=0.5
+                    "OPENPETE_LOOP_TRACE=$PWD/$pre.lt" ${ROW_ENV[@]+"${ROW_ENV[@]}"})
+    PG_CAPTURE_TIMEOUT=1800
+    pg_capture "$pre.log" "" -- \
+        --renderer vk --mute 1 --aspect 4:3 --lod original --vsync 0 --bk2 "$movie" ${ROW_ARGS[@]+"${ROW_ARGS[@]}"} "$@" \
+        --screenshot-native-only --screenshot-intermediate-on-frame "$targets" \
+        --screenshot-output "$pre-{n}.png" --frame-limit "$((last + 12))"
+}
+
+# sweep: every row of the sweep manifest; returns 0 when all pass.
+sweep() {
+    local bk2 first ticks depths launch d bad=0 n=0 maxd pre head out
+    while IFS='|' read -r bk2 first ticks depths launch; do
+        bk2="${bk2// /}"; first="${first// /}"; ticks="${ticks// /}"
+        [[ -z "$bk2" || "$bk2" == \#* ]] && continue
+        [[ -n "$FILTER" && "$bk2@$first" != *"$FILTER"* ]] && continue
+        head="[runahead-sweep] game=$GAME row=$bk2@$first"
+        [[ -f "$PG_BK2_DIR/$bk2" ]] || { echo "$head SKIP (no such bk2)"; continue; }
+        n=$((n + 1)); maxd=0
+        pg_split_launch "$launch"
+        for d in $depths; do [[ $d -gt $maxd ]] && maxd=$d; done
+        pre="$OUT/sweep-$n-${bk2%.bk2}-$first"
+        if ! sweep_leg "$pre-ref" "$PG_BK2_DIR/$bk2" $((first + 2 * (ticks + maxd))) \
+                "$(python3 tests/harness/runahead_sweep.py targets "$first" $((ticks + maxd)))"; then
+            echo "$head FAIL (reference run, see $pre-ref.log)"; bad=1; continue
+        fi
+        for d in $depths; do
+            if ! sweep_leg "$pre-ra$d" "$PG_BK2_DIR/$bk2" $((first + 2 * ticks)) \
+                    "$(python3 tests/harness/runahead_sweep.py targets "$first" "$ticks")" --runahead "$d"; then
+                echo "$head depth=$d FAIL (run, see $pre-ra$d.log)"; bad=1; continue
+            fi
+            out="$(python3 tests/harness/runahead_sweep.py compare "$pre-ref" "$pre-ra$d" "$d")" || bad=1
+            echo "$head depth=$d ${out:-FAIL (no comparison)}"
+        done
+    done < "$MANIFEST"
+    [[ $n -gt 0 ]] || { echo "[runahead-sweep] game=$GAME VACUOUS: no row ran (filter '$FILTER')"; return 1; }
+    echo "[runahead-sweep] game=$GAME rows=$n verdict=$([[ $bad -eq 0 ]] && echo PASS || echo FAIL)"
+    return $bad
+}
+if [[ $SWEEP = 1 ]]; then sweep; exit $?; fi
 
 fail=0
 rows=0

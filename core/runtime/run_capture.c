@@ -536,6 +536,7 @@ static void intermediate_shot(const openpete_options_t *opts,
     for (int k = 0; k < npre; ++k) {
         s_cap.inter_pre++;
         s_cap.inter_pre_bracketed += intermediate_reextract(ire, cpu, curr_ns, pre[k]) ? 1u : 0u;
+        openpete_native_scene_sig_report(0);   /* the uncaptured phase's scene, on its own census line */
     }
     const int bracketed = intermediate_reextract(ire, cpu, curr_ns, alpha);
     openpete_native_scene_sig_report(0);   /* OPENPETE_SCENE_SIG census of the captured scene */

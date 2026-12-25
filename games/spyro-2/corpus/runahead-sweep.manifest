@@ -1,0 +1,17 @@
+# Runahead sweep windows for Spyro 2 (fields: bk2 | first vbl | ticks | depths |
+# launch). See tests/harness/check_runahead_ident.sh --sweep for the contract. A
+# window holds at most 60 ticks: the reference leg captures the deepest lead's
+# ticks as well.
+#
+# autumn-plains-skelos-badlands-portal-entry: the camera moves toward the portal
+# previews, then the level ends, so leads are discarded and the image is held.
+autumn-plains-skelos-badlands-portal-entry.bk2 | 1601 | 36 | 1 2 3
+#
+# shady-oasis-flame: the flame and the camera move.
+shady-oasis-flame.bk2 | 1521 | 40 | 1 2 3 | OPENPETE_TERRAIN_CACHE_FORCE=1
+#
+# glimmer-pogo-dialogue: the dialogue panel closes inside the window.
+glimmer-pogo-dialogue.bk2 | 1470 | 56 | 1 2 3
+#
+# open-pause-menu: the pause menu opens and the lead starts again under it.
+open-pause-menu.bk2 | 1391 | 40 | 1 2 3
