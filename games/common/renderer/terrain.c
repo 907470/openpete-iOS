@@ -49,6 +49,7 @@
 #include "feature_registry.h"
 #include "psx_runtime_internal.h"   /* full CPUState (read_word, gte_ctrl, ...) */
 #include "openpete_native_render.h"
+#include "openpete_scene_bound.h"  /* a walked tile's texel bound */
 #include "openpete_portal_cover_slot.h" /* feed plane -> published cover slot */
 #include "openpete_psx.h"
 #include "openpete_knobs.h"          /* knob_env_epoch_stale */
@@ -625,7 +626,19 @@ typedef struct {
     uint8_t nearclip;                              /* a part of a triangle the near plane
                                                     * cut (clip_push_tri): the scene
                                                     * triangle's OPENPETE_CB_TERRAIN_NEARCLIP */
+    uint16_t tile;                                 /* the tile's texel bound (TN_TILE_*), 0 none */
 } ttri;
+/* The tile word fits the padding: a walk under the texel filter writes no
+ * byte more a triangle than one without. */
+_Static_assert(sizeof(ttri) == 272, "ttri grew");
+/* ttri.tile: the 32-texel block of the texture page the triangle's tile fills,
+ * U and V in blocks, and the height in blocks of the ring a scrolled tile's
+ * rows repeat in, 0 without scroll. TN_TILE_ODD alone marks a tile off that
+ * layout (tgpu_tile_odd), which draws its nearest texel. */
+#define TN_TILE_V_SHIFT     3u
+#define TN_TILE_RING_SHIFT  6u
+#define TN_TILE_BOUND       (1u << 8)
+#define TN_TILE_ODD         (1u << 9)
 /* The walk's triangle stream (before the scene feed), sized by the walk: a
  * dense extended-LOD vista routes every eligible face through the 4x4 cell
  * path and emits well past 100k triangles. s_tri reads the run's current
@@ -672,6 +685,8 @@ static int s_hqfog_en = -1;        /* OPENPETE_TERRAIN_HQFOG: depth cue on HQ-pi
 static int s_hqfog_census_on;      /* OPENPETE_TERRAIN_HQFOG_CENSUS: tn_hqfog_census per pinned face */
 static int s_drain_skip[3];        /* tn_wctx drain_skip sums: [0] skipKeyed, [1] skipMasked, [2] foldedQuads */
 static int s_drain_skip_legacy;    /* OPENPETE_TERRAIN_DRAIN_SKIP=0: pack a skipped slot as delta 0 (A/B leg) */
+/* The parts of a texture tile, one bit each (s_todd). */
+enum { TODD_FAR = 1, TODD_NEAR = 2, TODD_QUADRANT = 4, TODD_SPLIT = 8 };
 static int s_fardbg = -1, s_fardbg_done = 0, s_fardbg_active = 0;  /* OPENPETE_TERRAIN_FARDBG */
 static int s_fardbg_budget = -1;   /* OPENPETE_TERRAIN_FARDBG_N: walks still to dump */
 static int s_fardbg_lean = -1;     /* OPENPETE_TERRAIN_FARDBG_LEAN: skip the per-prim/per-tri lines */
@@ -1588,6 +1603,10 @@ typedef struct {
     float emit_otkey; uint16_t emit_otslots; uint8_t emit_nearband; uint8_t emit_lpkey;
     uint8_t emit_keycells; uint32_t emit_kc[8];   /* the face's drain key table */
     uint8_t emit_fold; float emit_kn[12];         /* its folded quadrants and fold-space corners */
+    uint8_t emit_bounds;                /* the walk gives textured tiles their texel bound: one
+                                         * answer for the whole walk, set with emit_tile 0 */
+    uint16_t emit_tile;                 /* the bound of the tile being emitted (ttri.tile); written
+                                         * at every tile under emit_bounds, else 0 throughout */
     /* the face takes the heavy-fog fade (s_hp_fog): clip_push_tri fogs each
      * node at emit_fogref, push_tri stamps emit_hqfog (tn_face_fog_words) */
     uint8_t emit_hqfog_on; int emit_fogref; uint32_t emit_hqfog[2];
@@ -1700,6 +1719,26 @@ static void ttri_set_material(ttri* t, const tmat* m, int emit_bank) {
     t->texid = (int16_t)(m->textured && !bank ? m->texid : -1);
 }
 
+static void tn_tile_judge(tn_wctx* W, const tmat* m, const float* u, const float* v, int n, int ring, int tile,
+                          unsigned part);
+static int tn_tile_scrolls(int tile);
+
+/** @brief Sets the walk context's tile bound to that of the piece about to be emitted (tn_tile_judge), when the walk gives bounds.
+ *
+ * Without a filter that wants bounds this is one test at each tile, no call.
+ * @param W The walk context.
+ * @param m The piece's material.
+ * @param u The U texels of its corners.
+ * @param v Their V texels, without the fractional scroll offset.
+ * @param n The corner count, 4 or 3.
+ * @param ring The height of the ring the tile's rows repeat in, 32 or 64; 0 without scroll.
+ * @param tile The tile id or HQ record, for the report of an odd tile.
+ * @param part The part of it, a TODD_* bit. */
+static inline void tn_tile_set(tn_wctx* W, const tmat* m, const float* u, const float* v, int n, int ring, int tile,
+                               unsigned part) {
+    if (W->emit_bounds) tn_tile_judge(W, m, u, v, n, ring, tile, part);
+}
+
 /** @brief Pushes one near-clipped camera-space triangle into the walk's output run.
  *
  * Each corner is projected to the screen unless it carries a precomputed
@@ -1755,6 +1794,7 @@ static void push_tri(tn_wctx* W, ngte_cvert a, ngte_cvert b, ngte_cvert c, const
     if (W->emit_keycells && W->emit_fold) memcpy(t->kn, W->emit_kn, sizeof t->kn);
     t->hqfog[0] = m->textured ? W->emit_hqfog[0] : 0u;
     t->hqfog[1] = m->textured ? W->emit_hqfog[1] : 0u;
+    t->tile = m->textured ? W->emit_tile : 0u;
     if (m->textured) W->tex_tris++;
 }
 
@@ -2339,7 +2379,9 @@ static int tface_facing(const lvert* sv, int i0, int i1, int i2, int i3,
  * The tile is the 8-byte Tiledef at hq_sub0 + i * 8 of the record. Its
  * material takes the record's texture id. A tile on the live scroll list adds
  * the fractional V offset of its group (quadrants 0-1 the first, 2-3 the
- * second) after the orientation.
+ * second) after the orientation. Its texel bound (tn_tile_set) is taken before
+ * the offset.
+ * @param W The walk context; receives the bound.
  * @param cpu The guest CPU state.
  * @param hqBase The HQ record's guest address.
  * @param texid The record's texture id.
@@ -2348,9 +2390,10 @@ static int tface_facing(const lvert* sv, int i0, int i1, int i2, int i3,
  * @param out Receives the material.
  * @param u Receives the four corner U texels, [TL, TR, BL, BR].
  * @param v Receives the four corner V texels, [TL, TR, BL, BR]. */
-static void tn_near_quad_tile(CPUState* cpu, uint32_t hqBase, int texid, int abe, int i,
+static void tn_near_quad_tile(tn_wctx* W, CPUState* cpu, uint32_t hqBase, int texid, int abe, int i,
                               tmat* out, float u[4], float v[4]) {
     tmat mat; memset(&mat, 0, sizeof(mat)); mat.bpp = 16;
+    const int scroll = tn_tile_scrolls(texid);
     /* Sub-quad i reads the 8-byte tile half at terrain.hq_sub0 + i*8 of the
      * face's HQ record. Both games' emit loops bump the record pointer by 8
      * in a branch delay slot before the first Tiledef read, so the first
@@ -2373,7 +2416,8 @@ static void tn_near_quad_tile(CPUState* cpu, uint32_t hqBase, int texid, int abe
      * writes the same two groups into its inline sub-tiles (acc>>1 into the
      * first pair, ((acc>>1)+32)&0x3F into the second), so the same pair of
      * offsets applies. */
-    if (s_tanim_have && texid >= 0 && texid < 128 && s_tanim_act[texid]) {
+    tn_tile_set(W, &mat, u, v, 4, scroll ? 64 : 0, texid, TODD_QUADRANT);
+    if (scroll) {
         float dv = s_tanim_dvhq[texid][i >> 1];
         for (int k = 0; k < 4; k++) v[k] += dv;
     }
@@ -2523,7 +2567,7 @@ static void terrain_near_emit(tn_wctx* W, CPUState* cpu, uint32_t hqBase, int te
     static const uint8_t k_sq_side[4][4] = { {1,0,0,1}, {1,1,0,0}, {0,0,1,1}, {0,1,1,0} };
     for (int i = 0; i < 4; i++) {
         tmat mat; float u[4], v[4];
-        tn_near_quad_tile(cpu, hqBase, texid, abe, i, &mat, u, v);
+        tn_near_quad_tile(W, cpu, hqBase, texid, abe, i, &mat, u, v);
         tn_quad_sides(q[i]);
         W->emit_kc[0] = (W->emit_kc[0] & 0x3FFFFFFFu) | ((uint32_t)i << 30);
         tn_sq_marks(W, k_sq_side[i]);
@@ -3294,7 +3338,7 @@ static int nc4_front(const ngte_cvert* tl, const ngte_cvert* tr,
  * @param G The 5x5 node grid. */
 static void nc4_emit_cells(tn_wctx* W, CPUState* cpu, const tn_nearface* nf,
                            ngte_cvert G[5][5]) {
-    int scroll = s_tanim_have && !nf->bank && nf->texid >= 0 && nf->texid < 128 && s_tanim_act[nf->texid];
+    int scroll = !nf->bank && tn_tile_scrolls(nf->texid);
     for (int i = 0; i < 16; i++) {
         int r = i >> 2, c = i & 3;
         const ngte_cvert *tl = &G[r][c], *tr = &G[r][c + 1];
@@ -3306,6 +3350,7 @@ static void nc4_emit_cells(tn_wctx* W, CPUState* cpu, const tn_nearface* nf,
         decode_tiledef_span(cpu, e, nf->abe, &mat, u, v, 0x0F, TN_MODTEX_HQ);
         mat.texid = nf->texid;
         tiledef_apply_ori(cpu, e, u, v);   /* word1 >> 25: the 16-texel half of D_8006D058 */
+        tn_tile_set(W, &mat, u, v, 4, scroll ? 64 : 0, nf->texid, TODD_SPLIT);
         for (int k = 0; scroll && k < 4; k++) v[k] += s_tanim_dvcell[nf->texid][r];
         emit_quad_cv(W, *tl, *tr, *bl, *br, &mat, u, v);
     }
@@ -3843,7 +3888,7 @@ static void nt_sub_of(CPUState* cpu, const tn_nearface* nf, int tier2, int i, in
  * @param tier2 1 for the tier-2 split, 0 for the tier-4 split. */
 static void nt_emit(tn_wctx* W, CPUState* cpu, const tn_nearface* nf, const ngte_cvert N[15],
                     int tier2) {
-    int scroll = s_tanim_have && !nf->bank && nf->texid >= 0 && nf->texid < 128 && s_tanim_act[nf->texid];
+    int scroll = !nf->bank && tn_tile_scrolls(nf->texid);
     const int n = tier2 ? 4 : 16;
     for (int i = 0; i < n; i++) {
         nt_sub s;
@@ -3859,6 +3904,7 @@ static void nt_emit(tn_wctx* W, CPUState* cpu, const tn_nearface* nf, const ngte
         mat.texid = nf->texid;
         tiledef_tri_uv(cpu, &s, nf->rot, u, v, &matdiff);
         W->trisplit_matdiff[tier2] += matdiff;
+        tn_tile_set(W, &mat, u, v, 3, scroll ? 64 : 0, nf->texid, TODD_SPLIT);
         A.u = u[0]; A.v = v[0] + s.dv;
         B.u = u[1]; B.v = v[1] + s.dv;
         C.u = u[2]; C.v = v[2] + s.dv;
@@ -13441,10 +13487,10 @@ static uint32_t tgpu_pack_mat0(const tmat* m) {
          | ((uint32_t)(m->textured ? 1 : 0) << 23);
 }
 /* The texture tiles the texel filter leaves alone (tgpu_tile_odd): per tile
- * id the parts found by the bakes of this level, one bit each (TODD_*), and
- * whether any is new since terrain_odd_tiles_report last ran. The bake
- * threads set bits, the sim thread reports and clears them. */
-enum { TODD_FAR = 1, TODD_NEAR = 2, TODD_QUADRANT = 4, TODD_SPLIT = 8 };
+ * id the parts (TODD_*) found by the bakes of this level and by a walk that
+ * gives texel bounds, one bit each, and whether any is new since
+ * terrain_odd_tiles_report last ran. The bake threads and the walk's workers
+ * set bits, the sim thread reports and clears them. */
 static atomic_uint s_todd[128];
 static atomic_uint s_todd_new;
 
@@ -13474,6 +13520,54 @@ static int tgpu_tile_odd(const float* u, const float* v, int n, uint32_t vb, int
     return !(last == 31u || (split && last == 15u)) || hi[1] - lo[1] != last || ((lo[0] | lo[1]) & last) != 0u;
 }
 
+/** @brief Notes a part of a tile the texel filter leaves alone, for terrain_odd_tiles_report.
+ * @param tile Its tile id or HQ record.
+ * @param part The part, a TODD_* bit. */
+static void tile_odd_note(int tile, unsigned part) {
+    if (!(atomic_fetch_or(&s_todd[tile & 0x7F], part) & part)) atomic_store(&s_todd_new, 1u);
+}
+
+/** @brief Returns whether a tile's V scrolls on this build: it is on the scroller list and carries a fractional offset.
+ * @param tile The tile id or HQ record; -1 for none.
+ * @return Nonzero when it does. */
+static int tn_tile_scrolls(int tile) {
+    return s_tanim_have && tile >= 0 && tile < 128 && s_tanim_act[tile];
+}
+
+/** @brief Sets the walk context's tile bound to that of the piece about to be emitted.
+ *
+ * The block is the one the piece's lowest texel lies in. The scroller writes
+ * its position into the V bytes themselves, so a scrolled tile's art starts at
+ * row 0 of the page and the piece's lowest V is the scroll: it is taken out
+ * before the layout is judged (tgpu_tile_odd), which leaves the U columns and
+ * the size to judge. A tile on the list whose V lies past its ring was not
+ * written by the scroller and is judged as it stands. A registered texture
+ * (depth 32) has no tile layout and takes no bound.
+ * @param W The walk context.
+ * @param m The piece's material.
+ * @param u The U texels of its corners.
+ * @param v Their V texels, without the fractional scroll offset.
+ * @param n The corner count, 4 or 3.
+ * @param ring The height of the ring the tile's rows repeat in, 32 or 64; 0 without scroll.
+ * @param tile The tile id or HQ record, for the report of an odd tile.
+ * @param part The part of it, a TODD_* bit. */
+static void tn_tile_judge(tn_wctx* W, const tmat* m, const float* u, const float* v, int n, int ring, int tile,
+                          unsigned part) {
+    W->emit_tile = 0;
+    if (!m->textured || m->bpp == 32) return;
+    float lu = u[0], lv = v[0];
+    for (int k = 1; k < n; k++) { lu = fminf(lu, u[k]); lv = fminf(lv, v[k]); }
+    const uint32_t bu = (uint32_t)lu & 255u, bv = (uint32_t)lv & 255u;
+    if (bv >= (uint32_t)ring) ring = 0;
+    if (tgpu_tile_odd(u, v, n, ring ? bv : 0u, part == TODD_SPLIT)) {
+        W->emit_tile = TN_TILE_ODD;
+        tile_odd_note(tile, part);
+        return;
+    }
+    W->emit_tile = (uint16_t)(bu >> 5 | (ring ? 0u : bv >> 5) << TN_TILE_V_SHIFT
+                              | (uint32_t)(ring >> 5) << TN_TILE_RING_SHIFT | TN_TILE_BOUND);
+}
+
 /** @brief Packs a material's CLUT halfword into vertex material word 1, with bit 15 set on a tile the texel filter leaves alone (tgpu_tile_odd), and notes such a tile for the report.
  *
  * The CLUT's column and row take bits 0-14; the caller's HD-fold entry takes
@@ -13490,7 +13584,7 @@ static uint32_t tgpu_pack_mat1(const tmat* m, const float* u, const float* v, in
                                unsigned part) {
     const uint32_t w = (uint32_t)(m->clut_raw & 0x7FFF);
     if (!m->textured || m->bpp == 32 || !tgpu_tile_odd(u, v, n, vb, part == TODD_SPLIT)) return w;
-    if (!(atomic_fetch_or(&s_todd[tile & 0x7F], part) & part)) atomic_store(&s_todd_new, 1u);
+    tile_odd_note(tile, part);
     return w | 0x8000u;
 }
 
@@ -20738,6 +20832,31 @@ static const tscache_t* s_pre_SC[1024];
 static uint32_t s_pre_sec[1024];
 static struct { uint8_t worker; int start, count; } s_pre_rec[1024];
 
+/** @brief Sets a flat face's tile bound (tn_tile_set) and returns its corner Vs, moved by the tile's scroll offset where it scrolls.
+ *
+ * One offset covers GT4, GT3 (the UV orientation only permutes which corner
+ * feeds which slot), both LOD halves (the game writes the same scroll byte
+ * into the V slots of both halves of the tiledef entry, whatever its stride)
+ * and near-plane clipping, which interpolates UV linearly. A borrowed face
+ * has no animation, and an untextured one no tile.
+ * @param W The walk context; receives the bound.
+ * @param F The face.
+ * @param m The material of the half drawn.
+ * @param hp 1 for a high-poly face; a low-poly one is untextured.
+ * @param tu The half's four corner U texels.
+ * @param tv Its four corner V texels.
+ * @param moved Receives the moved Vs.
+ * @return tv, or moved for a tile that scrolls. */
+static const float* tn_flat_tile(tn_wctx* W, const tsface_t* F, const tmat* m, int hp, const float* tu,
+                                 const float* tv, float moved[4]) {
+    if (!hp || F->tb == -1) return tv;
+    const int tile = F->tb & 0x7F, scroll = !W->emit_bank && tn_tile_scrolls(tile);
+    tn_tile_set(W, m, tu, tv, 4, scroll ? 32 : 0, tile, tu == F->tuN ? TODD_NEAR : TODD_FAR);
+    if (!scroll) return tv;
+    for (int k = 0; k < 4; k++) moved[k] = tv[k] + s_tanim_dvlq[tile];
+    return moved;
+}
+
 /** @brief Emits a triangle face the port draws whole.
  *
  * A, B and C are the face's corners i0, i1 and i2, placed at face-local
@@ -22838,20 +22957,8 @@ static void walk_sector(tn_wctx* W, tn_wcfg* G, int vi) {
                 rc2 = lp_grade_apply(SC, rc2);
                 if (quad) rc3 = lp_grade_apply(SC, rc3);
             }
-            /* UV scroll (env texture anim): translate every corner V by
-             * the tile's fractional offset. One block covers GT4, GT3 (the
-             * rotation below only permutes which corner feeds which slot, so a
-             * uniform translation is permutation-invariant), both LOD halves
-             * (the game writes the same scroll byte into the V slots of both
-             * halves of the tiledef entry, whatever its stride, so tv and tvN
-             * share one offset), and near-plane clipping (ngte_clip_lerp interpolates
-             * UV linearly). */
             float tvScroll[4];
-            if (s_tanim_have && faceStride == 16 && !W->emit_bank && F->tb != -1 && s_tanim_act[F->tb & 0x7F]) {
-                float dv = s_tanim_dvlq[F->tb & 0x7F];
-                for (int k2 = 0; k2 < 4; k2++) tvScroll[k2] = tv[k2] + dv;
-                tv = tvScroll;
-            }
+            tv = tn_flat_tile(W, F, mat, faceStride == 16, tu, tv, tvScroll);
             /* UV corners. decode_tiledef gives tu/tv[0..3] = [TL,TR,BL,BR]. A QUAD
              * (GT4) uses them directly via the .s slot reorder (i0->TL, i1->TR,
              * i3->BL, i2->BR). A TRIANGLE (GT3) carries a 2-bit UV ORIENTATION in
@@ -24911,6 +25018,7 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
         openpete_tercache_frame_skip(tc_stamp, s_vanim_sub);
     tgpu_migrate_begin(tgpu_on);
     int nw_used = wserial ? 1 : nw;
+    const int bounds = openpete_bound_wanted();   /* one answer for every worker of this walk */
     if (!s_tri_v.elem_size)
         mod_fvec_init(&s_tri_v, sizeof(ttri), TN_TRI_INIT, "terrain.walk", TN_TRI_INIT);
     for (int w = 0; w < nw_used; w++) {
@@ -24937,6 +25045,8 @@ static void terrain_build(CPUState* cpu, int32_t occGroup) OP_REQUIRES(sim) {
         W->near_q_agree = W->near_c_only = 0;
         W->walk_sectors = 0;
         W->tj_split = 0;
+        W->emit_bounds = (uint8_t)(bounds != 0);
+        W->emit_tile = 0;
         W->serial = wserial;
     }
     /* Faces the CPU face walk will actually process this build: sectors the
@@ -26467,6 +26577,51 @@ static float tn_tri_koff(const ttri* t, int blend) {
     return (float)(mean + OPENPETE_OT_SLOT_WORLD * (double)t->otslots + 0.5);
 }
 
+/* The planted faults of the walked tiles' bound, OPENPETE_TERRAIN_WORD_PLANT. */
+enum { WORD_PLANT_NONE, WORD_PLANT_OUTER, WORD_PLANT_INNER, WORD_PLANT_NORING };
+
+/** @brief Returns the fault the harness variable OPENPETE_TERRAIN_WORD_PLANT puts into every walked tile's bound, read at the first call.
+ *
+ * outer: the rectangle's first column and row lie one lower, where the block
+ * does not start at 0. inner: they lie one higher. noring: a scrolled tile
+ * has no ring. A shipped build has none (OPENPETE_HIDE_DEBUG_FLAGS).
+ * @return A WORD_PLANT_* value. */
+static int tn_word_plant(void) OP_REQUIRES(sim) {
+#ifdef OPENPETE_HIDE_DEBUG_FLAGS
+    return WORD_PLANT_NONE;
+#else
+    static const char* const k_name[] = { "", "outer", "inner", "noring" };
+    static int s_plant OP_GUARDED_BY(sim) = -1;
+    if (s_plant >= 0) return s_plant;
+    const char* e = op_envrow_get("OPENPETE_TERRAIN_WORD_PLANT");
+    s_plant = WORD_PLANT_NONE;
+    for (int i = WORD_PLANT_OUTER; e && i <= WORD_PLANT_NORING; i++)
+        if (!strcmp(e, k_name[i])) s_plant = i;
+    return s_plant;
+#endif
+}
+
+/** @brief Writes a walked triangle's texel bound into the words its scene triangle carries.
+ *
+ * The bound is the tile's rectangle of texels, or the ring of a scrolled one
+ * (openpete_scene_bound.h): a tap past it is left out, which is the retained
+ * terrain's rule at a tile's edge without its neighbour table.
+ * @param t The triangle; one without a tile (ttri.tile 0) writes nothing.
+ * @param tex 0 when it is drawn untextured, which writes nothing either.
+ * @param tf The scene triangle's words, 0 on entry. */
+static void tn_feed_bound(const ttri* t, int tex, uint32_t tf[2]) OP_REQUIRES(sim) {
+    const uint32_t tile = tex ? t->tile : 0u;
+    if (tile & TN_TILE_ODD) tf[1] = OPENPETE_BOUND_ODD;
+    if (!(tile & TN_TILE_BOUND)) return;
+    int u0 = (int)(tile & 7u) * 32, v0 = (int)(tile >> TN_TILE_V_SHIFT & 7u) * 32;
+    const int ring = (int)(tile >> TN_TILE_RING_SHIFT & 3u) * 32, u1 = u0 + 31;
+    const int v1 = ring ? ring : v0 + 31, plant = tn_word_plant();
+    if (plant == WORD_PLANT_OUTER) { u0 -= u0 > 0; v0 -= v0 > 0; }
+    if (plant == WORD_PLANT_INNER) { u0++; v0 += !ring; }
+    if (ring && plant != WORD_PLANT_NORING) openpete_bound_ring(tf, u0, u1, ring);
+    else openpete_bound_rect(tf, u0, v0, u1, v1);
+}
+
 /** @brief Feeds this build's terrain triangles to the native scene.
  *
  * Latches the debug toggles, fetches up to 6 portal opening planes for this
@@ -26475,8 +26630,8 @@ static float tn_tri_koff(const ttri* t, int blend) {
  * Each triangle in s_tri then becomes a scene triangle: it is skipped by the
  * tier-only debug filter; it takes its material, its corners (the fill tier
  * dilated when the knob is set), its depth as true view-Z scaled from
- * world/16, its fogged colour or a debug tint, and, under the key resolve,
- * its ordering key in koff. Its tag, fog delta and key cells are set, an
+ * world/16, its fogged colour or a debug tint, its tile's texel bound, and,
+ * under the key resolve, its ordering key in koff. Its tag, fog delta and key cells are set, an
  * accepted portal inner rim is dropped, and it is added to the WORLD or
  * WORLD_FILL group, again to PORTAL_GUARD when that experiment is on. It
  * stores nothing to guest RAM, and the per-feed scene state it sets is
@@ -26886,6 +27041,7 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
                           : (0xFF000000u | (t->rgb[k] & 0xFFFFFFu));
             tri.v[k].rgbq = t->rgbq[k];
         }
+        tn_feed_bound(t, tex, tri.tf);
         tri.koff = tn_tri_koff(t, tri.blend);   /* og OT key channel */
         tri.cbits = (uint32_t)t->nearclip * OPENPETE_CB_TERRAIN_NEARCLIP;
         tri.kattr = tn_key_attr(t, &tri);

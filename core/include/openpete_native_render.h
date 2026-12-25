@@ -1635,9 +1635,10 @@ typedef struct {
                   * or row out (tp_tri_match).                              */
     uint32_t tf[2];/* the texel bound of a textured model or sprite triangle
                   * (openpete_scene_bound.h): which texels the bilinear
-                  * filter may read around it. 0 = none, the triangle draws
-                  * nearest: the walked terrain, the 2D layers, and every
-                  * triangle while no filter covers model faces.           */
+                  * filter may read around it; of a walked terrain triangle
+                  * its tile's. 0 = none, the triangle draws nearest: the 2D
+                  * layers, and every triangle while no filter covers model
+                  * faces.                                                 */
     uint32_t tf_id;/* the bound's identity in the bound dump
                   * (openpete_bound_half.id), 0 unless it is armed.        */
 } openpete_scene_tri;

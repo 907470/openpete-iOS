@@ -20506,20 +20506,25 @@ static int tri_on_ladder(const scene_tri_t *st)
 
 /** @brief Print the census of a compose's textured triangles of the CPU terrain walk: their count, those with a texel bound, and by class.
  *
- * The classes, which overlap: cell a triangle of at most 16 texels an axis,
+ * The classes, which overlap: odd one whose tile is off the 32-texel layout,
+ * ring32 and ring64 one of a scrolled tile, cell a triangle of at most 16 texels an axis,
  * blend a semi-transparent one, lad one on the per-pixel CLUT ladder,
  * ladblend both, bank one that reads the auxiliary VRAM bank, rim one on a
  * portal's inner rim.
  * @param c The compose, packed. */
 static void walk_bound_census(const compose_t *c)
 {
-    enum { WORD, CELL, BLEND, LAD, LADBLEND, BANK, RIM, CLASSES };
+    enum { WORD, ODD, RING32, RING64, CELL, BLEND, LAD, LADBLEND, BANK, RIM, CLASSES };
     int tris = 0, n[CLASSES] = { 0 };
     for (int i = 0; i < c->txtri; i++) {
         const scene_tri_t *st = &c->scene[s_txscene[i]];
         if ((st->category != OPENPETE_SCENE_WORLD && st->category != OPENPETE_SCENE_WORLD_FILL) || !st->textured) continue;
         const int blend = st->blend != 0, lad = tri_on_ladder(st);
+        const uint32_t ring = st->tf[1] >> OPENPETE_BOUND_RING_SHIFT & 3u;
         tris++;
+        n[ODD] += (st->tf[1] & OPENPETE_BOUND_ODD) != 0u;
+        n[RING32] += ring == 1u;
+        n[RING64] += ring == 2u;
         n[WORD] += (st->tf[1] >> OPENPETE_BOUND_KIND_SHIFT & 3u) != 0u;
         n[CELL] += tri_in_cell(st);
         n[BLEND] += blend;
@@ -20528,8 +20533,8 @@ static void walk_bound_census(const compose_t *c)
         n[BANK] += st->tpage_y >= OPENPETE_VRAM_H;
         n[RIM] += st->portal_rim != 0;
     }
-    fprintf(stderr, "[walk-bound] frame=%u shown=%d tris=%d word=%d cell=%d blend=%d lad=%d ladblend=%d "
-            "bank=%d rim=%d\n", ps_frame(), rhi_tex_filter(), tris, n[WORD], n[CELL],
+    fprintf(stderr, "[walk-bound] frame=%u shown=%d tris=%d word=%d odd=%d ring32=%d ring64=%d cell=%d blend=%d lad=%d ladblend=%d "
+            "bank=%d rim=%d\n", ps_frame(), rhi_tex_filter(), tris, n[WORD], n[ODD], n[RING32], n[RING64], n[CELL],
             n[BLEND], n[LAD], n[LADBLEND], n[BANK], n[RIM]);
 }
 

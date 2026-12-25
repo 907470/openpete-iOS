@@ -36,6 +36,9 @@
  *                 again as its third corner, so that the filter reads a
  *                 triangle without area, whose box ends one texel later
  *     bits 21-22  1 + the edge a quad's halves share, 0 on a triangle
+ *     bit 23      OPENPETE_BOUND_ODD, read by the census alone
+ *                 (native_render.c walk_bound_census): the filter goes by the
+ *                 kind
  *     bit 24      the texture continues across that shared edge into the
  *                 face's own other half
  *     bits 25-28  the texture runs on past the triangle's own UV box: below it
@@ -58,6 +61,7 @@
 #define OPENPETE_BOUND_DIAG_RUNS   (1u << 24)
 #define OPENPETE_BOUND_PAST_SHIFT  25u
 #define OPENPETE_BOUND_RING_SHIFT  29u
+#define OPENPETE_BOUND_ODD         (1u << 23)   /* on kind none: a terrain tile off the 32-texel layout (the census's mark) */
 #define OPENPETE_BOUND_KIND_NONE   0u   /* no bound: the triangle draws nearest */
 #define OPENPETE_BOUND_KIND_TRI    1u   /* the triangle and its mask */
 #define OPENPETE_BOUND_KIND_RECT   2u   /* a rectangle of texels, its first and last included */
