@@ -880,6 +880,22 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # Framebuffer copy content: the same Spyro 3 movie with a mod that inverts
+    # the picture at the COMPOSITE point and draws a text over the copied
+    # window until after the copy; the capture must equal the stock one
+    # inverted once, so the copy holds neither. VACUOUS (exit 3) without two
+    # copies, a drawn window, the pass or the text. Exit 64 = no Spyro 3
+    # binary or disc.
+    add_test(NAME fbsnap_content
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_fbsnap_content.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(fbsnap_content PROPERTIES
+        LABELS "slow;fbsnap"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 900
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Framebuffer window resolve parity: the same Spyro 3 movie headless and
     # windowed under Xvfb with eager presentation; every frame both legs
     # resolve must be composed with the same draw-environment clear word

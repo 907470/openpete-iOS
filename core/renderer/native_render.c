@@ -1288,6 +1288,9 @@ static unsigned s_fbsnap_want_frame;
 /* 1 while that resolve composes the kept game-render scene (s_scene_game),
  * whose stamp equals s_fbsnap_want_frame. */
 static int s_fbsnap_game_sel;
+/* The compose in progress makes the picture a framebuffer copy holds
+ * (fbsnap_capture_crop): the scene without the present's layers. */
+static int s_fbsnap_compose OP_GUARDED_BY(sim);
 
 /* The openpete_frame stamp of the scene at a given delay depth. */
 static unsigned scene_frame_at_depth(int d) OP_REQUIRES_SHARED(sim);
@@ -25476,13 +25479,16 @@ static int native_postfx_run(int point, rhi_texture* target, int w, int h)
  * and s_render_freeze_wf at @p wf: op_scene_rect and op_scene_grid then
  * place the canonical PSX screen where the compose put it, whatever the
  * window's size or aspect, and the pixelation and dither lattices land on
- * the capture's PSX grid. Both values are restored after.
+ * the capture's PSX grid. Both values are restored after. A framebuffer
+ * copy's compose runs neither chain: the present that shows the copy runs
+ * them over it.
  * @param rt The capture target, processed in place.
  * @param w Width of @p rt in pixels.
  * @param h Height of @p rt in pixels.
  * @param wf The widen the scene was composed at (1 for a 4:3 capture). */
-static void capture_postfx_run(rhi_texture *rt, int w, int h, float wf)
+static void capture_postfx_run(rhi_texture *rt, int w, int h, float wf) OP_REQUIRES_SHARED(sim)
 {
+    if (s_fbsnap_compose) return;
     const int prev_fe = s_render_full_extent;
     const float prev_wf = s_render_freeze_wf;
     s_render_full_extent = 1;
@@ -27217,7 +27223,7 @@ static void terrain_key_dump(const char *base, int in_memory)
  * is handed to the caller (malloc'd, top-down, alpha forced opaque) and no PNG
  * is written - the in-memory form of the same compose the -vk dump writes. */
 static int native_render_screenshot_all_impl(const char *base, unsigned char **cap_out,
-                                             int *cap_w, int *cap_h);
+                                             int *cap_w, int *cap_h) OP_REQUIRES_SHARED(sim);
 
 /** @brief Count a scene's 2D-layer triangles: HUD, HUD_PANEL, OVERLAY and carry copies.
  *
@@ -28765,6 +28771,22 @@ static void shot_chrome_leave(const shot_chrome_save_t *sv)
     openpete_interp_set_present_target(sv->target);
 }
 
+/** @brief Return whether the capture in progress draws the chrome: --screenshot-overlays is set and the compose is not a framebuffer copy's.
+ * @return true when the capture draws it. */
+static bool shot_chrome_on(void) OP_REQUIRES_SHARED(sim)
+{
+    return s_nr.shot_overlays && !s_fbsnap_compose;
+}
+
+/** @brief Draw the mod HUD into the open capture target pass, or nothing in a framebuffer copy's compose.
+ *
+ * The game copies the buffer it drew, which holds no mod HUD; the present
+ * that shows the copy draws the HUD over it. */
+static void shot_mod_overlay(void) OP_REQUIRES_SHARED(sim)
+{
+    if (!s_fbsnap_compose) draw_mod_overlay();
+}
+
 /** @brief Latch the chrome's glyph lists and layout and size its targets for a capture of @p w by @p h.
  *
  * Runs outside a frame, before the capture's frames open: the targets it
@@ -28773,9 +28795,9 @@ static void shot_chrome_leave(const shot_chrome_save_t *sv)
  * No-op unless --screenshot-overlays is set.
  * @param w Capture width in pixels.
  * @param h Capture height in pixels. */
-static void shot_chrome_setup(int w, int h)
+static void shot_chrome_setup(int w, int h) OP_REQUIRES_SHARED(sim)
 {
-    if (!s_nr.shot_overlays) return;
+    if (!shot_chrome_on()) return;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
     glyph_lists_latch();
@@ -28794,9 +28816,9 @@ static void shot_chrome_setup(int w, int h)
  * set.
  * @param w Capture width in pixels.
  * @param h Capture height in pixels. */
-static void shot_chrome_prepare(int w, int h)
+static void shot_chrome_prepare(int w, int h) OP_REQUIRES_SHARED(sim)
 {
-    if (!s_nr.shot_overlays) return;
+    if (!shot_chrome_on()) return;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
     prepare_perf_overlay_ss();
@@ -28816,9 +28838,9 @@ static void shot_chrome_prepare(int w, int h)
  * @param w Capture width in pixels.
  * @param h Capture height in pixels.
  * @return The settings menu's glyph-layer vertices drawn. */
-static int shot_chrome_draw(int w, int h)
+static int shot_chrome_draw(int w, int h) OP_REQUIRES_SHARED(sim)
 {
-    if (!s_nr.shot_overlays) return 0;
+    if (!shot_chrome_on()) return 0;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
     draw_perf_overlay();
@@ -28833,9 +28855,9 @@ static int shot_chrome_draw(int w, int h)
  *
  * No-op unless --screenshot-overlays is set.
  * @param menu_verts Settings menu glyph-layer vertices the capture drew. */
-static void shot_chrome_note(int menu_verts)
+static void shot_chrome_note(int menu_verts) OP_REQUIRES_SHARED(sim)
 {
-    if (!s_nr.shot_overlays) return;
+    if (!shot_chrome_on()) return;
     s_shot_chrome_composes++;
     s_shot_chrome_menu_verts += (unsigned long long)(menu_verts > 0 ? menu_verts : 0);
     OPL_INFO_F("native", "screenshot overlays: menu glyph verts %d (captures %u, total %llu)",
@@ -28862,7 +28884,7 @@ static void shot_chrome_note(int menu_verts)
  * @return 0 on success, 1 on a target, frame, allocation, readback or
  *         write failure. */
 static int native_shot_widescreen(const char *base, int H, float cap_wf,
-                                  unsigned char **cap_out, int *cap_w, int *cap_h)
+                                  unsigned char **cap_out, int *cap_w, int *cap_h) OP_REQUIRES_SHARED(sim)
 {
     const int Wc = (int)((double)s_nr.ref_w * (double)cap_wf + 0.5);
     rhi_texture *rt = ensure_shot_rtt(Wc, H);
@@ -28895,7 +28917,7 @@ static int native_shot_widescreen(const char *base, int H, float cap_wf,
         shot_chrome_prepare(Wc, H);
         rhi_begin_render_target(s_nr.dev, rt, 0.0f, 0.0f, 0.0f, 1.0f);
         (void)draw_scene_or_vram(true);
-        draw_mod_overlay();
+        shot_mod_overlay();
         menu_verts = shot_chrome_draw(Wc, H);
         rhi_end_render_target(s_nr.dev, rt);
         capture_postfx_run(rt, Wc, H, cap_wf);
@@ -29133,6 +29155,9 @@ static void fbsnap_resolve_census(unsigned frame, int sx, int sy, int w, int h)
  * The crop is taken over the widened frame (fbsnap_px), so at a widescreen
  * aspect it holds the scene's Hor+ sides. On a NULL result the caller
  * hands the slot back to the store (openpete_fb_snapshot_resolve_failed).
+ * The picture holds the scene alone, as the game's framebuffer did: the mod
+ * HUD, the chrome and the postfx chains belong to the present that shows the
+ * copy (s_fbsnap_compose).
  * A window slot's compose samples the VRAM texels its copy overwrote
  * (s_vram_under), since the scene was drawn before the copy.
  * @param frame openpete_frame stamp of the scene the copy names.
@@ -29161,7 +29186,9 @@ static unsigned char *fbsnap_capture_crop(unsigned frame, int win, int sx, int s
         SDL_LockMutex(vram_mx());
         s_vram_under.pix = under; s_vram_under.r = ur;
         SDL_UnlockMutex(vram_mx()); }
+    s_fbsnap_compose = 1;
     const int r = openpete_native_render_capture_rgba(&cap, &cw, &ch);
+    s_fbsnap_compose = 0;
     SDL_LockMutex(vram_mx());
     s_vram_under.pix = NULL;
     SDL_UnlockMutex(vram_mx());
@@ -29411,7 +29438,7 @@ static int rr_write_target_png(rhi_texture *t, const char *path)
  * @param menu_verts Receives the settings menu's glyph-layer vertices drawn.
  * @return 1 when the scene drew, 0 when it was empty, -1 when a frame did not begin. */
 static int rr_shot_frames(const openpete_render_res_plan_t *p, rhi_texture *rt, float cap_wf,
-                          bool with_ref, int *menu_verts)
+                          bool with_ref, int *menu_verts) OP_REQUIRES_SHARED(sim)
 {
     const int Cw = p->dst[2], Ch = p->dst[3];
     const float prev_wf = s_render_freeze_wf;
@@ -29430,7 +29457,7 @@ static int rr_shot_frames(const openpete_render_res_plan_t *p, rhi_texture *rt, 
         rhi_begin_render_target(s_nr.dev, rt, 0.0f, 0.0f, 0.0f, 1.0f);
         if (drew) rr_resample(p, s_nr.native_rtt);
         else if (!with_ref && s_vramfb_vb) draw_vram_fallback(s_vramfb_vb);
-        draw_mod_overlay();
+        shot_mod_overlay();
         *menu_verts = shot_chrome_draw(Cw, Ch);
         rhi_end_render_target(s_nr.dev, rt);
         capture_postfx_run(rt, Cw, Ch, cap_wf);
@@ -29495,7 +29522,7 @@ static int rr_shot_output(const char *base, const openpete_render_res_plan_t *p,
  * @param cap_h Receives the height when @p cap_out is used; may be NULL.
  * @return 0 on success, 1 on a target, frame, allocation, readback or write failure. */
 static int native_shot_base(const char *base, float cap_wf, bool with_ref,
-                            unsigned char **cap_out, int *cap_w, int *cap_h)
+                            unsigned char **cap_out, int *cap_w, int *cap_h) OP_REQUIRES_SHARED(sim)
 {
     openpete_render_res_plan_t p;
     if (!rr_capture_plan(cap_wf, &p)) return 1;
@@ -29529,7 +29556,7 @@ static int native_shot_base(const char *base, float cap_wf, bool with_ref,
  * @param rc Receives native_shot_base's return when routed.
  * @return 1 when the capture was routed, 0 when today's dump runs. */
 static int rr_capture_dispatch(const char *base, bool with_ref, unsigned char **cap_out,
-                               int *cap_w, int *cap_h, int *rc)
+                               int *cap_w, int *cap_h, int *rc) OP_REQUIRES_SHARED(sim)
 {
     if (!s_nr.headless || !op_live_get(&s_rr_explicit)) return 0;
     if (openpete_render_res_unpack(s_rr.bits).kind == OPENPETE_RR_WINDOW) return 0;
@@ -29701,7 +29728,7 @@ static void rr_ab_capture(const char *base)
  * @param cap_h   Receives the captured height when @p cap_out is set.
  * @return 0 on success, 1 on failure. */
 static int native_render_screenshot_all_impl(const char *base, unsigned char **cap_out,
-                                             int *cap_w, int *cap_h)
+                                             int *cap_w, int *cap_h) OP_REQUIRES_SHARED(sim)
 {
     ps_apply_geometry();
     if (!s_nr.enabled || !base) return 1;
@@ -29838,7 +29865,7 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
          * SCENE chain after them - mod content gets chained into SCENE passes
          * here (visible only when a SCENE-point pass AND a mod overlay are
          * both active). */
-        draw_mod_overlay();
+        shot_mod_overlay();
         menu_verts = shot_chrome_draw(W, H);   /* --screenshot-overlays */
         rhi_end_render_target(s_nr.dev, dump_rt);
         /* Postfx over the dump compose too: this path bypasses off_image, so
