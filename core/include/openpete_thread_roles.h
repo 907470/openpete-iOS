@@ -214,6 +214,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:reextract.c@F@game_reextract_body", "arg:game_reextract_view_install", "sim") /* thread-roles: each game's sub-tick re-extract, run by the host loop */ \
     ROW("c:reextract_spyro23.c@F@game_reextract_body", "arg:game_reextract_view_install", "sim") /* thread-roles: the Spyro 2/3 sub-tick re-extract, run by the host loop */ \
     ROW("c:reextract.c@F@orch_epoch_commit", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_epoch_commit on sim */ \
+    ROW("c:reextract.c@F@orch_capture_camera", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_capture_camera on sim */ \
+    ROW("c:reextract.c@F@orch_capture_range", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_capture_range on sim */ \
     ROW("c:reextract_spyro23.c@F@orch_epoch_commit", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 2/3 orchestrator entry, called through s_orch by spyro_native_canon_epoch_commit on sim */ \
     ROW("c:reextract_spyro23.c@F@orch_capture_range", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 2/3 orchestrator entry, called through s_orch by spyro_native_canon_capture_range, which requires sim */ \
     ROW("c:@F@game_assets_run_inline", "direct:", "ingest") /* thread-roles: the asset extraction job's headless runner enters ingest for the job's span */ \

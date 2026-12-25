@@ -17963,11 +17963,10 @@ static int on_draw_shaded(CPUState* cpu, uint32_t addr) {
         if (shd_n > 0) render_path_mark_drawn(RP_MOBY);
         push_scene_moby(cpu);                      /* reads zero .s prim output */
         /* Sub-tick spine: snapshot the shaded Moby* list (live now) so
-         * intermediates can re-derive the gems/props. */
-        if (spyro_native_canon_capture_open()) {
-            spyro_native_canon_capture_range(cpu, 0x2400u, 0x800u);
-            spyro_native_canon_capture_camera(cpu, SPYRO_PROD_SHADED);
-        }
+         * intermediates can re-derive the gems/props. The game's capture
+         * keeps a speculated render's apart. */
+        spyro_native_canon_capture_range(cpu, 0x2400u, 0x800u);
+        spyro_native_canon_capture_camera(cpu, SPYRO_PROD_SHADED);
         /* Flat HUD and text draw OVER the player by default; the game states
          * where they draw under it are moby_game's to name. Set after push
          * (begin_frame, which resets the flag, has run); the moby renderer
