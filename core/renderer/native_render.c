@@ -6415,6 +6415,59 @@ enum { NR_KI_MOBY, NR_KI_ACTOR, NR_KI_PKEY, NR_KI_RANK, NR_KI_N };
  * vertex colour. Equal keys therefore mean an identical image. */
 typedef struct { unsigned list, gen; float rw, rh; const rhi_pipeline *pipe; } ovl_ss_key_t;
 
+/* Bring-up's eager pipelines (nr_eager_core, and nr_eager_twins for the
+ * front shell's two pre-passes); a member is NULL when its create failed or
+ * its prerequisite is missing. */
+typedef struct {
+    rhi_pipeline *blit_pipe;
+    rhi_pipeline *vram_pipe;
+    rhi_pipeline *gouraud_pipe;
+    rhi_pipeline *gouraud_blend_pipe;
+    rhi_pipeline *gouraud_sub_pipe;
+    rhi_pipeline *gouraud_sub_ztest_pipe;
+    rhi_pipeline *gouraud_sub_fade_pipe;
+    rhi_pipeline *prepass_pipe;
+    rhi_pipeline *prepass_depth_pipe;
+    rhi_pipeline *prepass_tex_pipe;
+    rhi_pipeline *gouraud_add_pipe;
+    rhi_pipeline *gouraud_noz_pipe;
+    rhi_pipeline *portal_mask_pipe;
+    rhi_pipeline *portal_far_pipe;
+    rhi_pipeline *scene_tex_pipe;
+    rhi_pipeline *scene_tex_blend_pipe;
+    rhi_pipeline *scene_tex_add_pipe;
+    rhi_pipeline *scene_tex_qadd_pipe;
+    rhi_pipeline *gouraud_qadd_pipe;
+    rhi_pipeline *scene_tex_sub_pipe;
+    rhi_pipeline *scene_tex_sub_decal_pipe;
+    rhi_pipeline *hd_tex_pipe;
+    rhi_pipeline *hd_cutout_pipe;
+    rhi_pipeline *hd_cutout_mark_pipe;
+    rhi_pipeline *gouraud_punch_pipe;
+    rhi_pipeline *scene_tex_punch_pipe;
+    rhi_pipeline *hd_cutout_punch_pipe;
+    rhi_pipeline *hd_scene_blend_pipe;
+    rhi_pipeline *hd_scene_add_pipe;
+    rhi_pipeline *hd_scene_sub_pipe;
+    rhi_pipeline *hd_scene_qadd_pipe;
+    rhi_pipeline *freeze_overlay_pipe;
+    rhi_pipeline *freeze_plain_pipe;
+    rhi_pipeline *resolve_pipe;
+    rhi_pipeline *ovl_resolve_pipe;
+    rhi_pipeline *occl_pipe;
+    rhi_pipeline *gouraud_mark_pipe;
+    rhi_pipeline *scene_tex_mark_pipe;
+    rhi_pipeline *gouraud_fill_pipe;
+    rhi_pipeline *terrain_key_pipe;
+    rhi_pipeline *terrain_key_tex_pipe;
+    rhi_pipeline *moby_rank_pipe;
+    rhi_pipeline *moby_rank_cutout_pipe;
+    rhi_pipeline *gouraud_hud_pipes[NR_BLEND_CLASSES];
+    rhi_pipeline *scene_tex_hud_pipes[NR_HUD_TEX_PIPES];
+    rhi_pipeline *moby_shell_pipe;
+    rhi_pipeline *moby_shell_intr_pipe;
+} nr_eager_set;
+
 static struct {
     bool          enabled;
     bool          tercache_asked;   /* --terrain-cache, as bring-up read it */
@@ -8038,57 +8091,6 @@ static void nr_eager_descs_init(nr_eager_descs *d)
     };
 }
 
-/* Bring-up's eager pipelines (nr_eager_core); a member is NULL when its
- * create failed or its prerequisite is missing. */
-typedef struct {
-    rhi_pipeline *blit_pipe;
-    rhi_pipeline *vram_pipe;
-    rhi_pipeline *gouraud_pipe;
-    rhi_pipeline *gouraud_blend_pipe;
-    rhi_pipeline *gouraud_sub_pipe;
-    rhi_pipeline *gouraud_sub_ztest_pipe;
-    rhi_pipeline *gouraud_sub_fade_pipe;
-    rhi_pipeline *prepass_pipe;
-    rhi_pipeline *prepass_depth_pipe;
-    rhi_pipeline *prepass_tex_pipe;
-    rhi_pipeline *gouraud_add_pipe;
-    rhi_pipeline *gouraud_noz_pipe;
-    rhi_pipeline *portal_mask_pipe;
-    rhi_pipeline *portal_far_pipe;
-    rhi_pipeline *scene_tex_pipe;
-    rhi_pipeline *scene_tex_blend_pipe;
-    rhi_pipeline *scene_tex_add_pipe;
-    rhi_pipeline *scene_tex_qadd_pipe;
-    rhi_pipeline *gouraud_qadd_pipe;
-    rhi_pipeline *scene_tex_sub_pipe;
-    rhi_pipeline *scene_tex_sub_decal_pipe;
-    rhi_pipeline *hd_tex_pipe;
-    rhi_pipeline *hd_cutout_pipe;
-    rhi_pipeline *hd_cutout_mark_pipe;
-    rhi_pipeline *gouraud_punch_pipe;
-    rhi_pipeline *scene_tex_punch_pipe;
-    rhi_pipeline *hd_cutout_punch_pipe;
-    rhi_pipeline *hd_scene_blend_pipe;
-    rhi_pipeline *hd_scene_add_pipe;
-    rhi_pipeline *hd_scene_sub_pipe;
-    rhi_pipeline *hd_scene_qadd_pipe;
-    rhi_pipeline *freeze_overlay_pipe;
-    rhi_pipeline *freeze_plain_pipe;
-    rhi_pipeline *resolve_pipe;
-    rhi_pipeline *ovl_resolve_pipe;
-    rhi_pipeline *occl_pipe;
-    rhi_pipeline *gouraud_mark_pipe;
-    rhi_pipeline *scene_tex_mark_pipe;
-    rhi_pipeline *gouraud_fill_pipe;
-    rhi_pipeline *terrain_key_pipe;
-    rhi_pipeline *terrain_key_tex_pipe;
-    rhi_pipeline *moby_rank_pipe;
-    rhi_pipeline *moby_rank_cutout_pipe;
-    rhi_pipeline *gouraud_hud_pipes[NR_BLEND_CLASSES];
-    rhi_pipeline *scene_tex_hud_pipes[NR_HUD_TEX_PIPES];
-} nr_eager_set;
-
-
 /* One eager pipeline of the first batch: its description and its member,
  * as offsets into nr_eager_descs and nr_eager_set. */
 typedef struct { size_t desc, pipe; } nr_eager_row;
@@ -8209,14 +8211,13 @@ static void nr_eager_set_destroy(rhi_device *dev, nr_eager_set *p)
     }
 }
 
-/* Where nr_eager_twins puts the portal and front-shell twins: the renderer's
- * own fields at bring-up, scratch storage when describing. */
+/* Where nr_eager_twins puts the portal and front-shell twin tables: the
+ * renderer's own fields at bring-up, scratch storage when describing. */
 typedef struct {
     nr_cover_twin *cover;
     int           *cover_n;
     nr_shell_twin *shell;
     int           *shell_n;
-    rhi_pipeline **shell_pipe, **intr_pipe;   /* the shell and intruder pre-passes */
 } nr_twin_out;
 
 /** @brief Create the portal twins of the scene pipelines, the opaque ACTOR tie-pull twins and, when asked, the moby front shell's pre-passes and twins, now or at the end of the open eager batch.
@@ -8226,11 +8227,11 @@ typedef struct {
  * skipped when the stock pipeline is missing.
  * @param dev Device.
  * @param d The descriptions.
- * @param p The stock pipelines.
+ * @param p The eager set nr_eager_core filled; receives the front shell's two pre-passes.
  * @param shell Nonzero to build the front shell.
  * @param o Receives the twins.
  * @return @p shell. */
-static int nr_eager_twins(rhi_device *dev, const nr_eager_descs *d, const nr_eager_set *p,
+static int nr_eager_twins(rhi_device *dev, const nr_eager_descs *d, nr_eager_set *p,
                           int shell, const nr_twin_out *o)
 {
     const nr_cover_src cover_src[] = {
@@ -8255,8 +8256,8 @@ static int nr_eager_twins(rhi_device *dev, const nr_eager_descs *d, const nr_eag
     *o->shell_n = shell_family_create(dev, shell_src,
                                       (int)(sizeof shell_src / sizeof shell_src[0]), shell, o->shell);
     if (!shell) return 0;
-    nr_eager_pipe(dev, &d->moby_shell_desc, o->shell_pipe);
-    nr_eager_pipe(dev, &d->moby_shell_intr_desc, o->intr_pipe);
+    nr_eager_pipe(dev, &d->moby_shell_desc, &p->moby_shell_pipe);
+    nr_eager_pipe(dev, &d->moby_shell_intr_desc, &p->moby_shell_intr_pipe);
     return 1;
 }
 
@@ -8318,8 +8319,7 @@ static unsigned nr_describe_pipelines(rhi_device *dev, const openpete_options_t 
     nr_cover_twin cover[NR_COVER_TWINS];
     nr_shell_twin shell[NR_SHELL_TWINS];
     int cover_n = 0, shell_n = 0;
-    rhi_pipeline *shell_pipe = NULL, *intr_pipe = NULL;
-    const nr_twin_out o = { cover, &cover_n, shell, &shell_n, &shell_pipe, &intr_pipe };
+    const nr_twin_out o = { cover, &cover_n, shell, &shell_n };
     rhi_pipeline_describe_begin(dev);
     rhi_pipeline_describe_group(dev, NR_AHEAD_LAUNCHER);
     launcher_sky_describe(dev);
@@ -8357,8 +8357,7 @@ static void nr_compile_stage_predict(rhi_device *dev, const openpete_options_t *
     nr_cover_twin cover[NR_COVER_TWINS];
     nr_shell_twin shell[NR_SHELL_TWINS];
     int cover_n = 0, shell_n = 0;
-    rhi_pipeline *shell_pipe = NULL, *intr_pipe = NULL;
-    const nr_twin_out o = { cover, &cover_n, shell, &shell_n, &shell_pipe, &intr_pipe };
+    const nr_twin_out o = { cover, &cover_n, shell, &shell_n };
     rhi_pipeline_describe_begin(dev);
     nr_eager_core(dev, &d, &p, key_vb_ok);
     (void)nr_eager_twins(dev, &d, &p, moby_shell_on() && p.moby_rank_pipe != NULL, &o);
@@ -9449,11 +9448,12 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * twins on every other present. */
     const int shell_built = moby_shell_on() && P.moby_rank_pipe != NULL;
     const nr_twin_out twins = { s_nr.cover_twins, &s_nr.cover_twin_n, s_nr.shell_twins,
-                                &s_nr.shell_twin_n, &s_nr.moby_shell_pipe,
-                                &s_nr.moby_shell_intr_pipe };
+                                &s_nr.shell_twin_n };
     nr_eager_batch_begin();
     nr_eager_twins(dev, &D, &P, shell_built, &twins);
     nr_eager_batch_end();
+    s_nr.moby_shell_pipe = P.moby_shell_pipe;
+    s_nr.moby_shell_intr_pipe = P.moby_shell_intr_pipe;
     if (shell_built)
         s_nr.moby_shell_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * 768u, 4u);
     shell_pipes_report(shell_built);
