@@ -24,6 +24,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "openpete_thread_roles.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -524,15 +526,17 @@ int  openpete_sched_anchor_target(uint32_t record, uint32_t* target_out);
  * read's next event bound is the earliest of the following read's
  * issue, the first waited VSync entered at or after this issue, and the
  * next anchor stamp. A read with a recorded completion is asynchronous when
- * a waited VSync entered between its issue and completion: the completion
- * is deferred to its VBLANK. Otherwise it is synchronous and completes at
+ * a waited VSync entered or a CdSync poll was made between its issue and
+ * completion: the completion is deferred to its VBLANK. Otherwise it is synchronous and completes at
  * the later of its completion and the earlier of the bound and the entry
  * of the reference's first VSync call of any mode after the completion
  * clock, when that call lies past record 0: the VBLs up to there are the
  * tick's own work after the read, and that call is the game's next counter
  * sample. A read with no completion
  * callback on the game completes synchronously at the bound, or at its
- * issue when there is none.
+ * issue when there is none. A read with a recorded completion past record 0
+ * that openpete issues off the reference's VBLANK fails the schedule, unless
+ * each VBLANK it is behind by is one the `.vblpos` rows deliver after the issue.
  * @param sectors Sectors openpete issued.
  * @param dst Destination address openpete issued.
  * @param issue_vbl_out Receives the reference's issue VBLANK.
@@ -589,6 +593,10 @@ int  openpete_sched_in_load(void);
  * @param rec Reference record index.
  * @return 1 when at least one `.loads` row has issue record rec, else 0. */
 int  openpete_sched_read_issued_at(uint32_t rec);
+/** @brief Return the VBLANK the reference issued the next `.loads` read at, without consuming the read.
+ * @param vbl_out Receives the VBLANK.
+ * @return 1 with it set, 0 when the schedule is inactive or failed or no read is left. */
+int  openpete_sched_next_read_issue(uint32_t* vbl_out);
 /** @brief Return whether the kernel's controller and card vblank handler ran on reference VBLANK vbl.
  *
  * Read from the `.sio0` sidecar. The BIOS card model holds a pending card
@@ -624,7 +632,20 @@ int  openpete_sched_padcmd_at(uint32_t vbl, int* known);
  *         failed, no `.cdsync` sidecar loaded, or the record has no such
  *         row left. */
 int  openpete_sched_cdsync(int mode, uint32_t ra, int32_t own, int32_t* ret_out, uint32_t* target_out);
-/** @brief Return the reference's CPU clock at the row the last waited VSync or CdSync poll was answered from.
+/** @brief Answer a SpuIsTransferCompleted poll with the reference's value for the same poll of the record.
+ *
+ * As openpete_sched_cdsync, from the `.spuxfer` sidecar. The rows give a game
+ * that waits in an empty loop as many "not done" answers as the reference
+ * gave, so the wait ends where the reference's did. A poll past the record's
+ * rows whose last answer at that call site was "not done" fails the schedule.
+ * @param mode The call's argument (SPU_TRANSFER_PEEK or SPU_TRANSFER_WAIT).
+ * @param ra Call site of the poll.
+ * @param own What openpete answers without the row; one that differs is counted and digested for the summary.
+ * @param ret_out Receives the reference's return value.
+ * @param target_out Receives the VBLANK the reference's poll returned at.
+ * @return 1 with both outputs set; 0 as openpete_sched_cdsync. */
+int  openpete_sched_spu_transfer(int mode, uint32_t ra, int32_t own, int32_t* ret_out, uint32_t* target_out) OP_REQUIRES(sim);
+/** @brief Return the reference's CPU clock at the row the last waited VSync, CdSync or SPU transfer poll was answered from.
  *
  * A reference event recorded with a lower clock value, such as a read's
  * completion callback, preceded that call.

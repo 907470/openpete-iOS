@@ -103,7 +103,8 @@ class GoldenIdentity(unittest.TestCase):
         """A sound row of each kind is accepted; without its count, with a word for its first number or a gap in its numbers it is not."""
         import sidecar_check
         rows = {"vsync": ("0 0 0 5 6 100 200 1", "calls"), "loads": ("0 0 5 100 1 7 0x1 0x80 - - - - pending", "reads issued"),
-                "srand": ("0 0 5 0x1f", "calls"), "cdsync": ("0 0 5 1 1 1 0x1 100", "calls"), "vblpos": ("0 0 5 irq 0x1 - 0 0x1 0 1 100 - -", "rows"),
+                "srand": ("0 0 5 0x1f", "calls"), "cdsync": ("0 0 5 1 1 1 0x1 100", "calls"),
+                "spuxfer": ("0 0 5 0 0 1 0x1 100", "calls"), "vblpos": ("0 0 5 irq 0x1 - 0 0x1 0 1 100 - -", "rows"),
                 "spuq": ("0 0 5 setkey 0x1 0x2 100 1 1", "rows"), "spureg": ("0 0 5 0 kon 0x1 0x2 - 100", "rows"), "padcmd": ("0 0 5 1 0x42", "commands"),
                 "sio0": ("0 0 5 1", "served"), "rcnt2": ("0 0 5 0x1 0x2", "reads"), "card": ("0 0 5 1 9", "starts"), "watch": ("0 0 5 0x1 0x2 0x3 1", "writes"),
                 "evcb": ("0 5 0x1 0x2", "words"), "mem": ("0 5 00c0ffee00c0ffee", "rows")}
@@ -116,10 +117,10 @@ class GoldenIdentity(unittest.TestCase):
                 return sidecar_check.problem(path)
             self.assertIsNone(verdict(f"{row}\n# {count}=1\n"), kind)
             for bad in (f"{row}\n", re.sub(r" (100|5) ", " - ", f"{row} ", count=1).strip() + f"\n# {count}=1\n", f"{row}\n# {count}=2\n", f"x{row}\n# {count}=1\n", f"{row} zz zz!\n# {count}=1\n" if kind not in ("spuq", "card") else "",
-                        "1" + row[1:] + f"\n# {count}=1\n" if kind not in ("vsync", "cdsync") else ""):
+                        "1" + row[1:] + f"\n# {count}=1\n" if kind not in ("vsync", "cdsync", "spuxfer") else ""):
                 self.assertIsNotNone(verdict(bad), (kind, bad))
         for kind, (row, count) in rows.items():
-            column = {"vsync": 6, "loads": 3, "cdsync": 7, "vblpos": 10, "spuq": 6, "spureg": 8}.get(kind)
+            column = {"vsync": 6, "loads": 3, "cdsync": 7, "spuxfer": 7, "vblpos": 10, "spuq": 6, "spureg": 8}.get(kind)
             self.assertEqual(sidecar_check.FORMS[kind][2], column, kind)
             if column is None:
                 continue

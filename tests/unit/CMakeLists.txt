@@ -339,6 +339,7 @@ add_test(NAME psx_region_test COMMAND psx_region_test)
 add_executable(psxtrace_schedule_test
     psxtrace_schedule_test.c
     ${CMAKE_SOURCE_DIR}/core/diag/psxtrace_schedule.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
     ${CMAKE_SOURCE_DIR}/core/diag/log.c)
 target_include_directories(psxtrace_schedule_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
@@ -362,6 +363,21 @@ set_tests_properties(psxtrace_schedule_cdsync_own PROPERTIES PASS_REGULAR_EXPRES
 add_test(NAME psxtrace_schedule_cdsync_own_other COMMAND psxtrace_schedule_test cdsync-own-other)
 set_tests_properties(psxtrace_schedule_cdsync_own_other PROPERTIES PASS_REGULAR_EXPRESSION
     "by openpete: 3 of 6, digest 0x18da9e3aa3f807e6.*cdsync-own: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME psxtrace_schedule_read_polled COMMAND psxtrace_schedule_test read-polled)
+foreach(_case explained behind ahead boot)
+    add_test(NAME psxtrace_schedule_read_slip_${_case} COMMAND psxtrace_schedule_test read-slip-${_case})
+endforeach()
+set_tests_properties(psxtrace_schedule_read_slip_explained PROPERTIES PASS_REGULAR_EXPRESSION
+    "VBLANK: 0 of 2 in the boot, 1 behind by.*read-slip-explained: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+set_tests_properties(psxtrace_schedule_read_slip_boot PROPERTIES PASS_REGULAR_EXPRESSION
+    "VBLANK: 1 of 2 in the boot, 0 behind by.*read-slip-boot: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME psxtrace_schedule_spu_transfer COMMAND psxtrace_schedule_test spu-transfer)
+set_tests_properties(psxtrace_schedule_spu_transfer PROPERTIES PASS_REGULAR_EXPRESSION
+    "SPU transfer polls answered otherwise by openpete: 2 of 13, digest 0x8dcdbf16ef208d0f.*spu-transfer: PASS" FAIL_REGULAR_EXPRESSION "FAIL:|: FAIL")
+add_test(NAME psxtrace_schedule_spu_transfer_outlasts COMMAND psxtrace_schedule_test spu-transfer-outlasts)
+add_test(NAME psxtrace_schedule_spu_transfer_run COMMAND psxtrace_schedule_test spu-transfer-run)
+set_tests_properties(psxtrace_schedule_spu_transfer psxtrace_schedule_spu_transfer_outlasts psxtrace_schedule_spu_transfer_run
+    PROPERTIES TIMEOUT 30)
 set_tests_properties(psxtrace_schedule_bounds PROPERTIES TIMEOUT 30)
 
 # guest_regs_test - a callback run for an interrupt keeps its frame on the
@@ -392,6 +408,22 @@ add_test(NAME psxtrace_events_count
          COMMAND psxtrace_events_test ${CMAKE_CURRENT_BINARY_DIR}/psxtrace_events_count.bin)
 set_tests_properties(psxtrace_events_count PROPERTIES PASS_REGULAR_EXPRESSION
     "event table: 0 words taken from 0 free entries of 17, 5 entries in use equal.*event table: 3 words taken from 3 free entries of 17, 5 entries in use equal")
+
+# cdrom_replay_test - which recorded drive command answers a command of
+# libcd's, with a second try of libcd's own between two reads.
+add_executable(cdrom_replay_test
+    cdrom_replay_test.c
+    ${CMAKE_SOURCE_DIR}/core/psx/cdrom_mmio.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(cdrom_replay_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(cdrom_replay_test PROPERTIES C_STANDARD 11)
+add_test(NAME cdrom_replay_test
+         COMMAND cdrom_replay_test ${CMAKE_CURRENT_BINARY_DIR}/cdrom_replay_test.bin)
+set_tests_properties(cdrom_replay_test PROPERTIES PASS_REGULAR_EXPRESSION
+    "library queries: 11 answered from the reference's responses, 7 of the reference's unmade, 0 left at the end.*cdrom_replay_test: PASS"
+    FAIL_REGULAR_EXPRESSION "FAIL")
 
 # psxtrace_memory_test - which bytes of RAM a golden's `.mem` rows compare, and
 # the sidecars that are refused. Compiles psxtrace_memory.c directly.

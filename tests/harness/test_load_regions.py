@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
-"""tests/harness/test_load_windows.py - the row held to load windows fails on
-a golden with one flipped bit.
+"""tests/harness/test_load_regions.py - the state a level load fills is compared
+inside the load: one flipped bit of any of its regions fails the row.
 
-Each case copies the golden of games/spyro-1/reference-ares/oracle.conf,
-flips one bit of one region's hash in one record, renews the hash in the
-manifest, runs tests/harness/check_psx_oracle.sh on the copy and requires
-exit 2 at that record and region. The cases:
+Each case copies the golden of games/spyro-1/reference-ares/oracle.conf, flips
+one bit of one region's hash at a record inside the demo's first level load,
+renews the hash in the manifest, runs tests/harness/check_psx_oracle.sh on the
+copy and requires exit 2 at that record and region. The regions are the ones a
+load changes while its sectors arrive; the manifest flags most of them
+cd_load_transient, and a rule that excused them inside a load would pass here.
 
-  neutral    a region whose differences no other rule ever fails, outside
-             every window: only the window rule can catch it
-  transient  a region that loads may change, outside every window
-  strict     a gameplay region inside a window, where windows give it nothing
-
-A transient region inside a window is not a case: a difference there passes
-when it heals within the window, by design.
-
-Usage: test_load_windows.py (OPENPETE_BIN and OPENPETE_BIOS as the gate's).
+Usage: test_load_regions.py [REGION...] (OPENPETE_BIN and OPENPETE_BIOS as the gate's)
 Exit: 0 every case failed as it must; 1 one did not, a refused copy
 included; 64 no golden or no openpete, or the gate refuses the golden itself.
 """
@@ -35,10 +29,10 @@ import hostenv  # noqa: E402
 
 RECIPE = "games/spyro-1/reference-ares/oracle.conf"
 GOLDEN = ROOT / "tests/golden/spyro-1/ares/psxtrace-demo-20k.bin"
-# case, region, record, reason the verifier gives.
-CASES = (("neutral", "render_prim_cursor", 300, "outside-load-window"),
-         ("transient", "g_Spu", 310, None),
-         ("strict", "g_Spyro", 1600, None))
+REGIONS = ("g_CDMaxReadTime", "g_CDReadTime", "g_CdMusic_head", "g_CdMusic_tail", "g_CdState", "g_DynMobys_pool",
+           "g_Environment_g_Buffers", "g_LevelMobys_pool", "g_LoadStage", "g_NewCyclorama", "g_Sparx_moby", "g_Spu",
+           "g_TitlescreenState", "level_tables", "libcd_CdLastCom")
+RECORD = 1600   # the read issued at 1557 ends at 1654
 FIXED = 28  # a record's bytes before its hashes
 
 
@@ -52,7 +46,7 @@ def layout(data: bytes) -> tuple[list[str], int]:
         out.append(data[at + 1:at + 1 + size].decode())
         at += 1 + size
     if len(out) != regions:
-        raise SystemExit("test_load_windows: %s names %d of %d regions" % (GOLDEN, len(out), regions))
+        raise SystemExit("test_load_regions: %s names %d of %d regions" % (GOLDEN, len(out), regions))
     return out, data.index(b"FRMR", end)
 
 
@@ -62,7 +56,7 @@ def spoiled(scratch: Path, region: str, record: int) -> Path:
     names, first = layout(data)
     at = first + record * (FIXED + 8 * len(names))
     if data[at:at + 4] != b"FRMR" or struct.unpack_from("<I", data, at + 4)[0] != record:
-        raise SystemExit("test_load_windows: record %d is not where it should be" % record)
+        raise SystemExit("test_load_regions: record %d is not where it should be" % record)
     data[at + FIXED + 8 * names.index(region)] ^= 1
     copy = scratch / GOLDEN.name
     copy.write_bytes(data)
@@ -88,23 +82,23 @@ def main() -> int:
     binary = os.environ.get("OPENPETE_BIN", "build/linux-release/openpete")
     for need in (GOLDEN, ROOT / binary):
         if not need.is_file():
-            print("test_load_windows: SKIP: no %s" % need, file=sys.stderr)
+            print("test_load_regions: SKIP: no %s" % need, file=sys.stderr)
             return 64
     # The golden itself with a program that only fails: 64 here is a missing
     # or refused input, so 64 on a spoiled copy below is the test's own fault.
     whole = gate(GOLDEN, "/bin/false")
     if whole.returncode == 64:
-        print("\n".join(whole.stdout.splitlines()[-5:]) + "\ntest_load_windows: SKIP: the gate refuses the golden", file=sys.stderr)
+        print("\n".join(whole.stdout.splitlines()[-5:]) + "\ntest_load_regions: SKIP: the gate refuses the golden", file=sys.stderr)
         return 64
     failed = 0
-    for case, region, record, reason in CASES:
+    for region in sys.argv[1:] or REGIONS:
         with tempfile.TemporaryDirectory() as scratch:
-            run = gate(spoiled(Path(scratch), region, record), binary)
+            run = gate(spoiled(Path(scratch), region, RECORD), binary)
         line = re.search(r"DIVERGED \((\S+)\) at frame=(\d+) region=\d+ \((\w+)\)", run.stdout)
         found = line.groups() if line else None
-        good = run.returncode == 2 and found is not None and found[1:] == (str(record), region) and reason in (None, found[0])
-        print("test_load_windows: %s: %s bit flipped at record %d: exit %d, %s: %s"
-              % (case, region, record, run.returncode, found, "ok" if good else "WRONG"))
+        good = run.returncode == 2 and found is not None and found[1:] == (str(RECORD), region)
+        print("test_load_regions: %s: bit flipped at record %d: exit %d, %s: %s"
+              % (region, RECORD, run.returncode, found, "ok" if good else "WRONG"), flush=True)
         failed += not good
     return 1 if failed else 0
 

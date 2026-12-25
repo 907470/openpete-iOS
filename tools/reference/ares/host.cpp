@@ -212,6 +212,7 @@ static Options parse(int argc, char** argv) {
         if (name == "--srand-pc") return &c.srand;
         if (name == "--cd-read-cb-slot") return &c.cdReadCallback;
         if (name == "--cdsync-pc") return &c.cdSync;
+        if (name == "--spuxfer-pc") return &c.spuTransfer;
         if (name == "--sio0-word") return &c.handlerWord;
         return nullptr;
     };

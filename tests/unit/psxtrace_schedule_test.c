@@ -20,12 +20,24 @@
  * hold back a later row's gate (vblpos-covered). Of the rows delivered late,
  * those whose target the reference entered before its next wait, or in an
  * earlier record than the anchor's, are counted (vblpos-missed).
+ * A read the game polled CdSync beside is not charged inside the call
+ * (read-polled). A read issued off the reference's VBLANK fails the schedule
+ * (read-slip-behind, read-slip-ahead), but not where the recording explains it
+ * (read-slip-explained) or at the boot (read-slip-boot).
+ * A game that waits for an SPU transfer in an empty loop gets as many "not
+ * done" answers as the reference gave (spu-transfer); a wait that outlasts the
+ * rows (spu-transfer-outlasts) and a row of more polls than a VBLANK has time
+ * for (spu-transfer-run) fail the schedule instead of holding the loop.
  * The schedule keeps its state in file statics, so each case runs in its
  * own process (argv[1]: past-end, inside, bounds, bounds-ok, sync-sample,
- * sync-sample-boot, vblpos-anchor, sync-spin, vblpos-covered or
- * vblpos-missed).
+ * sync-sample-boot, vblpos-anchor, sync-spin, vblpos-covered,
+ * vblpos-missed, cdsync-own, cdsync-own-other, read-polled,
+ * read-slip-explained, read-slip-behind, read-slip-ahead, read-slip-boot,
+ * spu-transfer,
+ * spu-transfer-outlasts or spu-transfer-run).
  */
 #include "openpete_psxtrace.h"
+#include "openpete_thread_roles.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -74,7 +86,7 @@ static int write_file(const char* path, const char* ext, const char* text) {
 
 /** @brief Remove the sidecars and the captured log of a case. */
 static void cleanup(const char* path) {
-    const char* exts[] = { ".loads", ".vsync", ".cdsync", ".padcmd", ".sio0", ".card", ".vblpos", ".spuq", ".log" };
+    const char* exts[] = { ".loads", ".vsync", ".cdsync", ".spuxfer", ".padcmd", ".sio0", ".card", ".vblpos", ".spuq", ".log" };
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
         char p[512];
         snprintf(p, sizeof(p), "%s%s", path, exts[i]);
@@ -365,6 +377,182 @@ static int run_cdsync_own(int other) {
     return g_fail;
 }
 
+/** @brief Run the read-polled case and return its exit status.
+ *
+ * Four reads of record 1, each from tick N00 to N50 inside one VBLANK span
+ * without a wait. The game polled during the first and the last; the polls
+ * before the second and after the third do not count. A read the game polled
+ * beside ends at its recorded completion, not inside the call.
+ * @return 0 when every check passed, else 1. */
+static int run_read_polled(void) {
+    const char* trace = "psxtrace_schedule_test.read-polled";
+    static const uint32_t stamps[2] = { 10, 30 };
+    static const int deferred[4] = { 1, 0, 0, 1 };
+    cleanup(trace);
+    check(write_file(trace, ".vsync", "psxtrace-vsync v3\n0 1 -1 29 29 2900 2905 6 1 8001E89C\n"), "write .vsync");
+    check(write_file(trace, ".loads", "psxtrace-loads v1\n0 1 12 1200 0 4 80010000 80 1 14 1250\n1 1 14 1400 0 4 80010000 80 1 16 1450\n"
+                                      "2 1 16 1600 0 4 80010000 80 1 18 1650\n3 1 18 1800 0 4 80010000 80 1 20 1850\n"), "write .loads");
+    check(write_file(trace, ".cdsync", "psxtrace-cdsync v2\n0 1 13 1 0 9 80001000 1220\n9 1 14 1 0 9 80001000 1390\n"
+                                       "18 1 18 1 0 9 80001000 1660\n27 1 19 1 0 9 80001000 1801\n"), "write .cdsync");
+    check(openpete_sched_open(trace) == 1, "schedule opens the sidecars");
+    openpete_sched_set_stamps(stamps, 2);
+    openpete_psxtrace_anchor_hits = 1;   /* record 1 */
+    for (int i = 0; i < 4; i++) {
+        uint32_t issue = 0, done = 0, rec = 0;
+        int sync = -1;
+        openpete_sched_advance_pos(12u + 2u * (uint32_t)i - openpete_sched_pos());   /* to the read's issue */
+        check(openpete_sched_read(4, 0x80010000u, &issue, &done, &rec, &sync) == 1, "the read takes its row");
+        if (sync != !deferred[i]) printf("read %d: sync %d\n", i, sync);
+        check(sync == !deferred[i], "a read is deferred when the game polled beside it");
+        check(!deferred[i] || (done == 14u + 2u * (uint32_t)i && rec == 1), "a deferred read ends at its recorded completion");
+    }
+    check(!openpete_sched_failed(NULL), "the schedule stays live");
+    cleanup(trace);
+    printf("read-polled: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
+/** @brief Run a read-slip case and return its exit status.
+ *
+ * The second of two reads is issued on VBLANK 13 at tick 1300. openpete is at
+ * 12, and the reference entered VBLANK 13's target at 1350, after the issue
+ * (explained), or at 1295, before it (behind); or openpete is at 17 (ahead); or
+ * it is behind in record 0, where its own count runs (boot).
+ * @param name read-slip-explained, read-slip-behind, read-slip-ahead or read-slip-boot.
+ * @return 0 when every check passed, else 1. */
+static int run_read_slip(const char* name) {
+    const char* trace = "psxtrace_schedule_test.read-slip";
+    static const uint32_t stamps[2] = { 10, 30 };
+    const int explained = strcmp(name, "read-slip-explained") == 0, ahead = strcmp(name, "read-slip-ahead") == 0;
+    const int rec = strcmp(name, "read-slip-boot") != 0, right = explained || !rec;
+    char loads[256], vblpos[256];
+    cleanup(trace);
+    snprintf(loads, sizeof(loads), "psxtrace-loads v1\n0 %d 12 1200 0 4 80010000 80 %d 12 1210\n1 %d 13 1300 0 4 80010000 80 %d 13 1310\n", rec, rec, rec, rec);
+    snprintf(vblpos, sizeof(vblpos), "psxtrace-vblpos 2\n0 %d 13 irq 0x80000000 - 0 0x80001000 %d 1 1290 - - %d\n", rec, rec, explained ? 1350 : 1295);
+    check(write_file(trace, ".vsync", "psxtrace-vsync v3\n0 1 -1 29 29 2900 2905 6 1 8001E89C\n"), "write .vsync");
+    check(write_file(trace, ".loads", loads), "write .loads");
+    check(write_file(trace, ".vblpos", vblpos), "write .vblpos");
+    check(write_file(trace, ".spuq", "psxtrace-spuq 1\n0 1 10 allkeys 80000000 80000000 1000 0 0\n"), "write .spuq");
+    static char clock_env[] = "OPENPETE_PSXTRACE_CLOCK_REPLAY=1";
+    putenv(clock_env);
+    check(openpete_sched_open(trace) == 1, "schedule opens the sidecars");
+    openpete_sched_set_stamps(stamps, 2);
+    openpete_psxtrace_anchor_hits = (uint32_t)rec;
+    uint32_t issue = 0, done = 0, done_rec = 0;
+    int sync = 0;
+    const char* reason = "";
+    check(openpete_sched_read(4, 0x80010000u, &issue, &done, &done_rec, &sync) == 1, "the first read is on its VBLANK");
+    if (ahead) openpete_sched_advance_pos(5);
+    check(openpete_sched_read(4, 0x80010000u, &issue, &done, &done_rec, &sync) == right, "the second read is taken only when its place is right");
+    check(openpete_sched_failed(&reason) == !right, "a slip fails the schedule");
+    if (right) openpete_sched_summary();
+    check(right || (strstr(reason, "read 1 of record 1") && strstr(reason, "VBLANK 13")), "the failure names the read and its VBLANK");
+    cleanup(trace);
+    printf("%s: %s\n", name, g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
+/** @brief Open a schedule whose only polls are the SPU transfer's, at record 1.
+ * @param trace Path of the trace; its sidecars are written.
+ * @param rows The `.spuxfer` rows.
+ * @return What openpete_sched_open() returned. */
+static int open_spu_transfer(const char* trace, const char* rows) {
+    static const uint32_t stamps[2] = { 10, 20 };
+    char text[512];
+    cleanup(trace);
+    snprintf(text, sizeof(text), "psxtrace-spuxfer 1\n%s", rows);
+    check(write_file(trace, ".vsync", "psxtrace-vsync v3\n0 1 -1 17 17 1600 1605 6 1 8001E89C\n"), "write .vsync");
+    check(write_file(trace, ".loads", "psxtrace-loads v1\n"), "write .loads");
+    check(write_file(trace, ".spuxfer", text), "write .spuxfer");
+    const int opened = openpete_sched_open(trace);
+    openpete_sched_set_stamps(stamps, 2);
+    openpete_psxtrace_anchor_hits = 1;
+    return opened;
+}
+
+/** @brief Poll as a game does in an empty loop until the answer is "done", or a bound is reached.
+ *
+ * openpete's own answer is given as "not done" throughout, so that only the
+ * reference's rows can end the wait.
+ * @param ra The loop's call site.
+ * @param last_vbl Receives the VBLANK of the last answered poll.
+ * @return The polls made, 100 when the loop did not end. */
+static int spu_transfer_wait(uint32_t ra, uint32_t* last_vbl) OP_REQUIRES(sim) {
+    int polls = 0;
+    int32_t done = 0;
+    while (!done && polls < 100) {
+        polls++;
+        if (!openpete_sched_spu_transfer(0, ra, 0, &done, last_vbl) && openpete_sched_failed(NULL)) break;
+    }
+    return polls;
+}
+
+/** @brief Run the spu-transfer case and return its exit status.
+ *
+ * An empty loop polls as often as the reference's and ends where that one
+ * did, two VBLANKs on. A second wait at another site takes its own rows. The
+ * poll the reference answered "done" is one openpete's own "not done"
+ * differs at; the summary's count is checked by the test's caller.
+ * @return 0 when every check passed, else 1. */
+static int run_spu_transfer(void) OP_REQUIRES(sim) {
+    const char* trace = "psxtrace_schedule_test.spu-transfer";
+    check(open_spu_transfer(trace, "0 1 11 0 0 3 80001000 100\n3 1 12 0 0 5 80001000 200\n8 1 13 0 0 2 80001000 300\n10 1 13 0 1 1 80001000 320\n"
+                                   "11 1 14 0 0 1 80002000 400\n12 1 14 0 1 1 80002000 410\n") == 1, "schedule opens the sidecars");
+    uint32_t vbl = 0;
+    int32_t ret = 0;
+    check(spu_transfer_wait(0x80001000u, &vbl) == 11 && vbl == 13, "the wait takes the reference's polls and ends on its VBLANK");
+    check(spu_transfer_wait(0x80002000u, &vbl) == 2 && vbl == 14, "a wait at another site takes its own rows");
+    check(openpete_sched_spu_transfer(0, 0x80003000u, 1, &ret, &vbl) == 0, "a site without rows keeps openpete's answer");
+    check(!openpete_sched_failed(NULL), "the schedule stays live");
+    openpete_sched_summary();
+    cleanup(trace);
+    printf("spu-transfer: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
+/** @brief Run the spu-transfer-outlasts case and return its exit status.
+ *
+ * The rows end while the answer is still "not done": the loop's next poll
+ * fails the schedule with the record and the site, and the loop ends.
+ * @return 0 when every check passed, else 1. */
+static int run_spu_transfer_outlasts(void) OP_REQUIRES(sim) {
+    const char* trace = "psxtrace_schedule_test.spu-transfer-outlasts";
+    check(open_spu_transfer(trace, "0 1 11 0 0 3 80001000 100\n") == 1, "schedule opens the sidecars");
+    uint32_t vbl = 0;
+    const char* reason = "";
+    check(spu_transfer_wait(0x80001000u, &vbl) == 4, "the fourth poll ends the wait");
+    check(openpete_sched_failed(&reason) && strstr(reason, "record 1") && strstr(reason, "0x80001000"), "the failure names the record and the site");
+    cleanup(trace);
+    printf("spu-transfer-outlasts: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
+/** @brief Run the spu-transfer-run case and return its exit status.
+ *
+ * A run of more polls than one VBLANK has time for fails the schedule at the
+ * load, so that no loop is held for it.
+ * @return 0 when every check passed, else 1. */
+static int run_spu_transfer_run(void) {
+    const char* trace = "psxtrace_schedule_test.spu-transfer-run";
+    (void)open_spu_transfer(trace, "0 1 11 0 0 65537 80001000 100\n");
+    const char* reason = "";
+    check(openpete_sched_failed(&reason) && strstr(reason, "65537"), "the run is refused");
+    cleanup(trace);
+    printf("spu-transfer-run: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
+/** @brief Run one of the SPU transfer cases as the sim thread, whose polls they make.
+ * @param name spu-transfer, spu-transfer-outlasts or spu-transfer-run.
+ * @return The case's exit status, 64 for another name. */
+static int run_spu_transfer_case(const char* name) {
+    OP_ROLE_BIND(sim);
+    if (strcmp(name, "spu-transfer") == 0) return run_spu_transfer();
+    if (strcmp(name, "spu-transfer-outlasts") == 0) return run_spu_transfer_outlasts();
+    if (strcmp(name, "spu-transfer-run") == 0) return run_spu_transfer_run();
+    return 64;
+}
+
 /** @brief Run the vblpos-covered case and return its exit status.
  *
  * Under the clock replay the read's in-work VBLANK 13 is due at the 40th
@@ -423,7 +611,8 @@ static int run_vblpos_missed(void) {
     uint32_t issue = 0, done = 0, done_rec = 0;
     int sync = 0;
     openpete_psxtrace_anchor_hits = 1;
-    check(openpete_sched_read(4, 0x80010000u, &issue, &done, &done_rec, &sync) == 1, "the read sets the position");
+    openpete_sched_advance_pos(1);   /* the wait at tick 1100, from VBLANK 11 to 12 */
+    check(openpete_sched_read(4, 0x80010000u, &issue, &done, &done_rec, &sync) == 1, "the read is issued on its VBLANK");
     check(openpete_sched_vblpos_late(16u) == 16, "the VBLANKs before the wait's return are delivered at it");
     openpete_psxtrace_anchor_hits = 2;
     check(openpete_sched_vblpos_late(0u) == 20, "the other two are delivered at the anchor");
@@ -432,7 +621,7 @@ static int run_vblpos_missed(void) {
     printf("vblpos-missed: %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail;
 }
-/** @brief Run the case argv[1] names (past-end, inside, bounds, bounds-ok, sync-sample, sync-sample-boot, vblpos-anchor, sync-spin, vblpos-covered or vblpos-missed).
+/** @brief Run the case argv[1] names (past-end, inside, bounds, bounds-ok, sync-sample, sync-sample-boot, vblpos-anchor, sync-spin, vblpos-covered, vblpos-missed, cdsync-own, cdsync-own-other, read-polled, spu-transfer, spu-transfer-outlasts or spu-transfer-run).
  *
  * @param argc Argument count.
  * @param argv Arguments.
@@ -449,6 +638,9 @@ int main(int argc, char** argv) {
     if (strcmp(argv[1], "sync-spin") == 0) return run_sync_spin();
     if (strcmp(argv[1], "cdsync-own") == 0) return run_cdsync_own(0);
     if (strcmp(argv[1], "cdsync-own-other") == 0) return run_cdsync_own(1);
+    if (strcmp(argv[1], "read-polled") == 0) return run_read_polled();
+    if (strncmp(argv[1], "read-slip-", 10) == 0) return run_read_slip(argv[1]);
+    if (strncmp(argv[1], "spu-transfer", 12) == 0) return run_spu_transfer_case(argv[1]);
     if (strcmp(argv[1], "vblpos-covered") == 0) return run_vblpos_covered();
     if (strcmp(argv[1], "vblpos-missed") == 0) return run_vblpos_missed();
     fprintf(stderr, "psxtrace_schedule_test: unknown case %s\n", argv[1]);

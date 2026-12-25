@@ -30,12 +30,13 @@ COLUMN = {"d": r"-?\d+", "x": r"0x[0-9A-Fa-f]+", "w": r"[a-z]+", "D": r"-?\d+|-"
 # A row of the kinds in RUNS stands for as many calls as the named column says;
 # the queries a recorder skips are in a .vsync trailer alone, among its calls
 # (`earlier`) or beside them (`ares`).
-RUNS = {"vsync": 8, "cdsync": 5, "sio0": 3}
+RUNS = {"vsync": 8, "cdsync": 5, "spuxfer": 5, "sio0": 3}
 FORMS = {
     "vsync": ("dddddddddx", 2, 6, False, "calls"),
     "loads": ("ddddddxxDDDDW", 3, 3, True, "reads issued"),
     "srand": ("dddx", 0, None, True, "calls"),
     "cdsync": ("ddddddxd", 0, 7, False, "calls"),
+    "spuxfer": ("ddddddxd", 0, 7, False, "calls"),
     "vblpos": ("dddwxXdXDDdXDD", 3, 10, True, "rows"),
     "spuq": ("dddwxxd*", 0, 6, True, "rows"),
     "spureg": ("ddddwxxXd", 0, 8, True, "rows"),

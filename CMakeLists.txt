@@ -3188,21 +3188,22 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
 
     # The same demo on the golden of the reference this checkout builds, as a
-    # clock row held to load windows, and its negative control: a golden with
-    # one flipped bit. The first run captures the golden (about 20 minutes).
+    # clock row, and its negative control: a golden with one flipped bit in each
+    # region a level load fills. The first run captures the golden (about 20
+    # minutes); the control is fifteen runs up to the first load.
     add_test(NAME psx_oracle_match_spyro-1_ares
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
                      --game spyro-1 --recipe games/spyro-1/reference-ares/oracle.conf)
-    add_test(NAME psx_oracle_load_windows
-             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_load_windows.py)
-    set_tests_properties(psx_oracle_match_spyro-1_ares psx_oracle_load_windows PROPERTIES
+    add_test(NAME psx_oracle_load_regions
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_load_regions.py)
+    set_tests_properties(psx_oracle_match_spyro-1_ares psx_oracle_load_regions PROPERTIES
         LABELS "slow;oracle"
         RESOURCE_LOCK openpete_game
         TIMEOUT 5400
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
-    set_tests_properties(psx_oracle_load_windows PROPERTIES DEPENDS psx_oracle_match_spyro-1_ares)
+    set_tests_properties(psx_oracle_load_regions PROPERTIES DEPENDS psx_oracle_match_spyro-1_ares)
 
     # Every callback run for an interrupt starts on the stack the game's library
     # sets up, read from its executable; no golden is needed.
@@ -3244,7 +3245,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     endforeach()
 
     # The same rows go red on a spoiled hash and on a changed byte of each piece
-    # of the memory they compare: short runs, about four minutes.
+    # of the memory they compare: short runs, about six minutes.
     add_test(NAME psx_oracle_level_memory
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_level_memory.py)
     set_tests_properties(psx_oracle_level_memory PROPERTIES
@@ -3254,7 +3255,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
-        DEPENDS "psx_oracle_match_spyro-2_ares;psx_oracle_match_spyro-3_ares")
+        DEPENDS "psx_oracle_match_spyro-1_ares;psx_oracle_match_spyro-2_ares;psx_oracle_match_spyro-3_ares")
 
     # The runahead rows, Spyro 2 and 3: the full golden under --runahead 3.
     # The reference's schedule refuses every in-memory state load, so no

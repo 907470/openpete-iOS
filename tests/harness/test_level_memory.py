@@ -72,12 +72,12 @@ def judged(game, case, code, printed, good):
 
 
 def main():
-    """Run every case of the games named on the command line, Spyro 2 and 3 without one."""
+    """Run every case of the games named on the command line, of all three without one."""
     hostenv.sandbox()
     binary = os.environ.get("OPENPETE_BIN", "build/linux-release/openpete")
     failed = 0
     red = re.compile(rf"FAIL verifier: .*: memory at frame={RECORD} ")
-    for game in sys.argv[1:] or ("spyro-2", "spyro-3"):
+    for game in sys.argv[1:] or ("spyro-1", "spyro-2", "spyro-3"):
         golden = ROOT / f"tests/golden/{game}/ares/{NAME}"
         for need in (golden, Path(f"{golden}.mem"), ROOT / binary):
             if not need.is_file():

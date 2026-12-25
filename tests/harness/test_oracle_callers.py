@@ -49,7 +49,7 @@ CALLERS = {
     "tests/harness/check_livepad.sh": ({0, 2}, "its own report; the gate's verdict file names what else is wrong"),
     "scripts/container.sh": ({0}, "fail on any other"),
     "tests/harness/test_golden_identity.py": (set(), "a test of the gate"),
-    "tests/harness/test_load_windows.py": (set(), "a test of the gate"),
+    "tests/harness/test_load_regions.py": (set(), "a test of the gate"),
     "tests/harness/test_level_memory.py": (set(), "a test of the gate"),
     "tests/harness/test_oracle_callers.py": (set(), "this test"),
 }

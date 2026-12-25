@@ -409,7 +409,7 @@ EXTRA=()
 # golden: a golden copied without one replays without that part of the
 # reference's schedule and diverges in a way that reads as an engine defect.
 declare -A _SC_OF=([--cd-read-pc]=loads [--vsync-pc]=vsync [--srand-pc]=srand [--watch-word]=watch
-    [--cd-irq]=cdirq [--pad-cmds]=padcmd [--cdsync-pc]=cdsync [--sio0-word]=sio0
+    [--cd-irq]=cdirq [--pad-cmds]=padcmd [--cdsync-pc]=cdsync [--spuxfer-pc]=spuxfer [--sio0-word]=sio0
     [--card-active]=card [--event-table]=evcb [--memory]=mem [--rcnt2-pc]=rcnt2 [--vblpos]=vblpos [--spuq]=spuq [--spureg]=spureg)
 _missing=()
 for _a in "${CAPTURE_ARGS[@]}"; do
@@ -422,7 +422,7 @@ if (( ${#_missing[@]} )); then
 fi
 # The reference's schedule: openpete consumes these beside the golden and
 # runs under the reference's VBL, read and seed timing (psxtrace_schedule.c).
-for _sc in vsync loads srand cdctl cdirq padcmd cdsync sio0 card watch; do
+for _sc in vsync loads srand cdctl cdirq padcmd cdsync spuxfer sio0 card watch; do
     [[ -f "$TRACE.$_sc" ]] && echo "[psx-oracle] schedule: $TRACE.$_sc"
 done
 # The GTE hash row: from the golden's <trace>.gte sidecar the

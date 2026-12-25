@@ -1793,6 +1793,23 @@ static void cd_charge_ack(CPUState* cpu, const char* what) OP_REQUIRES(sim) {
     if (s_cd_pending_done && cd_ref_seen(s_cd_pending_rec, s_cd_pending_done, 0u)) cd_pending_complete();
 }
 
+/** @brief Take the reference's answer to a command libcd sends, by its byte and the parameters that go with it.
+ *
+ * libcd sends three parameter bytes with CdlSetloc, two with CdlSetfilter,
+ * one with CdlSetmode and none with the other commands the games use; a
+ * position given with one of those goes out as a CdlSetloc of its own.
+ * @param com The command byte.
+ * @param param The caller's parameter, or NULL.
+ * @param out Receives the response, up to 16 bytes.
+ * @param n_out Receives its length.
+ * @return 1 when the reference sent an equal command in this record, else 0. */
+static int cd_ref_response(u_char com, const u_char* param, uint8_t* out, uint32_t* n_out) {
+    openpete_libcd_command_t c = {com, 0, {0, 0, 0, 0}};
+    if (param) c.nparam = com == CdlSetloc ? 3u : com == CdlSetfilter ? 2u : com == CdlSetmode ? 1u : 0u;
+    for (uint32_t i = 0; i < c.nparam; i++) c.param[i] = param[i];
+    return openpete_cdrom_mmio_libcd_response(&c, out, n_out);
+}
+
 /** @brief Deliver a data read's completion, the tail the game waits on.
  *
  * Fires the read callback: the guest handler registered through the thunk
@@ -1827,7 +1844,7 @@ static void cd_read_complete(CPUState* cpu) {
     cd_mirror_com(CdlPause);
     {
         uint8_t ref_resp[16]; uint32_t ref_n = 0;
-        if (openpete_cdrom_mmio_libcd_response(CdlPause, ref_resp, &ref_n) && ref_n >= 1u) {
+        if (cd_ref_response(CdlPause, nullptr, ref_resp, &ref_n) && ref_n >= 1u) {
             cd_mirror_status(ref_resp[0]);
             s_cd_pending_done = openpete_cdrom_mmio_libcd_last_done_vbl();
             s_cd_pending_rec  = openpete_cdrom_mmio_libcd_last_done_rec();
@@ -3576,7 +3593,7 @@ static int cd_command_host(u_char com, u_char* param) OP_REQUIRES(sim) {
          * reference (seek and error bits included), under the golden's
          * controller sidecar; the model's own otherwise. */
         uint8_t ref_resp[16]; uint32_t ref_n = 0;
-        if (openpete_cdrom_mmio_libcd_response(com, ref_resp, &ref_n) && ref_n >= 1u) {
+        if (cd_ref_response(com, param, ref_resp, &ref_n) && ref_n >= 1u) {
             ref_hit = 1;
             cd_mirror_status(ref_resp[0]);
             s_cd_pending_done = openpete_cdrom_mmio_libcd_last_done_vbl();
@@ -3772,7 +3789,7 @@ void psyq_CdControlF(CPUState* cpu) OP_REQUIRES(sim) {
         /* Under the golden's controller sidecar the drive's answer to this
          * query is the reference's, read back by the CdSync that follows. */
         uint32_t n = 0;
-        s_getlocp_ref_valid = openpete_cdrom_mmio_libcd_response(CdlGetlocP, s_getlocp_ref, &n) && n == 8u;
+        s_getlocp_ref_valid = cd_ref_response(CdlGetlocP, nullptr, s_getlocp_ref, &n) && n == 8u;
         cpu->v0 = 0u;  /* CdControlF returns int (0) for the GetlocP case */
         return;
     }
@@ -3827,6 +3844,35 @@ static uint8_t* cd_land_snapshot(uint32_t dst, int sectors) {
     return old;
 }
 
+/** @brief Send the two commands of libcd's CdRead, CdlSetmode and CdlReadN, and take the reference's answers to them.
+ *
+ * The command byte and the drive's first response are what the game reads
+ * while the read is in flight, its first data response from the VBLANK it
+ * arrived on the reference. The data-ready interrupts that follow, one per
+ * sector, are the VBLANKs the sectors land at. What the reference sent before
+ * this read, libcd's second try of an earlier read among it, answers nothing
+ * from here on.
+ * @param mode The mode byte libcd sends.
+ * @return The number of sectors with a recorded VBLANK, 0 without the
+ *         reference's rows. */
+static uint32_t cd_read_ref_responses(u_char mode) OP_REQUIRES(sim) {
+    uint8_t ref_resp[16]; uint32_t ref_n = 0;
+    uint32_t issue = 0;
+    if (openpete_sched_next_read_issue(&issue)) openpete_cdrom_mmio_libcd_pass_before(issue);
+    (void)cd_ref_response(CdlSetmode, &mode, ref_resp, &ref_n);
+    g_CD_com = CdlReadN;
+    cd_mirror_com(CdlReadN);
+    s_cd_data_vbl = 0;
+    if (!cd_ref_response(CdlReadN, nullptr, ref_resp, &ref_n) || ref_n < 1u) return 0;
+    cd_mirror_status(ref_resp[0]);
+    uint8_t irq, st; uint32_t rec, vbl;
+    if (openpete_cdrom_mmio_libcd_last_irq(1u, &rec, &vbl, &irq, &st)) { s_cd_data_rec = rec; s_cd_data_vbl = vbl; s_cd_data_status = st; }
+    uint32_t land_n = 0;
+    for (uint32_t i = 1; land_n < CD_LAND_MAX && openpete_cdrom_mmio_libcd_last_irq(i, &rec, &vbl, &irq, &st); i++)
+        if (irq == 1u) { s_cd_land_rec[land_n] = rec; s_cd_land_vbl[land_n] = vbl; land_n++; }
+    return land_n;
+}
+
 /** @brief Thunk for libcd CdRead: reads a0 2048-byte sectors into the guest buffer at a1 and schedules the completion.
  *
  * libcd's CdRead issues its commands through CdControlB (Spyro 3
@@ -3852,26 +3898,7 @@ void psyq_CdRead(CPUState* cpu) OP_REQUIRES(sim) {
     cd_set_mode((uint8_t)(mode | 0x20));
     /* The head comes to rest after the read's last sector. */
     cd_head_rest(s_cd_setloc_sector + sectors, cd_mode_rate((uint8_t)mode));
-    /* libcd's CdRead issues CdlSetmode and CdlReadN; the command byte and
-     * the drive's first response are what the game reads while the read
-     * is in flight, its first data response from the VBLANK it arrived
-     * on the reference. The data-ready interrupts that follow, one per
-     * sector, are the VBLANKs the sectors land at. */
-    uint32_t land_n = 0;
-    {
-        uint8_t ref_resp[16]; uint32_t ref_n = 0;
-        (void)openpete_cdrom_mmio_libcd_response(CdlSetmode, ref_resp, &ref_n);
-        g_CD_com = CdlReadN;
-        cd_mirror_com(CdlReadN);
-        s_cd_data_vbl = 0;
-        if (openpete_cdrom_mmio_libcd_response(CdlReadN, ref_resp, &ref_n) && ref_n >= 1u) {
-            cd_mirror_status(ref_resp[0]);
-            uint8_t irq, st; uint32_t rec, vbl;
-            if (openpete_cdrom_mmio_libcd_last_irq(1u, &rec, &vbl, &irq, &st)) { s_cd_data_rec = rec; s_cd_data_vbl = vbl; s_cd_data_status = st; }
-            for (uint32_t i = 1; land_n < CD_LAND_MAX && openpete_cdrom_mmio_libcd_last_irq(i, &rec, &vbl, &irq, &st); i++)
-                if (irq == 1u) { s_cd_land_rec[land_n] = rec; s_cd_land_vbl[land_n] = vbl; land_n++; }
-        }
-    }
+    const uint32_t land_n = cd_read_ref_responses((u_char)(mode | 0x20));
     uint8_t* land_old = (land_n == (uint32_t)sectors) ? cd_land_snapshot(cpu->a1, sectors) : NULL;
     cpu->v0 = (uint32_t)CdRead(sectors, buf, mode);
     /* PsyCross's CdRead only enqueues; CdReadSync drains the queue into
@@ -4204,6 +4231,16 @@ static void cd_sync_blocking(CPUState* cpu) OP_REQUIRES(sim) {
                "answered CdlComplete without passing them", cpu->ra, s_cd_pause_owed);
 }
 
+/** @brief Bring openpete to a poll the reference's rows answered: a read's completion that came before it, the VBLs up to it, the SPU clock.
+ * @param cpu Guest CPU state.
+ * @param vbl The VBLANK the reference's poll returned at.
+ * @param what Label for the charge. */
+static void sched_poll_pass(CPUState* cpu, uint32_t vbl, const char* what) OP_REQUIRES(sim) {
+    cd_defer_before_call(cpu);
+    if (vbl > openpete_sched_pos()) sched_charge_to(cpu, vbl, what);
+    spu_clock_charge(openpete_sched_last_tick());
+}
+
 /** @brief CdSync thunk: pumps the music override, then returns PsyCross's CD command status, with an optional per-VBL spin limit.
  *
  * A call past OPENPETE_PSYQ_CDSYNC_LIMIT calls at one `openpete_frame` runs the registered
@@ -4242,9 +4279,7 @@ void psyq_CdSync(CPUState* cpu) OP_REQUIRES(sim) {
      * own answer goes to the schedule, which counts where it differs. */
     int32_t ref_rc; uint32_t ref_vbl;
     if (mode != 0 && openpete_sched_active() && openpete_sched_cdsync(mode, cpu->ra, rc, &ref_rc, &ref_vbl)) {
-        cd_defer_before_call(cpu);
-        if (ref_vbl > openpete_sched_pos()) sched_charge_to(cpu, ref_vbl, "CdSync poll");
-        spu_clock_charge(openpete_sched_last_tick());
+        sched_poll_pass(cpu, ref_vbl, "CdSync poll");
         rc = (int)ref_rc;
         /* The reference's poll saw the completion: the drive's second
          * response had arrived (a poll answered complete before that
@@ -4867,11 +4902,26 @@ void psyq_SpuSetTransferStartAddr(CPUState* cpu) {
     cpu->v0 = SpuSetTransferStartAddr((unsigned int)cpu->a0);
 }
 
-/** @brief Thunk for libspu SpuIsTransferCompleted: PsyCross's SpuIsTransferCompleted(a0) result in v0.
+/** @brief Thunk for libspu SpuIsTransferCompleted: whether the last SpuWrite or SpuRead has moved its bytes, in v0.
  *
+ * openpete's transfers take no time, so its own answer is always "done".
+ * How long the console takes for them is not known: for the 520,176 bytes of
+ * a level's sounds the oracle's reference takes 15 VBLANKs, another
+ * emulator's capture had 8, and the rate psx-spx gives for this DMA channel,
+ * about 4 cycles a word and doubted there, makes about 1. With the golden's
+ * SPU transfer sidecar the poll answers as the reference's did, the VBLs to
+ * that poll's VBLANK passing first; a game that waits in an empty loop polls
+ * as often as it did on the reference.
  * @param cpu Guest CPU state; a0 is the wait flag. */
-void psyq_SpuIsTransferCompleted(CPUState* cpu) {
-    cpu->v0 = (uint32_t)SpuIsTransferCompleted((int)cpu->a0);
+void psyq_SpuIsTransferCompleted(CPUState* cpu) OP_REQUIRES(sim) {
+    const int mode = (int)cpu->a0;
+    int32_t done = SpuIsTransferCompleted(mode);
+    uint32_t ref_vbl = 0;
+    if (openpete_sched_active() && openpete_sched_spu_transfer(mode, cpu->ra, done, &done, &ref_vbl)) {
+        sched_poll_pass(cpu, ref_vbl, "SPU transfer poll");
+        cd_defer_after_call(cpu);
+    }
+    cpu->v0 = (uint32_t)done;
 }
 
 /* --- libmcrd ------------------------------------------------------------- */

@@ -68,7 +68,7 @@ psxtrace: zero-change regions unjustified: none
 psxtrace: schedule: consumed 9/9 waited VSync rows, 3/3 reads (3 sync, 0 async), 1/1 seeds
 psxtrace: schedule: CdSync polls answered otherwise by openpete: 3 of 8, digest 0x00000000000000ab
 psxtrace: schedule: root counter 2: 5/5 game reads answered from the reference, 0 read(s) with no row in their record, 0 row(s) passed unread
-cdrom: controller: 2 commands from the game's own code (2 replayed from the reference, 0 answered from the table); reads: 7 replayed, 0 answered by the model, 0 of the reference's unmade; library queries: 9 answered from the reference's responses, 0 of the reference's unmade
+cdrom: controller: 2 commands from the game's own code (2 replayed from the reference, 0 answered from the table); reads: 7 replayed, 0 answered by the model, 0 of the reference's unmade; library queries: 9 answered from the reference's responses, 0 of the reference's unmade, 0 left at the end
 psxtrace: gte: records={i} mismatches=0 ops_hashed=900 ref_ops=900 skipped=0 mism_ops=0 mism_hash=0 mism_written=0 first_mismatch=-
 psxtrace: ratchet: key=strict armed=1 gte rows=0 vbl rows=0 bursts=0; new=0 stale=0
 psxtrace: verifier end: clean (hard_failed=0, CD-load transients absorbed=0, gameplay bursts=0, heal_window=600 ticks, neutral bursts=0)

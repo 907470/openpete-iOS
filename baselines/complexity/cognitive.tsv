@@ -66,8 +66,8 @@ core/ui/openpete_menu.c	openpete_menu_mouse_poll	52	0
 core/ui/openpete_osd.c	openpete_osd_present_update	47	0	
 games/common/freecam_game.c	freecam_drive	37	0	
 games/common/psyq/psyq_thunks.cpp	format_from_mips	79	0	
-games/common/psyq/psyq_thunks.cpp	psyq_CdRead	36	0	
-games/common/psyq/psyq_thunks.cpp	psyq_CdSync	34	0	
+games/common/psyq/psyq_thunks.cpp	psyq_CdRead	26	0	
+games/common/psyq/psyq_thunks.cpp	psyq_CdSync	32	0	
 games/common/psyq/psyq_thunks.cpp	psyq_VSync	29	0	
 games/common/renderer/cyclorama.c	compare_and_report	45	0	
 games/common/renderer/cyclorama.c	cyclorama_reextract	56	0	

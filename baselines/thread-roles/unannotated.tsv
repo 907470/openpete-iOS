@@ -210,12 +210,6 @@ core/diag/psxtrace_schedule.c	-	s_core_loaded	static	-
 core/diag/psxtrace_schedule.c	-	s_counter_k	static	-	
 core/diag/psxtrace_schedule.c	-	s_counter_k_set	static	-	
 core/diag/psxtrace_schedule.c	-	s_cs	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_answered	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_charged	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_left	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_n	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_next	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_unmade	static	-	
 core/diag/psxtrace_schedule.c	-	s_dropped	static	-	
 core/diag/psxtrace_schedule.c	-	s_fail_reason	static	-	
 core/diag/psxtrace_schedule.c	-	s_failed	static	-	

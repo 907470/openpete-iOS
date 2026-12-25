@@ -54,20 +54,39 @@ int  openpete_cdrom_mmio_open(const char* trace_path);
  * @param pc Instruction address. */
 void openpete_cdrom_mmio_set_raw_pc_min(uint32_t pc);
 
-/** @brief Copy the reference's response to libcd's next command of one byte in the current record.
+/** @brief A command as libcd sends it to the drive: its byte and the parameter bytes before it. */
+typedef struct {
+    uint8_t cmd, nparam, param[4];
+} openpete_libcd_command_t;
+
+/** @brief Pass over the library's commands of the current record that the reference sent before a VBLANK.
  *
- * For a thunk that answers a query the drive answered on the reference.
+ * Called at a CdRead with the VBLANK the reference issued that read at. A
+ * CdlPause sent while the drive still seeks to a read's first sector is refused
+ * (INT5, 0x80); libcd's read callback takes the refusal for the read's own and
+ * sends CdlPause, CdlSetloc, CdlSetmode and CdlReadN again. openpete's drive
+ * refuses nothing, so those rows answer no command of its own, and none of them
+ * may answer the next read.
+ * @param vbl The VBLANK; a command sent at it or later stays. */
+void openpete_cdrom_mmio_libcd_pass_before(uint32_t vbl);
+
+/** @brief Copy the reference's response to libcd's next equal command in the current record.
+ *
+ * For a thunk that answers a query the drive answered on the reference. A row
+ * answers a command of the same byte and the same parameters only.
  * Library rows (issued below the raw-site minimum) of earlier records are
  * commands openpete never issued and are skipped. The first interrupt's
  * response is copied; the row's last interrupt sets what the
  * libcd_last_done and libcd_last_irq queries return; the row is then
- * consumed.
- * @param cmd Command byte.
+ * consumed. A row the drive never answered, since the next command came first,
+ * is passed over and gives no response, so that the next equal command meets its
+ * own row.
+ * @param c The command.
  * @param out Receives the response, up to 16 bytes.
  * @param n_out Receives the response length.
  * @return 1 when a row with at least one interrupt was consumed; 0 when
  *         none matches or replay is not active. */
-int  openpete_cdrom_mmio_libcd_response(uint8_t cmd, uint8_t* out, uint32_t* n_out);
+int  openpete_cdrom_mmio_libcd_response(const openpete_libcd_command_t* c, uint8_t* out, uint32_t* n_out);
 /** @brief Return the VBL of the last interrupt of the command the last openpete_cdrom_mmio_libcd_response() hit consumed, its completion on the reference.
  *
  * @return The VBL, 0 before any hit. */

@@ -22,6 +22,7 @@
 #include "openpete_psx.h"
 #include "openpete_log.h"
 #include "openpete_rows.h"
+#include "openpete_thread_roles.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +35,10 @@
  * a callback registration (mode -2) with its VBLANK count. ra is the
  * caller's return address (0 in a sidecar without the column). */
 typedef struct { uint32_t rec; int32_t mode; uint32_t entry_vbl, ret_vbl; int32_t counter; uint32_t n, ra; uint64_t entry_tick, ret_tick; } sched_vsync_t;
-typedef struct { uint32_t idx, issue_rec, issue_vbl, sectors, dst, mode, done_rec, done_vbl; int done; uint64_t done_tick; } sched_read_t;
+/* Where openpete issues a read: on the reference's VBLANK, or off it in the boot,
+ * for VBLANKs the recording delivers after the issue, or for no given reason. */
+typedef enum { READ_IN_PLACE, READ_OFF_BOOT, READ_OFF_EXPLAINED, READ_OFF } read_place_t;
+typedef struct { uint32_t idx, issue_rec, issue_vbl, sectors, dst, mode, done_rec, done_vbl; int done; uint64_t issue_tick, done_tick; read_place_t place; } sched_read_t;
 
 static sched_vsync_t* s_vs = NULL;   static uint32_t s_vs_n = 0, s_vs_next = 0, s_vs_left = 0;
 static uint32_t s_vs_waits = 0;       /* waited rows the sidecar holds */
@@ -217,7 +221,7 @@ static int load_reads(const char* trace) {
         if (!grown) { sidecar_oom(buf, s_rd, ".loads", s_rd_n); s_rd = NULL; s_rd_n = 0; return 0; }
         s_rd = grown;
         sched_read_t* r = &s_rd[s_rd_n++];
-        r->idx = idx; r->issue_rec = irec; r->issue_vbl = ivbl; r->sectors = sectors; r->dst = dst; r->mode = mode;
+        r->idx = idx; r->issue_rec = irec; r->issue_vbl = ivbl; r->issue_tick = itick; r->sectors = sectors; r->dst = dst; r->mode = mode;
         r->done = (d_rec[0] != '-');
         r->done_rec = r->done ? (uint32_t)strtoul(d_rec, NULL, 10) : 0u;
         r->done_vbl = r->done ? (uint32_t)strtoul(d_vbl, NULL, 10) : 0u;
@@ -498,15 +502,26 @@ static int load_sio0(const char* trace) {
     return s_sio0.n != 0;
 }
 
-/* The reference's CdSync polls: one row per run of calls with the same
- * record, VBLANK, mode, value and call site. A poll of openpete's takes
- * the value of the next row of its record with its mode and site, and a
- * row whose VBLANK is ahead of the position charges the VBLs up to it (a
- * game spinning on the drive spent them in the spin). Rows of earlier
- * records are polls openpete's tick did not make. own_differs counts the
- * polls openpete would have answered with another value, own_hash folds each
- * one's place in the run and that value (FNV-1a over 32-bit words). */
-typedef struct { uint32_t rec, vbl, ra, n; int32_t mode, ret; uint64_t tick, own_hash; uint32_t own_differs; } sched_cdsync_t;
+/* The reference's polls of one library function: one row per run of calls
+ * with the same record, VBLANK, mode, value and call site. A poll of
+ * openpete's takes the value of the next row of its record with its mode and
+ * site, and a row whose VBLANK is ahead of the position charges the VBLs up
+ * to it (a game spinning on the drive or the SPU spent them in the spin).
+ * Rows of earlier records are polls openpete's tick did not make. own_differs
+ * counts the polls openpete would have answered with another value, own_hash
+ * folds each one's place in the run and that value (FNV-1a over 32-bit
+ * words). */
+typedef struct { uint32_t rec, vbl, ra, n; int32_t mode, ret; uint64_t tick, own_hash; uint32_t own_differs; } sched_poll_t;
+typedef struct {
+    const char *ext, *magic, *what;   /* the sidecar's suffix and first word; the polls' name in the log */
+    sched_poll_t* row;
+    uint32_t n, next, left;           /* rows, the next one, the calls it still answers */
+    uint32_t answered, unmade, charged;
+    uint32_t wait_rec, wait_ra;       /* the last answer's record and, while it was "not done", its call site, else 0 */
+} sched_polls_t;
+/* A run of more polls on one VBLANK than the CPU has time for (566107 cycles,
+ * and a call with its test takes more than nine) is no recording. */
+#define SCHED_POLL_RUN_MAX 65536u
 /* The reference's clock (CPU cycles) at the row the last waited VSync or
  * CdSync poll was answered from; 0 when the answer came from no row. An
  * event the reference recorded with a clock value (a read's completion
@@ -517,69 +532,95 @@ uint64_t openpete_sched_read_done_tick(void) { return s_read_done_tick; }
 
 #define SCHED_FNV_BASIS 0xCBF29CE484222325ull
 #define SCHED_FNV_PRIME 0x100000001B3ull
-static sched_cdsync_t* s_cs = NULL; static uint32_t s_cs_n = 0, s_cs_next = 0, s_cs_left = 0;
-static uint32_t s_cs_answered = 0, s_cs_unmade = 0, s_cs_charged = 0;
+static sched_polls_t s_cs = {".cdsync", "psxtrace-cdsync", "CdSync", NULL, 0, 0, 0, 0, 0, 0, 0, 0};
+static sched_polls_t s_xfer OP_GUARDED_BY(sim) = {".spuxfer", "psxtrace-spuxfer", "SPU transfer", NULL, 0, 0, 0, 0, 0, 0, 0, 0};
 
-/** @brief Load the `.cdsync` sidecar into s_cs, one row per run of equal CdSync polls.
+/** @brief Load a polls' sidecar, one row per run of equal polls.
  *
- * Rows that do not parse as eight fields are skipped.
- * @param trace Path of the golden trace.
- * @return 1 when at least one row loaded, else 0. */
-static int load_cdsync(const char* trace) {
-    char* buf = read_sidecar(trace, ".cdsync", "psxtrace-cdsync");
-    if (!buf) return 0;
+ * Rows that do not parse as eight fields are skipped. A run longer than
+ * SCHED_POLL_RUN_MAX fails the schedule.
+ * @param p The polls, whose rows are filled.
+ * @param trace Path of the golden trace. */
+static void polls_load(sched_polls_t* p, const char* trace) {
+    char* buf = read_sidecar(trace, p->ext, p->magic);
+    if (!buf) return;
     uint32_t cap = 0;
-    s_cs = openpete_rows_reserve(NULL, &cap, 1u, sizeof(*s_cs), 1024u);
-    if (!s_cs) return sidecar_oom(buf, NULL, ".cdsync", 0);
+    p->row = openpete_rows_reserve(NULL, &cap, 1u, sizeof(*p->row), 1024u);
+    if (!p->row) { sidecar_oom(buf, NULL, p->ext, 0); return; }
     for (char* line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
         if (line[0] == '#' || line[0] == 'p') continue;
         unsigned idx, rec, vbl, n, ra; int mode, ret; unsigned long long tick;
         if (sscanf(line, "%u %u %u %d %d %u %x %llu", &idx, &rec, &vbl, &mode, &ret, &n, &ra, &tick) != 8) continue;
-        sched_cdsync_t* grown = openpete_rows_reserve(s_cs, &cap, s_cs_n + 1ull, sizeof(*s_cs), 1024u);
-        if (!grown) { sidecar_oom(buf, s_cs, ".cdsync", s_cs_n); s_cs = NULL; s_cs_n = 0; return 0; }
-        s_cs = grown;
-        s_cs[s_cs_n].rec = rec; s_cs[s_cs_n].vbl = vbl; s_cs[s_cs_n].ra = ra; s_cs[s_cs_n].n = n;
-        s_cs[s_cs_n].mode = mode; s_cs[s_cs_n].ret = ret; s_cs[s_cs_n].tick = tick;
-        s_cs[s_cs_n].own_differs = 0; s_cs[s_cs_n].own_hash = SCHED_FNV_BASIS; s_cs_n++;
+        if (n > SCHED_POLL_RUN_MAX) openpete_sched_fail("%s: a run of %u polls on VBLANK %u", p->ext, n, vbl);
+        sched_poll_t* grown = openpete_rows_reserve(p->row, &cap, p->n + 1ull, sizeof(*p->row), 1024u);
+        if (!grown) { sidecar_oom(buf, p->row, p->ext, p->n); p->row = NULL; p->n = 0; return; }
+        p->row = grown;
+        p->row[p->n++] = (sched_poll_t){ .rec = rec, .vbl = vbl, .ra = ra, .n = n, .mode = mode, .ret = ret, .tick = tick, .own_hash = SCHED_FNV_BASIS };
     }
     free(buf);
-    return s_cs_n != 0;
+    if (p->n) OPL_INFO_F("psxtrace", "schedule: %u %s poll rows", p->n, p->what);
+}
+
+/** @brief Answer a poll from the next row of the record with its mode and call site.
+ * @param p The polls.
+ * @param mode The function's first argument.
+ * @param ra Call site of the poll.
+ * @param own What openpete answers without the row.
+ * @param ret_out Receives the reference's return value.
+ * @param target_out Receives the VBLANK the reference's poll returned at.
+ * @return 1 with both outputs set, 0 when no row answers. */
+static int polls_answer(sched_polls_t* p, int mode, uint32_t ra, int32_t own, int32_t* ret_out, uint32_t* target_out) {
+    s_last_tick = 0;
+    if (!s_active || !p->row || s_failed) return 0;
+    const uint32_t cur_rec = sched_cur_rec();
+    while (p->next < p->n && p->row[p->next].rec < cur_rec) { p->unmade += p->left ? p->left : p->row[p->next].n; p->next++; p->left = 0; }
+    uint32_t k = p->next;
+    while (k < p->n && p->row[k].rec == cur_rec && (p->row[k].mode != mode || p->row[k].ra != ra)) k++;
+    if (k >= p->n || p->row[k].rec != cur_rec) return 0;
+    if (k != p->next) { p->unmade += p->left ? p->left : 0; p->next = k; p->left = 0; }
+    sched_poll_t* r = &p->row[k];
+    if (!p->left) p->left = r->n;
+    *ret_out = r->ret;
+    *target_out = r->vbl;
+    s_last_tick = r->tick;
+    if (r->vbl > s_pos) {
+        p->charged += r->vbl - s_pos;
+        if (cur_rec == s_lq_rec) s_lq_after++;
+    }
+    p->answered++;
+    if (own != r->ret) {
+        r->own_differs++;
+        r->own_hash = ((r->own_hash ^ (r->n - p->left)) * SCHED_FNV_PRIME ^ (uint32_t)own) * SCHED_FNV_PRIME;
+    }
+    if (--p->left == 0) p->next = k + 1;
+    return 1;
 }
 
 int openpete_sched_cdsync(int mode, uint32_t ra, int32_t own, int32_t* ret_out, uint32_t* target_out) {
-    s_last_tick = 0;
-    if (!s_active || !s_cs || s_failed) return 0;
-    const uint32_t cur_rec = sched_cur_rec();
-    while (s_cs_next < s_cs_n && s_cs[s_cs_next].rec < cur_rec) { s_cs_unmade += s_cs_left ? s_cs_left : s_cs[s_cs_next].n; s_cs_next++; s_cs_left = 0; }
-    uint32_t k = s_cs_next;
-    while (k < s_cs_n && s_cs[k].rec == cur_rec && (s_cs[k].mode != mode || s_cs[k].ra != ra)) k++;
-    if (k >= s_cs_n || s_cs[k].rec != cur_rec) return 0;
-    if (k != s_cs_next) { s_cs_unmade += s_cs_left ? s_cs_left : 0; s_cs_next = k; s_cs_left = 0; }
-    if (!s_cs_left) s_cs_left = s_cs[k].n;
-    *ret_out = s_cs[k].ret;
-    *target_out = s_cs[k].vbl;
-    s_last_tick = s_cs[k].tick;
-    if (s_cs[k].vbl > s_pos) {
-        s_cs_charged += s_cs[k].vbl - s_pos;
-        if (cur_rec == s_lq_rec) s_lq_after++;
+    return polls_answer(&s_cs, mode, ra, own, ret_out, target_out);
+}
+
+int openpete_sched_spu_transfer(int mode, uint32_t ra, int32_t own, int32_t* ret_out, uint32_t* target_out) OP_REQUIRES(sim) {
+    if (polls_answer(&s_xfer, mode, ra, own, ret_out, target_out)) {
+        s_xfer.wait_rec = sched_cur_rec();
+        s_xfer.wait_ra = *ret_out ? 0u : ra;
+        return 1;
     }
-    s_cs_answered++;
-    if (own != s_cs[k].ret) {
-        s_cs[k].own_differs++;
-        s_cs[k].own_hash = ((s_cs[k].own_hash ^ (s_cs[k].n - s_cs_left)) * SCHED_FNV_PRIME ^ (uint32_t)own) * SCHED_FNV_PRIME;
-    }
-    if (--s_cs_left == 0) s_cs_next = k + 1;
-    return 1;
+    /* A game that polls again where the last answer was "not done", and finds
+     * no row, waits longer than the reference did. */
+    if (s_xfer.row && s_xfer.wait_ra == ra && s_xfer.wait_rec == sched_cur_rec())
+        openpete_sched_fail("record %u: the wait for the SPU transfer at 0x%08X outlasts the reference's", s_xfer.wait_rec, ra);
+    return 0;
 }
 
 /* Scans from the row cursor without moving it. */
 int openpete_sched_cdsync_peek(uint32_t* ra_out, uint64_t* tick_out) {
-    if (!s_active || !s_cs || s_failed) return 0;
+    if (!s_active || !s_cs.row || s_failed) return 0;
     const uint32_t cur_rec = sched_cur_rec();
-    uint32_t k = s_cs_next;
-    while (k < s_cs_n && s_cs[k].rec < cur_rec) k++;
-    if (k >= s_cs_n || s_cs[k].rec != cur_rec) return 0;
-    *ra_out = s_cs[k].ra; *tick_out = s_cs[k].tick;
+    uint32_t k = s_cs.next;
+    while (k < s_cs.n && s_cs.row[k].rec < cur_rec) k++;
+    if (k >= s_cs.n || s_cs.row[k].rec != cur_rec) return 0;
+    *ra_out = s_cs.row[k].ra; *tick_out = s_cs.row[k].tick;
     return 1;
 }
 
@@ -681,7 +722,8 @@ int openpete_sched_open(const char* trace_path) {
     int wt = load_watch(trace_path);
     int pc = load_padcmd(trace_path);
     int so = load_sio0(trace_path);
-    int cs = load_cdsync(trace_path);
+    polls_load(&s_cs, trace_path);
+    polls_load(&s_xfer, trace_path);
     int cd = load_card(trace_path);
     s_core_loaded = (vs ? 1u : 0u) | (rd ? 2u : 0u) | (sd ? 4u : 0u);
     if (!vs && !rd && !sd) return 0;
@@ -690,7 +732,6 @@ int openpete_sched_open(const char* trace_path) {
     if (wt) OPL_INFO_F("psxtrace", "schedule: %u load windows from the watched word", s_win_n);
     if (pc) OPL_INFO_F("psxtrace", "schedule: controller commands known from vblank %u to %u", s_padcmd.first, s_padcmd.n - 1u);
     if (so) OPL_INFO_F("psxtrace", "schedule: controller handler vblanks known from %u to %u", s_sio0.first, s_sio0.n - 1u);
-    if (cs) OPL_INFO_F("psxtrace", "schedule: %u CdSync poll rows", s_cs_n);
     if (cd) OPL_INFO_F("psxtrace", "schedule: %u card transfer starts, %u with their steps", s_card_n, s_card_timed);
     if (r2) {
         openpete_psx_set_root_counter2_reader(openpete_sched_rcnt2_read);
@@ -875,6 +916,12 @@ int openpete_sched_read_issued_at(uint32_t rec) {
     for (uint32_t i = 0; i < s_rd_n; i++)
         if (s_rd[i].issue_rec == rec) return 1;
     return 0;
+}
+
+int openpete_sched_next_read_issue(uint32_t* vbl_out) {
+    if (!s_active || !s_rd || s_failed || s_rd_next >= s_rd_n) return 0;
+    *vbl_out = s_rd[s_rd_next].issue_vbl;
+    return 1;
 }
 
 /* A callback registration: the next registration row of this record (or
@@ -1106,6 +1153,21 @@ static int sched_read_waited_inside(const sched_read_t* r) {
     return 0;
 }
 
+/** @brief Report whether the reference's game polled CdSync while read r was in flight.
+ *
+ * Then the game's own code ran beside the read (a loader that returns to its
+ * caller each time round), and what it did with the polls' answers belongs
+ * before the completion.
+ * @param r The read's row, which has a completion.
+ * @return 1 when a poll's row lies between the read's issue and its completion by their clock values. */
+static int sched_read_polled_inside(const sched_read_t* r) {
+    for (uint32_t i = s_cs.next; s_cs.row && r->done_tick && i < s_cs.n; i++) {
+        if (s_cs.row[i].tick >= r->done_tick) return 0;
+        if (s_cs.row[i].tick > r->issue_tick) return 1;
+    }
+    return 0;
+}
+
 /** @brief Return the VBLANK a synchronous read with a completion is charged to.
  *
  * The VBLs past the completion are the tick's own work after the read (a
@@ -1125,13 +1187,44 @@ static uint32_t sched_read_sync_done(const sched_read_t* r, uint32_t bound) {
     return vblpos_spin_end(r->issue_vbl, r->done_vbl, bound);
 }
 
+static int vblpos_all_follow(uint32_t from, uint32_t to, uint64_t tick);
+
+/** @brief Judge the VBLANK openpete issues read r at against the reference's.
+ *
+ * openpete may be behind by VBLANKs the reference took before the issue inside
+ * library code, whose first game function runs after it: they are delivered
+ * there. A position ahead, or behind by any other VBLANK, is a slip that a later
+ * wait of the record can hide. The boot runs on openpete's own count. A recording
+ * without read ends is not judged: its reads are charged to the next event for
+ * want of them.
+ * @param r The read's row.
+ * @return The judgement. */
+static read_place_t sched_read_place(const sched_read_t* r) {
+    if (!r->done || r->issue_vbl == s_pos) return READ_IN_PLACE;
+    if (r->issue_rec == 0) return READ_OFF_BOOT;
+    return r->issue_vbl > s_pos && vblpos_all_follow(s_pos, r->issue_vbl, r->issue_tick) ? READ_OFF_EXPLAINED : READ_OFF;
+}
+
+/** @brief Log how many reads openpete issued off the reference's VBLANK where that is right; a recording without read ends logs nothing. */
+static void reads_place_summary(void) {
+    uint32_t judged = 0, boot = 0, explained = 0;
+    for (uint32_t i = 0; i < s_rd_next && i < s_rd_n; i++) {
+        judged += s_rd[i].done != 0;
+        boot += s_rd[i].place == READ_OFF_BOOT;
+        explained += s_rd[i].place == READ_OFF_EXPLAINED;
+    }
+    if (judged)
+        OPL_INFO_F("psxtrace", "schedule: reads issued off the reference's VBLANK: %u of %u in the boot, %u behind by VBLANKs delivered after the issue",
+                   boot, judged, explained);
+}
+
 int openpete_sched_read(int sectors, uint32_t dst, uint32_t* issue_vbl_out, uint32_t* done_vbl_out, uint32_t* done_rec_out, int* sync_out) {
     if (!s_active || !s_rd || s_failed) return 0;
     if (s_rd_next >= s_rd_n) {
         sched_read_beyond(sectors, dst);
         return 0;
     }
-    const sched_read_t* r = &s_rd[s_rd_next++];
+    sched_read_t* r = &s_rd[s_rd_next++];
     s_read_done_tick = r->done ? r->done_tick : 0u;
     if (s_log) {
         extern uint32_t openpete_psxtrace_anchor_hits;
@@ -1144,6 +1237,11 @@ int openpete_sched_read(int sectors, uint32_t dst, uint32_t* issue_vbl_out, uint
         return 0;
     }
     pos_init_from(r->issue_vbl);
+    r->place = sched_read_place(r);
+    if (r->place == READ_OFF) {
+        openpete_sched_fail("read %u of record %u: issued at reference VBLANK %u, openpete at %u", r->idx, r->issue_rec, r->issue_vbl, s_pos);
+        return 0;
+    }
     *issue_vbl_out = r->issue_vbl;
     /* A read the game spun on ends by the reference's next event, and the
      * VBLs between a completion and it are the tick's own work after the
@@ -1151,7 +1249,7 @@ int openpete_sched_read(int sectors, uint32_t dst, uint32_t* issue_vbl_out, uint
      * again. */
     const uint32_t bound = sched_next_event(r->issue_vbl);
     if (r->done) {
-        *sync_out = !sched_read_waited_inside(r);
+        *sync_out = !sched_read_waited_inside(r) && !sched_read_polled_inside(r);
         *done_vbl_out = *sync_out ? sched_read_sync_done(r, bound) : r->done_vbl;
         *done_rec_out = r->done_rec;
     } else {
@@ -1206,6 +1304,20 @@ static int      s_clock = 0;           /* the knob was set and both sidecars loa
 static int      s_clock_reseed = 1;    /* the SPU clock seeds from the next charged clock */
 static uint64_t s_clock_seed_tick = 0;
 static sched_vblpos_t* s_vp = NULL;  static uint32_t s_vp_n = 0, s_vp_next = 0;
+
+/** @brief Whether every VBLANK after `from` up to `to` has a `.vblpos` row whose target the reference entered after a clock value.
+ * @param from The VBLANK before the first.
+ * @param to The last VBLANK.
+ * @param tick The clock value.
+ * @return 1 when each has one; 0 for a missing row or one without its target's clock. */
+static int vblpos_all_follow(uint32_t from, uint32_t to, uint64_t tick) {
+    for (uint32_t vbl = from + 1u; vbl <= to; vbl++) {
+        uint32_t i = 0;
+        while (i < s_vp_n && !(s_vp[i].vbl == vbl && s_vp[i].t_tick > tick)) i++;
+        if (i == s_vp_n) return 0;
+    }
+    return 1;
+}
 static uint32_t s_vp_delivered = 0, s_vp_covered = 0, s_vp_late = 0, s_vp_skipped = 0;
 static uint32_t s_vp_rec = 0xFFFFFFFFu;              /* record the target counters belong to */
 static uint32_t s_vp_tgt[VBLPOS_TARGETS], s_vp_cnt[VBLPOS_TARGETS], s_vp_ntgt = 0;
@@ -1728,18 +1840,27 @@ static void clock_summary(void) {
         OPL_INFO_F("psxtrace", "clock: late rows whose target the reference had entered before the wait: %u of %u", missed, s_vp_late);
 }
 
-/** @brief Log how many answered CdSync polls openpete would have answered otherwise, with one digest of which and how. */
-static void cdsync_own_summary(void) {
+/** @brief Log how many answered polls openpete would have answered otherwise, with one digest of which and how.
+ * @param p The polls; without rows nothing is logged. */
+static void polls_own_summary(const sched_polls_t* p) {
+    if (!p->row) return;
     uint32_t differs = 0;
     uint64_t h = SCHED_FNV_BASIS;
-    for (uint32_t i = 0; i < s_cs_n; i++) {
-        if (!s_cs[i].own_differs) continue;
-        differs += s_cs[i].own_differs;
-        h = ((h ^ i) * SCHED_FNV_PRIME ^ s_cs[i].own_hash) * SCHED_FNV_PRIME;
+    for (uint32_t i = 0; i < p->n; i++) {
+        if (!p->row[i].own_differs) continue;
+        differs += p->row[i].own_differs;
+        h = ((h ^ i) * SCHED_FNV_PRIME ^ p->row[i].own_hash) * SCHED_FNV_PRIME;
     }
-    if (s_cs)
-        OPL_INFO_F("psxtrace", "schedule: CdSync polls answered otherwise by openpete: %u of %u, digest 0x%016llx", differs, s_cs_answered,
-                   (unsigned long long)h);
+    OPL_INFO_F("psxtrace", "schedule: %s polls answered otherwise by openpete: %u of %u, digest 0x%016llx", p->what, differs, p->answered,
+               (unsigned long long)h);
+}
+
+/** @brief Log how many polls the rows answered, how many of the reference's openpete did not make and the VBLs charged at them.
+ * @param p The polls; without rows nothing is logged. */
+static void polls_total_summary(const sched_polls_t* p) {
+    if (p->row)
+        OPL_INFO_F("psxtrace", "schedule: %s polls: %u answered from the reference's rows, %u of the reference's unmade, %u VBL(s) charged",
+                   p->what, p->answered, p->unmade, p->charged);
 }
 
 void openpete_sched_summary(void) {
@@ -1762,13 +1883,16 @@ void openpete_sched_summary(void) {
                s_long_frames, s_boot_waits, (long long)s_boot_offset,
                s_windows_seen, s_win_next, s_win_n, s_records_skipped,
                s_sio0.served, s_sio0.skipped, s_padcmd.served, s_padcmd.skipped,
-               s_cs_answered, s_cs_unmade, s_cs_charged,
+               s_cs.answered, s_cs.unmade, s_cs.charged,
                s_failed ? "; FAILED: " : "", s_failed ? s_fail_reason : "");
     if (s_rc2)
         OPL_INFO_F("psxtrace", "schedule: root counter 2: %u/%u game reads answered from the reference, "
                    "%u read(s) with no row in their record, %u row(s) passed unread",
                    s_rc2_answered, s_rc2_n, s_rc2_unmade, s_rc2_skipped + (s_rc2_n - s_rc2_next));
-    cdsync_own_summary();
+    reads_place_summary();
+    polls_own_summary(&s_cs);
+    polls_own_summary(&s_xfer);
+    polls_total_summary(&s_xfer);
     clock_summary();
     loop_summary();
 }

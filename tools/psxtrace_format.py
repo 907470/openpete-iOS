@@ -411,9 +411,10 @@ SIDECAR_TICK_COLUMNS = {
     ".vsync": (5, 6),    # entry_tick ret_tick
     ".loads": (3, 10),   # issue_tick done_tick
     ".cdsync": (7,),     # tick
+    ".spuxfer": (7,),    # tick
     ".watch": (6,),      # tick
 }
-SIDECARS = (".vsync", ".loads", ".cdsync", ".watch", ".srand", ".rand", ".cdctl",
+SIDECARS = (".vsync", ".loads", ".cdsync", ".spuxfer", ".watch", ".srand", ".rand", ".cdctl",
             ".cdirq", ".padcmd", ".sio0", ".card", ".gte", ".vblpos", ".spuq")
 
 
