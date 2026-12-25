@@ -18,11 +18,31 @@ pre-rewrite commits; a pushed ref whose new commits (`rev-list <local> --not
 one is refused. Once armed, an unreadable list or map refuses every push:
 the hook does not fall back to unarmed. Unset (before the rewrite) only the
 freeze applies.
+A checkout's own checks: when this hook does not refuse, pre-push.local
+beside it (untracked) runs with the same arguments and input, and its exit is
+the hook's. Without one a line says so; one that cannot be run, a dangling
+link included, refuses.
 git passes `<local ref> <local sha> <remote ref> <remote sha>` per line on
 stdin. Exit 1 refuses the push."""
 import os, subprocess, sys
 
 ZERO = "0" * 40
+pushed = sys.stdin.buffer.read()
+
+
+def passed():
+    """Exit with the status of pre-push.local, 0 without one."""
+    own = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pre-push.local")
+    if not os.path.lexists(own):
+        sys.stderr.write("pre-push: no githooks/pre-push.local here; only the tracked checks ran\n")
+        sys.exit(0)
+    if not os.access(own, os.X_OK):
+        sys.stderr.write("pre-push: REFUSED: %s cannot be run (%s); restore or remove it\n" % (
+            own, "a dangling link" if not os.path.exists(own) else "not executable"))
+        sys.exit(1)
+    sys.exit(subprocess.run([own] + sys.argv[1:], input=pushed).returncode)
+
+
 marker = os.environ.get("OPENPETE_FREEZE_MARKER") or os.path.expanduser("~/.local/share/openpete/provenance/FREEZE")
 if os.path.exists(marker):
     sys.stderr.write("pre-push: history-rewrite freeze in force (%s): %s\n" % (
@@ -31,7 +51,7 @@ if os.path.exists(marker):
 lst = os.environ.get("OPENPETE_OLD_ID_MAPS") or subprocess.run(
     ["git", "config", "--get", "openpete.oldIdMaps"], capture_output=True, text=True).stdout.strip()
 if not lst:
-    sys.exit(0)
+    passed()
 old = set()
 try:
     maps = [l.strip() for l in open(os.path.expanduser(lst)) if l.strip() and not l.startswith("#")]
@@ -47,8 +67,8 @@ except OSError as e:
     sys.stderr.write("pre-push: old-id guard armed (%s) but unreadable: %s; refusing\n" % (lst, e))
     sys.exit(1)
 bad = []
-for line in sys.stdin:
-    f = line.split()
+for line in pushed.decode(errors="surrogateescape").split("\n"):
+    f = line.split(" ")         # a ref name may hold any space but this one
     if len(f) != 4 or f[1] == ZERO:
         continue
     local, remote = f[1], f[3]
@@ -62,4 +82,4 @@ for line in sys.stdin:
 if bad:
     sys.stderr.write("pre-push: refusing to publish pre-rewrite history (maps: %s):\n  %s\n" % (", ".join(maps), "\n  ".join(bad)))
     sys.exit(1)
-sys.exit(0)
+passed()
