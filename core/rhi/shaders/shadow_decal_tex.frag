@@ -186,8 +186,6 @@ void main()
     float worldUpGround  = worldup_at(sOwn, fanViewZ);
     float height = worldUpTerrain - worldUpGround;
 
-    float nup = abs(terrain_normal(tx, hi).z);   /* vertical = P.z = -V1 */
-
     if (pc.mode > 7.5) {                       /* lookup census (machine-read only) */
         /* Does the sampled pre-pass texel cover this fragment's own screen
          * position? The texel centre is within half a texel of it whenever the
@@ -225,6 +223,8 @@ void main()
              *     can poke THROUGH a wall, its near rim in front of the base).
              * (2) rising occluder, FLATNESS-SCALED: the flatter the receiver, the
              *     more rise above the plane is forgiven (chamfered wall skirts). */
+            if (height > max(pc.wall_height, 0.0)) discard;   /* (2) forgives no more; the normal takes 22 depth reads */
+            float nup = abs(terrain_normal(tx, hi).z);   /* vertical = P.z = -V1 */
             if (nup < pc.steep_nup) discard;
             float flat01 = clamp((nup - pc.steep_nup) / (0.9 - pc.steep_nup), 0.0, 1.0);
             if (height > pc.wall_height * flat01) discard;

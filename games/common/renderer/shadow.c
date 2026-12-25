@@ -1435,6 +1435,43 @@ static int fan_point(const shadow_fan* f, const double inv[3][3], const double w
     return ok;
 }
 
+/** @brief The box round the x, y of the linked triangles' points, grown by 1/16 + 1/4096 of its larger side.
+ *
+ * The stage's triangle tests accept barycentric weights down to -1e-5, so a
+ * point they accept lies at most 2e-5 of the triangle's size outside it; the
+ * growth holds that and the rounding of the test.
+ * @param p The points, the anchor first.
+ * @param tri_mask Bit k: the triangle (anchor, ring k, ring k+1) is linked.
+ * @param box Receives x0, y0, x1, y1. */
+static void fan_box(const float p[][4], uint32_t tri_mask, float box[4]) {
+    box[0] = box[2] = p[0][0]; box[1] = box[3] = p[0][1];
+    for (int i = 0; i < 2 * SHADOW_FAN_RING; i++) {
+        if (!(tri_mask & (1u << (i >> 1)))) continue;
+        const float* q = p[1 + (((i >> 1) + (i & 1)) & (SHADOW_FAN_RING - 1))];
+        box[0] = fminf(box[0], q[0]); box[1] = fminf(box[1], q[1]);
+        box[2] = fmaxf(box[2], q[0]); box[3] = fmaxf(box[3], q[1]);
+    }
+    const float grow = 0.0625f + fmaxf(box[2] - box[0], box[3] - box[1]) / 4096.0f;
+    box[0] -= grow; box[1] -= grow; box[2] += grow; box[3] += grow;
+}
+
+/** @brief Fills the footprint block's bounds from its points.
+ *
+ * The lowest height is the lowest point's less the margin below the fan, less
+ * the growth of the box: a receiver under a triangle is compared against a
+ * height interpolated between its three points.
+ * @param tri_mask Bit k: the triangle (anchor, ring k, ring k+1) is linked.
+ * @param fp The footprint block; scr, wrel and below are read. */
+static void fan_bounds(uint32_t tri_mask, openpete_shadow_footprint* fp) {
+    fan_box(fp->scr, tri_mask, fp->scr_box);
+    fan_box(fp->wrel, tri_mask, fp->foot_box);
+    float lo = fp->wrel[0][2], hi = lo;
+    for (int i = 1; i <= SHADOW_FAN_RING; i++) {
+        lo = fminf(lo, fp->wrel[i][2]); hi = fmaxf(hi, fp->wrel[i][2]);
+    }
+    fp->foot_low[0] = lo - fp->below - (0.0625f + (hi - lo) / 4096.0f);
+}
+
 /** @brief Feeds the linked fan triangles as the guest draws them.
  *
  * Each triangle k whose bit is set in tri_mask is (anchor, ring k,
@@ -1479,6 +1516,7 @@ void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
     int cover = 1;
     for (int i = 0; i <= SHADOW_FAN_RING; i++)
         cover &= fan_point(f, inv, w0, caster, i, &fp, &pts[3 * i]);
+    fan_bounds(f->tri_mask, &fp);
     openpete_native_set_shadow_footprint(&fp);
 
     int h;

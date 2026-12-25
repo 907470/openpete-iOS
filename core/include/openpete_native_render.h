@@ -1931,7 +1931,9 @@ void openpete_native_set_shadow_decal_params(const openpete_shadow_decal_params 
  * ordering view-Z and the perspective W, so the fragment stage re-rasterizes
  * the fan exactly as the scene pipe would; `wrel` is the camera-relative world
  * (x, y, up) through the decal's own reconstruction. `tri_mask` bit k: the
- * triangle (anchor, ring k, ring k+1) was linked. Display-only. */
+ * triangle (anchor, ring k, ring k+1) was linked. A pixel outside `scr_box`
+ * is not in (A), a receiver outside `foot_box` or below `foot_low[0]` not in
+ * (B): the stage rejects by them before it tries the triangles. Display-only. */
 #define OPENPETE_SHADOW_FAN_POINTS 17
 typedef struct {
     float caster_up;      /* world height (game z) of the caster */
@@ -1941,6 +1943,9 @@ typedef struct {
     float anchor_rgb[4];  /* the fan's gouraud at the anchor, 0..1; the rim is 0 */
     float scr[OPENPETE_SHADOW_FAN_POINTS][4];
     float wrel[OPENPETE_SHADOW_FAN_POINTS][4];
+    float scr_box[4];     /* x0, y0, x1, y1 round the linked triangles' scr */
+    float foot_box[4];    /* x0, y0, x1, y1 round their wrel */
+    float foot_low[4];    /* [0]: the lowest wrel height (B) takes; the rest 0 */
 } openpete_shadow_footprint;
 /** @brief Store the player shadow fan's footprint block for the footprint decal.
  *

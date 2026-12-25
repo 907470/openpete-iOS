@@ -239,20 +239,21 @@ bool op_decal_visible()
     float worldUpGround  = op_worldup_at(sOwn, fanViewZ);
     float height = worldUpTerrain - worldUpGround;
 
-    /* up component of the terrain surface's unit normal */
-    float nup = abs(op_surface_normal(op_opaque_depth, tx, hi,
-                                      op_screen_of_texel(tx) - vec2(op_pc.ofx, op_pc.ofy),
-                                      1.0 / vec2(op_pc.uax * op_pc.pvw, op_pc.vay * op_pc.pvh),
-                                      op_pc.h,
-                                      vec3(op_pc.col2x, op_pc.col2y, op_pc.col2z),
-                                      -vec3(op_pc.col0x, op_pc.col0y, op_pc.col0z),
-                                      -vec3(op_pc.col1x, op_pc.col1y, op_pc.col1z)).z);
-
     if (op_pc.mode > 0.5) {
         if (viewZ + op_pc.plat_slack < fanViewZ && height > op_pc.plat_eps) return false;
         /* camera under the fan's plane: nearer terrain lies between them */
         if (camBelow && viewZ + op_pc.plat_slack < fanViewZ) return false;
         if (op_pc.steep_nup > 0.0) {
+            /* the most height any receiver is forgiven; the normal takes 22 depth reads */
+            if (height > max(op_pc.wall_height, 0.0)) return false;
+            /* up component of the terrain surface's unit normal */
+            float nup = abs(op_surface_normal(op_opaque_depth, tx, hi,
+                                              op_screen_of_texel(tx) - vec2(op_pc.ofx, op_pc.ofy),
+                                              1.0 / vec2(op_pc.uax * op_pc.pvw, op_pc.vay * op_pc.pvh),
+                                              op_pc.h,
+                                              vec3(op_pc.col2x, op_pc.col2y, op_pc.col2z),
+                                              -vec3(op_pc.col0x, op_pc.col0y, op_pc.col0z),
+                                              -vec3(op_pc.col1x, op_pc.col1y, op_pc.col1z)).z);
             if (nup < op_pc.steep_nup) return false;
             float flat01 = clamp((nup - op_pc.steep_nup) / (0.9 - op_pc.steep_nup), 0.0, 1.0);
             if (height > op_pc.wall_height * flat01) return false;
