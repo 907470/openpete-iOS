@@ -38,8 +38,9 @@ What the rows let pass in a load:
 
 - The bytes of a read that are gone when the record is hashed, or lie outside the
   hashed memory, textures on their way to VRAM among them. By the
-  recorded destinations 2,240 of the 12,699 sectors of Spyro 1's demo are not
-  hashed whole, 10,612 of 21,649 of Spyro 2's and 8,473 of 26,874 of Spyro 3's. A
+  recorded destinations and data interrupts 2,264 of the 12,699 sectors of
+  Spyro 1's demo are not hashed whole, 8,670 of 21,649 of Spyro 2's and 3,883 of
+  26,874 of Spyro 3's; what the game itself writes over is not counted. A
   read at a wrong position still leaves a recorded CdlSetloc unmade and changes
   the count at the end of the run; the right position with wrong bytes does not.
 - A drive command or a poll of openpete's that the reference never made. The
