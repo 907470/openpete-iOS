@@ -50,7 +50,8 @@ Checks:
   tuned         the exe's build tree is linux-release* / windows-mingw* without
                 -fsanitize (a Windows-local copy is judged by --source-exe, and
                 must be byte-identical to it)
-  idle-linux    no game, emulator, compiler, linker or profiler by process name
+  idle-linux    no game, emulator, compiler, linker or profiler by process name;
+                a stopped one (state T, a suspended container's) is named and passes
   idle-windows  no openpete / reference-test exe on the Windows side (tasklist)
   load-linux    CPU busy over 2 s (/proc/stat) at most 10% of all cores, and no
                 single process above 50% of one core (/proc/<pid>/stat)
@@ -529,16 +530,51 @@ def _token_pids():
     return pids
 
 
+def proc_state(pid):
+    """(command name, state letter) of a process from /proc/<pid>/stat, or None when it is gone."""
+    try:
+        with open("/proc/%s/stat" % pid, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return None
+    head, _, tail = text.rpartition(") ")
+    return head.partition(" (")[2], tail[:1]
+
+
+def split_suspended(lines):
+    """(awake, suspended) of pgrep -a lines.
+
+    Suspended is a stopped process (state T). A suspended container keeps its
+    compilers' names and uses no CPU; podman and conmon, which supervise it,
+    are not stopped with it and count as suspended while a stopped process
+    stands beside them. A process that is gone or a zombie counts as neither.
+    """
+    stopped, supervisors, awake = [], [], []
+    for line in lines:
+        found = proc_state(line.split()[0])
+        if found is None or found[1] == "Z":
+            continue
+        comm, state = found
+        (stopped if state == "T" else
+         supervisors if comm in ("podman", "conmon") else awake).append(line)
+    return (awake, stopped + supervisors) if stopped else (supervisors + awake, [])
+
+
 def check_idle_linux():
+    """No process of LINUX_BUSY_RE is awake; the reading names suspended ones."""
     rc, out = _run(["pgrep", "-ax", LINUX_BUSY_RE], timeout=10)
     if rc is None:
         return Check("idle-linux", "UNCHECKED", "pgrep did not run")
     mine = _token_pids()
-    busy = [l for l in out.splitlines() if l.strip() and l.split()[0] not in mine]
-    if busy:
-        return Check("idle-linux", "FAIL", "%d busy: %s" % (
-            len(busy), "; ".join(l[:90] for l in busy[:4])))
-    return Check("idle-linux", "PASS", "no game, emulator, compiler or profiler process")
+    awake, suspended = split_suspended(
+        [l for l in out.splitlines() if l.strip() and l.split()[0] not in mine])
+    note = "; %d suspended: %s" % (
+        len(suspended), "; ".join(l[:60] for l in suspended[:4])) if suspended else ""
+    if awake:
+        return Check("idle-linux", "FAIL", "%d busy: %s%s" % (
+            len(awake), "; ".join(l[:90] for l in awake[:4]), note))
+    return Check("idle-linux", "PASS",
+                 "no game, emulator, compiler or profiler process awake" + note)
 
 
 def _cpu_times(text):
