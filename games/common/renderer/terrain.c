@@ -13443,10 +13443,11 @@ static openpete_tercache_off tgpu_walk_reason(void) OP_REQUIRES(sim) {
     return (openpete_tercache_off){ "the fill inspector is open", NULL };
 }
 
-/** @brief Logs, once per change, why the ground stays sharp while a texture filter is chosen.
+/** @brief Logs, once per change, why the ground shows lines between its tiles while a texture filter is chosen.
  *
- * Every filter covers terrain, but only the retained cache's stages carry
- * it: ground the CPU walk draws is nearest. Quiet while the cache draws, so
+ * Every filter covers terrain, but only the retained cache reads across a
+ * tile's edge into the tile beside it: ground the CPU walk draws is filtered
+ * tile by tile (tn_feed_bound). Quiet while the cache draws, so
  * a filter switched on again, or a cache lost again, is reported again.
  * Sectors claimed back to the walk one at a time are not reported.
  * @param drives Nonzero for a build that may drive the cache; any other, the
@@ -13465,7 +13466,7 @@ static void tgpu_walk_note(int drives, int tgpu_on) OP_REQUIRES(sim) {
     if (strcmp(line, s_said) == 0) return;
     memcpy(s_said, line, sizeof s_said);
     if (*line)
-        OPL_INFO_F("terrain", "texture filter: the ground stays sharp, since the terrain cache is off: %s", line);
+        OPL_INFO_F("terrain", "texture filter: the ground shows fine lines between its tiles, since the terrain cache is off: %s", line);
 }
 
 /** @brief Packs a material's texture page, depth, blend and textured flag into vertex material word 0.

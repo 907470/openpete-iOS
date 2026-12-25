@@ -82,12 +82,12 @@ What it does not change:
   setting.
 - In a level added by a mod, a ground tile laid out unlike the game's own stays
   sharp; the log names it.
-- Right after a new scene appears, part of the ground can stay sharp for a
-  moment.
-- With `--terrain-cache 0` <!-- id: knob:terrain_cache --> the ground stays sharp
-  throughout. So it does with a software renderer, and with some of the
+- Right after a new scene appears, part of the ground can show fine lines for a
+  moment, where one square of its texture meets the next.
+- With `--terrain-cache 0` <!-- id: knob:terrain_cache --> the ground shows these
+  lines throughout. So it does with a software renderer, and with some of the
   `OPENPETE_TERRAIN_` variables for debugging set. The log names the reason on
-  a line that starts with `texture filter: the ground stays sharp`.
+  a line that starts with `texture filter: the ground shows fine lines`.
 - A mod's material that brings its own vertex shader stays sharp; the log names
   it.
 
@@ -105,8 +105,8 @@ to 13% longer in three test views.
 A change applies while the game runs: the old picture keeps drawing until the
 new pipelines are ready. The first change can take about half a minute on a
 handheld; later ones are immediate. If you change it while the game is held with
-++f7++ and interpolation is off, characters follow when the game goes on. The
-native renderer only.
+++f7++ and interpolation is off, characters follow when the game goes on, and so
+does the ground with `--terrain-cache 0`. The native renderer only.
 
 ## Level of detail
 
