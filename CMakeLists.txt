@@ -2218,6 +2218,23 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # The same contract on every tick of a window. Per row of
+    # games/<slug>/corpus/runahead-sweep.manifest, one headless replay without
+    # runahead and one per depth re-extract each tick at three sub-tick phases,
+    # and every present's picture, triangle counts and vertex positions are
+    # compared with those of the tick it shows. Fails on any difference, and as
+    # vacuous when a leg led no tick or the picture without the lead is the same.
+    foreach(_ra_game spyro-1 spyro-2 spyro-3)
+        add_test(NAME runahead_sweep_${_ra_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_runahead_ident.sh
+                         --game ${_ra_game} --sweep --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(runahead_sweep_${_ra_game} PROPERTIES
+            LABELS "presentation;runahead"
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # 2D-UI carry identity across sub-tick presents. Per row of
     # games/<slug>/corpus/carry-subtick-corpus.manifest, three headless replays of one
     # bk2 with the intermediate presents pinned at alpha 0.25, 0.5 and 0.75,

@@ -16,5 +16,9 @@ sunrise-spring-sunny-villa-portal-entry.bk2 | 2073 | 30 | 1 2 | OPENPETE_TERRAIN
 # after it are presented unled, at the VBL the last led tick drew at.
 charmed-ridge-byrd-dismiss.bk2 | 2001 | 24 | 1 2 3 | OPENPETE_TERRAIN_CACHE_FORCE=1
 #
+# The occlusion cull decides from the rects of earlier presents, and a leg's first
+# captured tick has none, so a hidden moby is culled in one leg and drawn in the
+# other with no pixel changed: such a row runs with OPENPETE_MOBY_OCCLUSION=0.
+#
 # crystal-islands-flame: the counters slide in while the flame burns.
-crystal-islands-flame.bk2 | 1633 | 40 | 1 2 3
+crystal-islands-flame.bk2 | 1633 | 40 | 1 2 3 | OPENPETE_MOBY_OCCLUSION=0

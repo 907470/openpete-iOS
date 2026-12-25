@@ -20,6 +20,12 @@ differing pixels of the picture, and per phase the draw categories whose
 triangle count or position hash differs (OPENPETE_SCENE_POS_SIG) and the hash
 of the discrete fields (OPENPETE_SCENE_SIG, set and cnt).
 
+A tick of the leg whose present has no pair (the speculation before it became
+the timeline, so the interpolation restarts) shows the tick's end whatever its
+phase. It is compared with the reference's present at alpha 1, which a row
+captures by launching with OPENPETE_INTERMEDIATE_ALPHA=1.0; without that
+capture it is counted under unpaired and not compared.
+
 The control compares each led tick with the reference at its own VBL, the
 picture without the lead. The pictures must differ on some tick, or the
 window holds still and the row is VACUOUS.
@@ -35,7 +41,7 @@ import looptrace
 
 SIG = re.compile(r"\[scene-sig\] f=(\d+) leg=inter alpha=(\S+) .* set=(\w+) cnt=(\w+) ")
 POS = re.compile(r"\[scene-pos\] f=(\d+) leg=inter (.*)")
-SHOT = re.compile(r"wrote intermediate alpha=\S+ native -vk on frame (\d+) "
+SHOT = re.compile(r"wrote intermediate alpha=(\S+) native -vk on frame (\d+) "
                   r"\(target=(\d+), paired=(\d), bracketed=(\d)")
 
 
@@ -57,7 +63,7 @@ class Leg:
     """One run: its captured ticks, its presents and the ticks it led."""
 
     def __init__(self, prefix):
-        self.shot = {}     # VBL -> (png path, bracketed, capture target)
+        self.shot = {}     # VBL -> (png path, bracketed, capture target, alpha)
         self.scene = {}    # (VBL, alpha) -> {category: hash/count, "set": .., "cnt": ..}
         pos = None
         with open(prefix + ".log", errors="replace") as f:
@@ -74,7 +80,8 @@ class Leg:
                     continue
                 m = SHOT.search(line)
                 if m:
-                    self.shot.setdefault(int(m[1]), (f"{prefix}-{m[2]}-vk.png", m[4] == "1", m[2]))
+                    self.shot.setdefault(int(m[2]), (f"{prefix}-{m[3]}-vk.png", m[5] == "1", m[3],
+                                                     float(m[1])))
         shown = [r for r in looptrace.read(prefix + ".lt")
                  if r["type"] == "iter" and looptrace.PRESENT[r["present"]].startswith("canon")]
         self.presents = sorted({r["frame"] for r in shown})
@@ -101,12 +108,16 @@ def shown_by(ref, leg, depth):
 def compare(ref, leg, depth):
     """Judge every tick of leg against ref; print the verdict line and the differing ticks."""
     shown = shown_by(ref, leg, depth)
-    ticks = led = control = paired = 0
+    ticks = led = control = paired = unpaired = 0
     joins = sum(1 for v in leg.shot if v in shown and shown[v] is None)
     bad = []
     for v in sorted(leg.shot):
         w = shown.get(v)
         if w is None or w not in ref.shot:
+            continue
+        snap = ref.shot[w][1] and not leg.shot[v][1]
+        if snap and ref.shot[w][3] != 1.0:
+            unpaired += 1
             continue
         ticks += 1
         paired += leg.shot[v][1] and ref.shot[w][1]
@@ -116,14 +127,14 @@ def compare(ref, leg, depth):
             control += v in ref.shot and diff_pixels(leg.shot[v][0], ref.shot[v][0]) > 0
         cats = {}
         for a in leg.alphas(v):
-            x, y = leg.scene[v, a], ref.scene.get((w, a), {})
+            x, y = leg.scene[v, a], ref.scene.get((w, "1.0000" if snap else a), {})
             for k in x:
                 if x[k] != y.get(k):
                     cats.setdefault(k, []).append(a)
-        if px or cats or leg.shot[v][1] != ref.shot[w][1]:
+        if px or cats or (leg.shot[v][1] and not ref.shot[w][1]):
             bad.append((v, w, px, cats))
     verdict = ("VACUOUS" if not led or not control or not paired else "FAIL" if bad else "PASS")
-    print(f"ticks={ticks} led={led} joins={joins} bracketed={paired} control_differs={control} "
+    print(f"ticks={ticks} led={led} joins={joins} unpaired={unpaired} bracketed={paired} control_differs={control} "
           f"diff_ticks={len(bad)} diff_pictures={sum(1 for b in bad if b[2])} "
           f"maxpx={max((b[2] for b in bad), default=0)} verdict={verdict}")
     for v, w, px, cats in bad:
