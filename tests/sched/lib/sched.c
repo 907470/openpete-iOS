@@ -97,6 +97,7 @@ static struct {
     struct { const void *p; const char *name; } names[MAX_NAMES];
     int nnames, anon_next;
     uint64_t rng;
+    sched_walk walk;       /* the budget left */
     long change_at[16];
     int nchange;
     int active;
@@ -439,7 +440,32 @@ static int pct_pick(const alt *a, int n, int n_thread)
     return best;
 }
 
-/** @brief Take one choice: from the prefix, else by PCT or the default, report its alternatives, and log it.
+/** @brief Pick the walk's next choice and charge its cost to the walk's budget.
+ *
+ * With m choices expected to remain and a budget of b, the walk leaves the
+ * default with probability b / (m + b), which spreads what it spends evenly
+ * over the rest of the schedule; it then takes any alternative it can pay
+ * for, each with the same chance.
+ * @param pos The choice's position.
+ * @param n Alternatives.
+ * @param dp Their preemption costs.
+ * @param dd Their deviation costs.
+ * @return The index. */
+static int walk_pick(int pos, int n, const uint8_t *dp, const uint8_t *dd)
+{
+    sched_walk *w = &s.walk;
+    const int budget = w->p + w->d;
+    const int left = w->len > pos ? w->len - pos : 1;
+    if (rng_unit() * (left + budget) >= budget) return 0;
+    int cand[SCHED_MAX_ALTS], nc = 0;
+    for (int k = 1; k < n; k++)
+        if (dp[k] <= w->p && dd[k] <= w->d) cand[nc++] = k;
+    const int idx = nc ? cand[splitmix(&s.rng) % (uint64_t)nc] : 0;
+    w->p -= dp[idx]; w->d -= dd[idx];
+    return idx;
+}
+
+/** @brief Take one choice: from the prefix, else by PCT, the walk or the default, report its alternatives, and log it.
  * @param n Alternatives.
  * @param dp Their preemption costs.
  * @param dd Their deviation costs.
@@ -456,12 +482,15 @@ static int take_choice(int n, const uint8_t *dp, const uint8_t *dd, int pct)
         if (idx >= n) sched_fail("choice %d is %d but only %d alternatives exist (stale choice string)", pos, idx, n);
     } else if (pl->pct) {
         idx = pct;
+    } else if (s.walk.seed) {
+        idx = walk_pick(pos, n, dp, dd);
     }
     if (pl->report_fd >= 0 && pos >= pl->prefix_len && !pl->pct) {
         const uint8_t tag = SCHED_REC_CHOICE;
-        const uint16_t nn = (uint16_t)n;
+        const uint16_t nn = (uint16_t)n, taken = (uint16_t)idx;
         rep_add(&tag, 1);
         rep_add(&nn, 2);
+        rep_add(&taken, 2);
         for (int k = 0; k < n; k++) {
             const uint8_t c[2] = { dp[k], dd[k] };
             rep_add(c, 2);
@@ -897,7 +926,8 @@ void sched_child_run(const sched_child_plan *plan)
 {
     cpu_pin();
     s.plan = plan;
-    s.rng = plan->pct_seed ? plan->pct_seed : 1;
+    s.walk = plan->walk;
+    s.rng = plan->pct_seed ? plan->pct_seed : plan->walk.seed ? plan->walk.seed : 1;
     sem_init(&s.finished, 0, 0);
     s.log = calloc(SCHED_MAX_CHOICES, sizeof *s.log);
     if (!s.log) _exit(3);

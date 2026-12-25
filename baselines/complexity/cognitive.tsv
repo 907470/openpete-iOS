@@ -2,7 +2,7 @@
 # tool: clang-tidy 14
 # options: Threshold=0 IgnoreMacros=true header-filter=.* cap=25
 # written-by: hook
-# head: 9b4d8c9d4ebe6e780525e82960f89527e9fc69a5
+# head: d5c4817bdd07904eaa8edd4b3038e8ade039c0c8
 file	function	score	marked	accepted
 core/config/config.c	materialize	32	0	
 core/config/config.c	openpete_config_report	42	0	
@@ -169,6 +169,6 @@ games/spyro-3/renderer/terrain_probe.c	probe_report	32	0
 games/spyro-3/renderer/terrain_probe.c	pv_match	35	0	
 games/spyro-3/renderer/terrain_probe.c	pv_midpoint	42	0	
 tests/bench/record_encode_bench.c	main	57	0	
-tests/sched/present/harness.c	parse	40	1	
+tests/sched/present/harness.c	parse	42	1	
 tests/unit/knob_registry_test.c	main	62	0	
 tests/unit/mod_shader_compile_test.c	main	26	0	

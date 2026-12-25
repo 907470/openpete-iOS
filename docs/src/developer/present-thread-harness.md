@@ -92,7 +92,8 @@ Passing it fails the schedule as a livelock; it is never a truncation.
 
 | ctest | Label | Runs |
 |---|---|---|
-| `present_sched` | `unit` | every scenario but `random_clients` exhaustively at its bound, both timings, both ring sizes; the engagement verdict; then the negative controls; about 45 s at 16 jobs |
+| `present_sched` | `unit` | every scenario but `random_clients`, both timings, both ring sizes: every schedule of cost p + d ≤ 1 and 1000 of the costlier ones, drawn at random (`--sample 1000 --seed 1`); the engagement verdict; then the negative controls under the same limits; about 30 CPU seconds |
+| `present_sched_soak_exhaustive` | `slow` | the same run without the sample: every schedule under each scenario's bound, about 500,000; about ten CPU minutes |
 | `present_sched_soak` | `slow` | PCT over every scenario, 10 minutes, one worker per job, base seed from the date |
 | `present_sched_tsan` | `slow` | the race-detector build: PCT over every scenario for 60 s under ThreadSanitizer, then the control `engage_unlocked`, which must report its race |
 | `sched_calibrate` | `unit` | the scheduler's calibration |
@@ -104,7 +105,11 @@ build/linux-release/tests/sched/present/present_sched --only drain_staged_hold -
 ```
 
 `--only NAME` and `--timing T` select one scenario and configuration; `--p`
-and `--d` override the bound and `--max-schedules` caps the count. The run
+and `--d` override the bound, `--max-schedules` caps the count, and
+`--sample N` runs the pairs of cost p + d ≤ 1 whole and N distinct
+schedules of the costlier pairs, drawn at random from `--seed`. One seed
+names one set of schedules, whatever the number of workers and the load:
+`set=` in a scenario's line is a digest of the set. The run
 prints one line per scenario: schedules, bound reached, steps per
 schedule and wall time. The engagement report lists hits per seam site
 and evaluations per property. A site never reached or a property never
@@ -112,8 +117,8 @@ evaluated makes the run VACUOUS, and the run fails.
 
 ### Replaying a failure
 
-A failure prints the property, its message, the bound pair at which it was
-found, the choice string (`choices 0,0,2,...`) and the trace file
+A failure prints the property, its message, the cost (p, d) of the
+failing schedule, the choice string (`choices 0,0,2,...`) and the trace file
 `<out>/present_sched-<scenario>-timing<T>.trace`. The trace has one line
 per step: step, virtual time, thread, operation, object and code address.
 
@@ -189,7 +194,9 @@ no longer applies fails the build with the mutant's name. `present_sched
 properties armed. A disarmed property's violation does not stop the
 schedule; it is appended to the failure message as `[disarmed P-X fired
 first, at step N]`. The suite fails when a control is undetected, or when a
-property detects no control (VACUOUS).
+property detects no control (VACUOUS). `busy_after_unlock` is detected at
+cost 2 only: the exhaustive run must detect it, and a sampled run that
+misses it prints `NOT IN THE SAMPLE` and passes.
 
 | Control | Mutation | Scenario | Armed |
 |---|---|---|---|
@@ -203,6 +210,7 @@ property detects no control (VACUOUS).
 | `census_no_presented` | the `presented` census increment removed | `borrow_asleep` | P-ACCOUNT |
 | `busy_exit_no_signal` | the `idle_cv` signal leaving a busy bracket removed | `drain_staged_hold` | P-DRAIN |
 | `kick_no_signal` | the kick's signal removed and the idle wait made untimed | `acquire_first` | P-SERVE |
+| `busy_after_unlock` | the busy flag set after the mutex is released, not before | `drain_staged_hold` | P-OWNER |
 
 ## Changing a protocol file
 
@@ -239,8 +247,9 @@ in the same change set:
       `_borrow` or `_return`, or joins `seam_guard.py`'s `RHI_ALLOW`, is
       modelled by the driver and listed in `CLIENTS` with the call
       sequence it models.
-3. Run `present_sched` and, at the end of the change, `present_sched_soak`
-   and `present_sched_tsan`.
+3. Run `present_sched` and, at the end of the change,
+   `present_sched_soak_exhaustive`, `present_sched_soak` and
+   `present_sched_tsan`.
 
 ### Adding a seam or a stub
 

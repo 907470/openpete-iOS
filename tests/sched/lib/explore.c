@@ -12,11 +12,23 @@
  * first later pair that covers it, so no schedule runs twice and a failure
  * is found at the smallest pair that covers its cost.
  *
+ * With a sample configured, only the pairs of cost p + d <= 1 run whole; the
+ * sample is then drawn from the costlier prefixes. A sampled child does not
+ * take the defaults after its prefix: it walks on at random within what the
+ * bound leaves it. A pending prefix stands for every schedule that begins
+ * with it; the alternatives the walk did not take, at each position after the
+ * prefix, name the rest of those, so a sample never repeats a schedule and,
+ * run to the end, is the exhaustive search.
+ *
  * DFS runs its schedules through fork servers: worker processes forked once
  * from the explorer, each of which forks one child per schedule it is sent
  * and forwards the child's report, framed with the child's pid and wait
  * status. The explorer's memory (a created device, say) is copied once per
- * worker, and the per-schedule forks run in parallel. */
+ * worker, and the per-schedule forks run in parallel. Reports are expanded in
+ * the order their prefixes were drawn, and a prefix is drawn only when the
+ * draws DRAW_LAG before it have been expanded or nothing else is pending:
+ * which schedules run, and which failure is the first, depends on the
+ * configuration and the seed, not on the number of workers or their speed. */
 #define _GNU_SOURCE
 #include "op_sched_internal.h"
 
@@ -27,6 +39,9 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+/** Most draws whose reports have not been expanded yet; at least the most workers. */
+enum { DRAW_LAG = 64, MAX_WORKERS = 64 };
 
 /** A choice prefix waiting to run, with its accumulated cost. */
 typedef struct prefix {
@@ -71,19 +86,18 @@ static void ps_free(pstack *st)
     *st = (pstack){0};
 }
 
-/** @brief Build the prefix base[0..pos) (defaults beyond base's length) followed by alt.
- * @param base The parent prefix.
- * @param pos Position of the alternative.
+/** @brief Build the prefix of a path followed by an alternative.
+ * @param path The choices taken so far, with their cost.
  * @param alt The alternative.
  * @param dp Its preemption cost.
  * @param dd Its deviation cost.
  * @return The new prefix. */
-static prefix prefix_extend(const prefix *base, int pos, int alt, int dp, int dd)
+static prefix prefix_extend(const prefix *path, int alt, int dp, int dd)
 {
-    prefix p = { calloc((size_t)pos + 1, sizeof(uint16_t)), pos + 1, base->p + dp, base->d + dd };
-    if (!p.ch) { perror("sched: calloc"); exit(2); }
-    memcpy(p.ch, base->ch, (size_t)base->len * sizeof(uint16_t));
-    p.ch[pos] = (uint16_t)alt;
+    prefix p = { malloc(((size_t)path->len + 1) * sizeof(uint16_t)), path->len + 1, path->p + dp, path->d + dd };
+    if (!p.ch) { perror("sched: malloc"); exit(2); }
+    memcpy(p.ch, path->ch, (size_t)path->len * sizeof(uint16_t));
+    p.ch[path->len] = (uint16_t)alt;
     return p;
 }
 
@@ -115,12 +129,10 @@ static int prefix_parse(const char *s, prefix *out)
 /** @brief Fork a child that runs one schedule; the parent keeps the read end of its report pipe.
  * @param cfg The configuration.
  * @param pre Its prefix.
- * @param pct Nonzero to draw choices by PCT after the prefix.
- * @param seed PCT seed.
- * @param trace_always Nonzero to write the trace on a pass too.
+ * @param how How it chooses after the prefix (rule, seed, walk) and whether it writes its trace on a pass too; the rest is filled in here.
  * @param c Receives the child.
  * @return 0, or -1 when fork or pipe failed. */
-static int child_spawn(const sched_config *cfg, prefix pre, int pct, uint64_t seed, int trace_always, child *c)
+static int child_spawn(const sched_config *cfg, prefix pre, sched_child_plan how, child *c)
 {
     int fds[2];
     if (pipe(fds) != 0) return -1;
@@ -129,8 +141,11 @@ static int child_spawn(const sched_config *cfg, prefix pre, int pct, uint64_t se
     if (pid < 0) { close(fds[0]); close(fds[1]); return -1; }
     if (pid == 0) {
         close(fds[0]);
-        sched_child_plan plan = { cfg, pre.ch, pre.len, fds[1], pct, seed, cfg->trace_path, trace_always };
-        sched_child_run(&plan);
+        how.cfg = cfg;
+        how.prefix = pre.ch; how.prefix_len = pre.len;
+        how.report_fd = fds[1];
+        how.trace_path = cfg->trace_path;
+        sched_child_run(&how);
     }
     close(fds[1]);
     memset(c, 0, sizeof *c);
@@ -191,34 +206,84 @@ static int decode_end(const uint8_t *b, size_t at, size_t len, child_report *rep
 /** Bounds of a DFS exploration: the pair under exploration and the configured limits. */
 typedef struct bounds { int p, d, max_p, max_d; } bounds;
 
+/** One draw: a prefix, and its child's report once that has arrived. */
+typedef struct draw {
+    enum { DRAW_WAITING, DRAW_RUNNING, DRAW_DONE } state;
+    sched_walk walk;
+    child c;
+    int ws;               /* the child's wait status, -1 when its report could not be read */
+} draw;
+
+/** A fork server and the draw it is running. */
+typedef struct worker {
+    pid_t pid;
+    int cmd_fd, rep_fd;
+    draw *job;            /* NULL when idle */
+    uint8_t *raw; size_t rlen, rcap;
+} worker;
+
+/** A DFS exploration. */
+typedef struct explorer {
+    const sched_config *cfg;
+    sched_result *r;
+    worker w[MAX_WORKERS];
+    int nw;
+    draw q[DRAW_LAG];     /* draw i is q[i % DRAW_LAG] while applied <= i < drawn */
+    long drawn, applied;
+    long limit;           /* draws allowed, 0 = no limit */
+    bounds bd;
+    pstack now, later;    /* prefixes within the pair under exploration, and beyond it */
+    int sampling;
+    int walk_len;         /* choices a sampled schedule is expected to make */
+    uint64_t rng;         /* order of the picks; 0 = the last pushed */
+} explorer;
+
+/** @brief Fold a finished schedule's choice string, trailing defaults dropped, into the result's digest.
+ *
+ * The digest is a sum over the schedules, so it names the set and not the order.
+ * @param r The result.
+ * @param path The choices. */
+static void digest_add(sched_result *r, const prefix *path)
+{
+    int n = path->len;
+    while (n > 0 && path->ch[n - 1] == 0) n--;
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (int i = 0; i < n; i++) h = (h ^ path->ch[i]) * 0x100000001b3ull;
+    h = (h ^ (uint64_t)n) * 0x9e3779b97f4a7c15ull;
+    r->set_digest += h ^ (h >> 32);
+}
+
 /** @brief Expand a finished child's choice records into new prefixes: run now, deferred, or pruned.
+ * @param x The exploration.
  * @param c The child.
- * @param bd Bounds.
- * @param now Prefixes within the current pair.
- * @param later Prefixes deferred to a later pair.
- * @param r Result counters.
+ * @param path Receives the schedule's choices and cost; its array holds SCHED_MAX_CHOICES.
  * @param rep Receives the end record.
  * @return 0, or -1 on a malformed report. */
-static int child_expand(const child *c, const bounds *bd, pstack *now, pstack *later,
-                        sched_result *r, child_report *rep)
+static int child_expand(explorer *x, const child *c, prefix *path, child_report *rep)
 {
+    const bounds *bd = &x->bd;
     size_t at = 0;
-    int pos = c->pre.len;
+    if (c->pre.len) memcpy(path->ch, c->pre.ch, (size_t)c->pre.len * sizeof(uint16_t));
+    path->len = c->pre.len; path->p = c->pre.p; path->d = c->pre.d;
     rep->status = -1;
     while (at < c->len) {
         const uint8_t tag = c->buf[at++];
         if (tag == SCHED_REC_END) return decode_end(c->buf, at, c->len, rep);
-        if (tag != SCHED_REC_CHOICE || at + 2 > c->len) return -1;
-        uint16_t n; memcpy(&n, c->buf + at, 2); at += 2;
-        if (at + 2u * n > c->len) return -1;
-        for (int k = 1; k < n; k++) {
-            const int dp = c->buf[at + 2 * k], dd = c->buf[at + 2 * k + 1];
-            const int p = c->pre.p + dp, d = c->pre.d + dd;
-            if (p > bd->max_p || d > bd->max_d) { r->pruned++; continue; }
-            ps_push(p <= bd->p && d <= bd->d ? now : later, prefix_extend(&c->pre, pos, k, dp, dd));
+        if (tag != SCHED_REC_CHOICE || at + 4 > c->len) return -1;
+        uint16_t n, taken;
+        memcpy(&n, c->buf + at, 2); memcpy(&taken, c->buf + at + 2, 2); at += 4;
+        if (at + 2u * n > c->len || taken >= n || path->len >= SCHED_MAX_CHOICES) return -1;
+        const uint8_t *cost = c->buf + at;
+        for (int k = 0; k < n; k++) {
+            if (k == taken) continue;
+            const int dp = cost[2 * k], dd = cost[2 * k + 1];
+            const int p = path->p + dp, d = path->d + dd;
+            if (p > bd->max_p || d > bd->max_d) { x->r->pruned++; continue; }
+            ps_push(p <= bd->p && d <= bd->d ? &x->now : &x->later, prefix_extend(path, k, dp, dd));
         }
+        path->ch[path->len++] = taken;
+        path->p += cost[2 * taken]; path->d += cost[2 * taken + 1];
         at += 2u * n;
-        pos++;
     }
     return 0;
 }
@@ -244,14 +309,15 @@ static void collect_trace(const sched_config *cfg, pid_t pid, int keep)
  * @param cfg The configuration.
  * @param c The child.
  * @param rep Its end record.
- * @param bd The pair under exploration.
+ * @param path The schedule's cost.
  * @param r The result. */
 static void account(const sched_config *cfg, const child *c, const child_report *rep,
-                    const bounds *bd, sched_result *r)
+                    const prefix *path, sched_result *r)
 {
     r->schedules++;
     r->steps_total += rep->steps;
     if (rep->steps > r->steps_max) r->steps_max = rep->steps;
+    r->choices_total += rep->nchoices;
     if (rep->nchoices > r->choices_max) r->choices_max = rep->nchoices;
     if (rep->status == SCHED_CHILD_PASS) return;
     r->failures++;
@@ -259,7 +325,8 @@ static void account(const sched_config *cfg, const child *c, const child_report 
     collect_trace(cfg, c->pid, first);
     if (!first) return;
     r->found = 1;
-    r->found_p = bd->p; r->found_d = bd->d;
+    r->found_at = r->schedules;
+    r->found_p = path->p; r->found_d = path->d;
     snprintf(r->choices, sizeof r->choices, "%s", rep->choices);
     snprintf(r->message, sizeof r->message, "%s",
              rep->status < 0 ? "child ended without a report (crash or abort)" : rep->msg);
@@ -274,15 +341,6 @@ static int must_stop(const sched_config *cfg, const sched_result *r)
     if (cfg->stop_on_fail && r->found) return 1;
     return cfg->max_schedules > 0 && r->schedules >= cfg->max_schedules;
 }
-
-/** A fork server and the schedule it is running. */
-typedef struct worker {
-    pid_t pid;
-    int cmd_fd, rep_fd;
-    int busy;
-    child c;              /* the schedule in flight: its prefix, and its report once framed */
-    uint8_t *raw; size_t rlen, rcap;
-} worker;
 
 /** @brief Read exactly n bytes, retrying short reads.
  * @param fd Descriptor.
@@ -303,20 +361,22 @@ static int read_all(int fd, void *buf, size_t n)
 
 /** @brief Body of a fork server: for each prefix received, run it in a child (child_spawn), collect its report, and send the report framed with the child's pid and wait status.
  * @param cfg The configuration.
- * @param cmd_fd Prefixes arrive here (int32 length, then the choices; -1 ends the server).
+ * @param cmd_fd Prefixes arrive here (int32 length, the walk, then the choices; length -1 ends the server).
  * @param rep_fd Frames go here (int32 pid, int32 wait status, uint64 length, report bytes). */
 static void worker_main(const sched_config *cfg, int cmd_fd, int rep_fd) __attribute__((noreturn));
 static void worker_main(const sched_config *cfg, int cmd_fd, int rep_fd)
 {
-    prefix pre = { calloc(SCHED_MAX_CHOICES, sizeof(uint16_t)), 0, 0, 0 };
+    prefix pre = { .ch = calloc(SCHED_MAX_CHOICES, sizeof(uint16_t)) };
     if (!pre.ch) _exit(2);
     for (;;) {
         int32_t n;
         if (read_all(cmd_fd, &n, 4) != 0 || n < 0 || n > SCHED_MAX_CHOICES) _exit(0);
+        sched_child_plan how = {0};
+        if (read_all(cmd_fd, &how.walk, sizeof how.walk) != 0) _exit(0);
         if (n && read_all(cmd_fd, pre.ch, (size_t)n * sizeof(uint16_t)) != 0) _exit(0);
         pre.len = n;
         child c;
-        if (child_spawn(cfg, pre, 0, 0, 0, &c) != 0) _exit(2);
+        if (child_spawn(cfg, pre, how, &c) != 0) _exit(2);
         int e;
         while ((e = child_read(&c)) == 0) {}
         close(c.fd);
@@ -375,31 +435,27 @@ static void workers_stop(worker *w, int n)
     }
 }
 
-/** @brief Send a prefix to an idle fork server.
+/** @brief Send a draw to an idle fork server.
  * @param w The server.
- * @param pre The prefix (ownership moves to the server's record).
+ * @param job The draw.
  * @return 0, or -1 on a write error. */
-static int worker_send(worker *w, prefix pre)
+static int worker_send(worker *w, draw *job)
 {
-    const int32_t n = pre.len;
-    if (sched_write_all(w->cmd_fd, &n, 4) || (n && sched_write_all(w->cmd_fd, pre.ch, (size_t)n * sizeof(uint16_t))))
+    const prefix *pre = &job->c.pre;
+    const int32_t n = pre->len;
+    if (sched_write_all(w->cmd_fd, &n, 4) || sched_write_all(w->cmd_fd, &job->walk, sizeof job->walk) ||
+        (n && sched_write_all(w->cmd_fd, pre->ch, (size_t)n * sizeof(uint16_t))))
         return -1;
-    memset(&w->c, 0, sizeof w->c);
-    w->c.pre = pre;
-    w->busy = 1;
+    job->state = DRAW_RUNNING;
+    w->job = job;
     w->rlen = 0;
     return 0;
 }
 
-/** @brief Read what a busy server sent; when a whole frame is in, decode it into the stacks and the result.
- * @param cfg The configuration.
+/** @brief Read what a busy server sent; when a whole frame is in, store the report in its draw and leave the server idle.
  * @param w The server.
- * @param bd Bounds.
- * @param now Current-pair stack.
- * @param later Deferred stack.
- * @param r Result.
  * @return 0, or -1 on an explorer error. */
-static int worker_read(const sched_config *cfg, worker *w, const bounds *bd, pstack *now, pstack *later, sched_result *r)
+static int worker_read(worker *w)
 {
     if (w->rcap - w->rlen < 65536) {
         const size_t cap = w->rcap ? w->rcap * 2 : 131072;
@@ -416,138 +472,221 @@ static int worker_read(const sched_config *cfg, worker *w, const bounds *bd, pst
     int32_t hdr[2]; uint64_t len;
     memcpy(hdr, w->raw, 8); memcpy(&len, w->raw + 8, 8);
     if (w->rlen < 16 + len) return 0;
-    child *c = &w->c;
+    child *c = &w->job->c;
+    c->buf = malloc(len ? len : 1);
+    if (!c->buf) return -1;
+    memcpy(c->buf, w->raw + 16, len);
+    c->len = (size_t)len;
     c->pid = hdr[0];
-    c->buf = w->raw + 16; c->len = (size_t)len;
-    child_report rep;
-    memset(&rep, 0, sizeof rep);
-    if (child_expand(c, bd, now, later, r, &rep) != 0) rep.status = -1;
-    const int ws = hdr[1];
-    if (rep.status == SCHED_CHILD_PASS && !(WIFEXITED(ws) && WEXITSTATUS(ws) == 0)) rep.status = -1;
-    account(cfg, c, &rep, bd, r);
-    free(c->pre.ch);
-    c->buf = NULL;
-    w->busy = 0;
-    w->rlen = 0;
+    w->job->ws = hdr[1];
+    w->job->state = DRAW_DONE;
+    w->job = NULL;
     return 0;
 }
 
-/** @brief Give every idle fork server a prefix from the current-pair stack, unless exploration is stopping.
- * @param w The servers.
- * @param nw How many.
- * @param now Current-pair stack.
- * @param stopped Nonzero once no new schedule may start.
- * @return The servers busy afterwards, or -1 on a write error. */
-static int servers_feed(worker *w, int nw, pstack *now, int stopped)
+/** @brief Advance the exploration's random state and return a number below n.
+ * @param x The exploration, its state not 0.
+ * @param n The limit, positive.
+ * @return The number. */
+static long pick_below(explorer *x, long n)
 {
-    int busy = 0;
-    for (int i = 0; i < nw; i++) {
-        if (!w[i].busy && !stopped && now->n > 0 && worker_send(&w[i], now->v[--now->n]) != 0) return -1;
-        busy += w[i].busy;
+    /* xorshift64*: never reaches 0 from a nonzero state. */
+    x->rng ^= x->rng >> 12; x->rng ^= x->rng << 25; x->rng ^= x->rng >> 27;
+    return (long)((x->rng * 0x2545f4914f6cdd1dull >> 16) % (uint64_t)n);
+}
+
+/** @brief Take a prefix off the current-pair stack: the last pushed, or with a random state a uniformly drawn one.
+ * @param x The exploration, the stack not empty.
+ * @return The prefix. */
+static prefix ps_take(explorer *x)
+{
+    pstack *st = &x->now;
+    if (x->rng) {
+        const long k = pick_below(x, st->n);
+        const prefix t = st->v[k];
+        st->v[k] = st->v[st->n - 1];
+        st->v[st->n - 1] = t;
     }
-    return busy;
+    return st->v[--st->n];
+}
+
+/** @brief Draw the next prefix into the queue when the draw's turn has come.
+ * @param x The exploration.
+ * @return 1 when one was drawn; 0 when the lag, the limit, a failure or an empty stack forbids it. */
+static int draw_next(explorer *x)
+{
+    if (x->now.n == 0 || x->drawn - x->applied >= DRAW_LAG) return 0;
+    if ((x->cfg->stop_on_fail && x->r->found) || (x->limit && x->drawn >= x->limit)) return 0;
+    draw *q = &x->q[x->drawn % DRAW_LAG];
+    memset(q, 0, sizeof *q);
+    q->c.pre = ps_take(x);
+    if (x->sampling) {
+        q->walk.seed = (uint64_t)pick_below(x, INT64_MAX) + 1;
+        q->walk.p = x->bd.max_p - q->c.pre.p;
+        q->walk.d = x->bd.max_d - q->c.pre.d;
+        q->walk.len = x->walk_len;
+    }
+    x->drawn++;
+    return 1;
+}
+
+/** @brief Expand and account the oldest draw not yet applied, whose report is in.
+ * @param x The exploration.
+ * @param path Scratch path of SCHED_MAX_CHOICES choices. */
+static void draw_apply(explorer *x, prefix *path)
+{
+    draw *q = &x->q[x->applied % DRAW_LAG];
+    child_report rep;
+    memset(&rep, 0, sizeof rep);
+    if (child_expand(x, &q->c, path, &rep) != 0) rep.status = -1;
+    if (rep.status == SCHED_CHILD_PASS && !(WIFEXITED(q->ws) && WEXITSTATUS(q->ws) == 0)) rep.status = -1;
+    account(x->cfg, &q->c, &rep, path, x->r);
+    digest_add(x->r, path);
+    free(q->c.pre.ch);
+    free(q->c.buf);
+    x->applied++;
+}
+
+/** @brief Hand waiting draws to idle servers, oldest first.
+ * @param x The exploration.
+ * @return 0, or -1 on a write error. */
+static int servers_feed(explorer *x)
+{
+    int k = 0;
+    for (long i = x->applied; i < x->drawn; i++) {
+        draw *q = &x->q[i % DRAW_LAG];
+        if (q->state != DRAW_WAITING) continue;
+        while (k < x->nw && x->w[k].job) k++;
+        if (k == x->nw) return 0;
+        if (worker_send(&x->w[k], q) != 0) return -1;
+    }
+    return 0;
 }
 
 /** @brief Wait until a busy server has sent data, and read it from every server that has.
- * @param cfg The configuration.
- * @param w The servers.
- * @param nw How many.
- * @param bd Bounds.
- * @param now Current-pair stack.
- * @param later Deferred stack.
- * @param r Result.
+ * @param x The exploration, with a busy server.
  * @return 0, or -1 on an explorer error. */
-static int servers_collect(const sched_config *cfg, worker *w, int nw, const bounds *bd, pstack *now, pstack *later,
-                           sched_result *r)
+static int servers_collect(explorer *x)
 {
-    struct pollfd pf[64];
-    int np = 0, idx[64];
-    for (int i = 0; i < nw; i++)
-        if (w[i].busy) { pf[np] = (struct pollfd){ w[i].rep_fd, POLLIN, 0 }; idx[np++] = i; }
+    struct pollfd pf[MAX_WORKERS];
+    int np = 0, idx[MAX_WORKERS];
+    for (int i = 0; i < x->nw; i++)
+        if (x->w[i].job) { pf[np] = (struct pollfd){ x->w[i].rep_fd, POLLIN, 0 }; idx[np++] = i; }
     if (poll(pf, (nfds_t)np, -1) < 0) return errno == EINTR ? 0 : -1;
     for (int k = 0; k < np; k++)
-        if (pf[k].revents && worker_read(cfg, &w[idx[k]], bd, now, later, r) != 0) return -1;
+        if (pf[k].revents && worker_read(&x->w[idx[k]]) != 0) return -1;
     return 0;
 }
 
-/** @brief Run every prefix on the current-pair stack (and the prefixes they spawn) to completion on the fork servers.
- * @param cfg The configuration.
- * @param w The servers.
- * @param nw How many.
- * @param bd Bounds.
- * @param now Current-pair stack.
- * @param later Deferred stack.
- * @param r Result.
- * @return 0, 1 when stopped early, -1 on an explorer error. */
-static int run_pair_servers(const sched_config *cfg, worker *w, int nw, const bounds *bd, pstack *now, pstack *later,
-                            sched_result *r)
+/** @brief Run the pending prefixes (and the prefixes they spawn) until none may be drawn, and expand every report.
+ *
+ * Drawing goes before expanding, so the sequence of the two is fixed by the
+ * counts alone and never by which report is in.
+ * @param x The exploration.
+ * @return 0, 1 when prefixes are left because of a failure or the limit, -1 on an explorer error. */
+static int run_pending(explorer *x)
 {
+    prefix path = { .ch = malloc(SCHED_MAX_CHOICES * sizeof(uint16_t)) };
+    if (!path.ch) return -1;
+    int e = 0;
     for (;;) {
-        const int busy = servers_feed(w, nw, now, must_stop(cfg, r));
-        if (busy < 0) return -1;
-        if (busy == 0) return must_stop(cfg, r);
-        if (servers_collect(cfg, w, nw, bd, now, later, r) != 0) return -1;
+        while (draw_next(x)) {}
+        if (x->applied == x->drawn) break;
+        if ((e = servers_feed(x)) != 0) break;
+        if (x->q[x->applied % DRAW_LAG].state == DRAW_DONE) draw_apply(x, &path);
+        else if ((e = servers_collect(x)) != 0) break;
     }
+    free(path.ch);
+    if (e != 0) return -1;
+    return x->now.n > 0 || (x->cfg->stop_on_fail && x->r->found);
 }
 
 /** @brief Move every deferred prefix the pair covers onto the current-pair stack.
- * @param bd The pair.
- * @param now Current-pair stack.
- * @param later Deferred stack. */
-static void undefer(const bounds *bd, pstack *now, pstack *later)
+ * @param x The exploration. */
+static void undefer(explorer *x)
 {
+    pstack *later = &x->later;
     long keep = 0;
     for (long i = 0; i < later->n; i++) {
-        if (later->v[i].p <= bd->p && later->v[i].d <= bd->d) ps_push(now, later->v[i]);
+        if (later->v[i].p <= x->bd.p && later->v[i].d <= x->bd.d) ps_push(&x->now, later->v[i]);
         else later->v[keep++] = later->v[i];
     }
     later->n = keep;
 }
 
-/** @brief DFS over the joint bound: pairs in order of p + d, then p.
+/** @brief Run the random sample of the schedules costlier than the pairs run whole, under the full bound.
+ * @param x The exploration (its configuration has a sample), every prefix not yet run deferred.
+ * @return As run_pending. */
+static int run_sample(explorer *x)
+{
+    sched_result *r = x->r;
+    x->bd.p = x->bd.max_p; x->bd.d = x->bd.max_d;
+    r->whole = r->schedules;
+    if (!x->limit || x->limit > x->drawn + x->cfg->sample) x->limit = x->drawn + x->cfg->sample;
+    if (!x->rng) x->rng = 1;
+    x->sampling = 1;
+    x->walk_len = r->schedules ? (int)(r->choices_total / r->schedules) : 0;
+    undefer(x);
+    return run_pending(x);
+}
+
+/** @brief Run the bound pairs up to a cost whole, in order of p + d, then p.
+ * @param x The exploration, the root prefix pending.
+ * @param cost Highest p + d.
+ * @return As run_pending. */
+static int run_whole(explorer *x, int cost)
+{
+    for (int sum = 0; sum <= cost; sum++) {
+        for (int p = 0; p <= sum && p <= x->bd.max_p; p++) {
+            const int d = sum - p;
+            if (d > x->bd.max_d) continue;
+            x->bd.p = p; x->bd.d = d;
+            undefer(x);
+            const int e = run_pending(x);
+            if (e != 0) return e;
+            x->r->reached_p = p; x->r->reached_d = d;
+        }
+    }
+    return 0;
+}
+
+/** @brief DFS over the joint bound: whole, or with a sample whole up to cost 1.
  * @param cfg The configuration.
  * @param r The result.
  * @return 0, or -1 on an explorer error. */
 static int explore_dfs(const sched_config *cfg, sched_result *r)
 {
-    pstack now = {0}, later = {0};
-    const int mp = cfg->max_preemptions, md = cfg->max_deviations;
-    const int nw = cfg->jobs > 1 ? (cfg->jobs < 64 ? cfg->jobs : 64) : 1;
-    worker w[64];
-    if (workers_start(cfg, w, nw) != 0) return -1;
-    ps_push(&now, (prefix){ NULL, 0, 0, 0 });
+    explorer *x = calloc(1, sizeof *x);
+    if (!x) return -1;
+    x->cfg = cfg; x->r = r;
+    x->limit = cfg->max_schedules; x->rng = cfg->seed;
+    x->bd = (bounds){ 0, 0, cfg->max_preemptions, cfg->max_deviations };
+    x->nw = cfg->jobs > 1 ? (cfg->jobs < MAX_WORKERS ? cfg->jobs : MAX_WORKERS) : 1;
+    if (workers_start(cfg, x->w, x->nw) != 0) { free(x); return -1; }
+    ps_push(&x->now, (prefix){0});
     r->reached_p = r->reached_d = -1;
-    int e = 0;
-    for (int sum = 0; sum <= mp + md && e == 0; sum++) {
-        for (int p = 0; p <= sum && p <= mp; p++) {
-            const int d = sum - p;
-            if (d > md) continue;
-            const bounds bd = { p, d, mp, md };
-            undefer(&bd, &now, &later);
-            e = run_pair_servers(cfg, w, nw, &bd, &now, &later, r);
-            if (e != 0) break;
-            r->reached_p = p; r->reached_d = d;
-        }
-    }
-    workers_stop(w, nw);
-    if (e == 0) r->complete = later.n == 0;
-    ps_free(&now);
-    ps_free(&later);
+    const int full = cfg->max_preemptions + cfg->max_deviations;
+    const int whole = cfg->sample > 0 && full > 1 ? 1 : full;
+    int e = run_whole(x, whole);
+    if (e == 0 && whole < full) e = run_sample(x);
+    workers_stop(x->w, x->nw);
+    r->complete = e == 0;
+    ps_free(&x->now);
+    ps_free(&x->later);
+    free(x);
     return e < 0 ? -1 : 0;
 }
 
 /** @brief Run one child to completion and decode its end record (PCT and replay).
  * @param cfg The configuration.
  * @param pre Its prefix.
- * @param pct Nonzero for PCT.
- * @param seed PCT seed.
- * @param trace_always Write the trace on a pass too.
+ * @param how As child_spawn's.
  * @param r Result.
  * @return 0, or -1 on an explorer error. */
-static int run_single(const sched_config *cfg, prefix pre, int pct, uint64_t seed, int trace_always, sched_result *r)
+static int run_single(const sched_config *cfg, prefix pre, sched_child_plan how, sched_result *r)
 {
     child c;
-    if (child_spawn(cfg, pre, pct, seed, trace_always, &c) != 0) return -1;
+    if (child_spawn(cfg, pre, how, &c) != 0) return -1;
     int e;
     while ((e = child_read(&c)) == 0) {}
     close(c.fd);
@@ -561,13 +700,12 @@ static int run_single(const sched_config *cfg, prefix pre, int pct, uint64_t see
     while (at < c.len) {
         const uint8_t tag = c.buf[at++];
         if (tag == SCHED_REC_END) { if (decode_end(c.buf, at, c.len, &rep) != 0) rep.status = -1; break; }
-        if (tag != SCHED_REC_CHOICE || at + 2 > c.len) return -1;
+        if (tag != SCHED_REC_CHOICE || at + 4 > c.len) return -1;
         uint16_t n; memcpy(&n, c.buf + at, 2);
-        at += 2 + 2u * n;   /* a replay reports the choices past its string; nothing to expand */
+        at += 4 + 2u * n;   /* a replay reports the choices past its string; nothing to expand */
     }
-    if (trace_always && rep.status == SCHED_CHILD_PASS && cfg->trace_path) collect_trace(cfg, c.pid, 1);
-    const bounds bd = { 0, 0, 0, 0 };
-    account(cfg, &c, &rep, &bd, r);
+    if (how.trace_always && rep.status == SCHED_CHILD_PASS && cfg->trace_path) collect_trace(cfg, c.pid, 1);
+    account(cfg, &c, &rep, &pre, r);
     free(c.buf);
     return 0;
 }
@@ -584,7 +722,7 @@ static int explore_pct(const sched_config *cfg, sched_result *r)
         uint64_t z = st;
         z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
         z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
-        if (run_single(cfg, (prefix){ NULL, 0, 0, 0 }, 1, z ^ (z >> 31), 0, r) != 0) return -1;
+        if (run_single(cfg, (prefix){0}, (sched_child_plan){ .pct = 1, .pct_seed = z ^ (z >> 31) }, r) != 0) return -1;
         if (must_stop(cfg, r)) break;
     }
     r->complete = 0;
@@ -601,7 +739,7 @@ int sched_explore(const sched_config *cfg, sched_result *out)
     else {
         prefix pre;
         if (prefix_parse(cfg->replay, &pre) != 0) { fprintf(stderr, "sched: malformed choice string\n"); return 2; }
-        e = run_single(cfg, pre, 0, 0, 1, out);
+        e = run_single(cfg, pre, (sched_child_plan){ .trace_always = 1 }, out);
         free(pre.ch);
     }
     if (e < 0) { perror("sched: explorer"); return 2; }
@@ -615,8 +753,10 @@ void sched_print_result(const char *label, const sched_result *r)
            label, r->schedules, r->failures, r->pruned, r->steps_max,
            r->schedules ? (double)r->steps_total / (double)r->schedules : 0.0, r->choices_max,
            r->reached_p, r->reached_d, r->complete ? " complete" : "");
+    if (r->whole) printf(" whole=%ld sampled=%ld", r->whole, r->schedules - r->whole);
     if (r->found)
-        printf(" FOUND at (%d,%d): %s; choices %s", r->found_p, r->found_d, r->message, r->choices);
+        printf(" FOUND at (%d,%d), schedule %ld: %s; choices %s", r->found_p, r->found_d, r->found_at, r->message, r->choices);
+    else if (r->set_digest) printf(" set=%016llx", (unsigned long long)r->set_digest);
     printf("\n");
     fflush(stdout);
 }

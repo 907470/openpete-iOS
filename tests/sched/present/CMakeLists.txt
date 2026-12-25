@@ -148,7 +148,7 @@ endif()
 # the mutated copy in place of the original. Mutants of present_thread.c and of the scene ring; a ring
 # mutant changes the ring source its patch names.
 set(PT_MUTANTS_PT claim_by_flag drain_no_release drain_no_busy_wait drain_release_before_claim
-    drain_no_flush busy_exit_no_signal kick_no_signal)
+    drain_no_flush busy_exit_no_signal kick_no_signal busy_after_unlock)
 set(PT_MUTANTS_RING retire_early census_no_presented)
 # The race detector's controls (present_thread.c, noise build only): a lock removed around a protocol access.
 set(PT_MUTANTS_NOISE)
@@ -221,8 +221,13 @@ endforeach()
 add_custom_target(present_sched_mutants DEPENDS ${PT_MUTANT_TARGETS})
 add_dependencies(present_sched present_sched_mutants)
 
+# The unit row: per scenario and present-timing configuration every schedule of cost p + d <= 1 (24 to
+# 890) and 1000 of the costlier ones, drawn at random; then the negative controls under the same limits.
+# One seed names one set of schedules, whatever the number of workers and the load.
+# Over 24 seeds the slowest control of cost <= 1 is caught at schedule 70, and at 286 in the unseeded order;
+# busy_after_unlock, of cost 2, is caught in every one of the 24, at 782 to 1566, and at 34472 in the unseeded order.
 add_test(NAME present_sched
-         COMMAND present_sched --out ${CMAKE_CURRENT_BINARY_DIR}/run
+         COMMAND present_sched --out ${CMAKE_CURRENT_BINARY_DIR}/run --sample 1000 --seed 1
                  --sub $<TARGET_FILE:present_sched_r3> --mutants ${PT_MUT_BIN})
 
 # The upkeep fence (scripts/fences/sched_seams.py): the protocol objects' synchronisation calls are
@@ -265,6 +270,13 @@ set_tests_properties(sched_seams_selftest PROPERTIES LABELS "fence" SKIP_RETURN_
 
 add_test(NAME present_sched_extract_test
          COMMAND ${Python3_EXECUTABLE} ${PT_DIR}/test_extract_ring.py)
+
+# The exhaustive run (label slow): every schedule under each scenario's bound, about 500,000 in all, and
+# the negative controls. The wall limit only ends a hung run: it takes about ten CPU minutes.
+add_test(NAME present_sched_soak_exhaustive
+         COMMAND present_sched --out ${CMAKE_CURRENT_BINARY_DIR}/exhaustive
+                 --sub $<TARGET_FILE:present_sched_r3> --mutants ${PT_MUT_BIN})
+set_tests_properties(present_sched_soak_exhaustive PROPERTIES LABELS "slow" TIMEOUT 3600)
 
 # The PCT soak (label slow): every scenario of the shipped ring and the random_clients scenario,
 # 2,000-step change-point range, ten minutes, base seed from the date; run at the end of a change to
