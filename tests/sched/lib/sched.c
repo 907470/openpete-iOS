@@ -1,11 +1,14 @@
 /* sched.c - the scheduler runtime, run inside each forked child.
  *
- * The baton is `running`, guarded by s.mx: a thread runs user code only
- * while running equals its id, and touches scheduler state only then. A
- * thread at a yield records its pending operation and the blocking
- * predicate it waits on, then the yielding thread itself makes the next
- * scheduling decision and hands the baton over. See op_sched.h for the cost
- * model. */
+ * The baton is one post on a thread's semaphore: a thread runs user code
+ * and touches scheduler state only between receiving the post and making
+ * the next one. A thread at a yield records its pending operation and the
+ * blocking predicate it waits on, then the yielding thread itself makes the
+ * next scheduling decision and hands the baton over. The schedule's threads
+ * share one CPU (cpu_pin): only one of them ever runs, and a wake on
+ * another CPU costs more than the steps between two of them. The trace is
+ * recorded as events and turned into text only when it is written, which a
+ * passing schedule never does. See op_sched.h for the cost model. */
 #define _GNU_SOURCE
 #include "op_sched_internal.h"
 
@@ -13,6 +16,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
+#include <semaphore.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,13 +26,26 @@
 
 enum { MAX_THREADS = 32, MAX_EVENTS = 256, MAX_NAMES = 256, SITE_LEN = 96 };
 
+/** What a trace event records. */
+typedef enum { TR_NAME, TR_STEP, TR_TIME, TR_SPURIOUS, TR_CHOOSE, TR_CREATE } trace_kind;
+
+/** One trace event; its text is made by trace_print. */
+typedef struct trace_event {
+    trace_kind kind;
+    int id, a, b;          /* thread; TR_STEP: operation; TR_CHOOSE: index, count; TR_CREATE: creator */
+    int64_t t0, t1;        /* TR_STEP: step, clock; TR_TIME: from, to */
+    const char *text;      /* thread name, object name or choice site */
+    const char *site;      /* TR_STEP: site text, or NULL to name ra */
+    const void *obj, *ra;
+} trace_event;
+
 /** What a thread at a yield waits for. */
 typedef enum { BLK_NONE, BLK_MUTEX, BLK_COND, BLK_SLEEP, BLK_JOIN, BLK_PRED } blk_kind;
 
 /** One scheduled thread. */
 typedef struct thr {
     pthread_t pt;
-    pthread_cond_t cv;
+    sem_t baton;           /* posted once per turn handed to the thread */
     int used, done;
     int (*fn)(void *);
     void *arg;
@@ -35,7 +53,7 @@ typedef struct thr {
     const char *name;
     sched_op_kind op;
     const void *obj;
-    char site[SITE_LEN];
+    const char *site;      /* pending operation's site text, or NULL: named by ra */
     blk_kind blk;
     sched_mutex *bm;
     sched_cond *bc;
@@ -47,7 +65,7 @@ typedef struct thr {
     int starter;           /* creator waiting for this thread's first yield, or -1 */
     int (*pred)(void *);   /* BLK_PRED: wake predicate */
     void *pred_arg;
-    const void *ra;        /* pending operation's code address, for the step hook */
+    const void *ra;        /* pending operation's code address, for the step hook and the trace */
 } thr;
 
 /** A pending timed event. */
@@ -60,19 +78,17 @@ typedef enum { ALT_THREAD, ALT_SPURIOUS, ALT_ADVANCE, ALT_TO_DEADLINE } alt_kind
 typedef struct alt { alt_kind kind; int val; uint8_t dp, dd; } alt;
 
 static struct {
-    pthread_mutex_t mx;
-    pthread_cond_t all_done;
-    int finished;
+    sem_t finished;        /* posted when every thread is done */
     thr t[MAX_THREADS];
     int n;
-    int running, cur;
+    int cur;
     int64_t clock;
     uint64_t wait_seq;
     long steps;
     const sched_child_plan *plan;
     uint16_t *log;
     int nlog;
-    char *trace;
+    trace_event *trace;
     size_t trace_len, trace_cap;
     uint8_t *rep;          /* choice records, sent with the end record */
     size_t rep_len, rep_cap;
@@ -89,6 +105,7 @@ static struct {
     int in_hook;
     int64_t advanced;
     sched_fail_hook fail_hook;
+    sched_end_hook end_hook;
 } s;
 
 static __thread int tl_id = -1;
@@ -136,28 +153,17 @@ static void rep_add(const void *p, size_t n)
     s.rep_len += n;
 }
 
-/** @brief Append formatted text to the in-memory trace.
- * @param fmt printf format. */
-static void trace_add(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void trace_add(const char *fmt, ...)
+/** @brief Append an event to the trace; when memory runs out the event is dropped.
+ * @param e The event. */
+static void trace_add(trace_event e)
 {
-    char line[512];
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(line, sizeof line, fmt, ap);
-    va_end(ap);
-    if (n < 0) return;
-    if ((size_t)n >= sizeof line) n = (int)sizeof line - 1;
-    if (s.trace_len + (size_t)n + 1 > s.trace_cap) {
-        size_t cap = s.trace_cap ? s.trace_cap * 2 : 65536;
-        while (cap < s.trace_len + (size_t)n + 1) cap *= 2;
-        char *nb = realloc(s.trace, cap);
+    if (s.trace_len == s.trace_cap) {
+        const size_t cap = s.trace_cap ? s.trace_cap * 2 : 1024;
+        trace_event *nb = realloc(s.trace, cap * sizeof *nb);
         if (!nb) return;
         s.trace = nb; s.trace_cap = cap;
     }
-    memcpy(s.trace + s.trace_len, line, (size_t)n);
-    s.trace_len += (size_t)n;
-    s.trace[s.trace_len] = 0;
+    s.trace[s.trace_len++] = e;
 }
 
 /** @brief Return the trace name of an object: its registered name, else obj#k by first appearance.
@@ -180,11 +186,21 @@ static const char *obj_name(const void *p, char *buf, size_t cap)
     return "obj#?";
 }
 
-void sched_name(const void *obj, const char *name)
+/** @brief Set an object's trace name in the name table.
+ * @param obj The object.
+ * @param name The name (kept by pointer). */
+static void name_set(const void *obj, const char *name)
 {
     for (int i = 0; i < s.nnames; i++)
         if (s.names[i].p == obj) { s.names[i].name = name; return; }
     if (s.nnames < MAX_NAMES) { s.names[s.nnames].p = obj; s.names[s.nnames].name = name; s.nnames++; }
+}
+
+void sched_name(const void *obj, const char *name)
+{
+    /* In a schedule the name takes effect from here on in the trace, so it is an event. */
+    if (s.plan) trace_add((trace_event){ .kind = TR_NAME, .obj = obj, .text = name });
+    else name_set(obj, name);
 }
 
 /** @brief Name a code address as symbol+offset or exe+offset, stable across runs of one binary.
@@ -225,17 +241,44 @@ static void choices_string(char *out, size_t cap)
     if (n == 0) snprintf(out, cap, "-");
 }
 
-/** @brief Write the trace to the plan's trace file (a per-process name the explorer collects), or stderr. */
-static void trace_flush(void)
+/** @brief Print the events recorded so far as trace lines, naming objects in order of appearance.
+ * @param f Destination. */
+static void trace_print(FILE *f)
+{
+    for (size_t i = 0; i < s.trace_len; i++) {
+        const trace_event *e = &s.trace[i];
+        const char *who = e->text ? e->text : "?";
+        char nb[32], site[SITE_LEN];
+        switch (e->kind) {
+        case TR_NAME: name_set(e->obj, e->text); break;
+        case TR_STEP:
+            if (e->site) snprintf(site, sizeof site, "%s", e->site);
+            else site_of_ra(e->ra, site, sizeof site);
+            fprintf(f, "%lld t=%lld T%d(%s) %s %s @%s\n", (long long)e->t0, (long long)e->t1, e->id, who,
+                    k_op_names[e->a], obj_name(e->obj, nb, sizeof nb), site);
+            break;
+        case TR_TIME: fprintf(f, "time %lld -> %lld\n", (long long)e->t0, (long long)e->t1); break;
+        case TR_SPURIOUS: fprintf(f, "spurious-wake T%d\n", e->id); break;
+        case TR_CHOOSE: fprintf(f, "choose %s = %d/%d\n", who, e->a, e->b); break;
+        case TR_CREATE: fprintf(f, "create T%d(%s) by T%d\n", e->id, who, e->a); break;
+        }
+    }
+    s.trace_len = 0;
+}
+
+/** @brief Write the trace to the plan's trace file (a per-process name the explorer collects), or stderr.
+ * @param fail The failure message that ends it, or NULL. */
+static void trace_flush(const char *fail)
 {
     const char *path = s.plan->trace_path;
-    if (!path) { if (s.trace && !s.plan->cfg->quiet) fputs(s.trace, stderr); return; }
+    if (!path && s.plan->cfg->quiet) return;
     char tmp[1024];
-    snprintf(tmp, sizeof tmp, "%s.%ld.part", path, (long)getpid());
-    FILE *f = fopen(tmp, "w");
+    if (path) snprintf(tmp, sizeof tmp, "%s.%ld.part", path, (long)getpid());
+    FILE *f = path ? fopen(tmp, "w") : stderr;
     if (!f) return;
-    if (s.trace) fputs(s.trace, f);
-    fclose(f);
+    trace_print(f);
+    if (fail) fprintf(f, "FAIL %s\n", fail);
+    if (path) fclose(f);
 }
 
 /** @brief Send the end record (status, steps, choice count, message, choice string) and exit.
@@ -245,19 +288,20 @@ static void child_end(int status, const char *msg) __attribute__((noreturn));
 static void child_end(int status, const char *msg)
 {
     if (status == SCHED_CHILD_PASS) sched_tsan_poll();
-    char ch[4096];
-    choices_string(ch, sizeof ch);
-    if (status != SCHED_CHILD_PASS || s.plan->trace_always) trace_flush();
+    if (s.end_hook) s.end_hook();
+    char ch[4096] = "";   /* the explorer keeps a failing schedule's string only */
+    if (status != SCHED_CHILD_PASS) choices_string(ch, sizeof ch);
+    if (status != SCHED_CHILD_PASS || s.plan->trace_always) trace_flush(status != SCHED_CHILD_PASS ? msg : NULL);
     const int fd = s.plan->report_fd;
     if (fd >= 0) {
         const uint8_t tag = SCHED_REC_END;
         const int32_t st = status, nc = s.nlog;
         const int64_t steps = s.steps;
         const uint16_t ml = (uint16_t)strnlen(msg, 511), cl = (uint16_t)strnlen(ch, 4095);
+        rep_add(&tag, 1); rep_add(&st, 4); rep_add(&steps, 8);
+        rep_add(&nc, 4); rep_add(&ml, 2); rep_add(msg, ml);
+        rep_add(&cl, 2); rep_add(ch, cl);
         sched_write_all(fd, s.rep, s.rep_len);
-        sched_write_all(fd, &tag, 1); sched_write_all(fd, &st, 4); sched_write_all(fd, &steps, 8);
-        sched_write_all(fd, &nc, 4); sched_write_all(fd, &ml, 2); sched_write_all(fd, msg, ml);
-        sched_write_all(fd, &cl, 2); sched_write_all(fd, ch, cl);
     }
     fflush(NULL);
     sched_tsan_ignore(-1);
@@ -277,7 +321,6 @@ void sched_fail(const char *fmt, ...)
         s.fail_hook = NULL;   /* a hook that fails again reports its own message */
         h(msg, sizeof msg);
     }
-    trace_add("FAIL %s\n", msg);
     if (!s.plan->cfg->quiet) {
         char ch[4096];
         choices_string(ch, sizeof ch);
@@ -340,7 +383,7 @@ static void fire_events(void)
 static void clock_to(int64_t t)
 {
     if (t > s.clock) {
-        trace_add("time %lld -> %lld\n", (long long)s.clock, (long long)t);
+        trace_add((trace_event){ .kind = TR_TIME, .t0 = s.clock, .t1 = t });
         s.clock = t;
     }
     const int64_t h = s.plan->cfg->horizon_ns;
@@ -460,7 +503,7 @@ static int decide(void)
         }
         const alt ch = a[idx];
         if (ch.kind == ALT_THREAD) return ch.val;
-        if (ch.kind == ALT_SPURIOUS) { s.t[ch.val].woken = 1; trace_add("spurious-wake T%d\n", ch.val); continue; }
+        if (ch.kind == ALT_SPURIOUS) { s.t[ch.val].woken = 1; trace_add((trace_event){ .kind = TR_SPURIOUS, .id = ch.val }); continue; }
         if (ch.kind == ALT_ADVANCE) {
             s.advanced += s.plan->cfg->advance[ch.val];
             clock_to(s.clock + s.plan->cfg->advance[ch.val]);
@@ -470,24 +513,51 @@ static int decide(void)
     }
 }
 
-/** @brief Append the trace line of the operation thread id is about to execute.
+/** @brief Record the trace event of the operation thread id is about to execute.
  * @param id The thread. */
 static void trace_step(int id)
 {
     const thr *t = &s.t[id];
-    char nb[32];
-    trace_add("%ld t=%lld T%d(%s) %s %s @%s\n", s.steps, (long long)s.clock, id,
-              t->name ? t->name : "?", k_op_names[t->op], obj_name(t->obj, nb, sizeof nb), t->site);
+    trace_add((trace_event){ .kind = TR_STEP, .id = id, .a = (int)t->op, .t0 = s.steps, .t1 = s.clock,
+                             .text = t->name, .site = t->site, .obj = t->obj, .ra = t->ra });
 }
 
-/** @brief Hand the baton to a thread and wake it; s.mx is held.
- * @param next The thread. */
-static void hand_to(int next)
+/** @brief Wait for a semaphore, retrying when a signal interrupts the wait.
+ * @param sem The semaphore. */
+static void sem_take(sem_t *sem)
 {
-    s.running = next;
+    while (sem_wait(sem) != 0 && errno == EINTR) {}
+}
+
+/** @brief Pass the baton from one thread to another; the caller touches no scheduler state after it.
+ *
+ * Nothing is posted when a thread keeps the baton: it must not wait then.
+ * @param me The thread that holds the baton.
+ * @param next The thread that gets it. */
+static void baton_pass(int me, int next)
+{
+    if (next != me) sem_post(&s.t[next].baton);
+}
+
+/** @brief Decide, record the chosen operation in the trace, and make its thread the current one.
+ * @return The thread to pass the baton to. */
+static int next_turn(void)
+{
+    const int next = decide();
     s.cur = next;
     trace_step(next);
-    pthread_cond_signal(&s.t[next].cv);
+    return next;
+}
+
+/** @brief At a new thread's first yield or its finish before one, make its creator current again without a decision.
+ * @param t The thread, whose starter is cleared.
+ * @return The creator. */
+static int starter_turn(thr *t)
+{
+    const int st = t->starter;
+    t->starter = -1;
+    s.cur = st;
+    return st;
 }
 
 /** @brief Run the step hook, if any, with the scheduler inactive for the caller.
@@ -506,13 +576,17 @@ static void run_hook(int id, sched_op_kind kind, const void *obj, const void *ra
 void sched_set_step_hook(sched_step_hook fn, void *arg) { s.hook = fn; s.hook_arg = arg; }
 
 void sched_set_fail_hook(sched_fail_hook fn) { s.fail_hook = fn; }
+
+void sched_set_end_hook(sched_end_hook fn) { s.end_hook = fn; }
+
 long sched_steps(void) { return s.steps; }
 int64_t sched_advanced_ns(void) { return s.advanced; }
 
 /** @brief Record the calling thread's pending operation, decide, and run when chosen.
  * @param kind Operation kind.
  * @param obj Object.
- * @param site Site text. */
+ * @param site Site text (kept by pointer), or NULL to name the site by ra.
+ * @param ra Code address. */
 static void yield_op(sched_op_kind kind, const void *obj, const char *site, const void *ra)
 {
     const int me = tl_id;
@@ -520,34 +594,20 @@ static void yield_op(sched_op_kind kind, const void *obj, const char *site, cons
     sched_tsan_ignore(1);
     sched_tsan_poll();
     t->op = kind; t->obj = obj; t->ra = ra;
-    snprintf(t->site, sizeof t->site, "%s", site ? site : "?");
-    if (t->starter < 0) run_hook(me, kind, obj, ra);
-    pthread_mutex_lock(&s.mx);
-    if (t->starter >= 0) {
+    t->site = site;
+    int next;
+    if (t->starter < 0) {
+        run_hook(me, kind, obj, ra);
+        s.cur = me;
+        next = next_turn();
+    } else {
         /* The first yield after creation: the pending operation is now
          * known; give the baton back to the creator without a decision. */
-        const int st = t->starter;
-        t->starter = -1;
-        s.running = st; s.cur = st;
-        pthread_cond_signal(&s.t[st].cv);
-    } else {
-        s.cur = me;
-        hand_to(decide());
+        next = starter_turn(t);
     }
-    while (s.running != me) pthread_cond_wait(&t->cv, &s.mx);
-    pthread_mutex_unlock(&s.mx);
+    baton_pass(me, next);
+    if (next != me) sem_take(&t->baton);
     sched_tsan_ignore(0);
-}
-
-/** @brief Yield with a site named by a code address.
- * @param kind Operation kind.
- * @param obj Object.
- * @param ra Code address. */
-static void yield_ra(sched_op_kind kind, const void *obj, const void *ra)
-{
-    char site[SITE_LEN];
-    site_of_ra(ra, site, sizeof site);
-    yield_op(kind, obj, site, ra);
 }
 
 int sched_active(void) { return s.active && tl_id >= 0 && !s.in_hook; }
@@ -557,13 +617,13 @@ int64_t sched_now(void) { return s.clock; }
 void sched_point(sched_op_kind kind, const void *obj, const char *site)
 {
     if (!sched_active()) return;
-    yield_op(kind, obj, site, NULL);
+    yield_op(kind, obj, site ? site : "?", NULL);
 }
 
 void sched_point_ra(sched_op_kind kind, const void *obj, const void *ra)
 {
     if (!sched_active()) return;
-    yield_ra(kind, obj, ra);
+    yield_op(kind, obj, NULL, ra);
 }
 
 int sched_choose(int n, const char *site)
@@ -576,7 +636,7 @@ int sched_choose(int n, const char *site)
     if (s.plan->pct && rng_unit() < s.plan->cfg->pct_deviation) pct = 1 + (int)(splitmix(&s.rng) % (uint64_t)(n - 1));
     sched_tsan_ignore(1);
     const int idx = take_choice(n, dp, dd, pct);
-    trace_add("choose %s = %d/%d\n", site ? site : "?", idx, n);
+    trace_add((trace_event){ .kind = TR_CHOOSE, .text = site, .a = idx, .b = n });
     sched_tsan_ignore(0);
     return idx;
 }
@@ -590,14 +650,14 @@ int sched_choose_uniform(int n, const char *site)
     const int pct = s.plan->pct ? (int)(splitmix(&s.rng) % (uint64_t)n) : 0;
     sched_tsan_ignore(1);
     const int idx = take_choice(n, dp, dd, pct);
-    trace_add("choose %s = %d/%d\n", site ? site : "?", idx, n);
+    trace_add((trace_event){ .kind = TR_CHOOSE, .text = site, .a = idx, .b = n });
     sched_tsan_ignore(0);
     return idx;
 }
 
 int64_t sched_clock_read(const void *ra)
 {
-    if (sched_active()) yield_ra(SCHED_OP_CLOCK, NULL, ra);
+    if (sched_active()) yield_op(SCHED_OP_CLOCK, NULL, NULL, ra);
     return s.clock;
 }
 
@@ -606,7 +666,7 @@ void sched_sleep_until(int64_t t, const void *ra)
     if (!sched_active()) return;
     thr *me = &s.t[tl_id];
     me->blk = BLK_SLEEP; me->deadline = t;
-    yield_ra(SCHED_OP_SLEEP, NULL, ra);
+    yield_op(SCHED_OP_SLEEP, NULL, NULL, ra);
     me->blk = BLK_NONE; me->deadline = -1;
 }
 
@@ -615,7 +675,7 @@ int sched_wait_pred(int (*pred)(void *), void *arg, int64_t deadline, const void
     if (!sched_active()) return pred(arg);
     thr *me = &s.t[tl_id];
     me->blk = BLK_PRED; me->pred = pred; me->pred_arg = arg; me->deadline = deadline;
-    yield_ra(SCHED_OP_DEVICE, obj, ra);
+    yield_op(SCHED_OP_DEVICE, obj, NULL, ra);
     const int ok = pred(arg);
     me->blk = BLK_NONE; me->pred = NULL; me->pred_arg = NULL; me->deadline = -1;
     return ok;
@@ -635,7 +695,7 @@ static void mutex_take(sched_mutex *m, int depth, const void *ra)
 {
     thr *me = &s.t[tl_id];
     me->blk = BLK_MUTEX; me->bm = m;
-    yield_ra(SCHED_OP_LOCK, m, ra);
+    yield_op(SCHED_OP_LOCK, m, NULL, ra);
     me->blk = BLK_NONE; me->bm = NULL;
     if (m->owner == tl_id) m->depth += depth;
     else { m->owner = tl_id; m->depth = depth; }
@@ -651,7 +711,7 @@ void sched_mutex_lock(sched_mutex *m, const void *ra)
 int sched_mutex_trylock(sched_mutex *m, const void *ra)
 {
     if (!sched_active()) return 1;
-    yield_ra(SCHED_OP_TRYLOCK, m, ra);
+    yield_op(SCHED_OP_TRYLOCK, m, NULL, ra);
     if (m->owner >= 0 && m->owner != tl_id) return 0;
     if (m->owner == tl_id) m->depth++;
     else { m->owner = tl_id; m->depth = 1; }
@@ -662,7 +722,7 @@ int sched_mutex_trylock(sched_mutex *m, const void *ra)
 void sched_mutex_unlock(sched_mutex *m, const void *ra)
 {
     if (!sched_active()) return;
-    yield_ra(SCHED_OP_UNLOCK, m, ra);
+    yield_op(SCHED_OP_UNLOCK, m, NULL, ra);
     if (m->owner != tl_id) sched_fail("unlock of a mutex T%d does not hold (owner T%d)", tl_id, m->owner);
     sched_tsan_release(m);
     if (--m->depth == 0) m->owner = -1;
@@ -672,14 +732,14 @@ int sched_cond_wait(sched_cond *c, sched_mutex *m, int64_t timeout_ns, const voi
 {
     if (!sched_active()) return 1;
     thr *me = &s.t[tl_id];
-    yield_ra(SCHED_OP_COND_WAIT, c, ra);
+    yield_op(SCHED_OP_COND_WAIT, c, NULL, ra);
     if (m->owner != tl_id) sched_fail("condition wait without its mutex (T%d, owner T%d)", tl_id, m->owner);
     const int depth = m->depth;
     sched_tsan_release(m);
     m->owner = -1; m->depth = 0;
     me->blk = BLK_COND; me->bc = c; me->woken = 0; me->wait_seq = ++s.wait_seq;
     me->deadline = timeout_ns >= 0 ? s.clock + timeout_ns : -1;
-    yield_ra(SCHED_OP_COND_WAKE, c, ra);
+    yield_op(SCHED_OP_COND_WAKE, c, NULL, ra);
     const int signaled = me->woken;
     me->blk = BLK_NONE; me->bc = NULL; me->woken = 0; me->deadline = -1;
     mutex_take(m, depth, ra);
@@ -707,14 +767,14 @@ static void cond_wake(sched_cond *c, int all)
 void sched_cond_signal(sched_cond *c, const void *ra)
 {
     if (!sched_active()) return;
-    yield_ra(SCHED_OP_SIGNAL, c, ra);
+    yield_op(SCHED_OP_SIGNAL, c, NULL, ra);
     cond_wake(c, 0);
 }
 
 void sched_cond_broadcast(sched_cond *c, const void *ra)
 {
     if (!sched_active()) return;
-    yield_ra(SCHED_OP_BROADCAST, c, ra);
+    yield_op(SCHED_OP_BROADCAST, c, NULL, ra);
     cond_wake(c, 1);
 }
 
@@ -725,21 +785,11 @@ static void thread_finish(void)
     sched_tsan_release(&s.t[me].done);
     sched_tsan_ignore(1);
     if (s.t[me].starter < 0) run_hook(me, SCHED_OP_KINDS, NULL, NULL);
-    pthread_mutex_lock(&s.mx);
     s.t[me].done = 1;
     s.cur = me;
-    if (s.t[me].starter >= 0) {
-        const int st = s.t[me].starter;
-        s.t[me].starter = -1;
-        s.running = st; s.cur = st;
-        pthread_cond_signal(&s.t[st].cv);
-    } else if (all_done()) {
-        s.finished = 1;
-        pthread_cond_broadcast(&s.all_done);
-    } else {
-        hand_to(decide());
-    }
-    pthread_mutex_unlock(&s.mx);
+    if (s.t[me].starter >= 0) baton_pass(me, starter_turn(&s.t[me]));
+    else if (all_done()) sem_post(&s.finished);
+    else baton_pass(me, next_turn());
     sched_tsan_ignore(0);
 }
 
@@ -751,9 +801,7 @@ static void *thread_trampoline(void *p)
     const int id = (int)(intptr_t)p;
     tl_id = id;
     sched_tsan_ignore(1);
-    pthread_mutex_lock(&s.mx);
-    while (s.running != id) pthread_cond_wait(&s.t[id].cv, &s.mx);
-    pthread_mutex_unlock(&s.mx);
+    sem_take(&s.t[id].baton);
     sched_tsan_ignore(0);
     sched_tsan_acquire(&s.t[id]);
     s.t[id].ret = s.t[id].fn(s.t[id].arg);
@@ -770,9 +818,9 @@ static int thread_slot(const char *name)
     const int id = s.n++;
     thr *t = &s.t[id];
     memset(t, 0, sizeof *t);
-    pthread_cond_init(&t->cv, NULL);
+    sem_init(&t->baton, 0, 0);
     t->used = 1; t->name = name; t->deadline = -1; t->op = SCHED_OP_START;
-    snprintf(t->site, sizeof t->site, "start");
+    t->site = "start";
     t->starter = -1;
     t->prio = rng_unit() * 1000.0;   /* PCT: random initial priority */
     return id;
@@ -791,7 +839,7 @@ int sched_thread_create(int (*fn)(void *), void *arg, const char *name, const vo
     const int id = thread_slot(name);
     if (id < 0) sched_fail("thread limit %d reached", MAX_THREADS);
     s.t[id].fn = fn; s.t[id].arg = arg; s.t[id].starter = me;
-    trace_add("create T%d(%s) by T%d\n", id, name ? name : "?", me);
+    trace_add((trace_event){ .kind = TR_CREATE, .id = id, .a = me, .text = name });
     sched_tsan_ignore(0);
     sched_tsan_release(&s.t[id]);
     pthread_attr_t at;
@@ -801,11 +849,8 @@ int sched_thread_create(int (*fn)(void *), void *arg, const char *name, const vo
         sched_fail("pthread_create failed");
     pthread_attr_destroy(&at);
     sched_tsan_ignore(1);
-    pthread_mutex_lock(&s.mx);
-    s.running = id;
-    pthread_cond_signal(&s.t[id].cv);
-    while (s.running != me) pthread_cond_wait(&s.t[me].cv, &s.mx);
-    pthread_mutex_unlock(&s.mx);
+    baton_pass(me, id);
+    sem_take(&s.t[me].baton);
     sched_tsan_ignore(0);
     return id;
 }
@@ -815,7 +860,7 @@ int sched_thread_join(int id, const void *ra)
     if (!sched_active() || id < 0 || id >= s.n) return 0;
     thr *me = &s.t[tl_id];
     me->blk = BLK_JOIN; me->join_id = id;
-    yield_ra(SCHED_OP_JOIN, &s.t[id], ra);
+    yield_op(SCHED_OP_JOIN, &s.t[id], NULL, ra);
     me->blk = BLK_NONE;
     sched_tsan_acquire(&s.t[id].done);
     return s.t[id].ret;
@@ -837,25 +882,34 @@ static void pct_setup(void)
     for (int k = 0; k < s.nchange; k++) s.change_at[k] = 1 + (long)(splitmix(&s.rng) % (uint64_t)range);
 }
 
+/** @brief Keep the process, and the threads it will create, on the CPU it runs on now. */
+static void cpu_pin(void)
+{
+    const int cpu = sched_getcpu();
+    if (cpu < 0 || cpu >= CPU_SETSIZE) return;
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    CPU_SET(cpu, &one);
+    (void)sched_setaffinity(0, sizeof one, &one);   /* a refusal costs time, not correctness */
+}
+
 void sched_child_run(const sched_child_plan *plan)
 {
+    cpu_pin();
     s.plan = plan;
     s.rng = plan->pct_seed ? plan->pct_seed : 1;
-    pthread_mutex_init(&s.mx, NULL);
-    pthread_cond_init(&s.all_done, NULL);
+    sem_init(&s.finished, 0, 0);
     s.log = calloc(SCHED_MAX_CHOICES, sizeof *s.log);
     if (!s.log) _exit(3);
     s.clock = plan->cfg->start_ns > 0 ? plan->cfg->start_ns : 1000000000;
     if (plan->pct) pct_setup();
     const int id = thread_slot("main");
     tl_id = id;
-    s.running = id; s.cur = id;
+    s.cur = id;
     s.active = 1;
     plan->cfg->scenario(plan->cfg->arg);
     thread_finish();
     sched_tsan_ignore(1);
-    pthread_mutex_lock(&s.mx);
-    while (!s.finished) pthread_cond_wait(&s.all_done, &s.mx);
-    pthread_mutex_unlock(&s.mx);
+    sem_take(&s.finished);
     child_end(SCHED_CHILD_PASS, "");
 }

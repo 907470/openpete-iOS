@@ -91,10 +91,35 @@ static pt_counters *g_report;   /* the suite's shared counters, where a mutant's
  * own, and reports which disarmed property fired first. */
 static unsigned g_armed = ~0u;
 
-void pt_site_hit(pt_site site) { if (g_ctr && site < PT_SITE_COUNT) __atomic_add_fetch(&g_ctr->site[site], 1, __ATOMIC_RELAXED); }
+/** What the current schedule counted. Only the thread holding the baton counts, so plain adds do; the
+ * schedule's end adds the sums to the shared counters, which every worker writes. */
+static struct { int on; unsigned long site[PT_SITE_COUNT], prop_eval[P_COUNT]; } g_tally;
+
+/** @brief Add the schedule's tally to the shared counters and stop tallying. */
+static void tally_publish(void)
+{
+    g_tally.on = 0;
+    if (!g_ctr) return;
+    for (int i = 0; i < PT_SITE_COUNT; i++)
+        if (g_tally.site[i]) __atomic_add_fetch(&g_ctr->site[i], g_tally.site[i], __ATOMIC_RELAXED);
+    for (int p = 0; p < P_COUNT; p++)
+        if (g_tally.prop_eval[p]) __atomic_add_fetch(&g_ctr->prop_eval[p], g_tally.prop_eval[p], __ATOMIC_RELAXED);
+}
+
+void pt_site_hit(pt_site site)
+{
+    if (site >= PT_SITE_COUNT) return;
+    if (g_tally.on) g_tally.site[site]++;
+    else if (g_ctr) __atomic_add_fetch(&g_ctr->site[site], 1, __ATOMIC_RELAXED);
+}
+
 /** @brief Count one evaluation of a property.
  * @param p The property. */
-static void prop_eval(pt_prop p) { if (g_ctr) __atomic_add_fetch(&g_ctr->prop_eval[p], 1, __ATOMIC_RELAXED); }
+static void prop_eval(pt_prop p)
+{
+    if (g_tally.on) g_tally.prop_eval[p]++;
+    else if (g_ctr) __atomic_add_fetch(&g_ctr->prop_eval[p], 1, __ATOMIC_RELAXED);
+}
 
 /* ------------------------------------------------------- schedule state */
 
@@ -197,13 +222,30 @@ static int site_rules(site_rule *r)
     return n;
 }
 
+/** @brief Return the classification rules, rebuilt when a synchronisation object they name was created or destroyed.
+ * @param n Receives their count.
+ * @return The rules. */
+static const site_rule *site_rules_now(int *n)
+{
+    static site_rule r[32];
+    static int count;
+    static const void *built_for[4];
+    const void *now[4] = { s_pt.mx, s_pt.cv, s_pt.idle_cv, s_ring_mx };
+    if (!count || memcmp(now, built_for, sizeof now) != 0) {
+        count = site_rules(r);
+        memcpy(built_for, now, sizeof now);
+    }
+    *n = count;
+    return r;
+}
+
 /** @brief Count the seam site of a yield by the first rule matching its operation and object.
  * @param kind The pending operation.
  * @param obj The operation's object. */
 static void classify(sched_op_kind kind, const void *obj)
 {
-    site_rule r[32];
-    const int n = site_rules(r);
+    int n;
+    const site_rule *r = site_rules_now(&n);
     const uintptr_t a = (uintptr_t)obj;
     for (int i = 0; i < n; i++) {
         if (!(r[i].kinds & K(kind))) continue;
@@ -943,6 +985,8 @@ static void scenario_main(void *arg)
     sched_sdl_admit("openpete-present");
     sched_set_step_hook(step_hook, NULL);
     sched_set_fail_hook(fail_hook);
+    sched_set_end_hook(tally_publish);
+    g_tally.on = 1;
     g_sc->fn();
     quiesce_checks();
 }

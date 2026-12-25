@@ -273,6 +273,13 @@ typedef void (*sched_fail_hook)(char *msg, size_t cap);
  * @param fn The hook, or NULL. */
 void sched_set_fail_hook(sched_fail_hook fn);
 
+/** Runs once when a schedule ends, passed or failed, in the thread that ends it. */
+typedef void (*sched_end_hook)(void);
+
+/** @brief Install the hook that runs when the schedule ends (a harness publishes what it counted there).
+ * @param fn The hook, or NULL. */
+void sched_set_end_hook(sched_end_hook fn);
+
 /** @brief Return the virtual time the schedule has advanced by deviation (a time advance while a thread was enabled).
  * @return Nanoseconds. */
 int64_t sched_advanced_ns(void);
