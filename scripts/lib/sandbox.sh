@@ -22,9 +22,11 @@
 # Each root's state/openpete/cache is a link to one shared directory,
 # $OPENPETE_SANDBOX_CACHE, else $XDG_CACHE_HOME/openpete-harness/cache
 # (~/.cache/openpete-harness/cache), so the Vulkan pipeline cache stays warm
-# across runs. The link is a Linux symbolic link: a Windows exe given a root
-# on a Windows drive (OPENPETE_SANDBOX_PARENT=/mnt/c/...) gets a plain
-# directory there instead and runs with a cold pipeline cache.
+# across runs. The link is a Linux symbolic link, which Windows does not
+# follow: scripts/lib/wslenv.sh and hostenv.child_env hand a Windows exe the
+# shared directory itself in OPENPETE_PIPELINE_CACHE_DIR. A root on a Windows
+# drive (OPENPETE_SANDBOX_PARENT=/mnt/c/...) gets a plain directory instead,
+# and a run there starts with a cold pipeline cache.
 #
 # OPENPETE_CARD_DIR is exported as <root>/cards for the harnesses that make
 # per-run card directories inside it (scripts/lib/game.sh pg_capture).

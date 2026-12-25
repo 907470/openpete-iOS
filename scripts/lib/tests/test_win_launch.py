@@ -8,6 +8,8 @@ through. RecordMinimizeTest runs check_record_minimize.sh in a scratch tree
 with shell stand-ins for the exe, powershell.exe, wslpath and ffprobe: the
 exe or the PowerShell side refused once and then started, the exe refused on
 every try or from the second leg on, and an exe that starts and fails.
+CacheDirTest: the pipeline-cache directory a sandboxed launch hands the exe,
+by wslenv_forward and by hostenv.child_env.
 
 Run: python3 scripts/lib/tests/test_win_launch.py
 
@@ -198,6 +200,72 @@ class RecordMinimizeTest(Scratch):
     def test_already_running(self):
         rc, _last, out, tries = self.check(running=2)
         self.assertEqual((rc, tries), (3, 0), out)
+
+
+class CacheDirTest(unittest.TestCase):
+    """A sandbox root whose cache is a Linux link, which Windows cannot follow."""
+
+    BASH = ('. scripts/lib/wslenv.sh; wslenv_forward "$@"; [ ${#WSLENV_ARGS[@]} -eq 0 ] || '
+            'env "${WSLENV_ARGS[@]}" bash -c \'echo "$WSLENV"; echo "${OPENPETE_PIPELINE_CACHE_DIR:-}"\'')
+    PYTHON = ('import sys; sys.path.insert(0, "scripts/lib"); from hostenv import child_env; '
+              'e = child_env(dict(a.split("=", 1) for a in sys.argv[1:])); '
+              'print(e.get("WSLENV", "")); print(e.get("OPENPETE_PIPELINE_CACHE_DIR", ""))')
+
+    def setUp(self):
+        self.d = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        self.shared, self.root = f"{self.d}/shared", f"{self.d}/root"
+        os.makedirs(self.shared)
+        os.makedirs(f"{self.root}/state/openpete")
+        self.cache = f"{self.root}/state/openpete/cache"
+
+    def forward(self, *knobs, **ambient):
+        """{helper: (the names that cross, the directory the child reads)}."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_") and k != "WSLENV"}
+        env.update(ambient)
+        out = {}
+        for name, argv in (("bash", ["bash", "-c", self.BASH, "_"]), ("python", ["python3", "-c", self.PYTHON])):
+            r = subprocess.run(argv + list(knobs), cwd=ROOT, env=env, capture_output=True, text=True, check=True)
+            wslenv, _, path = (r.stdout.rstrip("\n") + "\n").partition("\n")
+            out[name] = (set(filter(None, wslenv.split(":"))), path.strip())
+        return out
+
+    def test_link(self):
+        os.symlink(self.shared, self.cache)
+        for name, (names, path) in self.forward("OPENPETE_VIBRATION=0", OPENPETE_SANDBOX=self.root).items():
+            with self.subTest(name):
+                self.assertEqual(path, self.shared)
+                self.assertEqual(names, {"OPENPETE_VIBRATION/w", "OPENPETE_SANDBOX/wp",
+                                         "OPENPETE_PIPELINE_CACHE_DIR/wp"})
+
+    def test_plain_directory(self):
+        os.makedirs(self.cache)
+        for name, (names, path) in self.forward(OPENPETE_SANDBOX=self.root).items():
+            with self.subTest(name):
+                self.assertEqual((names, path), ({"OPENPETE_SANDBOX/wp"}, ""))
+
+    def test_callers_directory_wins(self):
+        os.symlink(self.shared, self.cache)
+        for own, flag in (("/mine", "/wp"), ("C:\\own", "/w")):
+            for name, (names, path) in self.forward(f"OPENPETE_PIPELINE_CACHE_DIR={own}",
+                                                    OPENPETE_SANDBOX=self.root).items():
+                with self.subTest(name, own=own):
+                    self.assertEqual(path, own)
+                    self.assertEqual(names, {"OPENPETE_PIPELINE_CACHE_DIR" + flag, "OPENPETE_SANDBOX/wp"})
+
+    def test_ambient_directory_crosses(self):
+        os.symlink(self.shared, self.cache)
+        for sandbox in ({"OPENPETE_SANDBOX": self.root}, {}):
+            for own, flag in (("/mine", "/wp"), ("C:\\own", "/w")):
+                for name, (names, path) in self.forward(OPENPETE_PIPELINE_CACHE_DIR=own, **sandbox).items():
+                    with self.subTest(name, own=own, sandbox=bool(sandbox)):
+                        self.assertEqual(path, own)
+                        self.assertEqual(names, {"OPENPETE_PIPELINE_CACHE_DIR" + flag} | {k + "/wp" for k in sandbox})
+
+    def test_no_sandbox(self):
+        for name, (names, path) in self.forward("OPENPETE_VIBRATION=0").items():
+            with self.subTest(name):
+                self.assertEqual((names, path), ({"OPENPETE_VIBRATION/w"}, ""))
 
 
 if __name__ == "__main__":

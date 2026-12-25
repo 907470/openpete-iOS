@@ -32,12 +32,25 @@ FORWARDED = {"OPENPETE_THREAD_ROLE_FATAL": "/w", "OPENPETE_THREAD_ROLE_REPORT": 
 
 def child_env(knobs, base=None):
     """os.environ (or `base`) plus `knobs`, with WSLENV extended to match;
-    the FORWARDED knobs set in the environment cross too."""
+    the FORWARDED knobs set in the environment cross too.
+
+    Windows does not follow the Linux link a sandbox root holds for its
+    pipeline cache, so OPENPETE_PIPELINE_CACHE_DIR names the link's target; a
+    Linux child reads the same directory either way. One the caller sets, in
+    `knobs` or in the environment, crosses instead, translated when it is a
+    Linux path."""
     env = dict(os.environ if base is None else base)
     knobs = knobs or {}
     env.update({k: str(v) for k, v in knobs.items()})
-    names = ":".join([f"{k}/w" for k in knobs]
-                     + [k + f for k, f in FORWARDED.items() if env.get(k) and k not in knobs])
+    crossing = [f"{k}/w" for k in knobs if k != "OPENPETE_PIPELINE_CACHE_DIR"]
+    crossing += [k + f for k, f in FORWARDED.items() if env.get(k) and k not in knobs]
+    cache = os.path.join(env.get("OPENPETE_SANDBOX") or "", "state", "openpete", "cache")
+    if env.get("OPENPETE_SANDBOX") and os.path.islink(cache) and not env.get("OPENPETE_PIPELINE_CACHE_DIR"):
+        env["OPENPETE_PIPELINE_CACHE_DIR"] = os.path.realpath(cache)
+    own = env.get("OPENPETE_PIPELINE_CACHE_DIR")
+    if own or "OPENPETE_PIPELINE_CACHE_DIR" in knobs:
+        crossing.append("OPENPETE_PIPELINE_CACHE_DIR" + ("/wp" if (own or "").startswith("/") else "/w"))
+    names = ":".join(crossing)
     if not names:
         return env
     env["WSLENV"] = f"{env['WSLENV']}:{names}" if env.get("WSLENV") else names

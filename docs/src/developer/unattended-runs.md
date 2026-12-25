@@ -188,8 +188,10 @@ one shared pipeline cache, `~/.cache/openpete-harness/cache`
 (`OPENPETE_SANDBOX_CACHE`), so runs stay warm. `op_sandbox_run_root` and
 `hostenv.sandbox_run_root()` make a fresh root per run; `pg_capture` uses
 one for every run. `scripts/lib/wslenv.sh` and `hostenv.child_env` forward
-the root to a Windows exe as a Windows path; a root on a Windows drive
-gets a plain cache directory instead of the link.
+the root to a Windows exe as a Windows path, and the shared cache directory
+as `OPENPETE_PIPELINE_CACHE_DIR` (the caller's own, when it sets one), since
+Windows does not follow the link; a
+root on a Windows drive gets a plain cache directory instead of the link.
 `scripts/fences/sandbox_guard.py` (in the `openpete_launch_guards` build
 target) refuses a script that launches the game without the library or the
 variable; a script that needs the player's real state or a fresh-user
