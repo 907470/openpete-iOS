@@ -735,6 +735,21 @@ target_include_directories(audio_volume_test PRIVATE
 set_target_properties(audio_volume_test PROPERTIES C_STANDARD 99)
 add_test(NAME audio_volume_test COMMAND audio_volume_test)
 
+# state_op_queue_test - the order queued savestate requests run in: a save or
+# a bug report passes a load that waits for its park site, and a save over the
+# slot such a load reads ends the load.
+add_executable(state_op_queue_test
+    state_op_queue_test.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/state_op_queue.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(state_op_queue_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/runtime
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(state_op_queue_test PROPERTIES C_STANDARD 11)
+add_test(NAME state_op_queue_test COMMAND state_op_queue_test)
+
 # music_route_test - the song a Spyro 1 music stream plays: the track of a
 # stream a savestate restores, found from its start LBA and channel, and the
 # retail end of a track a custom song had moved.

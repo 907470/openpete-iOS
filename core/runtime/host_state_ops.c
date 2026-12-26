@@ -3,6 +3,7 @@
 // the rewind driver.
 
 #include "host_state_ops.h"
+#include "state_op_queue.h"
 #include "openpete_env_rows.h"
 #include "host_control.h"
 #include "run_internal.h"
@@ -24,6 +25,7 @@
 #include "../rhi/rhi_gpu_audit.h"
 #include "openpete_keymap.h"
 #include "openpete_osd.h"
+#include "openpete_paths.h"
 #include "openpete_rewind.h"
 #include "openpete_input_log.h"
 #include "openpete_interp.h"
@@ -62,26 +64,12 @@ extern void PsyX_SPUAL_Speculate(int on, int commit);
  *
  * One-shot requests (the save and load hotkeys, a mod's request, the
  * scheduled --state-save-on-frame / --state-load-on-frame) enter a queue
- * whenever they are raised; state_ops_drain runs the queue in arrival order
- * at a final yield and keeps it otherwise. The periodic state work (the
+ * whenever they are raised; state_ops_drain runs the queue at a final yield
+ * (state_op_queue.h: arrival order, except that a save passes a load that
+ * waits) and keeps it otherwise. The periodic state work (the
  * stress harnesses, the rewind keyframe cadence and seek, the process
  * handoff, the runahead snapshot) runs only on an iteration whose drain
  * reported a final yield, and sits out the others. */
-typedef enum {
-    STATE_OP_SAVE_SLOT,   /* openpete_state_save to a slot */
-    STATE_OP_LOAD_SLOT,   /* openpete_state_load from a slot */
-    STATE_OP_SAVE_FILE,   /* openpete_state_save_file to a path */
-    STATE_OP_LOAD_FILE,   /* openpete_state_load_file from a path */
-    STATE_OP_BUG_REPORT,  /* openpete_bugreport_press: the bug-report bundle's press */
-} state_op_kind;
-
-typedef struct {
-    state_op_kind kind;
-    unsigned slot;        /* the slot of a slot op */
-    const char* path;     /* the path of a file op */
-    int deferred;         /* counted once in s_state_ops_deferred */
-    unsigned site_waits;  /* final yields a load spent at another park site */
-} state_op_t;
 
 /* Final yields a queued load waits for the fiber to park at its site. A
  * game's tick parks at each of its frame-wait sites every tick, so a site
@@ -89,6 +77,9 @@ typedef struct {
  * transition): loading at another site corrupts the timeline, so the load
  * is refused instead. 1800 final yields is at least 30 s of play. */
 #define STATE_LOAD_SITE_WAIT 1800u
+/* Final yields after which a load that still waits says so on screen, half a
+ * second to a second; a tick's own waits pass sooner. */
+#define STATE_LOAD_WAIT_TOAST 30u
 
 unsigned long long s_site_deferred[SITE_DEF_N];
 unsigned long long s_site_refused = 0;    /* queued loads refused at STATE_LOAD_SITE_WAIT */
@@ -156,26 +147,24 @@ void openpete_state_request(int load) {
     while (!SDL_CompareAndSwapAtomicInt(&s_state_slot_req, cur, cur | bit));
 }
 
+/** @brief Return the file of a slot, NULL when none resolves; the string lives as long as the process. */
+static const char* state_slot_file(unsigned slot) OP_REQUIRES(sim) {
+    static char s_file[OPENPETE_STATE_NUM_SLOTS][OPENPETE_PATH_MAX] OP_GUARDED_BY(sim);
+    if (openpete_state_slot_path(slot, s_file[slot], sizeof s_file[slot]) != 0) return NULL;
+    return s_file[slot];
+}
+
 /** @brief Queue one savestate request for the next final yield.
  * @param kind The operation.
  * @param slot The slot of a slot operation.
- * @param path The path of a file operation. */
+ * @param path The file it writes or reads, NULL for a bug report. */
 static void state_op_push(state_op_kind kind, unsigned slot, const char* path) {
     if (s_state_op_n == STATE_OP_QUEUE_LEN) {
         OPL_WARN_F("savestate", "state-op queue full (%d): request dropped", STATE_OP_QUEUE_LEN);
         return;
     }
-    s_state_ops[s_state_op_n++] = (state_op_t){kind, slot, path, 0, 0u};
+    s_state_ops[s_state_op_n++] = (state_op_t){kind, slot, path, 0, 0u, 0};
 }
-
-/* A request's outcome, as state_op_run and state_ops_drain report it: the
- * first three are openpete_state_save / openpete_state_load's return values. */
-enum {
-    STATE_OP_FAILED = -1,   /* save or load failed or refused; running state untouched */
-    STATE_OP_DONE = 0,      /* saved, or loaded */
-    STATE_OP_SITE = 1,      /* a load found another park site than its state's */
-    STATE_OP_SITE_REFUSED = 2, /* that load waited STATE_LOAD_SITE_WAIT final yields */
-};
 
 /** @brief Run one queued savestate request; a load that succeeds re-anchors the host frame counter.
  *
@@ -230,7 +219,7 @@ static int state_op_site_wait(state_op_t* op) {
  * switch in quick succession repaint one toast instead of stacking three. */
 #define STATE_SLOT_OSD_KEY "state.slot"
 
-/** @brief Post the OSD toast for a finished slot save or slot load.
+/** @brief Post the OSD toast for a finished slot save or slot load, or for a load that waits.
  *
  * File requests (the scheduled --state-save-on-frame / --state-load-on-frame
  * one-shots) post nothing: no player pressed a key for them. A failed slot
@@ -239,7 +228,7 @@ static int state_op_site_wait(state_op_t* op) {
  * file, a park site that did not recur) as a refused load, whose reason is
  * in the log.
  * @param op The finished request.
- * @param rc STATE_OP_DONE, STATE_OP_FAILED or STATE_OP_SITE_REFUSED. */
+ * @param rc Its outcome (state_op_queue.h); STATE_OP_SITE for a load that goes on waiting. */
 static void state_op_toast(const state_op_t* op, int rc) {
     const char* fmt = NULL;
     if (op->kind == STATE_OP_SAVE_SLOT)
@@ -248,6 +237,10 @@ static void state_op_toast(const state_op_t* op, int rc) {
         return;
     else if (rc == STATE_OP_DONE)
         fmt = "STATE LOADED: SLOT %u";
+    else if (rc == STATE_OP_SITE)
+        fmt = "LOAD WAITS: SLOT %u";
+    else if (rc == STATE_OP_SUPERSEDED)
+        return;   /* the save's own toast names the slot */
     else
         fmt = rc == STATE_OP_SITE_REFUSED || openpete_state_slot_present(op->slot)
                   ? "LOAD REFUSED: SLOT %u" : "LOAD: SLOT %u EMPTY";
@@ -263,6 +256,19 @@ static void state_slot_announce(unsigned slot) {
                         present ? "OCCUPIED" : "EMPTY");
 }
 
+/** @brief Run one queued request; a load at another park site waits, with a toast at its first yield, until its wait is over.
+ *
+ * @param op The request.
+ * @return Its outcome; STATE_OP_SITE while a load waits. */
+static int state_op_attempt(state_op_t* op) {
+    OP_ROLE_ASSERT(sim);
+    const int rc = state_op_run(op);
+    if (rc != STATE_OP_SITE) return rc;
+    if (!state_op_site_wait(op)) return STATE_OP_SITE_REFUSED;
+    if (op->site_waits == STATE_LOAD_WAIT_TOAST) state_op_toast(op, STATE_OP_SITE);
+    return STATE_OP_SITE;
+}
+
 int state_ops_drain(void) OP_REQUIRES(sim) {
     if (!openpete_yield_final) {
         s_state_yields_skipped++;
@@ -275,19 +281,7 @@ int state_ops_drain(void) OP_REQUIRES(sim) {
         }
         return 0;
     }
-    int done = 0;
-    while (done < s_state_op_n) {
-        state_op_t* op = &s_state_ops[done];
-        int rc = state_op_run(op);
-        if (rc == STATE_OP_SITE) {
-            if (state_op_site_wait(op)) break;
-            rc = STATE_OP_SITE_REFUSED;
-        }
-        state_op_toast(op, rc);
-        done++;
-    }
-    memmove(s_state_ops, s_state_ops + done, (size_t)(s_state_op_n - done) * sizeof s_state_ops[0]);
-    s_state_op_n -= done;
+    s_state_op_n = state_op_queue_run(s_state_ops, s_state_op_n, state_op_attempt, state_op_toast);
     return 1;
 }
 
@@ -301,9 +295,9 @@ void state_ops_collect(const openpete_options_t* opts) OP_REQUIRES(sim) {
     /* The save and load keys default to the number row. The slot is the one
      * the dev overlay shares. */
     if (hc_edge(OPK_STATE_SAVE, HC_GATE_MENU) || (req & STATE_REQ_SAVE))
-        state_op_push(STATE_OP_SAVE_SLOT, slot, NULL);
+        state_op_push(STATE_OP_SAVE_SLOT, slot, state_slot_file(slot));
     if (hc_edge(OPK_STATE_LOAD, HC_GATE_MENU) || (req & STATE_REQ_LOAD))
-        state_op_push(STATE_OP_LOAD_SLOT, slot, NULL);
+        state_op_push(STATE_OP_LOAD_SLOT, slot, state_slot_file(slot));
     const int key = (int)openpete_feed_key_now();
     if (!sched_saved && opts->state_save_on_frame >= 0 && key >= opts->state_save_on_frame) {
         sched_saved = true;

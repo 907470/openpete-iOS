@@ -33,7 +33,7 @@
   #define OPP_PORTABLE_DEFAULT 0
 #endif
 
-#define OPP_PATH_MAX 1024
+#define OPP_PATH_MAX OPENPETE_PATH_MAX
 
 /* -1 = platform default, else the openpete.toml directive. Atomic: the
  * config reader stores it while another thread may resolve the layout. */

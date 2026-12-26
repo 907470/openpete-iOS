@@ -29,6 +29,8 @@
 #ifndef OPENPETE_ATOMIC_FILE_H
 #define OPENPETE_ATOMIC_FILE_H
 
+#include "openpete_paths.h"   /* OPENPETE_PATH_MAX */
+
 #include <stddef.h>
 #include <stdio.h>
 
@@ -36,7 +38,7 @@
 extern "C" {
 #endif
 
-#define OP_ATOMIC_PATH_MAX 1400
+#define OP_ATOMIC_PATH_MAX OPENPETE_PATH_MAX
 
 /** Write-class flag: rename without flushing data or directory to the device. */
 #define OP_ATOMIC_NOSYNC 1u

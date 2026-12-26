@@ -309,6 +309,17 @@ int openpete_state_seed_game_dir(void);
  *         fit. */
 int openpete_state_resolve_dir(char* out, unsigned long out_size);
 
+/** @brief Build the path of a slot's state file, "<states dir>/slot<N>.state".
+ *
+ * The separator is a backslash on Windows and a slash elsewhere. Logs the
+ * reason on failure.
+ * @param slot Slot number, below OPENPETE_STATE_NUM_SLOTS.
+ * @param out Receives the path.
+ * @param out_size Capacity of @p out.
+ * @return 0 on success, -1 on an out-of-range slot, an unresolved states
+ *         directory or a path that does not fit. */
+int openpete_state_slot_path(unsigned slot, char* out, size_t out_size);
+
 /** @brief Report whether a slot's file exists as a regular file.
  *
  * A stat only; the magic and identity are not checked.

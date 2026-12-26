@@ -768,22 +768,13 @@ static int resolve_state_dir(char* out, size_t out_size) {
     return openpete_paths_game_state_dir("states", game_get_id(), out, out_size, 1);
 }
 
-/** @brief Build the path of a slot's state file, "<states dir>/slot<N>.state".
- *
- * The separator is a backslash on Windows and a slash elsewhere. Logs the
- * reason on failure.
- * @param slot Slot number, below OPENPETE_STATE_NUM_SLOTS.
- * @param out Receives the path.
- * @param out_size Capacity of @p out.
- * @return 0 on success, -1 on an out-of-range slot, an unresolved states
- *         directory or a path that does not fit. */
-static int slot_path(unsigned slot, char* out, size_t out_size) {
+int openpete_state_slot_path(unsigned slot, char* out, size_t out_size) {
     if (slot >= OPENPETE_STATE_NUM_SLOTS) {
         OPL_ERROR_F("savestate", "slot %u out of range (0..%u)",
                     slot, OPENPETE_STATE_NUM_SLOTS - 1);
         return -1;
     }
-    char dir[1024], name[32];
+    char dir[OPENPETE_PATH_MAX], name[32];
     if (resolve_state_dir(dir, sizeof(dir)) != 0) return -1;
     snprintf(name, sizeof name, "slot%u.state", slot);
     if (state_file_path(dir, name, out, out_size) != 0) {
@@ -794,8 +785,8 @@ static int slot_path(unsigned slot, char* out, size_t out_size) {
 }
 
 int openpete_state_slot_present(unsigned slot) {
-    char path[1280];
-    if (slot_path(slot, path, sizeof(path)) != 0) return 0;
+    char path[OPENPETE_PATH_MAX];
+    if (openpete_state_slot_path(slot, path, sizeof(path)) != 0) return 0;
     struct stat st;
     return (stat(path, &st) == 0 && (st.st_mode & S_IFREG)) ? 1 : 0;
 }
@@ -1013,8 +1004,8 @@ int openpete_state_save_file(const char* path, const CPUState* cpu,
 }
 
 int openpete_state_save(unsigned slot, const CPUState* cpu, unsigned frame) OP_REQUIRES(sim) {
-    char path[1280];
-    if (slot_path(slot, path, sizeof(path)) != 0) return -1;
+    char path[OPENPETE_PATH_MAX];
+    if (openpete_state_slot_path(slot, path, sizeof(path)) != 0) return -1;
     return openpete_state_save_file(path, cpu, frame);
 }
 
@@ -1258,7 +1249,7 @@ static int state_card_read(FILE* fp, const char* path, long body,
 static int state_card_admit(FILE* fp, const char* path, long body,
                             const openpete_state_header_t* hdr, state_card_t* c) {
     if (state_card_read(fp, path, body, hdr, c) != 0) return -1;
-    state_card_remap_apply(c, 1);
+    state_card_remap_apply(c, 0);
     return state_card_check(path, c);
 }
 
@@ -1278,11 +1269,7 @@ static int state_modset_verdict(const char* path, const char* tag) {
     const char* now_set = openpete_mods_modset_tag();
     switch (openpete_modset_compare(tag, now_order, now_set)) {
     case OPENPETE_MODSET_MATCH:
-        return 0;
     case OPENPETE_MODSET_SET_MATCH:
-        if (tag[0])
-            OPL_INFO_F("savestate", "%s: modset tag [%s] records no order; "
-                       "compared as a set", path, tag);
         return 0;
     case OPENPETE_MODSET_ORDER_DIFFERS:
         OPL_ERROR_F("savestate",
@@ -1305,6 +1292,19 @@ static int state_modset_verdict(const char* path, const char* tag) {
                     path, tag, now_order);
         return -1;
     }
+}
+
+/** @brief Log that an admitted state's modset tag records no order, so that only its set was compared.
+ *
+ * Logged by the attempt that applies the state: one that waits for the park
+ * site is repeated at every final yield.
+ * @param path The state file.
+ * @param tag The modset tag the state was saved under. */
+static void state_modset_note(const char* path, const char* tag) {
+    if (tag[0] && openpete_modset_compare(tag, openpete_mods_modset_order_tag(),
+                                          openpete_mods_modset_tag()) == OPENPETE_MODSET_SET_MATCH)
+        OPL_INFO_F("savestate", "%s: modset tag [%s] records no order; "
+                   "compared as a set", path, tag);
 }
 
 /** @brief Refuse a state the running mods cannot restore: another modset, or an arena ledger that is not a prefix match of the live one.
@@ -1450,7 +1450,10 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
                                            hdr.game_extra_bytes);
     /* The section was read again with the rest; the modsave rebind below
      * reads the remapped paths the admission checked. */
-    if (rc == 0) state_card_remap_apply(&card, 0);
+    if (rc == 0) {
+        state_card_remap_apply(&card, 1);
+        state_modset_note(path, tag_buf);
+    }
 
     if (rc != 0) {
         free(ram_buf); free(vram_buf); free(spu_buf); free(spumem_buf);
@@ -1538,8 +1541,8 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
 
 int openpete_state_load(unsigned slot, CPUState* cpu,
                         unsigned* out_frame) OP_REQUIRES(sim) {
-    char path[1280];
-    if (slot_path(slot, path, sizeof(path)) != 0) return -1;
+    char path[OPENPETE_PATH_MAX];
+    if (openpete_state_slot_path(slot, path, sizeof(path)) != 0) return -1;
     return openpete_state_load_file(path, cpu, out_frame);
 }
 

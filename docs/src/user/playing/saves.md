@@ -97,7 +97,8 @@ the slot key moves), and its **Save** <!-- id: knob:state_save --> and
 Each save, load and slot change raises an [on-screen notification](../graphics/display.md#on-screen-notifications)
 naming the slot and the result: **STATE SAVED**, **SAVE FAILED**,
 **STATE LOADED**, **LOAD REFUSED** (the reasons are below; the log names
-the one that applied), **LOAD: SLOT 2 EMPTY**, or, after the slot key,
+the one that applied), **LOAD WAITS** (see the last reason below),
+**LOAD: SLOT 2 EMPTY**, or, after the slot key,
 **STATE SLOT: 3 EMPTY** or **STATE SLOT: 3 OCCUPIED**. One notification
 carries all three keys, so pressing them in quick succession updates it in
 place. The log records the same events.
@@ -121,7 +122,11 @@ A load is refused, and the running game left untouched, when:
 - the game does not return to the wait point where the state was saved
   within 1800 of its waits (at least 30 seconds), for example because a
   pause menu or a level transition is running; the load waits that long,
-  and its notification appears when it is refused.
+  and its notification appears when it is refused. A state saved while a
+  load waits holds the moment you see; saved over the slot being loaded, it
+  ends the wait;
+- the file is damaged: its sizes do not add up, or it holds a value the
+  machine cannot have.
 
 !!! warning
     A savestate restores the whole machine, memory card data excepted: a
