@@ -2,7 +2,7 @@
 # tool: clang-tidy 14
 # options: Threshold=0 IgnoreMacros=true header-filter=.* cap=25
 # written-by: hook
-# head: b413236127ea6377cab2f5ec80beb5ce80827168
+# head: a38d85444a2baf818ccd89c5f15aabb11e2e614c
 file	function	score	marked	accepted
 core/config/config.c	materialize	32	0	
 core/config/config.c	openpete_config_report	42	0	
@@ -40,11 +40,10 @@ core/renderer/native_render.c	alpha_census	53	0
 core/renderer/native_render.c	compose_variant	30	0	
 core/renderer/native_render.c	draw_osd_overlay	52	0	
 core/renderer/native_render.c	draw_tex_runs	80	0	
-core/renderer/native_render.c	key_ident_check	33	0	
 core/renderer/native_render.c	native_depth_prepass	72	0	
 core/renderer/native_render.c	native_postfx_run	47	0	
 core/renderer/native_render.c	native_render_screenshot_all_impl	48	0	
-core/renderer/native_render.c	native_terrain_key_pass	63	0	
+core/renderer/native_render.c	native_terrain_key_pass	57	0	
 core/renderer/native_render.c	openpete_native_render_init	26	0	
 core/renderer/native_render.c	portal_cover_check	142	0	
 core/renderer/native_render.c	pt_dump_maybe	59	0	
