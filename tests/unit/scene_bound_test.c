@@ -14,6 +14,8 @@
 int rhi_tex_filter_models_wanted(void);
 /** @brief The session's filter: nearest. */
 int rhi_tex_filter_models_wanted(void) { return 0; }
+/** @brief The session's game: no draw whose picture is kept. */
+int openpete_kept_world_draw(void) { return 0; }
 
 static int s_failed;
 

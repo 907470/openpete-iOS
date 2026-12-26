@@ -29,7 +29,10 @@
 # row's window for every leg, headless included (default 640x448); a
 # `--legs eager|inline|all` token picks the row's live legs: the eager legs
 # and the control (eager, the default), the inline leg alone (inline), or
-# both (all).
+# both (all). A `--switch VBL` token adds the settings legs (switch_legs),
+# whose hold VBL, a VBL of the movie, lies between the freeze's start and the
+# dump; `--switch VBL:backdrop` where the game draws a copy of the level of
+# its own over the backdrop, which no setting changes.
 #
 # Legs per row: one headless capture; one live leg per tick scale (default
 # 0.25 0.5 1, --scales "A B ..."), Xvfb at the row's window (640x448 by
@@ -133,6 +136,105 @@ run_leg() {  # dir movie flim dump mode(headless|live|inline) scale bd(1|0)
     op_leg "$dir" live "${env[@]}" -- "${args[@]}" "${pace[@]}" --tick-scale "$scale" --perf-stats off --osd off
 }
 
+# Settings changed behind the game's pause screen. Every leg presents inline,
+# so its backdrop is the canonical pin, and holds the sim at VBL $5, inside the
+# pause, for 400 repaints. `fresh` is launched with the settings, `switched`
+# takes them during the hold, `stale` never does. Each trio runs twice at 16:9:
+# as it is, and with one change to 4:3 at the end of the hold (resize), which
+# draws the kept scene again whatever the settings did.
+# PASS: switched equals fresh, 0 px, in the backdrop and in the finished
+# picture. VACUOUS: stale equals fresh in either, the hold missed the pause, or
+# the filter was not drawn before the sim went on. The ground's mesh is built
+# for the texture mapping drawn, so the TEXTURES pair passes when switched lies
+# closer to fresh than stale does, and so does the finished picture of a
+# `:backdrop` row.
+# One eager leg (eager_leg) turns the filter on alone: its backdrop is drawn
+# again from the kept ring slot, and `bare` counts the slots that were fed
+# without texel bounds, 0 wanted. It runs at a quarter of the tick rate, so
+# that a software device shows a scene of the draw the pause keeps.
+switch_legs() {  # dir movie flim dump hold pin
+    local dir="$1" movie="$2" flim="$3" dump="$4" hold="$5" pin="$6" r k d bad=0 verdict why
+    local copied=0; [[ "$hold" == *:backdrop ]] && { copied=1; hold="${hold%:backdrop}"; }
+    local -a args=("${ROW_ARGS[@]}" --aspect 16:9) envs=("${ROW_ENV[@]}") ROW_ARGS ROW_ENV
+    local on="p20:texture-filter=1,p40:dither=1" size="p300:aspect=1"
+    local -A set=([stale]="--texture-filter nearest --dither 0" [fresh]="--texture-filter bilinear --dither 1"
+                  [switched]="--texture-filter nearest --dither 0"
+                  [fresh-affine]="--texture-filter bilinear --dither 1 --texture-mapping affine"
+                  [switched-affine]="--texture-filter nearest --dither 0 --texture-mapping perspective")
+    for r in as-is resize; do
+        for k in stale fresh switched fresh-affine switched-affine; do
+            local plan=""
+            [[ "$k" == switched* ]] && plan="$on"
+            [[ "$k" == switched-affine ]] && plan+=",p60:texture-mapping=1"
+            [[ "$r" == resize ]] && plan+="${plan:+,}$size"
+            # shellcheck disable=SC2206  # the settings are split into words
+            ROW_ARGS=("${args[@]}" ${set[$k]})
+            ROW_ENV=("${envs[@]}" "OPENPETE_PAUSE_AT_VBL=$hold,400,0")
+            [[ -n "$plan" ]] && ROW_ENV+=("OPENPETE_LIVE_SWITCH=$plan")
+            run_leg "$dir/$r-$k" "$movie" "$flim" "$dump" inline 1 1 || echo "  leg $r-$k produced no log"
+        done
+        for k in "" -affine; do
+            verdict=PASS; why=""
+            local -a px=()
+            for d in frozen picture; do
+                px+=("$(op_px_diff "$(switch_pic "$dir/$r-switched$k" $d)" "$(switch_pic "$dir/$r-fresh$k" $d)")"
+                     "$(op_px_diff "$(switch_pic "$dir/$r-stale" $d)" "$(switch_pic "$dir/$r-fresh$k" $d)")")
+            done
+            if ! switch_held "$dir/$r-switched$k/run.log" "$pin" "$dump"; then
+                verdict=VACUOUS; why="the hold missed the pause or the filter was not drawn in it"
+            elif ! [[ "${px[*]}" =~ ^[0-9]+(\ [0-9]+){3}$ ]]; then verdict=VACUOUS; why="an image is missing or of another size"
+            elif (( px[1] == 0 || px[3] == 0 )); then verdict=VACUOUS; why="the settings change nothing here"
+            elif [[ -z "$k" ]] && (( px[0] || (px[2] && !copied) )); then verdict=FAIL
+            elif (( px[0] >= px[1] || px[2] >= px[3] )); then verdict=FAIL; fi
+            [[ "$verdict" == PASS ]] || bad=1
+            echo "[live-freeze-bd] game=$GAME leg=switch-$r$k backdrop=${px[0]} (stale ${px[1]}) picture=${px[2]}" \
+                 "(stale ${px[3]}) rendered=$(bd_count "$dir/$r-switched$k/run.log" rendered) verdict=$verdict${why:+ reason=$why}"
+        done
+    done
+    ROW_ARGS=("${args[@]}" --texture-filter nearest)
+    ROW_ENV=("${envs[@]}" "OPENPETE_PAUSE_AT_VBL=$hold,400,0" OPENPETE_LIVE_SWITCH=p20:texture-filter=1)
+    run_leg "$dir/eager-switched" "$movie" "$flim" "$dump" live 0.25 1 || echo "  leg eager-switched produced no log"
+    eager_leg "$dir/eager-switched/run.log" "$pin" "$dump" || bad=1
+    return "$bad"
+}
+
+# The verdict of the eager leg from its `[freeze-bd]` line. VACUOUS without
+# eager presentation, the filter drawn in the hold, the `bare` field, or two
+# renders of a kept slot (the pause's first and the one the filter asks for),
+# and when the last world shown is older than the pin and the pin was drawn in
+# its place (`fallback`): the slot is then of a tick of play, which has no
+# bounds, and says nothing about the draw the pause keeps. FAIL for any other
+# slot without bounds.
+eager_leg() {  # log pin dump
+    local log="$1" verdict=PASS why="" shown bare ref pinned
+    ref="$(ref_vbl_of "$(dirname "$log")" "$3")"
+    shown="$(bd_count "$log" displayed)"; bare="$(bd_count "$log" bare)"; pinned="$(bd_count "$log" fallback)"
+    if ! grep -aq 'eager: engaged' "$log"; then verdict=VACUOUS; why="eager not engaged"
+    elif ! switch_held "$log" "$2" "$3"; then verdict=VACUOUS; why="the hold missed the pause or the filter was not drawn in it"
+    elif ! grep -aqE '^\[freeze-bd\] rendered=.* bare=[0-9]' "$log"; then verdict=VACUOUS; why="no bare count"
+    elif (( ${ref:-0} < $2 && pinned >= bare )); then verdict=VACUOUS; why="the last world shown is of VBL ${ref:-none}, before the pin"
+    elif (( bare )); then verdict=FAIL
+    elif (( shown < 2 )); then verdict=VACUOUS; why="displayed=$shown"; fi
+    echo "[live-freeze-bd] game=$GAME leg=switch-eager ref=f${ref:-none} displayed=$shown bare=$bare fallback=$pinned verdict=$verdict${why:+ reason=$why}"
+    [[ "$verdict" == PASS ]]
+}
+
+# The backdrop (frozen) or the finished picture a leg dumped.
+switch_pic() {
+    if [[ "$2" == frozen ]]; then frozen_of "$1"
+    else find "$1" -maxdepth 1 -name 'p*.png' ! -name '*.frozen.png' | sort | head -1; fi
+}
+
+# Whether the sim was held between the pin and the dump with the filter drawn before it went on.
+switch_held() {  # log pin dump
+    awk -v pin="$2" -v dump="$3" '
+        match($0, /frame-step: paused at openpete_frame=[0-9]+/) {
+            v = substr($0, RSTART, RLENGTH); sub(/.*=/, "", v); held = v + 0 > pin && v + 0 < dump }
+        held && /texture-filter -> bilinear/ { drawn = 1 }
+        /frame-step: resumed at/ { exit }
+        END { exit !(held && drawn) }' "$1"
+}
+
 # The frozen_tex dump OPENPETE_PT_DUMP_FROZEN wrote in a leg directory.
 frozen_of() { find "$1" -maxdepth 1 -name 'p*.png.frozen.png' | sort | head -1; }
 
@@ -160,15 +262,17 @@ while IFS='|' read -r bk2 flim dump pin launch; do
     rows=$((rows + 1))
     pg_split_launch "${launch:-}"
     # The harness's own tokens: the row's window and its leg set.
-    ROW_WIN="$WINDOW"; ROW_LEGS=eager; rest=(); next=""
+    ROW_WIN="$WINDOW"; ROW_LEGS=eager; ROW_SWITCH=""; rest=(); next=""
     for t in "${ROW_ARGS[@]}"; do
         case "$next" in
             window) ROW_WIN="$t"; next=""; continue;;
             legs)   ROW_LEGS="$t"; next=""; continue;;
+            switch) ROW_SWITCH="$t"; next=""; continue;;
         esac
         case "$t" in
             --window) next=window;;
             --legs)   next=legs;;
+            --switch) next=switch;;
             *)        rest+=("$t");;
         esac
     done
@@ -240,6 +344,9 @@ while IFS='|' read -r bk2 flim dump pin launch; do
         echo "[live-freeze-bd] game=$GAME bk2=$bk2 leg=$kind-$scale ref=f${rv:-none} diff=$diff render_diff=$rdiff" \
              "tickn=$tickn rendered=$rendered displayed=$displayed intermediates=$inter verdict=$verdict${why:+ reason=$why}"
     done
+    if [[ -n "$ROW_SWITCH" ]]; then
+        switch_legs "$OUT/$tag" "$movie" "$flim" "$dump" "$ROW_SWITCH" "$pin" || failed=$((failed + 1))
+    fi
     if (( seen == 0 )) && [[ "$ROW_LEGS" != inline ]]; then
         echo "[live-freeze-bd] game=$GAME bk2=$bk2 verdict=VACUOUS reason=no live reference differs from bd-shot-f$pin.png"
         failed=$((failed + 1))

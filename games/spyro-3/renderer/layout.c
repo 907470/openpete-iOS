@@ -264,6 +264,13 @@ const game_layout_t spyro3_game_layout = {
     },
     .level_id = G_LEVELID,
     .game_state = G_GAMESTATE,
+    /* GAMESTATE_PAUSE (4) with pauseData.dat_8006fbc8 at 21, set by
+     * func_8005663C and func_80057340: func_8001DD1C draws the level while
+     * pauseData.dat_8006fbd4 is 0 and 1, and at 2 clears DRAWENV.isbg, which
+     * keeps the picture behind the steps that follow (20, 22 to 24). The other
+     * steps that draw the level draw it at every tick; 16 and 18 keep it only
+     * to fade it to black. */
+    .kept_world = { .states = 1u << 4, .step = 0x8006FBC8u, .steps = 1u << 21 },
     .terrain = {
         .radius_mask  = 0xFFFu,                     /* world draw: andi $t2, $a0, 0xFFF */
         .flags_mask   = 0xF000u,                    /* world draw: andi $t1, $a0, 0xF000 */

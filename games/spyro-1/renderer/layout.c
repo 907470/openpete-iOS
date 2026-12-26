@@ -208,6 +208,13 @@ const game_layout_t spyro1_game_layout = {
     },
     .level_id = G_LEVELID,
     .game_state = 0x800757D8u,   /* g_Gamestate (renderer/interp_regions.c's G_GAMESTATE) */
+    /* GS_PauseMenu (2) and GS_InventoryMenu (3), drawn by func_8001A40C, and
+     * GS_FlightResults (7), drawn by the flight overlays' Flight5: the first
+     * call, with D_800758B8 at 0, draws the world and stores the framebuffer
+     * in VRAM, every later one draws that picture. No step word: D_800758B8
+     * counts on at the end of the call that draws the world, and scenes of
+     * that tick are extracted after it. */
+    .kept_world = { .states = 1u << 2 | 1u << 3 | 1u << 7 },
     .terrain = {
         .radius_mask  = 0x1FFFu,
         .flags_mask   = 0xE000u,

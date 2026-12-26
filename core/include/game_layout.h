@@ -442,6 +442,19 @@ typedef struct game_layout {
      * the interp ring's g_GameState row. 0 = not located. */
     uint32_t game_state;
 
+    /* The draws of the world whose picture the game keeps behind a screen
+     * (openpete_kept_world_draw). `states` holds bit n for the game_state
+     * value n. `steps`, when not 0, holds bit n for the value n of the
+     * screen's own step word at `step`, and both must match. The update that
+     * runs before such a draw sets both words, and they stand until a later
+     * update, so a re-extract of that tick reads what the draw read. All 0:
+     * the game keeps no such picture, or keeps it as pixels. */
+    struct {
+        uint32_t states;
+        uint32_t step;
+        uint32_t steps;
+    } kept_world;
+
     /* The terrain decode switches. The 7-word sector header and the 11/11/10
      * vertex packing are common; the games differ in the header's radius and
      * flag bits, in the vertex Z offset scale, and in the tables the walk may

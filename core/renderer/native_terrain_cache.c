@@ -6,6 +6,7 @@
 #include "openpete_terrain_cache.h"
 #include "openpete_mods.h"   /* terrain material buckets + their pipelines */
 #include "openpete_native_render.h"   /* scene ring: is a build stamp still referenced */
+#include "openpete_scene_bound.h"     /* openpete_kept_world_draw */
 #include "openpete_config.h"          /* OPENPETE_TERRAIN_SECDELTA, a device-creation knob */
 #include "openpete_time.h"            /* op_now: the growth event timings */
 #include "openpete_tile_census.h"     /* tc_tri_in_view: the near-cut census's view test */
@@ -937,7 +938,8 @@ static uint32_t tc_nbr_env(void)
 
 uint32_t openpete_tercache_nbr_mode(void)
 {
-    const int on = rhi_tex_filter() != RHI_TEX_FILTER_NEAREST || openpete_native_get_texture_filter();
+    const int on = rhi_tex_filter() != RHI_TEX_FILTER_NEAREST || openpete_native_get_texture_filter() ||
+                   openpete_kept_world_draw();
     return on ? tc_nbr_env() : 0u;
 }
 

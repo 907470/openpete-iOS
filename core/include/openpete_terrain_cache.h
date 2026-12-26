@@ -401,15 +401,15 @@ int  openpete_tercache_faceid(void);
 #define OPTC_NBR_MODE_REC    1u   /* quadrant borders inside one face */
 #define OPTC_NBR_MODE_FACE   2u   /* face borders to the same record, same frame */
 #define OPTC_NBR_MODE_TABLE  8u   /* the table alone, every resolve off (census) */
-/** @brief Return the neighbour-table mode bits (OPTC_NBR_MODE_*) while a texel filter is drawn or chosen, else 0.
+/** @brief Return the neighbour-table mode bits (OPTC_NBR_MODE_*) while a texel filter is drawn or chosen, or at a draw whose picture the game keeps (openpete_kept_world_draw), else 0.
  *
  * Under a filter both resolves are on unless the harness variable
  * OPENPETE_TEXFILTER_NBR names another mode (0 off, 1 in-face only, 2
  * both, t the table with every resolve off); read at the first call and
  * latched. A filter chosen live counts from the choice, before the rebuilt
  * pipelines draw it, so the table is there when they do; one switched off
- * counts until nearest draws. 0 at nearest, so nothing is built or written
- * there.
+ * counts until nearest draws. 0 at nearest outside a kept draw, so nothing is
+ * built or written there.
  * @return The mode bits. */
 uint32_t openpete_tercache_nbr_mode(void);
 /** @brief Publish a neighbour table for the device thread to upload at its next frame.

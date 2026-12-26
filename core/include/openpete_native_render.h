@@ -1701,10 +1701,10 @@ typedef struct {
  *
  * The corners of a sprite name the first and the last texel of its art, and
  * both halves of an upright quad span the art's whole box. Leaves an
- * untextured triangle, and every one while no texel filter covers model
- * faces, without a bound.
+ * untextured triangle, and every one of a scene fed without bounds
+ * (openpete_native_scene_bounded), without a bound.
  * @param st The triangle, its UVs and texture flag set. */
-void openpete_scene_tri_bound_box(openpete_scene_tri* st);
+void openpete_scene_tri_bound_box(openpete_scene_tri* st) OP_REQUIRES_SHARED(sim);
 /** @brief Stamps a world triangle with the ordering-table bucket the game links it at and, when asked, the aura contest by that bucket.
  *
  * A bucket of 0 or more is carried in ot_slot1. With `contest` and a bucket
@@ -2008,6 +2008,9 @@ int openpete_native_scene_stale(void) OP_REQUIRES(sim);
 /** @brief Return the display instant the scene accumulated last was re-extracted for.
  * @return The instant on the op_now() clock, 0 for the game render's own scene. */
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim);
+/** @brief Return whether the open scene's faces are given their texel bounds: openpete_bound_wanted as it began.
+ * @return Nonzero when they are. */
+int openpete_native_scene_bounded(void) OP_REQUIRES_SHARED(sim);
 /** @brief Begin the game render's scene accumulation for a VBL, once per VBL.
  *
  * Starts a new scene when @p frame differs from the last call's, or when a

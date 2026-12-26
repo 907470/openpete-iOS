@@ -61,8 +61,8 @@ void openpete_native_fov_note_canon(double H_canon, double y_row) { (void)H_cano
  * @return 0, no interpolated position. */
 int openpete_native_interp_pos(unsigned int key, double out[3]) { (void)key; (void)out; return 0; }
 /** @brief Link stub.
- * @return 0, no texel bound wanted. */
-int openpete_bound_wanted(void) { return 0; }
+ * @return 0, a scene without texel bounds. */
+int openpete_native_scene_bounded(void) OP_REQUIRES_SHARED(sim) { return 0; }
 
 #define RANGE 64            /* end offsets in [-RANGE, RANGE] on each axis */
 #define X0 100              /* start pixel */

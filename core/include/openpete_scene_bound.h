@@ -173,7 +173,21 @@ const openpete_bound_pair *openpete_bound_store_add(uint32_t addr, const void *k
  * @return The count. */
 int openpete_bound_store_count(void);
 
-/** @brief Return whether the producers must build bounds: the texel filter in effect filters model faces, or the bound dump is armed.
+/** @brief Return whether the game is at a draw of the world whose picture it keeps behind a screen (game_layout.kept_world).
+ *
+ * A filter chosen behind that screen draws the kept scene again, and no
+ * producer runs until the game goes on, so what the filter reads is built in
+ * that draw whatever filter is on. Reads the game's state words, through the
+ * sub-tick view while it is open; writes nothing. The update of the same tick
+ * sets the words, after the settings' latch ahead of the guest's resume, so
+ * they are read as a build starts. Sim thread.
+ * @return Nonzero at such a draw and until the game's next update. */
+int openpete_kept_world_draw(void);
+
+/** @brief Return whether the producers must build bounds: the texel filter in effect filters model faces, the draw is one whose picture the game keeps (openpete_kept_world_draw), or the bound dump is armed.
+ *
+ * A producer asks once as its build starts; what is fed a triangle at a time
+ * asks the open scene (openpete_native_scene_bounded).
  * @return Nonzero when they must. */
 int openpete_bound_wanted(void);
 

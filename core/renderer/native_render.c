@@ -797,6 +797,7 @@ typedef struct {
     openpete_occl_camera occl_cam;           /* camera this scene was projected from */
     bw_order_t bw;                           /* blended-world order recorded at publish */
     int       freeze_retained;               /* freeze-backdrop production mode at publish */
+    int       bounded;                       /* its faces were given their texel bounds (s_scene_bounded) */
     uint32_t  fam_n[16];                     /* triangles per provenance family at publish
                                               * (OPENPETE_PRESENT_TRACE only) */
     int       tc_built;                      /* drawn retained sectors its terrain build
@@ -1685,6 +1686,20 @@ int openpete_native_scene_stale(void) OP_REQUIRES(sim) {
            (!s_scene_bounded && openpete_bound_wanted());
 }
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim) { return s_scene_instant; }
+int openpete_native_scene_bounded(void) OP_REQUIRES_SHARED(sim) { return s_scene_bounded; }
+
+/** @brief Return whether a guest word names a bit set in a mask.
+ * @param addr The word's address.
+ * @param mask Bit n for the value n.
+ * @return Nonzero when it does; 0 for a value of 32 or more or an unmapped word. */
+static int guest_word_in(uint32_t addr, uint32_t mask) {
+    const uint32_t *w = mask ? (const uint32_t *)openpete_subtick_host_span(addr, sizeof *w) : NULL;
+    return w && *w < 32u && (mask >> *w & 1u);
+}
+int openpete_kept_world_draw(void) {
+    return guest_word_in(game_layout.game_state, game_layout.kept_world.states) &&
+           (!game_layout.kept_world.steps || guest_word_in(game_layout.kept_world.step, game_layout.kept_world.steps));
+}
 
 /* VBL stamp of the scene accumulating in s_scene; 0xFFFFFFFF before the
  * first openpete_native_scene_begin_frame. */
@@ -2704,9 +2719,9 @@ void openpete_native_scene_commit_stored(int n, unsigned pvz_missing, int catego
     s_scene_n += n;
 }
 
-void openpete_scene_tri_bound_box(openpete_scene_tri *st)
+void openpete_scene_tri_bound_box(openpete_scene_tri *st) OP_REQUIRES_SHARED(sim)
 {
-    if (!st->textured || !openpete_bound_wanted()) return;
+    if (!st->textured || !s_scene_bounded) return;
     float lo[2] = { 255.0f, 255.0f }, hi[2] = { 0.0f, 0.0f };
     for (int k = 0; k < 3; k++) {
         lo[0] = fminf(lo[0], st->v[k].u); hi[0] = fmaxf(hi[0], st->v[k].u);
@@ -6600,6 +6615,7 @@ static struct {
         unsigned made;       /* mod material pipelines asked for the first time in step 2 */
     } flip_plant;
     int           words_filter; /* 1 once a requested variant's texel filter covered model faces */
+    unsigned      variants_shown; /* rebuilds installed: moves when the drawn pipeline variant does (variant_shown) */
     float         p0_cx, p0_hx, p0_hy; /* panel-0 fitted rect (clip space, cy=0) - the 4:3 CONTENT sub-rect */
     /* Target display aspect (W/H), from --aspect. 0 = AUTO (the default):
      * the render aspect follows the window/fullscreen shape live, filling it
@@ -22441,6 +22457,7 @@ static bool variant_same(rhi_pipe_variant a, rhi_pipe_variant b) {
  * @param st The swap's counts. */
 static void variant_shown(const rhi_rebuild_stats* st) {
     const rhi_pipe_variant v = st->shown;
+    s_nr.variants_shown++;
     if ((int)v.affine != s_texmap_affine)
         OPL_INFO_F("native", "texture-mapping -> %s (pipelines re-baked)",
                    v.affine ? "affine (PSX screen-linear)" : "perspective");
@@ -23974,12 +23991,14 @@ static struct {
     const scene_slot_t *world_src;  /* its compose source, NULL for the live scene */
     unsigned            gen;        /* keeps and drops made: the displayed source's generation */
     unsigned            key;        /* the source frozen_tex holds (freeze_bd_edge) */
+    unsigned            look;       /* the settings it was drawn under (freeze_bd_look) */
     unsigned            pins, drops, disp, fallback;
     freeze_target_t     ref;        /* OPENPETE_FREEZE_BD_DUMP: the last world present's scene */
     uint32_t            ref_id;     /* scene id of the slot ref holds, 0 for the live scene */
     uint16_t           *vram;       /* the composed VRAM the kept slot was drawn against */
     int                 vram_owed;  /* the composed image still is it; copy before the next write */
     int                 vram_ok;    /* vram holds it */
+    unsigned            bare;       /* renders that passed a kept slot over (freeze_bd_from_slot) */
 } s_bdl;
 
 /** @brief Copy the composed VRAM image for the kept freeze-backdrop slot before its first overwrite since the keep.
@@ -26546,6 +26565,7 @@ static void slot_capture_inputs(scene_slot_t *sl) OP_REQUIRES_SHARED(sim) {
     sl->occl_cam = s_occl_cam_live;
     sl->bw = s_bw;
     sl->freeze_retained = s_freeze_retained;
+    sl->bounded = s_scene_bounded;
     openpete_mods_present_ctx(&sl->pctx_tick, &sl->pctx_alpha, &sl->pctx_canonical);
     openpete_mods_material_view_capture(&sl->matview);
     pack_fog_capture(&sl->pack_fog);
@@ -28044,6 +28064,22 @@ static void hold_bd_give(int k)
     SDL_UnlockMutex(hold_mx());
 }
 
+/** @brief Return whether the live backdrop renders from the kept ring slot, rather than from the canonical pin.
+ *
+ * A slot fed without texel bounds, while the drawn filter covers model faces,
+ * is counted and passed over: the last world shown was then older than the
+ * draw whose picture the game keeps (openpete_kept_world_draw), and the pin is
+ * the scene of that draw. The slot serves when there never was a pin.
+ * @param ds The kept slot, -1 for none.
+ * @return Nonzero for the slot. */
+static int freeze_bd_from_slot(int ds)
+{
+    if (ds < 0) return 0;
+    if (s_ring[ds].bounded || !rhi_tex_filter_on_models(s_tex_filter)) return 1;
+    s_bdl.bare++;
+    return !hold_bd_gen();
+}
+
 /** @brief Return the ring slot kept as the live freeze-backdrop source, -1 none.
  * @return The slot. */
 static int ring_bd_keep(void)
@@ -28052,6 +28088,26 @@ static int ring_bd_keep(void)
     const int k = s_ring_bd_keep;
     SDL_UnlockMutex(ring_mx());
     return k;
+}
+
+/** @brief Return a number that moves whenever a setting the compose reads while it draws a kept scene has changed.
+ *
+ * The sum of two counts that only rise, so it moves when either does: the
+ * pipeline variants installed (texture filter, texture mapping, notex,
+ * wireframe and the moby key contest; counted at the install, since the
+ * request comes while the old pipelines still draw) and the live edits of
+ * OPENPETE_* rows. A setting the producers read while they feed a scene
+ * (field of view, LOD, fog, sector visibility, vertex precision, hide player)
+ * moves nothing here: a kept scene redrawn under it is the same picture. Nor
+ * does one applied to the finished scene over the backdrop (dither, raster
+ * quantize, supersampling), nor one that changes the backdrop's size (aspect,
+ * resolution), which ensure_frozen_tex sees. Nor does a mod toggle: the
+ * redraw compiles what it needs before it returns, and would hold the
+ * present for an entered mod's shaders. Presenting thread only.
+ * @return The number. */
+static unsigned freeze_bd_look(void)
+{
+    return s_nr.variants_shown + knob_registry_env_epoch();
 }
 
 /** @brief Size the displayed-world reference to the live backdrop's extent when OPENPETE_FREEZE_BD_DUMP names a directory.
@@ -28076,7 +28132,7 @@ static void freeze_bd_ref_fit(void)
  * present displayed, its ring slot kept from retiring (s_ring_bd_keep):
  * its re-extracted scene, alpha, compose inputs and retained-terrain state,
  * rendered before this present's upload, so the device VRAM is the one that
- * present composed against. With no kept slot (the last world present was
+ * present composed against. With no slot to use (freeze_bd_from_slot; the last world present was
  * inline, or showed a held scene) the source falls back to the canonical
  * pin, the newest canonical source scene. A present that is a source needs
  * no backdrop and is left alone. The render is at frozen_live_extent,
@@ -28096,11 +28152,14 @@ static void freeze_bd_edge(void)
     const int on = freeze_bd_on();
     const int ds = ring_bd_keep();
     const unsigned key = ds >= 0 ? (s_bdl.gen << 1) | 1u : hold_bd_gen() << 1;
-    if (key == 0 || (key == s_bdl.key && (s_nr.frozen_tex.valid || !on))) return;
+    if (key == 0) return;
+    const unsigned look = freeze_bd_look();
+    if (key == s_bdl.key && look == s_bdl.look && (s_nr.frozen_tex.valid || !on)) return;
     const scene_view_t v = scene_present_view();
     openpete_tercache_frame_select(v.stamp);
     if (scene_is_freeze_source(v.tri, v.n, v.freeze)) return;
     s_bdl.key = key;
+    s_bdl.look = look;
     if (ds >= 0 && s_bdl.ref.valid && s_bdl.ref_id == s_ring[ds].scene_id)
         freeze_bd_dump(&s_bdl.ref, "ref", s_ring[ds].frame);
     if (!on) return;
@@ -28109,7 +28168,7 @@ static void freeze_bd_edge(void)
     const openpete_render_res_plan_t *base = s_rr.plan.active ? &s_rr.plan : NULL;
     freeze_bd_render_t r = { 0 };
     int drew = 1;
-    if (ds >= 0) {
+    if (freeze_bd_from_slot(ds)) {
         const scene_slot_t *sl = &s_ring[ds];
         /* The composed VRAM still is the slot's while no write followed the keep. */
         SDL_LockMutex(vram_mx());
@@ -28621,9 +28680,9 @@ static void hold_report(void)
             s_hold.stale_drops, tk, tm, td, hold_on() ? "" : " (OPENPETE_HOLD=0)",
             hold_slot_ref_on() ? "" : " (OPENPETE_HOLD_SLOT_REF=0)");
     fprintf(stderr, "[freeze-bd] rendered=%u edges=%u lost=%u nofree=%u tc_miss=%u vram_ahead=%u pins=%u"
-                    " displayed=%u fallback=%u keeps=%u keep_drops=%u refused=%u%s\n",
+                    " displayed=%u fallback=%u keeps=%u keep_drops=%u refused=%u bare=%u%s\n",
             s_hold.bd_rendered, s_hold.bd_edges, s_hold.bd_lost, s_hold.bd_nofree, s_hold.bd_tc_miss,
-            s_hold.bd_vram_ahead, s_hold.bd_gen, s_bdl.disp, s_bdl.fallback, s_bdl.pins, s_bdl.drops, s_hold.bd_refused,
+            s_hold.bd_vram_ahead, s_hold.bd_gen, s_bdl.disp, s_bdl.fallback, s_bdl.pins, s_bdl.drops, s_hold.bd_refused, s_bdl.bare,
             freeze_bd_on() ? "" : " (OPENPETE_FREEZE_BD=0)");
 }
 

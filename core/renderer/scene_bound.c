@@ -303,7 +303,7 @@ int openpete_bound_store_count(void)
 
 int openpete_bound_wanted(void)
 {
-    return rhi_tex_filter_models_wanted() || openpete_bound_dump_armed();
+    return rhi_tex_filter_models_wanted() || openpete_kept_world_draw() || openpete_bound_dump_armed();
 }
 
 /* ---- the bound dump ------------------------------------------------------- */

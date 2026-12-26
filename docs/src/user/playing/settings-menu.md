@@ -11,7 +11,9 @@ can be changed in [Key bindings](../customizing/key-bindings.md).
     The game keeps running while the menu is open. The PlayStation pad is
     released for as long as the menu is up, so the game receives no input,
     and every change shows live behind the panel. Pause first (++f7++) to stop the game
-    underneath.
+    underneath. The game's own pause screen can hold a picture of the level
+    behind it: field of view, level of detail, fog and vertex precision reach
+    that picture when the game goes on.
 
 ## Moving through the menu
 

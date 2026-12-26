@@ -106,7 +106,10 @@ A change applies while the game runs: the old picture keeps drawing until the
 new pipelines are ready. The first change can take about half a minute on a
 handheld; later ones are immediate. If you change it while the game is held with
 ++f7++ and interpolation is off, characters follow when the game goes on, and so
-does the ground with `--terrain-cache 0`. The native renderer only.
+does the ground with `--terrain-cache 0`. In Spyro 2 the small picture of the
+level in the pause screen keeps the filter it was taken with until the next
+pause, and in Spyro 3 so does the picture in the middle of the options window
+until the game goes on. The native renderer only.
 
 ## Level of detail
 
