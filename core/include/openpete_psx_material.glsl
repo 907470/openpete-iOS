@@ -511,13 +511,54 @@ vec3 op_psx_modulate(vec3 texel, vec3 vcol)
                               vcol);
 }
 
+#ifdef OP_SCENE_FILT
+/* A filter run on a face in the moby fog band (op_clut_fog_mix). The stock stage
+ * filters each of the face's two CLUT rows, bounds each filtered colour by 1 and
+ * mixes the two (op_sf_band). A bound per texel, or a single one after the mix,
+ * gives another colour. So a run's stock colour takes each row's own colour times
+ * that row's factor, 1 over the row's filtered colour where that passes 1. The
+ * runs' colours then blend to the stock one, which lies at or under 1, the target
+ * op_tap_fill_ raises the bases to. op_band_run_ is set where the runs are in the
+ * band (op_band_rows_); elsewhere a run takes the face's own row alone. */
+bool op_band_run_ = false;
+vec3 op_band_own_ = vec3(1.0), op_band_next_ = vec3(1.0);
+
+/* Whether the colour alpha of a textured face puts it in the band, as
+ * op_clut_fog_mix reads it. */
+bool op_band_on_(float alpha)
+{
+    const uint code = uint(round(clamp(alpha, 0.0, 1.0) * 255.0));
+    return op_pc.bpp != 16 && (code >> 4) != 15u && (code & 15u) != 0u;
+}
+
+/* Sets the two rows' factors for a fragment whose filtered texel is s. */
+void op_band_rows_(OpSceneTexel s)
+{
+    const vec3 m = op_run_color_.rgb * (255.0 / 128.0);
+    op_band_own_ = 1.0 / max(s.c.rgb * m, 1.0);
+    op_band_next_ = 1.0 / max(s.c2 * m, 1.0);
+    op_band_run_ = true;
+}
+
+/* op_clut_fog_mix of a run: rgb is texel ti's modulated colour in the face's
+ * own row, col the faded vertex colour. */
+vec3 op_band_mix_(vec3 rgb, vec4 col, ivec2 ti)
+{
+    const uint code = uint(round(clamp(col.a, 0.0, 1.0) * 255.0));
+    const uint w = op_texel_word(op_vram, ivec2(op_pc.tpage_x, op_pc.tpage_y),
+                                 ivec2(op_pc.clut_x, op_pc.clut_y + int(code >> 4) - 7), op_pc.bpp, ti.x, ti.y);
+    const vec3 next = w == 0u ? rgb : op_decode555(w).rgb * col.rgb * (255.0 / 128.0);
+    return mix(rgb * op_band_own_, next * op_band_next_, float(code & 15u) / 30.0);
+}
+#endif
+
 /* The stock result for this fragment from VRAM alone, as psx_scene.frag
  * computes it, with the distance fade taken out. An untextured draw (bpp 0)
  * is the vertex colour, with no texel fetch and no modulation. A textured
  * face reads its texel through the per-pixel CLUT ladder when the fade words
  * select it, takes the texel fade, and on the moby fog band between two
  * ticks blends in its second fogged-CLUT row after the modulation
- * (op_clut_fog_mix). */
+ * (op_clut_fog_mix, in a filter run op_band_mix_). */
 vec4 op_psx_shade()
 {
     vec4 col = op_color();
@@ -540,6 +581,9 @@ vec4 op_psx_shade()
     c.rgb = op_hq_fog(c.rgb, op_pc.hq_a, op_pc.hq_b, vz, op_pc.lad.x, op_pc.lad.y);
     vec4 cf = vec4(op_fade_(col.rgb), col.a);
     vec3 rgb = clamp(c.rgb * cf.rgb * (255.0 / 128.0), 0.0, OP_HI_);
+#ifdef OP_SCENE_FILT
+    if (OP_HI_ > 1.0) return vec4(op_unfade_(op_band_run_ ? op_band_mix_(rgb, cf, ti) : rgb), c.a);
+#endif
     rgb = op_clut_fog_mix(op_vram, rgb, cf, page, ivec2(op_pc.clut_x, op_pc.clut_y), op_pc.bpp,
                           ti.x, ti.y);
     return vec4(op_unfade_(rgb), c.a);
@@ -595,8 +639,10 @@ vec4 op_scene_runs_(out float cov)
     const bool lad = op_pc.bpp != 16 && op_hq_ladder_on(op_pc.hq_a, op_pc.hq_b);
     const bool on = op_pc.bpp != 0 && op_pc.hd == 0 && op_sf_on(lad);
     const vec2 uv = op_uv();
+    const ivec2 ti = op_texel(uv, op_texel_grad(uv));
     int near;
-    const vec4 w = op_sf_taps(uv, op_texel(uv, op_texel_grad(uv)), op_tap_t_, near);
+    const vec4 w = op_sf_taps(uv, ti, op_tap_t_, near);
+    if (on && op_band_on_(op_run_color_.a)) op_band_rows_(op_sf_shade(uv, ti, op_run_color_.a));
     return op_tap_runs_(w, on ? 4 : 1, on ? near : 0, on, OP_SCENE_BLEND != 0, op_sf_covers(), cov);
 }
 #endif
