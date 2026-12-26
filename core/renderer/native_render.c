@@ -14005,21 +14005,49 @@ static rhi_pipeline* opaque_group_hd_pipe(rhi_pipeline* tex)
     return st != tex ? nr_shell_twin_of(hd) : hd;
 }
 
-/** @brief Bind a pipeline for scene drawing, with the key images a key-resolve pipe samples.
+/** @brief Bind the key images a key-resolve pipe (nr_is_key_pipe) samples.
  *
- * When all four key depth images exist and @p p is a key-resolve pipe
- * (nr_is_key_pipe), the bind also sets the actor key set at set 1 (the flat
- * and the per-pixel actor key images, each depth with its owner colour),
- * the terrain key depth paired with the drain
- * texture at set 2, the moby key depth at set 3 and, when it exists, the
- * moby rank target at set 4. A blended-world cover twin takes, at set 5,
- * the scene's portal cover planes (bind_cover_block), and the key sets
+ * The actor key set goes to set 1 (the flat and the per-pixel actor key
+ * images, each depth with its owner colour), the terrain key depth paired
+ * with the drain texture to set 2, the moby key depth to set 3 and, when it
+ * exists, the moby rank target to set 4. Nothing is bound for another
+ * pipeline, or until all four key depth images exist.
+ * @param st The bound pipeline, or the stock pipeline of a bound twin. */
+static void bind_key_images(const rhi_pipeline* st)
+{
+    if (!s_nr.terrain_key_depth || !s_nr.moby_key_depth || !s_nr.actor_key_depth ||
+        !s_nr.actor_pkey_depth || !nr_is_key_pipe(st)) return;
+    rhi_bind_depth_rt_quad(s_nr.dev, s_nr.actor_key_depth, s_nr.actor_pkey_depth, 1);
+    rhi_bind_terrain_key_set(s_nr.dev, s_nr.terrain_key_depth, s_nr.drain_tex, 2);
+    rhi_bind_depth_sampler(s_nr.dev, s_nr.moby_key_depth, 3);
+    if (s_nr.moby_rank_rt)
+        rhi_bind_texture_set(s_nr.dev, s_nr.moby_rank_rt, 4);
+}
+
+/** @brief Bind a pipeline in a pass that draws no scene (a resolve, a filter, the VRAM picture, the chrome).
+ *
+ * The chrome's gouraud pipes are key-resolve pipes and take the key images
+ * (bind_key_images). A twin of a scene pipe reads blocks that only a scene's
+ * draws fill (bind_scene_pipe): given one, this binds its stock pipeline.
+ * @param p Pipeline to bind. */
+static void bind_plain_pipe(rhi_pipeline* p)
+{
+    const nr_cover_twin* const tw = nr_cover_entry(p);
+    rhi_pipeline* const st = tw ? tw->stock : nr_shell_stock_of(p);
+    rhi_bind_pipeline(s_nr.dev, st);
+    bind_key_images(st);
+}
+
+/** @brief Bind a pipeline for scene drawing, with the images and blocks it samples.
+ *
+ * A key-resolve pipe takes the key images (bind_key_images). A blended-world
+ * cover twin takes, at set 5, the scene's portal cover planes
+ * (bind_cover_block), and the key sets
  * when its stock pipeline is a key-resolve pipe. A front-shell twin takes
  * the shell image's depth and owner colour at set 5, the intruder image at
- * set 6, and the key sets of
- * its stock pipeline; a tie-pull twin takes the key sets of its stock
- * pipeline. Binding them here keeps every call site correct
- * without per-site handling. Any other pipeline is bound alone.
+ * set 6, and the key sets of its stock pipeline; a tie-pull twin takes the
+ * key sets of its stock pipeline. Binding them here keeps every call site
+ * correct without per-site handling. Any other pipeline is bound alone.
  * @param p Pipeline to bind. */
 static void bind_scene_pipe(rhi_pipeline* p)
 {
@@ -14032,15 +14060,7 @@ static void bind_scene_pipe(rhi_pipeline* p)
         rhi_bind_depth_tex_pair(s_nr.dev, s_nr.moby_shell_rt, s_nr.moby_shell_rt, 5);
         rhi_bind_depth_tex_pair(s_nr.dev, s_nr.moby_shell_intr_rt, s_nr.moby_shell_intr_rt, 6);
     }
-    if (!s_nr.terrain_key_depth || !s_nr.moby_key_depth || !s_nr.actor_key_depth ||
-        !s_nr.actor_pkey_depth) return;
-    if (nr_is_key_pipe(st)) {
-        rhi_bind_depth_rt_quad(s_nr.dev, s_nr.actor_key_depth, s_nr.actor_pkey_depth, 1);
-        rhi_bind_terrain_key_set(s_nr.dev, s_nr.terrain_key_depth, s_nr.drain_tex, 2);
-        rhi_bind_depth_sampler(s_nr.dev, s_nr.moby_key_depth, 3);
-        if (s_nr.moby_rank_rt)
-            rhi_bind_texture_set(s_nr.dev, s_nr.moby_rank_rt, 4);
-    }
+    bind_key_images(st);
 }
 
 static rhi_ubo* s_shfoot_ubo;
@@ -14186,7 +14206,7 @@ static void bind_player_shadow_decal(const decal_depth_t *dd)
     bind_shadow_footprint();
 }
 
-/** @brief Bind the key images bind_scene_pipe binds, at a material pipeline's set numbers.
+/** @brief Bind the key images bind_key_images binds, at a material pipeline's set numbers.
  *
  * A material layout puts them above the UBO pair rather than replacing sets
  * 1 and 2, so a material's own uniform block keeps set 3 binding 1: the
@@ -14427,7 +14447,7 @@ static void occl_reduce_axis(rhi_texture *src, rhi_texture *dst, int axis, int c
     struct { int axis, cells, extent, pad; } pc = { axis, cells, extent, 0 };
     rhi_begin_render_target(s_nr.dev, dst, 0.0f, 0.0f, 0.0f, 1.0f);
     rhi_set_viewport(s_nr.dev, vw, vh);
-    bind_scene_pipe(s_nr.occl_pipe);
+    bind_plain_pipe(s_nr.occl_pipe);
     rhi_bind_texture_set(s_nr.dev, src, 0);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
@@ -22946,7 +22966,7 @@ static bool draw_glyph_list_3d(const openpete_hud_vert *verts, int nverts,
      * and clearing under it would throw away the scene depth the rest of the
      * pass still needs. */
     if (pipe == s_nr.gouraud_pipe) rhi_clear_depth(s_nr.dev);
-    bind_scene_pipe(pipe);
+    bind_plain_pipe(pipe);
     rhi_bind_vertex_buffer(s_nr.dev, vb);
     rhi_draw(s_nr.dev, (uint32_t)n, 0);
     return true;
@@ -22995,7 +23015,7 @@ static void draw_mod_overlay(void) {
     rhi_update_buffer(s_nr.mod_ovl_vb, buf, (size_t)n * sizeof(rhi_vertex));
     rhi_reset_scissor(s_nr.dev);
     rhi_clear_depth(s_nr.dev);
-    bind_scene_pipe(s_nr.gouraud_pipe);
+    bind_plain_pipe(s_nr.gouraud_pipe);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.mod_ovl_vb);
     rhi_draw(s_nr.dev, (uint32_t)n, 0);
 }
@@ -23384,7 +23404,7 @@ static void draw_perf_overlay(void) {
     if (!perf_overlay_should_draw()) return;
     if (ovl_ss_ready()) {
         rhi_reset_scissor(s_nr.dev);
-        bind_scene_pipe(s_nr.ovl_resolve_pipe);
+        bind_plain_pipe(s_nr.ovl_resolve_pipe);
         rhi_bind_vram(s_nr.dev, s_nr.ovl_ss);
         push_overlay_resolve(OVL_SS_FACTOR, OVL_OUTLINE_PX);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.ovl_quad_vb);
@@ -23478,7 +23498,7 @@ static void draw_version_overlay(void) {
                        0x00FFFFFFu | ((uint32_t)s_ver_alpha8 << 24));
     rhi_update_buffer(s_nr.ver_quad_vb, q, sizeof(q));
     rhi_reset_scissor(s_nr.dev);
-    bind_scene_pipe(s_nr.ovl_resolve_pipe);
+    bind_plain_pipe(s_nr.ovl_resolve_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.ver_ss);
     push_overlay_resolve(OVL_SS_FACTOR, OVL_OUTLINE_PX);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.ver_quad_vb);
@@ -23554,7 +23574,7 @@ static void draw_menu_glyphs_3d(float ax, float ay) {
     rhi_update_buffer(s_nr.menu_glyph_vb, gbuf, (size_t)gn * sizeof(rhi_vertex));
     rhi_reset_scissor(s_nr.dev);
     rhi_clear_depth(s_nr.dev);
-    bind_scene_pipe(s_nr.gouraud_pipe);
+    bind_plain_pipe(s_nr.gouraud_pipe);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.menu_glyph_vb);
     rhi_draw(s_nr.dev, (uint32_t)gn, 0);
 }
@@ -23664,7 +23684,7 @@ static int draw_menu_overlay(void) {
     rhi_reset_scissor(s_nr.dev);
 
     if (sub_n > 0 && s_nr.gouraud_hud_pipes[NR_BLEND_SUB]) {
-        bind_scene_pipe(s_nr.gouraud_hud_pipes[NR_BLEND_SUB]);
+        bind_plain_pipe(s_nr.gouraud_hud_pipes[NR_BLEND_SUB]);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.menu_vb);
         rhi_draw(s_nr.dev, (uint32_t)sub_n, (uint32_t)sub0);
     }
@@ -23677,7 +23697,7 @@ static int draw_menu_overlay(void) {
      * path. Either way the glyphs sit on top of the panel. */
     if (menu_ss_ready() && s_menu_glyph_n >= 3) {
         rhi_reset_scissor(s_nr.dev);
-        bind_scene_pipe(s_nr.ovl_resolve_pipe);
+        bind_plain_pipe(s_nr.ovl_resolve_pipe);
         rhi_bind_vram(s_nr.dev, s_nr.menu_ss);
         push_overlay_resolve(MENU_SS_FACTOR, MENU_OUTLINE_PX);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.menu_quad_vb);
@@ -23934,7 +23954,7 @@ static void draw_osd_overlay(void) {
     if (pn > 0 && s_nr.gouraud_hud_pipes[NR_BLEND_SUB]) {
         rhi_update_buffer(s_nr.osd_panel_vb, panels, (size_t)pn * sizeof(rhi_vertex));
         rhi_reset_scissor(s_nr.dev);
-        bind_scene_pipe(s_nr.gouraud_hud_pipes[NR_BLEND_SUB]);
+        bind_plain_pipe(s_nr.gouraud_hud_pipes[NR_BLEND_SUB]);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.osd_panel_vb);
         rhi_draw(s_nr.dev, (uint32_t)pn, 0);
     }
@@ -23952,7 +23972,7 @@ static void draw_osd_overlay(void) {
     if (qn <= 0 || !s_nr.osd_quad_vb) return;
     rhi_update_buffer(s_nr.osd_quad_vb, quads, (size_t)qn * sizeof(rhi_vertex));
     rhi_reset_scissor(s_nr.dev);
-    bind_scene_pipe(s_nr.ovl_resolve_pipe);
+    bind_plain_pipe(s_nr.ovl_resolve_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.osd_ss);
     push_overlay_resolve(OSD_SS_FACTOR, OSD_OUTLINE_PX);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.osd_quad_vb);
@@ -24310,7 +24330,7 @@ static void draw_vram_fallback(rhi_buffer *vb)
         ty = s_nr.disp_y + dy;
     }
     const psx_material nd_mat = { .tpage_x = tx, .tpage_y = ty, .bpp = 16 };
-    bind_scene_pipe(s_nr.vram_pipe);
+    bind_plain_pipe(s_nr.vram_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_push_constants(s_nr.dev, &nd_mat, sizeof(nd_mat));
     rhi_bind_vertex_buffer(s_nr.dev, vb);
@@ -24414,7 +24434,7 @@ static void compose_variant(void)
         s_pc.arm = PC_ARM_PSYCROSS;
         rhi_begin_offscreen(s_nr.dev, 0.0f, 0.0f, 0.0f, 1.0f);
         if (s_nr.ref_tex && s_nr.layout_ref_w > 0) {
-            bind_scene_pipe(s_nr.blit_pipe);
+            bind_plain_pipe(s_nr.blit_pipe);
             rhi_bind_vram(s_nr.dev, s_nr.ref_tex);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.panels_vb);
             rhi_draw(s_nr.dev, 6, 6);   /* panel 1: the reference panel */
@@ -24493,7 +24513,7 @@ static void compose_variant(void)
         if (drew) {
             int n = s_nr.ss_factor;
             rhi_gpu_zone_begin(s_nr.dev, "sc.resolve");
-            bind_scene_pipe(s_nr.resolve_pipe);
+            bind_plain_pipe(s_nr.resolve_pipe);
             rhi_bind_vram(s_nr.dev, s_nr.ss_rtt);
             rhi_push_constants(s_nr.dev, &n, sizeof(n));
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
@@ -24822,7 +24842,7 @@ static void rr_resample(const openpete_render_res_plan_t *p, rhi_texture *src)
         { p->filter[0], p->filter[1], p->ratio[0], p->ratio[1] },
     };
     rhi_gpu_zone_begin(s_nr.dev, "sc.resample");
-    bind_scene_pipe(s_rr.pipe);
+    bind_plain_pipe(s_rr.pipe);
     rhi_bind_vram(s_nr.dev, src);
     rhi_bind_vram2_srgb(s_nr.dev, src);
     rhi_push_constants(s_nr.dev, &pc, (uint32_t)sizeof pc);
@@ -24897,7 +24917,7 @@ static bool rr_compose_into_base(const openpete_render_res_plan_t *p)
         if (drew) {
             const int n = s_nr.ss_factor;
             rhi_begin_render_target(s_nr.dev, s_nr.native_rtt, 0.0f, 0.0f, 0.0f, 1.0f);
-            bind_scene_pipe(s_nr.resolve_pipe);
+            bind_plain_pipe(s_nr.resolve_pipe);
             rhi_bind_vram(s_nr.dev, s_nr.ss_rtt);
             rhi_push_constants(s_nr.dev, &n, sizeof(n));
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
@@ -25654,7 +25674,7 @@ static int native_postfx_run(int point, rhi_texture* target, int w, int h)
          * path runs outside the frame-loop zone budget. */
         if (!target) rhi_gpu_zone_begin(s_nr.dev, pass[i].owner);
         rhi_begin_render_target(s_nr.dev, out, 0.f, 0.f, 0.f, 1.f);
-        bind_scene_pipe((rhi_pipeline*)*pass[i].pipeline_slot);
+        bind_plain_pipe((rhi_pipeline*)*pass[i].pipeline_slot);
         /* set 0 = previous pass (chain input on pass 0); set 1 = opaque
          * pre-pass depth (contract: WORLD-opaque only, the input color
          * as a documented fallback when the pre-pass is absent); set 2 =
