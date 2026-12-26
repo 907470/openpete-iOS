@@ -278,18 +278,32 @@ TRACE="${TRACE:-$GOLDEN}"
 # shellcheck source=scripts/lib/reference.sh
 source scripts/lib/reference.sh
 op_reference "$REFERENCE" || wrong "$CONF names the reference '$REFERENCE'"
-# What to do about a golden that is not whole or of another id: take the set of
-# the id asked for from the archive, else capture one into a new folder. One of
-# a reference no script can run is the only record of it.
-RESTORE="restore its own files from a copy and delete none: reference '$REFERENCE' cannot be captured again"
-if [[ "$REF_CAPTURE" == yes ]]; then
-    _archived="${XDG_DATA_HOME:-$HOME/.local/share}/openpete/golden-archive/$REFERENCE-${REF_ID:0:8}/$GAME/$(basename "$TRACE")"
-    if [[ -f "$_archived" ]]; then
-        RESTORE="the set of $REFERENCE ${REF_ID:0:8} lies in $(dirname "$_archived"): use its files here, and delete none"
+# archive_holds: whether the archive has this recipe's set, whole and of the id
+# asked for. ARCHIVE_SAYS is what it has otherwise. A set of the same id but of
+# another recipe, record count or address list is not this recipe's.
+ARCHIVE="${XDG_DATA_HOME:-$HOME/.local/share}/openpete/golden-archive/$REFERENCE-${REF_ID:0:8}/$GAME"
+ARCHIVE_SAYS=""
+archive_holds() {
+    local said
+    ARCHIVE_SAYS="no set of $REFERENCE ${REF_ID:0:8} at $ARCHIVE"
+    [[ -f "$ARCHIVE/$(basename "$GOLDEN")" ]] || return 1
+    said="$(op_golden_accepted "$GAME" "$ARCHIVE/$(basename "$GOLDEN")" 2>&1)" && return 0
+    ARCHIVE_SAYS="the set at $ARCHIVE is not whole or not this recipe's ($(grep -m1 '^\[' <<< "$said" || true))"
+    return 1
+}
+# advice: what to do about a golden that is gone, not whole or of another id.
+# It names the folder a set belongs in, never the path the caller gave, and
+# neither a deletion nor a copy over a file: one recorded by a reference no
+# script can run is the only record of it.
+advice() {
+    if [[ "$REF_CAPTURE" != yes ]]; then
+        echo "restore its own files from a copy and delete none: reference '$REFERENCE' cannot be captured again"
+    elif archive_holds; then
+        echo "this recipe's set lies in $ARCHIVE. It belongs in $(realpath -m "$(dirname "$GOLDEN")"): move what is there into a folder of its own first, then copy the set; copy over no file and delete none"
     else
-        RESTORE="no set of $REFERENCE ${REF_ID:0:8} at $(dirname "$_archived"): capture one into a new folder, scripts/capture_golden.sh --game $GAME --recipe $CONF --out NEW_FOLDER/$(basename "$TRACE"), and delete none"
+        echo "$ARCHIVE_SAYS: capture one into a new folder, scripts/capture_golden.sh --game $GAME --recipe $CONF --out NEW_FOLDER/$(basename "$GOLDEN"), and delete none"
     fi
-fi
+}
 if [[ "$REFERENCE_CLOCK" != 0 ]]; then
     export OPENPETE_ORACLE_CLOCK=1
 elif [[ "$LOAD_WINDOWS" != 0 ]]; then
@@ -320,8 +334,8 @@ fi
 
 # The golden is generated, not committed: a missing default golden is
 # captured from the reference build here, so a fresh checkout's
-# first gate run produces its own reference. One the archive holds is not
-# captured again: a link to it is missing. An explicit trace path is never captured.
+# first gate run produces its own reference. One the archive holds whole and of
+# this recipe is not captured again. An explicit trace path is never captured.
 if [[ ! -f "$TRACE" ]]; then
     if [[ "$TRACE" != "$GOLDEN" ]]; then
         wrong "trace not found: $TRACE"
@@ -329,9 +343,10 @@ if [[ ! -f "$TRACE" ]]; then
     if [[ "$REF_CAPTURE" != yes ]]; then
         absent "golden $TRACE missing, and its reference ('$REFERENCE') cannot be captured any more"
     fi
-    if [[ -f "$_archived" ]]; then
-        absent "golden $TRACE missing; $RESTORE"
+    if archive_holds; then
+        absent "golden $TRACE missing; $(advice)"
     fi
+    echo "[psx-oracle] $ARCHIVE_SAYS"
     if [[ ! -x third_party/reference/build/reference-capture ]]; then
         echo "[psx-oracle] run scripts/setup_reference.sh, then rerun (the golden is captured on the first run)" >&2
         absent "golden $TRACE missing and the reference emulator is not built"
@@ -378,11 +393,15 @@ for _f in "$TRACE".*; do
     [[ -z "$_build" || "$_build" == "$REF_ID" ]] || _foreign+=("$_f ($_build)")
 done
 if (( ${#_foreign[@]} )); then
-    echo "[psx-oracle] $RESTORE" >&2
+    if [[ "$REF_CAPTURE" == yes && "$GOLDEN_BUILD" == "$(tr -d ' \n' < tests/harness/reference-head.txt)" ]]; then
+        echo "[psx-oracle] the path is wrong: $TRACE is a recording of the earlier reference, which nothing can capture again. Change none of its files; this recipe's golden is $GOLDEN" >&2
+    else
+        echo "[psx-oracle] $(advice)" >&2
+    fi
     wrong "not captured by reference '$REFERENCE' $REF_ID: ${_foreign[*]}"
 fi
 op_golden_accepted "$GAME" "$TRACE" \
-    || wrong "golden $TRACE is not the one that was captured, or not with this checkout, BIOS and disc"
+    || { echo "[psx-oracle] $(advice)" >&2; wrong "golden $TRACE is not the one that was captured, or not with this checkout, BIOS and disc"; }
 if [[ ! -f "$TRACE.gte" ]]; then
     wrong "golden $TRACE has no .gte sidecar: the GTE hash row could not run"
 fi
@@ -404,7 +423,7 @@ CLOCK="${OPENPETE_ORACLE_CLOCK:-0}"
 if [[ "$CLOCK" != "0" ]]; then
     for _sc in vblpos spuq spureg; do
         if [[ ! -f "$TRACE.$_sc" ]]; then
-            wrong "OPENPETE_ORACLE_CLOCK=1: no $TRACE.$_sc; $RESTORE"
+            wrong "OPENPETE_ORACLE_CLOCK=1: no $TRACE.$_sc; $(advice)"
         fi
     done
     export OPENPETE_PSXTRACE_CLOCK_REPLAY=1
@@ -429,7 +448,7 @@ for _a in "${CAPTURE_ARGS[@]}"; do
     [[ -n "$_sc" && ! -f "$TRACE.$_sc" && " ${_missing[*]} " != *" $TRACE.$_sc "* ]] && _missing+=("$TRACE.$_sc")
 done
 if (( ${#_missing[@]} )); then
-    echo "[psx-oracle] copy them with the golden; $RESTORE" >&2
+    echo "[psx-oracle] $(advice)" >&2
     wrong "golden $TRACE: sidecars its recipe $CONF records are missing: ${_missing[*]}"
 fi
 # The reference's schedule: openpete consumes these beside the golden and
@@ -466,7 +485,7 @@ CARD_DIR=""
 if [[ -n "$CARD1_FIXTURE" ]]; then
     # -L: a worktree links its fixtures; the size is the target's.
     if [[ "$(stat -L -c %s "$CARD1_FIXTURE" 2>/dev/null || echo 0)" != 131072 ]]; then
-        wrong "card fixture $CARD1_FIXTURE is missing or not 131072 bytes; $RESTORE"
+        wrong "card fixture $CARD1_FIXTURE is missing or not 131072 bytes; $(advice)"
     fi
     CARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-card.XXXXXX")"
     cp "$CARD1_FIXTURE" "$CARD_DIR/card1.mcr"
@@ -658,8 +677,14 @@ _runahead="$(flag_value --runahead 0)"
 _schedule=0; [[ -f "$TRACE.vsync" ]] && _schedule=1
 _card_left=- _card_reference=-
 [[ -n "$CARD_DIR" ]] && _card_left="$CARD_DIR/card1.mcr" _card_reference="${CARD1_END:--}"
-# How the golden is replayed is stored for it, by golden and timing.
-_replay="$(python3 tools/oracle_goldens.py name "$GAME" "$TRACE")"
+# How the golden is replayed is stored for it, by golden and timing: by its
+# reference and name for one this checkout builds, wherever the file lies, so
+# that a control's copy is held to the same numbers.
+if [[ "$REFERENCE" != earlier ]]; then
+    _replay="$REFERENCE/$(basename "$TRACE" .bin)"
+else
+    _replay="$(python3 tools/oracle_goldens.py name "$GAME" "$TRACE")"
+fi
 _replay="${REPLAY:-games/$GAME/manifest/replay.txt}:${_replay#"$GAME"/} $( [[ "$CLOCK" == 0 ]] && echo stock || echo clock)"
 # The records a short run consumes: openpete's VBLANK count and the golden's
 # stamps differ by one number over the whole golden, the recipe's VBL_OFFSET.

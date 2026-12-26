@@ -370,9 +370,17 @@ def check_replay(run):
         return [fail(f"replay: {e}")]
     if not stored:
         return [fail(f"replay: {path} holds nothing for {row}; tools/oracle_replay.py writes it from a run that was looked at")]
-    for key in replay.pending(row, stored, seen):
-        run.note(f"replay: not stored yet for {row}: {' '.join(key)} = {seen.pop(key)}")
-    found = replay.differences(stored, seen, short=run.want["truncate"] > 0 and not run.complete, gte=run.want["gte"])
+    try:
+        unstored, wrong = replay.pending(row, stored, seen, run.want["golden"], run.records), []
+    except replay.Malformed as e:
+        return [fail(f"replay: {e}")]
+    for key, numbers, why in unstored:
+        seen.pop(key, None)
+        if why:
+            wrong.append(f"{' '.join(key)} = {numbers}: {why}")
+        else:
+            run.note(f"replay: not stored yet for {row}: {' '.join(key)} = {numbers}, as recorded")
+    found = wrong + replay.differences(stored, seen, short=run.want["truncate"] > 0 and not run.complete, gte=run.want["gte"])
     run.note(f"replay: {len(seen)} lines, {len(found)} other than stored for {row}")
     return [fail("replay: " + text) for text in found[:12]]
 

@@ -79,11 +79,12 @@ music: summary: stream_starts=3 mode_rt_cleared=2 reads_rt_clear=0 cd_input_fram
 
 @functools.lru_cache
 def replay_file(differs=False):
-    """Return the path of a replay.txt that holds how the made-up golden is replayed, stock and clock, or by the
-    run of differing() for DIFFERS; it is removed at exit."""
+    """Return the path of a replay.txt that holds how the made-up golden is replayed, stock and clock, as the earlier
+    reference's and as one of ares, or by the run of differing() for DIFFERS; it is removed at exit."""
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as file:
         atexit.register(os.unlink, file.name)
-    rows = {f"golden {timing}": oracle_replay.read_log(differing(text(timing)) if differs else text(timing)) for timing in ("stock", "clock")}
+    rows = {f"{name} {timing}": oracle_replay.read_log(differing(text(timing)) if differs else text(timing))
+            for name in ("golden", "ares/golden") for timing in ("stock", "clock")}
     oracle_replay.write_file(file.name, rows)
     return file.name
 

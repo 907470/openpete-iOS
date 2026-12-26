@@ -365,6 +365,15 @@ class Gate(identity.GoldenIdentity):
         (lists / "golden-clock.toml").write_text("")
         self.assertEqual(named(more=more, reference="earlier", env=clock), "games/spyro-2/manifest/tolerated/golden-clock.toml")
 
+    def test_numbers_go_by_the_reference(self):
+        """A golden of a reference this checkout builds is held to that reference's numbers wherever its file lies."""
+        rows = oracle_fake.oracle_replay.read_file(oracle_fake.replay_file())
+        for name, code in (("ares/golden stock", 0), ("golden stock", 2)):
+            with tempfile.NamedTemporaryFile("w", suffix=".txt") as file:
+                oracle_fake.oracle_replay.write_file(file.name, {name: rows[name]})
+                got, printed, _ = self.run_gate(self.healthy(), more=f'REPLAY="{file.name}"\n')
+                self.assertEqual(got, code, printed)
+
     def test_every_sidecar_is_needed(self):
         """Each sidecar the recipe's options record must be there, and the clock row's three."""
         code, printed, _ = self.run_gate(self.healthy(), env={"OPENPETE_ORACLE_CLOCK": "1"})

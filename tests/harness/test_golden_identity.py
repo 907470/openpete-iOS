@@ -223,14 +223,14 @@ class GoldenIdentity(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.manifest()
 
-    def gate(self, reference: str = "ares", args: list[str] | None = None, anchor: str = "0x80010200") -> subprocess.CompletedProcess:
-        """Run the gate on the golden and return the finished process, stderr in stdout."""
+    def gate(self, reference: str = "ares", args: list[str] | None = None, anchor: str = "0x80010200", path: Path | None = None) -> subprocess.CompletedProcess:
+        """Run the gate on the golden, or on the trace at PATH, and return the finished process, stderr in stdout."""
         recipe = self.dir / "recipe.conf"
         recipe.write_text(RECIPE.format(reference=reference, golden=self.golden, disc=self.disc, args=" ".join(args or ARGS), anchor=anchor))
         env = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_ORACLE") and not k.startswith("OPENPETE_PSXTRACE")}
         env.update(OPENPETE_BIN=str(self.stub), OPENPETE_BIOS=str(self.bios), XDG_DATA_HOME=str(self.dir / "data"))
         env.pop("OPENPETE_DISC", None)
-        return subprocess.run([ROOT / "tests/harness/check_psx_oracle.sh", "--recipe", recipe], cwd=ROOT, env=env, text=True,
+        return subprocess.run([ROOT / "tests/harness/check_psx_oracle.sh", "--recipe", recipe, *([path] if path else [])], cwd=ROOT, env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     def refused(self, reason: str, code: int = 2, **gate) -> None:
@@ -251,38 +251,91 @@ class GoldenIdentity(unittest.TestCase):
         self.golden.write_bytes(trace("0" * 40))
         self.refused("golden.bin (%s)" % ("0" * 40))
 
+    def archived(self, reference_id: str = "") -> Path:
+        """Put a copy of the golden's files into the archive's folder of an id, the asked-for one without it, and return the folder."""
+        folder = self.dir / "data/openpete/golden-archive" / f"ares-{(reference_id or self.id)[:8]}" / "spyro-1"
+        folder.mkdir(parents=True)
+        for path in self.dir.glob("golden.bin*"):
+            (folder / path.name).write_bytes(path.read_bytes())
+        return folder
+
     def test_advice_on_another_id(self) -> None:
-        """The refusal names the archive's set of the id asked for, or the capture into a new folder, and never a deletion."""
-        self.golden.write_bytes(trace("0" * 40))
+        """The refusal names the archive's set and the folder it belongs in, or the capture into a new folder, and never a deletion or the refused path."""
         archive = self.dir / "data/openpete/golden-archive" / f"ares-{self.id[:8]}" / "spyro-1"
+        whole = self.golden.read_bytes()
+        self.golden.write_bytes(trace("0" * 40))
         run = self.gate().stdout
         self.assertIn(f"no set of ares {self.id[:8]} at {archive}: capture one into a new folder, scripts/capture_golden.sh --game spyro-1", run)
         self.assertIn("--out NEW_FOLDER/golden.bin, and delete none", run)
-        archive.mkdir(parents=True)
-        (archive / "golden.bin").write_bytes(trace(self.id))
+        self.golden.write_bytes(whole)
+        self.archived()
+        self.golden.write_bytes(trace("0" * 40))
         run = self.gate().stdout
-        self.assertIn(f"the set of ares {self.id[:8]} lies in {archive}: use its files here, and delete none", run)
+        self.assertIn(f"this recipe's set lies in {archive}. It belongs in {self.dir.resolve()}: move what is there into a folder of its own first", run)
+        self.assertIn("copy over no file and delete none", run)
         self.assertNotIn("capture one", run)
-        self.assertNotIn("or delete", run)
+
+    def test_earlier_recording_under_a_capturable_recipe(self) -> None:
+        """A recording of the earlier reference named for a recipe of this one is a wrong path: no set is offered for it."""
+        self.archived()
+        earlier = self.dir / "other.bin"
+        earlier.write_bytes(trace((ROOT / "tests/harness/reference-head.txt").read_text().strip()))
+        run = self.gate(path=earlier)
+        self.assertEqual(run.returncode, 2, run.stdout)
+        self.assertIn(f"the path is wrong: {earlier} is a recording of the earlier reference", run.stdout)
+        self.assertIn(f"this recipe's golden is {self.golden}", run.stdout)
+        for never in ("lies in", "copy the set", "capture one", "STUB RAN"):
+            self.assertNotIn(never, run.stdout)
 
     def test_missing_golden_the_archive_holds(self) -> None:
-        """A missing golden is refused, not captured, when the archive has its set; one of another id there does not count."""
-        self.golden.unlink()
-        self.disc.unlink()  # capture_golden.sh refuses for want of it before it starts the emulator
-        archive = self.dir / "data/openpete/golden-archive"
-        def put(reference_id: str) -> Path:
-            """Put a set of an id into the archive and return its folder."""
-            folder = archive / f"ares-{reference_id[:8]}" / "spyro-1"
-            folder.mkdir(parents=True)
-            (folder / "golden.bin").write_bytes(trace(reference_id))
-            return folder
-        put("0" * 40)
-        run = self.gate().stdout
-        self.assertNotIn("lies in", run)
-        self.assertRegex(run, "missing: capturing it|the reference emulator is not built")
-        folder = put(self.id)
-        self.refused(f"golden.bin missing; the set of ares {self.id[:8]} lies in {folder}: use its files here, and delete none", code=64)
+        """A missing golden is refused, not captured, when the archive has its set."""
+        folder = self.archived()
+        for path in list(self.dir.glob("golden.bin*")):
+            path.unlink()
+        self.refused(f"golden.bin missing; this recipe's set lies in {folder}. It belongs in {self.dir.resolve()}: ", code=64)
         self.assertNotIn("capturing it", self.gate().stdout)
+
+    def test_archives_that_hold_no_set(self) -> None:
+        """An archive of another id, an empty one, one that lacks a file and one of another recipe do not count as the golden's set."""
+        folder = self.archived()
+        self.archived("0" * 40)
+        self.golden.unlink()  # its sidecars stay: capture_golden.sh refuses beside them before it starts the emulator
+        gte = (folder / "golden.bin.gte").read_bytes()
+        def not_counted(says: str, **gate) -> None:
+            """Require that the gate goes on to a capture, which here is not built or refuses, and says why."""
+            run = self.gate(**gate).stdout
+            self.assertIn(says, run)
+            self.assertNotIn("lies in", run)
+            self.assertRegex(run, "missing: capturing it|the reference emulator is not built")
+        self.refused("golden.bin missing; this recipe's set lies in", code=64)
+        not_counted(": capture_args: the golden has", args=ARGS + ["--srand-pc", "0x80010300"])
+        (folder / "golden.bin.gte").unlink()
+        not_counted("golden.bin.gte: missing")
+        (folder / "golden.bin.gte").write_bytes(gte)
+        (folder / "golden.bin").write_bytes(b"")
+        not_counted("golden.bin: changed since the capture")
+        for path in list(folder.iterdir()):
+            path.unlink()
+        not_counted(f"no set of ares {self.id[:8]} at {folder}")
+
+    def test_changed_recipe_has_advice(self) -> None:
+        """A golden the recipe no longer describes is refused with the way to one it does."""
+        self.archived()
+        run = self.gate(args=ARGS + ["--srand-pc", "0x80010300"])
+        self.assertEqual(run.returncode, 2, run.stdout)
+        self.assertIn("capture one into a new folder, scripts/capture_golden.sh --game spyro-1", run.stdout)
+        self.assertNotIn("lies in", run.stdout)
+
+    def test_capture_replaces_no_sidecar(self) -> None:
+        """A capture is refused where the trace is gone and a sidecar of it is not."""
+        self.golden.unlink()
+        self.gate()
+        before = {p.name: p.read_bytes() for p in self.dir.glob("golden.bin*")}
+        run = subprocess.run([ROOT / "scripts/capture_golden.sh", "--game", "spyro-1", "--recipe", self.dir / "recipe.conf"], cwd=ROOT,
+                             env=dict(os.environ, OPENPETE_BIOS=str(self.bios)), text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("is gone but its sidecars are there, and none is replaced", run.stdout)
+        self.assertEqual({p.name: p.read_bytes() for p in self.dir.glob("golden.bin*")}, before)
 
     def test_sidecar_of_unknown_id(self) -> None:
         """A sidecar carrying another id is refused."""

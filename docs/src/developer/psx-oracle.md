@@ -800,10 +800,11 @@ power-on. The name `console` states the intended feel; the response is
 the reference's at its default settings with a modern controller, and no
 DualShock has been measured against it.
 
-Re-blessing a golden (deleting it so the gate recaptures it under a new
-reference head, manifest or recipe) is only legal for an intentional
-gameplay-behaviour change, after reviewing the diff. A golden is
-never blind-overwritten to make a red gate go green.
+A golden of another reference id, manifest or recipe is captured into a new
+folder (`scripts/capture_golden.sh --out`), compared with the one in use, and
+takes its place only after the diff was reviewed; the old set moves to a folder
+of its own. None is deleted, and none is written over to make a red gate green.
+The recordings of the earlier reference cannot be captured again at all.
 
 ## The gate
 
@@ -819,8 +820,8 @@ tests/harness/check_psx_oracle.sh --game spyro-3
 golden path, the disc (`OPENPETE_DISC` overrides), the binary
 (`build/linux-release/openpete`,
 `OPENPETE_BIN` overrides) and the flags the run adds before the caller's
-(Spyro 3: `--no-card`). A missing default golden that the
-archive does not hold is captured first, which
+(Spyro 3: `--no-card`). A missing default golden is captured first, unless
+the archive holds the recipe's set, whole and of the same id. A capture
 takes about fifteen minutes for 20000 records; the script exits 64 when
 the reference is not built. An explicit trace path is never captured.
 `OPENPETE_ORACLE_WINDOWED=1` is the windowed row (ctest

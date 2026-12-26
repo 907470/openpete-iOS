@@ -40,6 +40,7 @@ op_reference "$REFERENCE" || exit 64
 [[ -f "$BIOS" ]] || refuse "no SCPH-1001 BIOS at $BIOS (OPENPETE_BIOS)"
 [[ -f "$DISC" ]] || refuse "no disc at $DISC (OPENPETE_DISC)"
 [[ ! -e "$OUT" ]] || refuse "$OUT exists and is never replaced; name a file in a new folder with --out"
+[[ -z "$(compgen -G "$OUT.*")" ]] || refuse "$OUT is gone but its sidecars are there, and none is replaced; name a file in a new folder with --out"
 BIN=third_party/reference/build/reference-capture
 [[ -x "$BIN" ]] || refuse "$BIN is not built (scripts/setup_reference.sh)"
 [[ "$("$BIN" --id)" == "$REF_ID" ]] || refuse "$BIN was built from other sources (id $("$BIN" --id), tree $REF_ID); run scripts/setup_reference.sh"
