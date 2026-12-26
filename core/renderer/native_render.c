@@ -24098,8 +24098,8 @@ static void scene_postfx_split(void)
  * flicker is a present stream alternating between two of those; the counters
  * name which pair, and the flip counts say how often the stream crossed.
  * The composed target extent is recorded per scene kind, so a present framed
- * differently from its neighbours (a stale window size, a different full
- * extent) appears as a second extent under one kind. Composes that began no
+ * differently from its neighbours (a stale window size) appears as a second
+ * extent under one kind. Composes that began no
  * frame, and frames that composed but never presented, are counted too, so
  * every call into the present path is accounted.
  *
@@ -24118,7 +24118,6 @@ static struct {
     unsigned n[PC_KINDS][PC_OUTCOMES];
     int      ext_w[PC_KINDS], ext_h[PC_KINDS];   /* first extent seen for this kind */
     unsigned ext_alt[PC_KINDS];                  /* presents at a DIFFERENT extent */
-    unsigned full_extent[PC_KINDS];
     /* Scene content per kind: the tri count composed, and the retained
      * terrain the cache had for that scene's stamp. A whole-scene flicker
      * whose presents all show "scene" is content that comes and goes
@@ -24216,11 +24215,11 @@ static void pc_trace_print(int kind, int outcome, int ntri, int tc_drawn)
     const unsigned frame = ps_frame();
     const double alpha = s_ps_slot ? s_ps_slot->alpha : 0.0;
     const int paired = s_ps_slot ? s_ps_slot->paired : 0;
-    fprintf(stderr, "[present] #%u kind=%s shows=%s frame=%u stamp=%08x n=%d tc=%d alpha=%.4f paired=%d %dx%d fe=%d"
+    fprintf(stderr, "[present] #%u kind=%s shows=%s frame=%u stamp=%08x n=%d tc=%d alpha=%.4f paired=%d %dx%d"
                     " now=%u world=%d twod=%d clear=%08x hold=%d arm=%s\n",
             s_pc.total, s_pc_kind_name[kind], s_pc_outcome_name[outcome], frame, scene_present_stamp(),
-            ntri, tc_drawn, alpha, paired, s_nr.win_w, s_nr.win_h, s_render_full_extent,
-            openpete_frame_published(), pv.n - twod, twod, s_pc_clear, s_pc_hold, s_pc_arm_name[s_pc.arm]);
+            ntri, tc_drawn, alpha, paired, s_nr.win_w, s_nr.win_h, openpete_frame_published(),
+            pv.n - twod, twod, s_pc_clear, s_pc_hold, s_pc_arm_name[s_pc.arm]);
 }
 
 /** @brief Tally one composed present into the per-present census.
@@ -24228,7 +24227,7 @@ static void pc_trace_print(int kind, int outcome, int ntri, int tc_drawn)
  * Called by render_frame_common after the frame is submitted. It consumes
  * the outcome compose_variant recorded (no compose leaves nothing to tally)
  * and counts it under the scene kind (inline, canonical, intermediate), with
- * the compose arm, the stage-image and full-extent counts, the triangle and retained-terrain ranges, the
+ * the compose arm, the stage-image count, the triangle and retained-terrain ranges, the
  * target extent and the outcome and kind flip counts; under
  * OPENPETE_PRESENT_TRACE it also prints one trace line. A frame rendered into a stage image is
  * counted here, when composed; the swapchain can still decline its later
@@ -24244,7 +24243,6 @@ static void pc_note(void)
     s_pc.n[kind][outcome]++;
     s_pc.arm_n[s_pc.arm]++;
     s_pc.staged += s_stage_target >= 0;
-    if (s_render_full_extent) s_pc.full_extent[kind]++;
     const int ntri = ps_ntri();
     int tc_drawn = 0, tc_hp = 0, tc_lp = 0, tc_nv = 0, tc_gen[8];
     openpete_tercache_frame_stats(&tc_drawn, &tc_hp, &tc_lp, &tc_nv, tc_gen);
@@ -24285,11 +24283,11 @@ void openpete_native_present_census_report(void)
         if (!tot) continue;
         OPL_INFO_F("present-census",
                    "%s: %u frame(s): %u scene, %u vram-fb, %u psycross-ref, %u clear; "
-                   "%dx%d (%u at another extent), %u at full extent; "
+                   "%dx%d (%u at another extent); "
                    "tris %d..%d (mean %lld), retained sectors %d..%d (mean %lld), %u with none",
                    s_pc_kind_name[k], tot, s_pc.n[k][PC_SCENE], s_pc.n[k][PC_VRAM],
                    s_pc.n[k][PC_REF], s_pc.n[k][PC_CLEAR],
-                   s_pc.ext_w[k], s_pc.ext_h[k], s_pc.ext_alt[k], s_pc.full_extent[k],
+                   s_pc.ext_w[k], s_pc.ext_h[k], s_pc.ext_alt[k],
                    s_pc.min_n[k], s_pc.max_n[k], s_pc.sum_n[k] / tot,
                    s_pc.min_tc[k], s_pc.max_tc[k], s_pc.sum_tc[k] / tot, s_pc.no_tc[k]);
     }
