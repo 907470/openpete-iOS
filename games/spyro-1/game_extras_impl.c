@@ -9,6 +9,7 @@
 // Disc image: games/spyro-1/spyro-1/build/SCUS-94228.cue
 // Disc BIN SHA256: fc866b2a02e010a6658f8af2de28bb3001eb33513e5924af014e35643c6dee37
 
+#include "openpete_state_stores.h"
 #include "openpete_disc_build.h"
 #include "openpete_env_rows.h"
 #include "game_extras.h"
@@ -840,6 +841,11 @@ static const openpete_park_site_t k_replay_sites[] = {
     { 0x8007DD54u, 0x801FFF70u },
 };
 
+/* The host stores a loaded state file rebuilds or drops. */
+static const openpete_state_store_t k_state_stores[] = {
+    PSYQ_MUSIC_STATE_STORE,
+};
+
 /* pad_read_pc: PadVSync (spyro-1/src/gamepad.c) @ 0x80053C68, the game's
  * once-per-VSync consumption of g_PadBuffer: it reads status, size_type,
  * inputs[] and sticks and folds them into g_Pad. Every other reader in the
@@ -884,6 +890,8 @@ const openpete_game_runtime_t spyro1_game_runtime = {
     .state_extra_size     = spyro1_state_extra_size,
     .state_extra_save     = spyro1_state_extra_save,
     .state_extra_load     = spyro1_state_extra_load,
+    .state_stores         = k_state_stores,
+    .state_store_count    = (int)(sizeof k_state_stores / sizeof k_state_stores[0]),
     .is_gameplay_live     = spyro1_is_gameplay_live,
     .set_skip_to_level    = spyro1_set_skip_to_level,
     .resolve_level_arg    = spyro1_level_resolve,

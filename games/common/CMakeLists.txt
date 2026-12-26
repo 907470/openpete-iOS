@@ -25,6 +25,7 @@ set(OPENPETE_GAME_COMMON_SOURCES
     # to the game's descriptor.
     psyq/psyq_thunks.cpp
     psyq/psyq_game_hooks.c
+    psyq/music_stream.c
     psyq/psyq_sfx_slots.c
     psyq/psyq_thunk_state.c
     write_census.c

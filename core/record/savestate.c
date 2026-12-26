@@ -96,6 +96,7 @@
 // reads as naming no game (see state_game_check).
 
 #include "openpete_state.h"
+#include "openpete_state_stores.h"
 #include "openpete_env_rows.h"
 #include "openpete_discontinuity.h"
 #include "openpete_fiber.h"  /* openpete_vbl - saved/restored via hdr.vbl */
@@ -965,7 +966,7 @@ int openpete_state_image_ident(const uint8_t* img, size_t len, char* out, size_t
 }
 
 int openpete_state_save_file(const char* path, const CPUState* cpu,
-                             unsigned frame) {
+                             unsigned frame) OP_REQUIRES(sim) {
     uint8_t* img = NULL;
     size_t len = 0, cap = 0;
     if (openpete_state_image_capture(&img, &len, &cap, cpu, frame) != 0) {
@@ -990,15 +991,17 @@ int openpete_state_save_file(const char* path, const CPUState* cpu,
                   ((const openpete_state_header_t*)img)->modset_tag_bytes -
                   ((const openpete_state_header_t*)img)->registry_bytes -
                   ((const openpete_state_header_t*)img)->texreg_bytes, sizeof card);
+    const uint64_t id = openpete_state_image_id(img, len);
     free(img);
     if (op_atomic_file_commit(&af) != 0) return -1;
+    openpete_state_stores_saved(id);
     openpete_mods_bus_note_state("save");
     OPL_INFO_F("savestate", "saved %s (frame=%u) cards held %u/%u flags 0x%02X/0x%02X",
                path, frame, card.held[0], card.held[1], card.flag[0], card.flag[1]);
     return 0;
 }
 
-int openpete_state_save(unsigned slot, const CPUState* cpu, unsigned frame) {
+int openpete_state_save(unsigned slot, const CPUState* cpu, unsigned frame) OP_REQUIRES(sim) {
     char path[1280];
     if (slot_path(slot, path, sizeof(path)) != 0) return -1;
     return openpete_state_save_file(path, cpu, frame);
@@ -1333,6 +1336,23 @@ static int sched_refuses_load(const char* what) {
     return 1;
 }
 
+/** @brief A section of a state file and the buffer it is read into. */
+typedef struct { const char* what; void* buf; size_t n; } state_section_t;
+
+/** @brief Read a run of sections of a state file in order, then the id of the whole file.
+ *
+ * @param fp The file, at the first section; left at its end.
+ * @param path Its path, for the log line.
+ * @param s The sections.
+ * @param n Their number.
+ * @param id Receives the file's id (openpete_state_file_id).
+ * @return 0, or -1 when something cannot be read. */
+static int state_sections_read(FILE* fp, const char* path, const state_section_t* s, size_t n, uint64_t* id) OP_REQUIRES(sim) {
+    for (size_t i = 0; i < n; i++)
+        if (read_section(fp, path, s[i].what, s[i].buf, s[i].n) != 0) return -1;
+    return openpete_state_file_id(fp, id);
+}
+
 int openpete_state_load_file(const char* path, CPUState* cpu,
                              unsigned* out_frame) OP_REQUIRES(sim) {
     if (sched_refuses_load(path)) return -1;
@@ -1401,7 +1421,7 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
     }
     /* The file layout up to the mod sections, in order; a zero-length
      * section reads nothing. */
-    const struct { const char* what; void* buf; size_t n; } sections[] = {
+    const state_section_t sections[] = {
         { "cpu",        cpu_buf,     CPU_REG_BYTES },
         { "ram",        ram_buf,     OPENPETE_PSX_RAM_SIZE },
         { "scratch",    scratch_buf, OPENPETE_PSX_SCRATCH_SIZE },
@@ -1412,8 +1432,8 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
         { "card",       &card,       sizeof(card) },
         { "game-extra", extra_buf,   hdr.game_extra_bytes },
     };
-    for (size_t i = 0; rc == 0 && i < sizeof sections / sizeof sections[0]; i++)
-        rc = read_section(fp, path, sections[i].what, sections[i].buf, sections[i].n);
+    uint64_t id = 0;
+    if (rc == 0) rc = state_sections_read(fp, path, sections, sizeof sections / sizeof sections[0], &id);
     fclose(fp);
     if (rc == 0) rc = state_sections_admit(path, &cd, &card, extra_buf, hdr.game_extra_bytes);
     /* The section was read again with the rest; the modsave rebind below
@@ -1485,6 +1505,10 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
      * running registry for that verification. */
     (void)texture_pack_state_apply(texreg_buf, hdr.texreg_bytes);
     free(texreg_buf);
+
+    /* The host stores the file does not carry, each rebuilt from the state
+     * just restored or dropped. */
+    openpete_state_stores_loaded(id);
 
     /* Broadcast the discontinuity LAST, once engine + game + mod state is
      * fully committed: host caches derived from guest RAM (interp prev/curr

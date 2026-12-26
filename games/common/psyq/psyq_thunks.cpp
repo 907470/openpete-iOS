@@ -39,6 +39,7 @@ extern "C" {
 #include "openpete_cdrom_mmio.h"
 #include "openpete_crash.h"
 #include "psyq/psyq_game_hooks.h"
+#include "psyq/music_stream.h"
 #include "renderer/ui_game.h"   /* the 2D chokepoint's deferred feed */
 #include "openpete_native_render.h"   /* DISPENV/DRAWENV and DrawOTag notes */
 #include "openpete_fb_snapshot.h"     /* openpete_fb_snapshot_note_draw_env */
@@ -220,6 +221,8 @@ static int     s_cd_setloc_sector = 0;
 static uint32_t s_cd_reading      = 0;   /* bit 0: a CdlReadS runs; bit 1: it streams music */
 static int     s_xa_filter_file   = 1;
 static int     s_xa_filter_chan   = 0;
+/* The song of the music stream the guest reads (music_stream.h); it rolls back with the stream's start. */
+static uint64_t s_music_song OP_GUARDED_BY(sim) = 0;
 
 /* Engagement counters for the routing above, printed once at exit under the
  * `music` tag: mode writes that cleared RT while it was set, CdlReadS issued
@@ -610,7 +613,6 @@ enum vbl_src {
 };
 extern "C" uint32_t openpete_psxtrace_anchor_hits;
 extern "C" uint32_t openpete_psxtrace_anchor_hit_target;
-static void cd_stream_pump(int wait);
 static void cd_defer_tick(CPUState* cpu, uint32_t vbls);
 static void cd_defer_countdown(uint32_t vbls);
 static void cd_defer_due(CPUState* cpu, uint32_t vbls, uint32_t left);
@@ -713,7 +715,7 @@ static void vbl_device_head(void) OP_REQUIRES(sim) {
      * heads the guest reads back (key status, ENVX) and the mix, on the
      * same clock, with or without an audio device, after the XA decoder
      * has delivered the sectors the drive head reads in it. */
-    cd_stream_pump(1);
+    psyq_cd_stream_pump(1);
     PsyX_SPUAL_TickEnvelope(spu_vbl_samples(1));
     audio_dump_drain();
     openpete_vbl_leaf_end("head");
@@ -2155,6 +2157,7 @@ static constexpr pack_row k_pack_rows[] = {
     PACK_ROW(28, 1, s_cd_load_budget),      /* VBLs the current level load has left to spend */
     PACK_ROW(29, 1, s_cd_load_prev),        /* in-load bit of the previous read */
     PACK_ROW(30, 1, s_pad_busy_vbls),       /* vsyncs left in libpad's controller command sequence */
+    PACK_ROW(31, 2, s_music_song),          /* the music stream's song (music_stream.h) */
     PACK_ROW(38, 1, s_pad_seq_vbls),        /* length of that sequence */
     PACK_ROW(39, 1, s_cd_defer_rec),        /* the deferred read's completion record on the reference */
     PACK_ROW(40, 1, s_cd_defer_vbl),        /* that completion's VBLANK */
@@ -3411,110 +3414,82 @@ void psyq_CdInit(CPUState* cpu) {
     cpu->v0 = (uint32_t)rc;
 }
 
-/* The music the host plays: the stream (its CdlReadS anchor LBA and VBL)
- * whose audio the host started, LBA 0 when none. The routes the game chose
- * for the last streams anchored, keyed by anchor, let cd_stream_host_sync
- * start a stream whose CdlReadS ran in a speculation the timeline adopted,
- * or that a rewind returned to. Host state. */
-static int s_host_stream_lba = 0, s_host_stream_vbl = 0;
-#define CD_ROUTE_HISTORY 8
-static struct { int lba, vbl; psyq_music_route_t route; } s_routes[CD_ROUTE_HISTORY];
-static uint32_t s_route_next = 0;
-
-/** @brief Stop the host's music: the XA decoder and a WAV override. */
-static void cd_stream_host_stop(void) {
-    if (PsyX_XA_IsActive()) PsyX_XA_Stop();
-    music_override_stop();
-    s_host_stream_lba = 0;
-    s_host_stream_vbl = 0;
+/** @brief The music stream the guest reads (bit 1 of s_cd_reading), with the XA filter it set. */
+static music_guest_t music_guest(void) OP_REQUIRES(sim) {
+    return { (s_cd_reading & 2u) != 0u, g_cdXaStartLBA, g_cdXaStartVBL, s_xa_filter_file, s_xa_filter_chan, s_music_song };
 }
 
-/** @brief Start the host's music for the stream anchored at (`lba`, `vbl`) on `route`.
+/** @brief Report whether this tick is the timeline's: neither a runahead speculation's nor a rewind's replay. */
+static int tick_committed(void) { return !openpete_speculative && !openpete_replaying; }
+
+/** @brief Stop the host's music: the XA decoder and a WAV override. */
+static void music_host_stop(void) {
+    if (PsyX_XA_IsActive()) PsyX_XA_Stop();
+    music_override_stop();
+}
+
+/** @brief Start the host's music for a stream.
  *
  * Exactly one of a custom song by path, a WAV override by track, or the XA
- * decoder at `lba` then owns playback, tried in that order; starting an
- * override stops XA, and starting XA stops the override.
- * @param lba The stream's start LBA.
- * @param vbl The VBL of its CdlReadS.
+ * decoder at the stream's LBA then owns playback, tried in that order;
+ * starting an override stops XA, and starting XA stops the override.
+ * @param at The stream.
  * @param route The game's route for it. */
-static void cd_stream_host_start(int lba, int vbl, const psyq_music_route_t* route) {
-    s_host_stream_lba = lba;
-    s_host_stream_vbl = vbl;
+static void music_host_start(const music_guest_t* at, const psyq_music_route_t* route) {
     /* One line per track start / loop (every couple of minutes), so a
      * music report can be read off an ordinary log: the gap between two
      * of these is the loop period the guest measured. */
     s_cnt_stream_starts++;
     OPL_INFO_F("music", "stream start: track %d LBA %d chan %d vbl %d (at vbl %d)",
-               route->track, lba, s_xa_filter_chan, vbl, SDL_GetAtomicInt(&openpete_vbl_device));
-    if (route->custom_path && music_override_try_start_path(route->custom_path, lba)) {
+               route->track, at->lba, at->chan, at->vbl, SDL_GetAtomicInt(&openpete_vbl_device));
+    if (route->custom_path && music_override_try_start_path(route->custom_path, at->lba)) {
         if (PsyX_XA_IsActive()) PsyX_XA_Stop();
         return;
     }
-    if (music_override_try_start(route->track, lba)) {
+    if (music_override_try_start(route->track, at->lba)) {
         if (PsyX_XA_IsActive()) PsyX_XA_Stop();
         return;
     }
     music_override_stop();
-    PsyX_XA_Start(lba, s_xa_filter_file, s_xa_filter_chan);
+    PsyX_XA_Start(at->lba, at->file, at->chan);
 }
+
+/** @brief Ask the game for the song of a stream guest RAM carries. */
+static void music_host_find(const music_guest_t* at, psyq_music_route_t* route) {
+    psyq_game_music_route_find(at->lba, at->chan, route);
+}
+
+static const music_host_t k_music_host = { music_host_start, music_host_stop, music_host_find };
 
 /** @brief Route a streaming read issued under an XA mode to one music source.
  *
  * Anchors the music stream (g_cdXaStartLBA, g_cdXaStartVBL), marks the
  * stream running (bit 1 of s_cd_reading) and lets the game fill the route
- * (its track index, a custom song's path); these run during runahead
- * speculation too, since they are guest-deterministic or roll back with
- * the tick. The route is recorded under the anchor; on a committed tick the
- * host's music then starts (cd_stream_host_start).
+ * (its track index, a custom song's path); these run in a speculation and a
+ * replay too, since they are guest-deterministic or roll back with the
+ * tick. The host's side is music_stream_begin's.
  * @param sector The read's start LBA. */
-static void start_music_stream(int sector) {
+static void start_music_stream(int sector) OP_REQUIRES(sim) {
     g_cdXaStartLBA = sector;
     g_cdXaStartVBL = SDL_GetAtomicInt(&openpete_vbl_device);
     s_cd_reading |= 2u;
 
-    /* The game's route runs before the speculation check: its guest RAM
-     * writes are part of the tick and roll back with it. */
     psyq_music_route_t route;
     route.track = -1;
     route.custom_path = NULL;
     psyq_game_music_route(sector, &route);
-    s_routes[s_route_next].lba = sector;
-    s_routes[s_route_next].vbl = g_cdXaStartVBL;
-    s_routes[s_route_next].route = route;
-    s_route_next = (s_route_next + 1u) % CD_ROUTE_HISTORY;
-
-    /* Runahead lookahead: starting host audio (WAV override or XA) from a
-     * speculative tick would be audible and then re-fired by the committed
-     * re-run. Guest-side effects of the read roll back regardless. */
-    if (openpete_speculative) return;
-    cd_stream_host_start(sector, g_cdXaStartVBL, &route);
+    const music_guest_t at = music_guest();
+    s_music_song = music_stream_begin(&k_music_host, &at, &route, tick_committed());
 }
 
-/** @brief Make the host's music follow the guest's stream on a committed tick.
- *
- * A stop or a CdlReadS issued in a speculation the timeline adopted, or a
- * rewind to another stream, leaves the host on a stream the guest is not
- * reading: the host stops when the guest reads none and starts the guest's
- * stream on its recorded route. A stream with no recorded route stops the
- * host. */
-static void cd_stream_host_sync(void) {
-    if (!(s_cd_reading & 2u)) {
-        if (s_host_stream_lba) cd_stream_host_stop();
-        return;
-    }
-    if (s_host_stream_lba == g_cdXaStartLBA && s_host_stream_vbl == g_cdXaStartVBL) return;
-    cd_stream_host_stop();
-    for (uint32_t i = 0; i < CD_ROUTE_HISTORY; i++)
-        if (s_routes[i].lba == g_cdXaStartLBA && s_routes[i].vbl == g_cdXaStartVBL) {
-            cd_stream_host_start(g_cdXaStartLBA, g_cdXaStartVBL, &s_routes[i].route);
-            return;
-        }
-    /* Held as the host's stream with nothing playing, so the warning is
-     * written once. */
-    s_host_stream_lba = g_cdXaStartLBA;
-    s_host_stream_vbl = g_cdXaStartVBL;
-    OPL_WARN_F("music", "stream at LBA %d (vbl %d) has no recorded route; host music stopped",
-               g_cdXaStartLBA, g_cdXaStartVBL);
+extern "C" void psyq_music_state_loaded(uint64_t id) OP_REQUIRES(sim) {
+    (void)id;
+    const music_guest_t at = music_guest();
+    s_music_song = music_stream_loaded(&k_music_host, &at);
+    /* A WAV override takes both volumes from the host, not from the SPU. */
+    s_spuMainVolume = PsyX_SPUAL_GetMasterVolume();
+    s_cdVolume = PsyX_SPUAL_GetCDVolume();
+    music_override_set_gain(s_cdVolume * s_spuMainVolume);
 }
 
 /** @brief Start the drive head on a CdlReadS at `sector` and, under an XA mode, the music stream; return whether the command was consumed.
@@ -3655,8 +3630,8 @@ static int cd_command_host(u_char com, u_char* param) OP_REQUIRES(sim) {
             /* A data read or a stop ends the stream; PsyCross's read would
              * seek the same image file. Host audio only, so not under
              * speculation (see start_music_stream); a stop a speculation
-             * adopted into the timeline is applied by cd_stream_host_sync. */
-            if (!openpete_speculative) cd_stream_host_stop();
+             * adopted into the timeline is applied by music_stream_follow. */
+            music_stream_stop(&k_music_host, tick_committed());
             cd_head_stop();
             /* Pause and Stop complete with a second response whose status is
              * idle; the motor-off bit a CdlStop clears on hardware is not
@@ -4098,11 +4073,12 @@ static int cd_getlocp_model_lba(void) {
 /** @brief Under OPENPETE_XA_LOG=<path>, write the XA decoder's sector head once per guest VBL while a stream plays.
  *
  * Line `h <vbl> <lba>`: the decoder's next LBA after the VBL's pump
- * (cd_stream_pump). Line `x <vbl>`: the decoder stopped. Speculative ticks
- * write nothing. The file is truncated on open and starts with a version
+ * (psyq_cd_stream_pump). Line `x <vbl>`: the decoder stopped. Speculative and
+ * replayed ticks write nothing. The file is truncated on open and starts with a version
  * line.
  */
 static void xa_head_log(void) {
+    if (!tick_committed()) return;
     static FILE* s_f = NULL;
     static int s_tried = 0, s_last_vbl = -1, s_was_active = 0;
     if (!s_tried) {
@@ -4114,7 +4090,7 @@ static void xa_head_log(void) {
             else OPL_WARN_F("audio", "OPENPETE_XA_LOG: cannot open %s", path);
         }
     }
-    if (!s_f || openpete_speculative) return;
+    if (!s_f) return;
     const int vbl = (int)SDL_GetAtomicInt(&openpete_vbl_device);
     const int active = PsyX_XA_IsActive();
     if (!active) {
@@ -4129,18 +4105,11 @@ static void xa_head_log(void) {
     std::fflush(s_f);
 }
 
-/** @brief Advance the XA decoder to the drive head over the `wait` VBLs the SPU is about to render, after reconciling the host's music with the guest's stream on a committed tick.
- *
- * The decoder is pumped only while the guest streams music and the host
- * plays that same stream: a CdlReadS a speculation issued has not started
- * host audio, and its head must not drive the decoder of the stream before
- * it. The head's position at the render's current sample is the position
- * `wait` VBLs ago; a matching sector plays from when the head has read it.
- * @param wait VBLs the VBL body is about to render. */
-static void cd_stream_pump(int wait) {
-    if (!openpete_speculative) cd_stream_host_sync();
-    if ((s_cd_reading & 2u) && s_host_stream_lba == g_cdXaStartLBA &&
-        s_host_stream_vbl == g_cdXaStartVBL && s_head_rate != 0u) {
+/* Documented at the declaration in psyq_thunk_state.h. */
+void psyq_cd_stream_pump(int wait) OP_REQUIRES(sim) {
+    const music_guest_t at = music_guest();
+    music_stream_follow(&k_music_host, &at, tick_committed());
+    if (music_stream_playing(&at) && s_head_rate != 0u) {
         const uint64_t now = cd_head_now();
         const uint32_t per = 588u / s_head_rate;   /* output frames per LBA at the head's speed */
         PsyX_XA_PumpTo((int)cd_head_at(now, 1u),
@@ -4264,7 +4233,7 @@ void psyq_CdSync(CPUState* cpu) OP_REQUIRES(sim) {
     if (!result) result = scratch;
 
     /* The WAV override's stream refills on every CdSync; XA is pumped by
-     * the drive head from the VBL body (cd_stream_pump). */
+     * the drive head from the VBL body (psyq_cd_stream_pump). */
     music_override_pump();
 
     /* PsyCross's mode 0 is unimplemented: a blocking call is completed

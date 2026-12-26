@@ -114,4 +114,11 @@ void psyq_game_music_route(int sector, psyq_music_route_t* out) {
     out->custom_path = NULL;    /* no custom song: plain XA at the sector */
 }
 
+void psyq_game_music_route_find(int sector, int chan, psyq_music_route_t* out) {
+    const psyq_game_hooks_t* h = psyq_game_hooks();
+    out->track = -1;
+    out->custom_path = NULL;
+    if (h->music_route_find) h->music_route_find(sector, chan, out);
+}
+
 const psyq_sfx_slots_t* psyq_game_sfx_slots(void) { return psyq_game_hooks()->sfx_slots; }

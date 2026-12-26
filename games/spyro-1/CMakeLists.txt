@@ -35,6 +35,7 @@ openpete_add_game(spyro-1
         # The builds a disc of this game can hold (openpete_disc_build.h).
         disc_builds.c
         psyq_hooks.cpp
+        music_route.c
 
         # The native renderer's game half: the feeders and the interp region
         # table. The sub-tick re-extract orchestrator is ORCHESTRATOR above.

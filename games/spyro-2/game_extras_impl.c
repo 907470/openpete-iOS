@@ -9,6 +9,7 @@
 // real values; the descriptor leaves the hooks the game does not implement
 // NULL.
 
+#include "openpete_state_stores.h"
 #include "openpete_disc_build.h"
 #include "game_extras.h"
 #include "game_host_desc.h"
@@ -259,6 +260,11 @@ static const openpete_park_site_t k_replay_sites[] = {
     { 0x80015944u, 0x801FFFC8u },
 };
 
+/* The host stores a loaded state file rebuilds or drops. */
+static const openpete_state_store_t k_state_stores[] = {
+    PSYQ_MUSIC_STATE_STORE,
+};
+
 /* Unset: the pad-read site is not localised for this game yet, so the
  * pacing census reports the pad-read phase as unmeasured rather than as
  * zero reads; no load-read classifier, so loads are instant; no WAD disc
@@ -297,6 +303,8 @@ const openpete_game_runtime_t spyro2_game_runtime = {
     .state_extra_size     = psyq_thunk_state_size,
     .state_extra_save     = psyq_thunk_state_save,
     .state_extra_load     = psyq_thunk_state_extra_load,
+    .state_stores         = k_state_stores,
+    .state_store_count    = (int)(sizeof k_state_stores / sizeof k_state_stores[0]),
     .is_gameplay_live     = spyro2_skip_gameplay_live,
     .is_level_resident    = spyro2_skip_level_resident,
     .set_skip_to_level    = spyro2_skip_set,

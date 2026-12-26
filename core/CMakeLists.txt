@@ -152,6 +152,7 @@ add_library(openpete_core STATIC
     record/rewind.c
     record/rewind_pages.c
     record/discontinuity.c
+    record/state_stores.c
 
     # The PSX machine model: RAM and the CPUState bindings, the EXE boot
     # sequence, dispatch glue and the hang watchdog, the BIOS model, the

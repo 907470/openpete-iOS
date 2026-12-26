@@ -735,6 +735,21 @@ target_include_directories(audio_volume_test PRIVATE
 set_target_properties(audio_volume_test PROPERTIES C_STANDARD 99)
 add_test(NAME audio_volume_test COMMAND audio_volume_test)
 
+# music_route_test - the song a Spyro 1 music stream plays: the track of a
+# stream a savestate restores, found from its start LBA and channel, and the
+# retail end of a track a custom song had moved.
+add_executable(music_route_test
+    music_route_test.c
+    ${CMAKE_SOURCE_DIR}/games/spyro-1/music_route.c)
+target_include_directories(music_route_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/games/spyro-1
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(music_route_test PROPERTIES C_STANDARD 11)
+target_link_libraries(music_route_test PRIVATE SDL3::SDL3-static)
+add_test(NAME music_route_test COMMAND music_route_test)
+
 # vibration_test - the --vibration strength scaling to SDL's motor range and
 # the --vibration preset's state machine. SDL-free: rumble_response.c and
 # rumble_motor.c are the byte-to-motor conversion, vibration.c is the
@@ -1839,6 +1854,21 @@ target_link_libraries(spual_interp_test PRIVATE SDL3::SDL3-static ${OPENAL_LIBRA
 target_compile_options(spual_interp_test PRIVATE -Wno-unused-parameter -Wno-maybe-uninitialized)
 set_target_properties(spual_interp_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME spual_interp_test COMMAND spual_interp_test)
+
+# music_stream_test - the song the host plays for the guest's music stream
+# across a rewind's replay, a speculation and a loaded state file.
+add_executable(music_stream_test
+    music_stream_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/psyq/music_stream.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
+target_include_directories(music_stream_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/games/common/psyq
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(music_stream_test PROPERTIES C_STANDARD 11)
+target_link_libraries(music_stream_test PRIVATE SDL3::SDL3-static)
+add_test(NAME music_stream_test COMMAND music_stream_test)
 
 # spual_keyon_test - the SPU's key-on timeline against values measured on
 # consoles: the service on a two-sample grid, the first envelope step four

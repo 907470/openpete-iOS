@@ -30,7 +30,7 @@ extern "C" {
  * @param frame openpete_frame value stored in the header.
  * @return 0 on success; -1 on an out-of-range slot, a path failure or a
  *         write failure, with the reason logged. */
-int openpete_state_save(unsigned slot, const CPUState* cpu, unsigned frame);
+int openpete_state_save(unsigned slot, const CPUState* cpu, unsigned frame) OP_REQUIRES(sim);
 
 /** @brief Load slot file slot<N>.state into the running state.
  *
@@ -157,7 +157,7 @@ void openpete_state_card_remap(const char* port1, const char* port2);
  * @return 0 on success; -1 on an open, snapshot or write failure, with
  *         the reason logged. */
 int openpete_state_save_file(const char* path, const CPUState* cpu,
-                             unsigned frame);
+                             unsigned frame) OP_REQUIRES(sim);
 /** @brief Load a state file into the running state.
  *
  * Refuses the load when the run follows the reference schedule, when the

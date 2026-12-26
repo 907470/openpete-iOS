@@ -2358,8 +2358,6 @@ games/common/psyq/psyq_thunks.cpp	-	s_head_speed	static	-
 games/common/psyq/psyq_thunks.cpp	-	s_head_t	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_hold_run	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_hold_run_max	static	-	
-games/common/psyq/psyq_thunks.cpp	-	s_host_stream_lba	static	-	
-games/common/psyq/psyq_thunks.cpp	-	s_host_stream_vbl	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_hw_count	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_hw_d_before	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_hw_dev_before	static	-	
@@ -2395,8 +2393,6 @@ games/common/psyq/psyq_thunks.cpp	-	s_pad_last	static	-
 games/common/psyq/psyq_thunks.cpp	-	s_pad_last_ok	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_pad_seq_vbls	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_pp	static	-	
-games/common/psyq/psyq_thunks.cpp	-	s_route_next	static	-	
-games/common/psyq/psyq_thunks.cpp	-	s_routes	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_spuMainVolume	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_spu_clk	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_spu_clk_charges	static	-	

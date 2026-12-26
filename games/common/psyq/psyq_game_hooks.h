@@ -300,6 +300,17 @@ typedef struct {
  * @param out Receives the track index and the custom song path. */
 void psyq_game_music_route(int sector, psyq_music_route_t* out);
 
+/** @brief Find the music source of a stream guest RAM already carries, for a host that never started it.
+ *
+ * A savestate of an earlier run, and a rewind past the recorded routes,
+ * restore a running stream without the host's choice for it. The hook reads
+ * guest RAM and stores nothing, so it runs outside a guest tick. Without a
+ * hook the route is track -1 and no custom path: plain XA at the sector.
+ * @param sector The stream's start LBA.
+ * @param chan The XA channel the filter selects.
+ * @param out Receives the track index and the custom song path. */
+void psyq_game_music_route_find(int sector, int chan, psyq_music_route_t* out);
+
 /** @brief Return the address of libcd's read-completion callback slot in PSX RAM (recomp.conf CD_READ_CB_ADDR).
  *
  * For a game that links libcd's own CdReadCallback rather than reaching the
@@ -458,6 +469,7 @@ typedef struct psyq_game_hooks {
     uint32_t cd_done_witness_ra;
 
     void (*music_route)(int sector, psyq_music_route_t* out);
+    void (*music_route_find)(int sector, int chan, psyq_music_route_t* out);
     const psyq_sfx_slots_t* sfx_slots;
 } psyq_game_hooks_t;
 

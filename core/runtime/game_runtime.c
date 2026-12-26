@@ -93,6 +93,11 @@ void game_on_state_loaded(CPUState* cpu) {
     if (s_rt->on_state_loaded) s_rt->on_state_loaded(cpu);
 }
 
+const struct openpete_state_store* game_state_stores(int* count) {
+    *count = s_rt->state_stores ? s_rt->state_store_count : 0;
+    return s_rt->state_stores;
+}
+
 /** @brief The game's own payload size, without the save-record trailer. */
 static uint32_t game_extra_own_size(void) {
     return s_rt->state_extra_size ? s_rt->state_extra_size() : 0u;

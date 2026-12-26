@@ -8,8 +8,9 @@
  * abandoned branch unless they travel with the snapshot, and the committed
  * timeline's next read then routes down the wrong path.
  *
- * Not packed: the CD and SPU main volumes (host gain only; a rewind past a
- * fade holds the post-fade gain until the guest's next fader write). The
+ * Not packed: the CD and SPU main volumes (host gain only: a load from a
+ * file takes them from the restored SPU, psyq_music_state_loaded; a rewind
+ * past a fade holds the post-fade gain until the guest's next fader write). The
  * virtual music head is in the core CD section already.
  *
  * Layout, little-endian words, PSYQ_THUNK_STATE_BYTES total. The raw
@@ -17,7 +18,9 @@
  * read, pad countdowns and buffers) are the row table k_pack_rows in
  * psyq_thunks.cpp, one row per latch at its word; the other words:
  *   [0]      pack_ver (PSYQ_THUNK_STATE_PACK_VER)
- *   [31..37] reserved, written 0
+ *   [31..32] song           the music stream's song (music_stream.h); 0 in a
+ *                           file of a build without it: the load looks it up
+ *   [33..37] reserved, written 0
  *   [51]     crit           the interrupted code's critical-section flag
  *                           (the delivery in progress holds it saved)
  *   [54]     dropped        D: VBLANKs the schedule position counts that the
@@ -45,7 +48,7 @@ extern "C" {
 #define PSYQ_THUNK_STATE_PACK_VER 12u
 #define PSYQ_THUNK_STATE_WORDS    62u
 #define PSYQ_THUNK_STATE_BYTES    (PSYQ_THUNK_STATE_WORDS * 4u)
-#define PSYQ_THUNK_STATE_RESERVED_FIRST 31u
+#define PSYQ_THUNK_STATE_RESERVED_FIRST 33u
 #define PSYQ_THUNK_STATE_RESERVED_LAST  37u
 
 /** @brief Return the byte length of a pack whose first word is `ver`.
@@ -98,6 +101,24 @@ void     psyq_thunk_state_scramble(void) OP_REQUIRES(sim);
  * not "0", then exits the process.
  * @return 0 on pass, -1 on failure. */
 int      psyq_thunk_state_selftest(void) OP_REQUIRES(sim);
+
+/** @brief Advance the XA decoder to the drive head over the `wait` VBLs the SPU is about to render, after reconciling the host's music with the guest's stream on a committed tick.
+ *
+ * The decoder is pumped only while the guest streams music and the host
+ * plays that same stream: a CdlReadS a speculation issued has not started
+ * host audio, and its head must not drive the decoder of the stream before
+ * it. The head's position at the render's current sample is the position
+ * `wait` VBLs ago; a matching sector plays from when the head has read it.
+ * @param wait VBLs the VBL body is about to render. */
+void     psyq_cd_stream_pump(int wait) OP_REQUIRES(sim);
+
+/** @brief Make the host's music follow a loaded state file: the restored stream's song is found (music_stream_loaded), and a WAV override plays at the restored volume.
+ *
+ * @param id The state's id, not read: the song's own id is in the pack. */
+void     psyq_music_state_loaded(uint64_t id) OP_REQUIRES(sim);
+
+/* The thunk layer's row of the game's state stores (openpete_state_stores.h). */
+#define PSYQ_MUSIC_STATE_STORE { "music", OPENPETE_STORE_REBUILD, psyq_music_state_loaded, NULL }
 
 #ifdef __cplusplus
 }

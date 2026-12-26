@@ -230,6 +230,7 @@ option(OPENPETE_RECOMP_FIRST_BOOT
 set(OPENPETE_PSYQ_THUNK_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/games/common/psyq/psyq_thunks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/games/common/psyq/psyq_game_hooks.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/games/common/psyq/music_stream.c
     ${CMAKE_CURRENT_SOURCE_DIR}/games/common/psyq/psyq_sfx_slots.c
     ${CMAKE_CURRENT_SOURCE_DIR}/games/common/psyq/psyq_thunk_state.c
     ${CMAKE_CURRENT_SOURCE_DIR}/games/common/psyq/psyq_stub_runtime.c)
@@ -3682,6 +3683,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME state_crafted
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_state_crafted.sh)
     set_tests_properties(state_crafted PROPERTIES
+        LABELS "slow;savestate"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 3600
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # The music of a savestate made by an earlier run: per game one process
+    # saves a state in a level, another loads it in a second level, and the XA
+    # decoder has to stand at the LBA the saving run had at the same VBL. Six
+    # headless runs, ~3 min.
+    add_test(NAME state_music
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_state_music.sh)
+    set_tests_properties(state_music PROPERTIES
         LABELS "slow;savestate"
         RESOURCE_LOCK openpete_game
         TIMEOUT 3600
