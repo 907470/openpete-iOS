@@ -3602,6 +3602,24 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # A pause overwrites a part of the level's texture block and writes the
+    # saved bytes back: the block's registry entry lives through the pause
+    # and is whole after it, so a texture pack goes on serving. Two headless
+    # runs per game.
+    foreach(_tsp spyro-1 spyro-2)
+        string(REPLACE "-" "" _tsptag "${_tsp}")
+        add_test(NAME texpack_pause_${_tsptag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_texpack_pause.sh
+                         --game ${_tsp})
+        set_tests_properties(texpack_pause_${_tsptag} PROPERTIES
+            LABELS "disc"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 900
+            SKIP_RETURN_CODE 64
+            ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # One sprite-form texture-pack file serves a sprite in two levels under
     # two upload hashes; a sprite-only pack serves sprite draws only, a
     # block-only pack block draws only; a windowed run on a private Xvfb

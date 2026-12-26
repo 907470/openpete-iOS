@@ -72,9 +72,26 @@ static void reg_unlock(void) OP_RELEASE_CAP(s_reg_lock) OP_NO_THREAD_SAFETY_ANAL
 #define TP_RESOLVE_SLOTS 4096   /* direct-mapped resolve cache (power of 2) */
 #define TP_QUERY_N       9      /* tpage x, y, clut x, y, bpp, u0, v0, u1, v1 */
 
+/* An inclusive-exclusive rect, x0 <= x < x1. */
+typedef struct { int x0, y0, x1, y1; } tp_rect;
+
+/** @brief Grow a rect to cover the box (x, y, w, h).
+ * @param r The rect.
+ * @param x Box left. @param y Box top. @param w Box width. @param h Box height. */
+static void tp_rect_join(tp_rect *r, int x, int y, int w, int h)
+{
+    if (x < r->x0) r->x0 = x;
+    if (y < r->y0) r->y0 = y;
+    if (x + w > r->x1) r->x1 = x + w;
+    if (y + h > r->y1) r->y1 = y + h;
+}
+
 typedef struct {
     int      alive;
     int      x, y, w, h;        /* VRAM 16-bit-pixel units */
+    tp_rect  dmg;               /* the part later writes overwrote, in VRAM
+                                 * units: one box round all of them, always
+                                 * smaller than the rect; x1 == x0 = none */
     uint64_t thash;             /* XXH3-64 of the full upload source */
     const char *asset;          /* symbolic name or NULL */
 } tp_entry;
@@ -829,13 +846,160 @@ void texture_pack_init(void)
     tp_repl_scan();
 }
 
+/* 1 when the last texture_pack_state_apply took a section: the registry's
+ * overwritten parts were then checked against the VRAM restored with it. */
+static int s_state_applied OP_GUARDED_BY_CAP(s_reg_lock);
+
+/** @brief Return nonzero when live registry entry e intersects the rect (x, y, w, h). */
+static int tp_overlap(const tp_entry *e, int x, int y, int w, int h)
+{
+    return e->alive && x < e->x + e->w && e->x < x + w &&
+                       y < e->y + e->h && e->y < y + h;
+}
+
+/** @brief Return nonzero when a part of entry e's rect was overwritten after its upload. */
+static int tp_damaged(const tp_entry *e) { return e->dmg.x1 > e->dmg.x0; }
+
+/** @brief Record on every live entry but one that a write covered the rect (x, y, w, h).
+ *
+ * An overlapped entry's overwritten box grows to hold the overlap; the
+ * entry dies when the box holds its whole rect. Texels outside the box are
+ * the upload's own, so live entries never overlap outside their boxes.
+ * @param keep The entry the write belongs to, left as it is, or NULL.
+ * @param x Left column.
+ * @param y Top row.
+ * @param w Width.
+ * @param h Height. */
+static void tp_overwrite(const tp_entry *keep, int x, int y, int w, int h)
+{
+    for (int i = 0; i < s_ent_n; i++) {
+        tp_entry *e = &s_ent[i];
+        if (e == keep || !tp_overlap(e, x, y, w, h)) continue;
+        const int x0 = x > e->x ? x : e->x, y0 = y > e->y ? y : e->y;
+        const int x1 = x + w < e->x + e->w ? x + w : e->x + e->w;
+        const int y1 = y + h < e->y + e->h ? y + h : e->y + e->h;
+        if (!tp_damaged(e)) e->dmg = (tp_rect){ x0, y0, x1, y1 };
+        else tp_rect_join(&e->dmg, x0, y0, x1 - x0, y1 - y0);
+        if (e->dmg.x1 - e->dmg.x0 == e->w && e->dmg.y1 - e->dmg.y0 == e->h) e->alive = 0;
+    }
+}
+
+/** @brief Make a partly overwritten entry whole again: its rect holds its upload's bytes.
+ *
+ * The other entries on the rect lose the part it covers, as if the upload
+ * had run again, so the writes that put the bytes back leave no entry of
+ * their own in front of it.
+ * @param e The entry. */
+static void tp_heal_entry(tp_entry *e)
+{
+    e->dmg = (tp_rect){ 0, 0, 0, 0 };
+    tp_overwrite(e, e->x, e->y, e->w, e->h);
+}
+
+/** @brief Hash w halfwords of each of h rows, read at a stride, as an upload's thash.
+ * @param src The first row.
+ * @param w Halfwords per row.
+ * @param h Rows.
+ * @param stride Halfwords from one row to the next.
+ * @return The XXH3-64 hash. */
+static uint64_t tp_rows_hash(const uint16_t *src, int w, int h, int stride)
+{
+    if (stride == w) return XXH3_64bits(src, (size_t)w * h * 2);
+    XXH3_state_t st;
+    XXH3_64bits_reset(&st);
+    for (int i = 0; i < h; i++)
+        XXH3_64bits_update(&st, src + (size_t)i * stride, (size_t)w * 2);
+    return XXH3_64bits_digest(&st);
+}
+
+/** @brief Return 1 when entry e lies inside a vw x vh VRAM. */
+static int tp_in_vram(const tp_entry *e, int vw, int vh)
+{
+    return e->x >= 0 && e->y >= 0 && e->x + e->w <= vw && e->y + e->h <= vh;
+}
+
+/** @brief Return 1 when entry e's rect lies in a VRAM image and hashes to its upload there.
+ * @param e The entry.
+ * @param img The image, vw halfwords a row.
+ * @param vw Its width.
+ * @param vh Its height. */
+static int tp_restored_whole(const tp_entry *e, const uint16_t *img, int vw, int vh)
+{
+    return tp_in_vram(e, vw, vh) &&
+           tp_rows_hash(img + (size_t)e->y * (size_t)vw + e->x, e->w, e->h, vw) == e->thash;
+}
+
+/** @brief Return 1 when entry e's rect holds its upload's bytes once a pending write has landed.
+ *
+ * PsyCross announces a write before its mirror takes it, so the written
+ * texels come from their source and the rest from the mirror. The native
+ * model is not read: it trails the mirror after a restore.
+ * @param e The entry.
+ * @param x The write's left column.
+ * @param y Its top row.
+ * @param w Its width.
+ * @param h Its height.
+ * @param src Its source rows.
+ * @param stride Halfwords from one source row to the next. */
+static int tp_whole_after(const tp_entry *e, int x, int y, int w, int h,
+                          const uint16_t *src, int stride)
+{
+    if (!tp_in_vram(e, OPENPETE_VRAM_W, OPENPETE_VRAM_H)) return 0;
+    uint16_t *px = (uint16_t *)malloc((size_t)e->w * e->h * 2);
+    if (!px) return 0;
+    GR_ReadVRAM(px, e->x, e->y, e->w, e->h);
+    const int x0 = x > e->x ? x : e->x, y0 = y > e->y ? y : e->y;
+    const int x1 = x + w < e->x + e->w ? x + w : e->x + e->w;
+    const int y1 = y + h < e->y + e->h ? y + h : e->y + e->h;
+    for (int r = y0; r < y1; r++)
+        memcpy(px + (size_t)(r - e->y) * e->w + (x0 - e->x),
+               src + (size_t)(r - y) * stride + (x0 - x), (size_t)(x1 - x0) * 2);
+    const int whole = tp_rows_hash(px, e->w, e->h, e->w) == e->thash;
+    free(px);
+    return whole;
+}
+
+/** @brief Return 1 when a partly overwritten entry intersects the rect (x, y, w, h).
+ * @param x Left column.
+ * @param y Top row.
+ * @param w Width.
+ * @param h Height. */
+static int tp_any_damaged(int x, int y, int w, int h)
+{
+    for (int i = 0; i < s_ent_n; i++)
+        if (tp_overlap(&s_ent[i], x, y, w, h) && tp_damaged(&s_ent[i])) return 1;
+    return 0;
+}
+
+/** @brief Heal every partly overwritten entry whose upload a write completes again.
+ *
+ * A pause screen borrows part of a level's texture block and writes the
+ * saved bytes back in rects of its own, so the block's identity returns
+ * with its bytes. Only entries the write touches are re-hashed.
+ * @param x The write's left column.
+ * @param y Its top row.
+ * @param w Its width.
+ * @param h Its height.
+ * @param src Its source rows.
+ * @param stride Halfwords from one source row to the next. */
+static void tp_heal(int x, int y, int w, int h, const uint16_t *src, int stride)
+{
+    for (int i = 0; i < s_ent_n; i++) {
+        tp_entry *e = &s_ent[i];
+        if (tp_overlap(e, x, y, w, h) && tp_damaged(e) && tp_whole_after(e, x, y, w, h, src, stride))
+            tp_heal_entry(e);
+    }
+}
+
 /** @brief Body of texture_pack_on_restore; the caller holds the registry lock.
  *
  * Snapshots the PsyX VRAM mirror and re-hashes every live entry's rect
- * against its upload hash; a mismatch or an out-of-VRAM rect kills the
- * entry. A failed snapshot kills every live entry. Bumps s_gen when any
- * entry died and logs the counts to stderr. */
-static void texture_pack_on_restore_locked(void) {
+ * against its upload hash; a match makes a partly overwritten entry whole,
+ * and a mismatch or an out-of-VRAM rect kills the entry, except a partly
+ * overwritten one that came with the restored state's own section. A failed
+ * snapshot kills every live entry. Bumps s_gen when any entry died or
+ * healed and logs the counts to stderr. */
+static void texture_pack_on_restore_locked(void) OP_REQUIRES_CAP(s_reg_lock) {
     if (!s_inited) return;
     unsigned bytes = PsyX_VRAM_GetSize();
     uint16_t *snap = (uint16_t *)malloc(bytes);
@@ -859,64 +1023,119 @@ static void texture_pack_on_restore_locked(void) {
      * upload re-hashes equal to its thash. */
     const int vw = OPENPETE_VRAM_W;
     const int vh = (int)(bytes / ((unsigned)vw * 2u));
-    int kept = 0, killed = 0;
+    int kept = 0, partly = 0, killed = 0, healed = 0;
     for (int i = 0; i < s_ent_n; i++) {
         tp_entry *e = &s_ent[i];
         if (!e->alive) continue;
-        if (e->x < 0 || e->y < 0 || e->x + e->w > vw || e->y + e->h > vh) {
-            e->alive = 0; killed++;
-            continue;
-        }
-        XXH3_state_t st;
-        XXH3_64bits_reset(&st);
-        for (int r = 0; r < e->h; r++)
-            XXH3_64bits_update(&st, snap + (size_t)(e->y + r) * (size_t)vw + e->x,
-                               (size_t)e->w * 2);
-        if (XXH3_64bits_digest(&st) == e->thash) {
+        const int damaged = tp_damaged(e);
+        if (tp_restored_whole(e, snap, vw, vh)) {
+            if (damaged) { tp_heal_entry(e); healed++; }
             kept++;
+        } else if (damaged && s_state_applied) {
+            partly++;      /* recorded with the VRAM just restored */
         } else {
             e->alive = 0; killed++;
         }
     }
     free(snap);
-    if (killed) s_gen++;
+    if (killed || healed) s_gen++;
     fprintf(stderr, "[texpack] guest restore: %d entries verified live, "
-            "%d stale (killed)\n", kept, killed);
+            "%d stale (killed), %d partly overwritten\n", kept, killed, partly);
 }
 void texture_pack_on_restore(void) { reg_lock(); texture_pack_on_restore_locked(); reg_unlock(); }
 
 /* ---- guest-state snapshot -------------------------------------------------
  *
  * Section layout, little-endian: u32 magic 'TPR1', u32 entry count, then per
- * live entry u16 x, y, w, h and u64 thash, in slot order. Live entries never
- * overlap (a load kills what it overlaps, a move kills its destination
- * first), so slot order carries no meaning beyond the bytes compared. */
+ * live entry u16 x, y, w, h and u64 thash, in slot order; slot order carries
+ * no meaning beyond the bytes compared. The record of a partly overwritten
+ * entry is followed by one holding the overwritten box, its x with
+ * TP_STATE_DMG set and its hash that of tp_rest_hash, by which a reader
+ * tells that the box belongs to the entry and to the VRAM beside the
+ * section. A build that knows no such record reads
+ * two entries, neither of which passes its re-hash after the load: the
+ * first holds other bytes, the second lies outside VRAM. */
 #define TP_STATE_MAGIC 0x31525054u   /* "TPR1" */
 #define TP_STATE_HEAD  8u
 #define TP_STATE_ENT   16u
+#define TP_STATE_DMG   0x8000u
 
-/** @brief Return the number of live registry entries; the caller holds the registry lock. */
-static unsigned tp_live_count(void)
+/** @brief Return the number of section records the live registry takes; the caller holds the registry lock. */
+static unsigned tp_state_records(void)
 {
     unsigned n = 0;
-    for (int i = 0; i < s_ent_n; i++) n += s_ent[i].alive ? 1u : 0u;
+    for (int i = 0; i < s_ent_n; i++)
+        if (s_ent[i].alive) n += tp_damaged(&s_ent[i]) ? 2u : 1u;
     return n;
 }
 
-/** @brief Encode one live entry as its 16 section bytes.
+/** @brief Hash what a partly overwritten entry still holds of its upload, with the rects that say where.
+ *
+ * XXH3-64 of the entry's record and its box's x, y, w, h as the section
+ * stores them, then of the texels outside the box in the PsyX VRAM mirror:
+ * row by row from the top, in a row the box crosses the part left of it and
+ * then the part right of it. The rects are hashed because the texels alone
+ * do not tell a box from one moved over equal texels.
+ * @param e The entry, inside VRAM, its box inside it.
+ * @param rec The entry's record and the first 8 bytes of its box record.
+ * @return The hash. */
+static uint64_t tp_rest_hash(const tp_entry *e, const uint8_t rec[TP_STATE_ENT + 8])
+{
+    uint16_t row[OPENPETE_VRAM_W];
+    XXH3_state_t st;
+    XXH3_64bits_reset(&st);
+    XXH3_64bits_update(&st, rec, TP_STATE_ENT + 8);
+    for (int y = e->y; y < e->y + e->h; y++) {
+        const int hit = y >= e->dmg.y0 && y < e->dmg.y1;
+        const int left = hit ? e->dmg.x0 - e->x : e->w;
+        const int right = hit ? e->dmg.x1 - e->x : e->w;
+        GR_ReadVRAM(row, e->x, y, e->w, 1);
+        XXH3_64bits_update(&st, row, (size_t)left * 2);
+        XXH3_64bits_update(&st, row + right, (size_t)(e->w - right) * 2);
+    }
+    return XXH3_64bits_digest(&st);
+}
+
+/** @brief Encode one live entry as its section record, and its overwritten box as a second when it has one.
  * @param e The entry.
- * @param out Receives the bytes. */
-static void tp_state_put(const tp_entry *e, uint8_t out[TP_STATE_ENT])
+ * @param out Receives the bytes.
+ * @return The records written, 1 or 2. */
+static unsigned tp_state_put(const tp_entry *e, uint8_t out[2 * TP_STATE_ENT])
 {
     const uint16_t r[4] = { (uint16_t)e->x, (uint16_t)e->y, (uint16_t)e->w, (uint16_t)e->h };
     memcpy(out, r, sizeof r);
     memcpy(out + sizeof r, &e->thash, sizeof e->thash);
+    if (!tp_damaged(e)) return 1;
+    const uint16_t d[4] = { (uint16_t)((unsigned)e->dmg.x0 | TP_STATE_DMG), (uint16_t)e->dmg.y0,
+                            (uint16_t)(e->dmg.x1 - e->dmg.x0), (uint16_t)(e->dmg.y1 - e->dmg.y0) };
+    memcpy(out + TP_STATE_ENT, d, sizeof d);
+    const uint64_t rest = tp_rest_hash(e, out);
+    memcpy(out + TP_STATE_ENT + sizeof d, &rest, sizeof rest);
+    return 2;
+}
+
+/** @brief Return 1 when an entry read from a section with a box record is what that section's writer held, over the VRAM as it is.
+ *
+ * The entry is inside VRAM, its box is inside it, not empty and smaller
+ * than it, and the texels outside the box hash to the box record's hash.
+ * @param e The entry, its box set.
+ * @param recs Its two records. */
+static int tp_state_sound(const tp_entry *e, const uint8_t recs[2 * TP_STATE_ENT])
+{
+    const tp_rect *d = &e->dmg;
+    if (!tp_in_vram(e, OPENPETE_VRAM_W, OPENPETE_VRAM_H)) return 0;
+    if (d->x0 >= d->x1 || d->y0 >= d->y1) return 0;
+    if (d->x0 < e->x || d->y0 < e->y || d->x1 > e->x + e->w || d->y1 > e->y + e->h) return 0;
+    if (d->x1 - d->x0 == e->w && d->y1 - d->y0 == e->h) return 0;
+    uint64_t rest;
+    memcpy(&rest, recs + TP_STATE_ENT + 8, sizeof rest);
+    return tp_rest_hash(e, recs) == rest;
 }
 
 unsigned texture_pack_state_size(void)
 {
     reg_lock();
-    const unsigned n = s_inited ? TP_STATE_HEAD + TP_STATE_ENT * tp_live_count() : 0u;
+    const unsigned n = s_inited ? TP_STATE_HEAD + TP_STATE_ENT * tp_state_records() : 0u;
     reg_unlock();
     return n;
 }
@@ -924,7 +1143,7 @@ unsigned texture_pack_state_size(void)
 unsigned texture_pack_state_save(void *dst, unsigned n)
 {
     reg_lock();
-    const unsigned live = tp_live_count();
+    const unsigned live = tp_state_records();
     const unsigned need = TP_STATE_HEAD + TP_STATE_ENT * live;
     if (!s_inited || !dst || n < need) { reg_unlock(); return 0; }
     uint8_t *p = (uint8_t *)dst;
@@ -933,8 +1152,7 @@ unsigned texture_pack_state_save(void *dst, unsigned n)
     p += TP_STATE_HEAD;
     for (int i = 0; i < s_ent_n; i++) {
         if (!s_ent[i].alive) continue;
-        tp_state_put(&s_ent[i], p);
-        p += TP_STATE_ENT;
+        p += TP_STATE_ENT * tp_state_put(&s_ent[i], p);
     }
     reg_unlock();
     return need;
@@ -945,47 +1163,89 @@ unsigned texture_pack_state_save(void *dst, unsigned n)
  * @param count The section's entry count. */
 static int tp_state_equal(const uint8_t *ents, unsigned count)
 {
-    if (tp_live_count() != count) return 0;
+    if (tp_state_records() != count) return 0;
     unsigned k = 0;
     for (int i = 0; i < s_ent_n; i++) {
         if (!s_ent[i].alive) continue;
-        uint8_t b[TP_STATE_ENT];
-        tp_state_put(&s_ent[i], b);
-        if (memcmp(b, ents + (size_t)k * TP_STATE_ENT, TP_STATE_ENT) != 0) return 0;
-        k++;
+        uint8_t b[2 * TP_STATE_ENT];
+        const unsigned n = tp_state_put(&s_ent[i], b);
+        if (memcmp(b, ents + (size_t)k * TP_STATE_ENT, (size_t)n * TP_STATE_ENT) != 0) return 0;
+        k += n;
     }
     return 1;
 }
 
-/** @brief Body of texture_pack_state_apply; the caller holds the registry lock. */
-static int texture_pack_state_apply_locked(const uint8_t *src, unsigned n)
+/** @brief Return the entries a section's records hold, or -1 when they are malformed.
+ *
+ * Malformed: a box record with no entry record right before it, or more
+ * than TP_MAX_ENTRIES entries.
+ * @param ents The section's records.
+ * @param count Their number. */
+static int tp_state_count(const uint8_t *ents, unsigned count)
 {
+    int n = 0, entry = 0;
+    for (unsigned k = 0; k < count; k++) {
+        uint16_t x;
+        memcpy(&x, ents + (size_t)k * TP_STATE_ENT, sizeof x);
+        if (!(x & TP_STATE_DMG)) { n++; entry = 1; continue; }
+        if (!entry) return -1;
+        entry = 0;
+    }
+    return n <= TP_MAX_ENTRIES ? n : -1;
+}
+
+/** @brief Make a section record's entry live in slot e, named by the bound annotation that holds its rect and hash.
+ * @param e The slot.
+ * @param r The record's x, y, w, h.
+ * @param thash The record's hash. */
+static void tp_state_take(tp_entry *e, const uint16_t r[4], uint64_t thash)
+{
+    *e = (tp_entry){ .alive = 1, .x = r[0], .y = r[1], .w = r[2], .h = r[3], .thash = thash };
+    for (int a = 0; a < s_annot_n; a++) {
+        const tp_annot *an = &s_annot[a];
+        if (an->thash && an->thash == e->thash && an->x == e->x &&
+            an->y == e->y && an->w == e->w && an->h == e->h)
+            e->asset = an->name;
+    }
+}
+
+/** @brief Body of texture_pack_state_apply; the caller holds the registry lock. */
+static int texture_pack_state_apply_locked(const uint8_t *src, unsigned n) OP_REQUIRES_CAP(s_reg_lock)
+{
+    s_state_applied = 0;
     if (n == 0) return 0;
     uint32_t head[2] = { 0, 0 };
     if (src && n >= TP_STATE_HEAD) memcpy(head, src, sizeof head);
     if (!src || n < TP_STATE_HEAD || head[0] != TP_STATE_MAGIC ||
-        head[1] > TP_MAX_ENTRIES || n != TP_STATE_HEAD + TP_STATE_ENT * head[1]) {
+        head[1] > 2 * TP_MAX_ENTRIES || n != TP_STATE_HEAD + TP_STATE_ENT * head[1] ||
+        tp_state_count(src + TP_STATE_HEAD, head[1]) < 0) {
         fprintf(stderr, "[texpack] state section refused: %u bytes, malformed\n", n);
         return -1;
     }
+    s_state_applied = 1;
     const uint8_t *ents = src + TP_STATE_HEAD;
     if (tp_state_equal(ents, head[1])) return 0;
     for (int i = 0; i < s_ent_n; i++) s_ent[i].alive = 0;
-    s_ent_n = (int)head[1];
+    s_ent_n = 0;
+    int dropped = 0;
     for (unsigned k = 0; k < head[1]; k++) {
-        tp_entry *e = &s_ent[k];
         uint16_t r[4];
+        uint64_t thash;
         memcpy(r, ents + (size_t)k * TP_STATE_ENT, sizeof r);
-        memcpy(&e->thash, ents + (size_t)k * TP_STATE_ENT + sizeof r, sizeof e->thash);
-        e->alive = 1; e->x = r[0]; e->y = r[1]; e->w = r[2]; e->h = r[3];
-        e->asset = NULL;
-        for (int a = 0; a < s_annot_n; a++) {
-            const tp_annot *an = &s_annot[a];
-            if (an->thash && an->thash == e->thash && an->x == e->x &&
-                an->y == e->y && an->w == e->w && an->h == e->h)
-                e->asset = an->name;
+        memcpy(&thash, ents + (size_t)k * TP_STATE_ENT + sizeof r, sizeof thash);
+        if (r[0] & TP_STATE_DMG) {
+            const int x = (int)(r[0] & ~TP_STATE_DMG);
+            tp_entry *e = &s_ent[s_ent_n - 1];
+            e->dmg = (tp_rect){ x, r[1], x + r[2], r[1] + r[3] };
+            e->alive = tp_state_sound(e, ents + (size_t)(k - 1) * TP_STATE_ENT);
+            dropped += !e->alive;
+        } else {
+            tp_state_take(&s_ent[s_ent_n++], r, thash);
         }
     }
+    if (dropped)
+        fprintf(stderr, "[texpack] state section: %d partly overwritten entries do not "
+                "match the restored VRAM (dropped)\n", dropped);
     s_gen++;
     return 0;
 }
@@ -1039,13 +1299,6 @@ int texture_pack_replacements_active(void)
     return active;
 }
 
-/** @brief Return nonzero when live registry entry e intersects the rect (x, y, w, h). */
-static int tp_overlap(const tp_entry *e, int x, int y, int w, int h)
-{
-    return e->alive && x < e->x + e->w && e->x < x + w &&
-                       y < e->y + e->h && e->y < y + h;
-}
-
 /** @brief Return a registry slot: the first dead one, else a fresh one, else slot 0.
  *
  * A fresh slot extends the high-water mark s_ent_n up to TP_MAX_ENTRIES.
@@ -1065,35 +1318,26 @@ static tp_entry *tp_alloc(void)
 
 /** @brief Body of texture_pack_on_load; the caller holds the registry lock.
  *
- * Ignores an empty rect or a NULL source. Bumps s_gen. An entry the rect
- * overlaps dies unless its rect is identical, in which case it is reused in
- * place; otherwise a slot comes from tp_alloc. Hashes the source rows
- * (through src_stride) with XXH3-64 into thash, then binds the entry to an
- * annotation on the same rect: an armed annotation takes this hash, and an
- * annotation whose hash equals it names the entry. */
+ * Ignores an empty rect or a NULL source. Bumps s_gen. An entry on the
+ * identical rect is reused in place, else a slot comes from tp_alloc; every
+ * other entry the rect overlaps loses that part (tp_overwrite). Hashes the
+ * source rows (through src_stride) with XXH3-64 into thash, then binds the
+ * entry to an annotation on the same rect: an armed annotation takes this
+ * hash, and an annotation whose hash equals it names the entry. Last, an
+ * entry whose upload these bytes complete again heals (tp_heal). */
 static void texture_pack_on_load_locked(int x, int y, int w, int h,
                           const uint16_t *src, int src_stride) {
     if (w <= 0 || h <= 0 || !src) return;
     s_gen++;
-    tp_entry *reuse = NULL;
-    for (int i = 0; i < s_ent_n; i++) {
-        tp_entry *e = &s_ent[i];
-        if (!tp_overlap(e, x, y, w, h)) continue;
-        if (e->x == x && e->y == y && e->w == w && e->h == h) reuse = e;
-        else e->alive = 0;                 /* partial overwrite: identity gone */
+    tp_entry *e = NULL;
+    for (int i = 0; i < s_ent_n && !e; i++) {
+        tp_entry *c = &s_ent[i];
+        if (c->alive && c->x == x && c->y == y && c->w == w && c->h == h) e = c;
     }
-    tp_entry *e = reuse ? reuse : tp_alloc();
-    e->alive = 1; e->x = x; e->y = y; e->w = w; e->h = h;
-    if (src_stride == w) {
-        e->thash = XXH3_64bits(src, (size_t)w * h * 2);
-    } else {                               /* hash rows through the stride */
-        XXH3_state_t st;
-        XXH3_64bits_reset(&st);
-        for (int i = 0; i < h; i++)
-            XXH3_64bits_update(&st, src + (size_t)i * src_stride, (size_t)w * 2);
-        e->thash = XXH3_64bits_digest(&st);
-    }
-    e->asset = NULL;
+    tp_overwrite(e, x, y, w, h);
+    if (!e) e = tp_alloc();
+    *e = (tp_entry){ .alive = 1, .x = x, .y = y, .w = w, .h = h,
+                     .thash = tp_rows_hash(src, w, h, src_stride) };
     for (int i = 0; i < s_annot_n; i++) {
         tp_annot *a = &s_annot[i];
         if (a->x != x || a->y != y || a->w != w || a->h != h) continue;
@@ -1109,6 +1353,7 @@ static void texture_pack_on_load_locked(int x, int y, int w, int h,
         }
         if (a->thash == e->thash) e->asset = a->name;
     }
+    tp_heal(x, y, w, h, src, src_stride);
 }
 void texture_pack_on_load(int x, int y, int w, int h,
                           const uint16_t *src, int src_stride) { reg_lock(); texture_pack_on_load_locked(x, y, w, h, src, src_stride); reg_unlock(); }
@@ -1117,20 +1362,26 @@ void texture_pack_on_load(int x, int y, int w, int h,
 /** @brief Body of texture_pack_on_move; the caller holds the registry lock.
  *
  * Ignores an empty rect. Bumps s_gen. Entries overlapping the destination
- * die, then each live entry contained in the source rect is copied to the
- * translated position in a slot from tp_alloc. The walk stops at the entry
- * count taken before the copies, but a copy placed in a reused dead slot
- * below that count is walked as well. */
+ * lose that part (tp_overwrite), then each live entry contained in the
+ * source rect is copied to the translated position, its overwritten box
+ * with it, in a slot from tp_alloc. Last, an entry whose upload the moved
+ * bytes complete again heals (tp_heal); the source is read only when a
+ * partly overwritten entry lies at the destination.
+ *
+ * A move whose rects overlap copies no identity and heals nothing: the copy
+ * runs row by row from the top, so it reads rows it has already written and
+ * its result is not the source as it stands here. With the rects disjoint
+ * the destination leaves every source entry as it was, and a copy, which
+ * lies at the destination, is never itself taken for a source entry. */
 static void texture_pack_on_move_locked(int src_x, int src_y, int w, int h,
                           int dst_x, int dst_y) {
     if (w <= 0 || h <= 0) return;
     s_gen++;
-    /* Kill identities the destination overwrites, then duplicate any entry
-     * fully contained in the source rect, translated. (Partial moves shear a
-     * texture - no stable identity; those entries just die at the dest.) */
-    for (int i = 0; i < s_ent_n; i++)
-        if (tp_overlap(&s_ent[i], dst_x, dst_y, w, h)) s_ent[i].alive = 0;
-    int n = s_ent_n;                       /* don't walk entries we add */
+    /* An entry only partly inside the source rect is not copied: a sheared
+     * texture has no stable identity. */
+    tp_overwrite(NULL, dst_x, dst_y, w, h);
+    if (src_x < dst_x + w && dst_x < src_x + w && src_y < dst_y + h && dst_y < src_y + h) return;
+    const int n = s_ent_n;
     for (int i = 0; i < n; i++) {
         tp_entry *e = &s_ent[i];
         if (!e->alive) continue;
@@ -1140,8 +1391,18 @@ static void texture_pack_on_move_locked(int src_x, int src_y, int w, int h,
             *d = *e;
             d->x = e->x - src_x + dst_x;
             d->y = e->y - src_y + dst_y;
+            if (tp_damaged(d)) {
+                d->dmg.x0 += dst_x - src_x; d->dmg.x1 += dst_x - src_x;
+                d->dmg.y0 += dst_y - src_y; d->dmg.y1 += dst_y - src_y;
+            }
         }
     }
+    if (!tp_any_damaged(dst_x, dst_y, w, h)) return;
+    uint16_t *px = (uint16_t *)malloc((size_t)w * h * 2);
+    if (!px) return;
+    GR_ReadVRAM(px, src_x, src_y, w, h);
+    tp_heal(dst_x, dst_y, w, h, px, w);
+    free(px);
 }
 void texture_pack_on_move(int src_x, int src_y, int w, int h,
                           int dst_x, int dst_y) { reg_lock(); texture_pack_on_move_locked(src_x, src_y, w, h, dst_x, dst_y); reg_unlock(); }
@@ -1149,13 +1410,12 @@ void texture_pack_on_move(int src_x, int src_y, int w, int h,
 
 /** @brief Body of texture_pack_on_clear; the caller holds the registry lock.
  *
- * Ignores an empty rect. Bumps s_gen and kills every entry the rect
- * overlaps. */
+ * Ignores an empty rect. Bumps s_gen; every entry the rect overlaps loses
+ * that part (tp_overwrite). */
 static void texture_pack_on_clear_locked(int x, int y, int w, int h) {
     if (w <= 0 || h <= 0) return;
     s_gen++;
-    for (int i = 0; i < s_ent_n; i++)
-        if (tp_overlap(&s_ent[i], x, y, w, h)) s_ent[i].alive = 0;
+    tp_overwrite(NULL, x, y, w, h);
 }
 void texture_pack_on_clear(int x, int y, int w, int h) { reg_lock(); texture_pack_on_clear_locked(x, y, w, h); reg_unlock(); }
 
@@ -1163,7 +1423,7 @@ void texture_pack_on_clear(int x, int y, int w, int h) { reg_lock(); texture_pac
 /** @brief Body of texture_pack_annotate; the caller holds the registry lock.
  *
  * Appends an annotation (dropped silently at TP_MAX_ANNOT) that keeps the
- * name pointer. Every live entry with exactly this rect supplies the hash
+ * name pointer. Every whole live entry with exactly this rect supplies the hash
  * and takes the name, and s_gen steps, since a named entry resolves to
  * another identity (its asset) and the resolve cache and match memo hold
  * answers of the unnamed one; with none live the annotation stays armed for
@@ -1178,7 +1438,7 @@ static void texture_pack_annotate_locked(int x, int y, int w, int h, const char 
      * stays armed and binds to the next upload on the rect. */
     for (int i = 0; i < s_ent_n; i++) {
         tp_entry *e = &s_ent[i];
-        if (e->alive && e->x == x && e->y == y && e->w == w && e->h == h) {
+        if (e->alive && !tp_damaged(e) && e->x == x && e->y == y && e->w == w && e->h == h) {
             a->thash = e->thash;
             e->asset = name;
         }
@@ -1197,13 +1457,15 @@ void texture_pack_annotate(int x, int y, int w, int h, const char *name) { reg_l
 
 /* ---- resolve -------------------------------------------------------------- */
 
-/// @brief Return the first live entry whose rect contains the rect (x, y, w, h), or NULL.
+/// @brief Return the first live entry whose rect contains the rect (x, y, w, h) clear of its overwritten box, or NULL.
 static const tp_entry *tp_cover(int x, int y, int w, int h)
 {
     for (int i = 0; i < s_ent_n; i++) {
         const tp_entry *e = &s_ent[i];
         if (e->alive && x >= e->x && y >= e->y &&
-            x + w <= e->x + e->w && y + h <= e->y + e->h) return e;
+            x + w <= e->x + e->w && y + h <= e->y + e->h &&
+            !(tp_damaged(e) && x < e->dmg.x1 && e->dmg.x0 < x + w &&
+              y < e->dmg.y1 && e->dmg.y0 < y + h)) return e;
     }
     return NULL;
 }
@@ -2778,20 +3040,6 @@ static const char *tp_cat_slug(int c)
     return (c >= 0 && c < (int)(sizeof n / sizeof *n)) ? n[c] : "other";
 }
 
-/* An inclusive-exclusive texel rect, x0 <= x < x1. */
-typedef struct { int x0, y0, x1, y1; } tp_rect;
-
-/** @brief Grow a rect to cover the box (x, y, w, h).
- * @param r The rect.
- * @param x Box left. @param y Box top. @param w Box width. @param h Box height. */
-static void tp_rect_join(tp_rect *r, int x, int y, int w, int h)
-{
-    if (x < r->x0) r->x0 = x;
-    if (y < r->y0) r->y0 = y;
-    if (x + w > r->x1) r->x1 = x + w;
-    if (y + h > r->y1) r->y1 = y + h;
-}
-
 /** @brief Grow the cluster of a draw's query box: merge every same-key cluster it strictly overlaps, or start one.
  *
  * Absorbed clusters are dropped (tp_union_drop).
@@ -2976,9 +3224,13 @@ void texture_pack_debug_dump(void)
         const tp_entry *e = &s_ent[i];
         if (!e->alive) continue;
         live++;
-        fprintf(stderr, "[texpack] entry %d,%d %dx%d thash=%016llx%s%s\n",
+        fprintf(stderr, "[texpack] entry %d,%d %dx%d thash=%016llx%s%s",
                 e->x, e->y, e->w, e->h, (unsigned long long)e->thash,
                 e->asset ? " asset=" : "", e->asset ? e->asset : "");
+        if (tp_damaged(e))
+            fprintf(stderr, " overwritten=%d,%d %dx%d", e->dmg.x0, e->dmg.y0,
+                    e->dmg.x1 - e->dmg.x0, e->dmg.y1 - e->dmg.y0);
+        fputc('\n', stderr);
     }
     fprintf(stderr, "[texpack] registry: %d live / %d slots, gen %u\n",
             live, s_ent_n, s_gen);
