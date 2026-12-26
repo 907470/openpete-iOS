@@ -913,6 +913,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # A widened intermediate capture taken in a window narrower than it equals
+    # the one taken in a wide window. Exit 64 = no binary, disc or Xvfb.
+    foreach(slug spyro-1 spyro-2 spyro-3)
+        add_test(NAME capture_window_size_${slug}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_capture_window_size.sh
+                         --game ${slug} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(capture_window_size_${slug} PROPERTIES
+            LABELS "slow"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 900
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # Render targets the device refuses, injected (OPENPETE_VK_FAULT=target):
     # under supersampling the factor steps down until the key-contest images
     # fit too, one cleared image stands in where the window's do not fit, and

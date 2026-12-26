@@ -11825,6 +11825,23 @@ static void key_target_extent(int *w, int *h)
     }
 }
 
+/** @brief Size the key-contest images for a picture of w by h, and the shadow decals' key-image depth with them, before its frame begins.
+ *
+ * The key pass clamps its viewport to the images, and a scene draw fetches them
+ * at its own pixel: a picture larger than the images would be drawn with the
+ * keys of another mapping, and past their edge with none. No-op when
+ * openpete_native_key_resolve_on is off.
+ * @param w Width of the picture in pixels.
+ * @param h Height of the picture in pixels.
+ * @return key_images_ready: when false, the scene is not drawn. */
+static bool ensure_key_images_for(int w, int h)
+{
+    if (!openpete_native_key_resolve_on()) return true;
+    ensure_terrain_key_depth(w, h);
+    ensure_key_opaque_depth();
+    return key_images_ready();
+}
+
 /** @brief Size the key-contest images for every scene target this present can draw into, before the frame begins.
  *
  * The scene pipelines (gouraud, textured, cutout and their blend variants)
@@ -11834,19 +11851,14 @@ static void key_target_extent(int *w, int *h)
  * scene. A draw whose pipeline statically reads a set that was never bound
  * is undefined behaviour; Mesa ANV faults inside vkCmdDraw on it. The size
  * is the union of the extents the key pass is called with (native_rtt, the
- * SSAA target, the window), so the key pass never allocates mid-frame.
- * The shadow decals' key-image depth follows the key images
- * (ensure_key_opaque_depth).
- * No-op when openpete_native_key_resolve_on is off.
+ * SSAA target, the window), so the key pass never allocates mid-frame. A
+ * picture of another extent asks for its own (ensure_key_images_for).
  * @return key_images_ready: when false, the caller draws no scene and no chrome. */
 static bool ensure_terrain_key_targets(void)
 {
-    if (!openpete_native_key_resolve_on()) return true;
     int w, h;
     key_target_extent(&w, &h);
-    ensure_terrain_key_depth(w, h);
-    ensure_key_opaque_depth();
-    return key_images_ready();
+    return ensure_key_images_for(w, h);
 }
 
 /* Pack one scene target's key batch from `scene` under the `full_extent`
@@ -27605,12 +27617,8 @@ static int freeze_render_at(freeze_target_t *t, float wf, const openpete_render_
     ensure_native_rtt(true);
     ensure_opaque_depth(od_serve(base));
     (void)ensure_terrain_key_targets();
-    /* The key pass below draws at the target's extent, which may exceed the
-     * window's (a live backdrop at the reference width times the widen):
-     * images smaller than it clamp the pass and leave the terrain draw
-     * reading keys of another view past the clamp. */
-    if (openpete_native_key_resolve_on()) ensure_terrain_key_depth(t->w, t->h);
-    if (!key_images_ready()) { t->valid = false; return 0; }
+    /* The target may exceed the window (a live backdrop at the reference width times the widen). */
+    if (!ensure_key_images_for(t->w, t->h)) { t->valid = false; return 0; }
     uint32_t bg = ps_drawenv_clear() ? ps_drawenv_clear() : sbg;
     const float br  = (float)((bg >>  0) & 0xFF) / 255.0f;
     const float bgc = (float)((bg >>  8) & 0xFF) / 255.0f;
@@ -29114,6 +29122,7 @@ static int native_shot_widescreen(const char *base, int H, float cap_wf,
     if (!rt) return 1;
     /* The pre-pass is rasterized at the capture target, texel for pixel. */
     const od_serve_t od_sv = od_shot_serve(Wc, H, cap_wf);
+    if (!ensure_key_images_for(Wc, H)) return 1;
 
     /* The full-extent scene map divides clip-x by s_render_freeze_wf, so the 4:3
      * content lands centred and the Hor+ reveal fills the widened sides - the
@@ -30005,7 +30014,7 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
      * a base capture then sizes it once (native_shot_base), and a windowed
      * recompose rasterizes inside the live base allocation. */
     ensure_opaque_depth(od_serve(rr_held_plan()));
-    const bool drawable = ensure_terrain_key_targets();
+    (void)ensure_terrain_key_targets();
     /* The reference readback only fills in for an EMPTY native scene below;
      * without one (pure vk with PsyCross in null-GPU library mode - no FBO
      * exists at all) the dump writes the native scene as composed. ref_w/ref_h
@@ -30013,7 +30022,8 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
      * is no reference (see the !have_ref branch in
      * openpete_native_render_frame). */
     bool with_ref = have_ref && s_nr.readback != NULL;
-    if (!drawable || !s_nr.native_rtt || s_nr.ref_w <= 0 || s_nr.ref_h <= 0)
+    /* The recompose below is a picture of the reference size, which a smaller live base leaves out of the key images. */
+    if (!s_nr.native_rtt || s_nr.ref_w <= 0 || s_nr.ref_h <= 0 || !ensure_key_images_for(s_nr.ref_w, s_nr.ref_h))
         return 1;
 
     /* Live -vk written and no reference -> nothing further to build; the
