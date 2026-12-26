@@ -3676,10 +3676,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
 
     # Crafted savestate files are refused whole: a Spyro 2 state with its CD
     # sector size 0 or 2000, a pending save write entry at a save index past
-    # the records or with a wrapping length, or an unterminated card path is
-    # refused at load with the field named, and the run's hash log stays
-    # identical to clean; the unchanged state loads (the control). Eight
-    # headless runs, ~4 min.
+    # the records or with a wrapping length, an unterminated card path, or an
+    # SPU value outside its memory is refused at load with the field named, and
+    # the run's hash log stays identical to clean; the unchanged state loads
+    # (the control), and so does one whose cards folder was moved. Twelve
+    # headless runs, ~6 min.
     add_test(NAME state_crafted
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_state_crafted.sh)
     set_tests_properties(state_crafted PROPERTIES

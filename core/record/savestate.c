@@ -124,6 +124,7 @@ extern void PsyX_CD_QueueRestore(const void* src);
 extern unsigned int PsyX_SPUAL_StateSize(void);
 extern int PsyX_SPUAL_SnapshotState(void* dst, unsigned int size);
 extern int PsyX_SPUAL_RestoreState(const void* src, unsigned int size);
+extern const char* PsyX_SPUAL_CheckState(const void* src, unsigned int size);
 extern int PsyX_SPUAL_RestoreStateEx(const void* src, unsigned int size,
                                      int quiet_al);
 extern unsigned int PsyX_SPUAL_MemSize(void);
@@ -330,6 +331,8 @@ typedef struct {
  *
  * The CD section's sector size divides and scales every PsyCross seek
  * (LIBCD.C), so only the two image formats' sizes, 2048 and 2352, pass.
+ * The SPU section's addresses and counters index the SPU's memory
+ * (PsyX_SPUAL_CheckState).
  * The game-extra section's pending save write entries are walked as the
  * card write path reads them (openpete_modsave_block_check). Each card
  * path must end within its array: the rebind after the commit reads it
@@ -339,12 +342,20 @@ typedef struct {
  * logged naming the field.
  * @param path The state file, for the log line.
  * @param cd The CD section as read.
+ * @param spu The SPU section as read.
+ * @param spu_bytes Its length.
  * @param card The card section as read.
  * @param extra The game-extra section, or NULL when it is empty.
  * @param extra_bytes Its length.
  * @return 0 when every check passes, -1 otherwise. */
-static int state_sections_admit(const char* path, const state_cd_t* cd, const state_card_t* card,
+static int state_sections_admit(const char* path, const state_cd_t* cd, const uint8_t* spu,
+                                uint32_t spu_bytes, const state_card_t* card,
                                 const uint8_t* extra, uint32_t extra_bytes) {
+    const char* spu_bad = PsyX_SPUAL_CheckState(spu, spu_bytes);
+    if (spu_bad) {
+        OPL_ERROR_F("savestate", "%s: SPU section: %s out of range", path, spu_bad);
+        return -1;
+    }
     if (cd->sector_size != 2048 && cd->sector_size != 2352) {
         OPL_ERROR_F("savestate", "%s: CD section sector size %d is neither 2048 nor 2352", path,
                     (int)cd->sector_size);
@@ -1435,7 +1446,8 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
     uint64_t id = 0;
     if (rc == 0) rc = state_sections_read(fp, path, sections, sizeof sections / sizeof sections[0], &id);
     fclose(fp);
-    if (rc == 0) rc = state_sections_admit(path, &cd, &card, extra_buf, hdr.game_extra_bytes);
+    if (rc == 0) rc = state_sections_admit(path, &cd, spu_buf, hdr.spu_state_bytes, &card, extra_buf,
+                                           hdr.game_extra_bytes);
     /* The section was read again with the rest; the modsave rebind below
      * reads the remapped paths the admission checked. */
     if (rc == 0) state_card_remap_apply(&card, 0);
