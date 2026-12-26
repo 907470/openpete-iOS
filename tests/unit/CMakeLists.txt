@@ -1205,6 +1205,7 @@ endif()
 # services are stubs.
 add_executable(mod_save_block_test
     mod_save_block_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_save_path.c
     ${CMAKE_SOURCE_DIR}/core/host/sha256.c
     ${CMAKE_SOURCE_DIR}/core/config/paths.c
     ${CMAKE_SOURCE_DIR}/core/diag/log.c)
@@ -1228,6 +1229,7 @@ set_tests_properties(mod_save_block_test PROPERTIES LABELS "mods")
 if(NOT WIN32)
     add_executable(mod_save_pend_test
         mod_save_pend_test.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_save_path.c
         ${CMAKE_SOURCE_DIR}/core/host/sha256.c
         ${CMAKE_SOURCE_DIR}/core/config/paths.c
         ${CMAKE_SOURCE_DIR}/core/diag/log.c)
@@ -1272,8 +1274,10 @@ set_target_properties(mod_texture_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_texture_test COMMAND mod_texture_test)
 set_tests_properties(mod_texture_test PROPERTIES LABELS "mods")
 
-# mod_save_sidecar_test - the per-card .modsave file (core/mods/mod_save.c)
-# on disk: a sidecar that exists but cannot be read (mode 0200) is
+# mod_save_sidecar_test - a card's save-record file (core/mods/mod_save.c)
+# on disk: the games of one card keep their records apart in it, what this
+# program does not know is carried through a write, and each game takes its
+# own out of the file of earlier programs; a sidecar that exists but cannot be read (mode 0200) is
 # byte-identical after a save and is merged into once readable; two
 # processes holding one card directory each keep the other's snapshots,
 # in sequence and saving concurrently under the lock. Includes the module
@@ -1282,6 +1286,7 @@ set_tests_properties(mod_texture_test PROPERTIES LABELS "mods")
 if(NOT WIN32)
     add_executable(mod_save_sidecar_test
         mod_save_sidecar_test.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_save_path.c
         ${CMAKE_SOURCE_DIR}/core/host/sha256.c
         ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
         ${CMAKE_SOURCE_DIR}/core/host/env_rows.c

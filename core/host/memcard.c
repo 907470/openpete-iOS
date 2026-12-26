@@ -112,7 +112,7 @@ static int  s_mismatch_toast = 0;              /* --save-mismatch-toast */
 static int  s_spec_dirty[2];
 static int  s_spec_provisioned[2];
 
-/** @brief Nonzero when the game has a save descriptor: per-save tags in the `.modsave` replace the card-level `.modset`. */
+/** @brief Nonzero when the game has a save descriptor: per-save tags in the save-record file replace the card-level `.modset`. */
 static int mc_per_save_tags(void) { return openpete_mods_game_desc()->save_desc != NULL; }
 
 /* Async-sync latch surfaced by MemCardSync. */

@@ -43,16 +43,24 @@ the other window holds the card for more than a second.
 A mod that changes the game can change what a save means, and a mod can
 keep its own data for each save.
 
-OpenPete keeps both in a file beside the card,
-`card1.mcr.modsave` for `card1.mcr`. For each save on the card it records
-the mods the save was made under, counting only mods that change game
-state, and each mod's own data for that save. The card itself is never
-changed, so it stays readable by a PlayStation or another emulator. The
-file is written at the first save under mods; a session that only loads
-writes nothing.
+OpenPete keeps both in one file beside the card, `card1.modsave` for
+`card1.mcr`; an image whose name does not end in `.mcr` has its whole name
+and `.card.modsave`. For each save on the card, the file records which game
+the save belongs to, the mods the save was made under, counting only mods
+that change game state, and each mod's own data for that save. Saving in one
+game leaves the data of the other two as it is. The card itself is never
+changed, so it stays readable by a PlayStation or another emulator. The file
+is written at the first save under mods; a session that only loads writes
+nothing, unless it takes over data from an earlier version.
 
 - A backup or copy of the card needs its `.modsave` file beside it, or the
-  mods lose their data for every save on it.
+  mods lose their data for every save on it. A copy with another name needs
+  the file under the matching name.
+- OpenPete 0.5.1 and earlier use `card1.mcr.modsave`. Each game takes from it
+  the data of the saves that are on the card, and never changes the file.
+  Keep it: an earlier version still needs it. If you go back to one, it finds
+  that file as it left it, so for saves made since then its mods get older
+  data or none. Saves you make there are taken over when you update again.
 - A save changed outside OpenPete (played on a PlayStation or another
   emulator, or edited) is reported to its mods as changed when it is next
   loaded here, and they start from their last data for that playthrough.

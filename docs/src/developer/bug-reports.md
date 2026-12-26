@@ -26,8 +26,8 @@ these records existed; the reader still reads its pace ring.
 
 | Member | Content |
 | --- | --- |
-| `anchor.state`, `card<N>.mcd`, `card<N>.mcd.modsave` | the recorder's anchor: a savestate image 30 to 60 s before the press, with the card images and mod save records it held |
-| `press.state`, `press-card<N>.mcd`, `press-card<N>.mcd.modsave` | the state at the press; absent in a fatal-exit bundle |
+| `anchor.state`, `card<N>.mcd`, `card<N>.mcd.card.modsave` | the recorder's anchor: a savestate image 30 to 60 s before the press, with the card images and mod save records it held |
+| `press.state`, `press-card<N>.mcd`, `press-card<N>.mcd.card.modsave` | the state at the press; absent in a fatal-exit bundle |
 | `segment.bk2` | the input-log rows from the anchor's consume point to the press |
 | `hashes.csv` | one `frame,vbl,fnv1a64,<region>...` row per tick from the anchor, the `--gameplay-hash-log` row |
 | `host-trace.bin`, `pace.oppl`, `input-events.csv`, `hang/rings.bin` | the host-loop trace, the pace ring (last 30 s), the raw host input ring, the hang watchdog's dispatch rings |
@@ -89,7 +89,7 @@ refused; `manifest.json` cannot be dropped, so a manifest whose redaction
 fails or whose scan matches refuses the bundle (`BUG REPORT FAILED`).
 
 Members never rewritten are scanned: the state files beyond their card
-paths, card images, `.modsave` records, `hashes.csv`, `host-trace.bin`,
+paths, card images, `.modsave` files, `hashes.csv`, `host-trace.bin`,
 `pace.oppl`, `pace-coarse.bin`, `subtick.bin`, `hang/`, the PNGs, the
 recomp module and every file of an enabled mod. Each match is a
 finding in `redaction.list` (the first 256; `findings` is the exact count)
@@ -733,7 +733,7 @@ that file alone; an artifact with no `EXE-SHA256SUMS` line is not found.
 | `OPENPETE_BUGREPORT_REPLAY_KNOBS=0` | the replay applies no live knob value from `knobs.txt` and prints each it would have applied |
 | `OPENPETE_BUGREPORT_NOTE` | `0`: never ask for the note; `1`: ask on an `OPENPETE_BUGREPORT_AT` press too. Unset: ask on a key press only |
 | `OPENPETE_BUGREC_ANCHOR_AT=K1,K2,...` | take an extra anchor at each feed key, beside the 30 s cadence |
-| `OPENPETE_BUGREC_DUMP_AT=N`, `OPENPETE_BUGREC_DUMP_DIR=D` | at feed key N, write the recorder's contents to D: `anchor-<i>.state`, `.card<N>.mcr`, `.modsave`, `.seg.bk2` and `.txt` per anchor, `hashes.csv`, `hosttrace.bin`, `pace.bin`, `input-events.csv`, `devices.txt`, `recorder.txt`. The first without the second logs an error and dumps nothing |
+| `OPENPETE_BUGREC_DUMP_AT=N`, `OPENPETE_BUGREC_DUMP_DIR=D` | at feed key N, write the recorder's contents to D: `anchor-<i>.state`, `.card<N>.mcr`, `.card<N>.modsave`, `.seg.bk2` and `.txt` per anchor, `hashes.csv`, `hosttrace.bin`, `pace.bin`, `input-events.csv`, `devices.txt`, `recorder.txt`. The first without the second logs an error and dumps nothing |
 | `OPENPETE_BUGREPORT_THUMBS=0` | turn the thumbnail ring off (default `1`): 20 thumbnails in a 320x180 box, one per 250 ms of present clock |
 | `OPENPETE_BUGREPORT_SUBTICK=0` | turn the sub-tick present ring off (default `1`); the bundle then holds no `subtick.bin` |
 | `OPENPETE_BUGREPORT_GPU=0` | disarm the GPU timestamp zones and the GPU_FRAME record per rendered frame (default: armed on a GPU, off on a CPU Vulkan device; `1` arms them anywhere); read at device creation. `OPENPETE_GPU_TIMERS=1` arms the same zones and also prints the `[gpu-pass]` line |

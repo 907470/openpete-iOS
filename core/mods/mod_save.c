@@ -11,20 +11,58 @@
  *     speculative queue. Host effects of a speculative tick are queued and
  *     committed when runahead adopts the led ticks, discarded on rollback.
  *
- * Sidecar file: every write takes "<sidecar>.lock", re-reads the file and
- * merges it with the table before replacing it (sidecar_write), so two
- * processes holding one card directory keep each other's snapshots. A
+ * Sidecar file: one per card image (openpete_modsave_path; card1.modsave for
+ * card1.mcr), for every game that saves on the card. Little-endian: the
+ * magic, a u32 format number, chunks, and the SHA-256 of all before it. A
+ * chunk is a u32 type, a u32 length and that many bytes:
+ *
+ *   GAME  str game id, then chunks: one game's section
+ *   SNAP  u32 save index, the snapshot, then any bytes a later program adds;
+ *         inside GAME, the snapshots of an index newest first
+ *   SEEN  inside GAME: a digest (snap_digest) per snapshot the shared file
+ *         below held when this game last read it
+ *
+ * A game numbers its saves from 0, so an index means nothing without its
+ * section; the MS_CAP snapshots kept are counted per index of a section. A
+ * section that does not parse costs its own game alone: the file is copied
+ * aside at the write that replaces it. This program reads the running
+ * game's section and carries every other chunk, in or outside it, and the
+ * bytes after a snapshot through a write as they were read. A field is
+ * added as a new chunk or behind a snapshot; a change older programs must
+ * not write over takes a new format number. A file of another number, or
+ * without the magic, is neither written nor moved. The magic, the number
+ * and the closing hash keep their places in every format.
+ *
+ * The shared file, "<image>.modsave" (openpete_modsave_earlier_path), is the
+ * file of earlier programs, which keeps records by save index alone. It is
+ * read and never written: a snapshot in it is this game's when its hash is
+ * that of the record this game's card file holds at its save index
+ * (shared_take). No other field tells the games apart: a load that matches
+ * no snapshot takes over the lineage of the newest one at the index,
+ * whichever game made it. A snapshot that is not in SEEN was made since the
+ * last read and goes ahead of the section's own, also at an equal hash: the
+ * game's bytes can be the same while a mod's data is newer. A key a
+ * savestate restored names a save of this game, so the snapshot of exactly
+ * that key counts as well (status_source). What a mount takes is written at
+ * once, since an earlier program can drop it from its file; a movie's or a
+ * replay's mount writes nothing, a speculative tick's when the speculation
+ * ends. Earlier programs rename a file of theirs they cannot parse, so the
+ * sidecar does not take that name.
+ *
+ * Every write takes "<sidecar>.lock", re-reads the file and merges it with
+ * the table before replacing it (sidecar_write), so two processes holding
+ * one card directory, of one game or of two, keep each other's snapshots. A
  * sidecar that exists but cannot be read is never written over.
  *
  * A snapshot is one save's records: the record hash, the lineage, the
- * session modset tag and per mod (id, schema, gap, bytes). Each save index
- * holds up to MS_CAP snapshots, newest first.
+ * session modset tag and per mod (id, schema, gap, bytes).
  */
 #if defined(_WIN32) && !defined(_CRT_RAND_S)
 #define _CRT_RAND_S
 #endif
 #include "openpete_modsave.h"
 #include "openpete_env_rows.h"
+#include "game_extras.h"
 
 #include "openpete_atomic_file.h"
 #include "openpete_log.h"
@@ -47,6 +85,7 @@
 #endif
 
 extern int openpete_speculative; /* openpete_fiber.h - runahead lookahead */
+extern int openpete_replaying;   /* openpete_fiber.h - a rewind's resimulated ticks */
 extern unsigned openpete_frame;  /* openpete_fiber.h - the VBL frame counter */
 
 #define MS_CAP        4
@@ -57,8 +96,17 @@ extern unsigned openpete_frame;  /* openpete_fiber.h - the VBL frame counter */
 #define MS_QUEUE_MAX  64
 #define MS_BLOCK_MAGIC 0x314B534Du  /* "MSK1" */
 #define MS_BLOCK_VER   1u
-static const char k_file_magic[8] = { 'O', 'P', 'M', 'O', 'D', 'S', 'V', '1' };
+static const char k_file_magic[8] = { 'O', 'P', 'M', 'O', 'D', 'R', 'E', 'C' };
 #define MS_FILE_VER    1u
+#define MS_CHUNK_GAME  0x454D4147u  /* "GAME" */
+#define MS_CHUNK_SNAP  0x50414E53u  /* "SNAP" */
+#define MS_CHUNK_SEEN  0x4E454553u  /* "SEEN" */
+/* The shared file, that of earlier programs. */
+static const char k_shared_magic[8] = { 'O', 'P', 'M', 'O', 'D', 'S', 'V', '1' };
+#define MS_SHARED_VER  1u
+/* The digests a section keeps: the shared file's MS_MAX_IDX * MS_CAP
+ * snapshots at this process's last read, and as many of another's. */
+#define MS_SEEN_MAX    (2 * MS_MAX_IDX * MS_CAP)
 
 int openpete_modsave_armed = 0;
 
@@ -134,22 +182,38 @@ typedef struct {
     char*     tag;
     uint32_t  n_rec;
     ms_rec_t* rec;
+    uint8_t*  tail;          /* the bytes a later program wrote behind the records */
+    size_t    tail_len;
 } ms_snap_t;
+
+/* A growing byte buffer; bad after a failed allocation. */
+typedef struct { uint8_t* p; size_t len, cap; int bad; } ms_buf_t;
 
 typedef struct { uint32_t n; ms_snap_t* s[MS_CAP]; } ms_list_t;
 
-/* SC_NONE: no sidecar file. SC_UNREADABLE: the file exists but could not
- * be read; the table holds only this process's changes and is not written. */
+/* SC_NONE: the sidecar has no section of the running game. SC_UNREADABLE:
+ * the file exists but could not be read or is left alone (sf_refused); the table
+ * holds only this process's changes and is not written. */
 enum { SC_NONE = 0, SC_PRESENT, SC_UNREADABLE };
 
 /* A snapshot's identity in a list: (hash, lineage), the key list_put replaces by. */
 typedef struct { uint8_t hash[32]; uint8_t lineage[16]; } ms_key_t;
 
-typedef struct {
+typedef struct ms_table {
     int       state;
     int       warned;        /* the unreadable refusal was logged since the mount */
+    int       on_disk;       /* the sidecar held this game's section at its last read or write */
+    int       shared_due;    /* the shared file's snapshots are still to be taken */
+    int       shared_warned; /* the shared file's refusal was logged since the mount */
     char      path[1300];
+    char      shared[1300];  /* the earlier programs' file, read only */
     ms_list_t idx[MS_MAX_IDX];
+    ms_buf_t  others;        /* the file's chunks but this game's section, as last read */
+    ms_buf_t  extra;         /* the section's chunks this program does not know, as last read */
+    uint8_t   seen[MS_SEEN_MAX][32]; /* the shared file's snapshots read before (snap_digest) */
+    uint32_t  n_seen;
+    struct ms_table* old;    /* the shared file as last read, or NULL */
+    int       write_due;     /* a speculative tick's mount took snapshots the file does not hold yet */
     /* This process's changes the file does not hold yet, merged at the next
      * write: per index the keys it put (oldest first) and whether it
      * cleared the index (a drop or a format) first. */
@@ -159,6 +223,7 @@ typedef struct {
 } ms_table_t;
 
 static ms_table_t s_sc[MS_SLOTS];
+static _Atomic int s_mount_quiet; /* a movie or a replay runs: a mount writes nothing; set at startup */
 
 enum { Q_SNAP = 1, Q_DROP, Q_FORMAT };
 typedef struct { int kind, slot, idx; ms_snap_t* snap; } ms_qop_t;
@@ -228,6 +293,7 @@ static void snap_free(ms_snap_t* s) {
     for (uint32_t i = 0; i < s->n_rec; i++) free(s->rec[i].data);
     free(s->rec);
     free(s->tag);
+    free(s->tail);
     free(s);
 }
 
@@ -322,6 +388,7 @@ static ms_list_t view(int slot, int idx) {
 }
 
 static void sidecar_write(int slot);
+static int shared_take(int slot);
 
 /** @brief 1 when snapshot @p s has key @p k. */
 static int snap_is(const ms_snap_t* s, const ms_key_t* k) {
@@ -385,10 +452,14 @@ static void seed_card(int slot, int skip) {
 /** @brief Commit one host op to the sidecar: seed the card's first `.modsave`, apply the op, note it for the merge, write the file.
  *
  * Takes ownership of the op's snapshot; a snapshot it replaces or evicts
- * is freed. No seed while the file exists but is unreadable.
+ * is freed. No seed while the file or the shared file exists but is
+ * unreadable: a seed carries its record's hash and would stand for the
+ * snapshot the shared file may hold for it.
  * @param op The op. */
 static void commit_op(const ms_qop_t* op) {
     ms_table_t* t = &s_sc[op->slot];
+    if (t->shared_due && t->state != SC_UNREADABLE) (void)shared_take(op->slot);
+    if (t->state == SC_NONE && t->shared_due) t->state = SC_PRESENT;
     if (t->state == SC_NONE) seed_card(op->slot, op->kind == Q_FORMAT ? -1 : op->idx);
     if (op->kind == Q_FORMAT) {
         for (int i = 0; i < MS_MAX_IDX; i++) {
@@ -427,10 +498,20 @@ static void host_op(int kind, int slot, int idx, ms_snap_t* sn) {
     s_queue[s_nq++] = op;
 }
 
+/** @brief Write what a speculative tick's mount took, once per mount: the shared file is host state, whichever way the speculation ended. */
+static void mount_writes_due(void) {
+    for (int slot = 0; slot < MS_SLOTS; slot++) {
+        if (!s_sc[slot].write_due) continue;
+        s_sc[slot].write_due = 0;
+        sidecar_write(slot);
+    }
+}
+
 void openpete_modsave_spec_discard(void) {
     if (s_nq) OPL_INFO_F("modsave", "rolled back speculative ticks: %d save-record op%s discarded", s_nq, s_nq == 1 ? "" : "s");
     for (int q = 0; q < s_nq; q++) snap_free(s_queue[q].snap);
     s_nq = 0;
+    mount_writes_due();
 }
 
 void openpete_modsave_spec_commit(int flushed) {
@@ -440,19 +521,19 @@ void openpete_modsave_spec_commit(int flushed) {
         OPL_WARN_F("modsave", "adoption card flush failed; %d queued save-record op%s dropped",
                    n, n == 1 ? "" : "s");
         for (int q = 0; q < n; q++) snap_free(s_queue[q].snap);
+        mount_writes_due();
         return;
     }
     if (n) OPL_INFO_F("modsave", "adopted speculative ticks: %d save-record op%s committed", n, n == 1 ? "" : "s");
     for (int q = 0; q < n; q++) commit_op(&s_queue[q]);
+    mount_writes_due();
 }
 
 /* ── sidecar file ────────────────────────────────────────────────────── */
 
-typedef struct { uint8_t* p; size_t len, cap; int bad; } ms_buf_t;
-
-/** @brief Append bytes to a growing buffer; an allocation failure marks it bad. */
+/** @brief Append bytes to a growing buffer; an allocation failure marks it bad, no bytes (@p p may be NULL then) change nothing. */
 static void buf_put(ms_buf_t* b, const void* p, size_t n) {
-    if (b->bad) return;
+    if (b->bad || !p || !n) return;
     if (b->len + n > b->cap) {
         size_t c = b->cap ? b->cap * 2 : 4096;
         while (c < b->len + n) c *= 2;
@@ -488,19 +569,47 @@ static void put_snap(ms_buf_t* b, const ms_snap_t* s) {
         buf_u32(b, s->rec[r].size);
         buf_put(b, s->rec[r].data, s->rec[r].size);
     }
+    if (s->tail_len) buf_put(b, s->tail, s->tail_len);
 }
 
-/** @brief Serialise a slot's table as the sidecar's bytes: magic, version, per index its snapshots, then the SHA-256 of the rest.
+/** @brief Begin a chunk; returns the place of its length for chunk_end. */
+static size_t chunk_begin(ms_buf_t* b, uint32_t type) {
+    buf_u32(b, type);
+    buf_u32(b, 0);
+    return b->len;
+}
+
+/** @brief End the chunk whose body began at @p at: fill in its length. */
+static void chunk_end(ms_buf_t* b, size_t at) {
+    if (b->bad) return;
+    const uint32_t n = (uint32_t)(b->len - at);
+    for (int i = 0; i < 4; i++) b->p[at - 4 + (size_t)i] = (uint8_t)(n >> (8 * i));
+}
+
+/** @brief Serialise a slot's table as the sidecar's bytes: the other chunks as read, the running game's section, then the SHA-256 of the rest.
  * @param t The slot's table.
  * @param b Receives the bytes; marked bad when allocation failed. */
 static void sidecar_serialise(const ms_table_t* t, ms_buf_t* b) {
     buf_put(b, k_file_magic, 8);
     buf_u32(b, MS_FILE_VER);
-    buf_u32(b, MS_MAX_IDX);
-    for (int i = 0; i < MS_MAX_IDX; i++) {
-        buf_u32(b, t->idx[i].n);
-        for (uint32_t k = 0; k < t->idx[i].n; k++) put_snap(b, t->idx[i].s[k]);
+    if (t->others.len) buf_put(b, t->others.p, t->others.len);
+    const size_t game = chunk_begin(b, MS_CHUNK_GAME);
+    buf_str(b, game_get_id());
+    if (t->extra.len) buf_put(b, t->extra.p, t->extra.len);
+    if (t->n_seen) {
+        const size_t at = chunk_begin(b, MS_CHUNK_SEEN);
+        buf_put(b, t->seen, (size_t)t->n_seen * 32u);
+        chunk_end(b, at);
     }
+    for (uint32_t i = 0; i < MS_MAX_IDX; i++) {
+        for (uint32_t k = 0; k < t->idx[i].n; k++) {
+            const size_t at = chunk_begin(b, MS_CHUNK_SNAP);
+            buf_u32(b, i);
+            put_snap(b, t->idx[i].s[k]);
+            chunk_end(b, at);
+        }
+    }
+    chunk_end(b, game);
     uint8_t h[32];
     if (!b->bad) { sha(b->p, b->len, h); buf_put(b, h, 32); }
 }
@@ -534,11 +643,11 @@ static uint32_t rd_u32(ms_rd_t* r) {
     rd_get(r, x, 4);
     return (uint32_t)x[0] | (uint32_t)x[1] << 8 | (uint32_t)x[2] << 16 | (uint32_t)x[3] << 24;
 }
-/** @brief Read a length-prefixed string into a fresh allocation, at most @p max bytes. */
+/** @brief Read a length-prefixed string into a fresh allocation, at most @p max bytes; UINT32_MAX for any length the reader holds. */
 static char* rd_str(ms_rd_t* r, uint32_t max) {
     const uint32_t n = rd_u32(r);
-    if (r->bad || n > max || r->at + n > r->len) { r->bad = 1; return NULL; }
-    char* s = (char*)malloc(n + 1u);
+    if (r->bad || n > max || n > r->len - r->at) { r->bad = 1; return NULL; }
+    char* s = (char*)malloc((size_t)n + 1u);
     if (!s) { r->bad = 1; return NULL; }
     memcpy(s, r->p + r->at, n);
     s[n] = '\0';
@@ -551,7 +660,7 @@ static ms_snap_t* get_snap(ms_rd_t* r) {
     uint8_t h[32], lin[16];
     rd_get(r, h, 32);
     rd_get(r, lin, 16);
-    char* tag = rd_str(r, 4096);
+    char* tag = rd_str(r, UINT32_MAX);
     ms_snap_t* s = r->bad ? NULL : snap_new(h, lin, tag);
     free(tag);
     const uint32_t n = s ? rd_u32(r) : 0u;
@@ -567,25 +676,147 @@ static ms_snap_t* get_snap(ms_rd_t* r) {
     return s;
 }
 
-/** @brief Parse a whole sidecar file into @p t; 0 on success. */
-static int sidecar_parse(ms_table_t* t, const uint8_t* p, size_t len) {
+/** @brief Append a snapshot to an index's list as its oldest; one past the table's indices or the cap is freed. */
+static void list_append(ms_table_t* t, uint32_t i, ms_snap_t* s) {
+    if (i < MS_MAX_IDX && t->idx[i].n < MS_CAP) t->idx[i].s[t->idx[i].n++] = s;
+    else snap_free(s);
+}
+
+/** @brief 1 when a file opens with @p magic and ends with the SHA-256 of all before it. */
+static int file_sound(const uint8_t* p, size_t len, const char magic[8]) {
     uint8_t h[32];
-    if (len < 8 + 8 + 32 || memcmp(p, k_file_magic, 8)) return -1;
+    if (len < 8 + 4 + 32 || memcmp(p, magic, 8)) return 0;
     sha(p, len - 32, h);
-    if (memcmp(h, p + len - 32, 32)) return -1;
+    return !memcmp(h, p + len - 32, 32);
+}
+
+/** @brief Parse the shared file of earlier programs into @p t; 0 on success. */
+static int shared_parse(ms_table_t* t, const uint8_t* p, size_t len) {
+    if (!file_sound(p, len, k_shared_magic)) return -1;
     ms_rd_t r = { p, len - 32, 8, 0 };
-    if (rd_u32(&r) != MS_FILE_VER) return -1;
+    if (rd_u32(&r) != MS_SHARED_VER) return -1;
     const uint32_t n = rd_u32(&r);
     for (uint32_t i = 0; i < n && !r.bad; i++) {
         const uint32_t k = rd_u32(&r);
         for (uint32_t j = 0; j < k && !r.bad; j++) {
             ms_snap_t* s = get_snap(&r);
-            if (!s) break;
-            if (i < MS_MAX_IDX && t->idx[i].n < MS_CAP) t->idx[i].s[t->idx[i].n++] = s;
-            else snap_free(s);
+            if (s) list_append(t, i, s);
         }
     }
     return r.bad ? -1 : 0;
+}
+
+/* One chunk of a sidecar: its type, a reader over its body, and its bytes, header included. */
+typedef struct { uint32_t type; ms_rd_t body; const uint8_t* raw; size_t raw_len; } ms_chunk_t;
+
+/** @brief Read the next chunk.
+ * @param r The reader; marked bad by a chunk that runs past its end.
+ * @param c Receives the chunk.
+ * @return 1 for a chunk, 0 at the end or on a bad one. */
+static int chunk_next(ms_rd_t* r, ms_chunk_t* c) {
+    if (r->bad || r->at == r->len) return 0;
+    const size_t at = r->at;
+    c->type = rd_u32(r);
+    const uint32_t n = rd_u32(r);
+    if (r->bad || n > r->len - r->at) { r->bad = 1; return 0; }
+    c->body = (ms_rd_t){ r->p + r->at, n, 0, 0 };
+    r->at += n;
+    c->raw = r->p + at;
+    c->raw_len = r->at - at;
+    return 1;
+}
+
+/** @brief 1 when a chunk is the running game's section; its body then stands behind the id. */
+static int chunk_is_ours(ms_chunk_t* c) {
+    if (c->type != MS_CHUNK_GAME) return 0;
+    char* id = rd_str(&c->body, MS_ID_LEN);
+    const int ours = id && !strcmp(id, game_get_id());
+    free(id);
+    return ours;
+}
+
+/** @brief Read the bytes behind a SNAP chunk's records into the snapshot's tail; 0, or -1 without memory. */
+static int snap_tail(ms_snap_t* s, const ms_rd_t* r) {
+    const size_t n = r->len - r->at;
+    if (!n) return 0;
+    s->tail = (uint8_t*)malloc(n);
+    if (!s->tail) return -1;
+    memcpy(s->tail, r->p + r->at, n);
+    s->tail_len = n;
+    return 0;
+}
+
+/** @brief 1 when a digest is among the table's seen ones. */
+static int seen_has(const ms_table_t* t, const uint8_t h[32]) {
+    for (uint32_t k = 0; k < t->n_seen; k++) if (!memcmp(t->seen[k], h, 32)) return 1;
+    return 0;
+}
+
+/** @brief Add a digest to the seen ones; a known one, or one past MS_SEEN_MAX, is dropped. */
+static void seen_add(ms_table_t* t, const uint8_t h[32]) {
+    if (t->n_seen < MS_SEEN_MAX && !seen_has(t, h)) memcpy(t->seen[t->n_seen++], h, 32);
+}
+
+/** @brief Parse the running game's section: snapshots into the lists, digests into t->seen, every chunk this program does not know into t->extra.
+ * @param t The table.
+ * @param r The section's body behind the id.
+ * @return 0, or -1 when a chunk or a snapshot is malformed. */
+static int section_parse(ms_table_t* t, ms_rd_t* r) {
+    ms_chunk_t c;
+    while (chunk_next(r, &c)) {
+        if (c.type == MS_CHUNK_SEEN) {
+            for (size_t k = 0; k + 32 <= c.body.len; k += 32) seen_add(t, c.body.p + k);
+            continue;
+        }
+        const uint32_t i = c.type == MS_CHUNK_SNAP ? rd_u32(&c.body) : MS_MAX_IDX;
+        if (c.body.bad) return -1;
+        if (i >= MS_MAX_IDX) { buf_put(&t->extra, c.raw, c.raw_len); continue; }
+        ms_snap_t* s = get_snap(&c.body);
+        if (!s) return -1;
+        if (snap_tail(s, &c.body) != 0) t->extra.bad = 1;
+        list_append(t, i, s);
+    }
+    return r->bad ? -1 : 0;
+}
+
+/* What a sidecar file is to this program. SF_FOREIGN is a file without the
+ * magic, SF_NEWER a sound one of another format number, SF_PARTIAL one whose section of the running game
+ * does not parse. */
+enum { SF_FOREIGN = -4, SF_NEWER = -3, SF_DAMAGED = -2, SF_UNREADABLE = -1, SF_ABSENT = 0, SF_READ = 1, SF_PARTIAL = 2 };
+
+/** @brief Drop what a table holds of the running game's section. */
+static void section_clear(ms_table_t* t) {
+    for (int i = 0; i < MS_MAX_IDX; i++) {
+        for (uint32_t k = 0; k < t->idx[i].n; k++) snap_free(t->idx[i].s[k]);
+        t->idx[i].n = 0;
+    }
+    free(t->extra.p);
+    memset(&t->extra, 0, sizeof t->extra);
+    t->n_seen = 0;
+    t->on_disk = 0;
+}
+
+/** @brief Parse a whole sidecar file into an empty table; on_disk tells whether it holds the running game's section.
+ * @param t The table.
+ * @param p The file's bytes.
+ * @param len Their count.
+ * @return SF_READ, SF_PARTIAL (the other chunks are in the table), SF_DAMAGED (an empty file too), SF_FOREIGN, SF_NEWER, or SF_UNREADABLE when memory for the carried chunks ran out. */
+static int sidecar_parse(ms_table_t* t, const uint8_t* p, size_t len) {
+    if (len && (len < 8 || memcmp(p, k_file_magic, 8))) return SF_FOREIGN;
+    if (!file_sound(p, len, k_file_magic)) return SF_DAMAGED;
+    ms_rd_t r = { p, len - 32, 8, 0 };
+    if (rd_u32(&r) != MS_FILE_VER) return SF_NEWER;
+    ms_chunk_t c;
+    int partial = 0;
+    while (chunk_next(&r, &c)) {
+        if (!chunk_is_ours(&c)) { buf_put(&t->others, c.raw, c.raw_len); continue; }
+        t->on_disk = 1;
+        partial |= section_parse(t, &c.body) != 0;
+    }
+    if (r.bad) return SF_DAMAGED;
+    if (t->others.bad || t->extra.bad) return SF_UNREADABLE;
+    if (partial) section_clear(t);
+    return partial ? SF_PARTIAL : SF_READ;
 }
 
 /** @brief Read a sidecar file whole, telling an absent file from one that exists but cannot be read.
@@ -615,40 +846,95 @@ static int sidecar_read(const char* path, uint8_t** out, size_t* len) {
     return 1;
 }
 
+/** @brief Compose the first free "<path>.bad-<n>", n below 1000; 0, or -1 when none is free. */
+static int aside_name(const char* path, char* out, size_t cap) {
+    for (int n = 1; n < 1000; n++) {
+        snprintf(out, cap, "%s.bad-%d", path, n);
+        FILE* probe = fopen(out, "rb");
+        if (!probe) return 0;
+        fclose(probe);
+    }
+    return -1;
+}
+
 /** @brief Rename an unparseable sidecar to the first free "<path>.bad-<n>". */
 static void sidecar_set_aside(const char* path) {
     char aside[1400];
-    for (int n = 1; n < 1000; n++) {
-        snprintf(aside, sizeof aside, "%s.bad-%d", path, n);
-        FILE* probe = fopen(aside, "rb");
-        if (probe) { fclose(probe); continue; }
-        if (rename(path, aside) == 0)
-            OPL_WARN_F("modsave", "%s is unparseable; moved to %s and treated as absent", path, aside);
-        return;
-    }
+    if (aside_name(path, aside, sizeof aside) == 0 && rename(path, aside) == 0)
+        OPL_WARN_F("modsave", "%s is unparseable; moved to %s and treated as absent", path, aside);
+}
+
+/** @brief Copy a sidecar whose section of the running game does not parse to the first free "<path>.bad-<n>", before a write replaces it.
+ * @param path The file.
+ * @return 0, or -1 when the copy could not be made (logged). */
+static int sidecar_copy_aside(const char* path) {
+    char aside[1400];
+    uint8_t* p = NULL;
+    size_t len = 0;
+    const int ok = sidecar_read(path, &p, &len) == 1 && aside_name(path, aside, sizeof aside) == 0 &&
+                   op_atomic_write_file(aside, p, len) == 0;
+    free(p);
+    if (ok) OPL_WARN_F("modsave", "%s: this game's section is unparseable; the file was copied to %s", path, aside);
+    else    OPL_ERROR_F("modsave", "%s: this game's section is unparseable and the file could not be copied aside; "
+                        "it is not written, and the save records stay in memory", path);
+    return ok ? 0 : -1;
 }
 
 /** @brief Drop every snapshot of a table and the changes noted for its next write. */
 static void table_clear(ms_table_t* t) {
-    for (int i = 0; i < MS_MAX_IDX; i++) {
-        for (uint32_t k = 0; k < t->idx[i].n; k++) snap_free(t->idx[i].s[k]);
-        t->idx[i].n = 0;
-    }
+    section_clear(t);
+    free(t->others.p);
+    memset(&t->others, 0, sizeof t->others);
+    if (t->old) table_clear(t->old);
+    free(t->old);
+    t->old = NULL;
     pending_reset(t);
     t->state = SC_NONE;
     t->warned = 0;
+    t->shared_due = 0;
+    t->shared_warned = 0;
+    t->write_due = 0;
 }
 
-/** @brief Log, once per mount, that the slot's sidecar exists but cannot be read and is not written while so. */
-static void unreadable_note(int slot, ms_table_t* t) {
+/** @brief Read and parse a sidecar file into an empty table.
+ * @param d The table; left empty unless SF_READ or SF_PARTIAL is returned.
+ * @param path The file.
+ * @return SF_*. */
+static int sidecar_load(ms_table_t* d, const char* path) {
+    uint8_t* p = NULL;
+    size_t len = 0;
+    int r = sidecar_read(path, &p, &len);
+    if (r > 0) r = sidecar_parse(d, p, len);
+    free(p);
+    if (r != SF_READ && r != SF_PARTIAL) table_clear(d);
+    return r;
+}
+
+/** @brief 1 when a file of this kind is left as it is: neither written nor moved. */
+static int sf_refused(int r) { return r == SF_UNREADABLE || r == SF_NEWER || r == SF_FOREIGN; }
+
+/** @brief Mark the slot's table as one whose file must not be written, and log why once per mount.
+ * @param slot Card slot.
+ * @param r SF_UNREADABLE, SF_NEWER or SF_FOREIGN. */
+static void refuse_file(int slot, int r) {
+    ms_table_t* t = &s_sc[slot];
+    t->state = SC_UNREADABLE;
     if (t->warned) return;
     t->warned = 1;
-    OPL_ERROR_F("modsave", "card %d: %s exists but cannot be read; it is not written while it stays "
-                "unreadable, and save records made meanwhile stay in memory (mods read their records "
-                "as absent)", slot, t->path);
+    OPL_ERROR_F("modsave", "card %d: %s %s; it is not written while that is so, and save records made "
+                "meanwhile stay in memory (mods read their records as absent)", slot, t->path,
+                r == SF_NEWER ? "was written by a newer version of openpete"
+                : r == SF_FOREIGN ? "is not this card's save-record file" : "exists but cannot be read");
 }
 
-/** @brief Merge the file's table into the slot's: each index this process changed keeps its own puts, newest first, then (unless it cleared the index) the file's other snapshots, up to MS_CAP; every other index takes the file's list.
+/** @brief Give @p dst the bytes of @p src, freeing its own; @p src is left empty. */
+static void buf_take(ms_buf_t* dst, ms_buf_t* src) {
+    free(dst->p);
+    *dst = *src;
+    memset(src, 0, sizeof *src);
+}
+
+/** @brief Merge the file's table into the slot's: the chunks this program carries are the file's; a file without the running game's section changes no list; else each index this process changed keeps its own puts, newest first, then (unless it cleared the index) the file's other snapshots, up to MS_CAP; every other index takes the file's list.
  *
  * A snapshot both hold under one key is this process's copy (the later
  * writer's). Every snapshot of @p d is moved into @p t or freed, and every
@@ -656,6 +942,11 @@ static void unreadable_note(int slot, ms_table_t* t) {
  * @param t The slot's table.
  * @param d The table read from the file; left empty. */
 static void table_merge(ms_table_t* t, ms_table_t* d) {
+    buf_take(&t->others, &d->others);
+    t->on_disk = d->on_disk;
+    if (!d->on_disk) return;
+    buf_take(&t->extra, &d->extra);
+    for (uint32_t k = 0; k < d->n_seen; k++) seen_add(t, d->seen[k]);
     for (int i = 0; i < MS_MAX_IDX; i++) {
         ms_list_t* m = &t->idx[i];
         ms_list_t* f = &d->idx[i];
@@ -680,17 +971,40 @@ static void table_merge(ms_table_t* t, ms_table_t* d) {
  * milliseconds. */
 #define MS_LOCK_POLL_MS 5u
 
+/** @brief Bring the slot's table up to the file before a write; the caller holds the lock.
+ * @param slot Card slot.
+ * @return 0 when the file may be replaced, -1 when it must stay (logged). */
+static int file_merge(int slot) {
+    ms_table_t* t = &s_sc[slot];
+    ms_table_t* d = (ms_table_t*)calloc(1, sizeof *d);
+    if (!d) {
+        OPL_ERROR_F("modsave", "card %d: no memory to merge %s; the save records stay in memory", slot, t->path);
+        return -1;
+    }
+    const int r = sidecar_load(d, t->path);
+    if (r == SF_READ || r == SF_PARTIAL) table_merge(t, d);
+    else t->on_disk = 0;
+    table_clear(d);
+    free(d);
+    if (r == SF_DAMAGED) sidecar_set_aside(t->path);
+    if (r == SF_PARTIAL) return sidecar_copy_aside(t->path);
+    if (!sf_refused(r)) return 0;
+    refuse_file(slot, r);
+    return -1;
+}
+
 /** @brief Write the slot's sidecar under the lock "<sidecar>.lock": re-read the file, merge it into the table (table_merge), replace the file atomically.
  *
  * Merge rule: an index this process changed since its last write keeps
  * this process's snapshots ahead of the file's; a drop or a format here
  * drops the file's snapshots of the index (the later writer wins); every
  * other index takes the file's list, so another process's saves survive
- * and become visible here. A file that exists but cannot be read is not
- * written (logged once; the table and its noted changes stay in memory). A
- * file that does not parse is renamed aside and replaced by the table. A
- * failed or locked-out write is logged and the noted changes stay, so the
- * next write merges them again.
+ * and become visible here. The other games' sections are the file's. A
+ * file that exists but cannot be read, has a newer format or lacks the magic
+ * is not written (logged once; the table and its noted changes stay in memory). A
+ * file that does not parse is renamed aside and replaced by the table with
+ * the other games' sections as last read. A failed or locked-out write is
+ * logged and the noted changes stay, so the next write merges them again.
  * @param slot Card slot. */
 static void sidecar_write(int slot) {
     ms_table_t* t = &s_sc[slot];
@@ -703,29 +1017,9 @@ static void sidecar_write(int slot) {
                     "and are written at the next save", slot, t->path);
         return;
     }
-    uint8_t* p = NULL;
-    size_t len = 0;
-    const int r = sidecar_read(t->path, &p, &len);
-    if (r < 0) {
-        t->state = SC_UNREADABLE;
-        unreadable_note(slot, t);
+    if (file_merge(slot) != 0) {
         openpete_paths_unlock(lk);
         return;
-    }
-    if (r > 0) {
-        ms_table_t* d = (ms_table_t*)calloc(1, sizeof *d);
-        if (!d) {
-            free(p);
-            openpete_paths_unlock(lk);
-            OPL_ERROR_F("modsave", "card %d: no memory to merge %s; the save records stay in memory",
-                        slot, t->path);
-            return;
-        }
-        if (sidecar_parse(d, p, len) != 0) sidecar_set_aside(t->path);
-        else table_merge(t, d);
-        table_clear(d);
-        free(d);
-        free(p);
     }
     t->state = SC_PRESENT;
     t->warned = 0;
@@ -741,7 +1035,140 @@ static void sidecar_write(int slot) {
         return;
     }
     pending_reset(t);
+    t->on_disk = 1;
     OPL_INFO_F("modsave", "card %d: wrote %s", slot, t->path);
+}
+
+/** @brief 1 when a list holds a snapshot of record hash @p h. */
+static int list_has(const ms_list_t* l, const uint8_t h[32]) {
+    for (uint32_t k = 0; k < l->n; k++) if (!memcmp(l->s[k]->hash, h, 32)) return 1;
+    return 0;
+}
+
+/** @brief A deep copy of a snapshot, its tail left out; NULL without memory. */
+static ms_snap_t* snap_copy(const ms_snap_t* s) {
+    ms_snap_t* c = snap_new(s->hash, s->lineage, s->tag);
+    for (uint32_t r = 0; c && r < s->n_rec; r++)
+        snap_add(c, s->rec[r].id, s->rec[r].schema, s->rec[r].gap, s->rec[r].data, s->rec[r].size);
+    return c;
+}
+
+/** @brief The digest a section keeps of a shared file's snapshot it has read: SHA-256 of the save index and the snapshot's bytes; zeros without memory. */
+static void snap_digest(uint32_t i, const ms_snap_t* s, uint8_t out[32]) {
+    ms_buf_t b = { 0 };
+    buf_u32(&b, i);
+    put_snap(&b, s);
+    memset(out, 0, 32);
+    if (!b.bad) sha(b.p, b.len, out);
+    free(b.p);
+}
+
+/** @brief Copy the shared file's snapshots of one record into the slot's list, newest first.
+ *
+ * They go ahead of the list's own: the card holds their record now. One
+ * read before is left out when the list has the record's hash already: the
+ * list's own is as new or newer. The copies are noted for the merge.
+ * @param t The slot's table.
+ * @param i The save index.
+ * @param h The record's hash.
+ * @param from The shared file's list at the index.
+ * @return The number of snapshots taken. */
+static int shared_copy(ms_table_t* t, int i, const uint8_t h[32], const ms_list_t* from) {
+    const int have = list_has(&t->idx[i], h);
+    int n = 0;
+    for (uint32_t k = from->n; k-- > 0;) {
+        uint8_t dg[32];
+        if (memcmp(from->s[k]->hash, h, 32)) continue;
+        snap_digest((uint32_t)i, from->s[k], dg);
+        ms_snap_t* sn = have && seen_has(t, dg) ? NULL : snap_copy(from->s[k]);
+        if (!sn) continue;
+        mark_put(t, i, sn);
+        snap_free(list_put(&t->idx[i], sn));
+        n++;
+    }
+    return n;
+}
+
+/** @brief Read and parse the slot's shared file.
+ * @param slot Card slot.
+ * @param d Receives its table; empty unless 1 is returned.
+ * @return 1 read, 0 absent or not parseable (logged, left as it is), -1 present but unreadable (logged). */
+static int shared_read(int slot, ms_table_t* d) {
+    ms_table_t* t = &s_sc[slot];
+    uint8_t* p = NULL;
+    size_t len = 0;
+    const int r = sidecar_read(t->shared, &p, &len);
+    if (r < 0 && !t->shared_warned)
+        OPL_ERROR_F("modsave", "card %d: %s exists but cannot be read; mods read the saves it holds "
+                    "records for as absent until it can be", slot, t->shared);
+    t->shared_warned |= r < 0;
+    if (r <= 0) return r;
+    const int ok = shared_parse(d, p, len) == 0;
+    free(p);
+    if (ok) return 1;
+    table_clear(d);
+    OPL_WARN_F("modsave", "card %d: %s is unparseable; not used", slot, t->shared);
+    return 0;
+}
+
+/** @brief Take this game's snapshots of the card's records out of a shared file's table.
+ * @param slot Card slot.
+ * @param old The shared file's table.
+ * @return The number of snapshots taken. */
+static int shared_take_card(int slot, const ms_table_t* old) {
+    const openpete_save_desc_t* d = desc();
+    ms_table_t* t = &s_sc[slot];
+    const uint8_t* file = NULL;
+    size_t len = 0;
+    int taken = 0;
+    if (openpete_memcard_file_view(slot, d->file_names[0], &file, &len) != 0) return 0;
+    for (uint32_t i = 0; i < n_idx(); i++) {
+        const size_t at = d->record_base + (size_t)i * d->record_size;
+        uint8_t h[32];
+        if (at + d->record_size > len || d->is_empty(file + at)) continue;
+        sha(file + at + d->hash_ofs, d->hash_len, h);
+        taken += shared_copy(t, (int)i, h, &old->idx[i]);
+        if (old->idx[i].n && !t->idx[i].n)
+            OPL_INFO_F("modsave", "card %d: save %u matches no record in %s; its mods read it as absent",
+                       slot, i, t->shared);
+    }
+    return taken;
+}
+
+/** @brief Read the shared file and take this game's snapshots out of it.
+ *
+ * Only a snapshot whose hash is the card record's own is taken; the others
+ * are other games' or of records no longer on the card. The table read is
+ * kept for a savestate's key, and its snapshots' digests become the seen
+ * ones. The file is not changed, so a card copied back later finds them
+ * again. An unreadable file leaves shared_due set and is read again at the
+ * next commit.
+ * @param slot Card slot.
+ * @return The number of snapshots taken. */
+static int shared_take(int slot) {
+    ms_table_t* t = &s_sc[slot];
+    ms_table_t* old = (ms_table_t*)calloc(1, sizeof *old);
+    const int r = old ? shared_read(slot, old) : -1;
+    t->shared_due = r < 0;
+    if (r <= 0) { free(old); return 0; }
+    const int taken = shared_take_card(slot, old);
+    t->n_seen = 0;
+    for (uint32_t i = 0; i < MS_MAX_IDX; i++) {
+        for (uint32_t k = 0; k < old->idx[i].n; k++) {
+            uint8_t dg[32];
+            snap_digest(i, old->idx[i].s[k], dg);
+            seen_add(t, dg);
+        }
+    }
+    if (t->old) table_clear(t->old);
+    free(t->old);
+    t->old = old;
+    if (taken) {
+        t->state = SC_PRESENT;
+        OPL_INFO_F("modsave", "card %d: took %d save record%s of this game from %s", slot, taken,
+                   taken == 1 ? "" : "s", t->shared);
+    }
+    return taken;
 }
 
 /** @brief --adopt-saves: the newest snapshot of every non-empty save on the card takes the running modset tag; the sidecar is rewritten when one changed. */
@@ -769,32 +1196,34 @@ static void adopt_card(int slot) {
     sidecar_write(slot);
 }
 
+void openpete_modsave_set_mount_quiet(int on) { s_mount_quiet = on != 0; }
+
 void openpete_modsave_card_mounted(int slot, const char* image_path, int adopt) {
     if (slot < 0 || slot >= MS_SLOTS || !desc()) return;
     ms_table_t* t = &s_sc[slot];
     table_clear(t);
-    snprintf(t->path, sizeof t->path, "%s.modsave", image_path);
-    size_t len = 0;
-    uint8_t* p = NULL;
-    const int r = sidecar_read(t->path, &p, &len);
-    if (r < 0) {
-        t->state = SC_UNREADABLE;
+    openpete_modsave_path(t->path, sizeof t->path, image_path);
+    openpete_modsave_earlier_path(t->shared, sizeof t->shared, image_path);
+    const int r = sidecar_load(t, t->path);
+    if (sf_refused(r)) {
+        t->shared_due = 1;
         openpete_modsave_armed = 1;
-        unreadable_note(slot, t);
+        refuse_file(slot, r);
         return;
     }
-    if (r == 0) return;
-    if (sidecar_parse(t, p, len) != 0) {
-        table_clear(t);
-        sidecar_set_aside(t->path);
-    } else {
-        t->state = SC_PRESENT;
-        if (!openpete_modsave_armed)
-            OPL_INFO_F("modsave", "card %d: %s present; save records armed", slot, t->path);
-        openpete_modsave_armed = 1;
-        if (adopt) adopt_card(slot);
+    if (r == SF_DAMAGED) sidecar_set_aside(t->path);
+    if (t->on_disk) t->state = SC_PRESENT;
+    if (r == SF_PARTIAL)
+        OPL_WARN_F("modsave", "card %d: this game's section of %s is unparseable and treated as absent", slot, t->path);
+    if (shared_take(slot) && !s_mount_quiet && !openpete_replaying) {
+        t->write_due = openpete_speculative;
+        if (!openpete_speculative) sidecar_write(slot);
     }
-    free(p);
+    if (t->state == SC_NONE && !t->shared_due) return;
+    if (!openpete_modsave_armed)
+        OPL_INFO_F("modsave", "card %d: %s present; save records armed", slot, t->on_disk ? t->path : t->shared);
+    openpete_modsave_armed = 1;
+    if (adopt) adopt_card(slot);
 }
 
 /* ── block ───────────────────────────────────────────────────────────── */
@@ -1046,7 +1475,22 @@ void openpete_modsave_rebind(const char* const state_paths[2]) {
 
 /* ── status and delivery ─────────────────────────────────────────────── */
 
-/** @brief The status source: 2 = the snapshot matching the key's (hash, lineage), 1 = the lineage's newest at the key's index, 0 = none. */
+/** @brief The shared file's snapshot of exactly the live key, or NULL.
+ *
+ * The key is of a save of this game: a savestate made before the game had
+ * its own section names one there, on the card or not. */
+static const ms_snap_t* old_exact(void) {
+    const ms_table_t* old = s_blk.key_slot < MS_SLOTS ? s_sc[s_blk.key_slot].old : NULL;
+    if (!old || s_blk.key_idx >= MS_MAX_IDX) return NULL;
+    const ms_list_t* l = &old->idx[s_blk.key_idx];
+    ms_key_t k;
+    memcpy(k.hash, s_blk.hash, 32);
+    memcpy(k.lineage, s_blk.lineage, 16);
+    for (uint32_t i = 0; i < l->n; i++) if (snap_is(l->s[i], &k)) return l->s[i];
+    return NULL;
+}
+
+/** @brief The status source: 2 = the snapshot matching the key's (hash, lineage), here or in the shared file, 1 = the lineage's newest at the key's index, 0 = none. */
 static int status_source(const ms_snap_t** out) {
     if (s_blk.key != KEY_SET) return 0;
     const ms_list_t v = view(s_blk.key_slot, s_blk.key_idx);
@@ -1055,6 +1499,7 @@ static int status_source(const ms_snap_t** out) {
             *out = v.s[k];
             return 2;
         }
+    if ((*out = old_exact()) != NULL) return 2;
     for (uint32_t k = 0; k < v.n; k++)
         if (!memcmp(v.s[k]->lineage, s_blk.lineage, 16)) { *out = v.s[k]; return 1; }
     return 0;

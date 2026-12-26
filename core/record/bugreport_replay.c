@@ -935,33 +935,40 @@ static int rp_card_absent_args(rp_argv_t* a, int port)
     return (rp_arg(a, flag) || rp_arg(a, dst)) ? -1 : 0;
 }
 
-/** @brief Copy the anchor's card of one port into <scratch>/cards and name it on the command line, else rp_card_absent_args.
+/** @brief Copy a file of the scratch directory; one that cannot be read, absent included, is left out.
+ * @param from The file.
+ * @param to The copy.
+ * @return 0, or -1 when the copy cannot be written (refused). */
+static int rp_copy_card_file(const char* from, const char* to)
+{
+    size_t n = 0;
+    uint8_t* d = NULL;
+    if (br_read_file(from, &d, &n) != 0) return 0;
+    const int rc = rp_write(to, d, n);
+    free(d);
+    if (rc != 0) rp_refuse("cannot write %s", to);
+    return rc != 0 ? -1 : 0;
+}
+
+/** @brief Copy the anchor's card of one port into <scratch>/cards with its save records, under this program's name and the earlier programs', and name it on the command line, else rp_card_absent_args.
  * @param a The argv.
  * @param port 1 or 2.
  * @return 0, or -1 on failure (refused). */
 static int rp_card_args(rp_argv_t* a, int port)
 {
-    char src[RP_PATH], dst[RP_PATH], name[32], flag[16];
+    char src[RP_PATH], dst[RP_PATH], from[RP_PATH + 16], to[RP_PATH + 16], name[32], flag[16];
     snprintf(name, sizeof name, "card%d.mcd", port);
     rp_join(src, sizeof src, R.scratch, name);
     if (!rp_is_file(src)) return rp_card_absent_args(a, port);
-    for (int k = 0; k < 2; k++) {
-        char s2[RP_PATH], d2[RP_PATH], leaf[64];
-        snprintf(leaf, sizeof leaf, "cards/card%d.mcd%s", port, k ? ".modsave" : "");
-        const int sn = snprintf(s2, sizeof s2, "%s%s", src, k ? ".modsave" : "");
-        if (sn < 0 || (size_t)sn >= sizeof s2) {
-            if (k == 0) { rp_refuse("card path too long: %s", src); return -1; }
-            continue;   /* the sidecar's path does not fit: no sidecar */
-        }
-        rp_join(d2, sizeof d2, R.scratch, leaf);
-        if (k == 0) snprintf(dst, sizeof dst, "%s", d2);
-        size_t n = 0;
-        uint8_t* d = NULL;
-        if (br_read_file(s2, &d, &n) != 0) continue;
-        const int rc = rp_write(d2, d, n);
-        free(d);
-        if (rc != 0) { rp_refuse("cannot write %s", d2); return -1; }
-    }
+    snprintf(name, sizeof name, "cards/card%d.mcd", port);
+    rp_join(dst, sizeof dst, R.scratch, name);
+    if (rp_copy_card_file(src, dst) != 0) return -1;
+    openpete_modsave_path(from, sizeof from, src);
+    openpete_modsave_path(to, sizeof to, dst);
+    if (rp_copy_card_file(from, to) != 0) return -1;
+    openpete_modsave_earlier_path(from, sizeof from, src);
+    openpete_modsave_earlier_path(to, sizeof to, dst);
+    if (rp_copy_card_file(from, to) != 0) return -1;
     snprintf(flag, sizeof flag, "--card%d", port);
     return (rp_arg(a, flag) || rp_arg(a, dst)) ? -1 : 0;
 }

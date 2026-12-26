@@ -56,7 +56,7 @@ void openpete_memcard_set_unformatted(int on);
 /** @brief Retag a card's saves to the running modset when the card is first accessed (--adopt-saves).
  *
  * On a game with a save descriptor (openpete_modsave.h) each save carries
- * its own tag in `<image>.modsave`; adoption gives the newest snapshot of
+ * its own tag in the card's save-record file; adoption gives the newest snapshot of
  * every non-empty save the running modset tag. On a game without one the
  * card-level sidecar `<image>.modset` records the tag: with adoption on, a
  * mismatch at open rewrites it and logs instead of warning; with it off, a
@@ -256,7 +256,7 @@ void openpete_memcard_set_mismatch_toast(int on);
  * @return 1 when on. */
 int openpete_memcard_mismatch_toast(void);
 
-/** @brief Return the slot's card-level `.modset` tag ("" when absent), which seeds a card's first `.modsave`.
+/** @brief Return the slot's card-level `.modset` tag ("" when absent), which seeds a game's first save records on the card.
  * @param slot Card slot, 0 or 1.
  * @return The tag; storage lives until the next call for the slot. */
 const char* openpete_memcard_modset_tag(int slot);

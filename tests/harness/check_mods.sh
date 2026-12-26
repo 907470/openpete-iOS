@@ -1243,16 +1243,16 @@ else
     bad "injected animation did not carry handles, or the run aborted"
 fi
 
-# ── 14. per-save modset tags: the .modsave sidecar replaces .modset ────
+# ── 14. per-save modset tags: the save-record file replaces .modset ────
 # Spyro 1 has a game save descriptor, so each save's snapshot in
-# <card>.modsave carries the modset tag ("id@ver+...", non-mutative mods
+# The card's .modsave carries the modset tag ("id@ver+...", non-mutative mods
 # excluded) and the card-level <card>.modset is neither read nor written.
 # A session that never saves writes no sidecar. --adopt-saves gives the
 # newest snapshot of every non-empty save the running tag at the first
 # card access (the load recording's title menu); its log line names the
 # tag, which the derivation checks read. The adopt runs use the load recording's card (one save, record 0)
 # and a sidecar tagged "other-mod@9.9" (modsave_card.py make-modsave).
-say "save safety: per-save modset tags in the .modsave sidecar"
+say "save safety: per-save modset tags in the save-record file"
 CARDS="$WORK/cards"; mkdir -p "$CARDS"
 CARD_PY="$PWD/tests/harness/modsave_card.py"
 SAVE_CARD="$PWD/games/spyro-1/bk2/load-title.bk2.mcr"
@@ -1270,12 +1270,12 @@ mc_run() { # mc_run [extra flags...] -> stdout+stderr
 # scratch card is passed after the splice.
 mc_card_run() { MC_FRAMES=900 mc_run --bk2 "$PWD/games/spyro-1/bk2/load-title.bk2" --card1 "$CARDS/card1.mcr" "$@"; }
 mc_adopt_card() { # fresh card with one save and a sidecar tagged other-mod@9.9
-    rm -f "${CARDS:?}/card1.mcr" "${CARDS:?}/card1.mcr.modset" "${CARDS:?}/card1.mcr.modsave"
+    rm -f "${CARDS:?}/card1.mcr" "${CARDS:?}/card1.mcr.modset" "${CARDS:?}/card1.modsave"
     cp "$SAVE_CARD" "$CARDS/card1.mcr"
-    python3 "$CARD_PY" make-modsave "$CARDS/card1.mcr" "$CARDS/card1.mcr.modsave" "other-mod@9.9" >/dev/null
+    python3 "$CARD_PY" make-modsave "$CARDS/card1.mcr" "$CARDS/card1.modsave" "other-mod@9.9" >/dev/null
 }
 out="$(mc_run)"
-if [ ! -e "$CARDS/card1.mcr.modset" ] && [ ! -e "$CARDS/card1.mcr.modsave" ] && \
+if [ ! -e "$CARDS/card1.mcr.modset" ] && [ ! -e "$CARDS/card1.modsave" ] && \
    ! printf '%s\n' "$out" | grep -q "memcard.*modset"; then
     ok "vanilla + fresh dir: silent, no sidecar"
 else
@@ -1291,15 +1291,15 @@ if ! printf '%s\n' "$out" | grep -q "modset MISMATCH\|holds VANILLA\|written und
 else
     bad "the card-level .modset path still runs on a game with save records, or the card was never accessed"
 fi
-if [ ! -e "$CARDS/card1.mcr.modsave" ]; then
-    ok "a session that never saves writes no .modsave"
+if [ ! -e "$CARDS/card1.modsave" ]; then
+    ok "a session that never saves writes no save-record file"
 else
-    bad "a .modsave was written without a save"
+    bad "a save-record file was written without a save"
 fi
 mc_adopt_card
 out="$(mc_card_run --mods-dir "$WORK/ss-gems" --adopt-saves)"
 if printf '%s\n' "$out" | grep -q 'saves adopted under modset "double-gems@' && \
-   python3 "$CARD_PY" modsave "$CARDS/card1.mcr.modsave" | grep -q 'tag "double-gems@'; then
+   python3 "$CARD_PY" modsave "$CARDS/card1.modsave" | grep -q 'tag "double-gems@'; then
     ok "--adopt-saves: the save's snapshot re-tagged + sidecar rewritten"
 else
     bad "adopt flow failed (log or sidecar content)"
@@ -1336,7 +1336,7 @@ if printf '%s\n' "$out" | grep -q 'saves adopted under modset "vanilla"'; then
 else
     bad "asset-only mod joined the tag"
 fi
-rm -f "${CARDS:?}/card1.mcr" "${CARDS:?}/card1.mcr.modset" "${CARDS:?}/card1.mcr.modsave"
+rm -f "${CARDS:?}/card1.mcr" "${CARDS:?}/card1.mcr.modset" "${CARDS:?}/card1.modsave"
 
 # ── 15. zip mods: folder or zip, identical (build + load) ───────────────
 # hello-anchor zipped, dropped as <id>.zip, loads end-to-end (unpack ->

@@ -234,6 +234,7 @@ add_library(openpete_core STATIC
     mods/mod_host_control.c
     mods/mod_chain.c
     mods/mod_save.c
+    mods/mod_save_path.c
     mods/handoff.c
     mods/mod_loader.c
     mods/mod_prepare.c

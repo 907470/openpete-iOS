@@ -77,6 +77,7 @@
 #include "openpete_psxtrace.h"
 #include "music_override.h"
 #include "openpete_memcard.h"
+#include "openpete_modsave.h"
 #include "openpete_handoff.h"
 #include "openpete_thread_roles.h"
 #include "host_state_ops.h"
@@ -2330,6 +2331,7 @@ static int run_host_init(const openpete_options_t* opts) {
     openpete_memcard_set_presence(1, opts->card_b_present);
     openpete_memcard_set_unformatted(opts->card_unformatted);
     openpete_memcard_set_adopt(opts->adopt_saves);
+    openpete_modsave_set_mount_quiet(opts->bk2_path != NULL);   /* a bug-report replay plays its segment by --bk2 */
     openpete_memcard_set_mismatch_toast(opts->save_mismatch_toast);
     const int card_rc = openpete_memcard_startup_check();
     if (card_rc != OPENPETE_EXIT_OK) return card_rc;

@@ -11,6 +11,7 @@
 #include <stddef.h>
 
 int      openpete_speculative = 0;
+int      openpete_replaying = 0;
 unsigned openpete_frame = 0u;
 
 int op_atomic_write_file(const char* path, const void* data, size_t n) { (void)path; (void)data; (void)n; return -1; }
@@ -22,6 +23,8 @@ int openpete_memcard_file_view(int slot, const char* name, const uint8_t** out, 
 int openpete_memcard_held_path(int slot, char* out, size_t cap) { (void)slot; (void)out; (void)cap; return 0; }
 int openpete_memcard_mismatch_toast(void) { return 0; }
 const char* openpete_memcard_modset_tag(int slot) { (void)slot; return ""; }
+/** @brief Host stub: a game id. */
+const char* game_get_id(void) { return "game"; }
 int openpete_mods_bypass_pending(uint32_t addr) { (void)addr; return 0; }
 int openpete_mods_chain_has_owner(uint32_t addr, const char* owner_id) { (void)addr; (void)owner_id; return 0; }
 int openpete_mods_count(void) { return 0; }

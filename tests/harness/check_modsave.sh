@@ -138,8 +138,10 @@ leg() {
     [ "$card" != "-" ] && cp "$card" "$d/card1.mcr"
     # The save records travel with the card: a chained leg starts from the
     # sidecar the leg that wrote its card left (SIDECAR=- starts without).
-    local sc="${SIDECAR:-$card.modsave}"
-    [ "$card" != "-" ] && [ "$sc" != "-" ] && [ -f "$sc" ] && cp "$sc" "$d/card1.mcr.modsave"
+    local sc="${SIDECAR:-${card%.mcr}.modsave}"
+    [ "$card" != "-" ] && [ "$sc" != "-" ] && [ -f "$sc" ] && cp "$sc" "$d/card1.modsave"
+    # SHARED=<file> plants the file earlier versions wrote.
+    [ -n "${SHARED:-}" ] && cp "$SHARED" "$d/card1.mcr.modsave"
     local -a PG_CAPTURE_ENV=(OPENPETE_HANG_STALL_SECONDS=10)
     [ -n "${EXTRA_ENV:-}" ] && PG_CAPTURE_ENV+=($EXTRA_ENV)
     local -a bkarg=(--bk2 "$BK2_DIR/$bk.bk2")
@@ -319,11 +321,11 @@ reads()    { grep -o "$2: read status [A-Z_]* index [0-9]*" "$WORK/$1/log.txt" |
 reads_eq() { local got; got="$(reads "$1" "$2")"; [ "$got" = "$3" ] && echo "$2 reads [$got]" || { echo "$2 reads [$got], want [$3]"; return 1; }; }
 last_write(){ grep -o "$2: write index [0-9]* value [0-9]* data [0-9a-f]*" "$WORK/$1/log.txt" | tail -1 | awk '{print $NF}'; }
 last_read_data(){ grep -o "$2: read status [A-Z_]* index [0-9]* schema [0-9]* size [0-9]* data [0-9a-f]*" "$WORK/$1/log.txt" | tail -1 | awk '{print $NF}'; }
-snapdump() { python3 "$CARD_PY" modsave "$WORK/$1/card1.mcr.modsave"; }
+snapdump() { python3 "$CARD_PY" modsave "$WORK/$1/card1.modsave" "$GAME"; }
 snaps_at() { snapdump "$1" 2>/dev/null | grep -c "^index $2 "; }
 newest_rec(){ # newest_rec <tag> <index> <mod>: schema:gap:size:fnv of that mod's record, or none
     snapdump "$1" 2>/dev/null | grep "^index $2 snap 0 " | grep -o "$3:[0-9]*:[0-9]*:[0-9]*:[0-9a-f]*" | cut -d: -f2- || true; }
-has_sidecar(){ [ -f "$WORK/$1/card1.mcr.modsave" ] && python3 "$CARD_PY" snapshots "$WORK/$1/card1.mcr.modsave"; }
+has_sidecar(){ [ -f "$WORK/$1/card1.modsave" ] && python3 "$CARD_PY" snapshots "$WORK/$1/card1.modsave"; }
 same_base(){ python3 "$CARD_PY" same "$WORK/s_base/card1.mcr" "$WORK/$1/card1.mcr"; }
 
 need_base() {
@@ -378,10 +380,10 @@ section_api() {
     check "a_gap2 B reads OK" reads_eq a_gap2 "$B" "OK"
 
     say "card swapped for an older copy: the older snapshot's records"
-    SIDECAR="$WORK/a_gap1/card1.mcr.modsave" leg a_old load-title "$WORK/a_s_ab/card1.mcr" "$LOAD_FRAMES" "$P" "$A" "$B"
+    SIDECAR="$WORK/a_gap1/card1.modsave" leg a_old load-title "$WORK/a_s_ab/card1.mcr" "$LOAD_FRAMES" "$P" "$A" "$B"
     check "a_old A reads OK (the older snapshot, no gap)" reads_eq a_old "$A" "OK"
     check "a_old B reads the older snapshot's payload" eqnz "$(last_read_data a_old "$B")" "$(last_write a_s_ab "$B")"
-    SIDECAR="$WORK/a_gap1/card1.mcr.modsave" CFG_DRV='actions = "save:0@1600"' \
+    SIDECAR="$WORK/a_gap1/card1.modsave" CFG_DRV='actions = "save:0@1600"' \
         leg a_old_save load-title "$WORK/a_s_ab/card1.mcr" "$LOAD_FRAMES" "$P" "$A" "$DRV"
     check "a_old_save B's carried payload equals the older snapshot's" \
         eqnz "$(newest_rec a_old_save 0 "$B" | cut -d: -f4)" "$(last_write a_s_ab "$B")"
@@ -396,7 +398,7 @@ section_api() {
 
     say "STALE: the record edited outside openpete with its checksum fixed"
     python3 "$CARD_PY" edit "$WORK/a_s_ab/card1.mcr" "$WORK/stale.mcr" 0 0x58B >/dev/null
-    SIDECAR="$WORK/a_s_ab/card1.mcr.modsave" leg a_stale load-title "$WORK/stale.mcr" "$LOAD_FRAMES" "$P" "$A" "$B"
+    SIDECAR="$WORK/a_s_ab/card1.modsave" leg a_stale load-title "$WORK/stale.mcr" "$LOAD_FRAMES" "$P" "$A" "$B"
     check "a_stale A reads STALE" reads_eq a_stale "$A" "STALE"
     check "a_stale B reads STALE with its newest payload" eqnz "$(last_read_data a_stale "$B")" "$(last_write a_s_ab "$B")"
 
@@ -427,7 +429,7 @@ section_api() {
         reads_eq a_deliv "$A" "OK OK OK"
     check "a_deliv badload: stock verdict fails" logged a_deliv "$DRV: badload 0 at 1800 rc 0"
     check "a_deliv write to save 1 snapshotted under the loaded playthrough's lineage" \
-        bash -c "python3 '$CARD_PY' modsave '$WORK/a_deliv/card1.mcr.modsave' | awk '/^index 0 snap 0/{a=\$8}/^index 1 snap 0/{b=\$8}END{if(a==b&&a!=\"\"){print \"lineage \" a; exit 0} print \"lineages \" a \" \" b; exit 1}'"
+        bash -c "python3 '$CARD_PY' modsave '$WORK/a_deliv/card1.modsave' | awk '/^index 0 snap 0/{a=\$8}/^index 1 snap 0/{b=\$8}END{if(a==b&&a!=\"\"){print \"lineage \" a; exit 0} print \"lineages \" a \" \" b; exit 1}'"
 
     say "savestate file loaded in a new process: no read, arena from the state"
     EXTRA_ARGS="--state-save-on-frame 1500 --state-save-output $WORK/ss.state" \
@@ -471,10 +473,29 @@ section_api() {
     CFG_DRV='actions = "save:0@1600"' EXTRA_ENV="OPENPETE_MODSAVE_FAULT_WRITE=1" \
         leg a_scfail load-title "$WORK/a_s_ab/card1.mcr" "$LOAD_FRAMES" "$P" "$A" "$DRV"
     check "a_scfail write failure logged" logged a_scfail "failed; the save records stay in memory"
-    head -c 100 "$WORK/a_s_ab/card1.mcr.modsave" > "$WORK/corrupt.modsave"
+    head -c 100 "$WORK/a_s_ab/card1.modsave" > "$WORK/corrupt.modsave"
     SIDECAR="$WORK/corrupt.modsave" leg a_corrupt load-title "$WORK/a_s_ab/card1.mcr" "$LOAD_FRAMES" "$P" "$A"
-    check "a_corrupt unparseable sidecar set aside" bash -c "grep -q 'is unparseable; moved to' '$WORK/a_corrupt/log.txt' && test -f '$WORK/a_corrupt/card1.mcr.modsave.bad-1' && echo 'moved aside'"
+    check "a_corrupt unparseable sidecar set aside" bash -c "grep -q 'is unparseable; moved to' '$WORK/a_corrupt/log.txt' && test -f '$WORK/a_corrupt/card1.modsave.bad-1' && echo 'moved aside'"
     check "a_corrupt A reads ABSENT (no records, zero pad)" reads_eq a_corrupt "$A" "ABSENT"
+
+    say "the file of earlier versions: read for the save it matches, never written"
+    python3 "$CARD_PY" to-shared "$WORK/a_s_ab/card1.modsave" "$WORK/shared.modsave" "$GAME" >/dev/null
+    SIDECAR=- SHARED="$WORK/shared.modsave" CFG_DRV='actions = "save:0@1600"' \
+        leg a_shared load-title "$WORK/a_s_ab/card1.mcr" "$LOAD_FRAMES" "$P" "$A" "$B" "$DRV"
+    check "a_shared taken from the earlier file" logged a_shared "save record.* of this game from .*card1.mcr.modsave"
+    check "a_shared A reads OK" reads_eq a_shared "$A" "OK"
+    check "a_shared the earlier file is unchanged" cmp "$WORK/shared.modsave" "$WORK/a_shared/card1.mcr.modsave"
+    check "a_shared the save went to the new file" eq "$(snaps_at a_shared 0)" 2
+
+    say "another game's records in the file: not read here, and unchanged by a save"
+    python3 "$CARD_PY" add-game "$WORK/a_s_ab/card1.modsave" "$WORK/other.modsave" "$GAME" other-game >/dev/null
+    SIDECAR="$WORK/other.modsave" CFG_DRV='actions = "save:0@1600"' \
+        leg a_other load-title "$WORK/a_s_ab/card1.mcr" "$LOAD_FRAMES" "$P" "$A" "$B" "$DRV"
+    check "a_other A reads OK" reads_eq a_other "$A" "OK"
+    check "a_other this game's save is in its own section" eq "$(snaps_at a_other 0)" 2
+    check "a_other the other game's section is unchanged" \
+        eqnz "$(python3 "$CARD_PY" section "$WORK/a_other/card1.modsave" other-game)" \
+             "$(python3 "$CARD_PY" section "$WORK/other.modsave" other-game)"
     for t in a_l_ab a_gap2 a_old a_stale a_deliv; do
         check "$t replays the recording (probe count)" eq "$(count_of $t)" "$N_LOAD"
     done
@@ -490,9 +511,9 @@ section_api_more() {
     CFG_DRV='actions = "newkeep:0@1600,save:0@1650"' leg a_ngused load-title "$WORK/a_s_ab/card1.mcr" "$LOAD_FRAMES" "$P" "$A" "$DRV"
     check "a_ngused A: OK at the load, ABSENT at the new playthrough" reads_eq a_ngused "$A" "OK ABSENT"
     check "a_ngused newest snapshot carries no B record (no carry under a fresh lineage)" \
-        bash -c "[ -z \"\$(python3 '$CARD_PY' modsave '$WORK/a_ngused/card1.mcr.modsave' | grep '^index 0 snap 0 ' | grep -o '$B:')\" ] && echo 'no B record'"
+        bash -c "[ -z \"\$(python3 '$CARD_PY' modsave '$WORK/a_ngused/card1.modsave' | grep '^index 0 snap 0 ' | grep -o '$B:')\" ] && echo 'no B record'"
     check "a_ngused new lineage at save 0" \
-        bash -c "python3 '$CARD_PY' modsave '$WORK/a_ngused/card1.mcr.modsave' | awk '/^index 0 snap 0/{a=\$8}/^index 0 snap 1/{b=\$8}END{if(a!=\"\"&&b!=\"\"&&a!=b){print a\" != \"b;exit 0}print a\" \"b;exit 1}'"
+        bash -c "python3 '$CARD_PY' modsave '$WORK/a_ngused/card1.modsave' | awk '/^index 0 snap 0/{a=\$8}/^index 0 snap 1/{b=\$8}END{if(a!=\"\"&&b!=\"\"&&a!=b){print a\" != \"b;exit 0}print a\" \"b;exit 1}'"
 
     say "New Game twice with no save: two ABSENTs"
     CFG_DRV='actions = "newgame:0@1600,newgame:0@1700"' leg a_ng2 load-title "$WORK/a_s_ab/card1.mcr" "$LOAD_FRAMES" "$P" "$A" "$DRV"
@@ -653,8 +674,8 @@ leg23() {
     local m
     for m in "$@"; do echo "$m" >> "$d/mods/enabled.txt"; done
     [ "$card" != "-" ] && cp "$card" "$d/card1.mcr"
-    local sc="${SIDECAR:-$card.modsave}"
-    [ "$card" != "-" ] && [ "$sc" != "-" ] && [ -f "$sc" ] && cp "$sc" "$d/card1.mcr.modsave"
+    local sc="${SIDECAR:-${card%.mcr}.modsave}"
+    [ "$card" != "-" ] && [ "$sc" != "-" ] && [ -f "$sc" ] && cp "$sc" "$d/card1.modsave"
     # MODSET=<tag> plants a card-level .modset beside the card.
     [ -n "${MODSET:-}" ] && printf '%s\n' "$MODSET" > "$d/card1.mcr.modset"
     local -a PG_CAPTURE_ENV=(OPENPETE_HANG_STALL_SECONDS=30)
@@ -715,7 +736,7 @@ section_s2() {
     check "s2c1 the key was cleared by New Game, not unknown" no_line s2c1 "written with the key unknown"
     check "s2c1 no outside edit" no_line s2c1 "outside the file-level entry"
     check "s2c2 both fixtures' records in the snapshot" \
-        bash -c "python3 '$CARD_PY' modsave '$WORK/s2c2/card1.mcr.modsave' | grep '^index 0 snap 0 ' | grep -q '$F:' && python3 '$CARD_PY' modsave '$WORK/s2c2/card1.mcr.modsave' | grep '^index 0 snap 0 ' | grep -q '$F2:' && echo 'both records'"
+        bash -c "python3 '$CARD_PY' modsave '$WORK/s2c2/card1.modsave' | grep '^index 0 snap 0 ' | grep -q '$F:' && python3 '$CARD_PY' modsave '$WORK/s2c2/card1.modsave' | grep '^index 0 snap 0 ' | grep -q '$F2:' && echo 'both records'"
 
     say "S2 title load of the autosaved card"
     leg23 s2l0 s2-load-save "$WORK/s2c0/card1.mcr" 3000
@@ -740,7 +761,7 @@ section_s2() {
     check "s2x1 the write covers record 1 alone" logged s2x1 "0x600 bytes at 0x800, 1 record covered"
     check "s2x1 the load read OK, the save nothing" reads_eq s2x1 "$F" "OK"
     check "s2x1 save 1's snapshot carries save 0's lineage" \
-        bash -c "a=\$(python3 '$CARD_PY' modsave '$WORK/s2x1/card1.mcr.modsave' | awk '\$2==0 && \$4==0 {print \$8}'); b=\$(python3 '$CARD_PY' modsave '$WORK/s2x1/card1.mcr.modsave' | awk '\$2==1 && \$4==0 {print \$8}'); [ -n \"\$a\" ] && [ \"\$a\" = \"\$b\" ] && echo \"lineage \$a\" || { echo \"lineages '\$a' '\$b'\"; exit 1; }"
+        bash -c "a=\$(python3 '$CARD_PY' modsave '$WORK/s2x1/card1.modsave' | awk '\$2==0 && \$4==0 {print \$8}'); b=\$(python3 '$CARD_PY' modsave '$WORK/s2x1/card1.modsave' | awk '\$2==1 && \$4==0 {print \$8}'); [ -n \"\$a\" ] && [ \"\$a\" = \"\$b\" ] && echo \"lineage \$a\" || { echo \"lineages '\$a' '\$b'\"; exit 1; }"
     check "s2x1 save 1 holds the fixture's write" eqnz "$(newest_rec s2x1 1 "$F" | cut -d: -f4)" "$(last_write s2x1 "$F")"
 
     say "S2 Horizontal changed in Options, then a pause save: the 0x80-byte header write covers no record"
@@ -776,7 +797,7 @@ section_s2() {
     # under runahead adoption it may differ, so the payloads are compared
     # with each run's own writes, the record hashes across runs.
     check "s2ra snapshots: the same record hashes as the --runahead 0 run" \
-        bash -c "diff <(python3 '$CARD_PY' modsave '$WORK/s2p1/card1.mcr.modsave' | awk '{print \$2, \$4, \$6}') <(python3 '$CARD_PY' modsave '$WORK/s2ra/card1.mcr.modsave' | awk '{print \$2, \$4, \$6}') && echo 'same record hashes'"
+        bash -c "diff <(python3 '$CARD_PY' modsave '$WORK/s2p1/card1.modsave' | awk '{print \$2, \$4, \$6}') <(python3 '$CARD_PY' modsave '$WORK/s2ra/card1.modsave' | awk '{print \$2, \$4, \$6}') && echo 'same record hashes'"
     check "s2ra newest record holds the committed write" eqnz "$(newest_rec s2ra 0 "$F" | cut -d: -f4)" "$(last_write s2ra "$F")"
     check "s2ra one lineage across the three saves" bash -c "set -- $(lineages s2ra 0); [ \$# = 3 ] && [ \"\$1\" = \"\$3\" ] && [ \"\$1\" = \"\$2\" ] && echo \"\$1 x3\""
 
@@ -814,7 +835,7 @@ section_s2() {
     # A state loads only while a port holds the image path it held: the
     # autosaved card is copied over s2tA's card path, which s2tB mounts.
     cp "$WORK/s2c0/card1.mcr" "$WORK/s2tA/card1.mcr"
-    rm -f "${WORK:?}/s2tA/card1.mcr.modsave"
+    rm -f "${WORK:?}/s2tA/card1.modsave"
     EXTRA_ARGS="--state-load-on-frame 200 --state-load-input $WORK/s2tear.state --card1 $WORK/s2tA/card1.mcr" \
         leg23 s2tB s2-pause-save "$WORK/s2c0/card1.mcr" $(( c1 + off + 300 )) "$F"
     check "s2tB state loaded" logged s2tB "savestate: loaded"
@@ -885,7 +906,7 @@ section_s3() {
     check "s3x1 card byte-identical to the no-mod run" card_same s3x0 s3x1
     check "s3x1 summary (no record) then record 2" eq "$(grep -c '0x80 bytes at 0x200, 0 records covered' "$WORK/s3x1/log.txt")/$(grep -c '0x900 bytes at 0x1480, 1 record covered' "$WORK/s3x1/log.txt")" 1/1
     check "s3x1 save 2's snapshot carries the lineage the load bound" \
-        bash -c "a=\$(grep -o 'load bound to card 0 save 0 of 1 candidate (hash [0-9a-f]*, lineage [0-9a-f]*' '$WORK/s3x1/log.txt' | awk '{print \$NF}'); b=\$(python3 '$CARD_PY' modsave '$WORK/s3x1/card1.mcr.modsave' | awk '\$2==2 && \$4==0 {print \$8}'); [ -n \"\$a\" ] && [ \"\$a\" = \"\$b\" ] && echo \"lineage \$a\" || { echo \"lineages '\$a' '\$b'\"; exit 1; }"
+        bash -c "a=\$(grep -o 'load bound to card 0 save 0 of 1 candidate (hash [0-9a-f]*, lineage [0-9a-f]*' '$WORK/s3x1/log.txt' | awk '{print \$NF}'); b=\$(python3 '$CARD_PY' modsave '$WORK/s3x1/card1.modsave' | awk '\$2==2 && \$4==0 {print \$8}'); [ -n \"\$a\" ] && [ \"\$a\" = \"\$b\" ] && echo \"lineage \$a\" || { echo \"lineages '\$a' '\$b'\"; exit 1; }"
     check "s3x1 save 2 holds the fixture's write" eqnz "$(newest_rec s3x1 2 "$F" | cut -d: -f4)" "$(last_write s3x1 "$F")"
 
     say "S3 load of the 117% card, game over, then the portal autosave"

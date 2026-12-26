@@ -21,7 +21,7 @@ extern "C" {
 typedef enum {
     BRM_TEXT = 0,  /* redacted by path token, user name and host name */
     BRM_STATE,     /* a state file: card path fields rewritten, guest sections scanned */
-    BRM_GUEST,     /* guest bytes (card image, `.modsave`): scanned, never rewritten */
+    BRM_GUEST,     /* guest bytes (card image, save records): scanned, never rewritten */
     BRM_BINARY,    /* host binary records holding no path field: scanned */
     BRM_MODULE,    /* a compiled module: shipped unredacted, scanned */
     BRM_BK2,       /* a bk2 zip: its text entries redacted, the archive rebuilt */

@@ -1206,7 +1206,7 @@ void openpete_mods_site_claim_guest(void);
  * the empty string is vanilla. Built on the first call and cached; the
  * first enable of a deferred-entry mod drops the cache, so the tag grows
  * with it and does not shrink on a disable. Memory cards and their
- * `.modsave` snapshots carry this form (core/host/memcard.c,
+ * save-record snapshots carry this form (core/host/memcard.c,
  * core/mods/mod_save.c) and warn on a mismatch; a savestate compares a
  * file written before the ordered form existed against it.
  * @return The tag, owned by the loader. */
