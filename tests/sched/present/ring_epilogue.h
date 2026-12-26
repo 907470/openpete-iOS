@@ -5,8 +5,9 @@
  * The stand-in reproduces the protocol content of render_frame_common call
  * for call under the same guards: s_last_frame_presented cleared; the
  * window-size check with its settle and discrete-resize branches, which
- * notify the RHI from the composing thread; the staged or swapchain begin
- * and the early return when it is refused; the scene retirement at the
+ * notify the RHI from the composing thread; the staged or swapchain begin,
+ * made only when the scene targets are drawable, and the early return when
+ * it is refused or not made; the scene retirement at the
  * begun serial; the overlay load pass; the blit to the swapchain when not
  * staged; the stage or swapchain end; s_last_frame_presented set. The
  * recording between those calls (and its locks) is not modelled. */
@@ -18,6 +19,9 @@ extern int pt_standin_size_read;
 
 /** Nonzero while the dev overlay draws over a post-processed composite (the load pass's guard). */
 int pt_standin_overlay_live;
+
+/** Nonzero while the device refuses the images every scene draw binds: a compose returns before it begins a frame. */
+int pt_standin_undrawable;
 
 /** @brief The compose stand-in: render_frame_common's protocol calls under its guards.
  * @param record_pts_us Unused (the capture ring is not modelled).
@@ -49,7 +53,12 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
             rhi_notify_resize(s_nr.dev);
         }
     }
-    int bf_ok = s_stage_target >= 0 ? rhi_begin_frame_staged(s_nr.dev) : rhi_begin_frame(s_nr.dev);
+    const bool drawable = !pt_standin_undrawable;
+    if (!drawable) pt_site_hit(PT_SITE_COMPOSE_SKIPPED);
+    int bf_ok = 0;
+    if (drawable) {
+        bf_ok = s_stage_target >= 0 ? rhi_begin_frame_staged(s_nr.dev) : rhi_begin_frame(s_nr.dev);
+    }
     if (!bf_ok) {
         return;
     }

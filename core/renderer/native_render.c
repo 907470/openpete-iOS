@@ -3623,10 +3623,10 @@ static void letterbox_append(double alpha, const char* leg) OP_REQUIRES(sim) {
 
 /** @brief Report whether OPENPETE_LOAD_CENSUS is set to a value other than one starting with `0`.
  *
- * Read once.
+ * Read once, by the sim thread or by the presenting one.
  * @return 1 when the load-window census is on, else 0. */
 static int load_census_on(void) {
-    static int on = -1;
+    static OP_ONCE_INT on = -1;
     if (on < 0) { const char* e = op_envrow_get("OPENPETE_LOAD_CENSUS"); on = (e && *e && *e != '0'); }
     return on;
 }
@@ -6760,6 +6760,7 @@ static struct {
     int           od_off;             /* OPENPETE_DEPTH_PREPASS=0 in force (depth_prepass_enabled) */
     unsigned      od_off_epoch;       /* registry env epoch od_off was read at */
     int           od_off_logged;      /* the off state has been logged since it began */
+    bool          od_refused;         /* the device refused opaque_depth; cleared by ss_rtt_release */
     /* The shadow decals' opaque depth while the pre-pass is off: the terrain
      * key image's owner view-Z as pre-pass-encoded depth, per scene target
      * (key_opaque_depth.frag). Made only while the pre-pass is off. */
@@ -6808,6 +6809,10 @@ static struct {
     rhi_pipeline *moby_rank_cutout_pipe; /* textured: alpha-aware cutout - rank
                                           * exists only on opaque texels */
     int           tk_w, tk_h;         /* current key-image allocations (shared dims) */
+    rhi_texture  *key_stand_in;       /* the one image in every key slot while the set is refused */
+    int           ss_ask[3];          /* the window or base and factor ss_rtt was last asked for at */
+    int           key_told_w, key_told_h; /* the last refused extent of the key set logged */
+    bool          key_told_drawn;     /* and whether the one image stood in for it */
     rhi_texture  *moby_shell_rt;      /* moby front-shell image (set 5 of the
                                        * ACTOR _shell twins): depth = the
                                        * nearest blended face of a front-shell
@@ -10474,21 +10479,94 @@ static rhi_texture *ensure_shot_rtt(int w, int h)
     return s_nr.shot_rtt;
 }
 
+static void key_images_release(void);
+static bool key_images_make(int w, int h);
+static bool key_shell_whole(void);
+static void key_target_extent(int *w, int *h);
+
+/** @brief Release ss_rtt and the key-contest images sized for it.
+ *
+ * ensure_terrain_key_targets, which follows in the same resource pass, makes
+ * the images again at the extent of the targets that stand, so they shrink
+ * with the factor. A depth pre-pass target refused while ss_rtt held its
+ * memory is asked for again (ensure_opaque_depth). */
+static void ss_rtt_release(void)
+{
+    if (!s_nr.ss_rtt) return;
+    rhi_wait_idle(s_nr.dev);
+    rhi_destroy_texture(s_nr.dev, s_nr.ss_rtt); s_nr.ss_rtt = NULL;
+    s_nr.ss_w = s_nr.ss_h = 0; s_nr.ss_factor = 1;
+    key_images_release();
+    s_nr.od_refused = false;
+}
+
+/** @brief Create ss_rtt at @p eff times the window together with the key-contest images its draws read.
+ *
+ * The images are as large as the target and several times its memory, so a
+ * device can hold the target and refuse them, and a scene pipeline must not
+ * draw without them (bind_scene_pipe). The target counts as made only with
+ * the images, the front shell's two included: a scene can draw without those,
+ * but wrongly for the run, where a lower factor costs edges alone.
+ * @param win_w Window or base width.
+ * @param win_h Window or base height.
+ * @param eff The factor.
+ * @param why Receives what the device refused, when it did.
+ * @return true when both exist; else neither. */
+static bool ss_rtt_make(int win_w, int win_h, int eff, const char **why)
+{
+    s_nr.ss_rtt = rhi_create_render_target(s_nr.dev, (uint32_t)(win_w * eff), (uint32_t)(win_h * eff));
+    if (!s_nr.ss_rtt) { *why = "the device refused the scene target"; return false; }
+    if (!openpete_native_key_resolve_on()) return true;
+    int w = 0, h = 0;
+    key_target_extent(&w, &h);
+    if (key_images_make(w, h) && key_shell_whole()) return true;
+    key_images_release();
+    rhi_destroy_texture(s_nr.dev, s_nr.ss_rtt); s_nr.ss_rtt = NULL;
+    *why = "the device refused the key-contest images";
+    return false;
+}
+
+/** @brief Replace ss_rtt by one at @p eff times the window, stepping the factor down until the device holds the target and its key-contest images.
+ *
+ * Logs the factor in use and, where it is not the one asked for, why: the
+ * line a player's report shows. An allocation that is granted can still be
+ * paged to the host by the driver or fail at a later submit; the renderer
+ * sees neither here, only the refusal.
+ * @param win_w Window or base width.
+ * @param win_h Window or base height.
+ * @param req The factor asked for.
+ * @param eff That factor within the GPU's largest image, above 1 or not.
+ * @param maxdim The GPU's largest image dimension. */
+static void ss_rtt_replace(int win_w, int win_h, int req, int eff, uint32_t maxdim)
+{
+    const char *why = "the GPU's largest image is smaller";
+    ss_rtt_release();
+    if (s_nr.tk_w > 0) { rhi_wait_idle(s_nr.dev); key_images_release(); }
+    while (eff > 1 && !ss_rtt_make(win_w, win_h, eff, &why)) eff--;
+    s_nr.ss_factor = eff;                                    /* 1: SSAA off */
+    if (s_nr.ss_rtt) {
+        rhi_texture_extent(s_nr.ss_rtt, &s_nr.ss_w, &s_nr.ss_h);
+        OPL_INFO_F("native", "SSAA %dx%s -> scene RT %dx%d (window %dx%d, GPU max dim %u)",
+                   req, (eff != req) ? " (capped)" : "", s_nr.ss_w, s_nr.ss_h, win_w, win_h, maxdim);
+    }
+    if (eff != req) OPL_WARN_F("native", "SSAA %dx asked, %dx in use: %s", req, eff, why);
+}
+
 /** @brief Create, resize or release ss_rtt, the SSAA scene target, at the effective factor times the window.
  *
  * The requested --ssaa factor is capped to OPENPETE_SSAA_MAX and to the
- * GPU's maximum 2D image dimension, then stepped down on each allocation
- * failure; at 1 SSAA is off and ss_factor is 1. With --ssaa 1 or an unknown
- * window size an existing target is released. No-op when the target already
- * matches. Creates GPU resources and waits idle, so it runs outside a frame.
+ * GPU's maximum 2D image dimension, then stepped down until the device holds
+ * the target and its key-contest images (ss_rtt_make); at 1 SSAA is off and
+ * ss_factor is 1. The factor reached stands until the factor asked for or the
+ * window changes. With --ssaa 1 or an unknown window size an existing target
+ * is released. No-op when the target already matches. Creates GPU resources and waits idle, so it runs outside a frame.
  *
  * Under an active --resolution base the target is the base times the
  * plan's factor (already bounded by the plan), and the factor the
  * allocation reached is written back to the plan.
  *
- * The scene target is one fifth of what the factor costs: the four
- * key-contest targets are allocated at this same extent
- * (ensure_terrain_key_targets). */
+ * The scene target is a small part of what the factor costs: every
+ * key-contest image is allocated at this same extent. */
 static void ensure_ss_rtt(void)
 {
     int req = (s_nr.ssaa > 1) ? s_nr.ssaa : 1;
@@ -10498,33 +10576,19 @@ static void ensure_ss_rtt(void)
     openpete_render_res_plan_t *rp = (!s_nr.headless && s_rr.plan.active) ? &s_rr.plan : NULL;
     if (rp) { req = rp->s; win_w = rp->bw; win_h = rp->bh; }
     if (req <= 1 || win_w <= 0 || win_h <= 0) {              /* SSAA off -> drop any RT */
-        if (s_nr.ss_rtt) {
-            rhi_wait_idle(s_nr.dev);
-            rhi_destroy_texture(s_nr.dev, s_nr.ss_rtt); s_nr.ss_rtt = NULL;
-            s_nr.ss_w = s_nr.ss_h = 0; s_nr.ss_factor = 1;
-        }
+        ss_rtt_release();
+        memset(s_nr.ss_ask, 0, sizeof s_nr.ss_ask);
         return;
     }
     uint32_t maxdim = rhi_max_image_dimension(s_nr.dev);
     int eff = req;
     while (eff > 1 && ((uint32_t)(win_w * eff) > maxdim || (uint32_t)(win_h * eff) > maxdim)) eff--;
     int want_w = win_w * eff, want_h = win_h * eff;
+    const int ask[3] = { win_w, win_h, eff };
+    const bool asked = memcmp(s_nr.ss_ask, ask, sizeof ask) == 0;
+    memcpy(s_nr.ss_ask, ask, sizeof ask);
     if (s_nr.ss_rtt && s_nr.ss_w == want_w && s_nr.ss_h == want_h) return;  /* unchanged */
-    rhi_wait_idle(s_nr.dev);
-    if (s_nr.ss_rtt) { rhi_destroy_texture(s_nr.dev, s_nr.ss_rtt); s_nr.ss_rtt = NULL; }
-    while (eff > 1) {  /* allocation fallback: step down until it fits VRAM */
-        s_nr.ss_rtt = rhi_create_render_target(s_nr.dev, (uint32_t)(win_w * eff), (uint32_t)(win_h * eff));
-        if (s_nr.ss_rtt) break;
-        eff--;
-    }
-    if (s_nr.ss_rtt) {
-        rhi_texture_extent(s_nr.ss_rtt, &s_nr.ss_w, &s_nr.ss_h);
-        s_nr.ss_factor = eff;
-        OPL_INFO_F("native", "SSAA %dx%s -> scene RT %dx%d (window %dx%d, GPU max dim %u)",
-                   req, (eff != req) ? " (capped)" : "", s_nr.ss_w, s_nr.ss_h, win_w, win_h, maxdim);
-    } else {
-        s_nr.ss_w = s_nr.ss_h = 0; s_nr.ss_factor = 1;   /* couldn't allocate -> SSAA off */
-    }
+    if (!asked) ss_rtt_replace(win_w, win_h, req, eff, maxdim);   /* else a smaller factor stands for this one */
     if (rp) { rp->s = s_nr.ss_factor; rp->tw = rp->bw * rp->s; rp->th = rp->bh * rp->s; }
 }
 
@@ -11111,9 +11175,9 @@ static int od_needs_alloc(const od_serve_t *s)
  * extent (od_needs_alloc).
  * No-op until the present scene carries a Spyro shadow
  * or moby occlusion culling is active, the two consumers of the pre-pass.
- * A device without a sampled depth target logs once and the function stays
- * a no-op for the run, leaving the Spyro shadow on the depth-tested
- * fallback. While depth_prepass_enabled is off, an existing target and its
+ * A target the device refuses is logged and not asked for again until the
+ * supersampled scene target gives memory back (ss_rtt_release); the Spyro
+ * shadow uses the depth-tested fallback meanwhile. While depth_prepass_enabled is off, an existing target and its
  * occlusion row target are released and none is made; the shadow decals
  * then sample kod (ensure_key_opaque_depth). A
  * (re)allocation recreates the occlusion row target at the new
@@ -11122,8 +11186,7 @@ static int od_needs_alloc(const od_serve_t *s)
  * @param sv The extent the next compose's pre-pass serves. */
 static void ensure_opaque_depth(od_serve_t sv)
 {
-    static int s_failed = 0;
-    if (s_failed) return;               /* device can't sample depth - fallback pipe */
+    if (s_nr.od_refused) return;        /* refused by the device - fallback pipe */
     if (!depth_prepass_enabled()) {
         if (!s_nr.od_off_logged) {
             s_nr.od_off_logged = 1;
@@ -11158,7 +11221,7 @@ static void ensure_opaque_depth(od_serve_t sv)
                    s_nr.od_w, s_nr.od_h);
     } else {
         s_nr.od_w = s_nr.od_h = 0;
-        s_failed = 1;
+        s_nr.od_refused = true;
         OPL_WARN_F("native", "depth-sampled RT unavailable; Spyro shadow uses the depth-tested fallback");
     }
     occl_rows_realloc();
@@ -11459,11 +11522,14 @@ static void key_images_release(void)
                               &s_nr.actor_key_depth, &s_nr.actor_pkey_depth, &s_nr.moby_rank_rt,
                               &s_nr.moby_shell_rt, &s_nr.moby_shell_intr_rt };
     for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++) {
-        rhi_destroy_texture(s_nr.dev, *slots[i]);
+        if (*slots[i] != s_nr.key_stand_in) rhi_destroy_texture(s_nr.dev, *slots[i]);
         *slots[i] = NULL;
     }
+    rhi_destroy_texture(s_nr.dev, s_nr.key_stand_in);
+    s_nr.key_stand_in = NULL;
     memset(s_nr.key_clean, 0, sizeof s_nr.key_clean);
     s_nr.key_order_packed = 1;
+    s_nr.tk_w = s_nr.tk_h = 0;
 }
 
 /** @brief Return whether every key-contest image exists. */
@@ -11473,45 +11539,24 @@ static int key_images_complete(void)
            s_nr.actor_pkey_depth && s_nr.moby_rank_rt;
 }
 
-/** @brief Grow the four key-contest images to at least w by h.
- *
- * The terrain, prop and actor key depth images and the rank target are
- * recreated together at the larger of the request and the current extent;
- * an existing set that already covers the request is kept, and the terrain
- * image is created readable under OPENPETE_TERRAIN_KEY_READBACK. Recording
- * frames may reference the current images, so a call during a frame only
- * warns once and defers to the per-present resource pass. The allocation is
- * all-or-nothing: on a partial failure every image is released, tk_w and
- * tk_h are zeroed and the failure is logged. Waits for the device to idle
- * before destroying. Non-positive extents are ignored.
- * @param w Requested width in pixels; the extent never shrinks below the
- *        current one.
- * @param h Requested height in pixels; the extent never shrinks below the
- *        current one. */
-static void ensure_terrain_key_depth(int w, int h)
+/** @brief Return whether the front shell's two images exist, or no pipeline draws a shell. */
+static bool key_shell_whole(void)
 {
-    if (w <= 0 || h <= 0) return;
-    if (key_images_complete() && s_nr.tk_w >= w && s_nr.tk_h >= h) return;
-    /* Never while a frame is recording. The scene pipelines' layouts declare
-     * these four images as descriptor sets 1-4 and their shaders read them
-     * unconditionally, so the recording command buffer may already reference
-     * the current sets; destroying them here invalidates it (a driver fault
-     * at submit, or at the next draw), and a set created here is bound to
-     * nothing the frame has drawn so far. ensure_terrain_key_targets sizes
-     * them in the per-present resource pass instead. */
-    if (rhi_frame_active(s_nr.dev)) {
-        static int warned = 0;
-        if (!warned) {
-            warned = 1;
-            OPL_WARN_F("native", "key-contest targets %dx%d requested mid-frame (have %dx%d); "
-                       "allocation deferred to the next resource pass", w, h, s_nr.tk_w, s_nr.tk_h);
-        }
-        return;
-    }
-    if (w < s_nr.tk_w) w = s_nr.tk_w;
-    if (h < s_nr.tk_h) h = s_nr.tk_h;
-    rhi_wait_idle(s_nr.dev);
-    key_images_release();
+    return !s_nr.moby_shell_pipe || (s_nr.moby_shell_rt && s_nr.moby_shell_intr_rt);
+}
+
+/** @brief Return whether a scene pipeline may draw: every image it binds exists, or it binds none. */
+static bool key_images_ready(void) { return !openpete_native_key_resolve_on() || key_images_complete(); }
+
+/** @brief Create the key-contest images at an extent: the five the scene pipelines bind, all or none, and the front shell's two where the device gives them.
+ *
+ * Called with none held. The terrain image is created readable under
+ * OPENPETE_TERRAIN_KEY_READBACK.
+ * @param w Width in pixels.
+ * @param h Height in pixels.
+ * @return true when the set exists. */
+static bool key_images_make(int w, int h)
+{
     s_nr.terrain_key_depth = terrain_key_readback_on()
         ? rhi_create_render_target_depth_readable(s_nr.dev, (uint32_t)w, (uint32_t)h)
         : rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h);
@@ -11531,21 +11576,77 @@ static void ensure_terrain_key_depth(int w, int h)
     rhi_set_render_target_depth_class(s_nr.actor_key_depth, RHI_DEPTH_FORWARD);
     rhi_set_render_target_depth_class(s_nr.actor_pkey_depth, RHI_DEPTH_FORWARD);
     rhi_set_render_target_depth_class(s_nr.moby_rank_rt, RHI_DEPTH_FORWARD);
-    if (key_images_complete())
-        rhi_texture_extent(s_nr.terrain_key_depth, &s_nr.tk_w, &s_nr.tk_h);
-    else {
-        /* All-or-nothing: the scene pipes' layouts sample sets 1/2/3/4 as one
-         * contract, so a partial allocation is released rather than half
-         * bound. This only turns the KEY PASS off (native_terrain_key_pass
-         * checks for the images); the scene pipelines still read the four
-         * sets unconditionally, so a scene drawn after an allocation failure
-         * here is undefined behaviour on every driver. It is an out-of-memory
-         * condition on a device that has just allocated the scene targets
-         * themselves, and it is logged as such. */
-        key_images_release();
-        s_nr.tk_w = s_nr.tk_h = 0;
-        OPL_WARN_F("native", "key-contest targets %dx%d could not be allocated; scene draws are undefined", w, h);
+    if (!key_images_complete()) { key_images_release(); return false; }
+    rhi_texture_extent(s_nr.terrain_key_depth, &s_nr.tk_w, &s_nr.tk_h);
+    return true;
+}
+
+/** @brief Let one image of the full extent stand in for a refused set of key-contest images.
+ *
+ * The scene pipelines bind the images and fetch them at every fragment's own
+ * pixel, so a draw without them, or with smaller ones, is undefined. The one
+ * image takes the place of all and stays cleared to "no cover"
+ * (native_terrain_key_pass): keyed faces then resolve at their true depth.
+ * Called with none held. When the device refuses this image as well, none
+ * exists and nothing is drawn (ensure_terrain_key_targets).
+ * @param w Width in pixels.
+ * @param h Height in pixels. */
+static void key_images_stand_in(int w, int h)
+{
+    rhi_texture *const t = rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h);
+    if (w != s_nr.key_told_w || h != s_nr.key_told_h || (t != NULL) != s_nr.key_told_drawn)
+        OPL_WARN_F("native", "key-contest images %dx%d refused by the device: %s", w, h,
+                   t ? "one cleared image stands in, overlaps follow true depth alone" : "nothing can be drawn");
+    s_nr.key_told_w = w; s_nr.key_told_h = h; s_nr.key_told_drawn = t != NULL;
+    if (!t) return;
+    rhi_set_render_target_depth_class(t, RHI_DEPTH_FORWARD);
+    s_nr.key_stand_in = s_nr.terrain_key_depth = s_nr.moby_key_depth = s_nr.actor_key_depth =
+        s_nr.actor_pkey_depth = s_nr.moby_rank_rt = t;
+    s_nr.tk_w = w; s_nr.tk_h = h;
+}
+
+/** @brief Grow the four key-contest images to at least w by h.
+ *
+ * The terrain, prop and actor key depth images and the rank target are
+ * recreated together at the larger of the request and the current extent;
+ * an existing set that already covers the request is kept. Recording
+ * frames may reference the current images, so a call during a frame only
+ * warns once and defers to the per-present resource pass. A refused set is
+ * stood in for by one image of the same extent (key_images_stand_in), kept
+ * while the same extent is asked for. Waits for the device to idle before
+ * destroying. Non-positive extents are ignored.
+ * @param w Requested width in pixels; the extent never shrinks below the
+ *        current one.
+ * @param h Requested height in pixels; the extent never shrinks below the
+ *        current one. */
+static void ensure_terrain_key_depth(int w, int h)
+{
+    if (w <= 0 || h <= 0) return;
+    if (key_images_complete() && s_nr.tk_w >= w && s_nr.tk_h >= h &&
+        (!s_nr.key_stand_in || (s_nr.tk_w == w && s_nr.tk_h == h))) return;
+    /* Never while a frame is recording. The scene pipelines' layouts declare
+     * these four images as descriptor sets 1-4 and their shaders read them
+     * unconditionally, so the recording command buffer may already reference
+     * the current sets; destroying them here invalidates it (a driver fault
+     * at submit, or at the next draw), and a set created here is bound to
+     * nothing the frame has drawn so far. ensure_terrain_key_targets sizes
+     * them in the per-present resource pass instead. */
+    if (rhi_frame_active(s_nr.dev)) {
+        static int warned = 0;
+        if (!warned) {
+            warned = 1;
+            OPL_WARN_F("native", "key-contest targets %dx%d requested mid-frame (have %dx%d); "
+                       "allocation deferred to the next resource pass", w, h, s_nr.tk_w, s_nr.tk_h);
+        }
+        return;
     }
+    if (w < s_nr.tk_w && !s_nr.key_stand_in) w = s_nr.tk_w;
+    if (h < s_nr.tk_h && !s_nr.key_stand_in) h = s_nr.tk_h;
+    if (s_nr.tk_w > 0) rhi_wait_idle(s_nr.dev);
+    key_images_release();
+    if (!key_images_make(w, h)) key_images_stand_in(w, h);
+    else if (!key_shell_whole())
+        OPL_WARN_F("native", "front-shell images %dx%d refused by the device: blended moby faces draw stock", w, h);
 }
 
 /** @brief Release kod, the shadow decals' key-image depth target.
@@ -11709,6 +11810,21 @@ static int key_opaque_depth_pass(const scene_tri_t* scene, int scene_n, int full
     return n;
 }
 
+/** @brief Give the union of the extents the key pass is called with: the window, native_rtt and the SSAA target.
+ * @param w Receives the width.
+ * @param h Receives the height. */
+static void key_target_extent(int *w, int *h)
+{
+    *w = s_nr.win_w; *h = s_nr.win_h;
+    rhi_texture *const rt[2] = { s_nr.native_rtt, s_nr.ss_rtt };
+    for (int i = 0; i < 2; i++) {
+        if (!rt[i]) continue;
+        int kw, kh; rhi_texture_extent(rt[i], &kw, &kh);
+        if (kw > *w) *w = kw;
+        if (kh > *h) *h = kh;
+    }
+}
+
 /** @brief Size the key-contest images for every scene target this present can draw into, before the frame begins.
  *
  * The scene pipelines (gouraud, textured, cutout and their blend variants)
@@ -11721,23 +11837,16 @@ static int key_opaque_depth_pass(const scene_tri_t* scene, int scene_n, int full
  * SSAA target, the window), so the key pass never allocates mid-frame.
  * The shadow decals' key-image depth follows the key images
  * (ensure_key_opaque_depth).
- * No-op when openpete_native_key_resolve_on is off. */
-static void ensure_terrain_key_targets(void)
+ * No-op when openpete_native_key_resolve_on is off.
+ * @return key_images_ready: when false, the caller draws no scene and no chrome. */
+static bool ensure_terrain_key_targets(void)
 {
-    if (!openpete_native_key_resolve_on()) return;
-    int w = s_nr.win_w, h = s_nr.win_h;
-    if (s_nr.native_rtt) {
-        int kw, kh; rhi_texture_extent(s_nr.native_rtt, &kw, &kh);
-        if (kw > w) w = kw;
-        if (kh > h) h = kh;
-    }
-    if (s_nr.ss_rtt) {
-        int kw, kh; rhi_texture_extent(s_nr.ss_rtt, &kw, &kh);
-        if (kw > w) w = kw;
-        if (kh > h) h = kh;
-    }
+    if (!openpete_native_key_resolve_on()) return true;
+    int w, h;
+    key_target_extent(&w, &h);
     ensure_terrain_key_depth(w, h);
     ensure_key_opaque_depth();
+    return key_images_ready();
 }
 
 /* Pack one scene target's key batch from `scene` under the `full_extent`
@@ -13406,6 +13515,22 @@ static void native_moby_shell_pass(const scene_tri_t* scene, int scene_n, int fu
         moby_shell_census(scene, scene_n, full_extent, vw, vh, fronts);
 }
 
+/** @brief Return whether the key pass draws into the key-contest images; clear the one that stands in for a refused set.
+ *
+ * The stand-in holds "no cover" for every target, so it is cleared once and
+ * takes no keys.
+ * @return false without images and with the stand-in. */
+static bool key_images_take_keys(void)
+{
+    if (!key_images_complete()) return false;
+    if (!s_nr.key_stand_in) return true;
+    if (s_nr.key_clean[NR_KI_MOBY]) return false;
+    rhi_begin_render_target(s_nr.dev, s_nr.key_stand_in, 0.0f, 0.0f, 0.0f, 1.0f);
+    rhi_end_render_target(s_nr.dev, s_nr.key_stand_in);
+    memset(s_nr.key_clean, 1, sizeof s_nr.key_clean);
+    return false;
+}
+
 /** @brief Pack and render the key images for the present's scene.
  *
  * Returns when the key pass is unavailable or the images do not exist; the
@@ -13436,8 +13561,7 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
     /* The images were sized by ensure_terrain_key_targets before the frame
      * began; a request larger than that clamps to what exists rather than
      * reallocating inside the recording frame. */
-    if (!s_nr.terrain_key_depth || !s_nr.moby_key_depth || !s_nr.actor_key_depth ||
-        !s_nr.actor_pkey_depth) return;
+    if (!key_images_take_keys()) return;
     if (vw > s_nr.tk_w) vw = s_nr.tk_w;
     if (vh > s_nr.tk_h) vh = s_nr.tk_h;
     int scene_n; uint32_t bg_, fade_, freeze_; int hud_;
@@ -26933,7 +27057,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     ensure_osd_ss();           /* OSD toast slot grid (lazy, once a toast exists) */
     ensure_version_ss();       /* version-line buffers + SS target (lazy, once it is up) */
     ensure_opaque_depth(od_serve(rr_live_base())); /* WORLD-opaque depth pre-pass target, at the base under --resolution */
-    ensure_terrain_key_targets(); /* key-contest images: bound by every scene-pipe draw, chrome first */
+    const bool drawable = ensure_terrain_key_targets(); /* key-contest images: bound by every scene-pipe draw, chrome first */
     NR_PROF_END();   /* render.setup */
 
     /* Present-path step trace (OPENPETE_LOAD_CENSUS=1): bisects a present that
@@ -26941,18 +27065,19 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
      * per step, flushed: B=begin_frame done, C=compose done, S=swapchain blit
      * done, E=end_frame done. The last letter printed for a present names
      * the step after which it hung. */
-    static int s_ptrace = -1;
-    if (s_ptrace < 0) { const char* e = op_envrow_get("OPENPETE_LOAD_CENSUS"); s_ptrace = (e && *e && *e != '0'); }
+    const int ptrace = load_census_on();
     unsigned pt_f = 0;   /* the present's scene frame, read at step B */
 
     const int pt_on = openpete_phase_timers_on();
     uint64_t pt_t0 = pt_on ? openpete_phase_now_us() : 0, pt_t1;
-    int bf_ok;
-    { OP_PROF_ACCUM_SCOPE("gpu.beginframe");   /* fence wait + swapchain acquire */
-      bf_ok = s_stage_target >= 0 ? rhi_begin_frame_staged(s_nr.dev) : rhi_begin_frame(s_nr.dev); }
+    int bf_ok = 0;
+    if (drawable) {
+        OP_PROF_ACCUM_SCOPE("gpu.beginframe");   /* fence wait + swapchain acquire */
+        bf_ok = s_stage_target >= 0 ? rhi_begin_frame_staged(s_nr.dev) : rhi_begin_frame(s_nr.dev);
+    }
     if (!bf_ok) {
         s_pc.begin_refused++;
-        return; /* swapchain recreating or window minimized - skip this present */
+        return; /* swapchain recreating, window minimized or not drawable: the window keeps its picture, the next present asks again */
     }
     openpete_native_scene_retire(rhi_frame_serial(s_nr.dev));
     /* The mod registry is read for the rest of the frame's recording. Taken
@@ -26986,7 +27111,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     { OP_PROF_ACCUM_SCOPE("upl.hdfold");   openpete_native_hdfold_flush(); }
     rhi_gpu_zone_end(s_nr.dev);
     if (pt_on) { pt_t1 = openpete_phase_now_us(); openpete_phase_add(OPPT_GPU_SYNC, pt_t1 - pt_t0); pt_t0 = pt_t1; }
-    if (s_ptrace) { pt_f = scene_frame_pub(); fprintf(stderr, "[ptrace f=%u] B\n", pt_f); fflush(stderr); }
+    if (ptrace) { pt_f = scene_frame_pub(); fprintf(stderr, "[ptrace f=%u] B\n", pt_f); fflush(stderr); }
     /* Shared WORLD-opaque depth pre-pass (its own render pass) - must record
      * before every consumer pass; one raster serves rtt/SSAA/offscreen alike. */
     NR_PROF_BEGIN("render.prepass");
@@ -27050,7 +27175,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     }
     if (pt_on) { pt_t1 = openpete_phase_now_us(); openpete_phase_add(OPPT_COMPOSE, pt_t1 - pt_t0); pt_t0 = pt_t1;
                  openpete_phase_set_count(OPPC_TRIS, ps_ntri()); }
-    if (s_ptrace) { fprintf(stderr, "[ptrace f=%u] C\n", pt_f); fflush(stderr); }
+    if (ptrace) { fprintf(stderr, "[ptrace f=%u] C\n", pt_f); fflush(stderr); }
 
     NR_PROF_BEGIN("render.tail");   /* blit, recording, thumbnails */
     if (s_stage_target < 0) {
@@ -27058,7 +27183,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
         rhi_blit_to_swapchain(s_nr.dev);
         rhi_gpu_zone_end(s_nr.dev);
     }
-    if (s_ptrace) { fprintf(stderr, "[ptrace f=%u] S\n", pt_f); fflush(stderr); }
+    if (ptrace) { fprintf(stderr, "[ptrace f=%u] S\n", pt_f); fflush(stderr); }
 
     /* --record: capture the on-screen native frame via the async ring (no-op
      * unless recording is active). MUST run before end_frame, while this frame
@@ -27091,7 +27216,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     if (pt_on) { pt_t1 = openpete_phase_now_us(); openpete_phase_add(OPPT_GPU_SYNC, pt_t1 - pt_t0);
                  openpete_phase_set_count(OPPC_DRAWS, (int)rhi_draw_calls(s_nr.dev));
                  phase_present_done(); }
-    if (s_ptrace) { fprintf(stderr, "[ptrace f=%u] E\n", pt_f); fflush(stderr); }
+    if (ptrace) { fprintf(stderr, "[ptrace f=%u] E\n", pt_f); fflush(stderr); }
 
     /* Marker for the rendering thread: under eager production it never closes a
      * present, so this is where its accumulator buckets become one span per
@@ -27456,8 +27581,9 @@ static int freeze_target_fit(freeze_target_t *t, float cap_wf, int w, int h)
  * thread's tick boundaries: taken after the frame opened, which is where a
  * render waits for the device, and released before its submit. The lock does
  * not nest, so no caller holds it. Once rendered the record is valid and
- * holds the widen. A frame the device refuses leaves the record invalid: the
- * image it held is another scene's.
+ * holds the widen. A frame the device refuses, or a scene that is not
+ * drawable (key_images_ready), leaves the record invalid: the image it held
+ * is another scene's.
  * @param t The target record.
  * @param wf The widen, at least 1; under @p base its render widen is used.
  * @param base The base the target holds, or NULL.
@@ -27467,7 +27593,7 @@ static int freeze_target_fit(freeze_target_t *t, float cap_wf, int w, int h)
  *        it armed one.
  * @param vram When not NULL, the VRAM the scene was drawn against, sampled
  *        in place of the device VRAM for this render (vram_kept_begin).
- * @return 1 when the scene was rendered, 0 when the target has no texture or the device refused the frame. */
+ * @return 1 when the scene was rendered, 0 when the target has no texture, the scene is not drawable or the device refused the frame. */
 static int freeze_render_at(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
                              int sync, int *nearcut, const uint16_t *vram)
 {
@@ -27478,12 +27604,13 @@ static int freeze_render_at(freeze_target_t *t, float wf, const openpete_render_
     if (sync) sync_vram_texture();
     ensure_native_rtt(true);
     ensure_opaque_depth(od_serve(base));
-    ensure_terrain_key_targets();
+    (void)ensure_terrain_key_targets();
     /* The key pass below draws at the target's extent, which may exceed the
      * window's (a live backdrop at the reference width times the widen):
      * images smaller than it clamp the pass and leave the terrain draw
      * reading keys of another view past the clamp. */
     if (openpete_native_key_resolve_on()) ensure_terrain_key_depth(t->w, t->h);
+    if (!key_images_ready()) { t->valid = false; return 0; }
     uint32_t bg = ps_drawenv_clear() ? ps_drawenv_clear() : sbg;
     const float br  = (float)((bg >>  0) & 0xFF) / 255.0f;
     const float bgc = (float)((bg >>  8) & 0xFF) / 255.0f;
@@ -29625,7 +29752,7 @@ static int native_shot_base(const char *base, float cap_wf, bool with_ref,
     ensure_native_rtt(true);
     p = s_rr.dplan;   /* an allocation step in ensure_native_rtt lands here */
     ensure_opaque_depth(od_serve(&p));
-    ensure_terrain_key_targets();
+    if (!ensure_terrain_key_targets()) return 1;
     rhi_texture *rt = ensure_shot_rtt(p.dst[2], p.dst[3]);
     if (!rt || !s_nr.native_rtt || s_nr.rtt_w != p.bw || s_nr.rtt_h != p.bh || !rr_pipe_ready()) return 1;
     shot_chrome_setup(p.dst[2], p.dst[3]);
@@ -29710,7 +29837,7 @@ static unsigned char *rr_ab_leg(int bits, int ssaa, const char *base, const char
     ensure_native_rtt(true);
     ensure_ss_rtt();
     ensure_opaque_depth(od_serve(rr_live_base()));
-    ensure_terrain_key_targets();
+    if (!ensure_terrain_key_targets()) return NULL;
     if (!rhi_begin_frame(s_nr.dev)) return NULL;
     upload_synced_textures();
     hd_flush_pending();
@@ -29797,7 +29924,7 @@ static void rr_ab_capture(const char *base)
     s_rr.plan_req = req;
     ensure_native_rtt(true);
     ensure_ss_rtt();
-    ensure_terrain_key_targets();
+    (void)ensure_terrain_key_targets();
     const long aa = rr_ab_diff(ia, aw, ah, ia2, a2w, a2h);
     const long ab = rr_ab_diff(ia, aw, ah, ib, bw, bh);
     if (aa != 0)
@@ -29878,7 +30005,7 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
      * a base capture then sizes it once (native_shot_base), and a windowed
      * recompose rasterizes inside the live base allocation. */
     ensure_opaque_depth(od_serve(rr_held_plan()));
-    ensure_terrain_key_targets();
+    const bool drawable = ensure_terrain_key_targets();
     /* The reference readback only fills in for an EMPTY native scene below;
      * without one (pure vk with PsyCross in null-GPU library mode - no FBO
      * exists at all) the dump writes the native scene as composed. ref_w/ref_h
@@ -29886,7 +30013,7 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
      * is no reference (see the !have_ref branch in
      * openpete_native_render_frame). */
     bool with_ref = have_ref && s_nr.readback != NULL;
-    if (!s_nr.native_rtt || s_nr.ref_w <= 0 || s_nr.ref_h <= 0)
+    if (!drawable || !s_nr.native_rtt || s_nr.ref_w <= 0 || s_nr.ref_h <= 0)
         return 1;
 
     /* Live -vk written and no reference -> nothing further to build; the
@@ -30246,13 +30373,7 @@ void openpete_native_render_shutdown(void)
     rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_depth_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_tex_pipe);
-    rhi_destroy_texture(s_nr.dev, s_nr.terrain_key_depth);
-    rhi_destroy_texture(s_nr.dev, s_nr.moby_key_depth);
-    rhi_destroy_texture(s_nr.dev, s_nr.actor_key_depth);
-    rhi_destroy_texture(s_nr.dev, s_nr.actor_pkey_depth);
-    rhi_destroy_texture(s_nr.dev, s_nr.moby_rank_rt);
-    rhi_destroy_texture(s_nr.dev, s_nr.moby_shell_rt);
-    rhi_destroy_texture(s_nr.dev, s_nr.moby_shell_intr_rt);
+    key_images_release();
     rhi_destroy_buffer(s_nr.dev, s_nr.terrain_key_vb);
     rhi_destroy_pipeline(s_nr.dev, s_nr.terrain_key_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_nr.terrain_key_tex_pipe);

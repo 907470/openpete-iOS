@@ -82,7 +82,8 @@ device call, at each present, at each drain's return or at quiescence.
 | `stop_waiting` | stop while the present thread waits on a flip or sleeps |
 | `device_loss` | device loss offered at every modelled call |
 | `acquire_first` | acquire-first order after a refused present, across a borrow |
-| `random_clients` | (soak only) 48 client actions drawn by uniform choices: publish with strictly increasing targets, sleep, borrow with inline present, disengage and engage, flush, resize, minimise |
+| `undrawable` | the device refuses the images every scene draw binds, so a compose returns before it begins a frame: before the first present, with a scene staged, across a borrow with an inline present and across a drain; they come back each time |
+| `random_clients` | (soak only) 48 client actions drawn by uniform choices: publish with strictly increasing targets, sleep, borrow with inline present, disengage and engage, flush, resize, minimise, refuse or restore the scene targets |
 
 Each scenario runs in both present-timing configurations (`OPENPETE_PRESENT_TIMING`
 0, the shipped default, and 1). Every scenario has a virtual-time horizon.

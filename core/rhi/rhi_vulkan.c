@@ -274,8 +274,10 @@ static void rhi_signal_device_lost(const char *where) {
 
 /* Resource census, printed every RHI_CENSUS_PERIOD begun frames while
  * OPENPETE_RHI_CENSUS is set: live sampled textures with their device and
- * host staging bytes, vkQueueWaitIdle calls, and pipeline compiles with
- * their wall time. The pipeline counters are atomic: a compile job counts
+ * host staging bytes, vkQueueWaitIdle calls, pipeline compiles with their
+ * wall time, live render targets with their device bytes, the render targets
+ * asked for and refused, rhi_wait_idle calls, and the longest time between
+ * two begun frames since the line before. The pipeline counters are atomic: a compile job counts
  * its create on any thread. The rest are touched only by the display
  * owner. */
 #define RHI_CENSUS_PERIOD 60
@@ -289,7 +291,16 @@ static struct {
     _Atomic uint64_t pipe_ns;        /* wall time inside them */
     uint64_t frames;         /* frames begun */
     uint64_t idles_mark;     /* queue_idles at the previous report */
-} s_census = { .on = -1 };
+    int64_t  rt_live;        /* render targets not yet destroyed */
+    int64_t  rt_dev_bytes;   /* their colour and depth memory */
+    uint64_t rt_asked;       /* render target creations */
+    uint64_t rt_refused;     /* creations that returned NULL */
+    uint64_t device_idles;   /* rhi_wait_idle calls */
+    uint64_t begun_ns;       /* when the last frame was begun */
+    uint64_t gap_ns;         /* longest time between two begun frames since the previous report */
+    int64_t  rt_limit;       /* fault_target_due: bytes the targets may hold, 0 no limit, -1 until the env is read */
+    uint64_t rt_limit_until; /* refused creations the limit lasts, 0 for the run */
+} s_census = { .on = -1, .rt_limit = -1 };
 
 /** @brief Return whether the resource census is on.
  *
@@ -309,16 +320,24 @@ static int census_on(void)
 static void census_frame(void)
 {
     s_census.frames++;
+    const uint64_t now = SDL_GetTicksNS(); /* clock-guard: wall: census */
+    if (s_census.begun_ns && now - s_census.begun_ns > s_census.gap_ns) s_census.gap_ns = now - s_census.begun_ns;
+    s_census.begun_ns = now;
     if (!census_on() || s_census.frames % RHI_CENSUS_PERIOD) return;
     RHI_LOG("census: frames=%llu tex=%lld dev=%.1fMiB host=%.1fMiB "
-            "queue_idle=%llu (+%llu) pipe_builds=%llu pipe_ms=%.1f\n",
+            "queue_idle=%llu (+%llu) pipe_builds=%llu pipe_ms=%.1f "
+            "rt=%lld rt_dev=%.1fMiB rt_asked=%llu rt_refused=%llu device_idle=%llu gap_max=%.1fms\n",
             (unsigned long long)s_census.frames, (long long)s_census.tex_live,
             (double)s_census.tex_dev_bytes / 1048576.0,
             (double)s_census.tex_host_bytes / 1048576.0,
             (unsigned long long)s_census.queue_idles,
             (unsigned long long)(s_census.queue_idles - s_census.idles_mark),
             (unsigned long long)atomic_load(&s_census.pipe_builds),
-            (double)atomic_load(&s_census.pipe_ns) / 1e6);
+            (double)atomic_load(&s_census.pipe_ns) / 1e6,
+            (long long)s_census.rt_live, (double)s_census.rt_dev_bytes / 1048576.0,
+            (unsigned long long)s_census.rt_asked, (unsigned long long)s_census.rt_refused,
+            (unsigned long long)s_census.device_idles, (double)s_census.gap_ns / 1e6);
+    s_census.gap_ns = 0;
     s_census.idles_mark = s_census.queue_idles;
 }
 
@@ -371,6 +390,33 @@ static bool fault_offline_due(void)
     if (at == 0 || atomic_fetch_add_explicit(&opened, 1, memory_order_relaxed) + 1 != at) return false;
     RHI_LOG("fault injection: offline frame %d refused\n", at);
     return true;
+}
+
+/** @brief Return whether OPENPETE_VK_FAULT refuses a render target allocation of @p bytes.
+ *
+ * OPENPETE_VK_FAULT=target:MIB[:REFUSALS] models a device whose memory is
+ * short: a colour or depth allocation that would take the live render
+ * targets above MIB mebibytes together is refused. After REFUSALS refused
+ * target creations the memory has come back and nothing is refused; without
+ * REFUSALS the limit stands for the run. Refusals are counted and not begun
+ * frames, since a present that cannot be drawn begins none. Render targets are created by the display
+ * owner alone, as the census they are counted in.
+ * @param bytes The allocation.
+ * @return true when the allocation is refused. */
+static bool fault_target_due(VkDeviceSize bytes)
+{
+    if (s_census.rt_limit < 0) {
+        const char *e = rhi_env("OPENPETE_VK_FAULT");
+        char *end = NULL;
+        const long long mib = e && !strncmp(e, "target:", 7) ? strtoll(e + 7, &end, 10) : 0;
+        s_census.rt_limit_until = end && *end == ':' ? strtoull(end + 1, NULL, 10) : 0;
+        s_census.rt_limit = mib > 0 ? mib << 20 : 0;
+        if (s_census.rt_limit > 0)
+            RHI_LOG("fault injection: render targets hold at most %lld MiB, until %llu creations were refused\n", mib,
+                    (unsigned long long)s_census.rt_limit_until);
+    }
+    if (s_census.rt_limit == 0 || (s_census.rt_limit_until && s_census.rt_refused >= s_census.rt_limit_until)) return false;
+    return s_census.rt_dev_bytes + (int64_t)bytes > s_census.rt_limit;
 }
 
 /** @brief Return whether OPENPETE_VK_FAULT=enumerate makes physical-device enumeration list no device.
@@ -1307,6 +1353,7 @@ struct rhi_texture {
     bool            is_rt;
     VkImage         rt_depth_image;
     VkDeviceMemory  rt_depth_mem;
+    int64_t         rt_dev_bytes;   /* colour and depth memory, as the census counts it */
     VkImageView     rt_depth_view;
     VkFramebuffer   rt_fb;
     VkRenderPass    rt_pass;   /* pass rhi_begin_render_target uses (NULL -> rt_rp) */
@@ -4917,7 +4964,9 @@ void rhi_destroy(rhi_device *dev)
 
 void rhi_wait_idle(rhi_device *dev)
 {
-    if (dev && dev->device) vkDeviceWaitIdle(dev->device);
+    if (!dev || !dev->device) return;
+    s_census.device_idles++;
+    vkDeviceWaitIdle(dev->device);
 }
 
 bool rhi_frame_active(const rhi_device *dev)
@@ -7017,6 +7066,22 @@ static void rt_srgb_mutable(const rhi_device *dev, bool srgb, VkImageCreateInfo 
     ici->pNext = fl;
 }
 
+/** @brief Allocate a render target's colour or depth memory and count it in the target and the census.
+ *
+ * @param dev Device.
+ * @param mai The allocation.
+ * @param t The target; its byte count grows by the allocation.
+ * @param out Receives the memory.
+ * @return true on success. */
+static bool rt_memory(rhi_device *dev, const VkMemoryAllocateInfo *mai, rhi_texture *t, VkDeviceMemory *out)
+{
+    if (fault_target_due(mai->allocationSize) || vkAllocateMemory(dev->device, mai, NULL, out) != VK_SUCCESS)
+        return false;
+    t->rt_dev_bytes += (int64_t)mai->allocationSize;
+    s_census.rt_dev_bytes += (int64_t)mai->allocationSize;
+    return true;
+}
+
 /** @brief Create a render target: a color image of the offscreen format, a depth-stencil attachment, a framebuffer and a sampling descriptor set.
  *
  * A depth-sampleable target also gets a depth-aspect view and descriptor
@@ -7052,6 +7117,8 @@ static rhi_texture *create_render_target_impl(rhi_device *dev, uint32_t width,
     rhi_texture *t = calloc(1, sizeof(*t));
     if (!t) return NULL;
     t->is_rt = true;
+    s_census.rt_asked++;
+    s_census.rt_live++;
     VkFormat cfmt;
     VkRenderPass pass;
     t->width = width; t->height = height;
@@ -7085,7 +7152,7 @@ static rhi_texture *create_render_target_impl(rhi_device *dev, uint32_t width,
     if (mt == UINT32_MAX) { RHI_LOG("rt: no device-local memory\n"); goto fail; }
     VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                                  .allocationSize = mr.size, .memoryTypeIndex = mt };
-    if (vkAllocateMemory(dev->device, &mai, NULL, &t->mem) != VK_SUCCESS) {
+    if (!rt_memory(dev, &mai, t, &t->mem)) {
         RHI_LOG("rt vkAllocateMemory failed\n"); goto fail;
     }
     vkBindImageMemory(dev->device, t->image, t->mem, 0);
@@ -7116,7 +7183,7 @@ static rhi_texture *create_render_target_impl(rhi_device *dev, uint32_t width,
     if (dmt == UINT32_MAX) { RHI_LOG("rt: no device-local memory (depth)\n"); goto fail; }
     VkMemoryAllocateInfo dmai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                                   .allocationSize = dmr.size, .memoryTypeIndex = dmt };
-    if (vkAllocateMemory(dev->device, &dmai, NULL, &t->rt_depth_mem) != VK_SUCCESS) {
+    if (!rt_memory(dev, &dmai, t, &t->rt_depth_mem)) {
         RHI_LOG("rt depth vkAllocateMemory failed\n"); goto fail;
     }
     vkBindImageMemory(dev->device, t->rt_depth_image, t->rt_depth_mem, 0);
@@ -7200,6 +7267,7 @@ static rhi_texture *create_render_target_impl(rhi_device *dev, uint32_t width,
     return t;
 
 fail:
+    s_census.rt_refused++;
     rhi_destroy_texture(dev, t);
     return NULL;
 }
@@ -8443,6 +8511,10 @@ void rhi_destroy_texture(rhi_device *dev, rhi_texture *tex)
     if (tex->census) {
         s_census.tex_live--;
         s_census.tex_dev_bytes -= tex->census_dev_bytes;
+    }
+    if (tex->is_rt) {
+        s_census.rt_live--;
+        s_census.rt_dev_bytes -= tex->rt_dev_bytes;
     }
     if (tex->set)       vkFreeDescriptorSets(dev->device, tex->set_pool, 1, &tex->set);
     if (tex->srgb_set)  vkFreeDescriptorSets(dev->device, tex->srgb_set_pool, 1, &tex->srgb_set);

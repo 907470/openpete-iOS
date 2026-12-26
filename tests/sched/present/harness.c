@@ -55,7 +55,7 @@ static const char *const k_site_names[PT_SITE_COUNT] = {
     "window size (compose)", "window size (RHI)", "ring lock", "ring unlocked access (owned)",
     "vkAcquireNextImageKHR", "vkWaitForFences", "vkGetFenceStatus", "vkQueueSubmit", "vkQueuePresentKHR",
     "swapchain rebuild", "SDL_GetTicksNS", "display owner atomic", "display-changed atomic",
-    "pt state unlocked access (owned)",
+    "pt state unlocked access (owned)", "compose skipped, targets refused",
 };
 /* Sites the suite need not reach: unlocked accesses to the present thread's
  * state, which the census classes owned (the filter yields on them only when
@@ -882,14 +882,51 @@ static void sc_acquire_first(void) OP_REQUIRES(sim)
     drv_stop();
 }
 
-/** @brief Random clients (PCT soak only): a long sequence of client actions drawn by uniform choices: publish, sleep, borrow with an inline present, disengage and engage, flush, a window resize, a minimised window. */
+/** @brief Undrawable composes: the scene targets are refused before the first present, while an image is acquired, while a scene is staged, across a borrow with an inline present and across a drain; each time they come back and a scene is presented. */
+static void sc_undrawable(void) OP_REQUIRES(sim)
+{
+    pt_standin_undrawable = 1;
+    drv_begin();
+    const int64_t t0 = sched_now();
+    drv_publish(t0 + 500000, OP_PACE_CANONICAL);
+    drv_publish(t0 + 1500000, OP_PACE_INTERMEDIATE);
+    drv_sleep(3000000);
+    pt_standin_undrawable = 0;
+    drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    drv_sleep(2000000);
+    drv_publish(sched_now() + 3000000, OP_PACE_CANONICAL);
+    drv_sleep(500000);
+    pt_standin_undrawable = 1;
+    drv_publish(sched_now() + 4000000, OP_PACE_INTERMEDIATE);
+    drv_sleep(500000);
+    int was = drv_borrow();
+    drv_inline();
+    pt_standin_undrawable = 0;
+    drv_sleep(1000000);
+    drv_inline();
+    drv_return(was);
+    drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    drv_sleep(2000000);
+    pt_standin_undrawable = 1;
+    drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    drv_sleep(500000);
+    drv_disengage();
+    drv_inline();
+    openpete_present_thread_set_active(1);
+    pt_standin_undrawable = 0;
+    drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    drv_sleep(3000000);
+    drv_stop();
+}
+
+/** @brief Random clients (PCT soak only): a long sequence of client actions drawn by uniform choices: publish, sleep, borrow with an inline present, disengage and engage, flush, a window resize, a minimised window, a spell of refused scene targets. */
 static void sc_random_clients(void) OP_REQUIRES(sim)
 {
     drv_begin();
     int w = 1280;
     int64_t last_target = 0;
     for (int k = 0; k < 48; k++) {
-        switch (sched_choose_uniform(8, "client action")) {
+        switch (sched_choose_uniform(9, "client action")) {
         case 0: case 1: {
             /* The producer's targets strictly increase: no two scenes share an instant. */
             int64_t t = sched_now() + 250000 * (int64_t)(1 + sched_choose_uniform(16, "target"));
@@ -904,6 +941,7 @@ static void sc_random_clients(void) OP_REQUIRES(sim)
         case 4: drv_sleep(1000000); drv_disengage(); drv_inline(); openpete_present_thread_set_active(1); break;
         case 5: openpete_native_scene_ring_flush(); break;
         case 6: w = w == 1280 ? 1600 : 1280; fakevk_set_window(w, w * 9 / 16); break;
+        case 7: pt_standin_undrawable = !pt_standin_undrawable; break;
         default: fakevk_set_window(0, 0); drv_sleep(3000000); fakevk_set_window(w, w * 9 / 16); break;
         }
     }
@@ -941,6 +979,7 @@ static const pt_scenario k_scenarios[] = {
           [FK_CALL_PRESENT] = FK_OUT_DEVICE_LOST, [FK_CALL_FENCE_WAIT] = FK_OUT_DEVICE_LOST,
           [FK_CALL_PRESENT_WAIT] = FK_OUT_DEVICE_LOST }, GPU_DEFAULT }, 1 },
     { "acquire_first", sc_acquire_first, 48, 2, 1, 0, 3000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
+    { "undrawable", sc_undrawable, 48, 1, 1, 0, 2000000000LL, { { 0 }, GPU_DEFAULT }, 1 },
     { "random_clients", sc_random_clients, 0, 0, 0, 0, 30000000000LL,
       { { [FK_CALL_ACQUIRE] = FK_OUT_OUT_OF_DATE | FK_OUT_SUBOPTIMAL,
           [FK_CALL_PRESENT] = FK_OUT_OUT_OF_DATE | FK_OUT_SUBOPTIMAL }, GPU_DEFAULT }, 1 },

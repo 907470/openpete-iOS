@@ -913,6 +913,24 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # Render targets the device refuses, injected (OPENPETE_VK_FAULT=target):
+    # under supersampling the factor steps down until the key-contest images
+    # fit too, one cleared image stands in where the window's do not fit, and
+    # 4x to 1x to 4x gives the memory back and takes it again; no crash and no
+    # validation error where the pinned layer is installed. VACUOUS (exit 3)
+    # when a fault never armed. Exit 64 = no binary, disc or Xvfb.
+    foreach(slug spyro-1 spyro-2 spyro-3)
+        add_test(NAME target_refusal_${slug}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_target_refusal.sh
+                         --game ${slug} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(target_refusal_${slug} PROPERTIES
+            LABELS "slow;target-refusal"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # Level warp into every level of each game's table from gameplay in a
     # start level, Cross tapped 2 VBLs in 40 to dismiss arrival speeches;
     # each row must log the arrival and reach gameplay (state word 0) with
