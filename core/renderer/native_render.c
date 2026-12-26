@@ -15436,6 +15436,8 @@ static struct {
     unsigned groups_held;          /* composes a postfx group waited for a member  */
     unsigned enables, enum_slots, enum_queued, enum_pending;
     unsigned enum_before_draw, enum_after_draw;
+    unsigned twin_waits;           /* enumerated slots left empty: their filtered twin was not built */
+    const char* owed[16]; int n_owed;  /* entered mods to enumerate again (late_queue_entered) */
     unsigned waits;                /* synchronous waits on a pending slot           */
 } s_late;
 
@@ -15735,10 +15737,10 @@ static void late_shutdown(void) {
     if (s_late.enables)
         OPL_INFO_F("native", "late enable path: %u mod(s) entered, %u slots enumerated (%u queued, "
                    "%u already pending, %u already installed); of the queued and pending, %u "
-                   "installed before their first draw, %u after drawing stock",
+                   "installed before their first draw, %u after drawing stock; %u waits for a filtered twin",
                    s_late.enables, s_late.enum_slots, s_late.enum_queued, s_late.enum_pending,
                    s_late.enum_slots - s_late.enum_queued - s_late.enum_pending,
-                   s_late.enum_before_draw, s_late.enum_after_draw);
+                   s_late.enum_before_draw, s_late.enum_after_draw, s_late.twin_waits);
 }
 
 /** @brief Compile-pool task: build a claimed twin record (openpete_mods_twin_build). */
@@ -15858,7 +15860,10 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
     }
     md.filter_twin = q->kind != NR_MAT_SKY;
     if (md.filter_twin && nr_twin_wanted()) {
-        if (!nr_twin_built(mg->twin, late_sync())) return OPENPETE_POSTFX_PIPE_PENDING;
+        if (!nr_twin_built(mg->twin, late_sync())) {
+            s_late.twin_waits += s_late_enumerating;
+            return OPENPETE_POSTFX_PIPE_PENDING;
+        }
         md.frag_twin_words = nr_material_twin(mg, q, &md.frag_twin_n);
     }
     const int chain = mg->chain_module >= 0;
@@ -25662,39 +25667,59 @@ static unsigned nr_precompile_chains(void (*pump)(void*)) {
     return n;
 }
 
+/** @brief Enumerate one entered mod's postfx passes and materials, queueing every empty slot.
+ *
+ * @param id The mod.
+ * @param again Nonzero for a later pass over a mod that waited: of its slots
+ *        only the ones queued now are counted, the others were before.
+ * @return Nonzero when a slot was left empty because its filtered twin is not built. */
+static int late_queue_mod(const char* id, int again) {
+    const unsigned waits = s_late.twin_waits, queued = s_late.enum_queued, pending = s_late.enum_pending;
+    unsigned slots = 0;
+    for (int i = 0; i < openpete_mods_postfx_enum_count(); i++) {
+        openpete_postfx_pass_t pass;
+        if (openpete_mods_postfx_enum_at(i, &pass) != 0 || strcmp(pass.owner, id) != 0) continue;
+        nr_postfx_mod_pipe(&pass);
+        slots++;
+    }
+    for (int i = 0; i < openpete_mods_material_enum_count(); i++) {
+        openpete_mod_material_gpu_t mg;
+        if (openpete_mods_material_enum_at(i, NULL, NULL, &mg) != 0 || strcmp(mg.owner, id) != 0) continue;
+        slots += nr_precompile_material(i, NULL);
+    }
+    const unsigned waited = s_late.twin_waits - waits;
+    if (again) {
+        s_late.enum_pending = pending;
+        slots = s_late.enum_queued - queued;
+    } else slots -= waited;
+    s_late.enum_slots += slots;
+    return waited != 0;
+}
+
 /** @brief Queue the current variant of every lazy slot of the mods a live toggle entered since the last present.
  *
  * Each entered mod's postfx passes and materials are enumerated as the
  * precompile enumerates them (nr_precompile_material), enabled or not; an
  * empty slot is set pending and queued, a slot already pending or installed
- * (a draw reached it first) is left as it is. The entered mods are held
- * back from this present's compose (openpete_mods_hold_owners), released at
- * its end, so their passes first draw at the next present. Live present
- * only, under the registry read side. */
+ * (a draw reached it first) is left as it is. A mod with a slot left empty
+ * because its filtered twin is still compiling stays in s_late.owed and is
+ * enumerated again at the next present, until none is left empty. The mods
+ * entered now are held back from this present's compose
+ * (openpete_mods_hold_owners), released at its end, so their passes first
+ * draw at the next present. Live present only, under the registry read side. */
 static void late_queue_entered(void) {
-    static const char* ids[16];
-    const int n = openpete_mods_take_entered(ids, (int)(sizeof ids / sizeof ids[0]));
-    if (n <= 0) return;
+    const int was = s_late.n_owed, cap = (int)(sizeof s_late.owed / sizeof s_late.owed[0]);
+    const int n = openpete_mods_take_entered(s_late.owed + was, cap - was);
+    if (was + n <= 0) return;
     /* The entered mods' passes and materials first draw at the next present,
      * by when their compiles have had a present to return. */
-    openpete_mods_hold_owners(ids, n);
+    if (n > 0) openpete_mods_hold_owners(s_late.owed + was, n);
+    s_late.enables += (unsigned)n;
+    s_late.n_owed = 0;
     s_late_enumerating = true;
-    for (int m = 0; m < n; m++) {
-        s_late.enables++;
-        for (int i = 0; i < openpete_mods_postfx_enum_count(); i++) {
-            openpete_postfx_pass_t pass;
-            if (openpete_mods_postfx_enum_at(i, &pass) != 0 || strcmp(pass.owner, ids[m]) != 0)
-                continue;
-            nr_postfx_mod_pipe(&pass);
-            s_late.enum_slots++;
-        }
-        for (int i = 0; i < openpete_mods_material_enum_count(); i++) {
-            openpete_mod_material_gpu_t mg;
-            if (openpete_mods_material_enum_at(i, NULL, NULL, &mg) != 0 ||
-                strcmp(mg.owner, ids[m]) != 0)
-                continue;
-            s_late.enum_slots += nr_precompile_material(i, NULL);
-        }
+    for (int m = 0; m < was + n; m++) {
+        const char* id = s_late.owed[m];
+        if (late_queue_mod(id, m < was)) s_late.owed[s_late.n_owed++] = id;
     }
     s_late_enumerating = false;
 }
