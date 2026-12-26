@@ -18,6 +18,7 @@
 // takes `restore` alone. A manifest with neither carves the raw bytes.
 #include "recomp_attach.h"
 #include "openpete_atomic_file.h"
+#include "openpete_fs_path.h"
 #include "openpete_log.h"
 #include "openpete_disc_image.h"
 #include "openpete_disc_trace.h"
@@ -199,7 +200,7 @@ extern "C" int openpete_extract_wad_entry_inputs(const char* cue_path,
         return -1;
     }
     std::error_code ec;
-    std::filesystem::create_directories(out_dir, ec);
+    std::filesystem::create_directories(op_fs_path(out_dir), ec);
 
     disc_image_t* reader = disc_image_open(cue_path, DISC_READ_CACHED, OPENPETE_DISC_TAG_EXTRACT);
     if (!reader) {
@@ -218,7 +219,7 @@ extern "C" int openpete_extract_wad_entry_inputs(const char* cue_path,
         return -1;
     }
     {
-        const std::string exe_path = (std::filesystem::path(out_dir) / "PSX.EXE").string();
+        const std::string exe_path = (op_fs_path(out_dir) / "PSX.EXE").string();
         const int wrc = op_atomic_write_file(exe_path.c_str(), exe, exe_size);
         std::free(exe);
         if (wrc != 0) return -1;
@@ -261,7 +262,7 @@ extern "C" int openpete_extract_wad_entry_inputs(const char* cue_path,
                         name.c_str(), e, len);
             ok = false;
         }
-        const std::string ovl_path = (std::filesystem::path(out_dir) / (name + ".ovl")).string();
+        const std::string ovl_path = (op_fs_path(out_dir) / op_fs_path(name + ".ovl")).string();
         if (ok) ok = op_atomic_write_file(ovl_path.c_str(), buf.data(), len) == 0;
         if (ok) carved++;
         else OPL_ERROR_F("extract", "carve failed: %s (WAD entry %d)", name.c_str(), e);

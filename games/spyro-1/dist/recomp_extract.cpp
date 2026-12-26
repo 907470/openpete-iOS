@@ -14,6 +14,7 @@
 // resolve to LBA 37 + offset/2048 (offsets are sector-aligned).
 #include "recomp_attach.h"
 #include "openpete_atomic_file.h"
+#include "openpete_fs_path.h"
 #include "openpete_log.h"
 #include "openpete_disc_image.h"
 #include "openpete_disc_trace.h"
@@ -117,7 +118,7 @@ extern "C" int spyro1_extract_recomp_inputs(const char* cue_path,
         return -1;
     }
     std::error_code ec;
-    std::filesystem::create_directories(out_dir, ec);
+    std::filesystem::create_directories(op_fs_path(out_dir), ec);
 
     disc_image_t* reader = disc_image_open(cue_path, DISC_READ_CACHED, OPENPETE_DISC_TAG_EXTRACT);
     if (!reader) {
@@ -130,7 +131,7 @@ extern "C" int spyro1_extract_recomp_inputs(const char* cue_path,
     uint8_t* exe = openpete_psx_read_exe_from_image(reader, game_get_exe_filename(), &exe_size);
     if (!exe) return -1;
     {
-        const std::string exe_path = (std::filesystem::path(out_dir) / "PSX.EXE").string();
+        const std::string exe_path = (op_fs_path(out_dir) / "PSX.EXE").string();
         const int wrc = op_atomic_write_file(exe_path.c_str(), exe, exe_size);
         std::free(exe);
         if (wrc != 0) return -1;
@@ -146,7 +147,7 @@ extern "C" int spyro1_extract_recomp_inputs(const char* cue_path,
     auto do_one = [&](const OffsetLength& e, const std::string& name) {
         if (e.length <= 0) return;   // empty slot
         expected++;
-        if (carve(reader, e, std::filesystem::path(out_dir) / (name + ".ovl")))
+        if (carve(reader, e, op_fs_path(out_dir) / op_fs_path(name + ".ovl")))
             carved++;
         else
             OPL_ERROR_F("extract", "carve failed: %s", name.c_str());

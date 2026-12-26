@@ -1560,6 +1560,7 @@ add_test(NAME boot_memfill_test COMMAND boot_memfill_test)
 add_executable(exe_loader_cap_test
     exe_loader_cap_test.cpp
     ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
     ${CMAKE_SOURCE_DIR}/core/psx/disc_image.c
     ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
     ${CMAKE_SOURCE_DIR}/core/runtime/openpete_time.c
@@ -1577,10 +1578,12 @@ add_test(NAME exe_loader_cap_test COMMAND exe_loader_cap_test)
 # disc_ingest_resolve_test - the .bin a disc path resolves to, which the
 # library's ingest copies and reads the serial from: a cue's FILE line wins
 # over another game's .bin beside it or a subdirectory, the first of several
-# FILE lines is taken, and two unnamed .bin files resolve to nothing.
+# FILE lines is taken, two unnamed .bin files resolve to nothing, and names
+# outside ASCII resolve and open.
 add_executable(disc_ingest_resolve_test
     disc_ingest_resolve_test.cpp
     ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
     ${CMAKE_SOURCE_DIR}/core/psx/disc_image.c
     ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
     ${CMAKE_SOURCE_DIR}/core/runtime/openpete_time.c
@@ -1591,6 +1594,9 @@ target_include_directories(disc_ingest_resolve_test PRIVATE
 target_link_libraries(disc_ingest_resolve_test PRIVATE SDL3::SDL3-static)
 if(WIN32)
     target_link_libraries(disc_ingest_resolve_test PRIVATE winmm)
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/openpete_manifest.rc
+         "1 24 \"${CMAKE_SOURCE_DIR}/games/common/openpete.manifest\"\n")
+    target_sources(disc_ingest_resolve_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/openpete_manifest.rc)
 endif()
 set_target_properties(disc_ingest_resolve_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME disc_ingest_resolve_test COMMAND disc_ingest_resolve_test)
@@ -1623,6 +1629,7 @@ add_executable(disc_cache_short_read_test
     ${CMAKE_SOURCE_DIR}/core/psx/disc_image.c
     ${CMAKE_SOURCE_DIR}/core/psx/disc_fs_probe.c
     ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
     ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
     ${CMAKE_SOURCE_DIR}/core/runtime/openpete_time.c
     ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
@@ -1649,6 +1656,7 @@ if(NOT WIN32)
         ${CMAKE_SOURCE_DIR}/core/psx/disc_cache.c
         ${CMAKE_SOURCE_DIR}/core/psx/disc_fs_probe.c
         ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+        ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
         ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
         ${CMAKE_SOURCE_DIR}/core/runtime/openpete_time.c
         ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
@@ -1684,6 +1692,7 @@ add_executable(disc_image_test
     ${CMAKE_SOURCE_DIR}/core/psx/disc_cache.c
     ${CMAKE_SOURCE_DIR}/core/psx/disc_fs_probe.c
     ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
     ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
     ${CMAKE_SOURCE_DIR}/core/runtime/openpete_time.c
     ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
@@ -1715,6 +1724,7 @@ add_executable(disc_build_test
     ${CMAKE_SOURCE_DIR}/core/psx/disc_cache.c
     ${CMAKE_SOURCE_DIR}/core/psx/disc_fs_probe.c
     ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
     ${CMAKE_SOURCE_DIR}/core/host/sha256.c
     ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
     ${CMAKE_SOURCE_DIR}/core/diag/error_ids.c

@@ -1366,6 +1366,16 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME realloc_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_realloc_guard.py)
     set_tests_properties(realloc_guard_selftest PROPERTIES LABELS "fence")
+    # The path conversion fence (fs_path_guard.py) over this build's
+    # database, and its own tests: planted conversions refuse. Exit 64 = no
+    # compile database.
+    add_test(NAME fs_path_guard
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/fs_path_guard.py
+                     check --db ${CMAKE_BINARY_DIR}/compile_commands.json)
+    set_tests_properties(fs_path_guard PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
+    add_test(NAME fs_path_guard_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_fs_path_guard.py)
+    set_tests_properties(fs_path_guard_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
     # The provenance fence's own tests: the token and form rules, the
     # allow-list and marker, and planted-token controls in a scratch repo.
     add_test(NAME provenance_census_selftest

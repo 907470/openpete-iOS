@@ -7,6 +7,7 @@
 //                              the per-game EXE filename (disc_image).
 
 #include "openpete_psx.h"
+#include "openpete_fs_path.h"
 #include "openpete_log.h"
 
 #include "openpete_disc_image.h"
@@ -30,7 +31,7 @@ namespace {
  * @param lower Extension with its dot, lowercase (".cue").
  * @return true when the extension matches. */
 bool ext_is(const std::filesystem::path& p, const char* lower) {
-    std::string e = p.extension().string();
+    std::string e = op_fs_text(p.extension());
     for (char& c : e) c = (char)std::tolower((unsigned char)c);
     return e == lower;
 }
@@ -62,7 +63,7 @@ std::filesystem::path cue_named_bin(const std::filesystem::path& cue) {
         if (q0 == std::string::npos) continue;
         size_t q1 = line.find('"', q0 + 1);
         if (q1 == std::string::npos) continue;
-        std::filesystem::path named(line.substr(q0 + 1, q1 - q0 - 1));
+        const std::filesystem::path named = op_fs_path(line.substr(q0 + 1, q1 - q0 - 1));
         if (named.is_relative()) return cue.parent_path() / named;
         return named;
     }
@@ -97,7 +98,7 @@ std::filesystem::path lone_sibling_bin(const std::filesystem::path& cue) {
 void append_tried(std::string& tried, const std::filesystem::path& p) {
     if (p.empty()) return;
     if (!tried.empty()) tried += ", ";
-    tried += p.string();
+    tried += op_fs_text(p);
 }
 
 } // namespace
@@ -112,7 +113,7 @@ extern "C" int openpete_psx_resolve_disc_bin(const char* disc_path,
     std::string cands;
     std::filesystem::path resolved;
     try {
-        std::filesystem::path given(disc_path);
+        const std::filesystem::path given = op_fs_path(disc_path);
         if (ext_is(given, ".cue")) {
             if (!file_exists(given)) {
                 append_tried(cands, given);
@@ -143,7 +144,7 @@ extern "C" int openpete_psx_resolve_disc_bin(const char* disc_path,
         std::snprintf(tried, tried_cap, "%s", cands.c_str());
     if (resolved.empty()) return -1;
 
-    std::string r = resolved.string();
+    std::string r = op_fs_text(resolved);
     if (r.size() + 1 > out_cap) return -1;
     std::snprintf(out, out_cap, "%s", r.c_str());
     return 0;

@@ -23,6 +23,7 @@
 #include "openpete_disc_trace.h"
 #include "openpete_error_ids.h"
 #include "openpete_identify.h" /* openpete_game_for_serial */
+#include "openpete_fs_path.h"
 #include "openpete_log.h"
 #include "openpete_mods.h"   /* openpete_mods_missing_games */
 #include "openpete_paths.h"    /* library root: portable vs per-user data dir */
@@ -58,9 +59,9 @@ namespace {
  * @return The library root path. */
 fs::path library_root() {
     char dir[2048];
-    if (openpete_paths_data_dir("library", dir, sizeof dir, 0) == 0) return fs::path(dir);
+    if (openpete_paths_data_dir("library", dir, sizeof dir, 0) == 0) return op_fs_path(dir);
     char exe[2048];
-    if (openpete_exe_dir(exe, sizeof exe) == 0) return fs::path(exe) / "library";
+    if (openpete_exe_dir(exe, sizeof exe) == 0) return op_fs_path(exe) / "library";
     return fs::path("library");
 }
 
@@ -76,7 +77,7 @@ fs::path locate_bin(const fs::path& given) {
     char bin[4096];
     if (openpete_psx_resolve_disc_bin(given.string().c_str(), bin, sizeof bin, nullptr, 0) != 0)
         return {};
-    return fs::path(bin);
+    return op_fs_path(bin);
 }
 
 /** @brief Copies a disc image while computing its SHA-256.
@@ -185,7 +186,7 @@ std::string game_of_image(const fs::path& image) {
  *
  * @param entry_dir The entry's directory.
  * @return The path. */
-fs::path marker_path(const char* entry_dir) { return fs::path(entry_dir) / "build-failed.toml"; }
+fs::path marker_path(const char* entry_dir) { return op_fs_path(entry_dir) / "build-failed.toml"; }
 
 /** @brief Loads a library entry's meta.toml into a Meta, and whether the entry holds a failed-build marker.
  *
@@ -428,7 +429,7 @@ void refuse(const char* given, int err, bool before_copy, const std::string& why
  * @param bin The image's .bin (locate_bin): the file the serial is read from and the copy reads.
  * @return true when the copy may start. */
 bool identify(const char* given, const fs::path& bin) {
-    const std::string file = fs::path(given).filename().string();
+    const std::string file = op_fs_path(given).filename().string();
     if (disc_image_t* img = disc_image_open(bin.string().c_str(), DISC_READ_DIRECT, OPENPETE_DISC_TAG_INGEST)) {
         disc_image_close(img);
     } else {
@@ -489,17 +490,17 @@ bool identify(const char* given, const fs::path& bin) {
 bool ingest(const char* given, fs::path& entry, bool& added) {
     added = false;
     s_refusal = {};
-    fs::path bin = locate_bin(given);
+    fs::path bin = locate_bin(op_fs_path(given));
     if (bin.empty()) {
         refuse(given, OP_E_DISC_READ, true, "no .bin found",
-               fs::path(given).filename().string() + " names no .bin disc image.");
+               op_fs_path(given).filename().string() + " names no .bin disc image.");
         return false;
     }
     if (!identify(given, bin)) return false;
     std::error_code ec;
     fs::path root = library_root();
     const long long pid = openpete_process_id();
-    fs::path tmp = root / ("ingest-tmp-" + std::to_string(pid));
+    fs::path tmp = root / op_fs_path("ingest-tmp-" + std::to_string(pid));
     fs::create_directories(tmp, ec);
     if (ec) {
         refuse(given, OP_E_LIBRARY, true, "the library folder " + root.string() + " is not writable",
@@ -524,14 +525,14 @@ bool ingest(const char* given, fs::path& entry, bool& added) {
     }
     if (!ct.ok) {
         refuse(given, OP_E_INGEST, false, "the copy failed (a read or a write)",
-               fs::path(given).filename().string() + " could not be copied into the library.");
+               op_fs_path(given).filename().string() + " could not be copied into the library.");
         fs::remove_all(tmp, ec);
         return false;
     }
     /* Entry dirname = first 16 hex of the sha256 (2^64 space; the full hash
      * lives in meta.toml). Keeps the deepest module-build paths inside
      * Windows' 260-char budget even under long install prefixes. */
-    entry = root / std::string(sha, 16);
+    entry = root / op_fs_path(std::string(sha, 16));
     if (fs::exists(entry / "disc.bin")) {
         std::fprintf(stderr, "[library] already in your library (%s)\n", sha);
         fs::remove_all(tmp, ec);
@@ -540,7 +541,7 @@ bool ingest(const char* given, fs::path& entry, bool& added) {
     fs::rename(tmp, entry, ec);
     if (ec) {
         refuse(given, OP_E_LIBRARY, false, "the library install failed: " + ec.message(),
-               fs::path(given).filename().string() + " could not be added to the library folder.");
+               op_fs_path(given).filename().string() + " could not be added to the library folder.");
         fs::remove_all(tmp, ec);
         return false;
     }
@@ -707,7 +708,7 @@ std::string build_id() {
     static std::string id;
     if (!id.empty()) return id;
     char exe_buf[4096];
-    const fs::path exe = openpete_exe_path(exe_buf, sizeof exe_buf) == 0 ? fs::path(exe_buf) : fs::path();
+    const fs::path exe = openpete_exe_path(exe_buf, sizeof exe_buf) == 0 ? op_fs_path(exe_buf) : fs::path();
     std::error_code ec;
     const uintmax_t size = exe.empty() ? 0 : fs::file_size(exe, ec);
     const long long mtime = exe.empty() ? 0 : (long long)fs::last_write_time(exe, ec).time_since_epoch().count();
@@ -791,7 +792,7 @@ int build_entry_module(const openpete_launcher_game* g, const Meta& m) {
     const std::string entry = m.dir.string();
     if (g->module_path(g, entry.c_str(), path, sizeof path) != 0) return 0;
     std::error_code ec;
-    if (fs::exists(path, ec)) return 0;
+    if (fs::exists(op_fs_path(path), ec)) return 0;
     const std::string disc = (m.dir / "disc.cue").string();
     OPL_INFO_F("launcher", "launcher-side module build of %s for entry %s: %s", g->game_id,
                m.dir.filename().string().c_str(), path);
@@ -1199,7 +1200,7 @@ int library_resolve(openpete_options_t* opts, char* module_path_out, size_t modu
         opts->disc_path = s_disc_path;
         entry_module_path(s_entry_dir, module_path_out, module_path_cap);
         OPL_INFO_F("library", "booting the picked entry %s (%s)",
-                   fs::path(s_entry_dir).filename().string().c_str(),
+                   op_fs_path(s_entry_dir).filename().string().c_str(),
                    s_selected_game[0] ? s_selected_game : "unidentified");
         return 0;
     }
@@ -1293,7 +1294,7 @@ int openpete_library_disc_identity(const char* disc_path, char* serial, size_t s
     if (sha && sha_cap) sha[0] = '\0';
 
     if (!disc_path || !*disc_path) return -1;
-    const fs::path image(disc_path);
+    const fs::path image = op_fs_path(disc_path);
     /* A library entry, an ingest source or a dev path: if the same content
      * is installed, its recorded hash names the [disc.SHA] scope. */
     std::error_code ec;

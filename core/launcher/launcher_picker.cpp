@@ -10,6 +10,7 @@
 
 #include "imgui.h"
 
+#include "openpete_fs_path.h"
 #include "openpete_log.h"
 
 #include <algorithm>
@@ -91,9 +92,9 @@ void read_roots() {
         for (size_t at = 0; at <= all.size();) {
             const size_t end = std::min(all.find(sep, at), all.size());
             if (end > at) {
-                const fs::path p(all.substr(at, end - at));
+                const fs::path p = op_fs_path(all.substr(at, end - at));
                 pk.roots.push_back(p);
-                pk.root_labels.push_back(p.string());
+                pk.root_labels.push_back(op_fs_text(p));
             }
             at = end + 1;
         }
@@ -104,8 +105,8 @@ void read_roots() {
 #else
     const char* home = getenv("HOME");
 #endif
-    if (home && *home && fs::is_directory(home, ec)) {
-        pk.roots.emplace_back(home);
+    if (home && *home && fs::is_directory(op_fs_path(home), ec)) {
+        pk.roots.push_back(op_fs_path(home));
         pk.root_labels.push_back(std::string("Home (") + home + ")");
     }
     if (fs::is_directory("/run/media", ec)) {
@@ -134,9 +135,9 @@ void list(const fs::path& dir) {
     std::error_code ec;
     size_t left_out = 0;
     fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec);
-    if (ec) OPL_WARN_F("launcher", "picker: %s cannot be read: %s", dir.string().c_str(), ec.message().c_str());
+    if (ec) OPL_WARN_F("launcher", "picker: %s cannot be read: %s", op_fs_text(dir).c_str(), ec.message().c_str());
     for (; !ec && it != fs::directory_iterator(); it.increment(ec)) {
-        const std::string name = it->path().filename().string();
+        const std::string name = op_fs_text(it->path().filename());
         if (name.empty() || name[0] == '.') continue;
         std::error_code e2;
         const bool is_dir = it->is_directory(e2);
@@ -150,7 +151,7 @@ void list(const fs::path& dir) {
     std::sort(images.begin(), images.end(), by_name);
     pk.rows.insert(pk.rows.end(), dirs.begin(), dirs.end());
     pk.rows.insert(pk.rows.end(), images.begin(), images.end());
-    OPL_INFO_F("launcher", "picker: in %s: %zu folders, %zu images%s", dir.string().c_str(), dirs.size(),
+    OPL_INFO_F("launcher", "picker: in %s: %zu folders, %zu images%s", op_fs_text(dir).c_str(), dirs.size(),
                images.size(), left_out ? " (more left out)" : "");
 }
 
@@ -190,7 +191,7 @@ launcher_picker_result activate() {
         list(r.path);
         return LAUNCHER_PICKER_STAYS;
     }
-    pk.chosen = r.path.string();
+    pk.chosen = op_fs_text(r.path);
     pk.open = false;
     OPL_INFO_F("launcher", "picker: chosen %s", pk.chosen.c_str());
     return LAUNCHER_PICKER_CHOSEN;
@@ -278,7 +279,7 @@ launcher_picker_result launcher_picker_draw(float scale, float ox, float oy) {
     ImGui::PushClipRect(ImVec2(x, a.y), ImVec2(x_end, b.y), true);
     launcher_push_body_font(kPathSize * scale);
     const std::string where =
-        fit(pk.dir.empty() ? std::string("Choose a disc image (.cue or .bin)") : pk.dir.string(), x_end - x, true);
+        fit(pk.dir.empty() ? std::string("Choose a disc image (.cue or .bin)") : op_fs_text(pk.dir), x_end - x, true);
     const ImVec2 at(x, a.y + kPadY * scale);
     const ImVec2 psz = ImGui::CalcTextSize(where.c_str());
     dl->AddText(at, ImGui::GetColorU32(IM_COL32(190, 175, 225, 255)), where.c_str());
