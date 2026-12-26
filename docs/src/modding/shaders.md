@@ -151,9 +151,16 @@ animated face, so at original LOD an `env_anim = true` row can select
 a lava pool near the camera and not far from it, and an
 `env_anim = false` row the far one.
 
-A key the engine does not recognise is refused with an error, since a
-typo that silently widened a selector would repaint geometry the row
-never named. A row whose channel the running game does not serve, or
+An unknown key is ignored, so a mistyped selector matches more than you
+meant. The log warns once for each such key, with the mod's id, the first
+row that has it (counted from 0) and the known key nearest to it:
+
+```text
+my-mod: [[material]] row 0: unknown key "txture" (did you mean "texture"?) - ignored
+```
+
+An unknown value of `channel` or `tier` is an error, and the row is skipped.
+A row whose channel the running game does not serve, or
 with channel `any` on a game that serves none, is logged and skipped,
 and `material_register` refuses the same channel with one log line and
 -1; today every game serves every channel.
@@ -403,7 +410,7 @@ with the filter off. Do not scale a colour by coverage yourself.
 A face that shows an image of an HD texture pack runs the material once.
 Each channel can have a filter of its own; in this release every channel has
 the player's setting, `--texture-filter`. A material shipped as a prebuilt
-`.spv` alone is not filtered.
+`.spv` alone is not filtered; the log names it.
 
 ### Distance fade
 

@@ -88,8 +88,8 @@ What it does not change:
   lines throughout. So it does with a software renderer, and with some of the
   `OPENPETE_TERRAIN_` variables for debugging set. The log names the reason on
   a line that starts with `texture filter: the ground shows fine lines`.
-- A mod's material that brings its own vertex shader stays sharp; the log names
-  it.
+- A mod's material that brings its own vertex shader, or that comes without the
+  source of its shader, stays sharp; the log names it.
 
 It costs most on integrated graphics. On a handheld with Intel graphics each
 picture took the GPU 17% to 33% longer at 1080p in seven test views, the most

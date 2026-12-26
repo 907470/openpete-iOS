@@ -71,6 +71,7 @@
 #include "openpete_keymap.h"     /* [keys.mod.<id>] binding overrides */
 #include "game_extras.h"      /* game_get_id: [mod] game targeting */
 #include "mod_games.h"        /* requires_games / optional_games */
+#include "mod_mat_keys.h"     /* the keys of a [[material]] row */
 #include "openpete_identify.h" /* registered game ids */
 #include "openpete_launcher.h" /* the library's disc of another game */
 #include "../ui/openpete_imgui_guard.h" /* ImGui table bind */
@@ -343,6 +344,8 @@ struct openpete_mod {
     int      pad_rumble_slot0_logged;
     mod_fvec cfg_rows;   /* mod_cfg_row_t; [[config]] schema */
     mod_fvec mat_rows;   /* mod_material_row_t; [[material]] */
+    int   keys_only;     /* parsed for its key defaults alone; the load parses
+                          * the manifest again and gives its warnings */
     int   cfg_reload_pending; /* Apply wrote config.toml; reload at the
                                * next tick boundary re-reads it */
     /* A hot reload is requested and waits: RELOAD_WAIT_FRAME with the
@@ -4595,7 +4598,7 @@ static void parse_levels(toml_table_t* root, struct openpete_mod* mod,
  *         number. */
 static int parse_material_params(toml_table_t* mt, mod_material_row_t* r,
                                  const char* path) {
-    toml_array_t* pa = toml_array_in(mt, "params");
+    toml_array_t* pa = mod_mat_array_in(mt, MOD_MAT_KEY_PARAMS);
     if (!pa) return 0;
     int np = toml_array_nelem(pa);
     if (np > MOD_MATERIAL_PARAMS_MAX) {
@@ -4634,7 +4637,7 @@ static int parse_material_params(toml_table_t* mt, mod_material_row_t* r,
 static int parse_material_flags(toml_table_t* mt, mod_material_row_t* r, int api_pin,
                                 const char* path) {
     toml_datum_t d;
-    if ((d = toml_string_in(mt, "tier")).ok) {
+    if ((d = mod_mat_string_in(mt, MOD_MAT_KEY_TIER)).ok) {
         int bad = 0;
         if (strcmp(d.u.s, "hp") == 0)      r->flags |= OP_SEL_HP_TIER;
         else if (strcmp(d.u.s, "lp") == 0) r->flags |= OP_SEL_LP_TIER;
@@ -4646,13 +4649,13 @@ static int parse_material_flags(toml_table_t* mt, mod_material_row_t* r, int api
         free(d.u.s);
         if (bad) return -1;
     }
-    if ((d = toml_bool_in(mt, "textured")).ok)
+    if ((d = mod_mat_bool_in(mt, MOD_MAT_KEY_TEXTURED)).ok)
         r->flags |= d.u.b ? OP_SEL_TEXTURED : OP_SEL_UNTEXTURED;
-    if ((d = toml_bool_in(mt, "env_anim")).ok) {
+    if ((d = mod_mat_bool_in(mt, MOD_MAT_KEY_ENV_ANIM)).ok) {
         if (d.u.b)                                r->flags |= OP_SEL_ENV_ANIM;
         else if (api_pin >= MOD_API_ENV_STATIC)   r->flags |= OP_SEL_ENV_STATIC;
     }
-    if (api_pin >= MOD_API_COMPOSE && (d = toml_bool_in(mt, "exclusive")).ok && d.u.b)
+    if (api_pin >= MOD_API_COMPOSE && (d = mod_mat_bool_in(mt, MOD_MAT_KEY_EXCLUSIVE)).ok && d.u.b)
         r->flags |= OP_SEL_EXCLUSIVE;
     return 0;
 }
@@ -4671,7 +4674,7 @@ static int parse_material_flags(toml_table_t* mt, mod_material_row_t* r, int api
 static int parse_material_selector(toml_table_t* mt, mod_material_row_t* r, int api_pin,
                                    const char* path) {
     toml_datum_t d;
-    if ((d = toml_string_in(mt, "channel")).ok) {
+    if ((d = mod_mat_string_in(mt, MOD_MAT_KEY_CHANNEL)).ok) {
         r->channel = mod_channel_from_name(d.u.s);
         int bad = r->channel == -2;
         if (bad)
@@ -4680,11 +4683,11 @@ static int parse_material_selector(toml_table_t* mt, mod_material_row_t* r, int 
         free(d.u.s);
         if (bad) return -1;
     }
-    if ((d = toml_int_in(mt, "ident")).ok)   r->ident      = (int)d.u.i;
-    if ((d = toml_int_in(mt, "class")).ok)   r->moby_class = (int)d.u.i;
-    if ((d = toml_int_in(mt, "texture")).ok) r->texture    = (int)d.u.i;
-    if ((d = toml_int_in(mt, "level")).ok)   r->level      = (int)d.u.i;
-    if ((d = toml_bool_in(mt, "enabled")).ok) r->enabled   = d.u.b ? 1 : 0;
+    if ((d = mod_mat_int_in(mt, MOD_MAT_KEY_IDENT)).ok)   r->ident      = (int)d.u.i;
+    if ((d = mod_mat_int_in(mt, MOD_MAT_KEY_CLASS)).ok)   r->moby_class = (int)d.u.i;
+    if ((d = mod_mat_int_in(mt, MOD_MAT_KEY_TEXTURE)).ok) r->texture    = (int)d.u.i;
+    if ((d = mod_mat_int_in(mt, MOD_MAT_KEY_LEVEL)).ok)   r->level      = (int)d.u.i;
+    if ((d = mod_mat_bool_in(mt, MOD_MAT_KEY_ENABLED)).ok) r->enabled   = d.u.b ? 1 : 0;
     return parse_material_flags(mt, r, api_pin, path);
 }
 
@@ -4700,7 +4703,7 @@ static int parse_material_selector(toml_table_t* mt, mod_material_row_t* r, int 
 static int material_row_selects_game(toml_table_t* mt, const char* path,
                                      int row) {
     const char* game = mods_build_game();
-    toml_array_t* ga = toml_array_in(mt, "game");
+    toml_array_t* ga = mod_mat_array_in(mt, MOD_MAT_KEY_GAME);
     int match = 0;
     if (ga) {
         for (int i = 0; i < toml_array_nelem(ga); i++) {
@@ -4710,7 +4713,7 @@ static int material_row_selects_game(toml_table_t* mt, const char* path,
             free(d.u.s);
         }
     } else {
-        toml_datum_t d = toml_string_in(mt, "game");
+        toml_datum_t d = mod_mat_string_in(mt, MOD_MAT_KEY_GAME);
         if (!d.ok) return 1;
         match = strcmp(d.u.s, game) == 0;
         free(d.u.s);
@@ -4739,6 +4742,18 @@ static int material_row_channel_served(const mod_material_row_t* r,
     return served;
 }
 
+/** @brief Warn about one [[material]] key the engine does not know; the row is used without it (mod_mat_unknown_fn).
+ *
+ * @param user The mod being parsed.
+ * @param row The first row the key stands in.
+ * @param key The key as written.
+ * @param nearest The key it was probably meant as, or NULL. */
+static void material_key_unknown(void* user, int row, const char* key, const char* nearest) {
+    const struct openpete_mod* mod = (const struct openpete_mod*)user;
+    OPL_WARN_F("mods", "%s: [[material]] row %d: unknown key \"%s\"%s%s%s - ignored", mod->id, row, key,
+               nearest ? " (did you mean \"" : "", nearest ? nearest : "", nearest ? "\"?)" : "");
+}
+
 /** @brief Parse the [[material]] tables, declarative reshade rows that need no C, into the mod's material rows.
  *
  * A row needs frag or vert. Selector fields default to -1 (match any) and
@@ -4747,6 +4762,8 @@ static int material_row_channel_served(const mod_material_row_t* r,
  * geometry the author did not select, and a selector never matches wider
  * than written. A row whose game key excludes the running game, or whose
  * channel the game's channel mask does not serve, is logged and skipped.
+ * A key no row has (mod_mat_keys.h) is ignored; each is named once, unless
+ * the parse serves the key defaults alone (keys_only).
  * Logs the row count when nonzero.
  * @param root The manifest root table.
  * @param mod The mod being parsed.
@@ -4755,6 +4772,7 @@ static void parse_materials(toml_table_t* root, struct openpete_mod* mod,
                             const char* path) {
     toml_array_t* ma = toml_array_in(root, "material");
     if (!ma) return;
+    if (!mod->keys_only) mod_mat_keys_unknown(ma, material_key_unknown, mod);
     if (!mod->mat_rows.elem_size)
         mod_fvec_init(&mod->mat_rows, sizeof(mod_material_row_t),
                       MOD_MATERIAL_ROWS_INIT, NULL, 0);
@@ -4768,10 +4786,10 @@ static void parse_materials(toml_table_t* root, struct openpete_mod* mod,
         r.enabled = 1;
 
         toml_datum_t d;
-        if ((d = toml_string_in(mt, "frag")).ok) {
+        if ((d = mod_mat_string_in(mt, MOD_MAT_KEY_FRAG)).ok) {
             snprintf(r.frag, sizeof r.frag, "%s", d.u.s); free(d.u.s);
         }
-        if ((d = toml_string_in(mt, "vert")).ok) {
+        if ((d = mod_mat_string_in(mt, MOD_MAT_KEY_VERT)).ok) {
             snprintf(r.vert, sizeof r.vert, "%s", d.u.s); free(d.u.s);
         }
         if (!r.frag[0] && !r.vert[0]) {
@@ -7179,6 +7197,7 @@ void openpete_mods_register_key_defaults(const openpete_options_t* opts) {
          * rows before the memset drops the pointers to them. */
         mod_rows_free(&scratch);
         memset(&scratch, 0, sizeof scratch);
+        scratch.keys_only = 1;
         if (parse_manifest(ref_at(&refs, i)->dir, &scratch, NULL) != 0) continue;
         mod_register_key_defaults(&scratch, ref_at(&refs, i)->boot_on);
     }

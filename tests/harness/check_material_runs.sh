@@ -29,12 +29,19 @@
 #   texel0   the control: a run on texel 0 counts as one below 0
 #   edge     magenta where the pixel itself lies in the first half texel, the
 #            one place where a tap can lie below 0
+# One more on Spyro starts at nearest:
+#   include  hard.frag with its example in an included file, which is edited once
+#            the material is compiled; the filter goes on after that
+# and one ships the module include compiled, without its source, and only loads:
+#   prebuilt the log names it as a material the filter does not reach
 # Pass: hard bilinear equals hard nearest but for the last bit of a weighted
 # mean (at most MAXROUND pixels, by one level); global nearest equals inside
 # nearest; global bilinear equals exact bilinear; no pixel of nan bilinear is
 # brighter than its material can make it, but for those that nearest shows so
 # too, where no terrain lies, and no more of them are black than at nearest;
-# below marks no pixel. Engagement: soft differs from hard nearest by more than
+# below marks no pixel; include's filtered module is refused, since it would hold
+# the edited text beside a nearest one of the text before (the log's warning).
+# Engagement: soft differs from hard nearest by more than
 # one level on at least MINEDGE pixels, so his faces are filtered; the stripes
 # cover at least a twentieth of the picture; nan at nearest
 # blackens at least 100 pixels texel shows; edge and texel0 mark at least
@@ -109,6 +116,75 @@ leg soft-on    hard 1 bilinear spyro
 leg below-on   below 0 bilinear
 leg texel0-on  below 1 bilinear
 leg edge-on    below 2 bilinear
+# include_leg: the include edited between the material's compile and the filter's first use.
+include_leg() {
+    local log="$WORK/include.log" md="$WORK/mods-include" pid edited=0
+    rm -rf "${md:?}"
+    mkdir -p "$md"
+    cp -r mods/mat-fx-runs "$md/mat-fx-runs"
+    rm -rf "${md:?}/mat-fx-runs/.build"
+    echo mat-fx-runs > "$md/enabled.txt"
+    local sh="$md/mat-fx-runs/shaders"
+    sed -n '/^vec4 op_material/,$p' "$sh/hard.frag" > "$sh/body.glsl"
+    sed -i '/^vec4 op_material/,$d' "$sh/hard.frag"
+    echo '#include "body.glsl"' >> "$sh/hard.frag"
+    sed -i 's#^frag .*#frag    = "shaders/hard.frag"#; s#^channel .*#channel = "player"#' "$md/mat-fx-runs/mod.toml"
+    rm -f "$log"
+    # Beside the run: the edit follows the last of the four modules the material compiles.
+    ( for _ in $(seq 6000); do
+          [ -e "$md/mat-fx-runs/.build/shaders/shaders_hard.frag.actor.hash" ] && { echo "// edited" >> "$sh/body.glsl"; exit; }
+          sleep 0.05
+      done ) &
+    pid=$!
+    local -a PG_CAPTURE_ENV=(OPENPETE_LIVE_SWITCH=1800:texture-filter=1)
+    local PG_CAPTURE_TIMEOUT=900
+    pg_capture "$log" "$WORK/include-vk.png" -- \
+        --mute 1 --vibration 0 --no-card --mods-dir "$md" --texture-filter nearest --skip-to-level artisans \
+        --lod original --render-paths spyro --screenshot-native-only --screenshot-on-frame 1900 \
+        --screenshot-output "$WORK/include.png" --frame-limit 1910 \
+        || { echo "[matruns] FAIL: include: run failed (log $log)"; fail=1; }
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    grep -q '^// edited' "$sh/body.glsl" && edited=1
+    if [ "$edited" = 0 ] || ! grep -qa 'texture-filter -> bilinear' "$log"; then
+        echo "[matruns] FAIL: VACUOUS: include: edited $edited, or the filter was not switched on (log $log)"; fail=1
+    elif ! grep -qa 'mat-fx-runs: shader shaders/hard.frag: the source or an include changed' "$log"; then
+        echo "[matruns] FAIL: include: a filtered module was built from the edited include (log $log)"; fail=1
+    else
+        echo "[matruns]   include: the filtered module of an edited include is refused"
+    fi
+}
+include_leg
+
+# prebuilt_leg: the plain module include compiled, as a mod ships one: beside a missing source, with the interface hash
+# (mod_shader_stamp.c openpete_mod_shader_interface_hash).
+prebuilt_leg() {
+    local log="$WORK/prebuilt.log" md="$WORK/mods-prebuilt" sh
+    rm -rf "${md:?}"
+    cp -r "$WORK/mods-include" "$md"
+    sh="$md/mat-fx-runs/shaders"
+    mv "$md/mat-fx-runs/.build/shaders/shaders_hard.frag.spv" "$sh/hard.frag.spv"
+    rm -rf "${md:?}/mat-fx-runs/.build" "${sh:?}/hard.frag"
+    python3 - "$(dirname "$PG_BIN")/sdk/shaders" "$sh/hard.frag.spv.ihash" <<'PY'
+import hashlib, os, re, struct, sys
+api = int(re.search(r"define OPENPETE_MOD_API_VERSION (\d+)", open("core/include/openpete_mod_api.h").read())[1])
+h = hashlib.sha256(struct.pack("<I", api))
+for n in sorted(f for f in os.listdir(sys.argv[1]) if f.endswith(".glsl")):
+    h.update(n.encode() + b"\0" + open(f"{sys.argv[1]}/{n}", "rb").read())
+open(sys.argv[2], "w").write(h.hexdigest() + "\n")
+PY
+    rm -f "$log"
+    local PG_CAPTURE_TIMEOUT=300
+    pg_capture "$log" "" -- --mute 1 --vibration 0 --no-card --mods-dir "$md" --frame-limit 60 \
+        || { echo "[matruns] FAIL: prebuilt: run failed (log $log)"; fail=1; }
+    if ! grep -qa 'hard.frag: prebuilt .spv accepted' "$log"; then
+        echo "[matruns] FAIL: VACUOUS: prebuilt: the module was not accepted (log $log)"; fail=1
+    elif ! grep -qa 'material with prebuilt frag shaders/hard.frag: the texture filter does not reach it' "$log"; then
+        echo "[matruns] FAIL: prebuilt: the log does not name the material the filter leaves out (log $log)"; fail=1
+    else
+        echo "[matruns]   prebuilt: the log names the material the filter leaves out"
+    fi
+}
+prebuilt_leg
 [ "$fail" = 0 ] || { echo "[matruns] $GAME FAIL"; exit 1; }
 
 python3 - "$WORK" "$MINEDGE" "$MAXROUND" "$MINBELOW" <<'PY' || fail=1

@@ -1475,6 +1475,21 @@ set_target_properties(mod_games_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_games_test COMMAND mod_games_test)
 set_tests_properties(mod_games_test PROPERTIES LABELS "mods")
 
+# mod_mat_keys_test - the keys of a manifest's [[material]] row
+# (core/mods/mod_mat_keys.c): every key the Modding page's table names is in
+# the list and none besides, a manifest of known keys reports nothing, each
+# unknown key is reported once with its first row and the nearest known key.
+add_executable(mod_mat_keys_test
+    mod_mat_keys_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
+    ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+target_include_directories(mod_mat_keys_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_mat_keys_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_mat_keys_test
+         COMMAND mod_mat_keys_test ${CMAKE_SOURCE_DIR}/docs/src/modding/shaders.md)
+set_tests_properties(mod_mat_keys_test PROPERTIES LABELS "mods")
+
 # mod_object_test - a mod's compiled object against its stamp
 # (core/mods/mod_object.c): an emptied, cut or missing object is stale, a
 # one-line stamp is unproven, and a failed write never leaves an object

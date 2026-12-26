@@ -1011,11 +1011,29 @@ typedef struct {
     char key[65];
 } shader_twin_in_t;
 
+/** @brief Report whether a file the plain module was compiled from changed since that compile.
+ *
+ * Its cache stamp lists them by content (openpete_mod_shader_stamp_current).
+ * A module with no stamp on disk, whose cache could not be written, is taken
+ * as unchanged.
+ * @param p The shader's paths.
+ * @param key The build key the plain modules were built under.
+ * @return 1 when the stamp is there and no longer holds, else 0. */
+static int shader_plain_stale(const shader_paths_t* p, const char* key) {
+    char stamp[sizeof p->build_dir + sizeof p->flat + sizeof ".hash"];
+    snprintf(stamp, sizeof stamp, "%s/%s.hash", p->build_dir, p->flat);
+    char* text = openpete_mod_glsl_read_file(stamp, NULL);
+    const int stale = text && !openpete_mod_shader_stamp_current(stamp, key, openpete_mods_sdk_dir());
+    free(text);
+    return stale;
+}
+
 /** @brief Compile a shader's filtered twins from its source through the shader compile cache (a mod_twin_build_fn).
  *
  * The cache files take the profile's suffix and `.filt`. A source edited
- * since its shader was registered has another build key: the shader then has
- * no twins until the edit is registered.
+ * since its shader was registered has another build key, and an edited include
+ * leaves the plain module's stamp stale (shader_plain_stale): the shader then
+ * has no twins until the edit is registered.
  * @param t The record; its input is the shader_twin_in_t. */
 static void shader_twin_build(openpete_mod_twin* t) {
     static const char* const k_suffix[OPENPETE_MOD_TWIN_PROFILES] = { ".filt", ".portal.filt", ".actor.filt" };
@@ -1027,8 +1045,9 @@ static void shader_twin_build(openpete_mod_twin* t) {
     char key[65];
     shader_paths(in->mod_dir, in->path, &p);
     char* src = openpete_mod_glsl_read_file(p.src_path, NULL);
-    if (!src || shader_compute_key(in->mod_dir, in->path, key) != 0 || strcmp(key, in->key) != 0) {
-        OPL_WARN_F("mods", "%s: shader %s: the source changed since it was registered - its draws stay "
+    if (!src || shader_compute_key(in->mod_dir, in->path, key) != 0 || strcmp(key, in->key) != 0 ||
+        shader_plain_stale(&p, key)) {
+        OPL_WARN_F("mods", "%s: shader %s: the source or an include changed since it was registered - its draws stay "
                    "unfiltered", t->owner, in->path);
         free(src);
         return;
@@ -1911,15 +1930,32 @@ int openpete_mods_material_terrain_bucket_gpu(
     return 0;
 }
 
+/** @brief Log a registered material the texture filter does not reach: one whose fragment is a prebuilt module, or one with a vertex shader.
+ *
+ * The filter draws with a twin compiled from the fragment's source, which a
+ * prebuilt has none of (shader_twin_attach), and it reads words the engine's
+ * own vertex stage hands on. Terrain is always drawn with the engine's, so a
+ * vertex shader leaves a terrain material filtered.
+ * @param id The mod id.
+ * @param channel The selector's channel, -1 for any.
+ * @param vert_shader The vertex handle, or -1.
+ * @param frag_shader The fragment handle, or -1. */
+static void material_unfiltered_log(const char* id, int channel, int vert_shader, int frag_shader) {
+    if (frag_shader >= 0 && !shader_at(frag_shader)->key[0])
+        OPL_INFO_F("mods", "%s: material with prebuilt frag %s: the texture filter does not reach it", id,
+                   shader_at(frag_shader)->path);
+    else if (vert_shader >= 0 && channel != OP_CHAN_TERRAIN)
+        OPL_INFO_F("mods", "%s: material with vert %s: the texture filter does not reach it%s", id,
+                   shader_at(vert_shader)->path, channel == -1 ? " outside terrain" : "");
+}
+
 /** @brief Body of openpete_mods_material_register, run under the registry write lock.
  *
  * Validates the selector, the shader handles and, for a refine material,
  * where the refine can take effect (mod_mat_refine_valid), then appends the material
  * through mod_mat_append, which registers it enabled, bumps the terrain
  * epoch when it could bucket terrain, and re-arms the tag split. A material
- * with a vertex shader is logged as unfiltered: the texture filter reads
- * words the engine's own vertex stage hands on. Terrain is always drawn with
- * the engine's, so a terrain material is not. */
+ * the texture filter does not reach is logged (material_unfiltered_log). */
 static int openpete_mods_material_register_locked(openpete_mod_t* self,
                                     const openpete_mod_material_selector_t* sel,
                                     int vert_shader, int frag_shader,
@@ -1961,9 +1997,7 @@ static int openpete_mods_material_register_locked(openpete_mod_t* self,
                                    openpete_mods_api_pin_of(self),
                                    fits ? slot_generation_next() : 0u);
     if (idx >= 0 && frag_shader >= 0) shader_link_to_materials(frag_shader, shader_at(frag_shader));
-    if (idx >= 0 && vert_shader >= 0 && sel->channel != OP_CHAN_TERRAIN)
-        OPL_INFO_F("mods", "%s: material with vert %s: the texture filter does not reach it%s", id,
-                   shader_at(vert_shader)->path, sel->channel == -1 ? " outside terrain" : "");
+    if (idx >= 0) material_unfiltered_log(id, sel->channel, vert_shader, frag_shader);
     return idx;
 }
 int openpete_mods_material_register(openpete_mod_t* self,
