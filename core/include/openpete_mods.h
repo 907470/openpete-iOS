@@ -1467,6 +1467,9 @@ typedef struct {
     /* Declare `len` as a level entry's Data length in the guest WAD TOC
      * (len 0 = restore the stock length). 0 ok, -1 = TOC not live. */
     int (*declare_data_len)(CPUState* cpu, int level_id, uint32_t len);
+    /* The Data length the guest WAD TOC declares for a level, 0 when it
+     * has no entry or the TOC is not live. */
+    uint32_t (*data_len)(CPUState* cpu, int level_id);
     /* lower_snake level name (or decimal id string) -> id, -1 unknown. */
     int (*resolve_name)(const char* name);
     /* Trigger a transition into level_id from live gameplay (the
@@ -3244,6 +3247,11 @@ void     openpete_mods_registry_state_save(void* dst);
  * @param src Saved section bytes, or NULL.
  * @param size Section size in bytes. */
 void     openpete_mods_registry_state_apply(const void* src, uint32_t size);
+/** @brief Have the next tick compare every declared replace's length with the row's file.
+ *
+ * A row of the table in core/record/state_stores.c.
+ * @param id The state's id, unused. */
+void     openpete_mods_registry_state_loaded(uint64_t id);
 
 #ifdef __cplusplus
 }

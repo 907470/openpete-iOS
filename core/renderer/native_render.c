@@ -3550,6 +3550,10 @@ void openpete_native_scene_set_letterbox(float top_y, float bottom_y, float h, i
     s_lb_accum.over_fade = over_fade ? 1 : 0;
 }
 
+/* Set by a state load: the next canonical capture has no tick before it. */
+static int s_carry_fresh OP_GUARDED_BY(sim), s_fade_fresh OP_GUARDED_BY(sim);
+void openpete_native_scene_state_loaded(uint64_t id) OP_REQUIRES(sim) { (void)id; s_carry_fresh = s_fade_fresh = 1; }
+
 /** @brief Commit this tick's letterbox record as the current one and roll the previous.
  *
  * A tick with no record keeps the bar geometry of the last one at height 0,
@@ -3656,7 +3660,7 @@ void openpete_native_scene_commit_fade(void) OP_REQUIRES(sim) {
         s_after_repeat = 1;
         return;
     }
-    if (s_after_repeat) { s_fade_curr = 0; s_overlay_carry_freeze = 0; s_after_repeat = 0; }
+    if (s_after_repeat || s_fade_fresh) { s_fade_curr = 0; s_overlay_carry_freeze = 0; s_after_repeat = s_fade_fresh = 0; }
     s_fade_prev = s_fade_curr;
     /* The fade is active this tick only if the game actually called set_fade
      * since the last commit; else it ended (the game stopped calling) -> off. */
@@ -4499,6 +4503,7 @@ void openpete_native_scene_capture_overlay(void) OP_REQUIRES(sim) {
      * time would judder against the 3D scene it sits over. */
     s_overlay_curr_ns = openpete_interp_tick_stamp();
     letterbox_commit();
+    if (s_carry_fresh) { s_carry_fresh = 0; s_overlay_prev_n = 0; s_overlay_prev_ns = 0; s_lb_prev = s_lb_curr; }
     carry_commit();
     /* Taken before the compose, which itself appends re-applied copies. */
     const int reapplied = scene_holds_reapplied();

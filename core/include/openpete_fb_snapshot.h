@@ -62,6 +62,20 @@ extern "C" {
 void openpete_fb_snapshot_note_draw_env(int clip_x, int clip_y, int clip_w, int clip_h,
                                         int ofs_x, int ofs_y, int isbg);
 
+/** @brief Remember which copies the store's pictures stand for when a state file is written.
+ *
+ * A row of the table in core/record/state_stores.c.
+ * @param id The state's id. */
+void openpete_fb_snapshot_state_saved(uint64_t id) OP_REQUIRES(sim);
+
+/** @brief Drop every picture that does not stand for the framebuffer of the state just loaded.
+ *
+ * A state this process wrote keeps the pictures whose copies are the ones it
+ * was saved with. Any other finds none: its windows show nothing until the
+ * game copies anew, where a kept picture would show another place.
+ * @param id The state's id. */
+void openpete_fb_snapshot_state_loaded(uint64_t id) OP_REQUIRES(sim);
+
 /** @brief Record that the scene the game's render last fed is complete.
  *
  * Called at the canonical capture, after the tick's 2D is fed. A later

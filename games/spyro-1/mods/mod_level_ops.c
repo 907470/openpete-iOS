@@ -280,6 +280,17 @@ static int ops_declare_data_len(CPUState* cpu, int level_id, uint32_t len) {
     return 0;
 }
 
+/** @brief Return the data length a level's guest WAD TOC entry declares.
+ *
+ * @param cpu The guest CPU state.
+ * @param level_id The level id, 10 to 65.
+ * @return The length in bytes, 0 for an id without an entry. */
+static uint32_t ops_data_len(CPUState* cpu, int level_id) {
+    if (level_id < 10 || level_id > SLOT_LEVEL_ID) return 0;
+    const int index = (level_id / 10 - 1) * 6 + level_id % 10;
+    return index > SLOT_INDEX ? 0 : cpu->read_word(entry_addr(index) + 12u);
+}
+
 int spyro1_level_resolve(const char* arg); /* levelwarp.c */
 /** @brief Resolves a level name or numeric string to a level id for the mod registry.
  *
@@ -840,6 +851,7 @@ static const openpete_level_ops_t s_spyro1_level_ops = {
     .adopt_slot       = ops_adopt_slot,
     .retarget_slot    = ops_retarget_slot,
     .declare_data_len = ops_declare_data_len,
+    .data_len         = ops_data_len,
     .resolve_name     = ops_resolve_name,
     .enter_level      = ops_enter_level,
     .read_level_data  = ops_read_level_data,

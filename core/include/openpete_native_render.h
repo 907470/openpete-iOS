@@ -3698,6 +3698,11 @@ void openpete_native_scene_led_head(int release) OP_REQUIRES(sim);
  * both words, with the previous equal to the current; the first present
  * after a run of repeats rolls from no previous word. */
 void openpete_native_scene_commit_fade(void) OP_REQUIRES(sim);
+/** @brief Have the next canonical capture stand alone: a loaded state has no tick before it for the 2D, the letterbox and the fade to be lerped from.
+ *
+ * A row of the table in core/record/state_stores.c.
+ * @param id The state's id, unused. */
+void openpete_native_scene_state_loaded(uint64_t id) OP_REQUIRES(sim);
 
 /** @brief Write the offscreen target to a PNG.
  *

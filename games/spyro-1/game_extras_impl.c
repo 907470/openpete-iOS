@@ -844,6 +844,7 @@ static const openpete_park_site_t k_replay_sites[] = {
 /* The host stores a loaded state file rebuilds or drops. */
 static const openpete_state_store_t k_state_stores[] = {
     PSYQ_MUSIC_STATE_STORE,
+    { "WAD overlay level", OPENPETE_STORE_REBUILD, spyro1_mod_wad_state_loaded, NULL },
 };
 
 /* pad_read_pc: PadVSync (spyro-1/src/gamepad.c) @ 0x80053C68, the game's

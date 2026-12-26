@@ -1068,6 +1068,35 @@ static void custom_warp_step(CPUState* cpu) {
     }
 }
 
+/* Set by a state load until the next tick compares the lengths. */
+static atomic_int s_lengths_unverified;
+
+void openpete_mods_registry_state_loaded(uint64_t id) {
+    (void)id;
+    atomic_store(&s_lengths_unverified, 1);
+}
+
+/** @brief After a state load, take back each declared replace whose length in guest RAM is not the row's file size.
+ *
+ * The state brings the length the file had when it was saved. The WAD
+ * overlay serves a file only at the declared length, so a level rebuilt
+ * since would load as its stock donor; the row then declares again.
+ * @param cpu Live game CPU. */
+static void custom_lengths_verify(CPUState* cpu) {
+    if (!atomic_load(&s_lengths_unverified) || openpete_speculative || openpete_replaying) return;
+    if (!level_ops() || !level_ops()->data_len) return;
+    atomic_store(&s_lengths_unverified, 0);
+    for (int i = 0; i < custom_count(); i++) {
+        custom_level_t* r = custom_at(i);
+        if (!r->declared_replace || !r->data_size) continue;
+        const uint32_t len = level_ops()->data_len(cpu, r->donor_id);
+        if (len == r->data_size) continue;
+        OPL_INFO_F("mods", "custom level \"%s\": the loaded state declares %u bytes, the file has %u",
+                   r->name, len, r->data_size);
+        r->declared_replace = 0;
+    }
+}
+
 /** @brief Keep each custom-level row's replace declaration in sync, then run a queued warp.
  *
  * On a committed tick a queued slot/replace toggle is taken first
@@ -1079,6 +1108,7 @@ static void custom_warp_step(CPUState* cpu) {
  * warp runs through custom_warp_step on committed ticks.
  * @param cpu Live game CPU. */
 static void custom_tick(CPUState* cpu) {
+    custom_lengths_verify(cpu);
     static unsigned s_tickno = 0;
     custom_env_schedule(++s_tickno);
     if (!level_ops() || !custom_count()) return;

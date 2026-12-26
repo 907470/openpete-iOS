@@ -735,6 +735,21 @@ target_include_directories(audio_volume_test PRIVATE
 set_target_properties(audio_volume_test PROPERTIES C_STANDARD 99)
 add_test(NAME audio_volume_test COMMAND audio_volume_test)
 
+# fb_snapshot_state_test - a loaded state keeps the framebuffer pictures of the
+# pause it was saved in and finds none of any other. The TU includes
+# native_fb_snapshot.c with stubs for the scene ring and the VRAM model.
+add_executable(fb_snapshot_state_test
+    fb_snapshot_state_test.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(fb_snapshot_state_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+target_link_libraries(fb_snapshot_state_test PRIVATE SDL3::SDL3-static)
+set_target_properties(fb_snapshot_state_test PROPERTIES C_STANDARD 11)
+add_test(NAME fb_snapshot_state_test COMMAND fb_snapshot_state_test)
+
 # state_op_queue_test - the order queued savestate requests run in: a save or
 # a bug report passes a load that waits for its park site, and a save over the
 # slot such a load reads ends the load.
@@ -749,6 +764,22 @@ target_include_directories(state_op_queue_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include/psxrt)
 set_target_properties(state_op_queue_test PROPERTIES C_STANDARD 11)
 add_test(NAME state_op_queue_test COMMAND state_op_queue_test)
+
+# wad_overlay_state_test - the file that serves a Spyro 1 level's WAD entry is
+# decided anew after a loaded state: a custom level and its donor share the
+# entry's sectors, and the custom file runs past the stock entry's end.
+add_executable(wad_overlay_state_test
+    wad_overlay_state_test.c
+    ${CMAKE_SOURCE_DIR}/games/spyro-1/mods/mod_wad_overlay.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(wad_overlay_state_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/games/spyro-1
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+target_link_libraries(wad_overlay_state_test PRIVATE SDL3::SDL3-static)
+set_target_properties(wad_overlay_state_test PROPERTIES C_STANDARD 11)
+add_test(NAME wad_overlay_state_test COMMAND wad_overlay_state_test ${CMAKE_CURRENT_BINARY_DIR})
 
 # music_route_test - the song a Spyro 1 music stream plays: the track of a
 # stream a savestate restores, found from its start LBA and channel, and the
@@ -1884,6 +1915,22 @@ target_include_directories(music_stream_test PRIVATE
 set_target_properties(music_stream_test PROPERTIES C_STANDARD 11)
 target_link_libraries(music_stream_test PRIVATE SDL3::SDL3-static)
 add_test(NAME music_stream_test COMMAND music_stream_test)
+
+# state_stores_test - the id that names a state file to the host stores, from
+# its bytes and from the file, and the rows a save and a load reach.
+add_executable(state_stores_test
+    state_stores_test.c
+    ${CMAKE_SOURCE_DIR}/core/record/state_stores.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(state_stores_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/host
+    ${CMAKE_SOURCE_DIR}/third_party/xxhash
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(state_stores_test PROPERTIES C_STANDARD 11)
+target_link_libraries(state_stores_test PRIVATE SDL3::SDL3-static)
+add_test(NAME state_stores_test COMMAND state_stores_test)
 
 # spual_state_test - the SPU's exported state: a file's values that would index
 # outside the SPU's memory are refused by name, the volumes read back from a

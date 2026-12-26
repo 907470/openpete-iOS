@@ -43,6 +43,14 @@ void mod_wad_setloc(uint32_t sector);
  * @param host_buf Host pointer to the read's destination buffer.
  * @param sectors The number of 2048-byte data sectors read. */
 void mod_wad_apply(uint8_t* host_buf, int sectors);
+
+/** @brief Decide anew which file serves the resident level's WAD entry: a loaded state brought another level, or another owner of the same sectors.
+ *
+ * The decision is made at the first read of a level load and holds for the
+ * reads the level makes later, such as a dragon's cutscene; after a state
+ * load that first read is not repeated.
+ * @param id The state's id, unused. */
+void spyro1_mod_wad_state_loaded(uint64_t id);
 /** @brief Reads a level's stock data WAD entry host-side from the user's disc image.
  *
  * Reads the entry the disc's own WAD TOC names, independent of any

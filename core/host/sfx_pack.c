@@ -946,6 +946,12 @@ void sfx_pack_invalidate_range(uint32_t addr, uint32_t len)
     }
 }
 
+void sfx_pack_state_loaded(uint64_t id)
+{
+    (void)id;
+    memset(s_cache, 0, sizeof s_cache);
+}
+
 void sfx_pack_census(sfx_pack_census_t* out)
 {
     uint64_t total = 0, run = 0;
