@@ -70,6 +70,7 @@ uint sample_word(int u, int v)
  * elsewhere; without the define it is the stage's own alone, and the module
  * is that of a source without a filter. */
 #ifdef OP_SCENE_FILT
+#define OP_SF_WALK   /* the stage draws walked terrain */
 #include "psx_filter_scene.glsl"
 #ifdef OP_SCENE_CENSUS
 #include "psx_scene_census.glsl"
@@ -110,6 +111,7 @@ void main()
 #endif
 #ifdef OP_SCENE_FILT
     const bool filt = op_sf_on(lad);
+    OP_SF_LADDER(lad, lpos);
     OpSceneTexel sf;
     if (filt) sf = op_sf_shade(uv, ti, col.a);
 #endif

@@ -1,7 +1,9 @@
 # File locations
 
 `openpete --config-report`<!-- id: flag:--config-report --> prints
-every location below as this install resolves it, then exits.
+the config files, the save target and the `cards`, `states`, `logs`,
+`library`, `mods`, `assets`, `bk2`, `screenshots` and `bugreports` folders as
+this install resolves them, then exits. `cache` lies beside `logs`.
 
 ## What OpenPete writes
 
@@ -80,8 +82,9 @@ program's folder is not writable, per-user is used and the log says so.
 
 A release package holds, next to the program: the shipped `openpete.toml`
 and `gamecontrollerdb.txt`; `recomp/`, the compiler and recompiler that
-build the game code on [first run](glossary.md#first-run-compile); and `sdk/`, the mod SDK with its
-documentation and examples, in packages built with it.
+build the game code on [first run](glossary.md#first-run-compile); `docs/`, a
+copy of this guide; and `sdk/`, the mod SDK with its examples, in packages
+built with it.
 
 ## Files from earlier versions
 

@@ -1,0 +1,13 @@
+The present thread uses the display without claiming it.
+Rows: spyro-1:eager=FAIL
+
+--- a/core/runtime/present_thread.c
++++ b/core/runtime/present_thread.c
+@@ -569,7 +569,6 @@
+     s_pt.service_acc = 0;
+     if (s_staged.valid) { s_staged.valid = 0; s_pt.discarded++; }
+     s_pt.pre_held = 0;   /* the deactivation released any held image */
+-    openpete_native_display_claim();
+ }
+ 
+ /** @brief Load one present-thread cost average (relaxed).

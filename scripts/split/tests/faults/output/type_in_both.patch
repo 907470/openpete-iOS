@@ -1,0 +1,18 @@
+A type is defined in the header and in the source.
+expect: script lines code
+
+diff --git a/core/renderer/big.c b/core/renderer/big.c
+index 6c6f529..5ca6e22 100644
+--- a/core/renderer/big.c
++++ b/core/renderer/big.c
+@@ -12,6 +12,10 @@
+ static int s_rows[BIG_ROWS];
+ 
+ #define BIG_BOUND 12
++typedef struct carry_scratch {
++    int   depth;   /* reached so far */
++    float at[3];
++} carry_scratch_t;
+ 
+ /* --- the carry ---
+  * Its functions call each other in both directions. */

@@ -59,7 +59,7 @@ sub-tick is invisible to a headless capture.
 | Oracle | `tests/harness/check_psx_oracle.sh` | Gameplay state matches the PSX reference capture, tick for tick. |
 | Presentation golden | `tests/harness/check_presentation_golden.sh` | The rendered screenshot corpus is unchanged, or intentionally re-blessed with `--bless`. |
 | Mods | `tests/harness/check_mods.sh` | The mod PoC ladder, including per-mod `modtest.toml` scenarios (ctest `mod_ladder_games`, `mod_ladder_matrix` and `mod_ladder_timeline`, one `--section` each; ~19 min together). |
-| Vulkan validation | `tests/harness/check_vk_validation.sh [--game SLUG] [--leg=boot\|cache]` | The Vulkan validation layer reports no error and no unread vertex output outside the accepted shader pairs, on the boot-to-level path and with the terrain cache forced on (ctest `-L validation`). `scripts/setup_vk_validation.sh` installs the pinned layer in `.tools/`; the cache leg skips on a layer that predates pipeline libraries. |
+| Vulkan validation | `tests/harness/check_vk_validation.sh [--game SLUG] [--leg=boot\|cache\|filter\|bringup]` | The Vulkan validation layer reports no error and no unread vertex output outside the accepted shader pairs, on the boot-to-level path with the terrain cache forced on, with the texture filter on, and in a bring-up that fails (ctest `-L validation`). `scripts/setup_vk_validation.sh` installs the pinned layer in `.tools/`; the cache leg skips on a layer that predates pipeline libraries. |
 
 Oracle internals are in [`psx-oracle.md`](psx-oracle.md).
 The presentation golden runs across several machines through
@@ -188,8 +188,10 @@ one shared pipeline cache, `~/.cache/openpete-harness/cache`
 (`OPENPETE_SANDBOX_CACHE`), so runs stay warm. `op_sandbox_run_root` and
 `hostenv.sandbox_run_root()` make a fresh root per run; `pg_capture` uses
 one for every run. `scripts/lib/wslenv.sh` and `hostenv.child_env` forward
-the root to a Windows exe as a Windows path; a root on a Windows drive
-gets a plain cache directory instead of the link.
+the root to a Windows exe as a Windows path, and the shared cache directory
+as `OPENPETE_PIPELINE_CACHE_DIR` (the caller's own, when it sets one), since
+Windows does not follow the link; a
+root on a Windows drive gets a plain cache directory instead of the link.
 `scripts/fences/sandbox_guard.py` (in the `openpete_launch_guards` build
 target) refuses a script that launches the game without the library or the
 variable; a script that needs the player's real state or a fresh-user

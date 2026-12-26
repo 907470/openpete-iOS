@@ -1149,8 +1149,9 @@ void text_moby_native_version(void) {
     }
     if (s_ver_pushed > 0) return;   /* the string never changes */
 
-    const int tagged = openpete_build_tagged();
-    const char* text = tagged ? openpete_build_version() : openpete_build_commit();
+    const char* demo = openpete_native_version_demo();
+    const int tagged = !demo && openpete_build_tagged();
+    const char* text = demo ? demo : tagged ? openpete_build_version() : openpete_build_commit();
     const float cap = tagged ? VER_CAP_H : VER_CAP_H_UNTAGGED;
     const float region_w = 2.0f * VER_ORIGIN_X + measure_string(text, cap);
     const float region_h = 2.0f * VER_ORIGIN_Y + cap;

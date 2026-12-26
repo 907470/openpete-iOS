@@ -1,0 +1,15 @@
+The comment above a moved macro is gone.
+expect: script lines
+
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..fc21a1f 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -10,7 +10,6 @@ static void carry_note(const carry_scratch_t *s);
+ 
+ static int s_carried;
+ 
+-/* How far one step goes. The bound below is of the same kind. */
+ #define CARRY_STEP 3
+ #define CARRY_UNUSED 11   /* nothing expands it */
+ 

@@ -10,6 +10,12 @@
  *   condition signal before the wait: deadlock found; a timed wait: none;
  *   a bug behind one data choice: not found at (0,0), found at (0,1);
  *   a bug behind one time advance: not found at (0,0), found at (0,1);
+ *   a bug at cost (2,1) behind one of 4,032 pairs of preemptions: found by the
+ *     exhaustive search; a sample that finds it reports (2,1) under a wider
+ *     bound, and its choice string reproduces its trace;
+ *   a sample: the size asked for, the same set of schedules for one worker as
+ *     for several, another set for another seed, and the exhaustive set when
+ *     it is as large as that;
  *   replay of a failing DFS and a failing PCT choice string reproduces the
  *   failing trace byte for byte.
  * Usage: sched_calibrate <output directory> [jobs] */
@@ -98,6 +104,40 @@ static void scen_six(void *arg)
     const int t = sched_thread_create(two_points, NULL, "B", RA);
     sched_point(SCHED_OP_POINT, &s_marker, "A1");
     sched_point(SCHED_OP_POINT, &s_marker, "A2");
+    sched_thread_join(t, RA);
+}
+
+enum { DEEP_POINTS = 64, DEEP_CHOICES = 64 };
+static int s_deep_b;   /* yields thread B has passed */
+
+/** @brief Thread body: DEEP_POINTS yields, counted in s_deep_b.
+ * @param arg Unused.
+ * @return 0. */
+static int deep_points(void *arg)
+{
+    (void)arg;
+    for (int i = 0; i < DEEP_POINTS; i++) {
+        sched_point(SCHED_OP_POINT, &s_marker, "B");
+        s_deep_b++;
+    }
+    return 0;
+}
+
+/** @brief A bug behind two preemptions and one data choice: thread A's first step runs between B's second and third, then any of DEEP_CHOICES data choices is not the default.
+ *
+ * Every failing schedule costs exactly (2,1), whatever the bound: no other
+ * placing of A's first step reaches the choices, and the first one that is
+ * not the default ends the schedule.
+ * @param arg Unused. */
+static void scen_deep(void *arg)
+{
+    (void)arg;
+    const int t = sched_thread_create(deep_points, NULL, "B", RA);
+    sched_point(SCHED_OP_POINT, &s_marker, "A1");
+    if (s_deep_b == 2)
+        for (int i = 0; i < DEEP_CHOICES; i++)
+            if (sched_choose(64, "deep") != 0) sched_fail("choice %d taken", i);
+    for (int i = 1; i < DEEP_POINTS; i++) sched_point(SCHED_OP_POINT, &s_marker, "A");
     sched_thread_join(t, RA);
 }
 
@@ -332,6 +372,55 @@ static void check_replay(void)
     check_replay_of("pct", &c, &r);
 }
 
+/** @brief The bug at cost (2,1): the exhaustive search finds it, and a sample that does reports its cost and a trace that replays. */
+static void check_deep(void)
+{
+    char path[1024], d[1024];
+    snprintf(path, sizeof path, "%s/sample-deep.trace", s_dir);
+    sched_result r;
+    sched_config c = dfs(scen_deep, NULL, 2, 1);
+    run("deep", &c, &r);
+    snprintf(d, sizeof d, "found=%d at (%d,%d), schedule %ld", r.found, r.found_p, r.found_d, r.found_at);
+    verdict("cost (2,1), exhaustive", r.found && r.found_p == 2 && r.found_d == 1, d);
+    c.max_deviations = 3; c.sample = 1000; c.trace_path = path;
+    for (c.seed = 1; c.seed <= 100; c.seed++) {
+        sched_explore(&c, &r);
+        if (r.found) break;
+    }
+    sched_print_result("deep, sampled", &r);
+    snprintf(d, sizeof d, "found=%d at (%d,%d) under (2,3), seed %d, draw %ld of the sample", r.found, r.found_p, r.found_d,
+             (int)c.seed, r.found_at - r.whole);
+    verdict("cost (2,1), sampled", r.found && r.found_p == 2 && r.found_d == 1 && r.found_at > r.whole, d);
+    check_replay_of("sample", &c, &r);
+}
+
+/** @brief A sample's size, and its set of schedules against the workers, the seed and the exhaustive search. */
+static void check_sample(void)
+{
+    sched_result one, many, other;
+    char d[1024];
+    sched_config c = dfs(scen_deep, NULL, 2, 1);
+    c.stop_on_fail = 0; c.sample = 500; c.seed = 7;
+    c.jobs = 1;
+    run("sample, one worker", &c, &one);
+    c.jobs = s_jobs > 1 ? s_jobs : 4;
+    run("sample, workers", &c, &many);
+    c.seed = 8;
+    run("sample, other seed", &c, &other);
+    snprintf(d, sizeof d, "%ld whole + %ld sampled of 500", many.whole, many.schedules - many.whole);
+    verdict("sample size", many.schedules - many.whole == 500 && one.schedules == many.schedules, d);
+    snprintf(d, sizeof d, "1 worker %016llx, %d workers %016llx, other seed %016llx", (unsigned long long)one.set_digest,
+             c.jobs, (unsigned long long)many.set_digest, (unsigned long long)other.set_digest);
+    verdict("one seed, one set", one.set_digest == many.set_digest && one.set_digest != other.set_digest, d);
+    c = dfs(scen_signal, &s_marker, 3, 2);
+    run("exhaustive", &c, &one);
+    c.sample = 100000; c.seed = 7;
+    run("sample of everything", &c, &many);
+    snprintf(d, sizeof d, "%ld and %ld schedules, complete=%d", one.schedules, many.schedules, many.complete);
+    verdict("sample of everything", many.whole > 0 && many.schedules > many.whole && many.complete &&
+            one.schedules == many.schedules && one.set_digest == many.set_digest, d);
+}
+
 /** @brief Run every calibration check.
  * @param argc Argument count.
  * @param argv Output directory, optional jobs.
@@ -347,6 +436,8 @@ int main(int argc, char **argv)
     check_blocking();
     check_deviation();
     check_replay();
+    check_deep();
+    check_sample();
     printf("calibrate: %s (%d disagreement(s))\n", s_bad ? "FAIL" : "PASS", s_bad);
     return s_bad ? 1 : 0;
 }

@@ -24,6 +24,10 @@
 #                   `compile FAILED`, each mod logs armed; scene-sepia's
 #                   present-hook draw_text lays out overlay vertices (the
 #                   run renders one screenshot, so the hook runs).
+#   op_time         a postfx pass writes op_time in milliseconds as colour:
+#                   both captures of one run read a time above 0 and within
+#                   the run's own wall time (so not the machine's uptime),
+#                   and the later capture reads the larger one.
 #   compile-mods    --compile-mods against the test SDK writes a crt-beans
 #                   object under .build/<game>/ for every staged game.
 #   assets          a mod with assets/ and assets/spyro-2/ registers
@@ -282,6 +286,64 @@ if [ "$n_text" -eq 0 ] && [ "${n_verts:-0}" -gt 0 ]; then
     ok "draw_text served: ${n_verts} overlay verts, no unsupported line"
 else
     bad "draw_text on $PG_GAME: ${n_verts:-0} overlay verts, $n_text unsupported lines"
+fi
+
+# ── M3b. op_time counts from the start of the program ────────────────────
+say "postfx: op_time counts from the program's start on $PG_GAME"
+ot="$WORK/optime"
+mkdir -p "$ot/op-time-probe/shaders" "$ot/op-time-probe/src"
+printf '[mod]\nid = "op-time-probe"\nname = "op-time-probe"\nversion = "0.1.0"\ngame = "%s"\napi = %s\nstate = "none"\nrunahead = "pure"\n' \
+    "$PG_GAME" "$API_VER" > "$ot/op-time-probe/mod.toml"
+echo op-time-probe > "$ot/enabled.txt"
+# Milliseconds as 32 bits: the left half holds the low 24 in RGB, the right
+# half the high 8 in R and the marker 0xA5, 0x5A in G and B.
+cat > "$ot/op-time-probe/shaders/time.frag" <<'GLSL'
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define OP_POSTFX_STAGE_FRAGMENT 1
+#include "openpete_shader_api.glsl"
+void main() {
+    uint ms = uint(op_time * 1000.0);
+    uvec3 b = op_uv.x < 0.5 ? uvec3(ms, ms >> 8, ms >> 16) & 255u
+                            : uvec3(ms >> 24, 0xA5u, 0x5Au);
+    op_color = vec4(vec3(b) / 255.0, 1.0);
+}
+GLSL
+cat > "$ot/op-time-probe/src/probe.c" <<'CSRC'
+#include <openpete_mod_api.h>
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    int frag = api->shader_register(self, "shaders/time.frag");
+    int fx = frag < 0 ? -1 : api->postfx_register(self, frag, OP_POSTFX_COMPOSITE, 1000);
+    if (fx >= 0) api->postfx_enable(self, fx, 1);
+    return 0;
+}
+CSRC
+ot_a=$((300 + KEY0)); ot_b=$((500 + KEY0))
+ot_t0=$SECONDS
+RUN_OUTS="$ot/shot__$ot_a-vk.png,$ot/shot__$ot_b-vk.png" run_game "$ot" $((520 + KEY0)) \
+    --renderer vk --screenshot-on-frame "$ot_a,$ot_b" \
+    --screenshot-output "$ot/shot__{n}.png" > "$WORK/optime.log" 2>&1
+ot_wall=$((SECONDS - ot_t0 + 1))
+ot_read="$(python3 - "$ot_wall" "$ot/shot__$ot_a-vk.png" "$ot/shot__$ot_b-vk.png" <<'PYEOF'
+import sys
+from PIL import Image
+def seconds(path):
+    im = Image.open(path).convert("RGB")
+    w, h = im.size
+    lo, hi = im.getpixel((w // 4, h // 2)), im.getpixel((w * 3 // 4, h // 2))
+    if hi[1:] != (0xA5, 0x5A):
+        sys.exit(f"marker missing in {path}: {hi}")
+    return (lo[0] | lo[1] << 8 | lo[2] << 16 | hi[0] << 24) / 1000
+wall, a, b = int(sys.argv[1]), seconds(sys.argv[2]), seconds(sys.argv[3])
+print(f"{a:.3f} s then {b:.3f} s in a run of at most {wall} s",
+      "OK" if 0 < a < b <= wall else "BAD")
+PYEOF
+)"
+if [ "${ot_read##* }" = "OK" ]; then
+    ok "op_time ${ot_read% OK}"
+else
+    bad "op_time ${ot_read:-not read (see $WORK/optime.log)}"
+    grep -E "op-time-probe" "$WORK/optime.log" | head -5
 fi
 
 # ── M4. --compile-mods: one crt-beans object per staged game ─────────────

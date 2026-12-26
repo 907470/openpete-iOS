@@ -1,0 +1,14 @@
+The supersampled arm gives the key pass the window extent, not its target's.
+Rows: spyro-1:ssaa=FAIL spyro-1:direct=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24276,7 +24276,7 @@
+         s_pc.arm = PC_ARM_SSAA;
+         rhi_gpu_zone_begin(s_nr.dev, "sc.scene");
+         { int kw, kh; rhi_texture_extent(s_nr.ss_rtt, &kw, &kh);
+-          native_terrain_key_pass(0, kw, kh); }
++          native_terrain_key_pass(0, s_nr.win_w, s_nr.win_h); }
+         rhi_gpu_zone_begin(s_nr.dev, "sc.rtbegin");
+         rhi_begin_render_target(s_nr.dev, s_nr.ss_rtt, 0.0f, 0.0f, 0.0f, 1.0f);
+         rhi_gpu_zone_end(s_nr.dev);

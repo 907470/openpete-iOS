@@ -23,7 +23,8 @@ coordinates are not snapped.
 
 `--raster-quantize N` resamples the 3D scene to N times the PlayStation's
 512x240 grid, one sample per cell as the hardware drew it. 1 is the original
-resolution: 224 visible lines across the screen, as on a TV. 0 turns it off;
+resolution: 224 visible lines across the screen on Spyro 1 and 216 on Spyro 2
+and 3, as on a TV. 0 turns it off;
 the dev overlay row takes 0 to 16 <!-- id: knob:raster_quantize home -->, the
 settings menu offers **OFF**, **1X**, **2X**, **4X**, **8X** and **16X**.
 The grid stays aligned with the wobble grid at every N.

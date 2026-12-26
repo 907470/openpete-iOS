@@ -1,0 +1,13 @@
+The live chrome leaves out the settings menu block.
+Rows: spyro-1:overlays=FAIL
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24171,7 +24171,6 @@
+         draw_perf_overlay();
+         draw_version_overlay();
+         draw_osd_overlay();
+-        draw_menu_overlay();
+     }
+     if (s_overlay_live && !native_postfx_point_active(0))
+         openpete_devui_render(s_nr.dev);

@@ -68,8 +68,8 @@ enum { PT_MAX_MUTANTS = 16 };
 typedef struct pt_mut_result {
     int ran;              /**< the mutant's process ran its exploration */
     int prop;             /**< detecting property + 1; 0 undetected; -1 a failure no armed property names */
-    int p, d;             /**< bound pair at detection */
-    long schedules;       /**< schedules run until detection (all workers) */
+    int p, d;             /**< cost of the detecting schedule */
+    long schedules;       /**< number of the detecting schedule, or the schedules run */
     long trace_lines;     /**< lines of the failing schedule's trace */
     double wall_s;        /**< exploration wall time */
     char msg[240];        /**< the failure message */
@@ -91,10 +91,35 @@ static pt_counters *g_report;   /* the suite's shared counters, where a mutant's
  * own, and reports which disarmed property fired first. */
 static unsigned g_armed = ~0u;
 
-void pt_site_hit(pt_site site) { if (g_ctr && site < PT_SITE_COUNT) __atomic_add_fetch(&g_ctr->site[site], 1, __ATOMIC_RELAXED); }
+/** What the current schedule counted. Only the thread holding the baton counts, so plain adds do; the
+ * schedule's end adds the sums to the shared counters, which every worker writes. */
+static struct { int on; unsigned long site[PT_SITE_COUNT], prop_eval[P_COUNT]; } g_tally;
+
+/** @brief Add the schedule's tally to the shared counters and stop tallying. */
+static void tally_publish(void)
+{
+    g_tally.on = 0;
+    if (!g_ctr) return;
+    for (int i = 0; i < PT_SITE_COUNT; i++)
+        if (g_tally.site[i]) __atomic_add_fetch(&g_ctr->site[i], g_tally.site[i], __ATOMIC_RELAXED);
+    for (int p = 0; p < P_COUNT; p++)
+        if (g_tally.prop_eval[p]) __atomic_add_fetch(&g_ctr->prop_eval[p], g_tally.prop_eval[p], __ATOMIC_RELAXED);
+}
+
+void pt_site_hit(pt_site site)
+{
+    if (site >= PT_SITE_COUNT) return;
+    if (g_tally.on) g_tally.site[site]++;
+    else if (g_ctr) __atomic_add_fetch(&g_ctr->site[site], 1, __ATOMIC_RELAXED);
+}
+
 /** @brief Count one evaluation of a property.
  * @param p The property. */
-static void prop_eval(pt_prop p) { if (g_ctr) __atomic_add_fetch(&g_ctr->prop_eval[p], 1, __ATOMIC_RELAXED); }
+static void prop_eval(pt_prop p)
+{
+    if (g_tally.on) g_tally.prop_eval[p]++;
+    else if (g_ctr) __atomic_add_fetch(&g_ctr->prop_eval[p], 1, __ATOMIC_RELAXED);
+}
 
 /* ------------------------------------------------------- schedule state */
 
@@ -197,13 +222,30 @@ static int site_rules(site_rule *r)
     return n;
 }
 
+/** @brief Return the classification rules, rebuilt when a synchronisation object they name was created or destroyed.
+ * @param n Receives their count.
+ * @return The rules. */
+static const site_rule *site_rules_now(int *n)
+{
+    static site_rule r[32];
+    static int count;
+    static const void *built_for[4];
+    const void *now[4] = { s_pt.mx, s_pt.cv, s_pt.idle_cv, s_ring_mx };
+    if (!count || memcmp(now, built_for, sizeof now) != 0) {
+        count = site_rules(r);
+        memcpy(built_for, now, sizeof now);
+    }
+    *n = count;
+    return r;
+}
+
 /** @brief Count the seam site of a yield by the first rule matching its operation and object.
  * @param kind The pending operation.
  * @param obj The operation's object. */
 static void classify(sched_op_kind kind, const void *obj)
 {
-    site_rule r[32];
-    const int n = site_rules(r);
+    int n;
+    const site_rule *r = site_rules_now(&n);
     const uintptr_t a = (uintptr_t)obj;
     for (int i = 0; i < n; i++) {
         if (!(r[i].kinds & K(kind))) continue;
@@ -943,6 +985,8 @@ static void scenario_main(void *arg)
     sched_sdl_admit("openpete-present");
     sched_set_step_hook(step_hook, NULL);
     sched_set_fail_hook(fail_hook);
+    sched_set_end_hook(tally_publish);
+    g_tally.on = 1;
     g_sc->fn();
     quiesce_checks();
 }
@@ -956,8 +1000,9 @@ typedef struct pt_opts {
     int expect_race;      /**< soak: pass only on a schedule failing with an unclassified race report */
     int timing, jobs, verdict, list, p, d;
     long max_schedules;
+    long sample;          /**< exhaustive scenarios: whole up to cost 1, then this many costlier schedules; 0 = all */
     long soak_s;          /**< PCT soak duration in seconds; 0 = exhaustive scenarios */
-    uint64_t seed;        /**< PCT base seed */
+    uint64_t seed;        /**< PCT base seed; order of a sample's draws */
     long pct_runs;        /**< PCT schedules per exploration */
 } pt_opts;
 
@@ -1061,6 +1106,7 @@ static int explore_scenario(const pt_opts *o, const pt_scenario *sc, int timing,
     c.max_preemptions = o->p >= 0 ? o->p : sc->max_p;
     c.max_deviations = o->d >= 0 ? o->d : sc->max_d;
     c.jobs = o->jobs;
+    c.sample = o->sample;
     c.max_schedules = o->max_schedules ? o->max_schedules : sc->max_schedules;
     c.stop_on_fail = 1;
     c.trace_path = trace;
@@ -1228,19 +1274,21 @@ typedef struct pt_mutant {
     const char *scenario;
     int timing;
     unsigned expect;      /**< the armed properties */
+    int costly;           /**< detected at cost 2 only: a sample may miss it, so only the exhaustive run must detect it */
 } pt_mutant;
 
 static const pt_mutant k_mutants[] = {
-    { "claim_by_flag",              "claim_by_flag",              "borrow_asleep",           0, PB(P_OWNER) | PB(P_CLAIM) },
-    { "claim_by_flag_no_inline",    "claim_by_flag",              "borrow_asleep_no_inline", 0, PB(P_CLAIM) },
-    { "retire_early",               "retire_early",               "stop_waiting",            0, PB(P_RETIRE) },
-    { "drain_no_release",           "drain_no_release",           "drain_staged_hold",       0, PB(P_ACQUIRE) },
-    { "drain_no_busy_wait",         "drain_no_busy_wait",         "drain_staged_hold",       0, PB(P_OWNER) },
-    { "drain_release_before_claim", "drain_release_before_claim", "swapchain_change",        0, PB(P_OWNER) },
-    { "drain_no_flush",             "drain_no_flush",             "borrow_asleep",           0, PB(P_PRESENT) },
-    { "census_no_presented",        "census_no_presented",        "borrow_asleep",           0, PB(P_ACCOUNT) },
-    { "busy_exit_no_signal",        "busy_exit_no_signal",        "drain_staged_hold",       0, PB(P_DRAIN) },
-    { "kick_no_signal",             "kick_no_signal",             "acquire_first",           0, PB(P_SERVE) },
+    { "claim_by_flag",              "claim_by_flag",              "borrow_asleep",           0, PB(P_OWNER) | PB(P_CLAIM), 0 },
+    { "claim_by_flag_no_inline",    "claim_by_flag",              "borrow_asleep_no_inline", 0, PB(P_CLAIM), 0 },
+    { "retire_early",               "retire_early",               "stop_waiting",            0, PB(P_RETIRE), 0 },
+    { "drain_no_release",           "drain_no_release",           "drain_staged_hold",       0, PB(P_ACQUIRE), 0 },
+    { "drain_no_busy_wait",         "drain_no_busy_wait",         "drain_staged_hold",       0, PB(P_OWNER), 0 },
+    { "drain_release_before_claim", "drain_release_before_claim", "swapchain_change",        0, PB(P_OWNER), 0 },
+    { "drain_no_flush",             "drain_no_flush",             "borrow_asleep",           0, PB(P_PRESENT), 0 },
+    { "census_no_presented",        "census_no_presented",        "borrow_asleep",           0, PB(P_ACCOUNT), 0 },
+    { "busy_exit_no_signal",        "busy_exit_no_signal",        "drain_staged_hold",       0, PB(P_DRAIN), 0 },
+    { "kick_no_signal",             "kick_no_signal",             "acquire_first",           0, PB(P_SERVE), 0 },
+    { "busy_after_unlock",          "busy_after_unlock",          "drain_staged_hold",       0, PB(P_OWNER), 1 },
 };
 enum { N_MUTANTS = (int)(sizeof k_mutants / sizeof k_mutants[0]) };
 _Static_assert((int)N_MUTANTS <= (int)PT_MAX_MUTANTS, "PT_MAX_MUTANTS too small");
@@ -1299,7 +1347,7 @@ static int run_mutant(const pt_opts *o)
     pt_mut_result *res = &g_report->mut[mi];
     memset(res, 0, sizeof *res);
     res->ran = 1;
-    res->schedules = r.schedules;
+    res->schedules = r.found ? r.found_at : r.schedules;
     res->wall_s = wall;
     if (r.found) {
         const int p = msg_prop(r.message);
@@ -1324,14 +1372,26 @@ static const char *prop_set(unsigned mask, char *buf, size_t cap)
     return buf;
 }
 
+/** @brief Format the options every binary of a suite explores with, so a control runs what the suite runs.
+ * @param o Options.
+ * @param jobs Receives --jobs' value.
+ * @param sample Receives --sample's value.
+ * @param seed Receives --seed's value. */
+static void explore_args(const pt_opts *o, char jobs[16], char sample[32], char seed[32])
+{
+    snprintf(jobs, 16, "%d", o->jobs);
+    snprintf(sample, 32, "%ld", o->sample);
+    snprintf(seed, 32, "%llu", (unsigned long long)o->seed);
+}
+
 /** @brief Run every negative control's binary from a directory, each on the shared counters.
  * @param o Options (--mutants names the directory).
  * @param counters The counters file.
  * @return 0 when every binary ran, 2 when one could not. */
 static int run_mutants(const pt_opts *o, const char *counters)
 {
-    char jobs[16];
-    snprintf(jobs, sizeof jobs, "%d", o->jobs);
+    char jobs[16], sample[32], seed[32];
+    explore_args(o, jobs, sample, seed);
     int rc = 0;
     for (int i = 0; i < N_MUTANTS; i++) {
         char bin[1024];
@@ -1340,7 +1400,7 @@ static int run_mutants(const pt_opts *o, const char *counters)
         const pid_t pid = fork();
         if (pid < 0) { perror("fork"); return 2; }
         if (pid == 0) {
-            execl(bin, bin, "--out", o->out, "--jobs", jobs, "--counters", counters, "--mutant", k_mutants[i].name,
+            execl(bin, bin, "--out", o->out, "--jobs", jobs, "--sample", sample, "--seed", seed, "--counters", counters, "--mutant", k_mutants[i].name,
                   "--no-verdict", (char *)NULL);
             perror(bin);
             _exit(2);
@@ -1355,29 +1415,41 @@ static int run_mutants(const pt_opts *o, const char *counters)
     return rc;
 }
 
+/** @brief Print one negative control's row and judge the control.
+ * @param m The control.
+ * @param r Its outcome.
+ * @param sampled Nonzero when it ran under a sample, which a costly control may escape.
+ * @return 0 when an armed property detected it or a sample missed a costly one, 1 otherwise. */
+static int control_verdict(const pt_mutant *m, const pt_mut_result *r, int sampled)
+{
+    char set[128];
+    prop_set(m->expect, set, sizeof set);
+    printf("  %-26s %-20s ", m->name, set);
+    if (!r->ran) { printf("NOT RUN\n"); return 1; }
+    if (r->prop > 0) {
+        printf("%-10s (%d,%d) %8ld %6ld %7.2f s  %s timing=%d: %s\n", k_prop_names[r->prop - 1], r->p, r->d,
+               r->schedules, r->trace_lines, r->wall_s, m->scenario, m->timing, r->msg);
+        return 0;
+    }
+    const int missed = r->prop == 0 && sampled && m->costly;
+    printf("%s (%ld schedules, %s timing=%d, %.2f s) %s\n",
+           r->prop < 0 ? "FAILED UNATTRIBUTED" : missed ? "NOT IN THE SAMPLE" : "UNDETECTED",
+           r->schedules, m->scenario, m->timing, r->wall_s, r->msg);
+    return !missed;
+}
+
 /** @brief Print the negative controls' table and judge it: each control detected by an armed property, every property detecting one.
+ * @param sampled Nonzero when the controls ran under a sample, which a costly control may escape.
  * @return 0 when every control was detected and no property is vacuous, 1 otherwise. */
-static int mutant_verdict(void)
+static int mutant_verdict(int sampled)
 {
     int bad = 0;
     unsigned detecting = 0;
-    char set[128];
-    printf("present_sched: negative controls (control, armed, detected by, bound, schedules, trace lines, wall)\n");
+    printf("present_sched: negative controls (control, armed, detected by, cost, schedule, trace lines, wall)\n");
     for (int i = 0; i < N_MUTANTS; i++) {
         const pt_mut_result *r = &g_ctr->mut[i];
-        const pt_mutant *m = &k_mutants[i];
-        prop_set(m->expect, set, sizeof set);
-        if (!r->ran) { printf("  %-26s %-20s NOT RUN\n", m->name, set); bad = 1; continue; }
-        if (r->prop <= 0) {
-            printf("  %-26s %-20s %s (%ld schedules, %s %s, %.2f s)%s%s\n", m->name, set,
-                   r->prop < 0 ? "FAILED UNATTRIBUTED" : "UNDETECTED", r->schedules, m->scenario,
-                   m->timing ? "timing=1" : "timing=0", r->wall_s, r->prop < 0 ? ": " : "", r->prop < 0 ? r->msg : "");
-            bad = 1;
-            continue;
-        }
-        detecting |= PB(r->prop - 1);
-        printf("  %-26s %-20s %-10s (%d,%d) %8ld %6ld %7.2f s  %s timing=%d: %s\n", m->name, set,
-               k_prop_names[r->prop - 1], r->p, r->d, r->schedules, r->trace_lines, r->wall_s, m->scenario, m->timing, r->msg);
+        if (control_verdict(&k_mutants[i], r, sampled)) bad = 1;
+        if (r->ran && r->prop > 0) detecting |= PB(r->prop - 1);
     }
     for (int p = 0; p < P_COUNT; p++)
         if (!(detecting & PB(p))) { printf("present_sched: %s detects no negative control: VACUOUS\n", k_prop_names[p]); bad = 1; }
@@ -1429,6 +1501,7 @@ static int parse(int argc, char **argv, pt_opts *o)  // complexity-ratchet: one 
         else if (!strcmp(a, "--timing") && v) { o->timing = atoi(v); i++; }
         else if (!strcmp(a, "--jobs") && v) { o->jobs = atoi(v); i++; }
         else if (!strcmp(a, "--max-schedules") && v) { o->max_schedules = atol(v); i++; }
+        else if (!strcmp(a, "--sample") && v) { o->sample = atol(v); i++; }
         else if (!strcmp(a, "--counters") && v) { o->counters = v; i++; }
         else if (!strcmp(a, "--sub") && v) { o->sub = v; i++; }
         else if (!strcmp(a, "--mutant") && v) { o->mutant = v; i++; }
@@ -1466,13 +1539,13 @@ static int fork_config(const pt_opts *o, int timing)
  * @return Its exit status. */
 static int run_sub(const pt_opts *o, const char *counters)
 {
-    char jobs[16];
-    snprintf(jobs, sizeof jobs, "%d", o->jobs);
+    char jobs[16], sample[32], seed[32];
+    explore_args(o, jobs, sample, seed);
     fflush(NULL);
     const pid_t pid = fork();
     if (pid < 0) { perror("fork"); return 2; }
     if (pid == 0) {
-        execl(o->sub, o->sub, "--out", o->out, "--jobs", jobs, "--counters", counters, "--no-verdict", (char *)NULL);
+        execl(o->sub, o->sub, "--out", o->out, "--jobs", jobs, "--sample", sample, "--seed", seed, "--counters", counters, "--no-verdict", (char *)NULL);
         perror(o->sub);
         _exit(2);
     }
@@ -1529,7 +1602,7 @@ static int run_suite(const pt_opts *o, const char *cpath)
     if (whole && engagement_verdict()) rc = worst(rc, 1);
     if (o->mutants) {
         rc = worst(rc, run_mutants(o, cpath));
-        if (mutant_verdict()) rc = worst(rc, 1);
+        if (mutant_verdict(o->sample > 0)) rc = worst(rc, 1);
     }
     return rc;
 }
@@ -1543,7 +1616,7 @@ int main(int argc, char **argv)
     pt_opts o;
     if (parse(argc, argv, &o) != 0) {
         fprintf(stderr, "usage: %s [--out DIR] [--only SCENARIO] [--timing 0|1] [--replay CHOICES] [--jobs N] "
-                        "[--max-schedules N] [--p P] [--d D] [--counters FILE] [--sub BINARY] [--mutants DIR] "
+                        "[--max-schedules N] [--sample N] [--p P] [--d D] [--counters FILE] [--sub BINARY] [--mutants DIR] "
                         "[--mutant NAME] [--soak SECONDS] [--seed N] [--tsan-control BINARY] [--expect-race] "
                         "[--no-verdict]\n", argv[0]);
         return 2;

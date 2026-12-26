@@ -149,8 +149,8 @@ vec4 op_tap_runs_(vec4 w, int n, int near, bool on, bool blended, bool cover, ou
     const bool set = cover ? m1 >= m0 : sn;
     const float ws = set ? w1 : w0;
     if (cover && !(ws > 0.0)) return vec4(0.0);
-#if OP_TAP_MAX > 4
-    /* The nearest texel is no tap, and no tap is solid. */
+#if OP_TAP_MAX > 4 || defined(OP_SF_WALK)
+    /* The nearest texel is no tap, or lies past the bound, and no tap is solid. */
     if (!(ws > 0.0)) return vec4(op_tap_bound_(cn.rgb), cn.a);
 #endif
     const vec4 c = (set ? s1 : s0) / ws;

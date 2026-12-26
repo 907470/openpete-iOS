@@ -63,7 +63,7 @@ eggs    = 1                # optional: replace-mode, first three worlds only
   numbers the inventory rows show and the HUD's all-gems test compares
   against. They are optional and independent: a key you omit leaves that
   table on the stock row, which for an own-slot level means zero. Ranges
-  are `0..255`, `0..32767` and `0..255`; a value outside its range is
+  are `0..32767` for `gems` and `0..255` for `dragons` and `eggs`; a value outside its range is
   refused by name rather than wrapped.
 - `eggs` only applies to a `replace = true` level whose donor is in the
   first three worlds. The game's egg table has one row per level for
@@ -90,7 +90,7 @@ eggs    = 1                # optional: replace-mode, first three worlds only
 
 ## In play
 
-The [dev overlay](glossary.md#dev-overlay)'s Mods tab (hold ++m++) shows one row per level, with a Warp
+The [dev overlay](glossary.md#dev-overlay)'s Mods tab (++m++ opens it) shows one row per level, with a Warp
 button, a switch between own-slot and replace-donor mode, and a tooltip
 naming the level's Custom World number and donor. Levels from all mods
 sort alphabetically, five per world.

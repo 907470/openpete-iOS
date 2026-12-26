@@ -1,0 +1,16 @@
+The arm the development build compiles differs.
+expect: script lines code:linux code:clang code:windows
+
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..23581d4 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -41,7 +41,7 @@ static int carry_probe(void) { return 0; }
+ #else
+ /** @brief Return the probe's level.
+  * @return The level. */
+-static int carry_probe(void) { return 2; }
++static int carry_probe(void) { return 1; }
+ #endif
+ 
+ int nr_carry_depth(int n,

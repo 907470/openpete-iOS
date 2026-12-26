@@ -98,7 +98,7 @@ MOVED = ("DIVERGE", "EXTRA", "EXCEED")
 VERBS = ("SAME", "DIVERGE", "EXTRA", "IDENT", "EXCEED")
 # A commit touches the renderer when it changes a file under one of these.
 RENDERER_PATHS = ("core/renderer/*", "core/rhi/*", "core/mods/*", "games/common/renderer/*",
-                  "games/spyro-*/renderer/*", "core/include/openpete_native_render.h",
+                  "games/spyro-*/renderer/*", "core/include/openpete_native_render*.h",
                   "core/include/*.glsl", "core/runtime/run_capture.c",
                   "tests/harness/presentation-corpus.sh", "tests/harness/freecam-corpus.sh",
                   "scripts/presentation-game.sh", "scripts/corpus-resume.sh")

@@ -1,0 +1,16 @@
+The first value of a static inside a moved function differs.
+expect: script lines code
+
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..d64aad2 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -25,7 +25,7 @@ carry_scratch_t g_nr_carry = { .depth = DEPTH, .at = { 0.5f, 1.0f, 2.0f } };
+  * @return The step. */
+ static int carry_step(int n, const record_t *r)
+ {
+-    static int s_calls = 2;
++    static int s_calls = 1;
+     OP_PROF_SCOPE("carry.step");
+     int step = n / CARRY_STEP;
+     int rest = n % CARRY_STEP;

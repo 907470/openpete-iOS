@@ -16,6 +16,13 @@ enum { SCHED_REC_CHOICE = 'C', SCHED_REC_END = 'E' };
 /** Child exit statuses. */
 enum { SCHED_CHILD_PASS = 0, SCHED_CHILD_FAIL = 1 };
 
+/** A random walk past the prefix, within a budget. */
+typedef struct sched_walk {
+    uint64_t seed;          /**< 0 = no walk: the default at every choice */
+    int32_t p, d;           /**< preemptions and deviations left to spend */
+    int32_t len;            /**< choices the whole schedule is expected to make */
+} sched_walk;
+
 /** What the explorer hands a child before it runs. */
 typedef struct sched_child_plan {
     const sched_config *cfg;
@@ -24,6 +31,7 @@ typedef struct sched_child_plan {
     int report_fd;          /**< pipe to the explorer, or -1 */
     int pct;                /**< draw choices by PCT after the prefix */
     uint64_t pct_seed;
+    sched_walk walk;        /**< DFS: draw choices at random after the prefix */
     const char *trace_path; /**< where a failing (or every, when trace_always) trace goes */
     int trace_always;
 } sched_child_plan;

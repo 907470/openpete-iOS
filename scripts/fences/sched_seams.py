@@ -118,6 +118,7 @@ ATOMICS = {
                                            "PNG writer; the compose stand-in queues no screenshot and the "
                                            "harness runs no writer"),
         "v": ("outside", "pipeline-cache entry state"),
+        "opened": ("outside", "offline frames counted under OPENPETE_VK_FAULT=offline:N alone"),
     },
     "tests/sched/present/gen/ring_extract.c": {},
 }

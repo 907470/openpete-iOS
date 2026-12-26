@@ -1,0 +1,15 @@
+A file static stands in both files, each with its own state.
+expect: script lines code
+
+diff --git a/core/renderer/big.c b/core/renderer/big.c
+index 6c6f529..bda8c46 100644
+--- a/core/renderer/big.c
++++ b/core/renderer/big.c
+@@ -10,6 +10,7 @@
+ #define BIG_ROWS 8
+ 
+ static int s_rows[BIG_ROWS];
++static int s_carried = 7;
+ 
+ #define BIG_BOUND 12
+ 

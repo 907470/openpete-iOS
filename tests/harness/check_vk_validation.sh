@@ -27,6 +27,11 @@
 #   --leg=filter the cache leg with --texture-filter bilinear: the filtered
 #                specializations of the terrain stages and the _filt twins of
 #                the scene stages, programs no other leg creates.
+#   --leg=bringup OPENPETE_VK_FAULT=vram-image fails the last required object
+#                of the native renderer's bring-up, which then releases what it
+#                created; the run then exits 3, as without a Vulkan device.
+#                An object it forgets is an error at vkDestroyDevice. No level
+#                is loaded and no picture is written.
 #
 # Layer: VK_LAYER_PATH when the caller set it, else the pinned layer
 # scripts/setup_vk_validation.sh installs, else the system's. The verdict line
@@ -40,7 +45,10 @@
 #   layer=on  the engine printed `validation layer enabled`, so the layer is
 #             loaded into the instance and its messages reach the log. Without
 #             it every run reads zero errors and every build passes.
-#   the screenshot exists, so the native render path ran to a present.
+#   the screenshot exists, so the native render path ran to a present
+#             (every leg but bringup).
+#   the `RHI setup failed` line (bringup leg), so the bring-up created its
+#             objects and took the failure branch.
 #   bakes>0   (cache and filter legs) the `tercache: bakes=` exit line, so the cache baked
 #             sectors for the level rather than leaving terrain to the walk.
 #   filt_terrain>0 and filt_scene>0
@@ -83,14 +91,15 @@
 # other error, an unknown type outside that list included, still fails.
 #
 # Verdict line per game:
-#   [vk-validation] game=<g> leg=<boot|cache|filter> level=<l> vbl=<n> layer=on|off
+#   [vk-validation] game=<g> leg=<boot|cache|filter|bringup> level=<l> vbl=<n> layer=on|off
 #                   layer_version=<v> layer_from=pinned|system|env msgs=<n>
 #                   errors=<n> stale=<n> unconsumed=<n> paired=<n>
 #                   findings=<n> [bakes=<n> libs=<n>]
 #                   [filt_terrain=<n> filt_scene=<n>] verdict=PASS|FAIL|VACUOUS
 #
 # Usage: tests/harness/check_vk_validation.sh [--game SLUG]
-#                        [--leg=boot|cache|filter] [--build-dir=DIR]
+#                        [--leg=boot|cache|filter|bringup]
+#                        [--build-dir=DIR]
 # Exit 0 PASS, 1 FAIL, 3 VACUOUS, 64 SKIP (binary, disc, or for the cache
 # and filter legs a layer that knows pipeline libraries, missing).
 set -u
@@ -104,8 +113,8 @@ LEG=boot CACHED=0
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
-        --leg=boot|--leg=cache|--leg=filter) LEG="${a#--leg=}";;
-        --leg*) echo "vk-validation: unknown leg '$a' (--leg=boot, --leg=cache or --leg=filter)" >&2; exit 2;;
+        --leg=boot|--leg=cache|--leg=filter|--leg=bringup) LEG="${a#--leg=}";;
+        --leg*) echo "vk-validation: unknown leg '$a' (--leg=boot, --leg=cache, --leg=filter or --leg=bringup)" >&2; exit 2;;
     esac
 done
 
@@ -120,6 +129,7 @@ pg_resolve "$GAME"
 # corpus reaches through; the VBL is the freecam corpus's post-load default, by
 # which --skip-to-level has finished loading and the level is drawing.
 case "$GAME:$LEG" in
+    *:bringup)     LEVEL=none;           VBL=60;;
     spyro-1:boot)  LEVEL=artisans;       VBL=1900;;
     spyro-1:*)     LEVEL=stone_hill;     VBL=1900;;
     spyro-2:*)     LEVEL=summer_forest;  VBL=2473;;
@@ -204,10 +214,17 @@ PG_CAPTURE_ENV=(OPENPETE_VK_VALIDATION=1 VK_LAYER_DUPLICATE_MESSAGE_LIMIT=214748
 ((CACHED)) && PG_CAPTURE_ENV+=(OPENPETE_TERRAIN_CACHE_FORCE=1)
 FILTER=()
 [[ "$LEG" == filter ]] && FILTER=(--texture-filter bilinear)
+# The bringup leg boots to no level, and no picture is owed: the screenshot
+# request only arms the native bring-up of a headless run.
+SKIP_TO=(--skip-to-level "$LEVEL") OWED="$SHOT"
+if [[ "$LEG" == bringup ]]; then
+    PG_CAPTURE_ENV+=(OPENPETE_VK_FAULT=vram-image)
+    SKIP_TO=() OWED=""
+fi
 rc=0
-pg_capture "$LOG" "$SHOT" -- \
+pg_capture "$LOG" "$OWED" -- \
     --renderer vk --mute 1 --aspect 4:3 --lod original ${FILTER[@]+"${FILTER[@]}"} \
-    --skip-to-level "$LEVEL" --screenshot-native-only \
+    ${SKIP_TO[@]+"${SKIP_TO[@]}"} --screenshot-native-only \
     --screenshot-on-frame "$VBL" --screenshot-output "$OUT/boot__{n}.png" \
     --frame-limit $((VBL + 10)) </dev/null || rc=$?
 
@@ -348,7 +365,12 @@ if [[ "$layer" != on ]]; then
     echo "[vk-validation]   scripts/setup_vk_validation.sh installs a pinned one for this project"
     exit 3
 fi
-if [[ ! -f "$SHOT" ]]; then
+if [[ "$LEG" == bringup ]]; then
+    if ! grep -q 'RHI setup failed; continuing without native renderer' "$LOG"; then
+        echo "$head verdict=VACUOUS: the injected fault did not fail the bring-up (rc=$rc); see $LOG"
+        exit 3
+    fi
+elif [[ ! -f "$SHOT" ]]; then
     echo "$head verdict=VACUOUS: no screenshot at VBL $VBL, so the native render path did not run (rc=$rc); see $LOG"
     exit 3
 fi

@@ -1,5 +1,11 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+/* OP_STAGE_WALK: the stage draws walked terrain. Undefined in the variants the
+ * renderer binds for moby faces alone (<stage>_actor, _shell, _actor_snap,
+ * _shell_snap). */
+#if !defined(OP_ACTOR_TIE) && !defined(OP_MOBY_SHELL) && !defined(OP_MOBY_SNAP)
+#define OP_STAGE_WALK
+#endif
 #include "psx_key_contest.glsl"
 #include "hd_bilinear.glsl"
 #include "psx_src_tint.glsl"
@@ -111,8 +117,15 @@ void main()
     /* Terrain KEY-RESOLVE: same contest as psx_scene_key.frag so
      * HD-replaced terrain keeps og's per-pixel face select. Ranked faces
      * skip the positive-koff contest - see psx_scene_key.frag. */
+    /* A drain record belongs to a walked terrain triangle, whose vRank.y is
+     * its negative tag; a moby face's is an ordinal or identity, never below
+     * 0 (op_drain_record), so its variants carry no lookup. */
+#ifdef OP_STAGE_WALK
     float koff = op_drain_koff(vKoff, vRank.y, vUVq / vQ, u_drain);
     if (op_drain_discards(koff)) discard;   /* a sub-cell the drain skips */
+#else
+    float koff = vKoff;
+#endif
     if (!ranked && abs(koff) > 0.25 &&
         op_key_loses(
             op_key_from_stored(texelFetch(u_hpkey, ivec2(gl_FragCoord.xy), 0).r),

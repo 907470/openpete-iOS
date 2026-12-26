@@ -1,0 +1,24 @@
+# Runahead sweep windows for Spyro 3 (fields: bk2 | first vbl | ticks | depths |
+# launch). See tests/harness/check_runahead_ident.sh --sweep for the contract. A
+# window holds at most 60 ticks: the reference leg captures the deepest lead's
+# ticks as well.
+#
+# open-options: the options menu opens inside the window, so leads are discarded
+# and the image is held, then the committed ticks are presented unled.
+open-options.bk2 | 1601 | 40 | 1 2 3
+#
+# sunrise-spring-sunny-villa-portal-entry: the camera swings across the portal
+# previews while the lead runs.
+sunrise-spring-sunny-villa-portal-entry.bk2 | 2073 | 56 | 1 2 3
+sunrise-spring-sunny-villa-portal-entry.bk2 | 2073 | 30 | 1 2 | OPENPETE_TERRAIN_CACHE_FORCE=1
+#
+# charmed-ridge-byrd-dismiss: gameplay ends inside the window and the ticks
+# after it are presented unled, at the VBL the last led tick drew at.
+charmed-ridge-byrd-dismiss.bk2 | 2001 | 24 | 1 2 3 | OPENPETE_TERRAIN_CACHE_FORCE=1
+#
+# The occlusion cull decides from the rects of earlier presents, and a leg's first
+# captured tick has none, so a hidden moby is culled in one leg and drawn in the
+# other with no pixel changed: such a row runs with OPENPETE_MOBY_OCCLUSION=0.
+#
+# crystal-islands-flame: the counters slide in while the flame burns.
+crystal-islands-flame.bk2 | 1633 | 40 | 1 2 3 | OPENPETE_MOBY_OCCLUSION=0

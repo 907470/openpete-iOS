@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply one negative-control mutant (a unified diff) to a copy of a protocol file for the present-thread interleaving harness.
+"""Apply one negative-control mutant (a unified diff) to a copy of a protocol file for a harness that plants faults (the present-thread interleaving harness, tests/harness/live_present_faults.py).
 
 usage: apply_mutant.py <name> <source> <patch> <out>
 
@@ -81,7 +81,7 @@ def main(argv):
         at = find_all(src, old)
         if not at:
             print(f"mutant {name}: hunk {h} (stated line {stated}) no longer applies to {target}; "
-                  f"refresh tests/sched/present/mutants/{name}.patch", file=sys.stderr)
+                  f"refresh {patch}", file=sys.stderr)
             return 1
         want = stated - 1 + shift
         k = min(at, key=lambda x: abs(x - want))

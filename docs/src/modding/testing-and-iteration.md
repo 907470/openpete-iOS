@@ -42,7 +42,8 @@ checks every 64 [ticks](glossary.md#tick) and logs
 A reload compiles and opens the new object first; a compile failure is
 logged and the running object stays. Once the new object opens, the old
 object's shutdown hook runs, its registrations are removed, `mod.toml` and
-`config.toml` are read again and `openpete_mod_entry` runs again. A
+`config.toml` are read again, the `[[material]]` rows are registered again
+and `openpete_mod_entry` runs again. A
 failure from there leaves the mod inactive until the next successful
 reload. Host state the mod keeps in its own variables does not carry
 over; the [arena](glossary.md#arena) does. A mod disabled in the Mods tab
@@ -108,7 +109,7 @@ produces no output at all is diagnosed from these two files.
 | ++f7++  | Pause and resume the simulation.                                                                        |
 | ++f8++  | Advance one [tick](glossary.md#tick) while paused.                                                                          |
 | ++f++   | Engage and disengage the debug free camera.                                                             |
-| ++m++   | Hold to show the [dev overlay](glossary.md#dev-overlay); it closes on release. Its Mods tab toggles mods, edits `[[config]]` rows and shows `ui_status` lines. |
+| ++m++   | Open the [dev overlay](glossary.md#dev-overlay); a second press closes it, on release. Its Mods tab toggles mods, edits `[[config]]` rows and shows `ui_status` lines. |
 | ++esc++ | Open and close the settings menu. |
 
 `--keys-report` prints the live map, including rebindings.
@@ -132,7 +133,7 @@ There are exactly two VBLs per tick (59.826 Hz against 29.913), so
 | `--mute 1`                       | Mute the audio device.                                                                                                                                                                  |
 | `--vibration 0`                  | Disables controller vibration. Silent under `--headless` and while the window is unfocused.                                                                                             |
 | `--skip-to-level L`              | Boot into level L, by numeric id (`11`) or name (`stone_hill`). An unknown name prints the list.                                                                                        |
-| `--skip-to-cutscene C`           | Play story cutscene C. Spyro 1: `intro`, `ending`, `ending_loot`, `credits`, `credits_100`. Spyro 2: `intro`, `intro_arrival`, `summer_forest`, `crush_intro`, `crush_defeated`, `autumn_plains`, `gulp_intro`, `gulp_defeated`, `winter_tundra`, `ripto_intro`, `ending`, played from Dragon Shores. Spyro 2 level cutscenes: `LEVEL_intro` (from the homeworld portal) and `LEVEL_outro` (from the completed level) for the 17 levels `idol_springs`, `colossus`, `hurricos`, `aquaria_towers`, `sunny_beach`, `skelos_badlands`, `crystal_glacier`, `breeze_harbor`, `zephyr`, `scorch`, `shady_oasis`, `magma_cone`, `fracture_hills`, `mystic_marsh`, `cloud_temples`, `robotica_farms`, `metropolis`. Spyro 3: the 19 story cutscenes by their loading captions (`an_evil_plot_unfolds`, `bianca_strikes_back`, `deja_vu`, `the_end`, ...), each from its trigger's level. An unknown name prints the list. |
+| `--skip-to-cutscene C`           | Play story cutscene C. Spyro 1: `intro`, `ending`, `ending_loot`, `credits`, `credits_100`. Spyro 2: `intro`, `intro_arrival`, `summer_forest`, `crush_intro`, `crush_defeated`, `autumn_plains`, `gulp_intro`, `gulp_defeated`, `winter_tundra`, `ripto_intro`, `ending`, played from Dragon Shores. Spyro 2 level cutscenes: `LEVEL_intro` (from the homeworld portal) and `LEVEL_outro` (from the completed level) for the 17 levels `idol_springs`, `colossus`, `hurricos`, `aquaria_towers`, `sunny_beach`, `skelos_badlands`, `crystal_glacier`, `breeze_harbor`, `zephyr`, `scorch`, `shady_oasis`, `magma_cone`, `fracture_hills`, `mystic_marsh`, `cloud_temples`, `robotica_farms`, `metropolis`; and `summer_forest_story`, the scene of leaving Glimmer. Spyro 3: the 19 story cutscenes by their loading captions (`an_evil_plot_unfolds`, `bianca_strikes_back`, `deja_vu`, `the_end`, ...), each from its trigger's level. An unknown name prints the list. |
 | `--skip-to-area L:A`             | Spyro 3: boot into level L and enter its sub-area A, an index from 1, through the game's own sub-area transition. An invalid target prints each level's valid indices.                  |
 | `--unlock-frames LIST`           | Fast-forward inside VBL ranges, e.g. `0-1756`. Windowed runs only: a headless run is already unlocked.                                                                                  |
 | `--screenshot-on-frame N[,N...]` | Capture at each listed VBL.                                                                                                                                                             |
@@ -143,7 +144,7 @@ There are exactly two VBLs per tick (59.826 Hz against 29.913), so
 | `--player-pose STR`              | Place Spyro at `x,y,z[,yaw][@N]` once gameplay is live and under pad control (`@N`: at or after VBL N; repeat for later placements); every run prints its end state as `openpete-pose:` in this grammar. |
 | `--bk2 PATH`                     | Replay a recorded input movie ([bk2](glossary.md#bk2)).                                                                                                                                                          |
 | `--bk2-record [PATH]`            | Record live pad input to a movie.                                                                                                                                                       |
-| `--bk2-stop-on-end`              | Exit after the last recorded VBL instead of holding the last input.                                                                                                                     |
+| `--bk2-stop-on-end`              | Exit at the movie's end. Without it the run goes on with live input.                                                                                                                    |
 | `--render-paths LIST`            | Draw only the named [render paths](glossary.md#render-path). Presentation only: gameplay state is unaffected.                                                                                                      |
 | `--log-file PATH`                | Mirror the log to PATH.                                                                                                                                                                 |
 | `--devui-open 1`                 | Open the dev overlay on its Mods tab, with every mod node expanded, as soon as it initializes, so an unattended windowed run reaches a mod's UI section body.                                             |
@@ -441,7 +442,7 @@ Caveats:
 
 - `.bk2`s record and replay PSX pad state only. A mod's `[[binding]]` rows are not
   recorded and not replayed, nor are freecam or rewinds.
-- Don't use freecam while recording; it desyncs the replay.
+- The free camera cannot be turned on while a movie records or replays.
 - `--bk2-record` overwrites an existing file without warning.
 
 ### One render path at a time
@@ -449,7 +450,8 @@ Caveats:
 `--render-paths` draws only the paths named, which isolates a shader or
 material whose effect is hard to pick out of a full scene. The paths are
 `cyclorama`, `spyro`, `moby`, `terrain`, `shadow`, `flame`, `particles`,
-`glow`, `sparkle`, `tracer`, `transition` and `portal`.
+`glow`, `sparkle`, `tracer`, `transition`, `portal`, `moby_shadow` and `ui`;
+`none` draws no path.
 
 === "Linux"
 

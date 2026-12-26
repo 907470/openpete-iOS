@@ -429,8 +429,9 @@ typedef struct {
     int under_player; /* 1 = a flat 2D tri the game draws before the player
                        * (openpete_native_scene_mark_under_player): the compose
                        * draws it before the PLAYER group. */
-    uint32_t seq;   /* the ordering-table traversal rank for this frame (sticky
-                     * set_seq value; 0 for everything that is not 2D). The 2D
+    uint32_t seq;   /* the ordering-table traversal rank for this frame
+                     * (openpete_native_scene_rank_2d; 0 for everything that
+                     * carries no primitive address). The 2D
                      * layer is screen-space with the depth test off, so the
                      * order tris are composed in IS the painter order, and the
                      * two 2D emitters reach the scene at different points of
@@ -1000,9 +1001,6 @@ void openpete_native_scene_spec_begin(void) OP_REQUIRES(sim) {
 /* Provenance-tag state. s_tag_split_ext is armed by the material-
  * selector registry; the env flags are the dev instruments. */
 static uint32_t s_cur_tag;        /* sticky, stamped by add_tri */
-/* The ordering-table traversal rank of the tris added next (see scene_tri_t::seq).
- * Sticky, cleared at each frame boundary; a feeder that never sets it leaves 0. */
-static uint32_t s_cur_seq OP_GUARDED_BY(sim);
 static uint32_t s_cur_prim OP_GUARDED_BY(sim);       /* sticky, stamped by add_tri (see scene_tri_t::prim) */
 static int s_cur_stp_sel;         /* sticky, stamped by add_tri (see scene_tri_t::stp_sel) */
 static uint32_t s_cur_fb_cell OP_GUARDED_BY(sim);    /* sticky, stamped by add_tri (see scene_tri_t::fb_cell) */
@@ -1290,6 +1288,9 @@ static unsigned s_fbsnap_want_frame;
 /* 1 while that resolve composes the kept game-render scene (s_scene_game),
  * whose stamp equals s_fbsnap_want_frame. */
 static int s_fbsnap_game_sel;
+/* The compose in progress makes the picture a framebuffer copy holds
+ * (fbsnap_capture_crop): the scene without the present's layers. */
+static int s_fbsnap_compose OP_GUARDED_BY(sim);
 
 /* The openpete_frame stamp of the scene at a given delay depth. */
 static unsigned scene_frame_at_depth(int d) OP_REQUIRES_SHARED(sim);
@@ -1643,6 +1644,18 @@ static int s_scene_replay OP_GUARDED_BY(sim);
  * for (openpete_interp_present_now), 0 for the game render's own. */
 static int       s_scene_bounded OP_GUARDED_BY(sim);
 static op_time_t s_scene_instant OP_GUARDED_BY(sim);
+/* The producers' settings as the scene began: the count of latches that
+ * changed one (s_prod_knobs, openpete_native_producer_knobs_latch) and the
+ * epoch of the OPENPETE_* rows. */
+static unsigned s_prod_knobs OP_GUARDED_BY(sim);
+static unsigned s_scene_prod_knobs OP_GUARDED_BY(sim);
+static unsigned s_scene_env_epoch OP_GUARDED_BY(sim);
+/** @brief Record the settings a scene is fed under, as it begins and after the producers' latch. */
+static void scene_note_settings(void) OP_REQUIRES(sim) {
+    s_scene_bounded = openpete_bound_wanted();
+    s_scene_prod_knobs = s_prod_knobs;
+    s_scene_env_epoch = knob_registry_env_epoch();
+}
 static void scene_game_retain(void) OP_REQUIRES_SHARED(sim);
 void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
     /* The scene about to be wiped is the game render's own accumulation the
@@ -1663,10 +1676,14 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
      * same VBL is then a no-op and cannot clear what earlier producers fed. */
     extern unsigned openpete_frame;
     openpete_native_scene_begin_frame(openpete_frame);
-    s_scene_bounded = openpete_bound_wanted();
+    scene_note_settings();
     s_scene_instant = openpete_interp_present_now();
 }
-int openpete_native_scene_lacks_bounds(void) OP_REQUIRES(sim) { return !s_scene_bounded && openpete_bound_wanted(); }
+int openpete_native_scene_stale(void) OP_REQUIRES(sim) {
+    openpete_native_producer_knobs_latch();
+    return s_scene_prod_knobs != s_prod_knobs || s_scene_env_epoch != knob_registry_env_epoch() ||
+           (!s_scene_bounded && openpete_bound_wanted());
+}
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim) { return s_scene_instant; }
 
 /* VBL stamp of the scene accumulating in s_scene; 0xFFFFFFFF before the
@@ -2101,7 +2118,6 @@ void openpete_native_scene_begin_frame(unsigned frame) OP_REQUIRES(sim) {
             scene_close_completed(!superseded_same_vbl);
         s_scene_epoch++;
 
-        s_cur_seq = 0;
         s_cur_prim = 0;
         s_cur_fb_cell = 0;
         s_scene_clear_held = 0;
@@ -2109,7 +2125,7 @@ void openpete_native_scene_begin_frame(unsigned frame) OP_REQUIRES(sim) {
         atomic_store_explicit(&s_scene_frame_pub, frame, memory_order_relaxed);
         s_scene_fade_prim = 0;
         s_scene_replay = 0;
-        s_scene_bounded = openpete_bound_wanted();
+        scene_note_settings();
         s_scene_instant = 0;
         /* Per-instance material slots are per-feed-cycle: reset here (the
          * canonical present's reset) as well as in scene_begin (the sub-tick
@@ -2474,7 +2490,6 @@ static int category_snaps_vertices(int category) {
  * once per category (with its feeder tag) on stderr, and takes its ordering
  * view-Z, so its W is the depth's own view-Z. */
 static unsigned s_pvz_missing = 0;
-unsigned openpete_native_scene_pvz_missing(void) { return s_pvz_missing; }
 /** @brief The blend class a stored triangle keeps: blend itself when it is 0..NR_BLEND_CLASSES-1, else 0 (opaque). */
 static int scene_blend_class(int blend) {
     return (blend >= 0 && blend < NR_BLEND_CLASSES) ? blend : 0;
@@ -2515,7 +2530,7 @@ int openpete_native_true_w_mask(void) {
  * Copies the feeder triangle (the stored layout's prefix), validates the
  * blend class, states the ABR 0 alpha, stamps the explicit routing (category,
  * carry, group, tag, heavy-fog words, host-added) and the sticky state the
- * feeders set around a feed (fog delta, seq, prim, STP selection, framebuffer
+ * feeders set around a feed (fog delta, prim, STP selection, framebuffer
  * cell, portal rim, key cells, terrain-feed mark), recolours by tag under
  * OPENPETE_TAG_TINT, snaps to the integer grid under --vertex-precision
  * integer, repairs a missing true view-Z (counted in *pvz_missing, logged by
@@ -2547,7 +2562,7 @@ static void scene_tri_fill(scene_tri_t* d, const openpete_scene_tri* tri, int ca
     d->hqfog_a = hq[0];
     d->hqfog_b = hq[1];
     d->fog_target = hq[2];
-    d->seq = s_cur_seq;              /* sticky (set_seq) */
+    d->seq = 0;                      /* set at the 2D rank */
     d->over_fade = 0;                /* set at the 2D rank */
     d->under_player = 0;             /* set at the 2D rank */
     d->prim = s_cur_prim;            /* sticky (set_prim) */
@@ -3194,7 +3209,6 @@ void openpete_native_scene_set_freeze_backdrop(int r, int g, int b, int fade) OP
     s_game_freeze = s_scene_freeze; game_signal_note(&s_game_freeze_seen);  /* the game set it this tick */
 }
 
-void openpete_native_scene_set_seq(uint32_t seq) OP_REQUIRES(sim) { s_cur_seq = seq; }
 void openpete_native_scene_set_prim(uint32_t prim) OP_REQUIRES(sim) { s_cur_prim = prim; }
 void openpete_native_scene_set_fb_cell(uint32_t cell) OP_REQUIRES(sim) { s_cur_fb_cell = cell; }
 void openpete_native_scene_set_stp_select(int sel) {
@@ -3492,7 +3506,8 @@ static void carry_prev_take(void)
 }
 
 struct carry_census;
-static void carry_compose(const int32_t *match, double oalpha, struct carry_census *cz) OP_REQUIRES(sim);
+struct carry_match;
+static void carry_compose(const struct carry_match *mt, double oalpha, struct carry_census *cz) OP_REQUIRES(sim);
 /* Tick-grid timestamps (openpete_interp_tick_stamp) of the two most-recent CANONICAL overlay captures, so
  * apply_overlay computes the position/fade interpolation alpha from the OVERLAY's
  * OWN cadence - NOT the camera-bracket alpha, which the re-extract leaves at 0
@@ -3585,8 +3600,8 @@ static void letterbox_append(double alpha, const char* leg) OP_REQUIRES(sim) {
         x1 = 256 + (int)(256.0f * F + kBleed);
     }
     const float ys[2][2] = { { g->top, g->top + h }, { g->bottom - h, g->bottom } };
-    const uint32_t prim = s_cur_prim, seq = s_cur_seq, cell = s_cur_fb_cell;
-    s_cur_prim = 0; s_cur_seq = 0; s_cur_fb_cell = 0;
+    const uint32_t prim = s_cur_prim, cell = s_cur_fb_cell;
+    s_cur_prim = 0; s_cur_fb_cell = 0;
     for (int b = 0; b < 2; b++) {
         const float sx[4] = { (float)x0, (float)x1, (float)x0, (float)x1 };
         const float sy[4] = { ys[b][0], ys[b][0], ys[b][1], ys[b][1] };
@@ -3603,7 +3618,7 @@ static void letterbox_append(double alpha, const char* leg) OP_REQUIRES(sim) {
             if (s_scene_n > n0) s_scene[n0].over_fade = g->over_fade;
         }
     }
-    s_cur_prim = prim; s_cur_seq = seq; s_cur_fb_cell = cell;
+    s_cur_prim = prim; s_cur_fb_cell = cell;
 }
 
 /** @brief Report whether OPENPETE_LOAD_CENSUS is set to a value other than one starting with `0`.
@@ -4728,9 +4743,10 @@ static void carry_key_counts(const uint32_t* key, int n, uint16_t* out);
  * whether the pair came from the rigid-run or the occupancy pass, both of which
  * name the partner by evidence the capture holds rather than by content alone;
  * `ambig[t]` whether the entry's content key is held by two or more entries in
- * either capture. */
-typedef struct {
+ * either capture. `prev_key[j]` is the content key of previous entry `j`. */
+typedef struct carry_match {
     int32_t*  match;
+    const uint32_t* prev_key;
     uint32_t* ckey;
     int8_t*   occupied;
     int8_t*   prev_taken;
@@ -4818,6 +4834,7 @@ static int carry_scratch_fit(int n) {
     carry_key_map_t* m = &s_carry.map;
     carry_match_t* mt = &s_carry.mt;
     m->key   = carry_arr(CARRY_ARR_MAP_KEY,   sizeof *m->key, n, &ok);
+    mt->prev_key = m->key;
     m->next  = carry_arr(CARRY_ARR_MAP_NEXT,  sizeof *m->next, n, &ok);
     m->pnext = carry_arr(CARRY_ARR_MAP_PNEXT, sizeof *m->pnext, n, &ok);
     mt->match      = carry_arr(CARRY_ARR_MATCH,      sizeof *mt->match, n, &ok);
@@ -5423,6 +5440,28 @@ static int carry_pair_all(const carry_key_map_t* m,
     return paired + carry_pair_snapshot(prev, prev_n, curr, curr_n, mt);
 }
 
+/** @brief Match the entries of one 2D capture to those of the previous one.
+ *
+ * Grows the scratch to the larger capture, builds the previous capture's key
+ * map and runs the passes (carry_pair_all). The scratch is one static, so
+ * the function is not reentrant and the match holds until the next call.
+ * @param prev Previous capture.
+ * @param prev_n Previous entry count.
+ * @param curr Current capture.
+ * @param curr_n Current entry count.
+ * @param st Receives the rigid-run pass's tallies.
+ * @param paired Receives the number of entries paired, 0 when nothing could be.
+ * @return The match, or NULL when the scratch cannot grow. */
+static const carry_match_t* carry_match_captures(const scene_tri_t* prev, int prev_n,
+                                                 const scene_tri_t* curr, int curr_n,
+                                                 carry_run_stats_t* st, int* paired) {
+    *paired = 0;
+    if (!carry_scratch_fit(prev_n > curr_n ? prev_n : curr_n)) return NULL;
+    carry_map_build(&s_carry.map, prev, prev_n);
+    *paired = carry_pair_all(&s_carry.map, prev, prev_n, curr, curr_n, &s_carry.mt, st);
+    return &s_carry.mt;
+}
+
 /* OPENPETE_CARRY_CENSUS=1: per-present audit of the 2D carry's position lerp.
  * The pairing slides one sprite from where it was last tick to where it is this
  * tick, so a lerped tri's applied position must sit on that segment: within a
@@ -5581,12 +5620,11 @@ static void carry_census_note(carry_census_t* cz, const scene_tri_t* prev,
  * pair from a repeated key), and nearer_twin is counted when
  * carry_nearer_twin holds.
  * @param cz Census being accumulated.
- * @param m Previous capture's key map.
  * @param mt This present's match.
  * @param t Current entry index; match[t] is its partner in s_overlay_prev.
  * @param app The entry's applied, interpolated triangle. */
-static void carry_census_pair(carry_census_t* cz, const carry_key_map_t* m,
-                              const carry_match_t* mt, int t, const scene_tri_t* app) {
+static void carry_census_pair(carry_census_t* cz, const carry_match_t* mt, int t,
+                              const scene_tri_t* app) {
     const int pi = mt->match[t];
     const scene_tri_t* p = &s_overlay_prev[pi];
     const scene_tri_t* c = &s_overlay_carry[t];
@@ -5595,8 +5633,8 @@ static void carry_census_pair(carry_census_t* cz, const carry_key_map_t* m,
         return;
     }
     carry_census_note(cz, p, c, app,
-                      carry_twin_of(s_overlay_prev, m->key, s_overlay_prev_n, c, 0, pi) >= 0,
-                      carry_twin_of(s_overlay_prev, m->key, s_overlay_prev_n, c,
+                      carry_twin_of(s_overlay_prev, mt->prev_key, s_overlay_prev_n, c, 0, pi) >= 0,
+                      carry_twin_of(s_overlay_prev, mt->prev_key, s_overlay_prev_n, c,
                                     mt->ckey[t], pi) >= 0,
                       !mt->anchored[t] && mt->ambig[t]);
     if (carry_nearer_twin(s_overlay_prev, s_overlay_prev_n, c, pi)) cz->nearer_twin++;
@@ -5702,19 +5740,15 @@ static void overlay_alpha_trace(double alpha, double oalpha) OP_REQUIRES_SHARED(
  * tick.
  * @param rst Receives the rigid-run pass's tallies.
  * @param paired Receives the number of entries paired.
- * @return The match (previous index per current entry, -1 for none), or NULL when nothing could be paired. */
-static const int32_t* carry_pair_present(carry_run_stats_t* rst, int* paired) OP_REQUIRES_SHARED(sim) {
-    const int pair_n = s_overlay_prev_n > s_overlay_carry_n ? s_overlay_prev_n : s_overlay_carry_n;
-    *paired = 0;
-    if (!carry_scratch_fit(pair_n)) {
+ * @return The match, or NULL when nothing could be paired. */
+static const carry_match_t* carry_pair_present(carry_run_stats_t* rst, int* paired) OP_REQUIRES_SHARED(sim) {
+    const carry_match_t* mt = carry_match_captures(s_overlay_prev, s_overlay_prev_n,
+                                                   s_overlay_carry, s_overlay_carry_n, rst, paired);
+    if (!mt)
         OPL_ERROR_F("native", "2D carry pairing scratch cannot grow to %d entries at frame %u: "
-                    "this present draws its 2D unlerped", pair_n, s_scene_frame);
-        return NULL;
-    }
-    carry_map_build(&s_carry.map, s_overlay_prev, s_overlay_prev_n);
-    *paired = carry_pair_all(&s_carry.map, s_overlay_prev, s_overlay_prev_n,
-                             s_overlay_carry, s_overlay_carry_n, &s_carry.mt, rst);
-    return s_carry.mt.match;
+                    "this present draws its 2D unlerped",
+                    s_overlay_prev_n > s_overlay_carry_n ? s_overlay_prev_n : s_overlay_carry_n, s_scene_frame);
+    return mt;
 }
 
 /** @brief Append the committed carry to the live scene as re-applied copies, lerping each paired entry from its partner.
@@ -5723,21 +5757,21 @@ static const int32_t* carry_pair_present(carry_run_stats_t* rst, int* paired) OP
  * An entry is marked carry 2, so the next capture does not accumulate it
  * again. The scene is grown first; entries past an allocation failure are
  * not appended.
- * @param match Previous-capture partner per entry, -1 for none, or NULL to lerp nothing.
+ * @param mt The match naming each entry's previous-capture partner, or NULL to lerp nothing.
  * @param oalpha Overlay alpha a paired entry is lerped by.
  * @param cz Carry census accumulating each lerped pair, or NULL. */
-static void carry_compose(const int32_t* match, double oalpha, carry_census_t* cz) OP_REQUIRES(sim) {
+static void carry_compose(const carry_match_t* mt, double oalpha, carry_census_t* cz) OP_REQUIRES(sim) {
     (void)scene_room(s_scene_n + s_overlay_carry_n);
     for (int t = 0; t < s_overlay_carry_n && s_scene_n < (int)s_scene_v.cap; t++) {
         scene_tri_t tri = s_overlay_carry[t];   /* curr; category already stamped */
-        const int pi = match ? match[t] : -1;
+        const int pi = mt ? mt->match[t] : -1;
         if (pi >= 0) {
             const scene_tri_t *p = &s_overlay_prev[pi];
             for (int k = 0; k < 3; k++) {
                 tri.v[k].sx = (float)(p->v[k].sx + (tri.v[k].sx - p->v[k].sx) * oalpha);
                 tri.v[k].sy = (float)(p->v[k].sy + (tri.v[k].sy - p->v[k].sy) * oalpha);
             }
-            if (cz) carry_census_pair(cz, &s_carry.map, &s_carry.mt, t, &tri);
+            if (cz) carry_census_pair(cz, mt, t, &tri);
         }
         tri.carry = 2;
         s_scene[s_scene_n++] = tri;
@@ -5793,12 +5827,12 @@ void openpete_native_scene_apply_overlay(double alpha) OP_REQUIRES(sim) {
     overlay_alpha_trace(alpha, oalpha);
     carry_run_stats_t rst = {0};
     int paired = 0;
-    const int32_t* match = carry_pair_present(&rst, &paired);
+    const carry_match_t* mt = carry_pair_present(&rst, &paired);
     carry_census_t cz = {0};
     const int census = carry_census_on();
     if (s_held_area >= 0)   /* the retained area's earlier ticks, under the carry */
         scene_insert_before_2d(s_held[s_held_area].t, s_held_replay);
-    carry_compose(match, oalpha, census ? &cz : NULL);
+    carry_compose(mt, oalpha, census ? &cz : NULL);
     if (census) carry_census_flush(&cz, s_overlay_carry_n, paired, oalpha, &rst);
     letterbox_append(oalpha, "apply");
     carry_apply_probe(paired);
@@ -6381,6 +6415,59 @@ enum { NR_KI_MOBY, NR_KI_ACTOR, NR_KI_PKEY, NR_KI_RANK, NR_KI_N };
  * vertex colour. Equal keys therefore mean an identical image. */
 typedef struct { unsigned list, gen; float rw, rh; const rhi_pipeline *pipe; } ovl_ss_key_t;
 
+/* Bring-up's eager pipelines (nr_eager_core, and nr_eager_twins for the
+ * front shell's two pre-passes); a member is NULL when its create failed or
+ * its prerequisite is missing. */
+typedef struct {
+    rhi_pipeline *blit_pipe;
+    rhi_pipeline *vram_pipe;
+    rhi_pipeline *gouraud_pipe;
+    rhi_pipeline *gouraud_blend_pipe;
+    rhi_pipeline *gouraud_sub_pipe;
+    rhi_pipeline *gouraud_sub_ztest_pipe;
+    rhi_pipeline *gouraud_sub_fade_pipe;
+    rhi_pipeline *prepass_pipe;
+    rhi_pipeline *prepass_depth_pipe;
+    rhi_pipeline *prepass_tex_pipe;
+    rhi_pipeline *gouraud_add_pipe;
+    rhi_pipeline *gouraud_noz_pipe;
+    rhi_pipeline *portal_mask_pipe;
+    rhi_pipeline *portal_far_pipe;
+    rhi_pipeline *scene_tex_pipe;
+    rhi_pipeline *scene_tex_blend_pipe;
+    rhi_pipeline *scene_tex_add_pipe;
+    rhi_pipeline *scene_tex_qadd_pipe;
+    rhi_pipeline *gouraud_qadd_pipe;
+    rhi_pipeline *scene_tex_sub_pipe;
+    rhi_pipeline *scene_tex_sub_decal_pipe;
+    rhi_pipeline *hd_tex_pipe;
+    rhi_pipeline *hd_cutout_pipe;
+    rhi_pipeline *hd_cutout_mark_pipe;
+    rhi_pipeline *gouraud_punch_pipe;
+    rhi_pipeline *scene_tex_punch_pipe;
+    rhi_pipeline *hd_cutout_punch_pipe;
+    rhi_pipeline *hd_scene_blend_pipe;
+    rhi_pipeline *hd_scene_add_pipe;
+    rhi_pipeline *hd_scene_sub_pipe;
+    rhi_pipeline *hd_scene_qadd_pipe;
+    rhi_pipeline *freeze_overlay_pipe;
+    rhi_pipeline *freeze_plain_pipe;
+    rhi_pipeline *resolve_pipe;
+    rhi_pipeline *ovl_resolve_pipe;
+    rhi_pipeline *occl_pipe;
+    rhi_pipeline *gouraud_mark_pipe;
+    rhi_pipeline *scene_tex_mark_pipe;
+    rhi_pipeline *gouraud_fill_pipe;
+    rhi_pipeline *terrain_key_pipe;
+    rhi_pipeline *terrain_key_tex_pipe;
+    rhi_pipeline *moby_rank_pipe;
+    rhi_pipeline *moby_rank_cutout_pipe;
+    rhi_pipeline *gouraud_hud_pipes[NR_BLEND_CLASSES];
+    rhi_pipeline *scene_tex_hud_pipes[NR_HUD_TEX_PIPES];
+    rhi_pipeline *moby_shell_pipe;
+    rhi_pipeline *moby_shell_intr_pipe;
+} nr_eager_set;
+
 static struct {
     bool          enabled;
     bool          tercache_asked;   /* --terrain-cache, as bring-up read it */
@@ -6535,11 +6622,11 @@ static struct {
      * PutDispEnv thunk. The full disp is 512x240 double-buffered (origin flips
      * per frame). */
     int           disp_x, disp_y, disp_w, disp_h;
-    /* DRAWENV `clip` rect (VRAM px), from the PutDrawEnv thunk: the actually-
-     * drawn region. The visible viewport is clip.h tall (224) within the
-     * 240-tall disp; the 8px bands top+bottom are garbage overscan. Used to
-     * crop the native-display vertically to match the bars-free reference. */
-    int           clip_x, clip_y, clip_w, clip_h;
+    /* Height of the DRAWENV `clip` rect (VRAM px), from the PutDrawEnv thunk:
+     * the visible viewport is clip_h tall (224) within the 240-tall disp; the
+     * 8px bands top+bottom are garbage overscan. Used to crop the
+     * native-display vertically to match the bars-free reference. */
+    int           clip_h;
 
     /* Panel geometry: one VB of NR_PANELS*6 verts, rebuilt only when a panel's
      * content SIZE changes. The disp/clip origins flip every frame (double
@@ -6925,7 +7012,6 @@ static int cover_family_create(rhi_device* dev, const nr_cover_src* src, int n,
         rhi_pipeline_desc d = *src[i].desc;
         d.frag_spv = cover_frag_of(src[i].desc->frag_spv, src[i].rim);
         d.uniform_set5 = true;
-        d.filter_twin = d.filter_twin && !src[i].rim;   /* the rim stages draw terrain, which has no bound */
         out[k].stock = src[i].stock;
         out[k].rim = src[i].rim;
         out[k].cover = out[k].snap = NULL;
@@ -8005,57 +8091,6 @@ static void nr_eager_descs_init(nr_eager_descs *d)
     };
 }
 
-/* Bring-up's eager pipelines (nr_eager_core); a member is NULL when its
- * create failed or its prerequisite is missing. */
-typedef struct {
-    rhi_pipeline *blit_pipe;
-    rhi_pipeline *vram_pipe;
-    rhi_pipeline *gouraud_pipe;
-    rhi_pipeline *gouraud_blend_pipe;
-    rhi_pipeline *gouraud_sub_pipe;
-    rhi_pipeline *gouraud_sub_ztest_pipe;
-    rhi_pipeline *gouraud_sub_fade_pipe;
-    rhi_pipeline *prepass_pipe;
-    rhi_pipeline *prepass_depth_pipe;
-    rhi_pipeline *prepass_tex_pipe;
-    rhi_pipeline *gouraud_add_pipe;
-    rhi_pipeline *gouraud_noz_pipe;
-    rhi_pipeline *portal_mask_pipe;
-    rhi_pipeline *portal_far_pipe;
-    rhi_pipeline *scene_tex_pipe;
-    rhi_pipeline *scene_tex_blend_pipe;
-    rhi_pipeline *scene_tex_add_pipe;
-    rhi_pipeline *scene_tex_qadd_pipe;
-    rhi_pipeline *gouraud_qadd_pipe;
-    rhi_pipeline *scene_tex_sub_pipe;
-    rhi_pipeline *scene_tex_sub_decal_pipe;
-    rhi_pipeline *hd_tex_pipe;
-    rhi_pipeline *hd_cutout_pipe;
-    rhi_pipeline *hd_cutout_mark_pipe;
-    rhi_pipeline *gouraud_punch_pipe;
-    rhi_pipeline *scene_tex_punch_pipe;
-    rhi_pipeline *hd_cutout_punch_pipe;
-    rhi_pipeline *hd_scene_blend_pipe;
-    rhi_pipeline *hd_scene_add_pipe;
-    rhi_pipeline *hd_scene_sub_pipe;
-    rhi_pipeline *hd_scene_qadd_pipe;
-    rhi_pipeline *freeze_overlay_pipe;
-    rhi_pipeline *freeze_plain_pipe;
-    rhi_pipeline *resolve_pipe;
-    rhi_pipeline *ovl_resolve_pipe;
-    rhi_pipeline *occl_pipe;
-    rhi_pipeline *gouraud_mark_pipe;
-    rhi_pipeline *scene_tex_mark_pipe;
-    rhi_pipeline *gouraud_fill_pipe;
-    rhi_pipeline *terrain_key_pipe;
-    rhi_pipeline *terrain_key_tex_pipe;
-    rhi_pipeline *moby_rank_pipe;
-    rhi_pipeline *moby_rank_cutout_pipe;
-    rhi_pipeline *gouraud_hud_pipes[NR_BLEND_CLASSES];
-    rhi_pipeline *scene_tex_hud_pipes[NR_HUD_TEX_PIPES];
-} nr_eager_set;
-
-
 /* One eager pipeline of the first batch: its description and its member,
  * as offsets into nr_eager_descs and nr_eager_set. */
 typedef struct { size_t desc, pipe; } nr_eager_row;
@@ -8176,14 +8211,13 @@ static void nr_eager_set_destroy(rhi_device *dev, nr_eager_set *p)
     }
 }
 
-/* Where nr_eager_twins puts the portal and front-shell twins: the renderer's
- * own fields at bring-up, scratch storage when describing. */
+/* Where nr_eager_twins puts the portal and front-shell twin tables: the
+ * renderer's own fields at bring-up, scratch storage when describing. */
 typedef struct {
     nr_cover_twin *cover;
     int           *cover_n;
     nr_shell_twin *shell;
     int           *shell_n;
-    rhi_pipeline **shell_pipe, **intr_pipe;   /* the shell and intruder pre-passes */
 } nr_twin_out;
 
 /** @brief Create the portal twins of the scene pipelines, the opaque ACTOR tie-pull twins and, when asked, the moby front shell's pre-passes and twins, now or at the end of the open eager batch.
@@ -8193,11 +8227,11 @@ typedef struct {
  * skipped when the stock pipeline is missing.
  * @param dev Device.
  * @param d The descriptions.
- * @param p The stock pipelines.
+ * @param p The eager set nr_eager_core filled; receives the front shell's two pre-passes.
  * @param shell Nonzero to build the front shell.
  * @param o Receives the twins.
  * @return @p shell. */
-static int nr_eager_twins(rhi_device *dev, const nr_eager_descs *d, const nr_eager_set *p,
+static int nr_eager_twins(rhi_device *dev, const nr_eager_descs *d, nr_eager_set *p,
                           int shell, const nr_twin_out *o)
 {
     const nr_cover_src cover_src[] = {
@@ -8222,8 +8256,8 @@ static int nr_eager_twins(rhi_device *dev, const nr_eager_descs *d, const nr_eag
     *o->shell_n = shell_family_create(dev, shell_src,
                                       (int)(sizeof shell_src / sizeof shell_src[0]), shell, o->shell);
     if (!shell) return 0;
-    nr_eager_pipe(dev, &d->moby_shell_desc, o->shell_pipe);
-    nr_eager_pipe(dev, &d->moby_shell_intr_desc, o->intr_pipe);
+    nr_eager_pipe(dev, &d->moby_shell_desc, &p->moby_shell_pipe);
+    nr_eager_pipe(dev, &d->moby_shell_intr_desc, &p->moby_shell_intr_pipe);
     return 1;
 }
 
@@ -8285,8 +8319,7 @@ static unsigned nr_describe_pipelines(rhi_device *dev, const openpete_options_t 
     nr_cover_twin cover[NR_COVER_TWINS];
     nr_shell_twin shell[NR_SHELL_TWINS];
     int cover_n = 0, shell_n = 0;
-    rhi_pipeline *shell_pipe = NULL, *intr_pipe = NULL;
-    const nr_twin_out o = { cover, &cover_n, shell, &shell_n, &shell_pipe, &intr_pipe };
+    const nr_twin_out o = { cover, &cover_n, shell, &shell_n };
     rhi_pipeline_describe_begin(dev);
     rhi_pipeline_describe_group(dev, NR_AHEAD_LAUNCHER);
     launcher_sky_describe(dev);
@@ -8324,8 +8357,7 @@ static void nr_compile_stage_predict(rhi_device *dev, const openpete_options_t *
     nr_cover_twin cover[NR_COVER_TWINS];
     nr_shell_twin shell[NR_SHELL_TWINS];
     int cover_n = 0, shell_n = 0;
-    rhi_pipeline *shell_pipe = NULL, *intr_pipe = NULL;
-    const nr_twin_out o = { cover, &cover_n, shell, &shell_n, &shell_pipe, &intr_pipe };
+    const nr_twin_out o = { cover, &cover_n, shell, &shell_n };
     rhi_pipeline_describe_begin(dev);
     nr_eager_core(dev, &d, &p, key_vb_ok);
     (void)nr_eager_twins(dev, &d, &p, moby_shell_on() && p.moby_rank_pipe != NULL, &o);
@@ -9138,6 +9170,46 @@ static void pipe_variant_boot(const openpete_options_t *opts)
 
 static int nr_link_pool_submit(void (*run)(void* tag), void* tag);
 
+/* The vertex buffers bring-up creates, held here until the renderer's state
+ * takes them all. The struct holds only buffer pointers and nr_boot_texs only
+ * texture pointers, so a failed bring-up destroys each as an array and an
+ * object added to either is released without another line. */
+typedef struct {
+    rhi_buffer *panels_vb, *scene_vb, *fs_quad_vb, *overlay_vb, *prepass_vb;   /* required */
+    rhi_buffer *mod_ovl_vb, *ovl_quad_vb, *menu_quad_vb;                       /* optional */
+    rhi_buffer *osd_glyph_vb, *osd_quad_vb, *osd_panel_vb, *terrain_key_vb;    /* optional */
+} nr_boot_bufs;
+
+/* The textures bring-up creates (nr_boot_bufs). */
+typedef struct {
+    rhi_texture *vram_tex;                 /* required */
+    rhi_texture *occl_grid, *drain_tex;    /* optional */
+} nr_boot_texs;
+
+/** @brief Release what a failed bring-up created: its buffers, textures and eager pipelines, the overlay's and the launcher shapes' objects, then the device and the window.
+ *
+ * Waits for the device first, since the compile stage's progress screens
+ * were presented on it.
+ * @param dev The device.
+ * @param win The window, or NULL for a headless run.
+ * @param b The buffers.
+ * @param t The textures.
+ * @param p The eager pipelines. */
+static void nr_boot_abandon(rhi_device *dev, SDL_Window *win, const nr_boot_bufs *b,
+                            const nr_boot_texs *t, nr_eager_set *p)
+{
+    rhi_buffer *const *const bufs = (rhi_buffer *const *)b;
+    rhi_texture *const *const texs = (rhi_texture *const *)t;
+    rhi_wait_idle(dev);
+    for (size_t i = 0; i < sizeof *b / sizeof(rhi_buffer *); i++) rhi_destroy_buffer(dev, bufs[i]);
+    for (size_t i = 0; i < sizeof *t / sizeof(rhi_texture *); i++) rhi_destroy_texture(dev, texs[i]);
+    nr_eager_set_destroy(dev, p);
+    nr_launcher_shapes_release(dev);
+    openpete_devui_shutdown();   /* imgui backend objects die before the device */
+    rhi_destroy(dev);
+    SDL_DestroyWindow(win);
+}
+
 int openpete_native_render_init(const openpete_options_t *opts, int win_w, int win_h)
 {
     if (!opts)
@@ -9275,70 +9347,60 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * Each batch ends before anything reads the pipelines it fills; the
      * terrain cache's init brackets its own creates in one more. */
     nr_compile_stage_begin(dev, opts->display_name);
+    nr_boot_bufs B = { 0 };
+    nr_boot_texs T = { 0 };
     /* Per-present-rewritten buffers (scene/prepass/overlay) are frame-in-flight
      * RINGS: their every-present rhi_update_buffer used to race the
      * frame two presents ago, previously masked only by the per-present VRAM
      * upload's vkQueueWaitIdle drain. panels/ovl_quad/fs_quad update rarely
      * (init / re-layout) under rhi_wait_idle and stay single. */
-    rhi_buffer   *panels_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * NR_PANELS * 6);
+    B.panels_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * NR_PANELS * 6);
     /* One scene fill per frame, so a single generation. */
-    rhi_buffer   *scene_vb  = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * SCENE_VB_WAS, 1u);
-    rhi_buffer   *fs_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
-    rhi_buffer   *overlay_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OVL_MAX_VERTS);
+    B.scene_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * SCENE_VB_WAS, 1u);
+    B.fs_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
+    B.overlay_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OVL_MAX_VERTS);
     /* Mod draw-service overlay (optional - NULL just disables mod draws). */
-    rhi_buffer   *mod_ovl_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MOD_OVL_MAX_VERTS);
+    B.mod_ovl_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MOD_OVL_MAX_VERTS);
     /* Optional overlay-supersample resources (graceful fallback if NULL). */
-    rhi_buffer   *ovl_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
-    rhi_buffer   *menu_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
+    B.ovl_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
+    B.menu_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
     /* OSD toast layer. Both are per-present RINGS: a sliding toast rewrites
      * its quad every present, and the glyph list is rebuilt every sim tick
      * (the shimmer is baked per vertex). A single buffer would need a device
      * idle per frame of every animation. */
-    rhi_buffer   *osd_glyph_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OSD_GLYPH_MAX);
-    rhi_buffer   *osd_quad_vb  = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OPENPETE_OSD_MAX * 6);
+    B.osd_glyph_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OSD_GLYPH_MAX);
+    B.osd_quad_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OPENPETE_OSD_MAX * 6);
     /* The toasts' panels get their OWN buffer rather than borrowing menu_vb.
      * Both would be updated and drawn inside one command buffer on any frame
      * where a toast is up while the menu is open - which is the common case,
      * since changing a setting is what raises a toast - and the second update
      * would overwrite the bytes the first draw reads at execution time. */
-    rhi_buffer   *osd_panel_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OPENPETE_OSD_MAX * 6);
+    B.osd_panel_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OPENPETE_OSD_MAX * 6);
     /* Optional occlusion-grid resources (graceful fallback: NULL -> no culling). */
-    rhi_texture  *occl_grid = rhi_create_render_target(dev, OCCL_GW, OCCL_GH);
-    rhi_buffer   *prepass_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * SCENE_VB_WAS, 1u);
+    T.occl_grid = rhi_create_render_target(dev, OCCL_GW, OCCL_GH);
+    B.prepass_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * SCENE_VB_WAS, 1u);
     /* Optional key-pass resources (graceful fallback: NULL -> the feeder
      * emits koff=0, LP fragments never sample, terrain contests at raw true
      * depth - the OT_BIAS=0 look). The key IMAGE allocates lazily per target
      * size (ensure_terrain_key_depth). */
-    rhi_buffer   *terrain_key_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * SCENE_VB_WAS, 1u);
-    nr_compile_stage_predict(dev, opts, terrain_key_vb != NULL);
+    B.terrain_key_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * SCENE_VB_WAS, 1u);
+    nr_compile_stage_predict(dev, opts, B.terrain_key_vb != NULL);
     nr_eager_set P;
-    nr_eager_core(dev, &D, &P, terrain_key_vb != NULL);
-    if (!P.terrain_key_pipe && terrain_key_vb) {
-        rhi_destroy_buffer(dev, terrain_key_vb);
-        terrain_key_vb = NULL;
+    nr_eager_core(dev, &D, &P, B.terrain_key_vb != NULL);
+    if (!P.terrain_key_pipe && B.terrain_key_vb) {
+        rhi_destroy_buffer(dev, B.terrain_key_vb);
+        B.terrain_key_vb = NULL;
     }
-    rhi_texture  *vram_tex  = rhi_create_vram(dev, NR_VRAM_W, NR_VRAM_TEX_H);
-    rhi_texture  *drain_tex = rhi_create_u32x4(dev, DRAIN_REC_PER_ROW * 4, DRAIN_REC_ROWS);
+    T.vram_tex = rhi_create_vram(dev, NR_VRAM_W, NR_VRAM_TEX_H);
+    T.drain_tex = rhi_create_u32x4(dev, DRAIN_REC_PER_ROW * 4, DRAIN_REC_ROWS);
     /* The CPU mirror IS the owned native VRAM model (static storage in
      * native_vram.c) - written by the native ops at op time and shadow-synced
      * from PsyCross's mirror per dirty rect at present time. */
     uint16_t     *mirror    = openpete_vram_data();
-    if (!P.blit_pipe || !P.vram_pipe || !P.gouraud_pipe || !P.gouraud_blend_pipe || !P.gouraud_sub_pipe || !P.gouraud_sub_ztest_pipe || !P.gouraud_sub_fade_pipe || !P.prepass_pipe || !P.prepass_depth_pipe || !P.prepass_tex_pipe || !P.gouraud_add_pipe || !P.scene_tex_pipe || !P.scene_tex_blend_pipe || !P.scene_tex_add_pipe || !P.scene_tex_sub_pipe || !P.gouraud_hud_pipes[0] || !P.scene_tex_hud_pipes[0] || !panels_vb || !scene_vb || !vram_tex || !mirror ||
-        !P.freeze_overlay_pipe || !P.freeze_plain_pipe || !P.resolve_pipe || !fs_quad_vb || !overlay_vb || !prepass_vb) {
+    if (!P.blit_pipe || !P.vram_pipe || !P.gouraud_pipe || !P.gouraud_blend_pipe || !P.gouraud_sub_pipe || !P.gouraud_sub_ztest_pipe || !P.gouraud_sub_fade_pipe || !P.prepass_pipe || !P.prepass_depth_pipe || !P.prepass_tex_pipe || !P.gouraud_add_pipe || !P.scene_tex_pipe || !P.scene_tex_blend_pipe || !P.scene_tex_add_pipe || !P.scene_tex_sub_pipe || !P.gouraud_hud_pipes[0] || !P.scene_tex_hud_pipes[0] || !B.panels_vb || !B.scene_vb || !T.vram_tex || !mirror ||
+        !P.freeze_overlay_pipe || !P.freeze_plain_pipe || !P.resolve_pipe || !B.fs_quad_vb || !B.overlay_vb || !B.prepass_vb) {
         OPL_ERROR_F("native", "RHI setup failed; continuing without native renderer");
-        if (prepass_vb)    rhi_destroy_buffer(dev, prepass_vb);
-        if (overlay_vb)    rhi_destroy_buffer(dev, overlay_vb);
-        if (mod_ovl_vb)    rhi_destroy_buffer(dev, mod_ovl_vb);
-        if (ovl_quad_vb)   rhi_destroy_buffer(dev, ovl_quad_vb);
-        if (menu_quad_vb)  rhi_destroy_buffer(dev, menu_quad_vb);
-        if (fs_quad_vb)    rhi_destroy_buffer(dev, fs_quad_vb);
-        if (vram_tex)      rhi_destroy_texture(dev, vram_tex);
-        if (scene_vb)      rhi_destroy_buffer(dev, scene_vb);
-        if (panels_vb)     rhi_destroy_buffer(dev, panels_vb);
-        nr_eager_set_destroy(dev, &P);
-        nr_launcher_shapes_release(dev);
-        rhi_destroy(dev);
-        SDL_DestroyWindow(win);
+        nr_boot_abandon(dev, win, &B, &T, &P);
         return 1;
     }
 
@@ -9362,10 +9424,10 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     s_nr.prepass_pipe = P.prepass_pipe;
     s_nr.prepass_depth_pipe = P.prepass_depth_pipe;
     s_nr.prepass_tex_pipe = P.prepass_tex_pipe;
-    s_nr.prepass_vb   = prepass_vb;
+    s_nr.prepass_vb   = B.prepass_vb;
     s_nr.terrain_key_pipe = P.terrain_key_pipe;
     s_nr.terrain_key_tex_pipe = P.terrain_key_tex_pipe;
-    s_nr.terrain_key_vb   = terrain_key_vb;
+    s_nr.terrain_key_vb   = B.terrain_key_vb;
     s_nr.moby_rank_pipe = P.moby_rank_pipe;
     s_nr.moby_rank_cutout_pipe = P.moby_rank_cutout_pipe;
     s_nr.gouraud_add_pipe = P.gouraud_add_pipe;
@@ -9386,11 +9448,12 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * twins on every other present. */
     const int shell_built = moby_shell_on() && P.moby_rank_pipe != NULL;
     const nr_twin_out twins = { s_nr.cover_twins, &s_nr.cover_twin_n, s_nr.shell_twins,
-                                &s_nr.shell_twin_n, &s_nr.moby_shell_pipe,
-                                &s_nr.moby_shell_intr_pipe };
+                                &s_nr.shell_twin_n };
     nr_eager_batch_begin();
     nr_eager_twins(dev, &D, &P, shell_built, &twins);
     nr_eager_batch_end();
+    s_nr.moby_shell_pipe = P.moby_shell_pipe;
+    s_nr.moby_shell_intr_pipe = P.moby_shell_intr_pipe;
     if (shell_built)
         s_nr.moby_shell_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * 768u, 4u);
     shell_pipes_report(shell_built);
@@ -9416,28 +9479,28 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
         const unsigned char white[4] = { 255, 255, 255, 255 };
         rhi_update_rgba8(dev, s_nr.mat_pack_dummy, white);
     }
-    s_nr.panels_vb    = panels_vb;
-    s_nr.scene_vb     = scene_vb;
+    s_nr.panels_vb    = B.panels_vb;
+    s_nr.scene_vb     = B.scene_vb;
     s_nr.freeze_overlay_pipe = P.freeze_overlay_pipe;
     s_nr.freeze_plain_pipe = P.freeze_plain_pipe;
     s_nr.resolve_pipe = P.resolve_pipe;
-    s_nr.fs_quad_vb   = fs_quad_vb;
-    s_nr.overlay_vb   = overlay_vb;
-    s_nr.mod_ovl_vb   = mod_ovl_vb;
+    s_nr.fs_quad_vb   = B.fs_quad_vb;
+    s_nr.overlay_vb   = B.overlay_vb;
+    s_nr.mod_ovl_vb   = B.mod_ovl_vb;
     /* Optional menu overlay buffer (init has already passed the fatal guard -
      * a NULL here just disables the menu draw, it doesn't fail the renderer). */
     s_nr.menu_vb      = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MENU_MAX_VERTS);
     s_nr.menu_glyph_vb= rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MENU_GLYPH_MAX);
     s_nr.ovl_resolve_pipe = P.ovl_resolve_pipe;   /* may be NULL -> 1× fallback */
-    s_nr.ovl_quad_vb  = ovl_quad_vb;            /* may be NULL -> 1× fallback */
-    s_nr.menu_quad_vb = menu_quad_vb;           /* may be NULL -> 1× fallback */
-    s_nr.osd_glyph_vb = osd_glyph_vb;           /* may be NULL -> no OSD layer  */
-    s_nr.osd_quad_vb  = osd_quad_vb;
-    s_nr.osd_panel_vb = osd_panel_vb;
+    s_nr.ovl_quad_vb  = B.ovl_quad_vb;          /* may be NULL -> 1× fallback */
+    s_nr.menu_quad_vb = B.menu_quad_vb;         /* may be NULL -> 1× fallback */
+    s_nr.osd_glyph_vb = B.osd_glyph_vb;         /* may be NULL -> no OSD layer  */
+    s_nr.osd_quad_vb  = B.osd_quad_vb;
+    s_nr.osd_panel_vb = B.osd_panel_vb;
     s_nr.occl_pipe    = P.occl_pipe;              /* may be NULL -> no moby occlusion culling */
-    s_nr.occl_grid    = occl_grid;              /* may be NULL -> no moby occlusion culling */
-    s_nr.vram_tex     = vram_tex;
-    s_nr.drain_tex    = drain_tex;
+    s_nr.occl_grid    = T.occl_grid;            /* may be NULL -> no moby occlusion culling */
+    s_nr.vram_tex     = T.vram_tex;
+    s_nr.drain_tex    = T.drain_tex;
     s_nr.vram_mirror  = mirror;
     /* Subscribe to PsyCross VRAM writes (dirty-rect tracked mirror) and
      * install the native op implementations (verified via
@@ -9450,7 +9513,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     {
         rhi_vertex fsq[6];
         build_panel(fsq, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f);
-        rhi_update_buffer(fs_quad_vb, fsq, sizeof(fsq));
+        rhi_update_buffer(B.fs_quad_vb, fsq, sizeof(fsq));
     }
     /* Terrain sector-mesh GPU cache (default ON; --terrain-cache 0 is the
      * kill switch - it skips the ~130 MB device-memory arenas too). Software
@@ -9625,25 +9688,6 @@ bool openpete_native_render_enabled(void)
 bool openpete_native_scene_enabled(void)
 {
     return s_nr.enabled && s_nr.scene_live;
-}
-
-/* A false begin_frame is a normal outcome, not an error. */
-int openpete_native_render_repeat_last(void)
-{
-    /* The present thread owns the device while eager production is active;
-     * a repeat present from any other thread would race it on the swapchain
-     * and queue. Refuse rather than fault - under eager the display is being
-     * fed continuously anyway, so there is nothing for a repaint to add. */
-    if (openpete_present_thread_active()) return 0;
-    if (!s_nr.enabled || !s_nr.dev) return 0;
-    /* A pending swapchain rebuild drives SDL window queries and a full
-     * teardown; that belongs to the thread that owns the window, so decline
-     * and let the next canonical present do it. */
-    if (rhi_needs_recreate(s_nr.dev)) return 0;
-    if (!rhi_begin_frame(s_nr.dev)) return 0;
-    rhi_blit_to_swapchain(s_nr.dev);
-    rhi_end_frame(s_nr.dev);
-    return 1;
 }
 
 /* The native window's fullscreen state as the window-owning thread last saw
@@ -15952,23 +15996,25 @@ static int hd_defer_cmp(const void *a, const void *b)
 
 /** @brief Queue one HD sub-run for hd_defer_flush.
  *
- * The queue starts at 1024 entries and doubles; when the growth fails the
- * sub-run is dropped for this present.
+ * The queue starts at 1024 entries and doubles. When the growth fails the
+ * sub-run is not queued and the caller owes its draw.
  * @param tex Replacement texture.
  * @param pc Push constants of the sub-run, copied.
  * @param count Vertex count.
- * @param first First vertex. */
-static void hd_defer_push(rhi_texture *tex, const hd_pc *pc,
+ * @param first First vertex.
+ * @return 1 when queued, 0 when the queue could not grow. */
+static int hd_defer_push(rhi_texture *tex, const hd_pc *pc,
                           uint32_t count, uint32_t first)
 {
     if (s_hd_defer_n == s_hd_defer_cap) {
         int cap = s_hd_defer_cap ? s_hd_defer_cap * 2 : 1024;
         void *p = realloc(s_hd_defer, (size_t)cap * sizeof *s_hd_defer);
-        if (!p) return;                        /* sub-run drops for this present */
+        if (!p) return 0;
         s_hd_defer = p; s_hd_defer_cap = cap;
     }
     hd_defer_ent *e = &s_hd_defer[s_hd_defer_n++];
     e->tex = tex; e->pc = *pc; e->count = count; e->first = first;
+    return 1;
 }
 
 /** @brief Draw the queued HD sub-runs sorted by texture, then empty the queue.
@@ -17647,10 +17693,10 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                     };
                     tp_pack_fog(&r.m, h.cly, st->fog_delta, &h.id, &h.repl,
                                 pc.u0, pc.v0, &pc);
-                    if (hd_defer_ok) {
-                        hd_defer_push(tex, &pc, (uint32_t)(g * 3),
-                                      r.vert0 + (uint32_t)(t * 3));
-                    } else {
+                    /* A sub-run the queue does not take is drawn here, as
+                     * the groups that never defer are. */
+                    if (!hd_defer_ok || !hd_defer_push(tex, &pc, (uint32_t)(g * 3),
+                                                       r.vert0 + (uint32_t)(t * 3))) {
                         bind_scene_pipe(hd_pipe);
                         rhi_bind_vram(s_nr.dev, tex);
                         rhi_push_constants(s_nr.dev, &pc, sizeof pc);
@@ -20487,7 +20533,59 @@ static void cz_words_upload(const compose_t *c)
     s_nr.words_verts += (unsigned)c->txtri * 3u;
 }
 
-/** @brief Print the texel-bound census of a compose (OPENPETE_BOUND_CENSUS=1): the filter shown, its textured moby and Spyro faces, how many have no bound, a hash of the scene's vertices, which the bounds are not part of, and how far a vertex moved since the compose before.
+/** @brief Return whether a textured scene triangle spans at most 16 texels on both axes, as a 4x4 terrain cell and its parts do.
+ * @param st The triangle.
+ * @return Nonzero when it does. */
+static int tri_in_cell(const scene_tri_t *st)
+{
+    const float u = fmaxf(fmaxf(st->v[0].u, st->v[1].u), st->v[2].u) - fminf(fminf(st->v[0].u, st->v[1].u), st->v[2].u);
+    const float v = fmaxf(fmaxf(st->v[0].v, st->v[1].v), st->v[2].v) - fminf(fminf(st->v[0].v, st->v[1].v), st->v[2].v);
+    return u <= 16.0f && v <= 16.0f;
+}
+
+/** @brief Return whether a walked terrain triangle reads the per-pixel CLUT ladder (psx_hq_fog.glsl op_hq_ladder_on).
+ * @param st The triangle.
+ * @return Nonzero when it does. */
+static int tri_on_ladder(const scene_tri_t *st)
+{
+    return st->bpp != 16 && !(st->hqfog_a & OPENPETE_HQFOG_ENABLE) && st->hqfog_b >> 30 == 1u;
+}
+
+/** @brief Print the census of a compose's textured triangles of the CPU terrain walk: their count, those with a texel bound, and by class.
+ *
+ * The classes, which overlap: odd one whose tile is off the 32-texel layout,
+ * ring32 and ring64 one of a scrolled tile, cell a triangle of at most 16 texels an axis,
+ * blend a semi-transparent one, lad one on the per-pixel CLUT ladder,
+ * ladblend both, bank one that reads the auxiliary VRAM bank, rim one on a
+ * portal's inner rim.
+ * @param c The compose, packed. */
+static void walk_bound_census(const compose_t *c)
+{
+    enum { WORD, ODD, RING32, RING64, CELL, BLEND, LAD, LADBLEND, BANK, RIM, CLASSES };
+    int tris = 0, n[CLASSES] = { 0 };
+    for (int i = 0; i < c->txtri; i++) {
+        const scene_tri_t *st = &c->scene[s_txscene[i]];
+        if ((st->category != OPENPETE_SCENE_WORLD && st->category != OPENPETE_SCENE_WORLD_FILL) || !st->textured) continue;
+        const int blend = st->blend != 0, lad = tri_on_ladder(st);
+        const uint32_t ring = st->tf[1] >> OPENPETE_BOUND_RING_SHIFT & 3u;
+        tris++;
+        n[ODD] += (st->tf[1] & OPENPETE_BOUND_ODD) != 0u;
+        n[RING32] += ring == 1u;
+        n[RING64] += ring == 2u;
+        n[WORD] += (st->tf[1] >> OPENPETE_BOUND_KIND_SHIFT & 3u) != 0u;
+        n[CELL] += tri_in_cell(st);
+        n[BLEND] += blend;
+        n[LAD] += lad;
+        n[LADBLEND] += lad & blend;
+        n[BANK] += st->tpage_y >= OPENPETE_VRAM_H;
+        n[RIM] += st->portal_rim != 0;
+    }
+    fprintf(stderr, "[walk-bound] frame=%u shown=%d tris=%d word=%d odd=%d ring32=%d ring64=%d cell=%d blend=%d lad=%d ladblend=%d "
+            "bank=%d rim=%d\n", ps_frame(), rhi_tex_filter(), tris, n[WORD], n[ODD], n[RING32], n[RING64], n[CELL],
+            n[BLEND], n[LAD], n[LADBLEND], n[BANK], n[RIM]);
+}
+
+/** @brief Print the texel-bound census of a compose (OPENPETE_BOUND_CENSUS=1): the filter shown, its textured moby and Spyro faces, how many have no bound, a hash of the scene's vertices, which the bounds are not part of, and how far a vertex moved since the compose before; then the walked terrain's line (walk_bound_census).
  *
  * The hash does not depend on the triangles' order, in which the game's own
  * render and a re-extract of it differ. The distance is the largest of the
@@ -20523,6 +20621,7 @@ static void bound_census(const compose_t *c)
     s_nr.bound_census.last_n = c->scene_n;
     fprintf(stderr, "[bound-census] frame=%u shown=%d faces=%d bare=%d scene=%016llx moved=%.4f\n", ps_frame(),
             rhi_tex_filter(), faces, bare, (unsigned long long)h, (double)moved);
+    walk_bound_census(c);
 }
 
 /** @brief Plant the filter's state ahead of a compose's answer: announced until a first compose packed, not announced from then on. */
@@ -21791,8 +21890,20 @@ int  openpete_native_perf_stats_level(void) { return op_live_get(&s_perf_stats_w
 
 int  openpete_native_perf_stats_last(void) { return s_perf_stats_last; }
 int  openpete_native_fps_overlay_enabled(void) { return openpete_native_perf_stats_level() != OPENPETE_PERF_OFF; }
+/** @brief Return the rate OPENPETE_FPS_HOLD fixes the stats readout at, read once.
+ * @return The rate; 0 when the variable is unset or not positive. */
+static int fps_hold(void)
+{
+    static OP_ONCE_INT s_hold = -1;
+    const int v = op_once_int_get(&s_hold);
+    if (v >= 0) return v;
+    const char *e = op_envrow_get("OPENPETE_FPS_HOLD");
+    const int n = e ? atoi(e) : 0;
+    return op_once_int_fill(&s_hold, n > 0 ? n : 0);
+}
 int  openpete_native_fps_value(void)
 {
+    if (fps_hold() > 0) return fps_hold();
     /* A headless run makes no presents to count; it composes one scene per
      * tick, the rate the match-sim pacer it runs under presents at. Report
      * the NTSC tick rate rounded to the nearest integer as the live window
@@ -21817,19 +21928,23 @@ static double fov_tan_of(float deg) {
     return deg > 0.0f ? tan((double)deg * 0.5 * 3.14159265358979323846 / 180.0) : 0.0;
 }
 
-void openpete_native_producer_knobs_latch(void) {
-    (void)op_live_latch(&s_vertex_snap_want, &s_vertex_snap);
-    (void)op_live_latch(&s_hide_player_want, &s_hide_player);
-    s_lod_trans_far = op_live_get(&s_lod_trans_far_want);
-    (void)op_live_latch(&s_terrain_vis_want, &s_terrain_vis);
-    (void)op_live_latch(&s_texmap_drawn_pub, &s_texmap_affine_prod);
-    (void)op_live_latch_f(&s_ws_factor_pub, &s_ws_factor_prod);
+void openpete_native_producer_knobs_latch(void) OP_REQUIRES(sim) {
+    const int trans_far = op_live_get(&s_lod_trans_far_want);
+    int changed = trans_far != s_lod_trans_far;
+    s_lod_trans_far = trans_far;
+    changed |= op_live_latch(&s_vertex_snap_want, &s_vertex_snap);
+    changed |= op_live_latch(&s_hide_player_want, &s_hide_player);
+    changed |= op_live_latch(&s_terrain_vis_want, &s_terrain_vis);
+    changed |= op_live_latch(&s_texmap_drawn_pub, &s_texmap_affine_prod);
+    changed |= op_live_latch_f(&s_ws_factor_pub, &s_ws_factor_prod);
     if (op_live_latch_f(&s_fov_want, &s_fov_deg)) {
+        changed = 1;
         s_fov_tan = fov_tan_of(s_fov_deg);
         /* The occlusion grid was built at the old H: every cached rect is wrong. */
         openpete_native_occl_suspend(2);
     }
-    openpete_no_lod_latch();
+    changed |= openpete_no_lod_latch();
+    s_prod_knobs += (unsigned)changed;
 }
 
 void openpete_native_set_fov(float deg) {
@@ -21874,11 +21989,6 @@ double openpete_native_fov_h_scale(double H_canon, double y_row) {
 double openpete_native_fov_h_scale_at(double fov_deg, int rows, double H_canon, double y_row) {
     const double t = fov_deg > 0.0 ? tan(fov_deg * 0.5 * 3.14159265358979323846 / 180.0) : 0.0;
     return fov_h_scale_tan(t, rows, H_canon, y_row);
-}
-double openpete_native_fov_horizontal_deg(double H_canon, double y_row) {
-    double H_eff = H_canon * openpete_native_fov_h_scale(H_canon, y_row);
-    if (H_eff <= 0.0) return 0.0;
-    return 2.0 * atan(256.0 * (double)openpete_native_widescreen_factor() / H_eff) * 180.0 / 3.14159265358979323846;
 }
 
 void openpete_native_set_aspect(float w_over_h) {
@@ -22490,8 +22600,15 @@ static int s_version_osd = 1;
 void openpete_native_set_version_osd(int on) { s_version_osd = on ? 1 : 0; }
 int  openpete_native_version_osd(void) { return s_version_osd; }
 
+/* The line's demo text; documented at the declaration. */
+const char *openpete_native_version_demo(void) {
+    const char *e = op_envrow_get("OPENPETE_VERSION_LINE_DEMO");
+    return (e && *e) ? e : NULL;
+}
+
 /* Version-line gate; documented at the declaration. */
 int openpete_native_version_line_enabled(void) {
+    if (openpete_native_version_demo()) return 1;
     if (!openpete_build_distributed()) return 0;
     if (!openpete_build_tagged()) return 1;
     return s_version_osd;
@@ -23812,6 +23929,11 @@ enum { PC_SCENE = 0, PC_VRAM, PC_REF, PC_CLEAR, PC_OUTCOMES };
 enum { PC_CANON = 0, PC_INTER, PC_INLINE, PC_KINDS };
 static const char *const s_pc_outcome_name[PC_OUTCOMES] = { "scene", "vram-fb", "psycross-ref", "clear" };
 static const char *const s_pc_kind_name[PC_KINDS] = { "canonical", "intermediate", "inline" };
+/* Which arm of the live compose drew the present: PsyCross's picture, the
+ * scene into the window image, through the supersampled target, or through
+ * the --resolution base at one sample or supersampled. */
+enum { PC_ARM_PSYCROSS = 0, PC_ARM_DIRECT, PC_ARM_SSAA, PC_ARM_BASE, PC_ARM_BASE_SSAA, PC_ARMS };
+static const char *const s_pc_arm_name[PC_ARMS] = { "psycross", "direct", "ssaa", "base", "base-ssaa" };
 static struct {
     unsigned n[PC_KINDS][PC_OUTCOMES];
     int      ext_w[PC_KINDS], ext_h[PC_KINDS];   /* first extent seen for this kind */
@@ -23830,10 +23952,16 @@ static struct {
     int      last_outcome, last_kind;
     unsigned begin_refused;        /* render_frame_common could not begin a frame */
     unsigned total;
+    int      arm;                  /* PC_ARM_* of the last compose */
+    unsigned arm_n[PC_ARMS];       /* presents tallied per arm */
+    unsigned staged;               /* of total, those that ended in a stage image */
 } s_pc = { .last_outcome = -1, .last_kind = -1 };
 /* What the compose put on screen, set by compose_variant, read once the
  * present is known to have gone out. -1 = no compose ran. */
 static int s_pc_cur = -1;
+/* The frame in progress ends in stage image `s_stage_target` instead of a
+ * present (rhi_end_frame_to_stage) when >= 0. */
+static int s_stage_target = -1;
 /* The clear colour and hold branch of the last compose (hold_redirect_begin), for the trace line. */
 static uint32_t s_pc_clear;
 static int      s_pc_hold = -1;
@@ -23896,7 +24024,7 @@ static void pc_ring_audit(int kind, int tc_drawn)
  * window extent, openpete_frame at the present, the non-2D and 2D triangles of
  * the composed scene, the clear colour the compose drew and
  * the hold branch it took (s_pc_hold: -1 its own scene, HOLD_V_CLEAR a
- * fill, else the held pool entry).
+ * fill, else the held pool entry) and the compose arm (s_pc.arm).
  * @param kind PC_CANON, PC_INTER or PC_INLINE.
  * @param outcome PC_SCENE, PC_VRAM, PC_REF or PC_CLEAR.
  * @param ntri Triangles of the composed scene.
@@ -23909,10 +24037,10 @@ static void pc_trace_print(int kind, int outcome, int ntri, int tc_drawn)
     const double alpha = s_ps_slot ? s_ps_slot->alpha : 0.0;
     const int paired = s_ps_slot ? s_ps_slot->paired : 0;
     fprintf(stderr, "[present] #%u kind=%s shows=%s frame=%u stamp=%08x n=%d tc=%d alpha=%.4f paired=%d %dx%d fe=%d"
-                    " now=%u world=%d twod=%d clear=%08x hold=%d\n",
+                    " now=%u world=%d twod=%d clear=%08x hold=%d arm=%s\n",
             s_pc.total, s_pc_kind_name[kind], s_pc_outcome_name[outcome], frame, scene_present_stamp(),
             ntri, tc_drawn, alpha, paired, s_nr.win_w, s_nr.win_h, s_render_full_extent,
-            openpete_frame_published(), pv.n - twod, twod, s_pc_clear, s_pc_hold);
+            openpete_frame_published(), pv.n - twod, twod, s_pc_clear, s_pc_hold, s_pc_arm_name[s_pc.arm]);
 }
 
 /** @brief Tally one composed present into the per-present census.
@@ -23920,7 +24048,7 @@ static void pc_trace_print(int kind, int outcome, int ntri, int tc_drawn)
  * Called by render_frame_common after the frame is submitted. It consumes
  * the outcome compose_variant recorded (no compose leaves nothing to tally)
  * and counts it under the scene kind (inline, canonical, intermediate), with
- * the full-extent count, the triangle and retained-terrain ranges, the
+ * the compose arm, the stage-image and full-extent counts, the triangle and retained-terrain ranges, the
  * target extent and the outcome and kind flip counts; under
  * OPENPETE_PRESENT_TRACE it also prints one trace line. A frame rendered into a stage image is
  * counted here, when composed; the swapchain can still decline its later
@@ -23934,6 +24062,8 @@ static void pc_note(void)
                    : s_ps_slot->kind == OP_PACE_CANONICAL ? PC_CANON : PC_INTER;
     s_pc.total++;
     s_pc.n[kind][outcome]++;
+    s_pc.arm_n[s_pc.arm]++;
+    s_pc.staged += s_stage_target >= 0;
     if (s_render_full_extent) s_pc.full_extent[kind]++;
     const int ntri = ps_ntri();
     int tc_drawn = 0, tc_hp = 0, tc_lp = 0, tc_nv = 0, tc_gen[8];
@@ -23987,6 +24117,11 @@ void openpete_native_present_census_report(void)
                "%u composed frame(s) total, %u showed something other than their predecessor, "
                "%u changed scene kind; %u frame(s) never began",
                s_pc.total, s_pc.outcome_flips, s_pc.kind_flips, s_pc.begin_refused);
+    OPL_INFO_F("present-census", "compose arms: psycross=%u direct=%u ssaa=%u base=%u base-ssaa=%u; "
+               "ends: stage=%u swapchain=%u",
+               s_pc.arm_n[PC_ARM_PSYCROSS], s_pc.arm_n[PC_ARM_DIRECT], s_pc.arm_n[PC_ARM_SSAA],
+               s_pc.arm_n[PC_ARM_BASE], s_pc.arm_n[PC_ARM_BASE_SSAA],
+               s_pc.staged, s_pc.total - s_pc.staged);
     if (s_ra.compared) {
         char per[256] = "";
         int at = 0;
@@ -24116,6 +24251,7 @@ static void compose_variant(void)
      * render, and there is none. A missing ref_tex (PsyCross has not presented
      * a frame yet) leaves the clear, one present long. */
     if (!s_nr.scene_live) {
+        s_pc.arm = PC_ARM_PSYCROSS;
         rhi_begin_offscreen(s_nr.dev, 0.0f, 0.0f, 0.0f, 1.0f);
         if (s_nr.ref_tex && s_nr.layout_ref_w > 0) {
             bind_scene_pipe(s_nr.blit_pipe);
@@ -24180,6 +24316,7 @@ static void compose_variant(void)
          * arbitrary clear colour defeats the fast-clear/compression path and
          * taxes every later colour write (~+130us on both the clear and the
          * WORLD group at 4K SSAA4), cancelling the saved quad. */
+        s_pc.arm = PC_ARM_SSAA;
         rhi_gpu_zone_begin(s_nr.dev, "sc.scene");
         { int kw, kh; rhi_texture_extent(s_nr.ss_rtt, &kw, &kh);
           native_terrain_key_pass(0, kw, kh); }
@@ -24223,6 +24360,7 @@ static void compose_variant(void)
      * draw_native_scene sampling frozen_tex - composes here too on menu frames. An
      * empty scene falls back to re-displaying the PSX VRAM framebuffer (loading
      * screens / transitions / pre-scene bootstrap). */
+    s_pc.arm = PC_ARM_DIRECT;
     native_terrain_key_pass(0, s_nr.win_w, s_nr.win_h);
     rhi_begin_offscreen(s_nr.dev, 0.0f, 0.0f, 0.0f, 1.0f);
     s_pc_cur = PC_CLEAR;                 /* no layout yet: the clear is the picture */
@@ -24402,21 +24540,24 @@ typedef struct {   /* C mirror of op_engine_ubo - std140, offsets load-bearing *
  *
  * One fill serves every consumer (the postfx chain, mod meshes, the
  * material UBO), so a field added here reaches all of them. The block
- * carries the monotonic phase-clock time in seconds, the VBL stamp of the
+ * carries the seconds since the program started, the VBL stamp of the
  * composed scene (not a per-present count: sub-tick presents of one scene
  * share it), the tick, sub-tick alpha and
  * canonical flag of the present slot (or of the mod present context when no
  * slot is active), the pass and window resolutions and aspect, and
  * scene_rect and scene_grid: where the canonical PSX screen maps in the
  * pass image, mirroring scene_to_clip, and its display width, display
- * height, visible rows and widescreen factor.
+ * height, visible rows and widescreen factor. The time is SDL's 64-bit tick
+ * clock, whose origin the first SDL_Init sets and only SDL_Quit at exit
+ * clears, so the float's step grows with the run and not with the machine's
+ * uptime.
  * @param eng Block to fill; zeroed first.
  * @param w Pass width in pixels; 0 uses the offscreen width.
  * @param h Pass height in pixels; 0 uses the offscreen height. */
 static void fill_engine_block(pfx_engine_ubo_t* eng, int w, int h)
 {
     memset(eng, 0, sizeof *eng);
-    eng->time = (float)((double)openpete_phase_now_us() * 1e-6);
+    eng->time = (float)((double)SDL_GetTicksNS() * 1e-9); /* clock-guard: wall: op_time */
     eng->present = ps_frame();
     int canonical = 1;
     if (s_ps_slot) { eng->tick = s_ps_slot->pctx_tick; eng->alpha = s_ps_slot->pctx_alpha; canonical = s_ps_slot->pctx_canonical; }
@@ -24624,6 +24765,7 @@ static bool rr_compose_into_base(const openpete_render_res_plan_t *p)
 static void compose_base(void)
 {
     const openpete_render_res_plan_t *p = &s_rr.plan;
+    s_pc.arm = p->s > 1 && s_nr.ss_rtt ? PC_ARM_BASE_SSAA : PC_ARM_BASE;
     s_rr.composes++;
     const bool drew = rr_compose_into_base(p);
     freeze_bd_world_note(s_bdl.world, drew);
@@ -25401,13 +25543,16 @@ static int native_postfx_run(int point, rhi_texture* target, int w, int h)
  * and s_render_freeze_wf at @p wf: op_scene_rect and op_scene_grid then
  * place the canonical PSX screen where the compose put it, whatever the
  * window's size or aspect, and the pixelation and dither lattices land on
- * the capture's PSX grid. Both values are restored after.
+ * the capture's PSX grid. Both values are restored after. A framebuffer
+ * copy's compose runs neither chain: the present that shows the copy runs
+ * them over it.
  * @param rt The capture target, processed in place.
  * @param w Width of @p rt in pixels.
  * @param h Height of @p rt in pixels.
  * @param wf The widen the scene was composed at (1 for a 4:3 capture). */
-static void capture_postfx_run(rhi_texture *rt, int w, int h, float wf)
+static void capture_postfx_run(rhi_texture *rt, int w, int h, float wf) OP_REQUIRES_SHARED(sim)
 {
+    if (s_fbsnap_compose) return;
     const int prev_fe = s_render_full_extent;
     const float prev_wf = s_render_freeze_wf;
     s_render_full_extent = 1;
@@ -25977,18 +26122,18 @@ static int  s_last_frame_presented;
 static SDL_Mutex *ring_mx(void) {
     return openpete_mutex_once(&s_ring_mx);
 }
-/** @brief Load display and clip rectangles in the s_geom_in layout into s_nr.
+/** @brief Load the display rectangle and the clip height of the s_geom_in layout into s_nr.
  * @param g Display x, y, w, h then clip x, y, w, h. */
 static void nr_load_geometry(const int g[8]) {
     s_nr.disp_x = g[0]; s_nr.disp_y = g[1]; s_nr.disp_w = g[2]; s_nr.disp_h = g[3];
-    s_nr.clip_x = g[4]; s_nr.clip_y = g[5]; s_nr.clip_w = g[6]; s_nr.clip_h = g[7];
+    s_nr.clip_h = g[7];
 }
 /** @brief Return the display and clip rectangles of the scene being composed: the ring slot's snapshot, else the live source's.
  * @return Display x, y, w, h then clip x, y, w, h. */
 static const int *ps_geom(void) { return s_ps_slot ? s_ps_slot->geom : ps_live()->geom; }
-/** @brief Load the display and clip rectangles of the scene being composed (ps_geom) into s_nr. */
+/** @brief Load the display rectangle and clip height of the scene being composed (ps_geom) into s_nr. */
 static void ps_apply_geometry(void) { nr_load_geometry(ps_geom()); }
-/** @brief Load the guest's current display and clip rectangles into s_nr, outside any compose.
+/** @brief Load the guest's current display rectangle and clip height into s_nr, outside any compose.
  *
  * For the capture entries the thread that runs the guest calls between
  * composes, where no ring slot is the compose source. The role is stated
@@ -26451,7 +26596,9 @@ void openpete_native_render_frame(uint64_t record_pts_us) OP_REQUIRES(sim)
       render_frame_common(record_pts_us, have_ref);
       hold_redirect_end(hk, prev);
       freeze_bd_note_present(-1, rhi_frame_serial(s_nr.dev) != b0);
-      pt_dump_maybe(rhi_frame_serial(s_nr.dev) != b0, s_scene_frame, s_scene_frame, s_scene_freeze, -1, 0, 0.0, 0, s_scene_n); }
+      /* PsyCross's picture has no scene to stamp: it is pinned by the VBL counter. */
+      const unsigned pin = s_nr.scene_live ? s_scene_frame : openpete_frame_published();
+      pt_dump_maybe(rhi_frame_serial(s_nr.dev) != b0, pin, pin, s_scene_freeze, -1, 0, 0.0, 0, s_scene_n); }
     ps_live_end(lprev);
 }
 
@@ -26463,10 +26610,6 @@ void openpete_native_render_frame(uint64_t record_pts_us) OP_REQUIRES(sim)
  * PRESENTED with the serial of the frame that carries it - or back to FREE
  * when the swapchain declined, which is a refused present, not a shown one.
  * Returns 1 if a present went out. */
-/* The frame in progress ends in stage image `s_stage_target` instead of a
- * present (rhi_end_frame_to_stage) when >= 0. */
-static int s_stage_target = -1;
-
 /** @brief Trace a rendered present and write its offscreen image under OPENPETE_PT_DUMP.
  *
  * OPENPETE_PT_DUMP=N (diagnostic) selects rendered scenes extracted at VBL N
@@ -26514,9 +26657,9 @@ static void pt_dump_maybe(int rendered, unsigned frame, uint32_t stamp, uint32_t
             else snprintf(path, sizeof path, "%s/p%05u-%s-f%u-s%08x.png",
                           tmpl, s_dump_seq, kname, frame, (unsigned)stamp);
         }
-        fprintf(stderr, "[pt-dump] seq=%u kind=%s stamp=%08x frame=%u freeze=%08x tri=%d target=%.3fms alpha=%.4f paired=%d%s%s\n",
+        fprintf(stderr, "[pt-dump] seq=%u kind=%s stamp=%08x frame=%u freeze=%08x tri=%d target=%.3fms alpha=%.4f paired=%d arm=%s%s%s\n",
                 s_dump_seq, kname, stamp, frame, freeze, ntri,
-                (double)target_ns / 1e6, alpha, paired, path[0] ? " -> " : "", path);
+                (double)target_ns / 1e6, alpha, paired, s_pc_arm_name[s_pc.arm], path[0] ? " -> " : "", path);
         if (path[0]) {
             size_t cap = (size_t)s_nr.win_w * (size_t)s_nr.win_h * 4u;
             unsigned char *buf = cap ? malloc(cap) : NULL;
@@ -26792,6 +26935,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
      * present blocks on the display, and a tick-boundary mutator on the
      * other thread must not wait behind a vblank. */
     openpete_mods_registry_read_lock();
+    openpete_devui_present_begin();
     late_present_begin();
     /* Retained terrain: select against the stamp of the scene this present
      * composes (freeze/lag included), so retained content follows the same
@@ -27142,7 +27286,7 @@ static void terrain_key_dump(const char *base, int in_memory)
  * is handed to the caller (malloc'd, top-down, alpha forced opaque) and no PNG
  * is written - the in-memory form of the same compose the -vk dump writes. */
 static int native_render_screenshot_all_impl(const char *base, unsigned char **cap_out,
-                                             int *cap_w, int *cap_h);
+                                             int *cap_w, int *cap_h) OP_REQUIRES_SHARED(sim);
 
 /** @brief Count a scene's 2D-layer triangles: HUD, HUD_PANEL, OVERLAY and carry copies.
  *
@@ -27211,7 +27355,8 @@ static int hold_bd_take(unsigned *gen);
 static void hold_bd_give(int k);
 static const scene_slot_t *hold_bd_slot(int k);
 static const uint16_t *hold_bd_vram(int k);
-static void freeze_bd_note_render(int drew, int ahead);
+typedef struct freeze_bd_render freeze_bd_render_t;
+static void freeze_bd_note_render(int drew, const freeze_bd_render_t *r);
 
 /** @brief Return whether OPENPETE_FREEZE_SRC_VERIFY is set to a non-zero value.
  *
@@ -27280,8 +27425,14 @@ static int freeze_target_fit(freeze_target_t *t, float cap_wf, int w, int h)
  * The target is sized first (freeze_target_fit). The scene is the one
  * scene_present_buf returns, so the caller points s_ps_slot at a kept slot
  * to render that slot. The render runs in its own offline frame, whose
- * upload applies the VRAM journal up to that scene. Once rendered the
- * record is valid and holds the widen.
+ * upload applies the VRAM journal up to that scene. The mod registry is held
+ * for reading while the frame records, since the scene draw resolves mod
+ * materials and a live backdrop renders on the present thread beside the sim
+ * thread's tick boundaries: taken after the frame opened, which is where a
+ * render waits for the device, and released before its submit. The lock does
+ * not nest, so no caller holds it. Once rendered the record is valid and
+ * holds the widen. A frame the device refuses leaves the record invalid: the
+ * image it held is another scene's.
  * @param t The target record.
  * @param wf The widen, at least 1; under @p base its render widen is used.
  * @param base The base the target holds, or NULL.
@@ -27290,12 +27441,13 @@ static int freeze_target_fit(freeze_target_t *t, float cap_wf, int w, int h)
  *        near-cut census (census_nearcut_record) and this receives whether
  *        it armed one.
  * @param vram When not NULL, the VRAM the scene was drawn against, sampled
- *        in place of the device VRAM for this render (vram_kept_begin). */
-static void freeze_render_at(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
+ *        in place of the device VRAM for this render (vram_kept_begin).
+ * @return 1 when the scene was rendered, 0 when the target has no texture or the device refused the frame. */
+static int freeze_render_at(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
                              int sync, int *nearcut, const uint16_t *vram)
 {
     if (base) wf = base->wf_render;
-    if (!freeze_target_fit(t, wf, base ? base->bw : 0, base ? base->bh : 0)) return;
+    if (!freeze_target_fit(t, wf, base ? base->bw : 0, base ? base->bh : 0)) return 0;
     int scene_n; uint32_t sbg, sfade;
     (void)scene_present_buf(&scene_n, &sbg, &sfade, NULL, NULL, NULL);
     if (sync) sync_vram_texture();
@@ -27314,6 +27466,7 @@ static void freeze_render_at(freeze_target_t *t, float wf, const openpete_render
     float prev_wf = s_render_freeze_wf;
     s_render_freeze_wf = wf;
     if (rhi_begin_frame_offline(s_nr.dev)) {
+        openpete_mods_registry_read_lock();
         upload_synced_textures();
         uint16_t *displaced = vram ? vram_kept_begin(vram) : NULL;
         hd_flush_pending();
@@ -27326,14 +27479,18 @@ static void freeze_render_at(freeze_target_t *t, float wf, const openpete_render
         draw_scene_with_matview(true);
         rhi_end_render_target(s_nr.dev, t->tex);
         if (displaced) vram_kept_end(displaced);
+        openpete_mods_registry_read_unlock();
         rhi_end_frame(s_nr.dev);
         t->valid = true;
         t->wf = wf;
         if (freeze_leg_probe())
             fprintf(stderr, "[freezeleg-render f=%u] stamp=%u kept=%d\n",
                     scene_frame_pub(), scene_present_stamp(), s_ps_slot ? 1 : 0);
+    } else {
+        t->valid = false;
     }
     s_render_freeze_wf = prev_wf;
+    return t->valid;
 }
 
 /** @brief Render the composed scene into a freeze-backdrop target at the capture's widen.
@@ -27349,7 +27506,7 @@ static void freeze_render_into(freeze_target_t *t, float cap_wf, int sync, int *
 {
     openpete_render_res_plan_t bp;
     const int base = rr_capture_plan(cap_wf, &bp);
-    freeze_render_at(t, cap_wf, base ? &bp : NULL, sync, nearcut, NULL);
+    (void)freeze_render_at(t, cap_wf, base ? &bp : NULL, sync, nearcut, NULL);
 }
 
 /** @brief Read a render target back into a malloc'd RGBA buffer.
@@ -27391,8 +27548,9 @@ static void freeze_bd_dump(const freeze_target_t *t, const char *tag, unsigned f
 }
 
 /* A render of the pinned source: its generation, whether the device's VRAM
- * was already uploaded past the pinned scene, and the near-cut census arm. */
-typedef struct { unsigned gen; int ahead; int nearcut; } freeze_bd_render_t;
+ * was already uploaded past the pinned scene, the near-cut census arm, and
+ * whether the render was refused (freeze_render_at), which leaves it owed. */
+struct freeze_bd_render { unsigned gen; int ahead; int nearcut; int refused; };
 
 /** @brief Render a kept scene slot into a freeze-backdrop target, with that scene standing in for the present's.
  *
@@ -27412,7 +27570,7 @@ typedef struct { unsigned gen; int ahead; int nearcut; } freeze_bd_render_t;
  * @param vram The VRAM the slot's scene was drawn against (hold_entry_keep_vram), or NULL to
  *        sample the device VRAM the journal brought up to the slot's scene id.
  * @param tally Nonzero to take the headless backdrop tally.
- * @param out Receives the VRAM-ahead verdict and, under @p tally, the near-cut arm. */
+ * @param out Receives the VRAM-ahead verdict, whether the render was refused and, under @p tally, the near-cut arm. */
 static void freeze_bd_render_slot(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
                                   const scene_slot_t *sl, const uint16_t *vram, int tally,
                                   freeze_bd_render_t *out)
@@ -27423,9 +27581,9 @@ static void freeze_bd_render_slot(freeze_target_t *t, float wf, const openpete_r
     ps_apply_geometry();
     openpete_tercache_frame_select(sl->stamp);
     out->ahead = !vram && s_nr.vj_applied_set && (int32_t)(s_nr.vj_applied - sl->scene_id) > 0;
-    freeze_render_at(t, wf, base, 0, tally ? &out->nearcut : NULL, vram);
-    if (tally) census_backdrop_settle(out->nearcut, t->wf);
-    freeze_bd_dump(t, s_nr.headless ? "shot" : "live", sl->frame);
+    out->refused = !freeze_render_at(t, wf, base, 0, tally ? &out->nearcut : NULL, vram);
+    if (tally && !out->refused) census_backdrop_settle(out->nearcut, t->wf);
+    if (!out->refused) freeze_bd_dump(t, s_nr.headless ? "shot" : "live", sl->frame);
     s_ps_slot = prev;
     openpete_mods_material_view_set(prev ? &prev->matview : NULL);
     if (prev || s_ps_live) ps_apply_geometry();
@@ -27440,12 +27598,12 @@ static void freeze_bd_render_slot(freeze_target_t *t, float wf, const openpete_r
  * @param wf The widen.
  * @param base The base the target holds, or NULL.
  * @param tally Nonzero to take the headless backdrop tally.
- * @param out Receives the pin generation rendered, the VRAM-ahead verdict and the near-cut arm.
- * @return 1 when a pinned scene was rendered, 0 when none is pinned. */
+ * @param out Receives the pin's generation, the VRAM-ahead verdict, the near-cut arm and whether the render was refused.
+ * @return 1 when a scene is pinned, 0 when none is. */
 static int freeze_bd_render_pin(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
                                 int tally, freeze_bd_render_t *out)
 {
-    *out = (freeze_bd_render_t){ 0, 0, 0 };
+    *out = (freeze_bd_render_t){ 0 };
     const int k = hold_bd_take(&out->gen);
     if (k < 0) return 0;
     freeze_bd_render_slot(t, wf, base, hold_bd_slot(k), hold_bd_vram(k), tally, out);
@@ -27465,9 +27623,10 @@ static bool freeze_src_pending(void)
  * The render takes the capture widen of the newest source present, or 1
  * before any, and the capture's base under an explicit --resolution. No
  * VRAM drain: the render's upload applies the journal up to the pinned
- * scene. It runs outside any compose and leaves the guest's display and
- * clip rectangles in s_nr, which the scene extraction before the next
- * compose reads (openpete_native_visible_rows). Under
+ * scene. It runs outside any compose and leaves the guest's display
+ * rectangle and clip height in s_nr, which the scene extraction before the
+ * next compose reads (openpete_native_visible_rows). A refused render leaves the
+ * pin pending, so the next call renders it. Under
  * OPENPETE_FREEZE_SRC_VERIFY the image is compared with the on-the-spot
  * render of the newest source present. */
 static void freeze_src_settle(void) OP_REQUIRES_SHARED(sim) {
@@ -27478,7 +27637,8 @@ static void freeze_src_settle(void) OP_REQUIRES_SHARED(sim) {
     freeze_bd_render_t r;
     const int drew = freeze_bd_render_pin(&s_nr.shot_frozen, wf, base ? &bp : NULL, 1, &r);
     nr_apply_live_geometry();
-    freeze_bd_note_render(drew, r.ahead);
+    freeze_bd_note_render(drew, &r);
+    if (r.refused) return;
     s_frz.gen = drew ? r.gen : hold_bd_gen();
     if (!drew) return;
     s_frz.settled++;
@@ -27576,7 +27736,7 @@ static struct {
     int          bd_pin;                   /* pinned entry + 1, 0 none */
     unsigned     bd_gen;                   /* pins made; the pin's generation */
     int          bd_mode;                  /* OPENPETE_FREEZE_BD: 0 unread, 1 on, 2 off */
-    unsigned     bd_edges, bd_rendered, bd_lost, bd_nofree, bd_tc_miss, bd_vram_ahead;
+    unsigned     bd_edges, bd_rendered, bd_refused, bd_lost, bd_nofree, bd_tc_miss, bd_vram_ahead;
     int          slot_ref_mode;            /* OPENPETE_HOLD_SLOT_REF: 0 unread, 1 on, 2 off */
     long         stall_frame;              /* OPENPETE_HOLD_STALL_FRAME: 0 unread, frame + 1, -1 off */
 } s_hold;
@@ -27760,7 +27920,9 @@ static void freeze_bd_ref_fit(void)
  * inline, or showed a held scene) the source falls back to the canonical
  * pin, the newest canonical source scene. A present that is a source needs
  * no backdrop and is left alone. The render is at frozen_live_extent,
- * under a live --resolution base at the base. Clears the world-present
+ * under a live --resolution base at the base. A render the device refuses is
+ * tried again at the next such present, and this one shows no backdrop
+ * rather than the image of an earlier source. Clears the world-present
  * record compose_variant fills for freeze_bd_note_present. At the same
  * point the displayed-world reference of the kept slot is written
  * (OPENPETE_FREEZE_BD_DUMP), under OPENPETE_FREEZE_BD=0 too, which renders
@@ -27785,7 +27947,7 @@ static void freeze_bd_edge(void)
     int w = 0, h = 0;
     const float wf = frozen_live_extent(&w, &h);
     const openpete_render_res_plan_t *base = s_rr.plan.active ? &s_rr.plan : NULL;
-    freeze_bd_render_t r = { 0, 0, 0 };
+    freeze_bd_render_t r = { 0 };
     int drew = 1;
     if (ds >= 0) {
         const scene_slot_t *sl = &s_ring[ds];
@@ -27794,16 +27956,19 @@ static void freeze_bd_edge(void)
         const uint16_t *vram = s_bdl.vram_ok ? s_bdl.vram : NULL;
         SDL_UnlockMutex(vram_mx());
         freeze_bd_render_slot(&s_nr.frozen_tex, wf, base, sl, vram, 0, &r);
-        /* The render's GPU reads retire with the frame after it. */
+        /* The render's GPU reads retire with the frame after it; a refused
+         * render reads nothing and the serial then only holds the slot longer. */
         SDL_LockMutex(ring_mx());
         s_ring[ds].presented_serial = rhi_frame_serial(s_nr.dev) + 1u;
         SDL_UnlockMutex(ring_mx());
-        s_bdl.disp++;
+        s_bdl.disp += r.refused ? 0u : 1u;
     } else {
         drew = freeze_bd_render_pin(&s_nr.frozen_tex, wf, base, 0, &r);
-        s_bdl.fallback += drew ? 1u : 0u;
+        s_bdl.fallback += drew && !r.refused ? 1u : 0u;
     }
-    freeze_bd_note_render(drew, r.ahead);
+    /* The source stays owed: the next present that is not a source renders it. */
+    if (r.refused) s_bdl.key = 0;
+    freeze_bd_note_render(drew, &r);
 }
 
 /** @brief Keep the ring slot of a displayed world present as the live freeze-backdrop source, or drop the keep for a world present with no slot of its own.
@@ -27845,16 +28010,21 @@ static const scene_slot_t *hold_bd_slot(int k) { return &s_hold.e[k].sl; }
  * @return The copy, or NULL when the entry holds none for its scene. */
 static const uint16_t *hold_bd_vram(int k) { return s_hold.e[k].vram_ok ? s_hold.e[k].vram : NULL; }
 
-/** @brief Count one backdrop render request: rendered, or lost when nothing was pinned.
- * @param drew Nonzero when a pinned scene was rendered.
- * @param ahead Nonzero when the device's VRAM was already uploaded past the pinned scene. */
-static void freeze_bd_note_render(int drew, int ahead)
+/** @brief Count one backdrop render request: rendered, refused, or lost when nothing was pinned.
+ *
+ * The run's first refusal is logged.
+ * @param drew Nonzero when a scene was pinned or kept.
+ * @param r The render: whether it was refused, and whether the device's VRAM was already uploaded past its scene. */
+static void freeze_bd_note_render(int drew, const freeze_bd_render_t *r)
 {
     SDL_LockMutex(hold_mx());
     s_hold.bd_edges++;
-    if (drew) { s_hold.bd_rendered++; s_hold.bd_vram_ahead += ahead ? 1u : 0u; }
-    else s_hold.bd_lost++;
+    if (!drew) s_hold.bd_lost++;
+    else if (r->refused) s_hold.bd_refused++;
+    else { s_hold.bd_rendered++; s_hold.bd_vram_ahead += r->ahead ? 1u : 0u; }
+    const bool first = drew && r->refused && s_hold.bd_refused == 1;
     SDL_UnlockMutex(hold_mx());
+    if (first) OPL_WARN_F("native", "%s", "the device refused a frozen backdrop's render; it is tried again");
 }
 
 /** @brief Find the live area whose clip rect is exactly a rect.
@@ -28182,7 +28352,8 @@ void openpete_native_hold_note_vram(int x, int y, int w, int h, int src_x, int s
     if (!hold_on() || w <= 0 || h <= 0) return;
     SDL_LockMutex(hold_mx());
     /* A copy of one whole area onto another whole area moves the image the
-     * source holds: the destination takes the source's writer and scene. */
+     * source holds: the destination takes the source's writer, scene and
+     * fill colour. */
     hold_area_t *from = src_x >= 0 ? hold_area_exact(src_x, src_y, w, h) : NULL;
     for (int i = 0; i < HOLD_AREAS; i++) {
         hold_area_t *a = &s_hold.a[i];
@@ -28190,7 +28361,7 @@ void openpete_native_hold_note_vram(int x, int y, int w, int h, int src_x, int s
         if (x >= a->x + a->w || y >= a->y + a->h || x + w <= a->x || y + h <= a->y) continue;
         hold_area_release(a);
         if (from && a->x == x && a->y == y && a->w == w && a->h == h) {
-            a->writer = from->writer; a->stale = from->stale;
+            a->writer = from->writer; a->stale = from->stale; a->clear = from->clear;
             if (from->entry >= 0) { a->entry = from->entry; s_hold.e[a->entry].refs++; }
             s_hold.inherits++;
         } else {
@@ -28290,9 +28461,9 @@ static void hold_report(void)
             s_hold.stale_drops, tk, tm, td, hold_on() ? "" : " (OPENPETE_HOLD=0)",
             hold_slot_ref_on() ? "" : " (OPENPETE_HOLD_SLOT_REF=0)");
     fprintf(stderr, "[freeze-bd] rendered=%u edges=%u lost=%u nofree=%u tc_miss=%u vram_ahead=%u pins=%u"
-                    " displayed=%u fallback=%u keeps=%u keep_drops=%u%s\n",
+                    " displayed=%u fallback=%u keeps=%u keep_drops=%u refused=%u%s\n",
             s_hold.bd_rendered, s_hold.bd_edges, s_hold.bd_lost, s_hold.bd_nofree, s_hold.bd_tc_miss,
-            s_hold.bd_vram_ahead, s_hold.bd_gen, s_bdl.disp, s_bdl.fallback, s_bdl.pins, s_bdl.drops,
+            s_hold.bd_vram_ahead, s_hold.bd_gen, s_bdl.disp, s_bdl.fallback, s_bdl.pins, s_bdl.drops, s_hold.bd_refused,
             freeze_bd_on() ? "" : " (OPENPETE_FREEZE_BD=0)");
 }
 
@@ -28533,8 +28704,12 @@ static void occl_reduce_verify(const uint8_t *grid)
             mode, pvw, pvh, w, h, OCCL_GW * OCCL_GH, miss, near);
 }
 
-/** @brief Build and read back the headless occlusion grid of the scene a present composes (openpete_native_occl_service_headless). */
-static void occl_service_headless(void)
+/** @brief Build, read back and publish the headless occlusion grid of the scene a present composes.
+ *
+ * The step the headless service and the census present share.
+ * @return The grid's OCCL_GW*OCCL_GH RGBA texels, valid until the next call; NULL when the device
+ *         refused the frame, no grid was reduced or the read failed, and then nothing was published. */
+static const uint8_t *occl_service_headless(void)
 {
     ps_apply_geometry();
     if (s_nr.ref_w <= 0 || s_nr.ref_h <= 0) {
@@ -28547,7 +28722,7 @@ static void occl_service_headless(void)
     sync_vram_texture();
     const openpete_render_res_plan_t *sp = rr_service_plan();
     ensure_opaque_depth(od_serve(sp));
-    if (!rhi_begin_frame(s_nr.dev)) return;
+    if (!rhi_begin_frame(s_nr.dev)) return NULL;
     openpete_tercache_frame_select(scene_present_stamp());
     upload_synced_textures();
     native_depth_prepass(od_serve(sp));
@@ -28562,11 +28737,11 @@ static void occl_service_headless(void)
      * camera bound per tick would refuse every query. */
     static uint8_t raw[OCCL_GW * OCCL_GH * 4];
     int gw = 0, gh = 0;
-    if (presents && rhi_read_render_target(s_nr.dev, s_nr.occl_grid, raw, sizeof raw, &gw, &gh)
-        && gw == OCCL_GW && gh == OCCL_GH) {
-        occl_reduce_verify(raw);
-        occl_decode_publish(raw, &m, presents);
-    }
+    if (!presents || !rhi_read_render_target(s_nr.dev, s_nr.occl_grid, raw, sizeof raw, &gw, &gh)
+        || gw != OCCL_GW || gh != OCCL_GH)
+        return NULL;
+    occl_decode_publish(raw, &m, presents);
+    return raw;
 }
 
 #define OCCL_CENSUS_MAX 4
@@ -28587,24 +28762,8 @@ static void occl_census_present(void)
     const occl_grid_t saved_pub = s_occl_pub, saved_dec = s_occl_dec;
     const int saved_presents = SDL_GetAtomicInt(&s_occl_presents);
     const int saved_suspend = SDL_GetAtomicInt(&s_occl_suspend);
-    sync_vram_texture();
-    const openpete_render_res_plan_t *sp = rr_service_plan();
-    ensure_opaque_depth(od_serve(sp));
-    if (!rhi_begin_frame(s_nr.dev)) return;
-    openpete_tercache_frame_select(scene_present_stamp());
-    upload_synced_textures();
-    native_depth_prepass(od_serve(sp));
-    occl_meta_t m;
-    const unsigned presents = native_occl_reduce();
-    if (presents) occl_meta_now(&m, presents);
-    rhi_end_frame(s_nr.dev);
-    static uint8_t raw[OCCL_GW * OCCL_GH * 4];
-    int gw = 0, gh = 0;
-    if (presents && rhi_read_render_target(s_nr.dev, s_nr.occl_grid, raw, sizeof raw, &gw, &gh)
-        && gw == OCCL_GW && gh == OCCL_GH) {
-        occl_decode_publish(raw, &m, presents);
+    if (occl_service_headless())
         for (int i = 0; i < s_occl_census_n; i++) s_occl_census_fn[i]();
-    }
     SDL_SetAtomicInt(&s_occl_presents, saved_presents);
     SDL_SetAtomicInt(&s_occl_suspend, saved_suspend);
     s_occl_dec = saved_dec;
@@ -28620,7 +28779,8 @@ void openpete_native_occl_service_headless(void) OP_REQUIRES(sim)
     if (!s_nr.enabled || !s_nr.headless || !s_nr.dev) return;
     scene_live_t lv;
     const scene_live_t *prev = ps_live_begin(&lv);
-    occl_service_headless();
+    const uint8_t *grid = occl_service_headless();
+    if (grid) occl_reduce_verify(grid);
     ps_live_end(prev);
 }
 
@@ -28682,6 +28842,22 @@ static void shot_chrome_leave(const shot_chrome_save_t *sv)
     openpete_interp_set_present_target(sv->target);
 }
 
+/** @brief Return whether the capture in progress draws the chrome: --screenshot-overlays is set and the compose is not a framebuffer copy's.
+ * @return true when the capture draws it. */
+static bool shot_chrome_on(void) OP_REQUIRES_SHARED(sim)
+{
+    return s_nr.shot_overlays && !s_fbsnap_compose;
+}
+
+/** @brief Draw the mod HUD into the open capture target pass, or nothing in a framebuffer copy's compose.
+ *
+ * The game copies the buffer it drew, which holds no mod HUD; the present
+ * that shows the copy draws the HUD over it. */
+static void shot_mod_overlay(void) OP_REQUIRES_SHARED(sim)
+{
+    if (!s_fbsnap_compose) draw_mod_overlay();
+}
+
 /** @brief Latch the chrome's glyph lists and layout and size its targets for a capture of @p w by @p h.
  *
  * Runs outside a frame, before the capture's frames open: the targets it
@@ -28690,9 +28866,9 @@ static void shot_chrome_leave(const shot_chrome_save_t *sv)
  * No-op unless --screenshot-overlays is set.
  * @param w Capture width in pixels.
  * @param h Capture height in pixels. */
-static void shot_chrome_setup(int w, int h)
+static void shot_chrome_setup(int w, int h) OP_REQUIRES_SHARED(sim)
 {
-    if (!s_nr.shot_overlays) return;
+    if (!shot_chrome_on()) return;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
     glyph_lists_latch();
@@ -28711,9 +28887,9 @@ static void shot_chrome_setup(int w, int h)
  * set.
  * @param w Capture width in pixels.
  * @param h Capture height in pixels. */
-static void shot_chrome_prepare(int w, int h)
+static void shot_chrome_prepare(int w, int h) OP_REQUIRES_SHARED(sim)
 {
-    if (!s_nr.shot_overlays) return;
+    if (!shot_chrome_on()) return;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
     prepare_perf_overlay_ss();
@@ -28733,9 +28909,9 @@ static void shot_chrome_prepare(int w, int h)
  * @param w Capture width in pixels.
  * @param h Capture height in pixels.
  * @return The settings menu's glyph-layer vertices drawn. */
-static int shot_chrome_draw(int w, int h)
+static int shot_chrome_draw(int w, int h) OP_REQUIRES_SHARED(sim)
 {
-    if (!s_nr.shot_overlays) return 0;
+    if (!shot_chrome_on()) return 0;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
     draw_perf_overlay();
@@ -28750,9 +28926,9 @@ static int shot_chrome_draw(int w, int h)
  *
  * No-op unless --screenshot-overlays is set.
  * @param menu_verts Settings menu glyph-layer vertices the capture drew. */
-static void shot_chrome_note(int menu_verts)
+static void shot_chrome_note(int menu_verts) OP_REQUIRES_SHARED(sim)
 {
-    if (!s_nr.shot_overlays) return;
+    if (!shot_chrome_on()) return;
     s_shot_chrome_composes++;
     s_shot_chrome_menu_verts += (unsigned long long)(menu_verts > 0 ? menu_verts : 0);
     OPL_INFO_F("native", "screenshot overlays: menu glyph verts %d (captures %u, total %llu)",
@@ -28779,7 +28955,7 @@ static void shot_chrome_note(int menu_verts)
  * @return 0 on success, 1 on a target, frame, allocation, readback or
  *         write failure. */
 static int native_shot_widescreen(const char *base, int H, float cap_wf,
-                                  unsigned char **cap_out, int *cap_w, int *cap_h)
+                                  unsigned char **cap_out, int *cap_w, int *cap_h) OP_REQUIRES_SHARED(sim)
 {
     const int Wc = (int)((double)s_nr.ref_w * (double)cap_wf + 0.5);
     rhi_texture *rt = ensure_shot_rtt(Wc, H);
@@ -28812,7 +28988,7 @@ static int native_shot_widescreen(const char *base, int H, float cap_wf,
         shot_chrome_prepare(Wc, H);
         rhi_begin_render_target(s_nr.dev, rt, 0.0f, 0.0f, 0.0f, 1.0f);
         (void)draw_scene_or_vram(true);
-        draw_mod_overlay();
+        shot_mod_overlay();
         menu_verts = shot_chrome_draw(Wc, H);
         rhi_end_render_target(s_nr.dev, rt);
         capture_postfx_run(rt, Wc, H, cap_wf);
@@ -29050,6 +29226,9 @@ static void fbsnap_resolve_census(unsigned frame, int sx, int sy, int w, int h)
  * The crop is taken over the widened frame (fbsnap_px), so at a widescreen
  * aspect it holds the scene's Hor+ sides. On a NULL result the caller
  * hands the slot back to the store (openpete_fb_snapshot_resolve_failed).
+ * The picture holds the scene alone, as the game's framebuffer did: the mod
+ * HUD, the chrome and the postfx chains belong to the present that shows the
+ * copy (s_fbsnap_compose).
  * A window slot's compose samples the VRAM texels its copy overwrote
  * (s_vram_under), since the scene was drawn before the copy.
  * @param frame openpete_frame stamp of the scene the copy names.
@@ -29078,7 +29257,9 @@ static unsigned char *fbsnap_capture_crop(unsigned frame, int win, int sx, int s
         SDL_LockMutex(vram_mx());
         s_vram_under.pix = under; s_vram_under.r = ur;
         SDL_UnlockMutex(vram_mx()); }
+    s_fbsnap_compose = 1;
     const int r = openpete_native_render_capture_rgba(&cap, &cw, &ch);
+    s_fbsnap_compose = 0;
     SDL_LockMutex(vram_mx());
     s_vram_under.pix = NULL;
     SDL_UnlockMutex(vram_mx());
@@ -29328,7 +29509,7 @@ static int rr_write_target_png(rhi_texture *t, const char *path)
  * @param menu_verts Receives the settings menu's glyph-layer vertices drawn.
  * @return 1 when the scene drew, 0 when it was empty, -1 when a frame did not begin. */
 static int rr_shot_frames(const openpete_render_res_plan_t *p, rhi_texture *rt, float cap_wf,
-                          bool with_ref, int *menu_verts)
+                          bool with_ref, int *menu_verts) OP_REQUIRES_SHARED(sim)
 {
     const int Cw = p->dst[2], Ch = p->dst[3];
     const float prev_wf = s_render_freeze_wf;
@@ -29347,7 +29528,7 @@ static int rr_shot_frames(const openpete_render_res_plan_t *p, rhi_texture *rt, 
         rhi_begin_render_target(s_nr.dev, rt, 0.0f, 0.0f, 0.0f, 1.0f);
         if (drew) rr_resample(p, s_nr.native_rtt);
         else if (!with_ref && s_vramfb_vb) draw_vram_fallback(s_vramfb_vb);
-        draw_mod_overlay();
+        shot_mod_overlay();
         *menu_verts = shot_chrome_draw(Cw, Ch);
         rhi_end_render_target(s_nr.dev, rt);
         capture_postfx_run(rt, Cw, Ch, cap_wf);
@@ -29412,7 +29593,7 @@ static int rr_shot_output(const char *base, const openpete_render_res_plan_t *p,
  * @param cap_h Receives the height when @p cap_out is used; may be NULL.
  * @return 0 on success, 1 on a target, frame, allocation, readback or write failure. */
 static int native_shot_base(const char *base, float cap_wf, bool with_ref,
-                            unsigned char **cap_out, int *cap_w, int *cap_h)
+                            unsigned char **cap_out, int *cap_w, int *cap_h) OP_REQUIRES_SHARED(sim)
 {
     openpete_render_res_plan_t p;
     if (!rr_capture_plan(cap_wf, &p)) return 1;
@@ -29446,7 +29627,7 @@ static int native_shot_base(const char *base, float cap_wf, bool with_ref,
  * @param rc Receives native_shot_base's return when routed.
  * @return 1 when the capture was routed, 0 when today's dump runs. */
 static int rr_capture_dispatch(const char *base, bool with_ref, unsigned char **cap_out,
-                               int *cap_w, int *cap_h, int *rc)
+                               int *cap_w, int *cap_h, int *rc) OP_REQUIRES_SHARED(sim)
 {
     if (!s_nr.headless || !op_live_get(&s_rr_explicit)) return 0;
     if (openpete_render_res_unpack(s_rr.bits).kind == OPENPETE_RR_WINDOW) return 0;
@@ -29618,7 +29799,7 @@ static void rr_ab_capture(const char *base)
  * @param cap_h   Receives the captured height when @p cap_out is set.
  * @return 0 on success, 1 on failure. */
 static int native_render_screenshot_all_impl(const char *base, unsigned char **cap_out,
-                                             int *cap_w, int *cap_h)
+                                             int *cap_w, int *cap_h) OP_REQUIRES_SHARED(sim)
 {
     ps_apply_geometry();
     if (!s_nr.enabled || !base) return 1;
@@ -29755,7 +29936,7 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
          * SCENE chain after them - mod content gets chained into SCENE passes
          * here (visible only when a SCENE-point pass AND a mod overlay are
          * both active). */
-        draw_mod_overlay();
+        shot_mod_overlay();
         menu_verts = shot_chrome_draw(W, H);   /* --screenshot-overlays */
         rhi_end_render_target(s_nr.dev, dump_rt);
         /* Postfx over the dump compose too: this path bypasses off_image, so
@@ -30130,6 +30311,9 @@ void openpete_native_render_shutdown(void)
     /* s_nr.vram_mirror is the static native VRAM model (native_vram.c) - not freed. */
     free(s_recbuf); s_recbuf = NULL; s_reccap = 0;   /* --record async ring host buffer */
 
+    /* The clear below forgets these tables; the table census keeps their addresses. */
+    mod_fvec_free(&s_nr.scene_wordv);
+    mod_fvec_free(&s_nr.bound_census.last);
     memset(&s_nr, 0, sizeof(s_nr));
     if (rhi_seam_violations())
         OPL_ERROR_F("native", "display-seam fence: %u call(s) reached the device "

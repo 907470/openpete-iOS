@@ -20,7 +20,7 @@ import sys
 
 WATCH = [
     ("moby", re.compile(r"renderer/moby[^/]*\.c")),
-    ("native_render", re.compile(r"renderer/native_render\.c")),
+    ("native_render", re.compile(r"renderer/(native_render\.c|nr/)")),
     ("workpool", re.compile(r"runtime/work_pool\.c")),
     ("terrain", re.compile(r"renderer/terrain\.c")),
     ("subtick_view", re.compile(r"renderer/subtick_view\.c")),

@@ -356,6 +356,8 @@ d = 1 − 1/viewZ, decode viewZ = 1/(1−d)), 2 `op_prev_frame`, 3.0
 `op_engine` UBO: `op_time, op_alpha, op_tick, op_present, op_canonical,
 op_aspect, op_resolution, op_window, op_scene_rect (uv rect of the 4:3
 content), op_scene_grid (512, 240, 224 visible rows, widen factor)`.
+`op_time` is host seconds since the program started; a level load, a
+savestate load or a mod reload does not reset it.
 Points: `OP_POSTFX_COMPOSITE` (after HUD, before blit), `OP_POSTFX_SCENE`
 (before HUD), `OP_POSTFX_PRESENT` refused. Passes run every present.
 Cross-mod order = enabled-list priority; `order` breaks ties within a mod,

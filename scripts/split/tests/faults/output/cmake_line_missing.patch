@@ -1,0 +1,13 @@
+The new file is in no source list.
+expect: script
+
+diff --git a/core/CMakeLists.txt b/core/CMakeLists.txt
+index 0ba4a6c..54d0a4e 100644
+--- a/core/CMakeLists.txt
++++ b/core/CMakeLists.txt
+@@ -1,5 +1,4 @@
+ add_library(core STATIC
+     renderer/big.c
+-    renderer/nr/nr_carry.c
+     renderer/other.c
+ )

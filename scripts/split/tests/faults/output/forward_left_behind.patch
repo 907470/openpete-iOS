@@ -1,0 +1,27 @@
+The forward declaration of a moved static stays in the source.
+expect: script code
+
+diff --git a/core/renderer/big.c b/core/renderer/big.c
+index 6c6f529..d4d0d15 100644
+--- a/core/renderer/big.c
++++ b/core/renderer/big.c
+@@ -10,6 +10,7 @@
+ #define BIG_ROWS 8
+ 
+ static int s_rows[BIG_ROWS];
++static void carry_note(const carry_scratch_t *s);
+ 
+ #define BIG_BOUND 12
+ 
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..be78f6e 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -6,7 +6,6 @@
+ #include "prof.h"
+ #include <stdio.h>
+ 
+-static void carry_note(const carry_scratch_t *s);
+ 
+ static int s_carried;
+ 

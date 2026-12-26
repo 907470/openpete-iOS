@@ -18,6 +18,8 @@
 #   area     the tile takes the probe's checker, an opaque mod texture, under
 #            the same census: a mod texture has no code, so the pixels with a
 #            code in mark and none here are where the planted tile's faces lie
+#   walks    as smooth, the terrain drawn by the CPU walk (--terrain-cache 0)
+#   walko    as oddf, drawn by the walk
 #   stock    no mod: the attract loop through a demo and the load that ends it
 #            (on Spyro 1 into the title screen), every native path on. The
 #            title screen keeps the demo's scroll list, whose memory the game
@@ -30,12 +32,12 @@
 # the tile's own holes leave open belongs to the good tile behind it, so the
 # pictures alone cannot tell them.
 # Pass: no pixel without a bound lies outside the planted tile's faces; at
-# every pixel without a bound oddf equals odd; no pixel the shift
+# every pixel without a bound oddf and walko equal odd; no pixel the shift
 # changes has a bound its texel lies outside of, which a face of the planted
 # tile that skipped the rule would show (a good tile's face shows a few at its
 # edges, by rounding); the log names the tile once a part, and names none at
 # shift 32 or in stock. Engagement: stock baked terrain and ran to its end;
-# at least 2000 pixels without a bound, and smooth differs from
+# at least 2000 pixels without a bound, and smooth and walks differ from
 # plain on at least a tenth of them.
 #
 # Usage: tests/harness/check_terrain_odd_tile.sh [--game SLUG] [--out DIR]
@@ -74,10 +76,12 @@ mkdir -p "$WORK"
 [ -n "$OUT" ] || trap 'rm -rf "${WORK:?}"; op_sandbox_cleanup' EXIT
 fail=0
 
-# leg <tag> <shift, 0 for the checker> <filter> [env]: one capture at $WORK/<tag>-vk.png, its log beside it.
+# leg <tag> <shift, 0 for the checker> <filter> [env]: one capture at $WORK/<tag>-vk.png, its log beside it; a tag that starts with walk draws the terrain by the CPU walk.
 leg() {
     local tag="$1" shift="$2" filter="$3" md="$WORK/mods-$1" checker=false
+    local -a feed=()
     [ "$2" = 0 ] && checker=true
+    [[ "$1" == walk* ]] && feed=(--terrain-cache 0)
     shift 3
     rm -rf "${md:?}"
     mkdir -p "$md"
@@ -92,7 +96,7 @@ leg() {
         --mute 1 --vibration 0 --no-card --mods-dir "$md" --texture-filter "$filter" \
         "${POSE[@]}" --lod extended --render-paths terrain --screenshot-native-only \
         --screenshot-on-frame "$FRAME" --screenshot-output "$WORK/$tag.png" \
-        --frame-limit $((FRAME + 10)) || { echo "[oddtile] FAIL: $tag: run failed (log $WORK/$tag.log)"; fail=1; }
+        --frame-limit $((FRAME + 10)) "${feed[@]+"${feed[@]}"}" || { echo "[oddtile] FAIL: $tag: run failed (log $WORK/$tag.log)"; fail=1; }
 }
 leg plain 32 nearest
 leg smooth 32 bilinear
@@ -100,6 +104,8 @@ leg odd 5 nearest
 leg oddf 5 bilinear
 leg mark 5 bilinear OPENPETE_TERRAIN_TEXCENSUS=1
 leg area 0 bilinear OPENPETE_TERRAIN_TEXCENSUS=1
+leg walks 32 bilinear
+leg walko 5 bilinear
 
 # stock: no capture, so OPENPETE_HEADLESS_NATIVE brings the renderer up.
 rm -rf "${WORK:?}/mods-stock"
@@ -113,11 +119,11 @@ pg_capture "$WORK/stock.log" "" -- --mute 1 --vibration 0 --no-card --renderer v
     || { echo "[oddtile] FAIL: stock: run failed (log $WORK/stock.log)"; fail=1; }
 [ "$fail" = 0 ] || exit 1
 
-for tag in plain smooth odd oddf mark area; do
+for tag in plain smooth odd oddf mark area walks walko; do
     n="$(grep -c "texture tile $SLOT (.*does not fill" "$WORK/$tag.log")"
     other="$(grep "texture tile .*does not fill" "$WORK/$tag.log" | grep -vc "texture tile $SLOT (")"
     dup="$(grep -o "level .* texture tile [0-9]* ([a-z ]*)" "$WORK/$tag.log" | sort | uniq -d | wc -l)"
-    case "$tag" in odd|oddf|mark) want=1 ;; *) want=0 ;; esac
+    case "$tag" in odd|oddf|mark|walko) want=1 ;; *) want=0 ;; esac
     if [ "$other" != 0 ] || [ "$dup" != 0 ] || { [ "$want" = 1 ] && [ "$n" -lt 1 ]; } || { [ "$want" = 0 ] && [ "$n" != 0 ]; }; then
         echo "[oddtile] FAIL: $tag: tile $SLOT named $n time(s), other tiles $other, twice $dup"; fail=1
     else
@@ -139,7 +145,7 @@ import sys
 import numpy as np
 from PIL import Image
 w = sys.argv[1]
-im = {k: np.asarray(Image.open(f"{w}/{k}-vk.png").convert("RGB")).astype(int) for k in ("plain", "smooth", "odd", "oddf", "mark", "area")}
+im = {k: np.asarray(Image.open(f"{w}/{k}-vk.png").convert("RGB")).astype(int) for k in ("plain", "smooth", "odd", "oddf", "mark", "area", "walks", "walko")}
 d = lambda a, b: np.abs(im[a] - im[b]).max(axis=2) > 0
 # terrain_shade.glsl ter_tex_census: B is a check byte; R bit 0 the census ran, 1 no bound, 2 and 3 the texel outside it.
 def coded(k):
@@ -154,11 +160,13 @@ skip = out & d("odd", "plain")
 eng, bad = int((free & d("smooth", "plain")).sum()), int((free & d("oddf", "odd")).sum())
 print(f"[oddtile]   {int(free.sum())} px without a bound; filter off against on: shift 32 {eng} px differ (control), shift 5 {bad}; "
       f"{int(skip.sum())} px of the shifted tile with a bound that misses their texel ({int(out.sum())} on every face)")
-if free.sum() < 2000 or eng * 10 < free.sum():
+weng, wbad = int((free & d("walks", "plain")).sum()), int((free & d("walko", "odd")).sum())
+print(f"[oddtile]   the CPU walk there: shift 32 {weng} px differ (control), shift 5 {wbad}")
+if free.sum() < 2000 or min(eng, weng) * 10 < free.sum():
     print("[oddtile] FAIL: VACUOUS: too few of the tile's pixels, or the filter did not reach them at shift 32"); sys.exit(1)
 if stray:
     print("[oddtile] FAIL: the filter leaves more alone than the planted tile")
-sys.exit(1 if bad or stray or skip.any() else 0)
+sys.exit(1 if bad or wbad or stray or skip.any() else 0)
 PY
 [ "$fail" = 0 ] && echo "[oddtile] $GAME PASS" || echo "[oddtile] $GAME FAIL"
 exit "$fail"

@@ -63,7 +63,7 @@ When a loaded save was made under a different set or version of mods,
 OpenPete writes a line to the log and the game loads as usual.
 {{ flag("flag:--save-mismatch-toast") }} <!-- id: flag:--save-mismatch-toast --> `on` also shows an on-screen
 notification; the config file spelling is `save_mismatch_toast = true`
-<!-- id: knob:save_mismatch_toast --> (default `{{ default("knob:save_mismatch_toast") }}`<!-- id: knob:save_mismatch_toast -->).
+<!-- id: knob:save_mismatch_toast home --> (default `{{ default("knob:save_mismatch_toast") }}`<!-- id: knob:save_mismatch_toast -->).
 {{ flag("flag:--adopt-saves") }} <!-- id: flag:--adopt-saves --> records the mods running now as the
 mods of every save on the card, at the card's first use in the session.
 
@@ -114,6 +114,10 @@ A load is refused, and the running game left untouched, when:
   **MODSET MISMATCH (order)** and prints the mods the state was made with;
   enable the same mods and versions, in the same `enabled.txt` order, and
   enable or reload the same mods during the session);
+- a memory card inserted when the state was saved is not inserted now. A card
+  is matched by the full path of its file, so moving a portable install to
+  another folder, changing the layout or naming another card with `--card1`
+  has this effect; the log names the card;
 - the game does not return to the wait point where the state was saved
   within 1800 of its waits (at least 30 seconds), for example because a
   pause menu or a level transition is running; the load waits that long,

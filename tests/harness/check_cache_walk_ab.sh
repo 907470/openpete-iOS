@@ -11,6 +11,12 @@
 # an edge pixel or takes the neighbouring texel at a texel boundary. llvmpipe
 # is deterministic, so the count is a fixed number per row.
 #
+# The question here is geometry and per-face decisions at the nearest texel: a
+# row whose defect is a wrong edge, tier, fold or colour belongs here. What the
+# texture filter does at a tile's edges, on a scrolled tile, on the palette
+# ladder or in blended ground is check_walk_filter.sh's question, whose rows
+# hold the poses for those classes.
+#
 # Instrument: two legs of one build on one device at the same pose and the
 # same pinned VBL, differing only in the feed.
 #   leg a  --terrain-cache 0   the CPU walk (reference)

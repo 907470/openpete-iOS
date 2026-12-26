@@ -315,6 +315,23 @@ static void player_record_shadow(CPUState* cpu, int k, uint8_t* shb, double rec_
     }
 }
 
+/** @brief The shadow state block the passes after the player's read: the shown tick's.
+ *
+ * The moby shadow pass takes the ground height of the scene's shadow decal
+ * from the block. Guest memory holds it at the end of the tick shown, except
+ * under --runahead, where it holds the committed tick's and the last drawn
+ * shadow record holds the led one's.
+ * @param ambient Guest memory's block.
+ * @return The block to stage: the record's, or `ambient` without a lead or a drawn shadow. */
+static const uint8_t* player_shadow_block_shown(const uint8_t* ambient) OP_REQUIRES(sim) {
+    if (openpete_runahead_get() <= 0) return ambient;
+    for (int j = player_records_shadow_count() - 1; j >= 0; j--) {
+        const player_shadow_rec_t* d = player_records_shadow_curr(j);
+        if (d && d->drawn) return d->src;
+    }
+    return ambient;
+}
+
 /** @brief Replay every player call the canonical tick recorded, not just the avatar.
  *
  * The pass driver draws the avatar twice on a tick over a reflective surface:
@@ -430,7 +447,7 @@ static void player_records_replay(CPUState* cpu, int paired, double alpha) OP_RE
         player_record_shadow(cpu, k, shb, rec_alpha);
         player_records_present_note(k, (const int32_t*)sb);
     }
-    if (shb) memcpy(shb, sh_ambient, shlen);
+    if (shb) memcpy(shb, player_shadow_block_shown(sh_ambient), shlen);
     s_ppos_active = 0;
     player_native_set_rot_interp(NULL, NULL);
     player_native_set_anim_pair(NULL, NULL);

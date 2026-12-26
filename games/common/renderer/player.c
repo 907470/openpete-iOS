@@ -1881,7 +1881,10 @@ static void epoch_count_vbl(void) {
  * led list is of a later VBL no later than the ring's tick, of the same
  * length and the same drawn flags; each auxiliary feeder's records take
  * src when its counts match. The committed bytes stay the pairing key. A
- * mismatched led list leaves the records committed and is counted.
+ * feeder whose counts differ started or stopped between the two ticks (a flame
+ * breathed on the led one): its records are the led list's, bound to the same
+ * model indices. A mismatched led list leaves the records committed and is
+ * counted.
  * @param epoch The committed list.
  * @param curr The ring's current snapshot. */
 static void epoch_take_led(rec_list_t* epoch, const openpete_interp_snapshot_t* curr) {
@@ -1898,7 +1901,11 @@ static void epoch_take_led(rec_list_t* epoch, const openpete_interp_snapshot_t* 
         }
     }
     for (int a = 0; a < PLAYER_AUX_FEEDERS; a++) {
-        if (s_led.naux[a] != epoch->naux[a]) continue;
+        if (s_led.naux[a] != epoch->naux[a]) {
+            memcpy(epoch->aux[a], s_led.aux[a], sizeof epoch->aux[a]);
+            epoch->naux[a] = s_led.naux[a];
+            continue;
+        }
         for (int j = 0; j < epoch->naux[a]; j++)
             memcpy(epoch->aux[a][j].src, s_led.aux[a][j].st, s_reg[PLAYER_REC_SHADOW + a].len);
     }

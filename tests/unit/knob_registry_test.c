@@ -503,6 +503,31 @@ static int rewind_hold_range(const openpete_options_t *opts) {
 }
 
 #ifndef KNOB_REGISTRY_TEST_NO_MAIN   /* knob_env_race_test.c includes this file for its stubs */
+/** @brief Report whether a row reads another value than its boot one: the text of a text row, else the number. */
+static int row_moved(const knob_desc_t *k) {
+    if (k->type != KNOB_STRING) return k->get_num(k) != k->boot_num;
+    char now[KNOB_STR_MAX] = "";
+    k->get_str(k, now, sizeof now);
+    return strcmp(now, k->boot_str) != 0;
+}
+
+/** @brief The texture filter is addressed by name alone: a number, a list or an unknown name is refused and changes nothing. Leaves nearest chosen.
+ * @return 0, or the failures' flag. */
+static int texfilter_by_name(void) {
+    static const char *const bad[] = { "0", "1", "", "none", "nearest,bilinear", "trilinear" };
+    int rc = 0;
+    knob_desc_t *tf = knob_registry_find("texture_filter");
+    if (!tf || tf->type != KNOB_STRING || tf->set_num || !tf->set_str)
+        return fail("texture_filter is not a text row");
+    openpete_native_set_texture_filter(1);
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+        if (tf->set_str(tf, bad[i]) != -1 || !s_native_texfilter)
+            rc |= fail("texture_filter took a text that names no filter");
+    if (tf->set_str(tf, "nearest") != 0 || s_native_texfilter)
+        rc |= fail("texture_filter refused \"nearest\"");
+    return rc;
+}
+
 int main(void) {
     int rc = 0;
 
@@ -638,7 +663,7 @@ int main(void) {
         for (size_t i = 0; i < sizeof picks / sizeof picks[0]; i++) {
             const knob_desc_t *pk = find_row(picks[i].id, NULL);
             if (!pk) { rc |= fail("display row missing from the registry"); continue; }
-            if (pk->get_num(pk) == pk->boot_num) {
+            if (!row_moved(pk)) {
                 rc |= fail("an O-menu pick did not register as an edit");
                 fprintf(stderr, "       %s still reads its boot value\n", picks[i].id);
                 continue;
@@ -652,6 +677,8 @@ int main(void) {
                 fprintf(stderr, "       %s: %s, want %s\n", picks[i].id, got, picks[i].want);
             }
         }
+
+        rc |= texfilter_by_name();
 
         /* The SSAA ladder is a factor TABLE, not a 1<<index mapping: an odd
          * rung has to survive the round trip to the flag's vocabulary. */
@@ -671,7 +698,7 @@ int main(void) {
         s_native_up = false;
         for (size_t i = 0; i < sizeof picks / sizeof picks[0]; i++) {
             const knob_desc_t *pk = find_row(picks[i].id, NULL);
-            if (pk && pk->get_num(pk) != pk->boot_num) {
+            if (pk && row_moved(pk)) {
                 rc |= fail("a display row read the renderer before it was up");
                 fprintf(stderr, "       %s\n", picks[i].id);
             }

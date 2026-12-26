@@ -57,7 +57,9 @@ typedef struct sched_config {
     int jobs;              /**< worker processes; 0 or 1 runs one child at a time */
     long max_schedules;    /**< stop after this many schedules; 0 = no limit */
     int stop_on_fail;      /**< stop at the first failing schedule */
-    uint64_t seed;         /**< PCT: base seed */
+    long sample;           /**< DFS: 0 runs every schedule under the bound; else every schedule of cost
+                                p + d <= 1 and this many distinct ones of the costlier, drawn at random from seed */
+    uint64_t seed;         /**< PCT: base seed; DFS: nonzero draws the pending prefixes in random order */
     long pct_runs;         /**< PCT: schedules to run */
     int pct_depth;         /**< PCT: priority-change depth (default 3) */
     double pct_deviation;  /**< PCT: probability of a non-default data choice (default 0.05) */
@@ -78,11 +80,15 @@ typedef struct sched_result {
     long failures;         /**< failing schedules */
     long pruned;           /**< branches beyond the bound */
     long steps_total, steps_max;
+    long choices_total;    /**< choices of all schedules */
     long choices_max;      /**< longest choice string */
     int found;             /**< a schedule failed */
-    int found_p, found_d;  /**< the bound pair being explored when the first failure was found */
+    int found_p, found_d;  /**< the cost of the first failing schedule; PCT and replay report (0,0) */
+    long found_at;         /**< its number, counted from 1 in the order the schedules were drawn */
     int reached_p, reached_d; /**< the last bound pair completed */
     int complete;          /**< every schedule under the bound was run */
+    long whole;            /**< DFS with a sample: schedules run before the sample began */
+    uint64_t set_digest;   /**< DFS: digest of the set of choice strings run, whatever their order */
     char choices[4096];    /**< the first failing schedule's choice string */
     char message[512];     /**< its failure message */
 } sched_result;
@@ -272,6 +278,13 @@ typedef void (*sched_fail_hook)(char *msg, size_t cap);
  * one. It runs on the failing thread, at most once per failure.
  * @param fn The hook, or NULL. */
 void sched_set_fail_hook(sched_fail_hook fn);
+
+/** Runs once when a schedule ends, passed or failed, in the thread that ends it. */
+typedef void (*sched_end_hook)(void);
+
+/** @brief Install the hook that runs when the schedule ends (a harness publishes what it counted there).
+ * @param fn The hook, or NULL. */
+void sched_set_end_hook(sched_end_hook fn);
 
 /** @brief Return the virtual time the schedule has advanced by deviation (a time advance while a thread was enabled).
  * @return Nanoseconds. */

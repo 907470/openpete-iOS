@@ -924,7 +924,7 @@
     "bilinear"
    ],
    "aliases": [],
-   "type": "enum",
+   "type": "string",
    "mut": "live",
    "effect": "presentation",
    "replay": "render",

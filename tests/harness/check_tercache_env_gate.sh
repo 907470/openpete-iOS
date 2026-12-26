@@ -9,8 +9,8 @@
 # the variable. One of the cache gate set to anything else must turn the cache
 # off for the walk; one of the serial gate, an instrument of the walk, must
 # keep the walk on one thread; one of both does both.
-# With a texture filter chosen, which walked ground does not carry, the log
-# then names the reason, once (tgpu_walk_note).
+# With a texture filter chosen, which stops at a tile's edge on walked ground,
+# the log then names the reason, once (tgpu_walk_note).
 #
 # Table check, no run: the variables of the code's table and of ROWS below are
 # the same set with the same gates; the default spelling here is the one the dev overlay shows
@@ -174,11 +174,11 @@ short() {
         { echo "[env-gate] FAIL: $tag: run failed (log $WORK/$tag.log)"; fail=1; return 1; }
 }
 
-# noted <tag> <count> [text]: how often the log says why the ground stays sharp, each time with the text.
+# noted <tag> <count> [text]: how often the log says why the ground shows lines between its tiles, each time with the text.
 noted() {
     local all with
-    all="$(grep -ac 'texture filter: the ground stays sharp' "$WORK/$1.log")"
-    with="$(grep -a 'texture filter: the ground stays sharp' "$WORK/$1.log" | grep -cF -- "${3:-}")"
+    all="$(grep -ac 'texture filter: the ground shows fine lines' "$WORK/$1.log")"
+    with="$(grep -a 'texture filter: the ground shows fine lines' "$WORK/$1.log" | grep -cF -- "${3:-}")"
     if [ "$all" = "$2" ] && [ "$with" = "$2" ]; then
         echo "[env-gate] ok   $1: reason logged $all time(s)${3:+: $3}"
     else

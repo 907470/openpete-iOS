@@ -934,22 +934,22 @@ static uint64_t paused_guest_hash(void) OP_REQUIRES(sim)
     return ram && scratch ? h : 0;
 }
 
-/** @brief Re-extract the held scene of a paused run when a texture filter turned on since: the faces of the held one have no texel bounds.
+/** @brief Re-extract the held scene of a paused run when a setting its producers read changed since it was fed (openpete_native_scene_stale): LOD, field of view, aspect, sector visibility, fog, a texture filter turned on.
  *
  * No tick runs, so guest RAM and the snapshot ring are those of the held
- * scene, and a re-extract for the same instant builds it again, with the
- * bounds: once a switch, since the new scene has them. It reads the guest
+ * scene, and a re-extract for the same instant builds it again under the new
+ * setting: once a change, since the new scene has it. It reads the guest
  * through the sub-tick view and leaves every byte as it was. Only a scene a
  * re-extract built is built again: the game render's own, held where
- * interpolation is off, holds mobys a re-extract leaves out, and its faces
- * get their bounds at the next tick.
+ * interpolation is off, holds mobys a re-extract leaves out, and takes the
+ * setting at the next tick.
  * @param S The session: the options.
  * @param re The registered re-extract, or NULL. */
 static void paused_reextract(const host_session_t* S, openpete_native_reextract_fn re) OP_REQUIRES(sim)
 {
     const op_time_t at = openpete_native_scene_instant();
     if (S->opts->headless || !re || !at || !openpete_native_scene_enabled() || openpete_skip_present_until_level ||
-        !openpete_native_scene_lacks_bounds())
+        !openpete_native_scene_stale())
         return;
     const uint64_t guest = paused_guest_hash();
     openpete_interp_set_present_target(at);

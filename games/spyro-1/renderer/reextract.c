@@ -889,6 +889,20 @@ static scratch_region_t s_scratch_rows[] = {
       .phase = SPHASE_SEG_OVERLAY, .canon = s_seg_buf[0], .live = s_seg_buf[1], .prev = s_seg_buf[2] },
 };
 #define SCRATCH_ROWS ((int)(sizeof s_scratch_rows / sizeof s_scratch_rows[0]))
+/* The shaded list a runahead speculation's last render drew, kept beside the
+ * committed render's row until the epoch closes: the row takes it when the
+ * speculation stayed the timeline (shaded_row_adopt). On a rollback it is
+ * dropped, since its HUD records lie in primitive memory the rollback
+ * restores. */
+static struct {
+    uint8_t   bytes[0x800];
+    uint32_t  keys[0x800 / 4];
+    op_time_t ref_ns;
+    uint32_t  epoch;
+    unsigned  vbl;
+} s_shaded_led OP_GUARDED_BY(sim);
+/* The VBL of the committed render that last captured a producer's camera. */
+static unsigned s_prod_cam_vbl OP_GUARDED_BY(sim);
 static int s_any_captured = 0;
 static int s_bracket_open = 0;   /* enter saved the live scratch this present */
 static int s_bracket_hold = 0;   /* this re-extract is a held camera cut */
@@ -1061,10 +1075,12 @@ static void cut_locate_mobys(void) {
     }
 }
 
-/** @brief Record the camera transform block a producer drew under and stamp it with the in-flight epoch (spyro_native_canon_capture_camera). */
+/** @brief Record the camera transform block a producer drew under and stamp it with the in-flight epoch (spyro_native_canon_capture_camera); a speculated render's is not recorded. */
 static void orch_capture_camera(void* cpu_v, int producer) {
+    OP_ROLE_ASSERT(sim);
     (void)cpu_v;
-    if (producer < 0 || producer >= SPROD_COUNT) return;
+    if (producer < 0 || producer >= SPROD_COUNT || !spyro_native_canon_capture_open()) return;
+    s_prod_cam_vbl = openpete_frame;
     const uint8_t* h = (const uint8_t*)openpete_psx_to_host_span(G_CAMERA, CAM_XFORM_BYTES);
     if (!h) return;
     memcpy(s_prod_cam[producer], h, CAM_XFORM_BYTES);
@@ -1089,13 +1105,29 @@ static void orch_prod_camera_leave(void) {
     s_prod_cam_active = 0;
 }
 
+/** @brief Whether the epoch closing holds a runahead speculation that stayed the timeline: its last render is later than the committed one and not past the present's VBL.
+ *
+ * After a rollback the last render's VBL lies ahead of openpete_frame.
+ * @return 1 when the present shows the speculated render, else 0. */
+static int epoch_shows_led_render(void) OP_REQUIRES(sim) {
+    const unsigned last = openpete_native_scene_game_frame();
+    return openpete_runahead_get() > 0 && s_prod_cam_epoch[SPROD_MOBYREG] == s_canon_epoch_now &&
+           last > s_prod_cam_vbl && last <= openpete_frame;
+}
+
+static void shaded_row_adopt(void) OP_REQUIRES(sim);
+
 /** @brief Latch which producers drew under another camera, latch the in-flight epoch as fresh, start the next and close the player hooks' record epoch (spyro_native_canon_epoch_commit). */
 static void orch_epoch_commit(void) {
     OP_ROLE_ASSERT(sim);
     if (cut_census_on()) { cut_locate_camera(cut_desc()); cut_locate_mobys(); }
     const uint8_t* h = (const uint8_t*)openpete_psx_to_host_span(G_CAMERA, CAM_XFORM_BYTES);
+    /* The producers' cameras are the committed render's; a present of the
+     * speculated one takes the tick-end camera. */
+    const int led = epoch_shows_led_render();
+    if (led) shaded_row_adopt();
     for (int p = 0; p < SPROD_COUNT; ++p)
-        s_prod_cam_hold[p] = h && s_prod_cam_epoch[p] == s_canon_epoch_now &&
+        s_prod_cam_hold[p] = !led && h && s_prod_cam_epoch[p] == s_canon_epoch_now &&
                              memcmp(s_prod_cam[p], h, CAM_XFORM_BYTES) != 0;
     s_canon_epoch_ok = s_canon_epoch_now;
     s_canon_epoch_now++;
@@ -1177,6 +1209,18 @@ static void scratch_list_keys(const uint8_t* list, uint32_t len, uint32_t* keys)
     for (; 4u * i + 4u <= len; i++) keys[i] = 0u;
 }
 
+/** @brief Retire a row's canon capture to prev when it is of an earlier epoch than the one in flight.
+ *
+ * @param r The row. */
+static void scratch_row_retire(scratch_region_t* r) {
+    if (r->epoch == s_canon_epoch_now) return;
+    uint8_t* t = r->prev; r->prev = r->canon; r->canon = t;
+    uint32_t* k = r->prev_keys; r->prev_keys = r->keys; r->keys = k;
+    r->prev_epoch = r->epoch;
+    r->prev_ref_ns = r->ref_ns;
+    r->epoch = s_canon_epoch_now;
+}
+
 /** @brief Copies a scratch registry row's live bytes into its canon buffer and stamps the producer epoch.
  *
  * The epoch's first capture retires canon[] to prev[]; a later capture in the
@@ -1184,13 +1228,7 @@ static void scratch_list_keys(const uint8_t* list, uint32_t len, uint32_t* keys)
 static void scratch_row_capture(scratch_region_t* r) {
     const void* h = openpete_psx_to_host_span(r->psx_base, r->len);
     if (!h) return;
-    if (r->epoch != s_canon_epoch_now) {
-        uint8_t* t = r->prev; r->prev = r->canon; r->canon = t;
-        uint32_t* k = r->prev_keys; r->prev_keys = r->keys; r->keys = k;
-        r->prev_epoch = r->epoch;
-        r->prev_ref_ns = r->ref_ns;
-        r->epoch = s_canon_epoch_now;
-    }
+    scratch_row_retire(r);
     r->ref_ns = atomic_load_explicit(&g_openpete_tick_stamp, memory_order_relaxed);
     memcpy(r->canon, h, r->len);
     if (r->keys) scratch_list_keys(r->canon, r->len, r->keys);
@@ -1206,9 +1244,46 @@ static void scratch_row_capture(scratch_region_t* r) {
     }
 }
 
-/** @brief Capture the scratch registry row at G_SCRATCH + off; an offset no row starts at logs and captures nothing (spyro_native_canon_capture_range). */
+/** @brief Keep the shaded list a speculated render drew (s_shaded_led). */
+static void shaded_led_capture(void) OP_REQUIRES(sim) {
+    const void* h = openpete_psx_to_host_span(G_SCRATCH + 0x2400u, sizeof s_shaded_led.bytes);
+    if (!h) return;
+    memcpy(s_shaded_led.bytes, h, sizeof s_shaded_led.bytes);
+    scratch_list_keys(s_shaded_led.bytes, sizeof s_shaded_led.bytes, s_shaded_led.keys);
+    s_shaded_led.ref_ns = atomic_load_explicit(&g_openpete_tick_stamp, memory_order_relaxed);
+    s_shaded_led.epoch = s_canon_epoch_now;
+    s_shaded_led.vbl = openpete_frame;
+}
+
+/** @brief Give the shaded row the list of the speculated render the present shows, or leave the row stale when that render drew none.
+ *
+ * The HUD's icons are records of this list: a tick that stops drawing them (the
+ * pause menu opening) would otherwise show the committed tick's. */
+static void shaded_row_adopt(void) OP_REQUIRES(sim) {
+    scratch_region_t* r = scratch_row_by_base(G_SCRATCH + 0x2400u);
+    if (s_shaded_led.epoch != s_canon_epoch_now || s_shaded_led.vbl != openpete_native_scene_game_frame()) {
+        s_prod_epoch[SPROD_SHADED] = s_canon_epoch_now - 1u;
+        return;
+    }
+    scratch_row_retire(r);
+    memcpy(r->canon, s_shaded_led.bytes, r->len);
+    memcpy(r->keys, s_shaded_led.keys, r->len);
+    r->ref_ns = s_shaded_led.ref_ns;
+    r->captured = 1;
+    s_any_captured = 1;
+    s_prod_epoch[SPROD_SHADED] = s_canon_epoch_now;
+}
+
+/** @brief Capture the scratch registry row at G_SCRATCH + off; an offset no row starts at logs and captures nothing (spyro_native_canon_capture_range).
+ *
+ * Of a speculated render only the shaded list is kept, apart from the row. */
 static void orch_capture_range(void* cpu_v, unsigned off, unsigned len) {
+    OP_ROLE_ASSERT(sim);
     (void)cpu_v;
+    if (!spyro_native_canon_capture_open()) {
+        if (off == 0x2400u) shaded_led_capture();
+        return;
+    }
     scratch_region_t* r = scratch_row_by_base(G_SCRATCH + off);
     if (!r) {
         fprintf(stderr, "[canon-cap] UNMAPPED capture offset 0x%04x (add a registry row)\n", off);

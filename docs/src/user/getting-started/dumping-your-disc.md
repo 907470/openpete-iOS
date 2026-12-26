@@ -87,8 +87,8 @@ When a disc that is not the supported build is added to the library, the
 game page shows a warning naming the disc and the supported release, with
 [OP-E-DISC-BUILD](../help/troubleshooting.md#op-e-disc-build); with
 `--ingest` on the command line the same text is printed. The disc stays in
-the library and starts from its box, and the version list names it with
-**(unsupported disc)**. A disc added before this check existed gets the
+the library and starts from its box, which shows **Unsupported disc** below
+the serial. A disc added before this check existed gets the
 warning once, the next time the library opens.
 
 When the game starts from such a disc, the log `openpete.log` gets a

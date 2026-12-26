@@ -352,6 +352,27 @@ static int fault_submit_due(void)
     return at > 0 && ++n == at;
 }
 
+/** @brief Return whether OPENPETE_VK_FAULT schedules a refusal of this offline frame.
+ *
+ * OPENPETE_VK_FAULT=offline:N makes the N-th rhi_begin_frame_offline of the
+ * process (N >= 1) return false, as a slot fence that outlives its wait
+ * does; the next one is served.
+ * @return true for the scheduled frame. */
+static bool fault_offline_due(void)
+{
+    static OP_ONCE_INT cache = -1;
+    static OP_ROLE_ATOMIC(int) opened;
+    int at = op_once_int_get(&cache);
+    if (at < 0) {
+        const char *e = rhi_env("OPENPETE_VK_FAULT");
+        const int v = (e && !strncmp(e, "offline:", 8)) ? atoi(e + 8) : 0;
+        at = op_once_int_fill(&cache, v > 0 ? v : 0);
+    }
+    if (at == 0 || atomic_fetch_add_explicit(&opened, 1, memory_order_relaxed) + 1 != at) return false;
+    RHI_LOG("fault injection: offline frame %d refused\n", at);
+    return true;
+}
+
 /** @brief Return whether OPENPETE_VK_FAULT=enumerate makes physical-device enumeration list no device.
  *
  * Exercises a missing or broken Vulkan driver on a working one: every
@@ -366,6 +387,22 @@ static int fault_enumerate_due(void)
         if (armed) RHI_LOG("fault injection: physical-device enumeration lists no device\n");
     }
     return armed;
+}
+
+/** @brief Return whether OPENPETE_VK_FAULT=vram-image makes rhi_create_vram return no image.
+ *
+ * The renderer cannot run without its VRAM image, so its bring-up fails
+ * after its other objects exist and has to release every one of them.
+ * @return 1 when the fault is armed, else 0. */
+static int fault_vram_image_due(void)
+{
+    static OP_ONCE_INT cache = -1;
+    int armed = op_once_int_get(&cache);
+    if (armed >= 0) return armed;
+    const char *e = rhi_env("OPENPETE_VK_FAULT");
+    armed = (e && !strcmp(e, "vram-image")) ? 1 : 0;
+    if (armed) RHI_LOG("fault injection: the VRAM image creation fails\n");
+    return op_once_int_fill(&cache, armed);
 }
 
 /** @brief Route a fence wait or status result to the device-lost handler when it reports loss.
@@ -5603,7 +5640,7 @@ static bool begin_frame_impl(rhi_device *dev, bool acquire)
 bool rhi_begin_frame_offline(rhi_device *dev)
 {
     seam_check("begin_frame_offline");
-    if (s_device_lost) return false;
+    if (s_device_lost || fault_offline_due()) return false;
     if (!slot_fence_retired(dev, true)) return false;
     if (dev->gpu_timers) gpu_timers_harvest(dev);
     dev->frame_acquired = false;
@@ -6838,6 +6875,7 @@ rhi_texture *rhi_create_vram(rhi_device *dev, uint32_t width, uint32_t height)
 {
     /* R16_UINT: one uint per PSX VRAM pixel, sampled via texelFetch (the PSX
      * shader does its own integer indexing - no GPU filtering/normalization). */
+    if (fault_vram_image_due()) return NULL;
     return create_sampled_image(dev, width, height, VK_FORMAT_R16_UINT, 2, 1);
 }
 
@@ -14246,21 +14284,6 @@ void rhi_offscreen_resume_blit_src(rhi_device *dev)
                   VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                   VK_PIPELINE_STAGE_TRANSFER_BIT);
-}
-
-void rhi_offscreen_resume_attachment(rhi_device *dev)
-{
-    if (!dev || !dev->frame_active) return;
-    /* Fragment reads of off_image must finish before the re-begun offscreen
-     * pass writes it (off_rp initialLayout is UNDEFINED + loadOp CLEAR, so
-     * the layout value here only names the source scope). */
-    image_barrier(dev->cmd[dev->frame], dev->off_image,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                  VK_ACCESS_SHADER_READ_BIT,
-                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 }
 
 uint32_t rhi_storage_offset_align(const rhi_device *dev)

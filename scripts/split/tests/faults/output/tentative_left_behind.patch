@@ -1,0 +1,27 @@
+The forward `static int s_carried;` stays in the source and its definition moves: two variables, and no compiler says so.
+expect: script code
+
+diff --git a/core/renderer/big.c b/core/renderer/big.c
+index 6c6f529..bcbe7c5 100644
+--- a/core/renderer/big.c
++++ b/core/renderer/big.c
+@@ -10,6 +10,7 @@
+ #define BIG_ROWS 8
+ 
+ static int s_rows[BIG_ROWS];
++static int s_carried;
+ 
+ #define BIG_BOUND 12
+ 
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..031dfd5 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -8,7 +8,6 @@
+ 
+ static void carry_note(const carry_scratch_t *s);
+ 
+-static int s_carried;
+ 
+ /* How far one step goes. The bound below is of the same kind. */
+ #define CARRY_STEP 3

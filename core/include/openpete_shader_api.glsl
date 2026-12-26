@@ -44,7 +44,7 @@ layout(set = 2, binding = 0) uniform sampler2D op_prev_frame;
 
 /* Engine frame state. std140; entries are appended, never moved. */
 layout(set = 3, binding = 0, std140) uniform op_engine_ubo {
-    float op_time;        /* host seconds since boot                     */
+    float op_time;        /* host seconds since the program started      */
     float op_alpha;       /* sub-tick phase [0,1); 0 on a canonical present */
     uint  op_tick;        /* sim tick counter                            */
     uint  op_present;     /* VBL stamp of the composed scene; repeats

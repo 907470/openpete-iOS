@@ -670,7 +670,8 @@ A bundle comes from another machine and is read as untrusted input.
   hashes prove the bundle is internally consistent, not where it came
   from.
 - A replay executes code from the bundle. It passes the bundle's `mods/`
-  as `--mods-dir`, and the mod loader compiles each enabled mod's
+  as `--mods-dir` and the manifest's `mods` list, in its order, as
+  `--mods`, and the mod loader compiles each enabled mod's
   `src/*.c` and loads the resulting shared object, or loads a prebuilt
   object as is (`core/mods/mod_loader.c`). On the primary route it loads
   the bundle's `module/<file>` as `--recomp-module`. The bundle's

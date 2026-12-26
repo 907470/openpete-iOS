@@ -1,0 +1,16 @@
+# walk-filter.manifest - rows for the texture filter on terrain the CPU walk
+# draws (tests/harness/check_walk_filter.sh, which states the legs and the
+# criteria).
+#
+#   <row> | <level or -> | <pose or -> | <VBL> <canon|inter> | <aspect> <lod> <fog> | <full|ab> | <classes>
+#
+# A level of - is the plain boot. inter captures the deterministic sub-tick
+# present at the VBL. full runs every leg, ab the walk against the cache alone.
+# classes names the faces the row has to hold, of the walk's census line
+# ([walk-bound], native_render.c walk_bound_census): cell, blend, lad,
+# ladblend, bank, rim, ring (a scrolled tile); a row that holds none of a class
+# it names is vacuous.
+misty_bog-vista | misty_bog | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | 1900 canon | 16:9 extended per-pixel | full | cell
+dream_weavers-9dace6 | dream_weavers | pos=(72461, 66230, 13605) yaw=-2567 pitch=67 | 1900 canon | 4:3 extended per-pixel | ab |
+gnastys_loot-ca95bd | gnastys_loot | pos=(70303, 47226, 16489) yaw=3047 pitch=-24 | 1900 canon | 4:3 extended per-pixel | ab |
+magic_crafters-fa5245 | magic_crafters | pos=(94193, 80953, 26327) yaw=2994 pitch=77 | 1900 canon | 4:3 extended per-pixel | ab |

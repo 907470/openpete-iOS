@@ -110,6 +110,41 @@ class BuildLockTest(unittest.TestCase):
         open(self.f("build.done"), "w").close()
         self.assertEqual(build.wait(timeout=20), 0)
 
+    def test_a_wait_ends_at_its_limit_and_names_the_holder(self):
+        gate = self.start(self.gate_script())
+        _wait_for(self.f("gated"))
+        build = self.start('"$NINJA"', **{build_lock.WAIT_ENV: "1"})
+        err = build.communicate(timeout=20)[1]
+        self.assertEqual(build.returncode, 75, err)
+        self.assertRegex(err, r"REFUSED: build waited 1 s for .*, still held by\n  pid %d: bash" % gate.pid)
+        self.assertFalse(os.path.exists(self.f("building")))
+        open(self.f("gate.done"), "w").close()
+        gate.wait(timeout=20)
+        self.start('"$NINJA"')
+        _wait_for(self.f("building"))
+        r = subprocess.run([sys.executable, BL, "read", "--for-pid", str(os.getpid()), "--path", self.bin],
+                           env=dict(self.env, **{build_lock.WAIT_ENV: "1"}), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertIn("ninja", r.stderr)
+
+    def test_a_hooks_build_gives_way_to_a_timing_job_that_wants_the_window(self):
+        """A commit holds the window shut and its hook builds, a gate reads the directory, a timing job wants the
+        window: the build ends the wait, naming both. Without the timing job it waits on."""
+        env = {"OPENPETE_BENCH_DIR": self.f("bench"), "OPENPETE_BUILD_LOCK_TIMED_WAIT_S": "1"}
+        timing = "python3 %s " % os.path.join(os.path.dirname(LIB), "bench", "timing_lock.py")
+        self.start(self.gate_script())
+        _wait_for(self.f("gated"))
+        commit = self.start(timing + 'shared --label commit -- "$NINJA"', **env)
+        time.sleep(3)
+        self.assertIsNone(commit.poll())
+        job = self.start(timing + "run --purpose legs -- touch %s" % self.f("timed"), **env)
+        err = commit.communicate(timeout=20)[1]
+        self.assertEqual(commit.returncode, 75, err)
+        self.assertRegex(err, r"REFUSED: build waited \d+ s for .*, still held by\n  pid \d+: bash")
+        self.assertRegex(err, r"timing window is wanted by legs .*Commit again")
+        self.assertEqual(job.wait(timeout=20), 0)
+        self.assertFalse(os.path.exists(self.f("building")))
+
     def test_bypass_builds_beside_a_gate(self):
         # Control: without the lock the build runs beside the gate, so the
         # previous test's wait is the lock's doing.

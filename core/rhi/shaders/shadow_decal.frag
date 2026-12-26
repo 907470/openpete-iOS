@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "psx_key_contest.glsl"
 #include "psx_viewz.glsl"
+#include "depth_slope.glsl"
 
 /* Depth-aware shadow decal (UNTEXTURED) - the Spyro silhouette shadow.
  *
@@ -20,9 +21,8 @@
  *      this test (small dark notch at a wall base).
  *  (2) STEEPNESS (opt-in via steep_nup) - the notch pixels differ from
  *      own-ground by surface ORIENTATION: walkable ground has a large up
- *      normal, a wall face ≈ 0. The normal comes from neighbouring pre-pass
- *      texels (world-position differences - camera position constants
- *      cancel). Spyro's vertical is the z field/V1, not y/V0; fed terrain
+ *      normal, a wall face ≈ 0. The normal comes from the pre-pass depth's
+ *      slopes at the texel (depth_slope.glsl). Spyro's vertical is the z field/V1, not y/V0; fed terrain
  *      floors reconstruct flat to the unit, so the clause is sound.
  *
  * Reconstruction (the inverse of the game's GTE path, swizzle V=(-dy,-dz,dx)):
@@ -67,6 +67,17 @@
  * visible receiver. OPENPETE_SHADOW_FOOTPRINT=0 zeroes the block's term flag
  * and leaves (A) alone.
  *
+ * Order. The hull is wider than the shadow: a pixel of it whose terrain lies
+ * behind or beside the prism is in neither term. The scans over the ring and
+ * the surface normal (22 depth reads) are the stage's cost, so a pixel first
+ * has to lie in a box round the linked triangles, on the screen for (A), in
+ * the world for (B); then come the scans, and last the normal, for a pixel
+ * that nothing but its steepness can still reject. A point a scan accepts has
+ * barycentric weights of at least -1e-5 that sum to 1, so it lies in the
+ * triangle's own box but for 2e-5 of its size, and the boxes carry a wider
+ * margin than that: they reject no pixel a term keeps,
+ * but for rounding on a triangle without area.
+ *
  * NB (viz mode 2): the pipe blends SUBTRACTIVE, so on screen the viz colours
  * are subtracted from the framebuffer - read them with a diff tool, not eyes.
  * The viz and census modes mark every hull fragment. */
@@ -82,6 +93,9 @@ layout(std140, set = 2, binding = 0) uniform ShadowFan {
     vec4 anchor_rgb;   /* the gouraud at the anchor; the rim is 0 */
     vec4 scr[17];
     vec4 wrel[17];
+    vec4 scr_box;      /* x0, y0, x1, y1 round the linked triangles' scr */
+    vec4 foot_box;     /* the same round their wrel x, y */
+    vec4 foot_low;     /* x = the lowest camera-relative height (B) takes */
 } uf;
 
 layout(push_constant) uniform PC {
@@ -145,17 +159,43 @@ vec3 world_of_texel(ivec2 t)
     return vec3(V2, -V0, -V1);
 }
 
+/* Unit world normal of the opaque surface at a pre-pass texel; its .z is the
+ * up component (P = (V2, -V0, -V1), vertical = -V1). */
+vec3 terrain_normal(ivec2 t, ivec2 hi)
+{
+    return op_surface_normal(uOpaqueDepth, t, hi, screen_of_texel(t) - vec2(pc.ofx, pc.ofy),
+                             1.0 / vec2(pc.uax * pc.pvw, pc.vay * pc.pvh), pc.h,
+                             vec3(pc.col2x, pc.col2y, pc.col2z),
+                             -vec3(pc.col0x, pc.col0y, pc.col0z),
+                             -vec3(pc.col1x, pc.col1y, pc.col1z));
+}
+
+/* The up component's size, 1 where the rule does not ask for it. */
+float terrain_nup(ivec2 t, ivec2 hi)
+{
+    return pc.steep_nup > 0.0 ? abs(terrain_normal(t, hi).z) : 1.0;
+}
+
+/* p in box (x0, y0, x1, y1), its edges included. */
+bool in_box(vec2 p, vec4 box)
+{
+    return all(greaterThanEqual(p, box.xy)) && all(lessThanEqual(p, box.zw));
+}
+
 /* The fan's own surface at PSX screen point s: the first linked triangle
  * (anchor, ring k, ring k+1) whose fed screen triangle holds s. vz is the
  * view-Z the scene pipe's depth would carry there (1/vz screen-linear over the
- * ordering view-Z), wa the anchor's gouraud weight it would interpolate. */
+ * ordering view-Z), wa the anchor's gouraud weight it would interpolate. A
+ * folded ring's triangles overlap, so the lowest k holding s is found by
+ * trying them in order, not from the direction of s. */
 bool fan_hit(vec2 s, out float vz, out float wa)
 {
     int mask = int(uf.hdr.z + 0.5);
-    vec4 a = uf.scr[0];
+    vec4 a = uf.scr[0], c = uf.scr[1];
     for (int k = 0; k < 16; k++) {
+        vec4 b = c;
+        c = uf.scr[1 + ((k + 1) & 15)];
         if ((mask & (1 << k)) == 0) continue;
-        vec4 b = uf.scr[1 + k], c = uf.scr[1 + ((k + 1) & 15)];
         float d = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
         if (abs(d) < 1e-9) continue;
         float l1 = ((s.x - a.x) * (c.y - a.y) - (c.x - a.x) * (s.y - a.y)) / d;
@@ -177,10 +217,11 @@ bool fan_hit(vec2 s, out float vz, out float wa)
 bool foot_hit(vec3 p, out float wa, out float up)
 {
     int mask = int(uf.hdr.z + 0.5);
-    vec3 a = uf.wrel[0].xyz;
+    vec3 a = uf.wrel[0].xyz, c = uf.wrel[1].xyz;
     for (int k = 0; k < 16; k++) {
+        vec3 b = c;
+        c = uf.wrel[1 + ((k + 1) & 15)].xyz;
         if ((mask & (1 << k)) == 0) continue;
-        vec3 b = uf.wrel[1 + k].xyz, c = uf.wrel[1 + ((k + 1) & 15)].xyz;
         float d = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
         if (abs(d) < 1e-6) continue;
         float l1 = ((p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y)) / d;
@@ -194,9 +235,10 @@ bool foot_hit(vec3 p, out float wa, out float up)
     return false;
 }
 
-/* The depth rule on the fan's own surface (fanVz its view-Z at this pixel):
- * the raised occluder in front, then the steepness and wall-height tests. */
-bool own_plane_keeps(float viewZ, float fanVz, float height, float nup)
+/* The part of the depth rule on the fan's own surface that needs no surface
+ * normal (fanVz the fan's view-Z at this pixel): the raised occluder in front,
+ * then the most height the rule forgives any receiver. */
+bool own_plane_near(float viewZ, float fanVz, float height)
 {
     /* Raised occluder in front (curb / raised platform): terrain between
      * the camera and the fan covers it by depth. A flat raised path
@@ -206,7 +248,13 @@ bool own_plane_keeps(float viewZ, float fanVz, float height, float nup)
      * itself; "raised" = meaningfully above the shadow plane. The
      * receiving ground keeps the shadow: its bumps are below plat_eps,
      * and draped far slopes are farther, not nearer. */
-    if (viewZ + pc.plat_slack < fanVz && height > pc.plat_eps) return false;
+    return !(viewZ + pc.plat_slack < fanVz && height > pc.plat_eps) &&
+           height <= max(pc.wall_height, 0.0);
+}
+
+/* The rest of the depth rule, on a receiver of up normal nup. */
+bool own_plane_keeps(float height, float nup)
+{
     if (pc.steep_nup > 0.0) {
         /* ORIENTATION-AWARE tests (the default; OPENPETE_SHADOW_STEEP_NY=0
          * selects height-only).
@@ -227,18 +275,21 @@ bool own_plane_keeps(float viewZ, float fanVz, float height, float nup)
     return height <= pc.wall_height;
 }
 
-/* Term (B): the terrain point p (camera-relative world, worldUp its absolute
- * height) under the ring, not steep, between the fan less the margin and the
- * caster. wa is the anchor's weight at the receiver's (x, y). */
-bool footprint_keeps(float dT, vec3 p, float worldUp, float nup, out float wa)
+/* Whether term (B) can take the terrain point p (camera-relative world,
+ * worldUp its absolute height, dT its depth): no higher than the caster and
+ * inside the bounds of the ring's prism. */
+bool footprint_near(float dT, vec3 p, float worldUp)
 {
-    wa = 0.0;
-    if (uf.hdr.y < 0.5 || dT >= 1.0) return false;
-    if (pc.steep_nup > 0.0 && nup < pc.steep_nup) return false;
-    if (worldUp > uf.hdr.x) return false;
+    return uf.hdr.y > 0.5 && dT < 1.0 && worldUp <= uf.hdr.x &&
+           p.z >= uf.foot_low.x && in_box(p.xy, uf.foot_box);
+}
+
+/* Term (B) but for the steepness: p under the ring and no lower than the fan
+ * less the margin. wa is the anchor's weight at the receiver's (x, y). */
+bool footprint_holds(vec3 p, out float wa)
+{
     float up;
-    if (!foot_hit(p, wa, up)) return false;
-    return p.z >= up - uf.hdr.w;
+    return foot_hit(p, wa, up) && p.z >= up - uf.hdr.w;
 }
 
 void main()
@@ -274,25 +325,29 @@ void main()
     float height  = worldUp - pc.ground_up;   /* terrain height above the shadow's ground */
     vec3  Tw      = vec3(V2, -V0, -V1);       /* camera-relative world point */
 
-    /* terrain surface normal from neighbouring pre-pass texels */
-    vec3 P0 = world_of_texel(tx);
-    vec3 Px = world_of_texel(min(tx + ivec2(1, 0), hi));
-    vec3 Py = world_of_texel(min(tx + ivec2(0, 1), hi));
-    vec3 N  = cross(Px - P0, Py - P0);
-    float nlen = length(N);
-    /* Up-component of the surface normal: P carries the vertical in .z
-     * (P = (V2, -V0, -V1), vertical = -V1). Degenerate -> "flat" (keep). */
-    float nup = (nlen > 1e-6) ? abs(N.z) / nlen : 1.0;
-
+    bool nearA = in_box(sOwn, uf.scr_box);
     float fanVz = 0.0, wA = 0.0;
-    bool onFan = fan_hit(sOwn, fanVz, wA);
     if ((pc.mode > 0.5 && pc.mode < 1.5) || pc.mode > 9.5) {
         /* the rule: 1 = shade, 10 = term marker, 11 = shade with the
          * footprint's colour taken from the fan at this screen pixel */
-        bool keepA = onFan && own_plane_keeps(viewZ, fanVz, height, nup);
-        float wB;
-        bool keepB = footprint_keeps(dT, Tw, worldUp, nup, wB);
-        if (pc.mode > 9.5 && pc.mode < 10.5) {
+        bool mark = pc.mode > 9.5 && pc.mode < 10.5;
+        bool nearB = footprint_near(dT, Tw, worldUp);
+        if (pc.mode < 9.5) nearA = nearA && height <= max(pc.wall_height, 0.0);
+        if (!mark && !nearA && !nearB) discard;
+        float nup = -1.0;                      /* below 0: not read yet */
+        bool onFan = nearA && fan_hit(sOwn, fanVz, wA);
+        bool keepA = onFan && own_plane_near(viewZ, fanVz, height);
+        if (keepA) {
+            nup = terrain_nup(tx, hi);
+            keepA = own_plane_keeps(height, nup);
+        }
+        float wB = 0.0;
+        bool keepB = (mark || !keepA) && nearB && footprint_holds(Tw, wB);
+        if (keepB) {
+            if (nup < 0.0) nup = terrain_nup(tx, hi);
+            keepB = !(nup < pc.steep_nup);
+        }
+        if (mark) {
             /* TERM MARKER (machine-read only; subtractive): r = (A) keeps,
              * g = (B) keeps, b = every hull fragment, 0.4 on the fan's own
              * raster and 0.15 off it. */
@@ -331,14 +386,15 @@ void main()
         return;
     }
     if (pc.mode > 5.5) {                       /* Y-STEP VIZ: |Py-P0| components (world axes) */
-        vec3 dy = Py - P0; float dl = length(dy);
+        vec3 dy = world_of_texel(min(tx + ivec2(0, 1), hi)) - world_of_texel(tx);
+        float dl = length(dy);
         vec3 dn = (dl > 1e-6) ? abs(dy) / dl : vec3(0.0);
         outColor = vec4(0.4 * dn.x, 0.4 * dn.y, 0.4 * dn.z, 1.0);
         return;
     }
+    vec3 N = pc.mode > 1.5 ? terrain_normal(tx, hi) : vec3(0.0);   /* read by the vizzes below */
     if (pc.mode > 4.5) {                       /* NORMAL VIZ: |N| components (world axes) */
-        vec3 nn = (nlen > 1e-6) ? abs(N) / nlen : vec3(0.0);
-        outColor = vec4(0.4 * nn.x, 0.4 * nn.y, 0.4 * nn.z, 1.0);
+        outColor = vec4(0.4 * abs(N), 1.0);
         return;
     }
     if (pc.mode > 3.5) {                       /* ROUNDTRIP VIZ: screen_of_texel error */
@@ -353,21 +409,21 @@ void main()
         float dzy = abs(texelFetch(uOpaqueDepth, min(tx + ivec2(0, 1), hi), 0).r - dT);
         outColor = vec4(0.4 * clamp(dzy * 100.0, 0.0, 1.0),
                         0.4 * clamp(dzx * 100.0, 0.0, 1.0),
-                        0.4 * nup, 1.0);
+                        0.4 * abs(N.z), 1.0);
         return;
     }
     if (pc.mode > 1.5) {                       /* CALIBRATION VIZ (machine-read only) */
         /* Small-amplitude channels so the SUBTRACTIVE blend rarely clamps at 0
          * on dark surfaces: recover as (terrain_px - viz_px) / 0.4 per channel.
-         * r = nup, g = height above plane / 1024, b = height below plane / 1024. */
-        outColor = vec4(0.4 * nup,
+         * r = |N.z|, g = height above plane / 1024, b = height below plane / 1024. */
+        outColor = vec4(0.4 * abs(N.z),
                         0.4 * clamp(height / 1024.0, 0.0, 1.0),
                         0.4 * clamp(-height / 1024.0, 0.0, 1.0), 1.0);
         return;
     }
     /* mode 0 (parameters invalid): the fan, less terrain nearer than it by
      * more than the fallback band */
-    if (!onFan || viewZ + pc.band < fanVz) discard;
+    if (!nearA || !fan_hit(sOwn, fanVz, wA) || viewZ + pc.band < fanVz) discard;
     outColor = vec4(uf.anchor_rgb.rgb * wA, 1.0);
 }
 

@@ -1,8 +1,10 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require   /* [[unroll]] */
 #include "psx_unorm8.glsl"
 #include "psx_viewz.glsl"
 #include "psx_key_contest.glsl"
+#include "terrain_variant.glsl"
 
 /* Position-chain precision. The camera-space chain and every verdict on it
  * run in fp32 with no Float64 capability: a corner's world position is
@@ -291,20 +293,20 @@ layout(std140, set = 5, binding = 0) uniform TerrainGlobals {
 #define G_FOGS g.aux.w
 
 /* g.fog.y bits - keep in sync with openpete_terrain_cache.h OPTC_GF_* */
-#define GF_NEARHQ    1
+#define GF_NEARHQ    int(OPTV_GF_NEARHQ)
 #define GF_CLUTFOG   2
-#define GF_CULLHP    4
+#define GF_CULLHP    int(OPTV_GF_CULLHP)
 #define GF_HANDOFF   8
 #define GF_GAPFILL   16
 #define GF_NOLOD     32
 #define GF_CULLLP    64
 #define GF_KEYON     128
-#define GF_HQPIN     256
+#define GF_HQPIN     int(OPTV_GF_HQPIN)
 #define GF_LADNEAR   512
 #define GF_NBKEYS    1024
 #define GF_CELLS4    2048
 #define GF_TRI4      4096
-#define GF_TRI2      8192
+#define GF_TRI2      int(OPTV_GF_TRI2)
 #define GF_LPNEAROUT 16384
 #define GF_HQFOG     32768
 #define GF_HPRAW     65536
@@ -339,19 +341,19 @@ layout(std140, set = 6, binding = 0) uniform TerrainSectors {
 
 /* face_flags bits - keep in sync with rhi_terrain_vertex (rhi.h) */
 #define FF_SLOT_MASK  0x1FFu
-#define FF_TIER_LP    (1u << 9)
+#define FF_TIER_LP    OPTV_FF_TIER_LP
 #define FF_FOGBIAS    (1u << 10)
 #define FF_GAPFILL    (1u << 11)
 #define FF_BORROWED   (1u << 11)   /* HP: borrowed from the HP source level
                                     * (bit 11 is FF_GAPFILL on LP faces) */
 #define FF_DSIDE      (1u << 12)
 #define FF_FLIP       (1u << 13)
-#define FF_QUAD       (1u << 14)
+#define FF_QUAD       OPTV_FF_QUAD
 #define FF_W3_40      (1u << 15)
 #define FF_W3_80      (1u << 16)
 #define FF_LPUNCOVX   (1u << 16)   /* LP: off the HP mesh and the borrowed HP
                                     * faces (bit 16 is FF_W3_80 on HP faces) */
-#define FF_HQELIG     (1u << 17)
+#define FF_HQELIG     OPTV_FF_HQELIG
 #define FF_LPRIDE     (1u << 17)   /* LP: uncovX and no stand-in for the scene's
                                     * HP surface, drawn by the uncov-only ride
                                     * (bit 17 is FF_HQELIG on HP faces) */
@@ -362,10 +364,19 @@ layout(std140, set = 6, binding = 0) uniform TerrainSectors {
                                     * key-only records (OPTC_ARENA_KN / KA) */
 #define FF_LPKEY      (1u << 22)   /* HP: a borrowed face standing in for an
                                     * uncov LP face; keys with the LP base term */
-#define FF_WATER      (1u << 23)   /* HP: a semi-transparent face of a sector
+#define FF_WATER      OPTV_FF_WATER   /* HP: a semi-transparent face of a sector
                                     * the game draws in its second walk
                                     * (terrain.c tn_face_water) */
-/* admit (LP): bits 19-23; otbias: bits 24-28 */
+/* admit (LP): bits 19-23; otbias: bits 24-28; the chunk's generation: bits
+ * FF_GEN_SHIFT to 31, set by the bake on every face and read by sector_draws
+ * alone, from the input word. main keeps the bits below (FF_FACE) in its copy
+ * of the word and puts there, in the generation's place, the two sector flags
+ * it reads late, so that one register holds both words. */
+#define FF_GEN_SHIFT  29
+#define FF_FACE       ((1u << FF_GEN_SHIFT) - 1u)
+#define FF_SF_SHIFT   22                              /* an SF_* bit's way up */
+#define FF_SECINLOD   (SF_SECINLOD << FF_SF_SHIFT)    /* bit 29 */
+#define FF_LPGRADE    (SF_LPGRADE << FF_SF_SHIFT)     /* bit 30 */
 
 /* PSX-affine interpolation - the scene stages' spec constant 1
  * (psx_scene.vert), captured at pipeline creation. The depth convention is
@@ -566,50 +577,14 @@ vec2 snap_of(vec2 s) { return pc.snap != 0 ? floor(s) : s; }
 
 
 /* HQ sub-quad node ids: 0=TL 1=TR 2=BR 3=BL; 4..7 = mT,mB,mL,mR; 8 = centre.
- * sq[q] = {TL,mT,mL,C} {mT,TR,C,mR} {mL,C,BL,mB} {C,mR,mB,BR}. */
+ * sq[q] = {TL,mT,mL,C} {mT,TR,C,mR} {mL,C,BL,mB} {C,mR,mB,BR}. The numbering of
+ * the colour-table faces' node colours (near_member_node, hq2_node_rgb) and of
+ * the readback's keys (rb_hq2_node); positions are taken by row and column
+ * (hq_node). */
 const int NODEMAP[4][4] = int[4][4](int[4](0, 4, 6, 8),
                                     int[4](4, 1, 8, 7),
                                     int[4](6, 8, 3, 5),
                                     int[4](8, 7, 5, 2));
-
-/* terrain_near_emit's snapped-screen overrides for a subdivided face's nodes.
- *
- * Parent corners and the interior centre carry the floor of their own
- * projection, which is what the generic snap above already produces, so only
- * a BOUNDARY MIDPOINT differs: it is placed on the SEGMENT between its two
- * snapped parent corners, at the parameter of the true camera-space
- * midpoint's projection. That keeps the midpoint collinear with the snapped
- * parent edge - the unsubdivided neighbour sharing that edge draws the same
- * line, so no T-junction crack opens - while staying perspective-correct
- * along the edge, which a plain screen midpoint would not be (the HQ tiles
- * are attached to these vertices, and a screen-parametric midpoint re-warps
- * near textures the way the subdivide exists to prevent).
- *
- * The guard is per edge: an endpoint inside the near plane projects mirrored
- * and unusable, and the neighbour sharing the edge must reach the identical
- * verdict for the shared midpoint, which is a property of the two shared
- * endpoints alone. An unsafe edge gets no override and its midpoint falls
- * back to the floor of its own projection. */
-vec2 hq_snap_screen(int node, vec3 TL, vec3 TR, vec3 BL, vec3 BR, vec3 m)
-{
-    if (pc.snap == 0) return proj_of(m);
-    if (node < 4 || node == 8) return floor(proj_of(m));
-    vec3 ea, eb;
-    if      (node == 4) { ea = TL; eb = TR; }
-    else if (node == 5) { ea = BL; eb = BR; }
-    else if (node == 6) { ea = TL; eb = BL; }
-    else                { ea = TR; eb = BR; }
-    if (ea.z < G_NEAR || eb.z < G_NEAR) return floor(proj_of(m));
-    vec2 A = floor(proj_of(ea)), B = floor(proj_of(eb));
-    vec2 mm = proj_of(m);
-    precise float dx = B.x - A.x, dy = B.y - A.y;
-    precise float L2 = dx * dx + dy * dy;
-    precise float num = (mm.x - A.x) * dx + (mm.y - A.y) * dy;
-    float tt = L2 > 0.0 ? num / L2 : 0.5;
-    if (tt < 0.0) tt = 0.0; else if (tt > 1.0) tt = 1.0;
-    precise float rx = A.x + tt * dx, ry = A.y + tt * dy;
-    return vec2(rx, ry);
-}
 
 /* NODE_MID: the mean of two camera-space nodes, (a + b) * 0.5. */
 #if defined(TERRAIN_SECDELTA) && defined(TERRAIN_READBACK)
@@ -629,7 +604,7 @@ bool ctl_alt = false;
 
 /* ---- 4x4 near cells (terrain.c nc4_* mirrors) ----------------------------
  * A tier-4 face (face_near_tier4) draws as a 5x5 node grid, 16 cells. A
- * cell vertex carries its cell in mat_near1 (bit 31 set, cell in bits 0-3)
+ * cell vertex (cells_fetch) carries its cell in inMat.w bits 0-3
  * and its corner slot [TL,TR,BL,BR] in the role bits; node (r, c) is
  * rebuilt from the transformed parent corners in the walk's halving order. */
 precise vec3 nc4_pt(vec3 a, vec3 b, int k) {
@@ -705,17 +680,48 @@ vec2 nc4_screen(int r, int c, vec3 TL, vec3 TR, vec3 BL, vec3 BR)
  * sub-triangles over 15 nodes, node (r, c) at A(4-r-c)/4 + Bc/4 + Cr/4; a
  * tier-2 triangle as 4 sub-triangles over the grid's nodes 0, 2, 4, 9, 11
  * and 14 (the corners and edge midpoints). A sub-triangle vertex carries
- * bit 30 beside the cell bit 31 in mat_near1, its sub-triangle in bits 4-8
+ * bit 30 of inMat.w (tri4_fetch), its sub-triangle in bits 4-8
  * (16-19: tier 2) and its cell or quadrant in bits 0-3; its member slot is
- * the role. NT_SUB is D_8006D0F8's node ids (A, B, C per sub-triangle),
- * then D_8006D0E8's mapped onto the 15-node numbering (k_nt2_node). */
-const int NT_SUB[60] = int[60](0, 1, 5,   6, 5, 1,   1, 2, 6,   7, 6, 2,
-                               2, 3, 7,   8, 7, 3,   3, 4, 8,   5, 6, 9,
-                               10, 9, 6,  6, 7, 10,  11, 10, 7, 7, 8, 11,
-                               9, 10, 12, 13, 12, 10, 10, 11, 13, 12, 13, 14,
-                               0, 2, 9,   11, 9, 2,  2, 4, 11,  9, 11, 14);
-/* A node's face edge: 0 none, 1 AB, 2 CA, 3 BC (k_nt4_edge). */
-const int NT4_EDGE[15] = int[15](0, 1, 1, 1, 0, 2, 0, 0, 3, 2, 0, 3, 2, 3, 0);
+ * the role.
+ *
+ * The grid's tables are packed words, not arrays: Mesa's Intel compiler
+ * copies a constant array that is indexed by a value of the vertex to scratch
+ * memory. TRI_SUB stays an array, since the loop that reads it is unrolled
+ * (tri_cells_tab) and each of its indices is then a constant. */
+#define NIB8(a, b, c, d, e, f, g, h) \
+    (uint(a) | uint(b) << 4 | uint(c) << 8 | uint(d) << 12 | \
+     uint(e) << 16 | uint(f) << 20 | uint(g) << 24 | uint(h) << 28)
+
+/* Entry i of the sub-triangles' node ids, A, B, C per sub-triangle:
+ * D_8006D0F8's 16 of tier 4, then from entry 48 D_8006D0E8's 4 of tier 2
+ * mapped onto the 15-node numbering (k_nt2_node). TRI_SUB holds the same
+ * nodes by sub-triangle. */
+int nt_sub(int i) {
+    const uvec4 lo = uvec4(NIB8(0, 1, 5,    6, 5, 1,    1, 2),
+                           NIB8(6,    7, 6, 2,    2, 3, 7,    8),
+                           NIB8(7, 3,    3, 4, 8,    5, 6, 9),
+                           NIB8(10, 9, 6,    6, 7, 10,    11, 10));
+    const uvec4 hi = uvec4(NIB8(7,    7, 8, 11,    9, 10, 12,    13),
+                           NIB8(12, 10,    10, 11, 13,    12, 13, 14),
+                           NIB8(0, 2, 9,    11, 9, 2,    2, 4),   /* entry 48: tier 2 */
+                           NIB8(11,    9, 11, 14,    0, 0, 0, 0));
+    const uint w = (i & 32) == 0 ? lo[(i >> 3) & 3] : hi[(i >> 3) & 3];
+    return int((w >> uint((i & 7) * 4)) & 15u);
+}
+/* Node n's row and column in the grid (terrain.c k_nt4_rc). */
+int nt4_row(int n) {
+    return int(((n < 8 ? NIB8(0, 0, 0, 0, 0,  1, 1, 1) : NIB8(1,  2, 2, 2,  3, 3,  4,  0)) >> uint((n & 7) * 4)) & 15u);
+}
+int nt4_col(int n) {
+    return int(((n < 8 ? NIB8(0, 1, 2, 3, 4,  0, 1, 2) : NIB8(3,  0, 1, 2,  0, 1,  0,  0)) >> uint((n & 7) * 4)) & 15u);
+}
+/* Node n's face edge (terrain.c k_nt4_edge): 0 none, 1 AB, 2 CA, 3 BC. */
+int nt4_edge(int n) {
+    const uint onAB = 1u << (2 * 1) | 1u << (2 * 2) | 1u << (2 * 3);
+    const uint onCA = 2u << (2 * 5) | 2u << (2 * 9) | 2u << (2 * 12);
+    const uint onBC = 3u << (2 * 8) | 3u << (2 * 11) | 3u << (2 * 13);
+    return int(((onAB | onCA | onBC) >> uint(n * 2)) & 3u);
+}
 
 /* nt4_grid mirror: nodes by the drain's halving order, each the camera-space
  * mean of its two parents. */
@@ -745,7 +751,7 @@ precise vec3 nt4_node(int n, vec3 A, vec3 B, vec3 C) {
 vec2 nt4_screen(int n, vec3 A, vec3 B, vec3 C) {
     vec3 m = nt4_node(n, A, B, C);
     if (pc.snap == 0) return proj_of(m);
-    int e = NT4_EDGE[n];
+    int e = nt4_edge(n);
     if (e == 0) return floor(proj_of(m));
     return edge_snap_screen(e == 3 ? B : A, e == 1 ? B : C, m);
 }
@@ -776,12 +782,14 @@ float drain_key3(float a, float b, float c) {
 
 float det3d(vec3 a, vec3 b, vec3 c);
 
-/* Node n's place (r, c) in the 15-node triangle grid (terrain.c k_nt4_rc). */
-const int NT4_RC[30] = int[30](0, 0,  0, 1,  0, 2,  0, 3,  0, 4,  1, 0,  1, 1,  1, 2,
-                               1, 3,  2, 0,  2, 1,  2, 2,  3, 0,  3, 1,  4, 0);
-
-/* The drain key table (psx_key_contest.glsl): a face's sub-cell keys packed
- * as their excess over the least one, by grid position. */
+/* The drain key table (psx_key_contest.glsl): a face's 16 sub-cell keys by
+ * grid position, two entries to a word, entry 0 in t0.x's low half; kmin the
+ * least key, n the sub-cells the drain inserts. While the table is built an
+ * entry holds the sub-cell's key itself (dtab_put): an integer of at most
+ * 4 * 0xFFF (drain_key4, drain_key3), 0 where no sub-cell lands, DTAB_RAW_SKIP
+ * for one the drain skips. dtab_finish turns the keys into their excess over
+ * kmin in place, so the build holds these eight words and no array of keys. */
+#define DTAB_RAW_SKIP 0xFFFFu
 struct dtab { uvec4 t0; uvec4 t1; float kmin; int n; };
 
 void dtab_put(inout dtab T, int slot, uint v) {
@@ -790,49 +798,58 @@ void dtab_put(inout dtab T, int slot, uint v) {
     if (slot < 8) T.t0[w] |= v << sh; else T.t1[w] |= v << sh;
 }
 
-/* tn_sub_slot mirror: a sub-triangle's table entry from its nodes' grid
- * places, h the grid step (1 tier 4, 2 tier 2). An upward sub-triangle has
- * two nodes on its top row, a downward one a single node. */
-int drain_sub_slot(int a, int b, int c, int h) {
-    int ra = NT4_RC[a * 2], rb = NT4_RC[b * 2], rc = NT4_RC[c * 2];
-    int rmin = min(ra, min(rb, rc));
-    int cmin = min(NT4_RC[a * 2 + 1], min(NT4_RC[b * 2 + 1], NT4_RC[c * 2 + 1]));
-    int top = int(ra == rmin) + int(rb == rmin) + int(rc == rmin);
-    int i = cmin / h, j = rmin / h;
-    return top == 2 ? j * 4 + i : (3 - j) * 4 + (3 - i);
-}
+uint quad_fold_mask(vec3 TL, vec3 TR, vec3 BL, vec3 BR, uint onm);
 
-/* Pack keys[] (bit i of onm: the sub-cells the drain inserts, slot[] their
- * entries) over their least key, clamped to 0x3FFE, a skipped sub-cell as
- * the sentinel 0x3FFF (OP_DRAIN_SKIP); grid in entry 0's top bits
- * (terrain.c tn_keycells_pack). */
-void dtab_pack(inout dtab T, float keys[16], uint onm, int slot[16], int cnt, uint grid) {
-    T.t0 = uvec4(0u); T.t1 = uvec4(0u);
-    if (T.n == 0) return;
-    for (int i = 0; i < cnt; i++)
-        dtab_put(T, slot[i], ((onm >> uint(i)) & 1u) != 0u ? min(uint(keys[i] - T.kmin), 0x3FFEu)
-                                                           : 0x3FFFu);
+/* The sub-triangles of a triangle's drain: nodes A, B, C (bits 0-3, 4-7,
+ * 8-11) and the key table entry (bits 12-15), 16 of tier 4, then 4 of tier 2.
+ * The nodes are nt_sub's. The entry is terrain.c tn_sub_slot's: with (j, i)
+ * the least row and column of the nodes in grid steps, 4j + i for a
+ * sub-triangle with two nodes on its top row, 4(3 - j) + 3 - i for one with
+ * a single node there. */
+#define TRI(a, b, c, entry) (uint(a) | uint(b) << 4 | uint(c) << 8 | uint(entry) << 12)
+const uint TRI_SUB[20] = uint[20](
+    TRI( 0,  1,  5,  0), TRI( 6,  5,  1, 15), TRI( 1,  2,  6,  1), TRI( 7,  6,  2, 14),
+    TRI( 2,  3,  7,  2), TRI( 8,  7,  3, 13), TRI( 3,  4,  8,  3), TRI( 5,  6,  9,  4),
+    TRI(10,  9,  6, 11), TRI( 6,  7, 10,  5), TRI(11, 10,  7, 10), TRI( 7,  8, 11,  6),
+    TRI( 9, 10, 12,  8), TRI(13, 12, 10,  7), TRI(10, 11, 13,  9), TRI(12, 13, 14, 12),
+    TRI( 0,  2,  9,  0), TRI(11,  9,  2, 15), TRI( 2,  4, 11,  1), TRI( 9, 11, 14,  4));
+
+/* tn_keycells_pack mirror. dtab_excess takes four raw entries to their packed
+ * form: the key over the least one, clamped to 0x3FFE, the sentinel 0x3FFF
+ * (OP_DRAIN_SKIP) for a skipped sub-cell, 0 where none lands. dtab_finish
+ * packs the table and writes the grid code to entry 0's top bits: 1 quad
+ * cells, 2 tier-4 sub-triangles, 3 tier-2; a table without an inserted
+ * sub-cell is all 0. */
+uvec4 dtab_excess(uvec4 x, uint kmin) {
+    return mix(mix(min(x - kmin, uvec4(0x3FFEu)), uvec4(0x3FFFu), equal(x, uvec4(DTAB_RAW_SKIP))),
+               uvec4(0u), equal(x, uvec4(0u)));
+}
+void dtab_finish(inout dtab T, uint grid) {
+    if (T.n == 0) { T.t0 = uvec4(0u); T.t1 = uvec4(0u); return; }
+    const uint k = uint(T.kmin);
+    T.t0 = dtab_excess(T.t0 & 0xFFFFu, k) | (dtab_excess(T.t0 >> 16, k) << 16);
+    T.t1 = dtab_excess(T.t1 & 0xFFFFu, k) | (dtab_excess(T.t1 >> 16, k) << 16);
     T.t0.x |= grid << 14;
 }
 
-uint quad_fold_mask(vec3 TL, vec3 TR, vec3 BL, vec3 BR, uint onm);
-
 /* tn_quad_cell_keys mirror: the keys of the 16 cells the drain inserts a
- * tier-4 quad as, over the grid of corners TL, TR, BL, BR; a cell whose key
- * is 0 carries none, nor, when `cull` (a straddling single-sided face), one
+ * tier-4 quad as, over the grid of corners TL, TR, BL, BR. A cell whose key
+ * is 0 is skipped, and when `cull` (a straddling single-sided face) one
  * facing away over both of its triples (nc4_front). A folded quadrant q
- * (quad_fold_mask) sets bit 14 of entry 2 + q (tn_keycells_fold). Each
- * cell's four grid nodes are rebuilt by nc4_node where they are read, not
- * held for the whole table: nc4_node is a pure function of its operands,
- * so a node read twice is the same value, and the vertex stage keeps no
- * 25-node array live. */
+ * (quad_fold_mask) sets bit 14 of entry 2 + q (tn_keycells_fold): entries 2
+ * and 3 are t0.y's halves, 4 and 5 t0.z's. Each cell's four grid nodes are
+ * rebuilt by nc4_node where they are read, not held for the whole table:
+ * nc4_node is a pure function of its operands, so a node read twice is the
+ * same value.
+ *
+ * [[unroll]]: in a loop that stays a loop the table's words are indexed by the
+ * loop counter, and the compiler keeps them as an array through all 16 cells. */
 dtab quad_cells_tab(vec3 TL, vec3 TR, vec3 BL, vec3 BR, bool cull, bool flip)
 {
     dtab T;
-    T.kmin = 0.0; T.n = 0;
-    float keys[16]; int slot[16];
+    T.t0 = uvec4(0u); T.t1 = uvec4(0u); T.kmin = 0.0; T.n = 0;
     uint onm = 0u;
-    for (int i = 0; i < 16; i++) {
+    [[unroll]] for (int i = 0; i < 16; i++) {
         int r = i >> 2, c = i & 3;
         vec3 tl = nc4_node(r, c, TL, TR, BL, BR), tr = nc4_node(r, c + 1, TL, TR, BL, BR);
         vec3 bl = nc4_node(r + 1, c, TL, TR, BL, BR), br = nc4_node(r + 1, c + 1, TL, TR, BL, BR);
@@ -846,57 +863,55 @@ dtab quad_cells_tab(vec3 TL, vec3 TR, vec3 BL, vec3 BR, bool cull, bool flip)
                 f = flip ? (d2 <= 0.0) : (d2 >= 0.0);
             }
         }
-        keys[i] = key; slot[i] = i;
-        if (!(f && key > 0.0)) continue;
+        const bool on = f && key > 0.0;
+        dtab_put(T, i, on ? uint(key) : DTAB_RAW_SKIP);
+        if (!on) continue;
         onm |= 1u << uint(i);
         if (T.n == 0 || key < T.kmin) T.kmin = key;
         T.n++;
     }
-    dtab_pack(T, keys, onm, slot, 16, 1u);
+    dtab_finish(T, 1u);
     if (T.n > 0) {
         uint fm = quad_fold_mask(TL, TR, BL, BR, onm);
-        for (int q = 0; q < 4; q++)
-            if ((fm & (1u << q)) != 0u) dtab_put(T, 2 + q, 0x4000u);
+        T.t0.y |= ((fm & 1u) << 14) | ((fm & 2u) << 29);
+        T.t0.z |= ((fm & 4u) << 12) | ((fm & 8u) << 27);
     }
     return T;
 }
 
 /* tn_tri_cell_keys mirror: the same over a triangle's tier-4 (16) or tier-2
- * (4) sub-triangles, a sub-triangle facing away over its own triple
- * skipped when `cull`. The 15 grid nodes are rebuilt by nt4_node where they
- * are read, as quad_cells_tab rebuilds its nodes. */
+ * (4) sub-triangles (TRI_SUB), a sub-triangle whose key is 0 skipped, and when
+ * `cull` one facing away over its own triple. The grid nodes are rebuilt by
+ * nt4_node where they are read. The loop has one constant count for both tiers
+ * so that it can be unrolled (quad_cells_tab); tier 2 leaves it after 4. */
 dtab tri_cells_tab(vec3 A, vec3 B, vec3 C, bool tier2, bool cull, bool flip)
 {
-    int base = tier2 ? 16 : 0, cnt = tier2 ? 4 : 16;
     dtab T;
-    T.kmin = 0.0; T.n = 0;
-    float keys[16]; int slot[16];
-    uint onm = 0u;
-    for (int i = 0; i < 16; i++) { keys[i] = 0.0; slot[i] = 0; }
-    for (int i = 0; i < cnt; i++) {
-        int t = (base + i) * 3;
-        vec3 a = nt4_node(NT_SUB[t], A, B, C), b = nt4_node(NT_SUB[t + 1], A, B, C);
-        vec3 c = nt4_node(NT_SUB[t + 2], A, B, C);
+    T.t0 = uvec4(0u); T.t1 = uvec4(0u); T.kmin = 0.0; T.n = 0;
+    [[unroll]] for (int i = 0; i < 16; i++) {
+        if (tier2 && i >= 4) break;
+        const uint e = tier2 && i < 4 ? TRI_SUB[16 + (i & 3)] : TRI_SUB[i];
+        vec3 a = nt4_node(int(e & 15u), A, B, C), b = nt4_node(int((e >> 4) & 15u), A, B, C);
+        vec3 c = nt4_node(int((e >> 8) & 15u), A, B, C);
         float key = drain_key3(a.z, b.z, c.z);
         bool f = true;
         if (cull) {
             precise float d = det3d(a, b, c);
             f = !(flip ? (d > 0.0) : (d < 0.0));
         }
-        keys[i] = key;
-        slot[i] = drain_sub_slot(NT_SUB[t], NT_SUB[t + 1], NT_SUB[t + 2], tier2 ? 2 : 1);
-        if (!(f && key > 0.0)) continue;
-        onm |= 1u << uint(i);
+        const bool on = f && key > 0.0;
+        dtab_put(T, int(e >> 12), on ? uint(key) : DTAB_RAW_SKIP);
+        if (!on) continue;
         if (T.n == 0 || key < T.kmin) T.kmin = key;
         T.n++;
     }
-    dtab_pack(T, keys, onm, slot, cnt, tier2 ? 3u : 2u);
+    dtab_finish(T, tier2 ? 3u : 2u);
     return T;
 }
 
 /* The drain coordinate (psx_key_contest.glsl) of a 15-node triangle grid
  * node: its face-local place in quarter-edge units. */
-vec2 nt4_fl(int n) { return vec2(float(NT4_RC[n * 2 + 1]), float(NT4_RC[n * 2])); }
+vec2 nt4_fl(int n) { return vec2(float(nt4_col(n)), float(nt4_row(n))); }
 
 /* terrain.c tn_quad_sides mirror: point V's side coordinates of the 2x2
  * quadrant with corners Q0..Q3 (TL, TR, BL, BR), term by term as the walk
@@ -960,10 +975,13 @@ uint quad_fold_mask(vec3 TL, vec3 TR, vec3 BL, vec3 BR, uint onm) {
 
 /* A camera-space point in the homogeneous screen space of the fold test
  * (psx_key_contest.glsl): (OFX z + H x, OFY z + H y, z), terrain.c
- * tn_fold_corner's terms. */
+ * tn_fold_corner's terms. H x is written (H / 2)(2 x): halving and doubling a
+ * float are exact, so the product is the same number. Written H * m.x it would
+ * be the projection's own product (proj_of), which the compiler then keeps in
+ * a register from the face tests to the end of the stage. */
 vec3 fold_h(vec3 m) {
-    precise float hx = G_OF.x * m.z + G_H * m.x;
-    precise float hy = G_OF.y * m.z + G_H * m.y;
+    precise float hx = G_OF.x * m.z + (G_H * 0.5) * (m.x + m.x);
+    precise float hy = G_OF.y * m.z + (G_H * 0.5) * (m.y + m.y);
     return vec3(float(hx), float(hy), float(m.z));
 }
 
@@ -978,9 +996,10 @@ float nsat(float v, bool unr_ovf) {
  * saturated, or the UNR divide overflow (m3 < H_canon / 8). */
 bool gte_flag(float mz, vec2 p) {
     if (mz <= 0.0) return true;
-    if (mz >= 384.0) return false;
-    if (p.x < -1024.0 || p.x > 1023.0 || p.y < -1024.0 || p.y > 1023.0) return true;
-    return mz < PDIV(G_HCAN, 8.0);
+    if (mz >= OPTV_FLAG_VZ) return false;
+    if (p.x < OPTV_SCREEN_LO || p.x > OPTV_SCREEN_HI ||
+        p.y < OPTV_SCREEN_LO || p.y > OPTV_SCREEN_HI) return true;
+    return mz < PDIV(G_HCAN, OPTV_FLAG_HDIV);
 }
 
 /* ngte_dpcs_ch mirror (GTE-exact DPCS fog, one channel; pure int math). */
@@ -1067,7 +1086,7 @@ bool near_canonical(float z0, float z1, float z2, float z3, uint w3_40, uint w3_
     precise float sum = sz0 + sz1 + sz2 + sz3;
     if (sum <= 0.0) return false;                 /* fully behind camera */
     if (w3_80 != 0u) return false;                  /* hard-excluded from HQ */
-    if (sum >= 8192.0) return false;              /* not foreground (0x2000) */
+    if (sum >= OPTV_NEAR_SUM) return false;       /* not foreground (0x2000) */
     float mn = min(min(sz0, sz1), min(sz2, sz3));
     if (mn < 320.0) return true;                  /* a corner SZ3 < 0x140 */
     return w3_40 == 0u;
@@ -1301,7 +1320,7 @@ uvec4 rb_nt4_node(int n, uvec4 A, uvec4 B, uvec4 C) {
     if (n == 7)  return rb_mean(B, m9);
     return rb_mean(C, m2);   /* node 10 */
 }
-/* hq2_node's key (NODEMAP numbering). */
+/* The key of the 2x2 subdivide's node n (NODEMAP numbering). */
 uvec4 rb_hq2_node(int n, uvec4 TL, uvec4 TR, uvec4 BL, uvec4 BR) {
     if (n == 0) return TL;
     if (n == 1) return TR;
@@ -1665,22 +1684,23 @@ ivec3 rgb8_residual(vec3 v, vec3 c) {
  * Sutherland-Hodgman-clips every emitted triangle against m3 >= zc before
  * projecting it: 0 crossings -> 1 triangle, 1 -> a quad drawn as 2, 2 -> 1,
  * 3 -> dropped. The bake emits SIX vertices per source triangle (a primary
- * and a spare fan triangle, flags16 bit 15), each of which re-runs the whole
- * clip here and becomes one corner of its fan triangle; the spare dies
+ * and a spare fan triangle, flags16 bit 15), each of which finds the clip's
+ * shape here and becomes one corner of its fan triangle; the spare dies
  * whenever the clip produced fewer than 4 output vertices.
  *
  * A clip corner carries the position, colour and UV the walk resolved BEFORE
  * the clip - fogging and the LP grade run per parent corner, and the cut
  * interpolates their OUTPUT, never re-fogs at the cut position. */
-/* os/ov mirror ngte_cvert.osx/osy/oflag: the screen-space override the HQ
- * subdivide installs on its own nodes under the integer snap. A cut vertex
- * rebuilt by the clip carries none (ngte_clip_lerp zeroes oflag) and falls
- * back to the floor of its own projection, as push_tri does. */
+/* os/ov mirror ngte_cvert.osx/osy/oflag: a member's emitted screen point,
+ * which every member carries here. A cut vertex rebuilt by the clip carries
+ * none (tn_clip_lerp zeroes oflag) and falls back to its own projection, under
+ * the integer snap its floor, as push_tri does. c and q are the colour's bytes and residual.
+ * The drain coordinate is not among them: main makes it after the colours. */
 #if defined(TERRAIN_READBACK)
 /* rk: the corner's readback key. */
-struct cvx { vec3 m; ivec3 c; ivec3 q; vec2 uv; vec2 os; bool ov; vec2 fl; uvec4 rk; };
+struct cvx { vec3 m; ivec3 c; ivec3 q; vec2 uv; vec2 os; bool ov; uvec4 rk; };
 #else
-struct cvx { vec3 m; ivec3 c; ivec3 q; vec2 uv; vec2 os; bool ov; vec2 fl; };
+struct cvx { vec3 m; ivec3 c; ivec3 q; vec2 uv; vec2 os; bool ov; };
 #endif
 
 /* The cut of edge a-b at the plane m3 = zc (cv_lerp mirror). The clip
@@ -1704,8 +1724,6 @@ cvx cv_lerp_n(cvx a, cvx b, float zc) {
     precise float py = a.m.y + t * (b.m.y - a.m.y);
     precise float  pu = a.uv.x + float(t) * (b.uv.x - a.uv.x);
     precise float  pv = a.uv.y + float(t) * (b.uv.y - a.uv.y);
-    precise float  fx = a.fl.x + float(t) * (b.fl.x - a.fl.x);
-    precise float  fy = a.fl.y + float(t) * (b.fl.y - a.fl.y);
     precise vec3 la = vec3(a.c) + vec3(a.q) / 256.0;
     precise vec3 lb = vec3(b.c) + vec3(b.q) / 256.0;
     precise vec3 lv = la + t * (lb - la);
@@ -1716,15 +1734,14 @@ cvx cv_lerp_n(cvx a, cvx b, float zc) {
     r.c  = ivec3(cv);
     r.q  = rgb8_residual(lv, cv);
     r.os = vec2(0.0); r.ov = false;
-    r.fl = vec2(fx, fy);
 #ifdef TERRAIN_READBACK
     r.rk = rb_cut(a.rk, b.rk, zc);
 #endif
     return r;
 }
 
-/* push_tri's screen resolution for one clip-fan corner: the installed
- * override when the subdivide left one, otherwise the (snapped) projection. */
+/* push_tri's screen resolution for one clip-fan corner: a member's own emitted
+ * point, a cut's (snapped) projection. */
 vec2 scr_of(cvx v) { return v.ov ? v.os : snap_of(proj_of(v.m)); }
 #endif
 
@@ -1963,16 +1980,55 @@ void tj_ends(int d, vec3 B[3], vec2 S[3], out int p, out int q, out float t) {
         t = tj_t(k, B[p].z, B[q].z);
 }
 
-/* HQ 2x2 node n (NODEMAP numbering) from the transformed parent corners,
- * the own-vertex rebuild's expressions. */
-precise vec3 hq2_node(int n, vec3 TL, vec3 TR, vec3 BL, vec3 BR) {
-    precise vec3 mT = (TL + TR) * 0.5, mB = (BL + BR) * 0.5;
-    precise vec3 mL = (TL + BL) * 0.5, mR = (TR + BR) * 0.5;
-    precise vec3 C  = (mT + mB) * 0.5;
-    return n == 0 ? TL : n == 1 ? TR : n == 2 ? BR : n == 3 ? BL
-         : n == 4 ? mT : n == 5 ? mB : n == 6 ? mL : n == 7 ? mR : C;
+/* Corner o ([TL,TR,BL,BR]) of sub-quad q of the 2x2 subdivide, from the
+ * transformed parent corners in .s grid order (TL = i0, TR = i1, BL = i3,
+ * BR = i2). Its node is at row (q >> 1) + (o >> 1) and column
+ * (q & 1) + (o & 1) of the 3x3 grid, built along the row first, then between
+ * the rows: the centre is the mean of the top and bottom midpoints (cv_mid's
+ * order), an edge midpoint the mean of its two corners. A row and a column
+ * select among three values where a node id selects among all nine, so fewer
+ * of them are held at once. */
+precise vec3 hq_node(int q, int o, vec3 TL, vec3 TR, vec3 BL, vec3 BR) {
+    const int r = (q >> 1) + (o >> 1), c = (q & 1) + (o & 1);
+    precise vec3 a = (TL + TR) * 0.5, b = (BL + BR) * 0.5;
+    a = c == 0 ? TL : c == 2 ? TR : a;
+    b = c == 0 ? BL : c == 2 ? BR : b;
+    precise vec3 m = (a + b) * 0.5;
+    return r == 0 ? a : r == 2 ? b : m;
 }
-
+/* That node's emitted screen point, m its camera-space point: under the integer
+ * snap terrain_near_emit's overrides for a subdivided face's nodes.
+ *
+ * Parent corners and the interior centre carry the floor of their own
+ * projection, which is what the generic snap (snap_of) already produces, so
+ * only a BOUNDARY MIDPOINT differs (exactly one of row and column is 1): it is
+ * placed on the SEGMENT between its two snapped parent corners, at the
+ * parameter of the true camera-space midpoint's projection. That keeps the
+ * midpoint collinear with the snapped parent edge - the unsubdivided neighbour
+ * sharing that edge draws the same line, so no T-junction crack opens - while
+ * staying perspective-correct along the edge, which a plain screen midpoint
+ * would not be (the HQ tiles are attached to these vertices, and a
+ * screen-parametric midpoint re-warps near textures the way the subdivide
+ * exists to prevent).
+ *
+ * The guard is per edge: an endpoint inside the near plane projects mirrored
+ * and unusable, and the neighbour sharing the edge must reach the identical
+ * verdict for the shared midpoint, which is a property of the two shared
+ * endpoints alone. An unsafe edge gets no override and its midpoint falls
+ * back to the floor of its own projection. */
+vec2 hq_screen(int q, int o, vec3 TL, vec3 TR, vec3 BL, vec3 BR, vec3 m) {
+    const int r = (q >> 1) + (o >> 1), c = (q & 1) + (o & 1);
+    if (pc.snap == 0) return proj_of(m);
+    if ((r == 1) == (c == 1)) return floor(proj_of(m));
+    const vec3 ea = c == 1 ? (r == 0 ? TL : BL) : (c == 0 ? TL : TR);
+    const vec3 eb = c == 1 ? (r == 0 ? TR : BR) : (c == 0 ? BL : BR);
+    return edge_snap_screen(ea, eb, m);
+}
+/* The drain coordinate of point p in sub-quad q (quad_side_fl). */
+vec2 hq_fl(int q, vec3 TL, vec3 TR, vec3 BL, vec3 BR, vec3 p) {
+    return quad_side_fl(hq_node(q, 0, TL, TR, BL, BR), hq_node(q, 1, TL, TR, BL, BR),
+                        hq_node(q, 2, TL, TR, BL, BR), hq_node(q, 3, TL, TR, BL, BR), p);
+}
 /* A split vertex's base triangle: corner positions B, emitted screen
  * points S, drain face-local coordinates F (psx_key_contest.glsl) and
  * split-record corner slots R. A
@@ -1985,12 +2041,10 @@ void tj_base(bool hqv, bool quad, bool tri2, int subq, vec3 m0, vec3 m1, vec3 m2
     int o = tri2 ? 1 : 0;
     for (int j = 0; j < 3; j++) F[j] = vec2(0.0);
     if (hqv) {
-        vec3 Q[4];
-        for (int j = 0; j < 4; j++) Q[j] = hq2_node(NODEMAP[subq][j], m0, m1, m3c, m2);
         for (int j = 0; j < 3; j++) {
-            B[j] = Q[o + j];
-            S[j] = hq_snap_screen(NODEMAP[subq][o + j], m0, m1, m3c, m2, B[j]);
-            F[j] = quad_side_fl(Q[0], Q[1], Q[2], Q[3], B[j]);
+            B[j] = hq_node(subq, o + j, m0, m1, m3c, m2);
+            S[j] = hq_screen(subq, o + j, m0, m1, m3c, m2, B[j]);
+            F[j] = hq_fl(subq, m0, m1, m3c, m2, B[j]);
             R[j] = o + j;
         }
         return;
@@ -2034,6 +2088,49 @@ vec2 tj_rec_uv(uint r, int c, bool near, uint sbase) {
     uint w = PREV_W(STORE_REC, r + 8u + uint(c));
     return near ? vec2(float((w >> 16) & 0xFFu), float(((w >> 24) + sbase) & 0xFFu))
                 : vec2(float(w & 0xFFu), float((((w >> 8) & 0xFFu) + sbase) & 0xFFu));
+}
+#endif
+
+
+#if !defined(TERRAIN_NEAR)
+/* The inner-rim verdict (rim_classified) of the triangle this vertex belongs
+ * to, rebuilt from the face's transformed corners with the emitted screen
+ * points: a split sub-triangle's members; a flat LP face's (i0,i1,i2) +
+ * (i1,i2,i3), HP (i0,i1,i3) + (i1,i3,i2); a split triangle's A, B, C in
+ * nt_emit's order; a 4x4 cell's (TL,TR,BL) + (TR,BL,BR) in emit_quad_cv's
+ * order; a 2x2 sub-quad's likewise. near_rim is the near stages' form. */
+int rim_of_tri(uint f16, bool hqv, bool ist, bool is4, bool quad, bool lp, bool tjs, int subq, int cell, int tsub,
+               vec3 m0, vec3 m1, vec3 m2, vec3 m3c)
+{
+    const bool tri2 = (f16 & 0x2000u) != 0u;
+    vec3 t[3]; vec2 sp[3];
+    if (tjs) {
+        vec3 B[3]; vec2 S[3], F[3]; int R[3];
+        tj_base(hqv, quad, tri2, subq, m0, m1, m2, m3c, B, S, F, R);
+        for (int k = 0; k < 3; k++) { const int d = tj_desc(k); t[k] = tj_pos(d, B); sp[k] = tj_scr(d, B, S); }
+    } else if (!hqv) {
+        t[0] = tri2 ? m1 : m0;
+        t[1] = !tri2 || !quad ? m1 : lp ? m2 : m3c;
+        t[2] = !quad ? m2 : lp ? (tri2 ? m3c : m2) : (tri2 ? m2 : m3c);
+        if (!quad) t[0] = m0;
+        for (int k = 0; k < 3; k++) sp[k] = snap_of(proj_of(t[k]));
+    } else if (ist) {
+        for (int k = 0; k < 3; k++) {
+            const int n = nt_sub(tsub * 3 + k);
+            t[k] = nt4_node(n, m0, m1, m2); sp[k] = nt4_screen(n, m0, m1, m2);
+        }
+    } else if (is4) {
+        for (int k = 0; k < 3; k++) {
+            const int q = k + (tri2 ? 1 : 0), r = (cell >> 2) + (q >> 1), c = (cell & 3) + (q & 1);
+            t[k] = nc4_node(r, c, m0, m1, m3c, m2); sp[k] = nc4_screen(r, c, m0, m1, m3c, m2);
+        }
+    } else {
+        for (int k = 0; k < 3; k++) {
+            const int o = k + (tri2 ? 1 : 0);
+            t[k] = hq_node(subq, o, m0, m1, m3c, m2); sp[k] = hq_screen(subq, o, m0, m1, m3c, m2, t[k]);
+        }
+    }
+    return rim_classified(sp[0], sp[1], sp[2], t[0].z, t[1].z, t[2].z);
 }
 #endif
 
@@ -2112,7 +2209,23 @@ int near_member_node(int k, bool hqv, bool quad, bool lp, bool tri2n, int subq) 
     const int HPQ[2][3] = int[2][3](int[3](0, 1, 3), int[3](1, 3, 2));
     return HPQ[base][k];
 }
+/* The colour-table index of corner q of a colour-table face, whose far colour
+ * input holds the four corners' indices. */
+uint near_ci(int q) { return uint(round(inColFar[q] * 255.0)); }
 #endif
+/* A colour input as the packed bytes the context inputs carry (unrgb undoes
+ * it). */
+uint near_rgb(vec3 c) {
+    const uvec3 b = uvec3(round(c * 255.0));
+    return b.r | b.g << 8 | b.b << 16;
+}
+/* A member's UV from its far and near halves' texels: the drawn half's, its V
+ * with the whole-texel scroll base sbase added and then the fraction dv. */
+vec2 near_uv(uvec4 w, uint nearh, uint sbase, float dv) {
+    const uvec2 u = nearh == 1u ? uvec2(w.z, w.w) : uvec2(w.x, w.y);
+    precise float v = float((u.y + sbase) & 0xFFu) + dv;   /* not fused into the mix that follows */
+    return vec2(float(u.x), v);
+}
 #endif
 
 #ifdef TERRAIN_RINGV
@@ -2275,9 +2388,9 @@ bool tri4_fetch(uint info, int lc, int tri2, int k, bool spare) {
              | (spare ? 0x8000u : 0u);
     inPos = ivec4(inC0.xyz, int(f16));
     inUV = uvec4(cell_uv(t, k), 0u, 0u);
-    inColFar = cell_unorm(nt4_node_rgb(NT_SUB[sub * 3 + k], cellFar, false));
-    inColNear = cell_unorm(nt4_node_rgb(NT_SUB[sub * 3 + k], cellNear, true));
-    inMat = uvec4(t.z, t.w, 0u, 0xC0000000u | (((t.y >> 24) & 3u) << 10) | (uint(sub) << 4) | cell);
+    inColFar = cell_unorm(nt4_node_rgb(nt_sub(sub * 3 + k), cellFar, false));
+    inColNear = cell_unorm(nt4_node_rgb(nt_sub(sub * 3 + k), cellNear, true));
+    inMat = uvec4(t.z, t.w, 0u, 0x40000000u | (((t.y >> 24) & 3u) << 10) | (uint(sub) << 4) | cell);
     inFaceFlags = inCellFace.x;
 #ifdef TERRAIN_ANIM
     inPrevPos = ivec4(inPrevC0.xyz, 0);
@@ -2285,11 +2398,11 @@ bool tri4_fetch(uint info, int lc, int tri2, int k, bool spare) {
 #ifdef TERRAIN_NEAR
     int ra = (k + 1) % 3, rb = (k + 2) % 3;
     inCtxAUV = uvec4(cell_uv(t, ra), 0u, 0u);
-    inCtxACol = uvec2(0xFF000000u | nt4_node_rgb(NT_SUB[sub * 3 + ra], cellFar, false),
-                      0xFF000000u | nt4_node_rgb(NT_SUB[sub * 3 + ra], cellNear, true));
+    inCtxACol = uvec2(0xFF000000u | nt4_node_rgb(nt_sub(sub * 3 + ra), cellFar, false),
+                      0xFF000000u | nt4_node_rgb(nt_sub(sub * 3 + ra), cellNear, true));
     inCtxBUV = uvec4(cell_uv(t, rb), 0u, 0u);
-    inCtxBCol = uvec2(0xFF000000u | nt4_node_rgb(NT_SUB[sub * 3 + rb], cellFar, false),
-                      0xFF000000u | nt4_node_rgb(NT_SUB[sub * 3 + rb], cellNear, true));
+    inCtxBCol = uvec2(0xFF000000u | nt4_node_rgb(nt_sub(sub * 3 + rb), cellFar, false),
+                      0xFF000000u | nt4_node_rgb(nt_sub(sub * 3 + rb), cellNear, true));
 #endif
     return true;
 }
@@ -2324,7 +2437,7 @@ bool cells_fetch() {
     inUV = uvec4(cell_uv(t, role), 0u, 0u);
     inColFar = cell_unorm(cell_node_rgb(cr + (role >> 1), cq + (role & 1), cellFar));
     inColNear = cell_unorm(cell_node_rgb(cr + (role >> 1), cq + (role & 1), cellNear));
-    inMat = uvec4(t.z, t.w, 0u, 0x80000000u | uint(cell));
+    inMat = uvec4(t.z, t.w, 0u, uint(cell));
     inFaceFlags = inCellFace.x;
 #ifdef TERRAIN_ANIM
     inPrevPos = ivec4(inPrevC0.xyz, 0);
@@ -2339,6 +2452,108 @@ bool cells_fetch() {
                       0xFF000000u | cell_node_rgb(cr + (rb >> 1), cq + (rb & 1), cellNear));
 #endif
     return true;
+}
+#endif
+
+
+#if defined(TERRAIN_NEAR)
+/* What names the emitted triangle this vertex belongs to, as main names it: the
+ * vertex's flags16, its variant (hqv, ist, is4), its face's shape and tier, its
+ * sub-quad, cell and sub-triangle, and the face's four transformed corners.
+ * The functions below take the list as parameters and derive one member from
+ * it, so that no stage holds all three members with all their values. */
+#define TRI_PARAMS uint f16, bool hqv, bool ist, bool is4, bool quad, bool lp, \
+                   int subq, int cell, int tsub, vec3 m0, vec3 m1, vec3 m2, vec3 m3c
+#define TRI_ARGS f16, hqv, ist, is4, quad, lp, subq, cell, tsub, m0, m1, m2, m3c
+/* Member k (0..2) of that triangle before any marked-edge split, in the bake's
+ * emit order, camera space: a triangle's (i0,i1,i2), a flat LP quad's
+ * (i0,i1,i2) + (i1,i2,i3), an HP quad's (i0,i1,i3) + (i1,i3,i2), a split
+ * triangle's A, B, C, a cell's or sub-quad's (TL,TR,BL) + (TR,BL,BR). */
+vec3 base_pos(int k, TRI_PARAMS)
+{
+    const bool tri2 = (f16 & 0x2000u) != 0u;
+    if (!hqv) {
+        const int n = !quad ? k : lp ? k + (tri2 ? 1 : 0) : tri2 ? (k == 0 ? 1 : k == 1 ? 3 : 2) : (k == 2 ? 3 : k);
+        return n == 0 ? m0 : n == 1 ? m1 : n == 2 ? m2 : m3c;
+    }
+    if (ist) return nt4_node(nt_sub(tsub * 3 + k), m0, m1, m2);
+    const int q = k + (tri2 ? 1 : 0);
+    if (is4) return nc4_node((cell >> 2) + (q >> 1), (cell & 3) + (q & 1), m0, m1, m3c, m2);
+    return hq_node(subq, q, m0, m1, m3c, m2);
+}
+/* Its emitted screen point (the snap, and a 4x4 cell's morph), p its
+ * camera-space point. */
+vec2 base_screen(int k, vec3 p, TRI_PARAMS)
+{
+    const int q = k + ((f16 & 0x2000u) != 0u ? 1 : 0);
+    if (!hqv) return snap_of(proj_of(p));
+    if (ist) return nt4_screen(nt_sub(tsub * 3 + k), m0, m1, m2);
+    if (is4) return nc4_screen((cell >> 2) + (q >> 1), (cell & 3) + (q & 1), m0, m1, m3c, m2);
+    return hq_screen(subq, q, m0, m1, m3c, m2, p);
+}
+/* Its drain face-local coordinate (psx_key_contest.glsl): a triangle's corners
+ * A, B, C at (0,0), (4,0), (0,4), a split's nodes and a cell's at their grid
+ * places, a sub-quad's at its isoline sides; a flat quad keys whole and
+ * carries none. */
+vec2 base_fl(int k, vec3 p, TRI_PARAMS)
+{
+    const int q = k + ((f16 & 0x2000u) != 0u ? 1 : 0);
+    if (!hqv) return quad || k == 0 ? vec2(0.0) : k == 1 ? vec2(4.0, 0.0) : vec2(0.0, 4.0);
+    if (ist) return nt4_fl(nt_sub(tsub * 3 + k));
+    if (is4) return vec2(float((cell & 3) + (q & 1)), float((cell >> 2) + (q >> 1)));
+    return hq_fl(subq, m0, m1, m3c, m2, p);
+}
+/* Vertex e (0..3) of the triangle clipped to m3 >= zc by Sutherland-Hodgman
+ * (the walk's clip_push_tri): the members (a, b) whose edge is cut there, or
+ * a == b for a member itself. Bit k of front3 is set when member k is in front
+ * of the plane, which is all the clip's shape depends on. nout: the clipped
+ * polygon's vertices, 0, 3 or 4. */
+ivec2 fan_pick(uint front3, int e, out int nout)
+{
+    ivec2 r = ivec2(0); nout = 0;
+    for (int i = 0; i < 3; i++) {
+        const int j = i == 2 ? 0 : i + 1;
+        const bool ci = ((front3 >> i) & 1u) != 0u, ni = ((front3 >> j) & 1u) != 0u;
+        if (ci) { if (nout == e) r = ivec2(i, i); nout++; }
+        if (ci != ni) { if (nout == e) r = ivec2(i, j); nout++; }
+    }
+    return r;
+}
+/* The position cv_lerp_n gives the cut of edge a-b, in its operand order, the
+ * readback control's reversal included. */
+precise vec3 cut_pos(vec3 a, vec3 b, float zc)
+{
+    if (a.z >= zc) { vec3 w = a; a = b; b = w; }
+#if defined(TERRAIN_SECDELTA) && defined(TERRAIN_READBACK)
+    if (ctl_rev) { vec3 w = a; a = b; b = w; }
+#endif
+    precise float t = (zc - a.z) / (b.z - a.z);
+    t = dsel(t < 0.0, 0.0, dsel(t > 1.0, 1.0, t));
+    precise float px = a.x + t * (b.x - a.x);
+    precise float py = a.y + t * (b.y - a.y);
+    precise vec3 r = vec3(px, py, zc);
+    return r;
+}
+/* The inner-rim verdict (rim_classified) of this vertex's fan triangle, the
+ * clipped polygon's vertices 0, e1 and e2: the feed classifies the triangles
+ * it emits, which for a clipped face are the clipped ones. */
+int near_rim(int e1, int e2, bool tjs, TRI_PARAMS)
+{
+    vec3 B[3]; vec2 S[3];
+    for (int k = 0; k < 3; k++) { B[k] = base_pos(k, TRI_ARGS); S[k] = base_screen(k, B[k], TRI_ARGS); }
+    vec3 t[3]; vec2 sp[3];
+    uint front3 = 0u;
+    for (int k = 0; k < 3; k++) front3 |= tj_pos(tjs ? tj_desc(k) : k, B).z >= G_NEAR ? 1u << k : 0u;
+    for (int i = 0; i < 3; i++) {
+        int n;
+        const ivec2 ab = fan_pick(front3, i == 0 ? 0 : i == 1 ? e1 : e2, n);
+        const int da = tjs ? tj_desc(ab.x) : ab.x;
+        t[i] = tj_pos(da, B);
+        if (ab.x == ab.y) { sp[i] = tj_scr(da, B, S); continue; }
+        t[i] = cut_pos(t[i], tj_pos(tjs ? tj_desc(ab.y) : ab.y, B), G_NEAR);
+        sp[i] = snap_of(proj_of(t[i]));
+    }
+    return rim_classified(sp[0], sp[1], sp[2], t[0].z, t[1].z, t[2].z);
 }
 #endif
 
@@ -2359,7 +2574,7 @@ bool sector_draws(uint ff)
 #else
     bool set = (sf & SF_NEARVAR) == 0u;
 #endif
-    return (sf & SF_DRAWN) != 0u && set && ((ff >> 29) & 7u) == ((sf >> 12) & 7u);
+    return (sf & SF_DRAWN) != 0u && set && ((ff >> FF_GEN_SHIFT) & 7u) == ((sf >> 12) & 7u);
 }
 
 #ifdef TERRAIN_READBACK
@@ -2405,6 +2620,30 @@ void rb_store() {
 #define DRAWS_BEFORE_FETCH(ff) sector_draws(ff)
 #endif
 
+/* main's word `late`: what the stage writes or tests only behind the key table,
+ * made beside the material select and held in one register in place of one
+ * each. */
+#define LATE_HD          0x3FFFFu     /* vHd as it is written: its bits 0-17 */
+#define LATE_HD_LADDER   (1u << 16)   /*   the replacement fades on the ladder ramp */
+#define LATE_HD_BIAS     17           /*   shift of the fog-reference bias */
+#define LATE_FADE        18           /* shift of the 2-bit choice of vMat.zw: */
+#define FADE_ATMO        1u           /*   the heavy-fog words */
+#define FADE_CLEAR       2u           /*   the clear words (clear_words) */
+#define FADE_LADDER      3u           /*   the per-pixel ladder's; 0: none */
+#define LATE_DRAIN4Q     (1u << 20)   /* drain4q */
+#define LATE_DRAIN4T     (1u << 21)   /* drain4t */
+#define LATE_FLATKEYS    (1u << 22)   /* flatKeys */
+#define LATE_KEYCULL     (1u << 23)   /* the key table leaves out sub-cells that face away */
+
+/* The stage has more values than the register file of some GPUs holds, and one
+ * held from an early block to a late one makes their compilers spill others to
+ * memory. The order of the blocks keeps those lives short: the face tests that
+ * can kill the vertex, the material, a split vertex whole, the vertex's own
+ * position (on the near stages with its colour), the key table, the flat
+ * outputs, the rim test, last the colour and the interpolated outputs. A new
+ * value is made where it is used, from the face's corners and flags, even
+ * where that repeats arithmetic; one that has to cross the key table goes into
+ * `late`. */
 void main()
 {
 #ifdef TERRAIN_OUT_SHADE
@@ -2427,17 +2666,27 @@ void main()
     uint ff   = inFaceFlags;
     uint slot = ff & FF_SLOT_MASK;
     uint sf   = floatBitsToUint(s.sec[slot].o.w);
+    ff = (ff & FF_FACE) | ((sf & (SF_SECINLOD | SF_LPGRADE)) << FF_SF_SHIFT);
     int  gf   = g.fog.y;
     bool lp   = (ff & FF_TIER_LP) != 0u;
     bool quad = (ff & FF_QUAD) != 0u;
     uint f16  = uint(inPos.w) & 0xFFFFu;   /* SINT attribute: strip the sign */
-    bool hqv  = (f16 & 1u) != 0u;             /* HQ-subdivide variant vertex */
     int  subq = int((f16 >> 1) & 3u);         /* HQ sub-quad index           */
     int  role = int((f16 >> 3) & 3u);         /* corner slot in the sub-quad */
-    bool is4  = hqv && (inMat.w & 0x80000000u) != 0u;   /* 4x4 near-cell vertex */
-    bool ist  = is4 && (inMat.w & 0x40000000u) != 0u;   /* tier-4 sub-triangle  */
+    /* hqv: an HQ-subdivide variant vertex; is4: one of a 4x4 near cell or a
+     * split sub-triangle (ist). The vertex family fixes the form: every
+     * vertex of a cell record is a cell's or a sub-triangle's (cells_fetch),
+     * and no chunk vertex is. */
+#ifdef TERRAIN_CELLS
+    const bool hqv = true, is4 = true;
+    bool ist  = (inMat.w & 0x40000000u) != 0u;
     int  cell = int(inMat.w & 15u);           /* its cell, row-major        */
     int  tsub = int((inMat.w >> 4) & 31u);    /* its sub-triangle (ist)     */
+#else
+    bool hqv  = (f16 & 1u) != 0u;
+    const bool is4 = false, ist = false;
+    const int cell = 0, tsub = 0;
+#endif
     bool ist2 = ist && tsub >= 16;            /* a tier-2 sub-triangle      */
     /* env UV-scroll, whole texels: the bake stored a scrolled tiledef's V
      * bytes with the game's scroll base taken out; sdv.w carries 1 + the
@@ -2547,6 +2796,27 @@ void main()
     precise vec3 lc1 = cam_rel(wo + cc1);
     precise vec3 lc2 = cam_rel(wo + cc2);
     precise vec3 lc3 = cam_rel(wo + cc3);
+#endif
+#if !defined(TERRAIN_NEAR) && !defined(TERRAIN_CELLS)
+    /* The corner of its face a flat vertex stands on, bits 0-1: the bake takes
+     * the vertex's position, and its previous one, from that corner
+     * (tgpu_fill_vert), so its transform is the corner's below and is not made
+     * again. Of two corners at one place either gives the same value, since the
+     * transform depends on the place alone. Bits 2-3 are the corner its drain
+     * coordinate belongs to, by the current place: 0 a triangle's A or any of
+     * a quad's, 1 B, 2 C. Unused on a split vertex and an HQ node. */
+    uint own;
+    {
+        const ivec3 op = inPos.xyz;
+#ifdef TERRAIN_ANIM
+        const ivec3 pp = inPrevPos.xyz;
+#define OWN_AT(c, p) (op == (c) && pp == (p))
+#else
+#define OWN_AT(c, p) (op == (c))
+#endif
+        own = OWN_AT(cc0, pc0) ? 0u : OWN_AT(cc1, pc1) ? 1u : OWN_AT(cc2, pc2) ? 2u : 3u;
+        own |= quad || op == cc0 ? 0u : op == cc1 ? 4u : 8u;
+    }
 #endif
     precise vec3 m0 = MAC(lc0), m1 = MAC(lc1);
     precise vec3 m2 = MAC(lc2), m3c = MAC(lc3);
@@ -2669,7 +2939,7 @@ void main()
      * near_canonical for a quad or under GF_TRI2, the tier-4 drain route
      * for a triangle otherwise) takes the flat variant and the CLUT ladder;
      * where the ladder does not run (SF_SECINLOD clear: a sector past the
-     * game's LOD envelope) a (B+F)/2 face takes the heavy-fog words hqw; an
+     * game's LOD envelope) a (B+F)/2 face takes the heavy-fog words; an
      * additive or subtractive face (blendClear) takes the clear words
      * (clear_words) on both sides of the envelope, the ladder picking only
      * its tile half. ---- */
@@ -2745,7 +3015,7 @@ void main()
     bool near = false;
     if (!lp && !fillPass && waterFar == waterHQ && !blendFar && (gf & GF_NEARHQ) != 0 && quad
         && (waterHQ || (straddle ? front3d : (front || front2))) && (ff & FF_HQELIG) != 0u) {
-        if ((gf & GF_HQPIN) != 0) {
+        if (OPTV_PINNED(uint(gf), false)) {
             /* --no-lod: HQ pinned ON for every eligible face at every
              * distance; only the behind-camera guard and the w3&0x80
              * exclusion remain (the latter is folded into FF_HQELIG at pack
@@ -2764,7 +3034,9 @@ void main()
      * tface_cells_pin, baked per face) the tier-4 distance
      * terms drop and the flag term stays: a near face with w3 & 0x40 clear
      * takes the cells (the walk's face_near_tier4 pinned branch; w3 & 0x80
-     * is folded into FF_HQELIG). */
+     * is folded into FF_HQELIG). The CPU leaves out of the draw spans the
+     * runs of vertices this kill and the NCLIP cull below drop whole
+     * (terrain_variant.glsl; native_terrain_cache.c tc_run_dead). */
     bool pin = (gf & GF_HQPIN) != 0 && (ff & FF_PINCELLS) != 0u;
     bool t4 = near && (gf & GF_CELLS4) != 0 && (ff & FF_CELLOK) != 0u &&
               (pin ? (ff & FF_W3_40) == 0u
@@ -2783,27 +3055,18 @@ void main()
               && (pin ? ((ff & FF_W3_40) == 0u && trifront)
                       : nc4_tier4(m0.z, m1.z, m2.z, m2.z, ff & FF_W3_40, ff & FF_W3_80));
     bool t2tri = trinear && !t4tri && (gf & GF_TRI2) != 0
-              && ((gf & GF_HQPIN) != 0 ? trifront
+              && (OPTV_PINNED(uint(gf), true) ? trifront
                                        : near_canonical(m0.z, m1.z, m2.z, m2.z,
                                                         ff & FF_W3_40, ff & FF_W3_80));
     /* Extended LOD (GF_HPRAW, terrain.c s_hp_raw): an HP face draws its
      * near colours and base CLUT row at every distance. On a heavy-fog level
      * (GF_HPFOG, s_hp_fog) its colours DPCS-fade toward each corner's own far
      * colour, the game's depth-cue target, and its texels fade to
-     * modulation-neutral grey on the ladder ramp: hqw, the words terrain.c
-     * tn_atmo_words packs (aN = 0, bN = 0.5, bit 30 the face's fog-reference
-     * bias). */
+     * modulation-neutral grey on the ladder ramp (FADE_ATMO, below). */
     bool hpRaw = !lp && (gf & GF_HPRAW) != 0;
     bool hpFog = hpRaw && (gf & GF_HPFOG) != 0;
     bool fogOff = (gf & GF_FOGOFF) != 0;
     bool fogPP  = (gf & GF_FOGPP) != 0;
-    /* The heavy-fog words: the per-pixel ramp under the per-pixel form, the
-     * per-face ladder step (flat_atmo_words) under the original form. */
-    uvec2 hqw = fogPP
-        ? uvec2(0x80000000u | (((ff & FF_FOGBIAS) != 0u) ? 0x40000000u : 0u),
-                128u | (128u << 10) | (128u << 20))
-        : flat_atmo_words(hpFog ? ladder_t0k(m0.z, m1.z, m2.z, m3c.z, fogRef, fogscale,
-                                             (gf & GF_LADNEAR) != 0) : 0);
     /* Drain sub-cell keys (FF_KEYCELLS, terrain.c terrain_near_emit_face,
      * terrain_near_emit_tri, tn_flat_tri_emit): where the drain inserts a
      * near-band face as finer sub-cells than the variant drawn here (the 2x2
@@ -2823,36 +3086,21 @@ void main()
     if (hqv != (near || t4tri || t2tri) || is4 != (t4 || t4tri || t2tri) || ist2 != t2tri) {
         kill_vert(); return;
     }
-    /* ---- marked-edge split: this vertex's base triangle, and its own
-     * member's base corners and weight (tj_ends) ---- */
+    /* A marked-edge split's vertex (tj_split_topo). */
     bool tjs = !is4 && (f16 & TJ_SPLIT) != 0u;
-    vec3 tjB[3];
-    vec2 tjS[3], tjF[3];
-    int tjR[3];
-    int tjD = 0, tjP = 0, tjQ = 0;
-    float tjT = 0.0;
 #ifdef TERRAIN_READBACK
     uvec4 rtjB[3];
+    if (tjs) rb_tj_base(hqv, quad, (f16 & 0x2000u) != 0u, subq, rk0, rk1, rk2, rk3, rtjB);
 #endif
-    if (tjs) {
-        tj_base(hqv, quad, (f16 & 0x2000u) != 0u, subq, m0, m1, m2, m3c, tjB, tjS, tjF, tjR);
-#ifdef TERRAIN_READBACK
-        rb_tj_base(hqv, quad, (f16 & 0x2000u) != 0u, subq, rk0, rk1, rk2, rk3, rtjB);
-#endif
-#ifndef TERRAIN_NEAR
-        tjD = tj_desc(int((uint(inPos.z) >> 2) & 3u));
-        tj_ends(tjD, tjB, tjS, tjP, tjQ, tjT);
-#endif
-    }
     /* nc4_front mirror: a straddling face's cell draws only when one of its
      * two triples faces; a waterHQ face's cells are not culled (terrain.c
      * tn_near_face). */
     bool hqdside = (ff & FF_DSIDE) != 0u || waterHQ;
     if (ist && straddle && !hqdside) {
-        /* nt4_emit's straddler facing: the sub-triangle's own triple. */
-        precise float d = det3d(nt4_node(NT_SUB[tsub * 3], m0, m1, m2),
-                                 nt4_node(NT_SUB[tsub * 3 + 1], m0, m1, m2),
-                                 nt4_node(NT_SUB[tsub * 3 + 2], m0, m1, m2));
+        /* nt_emit's straddler facing: the sub-triangle's own triple. */
+        precise float d = det3d(nt4_node(nt_sub(tsub * 3), m0, m1, m2),
+                                 nt4_node(nt_sub(tsub * 3 + 1), m0, m1, m2),
+                                 nt4_node(nt_sub(tsub * 3 + 2), m0, m1, m2));
         if (flip ? (d > 0.0) : (d < 0.0)) { kill_vert(); return; }
     } else if (is4 && straddle && !hqdside) {
         int cr = cell >> 2, cq = cell & 3;
@@ -2884,96 +3132,19 @@ void main()
         if (cullable && !facing && !waterFar) { kill_vert(); return; }
     }
 
-    /* ---- portal drops: rebuild THIS vertex's emitted tri and run the
-     * feed-side inner-rim cull on it (all faces). Blended faces a portal
-     * preview covers are discarded per fragment instead (terrain.frag).
-     * Triangulation matches the bake exactly - flat LP (i0,i1,i2)+
-     * (i1,i2,i3), flat HP (i0,i1,i3)+(i1,i3,i2), HQ sub-quad (c0,c1,c2)+
-     * (c1,c2,c3) - in the walk's own emit corner ORDER ((tl,tr,bl)+
-     * (tr,bl,br)); the rim classifier's terms are vertex-SET invariant. Screen coords are the feed's push_tri values:
-     * the raw float projections, or their snapped form under the integer
-     * vertex precision, which is what the ttri the CPU classifies carries.
-     * The near variant runs both classifiers after its clip
-     * instead - the feed classifies the tris it actually emits, which for a
-     * clipped face are the CLIPPED ones. ---- */
-#ifndef TERRAIN_NEAR
-    if (g.rim_cnt.x > 0) {
-        bool tri2 = (f16 & 0x2000u) != 0u;
-        int rimv;
-        if (tjs) {
-            /* The split sub-triangle's members. */
-            int d0 = tj_desc(0), d1 = tj_desc(1), d2 = tj_desc(2);
-            precise vec3 ta = tj_pos(d0, tjB), tb = tj_pos(d1, tjB), tc2 = tj_pos(d2, tjB);
-            rimv = rim_classified(tj_scr(d0, tjB, tjS), tj_scr(d1, tjB, tjS), tj_scr(d2, tjB, tjS),
-                                  ta.z, tb.z, tc2.z);
-        } else if (!hqv) {
-            precise vec3 ta, tb, tc2;
-            vec2 sa, sb, sc;
-            if (!quad)      { ta = m0; tb = m1; tc2 = m2;  sa = p0f; sb = p1f; sc = p2f; }
-            else if (lp) {
-                if (tri2)   { ta = m1; tb = m2; tc2 = m3c; sa = p1f; sb = p2f; sc = p3f; }
-                else        { ta = m0; tb = m1; tc2 = m2;  sa = p0f; sb = p1f; sc = p2f; }
-            } else {
-                if (tri2)   { ta = m1; tb = m3c; tc2 = m2; sa = p1f; sb = p3f; sc = p2f; }
-                else        { ta = m0; tb = m1; tc2 = m3c; sa = p0f; sb = p1f; sc = p3f; }
-            }
-            sa = snap_of(sa); sb = snap_of(sb); sc = snap_of(sc);
-            rimv = rim_classified(sa, sb, sc, ta.z, tb.z, tc2.z);
-        } else if (ist) {
-            /* Sub-triangle members (A,B,C), nt4_emit's order. */
-            int na = NT_SUB[tsub * 3], nb = NT_SUB[tsub * 3 + 1], nc2 = NT_SUB[tsub * 3 + 2];
-            precise vec3 ta = nt4_node(na, m0, m1, m2);
-            precise vec3 tb = nt4_node(nb, m0, m1, m2);
-            precise vec3 tc2 = nt4_node(nc2, m0, m1, m2);
-            vec2 sa = nt4_screen(na, m0, m1, m2);
-            vec2 sb = nt4_screen(nb, m0, m1, m2);
-            vec2 sc = nt4_screen(nc2, m0, m1, m2);
-            rimv = rim_classified(sa, sb, sc, ta.z, tb.z, tc2.z);
-        } else if (is4) {
-            /* Cell members (TL,TR,BL) / (TR,BL,BR), emit_quad_cv's order. */
-            precise vec3 TL = m0, TR = m1, BL = m3c, BR = m2;
-            int cr = cell >> 2, cq = cell & 3;
-            ivec2 n0 = tri2 ? ivec2(cr, cq + 1) : ivec2(cr, cq);
-            ivec2 n1 = tri2 ? ivec2(cr + 1, cq) : ivec2(cr, cq + 1);
-            ivec2 n2 = tri2 ? ivec2(cr + 1, cq + 1) : ivec2(cr + 1, cq);
-            precise vec3 ta = nc4_node(n0.x, n0.y, TL, TR, BL, BR);
-            precise vec3 tb = nc4_node(n1.x, n1.y, TL, TR, BL, BR);
-            precise vec3 tc2 = nc4_node(n2.x, n2.y, TL, TR, BL, BR);
-            vec2 sa = nc4_screen(n0.x, n0.y, TL, TR, BL, BR);
-            vec2 sb = nc4_screen(n1.x, n1.y, TL, TR, BL, BR);
-            vec2 sc = nc4_screen(n2.x, n2.y, TL, TR, BL, BR);
-            rimv = rim_classified(sa, sb, sc, ta.z, tb.z, tc2.z);
-        } else {
-            /* Sub-quad nodes from the transformed parent corners (the same
-             * cv_mid mirrors the own-vertex rebuild uses below). */
-            precise vec3 TL = m0, TR = m1, BL = m3c, BR = m2;
-            precise vec3 mT = (TL + TR) * 0.5, mB = (BL + BR) * 0.5;
-            precise vec3 mL = (TL + BL) * 0.5, mR = (TR + BR) * 0.5;
-            precise vec3 C  = (mT + mB) * 0.5;
-            precise vec3 q0, q1, q2, q3;
-            if      (subq == 0) { q0 = TL; q1 = mT; q2 = mL; q3 = C;  }
-            else if (subq == 1) { q0 = mT; q1 = TR; q2 = C;  q3 = mR; }
-            else if (subq == 2) { q0 = mL; q1 = C;  q2 = BL; q3 = mB; }
-            else                { q0 = C;  q1 = mR; q2 = mB; q3 = BR; }
-            precise vec3 ta, tb, tc2;
-            int na, nb, nc2;
-            if (tri2) { ta = q1; tb = q2; tc2 = q3;
-                        na = NODEMAP[subq][1]; nb = NODEMAP[subq][2];
-                        nc2 = NODEMAP[subq][3]; }
-            else      { ta = q0; tb = q1; tc2 = q2;
-                        na = NODEMAP[subq][0]; nb = NODEMAP[subq][1];
-                        nc2 = NODEMAP[subq][2]; }
-            vec2 sa = hq_snap_screen(na, TL, TR, BL, BR, ta);
-            vec2 sb = hq_snap_screen(nb, TL, TR, BL, BR, tb);
-            vec2 sc = hq_snap_screen(nc2, TL, TR, BL, BR, tc2);
-            rimv = rim_classified(sa, sb, sc, ta.z, tb.z, tc2.z);
-        }
-        if (rimv == 1) { kill_vert(); return; }
-#ifdef TERRAIN_OUT_SHADE
-        vRim = rimv >= 2 ? uint(rimv - 1) : 0u;
-#endif
-    }
-#endif
+    /* The colour of a corner or node at view-Z Z from its raw far and near
+     * colours CF and CN: the second walk's (water_col) or terrain_col's, fogged
+     * when FOG holds and regraded when GRADE holds (SHADE_FOG and SHADE_GRADE
+     * for this face). An HQ vertex bakes its true far colour; unfogged it
+     * draws near. Macros, since they read a dozen of main's names, which a
+     * function would take as parameters. */
+#define SHADE_AT(Z, CF, CN, FOG, GRADE) \
+    (waterFar ? water_col(CN, Z, fogscale, fogOff || waterRaw) \
+     : terrain_col(Z, hpRaw ? (hpFog ? (CF) : (CN)) : ((hqv || (fogOff && !lp)) ? (CN) : (CF)), CN, \
+                   FOG, fogRef, fogscale, GRADE, s.sec[slot].gp, s.sec[slot].gq))
+#define SHADE_FOG   (hpRaw ? hpFog : (!lp && !hqv && !fogOff))
+#define SHADE_GRADE (lp && (ff & FF_LPGRADE) != 0u)
+#define SHADE(Z, CF, CN) SHADE_AT(Z, CF, CN, SHADE_FOG, SHADE_GRADE)
 
     /* ---- material: near-tile / CLUT-ladder row select (flat HP textured) ---- */
     uint mat0 = inMat.x;
@@ -2987,7 +3158,7 @@ void main()
     bool ladderFace = false;
     bool ladPP = false;   /* per-pixel ladder words on this face */
     if (!lp && !hqv && !waterFar && (gf & GF_CLUTFOG) != 0 && ((gf & GF_HPRAW) == 0 || blendFar)
-        && (sf & SF_SECINLOD) != 0u
+        && (ff & FF_SECINLOD) != 0u
         && (mat0 & (1u << 23)) != 0u) {
         ladderFace = true;
         int t0k = ladder_t0k(m0.z, m1.z, m2.z, m3c.z, fogRef, fogscale, (gf & GF_LADNEAR) != 0);
@@ -3010,27 +3181,68 @@ void main()
         }
     }
 #if !defined(TERRAIN_NEAR) && !defined(TERRAIN_CELLS)
-    /* A split vertex's UV mixes its base corners' from its record, on the
-     * tile half the face's ladder select drew. */
+    /* ---- split vertex: its position, screen point, drain coordinate, UV and
+     * colour in one block, so that the base triangle's arrays and the record's
+     * words are not held past it ----
+     * The UV mixes the base corners' from the record, on the tile half the
+     * face's ladder select drew. An HQ node mixes their raw colours, then
+     * shades at its own depth as the subdivide's nodes do; a flat member mixes
+     * the corners' shaded colours, which keeps the flat face's shading. A mix
+     * keeps its rounding residual, so the split face interpolates as the
+     * unsplit face does; a fogged or water-faded HQ node's colour is the fade's
+     * bytes. The key pass draws no colour. */
+    vec4 col = vec4(0.0, 0.0, 0.0, 1.0);
+    precise vec3 tjMo = vec3(0.0); vec2 tjScr = vec2(0.0), tjFl = vec2(0.0);
+    int tjD = 0;       /* its member descriptor (tj_desc) */
     if (tjs) {
-        uint r = tj_rec();
-        bool nh = !hqv && dbg_half == 1u;
-        uv = mix(tj_rec_uv(r, tjR[tjP], nh, sbase), tj_rec_uv(r, tjR[tjQ], nh, sbase), float(tjT));
+        const uint r = tj_rec();
+        const bool nh = !hqv && dbg_half == 1u;
+        vec3 tjB[3];       /* the base triangle (tj_base) */
+        vec2 tjS[3], tjF[3];
+        int tjR[3];
+        int tjP, tjQ;      /* this member's base corners and weight (tj_ends) */
+        float tjT;
+        tj_base(hqv, quad, (f16 & 0x2000u) != 0u, subq, m0, m1, m2, m3c, tjB, tjS, tjF, tjR);
+        tjD = tj_desc(int((uint(inPos.z) >> 2) & 3u));
+        tj_ends(tjD, tjB, tjS, tjP, tjQ, tjT);
+        const float tt = tjT, zp = tjB[tjP].z, zq = tjB[tjQ].z;
+        const int rp = tjR[tjP], rq = tjR[tjQ];
+        tjMo = tj_pos(tjD, tjB);
+        tjScr = tj_scr(tjD, tjB, tjS);
+        tjFl = mix(tjF[tjP], tjF[tjQ], tt);
+        uv = mix(tj_rec_uv(r, rp, nh, sbase), tj_rec_uv(r, rq, nh, sbase), tt);
+        if (!keyPass) {
+            vec3 fp, np, fq, nq;
+            tj_rec_col(r, rp, lp, slot, fp, np);
+            tj_rec_col(r, rq, lp, slot, fq, nq);
+            if (hqv && (waterFar || hpFog)) {
+                col.rgb = SHADE(tjMo.z, tj_mix8(fp, fq, tt), tj_mix8(np, nq, tt));
+            } else {
+                vec3 ca = hqv ? np : SHADE(zp, fp, np);
+                vec3 cb = hqv ? nq : SHADE(zq, fq, nq);
+                col.rgb = op_rgb8q(ivec3(round(tj_mix8(ca, cb, tt) * 255.0)), tj_rgbq(ca, cb, tt));
+            }
+        }
     }
 #endif
+    uint late = (hpFog && !waterFar && (!blendFar || (!ladderFace && mblend == 1u))
+                 && (mat0 & (1u << 23)) != 0u) ? FADE_ATMO << LATE_FADE
+              : blendClear ? FADE_CLEAR << LATE_FADE
+              : ladPP ? FADE_LADDER << LATE_FADE : 0u;
 #ifdef TERRAIN_OUT_SHADE
     /* HD-fold entry select: the bake stores one entry id per LOD half in
      * the clut words' upper 16 bits (0 = no replacement); the drawn half's
      * id ships to the fragment stage with the CONT-fog flags (ladder faces
      * fade on the published ramp; fogbias shifts it - ff bit 10). */
-    vHd = 0u;
     if (g.hd_lad.w != 0.0 && (mat0 & (1u << 23)) != 0u) {
-        uint hid = (dbg_half == 1u ? (inMat.w >> 16) : (inMat.y >> 16)) & 0xFFFFu;
+        const uint hid = (dbg_half == 1u ? (inMat.w >> 16) : (inMat.y >> 16)) & 0xFFFFu;
         if (hid != 0u)
-            vHd = hid | ((ladderFace && !blendClear && !fogOff) ? 0x10000u : 0u)
-                      | (((ff >> 10) & 1u) << 17);
+            late |= hid | ((ladderFace && !blendClear && !fogOff) ? LATE_HD_LADDER : 0u)
+                        | (((ff >> 10) & 1u) << LATE_HD_BIAS);
     }
 #endif
+    late |= (drain4q ? LATE_DRAIN4Q : 0u) | (drain4t ? LATE_DRAIN4T : 0u) | (flatKeys ? LATE_FLATKEYS : 0u)
+          | (straddle && !(hqv ? hqdside : (ff & FF_DSIDE) != 0u) ? LATE_KEYCULL : 0u);
     /* env UV-scroll: per-tile fractional V offset for THIS build. Flat
      * faces: the LQ dv (both LOD halves share one offset - the game writes
      * the same scroll byte into all four V slots); HQ sub-quads: the
@@ -3057,39 +3269,20 @@ void main()
     if (TER_TEX_CARRIER)
         vTexBlock = oddTile != 0u ? 0u : tex_block_word(mat0, uvBase, sbase,
                                    !lp && sacc != 0u && (ff & FF_BORROWED) == 0u, hqv, uvdv);
+    /* The texel filter's neighbour word (nbr_word), under the same condition.
+     * It is made here, where its inputs are in use anyway: held to the end of
+     * the stage, which is over its registers already, they cost more than the
+     * lookup does. */
+    if (TER_TEX_CARRIER)
+        vNbr = oddTile != 0u ? 0u : nbr_word(f16, ff, hqv, is4 || ist, quad, lp, mat0, subq, dbg_half == 1u, nbrKey, vTexBlock);
 #endif
-    bool blendOff = blendFar && !ladderFace;
-    vMat = uvec4(mat0, (clut & 0x3Fu) * 16u | (((clut >> 6) & 0x1FFu) << 16),
-                 (hpFog && !waterFar && (!blendFar || (blendOff && mblend == 1u))
-                  && (mat0 & (1u << 23)) != 0u) ? hqw
-                 : blendClear ? clear_words(fogPP, (ff & FF_FOGBIAS) != 0u,
-                                          ladder_t0k(m0.z, m1.z, m2.z, m3c.z, fogRef, fogscale,
-                                                     (gf & GF_LADNEAR) != 0))
-                 : ladPP ? uvec2(((ff & FF_FOGBIAS) != 0u) ? 0x40000000u : 0u, 0x40000000u)
-                 : uvec2(0u));
-    /* A borrowed face samples the auxiliary VRAM bank, 512 rows below the
-     * PSX VRAM: bit 31 tells the fragment stage to offset the page row,
-     * and the CLUT row carries the offset here. */
-    if (!lp && (ff & FF_BORROWED) != 0u)
-        vMat.xy = uvec2((mat0 & 0x00FFFFFFu) | 0x80000000u, vMat.y + (512u << 16));
-    /* Debug tints 0-6 repurpose vMat.y; mode 7 keeps it stock, since its
-     * fragment runs the stock texel fetch and cut-out. */
-    if ((TER_TINT & (1 << 29)) != 0 && ((TER_TINT >> 26) & 7) != 7) {   /* ladder verdict */
-        vMat.y |= (dbg_half << 30) | (dbg_delta << 25);
-        if (((TER_TINT >> 26) & 7) == 6)       /* mode 6: exact t0k readout */
-            vMat.y = dbg_t0k <= -99999
-                   ? 0u
-                   : (uint(clamp(dbg_t0k + 4096, 0, 8191)) << 18)
-                     | (dbg_half << 17) | (1u << 16)
-                     | ((slot & 0x7Fu) << 9);   /* winner's sector slot */
-    }
-
     /* ---- own vertex camera-space value ----
-     * Flat/LP verts: transform own position (identical ops to the corner
-     * transforms). HQ verts: rebuild the sub-quad node from the TRANSFORMED
-     * parent corners (cv_mid mirrors - midpoints averaged in camera space).
-     * The near variant instead rebuilds the WHOLE emitted triangle, clips it
-     * against the near plane and becomes one corner of the clipped fan. */
+     * Flat/LP verts: the transformed corner they stand on (`own`), the value
+     * their own position's transform would give. HQ verts: rebuild the
+     * sub-quad node from the TRANSFORMED parent corners (cv_mid mirrors -
+     * midpoints averaged in camera space).
+     * The near variant instead clips its emitted triangle against the near
+     * plane and becomes one corner of the clipped fan. */
     precise vec3 mo;
     vec2 sscr;      /* the emitted screen point: push_tri's t->sx/sy mirror */
 #ifdef TERRAIN_READBACK
@@ -3098,77 +3291,17 @@ void main()
     vec2 mfl;       /* its drain face-local coordinate (psx_key_contest.glsl) */
 #ifdef TERRAIN_NEAR
     vec4 col;
+    /* The clipped polygon is drawn as the fan (0, 1, 2) + (0, 2, 3), the second
+     * by the spare vertices (flags16 bit 15). fan1, fan2: the polygon's
+     * vertices this vertex's triangle has besides 0. */
+    const bool nspare = (f16 & 0x8000u) != 0u;
+    const int fan1 = nspare ? 2 : 1, fan2 = nspare ? 3 : 2;
+    uint front3 = 0u;      /* the emitted triangle's members in front of the near plane */
     {
-        /* Emitted-tri member positions, in the bake's emit order. */
-        bool tri2n = (f16 & 0x2000u) != 0u;
-        vec3 tp[3];
-        /* Per-member screen override: set on a subdivide node (the CPU's
-         * ngte_cvert.oflag), absent on a flat face's own corners. */
-        vec2 tos[3] = vec2[3](vec2(0.0), vec2(0.0), vec2(0.0));
-        bool tov = false;
-        /* Members' drain coordinates (psx_key_contest.glsl): a triangle's
-         * corners A, B, C at (0,0), (4,0), (0,4), a split's nodes at their
-         * grid places, a 2x2 quadrant's corners at their isoline sides; a
-         * flat quad keys whole and carries none. */
-        vec2 tfl[3] = vec2[3](vec2(0.0), vec2(0.0), vec2(0.0));
-        if (!hqv) {
-            if (!quad)      { tp[0] = m0; tp[1] = m1; tp[2] = m2;
-                              tfl[1] = vec2(4.0, 0.0); tfl[2] = vec2(0.0, 4.0); }
-            else if (lp) {
-                if (tri2n)  { tp[0] = m1; tp[1] = m2; tp[2] = m3c; }
-                else        { tp[0] = m0; tp[1] = m1; tp[2] = m2;  }
-            } else {
-                if (tri2n)  { tp[0] = m1; tp[1] = m3c; tp[2] = m2; }
-                else        { tp[0] = m0; tp[1] = m1; tp[2] = m3c; }
-            }
-        } else if (ist) {
-            /* Sub-triangle members (A,B,C); each carries its emitted
-             * point (the snap) as its override. */
-            for (int k = 0; k < 3; k++) {
-                int n = NT_SUB[tsub * 3 + k];
-                tp[k]  = nt4_node(n, m0, m1, m2);
-                tos[k] = nt4_screen(n, m0, m1, m2);
-                tfl[k] = nt4_fl(n);
-            }
-            tov = true;
-        } else if (is4) {
-            /* Cell members (TL,TR,BL) / (TR,BL,BR); each carries its
-             * emitted point (snap and morph) as its override. */
-            precise vec3 TL = m0, TR = m1, BL = m3c, BR = m2;
-            int cr = cell >> 2, cq = cell & 3;
-            ivec2 nn[3];
-            nn[0] = tri2n ? ivec2(cr, cq + 1) : ivec2(cr, cq);
-            nn[1] = tri2n ? ivec2(cr + 1, cq) : ivec2(cr, cq + 1);
-            nn[2] = tri2n ? ivec2(cr + 1, cq + 1) : ivec2(cr + 1, cq);
-            for (int k = 0; k < 3; k++) {
-                tp[k]  = nc4_node(nn[k].x, nn[k].y, TL, TR, BL, BR);
-                tos[k] = nc4_screen(nn[k].x, nn[k].y, TL, TR, BL, BR);
-                tfl[k] = vec2(float(nn[k].y), float(nn[k].x));
-            }
-            tov = true;
-        } else {
-            precise vec3 TL = m0, TR = m1, BL = m3c, BR = m2;
-            precise vec3 mT = (TL + TR) * 0.5, mB = (BL + BR) * 0.5;
-            precise vec3 mL = (TL + BL) * 0.5, mR = (TR + BR) * 0.5;
-            precise vec3 C  = (mT + mB) * 0.5;
-            precise vec3 q0, q1, q2, q3;
-            if      (subq == 0) { q0 = TL; q1 = mT; q2 = mL; q3 = C;  }
-            else if (subq == 1) { q0 = mT; q1 = TR; q2 = C;  q3 = mR; }
-            else if (subq == 2) { q0 = mL; q1 = C;  q2 = BL; q3 = mB; }
-            else                { q0 = C;  q1 = mR; q2 = mB; q3 = BR; }
-            int base = tri2n ? 1 : 0;
-            if (tri2n) { tp[0] = q1; tp[1] = q2; tp[2] = q3; }
-            else       { tp[0] = q0; tp[1] = q1; tp[2] = q2; }
-            for (int k = 0; k < 3; k++) tfl[k] = quad_side_fl(q0, q1, q2, q3, tp[k]);
-            if (pc.snap != 0) {
-                for (int k = 0; k < 3; k++)
-                    tos[k] = hq_snap_screen(NODEMAP[subq][base + k],
-                                            TL, TR, BL, BR, tp[k]);
-                tov = true;
-            }
-        }
+        const bool tri2n = (f16 & 0x2000u) != 0u;
 #ifdef TERRAIN_READBACK
-        /* The members' readback keys, as tp was built above. */
+        /* The members' readback keys, before a marked-edge split, in base_pos's
+         * order. */
         uvec4 tk[3];
         if (!hqv) {
             if (!quad)      { tk[0] = rk0; tk[1] = rk1; tk[2] = rk2; }
@@ -3180,7 +3313,7 @@ void main()
                 else        { tk[0] = rk0; tk[1] = rk1; tk[2] = rk3; }
             }
         } else if (ist) {
-            for (int k = 0; k < 3; k++) tk[k] = rb_nt4_node(NT_SUB[tsub * 3 + k], rk0, rk1, rk2);
+            for (int k = 0; k < 3; k++) tk[k] = rb_nt4_node(nt_sub(tsub * 3 + k), rk0, rk1, rk2);
         } else if (is4) {
             int cr = cell >> 2, cq = cell & 3;
             for (int k = 0; k < 3; k++) {
@@ -3195,186 +3328,169 @@ void main()
                 tk[k] = rb_hq2_node(NODEMAP[subq][base + k], rk0, rk1, rk3, rk2);
         }
 #endif
-        /* Member attributes: self's are this vertex's own, the other two
-         * ride the ctx twin in emit order (a = self+1, b = self+2 mod 3).
-         * All six vertices of a source triangle sit at whole-triangle
-         * multiples from the arena base, so gl_VertexIndex % 3 IS the slot. */
-        int self = gl_VertexIndex % 3;
-        int ia = (self + 1) % 3, ib = (self + 2) % 3;
-        vec3 cf[3], cn[3];
-        vec2 uvm[3];
-        cf[self] = op_unorm8(inColFar.rgb);
-        cn[self] = op_unorm8(inColNear.rgb);
-        uvm[self] = uv;
-        cf[ia] = unrgb(inCtxACol.x); cn[ia] = unrgb(inCtxACol.y);
-        cf[ib] = unrgb(inCtxBCol.x); cn[ib] = unrgb(inCtxBCol.y);
-#ifndef TERRAIN_CELLS
-        /* A colour-table face: every member's colour from its corners'
-         * colours in the sector's table at the colour alpha, by its node
-         * (cells take theirs in cell_unpack). rgba_far holds the four
-         * corners' table indices. */
-        if ((near_face_flags() & FACE_F_COLTAB) != 0u) {
-            uvec4 ix = uvec4(round(inColFar * 255.0));
-            uvec4 qn, qf;
-            for (int q = 0; q < 4; q++) {
-                /* A triangle's slot 3 no member reads. */
-                qn[q] = ix[q] == COLTAB_BAKED ? 0u : coltab_col(slot, lp ? 0 : 1, ix[q]);
-                qf[q] = ix[q] == COLTAB_BAKED ? 0u : coltab_col(slot, lp ? 0 : 2, ix[q]);
-            }
-            for (int k = 0; k < 3; k++) {
-                int n = near_member_node(k, hqv, quad, lp, tri2n, subq);
-                cn[k] = unrgb(hq2_node_rgb(n, qn));
-                cf[k] = unrgb(hq2_node_rgb(n, qf));
-            }
-        }
-#endif
-        uvm[ia] = (dbg_half == 1u) ? vec2(inCtxAUV.z, (inCtxAUV.w + sbase) & 0xFFu)
-                                   : vec2(inCtxAUV.x, (inCtxAUV.y + sbase) & 0xFFu);
-        uvm[ib] = (dbg_half == 1u) ? vec2(inCtxBUV.z, (inCtxBUV.w + sbase) & 0xFFu)
-                                   : vec2(inCtxBUV.x, (inCtxBUV.y + sbase) & 0xFFu);
-        if (scrollOn) { uvm[ia].y += uvdv; uvm[ib].y += uvdv; }
-
-        /* A split vertex's members (tj_desc) over its base triangle, the
-         * members resolved above: under the integer snap every corner takes
-         * its emitted point so a node can sit on its edge's segment. An HQ
-         * split mixes the corners' raw attributes into its members before
-         * they shade at their own depths, as the subdivide's nodes do. */
-        if (tjs && pc.snap != 0 && !tov) {
-            for (int k = 0; k < 3; k++) tos[k] = snap_of(proj_of(tp[k]));
-            tov = true;
-        }
-        int tjd3[3], tjp3[3], tjq3[3];
-        float tjt3[3];
-        for (int k = 0; k < 3 && tjs; k++) {
-            tjd3[k] = tj_desc(k);
-            tj_ends(tjd3[k], tp, tos, tjp3[k], tjq3[k], tjt3[k]);
-        }
-        /* A member's colour residual; a re-shaded node's colour is the fog's
-         * bytes, as a corner's is. */
-        ivec3 tq[3] = ivec3[3](ivec3(0), ivec3(0), ivec3(0));
-        if (tjs && hqv) {
-            vec3 p2[3];
-            vec3 f2[3], n2[3];
-            ivec3 q2[3];
-            vec2 u2[3], o2[3], l2[3];
-            for (int k = 0; k < 3; k++) {
-                int a = tjp3[k], b = tjq3[k];
-                float t = float(tjt3[k]);
-                p2[k] = tj_pos(tjd3[k], tp);
-                f2[k] = tj_mix8(cf[a], cf[b], t);
-                n2[k] = tj_mix8(cn[a], cn[b], t);
-                q2[k] = (waterFar || hpFog) ? ivec3(0) : tj_rgbq(cn[a], cn[b], t);
-                u2[k] = mix(uvm[a], uvm[b], t);
-                o2[k] = tj_scr(tjd3[k], tp, tos);
-                l2[k] = mix(tfl[a], tfl[b], t);
-            }
-#ifdef TERRAIN_READBACK
-            uvec4 tk2[3];
-            for (int k = 0; k < 3; k++) tk2[k] = rb_tj_pos(tjd3[k], tk);
-            tk = tk2;
-#endif
-            for (int k = 0; k < 3; k++) {
-                tp[k] = p2[k]; cf[k] = f2[k]; cn[k] = n2[k]; tq[k] = q2[k];
-                uvm[k] = u2[k]; tos[k] = o2[k]; tfl[k] = l2[k];
-            }
-        }
-
-        bool doFog   = hpRaw ? hpFog : (!lp && !hqv && !fogOff);
-        bool doGrade = lp && (sf & SF_LPGRADE) != 0u;
-        const int  dbgmode = (TER_TINT >> 26) & 7;
-        const bool dbgraw  = (TER_TINT & (1 << 29)) != 0 && (dbgmode == 4 || dbgmode == 5);
-        cvx cin[3];
-        for (int k = 0; k < 3; k++) {
-            /* an HQ vertex bakes its true far colour; unfogged it draws near */
-            vec3 c = waterFar ? water_col(cn[k], tp[k].z, fogscale, fogOff || waterRaw)
-                   : terrain_col(tp[k].z, hpRaw ? (hpFog ? cf[k] : cn[k]) : ((hqv || (fogOff && !lp)) ? cn[k] : cf[k]), cn[k], doFog,
-                                 fogRef, fogscale, doGrade, s.sec[slot].gp, s.sec[slot].gq);
-            if (dbgraw) c = (dbgmode == 4) ? cn[k] : cf[k];
-            cin[k].m  = tp[k];
-            cin[k].c  = ivec3(round(c * 255.0));
-            cin[k].q  = tq[k];
-            cin[k].uv = uvm[k];
-            cin[k].os = tos[k];
-            cin[k].ov = tov;
-            cin[k].fl = tfl[k];
-#ifdef TERRAIN_READBACK
-            cin[k].rk = tk[k];
-#endif
-        }
-        /* A flat split mixes its corners' shaded colours into its nodes,
-         * which keeps the flat face's shading. */
-        if (tjs && !hqv) {
-            cvx c2[3];
-            for (int k = 0; k < 3; k++) {
-                int a = tjp3[k], b = tjq3[k];
-                float t = float(tjt3[k]);
-                c2[k] = cin[a];
-                if (tjd3[k] < 3) continue;
-                c2[k].m  = tj_pos(tjd3[k], tp);
-                c2[k].c  = ivec3(floor(mix(vec3(cin[a].c), vec3(cin[b].c), t) + 0.5));
-                c2[k].q  = tj_rgbq(vec3(cin[a].c) / 255.0, vec3(cin[b].c) / 255.0, t);
-                c2[k].uv = mix(cin[a].uv, cin[b].uv, t);
-                c2[k].os = tj_scr(tjd3[k], tp, tos);
-                c2[k].fl = mix(cin[a].fl, cin[b].fl, t);
-#ifdef TERRAIN_READBACK
-                c2[k].rk = rb_tj_pos(tjd3[k], tk);
-#endif
-            }
-            cin = c2;
-        }
-
-        /* Sutherland-Hodgman against m3 >= G_NEAR (the walk's
-         * clip_push_tri): the plane never moves deeper, since a deeper cut
+        /* The clip's shape first, from the three members' view-Z alone; then
+         * the one or two members this vertex stands on or between, never all
+         * three. The plane never moves deeper than G_NEAR, since a deeper cut
          * removes the part of the face between the planes, which for a large
          * face under a low camera lies inside the frame. */
-        cvx outv[4];
-        int nout = 0;
+        vec3 bp[3];         /* the base triangle's members */
+        for (int k = 0; k < 3; k++) bp[k] = base_pos(k, TRI_ARGS);
         const float zc = G_NEAR;
-        for (int i = 0; i < 3; i++) {
-            cvx cur = cin[i], nxt = cin[(i + 1) % 3];
-            bool curIn = cur.m.z >= zc, nxtIn = nxt.m.z >= zc;
-            if (curIn) outv[nout++] = cur;
-            if (curIn != nxtIn && nout < 4) outv[nout++] = cv_lerp_n(cur, nxt, zc);
-        }
-        if (nout < 3) { kill_vert(); return; }   /* fully behind the plane */
-        /* Fan the clipped polygon: (out0,out1,out2) + (out0,out2,out3). */
-        bool spare = (f16 & 0x8000u) != 0u;
-        if (spare && nout < 4) { kill_vert(); return; }
-        int e0 = 0, e1 = spare ? 2 : 1, e2 = spare ? 3 : 2;
-        if (g.rim_cnt.x > 0) {
-            vec2 sa = scr_of(outv[e0]), sb = scr_of(outv[e1]),
-                 sc = scr_of(outv[e2]);
-            int rimv = rim_classified(sa, sb, sc, outv[e0].m.z, outv[e1].m.z, outv[e2].m.z);
-            if (rimv == 1) { kill_vert(); return; }
-#ifdef TERRAIN_OUT_SHADE
-            vRim = rimv >= 2 ? uint(rimv - 1) : 0u;
+        for (int k = 0; k < 3; k++) front3 |= tj_pos(tjs ? tj_desc(k) : k, bp).z >= zc ? 1u << k : 0u;
+        /* All six vertices of a source triangle sit at whole-triangle multiples
+         * from the arena base, so gl_VertexIndex % 3 is the slot. */
+        const int self = gl_VertexIndex % 3;
+        int nout;
+        const ivec2 ab = fan_pick(front3, self == 0 ? 0 : self == 1 ? fan1 : fan2, nout);
+        /* Fully behind the plane, or the spare of a polygon of 3. */
+        if (nout < (nspare ? 4 : 3)) { kill_vert(); return; }
+        vec2 bs[3];         /* their emitted points, on which a split's node sits */
+        if (tjs) for (int k = 0; k < 3; k++) bs[k] = base_screen(k, bp[k], TRI_ARGS);
+        const bool doFog   = SHADE_FOG;
+        const bool doGrade = SHADE_GRADE;
+        int  dbgmode = (TER_TINT >> 26) & 7;
+        bool dbgraw  = (TER_TINT & (1 << 29)) != 0 && (dbgmode == 4 || dbgmode == 5);
+#define NEAR_SHADE(Z, CF, CN) (dbgraw ? (dbgmode == 4 ? (CN) : (CF)) : SHADE_AT(Z, CF, CN, doFog, doGrade))
+        /* The members ab.x and, on a cut, ab.y: positions and emitted points here,
+         * UVs, then colours, then drain coordinates in passes of their own, so
+         * that the inputs of one pass are done with before the next. A member
+         * is a base corner, or a split's node between base corners mp and mq at
+         * mq's weight mt (tj_ends); mz their view-Z. */
+        cvx M[2];
+        int mp[2], mq[2]; float mt[2]; vec2 mz[2];
+        for (int j = 0; j < 2; j++) {
+            if (j == 1 && ab.x == ab.y) break;
+            const int d = tjs ? tj_desc(j == 0 ? ab.x : ab.y) : j == 0 ? ab.x : ab.y;
+            int p = d, q = d; float t = 0.0;
+            if (tjs) {
+                tj_ends(d, bp, bs, p, q, t);
+                M[j].m = tj_pos(d, bp); M[j].os = tj_scr(d, bp, bs);
+            } else {
+                M[j].m = bp[d]; M[j].os = base_screen(d, bp[d], TRI_ARGS);
+            }
+            M[j].ov = true;
+#ifdef TERRAIN_READBACK
+            M[j].rk = rb_tj_pos(d, tk);
 #endif
+            mp[j] = p; mq[j] = q; mt[j] = t; mz[j] = vec2(bp[p].z, bp[q].z);
         }
-        cvx V = outv[self == 0 ? e0 : (self == 1 ? e1 : e2)];
+        /* Base corner K's UV: this vertex's own input, or the context twin's a
+         * (self + 1) or b (self + 2 mod 3). Reads main's self, dbg_half, sbase,
+         * scrollOn and uvdv. */
+#define MEMBER_UV(K) near_uv((K) == self ? inUV : (K) == (self == 2 ? 0 : self + 1) ? inCtxAUV : inCtxBUV, \
+                             dbg_half, sbase, scrollOn ? uvdv : 0.0)
+        for (int j = 0; j < 2; j++) {
+            if (j == 1 && ab.x == ab.y) break;
+            M[j].uv = MEMBER_UV(mp[j]);
+            if (mq[j] != mp[j]) M[j].uv = mix(M[j].uv, MEMBER_UV(mq[j]), mt[j]);
+        }
+        /* The base corners' raw far and near colours: this vertex's own, the
+         * other two from the context twin; a colour-table face's by node from
+         * its corners' colours in the sector's table at the colour alpha (cells
+         * take theirs in cell_unpack). A triangle's slot 3 no member
+         * reads. */
+        const int ia = self == 2 ? 0 : self + 1;
+        uint rawFar[3], rawNear[3];
+#ifndef TERRAIN_CELLS
+        if ((near_face_flags() & FACE_F_COLTAB) != 0u) {
+            uvec4 qn, qf;
+            for (int q = 0; q < 4; q++) {
+                const uint ix = near_ci(q);
+                qn[q] = ix == COLTAB_BAKED ? 0u : coltab_col(slot, lp ? 0 : 1, ix);
+                qf[q] = ix == COLTAB_BAKED ? 0u : coltab_col(slot, lp ? 0 : 2, ix);
+            }
+            for (int k = 0; k < 3; k++) {
+                const int n = near_member_node(k, hqv, quad, lp, tri2n, subq);
+                rawNear[k] = hq2_node_rgb(n, qn); rawFar[k] = hq2_node_rgb(n, qf);
+            }
+        } else
+#endif
+        for (int k = 0; k < 3; k++) {
+            rawFar[k] = k == self ? near_rgb(inColFar.rgb) : k == ia ? inCtxACol.x : inCtxBCol.x;
+            rawNear[k] = k == self ? near_rgb(inColNear.rgb) : k == ia ? inCtxACol.y : inCtxBCol.y;
+        }
+        /* A subdivided face's node mixes the raw colours and shades at its own
+         * depth, as the subdivide's nodes do, and keeps the mix's residual when
+         * no fade makes new bytes of it; a flat face's mixes the corners' shaded
+         * colours, which keeps the flat face's shading, and their residual. */
+        for (int j = 0; j < 2; j++) {
+            if (j == 1 && ab.x == ab.y) break;
+            const int p = mp[j], q = mq[j]; const float t = mt[j];
+            ivec3 rq = ivec3(0);
+            vec3 f = unrgb(rawFar[p]), n = unrgb(rawNear[p]);
+            if (!hqv) f = NEAR_SHADE(mz[j].x, f, n);
+            if (q != p) {
+                vec3 f1 = unrgb(rawFar[q]), n1 = unrgb(rawNear[q]);
+                if (hqv) {
+                    if (!(waterFar || hpFog)) rq = tj_rgbq(n, n1, t);
+                    f = tj_mix8(f, f1, t); n = tj_mix8(n, n1, t);
+                } else {
+                    f1 = NEAR_SHADE(mz[j].y, f1, n1);
+                    rq = tj_rgbq(f, f1, t);
+                    f = tj_mix8(f, f1, t);
+                }
+            }
+            if (hqv) f = NEAR_SHADE(M[j].m.z, f, n);
+            M[j].c = ivec3(round(f * 255.0)); M[j].q = rq;
+        }
+        cvx V = M[0];
+        if (ab.x != ab.y) V = cv_lerp_n(M[0], M[1], zc);
         mo  = V.m;
         sscr = scr_of(V);
 #ifdef TERRAIN_READBACK
         rbk = V.rk;
 #endif
-        mfl = V.fl;
         uv  = V.uv;
         col = vec4(op_rgb8q(V.c, V.q), 1.0);
+        /* The drain coordinate, mixed as the UV is and cut in cv_lerp_n's
+         * operand order, from the face's corners. */
+        vec2 flj[2];
+        for (int j = 0; j < 2; j++) {
+            if (j == 1 && ab.x == ab.y) break;
+            flj[j] = base_fl(mp[j], base_pos(mp[j], TRI_ARGS), TRI_ARGS);
+            if (mq[j] != mp[j]) flj[j] = mix(flj[j], base_fl(mq[j], base_pos(mq[j], TRI_ARGS), TRI_ARGS), mt[j]);
+        }
+        mfl = flj[0];
+        if (ab.x != ab.y) {
+            const float za = M[0].m.z, zb = M[1].m.z;
+            const bool sw = za >= zc;
+            const vec2 fa = sw ? flj[1] : flj[0], fb = sw ? flj[0] : flj[1];
+            const float z0 = sw ? zb : za, z1 = sw ? za : zb;
+            precise float t = (zc - z0) / (z1 - z0);
+            t = dsel(t < 0.0, 0.0, dsel(t > 1.0, 1.0, t));
+            precise float fx = fa.x + float(t) * (fb.x - fa.x);
+            precise float fy = fa.y + float(t) * (fb.y - fa.y);
+            mfl = vec2(fx, fy);
+        }
+    }
+#elif defined(TERRAIN_CELLS)
+    if (ist) {
+        int n = nt_sub(tsub * 3 + role);
+        mo = nt4_node(n, m0, m1, m2);
+        sscr = nt4_screen(n, m0, m1, m2);
+#ifdef TERRAIN_READBACK
+        rbk = rb_nt4_node(n, rk0, rk1, rk2);
+#endif
+        mfl = nt4_fl(n);
+    } else {
+        precise vec3 TL = m0, TR = m1, BL = m3c, BR = m2;
+        int nr = (cell >> 2) + (role >> 1), nq = (cell & 3) + (role & 1);
+        mo = nc4_node(nr, nq, TL, TR, BL, BR);
+        sscr = nc4_screen(nr, nq, TL, TR, BL, BR);
+#ifdef TERRAIN_READBACK
+        rbk = rb_nc4_node(nr, nq, rk0, rk1, rk3, rk2);
+#endif
+        mfl = vec2(float(nq), float(nr));
     }
 #else
     if (tjs) {
-        mo = tj_pos(tjD, tjB);
-        sscr = tj_scr(tjD, tjB, tjS);
+        mo = tjMo; sscr = tjScr; mfl = tjFl;
 #ifdef TERRAIN_READBACK
         rbk = rb_tj_pos(tjD, rtjB);
 #endif
-        mfl = mix(tjF[tjP], tjF[tjQ], float(tjT));
     } else if (!hqv) {
-#ifdef TERRAIN_ANIM
-        precise vec3 lown = ANIM_LERP3(inPrevPos.xyz, inPos.xyz);
-#else
-        precise vec3 lown = cam_rel(wo + inPos.xyz);
-#endif
-        mo = MAC(lown);
+        const uint oc = own & 3u;
+        mo = oc == 0u ? m0 : oc == 1u ? m1 : oc == 2u ? m2 : m3c;
         sscr = snap_of(proj_of(mo));
 #ifdef TERRAIN_READBACK
 #ifdef TERRAIN_ANIM
@@ -3385,43 +3501,14 @@ void main()
 #endif
         /* A triangle's corner A, B or C at (0,0), (4,0), (0,4); a flat
          * quad keys whole and carries none. */
-        ivec3 op = inPos.xyz;
-        mfl = quad || op == inC0.xyz ? vec2(0.0)
-            : op == ivec3(inC0.w, inC1.x, inC1.y) ? vec2(4.0, 0.0) : vec2(0.0, 4.0);
-    } else if (ist) {
-        int n = NT_SUB[tsub * 3 + role];
-        mo = nt4_node(n, m0, m1, m2);
-        sscr = nt4_screen(n, m0, m1, m2);
-#ifdef TERRAIN_READBACK
-        rbk = rb_nt4_node(n, rk0, rk1, rk2);
-#endif
-        mfl = nt4_fl(n);
-    } else if (is4) {
-        precise vec3 TL = m0, TR = m1, BL = m3c, BR = m2;
-        int nr = (cell >> 2) + (role >> 1), nq = (cell & 3) + (role & 1);
-        mo = nc4_node(nr, nq, TL, TR, BL, BR);
-        sscr = nc4_screen(nr, nq, TL, TR, BL, BR);
-#ifdef TERRAIN_READBACK
-        rbk = rb_nc4_node(nr, nq, rk0, rk1, rk3, rk2);
-#endif
-        mfl = vec2(float(nq), float(nr));
+        mfl = (own >> 2) == 0u ? vec2(0.0) : (own >> 2) == 1u ? vec2(4.0, 0.0) : vec2(0.0, 4.0);
     } else {
-        /* Parent corners in .s grid order: TL=i0, TR=i1, BL=i3, BR=i2. */
-        precise vec3 TL = m0, TR = m1, BL = m3c, BR = m2;
-        precise vec3 mT = (TL + TR) * 0.5, mB = (BL + BR) * 0.5;
-        precise vec3 mL = (TL + BL) * 0.5, mR = (TR + BR) * 0.5;
-        precise vec3 C  = (mT + mB) * 0.5;
-        int node = NODEMAP[subq][role];
-        mo = node == 0 ? TL : node == 1 ? TR : node == 2 ? BR : node == 3 ? BL
-           : node == 4 ? mT : node == 5 ? mB : node == 6 ? mL : node == 7 ? mR : C;
-        sscr = hq_snap_screen(node, TL, TR, BL, BR, mo);
+        mo = hq_node(subq, role, m0, m1, m3c, m2);
+        sscr = hq_screen(subq, role, m0, m1, m3c, m2, mo);
+        mfl = hq_fl(subq, m0, m1, m3c, m2, mo);
 #ifdef TERRAIN_READBACK
-        rbk = rb_hq2_node(node, rk0, rk1, rk3, rk2);
+        rbk = rb_hq2_node(NODEMAP[subq][role], rk0, rk1, rk3, rk2);
 #endif
-        mfl = subq == 0 ? quad_side_fl(TL, mT, mL, C, mo)
-            : subq == 1 ? quad_side_fl(mT, TR, C, mR, mo)
-            : subq == 2 ? quad_side_fl(mL, C, BL, mB, mo)
-            :             quad_side_fl(C, mR, mB, BR, mo);
     }
 #endif
 
@@ -3454,9 +3541,9 @@ void main()
         if (!hqv || !nearband) {
             ok = float((m0.z + m1.z + m2.z + m3c.z) * 4.0);
         } else if (ist) {
-            ok = drain_key3(nt4_node(NT_SUB[tsub * 3], m0, m1, m2).z,
-                            nt4_node(NT_SUB[tsub * 3 + 1], m0, m1, m2).z,
-                            nt4_node(NT_SUB[tsub * 3 + 2], m0, m1, m2).z);
+            ok = drain_key3(nt4_node(nt_sub(tsub * 3), m0, m1, m2).z,
+                            nt4_node(nt_sub(tsub * 3 + 1), m0, m1, m2).z,
+                            nt4_node(nt_sub(tsub * 3 + 2), m0, m1, m2).z);
         } else if (is4) {
             int cr = cell >> 2, cq = cell & 3;
             ok = drain_key4(nc4_node(cr, cq, m0, m1, m3c, m2).z,
@@ -3464,28 +3551,20 @@ void main()
                             nc4_node(cr + 1, cq, m0, m1, m3c, m2).z,
                             nc4_node(cr + 1, cq + 1, m0, m1, m3c, m2).z);
         } else {
-            precise vec3 TL = m0, TR = m1, BL = m3c, BR = m2;
-            precise vec3 mT = (TL + TR) * 0.5, mB = (BL + BR) * 0.5;
-            precise vec3 mL = (TL + BL) * 0.5, mR = (TR + BR) * 0.5;
-            precise vec3 C  = (mT + mB) * 0.5;
-            precise vec4 sq =
-                subq == 0 ? vec4(TL.z, mT.z, mL.z, C.z)
-              : subq == 1 ? vec4(mT.z, TR.z, C.z, mR.z)
-              : subq == 2 ? vec4(mL.z, C.z, BL.z, mB.z)
-              :             vec4(C.z, mR.z, mB.z, BR.z);
-            ok = drain_key4(sq.x, sq.y, sq.z, sq.w);
+            ok = drain_key4(hq_node(subq, 0, m0, m1, m3c, m2).z, hq_node(subq, 1, m0, m1, m3c, m2).z,
+                            hq_node(subq, 2, m0, m1, m3c, m2).z, hq_node(subq, 3, m0, m1, m3c, m2).z);
         }
         /* A drawn triangle of a face the drain inserts finer keys at the
          * least of its sub-cell keys; the fragment adds its own sub-cell's
          * excess from the table (psx_key_contest.glsl op_drain_delta). */
-        bool kcull = straddle && !(hqv ? hqdside : (ff & FF_DSIDE) != 0u);
+        bool kcull = (late & LATE_KEYCULL) != 0u;
         bool kflip = (ff & FF_FLIP) != 0u;
-        if (hqv && !is4 && drain4q)
+        if (hqv && !is4 && (late & LATE_DRAIN4Q) != 0u)
             ktab = quad_cells_tab(m0, m1, m3c, m2, kcull, kflip);
-        else if (ist2 && (gf & GF_TRI4) != 0 && drain4t)
+        else if (ist2 && (gf & GF_TRI4) != 0 && (late & LATE_DRAIN4T) != 0u)
             ktab = tri_cells_tab(m0, m1, m2, false, kcull, kflip);
-        else if (!hqv && flatKeys)
-            ktab = tri_cells_tab(m0, m1, m2, !drain4t, kcull, kflip);
+        else if (!hqv && (late & LATE_FLATKEYS) != 0u)
+            ktab = tri_cells_tab(m0, m1, m2, !((late & LATE_DRAIN4T) != 0u), kcull, kflip);
         if (ktab.n > 0) ok = ktab.kmin;
         /* Blended terrain never contests (koff 0, as the walk's
          * terrain.c): it emits no key, and true depth decides it against
@@ -3532,11 +3611,6 @@ void main()
 #endif
 
 #ifdef TERRAIN_OUT_SHADE
-    /* The texel filter's neighbour word (nbr_word), written under a filter
-     * or a census (TER_TEX_CARRIER) only: no nearest fragment stage reads
-     * it. */
-    if (TER_TEX_CARRIER)
-        vNbr = oddTile != 0u ? 0u : nbr_word(f16, ff, hqv, is4 || ist, quad, lp, mat0, subq, dbg_half == 1u, nbrKey, vTexBlock);
 #ifdef TERRAIN_TEX_CARRIER
     /* Census stages only: bits 24-30 hold 7 bits of the fold of the face's
      * corners (attr_word bits 14-20), which the neighbour census uses to
@@ -3554,6 +3628,71 @@ void main()
                  : (f16 & 0x1000u) == 0u ? 5u : 6u) << 16;
 #endif
 
+#endif
+    /* ---- flat outputs that no later test reads: from `late`, the material and
+     * the face's corners ----
+     * vMat.zw: FADE_ATMO, the heavy-fog words, under the per-pixel form the ramp
+     * terrain.c tn_atmo_words packs (aN = 0, bN = 0.5, bit 30 the face's
+     * fog-reference bias), under the original form the per-face ladder step
+     * (flat_atmo_words); FADE_CLEAR (clear_words); FADE_LADDER, the per-pixel
+     * row select with the same bias bit. */
+    {
+        const uint fade = (late >> LATE_FADE) & 3u;
+        vMat = uvec4(mat0, (clut & 0x3Fu) * 16u | (((clut >> 6) & 0x1FFu) << 16),
+                     fade == FADE_ATMO
+                     ? (fogPP
+                        ? uvec2(0x80000000u | (((ff & FF_FOGBIAS) != 0u) ? 0x40000000u : 0u),
+                                128u | (128u << 10) | (128u << 20))
+                        : flat_atmo_words(hpFog ? ladder_t0k(m0.z, m1.z, m2.z, m3c.z, fogRef, fogscale,
+                                                             (gf & GF_LADNEAR) != 0) : 0))
+                     : fade == FADE_CLEAR ? clear_words(fogPP, (ff & FF_FOGBIAS) != 0u,
+                                                        ladder_t0k(m0.z, m1.z, m2.z, m3c.z, fogRef, fogscale,
+                                                                   (gf & GF_LADNEAR) != 0))
+                     : fade == FADE_LADDER ? uvec2(((ff & FF_FOGBIAS) != 0u) ? 0x40000000u : 0u, 0x40000000u)
+                     : uvec2(0u));
+        /* A borrowed face samples the auxiliary VRAM bank, 512 rows below the
+         * PSX VRAM: bit 31 tells the fragment stage to offset the page row,
+         * and the CLUT row carries the offset here. */
+        if (!lp && (ff & FF_BORROWED) != 0u)
+            vMat.xy = uvec2((mat0 & 0x00FFFFFFu) | 0x80000000u, vMat.y + (512u << 16));
+        /* Debug tints 0-6 repurpose vMat.y; mode 7 keeps it stock, since its
+         * fragment runs the stock texel fetch and cut-out. */
+        if ((TER_TINT & (1 << 29)) != 0 && ((TER_TINT >> 26) & 7) != 7) {   /* ladder verdict */
+            vMat.y |= (dbg_half << 30) | (dbg_delta << 25);
+            if (((TER_TINT >> 26) & 7) == 6)       /* mode 6: exact t0k readout */
+                vMat.y = dbg_t0k <= -99999
+                       ? 0u
+                       : (uint(clamp(dbg_t0k + 4096, 0, 8191)) << 18)
+                         | (dbg_half << 17) | (1u << 16)
+                         | ((slot & 0x7Fu) << 9);   /* winner's sector slot */
+        }
+#ifdef TERRAIN_OUT_SHADE
+        vHd = late & LATE_HD;
+#endif
+    }
+#endif   /* TERRAIN_OUT_KEY */
+    /* ---- portal drops: rebuild this vertex's emitted triangle and run the
+     * feed-side inner-rim cull on it (all faces). Blended faces a portal
+     * preview covers are discarded per fragment instead (terrain.frag). The
+     * members are in the walk's emit order, on which the rounding of the
+     * classifier's sums depends. Screen points are the feed's push_tri values:
+     * the raw projections, or their snapped form under the integer vertex
+     * precision. The test can kill the vertex and still stands here, behind the
+     * key table: among the face tests its values would live beside theirs. The
+     * readback forms run it too, since they record the vertices the passes
+     * draw. ---- */
+    if (g.rim_cnt.x > 0) {
+#ifdef TERRAIN_NEAR
+        const int rimv = near_rim(fan1, fan2, tjs, TRI_ARGS);
+#else
+        const int rimv = rim_of_tri(f16, hqv, ist, is4, quad, lp, tjs, subq, cell, tsub, m0, m1, m2, m3c);
+#endif
+        if (rimv == 1) { kill_vert(); return; }
+#ifdef TERRAIN_OUT_SHADE
+        vRim = rimv >= 2 ? uint(rimv - 1) : 0u;
+#endif
+    }
+#ifdef TERRAIN_OUT_SHADE
     /* Debug tint mode 7 (face attribution): bits 8-29 of vRim carry this
      * face's identity word (attr_word) for terrain_shade.glsl's ter_attr. */
     if ((TER_TINT & (1 << 29)) != 0 && ((TER_TINT >> 26) & 7) == 7) {
@@ -3578,6 +3717,7 @@ void main()
     }
 #endif
 
+#ifdef TERRAIN_OUT_KEY
     /* ---- KEY pass: the flat og key's face (terrain_key.vert mirror) ----
      * terrain_key.vert receives the key K as view-Z from the CPU feed; the
      * cache holds K itself. terrain_key_cache.frag stores the key as its
@@ -3631,35 +3771,11 @@ void main()
     vec3 cfar8  = op_unorm8(inColFar.rgb);
     vec3 cnear8 = op_unorm8(inColNear.rgb);
 #endif
-    /* One vertex's colour at view-Z Z from its raw far and near colours. */
-#define TJ_SHADE(Z, CF, CN) (waterFar ? water_col(CN, Z, fogscale, fogOff || waterRaw) \
-        : terrain_col(Z, hpRaw ? (hpFog ? CF : CN) : ((hqv || (fogOff && !lp)) ? CN : CF), CN, \
-                      hpRaw ? hpFog : (!lp && !hqv && !fogOff), fogRef, fogscale, \
-                      lp && (sf & SF_LPGRADE) != 0u, s.sec[slot].gp, s.sec[slot].gq))
-    vec4 col = vec4(TJ_SHADE(mo.z, cfar8, cnear8), 1.0);
-#ifndef TERRAIN_CELLS
-    if (tjs) {
-        /* A split vertex mixes its base corners' colours from its record:
-         * an HQ node its raw colours, then shades at its own depth as the
-         * subdivide's nodes do; a flat member the corners' shaded colours,
-         * which keeps the flat face's shading. A mix keeps its rounding
-         * residual, so the split face interpolates as the unsplit face does;
-         * a fogged or water-faded HQ node's colour is the fade's bytes. */
-        uint r = tj_rec();
-        vec3 fp, np, fq, nq;
-        tj_rec_col(r, tjR[tjP], lp, slot, fp, np);
-        tj_rec_col(r, tjR[tjQ], lp, slot, fq, nq);
-        float tt = float(tjT);
-        if (hqv && (waterFar || hpFog)) {
-            col.rgb = TJ_SHADE(mo.z, tj_mix8(fp, fq, tt), tj_mix8(np, nq, tt));
-        } else {
-            vec3 ca = hqv ? np : TJ_SHADE(tjB[tjP].z, fp, np);
-            vec3 cb = hqv ? nq : TJ_SHADE(tjB[tjQ].z, fq, nq);
-            col.rgb = op_rgb8q(ivec3(round(tj_mix8(ca, cb, tt) * 255.0)), tj_rgbq(ca, cb, tt));
-        }
-    }
+#ifdef TERRAIN_CELLS
+    vec4 col = vec4(SHADE(mo.z, cfar8, cnear8), 1.0);
+#else
+    if (!tjs) col = vec4(SHADE(mo.z, cfar8, cnear8), 1.0);
 #endif
-#undef TJ_SHADE
     {   /* debug tint modes 4/5: show the baked near / far colour raw */
         const int dbgmode = (TER_TINT >> 26) & 7;
         if ((TER_TINT & (1 << 29)) != 0 && dbgmode == 4) col = vec4(op_unorm8(inColNear.rgb), 1.0);

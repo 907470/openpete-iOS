@@ -767,7 +767,9 @@ runahead_lead_t runahead_lead(void) OP_REQUIRES(sim)
     }
     if (ra_speculated)
         r.outcome = ra_adopted ? RA_ADOPTED : ra_left ? RA_LEFT : RA_SPECULATED;
-    r.skip_capture = ra_want && r.outcome != RA_SPECULATED;
+    /* An adopted speculation's head is the timeline, and the tick the present
+     * shows: the rings, emptied by ra_end_away, take it as their first state. */
+    r.skip_capture = ra_want && r.outcome != RA_SPECULATED && r.outcome != RA_ADOPTED;
     return r;
 }
 

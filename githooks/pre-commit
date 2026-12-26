@@ -1,48 +1,144 @@
-#!/bin/sh
-# Tracked pre-commit hook. Active when core.hooksPath names this directory:
-#   git config core.hooksPath githooks
-# The build's `check --armed` of each fence refuses an unarmed clone.
-# Dispatcher: the golden-image scan (golden-png-guard.py: no image staged
-# under tests/golden outside the tracked exception set), the tile-census
-# accessor fence (tile_census_accessor.py), the per-worker cache-line fence
-# (worker_line_guard.py), the realloc fence (realloc_guard.py: every
-# realloc result is NULL-tested before it replaces its block), the
-# environment fence (env_write_guard.py: the environment is written only
-# before the first thread, and an OPENPETE_* variable is read through the
-# variable store), the host-control fence (host_control_coverage.py: every host control goes
-# through its knob registry row), the provenance
-# fence (provenance_census.py: no staged line names another emulator's
-# internals),
-# then the complexity, documentation and warning ratchets and the thread-role
-# fence (their shared machinery is scripts/fences/ratchet_lib.py); the
-# warning ratchet's process also runs the clang-tidy ratchet
-# (tidy_ratchet.py) over its -M pass. Every report prints, and the commit
-# aborts when any refuses, so one retry answers all twelve.
-fences="$(git rev-parse --show-toplevel)/scripts/fences"
-python3 "$fences/golden-png-guard.py" hook
-golden=$?
-python3 "$fences/tile_census_accessor.py" hook
-accessor=$?
-python3 "$fences/worker_line_guard.py" hook
-workerline=$?
-python3 "$fences/realloc_guard.py" hook
-realloc=$?
-python3 "$fences/env_write_guard.py" hook
-envwrite=$?
-python3 "$fences/host_control_coverage.py" hook
-hostcontrol=$?
-python3 "$fences/provenance_census.py" hook
-provenance=$?
-python3 "$fences/complexity_ratchet.py" hook
-complexity=$?
-python3 "$fences/doc_ratchet.py" hook
-docs=$?
-python3 "$fences/thread_roles.py" hook
-roles=$?
-python3 "$fences/warning_ratchet.py" hook
-warnings=$?
-[ "$golden" -eq 0 ] && [ "$accessor" -eq 0 ] && [ "$workerline" -eq 0 ] && [ "$realloc" -eq 0 ] \
-    && [ "$envwrite" -eq 0 ] \
-    && [ "$hostcontrol" -eq 0 ] && [ "$provenance" -eq 0 ] \
-    && [ "$complexity" -eq 0 ] && [ "$docs" -eq 0 ] && [ "$roles" -eq 0 ] \
-    && [ "$warnings" -eq 0 ]
+#!/usr/bin/env python3
+"""Tracked pre-commit hook. Active when core.hooksPath names this directory:
+  git config core.hooksPath githooks
+The build's `check --armed` of each fence refuses an unarmed clone.
+
+Every fence runs, whatever another says, so one retry answers all of them.
+Their reports print in the order below, and the commit aborts when any
+refuses.
+
+FIRST runs alone: the entry its escape logs names the tree of the index,
+which a staged baseline changes. The STATIC fences only read the index and
+the tree, and run side by side. The RATCHETS (their shared machinery is
+scripts/fences/ratchet_lib.py) compile or parse on many processes each, and
+run side by side on a machine with the cores for it. What they share is done
+alone, before and after them (scripts/fences/ratchet_run.py): PREPARE
+configures the databases and builds the headers, STAGE stages the baselines.
+
+A fence still running after LIMIT_S seconds is killed, and that refuses. The
+fences end with the hook, however it ends (warden)."""
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+FIRST = [
+    "golden-png-guard.py hook",         # no image staged under tests/golden outside the tracked exceptions
+]
+STATIC = [
+    "tile_census_accessor.py hook",     # the tile census is read through its accessor
+    "worker_line_guard.py hook",        # a per-worker array fills whole cache lines
+    "realloc_guard.py hook",            # a realloc result is NULL-tested before it replaces its block
+    "env_write_guard.py hook",          # the environment is written before the first thread, and an
+                                        # OPENPETE_* variable is read through the variable store
+    "host_control_coverage.py hook",    # every host control goes through its knob registry row
+    "provenance_census.py hook",        # no staged line names another emulator's internals
+]
+PREPARE = ["ratchet_run.py prepare"]
+RATCHETS = [
+    "complexity_ratchet.py hook",
+    "doc_ratchet.py hook",
+    "thread_roles.py hook",
+    "warning_ratchet.py hook",
+    "tidy_ratchet.py hook",
+]
+STAGE = ["ratchet_run.py stage"]
+CORES_PER_RATCHET = 3
+LIMIT_S = float(os.environ.get("OPENPETE_PRE_COMMIT_LIMIT_S") or 3600)
+
+
+def warden():
+    """Fork the process that outlives a SIGKILL of the hook and ends its
+    fences then. Each fence is a process group; the warden reads `+<group>`
+    and `-<group>` lines, and the end of the pipe is the end of the hook.
+    -> the pipe's write end."""
+    r, w = os.pipe()
+    if os.fork():
+        os.close(r)
+        return w
+    os.close(w)
+    os.setsid()
+    groups = set()
+    with os.fdopen(r) as lines:
+        for line in lines:
+            (groups.add if line[0] == "+" else groups.discard)(int(line[1:]))
+    for g in groups:
+        end(g)
+    os._exit(0)
+
+
+def end(group):
+    """End a fence with every process it started."""
+    try:
+        os.killpg(group, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def kill(p):
+    end(p.pid)
+    p.wait()
+    os.write(WARDEN, b"-%d\n" % p.pid)
+
+
+def enlist():
+    """In a fence's process before it is the fence: it holds the pipe open
+    until then, so the warden cannot miss it."""
+    os.write(WARDEN, b"+%d\n" % os.getpid())
+
+
+def run(fences, side=1, **env):
+    """Run the fences, at most side at once; print each report once every
+    earlier one is printed. -> True when none refused."""
+    waiting, running, ok = list(fences), [], True
+    try:
+        while waiting or running:
+            while waiting and len([p for p, *_ in running if p.poll() is None]) < side:
+                script, *args = waiting.pop(0).split()
+                report = tempfile.TemporaryFile()
+                running.append((subprocess.Popen(
+                    [sys.executable, os.path.join(FENCES, script)] + args, stdout=report,
+                    stderr=subprocess.STDOUT, env=dict(os.environ, **env), start_new_session=True,
+                    preexec_fn=enlist),
+                    report, script, time.monotonic() + LIMIT_S))
+            for p, report, script, until in running:
+                if p.poll() is None and time.monotonic() > until:
+                    kill(p)
+                    os.lseek(report.fileno(), 0, os.SEEK_END)
+                    os.write(report.fileno(), ("pre-commit: REFUSED: %s had not ended after %d s "
+                                               "(OPENPETE_PRE_COMMIT_LIMIT_S) and was killed; what it waited "
+                                               "for is in its lines above\n" % (script, LIMIT_S)).encode())
+            try:
+                ok = running[0][0].wait(0.05) == 0 and ok
+            except subprocess.TimeoutExpired:
+                continue
+            p, report, *_ = running.pop(0)
+            os.write(WARDEN, b"-%d\n" % p.pid)
+            report.seek(0)
+            sys.stderr.buffer.write(report.read())
+            sys.stderr.flush()
+    finally:
+        for p, *_ in running:
+            kill(p)
+    return ok
+
+
+def interrupted(signum, _frame):
+    """A signal that ends the hook ends its fences first (run's finally)."""
+    sys.exit(128 + signum)
+
+
+WARDEN = warden()
+for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(s, interrupted)
+FENCES = os.path.join(subprocess.run(["git", "rev-parse", "--show-toplevel"], stdout=subprocess.PIPE, text=True,
+                                     check=True).stdout.strip(), "scripts", "fences")
+side = max(1, len(os.sched_getaffinity(0)) // CORES_PER_RATCHET)
+with tempfile.TemporaryDirectory(prefix="openpete-pre-commit-") as d:
+    passed = [run(FIRST), run(STATIC, len(STATIC)),
+              run(PREPARE, OPENPETE_RATCHET_RUN=d),
+              run(RATCHETS, side, OPENPETE_RATCHET_RUN=d, OPENPETE_FENCE_NO_BUILD="1"),
+              run(STAGE, OPENPETE_RATCHET_RUN=d)]
+sys.exit(0 if all(passed) else 1)

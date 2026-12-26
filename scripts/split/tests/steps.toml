@@ -1,0 +1,5 @@
+[[step]]
+name = "rows"
+run = ["scripts/split/tests/carry_rows.py", "{before}", "{moves}", "{renames}"]
+reads = ["baselines/"]
+writes = ["baselines/rows.tsv"]

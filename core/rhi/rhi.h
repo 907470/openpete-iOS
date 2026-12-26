@@ -952,7 +952,9 @@ typedef struct rhi_terrain_vertex {   /* tagged: forward-declared by the
                                  * blend(2)<<21 | textured(1)<<23
                                  * (bppc: 0=4bpp, 1=8bpp, 2=16bpp)           */
     uint32_t mat_far1;          /* clut_raw halfword (paletted only)         */
-    uint32_t mat_near0;         /* near-tile material, same packing          */
+    uint32_t mat_near0;         /* near-tile material, same packing; both
+                                 * near words are 0 on an HQ-subdivide vertex,
+                                 * which has no near half                    */
     uint32_t mat_near1;
     uint32_t face_flags;        /* sector_slot(9) | tier(1)<<9 | fogbias<<10 |
                                  * gapfill<<11 | dside<<12 (LP w0&0x80 /
@@ -977,7 +979,8 @@ typedef struct rhi_terrain_vertex {   /* tagged: forward-declared by the
                                  * sector the game draws in its second walk;
                                  * past the near split it takes that walk's
                                  * colour curve and drop) |
-                                 * otbias(5)<<24 (authored OT-slot bias)     */
+                                 * otbias(5)<<24 (authored OT-slot bias) |
+                                 * the chunk's generation(3)<<29             */
     int16_t  c0x, c0y, c0z;     /* parent face corners in i0,i1,i2,i3 order, */
     int16_t  c1x, c1y, c1z;     /* sector-local, same x4 fixed point         */
     int16_t  c2x, c2y, c2z;     /* (c2==c3 for tris)                         */
@@ -3016,10 +3019,7 @@ void rhi_readback_destroy(rhi_device *dev, rhi_readback *rb);
 
 /* ---- offscreen-as-input (the COMPOSITE postfx point) ----------------
  * rhi_bind_offscreen_tex: bind off_image as the sampler at `set` (inside a
- * pass, after the pipeline bind). resume_attachment: the return barrier
- * before re-beginning the offscreen pass (fragment reads -> color writes) for
- * a chain's final pass, whose off_rp end restores TRANSFER_SRC for the
- * present blit. */
+ * pass, after the pipeline bind). */
 /** @brief Transition off_image from TRANSFER_SRC to SHADER_READ_ONLY so a postfx pass can sample the composed frame.
  *
  * Call between render passes. The offscreen pass's external dependency
@@ -3035,13 +3035,6 @@ void rhi_offscreen_to_sampled(rhi_device *dev);
  * @param dev Device whose current frame records the bind.
  * @param set Descriptor set index. */
 void rhi_bind_offscreen_tex(rhi_device *dev, uint32_t set);
-/** @brief Record the barrier that returns off_image from sampled to color-attachment use.
- *
- * Orders the fragment reads of a postfx pass before the re-begun offscreen
- * pass writes the image; that pass clears on load, so the layout value only
- * names the source scope. Does nothing outside an active frame or for NULL.
- * @param dev Device whose current frame records the barrier. */
-void rhi_offscreen_resume_attachment(rhi_device *dev);
 /** @brief Transition off_image from SHADER_READ_ONLY back to TRANSFER_SRC without re-rendering it.
  *
  * Restores the layout the present blit reads after a postfx chain that ran no

@@ -1,0 +1,13 @@
+The live present records no VRAM upload.
+Rows: spyro-1:direct=FAIL
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -26906,7 +26906,6 @@
+     /* Pending VRAM/reference uploads ride THIS frame's command buffer
+      * - must precede the first render pass (the depth pre-pass below). */
+     rhi_gpu_zone_begin(s_nr.dev, "upload");
+-    { OP_PROF_ACCUM_SCOPE("upl.synced");   upload_synced_textures(); }
+     { OP_PROF_ACCUM_SCOPE("upl.hd");       hd_flush_pending(); }
+     { OP_PROF_ACCUM_SCOPE("upl.hdfold");   openpete_native_hdfold_flush(); }
+     rhi_gpu_zone_end(s_nr.dev);

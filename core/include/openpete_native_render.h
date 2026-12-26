@@ -661,7 +661,8 @@ int  openpete_native_fps_overlay_enabled(void);
  * rounded to the nearest integer. The overlay's FPS line prints it. A
  * headless run makes no presents and composes one scene per tick, so it
  * returns the NTSC tick rate 1125000/37609 Hz rounded (30), a value
- * independent of host speed.
+ * independent of host speed. OPENPETE_FPS_HOLD=N makes every call return N,
+ * so an image of the readout does not depend on the host.
  * @return Presents per second; 0 before the first window completes; the
  *         rounded tick rate under --headless. */
 int  openpete_native_fps_value(void);
@@ -1095,14 +1096,22 @@ void openpete_native_set_version_osd(int on);
  * @return 1 when the release build's line shows, else 0. */
 int  openpete_native_version_osd(void);
 
+/** @brief Return the text OPENPETE_VERSION_LINE_DEMO asks the version line to show, in any build.
+ *
+ * A harness gives two builds one text, since the line otherwise names the
+ * build's own commit or tag; it draws as an untagged build's line does.
+ * @return The text, or NULL when the variable is unset or empty. */
+const char *openpete_native_version_demo(void);
+
 /** @brief Return 1 when this build draws a version line.
  *
  * 0 for a build no distribution preset made (openpete_build_distributed):
  * such a build is never distributed. 1 for a
  * distribution build that is not a tagged release, whatever the knob: the
  * line is what names the build in a screenshot of it. For a tagged release,
- * the --version-osd value. The game-side builder asks before building glyph
- * geometry.
+ * the --version-osd value. 1 for any build given a demo text
+ * (openpete_native_version_demo). The game-side builder
+ * asks before building glyph geometry.
  * @return 1 when a version line is drawn, else 0. */
 int openpete_native_version_line_enabled(void);
 
@@ -1339,8 +1348,8 @@ void openpete_native_set_draw_clip(int x, int y, int w, int h) OP_REQUIRES(sim);
  * texel over the snout. State the real view-Z here and `z` stays free to encode
  * ordering. MANDATORY (> 0): an unshifted feeder states the same value as `z`;
  * screen-space 2D content states 1.0. A vertex that reaches
- * openpete_native_scene_add_tri with pvz <= 0 is counted
- * (openpete_native_scene_pvz_missing) and takes its `z`. */
+ * openpete_native_scene_add_tri with pvz <= 0 takes
+ * its `z`; each is counted and the first per category is logged. */
 typedef struct {
     float sx, sy, z; float u, v; uint32_t rgba; float pvz;
     uint32_t rgbq;   /* the residual of rgba's R, G and B from the unrounded
@@ -1635,9 +1644,10 @@ typedef struct {
                   * or row out (tp_tri_match).                              */
     uint32_t tf[2];/* the texel bound of a textured model or sprite triangle
                   * (openpete_scene_bound.h): which texels the bilinear
-                  * filter may read around it. 0 = none, the triangle draws
-                  * nearest: the walked terrain, the 2D layers, and every
-                  * triangle while no filter covers model faces.           */
+                  * filter may read around it; of a walked terrain triangle
+                  * its tile's. 0 = none, the triangle draws nearest: the 2D
+                  * layers, and every triangle while no filter covers model
+                  * faces.                                                 */
     uint32_t tf_id;/* the bound's identity in the bound dump
                   * (openpete_bound_half.id), 0 unless it is armed.        */
 } openpete_scene_tri;
@@ -1921,7 +1931,9 @@ void openpete_native_set_shadow_decal_params(const openpete_shadow_decal_params 
  * ordering view-Z and the perspective W, so the fragment stage re-rasterizes
  * the fan exactly as the scene pipe would; `wrel` is the camera-relative world
  * (x, y, up) through the decal's own reconstruction. `tri_mask` bit k: the
- * triangle (anchor, ring k, ring k+1) was linked. Display-only. */
+ * triangle (anchor, ring k, ring k+1) was linked. A pixel outside `scr_box`
+ * is not in (A), a receiver outside `foot_box` or below `foot_low[0]` not in
+ * (B): the stage rejects by them before it tries the triangles. Display-only. */
 #define OPENPETE_SHADOW_FAN_POINTS 17
 typedef struct {
     float caster_up;      /* world height (game z) of the caster */
@@ -1931,6 +1943,9 @@ typedef struct {
     float anchor_rgb[4];  /* the fan's gouraud at the anchor, 0..1; the rim is 0 */
     float scr[OPENPETE_SHADOW_FAN_POINTS][4];
     float wrel[OPENPETE_SHADOW_FAN_POINTS][4];
+    float scr_box[4];     /* x0, y0, x1, y1 round the linked triangles' scr */
+    float foot_box[4];    /* x0, y0, x1, y1 round their wrel */
+    float foot_low[4];    /* [0]: the lowest wrel height (B) takes; the rest 0 */
 } openpete_shadow_footprint;
 /** @brief Store the player shadow fan's footprint block for the footprint decal.
  *
@@ -1965,11 +1980,14 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim);
  * precision, the FOV and its tangent, hide player, terrain visibility, the
  * LOD mode, fog multiplier and fog pin (openpete_no_lod_latch), the drawn
  * texture-mapping mode and the Hor+ factor the present published. A changed
- * FOV suspends the occlusion grid for two presents. Called by
+ * FOV suspends the occlusion grid for two presents. A setting a producer
+ * reads is latched here and nowhere else: openpete_native_scene_stale answers
+ * from the changes this makes, and through it a paused run draws the held
+ * scene again under the new value. Called by
  * game_on_frame_pre before every guest resume and by
  * openpete_native_scene_begin before a re-extract feeds; the guest renders a
  * tick inside one resume, so every reader of one tick sees one value. */
-void openpete_native_producer_knobs_latch(void);
+void openpete_native_producer_knobs_latch(void) OP_REQUIRES(sim);
 /** @brief Mark the scene now accumulating as a sub-tick or lag re-extract's rebuild.
  *
  * Called by the re-extract wrapper after the game's body has fed, so the
@@ -1978,9 +1996,15 @@ void openpete_native_producer_knobs_latch(void);
  * order the game render last recorded, because the blend equations do not
  * commute once a channel clamps and the replay emits one producer at a time. */
 void openpete_native_scene_mark_replay(void) OP_REQUIRES(sim);
-/** @brief Report whether the scene accumulated last was fed without texel bounds that a texture filter now wants.
- * @return Nonzero when a re-extract would give its faces the bounds. */
-int openpete_native_scene_lacks_bounds(void) OP_REQUIRES(sim);
+/** @brief Report whether a setting the producers read changed since the scene accumulated last began.
+ *
+ * Latches the producers' settings first (openpete_native_producer_knobs_latch),
+ * so call it only where that may run. Any setting latched there counts, an
+ * edit of an OPENPETE_* row (knob_registry_env_epoch) does, and so does a
+ * texture filter that wants texel bounds the scene was fed without. A setting
+ * only the present reads does not: the next compose of the same scene shows it.
+ * @return Nonzero when a re-extract would build another scene. */
+int openpete_native_scene_stale(void) OP_REQUIRES(sim);
 /** @brief Return the display instant the scene accumulated last was re-extracted for.
  * @return The instant on the op_now() clock, 0 for the game render's own scene. */
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim);
@@ -2088,14 +2112,6 @@ int openpete_native_render_stamp_current(unsigned vbl, uint32_t rec_tick, unsign
  * has not submitted its OT or the loop anchor has not been entered since.
  * @param frame The VBL the capture runs on (openpete_frame). */
 void openpete_native_scene_note_game_capture(unsigned frame) OP_REQUIRES(sim);
-
-/** @brief Set the ordering-table traversal rank stamped on the triangles added next.
- *
- * Sticky, cleared at each frame boundary; a feeder that never sets it leaves
- * 0. No feeder calls it: openpete_native_scene_rank_2d overwrites the rank of
- * every triangle that carries a primitive address.
- * @param seq The rank. */
-void openpete_native_scene_set_seq(uint32_t seq) OP_REQUIRES(sim);
 
 /** @brief Set the PSX address of the primitive the triangles added next were decoded from.
  *
@@ -2474,11 +2490,6 @@ void openpete_native_scene_count_kind(uint32_t tag, int n) OP_REQUIRES(sim);
  * @param pvz_missing Vertices the stores repaired.
  * @param category The category the repair line names. */
 void openpete_native_scene_commit_stored(int n, unsigned pvz_missing, int category) OP_REQUIRES(sim);
-/** @brief Return the number of scene vertices that reached add_tri without a true view-Z since boot.
- *
- * Each such vertex (pvz <= 0) took its ordering view-Z instead.
- * @return The count; 0 when every feeder states pvz. */
-unsigned openpete_native_scene_pvz_missing(void);
 
 /** @brief Mark the triangles added next as host-added geometry.
  *
@@ -3030,15 +3041,6 @@ double openpete_native_fov_h_scale_at(double fov_deg, int rows, double H_canon, 
  * canonical vertical FOV from it.
  * @return The visible row count. */
 int    openpete_native_visible_rows(void);
-/** @brief Return the horizontal FOV in degrees the current window displays for a canonical projection.
- *
- * The value is 2·atan(256·F / H_eff), where F is the Hor+ widescreen factor
- * and H_eff = H_canon · openpete_native_fov_h_scale, which applies the FOV
- * tangent latched at scene begin.
- * @param H_canon The GTE's canonical H.
- * @param y_row The camera matrix's Y-row scale.
- * @return The horizontal FOV in degrees, or 0 when H_eff is not positive. */
-double openpete_native_fov_horizontal_deg(double H_canon, double y_row);
 /** @brief Record the projection the feeders last built a view from, as the FOV label's inputs.
  *
  * openpete_native_fov_angles derives the label's angles from these values.
@@ -3073,18 +3075,6 @@ int   openpete_native_fov_angles(double* v_deg, double* h_deg);
  *        presents later, so a recording holds the on-screen image at real
  *        speed. Unused when recording is inactive. */
 void openpete_native_render_frame(uint64_t record_pts_us) OP_REQUIRES(sim);
-
-/** @brief Re-present the last composed image without recomposing it.
- *
- * The offscreen image persists, so acquiring a swapchain image and blitting
- * it again shows the same image. Issues no scene work and reads no guest
- * state, so it is the one present a thread other than the guest's may make.
- * Refused while the present thread owns the display, while a swapchain
- * rebuild is pending (that belongs to the window's thread), and when
- * begin_frame declines (swapchain recreating, acquire budget spent,
- * minimized window).
- * @return 1 when a present went out, else 0. */
-int openpete_native_render_repeat_last(void);
 
 /* ---- eager scene ring ----------------------------------------------------
  * The thread running the guest extracts every scene of a span ahead of time

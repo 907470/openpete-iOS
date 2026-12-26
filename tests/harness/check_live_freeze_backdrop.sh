@@ -76,6 +76,8 @@ source scripts/lib/game.sh
 source scripts/lib/xvfb.sh
 # shellcheck source=scripts/lib/sandbox.sh
 source scripts/lib/sandbox.sh
+# shellcheck source=scripts/lib/live_leg.sh
+source scripts/lib/live_leg.sh
 
 # Unattended launcher: every run this script starts is silenced.
 # (scripts/fences/rumble_guard.py enforces this.)
@@ -103,8 +105,6 @@ GAME="$(pg_parse_game "$@")" || exit 64
 pg_resolve "$GAME"
 
 WINDOW=640x448
-LEG_RUNTIME=840
-LEG_TIMEOUT=900
 
 MANIFEST="$(pg_corpus_manifest "$GAME" live-freeze-backdrop-corpus.manifest)"
 pg_manifest "$MANIFEST" pipe
@@ -115,46 +115,22 @@ op_xvfb_prefix live-freeze-bd "$WINDOW"
 [[ -n "$OUT" ]] || OUT="${PG_BUILD_DIR:-build/linux-release}/live-freeze-backdrop/$GAME"
 mkdir -p "$OUT"
 
-# Differing pixels between two PNGs, or "shape" / "missing".
-px_diff() {
-    python3 - "$1" "$2" <<'PY'
-import os, sys
-import numpy as np
-from PIL import Image
-a, b = sys.argv[1], sys.argv[2]
-if not (os.path.isfile(a) and os.path.isfile(b)):
-    print("missing"); sys.exit(0)
-A = np.asarray(Image.open(a).convert("RGB")); B = np.asarray(Image.open(b).convert("RGB"))
-print("shape" if A.shape != B.shape else int((A != B).any(axis=2).sum()))
-PY
-}
-
-# One leg. The leg's directory and log are deleted before the run and the
-# log asserted after it, so no output of an earlier run is read as this
-# one's. stdin is closed: the row loop reads the manifest on its own stdin.
+# One leg (scripts/lib/live_leg.sh).
 run_leg() {  # dir movie flim dump mode(headless|live|inline) scale bd(1|0)
-    local dir="$1" movie="$2" flim="$3" dump="$4" mode="$5" scale="$6" bd="$7"
-    rm -rf "${dir:?}"; mkdir -p "$dir"
-    local -a env=(OPENPETE_VIBRATION=0 OPENPETE_FREEZE_BD_DUMP="$dir" "${ROW_ENV[@]}")
-    local -a args=(--no-config --disc "$PG_DISC" --disc-cache 0 --mute 1 --vibration 0
-                   --renderer vk "${PG_RUN_ARGS[@]}" --bk2 "$movie"
-                   --frame-limit "$flim" --max-runtime-seconds "$LEG_RUNTIME" "${ROW_ARGS[@]}")
+    local dir="$1" movie="$2" flim="$3" dump="$4" mode="$5" scale="$6" bd="$7" e
+    local -a env=(--env OPENPETE_FREEZE_BD_DUMP="$dir")
+    for e in "${ROW_ENV[@]}"; do env+=(--env "$e"); done
+    local -a args=(--renderer vk --bk2 "$movie" --frame-limit "$flim" "${ROW_ARGS[@]}" --window "$ROW_WIN")
     if [[ "$mode" == headless ]]; then
-        op_own_run env "${env[@]}" timeout -k 10 "$LEG_TIMEOUT" "$PG_BIN" --headless \
-            "${args[@]}" --window "$ROW_WIN" --screenshot-native-only \
-            --screenshot-on-frame "$dump" --screenshot-output "$dir/shot__{n}.png" \
-            </dev/null >"$dir/run.log" 2>&1
-    else
-        env+=(OPENPETE_FREEZE_BD="$bd" OPENPETE_PT_DUMP="$dump" OPENPETE_PT_DUMP_COUNT=1
-              OPENPETE_PT_DUMP_FROZEN=1 OPENPETE_PT_DUMP_PATH="$dir")
-        local -a pace=(--vsync 0 --render-fps 120)
-        [[ "$mode" == inline ]] && pace=(--render-fps 0)
-        op_own_run env "${env[@]}" "${OP_XVFB[@]}" timeout -k 10 "$LEG_TIMEOUT" "$PG_BIN" \
-            "${args[@]}" --input-lock --background 1 --window "$ROW_WIN" \
-            "${pace[@]}" --tick-scale "$scale" --perf-stats off --osd off \
-            </dev/null >"$dir/run.log" 2>&1
+        op_leg "$dir" headless "${env[@]}" -- "${args[@]}" --screenshot-native-only \
+            --screenshot-on-frame "$dump" --screenshot-output "$dir/shot__{n}.png"
+        return
     fi
-    [[ -s "$dir/run.log" ]]
+    env+=(--env OPENPETE_FREEZE_BD="$bd" --env OPENPETE_PT_DUMP="$dump" --env OPENPETE_PT_DUMP_COUNT=1
+          --env OPENPETE_PT_DUMP_FROZEN=1 --env OPENPETE_PT_DUMP_PATH="$dir")
+    local -a pace=(--vsync 0 --render-fps 120)
+    [[ "$mode" == inline ]] && pace=(--render-fps 0)
+    op_leg "$dir" live "${env[@]}" -- "${args[@]}" "${pace[@]}" --tick-scale "$scale" --perf-stats off --osd off
 }
 
 # The frozen_tex dump OPENPETE_PT_DUMP_FROZEN wrote in a leg directory.
@@ -233,8 +209,8 @@ while IFS='|' read -r bk2 flim dump pin launch; do
         frz="$(frozen_of "$d")"
         rv="$(ref_vbl_of "$d" "$dump")"
         ref="$d/bd-ref-f${rv:-none}.png"
-        diff="$(px_diff "${frz:-$d/none.png}" "$ref")"
-        tickn="$(px_diff "$ref" "$shot")"
+        diff="$(op_px_diff "${frz:-$d/none.png}" "$ref")"
+        tickn="$(op_px_diff "$ref" "$shot")"
         rendered="$(bd_count "$log" rendered)"
         displayed="$(bd_count "$log" displayed)"
         fallback="$(bd_count "$log" fallback)"
@@ -247,13 +223,13 @@ while IFS='|' read -r bk2 flim dump pin launch; do
         elif [[ "$kind" == inline ]]; then
             # The reference is the headless render of the same pin.
             rv="$pin"; tickn="-"
-            diff="$(px_diff "${frz:-$d/none.png}" "$shot")"
-            rdiff="$(px_diff "$d/bd-live-f$pin.png" "$shot")"
+            diff="$(op_px_diff "${frz:-$d/none.png}" "$shot")"
+            rdiff="$(op_px_diff "$d/bd-live-f$pin.png" "$shot")"
             if (( rendered == 0 || fallback == 0 )); then verdict=VACUOUS; why="rendered=$rendered fallback=$fallback"
             elif ! [[ "$diff" =~ ^[0-9]+$ && "$rdiff" =~ ^[0-9]+$ ]]; then verdict=VACUOUS; why="dump $diff/$rdiff"
             elif (( diff != 0 || rdiff != 0 )); then verdict=FAIL; fi
         else
-            rdiff="$(px_diff "$d/bd-live-f${rv:-none}.png" "$ref")"
+            rdiff="$(op_px_diff "$d/bd-live-f${rv:-none}.png" "$ref")"
             if (( eager == 0 || inter == 0 )); then verdict=VACUOUS; why="eager not engaged (engaged=$eager intermediates=$inter)"
             elif (( rendered == 0 || displayed == 0 )); then verdict=VACUOUS; why="rendered=$rendered displayed=$displayed"
             elif ! [[ "$diff" =~ ^[0-9]+$ && "$rdiff" =~ ^[0-9]+$ ]]; then verdict=VACUOUS; why="dump $diff/$rdiff"

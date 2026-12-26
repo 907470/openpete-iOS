@@ -389,13 +389,16 @@ static void announce_row(const void* arg, knob_writer_t w) {
  * A row the build compiles out, a restart-only row, or a full request
  * queue is logged and changes nothing.
  * @param row The menu row index; its ROW_SURFACE knob names the registry row.
- * @param v The value in the registry row's vocabulary (an enum row's index).
+ * @param v The value in the registry row's vocabulary: the number, or the entry's index for an enum row and a string row with a vocabulary, which is written as its token.
  * @return 0 when the write was queued, else -1. */
 static int menu_row_write(int row, double v) {
     const char* id = ROW_SURFACE[row].knob;
     knob_desc_t* k = knob_registry_find(id);
-    if (!k || k->mut != KNOB_LIVE || !k->set_num ||
-        knob_request_num(k, v, knob_writer(KNOB_WRITER_MENU)) != 0) {
+    const knob_writer_t w = knob_writer(KNOB_WRITER_MENU);
+    const int rc = !k ? -1
+                 : k->type == KNOB_STRING ? knob_request_str(k, knob_enum_token(k, (int)v), w)
+                 : k->set_num ? knob_request_num(k, v, w) : -1;
+    if (rc != 0) {
         OPL_WARN_F("menu", "%s: row %s refused %g", ROW_SURFACE[row].id, id ? id : "-", v);
         return -1;
     }

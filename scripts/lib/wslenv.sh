@@ -15,7 +15,9 @@
 # actually arrive. OPENPETE_THREAD_ROLE_FATAL, OPENPETE_THREAD_ROLE_REPORT,
 # OPENPETE_CARD_GUARD, OPENPETE_CARD_DIR and OPENPETE_SANDBOX (both translated
 # to their Windows paths), when set in the caller's environment, are forwarded
-# too. Safe on native Linux: WSLENV is simply ignored there.
+# too, and so is OPENPETE_PIPELINE_CACHE_DIR, which names the directory the
+# sandbox's pipeline-cache link leads to when the caller sets none. Safe on native Linux: WSLENV is simply ignored
+# there.
 #
 # Under local load WSL can also refuse the launch itself: the program never
 # starts, and its output holds WSL's own error alone. win_launch tries such a
@@ -57,7 +59,10 @@ wslenv_forward() {
   local names="" a
   for a in "$@"; do
     WSLENV_ARGS+=("$a")
-    names="${names}${names:+:}${a%%=*}/w"
+    case "$a" in
+      OPENPETE_PIPELINE_CACHE_DIR=/*) names="${names}${names:+:}OPENPETE_PIPELINE_CACHE_DIR/wp" ;;
+      *) names="${names}${names:+:}${a%%=*}/w" ;;
+    esac
   done
   # The thread-role knobs a gate harness exports cross with every forward:
   # the fatal flag as is, the report path translated (/p).
@@ -77,6 +82,23 @@ wslenv_forward() {
   # never into %APPDATA%, %LOCALAPPDATA% or its own directory.
   [ -n "${OPENPETE_SANDBOX:-}" ] && [[ ":$names:" != *":OPENPETE_SANDBOX/"* ]] &&
     names="${names}${names:+:}OPENPETE_SANDBOX/wp"
+  # Windows does not follow the Linux link a sandbox root holds for its
+  # pipeline cache, so every save under it fails: the exe is given the link's
+  # target. A Linux child reads the directory the link already leads it to.
+  # A directory the caller names or exports crosses instead, translated when
+  # it is a Linux path.
+  local cache="${OPENPETE_SANDBOX:-}/state/openpete/cache" own="${OPENPETE_PIPELINE_CACHE_DIR:-}"
+  if [[ ":$names" != *":OPENPETE_PIPELINE_CACHE_DIR/"* ]]; then
+    if [ -z "$own" ] && [ -n "${OPENPETE_SANDBOX:-}" ] && [ -L "$cache" ]; then
+      own="$(readlink -f "$cache")"
+      WSLENV_ARGS+=("OPENPETE_PIPELINE_CACHE_DIR=$own")
+    fi
+    case "$own" in
+      "") ;;
+      /*) names="${names}${names:+:}OPENPETE_PIPELINE_CACHE_DIR/wp" ;;
+      *) names="${names}${names:+:}OPENPETE_PIPELINE_CACHE_DIR/w" ;;
+    esac
+  fi
   [ -n "$names" ] && WSLENV_ARGS+=("WSLENV=${WSLENV:+$WSLENV:}${names}")
 }
 

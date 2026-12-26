@@ -313,9 +313,7 @@ def run_tidy(tool, src, flags, cwd, root):
             im = INCR.match(msg)
             if im:
                 cur[4].append((lineno, int(im.group(1)), int(im.group(2) or 0)))
-    if p.returncode != 0 and not errors and not funcs:
-        errors.append((p.stderr.strip().splitlines() or ["clang-tidy exit %d"
-                                                         % p.returncode])[-1])
+    lib.refuse_unfinished([tool], src, p.returncode, p.stderr, errors)
     return funcs, errors
 
 
@@ -743,7 +741,7 @@ def mode_hook(root):
         text = source_text
     else:
         text = render_tsv(new_rows, marked, "hook", head_sha(root))
-    lib.write_staged(root, TSV, text, staged_text)
+    lib.write_staged(root, TSV, text)
     say("complexity-ratchet: PASS")
     return 0
 

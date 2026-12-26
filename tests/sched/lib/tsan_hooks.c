@@ -18,11 +18,36 @@ enum { MAX_WATCH = 64, MAX_EXCLUDE = 64 };
 /** A watched range, with the slot of the mutex that guards it and its ownership predicate (either may be NULL). */
 static struct { uintptr_t lo, hi; const char *name; void *const *guard; int (*owned)(const void *, int); } s_watch[MAX_WATCH];
 static int s_nwatch;
+/* One bit per hashed 64-byte line of the watched ranges, and of the excluded ones: a clear bit proves the
+ * address is in none. */
+enum { FILTER_BITS = 1 << 15 };
+static uint64_t s_filter[FILTER_BITS / 64], s_excl_filter[FILTER_BITS / 64];
 static struct { uintptr_t lo, hi; } s_excl[MAX_EXCLUDE];
 static int s_nexcl;
 static unsigned long s_seen, s_hits, s_guarded;
 static int s_probe_on;
 static const void *s_probe_addr;
+
+/** @brief Map an address to its line's bit in the filter.
+ * @param a The address.
+ * @return The bit index. */
+static inline unsigned filter_bit(uintptr_t a) { return (unsigned)(a >> 6) & (FILTER_BITS - 1); }
+
+/** @brief Report whether an address may lie in a range entered in a filter.
+ * @param f The filter.
+ * @param a The address.
+ * @return 0 when it lies in none. */
+static inline int filter_has(const uint64_t *f, uintptr_t a) { return (int)(f[filter_bit(a) / 64] >> (filter_bit(a) % 64) & 1); }
+
+/** @brief Enter a range in a filter.
+ * @param f The filter.
+ * @param addr Start of the range.
+ * @param len Its length in bytes. */
+static void filter_add(uint64_t *f, const void *addr, size_t len)
+{
+    for (uintptr_t a = (uintptr_t)addr & ~(uintptr_t)63; a < (uintptr_t)addr + len; a += 64)
+        f[filter_bit(a) / 64] |= 1ull << (filter_bit(a) % 64);
+}
 
 void sched_watch_guarded(const void *addr, size_t len, const char *name, void *const *guard_slot)
 {
@@ -33,6 +58,7 @@ void sched_watch_guarded(const void *addr, size_t len, const char *name, void *c
     s_watch[s_nwatch].guard = guard_slot;
     s_watch[s_nwatch].owned = NULL;
     s_nwatch++;
+    filter_add(s_filter, addr, len);
     sched_name(addr, name);
 }
 
@@ -50,6 +76,7 @@ void sched_watch_exclude(const void *addr, size_t len)
     s_excl[s_nexcl].lo = (uintptr_t)addr;
     s_excl[s_nexcl].hi = (uintptr_t)addr + len;
     s_nexcl++;
+    filter_add(s_excl_filter, addr, len);
 }
 
 const void *sched_watch_probe(int on)
@@ -84,12 +111,12 @@ unsigned long sched_watch_counts(unsigned long *hits)
 static void hook(sched_op_kind kind, const volatile void *a, const void *ra)
 {
     s_seen++;
-    if (!sched_active()) return;
     const uintptr_t p = (uintptr_t)a;
-    for (int i = 0; i < s_nexcl; i++)
-        if (p >= s_excl[i].lo && p < s_excl[i].hi) return;
+    if (!filter_has(s_filter, p) || !sched_active()) return;
     for (int i = 0; i < s_nwatch; i++) {
         if (p < s_watch[i].lo || p >= s_watch[i].hi) continue;
+        for (int k = 0; k < s_nexcl && filter_has(s_excl_filter, p); k++)
+            if (p >= s_excl[k].lo && p < s_excl[k].hi) return;
         if (guard_held(s_watch[i].guard) ||
             (s_watch[i].owned && s_watch[i].owned((const void *)(uintptr_t)a, sched_self()))) { s_guarded++; return; }
         s_hits++;

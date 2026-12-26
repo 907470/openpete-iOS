@@ -115,9 +115,11 @@ no effect on Spyro the Dragon and Spyro 2.
 
 ## Mods and saves
 
-Memory-card saves record which mods were active. Loading a save made under
-a different set of mods shows a warning until the save is adopted
-([Saves](../playing/saves.md)).
+Memory-card saves record which mods that change game state were active.
+Loading a save made under a different set of them writes a line to the log;
+`--save-mismatch-toast on`<!-- id: knob:save_mismatch_toast --> also shows a
+notification
+([Saves](../playing/saves.md#mods-and-memory-cards)).
 
 ## Making mods
 

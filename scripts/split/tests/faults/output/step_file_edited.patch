@@ -1,0 +1,11 @@
+A row a last step wrote is changed by hand.
+expect: script
+
+diff --git a/baselines/rows.tsv b/baselines/rows.tsv
+index 6462fac..5bf3067 100644
+--- a/baselines/rows.tsv
++++ b/baselines/rows.tsv
+@@ -1,2 +1,2 @@
+-core/renderer/nr/nr_carry.c	g_nr_carry
++core/renderer/nr/nr_carry.c	s_scratch
+ core/renderer/big.c	s_rows

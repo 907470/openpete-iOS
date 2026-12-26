@@ -181,7 +181,7 @@ variable overrides as **pinned**.
 
 | Command | Effect |
 | --- | --- |
-| {{ flag("flag:--config-report") }}<!-- id: flag:--config-report home --> | print every setting, the layer that won it and what it beat, the files read, the save target and every data directory; then exit |
+| {{ flag("flag:--config-report") }}<!-- id: flag:--config-report home --> | print each setting that a file, a variable or a flag sets, the layer that won it and what it beat, the files read, the save target and the data directories; then exit. A setting not listed has its default. |
 | `--config PATH`<!-- id: flag:--config --> | read only this file (it is also the save target) |
 | {{ flag("flag:--no-config") }}<!-- id: flag:--no-config home --> | read no config file |
 | {{ flag("flag:--keys-report") }}<!-- id: flag:--keys-report --> | print every key binding and the section that set it; then exit |

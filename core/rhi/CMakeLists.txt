@@ -36,11 +36,13 @@ set(RHI_SHADER_INCLUDES ${RHI_SHADER_SRC_DIR}/psx_clut.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_key_contest.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_unorm8.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_viewz.glsl
+                        ${RHI_SHADER_SRC_DIR}/depth_slope.glsl
                         ${RHI_SHADER_SRC_DIR}/portal_cover.glsl
                         ${RHI_SHADER_SRC_DIR}/portal_cover_scene.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_shade.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_cover.glsl
                         ${RHI_SHADER_SRC_DIR}/terrain_cover_census.glsl
+                        ${RHI_SHADER_SRC_DIR}/terrain_variant.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_filter.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_filter_scene.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_scene_census.glsl
@@ -254,7 +256,7 @@ endforeach()
 # psx_filter_scene.glsl), which a pipeline with rhi_pipeline_desc.filter_twin
 # draws with under a texel filter that covers model faces; the stage itself
 # holds no filter code. One for the vertex stage and one for every fragment
-# variant above that draws model faces: the _rim stage draws terrain alone.
+# variant above.
 function(rhi_scene_filt stem ext src)
     set(out ${RHI_SHADER_OUT_DIR}/${stem}_filt.${ext}.spv)
     set(defs --define-macro OP_SCENE_FILT=1)
@@ -274,6 +276,7 @@ rhi_scene_filt(psx_scene frag psx_scene.frag)
 rhi_scene_filt(psx_scene_cover frag psx_scene.frag OP_PORTAL_COVER)
 rhi_scene_filt(psx_scene_key frag psx_scene_key.frag)
 rhi_scene_filt(psx_scene_key_cover frag psx_scene_key.frag OP_PORTAL_COVER)
+rhi_scene_filt(psx_scene_key_rim frag psx_scene_key.frag OP_PORTAL_COVER OP_PORTAL_RIM)
 rhi_scene_filt(psx_scene_key_actor frag psx_scene_key.frag OP_ACTOR_TIE)
 rhi_scene_filt(psx_scene_key_shell frag psx_scene_key.frag OP_ACTOR_TIE OP_MOBY_SHELL)
 rhi_scene_filt(psx_scene_key_actor_snap frag psx_scene_key.frag OP_ACTOR_TIE OP_MOBY_SNAP)
@@ -365,6 +368,7 @@ if(OPENPETE_HARNESS_SHADERS)
         rhi_scene_filt(psx_scene_cover_${kind} frag psx_scene.frag ${on} OP_PORTAL_COVER)
         rhi_scene_filt(psx_scene_key_${kind} frag psx_scene_key.frag ${on})
         rhi_scene_filt(psx_scene_key_cover_${kind} frag psx_scene_key.frag ${on} OP_PORTAL_COVER)
+        rhi_scene_filt(psx_scene_key_rim_${kind} frag psx_scene_key.frag ${on} OP_PORTAL_COVER OP_PORTAL_RIM)
         rhi_scene_filt(psx_scene_key_actor_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE)
         rhi_scene_filt(psx_scene_key_shell_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE OP_MOBY_SHELL)
         rhi_scene_filt(psx_scene_key_actor_snap_${kind} frag psx_scene_key.frag ${on} OP_ACTOR_TIE OP_MOBY_SNAP)

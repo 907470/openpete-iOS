@@ -1,0 +1,35 @@
+source = "core/renderer/big.c"
+include_after = "prof.h"
+cmake = "core/CMakeLists.txt"
+
+[[file]]
+path = "core/renderer/nr/nr_carry.h"
+comment = """
+/* core/renderer/nr/nr_carry.h - the carry. */"""
+includes = ['"prof.h"']
+types = ["carry_scratch_t"]
+
+[[file]]
+path = "core/renderer/nr/nr_carry.c"
+comment = """
+/* core/renderer/nr/nr_carry.c - the carry, moved out of big.c. */"""
+header = "core/renderer/nr/nr_carry.h"
+includes = ['"depth.h"', '"record.h"', '"prof.h"', '<stdio.h>']
+functions = ["carry_step", "carry_probe", "carry_depth", "carry_note", "carry_deep"]
+macros = ["CARRY_STEP", "CARRY_UNUSED"]
+variables = ["s_scratch", "s_carried"]
+
+[[export]]
+name = "carry_depth"
+as = "nr_carry_depth"
+header = "core/renderer/nr/nr_carry.h"
+
+[[export]]
+name = "carry_deep"
+as = "nr_carry_deep"
+header = "core/renderer/nr/nr_carry.h"
+
+[[export]]
+name = "s_scratch"
+as = "g_nr_carry"
+header = "core/renderer/nr/nr_carry.h"

@@ -1249,7 +1249,7 @@ def mode_hook(root):
         text = source_text
     else:
         text = render_tsv(new_rows, "hook", lib.head_sha(root), version)
-    lib.write_staged(root, TSV, text, staged_text)
+    lib.write_staged(root, TSV, text)
     say("doc-ratchet: PASS")
     return 0
 

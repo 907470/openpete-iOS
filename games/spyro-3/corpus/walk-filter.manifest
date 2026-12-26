@@ -1,0 +1,11 @@
+# walk-filter.manifest - rows for the texture filter on terrain the CPU walk
+# draws; the fields as in games/spyro-1/corpus/walk-filter.manifest.
+#
+# Grass and paths at the player's feet: the 4x4 cells.
+sunrise_spring-near | sunrise_spring | - | 1900 canon | 16:9 extended per-pixel | full | cell
+# A homeworld portal from the front: ground on its inner rim, which draws
+# through the stages of its own.
+sunrise_spring-rim | sunrise_spring | pos=(25844, 47069, 20665) yaw=729 pitch=123 | 1900 canon | 16:9 extended per-pixel | full | cell,blend,rim
+molten_crater-43eca3 | molten_crater | pos=(60294, 100033, 12024) yaw=791 pitch=212 | 1900 canon | 4:3 extended per-pixel | ab |
+sunny_villa-b803cb | sunny_villa | pos=(79168, 34297, 14796) yaw=867 pitch=197 | 1900 inter | 4:3 extended per-pixel | ab |
+spooky_swamp-be04ca | spooky_swamp | pos=(61666, 72370, 9835) yaw=167 pitch=33 | 1900 inter | 4:3 extended per-pixel | ab |

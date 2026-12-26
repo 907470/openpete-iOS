@@ -1,0 +1,15 @@
+A blank line is added by hand on top of the script's output; no other check reads one.
+expect: script
+
+diff --git a/core/renderer/nr/nr_carry.c b/core/renderer/nr/nr_carry.c
+index 2c86cc4..94ec7e4 100644
+--- a/core/renderer/nr/nr_carry.c
++++ b/core/renderer/nr/nr_carry.c
+@@ -28,6 +28,7 @@ static int carry_step(int n, const record_t *r)
+     static int s_calls = 2;
+     OP_PROF_SCOPE("carry.step");
+     int step = n / CARRY_STEP;
++
+     int rest = n % CARRY_STEP;
+     s_calls++;
+     s_calls += rest;

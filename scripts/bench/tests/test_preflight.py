@@ -10,6 +10,8 @@ import io
 import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -107,6 +109,46 @@ class UncheckedTest(unittest.TestCase):
                                      preflight.Check("c", "UNCHECKED", "?", required=False)], buf)
         self.assertEqual(bad, ["b"])
         self.assertTrue(buf.getvalue().endswith("preflight[t]: REFUSED (b)\n"))
+
+
+
+class SuspendedProcesses(unittest.TestCase):
+    """A stopped process is named and passes; one that is awake still fails."""
+
+    TABLES = (
+        ("a suspended container under its supervisors",
+         (("podman", "S"), ("conmon", "S"), ("ninja", "T"), ("cc1", "T")), "PASS", 4),
+        ("one compiler of it awake",
+         (("podman", "S"), ("ninja", "T"), ("cc1", "R")), "FAIL", 2),
+        ("supervisors of a container that is not stopped",
+         (("podman", "S"), ("conmon", "S")), "FAIL", 0),
+        ("nothing", (), "PASS", 0),
+        ("a game beside a stopped build", (("ninja", "T"), ("openpete", "S")), "FAIL", 1),
+        ("a process that ended and is not reaped", (("cc1", "Z"),), "PASS", 0),
+    )
+
+    def test_tables(self):
+        for name, procs, status, suspended in self.TABLES:
+            states = {str(i): p for i, p in enumerate(procs, 1)}
+            out = "".join("%s /usr/bin/%s -x\n" % (i, p[0]) for i, p in states.items())
+            with self.subTest(name), \
+                    mock.patch.object(preflight, "_run", lambda *a, **k: (0, out)), \
+                    mock.patch.object(preflight, "_token_pids", set), \
+                    mock.patch.object(preflight, "proc_state", states.get):
+                c = preflight.check_idle_linux()
+                self.assertEqual(c.status, status)
+                self.assertEqual("%d suspended" % suspended in c.reading, suspended > 0)
+
+    def test_state_is_read_from_proc(self):
+        child = subprocess.Popen(["sleep", "30"])
+        try:
+            os.kill(child.pid, signal.SIGSTOP)
+            os.waitpid(child.pid, os.WUNTRACED)
+            self.assertEqual(preflight.proc_state(child.pid), ("sleep", "T"))
+        finally:
+            child.kill()
+            child.wait()
+        self.assertIsNone(preflight.proc_state(child.pid))
 
 
 class ReadingsTest(unittest.TestCase):

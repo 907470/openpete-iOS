@@ -14,7 +14,10 @@
  * A face whose UVs a present computes over one picture (an environment map)
  * has neither; its bound is that picture's rectangle (openpete_bound_rect).
  * A sprite's, a flame strand's and a drop shadow's is the rectangle of their
- * art, whose corners name its first and last texel. */
+ * art, whose corners name its first and last texel.
+ *
+ * A walked terrain tile's is the rectangle of its 32-texel block, and a
+ * scrolled tile's the ring its rows repeat in (openpete_bound_ring). */
 #ifndef OPENPETE_SCENE_BOUND_H
 #define OPENPETE_SCENE_BOUND_H
 
@@ -33,6 +36,9 @@
  *                 again as its third corner, so that the filter reads a
  *                 triangle without area, whose box ends one texel later
  *     bits 21-22  1 + the edge a quad's halves share, 0 on a triangle
+ *     bit 23      OPENPETE_BOUND_ODD, read by the census alone
+ *                 (native_render.c walk_bound_census): the filter goes by the
+ *                 kind
  *     bit 24      the texture continues across that shared edge into the
  *                 face's own other half
  *     bits 25-28  the texture runs on past the triangle's own UV box: below it
@@ -45,12 +51,17 @@
  *                 UVs are integers and a tap's centre lies within one texel of
  *                 the coordinate, so a coordinate in the triangle taps no
  *                 column under its box's first less one and none past its
- *                 last plus one */
+ *                 last plus one
+ *     bits 29-30  of the rectangle kind, a scroll ring: the rows repeat every
+ *                 16 << value from row 0 of the page, and a tap's row wraps
+ *                 inside the first copy; 0 none */
 #define OPENPETE_BOUND_MASK_SHIFT  16u
 #define OPENPETE_BOUND_KIND_SHIFT  19u
 #define OPENPETE_BOUND_DIAG_SHIFT  21u
 #define OPENPETE_BOUND_DIAG_RUNS   (1u << 24)
 #define OPENPETE_BOUND_PAST_SHIFT  25u
+#define OPENPETE_BOUND_RING_SHIFT  29u
+#define OPENPETE_BOUND_ODD         (1u << 23)   /* on kind none: a terrain tile off the 32-texel layout (the census's mark) */
 #define OPENPETE_BOUND_KIND_NONE   0u   /* no bound: the triangle draws nearest */
 #define OPENPETE_BOUND_KIND_TRI    1u   /* the triangle and its mask */
 #define OPENPETE_BOUND_KIND_RECT   2u   /* a rectangle of texels, its first and last included */
@@ -116,6 +127,21 @@ static inline void openpete_bound_rect(uint32_t w[2], int u0, int v0, int u1, in
 {
     w[0] = (uint32_t)u0 | (uint32_t)v0 << 8 | (uint32_t)u1 << 16 | (uint32_t)v1 << 24;
     w[1] = (uint32_t)u0 | (uint32_t)v0 << 8 | OPENPETE_BOUND_KIND_RECT << OPENPETE_BOUND_KIND_SHIFT;
+}
+
+/** @brief Write the bound of a tile whose rows scroll through a ring at row 0 of its page.
+ *
+ * The rectangle's last row is the ring's height: the second row of a tap pair
+ * that starts at the ring's last row, which holds the ring's first row again,
+ * as the page does wherever a scrolled tile draws past it.
+ * @param w Receives the two words.
+ * @param u0 The first column, 0 to 255.
+ * @param u1 The last column, u0 to 255.
+ * @param ring The ring's height, 32 or 64. */
+static inline void openpete_bound_ring(uint32_t w[2], int u0, int u1, int ring)
+{
+    openpete_bound_rect(w, u0, 0, u1, ring);
+    w[1] |= (uint32_t)(ring >> 5) << OPENPETE_BOUND_RING_SHIFT;
 }
 
 /* The store: bounds kept for models whose decode is not itself cached, keyed

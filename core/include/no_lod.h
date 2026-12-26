@@ -71,8 +71,9 @@ float openpete_fog_scale_wanted(void);
 /** @brief Copy the LOD mode, fog multiplier and fog pin the setters stored into the values the walks read.
  *
  * Called on the sim thread only, by openpete_native_producer_knobs_latch,
- * at points no tick's render is in progress. */
-void openpete_no_lod_latch(void);
+ * at points no tick's render is in progress.
+ * @return 1 when a value changed, else 0. */
+int openpete_no_lod_latch(void);
 
 /** @brief The distance-fog form in effect: the pinned mode, else the one the LOD mode gives.
  *

@@ -535,6 +535,24 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_terrain_odd_tile.sh
                          --game ${_otg})
     endforeach()
+    # The texture filter on terrain the CPU walk draws, against the retained
+    # cache without its neighbour table, whose rule at a tile's edge is the
+    # walk's (games/<game>/corpus/walk-filter.manifest). Then the planted
+    # wrong bounds, each of which has to fail its rows. Three or seven headless
+    # runs a row.
+    foreach(_wfg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _wftag "${_wfg}")
+        add_test(NAME walk_filter_${_wftag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_walk_filter.sh
+                         --game ${_wfg} --build-dir ${CMAKE_BINARY_DIR})
+        list(APPEND _wftests walk_filter_${_wftag})
+    endforeach()
+    foreach(_wfp outer inner noring)
+        add_test(NAME walk_filter_plant_${_wfp}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_walk_filter.sh
+                         --game spyro-2 --row winter_tundra --plant ${_wfp} --build-dir ${CMAKE_BINARY_DIR})
+        list(APPEND _wftests walk_filter_plant_${_wfp})
+    endforeach()
     # A texel filter announced in the middle of a compose writes no texel-bound
     # words past their run. Two headless runs.
     add_test(NAME bound_words_spyro1
@@ -550,12 +568,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         add_test(NAME filter_pause_${_fptag}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_pause.sh
                          --game ${_fpg})
+        # The other settings the producers read, written in a pause and back: one
+        # re-extract a write, and none for a setting only the present reads.
+        add_test(NAME setting_pause_${_fptag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_setting_pause.sh
+                         --game ${_fpg})
     endforeach()
     set_tests_properties(filter_pause_spyro1 filter_pause_spyro2 filter_pause_spyro3
+                         setting_pause_spyro1 setting_pause_spyro2 setting_pause_spyro3
                          bound_words_spyro1 filter_flip_spyro1 texel_bound_spyro3
                          material_solid_spyro2 material_runs_spyro1
                          material_fog_spyro1 material_fog_spyro2 material_fog_spyro3
                          terrain_odd_tile_spyro1 terrain_odd_tile_spyro2 terrain_odd_tile_spyro3
+                         ${_wftests}
         PROPERTIES
         LABELS "mod-filter;slow"
         RESOURCE_LOCK openpete_game
@@ -565,6 +590,10 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     # Sixteen runs of three to four minutes each on a loaded machine.
     set_tests_properties(material_solid_spyro2 PROPERTIES TIMEOUT 7200)
+    # Up to 26 runs, the ones with the retained cache on the software device the
+    # slowest.
+    set_tests_properties(walk_filter_spyro1 walk_filter_spyro2 walk_filter_spyro3
+                         PROPERTIES TIMEOUT 10800)
 
     # Mod textures on animated model faces: mods/model-texture-probe points one
     # moby class's textured faces at a registered texture; the renderer's
@@ -845,6 +874,22 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_fbsnap_resolve.sh
                      --build-dir=${CMAKE_BINARY_DIR})
     set_tests_properties(fbsnap_resolve PROPERTIES
+        LABELS "slow;fbsnap"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 900
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # Framebuffer copy content: the same Spyro 3 movie with a mod that inverts
+    # the picture at the COMPOSITE point and draws a text over the copied
+    # window until after the copy; the capture must equal the stock one
+    # inverted once, so the copy holds neither. VACUOUS (exit 3) without two
+    # copies, a drawn window, the pass or the text. Exit 64 = no Spyro 3
+    # binary or disc.
+    add_test(NAME fbsnap_content
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_fbsnap_content.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(fbsnap_content PROPERTIES
         LABELS "slow;fbsnap"
         RESOURCE_LOCK openpete_game
         TIMEOUT 900
@@ -1257,6 +1302,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME complexity_ratchet_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_complexity_ratchet.py)
     set_tests_properties(complexity_ratchet_selftest PROPERTIES LABELS "fence")
+    # The script that moves code between files and the checker of its commits
+    # (scripts/split/): the clean move of a small tree passes, and each planted
+    # fault fails the checks it names. Exit 64 = no clang.
+    add_test(NAME split_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/split/tests/test_split.py)
+    set_tests_properties(split_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
     # Function-documentation ratchet, the ctest spelling of the per-build
     # check (core/CMakeLists.txt, openpete_doc_ratchet). Exit 64 = no
     # compile database.
@@ -1347,6 +1398,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME golden_png_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_golden_png_guard.py)
     set_tests_properties(golden_png_guard_selftest PROPERTIES LABELS "fence")
+    # The pre-commit dispatcher: the reports' order, every refusal aborting,
+    # which fences overlap, its time limit, the staging of the ratchets'
+    # baselines, and its on-demand build beside a running one.
+    add_test(NAME pre_commit_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_pre_commit.py)
+    set_tests_properties(pre_commit_selftest PROPERTIES LABELS "fence")
     # The WSLENV fence's own tests: the per-launch rule on Python sources
     # (refused and passing shapes), the shell file-wide clearance, and the
     # checkout clean.
@@ -1781,6 +1838,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # The windowed launch with those fixtures and a mod that keeps switching
+    # its materials and is hot reloaded, over twelve pauses: the
+    # present thread's frozen-backdrop renders against the sim thread's tick
+    # boundaries (Spyro 1; 3 to 5 min).
+    add_test(NAME tsan_windowed_mods_spyro-1
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_tsan.sh --game spyro-1 --windowed --mods)
+    set_tests_properties(tsan_windowed_mods_spyro-1 PROPERTIES
+        LABELS "slow;tsan"
+        FIXTURES_REQUIRED tsan_bin
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 1000
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # AddressSanitizer, label asan (and slow). asan_build configures and builds
     # the clang-19 ASan tree build/linux-asan-clang; asan_bus_mutation runs the
     # bus section's mutation legs (a member reloaded, reloaded with a failing
@@ -2076,7 +2147,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # Vulkan validation errors, three legs per game: the boot-to-level path,
     # the same with the retained terrain cache forced on, whose pipelines the
     # software rasteriser otherwise never creates, and that with the texture
-    # filter on, whose programs are others. One headless run each under
+    # filter on, whose programs are others; and one leg, on Spyro 1 alone
+    # since the bring-up is the same code for every game, in which the native
+    # renderer's bring-up fails and releases what it created. One headless run each under
     # --renderer vk with VK_LAYER_KHRONOS_validation loaded, from
     # boot through --skip-to-level to a native screenshot, asserting zero
     # error-severity messages. API misuse the driver tolerates changes no
@@ -2104,6 +2177,14 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
+    add_test(NAME vk_validation_bringup
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
+                     --game spyro-1 --leg=bringup --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(vk_validation_bringup PROPERTIES
+        LABELS "presentation;validation"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
     # Host reads across a level load. One headless run per game through
     # --skip-to-level under --render-paths moby, whose draw hooks run the
@@ -2153,6 +2234,23 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_runahead_ident.sh
                          --game ${_ra_game} --build-dir=${CMAKE_BINARY_DIR})
         set_tests_properties(runahead_ident_${_ra_game} PROPERTIES
+            LABELS "presentation;runahead"
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
+    # The same contract on every tick of a window. Per row of
+    # games/<slug>/corpus/runahead-sweep.manifest, one headless replay without
+    # runahead and one per depth re-extract each tick at three sub-tick phases,
+    # and every present's picture, triangle counts and vertex positions are
+    # compared with those of the tick it shows. Fails on any difference, and as
+    # vacuous when a leg led no tick or the picture without the lead is the same.
+    foreach(_ra_game spyro-1 spyro-2 spyro-3)
+        add_test(NAME runahead_sweep_${_ra_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_runahead_ident.sh
+                         --game ${_ra_game} --sweep --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(runahead_sweep_${_ra_game} PROPERTIES
             LABELS "presentation;runahead"
             TIMEOUT 1800
             SKIP_RETURN_CODE 64
@@ -2454,6 +2552,21 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # A frozen backdrop whose render the device refuses
+    # (OPENPETE_VK_FAULT=offline:N) is rendered at a later present: a Spyro 1
+    # movie with two pauses, headless and windowed on a private Xvfb display,
+    # each against the same run without the fault. Exit 64 = no xvfb-run,
+    # binary or disc.
+    add_test(NAME freeze_backdrop_refused
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_freeze_backdrop_refused.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(freeze_backdrop_refused PROPERTIES
+        LABELS "slow;freeze;windowed"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 1200
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Paused repaint draws the retained terrain: one windowed row per game
     # pauses at a pinned VBL (OPENPETE_PAUSE_AT_VBL), steps one tick, resumes,
     # and compares every paused present's terrain-cache draw count with the
@@ -2623,6 +2736,65 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         TIMEOUT 900
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # The live present driver, windowed, which no headless golden reaches: per
+    # row of games/<slug>/corpus/live-present-ab.manifest an inline row runs
+    # the build against itself (every image of two runs equal, each compose arm
+    # engaged; --against=DIR, by hand, compares two builds), and an eager row
+    # checks the ring, stage and display-ownership counts. The selftest runs
+    # the judge on synthetic legs, and live_present_faults_apply applies every
+    # planted fault to the current sources; live_present_faults builds each
+    # fault and requires its row to refuse it (ctest -L live-present-faults,
+    # for a change to the harness or to the code a fault names). Private Xvfb
+    # display; exit 64 = SKIP (no xvfb-run, binary or disc).
+    add_test(NAME live_present_judge_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_live_present_judge.py)
+    add_test(NAME live_present_faults_apply
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/live_present_faults.py
+                     --check --out ${CMAKE_BINARY_DIR}/live-present-faults-apply)
+    set_tests_properties(live_present_judge_selftest live_present_faults_apply PROPERTIES LABELS "tooling")
+    add_test(NAME live_present_faults
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/live_present_faults.py
+                     --build-dir ${CMAKE_BINARY_DIR})
+    set_tests_properties(live_present_faults PROPERTIES
+        LABELS "slow;live-present-faults"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 10800
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    foreach(_lp_game spyro-1 spyro-2 spyro-3)
+        add_test(NAME live_present_${_lp_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_live_present_ab.sh
+                         --game ${_lp_game} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(live_present_${_lp_game} PROPERTIES
+            LABELS "slow;presentation;windowed"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 3600
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
+    # The live freeze backdrop is the image of the last world present shown,
+    # at three tick rates; and a live compose of an empty scene shows the
+    # scene its capture held. Windowed, eager; one row per game with the
+    # harness's manifest. Exit 64 = SKIP.
+    foreach(_lh freeze-backdrop empty-compose)
+        string(REPLACE "-" "_" _lh_file ${_lh})
+        foreach(_lh_game spyro-1 spyro-2 spyro-3)
+            if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/games/${_lh_game}/corpus/live-${_lh}-corpus.manifest)
+                continue()
+            endif()
+            add_test(NAME live_${_lh_file}_${_lh_game}
+                     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_live_${_lh_file}.sh
+                             --game ${_lh_game} --build-dir=${CMAKE_BINARY_DIR})
+            set_tests_properties(live_${_lh_file}_${_lh_game} PROPERTIES
+                LABELS "slow;presentation;windowed"
+                RESOURCE_LOCK openpete_game
+                TIMEOUT 7200
+                SKIP_RETURN_CODE 64
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        endforeach()
+    endforeach()
 
     # Display ownership under eager production: the Spyro 2 attract demo with
     # OPENPETE_IDENT_AUDIT=300 borrows the display from the present thread
@@ -3329,6 +3501,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         LABELS "slow;determinism;savestate"
         RESOURCE_LOCK openpete_game
         # Each leg self-limits at `timeout 600`; headroom for ~20 of them.
+        TIMEOUT 7200
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # The same gate on Spyro 2's rows and legs (~400 s), and on Spyro 3's
+    # legs alone: its three rows are boots of 6000 VBLs with no movie.
+    add_test(NAME state_roundtrip_spyro-2
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_state_roundtrip.sh --game spyro-2)
+    add_test(NAME state_roundtrip_legs_spyro-3
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_state_roundtrip.sh --game spyro-3 --legs)
+    set_tests_properties(state_roundtrip_spyro-2 state_roundtrip_legs_spyro-3 PROPERTIES
+        LABELS "slow;determinism;savestate"
+        RESOURCE_LOCK openpete_game
         TIMEOUT 7200
         SKIP_RETURN_CODE 64
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
@@ -4052,7 +4238,7 @@ endfunction()
 openpete_add_warning_ratchet()
 
 # Tidy ratchet (scripts/fences/tidy_ratchet.py). The pre-commit hook runs it
-# inside the warning ratchet's process over the entries a commit alters; the
+# over the entries a commit alters; the
 # whole-corpus `check` is the explicit target tidy_ratchet and the ctest
 # label `tidy`, not part of ALL: a cold run is minutes of clang-tidy.
 add_custom_target(tidy_ratchet

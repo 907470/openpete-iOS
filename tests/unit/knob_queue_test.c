@@ -2,8 +2,9 @@
 // and the camera-lock pose mailbox (core/ui/camlock.c).
 //
 // Single-thread cases: requests apply in queue order across rows and call
-// entries; a value write replaced by a later write to the same row in one
-// drain is skipped, so the last applies at its own position; an ACTION
+// entries; a value write replaced by a later write of the same holder to
+// the same row in one drain is skipped, so the last applies at its own
+// position, and two mods' writes to one row both apply; an ACTION
 // fires once per request; a request queued by a call the drain makes waits
 // for the next drain; the writer stamp and the pending-value peek; a HOLD
 // row (core/runtime/host_hold.c) keeps one hold per holder through the
@@ -143,6 +144,11 @@ static void single_thread_cases(void) OP_REQUIRES(sim)
     expect(s_rows[0].last_writer == KNOB_WRITER_MOD && !strcmp(s_rows[0].last_writer_mod, "m1"),
            "writer stamp");
     expect(!knob_queue_pending_num(&s_rows[0], &peek), "no pending value after the drain");
+    s_order[0] = '\0';
+    knob_request_num(&s_rows[0], 4, mod);
+    knob_request_num(&s_rows[0], 5, (knob_writer_t){ KNOB_WRITER_MOD, "m2" });
+    expect(knob_queue_drain() == 2 && !strcmp(s_order, "aa") && s_a == 5,
+           "two mods' writes to one row both apply, the later last");
     s_order[0] = '\0';
     knob_request_call(call_requeue, NULL, 0, mod);
     knob_queue_drain();

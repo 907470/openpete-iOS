@@ -84,14 +84,18 @@ A disc image passed as the only argument is ingested, so opening a `.cue` or
     ./openpete mydisc.cue
     ```
 
-The flag spelling is `--ingest PATH` <!-- id: flag:--ingest -->.
+The flag spelling is `--ingest PATH` <!-- id: flag:--ingest -->. This adds a
+disc to the library, so it works once per game: when the library already holds
+a disc of that game, the game page opens with a message in place of the game
+([OP-E-INGEST](../help/troubleshooting.md#op-e-ingest)). Later starts, a
+shortcut included, use `--game`<!-- id: flag:--game --> below.
 
 `--disc PATH` <!-- id: flag:--disc --> boots the image at PATH where it is,
 without copying it into the [library](../help/glossary.md#library). Without
 it, the program shows the library's games on the game page; see
 [First run](first-run.md#the-game-page).
 
-`--game ID` <!-- id: flag:--game --> names the game to run: `spyro-1`,
+`--game ID` <!-- id: flag:--game home --> names the game to run: `spyro-1`,
 `spyro-2` or `spyro-3`. Without `--disc`, it starts that game's disc in
 the library without the game page, or opens the
 game page with that game's box focused

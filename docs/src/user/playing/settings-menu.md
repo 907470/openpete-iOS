@@ -85,8 +85,8 @@ variable. See [The config file](../customizing/config-file.md).
 ## ADVANCED
 
 Changing **ADVANCED** <!-- id: menu:menu.advanced --> closes the menu and
-opens the [dev overlay](dev-overlay.md) at the top of its Settings tab, where every other
-setting and, under [Controls](dev-overlay.md#controls), the key bindings are. When the overlay is not available it shows
+opens the [dev overlay](dev-overlay.md) at the top of its Settings tab, where most other
+settings and, under [Controls](dev-overlay.md#controls), the key bindings are. When the overlay is not available it shows
 **NOT AVAILABLE**.
 
 ## EXIT GAME
@@ -101,8 +101,8 @@ A game chosen on the launcher's
 game page, with that game's box focused, and any game can be started again.
 The launcher window opens where the game window was: fullscreen when the game
 was fullscreen, else at the game window's size and position. A game started
-with `--disc`, or with a `--game` that started the game
-without showing the game page exits the program instead.
+with `--disc`, by opening its disc image with the program, or with a `--game`
+that started the game without showing the game page exits the program instead.
 
 Closing the window (the window's close button, ++alt+f4++) or the `quit` key
 action, when bound, always exits the program.

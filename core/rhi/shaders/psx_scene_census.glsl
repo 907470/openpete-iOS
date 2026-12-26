@@ -33,7 +33,9 @@ vec4 op_scene_census(vec2 uv, ivec2 ti, ivec2 clut, vec4 cls)
     if (cls.g > 0.5 || id == 0u) discard;
     const ivec2 page = ivec2(pc.tpage_x, pc.tpage_y);
     const vec2 g = uv - 0.5, f = fract(g);
-    const ivec2 t = ivec2(floor(g)), d = clamp(ti - t, ivec2(0), ivec2(1));
+    ivec2 t = ivec2(floor(g));
+    const ivec2 d = clamp(ti - t, ivec2(0), ivec2(1));
+    OP_SF_WRAP(t);
     const vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
     const vec4 k = ((vTf.y >> 19) & 3u) != 0u ? op_sf_counts(t, d.x + 2 * d.y) : vec4(1.0);
     const bool near_hole = op_texel_word(u_vram, page, clut, pc.bpp, ti.x, ti.y) == 0u;

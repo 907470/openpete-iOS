@@ -76,7 +76,7 @@ uint32_t game_get_load_delay_default(void) { return s_rt->load_delay_default; }
 void game_on_boot(CPUState* cpu) {
     if (s_rt->on_boot) s_rt->on_boot(cpu);
 }
-void game_on_frame_pre(CPUState* cpu, uint32_t frame_counter) {
+void game_on_frame_pre(CPUState* cpu, uint32_t frame_counter) OP_REQUIRES(sim) {
     /* The live settings the producers and the guest render hooks read take
      * their wanted values here, before the game hook and the guest resume,
      * so every reader inside the resume sees one value. */

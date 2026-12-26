@@ -1,0 +1,14 @@
+The direct arm packs the key pass under the full-extent mapping, which equals the live one at a widen of 1 alone.
+Rows: spyro-1:wide=FAIL spyro-1:direct=PASS spyro-2:wide=FAIL spyro-3:wide=FAIL
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24318,7 +24318,7 @@
+      * empty scene falls back to re-displaying the PSX VRAM framebuffer (loading
+      * screens / transitions / pre-scene bootstrap). */
+     s_pc.arm = PC_ARM_DIRECT;
+-    native_terrain_key_pass(0, s_nr.win_w, s_nr.win_h);
++    native_terrain_key_pass(1, s_nr.win_w, s_nr.win_h);
+     rhi_begin_offscreen(s_nr.dev, 0.0f, 0.0f, 0.0f, 1.0f);
+     s_pc_cur = PC_CLEAR;                 /* no layout yet: the clear is the picture */
+     bool scene_drew = false;

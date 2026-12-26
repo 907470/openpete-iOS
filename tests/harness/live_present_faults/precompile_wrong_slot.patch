@@ -1,0 +1,14 @@
+The boot precompile builds the pixelation pass into the dither pass's slot.
+Rows: spyro-1:precompile=FAIL spyro-1:mods=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -25697,7 +25697,7 @@
+     openpete_mods_registry_read_lock();
+     rhi_pipeline_batch_begin(s_nr.dev);
+     nr_postfx_pipe(&s_rq_pipe, "raster_quantize.frag.spv", NULL, 0, &k_rq_ref);
+-    nr_postfx_pipe(&s_dither_pipe, "psx_dither.frag.spv", NULL, 0, &k_dither_ref);
++    nr_postfx_pipe(&s_dither_pipe, "raster_quantize.frag.spv", NULL, 0, &k_dither_ref);
+     unsigned slots = 2, fx = 0, mats = 0;
+     for (int i = 0; i < openpete_mods_postfx_enum_count(); i++) {
+         openpete_postfx_pass_t pass;

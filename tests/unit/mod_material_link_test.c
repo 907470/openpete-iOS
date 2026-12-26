@@ -31,7 +31,9 @@
  * same text without that line must be refused, and the pair's filtered twin
  * passes spirv-val. With --vk the module's pipelines are created on a headless
  * device under the Khronos validation layer (mod_material_link_vk.c), and
- * any error-severity validation message fails the run.
+ * any error-severity validation message fails the run; the member orders,
+ * the step and the id literals, which no device changes, are then left to the
+ * run without --vk.
  *
  * Usage: mod_material_link_test <sdk-dir> <spirv-val|""> [--vk]
  *          [--expect-linkable] [--expect-unlinkable <label>]... [--census <mods-dir>]...
@@ -393,10 +395,11 @@ static int check_module(const char* name, const openpete_mod_link_member_t* cons
     dump_text(name, mod->text);
     if (spirv_val(mod->spv, mod->words)) { fail("spirv-val", name); bad = 1; }
     if (strstr(mod->text, "[[m")) { fail("an attribute name was prefixed", name); bad = 1; }
-    if (n == 2 && check_step(name, contract, profile, mod->text)) bad = 1;
-    if (mod->cdata.tables && check_id_literals(name, contract, profile, mod)) bad = 1;
+    if (!s_vk && n == 2 && check_step(name, contract, profile, mod->text)) bad = 1;
+    if (!s_vk && mod->cdata.tables && check_id_literals(name, contract, profile, mod)) bad = 1;
+    const int trials = s_vk ? 1 : trials_for(n);
     int orders = 0;
-    for (int t = 1; t < trials_for(n); t++, orders++) {
+    for (int t = 1; t < trials; t++, orders++) {
         int ord[MAX_MEMBERS];
         trial_order(t, n, ord);
         if (same_in_order(mem, n, contract, profile, ord, mod, cases)) { fail("member order changes the module", name); bad = 1; break; }

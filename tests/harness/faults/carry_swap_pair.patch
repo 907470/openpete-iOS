@@ -1,0 +1,18 @@
+The first two paired entries of every present swap their partners: check_carry_subtick.sh fails every row.
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -5440,6 +5440,13 @@
+     if (!carry_scratch_fit(prev_n > curr_n ? prev_n : curr_n)) return NULL;
+     carry_map_build(&s_carry.map, prev, prev_n);
+     *paired = carry_pair_all(&s_carry.map, prev, prev_n, curr, curr_n, &s_carry.mt, st);
++    int first = -1;
++    for (int t = 0; t < curr_n; t++) {
++        int32_t* m = s_carry.mt.match;
++        if (m[t] < 0) continue;
++        if (first >= 0) { int32_t j = m[first]; m[first] = m[t]; m[t] = j; break; }
++        first = t;
++    }
+     return &s_carry.mt;
+ }
+ 

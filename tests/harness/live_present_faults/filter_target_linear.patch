@@ -1,0 +1,14 @@
+A second filter pass reads the first one's target through the linear sampler.
+Rows: spyro-1:filter-taps=FAIL
+
+--- a/core/rhi/rhi_vulkan.c
++++ b/core/rhi/rhi_vulkan.c
+@@ -6930,7 +6930,7 @@
+         return false;
+     }
+     VkDescriptorImageInfo dii = {
+-        .sampler = dev->vram_sampler, .imageView = view,
++        .sampler = dev->linear_sampler, .imageView = view,
+         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+     };
+     VkWriteDescriptorSet w = {

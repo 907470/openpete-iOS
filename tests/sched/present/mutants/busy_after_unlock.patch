@@ -1,0 +1,14 @@
+Entering a busy bracket sets the flag after the mutex is released: a drain that takes the mutex in between reads the thread idle and claims the display before the bracket's calls.
+
+--- a/core/runtime/present_thread.c
++++ b/core/runtime/present_thread.c
+@@ -612,8 +612,8 @@
+  * the mutex held; returns with it released. */
+ static void pt_busy_enter_locked(void)
+ {
++    SDL_UnlockMutex(s_pt.mx);
+     s_pt.busy = 1;
+-    SDL_UnlockMutex(s_pt.mx);
+ }
+ 
+ /** @brief Retake the mutex, clear busy and wake a deactivation waiting for it.

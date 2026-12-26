@@ -1,0 +1,14 @@
+The supersampled arm is never chosen, so its row composes directly.
+Rows: spyro-1:ssaa=VACUOUS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24267,7 +24267,7 @@
+      * then a fragment resolve pass box-averages it (in linear light) into the 1×
+      * offscreen - a true box filter at every factor and gamma-correct, unlike the
+      * present blit's single bilinear tap. */
+-    if (s_nr.ss_rtt && s_nr.ss_factor > 1 && s_nr.layout_ref_w > 0) {
++    if (0 && s_nr.ss_rtt && s_nr.ss_factor > 1 && s_nr.layout_ref_w > 0) {
+         /* NB the black clear is deliberate: clearing to the scene bg colour
+          * and skipping the bg fill quad measured as a WASH on NVIDIA - an
+          * arbitrary clear colour defeats the fast-clear/compression path and

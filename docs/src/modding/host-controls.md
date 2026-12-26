@@ -42,7 +42,7 @@ builds.
 | INT | `get_num` | `set_num`: an integral value in range |
 | FLOAT | `get_num` | `set_num`: a finite value in range |
 | ENUM | `get_str`: the token; `get_num`: the token's index | `set_str`: a token; `set_num`: an index |
-| STRING | `get_str` | `set_str`; a row with a vocabulary takes its tokens, a comma list for `render_paths` |
+| STRING | `get_str` | `set_str`; a row with a vocabulary takes one of its tokens (`texture_filter`), or a comma list of them (`render_paths`) |
 | ACTION | `ready`: 1 when it can run | `fire` |
 
 A call outside the table returns -1. A range of 0 to 0 means no range.
@@ -54,6 +54,9 @@ shows. `host_control_token` lists the tokens; a token's index is valid for
 the session only, so a mod stores and compares tokens. `custom_level`'s
 tokens follow the custom levels the enabled mods register, and a mod reads
 them again after a mod set change.
+
+`texture_filter` is a STRING row with one token as its value. It has no
+index: `get_num` and `set_num` return -1.
 
 A read returns the value the row holds now. A write or fire queues a
 request and returns 0 for "queued", not "applied": the row's own setter or
@@ -263,18 +266,20 @@ absent position, yaw or pitch keeps the camera's value; an absent roll is
   a mod last wrote to it. Once the player or another non-mod writer
   changes the control, it saves as usual and the mod's record of it is
   dropped.
-- Per mod and control the engine keeps the value before the mod's first
-  write and the value the mod last wrote, for the session only.
+- For the session only, the engine keeps the value each control held
+  before any mod wrote it, and the value each mod last wrote to it.
 - When a mod is disabled, its toggle-off hook runs first and may still
   make requests. At the next drain, after those requests, the engine
-  restores each control the mod wrote to its value before the mod's first
+  restores each control the mod wrote to its value before any mod's
   write, but only while the control still holds the mod's last value. A
   hold control is released. An action has nothing to restore. When the
   free camera was engaged by the mod's pose set, the restore disengages
   it.
-- When mod A is disabled while a later writer B holds the control, A's
-  earlier value passes to B's record, so disabling B restores the value
-  from before either mod wrote.
+- When several enabled mods wrote one control, it holds the last write.
+  Disabling the mod that made it returns the control to the latest value
+  of a mod still enabled; disabling another of them changes nothing.
+  Disabling the last one returns the value from before any mod wrote, in
+  whatever order they go.
 - Each applied write raises the control's toast, coalesced per control
   and rate-limited per mod as `notify` is. A gameplay write marks a
   bug-report recording; a [bk2](glossary.md#bk2) does not record mod

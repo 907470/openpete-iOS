@@ -1620,13 +1620,14 @@ OPENPETE_MOD_UI_SECTION_FLAGS(ui_draw, OPENPETE_MOD_UI_ALWAYS)
         "mod's node** in the Mods "
         "tab, where the rest of the mod's row is.\n")
     out.append(
-        "ImGui draws into the live present "
-        "only, so an always window is never in a `--record` capture or a "
-        "screenshot, and it is drawn on top of an "
-        "[`OP_POSTFX_COMPOSITE` chain](shaders.md#post-process-passes) rather "
-        "than through it. A HUD that must "
-        "appear in captures belongs in the draw service "
-        "([`draw_text`](reference/api.md#api-draw_text)), "
+        "ImGui draws into the picture the window shows, after an "
+        "[`OP_POSTFX_COMPOSITE` chain](shaders.md#post-process-passes), which "
+        "therefore does not filter it. A `--record` video, a player's "
+        "screenshot and a windowed `--screenshot-on-frame` capture copy that "
+        "picture, so an always window is in them. A `--headless` capture runs "
+        "no ImGui frame and has none. A HUD that must appear in headless "
+        "captures too, or be filtered by the chain, belongs in the draw "
+        "service ([`draw_text`](reference/api.md#api-draw_text)), "
         "which is drawn pre-chain as content.\n")
 
     out.append("## Calls not in the table\n")

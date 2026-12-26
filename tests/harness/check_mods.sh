@@ -1527,6 +1527,38 @@ else
     bad "bundle ${tb_bundle:-missing}: mods.txt row '${tb_line:-none}' (see $WORK/togglebundle.log)"
 fi
 
+# ── 15e. a bundle's replay loads the mods in their recorded order ───────
+# chain-duo-b is listed before chain-duo-a, against the alphabet, and both
+# hook one function, so the order decides which runs outermost. The bundle's
+# manifest records b,a and the replay of it loads b, then a.
+say "bug-report replay: mods load in the recorded order"
+fixture "$WORK/orderbundle" chain-duo-b chain-duo-a
+# load_order <log>: the ids of the loaded chain-duo mods, in load order.
+load_order() { grep -oE 'loaded chain-duo-[ab] ' "$1" | awk '{print $2}' | paste -sd, -; }
+RO_ROOT="$(op_sandbox_run_root)"
+PG_CAPTURE_ENV=("OPENPETE_SANDBOX=$RO_ROOT" "OPENPETE_CARD_DIR=$RO_ROOT/cards" OPENPETE_BUGREPORT_AT=200
+                OPENPETE_BUGREPORT_NOTE=0)
+run_game "$WORK/orderbundle" 230 > "$WORK/orderbundle.log" 2>&1
+unset PG_CAPTURE_ENV
+ro_bundle="$(compgen -G "$RO_ROOT/data/openpete/bugreports/bug-*.zip" | head -n 1)"
+ro_rec="$(python3 - "$ro_bundle" <<'PYEOF' 2>&1
+import json, sys, zipfile
+print(",".join(m["id"] for m in json.loads(zipfile.ZipFile(sys.argv[1]).read("manifest.json"))["mods"]))
+PYEOF
+)"
+if [ -n "$ro_bundle" ]; then
+    PG_CAPTURE_ENV=("OPENPETE_SANDBOX=$(op_sandbox_run_root)")
+    PG_CAPTURE_TIMEOUT=300 pg_capture "$WORK/orderreplay.log" "" -- --bug-report-replay "$ro_bundle" || true
+    unset PG_CAPTURE_ENV
+fi
+if [ "$ro_rec" = chain-duo-b,chain-duo-a ] &&
+   [ "$(load_order "$WORK/orderbundle.log")" = "$ro_rec" ] &&
+   [ "$(load_order "$WORK/orderreplay.log")" = "$ro_rec" ]; then
+    ok "recorded and replayed as $ro_rec"
+else
+    bad "bundle ${ro_bundle:-missing} records '$ro_rec', the replay loads '$(load_order "$WORK/orderreplay.log")' (see $WORK/orderreplay.log)"
+fi
+
 # ── 16. live modset toggle: tick-boundary disable/enable ────────────────
 # hello-anchor's CameraUpdate hook is scheduled off at canonical tick
 # 2200 and back on at 3300 (OPENPETE_MODS_TOGGLE); the per-mod timer
@@ -1956,6 +1988,65 @@ else
     ok "typo'd channel rejected by name; mod loaded, no selector armed"
 fi
 
+# A mod with [[material]] rows and an entry point arms its rows at every
+# entry: once at boot, once at the reload an Apply queues. The entry reads
+# `gen`, so its log line proves that it ran again with the applied value.
+# Two copies: one with src/, one shipped without it, its object at the
+# legacy .build/<id> place, so no directory of the running game holds it.
+say "declarative materials: rows survive an Apply, with src/ and without"
+mkdir -p "$WORK/matreload/mat-reload/src" "$WORK/matreload/mat-reload/shaders"
+cp mods/declarative-reshade/shaders/tint.frag "$WORK/matreload/mat-reload/shaders/"
+cat > "$WORK/matreload/mat-reload/mod.toml" <<TOML
+[mod]
+id = "mat-reload"
+version = "0.0.1"
+game = "$PG_GAME"
+api = $API_VER
+[[config]]
+key = "gen"
+type = "int"
+default = 0
+[[material]]
+frag = "shaders/tint.frag"
+channel = "moby"
+[[material]]
+frag = "shaders/tint.frag"
+channel = "player"
+TOML
+echo 'gen = 0' > "$WORK/matreload/mat-reload/config.toml"
+cat > "$WORK/matreload/mat-reload/src/mat_reload.c" <<'CEOF'
+#include <openpete_mod_api.h>
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    api->log(self, OP_MOD_LOG_INFO, "entry gen=%d", (int)api->config_int(self, "gen", -1));
+    return 0;
+}
+CEOF
+echo mat-reload > "$WORK/matreload/enabled.txt"
+# mat_reload_leg <mods dir> <what>: Apply gen=1 at tick 60 and check that the
+# entry ran twice and the two rows armed before and after the reload.
+mat_reload_leg() {
+    local log="$1.log" boot after
+    OPENPETE_MODS_CFG_APPLY=60:mat-reload:gen=1 \
+        run_game "$1" $((300 + KEY0)) --renderer vk > "$log" 2>&1
+    boot="$(sed '/hot reload: mat-reload (/,$d' "$log" | grep -c 'mat-reload: material selector armed')"
+    after="$(sed -n '/hot reload: mat-reload (/,$p' "$log" | grep -c 'mat-reload: material selector armed')"
+    if [ "$boot" = 2 ] && [ "$after" = 2 ] && grep -q 'entry gen=0' "$log" && grep -q 'entry gen=1' "$log" &&
+       grep -q 'hot reload: mat-reload live' "$log"; then
+        ok "$2: 2 rows at boot, 2 after Apply; the entry read the applied value"
+    else
+        bad "$2: rows boot=$boot after=$after, entries: $(grep -o 'entry gen=[-0-9]*' "$log" | paste -sd' ' -)"
+    fi
+}
+mat_reload_leg "$WORK/matreload" "with src/"
+mkdir -p "$WORK/matprebuilt"
+cp -r "$WORK/matreload/mat-reload" "$WORK/matprebuilt/"
+rm -rf "$WORK/matprebuilt/mat-reload/src" "$WORK/matprebuilt/mat-reload/.build"
+mkdir -p "$WORK/matprebuilt/mat-reload/.build"
+cp "$WORK/matreload/mat-reload/.build/$PG_GAME/mat-reload.so" "$WORK/matprebuilt/mat-reload/.build/mat-reload.so"
+echo 'gen = 0' > "$WORK/matprebuilt/mat-reload/config.toml"
+echo mat-reload > "$WORK/matprebuilt/enabled.txt"
+mat_reload_leg "$WORK/matprebuilt" "without src/"
+
 # One flame breath per game, sampled at a feed-key VBL inside the breath:
 # the player and flame rows both have geometry on screen. The Spyro 2 and
 # 3 VBLs are the flame peaks their presentation corpus pins.
@@ -2186,16 +2277,44 @@ cen_toggles="${cen_toggles%,}"
 # stderr is dup2'd onto a pipe that the log pump drains, so a burst of
 # lines at exit races the pump and loses its tail. A file is not on that
 # pipe, so the report arrives whole.
+#
+# The texel filter and OPENPETE_BOUND_CENSUS make the renderer fill the two
+# tables that live in the state it clears at shutdown, before the report. A
+# table cleared without a free prints as LOST.
+#
+# The run is limited to a core of 1 byte: under a core_pattern that pipes to
+# a handler (WSL) the kernel ignores a limit of 0 and skips the dump at 1,
+# and a crash at exit would else leave a dump of about 2 GB per run.
 CEN_TXT="$WORK/census.txt"
 rm -f "$CEN_TXT"
+cen_core="$(prlimit --pid $$ --core --raw --noheadings --output SOFT 2>/dev/null || true)"
+[ -n "$cen_core" ] && prlimit --pid $$ --core=1:
 cen_t0=$SECONDS
-OPENPETE_MOD_TABLE_CENSUS="$CEN_TXT" OPENPETE_MODS_TOGGLE="$cen_toggles" \
+OPENPETE_MOD_TABLE_CENSUS="$CEN_TXT" OPENPETE_MODS_TOGGLE="$cen_toggles" OPENPETE_BOUND_CENSUS=1 \
     OPENPETE_TERRAIN_CACHE_FORCE=1 RUN_TIMEOUT=300 \
-    run_game "$CEN" $((900 + KEY0)) --skip-to-level "$CEN_LEVEL" \
+    run_game "$CEN" $((900 + KEY0)) --skip-to-level "$CEN_LEVEL" --texture-filter bilinear \
     --screenshot-on-frame $((880 + KEY0)) \
     --screenshot-output "$WORK/census-{n}.png" > "$WORK/census.log" 2>&1
+cen_rc=$?
+[ -n "$cen_core" ] && prlimit --pid $$ --core="$cen_core":
 CEN_SECS=$((SECONDS - cen_t0))
 cen_out="$(cat "$CEN_TXT" 2>/dev/null || true)"
+if [ "$cen_rc" -eq 0 ]; then
+    ok "census run exited 0"
+else
+    bad "census run exited $cen_rc"
+fi
+if grep -q '^bound-words: presents=[1-9]' "$WORK/census.log" && grep -q '^\[bound-census\] ' "$WORK/census.log"; then
+    ok "the run filled the renderer's own tables (bound words, bound census)"
+else
+    bad "the run filled no bound words or took no bound census"
+fi
+cen_lost="$(printf '%s\n' "$cen_out" | grep '^mod-table: .* LOST' || true)"
+if [ -n "$cen_lost" ]; then
+    bad "$cen_lost"
+elif [ -n "$cen_out" ]; then
+    ok "no table was cleared without a free"
+fi
 
 # A short report reads as a table that was never measured rather than as
 # a failure, so the row count is asserted against the header the report

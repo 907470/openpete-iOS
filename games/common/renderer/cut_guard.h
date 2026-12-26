@@ -83,16 +83,35 @@ typedef struct cut_held_sets {
     unsigned    vbl;          /* the VBL of the render the current set was opened in */
 } cut_held_sets_t;
 
+/** @brief Whether the first capture of the canonical epoch in flight retires a producer's current set or overwrites it.
+ *
+ * The retired set is the one the previous present showed. A render that no
+ * present showed leaves its epoch without closing it: a discarded runahead
+ * lead's, whose set is of the very tick the committed render draws again, or a
+ * render the next one superseded. Its set is overwritten. The set the last
+ * present showed is stamped as the epoch before the one in flight, where
+ * cut_held_set_pick looks for it.
+ * @param curr_epoch The current set's epoch, not the one in flight; restamped
+ *        when the last present showed the set.
+ * @param prev_epoch The retired set's epoch, restamped likewise.
+ * @return 1 when the current set is retired, 0 when it is overwritten. */
+int cut_held_set_retires(uint32_t* curr_epoch, uint32_t* prev_epoch) OP_REQUIRES(sim);
+
+/* What cut_held_sets_capture did with the current set. */
+enum { CUT_SET_SAME = 0, CUT_SET_REPLACED = 1, CUT_SET_RETIRED = 2 };
+
 /** @brief Open one capture in the canonical epoch in flight: the epoch's first capture retires the current set.
  *
  * On retirement the producer's sets are exchanged, so the current buffer is
  * the one retired an epoch earlier; the caller empties it before appending.
+ * A current set no present showed is overwritten instead (cut_held_set_retires).
  * A runahead speculation renders its ticks inside the committed tick's epoch;
  * a speculative render's first capture empties the current set without
  * retiring it, so the set holds the last speculative render's items alone.
  * @param s The producer's sets.
- * @return 1 on the epoch's first capture and on a speculative render's first
- *         capture, else 0. */
+ * @return CUT_SET_SAME for a later capture of one render, which appends; else
+ *         the caller empties the current set: CUT_SET_REPLACED when the retired
+ *         set stays as it was, CUT_SET_RETIRED when the sets were exchanged. */
 int cut_held_sets_capture(cut_held_sets_t* s) OP_REQUIRES(sim);
 
 /** @brief Select the set a re-extract shows and, on a held cut, swap tick N-1's set in.
