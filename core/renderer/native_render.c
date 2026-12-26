@@ -6858,6 +6858,29 @@ static int s_render_full_extent = 0;
  * so the pause/exit backdrop fills a widescreen window (not pillarboxed). */
 static float s_render_freeze_wf = 1.0f;
 
+/* How a PSX screen point lands in an image, made once per image and passed
+ * to everything that maps, packs, scissors or fills a uniform with it.
+ * Two forms: the window layout's picture area (nr_view_panel) and a picture
+ * that is the whole image (nr_view_full). The map is in clip space, so one
+ * view serves targets of any size: the supersampled target of --ssaa and the
+ * window's image share theirs. The display width and rows of the PSX screen
+ * are the scene's and stand apart (scene_to_clip). */
+typedef struct {
+    int   full;             /* 1: the picture is the whole image */
+    float wf;               /* the picture's Hor+ widen: its width over that of its 4:3 content;
+                             * the whole-image map divides clip x by it, which centres the
+                             * content and leaves the sides to the revealed world */
+    float x_base, x_span;   /* the layout's 4:3 content rect, clip space: x = x_base + nx * x_span, */
+    float y_base, y_span;   /* y = y_base - ny * y_span; the whole-image map reads neither */
+    float l, r, t, b;       /* the picture's edges, clip space: what the cover quads span */
+    openpete_px_rect_t rect; /* the pixels of the layout's picture area in the window's image */
+} nr_view;
+
+/* What every draw of one picture reads and no draw changes. */
+typedef struct {
+    const nr_view *view;    /* the mapping its vertices were packed with */
+} nr_draw;
+
 /* --resolution state. bits is the value latched for this present (packed,
  * openpete_render_res_pack); explicit is set when a flag, the config key or a
  * live set gave a value, and headless captures honour the value only then.
@@ -10717,20 +10740,56 @@ static void update_layout(void)
                 (double)ve.l, (double)ve.t, (double)ve.r, (double)ve.b, vp.x, vp.y, vp.w, vp.h);
 }
 
-/** @brief Map a PSX screen point to clip space for the current render target.
+/** @brief Return the view of the window layout's picture area (update_layout): the live picture, and what the filters after it see.
+ *
+ * The picture spans the --aspect render rect, the 4:3 content rect widened
+ * by the layout's Hor+ factor; the letterbox and pillarbox bars lie outside.
+ * @return The view. */
+static nr_view nr_view_panel(void)
+{
+    const float cx = s_nr.p0_cx, hx = s_nr.p0_hx, hy = s_nr.p0_hy;
+    const float fhx = hx * s_nr.ws_factor;
+    return (nr_view){ .full = 0, .wf = s_nr.ws_factor,
+                      .x_base = cx - hx, .x_span = 2.0f * hx,
+                      .y_base = 0.0f + hy, .y_span = 2.0f * hy,
+                      .l = cx - fhx, .r = cx + fhx, .t = hy, .b = -hy,
+                      .rect = view_px_rect() };
+}
+
+/** @brief Return the view of a picture that is the whole image.
+ *
+ * The layout's terms stay in it: the terrain's push block carries them
+ * under both forms (tercache_clip_params).
+ * @param wf The picture's widen, 1 for 4:3.
+ * @return The view. */
+static nr_view nr_view_full(float wf)
+{
+    nr_view v = nr_view_panel();
+    v.full = 1; v.wf = wf;
+    v.l = -1.0f; v.r = 1.0f; v.t = 1.0f; v.b = -1.0f;
+    return v;
+}
+
+/** @brief Return the view the mapping globals describe. */
+static nr_view nr_view_now(void)
+{
+    return s_render_full_extent ? nr_view_full(s_render_freeze_wf) : nr_view_panel();
+}
+
+/** @brief Map a PSX screen point to clip space.
  *
  * The symmetric overscan band is cropped: y is normalised over the clip_h
  * visible lines, so the native scene lines up with the overscan-cropped
- * reference. Under s_render_full_extent the target is the whole image and
- * x maps to [-1, 1] divided by s_render_freeze_wf, which keeps the 4:3
- * content centred in a widened freeze capture; otherwise the point maps
- * into panel 0's 4:3 sub-rect (p0_cx, p0_hx, p0_hy). Unset display sizes
- * default to 512 by 240 with 224 visible lines.
+ * reference. Unset display sizes default to 512 by 240 with 224 visible
+ * lines. terrain.vert repeats the expression term for term, and the
+ * retained terrain meets the packed faces only while both give the same
+ * bits.
+ * @param view The mapping.
  * @param sx Screen x, 0 to disp_w.
  * @param sy Screen y, 0 to disp_h.
  * @param cx Receives clip x.
  * @param cy Receives clip y, positive up. */
-static void scene_to_clip(float sx, float sy, float *cx, float *cy)
+static inline void scene_to_clip(const nr_view *view, float sx, float sy, float *cx, float *cy)
 {
     float disp_w = s_nr.disp_w > 0 ? (float)s_nr.disp_w : 512.0f;
     float disp_h = s_nr.disp_h > 0 ? (float)s_nr.disp_h : 240.0f;
@@ -10738,16 +10797,12 @@ static void scene_to_clip(float sx, float sy, float *cx, float *cy)
     float band   = (disp_h - clip_h) * 0.5f;
     float nx = sx / disp_w;             /* 0..1 across the frame width */
     float ny = (sy - band) / clip_h;    /* 0..1 down the visible band  */
-    if (s_render_full_extent) {
-        /* The render target IS the frame: map to the full target, clip -1..1.
-         * Divide x by s_render_freeze_wf so a widescreen freeze capture (wf>1)
-         * compresses the 4:3 content to the centre and the Hor+ sides fill ±1
-         * (wf==1 -> the plain 4:3 full-extent for native_rtt / diff). */
-        *cx = (-1.0f + nx * 2.0f) / s_render_freeze_wf;
+    if (view->full) {
+        *cx = (-1.0f + nx * 2.0f) / view->wf;
         *cy =  1.0f - ny * 2.0f;        /* screen y down -> clip y up */
     } else {
-        *cx = (s_nr.p0_cx - s_nr.p0_hx) + nx * (2.0f * s_nr.p0_hx);
-        *cy = (0.0f + s_nr.p0_hy)       - ny * (2.0f * s_nr.p0_hy);
+        *cx = view->x_base + nx * view->x_span;
+        *cy = view->y_base - ny * view->y_span;
     }
 }
 
@@ -10815,15 +10870,16 @@ static inline float scene_key_channel(const scene_tri_t *st)
  * pre-pass upload.
  * Under the terrain source tint (rhi_terrain_source_tint) the sign of w
  * marks a terrain-tagged face.
+ * @param view The mapping.
  * @param o Destination vertex.
  * @param st Scene triangle.
  * @param k Vertex index, 0 to 2.
  * @param u Texture U, 0 for an untextured pass.
  * @param v Texture V, 0 for an untextured pass. */
-static inline void pack_scene_vert(rhi_vertex *o, const scene_tri_t *st, int k, float u, float v)
+static inline void pack_scene_vert(const nr_view *view, rhi_vertex *o, const scene_tri_t *st, int k, float u, float v)
 {
     float cx, cy;
-    scene_to_clip(st->v[k].sx, st->v[k].sy, &cx, &cy);
+    scene_to_clip(view, st->v[k].sx, st->v[k].sy, &cx, &cy);
     o->x = cx; o->y = cy; o->z = st->v[k].z; o->w = st->v[k].pvz;
     o->u = u; o->v = v;
     o->rgba = st->v[k].rgba; o->koff = scene_key_channel(st);
@@ -10840,10 +10896,12 @@ static inline void pack_scene_vert(rhi_vertex *o, const scene_tri_t *st, int k, 
     }
 }
 
-/** @brief Pack the three vertices of st into o[0..2] with UV 0 (pack_scene_vert). */
-static inline void pack_scene_tri(rhi_vertex *o, const scene_tri_t *st)
+/** @brief Pack the three vertices of st into o[0..2] with UV 0 (pack_scene_vert).
+ *
+ * @param view The mapping. */
+static inline void pack_scene_tri(const nr_view *view, rhi_vertex *o, const scene_tri_t *st)
 {
-    for (int k = 0; k < 3; k++) pack_scene_vert(&o[k], st, k, 0.0f, 0.0f);
+    for (int k = 0; k < 3; k++) pack_scene_vert(view, &o[k], st, k, 0.0f, 0.0f);
 }
 
 /* The current pass's inverse of scene_to_clip, composed with its viewport:
@@ -10866,13 +10924,14 @@ typedef struct { float fax, fbx, fay, fby; } scene_fc_affine;
  * and the origin, and reads the pass extent from rhi_pass_extent. A zero probe
  * delta counts as 1 and a zero extent as 1 pixel, which yields a finite but
  * meaningless map.
+ * @param view The mapping.
  * @param o Receives fax, fbx, fay, fby such that screen x = fax * fragx + fbx
  *        and screen y = fay * fragy + fby. */
-static void scene_fragcoord_affine(scene_fc_affine *o)
+static void scene_fragcoord_affine(const nr_view *view, scene_fc_affine *o)
 {
     float cx0, cy0, cx1, cy1;
-    scene_to_clip(0.0f, 0.0f, &cx0, &cy0);
-    scene_to_clip(1.0f, 1.0f, &cx1, &cy1);
+    scene_to_clip(view, 0.0f, 0.0f, &cx0, &cy0);
+    scene_to_clip(view, 1.0f, 1.0f, &cx1, &cy1);
     int vw = 0, vh = 0;
     rhi_pass_extent(s_nr.dev, &vw, &vh);
     float ax = cx1 - cx0, ay = cy1 - cy0;   /* clip units per PSX screen pixel */
@@ -10889,28 +10948,26 @@ static void scene_fragcoord_affine(scene_fc_affine *o)
  * terrain.vert replicates the CPU expression term for term from these
  * inputs; a probed or fitted affine loses about 5 subpixel LSBs at the
  * screen edges, enough to flip rasterized edge pixels against the CPU-fed
- * draws. The function reads the state scene_to_clip reads (display sizes,
- * panel 0 rect, s_render_full_extent, s_render_freeze_wf), so the two
- * mappings cannot drift apart. The pass's gl_FragCoord -> PSX screen affine
+ * draws. Both read the same view and display sizes, so the two mappings
+ * cannot drift apart. The pass's gl_FragCoord -> PSX screen affine
  * (scene_fragcoord_affine) rides every draw for the inner-rim discard; the
  * blended cover flag is cleared, and the blended draws set it
  * (bw_draw_tercache).
+ * @param view The mapping.
  * @param out Receives the parameters. */
-static void tercache_clip_params(openpete_tercache_clip *out)
+static void tercache_clip_params(const nr_view *view, openpete_tercache_clip *out)
 {
     out->disp_w = s_nr.disp_w > 0 ? (float)s_nr.disp_w : 512.0f;
     float disp_h = s_nr.disp_h > 0 ? (float)s_nr.disp_h : 240.0f;
     out->clip_h = s_nr.clip_h > 0 ? (float)s_nr.clip_h : 224.0f;
     out->band   = (disp_h - out->clip_h) * 0.5f;
-    out->x_base = s_nr.p0_cx - s_nr.p0_hx;
-    out->x_span = 2.0f * s_nr.p0_hx;
-    out->y_base = 0.0f + s_nr.p0_hy;
-    out->y_span = 2.0f * s_nr.p0_hy;
-    out->freeze_wf = s_render_freeze_wf;
-    out->full_extent = s_render_full_extent ? 1 : 0;
+    out->x_base = view->x_base; out->x_span = view->x_span;
+    out->y_base = view->y_base; out->y_span = view->y_span;
+    out->freeze_wf = view->full ? view->wf : 1.0f;
+    out->full_extent = view->full;
     out->cover = 0;
     scene_fc_affine fa;
-    scene_fragcoord_affine(&fa);
+    scene_fragcoord_affine(view, &fa);
     out->fc[0] = fa.fax; out->fc[1] = fa.fbx; out->fc[2] = fa.fay; out->fc[3] = fa.fby;
 }
 
@@ -11246,25 +11303,26 @@ static void ensure_opaque_depth(od_serve_t sv)
 
 /** @brief Pack the present scene's opaque triangles of one category into the pre-pass vertex run.
  *
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param pbuf Pre-pass vertex run, s_cz_verts vertices.
  * @param m Vertices already in @p pbuf.
  * @param category OPENPETE_SCENE_WORLD or OPENPETE_SCENE_WORLD_FILL.
  * @return The vertex count after the packed triangles. */
-static int prepass_pack_world(const scene_tri_t *scene, int scene_n, rhi_vertex *pbuf,
+static int prepass_pack_world(const nr_view *view, const scene_tri_t *scene, int scene_n, rhi_vertex *pbuf,
                               int m, int category)
 {
     for (int t = 0; t < scene_n && m + 3 <= s_cz_verts; t++) {
         int b = scene[t].blend; if (b < 0 || b > 4) b = 0;
         if (b != 0 || scene[t].category != category) continue;   /* opaque only */
-        pack_scene_tri(&pbuf[m], &scene[t]);
+        pack_scene_tri(view, &pbuf[m], &scene[t]);
         m += 3;
     }
     return m;
 }
 
-static int prepass_pack_world_runs(const scene_tri_t *scene, int scene_n, rhi_vertex *out);
+static int prepass_pack_world_runs(const nr_view *view, const scene_tri_t *scene, int scene_n, rhi_vertex *out);
 static void prepass_draw_world_runs(void);
 
 /* The pre-pass far backstop's view-Z: 4096 * 0.999 / (1 - 0.999) in float,
@@ -11364,10 +11422,11 @@ static void native_depth_prepass(od_serve_t sv)
     float prev_wf = s_render_freeze_wf;
     s_render_full_extent = 1;
     s_render_freeze_wf = sv.wf;
+    const nr_view view = nr_view_now();
     rhi_vertex *pbuf = (rhi_vertex *)s_cz_prepass.data;
     /* WORLD occluders first: untextured faces, then textured faces in
      * material runs (prepass_pack_world_runs). */
-    const int mt = prepass_pack_world_runs(scene, scene_n, pbuf);
+    const int mt = prepass_pack_world_runs(&view, scene, scene_n, pbuf);
     int m = mt;
     /* Far BACKSTOP: a fullscreen quad at view-Z ≈ 4.09M (the far sentinel)
      * drawn under everything, so every pre-pass texel is
@@ -11403,20 +11462,20 @@ static void native_depth_prepass(od_serve_t sv)
      * yields to. The fill run draws with colour off, so the colour attachment
      * the grid reduces holds WORLD depth only. */
     const int mw = m;
-    m = prepass_pack_world(scene, scene_n, pbuf, m, OPENPETE_SCENE_WORLD_FILL);
+    m = prepass_pack_world(&view, scene, scene_n, pbuf, m, OPENPETE_SCENE_WORLD_FILL);
     /* Record the PSX-screen->uv affine of THIS mapping for the consumers
      * (probe the mapping itself rather than duplicating its math):
      * u = (cx+1)/2, v = (1-cy)/2 with cx,cy affine in sx,sy. */
     {
         float cx0, cy0, cx1, cy1;
-        scene_to_clip(0.0f, 0.0f, &cx0, &cy0);
-        scene_to_clip(1.0f, 1.0f, &cx1, &cy1);
+        scene_to_clip(&view, 0.0f, 0.0f, &cx0, &cy0);
+        scene_to_clip(&view, 1.0f, 1.0f, &cx1, &cy1);
         s_od_uax = (cx1 - cx0) * 0.5f; s_od_ubx = (cx0 + 1.0f) * 0.5f;
         s_od_vay = (cy0 - cy1) * 0.5f; s_od_vby = (1.0f - cy0) * 0.5f;
     }
     /* Terrain-cache prepass affine: the same full-extent mapping, captured
      * while it is active (consumed by the arena draw inside the pass below). */
-    tercache_clip_params(&s_od_taff);
+    tercache_clip_params(&view, &s_od_taff);
     s_render_full_extent = prev_fe;
     s_render_freeze_wf = prev_wf;
     rhi_update_buffer(s_nr.prepass_vb, pbuf, sizeof(rhi_vertex) * (size_t)(m > 0 ? m : 1));
@@ -11759,11 +11818,12 @@ static int kod_pack_unkeyed(const scene_tri_t* scene, int scene_n, int full_exte
 {
     const int prev_fe = s_render_full_extent;
     s_render_full_extent = full_extent ? 1 : 0;
+    const nr_view view = nr_view_now();
     int m = 0;
     for (int t = 0; t < scene_n && m + 3 <= cap; t++) {
         const scene_tri_t* T = &scene[t];
         if (T->blend != 0 || T->category != OPENPETE_SCENE_WORLD || T->koff > 0.25f) continue;
-        pack_scene_tri(&out[m], T);
+        pack_scene_tri(&view, &out[m], T);
         m += 3;
     }
     s_render_full_extent = prev_fe;
@@ -12170,11 +12230,12 @@ static uint32_t key_order_owner_alpha(const scene_tri_t* T, int prop_class)
  * koff 0.25 (the per-pixel form, terrain_key.vert) and its key offset akc,
  * from which the key stages store the ordering view-Z at the fragment plus
  * akc; the class's other faces keep the flat key.
+ * @param view The mapping.
  * @param T Scene triangle.
  * @param prop_class Batch class, 0 to 3; 1 selects true per-vertex depth, 3 the per-pixel actor key.
  * @param tex Non-zero to carry the UVs.
  * @param out Receives three vertices. */
-static void pack_key_vert(const scene_tri_t* T, int prop_class, int tex,
+static void pack_key_vert(const nr_view *view, const scene_tri_t* T, int prop_class, int tex,
                           rhi_vertex* out)
 {
     float zflat = T->pkey > 0.25f ? pack_player_key_z(T->pkey)
@@ -12186,7 +12247,7 @@ static void pack_key_vert(const scene_tri_t* T, int prop_class, int tex,
     if ((rgba >> 24) != 0xFFu) s_nr.key_order_packed = 1;
     for (int k = 0; k < 3; k++) {
         float cx, cy;
-        scene_to_clip(T->v[k].sx, T->v[k].sy, &cx, &cy);
+        scene_to_clip(view, T->v[k].sx, T->v[k].sy, &cx, &cy);
         rhi_vertex* o = &out[k];
         /* TRUE per-vertex view-Z. Drives the prop image's true-depth raster
          * and the cutout stage's perspective UV. */
@@ -12214,7 +12275,7 @@ static void pack_key_vert(const scene_tri_t* T, int prop_class, int tex,
  * (pack_keyrun_batch). The writer receives the span the face is appended
  * to, NULL for the untextured prefix. */
 typedef int (*keyrun_admit_fn)(const scene_tri_t* t, const void* ctx);
-typedef void (*keyrun_write_fn)(const scene_tri_t* t, const keytex_span_t* sp,
+typedef void (*keyrun_write_fn)(const nr_view *view, const scene_tri_t* t, const keytex_span_t* sp,
                                 const void* ctx, rhi_vertex* out);
 
 /** @brief Return the span a textured face at vertex offset m appends to, opening a material run or the overflow sentinel when needed.
@@ -12259,11 +12320,10 @@ static keytex_span_t* keytex_span_for(const scene_tri_t* T, int m,
  * triangle capacity), ordered by tex_mat_sort, the intern and sort the
  * scene draw batches with, so runs are contiguous and few, and appended
  * span by span (keytex_span_for). Output stops at the compose vertex
- * capacity. The full-extent mapping is set for the pack and restored
- * after.
+ * capacity.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
- * @param full_extent Non-zero to map in the full-extent PSX space.
  * @param admit Face admission test.
  * @param write Vertex writer, given the face's span or NULL in the prefix.
  * @param ctx Passed to @p admit and @p write.
@@ -12272,13 +12332,11 @@ static keytex_span_t* keytex_span_for(const scene_tri_t* T, int m,
  * @param spans Receives the textured runs, capacity KEYTEX_MAX_SPANS.
  * @param nspans Receives the run count.
  * @return Vertices written. */
-static int pack_keyrun_batch(const scene_tri_t* scene, int scene_n, int full_extent,
+static int pack_keyrun_batch(const nr_view *view, const scene_tri_t* scene, int scene_n,
                              keyrun_admit_fn admit, keyrun_write_fn write,
                              const void* ctx, rhi_vertex* out, int* out_untex,
                              keytex_span_t* spans, int* nspans)
 {
-    int prev_fe = s_render_full_extent;
-    s_render_full_extent = full_extent ? 1 : 0;
     int m = 0, tex_n = 0;
     *nspans = 0;
     for (int t = 0; t < scene_n && m + 3 <= s_cz_verts; t++) {
@@ -12287,7 +12345,7 @@ static int pack_keyrun_batch(const scene_tri_t* scene, int scene_n, int full_ext
             if (tex_n < s_cz_tris) s_ktex_idx[tex_n++] = t;
             continue;
         }
-        write(&scene[t], NULL, ctx, &out[m]);
+        write(view, &scene[t], NULL, ctx, &out[m]);
         m += 3;
     }
     *out_untex = m;
@@ -12297,11 +12355,10 @@ static int pack_keyrun_batch(const scene_tri_t* scene, int scene_n, int full_ext
     for (int i = 0; i < tex_n && m + 3 <= s_cz_verts; i++) {
         const scene_tri_t* T = &scene[s_ktex_idx[i]];
         keytex_span_t* sp = keytex_span_for(T, m, spans, nspans);
-        write(T, sp, ctx, &out[m]);
+        write(view, T, sp, ctx, &out[m]);
         m += 3;
         sp->count += 3;
     }
-    s_render_full_extent = prev_fe;
     return m;
 }
 
@@ -12327,15 +12384,16 @@ static int key_run_admit(const scene_tri_t* t, const void* ctx)
  *
  * The overflow sentinel keeps its UVs, since the cutout pipe keys a drain
  * record's sub-cell by UV on that span too.
+ * @param view The mapping.
  * @param t Scene face.
  * @param sp The face's span, NULL in the untextured prefix.
  * @param ctx The batch's key_run_ctx_t.
  * @param out Receives three vertices. */
-static void key_run_write(const scene_tri_t* t, const keytex_span_t* sp,
+static void key_run_write(const nr_view *view, const scene_tri_t* t, const keytex_span_t* sp,
                           const void* ctx, rhi_vertex* out)
 {
     const key_run_ctx_t* c = (const key_run_ctx_t*)ctx;
-    pack_key_vert(t, c->prop_class, sp != NULL, out);
+    pack_key_vert(view, t, c->prop_class, sp != NULL, out);
 }
 
 /** @brief Report whether two screen triangles overlap with positive area (separating-axis test on their six edges).
@@ -12443,8 +12501,9 @@ static int pack_terrain_key_batch(const scene_tri_t* scene, int scene_n,
     key_box_t aura[KEY_AURA_BOX_MAX];
     key_run_ctx_t c = { prop_class, aura,
                         prop_class == 2 ? scene_aura_boxes(scene, scene_n, aura) : 0 };
-    return pack_keyrun_batch(scene, scene_n, full_extent, key_run_admit,
-                             key_run_write, &c, out, out_untex, spans, nspans);
+    const nr_view view = full_extent ? nr_view_full(s_render_freeze_wf) : nr_view_panel();
+    return pack_keyrun_batch(&view, scene, scene_n, key_run_admit, key_run_write,
+                             &c, out, out_untex, spans, nspans);
 }
 
 /** @brief Write one moby rank-batch triangle's three vertices.
@@ -12459,14 +12518,15 @@ static int pack_terrain_key_batch(const scene_tri_t* scene, int scene_n,
  * (the cutout stage's UV perspective and the owner depth the fragment
  * stage encodes into the rank image's alpha), the UV when textured, and
  * the (rank, ordinal) pair in sx and sy.
+ * @param view The mapping.
  * @param T Scene triangle.
  * @param tex Non-zero to carry the UVs.
  * @param out Receives three vertices. */
-static void pack_rank_vert(const scene_tri_t* T, int tex, rhi_vertex* out)
+static void pack_rank_vert(const nr_view *view, const scene_tri_t* T, int tex, rhi_vertex* out)
 {
     for (int k = 0; k < 3; k++) {
         float cx, cy;
-        scene_to_clip(T->v[k].sx, T->v[k].sy, &cx, &cy);
+        scene_to_clip(view, T->v[k].sx, T->v[k].sy, &cx, &cy);
         rhi_vertex* o = &out[k];
         float tv = T->v[k].pvz;
         /* w carries TRUE view-Z for every vertex: the cutout stage's UV
@@ -12537,15 +12597,16 @@ static void key_aura_add(key_box_t* aura, int* n, const scene_tri_t* t)
 }
 
 /** @brief Write one key batch face's vertices: pack_rank_vert for the rank batch, pack_key_vert at the batch's class otherwise.
+ * @param view The mapping.
  * @param b The batch (KB_*).
  * @param t Scene face.
  * @param sp Its material span, NULL in the untextured prefix.
  * @param out Receives three vertices. */
-static void key_batch_write(int b, const scene_tri_t* t, const keytex_span_t* sp, rhi_vertex* out)
+static void key_batch_write(const nr_view *view, int b, const scene_tri_t* t, const keytex_span_t* sp, rhi_vertex* out)
 {
     static const int k_class[KB_N] = { 0, 1, 2, -1, 3 };
-    if (b == KB_RANK) pack_rank_vert(t, sp != NULL && sp->mat.bpp >= 0, out);
-    else pack_key_vert(t, k_class[b], sp != NULL, out);
+    if (b == KB_RANK) pack_rank_vert(view, t, sp != NULL && sp->mat.bpp >= 0, out);
+    else pack_key_vert(view, t, k_class[b], sp != NULL, out);
 }
 
 /** @brief Classify every scene face into its key batches: collect the aura boxes, list the admitted faces in scene order and count each batch's textured faces.
@@ -12582,12 +12643,13 @@ static int key_batches_classify(const scene_tri_t* scene, int scene_n, int rank_
  *
  * The list is ordered by tex_mat_sort, the intern and sort the scene draw
  * batches with, and each face appends to its span (keytex_span_for).
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param b The batch (KB_*).
  * @param kb The batch; its untextured prefix is written.
  * @param idx The batch's textured scene indices, in scene order; reordered.
  * @param n Their count. */
-static void key_batch_textured(const scene_tri_t* scene, int b, key_batch_t* kb, int* idx, int n)
+static void key_batch_textured(const nr_view *view, const scene_tri_t* scene, int b, key_batch_t* kb, int* idx, int n)
 {
     NR_PROF_BEGIN("key.sort");
     tex_mat_sort(scene, idx, n);
@@ -12595,7 +12657,7 @@ static void key_batch_textured(const scene_tri_t* scene, int b, key_batch_t* kb,
     for (int i = 0; i < n && kb->m + 3 <= s_cz_verts; i++) {
         const scene_tri_t* T = &scene[idx[i]];
         keytex_span_t* sp = keytex_span_for(T, kb->m, kb->spans, &kb->nspans);
-        key_batch_write(b, T, sp, &kb->buf[kb->m]);
+        key_batch_write(view, b, T, sp, &kb->buf[kb->m]);
         kb->m += 3;
         sp->count += 3;
     }
@@ -12618,6 +12680,7 @@ static void pack_key_batches(const scene_tri_t* scene, int scene_n, int full_ext
 {
     const int prev_fe = s_render_full_extent;
     s_render_full_extent = full_extent ? 1 : 0;
+    const nr_view view = nr_view_now();
     key_box_t aura[KEY_AURA_BOX_MAX];
     int naura, ntex[KB_N], at[KB_N], tn[KB_N];
     const int nm = key_batches_classify(scene, scene_n, rank_on, aura, &naura, ntex);
@@ -12633,13 +12696,13 @@ static void pack_key_batches(const scene_tri_t* scene, int scene_n, int full_ext
             if (!(m >> b & 1u)) continue;
             if (T->textured) { s_ktex_idx[at[b] + tn[b]++] = t; continue; }
             if (kb[b].m + 3 > s_cz_verts) continue;
-            key_batch_write(b, T, NULL, &kb[b].buf[kb[b].m]);
+            key_batch_write(&view, b, T, NULL, &kb[b].buf[kb[b].m]);
             kb[b].m += 3;
         }
     }
     for (int b = 0; b < KB_N; b++) {
         kb[b].untex = kb[b].m;
-        key_batch_textured(scene, b, &kb[b], &s_ktex_idx[at[b]], tn[b]);
+        key_batch_textured(&view, scene, b, &kb[b], &s_ktex_idx[at[b]], tn[b]);
     }
     s_render_full_extent = prev_fe;
 }
@@ -12813,29 +12876,30 @@ static int prepass_run_admit(const scene_tri_t* t, const void* ctx)
 }
 
 /** @brief Write a pre-pass WORLD face's vertices (pack_scene_vert), with UVs on a material span.
+ * @param view The mapping.
  * @param t Scene face.
  * @param sp The face's span, NULL in the untextured prefix.
  * @param ctx Unused.
  * @param out Receives three vertices. */
-static void prepass_run_write(const scene_tri_t* t, const keytex_span_t* sp,
+static void prepass_run_write(const nr_view *view, const scene_tri_t* t, const keytex_span_t* sp,
                               const void* ctx, rhi_vertex* out)
 {
     (void)ctx;
     for (int k = 0; k < 3; k++)
-        pack_scene_vert(&out[k], t, k, sp ? t->v[k].u : 0.0f, sp ? t->v[k].v : 0.0f);
+        pack_scene_vert(view, &out[k], t, k, sp ? t->v[k].u : 0.0f, sp ? t->v[k].v : 0.0f);
 }
 
 /** @brief Pack the depth pre-pass's WORLD occluders: opaque untextured faces first, then textured faces in material runs.
  *
- * The layout and limits are pack_keyrun_batch's, in the full-extent
- * mapping; the runs are kept for prepass_draw_world_runs.
+ * The layout and limits are pack_keyrun_batch's; the runs are kept for prepass_draw_world_runs.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param out Pre-pass vertex run.
  * @return Vertices written. */
-static int prepass_pack_world_runs(const scene_tri_t *scene, int scene_n, rhi_vertex *out)
+static int prepass_pack_world_runs(const nr_view *view, const scene_tri_t *scene, int scene_n, rhi_vertex *out)
 {
-    s_pp_m = pack_keyrun_batch(scene, scene_n, 1, prepass_run_admit, prepass_run_write,
+    s_pp_m = pack_keyrun_batch(view, scene, scene_n, prepass_run_admit, prepass_run_write,
                                NULL, out, &s_pp_untex, s_pp_spans, &s_pp_nspans);
     return s_pp_m;
 }
@@ -12877,7 +12941,8 @@ static void terrain_key_pass_record(int full_extent, int vw, int vh)
 {
     int prev_fe = s_render_full_extent;
     s_render_full_extent = full_extent ? 1 : 0;
-    tercache_clip_params(&s_tk_last.clip);
+    const nr_view view = nr_view_now();
+    tercache_clip_params(&view, &s_tk_last.clip);
     s_render_full_extent = prev_fe;
     s_tk_last.vw = vw; s_tk_last.vh = vh;
 }
@@ -13078,6 +13143,7 @@ static int pack_moby_shell_batch(const scene_tri_t* scene, int scene_n, int full
 {
     int prev_fe = s_render_full_extent;
     s_render_full_extent = full_extent ? 1 : 0;
+    const nr_view view = nr_view_now();
     uint32_t last_mid = 0;
     int last_ord = 0, n = 0;
     for (int t = 0; t < scene_n; t++) {
@@ -13088,7 +13154,7 @@ static int pack_moby_shell_batch(const scene_tri_t* scene, int scene_n, int full
             last_ord = shell_moby_ordinal(scene, scene_n, st->mid);
         }
         for (int k = 0; k < 3; k++) {
-            pack_scene_vert(&out[n + k], st, k, 0.0f, 0.0f);
+            pack_scene_vert(&view, &out[n + k], st, k, 0.0f, 0.0f);
             out[n + k].sx = (float)st->mid;
             out[n + k].sy = (float)last_ord;
         }
@@ -13133,11 +13199,12 @@ static int pack_moby_shell_intruders(const scene_tri_t* scene, int scene_n, int 
 {
     int prev_fe = s_render_full_extent;
     s_render_full_extent = full_extent ? 1 : 0;
+    const nr_view view = nr_view_now();
     int n = 0;
     for (int t = 0; t < scene_n; t++) {
         if (!shell_intruder_face(&scene[t])) continue;
         for (int k = 0; k < 3; k++) {
-            pack_scene_vert(&out[n + k], &scene[t], k, 0.0f, 0.0f);
+            pack_scene_vert(&view, &out[n + k], &scene[t], k, 0.0f, 0.0f);
             out[n + k].sx = (float)scene[t].mid;
             out[n + k].sy = scene[t].blend ? 1.0f : 0.0f;
         }
@@ -13213,15 +13280,16 @@ static void shell_census_sample(shell_census_t* C, int p, float z, uint32_t mid,
  * The pixel of clip (cx, cy) is (w (cx + 1) / 2, h (1 - cy) / 2), the
  * window transform of every scene pass; the bounds are clamped to the
  * fronts' bounds outside SHELL_CEN_FRONT.
+ * @param view The mapping.
  * @param C The census.
  * @param st The triangle.
  * @param mode How samples fold (shell_census_sample). */
-static void shell_census_tri(shell_census_t* C, const scene_tri_t* st, int mode)
+static void shell_census_tri(const nr_view *view, shell_census_t* C, const scene_tri_t* st, int mode)
 {
     float x[3], y[3], iz[3];
     for (int k = 0; k < 3; k++) {
         float cx, cy;
-        scene_to_clip(st->v[k].sx, st->v[k].sy, &cx, &cy);
+        scene_to_clip(view, st->v[k].sx, st->v[k].sy, &cx, &cy);
         x[k] = (float)C->w * (cx + 1.0f) * 0.5f;
         y[k] = (float)C->h * (1.0f - cy) * 0.5f;
         iz[k] = 1.0f / fmaxf(st->v[k].z, 1.0f);
@@ -13447,20 +13515,21 @@ static void moby_shell_census(const scene_tri_t* scene, int scene_n, int full_ex
     if (!shell_census_reset(&C, vw, vh)) return;
     int prev_fe = s_render_full_extent;
     s_render_full_extent = full_extent ? 1 : 0;
+    const nr_view view = nr_view_now();
     const nr_snap_table* snap = ps_snap();
     shell_census_list_t L;
     const int nm = shell_census_records(scene, scene_n, snap, &L);
     for (int t = 0; t < scene_n; t++)
-        if (shell_front_face(&scene[t])) shell_census_tri(&C, &scene[t], SHELL_CEN_FRONT);
+        if (shell_front_face(&scene[t])) shell_census_tri(&view, &C, &scene[t], SHELL_CEN_FRONT);
     shell_census_bounds(&C);
     for (int t = 0; t < scene_n && C.x1 >= 0; t++) {
         if (shell_intruder_face(&scene[t]))
-            shell_census_tri(&C, &scene[t], scene[t].blend ? SHELL_CEN_INTRUDER
+            shell_census_tri(&view, &C, &scene[t], scene[t].blend ? SHELL_CEN_INTRUDER
                                                            : SHELL_CEN_OPAQUE_INTRUDER);
         if (scene[t].blend != 0) continue;
-        if (scene[t].shell) shell_census_tri(&C, &scene[t], SHELL_CEN_BACK);
+        if (scene[t].shell) shell_census_tri(&view, &C, &scene[t], SHELL_CEN_BACK);
         else if (scene[t].category == OPENPETE_SCENE_WORLD)
-            shell_census_tri(&C, &scene[t], SHELL_CEN_TERRAIN);
+            shell_census_tri(&view, &C, &scene[t], SHELL_CEN_TERRAIN);
     }
     s_render_full_extent = prev_fe;
     shell_census_tally_t T;
@@ -13663,7 +13732,8 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
           if (kpx) {
             float pcx, pcy;
             int pf = s_render_full_extent; s_render_full_extent = full_extent ? 1 : 0;
-            scene_to_clip(wx, wy, &pcx, &pcy);
+            const nr_view view = nr_view_now();
+            scene_to_clip(&view, wx, wy, &pcx, &pcy);
             s_render_full_extent = pf;
             for (int t3 = 0; t3 + 3 <= m; t3 += 3) {
                 float x0=kbuf[t3].x, y0=kbuf[t3].y, x1=kbuf[t3+1].x, y1=kbuf[t3+1].y,
@@ -13738,7 +13808,8 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
     if (openpete_tercache_frame_open()) {
         int prev_fe = s_render_full_extent;
         s_render_full_extent = full_extent ? 1 : 0;
-        openpete_tercache_clip taff; tercache_clip_params(&taff);
+        const nr_view view = nr_view_now();
+        openpete_tercache_clip taff; tercache_clip_params(&view, &taff);
         s_render_full_extent = prev_fe;
         openpete_tercache_draw(OPTC_DRAW_KEY, &taff, s_nr.vram_tex, 0, NULL);
     }
@@ -13848,10 +13919,11 @@ static int s_rim_plane;
  * differ from the last ones written, so a panel pass and a full-extent pass
  * of one present each read their own affine. Returns without binding when
  * the UBO cannot be created.
+ * @param draw The picture's draw state.
  * @param set The descriptor set: 5 on the engine's twins, 7 on a material's
  *        portal profile.
  * @param rim Nonzero to bind the inner-rim block of plane s_rim_plane. */
-static void bind_cover_block(uint32_t set, int rim)
+static void bind_cover_block(const nr_draw *draw, uint32_t set, int rim)
 {
     static uint64_t s_serial = UINT64_MAX;
     static nr_cover_block s_last;
@@ -13860,7 +13932,7 @@ static void bind_cover_block(uint32_t set, int rim)
     if (!s_cover_ubo) return;
     nr_cover_block b = *ps_cover();
     scene_fc_affine fa;
-    scene_fragcoord_affine(&fa);
+    scene_fragcoord_affine(draw->view, &fa);
     b.fc[0] = fa.fax; b.fc[1] = fa.fbx; b.fc[2] = fa.fay; b.fc[3] = fa.fby;
     const uint64_t fs = rhi_frame_serial(s_nr.dev);
     if (fs != s_serial || memcmp(&b, &s_last, sizeof b) != 0) {
@@ -13925,8 +13997,9 @@ int openpete_native_snap_pack_live(uint32_t* w, int cap)
  * The block is rewritten on the first bind of each RHI frame and again
  * whenever the table or this target's fragment affine differs from the last
  * one written, so a panel pass and a full-extent pass of one present each
- * read their own affine. */
-static void bind_snap_table(void)
+ * read their own affine.
+ * @param draw The picture's draw state. */
+static void bind_snap_table(const nr_draw *draw)
 {
     static uint64_t s_serial = UINT64_MAX;
     static uint32_t s_ver;
@@ -13935,7 +14008,7 @@ static void bind_snap_table(void)
     if (!s_snap_ssbo) return;
     const nr_snap_table* t = ps_snap();
     scene_fc_affine fa;
-    scene_fragcoord_affine(&fa);
+    scene_fragcoord_affine(draw->view, &fa);
     const uint64_t fs = rhi_frame_serial(s_nr.dev);
     if (fs != s_serial || t->ver != s_ver || memcmp(&fa, &s_fa, sizeof fa) != 0) {
         rhi_ubo_write(s_snap_ssbo, 0, s_words, snap_table_pack(t, &fa, s_words));
@@ -14048,13 +14121,14 @@ static void bind_plain_pipe(rhi_pipeline* p)
  * set 6, and the key sets of its stock pipeline; a tie-pull twin takes the
  * key sets of its stock pipeline. Binding them here keeps every call site
  * correct without per-site handling. Any other pipeline is bound alone.
+ * @param draw The picture's draw state.
  * @param p Pipeline to bind. */
-static void bind_scene_pipe(rhi_pipeline* p)
+static void bind_scene_pipe(const nr_draw *draw, rhi_pipeline* p)
 {
     rhi_bind_pipeline(s_nr.dev, p);
     const nr_cover_twin* const tw = nr_cover_entry(p);
-    if (tw) bind_cover_block(5, tw->rim);
-    if (nr_is_snap_pipe(p)) bind_snap_table();
+    if (tw) bind_cover_block(draw, 5, tw->rim);
+    if (nr_is_snap_pipe(p)) bind_snap_table(draw);
     rhi_pipeline* const st = tw ? tw->stock : nr_shell_stock_of(p);
     if (!tw && nr_is_shell_twin(p)) {
         rhi_bind_depth_tex_pair(s_nr.dev, s_nr.moby_shell_rt, s_nr.moby_shell_rt, 5);
@@ -14100,10 +14174,11 @@ typedef struct { rhi_texture *tex; float uax, ubx, vay, vby, pvw, pvh; } decal_d
  * affine is composed from the pass's gl_FragCoord affine to read the texel
  * under the fragment (u * pvw = gl_FragCoord.x for the fragment's PSX
  * screen x = fax * gl_FragCoord.x + fbx, likewise y).
+ * @param draw The picture's draw state.
  * @param o Receives the depth and its lookup constants.
  * @return 1 when a depth is available, 0 when the shadows take the
  *         depth-tested fallback. */
-static int shadow_decal_depth(decal_depth_t *o)
+static int shadow_decal_depth(const nr_draw *draw, decal_depth_t *o)
 {
     if (s_od_ready && s_nr.opaque_depth) {
         *o = (decal_depth_t){ s_nr.opaque_depth, s_od_uax, s_od_ubx, s_od_vay, s_od_vby,
@@ -14111,7 +14186,7 @@ static int shadow_decal_depth(decal_depth_t *o)
         return 1;
     }
     if (!s_nr.kod_ready || !s_nr.kod) return 0;
-    scene_fc_affine fc; scene_fragcoord_affine(&fc);
+    scene_fc_affine fc; scene_fragcoord_affine(draw->view, &fc);
     if (fc.fax == 0.0f || fc.fay == 0.0f) return 0;
     o->tex = s_nr.kod;
     o->pvw = s_nr.kod_vw; o->pvh = s_nr.kod_vh;
@@ -14175,10 +14250,11 @@ static void shadow_draw_note(const char *kind, const decal_depth_t *dd, int vert
  * OPENPETE_SHADOW_DECAL_MODE overrides the mode for the calibration and
  * census views; otherwise mode 1 (the depth rule) runs when the game
  * supplied valid parameters and mode 0 (the plain fan) when it did not.
+ * @param draw The picture's draw state.
  * @param dd The opaque depth (shadow_decal_depth). */
-static void bind_player_shadow_decal(const decal_depth_t *dd)
+static void bind_player_shadow_decal(const nr_draw *draw, const decal_depth_t *dd)
 {
-    bind_scene_pipe(s_nr.gouraud_sub_pipe);
+    bind_scene_pipe(draw, s_nr.gouraud_sub_pipe);
     rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);
     const openpete_shadow_decal_params* sp = ps_shadow();
     shadow_decal_pc pc;
@@ -14198,7 +14274,7 @@ static void bind_player_shadow_decal(const decal_depth_t *dd)
     pc.uax = dd->uax; pc.ubx = dd->ubx;
     pc.vay = dd->vay; pc.vby = dd->vby;
     pc.pvw = dd->pvw; pc.pvh = dd->pvh;
-    scene_fc_affine fc; scene_fragcoord_affine(&fc);
+    scene_fc_affine fc; scene_fragcoord_affine(draw->view, &fc);
     decal_texel_map_probe(&fc, dd);
     pc.fax = fc.fax; pc.fbx = fc.fbx;
     pc.fay = fc.fay; pc.fby = fc.fby;
@@ -14716,27 +14792,6 @@ void openpete_native_visible_y_bounds(float *ylo, float *yhi) OP_REQUIRES_SHARED
     const float band = (disp_h - clip_h) * 0.5f;
     if (ylo) *ylo = band;
     if (yhi) *yhi = band + clip_h;
-}
-
-/** @brief Compute the clip-space rect the full-frame cover quads span.
- *
- * The cover quads are the background fill, the fade and the freeze
- * backdrop. The rect is the --aspect render rect, the 4:3 sub-rect widened
- * by the Hor+ factor, so the revealed side strips get a background behind
- * the sky dome and world while the letterbox and pillarbox bars beyond it
- * stay black. In full-extent mode (native_rtt) it is the whole target.
- * @param full_extent Nonzero to span the whole target.
- * @param l Receives the left edge.
- * @param r Receives the right edge.
- * @param t Receives the top edge.
- * @param b Receives the bottom edge. */
-static void cover_rect(int full_extent, float *l, float *r, float *t, float *b)
-{
-    float fhx = s_nr.p0_hx * s_nr.ws_factor;   /* --aspect rect half-width (= p0_hx at 4:3) */
-    *l = full_extent ? -1.0f : s_nr.p0_cx - fhx;
-    *r = full_extent ?  1.0f : s_nr.p0_cx + fhx;
-    *t = full_extent ?  1.0f : s_nr.p0_hy;
-    *b = full_extent ? -1.0f : -s_nr.p0_hy;
 }
 
 /* Build + draw the native 3D scene (cyclorama + actors). full_extent=false
@@ -15490,13 +15545,14 @@ static int ut_tag_resolves(uint32_t tag) {
  * The reserve covers one bucket only, so the callers also refuse to defer
  * once the table is full (defer_ok). Emission stops when the vertex buffer
  * is full.
+ * @param view The mapping.
  * @param gi Bucket index the spans are recorded under.
  * @param scene Scene triangles.
  * @param buf Scene vertex buffer.
  * @param n First free vertex in @p buf.
  * @param dn Number of deferred triangles.
  * @return The new vertex count. */
-static int ut_emit_deferred(int gi, const scene_tri_t* scene, rhi_vertex* buf,
+static int ut_emit_deferred(const nr_view *view, int gi, const scene_tri_t* scene, rhi_vertex* buf,
                             int n, int dn)
 {
     if (dn <= 0) return n;
@@ -15518,7 +15574,7 @@ static int ut_emit_deferred(int gi, const scene_tri_t* scene, rhi_vertex* buf,
                 cur = 0;    /* absorbed: this span's tail draws stock */
             }
         }
-        pack_scene_tri(&buf[n], &scene[t]);
+        pack_scene_tri(view, &buf[n], &scene[t]);
         n += 3;
     }
     if (open && s_utmat_n < UT_MAT_SPANS)
@@ -15544,7 +15600,7 @@ typedef struct {
 /* The most requests nr_scene_reqs writes for one material. */
 #define NR_SCENE_REQS_MAX 13
 
-static void nr_material_bind(const openpete_mod_material_gpu_t* mg, int portal, int actor);
+static void nr_material_bind(const nr_draw *draw, const openpete_mod_material_gpu_t* mg, int portal, int actor);
 static int nr_scene_reqs(const openpete_mod_material_gpu_t* mg, nr_mat_req* q);
 
 /** @brief Return the material slot that caches the pipeline of one request.
@@ -16104,12 +16160,13 @@ static int ut_mat_spans_ok(int gi, int gb, int gc) {
  * pipeline inherits the group's blend class, so a material changes colour
  * math and never how the group composites; the quarter-add class has no
  * material slot, and a group drawn with it draws no spans here.
+ * @param draw The picture's draw state.
  * @param gi Untextured bucket index.
  * @param stock Pipe a span falls back to.
  * @param want_mark Nonzero to draw through the stencil-MARK twin.
  * @param blend_class The group's blend class, 0 opaque to 4 quarter-add;
  *        out of range reads as 0. */
-static void draw_ut_mat_spans(int gi, rhi_pipeline* stock, int want_mark,
+static void draw_ut_mat_spans(const nr_draw *draw, int gi, rhi_pipeline* stock, int want_mark,
                               int blend_class) {
     /* Reshade-only: a material replaces the group's COLOUR MATH, never how
      * the group composites, so the pipeline it builds inherits this group's
@@ -16131,19 +16188,19 @@ static void draw_ut_mat_spans(int gi, rhi_pipeline* stock, int want_mark,
             const nr_mat_req q = { actor ? NR_MAT_ACTOR : NR_MAT_SCENE, blend_class, 0, want_mark };
             pipe = nr_pipe_of(nr_material_pipe(&mg, &q));
             if (pipe) {
-                bind_scene_pipe(pipe);
+                bind_scene_pipe(draw, pipe);
                 rhi_bind_texture_set(s_nr.dev, s_nr.vram_tex, 0);
                 if (s_nr.mat_pack_dummy)   /* op_pack_tex: no pack art for gouraud */
                     rhi_bind_texture_set(s_nr.dev, s_nr.mat_pack_dummy, 1);
                 bind_material_keys();
-                nr_material_bind(&mg, 0, actor);
+                nr_material_bind(draw, &mg, 0, actor);
                 psx_material_hd zm;                     /* bpp 0 = untextured */
                 memset(&zm, 0, sizeof zm);
                 material_fade_fill(&zm, s_utmat[si].fade);
                 rhi_push_constants(s_nr.dev, &zm, sizeof zm);
             }
         }
-        if (!pipe) bind_scene_pipe(stock);
+        if (!pipe) bind_scene_pipe(draw, stock);
         rhi_draw(s_nr.dev, (uint32_t)s_utmat[si].count, (uint32_t)s_utmat[si].first);
     }
 }
@@ -16199,13 +16256,14 @@ static int hd_defer_push(rhi_texture *tex, const hd_pc *pc,
  * Binds hd_pipe once, binds each texture once, pushes each sub-run's
  * constants and draws it. Afterwards the SD pipeline @p self and the VRAM
  * texture are bound again. No effect on an empty queue.
+ * @param draw The picture's draw state.
  * @param hd_pipe Pipeline for the replacement textures.
  * @param self Pipeline to restore. */
-static void hd_defer_flush(rhi_pipeline *hd_pipe, rhi_pipeline *self)
+static void hd_defer_flush(const nr_draw *draw, rhi_pipeline *hd_pipe, rhi_pipeline *self)
 {
     if (!s_hd_defer_n) return;
     qsort(s_hd_defer, (size_t)s_hd_defer_n, sizeof *s_hd_defer, hd_defer_cmp);
-    bind_scene_pipe(hd_pipe);
+    bind_scene_pipe(draw, hd_pipe);
     rhi_texture *cur = NULL;
     for (int i = 0; i < s_hd_defer_n; i++) {
         hd_defer_ent *e = &s_hd_defer[i];
@@ -16214,7 +16272,7 @@ static void hd_defer_flush(rhi_pipeline *hd_pipe, rhi_pipeline *self)
         rhi_draw(s_nr.dev, e->count, e->first);
     }
     s_hd_defer_n = 0;
-    bind_scene_pipe(self);
+    bind_scene_pipe(draw, self);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
 }
 
@@ -17468,6 +17526,7 @@ static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
  * When @p restore is an opaque ACTOR twin the run draws through the
  * material's actor profile (nr_material_actor), so it keeps the twin's
  * tie-pull depth export.
+ * @param draw The picture's draw state.
  * @param r The run.
  * @param ov_mark Nonzero to build the stencil-MARK pipeline variant.
  * @param blend_class The caller group's blend class, inherited by the pipeline.
@@ -17476,7 +17535,7 @@ static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
  * @param restore Pipe the caller's stock draws continue on.
  * @return 1 when the run was drawn, 0 when tag splitting is off, the run
  *         has no tag, no selector matches, or the pipeline failed to build. */
-static int draw_run_material(const tex_run* r, int ov_mark, int blend_class,
+static int draw_run_material(const nr_draw *draw, const tex_run* r, int ov_mark, int blend_class,
                              int want_replace, rhi_pipeline* restore) {
     const scene_tri_t* s0 = tex_run_tri(r, 0);
     if (!tag_split_on() || !s0->tag) return 0;
@@ -17492,8 +17551,8 @@ static int draw_run_material(const tex_run* r, int ov_mark, int blend_class,
     const int actor = !portal && nr_material_actor(&mg, restore, blend_class);
     rhi_pipeline* pipe = material_run_pipe(&mg, ov_mark, blend_class, portal, actor);
     if (!pipe) return 0;
-    bind_scene_pipe(pipe);
-    if (portal) bind_cover_block(7, portal == 2);
+    bind_scene_pipe(draw, pipe);
+    if (portal) bind_cover_block(draw, 7, portal == 2);
     rhi_bind_texture_set(s_nr.dev, s_nr.vram_tex, 0);
     rhi_texture* pack_bound = s_nr.mat_pack_dummy;
     if (pack_bound)
@@ -17501,7 +17560,7 @@ static int draw_run_material(const tex_run* r, int ov_mark, int blend_class,
     bind_material_keys();
     /* engine block 0 + the per-instance slot's mod block (block 1+slot;
      * slot 0 = declarative binds the engine block as the mod block too). */
-    nr_material_bind(&mg, portal, actor);
+    nr_material_bind(draw, &mg, portal, actor);
     psx_material_hd mh;
     memset(&mh, 0, sizeof mh);
     mh.tpage_x = r->m.tpage_x; mh.tpage_y = r->m.tpage_y;
@@ -17518,7 +17577,7 @@ static int draw_run_material(const tex_run* r, int ov_mark, int blend_class,
         rhi_push_constants(s_nr.dev, &mh, sizeof mh);
         rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
     }
-    bind_scene_pipe(restore);   /* HD-path restore discipline */
+    bind_scene_pipe(draw, restore);   /* HD-path restore discipline */
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     return 1;
 }
@@ -17554,12 +17613,13 @@ static unsigned char* fbsnap_chain_copy(int idx, uint64_t key, int* sw, int* sh)
  * the image before the flush) and draws nothing this present; so does an
  * index with no image, since its texels name no VRAM. Without the HD pipe the
  * run draws through the stock pipeline it was batched under.
+ * @param draw The picture's draw state.
  * @param r The run.
  * @param idx Snapshot index (the run head's tpage_x).
  * @param texel_space The run head's tpage_y.
  * @param hd_pipe HD pipe, or NULL.
  * @param self Pipeline bound by the caller, restored after an HD draw. */
-static void draw_fb_snapshot_run(const tex_run* r, int idx, int texel_space,
+static void draw_fb_snapshot_run(const nr_draw *draw, const tex_run* r, int idx, int texel_space,
                                  rhi_pipeline* hd_pipe, rhi_pipeline* self) {
     if (!hd_pipe) {
         rhi_push_constants(s_nr.dev, &r->m, sizeof r->m);
@@ -17582,11 +17642,11 @@ static void draw_fb_snapshot_run(const tex_run* r, int idx, int texel_space,
     const hd_pc pc = { 0.f, 0.f, bw, bh,
                        { 1.f, 1.f, 1.f, 0.f }, { 0.f, 0.f, 0.f, 0.f },
                        { 0 }, { 0 }, { 0 } };
-    bind_scene_pipe(hd_pipe);
+    bind_scene_pipe(draw, hd_pipe);
     rhi_bind_vram(s_nr.dev, tex);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
-    bind_scene_pipe(self);
+    bind_scene_pipe(draw, self);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
 }
 
@@ -17712,10 +17772,11 @@ static rhi_pipeline* modtex_run_pipe(const scene_tri_t* s0, rhi_pipeline* hd_pip
  * modtex_run_pipe picks the pipeline of its blend class. A pending upload,
  * an id with no registration, or no HD pipe draws nothing this present: the
  * faces name no VRAM texels to fall back on.
+ * @param draw The picture's draw state.
  * @param r The run.
  * @param hd_pipe The caller's HD pipe, or NULL.
  * @param self Pipeline bound by the caller, restored after the draw. */
-static void draw_modtex_run(const tex_run* r, rhi_pipeline* hd_pipe, rhi_pipeline* self)
+static void draw_modtex_run(const nr_draw *draw, const tex_run* r, rhi_pipeline* hd_pipe, rhi_pipeline* self)
 {
     const scene_tri_t* s0 = tex_run_tri(r, 0);
     hd_pipe = modtex_run_pipe(s0, hd_pipe);
@@ -17734,11 +17795,11 @@ static void draw_modtex_run(const tex_run* r, rhi_pipeline* hd_pipe, rhi_pipelin
     }
     hd_pc pc;
     modtex_run_pc(s0, mw, mh, &pc);
-    bind_scene_pipe(hd_pipe);
+    bind_scene_pipe(draw, hd_pipe);
     rhi_bind_vram(s_nr.dev, tex);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
-    bind_scene_pipe(self);
+    bind_scene_pipe(draw, self);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
 }
 
@@ -17768,6 +17829,7 @@ static void draw_modtex_run(const tex_run* r, rhi_pipeline* hd_pipe, rhi_pipelin
  * hd_pipe with their own image; with texture-pack replacements active,
  * matched triangles draw their replacement through hd_pipe, deferred and
  * sorted by texture for the cutout pipes.
+ * @param draw The picture's draw state.
  * @param first_vert First vertex of the bucket in scene_vb.
  * @param vert_count Vertices in the bucket.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
@@ -17777,7 +17839,7 @@ static void draw_modtex_run(const tex_run* r, rhi_pipeline* hd_pipe, rhi_pipelin
  * @param hd_pipe Pipe for HD, snapshot and mod-texture runs, or NULL.
  * @param allow_override Material-override mode, 0, 1 or 2 as above.
  * @param blend_class The caller group's blend class. */
-static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
+static void draw_tex_runs(const nr_draw *draw, int first_vert, int vert_count, int tx_start,
                           const scene_tri_t* scene, rhi_pipeline* const* pipes,
                           int npipes, rhi_pipeline* hd_pipe, int allow_override,
                           int blend_class) {
@@ -17802,22 +17864,22 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                             tex_run_material(s0) };
         rhi_pipeline* const pipe = tex_run_pipe(pipes, npipes, s0);
         if (pipe != self) {
-            bind_scene_pipe(pipe);
+            bind_scene_pipe(draw, pipe);
             rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
             self = pipe;
         }
         texsel_draw_forensics(s0, allow_override, run);
-        if (allow_override && draw_run_material(&r, ov_mark, blend_class, want_replace, self)) {
+        if (allow_override && draw_run_material(draw, &r, ov_mark, blend_class, want_replace, self)) {
             i += run;
             continue;
         }
         if (s0->bpp == OPENPETE_FB_SNAPSHOT_BPP) {
-            draw_fb_snapshot_run(&r, s0->tpage_x, s0->tpage_y, hd_pipe, self);
+            draw_fb_snapshot_run(draw, &r, s0->tpage_x, s0->tpage_y, hd_pipe, self);
             i += run;
             continue;
         }
         if (s0->bpp == 32) {
-            draw_modtex_run(&r, hd_pipe, self);
+            draw_modtex_run(draw, &r, hd_pipe, self);
             i += run;
             continue;
         }
@@ -17874,11 +17936,11 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                      * the groups that never defer are. */
                     if (!hd_defer_ok || !hd_defer_push(tex, &pc, (uint32_t)(g * 3),
                                                        r.vert0 + (uint32_t)(t * 3))) {
-                        bind_scene_pipe(hd_pipe);
+                        bind_scene_pipe(draw, hd_pipe);
                         rhi_bind_vram(s_nr.dev, tex);
                         rhi_push_constants(s_nr.dev, &pc, sizeof pc);
                         rhi_draw(s_nr.dev, (uint32_t)(g * 3), r.vert0 + (uint32_t)(t * 3));
-                        bind_scene_pipe(self);
+                        bind_scene_pipe(draw, self);
                         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
                         m_pushed = 0;           /* push constants were overwritten */
                     }
@@ -17894,7 +17956,7 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
         }
         i += run;
     }
-    if (hd_defer_ok) hd_defer_flush(hd_pipe, self);
+    if (hd_defer_ok) hd_defer_flush(draw, hd_pipe, self);
 }
 
 /** @brief Report whether two triangles' screen bounding boxes overlap with nonzero area.
@@ -18088,16 +18150,17 @@ static void hud_order_census(const scene_tri_t* scene, int scene_n, int panels,
 
 /** @brief Draw the cursor's textured HUD triangles up to an index through the per-class textured HUD pipes, and advance it.
  *
+ * @param draw The picture's draw state.
  * @param c The cursor.
  * @param end Index one past the last triangle to draw; at or below
  *        c->done draws nothing. */
-static void hud_tex_draw_to(hud_tex_cursor* c, int end)
+static void hud_tex_draw_to(const nr_draw *draw, hud_tex_cursor* c, int end)
 {
     if (end <= c->done) return;
-    bind_scene_pipe(s_nr.scene_tex_hud_pipes[0]);
+    bind_scene_pipe(draw, s_nr.scene_tex_hud_pipes[0]);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-    draw_tex_runs(c->first_vert + c->done * 3, (end - c->done) * 3, c->tx_start, c->scene,
+    draw_tex_runs(draw, c->first_vert + c->done * 3, (end - c->done) * 3, c->tx_start, c->scene,
                   s_nr.scene_tex_hud_pipes, NR_HUD_TEX_PIPES, s_nr.hd_tex_pipe, 0, 0);
     c->done = end;
 }
@@ -18114,6 +18177,7 @@ static void hud_tex_draw_to(hud_tex_cursor* c, int end)
  * range is in scene order, so walking the scene for panel triangles tracks
  * the vertex offset in lockstep. The textured triangles left after the last
  * panel draw last.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param ut_first First vertex of each untextured bucket.
@@ -18122,7 +18186,7 @@ static void hud_tex_draw_to(hud_tex_cursor* c, int end)
  * @param over The layer pass (tri_in_fade_pass): 0 reads the panel range of
  *        bucket 8, 1 that of UT_BUCKET_OVER_PANEL, 2 that of
  *        UT_BUCKET_UNDER_PANEL. */
-static void draw_hud_panels_and_tex(const scene_tri_t* scene, int scene_n,
+static void draw_hud_panels_and_tex(const nr_draw *draw, const scene_tri_t* scene, int scene_n,
                                     const int* ut_first, const int* ut_count, hud_tex_cursor c,
                                     int over)
 {
@@ -18134,24 +18198,25 @@ static void draw_hud_panels_and_tex(const scene_tri_t* scene, int scene_n,
     for (int t = 0; t < scene_n && voff + 3 <= vend; t++) {
         if (scene[t].textured || scene[t].category != OPENPETE_SCENE_HUD_PANEL ||
             !tri_in_fade_pass(&scene[t], over)) continue;
-        hud_tex_draw_to(&c, hud_tex_run_end(&c, &scene[t]));
+        hud_tex_draw_to(draw, &c, hud_tex_run_end(&c, &scene[t]));
         const int b = scene[t].blend;
         rhi_pipeline *pipe = s_nr.gouraud_hud_pipes[(b > 0 && b < NR_BLEND_CLASSES) ? b : NR_BLEND_AVG];
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-        if (pipe) { bind_scene_pipe(pipe); rhi_draw(s_nr.dev, 3, (uint32_t)voff); }
+        if (pipe) { bind_scene_pipe(draw, pipe); rhi_draw(s_nr.dev, 3, (uint32_t)voff); }
         voff += 3;
     }
-    hud_tex_draw_to(&c, hud_tex_run_end(&c, NULL));
+    hud_tex_draw_to(draw, &c, hud_tex_run_end(&c, NULL));
 }
 
 /** @brief Draw the HUD particle bucket (hud_tri_under_2d) depth-off, each run of one blend class through its untextured HUD pipe.
  *
  * s_hud_under_idx names the scene triangle of each packed triangle. A blend
  * class outside the pipe family draws opaque.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param first First vertex of the bucket.
  * @param count Vertex count of the bucket; 0 draws nothing. */
-static void draw_hud_under_2d(const scene_tri_t* scene, int first, int count)
+static void draw_hud_under_2d(const nr_draw *draw, const scene_tri_t* scene, int first, int count)
 {
     if (count <= 0) return;
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
@@ -18160,14 +18225,14 @@ static void draw_hud_under_2d(const scene_tri_t* scene, int first, int count)
         const int t = s_hud_under_idx[i];
         const int b = (scene[t].blend > 0 && scene[t].blend < NR_BLEND_CLASSES) ? scene[t].blend : 0;
         if (b != run_b && run_n > 0 && s_nr.gouraud_hud_pipes[run_b]) {
-            bind_scene_pipe(s_nr.gouraud_hud_pipes[run_b]);
+            bind_scene_pipe(draw, s_nr.gouraud_hud_pipes[run_b]);
             rhi_draw(s_nr.dev, (uint32_t)run_n, (uint32_t)run_first);
         }
         if (b != run_b) { run_b = b; run_first = v; run_n = 0; }
         run_n += 3;
     }
     if (run_n > 0 && s_nr.gouraud_hud_pipes[run_b]) {
-        bind_scene_pipe(s_nr.gouraud_hud_pipes[run_b]);
+        bind_scene_pipe(draw, s_nr.gouraud_hud_pipes[run_b]);
         rhi_draw(s_nr.dev, (uint32_t)run_n, (uint32_t)run_first);
     }
 }
@@ -18193,6 +18258,7 @@ static int hud_layer_hidden(int tris)
  * OPENPETE_HUD6_ZPIPE draws bucket 6 through the opaque gouraud pipe after a
  * depth clear and returns without the default bucket 6 draw. Steps whose
  * pipes or vertices are absent are skipped.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param ut_first First vertex of each untextured bucket.
@@ -18205,7 +18271,7 @@ static int hud_layer_hidden(int tris)
  *        the over-fade buckets UT_BUCKET_OVER_PANEL and UT_BUCKET_OVER_HUD,
  *        2 the under-player buckets UT_BUCKET_UNDER_PANEL and
  *        UT_BUCKET_UNDER_HUD; the caller passes the matching textured range. */
-static void draw_hud_flat_layer(const scene_tri_t* scene, int scene_n,
+static void draw_hud_flat_layer(const nr_draw *draw, const scene_tri_t* scene, int scene_n,
                                 const int* ut_first, const int* ut_count, int tx_start,
                                 int hud_tex_first, int hud_tex_count, int over)
 {
@@ -18215,8 +18281,8 @@ static void draw_hud_flat_layer(const scene_tri_t* scene, int scene_n,
     const int under = over == FLAT_PASS_OVER_PLAYER ? ut_count[UT_BUCKET_HUD_UNDER] : 0;
     if (hud_layer_hidden((ut_count[k_pb[over]] + ut_count[hb] + hud_tex_count + under) / 3))
         return;
-    if (under) draw_hud_under_2d(scene, ut_first[UT_BUCKET_HUD_UNDER], ut_count[UT_BUCKET_HUD_UNDER]);
-    draw_hud_panels_and_tex(scene, scene_n, ut_first, ut_count,
+    if (under) draw_hud_under_2d(draw, scene, ut_first[UT_BUCKET_HUD_UNDER], ut_count[UT_BUCKET_HUD_UNDER]);
+    draw_hud_panels_and_tex(draw, scene, scene_n, ut_first, ut_count,
                             hud_tex_cursor_open(scene, tx_start, hud_tex_first, hud_tex_count), over);
     {   /* OPENPETE_HUD6_ZPIPE=1 (A/B): draw the glyph bucket through the opaque
          * depth-tested pipe after a depth clear - isolates the HUD pipe state. */
@@ -18224,7 +18290,7 @@ static void draw_hud_flat_layer(const scene_tri_t* scene, int scene_n,
         if (s_zp < 0) { const char* e = op_envrow_get("OPENPETE_HUD6_ZPIPE"); s_zp = (e && *e && *e != '0'); }
         if (s_zp && s_nr.gouraud_pipe && ut_count[hb] > 0) {
             rhi_clear_depth(s_nr.dev);
-            bind_scene_pipe(s_nr.gouraud_pipe);
+            bind_scene_pipe(draw, s_nr.gouraud_pipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
             rhi_draw(s_nr.dev, (uint32_t)ut_count[hb], (uint32_t)ut_first[hb]);
             return;
@@ -18237,7 +18303,7 @@ static void draw_hud_flat_layer(const scene_tri_t* scene, int scene_n,
          * depth-off pipe. (The textured HUD range above stays submission-order:
          * its content is constant-z 2D sprites; extend the sort there if a
          * rotating TEXTURED near-OT moby ever appears.) */
-        bind_scene_pipe(s_nr.gouraud_hud_pipes[0]);
+        bind_scene_pipe(draw, s_nr.gouraud_hud_pipes[0]);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)ut_count[hb], (uint32_t)ut_first[hb]);
     }
@@ -18400,26 +18466,25 @@ static const freeze_target_t *active_frozen(void)
     return &s_nr.frozen_tex;
 }
 
-/** @brief Give the u range of a freeze backdrop that a compose at the current widen samples.
+/** @brief Give the u range of a freeze backdrop that a picture samples.
  *
  * A backdrop rendered at widen wf holds its 4:3 picture in the centre 1/wf
- * of its width. A compose at a smaller widen (s_render_freeze_wf under the
- * full-extent mapping, where the reference-size compose beside a PsyCross
- * reference is 1; ws_factor under the panel mapping) covers only the centre
- * band of it, so u spans 0.5 +- 0.5 x (compose widen / backdrop widen) and
- * the picture keeps its true width. Equal widens, and a
+ * of its width. A picture at a smaller widen (the reference-size compose
+ * beside a PsyCross reference is at 1) covers only the centre
+ * band of it, so u spans 0.5 +- 0.5 x (picture widen / backdrop widen) and
+ * the backdrop keeps its true width. Equal widens, and a
  * snapshot at the present's own aspect (wf 0), sample u 0..1. A compose
  * wider than the backdrop also samples 0..1: shot_frozen is rendered at the
  * widest widen a capture composes at, so no compose takes that case.
+ * @param view The picture's mapping.
  * @param t The backdrop the quad samples.
  * @param u0 Receives the left u.
  * @param u1 Receives the right u. */
-static void frozen_u_span(const freeze_target_t *t, float *u0, float *u1)
+static void frozen_u_span(const nr_view *view, const freeze_target_t *t, float *u0, float *u1)
 {
     *u0 = 0.0f; *u1 = 1.0f;
     if (t->wf <= 0.0f) return;
-    const float wfc = s_render_full_extent ? s_render_freeze_wf : s_nr.ws_factor;
-    const float cwf = wfc > 0.0f ? wfc : 1.0f;
+    const float cwf = view->wf > 0.0f ? view->wf : 1.0f;
     const float k = cwf / t->wf;
     if (k >= 1.0f - 1e-4f) return;
     *u0 = 0.5f - 0.5f * k;
@@ -18436,17 +18501,18 @@ static void frozen_u_span(const freeze_target_t *t, float *u0, float *u1)
  * gives the later draw the z 1.0 ties. Called either before the group loop
  * or right after the WORLD-opaque group, where early-Z rejects the covered
  * pixels.
+ * @param draw The picture's draw state.
  * @param bg Background colour; 0 draws no fill.
  * @param ut_first First vertex of each untextured bucket.
  * @param ut_count Vertex count of each untextured bucket.
  * @param sky_ok Nonzero to draw the sky bucket and its material spans; the
  *        face-identity diagnostic (openpete_tercache_faceid) draws no sky. */
-static void draw_backdrop_fills(uint32_t bg, const int* ut_first,
+static void draw_backdrop_fills(const nr_draw *draw, uint32_t bg, const int* ut_first,
                                 const int* ut_count, int sky_ok)
 {
     if (bg != 0 && s_nr.gouraud_pipe) {
         rhi_gpu_zone_begin(s_nr.dev, "sc.bg");
-        bind_scene_pipe(s_nr.gouraud_pipe);
+        bind_scene_pipe(draw, s_nr.gouraud_pipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, 6, 0);
         rhi_gpu_zone_end(s_nr.dev);
@@ -18458,12 +18524,12 @@ static void draw_backdrop_fills(uint32_t bg, const int* ut_first,
     if (sky_ok && s_nr.gouraud_pipe && !openpete_tercache_faceid()) {
         rhi_gpu_zone_begin(s_nr.dev, "sc.sky");
         if (ut_count[UT_BUCKET_SKY] > 0) {
-            bind_scene_pipe(s_nr.gouraud_pipe);
+            bind_scene_pipe(draw, s_nr.gouraud_pipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
             rhi_draw(s_nr.dev, (uint32_t)ut_count[UT_BUCKET_SKY],
                      (uint32_t)ut_first[UT_BUCKET_SKY]);
         }
-        draw_ut_mat_spans(UT_BUCKET_SKY, s_nr.gouraud_pipe, 0, 0); /* opaque backdrop */
+        draw_ut_mat_spans(draw, UT_BUCKET_SKY, s_nr.gouraud_pipe, 0, 0); /* opaque backdrop */
         rhi_gpu_zone_end(s_nr.dev);
     }
 }
@@ -18809,6 +18875,7 @@ static int blended_world_tri(const scene_tri_t* s) {
  * textured run binds VRAM and coalesces by material inside draw_tex_runs.
  * Nothing is drawn when the pipeline is missing, or for a textured run
  * without the VRAM texture.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the packed textured range.
  * @param first_vert First vertex of the run.
@@ -18817,7 +18884,7 @@ static int blended_world_tri(const scene_tri_t* s) {
  * @param textured Nonzero for a textured run.
  * @param snap Nonzero for a run of ACTOR faces, which draws through the
  *        blended snap twin (nr_snap_twin_of) where one was built. */
-static void bw_draw_run(const scene_tri_t* scene, int tx_start, int first_vert,
+static void bw_draw_run(const nr_draw *draw, const scene_tri_t* scene, int tx_start, int first_vert,
                         int vert_count, int bl, int textured, int snap) {
     rhi_pipeline* const utp[4] = { s_nr.gouraud_blend_pipe, s_nr.gouraud_add_pipe,
                                    s_nr.gouraud_sub_ztest_pipe, s_nr.gouraud_qadd_pipe };
@@ -18830,7 +18897,7 @@ static void bw_draw_run(const scene_tri_t* scene, int tx_start, int first_vert,
                               : nr_cover_twin_of(textured ? txp[c] : utp[c]);
     rhi_pipeline* hd = nr_cover_twin_of(hdp[c]);
     if (!pipe || (textured && !s_nr.vram_tex)) return;
-    bind_scene_pipe(pipe);
+    bind_scene_pipe(draw, pipe);
     /* The subtract pipes enable the dynamic depth bias the shadow decals set;
      * subtractive world content draws at neutral bias. */
     if (bl == 3) rhi_set_depth_bias(s_nr.dev, 0.0f, 0.0f, 0.0f);
@@ -18841,7 +18908,7 @@ static void bw_draw_run(const scene_tri_t* scene, int tx_start, int first_vert,
     }
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-    draw_tex_runs(first_vert, vert_count, tx_start, scene, &pipe, 1, hd, 1, bl);
+    draw_tex_runs(draw, first_vert, vert_count, tx_start, scene, &pipe, 1, hd, 1, bl);
 }
 
 /** @brief Return the scene's key-contest images for a retained terrain colour pass.
@@ -18876,13 +18943,14 @@ enum { BW_TC_CLASSES = NR_BLEND_QADD };
  * The draw carries the portal cover flag: terrain.frag discards a fragment
  * a portal preview covers, reading the cover planes from the cache's
  * globals block and the fragment affine from tercache_clip_params.
+ * @param draw The picture's draw state.
  * @param c Class: 0 alpha, 1 additive, 2 subtractive, 3 quarter-additive.
  * @param tercache_on Nonzero when the cache is live this present; zero
  *        draws nothing. */
-static void bw_draw_tercache(int c, int tercache_on) {
+static void bw_draw_tercache(const nr_draw *draw, int c, int tercache_on) {
     if (!tercache_on) return;
     openpete_tercache_clip aff;
-    tercache_clip_params(&aff);
+    tercache_clip_params(draw->view, &aff);
     aff.cover = 1;
     openpete_tercache_draw(OPTC_DRAW_ALPHA + c, &aff, s_nr.vram_tex, 0, nr_tercache_keys());
 }
@@ -18990,13 +19058,14 @@ static void bw_snapb_census(const scene_tri_t* scene, int base, int ntri, int sn
  * one class and one texturing mode is one bind and one draw range. A run also
  * ends where a terrain-cache class draws (bw_tercache_slots). Every run takes
  * the portal cover discard (bw_draw_run).
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
  * @param first_vert First vertex of the blended world block.
  * @param vert_count Vertices in the block.
  * @param tercache_on Nonzero when the terrain cache draws its blended
  *        classes inside this pass. */
-static void draw_blended_world(const scene_tri_t* scene, int tx_start,
+static void draw_blended_world(const nr_draw *draw, const scene_tri_t* scene, int tx_start,
                                int first_vert, int vert_count, int tercache_on) {
     const int base = (first_vert - tx_start) / 3, ntri = vert_count / 3;
     const int snap_on = bw_snap_live();
@@ -19006,7 +19075,7 @@ static void draw_blended_world(const scene_tri_t* scene, int tx_start,
     if (tercache_on) bw_tercache_slots(scene, base, ntri, pos);
     int c = 0, i = 0;
     while (i < ntri) {
-        for (; c < BW_TC_CLASSES && pos[c] == i; c++) bw_draw_tercache(c, tercache_on);
+        for (; c < BW_TC_CLASSES && pos[c] == i; c++) bw_draw_tercache(draw, c, tercache_on);
         const int stop = c < BW_TC_CLASSES ? pos[c] : ntri;
         const scene_tri_t* s0 = &scene[s_txscene[base + i]];
         const int bl = s0->blend, textured = s0->textured, snap = bw_snap_tri(s0, snap_on);
@@ -19017,10 +19086,10 @@ static void draw_blended_world(const scene_tri_t* scene, int tx_start,
                 bw_snap_tri(sn, snap_on) != snap) break;
             run++;
         }
-        bw_draw_run(scene, tx_start, first_vert + i * 3, run * 3, bl, textured, snap);
+        bw_draw_run(draw, scene, tx_start, first_vert + i * 3, run * 3, bl, textured, snap);
         i += run;
     }
-    for (; c < BW_TC_CLASSES; c++) bw_draw_tercache(c, tercache_on);
+    for (; c < BW_TC_CLASSES; c++) bw_draw_tercache(draw, c, tercache_on);
 }
 
 /** @brief Count the draw ranges one order costs over a scene's blended-world triangles.
@@ -19410,6 +19479,7 @@ static void hud3d_tex_census(const scene_tri_t* scene, int scene_n, int drawn) {
  * gouraud_pipe) and the opaque textured faces (textured bucket 12,
  * scene_tex_pipe) share that one depth pass, so a textured band in front of
  * an untextured face hides it by Z.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
  * @param ut_first First vertex of the untextured faces.
@@ -19417,22 +19487,22 @@ static void hud3d_tex_census(const scene_tri_t* scene, int scene_n, int drawn) {
  * @param tx_first First vertex of the textured faces.
  * @param tx_count Vertices of the textured faces.
  * @return The textured triangles drawn. */
-static int draw_hud3d_layer(const scene_tri_t* scene, int tx_start,
+static int draw_hud3d_layer(const nr_draw *draw, const scene_tri_t* scene, int tx_start,
                             int ut_first, int ut_count, int tx_first, int tx_count) {
     const int ut_ok = s_nr.gouraud_pipe && ut_count > 0;
     const int tx_ok = s_nr.vram_tex && s_nr.scene_tex_pipe && tx_count > 0;
     if (!ut_ok && !tx_ok) return 0;
     rhi_clear_depth(s_nr.dev);
     if (ut_ok) {
-        bind_scene_pipe(s_nr.gouraud_pipe);
+        bind_scene_pipe(draw, s_nr.gouraud_pipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)ut_count, (uint32_t)ut_first);
     }
     if (!tx_ok) return 0;
-    bind_scene_pipe(s_nr.scene_tex_pipe);
+    bind_scene_pipe(draw, s_nr.scene_tex_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-    draw_tex_runs(tx_first, tx_count, tx_start, scene, &s_nr.scene_tex_pipe, 1,
+    draw_tex_runs(draw, tx_first, tx_count, tx_start, scene, &s_nr.scene_tex_pipe, 1,
                   s_nr.hd_cutout_pipe, 0, 0);
     return tx_count / 3;
 }
@@ -19482,14 +19552,15 @@ static void rim_run_add(int k, int vert, int plane)
  * Each run binds the twin with its plane's cover block (bind_scene_pipe ->
  * bind_cover_block), so its faces are discarded inside that plane's outline
  * alone; the runs keep their packing order.
+ * @param draw The picture's draw state.
  * @param k The rim bucket: 0 UTC_WORLD_RIM, 1 UTC_FILL_RIM.
  * @param p The inner-rim twin. */
-static void draw_rim_runs(int k, rhi_pipeline* p)
+static void draw_rim_runs(const nr_draw *draw, int k, rhi_pipeline* p)
 {
     for (int i = 0; i < s_rim_run_n[k]; i++) {
         const rim_run_t* r = &s_rim_runs[k][i];
         s_rim_plane = r->plane;
-        bind_scene_pipe(p);
+        bind_scene_pipe(draw, p);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)r->count, (uint32_t)r->first);
         s_rim_draws++;
@@ -19531,6 +19602,7 @@ static void rim_draw_census(int ut_v, int fill_v, int tx_v)
  * pipeline. A mod material applies through its portal profile, which keeps
  * the discard (draw_run_material); a material without one leaves the run
  * stock.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
  * @param ut_count Vertex count of the untextured rim faces (their plane runs
@@ -19539,11 +19611,11 @@ static void rim_draw_census(int ut_v, int fill_v, int tx_v)
  * @param tx_count Their vertex count.
  * @param holefill_on Nonzero when the WORLD group draws through the MARK pipes.
  * @param gi The layered group being drawn; only the WORLD group (0) draws them. */
-static void draw_portal_rim(const scene_tri_t* scene, int tx_start, int ut_count,
+static void draw_portal_rim(const nr_draw *draw, const scene_tri_t* scene, int tx_start, int ut_count,
                             int tx_first, int tx_count, int holefill_on, int gi) {
     if (gi != 0) return;
     rhi_pipeline* ut = nr_cover_twin_of(holefill_on ? s_nr.gouraud_mark_pipe : s_nr.gouraud_pipe);
-    if (ut && ut_count > 0) draw_rim_runs(0, ut);
+    if (ut && ut_count > 0) draw_rim_runs(draw, 0, ut);
     rhi_pipeline* tx = nr_cover_twin_of(holefill_on ? s_nr.scene_tex_mark_pipe : s_nr.scene_tex_pipe);
     if (!tx || tx_count <= 0 || !s_nr.vram_tex) return;
     rhi_pipeline* hd = nr_cover_twin_of(holefill_on ? s_nr.hd_cutout_mark_pipe : s_nr.hd_cutout_pipe);
@@ -19555,10 +19627,10 @@ static void draw_portal_rim(const scene_tri_t* scene, int tx_start, int ut_count
         s_rim_plane = plane;
         s_rim_tex_runs++;
         const uint32_t d0 = rhi_draw_calls(s_nr.dev);
-        bind_scene_pipe(tx);
+        bind_scene_pipe(draw, tx);
         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-        draw_tex_runs(tx_first + i * 3, run * 3, tx_start, scene, &tx, 1, hd,
+        draw_tex_runs(draw, tx_first + i * 3, run * 3, tx_start, scene, &tx, 1, hd,
                       holefill_on ? 2 : 1, 0);
         s_rim_draws += rhi_draw_calls(s_nr.dev) - d0;
         i += run;
@@ -19572,15 +19644,16 @@ static void draw_portal_rim(const scene_tri_t* scene, int tx_start, int ut_count
  * fragment inside the opening outline of the plane that accepted its face,
  * drawing the faces in runs of one plane (s_rim_runs[1]). Without a twin the
  * stock fill pipeline draws them.
+ * @param draw The picture's draw state.
  * @param count Vertex count of the faces.
  * @param holefill_on Nonzero when hole-fill is armed; zero draws nothing, as
  *        for the stock fill.
  * @param gi The layered group being drawn; the fill draws after the ACTOR
  *        group (2). */
-static void draw_portal_rim_fill(int count, int holefill_on, int gi) {
+static void draw_portal_rim_fill(const nr_draw *draw, int count, int holefill_on, int gi) {
     rhi_pipeline* p = nr_cover_twin_of(s_nr.gouraud_fill_pipe);
     if (gi != 2 || !holefill_on || !p || count <= 0) return;
-    draw_rim_runs(1, p);
+    draw_rim_runs(draw, 1, p);
 }
 
 /* Untextured single-category buckets of draw_native_scene, in vertex-buffer
@@ -19809,6 +19882,7 @@ static int hud3d_over_fade(const scene_tri_t* scene, int scene_n, uint32_t fade)
 
 /** @brief Draw the HUD3D layer (untextured bucket 9, textured bucket 12) when this call's place in the compose is the one hud3d_over_fade chose.
  *
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param tx_start First vertex of the textured block.
@@ -19818,14 +19892,14 @@ static int hud3d_over_fade(const scene_tri_t* scene, int scene_n, uint32_t fade)
  * @param txg_count Vertex count of each textured bucket.
  * @param lift The hud3d_over_fade verdict of the present.
  * @param after_fade 1 for the call after the fade pass, 0 for the one before it. */
-static void draw_hud3d_pass(const scene_tri_t* scene, int scene_n, int tx_start,
+static void draw_hud3d_pass(const nr_draw *draw, const scene_tri_t* scene, int scene_n, int tx_start,
                             const int* ut_first, const int* ut_count, const int* txg_first,
                             const int* txg_count, int lift, int after_fade)
 {
     if ((lift != 0) != (after_fade != 0)) return;
     if (hud_layer_hidden((ut_count[9] + txg_count[12]) / 3)) return;
     hud3d_tex_census(scene, scene_n,
-                     draw_hud3d_layer(scene, tx_start, ut_first[9], ut_count[9],
+                     draw_hud3d_layer(draw, scene, tx_start, ut_first[9], ut_count[9],
                                       txg_first[12], txg_count[12]));
 }
 
@@ -19833,12 +19907,13 @@ static void draw_hud3d_pass(const scene_tri_t* scene, int scene_n, int tx_start,
 
 /** @brief Draw an untextured OVERLAY bucket (the letterbox bars and other 2D flat quads) through the opaque untextured HUD pipe, depth-test off.
  *
+ * @param draw The picture's draw state.
  * @param first First vertex of the bucket.
  * @param count Vertex count of the bucket; 0 draws nothing. */
-static void draw_overlay_quads(int first, int count)
+static void draw_overlay_quads(const nr_draw *draw, int first, int count)
 {
     if (!s_nr.gouraud_hud_pipes[0] || count <= 0) return;
-    bind_scene_pipe(s_nr.gouraud_hud_pipes[0]);
+    bind_scene_pipe(draw, s_nr.gouraud_hud_pipes[0]);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)count, (uint32_t)first);
 }
@@ -19848,6 +19923,7 @@ static void draw_overlay_quads(int first, int count)
  * Panels and the textured HUD interleaved by rank, the untextured HUD, then
  * the overlay quads (draw_hud_flat_layer pass 1, draw_overlay_quads). Draws
  * nothing unless s_cz_lift is set.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param ut_first First vertex of each untextured bucket.
@@ -19855,12 +19931,12 @@ static void draw_overlay_quads(int first, int count)
  * @param tx_start First vertex of the textured block.
  * @param tex_first First vertex of the over-fade textured HUD range.
  * @param tex_count Vertex count of the over-fade textured HUD range. */
-static void draw_over_fade_2d(const scene_tri_t* scene, int scene_n, const int* ut_first,
+static void draw_over_fade_2d(const nr_draw *draw, const scene_tri_t* scene, int scene_n, const int* ut_first,
                               const int* ut_count, int tx_start, int tex_first, int tex_count)
 {
     if (!s_cz_lift) return;
-    draw_hud_flat_layer(scene, scene_n, ut_first, ut_count, tx_start, tex_first, tex_count, 1);
-    draw_overlay_quads(ut_first[UT_BUCKET_OVER_OVERLAY], ut_count[UT_BUCKET_OVER_OVERLAY]);
+    draw_hud_flat_layer(draw, scene, scene_n, ut_first, ut_count, tx_start, tex_first, tex_count, 1);
+    draw_overlay_quads(draw, ut_first[UT_BUCKET_OVER_OVERLAY], ut_count[UT_BUCKET_OVER_OVERLAY]);
 }
 
 /** @brief Draw the flat 2D that goes before the PLAYER group: pass 2, then pass 0 when hud_under is set, and print the census line.
@@ -19869,6 +19945,7 @@ static void draw_over_fade_2d(const scene_tri_t* scene, int scene_n, const int* 
  * drawn under the player, the player slot the last 2D rank compared against
  * (openpete_native_scene_mark_under_player), and the untextured HUD (bucket
  * 6) and panel (bucket 8) triangles of the over-player pass.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param ut_first First vertex of each untextured bucket.
@@ -19879,7 +19956,7 @@ static void draw_over_fade_2d(const scene_tri_t* scene, int scene_n, const int* 
  * @param hud_under Nonzero draws pass 0 here too (the states the game
  *        module's hud_under_player hook names), else pass 0 draws after the
  *        scene groups. */
-static void draw_before_player_2d(const scene_tri_t* scene, int scene_n, const int* ut_first,
+static void draw_before_player_2d(const nr_draw *draw, const scene_tri_t* scene, int scene_n, const int* ut_first,
                                   const int* ut_count, int tx_start, const int* txg_first,
                                   const int* txg_count, int hud_under)
 {
@@ -19891,10 +19968,10 @@ static void draw_before_player_2d(const scene_tri_t* scene, int scene_n, const i
         fprintf(stderr, "[census f=%u UI-UNDER] under=%d player_slot=%d hud6=%d panel=%d\n",
                 scene_present_stamp(), tris, s_under_player_slot, ut_count[6] / 3, ut_count[8] / 3);
     if (tris > 0)
-        draw_hud_flat_layer(scene, scene_n, ut_first, ut_count, tx_start, tex_first, tex_count,
+        draw_hud_flat_layer(draw, scene, scene_n, ut_first, ut_count, tx_start, tex_first, tex_count,
                             FLAT_PASS_UNDER_PLAYER);
     if (hud_under)
-        draw_hud_flat_layer(scene, scene_n, ut_first, ut_count, tx_start, txg_first[6], txg_count[6],
+        draw_hud_flat_layer(draw, scene, scene_n, ut_first, ut_count, tx_start, txg_first[6], txg_count[6],
                             FLAT_PASS_OVER_PLAYER);
 }
 
@@ -19947,8 +20024,9 @@ static int census_tri_in_view(const scene_tri_t *q, float wf)
     const float prev_wf = s_render_freeze_wf;
     s_render_full_extent = 1;
     s_render_freeze_wf = wf;
+    const nr_view view = nr_view_now();
     float x[3], y[3];
-    for (int k = 0; k < 3; k++) scene_to_clip(q->v[k].sx, q->v[k].sy, &x[k], &y[k]);
+    for (int k = 0; k < 3; k++) scene_to_clip(&view, q->v[k].sx, q->v[k].sy, &x[k], &y[k]);
     s_render_full_extent = prev_fe;
     s_render_freeze_wf = prev_wf;
     return tc_tri_in_view(x, y);
@@ -19997,8 +20075,9 @@ static int census_nearcut_record(void)
     if (nearvar <= 0) return 0;
     const int prev_fe = s_render_full_extent;
     s_render_full_extent = 1;
+    const nr_view view = nr_view_now();
     openpete_tercache_clip c;
-    tercache_clip_params(&c);
+    tercache_clip_params(&view, &c);
     s_render_full_extent = prev_fe;
     return openpete_tercache_nearcut_record(&c, s_nr.vram_tex);
 }
@@ -20224,9 +20303,9 @@ enum { CZ_PORTAL_RUNS = 32, CZ_PORTAL_SEGS = 96 };
 /* One compose: the scene, its slot index lists, the packed layout the draw
  * steps read, and the per-present state they branch on. */
 typedef struct {
+    nr_draw draw;                      /* what the draws of this picture share */
     const scene_tri_t* scene;
     int scene_n;
-    int full_extent;
     int split;                         /* tag_split_on() at the pack    */
     int words;                         /* rhi_tex_filter_models_wanted(), asked once ahead of the reserve:
                                         * another thread may announce a filter before the pack */
@@ -20436,7 +20515,7 @@ static void cz_pack_list(compose_t* c, const int* idx, int cnt, int shadow_uv)
     for (int i = 0; i < cnt && c->n + 3 <= s_cz_verts; i++) {
         const scene_tri_t* st = &c->scene[idx[i]];
         for (int k = 0; k < 3; k++)
-            pack_scene_vert(&c->buf[c->n + k], st, k, shadow_uv ? st->v[k].sx : 0.0f,
+            pack_scene_vert(c->draw.view, &c->buf[c->n + k], st, k, shadow_uv ? st->v[k].sx : 0.0f,
                             shadow_uv ? st->v[k].sy : 0.0f);
         c->n += 3;
     }
@@ -20494,7 +20573,7 @@ static void cz_emit_deferring(compose_t* c, int plain, int cand, int bucket, int
     memcpy(s_utdef_idx, ci, (size_t)cn * sizeof *ci);
     if (mark_bw)
         for (int j = 0; j < cn; j++) s_bw_deferred[ci[j]] = 1;
-    c->n = ut_emit_deferred(span_gi, c->scene, c->buf, c->n, cn);
+    c->n = ut_emit_deferred(c->draw.view, span_gi, c->scene, c->buf, c->n, cn);
 }
 
 /** @brief Pack a HUD bucket in the flat layer's painter order (hud_paint_cmp: back to front, ties in scene order).
@@ -20512,7 +20591,7 @@ static int cz_emit_hud_sorted(compose_t* c, int slot, int sorted, int cap, int* 
     for (int i = 0; i < hn; i++) { ho[i].z = hud_paint_depth(&c->scene[m[i]]); ho[i].t = m[i]; }
     if (sorted) qsort(ho, (size_t)hn, sizeof ho[0], hud_paint_cmp);
     for (int i = 0; i < hn && i < cap && c->n + 3 <= s_cz_verts; i++) {
-        pack_scene_tri(&c->buf[c->n], &c->scene[ho[i].t]);
+        pack_scene_tri(c->draw.view, &c->buf[c->n], &c->scene[ho[i].t]);
         if (idx_out) idx_out[i] = ho[i].t;
         c->n += 3;
     }
@@ -20534,7 +20613,7 @@ static void cz_hud6_dbg(const compose_t* c, int hn)
         if (!(i >= hn - 12 || (b.x1 >= 308.0f && b.x0 <= 336.0f && b.y1 >= 183.0f && b.y0 <= 214.0f)))
             continue;
         float cl[3][2];
-        for (int k = 0; k < 3; k++) scene_to_clip(T->v[k].sx, T->v[k].sy, &cl[k][0], &cl[k][1]);
+        for (int k = 0; k < 3; k++) scene_to_clip(c->draw.view, T->v[k].sx, T->v[k].sy, &cl[k][0], &cl[k][1]);
         fprintf(stderr, "[hud6] f=%u i=%d/%d t=%d z=%.4f rgba=%08X "
                 "v0=%.1f,%.1f v1=%.1f,%.1f v2=%.1f,%.1f clip=(%.4f,%.4f)(%.4f,%.4f)(%.4f,%.4f)\n",
                 ps_frame(), i, hn, ho[i].t, (double)ho[i].z, T->v[0].rgba,
@@ -20591,7 +20670,7 @@ static void cz_emit_utc(compose_t* c, int lo, int hi)
         c->ut_first[k_utc_bucket[u]] = c->n;
         if (rim >= 0) s_rim_run_n[rim] = 0;
         for (int i = 0; i < cnt && c->n + 3 <= s_cz_verts; i++) {
-            pack_scene_tri(&c->buf[c->n], &c->scene[m[i]]);
+            pack_scene_tri(c->draw.view, &c->buf[c->n], &c->scene[m[i]]);
             if (rim >= 0) rim_run_add(rim, c->n, c->scene[m[i]].portal_rim);
             c->n += 3;
         }
@@ -20629,7 +20708,7 @@ static void cz_emit_portal(compose_t* c, int sky)
             if (fresh && c->pseg_n < CZ_PORTAL_SEGS)
                 c->pseg[c->pseg_n++] = (cz_portal_seg_t){ cur, c->n, 0, mt };
         }
-        pack_scene_tri(&c->buf[c->n], st);
+        pack_scene_tri(c->draw.view, &c->buf[c->n], st);
         runs[cur].count += 3;
         if (sky && c->pseg_n && c->pseg[c->pseg_n - 1].run == cur) c->pseg[c->pseg_n - 1].count += 3;
         c->n += 3;
@@ -20665,7 +20744,7 @@ static void cz_emit_textured(compose_t* c)
     for (int i = 0; i < c->txtri; i++) {
         const scene_tri_t *st = &c->scene[s_txscene[i]];
         for (int k = 0; k < 3; k++)
-            pack_scene_vert(&c->buf[c->tx_start + i * 3 + k], st, k,
+            pack_scene_vert(c->draw.view, &c->buf[c->tx_start + i * 3 + k], st, k,
                             st->textured ? st->v[k].u : 0.0f,
                             st->textured ? st->v[k].v : 0.0f);
     }
@@ -20848,7 +20927,12 @@ static void words_plant_report(void)
             s_nr.words_plant.composes, s_nr.words_plant.over, s_nr.words_plant.overrun);
 }
 
-/** @brief Append a screen-covering quad (cover_rect) of one vertex template at the first free vertex.
+/** @brief Append a picture-covering quad of one vertex template at the first free vertex.
+ *
+ * The background fill, the fade, the freeze backdrop and the portal depth
+ * reset. It spans the view's picture, so the revealed side strips get a
+ * background behind the sky dome and world while the letterbox and
+ * pillarbox bars beyond stay black.
  * @param c The compose.
  * @param z View-Z of every vertex.
  * @param w W of every vertex.
@@ -20859,8 +20943,8 @@ static void words_plant_report(void)
  * @return The quad's first vertex. */
 static int cz_emit_quad(compose_t* c, float z, float w, uint32_t rgba, float u0, float u1, float v1)
 {
-    float l, r, t, b;
-    cover_rect(c->full_extent, &l, &r, &t, &b);
+    const nr_view *const view = c->draw.view;
+    const float l = view->l, r = view->r, t = view->t, b = view->b;
     const rhi_vertex tl = { l, t, z, u0, 0.0f, rgba, 0, .w = w };
     const rhi_vertex tr = { r, t, z, u1, 0.0f, rgba, 0, .w = w };
     const rhi_vertex br = { r, b, z, u1, v1, rgba, 0, .w = w };
@@ -20901,7 +20985,7 @@ static void cz_emit_covers(compose_t* c, uint32_t freeze)
                      (ta8 << 24);
     if (ps_freeze_retained()) trgba = 0xFFFFFFFFu;
     float u0, u1;
-    frozen_u_span(frozen_src, &u0, &u1);
+    frozen_u_span(c->draw.view, frozen_src, &u0, &u1);
     c->freeze_first = cz_emit_quad(c, 1.0f, 0.0f, trgba, u0, u1, 1.0f);
 }
 
@@ -21293,12 +21377,12 @@ typedef struct { unsigned groups; cz_step_fn fn; } cz_step_t;
 #define CZ_ALL 0x7Fu
 #define CZ_G(i) (1u << (i))
 
-/** @brief Confine the scene to the --aspect render rect (view_px_rect) unless it maps the full extent. */
+/** @brief Confine the scene to the view's picture area unless the picture is the whole image. */
 static void cz_step_scissor(compose_t* c, int gi)
 {
     (void)gi;
-    if (c->full_extent) return;
-    const openpete_px_rect_t sc = view_px_rect();
+    if (c->draw.view->full) return;
+    const openpete_px_rect_t sc = c->draw.view->rect;
     rhi_set_scissor(s_nr.dev, sc.x, sc.y, sc.w, sc.h);
 }
 
@@ -21310,7 +21394,7 @@ static void cz_step_backdrop_first(compose_t* c, int gi)
 {
     (void)gi;
     if (!c->backdrop_defer || c->freeze_first >= 0)
-        draw_backdrop_fills(c->bg, c->ut_first, c->ut_count,
+        draw_backdrop_fills(&c->draw, c->bg, c->ut_first, c->ut_count,
                             c->freeze_first < 0 && !c->backdrop_defer);
 }
 
@@ -21321,7 +21405,7 @@ static void cz_step_freeze(compose_t* c, int gi)
     if (c->freeze_first < 0) return;
     rhi_texture *frz = active_frozen()->tex;
     if (!frz) return;
-    bind_scene_pipe(c->freeze_pipe);
+    bind_scene_pipe(&c->draw, c->freeze_pipe);
     rhi_bind_vram(s_nr.dev, frz);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, 6, (uint32_t)c->freeze_first);
@@ -21347,7 +21431,7 @@ static void cz_step_zone_end(compose_t* c, int gi)
 static void cz_step_before_player_2d(compose_t* c, int gi)
 {
     (void)gi;
-    draw_before_player_2d(c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
+    draw_before_player_2d(&c->draw, c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
                           c->txg_first, c->txg_count, c->hud_under);
 }
 
@@ -21371,15 +21455,15 @@ static void cz_step_actor_front_cutscene(compose_t* c, int gi)
         rhi_pipeline* tpipe = pass ? s_nr.scene_tex_pipe : s_nr.scene_tex_punch_pipe;
         rhi_pipeline* hpipe = pass ? s_nr.hd_cutout_pipe : s_nr.hd_cutout_punch_pipe;
         if (upipe && c->ut_count[14] > 0) {
-            bind_scene_pipe(upipe);
+            bind_scene_pipe(&c->draw, upipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
             rhi_draw(s_nr.dev, (uint32_t)c->ut_count[14], (uint32_t)c->ut_first[14]);
         }
         if (c->txg_count[9] > 0 && s_nr.vram_tex && tpipe) {
-            bind_scene_pipe(tpipe);
+            bind_scene_pipe(&c->draw, tpipe);
             rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-            draw_tex_runs(c->txg_first[9], c->txg_count[9], c->tx_start, c->scene,
+            draw_tex_runs(&c->draw, c->txg_first[9], c->txg_count[9], c->tx_start, c->scene,
                           &tpipe, 1, hpipe, pass, 0);
         }
     }
@@ -21399,12 +21483,12 @@ static void cz_step_group_ut(compose_t* c, int gi)
     if (!g->utex || c->ut_count[g->utb] <= 0) return;
     decal_depth_t dd;
     if (gi != 1) {
-        bind_scene_pipe(g->utex);
-    } else if (shadow_decal_depth(&dd)) {
-        bind_player_shadow_decal(&dd);
+        bind_scene_pipe(&c->draw, g->utex);
+    } else if (shadow_decal_depth(&c->draw, &dd)) {
+        bind_player_shadow_decal(&c->draw, &dd);
         shadow_draw_note("player", &dd, c->ut_count[g->utb]);
     } else {
-        bind_scene_pipe(s_nr.gouraud_sub_ztest_pipe);
+        bind_scene_pipe(&c->draw, s_nr.gouraud_sub_ztest_pipe);
         float cb, sb, cl;
         shadow_hw_bias(&cb, &sb, &cl);
         rhi_set_depth_bias(s_nr.dev, cb, cl, sb);
@@ -21419,7 +21503,7 @@ static void cz_step_group_spans(compose_t* c, int gi)
 {
     const cz_group_t *g = &c->groups[gi];
     if (s_utmat_n && g->utex && ut_mat_spans_ok(gi, g->blend, g->gcat))
-        draw_ut_mat_spans(gi, g->utex, c->holefill_on && (gi == 0 || gi == 2), g->blend);
+        draw_ut_mat_spans(&c->draw, gi, g->utex, c->holefill_on && (gi == 0 || gi == 2), g->blend);
 }
 
 /** @brief Draw the moby shadows (textured bucket 1) in one call through the depth-aware textured decal.
@@ -21454,7 +21538,7 @@ static void cz_draw_moby_decal(const compose_t* c, const decal_depth_t* dd)
     pc.uax = dd->uax; pc.ubx = dd->ubx;
     pc.vay = dd->vay; pc.vby = dd->vby;
     pc.pvw = dd->pvw; pc.pvh = dd->pvh;
-    scene_fc_affine dfc; scene_fragcoord_affine(&dfc);
+    scene_fc_affine dfc; scene_fragcoord_affine(c->draw.view, &dfc);
     pc.fax = dfc.fax; pc.fbx = dfc.fbx;
     pc.fay = dfc.fay; pc.fby = dfc.fby;
     pc.tpage = decal_pack_tpage(m0->tpage_x, m0->tpage_y);
@@ -21475,10 +21559,10 @@ static void cz_draw_moby_decal(const compose_t* c, const decal_depth_t* dd)
             if (ds) { dpipe = ds; dslot_ok = 1; }
         }
     }
-    bind_scene_pipe(dpipe);
+    bind_scene_pipe(&c->draw, dpipe);
     rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);           /* set 0 */
     pc.key_contest = shadow_decal_bind_keys();              /* set 1 */
-    if (dslot_ok) nr_material_bind(&dmg, 0, 0);
+    if (dslot_ok) nr_material_bind(&c->draw, &dmg, 0, 0);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)c->txg_count[1], (uint32_t)c->txg_first[1]);
@@ -21501,11 +21585,11 @@ static void cz_step_group_tex(compose_t* c, int gi)
     if (c->txg_count[g->txb] <= 0 || !s_nr.vram_tex || !g->tex) return;
     decal_depth_t dd;
     if (gi == 1 && s_nr.scene_tex_sub_decal_pipe && moby_shadow_decal_enabled() &&
-        shadow_decal_depth(&dd)) {
+        shadow_decal_depth(&c->draw, &dd)) {
         cz_draw_moby_decal(c, &dd);
         return;
     }
-    bind_scene_pipe(g->tex);
+    bind_scene_pipe(&c->draw, g->tex);
     if (gi == 1) {
         float cb, sb, cl;
         shadow_hw_bias(&cb, &sb, &cl);
@@ -21520,7 +21604,7 @@ static void cz_step_group_tex(compose_t* c, int gi)
                      : NULL;
     const int mat_ok = (gi == 1) ? 0
                      : (nr_shell_stock_of(g->tex) == s_nr.scene_tex_mark_pipe ? 2 : 1);
-    draw_tex_runs(c->txg_first[g->txb], c->txg_count[g->txb], c->tx_start, c->scene, &g->tex, 1,
+    draw_tex_runs(&c->draw, c->txg_first[g->txb], c->txg_count[g->txb], c->tx_start, c->scene, &g->tex, 1,
                   hd, mat_ok, g->blend);
 }
 
@@ -21537,15 +21621,15 @@ static void cz_step_actor_front_layer(compose_t* c, int gi)
     rhi_pipeline* atex  = c->holefill_on ? s_nr.scene_tex_mark_pipe : s_nr.scene_tex_pipe;
     rhi_pipeline* acut  = c->holefill_on ? s_nr.hd_cutout_mark_pipe : s_nr.hd_cutout_pipe;
     if (apipe && c->ut_count[14] > 0) {
-        bind_scene_pipe(apipe);
+        bind_scene_pipe(&c->draw, apipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)c->ut_count[14], (uint32_t)c->ut_first[14]);
     }
     if (c->txg_count[9] > 0 && s_nr.vram_tex && atex) {
-        bind_scene_pipe(atex);
+        bind_scene_pipe(&c->draw, atex);
         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-        draw_tex_runs(c->txg_first[9], c->txg_count[9], c->tx_start, c->scene,
+        draw_tex_runs(&c->draw, c->txg_first[9], c->txg_count[9], c->tx_start, c->scene,
                       &atex, 1, acut, c->holefill_on ? 2 : 1, 0);
     }
 }
@@ -21553,7 +21637,7 @@ static void cz_step_actor_front_layer(compose_t* c, int gi)
 /** @brief Draw the portal inner-rim faces of the WORLD group through its inner-rim twins (draw_portal_rim). */
 static void cz_step_portal_rim(compose_t* c, int gi)
 {
-    draw_portal_rim(c->scene, c->tx_start, c->ut_count[16], c->txg_first[13], c->txg_count[13],
+    draw_portal_rim(&c->draw, c->scene, c->tx_start, c->ut_count[16], c->txg_first[13], c->txg_count[13],
                     c->holefill_on, gi);
 }
 
@@ -21562,7 +21646,7 @@ static void cz_step_tercache_world(compose_t* c, int gi)
 {
     (void)gi;
     if (!openpete_tercache_frame_open()) return;
-    openpete_tercache_clip aff; tercache_clip_params(&aff);
+    openpete_tercache_clip aff; tercache_clip_params(c->draw.view, &aff);
     openpete_tercache_draw(OPTC_DRAW_WORLD, &aff, s_nr.vram_tex, c->holefill_on, nr_tercache_keys());
 }
 
@@ -21571,7 +21655,7 @@ static void cz_step_world_fill(compose_t* c, int gi)
 {
     (void)gi;
     if (!c->holefill_on || c->ut_count[12] <= 0) return;
-    bind_scene_pipe(s_nr.gouraud_fill_pipe);
+    bind_scene_pipe(&c->draw, s_nr.gouraud_fill_pipe);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)c->ut_count[12], (uint32_t)c->ut_first[12]);
 }
@@ -21579,7 +21663,7 @@ static void cz_step_world_fill(compose_t* c, int gi)
 /** @brief Draw the WORLD_FILL inner-rim faces (draw_portal_rim_fill). */
 static void cz_step_rim_fill(compose_t* c, int gi)
 {
-    draw_portal_rim_fill(c->ut_count[17], c->holefill_on, gi);
+    draw_portal_rim_fill(&c->draw, c->ut_count[17], c->holefill_on, gi);
 }
 
 /** @brief Draw the terrain cache's LP hole-fill twin in the scene-fed fill's slot, before the portal stencil clear. */
@@ -21587,7 +21671,7 @@ static void cz_step_tercache_fill(compose_t* c, int gi)
 {
     (void)gi;
     if (!c->holefill_on || !openpete_tercache_frame_open()) return;
-    openpete_tercache_clip aff; tercache_clip_params(&aff);
+    openpete_tercache_clip aff; tercache_clip_params(c->draw.view, &aff);
     openpete_tercache_draw(OPTC_DRAW_FILL, &aff, s_nr.vram_tex, 0, nr_tercache_keys());
 }
 
@@ -21595,7 +21679,7 @@ static void cz_step_tercache_fill(compose_t* c, int gi)
 static void cz_step_blended_world(compose_t* c, int gi)
 {
     (void)gi;
-    draw_blended_world(c->scene, c->tx_start, c->txg_first[11], c->txg_count[11],
+    draw_blended_world(&c->draw, c->scene, c->tx_start, c->txg_first[11], c->txg_count[11],
                        openpete_tercache_frame_open());
 }
 
@@ -21620,23 +21704,23 @@ static void cz_draw_portal_sky_run(const compose_t* c, int run)
             const nr_mat_req sq = { NR_MAT_SKY, 0, 0, 0 };
             pipe = nr_pipe_of(nr_material_pipe(&mg, &sq));
             if (pipe) {
-                bind_scene_pipe(pipe);
+                bind_scene_pipe(&c->draw, pipe);
                 rhi_bind_texture_set(s_nr.dev, s_nr.vram_tex, 0);
                 if (s_nr.mat_pack_dummy)
                     rhi_bind_texture_set(s_nr.dev, s_nr.mat_pack_dummy, 1);
                 bind_material_keys();
-                nr_material_bind(&mg, 0, 0);
+                nr_material_bind(&c->draw, &mg, 0, 0);
                 psx_material_hd zm;
                 memset(&zm, 0, sizeof zm);
                 rhi_push_constants(s_nr.dev, &zm, sizeof zm);
             }
         }
-        if (!pipe) bind_scene_pipe(s_nr.gouraud_noz_pipe);
+        if (!pipe) bind_scene_pipe(&c->draw, s_nr.gouraud_noz_pipe);
         rhi_draw(s_nr.dev, (uint32_t)c->pseg[sg].count, (uint32_t)c->pseg[sg].first);
         drawn += c->pseg[sg].count;
     }
     if (drawn < sk->count) {
-        bind_scene_pipe(s_nr.gouraud_noz_pipe);
+        bind_scene_pipe(&c->draw, s_nr.gouraud_noz_pipe);
         rhi_draw(s_nr.dev, (uint32_t)(sk->count - drawn), (uint32_t)(sk->first + drawn));
     }
 }
@@ -21659,15 +21743,15 @@ static void cz_portal_order(const compose_t* c, int* order)
 static void cz_draw_portal_guard(const compose_t* c)
 {
     if (c->ut_count[10] > 0 && s_nr.gouraud_pipe) {
-        bind_scene_pipe(s_nr.gouraud_pipe);
+        bind_scene_pipe(&c->draw, s_nr.gouraud_pipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)c->ut_count[10], (uint32_t)c->ut_first[10]);
     }
     if (c->txg_count[7] > 0 && s_nr.vram_tex && s_nr.scene_tex_pipe) {
-        bind_scene_pipe(s_nr.scene_tex_pipe);
+        bind_scene_pipe(&c->draw, s_nr.scene_tex_pipe);
         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-        draw_tex_runs(c->txg_first[7], c->txg_count[7], c->tx_start, c->scene, &s_nr.scene_tex_pipe, 1,
+        draw_tex_runs(&c->draw, c->txg_first[7], c->txg_count[7], c->tx_start, c->scene, &s_nr.scene_tex_pipe, 1,
                       s_nr.hd_cutout_pipe, 0, 0);
     }
 }
@@ -21704,14 +21788,14 @@ static void cz_step_portal_sky(compose_t* c, int gi)
         const int mc = mk ? mk->count : sk->count;
         if (sk->count <= 0 || mc <= 0) continue;
         rhi_clear_stencil(s_nr.dev);
-        bind_scene_pipe(s_nr.portal_mask_pipe);
+        bind_scene_pipe(&c->draw, s_nr.portal_mask_pipe);
         float cb, sb, cl;
         portal_mask_bias(&cb, &sb, &cl);
         rhi_set_depth_bias(s_nr.dev, cb, cl, sb);
         rhi_draw(s_nr.dev, (uint32_t)mc, (uint32_t)mf);
         cz_draw_portal_sky_run(c, order[oi]);
         if (c->pfar_first >= 0 && s_nr.portal_far_pipe) {
-            bind_scene_pipe(s_nr.portal_far_pipe);
+            bind_scene_pipe(&c->draw, s_nr.portal_far_pipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
             rhi_draw(s_nr.dev, 6, (uint32_t)c->pfar_first);
         }
@@ -21723,7 +21807,7 @@ static void cz_step_portal_sky(compose_t* c, int gi)
 static void cz_step_backdrop_deferred(compose_t* c, int gi)
 {
     (void)gi;
-    if (c->backdrop_defer) draw_backdrop_fills(c->bg, c->ut_first, c->ut_count, 1);
+    if (c->backdrop_defer) draw_backdrop_fills(&c->draw, c->bg, c->ut_first, c->ut_count, 1);
 }
 
 /** @brief Print the inner-rim draw census (rim_draw_census) and open the HUD GPU zone. */
@@ -21739,7 +21823,7 @@ static void cz_step_hud_flat(compose_t* c, int gi)
 {
     (void)gi;
     if (!c->hud_under)
-        draw_hud_flat_layer(c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
+        draw_hud_flat_layer(&c->draw, c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
                             c->txg_first[6], c->txg_count[6], 0);
 }
 
@@ -21748,7 +21832,7 @@ static void cz_step_hud3d_under(compose_t* c, int gi)
 {
     (void)gi;
     c->hud3d_lift = hud3d_over_fade(c->scene, c->scene_n, c->fade);
-    draw_hud3d_pass(c->scene, c->scene_n, c->tx_start, c->ut_first, c->ut_count, c->txg_first,
+    draw_hud3d_pass(&c->draw, c->scene, c->scene_n, c->tx_start, c->ut_first, c->ut_count, c->txg_first,
                     c->txg_count, c->hud3d_lift, 0);
 }
 
@@ -21756,7 +21840,7 @@ static void cz_step_hud3d_under(compose_t* c, int gi)
 static void cz_step_overlay(compose_t* c, int gi)
 {
     (void)gi;
-    draw_overlay_quads(c->ut_first[7], c->ut_count[7]);
+    draw_overlay_quads(&c->draw, c->ut_first[7], c->ut_count[7]);
 }
 
 /** @brief Draw the full-screen fade quad over every layer above, in the PSX ABR blend.
@@ -21772,7 +21856,7 @@ static void cz_step_fade(compose_t* c, int gi)
                      : (c->fade_mode == 0) ? s_nr.gouraud_blend_pipe
                                            : s_nr.gouraud_add_pipe;
     if (!fp) return;
-    bind_scene_pipe(fp);
+    bind_scene_pipe(&c->draw, fp);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, 6, (uint32_t)c->fade_first);
 }
@@ -21781,7 +21865,7 @@ static void cz_step_fade(compose_t* c, int gi)
 static void cz_step_hud3d_over(compose_t* c, int gi)
 {
     (void)gi;
-    draw_hud3d_pass(c->scene, c->scene_n, c->tx_start, c->ut_first, c->ut_count, c->txg_first,
+    draw_hud3d_pass(&c->draw, c->scene, c->scene_n, c->tx_start, c->ut_first, c->ut_count, c->txg_first,
                     c->txg_count, c->hud3d_lift, 1);
 }
 
@@ -21789,7 +21873,7 @@ static void cz_step_hud3d_over(compose_t* c, int gi)
 static void cz_step_over_fade(compose_t* c, int gi)
 {
     (void)gi;
-    draw_over_fade_2d(c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
+    draw_over_fade_2d(&c->draw, c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
                       c->txg_first[TX_BUCKET_OVER_HUD], c->txg_count[TX_BUCKET_OVER_HUD]);
     rhi_gpu_zone_end(s_nr.dev);
 }
@@ -21845,7 +21929,7 @@ static void compose_draw(compose_t* c)
     }
     for (size_t i = 0; i < sizeof k_cz_after / sizeof k_cz_after[0]; i++) k_cz_after[i].fn(c, -1);
     NR_PROF_END();   /* cmp.record */
-    if (!c->full_extent) rhi_reset_scissor(s_nr.dev);
+    if (!c->draw.view->full) rhi_reset_scissor(s_nr.dev);
 }
 
 /** @brief Fill the layered groups' pipelines for this compose.
@@ -22010,7 +22094,7 @@ static bool draw_native_scene(bool full_extent)
     if (vram) return false;
     census_submit_note(scene, scene_n);
 
-    c.scene = scene; c.scene_n = scene_n; c.full_extent = full_extent ? 1 : 0;
+    c.scene = scene; c.scene_n = scene_n;
     c.split = tag_split_on();
     c.buf = (rhi_vertex *)s_cz_vb.data;
     c.bg = bg; c.fade = scene_fade;
@@ -22019,6 +22103,8 @@ static bool draw_native_scene(bool full_extent)
     c.backdrop_defer = backdrop_defer_on();
     cz_group_pipes(&c);
     s_render_full_extent = full_extent ? 1 : 0;
+    const nr_view view = nr_view_now();
+    c.draw.view = &view;
     words_plant_after(&c);
     compose_pack(&c, scene_freeze);
     words_plant_check(&c);
@@ -24729,10 +24815,11 @@ typedef struct {   /* C mirror of op_engine_ubo - std140, offsets load-bearing *
  * clock, whose origin the first SDL_Init sets and only SDL_Quit at exit
  * clears, so the float's step grows with the run and not with the machine's
  * uptime.
+ * @param view The mapping the block describes.
  * @param eng Block to fill; zeroed first.
  * @param w Pass width in pixels; 0 uses the offscreen width.
  * @param h Pass height in pixels; 0 uses the offscreen height. */
-static void fill_engine_block(pfx_engine_ubo_t* eng, int w, int h)
+static void fill_engine_block(const nr_view *view, pfx_engine_ubo_t* eng, int w, int h)
 {
     memset(eng, 0, sizeof *eng);
     eng->time = (float)((double)SDL_GetTicksNS() * 1e-9); /* clock-guard: wall: op_time */
@@ -24749,18 +24836,17 @@ static void fill_engine_block(pfx_engine_ubo_t* eng, int w, int h)
     /* op_scene_rect/op_scene_grid: where the canonical 512-wide PSX screen
      * maps in the pass image (mirrors scene_to_clip), so a postfx can align
      * exactly to the virtual raster the vertex snap quantizes to. */
-    if (s_render_full_extent) {
-        float wf = s_render_freeze_wf > 0.0f ? s_render_freeze_wf : 1.0f;
+    const float wf = view->wf > 0.0f ? view->wf : 1.0f;
+    if (view->full) {
         eng->scene_rect[0] = 0.5f - 0.5f / wf;  eng->scene_rect[1] = 0.0f;
         eng->scene_rect[2] = 1.0f / wf;         eng->scene_rect[3] = 1.0f;
-        eng->scene_grid[3] = wf;
     } else {
-        eng->scene_rect[0] = (s_nr.p0_cx - s_nr.p0_hx + 1.0f) * 0.5f;
-        eng->scene_rect[1] = (1.0f - s_nr.p0_hy) * 0.5f;
-        eng->scene_rect[2] = s_nr.p0_hx;
-        eng->scene_rect[3] = s_nr.p0_hy;
-        eng->scene_grid[3] = s_nr.ws_factor > 0.0f ? s_nr.ws_factor : 1.0f;
+        eng->scene_rect[0] = (view->x_base + 1.0f) * 0.5f;
+        eng->scene_rect[1] = (1.0f - view->y_base) * 0.5f;
+        eng->scene_rect[2] = view->x_span * 0.5f;
+        eng->scene_rect[3] = view->y_base;
     }
+    eng->scene_grid[3] = wf;
     eng->scene_grid[0] = s_nr.disp_w > 0 ? (float)s_nr.disp_w : 512.0f;
     eng->scene_grid[1] = s_nr.disp_h > 0 ? (float)s_nr.disp_h : 240.0f;
     eng->scene_grid[2] = s_nr.clip_h > 0 ? (float)s_nr.clip_h : 224.0f;
@@ -24768,14 +24854,15 @@ static void fill_engine_block(pfx_engine_ubo_t* eng, int w, int h)
 /** @brief Write the engine uniform block into block blk of a UBO.
  *
  * Fills a pfx_engine_ubo_t with fill_engine_block and writes it whole.
+ * @param view The mapping the block describes.
  * @param u Destination UBO.
  * @param blk Block index.
  * @param w Pass width, 0 for the swapchain width.
  * @param h Pass height, 0 for the swapchain height. */
-static void write_engine_block(rhi_ubo* u, int blk, int w, int h)
+static void write_engine_block(const nr_view *view, rhi_ubo* u, int blk, int w, int h)
 {
     pfx_engine_ubo_t eng;
-    fill_engine_block(&eng, w, h);
+    fill_engine_block(view, &eng, w, h);
     rhi_ubo_write(u, blk, &eng, sizeof eng);
 }
 
@@ -24868,13 +24955,14 @@ static void rr_snap_census(int bw)
     const scene_tri_t *sc = scene_present_buf(&n, &sbg, &sfade, NULL, NULL, NULL);
     const int fe = s_render_full_extent;
     s_render_full_extent = 1;
+    const nr_view view = nr_view_now();
     for (int t = 0; sc && t < n; t++) {
         for (int k = 0; k < 3; k++) {
             const float x = sc[t].v[k].sx;
             s_rr.snap_verts++;
             if (x != floorf(x)) continue;
             float cx, cy;
-            scene_to_clip(x, 0.0f, &cx, &cy);
+            scene_to_clip(&view, x, 0.0f, &cx, &cy);
             const double px = ((double)cx + 1.0) * 0.5 * (double)bw;
             if (px < 0.0 || px > (double)bw) { s_rr.snap_outside++; continue; }
             s_rr.snap_int++;
@@ -25003,7 +25091,8 @@ static void rr_report(const char *why, const openpete_render_res_plan_t *p, int 
     s_render_full_extent = full_extent;
     s_render_freeze_wf = cap_wf;
     pfx_engine_ubo_t eng;
-    fill_engine_block(&eng, cw, ch);
+    const nr_view view = nr_view_now();
+    fill_engine_block(&view, &eng, cw, ch);
     s_render_full_extent = fe;
     s_render_freeze_wf = fw;
     char line[512];
@@ -25156,14 +25245,15 @@ static void fill_chain_entries(int first, int n, const void* eng, uint32_t eng_l
  * Draw-time entries are interned by the draw sites' resolves, after the
  * chain uniform set's fill, so each is written on its first bind: the
  * stock, portal and decal profile blocks whose members its modules hold.
+ * @param draw The picture's draw state.
  * @param entry OPENPETE_MATERIAL_DT_CHAIN_BASE + draw-time entry id. */
-static void nr_dt_chain_write(int entry) {
+static void nr_dt_chain_write(const nr_draw *draw, int entry) {
     const int t = entry - OPENPETE_MATERIAL_DT_CHAIN_BASE;
     const unsigned gen = openpete_mods_material_dt_chain_gen();
     if (t < 0 || t >= OPENPETE_MATERIAL_DT_CHAINS || s_dt_chain_written[t] == gen) return;
     s_dt_chain_written[t] = gen;
     pfx_engine_ubo_t eng;
-    fill_engine_block(&eng, 0, 0);
+    fill_engine_block(draw->view, &eng, 0, 0);
     fill_chain_entries(entry, 1, &eng, (uint32_t)sizeof eng);
 }
 
@@ -25173,18 +25263,19 @@ static void nr_dt_chain_write(int entry) {
  * (nr_dt_chain_write). The actor profile reads the stock profile's chain
  * block, since its module numbers its cases as the stock module does, and
  * the scene's snap table at set 7 (bind_snap_table).
+ * @param draw The picture's draw state.
  * @param mg The resolved material or chain.
  * @param portal Nonzero when the draw uses the portal profile.
  * @param actor Nonzero when the draw uses the actor profile. */
-static void nr_material_bind(const openpete_mod_material_gpu_t* mg, int portal, int actor) {
+static void nr_material_bind(const nr_draw *draw, const openpete_mod_material_gpu_t* mg, int portal, int actor) {
     const openpete_mod_cdata_t* cd = portal ? &mg->frag_portal_cdata
                                    : actor  ? &mg->frag_actor_cdata : &mg->frag_cdata;
-    if (actor) bind_snap_table();
+    if (actor) bind_snap_table(draw);
     if (mg->chain < 0) {
         openpete_native_material_bind(s_nr.dev, mg->uniform_slot, cd);
         return;
     }
-    if (s_chain_ubo && mg->chain >= OPENPETE_MATERIAL_DT_CHAIN_BASE) nr_dt_chain_write(mg->chain);
+    if (s_chain_ubo && mg->chain >= OPENPETE_MATERIAL_DT_CHAIN_BASE) nr_dt_chain_write(draw, mg->chain);
     const int blk = openpete_mods_material_chain_ubo_block(mg->chain, portal ? 1 : 0);
     if (!s_chain_ubo || blk < 0) return;
     rhi_ubo_bind_data(s_nr.dev, s_chain_ubo, 0, (uint32_t)blk, nr_material_cdata(cd, s_chain_ubo));
@@ -25312,15 +25403,16 @@ static void fill_chain_entries(int first, int n, const void* eng, uint32_t eng_l
  * Installs a built combined module first (nr_chain_install). Nothing is
  * written while no member set is published. An entry whose block cannot be
  * written (it draws stock) keeps the previous content, which no draw binds.
+ * @param view The mapping the engine block describes.
  * @param mv The installed material view, or NULL for the live tables. */
-static void fill_chain_ubo(const openpete_mods_material_view_t* mv) {
+static void fill_chain_ubo(const nr_view *view, const openpete_mods_material_view_t* mv) {
     nr_chain_install();
     if (!openpete_mods_material_chain_set_current()) return;
     if (!s_chain_ubo)
         s_chain_ubo = rhi_create_ubo(s_nr.dev, OPENPETE_MATERIAL_CHAIN_BLOCK_BYTES, OPENPETE_MATERIAL_CHAIN_UBO_BLOCKS);
     if (!s_chain_ubo) return;
     pfx_engine_ubo_t eng;
-    fill_engine_block(&eng, 0, 0);
+    fill_engine_block(view, &eng, 0, 0);
     rhi_ubo_write(s_chain_ubo, 0, &eng, sizeof eng);
     const int n = mv ? mv->chain_n : openpete_mods_material_chain_count();
     const int nt = mv ? mv->ter_chain_n : openpete_mods_material_terrain_chain_count();
@@ -25335,7 +25427,12 @@ static void fill_chain_ubo(const openpete_mods_material_view_t* mv) {
  * interned material slot s, read from the installed material view or, with
  * none installed, from the mod registry's live table. The UBO is created on first
  * use. Returns at once unless a material selector or dev split is armed
- * (tag_split_on). Slots past the block count are ignored. With
+ * (tag_split_on). Slots past the block count are ignored. The engine
+ * block's op_scene_rect and op_scene_grid name the window layout's picture
+ * area whatever picture is composed: in one that is its whole image (a
+ * capture, a freeze backdrop, a --resolution base) they are not where that
+ * picture maps the PSX screen. A draw-time chain entry (nr_dt_chain_write)
+ * takes the composed picture's own mapping. With
  * OPENPETE_MATERIAL_STATS set it prints each new peak of interned slots. */
 static void fill_material_ubo(void)
 {
@@ -25344,7 +25441,8 @@ static void fill_material_ubo(void)
         s_mat_ubo = rhi_create_ubo(s_nr.dev, OPENPETE_MATERIAL_UNIFORMS_MAX,
                                    MAT_UBO_BLOCKS);
     if (!s_mat_ubo) return;
-    write_engine_block(s_mat_ubo, 0, 0, 0);
+    const nr_view view = nr_view_panel();
+    write_engine_block(&view, s_mat_ubo, 0, 0, 0);
     const openpete_mods_material_view_t *mv = openpete_mods_material_view_get();
     int nslots = mv ? mv->slot_n : openpete_mods_material_slot_count();   /* 1 + interned */
     /* Per-instance material census (OPENPETE_MATERIAL_STATS=1): the peak
@@ -25368,7 +25466,7 @@ static void fill_material_ubo(void)
                            : openpete_mods_material_slot_uniforms(s, &len);
         if (p && len) rhi_ubo_write(s_mat_ubo, 1 + s, p, len);
     }
-    fill_chain_ubo(mv);
+    fill_chain_ubo(&view, mv);
 }
 
 /* Ping-pong RT pool: two sizes in practice (window for live presents,
@@ -25638,7 +25736,8 @@ static int native_postfx_run(int point, rhi_texture* target, int w, int h)
     /* Same tick/alpha source as the present-hook ctx (mod_draw.c) -
      * shaders and mod C code can never disagree on the sub-tick phase. */
     pfx_engine_ubo_t eng;
-    fill_engine_block(&eng, w, h);
+    const nr_view view = nr_view_now();
+    fill_engine_block(&view, &eng, w, h);
     if (target) { eng.alpha = 0.0f; eng.canonical = 1; } /* dump compose */
     rhi_ubo_write(s_pfx_ubo, 0, &eng, sizeof eng);
 
@@ -27300,8 +27399,9 @@ static void tercache_readback_record(void)
     if (!openpete_tercache_frame_open()) return;
     const int prev_fe = s_render_full_extent;
     s_render_full_extent = 1;
+    const nr_view view = nr_view_now();
     openpete_tercache_clip c;
-    tercache_clip_params(&c);
+    tercache_clip_params(&view, &c);
     s_render_full_extent = prev_fe;
     (void)openpete_tercache_readback_record(&c, s_nr.vram_tex);
 }
@@ -29355,7 +29455,8 @@ static void fbsnap_px(float sx, float sy, int capw, int caph, float *px, float *
     const int   prev_fe = s_render_full_extent;
     const float prev_wf = s_render_freeze_wf;
     s_render_full_extent = 1; s_render_freeze_wf = 1.0f;
-    float cx, cy; scene_to_clip(sx, sy, &cx, &cy);
+    const nr_view view = nr_view_now();
+    float cx, cy; scene_to_clip(&view, sx, sy, &cx, &cy);
     s_render_full_extent = prev_fe; s_render_freeze_wf = prev_wf;
     *px = (cx + 1.0f) * 0.5f * (float)capw;
     *py = (1.0f - cy) * 0.5f * (float)caph;
