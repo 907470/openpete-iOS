@@ -8,6 +8,7 @@ names each script that starts the gate and what it takes for green, and a
 script that starts it and is not in the table fails this test. The openpete.exe
 here is a file whose digest is taken; no Windows program starts
 (wslenv-guard: no-launch)."""
+# mem-claim-guard: no-launch (a stub stands in for openpete)
 import ast
 import hashlib
 import json

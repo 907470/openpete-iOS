@@ -235,6 +235,10 @@ own, so a corpus leg or a claimed group never waits for itself. A launch
 waits out a timing window before it claims, and holds nothing while it
 waits. A Windows exe takes no claim. `CJ_CLAIM_WAIT_S` and `CJ_ALONE_WAIT_S`
 bound the waits, `CJ_BUDGET_MIB` replaces the budget.
+`scripts/fences/mem_claim_guard.py` (in the `openpete_launch_guards` build
+target) refuses a script with a launch that takes no claim; a launch that must
+not claim carries `mem-claim-guard: intentional <reason>`, a file that never
+starts the game `mem-claim-guard: no-launch`.
 `tests/harness/check_mem_claim.sh` (ctest `mem_claim`) covers the rules with
 stand-in games.
 

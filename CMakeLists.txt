@@ -1518,6 +1518,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME sandbox_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_sandbox_guard.py)
     set_tests_properties(sandbox_guard_selftest PROPERTIES LABELS "fence")
+    # The memory-claim fence's own tests: each form of a launch without a
+    # claim refused, each form of claim and marker passing, the checkout
+    # clean, and every claim of its shell launchers missed when removed.
+    add_test(NAME mem_claim_guard_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_mem_claim_guard.py)
+    set_tests_properties(mem_claim_guard_selftest PROPERTIES LABELS "fence")
     # The harnesses' durations under a wall clock that steps back: a leg's
     # recorded seconds, the elapsed-time helper and a crashed leg's core file.
     # Stand-in clock and files; no game runs.

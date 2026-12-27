@@ -7,6 +7,7 @@ with a stub in place of openpete, spoils one thing, and requires the gate to
 exit 64 before the stub runs, naming that thing. The unspoiled golden must
 reach the stub. No disc, BIOS, reference build or openpete build is needed.
 """
+# mem-claim-guard: no-launch (a stub stands in for openpete)
 import os
 import re
 import struct

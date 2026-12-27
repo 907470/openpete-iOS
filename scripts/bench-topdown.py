@@ -37,7 +37,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fences"))
 import bench_guard
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
-from hostenv import child_env, scratch_cards, xvfb_prefix  # noqa: E402
+from hostenv import child_env, mem_claim, scratch_cards, xvfb_prefix  # noqa: E402
 import build_lock  # noqa: E402
 import game_conf  # noqa: E402
 
@@ -116,9 +116,10 @@ def run_level(exe, game, level, args, out_dir):
                 "--screenshot-output", tr(shot)]
     # PIPE, not a file FD: a redirected fd collides with the exe's
     # --profile-out fopen on Windows (see bench-corpus.py).
-    p = subprocess.run(list(args.xvfb) + cmd, cwd=os.path.dirname(exe) or None,
-                       env=child_env(RUN_KNOBS),
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    env = child_env(RUN_KNOBS)
+    with mem_claim(cmd, env):
+        p = subprocess.run(list(args.xvfb) + cmd, cwd=os.path.dirname(exe) or None, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     out = (p.stdout or b"").decode("utf-8", "replace")
     with open(os.path.join(out_dir, "%s.log" % level), "w") as lf:
         lf.write(out)

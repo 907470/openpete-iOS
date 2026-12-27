@@ -972,11 +972,15 @@ if(NOT CMAKE_HOST_WIN32)
         # scripts/lib/sandbox.sh or hostenv.sandbox), so no run writes into
         # the player's per-user directories.
         COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/sandbox_guard.py ${CMAKE_SOURCE_DIR}
+        # A headless launch takes a claim on the machine's memory
+        # (scripts/lib/mem_claim.sh, hostenv.mem_claim), so it waits while the
+        # games already running leave no room for it.
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/mem_claim_guard.py ${CMAKE_SOURCE_DIR}
         # The keymap's KM_LEVEL / KM_DELTA flags against their consumer sites:
         # the parser enforces them for mouse sources and the unit test cannot
         # see the consumers.
         COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/keymap_flags.py ${CMAKE_SOURCE_DIR}
-        COMMENT "launcher fences: silence the pad, make env knobs cross into WSL, lock host input, private Xvfb display, sandbox the run, keymap flags match consumers"
+        COMMENT "launcher fences: silence the pad, make env knobs cross into WSL, lock host input, private Xvfb display, sandbox the run, claim its memory, keymap flags match consumers"
         VERBATIM)
 
     # Host controls reach the game through the knob registry: every host

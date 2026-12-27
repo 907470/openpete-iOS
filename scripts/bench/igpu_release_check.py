@@ -47,6 +47,7 @@ sandbox-guard: intentional the host half points every per-user path into the
 release's own root, since releases older than OPENPETE_SANDBOX ignore it.
 xvfb-guard: intentional the test machine's own display and GPU are measured.
 """
+# mem-claim-guard: intentional the legs run alone on the measuring host, not on this machine
 import argparse
 import json
 import os

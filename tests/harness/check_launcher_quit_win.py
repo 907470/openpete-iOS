@@ -25,6 +25,7 @@ start, no compiler survives, and the next launch compiles it).
 Usage: tests/harness/check_launcher_quit_win.py --app DIR --root DIR CASE...
 Exit 0 PASS, 1 FAIL.
 """
+# mem-claim-guard: intentional every launch is the Windows exe, which uses no memory of this machine
 import argparse
 import glob
 import os

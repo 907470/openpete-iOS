@@ -63,10 +63,11 @@ def main():
             print(f"test_interrupt_stack: SKIP: {game}: no program, disc or executable", file=sys.stderr)
             return 64
         want = interrupt_sp(build / "PSX.EXE")
-        run = subprocess.run([binary, "--headless", "--no-config", "--mods", "", "--mute", "1", "--vibration", "0", "--input-lock", "1",
-                              "--disc", discs[0], "--disc-cache", "0", "--frame-limit", str(VBLS)],
-                             env=dict(os.environ, OPENPETE_CB_DEBUG="1"), text=True, errors="replace",
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        cmd = [binary, "--headless", "--no-config", "--mods", "", "--mute", "1", "--vibration", "0", "--input-lock", "1",
+               "--disc", discs[0], "--disc-cache", "0", "--frame-limit", str(VBLS)]
+        with hostenv.mem_claim(cmd):
+            run = subprocess.run(cmd, env=dict(os.environ, OPENPETE_CB_DEBUG="1"), text=True, errors="replace",
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         seen = collections.Counter(int(sp, 16) for _, sp in ENTER.findall(run.stdout))
         good = run.returncode == 0 and set(seen) == {want} and seen[want] > VBLS // 2
         failed += not good

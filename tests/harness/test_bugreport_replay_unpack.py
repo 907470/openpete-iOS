@@ -37,6 +37,7 @@ bundle.
 Run: python3 -I tests/harness/test_bugreport_replay_unpack.py --build-dir build/linux-release
 (exit 0 = every case passes, 64 = no binary).
 """
+# mem-claim-guard: intentional every replay is refused for its missing --disc, before a game starts
 import argparse
 import hashlib
 import json
