@@ -1401,6 +1401,10 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME scene_bound_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/texfilter/scene_bound.py --selftest)
     set_tests_properties(scene_bound_selftest PROPERTIES LABELS "fence")
+    # The device-struct fence's own tests, on the tree's own header.
+    add_test(NAME device_struct_guard_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_device_struct_guard.py)
+    set_tests_properties(device_struct_guard_selftest PROPERTIES LABELS "fence")
     # The realloc fence's own tests: planted bad forms refuse, the accepted
     # forms pass, a root with no call is VACUOUS.
     add_test(NAME realloc_guard_selftest

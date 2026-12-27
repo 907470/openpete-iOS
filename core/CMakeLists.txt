@@ -887,6 +887,13 @@ if(NOT CMAKE_HOST_WIN32)
         COMMENT "worker-line fence: per-worker arrays fill whole cache lines"
         VERBATIM)
 
+    # The native renderer's files under nr/ share nine members of s_nr
+    # (nr/nr_device.h); device_struct_guard.py refuses any other.
+    add_custom_target(openpete_device_struct_guard ALL
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/device_struct_guard.py ${CMAKE_SOURCE_DIR}
+        COMMENT "device-struct fence: files under nr/ read the shared group of s_nr alone"
+        VERBATIM)
+
     # A realloc result is held apart from the block it replaces and tested
     # before use: `p = realloc(p, n)` loses the block on failure and leaves
     # a NULL table behind its capacity. scripts/fences/realloc_guard.py
