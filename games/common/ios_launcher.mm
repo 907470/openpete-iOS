@@ -29,6 +29,7 @@
 #include "openpete_psx.h"
 #include "ios_launcher_settings.inc.h"
 #import "ios_sky_view.h"
+#import "ios_spyro_view.h"
 #include "ios_sky_cache.h"
 
 static NSString* const kDiscKey = @"OpenPeteLauncherDisc";
@@ -218,6 +219,8 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
 @property(nonatomic) UIImageView* artView;
 @property(nonatomic) OPSkyView* sky;
 @property(nonatomic) UIButton* levelChip;
+@property(nonatomic) OPSpyroView* spyro;
+@property(nonatomic) BOOL spyroTried;
 @property(nonatomic) int skyGen;
 @property(nonatomic) NSString* skyTag;
 @property(nonatomic) BOOL polling;
@@ -275,6 +278,7 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
 - (void)updateSky:(OPGame*)g {
     self.artView.alpha = 0.40;
     self.levelChip.hidden = YES;
+    self.spyro.hidden = YES; [self.spyro stop];
     if (![self plays:self.shown]) { self.sky.hidden = YES; [self.sky stop]; return; }
     NSString* disc = self.picked[g.tag];
     std::string gid = std::string("spyro-") + g.tag.UTF8String[g.tag.length - 1];
@@ -289,6 +293,13 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
     self.sky.hidden = NO;
     self.artView.alpha = 0.0;
     [self.sky start];
+    if (!self.spyroTried) {
+        self.spyroTried = YES;
+        NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        [self.spyro loadFolder:[docs stringByAppendingPathComponent:@"SpyroCapture"]];
+    }
+    self.spyro.hidden = !(self.spyro.hasSpyro && self.tab == OPTabGames);
+    if (self.spyro.hidden) [self.spyro stop]; else [self.spyro start];
     self.levelChip.hidden = self.tab != OPTabGames;
 }
 
@@ -327,6 +338,11 @@ typedef NS_ENUM(NSInteger, OPTab) { OPTabGames, OPTabSaves, OPTabLogs, OPTabSett
     self.sky.hidden = YES;
     self.sky.alpha = 0.85;
     [v addSubview:self.sky];
+    // Spyro flying across the sky, from the player's own capture (Settings > Capture Spyro), if any.
+    self.spyro = [[OPSpyroView alloc] initWithFrame:v.bounds];
+    self.spyro.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.spyro.hidden = YES;
+    [v addSubview:self.spyro];
     // The level chip, bottom right: the level whose sky shows; a tap shows the next one.
     self.levelChip = [UIButton buttonWithType:UIButtonTypeSystem];
     self.levelChip.translatesAutoresizingMaskIntoConstraints = NO;
@@ -939,7 +955,7 @@ static NSArray<NSString*>* cueReferences(NSString* cuePath) {
     [self remember:disc forGame:g];
     [NSUserDefaults.standardUserDefaults setObject:g.tag forKey:kLastKey];
     self.chosen = disc;
-    [self.sky stop];
+    [self.sky stop]; [self.spyro stop];
     ios_sky_cache_wait();   // the game's install must not overlap the dome job
     self.done = YES;
 }
