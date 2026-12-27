@@ -102,11 +102,23 @@ Modes:
   join <report>   an OPENPETE_THREAD_ROLE_REPORT file joined to the site
                   list; a site no run reached shows as zero.
 
+Cache. Check 1, check 3 and check 2's scan of one TU are kept in a cache all
+checkouts of the machine share (thread_roles_cache.py says what the key
+holds). A TU with a refusal or a parse failure is never kept. What the TUs
+say together (declarations that disagree, rows no TU refers to, the
+population) is computed on every run. The last line counts the TUs taken from
+the cache and those parsed. `range`, the verdict on what lands, neither reads
+nor writes the cache.
+
 Environment:
   OPENPETE_THREAD_ROLES_DB        linux-release database path.
   OPENPETE_THREAD_ROLES_MINGW_DB  windows-mingw database path; missing, the
                                   windows-mingw preset is configured.
   OPENPETE_THREAD_ROLES_JOBS      parallel TUs (default half the CPUs, at most 16).
+  OPENPETE_THREAD_ROLES_CACHE     the result cache's directory (default
+                                  $XDG_CACHE_HOME/openpete-thread-roles);
+                                  0: no cache, every selected TU is parsed;
+                                  `range` runs so whatever it says.
   OPENPETE_NO_COMMITS=1           `check --armed` passes unarmed.
   OPENPETE_THREAD_ROLES_ACCEPT    the reason for a row added to a TSV on this
                                   commit; it names each added global, or a
@@ -130,9 +142,14 @@ import tempfile
 import time
 
 import ratchet_lib as lib
+import thread_roles_cache as cache
 from ratchet_lib import Refusal, say, git, is_header, entry_flags
 import thread_roles_globals as pop
 
+# The fence's modules as this process loaded them; the cache is off for a run
+# during which one is written.
+LOADED = {f: cache.signature(f) for f in (
+    os.path.abspath(p) for p in (__file__, pop.__file__, cache.__file__, lib.__file__))}
 # False: check 2 prints what it would refuse and refuses nothing.
 CHECK2_ARMED = False
 SCOPE_ROOTS = ("core/", "games/", "tests/")
@@ -140,6 +157,8 @@ FENCE = lib.Fence("thread-roles", "thread_roles.py", "", SCOPE_ROOTS,
                   "OPENPETE_THREAD_ROLES_DB")
 ROLES_H = "core/include/openpete_thread_roles.h"
 FENCE_SCRIPT = "scripts/fences/thread_roles.py"
+FENCE_SCRIPTS = (FENCE_SCRIPT, "scripts/fences/thread_roles_globals.py",
+                 "scripts/fences/thread_roles_cache.py")
 RUNTIME_C = "core/runtime/thread_roles.c"
 STAMP = "thread_roles.stamp"
 CLANG = {"c": "clang-19", "c++": "clang++-19"}
@@ -418,7 +437,8 @@ class Walk:
         self.row_macros = set()   # rows whose body holds a role macro
         self.n = 0
         K = ci().CursorKind
-        args = list(flags) + ["-Wno-everything"]
+        # libclang moves this process to the working directory it is given.
+        args = list(flags) + ["-Wno-everything", "-working-directory=" + directory]
         if MINGW_TARGET in flags:
             # libclang 14 finds its builtin headers (stdbool.h, stdarg.h) for
             # the host target only; name its resource directory for mingw.
@@ -1055,25 +1075,78 @@ SEAL_ERR = re.compile(r"const-qualified|read-only|discards qualifiers|drops '?co
 
 
 def analyse(task):
-    """Worker: one (rel, db name, directory, flags) entry. -> result dict."""
+    """Worker: one (rel, db name, directory, flags) entry, from the cache when
+    it holds the entry's result. -> result dict; `cached` tells which."""
     ctx, rel, dbname, directory, flags = task
     t0 = time.monotonic()
+    c2 = ctx.get("c2")
+    scan = c2 is not None and rel in c2["tus"]
+    where = ctx.get("cache")
+    key = None
+    if where:
+        lang = lang_of(rel, flags)
+        key = cache.Key(ctx, rel, [CLANG[lang]] + list(flags) + CLANG_CHECK[1:], flags, directory,
+                        cxx_includes(MINGW_TARGET in flags) if lang == "c++" else None)
+    text = read_text(os.path.join(ctx["root"], rel))
+    walked = scan or named(ctx, rel, text)
+    parts = {}
+    if key is not None and key.ok:
+        parts["result"] = key.part("result", walked)
+        if scan:
+            parts["c2"] = key.scan_part(c2)
+        held = {n: cache.load(where, k, key) for n, k in parts.items()}
+        if None not in held.values():
+            res = dict(held["result"], rel=rel, db=dbname, cached=True)
+            if scan:
+                res["c2"] = held["c2"]
+            res["sec"] = time.monotonic() - t0
+            return res
+    res = analyse_tu(ctx, rel, dbname, directory, flags, text, walked, scan)
+    opened = res.pop("opened", ())
+    if parts and not res["refusals"] and not res["parse"]:
+        store_result(where, key, parts, res, opened)
+    res["cached"] = False
+    res["sec"] = time.monotonic() - t0
+    return res
+
+
+def store_result(where, key, parts, res, opened):
+    """Store a clean result under its keys: check 2's scan apart from the
+    rest, since a commit's scan differs from a build's and the rest does not.
+    opened: the files libclang read."""
+    data = {"result": {k: v for k, v in res.items() if k not in ("c2", "rel", "db")},
+            "c2": res.get("c2")}
+    try:
+        kept = {n: cache.portable(data[n], key) for n in parts}
+    except cache.NotPortable:
+        return
+    if key.covers(opened) and key.still_holds():
+        for n, k in parts.items():
+            cache.store(where, k, kept[n])
+
+
+def named(ctx, rel, text):
+    """Whether check 3 walks a TU whatever check 2 asks: its text names an
+    annotated function, a slot, a role macro or a sealed global."""
+    return (ctx["walk_re"].search(text) is not None
+            or rel in ctx["sealed_files"] or rel in ctx["writer_files"]
+            or (ctx["redecl_re"] is not None and ctx["redecl_re"].search(text) is not None))
+
+
+def analyse_tu(ctx, rel, dbname, directory, flags, text, walked, scan):
+    """The analysis of one entry whose source reads text. walked: run the
+    libclang pass; scan: with check 2's scan. -> result dict; `opened` lists
+    the files the libclang pass read."""
     res = {"rel": rel, "db": dbname, "refusals": [], "parse": [], "decl_attrs": {},
            "rows_defined": [], "kinds": {}, "walked": False, "rewritten": False,
            "tsa": 0, "seal": 0, "diags": [], "slot_stores": []}
     root = ctx["root"]
     main = os.path.join(root, rel)
-    text = read_text(main)
     lang = lang_of(rel, flags)
     tmp = tempfile.mkdtemp(prefix="thread-roles-", dir=ctx["tmp"])
     pairs = []
     rewritten_main = None
-    c2 = ctx.get("c2")
-    scan = c2 is not None and rel in c2["tus"]
-    need_walk = (scan or ctx["walk_re"].search(text) is not None
-                 or rel in ctx["sealed_files"] or rel in ctx["writer_files"]
-                 or (ctx["redecl_re"] is not None and ctx["redecl_re"].search(text)))
-    if need_walk:
+    if walked:
         try:
             w = Walk(ctx, rel, directory, flags)
         except Exception as e:   # libclang could not parse at all
@@ -1090,7 +1163,8 @@ def analyse(task):
         res["kinds"] = w.kinds
         res["slot_stores"] = w.slot_stores
         if scan:
-            res["c2"] = pop.scan_tu(ci(), w.tu, c2, ctx, FENCE, reader(ctx))
+            res["c2"] = pop.scan_tu(ci(), w.tu, ctx["c2"], ctx, FENCE, reader(ctx))
+        res["opened"] = {i.include.name for i in w.tu.get_includes()}
         if (w.edits or w.helpers) and not ctx["no_rewrite"]:
             rewritten_main = apply_edits(text, w.edits, w.helpers)
         helper_names = w.helper_names
@@ -1159,7 +1233,6 @@ def analyse(task):
     if p.returncode != 0 and not res["refusals"] and not res["parse"]:
         res["parse"].append("%s: clang-19 exit %d: %s" % (rel, p.returncode,
                                                          p.stderr.strip()[-400:]))
-    res["sec"] = time.monotonic() - t0
     return res
 
 
@@ -1228,8 +1301,7 @@ def tracked_scope(root):
 
 def scope_hashes(root, files):
     out = {}
-    for f in files + [ROLES_H, "scripts/fences/thread_roles.py",
-                      "scripts/fences/thread_roles_globals.py",
+    for f in files + [ROLES_H, *FENCE_SCRIPTS,
                       "scripts/fences/ratchet_lib.py", pop.UNANNOTATED, pop.DEFERRED]:
         try:
             st = os.stat(os.path.join(root, f))
@@ -1268,6 +1340,15 @@ def compile_patterns(ctx):
         map(re.escape, ext))) if ext else None)
 
 
+def attach_cache(ctx, where):
+    """Have the analysis of ctx's TUs read and write the cache at where (None:
+    no cache). The key's shared part is taken here, once ctx is complete."""
+    ctx["cache_base"] = where and cache.run_base(
+        ctx, [CLANG["c"], CLANG["c++"]], os.environ.get("OPENPETE_LIBCLANG") or lib.LIBCLANG,
+        dict(LOADED, **{ci().__file__: cache.signature(ci().__file__)}))
+    ctx["cache"] = where if ctx["cache_base"] else None
+
+
 def run_analysis(root, select, jobs, label, c2=None):
     """select: {db name: {rel: [(directory, flags)]}} -> results. c2: the
     check 2 scan plan, with its `tus`."""
@@ -1279,6 +1360,7 @@ def run_analysis(root, select, jobs, label, c2=None):
     ctx["writer_files"] = {f for f in files
                            if os.path.basename(f) in ctx["writer_files_base"]}
     compile_patterns(ctx)
+    attach_cache(ctx, cache.directory())
     tasks = []
     for dbname, entries in select.items():
         for rel, lst in sorted(entries.items()):
@@ -1292,6 +1374,8 @@ def run_analysis(root, select, jobs, label, c2=None):
                 results.append(r)
     wall = time.monotonic() - t0
     subprocess.run(["rm", "-rf", "--", tmp])
+    if ctx["cache"] and any(not r["cached"] for r in results):
+        cache.cut(ctx["cache"])
     return tables, ctx, results, wall
 
 
@@ -1382,8 +1466,18 @@ def refused_line(results):
     """The fence's last line on a refusal; it names the unparsed entries,
     since a refusal of those is a check that did not run, not a finding."""
     n = unparsed(results)
-    return "thread-roles: REFUSED%s" % (
-        " (VACUOUS: %d TU(s) unparsed, nothing in them checked)" % n if n else "")
+    return "thread-roles: REFUSED%s%s" % (
+        " (VACUOUS: %d TU(s) unparsed, nothing in them checked)" % n if n else "",
+        origin_note(results))
+
+
+def origin_note(results):
+    """The last line's count of the TUs taken from the cache and of those
+    parsed; empty when no TU was analysed."""
+    counted = [r["cached"] for r in results if "cached" in r]
+    return "; %d TU(s) from the cache, %d parsed%s" % (
+        sum(counted), len(counted) - sum(counted),
+        "" if cache.directory() else " (cache off)") if counted else ""
 
 
 def ensure_inputs_both(root, linux_path, rels):
@@ -1632,7 +1726,7 @@ def mode_hook(root):
     lib.refuse_temporary_index()
     changes, base = lib.staged_changes(root)
     staged = [b or a for s, a, b in changes if s != "D"]
-    scope = [f for f in staged if FENCE.in_scope(f) or f in (FENCE_SCRIPT, ROLES_H)]
+    scope = [f for f in staged if FENCE.in_scope(f) or f in FENCE_SCRIPTS + (ROLES_H,)]
     lists_staged = {pop.UNANNOTATED, pop.DEFERRED} & set(staged)
     if not scope and not lists_staged:
         say("thread-roles: no staged in-scope path")
@@ -1659,6 +1753,7 @@ def mode_hook(root):
     if rc or list_refusals:
         say(refused_line(results))
         return 1
+    say("thread-roles: PASS%s" % origin_note(results))
     return 0
 
 
@@ -1668,7 +1763,7 @@ def change_verdict(root, base, scope, hunks, un, dfr, label, rev):
     hook's change is the index against HEAD (rev None); the range's is
     base..rev at rev. -> (exit code, analysis results)."""
     linux_path = lib.linux_db(root, FENCE)
-    whole = any(is_header(f) for f in scope) or FENCE_SCRIPT in scope
+    whole = any(is_header(f) for f in scope) or not set(FENCE_SCRIPTS).isdisjoint(scope)
     sources = {f for f in scope if not is_header(f) and FENCE.in_scope(f)}
     inputs = ensure_inputs_both(root, linux_path, None if whole else sources)
     linux, mingw = databases(root)
@@ -1777,7 +1872,7 @@ def mode_check(root, argv):
     if rc == 0:
         with open(stamp_path, "w") as fh:
             json.dump({"db": db_sig, "files": now}, fh)
-        say("thread-roles: PASS")
+        say("thread-roles: PASS%s" % origin_note(results))
     else:
         say(refused_line(results))
     return rc
@@ -1837,9 +1932,11 @@ def scan_vacuity(results):
 def mode_range(root, argv):
     """The hook's verdict over the cumulative change base..head, at head (a
     rebase or cherry-pick runs no pre-commit hook), with the TSV compare
-    against base: an added row needs its reason in the note."""
+    against base: an added row needs its reason in the note. Every TU is
+    parsed: the cache serves commits and builds."""
     if len(argv) < 2 or ".." not in argv[1]:
         return None
+    os.environ[cache.ENV] = "0"
     base, head = argv[1].split("..", 1)
     head_sha = git(root, "rev-parse", head).stdout.strip()
     if head_sha != lib.head_sha(root):
@@ -1856,14 +1953,14 @@ def mode_range(root, argv):
     hunks = rev_hunks(root, base, head)
     changed = git(root, "diff", "--name-only", "--no-renames", "--diff-filter=d", base,
                   head).stdout.split("\n")
-    scope = sorted(f for f in changed if f and (FENCE.in_scope(f) or f == FENCE_SCRIPT))
+    scope = sorted(f for f in changed if f and (FENCE.in_scope(f) or f in FENCE_SCRIPTS))
     say("thread-roles: range %s..%s: %d changed paths in scope" % (base[:9], head[:9], len(scope)))
     rc, results = (change_verdict(root, base, scope, hunks, un, dfr, "range", head)
                    if scope else (0, []))
     if rc or list_refusals:
         say(refused_line(results))
         return 1
-    say("thread-roles: PASS")
+    say("thread-roles: PASS%s" % origin_note(results))
     return 0
 
 

@@ -180,7 +180,7 @@ class DispatchTest(unittest.TestCase):
 # What ratchet_run.py reads of the real ratchets has a stand-in: nothing staged here needs a database.
 RATCHET = """import os, re, sys, ratchet_lib as lib
 FENCE, CMAKE_FILE, TSV_DIR = lib.Fence("", "", "", (), "NO_DB"), re.compile("^CMakeLists"), "baselines/none"
-FENCE_FILES, FENCE_SCRIPT, in_scope, candidate_headers = (), "", lambda p: False, lambda root, paths: []
+FENCE_FILES, FENCE_SCRIPTS, in_scope, candidate_headers = (), (), lambda p: False, lambda root, paths: []
 name = os.path.basename(__file__)[:-3]
 def hook(root, mode, argv):
     lib.write_staged(root, "baselines/%s.tsv" % name, "%s %s" % (name, open("a.md").read()))

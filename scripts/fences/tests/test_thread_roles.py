@@ -8,6 +8,8 @@ clang-19 over the rewritten copy) on fixture TUs in a scratch tree that
 holds a copy of the roles header: each negative control yields its one
 refusal, each positive control none. Skipped when clang-19 or libclang is
 missing.
+CacheTest runs the same fixtures through the result cache: every fault is
+planted after the clean tree filled it.
 
 Run: python3 scripts/fences/tests/test_thread_roles.py
 """
@@ -18,13 +20,16 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 FENCES = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(FENCES))
 sys.path.insert(0, FENCES)
 
 import thread_roles as tr  # noqa: E402
+import thread_roles_cache as cache  # noqa: E402
 import thread_roles_globals as pop  # noqa: E402
 
 
@@ -321,6 +326,471 @@ struct Obj {
 };
 template <typename T> T tpl(T v) { s_tpl = 1; return v; }
 '''
+
+
+@unittest.skipUnless(shutil.which("clang-19") and os.path.isfile(tr.lib.LIBCLANG),
+                     "clang-19 or libclang 14 missing")
+class CacheTest(unittest.TestCase):
+    REL = "core/fixture.c"
+    INC = "core/include/"
+    API = "core/include/fixture_api.h"
+    CLEAN_API = "static int s_in_header OP_GUARDED_BY(sim);\nstatic int s_plain;\n"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="thread-roles-test-")
+        self.where = os.path.join(self.tmp, "cache")
+        self.root = self.tree("one")
+
+    def tearDown(self):
+        os.chdir(ROOT)      # out of the compile directory an analysis moves to
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, rel, text, root=None):
+        path = os.path.join(root or self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+
+    def tree(self, name):
+        """A checkout of its own that holds the clean fixture."""
+        root = os.path.join(self.tmp, name)
+        hdr = tr.read_text(os.path.join(ROOT, tr.ROLES_H)).replace(
+            'SEAL(game_layout, "c:@F@openpete_game_runtime_register")',
+            'SEAL(lay, "c:@F@lay_register")')
+        self.write(tr.ROLES_H, hdr, root)
+        self.write(self.API, self.CLEAN_API, root)
+        self.source("", root)
+        return root
+
+    def source(self, body, root=None):
+        self.write(self.REL, HEADER + '#include "fixture_api.h"\n' + body + "\n", root)
+
+    def run_tu(self, where="", root=None, flags=(), before=None, hunks=None, directory=None):
+        """One analysis of the fixture. where: the cache ("" the test's own,
+        None no cache); before: called with the ctx before the cache reads
+        it; directory: the compile directory, the root by default."""
+        root = root or self.root
+        files = [tr.ROLES_H, self.API, self.REL]
+        files += [f for f in ("core/other.h",) if os.path.exists(os.path.join(root, f))]
+        ctx = tr.build_ctx(root, tr.Tables(root, files), self.tmp)
+        ctx["writer_files"] = {self.REL}
+        ctx["c2"] = {"hunks": hunks or {}, "stateless": True, "stateless_headers": True,
+                     "macros": set(), "tus": {self.REL}}
+        tr.compile_patterns(ctx)
+        if before:
+            before(ctx)
+        tr.attach_cache(ctx, self.where if where == "" else where)
+        args = list(flags) + ["-I" + os.path.join(root, "core", "include"),
+                              "-std=gnu11" if self.REL.endswith(".c") else "-std=gnu++17"]
+        return tr.analyse((ctx, self.REL, "linux", directory or root, args))
+
+    @staticmethod
+    def facts(r):
+        return {k: v for k, v in r.items() if k not in ("sec", "cached")}
+
+    def assert_judged_anew(self, want, **kw):
+        """A planted fault: parsed, refused as without the cache, and parsed
+        again on the next run."""
+        for _ in range(2):
+            r = self.run_tu(**kw)
+            self.assertFalse(r["cached"])
+            self.assertEqual(self.facts(r), self.facts(self.run_tu(where=None, **kw)))
+            self.assertEqual(r["parse"], [])
+            self.assertTrue([x for x in r["refusals"] if want in x], (want, r["refusals"]))
+
+    def fill(self, **kw):
+        first = self.run_tu(**kw)
+        self.assertEqual((first["refusals"], first["parse"], first["cached"]), ([], [], False))
+        again = self.run_tu(**kw)
+        self.assertTrue(again["cached"])
+        self.assertEqual(self.facts(again), self.facts(first))
+        self.assertEqual(self.facts(first), self.facts(self.run_tu(where=None, **kw)))
+        return first
+
+    def entries(self):
+        return sorted(os.path.join(d, f) for d, _, fs in os.walk(self.where) for f in fs
+                      if f.endswith(cache.SUFFIX))
+
+    def test_every_control_planted_after_a_clean_fill(self):
+        self.fill()
+        for name, (body, want) in sorted(CONTROLS.items()):
+            with self.subTest(control=name):
+                self.source(body)
+                self.assert_judged_anew(want)
+        self.source("")
+        self.assertTrue(self.run_tu()["cached"])
+
+    def test_change_in_a_header_alone(self):
+        self.fill()
+        self.write(self.API, self.CLEAN_API + "static void in_header(void) { s_in_header = 1; }\n")
+        self.assert_judged_anew("writing variable 's_in_header'")
+
+    def test_change_of_the_annotations_alone(self):
+        self.source("void reader(void) { s_plain = 1; }")
+        self.fill()
+        self.write(self.API, self.CLEAN_API.replace("s_plain;", "s_plain OP_GUARDED_BY(sim);"))
+        self.assert_judged_anew("writing variable 's_plain'")
+
+    def test_table_change_reaches_a_source_that_spells_none_of_it(self):
+        self.fill()
+        path = os.path.join(self.root, tr.ROLES_H)
+        self.write(tr.ROLES_H, tr.read_text(path).replace('"c:@F@lay_register"', '"c:@F@other"'))
+        self.assert_judged_anew("write site of a sealed global")
+
+    def test_seal_declared_in_a_file_this_source_does_not_open(self):
+        self.fill()
+        self.write("core/other.h", "extern int g_else OP_SEALED(lay);\n")
+        self.assertFalse(self.run_tu()["cached"])
+
+    def test_macro_on_the_command_line(self):
+        self.source("#ifdef FAULT\nvoid bad(void) { s_g = 2; }\n#endif\n")
+        self.fill()
+        self.assert_judged_anew("writing variable 's_g'", flags=["-DFAULT"])
+        self.fill(flags=["-DOTHER"])
+
+    def test_header_that_shadows_another(self):
+        early = os.path.join(self.root, "core", "early")
+        os.makedirs(early)
+        flags = ["-I" + early]
+        self.fill(flags=flags)
+        self.write("core/early/fixture_api.h",
+                   self.CLEAN_API + "static void in_header(void) { s_in_header = 1; }\n")
+        self.assert_judged_anew("writing variable 's_in_header'", flags=flags)
+
+    def test_same_header_at_another_place(self):
+        early = os.path.join(self.root, "core", "early")
+        os.makedirs(early)
+        self.fill(flags=["-I" + early])
+        shutil.move(os.path.join(self.root, self.API), early)
+        self.write(self.API, "")
+        self.assertFalse(self.run_tu(flags=["-I" + early])["cached"])
+
+    def test_file_only_has_include_sees(self):
+        self.source('#if __has_include("later.h")\nvoid bad(void) { s_g = 2; }\n#endif\n')
+        self.fill()
+        self.write(self.INC + "later.h", "")
+        self.assert_judged_anew("writing variable 's_g'")
+
+    def test_scan_plan_of_a_diff(self):
+        self.fill()
+        r = self.run_tu(hunks={self.REL: [(1, 40)]})
+        self.assertFalse(r["cached"])
+        self.assertTrue(r["c2"]["extents"])
+        self.assertTrue(self.run_tu(hunks={self.REL: [(1, 40)]})["cached"])
+        self.assertTrue(self.run_tu(hunks={"core/elsewhere.c": [(1, 4)]})["cached"])
+
+    def test_two_checkouts_share_and_name_their_own_paths(self):
+        # An unnamed type is spelled with the path of its source.
+        body = "static struct { int a; } s_unnamed OP_GUARDED_BY(sim);"
+        self.source(body)
+        self.assertIn(self.root, repr(self.fill()["c2"]))
+        two = self.tree("another-name")
+        self.source(body, two)
+        for root in (self.root, two):       # as a generated header does
+            self.write(self.API, "/* from %s/x.toml */\n%s" % (root, self.CLEAN_API), root)
+        self.assertFalse(self.run_tu()["cached"])
+        r = self.run_tu(root=two)
+        self.assertTrue(r["cached"])
+        self.assertNotIn(self.root + "/", repr(r))
+        self.assertEqual(self.facts(r), self.facts(self.run_tu(where=None, root=two)))
+        self.source("void bad(void) { s_g = 2; }", two)
+        self.assert_judged_anew(self.REL + ":", root=two)
+
+    def bare_key(self):
+        key = cache.Key.__new__(cache.Key)
+        key.root = self.root
+        key.root_re = cache.re.compile(cache.re.escape(self.root) + r"(?![\w.+-])")
+        return key
+
+    def test_portable_results(self):
+        key = self.bare_key()
+        data = {"a": [("core/a.c:1", {"at %s/core/a.c:2" % self.root})]}
+        kept = cache.portable(data, key)
+        self.assertNotIn(self.root, repr(kept))
+        self.assertEqual(cache.strings(kept, key.here), data)
+        for bad in ({"a": ["../usr/include/a.h:1"]}, [{self.root + "x/core/a.c"}]):
+            with self.assertRaises(cache.NotPortable):
+                cache.portable(bad, key)
+
+    def test_damaged_cut_and_foreign_entries_are_parsed_again(self):
+        self.fill()
+        paths = self.entries()
+        self.assertEqual(len(paths), 2)
+        good = []
+        for p in paths:
+            with open(p, "rb") as fh:
+                good.append(fh.read())
+
+        def flipped(raw):
+            return raw[:-3] + bytes([raw[-3] ^ 1]) + raw[-2:]
+        for name, made in (("flipped", [flipped(g) for g in good]),
+                           ("cut", [g[:len(g) // 2] for g in good]),
+                           ("empty", [b"", b""]),
+                           ("text", [b"{}", b"{}"]),
+                           ("foreign", good[::-1])):
+            with self.subTest(damage=name):
+                for p, raw in zip(paths, made):
+                    with open(p, "wb") as fh:
+                        fh.write(raw)
+                r = self.run_tu()
+                self.assertFalse(r["cached"])
+                self.assertEqual(self.facts(r), self.facts(self.run_tu(where=None)))
+                self.assertTrue(self.run_tu()["cached"])
+
+    @staticmethod
+    def unwalked(ctx):
+        """Neither check 2 nor a seal's writer asks for the libclang pass."""
+        ctx["c2"]["tus"], ctx["writer_files"] = set(), set()
+
+    def assert_not_stored(self, during, after, **kw):
+        """A tree that changes for the length of the analysis alone: nothing
+        is stored, and the next run judges the tree as it is."""
+        real = tr.analyse_tu
+
+        def changing(*a):
+            during()
+            try:
+                return real(*a)
+            finally:
+                after()
+        shutil.rmtree(self.where, ignore_errors=True)
+        with mock.patch.object(tr, "analyse_tu", changing):
+            self.assertFalse(self.run_tu(**kw)["cached"])
+        self.assertEqual(self.entries(), [])
+
+    def test_tree_changed_during_the_analysis_is_not_stored(self):
+        fault = self.CLEAN_API + "static void in_header(void) { s_in_header = 1; }\n"
+        early = "core/early/fixture_api.h"
+        flags = ["-I" + os.path.join(self.root, "core", "early")]
+        os.makedirs(os.path.join(self.root, "core", "early"))
+
+        def gone(rel):
+            os.unlink(os.path.join(self.root, rel))
+
+        with self.subTest(change="an edit that stays"):
+            self.assert_not_stored(lambda: None, lambda: self.write(self.API, self.CLEAN_API + "\n"))
+        with self.subTest(change="an edit undone"):
+            self.write(self.API, fault)
+            self.assert_not_stored(lambda: self.write(self.API, self.CLEAN_API),
+                                   lambda: self.write(self.API, fault))
+            self.assert_judged_anew("writing variable 's_in_header'")
+        with self.subTest(change="a clean header that shadows a faulty one and goes"):
+            self.source("int nothing;")
+            self.assert_not_stored(lambda: self.write(early, self.CLEAN_API),
+                                   lambda: gone(early), flags=flags)
+        with self.subTest(change="the same in a source check 3 does not walk"):
+            self.write(self.REL, '#include "fixture_api.h"\nint nothing;\n')
+            self.write(self.API, '#include "openpete_thread_roles.h"\n' + fault)
+            self.assert_not_stored(lambda: self.write(early, "\n"), lambda: gone(early),
+                                   flags=flags, before=self.unwalked)
+        with self.subTest(change="a file only __has_include sees that comes and goes"):
+            self.write(self.API, self.CLEAN_API)
+            self.source('#if !__has_include("later.h")\nvoid bad(void) { s_g = 2; }\n#endif\n')
+            self.assert_not_stored(lambda: self.write(self.INC + "later.h", ""),
+                                   lambda: gone(self.INC + "later.h"))
+        with self.subTest(change="a file only __has_include sees that stays"):
+            self.assert_not_stored(lambda: self.write(self.INC + "later.h", ""), lambda: None)
+        with self.subTest(change="an edit between the preprocessor and the hashes"):
+            real, new = tr.lib.parse_make_deps, [self.CLEAN_API + "int later;\n"]
+
+            def late(*a):
+                if new:
+                    self.write(self.API, new.pop())
+                return real(*a)
+            with mock.patch.object(tr.lib, "parse_make_deps", late):
+                self.assert_not_stored(lambda: None, lambda: None)
+
+    def test_source_whose_compilers_part_is_not_stored(self):
+        bad = "void bad(void) { OP_ROLE_BIND(sim); }\n"
+        for name, body in (
+                ("a file only libclang opens",
+                 '#if !__has_builtin(__builtin_popcountg)\n#include "only14.h"\n#endif\n'),
+                ("a version macro", '#if __clang_major__ == 14\n#if __has_include("later.h")\n'
+                 + bad + "#endif\n#endif\n"),
+                ("the version's text", 'const char* v = __clang_version__;\n')):
+            with self.subTest(source=name):
+                self.write(self.INC + "only14.h", "static int s_only;\n")
+                self.source(body)
+                for _ in range(2):
+                    r = self.run_tu()
+                    self.assertEqual((r["refusals"], r["parse"], r["cached"]), ([], [], False))
+                self.assertEqual(self.entries(), [])
+            shutil.rmtree(self.where, ignore_errors=True)
+
+    def test_both_compilers_resolve_a_relative_path_in_the_compile_directory(self):
+        body = '#include <gen.h>\n#if BAD\nvoid bad(void) { OP_ROLE_BIND(sim); }\n#endif\n'
+        self.source(body)
+        self.write("lib/gen.h", "#define BAD 0\n")
+        self.write("else/lib/gen.h", "#define BAD 1\n")
+        os.chdir(os.path.join(self.root, "else"))
+        self.assertEqual(self.run_tu(where=None, flags=["-Ilib"])["refusals"], [])
+        self.write("lib/gen.h", "#define BAD 1\n")
+        self.write("else/lib/gen.h", "#define BAD 0\n")
+        os.chdir(os.path.join(self.root, "else"))
+        self.assert_judged_anew("OP_ROLE_BIND", flags=["-Ilib"])
+
+    def test_range_does_not_use_the_cache(self):
+        seen = []
+
+        def verdict(*a):
+            seen.append(cache.directory())
+            return 0, []
+        with mock.patch.dict(os.environ, {cache.ENV: self.where}), \
+                mock.patch.object(tr, "load_lists", lambda *a: (None, None)), \
+                mock.patch.object(tr, "compare_lists", lambda *a: []), \
+                mock.patch.object(tr, "change_verdict", verdict), \
+                contextlib.redirect_stderr(io.StringIO()):
+            for a in (("init", "-q"), ("config", "user.email", "t@t"), ("config", "user.name", "t"),
+                      ("add", "."), ("commit", "-qm", "a")):
+                tr.git(self.root, *a)
+            self.source("int b;")
+            tr.git(self.root, "commit", "-qam", "b")
+            self.assertEqual(tr.mode_range(self.root, ["range", "HEAD~1..HEAD"]), 0)
+        self.assertEqual(seen, [None])
+
+    def compilers(self):
+        """A clang-19 and clang++-19 of the test's own in front of PATH; `say`
+        holds what they add to --version and to the preprocessed text."""
+        d = os.path.join(self.tmp, "bin")
+        os.makedirs(d)
+        for name in tr.CLANG.values():
+            with open(os.path.join(d, name), "w") as fh:
+                fh.write('#!/bin/sh\n. %s/say\n%s "$@" || exit $?\ncase "$1 $*" in\n'
+                         '--version*) echo "$TOOL";;\n*" -E "*) echo "$TEXT";;\nesac\n'
+                         % (d, shutil.which(name)))
+            os.chmod(os.path.join(d, name), 0o755)
+
+        def say(text):
+            with open(os.path.join(d, "say"), "w") as fh:
+                fh.write(text)
+        say("")
+        return d, say
+
+    def test_each_member_of_the_key(self):
+        """One input at a time is another than at the fill."""
+        d, say = self.compilers()
+        env = mock.patch.dict(os.environ, {"PATH": d + os.pathsep + os.environ["PATH"]})
+        env.start()
+        self.addCleanup(env.stop)
+        for v in cache.SEARCH_ENV:
+            os.environ.pop(v, None)
+        tr.ci()         # loaded before the test names another library
+        library = os.path.join(self.tmp, "libclang.so")
+        self.write(library, "")
+        os.environ["OPENPETE_LIBCLANG"] = library
+        source = os.path.join(self.root, self.REL)
+        real_deps, patch = tr.lib.parse_make_deps, mock.patch.object
+
+        def text(path, new):
+            old = tr.read_text(path)
+
+            @contextlib.contextmanager
+            def held():
+                self.write(path, new)
+                try:
+                    yield
+                finally:
+                    self.write(path, old)
+            return held()
+
+        more = {"sealed": ("core/none.c", "none"), "sealed_files": self.API}
+
+        def wider(name):
+            def before(ctx):
+                v, new = ctx[name], more.get(name, "none")
+                ctx[name] = ({**v, new: ("call", set())} if isinstance(v, dict)
+                             else not v if isinstance(v, bool) else type(v)([*v, new]))
+            return before
+        none = contextlib.nullcontext
+        cases = [
+            ("the compiler's version text", text(os.path.join(d, "say"), "TOOL=x"), {}),
+            ("the preprocessed text", text(os.path.join(d, "say"), "TEXT=x"), {}),
+            ("libclang's version text", patch(tr.lib, "libclang_version", lambda: "x"), {}),
+            ("libclang's file", text(library, "x"), {}),
+            ("the compiler's file", text(os.path.join(d, "clang-19"), tr.read_text(
+                os.path.join(d, "clang-19")) + "\n"), {}),
+            ("the fence's files", patch(tr, "LOADED", {source: cache.signature(source)}), {}),
+            ("the Python", patch(sys, "version", "x"), {}),
+            ("a comment of a header", text(os.path.join(self.root, self.API),
+                                           self.CLEAN_API[:-1] + " /**/\n"), {}),
+            ("the order of the list", patch(tr.lib, "parse_make_deps",
+                                            lambda *a: real_deps(*a)[::-1]), {}),
+            ("the compile directory", none(), {"directory": self.tmp})]
+        cases += [(v, mock.patch.dict(os.environ, {v: "1"}), {}) for v in cache.SEARCH_ENV]
+        cases += [(n, none(), {"before": wider(n)}) for n in cache.CTX_NAMES]
+        for name, change, kw in cases:
+            with self.subTest(member=name):
+                # A tool's file that was written back carries another time.
+                self.assertTrue(self.run_tu()["cached"] or self.run_tu()["cached"])
+                with change:
+                    self.assertFalse(self.run_tu(**kw)["cached"])
+
+    def test_whether_check_3_walks_is_in_the_key(self):
+        def without_scan(ctx):
+            ctx["c2"]["tus"] = set()
+        self.write(self.REL, "int nothing;\n")
+        self.assertFalse(self.fill(before=self.unwalked)["walked"])
+        r = self.run_tu(before=without_scan)
+        self.assertEqual((r["cached"], r["walked"]), (False, True))
+
+    def test_cpp_directories_are_in_the_key(self):
+        self.REL = "core/fixture.cpp"
+        self.source("")
+        self.fill()
+        with mock.patch.dict(tr._CXX_INCLUDES, {False: tr.cxx_includes(False) + ["/nowhere"]}):
+            self.assertFalse(self.run_tu()["cached"])
+
+    def test_fence_written_since_it_was_loaded_turns_the_cache_off(self):
+        path, old = next(iter(tr.LOADED.items()))
+        tr.LOADED[path] = old[:-1] + (old[-1] - 1,)
+        try:
+            for _ in range(2):
+                self.assertFalse(self.run_tu()["cached"])
+        finally:
+            tr.LOADED[path] = old
+        self.assertEqual(self.entries(), [])
+
+    def test_unparsed_source_is_not_stored(self):
+        for body in ("int broken(", '#include "absent.h"'):
+            self.source(body)
+            for _ in range(2):
+                r = self.run_tu()
+                self.assertFalse(r["cached"])
+                self.assertTrue(r["parse"])
+        self.assertEqual(self.entries(), [])
+
+    def test_unwritable_directory_costs_only_the_cache(self):
+        self.write("file", "")
+        where = os.path.join(self.root, "file", "cache")
+        for _ in range(2):
+            r = self.run_tu(where=where)
+            self.assertFalse(r["cached"])
+            self.assertEqual((r["refusals"], r["parse"]), ([], []))
+
+    def test_cut_drops_the_longest_unused(self):
+        for i, k in enumerate(("aa", "bb", "cc", "dd")):
+            cache.store(self.where, k, os.urandom(4000))
+            os.utime(cache.path_of(self.where, k), (i + 1, i + 1))
+        self.assertEqual(cache.cut(self.where, 1 << 20, 1 << 20), 0)
+        self.assertEqual(cache.cut(self.where, 9000, 9000), 2)
+        self.assertEqual([os.path.basename(p) for p in self.entries()], ["cc.entry", "dd.entry"])
+
+    def test_directory_and_off(self):
+        old = os.environ.pop(cache.ENV, None)
+        try:
+            self.assertTrue(cache.directory().endswith("/openpete-thread-roles"))
+            os.environ[cache.ENV] = "0"
+            self.assertIsNone(cache.directory())
+            self.assertIn("(cache off)", tr.origin_note([{"cached": False}]))
+            os.environ[cache.ENV] = self.where
+            self.assertEqual(cache.directory(), self.where)
+            self.assertEqual(tr.origin_note([{"cached": False}, {"cached": True}]),
+                             "; 1 TU(s) from the cache, 1 parsed")
+        finally:
+            os.environ.pop(cache.ENV, None)
+            if old is not None:
+                os.environ[cache.ENV] = old
+
 
 
 @unittest.skipUnless(os.path.isfile(tr.lib.LIBCLANG), "libclang 14 missing")

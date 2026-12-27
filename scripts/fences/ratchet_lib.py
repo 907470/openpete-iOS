@@ -336,6 +336,13 @@ BUILD_LOCK_WAIT_S = 1800
 BUILD_LOCK_TIMED_WAIT_S = 300
 
 
+def signature(path):
+    """-> what tells one state of a file from the next without reading it:
+    device, inode, size, mtime, ctime."""
+    st = os.stat(path)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 def may_build(build=True):
     """True when an on-demand configure or build is allowed: the caller
     allows it and NO_BUILD_ENV is unset (or 0)."""
