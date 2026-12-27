@@ -3061,7 +3061,6 @@ games/common/renderer/moby.c	assign_walk_to_prims	pool	local	-	owed: declared wi
 games/common/renderer/moby.c	assign_walk_to_prims	poolcap	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/moby.c	build_shaded_walk_tris	pcol	local	-	
 games/common/renderer/moby.c	build_shaded_walk_tris	s_hd0	local	-	
-games/common/renderer/moby.c	capture_gte	s_uncoded_warned	local	-	
 games/common/renderer/moby.c	class_colour_tally_begin	s_cls	local	-	
 games/common/renderer/moby.c	compare_walk_vs_prims	cap	local	-	
 games/common/renderer/moby.c	compare_walk_vs_prims	ncd	local	-	

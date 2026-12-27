@@ -97,6 +97,18 @@ endif()
 set_target_properties(moby_snap_rule_test PROPERTIES C_STANDARD 99)
 add_test(NAME moby_snap_rule_test COMMAND moby_snap_rule_test)
 
+# moby_ot_test - compiles moby_ot.c over a synthetic RAM: the packets a pass
+# linked are found across the stale words a clipped triangle leaves behind it,
+# where a walk by tag length reads those words as a packet.
+add_executable(moby_ot_test moby_ot_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/moby_ot.c)
+target_include_directories(moby_ot_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(moby_ot_test PROPERTIES C_STANDARD 11)
+add_test(NAME moby_ot_test COMMAND moby_ot_test)
+
 # input_stage_test - header-only (openpete_input_log.h). The verdict on slot
 # 0's pad buffer after a tick: the game's own rest pad over the delivered
 # bytes is told apart from every real disagreement.

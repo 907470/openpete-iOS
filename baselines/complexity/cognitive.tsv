@@ -2,7 +2,7 @@
 # tool: clang-tidy 14
 # options: Threshold=0 IgnoreMacros=true header-filter=.* cap=25
 # written-by: hook
-# head: 1fca9661b117e66acca037ae8f3301b1115684eb
+# head: 4f366c01362d5966ae8599d3ab87856898f07bfd
 file	function	score	marked	accepted
 core/config/config.c	materialize	32	0	
 core/config/config.c	openpete_config_report	27	0	
@@ -76,12 +76,11 @@ games/common/renderer/flame.c	flame_strip_compare	52	0
 games/common/renderer/moby.c	append_revealed_regular_inner	94	0	
 games/common/renderer/moby.c	assign_walk_to_prims	29	0	
 games/common/renderer/moby.c	build_shaded_walk_tris	92	0	
-games/common/renderer/moby.c	capture_gte	49	0	
 games/common/renderer/moby.c	compare_and_report	90	0	
 games/common/renderer/moby.c	compare_walk_vs_prims	231	0	
 games/common/renderer/moby.c	hex_dump	35	0	
 games/common/renderer/moby.c	moby_build_validate	51	0	
-games/common/renderer/moby.c	moby_native_pass	49	0	
+games/common/renderer/moby.c	moby_native_pass	50	0	
 games/common/renderer/moby.c	moby_reextract_body	52	0	
 games/common/renderer/moby.c	moby_reveal_dbg	44	0	
 games/common/renderer/moby.c	shaded_color_ab	35	0	

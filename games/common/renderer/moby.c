@@ -52,6 +52,7 @@
 #include "texture_pack.h"           /* texture_pack_fog_ladder_get: the terrain's ladder ramp */
 #include "openpete_log.h"           /* OPL_ERROR_F - ABR/blend FIXME runtime alarms */
 #include "openpete_interp.h"        /* op_now() - sub-tick clock for rotation interp */
+#include "renderer/moby_ot.h"                /* the packets the game linked (the verify capture) */
 #include "renderer/moby_rank.h"              /* same-moby paint rank (native key) */
 #include "renderer/moby_patch_list.h"        /* the keyframe patch-list walk */
 #include "renderer/moby_isect_edge.h"        /* the shared edge of a face pair */
@@ -514,9 +515,15 @@ typedef struct {
 
 #define MAX_PRIMS 8192
 static prim_t s_gte[MAX_PRIMS]; static int s_gte_n;
-/* Cumulative prim-code coverage across the whole run (missing-poly diagnosis):
- * which GPU codes F798 emits, and which we DON'T decode (= dropped from feed). */
+/* Packet commands the captured passes linked, over the whole run, and those
+ * of them that draw and have no decoder (capture_gte). */
 static int s_code_hist[256]; static int s_uncoded_hist[256];
+/* The guest address of each captured packet, in step with s_gte. */
+static uint32_t s_gte_addr[MAX_PRIMS] OP_GUARDED_BY(sim);
+/* The commands without a decoder reported so far, level << 8 | command. */
+#define UNKNOWN_CODES_MAX 64
+static uint32_t s_unknown_code[UNKNOWN_CODES_MAX] OP_GUARDED_BY(sim);
+static int s_unknown_code_n OP_GUARDED_BY(sim);
 
 /* ---- helpers (shared with the cyclorama harness conventions) -------- */
 /* The projection view of the pass in flight: one per producer pass, built at
@@ -664,86 +671,85 @@ static int moby_is_cutscene_actor(CPUState* cpu, uint32_t mob);
 static int moby_cutscene_owns_draw(CPUState* cpu);
 
 /* ---- ground-truth capture: decode prims F798 emitted ---------------- */
-/** @brief Decode the primitives a moby render pass emitted in a polybuf interval into s_gte.
+/** @brief Whether a packet's command changes GPU state and draws nothing: the draw-mode setting 0xE1 a simple-moby pass ends with.
+ *
+ * @param code The packet's command byte.
+ * @return 1 for such a command, 0 otherwise. */
+static int prim_code_is_state(uint8_t code) { return code == 0xE1u; }
+
+/** @brief Decode one polygon packet's vertices from its raw words.
+ *
+ * Every polygon command follows one layout by its bits (bit 4 gouraud, bit 3
+ * quad, bit 2 textured): word 1 is the first colour with the command in its
+ * top byte, then per vertex a colour word when gouraud past the first, the XY
+ * word, and a UV word when textured, with the CLUT in vertex 0's UV high half
+ * and the tpage in vertex 1's.
+ * @param t The prim, its raw words and code already set. */
+static void decode_polygon(prim_t* t) {
+    t->gouraud = (t->code & 0x10) != 0;
+    t->quad    = (t->code & 0x08) != 0;
+    t->textured = (t->code & 0x04) != 0;
+    t->nv = t->quad ? 4 : 3;
+    const uint32_t rgb0 = t->raw[1] & 0xFFFFFF;
+    int c = 2;                              /* word cursor past rgb0|code */
+    for (int k = 0; k < t->nv; k++) {
+        t->rgb[k] = (t->gouraud && k > 0) ? (t->raw[c++] & 0xFFFFFF) : rgb0;
+        uint32_t xy = t->raw[c++];
+        t->x[k] = (float)(int16_t)(xy & 0xFFFF);
+        t->y[k] = (float)(int16_t)(xy >> 16);
+        if (!t->textured) continue;
+        uint32_t uv = t->raw[c++];
+        t->u[k] = (int)(uv & 0xFF); t->v[k] = (int)((uv >> 8) & 0xFF);
+        if (k == 0)      t->clut  = (int)(uv >> 16);
+        else if (k == 1) t->tpage = (int)(uv >> 16);
+    }
+}
+
+/** @brief Warn of a packet command the capture has no decoder for, once per command and level.
+ *
+ * The table of reported pairs holds UNKNOWN_CODES_MAX; past it nothing more is reported.
+ * @param cpu The guest CPU state, read only.
+ * @param code The command byte. */
+static void warn_unknown_code(CPUState* cpu, uint8_t code) OP_REQUIRES(sim) {
+    const uint32_t level = game_layout.level_id ? cpu->read_word(game_layout.level_id) : 0u;
+    const uint32_t key = (level << 8) | code;
+    for (int i = 0; i < s_unknown_code_n; i++) if (s_unknown_code[i] == key) return;
+    if (s_unknown_code_n >= UNKNOWN_CODES_MAX) return;
+    s_unknown_code[s_unknown_code_n++] = key;
+    OPL_WARN_F("moby", "packet command 0x%02X has no decoder (level %u, vbl=%u): its face is missing from the verify comparison",
+               code, level, openpete_frame);
+}
+
+/** @brief Decode the packets a moby render pass linked from a polybuf interval into s_gte.
  *
  * s_gte is the ground truth the verify A/Bs compare the native decode
- * against. The walk steps by tag length (stride ((w0 >> 24) + 1) * 4 bytes),
- * independent of the per-code layout, and stops at a tag length of 0 or above
- * 24 or at MAX_PRIMS prims. Each prim keeps up to 20 raw words and, for a
- * polygon code ((code & 0xE0) == 0x20), its vertices decoded by command bit
- * (bit 4 gouraud, bit 3 quad, bit 2 textured): per vertex an RGB word when
- * gouraud past the first, the XY word, and a UV word when textured, with the
- * CLUT in vertex 0's UV high half and the tpage in vertex 1's. Every code
- * counts into s_code_hist; a code decoded to no vertices counts into
- * s_uncoded_hist and warns once per code, since its polygons are missing from
- * the native feed.
+ * against. The packets are the ones the world ordering table links
+ * (moby_ot_collect): the interval also holds stale words between packets,
+ * which a walk by tag length would take for packets. Each prim keeps up to 20
+ * raw words and, for a polygon command ((code & 0xE0) == 0x20), its vertices
+ * (decode_polygon). Every code counts into s_code_hist; one that draws and is
+ * no polygon counts into s_uncoded_hist and warns (warn_unknown_code), since
+ * the comparison lacks its face.
  * @param cpu The guest CPU state, read only.
  * @param start First polybuf address of the pass's output.
  * @param end One past the last. */
-static void capture_gte(CPUState* cpu, uint32_t start, uint32_t end) {
-    s_gte_n = 0;
-    uint32_t p = start;
-    int guard = 0;
-    while (p < end && guard++ < MAX_PRIMS) {
-        uint32_t w0 = cpu->read_word(p);
-        uint32_t len = (w0 >> 24) & 0xFF;
-        if (len == 0 || len > 24) break;          /* not a tag / corrupt - stop */
-        uint32_t stride = (len + 1) * 4;
-        uint8_t code = (uint8_t)(cpu->read_word(p + 4) >> 24);
-
-        if (s_gte_n < MAX_PRIMS) {
-            prim_t* t = &s_gte[s_gte_n];
-            memset(t, 0, sizeof(*t));
-            t->code = code; t->len = (uint8_t)len;
-            t->nraw = (int)(stride / 4); if (t->nraw > 20) t->nraw = 20;
-            for (int i = 0; i < t->nraw; i++) t->raw[i] = cpu->read_word(p + (uint32_t)i*4);
-            /* GT3 (0x34, 10w) / GT4 (0x3C, 13w): per-vertex blocks of
-             * {rgb|code, xy, uv|clut-or-tpage}. xy0 @ word[2], xy1 @ [5],
-             * xy2 @ [8], xy3 @ [11]. */
-            /* General PSX polygon decode by command bits (bit4=gouraud,
-             * bit3=quad, bit2=textured). Handles every moby variant uniformly:
-             * GT3/GT4 (0x34/0x3C), G3/G4 (0x30/0x38), FT3/FT4 (0x24/0x2C, incl.
-             * the +0x02 semi-transparent 0x26/0x2E), F3/F4. Layout: word[1] =
-             * rgb0|code, then per vertex {rgb if gouraud&&k>0}{xy}{uv if tex};
-             * clut rides v0's uv-word hi, tpage rides v1's. */
-            if ((code & 0xE0) == 0x20) {
-                int gouraud = (code & 0x10) != 0;
-                int quad    = (code & 0x08) != 0;
-                int tex     = (code & 0x04) != 0;
-                t->gouraud = gouraud; t->textured = tex; t->quad = quad;
-                t->nv = quad ? 4 : 3;
-                uint32_t rgb0 = t->raw[1] & 0xFFFFFF;
-                int c = 2;                          /* word cursor past rgb0|code */
-                for (int k = 0; k < t->nv; k++) {
-                    t->rgb[k] = (gouraud && k > 0) ? (t->raw[c++] & 0xFFFFFF) : rgb0;
-                    uint32_t xy = t->raw[c++];
-                    t->x[k] = (float)(int16_t)(xy & 0xFFFF);
-                    t->y[k] = (float)(int16_t)(xy >> 16);
-                    if (tex) {
-                        uint32_t uv = t->raw[c++];
-                        t->u[k] = (int)(uv & 0xFF); t->v[k] = (int)((uv >> 8) & 0xFF);
-                        if (k == 0)      t->clut  = (int)(uv >> 16);
-                        else if (k == 1) t->tpage = (int)(uv >> 16);
-                    }
-                }
-            }
-            s_code_hist[code & 0xFF]++;
-            if (t->nv == 0) {
-                s_uncoded_hist[code & 0xFF]++;  /* not fed = missing polys */
-                /* Warn once per unknown code: skipping is only correct for
-                 * explicitly culled geometry, never for a code the decoder
-                 * does not recognize. */
-                static uint8_t s_uncoded_warned[256];
-                if (!s_uncoded_warned[code & 0xFF]) {
-                    s_uncoded_warned[code & 0xFF] = 1;
-                    fprintf(stderr, "native: WARNING undecoded moby prim code 0x%02X (vbl=%u) - polys "
-                            "dropped from the native feed; add a decoder or explicitly cull\n",
-                            code & 0xFF, openpete_frame);
-                }
-            }
-            s_gte_n++;
+static void capture_gte(CPUState* cpu, uint32_t start, uint32_t end) OP_REQUIRES(sim) {
+    s_gte_n = moby_ot_collect(start, end, s_gte_addr, MAX_PRIMS);
+    for (int g = 0; g < s_gte_n; g++) {
+        const uint32_t p = s_gte_addr[g];
+        prim_t* t = &s_gte[g];
+        memset(t, 0, sizeof(*t));
+        t->len  = (uint8_t)(cpu->read_word(p) >> 24);
+        t->code = (uint8_t)(cpu->read_word(p + 4u) >> 24);
+        t->nraw = t->len < 20 ? t->len + 1 : 20;
+        for (int i = 0; i < t->nraw; i++) t->raw[i] = cpu->read_word(p + (uint32_t)i * 4u);
+        s_code_hist[t->code]++;
+        if ((t->code & 0xE0) == 0x20) {
+            decode_polygon(t);
+        } else if (!prim_code_is_state(t->code)) {
+            s_uncoded_hist[t->code]++;
+            warn_unknown_code(cpu, t->code);
         }
-        p += stride;
     }
 }
 
@@ -761,7 +767,7 @@ static void report_code_hist(void) {
     char ub[200]; int up = 0; ub[0] = 0;
     for (int c = 0; c < 256; c++) if (s_uncoded_hist[c] && up < (int)sizeof(ub) - 16)
         up += snprintf(ub + up, sizeof(ub) - up, " %02X=%d", c, s_uncoded_hist[c]);
-    fprintf(stderr, "[moby-codes vbl=%u] cumulative F798 codes:%s | UNDECODED(dropped):%s\n",
+    fprintf(stderr, "[moby-codes vbl=%u] cumulative F798 codes:%s | no decoder:%s\n",
             openpete_frame, hb, up ? ub : " none");
 }
 
@@ -14933,7 +14939,7 @@ void moby_native_overlay_commit(void) OP_REQUIRES(sim) {
  * RTPS projection and face walk; only the per-face highlight colour differs.
  * The pass captures the queue base (s_rec_base_canon) for the sub-tick
  * replay, runs the game's draw once, records the polybuf interval it wrote
- * (RP_MOBY), captures its prims into s_gte, and projects every record
+ * (RP_MOBY), under verify captures its prims into s_gte, and projects every record
  * natively. The regular pass snapshots its moby set so the specular pass
  * feeds only the mobys regular did not: re-feeding a shared moby from the
  * specular pass would paint a second pose, since the specular cull has
@@ -14975,8 +14981,7 @@ static void moby_native_pass(CPUState* cpu, uint32_t draw_addr, const char* mat)
         fprintf(stderr, "[moby-window %s vbl=%u] polybuf [%08X,%08X) %u bytes\n",
                 mat ? mat : "?", openpete_frame, start, end, end - start);
 
-    { OP_PROF_ACCUM_SCOPE("moby.capture");
-      capture_gte(cpu, start, end); }
+    if (verify) capture_gte(cpu, start, end);
     int nrec;
     { OP_PROF_ACCUM_SCOPE("moby.project");
       nrec = project_all_records(cpu); }      /* native float verts -> s_proj */

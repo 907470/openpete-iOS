@@ -997,10 +997,9 @@ typedef struct game_layout {
          * share the record's first header. */
         uint32_t rec_header_b_off;
 
-        /* The world ordering table, read only by the paint-rank calibration
-         * instrument (moby_rank_cal.c): the address of the pointer to the
-         * bucket array, and the bucket count. 0: the instrument reports no
-         * table. */
+        /* The world ordering table, read only by instruments (moby_ot.c): the
+         * address of the pointer to the bucket array, and the bucket count.
+         * 0: they find no packet. */
         uint32_t cal_world_ot;
         uint32_t cal_ot_buckets;
 
