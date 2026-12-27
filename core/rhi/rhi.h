@@ -3017,9 +3017,10 @@ size_t rhi_readback_drain(rhi_device *dev, rhi_readback *rb, void *out, size_t o
  * @param rb Ring to free. */
 void rhi_readback_destroy(rhi_device *dev, rhi_readback *rb);
 
-/* ---- offscreen-as-input (the COMPOSITE postfx point) ----------------
- * rhi_bind_offscreen_tex: bind off_image as the sampler at `set` (inside a
- * pass, after the pipeline bind). */
+/* ---- the postfx chain's input ---------------------------------------
+ * rhi_bind_postfx_input: bind the image a chain starts from, off_image or a
+ * capture's render target, as the sampler at `set` (inside a pass, after the
+ * pipeline bind). */
 /** @brief Transition off_image from TRANSFER_SRC to SHADER_READ_ONLY so a postfx pass can sample the composed frame.
  *
  * Call between render passes. The offscreen pass's external dependency
@@ -3027,14 +3028,18 @@ void rhi_readback_destroy(rhi_device *dev, rhi_readback *rb);
  * fragment-read dependency. Does nothing outside an active frame or for NULL.
  * @param dev Device whose current frame records the barrier. */
 void rhi_offscreen_to_sampled(rhi_device *dev);
-/** @brief Bind the offscreen color image, linear-sampled, at `set` of the bound pipeline.
+/** @brief Bind the image a postfx chain starts from, linear-sampled, at `set` of the bound pipeline.
  *
- * Each frame slot keeps its own descriptor set, allocated on first use and
- * rewritten when the offscreen image was rebuilt. Does nothing outside an
- * active frame or without a bound pipeline.
+ * The one place that names the sampler of a chain's input, so that a filter
+ * reading between pixels gives a capture the window's picture. Every other
+ * bind of a render target (rhi_bind_texture_set, the later passes among them)
+ * is NEAREST. Does nothing outside an active frame or without a bound
+ * pipeline.
  * @param dev Device whose current frame records the bind.
+ * @param tex Render target the chain processes, in its sampled layout, or
+ *            NULL for the offscreen image (rhi_offscreen_to_sampled first).
  * @param set Descriptor set index. */
-void rhi_bind_offscreen_tex(rhi_device *dev, uint32_t set);
+void rhi_bind_postfx_input(rhi_device *dev, rhi_texture *tex, uint32_t set);
 /** @brief Transition off_image from SHADER_READ_ONLY back to TRANSFER_SRC without re-rendering it.
  *
  * Restores the layout the present blit reads after a postfx chain that ran no

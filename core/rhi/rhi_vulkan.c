@@ -988,7 +988,7 @@ struct rhi_device {
      * degrades to an approximation where the GPU overlaps passes. */
     /* Mod-shader extensions: 2-binding dynamic-UBO set layout (postfx
      * set 3), per-frame-slot descriptor sets for sampling off_image (the
-     * COMPOSITE postfx input - lazily (re)written when off_gen moves, i.e.
+     * live postfx chains' input - lazily (re)written when off_gen moves, i.e.
      * after every offscreen recreate), and the UBO offset alignment. */
     VkDescriptorSetLayout ubo_set_layout;
     VkDescriptorSetLayout ubo1_set_layout;            /* one dynamic binding    */
@@ -1333,6 +1333,10 @@ struct rhi_texture {
     VkImageView     srgb_view;
     VkDescriptorSet srgb_set;
     VkDescriptorPool srgb_set_pool;
+    /* (view, dev->linear_sampler), made when the target is first a postfx
+     * chain's input (rhi_bind_postfx_input) and not rewritten after. */
+    VkDescriptorSet linear_set;
+    VkDescriptorPool linear_set_pool;
     bool            uploadable; /* a sampled image (create_sampled_image), not a render target */
     /* Created while a frame was recording: the UNDEFINED -> SHADER_READ_ONLY
      * transition is recorded into that frame's command buffer before its
@@ -3068,7 +3072,7 @@ static bool create_offscreen(rhi_device *dev)
         return false;
     }
     /* New image/view => the per-slot off_sampled_set descriptors are stale;
-     * rhi_bind_offscreen_tex rewrites a slot's set when its gen lags. */
+     * postfx_input_set rewrites a slot's set when its gen lags. */
     dev->off_gen++;
     return true;
 }
@@ -6991,6 +6995,27 @@ static void rt_kind_of(const rhi_device *dev, bool depth_sampleable, bool u32,
     *pass = dev->rt_u32_rp;
 }
 
+/** @brief Point binding 0 of a one-sampler set at a colour view read through @p sampler.
+ *
+ * The view is read in SHADER_READ_ONLY_OPTIMAL. No recorded frame may still
+ * use the set.
+ * @param dev Device.
+ * @param set The set.
+ * @param view The colour view.
+ * @param sampler The sampler. */
+static void color_set_write(rhi_device *dev, VkDescriptorSet set, VkImageView view, VkSampler sampler)
+{
+    VkDescriptorImageInfo ii = {
+        .sampler = sampler, .imageView = view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkWriteDescriptorSet w = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0,
+        .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii,
+    };
+    vkUpdateDescriptorSets(dev->device, 1, &w, 0, NULL);
+}
+
 /** @brief Allocate a sampling set holding one colour view with the shared sampler at binding 0.
  *
  * @param dev Device.
@@ -7004,15 +7029,7 @@ static bool rt_view_set(rhi_device *dev, VkImageView view, VkDescriptorSet *set,
         RHI_LOG("rt descriptor set allocation failed\n");
         return false;
     }
-    VkDescriptorImageInfo dii = {
-        .sampler = dev->vram_sampler, .imageView = view,
-        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    };
-    VkWriteDescriptorSet w = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = *set, .dstBinding = 0,
-        .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &dii,
-    };
-    vkUpdateDescriptorSets(dev->device, 1, &w, 0, NULL);
+    color_set_write(dev, *set, view, dev->vram_sampler);
     return true;
 }
 
@@ -8523,6 +8540,7 @@ void rhi_destroy_texture(rhi_device *dev, rhi_texture *tex)
     }
     if (tex->set)       vkFreeDescriptorSets(dev->device, tex->set_pool, 1, &tex->set);
     if (tex->srgb_set)  vkFreeDescriptorSets(dev->device, tex->srgb_set_pool, 1, &tex->srgb_set);
+    if (tex->linear_set) vkFreeDescriptorSets(dev->device, tex->linear_set_pool, 1, &tex->linear_set);
     if (tex->depth_set) vkFreeDescriptorSets(dev->device, tex->depth_set_pool, 1, &tex->depth_set);
     for (int i = 0; i < RHI_TEX_STORE_SETS; i++)
         if (tex->store_set[i]) vkFreeDescriptorSets(dev->device, tex->store_pool[i], 1, &tex->store_set[i]);
@@ -14298,7 +14316,7 @@ void rhi_readback_destroy(rhi_device *dev, rhi_readback *rb)
     free(rb);
 }
 
-/* ---- offscreen-as-input: the COMPOSITE postfx point ---------------- */
+/* ---- the postfx chain's input ---------------------------------------- */
 
 void rhi_offscreen_to_sampled(rhi_device *dev)
 {
@@ -14315,38 +14333,37 @@ void rhi_offscreen_to_sampled(rhi_device *dev)
                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 }
 
-void rhi_bind_offscreen_tex(rhi_device *dev, uint32_t set)
+/** @brief Return the set that shows a postfx chain's input image through the LINEAR sampler, making it at the image's first use as one.
+ *
+ * A render target keeps one set for its life, since its view never changes.
+ * The offscreen image has a set per frame slot, rewritten when the image was
+ * rebuilt: rhi_begin_frame fenced this slot, so no in-flight use of its set
+ * remains.
+ * @param dev Device, a frame active.
+ * @param tex The render target, or NULL for the offscreen image.
+ * @return The set, or VK_NULL_HANDLE when it could not be allocated. */
+static VkDescriptorSet postfx_input_set(rhi_device *dev, rhi_texture *tex)
+{
+    const uint32_t slot = dev->frame;
+    VkDescriptorSet *set = tex ? &tex->linear_set : &dev->off_sampled_set[slot];
+    const bool stale = !tex && dev->off_sampled_gen[slot] != dev->off_gen;
+    if (*set && !stale) return *set;
+    if (!*set && !desc_alloc(dev, dev->vram_set_layout, set, tex ? &tex->linear_set_pool : NULL)) {
+        RHI_LOG("postfx input set allocation failed\n");
+        return VK_NULL_HANDLE;
+    }
+    color_set_write(dev, *set, tex ? tex->view : dev->off_view, dev->linear_sampler);
+    if (!tex) dev->off_sampled_gen[slot] = dev->off_gen;
+    return *set;
+}
+
+void rhi_bind_postfx_input(rhi_device *dev, rhi_texture *tex, uint32_t set)
 {
     if (!dev || !dev->frame_active || !dev->cur_layout) return;
-    uint32_t slot = dev->frame;
-    if (dev->off_sampled_set[slot] == VK_NULL_HANDLE) {
-        if (!desc_alloc(dev, dev->vram_set_layout, &dev->off_sampled_set[slot], NULL)) {
-            RHI_LOG("off_sampled_set alloc failed\n");
-            return;
-        }
-        dev->off_sampled_gen[slot] = 0;   /* force the write below */
-    }
-    if (dev->off_sampled_gen[slot] != dev->off_gen) {
-        /* Safe to rewrite THIS slot's set: begin_frame fenced this slot, so
-         * no in-flight use remains (the other slot keeps its own set). */
-        VkDescriptorImageInfo ii = {
-            .sampler = dev->linear_sampler,
-            .imageView = dev->off_view,
-            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        };
-        VkWriteDescriptorSet wr = {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = dev->off_sampled_set[slot],
-            .dstBinding = 0, .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .pImageInfo = &ii,
-        };
-        vkUpdateDescriptorSets(dev->device, 1, &wr, 0, NULL);
-        dev->off_sampled_gen[slot] = dev->off_gen;
-    }
-    vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            dev->cur_layout, set, 1,
-                            &dev->off_sampled_set[slot], 0, NULL);
+    const VkDescriptorSet s = postfx_input_set(dev, tex);
+    if (s)
+        vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                dev->cur_layout, set, 1, &s, 0, NULL);
 }
 
 /* Undo rhi_offscreen_to_sampled WITHOUT re-rendering (a chain that
@@ -14612,18 +14629,7 @@ void rhi_texture_set_filter_linear(rhi_device *dev, rhi_texture *tex)
     /* Rewrite the texture's (view, sampler) descriptor with the LINEAR
      * sampler. Only safe while the set is not in flight - call at load time,
      * before the texture's first frame. */
-    VkDescriptorImageInfo ii = {
-        .sampler = dev->linear_sampler,
-        .imageView = tex->view,
-        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    };
-    VkWriteDescriptorSet w = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = tex->set, .dstBinding = 0, .descriptorCount = 1,
-        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        .pImageInfo = &ii,
-    };
-    vkUpdateDescriptorSets(dev->device, 1, &w, 0, NULL);
+    color_set_write(dev, tex->set, tex->view, dev->linear_sampler);
 }
 
 void rhi_bind_vram(rhi_device *dev, rhi_texture *tex)

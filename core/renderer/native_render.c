@@ -20823,15 +20823,29 @@ static int native_postfx_point_active(int point)
     return openpete_mods_postfx_collect(point, pass, PFX_MAX_PASSES) > 0;
 }
 
+/** @brief Bind the image a postfx pass processes: the chain's input for the first pass, the previous pass's output after it.
+ *
+ * The input is read LINEAR (rhi_bind_postfx_input) and a pass output NEAREST,
+ * for the window's image and a capture's alike.
+ * @param target The chain's render target, or NULL for the offscreen image.
+ * @param prev   The previous pass's output, or NULL for the first pass.
+ * @param set    Descriptor set index. */
+static void pfx_bind_source(rhi_texture *target, rhi_texture *prev, uint32_t set)
+{
+    if (prev) rhi_bind_texture_set(s_nr.dev, prev, set);
+    else      rhi_bind_postfx_input(s_nr.dev, target, set);
+}
+
 /** @brief Run the postfx chain of one point over a composed image and write the result back.
  *
  * The chain is the raster-quantize pass and the PSX dither pass when they
  * apply to @p point, followed by every enabled mod pass collected for it.
  * Pass pipelines are built on first use; a pass whose build failed is
  * skipped. Passes ping-pong between two render targets sized @p w x @p h;
- * each pass samples the previous pass (set 0), the opaque pre-pass depth or
- * the input as a fallback (set 1), and the previous present's composite on
- * the live path or the input on a dump (set 2). The engine block goes to UBO
+ * each pass samples the chain's input or the previous pass (set 0,
+ * pfx_bind_source), the opaque pre-pass depth or set 0's image as a fallback
+ * (set 1), and the previous present's composite on the live path or set 0's
+ * image, NEAREST as that composite is, on a dump (set 2). The engine block goes to UBO
  * block 0 and pass i's uniforms to block 1+i.
  *
  * Live path (@p target NULL): the input is the offscreen image, each pass is
@@ -20905,17 +20919,14 @@ static int native_postfx_run(const nr_view *view, int point, rhi_texture* target
          * as a documented fallback when the pre-pass is absent); set 2 =
          * previous present's composite (live path; dumps fall back to
          * the input). */
-        rhi_texture* in0 = (ran == 0) ? target : ping[out_idx ^ 1];
-        if (in0) rhi_bind_texture_set(s_nr.dev, in0, 0);
-        else     rhi_bind_offscreen_tex(s_nr.dev, 0);
+        rhi_texture* prev = ran ? ping[out_idx ^ 1] : NULL;
+        rhi_texture* history = !target ? s_pfx_prev : prev ? prev : target;
+        pfx_bind_source(target, prev, 0);
         if (s_nr.opaque_depth)
             rhi_bind_depth_sampler(s_nr.dev, s_nr.opaque_depth, 1);
-        else if (in0) rhi_bind_texture_set(s_nr.dev, in0, 1);
-        else          rhi_bind_offscreen_tex(s_nr.dev, 1);
-        if (!target && s_pfx_prev)
-            rhi_bind_texture_set(s_nr.dev, s_pfx_prev, 2);
-        else if (in0) rhi_bind_texture_set(s_nr.dev, in0, 2);
-        else          rhi_bind_offscreen_tex(s_nr.dev, 2);
+        else pfx_bind_source(target, prev, 1);
+        if (history) rhi_bind_texture_set(s_nr.dev, history, 2);
+        else         pfx_bind_source(target, prev, 2);
         rhi_ubo_bind(s_nr.dev, s_pfx_ubo, 0, (uint32_t)(1 + i));
         rhi_draw(s_nr.dev, 3, 0);
         rhi_end_render_target(s_nr.dev, out);

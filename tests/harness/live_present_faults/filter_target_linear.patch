@@ -3,12 +3,12 @@ Rows: spyro-1:filter-taps=FAIL:pixels
 
 --- a/core/rhi/rhi_vulkan.c
 +++ b/core/rhi/rhi_vulkan.c
-@@ -6930,7 +6930,7 @@
+@@ -6954,7 +6954,7 @@
+         RHI_LOG("rt descriptor set allocation failed\n");
          return false;
      }
-     VkDescriptorImageInfo dii = {
--        .sampler = dev->vram_sampler, .imageView = view,
-+        .sampler = dev->linear_sampler, .imageView = view,
-         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-     };
-     VkWriteDescriptorSet w = {
+-    color_set_write(dev, *set, view, dev->vram_sampler);
++    color_set_write(dev, *set, view, dev->linear_sampler);
+     return true;
+ }
+ 
