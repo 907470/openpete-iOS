@@ -2,10 +2,10 @@
 #include "openpete_env_rows.h"
 #include "game_extras.h"  /* game_get_id */
 #include "sfx_ident.h"
+#include "riff_walk.h"
 
 #include <SDL3/SDL.h>
 #include <dirent.h>
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,13 +125,6 @@ static uint32_t wav_le32(const uint8_t* p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-/** @brief The size of an open file in bytes, or 0 when it cannot be measured. */
-static uint64_t wav_file_size(FILE* f) {
-    if (fseek(f, 0, SEEK_END) != 0) return 0;
-    const long e = ftell(f);
-    return e > 0 ? (uint64_t)e : 0u;
-}
-
 /** @brief Parse the first loop of a 60-byte `smpl` chunk body into start and len.
  *
  * The loop count sits at offset 28 and the first loop's start and end
@@ -161,8 +154,8 @@ static int wav_read_smpl(const char* path, int* start, int* len)
     if (!f) return 0;
     uint8_t h[12];
     int found = 0;
-    const uint64_t fsize = wav_file_size(f);
-    uint64_t pos = 12;
+    const uint64_t fsize = op_riff_file_size(f);
+    uint64_t pos = OP_RIFF_FIRST_CHUNK;
     if (fseek(f, 0, SEEK_SET) == 0 &&
         fread(h, 1, 12, f) == 12 && !memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WAVE", 4)) {
         uint8_t ch[8];
@@ -173,12 +166,7 @@ static int wav_read_smpl(const char* path, int* start, int* len)
                 found = fread(b, 1, sizeof b, f) == sizeof b && wav_smpl_first_loop(b, start, len);
                 break;
             }
-            /* Chunk offsets are tracked in 64 bits against the file's size and
-             * every seek is absolute: a chunk size near 2^32 ends the walk
-             * instead of wrapping to a backward seek (a 32-bit long on LLP64)
-             * that re-reads an earlier header forever. */
-            pos += 8u + (((uint64_t)sz + 1u) & ~(uint64_t)1u);
-            if (pos > fsize || pos > (uint64_t)LONG_MAX || fseek(f, (long)pos, SEEK_SET) != 0) break;
+            if (!op_riff_seek_next(f, &pos, sz, fsize)) break;
         }
     }
     fclose(f);

@@ -1844,6 +1844,21 @@ target_link_libraries(sfx_smpl_walk_test PRIVATE SDL3::SDL3-static)
 set_target_properties(sfx_smpl_walk_test PROPERTIES C_STANDARD 11)
 add_test(NAME sfx_smpl_walk_test COMMAND sfx_smpl_walk_test)
 
+# wav_loader_test - the WAV header walk ends on a chunk size that runs past
+# the file: the step alone under a 32-bit and a 64-bit seek, then the loader
+# over whole, damaged and cut files.
+add_executable(wav_loader_test
+    wav_loader_test.c
+    ${CMAKE_SOURCE_DIR}/core/host/wav_loader.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(wav_loader_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/host)
+target_link_libraries(wav_loader_test PRIVATE SDL3::SDL3-static)
+set_target_properties(wav_loader_test PROPERTIES C_STANDARD 11)
+add_test(NAME wav_loader_test COMMAND wav_loader_test)
+
 # sfx_pack_game_dir_test - the default sound pack folder is read as its
 # <game id>/ subfolder, and its own files on Spyro 1 only: a Spyro 1 pack in
 # the shared folder replaces nothing on Spyro 2. The test TU includes
