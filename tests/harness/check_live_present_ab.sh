@@ -94,6 +94,12 @@
 #   map_wide_key: The direct arm packs the key pass under the full-extent mapping, which equals the live one at a widen of 1 alone.
 #   map_ssaa_key: The supersampled arm packs the key pass under the full-extent mapping, which equals the live one at a widen of 1 alone.
 #   map_base_widen: The --resolution arms compose the base at a widen of 1.
+#   scene_direct_widen: The direct arm draws the scene under the mapping of a widen of 1.
+#   scene_direct_form: The direct arm draws the scene under the whole-image form of its own widen, which differs from the live one by rounding alone (12 pixels in the wide row) while no bar stands beside the picture.
+#   scene_ssaa_widen: The supersampled arm draws the scene under the mapping of a widen of 1.
+#   scene_ssaa_form: The supersampled arm draws the scene under the whole-image form of its own widen, which equals the live one while no bar stands beside the picture.
+#   scene_base_window: The --resolution arm at one sample draws the scene under the window picture's mapping, which equals the base's own while no bar stands beside the picture.
+#   scene_base_ssaa_window: The supersampled --resolution arm draws the scene under the window picture's mapping, which equals the base's own while no bar stands beside the picture.
 #   cache_map: The retained terrain's own copy of the screen mapping is one line off.
 #   cache_unselected: The live present selects no retained terrain state.
 #   precompile_wrong_slot: The boot precompile builds the pixelation pass into the dither pass's slot.

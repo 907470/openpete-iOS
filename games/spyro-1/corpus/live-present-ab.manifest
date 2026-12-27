@@ -2,10 +2,11 @@
 #
 # One inline row per arm of the live compose (direct, supersampled,
 # --resolution base at one sample and supersampled, PsyCross's picture) over
-# Artisans with the walked terrain: supersampled and --resolution in a window
-# wider than the display, since at a widen of 1 the live, the full-extent and
-# the base's mapping are one, the others at 4:3 in the reference window; then
-# the direct arm in the wider window, with the walked terrain and with the
+# Artisans with the walked terrain: supersampled and --resolution as a 16:9
+# picture between bars, since the live, the full-extent and the base's mapping
+# are one at a widen of 1, and at any widen while the picture fills the
+# window; the others at 4:3 in the reference window; then
+# the direct arm in a window wider than the display, with the walked terrain and with the
 # retained cache; the boot precompile; and the chrome blocks.
 # The row of each arm other than direct, and mods for that one, run the mod
 # ab-order, whose picture shows the order of the SCENE filters, the mod HUD
@@ -20,9 +21,9 @@
 #   <row> | <leg> | <first VBL> | <count> | <frame limit> | <want> | <launch tokens>
 direct     | inline | 1850 | 4 | 1870 | arm=direct shows=scene                    | --window 640x448 --aspect 4:3 --skip-to-level artisans
 mods       | inline | 1850 | 4 | 1870 | arm=direct shows=scene differs=direct log=ab-order:_2_passes_and_the_hud_armed log=draw_service_live | --window 640x448 --aspect 4:3 --skip-to-level artisans --mods ab-order
-ssaa       | inline | 1850 | 4 | 1870 | arm=ssaa shows=scene wide log=ab-order:_2_passes_and_the_hud_armed log=draw_service_live | --window 960x448 --skip-to-level artisans --ssaa 2 --mods ab-order
-base       | inline | 1850 | 4 | 1870 | arm=base shows=scene wide log=ab-order:_2_passes_and_the_hud_armed log=draw_service_live | --window 960x448 --skip-to-level artisans --resolution 480x224 --mods ab-order
-base-ssaa  | inline | 1850 | 4 | 1870 | arm=base-ssaa shows=scene wide differs=base log=ab-order:_2_passes_and_the_hud_armed log=draw_service_live | --window 960x448 --skip-to-level artisans --resolution 480x224 --ssaa 2 --mods ab-order
+ssaa       | inline | 1850 | 4 | 1870 | arm=ssaa shows=scene wide log=ab-order:_2_passes_and_the_hud_armed log=draw_service_live | --window 960x640 --aspect 16:9 --skip-to-level artisans --ssaa 2 --mods ab-order
+base       | inline | 1850 | 4 | 1870 | arm=base shows=scene wide log=ab-order:_2_passes_and_the_hud_armed log=draw_service_live | --window 960x640 --aspect 16:9 --skip-to-level artisans --resolution 480x270 --mods ab-order
+base-ssaa  | inline | 1850 | 4 | 1870 | arm=base-ssaa shows=scene wide differs=base log=ab-order:_2_passes_and_the_hud_armed log=draw_service_live | --window 960x640 --aspect 16:9 --skip-to-level artisans --resolution 480x270 --ssaa 2 --mods ab-order
 psycross   | inline | 1850 | 4 | 1870 | arm=psycross shows=psycross-ref log=ab-order:_2_passes_and_the_hud_armed | --window 640x448 --aspect 4:3 --skip-to-level artisans --renderer psycross --mods ab-order
 wide       | inline | 1850 | 4 | 1870 | arm=direct shows=scene wide                           | --window 960x448 --skip-to-level artisans
 wide-cache | inline | 1850 | 4 | 1870 | arm=direct shows=scene wide cache                     | --window 960x448 --skip-to-level artisans OPENPETE_TERRAIN_CACHE_FORCE=1

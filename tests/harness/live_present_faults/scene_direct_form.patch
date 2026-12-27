@@ -1,0 +1,13 @@
+The direct arm draws the scene under the whole-image form of its own widen, which differs from the live one by rounding alone (12 pixels in the wide row) while no bar stands beside the picture.
+Rows: spyro-1:filter-rect=FAIL:pixels
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24435,5 +24435,6 @@
+     if (s_nr.layout_ref_w > 0) { /* layout built (needs a known ref size) */
+         rhi_gpu_zone_begin(s_nr.dev, "sc.scene");
+-        scene_drew = draw_scene_with_matview(view);
++        const nr_view whole = nr_view_full(view->wf);
++        scene_drew = draw_scene_with_matview(&whole);
+         rhi_gpu_zone_end(s_nr.dev);
+         s_pc_cur = scene_drew ? PC_SCENE : PC_VRAM;
