@@ -149,6 +149,7 @@ CLIENTS = {
     "core/runtime/run_capture.c": "drv_borrow / drv_inline / drv_return (capture bracket)",
     "core/mods/mod_loader.c": "drv_return(drv_borrow()) with no present between (sc_borrow_asleep_no_inline): a mod's reload, "
                               "config load and first entry",
+    "core/renderer/nr/nr_launcher.c": "the launcher's presents and bring-up's black ones, before the present thread runs",
     "core/rhi/smoketest.c": "single-threaded bring-up harness; no present thread",
 }
 CLIENT_CALL = re.compile(r"\bopenpete_present_thread_(set_active|borrow|return)\s*\(")

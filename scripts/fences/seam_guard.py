@@ -24,8 +24,9 @@ B. openpete_native_toggle_fullscreen() may be CALLED only from run.c (the
    be busy, or silently misdelivers the resize.
 
 C. SDL_SetWindowFullscreen / SDL_SetWindowSize are window ops and belong
-   to native_render.c (the implementation) and run.c (the window-owning
-   loops) only.
+   to nr_window.c and nr_launcher.c (the implementation), native_render.c
+   (openpete_native_set_aspect fits the window to the aspect) and run.c (the
+   window-owning loops) only.
 
 A file that legitimately joins the display owner declares it with a marker
 comment `seam-guard: display-owner` - a decision someone wrote down, not a
@@ -57,6 +58,7 @@ RHI_ALLOW = {
     "core/rhi/rhi_vulkan.c",       # the implementation
     "core/rhi/smoketest.c",        # single-threaded bring-up harness
     "core/renderer/native_render.c",  # the display owner's body
+    "core/renderer/nr/nr_launcher.c",  # the launcher's presents, before the host loop
     "core/runtime/present_thread.c", # the display owner while eager is active
     "core/include/openpete_native_render.h",  # wrapper declarations
 }
@@ -64,13 +66,15 @@ RHI_ALLOW = {
 FS_TOGGLE = re.compile(r"\bopenpete_native_toggle_fullscreen\s*\(")
 FS_ALLOW = {
     "core/runtime/run.c",            # host loop: routes to the window thread
-    "core/renderer/native_render.c",  # the implementation itself
+    "core/renderer/nr/nr_window.c",  # the implementation itself
     "core/include/openpete_native_render.h",
 }
 
 WINDOW_OP = re.compile(r"\bSDL_SetWindow(Fullscreen|Size)\s*\(")
 WINDOW_ALLOW = {
     "core/renderer/native_render.c",
+    "core/renderer/nr/nr_launcher.c",
+    "core/renderer/nr/nr_window.c",
     "core/runtime/run.c",
 }
 

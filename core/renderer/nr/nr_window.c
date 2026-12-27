@@ -218,7 +218,7 @@ void nr_set_fullscreen(SDL_Window *win, bool on)
         s_final_window.windowed.known = s_final_window.windowed.w > 0 && s_final_window.windowed.h > 0;
     }
     if (on) SDL_SetWindowFullscreenMode(win, NULL);  /* borderless desktop */
-    SDL_SetWindowFullscreen(win, on);   /* seam-guard: on the window's thread */
+    SDL_SetWindowFullscreen(win, on);
 }
 
 void nr_window_set_windowed(bool known, int x, int y, int w, int h)
@@ -250,7 +250,7 @@ void openpete_native_publish_fullscreen(void)
 }
 
 /* Fullscreen toggle; documented at the declaration. */
-void openpete_native_toggle_fullscreen(void)   /* seam-guard: the definition */
+void openpete_native_toggle_fullscreen(void)
 {
     if (!s_nr.enabled || !s_nr.window) return;
     bool fs = (SDL_GetWindowFlags(s_nr.window) & SDL_WINDOW_FULLSCREEN) != 0;

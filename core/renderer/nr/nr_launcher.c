@@ -2,8 +2,8 @@
  * creation, the launcher's present, their end, and the hand-over of both to
  * the game (nr_launcher.h).
  *
- * seam-guard: display-owner. It presents on the thread that brings the
- * renderer up, before the host loop starts and any present thread runs. */
+ * It presents on the thread that brings the renderer up, before the host
+ * loop starts and any present thread runs. */
 
 #include "nr_launcher.h"
 #include "nr_device_create.h"
