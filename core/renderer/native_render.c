@@ -1829,9 +1829,9 @@ static void scene_close_completed(int push) OP_REQUIRES(sim) {
     if (s_scene_dropped > 0) {
         static int s_warned = 0;
         if (!s_warned) { s_warned = 1;
-            fprintf(stderr, "native: WARNING scene store could not grow past %zu tris "
-                    "(frame=%u wanted=%d, %d tris dropped): geometry vanishes view-dependently\n",
-                    s_scene_v.cap, s_scene_frame, s_scene_n + s_scene_dropped, s_scene_dropped); }
+            OPL_WARN_F("native", "scene store could not grow past %zu tris "
+                       "(frame=%u wanted=%d, %d tris dropped): geometry vanishes view-dependently",
+                       s_scene_v.cap, s_scene_frame, s_scene_n + s_scene_dropped, s_scene_dropped); }
     }
     static int s_capdbg = -1; static int s_scene_peak = 0;
     if (s_capdbg < 0) { const char* e = op_envrow_get("OPENPETE_SCENE_CAPDBG"); s_capdbg = (e && *e && *e != '0'); }
@@ -5565,6 +5565,13 @@ static void wireframe_report(const rhi_device *dev)
                                    "drawing the filled NOTEX view instead");
 }
 
+/** @brief Write a warning of the RHI's to openpete's log.
+ * @param text The warning, without a newline. */
+static void nr_rhi_warned(const char *text)
+{
+    OPL_WARN_F("rhi/vk", "%s", text);
+}
+
 /** @brief Point the RHI's device-creation knobs at the game-neutral tiers and return the present preference the device is created with.
  *
  * The window, instance and device are created from tiers that hold no game
@@ -5574,6 +5581,7 @@ static void wireframe_report(const rhi_device *dev)
 static int nr_device_knobs_install(void)
 {
     rhi_set_knob_source(openpete_config_device_value);
+    rhi_set_warn_sink(nr_rhi_warned);
     const char *v = openpete_config_device_value("--vsync");
     if (!v) return -1;
     return (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "false")) ? 0 : 1;
@@ -11345,9 +11353,8 @@ static void native_terrain_key_pass(const nr_view *view, int vw, int vh)
          * contest off for this target only, keyed faces resolve at true
          * depth), and say so; a silent skip would read as coverage. */
         extern unsigned openpete_frame;
-        fprintf(stderr, "[keypass f=%u] key VB could not grow (base=%d + m=%d+%d+%d+%d): "
-                        "contest OFF for this target\n",
-                openpete_frame, s_tk_base, m, mm, am, rr);
+        OPL_WARN_F("native", "key pass f=%u: the key VB could not grow (base=%d + m=%d+%d+%d+%d): contest off for this target",
+                   openpete_frame, s_tk_base, m, mm, am, rr);
         m = mm = am = rr = pm = 0;
     }
     /* The five batches sit back to back from the bump offset, in this order. */
@@ -13077,9 +13084,8 @@ static bool late_install_one(late_ent* e) {
     if (p) s_late.installed++;
     else {
         s_late.failed++;
-        fprintf(stderr, "[native] late compile: pipeline build FAILED for %s (kind %d) - "
-                        "it draws the stock path\n",
-                e->ref.owner ? e->ref.owner : "?", e->ref.kind);
+        OPL_WARN_F("native", "late compile: pipeline build FAILED for %s (kind %d): it draws the stock path",
+                   e->ref.owner ? e->ref.owner : "?", e->ref.kind);
     }
     const unsigned pres = (unsigned)(rhi_frame_serial(s_nr.dev) - e->serial0);
     const double ms = (double)(SDL_GetTicksNS() - e->t0_ns) / 1e6;  /* clock-guard: wall: late-compile latency for the census */
@@ -13363,9 +13369,8 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
                                     .generation = mg->generation, .point = -1, .owner = mg->owner };
     if (openpete_native_lazy_pipe(&md, mg->vert_spv, mg->vert_words, frag, frag_n, slot, &ref) < 0 &&
         *slot == PFX_PIPE_FAILED)
-        fprintf(stderr, "[native] material: pipeline build FAILED for %s "
-                        "(kind %d, blend %d, portal slot %d, mark %d)\n",
-                mg->owner, (int)q->kind, b, q->pslot, q->mark);
+        OPL_WARN_F("native", "material: pipeline build FAILED for %s (kind %d, blend %d, portal slot %d, mark %d)",
+                   mg->owner, (int)q->kind, b, q->pslot, q->mark);
     return *slot;
 }
 
@@ -20708,8 +20713,8 @@ static void* nr_postfx_pipe(void** slot, const char* frag_name, const uint32_t* 
         .postfx = true,
     };
     if (openpete_native_lazy_pipe(&pd, NULL, 0, words, n, slot, ref) < 0)
-        fprintf(stderr, "[native] postfx: pipeline build FAILED for %s - pass disabled\n",
-                ref->owner ? ref->owner : "?");
+        OPL_WARN_F("native", "postfx: pipeline build FAILED for %s: pass disabled",
+                   ref->owner ? ref->owner : "?");
     return *slot;
 }
 
@@ -24786,7 +24791,7 @@ void openpete_native_render_snapshot_fb_window(void) OP_REQUIRES(sim)
          * every capture retries at the tick rate. */
         s_failures++;
         if ((s_failures & (s_failures - 1)) == 0)
-            OPL_INFO_F("fbsnap", "snapshot %d: compose failed, image dropped, resolve retried "
+            OPL_WARN_F("fbsnap", "snapshot %d: compose failed, image dropped, resolve retried "
                        "at the next capture (%u failure(s))", failed[i], s_failures);
     }
     { static int s_census = -1;

@@ -33,15 +33,31 @@ HEADER = """# How a green run replays each golden: every number openpete prints 
 """
 # The lines that depend on the golden and on nothing a renderer change moves.
 # A `gte row:` or `vbl row:` belongs to the list of tolerated differences.
-LINE = re.compile(r"^(?: *[\d.]+ \[\w+ *\] )?((?:psxtrace: +(?:schedule|clock replay|clock|loop|card|vbl deltas|gte|anchor armed): "
-                  r"|cdrom: controller).*)$", re.M)
+LINE = re.compile(r"((?:psxtrace: +(?:schedule|clock replay|clock|loop|card|vbl deltas|gte|anchor armed): "
+                  r"|cdrom: controller|delivery: (?:held: |D=)|input-log: slot-0 staging: ).*)$", re.M)
 # A srand call whose own argument was not the reference's seed, which replaced it.
-SEED = re.compile(r"^(?: *[\d.]+ \[\w+ *\] )?(thunks: schedule: srand\(.*)$", re.M)
-READ = re.compile(r"^(?: *[\d.]+ \[\w+ *\] )?(cd: schedule: .*)$", re.M)
+SEED = re.compile(r"(thunks: schedule: srand\(.*)$", re.M)
+READ = re.compile(r"(cd: schedule: .*)$", re.M)
+# Lines whose order and place count as well as their number, each digested: a read's call, its announcement and the record
+# and VBL its completion reached the game in, a music stream's start, and what the verifier absorbed.
+PLACED = (("disc reads completed", re.compile(r"((?:thunks: CdRead sectors=|cd: schedule: |cd: read complete ).*)$", re.M)),
+          ("music streams started", re.compile(r"(music: stream start: .*)$", re.M)),
+          ("transients and bursts", re.compile(r"psxtrace: (CD-load transient absorbed: .*|\w+ burst: .*)$", re.M)))
+# What the golden was opened as, and the policy its VBLANK deltas were judged by.
+OPENED = re.compile(r"psxtrace: opened .*?: (v\d+ frames=\d+ regions=\d+ flags=\S+ has_ram=\d anchor_pc=\S+ table=\S+)")
+POLICY = re.compile(r"psxtrace: vbl deltas: policy=(\w+)")
 # The last line before the first record.
 START = "psxtrace: anchor armed: "
 NUMBER = re.compile(r"0x[0-9A-Fa-f]+|\b[0-9a-f]{16}\b|(?<![\w.])-?\d+(?!\w)")
 ROW = re.compile(r"(loaded|ended) ([A-Za-z][^=]*?) = (.*)")
+
+
+# The file a line was read from, which may have a space in its name; `answered from the reference's rows` is no path.
+PATH = re.compile(r" from (?:[A-Za-z]:|\.{0,2}[/\\]|\w[^ ]*[/\\]).*$| from \S+$")
+# Where and why a run stopped at a divergence, whole.
+STOP = re.compile(r"psxtrace: DIVERGED (\(.*)$", re.M)
+# A line a run says only once it has started a stream, which one cut short need not have.
+LATE = {("ended", "cdrom controller streams CdlReadS compared with")}
 
 
 class Malformed(Exception):
@@ -58,7 +74,7 @@ def read_log(log):
     """Return {(group, name): numbers} of the replay lines in LOG, or raise Malformed when one is twice there."""
     out, group = {}, "loaded"
     for line in LINE.findall(log):
-        text = re.sub(r" from \S+$", "", line)
+        text = PATH.sub("", line)
         key = (group, name_of(text))
         if key in out:
             raise Malformed(f"the log says twice: {' '.join(key)}")
@@ -67,7 +83,12 @@ def read_log(log):
             group = "ended"
     if group == "loaded":
         raise Malformed("the log does not say that the anchor was armed")
-    for name, lines in (("disc reads", READ.findall(log)), ("srand arguments replaced", SEED.findall(log))):
+    for group, name, form in (("loaded", "golden", OPENED), ("ended", "vbl deltas policy", POLICY)):
+        out[(group, name)] = " ".join(form.findall(log)) or "none"
+    stops = STOP.findall(log) + re.findall(r"psxtrace: schedule: consumed .*FAILED: (.*)$", log, re.M)
+    if stops:
+        out[("ended", "stop")] = "; ".join(stops)
+    for name, lines in (("disc reads", READ.findall(log)), *((name, form.findall(log)) for name, form in PLACED), ("srand arguments replaced", SEED.findall(log))):
         out[("ended", name)] = f"{len(lines)} {hashlib.sha256(chr(10).join(lines).encode()).hexdigest()[:16]}"
     return out
 
@@ -104,6 +125,8 @@ def differences(stored, seen, short=False, gte=True):
     for key in dict.fromkeys([*stored, *seen]):
         want, got = stored.get(key), seen.get(key)
         if not gte and key[1].startswith("gte ") and got is None:
+            continue
+        if short and got is None and key in LATE:
             continue
         same = want == got if not short or key[0] == "loaded" else (want is None) == (got is None)
         if not same:

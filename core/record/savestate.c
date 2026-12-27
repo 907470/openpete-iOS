@@ -1331,7 +1331,7 @@ static int state_mod_verdict(const char* path, const uint8_t* arena, uint32_t ar
     return 0;
 }
 
-/** @brief Refuse a state load, with a logged error, while the run follows the reference's schedule.
+/** @brief Refuse a state load, with a line in the log, while the run follows the reference's schedule.
  *
  * Under the reference's schedule (a --psxtrace-verify run with sidecars)
  * the thunk layer's position in the schedule's rows (VSync, read, seed,
@@ -1342,7 +1342,7 @@ static int state_mod_verdict(const char* path, const uint8_t* arena, uint32_t ar
  * @return 1 when the load is refused, 0 when no schedule is active. */
 static int sched_refuses_load(const char* what) {
     if (!openpete_sched_active()) return 0;
-    OPL_ERROR_F("savestate", "%s refused: the run is under the reference's "
+    OPL_INFO_F("savestate", "%s refused: the run is under the reference's "
                 "schedule, whose position no state carries", what);
     return 1;
 }

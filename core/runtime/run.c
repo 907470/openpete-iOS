@@ -88,6 +88,7 @@
 #include "runahead.h"
 #include "eager.h"
 
+#include "PsyX/PsyX_globals.h" /* PsyX_Log_SetSink */
 #include "PsyX/PsyX_public.h"  /* g_PsyX_Pad_InputOverride */
 
 #include <SDL3/SDL.h>
@@ -2854,12 +2855,24 @@ static bool headless_video_setup(const openpete_options_t* opts) {
     return !psyx_gl || headless_gl_probe(opts);
 }
 
+/** @brief Write a warning or an error of PsyCross's as a line of the log, without its own prefix and line end.
+ * @param is_error 1 for an error, 0 for a warning.
+ * @param text The message. */
+static void psyx_log_sink(int is_error, const char* text) {
+    static const char prefix[] = "[Psy-X] ";
+    if (strncmp(text, prefix, sizeof prefix - 1) == 0) text += sizeof prefix - 1;
+    const int n = (int)strcspn(text, "\r\n");
+    if (is_error) OPL_ERROR_F("psyx", "%.*s", n, text);
+    else          OPL_WARN_F("psyx", "%.*s", n, text);
+}
+
 /** @brief Run the host on main's `sim` hold: the body of openpete_run.
  *
  * @param opts The parsed options.
  * @return The process exit code. */
 static int run_on_sim(const openpete_options_t* opts) OP_REQUIRES(sim) {
     openpete_log_init(opts->log_format, opts->log_level_spec);
+    PsyX_Log_SetSink(psyx_log_sink);
     openpete_disc_trace_set_vbl_source(disc_trace_vbl);
     /* The stderr mirror is normally already up (main() opens it before
      * attaching the recomp module). Harmless no-op if so; this covers

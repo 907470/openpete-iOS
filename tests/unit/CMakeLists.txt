@@ -391,7 +391,10 @@ set_tests_properties(psxtrace_schedule_spu_transfer PROPERTIES PASS_REGULAR_EXPR
     "SPU transfer polls answered otherwise by openpete: 2 of 13, digest 0x8dcdbf16ef208d0f.*spu-transfer: PASS" FAIL_REGULAR_EXPRESSION "FAIL:|: FAIL")
 add_test(NAME psxtrace_schedule_spu_transfer_outlasts COMMAND psxtrace_schedule_test spu-transfer-outlasts)
 add_test(NAME psxtrace_schedule_spu_transfer_run COMMAND psxtrace_schedule_test spu-transfer-run)
+add_test(NAME psxtrace_schedule_spu_transfer_run_none COMMAND psxtrace_schedule_test spu-transfer-run-none)
+add_test(NAME psxtrace_schedule_spu_transfer_run_wide COMMAND psxtrace_schedule_test spu-transfer-run-wide)
 set_tests_properties(psxtrace_schedule_spu_transfer psxtrace_schedule_spu_transfer_outlasts psxtrace_schedule_spu_transfer_run
+    psxtrace_schedule_spu_transfer_run_none psxtrace_schedule_spu_transfer_run_wide
     PROPERTIES TIMEOUT 30)
 set_tests_properties(psxtrace_schedule_bounds PROPERTIES TIMEOUT 30)
 

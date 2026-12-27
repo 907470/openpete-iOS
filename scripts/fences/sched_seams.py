@@ -103,6 +103,7 @@ ATOMICS = {
         "re:s_create_\\w+": ("outside", "pipeline-create hooks and numbering"),
         "s_holecensus": ("once", "hole census of the scene stages, latched from its variable at the first create"),
         "s_env_source": ("once", "the variable source, installed at boot before any thread"),
+        "s_warn_sink": ("once", "the warnings' sink, installed at boot before any thread"),
         "s_order": ("outside", "compile-job ordering knob cache"),
         "s_tint": ("outside", "compile-job tint knob cache"),
         "re:s_census(\\.\\w+)?": ("outside", "pipeline census"),

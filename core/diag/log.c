@@ -498,6 +498,15 @@ static void write_plain_line(double t, openpete_log_level_t level, const char* s
     free(b);
 }
 
+/* Errors and warnings written, by any thread; a captured one is the
+ * capturer's and is not counted. */
+static atomic_ulong g_said_errors = 0, g_said_warnings = 0;
+
+void openpete_log_counts(unsigned long* errors, unsigned long* warnings) {
+    *errors = atomic_load_explicit(&g_said_errors, memory_order_relaxed);
+    *warnings = atomic_load_explicit(&g_said_warnings, memory_order_relaxed);
+}
+
 void openpete_logf(openpete_log_level_t level, const char* subsystem,
                    const char* fmt, ...) {
     const log_snapshot_t* snap = snapshot_load();
@@ -519,6 +528,8 @@ void openpete_logf(openpete_log_level_t level, const char* subsystem,
         return;
     }
 
+    if (level == OPL_ERROR) atomic_fetch_add_explicit(&g_said_errors, 1, memory_order_relaxed);
+    if (level == OPL_WARN) atomic_fetch_add_explicit(&g_said_warnings, 1, memory_order_relaxed);
     if (snap->fmt == OPENPETE_LOG_JSON)
         write_json_line(t, level, subsystem ? subsystem : "", msg);
     else

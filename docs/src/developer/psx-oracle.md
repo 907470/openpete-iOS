@@ -936,9 +936,41 @@ verdict, so no check lifts another's result. An expectation that is
 missing, cut or holds an unknown field, a log without the verifier's end
 line (`verifier end: clean`), and a check that does not run are each a FAIL;
 the verdict line states how many checks ran and how many were owed. A line
-that a check reads must be in the log once. The errors and warnings of the run
-are printed before the verdict, each kind once with its count; they decide
-nothing.
+that a check reads must be in the log once.
+
+An error or a warning in the run's log is a FAIL, named once a kind with its
+count; none is excused. PsyCross's warnings and errors are lines of the same log.
+openpete says at its end how many of each it wrote (`log: said`), and the log
+must show as many errors and as many warnings, so a line lost, torn or doubled
+is seen. A line outside the log that speaks of a failure, or such text before a
+line of the log, is a complaint that openpete did not count, and a FAIL too: a
+producer writes through `openpete_log.h`. The gate gives OpenAL its null device
+(`ALSOFT_DRIVERS=null`), which opens on every machine, also to a Windows
+executable. Under the input lock a joystick without a mapping is information.
+
+A run that stops at a divergence says so as one event: one `DIVERGED` line, one
+`hard fail:` in the verifier's end with the same reason, record and region, at
+the last record consumed, and the schedule's failure, when there is one, in one
+error line of the same text. These lines belong to the stop; any other complaint
+is a finding, and so is a `DIVERGED` line in a run that did not stop at it. The
+text of the stop is one of the replay's numbers (`ended stop`).
+
+A log is whole when it ends with the line the program registers as its last
+(`exit: last openpete_frame=`), has its closing lines in their order and says its
+end once, and says of itself what its lines say: the exit code, the records and
+mismatches at the trace's end, the verifier's sums of region mismatches,
+transients, bursts and VBLANK deltas, the starts of music streams, and the
+ratchet's counts. No row of a region reaches past the last record.
+
+A run that has said its end (`exit: reason=`) and is still there two minutes
+later is stopped and made once more, on the card it began with
+(`tools/run_to_its_end.py`). The verdict line says `a second try, the first hung
+at its exit`, and a second hang is a FAIL.
+
+The pad the game reads is checked against the input record of each tick
+(`input-log: slot-0 staging`); a run with a mismatch, or without the line, fails. On a VBLANK whose controller exchange brought no
+pad data the game is shown the pad of the last one that did, as libpad does;
+such a tick is counted as held. Any other difference is an error.
 
 What the row owes and what openpete did are compared both ways: a part that
 is owed and never engaged is VACUOUS, one that engaged and is not owed is a
@@ -952,7 +984,8 @@ directory made for it, and the paths a caller names (`OPENPETE_ORACLE_LOG`,
 `OPENPETE_ORACLE_RESULT`, `OPENPETE_ORACLE_CARD_OUT`) receive copies after the
 verdict; one that names a file the row reads is refused. The result names the
 program, the recompiled module it attached and the disc by digest, and the
-module must be the one beside the program.
+module must be the one beside the program; a digest that could not be read
+matches nothing.
 
 A golden is checked before openpete starts. One of `ares` is held to its
 manifest; one of `earlier`, which no script can capture again, to its line in
@@ -962,7 +995,16 @@ folder, the recipe among them (`tools/oracle_goldens.py`).
 A golden is accepted once: `tools/reference/sidecar_check.py` refuses a
 manifest or a pin over a trace or a sidecar that is empty, cut, doubled or out
 of order, has a tick of 0 or none, a row not of its kind's columns, a gap in
-its numbers, or other rows than its last line counts.
+its numbers, a run of no calls or of more than openpete's loader takes, a row
+that loader would drop or read in part (a card row with fewer steps than it says,
+a VBLANK past the set, a read that is pending and completed), or other rows than
+its last line counts.
+
+A soak session passes with at least 1,000 records in its level. Those records
+are openpete's own reading, one row for each record in order. The verdict names
+the log it judged by digest, and that log names the rows by count and digest
+(`soak-level-rows: wrote`), so neither can be another run's. A verdict file
+edited by hand is not guarded against.
 
 | Code | Verdict | Meaning |
 | --- | --- | --- |
@@ -1310,7 +1352,8 @@ record, `ended` lines after the last. A row says exactly the lines of its
 block; one that is missing, twice there, new or with another number fails it,
 and so does a golden without a block. A run cut short says the same `loaded`
 lines, and each `ended` line once with numbers of its own; a run given a limit
-that reaches the golden's end anyway is held to all of them. A line that a
+that reaches the golden's end anyway is held to all of them. A run cut before
+its first stream may lack the line of the controller streams. A line that a
 renderer change moves (scenes fed, sectors baked) does not belong in the file.
 
 Where the replay hands the game an answer of the reference, openpete's own is
@@ -1320,6 +1363,12 @@ counted, so that a wrong one is not hidden by the right one that replaced it:
   reference's seed, and a digest of both values of each. The game seeds from
   root counter 2, which openpete answers with one value; a call that passes a
   constant is not among them.
+- `disc reads completed`: the game's calls, the announcements and the completions
+  of the reads, and a digest of them in their order, with the sectors, address
+  and VBL of each call and the record and VBL of each completion; `disc reads` is
+  the announcements alone.
+- `music streams started` and `transients and bursts`: the same for the start of
+  each music stream and for what the verifier absorbed.
 - `CdSync polls answered otherwise by openpete`: the polls openpete would
   have answered otherwise, of those answered from the reference, and a digest
   of which they were and what it would have said. openpete's reads complete at
@@ -1352,6 +1401,27 @@ python3 tools/oracle_replay.py write /tmp/s2.log games/spyro-2/manifest/replay.t
 `write` prints what changes and stores the block of a full run. A change of
 openpete that moves a number is explained in the change that stores it, as a
 tolerated difference is.
+
+### What a replayed run does not show
+
+Where the replay gives the game the reference's answer, openpete's own timing is
+not what ran. These faults leave a row green, each with what would show it:
+
+| Fault | Why it passes | What would show it |
+| --- | --- | --- |
+| `VSync(0)` waits another number of VBLANKs than the reference | the wait goes to the recorded VBLANK | each wait's own length, worked out from its entry, compared with the recorded one |
+| `VSync(-1)` returns another count | the recorded count is returned | openpete's own count beside it, compared as a difference between two queries |
+| a `CdSync` or `SpuIsTransferCompleted` poll the reference did not make | with no row left openpete's own answer is given, and nothing counts the call | a count of the polls answered without a row, stored at 0 where the golden has the sidecar |
+| a VBLANK delivered at another point of a tick | the comparison is of RAM at the anchor, and the counts are sums over the run | the record and the clock of each delivery, compared one by one with `.vblpos` |
+| a read that would complete at another time in play | a replayed read completes at the reference's VBLANK, after its recorded polls | openpete's own completion time beside it; a run without the replay is what a player has |
+| which call of a run of equal polls the read completed in | a sidecar's row holds the first call's clock and the count | a recorder that starts a new row at the completion |
+| a completion whose callback is missing or wrong | the line is written before the callback is called | the callback's address and result in the line; its effect on RAM is compared as far as the hashed regions go |
+| the wrong last pad is held on a VBLANK without pad data | the bytes compared are the ones the port itself chose to show | the reference's pad buffer at that VBLANK |
+| a level a session was not in | the rows of its level are openpete's own reading | the same word read from the reference's hashed RAM |
+
+The digest of `disc reads completed` holds the record and VBL each completion
+reached the game in, so a replayed one that moves is a changed number, though it
+does not say which of the two is right.
 
 ## Tolerated differences
 

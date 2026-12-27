@@ -1007,9 +1007,11 @@ static void map_log_one(SDL_JoystickID id)
         OPL_INFO_F("input", "pad %s mapping: %.240s", guid, mapping);
         SDL_free(mapping);
     } else {
-        OPL_WARN_F("input", "pad %s \"%s\" has NO mapping - add a line for "
-                            "this GUID to the user database",
-                   guid, name ? name : "?");
+        /* Under the input lock no device drives the game, so what is plugged
+         * in says nothing about the run. */
+        openpete_logf(openpete_input_lock_active() ? OPL_INFO : OPL_WARN, "input",
+                      "pad %s \"%s\" has NO mapping - add a line for this GUID to the user database",
+                      guid, name ? name : "?");
     }
 }
 

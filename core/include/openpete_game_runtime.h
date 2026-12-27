@@ -157,7 +157,11 @@ void openpete_game_runtime_dump(FILE* out);
 /* The VBL delivery census of the shared PSYQ thunk layer
  * (games/common/psyq/psyq_thunks.cpp); weak, so a build without that layer
  * leaves it NULL. */
-extern void psyq_vbl_delivery_report(void) __attribute__((weak));
+extern void psyq_vbl_delivery_report(void) OP_REQUIRES(sim) __attribute__((weak));
+
+/* The pad shown in place of the host's write, for the staging check of player
+ * 1's pad (psyq_thunks.cpp); weak likewise. */
+const uint8_t* psyq_pad_shown_instead(void) OP_REQUIRES(sim) __attribute__((weak));
 
 #ifdef __cplusplus
 }

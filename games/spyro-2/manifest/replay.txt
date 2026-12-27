@@ -30,7 +30,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 20215 3 0
 ended cdrom controller streams CdlReadS compared with = 23 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 139951118 139951118 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 52031 0 7755 0
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 522 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 52733 52733
+loaded golden = v2 frames=20000 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 175 b8fc20d1ae5f9f3c
+ended disc reads completed = 525 e68222c6dd50b4d7
+ended music streams started = 23 a7e6dab194d14d53
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 12 cd6c518721704b95
 
 [psxtrace-card-format stock]
@@ -54,7 +62,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 540 3 0
 ended cdrom controller streams CdlReadS compared with = 1 0
 ended gte records mismatches ops_hashed ref_ops skipped = 499 0 3277177 3277177 0 0 0 0
 ended card transfers held for an anchor = 2 2 43 0
+ended input log slot staging check s = 0 1673 0 0 6
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 580 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 2372 2372
+loaded golden = v2 frames=500 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 12 89f6a39a70b812ca
+ended disc reads completed = 47 9539a0e10cdaf8bf
+ended music streams started = 1 40e8ba27c4798d52
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [psxtrace-card-format-clock clock]
@@ -80,7 +96,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 591 3 0
 ended cdrom controller streams CdlReadS compared with = 1 0
 ended gte records mismatches ops_hashed ref_ops skipped = 799 0 6563950 6563950 0 0 0 0
 ended card transfers held for an anchor = 2 2 43 0
+ended input log slot staging check s = 0 2542 0 0 6
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 581 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 3241 3241
+loaded golden = v2 frames=800 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 22 70bb32c95d62b03c
+ended disc reads completed = 67 5d9657e63daa35e8
+ended music streams started = 1 40e8ba27c4798d52
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [psxtrace-card-full-save-clock clock]
@@ -106,7 +130,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 504 3 0
 ended cdrom controller streams CdlReadS compared with = 1 0
 ended gte records mismatches ops_hashed ref_ops skipped = 519 0 3818244 3818244 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 1809 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 218 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 2509 2509
+loaded golden = v2 frames=520 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 27 a6de836f67023e64
+ended disc reads completed = 81 a5b02be1d819f517
+ended music streams started = 1 9cb3dd50ebb35ce1
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [psxtrace-card-load stock]
@@ -128,7 +160,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 365 3 0
 ended cdrom controller streams CdlReadS compared with = 1 0
 ended gte records mismatches ops_hashed ref_ops skipped = 319 0 2167952 2167952 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 634 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 161 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 1334 1334
+loaded golden = v2 frames=320 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 10 7956db92f25301a0
+ended disc reads completed = 30 c8bc2a09f11a81ae
+ended music streams started = 1 9cb3dd50ebb35ce1
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 1 5a4b359acdd678fa
 
 [psxtrace-card-load-clock clock]
@@ -152,7 +192,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 491 3 0
 ended cdrom controller streams CdlReadS compared with = 1 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1299 0 8690100 8690100 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 2947 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 218 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 3647 3647
+loaded golden = v2 frames=1300 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 33 1676b7c91ecc8cb8
+ended disc reads completed = 99 96cff80542e0898f
+ended music streams started = 1 9cb3dd50ebb35ce1
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 1 5a4b359acdd678fa
 
 [psxtrace-card-save stock]
@@ -176,7 +224,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 467 3 0
 ended cdrom controller streams CdlReadS compared with = 1 0
 ended gte records mismatches ops_hashed ref_ops skipped = 419 0 2812883 2812883 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 910 0 0 3
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 161 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 1610 1610
+loaded golden = v2 frames=420 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 11 aff7949e172305b9
+ended disc reads completed = 33 cd116ee6b75c83b8
+ended music streams started = 1 9cb3dd50ebb35ce1
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [psxtrace-card-save-clock clock]
@@ -202,7 +258,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 547 3 0
 ended cdrom controller streams CdlReadS compared with = 1 0
 ended gte records mismatches ops_hashed ref_ops skipped = 599 0 4335203 4335203 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 1889 0 0 3
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 218 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 2589 2589
+loaded golden = v2 frames=600 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 27 ff17a5ca92b61bc3
+ended disc reads completed = 81 3e71586ee0933859
+ended music streams started = 1 9cb3dd50ebb35ce1
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [psxtrace-cutscene-intro clock]
@@ -226,7 +290,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 364 3 0
 ended cdrom controller streams CdlReadS compared with = 1 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1246 0 8403397 8403397 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 2924 0 0 1
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 218 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 3623 3623
+loaded golden = v2 frames=1247 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 35 0738ec6c7cae19ee
+ended disc reads completed = 116 e3e546d9103aaf30
+ended music streams started = 1 68c1365f9def8a1b
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 1 ce456aade7b2eeba
 
 [psxtrace-demo-20k clock]
@@ -249,7 +321,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 20216 3 0
 ended cdrom controller streams CdlReadS compared with = 23 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 16 139951148 139951160 0 6 16 0 2993 6056 6054 849385cde90dc0e1 5f0693322ab772a8 ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 51290 0 7757 0
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 51989 51989
+loaded golden = v2 frames=20000 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 175 6e5956cc196a167d
+ended disc reads completed = 525 b63ddd5d86e6a3ee
+ended music streams started = 23 e7b46d373574fe32
+ended transients and bursts = 8 514b04dc6f0b7ee5
 ended srand arguments replaced = 12 187ed73c8f378f9d
 
 [psxtrace-demo-20k stock]
@@ -270,7 +350,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 20216 3 0
 ended cdrom controller streams CdlReadS compared with = 23 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 53 139951114 139951160 0 23 53 0 1830 7419 7417 6554b55dfbd6335b fdedf66b41db3af9 ffff7fffff7fff77 ffff7fffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 51290 0 623 0
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 51989 51989
+loaded golden = v2 frames=20000 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 175 52cffdb7059f1b1a
+ended disc reads completed = 525 88a0bc97190df8fc
+ended music streams started = 23 e7b46d373574fe32
+ended transients and bursts = 29 bfec32766fb7ef55
 ended srand arguments replaced = 12 187ed73c8f378f9d
 
 [psxtrace-demo-20k-card stock]
@@ -292,7 +380,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 20216 3 0
 ended cdrom controller streams CdlReadS compared with = 23 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 54 139951112 139951160 0 24 54 0 1830 7419 7417 6554b55dfbd6335b fdedf66b41db3af9 ffff7fffff7fff77 ffff7fffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 51290 0 623 0
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 51990 51990
+loaded golden = v2 frames=20000 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 175 395555f173abdec2
+ended disc reads completed = 525 c4a5101d5b05fdc4
+ended music streams started = 23 798e5da44107527f
+ended transients and bursts = 31 504273a41c1c093c
 ended srand arguments replaced = 12 9e4a04be9dd4d9fb
 
 [psxtrace-demo-20k-card-with-save stock]
@@ -314,7 +410,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 20216 3 0
 ended cdrom controller streams CdlReadS compared with = 23 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 54 139951112 139951160 0 24 54 0 1830 7419 7417 6554b55dfbd6335b fdedf66b41db3af9 ffff7fffff7fff77 ffff7fffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 51290 0 623 0
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 51990 51990
+loaded golden = v2 frames=20000 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 175 395555f173abdec2
+ended disc reads completed = 525 c4a5101d5b05fdc4
+ended music streams started = 23 798e5da44107527f
+ended transients and bursts = 31 504273a41c1c093c
 ended srand arguments replaced = 12 70bf3c339284c426
 
 [soak/aquaria_towers-s0 clock]
@@ -340,7 +444,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1544 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1598 2 10797039 10797043 0 2 2 0 846 8095 8093 f1c2418b1617b39c ec47d3c3a7c6c050 ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3679 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 493 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4379 4379
+loaded golden = v2 frames=1599 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 8f562a506795bb14
+ended disc reads completed = 54 fc087e7d5e163fd7
+ended music streams started = 3 911ff1bf3e179959
+ended transients and bursts = 2 2b3d38804622acba
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/aquaria_towers-s1 clock]
@@ -366,7 +478,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1544 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1597 4 10773348 10773356 0 4 4 0 660 8961 8959 25275ad88a0d38f8 492b51f2c59fe574 ffffffffff7fff77 ffffffffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3678 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 493 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4378 4378
+loaded golden = v2 frames=1598 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 8f562a506795bb14
+ended disc reads completed = 54 fc087e7d5e163fd7
+ended music streams started = 3 d67b565da046b8d0
+ended transients and bursts = 5 81e7752015699597
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/aquaria_towers-s2 clock]
@@ -392,7 +512,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 893 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1711 0 5977181 5977181 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3116 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 493 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 3816 3816
+loaded golden = v2 frames=1712 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 21 9a66b871a77f938e
+ended disc reads completed = 63 d8e139aee0bf58f8
+ended music streams started = 2 f3a7ba616b87f883
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/aquaria_towers-s3 clock]
@@ -418,7 +546,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1540 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1601 3 8993244 8993250 0 3 3 0 1088 5108 5106 87e89b522e841462 f84c4fd700a5d7bc ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3679 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 493 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4379 4379
+loaded golden = v2 frames=1602 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 8f562a506795bb14
+ended disc reads completed = 54 fc087e7d5e163fd7
+ended music streams started = 3 c8e2c12c1d084834
+ended transients and bursts = 3 f41ecc096b003d00
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/autumn_plains-s0 clock]
@@ -444,7 +580,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1284 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1820 0 9521989 9521989 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3701 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 477 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4401 4401
+loaded golden = v2 frames=1821 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 9cbc6a927316daf0
+ended disc reads completed = 54 837015540e0770f7
+ended music streams started = 5 69f03b809697700b
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/autumn_plains-s1 clock]
@@ -470,7 +614,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1541 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1552 1 9998193 9998195 0 1 1 0 728 4054 4052 87c23e4ef5db419b 92fd1f2ad7275cd9 ffff7fffff7fff7f ffff7fffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3610 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 477 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4310 4310
+loaded golden = v2 frames=1553 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 9cbc6a927316daf0
+ended disc reads completed = 54 837015540e0770f7
+ended music streams started = 3 f24753caa515d68b
+ended transients and bursts = 1 4d0893b5a6b21043
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/autumn_plains-s2 clock]
@@ -496,7 +648,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1472 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1644 0 8010002 8010002 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3658 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 477 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4358 4358
+loaded golden = v2 frames=1645 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 9cbc6a927316daf0
+ended disc reads completed = 54 837015540e0770f7
+ended music streams started = 4 98ae7f48bb94fa52
+ended transients and bursts = 1 7f67b16f86a5b571
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/autumn_plains-s3 clock]
@@ -522,7 +682,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 9369525 9369525 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3658 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 477 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4358 4358
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 9cbc6a927316daf0
+ended disc reads completed = 54 837015540e0770f7
+ended music streams started = 2 924a20010fce860a
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/breeze_harbor-s0 clock]
@@ -548,7 +716,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1330 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1720 0 8943897 8943897 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3685 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 499 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4385 4385
+loaded golden = v2 frames=1721 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 af504ebdcf706665
+ended disc reads completed = 57 c9705423946d9540
+ended music streams started = 4 c4838eb41663985a
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/breeze_harbor-s1 clock]
@@ -574,7 +750,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1525 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 9375851 9375851 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3688 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 499 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4388 4388
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 300053930915a241
+ended disc reads completed = 57 5205dac78058a683
+ended music streams started = 3 2a30f06fb164a87f
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/breeze_harbor-s2 clock]
@@ -600,7 +784,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1525 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 8419179 8419179 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3683 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 499 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4383 4383
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 c575eb10da13579e
+ended disc reads completed = 57 2d3d0e1564b859e4
+ended music streams started = 3 e5d065780f5e1dbe
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/breeze_harbor-s3 clock]
@@ -626,7 +818,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1397 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 10476589 10476589 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3685 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 499 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4385 4385
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 21 e83fc80e07784072
+ended disc reads completed = 63 a6110f6da696f98c
+ended music streams started = 4 e96597c65952fdb8
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/canyon_speedway-s0 clock]
@@ -652,7 +852,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1540 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 6475365 6475365 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3569 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 389 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4269 4269
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 ea022d9f1df246d1
+ended disc reads completed = 60 47ae5020cca0f1b2
+ended music streams started = 4 9acdf85b5937d91d
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/canyon_speedway-s1 clock]
@@ -678,7 +886,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1311 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1645 0 5254210 5254210 0 0 0 0
 ended card transfers held for an anchor = 30 30 540 0
+ended input log slot staging check s = 0 3569 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 389 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4269 4269
+loaded golden = v2 frames=1646 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 24 4363936bc9882afa
+ended disc reads completed = 72 51b14ef91251f24f
+ended music streams started = 5 6542ed714923e28f
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/canyon_speedway-s2 clock]
@@ -704,7 +920,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1338 3 0
 ended cdrom controller streams CdlReadS compared with = 6 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1603 0 5343731 5343731 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3469 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 389 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4169 4169
+loaded golden = v2 frames=1604 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 712b423dbeb99824
+ended disc reads completed = 60 7b08021e7cdf55ef
+ended music streams started = 6 afb8549eaf513aa4
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/canyon_speedway-s3 clock]
@@ -730,7 +954,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1540 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 6442193 6442193 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3569 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 389 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4269 4269
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 2fe7b1043c4bc8c1
+ended disc reads completed = 60 39d9080f51cd5414
+ended music streams started = 4 a5b0aefe0ddbadd7
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/cloud_temples-s0 clock]
@@ -756,7 +988,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1260 3 0
 ended cdrom controller streams CdlReadS compared with = 6 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1559 0 9575673 9575673 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3702 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4402 4402
+loaded golden = v2 frames=1560 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 22 5fa412cb8d412b2f
+ended disc reads completed = 66 4c35f07836639b7b
+ended music streams started = 6 63f27d447958c71b
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/cloud_temples-s1 clock]
@@ -782,7 +1022,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1343 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 11144828 11144828 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3687 0 0 5
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4387 4387
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 21 c54542d7e6159f9a
+ended disc reads completed = 63 e91ed5f4d4988716
+ended music streams started = 5 97e2f5fd84dfc8ac
+ended transients and bursts = 2 11d8945ffd209be5
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/cloud_temples-s2 clock]
@@ -808,7 +1056,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1255 3 0
 ended cdrom controller streams CdlReadS compared with = 6 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1554 0 10571262 10571262 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3689 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4389 4389
+loaded golden = v2 frames=1555 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 22 dbc2e4a2fffd2ca1
+ended disc reads completed = 66 ce728a8e0ec9d63a
+ended music streams started = 6 d68c4b746edd922a
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/cloud_temples-s3 clock]
@@ -834,7 +1090,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1252 3 0
 ended cdrom controller streams CdlReadS compared with = 6 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 10832489 10832489 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3685 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4385 4385
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 22 06c771c4540c4b33
+ended disc reads completed = 66 f860264eafdfbc6f
+ended music streams started = 6 2f7974b596a86f2b
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/colossus-s0 clock]
@@ -860,7 +1124,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1453 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1597 0 11567439 11567439 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3689 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4389 4389
+loaded golden = v2 frames=1598 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 87b647bd709694eb
+ended disc reads completed = 57 dba58ca8b7f40d2a
+ended music streams started = 4 8dc9686843466ac3
+ended transients and bursts = 1 56b289df9b9fd79a
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/colossus-s1 clock]
@@ -886,7 +1158,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1509 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1633 0 7009862 7009862 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3683 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4383 4383
+loaded golden = v2 frames=1634 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 0d6dff2e31034674
+ended disc reads completed = 54 bc866b6558d79233
+ended music streams started = 3 d9d2a75a3effaae0
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/colossus-s2 clock]
@@ -912,7 +1192,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1592 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1597 0 8581187 8581187 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3720 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4420 4420
+loaded golden = v2 frames=1598 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 0d6dff2e31034674
+ended disc reads completed = 54 bc866b6558d79233
+ended music streams started = 2 3bf9f87124fec6a2
+ended transients and bursts = 1 23b53eeb4dc50475
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/colossus-s3 clock]
@@ -938,7 +1226,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1526 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1552 13 8971139 8971141 0 1 13 0 1416 4415 4413 2208bb055143fca4 13ad237614c327f6 ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3686 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4386 4386
+loaded golden = v2 frames=1553 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 f667286319e8b3c9
+ended disc reads completed = 57 ea8c5a06d928bfd6
+ended music streams started = 3 50e2e380686dba06
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/crushs_dungeon-s0 clock]
@@ -964,7 +1260,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1366 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1694 0 8113035 8113035 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3591 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 359 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4291 4291
+loaded golden = v2 frames=1695 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 d0816a16711cdf75
+ended disc reads completed = 57 25ed7507ea0c556e
+ended music streams started = 5 f03b44d916a5e356
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/crushs_dungeon-s1 clock]
@@ -990,7 +1294,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1446 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1604 0 8520074 8520074 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3538 0 0 5
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 359 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4238 4238
+loaded golden = v2 frames=1605 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 6a8e40079fc3c849
+ended disc reads completed = 57 fcd49f2eef9c0822
+ended music streams started = 4 43e606deaa79d010
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/crushs_dungeon-s2 clock]
@@ -1016,7 +1328,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1374 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1652 0 8531452 8531452 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3543 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 359 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4243 4243
+loaded golden = v2 frames=1653 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 5626db1bf998fe00
+ended disc reads completed = 57 a8cb06be00992ee8
+ended music streams started = 5 e5442a80ae7a993c
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/crushs_dungeon-s3 clock]
@@ -1042,7 +1362,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1525 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 10562447 10562447 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3539 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 359 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4239 4239
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 179eae55785153b1
+ended disc reads completed = 57 56440e9615352fe5
+ended music streams started = 3 62d457877775b7f3
+ended transients and bursts = 1 f1fee1daf32141ae
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/crystal_glacier-s0 clock]
@@ -1068,7 +1396,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1315 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1598 0 7096811 7096811 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3685 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 499 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4385 4385
+loaded golden = v2 frames=1599 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 21 83dd491de09eaba5
+ended disc reads completed = 63 859548cb848a70be
+ended music streams started = 5 205afdecb399343f
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/crystal_glacier-s1 clock]
@@ -1094,7 +1430,16 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1301 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1522 0 7046593 7046593 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3627 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 499 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4327 4327
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
+ended stop = (non-transient) at frame=1522 region=9 (main_bss_8006718c) op=0xe2825c277f6b2eab oracle=0x4287b01f2935721a (record 1523)
 ended disc reads = 22 6472cfe2bb0690f0
+ended disc reads completed = 66 19669271d170b799
+ended music streams started = 5 b4db92f4bc2351a4
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/crystal_glacier-s2 clock]
@@ -1120,7 +1465,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1271 3 0
 ended cdrom controller streams CdlReadS compared with = 6 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1597 0 7300746 7300746 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3689 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 499 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4389 4389
+loaded golden = v2 frames=1598 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 21 cfe6f95698e47bf2
+ended disc reads completed = 63 3b046e37a0bab833
+ended music streams started = 6 9667ceebf9ddb5e4
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/crystal_glacier-s3 clock]
@@ -1147,7 +1500,16 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1044 3 0
 ended cdrom controller streams CdlReadS compared with = 7 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1719 0 6064998 6064998 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3744 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 499 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4444 4444
+loaded golden = v2 frames=1775 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
+ended stop = (non-transient) at frame=1719 region=9 (main_bss_8006718c) op=0x0a7d9cacbc4b83d6 oracle=0xaa7848b512814067 (record 1720); CdRead 28 beyond the sidecar's 28 reads (122 sectors to 0x801495CC)
 ended disc reads = 28 d013e09bb1a08429
+ended disc reads completed = 86 7c73d23bd76b4abf
+ended music streams started = 7 8b4b1b8871d25b51
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/dragon_shores-s0 clock]
@@ -1173,7 +1535,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1472 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1644 0 8187136 8187136 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3645 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 465 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4345 4345
+loaded golden = v2 frames=1645 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 8350d2dc74c0f092
+ended disc reads completed = 54 9b36d254177857e0
+ended music streams started = 4 58358dadf7abc819
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/dragon_shores-s1 clock]
@@ -1199,7 +1569,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1472 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1644 0 9015209 9015209 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3659 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 465 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4359 4359
+loaded golden = v2 frames=1645 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 8350d2dc74c0f092
+ended disc reads completed = 54 9b36d254177857e0
+ended music streams started = 4 7cb406378cb1c7bd
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/dragon_shores-s2 clock]
@@ -1225,7 +1603,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 12104918 12104918 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3647 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 465 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4347 4347
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 8350d2dc74c0f092
+ended disc reads completed = 54 9b36d254177857e0
+ended music streams started = 2 b5a77efcd4974ba8
+ended transients and bursts = 2 d23125e6be639d3c
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/dragon_shores-s3 clock]
@@ -1251,7 +1637,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1349 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1554 0 11378967 11378967 0 0 0 0
 ended card transfers held for an anchor = 30 30 543 0
+ended input log slot staging check s = 0 3692 0 0 6
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 465 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4392 4392
+loaded golden = v2 frames=1555 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 27 1f6fd746a7a9c50f
+ended disc reads completed = 81 ead4ef8241654d8f
+ended music streams started = 3 74d8ba0115d24a26
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/fracture_hills-s0 clock]
@@ -1277,7 +1671,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 10834370 10834370 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3687 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4387 4387
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 9af861903a0aa77e
+ended disc reads completed = 54 f40af206cc6dde36
+ended music streams started = 2 014d1da7d86abfe8
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/fracture_hills-s1 clock]
@@ -1303,7 +1705,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1598 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 11864696 11864696 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3703 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4403 4403
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 9af861903a0aa77e
+ended disc reads completed = 54 f40af206cc6dde36
+ended music streams started = 4 a8d386eb16b106c5
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/fracture_hills-s2 clock]
@@ -1329,7 +1739,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 11023625 11023625 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3683 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4383 4383
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 9af861903a0aa77e
+ended disc reads completed = 54 f40af206cc6dde36
+ended music streams started = 2 014d1da7d86abfe8
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/fracture_hills-s3 clock]
@@ -1355,7 +1773,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 11251083 11251083 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3683 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4383 4383
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 9af861903a0aa77e
+ended disc reads completed = 54 f40af206cc6dde36
+ended music streams started = 2 014d1da7d86abfe8
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/glimmer-s0 clock]
@@ -1381,7 +1807,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1405 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1806 1 10196209 10196211 0 1 1 0 1045 11587 11585 bbee1604ce3e1b20 308d2768d5de073c ffff7fffff7fff77 ffff7fffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3669 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 437 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4369 4369
+loaded golden = v2 frames=1807 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 00556b9ac36ed1b7
+ended disc reads completed = 60 cb34dc743d506b83
+ended music streams started = 2 68a004ae5ee88033
+ended transients and bursts = 1 9a6293903432e7e8
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/glimmer-s1 clock]
@@ -1407,7 +1841,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 11377652 11377652 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3618 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 437 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4318 4318
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 1d90a3c1324d6e5e
+ended disc reads completed = 54 69acc7f40adb2cb1
+ended music streams started = 2 68a004ae5ee88033
+ended transients and bursts = 1 4d1f8a01c4f19a68
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/glimmer-s2 clock]
@@ -1433,7 +1875,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 10978420 10978420 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3618 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 437 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4318 4318
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 1d90a3c1324d6e5e
+ended disc reads completed = 54 69acc7f40adb2cb1
+ended music streams started = 2 68a004ae5ee88033
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/glimmer-s3 clock]
@@ -1459,7 +1909,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1556 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1597 0 11202095 11202095 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3620 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 437 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4320 4320
+loaded golden = v2 frames=1598 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 1d90a3c1324d6e5e
+ended disc reads completed = 54 69acc7f40adb2cb1
+ended music streams started = 2 68a004ae5ee88033
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/gulps_overlook-s0 clock]
@@ -1485,7 +1943,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1434 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 2 10366062 10366064 0 1 2 0 1518 7529 7527 82c5960a8041b055 0c0340abf83171fc ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3562 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 382 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4262 4262
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 c9d5cbb304afaedd
+ended disc reads completed = 60 eedcab5d2146cd4d
+ended music streams started = 4 0553d018b271c84a
+ended transients and bursts = 1 27cac08545b6b592
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/gulps_overlook-s1 clock]
@@ -1511,7 +1977,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1381 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1644 2 11078498 11078500 0 1 2 0 642 7607 7605 4e930efc1e11c35d 4e04cc795f056a7b ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3571 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 382 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4271 4271
+loaded golden = v2 frames=1645 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 5d00617a27a3b353
+ended disc reads completed = 57 aa6e9ccdc968ac98
+ended music streams started = 5 d2f9a1451d0da9a6
+ended transients and bursts = 1 92e77a5dd6a53a08
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/gulps_overlook-s2 clock]
@@ -1537,7 +2011,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1362 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1598 0 10375889 10375889 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3565 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 382 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4265 4265
+loaded golden = v2 frames=1599 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 ad0ba4fbc209156d
+ended disc reads completed = 60 4e8484e445853cc7
+ended music streams started = 5 c3b0231acf88e790
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/gulps_overlook-s3 clock]
@@ -1563,7 +2045,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1468 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1598 1 10620477 10620479 0 1 1 0 1063 8372 8370 1cb61bd52285f51f 22cdb58867f2fc10 ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3518 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 382 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4218 4218
+loaded golden = v2 frames=1599 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 5b8b57d010537206
+ended disc reads completed = 54 7d13f6454bb7d46a
+ended music streams started = 4 96a39edf0ad43cd5
+ended transients and bursts = 2 bab8be9fdbb54a32
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/hurricos-s0 clock]
@@ -1589,7 +2079,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1107 4 0
 ended cdrom controller streams CdlReadS compared with = 8 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1644 0 9407845 9407845 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3719 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4419 4419
+loaded golden = v2 frames=1645 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 22 3cecaac019d972a1
+ended disc reads completed = 66 eb3b51794911478a
+ended music streams started = 8 123627dc6d732c04
+ended transients and bursts = 1 3275e16e677e1c24
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/hurricos-s1 clock]
@@ -1615,7 +2113,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1051 3 0
 ended cdrom controller streams CdlReadS compared with = 6 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1734 0 8192532 8192532 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3746 0 0 6
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4446 4446
+loaded golden = v2 frames=1735 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 29 ccfb27ed9852b541
+ended disc reads completed = 89 3b693399b889d6a1
+ended music streams started = 6 f3f105ff7db11ef8
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/hurricos-s2 clock]
@@ -1641,7 +2147,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1180 3 0
 ended cdrom controller streams CdlReadS compared with = 7 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1598 0 9289027 9289027 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3706 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4406 4406
+loaded golden = v2 frames=1599 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 22 d06079e8bd34ec7e
+ended disc reads completed = 66 ff63708bb510b03d
+ended music streams started = 7 665304b1149a235b
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/hurricos-s3 clock]
@@ -1667,7 +2181,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1381 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1645 0 10980057 10980057 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3696 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4396 4396
+loaded golden = v2 frames=1646 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 8e69927a53caf673
+ended disc reads completed = 57 5a110f456b6b2b4b
+ended music streams started = 5 861751a4737a90fc
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/icy_speedway-s0 clock]
@@ -1693,7 +2215,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1582 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 12394110 12394110 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3559 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 376 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4259 4259
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 9c6ffa206f22a546
+ended disc reads completed = 57 d3387c8520a65b75
+ended music streams started = 3 da5fdf2535613616
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/icy_speedway-s1 clock]
@@ -1719,7 +2249,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1582 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 4 9681371 9681375 0 2 4 0 1411 3250 3248 562218b174b86bbb db5b310d5c4c0072 ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3556 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 376 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4256 4256
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 6b957713d773c62a
+ended disc reads completed = 57 f4fef7104b6dc142
+ended music streams started = 3 00fdae8bccb93d81
+ended transients and bursts = 2 f1a9048ef5eb8d98
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/icy_speedway-s2 clock]
@@ -1745,7 +2283,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1628 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1597 1 11506598 11506600 0 1 1 0 1003 5316 5314 e5fbda8cc8513f63 9fd0bc1a9b8cb37e ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3648 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 376 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4348 4348
+loaded golden = v2 frames=1598 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 23f70edcfd486bf4
+ended disc reads completed = 57 3088b3a3b9eb4905
+ended music streams started = 3 3d0eb1dcbf592a95
+ended transients and bursts = 1 b1ca799f512136eb
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/icy_speedway-s3 clock]
@@ -1771,7 +2317,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1582 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 9763455 9763455 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3556 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 376 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4256 4256
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 f1b421ff03f9991c
+ended disc reads completed = 57 7676125e0aafdbcf
+ended music streams started = 3 9443fd3bc07cc77d
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/idol_springs-s0 clock]
@@ -1797,7 +2351,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1450 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1697 0 9624811 9624811 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3686 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4386 4386
+loaded golden = v2 frames=1698 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 b0e3e0cc26b57771
+ended disc reads completed = 57 151f552dadbe2550
+ended music streams started = 3 71412e51f46b68fb
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/idol_springs-s1 clock]
@@ -1823,7 +2385,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1495 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1645 0 10932109 10932109 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3696 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4396 4396
+loaded golden = v2 frames=1646 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 5501e2fe1683bb12
+ended disc reads completed = 54 da78b04a4e1e5a96
+ended music streams started = 3 cddccd5e54b11765
+ended transients and bursts = 1 f3af01117269f1d6
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/idol_springs-s2 clock]
@@ -1849,7 +2419,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 6768983 6768983 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3680 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4380 4380
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 5501e2fe1683bb12
+ended disc reads completed = 54 da78b04a4e1e5a96
+ended music streams started = 2 e6b782ac8208d1e1
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/idol_springs-s3 clock]
@@ -1875,7 +2453,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 11214634 11214634 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3680 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 498 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4380 4380
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 5501e2fe1683bb12
+ended disc reads completed = 54 da78b04a4e1e5a96
+ended music streams started = 2 e6b782ac8208d1e1
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/magma_cone-s0 clock]
@@ -1901,7 +2487,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1544 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1598 0 7640437 7640437 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3667 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 486 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4367 4367
+loaded golden = v2 frames=1599 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 ebf7702ec69b8dd5
+ended disc reads completed = 54 ecdab41f127f9882
+ended music streams started = 3 f933189c6a903edb
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/magma_cone-s1 clock]
@@ -1927,7 +2521,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 8129950 8129950 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3668 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 486 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4368 4368
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 ebf7702ec69b8dd5
+ended disc reads completed = 54 ecdab41f127f9882
+ended music streams started = 2 0c4592e74f2625b4
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/magma_cone-s2 clock]
@@ -1953,7 +2555,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1473 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1644 0 7410141 7410141 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3667 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 486 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4367 4367
+loaded golden = v2 frames=1645 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 ebf7702ec69b8dd5
+ended disc reads completed = 54 ecdab41f127f9882
+ended music streams started = 4 1b8d6bd30fcb5639
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/magma_cone-s3 clock]
@@ -1979,7 +2589,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 9391234 9391234 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3667 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 486 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4367 4367
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 ebf7702ec69b8dd5
+ended disc reads completed = 54 ecdab41f127f9882
+ended music streams started = 2 0c4592e74f2625b4
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/metro_speedway-s0 clock]
@@ -2005,7 +2623,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1529 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1552 0 10190593 10190593 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3628 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 446 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4328 4328
+loaded golden = v2 frames=1553 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 fd26569dd2735c8b
+ended disc reads completed = 60 b75359a2d0e71a5e
+ended music streams started = 4 848ea4e6f34da890
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/metro_speedway-s1 clock]
@@ -2031,7 +2657,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1313 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1554 0 8852973 8852973 0 0 0 0
 ended card transfers held for an anchor = 28 28 502 0
+ended input log slot staging check s = 0 3651 0 0 6
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 446 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4351 4351
+loaded golden = v2 frames=1555 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 28 2bb4b9f0e4959b89
+ended disc reads completed = 84 06046d10eda901da
+ended music streams started = 4 a90e9880f9a4804d
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/metro_speedway-s2 clock]
@@ -2057,7 +2691,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1196 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1639 0 7290103 7290103 0 0 0 0
 ended card transfers held for an anchor = 29 29 522 0
+ended input log slot staging check s = 0 3645 0 0 10
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 446 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4345 4345
+loaded golden = v2 frames=1640 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 28 5d46a2fb69554a06
+ended disc reads completed = 84 563b179cd9e7d664
+ended music streams started = 5 a1ba6d3997ed9ebe
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/metro_speedway-s3 clock]
@@ -2084,7 +2726,16 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1494 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1549 0 10018892 10018892 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3618 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 446 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4318 4318
+loaded golden = v2 frames=1553 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
+ended stop = (non-transient) at frame=1549 region=9 (main_bss_8006718c) op=0xeb9100cc31acd15f oracle=0x4b9654c3db7714ce (record 1550); CdRead 23 beyond the sidecar's 23 reads (256 sectors to 0x8007FA64)
 ended disc reads = 23 5392ffae2ba5260f
+ended disc reads completed = 71 abced58934460ab2
+ended music streams started = 4 5f26a20a18a0a122
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/metropolis-s0 clock]
@@ -2110,7 +2761,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 9542208 9542208 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3669 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 487 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4369 4369
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 00d8f3e6d109d1d4
+ended disc reads completed = 54 94753834ac47a575
+ended music streams started = 2 2e170e4291e6bd16
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/metropolis-s1 clock]
@@ -2136,7 +2795,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 10858869 10858869 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3675 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 487 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4375 4375
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 00d8f3e6d109d1d4
+ended disc reads completed = 54 94753834ac47a575
+ended music streams started = 2 2e170e4291e6bd16
+ended transients and bursts = 1 01af1af3a97d98f9
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/metropolis-s2 clock]
@@ -2162,7 +2829,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1544 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1597 0 9880297 9880297 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3670 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 487 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4370 4370
+loaded golden = v2 frames=1598 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 00d8f3e6d109d1d4
+ended disc reads completed = 54 94753834ac47a575
+ended music streams started = 3 57b9bc762fb922e9
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/metropolis-s3 clock]
@@ -2188,7 +2863,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1589 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1643 0 10933633 10933633 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3773 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 487 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4473 4473
+loaded golden = v2 frames=1644 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 00d8f3e6d109d1d4
+ended disc reads completed = 54 94753834ac47a575
+ended music streams started = 3 3222987b0be80876
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/mystic_marsh-s0 clock]
@@ -2214,7 +2897,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1467 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1650 0 8425454 8425454 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3693 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 511 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4393 4393
+loaded golden = v2 frames=1651 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 900e89ffa7c93c9f
+ended disc reads completed = 54 a2940e9945ba556c
+ended music streams started = 4 701602456416fcb2
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/mystic_marsh-s1 clock]
@@ -2240,7 +2931,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1544 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1597 0 8846314 8846314 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3692 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 511 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4392 4392
+loaded golden = v2 frames=1598 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 900e89ffa7c93c9f
+ended disc reads completed = 54 a2940e9945ba556c
+ended music streams started = 3 dba5aca156102d88
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/mystic_marsh-s2 clock]
@@ -2266,7 +2965,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 10715063 10715063 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3693 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 511 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4393 4393
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 900e89ffa7c93c9f
+ended disc reads completed = 54 a2940e9945ba556c
+ended music streams started = 2 571b467e81d49a98
+ended transients and bursts = 1 8990fbb20632b8ac
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/mystic_marsh-s3 clock]
@@ -2292,7 +2999,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 2 10895464 10895468 0 2 2 0 552 3721 3719 8147b477ae893724 0334c6f4f94e826a ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3693 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 511 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4393 4393
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 900e89ffa7c93c9f
+ended disc reads completed = 54 a2940e9945ba556c
+ended music streams started = 2 571b467e81d49a98
+ended transients and bursts = 2 c004678203a141aa
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/ocean_speedway-s0 clock]
@@ -2318,7 +3033,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1325 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1554 4 8059386 8059388 0 4 4 0 468 9250 9248 798c7238a7fc4251 1a93971c4619cef0 ffff7fffff7fff47 ffff7fffff7fff47
 ended card transfers held for an anchor = 30 30 535 0
+ended input log slot staging check s = 0 3653 0 0 5
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 447 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4353 4353
+loaded golden = v2 frames=1555 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 28 57491bc97f4dae87
+ended disc reads completed = 84 884dc7080327e529
+ended music streams started = 4 262d5ad74334b5b7
+ended transients and bursts = 1 93282091755491ca
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/ocean_speedway-s1 clock]
@@ -2344,7 +3067,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1404 3 0
 ended cdrom controller streams CdlReadS compared with = 6 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1644 0 6885071 6885071 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3627 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 447 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4327 4327
+loaded golden = v2 frames=1645 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 bfd037e40314d602
+ended disc reads completed = 60 2287dfa793b588dc
+ended music streams started = 6 23c0494c813102f7
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/ocean_speedway-s2 clock]
@@ -2370,7 +3101,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1514 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 7462229 7462229 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3627 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 447 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4327 4327
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 21 1bdc152cf7a60d65
+ended disc reads completed = 63 4b09ae10c429acf7
+ended music streams started = 5 7d72c8c769f369df
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/ocean_speedway-s3 clock]
@@ -2396,7 +3135,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1358 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1554 0 7192409 7192409 0 0 0 0
 ended card transfers held for an anchor = 29 29 516 0
+ended input log slot staging check s = 0 3653 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 447 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4353 4353
+loaded golden = v2 frames=1555 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 27 337a0f02a4ab9441
+ended disc reads completed = 81 4de576a35c168fa6
+ended music streams started = 3 371d26aa4c7c0aa4
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/riptos_arena-s0 clock]
@@ -2422,7 +3169,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1434 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 2 12896645 12896647 0 1 2 0 806 10861 10859 b1f9b1a6c53e5edb 59992ec8ed4d675c ffff7fffff7fff77 ffff7fffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3636 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 456 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4336 4336
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 b6ea218fd872f0e9
+ended disc reads completed = 60 e836479546e4a341
+ended music streams started = 4 8807ac05a31e9de2
+ended transients and bursts = 1 37279ac6e255443c
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/riptos_arena-s1 clock]
@@ -2448,7 +3203,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1382 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1644 0 12252111 12252111 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3648 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 456 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4348 4348
+loaded golden = v2 frames=1645 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 688d17ab98bb8ea9
+ended disc reads completed = 57 ad07a48673d32c8d
+ended music streams started = 5 1881fb61a3825d22
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/riptos_arena-s2 clock]
@@ -2474,7 +3237,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1525 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 4 13666757 13666761 0 2 4 0 697 10720 10718 2cd4b099fa035171 e3c899fac47be4c8 ffff7fffff7fff77 ffff7fffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3636 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 456 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4336 4336
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 b03796e69b7d50a8
+ended disc reads completed = 57 73c405d944bd8de9
+ended music streams started = 3 d71d702fb753a32f
+ended transients and bursts = 2 a6d7f9fb5e538544
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/riptos_arena-s3 clock]
@@ -2500,7 +3271,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1434 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 1 13123340 13123342 0 1 1 0 1224 11070 11068 8f145dd29453e5a2 6f945c70eb651d89 ffff7fffff7fff7f ffff7fffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3636 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 456 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4336 4336
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 d30716e4cfd6c940
+ended disc reads completed = 60 958e9c049100265b
+ended music streams started = 4 b153d1aa0a36b8c3
+ended transients and bursts = 2 6c16d787db9bcae3
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/robotica_farms-s0 clock]
@@ -2526,7 +3305,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1540 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 10316454 10316454 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3614 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 469 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4314 4314
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 b560c3d9057d610f
+ended disc reads completed = 54 dfbfc8a23e64431b
+ended music streams started = 3 b71fdf1ac7aad828
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/robotica_farms-s1 clock]
@@ -2552,7 +3339,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1463 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1654 0 8255095 8255095 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3666 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 469 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4366 4366
+loaded golden = v2 frames=1655 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 b560c3d9057d610f
+ended disc reads completed = 54 dfbfc8a23e64431b
+ended music streams started = 4 a6d2f76829333f02
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/robotica_farms-s2 clock]
@@ -2578,7 +3373,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 11676525 11676525 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3676 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 469 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4376 4376
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 b560c3d9057d610f
+ended disc reads completed = 54 dfbfc8a23e64431b
+ended music streams started = 2 e8d03a2f09d7514c
+ended transients and bursts = 1 ae8f708bf927caab
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/scorch-s0 clock]
@@ -2604,7 +3407,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1510 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1666 0 12504911 12504911 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3734 0 0 5
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 491 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4434 4434
+loaded golden = v2 frames=1667 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 dbfecee07a68854f
+ended disc reads completed = 54 ba18389e5bb8be58
+ended music streams started = 3 6df8bad173a54892
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/scorch-s1 clock]
@@ -2630,7 +3441,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1544 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1597 0 11513738 11513738 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3691 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 491 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4391 4391
+loaded golden = v2 frames=1598 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 dbfecee07a68854f
+ended disc reads completed = 54 ba18389e5bb8be58
+ended music streams started = 3 b4c520e9e9d10d3a
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/scorch-s2 clock]
@@ -2656,7 +3475,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1315 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1835 0 7911230 7911230 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3718 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 491 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4418 4418
+loaded golden = v2 frames=1836 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 5168368177da963b
+ended disc reads completed = 57 dab0c1b8ed47cf87
+ended music streams started = 4 cdc7dcab6a1ddcf1
+ended transients and bursts = 1 8ab2f9e990e3b7b6
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/scorch-s3 clock]
@@ -2682,7 +3509,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1472 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1644 0 12098053 12098053 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3690 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 493 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4390 4390
+loaded golden = v2 frames=1645 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 dbfecee07a68854f
+ended disc reads completed = 54 ba18389e5bb8be58
+ended music streams started = 4 cdbbfe1330c1bfd8
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/shady_oasis-s0 clock]
@@ -2708,7 +3543,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1544 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1597 0 6516495 6516495 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3649 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 466 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4349 4349
+loaded golden = v2 frames=1598 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 a9ffd02a03f14833
+ended disc reads completed = 54 9e2e835392b451c3
+ended music streams started = 3 d41a544f561d3451
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/shady_oasis-s1 clock]
@@ -2734,7 +3577,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1544 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1597 0 7964173 7964173 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3649 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 466 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4349 4349
+loaded golden = v2 frames=1598 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 a9ffd02a03f14833
+ended disc reads completed = 54 9e2e835392b451c3
+ended music streams started = 3 7d7ac848ffbc695d
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/shady_oasis-s2 clock]
@@ -2760,7 +3611,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1531 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1610 0 5905588 5905588 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3646 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 466 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4346 4346
+loaded golden = v2 frames=1611 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 a9ffd02a03f14833
+ended disc reads completed = 54 9e2e835392b451c3
+ended music streams started = 3 4648325e5b192e57
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/shady_oasis-s3 clock]
@@ -2786,7 +3645,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1400 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1691 0 7098513 7098513 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3646 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 466 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4346 4346
+loaded golden = v2 frames=1692 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 a9ffd02a03f14833
+ended disc reads completed = 54 9e2e835392b451c3
+ended music streams started = 5 96e49224ef657397
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/skelos_badlands-s0 clock]
@@ -2812,7 +3679,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1525 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 5 11490328 11490334 0 3 5 0 411 9722 9720 60897f09ff5d62f7 32aba729e15b357e ffffffffff7fff77 ffffffffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3690 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4390 4390
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 7a8168010753b2a5
+ended disc reads completed = 57 f0196d5676636297
+ended music streams started = 3 12c8255b8ad5254f
+ended transients and bursts = 3 bb8852c952ae4840
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/skelos_badlands-s1 clock]
@@ -2838,7 +3713,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 3 13036870 13036874 0 2 3 0 411 9722 9720 60897f09ff5d62f7 32aba729e15b357e ffffffffff7fff77 ffffffffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3688 0 0 5
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4388 4388
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 1ac1f2eb445733b9
+ended disc reads completed = 54 42248137235ab173
+ended music streams started = 2 df5fc0c389160107
+ended transients and bursts = 2 5cc1af59999d2426
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/skelos_badlands-s2 clock]
@@ -2864,7 +3747,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1362 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1598 3 9491831 9491835 0 2 3 0 411 9722 9720 60897f09ff5d62f7 32aba729e15b357e ffffffffff7fff77 ffffffffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3693 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4393 4393
+loaded golden = v2 frames=1599 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 4c04848466301269
+ended disc reads completed = 60 2ca945caadaf0417
+ended music streams started = 5 349f59028094103c
+ended transients and bursts = 2 5cc1af59999d2426
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/skelos_badlands-s3 clock]
@@ -2890,7 +3781,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1383 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1645 26 9268959 9268965 0 3 26 0 411 9722 9720 60897f09ff5d62f7 32aba729e15b357e ffffffffff7fff77 ffffffffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3698 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4398 4398
+loaded golden = v2 frames=1646 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 19 8142039d7030fc3c
+ended disc reads completed = 57 49ea19a3c82d4046
+ended music streams started = 5 f5dc33fe06ece0b6
+ended transients and bursts = 3 e6996dc0c0568226
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/summer_forest-s0 clock]
@@ -2916,7 +3815,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 1 9477893 9477895 0 1 1 0 993 3025 3023 fc77cf0dc247e517 00d8927f629178f4 ffff7fffff7fff7f ffff7fffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3626 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 444 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4326 4326
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 d06e0985591defab
+ended disc reads completed = 54 1761de93d750b1d2
+ended music streams started = 2 77210d36f5ac83d9
+ended transients and bursts = 1 812067cecee12bb9
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/summer_forest-s1 clock]
@@ -2942,7 +3849,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1166 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1667 0 7545720 7545720 0 0 0 0
 ended card transfers held for an anchor = 37 37 698 0
+ended input log slot staging check s = 0 3320 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 444 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4020 4020
+loaded golden = v2 frames=1668 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 23 dc515b978afe17b7
+ended disc reads completed = 69 363e6eced431118a
+ended music streams started = 2 77210d36f5ac83d9
+ended transients and bursts = 1 2974edb52c6db831
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/summer_forest-s2 clock]
@@ -2968,7 +3883,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1621 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1580 1 9425003 9425005 0 1 1 0 1198 6439 6437 fe6725c9135d5899 2940b248cf1ce129 ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3677 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 444 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4377 4377
+loaded golden = v2 frames=1581 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 d06e0985591defab
+ended disc reads completed = 54 1761de93d750b1d2
+ended music streams started = 2 77210d36f5ac83d9
+ended transients and bursts = 2 86950500aeb2f7a0
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/summer_forest-s3 clock]
@@ -2994,7 +3917,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1615 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1550 0 9225555 9225555 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3624 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 444 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4324 4324
+loaded golden = v2 frames=1551 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 d06e0985591defab
+ended disc reads completed = 54 1761de93d750b1d2
+ended music streams started = 2 77210d36f5ac83d9
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/sunny_beach-s0 clock]
@@ -3020,7 +3951,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 9789204 9789204 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3671 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 489 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4371 4371
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 5c3ff5ea7ba8c5d9
+ended disc reads completed = 54 333f9c3d2fe615c6
+ended music streams started = 2 1e46612b3a1ad590
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/sunny_beach-s1 clock]
@@ -3046,7 +3985,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1472 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1645 0 5861283 5861283 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3671 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 489 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4371 4371
+loaded golden = v2 frames=1646 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 5c3ff5ea7ba8c5d9
+ended disc reads completed = 54 333f9c3d2fe615c6
+ended music streams started = 4 0e15137daee305de
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/sunny_beach-s2 clock]
@@ -3072,7 +4019,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1544 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1598 0 7785971 7785971 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3671 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 489 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4371 4371
+loaded golden = v2 frames=1599 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 5c3ff5ea7ba8c5d9
+ended disc reads completed = 54 333f9c3d2fe615c6
+ended music streams started = 3 d427b48d3b9ce30a
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/sunny_beach-s3 clock]
@@ -3098,7 +4053,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1422 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1720 0 6999885 6999885 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3674 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 489 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4374 4374
+loaded golden = v2 frames=1721 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 5c3ff5ea7ba8c5d9
+ended disc reads completed = 54 333f9c3d2fe615c6
+ended music streams started = 3 de88863d4f17ace3
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/winter_tundra-s0 clock]
@@ -3124,7 +4087,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1356 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 11309435 11309435 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3697 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 525 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4397 4397
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 21 597b870bc10c7c6c
+ended disc reads completed = 63 63af8bd2f673fe4b
+ended music streams started = 4 54dc0f0dd3853b56
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/winter_tundra-s1 clock]
@@ -3150,7 +4121,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1434 3 0
 ended cdrom controller streams CdlReadS compared with = 4 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 15023336 15023336 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3766 0 0 6
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 1003 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4466 4466
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 0a1425d52bd8e5cc
+ended disc reads completed = 60 a9b3874465b0bcf9
+ended music streams started = 4 b0eac5c90e87a4b8
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/winter_tundra-s3 clock]
@@ -3176,7 +4155,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1357 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 10920638 10920638 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3643 0 0 6
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 423 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4343 4343
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 20 b5397bb3122310ac
+ended disc reads completed = 60 29659ab862efb6b4
+ended music streams started = 5 e1c37d4ef1822c7c
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/zephyr-s0 clock]
@@ -3202,7 +4189,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1400 3 0
 ended cdrom controller streams CdlReadS compared with = 5 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1691 1 7790846 7790848 0 1 1 0 1239 8497 8495 2e3871fed4301be9 a60dd65374301ed3 ffffffffff7fff7f ffffffffff7fff7f
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3686 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4386 4386
+loaded golden = v2 frames=1692 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 3e43ea3d16d3c9c3
+ended disc reads completed = 54 b71c68a3600648e1
+ended music streams started = 5 5d771edfe0825708
+ended transients and bursts = 1 12468f3f786698b8
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/zephyr-s1 clock]
@@ -3228,7 +4223,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 0 9332485 9332485 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3684 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4384 4384
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 3e43ea3d16d3c9c3
+ended disc reads completed = 54 b71c68a3600648e1
+ended music streams started = 2 94d729c84fb70edb
+ended transients and bursts = 1 09a618320f81c1e1
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/zephyr-s2 clock]
@@ -3255,7 +4258,16 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1291 3 0
 ended cdrom controller streams CdlReadS compared with = 3 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1554 0 8186455 8186455 0 0 0 0
 ended card transfers held for an anchor = 31 31 563 0
+ended input log slot staging check s = 0 3538 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4238 4238
+loaded golden = v2 frames=1628 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
+ended stop = (non-transient) at frame=1554 region=9 (main_bss_8006718c) op=0x79e693b55310ff00 oracle=0x19e13fbda946bb91 (record 1555); CdRead 24 beyond the sidecar's 24 reads (122 sectors to 0x801495CC)
 ended disc reads = 24 79814beebd7f7b85
+ended disc reads completed = 74 2b8ea57e4e539fe0
+ended music streams started = 3 7ac94b3b124fa2ac
+ended transients and bursts = 1 1a637469ce307635
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [soak/zephyr-s3 clock]
@@ -3281,5 +4293,13 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 1616 3 0
 ended cdrom controller streams CdlReadS compared with = 2 0
 ended gte records mismatches ops_hashed ref_ops skipped = 1551 1 8371369 8371371 0 1 1 0 598 9049 9047 59b1fe2714c362d0 f27f20c690196e1f ffffffffff7fff77 ffffffffff7fff77
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 3684 0 0 4
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 502 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4384 4384
+loaded golden = v2 frames=1552 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001B140 table=0xfd124bad8df96683
+ended vbl deltas policy = exact
 ended disc reads = 18 3e43ea3d16d3c9c3
+ended disc reads completed = 54 b71c68a3600648e1
+ended music streams started = 2 94d729c84fb70edb
+ended transients and bursts = 1 79c4f49edd905e2d
 ended srand arguments replaced = 0 e3b0c44298fc1c14

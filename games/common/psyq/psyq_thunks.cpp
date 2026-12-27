@@ -789,6 +789,17 @@ static void pad_vsync_begin(CPUState* cpu, uint32_t key, int card_free, pad_vsyn
     pv->fresh = pv->pad_data;
 }
 
+/* What the slots were shown at the last VBLANK that brought no pad data. For
+ * the staging check of the same iteration alone. */
+static uint8_t s_pad_shown[8] OP_GUARDED_BY(sim);
+static int     s_pad_shown_ok OP_GUARDED_BY(sim) = 0;
+
+/** @brief Return the pad the game's slots were shown at the last VBLANK in place of the host's write.
+ * @return The eight bytes (status, id, the active-low button bytes, the
+ *         four stick bytes), or NULL when that VBLANK brought pad data and
+ *         they were shown the write. */
+extern "C" const uint8_t* psyq_pad_shown_instead(void) OP_REQUIRES(sim) { return s_pad_shown_ok ? s_pad_shown : nullptr; }
+
 /** @brief Count the host's pad write of a yield and choose what the slots see.
  *
  * The pad data an exchange returns reaches the slots at the next vsync, so
@@ -805,9 +816,11 @@ static void pad_vsync_begin(CPUState* cpu, uint32_t key, int card_free, pad_vsyn
  * @param cpu Guest CPU state; the pad buffer holds the host's write.
  * @param key Reference VBLANK index of this VBLANK.
  * @param pv The vsync's verdicts; fresh is updated. */
-static void pad_vsync_after_yield(CPUState* cpu, uint32_t key, pad_vsync_t* pv) {
+static void pad_vsync_after_yield(CPUState* cpu, uint32_t key, pad_vsync_t* pv) OP_REQUIRES(sim) {
     pv->fresh = pv->fresh && !pv->skip_prev;
     const uint8_t* shown = s_pad_last_ok ? s_pad_last : pv->prev;
+    s_pad_shown_ok = !pv->fresh;
+    memcpy(s_pad_shown, shown, sizeof s_pad_shown);
     pad_poll_census(cpu, key, pv->pad_cmd, pv->ref_known ? pv->ref_cmd : -1, !pv->fresh, shown);
     openpete_feed_pad_write();
     if (!s_pad_buf0) return;
@@ -945,6 +958,7 @@ static uint64_t s_dlv_taken[VBL_SRC_N], s_dlv_held[VBL_SRC_N];
 static uint64_t s_dlv_flushes = 0;
 static uint32_t s_dlv_since_wait = 0, s_dlv_since_wait_max = 0;  /* taken VBLs between two VSync waits */
 static uint32_t s_hold_run = 0, s_hold_run_max = 0;             /* held VBLs before a flush */
+static uint32_t s_dlv_held_recorded OP_GUARDED_BY(sim) = 0;      /* VBLs held from the first record on */
 static int      s_latched = 0;
 static uint32_t s_latch_key = 0;        /* reference VBLANK index of the first held VBLANK */
 static int      s_dlv_outer_crit = 1;   /* the interrupted code's flag while a delivery runs */
@@ -1023,6 +1037,7 @@ static void hold_vbl(vbl_src src) OP_REQUIRES(sim) {
     if (!s_latched) { s_latched = 1; s_latch_key = openpete_sched_pos() + 1u; }
     if (openpete_sched_active()) { openpete_sched_advance_pos(1); openpete_sched_drop_vbl(); }
     s_dlv_held[src]++;
+    if (openpete_psxtrace_anchor_hits) s_dlv_held_recorded++;
     if (++s_hold_run > s_hold_run_max) s_hold_run_max = s_hold_run;
 }
 
@@ -1422,7 +1437,7 @@ extern "C" void psyq_deliver_incall_vbl(CPUState* cpu) OP_REQUIRES(sim) {
 }
 
 /** @brief Log the delivery census: taken and held VBLs per source, flushes, the per-run maxima, the critical-section probe, the loop accumulator, D and the hold window. */
-extern "C" void psyq_vbl_delivery_report(void) {
+extern "C" void psyq_vbl_delivery_report(void) OP_REQUIRES(sim) {
     char taken[256], held[256];
     int nt = 0, nh = 0;
     for (int i = 0; i < VBL_SRC_N; i++) {
@@ -1432,8 +1447,8 @@ extern "C" void psyq_vbl_delivery_report(void) {
                             k_vbl_src_name[i], (unsigned long long)s_dlv_held[i]);
     }
     OPL_INFO_F("delivery", "taken: %s", taken);
-    OPL_INFO_F("delivery", "held: %s; flushes=%llu; max taken between waits=%u; max held run=%u",
-               held, (unsigned long long)s_dlv_flushes, s_dlv_since_wait_max, s_hold_run_max);
+    OPL_INFO_F("delivery", "held: %s; from the first record on=%u; flushes=%llu; max taken between waits=%u; max held run=%u",
+               held, s_dlv_held_recorded, (unsigned long long)s_dlv_flushes, s_dlv_since_wait_max, s_hold_run_max);
     OPL_INFO_F("delivery", "VSync waits off the schedule by VBLs: 1=%llu 2=%llu 3=%llu 4+=%llu",
                (unsigned long long)s_vsync_waits_by_n[0], (unsigned long long)s_vsync_waits_by_n[1],
                (unsigned long long)s_vsync_waits_by_n[2], (unsigned long long)s_vsync_waits_by_n[3]);
@@ -4484,6 +4499,8 @@ extern "C" void PsyX_SPUAL_StopOrphans(void);
  * host-side: guest RAM and the SPU bank image stay byte-stock.
  */
 static uint32_t s_spu_xfer_addr; /* SpuSetTransferStartAddr, advanced by SpuWrite */
+static constexpr unsigned int SPU_RAM_BYTES = 512u * 1024u;
+static constexpr unsigned int SPU_PAD_BYTES = 16u;
 
 /** @brief Thunk for libspu SpuInit: PsyCross's SpuInit, then registers the game's sound tables.
  *
@@ -4885,6 +4902,8 @@ void psyq_SpuGetAllKeysStatus(CPUState* cpu) OP_REQUIRES(sim) {
 void psyq_SpuRead(CPUState* cpu) {
     unsigned char* dst = (unsigned char*)SPAN(cpu->a0, cpu->a1);
     if (!dst) { cpu->v0 = 0u; return; }
+    if ((unsigned long long)s_spu_xfer_addr + (unsigned int)cpu->a1 > SPU_RAM_BYTES)
+        OPL_WARN_F("spu", "a read of %u bytes at 0x%05X ends past the SPU's RAM", (unsigned int)cpu->a1, s_spu_xfer_addr);
     cpu->v0 = SpuRead(dst, (unsigned int)cpu->a1);
     if (sfx_key_log_on())
         fprintf(stderr, "[spu-read f=%u spu=%#x dst=%#x len=%#x ra=%#x]\n",
@@ -4933,6 +4952,28 @@ static void spu_write_dump(const unsigned char* src, unsigned int len) {
     }
 }
 
+/** @brief Return how many bytes of an upload PsyCross gets: all of them, but for the zeros a bank is padded with past the SPU's 512 KB.
+ *
+ * Spyro 3's bank for Fireworks Factory ends SPU_PAD_BYTES past the end, in
+ * zeros no voice reads. Any other upload past it is a warning and goes on
+ * whole: sound may be lost, and its transfer completes as before.
+ * @param src The bytes.
+ * @param len Byte count.
+ * @return The count to upload. */
+static unsigned int spu_write_length(const unsigned char* src, unsigned int len) {
+    const unsigned long long end = (unsigned long long)s_spu_xfer_addr + len;
+    if (end <= SPU_RAM_BYTES) return len;
+    const unsigned long long over = end - SPU_RAM_BYTES;
+    unsigned int used = 0;
+    for (unsigned int i = over < len ? len - (unsigned int)over : 0u; i < len; i++) used += src[i] != 0;
+    if (over <= SPU_PAD_BYTES && over < len && used == 0) {
+        OPL_INFO_F("spu", "an upload to 0x%05X ends %llu bytes of zeros past the SPU's RAM", s_spu_xfer_addr, over);
+        return len - (unsigned int)over;
+    }
+    OPL_WARN_F("spu", "an upload of %u bytes to 0x%05X ends %llu bytes past the SPU's RAM, %u of them not zero", len, s_spu_xfer_addr, over, used);
+    return len;
+}
+
 /** @brief Thunk for libspu SpuWrite: uploads a1 bytes at the guest address a0 to SPU RAM at the transfer address.
  *
  * The sfx pack's staged replacements are invalidated over the written
@@ -4958,7 +4999,8 @@ void psyq_SpuWrite(CPUState* cpu) {
         sfx_pack_invalidate_range(s_spu_xfer_addr, len);
     }
     audio_head_log_write(s_spu_xfer_addr, s_spu_xfer_addr + len);
-    cpu->v0 = SpuWrite(src, len);
+    SpuWrite(src, spu_write_length(src, len));
+    cpu->v0 = len;   /* what the game asked for, the padding included */
     if (sfx_key_log_on())
         fprintf(stderr, "[spu-write f=%u vbl=%d spu=%#x src=%#x len=%#x ra=%#x]\n",
                 openpete_frame, SDL_GetAtomicInt(&openpete_vbl), s_spu_xfer_addr,

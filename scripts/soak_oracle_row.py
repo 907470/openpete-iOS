@@ -66,6 +66,7 @@ Exit 0 PASS or KNOWN, 2 FAIL (an input that is missing or cannot be read
 included), 3 VACUOUS.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -109,7 +110,7 @@ def pending_cut(loads):
     """Returns the issue record of the first read still open at the trace's end, or None."""
     for line in loads.splitlines():
         p = line.split()
-        if p and not line.startswith("#") and p[-1] == "pending" and len(p) > 1 and p[1].isdigit():
+        if len(p) > 8 and not line.startswith("#") and p[8] == "-" and p[1].isdigit():
             return int(p[1])
     return None
 
@@ -180,6 +181,37 @@ def judge(why, vac, known):
     return "VACUOUS" if vac else "FAIL" if why else "KNOWN" if known else "PASS"
 
 
+def judged_log(check):
+    """Returns what is wrong when CHECK/verify.log is not the log the gate's verdict was given on, else None."""
+    try:
+        with open(os.path.join(check, "verify.log"), "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        with open(os.path.join(check, "verdict.json"), encoding="utf-8") as f:
+            return None if json.load(f)["log"] == digest else "verify.log is not the log the gate judged"
+    except (OSError, ValueError, KeyError) as e:
+        return f"verify.log cannot be held to the gate's verdict: {e}"
+
+
+def fnv(data):
+    """Returns the FNV-1a-64 of DATA in hex, as core/runtime/soak_stop.c digests the rows it writes."""
+    h = 0xCBF29CE484222325
+    for byte in data:
+        h = (h ^ byte) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    return f"{h:016x}"
+
+
+def level_rows(text, consumed, log):
+    """Returns (the rows of level.rows as lists of numbers, what is wrong with them or None): the file LOG says it wrote, with one row for each of the CONSUMED records, in order."""
+    lines = [line for line in text.splitlines() if line[:1] != "#"]
+    said = re.findall(r"soak-level-rows: wrote (\d+) rows, digest ([0-9a-f]{16})$", log, re.M)
+    if said != [(str(len(lines)), fnv(text.encode()))]:
+        return [], f"level.rows is not the file the run wrote: {len(lines)} rows, digest {fnv(text.encode())}, and the run says {said or 'nothing'}"
+    rows = [[int(x) for x in line.split()] for line in lines if re.fullmatch(r"\d+( -?\d+){4}", line)]
+    whole = len(rows) == len(lines) and [row[0] for row in rows] == list(range(consumed)) and all(
+        row[1] >= 0 and {row[3], row[4]} <= {0, 1} for row in rows) and all(a[1] <= b[1] for a, b in zip(rows, rows[1:]))
+    return rows, None if whole else f"level.rows holds {len(lines)} rows that are not one for each of {consumed} records in order"
+
+
 def main():
     """Parses the arguments, derives the row and exits with the verdict's code."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -209,6 +241,8 @@ def main():
               "(the capture log has no bk2 line this script can read)")
         return 2
     why, vac = [], []
+    judged = judged_log(os.path.join(d, "check"))
+    why += [judged] if judged else []
 
     with open(os.path.join(d, "trace.bin.card1.mcd"), "rb") as f:
         booted = f.read()
@@ -231,6 +265,8 @@ def main():
     eof = "openpete-exit: reason=psxtrace-eof" in log
     if first_hard and first_hard[0] < limit:
         why.append(f"hard divergence at record {first_hard[0]} region {first_hard[1]}")
+    elif first_hard and consumed != first_hard[0] + 1:
+        why.append(f"the replay consumed {consumed} records and stopped at record {first_hard[0]}")
     elif not eof and not first_hard:
         why.append(f"the replay consumed {consumed} of {a.frames} records")
 
@@ -243,14 +279,15 @@ def main():
 
     resident, live, on_level, resident_from = 0, 0, 0, None
     end = min(limit, first_hard[0] if first_hard else limit)
-    for line in read(os.path.join(d, "check", "level.rows")).splitlines():
-        p = line.split()
-        if len(p) == 5 and not line.startswith("#") and int(p[0]) < end and int(p[2]) == a.level:
+    rows, wrong = level_rows(read(os.path.join(d, "check", "level.rows")), consumed, log)
+    why += [wrong] if wrong else []
+    for record, _, word, is_live, is_resident in rows:
+        if record < end and word == a.level:
             on_level += 1
-            if p[4] == "1":
+            if is_resident == 1:
                 resident += 1
-                live += p[3] == "1"
-                resident_from = int(p[0]) if resident_from is None else resident_from
+                live += is_live == 1
+                resident_from = record if resident_from is None else resident_from
     if resident < a.min_resident and not (first_hard and first_hard[0] < limit):
         why.append(f"{resident} resident records below the cut, fewer than {a.min_resident}")
 

@@ -179,21 +179,23 @@ def differences(listed, seen, records=None, stopped=False):
         owed = [r for r in listed[cls] if records is None or settled(cls, r, records)]
         left = [r for r in seen[cls] if not (stopped and cls == "regions" and int(FORM[cls].fullmatch(r)["rec"]) == records - 1)]
         for row in owed:
-            same = next((r for r in left if r == row or cls == "regions" and records is not None and within(r, row)), None)
+            same = next((r for r in left if r == row or cls == "regions" and records is not None and within(r, row, records)), None)
             if same:
                 left.remove(same)
             else:
                 out.append(f"{cls}: listed and not in the run: {row}")
         # A region that began to differ just before the cut is seen and not owed.
         if records is not None and cls == "regions":
-            left = [r for r in left if not any(within(r, row) for row in listed[cls])]
+            left = [r for r in left if not any(within(r, row, records) for row in listed[cls])]
         out += [f"{cls}: in the run and not listed: {row}" for row in left]
     return out
 
 
-def within(got, want):
-    """Whether a region's row of a run cut short can become the listed one: the same region and first record, and no more of them."""
+def within(got, want, records):
+    """Whether a region's row of a run of RECORDS records can become the listed one: the listed one itself where its last record was reached, else the same region and first record, and no more of them."""
     a, b = (FORM["regions"].fullmatch(row) for row in (got, want))
+    if int(b["last"]) <= records - 2:
+        return got == want
     return (a["region"], a["rec"]) == (b["region"], b["rec"]) and int(a["count"]) <= int(b["count"]) and int(a["last"]) <= int(b["last"])
 
 

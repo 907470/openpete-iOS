@@ -2,6 +2,7 @@
  * core side. See openpete_terrain_cache.h for the contract. */
 
 #include "rhi.h"
+#include "openpete_log.h"
 #include "openpete_env_rows.h"
 #include "openpete_terrain_cache.h"
 #include "openpete_mods.h"   /* terrain material buckets + their pipelines */
@@ -1844,8 +1845,7 @@ int openpete_tercache_init(rhi_device *dev, void (*batch)(int open))
         s_tc.bufs_max[a] = 1;
     }
     if (!ok) {
-        fprintf(stderr, "[ter-gpu] init failed (pipeline or arena alloc) - "
-                        "terrain cache disabled, CPU path stays\n");
+        OPL_WARN_F("ter-gpu", "init failed (pipeline or arena alloc): terrain cache disabled, CPU path stays");
         openpete_tercache_shutdown(dev);
         return 0;
     }
@@ -1861,8 +1861,7 @@ int openpete_tercache_init(rhi_device *dev, void (*batch)(int open))
     s_tc.ubo = rhi_create_ubo(dev, (uint32_t)TC_UBO_BLOCK, 2);
     if (!s_tc.ubo) return 0;
     if (tc_hd_make(dev, TC_HD_CAP0) != 0) {
-        fprintf(stderr, "[ter-gpu] init failed (fold table) - "
-                        "terrain cache disabled, CPU path stays\n");
+        OPL_WARN_F("ter-gpu", "init failed (fold table): terrain cache disabled, CPU path stays");
         openpete_tercache_shutdown(dev);
         return 0;
     }
@@ -1873,8 +1872,7 @@ int openpete_tercache_init(rhi_device *dev, void (*batch)(int open))
                                           sizeof(uint32_t));
     s_tc.shadow_cap = s_tc.prev_shadow ? s_tc.prev_cap : 0u;
     if (!st || !s_tc.prev_shadow || !s_tc.hd_dummy) {
-        fprintf(stderr, "[ter-gpu] init failed (record store or set-2 stand-in) - "
-                        "terrain cache disabled, CPU path stays\n");
+        OPL_WARN_F("ter-gpu", "init failed (record store or set-2 stand-in): terrain cache disabled, CPU path stays");
         openpete_tercache_shutdown(dev);
         return 0;
     }
@@ -2221,8 +2219,8 @@ static void tc_exhaust_warn(void)
     }
     if (!line[0]) return;
     s_tc.exhaust_warnings++;
-    fprintf(stderr, "[ter-gpu] warning: arena exhaustion at level %d:%s\n",
-            atomic_load_explicit(&s_tc.level_id, memory_order_relaxed), line);
+    OPL_WARN_F("ter-gpu", "arena exhaustion at level %d:%s",
+               atomic_load_explicit(&s_tc.level_id, memory_order_relaxed), line);
 }
 
 /** @brief Return the slot of the last buffer the allocator tries: the highest occupied slot that is not a source.
@@ -3076,8 +3074,7 @@ static void tc_store_fulfil(int retiring)
             atomic_fetch_add_explicit(&s_tc.retire_old_touches, 1u, memory_order_relaxed);
     }
     if (!s_tc.prev_new)
-        fprintf(stderr, "[ter-gpu] previous-tick store of %u units: allocation refused\n",
-                s_tc.prev_want);
+        OPL_WARN_F("ter-gpu", "previous-tick store of %u units: allocation refused", s_tc.prev_want);
     atomic_store_explicit(&s_tc.prev_done, 1, memory_order_release);
 }
 
@@ -3740,8 +3737,7 @@ static void tc_resize_fulfil(void)
         for (int a = 0; a < OPTC_ARENA_COUNT; a++) tc_pair_free(s_tc.dev, made[a]);
         if (!s_tc.rz_alloc_logged) {
             s_tc.rz_alloc_logged = 1;
-            fprintf(stderr, "[ter-gpu] arena replacement at level %d: allocation failed, "
-                            "the live buffers are sealed and consolidate\n", level);
+            OPL_WARN_F("ter-gpu", "arena replacement at level %d: allocation failed, the live buffers are sealed and consolidate", level);
         }
         return;
     }

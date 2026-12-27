@@ -154,6 +154,31 @@ void rhi_set_env_source(const char *(*fn)(const char *name))
     atomic_store(&s_env_source, fn);
 }
 
+/* Where a warning goes (rhi_set_warn_sink); NULL writes it to stderr. Set
+ * at boot, before any thread. */
+typedef void (*rhi_warn_fn)(const char *text);
+static _Atomic(rhi_warn_fn) s_warn_sink;
+
+void rhi_set_warn_sink(void (*fn)(const char *text))
+{
+    atomic_store(&s_warn_sink, fn);
+}
+
+/** @brief Report what costs the picture or the speed something, through the installed sink.
+ *
+ * @param fmt printf-style format, without a newline; the text is cut at 255 bytes. */
+static void rhi_warnf(const char *fmt, ...)
+{
+    char text[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    const rhi_warn_fn fn = atomic_load(&s_warn_sink);
+    if (fn) fn(text);
+    else RHI_LOG("WARNING: %s\n", text);
+}
+
 const char *rhi_env(const char *name)
 {
     const rhi_env_fn fn = atomic_load(&s_env_source);
@@ -1184,8 +1209,8 @@ static uint32_t ring_write_slot(rhi_buffer *buf)
         else {
             s_ring_gen_overflows++;
             static bool once; if (!once) { once = true;
-                RHI_LOG("ring buffer: %u generations exhausted in frame %llu; overwriting bound data\n",
-                        buf->gens, (unsigned long long)s_frame_serial); }
+                rhi_warnf("ring buffer: %u generations exhausted in frame %llu; overwriting bound data",
+                         buf->gens, (unsigned long long)s_frame_serial); }
         }
         buf->gen_bound = false;
     }
@@ -1907,7 +1932,7 @@ static void pipeline_library_locks(rhi_device *dev)
     dev->gpl_mx = SDL_CreateMutex();
     dev->gpl_cv = SDL_CreateCondition();
     if (dev->gpl_mx && dev->gpl_cv) return;
-    RHI_LOG("pipeline libraries: lock creation failed; every pipeline is created whole\n");
+    rhi_warnf("pipeline libraries: lock creation failed; every pipeline is created whole");
     dev->has_gpl = false;
     dev->has_lto = false;
 }
@@ -10333,7 +10358,8 @@ static void gpl_destroy_all(rhi_device *dev)
         free(e);
     }
     dev->gpl_head = NULL;
-    if (dev->has_gpl) RHI_LOG("pipeline libraries: %u parts (%u failed) destroyed\n", n, failed);
+    if (failed) rhi_warnf("pipeline libraries: %u of %u parts failed", failed, n);
+    if (dev->has_gpl) RHI_LOG("pipeline libraries: %u parts destroyed\n", n);
     if (dev->gpl_cv) SDL_DestroyCondition(dev->gpl_cv);
     if (dev->gpl_mx) SDL_DestroyMutex(dev->gpl_mx);
     dev->gpl_cv = NULL;
@@ -13841,8 +13867,8 @@ void *rhi_storage_map(rhi_storage *s)
             static bool once;
             if (!once) {
                 once = true;
-                RHI_LOG("rhi_storage: %u copies in use in frame %llu; overwriting a bound copy\n",
-                        RHI_STORAGE_VERSIONS, (unsigned long long)s_frame_serial);
+                rhi_warnf("rhi_storage: %u copies in use in frame %llu; overwriting a bound copy",
+                         RHI_STORAGE_VERSIONS, (unsigned long long)s_frame_serial);
             }
         }
         s->mapped = (int32_t)v;

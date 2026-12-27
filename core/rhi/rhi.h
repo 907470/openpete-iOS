@@ -102,6 +102,15 @@ void rhi_set_knob_source(const char *(*fn)(const char *name));
  * @param fn Returns a variable's value or NULL when unset; NULL restores getenv. */
 void rhi_set_env_source(const char *(*fn)(const char *name));
 
+/** @brief Install the function the RHI hands its warnings to.
+ *
+ * The program installs one that writes to openpete's log, which counts them.
+ * Without a sink a warning goes to stderr. Process-global; call at boot,
+ * before any thread and before rhi_create.
+ * @param fn Takes a warning's text, without a newline, on the thread that
+ *           meets it; NULL restores stderr. */
+void rhi_set_warn_sink(void (*fn)(const char *text));
+
 /** @brief Read an OPENPETE_* variable through the installed source, else the process environment.
  *
  * @param name The variable.

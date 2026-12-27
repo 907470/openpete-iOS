@@ -11,6 +11,7 @@
 #include "run_internal.h"            /* g_game */
 
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -93,7 +94,21 @@ static struct {
     FILE*    fp;
     unsigned addr;
     uint32_t next;
+    uint64_t digest;   /* FNV-1a-64 of every byte written */
+    int      lost;     /* a write came back short */
 } s_lr OP_GUARDED_BY(sim);
+
+/** @brief Write formatted text to the rows' file and take it into the digest.
+ * @param fmt printf-style format; the text is at most 127 bytes. */
+static void level_rows_put(const char* fmt, ...) OP_REQUIRES(sim) {
+    char text[128];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    if (n < 0 || n >= (int)sizeof text || fwrite(text, 1, (size_t)n, s_lr.fp) != (size_t)n) { s_lr.lost = 1; return; }
+    for (int i = 0; i < n; i++) s_lr.digest = (s_lr.digest ^ (unsigned char)text[i]) * 0x100000001B3ull;
+}
 
 void soak_level_rows_tick(void) OP_REQUIRES(sim) {
     if (!s_lr.parsed) {
@@ -101,9 +116,11 @@ void soak_level_rows_tick(void) OP_REQUIRES(sim) {
         const char* e = op_envrow_get("OPENPETE_SOAK_LEVEL_ROWS");
         char path[512];
         if (e && *e && sscanf(e, "%x:%511s", &s_lr.addr, path) == 2) {
-            s_lr.fp = fopen(path, "w");
-            if (s_lr.fp) fprintf(s_lr.fp, "# soak level rows: record vbl level_word(0x%08X) live resident\n", s_lr.addr);
-            OPL_INFO_F("soak", "soak-level-rows: 0x%08X -> %s%s", s_lr.addr, path, s_lr.fp ? "" : " (open failed)");
+            s_lr.fp = fopen(path, "wb");
+            s_lr.digest = 0xCBF29CE484222325ull;
+            if (s_lr.fp) level_rows_put("# soak level rows: record vbl level_word(0x%08X) live resident\n", s_lr.addr);
+            if (s_lr.fp) OPL_INFO_F("soak", "soak-level-rows: 0x%08X -> %s", s_lr.addr, path);
+            else         OPL_ERROR_F("soak", "soak-level-rows: cannot write %s", path);
         } else if (e && *e) {
             OPL_ERROR_F("soak", "OPENPETE_SOAK_LEVEL_ROWS: expected HEX:PATH, got %s", e);
         }
@@ -116,6 +133,15 @@ void soak_level_rows_tick(void) OP_REQUIRES(sim) {
     const int live = game_is_gameplay_live(&g_game.cpu) ? 1 : 0;
     const int resident = game_is_level_resident(&g_game.cpu) ? 1 : 0;
     for (; s_lr.next < consumed; s_lr.next++)
-        fprintf(s_lr.fp, "%u %d %d %d %d\n", (unsigned)s_lr.next, vbl, word, live, resident);
-    fflush(s_lr.fp);
+        level_rows_put("%u %d %d %d %d\n", (unsigned)s_lr.next, vbl, word, live, resident);
+    if (fflush(s_lr.fp) != 0) s_lr.lost = 1;
+}
+
+/* Documented at the declaration in soak_stop.h. */
+void soak_level_rows_end(void) OP_REQUIRES(sim) {
+    if (!s_lr.fp) return;
+    if (fclose(s_lr.fp) != 0) s_lr.lost = 1;
+    s_lr.fp = NULL;
+    if (s_lr.lost) OPL_ERROR_F("soak", "soak-level-rows: a write failed after record %u", (unsigned)s_lr.next);
+    else OPL_INFO_F("soak", "soak-level-rows: wrote %u rows, digest %016llx", (unsigned)s_lr.next, (unsigned long long)s_lr.digest);
 }

@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import sys
 import tempfile
 import unittest
@@ -74,7 +75,7 @@ def starts_gate(path):
 
 # What every row passes to openpete: the arguments `...` stands for in oracle_rows.tsv, and the variables.
 EVERY = "--no-config --mods '' --disc DISC --disc-cache 0 --mute 1 --input-lock 1 --psxtrace-verify GOLDEN --frame-limit".split()
-EVERY_SET = {"OPENPETE_GTE_HASH=1", "OPENPETE_HEADLESS_NATIVE=1", "OPENPETE_PRESENT_RAM_ASSERT=1", "OPENPETE_PSXTRACE_RATCHET=strict",
+EVERY_SET = {"ALSOFT_DRIVERS=null", "OPENPETE_GTE_HASH=1", "OPENPETE_HEADLESS_NATIVE=1", "OPENPETE_PRESENT_RAM_ASSERT=1", "OPENPETE_PSXTRACE_RATCHET=strict",
              "OPENPETE_THREAD_ROLE_FATAL=1", "OPENPETE_VIBRATION=0"}
 
 
@@ -87,7 +88,7 @@ class Gate(identity.GoldenIdentity):
         self.log, self.code, self.module = self.dir / "log.txt", self.dir / "code.txt", self.dir / "spyro.so"
         self.args, self.given = self.dir / "args.txt", self.dir / "env.txt"
         self.module.write_bytes(b"module")
-        self.stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.args}"\nenv | grep "^OPENPETE_" | sort > "{self.given}"\n'
+        self.stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.args}"\nenv | grep -E "^(OPENPETE_|ALSOFT_)" | sort > "{self.given}"\n'
                              f'cat "{self.log}"\nexit "$(cat "{self.code}")"\n')
 
     def healthy(self, row="stock", reached=None):
@@ -124,6 +125,37 @@ class Gate(identity.GoldenIdentity):
             code, printed, _ = self.run_gate(oracle_fake.SPOILS[name][2](log))
             self.assertIn(code, (2, 3), f"{name}: {printed}")
             self.assertNotIn("verdict: PASS", printed, name)
+
+    def test_a_run_that_hangs_at_its_exit(self):
+        """A run that says its end and stays is stopped and made once more, on the card it began with; twice is a FAIL that names it, once is told beside the verdict."""
+        tries, log = self.dir / "tries.txt", self.healthy()
+        plain = self.stub.read_text()
+        for hangs, code in ((1, 0), (2, 2)):
+            tries.write_text("")
+            self.stub.write_text(plain.replace(f'exit "$(cat "{self.code}")"', f'echo x >> "{tries}"\n[ "$(wc -l < "{tries}")" -gt {hangs} ] || sleep 60\nexit 0'))
+            began = time.monotonic()
+            got, printed, result = self.run_gate(log, more="EXIT_LIMIT=1\n")
+            self.assertEqual((got, len(tries.read_text().split()), "a second try, the first hung at its exit" in printed.splitlines()[-1]), (code, 2, True), printed)
+            self.assertLess(time.monotonic() - began, 50)
+            self.assertEqual("the run said its end and had not ended 1 s later" in [f["text"] for f in result["findings"]], code == 2, printed)
+        # A run that does not say its end is not stopped by the limit.
+        tries.write_text("")
+        self.stub.write_text(plain.replace(f'cat "{self.log}"', f'echo x >> "{tries}"; sleep 3; cat "{self.log}"'))
+        self.assertEqual((self.run_gate(log, more="EXIT_LIMIT=1\n")[0], len(tries.read_text().split())), (0, 1))
+
+    def test_a_stop_takes_the_whole_group(self):
+        """run_to_its_end.py hands on the program's code and leaves no child of a wrapper it stops."""
+        tool, log = ROOT / "tools/run_to_its_end.py", self.dir / "end.log"
+        def of(script):
+            """Return (exit code, output) of SCRIPT under a limit of one second."""
+            run = subprocess.run([sys.executable, tool, log, "1", "sh", "-c", script], stdout=subprocess.PIPE, text=True, timeout=40)
+            return run.returncode, run.stdout
+        self.assertEqual(of("echo a; printf 'exit: reason=x\\r\\nb'; exit 3"), (3, "a\nexit: reason=x\nb"))
+        self.assertEqual(log.read_text(), "a\nexit: reason=x\nb")
+        self.assertEqual(of("kill -9 $$")[0], 137)
+        code, said = of(f"sleep 60 & echo $! > '{self.dir}/child'; echo exit: reason=x; wait")
+        self.assertEqual((code, said.splitlines()[-1]), (124, "[psx-oracle] stopped: the run said its end and had not ended 1 s later"))
+        self.assertFalse(Path(f"/proc/{(self.dir / 'child').read_text().strip()}").exists())
 
     def kinds(self):
         """Yield (kind, game, environment, arguments, recipe lines, owed checks, words passed) of tests/harness/oracle_rows.tsv."""
@@ -463,10 +495,10 @@ print("C:" + path.replace("/", chr(92)) if mode == "-w" else path[2:].replace(ch
         return {"PATH": f"{shim}:{os.environ['PATH']}"}, windows
 
     def test_gate_of_a_windows_run(self):
-        """The gate on an openpete.exe: Windows paths, CRLF, the list named by its whole path, and a terrain cache it owes unless the call turns it off."""
+        """The gate on an openpete.exe: Windows paths, CRLF and a terrain cache it owes unless the call turns it off."""
         env, windows = self.pretend_windows()
         baked = oracle_fake.ROWS["cache"][1]
-        log = self.healthy().replace("ratchet: key=strict ", "ratchet: key=C:\\some where\\strict ")
+        log = self.healthy()
         with_cache = windows(log.replace("openpete-exit: ", baked + "openpete-exit: "))
         code, printed, result = self.run_gate(with_cache, env=env)
         self.assertEqual((code, "on try" in printed), (0, False), printed)

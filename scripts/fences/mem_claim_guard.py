@@ -96,6 +96,9 @@ BEFORE = re.compile(rumble_guard.PREFIX_WORD.pattern + r"""|(?:if|while|until|[{
     |["']?[A-Za-z_]\w*=""", re.X)
 ASSIGNED = re.compile(r"""["']?[A-Za-z_]\w*=""")
 
+# A program that runs the command behind its own two arguments, as timeout does.
+RUNS_THE_REST = re.compile(r"\bpython3\s+\S*run_to_its_end\.py\s+(?:%s)\s+(?:%s)\s+" % (WORD.pattern, WORD.pattern))
+
 EXEMPT = re.compile(r"mem-claim-guard:\s*(?:intentional[\s#:(-]*\w+(?:[\s#]+[\w']+)+|no-launch)"
                     r"|sandbox-guard:\s*no-launch|xvfb-guard:\s*windows-only")
 
@@ -158,7 +161,7 @@ def commands(line):
     """The simple commands of a logical line: those inside command and
     process substitutions and subshells first, each replaced by a stand-in
     variable in the command around it. An array's words are no command."""
-    line = DUPLICATED_FD.sub(" ", line)
+    line = RUNS_THE_REST.sub("", DUPLICATED_FD.sub(" ", line))
     while True:
         m = PARENS.search(line)
         if m is None:

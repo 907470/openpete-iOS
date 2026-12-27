@@ -564,29 +564,36 @@ static int run_spu_transfer_outlasts(void) OP_REQUIRES(sim) {
     return g_fail;
 }
 
-/** @brief Run the spu-transfer-run case and return its exit status.
+/** @brief Run a spu-transfer-run case and return its exit status.
  *
- * A run of more polls than one VBLANK has time for fails the schedule at the
- * load, so that no loop is held for it.
+ * A run of more polls than one VBLANK has time for, one of none and one that
+ * 32 bits would cut to an ordinary length each fail the schedule at the load,
+ * so that no loop is held for it.
+ * @param run The run's length as the row says it.
  * @return 0 when every check passed, else 1. */
-static int run_spu_transfer_run(void) {
-    const char* trace = "psxtrace_schedule_test.spu-transfer-run";
-    (void)open_spu_transfer(trace, "0 1 11 0 0 65537 80001000 100\n");
+static int run_spu_transfer_run(const char* run) {
+    char trace[80], row[80], said[40];
+    snprintf(trace, sizeof trace, "psxtrace_schedule_test.spu-transfer-run-%s", run);   /* the cases run side by side */
+    snprintf(row, sizeof row, "0 1 11 0 0 %s 80001000 100\n", run);
+    snprintf(said, sizeof said, "a run of %s polls", run);
+    (void)open_spu_transfer(trace, row);
     const char* reason = "";
-    check(openpete_sched_failed(&reason) && strstr(reason, "65537"), "the run is refused");
+    check(openpete_sched_failed(&reason) && strstr(reason, said), "the run is refused");
     cleanup(trace);
     printf("spu-transfer-run: %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail;
 }
 
 /** @brief Run one of the SPU transfer cases as the sim thread, whose polls they make.
- * @param name spu-transfer, spu-transfer-outlasts or spu-transfer-run.
+ * @param name spu-transfer, spu-transfer-outlasts or spu-transfer-run, the last also with -none or -wide.
  * @return The case's exit status, 64 for another name. */
 static int run_spu_transfer_case(const char* name) {
     OP_ROLE_BIND(sim);
     if (strcmp(name, "spu-transfer") == 0) return run_spu_transfer();
     if (strcmp(name, "spu-transfer-outlasts") == 0) return run_spu_transfer_outlasts();
-    if (strcmp(name, "spu-transfer-run") == 0) return run_spu_transfer_run();
+    if (strcmp(name, "spu-transfer-run") == 0) return run_spu_transfer_run("65537");
+    if (strcmp(name, "spu-transfer-run-none") == 0) return run_spu_transfer_run("0");
+    if (strcmp(name, "spu-transfer-run-wide") == 0) return run_spu_transfer_run("4294968149");
     return 64;
 }
 

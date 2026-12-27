@@ -66,7 +66,9 @@ void input_port_clear(openpete_input_port_t* p);
  * yield; `input_log_append_staged` commits it after. It exists because the
  * log entry for tick T is appended once T has already executed, so a
  * consumer running INSIDE T cannot read T's entry - it reads the staged
- * record instead, and gets the same bytes the log will carry. That identity
+ * record instead, and gets the same bytes the log will carry. They are the
+ * bytes the game sees too, except on a VBLANK whose controller exchange
+ * brought no pad data: the game then sees them one VBLANK later. The identity
  * is what makes a slot read reproduce under record, replay, rewind and
  * runahead alike.
  *
@@ -97,6 +99,7 @@ void input_log_stage_port(int slot, uint16_t bits, const uint8_t axes[4]);
 typedef enum {
     INPUT_STAGE_MATCH = 0,   /* the buffer holds the staged bytes */
     INPUT_STAGE_GAME_REST,   /* the game stored its rest pad over them */
+    INPUT_STAGE_HELD,        /* the VBLANK brought no pad data: the game was shown the last pad */
     INPUT_STAGE_MISMATCH     /* neither: the tick can have read bytes no one staged */
 } input_stage_verdict_t;
 
@@ -119,20 +122,27 @@ static inline int input_port_same(const openpete_input_port_t* a, const openpete
  * pad is the staged one. Spyro 3's pad read stores the same centre over the
  * sticks alone, before it reads them, on the VBL it first finds an analog
  * pad (func_8003A010 calls func_80039E34), which happens after each demo;
- * with no button held the buffer is then the rest pad too. Any other
- * difference is a mismatch, a buffer one unit off the rest pad included.
+ * with no button held the buffer is then the rest pad too. On a VBLANK
+ * whose controller exchange brought no pad data libpad shows the game the
+ * pad of the last one that did, and the staged pad reaches it a VBLANK
+ * later: held, when the buffer is the pad shown. Any other difference is a
+ * mismatch, a buffer one unit off the rest pad included.
  * @param staged the staged port.
  * @param delivered the pad the host's last write of the tick put into the
  *        buffer, or NULL when the tick took none.
+ * @param shown the pad the game was shown instead of the delivered one, or
+ *        NULL when it was shown that one.
  * @param readback the buffer after the tick.
  * @return the verdict. */
 static inline input_stage_verdict_t input_stage_verdict(const openpete_input_port_t* staged,
                                                         const openpete_input_port_t* delivered,
+                                                        const openpete_input_port_t* shown,
                                                         const openpete_input_port_t* readback) {
     static const openpete_input_port_t rest = { 0xFFFFu, { 0x7F, 0x7F, 0x7F, 0x7F }, 1 };
     if (input_port_same(staged, readback)) return INPUT_STAGE_MATCH;
-    if (delivered && input_port_same(staged, delivered) && input_port_same(readback, &rest))
-        return INPUT_STAGE_GAME_REST;
+    if (!delivered || !input_port_same(staged, delivered)) return INPUT_STAGE_MISMATCH;
+    if (input_port_same(readback, &rest)) return INPUT_STAGE_GAME_REST;
+    if (shown && input_port_same(readback, shown)) return INPUT_STAGE_HELD;
     return INPUT_STAGE_MISMATCH;
 }
 

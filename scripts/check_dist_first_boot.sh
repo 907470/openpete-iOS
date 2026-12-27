@@ -76,6 +76,8 @@ set -euo pipefail
 # place, and a flag appended to the wrong one is a silent miss.
 # (scripts/fences/rumble_guard.py enforces this.)
 export OPENPETE_VIBRATION=0
+# A sound device every machine opens: the gate's judge counts a failed open.
+export ALSOFT_DRIVERS=null
 # The packaged build is a distributed release: its launcher would check for
 # an update. Every run here is --headless, which draws no game page, so this
 # only stops a future windowed run from reaching the network.

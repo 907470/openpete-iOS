@@ -30,6 +30,7 @@ checks did not all run are each a FAIL. The verdict line carries the count of
 the checks that ran against the count the row owes.
 """
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -189,10 +190,10 @@ def vacuous(text):
 
 def check_entry(run):
     """The run entered through the EXE header's entry, the crt0."""
-    header = re.search(r"PSX EXE: pc=(0x[0-9A-Fa-f]+)", run.log)
-    first = re.search(r"game fiber: dispatching (0x[0-9A-Fa-f]+)", run.log)
-    if not header or not first or header[1] != first[1]:
-        return [fail(f"dispatched entry {first[1] if first else 'none'} is not the EXE entry {header[1] if header else 'none'}")]
+    header = re.findall(r"PSX EXE: pc=(0x[0-9A-Fa-f]+)", run.log)
+    first = re.findall(r"game fiber: dispatching (0x[0-9A-Fa-f]+)", run.log)
+    if len(header) != 1 or header != first:
+        return [fail(f"dispatched entry {' '.join(first) or 'none'} is not the EXE entry {' '.join(header) or 'none'}")]
     return []
 
 
@@ -207,18 +208,33 @@ def check_golden(run):
 
 
 def check_module(run):
-    """The run attached one recompiled module, the one beside the program."""
+    """The run attached one recompiled module, the one beside the program; a digest that could not be read is no match."""
     attached = run.log.count("shared recomp module attached: ")
-    if attached != 1 or run.want["module_ran"] != run.want["module"]:
+    read = all(re.fullmatch(r"[0-9a-f]{64}", run.want[name]) for name in ("module", "module_ran"))
+    if attached != 1 or not read or run.want["module_ran"] != run.want["module"]:
         return [fail(f"the run attached {attached} recompiled module(s), of digest {run.want['module_ran'][:16]}; the program's own is {run.want['module'][:16]}")]
     return []
 
 
 def check_exit(run):
-    """The process ended by itself with code 0, at the trace's end or at the limit asked for."""
-    out = []
+    """The process ended by itself with code 0, at the trace's end or at the limit asked for, and the log goes to its last line."""
     code = run.want["exit_code"]
     run.note(f"exit code={code}")
+    out = []
+    said = run.fields(run.row(r"^openpete-exit: reason="), "frames", "code")
+    if run.reason and said[1] != code:
+        out.append(fail(f"the run says it ends with code {said[1]}, and ended with {code}"))
+    out += [fail(text) for text in re.findall(r"^\[psx-oracle\] stopped: (.*)", run.log, re.M)]
+    ends = re.findall(r"exit: reason=(\S+) frames=(\d+)", run.log)
+    if len(ends) != 2 or ends[0] != ends[1]:
+        out.append(fail(f"the run says its end {len(ends)} times, as {' and '.join(sorted({' '.join(e) for e in ends})) or 'nothing'}"))
+    run.last(r"exit: last openpete_frame=(\d+)")
+    # The program registers this line before any other it writes at its end. What it prints beside the log
+    # reaches the file through another pipe on Windows, and may stand behind it.
+    last = (LEVELLED.findall(run.log) or [("", "")])[-1][1]
+    end = re.fullmatch(r"exit: last openpete_frame=(\d+)", last.strip())
+    if not end or int(end[1]) != said[0]:
+        out.append(fail(f"the log does not end with the run's last line: {last[-80:]!r}"))
     if code != 0:
         # A verifier that stops at a divergence ends the process with 2.
         stopped = code == 2 and run.reason in ("psxtrace-divergence", "psxtrace-eof")
@@ -240,6 +256,17 @@ def check_records(run):
     out = []
     if run.records != want and (run.reason == "psxtrace-eof" or not run.want["truncate"]):
         out.append(fail(f"the run consumed {run.records} of {want} records", "stopped" if run.reason == "psxtrace-divergence" else ""))
+    differ, other = run.last(r"psxtrace: summary: .*hash_mismatches=(\d+)"), run.last(r"psxtrace: summary: .*first_non_neutral_div=(\S+)")
+    ended = run.last(r"psxtrace: trace exhausted \((.*)\)")
+    if ended != (f"consumed {run.records} records, {run.compared} compared, {differ} hash mismatches" if run.reason == "psxtrace-eof" else ""):
+        out.append(fail(f"the run ended for {run.reason or 'no reason'} with {run.records} records and {differ} mismatches, and the golden's end says {ended or 'nothing'}"))
+    if differ == "0" and other != "none":
+        out.append(fail(f"no region differs, and the first that is not neutral is {other or 'not named'}"))
+    # Lines of the log alone: `openpete-exit:` is printed beside it, through another pipe on Windows.
+    marks = [run.log.find(mark) for mark in ("game fiber: dispatching", "psxtrace: trace exhausted (", "psxtrace: summary: ", "psxtrace: verifier end: ", "] exit: reason=")]
+    marks = [at for at in marks if at >= 0]
+    if marks != sorted(marks):
+        out.append(fail("the run's last lines are not in their order"))
     if run.want["truncate"] and run.records != run.want["reach"]:
         out.append(fail(f"the run consumed {run.records} records in {run.want['truncate']} VBLs; by the golden's stamps it is {run.want['reach']}"))
     if run.records > want:
@@ -269,7 +296,7 @@ def check_verifier(run):
     if not re.match(r"psxtrace: verifier end: clean \(hard_failed=0,", end):
         reason = run.last(r"psxtrace:   hard fail: (.*)")
         return [fail("the verifier failed: " + (reason or "no reason given"), "divergence" if DIVERGENCE.match(reason) else "")]
-    return []
+    return [fail("the verifier ended clean and names a hard failure")] if "psxtrace:   hard fail: " in run.log else []
 
 
 def check_gte(run):
@@ -309,10 +336,14 @@ def check_tolerated(run):
     out = []
     # A short run was asked for; any other that is not complete stopped by itself.
     part = {} if run.complete else {"records": run.records, "stopped": run.want["truncate"] == 0}
-    # The verifier cuts a path at `/` alone, so openpete.exe names the list by its whole Windows path.
-    named = (run.last(r"ratchet: key=(.*?) armed=") or "").rsplit("\\", 1)[-1]
+    named = run.last(r"ratchet: key=(.*?) armed=")
     if named != list_name(path) or run.fields(row, "armed", "new") != [1, 0]:
         out.append(fail(f"ratchet: the run was not held to {path} alone, or met a row it does not hold"))
+    if re.search(r"^.*psxtrace: \w+ row: .* NOT LISTED$", run.log, re.M):
+        out.append(fail("ratchet: a row is marked as not listed"))
+    if run.complete and run.fields(row, "gte rows", "vbl rows", "bursts", "stale") != [
+            *(len(re.findall(rf"psxtrace: {word} row: ", run.log)) for word in ("gte", "vbl", "burst")), 0]:
+        out.append(fail("ratchet: its counts are not those of the run's rows, or a listed row did not come"))
     try:
         seen = tolerated.read_log(run.log)
         if path == "strict":
@@ -511,7 +542,7 @@ def check_runahead(run):
 
     The reference's schedule refuses every in-memory state load, so each
     refusal line marks one speculation whose VBLs became the run."""
-    armed = run.log.count("runahead: armed: leading presentation by")
+    armed = len(re.findall(rf"runahead: armed: leading presentation by {run.want['runahead']}\b", run.log))
     disarmed = run.log.count("runahead: disarmed")
     speculated = run.log.count("in-memory state load refused")
     run.note(f"runahead: depth={run.want['runahead']} armed={armed} disarmed={disarmed} speculations={speculated}"
@@ -619,17 +650,109 @@ def check_once(run):
             if (n := len(re.findall(pattern, run.log, re.M))) > 1]
 
 
+# A line of the port's log, whatever stream its start was written behind.
+LEVELLED = re.compile(r"\d\.\d+ \[(\w+) *\] (.*)")
+# What a line outside the log is held to say: that something went wrong.
+OUTSIDE = re.compile(r"(?<![/\\])\b(?:WARNING|ERROR|FAILED|error|(?<!\b0 )failed)\b(?![/\\])|allocation refused|could not grow")
+
+
+def stop_lines(run):
+    """Return the two complaints a run may write as it stops at a divergence: the failure the verifier names, and the schedule's when that is why."""
+    if run.reason != "psxtrace-divergence":
+        return []
+    reasons = re.findall(r"psxtrace:   hard fail: (.*? at frame=\d+ region=-?\d+ \(.*?\))", run.log)
+    if len(reasons) != 1:
+        return []
+    kind, place = reasons[0].split(" at frame=", 1)
+    schedule = re.findall(r"psxtrace: schedule: consumed .*FAILED: (.*?)$", run.log, re.M)
+    return [f"psxtrace: DIVERGED ({kind}) at frame={place}"] + [f"psxtrace: schedule: {text}" for text in schedule[:1]]
+
+
+def check_stop(run):
+    """A run that stops at a divergence says so once and alike: one failure, by the verifier's end, its reason and the error line, at the last record consumed."""
+    found = re.findall(r"psxtrace: DIVERGED \((.*?)\) at frame=(\d+) region=(-?\d+) \((.*?)\) op=0x(\w{16}) oracle=0x(\w{16}) \(record (\d+)\)$", run.log, re.M)
+    if run.reason != "psxtrace-divergence":
+        return [fail("the run names a divergence and did not stop at it")] if found else []
+    out, end = [], run.row(r"psxtrace: verifier end: ")
+    if len(found) != 1 or run.log.count("psxtrace: DIVERGED ") != 1:
+        return [fail(f"the run stopped at a divergence and names {len(found)}")]
+    reason, frame, region, name, ours, reference, record = found[0]
+    if re.findall(r"psxtrace:   hard fail: (.*)", run.log) != [f"{reason} at frame={frame} region={region} ({name})"]:
+        out.append(fail("the verifier's one hard failure is not the divergence the run stopped at"))
+    if not end.startswith("psxtrace: verifier end: failed (hard_failed=1,"):
+        out.append(fail(f"the verifier did not end with one failure: {end or 'no line'}"))
+    if int(record) != run.records or int(frame) + 1 != run.records or int(region) >= 0 and ours == reference:
+        out.append(fail(f"the divergence at record {frame} of region {region} is not that of the last of {run.records} records"))
+    schedule = re.findall(r"psxtrace: schedule: consumed .*FAILED: (.*?)$", run.log, re.M)
+    if schedule and run.log.count(f"[error] psxtrace: schedule: {schedule[0]}\n") != 1:
+        out.append(fail(f"the schedule failed, and no error line says so once: {schedule[0]}"))
+    return out
+
+
 def check_complaints(run):
-    """Show the run's error and warning lines; none of them decides."""
-    seen = {}
-    for line in re.findall(r"^ *[\d.]+ (\[(?:error|warn) *\] .*)", run.log, re.M):
-        kind = re.sub(r"0x[0-9A-Fa-f]+|\d+", "N", line)
-        seen.setdefault(kind, [0, line])[0] += 1
-    for n, line in list(seen.values())[:20]:
-        run.note(f"the run says {n} time(s): {line[:240]}")
-    if len(seen) > 20:
-        run.note(f"the run says {len(seen) - 20} more kinds of errors and warnings")
-    return []
+    """The run wrote no error and no warning, and as many of each as it says it wrote.
+
+    The port's log and PsyCross's warnings and errors come out in one form; a line outside it that speaks of a failure is
+    a complaint no one counted. Where the run stopped at a divergence, the one line that names it and the one that names
+    the schedule's failure behind it are of that finding's kind, once each."""
+    said = re.findall(r"log: said (\d+) error\(s\) and (\d+) warning\(s\)", run.log)
+    lines = [(m[1], m[2]) for m in LEVELLED.finditer(run.log) if m[1].startswith(("err", "warn"))]
+    shown = tuple(str(sum(level.startswith(word) for level, _ in lines)) for word in ("err", "warn"))
+    out = []
+    if len(said) != 1:
+        out.append(fail(f"the run says {len(said)} times how many errors and warnings it wrote"))
+    elif said[0] != shown:
+        out.append(fail(f"the run said {said[0][0]} error(s) and {said[0][1]} warning(s), and the log shows {shown[0]} and {shown[1]}"))
+    # What stands on a line before the log's own text is another stream's.
+    outside = ((line, line[:m.start()] if (m := LEVELLED.search(line)) else line) for line in run.log.splitlines())
+    lines += [("no level", line) for line, text in outside if not line.startswith("[psx-oracle]") and OUTSIDE.search(text)]
+    allowed, seen = stop_lines(run), {}
+    for level, text in lines:
+        stop = next((x for x in allowed if level == "error" and re.fullmatch(re.escape(x) + r"(?: op=0x\w+ oracle=0x\w+ \(record \d+\))?", text)), None)
+        if stop:
+            allowed.remove(stop)
+        kind = "stopped" if stop else ""
+        seen.setdefault((kind, level, re.sub(r"0x[0-9A-Fa-f]+|\d+", "N", text)), [0, f"[{level}] {text}"])[0] += 1
+    out += [fail(f"the run says {n} time(s): {line[:240]}", kind) for (kind, _, _), (n, line) in seen.items()]
+    return out[:20] + ([fail(f"and {len(out) - 20} more kinds of errors and warnings")] if len(out) > 20 else [])
+
+
+def check_delivery(run):
+    """Every VBLANK from the first record on was delivered where it fell due, and every position openpete converted was right."""
+    held = run.last(r"delivery: held: .*; from the first record on=(\d+);")
+    bad = re.findall(r"\d+/(\d+)", run.last(r"delivery: D=-?\d+; conversions with D>0 \(hits/bad\): (.*);"))
+    if not held or len(bad) != 4:
+        return [fail("no line says which VBLANKs were held, or how the positions were converted")]
+    out = [fail(f"{held} VBLANK(s) were held back after the first record")] if int(held) else []
+    return out + ([fail(f"positions converted wrongly: {' '.join(bad)} (wait, query, row skip, charge target)")] if any(map(int, bad)) else [])
+
+
+def check_staging(run):
+    """The pad the game was shown was the one the log has for it, on every tick checked."""
+    row = run.last(r"input-log: (slot-0 staging: \d+ check\(s\), \d+ mismatch\(es\), .*)")
+    return [] if re.match(r"slot-0 staging: \d+ check\(s\), 0 mismatch", row) else [fail(row or "no line says how the pad was staged")]
+
+
+def check_sums(run):
+    """The verifier's end lines say what its rows say: rows cannot be missing from a log whose sums still count them."""
+    total, first = run.number(run.last(r"psxtrace: summary: .*hash_mismatches=(\d+)")), run.number(run.last(r"psxtrace: summary: .*first_div_frame=(\d+)"))
+    end = run.row(r"psxtrace: verifier end: ")
+    absorbed, gameplay, neutral = run.fields(end, "transients absorbed", "gameplay bursts", "neutral bursts")
+    rows = [(int(n), int(rec)) for n, rec in re.findall(r"psxtrace: region row: \S+ (\d+) (\d+) \d+ ", run.log)]
+    deltas = run.last(r"psxtrace: vbl deltas: policy=\w+ mismatches=(\d+)")
+    streams = run.fields(run.row(r"music: summary: "), "stream_starts")[0]
+    out = [fail(f"a region's row reaches beyond the {run.records} records compared: {row}") for row in re.findall(r"psxtrace: region row: (.*)", run.log)
+           if not 0 <= int(row.split()[2]) <= int(row.split()[3]) < max(run.records, 0) or int(row.split()[1]) > int(row.split()[3]) - int(row.split()[2]) + 1]
+    for what, sums, seen in (("region mismatches", total, sum(n for n, _ in rows)),
+                             ("first differing record", first, min((rec for _, rec in rows), default=0)),
+                             ("absorbed transients", absorbed, len(re.findall(r"psxtrace: CD-load transient absorbed:", run.log))),
+                             ("gameplay bursts", gameplay, len(re.findall(r"psxtrace: gameplay burst: ", run.log))),
+                             ("neutral bursts", neutral, len(re.findall(r"psxtrace: (?:gameplay_neutral|host_precision) burst:", run.log))),
+                             ("music starts", streams, len(re.findall(r"music: stream start: ", run.log))),
+                             ("VBLANK deltas", run.number(deltas) if deltas else 0, len(re.findall(r"psxtrace: vbl row: ", run.log)))):
+        if sums != seen:
+            out.append(fail(f"{what}: the end line says {sums}, the rows {seen}"))
+    return out
 
 
 # What openpete prints when a part of it engaged, by the check that judges it.
@@ -649,7 +772,7 @@ ENGAGED = {
     "windowed": r"present-thread: started",
     "re-extract": r"headless-rex: re-extracts=[1-9]",
     "ram-guard": r"RAM guard: armed_presents=[1-9]|GUEST RAM WRITTEN",
-    "card": r"memcard: loaded card 0 from \S*psx-oracle-card\.",
+    "card": r"memcard: loaded card 0 from .*psx-oracle-card\.",
 }
 
 
@@ -689,6 +812,10 @@ CHECKS = (
     ("windowed", lambda want, complete: want["windowed"], check_windowed),
     ("re-extract", lambda want, complete: want["reextract"], check_reextract),
     ("ram-guard", lambda want, complete: want["ram_guard"], check_ram_guard),
+    ("sums", lambda want, complete: True, check_sums),
+    ("delivery", lambda want, complete: True, check_delivery),
+    ("staging", lambda want, complete: True, check_staging),
+    ("stop", lambda want, complete: True, check_stop),
     ("complaints", lambda want, complete: True, check_complaints),
     # The last: it holds the lines the others have read.
     ("once", lambda want, complete: True, check_once),
@@ -725,7 +852,7 @@ def judge(want, log, checks=CHECKS):
     clean = ALTERED if want["allowed"] else PASS if run.complete else TRUNCATED
     verdict = FAIL if FAIL in levels else VACUOUS if levels else clean
     return {"schema": SCHEMA, "verdict": verdict, "exit": EXIT[verdict], "game": want["game"], "golden": want["golden"],
-            "reference_id": want["reference_id"], "binary": want["binary"], "module": want["module_ran"], "disc": want["disc"], "with": want["with"], "records": run.records, "compared": run.compared, "golden_records": want["records"],
+            "reference_id": want["reference_id"], "log": "-", "binary": want["binary"], "module": want["module_ran"], "disc": want["disc"], "with": want["with"], "records": run.records, "compared": run.compared, "golden_records": want["records"],
             "owed": owed, "ran": ran, "unknown_causes": run.unknown, "findings": findings, "notes": run.notes, "allowed": want["allowed"]}
 
 
@@ -755,7 +882,7 @@ def one_line(text):
 
 def unreadable(reason):
     """Return the FAIL for an input that cannot be judged."""
-    return {"schema": SCHEMA, "verdict": FAIL, "exit": EXIT[FAIL], "game": "-", "golden": "-", "reference_id": "-", "binary": "-", "module": "-", "disc": "-", "with": [], "records": -1,
+    return {"schema": SCHEMA, "verdict": FAIL, "exit": EXIT[FAIL], "game": "-", "golden": "-", "reference_id": "-", "log": "-", "binary": "-", "module": "-", "disc": "-", "with": [], "records": -1,
             "compared": -1, "golden_records": -1, "owed": [], "ran": [], "unknown_causes": 0, "notes": [], "allowed": [],
             "findings": [{"level": FAIL, "check": "input", "text": reason, "kind": ""}]}
 
@@ -767,10 +894,11 @@ def cmd_judge(args):
     try:
         want = read_expectation(args.expectation)
         try:
-            log = Path(args.log).read_text(errors="replace")
+            raw = Path(args.log).read_bytes()
         except OSError as e:
             raise Unreadable(f"log {args.log}: {e}") from e
-        result = judge(want, log)
+        result = judge(want, raw.decode(errors="replace").replace("\r\n", "\n"))
+        result["log"] = hashlib.sha256(raw).hexdigest()
     except Unreadable as e:
         result = unreadable(str(e))
     if args.out:

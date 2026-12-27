@@ -41,7 +41,7 @@ ROWS = {
                  "scene-ring: 43 scene(s) published, 40 presented, 2 superseded unpresented, 0 refused (ring full)\n"
                  "sub-tick: 18 re-extract(s) presented: 18 eager, 0 inline\n" + GUARD),
     "re-extract": ({"reextract": True, "ram_guard": True}, "headless-rex: re-extracts=9 view_opens=9 view_restores=9 spans=12\n" + GUARD),
-    "runahead": ({"runahead": 2}, "runahead: armed: leading presentation by 2\nsavestate: in-memory state load refused\n"),
+    "runahead": ({"runahead": 2}, "runahead: armed: leading presentation by 2\n  1.0000 [info ] savestate: in-memory state load refused: the run is under the reference's schedule, whose position no state carries\n"),
     "cache": ({"terrain_cache": True}, "tercache: bakes=5 grow=0\n"),
     "filled": ({"sector_filled": "engaged"}, FILLED),
     "walked": ({"sector_filled": "walked"}, FILLED.replace("engaged=2", "engaged=0")),
@@ -62,7 +62,11 @@ psxtrace: anchor armed: PC=0x80010200 hit=1
 boot: game fiber: dispatching 0x8005478C
 cd: schedule: 1-sector read charged to reference VBLANK 7 synchronously
 thunks: schedule: srand(0x000017EE) replaces the game's 0x00004876
-{extra}psxtrace: summary: records={n} frames_compared={n} not_compared=0 skipped=0 hash_mismatches=0 first_div_frame=0 first_non_neutral_div=none frame=0
+music: stream start: track -1 LBA 159351 chan 7 vbl 3 (at vbl 3)
+music: stream start: track -1 LBA 202373 chan 11 vbl 5 (at vbl 5)
+music: stream start: track -1 LBA 159351 chan 7 vbl 8 (at vbl 8)
+thunks: CdRead sectors=1 buf=0x8006D264 mode=0x80 ra=0x80050758 hit=1 vbl=6
+{extra}{eof}psxtrace: summary: records={n} frames_compared={n} not_compared=0 skipped=0 hash_mismatches=0 first_div_frame=0 first_non_neutral_div=none frame=0
 psxtrace: zero-change regions justified (constant_ok): crt0_heap
 psxtrace: zero-change regions unjustified: none
 psxtrace: schedule: consumed 9/9 waited VSync rows, 3/3 reads (3 sync, 0 async), 1/1 seeds; CdSync polls: 8 answered from the reference, 6 of the reference's unmade
@@ -74,8 +78,16 @@ cdrom: controller: 2 commands from the game's own code (2 replayed from the refe
 psxtrace: gte: records={i} mismatches=0 ops_hashed=900 ref_ops=900 skipped=0 mism_ops=0 mism_hash=0 mism_written=0 first_mismatch=-
 psxtrace: ratchet: key=strict armed=1 gte rows=0 vbl rows=0 bursts=0; new=0 stale=0
 psxtrace: verifier end: clean (hard_failed=0, CD-load transients absorbed=0, gameplay bursts=0, heal_window=600 ticks, neutral bursts=0)
-{feed}openpete-exit: reason={reason} frames=9 key=9 key_kind=vbl ms=1 code=0
+{feed}input-log: slot-0 staging: 9 check(s), 0 mismatch(es), 0 buffer(s) the game reset, 1 held (no pad data: the game was shown the last pad)
+delivery: held: vsync=0 charge=40 spin=0 loop=0 in-call=0; from the first record on=0; flushes=1; max taken between waits=3; max held run=40
+delivery: D=0; conversions with D>0 (hits/bad): wait 104/0, query 76/0, row skip 17/0, charge target 76/0; vbl=9 device=9
+cd: read complete (hit=1 vbl=7)
+cd: read complete (hit=2 vbl=9)
+ 33.1000 [info ] log: said 0 error(s) and 0 warning(s)
+ 33.1500 [info ] exit: reason={reason} frames=9 key=9 key_kind=vbl elapsed_ms=1 dispatch_ok=1
+openpete-exit: reason={reason} frames=9 key=9 key_kind=vbl ms=1 code=0
 music: summary: stream_starts=3 mode_rt_cleared=2 reads_rt_clear=0 cd_input_frames=1
+ 33.2000 [info ] exit: last openpete_frame=9
 """
 
 
@@ -96,7 +108,7 @@ def text(row, records=RECORDS, reached=None, golden="golden.bin", build="0" * 40
     owes, extra = ROWS[row]
     n = records if reached is None else reached
     loaded = CLOCK_LOADED if CLOCK_LOADED in extra else ""
-    return BASE.format(extra=extra.replace(CLOCK_LOADED, "").replace("@n@", str(n)), loaded=loaded, golden=golden, build=build, records=records, n=n, i=n - 1, module=module,
+    return BASE.format(eof="" if reached else f"psxtrace: trace exhausted (consumed {n} records, {n} compared, 0 hash mismatches)\n", extra=extra.replace(CLOCK_LOADED, "").replace("@n@", str(n)), loaded=loaded, golden=golden, build=build, records=records, n=n, i=n - 1, module=module,
                        feed="native-feed: captures=40 fed=40 tris=1 headless=1\n" if owes.get("native_feed", True) else "",
                        reason="psxtrace-eof" if reached is None else "frame-limit")
 
@@ -132,6 +144,14 @@ def drop(pattern):
     return sub(r"^.*(?:" + pattern + r").*\n", "")
 
 
+def complains(line, errors, warnings, before="  1.0000 "):
+    """Return a fault that adds the complaint LINE after the text BEFORE, and counts ERRORS and WARNINGS at the end."""
+    def spoil(log):
+        """Apply it."""
+        return sub("^native-feed", f"{before}{line}\nnative-feed")(sub(r"said 0 error\(s\) and 0 ", f"said {errors} error(s) and {warnings} ")(log))
+    return spoil
+
+
 # A run that differs in one record of each class, as the verifier logs it.
 DIFFERS = {
     "gte": "7 9/00000000000000aa/00000000000000ff 7/00000000000000bb/00000000000000ff",
@@ -144,7 +164,9 @@ DIFFERS = {
 def differing(log):
     """Return LOG with the rows of DIFFERS, as a run held to a list `golden` has them."""
     rows = "".join(f"psxtrace: {word} row: {DIFFERS[cls]}\n" for cls, word in oracle_tolerated.LOG_WORD.items())
-    log = log.replace("mismatches=0 ops_hashed", "mismatches=1 ops_hashed")
+    log = log.replace("mismatches=0 ops_hashed", "mismatches=1 ops_hashed").replace("hash_mismatches=0 first_div_frame=0", "hash_mismatches=5 first_div_frame=3")
+    log = log.replace("compared, 0 hash mismatches", "compared, 5 hash mismatches")
+    rows += "psxtrace: vbl deltas: policy=report mismatches=1; reference 3:1; openpete 1:1\n"
     return log.replace("psxtrace: ratchet: key=strict armed=1 gte rows=0 vbl rows=0 bursts=0",
                        rows + "psxtrace: ratchet: key=golden armed=1 gte rows=1 vbl rows=1 bursts=1")
 
@@ -205,6 +227,71 @@ SPOILS = {
     "clock-no-spu": ("clock", "clock", sub("spuq charged=22", "spuq charged=0")),
     "clock-no-register": ("clock", "clock", sub("spureg charged=33", "spureg charged=0")),
     "clock-rows-not-loaded": ("clock", "replay", drop("clock replay: 14")),
+    "an-error": ("stock", "complaints", complains("[error] psyx: SPU: no memory", 1, 0)),
+    "a-warning": ("stock", "complaints", complains("[warn ] cd: CdReadSync left 3 sectors unread", 0, 1)),
+    "an-error-behind-other-text": ("stock", "complaints", complains("[error] cd: lost", 1, 0, "native-feed: cap  1.0000 ")),
+    "an-excused-error-among-others": ("stock", "complaints", complains("[error] psyx: [SPUAL_DeviceOpenThread] - audio device open: closed", 1, 0)),
+    "an-error-counted-and-not-shown": ("stock", "complaints", sub("said 0 error", "said 1 error")),
+    "a-warning-counted-and-not-shown": ("stock", "complaints", sub("0 warning", "1 warning")),
+    "nothing-said-of-complaints": ("stock", "complaints", drop("log: said")),
+    "a-held-vblank": ("stock", "delivery", sub("first record on=0", "first record on=1")),
+    "a-wrong-conversion": ("stock", "delivery", sub("row skip 17/0", "row skip 17/1")),
+    "nothing-said-of-held": ("stock", "delivery", drop("delivery: held")),
+    "nothing-said-of-conversions": ("stock", "delivery", drop("delivery: D=")),
+    "read-completed-elsewhere": ("stock", "replay", sub("hit=1 vbl=7", "hit=1 vbl=8")),
+    "a-warning-for-an-error": ("stock", "complaints", complains("[warn ] cd: lost", 1, 0)),
+    "a-complaint-outside-the-log": ("stock", "complaints", sub("^native-feed", "[native] postfx: pipeline build FAILED for a mod\nnative-feed")),
+    "a-warning-without-a-level": ("stock", "complaints", sub("^native-feed", "[Psy-X] SPU WARNING: SpuRead exceeded\nnative-feed")),
+    "a-level-of-another-form": ("stock", "complaints", complains("[warning] cd rom: read failed", 0, 0)),
+    "log-cut-before-its-end": ("stock", "exit", drop("last openpete_frame")),
+    "log-ends-elsewhere": ("stock", "exit", sub("last openpete_frame=9", "last openpete_frame=8")),
+    "another-code-said": ("stock", "exit", sub("ms=1 code=0", "ms=1 code=2")),
+    "no-end-of-the-trace": ("stock", "records", drop("trace exhausted")),
+    "trace-ends-one-short": ("stock", "records", sub(r"consumed 40 records, 40", "consumed 39 records, 39")),
+    "clean-with-a-failure": ("stock", "verifier", sub("^native-feed", "psxtrace:   hard fail: memory at frame=1 region=0 (x)\nnative-feed")),
+    "entered-twice": ("stock", "entry", sub("^(.*game fiber: dispatching).*$", r"\g<0>\n\1 0x80000000")),
+    "ratchet-counts-off": ("stock", "tolerated", sub("gte rows=0 vbl", "gte rows=1 vbl")),
+    "ratchet-stale": ("stock", "tolerated", sub("stale=0", "stale=9")),
+    "other-region-count": ("stock", "replay", sub("regions=1 ", "regions=2 ")),
+    "music-start-elsewhere": ("stock", "replay", sub("LBA 159351", "LBA 159352")),
+    "more-held-before-the-first-record": ("stock", "replay", sub("charge=40", "charge=41")),
+    "two-completions-exchanged": ("stock", "replay", sub(r"^(cd: read complete \(hit=1.*)\n(cd: read complete.*)$", r"\2\n\1")),
+    "completion-before-its-announcement": ("stock", "replay", lambda log: sub(r"^(cd: schedule: )", r"cd: read complete (hit=1 vbl=7)\n\1")(drop(r"cd: read complete \(hit=1")(log))),
+    "completion-before-its-call": ("stock", "replay", lambda log: sub(r"^(thunks: CdRead)", r"cd: read complete (hit=1 vbl=7)\n\1")(drop(r"cd: read complete \(hit=1")(log))),
+    "read-of-another-place": ("stock", "replay", sub("buf=0x8006D264", "buf=0x8006D268")),
+    "read-not-called": ("stock", "replay", drop("thunks: CdRead")),
+    "completion-in-another-record": ("stock", "replay", sub("hit=1 vbl=7", "hit=2 vbl=7")),
+    "another-policy": ("stock", "replay", sub("^native-feed", "psxtrace: vbl deltas: policy=log\nnative-feed")),
+    "a-transient-more": ("stock", "replay", lambda log: sub("transients absorbed=0", "transients absorbed=1")(
+        sub("^native-feed", "psxtrace: CD-load transient absorbed: region=3 (x) ticks 0..28 (len=29, window=600)\nnative-feed")(log))),
+    "another-exit-before-the-end": ("stock", "exit", sub("^native-feed", "  1.0000 [info ] exit: reason=crash frames=1\nnative-feed")),
+    "hung-at-its-exit": ("stock", "exit", lambda log: log + "[psx-oracle] stopped: the run said its end and had not ended 120 s later\n"),
+    "two-last-frames": ("stock", "once", sub("^native-feed", "  1.0000 [info ] exit: last openpete_frame=8\nnative-feed")),
+    "mismatches-at-the-end": ("stock", "records", sub("compared, 0 hash mismatches", "compared, 9 hash mismatches")),
+    "exit-before-the-verifiers-end": ("stock", "records", lambda log: sub("^(psxtrace: verifier end: )", " 33.1500 [info ] exit: reason=psxtrace-eof frames=9 key=9\n\\1")(drop(r"\[info \] exit: reason=")(log))),
+    "a-line-behind-the-last": ("stock", "exit", lambda log: log + " 34.0000 [info ] cd: one more\n"),
+    "end-of-the-trace-before-the-boot": ("stock", "records", lambda log: "psxtrace: trace exhausted (consumed 40 records, 40 compared, 0 hash mismatches)\n" + drop("trace exhausted")(log)),
+    "not-neutral-and-none-differs": ("stock", "records", sub("first_non_neutral_div=none", "first_non_neutral_div=main_bss")),
+    "music-starts-not-said": ("stock", "sums", sub("stream_starts=3", "stream_starts=2")),
+    "region-beyond-the-end": ("clock", "sums", lambda log: sub("hash_mismatches=0 first_div_frame=0", "hash_mismatches=1 first_div_frame=41")(
+        sub("^native-feed", "psxtrace: region row: g_Spu 1 41 41 00000000000000aa\nnative-feed")(log))),
+    "staging-mismatch": ("stock", "staging", sub("9 check\\(s\\), 0 mismatch", "9 check(s), 5 mismatch")),
+    "nothing-said-of-staging": ("stock", "staging", drop("slot-0 staging")),
+    "a-divergence-and-the-end": ("stock", "stop", complains("[error] psxtrace: DIVERGED (memory) at frame=7 region=1 (x) op=0x0000000000000001 oracle=0x0000000000000002 (record 8)", 1, 0)),
+    "three-parts-failed": ("stock", "complaints", sub("^native-feed", "[rhi/vk] pipeline libraries: 33 parts (3 failed) destroyed\nnative-feed")),
+    "ten-parts-failed": ("stock", "complaints", sub("^native-feed", "[rhi/vk] pipeline libraries: 33 parts (10 failed) destroyed\nnative-feed")),
+    "a-complaint-before-a-line": ("stock", "complaints", sub("^native-feed", "[Psy-X] SPU WARNING: SpuRead exceeded  1.0000 [info ] cd: fine\nnative-feed")),
+    "runahead-of-another-depth": ("runahead", "runahead", sub("presentation by 2", "presentation by 5")),
+    "two-vblanks-held": ("stock", "delivery", sub("first record on=0", "first record on=2")),
+    "a-wrong-wait": ("stock", "delivery", sub("wait 104/0", "wait 104/1")),
+    "a-wrong-query": ("stock", "delivery", sub("query 76/0", "query 76/1")),
+    "a-wrong-charge-target": ("stock", "delivery", sub("charge target 76/0", "charge target 76/2")),
+    "region-rows-cut": ("stock", "sums", sub("hash_mismatches=0", "hash_mismatches=5")),
+    "first-record-off": ("stock", "sums", sub("first_div_frame=0", "first_div_frame=3")),
+    "absorbed-rows-cut": ("stock", "sums", sub("transients absorbed=0", "transients absorbed=2")),
+    "gameplay-bursts-cut": ("stock", "sums", sub("gameplay bursts=0", "gameplay bursts=1")),
+    "neutral-bursts-cut": ("stock", "sums", sub("neutral bursts=0", "neutral bursts=1")),
+    "vblank-rows-cut": ("stock", "sums", sub("^native-feed", "psxtrace: vbl deltas: policy=report mismatches=1; reference 2:1; openpete 3:1\nnative-feed")),
     "no-module": ("stock", "module", drop("module attached")),
     "two-modules": ("stock", "module", sub("^(recomp: shared .*)$", r"\1\n\1")),
     "replay-line-twice": ("stock", "replay", sub("^(psxtrace: schedule: 5 game .*)$", r"\1\n\1")),
@@ -231,7 +318,7 @@ SPOILS = {
     "disc-read-gone": ("stock", "replay", drop("cd: schedule: 1-sector")),
     "failed-end-before-a-clean-one": ("stock", "once", sub("^(psxtrace: verifier end: )", r"\1failed (hard_failed=1)\n\1")),
     "two-exits": ("stock", "once", sub("^(openpete-exit: reason=)", r"\1crash\n\1")),
-    "two-music-lines": ("stock", "once", sub("^(music: .*)$", r"\1\n\1")),
+    "two-music-lines": ("stock", "once", sub("^(music: summary.*)$", r"\1\n\1")),
     "watch-unasked": ("stock", "asked", sub("^native-feed", "[s3-scan] watch: in-range stores=0 hits=0 (recompiler=0)\nnative-feed")),
     "no-window-line": ("windows", "load-windows", drop("load windows: 3 closed")),
     "windows-without-list": ("windows", "tolerated", sub("^native-feed", "psxtrace: region row: g_Spu 1 2 2 00000000000000aa\nnative-feed")),
@@ -267,7 +354,8 @@ SPOILS = {
     "no-ident-row": ("audit", "ident-audit", drop("ident-audit")),
     "guard-unarmed-re-extract": ("re-extract", "ram-guard", sub("armed_presents=37", "armed_presents=0")),
     "never-speculated": ("runahead", "runahead", drop("state load refused")),
-    "runahead-disarmed": ("runahead", "runahead", sub("^savestate", "runahead: disarmed\nsavestate")),
+    "runahead-refusal-as-an-error": ("runahead", "complaints", lambda log: sub("said 0 error", "said 1 error")(sub(r"\[info \] savestate", "[error] savestate")(log))),
+    "runahead-disarmed": ("runahead", "runahead", sub("^ *[0-9.]+ .info . savestate", "runahead: disarmed\nsavestate")),
     "never-presented": ("windowed", "windowed", drop("present-thread: started")),
     "no-sub-tick": ("windowed", "windowed", drop("^sub-tick")),
     "no-intermediate-scene": ("windowed", "windowed", sub("18 intermediate", "0 intermediate")),

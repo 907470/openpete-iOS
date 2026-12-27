@@ -53,6 +53,12 @@ int soak_stop_refused(void) OP_REQUIRES(sim);
  * unless the variable is set. Parses it on the first call. */
 void soak_level_rows_tick(void) OP_REQUIRES(sim);
 
+/** @brief Close the OPENPETE_SOAK_LEVEL_ROWS file and log its row count and the FNV-1a-64 of its bytes.
+ *
+ * A write that failed is an error instead, so that the rows are held to the
+ * run that wrote them. Does nothing without a file or a second time. */
+void soak_level_rows_end(void) OP_REQUIRES(sim);
+
 #ifdef __cplusplus
 }
 #endif

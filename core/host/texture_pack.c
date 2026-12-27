@@ -14,6 +14,7 @@
  * resolved id: the hash covers exactly what was uploaded, never a guessed
  * VRAM region. */
 #include "texture_pack.h"
+#include "openpete_log.h"
 #include "openpete_env_rows.h"
 #include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "openpete_crash.h"
@@ -170,7 +171,7 @@ static tp_pack_entry* pack_push(void) {
         mod_cvec_init(&s_pack, sizeof(tp_pack_entry), TP_PACK_BLOCK,
                       "texpack_pack", TP_PACK_BLOCK);
     e = (tp_pack_entry*)mod_cvec_push(&s_pack);
-    if (!e) fprintf(stderr, "%s", "[texpack] entry table allocation failed\n");
+    if (!e) OPL_WARN_F("texpack", "entry table allocation failed");
     return e;
 }
 
@@ -219,7 +220,7 @@ static tp_source* src_push(void) {
         mod_cvec_init(&s_srcs, sizeof(tp_source), TP_SRC_BLOCK, "texpack_src",
                       TP_SRC_BLOCK);
     sp = (tp_source*)mod_cvec_push(&s_srcs);
-    if (!sp) fprintf(stderr, "%s", "[texpack] source table allocation failed\n");
+    if (!sp) OPL_WARN_F("texpack", "source table allocation failed");
     return sp;
 }
 
@@ -1017,8 +1018,7 @@ static void texture_pack_on_restore_locked(void) OP_REQUIRES_CAP(s_reg_lock) {
         for (int i = 0; i < s_ent_n; i++)
             if (s_ent[i].alive) { s_ent[i].alive = 0; killed++; }
         if (killed) s_gen++;
-        fprintf(stderr, "[texpack] guest restore: VRAM snapshot failed; "
-                "%d entries killed unverified\n", killed);
+        OPL_WARN_F("texpack", "guest restore: VRAM snapshot failed; %d entries killed unverified", killed);
         return;
     }
 
@@ -1225,7 +1225,7 @@ static int texture_pack_state_apply_locked(const uint8_t *src, unsigned n) OP_RE
     if (!src || n < TP_STATE_HEAD || head[0] != TP_STATE_MAGIC ||
         head[1] > 2 * TP_MAX_ENTRIES || n != TP_STATE_HEAD + TP_STATE_ENT * head[1] ||
         tp_state_count(src + TP_STATE_HEAD, head[1]) < 0) {
-        fprintf(stderr, "[texpack] state section refused: %u bytes, malformed\n", n);
+        OPL_WARN_F("texpack", "state section refused: %u bytes, malformed", n);
         return -1;
     }
     s_state_applied = 1;
@@ -1318,7 +1318,7 @@ static tp_entry *tp_alloc(void)
     /* Pool exhausted: drop the oldest slot (index 0 heuristic). Should not
      * happen in practice (level loads clear-invalidate); log once. */
     static int warned = 0;
-    if (!warned) { warned = 1; fprintf(stderr, "[texpack] entry pool full\n"); }
+    if (!warned) { warned = 1; OPL_WARN_F("texpack", "entry pool full"); }
     return &s_ent[0];
 }
 
