@@ -183,6 +183,17 @@ class CleanMove(SplitCase):
         text = self.repo().read(BIG)
         self.assertEqual(text, ct.render(ct.chunks(text)))
 
+    def test_attribute_in_an_arm_of_its_own(self):
+        """An attribute alone in a conditional arm is read; a declaration cut short there is refused."""
+        text = ("#if defined(__ELF__)\n__attribute__((visibility(\"hidden\")))\n#endif\n"
+                "extern int s_shared;\n")
+        chs = ct.chunks(text)
+        self.assertEqual(ct.render(chs), text)
+        self.assertEqual([n for c in chs for n in c.names], ["s_shared"])
+        for cut in ("__attribute__((unused)) static int", "extern int s_cut", "__attribute__((unused)) (x)"):
+            with self.assertRaises(ct.SplitError):
+                ct.chunks("#if defined(__ELF__)\n" + cut + "\n#endif\nextern int s_shared;\n")
+
 
 class Faults(SplitCase):
     """Every patch under faults/."""
