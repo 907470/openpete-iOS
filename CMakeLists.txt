@@ -3687,6 +3687,18 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # A texture-pack image that is cut short or wider than any GPU takes
+    # leaves the game's own texture and is named once. Four headless runs.
+    add_test(NAME texpack_damaged
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_texpack_damaged.sh)
+    set_tests_properties(texpack_damaged PROPERTIES
+        LABELS "disc"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 1800
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Crafted savestate files are refused whole: a Spyro 2 state with its CD
     # sector size 0 or 2000, a pending save write entry at a save index past
     # the records or with a wrapping length, an unterminated card path, or an

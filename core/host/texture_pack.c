@@ -399,7 +399,7 @@ static int tp_entry_add(int src, const tp_pack_entry *tmp)
  *
  * The scan is flat, so subdirectories under the same textures/ root (such
  * as own/, the declarative own-texture ids) are skipped. A name of 96
- * bytes or more is skipped; the scan stops when the table cannot grow. A
+ * bytes or more is logged and skipped; the scan stops when the table cannot grow. A
  * missing directory adds nothing. */
 static int tp_scan_dir(int src)
 {
@@ -411,7 +411,11 @@ static int tp_scan_dir(int src)
         const char *dot = strrchr(de->d_name, '.');
         tp_pack_entry tmp;
         if (!dot || strcmp(dot, ".png") != 0) continue;
-        if (strlen(de->d_name) >= sizeof tmp.name) continue;
+        if (strlen(de->d_name) >= sizeof tmp.name) {
+            fprintf(stderr, "[texpack] %s/%s: name longer than %d bytes - skipped\n", src_at(src)->dir,
+                    de->d_name, (int)sizeof tmp.name - 1);
+            continue;
+        }
         tp_parse_name(de->d_name, dot, &tmp);
         tmp.src = (unsigned char)src;
         if (!tp_entry_add(src, &tmp)) break;
@@ -521,7 +525,8 @@ static int tp_q_push(int ei, int front) {
 /** @brief Decode pack entry ei's PNG to RGBA8 and publish it as READY.
  *
  * Reads `<source dir>/<name>` (with `.png` appended for a symbolic entry)
- * through stb_image. A failed load sets load_failed and the FAILED state.
+ * through stb_image. A failed load is logged and sets load_failed and the
+ * FAILED state, so it is tried and named once.
  * On success it stores w, h and px, issues a release barrier, then sets
  * READY, so a reader that sees READY sees all three, and adds the decoded
  * byte count to s_dec.resident and one to pf_done. Runs on the decode worker,
@@ -536,6 +541,7 @@ static void tp_decode_one(int ei) {
     unsigned char *px = stbi_load(path, &w, &h, &comp, 4);
     if (!px) {
         e->load_failed = 1;
+        fprintf(stderr, "[texpack] %s: PNG decode failed - the game's own texture is drawn\n", path);
         SDL_SetAtomicInt(&e->px_state, TP_PX_FAILED);
         return;
     }

@@ -6817,12 +6817,17 @@ void rhi_destroy_buffer(rhi_device *dev, rhi_buffer *buf)
  * @param fmt Image format.
  * @param bpp Bytes per pixel of @p fmt.
  * @param levels Mip levels.
- * @return The texture, or NULL when any creation step fails (partial
- *         resources are destroyed). */
+ * @return The texture, or NULL when a side is 0 or over the GPU's limit or
+ *         any creation step fails (partial resources are destroyed). */
 static rhi_texture *create_sampled_image(rhi_device *dev, uint32_t width,
                                          uint32_t height, VkFormat fmt,
                                          uint32_t bpp, uint32_t levels)
 {
+    const uint32_t max = rhi_max_image_dimension(dev);
+    if (width == 0 || height == 0 || width > max || height > max) {
+        RHI_LOG("image of %ux%u refused: the GPU takes 1 to %u a side\n", width, height, max);
+        return NULL;
+    }
     rhi_texture *t = calloc(1, sizeof(*t));
     if (!t) return NULL;
     t->width = width; t->height = height; t->bpp = bpp; t->levels = levels;

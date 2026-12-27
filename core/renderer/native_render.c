@@ -15110,6 +15110,18 @@ static rhi_texture *hd_cache_lookup(uint64_t key)
     return NULL;
 }
 
+/** @brief Return whether a key's image was refused for its size (hd_refuse_oversize): cached with no texture. */
+static int hd_cache_refused(uint64_t key)
+{
+    const uint64_t base = key * 0x9E3779B97F4A7C15ull >> 32;
+    for (int p = 0; p < 16; p++) {
+        const int idx = (int)((base + (uint64_t)p) & (HD_CACHE_SLOTS - 1));
+        if (s_hd_cache[idx].key == key) return s_hd_cache[idx].tex == NULL;
+        if (s_hd_cache[idx].key == 0) return 0;
+    }
+    return 0;
+}
+
 /** @brief Return whether a key is queued for upload.
  *
  * @param key Identity key.
@@ -15121,7 +15133,7 @@ static int hd_pending_has(uint64_t key)
     return 0;
 }
 
-/** @brief Queue an image for upload at the next flush, unless its key is already queued or the queue is full.
+/** @brief Queue an image for upload at the next flush, unless its key is already queued or refused or the queue is full.
  *
  * @param key Identity key.
  * @param px Pixels the owner keeps alive until the upload (pack, mod), or NULL with @p own.
@@ -15133,7 +15145,7 @@ static int hd_pending_has(uint64_t key)
 static void hd_pending_add(uint64_t key, const unsigned char *px, unsigned char *own,
                            int w, int h, int box_w, int box_h)
 {
-    if (s_hd_pending_n >= 512 || hd_pending_has(key)) { free(own); return; }
+    if (s_hd_pending_n >= 512 || hd_pending_has(key) || hd_cache_refused(key)) { free(own); return; }
     s_hd_pending[s_hd_pending_n++] =
         (__typeof__(s_hd_pending[0])){ key, own ? own : px, own, w, h, box_w, box_h };
 }
@@ -15203,6 +15215,22 @@ static void hd_evict_fb_snapshots(void)
 
 #define HD_CREATE_PER_FRAME 12
 
+/** @brief Refuse a queued pack or mod image over the GPU's largest texture: name it once and keep its key in the cache without a texture, so its draws stay stock and it is not queued again.
+ * @param i Index into s_hd_pending.
+ * @param slot The free cache slot of its key.
+ * @return 1 when refused, else 0. */
+static int hd_refuse_oversize(int i, int slot)
+{
+    const uint32_t max = rhi_max_image_dimension(s_nr.dev);
+    const int w = s_hd_pending[i].w, h = s_hd_pending[i].h;
+    if (s_hd_pending[i].own || ((uint32_t)w <= max && (uint32_t)h <= max)) return 0;
+    fprintf(stderr, "[texpack] replacement image of %dx%d is over this GPU's limit of %u - the game's own "
+            "texture is drawn\n", w, h, max);
+    s_hd_cache[slot].key = s_hd_pending[i].key;
+    s_hd_cache[slot].tex = NULL;
+    return 1;
+}
+
 /** @brief Create, upload and choose the sampler of the GPU texture for one queued upload, freeing the entry's owned copy.
  *
  * A framebuffer snapshot (an owned copy) arrives as its packed mip chain
@@ -15211,9 +15239,12 @@ static void hd_evict_fb_snapshots(void)
  * footprint; its trilinear sampler equals the linear one at or above 1:1.
  * Pack and mod pixels get a single-level texture.
  * @param i Index into s_hd_pending.
- * @return The texture, or NULL when creation failed. */
-static rhi_texture *hd_make_texture(int i)
+ * @param slot The free cache slot of its key.
+ * @return The texture, or NULL when creation failed or the image is over the
+ *         GPU's size limit (hd_refuse_oversize). */
+static rhi_texture *hd_make_texture(int i, int slot)
 {
+    if (hd_refuse_oversize(i, slot)) return NULL;
     unsigned char *own = s_hd_pending[i].own;
     const bool snapshot = own != NULL;
     const int bw = s_hd_pending[i].box_w, bh = s_hd_pending[i].box_h;
@@ -15269,7 +15300,7 @@ static void hd_flush_pending(void)
             free(own);
             continue;
         }
-        rhi_texture *t = hd_make_texture(i);
+        rhi_texture *t = hd_make_texture(i, idx);
         if (!t) continue;
         s_hd_cache[idx].key = key;
         s_hd_cache[idx].tex = t;
