@@ -2702,6 +2702,38 @@ def case_preview(a):
     return verdict("preview", bad, f"cold render times {times} ms")
 
 
+def validation_layer_dir():
+    """The directory of the pinned validation layer's manifest (scripts/setup_vk_validation.sh), or VK_LAYER_PATH."""
+    if os.environ.get("VK_LAYER_PATH"):
+        return os.environ["VK_LAYER_PATH"]
+    tools = subprocess.run(["bash", "-c", "source scripts/lib/tools_dir.sh && openpete_tools_dir ."], cwd=ROOT,
+                           capture_output=True, text=True, check=True).stdout.strip()
+    return os.path.join(tools, "vulkan-validation", "explicit_layer.d")
+
+
+def case_preview_validation(a):
+    """Spyro 1's box picture drawn under the Vulkan validation layer: no error, the picture drawn and written.
+
+    A set the picture's pipelines declare and no draw binds changes no pixel on most drivers and ends the
+    process on lavapipe; the layer names it on any."""
+    layer = validation_layer_dir()
+    if not os.path.isfile(os.path.join(layer, "VkLayer_khronos_validation.json")):
+        raise cl.Skip(f"no validation layer in {layer} (scripts/setup_vk_validation.sh)")
+    d = cl.case_dir(a.out, "preview-validation")
+    seed_entry(d, "spyro-1", 1)
+    bad = []
+    log, _, _ = preview_step(a, d, "validated", bad, {"OPENPETE_VK_VALIDATION": "1", "VK_LAYER_PATH": layer})
+    if "validation layer enabled" not in log:
+        bad.append("the validation layer was not loaded")
+    errors = re.findall(r"validation: error \[([^\]]*)\]", log)
+    if errors:
+        bad.append(f"{len(errors)} validation errors, the first {errors[0]}")
+    drawn = re.search(r"preview drawn on the launcher's present: (\d+) vertices", log)
+    if not drawn or int(drawn.group(1)) == 0 or preview_info(d, "spyro-1")[2] < 16:
+        bad.append(f"no picture: {drawn.group(0) if drawn else 'no draw line'}, {preview_info(d, 'spyro-1')}")
+    return verdict("preview-validation", bad, f"{drawn.group(1) if drawn else 0} vertices, 0 errors")
+
+
 def case_preview_hold(a):
     """An ingest whose preview outlasts the build holds the progress screen on the render's step, then shows the page; the image is written."""
     d = cl.case_dir(a.out, "preview-hold")
@@ -3303,7 +3335,8 @@ CASES = {"startup": case_startup, "resolution": case_resolution, "multi-install"
          "shader-step-during": case_shader_step_during, "shader-step-after": case_shader_step_after,
          "shader-step-order": case_shader_step_order, "shader-step-atlas": case_shader_step_atlas, "logo-swap": case_logo_swap, "input": case_input, "picker": case_picker,
          "sky-cache": case_sky_cache, "sky-reveal": case_sky_reveal,
-         "preview": case_preview, "preview-hold": case_preview_hold,
+         "preview": case_preview, "preview-validation": case_preview_validation,
+         "preview-hold": case_preview_hold,
          "preview-stop": case_preview_stop,
          "quit-copy": case_quit_copy, "quit-translate": case_quit_translate, "quit-build": case_quit_build,
          "quit-assets": case_quit_assets, "quit-mods": case_quit_mods, "quit-east-once": case_quit_east_once,

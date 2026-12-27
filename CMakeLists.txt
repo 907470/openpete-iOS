@@ -3102,7 +3102,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                                 job-ingest-stop-assets job-pick-other-assets
                                 shader-step-during shader-step-after shader-step-order shader-step-atlas logo-swap input picker
                                 sky-cache sky-reveal
-                                preview preview-hold preview-stop
+                                preview preview-validation preview-hold preview-stop
                                 quit-copy quit-translate quit-build quit-assets quit-mods quit-east-once
                                 quit-east-twice quit-escape quit-close quit-page-sigterm error-refuse error-staged error-build ingest-retry
                                 error-link mods-chip cursor-handoff exit-return exit-return-env exit-direct exit-close exit-fullscreen unsupported-mark)

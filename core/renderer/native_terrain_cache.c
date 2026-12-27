@@ -5802,6 +5802,7 @@ struct openpete_tercache_preview_gpu {
     rhi_device *dev;
     rhi_pipeline *pipe[OPTC_PREVIEW_PIPES];
     rhi_texture *rt, *vram, *dummy;
+    rhi_texture *keys;   /* a key image at its clear, of the picture's extent: every key image the stage declares */
     rhi_buffer *store;
     int nbatch;
     struct tc_preview_batch_gpu {
@@ -5916,6 +5917,7 @@ static void tc_preview_gpu_free(openpete_tercache_preview_gpu *g)
     if (g->rt) rhi_destroy_texture(dev, g->rt);
     if (g->vram) rhi_destroy_texture(dev, g->vram);
     if (g->dummy) rhi_destroy_texture(dev, g->dummy);
+    if (g->keys) rhi_destroy_texture(dev, g->keys);
     free(g);
 }
 
@@ -6013,7 +6015,8 @@ openpete_tercache_preview_gpu *openpete_tercache_preview_prepare(rhi_device *dev
     g->vram = rhi_create_vram(dev, 1024, 512);
     g->dummy = rhi_create_rgba8(dev, 1, 1);
     g->store = rhi_create_storage_buffer_device(dev, OPTC_PREV_REC_WORDS * sizeof(uint32_t));
-    if (!g->rt || !g->vram || !g->dummy || !g->store) { tc_preview_gpu_free(g); return NULL; }
+    g->keys = rhi_create_render_target_depth_sampled(dev, p->w, p->h);
+    if (!g->rt || !g->vram || !g->dummy || !g->store || !g->keys) { tc_preview_gpu_free(g); return NULL; }
     rhi_update_vram(dev, g->vram, p->vram);
     const uint32_t px = 0;
     rhi_update_rgba8(dev, g->dummy, &px);
@@ -6030,8 +6033,11 @@ openpete_tercache_preview_gpu *openpete_tercache_preview_prepare(rhi_device *dev
     return g;
 }
 
-/** @brief Bind a pipeline and one batch's VRAM, storage, blocks and push constants for a preview draw.
+/** @brief Bind a pipeline and one batch's VRAM, key images, storage, blocks and push constants for a preview draw.
  *
+ * terrain.frag reads the terrain key image at every fragment, whether the
+ * face contests a key or not, so the set must hold an image: one at its
+ * clear, against which no face loses.
  * @param g The objects.
  * @param pipe The pipeline index.
  * @param i The batch.
@@ -6041,6 +6047,8 @@ static int tc_preview_bind(openpete_tercache_preview_gpu *g, int pipe, int i, co
 {
     rhi_bind_pipeline(g->dev, g->pipe[pipe]);
     rhi_bind_vram(g->dev, g->vram);
+    rhi_bind_depth_tex_pair(g->dev, g->keys, g->keys, 1);
+    rhi_bind_depth_tex_pair(g->dev, g->keys, g->keys, 7);
     if (rhi_bind_texture_storage(g->dev, g->dummy, g->store,
                                  (uint32_t)(OPTC_PREV_REC_WORDS * sizeof(uint32_t)), 2, 0) != 0)
         return -1;
@@ -6111,6 +6119,9 @@ uint64_t openpete_tercache_preview_record(openpete_tercache_preview_gpu *g)
     pc.band = g->clip.band; pc.freeze_wf = g->clip.freeze_wf;
     pc.full_extent = g->clip.full_extent;
     pc.mat_pass = -1;   /* every face: no material pass */
+    pc.pad_[1] = OPTC_KEYS_PROP_CLEAR | OPTC_KEYS_ORDER_UNMARKED;
+    rhi_begin_render_target(g->dev, g->keys, 0.0f, 0.0f, 0.0f, 1.0f);
+    rhi_end_render_target(g->dev, g->keys);
     rhi_begin_render_target(g->dev, g->rt, g->bg[0], g->bg[1], g->bg[2], 0.0f);
     /* Opaque and LP first, then each blend class; per pass the plain
      * stage, the near-variant stage, then the cell records, the cache's
