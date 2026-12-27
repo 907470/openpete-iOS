@@ -2240,9 +2240,9 @@ static int s_notex_pending  = 0;
 static int s_texmap_pending = 0;
 static int s_wireframe         = 0;   /* line-mode scene pipelines + NOTEX colour */
 static int s_wireframe_pending = 0;
-/* The texel filter (spec-const 10, an RHI_TEX_FILTER_* value), queued and
- * drawn as the texture mapping is: the setters' wanted value, the value
- * present_knobs_latch took, and the drawn one. */
+/* The texel filter, an RHI_TEX_FILTER_* value that the pipelines bake as
+ * spec-const 10: the setters' wanted value, the queued one nr_filter_latch
+ * took from it, and the one of the pipelines installed. */
 static _Atomic(int) s_texfilter_want    = 0;
 static _Atomic(int) s_texfilter_pending = 0;   /* thread-roles: written at init and by the presenting thread */
 static _Atomic(int) s_tex_filter        = 0;   /* thread-roles: written at init and by the presenting thread */
@@ -2327,8 +2327,45 @@ static int tex_filter_boot(const openpete_options_t *opts)
     return tex_filter_of(opts->texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR);
 }
 
-/* The setters' wanted values of the three other queued fields above, latched into
- * the *_pending fields by present_knobs_latch. */
+/** @brief Set the texel filter a run starts with (tex_filter_boot) as the wanted, the queued and the drawn one, and select it for the pipelines created after this call.
+ *
+ * Runs before the first pipeline is created. A filter other than nearest is
+ * logged.
+ * @param opts The parsed options. */
+static void nr_filter_boot(const openpete_options_t *opts)
+{
+    s_tex_filter = s_texfilter_pending = tex_filter_boot(opts);
+    op_live_set(&s_texfilter_want, s_tex_filter);
+    rhi_set_tex_filter(s_tex_filter);
+    if (s_tex_filter)
+        OPL_INFO_F("native", "texture-filter: %s", tex_filter_name(s_tex_filter));
+}
+
+/** @brief Take the wanted texel filter as the queued one; once per present, on the thread composing it (present_knobs_latch). */
+static void nr_filter_latch(void) { s_texfilter_pending = op_live_get(&s_texfilter_want); }
+
+/** @brief Return the queued texel filter, the one the present's variant request names.
+ *
+ * @return An RHI_TEX_FILTER_* value. */
+static int nr_filter_queued(void) { return s_texfilter_pending; }
+
+/** @brief Return the texel filter the installed pipelines draw with.
+ *
+ * @return An RHI_TEX_FILTER_* value. */
+static int nr_filter_drawn(void) { return s_tex_filter; }
+
+/** @brief Take the texel filter a rebuild swap installed as the drawn one; a change is logged.
+ *
+ * @param filter An RHI_TEX_FILTER_* value. */
+static void nr_filter_shown(int filter)
+{
+    if (filter != s_tex_filter)
+        OPL_INFO_F("native", "texture-filter -> %s (pipelines re-baked)", tex_filter_name(filter));
+    s_tex_filter = filter;
+}
+
+/* The setters' wanted values of the texture mapping, the untextured view and
+ * the wireframe view, latched into the *_pending fields by present_knobs_latch. */
 static _Atomic(int) s_texmap_want    = 0;
 static _Atomic(int) s_notex_want     = 0;
 static _Atomic(int) s_wireframe_want = 0;
@@ -7809,11 +7846,7 @@ static void pipe_variant_boot(const openpete_options_t *opts)
     rhi_set_wireframe(s_wireframe);
     /* --texture-filter (fragment and terrain vertex spec-constant 10). Live
      * changes queue via openpete_native_set_texture_filter. */
-    s_tex_filter = s_texfilter_pending = tex_filter_boot(opts);
-    op_live_set(&s_texfilter_want, s_tex_filter);
-    rhi_set_tex_filter(s_tex_filter);
-    if (s_tex_filter)
-        OPL_INFO_F("native", "texture-filter: %s", tex_filter_name(s_tex_filter));
+    nr_filter_boot(opts);
 }
 
 static int nr_link_pool_submit(void (*run)(void* tag), void* tag);
@@ -20050,15 +20083,13 @@ static void variant_shown(const rhi_rebuild_stats* st) {
     if ((int)v.truescope != s_moby_truescope)
         OPL_INFO_F("native", "moby key contest -> %s (pipelines re-baked)",
                    v.truescope ? "true-depth scoped" : "og compound painter (A/B)");
-    if ((int)v.filter != s_tex_filter)
-        OPL_INFO_F("native", "texture-filter -> %s (pipelines re-baked)", tex_filter_name(v.filter));
+    nr_filter_shown(v.filter);
     const bool wire_changed = (int)v.wireframe != s_wireframe;
     s_texmap_affine = v.affine;
     op_live_set(&s_texmap_drawn_pub, s_texmap_affine);
     s_notex = v.notex;
     s_wireframe = v.wireframe;
     s_moby_truescope = v.truescope;
-    s_tex_filter = v.filter;
     if (wire_changed) {
         OPL_INFO_F("native", "wireframe -> %s (pipelines re-baked)", s_wireframe ? "on" : "off");
         wireframe_report(s_nr.dev);
@@ -20074,7 +20105,7 @@ static void variant_request_init(void) {
     s_variant_req = (rhi_pipe_variant){ .affine = s_texmap_affine != 0, .notex = s_notex != 0,
                                         .wireframe = s_wireframe != 0,
                                         .truescope = s_moby_truescope != 0,
-                                        .filter = (uint8_t)s_tex_filter };
+                                        .filter = (uint8_t)nr_filter_drawn() };
     s_variant_req_set = true;
 }
 
@@ -20149,7 +20180,7 @@ static void present_knobs_latch(void) {
     (void)op_live_latch(&s_rr_want, &s_rr.bits);
     (void)op_live_latch(&s_perf_stats_want, &s_perf_stats);
     (void)op_live_latch(&s_texmap_want, &s_texmap_pending);
-    s_texfilter_pending = op_live_get(&s_texfilter_want);
+    nr_filter_latch();
     (void)op_live_latch(&s_notex_want, &s_notex_pending);
     (void)op_live_latch(&s_wireframe_want, &s_wireframe_pending);
     (void)op_live_latch(&s_vertex_snap_want, &s_vertex_snap_present);
@@ -20178,7 +20209,7 @@ static void variant_apply_pending(void) {
     const rhi_pipe_variant want = { .affine = s_texmap_pending != 0, .notex = s_notex_pending != 0,
                                     .wireframe = s_wireframe_pending != 0,
                                     .truescope = truescope_wanted() != 0,
-                                    .filter = (uint8_t)s_texfilter_pending };
+                                    .filter = (uint8_t)nr_filter_queued() };
     variant_request(want, openpete_interp_deterministic());
     rhi_precompile_walk_step(s_nr.dev);
     rhi_pipeline_lto_step(s_nr.dev, openpete_interp_deterministic());
@@ -20198,7 +20229,7 @@ static void truescope_apply_pending(void) {
                                         .notex = s_notex_pending != 0,
                                         .wireframe = s_wireframe_pending != 0,
                                         .truescope = truescope_wanted() != 0,
-                                        .filter = (uint8_t)s_texfilter_pending };
+                                        .filter = (uint8_t)nr_filter_queued() };
         variant_request(want, true);
         return;
     }
@@ -25655,7 +25686,7 @@ static void hold_bd_give(int k)
 static int freeze_bd_from_slot(int ds)
 {
     if (ds < 0) return 0;
-    if (s_ring[ds].bounded || !rhi_tex_filter_on_models(s_tex_filter)) return 1;
+    if (s_ring[ds].bounded || !rhi_tex_filter_on_models(nr_filter_drawn())) return 1;
     s_bdl.bare++;
     return !hold_bd_gen();
 }
