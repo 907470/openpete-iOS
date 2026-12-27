@@ -2156,6 +2156,23 @@ target_compile_options(spual_keyon_test PRIVATE -Wno-unused-parameter -Wno-maybe
 set_target_properties(spual_keyon_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME spual_keyon_test COMMAND spual_keyon_test)
 
+# spual_device_test - which output device the SPU opens: none when OpenAL
+# lists only its null device or nothing, and no context on a null device the
+# default open yields. The TU includes PsyX_SPUAL.cpp and stubs its other
+# dependencies.
+add_executable(spual_device_test spual_device_test.cpp
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio/PsyX_SPUEnvelope.cpp)
+target_include_directories(spual_device_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio
+    ${OPENAL_INCLUDE_DIR})
+target_link_libraries(spual_device_test PRIVATE SDL3::SDL3-static ${OPENAL_LIBRARY})
+target_compile_options(spual_device_test PRIVATE -Wno-unused-parameter -Wno-maybe-uninitialized)
+set_target_properties(spual_device_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME spual_device_test COMMAND spual_device_test)
+
 # spual_voice_start_test - how an SPU voice starts: the grid key-ons are
 # serviced on, the wait, the header reads, the silent samples, the head's
 # start position, key-offs and overrides beside a key-on, saved states, the

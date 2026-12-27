@@ -11,8 +11,9 @@
 # hundred milliseconds and keeps the stretch engaged for 8 s.
 #
 # Run: two Spyro 3 windowed runs on a private Xvfb display in Lost Fleet
-# (level 32, streamed XA music), OpenAL on its null device (no sound
-# reaches a speaker), three `shot` lines at 30, 38 and 46 s, the write
+# (level 32, streamed XA music), OpenAL on its wave writer into /dev/null (a
+# device on the real clock that reaches no speaker; the port opens no null
+# device), three `shot` lines at 30, 38 and 46 s, the write
 # lengthened by OPENPETE_SHOT_WRITE_DELAY_MS=40 (a slow file system or an
 # on-access scanner, which the writer must absorb):
 #   async  the shipped path: encode and write on the writer thread
@@ -61,7 +62,9 @@ op_xvfb_prefix screenshot-async 1024x768
 
 mkdir -p "$OUT"
 inject="$OUT/inject.txt"
-rm -f "${inject:?}"
+alsoft="$OUT/alsoft.conf"
+rm -f "${inject:?}" "${alsoft:?}"
+printf '[wave]\nfile = /dev/null\n' >"$alsoft"
 printf '%s\n' "30000ms shot" "38000ms shot" "46000ms shot" >"$inject"
 
 # run_leg <tag> [VAR=VALUE...]: one windowed run in its own sandbox root.
@@ -71,7 +74,8 @@ run_leg() {
     root="$(op_sandbox_run_root)" || return 1
     rm -f "${OUT:?}/${tag:?}.log" "${OUT:?}/${tag:?}-feed.log"
     rm -rf "${OUT:?}/${tag:?}-shots"
-    op_mem_run env OPENPETE_SANDBOX="$root" OPENPETE_CARD_DIR="$root/cards" ALSOFT_DRIVERS=null \
+    op_mem_run env OPENPETE_SANDBOX="$root" OPENPETE_CARD_DIR="$root/cards" \
+        ALSOFT_DRIVERS=wave ALSOFT_CONF="$alsoft" \
         OPENPETE_PRECOMPILE_FORCE=1 OPENPETE_MOUSE_INJECT="$inject" \
         OPENPETE_AUDIO_FEED_LOG="$OUT/$tag-feed.log" OPENPETE_SHOT_WRITE_DELAY_MS=40 "$@" \
         timeout -k 10 600 "${OP_XVFB[@]}" \
@@ -99,6 +103,8 @@ window = int(window)
 faults = []
 if rc != "0":
     faults.append(f"run exited {rc}")
+if not any("audio device open: ok" in l for l in open(log, errors="replace")):
+    faults.append("no audio device opened, so the feed logs no event")
 lines = [l for l in open(log, errors="replace") if "player screenshot" in l]
 keys = []
 for l in lines:
