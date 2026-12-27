@@ -77,6 +77,7 @@ add_library(openpete_core STATIC
     # the pump and the sim run on different threads. See
     # openpete_host_input.h.
     input/host_input.c
+    input/host_pad_slots.c
     # Scripted presses merged into player 1's pad over the override
     # channel's writer, keyed on openpete_frame. See openpete_pad_inject.h.
     input/pad_inject.c

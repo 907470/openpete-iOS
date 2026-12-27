@@ -13,11 +13,13 @@ set(HI_SRC ${CMAKE_SOURCE_DIR}/core/input/host_input.c)
 # GCC's sanitizer does not model atomic_thread_fence and says so (-Wtsan): the
 # fences order relaxed atomics, which no race report concerns.
 function(host_input_sched name src runtime)
-    add_executable(${name} ${HI_DIR}/harness.c ${HI_DIR}/stubs.c)
+    add_executable(${name} ${HI_DIR}/harness.c ${HI_DIR}/stubs.c
+        ${CMAKE_SOURCE_DIR}/core/input/host_pad_slots.c)
     target_include_directories(${name} PRIVATE ${HI_DIR}
         ${CMAKE_SOURCE_DIR}/core/include
         ${CMAKE_SOURCE_DIR}/core/include/psxrt
         ${CMAKE_SOURCE_DIR}/core/host
+        ${CMAKE_SOURCE_DIR}/core/input
         ${CMAKE_SOURCE_DIR}/third_party
         ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
         ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx)

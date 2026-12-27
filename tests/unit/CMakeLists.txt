@@ -864,6 +864,21 @@ set_target_properties(rumble_response_test PROPERTIES C_STANDARD 11)
 add_test(NAME rumble_response_test COMMAND rumble_response_test
          ${CMAKE_CURRENT_SOURCE_DIR}/data/rumble-response/reference.tsv)
 
+# host_pad_slots_test - the pad slots of two connected gamepads, over SDL's
+# virtual joysticks: slot 0 is the game's player 1, also after a replug that
+# puts it behind the other pad in SDL's list.
+add_executable(host_pad_slots_test
+    host_pad_slots_test.c
+    ${CMAKE_SOURCE_DIR}/core/input/host_pad_slots.c)
+target_include_directories(host_pad_slots_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/input
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include)
+target_link_libraries(host_pad_slots_test PRIVATE SDL3::SDL3-static)
+set_target_properties(host_pad_slots_test PROPERTIES C_STANDARD 11)
+add_test(NAME host_pad_slots_test COMMAND host_pad_slots_test)
+set_tests_properties(host_pad_slots_test PROPERTIES SKIP_RETURN_CODE 77)
+
 # rumble_owner_test - the pair of a mod-driven rumble slot and whose it is
 # (core/input/host_rumble.c), with two threads driving one slot. The pad
 # and the input layer are stubs; SDL supplies the atomics.
