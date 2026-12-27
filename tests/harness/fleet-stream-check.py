@@ -142,6 +142,13 @@ write. Cases (each prints its counts):
               75) re-queues the job, retries the host after
               HOST_WAIT_POLL_S and finishes there; --no-host-wait drops
               the host at once; --host-wait S drops it after S
+  lost-host   polls that time out or that ssh refuses, over two fake hosts:
+              the only host outlives any number of either and its first
+              attempt finishes; beside another host, timeouts alone keep it
+              and refusals move the unit; --no-host-wait drops the only host
+              after GRACE_S, its stamped rows are kept, its supervisor is
+              killed, and a failed fetch of the rows keeps its run
+              directory; a launch that times out is polled to its end
   exclude     simulated hosts: a stop of the unit running on a host takes
               the host out of automatic placement (no takeover, no new
               unit onto it); a later `move --to` that host places the unit
@@ -2225,6 +2232,116 @@ def case_lock_busy(tmp):
         gf.HOST_WAIT_POLL_S = poll
 
 
+class LostCo(FakeCo):
+    """A FakeCo whose first host misses its polls: `misses` of them, by time-out or refused by ssh; optionally a second host."""
+
+    def __init__(self, tmp, name, misses, how, second=False, late_launch=False):
+        """Wrap the first host's run_script; the second host gets a run directory of its own."""
+        super().__init__(tmp, name)
+        self.golden_fd = gf.try_golden_lock(self.hs.root)
+        self.misses, self.late_launch = misses, late_launch
+        self.hs.touched = True
+        real = self.hs.host.run_script
+
+        def run_script(script, args=(), timeout=120, **kw):
+            """Fail the next poll while misses are left, or a launch after it ran."""
+            if script == gf.POLL_SCRIPT and self.misses:
+                self.misses -= 1
+                if how == "timeout":
+                    raise gf.FleetError(f"local: script timed out after {timeout} s")
+                return subprocess.CompletedProcess([], 255, b"", b"ssh: connect to host x port 22: Connection refused")
+            cp = real(script, args, timeout=timeout, **kw)
+            if script == gf.LAUNCH_SCRIPT and self.late_launch:
+                raise gf.FleetError(f"local: script timed out after {timeout} s")
+            return cp
+        self.hs.host.run_script = run_script
+        if second:
+            root = os.path.join(self.tmp, "root-b")
+            host = gf.Host("b", {"transport": "local", "fleet_root": root, "speed": 0.5})
+            hb = gf.HostState(host, {"root": root, "engine": "podman"}, 1, self.run_id)
+            shutil.copytree(os.path.join(self.hs.run_dir, "ship"), os.path.join(hb.run_dir, "ship"))
+            self.hosts.append(hb)
+            self.skew["b"] = 0.0
+        os.makedirs(self.ship_dir, exist_ok=True)
+        with open(os.path.join(self.ship_dir, "fields-spyro-2.txt"), "w") as f:
+            f.write("head: x\n")
+
+    def plan(self, job, body, attempt=None):
+        """Write the plan on every host."""
+        for hs in self.hosts:
+            suffix = f"-{attempt}" if attempt else ""
+            with open(os.path.join(hs.run_dir, "ship", f"plan-{job}{suffix}.sh"), "w") as f:
+                f.write(body)
+
+    def take_over(self, pending, on_done):
+        """No takeover: the unit moves only when its host is dropped."""
+
+
+def case_lost_host(tmp):
+    """A host that stops answering is kept while no other can take the unit, a timed-out poll is no evidence, and a unit without a host keeps its rows."""
+    grace, passes = gf.GRACE_S, "report 'verdict: PASS' 'exit: 0'\nfinish 0 verdict\n"
+    stamped = ('mkdir -p "$UNIT_DIR/cand/resume"\n'
+               f'echo png >"$UNIT_DIR/cand/{TILES[0]}"\n'
+               f'printf "run: r\\ntile: 00 {TILES[0]}\\n" >"$UNIT_DIR/cand/resume/bk2.k.stamp"\nsleep 60\n')
+    gf.GRACE_S = 1
+    try:
+        for how in ("timeout", "refused"):
+            co = LostCo(tmp, f"lost-alone-{how}", 15, how)
+            co.plan(UNIT, passes)
+            job = gf.Job("unit", GAME, TIER)
+            _w, out = captured(lambda: co.go([job]))
+            check(f"lost-alone-{how}", job.result["rc"] == 0 and job.result.get("attempt") == 1 and not co.hs.dropped
+                  and co.misses == 0 and out.count("so it is asked for up to") == 1 and "answers again" in out,
+                  f"15 polls missed over {gf.GRACE_S} s of grace: result {job.result}, dropped {co.hs.dropped!r}")
+
+        for how, moved in (("timeout", False), ("refused", True)):
+            co = LostCo(tmp, f"lost-beside-{how}", 15, how, second=True)
+            co.plan(UNIT, passes)
+            job = gf.Job("unit", GAME, TIER)
+            _w, out = captured(lambda: co.go([job]))
+            check(f"lost-beside-{how}", job.result["rc"] == 0 and bool(co.hs.dropped) == moved
+                  and job.result["host"] == ("b" if moved else "local") and len(job.atts) == (2 if moved else 1)
+                  and (not moved or co.misses == 15 - gf.LOST_POLLS),
+                  f"dropped {co.hs.dropped!r}; finished on {job.result['host']} in {len(job.atts)} attempt(s)")
+
+        for fetch in (True, False):
+            name = "lost-rows-kept" if fetch else "lost-rows-unfetched"
+            co = LostCo(tmp, name, 0, "refused")
+            co.a.no_host_wait = True
+            co.plan(UNIT, stamped)
+            job = gf.Job("unit", GAME, TIER)
+            threading.Timer(1, lambda c=co: setattr(c, "misses", 10**6)).start()
+            _w, out = captured(lambda: co.go([job]))
+            pid = open(job.atts[1].base + ".pid").read().split()[0]
+            alive = os.path.exists(f"/proc/{pid}")
+            co.misses = 0
+            if not fetch:
+                def fail(*_a):
+                    """The fetch of the rows fails."""
+                    raise gf.FleetError("local: pull failed")
+                co.fetch_rows = fail
+                co.local_run_dir = co.hs.run_dir    # as on the coordinator's own host
+            _r, out = captured(co.teardown)
+            cand = os.path.join(co.local_run_dir, "kept", f"u-{UNIT}", "cand")
+            rows = gf.row_counts(gf.stamp_files(cand)) if fetch else None
+            saved = gf.resolve_saved(os.path.join(co.local_run_dir, "kept"), UNIT, co.local_run_dir) if fetch else {}
+            there = os.path.isdir(os.path.join(job.atts[1].unit_dir, "cand"))
+            check(name, job.result["status"] == gf.NO_HOST_STATUS and co.hs.dropped and alive
+                  and not os.path.exists(f"/proc/{pid}") and there != fetch
+                  and (not fetch or (rows == (1, 1) and saved["host"] == "local" and " resume " in out)),
+                  f"result {job.result['status']}; supervisor alive at the drop {alive}, after teardown "
+                  f"{os.path.exists(f'/proc/{pid}')}; rows kept {rows}; run directory's rows left on the host: {there}")
+
+        co = LostCo(tmp, "lost-launch", 0, "timeout", late_launch=True)
+        co.plan(UNIT, passes)
+        job = gf.Job("unit", GAME, TIER)
+        _w, out = captured(lambda: co.go([job]))
+        check("lost-launch", job.result["rc"] == 0 and job.result.get("attempt") == 1 and "not confirmed" in out,
+              f"a launch that ran and timed out: result {job.result}")
+    finally:
+        gf.GRACE_S = grace
+
+
 class ExcludeSimCo(SimCo):
     """A SimCo whose stop and move requests are written at virtual times: (t, file attribute, line or callable returning one)."""
 
@@ -2286,7 +2403,7 @@ class TeardownCo(FakeCo):
         """Record the lock state, then keep as the coordinator does."""
         lock = os.path.join(gf.expand_root(self.hs.root), "golden.lock")
         self.free_at_keep = subprocess.run(["flock", "-n", lock, "true"]).returncode == 0
-        super().keep_unfinished()
+        return super().keep_unfinished()
 
 
 def case_teardown_lock(tmp):
@@ -2380,7 +2497,7 @@ def main():
                      case_sync_base, case_on_hosts,
                      case_takeover_rule, case_takeover, case_takeover_slow, case_takeover_race,
                      case_host_wait, case_host_wait_holder, case_local_busy, case_record_every_end, case_new_rows,
-                     case_expect_variant, case_lock_busy, case_exclude, case_teardown_lock,
+                     case_expect_variant, case_lock_busy, case_lost_host, case_exclude, case_teardown_lock,
                      case_stop_moves, case_move_progress):
             case(tmp)
     finally:
