@@ -96,39 +96,6 @@ def write_file(path, rows):
     Path(path).write_text("\n".join(out))
 
 
-# A line the soak sessions' blocks do not hold yet: how many streams were
-# compared, and how many had no recorded command. Until a sweep stores it and
-# takes the entry out, it is held to the recording.
-PENDING = {("ended", "cdrom controller streams CdlReadS compared with")}
-
-
-def streams_recorded(golden, records):
-    """Return how many streams the recording at GOLDEN starts in its first RECORDS records, and the most a run of them can have started.
-
-    A run may have begun the record after them, and a stream whose CdlSetfilter is the last the recording holds of the two."""
-    try:
-        lines = Path(f"{golden}.cdirq").read_text().splitlines()
-        rows = [(int(f[2]), int(f[5], 16)) for f in map(str.split, lines) if f[:1] == ["C"]]
-    except (OSError, ValueError, IndexError) as e:
-        raise Malformed(f"{golden}.cdirq: {e}") from e
-    begun = [command for rec, command in rows if rec <= records and command in (0x0D, 0x1B)]
-    return sum(rec < records and command == 0x1B for rec, command in rows), begun.count(0x1B) + (begun[-1:] == [0x0D])
-
-
-def pending(row, stored, seen, golden, records):
-    """Return (key, numbers, what is wrong) for each line no sweep has stored yet that a soak session's ROW owes after RECORDS records of GOLDEN.
-
-    Wrong is a stream with no recorded command, and a count of compared ones other than the recording's; no line says none."""
-    out = []
-    for key in sorted(PENDING - set(stored)) if row.startswith("soak/") else []:
-        numbers = seen.get(key, "0 0")
-        compared, alone = (int(n) for n in numbers.split())
-        least, most = streams_recorded(golden, records)
-        right = not alone and least <= compared <= most
-        out.append((key, numbers, "" if right else f"{alone} without a recorded command, and the recording starts {least}"))
-    return out
-
-
 def differences(stored, seen, short=False, gte=True):
     """Return one line per difference between a STORED block and what a run said.
 

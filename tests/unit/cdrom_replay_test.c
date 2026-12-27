@@ -83,9 +83,49 @@ static const char ROWS[] =
     "C 23 12 171 0x80064EA8 0x1B 0\nI 23 12 172 3 1 02\n"
     "# commands=24 interrupts=25 reads=0 records=13\n";
 
-/** @brief Start streams as the sim thread: at the reference's sector, at another one, and one the reference did not start. */
-static void run_streams(void) {
+/** @brief Start a stream no recorded command answers and check that it fails the schedule.
+ * @param sector Its sector.
+ * @param file Its filter's file.
+ * @param chan Its filter's channel.
+ * @param what What was checked. */
+static void refused(int32_t sector, int file, int chan, const char* what) OP_REQUIRES(sim) {
+    s_failed[0] = 0;
+    openpete_cdrom_mmio_libcd_stream(0, sector, file, chan);
+    check(strstr(s_failed, "the recording has none") != NULL, what);
+}
+
+/* A recording that ends between a stream's filter and the stream: 36:34:68 is
+ * sector 164468. */
+static const char ROWS_END[] =
+    "psxtrace-cdirq 1 build=0\n"
+    "C 0 7 100 0x80064EA8 0x02 3 36 34 68\nI 0 7 101 3 1 02\n"
+    "C 1 8 102 0x80064EA8 0x0D 2 01 07\nI 1 8 103 3 1 02\n"
+    "# commands=2 interrupts=2 reads=0 records=9\n";
+
+/** @brief Start the stream a recording ends before: it is taken once, at the recorded sector and filter, after the last recorded command. */
+static void run_end(void) OP_REQUIRES(sim) {
+    s_record = 7;
+    sent(0x02, 3, 0x36, 0x34, 0x68, 101, "the last position");
+    s_record = 8;
+    refused(164468, 1, 7, "a stream before the last command is not the one the recording ends before");
+    sent(0x0D, 2, 0x01, 0x07, 0, 103, "the last filter");
+    refused(164467, 1, 7, "another sector is refused");
+    refused(164468, 2, 7, "another file is refused");
+    refused(164468, 1, 6, "another channel is refused");
+    s_failed[0] = 0;
+    openpete_cdrom_mmio_libcd_stream(0, 164468, 1, 7);
+    check(s_failed[0] == 0, "the stream the recording ends before is right");
+    refused(164468, 1, 7, "a second one is refused");
+}
+
+/** @brief Start streams as the sim thread: at the reference's sector, at another one, and one the reference did not start.
+ * @param end Nonzero for the recording that ends before a stream (run_end). */
+static void run_streams(int end) {
     OP_ROLE_BIND(sim);
+    if (end) {
+        run_end();
+        return;
+    }
     /* A stream whose position the game sent two commands before, and one whose
      * CdlSetloc libcd sent and openpete does not: 20:02:06 is sector 90006. */
     s_record = 10;
@@ -93,14 +133,14 @@ static void run_streams(void) {
     s_record = 11;
     sent(0x0D, 2, 0x01, 0x06, 0, 163, "its filter");
     sent(0x1B, 0, 0, 0, 0, 164, "the stream");
-    openpete_cdrom_mmio_libcd_stream(1, 90006);
+    openpete_cdrom_mmio_libcd_stream(1, 90006, 1, 6);
     check(s_failed[0] == 0, "a stream at the recorded sector is right");
     s_record = 12;
     sent(0x1B, 0, 0, 0, 0, 172, "the next stream");
-    openpete_cdrom_mmio_libcd_stream(1, 97506);
+    openpete_cdrom_mmio_libcd_stream(1, 97506, 1, 6);
     check(strcmp(s_failed, "record 12: a CdlReadS starts at sector 97506, the reference's at 90006") == 0, "a stream elsewhere fails the schedule");
     sent(0x1B, 0, 0, 0, 0, 0, "a stream the reference did not start has no row");
-    openpete_cdrom_mmio_libcd_stream(0, 90006);
+    refused(90006, 1, 6, "a stream the reference did not start fails the schedule");
 }
 
 /** @brief Run every case.
@@ -109,18 +149,26 @@ static void run_streams(void) {
  * checked by the test's PASS_REGULAR_EXPRESSION: together they are the
  * library's twenty-three.
  * @param argc Argument count.
- * @param argv argv[1] is the path the sidecar is written beside.
+ * @param argv argv[1] is the path the sidecar is written beside; a second
+ *        argument runs the recording that ends before a stream.
  * @return 0 when all hold. */
 int main(int argc, char** argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 3) return 2;
     char path[4096];
     snprintf(path, sizeof(path), "%s.cdirq", argv[1]);
     FILE* f = fopen(path, "wb");
     if (!f) return 2;
-    fputs(ROWS, f);
+    fputs(argc == 3 ? ROWS_END : ROWS, f);
     fclose(f);
     openpete_cdrom_mmio_set_raw_pc_min(0xFFFFFFFFu);
     check(openpete_cdrom_mmio_open(argv[1]) == 1, "the sidecar is read");
+    if (argc == 3) {
+        run_streams(1);
+        openpete_cdrom_mmio_summary();
+        remove(path);
+        if (!s_fail) printf("cdrom_replay_test: PASS\n");
+        return s_fail;
+    }
 
     /* The first read as openpete sends it: once. */
     sent(0x0E, 1, 0x80, 0, 0, 101, "the game's mode");
@@ -147,7 +195,7 @@ int main(int argc, char** argv) {
     sent(0x0E, 1, 0x80, 0, 0, 141, "the mode sent in its place is answered");
     sent(0x09, 0, 0, 0, 0, 151, "the next pause meets its own row");
 
-    run_streams();
+    run_streams(0);
 
     openpete_cdrom_mmio_summary();
     remove(path);

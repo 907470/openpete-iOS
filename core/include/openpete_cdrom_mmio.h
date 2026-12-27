@@ -93,10 +93,15 @@ int  openpete_cdrom_mmio_libcd_response(const openpete_libcd_command_t* c, uint8
  *
  * On the reference libcd sends the CdlSetloc of a CdlReadS that carries a
  * position itself; openpete's sends none, so that row answers no command and
- * nothing else compares where a music track starts.
+ * nothing else compares where a music track starts. A CdlReadS the reference
+ * did not send fails the schedule too, save one: a recording whose last two
+ * commands are a CdlSetloc and a CdlSetfilter ends before the CdlReadS they
+ * prepare, and the first one with that sector and that filter after them is it.
  * @param answered Whether the last openpete_cdrom_mmio_libcd_response() was this command's and hit.
- * @param sector The first sector read, an LBA. */
-void openpete_cdrom_mmio_libcd_stream(int answered, int32_t sector) OP_REQUIRES(sim);
+ * @param sector The first sector read, an LBA.
+ * @param file The drive's filter: the file.
+ * @param chan The drive's filter: the channel. */
+void openpete_cdrom_mmio_libcd_stream(int answered, int32_t sector, int file, int chan) OP_REQUIRES(sim);
 /** @brief Return the VBL of the last interrupt of the command the last openpete_cdrom_mmio_libcd_response() hit consumed, its completion on the reference.
  *
  * @return The VBL, 0 before any hit. */

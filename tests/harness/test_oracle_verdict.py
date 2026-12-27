@@ -203,43 +203,6 @@ class Verdicts(unittest.TestCase):
         for name in ("no-schedule-line", "sidecar-not-loaded", "controller-says-nothing", "replay-line-twice"):
             self.assertEqual(ov.judge(want, oracle_fake.SPOILS[name][2](log))["verdict"], "FAIL", name)
 
-    def test_line_a_session_does_not_hold_yet(self):
-        """The one line no soak session's block holds is a note there while it agrees with the recording, and a finding otherwise, in a demo's row, or stored with another number."""
-        want, log = oracle_fake.healthy("clock")
-        path, _, name = want["replay"].rpartition(":")
-        said = "cdrom: controller streams: 2 CdlReadS compared with the sector of the reference's CdlSetloc, 0 with none recorded\n"
-        more = log.replace("psxtrace: gte: records=", said + "psxtrace: gte: records=", 1)
-        self.assertNotEqual(more, log)
-        def found(want, log):
-            """Return the replay check's findings on LOG."""
-            return [f["text"] for f in ov.judge(want, log)["findings"] if f["check"] == "replay"]
-        with tempfile.TemporaryDirectory() as d:
-            copy, sidecar = Path(d) / "replay.txt", Path(d) / "trace.bin.cdirq"
-            text = Path(path).read_text().replace(f"[{name}]", "[soak/a-s0 clock]")
-            copy.write_text(text)
-            rows = "psxtrace-cdirq 1 build=x\nC 0 0 5 0x1 0x02 3 00 02 00\nC 1 3 9 0x1 0x1B 0\nI 0 3 10 3 1 02\nC 2 7 19 0x1 0x1B 0\n"
-            sidecar.write_text(rows)
-            soak = dict(want, replay=f"{copy}:soak/a-s0 clock", golden=str(Path(d) / "trace.bin"))
-            self.assertEqual(found(soak, more), [])
-            self.assertTrue([n for n in ov.judge(soak, more)["notes"] if "not stored yet for soak/a-s0 clock" in n])
-            for compared, alone in ((0, 0), (0, 999), (2, 1), (3, 0), (1, 0)):
-                self.assertTrue(found(soak, more.replace("streams: 2 ", f"streams: {compared} ").replace(", 0 with none", f", {alone} with none")), (compared, alone))
-            self.assertTrue(found(soak, log), "the line is gone")
-            sidecar.write_text(rows + f"C 3 {want['records']} 99 0x1 0x1B 0\n")
-            self.assertEqual(found(soak, more), [], "a start after the last record is not owed")
-            self.assertEqual(found(soak, more.replace("streams: 2 ", "streams: 3 ")), [], "and may have been made")
-            sidecar.write_text(rows + "C 3 8 21 0x1 0x0D 2 01 07\n")
-            self.assertEqual(found(soak, more.replace("streams: 2 ", "streams: 3 ")), [], "a start whose filter ends the recording")
-            self.assertTrue(found(soak, more.replace("streams: 2 ", "streams: 4 ")))
-            sidecar.unlink()
-            self.assertTrue(found(soak, more), "no recording to hold it to")
-            sidecar.write_text(rows)
-            self.assertTrue(found(want, more))
-            copy.write_text(text.replace("[soak/a-s0 clock]\n", "[soak/a-s0 clock]\nended cdrom controller streams CdlReadS compared with = 3 0\n"))
-            self.assertTrue(found(soak, more))
-            copy.write_text(text)
-            self.assertTrue(found(soak, more.replace(said, said + said.replace("streams", "others"))))
-
     def test_replay_without_the_gte_row(self):
         """A run made without the gate says no GTE line, and is held to the others."""
         want, log = oracle_fake.healthy()

@@ -357,6 +357,9 @@ add_test(NAME psxtrace_schedule_vblpos_covered COMMAND psxtrace_schedule_test vb
 add_test(NAME psxtrace_schedule_vblpos_missed COMMAND psxtrace_schedule_test vblpos-missed)
 set_tests_properties(psxtrace_schedule_vblpos_missed PROPERTIES PASS_REGULAR_EXPRESSION
     "before the wait: 3 of 5.*vblpos-missed: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME psxtrace_schedule_cdsync_owed COMMAND psxtrace_schedule_test cdsync-owed)
+set_tests_properties(psxtrace_schedule_cdsync_owed PROPERTIES PASS_REGULAR_EXPRESSION
+    "CdSync polls: 6 answered from the reference's rows, 9 of the reference's unmade.*cdsync-owed: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
 add_test(NAME psxtrace_schedule_cdsync_own COMMAND psxtrace_schedule_test cdsync-own)
 set_tests_properties(psxtrace_schedule_cdsync_own PROPERTIES PASS_REGULAR_EXPRESSION
     "by openpete: 3 of 6, digest 0x45cc1591e5ef5c02.*cdsync-own: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
@@ -425,6 +428,18 @@ add_test(NAME cdrom_replay_test
 set_tests_properties(cdrom_replay_test PROPERTIES PASS_REGULAR_EXPRESSION
     "library queries: 15 answered from the reference's responses, 7 of the reference's unmade, 1 left at the end.*controller streams: 2 CdlReadS compared .*, 1 with none recorded.*cdrom_replay_test: PASS"
     FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME cdrom_replay_end
+         COMMAND cdrom_replay_test ${CMAKE_CURRENT_BINARY_DIR}/cdrom_replay_end.bin end)
+set_tests_properties(cdrom_replay_end PROPERTIES PASS_REGULAR_EXPRESSION
+    "0 CdlReadS compared .*, 5 with none recorded.*the recording ends before: sector 164468, filter 1 7,.*cdrom_replay_test: PASS"
+    FAIL_REGULAR_EXPRESSION "FAIL")
+
+# cd_spin_poll_test - header-only (cd_spin_poll.h). Which spins on a deferred
+# read got their time from a recorded poll.
+add_executable(cd_spin_poll_test cd_spin_poll_test.c)
+target_include_directories(cd_spin_poll_test PRIVATE ${CMAKE_SOURCE_DIR}/games/common/psyq)
+set_target_properties(cd_spin_poll_test PROPERTIES C_STANDARD 11)
+add_test(NAME cd_spin_poll_test COMMAND cd_spin_poll_test)
 
 # psxtrace_memory_test - which bytes of RAM a golden's `.mem` rows compare, and
 # the sidecars that are refused. Compiles psxtrace_memory.c directly.

@@ -666,6 +666,15 @@ uint64_t openpete_sched_read_done_tick(void);
  * @return 1 with both outputs set; 0 when the schedule is inactive or
  *         failed, or the record has no row left. */
 int  openpete_sched_cdsync_peek(uint32_t* ra_out, uint64_t* tick_out);
+/** @brief Report whether the reference polled CdSync again on a VBLANK of the current record before a clock value.
+ *
+ * The thunk layer holds a deferred read's completion while such a poll is
+ * to come: the reference made it before the completion callback ran.
+ * @param rec The record; another than the current one has no poll to come.
+ * @param vbl The reference's VBLANK.
+ * @param before The clock value in CPU cycles.
+ * @return 1 when an unanswered row, or calls left of one, qualifies, else 0. */
+int  openpete_sched_cdsync_owed(uint32_t rec, uint32_t vbl, uint64_t before);
 /** @brief Seek past reference records up to rec, exclusive, so the next advance compares record rec.
  *
  * Each skipped record counts as consumed and skipped. When the trace

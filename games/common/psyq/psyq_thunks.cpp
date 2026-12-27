@@ -38,6 +38,7 @@ extern "C" {
 #include "openpete_memcard.h"
 #include "openpete_cdrom_mmio.h"
 #include "openpete_crash.h"
+#include "psyq/cd_spin_poll.h"
 #include "psyq/psyq_game_hooks.h"
 #include "psyq/music_stream.h"
 #include "renderer/ui_game.h"   /* the 2D chokepoint's deferred feed */
@@ -1907,18 +1908,29 @@ static uint32_t cd_read_or_stream_delay_for(CPUState* cpu, int sectors) {
     return delay;
 }
 
+/* The reads deferred so far, and the last CdSync poll one of them was answered. */
+static uint32_t s_cd_defer_reads OP_GUARDED_BY(sim) = 0u;
+static cd_spin_poll_t s_cd_spin_poll OP_GUARDED_BY(sim) = {0u, 0u, 0};
+
+/** @brief Return the number of the read whose completion is deferred.
+ * @return Its number, from 1; 0 when none is deferred. */
+static uint32_t cd_deferred_read(void) OP_REQUIRES(sim) { return s_cd_defer_pending ? s_cd_defer_reads : 0u; }
+
 /** @brief Charge one VBL to a guest spin that polls a deferred disc read without calling VSync.
  *
  * The reference spent the read's VBLs, interrupts included, inside such a
  * spin. The dispatcher calls this every 2048 dispatches without a VBL. On
- * the schedule it charges one VBL when a read's completion is deferred;
- * otherwise nothing. Off the schedule a spin on the drive receives its VBLs
+ * the schedule it charges one VBL when a read's completion is deferred and
+ * the spin took no CdSync answer from the reference's rows, which carry
+ * their VBLs themselves (cd_spin_poll.h); otherwise nothing. Off the schedule a spin on the drive receives its VBLs
  * at its classified back-edge (psyq_deliver_loop_vbl, device-status poll).
  * @param cpu Guest CPU state.
  * @param addr Unused. */
 extern "C" void psyq_sched_spin_tick(CPUState* cpu, uint32_t addr) OP_REQUIRES(sim) {
     (void)addr;
+    const int own = cd_spin_poll_take(&s_cd_spin_poll, cd_deferred_read(), (uint32_t)SDL_GetAtomicInt(&openpete_vbl));
     if (!openpete_sched_active() || !s_cd_defer_pending || !openpete_sched_spin_due()) return;
+    if (own) return;
     OPL_DEBUG_F("cd", "schedule: deferred read polled in a spin, 1 VBL passes (%u owed)", s_cd_defer_owed);
     sched_charge_to(cpu, openpete_sched_pos() + 1u, "spin", VBL_SRC_SPIN);
 }
@@ -2026,18 +2038,29 @@ static void cd_defer_before_call(CPUState* cpu) {
         cd_defer_deliver(cpu);
     }
 }
-/** @brief Deliver a deferred read's completion after the call that shows the game has seen it.
+/** @brief Whether the reference polled the drive again on the completion's VBLANK before the callback ran.
  *
- * Delivers when the last CdSync poll on the schedule came from the game's
- * witness site (psyq_game_cd_done_witness_ra) at or after the completion's
- * clock value, in the completion's record. Nothing happens unless a
- * completion is deferred to a reference VBLANK with a clock value.
+ * The completion waits for those polls: a game's loop that ends when the
+ * callback has run turns as often as the reference's.
+ * @return 1 while the position is that VBLANK and such a poll is to come. */
+static int cd_defer_polls_first(void) {
+    return s_cd_defer_clock && openpete_sched_pos() == s_cd_defer_vbl &&
+           openpete_sched_cdsync_owed(s_cd_defer_rec, s_cd_defer_vbl, s_cd_defer_clock);
+}
+/** @brief Deliver a deferred read's completion after the call the reference's callback followed.
+ *
+ * In the completion's record, delivers when the next CdSync row is of the
+ * game's witness site (psyq_game_cd_done_witness_ra) at or after the
+ * completion's clock value, or when the call was the last poll the
+ * reference made on the completion's VBLANK before it. Nothing happens
+ * unless a completion is deferred to a reference VBLANK with a clock value.
  * @param cpu Guest CPU state. */
 static void cd_defer_after_call(CPUState* cpu) {
     if (!s_cd_defer_pending || !s_cd_defer_vbl || !s_cd_defer_clock) return;
     if (openpete_sched_current_record() != s_cd_defer_rec) return;
     uint32_t witness = psyq_game_cd_done_witness_ra(), ra; uint64_t tick;
-    if (witness && openpete_sched_cdsync_peek(&ra, &tick) && ra == witness && tick >= s_cd_defer_clock) {
+    if ((witness && openpete_sched_cdsync_peek(&ra, &tick) && ra == witness && tick >= s_cd_defer_clock) ||
+        (openpete_sched_pos() == s_cd_defer_vbl && !cd_defer_polls_first())) {
         cd_defer_log("after_call");
         cd_defer_deliver(cpu);
     }
@@ -2081,8 +2104,11 @@ static void cd_defer_due(CPUState* cpu, uint32_t vbls, uint32_t left) {
     if (!s_cd_defer_pending) return;
     if (s_cd_defer_vbl) {
         /* The completion callback ran at the reference's VBLANK inside its
-         * record; it is delivered when the position reaches it there. */
+         * record; it is delivered when the position reaches it there, after
+         * the polls the reference made on that VBLANK before it. */
         if (!cd_ref_seen(s_cd_defer_rec, s_cd_defer_vbl, vbls)) return;
+        if (openpete_sched_pos() + vbls == s_cd_defer_vbl && s_cd_defer_clock &&
+            openpete_sched_cdsync_owed(s_cd_defer_rec, s_cd_defer_vbl, s_cd_defer_clock)) return;
         s_cd_defer_vbl = s_cd_defer_rec = 0u; s_cd_defer_clock = 0u;
         left = 0u;
     } else if (s_cd_defer_owed) {
@@ -3498,7 +3524,7 @@ extern "C" void psyq_music_state_loaded(uint64_t id) OP_REQUIRES(sim) {
  * @param ref_hit Whether the reference's row of the command answered it.
  * @return 1 when the read streams music (consumed here), else 0. */
 static int cd_read_stream(int sector, int ref_hit) OP_REQUIRES(sim) {
-    openpete_cdrom_mmio_libcd_stream(ref_hit, sector);
+    openpete_cdrom_mmio_libcd_stream(ref_hit, sector, s_xa_filter_file, s_xa_filter_chan);
     s_cd_reading = 1u;
     cd_head_read(sector, cd_mode_rate(s_cd_mode));
     if (!(s_cd_mode & CdlModeRT)) {
@@ -3955,6 +3981,7 @@ void psyq_CdRead(CPUState* cpu) OP_REQUIRES(sim) {
     if (delay) {
         cd_land_tick(0u);
         s_cd_defer_pending = 1u;
+        s_cd_defer_reads++;
         s_cd_defer_owed = s_cd_defer_vbl ? 0u : delay;
         if (s_cd_defer_vbl)
             OPL_INFO_F("cd", "schedule: %d-sector read completes at reference record %u, VBLANK %u (hit=%u vbl=%d)",
@@ -4258,6 +4285,7 @@ void psyq_CdSync(CPUState* cpu) OP_REQUIRES(sim) {
         if (rc == CdlComplete && s_cd_pending_done && cd_ref_seen(s_cd_pending_rec, s_cd_pending_done, 0u))
             cd_pending_complete();
         cd_defer_after_call(cpu);
+        cd_spin_poll_note(&s_cd_spin_poll, cd_deferred_read(), (uint32_t)SDL_GetAtomicInt(&openpete_vbl));
     } else if (mode != 0 && s_cd_pending_done && openpete_sched_active()) {
         static uint32_t s_poll_pos = 0xFFFFFFFFu;
         if (openpete_sched_pos() < s_cd_pending_done) {

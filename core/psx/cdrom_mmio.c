@@ -57,8 +57,9 @@ static uint32_t s_raw_pc_min = 0xFFFFFFFFu;
 static uint8_t  s_last_cmd = 0;
 
 /* The reference's rows: a command with the interrupts that followed it. */
-/* A command; setloc is the sector the last CdlSetloc before it names, -1 for none. */
-typedef struct { uint32_t rec, vbl, pc; uint8_t cmd, nparam, param[CD_FIFO]; uint32_t first_irq, irq_count; int32_t setloc; } cd_row_cmd_t;
+/* A command; setloc is the sector the last CdlSetloc before it names, -1 for
+ * none, and sent the command as recorded, which cmd is until the row is used. */
+typedef struct { uint32_t rec, vbl, pc; uint8_t cmd, sent, nparam, param[CD_FIFO]; uint32_t first_irq, irq_count; int32_t setloc; } cd_row_cmd_t;
 typedef struct { uint32_t rec, vbl; uint8_t irq, n, resp[CD_RESP]; } cd_row_irq_t;
 static cd_row_cmd_t* s_rc = NULL; static uint32_t s_rc_n = 0, s_rc_next = 0;
 static cd_row_irq_t* s_ri = NULL; static uint32_t s_ri_n = 0;
@@ -102,7 +103,7 @@ static int cd_row_cmd_add(const char* line, cd_row_caps_t* caps) {
     s_rc = grown;
     cd_row_cmd_t* r = &s_rc[s_rc_n++];
     memset(r, 0, sizeof(*r));
-    r->rec = rec; r->vbl = vbl; r->pc = pc; r->cmd = (uint8_t)cmd; r->nparam = (uint8_t)(n > CD_FIFO ? CD_FIFO : n);
+    r->rec = rec; r->vbl = vbl; r->pc = pc; r->cmd = r->sent = (uint8_t)cmd; r->nparam = (uint8_t)(n > CD_FIFO ? CD_FIFO : n);
     const char* p = line + off;
     for (unsigned i = 0; i < r->nparam; i++) { unsigned b; int k = 0; if (sscanf(p, " %x%n", &b, &k) != 1) break; r->param[i] = (uint8_t)b; p += k; }
     r->first_irq = s_ri_n;
@@ -530,22 +531,6 @@ int openpete_cdrom_mmio_libcd_response(const openpete_libcd_command_t* c, uint8_
     return 1;
 }
 
-/* The CdlReadS whose sector was compared, and those with no recorded one. */
-typedef struct { uint32_t met, open; } cd_streams_t;
-static cd_streams_t s_streams OP_GUARDED_BY(sim) = {0, 0};
-
-void openpete_cdrom_mmio_libcd_stream(int answered, int32_t sector) OP_REQUIRES(sim) {
-    if (!s_replay || !openpete_sched_active()) return;
-    const int32_t recorded = answered ? s_rc[s_lib_last_row].setloc : -1;
-    if (recorded < 0) { s_streams.open++; return; }
-    s_streams.met++;
-    if (sector != recorded)
-        openpete_sched_fail("record %u: a CdlReadS starts at sector %d, the reference's at %d", openpete_sched_current_record(), (int)sector, (int)recorded);
-}
-
-extern int g_cdNumFrames;   /* PsyCross's frame count of the loaded image */
-uint32_t openpete_cdrom_mmio_disc_sectors(void) { return g_cdNumFrames > 0 ? (uint32_t)g_cdNumFrames : 0u; }
-
 /** @brief Count the rows no query answered from and none passed over yet.
  * @return The count. */
 static uint32_t cd_rows_left(void) {
@@ -553,6 +538,43 @@ static uint32_t cd_rows_left(void) {
     for (uint32_t k = s_lib_next; k < s_rc_n; k++) left += cd_row_open(&s_rc[k]) != 0;
     return left;
 }
+
+/* The CdlReadS whose sector was compared, those with no recorded one, and
+ * whether the one the recording ends before came. */
+typedef struct { uint32_t met, open, last; } cd_streams_t;
+static cd_streams_t s_streams OP_GUARDED_BY(sim) = {0, 0, 0};   /* thread-roles: the same owner; a count is added */
+
+/** @brief Whether a stream is the one the recording ends before.
+ *
+ * It is when every recorded command is used, the last two are a CdlSetloc and
+ * a CdlSetfilter, and the stream starts at that sector with that filter.
+ * @param sector The stream's first sector.
+ * @param file Its filter's file.
+ * @param chan Its filter's channel.
+ * @return Nonzero when it is. */
+static int cd_rows_end_before(int32_t sector, int file, int chan) {
+    if (s_rc_n < 2u || cd_rows_left()) return 0;
+    const cd_row_cmd_t* filter = &s_rc[s_rc_n - 1u];
+    return filter[-1].sent == 0x02u && filter->sent == 0x0Du && filter->nparam == 2u &&
+           filter->setloc == sector && filter->param[0] == file && filter->param[1] == chan;
+}
+
+void openpete_cdrom_mmio_libcd_stream(int answered, int32_t sector, int file, int chan) OP_REQUIRES(sim) {
+    if (!s_replay || !openpete_sched_active()) return;
+    const int32_t recorded = answered ? s_rc[s_lib_last_row].setloc : -1;
+    if (recorded < 0) {
+        if (!answered && !s_streams.last && cd_rows_end_before(sector, file, chan)) { s_streams.last = 1u; return; }
+        s_streams.open++;
+        openpete_sched_fail("record %u: a CdlReadS starts at sector %d with filter %d %d, and the recording has none with a position for it", openpete_sched_current_record(), (int)sector, file, chan);
+        return;
+    }
+    s_streams.met++;
+    if (sector != recorded)
+        openpete_sched_fail("record %u: a CdlReadS starts at sector %d, the reference's at %d", openpete_sched_current_record(), (int)sector, (int)recorded);
+}
+
+extern int g_cdNumFrames;   /* PsyCross's frame count of the loaded image */
+uint32_t openpete_cdrom_mmio_disc_sectors(void) { return g_cdNumFrames > 0 ? (uint32_t)g_cdNumFrames : 0u; }
 
 void openpete_cdrom_mmio_summary(void) {
     if (!s_commands && !s_lib_replayed) return;
@@ -564,4 +586,7 @@ void openpete_cdrom_mmio_summary(void) {
     const cd_streams_t* streams = &s_streams;
     if (streams->met || streams->open)
         OPL_INFO_F("cdrom", "controller streams: %u CdlReadS compared with the sector of the reference's CdlSetloc, %u with none recorded", streams->met, streams->open);
+    if (streams->last)
+        OPL_INFO_F("cdrom", "controller stream the recording ends before: sector %d, filter %u %u, as its last two commands say",
+                   (int)s_rc[s_rc_n - 1u].setloc, s_rc[s_rc_n - 1u].param[0], s_rc[s_rc_n - 1u].param[1]);
 }

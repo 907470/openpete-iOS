@@ -45,9 +45,6 @@ What the rows let pass in a load:
   the count at the end of the run; the right position with wrong bytes does not.
 - A drive command or a poll of openpete's that the reference never made. The
   model answers it, and nothing counts it.
-- Part of the CdSync polls the reference made and openpete did not. The line
-  `CdSync polls: ... of the reference's unmade` leaves out whole groups of them:
-  it says 22,341 for Spyro 1's demo, where 550,389 are left by the totals.
 
 What these rows do not compare at all: VRAM, SPU RAM, the scratchpad and the CPU's
 registers; the drawing buffers and the stack; the kernel's and the libraries'
@@ -1333,8 +1330,19 @@ counted, so that a wrong one is not hidden by the right one that replaced it:
 The drive's position, status and responses have no such count.
 `cdrom: controller streams` counts the CdlReadS whose first sector was compared
 with the reference's last CdlSetloc before it; another sector fails the schedule
-with the record and both. The blocks of the soak sessions do not hold this line
-yet: a session's run says so in a note (`PENDING` in `tools/oracle_replay.py`).
+with the record and both, and so does a CdlReadS the reference did not send. A
+recording can end between a stream's CdlSetfilter and its CdlReadS, as that of
+Spyro 3's soak session `frozen_altars-s2` does. The CdlReadS that follows is
+right when every recorded command is used, the last two are a CdlSetloc and a
+CdlSetfilter, and it starts at that sector with that file and channel; one such
+is let pass, and a line of its own says so.
+
+`CdSync polls: ... of the reference's unmade` counts every recorded poll openpete
+did not make. Spyro 1's demo leaves 6 of 2,135,907: in six reads the completion
+fell inside a turn of the game's wait loop, whose poll the reference still made,
+708 to 757 cycles later, while openpete completes a read between two turns. The
+sessions that stop before the end of their recording leave the polls after the
+stop, and Spyro 2's `ocean_speedway-s0` leaves 1.
 
 ```sh
 python3 tools/oracle_replay.py show /tmp/s2.log games/spyro-2/manifest/replay.txt "psxtrace-demo-20k stock"

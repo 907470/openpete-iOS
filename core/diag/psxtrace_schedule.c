@@ -561,6 +561,16 @@ static void polls_load(sched_polls_t* p, const char* trace) {
     if (p->n) OPL_INFO_F("psxtrace", "schedule: %u %s poll rows", p->n, p->what);
 }
 
+/** @brief Move the cursor to a row and count the calls of the rows passed as not made.
+ * @param p The polls.
+ * @param k The row, at or after the cursor; the count of rows for the end. */
+static void polls_pass_to(sched_polls_t* p, uint32_t k) {
+    for (; p->next < k; p->next++) { p->unmade += p->left ? p->left : p->row[p->next].n; p->left = 0; }
+}
+
+/// @brief Count the calls of every row left as not made.
+static void polls_end(sched_polls_t* p) { polls_pass_to(p, p->n); }
+
 /** @brief Answer a poll from the next row of the record with its mode and call site.
  * @param p The polls.
  * @param mode The function's first argument.
@@ -573,11 +583,12 @@ static int polls_answer(sched_polls_t* p, int mode, uint32_t ra, int32_t own, in
     s_last_tick = 0;
     if (!s_active || !p->row || s_failed) return 0;
     const uint32_t cur_rec = sched_cur_rec();
-    while (p->next < p->n && p->row[p->next].rec < cur_rec) { p->unmade += p->left ? p->left : p->row[p->next].n; p->next++; p->left = 0; }
     uint32_t k = p->next;
+    while (k < p->n && p->row[k].rec < cur_rec) k++;
+    polls_pass_to(p, k);
     while (k < p->n && p->row[k].rec == cur_rec && (p->row[k].mode != mode || p->row[k].ra != ra)) k++;
     if (k >= p->n || p->row[k].rec != cur_rec) return 0;
-    if (k != p->next) { p->unmade += p->left ? p->left : 0; p->next = k; p->left = 0; }
+    polls_pass_to(p, k);
     sched_poll_t* r = &p->row[k];
     if (!p->left) p->left = r->n;
     *ret_out = r->ret;
@@ -622,6 +633,14 @@ int openpete_sched_cdsync_peek(uint32_t* ra_out, uint64_t* tick_out) {
     if (k >= s_cs.n || s_cs.row[k].rec != cur_rec) return 0;
     *ra_out = s_cs.row[k].ra; *tick_out = s_cs.row[k].tick;
     return 1;
+}
+
+int openpete_sched_cdsync_owed(uint32_t rec, uint32_t vbl, uint64_t before) {
+    if (!s_active || !s_cs.row || s_failed || sched_cur_rec() != rec) return 0;
+    /* The rows are in the order of their clocks. */
+    for (uint32_t k = s_cs.next; k < s_cs.n && s_cs.row[k].tick < before; k++)
+        if (s_cs.row[k].rec == rec && s_cs.row[k].vbl == vbl) return 1;
+    return 0;
 }
 
 /* The reference's card transfer starts (.card): per start the VBLANK, the
@@ -1865,6 +1884,9 @@ static void polls_total_summary(const sched_polls_t* p) {
 
 void openpete_sched_summary(void) {
     if (!s_active) return;
+    /* What the run left of the rows was not made either. */
+    polls_end(&s_cs);
+    polls_end(&s_xfer);
     OPL_INFO_F("psxtrace", "schedule: consumed %u/%u waited VSync rows, %u/%u reads (%u sync, %u async), %u/%u seeds, "
                "%u VSync call(s) and %u read(s) past the trace end, "
                "queries: %llu/%llu answered from the reference's rows, %llu past the record's rows, %llu of the reference's unmade, "

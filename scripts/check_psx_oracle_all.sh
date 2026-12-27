@@ -61,9 +61,17 @@ cd "$(dirname "$0")/.."
 
 WIN_SMOKE=0
 TRUNCATE=0
+if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
+    sed -n '2,/^set -euo pipefail$/{/^#/s/^# \{0,1\}//p;}' scripts/check_psx_oracle_all.sh
+    exit 0
+fi
 if [[ "${1:-}" == --windows-smoke ]]; then
     WIN_SMOKE=1 TRUNCATE=8000; shift
     if [[ "${1:-}" == --truncate ]]; then TRUNCATE="${2:?--truncate needs VBLs}"; shift 2; fi
+fi
+if [[ $# -gt 0 && "$1" != -- ]]; then
+    echo "[psx-oracle-all] unknown argument $1 (--help lists them); openpete's own flags follow --" >&2
+    exit 2
 fi
 # Each row is what its recipe and this script say, whatever the caller's shell
 # holds: OPENPETE_ORACLE_CLOCK=1 there would run every stock row as a second

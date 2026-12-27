@@ -31,7 +31,7 @@
  * The schedule keeps its state in file statics, so each case runs in its
  * own process (argv[1]: past-end, inside, bounds, bounds-ok, sync-sample,
  * sync-sample-boot, vblpos-anchor, sync-spin, vblpos-covered,
- * vblpos-missed, cdsync-own, cdsync-own-other, read-polled,
+ * vblpos-missed, cdsync-owed, cdsync-own, cdsync-own-other, read-polled,
  * read-slip-explained, read-slip-behind, read-slip-ahead, read-slip-boot,
  * spu-transfer,
  * spu-transfer-outlasts or spu-transfer-run).
@@ -377,6 +377,43 @@ static int run_cdsync_own(int other) {
     return g_fail;
 }
 
+/** @brief Run the cdsync-owed case and return its exit status.
+ *
+ * Record 1 holds runs of 3, 2 and 1 polls on VBLANK 12 and one of 4 on 13,
+ * record 2 one of 5. A completion on VBLANK 12 at tick 250 has polls before
+ * it until the second run is through; one on VBLANK 13 at its first poll's
+ * tick, or of another record, has none. The polls not made, the runs passed
+ * and those after the last answer among them, are counted by the test's
+ * PASS_REGULAR_EXPRESSION.
+ * @return 0 when every check passed, else 1. */
+static int run_cdsync_owed(void) {
+    const char* trace = "psxtrace_schedule_test.cdsync-owed";
+    static const uint32_t stamps[3] = { 10, 20, 30 };
+    int32_t ret = -1; uint32_t vbl = 0;
+    cleanup(trace);
+    check(write_file(trace, ".vsync", "psxtrace-vsync v3\n0 1 -1 17 17 1600 1605 6 1 8001E89C\n"), "write .vsync");
+    check(write_file(trace, ".loads", "psxtrace-loads v1\n"), "write .loads");
+    check(write_file(trace, ".cdsync", "psxtrace-cdsync v2\n0 1 12 1 2 3 80001000 100\n3 1 12 1 2 2 80001000 200\n5 1 12 1 2 1 80002000 250\n"
+                                       "6 1 13 1 0 4 80001000 300\n10 2 21 1 2 5 80001000 400\n"), "write .cdsync");
+    check(openpete_sched_open(trace) == 1, "schedule opens the sidecars");
+    openpete_sched_set_stamps(stamps, 3);
+    openpete_psxtrace_anchor_hits = 1;   /* record 1 */
+    for (int i = 0; i < 5; i++) {
+        check(openpete_sched_cdsync_owed(1, 12, 250) == 1, "a poll before the clock is to come, or left of its run");
+        check(openpete_sched_cdsync(1, 0x80001000u, 2, &ret, &vbl) == 1 && ret == 2, "the poll takes the reference's answer");
+    }
+    check(openpete_sched_cdsync_owed(1, 12, 250) == 0, "none is left before the clock");
+    check(openpete_sched_cdsync_owed(1, 12, 251) == 1, "one is, a cycle later");
+    check(openpete_sched_cdsync_owed(1, 13, 300) == 0, "none on the next VBLANK before its first");
+    check(openpete_sched_cdsync_owed(2, 21, 500) == 0, "none of a record that is not current");
+    check(openpete_sched_cdsync(1, 0x80001000u, 0, &ret, &vbl) == 1 && ret == 0, "a poll passes the other site's run");
+    check(openpete_sched_cdsync_owed(1, 13, 301) == 1, "calls left of the run count");
+    openpete_sched_summary();
+    cleanup(trace);
+    printf("cdsync-owed: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
 /** @brief Run the read-polled case and return its exit status.
  *
  * Four reads of record 1, each from tick N00 to N50 inside one VBLANK span
@@ -621,7 +658,7 @@ static int run_vblpos_missed(void) {
     printf("vblpos-missed: %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail;
 }
-/** @brief Run the case argv[1] names (past-end, inside, bounds, bounds-ok, sync-sample, sync-sample-boot, vblpos-anchor, sync-spin, vblpos-covered, vblpos-missed, cdsync-own, cdsync-own-other, read-polled, spu-transfer, spu-transfer-outlasts or spu-transfer-run).
+/** @brief Run the case argv[1] names (past-end, inside, bounds, bounds-ok, sync-sample, sync-sample-boot, vblpos-anchor, sync-spin, vblpos-covered, vblpos-missed, cdsync-owed, cdsync-own, cdsync-own-other, read-polled, spu-transfer, spu-transfer-outlasts or spu-transfer-run).
  *
  * @param argc Argument count.
  * @param argv Arguments.
@@ -636,6 +673,7 @@ int main(int argc, char** argv) {
     if (strcmp(argv[1], "sync-sample-boot") == 0) return run_sync_sample(1);
     if (strcmp(argv[1], "vblpos-anchor") == 0) return run_vblpos_anchor();
     if (strcmp(argv[1], "sync-spin") == 0) return run_sync_spin();
+    if (strcmp(argv[1], "cdsync-owed") == 0) return run_cdsync_owed();
     if (strcmp(argv[1], "cdsync-own") == 0) return run_cdsync_own(0);
     if (strcmp(argv[1], "cdsync-own-other") == 0) return run_cdsync_own(1);
     if (strcmp(argv[1], "read-polled") == 0) return run_read_polled();

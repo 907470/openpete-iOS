@@ -643,6 +643,10 @@ class Callers(unittest.TestCase):
             gate = tree / GATE
             gate.write_text("#!/bin/sh\nexit 0\n")
             gate.chmod(0o755)
+            gate.write_text(f"#!/bin/sh\ntouch {tree}/started\nexit 0\n")
+            for word, code, says in (("--help", 0, "Usage:"), ("-h", 0, "Usage:"), ("--game", 2, "unknown argument --game")):
+                run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh", word], text=True, capture_output=True)
+                self.assertEqual((run.returncode, says in run.stdout + run.stderr, (tree / "started").exists()), (code, True, False), word)
             for knob in ("CLOCK", "WINDOWED", "REEXTRACT", "LOG", "ALLOW_KNOBS"):
                 run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True,
                                      env=dict(os.environ, **{"OPENPETE_ORACLE_" + knob: "1"}))
