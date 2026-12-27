@@ -71,6 +71,7 @@
 #include "openpete_rumble.h"   /* pad_rumble: the one byte-to-motor path */
 #include "openpete_keymap.h"     /* [keys.mod.<id>] binding overrides */
 #include "game_extras.h"      /* game_get_id: [mod] game targeting */
+#include "mod_copies.h"       /* which of several copies of a mod loads */
 #include "mod_games.h"        /* requires_games / optional_games */
 #include "mod_mat_keys.h"     /* the keys of a [[material]] row */
 #include "openpete_identify.h" /* registered game ids */
@@ -1937,7 +1938,8 @@ typedef struct {
 /* defined later in this file */
 static int parse_manifest(const char* mod_dir, struct openpete_mod* mod,
                           const mod_identity_t* expect);
-static int manifest_identity(const char* mod_dir, mod_identity_t* out);
+static int manifest_identity(const char* mod_dir, mod_identity_t* out,
+                             char* version, size_t version_cap);
 static int identity_differs(const mod_identity_t* expect,
                             const mod_identity_t* now, const char* path);
 static void mod_register_key_defaults(const struct openpete_mod* mod, int enabled);
@@ -2123,7 +2125,7 @@ static void mod_hot_reload(struct openpete_mod* mod) {
     snprintf(ident.id, sizeof ident.id, "%s", mod->id);
     ident.id_long = mod->id_long;
     ident.api_pin = mod->api_pin;
-    if (manifest_identity(mod->dir, &now) != 0) {
+    if (manifest_identity(mod->dir, &now, NULL, 0) != 0) {
         OPL_ERROR_F("mods", "%s: reload manifest unreadable - keeping the "
                     "running object", mod->id);
         return;
@@ -4118,12 +4120,16 @@ static int identity_differs(const mod_identity_t* expect,
     return 0;
 }
 
-/** @brief Read only a manifest's identity ([mod] id and api) for a hot reload's pre-check.
+/** @brief Read only a manifest's identity ([mod] id and api) and version, for a hot reload's pre-check and the search for copies.
  *
  * @param mod_dir Mod directory.
  * @param out The identity.
- * @return 0, or -1 when mod.toml does not open or parse or has no id. */
-static int manifest_identity(const char* mod_dir, mod_identity_t* out) {
+ * @param version Receives the version; may be NULL.
+ * @param version_cap Size of @p version.
+ * @return 0, or -1 when mod.toml does not open or parse or has no id, or no
+ *         version when @p version is given: parse_mod_header refuses it. */
+static int manifest_identity(const char* mod_dir, mod_identity_t* out,
+                             char* version, size_t version_cap) {
     char path[MOD_PATH_MAX + 16];
     snprintf(path, sizeof path, "%s/mod.toml", mod_dir);
     FILE* fp = fopen(path, "r");
@@ -4138,7 +4144,10 @@ static int manifest_identity(const char* mod_dir, mod_identity_t* out) {
     if (id.ok) {
         identity_of(out, id.u.s, toml_int_in(t, "api"));
         free(id.u.s);
-        rc = 0;
+        toml_datum_t ver = toml_string_in(t, "version");
+        if (version && ver.ok) snprintf(version, version_cap, "%s", ver.u.s);
+        rc = version && !ver.ok ? -1 : 0;
+        if (ver.ok) free(ver.u.s);
     }
     toml_free(root);
     return rc;
@@ -6262,6 +6271,8 @@ typedef struct {
     char dir[MOD_PATH_MAX]; /* folder, or .unpacked/<id> for zip mods */
     int  boot_on;           /* in the enabled set (vs a deferred-entry
                              * load-all row) */
+    mod_identity_t who;     /* refs_drop_copies: the manifest's id and api */
+    char version[32];
 } mod_ref_t;
 
 /** @brief Return row i of a mod_ref_t vec, or NULL at or past the count.
@@ -6479,13 +6490,20 @@ static int scan_keep_for_game(const char* mods_dir, const char* id) {
     return 0;
 }
 
+/// @brief Report whether `<mods_dir>/<id>/` holds a mod.toml.
+static int mod_folder_present(const char* mods_dir, const char* id) {
+    char manifest[MOD_PATH_MAX + 12];
+    snprintf(manifest, sizeof manifest, "%s/%s/mod.toml", mods_dir, id);
+    return file_mtime(manifest) != (time_t)-1;
+}
+
 /** @brief Scan the mods root for candidate ids and append one mod_id_row_t per candidate to @p ids.
  *
  * A candidate is a subdirectory holding mod.toml, or an <id>.zip archive
  * that openpete_mod_unpack_zip_once extracts to .unpacked/<id>/ (content-hash stamped,
  * so it re-extracts only when the zip changes). Names starting with '.'
- * are skipped. A folder and a zip with the same id each append a row, and
- * mod_ref_resolve resolves the id to the folder. A mod whose manifest
+ * are skipped, and so is a zip beside a folder of its id: the folder is the
+ * copy a player edits, and one id gives one row. A mod whose manifest
  * names another game is dropped by scan_keep_for_game. Rows are in
  * readdir order.
  * @param mods_dir The mods root.
@@ -6504,14 +6522,15 @@ static int mods_scan(const char* mods_dir, mod_fvec* ids) {
         size_t nl = strlen(e->d_name);
         if (nl > 4 && strcmp(e->d_name + nl - 4, ".zip") == 0) {
             snprintf(id, sizeof id, "%.*s", (int)(nl - 4), e->d_name);
+            if (mod_folder_present(mods_dir, id)) {
+                OPL_INFO_F("mods", "%s: the folder mods/%s/ is used in its place", e->d_name, id);
+                continue;
+            }
             if (openpete_mod_unpack_zip_once(mods_dir, id) != 0 ||
                 !scan_keep_for_game(mods_dir, id))
                 continue;
         } else {
-            char manifest[MOD_PATH_MAX];
-            snprintf(manifest, sizeof manifest, "%s/%s/mod.toml", mods_dir,
-                     e->d_name);
-            if (file_mtime(manifest) == (time_t)-1) continue;
+            if (!mod_folder_present(mods_dir, e->d_name)) continue;
             if (!scan_keep_for_game(mods_dir, e->d_name)) continue;
             snprintf(id, sizeof id, "%s", e->d_name);
         }
@@ -6667,6 +6686,54 @@ static void enabled_id_skipped(const char* mods_dir, const char* want) {
         OPL_WARN_F("mods", "%s names \"%s\" but mods/%s/ has no mod.toml - skipped", s_order_src, want, want);
 }
 
+/** @brief Say that a ref is left out for another copy of its mod: a warning and a Mods panel row that name both folders, or a line when the enabled list names one folder twice. */
+static void ref_copy_note(const mod_ref_t* lost, const mod_ref_t* used) {
+    if (strcmp(lost->dir, used->dir) == 0) {
+        OPL_INFO_F("mods", "%s names \"%s\" more than once - its last place counts", s_order_src, lost->id);
+        return;
+    }
+    char why[MOD_ID_MAX * 2 + 160];
+    snprintf(why, sizeof why, "mods/%s (version %s) is the same mod and is used - remove one of the two",
+             used->id, used->version);
+    OPL_WARN_F("mods", "\"%s\" (version %s) is not loaded: %s", lost->id, lost->version, why);
+    mod_games_refused_add(lost->id, why);
+}
+
+/** @brief Leave out of a ref list each mod of which another copy is used (mod_copy_used).
+ *
+ * All of them would be refused as keyless otherwise. A mod whose manifest
+ * parse_manifest refuses takes no part, so it never displaces one that
+ * loads. An id too long to be stored whole counts as none, since two
+ * different ids can be cut to one text.
+ * @param refs The mod_ref_t vector, in priority order within the enabled set. */
+static void refs_drop_copies(mod_fvec* refs) {
+    const int n = (int)mod_fvec_count(refs);
+    mod_copy_t* c = n > 1 ? (mod_copy_t*)calloc((size_t)n, sizeof *c) : NULL;
+    if (!c) return;
+    for (int i = 0; i < n; i++) {
+        mod_ref_t* r = ref_at(refs, i);
+        if (manifest_identity(r->dir, &r->who, r->version, sizeof r->version) != 0 || r->who.id_long)
+            r->who.id[0] = 0;
+        c[i] = (mod_copy_t){r->who.id, r->version, r->who.api_pin, r->boot_on};
+    }
+    char* lost = (char*)calloc((size_t)n, 1);
+    for (int i = 0; lost && i < n; i++) {
+        const int used = mod_copy_used(c, n, i, MOD_API_SCOPED, OPENPETE_MOD_API_VERSION);
+        if (used == i) continue;
+        lost[i] = 1;
+        ref_copy_note(ref_at(refs, i), ref_at(refs, used));
+    }
+    int w = 0;
+    for (int i = 0; i < n; i++) {
+        if (lost && lost[i]) continue;
+        if (w != i) *ref_at(refs, w) = *ref_at(refs, i);
+        w++;
+    }
+    mod_fvec_truncate(refs, (size_t)w);
+    free(lost);
+    free(c);
+}
+
 /** @brief Resolve the mods root and append one mod_ref_t per mod to load to @p out, the enabled set first in priority order.
  *
  * openpete_mods_prepare, openpete_mods_init and
@@ -6679,7 +6746,8 @@ static void enabled_id_skipped(const char* mods_dir, const char* want) {
  * with a line that says why (enabled_id_skipped). Enabled refs get boot_on = 1. When the set came from
  * enabled.txt and the run is not headless, every other scanned mod is
  * appended with boot_on = 0 (loaded, entry deferred to its first enable),
- * so the Mods panel can list and enable it. Sets s_order_src for the
+ * so the Mods panel can list and enable it. Of several copies of one mod
+ * from api MOD_API_SCOPED on the list keeps one (refs_drop_copies). Sets s_order_src for the
  * warnings.
  * @param opts Parsed options, or NULL.
  * @param mods_dir Receives the mods root.
@@ -6767,7 +6835,8 @@ static int mods_discover(const openpete_options_t* opts,
     }
     mod_fvec_free(&ids);
     mod_fvec_free(&order);
-    return n_out;
+    refs_drop_copies(out);
+    return (int)mod_fvec_count(out);
 }
 
 /** @brief Report one mod's required games with no disc in the library, for openpete_mods_missing_games.

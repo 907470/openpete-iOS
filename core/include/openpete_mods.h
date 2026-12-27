@@ -729,7 +729,7 @@ int openpete_mods_snap_svc_links(const openpete_mods_snap_t* s, const char* mod_
  * @return 1 when filled, 0 for an index out of range. Strings live in the mod table. */
 int openpete_mods_bundle_paths(int i, const char** dir, const char** obj);
 
-/** @brief Return the number of mods refused at load for a game their manifest requires.
+/** @brief Return the number of mods refused at load: for a game their manifest requires, or as a second copy of a mod that loads.
  *
  * A refused mod is not in the loaded table; the Mods panel lists these
  * rows beside it, each with its reason.

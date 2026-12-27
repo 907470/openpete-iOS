@@ -54,8 +54,8 @@ the zip's hash is unchanged and every file is still there in full. A file
 that is missing, or shorter than in the zip, brings a fresh unpack at the next
 start and one line in the log, and so does one whose content is not the zip's
 at the one start that reads them all. Edits to unpacked files are lost that
-way: to change a mod, unzip it into `mods/<id>/` and edit that copy. A folder
-and a zip with the same ID resolve to the folder.
+way: to change a mod, unzip it into `mods/<id>/` and edit that copy. When a
+folder and a zip have the same ID, the folder loads and the zip is ignored.
 
 A zip mod's directory is `mods/.unpacked/<id>/`, so its `data/`
 (`api->data_dir()`) and the `config.toml` the Mods tab writes live there. Both

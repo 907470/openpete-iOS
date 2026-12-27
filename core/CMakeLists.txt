@@ -239,6 +239,7 @@ add_library(openpete_core STATIC
     mods/mod_loader.c
     mods/mod_prepare.c
     mods/mod_games.c
+    mods/mod_copies.c
     mods/mod_mat_keys.c
     mods/mod_modset.c
     mods/mod_draw.c

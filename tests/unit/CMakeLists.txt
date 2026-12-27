@@ -1634,6 +1634,16 @@ set_target_properties(mod_material_resolve_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_material_resolve_test COMMAND mod_material_resolve_test)
 set_tests_properties(mod_material_resolve_test PROPERTIES LABELS "mods")
 
+# mod_copies_test - which of several copies of one mod loads
+# (core/mods/mod_copies.c): the version order and the choice.
+add_executable(mod_copies_test
+    mod_copies_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_copies.c)
+target_include_directories(mod_copies_test PRIVATE ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_copies_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_copies_test COMMAND mod_copies_test)
+set_tests_properties(mod_copies_test PROPERTIES LABELS "mods")
+
 # mod_games_test - the games a mod names besides the one it runs on
 # (core/mods/mod_games.c): list merging and limits, the route of a disc call
 # for every role and install state against a fake library lookup, the first

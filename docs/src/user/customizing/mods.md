@@ -40,7 +40,14 @@ A `.zip` is unpacked into `mods/.unpacked/<id>/` on the next start, where
 `<id>` is the zip's file name without `.zip`. The zip must hold `mod.toml`
 at its root, or inside one top-level folder. Replacing the zip with a new
 version keeps the mod's `data/` folder and the settings changed in the
-Mods tab.
+Mods tab. A folder and a `.zip` of the same name count as one mod, and the
+folder is used.
+
+Of two copies of one mod under different names, such as `my-mod-1.0.zip` and
+`my-mod-1.1.zip`, one loads: the copy `enabled.txt` lists, else the higher
+version. The Mods tab shows the other as not loaded; remove the one you do not
+want. Copies made for an openpete before v0.5.0 load side by side, with doubled
+effects.
 
 ## Choosing which mods load
 

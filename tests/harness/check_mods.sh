@@ -1369,6 +1369,49 @@ else
     bad "zip/build caches missed on the second boot"
 fi
 
+# ── 15a. copies of one mod ───────────────────────────────────────────────
+# Boot 1, without enabled.txt: a folder beside its own zip (the folder loads,
+# once); three copies under different names with one manifest id (the highest
+# version loads, which is neither the first nor the last); two mods below api 13
+# and one above that share an id (the two load side by side, the third is
+# refused); a copy whose manifest has no version, listed later than one whose
+# version is empty (the manifest is refused, and the other loads). Boot 2: enabled.txt names one mod twice, and its last place counts.
+say "copies of one mod"
+copy_of() { # copy_of <folder> <id> <version> <api>
+    mkdir -p "$WORK/copies/$1/src"
+    printf '[mod]\nid = "%s"\nversion = "%s"\napi = %s\n' "$2" "$3" "$4" > "$WORK/copies/$1/mod.toml"
+    printf '#include <openpete_mod_api.h>\nint openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {\n    api->log(self, OP_MOD_LOG_INFO, "entered %s %s");\n    return 0;\n}\n' \
+        "$2" "$3" > "$WORK/copies/$1/src/entry.c"
+}
+copies_expect() { # copies_expect <label> <entries, in load order>
+    local got
+    got="$(run_game "$WORK/copies" 100 | grep -oE 'entered [a-z]+ [0-9.]+' | paste -sd, -)"
+    if [ "$got" = "$2" ]; then ok "$1"; else bad "$1: \"$got\""; fi
+}
+copy_of a-zipped zipped 2.0 12
+python3 - "$WORK/copies" <<'PYEOF'
+import sys, zipfile
+root = sys.argv[1]
+with zipfile.ZipFile(root + '/a-zipped.zip', 'w') as z:
+    for name in ('mod.toml', 'src/entry.c'):
+        z.write(f'{root}/a-zipped/{name}', name)
+PYEOF
+copy_of a-zipped zipped 1.0 12
+copy_of named-1.1 named 1.1 "$API_VER"
+copy_of named-1.10 named 1.10 "$API_VER"
+copy_of named-1.9 named 1.9 "$API_VER"
+copy_of old-1 old 1 12
+copy_of old-2 old 3 12
+copy_of old-3 old 2 "$API_VER"
+copy_of part-1 part 1 "$API_VER"
+sed -i 's/^version.*/version = ""/' "$WORK/copies/part-1/mod.toml"
+copy_of part-2 part 2 "$API_VER"
+sed -i '/^version/d' "$WORK/copies/part-2/mod.toml"
+copies_expect "folder over zip, highest version, older mods as they were, a refused copy out of the choice" \
+    "entered zipped 1.0,entered named 1.10,entered old 1,entered old 3,entered part 1"
+printf 'named-1.10\nold-1\nnamed-1.10\n' > "$WORK/copies/enabled.txt"
+copies_expect "a name listed twice: its last place" "entered old 1,entered named 1.10"
+
 # ── 15b. zip mods: a changed zip keeps the player's data/ and config.toml ──
 # A zip mod counts its boots in <data_dir>/count.txt and reads the config
 # key `level` (its zip ships config.toml with level = 1). Boot 1 runs v1.
