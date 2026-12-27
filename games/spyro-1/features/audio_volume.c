@@ -9,7 +9,8 @@
 //                               g_Spu.m_SoundVolume = unk_0x320 * 0x1000 / 0x3FFF
 //                                 (PlaySound scales every voice by this)
 //   D_80075748  music slider  -> g_Spu.m_MusicVolume = slider << 11
-//                               g_Spu.m_CommonAttr.cd.volume.{left,right}
+//                               g_Spu.m_CommonAttr.cd.volume.{left,right},
+//                                 handed to the SPU by SpuSetCommonAttr
 //                                 (spu.c also refuses to start music at 0)
 //
 // PRESETS. --sfx / --music write those globals so a launch starts at the
@@ -27,6 +28,10 @@
 // only move the host-side request (core/runtime/run.c), so a UI-thread edit
 // never lands in gameplay RAM off-schedule.
 //
+// The music row's stores reach the SPU only through the SpuSetCommonAttr call
+// the menu makes after them, and the game's next one may be a level away, so a
+// stamp sets the CD volume register as well.
+//
 // MUSIC GAIN. XA music reaches the SPU's CD input, where the SPU applies the
 // CD volume the game writes (SpuSetCommonAttr) and the main volume, as the
 // hardware does. The music-WAV override plays outside the SPU, so the mirror
@@ -42,6 +47,7 @@
 
 #include "openpete.h"        /* openpete_get/set_{sfx,music}_volume */
 #include "music_override.h"  /* music_override_set_gain */
+#include "psyq/psyq_thunk_state.h"    /* psyq_spu_cd_volume_set */
 #include "psx_runtime_internal.h"     /* CPUState + its read/write callbacks */
 
 #include <stdint.h>
@@ -103,10 +109,11 @@ static uint32_t music_derived(int level) {
     return (uint32_t)level << 11;       /* g_Spu.m_MusicVolume */
 }
 
-/** @brief Writes the music slider and its derived g_Spu fields as the options menu would.
+/** @brief Writes the music slider and its derived g_Spu fields, and sets the SPU's CD volume, as the options menu would.
  *
  * Stores the level to D_80075748, m_MusicVolume = level << 11, and that
- * volume into both halves of m_CommonAttr.cd.volume.
+ * volume into both halves of m_CommonAttr.cd.volume and into the SPU's two
+ * CD volume registers, which music already playing is mixed with.
  * @param cpu The guest CPU state.
  * @param level The slider level, 0 to 10. */
 static void music_stamp(CPUState* cpu, int level) {
@@ -115,6 +122,7 @@ static void music_stamp(CPUState* cpu, int level) {
     cpu->write_word(ADDR_SPU_MUSIC_VOL, vol);
     /* cd.volume is two shorts side by side: low half left, high half right. */
     cpu->write_word(ADDR_SPU_CD_VOLUME, (vol & 0xFFFFu) | (vol << 16));
+    psyq_spu_cd_volume_set((int16_t)vol);
 }
 
 typedef struct {

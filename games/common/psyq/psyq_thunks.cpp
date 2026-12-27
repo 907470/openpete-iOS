@@ -4503,6 +4503,17 @@ static void spyro_apply_music_gain(void) {
     music_override_set_gain(s_cdVolume * s_spuMainVolume);
 }
 
+/* Documented at the declaration in psyq_thunk_state.h. */
+extern "C" void psyq_spu_cd_volume_set(int16_t volume) {
+    SpuCommonAttr attr = {};
+    attr.mask = SPU_COMMON_CDVOLL | SPU_COMMON_CDVOLR;
+    attr.cd.volume.left = volume;
+    attr.cd.volume.right = volume;
+    SpuSetCommonAttr(&attr);
+    s_cdVolume = (float)(volume > 0 ? volume : 0) / 32768.0f;
+    spyro_apply_music_gain();
+}
+
 /** @brief Thunk for libspu SpuSetCommonAttr: PsyCross's SpuSetCommonAttr, and the music gain from the main and CD volumes.
  *
  * An attribute span that runs past its region applies nothing.

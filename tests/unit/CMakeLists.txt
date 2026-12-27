@@ -756,6 +756,7 @@ add_executable(audio_volume_test
     ${CMAKE_SOURCE_DIR}/games/spyro-1/features/audio_volume.c)
 target_include_directories(audio_volume_test PRIVATE
     ${CMAKE_SOURCE_DIR}/games/spyro-1
+    ${CMAKE_SOURCE_DIR}/games/common
     ${CMAKE_SOURCE_DIR}/core/include
     ${CMAKE_SOURCE_DIR}/core/host
     ${CMAKE_SOURCE_DIR}/core/include/psxrt)

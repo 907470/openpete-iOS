@@ -117,6 +117,12 @@ void     psyq_cd_stream_pump(int wait) OP_REQUIRES(sim);
  * @param id The state's id, not read: the song's own id is in the pack. */
 void     psyq_music_state_loaded(uint64_t id) OP_REQUIRES(sim);
 
+/** @brief Set the SPU's left and right CD volume registers, and the WAV override's gain with them, as a guest SpuSetCommonAttr with the two CD volume bits does.
+ *
+ * Reads and writes no guest RAM.
+ * @param volume The register value of both sides, 0 to 0x7FFF. */
+void     psyq_spu_cd_volume_set(int16_t volume);
+
 /* The thunk layer's row of the game's state stores (openpete_state_stores.h). */
 #define PSYQ_MUSIC_STATE_STORE { "music", OPENPETE_STORE_REBUILD, psyq_music_state_loaded, NULL }
 
