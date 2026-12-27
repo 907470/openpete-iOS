@@ -342,9 +342,6 @@ struct openpete_mod {
      * present. */
     unsigned pad_absent_logged;
     int      pad_present_logged;
-    /* Slots this mod has published a rumble pair for, so disabling or
-     * unloading it silences exactly those and nothing else. */
-    unsigned pad_rumble_slots;
     int      pad_rumble_slot0_logged;
     mod_fvec cfg_rows;   /* mod_cfg_row_t; [[config]] schema */
     mod_fvec mat_rows;   /* mod_material_row_t; [[material]] */
@@ -391,7 +388,8 @@ struct openpete_mod {
     int   entered;       /* openpete_mod_entry has run; load-all rows
                           * defer it to their first enable so a
                           * boot-disabled mod runs zero code */
-    unsigned toggles;    /* live toggles applied this session */
+    _Atomic unsigned toggles; /* live toggles applied this session; a
+                          * mod's own threads read it in pad_rumble */
     unsigned last_toggle_tick; /* canonical tick of the last one */
     int   in_entry;      /* its entry is running: links it registers are
                           * implied by the entry's order event */
@@ -661,12 +659,7 @@ static void mod_strip_registrations(struct openpete_mod* mod) {
     memset(mod->mouse_mark, 0, sizeof mod->mouse_mark);
     mod->pad_absent_logged  = 0;
     mod->pad_present_logged = 0;
-    /* A mod that goes away stops its motors. The pair is level-triggered, so
-     * without this the last one it published would keep being re-driven. */
-    for (int sl = 1; sl < OPENPETE_MOD_PAD_SLOTS; sl++)
-        if (mod->pad_rumble_slots & (1u << sl))
-            openpete_rumble_mod_clear(sl);
-    mod->pad_rumble_slots = 0;
+    openpete_rumble_mod_release(mod);
     mod->pad_rumble_slot0_logged = 0;
     openpete_mods_chain_remove_owner(mod->id);
     openpete_mods_draw_remove_owner(mod->id);
@@ -2977,6 +2970,7 @@ static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on,
                id, on ? "ENABLED" : "DISABLED", canonical_tick);
     /* Notify AFTER the flip. */
     toggle_hook_run(mod, cpu, on);
+    if (!on) openpete_rumble_mod_release(mod);
     /* The restore of the mod's host-control writes is queued after the
      * requests its toggle-off hook made, so it sees their result. */
     if (!on) openpete_mods_hc_on_disable(mod);
@@ -3498,13 +3492,19 @@ static int api_pad_read(openpete_mod_t* self, uint32_t slot,
     return 0;
 }
 
+/// @brief Report whether a mod was switched off this session; a dependency that entered at boot without being enabled is not.
+static int switched_off(const struct openpete_mod* mod) { return mod->toggles && !mod->enabled; }
+
 /** @brief Drive the rumble motors of pad slot 1 to 3 for the mod.
  *
  * Slot 0 is the game's own actuator table and is refused, with an error
  * logged once; a slot at or above OPENPETE_MOD_PAD_SLOTS is refused with an
  * error each call. Inside a present hook it is refused; during speculative
- * or replayed ticks it is accepted and does nothing. The slot is recorded so
- * mod_strip_registrations stops its motors.
+ * or replayed ticks it is accepted and does nothing, and so it is for a mod
+ * switched off this session, whose code still runs in a reload's entry, its
+ * toggle hook, a thread or an export. The slot becomes this mod's, whichever
+ * drove it before. A disable that comes in on another thread after the first
+ * test is seen by the second, so no pair outlives it.
  * @param self The calling mod; NULL returns -1.
  * @param slot Pad slot.
  * @param small_byte Small motor strength; only the low 8 bits are used.
@@ -3535,10 +3535,11 @@ static int api_pad_rumble(openpete_mod_t* self, uint32_t slot,
      * like audio. The call is accepted and does nothing, so a mod driving
      * rumble from a tick hook needs no speculation test of its own. */
     if (openpete_speculative || openpete_replaying) return 0;
+    if (switched_off(self)) return 0;
 
-    self->pad_rumble_slots |= 1u << slot;
-    openpete_rumble_mod_set((int)slot, (int)(small_byte & 0xFFu),
+    openpete_rumble_mod_set((int)slot, self, (int)(small_byte & 0xFFu),
                             (int)(large_byte & 0xFFu));
+    if (switched_off(self)) openpete_rumble_mod_release(self);
     return 0;
 }
 

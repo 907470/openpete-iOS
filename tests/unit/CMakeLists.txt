@@ -863,6 +863,25 @@ set_target_properties(rumble_response_test PROPERTIES C_STANDARD 11)
 add_test(NAME rumble_response_test COMMAND rumble_response_test
          ${CMAKE_CURRENT_SOURCE_DIR}/data/rumble-response/reference.tsv)
 
+# rumble_owner_test - the pair of a mod-driven rumble slot and whose it is
+# (core/input/host_rumble.c), with two threads driving one slot. The pad
+# and the input layer are stubs; SDL supplies the atomics.
+if(NOT WIN32 AND TARGET SDL3::SDL3-static)
+    add_executable(rumble_owner_test
+        rumble_owner_test.c
+        ${CMAKE_SOURCE_DIR}/core/input/host_rumble.c
+        ${CMAKE_SOURCE_DIR}/core/input/rumble_response.c
+        ${CMAKE_SOURCE_DIR}/core/input/rumble_motor.c)
+    target_include_directories(rumble_owner_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/host
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+    target_link_libraries(rumble_owner_test PRIVATE SDL3::SDL3-static Threads::Threads m)
+    set_target_properties(rumble_owner_test PROPERTIES C_STANDARD 11)
+    add_test(NAME rumble_owner_test COMMAND rumble_owner_test)
+    set_tests_properties(rumble_owner_test PROPERTIES LABELS "mods")
+endif()
+
 # stick_response_test - --stick-response's mappings over the whole SDL axis
 # range, console against the measured table data/stick-response/
 # (tools/stick_response_measure.py). SDL-free: stick_response.c alone.

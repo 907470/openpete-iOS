@@ -1667,6 +1667,27 @@ else
     bad "no active window after re-enable"
 fi
 
+# ── 16a. a mod switched off stops the motors it drives ───────────────────
+# The Apply reloads the mod while it is off, and its entry drives them again.
+say "live toggle: a disable stops the mod's rumble"
+mkdir -p "$WORK/rumble/rumbler/src"
+printf '[mod]\nid = "rumbler"\nversion = "0.0.1"\napi = %s\n[[config]]\nkey = "n"\ntype = "int"\ndefault = 0\n' "$API_VER" > "$WORK/rumble/rumbler/mod.toml"
+cat > "$WORK/rumble/rumbler/src/rumbler.c" <<'CEOF'
+#include <openpete_mod_api.h>
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    api->log(self, OP_MOD_LOG_INFO, "rumbler entered");
+    return api->pad_rumble(self, 1, 0, 200) == 0 ? 0 : 1;
+}
+CEOF
+echo rumbler > "$WORK/rumble/enabled.txt"
+got="$(OPENPETE_RUMBLE_LOG=1 OPENPETE_MODS_TOGGLE='20:rumbler:0' OPENPETE_MODS_CFG_APPLY='40:rumbler:n=1' run_game "$WORK/rumble" 400 |
+       grep -oE 'rumbler entered|hot reload: rumbler|slot 1 pair: bytes \{0, 200\}|rumbler DISABLED|slot 1 pair cleared' | paste -sd, -)"
+if [ "$got" = "rumbler entered,slot 1 pair: bytes {0, 200},rumbler DISABLED,slot 1 pair cleared,hot reload: rumbler,rumbler entered,hot reload: rumbler" ]; then
+    ok "the pair is cleared at the disable, and a reload of the disabled mod drives nothing"
+else
+    bad "events: $got"
+fi
+
 # ── 17. process handoff: checkpoint -> exec -> restore ────────────────────
 # OPENPETE_HANDOFF_AT=2000 checkpoints the session and execs the same
 # image mid-run; the fresh process resumes the state and runs to the
