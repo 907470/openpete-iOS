@@ -185,6 +185,8 @@ add_custom_command(
             --site-dir ${CMAKE_CURRENT_BINARY_DIR}/docs-site
     COMMAND ${CMAKE_COMMAND} -E touch ${_docs_stamp}
     DEPENDS ${CMAKE_SOURCE_DIR}/core/include/openpete_mod_api.h
+            ${CMAKE_SOURCE_DIR}/core/include/openpete_mod_prepare.h
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare_table.c
             ${CMAKE_SOURCE_DIR}/core/include/openpete_mod_ui.h
             ${CMAKE_SOURCE_DIR}/core/include/openpete_imgui.h
             ${CMAKE_SOURCE_DIR}/third_party/imgui/imgui.h

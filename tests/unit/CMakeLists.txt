@@ -1811,6 +1811,12 @@ file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_deps_scratch)
 add_test(NAME mod_deps_test COMMAND mod_deps_test ${CMAKE_CURRENT_BINARY_DIR}/mod_deps_scratch)
 set_tests_properties(mod_deps_test PROPERTIES LABELS "mods")
 
+# prepare_table - the compile-time checks that make every mod api entry declare
+# whether a prepare step may call it (core/mods/mod_prepare_table.c), broken
+# one at a time under each compiler found.
+add_test(NAME prepare_table COMMAND ${CMAKE_SOURCE_DIR}/tests/harness/check_prepare_table.sh)
+set_tests_properties(prepare_table PROPERTIES LABELS "mods")
+
 # tracer_snapshot_test - the Spyro 1 tracer set copy clamps the guest set
 # count to the game's four-entry tables (fake bus, no game link).
 add_executable(tracer_snapshot_test

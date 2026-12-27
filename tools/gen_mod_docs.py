@@ -10,6 +10,9 @@ scripts/build-docs.sh):
                    splitters, supporting types) + core/include/
                    openpete_mod_ui.h (the separately versioned widget
                    vtable, appended as `## UI widgets`)
+                   + core/mods/mod_prepare_table.c (whether a prepare
+                   step may call the entry; printed once
+                   OPENPETE_MOD_PREPARE_API_VERSION is above 0)
   spyro-1/functions.md
                 <- manifest/symbols.toml x prototypes.toml (overridable
                    functions: address, natural signature +
@@ -279,6 +282,28 @@ def scan_types(pre: str):
 MEMBER_NAME_RE = re.compile(r"\(\s*\*\s*(\w+)\s*\)")
 
 
+PREPARE_ROW_RE = re.compile(r'^    (YES|NO)\((\w+)(?:, "([^"]*)")?\)', re.M)
+
+
+def read_prepare_rows(table: Path) -> dict:
+    """MOD_API_PREPARE_TABLE as {entry: None for a YES row, else the NO
+    row's reason}."""
+    text = table.read_text(encoding="utf-8")
+    text = text[text.index("#define MOD_API_PREPARE_TABLE("):]
+    text = text[:text.index("\n\n")]
+    return {name: None if kind == "YES" else reason
+            for kind, name, reason in PREPARE_ROW_RE.findall(text)}
+
+
+def prepare_text(rows: dict, name: str) -> str:
+    """Whether a prepare step may call an entry, as `yes` or `no, <reason>`;
+    exits when the table has no row for it."""
+    if name not in rows:
+        sys.exit(f"gen_mod_docs: api->{name} has no row in "
+                 "MOD_API_PREPARE_TABLE (core/mods/mod_prepare_table.c)")
+    return "yes" if rows[name] is None else f"no, {rows[name]}"
+
+
 def gen_api(api_header: Path):
     src = api_header.read_text(encoding="utf-8")
 
@@ -317,6 +342,11 @@ def gen_api(api_header: Path):
     members = 0
     sections = []          # rendered per-entry sections, in header order
     index = []             # (group, name, since, brief) for the index table
+    # The prepare step is described from the version an engine runs it.
+    rows = read_prepare_rows(REPO / "core/mods/mod_prepare_table.c")
+    prepare = header_define(
+        (api_header.parent / "openpete_mod_prepare.h").read_text(encoding="utf-8"),
+        "OPENPETE_MOD_PREPARE_API_VERSION")
     group = ""
     for comments, decl in split_members(body):
         prose = ""
@@ -341,6 +371,10 @@ def gen_api(api_header: Path):
         sections.append(f"```c\n{decl}\n```\n")
         if prose:
             sections.append(md_prose(dox_to_md(prose)) + "\n")
+        if name_m:
+            in_prepare = prepare_text(rows, name)
+            if prepare:
+                sections.append(f"Available in prepare: {in_prepare}.\n")
         since_m = re.search(r"@since\s+api\s+(\d+)", prose)
         # @brief runs to the next blank line or @tag; the index keeps
         # its first sentence.
