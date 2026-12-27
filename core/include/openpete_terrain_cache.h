@@ -738,8 +738,8 @@ openpete_tercache_off openpete_native_tercache_off(void) OP_REQUIRES_SHARED(sim)
 void openpete_native_tercache_service_headless(void) OP_REQUIRES_SHARED(sim);
 
 /* ---- HD texture-replacement fold (pack art in the retained path) --------
- * Defined in native_render.c (owner of the pack-registry and pack-fog
- * helpers plus the frame upload point). The feeder's bake interns one entry
+ * Defined by the native renderer, whose present uploads the queued pack art
+ * before its first render pass. The feeder's bake interns one entry
  * per emitted textured tri; the retained fragment stage samples the fold
  * atlas instead of the VRAM model when a face carries an entry id (upper
  * halves of the mat_far1/mat_near1 clut words). The entry table grows on
@@ -913,9 +913,13 @@ uint32_t openpete_native_hdfold_epoch(void);
  * the epoch. Creates the atlas when it does not exist; a failed creation
  * drops the queue. A growth uploads at most 96 placements per call into the
  * taller atlas and makes it live when all are in. No-op when nothing is
- * queued, no growth is requested, or native render is off. Serialized with
- * openpete_native_hdfold_intern by the fold mutex. */
-void openpete_native_hdfold_flush(void);
+ * queued, no growth is requested, or @p dev is NULL. Serialized with
+ * openpete_native_hdfold_intern by the fold mutex.
+ * @param dev Device that owns the atlas. */
+void openpete_native_hdfold_flush(struct rhi_device *dev);
+/** @brief Destroy the fold atlas and a growth's taller atlas; the device is idle.
+ * @param dev Device that owns them. */
+void openpete_native_hdfold_shutdown(struct rhi_device *dev);
 /** @brief Create the fold atlas and make it resident ahead of first use.
  *
  * A 1x1 upload transitions the image, so the driver's allocation and

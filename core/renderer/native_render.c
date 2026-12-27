@@ -8563,7 +8563,7 @@ void openpete_native_tercache_service_headless(void) OP_REQUIRES_SHARED(sim)
     /* The fold atlas's uploads and growth advance once per VBL as a
      * windowed present's flush advances them, outside a frame as one-shot
      * submits; a no-op with nothing queued. */
-    openpete_native_hdfold_flush();
+    openpete_native_hdfold_flush(s_nr.dev);
 }
 
 uint64_t openpete_native_render_acquire_sheds(void)
@@ -13963,6 +13963,10 @@ static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n)
     memcpy(idx, s_txmat_out, (size_t)n * sizeof(int));
     for (int j = 0; j < m; j++) s_txmat_b[slots[j]].used = 0;
 }
+/* How long the window size must hold still before a resize is adopted. Long
+ * enough to span a drag's per-pixel steps, short enough to feel immediate. */
+#define NR_RESIZE_SETTLE_NS (150ull * 1000ull * 1000ull)
+
 /* ---- HD texture replacement ---------------------------------------------
  * Identity comes from the upload-time registry (texture_pack_resolve, per
  * TRI - run-union boxes vary with per-frame clipping); the pack match is
@@ -14065,6 +14069,14 @@ static void hd_pending_add(uint64_t key, const unsigned char *px, unsigned char 
         (__typeof__(s_hd_pending[0])){ key, own ? own : px, own, w, h, box_w, box_h };
 }
 
+/** @brief Return how many images are queued for upload.
+ *
+ * @return The count. */
+static int hd_pending_count(void)
+{
+    return s_hd_pending_n;
+}
+
 /** @brief Return the slot a key would take in the HD cache.
  *
  * @param key Identity key.
@@ -14086,14 +14098,15 @@ static int hd_cache_insert_slot(uint64_t key)
 /** @brief Retire the cached textures of framebuffer-snapshot images the store no longer holds, and drop their queued uploads.
  *
  * Runs on the presenting thread at flush time; the texture of an evicted
- * entry is destroyed once the frames that may still sample it retire. */
-static void hd_evict_fb_snapshots(void)
+ * entry is destroyed once the frames that may still sample it retire.
+ * @param dev Device that owns the textures. */
+static void hd_evict_fb_snapshots(rhi_device *dev)
 {
     for (int i = 0; i < s_hd_fb_n; ) {
         const int c = s_hd_fb_slot[i];
         if (openpete_fb_snapshot_key_live(s_hd_cache[c].key)) { i++; continue; }
         rhi_texture *t = s_hd_cache[c].tex;
-        rhi_destroy_texture_deferred(s_nr.dev, t);
+        rhi_destroy_texture_deferred(dev, t);
         s_hd_cache[c].tex = NULL;
         s_hd_cache[c].key = HD_KEY_TOMB;
         s_hd_fb_slot[i] = s_hd_fb_slot[--s_hd_fb_n];
@@ -14124,19 +14137,16 @@ static void hd_evict_fb_snapshots(void)
  * the slip clamp. Returns flatten below 12 because ~7 ms of the burst is a
  * fixed cost no cap divides, while a lower cap only lengthens the run of
  * frames drawing stock. */
-/* How long the window size must hold still before a resize is adopted. Long
- * enough to span a drag's per-pixel steps, short enough to feel immediate. */
-#define NR_RESIZE_SETTLE_NS (150ull * 1000ull * 1000ull)
-
 #define HD_CREATE_PER_FRAME 12
 
 /** @brief Refuse a queued pack or mod image over the GPU's largest texture: name it once and keep its key in the cache without a texture, so its draws stay stock and it is not queued again.
+ * @param dev Device whose limit holds.
  * @param i Index into s_hd_pending.
  * @param slot The free cache slot of its key.
  * @return 1 when refused, else 0. */
-static int hd_refuse_oversize(int i, int slot)
+static int hd_refuse_oversize(rhi_device *dev, int i, int slot)
 {
-    const uint32_t max = rhi_max_image_dimension(s_nr.dev);
+    const uint32_t max = rhi_max_image_dimension(dev);
     const int w = s_hd_pending[i].w, h = s_hd_pending[i].h;
     if (s_hd_pending[i].own || ((uint32_t)w <= max && (uint32_t)h <= max)) return 0;
     fprintf(stderr, "[texpack] replacement image of %dx%d is over this GPU's limit of %u - the game's own "
@@ -14153,20 +14163,21 @@ static int hd_refuse_oversize(int i, int slot)
  * window drawn minified (a pause shrink) reads the level matching its
  * footprint; its trilinear sampler equals the linear one at or above 1:1.
  * Pack and mod pixels get a single-level texture.
+ * @param dev Device that owns the texture.
  * @param i Index into s_hd_pending.
  * @param slot The free cache slot of its key.
  * @return The texture, or NULL when creation failed or the image is over the
  *         GPU's size limit (hd_refuse_oversize). */
-static rhi_texture *hd_make_texture(int i, int slot)
+static rhi_texture *hd_make_texture(rhi_device *dev, int i, int slot)
 {
-    if (hd_refuse_oversize(i, slot)) return NULL;
+    if (hd_refuse_oversize(dev, i, slot)) return NULL;
     unsigned char *own = s_hd_pending[i].own;
     const bool snapshot = own != NULL;
     const int bw = s_hd_pending[i].box_w, bh = s_hd_pending[i].box_h;
     const int w  = s_hd_pending[i].w,     h  = s_hd_pending[i].h;
-    rhi_texture *t = snapshot ? rhi_create_rgba8_mipped(s_nr.dev, (uint32_t)w, (uint32_t)h)
-                              : rhi_create_rgba8(s_nr.dev, (uint32_t)w, (uint32_t)h);
-    if (t) rhi_update_rgba8(s_nr.dev, t, s_hd_pending[i].px);
+    rhi_texture *t = snapshot ? rhi_create_rgba8_mipped(dev, (uint32_t)w, (uint32_t)h)
+                              : rhi_create_rgba8(dev, (uint32_t)w, (uint32_t)h);
+    if (t) rhi_update_rgba8(dev, t, s_hd_pending[i].px);
     free(own);                                  /* staged: the upload copied it */
     if (!t || snapshot) return t;
     /* Filter choice. An image that is an exact integer multiple of the
@@ -14181,7 +14192,7 @@ static rhi_texture *hd_make_texture(int i, int slot)
      * invariant (7x/12x and 14x/24x measured pixel-for-pixel identical). */
     const int exact = bw > 0 && bh > 0 &&
                       w % bw == 0 && h % bh == 0 && w / bw > 0 && h / bh > 0;
-    if (!exact) rhi_texture_set_filter_linear(s_nr.dev, t);
+    if (!exact) rhi_texture_set_filter_linear(dev, t);
     return t;
 }
 
@@ -14189,8 +14200,8 @@ static rhi_texture *hd_make_texture(int i, int slot)
  *
  * Call outside any render pass. Entries past the cap stay queued for the
  * next present; an owned copy is freed once staged or dropped.
- */
-static void hd_flush_pending(void)
+ * @param dev Device that owns the textures. */
+static void hd_flush_pending(rhi_device *dev)
 {
     static int cap = -1;
     if (cap < 0) {
@@ -14198,7 +14209,7 @@ static void hd_flush_pending(void)
         const char *e = op_envrow_get("OPENPETE_HD_CREATE_CAP");
         if (e && *e) { int v = atoi(e); if (v > 0) cap = v; }
     }
-    hd_evict_fb_snapshots();
+    hd_evict_fb_snapshots(dev);
     int made = 0;
     int i = 0;
     for (; i < s_hd_pending_n; i++) {
@@ -14215,7 +14226,7 @@ static void hd_flush_pending(void)
             free(own);
             continue;
         }
-        rhi_texture *t = hd_make_texture(i, idx);
+        rhi_texture *t = hd_make_texture(dev, i, idx);
         if (!t) continue;
         s_hd_cache[idx].key = key;
         s_hd_cache[idx].tex = t;
@@ -14232,22 +14243,20 @@ static void hd_flush_pending(void)
     }
 }
 
-static void hdfold_shutdown(void);
-
-/** @brief Destroy every HD replacement texture, the HD-fold atlas and every queued upload's owned copy.
+/** @brief Destroy every HD replacement texture and every queued upload's owned copy.
  *
  * Runs at renderer shutdown with the device idle, before the device is
- * destroyed. */
-static void hd_cache_shutdown(void)
+ * destroyed.
+ * @param dev Device that owns the textures. */
+static void hd_cache_shutdown(rhi_device *dev)
 {
     for (int i = 0; i < HD_CACHE_SLOTS; i++) {
-        if (s_hd_cache[i].tex) rhi_destroy_texture(s_nr.dev, s_hd_cache[i].tex);
+        if (s_hd_cache[i].tex) rhi_destroy_texture(dev, s_hd_cache[i].tex);
         s_hd_cache[i].tex = NULL; s_hd_cache[i].key = 0;
     }
     s_hd_fb_n = 0;
     for (int i = 0; i < s_hd_pending_n; i++) free(s_hd_pending[i].own);
     s_hd_pending_n = 0;
-    hdfold_shutdown();
 }
 
 /* Draw a bucket's textured vert range [first_vert, first_vert+vert_count),
@@ -15388,7 +15397,7 @@ static void tp_pack_fog(const psx_material* m, int cly, int fog_delta,
 }
 
 /* ---- HD texture-replacement fold: pack art in the RETAINED terrain path.
- * The sub-run model above resolves per tri at draw time and rebinds per
+ * The textured draw resolves per tri at draw time and rebinds per
  * file; the retained sector-mesh cache instead interns one ENTRY per
  * (file, material) at bake time - file pixels packed into one shared
  * atlas, the fog transform tp_pack_fog computes per sub-run baked per
@@ -15971,7 +15980,7 @@ static int hdfold_intern_pack(int tpx, int tpy, int clx, int cly, int bpp,
                   : shift ? fs[c] * fN.b[c] + (1.0f - fN.a[c]) * (fo[c] / 255.0f)
                   :         fN.b[c];
     }
-    /* Filter class (the per-file rule hd_flush_pending applies): an exact
+    /* Filter class (the per-file rule hd_make_texture applies): an exact
      * integer multiple of its texel box samples NEAREST (bit-identical to
      * the stock fetch); everything else is LINEAR - the atlas sampler is
      * NEAREST, so linear entries bilinear-filter manually in the shader. */
@@ -16091,11 +16100,12 @@ void openpete_native_hdfold_prime(rhi_device *dev)
  * HDFOLD_UPLOAD_PER_FRAME of them. When the queue is done the taller atlas
  * replaces the live one (destroyed once its frames retire), already holding
  * every queued placement, and the epoch steps. A creation failure drops the
- * request, so packs past the live height keep failing. */
-static void hdfold_grow_step(void) OP_REQUIRES_CAP(s_hdf_lock)
+ * request, so packs past the live height keep failing.
+ * @param dev Device that owns the atlas. */
+static void hdfold_grow_step(rhi_device *dev) OP_REQUIRES_CAP(s_hdf_lock)
 {
     if (!s_hdf_grow) {
-        s_hdf_grow = rhi_create_rgba8(s_nr.dev, HDFOLD_ATLAS_W, (uint32_t)s_hdf_want_h);
+        s_hdf_grow = rhi_create_rgba8(dev, HDFOLD_ATLAS_W, (uint32_t)s_hdf_want_h);
         if (!s_hdf_grow) {
             OPL_WARN_F("native", "hdfold atlas growth to %dx%d failed", HDFOLD_ATLAS_W, s_hdf_want_h);
             s_hdf_max_h = s_hdf_atlas_h;
@@ -16119,11 +16129,11 @@ static void hdfold_grow_step(void) OP_REQUIRES_CAP(s_hdf_lock)
     const int n = left > HDFOLD_UPLOAD_PER_FRAME ? HDFOLD_UPLOAD_PER_FRAME : left;
     if (n > 0) {
         OP_PROF_ACCUM_SCOPE("tex.atlas_grow_upload");
-        rhi_update_rgba8_rects(s_nr.dev, s_hdf_grow, s_hdf_grow_q + s_hdf_grow_i, n);
+        rhi_update_rgba8_rects(dev, s_hdf_grow, s_hdf_grow_q + s_hdf_grow_i, n);
         s_hdf_grow_i += n;
     }
     if (s_hdf_grow_i < s_hdf_grow_n) return;
-    if (s_hdf_atlas) rhi_destroy_texture_deferred(s_nr.dev, s_hdf_atlas);
+    if (s_hdf_atlas) rhi_destroy_texture_deferred(dev, s_hdf_atlas);
     s_hdf_atlas = s_hdf_grow;
     s_hdf_grow = NULL;
     s_hdf_atlas_h = s_hdf_want_h;
@@ -16135,24 +16145,23 @@ static void hdfold_grow_step(void) OP_REQUIRES_CAP(s_hdf_lock)
     SDL_AddAtomicInt(&s_hdf_epoch, 1);        /* claimed sectors retry */
 }
 
-/** @brief Destroy the fold atlas and a growth's taller atlas; the device is idle. */
-static void hdfold_shutdown(void)
+void openpete_native_hdfold_shutdown(rhi_device *dev)
 {
     hdf_lock();
-    rhi_destroy_texture(s_nr.dev, s_hdf_atlas);
+    rhi_destroy_texture(dev, s_hdf_atlas);
     s_hdf_atlas = NULL;
-    if (s_hdf_grow) rhi_destroy_texture(s_nr.dev, s_hdf_grow);
+    if (s_hdf_grow) rhi_destroy_texture(dev, s_hdf_grow);
     s_hdf_grow = NULL;
     s_hdf_want_h = 0;
     hdf_unlock();
 }
 
-static void hdfold_flush_locked(void) OP_REQUIRES_CAP(s_hdf_lock);
-void openpete_native_hdfold_flush(void)
+static void hdfold_flush_locked(rhi_device *dev) OP_REQUIRES_CAP(s_hdf_lock);
+void openpete_native_hdfold_flush(rhi_device *dev)
 {
-    if (!s_nr.enabled) return;
+    if (!dev) return;
     hdf_lock();
-    hdfold_flush_locked();
+    hdfold_flush_locked(dev);
     hdf_unlock();
 }
 /** @brief Advance an atlas growth and upload up to HDFOLD_UPLOAD_PER_FRAME pending rects into the fold atlas; the caller holds the fold lock.
@@ -16160,18 +16169,18 @@ void openpete_native_hdfold_flush(void)
  * Creates the atlas on first use. Returns at once with nothing pending and
  * no growth requested, so the epoch moves only when a flush drains a
  * non-empty queue or a growth goes live, which makes fold-claimed sectors
- * retry. */
-static void hdfold_flush_locked(void) OP_REQUIRES_CAP(s_hdf_lock)
+ * retry.
+ * @param dev Device that owns the atlas. */
+static void hdfold_flush_locked(rhi_device *dev) OP_REQUIRES_CAP(s_hdf_lock)
 {
-    if (!s_nr.enabled) return;
-    hdfold_max_latch(s_nr.dev);
-    if (s_hdf_want_h > s_hdf_atlas_h) hdfold_grow_step();
+    hdfold_max_latch(dev);
+    if (s_hdf_want_h > s_hdf_atlas_h) hdfold_grow_step(dev);
     if (!s_hdf_pending_n) return;
     if (!s_hdf_atlas) {
         /* NEAREST sampler (the default): exact-multiple files fetch stock-
          * identical texels; linear-class entries filter in-shader. */
         { OP_PROF_ACCUM_SCOPE("tex.atlas_create");
-          s_hdf_atlas = rhi_create_rgba8(s_nr.dev, HDFOLD_ATLAS_W, (uint32_t)s_hdf_atlas_h); }
+          s_hdf_atlas = rhi_create_rgba8(dev, HDFOLD_ATLAS_W, (uint32_t)s_hdf_atlas_h); }
         if (!s_hdf_atlas) { s_hdf_pending_n = 0; return; }
     }
     /* One staging-slot batch per frame (96-rect upload cap); the rest waits
@@ -16184,7 +16193,7 @@ static void hdfold_flush_locked(void) OP_REQUIRES_CAP(s_hdf_lock)
     const int cap = HDFOLD_UPLOAD_PER_FRAME;
     int n = s_hdf_pending_n > cap ? cap : s_hdf_pending_n;
     { OP_PROF_ACCUM_SCOPE("tex.atlas_upload");
-      rhi_update_rgba8_rects(s_nr.dev, s_hdf_atlas, s_hdf_pending, n); }
+      rhi_update_rgba8_rects(dev, s_hdf_atlas, s_hdf_pending, n); }
     s_hdf_pending_n -= n;
     if (s_hdf_pending_n > 0)
         memmove(s_hdf_pending, s_hdf_pending + n,
@@ -26153,8 +26162,8 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
      * - must precede the first render pass (the depth pre-pass below). */
     rhi_gpu_zone_begin(s_nr.dev, "upload");
     { OP_PROF_ACCUM_SCOPE("upl.synced");   upload_synced_textures(); }
-    { OP_PROF_ACCUM_SCOPE("upl.hd");       hd_flush_pending(); }
-    { OP_PROF_ACCUM_SCOPE("upl.hdfold");   openpete_native_hdfold_flush(); }
+    { OP_PROF_ACCUM_SCOPE("upl.hd");       hd_flush_pending(s_nr.dev); }
+    { OP_PROF_ACCUM_SCOPE("upl.hdfold");   openpete_native_hdfold_flush(s_nr.dev); }
     rhi_gpu_zone_end(s_nr.dev);
     if (pt_on) { pt_t1 = openpete_phase_now_us(); openpete_phase_add(OPPT_GPU_SYNC, pt_t1 - pt_t0); pt_t0 = pt_t1; }
     if (ptrace) { pt_f = scene_frame_pub(); fprintf(stderr, "[ptrace f=%u] B\n", pt_f); fflush(stderr); }
@@ -26661,8 +26670,8 @@ static int freeze_render_at(freeze_target_t *t, float wf, const openpete_render_
         openpete_mods_registry_read_lock();
         upload_synced_textures();
         uint16_t *displaced = vram ? vram_kept_begin(vram) : NULL;
-        hd_flush_pending();
-        openpete_native_hdfold_flush();
+        hd_flush_pending(s_nr.dev);
+        openpete_native_hdfold_flush(s_nr.dev);
         native_depth_prepass(od_serve(base));
         if (nearcut) *nearcut = census_nearcut_record(&view);
         { int kw, kh; rhi_texture_extent(t->tex, &kw, &kh);
@@ -28204,8 +28213,8 @@ static int native_shot_widescreen(const char *base, int H, float cap_wf,
     for (int attempt = 0; ; attempt++) {
         if (!rhi_begin_frame_offline(s_nr.dev)) return 1;
         upload_synced_textures();
-        hd_flush_pending();
-        openpete_native_hdfold_flush();
+        hd_flush_pending(s_nr.dev);
+        openpete_native_hdfold_flush(s_nr.dev);
         native_depth_prepass(od_sv);
         census_shot_record(&view);
         /* Black clear + mod overlay + SCENE point: live-offscreen parity,
@@ -28220,7 +28229,7 @@ static int native_shot_widescreen(const char *base, int H, float cap_wf,
         rhi_end_render_target(s_nr.dev, rt);
         capture_postfx_run(&view, rt, Wc, H);
         rhi_end_frame(s_nr.dev);
-        if (attempt >= 8 || (s_hd_pending_n == 0 &&
+        if (attempt >= 8 || (hd_pending_count() == 0 &&
                              openpete_native_hdfold_pending() == 0)) break;
     }
     shot_chrome_note(menu_verts);
@@ -28744,8 +28753,8 @@ static int rr_shot_frames(const openpete_render_res_plan_t *p, rhi_texture *rt, 
     for (int attempt = 0; attempt < 9; attempt++) {
         if (!rhi_begin_frame_offline(s_nr.dev)) { s_rr.in_dump = 0; return -1; }
         upload_synced_textures();
-        hd_flush_pending();
-        openpete_native_hdfold_flush();
+        hd_flush_pending(s_nr.dev);
+        openpete_native_hdfold_flush(s_nr.dev);
         native_depth_prepass(od_serve(p));
         census_shot_record(&census);
         drew = rr_compose_into_base(p);
@@ -28758,7 +28767,7 @@ static int rr_shot_frames(const openpete_render_res_plan_t *p, rhi_texture *rt, 
         rhi_end_render_target(s_nr.dev, rt);
         capture_postfx_run(&view, rt, Cw, Ch);
         rhi_end_frame(s_nr.dev);
-        if (s_hd_pending_n == 0 && openpete_native_hdfold_pending() == 0) break;
+        if (hd_pending_count() == 0 && openpete_native_hdfold_pending() == 0) break;
     }
     s_rr.in_dump = 0;
     return drew ? 1 : 0;
@@ -28913,8 +28922,8 @@ static unsigned char *rr_ab_leg(int bits, int ssaa, const char *base, const char
     if (!ensure_terrain_key_targets()) return NULL;
     if (!rhi_begin_frame(s_nr.dev)) return NULL;
     upload_synced_textures();
-    hd_flush_pending();
-    openpete_native_hdfold_flush();
+    hd_flush_pending(s_nr.dev);
+    openpete_native_hdfold_flush(s_nr.dev);
     native_depth_prepass(od_serve(rr_live_base()));
     const int ov = s_overlay_live;
     s_overlay_live = 0;
@@ -29136,8 +29145,8 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
     for (int attempt = 0; ; attempt++) {
         if (!rhi_begin_frame_offline(s_nr.dev)) return 1;
         upload_synced_textures();  /* pending VRAM/ref uploads ride this frame */
-        hd_flush_pending();        /* HD replacement textures queued at draw time */
-        openpete_native_hdfold_flush();
+        hd_flush_pending(s_nr.dev);  /* HD replacement textures queued at draw time */
+        openpete_native_hdfold_flush(s_nr.dev);
         native_depth_prepass(od_sv); /* shared WORLD-opaque depth for the shadow decal */
         tercache_readback_record(&view);
         gsab_readback_record();
@@ -29182,7 +29191,7 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
          * invisible).
          * Flush-and-redraw until nothing new is queued: a full HD pack can
          * put hundreds of files in view at once, so one retry isn't enough. */
-        if (attempt >= 8 || (s_hd_pending_n == 0 &&
+        if (attempt >= 8 || (hd_pending_count() == 0 &&
                              openpete_native_hdfold_pending() == 0)) break;
     }
     shot_chrome_note(menu_verts);
@@ -29497,7 +29506,8 @@ void openpete_native_render_shutdown(void)
     rhi_destroy_pipeline(s_nr.dev, s_nr.hd_scene_add_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_nr.hd_scene_sub_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_nr.hd_scene_qadd_pipe);
-    hd_cache_shutdown();
+    hd_cache_shutdown(s_nr.dev);
+    openpete_native_hdfold_shutdown(s_nr.dev);
     if (s_nr.mat_pack_dummy) { rhi_destroy_texture(s_nr.dev, s_nr.mat_pack_dummy); s_nr.mat_pack_dummy = NULL; }
     texture_pack_shutdown();
     blend_family_destroy(s_nr.dev, s_nr.gouraud_hud_pipes, 1);
