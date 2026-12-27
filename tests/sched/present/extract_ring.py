@@ -49,6 +49,8 @@ RING_FUNCTIONS = [
     "openpete_native_stage_gen",
     "openpete_native_render_present_outstanding",
     "openpete_native_render_present_wait",
+    "nr_window_adopt_size",
+    "nr_window_follow_size",
 ]
 
 PT_STATE = ["s_pt", "s_staged", "s_lat"]

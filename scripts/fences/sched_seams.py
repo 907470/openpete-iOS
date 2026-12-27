@@ -29,8 +29,8 @@ has, and the harness still passes. Six checks refuse that:
    every return between the first and last of them), each with the
    condition text of its enclosing if statements and conditional
    operators, equal the stand-in's in tests/sched/present/ring_epilogue.h
-   after STANDIN_SUBST. render_scene_impl is copied verbatim by the
-   extraction, so check 3 pins it.
+   after STANDIN_SUBST. render_scene_impl and nr_window_follow_size are
+   copied verbatim by the extraction, so check 3 pins them.
 5. Source seams. The protocol files carry no op_sched or OP_SCHED token:
    the harness seams them by link-time wraps and instrumentation only, so
    their release objects are untouched.
@@ -124,7 +124,7 @@ ATOMICS = {
 }
 
 PIN_CALLS = {
-    "rhi_notify_resize_immediate", "rhi_notify_resize", "rhi_begin_frame", "rhi_begin_frame_staged",
+    "nr_window_follow_size", "rhi_notify_resize_immediate", "rhi_notify_resize", "rhi_begin_frame", "rhi_begin_frame_staged",
     "openpete_native_scene_retire", "rhi_begin_offscreen_load", "rhi_end_offscreen",
     "rhi_blit_to_swapchain", "rhi_end_frame", "rhi_end_frame_to_stage", "rhi_wait_idle",
 }

@@ -4,8 +4,8 @@
  *
  * The stand-in reproduces the protocol content of render_frame_common call
  * for call under the same guards: s_last_frame_presented cleared; the
- * window-size check with its settle and discrete-resize branches, which
- * notify the RHI from the composing thread; the staged or swapchain begin,
+ * window's size taken over by the copied nr_window_follow_size, which
+ * notifies the RHI from the composing thread; the staged or swapchain begin,
  * made only when the scene targets are drawable, and the early return when
  * it is refused or not made; the scene retirement at the
  * begun serial; the overlay load pass; the blit to the swapchain when not
@@ -30,29 +30,8 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
 {
     (void)record_pts_us; (void)have_ref;
     s_last_frame_presented = 0;
-    int pw = 0, ph = 0;
     pt_standin_size_read = 1;
-    if (!s_resize.rec_pinned &&
-        SDL_GetWindowSizeInPixels(s_nr.window, &pw, &ph) && pw > 0 && ph > 0 &&
-        (pw != s_nr.win_w || ph != s_nr.win_h)) {
-        Uint64 now_ns = SDL_GetTicksNS();
-        bool discrete = s_resize.immediate_at_ns &&
-                        now_ns - s_resize.immediate_at_ns < NR_RESIZE_IMMEDIATE_GRACE_NS;
-        if (discrete) {
-            s_resize.immediate_at_ns = 0;
-            s_nr.win_w = s_resize.pending_w = pw;
-            s_nr.win_h = s_resize.pending_h = ph;
-            rhi_notify_resize_immediate(s_nr.dev);
-        } else if (pw != s_resize.pending_w || ph != s_resize.pending_h) {
-            s_resize.pending_w = pw;
-            s_resize.pending_h = ph;
-            s_resize.pending_since_ns = now_ns;
-        } else if (now_ns - s_resize.pending_since_ns >= NR_RESIZE_SETTLE_NS) {
-            s_nr.win_w = pw;
-            s_nr.win_h = ph;
-            rhi_notify_resize(s_nr.dev);
-        }
-    }
+    nr_window_follow_size();
     const bool drawable = !pt_standin_undrawable;
     if (!drawable) pt_site_hit(PT_SITE_COMPOSE_SKIPPED);
     int bf_ok = 0;

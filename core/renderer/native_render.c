@@ -5837,6 +5837,18 @@ static const char *nr_device_gpu_choice(void)
     return v ? v : openpete_config_device_value("OPENPETE_VK_DEVICE");
 }
 
+/** @brief Install what a device is created with: the RHI's knobs, the pipeline cache's directory and the create hooks.
+ *
+ * Runs before each rhi_create and rhi_create_headless.
+ * @return The present preference to create the device with (nr_device_knobs_install). */
+static int nr_device_prepare(void)
+{
+    const int created_vsync = nr_device_knobs_install();
+    nr_set_pipeline_cache_dir();
+    nr_set_create_hooks();
+    return created_vsync;
+}
+
 /** @brief Apply a game or disc scope's present mode to the created device through the live path.
  *
  * The present mode is the device-creation knob a game or disc scope still
@@ -6938,6 +6950,32 @@ static void nr_set_fullscreen(SDL_Window *win, bool on)
     SDL_SetWindowFullscreen(win, on);
 }
 
+/** @brief Record the windowed geometry a window created fullscreen returns to.
+ *
+ * @param known false for a window that has none.
+ * @param x The window's x coordinate.
+ * @param y The window's y coordinate.
+ * @param w The width, window coordinates.
+ * @param h The height. */
+static void nr_window_set_windowed(bool known, int x, int y, int w, int h)
+{
+    s_final_window.windowed.known = known;
+    s_final_window.windowed.x = x;
+    s_final_window.windowed.y = y;
+    s_final_window.windowed.w = w;
+    s_final_window.windowed.h = h;
+}
+
+/** @brief Take a pixel size as the composed size at once, with no settle window.
+ *
+ * @param pw The width in pixels.
+ * @param ph The height in pixels. */
+static void nr_window_adopt_size(int pw, int ph)
+{
+    s_nr.win_w = s_resize.pending_w = pw;
+    s_nr.win_h = s_resize.pending_h = ph;
+}
+
 /** @brief Resolve the stored launcher position to SDL window coordinates: the stored point, or SDL_WINDOWPOS_CENTERED_DISPLAY of the display holding it.
  *
  * @param x Receives the x coordinate.
@@ -6992,12 +7030,9 @@ int openpete_native_launcher_open(const openpete_options_t *opts, int win_w, int
     const SDL_WindowFlags flags = nr_window_flags(opts, open);
     /* A fullscreen window created at a stored position returns to it at the
      * created size; a centred or system-chosen one has no geometry recorded. */
-    s_final_window.windowed.known = !win && s_launch_pos.set && !s_launch_pos.centre &&
-                                    (flags & SDL_WINDOW_FULLSCREEN) && !(flags & SDL_WINDOW_MAXIMIZED);
-    s_final_window.windowed.x = s_launch_pos.x;
-    s_final_window.windowed.y = s_launch_pos.y;
-    s_final_window.windowed.w = w;
-    s_final_window.windowed.h = h;
+    nr_window_set_windowed(!win && s_launch_pos.set && !s_launch_pos.centre &&
+                               (flags & SDL_WINDOW_FULLSCREEN) && !(flags & SDL_WINDOW_MAXIMIZED),
+                           s_launch_pos.x, s_launch_pos.y, w, h);
     if (!win) win = nr_create_launcher_window(opts, title ? title : "openpete", w, h, flags);
     s_launch_pos.set = 0;
     if (!win) {
@@ -7012,10 +7047,8 @@ int openpete_native_launcher_open(const openpete_options_t *opts, int win_w, int
                        "OpenPete mark");
     /* Window, instance and device come from the game-neutral tiers, so a
      * device created before the game is known is the one created after it. */
-    const int created_vsync = nr_device_knobs_install();
+    const int created_vsync = nr_device_prepare();
     rhi_set_pipeline_cache_sync_class(nr_run_is_synchronous(false, opts));
-    nr_set_pipeline_cache_dir();
-    nr_set_create_hooks();
     rhi_set_clock(op_now);   /* boot facts on the pace log's clock */
     rhi_device *dev = rhi_create(win, "openpete-native", created_vsync, nr_device_gpu_choice());
     if (!dev) {
@@ -7315,6 +7348,20 @@ int openpete_native_launcher_set_title(const openpete_hud_vert *v, int n, int wi
     return nr_launcher_title_set(s_launch.dev, v, n, win_w, win_h);
 }
 
+/** @brief Destroy imgui's backend objects, then the device, then its window.
+ *
+ * What was drawn with the device is released already. Ends the launcher's
+ * host and a failed bring-up; the renderer's shutdown destroys its own
+ * objects between imgui's and the device.
+ * @param dev The device.
+ * @param win The window, or NULL for a headless run. */
+static void nr_launcher_host_destroy(rhi_device *dev, SDL_Window *win)
+{
+    openpete_devui_shutdown();   /* imgui backend objects die before the device */
+    rhi_destroy(dev);
+    SDL_DestroyWindow(win);
+}
+
 void openpete_native_launcher_close(void)
 {
     if (!s_launch.dev) return;
@@ -7322,9 +7369,7 @@ void openpete_native_launcher_close(void)
     launcher_sky_release(s_launch.dev);
     nr_launcher_shapes_release(s_launch.dev);
     nr_launcher_title_release(s_launch.dev);
-    openpete_devui_shutdown();   /* imgui backend objects die before the device */
-    rhi_destroy(s_launch.dev);
-    SDL_DestroyWindow(s_launch.win);
+    nr_launcher_host_destroy(s_launch.dev, s_launch.win);
     memset(&s_launch, 0, sizeof s_launch);
 }
 
@@ -7458,10 +7503,8 @@ static void nr_apply_game_window_placement(SDL_Window *win, const openpete_optio
      * adopted, so it neither waits out the resize debounce nor lays out at
      * the requested (logical) size. */
     int pw = 0, ph = 0;
-    if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0) {
-        s_nr.win_w = s_resize.pending_w = pw;
-        s_nr.win_h = s_resize.pending_h = ph;
-    }
+    if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0)
+        nr_window_adopt_size(pw, ph);
     openpete_native_publish_fullscreen();
     nr_present_black_last(s_nr.dev);
     nr_log_window_state(win, "bring-up");
@@ -7714,9 +7757,7 @@ static void nr_boot_abandon(rhi_device *dev, SDL_Window *win, const nr_boot_bufs
     for (size_t i = 0; i < sizeof *t / sizeof(rhi_texture *); i++) rhi_destroy_texture(dev, texs[i]);
     nr_eager_set_destroy(dev, p);
     nr_launcher_shapes_release(dev);
-    openpete_devui_shutdown();   /* imgui backend objects die before the device */
-    rhi_destroy(dev);
-    SDL_DestroyWindow(win);
+    nr_launcher_host_destroy(dev, win);
 }
 
 int openpete_native_render_init(const openpete_options_t *opts, int win_w, int win_h)
@@ -7786,9 +7827,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
         /* No window: render into the offscreen/RTT and read back for screenshots.
          * The offscreen extent is the resolved size; the screenshot path composes
          * at the reference resolution regardless, so w/h only size unused buffers. */
-        (void)nr_device_knobs_install();
-        nr_set_pipeline_cache_dir();
-        nr_set_create_hooks();
+        (void)nr_device_prepare();
         dev = rhi_create_headless("openpete-native", (uint32_t)w, (uint32_t)h,
                                   nr_device_gpu_choice());
         if (!dev) {
@@ -23089,7 +23128,7 @@ uint32_t openpete_native_stage_gen(void)   { return s_nr.dev ? rhi_stage_gen(s_n
 /** @brief Hold the composed extent at win_w x win_h while a --record capture runs, and release it when the capture ends.
  *
  * The encoder takes the extent of its first image for the whole stream. A
- * pinned extent keeps win_w and win_h (render_frame_common adopts no
+ * pinned extent keeps win_w and win_h (nr_window_follow_size adopts no
  * window size while pinned) and the RHI offscreen target at the size the
  * capture started at; a window resize, minimize or restore then rebuilds
  * only the swapchain, and the present blit fits the image into the window.
@@ -23106,6 +23145,49 @@ static void record_extent_pin(void)
                s_nr.win_w, s_nr.win_h);
 }
 
+/** @brief Adopt the window's pixel size as the composed size once it has held still, or at once after a fullscreen toggle, and have the RHI rebuild its swapchain.
+ *
+ * Runs at each present, on the thread that composes it. It reads the size
+ * from the window, never from SDL events: the host loop owns the event
+ * queue, and stealing events would starve PsyCross input. Nothing is adopted
+ * while a --record capture holds the extent (record_extent_pin). */
+static void nr_window_follow_size(void)
+{
+    int pw = 0, ph = 0;
+    if (s_resize.rec_pinned ||
+        !SDL_GetWindowSizeInPixels(s_nr.window, &pw, &ph) || pw <= 0 || ph <= 0 ||
+        (pw == s_nr.win_w && ph == s_nr.win_h)) return;
+    /* Wait for the size to SETTLE before adopting it. A live resize walks
+     * the width one pixel at a time, and adopting each step rebuilds the
+     * SSAA scene target and the depth pre-pass every frame - dozens of
+     * full teardowns per drag. Each is expensive enough to cost the sim a
+     * tick, and the presenting thread may be the sim thread. Render at the old
+     * size until the user pauses, then rebuild once. */
+    Uint64 now_ns = SDL_GetTicksNS(); /* clock-guard: wall */ /* resize debounce */
+    bool discrete = s_resize.immediate_at_ns &&
+                    now_ns - s_resize.immediate_at_ns < NR_RESIZE_IMMEDIATE_GRACE_NS;
+    if (discrete) {
+        /* How long the display was frozen for, in one number: both settle
+         * windows used to run in series here, at 150 ms each. */
+        OPL_INFO_F("native", "fullscreen: %dx%d adopted %.1f ms after the "
+                   "toggle", pw, ph,
+                   (double)(now_ns - s_resize.immediate_at_ns) / 1e6);
+        s_resize.immediate_at_ns = 0;
+        nr_window_adopt_size(pw, ph);
+        /* Tell the RHI it is discrete too, or its own settle window runs
+         * in series with this one and the two sum. */
+        rhi_notify_resize_immediate(s_nr.dev);
+    } else if (pw != s_resize.pending_w || ph != s_resize.pending_h) {
+        s_resize.pending_w = pw;
+        s_resize.pending_h = ph;
+        s_resize.pending_since_ns = now_ns;
+    } else if (now_ns - s_resize.pending_since_ns >= NR_RESIZE_SETTLE_NS) {
+        s_nr.win_w = pw;
+        s_nr.win_h = ph;
+        rhi_notify_resize(s_nr.dev);
+    }
+}
+
 /** @brief Record one present: apply the composed scene's geometry, take the glyph lists, adopt a settled window size, and run the passes and compose.
  *
  * @param record_pts_us Capture instant for --record.
@@ -23117,44 +23199,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     ps_apply_geometry();
     nr_overlays_latch();
     record_extent_pin();
-    /* Detect window-size changes WITHOUT polling SDL events (the host loop
-     * owns the event queue, and stealing events would starve PsyCross input). */
-    int pw = 0, ph = 0;
-    if (!s_resize.rec_pinned &&
-        SDL_GetWindowSizeInPixels(s_nr.window, &pw, &ph) && pw > 0 && ph > 0 &&
-        (pw != s_nr.win_w || ph != s_nr.win_h)) {
-        /* Wait for the size to SETTLE before adopting it. A live resize walks
-         * the width one pixel at a time, and adopting each step rebuilds the
-         * SSAA scene target and the depth pre-pass every frame - dozens of
-         * full teardowns per drag. Each is expensive enough to cost the sim a
-         * tick, and the presenting thread may be the sim thread. Render at the old
-         * size until the user pauses, then rebuild once. */
-        Uint64 now_ns = SDL_GetTicksNS(); /* clock-guard: wall */ /* resize debounce */
-        bool discrete = s_resize.immediate_at_ns &&
-                        now_ns - s_resize.immediate_at_ns <
-                            NR_RESIZE_IMMEDIATE_GRACE_NS;
-        if (discrete) {
-            /* How long the display was frozen for, in one number: both settle
-             * windows used to run in series here, at 150 ms each. */
-            OPL_INFO_F("native", "fullscreen: %dx%d adopted %.1f ms after the "
-                       "toggle", pw, ph,
-                       (double)(now_ns - s_resize.immediate_at_ns) / 1e6);
-            s_resize.immediate_at_ns = 0;
-            s_nr.win_w = s_resize.pending_w = pw;
-            s_nr.win_h = s_resize.pending_h = ph;
-            /* Tell the RHI it is discrete too, or its own settle window runs
-             * in series with this one and the two sum. */
-            rhi_notify_resize_immediate(s_nr.dev);
-        } else if (pw != s_resize.pending_w || ph != s_resize.pending_h) {
-            s_resize.pending_w = pw;
-            s_resize.pending_h = ph;
-            s_resize.pending_since_ns = now_ns;
-        } else if (now_ns - s_resize.pending_since_ns >= NR_RESIZE_SETTLE_NS) {
-            s_nr.win_w = pw;
-            s_nr.win_h = ph;
-            rhi_notify_resize(s_nr.dev);
-        }
-    }
+    nr_window_follow_size();
 
 
     /* Rolling 0.5s FPS window for the overlay. Counts every entry into this
@@ -26406,6 +26451,17 @@ static void nr_record_final_window(SDL_Window *win)
                s_final_window.y, s_final_window.w, s_final_window.h);
 }
 
+/** @brief End the game window at shutdown: record its state for the relaunched launcher, destroy it and clear the size take-over's state.
+ *
+ * Runs on the window's thread, after the device that presented to it is gone.
+ * @param win The window, or NULL for a headless run. */
+static void nr_window_end(SDL_Window *win)
+{
+    nr_record_final_window(win);
+    SDL_DestroyWindow(win);
+    memset(&s_resize, 0, sizeof(s_resize));
+}
+
 int openpete_native_window_final_state(int *fullscreen, int *maximized, int *x, int *y, int *w, int *h)
 {
     if (!s_final_window.recorded) return 0;
@@ -26601,8 +26657,7 @@ void openpete_native_render_shutdown(void)
     rhi_destroy_pipeline(s_nr.dev, s_pipes.blit_pipe);
     openpete_mods_material_chain_link_pool_set(NULL);
     rhi_destroy(s_nr.dev);
-    nr_record_final_window(s_nr.window);
-    SDL_DestroyWindow(s_nr.window);
+    nr_window_end(s_nr.window);
     free(s_nr.readback);
     /* s_nr.vram_mirror is the static native VRAM model (native_vram.c) - not freed. */
     free(s_recbuf); s_recbuf = NULL; s_reccap = 0;   /* --record async ring host buffer */
@@ -26616,7 +26671,6 @@ void openpete_native_render_shutdown(void)
     memset(&s_words_plant, 0, sizeof(s_words_plant));
     memset(&s_bound_census, 0, sizeof(s_bound_census));
     memset(&s_flip_plant, 0, sizeof(s_flip_plant));
-    memset(&s_resize, 0, sizeof(s_resize));
     if (rhi_seam_violations())
         OPL_ERROR_F("native", "display-seam fence: %u call(s) reached the device "
                     "from a thread that did not own the display (see SEAM lines; "
