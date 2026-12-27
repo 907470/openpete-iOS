@@ -1,9 +1,9 @@
 The live chrome leaves out the settings menu block.
 Rows: spyro-1:overlays=FAIL:pixels
 
---- a/core/renderer/native_render.c
-+++ b/core/renderer/native_render.c
-@@ -21716,5 +21716,5 @@
+--- a/core/renderer/nr/nr_overlays.c
++++ b/core/renderer/nr/nr_overlays.c
+@@ -1524,5 +1524,5 @@
      draw_version_overlay(c);
      draw_osd_overlay(c);
 -    return draw_menu_overlay(c);

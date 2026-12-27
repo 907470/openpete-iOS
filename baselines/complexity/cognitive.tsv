@@ -2,7 +2,7 @@
 # tool: clang-tidy 14
 # options: Threshold=0 IgnoreMacros=true header-filter=.* cap=25
 # written-by: hook
-# head: 57bf2f2e69b2aa12a4d07ecdaea3cd928e06b668
+# head: cec31903dde2510d0d633a5078696b99f1f6ccb6
 file	function	score	marked	accepted
 core/config/config.c	materialize	32	0	
 core/config/config.c	openpete_config_report	27	0	
@@ -38,7 +38,6 @@ core/record/record.c	rec_lazy_init	32	0
 core/renderer/debug_render.cpp	openpete_psyx_take_screenshot_ext	30	0	
 core/renderer/native_render.c	alpha_census	53	0	
 core/renderer/native_render.c	compose_variant	30	0	
-core/renderer/native_render.c	draw_osd_overlay	52	0	
 core/renderer/native_render.c	draw_tex_runs	80	0	
 core/renderer/native_render.c	native_depth_prepass	72	0	
 core/renderer/native_render.c	native_postfx_run	47	0	
@@ -51,6 +50,7 @@ core/renderer/native_render.c	render_frame_common	42	0
 core/renderer/native_render.c	scene_probes	28	0	
 core/renderer/native_render.c	sync_vram_texture_locked	87	0	
 core/renderer/native_render.c	tp_pack_fog	28	0	
+core/renderer/nr/nr_overlays.c	draw_osd_overlay	52	0	
 core/rhi/rhi_vulkan.c	create_render_target_impl	31	0	
 core/rhi/rhi_vulkan.c	device_objects_destroy	31	0	
 core/rhi/rhi_vulkan.c	rhi_create_impl	29	0	

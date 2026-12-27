@@ -1483,7 +1483,7 @@ static void emit_centred(emit_ctx_t* cx, const char* str, float xc, float yc,
     emit_string(cx, str, xc - 0.5f * w, yc - cap * 0.5f, cap, rgb, wob);
 }
 
-/* draw_menu_overlay (native_render.c) draws the published text over the panel. */
+/* draw_menu_overlay (nr_overlays.c) draws the published text over the panel. */
 void text_moby_native_menu(void) {
     if (!openpete_native_scene_enabled()) return;
     text_moby_native_cache();

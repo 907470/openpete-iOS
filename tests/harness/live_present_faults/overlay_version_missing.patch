@@ -1,9 +1,9 @@
 The live chrome leaves out the version block.
 Rows: spyro-1:overlays=FAIL:pixels
 
---- a/core/renderer/native_render.c
-+++ b/core/renderer/native_render.c
-@@ -21714,5 +21714,4 @@
+--- a/core/renderer/nr/nr_overlays.c
++++ b/core/renderer/nr/nr_overlays.c
+@@ -1522,5 +1522,4 @@
  {
      draw_perf_overlay(c);
 -    draw_version_overlay(c);
