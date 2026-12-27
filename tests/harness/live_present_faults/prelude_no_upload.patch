@@ -8,6 +8,6 @@ Rows: spyro-1:direct=FAIL:pixels
       * - must precede the first render pass (the depth pre-pass below). */
      rhi_gpu_zone_begin(s_nr.dev, "upload");
 -    { OP_PROF_ACCUM_SCOPE("upl.synced");   upload_synced_textures(); }
-     { OP_PROF_ACCUM_SCOPE("upl.hd");       hd_flush_pending(s_nr.dev); }
+     { OP_PROF_ACCUM_SCOPE("upl.hd");       nr_hd_flush_pending(s_nr.dev); }
      { OP_PROF_ACCUM_SCOPE("upl.hdfold");   openpete_native_hdfold_flush(s_nr.dev); }
      rhi_gpu_zone_end(s_nr.dev);

@@ -1255,14 +1255,9 @@ core/renderer/native_render.c	-	s_gpuz_last	static	-
 core/renderer/native_render.c	-	s_gpuz_n	static	-	
 core/renderer/native_render.c	-	s_gpuz_pid	static	-	
 core/renderer/native_render.c	-	s_gpuz_pid_n	static	-	
-core/renderer/native_render.c	-	s_hd_cache	static	-	
 core/renderer/native_render.c	-	s_hd_defer	static	-	
 core/renderer/native_render.c	-	s_hd_defer_cap	static	-	
 core/renderer/native_render.c	-	s_hd_defer_n	static	-	
-core/renderer/native_render.c	-	s_hd_fb_n	static	-	
-core/renderer/native_render.c	-	s_hd_fb_slot	static	-	
-core/renderer/native_render.c	-	s_hd_pending	static	-	
-core/renderer/native_render.c	-	s_hd_pending_n	static	-	
 core/renderer/native_render.c	-	s_held	static	-	
 core/renderer/native_render.c	-	s_held_2d_mark	static	-	
 core/renderer/native_render.c	-	s_held_2d_presents	static	-	
@@ -1602,8 +1597,6 @@ core/renderer/native_render.c	freeze_src_verify	v	local	once	= -1, one filler, f
 core/renderer/native_render.c	front_draw_owed	on	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	glow_order_census_on	hi	local	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	glow_order_census_on	lo	local	-	owed: declared with no form and no row before the new-global refusal
-core/renderer/native_render.c	hd_flush_pending	cap	local	-	
-core/renderer/native_render.c	hd_flush_pending	drops	local	-	
 core/renderer/native_render.c	held_capture	on	local	-	
 core/renderer/native_render.c	hold_census	on	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	hold_on	on	local	once	= -1, one filler, first reference tests it
@@ -1650,7 +1643,6 @@ core/renderer/native_render.c	occl_cull_enabled	on	local	-
 core/renderer/native_render.c	occl_cull_enabled	seen	local	-	
 core/renderer/native_render.c	occl_service_headless	raw	local	-	the grid readback buffer, moved with the body of openpete_native_occl_service_headless
 core/renderer/native_render.c	occl_slack	s	local	once	= -1, one filler, first reference tests it
-core/renderer/native_render.c	openpete_native_hdfold_on	env	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	openpete_native_moby_snap_on	s_on	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	openpete_native_render_screenshot_all	pz	local	-	
 core/renderer/native_render.c	openpete_native_render_snapshot_fb_window	s_census	local	once	= -1, one filler, first reference tests it
@@ -1798,6 +1790,14 @@ core/renderer/no_lod.c	-	openpete_no_lod	extern	-
 core/renderer/no_lod.c	-	s_cli_fog_scale	static	-	
 core/renderer/no_lod.c	-	s_fog_pin	static	-	
 core/renderer/nr/nr_carry_match.c	-	s_carry	static	-	simulation thread only: the scratch of the 2D carry's matching
+core/renderer/nr/nr_hd_cache.c	-	s_hd_cache	static	-	moved from core/renderer/native_render.c:-:s_hd_cache
+core/renderer/nr/nr_hd_cache.c	-	s_hd_fb_n	static	-	moved from core/renderer/native_render.c:-:s_hd_fb_n
+core/renderer/nr/nr_hd_cache.c	-	s_hd_fb_slot	static	-	moved from core/renderer/native_render.c:-:s_hd_fb_slot
+core/renderer/nr/nr_hd_cache.c	-	s_hd_pending	static	-	moved from core/renderer/native_render.c:-:s_hd_pending
+core/renderer/nr/nr_hd_cache.c	-	s_hd_pending_n	static	-	moved from core/renderer/native_render.c:-:s_hd_pending_n
+core/renderer/nr/nr_hd_cache.c	nr_hd_flush_pending	cap	local	-	moved from core/renderer/native_render.c:hd_flush_pending:cap
+core/renderer/nr/nr_hd_cache.c	nr_hd_flush_pending	drops	local	-	moved from core/renderer/native_render.c:hd_flush_pending:drops
+core/renderer/nr/nr_hdfold.c	openpete_native_hdfold_on	env	local	once	moved from core/renderer/native_render.c:openpete_native_hdfold_on:env; = -1, one filler, first reference tests it
 core/renderer/openpete_interp.c	-	s_cap_scratch	static	-	
 core/renderer/openpete_interp.c	-	s_det_mode	static	-	
 core/renderer/openpete_interp.c	-	s_det_period	static	-	
