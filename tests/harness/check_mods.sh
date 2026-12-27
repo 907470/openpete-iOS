@@ -1761,6 +1761,55 @@ else
     grep -E "hot" "$WORK/hot.log" | head -5
 fi
 
+# ── 18a. a reload that failed is taken up again with the new code ────────
+# The mod's first code, reloaded by an Apply, puts new sources in its own src/
+# and another id in its manifest. The watcher builds the sources and refuses
+# the id. The first code's host hook puts the id right; the next Apply runs the
+# new code, whose entry fails until `ok` is set, and rewind history goes; the
+# Apply after it runs the new code once more.
+say "hot reload: after a failed reload an Apply runs the new code"
+hf="$WORK/hotfail/hot-fail"
+mkdir -p "$hf/src"
+printf '[mod]\nid = "hot-fail"\nversion = "0.0.1"\napi = %s\n[[config]]\nkey = "gen"\ntype = "int"\ndefault = 0\n[[config]]\nkey = "ok"\ntype = "int"\ndefault = 0\n' "$API_VER" > "$hf/mod.toml"
+sed 's/^id = .*/id = "another"/' "$hf/mod.toml" > "$hf/other.toml"
+printf 'gen = 0\nok = 0\n' > "$hf/config.toml"
+cat > "$hf/src/code.c" <<CEOF
+#include <openpete_mod_api.h>
+#include <stdio.h>
+static int s_left;
+static void on_host(openpete_mod_t* self) {
+    (void)self;
+    if (s_left && --s_left == 0) rename("$hf/right.toml", "$hf/mod.toml");
+}
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    api->log(self, OP_MOD_LOG_INFO, "first code, ok %d", (int)api->config_int(self, "ok", 0));
+    if (api->config_int(self, "gen", 0) == 1) {
+        rename("$hf/next.c", "$hf/src/code.c");
+        rename("$hf/mod.toml", "$hf/right.toml");
+        rename("$hf/other.toml", "$hf/mod.toml");
+        s_left = 200;
+    }
+    return api->register_host_hook(self, on_host);
+}
+CEOF
+cat > "$hf/next.c" <<'CEOF'
+#include <openpete_mod_api.h>
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    api->log(self, OP_MOD_LOG_INFO, "second code, ok %d", (int)api->config_int(self, "ok", 0));
+    return api->config_int(self, "ok", 0) ? 0 : 1;
+}
+CEOF
+echo hot-fail > "$WORK/hotfail/enabled.txt"
+got="$(OPENPETE_MOD_HOT_RELOAD=1 OPENPETE_MODS_CFG_APPLY='100:hot-fail:gen=1,500:hot-fail:gen=2,700:hot-fail:ok=1' \
+       run_game "$WORK/hotfail" 1800 --rewind 5 |
+       grep -oE '(first|second) code, ok [01]|manifest id changed|history cleared' | paste -sd, -)"
+want='first code, ok 0,first code, ok 0,history cleared,manifest id changed,second code, ok 0,history cleared,second code, ok 1,history cleared'
+if [ "$got" = "$want" ]; then
+    ok "$got"
+else
+    bad "events: $got"
+fi
+
 fi # section timeline
 
 # ══ section frames: the override frame stack across a park ═════════════

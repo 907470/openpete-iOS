@@ -358,6 +358,8 @@ struct openpete_mod {
     /* [[level]] blocks: declarative custom levels (registered with the
      * content registry at load; the engine owns slot/TOC/warp). */
     mod_fvec levels;     /* mod_level_row_t */
+    int   build_again;   /* the last reload's new object was never run: the next
+                          * reload builds the sources again, changed or not */
     char  build_key[65]; /* content-hash build key (hot-reload watch);
                           * empty for a prebuilt object loaded without
                           * the SDK */
@@ -2038,6 +2040,13 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
      * it started stop before its registrations go. */
     (void)mod_run_shutdown_hook(mod, "reload");
     mod_strip_registrations(mod);
+    /* From here the fresh object is the mod's and the mod set has changed,
+     * also when the entry fails: a later reload starts from this object, and
+     * rewind history and the runahead snapshot are void. */
+    snprintf(mod->obj_path, sizeof mod->obj_path, "%s", hot_path);
+    mod->obj_kind = obj_kind;
+    mod->build_again = 0;
+    s_toggle_epoch++;
     /* Drop every manifest row in place, keeping the storage: the rows
      * are re-parsed below, and appending to them would duplicate every
      * binding, config row, material row and level block. */
@@ -2060,21 +2069,15 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
         return;
     }
     mod->dl = dl; /* old object deliberately stays resident */
-    snprintf(mod->obj_path, sizeof mod->obj_path, "%s", hot_path);
-    mod->obj_kind = obj_kind;
     mod_resolve_ui_section(mod, dl);
     /* Re-entry registered every surface in its default (enabled) state;
-     * a live-disabled mod must come back disabled, not resurrected. And
-     * a reload changes what the active registration set means, so the
-     * timeline-derived state (rewind ring, runahead snapshot) is stale
-     * either way - bump the modset epoch. */
+     * a live-disabled mod must come back disabled, not resurrected. */
     openpete_mods_chain_set_owner_enabled(mod->id, mod->enabled);
     openpete_mods_draw_set_owner_enabled(mod->id, mod->enabled);
     openpete_mods_registry_set_owner_enabled(mod->id, mod->enabled);
     /* Published here and not after the entry, so a live-disabled mod's
      * handlers are never listed as enabled. */
     openpete_mods_bus_publish();
-    s_toggle_epoch++;
     OPL_INFO_F("mods", "hot reload: %s live%s", mod->id,
                mod->enabled ? "" : " (still disabled)");
 }
@@ -2094,16 +2097,20 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
  * (mod_call_entry); a failure from there leaves the mod
  * inert. The old object stays resident. The mod's own host state does not
  * cross the reload: entry re-derives it. On success the registration
- * surfaces take the mod's enabled state again and the toggle epoch is
- * bumped, since the reload changes what the active registration set
- * means to rewind and runahead. Clears reload_deferred: the request is
+ * surfaces take the mod's enabled state again. The toggle epoch is
+ * bumped once the outgoing object is retired, since the reload changes what
+ * the active registration set means to rewind and runahead. A compiled
+ * object that loads and is not run, since the manifest is refused or the
+ * copy fails, is built again by the next reload; sources that do not compile
+ * or whose object does not load leave later reloads to the object already
+ * loaded until they change. Clears reload_deferred: the request is
  * served, whatever its outcome. Callers test reload_must_defer first. */
 static void mod_hot_reload(struct openpete_mod* mod) {
     char key[65];
     atomic_store(&mod->reload_deferred, 0); /* the request is served from here */
     int need_compile = mod->build_key[0] != '\0' &&
                        mod_compute_key(mod->dir, mod->id, s_sdk_dir, key) == 0 &&
-                       strcmp(key, mod->build_key) != 0;
+                       (mod->build_again || strcmp(key, mod->build_key) != 0);
     OPL_INFO_F("mods", "hot reload: %s (%s)", mod->id,
                need_compile ? "source change" : "config or shader change");
 
@@ -2140,6 +2147,7 @@ static void mod_hot_reload(struct openpete_mod* mod) {
          * re-stamps. */
         const int rc = mod_compile(mod->dir, mod->id, s_sdk_dir, key, hot_path, 0);
         snprintf(mod->build_key, sizeof mod->build_key, "%s", key);
+        mod->build_again = rc == 0;
         if (rc != 0) {
             OPL_ERROR_F("mods", "%s: reload compile failed - keeping the "
                         "running object", mod->id);
@@ -2149,7 +2157,10 @@ static void mod_hot_reload(struct openpete_mod* mod) {
         obj_kind = MOD_OBJ_GAME;
 #else
         static char so_path[MOD_PATH_MAX];
-        if (build_mod(mod, s_sdk_dir, so_path, sizeof so_path) != 0) {
+        const int rc = build_mod(mod, s_sdk_dir, so_path, sizeof so_path);
+        mod->obj_kind = obj_kind;   /* of obj_path, until the swap */
+        mod->build_again = rc == 0;
+        if (rc != 0) {
             OPL_ERROR_F("mods", "%s: reload compile failed - keeping the "
                         "running object", mod->id);
             return;
@@ -2170,7 +2181,10 @@ static void mod_hot_reload(struct openpete_mod* mod) {
     }
     void* dl = NULL;
     mod_entry_fn entry = mod_reload_open(mod, hot_path, obj_kind, &dl);
-    if (!entry) return;
+    if (!entry) {
+        mod->build_again = 0;
+        return;
+    }
     /* The id and api pin are fixed for the session: a manifest that
      * changes either keeps the running object, its shutdown hook unrun. */
     mod_identity_t ident, now;
