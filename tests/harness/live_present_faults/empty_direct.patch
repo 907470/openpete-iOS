@@ -1,0 +1,11 @@
+The direct arm draws nothing for an empty scene.
+Rows: spyro-2:empty=FAIL:pixels spyro-2:empty-ssaa=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24328,5 +24328,4 @@
+         rhi_gpu_zone_end(s_nr.dev);
+         s_pc_cur = scene_drew ? PC_SCENE : PC_VRAM;
+-        if (!scene_drew) draw_vram_fallback(s_nr.panels_vb);
+     }
+     freeze_bd_world_note(world_frame, scene_drew);

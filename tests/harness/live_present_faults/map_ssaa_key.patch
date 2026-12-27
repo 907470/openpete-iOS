@@ -1,0 +1,13 @@
+The supersampled arm packs the key pass under the full-extent mapping, which equals the live one at a widen of 1 alone.
+Rows: spyro-1:ssaa=FAIL:pixels spyro-1:mods=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24387,5 +24387,6 @@
+         rhi_gpu_zone_begin(s_nr.dev, "sc.scene");
+         { int kw, kh; rhi_texture_extent(s_nr.ss_rtt, &kw, &kh);
+-          native_terrain_key_pass(view, kw, kh); }
++          const nr_view whole = nr_view_full(1.0f);
++          native_terrain_key_pass(&whole, kw, kh); }
+         rhi_gpu_zone_begin(s_nr.dev, "sc.rtbegin");
+         rhi_begin_render_target(s_nr.dev, s_nr.ss_rtt, 0.0f, 0.0f, 0.0f, 1.0f);

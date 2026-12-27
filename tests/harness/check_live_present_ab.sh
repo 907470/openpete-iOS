@@ -76,8 +76,8 @@
 #   log=TEXT      a log line holds TEXT (_ for a space)
 #   staged        a present ended in a stage image; unstaged: none did
 # --mods A,B in a row runs copies of those mods, one set per leg, from
-# tests/harness/live_present_mods.sh (filters made for these rows, which
-# read neither time nor the last present) or else the in-tree mods/.
+# tests/harness/live_present_mods.sh (made for these rows; none reads
+# time) or else the in-tree mods/.
 # Overlay rows hold the stats readout at a fixed rate (OPENPETE_FPS_HOLD)
 # and give both builds one version text (OPENPETE_VERSION_LINE_DEMO).
 #
@@ -92,6 +92,8 @@
 #   arm_base_ssaa_key_extent: The supersampled --resolution arm gives the key pass the base's extent, not its target's.
 #   arm_psycross_panel: The PsyCross arm draws its picture through the native panel.
 #   map_wide_key: The direct arm packs the key pass under the full-extent mapping, which equals the live one at a widen of 1 alone.
+#   map_ssaa_key: The supersampled arm packs the key pass under the full-extent mapping, which equals the live one at a widen of 1 alone.
+#   map_base_widen: The --resolution arms compose the base at a widen of 1.
 #   cache_map: The retained terrain's own copy of the screen mapping is one line off.
 #   cache_unselected: The live present selects no retained terrain state.
 #   precompile_wrong_slot: The boot precompile builds the pixelation pass into the dither pass's slot.
@@ -115,12 +117,30 @@
 #   filter_target_linear: A second filter pass reads the first one's target through the linear sampler.
 #   filter_rect_term: The width term of op_scene_rect holds the widened picture, not its 4:3 part.
 #   backdrop_span: The freeze backdrop is sampled over the span of a widen of 1.
+#   scene_filter_psycross: The PsyCross arm leaves out the SCENE postfx point.
+#   order_ssaa: The supersampled arm runs the SCENE postfx point after the mod HUD.
+#   order_base: The --resolution arms run the SCENE postfx point after the mod HUD.
+#   empty_direct: The direct arm draws nothing for an empty scene.
+#   empty_ssaa: The supersampled arm draws nothing for an empty scene.
+#   empty_base: The --resolution arms draw nothing for an empty scene.
+#   history_composite: The COMPOSITE postfx point leaves the last-present image as the SCENE point wrote it.
+#   postfx_no_depth: A filter reads its own input where the opaque depth belongs.
 # The engagement tokens and the eager counts are proven on synthetic legs by
 # tests/harness/test_live_present_judge.py. The faults of the eager leg are
 # planted on Spyro 1 alone.
 #
-# Not claimed: the --record, thumbnail and player-screenshot tail, the dev
-# overlay, a resize, and any image under eager presentation.
+# Not claimed: the place of the mod HUD in the PsyCross arm, where no mod
+# text is laid out, so nothing can show it; the --record, thumbnail and
+# player-screenshot tail; the dev overlay; a resize; a held scene; and any
+# image under eager presentation.
+#
+# Comparing vertex buffers between two runs: the sy field of the packed depth
+# pre-pass vertices can differ between two runs of one build. rv_drain finds a
+# triangle's drain record by the triangle's address, and the pre-pass packs
+# before its present builds those records, so it matches against an earlier
+# present's buffer and the result follows the heap layout. prepass.vert does
+# not read that field and the pictures are equal: a difference there alone is
+# not a finding.
 #
 # Verdict line per row:
 #   [live-present] game=<g> row=<row> leg=<inline|eager> verdict=PASS pictures=... <figures> pair=... seconds=N

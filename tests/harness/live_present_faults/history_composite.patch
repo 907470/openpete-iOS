@@ -1,0 +1,12 @@
+The COMPOSITE postfx point leaves the last-present image as the SCENE point wrote it.
+Rows: spyro-1:mods=FAIL:pixels spyro-1:direct=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -25483,5 +25483,5 @@
+         /* Temporal input for the NEXT present: off_image is TRANSFER_SRC
+          * again - snapshot the post-chain composite. */
+-        if (s_pfx_prev)
++        if (s_pfx_prev && point != 0)
+             rhi_snapshot_offscreen_to_rt(s_nr.dev, s_pfx_prev, 0, 0, w, h);
+     } else {

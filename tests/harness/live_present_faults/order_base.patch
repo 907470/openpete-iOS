@@ -1,0 +1,13 @@
+The --resolution arms run the SCENE postfx point after the mod HUD.
+Rows: spyro-1:base=FAIL:pixels spyro-1:base-ssaa=FAIL:pixels spyro-1:ssaa=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24840,6 +24840,6 @@
+     s_pc_cur = drew ? PC_SCENE : PC_VRAM;
+     NR_PROF_BEGIN("cmp.chrome");
++    draw_mod_overlay();
+     scene_postfx_split(view);
+-    draw_mod_overlay();
+     draw_live_chrome();
+     rhi_end_offscreen(s_nr.dev);

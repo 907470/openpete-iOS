@@ -1,0 +1,11 @@
+The supersampled arm draws nothing for an empty scene.
+Rows: spyro-2:empty-ssaa=FAIL:pixels spyro-2:empty=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24409,5 +24409,4 @@
+         } else {
+             /* Empty scene -> PSX VRAM framebuffer fallback (1× direct, no SSAA). */
+-            draw_vram_fallback(s_nr.panels_vb);
+         }
+         freeze_bd_ref_copy(view);
