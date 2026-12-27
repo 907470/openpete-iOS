@@ -1331,6 +1331,33 @@ if(NOT WIN32)
     set_tests_properties(mod_wad_overlay_test PROPERTIES LABELS "mods")
 endif()
 
+# damaged_input_test - the readers that are functions of their bytes alone
+# (TOML, the bk2 input log, SPIR-V, the WAV header, a custom level's sky)
+# over a small sample of each cut at every length and with every byte
+# replaced by every value, each input ending at a guard page. About a second.
+# POSIX only: mmap, fork, fmemopen.
+if(NOT WIN32)
+    add_executable(damaged_input_test
+        damaged_input_test.c
+        ${CMAKE_SOURCE_DIR}/core/record/bk2_movie.c
+        ${CMAKE_SOURCE_DIR}/core/host/wav_loader.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c
+        ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c
+        ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c)
+    target_include_directories(damaged_input_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/host
+        ${CMAKE_SOURCE_DIR}/core/mods
+        ${CMAKE_SOURCE_DIR}/games/spyro-1/mods
+        ${CMAKE_SOURCE_DIR}/third_party/miniz)
+    target_link_libraries(damaged_input_test PRIVATE SDL3::SDL3-static)
+    set_target_properties(damaged_input_test PROPERTIES C_STANDARD 11)
+    add_test(NAME damaged_input_test COMMAND damaged_input_test)
+    set_tests_properties(damaged_input_test PROPERTIES TIMEOUT 300)
+endif()
+
 # mod_config_write_test - the Mods panel's edit of a mod's config.toml
 # (core/mods/mod_config.c) on disk: other lines are kept, an absent file is
 # created, one that cannot be read is left as it is. POSIX only: chmod.

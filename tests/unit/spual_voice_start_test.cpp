@@ -694,6 +694,46 @@ void case_state_layout(void)
 	check(out(1) != 0, "latched key-on not heard");
 }
 
+/** @brief The whole SPU state as bytes.
+ * @return The snapshot. */
+std::vector<unsigned char> snapshot(void)
+{
+	std::vector<unsigned char> st(PsyX_SPUAL_StateSize());
+	PsyX_SPUAL_SnapshotState(st.data(), (unsigned)st.size());
+	return st;
+}
+
+/** @brief A state with any one byte damaged either is refused or plays on: samples run and a transfer lands without an access outside the SPU's arrays (which a sanitizer build reports). */
+void case_state_swept(void)
+{
+	power_on();
+	set_voice(0, kLoop, 0x1000);
+	set_voice(1, kShot, 0x3FFF);
+	key_on(0);
+	key_on(1);
+	run_to(30);
+	const std::vector<unsigned char> st = snapshot();
+	u_char block[64] = { 0 };
+	int refused = 0, taken = 0;
+	for (size_t i = 0; i < st.size(); i++)
+		for (const int d : { 0x80, 0x7F, 1 })
+		{
+			std::vector<unsigned char> bad = st;
+			bad[i] = (unsigned char)(bad[i] + d);
+			if (PsyX_SPUAL_CheckState(bad.data(), (unsigned)bad.size()))
+			{
+				refused++;
+				continue;
+			}
+			taken++;
+			PsyX_SPUAL_RestoreStateEx(bad.data(), (unsigned)bad.size(), 1);
+			PsyX_SPUAL_TickEnvelope(24);
+			PsyX_SPUAL_Write(block, sizeof block);
+		}
+	check(refused > 0 && taken > refused, "%d damaged states refused, %d taken", refused, taken);
+	check(PsyX_SPUAL_RestoreStateEx(st.data(), (unsigned)st.size(), 1) == 0 && snapshot() == st, "the whole state");
+}
+
 /** @brief Rule 20: voices keyed on in different samples each start from their own write, on the common grid, and leave a playing voice alone. */
 void case_voices_apart(void)
 {
@@ -1007,6 +1047,7 @@ const Case kCases[] = {
 	{ "rule 18       sample override", case_override },
 	{ "rule 19       rollback", case_state_rollback },
 	{ "rule 19       state layout", case_state_layout },
+	{ "damaged state swept", case_state_swept },
 	{ "rule 20       voices apart", case_voices_apart },
 	{ "rule 21       grid phase from the host", case_host_grid_phase },
 	{ "all           random writes", case_random },
