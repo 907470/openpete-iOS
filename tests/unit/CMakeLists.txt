@@ -1800,7 +1800,7 @@ set_tests_properties(mod_unpack_test PROPERTIES LABELS "mods")
 # mod_deps_test - the files a mod's sources include (core/mods/mod_deps.c):
 # the make rules GCC and clang print, Windows paths included, become the list
 # the loader keeps, and the build key moves with the content and the presence of
-# each listed file.
+# each listed file and of every file under src/.
 add_executable(mod_deps_test
     mod_deps_test.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_deps.c

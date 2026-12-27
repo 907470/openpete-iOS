@@ -1,8 +1,9 @@
-/* core/mods/mod_deps.h - the files a mod's compile reads besides its sources.
+/* core/mods/mod_deps.h - the files a mod's compile reads.
  *
- * The build key of a mod's object covers the SDK, the compile line and each
- * src/<name>.c by content. What those sources include from the mod (a header, a
- * table in an .inc, a source of a subdirectory, a header of another mod) is
+ * The build key of a mod's object covers the SDK, the compile line and every
+ * file under src/ by content (openpete_mod_src_hash), whether or not a source
+ * is seen to use it. What the sources include from elsewhere (a header beside
+ * src/, or one of another mod) is
  * known to the compiler alone, so the loader asks it: before a compile it
  * runs the compile line with OPENPETE_MOD_DEPS_ARGS, which preprocesses
  * every source and prints one make rule for each on stdout. GCC and clang both do;
@@ -26,8 +27,9 @@
  * openpete_mod_deps_hash folds the list and the content behind it into a build
  * key. The list is a function of the content it names and of the sources:
  * while no byte of either changes, a new scan would give the same list.
- * Not seen: a header asked for by __has_include alone, one below a header that
- * marks itself `#pragma GCC system_header`, and a file read by `.incbin`.
+ * Not seen, when it lies outside src/: a header asked for by __has_include
+ * alone, one below a header that marks itself `#pragma GCC system_header`, and
+ * a file read by `.incbin`.
  * Engine-internal (mod_loader.c). */
 #ifndef OPENPETE_MOD_DEPS_H
 #define OPENPETE_MOD_DEPS_H
@@ -64,6 +66,15 @@ char* openpete_mod_deps_parse(const char* text, const char* mod_dir, const char*
  * @param hc The key's state; untouched when the return value is negative.
  * @return The number of names, or -1 when the file is missing or is no whole list. */
 int openpete_mod_deps_hash(const char* deps_path, const char* mod_dir, openpete_sha256_ctx* hc);
+
+/** @brief Fold every file under a mod's src/, its path and its content, into a build key.
+ *
+ * The files go in by name order, so the key does not depend on the
+ * directory's. A name that starts with a dot or ends in `~` is an editor's and
+ * is left out, unless it ends in `.c`.
+ * @param mod_dir The mod's directory.
+ * @param hc The key's state; unchanged when src/ is absent or empty. */
+void openpete_mod_src_hash(const char* mod_dir, openpete_sha256_ctx* hc);
 
 #ifdef __cplusplus
 }

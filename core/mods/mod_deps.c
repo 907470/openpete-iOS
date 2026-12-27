@@ -3,14 +3,18 @@
 
 #include "mod_deps.h"
 
+#include <dirent.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* A mod directory and a path below it. */
 #define DEPS_PATH_MAX 2304
 #define DEPS_MOD_TAG  "<mod>"
+/* The deepest directory below src/ that the key reads; ends a link that leads back up. */
+#define DEPS_DEPTH_MAX 16
 
 /** @brief A growing text; `s` stays NUL-terminated and is NULL after a failed allocation. */
 typedef struct {
@@ -244,4 +248,84 @@ int openpete_mod_deps_hash(const char* deps_path, const char* mod_dir, openpete_
     if (want < 0 || n != want) return -1;
     *hc = h;
     return n;
+}
+
+/** @brief Report whether a name below src/ counts as content.
+ *
+ * Editors keep swap, lock and backup files beside a file (`.a.c.swp`, `.#a.h`,
+ * `a.h~`), which come and go without an edit. A `.c` name always counts, since
+ * the loader compiles each one it finds. */
+static int src_name_counts(const char* name) {
+    const size_t n = strlen(name);
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return 0;
+    if (n > 2 && !strcmp(name + n - 2, ".c")) return 1;
+    return name[0] != '.' && name[n - 1] != '~';
+}
+
+/** @brief Order two names of a directory listing by their bytes. */
+static int cmp_name(const void* a, const void* b) {
+    return strcmp(*(char* const*)a, *(char* const*)b);
+}
+
+/** @brief List the names of a directory that count, sorted.
+ *
+ * @param dir The directory.
+ * @param n_out Receives the number of names.
+ * @return The names, each and the array for the caller to free; NULL when
+ *         there are none. A failed allocation ends the list early. */
+static char** src_names(const char* dir, size_t* n_out) {
+    char** names = NULL;
+    size_t n = 0, cap = 0;
+    DIR* d = opendir(dir);
+    const struct dirent* e;
+    while (d && (e = readdir(d)) != NULL) {
+        if (!src_name_counts(e->d_name)) continue;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 16;
+            char** grown = (char**)realloc(names, cap * sizeof *names);
+            if (!grown) break;
+            names = grown;
+        }
+        names[n] = strdup(e->d_name);
+        if (!names[n]) break;
+        n++;
+    }
+    if (d) closedir(d);
+    if (n > 1) qsort(names, n, sizeof *names, cmp_name);
+    *n_out = n;
+    return names;
+}
+
+/** @brief Fold the files of one directory below a mod, and of those under it, into a key.
+ *
+ * @param mod_dir The mod's directory.
+ * @param rel The directory, relative to it.
+ * @param depth Directories between it and src/.
+ * @param hc The key's state. */
+static void src_dir_hash(const char* mod_dir, const char* rel, int depth, openpete_sha256_ctx* hc) {
+    char path[2 * DEPS_PATH_MAX], sub[DEPS_PATH_MAX];
+    snprintf(path, sizeof path, "%s/%s", mod_dir, rel);
+    size_t n = 0;
+    char** names = src_names(path, &n);
+    for (size_t i = 0; i < n; i++) {
+        struct stat st;
+        const int cut = snprintf(sub, sizeof sub, "%s/%s", rel, names[i]) >= (int)sizeof sub;
+        free(names[i]);
+        if (cut) continue;
+        snprintf(path, sizeof path, "%s/%s", mod_dir, sub);
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (depth < DEPS_DEPTH_MAX) src_dir_hash(mod_dir, sub, depth + 1, hc);
+            continue;
+        }
+        uint8_t digest[32];
+        const uint8_t opens = (uint8_t)file_digest(path, digest);
+        openpete_sha256_update(hc, sub, strlen(sub) + 1);
+        openpete_sha256_update(hc, &opens, 1);
+        if (opens) openpete_sha256_update(hc, digest, sizeof digest);
+    }
+    free(names);
+}
+
+void openpete_mod_src_hash(const char* mod_dir, openpete_sha256_ctx* hc) {
+    src_dir_hash(mod_dir, "src", 0, hc);
 }

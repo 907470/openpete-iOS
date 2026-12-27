@@ -71,12 +71,13 @@ Compiler: Windows archive and Linux AppImage bundle one; Linux tar uses
 compiler tree `toolchain`, SDK `sdk`, mod dir `mods/<id>`) so the object
 holds no machine path; Windows adds `-Wl,--export-all-symbols`, so
 a `dllexport` in a source does not drop the unmarked entry point and
-descriptors from the DLL. The build key covers `src/*.c`, the SDK, the
-compiler, the flags and every file the sources include from outside the SDK
-and the system (headers, `.inc` tables, another mod's header), by content:
-`.build/<game>/<id>.deps` lists them, as the compiler reports them. An edit
-to a header alone recompiles; a touch does not. Not seen: a file only
-`__has_include` or `.incbin` names. `sdk/games/<game>/` holds the game's
+descriptors from the DLL. The build key covers every file under `src/`, the
+SDK, the compiler, the flags and every file the sources include from outside
+the SDK and the system (another mod's header), by content:
+`.build/<game>/<id>.deps` lists the included ones, as the compiler reports
+them. An edit to a header alone recompiles; a touch does not. Left out: names
+in `src/` that start with `.` or end in `~`, and a file outside `src/` that
+only `__has_include` or `.incbin` names. `sdk/games/<game>/` holds the game's
 symbols, wrappers, structs and `openpete_game.h` (`OPENPETE_GAME_ID`,
 `OPENPETE_GAME_SPYRO1/2/3` as 1 or 0). Compile failure disables the mod,
 writes `.build/<game>/compile.log` and the `.fail` stamp (the build key

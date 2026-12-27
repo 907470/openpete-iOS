@@ -5154,7 +5154,7 @@ static mod_fixed s_census_srcs;
 
 /** @brief List <mod_dir>/src/<n>.c as a vec of mod_src_t, sorted by path.
  *
- * Non-recursive; the sort makes the build key independent of directory
+ * Non-recursive; the sort makes the compile line independent of directory
  * order. A row that cannot be allocated ends the listing early with the
  * rows gathered so far. The result is quiet when src/ is absent, since the
  * callers decide whether that is a binary-only mod, an assets-only mod, or
@@ -5185,7 +5185,7 @@ static int mod_list_srcs(const char* mod_dir, mod_fvec* out) {
         memcpy(slot->path, path, sizeof path);
     }
     closedir(d);
-    /* The build key hashes the sources in order, so the order must not
+    /* The sources reach the compiler in this order, so it must not
      * depend on the directory's. */
     size_t n = mod_fvec_count(out);
     if (n > 1)
@@ -5209,8 +5209,8 @@ static const char* src_path(const mod_fvec* v, int i) {
 }
 
 /* CONTENT-HASH build key: api version + compiler identity + game id +
- * compile flags + SDK file bytes (each from the directory it resolves in) + sorted source
- * bytes + the files of the dependency list (mod_deps.h). mtime churn (git checkout, cp, zip
+ * compile flags + SDK file bytes (each from the directory it resolves in) + every file
+ * under src/ + the files of the dependency list (mod_deps.h). mtime churn (git checkout, cp, zip
  * re-extract) never changes it; an SDK regen, api bump, toolchain swap,
  * or real source edit always does. Returns 0 with key_out filled, -1 if
  * the mod has no compilable sources. */
@@ -5406,21 +5406,19 @@ static void mod_stamp_path(const char* mod_dir, const char* id,
              suffix);
 }
 
-/** @brief Start a mod's build key: the SDK prefix, then the bytes of every source.
+/** @brief Start a mod's build key: the SDK prefix, then every file under src/.
  *
- * An unreadable source is skipped by the hash.
- * @param srcs The sources, from mod_list_srcs.
+ * @param mod_dir Mod directory holding src/.
  * @param sdk_dir SDK directory whose headers enter the prefix hash.
  * @param hc Receives the state. */
-static void mod_key_begin(const mod_fvec* srcs, const char* sdk_dir, openpete_sha256_ctx* hc) {
+static void mod_key_begin(const char* mod_dir, const char* sdk_dir, openpete_sha256_ctx* hc) {
     *hc = *sdk_prefix(sdk_dir);
-    for (size_t i = 0; i < mod_fvec_count(srcs); i++)
-        (void)hash_file(hc, src_path(srcs, (int)i));
+    openpete_mod_src_hash(mod_dir, hc);
 }
 
 /** @brief Finish a mod's build key with the files its dependency list names.
  *
- * Without a list the key covers the SDK and the sources alone.
+ * Without a list the key covers the SDK and src/ alone.
  * @param hc mod_key_begin's state; spent by the call.
  * @param key_out Receives 64 hex digits and a NUL. */
 static void mod_key_end(openpete_sha256_ctx* hc, const char* mod_dir, const char* id, char key_out[65]) {
@@ -5434,8 +5432,8 @@ static void mod_key_end(openpete_sha256_ctx* hc, const char* mod_dir, const char
 
 /** @brief Hash a mod's compile inputs into the hex build key of its compiled object.
  *
- * The key covers the SDK prefix hash of sdk_dir, every source file listed by
- * mod_list_srcs and every file of the dependency list the last compile left
+ * The key covers the SDK prefix hash of sdk_dir, every file under src/ and
+ * every file of the dependency list the last compile left
  * (mod_deps.h), so a change to any of them alters it and
  * a config-only change does not. The result is compared with the stamp
  * beside the cached object to decide whether to recompile.
@@ -5451,7 +5449,7 @@ static int mod_compute_key(const char* mod_dir, const char* id,
     const int n_srcs = mod_list_srcs(mod_dir, &srcs);
     if (n_srcs > 0) {
         openpete_sha256_ctx hc;
-        mod_key_begin(&srcs, sdk_dir, &hc);
+        mod_key_begin(mod_dir, sdk_dir, &hc);
         mod_key_end(&hc, mod_dir, id, key_out);
     }
     mod_fvec_free(&srcs);
@@ -5663,7 +5661,7 @@ static int mod_cc_run(mod_cc_line* l, const char* const* args, const char* log_p
  * Preprocesses every source under the compile's own flags (mod_deps.h). A
  * source with an error still gives its rule, so the list of a mod that does
  * not compile is whole. A compiler that gives no rules leaves an empty
- * list, under which the key covers the SDK and the sources alone, so the
+ * list, under which the key covers the SDK and src/ alone, so the
  * mod still compiles once and not at every start.
  * @param l The shared command line.
  * @param n_srcs The mod's source count.
@@ -5766,7 +5764,7 @@ static int mod_compile(const char* mod_dir, const char* id,
     /* The sources are hashed before the scan reads them: one edited in
      * between leaves a key no later start computes, and compiles again. */
     openpete_sha256_ctx hc;
-    mod_key_begin(&srcs, sdk_dir, &hc);
+    mod_key_begin(mod_dir, sdk_dir, &hc);
     mod_fvec_free(&srcs);
 
     /* The compiler is started from an argument vector, never a shell: a
