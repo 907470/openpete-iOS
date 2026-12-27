@@ -3051,8 +3051,11 @@ int     openpete_mods_config_str(openpete_mod_t* self, const char* key,
  * dotted key names, keeping indentation and a trailing comment; a missing
  * key is added to its section and a missing section is appended at the end
  * of the file, which is created when absent. All edits are applied in
- * memory, then written to a temporary file beside config.toml and renamed
- * over it, so any failure leaves the file unchanged.
+ * memory and read back as the mod would read them, then written to a
+ * temporary file beside config.toml and renamed over it, so any failure
+ * leaves the file unchanged. A file that cannot be read, that does not
+ * parse, or that spells an edited key in a way the edit does not find
+ * (an inline table, a dotted or quoted key) is such a failure.
  * @param mod_dir the mod's directory.
  * @param log_tag the mod's log tag.
  * @param n number of edits.

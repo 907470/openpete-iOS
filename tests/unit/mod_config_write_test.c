@@ -1,6 +1,7 @@
 /* tests/unit/mod_config_write_test.c - openpete_mods_config_write on disk: an
- * edit keeps every other byte of config.toml, an absent file is created, and
- * a file that exists and cannot be read (mode 0200) is left as it is. The
+ * edit keeps every other byte of config.toml, an absent file is created, a
+ * file that exists and cannot be read (mode 0200) is left as it is, and so is
+ * one the edit would leave unparsable or without its value. The
  * argument names the directory to work in. POSIX only: chmod. */
 #include "openpete_mods.h"
 
@@ -40,6 +41,37 @@ static void apply(const char* what, const char* dir, int rc)
     s_fail++;
 }
 
+/** @brief Replace config.toml.
+ * @param text Its new content. */
+static void put(const char* text)
+{
+    FILE* f = fopen(s_path, "wb");
+    if (f && fputs(text, f) >= 0 && fclose(f) == 0) return;
+    fprintf(stderr, "FAIL cannot write %s\n", s_path);
+    s_fail++;
+}
+
+/** @brief Files that spell the table or the key another way than the editor does: the value lands in the player's own line, or nothing changes. */
+static void case_spellings(const char* dir)
+{
+    static const struct { const char *what, *before, *after; } rows[] = {   /* after NULL: refused */
+        { "no final newline", "[chests]\nshut = true", "[chests]\nshut = true\ncount = 7\n" },
+        { "no final newline, root table only", "shut = true", "shut = true\n\n[chests]\ncount = 7\n" },
+        { "blanks in the header", "[ chests ]  # mine\ncount = 3\n", "[ chests ]  # mine\ncount = 7\n" },
+        { "quoted header", "[\"chests\"]\ncount = 3\n", "[\"chests\"]\ncount = 7\n" },
+        { "inline table", "chests = { count = 3 }\n", NULL },
+        { "dotted key", "chests.count = 3\n", NULL },
+        { "quoted key", "[chests]\n\"count\" = 3\n", NULL },
+        { "already broken", "[chests]\ncount = 3\ncount = 4\n", NULL },
+        { "header text in a string", "note = \"\"\"\n[chests]\ncount = 3\n\"\"\"\n", NULL },
+    };
+    for (size_t i = 0; i < sizeof rows / sizeof *rows; i++) {
+        put(rows[i].before);
+        apply(rows[i].what, dir, rows[i].after ? 0 : -1);
+        expect(rows[i].what, rows[i].after ? rows[i].after : rows[i].before);
+    }
+}
+
 /** @brief Runs the cases.
  * @param argc Two: the program and the directory.
  * @param argv The arguments.
@@ -56,8 +88,7 @@ int main(int argc, char** argv)
     apply("absent", dir, 0);
     expect("absent", "[chests]\ncount = 7\n");
 
-    FILE* f = fopen(s_path, "wb");
-    if (!f || fputs(before, f) < 0 || fclose(f) != 0) { fprintf(stderr, "FAIL cannot write %s\n", s_path); return 1; }
+    put(before);
     if (geteuid() == 0) printf("running as root: an unreadable file is not tested\n");
     else {
         (void)chmod(s_path, 0200);
@@ -67,6 +98,7 @@ int main(int argc, char** argv)
     }
     apply("readable", dir, 0);
     expect("readable", after);
+    case_spellings(dir);
     (void)remove(s_path);
     if (s_fail) return 1;
     printf("mod_config_write_test: OK\n");

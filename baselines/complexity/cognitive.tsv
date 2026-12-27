@@ -2,7 +2,7 @@
 # tool: clang-tidy 14
 # options: Threshold=0 IgnoreMacros=true header-filter=.* cap=25
 # written-by: hook
-# head: 8e319c0859ff97dea7e7ca6a9572bbff87e81985
+# head: a5154098495a19fe5314ebc7c8339ac954ed38a7
 file	function	score	marked	accepted
 core/config/config.c	materialize	32	0	
 core/config/config.c	openpete_config_report	27	0	
@@ -25,7 +25,7 @@ core/input/keymap.c	km_parse_token	52	0
 core/input/keymap.c	openpete_keymap_mod_effective_key	33	0	
 core/input/keymap.c	openpete_keymap_report	30	0	
 core/input/keymap.c	openpete_keymap_resolve	43	0	
-core/mods/mod_config.c	cfgw_apply_one	126	0	
+core/mods/mod_config.c	cfgw_apply_one	125	0	
 core/mods/mod_loader.c	mods_discover	44	0	
 core/mods/mod_loader.c	openpete_mods_init	64	0	
 core/mods/mod_loader.c	parse_config_row	27	0	
