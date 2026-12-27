@@ -272,11 +272,11 @@ static double osdtimeout_get(const knob_desc_t *k) {
  *
  * Returns -1, changing nothing, when `v` is 0 or less. Otherwise converts to
  * milliseconds rounded to nearest, passes them to the OSD (which clamps to its
- * maximum), stores `v` in the row and returns 0. */
+ * maximum), stores the value the OSD took in the row and returns 0. */
 static int osdtimeout_set(knob_desc_t *k, double v) {
     if (v <= 0.0) return -1;
     openpete_osd_set_default_timeout_ms((uint32_t)(v * 1000.0 + 0.5));
-    k->stored_num = v;
+    k->stored_num = (double)openpete_osd_default_timeout_ms() / 1000.0;
     return 0;
 }
 
@@ -425,13 +425,13 @@ static double tercache_get(const knob_desc_t *k) {
     (void)k;
     return openpete_tercache_ready() ? 1 : 0;   /* cache actually came up */
 }
-/** @brief Set the raster-quantize multiplier to `v`, truncated to int.
+/** @brief Set the raster-quantize multiplier to `v`, clamped to the row's range and truncated to int.
  *
- * The renderer treats a value of 0 or less as off and applies the change at the
- * next scene split; the row stores the unclamped truncated value. */
+ * The renderer treats 0 as off and applies the change at the next scene split. */
 static int rquant_set(knob_desc_t *k, double v) {
-    openpete_native_set_raster_quantize((int)v);
-    k->stored_num = (int)v;
+    const int mult = (int)(v < k->num_min ? k->num_min : v > k->num_max ? k->num_max : v);
+    openpete_native_set_raster_quantize(mult);
+    k->stored_num = mult;
     return 0;
 }
 

@@ -127,7 +127,7 @@ void     openpete_osd_set_enabled(int on) { s_osd_on = on ? 1 : 0; }
 int      openpete_osd_enabled(void) { return s_osd_on; }
 void     openpete_osd_set_anchor(int a) { s_osd_anchor = a; }
 int      openpete_osd_anchor(void) { return s_osd_anchor; }
-void     openpete_osd_set_default_timeout_ms(uint32_t ms) { s_osd_timeout_ms = ms; }
+void     openpete_osd_set_default_timeout_ms(uint32_t ms) { s_osd_timeout_ms = ms > 30000u ? 30000u : ms; }
 uint32_t openpete_osd_default_timeout_ms(void) { return s_osd_timeout_ms; }
 int    openpete_native_perf_stats_level(void)    { return s_native_showfps; }
 void   openpete_native_set_fps_in_record(int on) { (void)on; }

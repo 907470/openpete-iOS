@@ -473,10 +473,40 @@ static void case_registry(void) OP_REQUIRES(sim) {
     printf("  registry: %d rows, %d values, %d of them not in the file\n", s_reg_rows, s_reg_writes, s_reg_left);
 }
 
+/** @brief Give every numeric row that can be saved typed values below, on, between and above its bounds with no mod's write: the parser takes each file. */
+static void case_typed(void) OP_REQUIRES(sim) {
+    size_t n = 0;
+    const knob_desc_t* ks = knob_registry(&n);
+    int rows = 0, files = 0;
+    for (size_t i = 0; i < n; i++) {
+        const knob_desc_t* k = &ks[i];
+        if (!k->set_num || k->mut != KNOB_LIVE || cfg_schema_find_id(k->id) < 0) continue;
+        if (k->type != KNOB_INT && k->type != KNOB_FLOAT) continue;
+        const double lo = k->num_min, hi = k->num_max > lo ? k->num_max : lo + 10.0;
+        const double v[] = { lo - 1000.0, lo - 1.0, lo, lo + (hi - lo) * 0.3712345, hi, hi + 1.0, hi + 1000.0 };
+        rows++;
+        for (size_t j = 0; j < sizeof v / sizeof v[0]; j++, files++) {
+            session_start();
+            knob_registry_find(k->id)->stored_num = lo;   /* the start value of a row the setter leaves alone */
+            player_write(k->id, v[j]);
+            iteration();
+            openpete_settings_save_mark(k->id);
+            (void)openpete_settings_save_flush("test");
+            const int rc = restart_rc();
+            const char* saved = openpete_config_saved_knob(k->id);
+            if (rc == OPENPETE_EXIT_OK) continue;
+            s_bad++;
+            printf("  FAIL %s type %d [%g, %g]: typed %g, file %s, parser rc %d\n", k->id, k->type, k->num_min, k->num_max, v[j], saved ? saved : "-", rc);
+        }
+    }
+    printf("  typed: %d rows, %d files\n", rows, files);
+}
+
 /** @brief Run every case on a thread that stands in for the host loop's, which drains the request queue. */
 static int cases_main(void* p) {
     (void)p;
     OP_ROLE_BIND(sim);
+    case_typed();
     run_orders(0);
     run_orders(1);
     mods_alone();
