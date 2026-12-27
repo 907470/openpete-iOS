@@ -21,7 +21,7 @@ scene_slot_t s_ring[SCENE_RING];
 int          s_ring_head = -1;
 void        *s_ring_mx;
 struct pt_ring_census s_ring_census;
-pt_nr_state  s_nr;
+nr_device    s_nr;
 const scene_slot_t *s_ps_slot;
 int          s_stage_target = -1;
 static int   s_last_frame_presented;

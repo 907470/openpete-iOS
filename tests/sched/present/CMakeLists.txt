@@ -39,6 +39,7 @@ set(PT_INCLUDES
     ${CMAKE_SOURCE_DIR}/core/include/psxrt
     ${CMAKE_SOURCE_DIR}/core/host
     ${CMAKE_SOURCE_DIR}/core/rhi
+    ${CMAKE_SOURCE_DIR}/core/renderer
     ${CMAKE_SOURCE_DIR}/third_party
     ${CMAKE_SOURCE_DIR}/third_party/vulkan-headers/include
     ${CMAKE_SOURCE_DIR}/third_party/volk)

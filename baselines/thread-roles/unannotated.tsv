@@ -1303,7 +1303,7 @@ core/renderer/native_render.c	-	s_menu_glyph_verts	static	-
 core/renderer/native_render.c	-	s_moby_truescope	static	-	
 core/renderer/native_render.c	-	s_notex	static	-	
 core/renderer/native_render.c	-	s_notex_pending	static	-	
-core/renderer/native_render.c	-	s_nr	static	-	
+core/renderer/native_render.c	-	s_nr	extern	-	declared in core/renderer/nr/nr_device.h, no longer static
 core/renderer/native_render.c	-	s_occl_census_fn	static	-	
 core/renderer/native_render.c	-	s_occl_census_n	static	-	
 core/renderer/native_render.c	-	s_occl_dec	static	-	

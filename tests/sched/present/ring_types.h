@@ -1,6 +1,6 @@
-/* ring_types.h - the scene ring's slot and the native renderer state the
- * copied ring functions read, shared by the generated ring translation unit
- * and the harness.
+/* ring_types.h - the scene ring's slot the copied ring functions read,
+ * shared by the generated ring translation unit and the harness. The native
+ * renderer's state is the renderer's own type (nr_device.h).
  *
  * scene_slot_t holds every field the copied functions read; each payload
  * field has the smallest type the copies compile against (a triangle run
@@ -15,6 +15,7 @@
 #include "openpete_time.h"
 #include "mod_vec.h"
 #include "rhi.h"
+#include "nr/nr_device.h"
 #include "pt_state.h"
 
 #ifndef PT_SCENE_RING
@@ -49,21 +50,10 @@ typedef struct {
     uint64_t  presented_serial;
 } scene_slot_t;
 
-/** The native renderer state the copies and the compose stand-in read. */
-typedef struct {
-    rhi_device *dev;
-    int enabled, headless;
-    SDL_Window *window;
-    int win_w, win_h, pending_w, pending_h;
-    int rec_pinned;
-    uint64_t pending_since_ns, resize_immediate_at_ns;
-} pt_nr_state;
-
 extern scene_slot_t s_ring[SCENE_RING];
 extern int s_ring_head;
 extern void *s_ring_mx;
 extern struct pt_ring_census { unsigned published, refused_full, superseded, presented; } s_ring_census;
-extern pt_nr_state s_nr;
 extern const scene_slot_t *s_ps_slot;
 extern int s_stage_target;
 
