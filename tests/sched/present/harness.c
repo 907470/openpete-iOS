@@ -1092,7 +1092,7 @@ static int config_setup(int timing)
     rhi_device *dev = rhi_create(win, "present_sched", 1, NULL);
     if (!dev) { fprintf(stderr, "present_sched: rhi_create failed: %s\n", rhi_create_error()); return -1; }
     s_nr.dev = dev; s_nr.enabled = 1; s_nr.headless = 0; s_nr.window = win;
-    s_nr.win_w = s_nr.pending_w = 1280; s_nr.win_h = s_nr.pending_h = 720;
+    s_nr.win_w = s_resize.pending_w = 1280; s_nr.win_h = s_resize.pending_h = 720;
     /* The filter: s_pt, s_staged and s_lat under s_pt.mx; the ring under its mutex; the display atomics.
      * Excluded: the handles written once before the thread starts, the callback the present thread reads
      * only after an activation, and the relaxed statistics no protocol decision reads. */

@@ -56,6 +56,7 @@ extern void *s_ring_mx;
 extern struct pt_ring_census { unsigned published, refused_full, superseded, presented; } s_ring_census;
 extern const scene_slot_t *s_ps_slot;
 extern int s_stage_target;
+extern nr_resize s_resize;
 
 /** @brief Compose the open scene inline on the calling thread, as openpete_native_render_frame does, through the compose stand-in.
  * @param tag The content id the fake device records for the images this compose writes. */

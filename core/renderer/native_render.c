@@ -5325,6 +5325,25 @@ static nr_flip_plant s_flip_plant;
 
 nr_device s_nr;
 
+/* What decides when the present adopts a new window size. */
+typedef struct {
+    /* A size seen but not yet adopted, and when it was first seen - a resize
+     * is only taken once it has held still (see NR_RESIZE_SETTLE_NS). */
+    int           pending_w, pending_h;
+    Uint64        pending_since_ns;
+    /* When the app itself last caused a size change (a fullscreen toggle).
+     * Such a change arrives in a single step and so has nothing to settle;
+     * waiting out the drag window there costs a third of a second of frozen
+     * display for no benefit. Time-bounded rather than a plain flag so a
+     * toggle that changes no size at all cannot leave the next genuine drag
+     * unsettled. */
+    Uint64        immediate_at_ns;
+    /* A --record capture holds the composed extent (win_w x win_h) and the
+     * RHI offscreen extent fixed while it runs (record_extent_pin). */
+    bool          rec_pinned;
+} nr_resize;
+static nr_resize s_resize;
+
 /* How a PSX screen point lands in an image, made once per image and passed
  * to everything that maps, packs, scissors or fills a uniform with it.
  * Two forms: the window layout's picture area (nr_view_panel) and a picture
@@ -7440,8 +7459,8 @@ static void nr_apply_game_window_placement(SDL_Window *win, const openpete_optio
      * the requested (logical) size. */
     int pw = 0, ph = 0;
     if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0) {
-        s_nr.win_w = s_nr.pending_w = pw;
-        s_nr.win_h = s_nr.pending_h = ph;
+        s_nr.win_w = s_resize.pending_w = pw;
+        s_nr.win_h = s_resize.pending_h = ph;
     }
     openpete_native_publish_fullscreen();
     nr_present_black_last(s_nr.dev);
@@ -8175,7 +8194,7 @@ void openpete_native_toggle_fullscreen(void)
     bool fs = (SDL_GetWindowFlags(s_nr.window) & SDL_WINDOW_FULLSCREEN) != 0;
     /* The size change this causes lands in ONE step, so neither settle window
      * applies to it: adopt it as soon as it is seen. */
-    s_nr.resize_immediate_at_ns = SDL_GetTicksNS(); /* clock-guard: wall */ /* resize debounce */
+    s_resize.immediate_at_ns = SDL_GetTicksNS(); /* clock-guard: wall */ /* resize debounce */
     rhi_present_trace_arm(s_nr.dev, fs ? "toggle to windowed" : "toggle to fullscreen");
     nr_set_fullscreen(s_nr.window, !fs);
     SDL_SetAtomicInt(&s_nr_fullscreen, !fs);
@@ -23080,8 +23099,8 @@ static void record_extent_pin(void)
 {
     const bool want = !s_nr.headless && openpete_record_active() &&
                       s_nr.win_w > 0 && s_nr.win_h > 0;
-    if (want == s_nr.rec_pinned) return;
-    s_nr.rec_pinned = want;
+    if (want == s_resize.rec_pinned) return;
+    s_resize.rec_pinned = want;
     rhi_pin_offscreen_extent(s_nr.dev, want ? s_nr.win_w : 0, want ? s_nr.win_h : 0);
     OPL_INFO_F("record", "composed extent %s at %dx%d", want ? "pinned" : "released",
                s_nr.win_w, s_nr.win_h);
@@ -23101,7 +23120,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     /* Detect window-size changes WITHOUT polling SDL events (the host loop
      * owns the event queue, and stealing events would starve PsyCross input). */
     int pw = 0, ph = 0;
-    if (!s_nr.rec_pinned &&
+    if (!s_resize.rec_pinned &&
         SDL_GetWindowSizeInPixels(s_nr.window, &pw, &ph) && pw > 0 && ph > 0 &&
         (pw != s_nr.win_w || ph != s_nr.win_h)) {
         /* Wait for the size to SETTLE before adopting it. A live resize walks
@@ -23111,26 +23130,26 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
          * tick, and the presenting thread may be the sim thread. Render at the old
          * size until the user pauses, then rebuild once. */
         Uint64 now_ns = SDL_GetTicksNS(); /* clock-guard: wall */ /* resize debounce */
-        bool discrete = s_nr.resize_immediate_at_ns &&
-                        now_ns - s_nr.resize_immediate_at_ns <
+        bool discrete = s_resize.immediate_at_ns &&
+                        now_ns - s_resize.immediate_at_ns <
                             NR_RESIZE_IMMEDIATE_GRACE_NS;
         if (discrete) {
             /* How long the display was frozen for, in one number: both settle
              * windows used to run in series here, at 150 ms each. */
             OPL_INFO_F("native", "fullscreen: %dx%d adopted %.1f ms after the "
                        "toggle", pw, ph,
-                       (double)(now_ns - s_nr.resize_immediate_at_ns) / 1e6);
-            s_nr.resize_immediate_at_ns = 0;
-            s_nr.win_w = s_nr.pending_w = pw;
-            s_nr.win_h = s_nr.pending_h = ph;
+                       (double)(now_ns - s_resize.immediate_at_ns) / 1e6);
+            s_resize.immediate_at_ns = 0;
+            s_nr.win_w = s_resize.pending_w = pw;
+            s_nr.win_h = s_resize.pending_h = ph;
             /* Tell the RHI it is discrete too, or its own settle window runs
              * in series with this one and the two sum. */
             rhi_notify_resize_immediate(s_nr.dev);
-        } else if (pw != s_nr.pending_w || ph != s_nr.pending_h) {
-            s_nr.pending_w = pw;
-            s_nr.pending_h = ph;
-            s_nr.pending_since_ns = now_ns;
-        } else if (now_ns - s_nr.pending_since_ns >= NR_RESIZE_SETTLE_NS) {
+        } else if (pw != s_resize.pending_w || ph != s_resize.pending_h) {
+            s_resize.pending_w = pw;
+            s_resize.pending_h = ph;
+            s_resize.pending_since_ns = now_ns;
+        } else if (now_ns - s_resize.pending_since_ns >= NR_RESIZE_SETTLE_NS) {
             s_nr.win_w = pw;
             s_nr.win_h = ph;
             rhi_notify_resize(s_nr.dev);
@@ -26597,6 +26616,7 @@ void openpete_native_render_shutdown(void)
     memset(&s_words_plant, 0, sizeof(s_words_plant));
     memset(&s_bound_census, 0, sizeof(s_bound_census));
     memset(&s_flip_plant, 0, sizeof(s_flip_plant));
+    memset(&s_resize, 0, sizeof(s_resize));
     if (rhi_seam_violations())
         OPL_ERROR_F("native", "display-seam fence: %u call(s) reached the device "
                     "from a thread that did not own the display (see SEAM lines; "

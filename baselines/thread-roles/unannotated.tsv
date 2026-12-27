@@ -1376,6 +1376,7 @@ core/renderer/native_render.c	-	s_recbuf	static	-
 core/renderer/native_render.c	-	s_reccap	static	-	
 core/renderer/native_render.c	-	s_reextract_cb	static	-	
 core/renderer/native_render.c	-	s_ref_dirty	static	-	
+core/renderer/native_render.c	-	s_resize	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_retained_only_draws	static	-	
 core/renderer/native_render.c	-	s_rim_draws	static	-	
 core/renderer/native_render.c	-	s_rim_plane	static	-	

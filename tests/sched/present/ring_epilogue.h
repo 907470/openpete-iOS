@@ -32,22 +32,22 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     s_last_frame_presented = 0;
     int pw = 0, ph = 0;
     pt_standin_size_read = 1;
-    if (!s_nr.rec_pinned &&
+    if (!s_resize.rec_pinned &&
         SDL_GetWindowSizeInPixels(s_nr.window, &pw, &ph) && pw > 0 && ph > 0 &&
         (pw != s_nr.win_w || ph != s_nr.win_h)) {
         Uint64 now_ns = SDL_GetTicksNS();
-        bool discrete = s_nr.resize_immediate_at_ns &&
-                        now_ns - s_nr.resize_immediate_at_ns < NR_RESIZE_IMMEDIATE_GRACE_NS;
+        bool discrete = s_resize.immediate_at_ns &&
+                        now_ns - s_resize.immediate_at_ns < NR_RESIZE_IMMEDIATE_GRACE_NS;
         if (discrete) {
-            s_nr.resize_immediate_at_ns = 0;
-            s_nr.win_w = s_nr.pending_w = pw;
-            s_nr.win_h = s_nr.pending_h = ph;
+            s_resize.immediate_at_ns = 0;
+            s_nr.win_w = s_resize.pending_w = pw;
+            s_nr.win_h = s_resize.pending_h = ph;
             rhi_notify_resize_immediate(s_nr.dev);
-        } else if (pw != s_nr.pending_w || ph != s_nr.pending_h) {
-            s_nr.pending_w = pw;
-            s_nr.pending_h = ph;
-            s_nr.pending_since_ns = now_ns;
-        } else if (now_ns - s_nr.pending_since_ns >= NR_RESIZE_SETTLE_NS) {
+        } else if (pw != s_resize.pending_w || ph != s_resize.pending_h) {
+            s_resize.pending_w = pw;
+            s_resize.pending_h = ph;
+            s_resize.pending_since_ns = now_ns;
+        } else if (now_ns - s_resize.pending_since_ns >= NR_RESIZE_SETTLE_NS) {
             s_nr.win_w = pw;
             s_nr.win_h = ph;
             rhi_notify_resize(s_nr.dev);

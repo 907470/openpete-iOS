@@ -68,20 +68,6 @@ typedef struct {
      * screenshots). Pipelines compile on the display owner at first draw and
      * the precompile does not run by default. */
     bool          sync_run;
-    /* A size seen but not yet adopted, and when it was first seen - a resize
-     * is only taken once it has held still (see NR_RESIZE_SETTLE_NS). */
-    int           pending_w, pending_h;
-    Uint64        pending_since_ns;
-    /* When the app itself last caused a size change (a fullscreen toggle).
-     * Such a change arrives in a single step and so has nothing to settle;
-     * waiting out the drag window there costs a third of a second of frozen
-     * display for no benefit. Time-bounded rather than a plain flag so a
-     * toggle that changes no size at all cannot leave the next genuine drag
-     * unsettled. */
-    Uint64        resize_immediate_at_ns;
-    /* A --record capture holds the composed extent (win_w x win_h) and the
-     * RHI offscreen extent fixed while it runs (record_extent_pin). */
-    bool          rec_pinned;
     /* Reference panel: PsyCross's read-back frame (RGBA8). */
     rhi_texture  *ref_tex;
     int           ref_w, ref_h;
