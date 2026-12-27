@@ -46,8 +46,8 @@ The line above **EXIT GAME** names what the selected row changes.
 | **TEXTURES** | **CORRECT**, **AFFINE** | {{ config_key("knob:texture_mapping") }} <!-- id: knob:texture_mapping --> | [PlayStation look](../graphics/retro-look.md#texture-warp) |
 | **TEX FILTER** | **NEAREST**, **BILINEAR** | {{ config_key("knob:texture_filter") }} <!-- id: knob:texture_filter --> | [Quality](../graphics/quality.md#texture-filter) |
 | **DITHER** | **OFF**, **15-BIT** | {{ config_key("knob:dither") }} <!-- id: knob:dither --> | [PlayStation look](../graphics/retro-look.md#dither) |
-| **LOD** | **ORIGINAL**, **EXTENDED** | {{ config_key("knob:lod") }} <!-- id: knob:lod --> | [Quality](../graphics/quality.md#level-of-detail) |
-| **FOG** | **AUTO**, **ORIGINAL**, **PER-PIXEL**, **OFF** | {{ config_key("knob:fog") }} <!-- id: knob:fog --> | [Quality](../graphics/quality.md#fog) |
+| **LOD** | **CLASSIC**, **EXTENDED** | {{ config_key("knob:lod") }} <!-- id: knob:lod --> | [Quality](../graphics/quality.md#level-of-detail) |
+| **FOG** | **AUTO**, **CLASSIC**, **PER-PIXEL**, **OFF** | {{ config_key("knob:fog") }} <!-- id: knob:fog --> | [Quality](../graphics/quality.md#fog) |
 | **FREECAM** | **OFF**, **ON** | {{ config_key("knob:freecam") }} <!-- id: knob:freecam --> | [Practice tools](practice-tools.md#free-camera) |
 | **ADVANCED** | | | [below](#advanced) |
 | **EXIT GAME** | | | [below](#exit-game) |
@@ -56,7 +56,7 @@ The line above **EXIT GAME** names what the selected row changes.
 detailed pacing readout is chosen with `--perf-stats detailed` or the dev
 overlay.
 
-**FOG** **AUTO** follows **LOD**: **ORIGINAL** fog under **ORIGINAL** LOD and
+**FOG** **AUTO** follows **LOD**: **CLASSIC** fog under **CLASSIC** LOD and
 **PER-PIXEL** under **EXTENDED**. Any other value stays as chosen when **LOD**
 changes. **AUTO** removes `fog` from the `[saved]` block.
 

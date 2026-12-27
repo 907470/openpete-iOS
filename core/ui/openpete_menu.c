@@ -74,7 +74,7 @@ ROW_SURFACE[ROW_MODEN + 1] = {
     [ROW_TEXMAP]  = { "menu.texmap",     "texture_mapping",  "AFFINE TEXTURES AS ON THE PSX",           1 },
     [ROW_TEXFILTER] = { "menu.texfilter", "texture_filter",  "SMOOTH TEXTURES INSTEAD OF SHARP PIXELS",  1 },
     [ROW_DITHER]  = { "menu.dither",     "dither",           "PSX 15 BIT COLOUR AND DITHER",            1 },
-    [ROW_LOD]     = { "menu.lod",        "lod",              "ORIGINAL OR FULL DETAIL AT ANY DISTANCE", 1 },
+    [ROW_LOD]     = { "menu.lod",        "lod",              "CLASSIC OR FULL DETAIL AT ANY DISTANCE",  1 },
     [ROW_FOG]     = { "menu.fog",        "fog",              "DISTANCE FOG",                            1 },
     [ROW_FREECAM] = { "menu.freecam",    "freecam",          "FLY THE CAMERA FREELY",                   0 },
     [ROW_ADVANCED] = { "menu.advanced",  NULL,               "MORE SETTINGS AND CONTROLS",              0 },
@@ -177,7 +177,7 @@ static int s_wobble_idx = 0;   /* OFF - re-synced from the live snap on open */
 static int s_pixel_idx  = 0;   /* OFF - re-synced from the live quantize on open */
 static int s_texmap_idx = 0;   /* CORRECT (perspective) - re-synced from the live mode on open */
 static int s_dither_idx = 0;   /* OFF - re-synced from the live flag on open */
-static int s_lod_idx    = 0;   /* ORIGINAL */
+static int s_lod_idx    = 0;   /* CLASSIC */
 static int s_freecam_idx = 0;  /* OFF - re-synced from the live state on open */
 static unsigned s_tick  = 0;   /* wobble/shimmer phase (draw step) */
 
@@ -265,7 +265,7 @@ static int s_modsel_idx = 0;
 /* FOG row entries, in the knob registry fog row's order: AUTO follows the
  * LOD mode (openpete_fog_mode_pinned() == OPENPETE_FOG_AUTO), the rest pin
  * openpete_fog_mode_t 0..2. Entry = pinned mode + 1. */
-static const char* const s_fog_labels[] = { "AUTO", "ORIGINAL", "PER-PIXEL", "OFF" };
+static const char* const s_fog_labels[] = { "AUTO", "CLASSIC", "PER-PIXEL", "OFF" };
 #define N_FOG ((int)(sizeof(s_fog_labels) / sizeof(s_fog_labels[0])))
 
 /** @brief Read the FOG row's entry from the live fog pin.
@@ -317,7 +317,7 @@ static const char* value_str(int row, char* buf, int buflen) {
     case ROW_TEXMAP:   return s_texmap_idx ? "AFFINE" : "CORRECT";
     case ROW_TEXFILTER: return openpete_native_get_texture_filter() ? "BILINEAR" : "NEAREST";
     case ROW_DITHER:   return s_dither_idx ? "15-BIT" : "OFF";
-    case ROW_LOD: return s_lod_idx ? "EXTENDED" : "ORIGINAL";
+    case ROW_LOD: return s_lod_idx ? "EXTENDED" : "CLASSIC";
     case ROW_FOG:      return s_fog_labels[fog_idx_from_live()];
     case ROW_FREECAM:  return on_off(s_freecam_idx);
     case ROW_ADVANCED: return "";   /* centered: the label IS the row */

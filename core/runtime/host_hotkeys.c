@@ -400,7 +400,7 @@ void host_hotkeys_toggles(bool split)
                             openpete_interp_toggle_on() ? "ON" : "OFF");
     }
 
-    /* Live toggle of sector LOD original <-> extended (the settings
+    /* Live toggle of sector LOD classic <-> extended (the settings
      * menu's LOD row / --lod flag). Goes through openpete_no_lod_set
      * so openpete_fog_scale follows the mode - a raw openpete_no_lod
      * poke would leave the terrain fog latched. The setter logs the
@@ -413,7 +413,7 @@ void host_hotkeys_toggles(bool split)
         /* Same key the O menu's LOD row uses, so a player who toggles
          * both ways sees one toast repaint rather than two stack. */
         openpete_osd_notify("host", "menu.lod", 0, "LOD: %s",
-                            on ? "EXTENDED" : "ORIGINAL");
+                            on ? "EXTENDED" : "CLASSIC");
     }
 
     /* Alt+Enter (either Alt), the `fullscreen` binding, or a window

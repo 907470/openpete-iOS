@@ -102,7 +102,7 @@ typedef enum {
     OPENPETE_TEXTURE_FILTER_BILINEAR,     /* four texels, half-integer centres */
 } openpete_texture_filter_t;
 
-/* Sector level-of-detail policy (`--lod original|extended`). ORIGINAL is the
+/* Sector level-of-detail policy (`--lod classic|extended`). ORIGINAL is the
  * authentic PSX behaviour: distance-based LOD swaps + the stock fog curve.
  * EXTENDED collapses the sector LOD band so every visible sector draws from
  * its high-poly mesh at full quality, out to the cull distance and beyond
@@ -116,11 +116,11 @@ typedef enum {
     OPENPETE_LOD_EXTENDED,      /* full detail at any distance (was --no-lod) */
 } openpete_lod_mode_t;
 
-/* Distance-fog form (`--fog original|per-pixel|off`). ORIGINAL is the game's
+/* Distance-fog form (`--fog classic|per-pixel|off`). ORIGINAL is the game's
  * depth cue: the per-vertex DPCS fade and the per-face CLUT-row ladder.
  * PER_PIXEL keeps the vertex fade and evaluates the ladder at each pixel's
  * depth on the game's curve. OFF draws no depth cue. AUTO (the unset
- * sentinel) follows --lod on every read: ORIGINAL under original LOD,
+ * sentinel) follows --lod on every read: ORIGINAL under classic LOD,
  * PER_PIXEL under extended. Native renderer only; it selects host-side
  * colours and never writes gameplay-readable RAM. */
 typedef enum {
@@ -270,7 +270,7 @@ typedef struct openpete_options {
      * whenever the window shape differs. */
     float aspect_w_over_h;
 
-    /* --lod original|extended: sector level-of-detail policy (see
+    /* --lod classic|extended: sector level-of-detail policy (see
      * openpete_lod_mode_t above). ORIGINAL keeps the authentic PSX LOD band;
      * EXTENDED collapses it so every visible sector is drawn from its
      * high-poly mesh out to the cull distance and beyond. The native feeders
@@ -304,7 +304,7 @@ typedef struct openpete_options {
      * entirely. 0 = auto: 1 under either --lod mode. */
     float fog_scale;
 
-    /* --fog original|per-pixel|off (openpete_fog_mode_t above). Default
+    /* --fog classic|per-pixel|off (openpete_fog_mode_t above). Default
      * OPENPETE_FOG_AUTO: the mode follows --lod until a value is chosen. */
     openpete_fog_mode_t fog_mode;
 
@@ -356,7 +356,7 @@ typedef struct openpete_options {
      * under extended LOD the moby faces the game draws two-sided and
      * semi-transparent only while the moby is near the camera (gems, the
      * crystals on poles) keep that form at every distance. Display-only;
-     * native renderer only; no effect under original LOD. Default 0. */
+     * native renderer only; no effect under classic LOD. Default 0. */
     int lod_translucent_far;
 
     /* Hide the HUD (`--hide-hud 0|1`, env OPENPETE_HIDE_HUD; the flag wins).

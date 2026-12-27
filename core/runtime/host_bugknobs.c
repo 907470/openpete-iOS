@@ -12,6 +12,7 @@
 #include "openpete_fiber.h"
 #include "openpete_knobs.h"
 #include "openpete_log.h"
+#include "openpete_value_words.h"
 
 #include <SDL3/SDL.h>
 
@@ -203,6 +204,7 @@ static void bk_sample(void)
  * @return 0, or -1 when the word names nothing the row takes. */
 static int bk_parse_num(const knob_desc_t* k, const char* v, double* out)
 {
+    v = openpete_value_word(k->id, v);
     for (int i = 0; k->type == KNOB_ENUM && k->enum_values && i < k->enum_count; i++)
         if (!strcmp(v, k->enum_values[i])) { *out = i; return 0; }
     if (k->type == KNOB_BOOL && (!strcmp(v, "on") || !strcmp(v, "true"))) { *out = 1; return 0; }

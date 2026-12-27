@@ -79,6 +79,13 @@ int cfg_schema_find_cli(const char *flag);      /* matches alias too */
  * @return The row index, or -1 when no row has that variable. */
 int cfg_schema_find_env(const char *var);
 
+/** @brief Index of an enum knob's value in its vocabulary, a former spelling (openpete_value_words.h) counting as its present one.
+ *
+ * @param id Knob id of a CFG_ENUM row.
+ * @param word The value.
+ * @return The index, or -1 for a word outside the vocabulary or a row without one. */
+int cfg_schema_vocab_index(const char *id, const char *word);
+
 /** @brief The group of mutually exclusive flags that contains `flag`.
  *
  * Flags in one group cannot coexist: when a higher tier supplies one, the

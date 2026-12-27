@@ -285,7 +285,7 @@ typedef enum {
   X(INTERP_TOGGLE, "interp_toggle", KM_DIGITAL, KM_CTX_ALWAYS, 0, "interp", KM_OP_TOGGLE, \
         "I",              "toggle frame interpolation")                        \
   X(LOD_TOGGLE, "lod_toggle", KM_DIGITAL, KM_CTX_ALWAYS, 0, "lod", KM_OP_TOGGLE, \
-        "L",              "toggle sector LOD original/extended")               \
+        "L",              "toggle sector LOD classic/extended")                \
   /* --- development instruments (KM_DEV: unbound unless configured) --- */    \
   X(FILLPICK, "fillpick", KM_DIGITAL, KM_CTX_ALWAYS, KM_DEV, "fillpick", KM_OP_TOGGLE, \
         "P",              "toggle the LP fill-tag inspector")                  \

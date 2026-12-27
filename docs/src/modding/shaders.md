@@ -147,7 +147,7 @@ Every selector key is optional; an omitted key matches everything:
 | `game` | One game id or an array of them; the row registers on those games only. Omit for every game the mod loads on |
 
 A far surface the game draws from its static low-detail mesh is not an
-animated face, so at original LOD an `env_anim = true` row can select
+animated face, so at classic LOD an `env_anim = true` row can select
 a lava pool near the camera and not far from it, and an
 `env_anim = false` row the far one.
 

@@ -60,9 +60,12 @@ member is VACUOUS and fails.
           every row of baselines/mod/host-controls.tsv for that game: a
           removed id is refused unless the alias table of core/mods/
           mod_host_control.c maps it to an id that exists, and a removed
-          token is refused (a row flagged content_tokens records none).
+          token is refused unless the table of core/include/
+          openpete_value_words.h maps it, for that id, to a token that
+          exists (a row flagged content_tokens records none).
           `host_control_coverage.py seed [root]` rewrites the ledger from
-          the baselines, for an added id or token. An empty ledger is
+          the baselines, for an added id or token, and keeps the tokens
+          that table maps, so that a mapping stays required. An empty ledger is
           VACUOUS.
 
 Run:
@@ -88,10 +91,12 @@ SETTER_OWNER = os.path.join("core", "config", "knob_request.c")
 REGISTRY_C = os.path.join("core", "config", "knob_registry.c")
 MOD_API_H = os.path.join("core", "include", "openpete_mod_api.h")
 HC_C = os.path.join("core", "mods", "mod_host_control.c")
+VALUE_WORDS_H = os.path.join("core", "include", "openpete_value_words.h")
 LEDGER = os.path.join("baselines", "mod", "host-controls.tsv")
 SETTER_CALL = re.compile(r"->\s*set_(?:num|str|hold)\s*\(")
 TYPED_TAG = re.compile(r"Host control: `([a-z0-9_]+)`")
 ALIAS_ROW = re.compile(r'\{\s*"([a-z0-9_]+)"\s*,\s*"([a-z0-9_]+)"\s*\}')
+WORD_ROW = re.compile(r'\{\s*"([a-z0-9_]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\}')
 SURFACE_GLOB = os.path.join("packaging", "surface", "*.json")
 EXTS = (".c", ".h", ".cpp", ".hpp", ".cc")
 # The keymap's own store and the helpers read the latch directly.
@@ -503,12 +508,21 @@ def ledger_rows(root):
     return rows
 
 
+def former_words(root):
+    """Return {(id, former token): present token} from the value-word table."""
+    path = os.path.join(root, VALUE_WORDS_H)
+    if not os.path.isfile(path):
+        return {}
+    return {(kid, old): new for kid, old, new in WORD_ROW.findall(strip_comments(read(path)))}
+
+
 def leg_ids(root, surf, problems):
     """Refuse an id or token the ledger holds and the baselines lost; return the ledger rows."""
     cur = hc_current(surf)
     led = ledger_rows(root)
     hc = os.path.join(root, HC_C)
     alias = dict(ALIAS_ROW.findall(read(hc))) if os.path.isfile(hc) else {}
+    words = former_words(root)
     for (game, kid), (_block, toks) in sorted(led.items()):
         now = cur.get((game, kid))
         if now is None:
@@ -517,9 +531,10 @@ def leg_ids(root, surf, problems):
                 problems.append(f"ids: {game}: host control `{kid}` was removed; add an alias "
                                 f"to {HC_C} naming the id that replaces it")
             continue
-        lost = [x for x in toks if x not in now[1]]
+        lost = [x for x in toks if x not in now[1] and words.get((kid, x)) not in now[1]]
         if lost:
-            problems.append(f"ids: {game}: host control `{kid}` lost token(s) {', '.join(lost)}")
+            problems.append(f"ids: {game}: host control `{kid}` lost token(s) {', '.join(lost)}; "
+                            f"a renamed one needs a row in {VALUE_WORDS_H}")
     return len(led)
 
 
@@ -530,12 +545,16 @@ def seed(root):
         print(f"host_control_coverage: no baseline matches {SURFACE_GLOB}")
         return 64
     path = os.path.join(root, LEDGER)
+    held, words = ledger_rows(root), former_words(root)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write("# The mod-surface host-control ids per game (scripts/fences/host_control_coverage.py\n"
                 "# ids leg): game, id, build block, tokens. Rewritten by `host_control_coverage.py seed`;\n"
-                "# a removed id needs an alias in core/mods/mod_host_control.c, a removed token is refused.\n")
+                "# a removed id needs an alias in core/mods/mod_host_control.c, a removed token one in\n"
+                "# core/include/openpete_value_words.h.\n")
         for (game, kid), (block, toks) in sorted(cur.items()):
+            toks = toks + [x for x in held.get((game, kid), ("", []))[1]
+                           if x not in toks and words.get((kid, x)) in toks]
             f.write(f"{game}\t{kid}\t{block}\t{','.join(toks)}\n")
     print(f"host_control_coverage: seeded {len(cur)} row(s) into {LEDGER}")
     return 0

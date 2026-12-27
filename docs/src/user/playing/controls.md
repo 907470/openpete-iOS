@@ -52,7 +52,7 @@ Only the first pad has default bindings. Pads 2 to 4 (`[keys.pad2]` to
 | Free camera on / off | {{ key("key:host.freecam") }} <!-- id: key:host.freecam --> | [Practice tools](practice-tools.md#free-camera) |
 | Drop Spyro at the free camera | {{ key("key:host.teleport") }} <!-- id: key:host.teleport --> | [Practice tools](practice-tools.md#teleport) |
 | Toggle interpolation | {{ key("key:host.interp_toggle") }} <!-- id: key:host.interp_toggle --> | [Smoothness](../graphics/smoothness.md#interpolation) |
-| Toggle LOD original / extended | {{ key("key:host.lod_toggle") }} <!-- id: key:host.lod_toggle --> | [Quality](../graphics/quality.md#level-of-detail) |
+| Toggle LOD classic / extended | {{ key("key:host.lod_toggle") }} <!-- id: key:host.lod_toggle --> | [Quality](../graphics/quality.md#level-of-detail) |
 
 On a controller, hold Start for half a second to open the settings menu,
 and hold Back (View on Xbox, Select on PlayStation) for half a second to

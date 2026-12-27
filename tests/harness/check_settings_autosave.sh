@@ -10,12 +10,12 @@
 #
 #   leg save     the file starts with a hand-written section and no managed
 #                zone; --lod original is typed. The script opens the menu and
-#                steps FOV, TEX FILTER, LOD, FOG (AUTO to ORIGINAL) and
+#                steps FOV, TEX FILTER, LOD, FOG (AUTO to CLASSIC) and
 #                FREECAM, then leaves the menu open until the frame limit.
 #                Pass: a write with cause=debounce (engagement: writes > 0),
 #                the zone holds fov, texture_filter = "bilinear", lod (the
 #                typed --lod pins lod, and its menu change is saved anyway)
-#                and fog = "original", no freecam key, and the bytes above the
+#                and fog = "classic", no freecam key, and the bytes above the
 #                marker equal the original file.
 #   leg unsave   the file's zone holds fov = 30 and fog = "off"; the script
 #                steps FOV back to DEFAULT, the value of the hand-written
@@ -155,7 +155,7 @@ echo "[autosave] save: writes=$writes_save" \
      "debounce=$(count save 'saved cause=debounce')" \
      "freecam_toggled=$(count save 'set: \[FREECAM\] = ON')" \
      "lod_set=$(count save 'set: \[LOD\] = EXTENDED')" \
-     "fog_set=$(count save 'set: \[FOG\] = ORIGINAL')" \
+     "fog_set=$(count save 'set: \[FOG\] = CLASSIC')" \
      "fov_set=$(count save 'set: \[FOV\] = 30V')"
 echo "[autosave] unsave: writes=$(count unsave 'settings: saved cause=')" \
      "menu_close=$(count unsave 'saved cause=menu-close')" \
@@ -177,7 +177,7 @@ fail=0
     { echo "[autosave] FAIL: no write at the debounce deadline"; fail=1; }
 [[ "$(count save 'set: \[FREECAM\] = ON')" -ge 1 &&
    "$(count save 'set: \[LOD\] = EXTENDED')" -ge 1 &&
-   "$(count save 'set: \[FOG\] = ORIGINAL')" -ge 1 &&
+   "$(count save 'set: \[FOG\] = CLASSIC')" -ge 1 &&
    "$(count save 'set: \[FOV\] = 30V')" -ge 1 ]] ||
     { echo "[autosave] FAIL: the script did not step FOV, LOD, FOG and FREECAM"; fail=1; }
 zone "$OUT/save.toml" | grep -qx 'fov = 30' ||
@@ -186,7 +186,7 @@ zone "$OUT/save.toml" | grep -qx 'texture_filter = "bilinear"' ||
     { echo "[autosave] FAIL: the TEX FILTER row's change was not saved"; fail=1; }
 zone "$OUT/save.toml" | grep -qx 'lod = "extended"' ||
     { echo "[autosave] FAIL: the --lod pinned knob's menu change was not saved"; fail=1; }
-zone "$OUT/save.toml" | grep -qx 'fog = "original"' ||
+zone "$OUT/save.toml" | grep -qx 'fog = "classic"' ||
     { echo "[autosave] FAIL: the FOG row's pin was not saved"; fail=1; }
 if zone "$OUT/save.toml" | grep -q '^freecam'; then
     echo "[autosave] FAIL: freecam was saved"; fail=1

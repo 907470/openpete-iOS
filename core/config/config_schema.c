@@ -2,6 +2,8 @@
 
 #include "config_schema.h"
 
+#include "openpete_value_words.h"
+
 #include <string.h>
 
 static const char *const v_perf[]     = { "off", "fps", "detailed", NULL };
@@ -11,11 +13,11 @@ static const char *const v_anchor[]   = { "top-left", "top-center", "top-right",
 static const char *const v_vprec[]    = { "subpixel", "integer", NULL };
 static const char *const v_texmap[]   = { "perspective", "affine", NULL };
 static const char *const v_texfilter[] = { "nearest", "bilinear", NULL };
-static const char *const v_lod[]      = { "original", "extended", NULL };
+static const char *const v_lod[]      = { "classic", "extended", NULL };
 static const char *const v_tervis[]   = { "game", "frustum", "filled", "auto", NULL };
 static const char *const v_cadence[]  = { "even", "fill", NULL };
 static const char *const v_disccache[] = { "0", "1", "auto", NULL };
-static const char *const v_fog[]      = { "original", "per-pixel", "off", NULL };
+static const char *const v_fog[]      = { "classic", "per-pixel", "off", NULL };
 static const char *const v_renderer[] = { "psycross", "vk", NULL };
 static const char *const v_logfmt[]   = { "plain", "json", NULL };
 static const char *const v_stick[]    = { "linear", "console", NULL };
@@ -194,6 +196,15 @@ int cfg_schema_find_env(const char *var) {
     if (!var) return -1;
     for (size_t i = 0; i < sizeof g_schema / sizeof g_schema[0]; i++)
         if (g_schema[i].env && !strcmp(g_schema[i].env, var)) return (int)i;
+    return -1;
+}
+
+int cfg_schema_vocab_index(const char *id, const char *word) {
+    const int row = cfg_schema_find_id(id);
+    const char *const *vocab = row >= 0 ? g_schema[row].vocab : NULL;
+    const char *now = openpete_value_word(id, word);
+    for (int i = 0; vocab && now && vocab[i]; i++)
+        if (!strcmp(vocab[i], now)) return i;
     return -1;
 }
 

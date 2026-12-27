@@ -11,7 +11,8 @@ action, a menu entry with no knob, and a settings-menu call that changes a
 setting outside its row (by name, and as a row setter's callee), a row
 setter called outside knob_write_* (through the row, and by name), a typed
 entry's `Host control:` line naming no row, and a ledger id or token the
-baselines lost (an alias to an existing id passes).
+baselines lost (an alias to an existing id, or a former word mapped to an existing token,
+passes).
 A root with no source reads, and a menu with no row write, is VACUOUS.
 
 Run: python3 scripts/fences/tests/test_host_control_coverage.py
@@ -34,7 +35,7 @@ sys.path.insert(0, FENCES)
 import host_control_coverage as g  # noqa: E402
 
 COPIED = [g.KEYMAP_H, g.DEVUI, g.REGISTRY_C, g.MENU_C, g.SETTER_OWNER, g.MOD_API_H,
-          g.HC_C, g.LEDGER,
+          g.HC_C, g.LEDGER, g.VALUE_WORDS_H,
           os.path.join("core", "runtime", "host_control.c"),
           os.path.join("core", "runtime", "host_hotkeys.c")]
 MENU_PUBLIC = "/* --- public -------------------------------------------------------------- */\n"
@@ -233,6 +234,19 @@ class HostControlCoverageTest(unittest.TestCase):
         rc, out = self.run_fence()
         self.assertEqual(rc, 66, out)
         self.assertIn("host control `aspect` lost token(s) 5:4", out)
+
+    def test_renamed_token_needs_its_mapping_and_seed_keeps_it(self):
+        rc, out = self.run_fence()
+        self.assertEqual(rc, 0, out)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(g.seed(self.root), 0)
+        self.assertIn(("spyro-1", "lod"), g.ledger_rows(self.root))
+        self.assertEqual(g.ledger_rows(self.root)[("spyro-1", "lod")][1], ["classic", "extended", "original"])
+        self.edit(g.VALUE_WORDS_H, '{ "lod", "original", "classic" },', "")
+        rc, out = self.run_fence()
+        self.assertEqual(rc, 66, out)
+        self.assertIn("host control `lod` lost token(s) original", out)
+        self.assertNotIn("`fog` lost", out)
 
     def test_no_reads_is_vacuous(self):
         os.remove(os.path.join(self.root, "core", "runtime", "host_hotkeys.c"))

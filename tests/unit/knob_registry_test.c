@@ -28,8 +28,9 @@
 int   openpete_no_lod    = 0;
 float openpete_fog_scale = 1.0f;
 
-int    openpete_fog_mode_pinned(void)          { return -1; }
-void   openpete_fog_mode_set(int mode)         { (void)mode; }
+static int s_fog_pin = -1;   /* OPENPETE_FOG_AUTO */
+int    openpete_fog_mode_pinned(void)          { return s_fog_pin; }
+void   openpete_fog_mode_set(int mode)         { s_fog_pin = mode; }
 void   openpete_fog_scale_set(float v)         { (void)v; }
 void   openpete_no_lod_set(int on)             { (void)on; }
 int    openpete_no_lod_wanted(void)            { return openpete_no_lod; }

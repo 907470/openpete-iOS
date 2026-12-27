@@ -91,7 +91,7 @@ checkbox; the window in seconds appears beside it while rewind is on. The
 same pattern holds
 elsewhere: a row's further controls show only while its first control is
 on, as Render FPS's target (while **Interpolation** is on), Field of view's
-slider (while **Original** is off), Performance
+slider (while **Classic** is off), Performance
 stats' position, Notifications' position and timeout, Pause sim's
 **Step tick** button, and the
 **SFX volume** and **Music volume** sliders beside their **Override**
@@ -271,7 +271,7 @@ Two more keys toggle renderer settings.
 | Key | Action | Notification |
 | --- | --- | --- |
 | {{ key("key:host.interp_toggle") }} <!-- id: key:host.interp_toggle --> | Toggle [interpolation](../graphics/smoothness.md#interpolation) on and off | **INTERPOLATION: ON** / **OFF** |
-| {{ key("key:host.lod_toggle") }} <!-- id: key:host.lod_toggle --> | Toggle [LOD](../graphics/quality.md#level-of-detail) between original and extended | **LOD: ORIGINAL** / **EXTENDED** |
+| {{ key("key:host.lod_toggle") }} <!-- id: key:host.lod_toggle --> | Toggle [LOD](../graphics/quality.md#level-of-detail) between classic and extended | **LOD: CLASSIC** / **EXTENDED** |
 
 Interpolation off presents each tick's picture unchanged between ticks,
 which shows what interpolation adds.

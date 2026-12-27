@@ -209,6 +209,17 @@ static void refusals_that_stand(void) {
           "a refused enum word failed the boot parse");
     CHECK(o.lod == OPENPETE_LOD_ORIGINAL && o.vsync == -1, "lod %d vsync %d", (int)o.lod, o.vsync);
 
+    g_case = "lod and fog words";
+    static const char* const words[] = { "classic", "original" };
+    for (int i = 0; i < 2; i++) {
+        const char* const typed_words[] = { "--no-config", "--lod", words[i], "--fog", words[i] };
+        CHECK(parse(&o, 5, typed_words) == OPENPETE_EXIT_OK, "%s refused", words[i]);
+        CHECK(o.lod == OPENPETE_LOD_ORIGINAL && o.fog_mode == OPENPETE_FOG_ORIGINAL, "%s: lod %d fog %d",
+              words[i], (int)o.lod, (int)o.fog_mode);
+    }
+    static const char* const upper[] = { "--no-config", "--lod", "CLASSIC" };
+    CHECK(parse(&o, 3, upper) == OPENPETE_EXIT_SETUP_ERROR, "--lod CLASSIC parsed");
+
     g_case = "run-recomp flag removed";
     static const char* const rr[] = { "--no-config", "--run-recomp", "0x80012204" };
     CHECK(parse(&o, 3, rr) == OPENPETE_EXIT_SETUP_ERROR, "--run-recomp still parses");

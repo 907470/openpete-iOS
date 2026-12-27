@@ -1,6 +1,7 @@
 # The mod-surface host-control ids per game (scripts/fences/host_control_coverage.py
 # ids leg): game, id, build block, tokens. Rewritten by `host_control_coverage.py seed`;
-# a removed id needs an alias in core/mods/mod_host_control.c, a removed token is refused.
+# a removed id needs an alias in core/mods/mod_host_control.c, a removed token one in
+# core/include/openpete_value_words.h.
 spyro-1	TERRAIN_DRAIN_SKIP	debug	
 spyro-1	adopt_saves	release	
 spyro-1	aspect	release	auto,4:3,16:10,16:9,21:9,32:9
@@ -35,7 +36,7 @@ spyro-1	fillpick_nofill	debug
 spyro-1	fillpick_none	debug	
 spyro-1	fillpick_preview	debug	
 spyro-1	fillpick_undo	debug	
-spyro-1	fog	release	follow,original,per-pixel,off
+spyro-1	fog	release	follow,classic,per-pixel,off,original
 spyro-1	fog_scale	release	
 spyro-1	fov	release	
 spyro-1	frame_step	release	
@@ -54,7 +55,7 @@ spyro-1	interp	release
 spyro-1	launcher_fullscreen	release	
 spyro-1	launcher_window	release	
 spyro-1	load_delay	release	
-spyro-1	lod	release	original,extended
+spyro-1	lod	release	classic,extended,original
 spyro-1	lod_translucent_far	release	
 spyro-1	log_file	release	
 spyro-1	log_format	debug	plain,json
@@ -166,7 +167,7 @@ spyro-2	fillpick_nofill	debug
 spyro-2	fillpick_none	debug	
 spyro-2	fillpick_preview	debug	
 spyro-2	fillpick_undo	debug	
-spyro-2	fog	release	follow,original,per-pixel,off
+spyro-2	fog	release	follow,classic,per-pixel,off,original
 spyro-2	fog_scale	release	
 spyro-2	fov	release	
 spyro-2	frame_step	release	
@@ -185,7 +186,7 @@ spyro-2	interp	release
 spyro-2	launcher_fullscreen	release	
 spyro-2	launcher_window	release	
 spyro-2	load_delay	release	
-spyro-2	lod	release	original,extended
+spyro-2	lod	release	classic,extended,original
 spyro-2	lod_translucent_far	release	
 spyro-2	log_file	release	
 spyro-2	log_format	debug	plain,json
@@ -297,7 +298,7 @@ spyro-3	fillpick_nofill	debug
 spyro-3	fillpick_none	debug	
 spyro-3	fillpick_preview	debug	
 spyro-3	fillpick_undo	debug	
-spyro-3	fog	release	follow,original,per-pixel,off
+spyro-3	fog	release	follow,classic,per-pixel,off,original
 spyro-3	fog_scale	release	
 spyro-3	fov	release	
 spyro-3	frame_step	release	
@@ -316,7 +317,7 @@ spyro-3	interp	release
 spyro-3	launcher_fullscreen	release	
 spyro-3	launcher_window	release	
 spyro-3	load_delay	release	
-spyro-3	lod	release	original,extended
+spyro-3	lod	release	classic,extended,original
 spyro-3	lod_translucent_far	release	
 spyro-3	log_file	release	
 spyro-3	log_format	debug	plain,json

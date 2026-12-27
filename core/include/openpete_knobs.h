@@ -27,6 +27,7 @@
 #include <string.h>
 
 #include "openpete_thread_roles.h"
+#include "openpete_value_words.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -633,9 +634,13 @@ static inline const char *knob_enum_token(const knob_desc_t *k, int i) {
 }
 
 /** @brief Return the index of the entry whose token is @p v, compared whole, or -1.
+ *
+ * A former spelling of the row's value (openpete_value_words.h) names the
+ * entry of its present one.
  * @param k A row with enum_values.
  * @param v The token. */
 static inline int knob_token_index(const knob_desc_t *k, const char *v) {
+    v = k ? openpete_value_word(k->id, v) : NULL;
     for (int i = 0; k && v && i < k->enum_count; i++) {
         const char *t = knob_enum_token(k, i);
         if (t && !strcmp(t, v)) return i;

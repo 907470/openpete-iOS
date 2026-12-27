@@ -524,7 +524,7 @@ static int hide_hud_set(knob_desc_t *k, double v) {
     return 0;
 }
 
-static const char *const k_lod_names[] = { "original", "extended" };
+static const char *const k_lod_names[] = { "classic", "extended" };
 static const char *const k_tervis_names[] = { "game", "frustum", "filled", "auto" };
 /** @brief The sector visibility mode as its k_tervis_names index (openpete_sector_visibility_t).
  * @param k The row.
@@ -555,7 +555,7 @@ static int drainskip_set(knob_desc_t *k, double v) {
 }
 /** @brief 1 when the extended level-of-detail mode is chosen (openpete_no_lod_wanted), else 0. */
 static double lod_get(const knob_desc_t *k) { (void)k; return openpete_no_lod_wanted() ? 1.0 : 0.0; }
-/** @brief Switch level-of-detail mode: nonzero is extended, zero original.
+/** @brief Switch level-of-detail mode: nonzero is extended, zero classic.
  *
  * Passes no fog scale, so the fog scale follows the mode unless fog was set
  * explicitly. */
@@ -569,19 +569,18 @@ static int lod_set(knob_desc_t *k, double v) {
  * it resolves to (fog_get rewrites it), 1..3 pin openpete_fog_mode_t 0..2.
  * The config vocabulary is k_fog_cfg_names; index 0 has none, since an
  * unset key is what follows the LOD mode. */
-static char s_fog_auto_label[40] = "follow LOD (original)";
-static const char *const k_fog_names[] = { s_fog_auto_label, "original", "per-pixel", "off" };
-static const char *const k_fog_cfg_names[] = { NULL, "original", "per-pixel", "off" };
+static char s_fog_auto_label[40] = "follow LOD (classic)";
+static const char *const k_fog_names[] = { s_fog_auto_label, "classic", "per-pixel", "off" };
+static const char *const k_fog_cfg_names[] = { NULL, "classic", "per-pixel", "off" };
 /* The tokens of the fog entries: --fog's words, and "follow" for the entry that follows the LOD mode. */
-static const char *const k_fog_tokens[] = { "follow", "original", "per-pixel", "off" };
+static const char *const k_fog_tokens[] = { "follow", "classic", "per-pixel", "off" };
 /** @brief The fog row's entry: 0 while the fog form follows the LOD mode, else the pinned mode + 1.
  *
  * Rewrites entry 0's label with the mode the LOD mode resolves to. */
 static double fog_get(const knob_desc_t *k) {
     (void)k;
-    static const char *const names[] = { "original", "per-pixel", "off" };
     snprintf(s_fog_auto_label, sizeof s_fog_auto_label, "follow LOD (%s)",
-             names[openpete_no_lod_wanted() ? OPENPETE_FOG_PER_PIXEL : OPENPETE_FOG_ORIGINAL]);
+             k_fog_cfg_names[1 + (openpete_no_lod_wanted() ? OPENPETE_FOG_PER_PIXEL : OPENPETE_FOG_ORIGINAL)]);
     return (double)(openpete_fog_mode_pinned() + 1);
 }
 /** @brief Pin the fog form to entry `v` - 1, or return it to following the LOD mode for entry 0. */
@@ -1415,7 +1414,7 @@ static const knob_desc_t g_builtin[] = {
       KNOB_FLOAT, KNOB_LIVE, NULL, 0, 30, 120,
       fov_get, fov_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
-      .zero_label = "Original",
+      .zero_label = "Classic",
       .def_str = "0",
       .help_arg = "DEG", .help_order = 80,
       .help_text = "vertical FOV of the visible band, native renderer (default 55°,\n"
@@ -1753,13 +1752,13 @@ static const knob_desc_t g_builtin[] = {
           "its characters; 2D stays sharp). Native renderer only." },
 
     { "lod", "LOD", "Display", "--lod", NULL,
-      "original = authentic PSX detail bands; extended = full detail at any "
+      "classic = authentic PSX detail bands; extended = full detail at any "
       "distance (triangle-bound in dense vistas). Fog follows the mode "
       "unless explicitly set.",
       KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_lod_names), 0, 0,
       lod_get, lod_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
-      .def_str = "original",
+      .def_str = "classic",
       .help_arg = "MODE", .help_order = 240,
       .help_text = "sector level-of-detail: {def} (default = authentic PSX LOD band) |\n"
           "extended (draw every visible sector at high-poly, out to the cull\n"
@@ -1769,7 +1768,7 @@ static const knob_desc_t g_builtin[] = {
       "Under extended LOD, draw the moby faces the game makes see-through "
       "only up close (gems, the crystals on poles) see-through at every "
       "distance, so they no longer switch form as the camera nears them. "
-      "No effect under original LOD.",
+      "No effect under classic LOD.",
       KNOB_BOOL, KNOB_LIVE, NULL, 0, 0, 0,
       lod_trans_far_get, lod_trans_far_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
@@ -1780,20 +1779,20 @@ static const knob_desc_t g_builtin[] = {
           "every distance. {def} = off (default). Native renderer only." },
 
     { "fog", "Fog", "Display", "--fog", NULL,
-      "How distance fog is drawn: original = the game's per-corner fade and "
+      "How distance fog is drawn: classic = the game's per-corner fade and "
       "per-face palette steps; per-pixel = the same curve evaluated at every "
-      "pixel; off = no distance fog. Follow LOD picks original under original "
+      "pixel; off = no distance fog. Follow LOD picks classic under classic "
       "LOD and per-pixel under extended, and keeps following LOD switches; "
       "any other entry stays as chosen.",
       KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_fog_names), 0, 0,
       fog_get, fog_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .enum_tokens = k_fog_tokens,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
-      .default_note = "follows --lod: original under original, per-pixel under extended",
+      .default_note = "follows --lod: classic under classic, per-pixel under extended",
       .help_arg = "MODE", .help_order = 245,
-      .help_text = "distance fog: original (the game's per-corner fade and per-face\n"
+      .help_text = "distance fog: classic (the game's per-corner fade and per-face\n"
           "palette steps) | per-pixel (the same curve at every pixel) | off.\n"
-          "Default: follows --lod (original under original, per-pixel under\n"
+          "Default: follows --lod (classic under classic, per-pixel under\n"
           "extended). Native renderer only." },
 
     { "fog_scale", "Fog scale", "Display", "--fog-scale", NULL,
@@ -3311,7 +3310,7 @@ static const knob_desc_t g_builtin_debug[] = {
     ENVROW_LIVE("TERRAIN_LP_ADMIT", "Debug", "1",
         "Spyro 1 authored per-face LP admission (.s exact; 0 = legacy); Spyro 2/3 ignore it."),
     ENVROW_LIVE("TERRAIN_LP_FARCULL", "Debug", "1",
-        "LP far cull at m_CullingDistance (.s exact; original LOD only)."),
+        "LP far cull at m_CullingDistance (.s exact; classic LOD only)."),
     ENVROW_LIVE("TERRAIN_HP_DROP", "Debug", "1",
         "HP LOD drop at m_LodDistance (.s exact; 0 = fog-corner legacy)."),
     ENVROW_LIVE("TERRAIN_OT_BIAS", "Debug", "1",
@@ -3321,7 +3320,7 @@ static const knob_desc_t g_builtin_debug[] = {
     ENVROW_LATCHED("TERRAIN_ARTFIX", "Debug", "1",
         "Recolour known unpainted level-data faces (0 = authentic)."),
     ENVROW_LATCHED("TERRAIN_LOD_FAITHFUL", "Debug", "1",
-        "Faithful .s sector binning (original LOD; 0 = admission-only)."),
+        "Faithful .s sector binning (classic LOD; 0 = admission-only)."),
     ENVROW_LATCHED("TERRAIN_FOGSCALE", "Debug", "1.0",
         "Debug force-override of the fog curve (wins over --fog-scale)."),
     ENVROW_LATCHED("TERRAIN_FOGDPCS", "Debug", "1",
