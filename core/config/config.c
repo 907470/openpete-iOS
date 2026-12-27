@@ -2170,6 +2170,12 @@ int openpete_config_save_knob(const char *knob_id, const char *value) {
     return 0;
 }
 
+const char *openpete_config_saved_knob(const char *knob_id) {
+    for (int i = 0; i < s_saved_n; i++)
+        if (!strcmp(s_saved[i].id, knob_id)) return s_saved[i].value;
+    return NULL;
+}
+
 int openpete_config_unsave_knob(const char *knob_id) {
     if (!knob_id) return 0;
     for (int i = 0; i < s_saved_n; i++) {

@@ -72,6 +72,20 @@ void openpete_settings_save_request(const char *const *ids, int n) {
     SDL_UnlockMutex(mx);
 }
 
+/** @brief Settle dirty entries into the in-memory zone, knob ids and binding ids (`keys.<domain>.<action>`) separately.
+ * @param d The entries.
+ * @param n Their count.
+ * @return The number of rows settled. */
+static int settle_dirty(const dirty_t *d, int n) {
+    const char *knob_ids[SAVE_DIRTY_MAX], *key_ids[SAVE_DIRTY_MAX];
+    int nk = 0, nb = 0;
+    for (int i = 0; i < n; i++) {
+        if (!strncmp(d[i].id, "keys.", 5)) key_ids[nb++] = d[i].id;
+        else knob_ids[nk++] = d[i].id;
+    }
+    return knob_registry_settle_ids(knob_ids, nk) + openpete_rebind_settle_ids(key_ids, nb);
+}
+
 /** @brief Settle the dirty knobs and bindings, write the file once, and settle the set by the result.
  *
  * The set is copied under the mutex and written without it, so a mark from
@@ -86,7 +100,7 @@ static int flush_now(const char *cause) {
     SDL_Mutex *mx = openpete_mutex_once(&s_mx);
     dirty_t copy[SAVE_DIRTY_MAX];
     SDL_LockMutex(mx);
-    const int n = s_dirty_n;
+    const int n = s_dirty_n, retry = s_failed;
     memcpy(copy, s_dirty, (size_t)n * sizeof copy[0]);
     s_deadline = 0;
     if (n > 0 && !openpete_config_has_save_target()) s_dirty_n = 0;
@@ -97,20 +111,11 @@ static int flush_now(const char *cause) {
         return 0;
     }
 
-    /* Knob ids and binding ids (`keys.<domain>.<action>`) settle into the
-     * in-memory zone separately; the file is written once. */
-    const char *knob_ids[SAVE_DIRTY_MAX], *key_ids[SAVE_DIRTY_MAX];
-    int nk = 0, nb = 0;
-    for (int i = 0; i < n; i++) {
-        if (!strncmp(copy[i].id, "keys.", 5)) key_ids[nb++] = copy[i].id;
-        else knob_ids[nk++] = copy[i].id;
-    }
-    int rows = knob_registry_settle_ids(knob_ids, nk) +
-               openpete_rebind_settle_ids(key_ids, nb);
+    int rows = settle_dirty(copy, n);
     /* The file is written whenever a row was settled, changed in memory or
      * not: a removal that a failed write left only in memory reaches disk
-     * on the retry. */
-    if (rows > 0 && openpete_config_save_flush() != 0) rows = -1;
+     * on the retry, which writes also when no row was settled. */
+    if ((rows > 0 || retry) && openpete_config_save_flush() != 0) rows = -1;
 
     SDL_LockMutex(mx);
     if (rows >= 0) {

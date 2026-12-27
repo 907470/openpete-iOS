@@ -251,6 +251,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:present_thread.c@F@present_thread_main", "arg:SDL_CreateThreadRuntime", "present") /* thread-roles: the present_thread_main thread entry binds present */ \
     ROW("c:present_ram_assert_test.c@F@present_stub_main", "arg:pthread_create", "present") /* thread-roles: the present-thread write refusal's unit test stands in for present_thread_main */ \
     ROW("c:mod_hostctl_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the host-control unit test stands in for the host loop's drain thread */ \
+    ROW("c:mod_hostctl_save_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the host-control unit test stands in for the host loop's drain thread */ \
     ROW("c:psxtrace_schedule_test.c@F@run_spu_transfer_case", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which polls the SPU transfer */ \
     ROW("c:cdrom_replay_test.c@F@run_streams", "direct:", "sim") /* thread-roles: the drive replay's unit test stands in for the sim thread, which starts the streams */ \
     ROW("c:knob_queue_test.c@F@drain_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the knob request queue's unit test stands in for the host loop's drain thread */ \

@@ -4242,27 +4242,41 @@ int knob_config_values_equal(const knob_desc_t *k, const char *a,
 }
 
 /* The settings writer's filter (knob_set_save_filter), or NULL. */
-static _Atomic(int (*)(const knob_desc_t *)) s_save_filter;
+static _Atomic(knob_save_filter_fn) s_save_filter;
 
-void knob_set_save_filter(int (*skip)(const knob_desc_t *k)) { atomic_store(&s_save_filter, skip); }
+void knob_set_save_filter(knob_save_filter_fn fn) { atomic_store(&s_save_filter, fn); }
+
+/// @brief The text getter of a row copy that holds its value in boot_str.
+static void held_str_get(const knob_desc_t *k, char *buf, size_t cap) { snprintf(buf, cap, "%s", k->boot_str); }
 
 /** @brief Settle one row into the in-memory [saved] zone: unsave it when unset or equal to the value below the saved tier, else save its value.
  *
  * A row with no setter is not a setting anyone edits in session: its getter
  * reports a resolved value (load_delay reads the game's own default once the
- * disc is identified), which is never written. A row the save filter claims
- * holds a value a mod wrote, which is the mod's, not the user's setting.
+ * disc is identified), which is never written. For a row that holds a value a
+ * mod wrote, the save filter names the player's own value, which is saved in
+ * its place unless the zone holds it already, or none.
  * @param k The row, or NULL for an id no row has.
  * @return 1 when the row was saved or unsaved, else 0. */
 static int settle_row(knob_desc_t *k) {
     if (!k || (!k->set_num && !k->set_str)) return 0;
-    int (*const skip)(const knob_desc_t *) = atomic_load(&s_save_filter);
-    if (skip && skip(k)) return 0;
+    const knob_save_filter_fn filter = atomic_load(&s_save_filter);
+    double num = 0.0;
+    char str[KNOB_STR_MAX];
+    const int owned = filter ? filter(k, &num, str) : 0;
+    if (owned < 0) return 0;
+    knob_desc_t own = *k;
+    if (owned) {
+        own.get_num    = NULL;
+        own.stored_num = num;
+        own.get_str    = held_str_get;
+        memcpy(own.boot_str, str, sizeof own.boot_str);
+        k = &own;
+    }
     char now[KNOB_STR_MAX];
     const int vs = knob_config_value_str(k, now, sizeof now);
     if (vs == 1) {   /* the row is unset: its saved key goes */
-        (void)openpete_config_unsave_knob(k->id);
-        return 1;
+        return openpete_config_unsave_knob(k->id) || !owned;
     }
     if (vs != 0) return 0;
 
@@ -4274,10 +4288,10 @@ static int settle_row(knob_desc_t *k) {
         snprintf(below, sizeof below, "%s", k->def_str);
         r = 1;
     }
-    if (r == 1 && knob_config_values_equal(k, now, below)) {
-        (void)openpete_config_unsave_knob(k->id);
-        return 1;
-    }
+    if (r == 1 && knob_config_values_equal(k, now, below))
+        return openpete_config_unsave_knob(k->id) || !owned;
+    const char *const saved = owned ? openpete_config_saved_knob(k->id) : NULL;
+    if (saved && knob_config_values_equal(k, now, saved)) return 0;
     return openpete_config_save_knob(k->id, now) == 0;
 }
 

@@ -333,6 +333,12 @@ int openpete_config_unsave_binding(const char* domain, const char* action);
  * @return openpete_config_save_flush's result. */
 int openpete_config_reset_saved(void);
 
+/** @brief Return a knob's value in the in-memory [saved] zone.
+ *
+ * @param knob_id Schema knob id.
+ * @return The value, valid until the zone changes, or NULL when the zone holds none. */
+const char* openpete_config_saved_knob(const char* knob_id);
+
 /** @brief Remove a knob's entry from the in-memory [saved] zone.
  *
  * Nothing reaches disk until openpete_config_save_flush.

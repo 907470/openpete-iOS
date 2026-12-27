@@ -76,21 +76,38 @@ static const char *s_ids[HC_MAX] OP_GUARDED_BY_CAP(s_hc_lock);
 static int         s_id_n OP_GUARDED_BY_CAP(s_hc_lock);
 static size_t      s_rows_seen OP_GUARDED_BY_CAP(s_hc_lock);   /* registry row count at the last refresh */
 
-/* One ledger entry: a mod's write to a row, for the save filter and the
- * restore on disable. The entries of one row all hold the same prior value,
- * the one from before any mod wrote it, and stand in the order of their
- * latest applied writes, so the last applied one names the row's value and
- * the one before it the value to go back to. */
+/* A row's value: a number, or text on a STRING row. */
 typedef struct {
-    const char *mod;             /* mod id */
-    const char *row;             /* row id */
-    int         is_str;
-    double      prior_num, last_num;   /* the value before any mod's write; the mod's own */
-    char        prior_str[KNOB_STR_MAX], last_str[KNOB_STR_MAX];
-    int         last_set;        /* the mod's write has applied */
+    double num;
+    char   str[KNOB_STR_MAX];
+} hc_val_t;
+
+/* A value written to a row, and what the row read right after. The two differ
+ * where the setter rounds, or hands the value on to be applied later in the
+ * host loop's iteration. */
+typedef struct { hc_val_t want, read; } hc_written_t;
+
+/* One ledger entry: a mod's applied write to a row, for the save filter and
+ * the restore on disable. The entries of one row stand in the order of their
+ * latest applied writes, so the last names the row's value and the one before
+ * it the value to go back to. */
+typedef struct {
+    const char  *mod;            /* mod id */
+    const char  *row;            /* row id */
+    hc_written_t last;
 } hc_ledger_t;
 static hc_ledger_t s_ledger[HC_LEDGER_MAX] OP_GUARDED_BY_CAP(s_hc_lock);
 static int         s_ledger_n OP_GUARDED_BY_CAP(s_hc_lock);
+
+/* Per handle: the row's value that is no mod's, which a restore goes back to
+ * and the settings writer saves while a mod's write stands on the row. */
+typedef struct {
+    int          set;
+    int          by_player;      /* a writer that is not a mod asked for it this session; else read from the row before a mod's first write */
+    hc_written_t v;
+    hc_val_t     before;         /* what the row read before the latest write by a writer that is not a mod */
+} hc_own_t;
+static hc_own_t s_own[HC_MAX] OP_GUARDED_BY_CAP(s_hc_lock);
 
 /* Per-mod record. */
 typedef struct {
@@ -293,90 +310,121 @@ static hc_ledger_t *hc_ledger_find_locked(const char *mod, const char *row) OP_R
     return NULL;
 }
 
-/** @brief Record a mod's first write to a row, with the value from before any mod wrote it.
- *
- * While another mod's entry stands on the row, its prior value is that
- * value: the row itself holds, or is about to hold, a mod's.
- * @param mod The mod id.
- * @param k The row. */
-static void hc_ledger_open(const char *mod, const knob_desc_t *k)
-{
-    if (k->type == KNOB_ACTION) return;
-    hc_ledger_t snap = {0};
-    snap.mod = mod;
-    snap.row = k->id;
-    snap.is_str = k->type == KNOB_STRING;
-    if (snap.is_str) {
-        if (k->get_str) k->get_str(k, snap.prior_str, sizeof snap.prior_str);
-    } else {
-        snap.prior_num = k->get_num ? k->get_num(k) : k->stored_num;
-    }
-    hc_lock();
-    for (int i = 0; i < s_ledger_n; i++) {
-        if (strcmp(s_ledger[i].row, k->id)) continue;
-        snap.prior_num = s_ledger[i].prior_num;
-        memcpy(snap.prior_str, s_ledger[i].prior_str, sizeof snap.prior_str);
-        break;
-    }
-    if (!hc_ledger_find_locked(mod, k->id) && s_ledger_n < HC_LEDGER_MAX)
-        s_ledger[s_ledger_n++] = snap;
-    hc_unlock();
-}
-
 /** @brief Return the entry of a row whose write applied last, or NULL; the caller holds the mutex. */
-static const hc_ledger_t *hc_ledger_top_locked(const char *row) OP_REQUIRES_CAP(s_hc_lock)
+static hc_ledger_t *hc_ledger_top_locked(const char *row) OP_REQUIRES_CAP(s_hc_lock)
 {
     for (int i = s_ledger_n - 1; i >= 0; i--)
-        if (s_ledger[i].last_set && !strcmp(s_ledger[i].row, row)) return &s_ledger[i];
+        if (!strcmp(s_ledger[i].row, row)) return &s_ledger[i];
     return NULL;
 }
 
-/** @brief Record a mod's applied write as the latest of its row: the value, and the entry moved to the end of the ledger.
+/** @brief Return the record of a row's own value, or NULL for a row off the mod surface; the caller holds the mutex. */
+static hc_own_t *hc_own_locked(const char *row) OP_REQUIRES_CAP(s_hc_lock)
+{
+    hc_refresh_locked();
+    for (int i = 0; i < s_id_n; i++)
+        if (!strcmp(s_ids[i], row)) return &s_own[i];
+    return NULL;
+}
+
+/** @brief Read a row's live value. */
+static hc_val_t hc_live(const knob_desc_t *k)
+{
+    hc_val_t v = {0};
+    if (k->type != KNOB_STRING) v.num = k->get_num ? k->get_num(k) : k->stored_num;
+    else if (k->get_str) k->get_str(k, v.str, sizeof v.str);
+    return v;
+}
+
+/** @brief Pair a value just written to a row with what the row reads now. */
+static hc_written_t hc_written(const knob_desc_t *k, double num, const char *str)
+{
+    hc_written_t w = { .want = { .num = num }, .read = hc_live(k) };
+    snprintf(w.want.str, sizeof w.want.str, "%s", str ? str : "");
+    return w;
+}
+
+/** @brief Report whether two values of a row are the same; numbers compare as floats, which some rows store. */
+static int hc_same(const hc_val_t *a, const hc_val_t *b)
+{
+    return (float)a->num == (float)b->num && !strcmp(a->str, b->str);
+}
+
+/** @brief Report whether a row still holds a written value: it reads the value, or what it read right after the write. */
+static int hc_holds(const hc_val_t *live, const hc_written_t *w)
+{
+    return hc_same(live, &w->want) || hc_same(live, &w->read);
+}
+
+/** @brief Record a mod's applied write as the latest of its row: the entry, made on the mod's first, at the end of the ledger.
  * @param mod The mod id.
- * @param row The row id.
+ * @param k The row.
  * @param v The numeric value.
  * @param s The text, or NULL. */
-static void hc_ledger_applied(const char *mod, const char *row, double v, const char *s)
+static void hc_ledger_applied(const char *mod, const knob_desc_t *k, double v, const char *s)
 {
+    if (k->type == KNOB_ACTION) return;
+    const hc_ledger_t now = { mod, k->id, hc_written(k, v, s) };
     hc_lock();
-    hc_ledger_t *e = hc_ledger_find_locked(mod, row);
+    hc_ledger_t *e = hc_ledger_find_locked(mod, k->id);
     if (e) {
-        hc_ledger_t now = *e;
-        now.last_set = 1;
-        now.last_num = v;
-        snprintf(now.last_str, sizeof now.last_str, "%s", s ? s : "");
         hc_ledger_t *end = &s_ledger[s_ledger_n - 1];
         memmove(e, e + 1, (size_t)(end - e) * sizeof *e);
         *end = now;
+    } else if (s_ledger_n < HC_LEDGER_MAX) {
+        s_ledger[s_ledger_n++] = now;
     }
     hc_unlock();
 }
 
-/** @brief Report whether a row's live value equals a numeric or string value.
- * @param k The row.
- * @param is_str The value is text.
- * @param num The numeric value.
- * @param str The text. */
-static int hc_row_holds(const knob_desc_t *k, int is_str, double num, const char *str)
+/** @brief Before a mod's write to a row no mod's write stands on, take the row's live value as its own, unless it still holds the one on record.
+ *
+ * What changed it since is no registry write: a host key's handler, or the
+ * engine. Before a write by a writer that is not a mod, keep what the row
+ * reads. Runs on the drain thread, as the observer does. */
+static void hc_before_write(knob_desc_t *k, knob_writer_t w)
 {
-    if (is_str) {
-        char now[KNOB_STR_MAX] = "";
-        if (k->get_str) k->get_str(k, now, sizeof now);
-        return !strcmp(now, str);
+    if (w.kind == KNOB_WRITER_RESTORE || k->type == KNOB_ACTION) return;
+    const hc_val_t live = hc_live(k);
+    hc_lock();
+    hc_own_t *own = hc_own_locked(k->id);
+    if (own && w.kind != KNOB_WRITER_MOD) own->before = live;
+    else if (own && !hc_ledger_top_locked(k->id)) {
+        /* A player's value the row had not read is one applied since. */
+        if (!own->set || !hc_holds(&live, &own->v))
+            *own = (hc_own_t){ .set = 1, .by_player = own->by_player && !hc_same(&own->v.want, &own->v.read), .v = { live, live } };
+        own->v.read = live;
     }
-    const double now = k->get_num ? k->get_num(k) : k->stored_num;
-    return now == num;
+    hc_unlock();
+}
+
+/** @brief Report whether a row's own value can be saved in a mod's place: the player set it, and it lies in the row's range, or is a text the row has read.
+ *
+ * The range matters for a value asked for and not applied when the mod wrote,
+ * which the setter may change; the option parser takes every value in it. */
+static int hc_own_savable(const knob_desc_t *k, const hc_own_t *own)
+{
+    if (!own || !own->by_player) return 0;
+    return k->type == KNOB_STRING ? hc_same(&own->v.want, &own->v.read) : hc_value_ok(k, own->v.want.num);
 }
 
 /* Save filter: documented in mod_host_control.h. */
-int openpete_mods_hc_save_skips(const knob_desc_t *k)
+int openpete_mods_hc_player_value(const knob_desc_t *k, double *num, char *str)
 {
-    hc_ledger_t e = {0};
+    const hc_val_t live = hc_live(k);
+    int whose = 0;
     hc_lock();
     const hc_ledger_t *top = hc_ledger_top_locked(k->id);
-    if (top) e = *top;
+    if (top && hc_holds(&live, &top->last)) {
+        const hc_own_t *own = hc_own_locked(k->id);
+        whose = hc_own_savable(k, own) ? 1 : -1;
+        if (whose == 1) {
+            *num = own->v.want.num;
+            memcpy(str, own->v.want.str, KNOB_STR_MAX);
+        }
+    }
     hc_unlock();
-    return e.last_set && hc_row_holds(k, e.is_str, e.last_num, e.last_str);
+    return whose;
 }
 
 /** @brief Drop every ledger entry of a row after a non-mod writer changed it; the caller holds the mutex. */
@@ -432,16 +480,18 @@ static void hc_toast(const knob_desc_t *k, const char *mod)
 static void hc_mod_applied(knob_desc_t *k, knob_writer_t w, double v, const char *s)
 {
     atomic_fetch_add(&s_n_applied, 1);
-    hc_ledger_applied(w.mod, k->id, v, s);
+    hc_ledger_applied(w.mod, k, v, s);
     hc_toast(k, w.mod);
     if (hc_effect(k) == KNOB_EFFECT_GAMEPLAY && !hc_row_self_taints(k->id))
         openpete_bugrec_taint(BUGREC_TAINT_MOD_HOST_CONTROL);
 }
 
-/** @brief The registry's write observer: keeps the ledger and posts a mod write's toast.
+/** @brief The registry's write observer: keeps the ledger and each row's own value, and posts a mod write's toast.
  *
- * A write by a writer that is not a mod drops the row's entries, except on
- * a HOLD row, where that writer's hold is its own and every mod keeps its. */
+ * A write by a writer that is not a mod is the row's own value and drops its
+ * entries, except on a HOLD row, where that writer's hold is its own and every
+ * mod keeps its. Where the setter made another value of the one asked for, the
+ * row's own is what it reads. */
 static void hc_observe(knob_desc_t *k, knob_writer_t w, int rc, double v, const char *s)
 {
     if (w.kind == KNOB_WRITER_RESTORE) return;
@@ -450,8 +500,15 @@ static void hc_observe(knob_desc_t *k, knob_writer_t w, int rc, double v, const 
         else hc_mod_applied(k, w, v, s);
         return;
     }
-    if (rc != 0 || (k->flags & KNOB_FLAG_HOLD)) return;
+    if (rc != 0 || k->type == KNOB_ACTION || (k->flags & KNOB_FLAG_HOLD)) return;
+    const hc_written_t now = hc_written(k, v, s);
     hc_lock();
+    hc_own_t *own = hc_own_locked(k->id);
+    if (own) {
+        own->set = own->by_player = 1;
+        own->v = now;
+        if (!hc_same(&now.read, &own->before)) own->v.want = now.read;
+    }
     hc_ledger_drop_row_locked(k->id);
     hc_unlock();
 }
@@ -462,9 +519,9 @@ static unsigned hc_tick_now(void) { return openpete_canon_tick; }
 /* Documented in mod_host_control.h. */
 void openpete_mods_hc_init(void)
 {
-    knob_set_write_observer(hc_observe);
+    knob_set_write_observer(hc_before_write, hc_observe);
     knob_set_tick_source(hc_tick_now);
-    knob_set_save_filter(openpete_mods_hc_save_skips);
+    knob_set_save_filter(openpete_mods_hc_player_value);
     hc_lock();
     hc_refresh_locked();
     hc_unlock();
@@ -472,18 +529,40 @@ void openpete_mods_hc_init(void)
 
 /* ---- restore on disable ------------------------------------------------ */
 
-/** @brief Restore one ledger entry at the drain: release the mod's own hold on a HOLD row, else write back the value hc_back_locked chose unless the row no longer holds the mod's last value.
- * @param e The entry, copied out of the ledger, its prior fields the value to write. */
+/** @brief Return the value a row goes back to when a mod's write leaves it: the latest of a mod still in the ledger, else the row's own. */
+static hc_val_t hc_back(const char *row)
+{
+    hc_lock();
+    const hc_ledger_t *top = hc_ledger_top_locked(row);
+    const hc_own_t *own = hc_own_locked(row);
+    const hc_val_t v = top ? top->last.want : own ? own->v.want : (hc_val_t){0};
+    hc_unlock();
+    return v;
+}
+
+/** @brief Restore one ledger entry at the drain: release the mod's own hold on a HOLD row, else write the value the row goes back to unless it no longer holds the mod's last one.
+ *
+ * What a row reads after the restore is kept with the value it went back to,
+ * which the next restore or mod's write finds there.
+ * @param e The entry, taken out of the ledger. */
 static void hc_restore_entry(const hc_ledger_t *e)
 {
     knob_desc_t *k = knob_registry_find(e->row);
-    if (!k || !e->last_set) return;
+    if (!k) return;
     const int hold = (k->flags & KNOB_FLAG_HOLD) != 0;
-    if (!hold && !hc_row_holds(k, e->is_str, e->last_num, e->last_str)) return;
+    const hc_val_t live = hc_live(k);
+    if (!hold && !hc_holds(&live, &e->last)) return;
+    const hc_val_t back = hc_back(e->row);
     const knob_writer_t w = { KNOB_WRITER_RESTORE, e->mod };
-    int rc;
-    if (e->is_str) rc = knob_write_str(k, e->prior_str, w);
-    else rc = knob_write_num(k, hold ? 0.0 : e->prior_num, w);
+    const int rc = k->type == KNOB_STRING ? knob_write_str(k, back.str, w)
+                                          : knob_write_num(k, hold ? 0.0 : back.num, w);
+    const hc_val_t now = hc_live(k);
+    hc_lock();
+    hc_own_t *own = hc_own_locked(e->row);
+    hc_ledger_t *top = hc_ledger_top_locked(e->row);
+    if (top) top->last.read = now;
+    else if (own) own->v.read = now;
+    hc_unlock();
     atomic_fetch_add(&s_n_restored, 1);
     OPL_INFO_F("mods", "host control %s restored for disabled mod %s (rc %d)", k->id, e->mod, rc);
 }
@@ -492,15 +571,6 @@ static void hc_restore_entry(const hc_ledger_t *e)
 static int hc_restore_waits(const hc_ledger_t *e)
 {
     return !strcmp(e->row, "pause") && openpete_bugreport_note_open();
-}
-
-/** @brief Put the value a leaving mod's row goes back to into its entry's prior fields: the latest value of a mod still in the ledger, else the prior value as it stands; the caller holds the mutex and has taken the entry out of the ledger. */
-static void hc_back_locked(hc_ledger_t *e) OP_REQUIRES_CAP(s_hc_lock)
-{
-    const hc_ledger_t *top = hc_ledger_top_locked(e->row);
-    if (!top) return;
-    e->prior_num = top->last_num;
-    memcpy(e->prior_str, top->last_str, sizeof e->prior_str);
 }
 
 /** @brief The queued restore of a disabled mod's rows, run at the drain after the requests its toggle-off hook made.
@@ -525,7 +595,6 @@ static void hc_restore_call(const void *arg, knob_writer_t w)
         mine[n++] = s_ledger[i];
     }
     s_ledger_n = o;
-    for (int i = 0; i < n; i++) hc_back_locked(&mine[i]);
     hc_unlock();
     for (int i = 0; i < n; i++) hc_restore_entry(&mine[i]);
     free(mine);
@@ -719,13 +788,11 @@ int openpete_mods_hc_get_str(openpete_mod_t *self, openpete_mod_hc_t h, char *bu
     return hc_copy_out(now, buf, cap);
 }
 
-/** @brief Open the ledger entry for a mod's first write and queue the value write.
+/** @brief Queue a mod's value write or fire.
  * @return 0 when queued, -1 when the queue refused it. */
 static int hc_queue_num(openpete_mod_t *self, const knob_desc_t *k, double v)
 {
-    const char *mod = mod_owner_id(self);
-    hc_ledger_open(mod, k);
-    const knob_writer_t w = { KNOB_WRITER_MOD, mod };
+    const knob_writer_t w = { KNOB_WRITER_MOD, mod_owner_id(self) };
     const int rc = knob_request_num(k, v, w);
     if (rc == 0) atomic_fetch_add(&s_n_queued, 1);
     return rc;
@@ -787,9 +854,7 @@ int openpete_mods_hc_set_str(openpete_mod_t *self, openpete_mod_hc_t h, const ch
     const hc_verdict_t vd = hc_write_verdict(self, k, "host_control_set_str");
     if (vd != HC_GO) return vd == HC_NOOP ? 0 : -1;
     if (k->type == KNOB_ENUM) return hc_queue_num(self, k, idx);
-    const char *mod = mod_owner_id(self);
-    hc_ledger_open(mod, k);
-    const knob_writer_t w = { KNOB_WRITER_MOD, mod };
+    const knob_writer_t w = { KNOB_WRITER_MOD, mod_owner_id(self) };
     const int rc = knob_request_str(k, v, w);
     if (rc == 0) atomic_fetch_add(&s_n_queued, 1);
     return rc;
@@ -926,14 +991,13 @@ typedef struct {
 /** @brief Apply a mod's queued free-camera pose at the drain: engage through the free-camera key's path when disengaged, and leave the pose in the slot the drive stamps. */
 static void hc_freecam_pose_call(const void *arg, knob_writer_t w)
 {
-    (void)w;
     hc_pose_req_t r;
     memcpy(&r, arg, sizeof r);
     knob_desc_t *k = knob_registry_find("freecam");
     if (!openpete_freecam_active() && openpete_freecam_pending_active() != 1) {
-        if (k) hc_ledger_open(r.mod, k);
+        if (k) hc_before_write(k, w);
         openpete_freecam_request_active(true);
-        if (k) hc_ledger_applied(r.mod, "freecam", 1.0, NULL);
+        if (k) hc_ledger_applied(r.mod, k, 1.0, NULL);
     }
     openpete_freecam_pose_request(r.present, r.v);
     atomic_fetch_add(&s_n_applied, 1);

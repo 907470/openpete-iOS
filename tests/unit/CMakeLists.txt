@@ -1207,6 +1207,39 @@ set_target_properties(mod_hostctl_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_hostctl_test COMMAND mod_hostctl_test)
 set_tests_properties(mod_hostctl_test PROPERTIES LABELS "mods")
 
+# mod_hostctl_save_test - the config file after a player and two mods wrote
+# one row and one mod was switched off, in every order of the four, through the
+# real request queue, registry, settings writer and config file. Includes
+# mod_host_control.c whole; the option parser reads each file back.
+add_executable(mod_hostctl_save_test
+    mod_hostctl_save_test.c
+    knob_registry_stubs.c
+    ${CMAKE_SOURCE_DIR}/core/config/options.c
+    ${CMAKE_SOURCE_DIR}/core/config/pose_text.c
+    ${CMAKE_SOURCE_DIR}/core/launcher/update_check.c
+    ${CMAKE_SOURCE_DIR}/core/ui/overlay_anchor.c
+    ${CMAKE_SOURCE_DIR}/core/config/knob_registry.c
+    ${CMAKE_SOURCE_DIR}/core/config/knob_request.c
+    ${CMAKE_SOURCE_DIR}/core/config/settings_save.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/render_res.c
+    ${CMAKE_SOURCE_DIR}/core/config/config.c
+    ${CMAKE_SOURCE_DIR}/core/config/config_schema.c
+    ${CMAKE_SOURCE_DIR}/core/input/keymap.c
+    ${CMAKE_SOURCE_DIR}/core/input/stick_response.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+target_include_directories(mod_hostctl_save_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/mods)
+target_compile_definitions(mod_hostctl_save_test PRIVATE OPENPETE_ENGINE_BUILD)
+target_link_libraries(mod_hostctl_save_test PRIVATE SDL3::SDL3-static Threads::Threads m)
+set_target_properties(mod_hostctl_save_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_hostctl_save_test COMMAND mod_hostctl_save_test)
+set_tests_properties(mod_hostctl_save_test PROPERTIES LABELS "mods")
+
 # knob_queue_test - the knob request queue (core/config/knob_request.c)
 # and the camera-lock pose mailbox (core/ui/camlock.c): queue order,
 # same-row coalescing, fires, re-queue inside a drain, the writer stamp;
