@@ -36,6 +36,7 @@
 #include "openpete_env_rows.h"
 
 #include "game_extras.h"
+#include "openpete_atomic_file.h"   /* op_file_read_whole */
 #include "openpete_disc_image.h"
 #include "openpete_disc_trace.h"
 #include "openpete_log.h"
@@ -66,8 +67,8 @@ typedef struct {
     int      latched;       /* live_root decided for the current load */
     int      live_root;     /* asset root serving this load, -1 = the disc */
     int      serve_id;      /* logical level id this load resolved to */
-    uint32_t serve_len;     /* latched override byte length (file size) */
-    char     serve_path[1088]; /* latched override file */
+    uint32_t serve_len;     /* latched override byte length */
+    char*    serve_data;    /* the latched override's bytes, read whole at the latch */
 } wad_seg_t;
 
 /* Guest-side words the latch consults (Spyro 1). The in-RAM WAD TOC is
@@ -296,6 +297,43 @@ static void wad_init(void) {
     s_state = 2;
 }
 
+/** @brief Take an override file's bytes for the load a segment starts, or leave the load to the disc.
+ *
+ * The file is read whole here, so a file that changes, goes away or stops
+ * reading while the game streams the level cannot put its bytes and the
+ * disc's into one image. One that does not read, or whose length is no
+ * longer the one the load's size contract was checked with, is named in the
+ * log and nothing of it serves.
+ * @param L The segment; live_root names the winner. Its previous bytes are freed.
+ * @param path The override file.
+ * @param len The length the size contract was checked with. */
+static void wad_latch_file(wad_seg_t* L, const char* path, uint32_t len) {
+    size_t got = 0;
+    free(L->serve_data);
+    L->serve_data = NULL;
+    L->serve_len = 0;
+    if (L->live_root < 0) return;
+    if (op_file_read_whole(path, &L->serve_data, &got) == OP_FILE_READ && got == len) {
+        L->serve_len = len;
+        return;
+    }
+    free(L->serve_data);
+    L->serve_data = NULL;
+    L->live_root = -1;
+    OPL_ERROR_F("wadmod", "level %d: %s cannot be read whole - the disc's own level is loaded",
+                L->serve_id, path);
+}
+
+/** @brief Copy a segment's latched override over the sectors of a read.
+ * @param L The segment, serving an override.
+ * @param rel The offset of the first sector in the segment, bytes.
+ * @param dst Receives the bytes.
+ * @param n The byte count of the sectors; bytes past the override's end keep the disc's. */
+static void wad_serve(const wad_seg_t* L, uint32_t rel, uint8_t* dst, uint32_t n) {
+    if (rel >= L->serve_len) return;
+    memcpy(dst, L->serve_data + rel, n < L->serve_len - rel ? n : L->serve_len - rel);
+}
+
 void mod_wad_setloc(uint32_t sector) {
     if (op_envrow_get("OPENPETE_WADMOD_TRACE"))
         OPL_INFO_F("wadmod", "setloc -> sector %u", sector);
@@ -378,9 +416,8 @@ static void wad_seg_latch(int i) {
                                          want_dlen, path,
                                          sizeof path, &owner,
                                          &flen);
-    L->serve_len = flen;
+    wad_latch_file(L, path, flen);
     if (L->live_root >= 0) {
-        snprintf(L->serve_path, sizeof L->serve_path, "%s", path);
         OPL_INFO_F("wadmod", "wad overlay: level %d %s served "
                    "from %s (%s)", serve_id, kind, owner, path);
     }
@@ -446,23 +483,11 @@ void mod_wad_apply(uint8_t* host_buf, int sectors) {
          * that lands mid-entry with nothing latched (savestate restore,
          * level-slot clone) latches there. */
         if (!L->latched || start == lo) wad_seg_latch(i);
-        if (L->live_root < 0 || !L->serve_path[0]) continue;
-        uint32_t slen = L->serve_len ? L->serve_len : L->length;
+        if (L->live_root < 0) continue;
         if (op_envrow_get("OPENPETE_WADMOD_TRACE"))
             OPL_INFO_F("wadmod", "level %d %s serve [%u..%u)", L->serve_id,
                        (i & 1) ? "ovl" : "data", a, b);
-        FILE* f = fopen(L->serve_path, "rb");
-        if (!f) continue;
-        for (uint32_t s = a; s < b; s++) {
-            uint32_t rel = (s - lo) * SEC_DATA;
-            if (rel >= slen) break;
-            uint32_t n = slen - rel < SEC_DATA ? slen - rel : SEC_DATA;
-            if (fseek(f, (long)rel, SEEK_SET) != 0) break;
-            size_t got = fread(host_buf + (size_t)(s - start) * SEC_DATA,
-                               1, n, f);
-            (void)got;
-        }
-        fclose(f);
+        wad_serve(L, (a - lo) * SEC_DATA, host_buf + (size_t)(a - start) * SEC_DATA, (b - a) * SEC_DATA);
     }
 }
 

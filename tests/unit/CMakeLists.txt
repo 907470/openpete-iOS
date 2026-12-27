@@ -771,6 +771,8 @@ add_test(NAME state_op_queue_test COMMAND state_op_queue_test)
 add_executable(wad_overlay_state_test
     wad_overlay_state_test.c
     ${CMAKE_SOURCE_DIR}/games/spyro-1/mods/mod_wad_overlay.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
     ${CMAKE_SOURCE_DIR}/core/diag/log.c)
 target_include_directories(wad_overlay_state_test PRIVATE
     ${CMAKE_SOURCE_DIR}/games/spyro-1
@@ -1309,6 +1311,25 @@ target_include_directories(level_sky_test PRIVATE ${CMAKE_SOURCE_DIR}/games/spyr
 set_target_properties(level_sky_test PROPERTIES C_STANDARD 11)
 add_test(NAME level_sky_test COMMAND level_sky_test)
 set_tests_properties(level_sky_test PROPERTIES LABELS "mods")
+
+# mod_wad_overlay_test - a level override serves a whole load or none of it
+# (games/spyro-1/mods/mod_wad_overlay.c): the file cut, removed or unreadable
+# between the reads of one load. POSIX only: chmod.
+if(NOT WIN32)
+    add_executable(mod_wad_overlay_test
+        mod_wad_overlay_test.c
+        ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+    target_include_directories(mod_wad_overlay_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt
+        ${CMAKE_SOURCE_DIR}/games/spyro-1/mods)
+    set_target_properties(mod_wad_overlay_test PROPERTIES C_STANDARD 11)
+    add_test(NAME mod_wad_overlay_test
+             COMMAND mod_wad_overlay_test ${CMAKE_CURRENT_BINARY_DIR}/mod_wad_overlay_test.d)
+    set_tests_properties(mod_wad_overlay_test PROPERTIES LABELS "mods")
+endif()
 
 # mod_config_write_test - the Mods panel's edit of a mod's config.toml
 # (core/mods/mod_config.c) on disk: other lines are kept, an absent file is

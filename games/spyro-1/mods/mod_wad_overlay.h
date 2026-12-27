@@ -34,8 +34,9 @@ void mod_wad_setloc(uint32_t sector);
  * is resolved once per level load, at the read that starts at the
  * segment's first sector (or at the first read into an unlatched
  * segment), and held for every later read of that segment; a mod toggle
- * therefore takes effect at the next load. The logical level is the one
- * whose guest TOC entry (g_NextLevelId, then g_LevelId) points at the
+ * therefore takes effect at the next load. The file is read whole at that
+ * moment; one that cannot be is logged and the whole load is the disc's.
+ * The logical level is the one whose guest TOC entry (g_NextLevelId, then g_LevelId) points at the
  * segment, and that entry's length is the size contract; a declared
  * custom level's files are tried before the asset roots. A served data
  * override longer than the stock entry extends the segment's range to the
