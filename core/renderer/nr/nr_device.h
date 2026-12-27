@@ -30,14 +30,6 @@ typedef struct {
 /* The key images whose pass is skipped while empty and clean (key_image_pass). */
 enum { NR_KI_MOBY, NR_KI_ACTOR, NR_KI_PKEY, NR_KI_RANK, NR_KI_N };
 
-/* What the stats overlay's supersample target holds: the stats glyph list it
- * was rasterized from (the stage's take count), the target's generation, the
- * region the glyphs were projected into and the pipe that drew them. The
- * raster reads nothing else: a glyph vertex is unranked with no key offset,
- * so the pipe's key contest keeps every fragment, and the colour is the
- * vertex colour. Equal keys therefore mean an identical image. */
-typedef struct { unsigned list, gen; float rw, rh; const rhi_pipeline *pipe; } ovl_ss_key_t;
-
 typedef struct {
     /* Shared: read by several systems, on both sides of the present thread. */
     SDL_Window   *window;
@@ -179,63 +171,7 @@ typedef struct {
     freeze_target_t frozen_prev;      /* the valid backdrop frozen_tex held before a size change */
     uint32_t      vj_applied;         /* scene id of the last VRAM journal entry uploaded */
     int           vj_applied_set;     /* vj_applied holds an upload */
-    rhi_buffer   *overlay_vb;         /* FPS overlay glyph quads (NDC), rebuilt per present */
-    rhi_buffer   *version_vb;         /* build-version line glyphs (NDC), into its SS target */
-    /* Version-line supersample: same route as the stats block, its own region
-     * and placement. The composite quad is dynamic, unlike the stats block's:
-     * its tint carries the fade, so it is rebuilt every present rather than
-     * only on a resize. */
-    rhi_texture  *ver_ss;
-    int           ver_ss_w, ver_ss_h;
-    rhi_buffer   *ver_quad_vb;
     rhi_buffer   *mod_ovl_vb;         /* mod draw-service overlay (rects + text glyphs, NDC), rebuilt per present */
-    rhi_buffer   *menu_vb;            /* in-game settings menu panel/border/selection quads (NDC) */
-    rhi_buffer   *menu_glyph_vb;      /* in-game settings menu 3D glyph text (NDC, depth-tested) */
-
-    /* FPS-overlay 4× supersample: the glyphs render into ovl_ss (RGBA,
-     * OVL_SS_FACTOR× the overlay region), then ovl_resolve_pipe box-downsamples +
-     * straight-alpha-blends them onto the offscreen via the ovl_quad rect - so the
-     * corner counter is anti-aliased regardless of window/render res. See
-     * draw_perf_overlay. */
-    rhi_texture  *ovl_ss;
-    int           ovl_ss_w, ovl_ss_h;
-    unsigned      ovl_ss_gen;         /* bumped on each (re)creation of ovl_ss */
-    ovl_ss_key_t  ovl_ss_held;        /* what ovl_ss holds (prepare_perf_overlay_ss); gen 0: nothing */
-    unsigned long long ovl_ss_rasters, ovl_ss_reused;   /* rasters run, presents that reused one */
-    rhi_buffer   *ovl_quad_vb;        /* composite quad at the overlay's screen rect */
-    int           ovl_quad_win_w, ovl_quad_win_h;
-    float         ovl_quad_ox, ovl_quad_oy; /* overlay-space top-left the quad was built at (the anchor ledger's placement for the perf block) */
-    float         ovl_quad_rw, ovl_quad_rh; /* region the quad was built at (follows the pushed extent) */
-
-    /* Settings-menu glyph/border supersample: same idea as ovl_ss but sized to the
-     * menu PANEL rect (much larger). The glyph+border layer renders into menu_ss at
-     * MENU_SS_FACTOR×, then reuses ovl_resolve_pipe to box-downsample + alpha-blend
-     * it onto the offscreen via menu_quad - so the 3D menu text is anti-aliased. */
-    rhi_texture  *menu_ss;
-    int           menu_ss_w, menu_ss_h;
-    rhi_buffer   *menu_quad_vb;       /* composite quad at the panel rect */
-    int           menu_quad_win_w, menu_quad_win_h;
-
-    /* OSD toast supersample: a FIXED grid of OPENPETE_OSD_MAX slots, one per
-     * possible live toast, rebuilt only on resize. Each present the compositor
-     * draws one quad per toast sampling that toast's slot sub-rect, tinted by
-     * its fade alpha (the resolve shader modulates by the quad's vertex
-     * colour). Quads ride the per-present menu_vb ring: a sliding toast moves
-     * its quad EVERY present, so a single buffer rewritten under wait_idle -
-     * fine for chrome that only moves on a resize - would idle the device on
-     * every frame of every animation. */
-    rhi_texture  *osd_ss;
-    int           osd_ss_w, osd_ss_h;
-    /* One slot's 1x pixel extent, packed into a single word: written here on
-     * the present thread when the grid is (re)built, read on the sim thread by
-     * the glyph builder that lays out against it. Two ints would tear on a
-     * resize - one tick of boxes laid out to a width and a height that were
-     * never a pair - which is the same class as the perf region rect above,
-     * and cheaper to close than to reason about. */
-    uint64_t      osd_slot_px;   /* grid w | grid h << 32, 1x pixels */
-    rhi_buffer   *osd_glyph_vb;       /* toast glyphs + frames (NDC, depth-tested) */
-    rhi_buffer   *osd_quad_vb;        /* one composite quad per visible toast */
-    rhi_buffer   *osd_panel_vb;       /* the toasts' subtractive panels */
     /* Depth-aware decal infrastructure: the WORLD-opaque depth PRE-PASS.
      * Rendered ONCE per present in the FULL-EXTENT PSX mapping at
      * max(ref, window) resolution; every consumer pass (native_rtt / SSAA /

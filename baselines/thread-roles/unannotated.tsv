@@ -1356,6 +1356,7 @@ core/renderer/native_render.c	-	s_overlay_prev_freeze	static	-
 core/renderer/native_render.c	-	s_overlay_prev_n	static	-	
 core/renderer/native_render.c	-	s_overlay_prev_ns	static	-	
 core/renderer/native_render.c	-	s_overlay_prev_v	static	-	owed: declared with no form and no row before the new-global refusal
+core/renderer/native_render.c	-	s_ovl	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_pc	static	-	
 core/renderer/native_render.c	-	s_pc_clear	static	-	
 core/renderer/native_render.c	-	s_pc_cur	static	-	
