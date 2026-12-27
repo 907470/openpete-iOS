@@ -1342,6 +1342,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME split_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/split/tests/test_split.py)
     set_tests_properties(split_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
+    # The comparison of a moved file's assembly (compare_objects.py): honest
+    # moves are equal, planted faults differ, and what no preset compiles is
+    # no pass. Exit 64 = no clang.
+    add_test(NAME split_compare_objects_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/split/tests/test_compare_objects.py)
+    set_tests_properties(split_compare_objects_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
     # Function-documentation ratchet, the ctest spelling of the per-build
     # check (core/CMakeLists.txt, openpete_doc_ratchet). Exit 64 = no
     # compile database.
