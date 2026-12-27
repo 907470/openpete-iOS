@@ -134,16 +134,15 @@ function(openpete_mod_sdk GAME_ID)
         ${_gen}/openpete_sdk_symbols.h
         ${_gen}/openpete_sdk_wrappers.h)
 
-    # Typed game structs: every decomp typedef struct plus the PSYQ types
+    # Typed game structs: every decomp struct and union typedef plus the PSYQ types
     # they embed, guest-pointer fields rewritten to uint32_t, pinned by
     # _Static_asserts read from manifest/struct_layout.toml (the MIPS
     # layout probed by GAME=<id> scripts/regen-struct-layout.sh; committed,
     # so no build needs the MIPS compiler). The generator refuses a toml
     # probed from other headers than the checkout's.
     if(EXISTS ${_manifest}/struct_layout.toml)
-        file(GLOB _decomp_headers CONFIGURE_DEPENDS
-             ${CMAKE_CURRENT_SOURCE_DIR}/${GAME_ID}/include/*.h
-             ${CMAKE_CURRENT_SOURCE_DIR}/${GAME_ID}/include/*/*.h)
+        file(GLOB_RECURSE _decomp_headers CONFIGURE_DEPENDS
+             ${CMAKE_CURRENT_SOURCE_DIR}/${GAME_ID}/include/*.h)
         add_custom_command(
             OUTPUT  ${_gen}/openpete_game_structs.h
             COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/gen_game_structs.py

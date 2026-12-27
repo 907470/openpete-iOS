@@ -140,6 +140,11 @@ def psyq_text(stubs=None):
     return "\n".join(text for _, text in psyq_types(stubs))
 
 
+def opaque_text(names):
+    """Layout-less declarations of the PSYQ types a game only points to."""
+    return "".join(f"typedef struct {n} {n};\n" for n in names)
+
+
 # The prefix the SDK-facing spelling of every PSYQ type carries.
 PSX_PREFIX = "PSX_"
 

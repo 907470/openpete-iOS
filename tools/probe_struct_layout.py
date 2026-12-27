@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """probe_struct_layout.py - MIPS-ABI layout of every decomp game struct.
 
-Compiles one probe TU that includes every header of a game's decomp
+Compiles one probe TU per type-defining header of a game's decomp
 include/ under mipsel-linux-gnu-gcc with the decomp's own flags, using
 stub PSYQ headers generated from tools/psyq_types.py, and reads sizeof /
-offsetof of every struct and member path back out of the assembler
-output. Writes games/<game>/manifest/struct_layout.toml, which
+offsetof of every struct, union and member path back out of the assembler
+output. Two headers may declare one symbol with different types, as they
+never meet in one source file of the game, so no TU includes them all;
+each header follows common.h, whose types some use without including it.
+Writes games/<game>/manifest/struct_layout.toml, which
 gen_game_structs.py turns into _Static_assert pins in the typed structs
 header, so a host compile against that header proves the transformed
 layout equals the guest layout.
@@ -34,7 +37,6 @@ Engagement checks (refused on failure, so a wrong stub cannot pass):
 Usage: probe_struct_layout.py --game <slug> --decomp <checkout> --out <toml>
 """
 import argparse
-import hashlib
 import re
 import subprocess
 import sys
@@ -51,20 +53,25 @@ FLAGS = ["-S", "-march=mips1", "-mabi=32", "-msoft-float", "-ffreestanding"]
 # A zero-valued global is emitted as `.space 4`, not `.word 0`, whatever the
 # bss flags; every probe value is stored +1 so it always has a `.word`.
 BIAS = 1
+# Included ahead of every probed header.
+PRELUDE = "common.h"
 
 # A member's own source line carries its offset (`0xNN`) or its absolute
-# address (eight hex digits) as the first word of a trailing comment.
-COMMENT_OFFSET_RE = re.compile(r"^\s*(?:0x(?P<off>[0-9a-fA-F]+)"
-                               r"|(?P<addr>[0-9a-fA-F]{8}))\b")
+# address (eight hex digits, with or without `0x`) as the first word of a
+# trailing comment.
+COMMENT_OFFSET_RE = re.compile(r"^\s*(?:(?:0x)?(?P<addr>[0-9a-fA-F]{8})"
+                               r"|0x(?P<off>[0-9a-fA-F]+))\b")
 
 
-def write_stubs(d: Path, stubs, empty):
+def write_stubs(d: Path, stubs, empty, opaque=None):
     (d / "sys").mkdir(parents=True, exist_ok=True)
     (d / "sys" / "types.h").write_text(P.SYS_TYPES_H)
     for name, text in P.psyq_types(stubs):
         guard = name.upper().replace(".", "_")
         (d / name).write_text(f"#ifndef {guard}\n#define {guard}\n"
-                              f"#include <sys/types.h>\n{text}#endif\n")
+                              f"#include <sys/types.h>\n{text}"
+                              f"{P.opaque_text((opaque or {}).get(name, []))}"
+                              f"#endif\n")
     for name in empty:
         (d / name).write_text("")
 
@@ -74,19 +81,12 @@ def sym(path: str) -> str:
     return re.sub(r"[^\w]+", "_", path.replace(".", "__")).strip("_")
 
 
-def probe_tu(include_dir: Path, structs, extra_names, globs, renames=None):
-    """The probe TU: every header, then one sizeof/offsetof global per
-    struct and member path. `renames` maps a header to the function names
-    `#define`d to a header-suffixed spelling before it is included, for
-    decomp headers that redeclare a function with other parameter types."""
-    lines = []
-    for h in G.headers(include_dir, globs):
-        rel = h.relative_to(include_dir).as_posix()
-        for fn in (renames or {}).get(rel, []):
-            lines.append(f"#define {fn} {fn}__{sym(rel)}")
-        lines.append(f'#include "{rel}"')
+def probe_tu(includes, structs):
+    """One probe TU: the include lines, then one sizeof/offsetof global per
+    type and member path. `structs` are (name, body) pairs."""
+    lines = [f"#include {i}" for i in includes]
     keep = []
-    for _, name, body in structs:
+    for name, body in structs:
         lines.append(f"unsigned long sz_{name} = sizeof({name}) + {BIAS};")
         for path in G.member_paths(body):
             lines.append(f"unsigned long off_{name}__{sym(path)} "
@@ -100,12 +100,37 @@ def probe_tu(include_dir: Path, structs, extra_names, globs, renames=None):
             keep.append(v)
     if keep:
         lines.append("const void *bf_keep[] = { " + ", ".join(f"&{v}" for v in keep) + " };")
-    for name, paths in extra_names:
-        lines.append(f"unsigned long sz_{name} = sizeof({name}) + {BIAS};")
-        for path in paths:
-            lines.append(f"unsigned long off_{name}__{sym(path)} "
-                         f"= __builtin_offsetof({name}, {path}) + {BIAS};")
     return "\n".join(lines) + "\n"
+
+
+def run_probe(inc: Path, structs, psyq, cfg):
+    """({sz_/off_ symbol: value}, {bf_ symbol: bytes}) over every game type
+    and every PSYQ type (`psyq`, as (name, body) pairs)."""
+    units = {}
+    for t in structs:
+        units.setdefault(t.header, []).append((t.name, t.body))
+    tus = [(h, probe_tu([f'"{PRELUDE}"', f'"{h}"'], types))
+           for h, types in units.items()]
+    tus.append(("the PSYQ stubs",
+                probe_tu([f"<{h}>" for h, _ in P.psyq_types(cfg["psyq_stubs"])],
+                         psyq)))
+    vals, images = {}, {}
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        stubs = td / "stubs"
+        write_stubs(stubs, cfg["psyq_stubs"], cfg["empty_stubs"],
+                    cfg.get("psyq_opaque"))
+        for what, text in tus:
+            (td / "probe.c").write_text(text)
+            r = subprocess.run([CC, *FLAGS, f"-I{inc}", f"-I{stubs}",
+                                "-o", str(td / "probe.s"), str(td / "probe.c")],
+                               capture_output=True, text=True)
+            if r.returncode:
+                sys.exit(f"[probe] {CC} failed on {what}:\n{r.stderr}")
+            v, i = read_asm(td / "probe.s")
+            vals.update(v)
+            images.update(i)
+    return vals, images
 
 
 def read_asm(path: Path):
@@ -185,6 +210,8 @@ def bss_globals(decomp: Path, sizes: dict, globs):
             t, name, subs = m.groups()
             if t not in sizes or name not in space:
                 continue
+            if "[]" in subs:
+                continue    # no count to hold against the reservation
             count = 1
             for n in re.findall(r"\[([^\]]*)\]", subs):
                 count *= int(n, 0)
@@ -204,30 +231,18 @@ def main():
     header_globs = tuple(cfg["header_globs"])
     stub_set = cfg["psyq_stubs"]
 
+    G.refuse_uncovered(inc, header_globs)
     structs = G.enumerate_structs(inc, header_globs)
-    psyq = [(n, G.member_paths(re.search(
-        rf"typedef struct {n} \{{(.*?)\}} {n};",
-        P.psyq_text(stub_set), re.S).group(1)))
-            for n in P.psyq_names(stub_set)]
-
-    with tempfile.TemporaryDirectory() as td:
-        td = Path(td)
-        stubs = td / "stubs"
-        write_stubs(stubs, stub_set, cfg["empty_stubs"])
-        (td / "probe.c").write_text(
-            probe_tu(inc, structs, psyq, header_globs,
-                     cfg.get("probe_renames")))
-        r = subprocess.run([CC, *FLAGS, f"-I{inc}", f"-I{stubs}",
-                            "-o", str(td / "probe.s"), str(td / "probe.c")],
-                           capture_output=True, text=True)
-        if r.returncode:
-            sys.exit(f"[probe] {CC} failed:\n{r.stderr}")
-        vals, images = read_asm(td / "probe.s")
+    psyq_bodies = [(n, re.search(rf"typedef struct {n} \{{(.*?)\}} {n};",
+                                 P.psyq_text(stub_set), re.S).group(1))
+                   for n in P.psyq_names(stub_set)]
+    psyq = [(n, G.member_paths(b)) for n, b in psyq_bodies]
+    vals, images = run_probe(inc, structs, psyq_bodies, cfg)
 
     errors = []
-    sizes = {n: vals[f"sz_{n}"] for _, n, _ in structs}
+    sizes = {t.name: vals[f"sz_{t.name}"] for t in structs}
     bits = {}   # (struct, path) -> (first bit, width), bit 0 = struct start
-    for _, name, body in structs:
+    for _, name, body, _ in structs:
         for path, width in G.bitfield_paths(body):
             img = images[f"bf_{name}__{sym(path)}"]
             img = img + [0] * (sizes[name] - len(img))
@@ -244,7 +259,7 @@ def main():
     unk_re = re.compile(cfg["unk_offset_re"])
     skip = cfg["unk_offset_skip"]
     n_unk, skip_used = 0, set()
-    for _, name, body in structs:
+    for _, name, body, _ in structs:
         for path in G.member_paths(body):
             m = unk_re.fullmatch(path)
             if not m:
@@ -271,7 +286,7 @@ def main():
     # Members the game annotates with their offset or their address.
     n_comment = 0
     if cfg["comment_offsets"]:
-        for _, name, body in structs:
+        for _, name, body, _ in structs:
             ann = comment_annotations(body)
             addrs = []
             for member, (kind, value) in ann.items():
@@ -328,21 +343,15 @@ def main():
     if errors:
         sys.exit("[probe] engagement failed:\n  " + "\n  ".join(errors))
 
-    h = hashlib.sha256()
-    for f in G.headers(inc, header_globs):
-        h.update(f.relative_to(inc).as_posix().encode())
-        h.update(f.read_bytes())
-    h.update(P.SYS_TYPES_H.encode())
-    h.update(P.psyq_text(stub_set).encode())
-    h.update(" ".join(FLAGS).encode())
-
+    sha = G.headers_hash(inc, header_globs, stub_set, cfg.get("psyq_opaque"))
     out = ["# Auto-generated by tools/probe_struct_layout.py - do not edit.",
            "# MIPS o32 layout of every decomp game struct; regenerate with",
            "# scripts/regen-struct-layout.sh after a decomp header change.",
            "",
-           f'headers_sha256 = "{h.hexdigest()}"',
+           f'headers_sha256 = "{sha}"',
            ""]
-    for header, name, body in structs + [("psyq", n, None) for n, _ in psyq]:
+    for header, name, body in ([t[:3] for t in structs]
+                               + [("psyq", n, None) for n, _ in psyq]):
         members = (G.walk_members(body) if body is not None
                    else [(p, None) for p in dict(psyq)[name]])
         out.append("[[struct]]")
@@ -369,7 +378,7 @@ def main():
         out.append("")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text("\n".join(out))
-    n_pins = sum(1 + len(G.member_paths(b)) for _, _, b in structs) + \
+    n_pins = sum(1 + len(G.member_paths(b)) for _, _, b, _ in structs) + \
         sum(1 + len(p) for _, p in psyq)
     print(f"[probe] {len(structs)} structs + {len(psyq)} PSYQ types, "
           f"{n_pins} pins, {len(bits)} bitfields, {n_unk} named-offset "

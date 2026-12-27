@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """gen_game_structs.py - typed game structs for the mod SDK.
 
-Emits every top-level `typedef struct` of the matching decomp's include/
+Emits every top-level struct and union typedef of the matching decomp's include/
 (the layouts are authoritative: they build a byte-identical PSX binary),
 preceded by the PSYQ types they embed (tools/psyq_types.py), rewritten
 for 64-bit hosts viewing 32-bit guest RAM:
@@ -33,12 +33,22 @@ import argparse
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import psyq_types as P  # noqa: E402
 import game_struct_config as C  # noqa: E402
 
-TYPEDEF_START_RE = re.compile(r"typedef\s+struct(?:\s+\w+)?\s*\{")
+TYPEDEF_START_RE = re.compile(r"typedef\s+(struct|union)(?:\s+\w+)?\s*\{")
+
+
+class GameType(NamedTuple):
+    """One struct or union typedef of the decomp's headers."""
+    header: str   # path relative to include/
+    name: str
+    body: str     # raw text between the braces
+    kind: str     # "struct" or "union"
+
 
 # `T (*name)(params);` and `T (**name[N])(params);`: the member is the
 # name inside the parentheses, and the parameter list names no member.
@@ -84,10 +94,11 @@ def headers(include_dir: Path, globs=("*.h",)):
 
 
 def enumerate_structs(include_dir: Path, globs=("*.h",)):
-    """Every top-level `typedef struct [tag] { ... } Name;` in the game's
-    headers, as (header path relative to include/, Name, raw body) in file
-    order."""
-    out = []
+    """Every top-level `typedef struct|union [tag] { ... } Name;` in the
+    game's headers, as GameType rows in file order. A declarator of any
+    other form is refused, since its type would be missing from the SDK,
+    and so is a name two headers define, since the SDK holds one."""
+    out, where = [], {}
     for h in headers(include_dir, globs):
         text = h.read_text(encoding="utf-8")
         comments = [c.span() for c in COMMENT_RE.finditer(text)]
@@ -100,10 +111,32 @@ def enumerate_structs(include_dir: Path, globs=("*.h",)):
                 depth -= text[i] == "}"
                 i += 1
             tail = re.match(r"\s*(\w+)\s*;", text[i:])
-            if tail:
-                out.append((h.relative_to(include_dir).as_posix(),
-                            tail.group(1), text[m.end():i - 1]))
+            rel = h.relative_to(include_dir).as_posix()
+            if not tail:
+                raise SystemExit(
+                    f"[game-structs] ERROR: {rel}:"
+                    f"{text.count(chr(10), 0, m.start()) + 1}: the "
+                    f"{m.group(1)} typedef does not end in `}} Name;`")
+            if tail.group(1) in where:
+                raise SystemExit(f"[game-structs] ERROR: {tail.group(1)} is "
+                                 f"defined in {where[tail.group(1)]} and {rel}")
+            where[tail.group(1)] = rel
+            out.append(GameType(rel, tail.group(1), text[m.end():i - 1],
+                                m.group(1)))
     return out
+
+
+def refuse_uncovered(include_dir: Path, globs):
+    """Refuse a struct or union typedef in a header of include/ that
+    `globs` does not cover: the SDK would lack it and nothing would say
+    so."""
+    covered = set(headers(include_dir, globs))
+    missed = [f"{t.name} ({t.header})"
+              for t in enumerate_structs(include_dir, ("**/*.h",))
+              if include_dir / t.header not in covered]
+    if missed:
+        raise SystemExit(f"[game-structs] ERROR: typedefs in headers outside "
+                         f"header_globs {list(globs)}: {', '.join(missed)}")
 
 
 def walk_members(body: str, prefix: str = ""):
@@ -278,7 +311,8 @@ def read_layout(path: Path):
     return (sha.group(1) if sha else None), structs
 
 
-def headers_hash(include_dir: Path, globs=("*.h",), stubs=None) -> str:
+def headers_hash(include_dir: Path, globs=("*.h",), stubs=None,
+                 opaque=None) -> str:
     """The identity of everything the probe compiled: the game's headers,
     the PSYQ stubs it saw, and the compiler flags."""
     import hashlib
@@ -289,6 +323,8 @@ def headers_hash(include_dir: Path, globs=("*.h",), stubs=None) -> str:
         h.update(f.read_bytes())
     h.update(P.SYS_TYPES_H.encode())
     h.update(P.psyq_text(stubs).encode())
+    for header, names in sorted((opaque or {}).items()):
+        h.update(P.opaque_text(names).encode())
     h.update(" ".join(PR.FLAGS).encode())
     return h.hexdigest()
 
@@ -296,8 +332,8 @@ def headers_hash(include_dir: Path, globs=("*.h",), stubs=None) -> str:
 def topo_sort(structs, known: set):
     """Emission order: a struct after every struct it embeds by value.
     Pointer fields carry no edge (they are uint32_t after the rewrite)."""
-    names = {n for _, n, _ in structs}
-    bodies = {n: strip_comments(b) for _, n, b in structs}
+    names = {t.name for t in structs}
+    bodies = {t.name: strip_comments(t.body) for t in structs}
     deps = {}
     for n, b in bodies.items():
         refs = set()
@@ -308,7 +344,7 @@ def topo_sort(structs, known: set):
                         if w in names and w != n)
         deps[n] = refs
     order, done = [], set(known)
-    pending = [n for _, n, _ in structs]
+    pending = [t.name for t in structs]
     while pending:
         step = [n for n in pending if deps[n] <= done | set()]
         step = [n for n in pending if all(d in done for d in deps[n])]
@@ -387,7 +423,7 @@ def main():
     stubs = cfg["psyq_stubs"]
 
     sha, layout = read_layout(args.layout)
-    want = headers_hash(args.include, globs, stubs)
+    want = headers_hash(args.include, globs, stubs, cfg.get("psyq_opaque"))
     if sha != want:
         raise SystemExit(
             f"[game-structs] ERROR: {args.layout} was probed from different "
@@ -395,10 +431,12 @@ def main():
             f"GAME={args.game} bash scripts/regen-struct-layout.sh "
             f"(needs mipsel-linux-gnu-gcc) and commit the result")
 
+    refuse_uncovered(args.include, globs)
     structs = enumerate_structs(args.include, globs)
     psyq_names = P.psyq_names(stubs)
     order = topo_sort(structs, set(psyq_names))
-    bodies = {n: b for _, n, b in structs}
+    bodies = {t.name: t.body for t in structs}
+    kinds = {t.name: t.kind for t in structs}
 
     # The SDK-facing spelling of a PSYQ type carries the PSX_ prefix, in
     # its own definition and in every game-struct field that embeds it:
@@ -415,7 +453,7 @@ def main():
         # declarations the natural-signature wrappers emit (their
         # `typedef struct Moby Moby;` and ours legally coexist in C11),
         # so wrapper args of type Moby* become field-addressable.
-        blocks.append(f"typedef struct {name} {{\n{body}\n}} {name};\n")
+        blocks.append(f"typedef {kinds[name]} {name} {{\n{body}\n}} {name};\n")
 
     emitted = psyq_names + order
     if set(emitted) != set(layout):
