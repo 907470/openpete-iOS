@@ -784,9 +784,11 @@ typedef struct {
 
 /* Two host_sdl_state_t buffers, each a seqlock (seq_word_t payload under its
  * own count). The pump thread publishes into the buffer readers are not
- * directed to, then flips s_sdl_state_cur; a reader on another thread that
- * still holds the older index when the producer comes back to that buffer
- * two publishes later sees the count move and retries. */
+ * directed to, then flips s_sdl_state_cur, so the buffer the index names is
+ * whole and unwritten wherever the producer stops. A reader on another
+ * thread that still holds the older index when the producer comes back to
+ * that buffer two publishes later sees the count or the index move and
+ * retries. */
 static seq_word_t       s_sdl_words[2][SEQ_WORDS(sizeof(host_sdl_state_t))];
 static _Atomic unsigned s_sdl_seq[2];
 static SDL_AtomicInt    s_sdl_state_cur;   /* index of the readable buffer */
@@ -796,18 +798,21 @@ _Static_assert(sizeof(host_pad_state_t) <= 8u * (SEQ_LOAD_MAX_WORDS - 1u) &&
 
 /** @brief Copy bytes [off, off + bytes) of the published SDL snapshot.
  *
- * Reads the buffer s_sdl_state_cur names and retries while a publish
- * overlaps the copy, with the pad seqlock's bound and back-off. Past the
- * bound out keeps the last copy, every byte of which some publish wrote.
+ * Takes a copy only when it is whole and s_sdl_state_cur still names its
+ * buffer afterwards. The second condition refuses a publish whose bytes are
+ * stored but whose index flip is not: taking it would let the thread's next
+ * read return the publish before it, a press seen and then not yet made.
+ * Every retry means the producer completed a flip during the try, so a
+ * producer that stops, at any point, never holds a reader here.
  * @param off byte offset into host_sdl_state_t.
  * @param out receives the bytes.
  * @param bytes the byte count. */
 static void host_sdl_load(size_t off, void* out, size_t bytes)
 {
-    for (int i = 0; i < PAD_SEQLOCK_TRIES; i++) {
-        if (i >= PAD_SEQLOCK_SPIN) SDL_DelayNS(1000);
+    for (;;) {
         const int b = SDL_GetAtomicInt(&s_sdl_state_cur);
-        if (seq_load(&s_sdl_seq[b], s_sdl_words[b], off, out, bytes, NULL)) return;
+        if (seq_load(&s_sdl_seq[b], s_sdl_words[b], off, out, bytes, NULL) &&
+            SDL_GetAtomicInt(&s_sdl_state_cur) == b) return;
     }
 }
 
@@ -1620,13 +1625,13 @@ void openpete_host_input_sample(bool alt_held)
      * (rather than skipping the publish) keeps the snapshot fresh: a stale
      * one would replay the last pre-Alt press for as long as Alt is down. */
     vgamepad_maybe_attach();
-    vgamepad_drive(openpete_frame);
+    vgamepad_drive(openpete_frame_published());
     /* Every gamepad stick axis PsyCross decodes below goes through the
      * selected stick response (--stick-response). */
     g_PsyX_Pad_StickMap = openpete_stick_byte_current;
 
     if (synth_on())
-        synth_pad(openpete_frame, &bits, axes);
+        synth_pad(openpete_frame_published(), &bits, axes);
     else if (openpete_input_lock_active())
         /* PsyX_Pad_DecodeP1 reads SDL's keyboard array and the player-1
          * gamepad directly, so the lock cannot filter inside it. Decode the

@@ -1,0 +1,15 @@
+The SDL snapshot reader keeps its first copy unchecked, a double buffer without counts: a reader the producer laps reads two publishes mixed.
+
+--- a/core/input/host_input.c
++++ b/core/input/host_input.c
+@@ -811,8 +811,8 @@
+ {
+     for (;;) {
+         const int b = SDL_GetAtomicInt(&s_sdl_state_cur);
+-        if (seq_load(&s_sdl_seq[b], s_sdl_words[b], off, out, bytes, NULL) &&
+-            SDL_GetAtomicInt(&s_sdl_state_cur) == b) return;
++        (void)seq_load(&s_sdl_seq[b], s_sdl_words[b], off, out, bytes, NULL);
++        return;
+     }
+ }
+ 

@@ -281,9 +281,9 @@ unsigned long sched_watch_counts(unsigned long *hits)
 }
 
 const char *__tsan_default_options(void);
-/** @brief The detector's defaults: keep running after a report (the hook raises it), the longest access history, fork-per-schedule allowed.
+/** @brief The detector's defaults: keep running after a report (the hook raises it), the longest access history, fork-per-schedule allowed, no sleep before a schedule's exit (its threads have all finished; the detector's own default is one second).
  * @return The option string. */
 const char *__tsan_default_options(void)
 {
-    return "halt_on_error=0:history_size=7:die_after_fork=0:report_signal_unsafe=0";
+    return "halt_on_error=0:history_size=7:die_after_fork=0:report_signal_unsafe=0:atexit_sleep_ms=0";
 }

@@ -269,6 +269,29 @@ in the same change set:
   `pt_harness.h`, its name in `k_site_names`, and a classification rule in
   `site_rules` or a hit in the fake device hook.
 
+## The host-input harness
+
+`tests/sched/input/` runs `core/input/host_input.c` under the same
+scheduler: the pump thread publishes numbered input while the consumer
+reads the SDL snapshot (the mouse, one pad slot) and latches the pad
+sample. Every read must be one publish whole, never older than the read
+before it, and the read after the pump has finished must be the last
+publish. A pump stopped inside a pad publish must leave the previous latch
+standing. One more scenario turns the synthetic pad on, which the pump
+computes from the counter the consumer advances. The harness includes
+`host_input.c` whole, so it reads the statics directly; `stubs.c` answers
+SDL and PsyCross, and a call it does not expect fails the schedule.
+
+| Test | What it runs |
+|---|---|
+| `host_input_sched` | every schedule up to two preemptions (`--p 3` widens it); VACUOUS when no reader refused a copy |
+| `host_input_sched_<mutant>` | the source with one fault (`tests/sched/input/mutants/`), which must be found |
+| `host_input_tsan`, `host_input_tsan_<mutant>` | the same scenarios over the real ThreadSanitizer, and its two controls |
+
+Atomics execute sequentially consistent under the scheduler and the race
+detector accepts relaxed ones, so neither checks the seqlock's fences:
+removing one goes undetected here.
+
 ## Limits
 
 - Interleavings are sequentially consistent. Relaxed-atomic reorderings

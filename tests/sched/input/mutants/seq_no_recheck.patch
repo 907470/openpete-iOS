@@ -1,0 +1,14 @@
+The reader does not compare the count after its copy with the one before it.
+
+--- a/core/input/host_input.c
++++ b/core/input/host_input.c
+@@ -113,7 +113,8 @@
+     const unsigned s1 = atomic_load_explicit(seq, memory_order_relaxed);
+     memcpy(out, (const unsigned char*)tmp + off % 8u, bytes);
+     if (seq_out) *seq_out = s0;
+-    return !(s0 & 1u) && s1 == s0;
++    (void)s1;
++    return !(s0 & 1u);
+ }
+ 
+ typedef struct {
