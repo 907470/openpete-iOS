@@ -359,7 +359,8 @@ static int shader_compute_key(const char* mod_dir, const char* rel_path,
  * The cache files are `<build_dir>/<flat><suffix>.spv` and its `.hash`
  * stamp; the stamp must name the key and every file the compile that wrote
  * it probed must be unchanged (openpete_mod_shader_stamp_current), and the
- * SPIR-V must be a nonempty whole number of words.
+ * SPIR-V must be a whole module (openpete_mod_spv_whole), so a cut cache file
+ * is a miss and compiled again.
  * @param build_dir The cache directory.
  * @param flat The flattened name of the cache files.
  * @param suffix The profile's cache-file suffix.
@@ -379,7 +380,7 @@ static size_t cache_load(const char* build_dir, const char* flat, const char* su
     MOD_LT_BEGIN(lt_spv);
     char* cached = openpete_mod_glsl_read_file(spv_path, &len);
     MOD_LT_END(MOD_LT_C_SPV, lt_spv);
-    if (cached && len >= 4 && (len & 3u) == 0) {
+    if (cached && (len & 3u) == 0 && openpete_mod_spv_whole((const uint32_t*)cached, len / 4)) {
         *out_words = (uint32_t*)cached;
         return len / 4;
     }
@@ -878,9 +879,9 @@ static int shader_load_prebuilt(const char* id, const char* path, const char* sr
     }
     size_t len = 0;
     char* pre = openpete_mod_glsl_read_file(pre_path, &len);
-    if (!pre || len < 4 || (len & 3u) != 0) {
-        OPL_ERROR_F("mods", "%s: shader %s: missing/malformed %s.spv",
-                    id, path, path);
+    if (!pre || (len & 3u) != 0 || !openpete_mod_spv_whole((const uint32_t*)pre, len / 4)) {
+        OPL_ERROR_F("mods", "%s: shader %s: %s.spv is %s", id, path, path,
+                    pre ? "damaged or cut short - refused" : "missing");
         free(pre);
         return -1;
     }

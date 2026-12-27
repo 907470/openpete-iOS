@@ -19,6 +19,7 @@ enum { DEC_ARRAY_STRIDE = 6, DEC_MATRIX_STRIDE = 7, DEC_BINDING = 33, DEC_DESCRI
 #define SPV_MAGIC 0x07230203u
 #define SPV_DEPTH_MAX 8      /* nested struct and array levels a layout query follows */
 #define SPV_CALLS_MAX 256    /* functions a call-graph walk visits */
+#define SPV_FUNCS_MAX 256    /* functions a wholeness check looks calls up in */
 
 /** @brief Return the word count of the instruction at a word index, or 0 when it is malformed.
  *
@@ -37,6 +38,41 @@ static int past_annotations(uint32_t op) { return op >= 19u && op <= 60u; }
 
 /** @brief Return whether a module starts with the SPIR-V magic and holds a header. */
 static int spv_ok(const uint32_t* w, size_t n) { return w && n >= 5 && w[0] == SPV_MAGIC; }
+
+/** @brief Collect a module's function ids.
+ *
+ * @param w The module words.
+ * @param n The word count.
+ * @param ids Receives the first SPV_FUNCS_MAX ids.
+ * @return The number of functions, 0 when an instruction runs past the module or a function is not closed. */
+static size_t spv_functions(const uint32_t* w, size_t n, uint32_t ids[SPV_FUNCS_MAX]) {
+    size_t i = 5, count = 0;
+    int open = 0;
+    for (size_t wc; (wc = ins_len(w, n, i)) != 0; i += wc) {
+        const uint32_t op = w[i] & 0xFFFFu;
+        if (op != OP_FUNCTION && op != OP_FUNCTION_END) continue;
+        if (open == (op == OP_FUNCTION) || (op == OP_FUNCTION && wc < 5u)) return 0;
+        open = !open;
+        if (op == OP_FUNCTION && count++ < SPV_FUNCS_MAX) ids[count - 1] = w[i + 2];
+    }
+    return i == n && !open ? count : 0;
+}
+
+int openpete_mod_spv_whole(const uint32_t* w, size_t n) {
+    uint32_t ids[SPV_FUNCS_MAX];
+    const size_t count = spv_ok(w, n) ? spv_functions(w, n, ids) : 0;
+    if (count == 0 || count > SPV_FUNCS_MAX) return count != 0;
+    for (size_t i = 5, wc; (wc = ins_len(w, n, i)) != 0; i += wc) {
+        /* OpEntryPoint: model, function, ...; OpFunctionCall: type, result, function, ... */
+        const uint32_t op = w[i] & 0xFFFFu;
+        const size_t at = op == OP_ENTRY_POINT ? 2u : op == OP_FUNCTION_CALL ? 3u : 0u;
+        if (at == 0) continue;
+        size_t k = 0;
+        while (k < count && wc > at && ids[k] != w[i + at]) k++;
+        if (wc <= at || k == count) return 0;
+    }
+    return 1;
+}
 
 int openpete_mod_spv_has_name(const uint32_t* w, size_t n, const char* name, size_t len) {
     if (!spv_ok(w, n)) return 0;

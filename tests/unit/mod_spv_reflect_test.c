@@ -4,7 +4,8 @@
  * short for the operands a query reads, an array or member whose size
  * overflows 32 bits, a vector that names itself as its component, and a
  * member index that wraps. Each is refused (-1); a well-formed struct
- * still reports its offsets and size. One child process per case. */
+ * still reports its offsets and size. A module cut at any word is not whole,
+ * and one with any bit flipped is judged inside its bounds. One child process per case. */
 
 #include "mod_spv_reflect.h"
 
@@ -100,8 +101,46 @@ static int case_member_wrap(void) {
     return !g || openpete_mod_spv_member_array(g, sizeof w / 4, "S", 0xFFFFFFFEu, &at, &stride) != -1;
 }
 
+/* A fragment entry point %1 calling %2, as glslang lays the two out. */
+static const uint32_t k_whole[] = {
+    HDR, OPW(2, 17), 1u, OPW(3, 14), 0u, 1u, OPW(5, 15), 4u, 1u, 0x6E69616Du, 0u, OPW(3, 16), 1u, 7u,
+    OPW(2, 19), 3u, OPW(3, 33), 4u, 3u,
+    OPW(5, 54), 3u, 1u, 0u, 4u, OPW(2, 248), 5u, OPW(4, 57), 3u, 6u, 2u, OPW(1, 253), OPW(1, 56),
+    OPW(5, 54), 3u, 2u, 0u, 4u, OPW(2, 248), 7u, OPW(1, 253), OPW(1, 56) };
+#define WHOLE_N (sizeof k_whole / 4)
+
+/** @brief A whole module passes; the module cut at every word, between its functions included, does not. */
+static int case_whole_cut(void) {
+    int bad = 0;
+    for (size_t n = 0; n <= WHOLE_N; n++) {
+        const uint32_t* g = (const uint32_t*)guard_buf(k_whole, n * 4u);
+        const int r = openpete_mod_spv_whole(g, n);
+        if (r == (n == WHOLE_N)) continue;
+        fprintf(stderr, "cut to %zu of %zu words: %d\n", n, WHOLE_N, r);
+        bad = 1;
+    }
+    return bad;
+}
+
+/** @brief A bit flipped in any length or opcode word ends in an answer, without a read past the module; a zero length, a wrong magic and a trailing word are refused. */
+static int case_whole_damaged(void) {
+    uint32_t w[WHOLE_N + 1];
+    for (size_t i = 0; i < WHOLE_N * 32u; i++) {
+        memcpy(w, k_whole, sizeof k_whole);
+        w[i / 32] ^= 1u << (i % 32);
+        const uint32_t* g = (const uint32_t*)guard_buf(w, sizeof k_whole);
+        const int r = openpete_mod_spv_whole(g, WHOLE_N);
+        if (i < 32 && r) return 1;   /* the magic */
+    }
+    memcpy(w, k_whole, sizeof k_whole);
+    w[WHOLE_N] = 0;
+    return openpete_mod_spv_whole(w, WHOLE_N + 1);
+}
+
 int main(void) {
     int fail = 0;
+    fail |= guard_run("whole module, cut", case_whole_cut);
+    fail |= guard_run("whole module, damaged", case_whole_damaged);
     fail |= guard_run("valid struct", case_valid);
     fail |= guard_run("short OpTypeVector", case_short_vector);
     fail |= guard_run("short OpTypeFloat", case_short_float);
