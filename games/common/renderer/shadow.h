@@ -159,7 +159,54 @@ typedef struct {
                               * staged player record as the anchor's block */
     int       C[3][3];       /* camera matrix the points projected through */
     double    ofx, ofy, H;   /* projection registers of that view */
+    int       shrunk;        /* 1 = the routine's three-quarter scale is on */
 } shadow_fan;
+
+/* One tick's player ring before the camera: the sixteen points round the
+ * anchor in the shadow's own axes (the GTE input order, world units) and the
+ * byte-angles Y, X, Z that turn them. */
+typedef struct {
+    float rot[3];
+    float ring[SHADOW_FAN_RING][3];
+} shadow_pose;
+
+/* The two ticks a sub-tick present stands between: each one's shadow state
+ * block and player state block as host bytes, and the phase from the first to
+ * the second. */
+typedef struct {
+    const uint8_t *prev_sh, *prev_pl, *curr_sh, *curr_pl;
+    double alpha;
+    int    pos_on;     /* 1 = the anchor is lerped; 0 = it moved too far and snaps */
+    int    shape_on;   /* 1 = the silhouette is lerped with the avatar's; 0 = the newer tick's */
+} shadow_pose_pair;
+
+/** @brief Sets the record pair the next player-shadow feed draws between.
+ *
+ * The block pointers are held, not copied, and stay valid through the feed.
+ * @param p The pair, or NULL for a feed from the live state. */
+void   shadow_pose_set_pair(const shadow_pose_pair* p) OP_REQUIRES(sim);
+/** @brief The record pair of the player-shadow feed in progress.
+ *
+ * @return The pair; NULL without one and at phase 1, where the newer tick's
+ *         state is drawn as the tick itself draws it. */
+const shadow_pose_pair* shadow_pose_get_pair(void) OP_REQUIRES(sim);
+/** @brief The anchor's world position at the pair's phase, un-rounded.
+ *
+ * @param p The pair.
+ * @param off The position's offset in the shadow state block.
+ * @param pos Receives x, y, z. */
+void   shadow_pose_anchor(const shadow_pose_pair* p, uint32_t off, double pos[3]);
+/** @brief The ring's points round the anchor at a phase between two ticks, in the GTE's input axes.
+ *
+ * Each tick's points are turned by its own angles, then each pair of points is
+ * blended: the direction along the chord, the length linearly, so a turn does
+ * not shrink the ring.
+ * @param prev The earlier tick's pose, or NULL for `curr` alone.
+ * @param curr The newer tick's pose.
+ * @param alpha The phase, 0 at `prev` and 1 at `curr`.
+ * @param w Receives the points; the camera matrix alone projects them. */
+void   shadow_pose_ring(const shadow_pose* prev, const shadow_pose* curr, double alpha,
+                        float w[SHADOW_FAN_RING][3]);
 
 /** @brief Hands the renderer the fan's footprint block and feeds the fan triangles and the prism hull.
  *
@@ -172,7 +219,8 @@ typedef struct {
  * (the caster height) above it; when any of those points lies nearer than
  * view-Z 16 or projects 4096 or more pixels off, a full-screen cover replaces
  * the hull. OPENPETE_SHADOW_FOOTPRINT=0 clears the block's footprint term.
- * @param cpu Unused.
+ * OPENPETE_SHADOW_PLAYER_TRACE prints each fed fan.
+ * @param cpu The guest CPU state, read only; the trace reads the avatar's yaw.
  * @param f The fan. */
 void   shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim);
 /** @brief The caster height a player feeder stores beside its anchor (shadow_fan.caster_up).

@@ -2434,6 +2434,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # The player's own shadow: its turn, rim and silhouette on the sub-tick
+    # presents, read back from the points the feed hands the renderer. A row is
+    # vacuous below its floor of legs on which the player turns.
+    foreach(_subtick_game spyro-1 spyro-2 spyro-3)
+        add_test(NAME shadow_player_subtick_${_subtick_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_subtick.sh
+                         --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(shadow_player_subtick_${_subtick_game} PROPERTIES
+            LABELS "presentation;shadow"
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # The remaining render paths of the shared feeder harness. Each is one
     # channel of tests/harness/check_feeder_subtick.sh, with its own manifest per
     # game; the game list per path is the set whose rows engage and pass

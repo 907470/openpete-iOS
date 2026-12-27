@@ -49,6 +49,9 @@
 #include "renderer/env_knob.h"
 #include "renderer/cut_guard.h"         /* cut_held_set_pick, cut_census_held_set */
 #include "renderer/player_hide.h"       /* --hide-player: the companion's shadow */
+#include "renderer/player.h"            /* player_rot_interp */
+#include "openpete_fiber.h"             /* openpete_feed_key_now */
+#include "openpete_subtick_view.h"      /* openpete_subtick_view_active */
 #include "openpete_thread_roles.h"
 
 extern unsigned openpete_frame;
@@ -1498,8 +1501,39 @@ static void fan_feed_tris(const shadow_fan* f) OP_REQUIRES(sim) {
     }
 }
 
+/** @brief Prints the fed player fan's ring as world offsets from its anchor under OPENPETE_SHADOW_PLAYER_TRACE.
+ *
+ * One `[shadow-fan f=<VBL>]` line per feed, read back from the footprint
+ * block handed to the renderer: `p` holds the sixteen ring points' x, y, up
+ * less the anchor's, in world units, so the camera's own motion is absent.
+ * `yaw` is the horizontal direction of ring point 0 and `body` the avatar's
+ * shown yaw, both in byte-angles (256 to the turn); `shrunk` is the
+ * three-quarter scale. The variable is read once.
+ * @param cpu The guest CPU state, read only.
+ * @param f The fan.
+ * @param fp The footprint block as fed. */
+static void fan_trace(CPUState* cpu, const shadow_fan* f, const openpete_shadow_footprint* fp) OP_REQUIRES(sim) {
+    static int on OP_GUARDED_BY(sim) = -1;
+    ENV_FLAG_LATCH(on, "OPENPETE_SHADOW_PLAYER_TRACE");
+    if (!on) return;
+    double body[3];
+    if (!player_rot_interp(0, body))
+        body[2] = (double)cpu->read_byte(game_layout.player.base + game_layout.player.rot_off[0] + 2u);
+    const float* a = fp->wrel[0];
+    const double yaw = atan2(fp->wrel[1][1] - a[1], fp->wrel[1][0] - a[0]) * 128.0 / 3.14159265358979323846;
+    char line[1024];
+    size_t n = 0;
+    op_appendf(line, sizeof line, &n, "[shadow-fan f=%u] leg=%s mask=%04X shrunk=%d yaw=%.3f body=%.3f p=",
+               openpete_feed_key_now(), openpete_subtick_view_active() ? "inter" : "canon",
+               (unsigned)f->tri_mask, f->shrunk, yaw < 0.0 ? yaw + 256.0 : yaw, body[2]);
+    for (int i = 1; i <= SHADOW_FAN_RING; i++)
+        op_appendf(line, sizeof line, &n, "%s%.2f,%.2f,%.2f", i > 1 ? ";" : "",
+                   (double)(fp->wrel[i][0] - a[0]), (double)(fp->wrel[i][1] - a[1]),
+                   (double)(fp->wrel[i][2] - a[2]));
+    fprintf(stderr, "%s\n", line);
+}
+
 void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
-    (void)cpu;
     double inv[3][3]; shadow_cam_inverse(f->C, inv);
     const double caster = f->caster_up;
     openpete_shadow_footprint fp; memset(&fp, 0, sizeof fp);
@@ -1518,6 +1552,7 @@ void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
         cover &= fan_point(f, inv, w0, caster, i, &fp, &pts[3 * i]);
     fan_bounds(f->tri_mask, &fp);
     openpete_native_set_shadow_footprint(&fp);
+    fan_trace(cpu, f, &fp);
 
     int h;
     if (cover) {

@@ -49,6 +49,7 @@ set(OPENPETE_GAME_COMMON_SOURCES
     renderer/cyclorama.c
     renderer/shadow.c
     renderer/shadow_player.c
+    renderer/shadow_pose.c
     renderer/flame.c
     # The glow/glint/tracer effect family: five self-linking producers,
     # registered only by a game whose game_layout names their routines.

@@ -1500,8 +1500,10 @@ static void spyro_record_overlay(uint32_t addr, const uint8_t* bytes, uint32_t l
  *
  * Each record is staged from its shown state (`src`, the led tick under
  * --runahead) with the ground anchor lerped against the paired record,
- * teleport-guarded; `shb` is the staged shadow span. */
-static void player_records_shadows(CPUState* cpu, int k, uint8_t* shb) OP_REQUIRES(sim) {
+ * teleport-guarded, and the fan's heading, rim and silhouette blended between
+ * the two records' own (shadow_pose_set_pair); `shb` is the staged shadow
+ * span, `cam_bracketed` the avatar's own condition for a blended shape. */
+static void player_records_shadows(CPUState* cpu, int k, uint8_t* shb, int cam_bracketed) OP_REQUIRES(sim) {
     int nsh = player_records_shadow_count();
     for (int j = 0; j < nsh; j++) {
         const player_shadow_rec_t* d = player_records_shadow_curr(j);
@@ -1514,10 +1516,16 @@ static void player_records_shadows(CPUState* cpu, int k, uint8_t* shb) OP_REQUIR
             const int32_t* pp = (const int32_t*)(pd->src + SHADOW_POS_OFF);
             const int32_t* cp = (const int32_t*)(d->src + SHADOW_POS_OFF);
             double dx = (double)cp[0]-pp[0], dy = (double)cp[1]-pp[1], dz = (double)cp[2]-pp[2];
-            if (dx*dx + dy*dy + dz*dz <= 5000.0 * 5000.0)
-                lerp_vec3(shb, pd->src, d->src, SHADOW_POS_OFF, s_rec_alpha);
+            const int near = dx*dx + dy*dy + dz*dz <= 5000.0 * 5000.0;
+            if (near) lerp_vec3(shb, pd->src, d->src, SHADOW_POS_OFF, s_rec_alpha);
+            const player_model_rec_t *mc = player_records_curr(k), *mp = player_records_prev(k);
+            if (mc && mp) {
+                const shadow_pose_pair pr = { pd->src, mp->src, d->src, mc->src, s_rec_alpha, near, cam_bracketed };
+                shadow_pose_set_pair(&pr);
+            }
         }
         shadow_spyro_reextract(cpu, k);
+        shadow_pose_set_pair(NULL);
         player_records_shadow_note(j, (const int32_t*)(shb + SHADOW_POS_OFF));
     }
 }
@@ -1645,7 +1653,7 @@ static void player_records_loop(CPUState* cpu, int paired, int cam_cut, int cam_
             spyro_native_prod_camera_leave();
         }
         player_records_present_note(k, (const int32_t*)sb);
-        if (has_shadow) player_records_shadows(cpu, k, shb);
+        if (has_shadow) player_records_shadows(cpu, k, shb, cam_bracketed);
     }
 
     /* Restore the ambient bytes and entry (player 1 via the ring). */

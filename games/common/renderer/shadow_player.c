@@ -110,6 +110,11 @@ static shadow_fan s_fan;
 static int     s_last_bound = -1;
 static int     s_last_drawn;
 
+/** @brief The little-endian word at a byte offset of a host block. */
+static uint32_t plsh_word(const uint8_t* b, uint32_t off) {
+    uint32_t v; memcpy(&v, b + off, sizeof v); return v;
+}
+
 /** @brief Reads the eight silhouette bytes at the head of one animation frame record.
  *
  * The animation is entry ((anim_sel >> anim_shift) & 0xFF) of the pointer
@@ -131,16 +136,131 @@ static int plsh_frame_bytes(CPUState* cpu, uint32_t table, uint32_t anim_sel,
     return 1;
 }
 
+/** @brief The sixteen ring radii of one avatar state.
+ *
+ * The current animation frame's eight silhouette bytes, interpolated towards
+ * a second frame's eight by the weight the blend table maps the avatar's blend
+ * byte to (the routine's IR0, the byte times 16 against 4096 as one), scaled
+ * by three quarters when `shrunk` is set, then doubled by inserting each
+ * neighbouring pair's midpoint.
+ * @param cpu The guest CPU state; supplies the animation data.
+ * @param sel The avatar's packed animation-select word.
+ * @param blend The avatar's blend byte.
+ * @param shrunk The three-quarter scale.
+ * @param ring_r Receives the radii.
+ * @return 1 when read; 0 when the animation table or frame is unavailable. */
+static int plsh_radii(CPUState* cpu, uint32_t sel, uint8_t blend, int shrunk, double ring_r[PLSH_RING_N]) {
+    const uint32_t tabp = game_layout.shadow.player.anim_table;
+    if (!tabp) return 0;
+    const uint32_t table = cpu->read_word(tabp);
+    if (table < 0x80000000u || table >= 0x80800000u) return 0;
+    const int w = (int)cpu->read_byte(game_layout.shadow.player.blend_table + (uint32_t)blend) << 4;
+
+    uint8_t silA[PLSH_SIL_N], silB[PLSH_SIL_N];
+    if (!plsh_frame_bytes(cpu, table, sel, 0, 16, silA)) return 0;
+    const int two = w != 0 && plsh_frame_bytes(cpu, table, sel, 8, 24, silB);
+    double sil[PLSH_SIL_N + 1];
+    for (int i = 0; i < PLSH_SIL_N; i++)
+        sil[i] = two ? (double)silA[i] + ((double)silB[i] - (double)silA[i]) * (double)w / 4096.0
+                     : (double)silA[i];
+    sil[PLSH_SIL_N] = sil[0];                       /* the doubling loop's wrap */
+    for (int i = 0; i < PLSH_SIL_N; i++) {
+        double r0 = sil[i], r1 = sil[i + 1];
+        if (shrunk) { r0 = r0 * 3.0 / 4.0; r1 = r1 * 3.0 / 4.0; }
+        ring_r[2 * i]     = r0;
+        ring_r[2 * i + 1] = (r0 + r1) / 2.0;
+    }
+    return 1;
+}
+
+/** @brief Ring point k in the shadow's plane: its radius along the packed direction pair.
+ *
+ * Float, not the routine's >> 10 floor, which keeps the point off the
+ * one-unit grid. The second component is 0: the plane's tilt is in the angles.
+ * @param cpu The guest CPU state; supplies the direction table.
+ * @param r The radius.
+ * @param k The point.
+ * @param o Receives the point. */
+static void plsh_ring_point(CPUState* cpu, double r, int k, double o[3]) {
+    const uint32_t dirs = game_layout.shadow.player.ring_dirs;
+    const uint32_t d = dirs ? cpu->read_word(dirs + (uint32_t)k * 4u) : 0u;
+    o[0] = r * shadow_s16((int)(d >> 16)) / 1024.0;
+    o[1] = 0.0;
+    o[2] = r * shadow_s16((int)(d & 0xFFFFu)) / 1024.0;
+}
+
+/** @brief One tick's ring pose from its state blocks.
+ *
+ * @param cpu The guest CPU state; supplies the animation data.
+ * @param sh The tick's shadow state block; its angles are read.
+ * @param pl The player state block the silhouette is read from.
+ * @param shrunk The three-quarter scale.
+ * @param o Receives the pose.
+ * @return 1 when built; 0 when the silhouette is unavailable. */
+static int plsh_pose(CPUState* cpu, const uint8_t* sh, const uint8_t* pl, int shrunk, shadow_pose* o) {
+    double r[PLSH_RING_N];
+    if (!plsh_radii(cpu, plsh_word(pl, game_layout.shadow.player.avatar_anim),
+                    pl[game_layout.shadow.player.avatar_blend], shrunk, r)) return 0;
+    for (int a = 0; a < 3; a++) o->rot[a] = (float)sh[PLSH_ROT + 2u - (uint32_t)a];   /* Y, X, Z */
+    for (int k = 0; k < PLSH_RING_N; k++) {
+        double p[3]; plsh_ring_point(cpu, r[k], k, p);
+        for (int i = 0; i < 3; i++) o->ring[k][i] = (float)p[i];
+    }
+    return 1;
+}
+
+/** @brief Projects the ring of the tick's own state, through the routine's integer matrix.
+ *
+ * @param cpu The guest CPU state.
+ * @param v The projection view.
+ * @param TR The anchor's translation.
+ * @param strip Receives the sixteen projected points.
+ * @return 1 when projected; 0 when the silhouette is unavailable. */
+static int plsh_strip_tick(CPUState* cpu, const ngte_view* v, const double TR[3], shadow_pt strip[PLSH_RING_N]) {
+    const uint32_t st = game_layout.shadow.player.state, pl = game_layout.player.base;
+    double r[PLSH_RING_N];
+    if (!plsh_radii(cpu, cpu->read_word(pl + game_layout.shadow.player.avatar_anim),
+                    cpu->read_byte(pl + game_layout.shadow.player.avatar_blend), s_fan.shrunk, r)) return 0;
+    int R[3][3];
+    plsh_matrix(cpu, v->cam_M, cpu->read_word(st + PLSH_ROT), R);
+    for (int k = 0; k < PLSH_RING_N; k++) {
+        double p[3]; plsh_ring_point(cpu, r[k], k, p);
+        shadow_project(R, TR, v->ofx, v->ofy, v, p[0], p[1], p[2], &strip[k]);
+    }
+    return 1;
+}
+
+/** @brief Projects the ring at the present's phase between the pair's two ticks.
+ *
+ * The three-quarter scale is the newer tick's on both, so its change shows at
+ * once, as the game shows it.
+ * @param cpu The guest CPU state; supplies the animation data.
+ * @param v The projection view.
+ * @param TR The anchor's translation.
+ * @param pp The pair.
+ * @param strip Receives the sixteen projected points.
+ * @return 1 when projected; 0 when a silhouette is unavailable. */
+static int plsh_strip_pair(CPUState* cpu, const ngte_view* v, const double TR[3], const shadow_pose_pair* pp,
+                           shadow_pt strip[PLSH_RING_N]) {
+    shadow_pose a, b;
+    if (!plsh_pose(cpu, pp->curr_sh, pp->curr_pl, s_fan.shrunk, &b) ||
+        !plsh_pose(cpu, pp->prev_sh, pp->shape_on ? pp->prev_pl : pp->curr_pl, s_fan.shrunk, &a)) return 0;
+    float w[SHADOW_FAN_RING][3];
+    shadow_pose_ring(&a, &b, pp->alpha, w);
+    for (int k = 0; k < PLSH_RING_N; k++)
+        shadow_project(v->cam_M, TR, v->ofx, v->ofy, v, w[k][0], w[k][1], w[k][2], &strip[k]);
+    return 1;
+}
+
 /** @brief Rebuilds the player shadow fan from the shadow state block.
  *
  * Clears s_tri and the fan mask, then returns early when the layout has no
  * state block, the suppress byte at +0x13 is nonzero, or the animation
  * table, its pointer or the avatar's animation frame is unavailable. Otherwise
- * projects the ground anchor, rotates the camera matrix into the shadow's
- * plane, interpolates the eight silhouette bytes between two frames, doubles
- * them into 16 ring radii (scaled by three quarters when the flag at +0x00
- * is set), projects the ring and stores a triangle for each fan slot whose
- * ordering key is not negative. Pushes the decal camera parameters. Reads PSX
+ * projects the ground anchor and the ring, the tick's own (plsh_strip_tick) or
+ * on a sub-tick present the one between the record pair's two ticks
+ * (plsh_strip_pair), and stores a triangle for each fan slot whose ordering
+ * key is not negative. Pushes the decal camera parameters. Reads PSX
  * RAM only.
  * @param cpu The guest CPU state. */
 static void shadow_player_build(CPUState* cpu) OP_REQUIRES(sim) {
@@ -164,6 +284,12 @@ static void shadow_player_build(CPUState* cpu) OP_REQUIRES(sim) {
     double shx = (double)(int32_t)cpu->read_word(st + PLSH_POS + 0);
     double shy = (double)(int32_t)cpu->read_word(st + PLSH_POS + 4);
     double shz = (double)(int32_t)cpu->read_word(st + PLSH_POS + 8);
+    const shadow_pose_pair* pp = shadow_pose_get_pair();
+    if (pp && pp->pos_on) {
+        double pos[3];
+        shadow_pose_anchor(pp, PLSH_POS, pos);
+        shx = pos[0]; shy = pos[1]; shz = pos[2];
+    }
     double vx = v->cam[1] - shy;
     double vy = v->cam[2] - shz;
     double vz = shx - v->cam[0];
@@ -177,54 +303,10 @@ static void shadow_player_build(CPUState* cpu) OP_REQUIRES(sim) {
      * shadow's ground plane. */
     shadow_push_decal_params(cpu, v, C, ofx, ofy, H, NULL);
 
-    int R[3][3];
-    plsh_matrix(cpu, C, cpu->read_word(st + PLSH_ROT), R);
-
-    /* Silhouette radii: the current animation frame's eight bytes, interpolated
-     * towards a second frame's eight by the weight the blend table maps the
-     * avatar's blend byte to (the routine's IR0, the byte times 16 against
-     * 4096 as one). */
-    const uint32_t pl    = game_layout.player.base;
-    const uint32_t tabp  = game_layout.shadow.player.anim_table;
-    if (!pl || !tabp) return;
-    uint32_t table = cpu->read_word(tabp);
-    if (table < 0x80000000u || table >= 0x80800000u) return;
-    uint32_t sel = cpu->read_word(pl + game_layout.shadow.player.avatar_anim);
-    int bi = (int)cpu->read_byte(pl + game_layout.shadow.player.avatar_blend);
-    int w  = (int)cpu->read_byte(game_layout.shadow.player.blend_table + (uint32_t)bi) << 4;
-
-    uint8_t silA[PLSH_SIL_N], silB[PLSH_SIL_N];
-    if (!plsh_frame_bytes(cpu, table, sel, 0, 16, silA)) return;
-    double sil[PLSH_SIL_N + 1];
-    if (w != 0 && plsh_frame_bytes(cpu, table, sel, 8, 24, silB)) {
-        for (int i = 0; i < PLSH_SIL_N; i++)
-            sil[i] = (double)silA[i] + ((double)silB[i] - (double)silA[i]) * (double)w / 4096.0;
-    } else {
-        for (int i = 0; i < PLSH_SIL_N; i++) sil[i] = (double)silA[i];
-    }
-    sil[PLSH_SIL_N] = sil[0];                       /* the doubling loop's wrap */
-
-    /* Double eight source radii into sixteen ring radii (point + midpoint). */
-    const int three_quarter = cpu->read_word(st + PLSH_SCALE_FLAG) != 0;
-    double ring_r[PLSH_RING_N];
-    for (int i = 0; i < PLSH_SIL_N; i++) {
-        double r0 = sil[i], r1 = sil[i + 1];
-        if (three_quarter) { r0 = r0 * 3.0 / 4.0; r1 = r1 * 3.0 / 4.0; }
-        ring_r[2 * i]     = r0;
-        ring_r[2 * i + 1] = (r0 + r1) / 2.0;
-    }
-
-    /* Project the ring: radius k scales the packed direction pair, the local Y
-     * stays 0 because the plane's tilt is already in R. Float (not the .s's
-     * >>10 floor) keeps the corner off the one-unit grid. */
-    const uint32_t dirs = game_layout.shadow.player.ring_dirs;
+    s_fan.shrunk = cpu->read_word(st + PLSH_SCALE_FLAG) != 0;
+    if (!game_layout.player.base) return;
     shadow_pt strip[PLSH_RING_N];
-    for (int k = 0; k < PLSH_RING_N; k++) {
-        uint32_t d = dirs ? cpu->read_word(dirs + (uint32_t)k * 4u) : 0u;
-        int dlo = shadow_s16((int)(d & 0xFFFFu)), dhi = shadow_s16((int)(d >> 16));
-        shadow_project(R, TR, ofx, ofy, v,
-                       ring_r[k] * dhi / 1024.0, 0.0, ring_r[k] * dlo / 1024.0, &strip[k]);
-    }
+    if (!(pp ? plsh_strip_pair(cpu, v, TR, pp, strip) : plsh_strip_tick(cpu, v, TR, strip))) return;
 
     /* Fan: (anchor, strip[k], strip[k+1]). The routine drops a triangle whose
      * ordering key falls below the table, which is what keeps a fan that has
