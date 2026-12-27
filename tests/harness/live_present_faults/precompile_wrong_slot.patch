@@ -1,5 +1,5 @@
 The boot precompile builds the pixelation pass into the dither pass's slot.
-Rows: spyro-1:precompile=FAIL spyro-1:mods=PASS
+Rows: spyro-1:precompile=FAIL:pixels spyro-1:mods=PASS
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

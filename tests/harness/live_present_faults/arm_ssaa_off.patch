@@ -1,5 +1,5 @@
 The supersampled arm is never chosen, so its row composes directly.
-Rows: spyro-1:ssaa=VACUOUS
+Rows: spyro-1:ssaa=VACUOUS:arm
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

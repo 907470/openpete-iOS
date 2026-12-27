@@ -1,5 +1,5 @@
 The width term of op_scene_rect holds the widened picture, not its 4:3 part.
-Rows: spyro-1:filter-rect=FAIL spyro-1:filter-taps=PASS
+Rows: spyro-1:filter-rect=FAIL:pixels spyro-1:filter-taps=PASS
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

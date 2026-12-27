@@ -1,5 +1,5 @@
 The direct arm leaves out the mod HUD.
-Rows: spyro-1:mods=FAIL spyro-1:direct=PASS
+Rows: spyro-1:mods=FAIL:pixels spyro-1:direct=PASS
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

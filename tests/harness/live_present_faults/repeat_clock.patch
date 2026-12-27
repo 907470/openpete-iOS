@@ -1,5 +1,5 @@
 The direct arm gives the key pass a width taken from the clock, so the build does not repeat itself.
-Rows: spyro-1:base-ssaa@self=PASS spyro-1:direct@self=FAIL
+Rows: spyro-1:base-ssaa@self=PASS spyro-1:direct@self=FAIL:pixels
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

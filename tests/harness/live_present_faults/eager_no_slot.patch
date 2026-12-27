@@ -1,5 +1,5 @@
 No finished scene moves into a ring slot.
-Rows: spyro-1:eager=VACUOUS
+Rows: spyro-1:eager=VACUOUS:ring
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

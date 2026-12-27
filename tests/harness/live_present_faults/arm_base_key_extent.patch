@@ -1,5 +1,5 @@
 The --resolution arm at one sample gives the key pass half the base's width.
-Rows: spyro-1:base=FAIL spyro-1:base-ssaa=PASS
+Rows: spyro-1:base=FAIL:pixels spyro-1:base-ssaa=PASS
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

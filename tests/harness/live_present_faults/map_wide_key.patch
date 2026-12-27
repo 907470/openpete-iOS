@@ -1,5 +1,5 @@
 The direct arm packs the key pass under the full-extent mapping, which equals the live one at a widen of 1 alone.
-Rows: spyro-1:wide=FAIL spyro-1:direct=PASS spyro-2:wide=FAIL spyro-3:wide=FAIL
+Rows: spyro-1:wide=FAIL:pixels spyro-1:direct=PASS spyro-2:wide=FAIL:pixels spyro-3:wide=FAIL:pixels
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

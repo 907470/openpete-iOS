@@ -1,5 +1,5 @@
 The PsyCross arm draws its picture through the native panel.
-Rows: spyro-1:psycross=FAIL
+Rows: spyro-1:psycross=FAIL:pixels
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

@@ -1,5 +1,5 @@
 The supersampled --resolution arm gives the key pass the base's extent, not its target's.
-Rows: spyro-1:base-ssaa=FAIL spyro-1:base=PASS
+Rows: spyro-1:base-ssaa=FAIL:pixels spyro-1:base=PASS
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

@@ -1,5 +1,5 @@
 The freeze backdrop is sampled over the span of a widen of 1.
-Rows: spyro-1:paused-wide=FAIL spyro-1:wide=PASS
+Rows: spyro-1:paused-wide=FAIL:pixels spyro-1:wide=PASS
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

@@ -1,5 +1,5 @@
 A second filter pass reads the first one's target through the linear sampler.
-Rows: spyro-1:filter-taps=FAIL
+Rows: spyro-1:filter-taps=FAIL:pixels
 
 --- a/core/rhi/rhi_vulkan.c
 +++ b/core/rhi/rhi_vulkan.c

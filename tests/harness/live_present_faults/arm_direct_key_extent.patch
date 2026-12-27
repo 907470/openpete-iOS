@@ -1,5 +1,5 @@
 The direct arm gives the key pass half the window width.
-Rows: spyro-1:direct=FAIL spyro-1:ssaa=PASS
+Rows: spyro-1:direct=FAIL:pixels spyro-1:ssaa=PASS
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

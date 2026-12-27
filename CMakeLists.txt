@@ -2785,18 +2785,24 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # row of games/<slug>/corpus/live-present-ab.manifest an inline row runs
     # the build against itself (every image of two runs equal, each compose arm
     # engaged; --against=DIR, by hand, compares two builds), and an eager row
-    # checks the ring, stage and display-ownership counts. The selftest runs
-    # the judge on synthetic legs, and live_present_faults_apply applies every
-    # planted fault to the current sources; live_present_faults builds each
+    # checks the ring, stage and display-ownership counts and no picture. The
+    # selftests run the judge on made-up legs, and the check and the scorer on
+    # stand-in builds; live_present_faults_apply applies every planted fault
+    # to the current sources; live_present_faults builds each
     # fault and requires its row to refuse it (ctest -L live-present-faults,
     # for a change to the harness or to the code a fault names). Private Xvfb
-    # display; exit 64 = SKIP (no xvfb-run, binary or disc).
+    # display; exit 64 = SKIP (no xvfb-run, binary or disc, or an eager row on
+    # a machine other programs hold, which is neither passed nor failed: the
+    # eager rows are tests of their own, so that one hides no inline row).
     add_test(NAME live_present_judge_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_live_present_judge.py)
+    add_test(NAME live_present_ab_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_live_present_ab.py)
     add_test(NAME live_present_faults_apply
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/live_present_faults.py
                      --check --out ${CMAKE_BINARY_DIR}/live-present-faults-apply)
-    set_tests_properties(live_present_judge_selftest live_present_faults_apply PROPERTIES LABELS "tooling")
+    set_tests_properties(live_present_judge_selftest live_present_ab_selftest live_present_faults_apply
+                         PROPERTIES LABELS "tooling")
     add_test(NAME live_present_faults
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/live_present_faults.py
                      --build-dir ${CMAKE_BINARY_DIR})
@@ -2809,8 +2815,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     foreach(_lp_game spyro-1 spyro-2 spyro-3)
         add_test(NAME live_present_${_lp_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_live_present_ab.sh
-                         --game ${_lp_game} --build-dir=${CMAKE_BINARY_DIR})
-        set_tests_properties(live_present_${_lp_game} PROPERTIES
+                         --game ${_lp_game} --build-dir=${CMAKE_BINARY_DIR} --leg=inline)
+        add_test(NAME live_present_eager_${_lp_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_live_present_ab.sh
+                         --game ${_lp_game} --build-dir=${CMAKE_BINARY_DIR} --leg=eager
+                         --out=${CMAKE_BINARY_DIR}/live-present-eager/${_lp_game})
+        set_tests_properties(live_present_${_lp_game} live_present_eager_${_lp_game} PROPERTIES
             LABELS "slow;presentation;windowed"
             RESOURCE_LOCK openpete_game
             TIMEOUT 3600

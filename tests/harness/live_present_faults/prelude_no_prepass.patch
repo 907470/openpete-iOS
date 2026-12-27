@@ -1,5 +1,5 @@
 The live present records no depth pre-pass.
-Rows: spyro-1:direct=FAIL
+Rows: spyro-1:direct=FAIL:pixels
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

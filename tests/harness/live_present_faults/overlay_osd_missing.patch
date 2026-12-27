@@ -1,5 +1,5 @@
 The live chrome leaves out the toast block.
-Rows: spyro-1:overlays=FAIL
+Rows: spyro-1:overlays=FAIL:pixels
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

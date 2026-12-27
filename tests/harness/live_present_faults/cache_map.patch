@@ -1,5 +1,5 @@
 The retained terrain's own copy of the screen mapping is one line off.
-Rows: spyro-1:wide-cache=FAIL spyro-1:wide=PASS spyro-2:wide-cache=FAIL spyro-3:wide-cache=FAIL
+Rows: spyro-1:wide-cache=FAIL:pixels spyro-1:wide=PASS spyro-2:wide-cache=FAIL:pixels spyro-3:wide-cache=FAIL:pixels
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

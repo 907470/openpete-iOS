@@ -2,32 +2,37 @@
 """Plant each fault of tests/harness/live_present_faults/ into a binary of its own and check that check_live_present_ab.sh refuses it.
 
 usage: live_present_faults.py [--check | --list] [--only NAME[,NAME...]]
-                              [--build-dir DIR] [--out DIR]
+                              [--build-dir DIR] [--out DIR] [--one-at-a-time]
 
 A fault is a unified diff of one engine source, applied to a copy by
 tests/sched/present/apply_mutant.py. Its text before the first `---` line
 says what it breaks and holds one `Rows:` line naming each row it is judged
-on and the verdict that row must give:
+on and the verdict that row must give, a refusal with the cause= word of the
+judge's line that proves the fault was seen:
 
-    Rows: spyro-1:wide=FAIL spyro-1:direct=PASS
+    Rows: spyro-1:wide=FAIL:pixels spyro-1:direct=PASS
 
-A row marked =PASS states what the fault does not reach, so the row beside
-it is the one that sees it. A run that ended with an error is reported as
-EXITED, whatever its row wanted: a build that does not run proves nothing
-about the comparison. A row spelled spyro-1:direct@self=FAIL runs the
-faulty build against itself; every other runs it against --build-dir.
+A refusal for any other cause is a wrong verdict: a build that exits, shows
+another scene or drops a trace says nothing about the comparison of pixels. A
+row marked =PASS states what the fault does not reach, so the row beside it
+is the one that sees it. A row spelled spyro-1:direct@self=FAIL:pixels runs
+the faulty build against itself; every other runs it against --build-dir.
 
 The source copy is compiled with the command compile_commands.json gives
 for the original, and the binary is linked with the build's own link command
 with that object in the original's place, so the build directory is read and
-never written. --check only applies the patches (no compile, no run); a
-change to the engine that breaks one fails there and refreshes the patch.
+never written. An object older than its source would make the binary differ
+by more than the fault, so such a build is refused. --check only applies the
+patches (no compile, no run) and names each manifest row no fault must be
+refused by, the eager rows of UNPROVEN apart; a change to the engine that
+breaks a patch fails there and refreshes the patch.
 
 OUT may not lie in a per-user directory of the game (~/.local/share/openpete):
 the sandbox refuses a mods directory there. Prints one line per row and a
 table, also written to OUT/faults.tsv. Exit 0
 when every row gave its verdict, 1 otherwise, 64 when the check skipped
-(no xvfb-run, disc or build).
+(no xvfb-run, disc or build) or when a row was BUSY and no other was wrong.
+--one-at-a-time is passed on to the check.
 """
 import argparse
 import json
@@ -37,12 +42,16 @@ import shlex
 import subprocess
 import sys
 
+from live_present_judge import manifest_rows
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FAULTS = os.path.join(ROOT, "tests", "harness", "live_present_faults")
 APPLY = os.path.join(ROOT, "tests", "sched", "present", "apply_mutant.py")
 CHECK = os.path.join(ROOT, "tests", "harness", "check_live_present_ab.sh")
-ROW = re.compile(r"^(spyro-\d):([\w-]+)(@self)?=(PASS|FAIL|VACUOUS)$")
-VERDICT = re.compile(r"^\[live-present\] game=(\S+) row=(\S+) .*?verdict=(\w+) ?(.*)$", re.M)
+ROW = re.compile(r"^(spyro-\d):([\w-]+)(@self)?=(PASS|(?:FAIL|VACUOUS):[a-z]+)$")
+VERDICT = re.compile(r"^\[live-present\] game=(\S+) row=(\S+) leg=\w+ verdict=(\w+)(?: cause=(\w+))? ?(.*)$", re.M)
+# The eager faults are planted on Spyro 1 alone: a run of these takes up to two minutes.
+UNPROVEN = {("spyro-2", "eager"), ("spyro-3", "eager")}
 
 
 class Fault:
@@ -108,21 +117,45 @@ def build_fault(fault, build, out):
             os.symlink(os.path.join(build, name), link_to)
 
 
-def judge(fault, build, out):
-    """Run a fault's rows; return [(game, row, wanted, got, figures)] or None when the check skipped."""
+def check_fresh(build):
+    """End the run when a build's binary is not the one its sources make now."""
+    plan = subprocess.run(["ninja", "-n", "openpete"], cwd=build, capture_output=True, text=True)
+    stale = [ln for ln in plan.stdout.splitlines() if re.search(r"Building C(XX)? object|Linking", ln)]
+    if plan.returncode or stale:
+        sys.exit(f"live_present_faults: {build} is not up to date ({len(stale)} step(s) to do); build it first")
+
+
+def unproven_rows(faults):
+    """Return the manifest rows no fault must be refused by, UNPROVEN left out."""
+    proven = {(game, row) for f in faults for game, row, _self, want in f.rows if want != "PASS"}
+    rows = {(game, r[0]) for game in ("spyro-1", "spyro-2", "spyro-3")
+            for r in manifest_rows(os.path.join(ROOT, "games", game, "corpus", "live-present-ab.manifest"))}
+    return sorted(rows - proven - UNPROVEN)
+
+
+def verdict_of(row, status, text):
+    """Return ('PASS' or '<verdict>:<cause>', figures) of a row from the check's output and exit status."""
+    hits = [m for m in VERDICT.findall(text) if m[1] == row]
+    if len(hits) != 1:
+        return "NONE", text.strip()[-300:]
+    _game, _row, verdict, cause, figures = hits[0]
+    if (verdict == "PASS") != (status == 0):
+        return f"{verdict}:exit{status}", figures
+    return verdict if verdict == "PASS" else f"{verdict}:{cause or 'none'}", figures
+
+
+def judge(fault, build, out, options=()):
+    """Run a fault's rows with the check's options added; return [(game, row, wanted, got, figures)] or None when the check skipped."""
     results = []
     for game, row, on_self, want in fault.rows:
-        against = out if on_self else build
-        r = subprocess.run([CHECK, "--game", game, f"--build-dir={out}", f"--against={against}",
-                            f"--filter={row}", f"--out={os.path.join(out, 'runs', game)}"],
+        against = [] if on_self else [f"--against={build}"]
+        r = subprocess.run([CHECK, "--game", game, f"--build-dir={out}", *against,
+                            f"--filter={row}", f"--out={os.path.join(out, 'runs', game)}", *options],
                            cwd=ROOT, capture_output=True, text=True)
-        if r.returncode == 64:
+        if r.returncode == 64 and not VERDICT.search(r.stdout):
             print(r.stdout.strip())
             return None
-        hits = [m for m in VERDICT.findall(r.stdout) if m[1] == row]
-        got, figures = (hits[-1][2], hits[-1][3]) if hits else ("NONE", r.stdout.strip()[-300:])
-        if re.search(r"the run exited \d+", figures):
-            got = "EXITED"
+        got, figures = verdict_of(row, r.returncode, r.stdout)
         results.append((game, row + (on_self or ""), want, got, figures))
         print(f"[fault] {fault.name} {game}:{row}{on_self or ''} want={want} got={got} {figures}", flush=True)
     return results
@@ -136,6 +169,7 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--build-dir", default=os.path.join(ROOT, "build", "linux-release"))
     ap.add_argument("--out", default="")
+    ap.add_argument("--one-at-a-time", action="store_true")
     args = ap.parse_args()
     build = os.path.abspath(args.build_dir)
     out = os.path.abspath(args.out or os.path.join(build, "live-present-faults"))
@@ -157,27 +191,36 @@ def main():
             except subprocess.CalledProcessError:
                 bad += 1
         print(f"live_present_faults: {len(faults)} fault(s), {bad} that no longer apply")
+        for game, row in unproven_rows(faults):
+            bad += 1
+            print(f"live_present_faults: no fault must be refused by {game}:{row}")
         return 1 if bad else 0
     if not os.path.exists(os.path.join(build, "openpete")):
         print(f"live_present_faults: SKIP (no build at {build})")
         return 64
-    table, wrong = [], 0
+    check_fresh(build)
+    tsv = os.path.join(out, "faults.tsv")
+    os.makedirs(out, exist_ok=True)
+    if os.path.exists(tsv):
+        os.unlink(tsv)
+    table, wrong, busy = [], 0, 0
     for f in faults:
         d = os.path.join(out, f.name)
         build_fault(f, build, d)
-        got = judge(f, build, d)
+        got = judge(f, build, d, ["--one-at-a-time"] if args.one_at_a_time else [])
         os.unlink(os.path.join(d, "openpete"))
         os.unlink(os.path.join(d, "fault.o"))
         if got is None:
             return 64
         for game, row, want, seen, figures in got:
-            wrong += want != seen
+            busy += seen == "BUSY:load"
+            wrong += seen not in (want, "BUSY:load")
             table.append("\t".join((f.name, game, row, want, seen, figures)))
-    with open(os.path.join(out, "faults.tsv"), "w", encoding="utf-8") as fh:
+    with open(tsv, "w", encoding="utf-8") as fh:
         fh.write("fault\tgame\trow\twanted\tgot\tfigures\n" + "\n".join(table) + "\n")
-    print(f"live_present_faults: {len(faults)} fault(s), {len(table)} row verdict(s), {wrong} not as stated"
-          f" ({out}/faults.tsv)")
-    return 1 if wrong else 0
+    print(f"live_present_faults: {len(faults)} fault(s), {len(table)} row verdict(s), {wrong} not as stated, {busy} not judged on a busy machine"
+          f" ({tsv})")
+    return 1 if wrong else 64 if busy else 0
 
 
 if __name__ == "__main__":
