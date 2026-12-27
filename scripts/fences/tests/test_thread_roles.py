@@ -18,6 +18,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -140,6 +141,196 @@ class DatabaseTest(unittest.TestCase):
             self.assertNotIn("core/gone.c", sel["mingw"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+@unittest.skipUnless(shutil.which("cmake") and shutil.which("ninja") and shutil.which("cc"),
+                     "cmake, ninja or a C compiler missing")
+class StaleDatabaseTest(unittest.TestCase):
+    """A small project configured by the real CMake, whose windows-mingw
+    preset stands in for the port's."""
+
+    LISTS = ("cmake_minimum_required(VERSION 3.20)\nproject(t C)\n"
+             "file(GLOB SRC CONFIGURE_DEPENDS core/*.c)\n"
+             "add_library(a STATIC ${SRC})\ninclude(cmake/more.cmake)\n"
+             "add_custom_target(openpete_generated_headers"
+             " COMMAND ${CMAKE_COMMAND} -E touch built)\n")
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="thread-roles-test-"))
+        self.env = {k: os.environ.pop(k, None) for k in (
+            tr.lib.NO_BUILD_ENV, "OPENPETE_THREAD_ROLES_MINGW_DB")}
+        self.write("CMakeLists.txt", self.LISTS)
+        self.write("cmake/more.cmake", "")
+        self.write("core/a.c", "int a;\n")
+        self.write("CMakePresets.json", json.dumps({"version": 3, "configurePresets": [{
+            "name": "windows-mingw", "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/windows-mingw",
+            "cacheVariables": {"CMAKE_EXPORT_COMPILE_COMMANDS": "ON"}}]}))
+        self.build = os.path.join(self.tmp, "build", "windows-mingw")
+        self.db = os.path.join(self.build, "compile_commands.json")
+        self.read()
+
+    def tearDown(self):
+        for k, v in self.env.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, rel, text):
+        path = os.path.join(self.tmp, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+
+    def read(self):
+        """The database's path as a run of the fence gets it. -> its log."""
+        tr.lib._CURRENT.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            self.assertEqual(tr.mingw_db(self.tmp), self.db)
+        return out.getvalue()
+
+    def newer(self):
+        return tr.lib.newer_inputs(self.build, tr.lib.ninja_inputs(self.tmp, self.build))
+
+    def test_clock_set_back_since_a_file_was_written(self):
+        ahead = os.path.join(self.tmp, "CMakeLists.txt")
+        t = os.stat(self.db).st_mtime + 0.3
+        os.utime(ahead, (t, t))
+        self.assertIn("configured windows-mingw", self.read())
+
+    def test_input_changed_during_the_configure_refuses_until_it_is_read(self):
+        # The configure itself changes a file it has read, once.
+        self.write("CMakeLists.txt", self.LISTS + "if(EXISTS ${CMAKE_SOURCE_DIR}/once)\n"
+                   "file(REMOVE ${CMAKE_SOURCE_DIR}/once)\nfile(APPEND cmake/more.cmake "
+                   "\"target_compile_definitions(a PRIVATE LATE)\\n\")\nendif()\n")
+        self.write("once", "")
+        with self.assertRaises(tr.Refusal) as cm:
+            self.read()
+        self.assertIn("cmake/more.cmake changed during the configure", str(cm.exception))
+        self.assertNotIn("LATE", tr.read_text(self.db))
+        self.assertIn("configured windows-mingw", self.read())
+        self.assertIn("LATE", tr.read_text(self.db))
+        self.assertEqual(self.read(), "")
+
+    def test_input_dated_in_the_future_refuses_with_its_name(self):
+        path = os.path.join(self.tmp, "cmake", "more.cmake")
+        t = os.stat(self.db).st_mtime + 3600
+        os.utime(path, (t, t))
+        made = os.stat(self.db).st_mtime_ns
+        with self.assertRaises(tr.Refusal) as cm:
+            self.read()
+        self.assertIn("Run: touch " + path, str(cm.exception))
+        self.assertEqual(os.stat(self.db).st_mtime_ns, made)
+
+    def test_presets_and_a_copy_with_an_old_time_are_inputs(self):
+        with self.subTest(input="CMakePresets.json"):
+            path = os.path.join(self.tmp, "CMakePresets.json")
+            made = json.loads(tr.read_text(path))
+            made["configurePresets"][0]["cacheVariables"]["CMAKE_C_FLAGS"] = "-DFROM_PRESET"
+            self.write("CMakePresets.json", json.dumps(made))
+            self.assertIn("out of date", self.read())
+            self.assertIn("FROM_PRESET", tr.read_text(self.db))
+        with self.subTest(input="an old mtime"):
+            self.write("cmake/more.cmake", "target_compile_definitions(a PRIVATE OLD)\n")
+            os.utime(os.path.join(self.tmp, "cmake", "more.cmake"), (1e9, 1e9))
+            self.assertIn("out of date", self.read())
+            self.assertIn("OLD", tr.read_text(self.db))
+
+    def test_a_look_writes_nothing_in_the_build_directory(self):
+        def state():
+            return {p: tr.lib.signature(p) for d, _, fs in os.walk(self.build)
+                    for p in [d] + [os.path.join(d, f) for f in fs]}
+        log = os.path.join(self.build, ".ninja_log")
+        subprocess.run(["ninja", "-C", self.build], capture_output=True, check=True)
+        with open(log, "a") as fh:      # enough dead records for ninja to rewrite it
+            fh.write((tr.read_text(log).splitlines()[-1] + "\n") * 400)
+        self.write("core/b.c", "int b;\n")
+        before = state()
+        with mock.patch.dict(os.environ, {tr.lib.NO_BUILD_ENV: "1"}), \
+                self.assertRaises(tr.Refusal):
+            self.read()
+        self.assertEqual(state(), before)
+
+    def test_the_configure_keeps_the_lock_of_a_killed_fence(self):
+        self.write("CMakeLists.txt", self.LISTS + 'execute_process(COMMAND sh -c "touch began; '
+                   'while [ ! -e go ]; do sleep 0.05; done" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})\n')
+        sys.path.insert(0, os.path.join(ROOT, "scripts", "lib"))
+        import build_lock
+        import flock_hold
+
+        def until(done):
+            for _ in range(1200):
+                if done():
+                    return True
+                time.sleep(0.05)
+            return False
+
+        def free():
+            held = flock_hold.hold(build_lock.lock_path(self.build), flock_hold.SH)
+            if held:
+                held.release()
+            return held is not None
+        fence = subprocess.Popen([sys.executable, "-c", "import sys; sys.path.insert(0, %r); "
+                                  "import thread_roles as tr; tr.mingw_db(%r)" % (FENCES, self.tmp)],
+                                 stderr=subprocess.DEVNULL)
+        try:
+            self.assertTrue(until(lambda: os.path.exists(os.path.join(self.tmp, "began"))))
+            fence.kill()
+            fence.wait()
+            self.assertFalse(free())
+        finally:
+            self.write("go", "")
+        self.assertTrue(until(free))
+
+    def test_current_database_is_left_alone(self):
+        made = os.stat(self.db).st_mtime_ns
+        self.assertEqual(self.newer(), [])
+        self.assertEqual(self.read(), "")
+        self.assertEqual(os.stat(self.db).st_mtime_ns, made)
+
+    def test_changed_cmake_file_configures_again(self):
+        os.unlink(os.path.join(self.build, "built"))
+        self.write("cmake/more.cmake", "target_include_directories(a PRIVATE games/common)\n")
+        self.assertNotIn("games/common", tr.read_text(self.db))
+        self.assertEqual(self.newer(),
+                         [os.path.join(self.tmp, "cmake", "more.cmake")])
+        log = self.read()
+        self.assertIn("is out of date, CMake files are newer: cmake/more.cmake", log)
+        self.assertIn("games/common", tr.read_text(self.db))
+        self.assertTrue(os.path.exists(os.path.join(self.build, "built")))
+        self.assertEqual(self.read(), "")
+
+    def test_new_source_of_a_glob_configures_again(self):
+        self.write("core/b.c", "int b;\n")
+        self.assertIn("out of date", self.read())
+        self.assertIn("core/b.c", tr.read_text(self.db))
+
+    def test_refuses_with_the_command_where_it_may_not_configure(self):
+        self.write("cmake/more.cmake", "\n")
+        os.environ[tr.lib.NO_BUILD_ENV] = "1"
+        with self.assertRaises(tr.Refusal) as cm:
+            self.read()
+        self.assertIn("out of date", str(cm.exception))
+        self.assertIn("Run: cmake --preset windows-mingw", str(cm.exception))
+
+    def test_waits_for_the_holder_of_the_build_directory(self):
+        self.write("cmake/more.cmake", "\n")
+        sys.path.insert(0, os.path.join(ROOT, "scripts", "lib"))
+        import build_lock
+        import flock_hold
+        held = flock_hold.hold(build_lock.lock_path(self.build), flock_hold.SH)
+        old = tr.lib.BUILD_LOCK_WAIT_S
+        tr.lib.BUILD_LOCK_WAIT_S = 0.2
+        try:
+            with self.assertRaises(tr.Refusal) as cm:
+                self.read()
+            self.assertIn("is still held", str(cm.exception))
+        finally:
+            tr.lib.BUILD_LOCK_WAIT_S = old
+            held.release()
+        self.assertIn("out of date", self.read())
 
 
 @unittest.skipUnless(shutil.which("clang-19") and os.path.isfile(tr.lib.LIBCLANG),
