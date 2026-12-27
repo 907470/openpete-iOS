@@ -46,13 +46,19 @@ extern "C" {
  * the failed step's error (0 for an injected failure). Combines with either
  * write class. */
 #define OP_ATOMIC_QUIET 2u
+/** Flag: a target that is a symbolic link stays one, and the file it leads to
+ * is replaced. For the files a player edits and may keep elsewhere (settings);
+ * every other writer replaces the link itself, since a file it did not make
+ * may be shared through it. Without effect on Windows and on a link that
+ * leads nowhere or into a directory this user cannot write. */
+#define OP_ATOMIC_FOLLOW 4u
 
 /** An atomic replacement in progress: stdio writes go to f, the temporary. */
 typedef struct op_atomic_file {
     FILE* f;                            /* the temporary, open "wb" */
-    char  path[OP_ATOMIC_PATH_MAX];     /* the target */
+    char  path[OP_ATOMIC_PATH_MAX];     /* the target; under OP_ATOMIC_FOLLOW the file its links lead to */
     char  tmp[OP_ATOMIC_PATH_MAX + 32]; /* the temporary's path */
-    unsigned flags;                     /* OP_ATOMIC_NOSYNC, OP_ATOMIC_QUIET or 0 */
+    unsigned flags;                     /* OP_ATOMIC_* or 0 */
 } op_atomic_file_t;
 
 /** @brief Open a temporary file beside path for an atomic replacement of path.
@@ -68,7 +74,7 @@ int op_atomic_file_open(op_atomic_file_t* af, const char* path);
  * As op_atomic_file_open, which is this with flags 0 (synced).
  * @param af Receives the open replacement.
  * @param path The target file; its directory must exist.
- * @param flags OP_ATOMIC_NOSYNC for the unsynced class, else 0; OP_ATOMIC_QUIET or-ed in to log nothing.
+ * @param flags OP_ATOMIC_NOSYNC for the unsynced class, else 0; OP_ATOMIC_QUIET and OP_ATOMIC_FOLLOW may be or-ed in.
  * @return 0 on success, -1 when the path is too long or the temporary cannot be created. */
 int op_atomic_file_open_ex(op_atomic_file_t* af, const char* path, unsigned flags);
 
@@ -100,7 +106,7 @@ int op_atomic_write_file(const char* path, const void* data, size_t n);
  * @param path The target file; its directory must exist.
  * @param data The new content.
  * @param n Its length in bytes.
- * @param flags OP_ATOMIC_NOSYNC for the unsynced class, else 0; OP_ATOMIC_QUIET or-ed in to log nothing.
+ * @param flags OP_ATOMIC_NOSYNC for the unsynced class, else 0; OP_ATOMIC_QUIET and OP_ATOMIC_FOLLOW may be or-ed in.
  * @return 0 when the target holds exactly the n bytes, -1 with the target unchanged otherwise. */
 int op_atomic_write_file_ex(const char* path, const void* data, size_t n, unsigned flags);
 

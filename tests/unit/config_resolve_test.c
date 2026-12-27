@@ -1080,6 +1080,18 @@ static void case_unreadable_kept(void) {
     CHECK(strstr(got, "# my notes") && strstr(got, "lod = \"extended\"") && strstr(got, "ssaa = 8"),
           "the next run lost a setting:\n%s", got);
 
+    /* Settings kept elsewhere and linked into place. */
+    g_case = "linked settings";
+    char real[620];
+    struct stat st;
+    snprintf(real, sizeof real, "%s/dotfiles.toml", root);
+    CHECK(rename(g_toml_path, real) == 0 && symlink(real, g_toml_path) == 0, "no link");
+    CHECK(start_and_save("ssaa", "4") == 0, "a linked file must take the save");
+    CHECK(lstat(g_toml_path, &st) == 0 && S_ISLNK(st.st_mode), "the save replaced the link by a file");
+    read_toml(got, sizeof got);
+    CHECK(strstr(got, "ssaa = 4") != NULL, "the linked file did not take the save:\n%s", got);
+    remove(real);
+
     g_case = "unreadable settings: absent";
     remove(g_toml_path);
     CHECK(start_and_save("ssaa", "8") == 0, "an absent file must be created");

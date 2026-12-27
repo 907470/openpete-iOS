@@ -158,6 +158,8 @@ are kept. A save is refused, with a **SAVE FAILED** notification, while a
 `[saved` table sits above the line, since the file would then define it
 twice. It is refused as well when the file exists and could not be read,
 at the save or when the program started: what the file holds would be lost.
+On Linux a file that is a symbolic link stays one, and the file it leads to
+is written, unless its directory takes no new file.
 If the
 per-user file has a `[saved]` block while the save target is the shipped
 file, the per-user block outranks every later save and the log warns.

@@ -141,6 +141,33 @@ static int replace_target(const char* tmp, const char* path, unsigned flags) {
 #endif
 }
 
+/** @brief Name the file a target's symbolic links lead to (OP_ATOMIC_FOLLOW).
+ * @param path The target.
+ * @param out Receives the file; untouched on 0.
+ * @param cap Its size.
+ * @return 1, or 0 when the target is no link, leads nowhere or to a directory that takes no new file, or does not fit. */
+static int follow_target(const char* path, char* out, size_t cap) {
+#ifdef _WIN32
+    (void)path; (void)out; (void)cap;
+    return 0;
+#else
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISLNK(st.st_mode)) return 0;
+    char* real = realpath(path, NULL);
+    int ok = real && strlen(real) < cap;
+    if (ok) {
+        char* name = strrchr(real, '/') + 1;
+        const char first = *name;
+        *name = '\0';
+        ok = access(real, W_OK | X_OK) == 0;
+        *name = first;
+    }
+    if (ok) memcpy(out, real, strlen(real) + 1);
+    free(real);
+    return ok;
+#endif
+}
+
 int op_atomic_file_open(op_atomic_file_t* af, const char* path) {
     return op_atomic_file_open_ex(af, path, 0);
 }
@@ -155,8 +182,9 @@ int op_atomic_file_open_ex(op_atomic_file_t* af, const char* path, unsigned flag
         errno = ENAMETOOLONG;
         return -1;
     }
-    snprintf(af->path, sizeof af->path, "%s", path);
-    snprintf(af->tmp, sizeof af->tmp, "%s.tmp-%d-%u", path, (int)op_getpid(),
+    if (!(flags & OP_ATOMIC_FOLLOW) || !follow_target(path, af->path, sizeof af->path))
+        snprintf(af->path, sizeof af->path, "%s", path);
+    snprintf(af->tmp, sizeof af->tmp, "%s.tmp-%d-%u", af->path, (int)op_getpid(),
              atomic_fetch_add(&s_tmp_serial, 1u));
     af->f = fopen(af->tmp, "wb");
     if (!af->f) {

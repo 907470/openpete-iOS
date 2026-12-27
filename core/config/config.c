@@ -2364,7 +2364,7 @@ int openpete_config_save_flush(void) {
     }
 
     op_atomic_file_t af;
-    if (op_atomic_file_open(&af, s_save_path) != 0) {
+    if (op_atomic_file_open_ex(&af, s_save_path, OP_ATOMIC_FOLLOW) != 0) {
         fprintf(stderr, "openpete: config: cannot write beside %s\n", s_save_path);
         free(head);
         return -1;

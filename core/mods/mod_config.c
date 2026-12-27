@@ -544,7 +544,7 @@ int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
         return -1;
     }
 
-    int rc = op_atomic_write_file(path, text, len);
+    int rc = op_atomic_write_file_ex(path, text, len, OP_ATOMIC_FOLLOW);
     mod_fvec_free(&buf);
     if (rc != 0) {
         OPL_ERROR_F(log_tag, "config.toml: write failed - original kept");
