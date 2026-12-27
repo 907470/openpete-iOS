@@ -1302,6 +1302,14 @@ if(NOT WIN32)
     set_tests_properties(mod_save_sidecar_test PROPERTIES LABELS "mods")
 endif()
 
+# level_sky_test - the sky of a custom level's data file
+# (games/spyro-1/mods/level_sky.h) under damaged sizes, counts and lengths.
+add_executable(level_sky_test level_sky_test.c)
+target_include_directories(level_sky_test PRIVATE ${CMAKE_SOURCE_DIR}/games/spyro-1/mods)
+set_target_properties(level_sky_test PROPERTIES C_STANDARD 11)
+add_test(NAME level_sky_test COMMAND level_sky_test)
+set_tests_properties(level_sky_test PROPERTIES LABELS "mods")
+
 # mod_config_write_test - the Mods panel's edit of a mod's config.toml
 # (core/mods/mod_config.c) on disk: other lines are kept, an absent file is
 # created, one that cannot be read is left as it is. POSIX only: chmod.

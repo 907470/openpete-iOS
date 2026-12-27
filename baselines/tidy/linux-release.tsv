@@ -3,7 +3,7 @@
 # config: .clang-tidy 4f639ef1d031
 # key-columns: 3
 # written-by: hook
-# head: 8e319c0859ff97dea7e7ca6a9572bbff87e81985
+# head: f11a955b2cb4e4b954278dcf5786a70190284966
 file	check	detail	count	accepted
 core/config/options.c	clang-analyzer-security.insecureAPI.strcpy	Call to function 'strcpy' is insecure as it does not provide bounding of the memory buffer. Replace unbounded copy functions with analogous functions that support length arguments such as 'strlcpy'. CWE-N	1	
 core/diag/crash.c	clang-analyzer-core.NullDereference	Dereference of null pointer (loaded from variable 'p')	1	
@@ -77,7 +77,6 @@ games/common/renderer/terrain.c	clang-analyzer-core.UndefinedBinaryOperatorResul
 games/common/renderer/terrain.c	clang-analyzer-core.uninitialized.Branch	Branch condition evaluates to a garbage value	1	
 games/common/renderer/text_moby.c	clang-analyzer-core.uninitialized.Assign	Assigned value is garbage or undefined	1	
 games/common/renderer/ui_sprite.c	bugprone-misplaced-widening-cast	either cast from 'int' to 'uintN_t' (aka 'unsigned long') is ineffective, or there is loss of precision before the conversion	1	
-games/spyro-1/mods/mod_level_ops.c	cert-err33-c	the value returned by this function should be used	1	
 games/spyro-1/renderer/portal.c	clang-analyzer-core.CallAndMessage	Nth function call argument is an uninitialized value	1	
 games/spyro-1/renderer/spyro.c	clang-analyzer-core.uninitialized.Assign	Assigned value is garbage or undefined	2	
 tests/sched/present/fakevk.c	clang-analyzer-core.NullDereference	Access to field 'flipped_id' results in a dereference of a null pointer (loaded from field 'sc')	1	
