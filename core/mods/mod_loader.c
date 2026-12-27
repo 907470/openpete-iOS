@@ -1361,8 +1361,9 @@ int psx_runtime_region_host_to_vaddr(const void* host, uint32_t* out_vaddr);
  * from a 24-bit offset), covers the scratchpad, and consults the region
  * table for anything above canonical RAM, the arena included at any size.
  *
- * Returns NULL inside a present hook, for a segment other than kuseg,
- * kseg0 (0x8, 0x9) or kseg1 (0xA, 0xB), and for a nonzero address in the
+ * Returns NULL inside a present hook, for a segment other than kuseg (0x0,
+ * and 0x1 with the scratchpad at 0x1F800000), kseg0 (0x8, 0x9) or kseg1
+ * (0xA, 0xB), and for a nonzero address in the
  * kernel area (physical below 0x10000, warned once). Guest address 0 is
  * PSX NULL and resolves to NULL, not to the base of RAM: a mod that missed
  * a failed allocation and writes through the returned pointer faults in
@@ -1370,10 +1371,7 @@ int psx_runtime_region_host_to_vaddr(const void* host, uint32_t* out_vaddr);
  * where the low park lives). */
 static void* api_guest(uint32_t vaddr) {
     if (purity_violation("guest")) return NULL;
-    uint32_t seg = vaddr >> 28;
-    if (seg != 0x0u && seg != 0x8u && seg != 0x9u && seg != 0xAu &&
-        seg != 0xBu)
-        return NULL;
+    if (!op_guest_segment_ok(vaddr)) return NULL;
     /* The kernel area (physical [0, 0x10000)) is the stream-handle range:
      * a frame word whose 21-bit field addresses it decodes as a handle,
      * never as bytes. No allocator lands there, so this raw translation

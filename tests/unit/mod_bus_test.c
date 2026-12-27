@@ -47,9 +47,10 @@ unsigned op_role_mask(void) { return s_no_sim ? 0u : (unsigned)OP_ROLE_BIT_sim; 
 void op_role__assert_sim(op_role_site_t* site) { (void)site; }
 
 #define RAM_BASE 0x80010000u
-static uint8_t s_ram[0x10000];
+static uint8_t s_ram[0x10000], s_pad[0x400];   /* RAM and the scratchpad */
 void* openpete_psx_to_host_ptr(uint32_t addr) {
     if (addr >= RAM_BASE && addr < RAM_BASE + sizeof s_ram) return &s_ram[addr - RAM_BASE];
+    if ((addr & 0x1FFFFC00u) == 0x1F800000u) return &s_pad[addr & 0x3FFu];
     return NULL;
 }
 
@@ -223,6 +224,9 @@ static int body_to_unknown(CPUState* cpu) {
 static int body_range_ok(CPUState* cpu) {
     return openpete_mods_bus_call(&s_m[0], cpu, "order/1", RAM_BASE + 16, 64);
 }
+static int body_range_pad(CPUState* cpu) {
+    return openpete_mods_bus_call(&s_m[0], cpu, "order/1", 0x1F800010u, 64);
+}
 static int body_range_bad(CPUState* cpu) {
     return openpete_mods_bus_call(&s_m[0], cpu, "order/1", RAM_BASE + sizeof s_ram - 8, 64);
 }
@@ -249,6 +253,7 @@ static void case_results(void) {
     openpete_mods_bus_publish();
     CHECK(from_override(body_to_b) == OP_BUS_NONE, "call_to a disabled member");
     CHECK(from_override(body_range_ok) == OP_BUS_PASS, "contiguous range");
+    CHECK(from_override(body_range_pad) == OP_BUS_PASS, "the scratchpad at 0x1F800000");
     CHECK(from_override(body_range_bad) == -1, "range past the end refused");
 }
 

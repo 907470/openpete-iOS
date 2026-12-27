@@ -321,7 +321,7 @@ int openpete_mods_svc_export(openpete_mod_t* self, const char* name, uint32_t ma
         free(block);
         return openpete_mods_bus_refuse(self, "svc_export", "the service table could not grow");
     }
-    atomic_fetch_add_explicit(&s_exports, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s_exports, 1, memory_order_relaxed);   // NOLINT(clang-analyzer-unix.Malloc): the table row owns the block
     return 0;
 }
 

@@ -71,6 +71,12 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
      * or a mod that missed a failed allocation writes over the kernel area
      * instead of faulting in its own frame. */
     if (api->guest(0) != 0) ok = 0;
+
+    /* The scratchpad resolves at each of its addresses, 0x1F800000 too, to one
+     * host byte; the hardware registers behind it do not. */
+    if (!api->guest(0x1F800010u) || api->guest(0x1F800010u) != api->guest(0x9F800010u)) ok = 0;
+    if (api->guest_addr(api->guest(0x1F800010u)) != 0x9F800010u) ok = 0;
+    if (api->guest(0x1F801000u) != 0) ok = 0;
     g_va = va;
     g_va2 = va2;
     g_ok = ok;
