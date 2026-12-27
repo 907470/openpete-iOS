@@ -280,24 +280,26 @@ uint32_t psyq_game_cd_done_witness_ra(void);
  * anchors the virtual head, calls this, and then starts a custom song by path,
  * a WAV override by track, or the XA decoder at the sector, in that order.
  * `track` is the game's own music index (-1: none, so no override by track);
- * `custom_path` is a WAV a mod mapped to the current level (NULL: none). Any
- * guest RAM a game writes here for a custom song runs during runahead
+ * `custom_path` is a WAV a mod mapped to the current level (NULL: none);
+ * `track_lba` is the LBA the track begins at (0: unknown), from which a stream
+ * the game resumes inside the track finds its place in the WAV. Any guest RAM a game writes here for a custom song runs during runahead
  * speculation too and rolls back with the tick. */
 typedef struct {
     int         track;
     const char* custom_path;
+    int         track_lba;
 } psyq_music_route_t;
 
 /** @brief Choose the music source for a streaming read issued under an XA mode.
  *
- * start_music_stream presets out to track -1 and no custom path, then calls
- * this before its speculation check, so any guest RAM the hook writes is
- * part of the tick. The default leaves both preset values. Spyro 1 reads
+ * start_music_stream presets out to track -1, no custom path and track LBA 0,
+ * then calls this before its speculation check, so any guest RAM the hook
+ * writes is part of the tick. The default leaves the preset values. Spyro 1 reads
  * m_CurrentTrack (-1 outside 0..47), resolves the level id from
  * g_NextLevelId, or g_LevelId when that is outside 10..65, and returns the
  * mod-mapped song path for it.
  * @param sector The read's start LBA.
- * @param out Receives the track index and the custom song path. */
+ * @param out Receives the track index, the custom song path and the track's start LBA. */
 void psyq_game_music_route(int sector, psyq_music_route_t* out);
 
 /** @brief Find the music source of a stream guest RAM already carries, for a host that never started it.
@@ -308,7 +310,7 @@ void psyq_game_music_route(int sector, psyq_music_route_t* out);
  * hook the route is track -1 and no custom path: plain XA at the sector.
  * @param sector The stream's start LBA.
  * @param chan The XA channel the filter selects.
- * @param out Receives the track index and the custom song path. */
+ * @param out Receives the track index, the custom song path and the track's start LBA. */
 void psyq_game_music_route_find(int sector, int chan, psyq_music_route_t* out);
 
 /** @brief Return the address of libcd's read-completion callback slot in PSX RAM (recomp.conf CD_READ_CB_ADDR).

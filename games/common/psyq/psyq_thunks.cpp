@@ -3481,7 +3481,11 @@ static void music_host_stop(void) {
  *
  * Exactly one of a custom song by path, a WAV override by track, or the XA
  * decoder at the stream's LBA then owns playback, tried in that order;
- * starting an override stops XA, and starting XA stops the override.
+ * starting an override stops XA, and starting XA stops the override. The
+ * drive head's distance from the track's start is the override's place in
+ * its WAV: the game resumes a stream inside its track after a pause, and a
+ * restored stream has run on since it began. XA finds its own place from the
+ * head.
  * @param at The stream.
  * @param route The game's route for it. */
 static void music_host_start(const music_guest_t* at, const psyq_music_route_t* route) {
@@ -3491,11 +3495,13 @@ static void music_host_start(const music_guest_t* at, const psyq_music_route_t* 
     s_cnt_stream_starts++;
     OPL_INFO_F("music", "stream start: track %d LBA %d chan %d vbl %d (at vbl %d)",
                route->track, at->lba, at->chan, at->vbl, SDL_GetAtomicInt(&openpete_vbl_device));
-    if (route->custom_path && music_override_try_start_path(route->custom_path, at->lba)) {
+    const int head = s_head_rate != 0u ? (int)cd_head_at(cd_head_now(), 1u) : at->lba;
+    const double at_sec = music_stream_seconds_in(head, route->track_lba);
+    if (route->custom_path && music_override_try_start_path(route->custom_path, at->lba, at_sec)) {
         if (PsyX_XA_IsActive()) PsyX_XA_Stop();
         return;
     }
-    if (music_override_try_start(route->track, at->lba)) {
+    if (music_override_try_start(route->track, at->lba, at_sec)) {
         if (PsyX_XA_IsActive()) PsyX_XA_Stop();
         return;
     }
@@ -3526,6 +3532,7 @@ static void start_music_stream(int sector) OP_REQUIRES(sim) {
     psyq_music_route_t route;
     route.track = -1;
     route.custom_path = NULL;
+    route.track_lba = 0;
     psyq_game_music_route(sector, &route);
     const music_guest_t at = music_guest();
     s_music_song = music_stream_begin(&k_music_host, &at, &route, tick_committed());

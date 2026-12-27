@@ -112,12 +112,14 @@ void psyq_game_music_route(int sector, psyq_music_route_t* out) {
     }
     out->track = -1;            /* no override by track */
     out->custom_path = NULL;    /* no custom song: plain XA at the sector */
+    out->track_lba = 0;
 }
 
 void psyq_game_music_route_find(int sector, int chan, psyq_music_route_t* out) {
     const psyq_game_hooks_t* h = psyq_game_hooks();
     out->track = -1;
     out->custom_path = NULL;
+    out->track_lba = 0;
     if (h->music_route_find) h->music_route_find(sector, chan, out);
 }
 

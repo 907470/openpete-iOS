@@ -7,10 +7,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/** @brief A song. The path is a copy: the mod registry's rows move. */
+/** @brief A song. The path is a copy: the mod registry's rows move. The start LBA is not part of the id. */
 typedef struct {
     uint64_t id;
-    int   file, chan, track;
+    int   file, chan, track, track_lba;
     char* path;            /* NULL for none */
 } song_t;
 
@@ -32,7 +32,7 @@ static uint64_t song_id(const music_guest_t* at, const psyq_music_route_t* r) {
 }
 
 /** @brief Return the row of a song id, or NULL. */
-static const song_t* song_of(uint64_t id) OP_REQUIRES(sim) {
+static song_t* song_of(uint64_t id) OP_REQUIRES(sim) {
     for (int i = 0; i < s_song_n; i++)
         if (s_songs[i].id == id) return &s_songs[i];
     return NULL;
@@ -45,7 +45,11 @@ static const song_t* song_of(uint64_t id) OP_REQUIRES(sim) {
  * @return The id, never 0; without memory the song has no row and plays as plain XA. */
 static uint64_t song_put(const music_guest_t* at, const psyq_music_route_t* r) OP_REQUIRES(sim) {
     const uint64_t id = song_id(at, r);
-    if (song_of(id)) return id;
+    song_t* known = song_of(id);
+    if (known) {
+        known->track_lba = r->track_lba;
+        return id;
+    }
     song_t* grown = (song_t*)realloc(s_songs, (size_t)(s_song_n + 1) * sizeof *s_songs);
     if (!grown) return id;
     s_songs = grown;
@@ -56,7 +60,7 @@ static uint64_t song_put(const music_guest_t* at, const psyq_music_route_t* r) O
         if (!path) return id;
         memcpy(path, r->custom_path, n);
     }
-    s_songs[s_song_n++] = (song_t){ id, at->file, at->chan, r->track, path };
+    s_songs[s_song_n++] = (song_t){ id, at->file, at->chan, r->track, r->track_lba, path };
     return id;
 }
 
@@ -74,7 +78,7 @@ static void host_stop(const music_host_t* host) OP_REQUIRES(sim) {
 /** @brief Play a stream on the host, on the XA channel it began with: the filter may have been set for the next one since. */
 static void host_start(const music_host_t* host, const music_guest_t* at) OP_REQUIRES(sim) {
     const song_t* s = song_of(at->song);
-    const psyq_music_route_t route = { s ? s->track : -1, s ? s->path : NULL };
+    const psyq_music_route_t route = { s ? s->track : -1, s ? s->path : NULL, s ? s->track_lba : 0 };
     s_host = *at;
     if (s) {
         s_host.file = s->file;
@@ -107,7 +111,7 @@ int music_stream_playing(const music_guest_t* at) OP_REQUIRES(sim) {
 uint64_t music_stream_loaded(const music_host_t* host, const music_guest_t* at) OP_REQUIRES(sim) {
     music_guest_t g = *at;
     if (g.on && !song_of(g.song)) {
-        psyq_music_route_t route = { -1, NULL };
+        psyq_music_route_t route = { -1, NULL, 0 };
         host->find(&g, &route);
         OPL_INFO_F("music", "stream at LBA %d (vbl %d) was not started by this run; found track %d",
                    g.lba, g.vbl, route.track);
@@ -115,4 +119,9 @@ uint64_t music_stream_loaded(const music_host_t* host, const music_guest_t* at) 
     }
     if (!same_stream(&s_host, &g)) host_stop(host);
     return g.song;
+}
+
+double music_stream_seconds_in(int head_lba, int track_lba) {
+    if (track_lba <= 0 || head_lba <= track_lba) return 0.0;
+    return (double)(head_lba - track_lba) / 150.0;
 }

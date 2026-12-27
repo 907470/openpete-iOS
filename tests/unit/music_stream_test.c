@@ -13,10 +13,12 @@ void openpete_logf(int level, const char* sub, const char* fmt, ...) { (void)lev
 static char s_heard[64];    /* the song the host plays, "" for none */
 static int  s_calls;        /* calls that reached the host */
 static int  s_finds;
+static int  s_track_lba;    /* the track's start the host was told */
 static psyq_music_route_t s_found;    /* what the game's lookup answers */
 static void start(const music_guest_t* at, const psyq_music_route_t* r) {
     s_calls++;
     snprintf(s_heard, sizeof s_heard, "%d:%d:%s", at->chan, r->track, r->custom_path ? r->custom_path : "xa");
+    s_track_lba = r->track_lba;
 }
 static void stop(void) { s_calls++; s_heard[0] = '\0'; }
 static void find(const music_guest_t* at, psyq_music_route_t* r) { (void)at; s_finds++; *r = s_found; }
@@ -40,7 +42,7 @@ static music_guest_t s_guest;
 static const music_guest_t k_none = {0};
 /** @brief The guest begins a stream of file 1 at LBA 60000. */
 static void begin(int vbl, int chan, int track, const char* wav, int committed) OP_REQUIRES(sim) {
-    const psyq_music_route_t r = {track, wav};
+    const psyq_music_route_t r = {track, wav, 59000};
     s_guest = (music_guest_t){1, 60000, vbl, 1, chan, 0};
     s_guest.song = music_stream_begin(&k_host, &s_guest, &r, committed);
 }
@@ -55,6 +57,23 @@ static void reset(void) OP_REQUIRES(sim) {
     follow(1);
     s_heard[0] = '\0';
     s_calls = s_finds = 0;
+}
+
+/** @brief The track's start reaches the host with the song, also for a restored stream, and places the head in the track. */
+static void test_place(void) OP_REQUIRES(sim) {
+    reset();
+    begin(10, 0, 0, "A.wav", 1);
+    check("the track's start of a stream the guest began", s_track_lba, 59000);
+    const music_guest_t kept = s_guest;
+    reset();
+    s_track_lba = 0;
+    load(kept);
+    follow(1);
+    check("the track's start of a restored stream", s_track_lba, 59000);
+    check("the head at the track's start, ms", (int)(1000.0 * music_stream_seconds_in(59000, 59000)), 0);
+    check("the head 18000 LBA on, ms", (int)(1000.0 * music_stream_seconds_in(77000, 59000)), 120000);
+    check("the head before the start, ms", (int)(1000.0 * music_stream_seconds_in(58000, 59000)), 0);
+    check("an unknown start, ms", (int)(1000.0 * music_stream_seconds_in(77000, 0)), 0);
 }
 
 static void test_branches(void) OP_REQUIRES(sim) {
@@ -116,7 +135,7 @@ static void test_states(void) OP_REQUIRES(sim) {
     /* Another run's state with the start of the stream that plays. */
     reset();
     begin(40, 0, 0, "A.wav", 1);
-    s_found = (psyq_music_route_t){0, "B.wav"};
+    s_found = (psyq_music_route_t){0, "B.wav", 58000};
     music_guest_t file = s_guest;
     file.song = 0x1234;   /* an id of a song this run never met */
     load(file);
@@ -141,7 +160,7 @@ static void test_states(void) OP_REQUIRES(sim) {
         snprintf(wav, sizeof wav, "later%d.wav", i);
         begin(60 + i, 0, 8, wav, 1);
     }
-    s_found = (psyq_music_route_t){0, "incoming.wav"};
+    s_found = (psyq_music_route_t){0, "incoming.wav", 58000};
     load(file);
     follow(1);
     heard("the song the state was saved with", "0:0:outgoing.wav");
@@ -161,6 +180,7 @@ static void test_states(void) OP_REQUIRES(sim) {
 static int cases_main(void* arg) {
     (void)arg;
     OP_ROLE_BIND(sim);
+    test_place();
     test_branches();
     test_abandoned();
     test_states();

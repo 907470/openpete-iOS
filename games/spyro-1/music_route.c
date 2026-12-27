@@ -38,6 +38,11 @@ static void ram_put_s32(uint32_t off, int32_t v) {
     if (ram_s32(off) != v) memcpy(openpete_psx_get_ram() + off, &v, sizeof v);
 }
 
+/** @brief Return the LBA a track begins at from m_MusicTable, 0 for no track. */
+static int track_start(int track) {
+    return track >= 0 ? (int)ram_s32(RAM_MUSIC_TABLE + 8u * (uint32_t)track) : 0;
+}
+
 /** @brief Return the level whose song a stream plays: g_NextLevelId, or g_LevelId when that names no level.
  *
  * The level's first start runs inside LoadLevelScene, where a custom
@@ -74,6 +79,7 @@ static int stream_track(int sector, int chan) {
 void spyro1_music_route_find(int sector, int chan, psyq_music_route_t* out) {
     out->track = stream_track(sector, chan);
     out->custom_path = openpete_mods_custom_music_for(music_level_id(), NULL);
+    out->track_lba = track_start(out->track);
 }
 
 /** @brief Give a track the end LBA its song needs: a custom song's length, else the retail one.
@@ -102,6 +108,7 @@ void spyro1_music_route(int sector, psyq_music_route_t* out) {
     double song_sec = 0.0;
     out->track = cur >= 0 && cur < MUSIC_TRACKS ? (int)cur : -1;
     out->custom_path = openpete_mods_custom_music_for(level, &song_sec);
+    out->track_lba = track_start(out->track);
     if (out->track >= 0) {
         track_end_set(out->track, out->custom_path ? song_sec : 0.0);
         /* The game's easter-egg tables have no row for the free slot's index

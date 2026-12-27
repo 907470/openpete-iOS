@@ -72,10 +72,12 @@ static void test_find(void) {
         check("track of a stream from its start", r.track, t);
         spyro1_music_route_find(k_file_start[t / 8] + 0x2000, t % 8, &r);
         check("track of a stream resumed inside it", r.track, t);
+        check("that track's start", r.track_lba, k_file_start[t / 8]);
         check("no custom song", r.custom_path != NULL, 0);
     }
     spyro1_music_route_find(37, 0, &r);
     check("a stream before every track", r.track, -1);
+    check("no track, no start", r.track_lba, 0);
     spyro1_music_route_find(k_file_start[0], 9, &r);
     check("a channel outside the file", r.track, -1);
     s_customs = 1;
@@ -113,6 +115,7 @@ static void test_end(void) {
     wr(LEVEL, 65);
     wr(NEXT_LEVEL, 65);
     spyro1_music_route(start, &r);
+    check("the start of the track the game resumes", r.track_lba, start);
     check("the custom song moves the end", rd(end_of(8)), start + 15000);
     /* The state of an earlier run: the first start in this process already
      * finds the end moved. */

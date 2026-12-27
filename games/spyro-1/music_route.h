@@ -18,8 +18,8 @@ extern "C" {
  * also holds the easter-egg timer. These guest stores are part of the tick
  * and roll back with a speculation.
  * @param sector The read's start LBA.
- * @param out Receives the track (-1 when the word is out of range) and the
- *        custom song's path or NULL. */
+ * @param out Receives the track (-1 when the word is out of range), the
+ *        custom song's path or NULL, and the track's start LBA. */
 void spyro1_music_route(int sector, psyq_music_route_t* out);
 
 /** @brief Find the route of a stream that already runs in guest RAM, storing nothing.
@@ -29,7 +29,7 @@ void spyro1_music_route(int sector, psyq_music_route_t* out);
  * next one by now. The custom song is the level's.
  * @param sector The stream's start LBA.
  * @param chan The XA channel the filter selects.
- * @param out Receives the track, -1 for none, and the custom song's path or NULL. */
+ * @param out Receives the track, -1 for none, the custom song's path or NULL, and the track's start LBA. */
 void spyro1_music_route_find(int sector, int chan, psyq_music_route_t* out);
 
 #ifdef __cplusplus

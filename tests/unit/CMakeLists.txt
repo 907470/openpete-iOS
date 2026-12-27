@@ -2015,6 +2015,20 @@ target_link_libraries(sfx_smpl_walk_test PRIVATE SDL3::SDL3-static)
 set_target_properties(sfx_smpl_walk_test PROPERTIES C_STANDARD 11)
 add_test(NAME sfx_smpl_walk_test COMMAND sfx_smpl_walk_test)
 
+# music_override_test - the frame of its WAV a music override starts at: the
+# first one, one inside the file and one past its end.
+add_executable(music_override_test
+    music_override_test.c
+    ${CMAKE_SOURCE_DIR}/core/host/music_override.c
+    ${CMAKE_SOURCE_DIR}/core/host/wav_loader.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
+target_include_directories(music_override_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/host)
+target_link_libraries(music_override_test PRIVATE SDL3::SDL3-static)
+set_target_properties(music_override_test PROPERTIES C_STANDARD 11)
+add_test(NAME music_override_test COMMAND music_override_test)
+
 # wav_loader_test - the WAV header walk ends on a chunk size that runs past
 # the file: the step alone under a 32-bit and a 64-bit seek, then the loader
 # over whole, damaged and cut files.

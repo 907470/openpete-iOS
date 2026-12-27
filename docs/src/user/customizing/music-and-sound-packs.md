@@ -52,7 +52,8 @@ file added while the game runs plays the next time the track starts.
 
 The game still decides when a track loops. A replacement shorter than the
 original is followed by silence until the loop point; a longer one is cut
-there.
+there. When the game stops a track and resumes it, as at a pause, the
+replacement goes on from the same time.
 
 ## Sound effects
 

@@ -75,6 +75,13 @@ int music_stream_playing(const music_guest_t* at) OP_REQUIRES(sim);
  * @return The song's id, for the guest's stream to carry. */
 uint64_t music_stream_loaded(const music_host_t* host, const music_guest_t* at) OP_REQUIRES(sim);
 
+/** @brief Return how many seconds into its track a double-speed stream's drive head is: 150 LBA are one second.
+ *
+ * @param head_lba The head's position.
+ * @param track_lba The LBA the track begins at, 0 or less when unknown.
+ * @return The seconds; 0 for an unknown start or a head before it. */
+double music_stream_seconds_in(int head_lba, int track_lba);
+
 #ifdef __cplusplus
 }
 #endif
