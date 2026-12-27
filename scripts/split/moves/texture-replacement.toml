@@ -1,0 +1,111 @@
+# The images that replace VRAM textures: their GPU cache, and the fold that draws them on retained terrain.
+source = "core/renderer/native_render.c"
+include_after = "nr/nr_carry_match.h"
+cmake = "core/CMakeLists.txt"
+rename_in = ["tests/harness/live_present_faults/prelude_no_upload.patch"]
+
+[[file]]
+path = "core/renderer/nr/nr_pack_fog.h"
+comment = """
+/* core/renderer/nr/nr_pack_fog.h - the fog of a replaced terrain texture,
+ * fitted from the CLUT rows the game fogs with; defined in native_render.c. */"""
+types = ["tp_fog_xform"]
+macros = ["TP_FOG_DELTA_MAX"]
+
+[[file]]
+path = "core/renderer/nr/nr_hd_cache.h"
+comment = """
+/* core/renderer/nr/nr_hd_cache.h - the GPU textures of the images that
+ * replace VRAM textures: pack files, mod textures, framebuffer snapshots.
+ *
+ * A draw looks its image up and queues it when it is absent; a flush outside
+ * any render pass uploads the queue. One thread at a time, the one that holds
+ * the device. */"""
+includes = ['"rhi.h"', '<stdint.h>']
+
+[[file]]
+path = "core/renderer/nr/nr_hd_cache.c"
+comment = """
+/* core/renderer/nr/nr_hd_cache.c - the GPU textures of the images that
+ * replace VRAM textures (nr_hd_cache.h). */"""
+header = "core/renderer/nr/nr_hd_cache.h"
+includes = ['"openpete_env_rows.h"', '"openpete_fb_snapshot.h"', '', '<stdbool.h>', '<stdint.h>', '<stdio.h>', '<stdlib.h>', '<string.h>']
+functions = [
+  "hd_cache_lookup", "hd_cache_refused", "hd_pending_has", "hd_pending_add", "hd_pending_count", "hd_cache_insert_slot",
+  "hd_evict_fb_snapshots", "hd_refuse_oversize", "hd_make_texture", "hd_flush_pending", "hd_cache_shutdown",
+]
+macros = ["HD_CACHE_SLOTS", "HD_KEY_TOMB", "HD_FB_MAX", "HD_CREATE_PER_FRAME"]
+variables = ["s_hd_cache", "s_hd_fb_slot", "s_hd_fb_n", "s_hd_pending", "s_hd_pending_n"]
+
+[[file]]
+path = "core/renderer/nr/nr_hdfold.c"
+comment = """
+/* core/renderer/nr/nr_hdfold.c - the fold of replacement images onto the
+ * retained terrain: one table entry per file and material, one shared atlas.
+ *
+ * The entry points are declared in openpete_terrain_cache.h. The simulation
+ * thread interns, the thread that holds the device uploads. */"""
+includes = [
+  '"nr_pack_fog.h"', '"openpete_env_rows.h"', '"openpete_log.h"', '"openpete_mods.h"', '"openpete_profile.h"',
+  '"openpete_terrain_cache.h"', '"openpete_thread_roles.h"', '"rhi.h"', '"texture_pack.h"', '', '<SDL3/SDL.h>', '',
+  '<stdatomic.h>', '<stdint.h>', '<stdio.h>', '<stdlib.h>', '<string.h>',
+]
+functions = [
+  "openpete_native_hdfold_on", "hdf_mx", "hdf_lock", "hdf_unlock", "hdf_reserve", "hdf_at", "hdf_slot",
+  "hdf_pay_store", "hdf_pay_load", "hdf_key_hash", "hdf_key_eq", "hdf_find", "hdf_index_add",
+  "openpete_native_hdfold_reset", "hdfold_pack", "hdfold_modtex_fill", "openpete_native_hdfold_modtex_refresh",
+  "hdf_open", "hdf_commit", "hdfold_census_print", "hdfold_census_arm", "hdfold_intern_modtex", "hdfold_lookup",
+  "openpete_native_hdfold_file", "hdfold_intern_pack", "openpete_native_hdfold_intern",
+  "openpete_native_hdfold_count", "openpete_native_hdfold_read", "openpete_native_hdfold_atlas",
+  "openpete_native_hdfold_pending", "openpete_native_hdfold_epoch", "hdfold_max_latch",
+  "openpete_native_hdfold_prime", "hdfold_grow_step", "openpete_native_hdfold_shutdown",
+  "openpete_native_hdfold_flush", "hdfold_flush_locked",
+]
+types = ["hdfold_entry"]
+macros = [
+  "HDFOLD_ATLAS_W", "HDFOLD_ATLAS_H0", "HDFOLD_ATLAS_H_CAP", "HDFOLD_UPLOAD_PER_FRAME", "HDFOLD_CHUNK",
+  "HDFOLD_CHUNKS", "HDFOLD_MODTEX", "HDFOLD_MODTEX_ABSENT",
+]
+variables = [
+  "s_hdf_lock", "s_hdf_dir", "s_hdf_gen", "s_hdf_n", "s_hdf_peak", "s_hdf_hash", "s_hdf_hash_cap", "s_hdf_atlas",
+  "s_hdf_atlas_h", "s_hdf_want_h", "s_hdf_max_h", "s_hdf_max_latched", "s_hdf_shelf_x", "s_hdf_shelf_y",
+  "s_hdf_shelf_h", "s_hdf_place", "s_hdf_place_n", "s_hdf_place_cap", "s_hdf_pending", "s_hdf_pending_n",
+  "s_hdf_pending_cap", "s_hdf_grow", "s_hdf_grow_q", "s_hdf_grow_n", "s_hdf_grow_i", "s_hdf_grow_cap",
+  "s_hdf_grow_stale", "s_hdf_grows", "s_hdf_census", "s_hdf_fail_table", "s_hdf_fail_atlas", "s_hdf_epoch",
+  "s_hdf_mx", "s_hdf_modgen",
+]
+
+[[export]]
+name = "hd_cache_lookup"
+as = "nr_hd_cache_lookup"
+header = "core/renderer/nr/nr_hd_cache.h"
+
+[[export]]
+name = "hd_pending_has"
+as = "nr_hd_pending_has"
+header = "core/renderer/nr/nr_hd_cache.h"
+
+[[export]]
+name = "hd_pending_add"
+as = "nr_hd_pending_add"
+header = "core/renderer/nr/nr_hd_cache.h"
+
+[[export]]
+name = "hd_pending_count"
+as = "nr_hd_pending_count"
+header = "core/renderer/nr/nr_hd_cache.h"
+
+[[export]]
+name = "hd_flush_pending"
+as = "nr_hd_flush_pending"
+header = "core/renderer/nr/nr_hd_cache.h"
+
+[[export]]
+name = "hd_cache_shutdown"
+as = "nr_hd_cache_shutdown"
+header = "core/renderer/nr/nr_hd_cache.h"
+
+[[export]]
+name = "tp_fog_affine"
+as = "nr_tp_fog_affine"
+header = "core/renderer/nr/nr_pack_fog.h"
