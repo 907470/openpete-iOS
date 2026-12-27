@@ -5387,7 +5387,7 @@ typedef struct {
  * quad falls back to glyphs at 1x, the messages to no layer. */
 typedef struct {
     /* Stats block: the glyphs render into perf.tex at OVL_SS_FACTOR times
-     * the region, and ovl_resolve_pipe box-downsamples and blends them over
+     * the region, and the resolve pipeline box-downsamples and blends them over
      * the picture (draw_perf_overlay). */
     rhi_buffer     *perf_vb;           /* glyph vertices (NDC), rebuilt with the raster */
     nr_text_surface perf;              /* its quad is rebuilt when one of the six below changes */
@@ -5426,6 +5426,16 @@ typedef struct {
     uint64_t        osd_slot_px;
 } nr_overlays;
 static nr_overlays s_ovl;
+
+/* What the overlays take from the renderer for one picture. */
+typedef struct {
+    rhi_pipeline *resolve;    /* overlay_resolve.frag, box + straight alpha; NULL: every overlay draws at 1x */
+    rhi_pipeline *gouraud;    /* opaque, depth-tested: the glyphs */
+    rhi_pipeline *hud_avg;    /* untextured HUD, alpha blend: the version line's fade at 1x */
+    rhi_pipeline *hud_sub;    /* untextured HUD, subtractive: the menu's and the messages' panels */
+    int           win_w, win_h;   /* the picture's extent in pixels, the unit of overlay space */
+    int           perf_level;     /* openpete_perf_stats.h: the stats level latched for this present */
+} nr_overlay_ctx;
 
 /** @brief Create the overlays' buffers at bring-up.
  *
@@ -6724,7 +6734,7 @@ static void nr_eager_descs_init(nr_eager_descs *d)
     /* FPS-overlay supersample resolve: like resolve_desc but alpha-aware
      * (overlay_resolve.frag) and alpha-blended, to composite the downsampled
      * glyphs over the scene. Optional - draw_perf_overlay falls back to a direct
-     * 1× draw if this (or s_ovl.perf.quad) didn't come up. */
+     * 1× draw if this (or the stats block's quad) didn't come up. */
     d->ovl_resolve_desc = (rhi_pipeline_desc){
         .vert_spv = "psx_sample.vert.spv",
         .frag_spv = "overlay_resolve.frag.spv",
@@ -20209,7 +20219,7 @@ static void truescope_apply_pending(void) {
 /* Glyph list handoff. The stats readout, version line and settings menu
  * lists are built on the sim thread and drawn on the presenting thread. A
  * setter copies its list into the list's stage under s_glyph_mx and marks it
- * changed; glyph_lists_latch, at the start of each present's compose, copies
+ * changed; nr_overlays_latch, at the start of each present's compose, copies
  * every changed stage into the arrays the draws read, under the same lock.
  * A present therefore draws one whole list, never a count from one push
  * with vertices from another. */
@@ -20383,7 +20393,7 @@ void openpete_native_set_menu_glyphs(const openpete_hud_vert *verts, int nverts)
 }
 
 /** @brief Take every changed glyph list (stats readout, version line, menu) for this present's draws. */
-static void glyph_lists_latch(void)
+static void nr_overlays_latch(void)
 {
     SDL_Mutex *mx = openpete_mutex_once(&s_glyph_mx);
     SDL_LockMutex(mx);
@@ -20468,6 +20478,7 @@ void openpete_native_osd_slot_extent(float *w, float *px, int *rows) {
  * the glyphs Z-sort among their own faces on top of the whole frame, as the
  * HUD3D pass does. A caller that fades the list passes a blended HUD pipe,
  * whose depth test is off, and no depth clear runs.
+ * @param c The pipelines, extent and stats level of this picture.
  * @param verts Glyph vertices, three per triangle.
  * @param nverts Vertex count.
  * @param vb Vertex buffer to upload into.
@@ -20480,14 +20491,14 @@ void openpete_native_osd_slot_extent(float *w, float *px, int *rows) {
  * @param alpha8 Scale for every vertex's alpha byte, 0 to 255, or negative
  *        to keep the alpha.
  * @return true when a triangle was drawn. */
-static bool draw_glyph_list_3d(const openpete_hud_vert *verts, int nverts,
+static bool draw_glyph_list_3d(const nr_overlay_ctx *c, const openpete_hud_vert *verts, int nverts,
                                rhi_buffer *vb, int cap,
                                float ax, float ay, float ox, float oy,
                                rhi_pipeline *pipe, int alpha8) {
     /* `pipe` NULL selects the depth-isolated opaque path below; a caller that
      * wants the list to fade passes a blended HUD pipe (depth test already
      * off) and an alpha, which scales every vertex's alpha byte. */
-    if (!pipe) pipe = s_pipes.gouraud_pipe;
+    if (!pipe) pipe = c->gouraud;
     if (nverts < 3 || !verts || !vb || !pipe) return false;
     static rhi_vertex buf[OSD_GLYPH_MAX > OVL_MAX_VERTS ? OSD_GLYPH_MAX : OVL_MAX_VERTS];
     if (cap > (int)(sizeof buf / sizeof buf[0])) cap = (int)(sizeof buf / sizeof buf[0]);
@@ -20520,7 +20531,7 @@ static bool draw_glyph_list_3d(const openpete_hud_vert *verts, int nverts,
      * on top of the frame. A blended HUD pipe has the depth test off already,
      * and clearing under it would throw away the scene depth the rest of the
      * pass still needs. */
-    if (pipe == s_pipes.gouraud_pipe) rhi_clear_depth(s_nr.dev);
+    if (pipe == c->gouraud) rhi_clear_depth(s_nr.dev);
     bind_plain_pipe(pipe);
     rhi_bind_vertex_buffer(s_nr.dev, vb);
     rhi_draw(s_nr.dev, (uint32_t)n, 0);
@@ -20529,13 +20540,14 @@ static bool draw_glyph_list_3d(const openpete_hud_vert *verts, int nverts,
 
 /** @brief Draw the stats readout's glyph list through draw_glyph_list_3d on the opaque path.
  *
+ * @param c The pipelines, extent and stats level of this picture.
  * @param ax Overlay-to-NDC scale x.
  * @param ay Overlay-to-NDC scale y.
  * @param ox Overlay-space origin shift x.
  * @param oy Overlay-space origin shift y.
  * @return true when a triangle was drawn. */
-static bool draw_overlay_glyphs_3d(float ax, float ay, float ox, float oy) {
-    return draw_glyph_list_3d(s_overlay_glyph_verts, s_overlay_glyph_n,
+static bool draw_overlay_glyphs_3d(const nr_overlay_ctx *c, float ax, float ay, float ox, float oy) {
+    return draw_glyph_list_3d(c, s_overlay_glyph_verts, s_overlay_glyph_n,
                               s_ovl.perf_vb, OVL_MAX_VERTS, ax, ay, ox, oy,
                               NULL, -1);
 }
@@ -20600,9 +20612,10 @@ static int fps_in_record_resolved(void) {
  * Requires the stats level to be on, a known window size and at least one
  * glyph triangle. While --record is active the overlay is kept out of the
  * video unless fps_in_record_resolved allows chrome in it.
+ * @param c The pipelines, extent and stats level of this picture.
  * @return true when the overlay draws. */
-static bool perf_overlay_should_draw(void) {
-    if (s_perf_stats == OPENPETE_PERF_OFF || s_nr.win_w <= 0 || s_nr.win_h <= 0 || s_overlay_glyph_n < 3) return false;
+static bool perf_overlay_should_draw(const nr_overlay_ctx *c) {
+    if (c->perf_level == OPENPETE_PERF_OFF || c->win_w <= 0 || c->win_h <= 0 || s_overlay_glyph_n < 3) return false;
     if (openpete_record_active() && !fps_in_record_resolved()) return false;
     return true;
 }
@@ -20620,9 +20633,10 @@ static void push_overlay_resolve(int ssaa, int outline_px) {
  *
  * The path needs the overlay resolve pipeline, the composite quad buffer and
  * the s_ovl.perf.tex target at OVL_SS_FACTOR (4).
+ * @param c The pipelines, extent and stats level of this picture.
  * @return true when all three exist. */
-static bool ovl_ss_ready(void) {
-    return s_pipes.ovl_resolve_pipe && s_ovl.perf.quad && s_ovl.perf.tex;
+static bool ovl_ss_ready(const nr_overlay_ctx *c) {
+    return c->resolve && s_ovl.perf.quad && s_ovl.perf.tex;
 }
 
 /* Overlay-x position (win_h units) for the FPS counter's region: flush top-left
@@ -20745,10 +20759,11 @@ static float ver_smoothstep(float x) {
  * present clock goes backwards. An untagged build (openpete_build_tagged) stays
  * at 255; a tagged build holds 255 for VER_HOLD_NS then fades to 0 over
  * VER_FADE_NS along a smoothstep.
+ * @param c The pipelines, extent and stats level of this picture.
  * @return Alpha, 0 to 255. */
-static int version_overlay_alpha(void) {
+static int version_overlay_alpha(const nr_overlay_ctx *c) {
     if (!openpete_native_version_line_enabled() || s_ver_glyph_n < 3) return 0;
-    if (s_nr.win_w <= 0 || s_nr.win_h <= 0) return 0;
+    if (c->win_w <= 0 || c->win_h <= 0) return 0;
     /* Chrome stays out of a --record video under the same override the stats
      * block uses. */
     if (openpete_record_active() && !fps_in_record_resolved()) return 0;
@@ -20778,9 +20793,10 @@ static int version_overlay_alpha(void) {
  * non-zero, claims the bottom-left anchor for a tagged build's line or the
  * bottom-centre anchor for an untagged build's, with margin 0, and snaps
  * that placement, before the toasts stack against what is left. Runs at the
- * top of the per-present resource pass. */
-static void overlay_layout_update(void) {
-    const float ph = (s_nr.win_h > 0) ? (float)s_nr.win_h : 0.0f;
+ * top of the per-present resource pass.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void overlay_layout_update(const nr_overlay_ctx *c) {
+    const float ph = (c->win_h > 0) ? (float)c->win_h : 0.0f;
     openpete_native_get_overlay_extent(&s_perf_rw, &s_perf_rh);
     /* Quantize the REGION to whole output pixels. The supersample target is
      * allocated at round(region * win_h) * N texels, so a region whose pixel
@@ -20793,7 +20809,7 @@ static void overlay_layout_update(void) {
     float xlo, xhi;
     openpete_anchor_usable_x(openpete_native_overlay_aspect(), &xlo, &xhi);
     openpete_anchor_reset(&s_anchor_ledger, xlo, xhi);
-    if (perf_overlay_should_draw()) {
+    if (perf_overlay_should_draw(c)) {
         /* Margin 0: the perf REGION already carries its own padding
          * (PERF_ORIGIN_X/Y inset the text inside it), so the block sits flush
          * against the window edge exactly as it did before it moved onto the
@@ -20817,7 +20833,7 @@ static void overlay_layout_update(void) {
     /* The version line claims next: persistent chrome, so it settles before
      * the transient toasts and they stack away from it. Margin 0 for the same
      * reason as the perf block - the region carries its own inset. */
-    s_ver_alpha8 = version_overlay_alpha();
+    s_ver_alpha8 = version_overlay_alpha(c);
     if (s_ver_alpha8 > 0) {
         float vw, vh;
         version_region(&vw, &vh);
@@ -20841,6 +20857,7 @@ static void overlay_layout_update(void) {
  * wait-idle, so the function runs outside a frame. A NULL target afterwards
  * leaves the caller on its 1x fallback. Shared by the stats block and the
  * version line, which differ only in their region and their name.
+ * @param c The pipelines, extent and stats level of this picture.
  * @param tex Target slot; replaced on a size change.
  * @param cur_w Recorded target width, updated on a size change.
  * @param cur_h Recorded target height, updated on a size change.
@@ -20848,11 +20865,11 @@ static void overlay_layout_update(void) {
  * @param region_h Region height in window-height units.
  * @param what Block name for the allocation log line.
  * @return true when the target was replaced (its contents are undefined). */
-static bool ensure_text_ss_target(rhi_texture **tex, int *cur_w, int *cur_h,
+static bool ensure_text_ss_target(const nr_overlay_ctx *c, rhi_texture **tex, int *cur_w, int *cur_h,
                                   float region_w, float region_h,
                                   const char *what) {
-    int rw = (int)(region_w * (float)s_nr.win_h + 0.5f);
-    int rh = (int)(region_h * (float)s_nr.win_h + 0.5f);
+    int rw = (int)(region_w * (float)c->win_h + 0.5f);
+    int rh = (int)(region_h * (float)c->win_h + 0.5f);
     if (rw < 1) rw = 1;
     if (rh < 1) rh = 1;
     int want_w = rw * OVL_SS_FACTOR, want_h = rh * OVL_SS_FACTOR;
@@ -20885,12 +20902,13 @@ static bool ovl_ss_key_eq(const ovl_ss_key_t *a, const ovl_ss_key_t *b) {
  * composite quad, the overlay's screen rect in offscreen NDC, is rebuilt
  * when the window size, the overlay anchor or the region size changed, never
  * per present. Creation and the quad rewrite wait for the device to idle, so
- * the call belongs outside a frame, beside ensure_ss_rtt. No effect when the
+ * the call belongs outside a frame. No effect when the
  * resolve pipeline or the quad buffer failed at init (draw_perf_overlay then
- * takes the 1x path) or the window has no extent. */
-static void ensure_ovl_ss(void) {
-    if (!s_pipes.ovl_resolve_pipe || !s_ovl.perf.quad || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
-    if (ensure_text_ss_target(&s_ovl.perf.tex, &s_ovl.perf.w, &s_ovl.perf.h,
+ * takes the 1x path) or the window has no extent.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void ensure_ovl_ss(const nr_overlay_ctx *c) {
+    if (!c->resolve || !s_ovl.perf.quad || c->win_w <= 0 || c->win_h <= 0) return;
+    if (ensure_text_ss_target(c, &s_ovl.perf.tex, &s_ovl.perf.w, &s_ovl.perf.h,
                               ovl_region_w(), ovl_region_h(), "stats overlay"))
         s_ovl.perf.gen++;
     /* Composite quad - the overlay's screen rect in offscreen NDC. Left edge sits
@@ -20902,10 +20920,10 @@ static void ensure_ovl_ss(void) {
     float want_ox = s_perf_ox, want_oy = s_perf_oy;
     float want_rw = ovl_region_w();
     float want_rh = ovl_region_h();
-    if (s_ovl.perf_quad_win_w != s_nr.win_w || s_ovl.perf_quad_win_h != s_nr.win_h ||
+    if (s_ovl.perf_quad_win_w != c->win_w || s_ovl.perf_quad_win_h != c->win_h ||
         s_ovl.perf_quad_ox != want_ox || s_ovl.perf_quad_oy != want_oy ||
         s_ovl.perf_quad_rw != want_rw || s_ovl.perf_quad_rh != want_rh) {
-        float ax = 2.0f * (float)s_nr.win_h / (float)s_nr.win_w;
+        float ax = 2.0f * (float)c->win_h / (float)c->win_w;
         float rw_ndc = want_rw * ax;
         float rh_ndc = want_rh * 2.0f;
         float nx_left = want_ox * ax - 1.0f;
@@ -20919,7 +20937,7 @@ static void ensure_ovl_ss(void) {
          * user setting, never per present, so the idle stays rare. */
         rhi_wait_idle(s_nr.dev);
         rhi_update_buffer(s_ovl.perf.quad, q, sizeof(q));
-        s_ovl.perf_quad_win_w = s_nr.win_w; s_ovl.perf_quad_win_h = s_nr.win_h;
+        s_ovl.perf_quad_win_w = c->win_w; s_ovl.perf_quad_win_h = c->win_h;
         s_ovl.perf_quad_ox = want_ox; s_ovl.perf_quad_oy = want_oy;
         s_ovl.perf_quad_rw = want_rw; s_ovl.perf_quad_rh = want_rh;
     }
@@ -20933,17 +20951,18 @@ static void ensure_ovl_ss(void) {
  * target generation, region, pipe) equals the one the target was last
  * rasterized with, so the readout re-rasterizes when its text or layout
  * changes, not every present. No-op unless the supersample path is ready
- * and the overlay draws on this present. */
-static void prepare_perf_overlay_ss(void) {
-    if (!ovl_ss_ready() || !perf_overlay_should_draw()) return;
+ * and the overlay draws on this present.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void prepare_perf_overlay_ss(const nr_overlay_ctx *c) {
+    if (!ovl_ss_ready(c) || !perf_overlay_should_draw(c)) return;
     const ovl_ss_key_t key = { s_overlay_glyph_stage.taken, s_ovl.perf.gen, ovl_region_w(),
-                               ovl_region_h(), s_pipes.gouraud_pipe };
+                               ovl_region_h(), c->gouraud };
     if (ovl_ss_key_eq(&key, &s_ovl.perf_held)) {
         s_ovl.perf_reused++;
         return;
     }
     rhi_begin_render_target(s_nr.dev, s_ovl.perf.tex, 0.0f, 0.0f, 0.0f, 0.0f);  /* transparent */
-    draw_overlay_glyphs_3d(2.0f / ovl_region_w(), 2.0f / ovl_region_h(), 0.0f, 0.0f);
+    draw_overlay_glyphs_3d(c, 2.0f / ovl_region_w(), 2.0f / ovl_region_h(), 0.0f, 0.0f);
     rhi_end_render_target(s_nr.dev, s_ovl.perf.tex);
     s_ovl.perf_held = key;
     s_ovl.perf_rasters++;
@@ -20952,20 +20971,21 @@ static void prepare_perf_overlay_ss(void) {
 /** @brief Composite the stats overlay into the currently open offscreen pass.
  *
  * On the supersample path the s_ovl.perf.tex target the pre-pass built is
- * box-downsampled and straight-alpha-blended through ovl_resolve_pipe.
+ * box-downsampled and straight-alpha-blended through the resolve pipeline.
  * Without it the glyphs draw directly at 1x, aliased, at the stats block's
- * placement offset (s_perf_ox, s_perf_oy). */
-static void draw_perf_overlay(void) {
-    if (!perf_overlay_should_draw()) return;
-    if (ovl_ss_ready()) {
+ * placement offset (s_perf_ox, s_perf_oy).
+ * @param c The pipelines, extent and stats level of this picture. */
+static void draw_perf_overlay(const nr_overlay_ctx *c) {
+    if (!perf_overlay_should_draw(c)) return;
+    if (ovl_ss_ready(c)) {
         rhi_reset_scissor(s_nr.dev);
-        bind_plain_pipe(s_pipes.ovl_resolve_pipe);
+        bind_plain_pipe(c->resolve);
         rhi_bind_vram(s_nr.dev, s_ovl.perf.tex);
         push_overlay_resolve(OVL_SS_FACTOR, OVL_OUTLINE_PX);
         rhi_bind_vertex_buffer(s_nr.dev, s_ovl.perf.quad);
         rhi_draw(s_nr.dev, 6, 0);
     } else {
-        draw_overlay_glyphs_3d(2.0f * (float)s_nr.win_h / (float)s_nr.win_w, 2.0f,
+        draw_overlay_glyphs_3d(c, 2.0f * (float)c->win_h / (float)c->win_w, 2.0f,
                                s_perf_ox, s_perf_oy);
     }
 }
@@ -20980,25 +21000,28 @@ static void draw_perf_overlay(void) {
  * unwind; the target is sized only once a region has been published (a
  * region of zero extent leaves it unsized). It creates resources and can
  * wait the device idle, so it runs in the per-present resource pass, outside
- * a render pass. */
-static void ensure_version_ss(void) {
-    if (!s_nr.dev || s_ver_alpha8 <= 0 || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
+ * a render pass.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void ensure_version_ss(const nr_overlay_ctx *c) {
+    if (!s_nr.dev || s_ver_alpha8 <= 0 || c->win_w <= 0 || c->win_h <= 0) return;
     if (!s_ovl.ver_vb)
         s_ovl.ver_vb = rhi_create_vertex_buffer_dynamic(s_nr.dev,
                                                            sizeof(rhi_vertex) * VER_MAX_VERTS);
     if (!s_ovl.ver.quad)
         s_ovl.ver.quad = rhi_create_vertex_buffer_dynamic(s_nr.dev, sizeof(rhi_vertex) * 6);
-    if (!s_pipes.ovl_resolve_pipe) return;   /* 1x fallback; no target to size */
+    if (!c->resolve) return;   /* 1x fallback; no target to size */
     float vw, vh;
     version_region(&vw, &vh);
     if (vw <= 0.0f || vh <= 0.0f) return;
-    (void)ensure_text_ss_target(&s_ovl.ver.tex, &s_ovl.ver.w, &s_ovl.ver.h,
+    (void)ensure_text_ss_target(c, &s_ovl.ver.tex, &s_ovl.ver.w, &s_ovl.ver.h,
                                 vw, vh, "version line");
 }
 
-/** @brief Return whether the version line's supersample resources all exist. */
-static bool ver_ss_ready(void) {
-    return s_pipes.ovl_resolve_pipe && s_ovl.ver.quad && s_ovl.ver.tex && s_ovl.ver_vb;
+/** @brief Return whether the version line's supersample resources all exist.
+ *
+ * @param c The pipelines, extent and stats level of this picture. */
+static bool ver_ss_ready(const nr_overlay_ctx *c) {
+    return c->resolve && s_ovl.ver.quad && s_ovl.ver.tex && s_ovl.ver_vb;
 }
 
 /** @brief Render the version-line glyphs into s_ovl.ver.tex at OVL_SS_FACTOR, cleared transparent.
@@ -21008,14 +21031,15 @@ static bool ver_ss_ready(void) {
  * region-local; the fade is applied to the composite quad, so the
  * supersampled coverage is resolved once and then scaled as a whole. No-op
  * while the supersample resources are not up, the line's alpha is zero, or
- * no region has been published. */
-static void prepare_version_ss(void) {
-    if (!ver_ss_ready() || s_ver_alpha8 <= 0) return;
+ * no region has been published.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void prepare_version_ss(const nr_overlay_ctx *c) {
+    if (!ver_ss_ready(c) || s_ver_alpha8 <= 0) return;
     float vw, vh;
     version_region(&vw, &vh);
     if (vw <= 0.0f || vh <= 0.0f) return;
     rhi_begin_render_target(s_nr.dev, s_ovl.ver.tex, 0.0f, 0.0f, 0.0f, 0.0f);
-    draw_glyph_list_3d(s_ver_glyph_verts, s_ver_glyph_n,
+    draw_glyph_list_3d(c, s_ver_glyph_verts, s_ver_glyph_n,
                        s_ovl.ver_vb, VER_MAX_VERTS,
                        2.0f / vw, 2.0f / vh, 0.0f, 0.0f, NULL, -1);
     rhi_end_render_target(s_nr.dev, s_ovl.ver.tex);
@@ -21029,14 +21053,15 @@ static void prepare_version_ss(void) {
  * readout takes, with the fade carried by the quad's tint. Fallback when the
  * supersample resources are not up: the glyphs at 1x through the
  * alpha-blended untextured HUD pipe, where the fade is the vertex alpha.
- * s_ver_drawn counts each draw. */
-static void draw_version_overlay(void) {
+ * s_ver_drawn counts each draw.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void draw_version_overlay(const nr_overlay_ctx *c) {
     if (s_ver_alpha8 <= 0) return;
-    const float ax = 2.0f * (float)s_nr.win_h / (float)s_nr.win_w;
-    if (!ver_ss_ready()) {
-        rhi_pipeline *pipe = s_pipes.gouraud_hud_pipes[NR_BLEND_AVG];
+    const float ax = 2.0f * (float)c->win_h / (float)c->win_w;
+    if (!ver_ss_ready(c)) {
+        rhi_pipeline *pipe = c->hud_avg;
         if (!pipe || !s_ovl.ver_vb) return;
-        if (draw_glyph_list_3d(s_ver_glyph_verts, s_ver_glyph_n,
+        if (draw_glyph_list_3d(c, s_ver_glyph_verts, s_ver_glyph_n,
                                s_ovl.ver_vb, VER_MAX_VERTS, ax, 2.0f,
                                s_ver_ox, s_ver_oy, pipe, s_ver_alpha8))
             s_ver_drawn++;
@@ -21053,7 +21078,7 @@ static void draw_version_overlay(void) {
                        0x00FFFFFFu | ((uint32_t)s_ver_alpha8 << 24));
     rhi_update_buffer(s_ovl.ver.quad, q, sizeof(q));
     rhi_reset_scissor(s_nr.dev);
-    bind_plain_pipe(s_pipes.ovl_resolve_pipe);
+    bind_plain_pipe(c->resolve);
     rhi_bind_vram(s_nr.dev, s_ovl.ver.tex);
     push_overlay_resolve(OVL_SS_FACTOR, OVL_OUTLINE_PX);
     rhi_bind_vertex_buffer(s_nr.dev, s_ovl.ver.quad);
@@ -21109,10 +21134,11 @@ static int menu_push_quad(rhi_vertex* buf, int n, float ax, float ay,
  * map serves the 1x offscreen (ax = 2 * win_h / win_w, ay = 2) and the
  * s_ovl.menu.tex supersample pre-pass (ax = 2 / panel_w, ay = 2 / panel_h, where
  * the panel fills the target).
+ * @param c The pipelines, extent and stats level of this picture.
  * @param ax Overlay-to-NDC scale x.
  * @param ay Overlay-to-NDC scale y. */
-static void draw_menu_glyphs_3d(float ax, float ay) {
-    if (s_menu_glyph_n < 3 || !s_ovl.menu_glyph_vb || !s_pipes.gouraud_pipe) return;
+static void draw_menu_glyphs_3d(const nr_overlay_ctx *c, float ax, float ay) {
+    if (s_menu_glyph_n < 3 || !s_ovl.menu_glyph_vb || !c->gouraud) return;
     static rhi_vertex gbuf[MENU_GLYPH_MAX];
     int gn = 0;
     for (int i = 0; i < s_menu_glyph_n && gn < MENU_GLYPH_MAX; i++) {
@@ -21129,16 +21155,17 @@ static void draw_menu_glyphs_3d(float ax, float ay) {
     rhi_update_buffer(s_ovl.menu_glyph_vb, gbuf, (size_t)gn * sizeof(rhi_vertex));
     rhi_reset_scissor(s_nr.dev);
     rhi_clear_depth(s_nr.dev);
-    bind_plain_pipe(s_pipes.gouraud_pipe);
+    bind_plain_pipe(c->gouraud);
     rhi_bind_vertex_buffer(s_nr.dev, s_ovl.menu_glyph_vb);
     rhi_draw(s_nr.dev, (uint32_t)gn, 0);
 }
 
 /** @brief Return whether the settings-menu glyph supersample path is usable.
  *
- * @return true when ovl_resolve_pipe, s_ovl.menu.quad and s_ovl.menu.tex all exist. */
-static bool menu_ss_ready(void) {
-    return s_pipes.ovl_resolve_pipe && s_ovl.menu.quad && s_ovl.menu.tex;
+ * @param c The pipelines, extent and stats level of this picture.
+ * @return true when the resolve pipeline, s_ovl.menu.quad and s_ovl.menu.tex all exist. */
+static bool menu_ss_ready(const nr_overlay_ctx *c) {
+    return c->resolve && s_ovl.menu.quad && s_ovl.menu.tex;
 }
 
 /** @brief Create or resize s_ovl.menu.tex at MENU_SS_FACTOR times the settings-menu panel and rebuild its composite quad on a resize.
@@ -21149,14 +21176,15 @@ static bool menu_ss_ready(void) {
  * top left, in offscreen NDC, with UV 0..1 over the whole target; it is
  * rebuilt when the window size changes. Creates GPU resources and waits
  * idle, so it runs outside a frame beside ensure_ovl_ss. No-op when the
- * supersample pipe or quad failed at init or the window size is unknown. */
-static void ensure_menu_ss(void) {
-    if (!s_pipes.ovl_resolve_pipe || !s_ovl.menu.quad || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
+ * supersample pipe or quad failed at init or the window size is unknown.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void ensure_menu_ss(const nr_overlay_ctx *c) {
+    if (!c->resolve || !s_ovl.menu.quad || c->win_w <= 0 || c->win_h <= 0) return;
     if (!openpete_menu_is_open()) return;   /* don't allocate the big target until needed */
     openpete_menu_layout_t L; openpete_menu_get_layout(&L);
     const float pw = L.panel_x1 - L.panel_x0, ph = L.panel_y1 - L.panel_y0;
-    int rw = (int)(pw * (float)s_nr.win_h + 0.5f);
-    int rh = (int)(ph * (float)s_nr.win_h + 0.5f);
+    int rw = (int)(pw * (float)c->win_h + 0.5f);
+    int rh = (int)(ph * (float)c->win_h + 0.5f);
     if (rw < 1) rw = 1;
     if (rh < 1) rh = 1;
     int want_w = rw * MENU_SS_FACTOR, want_h = rh * MENU_SS_FACTOR;
@@ -21173,15 +21201,15 @@ static void ensure_menu_ss(void) {
     }
     /* Composite quad - the panel rect (flush top-left) in offscreen NDC; UV 0..1
      * over the whole SS target (v0 top, top-down). Same construction as ovl_quad. */
-    if (s_ovl.menu_quad_win_w != s_nr.win_w || s_ovl.menu_quad_win_h != s_nr.win_h) {
-        float rw_ndc = pw * (float)s_nr.win_h / (float)s_nr.win_w * 2.0f;
+    if (s_ovl.menu_quad_win_w != c->win_w || s_ovl.menu_quad_win_h != c->win_h) {
+        float rw_ndc = pw * (float)c->win_h / (float)c->win_w * 2.0f;
         float rh_ndc = ph * 2.0f;
         rhi_vertex q[6];
         build_panel(q, -1.0f + rw_ndc * 0.5f, 1.0f - rh_ndc * 0.5f,
                     rw_ndc * 0.5f, rh_ndc * 0.5f, 0.0f, 0.0f, 1.0f, 1.0f);
         rhi_wait_idle(s_nr.dev);
         rhi_update_buffer(s_ovl.menu.quad, q, sizeof(q));
-        s_ovl.menu_quad_win_w = s_nr.win_w; s_ovl.menu_quad_win_h = s_nr.win_h;
+        s_ovl.menu_quad_win_w = c->win_w; s_ovl.menu_quad_win_h = c->win_h;
     }
 }
 
@@ -21190,13 +21218,14 @@ static void ensure_menu_ss(void) {
  * The pass is its own render-target pass, so it runs before the offscreen
  * pass opens. The layer is mapped over the menu panel's rect. No-op unless
  * the supersample path is ready, the menu is open and at least one glyph
- * triangle is built. */
-static void prepare_menu_ss(void) {
-    if (!menu_ss_ready() || !openpete_menu_is_open() || s_menu_glyph_n < 3) return;
+ * triangle is built.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void prepare_menu_ss(const nr_overlay_ctx *c) {
+    if (!menu_ss_ready(c) || !openpete_menu_is_open() || s_menu_glyph_n < 3) return;
     openpete_menu_layout_t L; openpete_menu_get_layout(&L);
     const float pw = L.panel_x1 - L.panel_x0, ph = L.panel_y1 - L.panel_y0;
     rhi_begin_render_target(s_nr.dev, s_ovl.menu.tex, 0.0f, 0.0f, 0.0f, 0.0f);  /* transparent */
-    draw_menu_glyphs_3d(2.0f / pw, 2.0f / ph);
+    draw_menu_glyphs_3d(c, 2.0f / pw, 2.0f / ph);
     rhi_end_render_target(s_nr.dev, s_ovl.menu.tex);
 }
 
@@ -21209,13 +21238,14 @@ static void prepare_menu_ss(void) {
  * when that path is ready, with a MENU_OUTLINE_PX dark outline around the
  * glyphs (the border's vertices carry OPENPETE_HUD_ALPHA_NO_OUTLINE and take
  * none), else draws directly as depth-isolated 3D glyphs without one.
+ * @param c The pipelines, extent and stats level of this picture.
  * @return The glyph-layer vertices drawn, 0 when no glyph layer drew. */
-static int draw_menu_overlay(void) {
-    if (!openpete_menu_is_open() || !s_ovl.menu_vb || s_nr.win_w <= 0 || s_nr.win_h <= 0)
+static int draw_menu_overlay(const nr_overlay_ctx *c) {
+    if (!openpete_menu_is_open() || !s_ovl.menu_vb || c->win_w <= 0 || c->win_h <= 0)
         return 0;
     openpete_menu_layout_t L;
     openpete_menu_get_layout(&L);
-    const float ax = 2.0f * (float)s_nr.win_h / (float)s_nr.win_w;
+    const float ax = 2.0f * (float)c->win_h / (float)c->win_w;
     const float ay = 2.0f;
 
     static rhi_vertex buf[MENU_MAX_VERTS];
@@ -21238,8 +21268,8 @@ static int draw_menu_overlay(void) {
     rhi_update_buffer(s_ovl.menu_vb, buf, (size_t)n * sizeof(rhi_vertex));
     rhi_reset_scissor(s_nr.dev);
 
-    if (sub_n > 0 && s_pipes.gouraud_hud_pipes[NR_BLEND_SUB]) {
-        bind_plain_pipe(s_pipes.gouraud_hud_pipes[NR_BLEND_SUB]);
+    if (sub_n > 0 && c->hud_sub) {
+        bind_plain_pipe(c->hud_sub);
         rhi_bind_vertex_buffer(s_nr.dev, s_ovl.menu_vb);
         rhi_draw(s_nr.dev, (uint32_t)sub_n, (uint32_t)sub0);
     }
@@ -21250,15 +21280,15 @@ static int draw_menu_overlay(void) {
      * panel via the FPS overlay's resolve pipe (anti-aliased 3D text). 1× fallback:
      * draw the glyphs directly (depth-isolated), the original crisp-but-aliased
      * path. Either way the glyphs sit on top of the panel. */
-    if (menu_ss_ready() && s_menu_glyph_n >= 3) {
+    if (menu_ss_ready(c) && s_menu_glyph_n >= 3) {
         rhi_reset_scissor(s_nr.dev);
-        bind_plain_pipe(s_pipes.ovl_resolve_pipe);
+        bind_plain_pipe(c->resolve);
         rhi_bind_vram(s_nr.dev, s_ovl.menu.tex);
         push_overlay_resolve(MENU_SS_FACTOR, MENU_OUTLINE_PX);
         rhi_bind_vertex_buffer(s_nr.dev, s_ovl.menu.quad);
         rhi_draw(s_nr.dev, 6, 0);
     } else {
-        draw_menu_glyphs_3d(2.0f * (float)s_nr.win_h / (float)s_nr.win_w, 2.0f);
+        draw_menu_glyphs_3d(c, 2.0f * (float)c->win_h / (float)c->win_w, 2.0f);
     }
     return s_menu_glyph_n >= 3 ? s_menu_glyph_n : 0;
 }
@@ -21288,9 +21318,10 @@ unsigned long long openpete_native_osd_clamped(void) { return s_osd_glyph_clampe
  *
  * Requires the overlay resolve pipe, the quad and panel vertex buffers and
  * the s_ovl.osd.tex slot grid.
+ * @param c The pipelines, extent and stats level of this picture.
  * @return true when all four are present. */
-static bool osd_ss_ready(void) {
-    return s_pipes.ovl_resolve_pipe && s_ovl.osd.quad && s_ovl.osd_panel_vb &&
+static bool osd_ss_ready(const nr_overlay_ctx *c) {
+    return c->resolve && s_ovl.osd.quad && s_ovl.osd_panel_vb &&
            s_ovl.osd.tex;
 }
 
@@ -21319,16 +21350,17 @@ static bool osd_should_draw(void) {
  * osd_slot_px. The grid is
  * first allocated when a toast is live and is kept afterwards. No-op when
  * the OSD is disabled, the resolve pipe failed at init, or the window size
- * is unknown. Runs outside a frame. */
-static void ensure_osd_ss(void) {
-    if (!s_pipes.ovl_resolve_pipe || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
+ * is unknown. Runs outside a frame.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void ensure_osd_ss(const nr_overlay_ctx *c) {
+    if (!c->resolve || c->win_w <= 0 || c->win_h <= 0) return;
     if (!openpete_osd_enabled()) return;
     /* Lazy like s_ovl.menu.tex: the grid is large, and a session that never raises a
      * toast should never pay for it. */
     if (!s_ovl.osd.tex && !openpete_osd_any_live()) return;
 
-    int sw = (int)(OSD_SLOT_W * (float)s_nr.win_h + 0.5f);
-    int sh = (int)(OSD_GRID_H * (float)s_nr.win_h + 0.5f);
+    int sw = (int)(OSD_SLOT_W * (float)c->win_h + 0.5f);
+    int sh = (int)(OSD_GRID_H * (float)c->win_h + 0.5f);
     if (sw < 1) sw = 1;
     if (sh < 1) sh = 1;
     int want_w = sw * OSD_SS_FACTOR;
@@ -21354,9 +21386,10 @@ static void ensure_osd_ss(void) {
  * row r at y = r / window height), so one linear map covers the whole grid. The published
  * glyph list is read under the OSD publish mutex for the whole draw. No-op
  * unless the grid is ready, toasts draw on this present, at least one glyph
- * triangle is published and the slot extent is known. */
-static void prepare_osd_ss(void) {
-    if (!osd_ss_ready() || !osd_should_draw()) return;
+ * triangle is published and the slot extent is known.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void prepare_osd_ss(const nr_overlay_ctx *c) {
+    if (!osd_ss_ready(c) || !osd_should_draw()) return;
     int n;
     SDL_LockMutex(osd_pub_mx());
     n = s_osd_glyph_n;
@@ -21375,7 +21408,7 @@ static void prepare_osd_ss(void) {
      * publish it can block happens once per sim tick. Nothing else is taken
      * under it, so there is no lock order to get wrong. */
     SDL_LockMutex(osd_pub_mx());
-    draw_glyph_list_3d(s_osd_glyph_verts, s_osd_glyph_n,
+    draw_glyph_list_3d(c, s_osd_glyph_verts, s_osd_glyph_n,
                        s_ovl.osd_glyph_vb, OSD_GLYPH_MAX,
                        2.0f / sw, 2.0f / sh, 0.0f, 0.0f,
                        NULL, -1);
@@ -21390,9 +21423,10 @@ static void prepare_osd_ss(void) {
  * so the stats block, which claims first, is never overprinted. The toast
  * state machine (openpete_osd_present_update) advances on the present clock
  * before the draw gates, so toasts expire on schedule while a --record
- * capture or a missing supersample grid suppresses their pixels. */
-static void draw_osd_overlay(void) {
-    if (s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
+ * capture or a missing supersample grid suppresses their pixels.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void draw_osd_overlay(const nr_overlay_ctx *c) {
+    if (c->win_w <= 0 || c->win_h <= 0) return;
 
     /* Take the published table first: it is what says which toasts have
      * geometry at all, and the state machine must not start a toast's timer
@@ -21421,15 +21455,15 @@ static void draw_osd_overlay(void) {
      * frozen mid-life, and the whole stale pile would appear at once when
      * drawing resumed. They now live and die on schedule; only the pixels are
      * suppressed. */
-    if (nv <= 0 || !osd_ss_ready() || !osd_should_draw()) return;
+    if (nv <= 0 || !osd_ss_ready(c) || !osd_should_draw()) return;
 
     int slot_px_w, slot_px_h;   /* the grid, 1x pixels */
     osd_slot_px(&slot_px_w, &slot_px_h);
     if (slot_px_w <= 0 || slot_px_h <= 0) return;
     const int   anchor = openpete_osd_anchor();
-    const float ax   = 2.0f * (float)s_nr.win_h / (float)s_nr.win_w;
+    const float ax   = 2.0f * (float)c->win_h / (float)c->win_w;
     const float ay   = 2.0f;
-    const float ph   = (float)s_nr.win_h;
+    const float ph   = (float)c->win_h;
     const float M    = OPENPETE_ANCHOR_MARGIN;
     const float base = s_anchor_ledger.used[anchor];   /* what the stats block took */
     const float lo   = s_anchor_ledger.x_min + M, hi = s_anchor_ledger.x_max - M;
@@ -21506,10 +21540,10 @@ static void draw_osd_overlay(void) {
     if (drawn <= 0) return;
     s_osd_composited += (unsigned)drawn;   /* engagement counter: a green must prove it engaged */
 
-    if (pn > 0 && s_pipes.gouraud_hud_pipes[NR_BLEND_SUB]) {
+    if (pn > 0 && c->hud_sub) {
         rhi_update_buffer(s_ovl.osd_panel_vb, panels, (size_t)pn * sizeof(rhi_vertex));
         rhi_reset_scissor(s_nr.dev);
-        bind_plain_pipe(s_pipes.gouraud_hud_pipes[NR_BLEND_SUB]);
+        bind_plain_pipe(c->hud_sub);
         rhi_bind_vertex_buffer(s_nr.dev, s_ovl.osd_panel_vb);
         rhi_draw(s_nr.dev, (uint32_t)pn, 0);
     }
@@ -21527,12 +21561,80 @@ static void draw_osd_overlay(void) {
     if (qn <= 0 || !s_ovl.osd.quad) return;
     rhi_update_buffer(s_ovl.osd.quad, quads, (size_t)qn * sizeof(rhi_vertex));
     rhi_reset_scissor(s_nr.dev);
-    bind_plain_pipe(s_pipes.ovl_resolve_pipe);
+    bind_plain_pipe(c->resolve);
     rhi_bind_vram(s_nr.dev, s_ovl.osd.tex);
     push_overlay_resolve(OSD_SS_FACTOR, OSD_OUTLINE_PX);
     rhi_bind_vertex_buffer(s_nr.dev, s_ovl.osd.quad);
     for (int i = 0; i < cn; i++)
         rhi_draw(s_nr.dev, 6, (uint32_t)(i * 6));
+}
+
+/** @brief Place the overlays of a picture and size what they draw into.
+ *
+ * Runs outside a frame: a target that changes size waits the device idle.
+ * @param c The pipelines, extent and stats level of this picture. */
+static void nr_overlays_size(const nr_overlay_ctx *c)
+{
+    overlay_layout_update(c);
+    ensure_ovl_ss(c);
+    ensure_menu_ss(c);
+    ensure_osd_ss(c);
+    ensure_version_ss(c);
+}
+
+/** @brief Render the overlays' supersampled layers, each in its own render pass.
+ *
+ * Runs inside a frame and before the pass the overlays are drawn into, since
+ * render passes do not nest.
+ * @param c The pipelines, extent and stats level of this picture.
+ * @param zones Whether each layer is timed in a GPU zone of its own. */
+static void nr_overlays_prepare(const nr_overlay_ctx *c, bool zones)
+{
+    static const struct { const char *zone; void (*prepare)(const nr_overlay_ctx *); } k_layers[] = {
+        { "ovl_ss", prepare_perf_overlay_ss },
+        { "menu_ss", prepare_menu_ss },
+        { "osd_ss", prepare_osd_ss },
+        { "ver_ss", prepare_version_ss },
+    };
+    for (size_t i = 0; i < sizeof k_layers / sizeof k_layers[0]; i++) {
+        if (zones) rhi_gpu_zone_begin(s_nr.dev, k_layers[i].zone);
+        k_layers[i].prepare(c);
+        if (zones) rhi_gpu_zone_end(s_nr.dev);
+    }
+}
+
+/** @brief Draw the overlays into the open pass: the stats block, the version line, the messages, the settings menu on top.
+ *
+ * @param c The pipelines, extent and stats level of this picture.
+ * @return The settings menu's glyph-layer vertices drawn. */
+static int nr_overlays_draw(const nr_overlay_ctx *c)
+{
+    draw_perf_overlay(c);
+    draw_version_overlay(c);
+    draw_osd_overlay(c);
+    return draw_menu_overlay(c);
+}
+
+/** @brief Return how often the stats block's target was rasterized and how often a present reused it.
+ *
+ * @param reused Receives the presents that reused the held raster.
+ * @return The rasters run. */
+static unsigned long long nr_overlays_perf_rasters(unsigned long long *reused)
+{
+    *reused = s_ovl.perf_reused;
+    return s_ovl.perf_rasters;
+}
+
+/** @brief Return what the overlays take from the renderer for the picture being composed.
+ *
+ * @return The live pipelines, the extent in s_nr and the latched stats level. */
+static nr_overlay_ctx overlay_ctx(void)
+{
+    return (nr_overlay_ctx){
+        .resolve = s_pipes.ovl_resolve_pipe, .gouraud = s_pipes.gouraud_pipe,
+        .hud_avg = s_pipes.gouraud_hud_pipes[NR_BLEND_AVG], .hud_sub = s_pipes.gouraud_hud_pipes[NR_BLEND_SUB],
+        .win_w = s_nr.win_w, .win_h = s_nr.win_h, .perf_level = s_perf_stats,
+    };
 }
 
 static int freeze_bd_on(void);
@@ -21832,9 +21934,11 @@ unsigned openpete_native_render_begin_refused(void)
 void openpete_native_present_census_report(void)
 {
     nr_log_window_state(s_nr.window, "exit");
-    if (s_ovl.perf_rasters || s_ovl.perf_reused)
+    unsigned long long reused;
+    const unsigned long long rasters = nr_overlays_perf_rasters(&reused);
+    if (rasters || reused)
         OPL_INFO_F("present-census", "stats overlay: %llu raster(s) of its supersample target, "
-                   "%llu present(s) reused the held raster", s_ovl.perf_rasters, s_ovl.perf_reused);
+                   "%llu present(s) reused the held raster", rasters, reused);
     if (!s_pc.total && !s_pc.begin_refused) return;
     for (int k = 0; k < PC_KINDS; k++) {
         unsigned tot = 0;
@@ -21949,10 +22053,8 @@ static bool draw_scene_or_vram(const nr_view *view, bool vram)
 static void draw_live_chrome(void)
 {
     if (s_overlay_live) {
-        draw_perf_overlay();
-        draw_version_overlay();
-        draw_osd_overlay();
-        draw_menu_overlay();
+        const nr_overlay_ctx c = overlay_ctx();
+        (void)nr_overlays_draw(&c);
     }
     if (s_overlay_live && !native_postfx_point_active(0))
         openpete_devui_render(s_nr.dev);
@@ -24569,7 +24671,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     NR_PROF_BEGIN("render.setup");   /* layout, resize debounce, target allocation */
     s_last_frame_presented = 0;
     ps_apply_geometry();
-    glyph_lists_latch();
+    nr_overlays_latch();
     record_extent_pin();
     /* Detect window-size changes WITHOUT polling SDL events (the host loop
      * owns the event queue, and stealing events would starve PsyCross input). */
@@ -24658,11 +24760,8 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     rr_plan_live();            /* --resolution base, from the latched value and the layout */
     ensure_native_rtt(true);   /* reference size, or the --resolution base */
     ensure_ss_rtt();           /* SSAA supersampled scene target (--ssaa>1, vk mode) */
-    overlay_layout_update();   /* anchor ledger: where each chrome block sits this present */
-    ensure_ovl_ss();           /* stats-overlay supersample target + composite quad */
-    ensure_menu_ss();          /* settings-menu glyph supersample (lazy, while open) */
-    ensure_osd_ss();           /* OSD toast slot grid (lazy, once a toast exists) */
-    ensure_version_ss();       /* version-line buffers + SS target (lazy, once it is up) */
+    const nr_overlay_ctx ovl_setup = overlay_ctx();
+    nr_overlays_size(&ovl_setup);   /* where each chrome block sits this present, and its targets */
     ensure_opaque_depth(od_serve(rr_live_base())); /* WORLD-opaque depth pre-pass target, at the base under --resolution */
     const bool drawable = ensure_terrain_key_targets(); /* key-contest images: bound by every scene-pipe draw, chrome first */
     NR_PROF_END();   /* render.setup */
@@ -24731,22 +24830,11 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     if (pt_on) { pt_t1 = openpete_phase_now_us(); openpete_phase_add(OPPT_PREPASS, pt_t1 - pt_t0); pt_t0 = pt_t1; }
 
     s_overlay_live = 1;                       /* this is the live present -> allow the stats overlay */
-    /* Render the overlay glyphs at OVL_SS_FACTOR× into s_ovl.perf.tex now - its own
-     * render pass, so it must precede compose_variant's offscreen pass.
-     * compose's draw_perf_overlay then composites the downsampled result. */
+    /* The overlays' glyph layers are render passes of their own, so they
+     * precede compose_variant's offscreen pass, which composites them. */
     NR_PROF_BEGIN("cmp.ss");
-    rhi_gpu_zone_begin(s_nr.dev, "ovl_ss");
-    prepare_perf_overlay_ss();
-    rhi_gpu_zone_end(s_nr.dev);
-    rhi_gpu_zone_begin(s_nr.dev, "menu_ss");
-    prepare_menu_ss();         /* menu glyphs at MENU_SS_FACTOR× -> s_ovl.menu.tex (own pass) */
-    rhi_gpu_zone_end(s_nr.dev);
-    rhi_gpu_zone_begin(s_nr.dev, "osd_ss");
-    prepare_osd_ss();          /* toast slot grid at OSD_SS_FACTOR× (own pass) */
-    rhi_gpu_zone_end(s_nr.dev);
-    rhi_gpu_zone_begin(s_nr.dev, "ver_ss");
-    prepare_version_ss();      /* version line at OVL_SS_FACTOR× (own pass) */
-    rhi_gpu_zone_end(s_nr.dev);
+    const nr_overlay_ctx ovl_layers = overlay_ctx();   /* read again: the frame's start can install pipelines */
+    nr_overlays_prepare(&ovl_layers, true);
     NR_PROF_END();   /* cmp.ss */
     NR_PROF_BEGIN("render.compose");
     rhi_gpu_zone_begin(s_nr.dev, "compose");
@@ -26662,12 +26750,9 @@ static void shot_chrome_setup(int w, int h) OP_REQUIRES_SHARED(sim)
     if (!shot_chrome_on()) return;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
-    glyph_lists_latch();
-    overlay_layout_update();
-    ensure_ovl_ss();
-    ensure_menu_ss();
-    ensure_osd_ss();
-    ensure_version_ss();
+    nr_overlays_latch();
+    const nr_overlay_ctx c = overlay_ctx();
+    nr_overlays_size(&c);
     shot_chrome_leave(&sv);
 }
 
@@ -26683,10 +26768,8 @@ static void shot_chrome_prepare(int w, int h) OP_REQUIRES_SHARED(sim)
     if (!shot_chrome_on()) return;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
-    prepare_perf_overlay_ss();
-    prepare_menu_ss();
-    prepare_osd_ss();
-    prepare_version_ss();
+    const nr_overlay_ctx c = overlay_ctx();
+    nr_overlays_prepare(&c, false);
     shot_chrome_leave(&sv);
 }
 
@@ -26705,10 +26788,8 @@ static int shot_chrome_draw(int w, int h) OP_REQUIRES_SHARED(sim)
     if (!shot_chrome_on()) return 0;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
-    draw_perf_overlay();
-    draw_version_overlay();
-    draw_osd_overlay();
-    const int menu_verts = draw_menu_overlay();
+    const nr_overlay_ctx c = overlay_ctx();
+    const int menu_verts = nr_overlays_draw(&c);
     shot_chrome_leave(&sv);
     return menu_verts;
 }
