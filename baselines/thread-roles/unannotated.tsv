@@ -1157,6 +1157,7 @@ core/renderer/native_render.c	-	s_area_fade_presents	static	-
 core/renderer/native_render.c	-	s_background_requested	static	-	
 core/renderer/native_render.c	-	s_bdl	static	-	presenting thread: the present thread while eager production is active, the host loop otherwise; the display handoff orders them
 core/renderer/native_render.c	-	s_bdt	static	-	owed: declared with no form and no row before the new-global refusal
+core/renderer/native_render.c	-	s_bound_census	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_box	static	-	
 core/renderer/native_render.c	-	s_canon_repeat	static	-	
 core/renderer/native_render.c	-	s_capture_drawn	static	-	
@@ -1234,6 +1235,7 @@ core/renderer/native_render.c	-	s_fbsnap_game_sel	static	-
 core/renderer/native_render.c	-	s_fbsnap_want_frame	static	-	
 core/renderer/native_render.c	-	s_feed_census	static	-	
 core/renderer/native_render.c	-	s_final_window	static	-	owed: declared with no form and no row before the new-global refusal
+core/renderer/native_render.c	-	s_flip_plant	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_fov_deg	static	-	
 core/renderer/native_render.c	-	s_fov_lbl_H	static	-	
 core/renderer/native_render.c	-	s_fov_lbl_yrow	static	-	
@@ -1373,6 +1375,7 @@ core/renderer/native_render.c	-	s_pfx_prev_w	static	-
 core/renderer/native_render.c	-	s_pfx_stamp	static	-	
 core/renderer/native_render.c	-	s_pfx_ubo	static	-	
 core/renderer/native_render.c	-	s_pipe_log	static	-	
+core/renderer/native_render.c	-	s_pipes	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_pp_m	static	-	
 core/renderer/native_render.c	-	s_pp_nspans	static	-	
 core/renderer/native_render.c	-	s_pp_spans	static	-	
@@ -1484,6 +1487,7 @@ core/renderer/native_render.c	-	s_torder_n	static	-	owed: declared with no form 
 core/renderer/native_render.c	-	s_tp_census_on	static	-	
 core/renderer/native_render.c	-	s_tp_dump_on	static	-	
 core/renderer/native_render.c	-	s_tp_resolve_log	static	-	
+core/renderer/native_render.c	-	s_twins	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_txmat_b	static	-	
 core/renderer/native_render.c	-	s_txsort_scene	static	-	
 core/renderer/native_render.c	-	s_under_player_slot	static	atomic	owed: declared with no form and no row before the new-global refusal
@@ -1524,6 +1528,7 @@ core/renderer/native_render.c	-	s_vramfb_vb	static	-
 core/renderer/native_render.c	-	s_vsync	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_wireframe	static	-	
 core/renderer/native_render.c	-	s_wireframe_pending	static	-	
+core/renderer/native_render.c	-	s_words_plant	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_ws_factor_prod	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	actor_own_key_on	s_on	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	alpha_census	bx0	local	-	

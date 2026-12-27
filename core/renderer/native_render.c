@@ -5349,13 +5349,13 @@ typedef struct { unsigned list, gen; float rw, rh; const rhi_pipeline *pipe; } o
  * draw with their filtered stages; every other pipeline of the eager set keeps
  * nearest under every filter. */
 typedef struct {
-    rhi_pipeline *scene_tex_pipe;
-    rhi_pipeline *scene_tex_mark_pipe;
-    rhi_pipeline *scene_tex_blend_pipe;
-    rhi_pipeline *scene_tex_add_pipe;
-    rhi_pipeline *scene_tex_qadd_pipe;
-    rhi_pipeline *scene_tex_sub_pipe;
-    rhi_pipeline *scene_tex_sub_decal_pipe;
+    rhi_pipeline *scene_tex_pipe;     /* opaque textured scene tris (VRAM sampler) */
+    rhi_pipeline *scene_tex_mark_pipe;/* WORLD-opaque textured + stencil-MARK coverage (may be NULL -> plain pipe, no hole-fill) */
+    rhi_pipeline *scene_tex_blend_pipe; /* semi-transparent (ABE) textured tris (alpha, ABR mode 0) */
+    rhi_pipeline *scene_tex_add_pipe; /* additive (ABR mode 1, B+F) textured tris - flame */
+    rhi_pipeline *scene_tex_qadd_pipe; /* quarter-additive (ABR mode 3, B+F/4) textured tris - glass */
+    rhi_pipeline *scene_tex_sub_pipe; /* subtractive (ABR mode 2, B-F) textured tris - moby shadows (plain depth test + bias; the fallback when the depth pre-pass is unavailable) */
+    rhi_pipeline *scene_tex_sub_decal_pipe; /* moby shadows as a DEPTH-AWARE decal: shadow_decal_tex.frag samples opaque_depth (set 0) + VRAM (set 1); depth-test OFF, the shader owns wall/steep/platform occlusion. NULL -> fall back to scene_tex_sub_pipe */
     rhi_pipeline *scene_tex_punch_pipe;
 } nr_filtered_set;
 
@@ -5364,46 +5364,111 @@ typedef struct {
  * its prerequisite is missing. */
 typedef struct {
     rhi_pipeline *blit_pipe;
+    /* The native-display panel samples the PSX VRAM mirror (R16_UINT) through
+     * the ported PSX sampler. */
     rhi_pipeline *vram_pipe;
+    /* Native 3D render: gouraud triangles (quad.vert/quad.frag) for
+     * the cyclorama/sky scene the game pushes in. Replaces the VRAM re-display
+     * in panel 0 when a scene is present. */
     rhi_pipeline *gouraud_pipe;
-    rhi_pipeline *gouraud_blend_pipe;
-    rhi_pipeline *gouraud_sub_pipe;
-    rhi_pipeline *gouraud_sub_ztest_pipe;
-    rhi_pipeline *gouraud_sub_fade_pipe;
-    rhi_pipeline *prepass_pipe;
-    rhi_pipeline *prepass_depth_pipe;
-    rhi_pipeline *prepass_tex_pipe;
-    rhi_pipeline *gouraud_add_pipe;
-    rhi_pipeline *gouraud_noz_pipe;
-    rhi_pipeline *portal_mask_pipe;
-    rhi_pipeline *portal_far_pipe;
+    rhi_pipeline *gouraud_blend_pipe; /* semi-transparent UNTEXTURED gouraud (alpha, ABR mode 0) */
+    rhi_pipeline *gouraud_sub_pipe;   /* subtractive UNTEXTURED gouraud (ABR mode 2, B-F) - the Spyro shadow as a DEPTH-AWARE decal (shadow_decal.frag samples opaque_depth at set 0; depth-test OFF, the shader owns occlusion) */
+    rhi_pipeline *gouraud_sub_ztest_pipe; /* fallback subtractive pipe (plain depth test + hw depth bias) when the depth pre-pass is unavailable */
+    rhi_pipeline *gouraud_sub_fade_pipe;  /* subtractive, depth-test OFF, quad.frag - the full-screen mode-2 fade (NOT the decal pipe, which would sample/discard) */
+    rhi_pipeline *prepass_pipe;       /* pre-pass backstop: depth + packed depth in colour */
+    rhi_pipeline *prepass_depth_pipe; /* pre-pass WORLD_FILL backing: depth only (colour-write-off) */
+    rhi_pipeline *prepass_tex_pipe;   /* WORLD pre-pass raster: footprint depth, packed depth blended where it paints */
+    rhi_pipeline *gouraud_add_pipe;   /* additive UNTEXTURED gouraud (ABR mode 1, B+F) - glow rings */
+    rhi_pipeline *gouraud_noz_pipe;   /* opaque UNTEXTURED gouraud, depth-test ON / write OFF ("noz" = no z WRITE) + stencil TEST - portal-sky colours inside the aperture mask */
+    rhi_pipeline *portal_mask_pipe;   /* invisible (colour-write-off) depth-tested stencil-MARK of the portal aperture */
+    rhi_pipeline *portal_far_pipe;    /* invisible stencil-TEST depth overwrite: resets the marked aperture to far depth (may be NULL -> no reset) */
     nr_filtered_set filtered;
-    rhi_pipeline *gouraud_qadd_pipe;
-    rhi_pipeline *hd_tex_pipe;
-    rhi_pipeline *hd_cutout_pipe;
-    rhi_pipeline *hd_cutout_mark_pipe;
+    rhi_pipeline *gouraud_qadd_pipe;  /* quarter-additive UNTEXTURED gouraud (ABR mode 3) */
+    rhi_pipeline *hd_tex_pipe;        /* HD replacement, HUD overlay: RGBA sampler, alpha blend, depth OFF */
+    rhi_pipeline *hd_cutout_pipe;     /* HD replacement, opaque scene: depth-tested, alpha-cutout */
+    rhi_pipeline *hd_cutout_mark_pipe;/* cutout twin with stencil MARK (WORLD group when hole-fill is on) */
+    /* Dragon-rescue front pass: colour-write-off twins of the three ACTOR_FRONT
+     * opaque pipes that REPLACE the stored depth (compare ALWAYS) - the
+     * cutscene actors evict the terrain from their own pixels and nowhere
+     * else. Same shaders as the twins they mirror, so the punched coverage is
+     * texel-exact (identical key/cutout discards). Any NULL -> the front pass
+     * degrades to a plain in-place actor draw (normal terrain occlusion). */
     rhi_pipeline *gouraud_punch_pipe;
     rhi_pipeline *hd_cutout_punch_pipe;
-    rhi_pipeline *hd_scene_blend_pipe;
-    rhi_pipeline *hd_scene_add_pipe;
-    rhi_pipeline *hd_scene_sub_pipe;
-    rhi_pipeline *hd_scene_qadd_pipe;
-    rhi_pipeline *freeze_overlay_pipe;
-    rhi_pipeline *freeze_plain_pipe;
-    rhi_pipeline *resolve_pipe;
-    rhi_pipeline *ovl_resolve_pipe;
-    rhi_pipeline *occl_pipe;
-    rhi_pipeline *gouraud_mark_pipe;
-    rhi_pipeline *gouraud_fill_pipe;
-    rhi_pipeline *terrain_key_pipe;
-    rhi_pipeline *terrain_key_tex_pipe;
-    rhi_pipeline *moby_rank_pipe;
-    rhi_pipeline *moby_rank_cutout_pipe;
-    rhi_pipeline *gouraud_hud_pipes[NR_BLEND_CLASSES];
-    rhi_pipeline *scene_tex_hud_pipes[NR_HUD_TEX_PIPES];
-    rhi_pipeline *moby_shell_pipe;
-    rhi_pipeline *moby_shell_intr_pipe;
+    rhi_pipeline *hd_scene_blend_pipe;/* HD replacement, alpha scene group (ABR 0): ztest, no zwrite */
+    rhi_pipeline *hd_scene_add_pipe;  /* HD replacement, additive scene group (ABR 1): ztest, no zwrite */
+    rhi_pipeline *hd_scene_sub_pipe;  /* mod textures, subtractive scene group (ABR 2): ztest, no zwrite */
+    rhi_pipeline *hd_scene_qadd_pipe; /* mod textures, quarter-additive scene group (ABR 3) */
+    rhi_pipeline *freeze_overlay_pipe;/* samples frozen_tex, luma + tint (set 0) */
+    rhi_pipeline *freeze_plain_pipe;  /* samples frozen_tex unaltered (set 0) */
+    rhi_pipeline *resolve_pipe;     /* psx_sample.vert + resolve.frag (box+gamma) */
+    rhi_pipeline *ovl_resolve_pipe;   /* overlay_resolve.frag, box + straight alpha, RHI_BLEND_ALPHA */
+    rhi_pipeline *occl_pipe;          /* occl_downsample.frag: prepass depth -> grid (may be NULL) */
+    rhi_pipeline *gouraud_mark_pipe;  /* WORLD-opaque untextured + stencil-MARK coverage (may be NULL -> plain pipe, no hole-fill) */
+    rhi_pipeline *gouraud_fill_pipe;  /* WORLD_FILL LP backing, stencil TEST_ZERO (paints only unmarked pixels; may be NULL -> no hole-fill) */
+    rhi_pipeline *terrain_key_pipe;   /* HP key pass (terrain_key.vert) */
+    rhi_pipeline *terrain_key_tex_pipe; /* textured keyed faces: alpha-aware
+                                         * cutout (psx_key_cutout.frag) - keys
+                                         * exist only on opaque texels */
+    rhi_pipeline *moby_rank_pipe;     /* untextured ranked faces (moby_rank.vert/.frag) */
+    rhi_pipeline *moby_rank_cutout_pipe; /* textured: alpha-aware cutout - rank
+                                          * exists only on opaque texels */
+    rhi_pipeline *gouraud_hud_pipes[NR_BLEND_CLASSES]; /* HUD overlay and panels: UNTEXTURED gouraud, depth-test OFF (on top), one pipe per blend class */
+    rhi_pipeline *scene_tex_hud_pipes[NR_HUD_TEX_PIPES]; /* HUD overlay: textured (VRAM sampler), depth-test OFF (on top), one pipe per texel STP selection and blend class */
+    rhi_pipeline *moby_shell_pipe;    /* the shell pre-pass: psx_scene.vert + moby_shell.frag */
+    rhi_pipeline *moby_shell_intr_pipe; /* the intruder pre-pass: psx_scene.vert + moby_shell_intr.frag */
 } nr_eager_set;
+
+static nr_eager_set s_pipes;
+
+/* The twins of the eager pipelines: each has its stock pipeline's description
+ * with another fragment stage and is drawn in its place: the cover twins where
+ * a portal preview must show, the shell twins on the opaque ACTOR faces. */
+typedef struct {
+    nr_cover_twin cover[NR_COVER_TWINS]; /* every CPU-fed blended world pipe and its portal cover twin (cover_family_create) */
+    int           cover_n;
+    nr_shell_twin shell[NR_SHELL_TWINS]; /* opaque ACTOR pipes and their shell twins */
+    int           shell_n;
+} nr_twin_set;
+static nr_twin_set s_twins;
+
+/* OPENPETE_BOUND_WORDS_PLANT: the texel filter announced by another thread
+ * in the middle of a compose, without the thread. The first compose runs
+ * with the filter announced throughout and sizes the words' run for its
+ * scene. Every later present starts without it, its key and depth passes
+ * included, whose reserves would else grow the run, and has it announced
+ * after the reserve of its compose. `late` plants the announcement alone;
+ * `force` also turns the compose's answer over after the reserve, the
+ * state cz_words_upload refuses. Read by
+ * tests/harness/check_bound_words.sh; a distribution build reads no plant. */
+typedef struct {
+    int      mode;       /* 0 unread, -1 off, 1 late, 2 force */
+    unsigned composes;
+    unsigned uploads;    /* words_presents ahead of the pack */
+    unsigned room;       /* vertices the words' run holds ahead of the pack */
+    unsigned over;       /* composes whose textured block exceeds that */
+    unsigned overrun;    /* of those, the ones that wrote words */
+} nr_words_plant;
+static nr_words_plant s_words_plant;
+
+/* OPENPETE_BOUND_CENSUS=1 (bound_census). */
+typedef struct {
+    int      mode;       /* 0 unread, -1 off, 1 on */
+    mod_fvec last;       /* float[6]: the last compose's screen coordinates */
+    int      last_n;     /* its triangles */
+} nr_bound_census;
+static nr_bound_census s_bound_census;
+
+/* OPENPETE_FILTER_FLIP_PLANT=1: the texture filter turned on, off and on
+ * again while the first rebuild compiles, by hand and on one thread. The
+ * run's first capture requests the filter and turns it off before it
+ * composes; the second turns it on again. Read by
+ * tests/harness/check_filter_flip.sh; a distribution build reads no plant. */
+typedef struct {
+    int      step;       /* 0 unread, -1 off, 1 turned on, 2 turned off, 3 on again */
+    unsigned made;       /* mod material pipelines asked for the first time in step 2 */
+} nr_flip_plant;
+static nr_flip_plant s_flip_plant;
 
 static struct {
     bool          enabled;
@@ -5437,63 +5502,14 @@ static struct {
     /* A --record capture holds the composed extent (win_w x win_h) and the
      * RHI offscreen extent fixed while it runs (record_extent_pin). */
     bool          rec_pinned;
-
     /* Reference panel: PsyCross's read-back frame (RGBA8). */
-    rhi_pipeline *blit_pipe;
     rhi_texture  *ref_tex;
     int           ref_w, ref_h;
     unsigned char *readback;    /* CPU readback scratch, ref_w*ref_h*4 */
     size_t        readback_cap;
-
-    /* The native-display panel samples the PSX VRAM mirror (R16_UINT) through
-     * the ported PSX sampler. */
-    rhi_pipeline *vram_pipe;
     rhi_texture  *vram_tex;
     rhi_texture  *drain_tex;   /* drain sub-cell key records (drain_records_build) */
     uint16_t     *vram_mirror;  /* NR_VRAM_W*NR_VRAM_H */
-
-    /* Native 3D render: gouraud triangles (quad.vert/quad.frag) for
-     * the cyclorama/sky scene the game pushes in. Replaces the VRAM re-display
-     * in panel 0 when a scene is present. */
-    rhi_pipeline *gouraud_pipe;
-    rhi_pipeline *gouraud_blend_pipe; /* semi-transparent UNTEXTURED gouraud (alpha, ABR mode 0) */
-    rhi_pipeline *gouraud_sub_pipe;   /* subtractive UNTEXTURED gouraud (ABR mode 2, B-F) - the Spyro shadow as a DEPTH-AWARE decal (shadow_decal.frag samples opaque_depth at set 0; depth-test OFF, the shader owns occlusion) */
-    rhi_pipeline *gouraud_sub_ztest_pipe; /* fallback subtractive pipe (plain depth test + hw depth bias) when the depth pre-pass is unavailable */
-    rhi_pipeline *gouraud_sub_fade_pipe;  /* subtractive, depth-test OFF, quad.frag - the full-screen mode-2 fade (NOT the decal pipe, which would sample/discard) */
-    rhi_pipeline *gouraud_add_pipe;   /* additive UNTEXTURED gouraud (ABR mode 1, B+F) - glow rings */
-    rhi_pipeline *gouraud_noz_pipe;   /* opaque UNTEXTURED gouraud, depth-test ON / write OFF ("noz" = no z WRITE) + stencil TEST - portal-sky colours inside the aperture mask */
-    rhi_pipeline *portal_mask_pipe;   /* invisible (colour-write-off) depth-tested stencil-MARK of the portal aperture */
-    rhi_pipeline *portal_far_pipe;    /* invisible stencil-TEST depth overwrite: resets the marked aperture to far depth (may be NULL -> no reset) */
-    rhi_pipeline *gouraud_mark_pipe;  /* WORLD-opaque untextured + stencil-MARK coverage (may be NULL -> plain pipe, no hole-fill) */
-    rhi_pipeline *scene_tex_mark_pipe;/* WORLD-opaque textured + stencil-MARK coverage (may be NULL -> plain pipe, no hole-fill) */
-    rhi_pipeline *gouraud_fill_pipe;  /* WORLD_FILL LP backing, stencil TEST_ZERO (paints only unmarked pixels; may be NULL -> no hole-fill) */
-    rhi_pipeline *scene_tex_pipe;     /* opaque textured scene tris (VRAM sampler) */
-    rhi_pipeline *scene_tex_blend_pipe; /* semi-transparent (ABE) textured tris (alpha, ABR mode 0) */
-    rhi_pipeline *scene_tex_add_pipe; /* additive (ABR mode 1, B+F) textured tris - flame */
-    rhi_pipeline *scene_tex_qadd_pipe; /* quarter-additive (ABR mode 3, B+F/4) textured tris - glass */
-    rhi_pipeline *gouraud_qadd_pipe;  /* quarter-additive UNTEXTURED gouraud (ABR mode 3) */
-    nr_cover_twin cover_twins[NR_COVER_TWINS]; /* every CPU-fed blended world pipe and its portal cover twin (cover_family_create) */
-    int           cover_twin_n;
-    rhi_pipeline *scene_tex_sub_pipe; /* subtractive (ABR mode 2, B-F) textured tris - moby shadows (plain depth test + bias; the fallback when the depth pre-pass is unavailable) */
-    rhi_pipeline *scene_tex_sub_decal_pipe; /* moby shadows as a DEPTH-AWARE decal: shadow_decal_tex.frag samples opaque_depth (set 0) + VRAM (set 1); depth-test OFF, the shader owns wall/steep/platform occlusion. NULL -> fall back to scene_tex_sub_pipe */
-    rhi_pipeline *gouraud_hud_pipes[NR_BLEND_CLASSES]; /* HUD overlay and panels: UNTEXTURED gouraud, depth-test OFF (on top), one pipe per blend class */
-    rhi_pipeline *scene_tex_hud_pipes[NR_HUD_TEX_PIPES]; /* HUD overlay: textured (VRAM sampler), depth-test OFF (on top), one pipe per texel STP selection and blend class */
-    rhi_pipeline *hd_tex_pipe;        /* HD replacement, HUD overlay: RGBA sampler, alpha blend, depth OFF */
-    rhi_pipeline *hd_cutout_pipe;     /* HD replacement, opaque scene: depth-tested, alpha-cutout */
-    rhi_pipeline *hd_cutout_mark_pipe;/* cutout twin with stencil MARK (WORLD group when hole-fill is on) */
-    /* Dragon-rescue front pass: colour-write-off twins of the three ACTOR_FRONT
-     * opaque pipes that REPLACE the stored depth (compare ALWAYS) - the
-     * cutscene actors evict the terrain from their own pixels and nowhere
-     * else. Same shaders as the twins they mirror, so the punched coverage is
-     * texel-exact (identical key/cutout discards). Any NULL -> the front pass
-     * degrades to a plain in-place actor draw (normal terrain occlusion). */
-    rhi_pipeline *gouraud_punch_pipe;
-    rhi_pipeline *scene_tex_punch_pipe;
-    rhi_pipeline *hd_cutout_punch_pipe;
-    rhi_pipeline *hd_scene_blend_pipe;/* HD replacement, alpha scene group (ABR 0): ztest, no zwrite */
-    rhi_pipeline *hd_scene_add_pipe;  /* HD replacement, additive scene group (ABR 1): ztest, no zwrite */
-    rhi_pipeline *hd_scene_sub_pipe;  /* mod textures, subtractive scene group (ABR 2): ztest, no zwrite */
-    rhi_pipeline *hd_scene_qadd_pipe; /* mod textures, quarter-additive scene group (ABR 3) */
     rhi_texture  *mat_pack_dummy;     /* 1x1 opaque white bound at set 1 for material
                                        * draws with no pack replacement (op_pack_tex
                                        * needs a valid RGBA descriptor either way) */
@@ -5504,38 +5520,6 @@ static struct {
     mod_fvec      scene_wordv;  /* its host side */
     unsigned      words_presents, words_verts;   /* composes that uploaded words, and their vertices */
     unsigned      words_refused; /* uploads refused because the host side held fewer vertices (cz_words_upload) */
-    /* OPENPETE_BOUND_WORDS_PLANT: the texel filter announced by another thread
-     * in the middle of a compose, without the thread. The first compose runs
-     * with the filter announced throughout and sizes the words' run for its
-     * scene. Every later present starts without it, its key and depth passes
-     * included, whose reserves would else grow the run, and has it announced
-     * after the reserve of its compose. `late` plants the announcement alone;
-     * `force` also turns the compose's answer over after the reserve, the
-     * state cz_words_upload refuses. Read by
-     * tests/harness/check_bound_words.sh; a distribution build reads no plant. */
-    struct {
-        int      mode;       /* 0 unread, -1 off, 1 late, 2 force */
-        unsigned composes;
-        unsigned uploads;    /* words_presents ahead of the pack */
-        unsigned room;       /* vertices the words' run holds ahead of the pack */
-        unsigned over;       /* composes whose textured block exceeds that */
-        unsigned overrun;    /* of those, the ones that wrote words */
-    } words_plant;
-    /* OPENPETE_BOUND_CENSUS=1 (bound_census). */
-    struct {
-        int      mode;       /* 0 unread, -1 off, 1 on */
-        mod_fvec last;       /* float[6]: the last compose's screen coordinates */
-        int      last_n;     /* its triangles */
-    } bound_census;
-    /* OPENPETE_FILTER_FLIP_PLANT=1: the texture filter turned on, off and on
-     * again while the first rebuild compiles, by hand and on one thread. The
-     * run's first capture requests the filter and turns it off before it
-     * composes; the second turns it on again. Read by
-     * tests/harness/check_filter_flip.sh; a distribution build reads no plant. */
-    struct {
-        int      step;       /* 0 unread, -1 off, 1 turned on, 2 turned off, 3 on again */
-        unsigned made;       /* mod material pipelines asked for the first time in step 2 */
-    } flip_plant;
     int           words_filter; /* 1 once a requested variant's texel filter covered model faces */
     unsigned      variants_shown; /* rebuilds installed: moves when the drawn pipeline variant does (variant_shown) */
     float         p0_cx, p0_hx, p0_hy; /* panel-0 fitted rect (clip space, cy=0) - the 4:3 CONTENT sub-rect */
@@ -5602,7 +5586,6 @@ static struct {
      * an allocation failure), so a large --ssaa degrades gracefully. ssaa==1 (or
      * ss_factor==1) disables it: the scene renders straight into the offscreen. */
     int           ssaa;             /* requested factor (opts->ssaa, >=1) */
-    rhi_pipeline *resolve_pipe;     /* psx_sample.vert + resolve.frag (box+gamma) */
     rhi_texture  *ss_rtt;           /* supersampled scene target (ss_w × ss_h) */
     int           ss_w, ss_h, ss_factor;
 
@@ -5619,8 +5602,6 @@ static struct {
     freeze_target_t frozen_prev;      /* the valid backdrop frozen_tex held before a size change */
     uint32_t      vj_applied;         /* scene id of the last VRAM journal entry uploaded */
     int           vj_applied_set;     /* vj_applied holds an upload */
-    rhi_pipeline *freeze_overlay_pipe;/* samples frozen_tex, luma + tint (set 0) */
-    rhi_pipeline *freeze_plain_pipe;  /* samples frozen_tex unaltered (set 0) */
     rhi_buffer   *fs_quad_vb;         /* full-target (-1..1) quad, UV 0..1 (RT copies) */
     rhi_buffer   *overlay_vb;         /* FPS overlay glyph quads (NDC), rebuilt per present */
     rhi_buffer   *version_vb;         /* build-version line glyphs (NDC), into its SS target */
@@ -5645,7 +5626,6 @@ static struct {
     unsigned      ovl_ss_gen;         /* bumped on each (re)creation of ovl_ss */
     ovl_ss_key_t  ovl_ss_held;        /* what ovl_ss holds (prepare_perf_overlay_ss); gen 0: nothing */
     unsigned long long ovl_ss_rasters, ovl_ss_reused;   /* rasters run, presents that reused one */
-    rhi_pipeline *ovl_resolve_pipe;   /* overlay_resolve.frag, box + straight alpha, RHI_BLEND_ALPHA */
     rhi_buffer   *ovl_quad_vb;        /* composite quad at the overlay's screen rect */
     int           ovl_quad_win_w, ovl_quad_win_h;
     float         ovl_quad_ox, ovl_quad_oy; /* overlay-space top-left the quad was built at (the anchor ledger's placement for the perf block) */
@@ -5680,7 +5660,6 @@ static struct {
     rhi_buffer   *osd_glyph_vb;       /* toast glyphs + frames (NDC, depth-tested) */
     rhi_buffer   *osd_quad_vb;        /* one composite quad per visible toast */
     rhi_buffer   *osd_panel_vb;       /* the toasts' subtractive panels */
-
     /* Depth-aware decal infrastructure: the WORLD-opaque depth PRE-PASS.
      * Rendered ONCE per present in the FULL-EXTENT PSX mapping at
      * max(ref, window) resolution; every consumer pass (native_rtt / SSAA /
@@ -5690,9 +5669,6 @@ static struct {
      * carries a Spyro shadow (blend-3 untextured tris); NULL means the decal
      * falls back to the plain depth-tested subtractive pipe. Reusable by future
      * depth-aware passes (glow auras, soft particles). */
-    rhi_pipeline *prepass_pipe;       /* pre-pass backstop: depth + packed depth in colour */
-    rhi_pipeline *prepass_depth_pipe; /* pre-pass WORLD_FILL backing: depth only (colour-write-off) */
-    rhi_pipeline *prepass_tex_pipe;   /* WORLD pre-pass raster: footprint depth, packed depth blended where it paints */
     rhi_texture  *opaque_depth;       /* rhi_create_render_target_depth_sampled */
     int           od_w, od_h;         /* current opaque_depth allocation */
     int           od_off;             /* OPENPETE_DEPTH_PREPASS=0 in force (depth_prepass_enabled) */
@@ -5710,10 +5686,6 @@ static struct {
     float         kod_vw, kod_vh;     /* the viewport key_opaque_depth_pass filled */
     unsigned      kod_passes;         /* key_opaque_depth_pass draws, for the engagement line */
     rhi_buffer   *prepass_vb;         /* WORLD-opaque clip geometry, one batched draw */
-    rhi_pipeline *terrain_key_pipe;   /* HP key pass (terrain_key.vert) */
-    rhi_pipeline *terrain_key_tex_pipe; /* textured keyed faces: alpha-aware
-                                         * cutout (psx_key_cutout.frag) - keys
-                                         * exist only on opaque texels */
     rhi_buffer   *terrain_key_vb;     /* HP-opaque clip geometry, per-present ring */
     rhi_texture  *terrain_key_depth;  /* terrain og-key image (set 2) */
     rhi_texture  *moby_key_depth;     /* prop TRUE-depth image (set 3) - split so
@@ -5743,9 +5715,6 @@ static struct {
                                        * pass's clear, so an empty batch's pass would
                                        * rewrite the same bits; 0 after a drawn batch
                                        * and on every (re)allocation */
-    rhi_pipeline *moby_rank_pipe;     /* untextured ranked faces (moby_rank.vert/.frag) */
-    rhi_pipeline *moby_rank_cutout_pipe; /* textured: alpha-aware cutout - rank
-                                          * exists only on opaque texels */
     int           tk_w, tk_h;         /* current key-image allocations (shared dims) */
     rhi_texture  *key_stand_in;       /* the one image in every key slot while the set is refused */
     int           ss_ask[3];          /* the window or base and factor ss_rtt was last asked for at */
@@ -5759,12 +5728,7 @@ static struct {
     rhi_texture  *moby_shell_intr_rt; /* its intruder image (set 6): depth = the
                                        * nearest intruder candidate of anything
                                        * else behind the shell (moby_shell_intr.frag) */
-    rhi_pipeline *moby_shell_pipe;    /* the shell pre-pass: psx_scene.vert + moby_shell.frag */
-    rhi_pipeline *moby_shell_intr_pipe; /* the intruder pre-pass: psx_scene.vert + moby_shell_intr.frag */
     rhi_buffer   *moby_shell_vb;      /* the shell pre-pass vertices, one generation per scene target */
-    nr_shell_twin shell_twins[NR_SHELL_TWINS]; /* opaque ACTOR pipes and their shell twins */
-    int           shell_twin_n;
-    rhi_pipeline *occl_pipe;          /* occl_downsample.frag: prepass depth -> grid (may be NULL) */
     rhi_texture  *occl_grid;          /* OCCL_GW×OCCL_GH grid RT (may be NULL -> no culling) */
     rhi_texture  *occl_rows;          /* OCCL_GW×od_h row-reduced pre-pass, the grid's source (NULL -> no culling) */
 } s_nr;
@@ -6146,7 +6110,7 @@ static int shell_family_create(rhi_device* dev, const nr_shell_src* src, int n,
  * @param built Nonzero when the front shell was built. */
 static void shell_pipes_report(int built)
 {
-    if (built && (!s_nr.moby_shell_pipe || !s_nr.moby_shell_intr_pipe || !s_nr.moby_shell_vb))
+    if (built && (!s_pipes.moby_shell_pipe || !s_pipes.moby_shell_intr_pipe || !s_nr.moby_shell_vb))
         OPL_ERROR_F("native", "moby front-shell pass unavailable; opaque ACTOR faces draw at true depth");
 }
 
@@ -8380,63 +8344,63 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     op_live_set(&s_vsync_want, s_vsync);
     s_nr.win_w       = w;
     s_nr.win_h       = h;
-    s_nr.blit_pipe    = P.blit_pipe;
-    s_nr.vram_pipe    = P.vram_pipe;
-    s_nr.gouraud_pipe = P.gouraud_pipe;
-    s_nr.gouraud_blend_pipe = P.gouraud_blend_pipe;
-    s_nr.gouraud_sub_pipe = P.gouraud_sub_pipe;
-    s_nr.gouraud_sub_ztest_pipe = P.gouraud_sub_ztest_pipe;
-    s_nr.gouraud_sub_fade_pipe = P.gouraud_sub_fade_pipe;
-    s_nr.prepass_pipe = P.prepass_pipe;
-    s_nr.prepass_depth_pipe = P.prepass_depth_pipe;
-    s_nr.prepass_tex_pipe = P.prepass_tex_pipe;
+    s_pipes.blit_pipe    = P.blit_pipe;
+    s_pipes.vram_pipe    = P.vram_pipe;
+    s_pipes.gouraud_pipe = P.gouraud_pipe;
+    s_pipes.gouraud_blend_pipe = P.gouraud_blend_pipe;
+    s_pipes.gouraud_sub_pipe = P.gouraud_sub_pipe;
+    s_pipes.gouraud_sub_ztest_pipe = P.gouraud_sub_ztest_pipe;
+    s_pipes.gouraud_sub_fade_pipe = P.gouraud_sub_fade_pipe;
+    s_pipes.prepass_pipe = P.prepass_pipe;
+    s_pipes.prepass_depth_pipe = P.prepass_depth_pipe;
+    s_pipes.prepass_tex_pipe = P.prepass_tex_pipe;
     s_nr.prepass_vb   = B.prepass_vb;
-    s_nr.terrain_key_pipe = P.terrain_key_pipe;
-    s_nr.terrain_key_tex_pipe = P.terrain_key_tex_pipe;
+    s_pipes.terrain_key_pipe = P.terrain_key_pipe;
+    s_pipes.terrain_key_tex_pipe = P.terrain_key_tex_pipe;
     s_nr.terrain_key_vb   = B.terrain_key_vb;
-    s_nr.moby_rank_pipe = P.moby_rank_pipe;
-    s_nr.moby_rank_cutout_pipe = P.moby_rank_cutout_pipe;
-    s_nr.gouraud_add_pipe = P.gouraud_add_pipe;
-    s_nr.gouraud_noz_pipe = P.gouraud_noz_pipe;
-    s_nr.portal_mask_pipe = P.portal_mask_pipe;
-    s_nr.portal_far_pipe = P.portal_far_pipe;         /* may be NULL -> no aperture depth reset */
-    s_nr.gouraud_mark_pipe = P.gouraud_mark_pipe;     /* may be NULL -> no hole-fill */
-    s_nr.scene_tex_mark_pipe = P.filtered.scene_tex_mark_pipe; /* may be NULL -> no hole-fill */
-    s_nr.gouraud_fill_pipe = P.gouraud_fill_pipe;     /* may be NULL -> no hole-fill */
-    s_nr.scene_tex_pipe = P.filtered.scene_tex_pipe;
-    s_nr.scene_tex_blend_pipe = P.filtered.scene_tex_blend_pipe;
-    s_nr.scene_tex_add_pipe = P.filtered.scene_tex_add_pipe;
-    s_nr.scene_tex_qadd_pipe = P.filtered.scene_tex_qadd_pipe;
-    s_nr.gouraud_qadd_pipe = P.gouraud_qadd_pipe;
+    s_pipes.moby_rank_pipe = P.moby_rank_pipe;
+    s_pipes.moby_rank_cutout_pipe = P.moby_rank_cutout_pipe;
+    s_pipes.gouraud_add_pipe = P.gouraud_add_pipe;
+    s_pipes.gouraud_noz_pipe = P.gouraud_noz_pipe;
+    s_pipes.portal_mask_pipe = P.portal_mask_pipe;
+    s_pipes.portal_far_pipe = P.portal_far_pipe;         /* may be NULL -> no aperture depth reset */
+    s_pipes.gouraud_mark_pipe = P.gouraud_mark_pipe;     /* may be NULL -> no hole-fill */
+    s_pipes.filtered.scene_tex_mark_pipe = P.filtered.scene_tex_mark_pipe; /* may be NULL -> no hole-fill */
+    s_pipes.gouraud_fill_pipe = P.gouraud_fill_pipe;     /* may be NULL -> no hole-fill */
+    s_pipes.filtered.scene_tex_pipe = P.filtered.scene_tex_pipe;
+    s_pipes.filtered.scene_tex_blend_pipe = P.filtered.scene_tex_blend_pipe;
+    s_pipes.filtered.scene_tex_add_pipe = P.filtered.scene_tex_add_pipe;
+    s_pipes.filtered.scene_tex_qadd_pipe = P.filtered.scene_tex_qadd_pipe;
+    s_pipes.gouraud_qadd_pipe = P.gouraud_qadd_pipe;
     /* Moby front shell, built when the rank pass (the key images' companion)
      * came up and OPENPETE_MOBY_SHELL leaves it on: the shell twins replace
      * the opaque ACTOR pipes on a present that drew a shell, the tie-pull
      * twins on every other present. */
     const int shell_built = moby_shell_on() && P.moby_rank_pipe != NULL;
-    const nr_twin_out twins = { s_nr.cover_twins, &s_nr.cover_twin_n, s_nr.shell_twins,
-                                &s_nr.shell_twin_n };
+    const nr_twin_out twins = { s_twins.cover, &s_twins.cover_n, s_twins.shell,
+                                &s_twins.shell_n };
     nr_eager_batch_begin();
     nr_eager_twins(dev, &D, &P, shell_built, &twins);
     nr_eager_batch_end();
-    s_nr.moby_shell_pipe = P.moby_shell_pipe;
-    s_nr.moby_shell_intr_pipe = P.moby_shell_intr_pipe;
+    s_pipes.moby_shell_pipe = P.moby_shell_pipe;
+    s_pipes.moby_shell_intr_pipe = P.moby_shell_intr_pipe;
     if (shell_built)
         s_nr.moby_shell_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * 768u, 4u);
     shell_pipes_report(shell_built);
-    s_nr.scene_tex_sub_pipe = P.filtered.scene_tex_sub_pipe;
-    s_nr.scene_tex_sub_decal_pipe = P.filtered.scene_tex_sub_decal_pipe; /* may be NULL -> plain sub pipe */
-    memcpy(s_nr.gouraud_hud_pipes, P.gouraud_hud_pipes, sizeof P.gouraud_hud_pipes);
-    memcpy(s_nr.scene_tex_hud_pipes, P.scene_tex_hud_pipes, sizeof P.scene_tex_hud_pipes);
-    s_nr.hd_tex_pipe  = P.hd_tex_pipe;
-    s_nr.hd_cutout_pipe = P.hd_cutout_pipe;
-    s_nr.hd_cutout_mark_pipe = P.hd_cutout_mark_pipe;
-    s_nr.gouraud_punch_pipe = P.gouraud_punch_pipe;       /* may be NULL -> front pass draws in place */
-    s_nr.scene_tex_punch_pipe = P.filtered.scene_tex_punch_pipe;
-    s_nr.hd_cutout_punch_pipe = P.hd_cutout_punch_pipe;
-    s_nr.hd_scene_blend_pipe = P.hd_scene_blend_pipe;
-    s_nr.hd_scene_add_pipe = P.hd_scene_add_pipe;
-    s_nr.hd_scene_sub_pipe = P.hd_scene_sub_pipe;
-    s_nr.hd_scene_qadd_pipe = P.hd_scene_qadd_pipe;
+    s_pipes.filtered.scene_tex_sub_pipe = P.filtered.scene_tex_sub_pipe;
+    s_pipes.filtered.scene_tex_sub_decal_pipe = P.filtered.scene_tex_sub_decal_pipe; /* may be NULL -> plain sub pipe */
+    memcpy(s_pipes.gouraud_hud_pipes, P.gouraud_hud_pipes, sizeof P.gouraud_hud_pipes);
+    memcpy(s_pipes.scene_tex_hud_pipes, P.scene_tex_hud_pipes, sizeof P.scene_tex_hud_pipes);
+    s_pipes.hd_tex_pipe  = P.hd_tex_pipe;
+    s_pipes.hd_cutout_pipe = P.hd_cutout_pipe;
+    s_pipes.hd_cutout_mark_pipe = P.hd_cutout_mark_pipe;
+    s_pipes.gouraud_punch_pipe = P.gouraud_punch_pipe;       /* may be NULL -> front pass draws in place */
+    s_pipes.filtered.scene_tex_punch_pipe = P.filtered.scene_tex_punch_pipe;
+    s_pipes.hd_cutout_punch_pipe = P.hd_cutout_punch_pipe;
+    s_pipes.hd_scene_blend_pipe = P.hd_scene_blend_pipe;
+    s_pipes.hd_scene_add_pipe = P.hd_scene_add_pipe;
+    s_pipes.hd_scene_sub_pipe = P.hd_scene_sub_pipe;
+    s_pipes.hd_scene_qadd_pipe = P.hd_scene_qadd_pipe;
     /* Material draws bind op_pack_tex (set 1) unconditionally - a shader that
      * references it statically needs a valid RGBA descriptor even on draws
      * with no pack replacement. Opaque white keeps it inert if sampled. */
@@ -8447,9 +8411,9 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     }
     s_nr.panels_vb    = B.panels_vb;
     s_nr.scene_vb     = B.scene_vb;
-    s_nr.freeze_overlay_pipe = P.freeze_overlay_pipe;
-    s_nr.freeze_plain_pipe = P.freeze_plain_pipe;
-    s_nr.resolve_pipe = P.resolve_pipe;
+    s_pipes.freeze_overlay_pipe = P.freeze_overlay_pipe;
+    s_pipes.freeze_plain_pipe = P.freeze_plain_pipe;
+    s_pipes.resolve_pipe = P.resolve_pipe;
     s_nr.fs_quad_vb   = B.fs_quad_vb;
     s_nr.overlay_vb   = B.overlay_vb;
     s_nr.mod_ovl_vb   = B.mod_ovl_vb;
@@ -8457,13 +8421,13 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * a NULL here just disables the menu draw, it doesn't fail the renderer). */
     s_nr.menu_vb      = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MENU_MAX_VERTS);
     s_nr.menu_glyph_vb= rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MENU_GLYPH_MAX);
-    s_nr.ovl_resolve_pipe = P.ovl_resolve_pipe;   /* may be NULL -> 1× fallback */
+    s_pipes.ovl_resolve_pipe = P.ovl_resolve_pipe;   /* may be NULL -> 1× fallback */
     s_nr.ovl_quad_vb  = B.ovl_quad_vb;          /* may be NULL -> 1× fallback */
     s_nr.menu_quad_vb = B.menu_quad_vb;         /* may be NULL -> 1× fallback */
     s_nr.osd_glyph_vb = B.osd_glyph_vb;         /* may be NULL -> no OSD layer  */
     s_nr.osd_quad_vb  = B.osd_quad_vb;
     s_nr.osd_panel_vb = B.osd_panel_vb;
-    s_nr.occl_pipe    = P.occl_pipe;              /* may be NULL -> no moby occlusion culling */
+    s_pipes.occl_pipe    = P.occl_pipe;              /* may be NULL -> no moby occlusion culling */
     s_nr.occl_grid    = T.occl_grid;            /* may be NULL -> no moby occlusion culling */
     s_nr.vram_tex     = T.vram_tex;
     s_nr.drain_tex    = T.drain_tex;
@@ -10044,7 +10008,7 @@ static int depth_prepass_enabled(void)
  *         occl_cull_enabled is on. */
 static int occl_active(void)
 {
-    return s_nr.occl_pipe && s_nr.occl_grid && occl_cull_enabled();
+    return s_pipes.occl_pipe && s_nr.occl_grid && occl_cull_enabled();
 }
 
 /** @brief Test whether a scene carries a Spyro silhouette shadow.
@@ -10288,7 +10252,7 @@ static void prepass_record(int vw, int vh, int mt, int mw, int m)
     rhi_set_viewport(s_nr.dev, vw, vh);
     prepass_draw_world_runs();
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.prepass_vb);
-    rhi_bind_pipeline(s_nr.dev, s_nr.prepass_pipe);
+    rhi_bind_pipeline(s_nr.dev, s_pipes.prepass_pipe);
     rhi_draw(s_nr.dev, (uint32_t)(mw - mt), (uint32_t)mt);   /* the backstop */
     const int tc_open = openpete_tercache_frame_open();
     if (tc_open)
@@ -10297,7 +10261,7 @@ static void prepass_record(int vw, int vh, int mt, int mw, int m)
     rhi_gpu_zone_begin(s_nr.dev, "prepass_depth");
     if (m > mw) {
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.prepass_vb);
-        rhi_bind_pipeline(s_nr.dev, s_nr.prepass_depth_pipe);
+        rhi_bind_pipeline(s_nr.dev, s_pipes.prepass_depth_pipe);
         rhi_draw(s_nr.dev, (uint32_t)(m - mw), (uint32_t)mw);
     }
     if (tc_open)
@@ -10322,7 +10286,7 @@ static void native_depth_prepass(od_serve_t sv)
 {
     s_od_ready = 0;
     /* depth_prepass_enabled: off covers a target ensure_opaque_depth has not released yet. */
-    if (!s_nr.opaque_depth || !s_nr.prepass_vb || !s_nr.prepass_pipe || !depth_prepass_enabled()) return;
+    if (!s_nr.opaque_depth || !s_nr.prepass_vb || !s_pipes.prepass_pipe || !depth_prepass_enabled()) return;
     int scene_n; uint32_t bg_, fade_, freeze_; int hud_;
     const scene_tri_t* scene = scene_present_buf(&scene_n, &bg_, &fade_, &freeze_, &hud_, NULL);
     if (depth_prepass_debug()) {
@@ -10502,7 +10466,7 @@ static void native_depth_prepass(od_serve_t sv)
 /* Key-pass availability; documented at the declaration. */
 int openpete_native_key_resolve_on(void)
 {
-    return s_nr.enabled && s_nr.terrain_key_pipe && s_nr.terrain_key_vb;
+    return s_nr.enabled && s_pipes.terrain_key_pipe && s_nr.terrain_key_vb;
 }
 
 /** @brief Return whether OPENPETE_TERRAIN_KEY_READBACK is set.
@@ -10548,7 +10512,7 @@ static int key_images_complete(void)
 /** @brief Return whether the front shell's two images exist, or no pipeline draws a shell. */
 static bool key_shell_whole(void)
 {
-    return !s_nr.moby_shell_pipe || (s_nr.moby_shell_rt && s_nr.moby_shell_intr_rt);
+    return !s_pipes.moby_shell_pipe || (s_nr.moby_shell_rt && s_nr.moby_shell_intr_rt);
 }
 
 /** @brief Return whether a scene pipeline may draw: every image it binds exists, or it binds none. */
@@ -10573,9 +10537,9 @@ static bool key_images_make(int w, int h)
     /* The front shell keeps the scene's depth class: its depth is compared
      * against, and exported into, the scene's own depth buffer. Optional:
      * without it the ACTOR group draws stock. */
-    s_nr.moby_shell_rt     = s_nr.moby_shell_pipe
+    s_nr.moby_shell_rt     = s_pipes.moby_shell_pipe
         ? rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h) : NULL;
-    s_nr.moby_shell_intr_rt = s_nr.moby_shell_pipe
+    s_nr.moby_shell_intr_rt = s_pipes.moby_shell_pipe
         ? rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h) : NULL;
     rhi_set_render_target_depth_class(s_nr.terrain_key_depth, RHI_DEPTH_FORWARD);
     rhi_set_render_target_depth_class(s_nr.moby_key_depth, RHI_DEPTH_FORWARD);
@@ -10802,7 +10766,7 @@ static int key_opaque_depth_pass(const nr_view *view, const scene_tri_t* scene, 
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
     rhi_draw(s_nr.dev, 6, 0);
     if (n > 0) {
-        rhi_bind_pipeline(s_nr.dev, s_nr.prepass_depth_pipe);
+        rhi_bind_pipeline(s_nr.dev, s_pipes.prepass_depth_pipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.terrain_key_vb);
         rhi_draw(s_nr.dev, (uint32_t)n, (uint32_t)base);
     }
@@ -11729,7 +11693,7 @@ static void draw_keyrun_batch(const keyrun_pipes_t* p, int base, int m, int unte
 static void draw_key_batch(int base, int m, int untex,
                            const keytex_span_t* spans, int nspans)
 {
-    keyrun_pipes_t p = { s_nr.terrain_key_pipe, s_nr.terrain_key_tex_pipe,
+    keyrun_pipes_t p = { s_pipes.terrain_key_pipe, s_pipes.terrain_key_tex_pipe,
                          s_nr.drain_tex, 0 };
     draw_keyrun_batch(&p, base, m, untex, spans, nspans);
 }
@@ -11748,8 +11712,8 @@ static void draw_key_batch(int base, int m, int untex,
 static void draw_rank_batch(int base, int m, int untex,
                             const keytex_span_t* spans, int nspans)
 {
-    if (!s_nr.moby_rank_pipe) return;
-    keyrun_pipes_t p = { s_nr.moby_rank_pipe, s_nr.moby_rank_cutout_pipe, NULL, 1 };
+    if (!s_pipes.moby_rank_pipe) return;
+    keyrun_pipes_t p = { s_pipes.moby_rank_pipe, s_pipes.moby_rank_cutout_pipe, NULL, 1 };
     draw_keyrun_batch(&p, base, m, untex, spans, nspans);
 }
 
@@ -11839,7 +11803,7 @@ static void prepass_draw_world_runs(void)
 {
     if (s_pp_m <= 0) return;
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.prepass_vb);
-    rhi_bind_pipeline(s_nr.dev, s_nr.prepass_tex_pipe);
+    rhi_bind_pipeline(s_nr.dev, s_pipes.prepass_tex_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     const psx_material flat = { .bpp = -1 };
     if (s_pp_untex > 0) {
@@ -12137,7 +12101,7 @@ static void moby_shell_draw_intruders(int first, int count, int vw, int vh)
     rhi_begin_render_target(s_nr.dev, s_nr.moby_shell_intr_rt, 0.0f, 0.0f, 0.0f, 0.0f);
     rhi_set_viewport(s_nr.dev, vw, vh);
     if (count > 0) {
-        rhi_bind_pipeline(s_nr.dev, s_nr.moby_shell_intr_pipe);
+        rhi_bind_pipeline(s_nr.dev, s_pipes.moby_shell_intr_pipe);
         rhi_bind_depth_tex_pair(s_nr.dev, s_nr.moby_shell_rt, s_nr.moby_shell_rt, 5);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.moby_shell_vb);
         rhi_draw(s_nr.dev, (uint32_t)count, (uint32_t)first);
@@ -12472,8 +12436,8 @@ static void moby_shell_census(const nr_view *view, const scene_tri_t* scene, int
 static int moby_shell_draw(const nr_view *view, const scene_tri_t* scene, int scene_n,
                            int fronts, int intruders, int vw, int vh)
 {
-    if (!s_nr.moby_shell_rt || !s_nr.moby_shell_intr_rt || !s_nr.moby_shell_pipe ||
-        !s_nr.moby_shell_intr_pipe || !s_nr.moby_shell_vb) return 0;
+    if (!s_nr.moby_shell_rt || !s_nr.moby_shell_intr_rt || !s_pipes.moby_shell_pipe ||
+        !s_pipes.moby_shell_intr_pipe || !s_nr.moby_shell_vb) return 0;
     if (!vec_run_fit(&s_cz_shell, sizeof(rhi_vertex), SCENE_RUN_INIT, "compose.shell_vb", 0,
                      (fronts + intruders) * 3))
         return 0;
@@ -12485,7 +12449,7 @@ static int moby_shell_draw(const nr_view *view, const scene_tri_t* scene, int sc
     rhi_update_buffer(s_nr.moby_shell_vb, s_cz_shell.data, bytes);
     rhi_begin_render_target(s_nr.dev, s_nr.moby_shell_rt, 0.0f, 0.0f, 0.0f, 0.0f);
     rhi_set_viewport(s_nr.dev, vw, vh);
-    rhi_bind_pipeline(s_nr.dev, s_nr.moby_shell_pipe);
+    rhi_bind_pipeline(s_nr.dev, s_pipes.moby_shell_pipe);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.moby_shell_vb);
     rhi_draw(s_nr.dev, (uint32_t)m, 0);
     rhi_end_render_target(s_nr.dev, s_nr.moby_shell_rt);
@@ -12587,7 +12551,7 @@ static void native_terrain_key_pass(const nr_view *view, int vw, int vh)
     key_batch_t kb[KB_N] = {
         { kbuf, 0, 0, 0, kspans }, { mkbuf, 0, 0, 0, mspans }, { akbuf, 0, 0, 0, aspans },
         { rbuf, 0, 0, 0, rspans }, { pkbuf, 0, 0, 0, pspans } };
-    const int rank_on = s_nr.moby_rank_rt && s_nr.moby_rank_pipe;
+    const int rank_on = s_nr.moby_rank_rt && s_pipes.moby_rank_pipe;
     torder_census(scene, scene_n);
     s_nr.key_order_packed = 0;
     pack_key_batches(view, scene, scene_n, rank_on, kb);
@@ -12607,7 +12571,7 @@ static void native_terrain_key_pass(const nr_view *view, int vw, int vh)
         extern unsigned openpete_frame;
         fprintf(stderr, "[rankpass f=%u] rr=%d untex=%d nspans=%d cutout=%d\n",
                 openpete_frame, rr/3, r_untex/3, r_nspans,
-                s_nr.moby_rank_cutout_pipe != NULL);
+                s_pipes.moby_rank_cutout_pipe != NULL);
       } }
     s_tk_last.scene = scene; s_tk_last.scene_n = scene_n;
     s_tk_last.full_extent = view->full;
@@ -12754,9 +12718,9 @@ static float shadow_decal_bind_keys(void)
  * @return The entry, or NULL when @p p is no cover twin. */
 static const nr_cover_twin* nr_cover_entry(const rhi_pipeline* p)
 {
-    for (int i = 0; p && i < s_nr.cover_twin_n; i++)
-        if (p == s_nr.cover_twins[i].cover || p == s_nr.cover_twins[i].snap)
-            return &s_nr.cover_twins[i];
+    for (int i = 0; p && i < s_twins.cover_n; i++)
+        if (p == s_twins.cover[i].cover || p == s_twins.cover[i].snap)
+            return &s_twins.cover[i];
     return NULL;
 }
 
@@ -12766,9 +12730,9 @@ static rhi_pipeline* nr_cover_twin_of(rhi_pipeline* stock);
  * @return Its snap twin, else its cover twin (nr_cover_twin_of). */
 static rhi_pipeline* nr_snap_twin_of(rhi_pipeline* stock)
 {
-    for (int i = 0; stock && i < s_nr.cover_twin_n; i++)
-        if (stock == s_nr.cover_twins[i].stock && s_nr.cover_twins[i].snap)
-            return s_nr.cover_twins[i].snap;
+    for (int i = 0; stock && i < s_twins.cover_n; i++)
+        if (stock == s_twins.cover[i].stock && s_twins.cover[i].snap)
+            return s_twins.cover[i].snap;
     return nr_cover_twin_of(stock);
 }
 
@@ -12777,9 +12741,9 @@ static rhi_pipeline* nr_snap_twin_of(rhi_pipeline* stock)
  * @return Its cover twin, or @p stock when it has none. */
 static rhi_pipeline* nr_cover_twin_of(rhi_pipeline* stock)
 {
-    for (int i = 0; stock && i < s_nr.cover_twin_n; i++)
-        if (stock == s_nr.cover_twins[i].stock && s_nr.cover_twins[i].cover)
-            return s_nr.cover_twins[i].cover;
+    for (int i = 0; stock && i < s_twins.cover_n; i++)
+        if (stock == s_twins.cover[i].stock && s_twins.cover[i].cover)
+            return s_twins.cover[i].cover;
     return stock;
 }
 
@@ -12790,14 +12754,14 @@ static rhi_pipeline* nr_cover_twin_of(rhi_pipeline* stock)
  *         and HD cutout pipes, else 0. */
 static int nr_is_key_pipe(const rhi_pipeline* p)
 {
-    return p == s_nr.gouraud_pipe || p == s_nr.gouraud_mark_pipe ||
-           p == s_nr.scene_tex_pipe || p == s_nr.scene_tex_mark_pipe ||
-           p == s_nr.hd_cutout_pipe || p == s_nr.hd_cutout_mark_pipe ||
-           p == s_nr.gouraud_blend_pipe || p == s_nr.gouraud_add_pipe ||
-           p == s_nr.scene_tex_blend_pipe || p == s_nr.scene_tex_add_pipe ||
-           p == s_nr.gouraud_qadd_pipe || p == s_nr.scene_tex_qadd_pipe ||
-           p == s_nr.gouraud_punch_pipe || p == s_nr.scene_tex_punch_pipe ||
-           p == s_nr.hd_cutout_punch_pipe;
+    return p == s_pipes.gouraud_pipe || p == s_pipes.gouraud_mark_pipe ||
+           p == s_pipes.filtered.scene_tex_pipe || p == s_pipes.filtered.scene_tex_mark_pipe ||
+           p == s_pipes.hd_cutout_pipe || p == s_pipes.hd_cutout_mark_pipe ||
+           p == s_pipes.gouraud_blend_pipe || p == s_pipes.gouraud_add_pipe ||
+           p == s_pipes.filtered.scene_tex_blend_pipe || p == s_pipes.filtered.scene_tex_add_pipe ||
+           p == s_pipes.gouraud_qadd_pipe || p == s_pipes.filtered.scene_tex_qadd_pipe ||
+           p == s_pipes.gouraud_punch_pipe || p == s_pipes.filtered.scene_tex_punch_pipe ||
+           p == s_pipes.hd_cutout_punch_pipe;
 }
 
 static rhi_ubo* s_cover_ubo;
@@ -12924,10 +12888,10 @@ static void bind_snap_table(const nr_draw *draw)
  *         with the snap, else 0. */
 static int nr_is_snap_pipe(const rhi_pipeline* p)
 {
-    for (int i = 0; p && i < s_nr.cover_twin_n; i++)
-        if (p == s_nr.cover_twins[i].snap) return 1;
-    for (int i = 0; p && s_snap_stages && i < s_nr.shell_twin_n; i++)
-        if (p == s_nr.shell_twins[i].twin || p == s_nr.shell_twins[i].actor) return 1;
+    for (int i = 0; p && i < s_twins.cover_n; i++)
+        if (p == s_twins.cover[i].snap) return 1;
+    for (int i = 0; p && s_snap_stages && i < s_twins.shell_n; i++)
+        if (p == s_twins.shell[i].twin || p == s_twins.shell[i].actor) return 1;
     return 0;
 }
 
@@ -12936,9 +12900,9 @@ static int nr_is_snap_pipe(const rhi_pipeline* p)
  * @return The stock pipeline when @p p is a twin, else @p p. */
 static rhi_pipeline* nr_shell_stock_of(rhi_pipeline* p)
 {
-    for (int i = 0; p && i < s_nr.shell_twin_n; i++)
-        if (p == s_nr.shell_twins[i].twin || p == s_nr.shell_twins[i].actor)
-            return s_nr.shell_twins[i].stock;
+    for (int i = 0; p && i < s_twins.shell_n; i++)
+        if (p == s_twins.shell[i].twin || p == s_twins.shell[i].actor)
+            return s_twins.shell[i].stock;
     return p;
 }
 
@@ -12947,8 +12911,8 @@ static rhi_pipeline* nr_shell_stock_of(rhi_pipeline* p)
  * @return 1 for a front-shell twin, else 0. */
 static int nr_is_shell_twin(const rhi_pipeline* p)
 {
-    for (int i = 0; p && i < s_nr.shell_twin_n; i++)
-        if (p == s_nr.shell_twins[i].twin) return 1;
+    for (int i = 0; p && i < s_twins.shell_n; i++)
+        if (p == s_twins.shell[i].twin) return 1;
     return 0;
 }
 
@@ -12959,10 +12923,10 @@ static int nr_is_shell_twin(const rhi_pipeline* p)
  *         exists, else @p stock. */
 static rhi_pipeline* nr_shell_twin_of(rhi_pipeline* stock)
 {
-    for (int i = 0; stock && i < s_nr.shell_twin_n; i++) {
-        if (stock != s_nr.shell_twins[i].stock) continue;
-        if (s_shell_live && s_nr.shell_twins[i].twin) return s_nr.shell_twins[i].twin;
-        if (s_nr.shell_twins[i].actor) return s_nr.shell_twins[i].actor;
+    for (int i = 0; stock && i < s_twins.shell_n; i++) {
+        if (stock != s_twins.shell[i].stock) continue;
+        if (s_shell_live && s_twins.shell[i].twin) return s_twins.shell[i].twin;
+        if (s_twins.shell[i].actor) return s_twins.shell[i].actor;
         break;
     }
     return stock;
@@ -12974,8 +12938,8 @@ static rhi_pipeline* nr_shell_twin_of(rhi_pipeline* stock)
 static rhi_pipeline* opaque_group_hd_pipe(rhi_pipeline* tex)
 {
     rhi_pipeline* const st = nr_shell_stock_of(tex);
-    rhi_pipeline* const hd = st == s_nr.scene_tex_mark_pipe ? s_nr.hd_cutout_mark_pipe
-                                                            : s_nr.hd_cutout_pipe;
+    rhi_pipeline* const hd = st == s_pipes.filtered.scene_tex_mark_pipe ? s_pipes.hd_cutout_mark_pipe
+                                                            : s_pipes.hd_cutout_pipe;
     return st != tex ? nr_shell_twin_of(hd) : hd;
 }
 
@@ -13155,7 +13119,7 @@ static void shadow_draw_note(const char *kind, const decal_depth_t *dd, int vert
  * @param dd The opaque depth (shadow_decal_depth). */
 static void bind_player_shadow_decal(const nr_draw *draw, const decal_depth_t *dd)
 {
-    bind_scene_pipe(draw, s_nr.gouraud_sub_pipe);
+    bind_scene_pipe(draw, s_pipes.gouraud_sub_pipe);
     rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);
     const openpete_shadow_decal_params* sp = ps_shadow();
     shadow_decal_pc pc;
@@ -13424,7 +13388,7 @@ static void occl_reduce_axis(rhi_texture *src, rhi_texture *dst, int axis, int c
     struct { int axis, cells, extent, pad; } pc = { axis, cells, extent, 0 };
     rhi_begin_render_target(s_nr.dev, dst, 0.0f, 0.0f, 0.0f, 1.0f);
     rhi_set_viewport(s_nr.dev, vw, vh);
-    bind_plain_pipe(s_nr.occl_pipe);
+    bind_plain_pipe(s_pipes.occl_pipe);
     rhi_bind_texture_set(s_nr.dev, src, 0);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
@@ -14668,7 +14632,7 @@ static int nr_twin_wanted(void) {
 static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_mat_req* q) {
     void** slot = nr_material_slot(mg, q);
     if (*slot && *slot != OPENPETE_POSTFX_PIPE_PENDING) return *slot;
-    s_nr.flip_plant.made += !*slot && s_nr.flip_plant.step == 2;
+    s_flip_plant.made += !*slot && s_flip_plant.step == 2;
     const int b = (q->blend_class >= 0 && q->blend_class < 4) ? q->blend_class : 0;
     rhi_pipeline_desc md = {
         .vert_spv = "psx_scene.vert.spv",
@@ -15568,8 +15532,8 @@ static void modtex_run_pc(const scene_tri_t* s0, int mw, int mh, hd_pc* pc)
 static rhi_pipeline* modtex_run_pipe(const scene_tri_t* s0, rhi_pipeline* hd_pipe)
 {
     if (hd_pipe) return hd_pipe;
-    if (s0->blend == NR_BLEND_SUB) return nr_cover_twin_of(s_nr.hd_scene_sub_pipe);
-    if (s0->blend == NR_BLEND_QADD) return nr_cover_twin_of(s_nr.hd_scene_qadd_pipe);
+    if (s0->blend == NR_BLEND_SUB) return nr_cover_twin_of(s_pipes.hd_scene_sub_pipe);
+    if (s0->blend == NR_BLEND_QADD) return nr_cover_twin_of(s_pipes.hd_scene_qadd_pipe);
     return NULL;
 }
 
@@ -15654,8 +15618,8 @@ static void draw_tex_runs(const nr_draw *draw, int first_vert, int vert_count, i
     if (blend_class < 0 || blend_class > 4) blend_class = 0;
     if (blend_class == 4) allow_override = 0;   /* no material slot for quarter-add */
     rhi_pipeline* const hd_stock = nr_shell_stock_of(hd_pipe);
-    const int hd_defer_ok = hd_stock == s_nr.hd_cutout_pipe ||
-                            hd_stock == s_nr.hd_cutout_mark_pipe;
+    const int hd_defer_ok = hd_stock == s_pipes.hd_cutout_pipe ||
+                            hd_stock == s_pipes.hd_cutout_mark_pipe;
     const int ov_mark = (allow_override == 2);
     tp_flags_init();
     const int want_replace = hd_pipe && texture_pack_replacements_active();
@@ -15722,8 +15686,8 @@ static void draw_tex_runs(const nr_draw *draw, int first_vert, int vert_count, i
                     if (++sc_n % 5000 == 0)
                         fprintf(stderr, "[texpack] stats hd=%ld pend=%ld sd=%ld last_pipe=%s\n",
                                 sc_hd, sc_pend, sc_sd,
-                                hd_pipe == s_nr.hd_cutout_mark_pipe ? "mark" :
-                                hd_pipe == s_nr.hd_cutout_pipe ? "cutout" : "hud");
+                                hd_pipe == s_pipes.hd_cutout_mark_pipe ? "mark" :
+                                hd_pipe == s_pipes.hd_cutout_pipe ? "cutout" : "hud");
                 }
                 if (!tex) {
                     nr_hd_pending_add(key, h.repl.pixels, NULL, h.repl.w, h.repl.h,
@@ -15825,7 +15789,7 @@ typedef struct {
 static hud_tex_cursor hud_tex_cursor_open(const scene_tri_t* scene, int tx_start,
                                           int first_vert, int vert_count)
 {
-    const int ok = vert_count > 0 && s_nr.vram_tex && s_nr.scene_tex_hud_pipes[0];
+    const int ok = vert_count > 0 && s_nr.vram_tex && s_pipes.scene_tex_hud_pipes[0];
     hud_tex_cursor c = { scene, NULL, ok ? vert_count / 3 : 0, 0, tx_start, first_vert };
     if (c.n) c.idx = &s_txscene[(first_vert - tx_start) / 3];
     return c;
@@ -15965,11 +15929,11 @@ static void hud_order_census(const scene_tri_t* scene, int scene_n, int panels,
 static void hud_tex_draw_to(const nr_draw *draw, hud_tex_cursor* c, int end)
 {
     if (end <= c->done) return;
-    bind_scene_pipe(draw, s_nr.scene_tex_hud_pipes[0]);
+    bind_scene_pipe(draw, s_pipes.scene_tex_hud_pipes[0]);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     draw_tex_runs(draw, c->first_vert + c->done * 3, (end - c->done) * 3, c->tx_start, c->scene,
-                  s_nr.scene_tex_hud_pipes, NR_HUD_TEX_PIPES, s_nr.hd_tex_pipe, 0, 0);
+                  s_pipes.scene_tex_hud_pipes, NR_HUD_TEX_PIPES, s_pipes.hd_tex_pipe, 0, 0);
     c->done = end;
 }
 
@@ -16008,7 +15972,7 @@ static void draw_hud_panels_and_tex(const nr_draw *draw, const scene_tri_t* scen
             !tri_in_fade_pass(&scene[t], over)) continue;
         hud_tex_draw_to(draw, &c, hud_tex_run_end(&c, &scene[t]));
         const int b = scene[t].blend;
-        rhi_pipeline *pipe = s_nr.gouraud_hud_pipes[(b > 0 && b < NR_BLEND_CLASSES) ? b : NR_BLEND_AVG];
+        rhi_pipeline *pipe = s_pipes.gouraud_hud_pipes[(b > 0 && b < NR_BLEND_CLASSES) ? b : NR_BLEND_AVG];
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         if (pipe) { bind_scene_pipe(draw, pipe); rhi_draw(s_nr.dev, 3, (uint32_t)voff); }
         voff += 3;
@@ -16032,15 +15996,15 @@ static void draw_hud_under_2d(const nr_draw *draw, const scene_tri_t* scene, int
     for (int v = first; v < first + count; v += 3, i++) {
         const int t = s_hud_under_idx[i];
         const int b = (scene[t].blend > 0 && scene[t].blend < NR_BLEND_CLASSES) ? scene[t].blend : 0;
-        if (b != run_b && run_n > 0 && s_nr.gouraud_hud_pipes[run_b]) {
-            bind_scene_pipe(draw, s_nr.gouraud_hud_pipes[run_b]);
+        if (b != run_b && run_n > 0 && s_pipes.gouraud_hud_pipes[run_b]) {
+            bind_scene_pipe(draw, s_pipes.gouraud_hud_pipes[run_b]);
             rhi_draw(s_nr.dev, (uint32_t)run_n, (uint32_t)run_first);
         }
         if (b != run_b) { run_b = b; run_first = v; run_n = 0; }
         run_n += 3;
     }
-    if (run_n > 0 && s_nr.gouraud_hud_pipes[run_b]) {
-        bind_scene_pipe(draw, s_nr.gouraud_hud_pipes[run_b]);
+    if (run_n > 0 && s_pipes.gouraud_hud_pipes[run_b]) {
+        bind_scene_pipe(draw, s_pipes.gouraud_hud_pipes[run_b]);
         rhi_draw(s_nr.dev, (uint32_t)run_n, (uint32_t)run_first);
     }
 }
@@ -16096,22 +16060,22 @@ static void draw_hud_flat_layer(const nr_draw *draw, const scene_tri_t* scene, i
          * depth-tested pipe after a depth clear - isolates the HUD pipe state. */
         static int s_zp = -1;
         if (s_zp < 0) { const char* e = op_envrow_get("OPENPETE_HUD6_ZPIPE"); s_zp = (e && *e && *e != '0'); }
-        if (s_zp && s_nr.gouraud_pipe && ut_count[hb] > 0) {
+        if (s_zp && s_pipes.gouraud_pipe && ut_count[hb] > 0) {
             rhi_clear_depth(s_nr.dev);
-            bind_scene_pipe(draw, s_nr.gouraud_pipe);
+            bind_scene_pipe(draw, s_pipes.gouraud_pipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
             rhi_draw(s_nr.dev, (uint32_t)ut_count[hb], (uint32_t)ut_first[hb]);
             return;
         }
     }
-    if (s_nr.gouraud_hud_pipes[0] && ut_count[hb] > 0) {                 /* untextured HUD text/glyphs */
+    if (s_pipes.gouraud_hud_pipes[0] && ut_count[hb] > 0) {                 /* untextured HUD text/glyphs */
         /* The slot-6 VB range is depth-sorted back-to-front at build time (see
          * cz_emit_hud) so rotating near-OT mobys - the
          * inventory letters/icons - self-occlude correctly despite the
          * depth-off pipe. (The textured HUD range above stays submission-order:
          * its content is constant-z 2D sprites; extend the sort there if a
          * rotating TEXTURED near-OT moby ever appears.) */
-        bind_scene_pipe(draw, s_nr.gouraud_hud_pipes[0]);
+        bind_scene_pipe(draw, s_pipes.gouraud_hud_pipes[0]);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)ut_count[hb], (uint32_t)ut_first[hb]);
     }
@@ -16318,9 +16282,9 @@ static void frozen_u_span(const nr_view *view, const freeze_target_t *t, float *
 static void draw_backdrop_fills(const nr_draw *draw, uint32_t bg, const int* ut_first,
                                 const int* ut_count, int sky_ok)
 {
-    if (bg != 0 && s_nr.gouraud_pipe) {
+    if (bg != 0 && s_pipes.gouraud_pipe) {
         rhi_gpu_zone_begin(s_nr.dev, "sc.bg");
-        bind_scene_pipe(draw, s_nr.gouraud_pipe);
+        bind_scene_pipe(draw, s_pipes.gouraud_pipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, 6, 0);
         rhi_gpu_zone_end(s_nr.dev);
@@ -16329,15 +16293,15 @@ static void draw_backdrop_fills(const nr_draw *draw, uint32_t bg, const int* ut_
      * under one condition: a deferred tri is out of the plain span, so a
      * `sky_ok` that suppressed only one of these would draw a hole or draw
      * a sky nothing suppressed. Keep them together (ut_mat_spans_ok). */
-    if (sky_ok && s_nr.gouraud_pipe && !openpete_tercache_faceid()) {
+    if (sky_ok && s_pipes.gouraud_pipe && !openpete_tercache_faceid()) {
         rhi_gpu_zone_begin(s_nr.dev, "sc.sky");
         if (ut_count[UT_BUCKET_SKY] > 0) {
-            bind_scene_pipe(draw, s_nr.gouraud_pipe);
+            bind_scene_pipe(draw, s_pipes.gouraud_pipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
             rhi_draw(s_nr.dev, (uint32_t)ut_count[UT_BUCKET_SKY],
                      (uint32_t)ut_first[UT_BUCKET_SKY]);
         }
-        draw_ut_mat_spans(draw, UT_BUCKET_SKY, s_nr.gouraud_pipe, 0, 0); /* opaque backdrop */
+        draw_ut_mat_spans(draw, UT_BUCKET_SKY, s_pipes.gouraud_pipe, 0, 0); /* opaque backdrop */
         rhi_gpu_zone_end(s_nr.dev);
     }
 }
@@ -16694,11 +16658,11 @@ static int blended_world_tri(const scene_tri_t* s) {
  *        blended snap twin (nr_snap_twin_of) where one was built. */
 static void bw_draw_run(const nr_draw *draw, const scene_tri_t* scene, int tx_start, int first_vert,
                         int vert_count, int bl, int textured, int snap) {
-    rhi_pipeline* const utp[4] = { s_nr.gouraud_blend_pipe, s_nr.gouraud_add_pipe,
-                                   s_nr.gouraud_sub_ztest_pipe, s_nr.gouraud_qadd_pipe };
-    rhi_pipeline* const txp[4] = { s_nr.scene_tex_blend_pipe, s_nr.scene_tex_add_pipe,
-                                   s_nr.scene_tex_sub_pipe, s_nr.scene_tex_qadd_pipe };
-    rhi_pipeline* const hdp[4] = { s_nr.hd_scene_blend_pipe, s_nr.hd_scene_add_pipe,
+    rhi_pipeline* const utp[4] = { s_pipes.gouraud_blend_pipe, s_pipes.gouraud_add_pipe,
+                                   s_pipes.gouraud_sub_ztest_pipe, s_pipes.gouraud_qadd_pipe };
+    rhi_pipeline* const txp[4] = { s_pipes.filtered.scene_tex_blend_pipe, s_pipes.filtered.scene_tex_add_pipe,
+                                   s_pipes.filtered.scene_tex_sub_pipe, s_pipes.filtered.scene_tex_qadd_pipe };
+    rhi_pipeline* const hdp[4] = { s_pipes.hd_scene_blend_pipe, s_pipes.hd_scene_add_pipe,
                                    NULL, NULL };
     const int c = (bl >= 1 && bl <= 4) ? bl - 1 : 0;
     rhi_pipeline* pipe = snap ? nr_snap_twin_of(textured ? txp[c] : utp[c])
@@ -17297,21 +17261,21 @@ static void hud3d_tex_census(const scene_tri_t* scene, int scene_n, int drawn) {
  * @return The textured triangles drawn. */
 static int draw_hud3d_layer(const nr_draw *draw, const scene_tri_t* scene, int tx_start,
                             int ut_first, int ut_count, int tx_first, int tx_count) {
-    const int ut_ok = s_nr.gouraud_pipe && ut_count > 0;
-    const int tx_ok = s_nr.vram_tex && s_nr.scene_tex_pipe && tx_count > 0;
+    const int ut_ok = s_pipes.gouraud_pipe && ut_count > 0;
+    const int tx_ok = s_nr.vram_tex && s_pipes.filtered.scene_tex_pipe && tx_count > 0;
     if (!ut_ok && !tx_ok) return 0;
     rhi_clear_depth(s_nr.dev);
     if (ut_ok) {
-        bind_scene_pipe(draw, s_nr.gouraud_pipe);
+        bind_scene_pipe(draw, s_pipes.gouraud_pipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)ut_count, (uint32_t)ut_first);
     }
     if (!tx_ok) return 0;
-    bind_scene_pipe(draw, s_nr.scene_tex_pipe);
+    bind_scene_pipe(draw, s_pipes.filtered.scene_tex_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-    draw_tex_runs(draw, tx_first, tx_count, tx_start, scene, &s_nr.scene_tex_pipe, 1,
-                  s_nr.hd_cutout_pipe, 0, 0);
+    draw_tex_runs(draw, tx_first, tx_count, tx_start, scene, &s_pipes.filtered.scene_tex_pipe, 1,
+                  s_pipes.hd_cutout_pipe, 0, 0);
     return tx_count / 3;
 }
 
@@ -17423,11 +17387,11 @@ static void rim_draw_census(int ut_v, int fill_v, int tx_v)
 static void draw_portal_rim(const nr_draw *draw, const scene_tri_t* scene, int tx_start, int ut_count,
                             int tx_first, int tx_count, int holefill_on, int gi) {
     if (gi != 0) return;
-    rhi_pipeline* ut = nr_cover_twin_of(holefill_on ? s_nr.gouraud_mark_pipe : s_nr.gouraud_pipe);
+    rhi_pipeline* ut = nr_cover_twin_of(holefill_on ? s_pipes.gouraud_mark_pipe : s_pipes.gouraud_pipe);
     if (ut && ut_count > 0) draw_rim_runs(draw, 0, ut);
-    rhi_pipeline* tx = nr_cover_twin_of(holefill_on ? s_nr.scene_tex_mark_pipe : s_nr.scene_tex_pipe);
+    rhi_pipeline* tx = nr_cover_twin_of(holefill_on ? s_pipes.filtered.scene_tex_mark_pipe : s_pipes.filtered.scene_tex_pipe);
     if (!tx || tx_count <= 0 || !s_nr.vram_tex) return;
-    rhi_pipeline* hd = nr_cover_twin_of(holefill_on ? s_nr.hd_cutout_mark_pipe : s_nr.hd_cutout_pipe);
+    rhi_pipeline* hd = nr_cover_twin_of(holefill_on ? s_pipes.hd_cutout_mark_pipe : s_pipes.hd_cutout_pipe);
     const int base = (tx_first - tx_start) / 3, ntri = tx_count / 3;
     for (int i = 0; i < ntri;) {
         const int plane = scene[s_txscene[base + i]].portal_rim;
@@ -17460,7 +17424,7 @@ static void draw_portal_rim(const nr_draw *draw, const scene_tri_t* scene, int t
  * @param gi The layered group being drawn; the fill draws after the ACTOR
  *        group (2). */
 static void draw_portal_rim_fill(const nr_draw *draw, int count, int holefill_on, int gi) {
-    rhi_pipeline* p = nr_cover_twin_of(s_nr.gouraud_fill_pipe);
+    rhi_pipeline* p = nr_cover_twin_of(s_pipes.gouraud_fill_pipe);
     if (gi != 2 || !holefill_on || !p || count <= 0) return;
     draw_rim_runs(draw, 1, p);
 }
@@ -17721,8 +17685,8 @@ static void draw_hud3d_pass(const nr_draw *draw, const scene_tri_t* scene, int s
  * @param count Vertex count of the bucket; 0 draws nothing. */
 static void draw_overlay_quads(const nr_draw *draw, int first, int count)
 {
-    if (!s_nr.gouraud_hud_pipes[0] || count <= 0) return;
-    bind_scene_pipe(draw, s_nr.gouraud_hud_pipes[0]);
+    if (!s_pipes.gouraud_hud_pipes[0] || count <= 0) return;
+    bind_scene_pipe(draw, s_pipes.gouraud_hud_pipes[0]);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)count, (uint32_t)first);
 }
@@ -18647,12 +18611,12 @@ static void walk_bound_census(const compose_t *c)
  * @param c The compose, packed. */
 static void bound_census(const compose_t *c)
 {
-    if (!s_nr.bound_census.mode) {
+    if (!s_bound_census.mode) {
         const char *e = op_envrow_get("OPENPETE_BOUND_CENSUS");
-        s_nr.bound_census.mode = e && *e == '1' ? 1 : -1;
+        s_bound_census.mode = e && *e == '1' ? 1 : -1;
     }
-    if (s_nr.bound_census.mode < 0) return;
-    mod_fvec *const kept = &s_nr.bound_census.last;
+    if (s_bound_census.mode < 0) return;
+    mod_fvec *const kept = &s_bound_census.last;
     int faces = 0, bare = 0;
     for (int i = 0; i < c->txtri; i++) {
         const scene_tri_t *st = &c->scene[s_txscene[i]];
@@ -18662,7 +18626,7 @@ static void bound_census(const compose_t *c)
     }
     if (!kept->elem_size) mod_fvec_init(kept, 6 * sizeof(float), SCENE_RUN_INIT, "bound_census", 0);
     if (mod_fvec_reserve_noted(kept, (size_t)c->scene_n) != 0) return;
-    float (*last)[6] = (float (*)[6])kept->data, moved = s_nr.bound_census.last_n == c->scene_n ? 0.0f : -1.0f;
+    float (*last)[6] = (float (*)[6])kept->data, moved = s_bound_census.last_n == c->scene_n ? 0.0f : -1.0f;
     uint64_t h = 0;
     for (int t = 0; t < c->scene_n; t++) {
         const scene_tri_t *st = &c->scene[t];
@@ -18671,7 +18635,7 @@ static void bound_census(const compose_t *c)
         memcpy(last[t], now, sizeof now);
         h += openpete_fnv1a64(st->v, sizeof st->v);
     }
-    s_nr.bound_census.last_n = c->scene_n;
+    s_bound_census.last_n = c->scene_n;
     fprintf(stderr, "[bound-census] frame=%u shown=%d faces=%d bare=%d scene=%016llx moved=%.4f\n", ps_frame(),
             rhi_tex_filter(), faces, bare, (unsigned long long)h, (double)moved);
     walk_bound_census(c);
@@ -18680,48 +18644,48 @@ static void bound_census(const compose_t *c)
 /** @brief Plant the filter's state ahead of a compose's answer: announced until a first compose packed, not announced from then on. */
 static void words_plant_before(void)
 {
-    if (!s_nr.words_plant.mode) {
+    if (!s_words_plant.mode) {
 #ifdef OPENPETE_HIDE_DEBUG_FLAGS
         const char *e = NULL;
 #else
         const char *e = op_envrow_get("OPENPETE_BOUND_WORDS_PLANT");
 #endif
-        s_nr.words_plant.mode = !e ? -1 : !strcmp(e, "late") ? 1 : !strcmp(e, "force") ? 2 : -1;
+        s_words_plant.mode = !e ? -1 : !strcmp(e, "late") ? 1 : !strcmp(e, "force") ? 2 : -1;
     }
-    if (s_nr.words_plant.mode > 0)
-        rhi_announce_tex_filter(s_nr.words_plant.composes ? RHI_TEX_FILTER_NEAREST : RHI_TEX_FILTER_SCENE_BOUND);
+    if (s_words_plant.mode > 0)
+        rhi_announce_tex_filter(s_words_plant.composes ? RHI_TEX_FILTER_NEAREST : RHI_TEX_FILTER_SCENE_BOUND);
 }
 
 /** @brief Plant the announcement between a compose's reserve and its pack, and note what the words' run holds.
  * @param c The compose, its answer taken. */
 static void words_plant_after(compose_t *c)
 {
-    if (s_nr.words_plant.mode <= 0) return;
+    if (s_words_plant.mode <= 0) return;
     rhi_announce_tex_filter(RHI_TEX_FILTER_SCENE_BOUND);
-    if (s_nr.words_plant.mode == 2) c->words = 1;
+    if (s_words_plant.mode == 2) c->words = 1;
     s_nr.words_filter = 1;   /* the bound-words line's reader takes words without a filter for a fault */
-    s_nr.words_plant.composes++;
-    s_nr.words_plant.uploads = s_nr.words_presents;
-    s_nr.words_plant.room = (unsigned)s_nr.scene_wordv.cap;
+    s_words_plant.composes++;
+    s_words_plant.uploads = s_nr.words_presents;
+    s_words_plant.room = (unsigned)s_nr.scene_wordv.cap;
 }
 
 /** @brief Count a compose whose textured block exceeds the words' run, and whether it wrote words, and take the planted announcement back.
  * @param c The compose, packed. */
 static void words_plant_check(const compose_t *c)
 {
-    if (s_nr.words_plant.mode <= 0) return;
+    if (s_words_plant.mode <= 0) return;
     rhi_announce_tex_filter(RHI_TEX_FILTER_NEAREST);
-    if ((unsigned)c->txtri * 3u <= s_nr.words_plant.room) return;
-    s_nr.words_plant.over++;
-    s_nr.words_plant.overrun += s_nr.words_presents != s_nr.words_plant.uploads;
+    if ((unsigned)c->txtri * 3u <= s_words_plant.room) return;
+    s_words_plant.over++;
+    s_words_plant.overrun += s_nr.words_presents != s_words_plant.uploads;
 }
 
 /** @brief Print the plant's counts at shutdown. */
 static void words_plant_report(void)
 {
-    if (s_nr.words_plant.mode <= 0) return;
+    if (s_words_plant.mode <= 0) return;
     fprintf(stderr, "bound-words-plant: composes=%u over=%u overrun=%u\n",
-            s_nr.words_plant.composes, s_nr.words_plant.over, s_nr.words_plant.overrun);
+            s_words_plant.composes, s_words_plant.over, s_words_plant.overrun);
 }
 
 /** @brief Append a picture-covering quad of one vertex template at the first free vertex.
@@ -18772,7 +18736,7 @@ static void cz_emit_covers(compose_t* c, uint32_t freeze)
     }
     c->freeze_first = -1;
     const freeze_target_t *frozen_src = active_frozen();
-    c->freeze_pipe = ps_freeze_retained() ? s_nr.freeze_plain_pipe : s_nr.freeze_overlay_pipe;
+    c->freeze_pipe = ps_freeze_retained() ? s_pipes.freeze_plain_pipe : s_pipes.freeze_overlay_pipe;
     if (!(freeze & (1u << 31)) || !frozen_src->valid || !c->freeze_pipe || c->n + 6 > s_cz_verts)
         return;
     const uint32_t trgb = freeze & 0xFFFFFFu;
@@ -19247,11 +19211,11 @@ static void cz_step_actor_front_cutscene(compose_t* c, int gi)
 {
     (void)gi;
     if (!c->actor_front || c->freeze_first >= 0) return;
-    const int punch_ok = s_nr.gouraud_punch_pipe && s_nr.scene_tex_punch_pipe;
+    const int punch_ok = s_pipes.gouraud_punch_pipe && s_pipes.filtered.scene_tex_punch_pipe;
     for (int pass = punch_ok ? 0 : 1; pass < 2; pass++) {
-        rhi_pipeline* upipe = pass ? s_nr.gouraud_pipe   : s_nr.gouraud_punch_pipe;
-        rhi_pipeline* tpipe = pass ? s_nr.scene_tex_pipe : s_nr.scene_tex_punch_pipe;
-        rhi_pipeline* hpipe = pass ? s_nr.hd_cutout_pipe : s_nr.hd_cutout_punch_pipe;
+        rhi_pipeline* upipe = pass ? s_pipes.gouraud_pipe   : s_pipes.gouraud_punch_pipe;
+        rhi_pipeline* tpipe = pass ? s_pipes.filtered.scene_tex_pipe : s_pipes.filtered.scene_tex_punch_pipe;
+        rhi_pipeline* hpipe = pass ? s_pipes.hd_cutout_pipe : s_pipes.hd_cutout_punch_pipe;
         if (upipe && c->ut_count[14] > 0) {
             bind_scene_pipe(&c->draw, upipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
@@ -19286,7 +19250,7 @@ static void cz_step_group_ut(compose_t* c, int gi)
         bind_player_shadow_decal(&c->draw, &dd);
         shadow_draw_note("player", &dd, c->ut_count[g->utb]);
     } else {
-        bind_scene_pipe(&c->draw, s_nr.gouraud_sub_ztest_pipe);
+        bind_scene_pipe(&c->draw, s_pipes.gouraud_sub_ztest_pipe);
         float cb, sb, cl;
         shadow_hw_bias(&cb, &sb, &cl);
         rhi_set_depth_bias(s_nr.dev, cb, cl, sb);
@@ -19341,7 +19305,7 @@ static void cz_draw_moby_decal(const compose_t* c, const decal_depth_t* dd)
     pc.fay = dfc.fay; pc.fby = dfc.fby;
     pc.tpage = decal_pack_tpage(m0->tpage_x, m0->tpage_y);
     pc.clut  = decal_pack_clut(m0->clut_x, m0->clut_y, m0->bpp);
-    rhi_pipeline* dpipe = s_nr.scene_tex_sub_decal_pipe;
+    rhi_pipeline* dpipe = s_pipes.filtered.scene_tex_sub_decal_pipe;
     openpete_mod_material_gpu_t dmg;
     int dslot_ok = 0;
     if (tag_split_on() && m0->tag) {
@@ -19382,7 +19346,7 @@ static void cz_step_group_tex(compose_t* c, int gi)
     const cz_group_t *g = &c->groups[gi];
     if (c->txg_count[g->txb] <= 0 || !s_nr.vram_tex || !g->tex) return;
     decal_depth_t dd;
-    if (gi == 1 && s_nr.scene_tex_sub_decal_pipe && moby_shadow_decal_enabled() &&
+    if (gi == 1 && s_pipes.filtered.scene_tex_sub_decal_pipe && moby_shadow_decal_enabled() &&
         shadow_decal_depth(&c->draw, &dd)) {
         cz_draw_moby_decal(c, &dd);
         return;
@@ -19397,11 +19361,11 @@ static void cz_step_group_tex(compose_t* c, int gi)
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_pipeline *hd = (g->blend == 0) ? opaque_group_hd_pipe(g->tex)
-                     : (g->blend == 1) ? s_nr.hd_scene_blend_pipe
-                     : (g->blend == 2) ? s_nr.hd_scene_add_pipe
+                     : (g->blend == 1) ? s_pipes.hd_scene_blend_pipe
+                     : (g->blend == 2) ? s_pipes.hd_scene_add_pipe
                      : NULL;
     const int mat_ok = (gi == 1) ? 0
-                     : (nr_shell_stock_of(g->tex) == s_nr.scene_tex_mark_pipe ? 2 : 1);
+                     : (nr_shell_stock_of(g->tex) == s_pipes.filtered.scene_tex_mark_pipe ? 2 : 1);
     draw_tex_runs(&c->draw, c->txg_first[g->txb], c->txg_count[g->txb], c->tx_start, c->scene, &g->tex, 1,
                   hd, mat_ok, g->blend);
 }
@@ -19415,9 +19379,9 @@ static void cz_step_actor_front_layer(compose_t* c, int gi)
 {
     (void)gi;
     if (c->actor_front) return;
-    rhi_pipeline* apipe = c->holefill_on ? s_nr.gouraud_mark_pipe : s_nr.gouraud_pipe;
-    rhi_pipeline* atex  = c->holefill_on ? s_nr.scene_tex_mark_pipe : s_nr.scene_tex_pipe;
-    rhi_pipeline* acut  = c->holefill_on ? s_nr.hd_cutout_mark_pipe : s_nr.hd_cutout_pipe;
+    rhi_pipeline* apipe = c->holefill_on ? s_pipes.gouraud_mark_pipe : s_pipes.gouraud_pipe;
+    rhi_pipeline* atex  = c->holefill_on ? s_pipes.filtered.scene_tex_mark_pipe : s_pipes.filtered.scene_tex_pipe;
+    rhi_pipeline* acut  = c->holefill_on ? s_pipes.hd_cutout_mark_pipe : s_pipes.hd_cutout_pipe;
     if (apipe && c->ut_count[14] > 0) {
         bind_scene_pipe(&c->draw, apipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
@@ -19453,7 +19417,7 @@ static void cz_step_world_fill(compose_t* c, int gi)
 {
     (void)gi;
     if (!c->holefill_on || c->ut_count[12] <= 0) return;
-    bind_scene_pipe(&c->draw, s_nr.gouraud_fill_pipe);
+    bind_scene_pipe(&c->draw, s_pipes.gouraud_fill_pipe);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)c->ut_count[12], (uint32_t)c->ut_first[12]);
 }
@@ -19513,12 +19477,12 @@ static void cz_draw_portal_sky_run(const compose_t* c, int run)
                 rhi_push_constants(s_nr.dev, &zm, sizeof zm);
             }
         }
-        if (!pipe) bind_scene_pipe(&c->draw, s_nr.gouraud_noz_pipe);
+        if (!pipe) bind_scene_pipe(&c->draw, s_pipes.gouraud_noz_pipe);
         rhi_draw(s_nr.dev, (uint32_t)c->pseg[sg].count, (uint32_t)c->pseg[sg].first);
         drawn += c->pseg[sg].count;
     }
     if (drawn < sk->count) {
-        bind_scene_pipe(&c->draw, s_nr.gouraud_noz_pipe);
+        bind_scene_pipe(&c->draw, s_pipes.gouraud_noz_pipe);
         rhi_draw(s_nr.dev, (uint32_t)(sk->count - drawn), (uint32_t)(sk->first + drawn));
     }
 }
@@ -19540,17 +19504,17 @@ static void cz_portal_order(const compose_t* c, int* order)
 /** @brief Draw the PORTAL_GUARD near-band terrain redraw (untextured bucket 10, textured bucket 7) after every portal, LEQUAL over the depth-free sky and the far-reset aperture. */
 static void cz_draw_portal_guard(const compose_t* c)
 {
-    if (c->ut_count[10] > 0 && s_nr.gouraud_pipe) {
-        bind_scene_pipe(&c->draw, s_nr.gouraud_pipe);
+    if (c->ut_count[10] > 0 && s_pipes.gouraud_pipe) {
+        bind_scene_pipe(&c->draw, s_pipes.gouraud_pipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)c->ut_count[10], (uint32_t)c->ut_first[10]);
     }
-    if (c->txg_count[7] > 0 && s_nr.vram_tex && s_nr.scene_tex_pipe) {
-        bind_scene_pipe(&c->draw, s_nr.scene_tex_pipe);
+    if (c->txg_count[7] > 0 && s_nr.vram_tex && s_pipes.filtered.scene_tex_pipe) {
+        bind_scene_pipe(&c->draw, s_pipes.filtered.scene_tex_pipe);
         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-        draw_tex_runs(&c->draw, c->txg_first[7], c->txg_count[7], c->tx_start, c->scene, &s_nr.scene_tex_pipe, 1,
-                      s_nr.hd_cutout_pipe, 0, 0);
+        draw_tex_runs(&c->draw, c->txg_first[7], c->txg_count[7], c->tx_start, c->scene, &s_pipes.filtered.scene_tex_pipe, 1,
+                      s_pipes.hd_cutout_pipe, 0, 0);
     }
 }
 
@@ -19572,7 +19536,7 @@ static void cz_draw_portal_guard(const compose_t* c)
 static void cz_step_portal_sky(compose_t* c, int gi)
 {
     (void)gi;
-    if (!s_nr.gouraud_noz_pipe || !s_nr.portal_mask_pipe || c->psky_n <= 0) return;
+    if (!s_pipes.gouraud_noz_pipe || !s_pipes.portal_mask_pipe || c->psky_n <= 0) return;
     int order[CZ_PORTAL_RUNS];
     cz_portal_order(c, order);
     char mused[CZ_PORTAL_RUNS] = {0};
@@ -19586,14 +19550,14 @@ static void cz_step_portal_sky(compose_t* c, int gi)
         const int mc = mk ? mk->count : sk->count;
         if (sk->count <= 0 || mc <= 0) continue;
         rhi_clear_stencil(s_nr.dev);
-        bind_scene_pipe(&c->draw, s_nr.portal_mask_pipe);
+        bind_scene_pipe(&c->draw, s_pipes.portal_mask_pipe);
         float cb, sb, cl;
         portal_mask_bias(&cb, &sb, &cl);
         rhi_set_depth_bias(s_nr.dev, cb, cl, sb);
         rhi_draw(s_nr.dev, (uint32_t)mc, (uint32_t)mf);
         cz_draw_portal_sky_run(c, order[oi]);
-        if (c->pfar_first >= 0 && s_nr.portal_far_pipe) {
-            bind_scene_pipe(&c->draw, s_nr.portal_far_pipe);
+        if (c->pfar_first >= 0 && s_pipes.portal_far_pipe) {
+            bind_scene_pipe(&c->draw, s_pipes.portal_far_pipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
             rhi_draw(s_nr.dev, 6, (uint32_t)c->pfar_first);
         }
@@ -19650,9 +19614,9 @@ static void cz_step_fade(compose_t* c, int gi)
 {
     (void)gi;
     if (c->fade_first < 0) return;
-    rhi_pipeline* fp = (c->fade_mode == 2) ? s_nr.gouraud_sub_fade_pipe
-                     : (c->fade_mode == 0) ? s_nr.gouraud_blend_pipe
-                                           : s_nr.gouraud_add_pipe;
+    rhi_pipeline* fp = (c->fade_mode == 2) ? s_pipes.gouraud_sub_fade_pipe
+                     : (c->fade_mode == 0) ? s_pipes.gouraud_blend_pipe
+                                           : s_pipes.gouraud_add_pipe;
     if (!fp) return;
     bind_scene_pipe(&c->draw, fp);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
@@ -19740,13 +19704,13 @@ static void cz_group_pipes(compose_t* c)
 {
     const int h = c->holefill_on;
     rhi_pipeline* const ut[7] = {
-        h ? s_nr.gouraud_mark_pipe : s_nr.gouraud_pipe, s_nr.gouraud_sub_pipe,
-        nr_shell_twin_of(h ? s_nr.gouraud_mark_pipe : s_nr.gouraud_pipe), s_nr.gouraud_pipe,
-        s_nr.gouraud_blend_pipe, s_nr.gouraud_add_pipe, s_nr.gouraud_qadd_pipe };
+        h ? s_pipes.gouraud_mark_pipe : s_pipes.gouraud_pipe, s_pipes.gouraud_sub_pipe,
+        nr_shell_twin_of(h ? s_pipes.gouraud_mark_pipe : s_pipes.gouraud_pipe), s_pipes.gouraud_pipe,
+        s_pipes.gouraud_blend_pipe, s_pipes.gouraud_add_pipe, s_pipes.gouraud_qadd_pipe };
     rhi_pipeline* const tx[7] = {
-        h ? s_nr.scene_tex_mark_pipe : s_nr.scene_tex_pipe, s_nr.scene_tex_sub_pipe,
-        nr_shell_twin_of(h ? s_nr.scene_tex_mark_pipe : s_nr.scene_tex_pipe), s_nr.scene_tex_pipe,
-        s_nr.scene_tex_blend_pipe, s_nr.scene_tex_add_pipe, s_nr.scene_tex_qadd_pipe };
+        h ? s_pipes.filtered.scene_tex_mark_pipe : s_pipes.filtered.scene_tex_pipe, s_pipes.filtered.scene_tex_sub_pipe,
+        nr_shell_twin_of(h ? s_pipes.filtered.scene_tex_mark_pipe : s_pipes.filtered.scene_tex_pipe), s_pipes.filtered.scene_tex_pipe,
+        s_pipes.filtered.scene_tex_blend_pipe, s_pipes.filtered.scene_tex_add_pipe, s_pipes.filtered.scene_tex_qadd_pipe };
     for (int gi = 0; gi < 7; gi++)
         c->groups[gi] = (cz_group_t){ k_cz_group[gi].blend, k_cz_group[gi].gcat, k_cz_group[gi].utb,
                                       k_cz_group[gi].txb, ut[gi], tx[gi] };
@@ -19897,7 +19861,7 @@ static bool draw_native_scene(const nr_view *view)
     c.buf = (rhi_vertex *)s_cz_vb.data;
     c.bg = bg; c.fade = scene_fade;
     c.hud_under = hud_under; c.actor_front = actor_front; c.hud3d_lift = 0;
-    c.holefill_on = s_nr.gouraud_mark_pipe && s_nr.scene_tex_mark_pipe && s_nr.gouraud_fill_pipe;
+    c.holefill_on = s_pipes.gouraud_mark_pipe && s_pipes.filtered.scene_tex_mark_pipe && s_pipes.gouraud_fill_pipe;
     c.backdrop_defer = backdrop_defer_on();
     cz_group_pipes(&c);
     c.draw.view = view;
@@ -20408,18 +20372,18 @@ static uint8_t variant_filter_now(uint8_t want, bool now) {
 
 /** @brief Plant the filter's changes ahead of a capture's latch: on at the first capture, on again at the second, which waits for the rebuild. */
 static void flip_plant_latch(void) {
-    if (!s_nr.flip_plant.step) {
+    if (!s_flip_plant.step) {
 #ifdef OPENPETE_HIDE_DEBUG_FLAGS
         const char* e = NULL;
 #else
         const char* e = op_envrow_get("OPENPETE_FILTER_FLIP_PLANT");
 #endif
-        s_nr.flip_plant.step = e && *e == '1' ? 1 : -1;
-    } else if (s_nr.flip_plant.step == 2) {
+        s_flip_plant.step = e && *e == '1' ? 1 : -1;
+    } else if (s_flip_plant.step == 2) {
         rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
-        s_nr.flip_plant.step = 3;
+        s_flip_plant.step = 3;
     } else return;
-    if (s_nr.flip_plant.step > 0) openpete_native_set_texture_filter(1);
+    if (s_flip_plant.step > 0) openpete_native_set_texture_filter(1);
 }
 
 /** @brief Request a variant when it differs from the last request, then install a finished rebuild.
@@ -20435,11 +20399,11 @@ static void variant_request(rhi_pipe_variant want, bool sync) {
     s_nr.words_filter |= rhi_tex_filter_on_models(want.filter);
     if (!variant_same(want, s_variant_req)) {
         s_variant_req = want;
-        rhi_rebuild_request(s_nr.dev, want, sync && s_nr.flip_plant.step != 1);
+        rhi_rebuild_request(s_nr.dev, want, sync && s_flip_plant.step != 1);
     }
-    if (s_nr.flip_plant.step == 1) {   /* planted: the capture composes with the rebuild in flight and the filter off */
+    if (s_flip_plant.step == 1) {   /* planted: the capture composes with the rebuild in flight and the filter off */
         openpete_native_set_texture_filter(0);
-        s_nr.flip_plant.step = 2;
+        s_flip_plant.step = 2;
         return;
     }
     rhi_rebuild_stats st;
@@ -20813,7 +20777,7 @@ static bool draw_glyph_list_3d(const openpete_hud_vert *verts, int nverts,
     /* `pipe` NULL selects the depth-isolated opaque path below; a caller that
      * wants the list to fade passes a blended HUD pipe (depth test already
      * off) and an alpha, which scales every vertex's alpha byte. */
-    if (!pipe) pipe = s_nr.gouraud_pipe;
+    if (!pipe) pipe = s_pipes.gouraud_pipe;
     if (nverts < 3 || !verts || !vb || !pipe) return false;
     static rhi_vertex buf[OSD_GLYPH_MAX > OVL_MAX_VERTS ? OSD_GLYPH_MAX : OVL_MAX_VERTS];
     if (cap > (int)(sizeof buf / sizeof buf[0])) cap = (int)(sizeof buf / sizeof buf[0]);
@@ -20846,7 +20810,7 @@ static bool draw_glyph_list_3d(const openpete_hud_vert *verts, int nverts,
      * on top of the frame. A blended HUD pipe has the depth test off already,
      * and clearing under it would throw away the scene depth the rest of the
      * pass still needs. */
-    if (pipe == s_nr.gouraud_pipe) rhi_clear_depth(s_nr.dev);
+    if (pipe == s_pipes.gouraud_pipe) rhi_clear_depth(s_nr.dev);
     bind_plain_pipe(pipe);
     rhi_bind_vertex_buffer(s_nr.dev, vb);
     rhi_draw(s_nr.dev, (uint32_t)n, 0);
@@ -20876,7 +20840,7 @@ static bool draw_overlay_glyphs_3d(float ax, float ay, float ox, float oy) {
 static void draw_mod_overlay(void) {
     const openpete_hud_vert *ov = s_ps_slot ? s_ps_slot->ovl : ps_live()->ovl;
     const int ovn = s_ps_slot ? s_ps_slot->ovl_n : ps_live()->ovl_n;
-    if (ovn < 3 || !s_nr.gouraud_pipe || !s_nr.mod_ovl_vb) return;
+    if (ovn < 3 || !s_pipes.gouraud_pipe || !s_nr.mod_ovl_vb) return;
     if (s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
     static rhi_vertex buf[MOD_OVL_MAX_VERTS];
     const float ax = 2.0f * (float)s_nr.win_h / (float)s_nr.win_w;
@@ -20896,7 +20860,7 @@ static void draw_mod_overlay(void) {
     rhi_update_buffer(s_nr.mod_ovl_vb, buf, (size_t)n * sizeof(rhi_vertex));
     rhi_reset_scissor(s_nr.dev);
     rhi_clear_depth(s_nr.dev);
-    bind_plain_pipe(s_nr.gouraud_pipe);
+    bind_plain_pipe(s_pipes.gouraud_pipe);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.mod_ovl_vb);
     rhi_draw(s_nr.dev, (uint32_t)n, 0);
 }
@@ -20948,7 +20912,7 @@ static void push_overlay_resolve(int ssaa, int outline_px) {
  * the ovl_ss target at OVL_SS_FACTOR (4).
  * @return true when all three exist. */
 static bool ovl_ss_ready(void) {
-    return s_nr.ovl_resolve_pipe && s_nr.ovl_quad_vb && s_nr.ovl_ss;
+    return s_pipes.ovl_resolve_pipe && s_nr.ovl_quad_vb && s_nr.ovl_ss;
 }
 
 /* Overlay-x position (win_h units) for the FPS counter's region: flush top-left
@@ -21215,7 +21179,7 @@ static bool ovl_ss_key_eq(const ovl_ss_key_t *a, const ovl_ss_key_t *b) {
  * resolve pipeline or the quad buffer failed at init (draw_perf_overlay then
  * takes the 1x path) or the window has no extent. */
 static void ensure_ovl_ss(void) {
-    if (!s_nr.ovl_resolve_pipe || !s_nr.ovl_quad_vb || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
+    if (!s_pipes.ovl_resolve_pipe || !s_nr.ovl_quad_vb || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
     if (ensure_text_ss_target(&s_nr.ovl_ss, &s_nr.ovl_ss_w, &s_nr.ovl_ss_h,
                               ovl_region_w(), ovl_region_h(), "stats overlay"))
         s_nr.ovl_ss_gen++;
@@ -21263,7 +21227,7 @@ static void ensure_ovl_ss(void) {
 static void prepare_perf_overlay_ss(void) {
     if (!ovl_ss_ready() || !perf_overlay_should_draw()) return;
     const ovl_ss_key_t key = { s_overlay_glyph_stage.taken, s_nr.ovl_ss_gen, ovl_region_w(),
-                               ovl_region_h(), s_nr.gouraud_pipe };
+                               ovl_region_h(), s_pipes.gouraud_pipe };
     if (ovl_ss_key_eq(&key, &s_nr.ovl_ss_held)) {
         s_nr.ovl_ss_reused++;
         return;
@@ -21285,7 +21249,7 @@ static void draw_perf_overlay(void) {
     if (!perf_overlay_should_draw()) return;
     if (ovl_ss_ready()) {
         rhi_reset_scissor(s_nr.dev);
-        bind_plain_pipe(s_nr.ovl_resolve_pipe);
+        bind_plain_pipe(s_pipes.ovl_resolve_pipe);
         rhi_bind_vram(s_nr.dev, s_nr.ovl_ss);
         push_overlay_resolve(OVL_SS_FACTOR, OVL_OUTLINE_PX);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.ovl_quad_vb);
@@ -21314,7 +21278,7 @@ static void ensure_version_ss(void) {
                                                            sizeof(rhi_vertex) * VER_MAX_VERTS);
     if (!s_nr.ver_quad_vb)
         s_nr.ver_quad_vb = rhi_create_vertex_buffer_dynamic(s_nr.dev, sizeof(rhi_vertex) * 6);
-    if (!s_nr.ovl_resolve_pipe) return;   /* 1x fallback; no target to size */
+    if (!s_pipes.ovl_resolve_pipe) return;   /* 1x fallback; no target to size */
     float vw, vh;
     version_region(&vw, &vh);
     if (vw <= 0.0f || vh <= 0.0f) return;
@@ -21324,7 +21288,7 @@ static void ensure_version_ss(void) {
 
 /** @brief Return whether the version line's supersample resources all exist. */
 static bool ver_ss_ready(void) {
-    return s_nr.ovl_resolve_pipe && s_nr.ver_quad_vb && s_nr.ver_ss && s_nr.version_vb;
+    return s_pipes.ovl_resolve_pipe && s_nr.ver_quad_vb && s_nr.ver_ss && s_nr.version_vb;
 }
 
 /** @brief Render the version-line glyphs into ver_ss at OVL_SS_FACTOR, cleared transparent.
@@ -21360,7 +21324,7 @@ static void draw_version_overlay(void) {
     if (s_ver_alpha8 <= 0) return;
     const float ax = 2.0f * (float)s_nr.win_h / (float)s_nr.win_w;
     if (!ver_ss_ready()) {
-        rhi_pipeline *pipe = s_nr.gouraud_hud_pipes[NR_BLEND_AVG];
+        rhi_pipeline *pipe = s_pipes.gouraud_hud_pipes[NR_BLEND_AVG];
         if (!pipe || !s_nr.version_vb) return;
         if (draw_glyph_list_3d(s_ver_glyph_verts, s_ver_glyph_n,
                                s_nr.version_vb, VER_MAX_VERTS, ax, 2.0f,
@@ -21379,7 +21343,7 @@ static void draw_version_overlay(void) {
                        0x00FFFFFFu | ((uint32_t)s_ver_alpha8 << 24));
     rhi_update_buffer(s_nr.ver_quad_vb, q, sizeof(q));
     rhi_reset_scissor(s_nr.dev);
-    bind_plain_pipe(s_nr.ovl_resolve_pipe);
+    bind_plain_pipe(s_pipes.ovl_resolve_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.ver_ss);
     push_overlay_resolve(OVL_SS_FACTOR, OVL_OUTLINE_PX);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.ver_quad_vb);
@@ -21438,7 +21402,7 @@ static int menu_push_quad(rhi_vertex* buf, int n, float ax, float ay,
  * @param ax Overlay-to-NDC scale x.
  * @param ay Overlay-to-NDC scale y. */
 static void draw_menu_glyphs_3d(float ax, float ay) {
-    if (s_menu_glyph_n < 3 || !s_nr.menu_glyph_vb || !s_nr.gouraud_pipe) return;
+    if (s_menu_glyph_n < 3 || !s_nr.menu_glyph_vb || !s_pipes.gouraud_pipe) return;
     static rhi_vertex gbuf[MENU_GLYPH_MAX];
     int gn = 0;
     for (int i = 0; i < s_menu_glyph_n && gn < MENU_GLYPH_MAX; i++) {
@@ -21455,7 +21419,7 @@ static void draw_menu_glyphs_3d(float ax, float ay) {
     rhi_update_buffer(s_nr.menu_glyph_vb, gbuf, (size_t)gn * sizeof(rhi_vertex));
     rhi_reset_scissor(s_nr.dev);
     rhi_clear_depth(s_nr.dev);
-    bind_plain_pipe(s_nr.gouraud_pipe);
+    bind_plain_pipe(s_pipes.gouraud_pipe);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.menu_glyph_vb);
     rhi_draw(s_nr.dev, (uint32_t)gn, 0);
 }
@@ -21464,7 +21428,7 @@ static void draw_menu_glyphs_3d(float ax, float ay) {
  *
  * @return true when ovl_resolve_pipe, menu_quad_vb and menu_ss all exist. */
 static bool menu_ss_ready(void) {
-    return s_nr.ovl_resolve_pipe && s_nr.menu_quad_vb && s_nr.menu_ss;
+    return s_pipes.ovl_resolve_pipe && s_nr.menu_quad_vb && s_nr.menu_ss;
 }
 
 /** @brief Create or resize menu_ss at MENU_SS_FACTOR times the settings-menu panel and rebuild its composite quad on a resize.
@@ -21477,7 +21441,7 @@ static bool menu_ss_ready(void) {
  * idle, so it runs outside a frame beside ensure_ovl_ss. No-op when the
  * supersample pipe or quad failed at init or the window size is unknown. */
 static void ensure_menu_ss(void) {
-    if (!s_nr.ovl_resolve_pipe || !s_nr.menu_quad_vb || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
+    if (!s_pipes.ovl_resolve_pipe || !s_nr.menu_quad_vb || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
     if (!openpete_menu_is_open()) return;   /* don't allocate the big target until needed */
     openpete_menu_layout_t L; openpete_menu_get_layout(&L);
     const float pw = L.panel_x1 - L.panel_x0, ph = L.panel_y1 - L.panel_y0;
@@ -21564,8 +21528,8 @@ static int draw_menu_overlay(void) {
     rhi_update_buffer(s_nr.menu_vb, buf, (size_t)n * sizeof(rhi_vertex));
     rhi_reset_scissor(s_nr.dev);
 
-    if (sub_n > 0 && s_nr.gouraud_hud_pipes[NR_BLEND_SUB]) {
-        bind_plain_pipe(s_nr.gouraud_hud_pipes[NR_BLEND_SUB]);
+    if (sub_n > 0 && s_pipes.gouraud_hud_pipes[NR_BLEND_SUB]) {
+        bind_plain_pipe(s_pipes.gouraud_hud_pipes[NR_BLEND_SUB]);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.menu_vb);
         rhi_draw(s_nr.dev, (uint32_t)sub_n, (uint32_t)sub0);
     }
@@ -21578,7 +21542,7 @@ static int draw_menu_overlay(void) {
      * path. Either way the glyphs sit on top of the panel. */
     if (menu_ss_ready() && s_menu_glyph_n >= 3) {
         rhi_reset_scissor(s_nr.dev);
-        bind_plain_pipe(s_nr.ovl_resolve_pipe);
+        bind_plain_pipe(s_pipes.ovl_resolve_pipe);
         rhi_bind_vram(s_nr.dev, s_nr.menu_ss);
         push_overlay_resolve(MENU_SS_FACTOR, MENU_OUTLINE_PX);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.menu_quad_vb);
@@ -21616,7 +21580,7 @@ unsigned long long openpete_native_osd_clamped(void) { return s_osd_glyph_clampe
  * the osd_ss slot grid.
  * @return true when all four are present. */
 static bool osd_ss_ready(void) {
-    return s_nr.ovl_resolve_pipe && s_nr.osd_quad_vb && s_nr.osd_panel_vb &&
+    return s_pipes.ovl_resolve_pipe && s_nr.osd_quad_vb && s_nr.osd_panel_vb &&
            s_nr.osd_ss;
 }
 
@@ -21647,7 +21611,7 @@ static bool osd_should_draw(void) {
  * the OSD is disabled, the resolve pipe failed at init, or the window size
  * is unknown. Runs outside a frame. */
 static void ensure_osd_ss(void) {
-    if (!s_nr.ovl_resolve_pipe || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
+    if (!s_pipes.ovl_resolve_pipe || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
     if (!openpete_osd_enabled()) return;
     /* Lazy like menu_ss: the grid is large, and a session that never raises a
      * toast should never pay for it. */
@@ -21832,10 +21796,10 @@ static void draw_osd_overlay(void) {
     if (drawn <= 0) return;
     s_osd_composited += (unsigned)drawn;   /* engagement counter: a green must prove it engaged */
 
-    if (pn > 0 && s_nr.gouraud_hud_pipes[NR_BLEND_SUB]) {
+    if (pn > 0 && s_pipes.gouraud_hud_pipes[NR_BLEND_SUB]) {
         rhi_update_buffer(s_nr.osd_panel_vb, panels, (size_t)pn * sizeof(rhi_vertex));
         rhi_reset_scissor(s_nr.dev);
-        bind_plain_pipe(s_nr.gouraud_hud_pipes[NR_BLEND_SUB]);
+        bind_plain_pipe(s_pipes.gouraud_hud_pipes[NR_BLEND_SUB]);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.osd_panel_vb);
         rhi_draw(s_nr.dev, (uint32_t)pn, 0);
     }
@@ -21853,7 +21817,7 @@ static void draw_osd_overlay(void) {
     if (qn <= 0 || !s_nr.osd_quad_vb) return;
     rhi_update_buffer(s_nr.osd_quad_vb, quads, (size_t)qn * sizeof(rhi_vertex));
     rhi_reset_scissor(s_nr.dev);
-    bind_plain_pipe(s_nr.ovl_resolve_pipe);
+    bind_plain_pipe(s_pipes.ovl_resolve_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.osd_ss);
     push_overlay_resolve(OSD_SS_FACTOR, OSD_OUTLINE_PX);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.osd_quad_vb);
@@ -22213,7 +22177,7 @@ static void draw_vram_fallback(rhi_buffer *vb)
         ty = s_nr.disp_y + dy;
     }
     const psx_material nd_mat = { .tpage_x = tx, .tpage_y = ty, .bpp = 16 };
-    bind_plain_pipe(s_nr.vram_pipe);
+    bind_plain_pipe(s_pipes.vram_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_push_constants(s_nr.dev, &nd_mat, sizeof(nd_mat));
     rhi_bind_vertex_buffer(s_nr.dev, vb);
@@ -22319,7 +22283,7 @@ static void compose_variant(const nr_view *view)
         s_pc.arm = PC_ARM_PSYCROSS;
         rhi_begin_offscreen(s_nr.dev, 0.0f, 0.0f, 0.0f, 1.0f);
         if (s_nr.ref_tex && s_nr.layout_ref_w > 0) {
-            bind_plain_pipe(s_nr.blit_pipe);
+            bind_plain_pipe(s_pipes.blit_pipe);
             rhi_bind_vram(s_nr.dev, s_nr.ref_tex);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.panels_vb);
             rhi_draw(s_nr.dev, 6, 6);   /* panel 1: the reference panel */
@@ -22398,7 +22362,7 @@ static void compose_variant(const nr_view *view)
         if (drew) {
             int n = s_nr.ss_factor;
             rhi_gpu_zone_begin(s_nr.dev, "sc.resolve");
-            bind_plain_pipe(s_nr.resolve_pipe);
+            bind_plain_pipe(s_pipes.resolve_pipe);
             rhi_bind_vram(s_nr.dev, s_nr.ss_rtt);
             rhi_push_constants(s_nr.dev, &n, sizeof(n));
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
@@ -22800,7 +22764,7 @@ static bool rr_compose_into_base(const openpete_render_res_plan_t *p)
         if (drew) {
             const int n = s_nr.ss_factor;
             rhi_begin_render_target(s_nr.dev, s_nr.native_rtt, 0.0f, 0.0f, 0.0f, 1.0f);
-            bind_plain_pipe(s_nr.resolve_pipe);
+            bind_plain_pipe(s_pipes.resolve_pipe);
             rhi_bind_vram(s_nr.dev, s_nr.ss_rtt);
             rhi_push_constants(s_nr.dev, &n, sizeof(n));
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
@@ -28237,8 +28201,8 @@ void openpete_native_render_shutdown(void)
     fprintf(stderr, "bound-words: presents=%u verts=%u models_filter=%d refused=%u\n",
             s_nr.words_presents, s_nr.words_verts, s_nr.words_filter, s_nr.words_refused);
     words_plant_report();
-    if (s_nr.flip_plant.step > 0)
-        fprintf(stderr, "filter-flip-plant: step=%d made=%u\n", s_nr.flip_plant.step, s_nr.flip_plant.made);
+    if (s_flip_plant.step > 0)
+        fprintf(stderr, "filter-flip-plant: step=%d made=%u\n", s_flip_plant.step, s_flip_plant.made);
     if (s_frz.settled || s_frz.flips)
         fprintf(stderr, "freeze-src: settled=%u flips=%u verify_match=%u verify_differ=%u\n",
                 s_frz.settled, s_frz.flips, s_frz.vmatch, s_frz.vdiff);
@@ -28330,26 +28294,26 @@ void openpete_native_render_shutdown(void)
     rhi_destroy_texture(s_nr.dev, s_nr.kod);
     rhi_destroy_texture(s_nr.dev, s_nr.occl_grid);
     rhi_destroy_texture(s_nr.dev, s_nr.occl_rows);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.occl_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.occl_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_nr.kod_pipe);
     rhi_destroy_buffer(s_nr.dev, s_nr.prepass_vb);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_depth_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_tex_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.prepass_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.prepass_depth_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.prepass_tex_pipe);
     key_images_release();
     rhi_destroy_buffer(s_nr.dev, s_nr.terrain_key_vb);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.terrain_key_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.terrain_key_tex_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.moby_rank_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.moby_rank_cutout_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_sub_ztest_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_sub_fade_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.terrain_key_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.terrain_key_tex_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_rank_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_rank_cutout_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_ztest_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_fade_pipe);
     rhi_destroy_texture(s_nr.dev, s_nr.ovl_ss);
     rhi_destroy_buffer(s_nr.dev, s_nr.ovl_quad_vb);
     rhi_destroy_texture(s_nr.dev, s_nr.menu_ss);
     rhi_destroy_texture(s_nr.dev, s_nr.osd_ss);
     rhi_destroy_buffer(s_nr.dev, s_nr.menu_quad_vb);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.ovl_resolve_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.ovl_resolve_pipe);
     rhi_destroy_texture(s_nr.dev, s_nr.vram_tex);
     if (s_nr.drain_tex) rhi_destroy_texture(s_nr.dev, s_nr.drain_tex);
     rhi_destroy_buffer(s_nr.dev, s_nr.fs_quad_vb);
@@ -28369,50 +28333,50 @@ void openpete_native_render_shutdown(void)
     rhi_destroy_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_destroy_buffer(s_nr.dev, s_nr.panels_vb);
     if (s_vramfb_vb) { rhi_destroy_buffer(s_nr.dev, s_vramfb_vb); s_vramfb_vb = NULL; }
-    rhi_destroy_pipeline(s_nr.dev, s_nr.freeze_overlay_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.freeze_plain_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.resolve_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.freeze_overlay_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.freeze_plain_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.resolve_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_rr.pipe);
-    blend_family_destroy(s_nr.dev, s_nr.scene_tex_hud_pipes, OPENPETE_STP_SELS);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_tex_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_cutout_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_cutout_mark_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_punch_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_punch_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_cutout_punch_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_scene_blend_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_scene_add_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_scene_sub_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_scene_qadd_pipe);
+    blend_family_destroy(s_nr.dev, s_pipes.scene_tex_hud_pipes, OPENPETE_STP_SELS);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_tex_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_cutout_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_cutout_mark_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_punch_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_punch_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_cutout_punch_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_scene_blend_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_scene_add_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_scene_sub_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_scene_qadd_pipe);
     nr_hd_cache_shutdown(s_nr.dev);
     openpete_native_hdfold_shutdown(s_nr.dev);
     if (s_nr.mat_pack_dummy) { rhi_destroy_texture(s_nr.dev, s_nr.mat_pack_dummy); s_nr.mat_pack_dummy = NULL; }
     texture_pack_shutdown();
-    blend_family_destroy(s_nr.dev, s_nr.gouraud_hud_pipes, 1);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_sub_decal_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_sub_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_qadd_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_qadd_pipe);
-    cover_family_destroy(s_nr.dev, s_nr.cover_twins, &s_nr.cover_twin_n);
-    shell_family_destroy(s_nr.dev, s_nr.shell_twins, &s_nr.shell_twin_n);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.moby_shell_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.moby_shell_intr_pipe);
+    blend_family_destroy(s_nr.dev, s_pipes.gouraud_hud_pipes, 1);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_sub_decal_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_sub_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_qadd_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_qadd_pipe);
+    cover_family_destroy(s_nr.dev, s_twins.cover, &s_twins.cover_n);
+    shell_family_destroy(s_nr.dev, s_twins.shell, &s_twins.shell_n);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_shell_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_shell_intr_pipe);
     rhi_destroy_buffer(s_nr.dev, s_nr.moby_shell_vb);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_add_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_blend_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_noz_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.portal_mask_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.portal_far_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_mark_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_mark_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_fill_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_add_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_sub_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_blend_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.vram_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.blit_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_add_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_blend_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_noz_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.portal_mask_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.portal_far_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_mark_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_mark_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_fill_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_add_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_blend_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.vram_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.blit_pipe);
     openpete_mods_material_chain_link_pool_set(NULL);
     rhi_destroy(s_nr.dev);
     nr_record_final_window(s_nr.window);
@@ -28423,8 +28387,13 @@ void openpete_native_render_shutdown(void)
 
     /* The clear below forgets these tables; the table census keeps their addresses. */
     mod_fvec_free(&s_nr.scene_wordv);
-    mod_fvec_free(&s_nr.bound_census.last);
+    mod_fvec_free(&s_bound_census.last);
     memset(&s_nr, 0, sizeof(s_nr));
+    memset(&s_pipes, 0, sizeof(s_pipes));
+    memset(&s_twins, 0, sizeof(s_twins));
+    memset(&s_words_plant, 0, sizeof(s_words_plant));
+    memset(&s_bound_census, 0, sizeof(s_bound_census));
+    memset(&s_flip_plant, 0, sizeof(s_flip_plant));
     if (rhi_seam_violations())
         OPL_ERROR_F("native", "display-seam fence: %u call(s) reached the device "
                     "from a thread that did not own the display (see SEAM lines; "

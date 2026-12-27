@@ -4,7 +4,7 @@ Rows: spyro-1:psycross=FAIL:pixels
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c
 @@ -24247,7 +24247,7 @@
-             bind_plain_pipe(s_nr.blit_pipe);
+             bind_plain_pipe(s_pipes.blit_pipe);
              rhi_bind_vram(s_nr.dev, s_nr.ref_tex);
              rhi_bind_vertex_buffer(s_nr.dev, s_nr.panels_vb);
 -            rhi_draw(s_nr.dev, 6, 6);   /* panel 1: the reference panel */
