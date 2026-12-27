@@ -301,7 +301,7 @@ static void shadow_player_build(CPUState* cpu) OP_REQUIRES(sim) {
      * depth test off, and the shader recovers each terrain pixel's world height
      * from the opaque depth pre-pass to reject wall faces standing above the
      * shadow's ground plane. */
-    shadow_push_decal_params(cpu, v, C, ofx, ofy, H, NULL);
+    shadow_push_decal_params(v, C, ofx, ofy, H, NULL);
 
     s_fan.shrunk = cpu->read_word(st + PLSH_SCALE_FLAG) != 0;
     if (!game_layout.player.base) return;

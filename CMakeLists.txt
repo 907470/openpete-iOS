@@ -2738,6 +2738,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # Several player shadows in one scene, each drawn from its own fan: four
+    # dragons of the spyro-coop mod, on a tick and on an intermediate present.
+    # Skips without SPYRO_COOP_DIR, like spyro_records.
+    add_test(NAME shadow_player_fans
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_fans.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(shadow_player_fans PROPERTIES
+        LABELS "slow;presentation;shadow;mods"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 1300
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # The pacing analysis suite's own maths, against synthetic inputs with
     # known answers. Fast, no PSX boot, no display: a wrong Allan deviation or
     # a mis-set gate tolerance is worse than none, because it looks

@@ -258,7 +258,7 @@ static void shadow_spyro_build(CPUState* cpu) OP_REQUIRES(sim) {
      * position with, refreshed every extract, so it tracks the interpolated
      * camera. Never written to PSX RAM. */
     openpete_shadow_decal_params p;
-    shadow_push_decal_params(cpu, v, v->cam_M, v->ofx, v->ofy, v->H_eff, &p);
+    shadow_push_decal_params(v, v->cam_M, v->ofx, v->ofy, v->H_eff, &p);
     spsh_decal_debug(v, &p, &anchor, pos);
 
     /* a rim direction over an edge scales the whole ring by 3/4 */

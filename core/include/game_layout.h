@@ -721,9 +721,7 @@ typedef struct game_layout {
      * the sprite's bottom-right corner and the emitter subtracts 0x1F00 to
      * make the top-right. `matrix_fold_a` = 1 reproduces the first rotation
      * block's handwritten form that drops the R12 term and adds the second
-     * angle index times 8 into R11 instead. `ground_plane` is the address of
-     * the signed world height of the player's own ground plane, which the
-     * depth-aware decal shader rejects walls against (0 = no such plane). */
+     * angle index times 8 into R11 instead. */
     struct {
         uint32_t desc;
         uint32_t hook;
@@ -737,7 +735,6 @@ typedef struct game_layout {
         int      uv1_bottom_right;
         int      matrix_fold_a;
         int      cull_layout;       /* SHADOW_CULL_* */
-        uint32_t ground_plane;
         /* The ordering-table slot of a moby shadow triangle is its key >> 7
          * less (signed byte at moby + `moby_ot_bias`) - `moby_ot_bias_sub`.
          * `moby_ot_bias` = 0: the slot is not mirrored and the triangles

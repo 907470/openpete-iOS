@@ -182,7 +182,6 @@ typedef struct {
     float col2x, col2y, col2z;
     float cam_pos_up;              /* camera world height (game z field) */
     float ofx, ofy, h;
-    float ground_up;               /* shadow ground-plane height (SpyroShadow z) */
     float wall_height;
     float steep_nup;               /* |up normal| below which a surface is a wall */
     float mode;                    /* 0 = draw all, 1 = height+steep discard, 2 = viz */
@@ -198,7 +197,7 @@ typedef struct {
 
 /* shadow_decal_tex.frag push constant (must match the GLSL block field-for-field)
  * - the TEXTURED moby drop-shadow decal: the camera reconstruction params of the
- * Spyro decal (shadow_decal_pc, minus its single ground_up - the moby plane is
+ * Spyro decal (shadow_decal_pc - the moby plane is
  * per-pixel from gl_FragCoord.z) plus the per-draw PSX material (all moby shadows
  * share one shadow-sprite tpage, so one material serves the whole batch). The
  * fragment recovers its own PSX screen coord from gl_FragCoord through the
@@ -499,6 +498,22 @@ static void cover_planes_clear(void) {
     s_cvp_n = 0;
 }
 
+/* The player shadow fans of one scene, in feed order (openpete_native_render.h).
+ * The feed adds a fan and the untextured SHADOW triangles that name it in one
+ * call. */
+typedef struct { int n; openpete_shadow_footprint fan[OPENPETE_SHADOW_FANS]; } nr_shadow_fans;
+static nr_shadow_fans s_shadow_fans OP_GUARDED_BY(sim);   /* the scene being built */
+/** @brief Empty the fan list at a scene wipe. */
+static void shadow_fans_clear(void) OP_REQUIRES(sim) { s_shadow_fans.n = 0; }
+/** @brief Copy a fan list, the fans it holds alone.
+ * @param to Receives them.
+ * @param from The list. */
+static void shadow_fans_copy(nr_shadow_fans *to, const nr_shadow_fans *from)
+{
+    to->n = from->n;
+    memcpy(to->fan, from->fan, (size_t)from->n * sizeof from->fan[0]);
+}
+
 /* ---- the sunk-pickup snap table (psx_moby_snap.glsl) -------------------
  * Per scene: the contact planes the moby feeder found between each pulled
  * moby and the drawn opaque terrain it intersects, which the ACTOR snap
@@ -654,7 +669,7 @@ typedef struct {
     int       geom[8];
     openpete_hud_vert *ovl; int ovl_cap, ovl_n;
     openpete_shadow_decal_params shadow;
-    openpete_shadow_footprint shadow_foot;   /* the player fan the decal re-rasterizes */
+    nr_shadow_fans shadow_fans;              /* the player fans the decal re-rasterizes */
     nr_cover_block cover;                    /* the portal planes the blended world tests */
     nr_snap_table  snap;                     /* the sunk-pickup contact planes */
     openpete_occl_camera occl_cam;           /* camera this scene was projected from */
@@ -694,7 +709,7 @@ static const bw_order_t *ps_bw(void);
 static int ps_freeze_retained(void);
 static uint32_t ps_drawenv_clear(void);
 static const openpete_shadow_decal_params *ps_shadow(void);
-static const openpete_shadow_footprint *ps_shadow_foot(void);
+static const nr_shadow_fans *ps_shadow_fans(void);
 static const nr_cover_block *ps_cover(void);
 static const nr_snap_table *ps_snap(void);
 static const openpete_occl_camera *ps_occl_cam(void);
@@ -1095,6 +1110,7 @@ static int                s_scene_hist_hud_under[SCENE_HIST]; /* flat-HUD-under-
 static int                s_scene_hist_actor_front[SCENE_HIST]; /* actors-in-front (dragon rescue) flag, per snapshot */
 static nr_cover_block     s_scene_hist_cover[SCENE_HIST]; /* the snapshot's portal openings */
 static nr_snap_table      s_scene_hist_snap[SCENE_HIST];  /* the snapshot's snap table */
+static nr_shadow_fans     s_scene_hist_fans[SCENE_HIST] OP_GUARDED_BY(sim);  /* the snapshot's player shadow fans */
 /* The material view of each snapshot, captured at its push, while the
  * interned slot table still holds the closing scene's outcomes. */
 static openpete_mods_material_view_t s_scene_hist_matview[SCENE_HIST];
@@ -1515,7 +1531,7 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
      * overwrite either with its own (already reordered) scene. */
     if (!s_scene_replay) { bw_key_order_record(s_scene, s_scene_n); scene_game_retain(); }
     s_scene_clear_held = 0;
-    s_scene_replay = 1; s_scene_moved = 0; openpete_native_producer_knobs_latch(); s_scene_epoch++; s_scene_n = 0; torder_note_clear(); memset(s_scene_kind_n, 0, sizeof s_scene_kind_n); s_scene_bg = 0; s_scene_fade = 0; s_scene_freeze = 0; s_scene_hud_under = 0; s_scene_actor_front = 0; s_cur_ter_after = 0; cover_planes_clear(); snap_table_clear(); openpete_mods_material_frame_reset(0); /* per-present interned slots; the tick's refine outcomes replay */
+    s_scene_replay = 1; s_scene_moved = 0; openpete_native_producer_knobs_latch(); s_scene_epoch++; s_scene_n = 0; torder_note_clear(); memset(s_scene_kind_n, 0, sizeof s_scene_kind_n); s_scene_bg = 0; s_scene_fade = 0; s_scene_freeze = 0; s_scene_hud_under = 0; s_scene_actor_front = 0; s_cur_ter_after = 0; cover_planes_clear(); snap_table_clear(); shadow_fans_clear(); openpete_mods_material_frame_reset(0); /* per-present interned slots; the tick's refine outcomes replay */
     /* Stamp the rebuild with the VBL it is built on, the stamp the terrain
      * builder tags its build with outside an eager scene
      * (openpete_native_scene_build_stamp). The present's retained-terrain
@@ -1669,7 +1685,7 @@ static const scene_tri_t *scene_hist_tris(int slot) {
  * the slot's triangles and the ones fed since are copied into the entry.
  * A slot already republished leaves no scene to name, and the ring is
  * emptied so a delayed compose falls back as it does before the ring fills. */
-static void scene_hist_push(void) OP_REQUIRES_SHARED(sim) {
+static void scene_hist_push(void) OP_REQUIRES(sim) {
     int slot = (s_scene_hist_head + 1) % SCENE_HIST;
     (void)scene_run_fit(&s_scene_hist[slot], "scene.hist", 0);   /* initialise on first use */
     s_scene_hist_alias[slot] = -1;
@@ -1707,6 +1723,7 @@ static void scene_hist_push(void) OP_REQUIRES_SHARED(sim) {
         s_scene_hist_actor_front[slot] = sl->actor_front;
         s_scene_hist_cover[slot] = sl->cover;
         snap_copy(&s_scene_hist_snap[slot], &sl->snap);
+        shadow_fans_copy(&s_scene_hist_fans[slot], &sl->shadow_fans);
         openpete_mods_material_view_capture(&s_scene_hist_matview[slot]);
         s_scene_hist_head = slot;
         if (s_scene_hist_count < SCENE_HIST) s_scene_hist_count++;
@@ -1723,6 +1740,7 @@ static void scene_hist_push(void) OP_REQUIRES_SHARED(sim) {
     s_scene_hist_actor_front[slot] = s_scene_actor_front;
     s_scene_hist_cover[slot] = s_cover_live;
     snap_copy(&s_scene_hist_snap[slot], &s_snap_live);
+    shadow_fans_copy(&s_scene_hist_fans[slot], &s_shadow_fans);
     openpete_mods_material_view_capture(&s_scene_hist_matview[slot]);
     s_scene_hist_head = slot;
     if (s_scene_hist_count < SCENE_HIST) s_scene_hist_count++;
@@ -1985,7 +2003,7 @@ void openpete_native_scene_begin_frame(unsigned frame) OP_REQUIRES(sim) {
         s_cur_prim = 0;
         s_cur_fb_cell = 0;
         s_scene_clear_held = 0;
-        s_scene_n = 0; torder_note_clear(); memset(s_scene_kind_n, 0, sizeof s_scene_kind_n); s_scene_bg = 0; s_scene_fade = 0; s_scene_freeze = 0; s_scene_hud_under = 0; s_scene_actor_front = 0; s_cur_ter_after = 0; cover_planes_clear(); snap_table_clear(); s_scene_frame = frame; s_scene_key = openpete_feed_key_now();
+        s_scene_n = 0; torder_note_clear(); memset(s_scene_kind_n, 0, sizeof s_scene_kind_n); s_scene_bg = 0; s_scene_fade = 0; s_scene_freeze = 0; s_scene_hud_under = 0; s_scene_actor_front = 0; s_cur_ter_after = 0; cover_planes_clear(); snap_table_clear(); shadow_fans_clear(); s_scene_frame = frame; s_scene_key = openpete_feed_key_now();
         atomic_store_explicit(&s_scene_frame_pub, frame, memory_order_relaxed);
         s_scene_fade_prim = 0;
         s_scene_replay = 0;
@@ -2021,11 +2039,12 @@ static int          s_scene_saved_hud_under, s_scene_saved_actor_front, s_scene_
 static int          s_scene_saved_ter_after;
 static nr_cover_block s_scene_saved_cover;   /* the scene's portal openings */
 static nr_snap_table  s_scene_saved_snap;    /* the scene's snap table */
+static nr_shadow_fans s_scene_saved_fans OP_GUARDED_BY(sim);    /* the scene's player shadow fans */
 static int          s_scene_saved_cvp_n;
 static openpete_native_cover_plane s_scene_saved_cvp[8];
 static int          s_scene_saved_moved;
 
-int openpete_native_scene_save(void) OP_REQUIRES_SHARED(sim) {
+int openpete_native_scene_save(void) OP_REQUIRES(sim) {
     if (scene_run_fit(&s_scene_saved, "scene.saved", s_scene_n) < s_scene_n) return 1;
     if (s_scene_n > 0) memcpy(s_scene_saved.data, s_scene, (size_t)s_scene_n * sizeof(scene_tri_t));
     s_scene_saved_n = s_scene_n;
@@ -2037,6 +2056,7 @@ int openpete_native_scene_save(void) OP_REQUIRES_SHARED(sim) {
     s_scene_saved_ter_after = s_cur_ter_after;
     s_scene_saved_cover = s_cover_live; s_scene_saved_cvp_n = s_cvp_n;
     snap_copy(&s_scene_saved_snap, &s_snap_live);
+    shadow_fans_copy(&s_scene_saved_fans, &s_shadow_fans);
     memcpy(s_scene_saved_cvp, s_cvp, sizeof s_cvp);
     s_scene_saved_dropped = s_scene_dropped;
     s_scene_saved_moved = s_scene_moved;
@@ -2056,6 +2076,7 @@ void openpete_native_scene_restore(void) OP_REQUIRES(sim) {
     s_cur_ter_after = s_scene_saved_ter_after;
     s_cover_live = s_scene_saved_cover; s_cvp_n = s_scene_saved_cvp_n;
     snap_copy(&s_snap_live, &s_scene_saved_snap);
+    shadow_fans_copy(&s_shadow_fans, &s_scene_saved_fans);
     memcpy(s_cvp, s_scene_saved_cvp, sizeof s_cvp);
     s_scene_dropped = s_scene_saved_dropped;
     s_scene_moved = s_scene_saved_moved;   /* the slot still holds the moved scene */
@@ -2082,6 +2103,7 @@ static struct {
     int      hud_under, actor_front;
     nr_cover_block cover;       /* its portal openings */
     nr_snap_table  snap;        /* its snap table */
+    nr_shadow_fans fans;        /* its player shadow fans */
     openpete_mods_material_view_t matview;   /* its interned material slots */
 } s_scene_game;
 
@@ -2104,6 +2126,7 @@ static void scene_game_retain(void) OP_REQUIRES_SHARED(sim) {
     s_scene_game.actor_front = s_scene_actor_front;
     s_scene_game.cover = s_cover_live;
     snap_copy(&s_scene_game.snap, &s_snap_live);
+    shadow_fans_copy(&s_scene_game.fans, &s_shadow_fans);
     /* Before the re-extract's frame reset rewrites the slot table. */
     openpete_mods_material_view_capture(&s_scene_game.matview);
 }
@@ -4674,7 +4697,7 @@ typedef struct {
     const int *geom;                               /* s_geom_in: display then clip rect */
     const openpete_hud_vert *ovl; int ovl_n;       /* the mod overlay list */
     const openpete_shadow_decal_params *shadow;    /* s_shadow_decal */
-    const openpete_shadow_footprint *shadow_foot;  /* s_shadow_foot */
+    const nr_shadow_fans *shadow_fans;             /* scene_select_shadow_fans */
     const openpete_occl_camera *occl_cam;          /* s_occl_cam_live */
     const bw_order_t *bw;                          /* s_bw */
     int      freeze_retained;                      /* s_freeze_retained */
@@ -5870,9 +5893,8 @@ static void nr_eager_descs_init(nr_eager_descs *d)
         .blend = RHI_BLEND_NONE, .depth_test = true, .stencil = RHI_STENCIL_TEST_ZERO,
         .uses_vram = false, .push_const_size = 0,
     };
-    /* Semi-transparent UNTEXTURED gouraud pipeline: the Spyro silhouette
-     * shadow (func_80059A48) is a POLY_G3 strip with ABE set (ABR mode 0,
-     * (B+F)/2) - untextured, so it can't go through the textured-blend pipe.
+    /* Semi-transparent UNTEXTURED gouraud pipeline, for a primitive with ABE
+     * set in ABR mode 0 ((B+F)/2) that the textured-blend pipe cannot take.
      * RHI_BLEND_ALPHA = src*a + dst*(1-a); the feeder sets vertex alpha = 128
      * (~0.5) so the result is (B+F)/2, reproducing mode 0. depth_write_off: the
      * shadow tests against opaque geometry (a wall/ground occludes it) but
@@ -8559,15 +8581,12 @@ void openpete_native_set_shadow_decal_params(const openpete_shadow_decal_params 
     if (p) s_shadow_decal = *p; else s_shadow_decal.valid = 0;
 }
 
-/* The player fan's footprint block (openpete_native_render.h). Only a player
- * shadow feed emits the untextured SHADOW triangles that read it, and that
- * feed writes it in the same call, so a scene never pairs its hull with
- * another extraction's fan. Snapshotted into each scene slot. */
-static openpete_shadow_footprint s_shadow_foot OP_GUARDED_BY(sim);
 /* Documented at the declaration. */
-void openpete_native_set_shadow_footprint(const openpete_shadow_footprint *f) OP_REQUIRES(sim)
+int openpete_native_add_shadow_footprint(const openpete_shadow_footprint *f) OP_REQUIRES(sim)
 {
-    if (f) s_shadow_foot = *f;
+    if (s_shadow_fans.n >= OPENPETE_SHADOW_FANS) return -1;
+    s_shadow_fans.fan[s_shadow_fans.n] = *f;
+    return s_shadow_fans.n++;
 }
 
 /* Per-present pre-pass state consumed by draw_native_scene's SUBTRACT group:
@@ -11670,25 +11689,27 @@ static void bind_scene_pipe(const nr_draw *draw, rhi_pipeline* p)
 }
 
 static rhi_ubo* s_shfoot_ubo;
-/** @brief Bind the player fan's footprint block at set 2 of the shadow decal pipe.
+/** @brief Bind the scene's player fan blocks at set 2 of the shadow decal pipe.
  *
- * The one-block UBO is created on first use. The block is written on the
- * first bind of each RHI frame and again when the composed scene's block
- * differs from the last one written (a rewrite after a bind moves to a fresh
- * generation), so every consumer pass of one present reads the block its own
- * scene carries. Returns without binding when the UBO cannot be created. */
+ * The UBO, one block of OPENPETE_SHADOW_FANS fans, is created on first use.
+ * The scene's fans are written on the first bind of each RHI frame and again
+ * when the composed scene's differ from the last ones written (a rewrite
+ * after a bind moves to a fresh generation), so every consumer pass of one
+ * present reads the fans its own scene carries. Returns without binding when
+ * the UBO cannot be created. */
 static void bind_shadow_footprint(void)
 {
     static uint64_t s_serial = UINT64_MAX;
-    static openpete_shadow_footprint s_last;
+    static nr_shadow_fans s_last;
     if (!s_shfoot_ubo)
-        s_shfoot_ubo = rhi_create_ubo(s_nr.dev, (uint32_t)sizeof(openpete_shadow_footprint), 1);
+        s_shfoot_ubo = rhi_create_ubo(s_nr.dev, (uint32_t)sizeof s_last.fan, 1);
     if (!s_shfoot_ubo) return;
-    const openpete_shadow_footprint* f = ps_shadow_foot();
+    const nr_shadow_fans* f = ps_shadow_fans();
+    const size_t len = (size_t)f->n * sizeof f->fan[0];
     const uint64_t fs = rhi_frame_serial(s_nr.dev);
-    if (fs != s_serial || memcmp(f, &s_last, sizeof s_last) != 0) {
-        rhi_ubo_write(s_shfoot_ubo, 0, f, (uint32_t)sizeof *f);
-        s_last = *f;
+    if (fs != s_serial || f->n != s_last.n || memcmp(f->fan, s_last.fan, len) != 0) {
+        if (len > 0) rhi_ubo_write(s_shfoot_ubo, 0, f->fan, (uint32_t)len);
+        shadow_fans_copy(&s_last, f);
         s_serial = fs;
     }
     rhi_ubo_bind_at(s_nr.dev, s_shfoot_ubo, 2, 0);
@@ -11778,7 +11799,7 @@ static void shadow_draw_note(const char *kind, const decal_depth_t *dd, int vert
  * Binds gouraud_sub_pipe with the opaque depth @p dd at set 0, then pushes
  * the camera reconstruction, the depth-rule thresholds, the key-contest
  * flag, the depth's lookup affine and this pass's fragment-coordinate
- * affine, and binds the player fan's footprint block at set 2.
+ * affine, and binds the scene's player fan blocks at set 2.
  * OPENPETE_SHADOW_DECAL_MODE overrides the mode for the calibration and
  * census views; otherwise mode 1 (the depth rule) runs when the game
  * supplied valid parameters and mode 0 (the plain fan) when it did not.
@@ -11795,7 +11816,6 @@ static void bind_player_shadow_decal(const nr_draw *draw, const decal_depth_t *d
     pc.col2x = sp->cam_col2[0]; pc.col2y = sp->cam_col2[1]; pc.col2z = sp->cam_col2[2];
     pc.cam_pos_up = sp->cam_pos_up;
     pc.ofx = sp->ofx; pc.ofy = sp->ofy; pc.h = sp->h;
-    pc.ground_up = sp->ground_up;
     pc.wall_height = sp->wall_height;
     pc.steep_nup = sp->steep_nup;
     pc.mode = shadow_decal_mode(sp->valid ? 1.0f : 0.0f);
@@ -21589,8 +21609,20 @@ static uint32_t scene_select_clear(void) OP_REQUIRES(sim) {
 }
 /** @brief The shadow decal parameters of the composed scene: the slot's snapshot, or the live block inline. */
 static const openpete_shadow_decal_params *ps_shadow(void) { return s_ps_slot ? &s_ps_slot->shadow : ps_live()->shadow; }
-/** @brief The player shadow fan footprint of the composed scene: the slot's snapshot, or the live block inline. */
-static const openpete_shadow_footprint *ps_shadow_foot(void) { return s_ps_slot ? &s_ps_slot->shadow_foot : ps_live()->shadow_foot; }
+/** @brief The composed scene's player shadow fans, selected like ps_cover.
+ * @return The list of the slot, or of the live source's selection. */
+static const nr_shadow_fans *ps_shadow_fans(void) {
+    return s_ps_slot ? &s_ps_slot->shadow_fans : ps_live()->shadow_fans;
+}
+/** @brief Return the player shadow fans of the live scene a compose selects, with scene_select_view's arms.
+ * @return The list of the kept game scene, the history snapshot, the moved slot or the accumulator. */
+static const nr_shadow_fans *scene_select_shadow_fans(void) OP_REQUIRES(sim) {
+    if (s_fbsnap_game_sel) return &s_scene_game.fans;
+    const int slot = scene_hist_slot_at(scene_delay_depth());
+    if (slot >= 0) return &s_scene_hist_fans[slot];
+    const scene_slot_t *ms = scene_moved_slot();
+    return ms ? &ms->shadow_fans : &s_shadow_fans;
+}
 /** @brief Return the portal openings of the scene the present draws, chosen as scene_present_view chooses the scene.
  *
  * The openings travel with their scene: a compose of a kept or history
@@ -21669,7 +21701,7 @@ static const scene_live_t *ps_live(void)
 {
     static const int no_geom[8];
     static const openpete_shadow_decal_params no_shadow;
-    static const openpete_shadow_footprint no_foot;
+    static const nr_shadow_fans no_fans;
     static const openpete_occl_camera no_cam;
     static const bw_order_t no_bw;
     static const nr_cover_block no_cover;
@@ -21677,7 +21709,7 @@ static const scene_live_t *ps_live(void)
     static const scene_live_t none = { .cover = &no_cover, .snap = &no_snap,
                                        .frame = 0xFFFFFFFFu, .key = 0xFFFFFFFFu,
                                        .geom = no_geom, .shadow = &no_shadow,
-                                       .shadow_foot = &no_foot, .occl_cam = &no_cam,
+                                       .shadow_fans = &no_fans, .occl_cam = &no_cam,
                                        .bw = &no_bw };
     static _Atomic(int) s_unwrapped;
     if (s_ps_live) return s_ps_live;
@@ -21708,7 +21740,7 @@ static const scene_live_t *ps_live_begin(scene_live_t *lv) OP_REQUIRES(sim)
     lv->ovl = s_mod_overlay_verts;
     lv->ovl_n = s_mod_overlay_n;
     lv->shadow = &s_shadow_decal;
-    lv->shadow_foot = &s_shadow_foot;
+    lv->shadow_fans = scene_select_shadow_fans();
     lv->occl_cam = &s_occl_cam_live;
     lv->bw = &s_bw;
     lv->freeze_retained = s_freeze_retained;
@@ -21788,12 +21820,12 @@ static void slot_note_census(scene_slot_t *sl) {
 /** @brief Copy the live per-present compose inputs other than the scene's triangles and words into a slot.
  *
  * The inputs are the VBL, the feed key, the draw-environment clear, the display and clip
- * geometry, the mod overlay, the shadow decal and footprint, the occlusion
+ * geometry, the mod overlay, the shadow decal's camera, the occlusion
  * camera, the blended-world order, the freeze-backdrop mode, the walk
  * census, the mod present context and the interned material slots: every
  * value a compose reads through the ps_* accessors while s_ps_slot points
- * at the slot. The portal openings are left to the caller, which knows
- * which scene's openings the slot carries. The walk census is copied
+ * at the slot. The portal openings, the snap table and the player shadow fans
+ * are left to the caller, which knows which scene's the slot carries. The walk census is copied
  * because the compose may run on another thread a tick later.
  * @param sl The slot being filled. */
 static void slot_capture_inputs(scene_slot_t *sl) OP_REQUIRES_SHARED(sim) {
@@ -21809,7 +21841,6 @@ static void slot_capture_inputs(scene_slot_t *sl) OP_REQUIRES_SHARED(sim) {
     sl->ovl_n = sl->ovl_cap >= s_mod_overlay_n ? s_mod_overlay_n : 0;
     if (sl->ovl_n > 0) memcpy(sl->ovl, s_mod_overlay_verts, (size_t)sl->ovl_n * sizeof(openpete_hud_vert));
     sl->shadow = s_shadow_decal;
-    sl->shadow_foot = s_shadow_foot;
     sl->occl_cam = s_occl_cam_live;
     sl->bw = s_bw;
     sl->freeze_retained = s_freeze_retained;
@@ -21857,6 +21888,7 @@ int openpete_native_scene_publish(int64_t target_ns, int kind, double alpha, int
     hold_slot_verdict(sl);
     sl->cover = s_cover_live;
     snap_copy(&sl->snap, &s_snap_live);
+    shadow_fans_copy(&sl->shadow_fans, &s_shadow_fans);
     slot_note_census(sl);
     sl->scene_id = s_scene_id_next++;
     sl->target_ns = target_ns; sl->alpha = alpha; sl->paired = paired; sl->kind = kind;
@@ -23634,6 +23666,7 @@ static int hold_entry_fill(int k, uint32_t stamp, int *tc_miss) OP_REQUIRES_SHAR
     sl->hold_area = -1; sl->hold_fill = 0; sl->hold_ref = 0;
     sl->cover = s_cover_live;
     snap_copy(&sl->snap, &s_snap_live);
+    shadow_fans_copy(&sl->shadow_fans, &s_shadow_fans);
     sl->scene_id = s_scene_id_next;
     sl->kind = OP_PACE_CANONICAL; sl->alpha = 0.0; sl->paired = 0; sl->target_ns = 0;
     s_hold.e[k].vram_ok = 0;

@@ -122,20 +122,17 @@ void   shadow_project(const int R[3][3], const double TR[3], double ofx, double 
  * opaque depth pre-pass via V_j = (4096²·C⁻¹[j]·MAC) / 4096, so the pushed
  * rows are the true inverse (shadow_cam_inverse): the Spyro camera matrix is
  * not orthonormal (its Y row carries a ~0.625 aspect scale), and the
- * transpose would under-weight every MAC2 term 2.56 times. `ground_up` is
- * the signed word at game_layout.shadow.ground_plane, 0 when the layout has
- * none; the textured moby decal ignores it. The wall height, steep-normal
+ * transpose would under-weight every MAC2 term 2.56 times. The wall height, steep-normal
  * threshold and raised-occluder terms read OPENPETE_SHADOW_WALL_HEIGHT
  * (400), OPENPETE_SHADOW_STEEP_NY (0.5), OPENPETE_SHADOW_PLAT_EPS (150) and
  * OPENPETE_SHADOW_PLAT_SLACK (48) on every call. Writes no PSX RAM.
- * @param cpu The guest CPU state; supplies the ground plane word.
  * @param v The view; supplies the camera's up coordinate.
  * @param C The camera matrix, Q12.
  * @param ofx The screen X offset.
  * @param ofy The screen Y offset.
  * @param H The projection distance.
  * @param out When non-NULL, receives the pushed parameters. */
-void   shadow_push_decal_params(CPUState* cpu, const ngte_view* v, const int C[3][3],
+void   shadow_push_decal_params(const ngte_view* v, const int C[3][3],
                                 double ofx, double ofy, double H,
                                 openpete_shadow_decal_params* out) OP_REQUIRES(sim);
 

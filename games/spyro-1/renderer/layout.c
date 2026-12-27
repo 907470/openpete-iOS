@@ -304,7 +304,6 @@ const game_layout_t spyro1_game_layout = {
         .matrix_fold_a = 1,               /* r_shadows.s:8005A150-8005A158: R12 dropped,
                                            * idxA << 3 added into R11 */
         .cull_layout = SHADOW_CULL_SPYRO1,
-        .ground_plane = D_SPYROSHADOW + 0x18u,   /* SpyroShadow ground height */
         .moby_ot_bias = 0x47u,             /* r_shadows.s 8005A294 lb 0x47, 8005A320 addi -1 */
         .moby_ot_bias_sub = 1,
         .frame_radius_off = offsetof(AnimationFrame, m_Shadow), /* r_moby.s 8001F358-8001F36C lbu 0x24 of header + frame*8 + 6 */

@@ -31,6 +31,7 @@ typedef struct { uint32_t tag; } scene_tri_t;
 typedef struct { int n; } nr_cover_block;
 /** The contact planes a scene carries. */
 typedef struct { int ne; } nr_snap_table;
+typedef struct { int n; } nr_shadow_fans;
 /** The interned material slots a scene carries. */
 typedef struct { int n; } openpete_mods_material_view_t;
 
@@ -44,6 +45,7 @@ typedef struct {
     uint32_t  stamp;
     nr_cover_block cover;
     nr_snap_table  snap;
+    nr_shadow_fans shadow_fans;
     openpete_mods_material_view_t matview;
     uint32_t  scene_id;
     op_time_t target_ns;

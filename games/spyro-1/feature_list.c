@@ -51,7 +51,7 @@ static const feature_module_t* const k_modules[] = {
     &flame_module,
     /* Native-renderer SHADOWS: moby shadows (0x80059F8C, textured
      * FT3 fan, ABR mode 0) + Spyro silhouette shadow (0x80059A48, untextured
-     * G3 fan, ABR mode 0, an untextured-alpha consumer). Hooks both
+     * G3 fan, ABR mode 2: B-F, subtractive). Hooks both
      * only under OPENPETE_SHADOW_VERIFY or a native renderer mode; inert
      * otherwise. Records the RP_MOBY_SHADOW and RP_SHADOW polybuf ranges
      * itself (so the

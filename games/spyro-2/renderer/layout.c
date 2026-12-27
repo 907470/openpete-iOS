@@ -381,8 +381,6 @@ const game_layout_t spyro2_game_layout = {
         .matrix_fold_a = 0,               /* mobyfunc.s:989-1006 writes R12 from the first
                                            * MVMVA and folds no angle index into R11 */
         .cull_layout = SHADOW_CULL_SPYRO3, /* mobyfunc.s:1107-1129: four-corner extent tests */
-        .ground_plane = D_PLAYERSHADOW + 0x0Cu,  /* the player shadow's world height,
-                                           * mobyfunc.s:631 lw 0xC */
         .moby_ot_bias = 0x47u,             /* mobyfunc.s 80049AE8 lb 0x47, 80049CA4 addi -3 */
         .moby_ot_bias_sub = 3,
         .frame_radius_off = 0x07u, /* mobydraw.s 80043AB8-80043AC8 lbu 0x24 of header + frame*8 + 7 */

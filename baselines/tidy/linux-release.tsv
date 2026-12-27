@@ -3,7 +3,7 @@
 # config: .clang-tidy 4f639ef1d031
 # key-columns: 3
 # written-by: hook
-# head: f11a955b2cb4e4b954278dcf5786a70190284966
+# head: 542ccefb197d66ed9937652ec9ef3cd09422463f
 file	check	detail	count	accepted
 core/config/options.c	clang-analyzer-security.insecureAPI.strcpy	Call to function 'strcpy' is insecure as it does not provide bounding of the memory buffer. Replace unbounded copy functions with analogous functions that support length arguments such as 'strlcpy'. CWE-N	1	
 core/diag/crash.c	clang-analyzer-core.NullDereference	Dereference of null pointer (loaded from variable 'p')	1	
@@ -31,7 +31,6 @@ core/renderer/native_render.c	bugprone-sizeof-expression	suspicious usage of 'si
 core/renderer/native_render.c	bugprone-suspicious-memory-comparison	comparing object representation of type 'float' which does not have a unique object representation; consider comparing the values manually	1	
 core/renderer/native_render.c	bugprone-suspicious-memory-comparison	comparing object representation of type 'nr_cover_block' which does not have a unique object representation; consider comparing the members of the object manually	1	
 core/renderer/native_render.c	bugprone-suspicious-memory-comparison	comparing object representation of type 'openpete_render_res_plan_t' which does not have a unique object representation; consider comparing the members of the object manually	1	
-core/renderer/native_render.c	bugprone-suspicious-memory-comparison	comparing object representation of type 'openpete_shadow_footprint' which does not have a unique object representation; consider comparing the members of the object manually	1	
 core/renderer/native_render.c	bugprone-suspicious-memory-comparison	comparing object representation of type 'scene_fc_affine' which does not have a unique object representation; consider comparing the members of the object manually	1	
 core/renderer/native_render.c	bugprone-suspicious-memory-comparison	comparing object representation of type 'scene_tri_t' which does not have a unique object representation; consider comparing the members of the object manually	1	
 core/renderer/native_render.c	clang-analyzer-core.NullDereference	Access to field 'first' results in a dereference of a null pointer (loaded from variable 'sp')	1	
