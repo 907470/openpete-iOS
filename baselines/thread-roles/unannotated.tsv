@@ -1798,6 +1798,7 @@ core/renderer/no_lod.c	-	openpete_fog_scale	extern	-
 core/renderer/no_lod.c	-	openpete_no_lod	extern	-	
 core/renderer/no_lod.c	-	s_cli_fog_scale	static	-	
 core/renderer/no_lod.c	-	s_fog_pin	static	-	
+core/renderer/nr/nr_carry_match.c	-	s_carry	static	-	simulation thread only: the scratch of the 2D carry's matching
 core/renderer/openpete_interp.c	-	s_cap_scratch	static	-	
 core/renderer/openpete_interp.c	-	s_det_mode	static	-	
 core/renderer/openpete_interp.c	-	s_det_period	static	-	
