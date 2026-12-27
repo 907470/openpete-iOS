@@ -107,8 +107,8 @@ pack at a directory outside any mod; mod roots always join it.
 
 The `[sfxpack]` line at exit counts `keyed`, `resolved`, `replaced`, and
 `rings_out` (replacements that outlast their stock sample).
-`OPENPETE_SFXPACK_VERIFY=1` compares each keyed file's PCM against the
-original decoded from SPU RAM and reports `verify_ok` and `verify_bad`
+`OPENPETE_SFXPACK_VERIFY=1` compares each keyed file's PCM, rate and loop
+points against the original decoded from SPU RAM and reports `verify_ok` and `verify_bad`
 counts; with an unmodified dump loaded, `verify_bad` is 0.
 
 ## A mod's own sounds

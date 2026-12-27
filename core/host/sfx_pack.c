@@ -651,6 +651,22 @@ static void override_done(PsyX_SPUAL_SampleOverride* ov)
     if (ov->rings_out) s_census.rings_out++;
 }
 
+/** @brief Name how a file that claims to be a stock sample differs from it: length, PCM, rate or loop window; NULL when it does not.
+ * @param e The file's entry, decoded.
+ * @param pcm The stock sample's PCM; NULL when it could not be decoded.
+ * @param n Its samples.
+ * @param whole Nonzero when the voice plays all of them.
+ * @param rate_ok Nonzero when the file's rate is the stock one.
+ * @param ls Its loop's first sample.
+ * @param ll Its loop's length, 0 for a one-shot. */
+static const char* verify_fault(const sp_entry* e, const short* pcm, int n, int whole, int rate_ok, int ls, int ll)
+{
+    if (!pcm || n != e->count || !whole) return "length differs";
+    if (memcmp(pcm, e->pcm, (size_t)n * sizeof(short)) != 0) return "PCM differs";
+    if (!rate_ok) return "rate off";
+    return ls != e->loop_start || ll != e->loop_len ? "loop differs" : NULL;
+}
+
 /** @brief Answer a voice key-on with the pack sample or one-shot PCM that replaces it, or decline.
  *
  * A one-shot arm outranks the pack. Otherwise the sample's identity is
@@ -762,17 +778,14 @@ static int override_cb(int voice, unsigned int addr, int stock_samples,
          * Hz is 0x1000/pitch SPU Hz, so a 0x1ff sample legitimately
          * lands 2 Hz off. */
         uint32_t tol = fold > 0 ? (0x1000u + (uint32_t)fold - 1u) / (uint32_t)fold : 1u;
-        int rate_ok = rate + tol >= 44100u && rate <= 44100u + tol;
-        int pcm_ok = tmp && n == e->count && n == stock_samples &&
-                     memcmp(tmp, e->pcm, (size_t)n * sizeof(short)) == 0;
-        if (pcm_ok && rate_ok) s_census.verify_ok++;
+        const int rate_ok = rate + tol >= 44100u && rate <= 44100u + tol;
+        const char* fault = verify_fault(e, tmp, n, n == stock_samples, rate_ok, ls, ll);
+        if (!fault) s_census.verify_ok++;
         else {
             if (s_census.verify_bad < 8)
                 OPL_WARN_F("sfxpack", "verify: %s: stock %d samples (loop %d+%d) "
-                           "vs file %d @ %u Hz - %s", e->path, n, ls, ll, e->count,
-                           rate, !pcm_ok ? (tmp && n == e->count ? "PCM differs"
-                                                                : "length differs")
-                                         : "rate off");
+                           "vs file %d @ %u Hz (loop %d+%d) - %s", e->path, n, ls, ll,
+                           e->count, rate, e->loop_start, e->loop_len, fault);
             s_census.verify_bad++;
         }
         free(tmp);

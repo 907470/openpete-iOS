@@ -2182,6 +2182,22 @@ target_compile_options(spual_state_test PRIVATE -Wno-unused-parameter -Wno-maybe
 set_target_properties(spual_state_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME spual_state_test COMMAND spual_state_test)
 
+# spual_loop_window_test - the loop window the sample decoder reports, for a
+# loop from the first block, from a later one and of one block. The TU includes
+# PsyX_SPUAL.cpp and stubs its other dependencies.
+add_executable(spual_loop_window_test spual_loop_window_test.cpp
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio/PsyX_SPUEnvelope.cpp)
+target_include_directories(spual_loop_window_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio
+    ${OPENAL_INCLUDE_DIR})
+target_link_libraries(spual_loop_window_test PRIVATE SDL3::SDL3-static ${OPENAL_LIBRARY})
+target_compile_options(spual_loop_window_test PRIVATE -Wno-unused-parameter -Wno-maybe-uninitialized)
+set_target_properties(spual_loop_window_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME spual_loop_window_test COMMAND spual_loop_window_test)
+
 # spual_keyon_test - the SPU's key-on timeline against values measured on
 # consoles: the service on a two-sample grid, the first envelope step four
 # samples later, the three header reads, and key-off, restart and loop beside
