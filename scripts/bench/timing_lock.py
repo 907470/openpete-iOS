@@ -39,10 +39,15 @@ under such a hold would wait on its own ancestor and refuses instead (exit
 69); its own in-process hold is dropped before it takes the window.
 
 Commands:
-  run --purpose P [--host H] [--hold-display] [--timeout S] -- CMD...
+  run --purpose P [--question Q --minutes N] [--host H] [--hold-display]
+      [--timeout S] -- CMD...
         wait for the window, hold it while CMD runs, release; exit CMD's
         status. The preferred form: the lock lives exactly as long as the
-        job.
+        job. Q is the decision the figures serve and the difference that
+        matters, N the planned length in minutes. A run without them
+        is reminded, never refused; one past 1.25 x N says so on stderr and
+        in `status`. Each run adds a line to <bench>/timing-history.tsv:
+        start, host, purpose, minutes planned, minutes held, exit, question.
   acquire --purpose P --ttl S [--host H] [--watch-pid PID]
         start a detached holder that keeps the window for at most S seconds
         (or until PID exits); prints `OPENPETE_TIMING_TOKEN=<token>`. For a
@@ -95,6 +100,9 @@ COVERED_ENV = "OPENPETE_TIMING_COVERED"
 class TimingLockError(Exception):
     """A timing job that cannot take the window: its own process tree holds
     it shut."""
+
+
+OVER = 1.25                              # a run this many times its planned length is told
 
 
 def bench_dir():
@@ -239,6 +247,14 @@ def state(host=None):
             "wanted": wanted, "launches": launches(host) if wanted is not None else []}
 
 
+def _against_plan(info):
+    """`, 62 of 45 planned min: OVER PLAN` for a holder that named a length, else empty."""
+    if not info.get("plan_min"):
+        return ""
+    held = (datetime.datetime.now().astimezone() - datetime.datetime.fromisoformat(info["start"])).total_seconds() / 60
+    return ", %.0f of %g planned min%s" % (held, info["plan_min"], ": OVER PLAN" if held > OVER * info["plan_min"] else "")
+
+
 def describe(st):
     """One line naming who holds the window, or `free`."""
     if not st["held"]:
@@ -248,7 +264,7 @@ def describe(st):
         return "held by %s (pid %s, owner %s, host %s, since %s%s)" % (
             i.get("purpose", "?"), i.get("pid", "?"), i.get("owner", "?"),
             i.get("host", "?"), i.get("start", "?"),
-            ", this job" if st["mine"] else "")
+            (", this job" if st["mine"] else "") + _against_plan(i))
     if st["legacy"]:
         return "held by a hand-written TIMING-WINDOW marker: %s" % st["legacy"]
     shut = "held shut by %d launch(es): %s" % (
@@ -702,10 +718,30 @@ def display_hold_state(now=None):
 
 # ---- commands ----------------------------------------------------------------
 
+def _note_plan(h, minutes):
+    """Add the planned length to the holder's own lock record."""
+    info = dict(json.loads(_read(h.path)), plan_min=minutes)
+    os.ftruncate(h.fd, 0)
+    os.pwrite(h.fd, (json.dumps(info) + "\n").encode(), 0)
+
+
+def _history(a, start, minutes, rc):
+    """One line for this run in timing-history.tsv; a failure to write is not the job's."""
+    try:
+        with open(os.path.join(bench_dir(), "timing-history.tsv"), "a") as f:
+            f.write("%s\t%s\t%s\t%s\t%.0f\t%d\t%s\n" % (start, a.host or "local", a.purpose, "%g" % a.minutes if a.minutes else "-",
+                                                      minutes, rc, " ".join((a.question or "-").split())))
+    except OSError:
+        pass
+
+
 def cmd_run(a):
     if not a.cmd:
         sys.stderr.write("timing-lock: run needs -- CMD\n")
         return 64
+    if not (a.question and a.minutes):
+        sys.stderr.write("timing-lock: REMINDER: no --question or no --minutes. Which decision waits on this, which difference would\n"
+                         "change it, and how long does the noise on record make it?\n")
     h = acquire(a.purpose, a.host, a.timeout)
     if h is None:
         sys.stderr.write("timing-lock: no window within %s s\n" % a.timeout)
@@ -715,15 +751,27 @@ def cmd_run(a):
     if a.hold_display and disp is None:
         sys.stderr.write("timing-lock: display holder did not start\n")
     env = dict(os.environ, **{TOKEN_ENV: h.token})
+    start, t0 = _now(), time.monotonic()
+    if a.minutes:
+        _note_plan(h, a.minutes)
     child = subprocess.Popen(a.cmd, env=env)
 
     def forward(sig, _frame):
         child.send_signal(sig)
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, forward)
-    rc = child.wait()
+    due = OVER * a.minutes if a.minutes else None
+    while True:
+        try:
+            rc = child.wait(None if due is None else max(0.0, due * 60 - (time.monotonic() - t0)))
+            break
+        except subprocess.TimeoutExpired:
+            sys.stderr.write("timing-lock: OVER PLAN: %s has held the window %.0f min, planned %g. Question: %s\n"
+                             % (a.purpose, due, a.minutes, a.question or "none given"))
+            due += a.minutes / 2
     release_display(disp)
     h.release()
+    _history(a, start, (time.monotonic() - t0) / 60, rc)
     sys.stderr.write("timing-lock: window released (%s)\n" % a.purpose)
     return rc
 
@@ -845,6 +893,8 @@ def main(argv=None):
     common(p)
     p.add_argument("--purpose", required=True)
     p.add_argument("--hold-display", action="store_true")
+    p.add_argument("--question", default=None, help="the decision the figures serve and the difference that matters")
+    p.add_argument("--minutes", type=float, default=None, help="the planned length")
     p.add_argument("cmd", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_run)
     p = sub.add_parser("acquire")
