@@ -1902,7 +1902,7 @@ int openpete_mods_material_terrain_bucket_gpu(
     if (bucket <= 0 || bucket > mod_mat_count()) return -1;
     mod_material_t* m = mod_mat_at(bucket - 1);
     if (!m->live || !m->user_enabled || !openpete_mods_is_enabled(m->owner) ||
-        mod_owner_held(m->owner))
+        mod_owner_held(m->owner) || mod_mat_slot_newer(bucket - 1))
         return -1;
     if (m->frag < 0) return -1;
     if (m->per_instance) {
@@ -1992,14 +1992,14 @@ static int openpete_mods_material_register_locked(openpete_mod_t* self,
                                           : OPENPETE_MATERIAL_CONTRACT_SCENE;
     if (per_instance && !mod_mat_refine_valid(id, sel, contract)) return -1;
     /* A generation is drawn only for a material the table accepts. */
-    const int fits = (vert_shader >= 0 || frag_shader >= 0) && mod_mat_count() < MOD_MATERIAL_MAX;
+    const int fits = (vert_shader >= 0 || frag_shader >= 0) && mod_mat_has_room();
     const int idx = mod_mat_append(id, sel, vert_shader, frag_shader, contract, per_instance,
                                    openpete_mods_load_index_of(self),
                                    openpete_mods_api_pin_of(self),
                                    fits ? slot_generation_next() : 0u);
     if (idx >= 0 && frag_shader >= 0) shader_link_to_materials(frag_shader, shader_at(frag_shader));
     if (idx >= 0) material_unfiltered_log(id, sel->channel, vert_shader, frag_shader);
-    return idx;
+    return mod_mat_handle(idx);
 }
 int openpete_mods_material_register(openpete_mod_t* self,
                                     const openpete_mod_material_selector_t* sel,
@@ -2152,8 +2152,9 @@ static void material_retire_pipelines(mod_material_t* m) {
 /** @brief Body of openpete_mods_material_remove_owner, run under the registry write lock.
  *
  * For each live material the mod owns: retires every cached pipeline, drops
- * a parked selector, marks the slot dead and bumps the terrain epoch. The
- * slot is not reused. Re-arms the tag split once. */
+ * a parked selector, marks the slot dead and bumps the terrain epoch. In a
+ * full table a later registration takes the slot (mod_mat_append). Re-arms
+ * the tag split once. */
 static void openpete_mods_material_remove_owner_locked(const char* mod_id) {
     for (int i = 0; i < mod_mat_count(); i++) {
         mod_material_t* m = mod_mat_at(i);

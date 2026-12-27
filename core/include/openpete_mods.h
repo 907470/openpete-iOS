@@ -2824,6 +2824,7 @@ const void* openpete_mods_material_slot_uniforms(int slot, uint32_t* len);
 #define OPENPETE_MODS_MATERIAL_VIEW_SLOTS 128
 #define OPENPETE_MODS_MATERIAL_VIEW_MATS   255
 typedef struct {
+    unsigned present;                             /* the extraction's present counter: a row reused at or after it is another material */
     int slot_n;                                   /* 1 + interned slots */
     struct { int mat; uint32_t len; unsigned char bytes[256]; }
         slots[OPENPETE_MODS_MATERIAL_VIEW_SLOTS];

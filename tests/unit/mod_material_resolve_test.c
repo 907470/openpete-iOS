@@ -2261,6 +2261,110 @@ static void case_ovl_compose(void) {
     OUTCOME("composable refine over unlinkable lo: partial; terminal refine over lo: partial");
 }
 
+/** @brief Sweep a mod's materials as the loader's strip does. */
+static void sweep_owner(const char* id) {
+    for (int i = 0; i < mod_mat_count(); i++) {
+        mod_material_t* m = mod_mat_at(i);
+        if (m->live && strcmp(m->owner, id) == 0) m->live = 0;
+    }
+    mod_mat_ter_epoch_bump();
+}
+
+/** @brief Many reloads fit the table: rows are new while there are any, then swept ones are reused, and a handle from before a reuse names nothing. */
+static void case_row_reuse(void) {
+    begin("reloads past the table's end");
+    const stub_mod_t* a = mod("reload", 1, 13);
+    const stub_mod_t* b = mod("other", 2, 13);
+    const openpete_mod_material_selector_t s = sel_moby(-1);
+    int refused = 0, off = 0, first_b = -1;
+    for (int r = 0, want = 0; r < 8; r++) {
+        sweep_owner(a->id);
+        if (r == 1) { first_b = mod_mat_handle(reg(b, s, SCENE, NULL)); off += first_b != want++; }
+        for (int k = 0; k < 66; k++) {
+            const int row = reg(a, s, SCENE, NULL);
+            refused += row < 0;
+            if (want < 255) off += row != want++ || mod_mat_handle(row) != row;
+        }
+    }
+    CHECK(!refused, "eight entries of 66 materials: %d refused", refused);
+    CHECK(!off, "%d of the first 255 rows are not the next one", off);
+    CHECK(mod_mat_count() == 255, "the table holds %d rows, 255 expected", mod_mat_count());
+
+    /* The other mod's row goes to the first one's next material. */
+    sweep_owner(b->id);
+    int row = -1;
+    for (int k = 0; k < 255 && row != 66; k++) row = reg(a, s, SCENE, NULL);
+    CHECK(row == 66 && mod_mat_at(66)->live, "a full table reuses any swept row: %d", row);
+    CHECK(mod_mat_enable(first_b, 0) == -1 && mod_mat_set_params(first_b, "x", 1) == -1 &&
+          mod_mat_set_selector("reload", first_b, &s) == -1, "the old handle names nothing");
+    CHECK(mod_mat_handle(66) != first_b && mod_mat_enable(mod_mat_handle(66), 0) == 0 && !mod_mat_at(66)->user_enabled,
+          "the new handle names the new material");
+}
+
+/** @brief Fill the table with swept rows, so that the next registration reuses the lowest one. */
+static void fill_swept(void) {
+    const stub_mod_t* f = mod("filler", 0, 13);
+    while (mod_mat_count() < 255) (void)reg(f, sel_moby(-1), SCENE, NULL);
+    sweep_owner(f->id);
+}
+
+/** @brief A reused row is the last registration: another mod keeps its uniform slots, and a mod's later material wins its tie. */
+static void case_row_order(void) {
+    begin("order after a row's reuse");
+    const stub_mod_t* a = mod("first", 1, 13);
+    const stub_mod_t* b = mod("full", 2, 13);
+    const openpete_mod_material_selector_t s = sel_moby(-1);
+    const unsigned char block[16] = { 7 };
+    (void)reg(a, s, SCENE, NULL);
+    int last = -1;
+    for (int k = 0; k < 127; k++) (void)mod_mat_set_params(last = reg(b, s, SCENE, NULL), block, sizeof block);
+    fill_swept();
+    sweep_owner(a->id);
+    const int again = reg(a, s, SCENE, NULL);
+    CHECK(again == 0, "the reload takes the lowest row: %d", again);
+    CHECK(mod_mat_set_params(mod_mat_handle(again), block, sizeof block) == 0, "the reused row takes a block");
+    openpete_mods_material_frame_reset(1);
+    CHECK(mod_mat_view_static_slot(last) > 0, "the other mod's last material keeps its slot");
+    CHECK(mod_mat_view_static_slot(again) == 0, "the reloaded one finds none, as in a new row");
+
+    begin("ties after a row's reuse");
+    a = mod("first", 1, 13);
+    for (int k = 0; k < 2; k++) (void)reg(a, s, SCENE, NULL);
+    fill_swept();
+    mod_mat_at(0)->live = 0;
+    CHECK(reg(a, s, SCENE, NULL) == 0 && mod_mat_outranks(0, 1) && !mod_mat_outranks(1, 0),
+          "a later registration in a lower row wins");
+}
+
+/** @brief A scene extracted before a row's reuse draws stock there, from the live tables and from a held view. */
+static void case_row_age(void) {
+    begin("a scene older than its row's material");
+    const stub_mod_t* a = mod("reload", 1, 13);
+    const openpete_mod_material_selector_t s = sel_moby(-1);
+    static openpete_mods_material_view_t before, after;
+    const uint32_t tag = 0x10000000u | ((uint32_t)(OPENPETE_MATERIAL_SLOT_DECL | 0) << 16) | 5u;
+    int slot;
+    (void)reg(a, s, SCENE, NULL);
+    fill_swept();
+    openpete_mods_material_frame_reset(1);
+    openpete_mods_material_view_capture(&before);
+    CHECK(mod_mat_resolve_index(tag, SCENE, &slot, NULL) == 0, "the landing resolves before the sweep");
+    sweep_owner(a->id);
+    CHECK(reg(a, s, SCENE, NULL) == 0, "the first row is used again");
+    CHECK(mod_mat_resolve_index(tag, SCENE, &slot, NULL) == -1, "live tables: the old scene draws stock");
+    openpete_mods_material_view_set(&before);
+    CHECK(mod_mat_resolve_index(tag, SCENE, &slot, NULL) == -1, "old view: the old scene draws stock");
+    openpete_mods_material_view_set(NULL);
+    openpete_mods_material_frame_reset(1);
+    CHECK(mod_mat_resolve_index(tag, SCENE, &slot, NULL) == 0, "the next extraction's landing resolves");
+    openpete_mods_material_view_capture(&after);
+    openpete_mods_material_view_set(&before);
+    CHECK(mod_mat_resolve_index(tag, SCENE, &slot, NULL) == -1, "a held old view still draws stock");
+    openpete_mods_material_view_set(&after);
+    CHECK(mod_mat_resolve_index(tag, SCENE, &slot, NULL) == 0, "the new view resolves");
+    openpete_mods_material_view_set(NULL);
+}
+
 static atomic_int s_params_stop;
 
 /** @brief Set a material's block to all 0x11, then all 0x22, then to none, until told to stop: a UI section's slider on the present thread. */
@@ -2365,6 +2469,9 @@ int main(void) {
     case_ovl_accept_all();
     case_ovl_inputs();
     case_ovl_compose();
+    case_row_reuse();
+    case_row_order();
+    case_row_age();
     case_params_whole();
     CHECK(s_split == 1, "tag split armed while materials are live");
     printf("%s: %d checks\n", s_fail ? "FAIL" : "PASS", s_checks);

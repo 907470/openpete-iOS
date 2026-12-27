@@ -40,6 +40,10 @@
 
 static mod_material_t s_mats[MOD_MATERIAL_MAX];
 static int s_mat_count;
+/* Bumped every present, so a per-present memo (the terrain refine slot) can
+ * tell "computed this present" from "computed under the last one", and a
+ * reused row from the material a scene was extracted with. */
+static unsigned s_mat_present = 1;
 /* Census only: the table cannot grow past the bucket-id bound, so the
  * row reports how much of that bound a run's content uses. */
 static mod_fixed s_mat_census;
@@ -136,7 +140,14 @@ static int view_slot_n(void) { return s_mat_view ? s_mat_view->slot_n : s_mat_sl
  *
  * @param s Slot index below view_slot_n(). */
 static int view_slot_mat(int s) { return s_mat_view ? s_mat_view->slots[s].mat : s_mat_slots[s].mat; }
-int mod_mat_view_static_slot(int m) { return s_mat_view ? s_mat_view->static_slot[m] : s_mats[m].static_slot; }
+int mod_mat_slot_newer(int m) {
+    const unsigned scene = s_mat_view ? s_mat_view->present : s_mat_present;
+    return s_mats[m].uses && (int)(s_mats[m].reused_present - scene) >= 0;
+}
+int mod_mat_view_static_slot(int m) {
+    if (!s_mat_view) return s_mats[m].static_slot;
+    return mod_mat_slot_newer(m) ? 0 : s_mat_view->static_slot[m];
+}
 
 /* Slot ids are minted from ONE global counter but stamped into per-path
  * tag fields of differing width, so the table can never outgrow the
@@ -591,19 +602,63 @@ static void part_sel_note(const char* id, const openpete_mod_material_selector_t
                    sel->ident & 0xFF, game_get_id());
 }
 
+/** @brief Return the row past the last, or in a full table the lowest swept one.
+ *
+ * Swept rows are left alone while the table has room, so a row and its handle
+ * mean one material until then.
+ * @return A row index, or -1 when every row is live. */
+static int row_free(void) {
+    if (s_mat_count < MOD_MATERIAL_MAX) return s_mat_count;
+    for (int i = 0; i < s_mat_count; i++)
+        if (!s_mats[i].live) return i;
+    return -1;
+}
+
+int mod_mat_has_room(void) { return row_free() >= 0; }
+
+/* A handle holds the row in its low bits and above them how often the row was
+ * reused, so one from before a reuse names no material. */
+#define MAT_ROW_BITS 8
+_Static_assert(MOD_MATERIAL_MAX <= 1 << MAT_ROW_BITS, "a row fits its bits of a handle");
+
+int mod_mat_handle(int row) { return row < 0 ? row : row | (int)(s_mats[row].uses << MAT_ROW_BITS); }
+
+/** @brief Return the row of a live material's handle, or -1. */
+static int row_of_handle(int handle) {
+    const int row = handle & ((1 << MAT_ROW_BITS) - 1);
+    return handle >= 0 && row < s_mat_count && s_mats[row].live && mod_mat_handle(row) == handle ? row : -1;
+}
+
+/** @brief Take a row for a new registration: cleared, the latest of all, its reuse counted and its census zeroed.
+ * @param row What row_free returned. */
+static void row_take(int row) {
+    mod_material_t* m = &s_mats[row];
+    const unsigned uses = row < s_mat_count ? (m->uses + 1u) & 0x7FFFFFu : 0u;
+    unsigned seq = 0;
+    for (int i = 0; i < s_mat_count; i++)
+        if (s_mats[i].seq > seq) seq = s_mats[i].seq;
+    if (row == s_mat_count) s_mat_count++;
+    memset(m, 0, sizeof *m);
+    m->uses           = uses;
+    m->seq            = seq + 1u;
+    m->reused_present = s_mat_present;
+    for (int j = 0; j < MOD_MAT_CENSUS_N; j++) atomic_store_explicit(&s_cen[row][j], 0u, memory_order_relaxed);
+}
+
 int mod_mat_append(const char* id, const openpete_mod_material_selector_t* sel,
                    int vert_shader, int frag_shader, int contract,
                    openpete_mod_material_fn per_instance, int load_index,
                    int api_pin, unsigned generation) {
     if (vert_shader < 0 && frag_shader < 0) return -1;   /* nothing to do */
-    if (s_mat_count >= MOD_MATERIAL_MAX) {
+    const int handle = row_free();
+    if (handle < 0) {
         OPL_ERROR_F("mods", "%s: material table full (%d)", id,
                     MOD_MATERIAL_MAX);
         return -1;
     }
     part_sel_note(id, sel);
-    mod_material_t* m = &s_mats[s_mat_count];
-    memset(m, 0, sizeof *m);
+    mod_material_t* m = &s_mats[handle];
+    row_take(handle);
     m->owner = id;
     m->sel = *sel;
     m->vert = vert_shader;
@@ -615,7 +670,6 @@ int mod_mat_append(const char* id, const openpete_mod_material_selector_t* sel,
     m->live = 1;
     m->generation = generation;
     m->user_enabled = 1;          /* registration arms it; enable() toggles */
-    int handle = s_mat_count++;
     if (!s_mat_census.storage)
         mod_fixed_init(&s_mat_census, "materials", 32, MOD_MATERIAL_MAX);
     mod_fixed_set(&s_mat_census, (size_t)s_mat_count);
@@ -628,9 +682,9 @@ int mod_mat_append(const char* id, const openpete_mod_material_selector_t* sel,
     return handle;
 }
 
-int mod_mat_enable(int material, int on) {
-    if (material < 0 || material >= s_mat_count || !s_mats[material].live)
-        return -1;
+int mod_mat_enable(int handle, int on) {
+    const int material = row_of_handle(handle);
+    if (material < 0) return -1;
     /* An enable to the state already set changes no outcome: no table
      * generation, overlap input or terrain epoch moves, so no sector re-bakes. */
     if (s_mats[material].user_enabled == (on ? 1 : 0)) return 0;
@@ -653,9 +707,9 @@ static void params_lock(void) {
 /// @brief Release s_params_busy.
 static void params_unlock(void) { atomic_store_explicit(&s_params_busy, 0, memory_order_release); }
 
-int mod_mat_set_params(int material, const void* block, uint32_t len) {
-    if (material < 0 || material >= s_mat_count || !s_mats[material].live)
-        return -1;
+int mod_mat_set_params(int handle, const void* block, uint32_t len) {
+    const int material = row_of_handle(handle);
+    if (material < 0) return -1;
     if (len > OPENPETE_MATERIAL_UNIFORMS_MAX) return -1;
     if (len && !block) return -1;
     params_lock();
@@ -685,11 +739,11 @@ static void sel_store(mod_material_t* m, const openpete_mod_material_selector_t*
     mod_mat_overlap_bump();
 }
 
-int mod_mat_set_selector(const char* id, int material,
+int mod_mat_set_selector(const char* id, int handle,
                          const openpete_mod_material_selector_t* sel) {
     if (!id || !sel) return -1;
-    if (material < 0 || material >= s_mat_count || !s_mats[material].live)
-        return -1;
+    const int material = row_of_handle(handle);
+    if (material < 0) return -1;
     mod_material_t* m = &s_mats[material];
     if (m->owner != id && strcmp(m->owner, id) != 0) {
         OPL_ERROR_F("mods", "%s: material %d belongs to \"%s\"", id, material,
@@ -772,9 +826,6 @@ static void reset_level_and_view(void) {
 /** @brief Return the level id the game last pushed, or -1 before any push. */
 static int openpete_mods_current_level(void) { return s_cur_level; }
 
-/* Bumped every present, so a per-present memo (the terrain refine slot) can
- * tell "computed this present" from "computed under the last one". */
-static unsigned s_mat_present = 1;
 /* Bumped when the game's render opens a new tick's scene. */
 static unsigned s_mat_tick = 1;
 
@@ -827,10 +878,20 @@ void openpete_mods_material_frame_reset(int tick_open) {
     if (mod_mat_census_on()) atomic_fetch_add_explicit(&s_cen_presents, 1u, memory_order_relaxed);
     /* Re-intern every live material's static block, so a declarative
      * material has a slot to point at for the rest of this present. */
+    /* Slots go by registration, which is the row order until a row is reused. */
+    short by_seq[MOD_MATERIAL_MAX];
+    int n = 0;
     for (int i = 0; i < s_mat_count; i++) {
         mod_material_t* m = &s_mats[i];
         m->static_slot = 0;
         if (!m->live || !m->user_enabled || !openpete_mods_is_enabled(m->owner)) continue;
+        int j = n++;
+        while (j > 0 && s_mats[by_seq[j - 1]].seq > m->seq) { by_seq[j] = by_seq[j - 1]; j--; }
+        by_seq[j] = (short)i;
+    }
+    for (int o = 0; o < n; o++) {
+        const int i = by_seq[o];
+        mod_material_t* m = &s_mats[i];
         if (s_mat_slot_n >= MOD_MATERIAL_SLOTS) continue;   /* full -> no params */
         const int sl = s_mat_slot_n;
         params_lock();
@@ -860,7 +921,8 @@ int  openpete_mods_material_slot_count(void) { return s_mat_slot_n; }
 static int rank_above(int a, int load_a, int pin_a, int b, int load_b) {
     if (load_a != load_b) return load_a > load_b;
     /* One mod: registration order, its direction selected by the pin. */
-    return pin_a >= MOD_MAT_API_LATER_TIE ? a > b : a < b;
+    const int later = s_mats[a].seq > s_mats[b].seq;
+    return pin_a >= MOD_MAT_API_LATER_TIE ? later : !later && a != b;
 }
 
 int mod_mat_outranks(int a, int b) {
@@ -1229,6 +1291,7 @@ int mod_mat_terrain_class_retained(int c) {
  * fixed OPENPETE_MATERIAL_UNIFORMS_MAX array, so the compose indexes them
  * the same way as the live table. */
 void openpete_mods_material_view_capture(openpete_mods_material_view_t* out) {
+    out->present = s_mat_present;
     out->slot_n = s_mat_slot_n;
     for (int i = 1; i < s_mat_slot_n; i++) {
         out->slots[i].mat = s_mat_slots[i].mat;
@@ -1998,12 +2061,14 @@ int mod_mat_terrain_bucket_slot(int w) {
  * runs next, and only then does the present draw. A disabled material or
  * owner must stop that present. A swept material has freed SPIR-V and a
  * retired pipeline slot no later sweep revisits, so a rebuild through it
- * would cache a pipeline nothing destroys. Each case draws stock.
+ * would cache a pipeline nothing destroys. A row reused since the scene
+ * was extracted holds another material than the one stamped. Each case
+ * draws stock.
  * @param m Material index.
  * @return Nonzero when usable. */
 static int material_usable(int m) {
     return m >= 0 && m < s_mat_count && s_mats[m].live && s_mats[m].user_enabled &&
-           openpete_mods_is_enabled(s_mats[m].owner);
+           !mod_mat_slot_newer(m) && openpete_mods_is_enabled(s_mats[m].owner);
 }
 /** @brief Test whether an interned slot's material is usable (material_usable).
  *

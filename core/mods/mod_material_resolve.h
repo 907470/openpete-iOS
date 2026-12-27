@@ -107,6 +107,9 @@ typedef struct {
     unsigned      obs_calls, obs_declines;
     int  live;
     unsigned generation;   /* slot_generation_next at register and at each retirement */
+    unsigned uses;            /* how often the row was reused, 0 for its first material */
+    unsigned reused_present;  /* the present counter at the registration */
+    unsigned seq;             /* above that of every material registered before it */
 } mod_material_t;
 
 /** @brief Return the number of material table rows, live or swept.
@@ -158,8 +161,28 @@ int mod_mat_sel_valid(const char* id, const openpete_mod_material_selector_t* se
 int mod_mat_refine_valid(const char* id, const openpete_mod_material_selector_t* sel,
                          int contract);
 
-/** @brief Append a validated material to the table, registered enabled.
+/** @brief Report whether mod_mat_append would find a row: one never used, or in a full table a swept one.
+ * @return 1 when it would, else 0. */
+int mod_mat_has_room(void);
+
+/** @brief Return the handle a mod gets for a row: the row itself, or for a reused one a number no earlier material of the row had.
  *
+ * @param row What mod_mat_append returned; below 0 is passed through.
+ * @return The handle mod_mat_enable, mod_mat_set_params and mod_mat_set_selector take. */
+int mod_mat_handle(int row);
+
+/** @brief Report whether a row was reused after the scene the draw path reads was extracted.
+ *
+ * Tags and the installed view (else the live tables) then name the swept
+ * material that had the row, so the scene draws stock there.
+ * @param m Material index below mod_mat_count().
+ * @return 1 when the row is newer than the scene, else 0. */
+int mod_mat_slot_newer(int m);
+
+/** @brief Add a validated material to the table, registered enabled.
+ *
+ * Takes a new row while there is one, then the lowest swept row, whichever
+ * mod had it, so a mod that registers again at each reload does not run out.
  * Refuses a material with neither stage and a full table. Bumps the
  * terrain epoch when the material could bucket terrain and re-arms the tag
  * split. The caller holds the registry write lock and has validated the
@@ -247,7 +270,7 @@ void mod_mat_rearm_split(void);
 /** @brief Return the static uniform slot of a material in the installed view, else in the live table.
  *
  * @param m Material index below mod_mat_count().
- * @return The slot, or 0 for no params. */
+ * @return The slot, or 0 for no params or a row newer than the view. */
 int mod_mat_view_static_slot(int m);
 
 /** @brief Return the refine outcome of one per-instance terrain material for this present.
