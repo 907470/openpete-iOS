@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import c_text as ct  # noqa: E402
 import check_move as cm  # noqa: E402
 import move_code as mc  # noqa: E402
+import ring_sources as rs  # noqa: E402
 import thread_role_rows as rr  # noqa: E402
 
 MANIFEST = "scripts/split/moves/carry.toml"
@@ -282,6 +283,16 @@ class Refusals(SplitCase):
                          read(rr.ROLES_H))
         mc.write_file(os.path.join(d, rr.LISTS[0]), read(rr.LISTS[0]) + "big.c\t-\ts_b\tstatic\t-\t\n")
         self.assertEqual(1, run())
+
+    def test_ring_sources(self):
+        names = rs.copied_names('RING_FUNCTIONS = [\n    "take",\n]\n\nRING_DECLS = [r"^#define SLOTS[^\\n]*\\n",\n'
+                                '              r"^enum"]\n\n\ndef other(): return [1]\n')
+        self.assertTrue({"take", "SLOTS"} <= names)
+        self.assertNotIn("other", names)
+        text = "# files\nbig.c\n"
+        self.assertEqual("# files\nbig.c\nnr/new.c\n", rs.joined(text, [
+            ("take", "big.c", "nr/new.c"), ("SLOTS", "big.c", "nr/new.c"), ("lock", "big.c", "nr/o.c")], names))
+        self.assertEqual(text, rs.joined(text, [("take", "else.c", "nr/new.c")], names))
 
     def test_step_that_fails_is_named(self):
         r = self.repo()

@@ -65,6 +65,7 @@ PROTOCOL_FILES = ("core/runtime/present_thread.c", "core/renderer/native_render.
 HARNESS_C = "tests/sched/present/harness.c"
 EPILOGUE = "tests/sched/present/ring_epilogue.h"
 EXTRACT = "tests/sched/present/extract_ring.py"
+RING_LIST = "tests/sched/present/ring_sources.txt"
 
 FAMILY = re.compile(r"^(SDL_\w*(Mutex|Condition|RWLock|Semaphore|Atomic|Thread)\w*|SDL_Delay\w*|SDL_GetTicks\w*|"
                     r"pthread_\w+|sem_\w+|__atomic_\w+|op_now|op_sleep\w*)$")
@@ -348,10 +349,12 @@ def check_pin(real, standin, subst):
 # ------------------------------------------------------------ checks 3, 5, 6
 
 def check_extraction(root, python):
-    """Refusals of extract_ring.py run on the current sources."""
+    """Refusals of extract_ring.py run on the current sources of the ring."""
+    with open(os.path.join(root, RING_LIST), encoding="utf-8") as f:
+        ring = [os.path.join(root, ln) for ln in f.read().splitlines() if ln and not ln.startswith("#")]
     with tempfile.TemporaryDirectory(prefix="sched-seams-") as tmp:
-        r = subprocess.run([python, os.path.join(root, EXTRACT), os.path.join(root, PROTOCOL_FILES[1]),
-                            os.path.join(root, PROTOCOL_FILES[0]), os.path.join(tmp, "r.c"), os.path.join(tmp, "s.h")],
+        r = subprocess.run([python, os.path.join(root, EXTRACT), *ring, os.path.join(root, PROTOCOL_FILES[0]),
+                            os.path.join(tmp, "r.c"), os.path.join(tmp, "s.h")],
                            capture_output=True, text=True)
     if r.returncode != 0:
         return ["extraction: %s refused: %s" % (EXTRACT, (r.stderr or r.stdout).strip())]
