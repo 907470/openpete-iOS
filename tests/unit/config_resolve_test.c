@@ -16,6 +16,7 @@
 #include "openpete_keymap.h"
 #include "openpete_paths.h"
 #include "../../core/config/config_schema.h"
+#include "../../third_party/tomlc99/toml.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -598,6 +599,41 @@ static void case_byte_order_mark(void) {
     CHECK(r.rc >= 0, "the fixture should load cleanly");
     CHECK(openpete_config_save_knob("lod", "extended") == 0, "save_knob(lod) failed");
     CHECK(openpete_config_save_flush() == -1, "a second [saved] table was written under a hand-written one");
+}
+
+/** @brief Append a string without its NUL and return the new end. */
+static char *put_text(char *p, const char *s) {
+    const size_t n = strlen(s);
+    memcpy(p, s, n);
+    return p + n;
+}
+
+/** @brief Check that a file nested past the parser's bound is refused with its line instead of recursing once per level, for each of the three ways to nest, and that one within it loads. */
+static void case_nesting(void) {
+    static const struct { const char *what, *head, *open, *mid, *close; } k[] = {
+        { "arrays",        "[x]\na = ", "[",      "1",     "]" },
+        { "inline tables", "[x]\na = ", "{ b = ", "1",     " }" },
+        { "dotted key",    "[x]\n",     "b.",     "b = 1", "" },
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++)
+        for (int deep = 0; deep < 2; deep++) {
+            const int levels = deep ? 200000 : 60;
+            const size_t cap = 64 + (size_t)levels * (strlen(k[i].open) + strlen(k[i].close));
+            char *body = (char *)malloc(cap);
+            if (!body) return;
+            char *p = put_text(body, k[i].head);
+            for (int d = 0; d < levels; d++) p = put_text(p, k[i].open);
+            p = put_text(p, k[i].mid);
+            for (int d = 0; d < levels; d++) p = put_text(p, k[i].close);
+            *put_text(p, "\n") = '\0';
+            char err[128];
+            toml_table_t *t = toml_parse(body, err, sizeof err);
+            g_case = k[i].what;
+            CHECK(deep ? !t && strstr(err, "nested too deeply") : t != NULL, "%d levels: %s", levels,
+                  t ? "parsed" : err);
+            if (t) toml_free(t);
+            free(body);
+        }
 }
 
 /** @brief Check that openpete_config_token_source matches spliced tokens by pointer only.
@@ -1315,6 +1351,7 @@ int main(void) {
     case_unregistered_flags();
     case_writer_round_trip();
     case_byte_order_mark();
+    case_nesting();
 #ifndef _WIN32
     case_unreadable_kept();
 #endif

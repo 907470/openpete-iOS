@@ -32,6 +32,7 @@
 #define CONFIG "level = 1\n"
 
 static int s_fail;
+static int s_too_large;   /* log lines refusing a zip by its size */
 static char s_dir[600];
 
 /** @brief Report a path as no link; the scratch tree holds none.
@@ -96,6 +97,7 @@ static int unpack(int* damage) {
     while (fgets(line, sizeof line, f)) {
         unpacks += strstr(line, "zm: unpacked ") != NULL;
         lines += strstr(line, " is damaged: ") != NULL;
+        s_too_large += strstr(line, "unpacks to more than") != NULL;
     }
     seen = ftell(f);
     fclose(f);
@@ -209,6 +211,28 @@ static void check_once(void) {
           "and a later one looks at nothing");
 }
 
+/** @brief A zip whose directory declares over 8 GiB is refused by that figure, and the tree of the version before stays.
+ *
+ * The declared sizes are patched into the central directory of a new zip:
+ * three entries of just under 4 GiB, the most a plain zip states. */
+static void check_too_large(void) {
+    char* b = NULL;
+    make_zip("zm.zip");
+    FILE* f = fopen(at("zm.zip"), "r+b");
+    const long n = f && fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    b = n > 0 ? (char*)malloc((size_t)n) : NULL;
+    if (!b || fseek(f, 0, SEEK_SET) != 0 || fread(b, 1, (size_t)n, f) != (size_t)n) { perror("zm.zip"); exit(1); }
+    int patched = 0;
+    for (long i = 0; i + 46 <= n && patched < 3; i++)
+        if (!memcmp(b + i, "PK\1\2", 4)) { memcpy(b + i + 24, "\xF0\xFF\xFF\xFF", 4); patched++; }
+    if (patched != 3 || fseek(f, 0, SEEK_SET) != 0 || fwrite(b, 1, (size_t)n, f) != (size_t)n) { perror("zm.zip"); exit(1); }
+    fclose(f);
+    free(b);
+    put(".unpacked/zm/src/zm.c", SOURCE, sizeof SOURCE - 1);
+    check(unpack(NULL) == -1 && s_too_large == 1, "a zip that declares over 8 GiB is refused by that figure");
+    check(holds(".unpacked/zm/src/zm.c", SOURCE), "  and the previous tree stays");
+}
+
 /** @brief Run the checks in the scratch directory.
  * @param argc Two.
  * @param argv The scratch directory in argv[1].
@@ -227,6 +251,7 @@ int main(int argc, char** argv) {
     check_kept();
     check_bytes();
     check_once();
+    check_too_large();
     printf("%s\n", s_fail ? "FAIL" : "PASS: mod_unpack_test");
     return s_fail;
 }

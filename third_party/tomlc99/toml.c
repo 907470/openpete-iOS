@@ -360,6 +360,7 @@ struct context_t {
   token_t tok;
   toml_table_t *root;
   toml_table_t *curtab;
+  int depth; // open arrays, inline tables and dotted key parts
 
   struct {
     int top;
@@ -390,6 +391,16 @@ static int e_internal(context_t *ctx, const char *fline) {
 static int e_syntax(context_t *ctx, int lineno, const char *msg) {
   snprintf(ctx->errbuf, ctx->errbufsz, "line %d: %s", lineno, msg);
   return -1;
+}
+
+/* Enter one level of an array, an inline table or a dotted key: each is a
+ * recursion of the parser, and of every walk over the result. */
+#define TOML_MAX_DEPTH 64
+static int enter_level(context_t *ctx) {
+  if (ctx->depth >= TOML_MAX_DEPTH)
+    return e_syntax(ctx, ctx->tok.lineno, "nested too deeply");
+  ctx->depth++;
+  return 0;
 }
 
 static int e_badkey(context_t *ctx, int lineno) {
@@ -943,6 +954,9 @@ static inline int eat_token(context_t *ctx, tokentype_t typ, int isdotspecial,
  * Parse the table.
  */
 static int parse_inline_table(context_t *ctx, toml_table_t *tab) {
+  if (enter_level(ctx))
+    return -1;
+
   if (eat_token(ctx, LBRACE, 1, FLINE))
     return -1;
 
@@ -977,6 +991,7 @@ static int parse_inline_table(context_t *ctx, toml_table_t *tab) {
   if (eat_token(ctx, RBRACE, 1, FLINE))
     return -1;
 
+  ctx->depth--;
   tab->readonly = 1;
 
   return 0;
@@ -1004,6 +1019,9 @@ static int valtype(const char *val) {
 
 /* We are at '[...]' */
 static int parse_array(context_t *ctx, toml_array_t *arr) {
+  if (enter_level(ctx))
+    return -1;
+
   if (eat_token(ctx, LBRACKET, 0, FLINE))
     return -1;
 
@@ -1135,8 +1153,9 @@ static int parse_keyval(context_t *ctx, toml_table_t *tab) {
     }
     if (next_token(ctx, 1))
       return -1;
-    if (parse_keyval(ctx, subtab))
+    if (enter_level(ctx) || parse_keyval(ctx, subtab))
       return -1;
+    ctx->depth--;
     return 0;
   }
 
