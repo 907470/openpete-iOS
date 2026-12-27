@@ -443,6 +443,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:mod_prepare.c@F@wk_unlock") /* thread-roles: releases s_wk_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:mod_link_prefetch.c@F@pf_lock") /* thread-roles: acquires s_pf_lock through SDL_LockMutex */ \
     ACCESSOR("c:mod_link_prefetch.c@F@pf_unlock") /* thread-roles: releases s_pf_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:mod_loader.c@F@toggle_in_lock") /* thread-roles: acquires s_toggle_in_lock by spinning on s_toggle_in_busy */ \
+    ACCESSOR("c:mod_loader.c@F@toggle_in_unlock") /* thread-roles: releases s_toggle_in_lock by clearing s_toggle_in_busy */ \
     ACCESSOR("c:mod_host_control.c@F@hc_lock") /* thread-roles: acquires s_hc_lock through SDL_LockMutex */ \
     ACCESSOR("c:mod_host_control.c@F@hc_unlock") /* thread-roles: releases s_hc_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:texture_pack.c@F@reg_lock") /* thread-roles: acquires s_reg_lock through SDL_LockMutex */ \

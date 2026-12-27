@@ -85,6 +85,8 @@
 
 #include <stdarg.h>
 #include <stdatomic.h>
+#include "openpete_present_thread.h" /* the display is borrowed for a reload and a first enable */
+#include "openpete_thread_roles.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -348,7 +350,7 @@ struct openpete_mod {
     mod_fvec mat_rows;   /* mod_material_row_t; [[material]] */
     int   keys_only;     /* parsed for its key defaults alone; the load parses
                           * the manifest again and gives its warnings */
-    int   cfg_reload_pending; /* Apply wrote config.toml; reload at the
+    _Atomic int cfg_reload_pending; /* Apply wrote config.toml; reload at the
                                * next tick boundary re-reads it */
     /* A hot reload is requested and waits: RELOAD_WAIT_FRAME with the
      * parked override's guest address in the low 32 bits (the mod's code
@@ -2027,6 +2029,65 @@ static int mod_run_shutdown_hook(struct openpete_mod* mod, const char* why) {
     return 1;
 }
 
+/** @brief Replace a running mod's object: shut it down, strip it, read its manifest and config again and run the fresh object's entry.
+ *
+ * The caller has taken the display from the present thread.
+ * @param mod The mod.
+ * @param entry The fresh object's entry.
+ * @param dl The fresh object.
+ * @param hot_path Its path.
+ * @param obj_kind Where it came from (MOD_OBJ_*).
+ * @param ident The identity the manifest has to keep. */
+static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* dl, const char* hot_path,
+                            int obj_kind, const mod_identity_t* ident) {
+    /* A loadable object exists: now retire the running one. From here a
+     * failure leaves the mod INERT - the old registrations are gone and
+     * the new entry never completed - which the log says in as many
+     * words. The outgoing object's shutdown hook runs first, so threads
+     * it started stop before its registrations go. */
+    (void)mod_run_shutdown_hook(mod, "reload");
+    mod_strip_registrations(mod);
+    /* Drop every manifest row in place, keeping the storage: the rows
+     * are re-parsed below, and appending to them would duplicate every
+     * binding, config row, material row and level block. */
+    mod_rows_clear(mod);
+    mod->state_decl = mod->ra_decl = 0;
+    char dir_copy[MOD_PATH_MAX];
+    snprintf(dir_copy, sizeof dir_copy, "%s", mod->dir);
+    if (parse_manifest(dir_copy, mod, ident) != 0) {
+        OPL_ERROR_F("mods", "%s: reload manifest parse failed - mod is "
+                    "now INERT until the next successful reload", mod->id);
+        return;
+    }
+    mod_register_key_defaults(mod, mod->enabled);   /* bindings re-parsed */
+    openpete_mods_config_load(mod, mod->dir, mod->log_tag);
+    (void)config_compute_key(mod->dir, mod->cfg_key);
+    (void)openpete_mods_shader_watch_key(mod->dir, mod->shader_key);
+    if (mod_call_entry(mod, entry, OPENPETE_MODS_CTX_RELOAD_ENTRY) != 0) {
+        OPL_ERROR_F("mods", "%s: reload entry failed - mod is now INERT",
+                    mod->id);
+        return;
+    }
+    mod->dl = dl; /* old object deliberately stays resident */
+    snprintf(mod->obj_path, sizeof mod->obj_path, "%s", hot_path);
+    mod->obj_kind = obj_kind;
+    mod_resolve_ui_section(mod, dl);
+    /* Re-entry registered every surface in its default (enabled) state;
+     * a live-disabled mod must come back disabled, not resurrected. And
+     * a reload changes what the active registration set means, so the
+     * timeline-derived state (rewind ring, runahead snapshot) is stale
+     * either way - bump the modset epoch. */
+    openpete_mods_chain_set_owner_enabled(mod->id, mod->enabled);
+    openpete_mods_draw_set_owner_enabled(mod->id, mod->enabled);
+    openpete_mods_registry_set_owner_enabled(mod->id, mod->enabled);
+    /* Published here and not after the entry, so a live-disabled mod's
+     * handlers are never listed as enabled. */
+    openpete_mods_bus_publish();
+    s_toggle_epoch++;
+    OPL_INFO_F("mods", "hot reload: %s live%s", mod->id,
+               mod->enabled ? "" : " (still disabled)");
+}
+
 /** @brief Reload one mod in place at a tick boundary under a fresh object.
  *
  * First produces a loadable object under a unique
@@ -2132,52 +2193,12 @@ static void mod_hot_reload(struct openpete_mod* mod) {
     }
     if (identity_differs(&ident, &now, mod->dir)) return;
 
-    /* A loadable object exists: now retire the running one. From here a
-     * failure leaves the mod INERT - the old registrations are gone and
-     * the new entry never completed - which the log says in as many
-     * words. The outgoing object's shutdown hook runs first, so threads
-     * it started stop before its registrations go. */
-    (void)mod_run_shutdown_hook(mod, "reload");
-    mod_strip_registrations(mod);
-    /* Drop every manifest row in place, keeping the storage: the rows
-     * are re-parsed below, and appending to them would duplicate every
-     * binding, config row, material row and level block. */
-    mod_rows_clear(mod);
-    mod->state_decl = mod->ra_decl = 0;
-    char dir_copy[MOD_PATH_MAX];
-    snprintf(dir_copy, sizeof dir_copy, "%s", mod->dir);
-    if (parse_manifest(dir_copy, mod, &ident) != 0) {
-        OPL_ERROR_F("mods", "%s: reload manifest parse failed - mod is "
-                    "now INERT until the next successful reload", mod->id);
-        return;
-    }
-    mod_register_key_defaults(mod, mod->enabled);   /* bindings re-parsed */
-    openpete_mods_config_load(mod, mod->dir, mod->log_tag);
-    (void)config_compute_key(mod->dir, mod->cfg_key);
-    (void)openpete_mods_shader_watch_key(mod->dir, mod->shader_key);
-    if (mod_call_entry(mod, entry, OPENPETE_MODS_CTX_RELOAD_ENTRY) != 0) {
-        OPL_ERROR_F("mods", "%s: reload entry failed - mod is now INERT",
-                    mod->id);
-        return;
-    }
-    mod->dl = dl; /* old object deliberately stays resident */
-    snprintf(mod->obj_path, sizeof mod->obj_path, "%s", hot_path);
-    mod->obj_kind = obj_kind;
-    mod_resolve_ui_section(mod, dl);
-    /* Re-entry registered every surface in its default (enabled) state;
-     * a live-disabled mod must come back disabled, not resurrected. And
-     * a reload changes what the active registration set means, so the
-     * timeline-derived state (rewind ring, runahead snapshot) is stale
-     * either way - bump the modset epoch. */
-    openpete_mods_chain_set_owner_enabled(mod->id, mod->enabled);
-    openpete_mods_draw_set_owner_enabled(mod->id, mod->enabled);
-    openpete_mods_registry_set_owner_enabled(mod->id, mod->enabled);
-    /* Published here and not after the entry, so a live-disabled mod's
-     * handlers are never listed as enabled. */
-    openpete_mods_bus_publish();
-    s_toggle_epoch++;
-    OPL_INFO_F("mods", "hot reload: %s live%s", mod->id,
-               mod->enabled ? "" : " (still disabled)");
+    /* The dev overlay draws on the present thread, which holds the display
+     * now: its Mods tab reads the manifest rows, the config values and the
+     * section functions the swap frees and writes again. */
+    const int pt_was = openpete_present_thread_borrow();
+    mod_reload_swap(mod, entry, dl, hot_path, obj_kind, &ident);
+    openpete_present_thread_return(pt_was);
 }
 
 /** @brief Decide whether a requested hot reload of a mod waits, setting reload_deferred when it does.
@@ -2290,7 +2311,22 @@ typedef struct {
 } toggle_req_t;
 /* Requests the queue allocates up front; it grows past this. */
 #define TOGGLE_Q_INIT 16
-static mod_fvec s_toggle_q;   /* toggle_req_t, drained per tick boundary */
+static mod_fvec s_toggle_q;   /* toggle_req_t, drained per tick boundary; sim thread */
+/* Requests since the last drain. The Mods tab adds from the present thread
+ * while the sim thread drains, so both sides hold s_toggle_in_lock. */
+static const op_lock_cap_t s_toggle_in_lock;
+static atomic_int          s_toggle_in_busy;
+static mod_fvec s_toggle_in OP_GUARDED_BY_CAP(s_toggle_in_lock);   /* toggle_req_t */
+
+/// @brief Take the request list, spinning over the other side's copy of a few rows.
+static void toggle_in_lock(void) OP_ACQUIRE_CAP(s_toggle_in_lock) OP_NO_THREAD_SAFETY_ANALYSIS {
+    while (atomic_exchange_explicit(&s_toggle_in_busy, 1, memory_order_acquire)) { }
+}
+
+/// @brief Release the request list.
+static void toggle_in_unlock(void) OP_RELEASE_CAP(s_toggle_in_lock) OP_NO_THREAD_SAFETY_ANALYSIS {
+    atomic_store_explicit(&s_toggle_in_busy, 0, memory_order_release);
+}
 static unsigned     s_toggle_epoch = 0; /* bumped per applied change */
 
 unsigned openpete_mods_toggle_epoch(void) { return s_toggle_epoch; }
@@ -2493,18 +2529,39 @@ int openpete_mods_ui_refuse_section(int i, const char* why) {
 
 int openpete_mods_set_mod_enabled(const char* id, int on) {
     if (!id || !id[0]) return -1;
-    if (!s_toggle_q.elem_size)
-        mod_fvec_init(&s_toggle_q, sizeof(toggle_req_t), TOGGLE_Q_INIT,
-                      "toggle_queue", TOGGLE_Q_INIT);
-    toggle_req_t* r = (toggle_req_t*)mod_fvec_push(&s_toggle_q);
+    toggle_in_lock();
+    if (!s_toggle_in.elem_size)
+        mod_fvec_init(&s_toggle_in, sizeof(toggle_req_t), TOGGLE_Q_INIT, NULL, 0);
+    toggle_req_t* r = (toggle_req_t*)mod_fvec_push(&s_toggle_in);
+    if (r) {
+        snprintf(r->id, MOD_ID_MAX, "%s", id);
+        r->on = on ? 1 : 0;
+    }
+    toggle_in_unlock();
     if (!r) {
         OPL_ERROR_F("mods", "live toggle: request queue allocation failed "
                     "- \"%s\" not queued", id);
         return -1;
     }
-    snprintf(r->id, MOD_ID_MAX, "%s", id);
-    r->on = on ? 1 : 0;
     return 0;
+}
+
+/** @brief Move the requests made since the last call to the end of the toggle queue.
+ *
+ * A request the queue cannot grow for stays for the next call.
+ * @return The queue's length. */
+static size_t toggle_take_requests(void) {
+    if (!s_toggle_q.elem_size)
+        mod_fvec_init(&s_toggle_q, sizeof(toggle_req_t), TOGGLE_Q_INIT,
+                      "toggle_queue", TOGGLE_Q_INIT);
+    toggle_in_lock();
+    const size_t have = mod_fvec_count(&s_toggle_q), n = mod_fvec_count(&s_toggle_in);
+    if (n && mod_fvec_resize(&s_toggle_q, have + n) == 0) {
+        memcpy(mod_fvec_at(&s_toggle_q, have), mod_fvec_data(&s_toggle_in), n * sizeof(toggle_req_t));
+        mod_fvec_clear(&s_toggle_in);
+    }
+    toggle_in_unlock();
+    return mod_fvec_count(&s_toggle_q);
 }
 
 /** @brief Return a malloc'd mutable copy of an environment variable.
@@ -2654,7 +2711,9 @@ static void cfg_reload_drain(void) {
         if (!mod->cfg_reload_pending) continue;
         if (!(mod->dl && mod->entered)) {
             mod->cfg_reload_pending = 0;
+            const int pt_was = openpete_present_thread_borrow();   /* as mod_hot_reload's swap */
             openpete_mods_config_load(mod, mod->dir, mod->log_tag);
+            openpete_present_thread_return(pt_was);
         } else if (!reload_must_defer(mod)) {
             mod->cfg_reload_pending = 0;
             mod_hot_reload(mod);
@@ -2859,7 +2918,11 @@ static int toggle_enter(struct openpete_mod* mod, toggle_req_t* cur) {
     }
     unsigned sim0 = 0, sim1 = 0;
     openpete_mods_shader_compile_counts(&sim0, NULL);
+    /* The entry fills the rows the Mods tab lists, the mod's and those of its
+     * dependencies, and a failed one empties them: as mod_hot_reload's swap. */
+    const int pt_was = openpete_present_thread_borrow();
     const int rc = mod_enter_deferred(mod);
+    openpete_present_thread_return(pt_was);
     if (mod->prep) {
         openpete_mods_shader_compile_counts(&sim1, NULL);
         OPL_INFO_F("mods", "live toggle: %s entered after its off-thread prepare "
@@ -2926,8 +2989,8 @@ static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on,
  * The queue is drained in place: a deferred request (a disable of the mod
  * that owns the level the player is in, or an enable whose off-thread
  * prepare is running) is compacted down to `kept` and the tail is dropped
- * at the end; a disable of a mod that is off cancels its kept enable. The
- * bound is re-read per iteration, so a request queued from a toggle body
+ * at the end; a disable of a mod that is off cancels its kept enable. New
+ * requests are taken in before each iteration, so a request queued from a toggle body
  * is drained by this same pass. The request is copied out first: that
  * body's queue push may move the run under a held element pointer. An
  * applied flip bumps the toggle epoch.
@@ -2935,7 +2998,7 @@ static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on,
  * @param canonical_tick The tick now starting, for the log line. */
 static void toggle_queue_drain(CPUState* cpu, unsigned canonical_tick) {
     size_t kept = 0;
-    for (size_t q = 0; q < mod_fvec_count(&s_toggle_q); q++) {
+    for (size_t q = 0; q < toggle_take_requests(); q++) {
         toggle_req_t cur = *(toggle_req_t*)mod_fvec_at(&s_toggle_q, q);
         const char* id = cur.id;
         int on = cur.on;
@@ -2982,7 +3045,7 @@ static void toggle_queue_drain(CPUState* cpu, unsigned canonical_tick) {
 }
 
 void openpete_mods_toggle_drain_paused(CPUState* cpu) {
-    if (mod_fvec_count(&s_toggle_q)) toggle_queue_drain(cpu, s_current_tick);
+    toggle_queue_drain(cpu, s_current_tick);
 }
 
 void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick) {

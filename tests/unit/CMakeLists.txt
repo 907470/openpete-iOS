@@ -1630,6 +1630,7 @@ target_include_directories(mod_material_resolve_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include/psxrt
     ${CMAKE_SOURCE_DIR}/core/mods)
 target_compile_definitions(mod_material_resolve_test PRIVATE OPENPETE_ENGINE_BUILD)
+target_link_libraries(mod_material_resolve_test PRIVATE Threads::Threads)
 set_target_properties(mod_material_resolve_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_material_resolve_test COMMAND mod_material_resolve_test)
 set_tests_properties(mod_material_resolve_test PROPERTIES LABELS "mods")

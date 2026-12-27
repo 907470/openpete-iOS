@@ -641,13 +641,27 @@ int mod_mat_enable(int material, int on) {
     return 0;
 }
 
+/* A mod's UI section sets parameters on the present thread while the sim
+ * thread opens a scene, which copies them: both hold this for the copy. */
+static atomic_int s_params_busy;
+
+/// @brief Take s_params_busy, spinning over the other side's copy of one block.
+static void params_lock(void) {
+    while (atomic_exchange_explicit(&s_params_busy, 1, memory_order_acquire)) { }
+}
+
+/// @brief Release s_params_busy.
+static void params_unlock(void) { atomic_store_explicit(&s_params_busy, 0, memory_order_release); }
+
 int mod_mat_set_params(int material, const void* block, uint32_t len) {
     if (material < 0 || material >= s_mat_count || !s_mats[material].live)
         return -1;
     if (len > OPENPETE_MATERIAL_UNIFORMS_MAX) return -1;
     if (len && !block) return -1;
+    params_lock();
     s_mats[material].params_len = len;
     if (len) memcpy(s_mats[material].params, block, len);
+    params_unlock();
     return 0;
 }
 
@@ -816,13 +830,17 @@ void openpete_mods_material_frame_reset(int tick_open) {
     for (int i = 0; i < s_mat_count; i++) {
         mod_material_t* m = &s_mats[i];
         m->static_slot = 0;
-        if (!m->live || !m->params_len) continue;
-        if (!m->user_enabled || !openpete_mods_is_enabled(m->owner)) continue;
+        if (!m->live || !m->user_enabled || !openpete_mods_is_enabled(m->owner)) continue;
         if (s_mat_slot_n >= MOD_MATERIAL_SLOTS) continue;   /* full -> no params */
-        int sl = s_mat_slot_n++;
+        const int sl = s_mat_slot_n;
+        params_lock();
+        const uint32_t len = m->params_len;
+        memcpy(s_mat_slots[sl].bytes, m->params, len);
+        params_unlock();
+        if (!len) continue;
         s_mat_slots[sl].mat = i;
-        s_mat_slots[sl].len = m->params_len;
-        memcpy(s_mat_slots[sl].bytes, m->params, m->params_len);
+        s_mat_slots[sl].len = len;
+        s_mat_slot_n++;
         m->static_slot = sl;
     }
 }

@@ -1602,6 +1602,38 @@ else
     bad "bundle ${ro_bundle:-missing} records '$ro_rec', the replay loads '$(load_order "$WORK/orderreplay.log")' (see $WORK/orderreplay.log)"
 fi
 
+# ── 15f. a request made from a toggle hook applies in the same drain ─────
+# toggle-first's hook asks for toggle-second's disable through the engine's
+# exported entry; both flips must carry one tick.
+say "live toggle: a request from a toggle hook applies at the same tick"
+for m in toggle-first toggle-second; do
+    mkdir -p "$WORK/chaintoggle/$m/src"
+    printf '[mod]\nid = "%s"\nversion = "0.0.1"\napi = %s\n' "$m" "$API_VER" > "$WORK/chaintoggle/$m/mod.toml"
+    echo "$m" >> "$WORK/chaintoggle/enabled.txt"
+done
+cat > "$WORK/chaintoggle/toggle-first/src/first.c" <<'CEOF'
+#include <openpete_mod_api.h>
+extern int openpete_mods_set_mod_enabled(const char* id, int on);
+static void on_toggle(CPUState* cpu, int on) {
+    (void)cpu;
+    openpete_mods_set_mod_enabled("toggle-second", on);
+}
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    return api->register_toggle_hook(self, on_toggle);
+}
+CEOF
+cat > "$WORK/chaintoggle/toggle-second/src/second.c" <<'CEOF'
+#include <openpete_mod_api.h>
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) { (void)api; (void)self; return 0; }
+CEOF
+got="$(OPENPETE_MODS_TOGGLE='20:toggle-first:0' run_game "$WORK/chaintoggle" 400 |
+       grep -oE 'toggle-(first|second) DISABLED \(tick [0-9]+\)' | paste -sd, -)"
+if [ "$got" = "toggle-first DISABLED (tick 20),toggle-second DISABLED (tick 20)" ]; then
+    ok "$got"
+else
+    bad "flips: $got"
+fi
+
 # ── 16. live modset toggle: tick-boundary disable/enable ────────────────
 # hello-anchor's CameraUpdate hook is scheduled off at canonical tick
 # 2200 and back on at 3300 (OPENPETE_MODS_TOGGLE); the per-mod timer

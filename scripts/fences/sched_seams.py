@@ -146,6 +146,8 @@ CLIENTS = {
     "core/runtime/eager.h": "declarations only",
     "core/runtime/host_present.c": "drv_borrow / drv_inline / drv_return (screenshot and capture brackets)",
     "core/runtime/run_capture.c": "drv_borrow / drv_inline / drv_return (capture bracket)",
+    "core/mods/mod_loader.c": "drv_return(drv_borrow()) with no present between (sc_borrow_asleep_no_inline): a mod's reload, "
+                              "config load and first entry",
     "core/rhi/smoketest.c": "single-threaded bring-up harness; no present thread",
 }
 CLIENT_CALL = re.compile(r"\bopenpete_present_thread_(set_active|borrow|return)\s*\(")

@@ -41,6 +41,8 @@
 #include "openpete_native_render.h"
 #include "openpete_mods.h" /* openpete_mods_site_t */
 
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -2259,6 +2261,44 @@ static void case_ovl_compose(void) {
     OUTCOME("composable refine over unlinkable lo: partial; terminal refine over lo: partial");
 }
 
+static atomic_int s_params_stop;
+
+/** @brief Set a material's block to all 0x11, then all 0x22, then to none, until told to stop: a UI section's slider on the present thread. */
+static void* params_writer(void* material) {
+    unsigned char block[2][OPENPETE_MATERIAL_UNIFORMS_MAX];
+    memset(block[0], 0x11, sizeof block[0]);
+    memset(block[1], 0x22, sizeof block[1]);
+    for (unsigned k = 0; !atomic_load(&s_params_stop); k++)
+        (void)mod_mat_set_params(*(const int*)material, block[k & 1u], k % 3u == 2u ? 0u : (uint32_t)sizeof block[0]);
+    return NULL;
+}
+
+/** @brief A block set on one thread while another opens scenes reaches each scene whole. */
+static void case_params_whole(void) {
+    begin("parameters set while a scene opens");
+    const stub_mod_t* a = mod("slider", 1, 13);
+    int h = reg(a, sel_moby(-1), SCENE, NULL), mixed = 0, filled = 0, empty = 0;
+    pthread_t t;
+    atomic_store(&s_params_stop, 0);
+    CHECK(pthread_create(&t, NULL, params_writer, &h) == 0, "writer thread");
+    /* On a loaded machine the writer starts late, so the scenes go on until enough held a block. */
+    for (int i = 0; i < 400000 || (filled < 1000 && i < 400000000); i++) {
+        uint32_t len = 0;
+        openpete_mods_material_frame_reset(1);
+        const int slot = mod_mat_view_static_slot(h);
+        const unsigned char* b = openpete_mods_material_slot_uniforms(slot, &len);
+        empty += slot > 0 && !len;
+        if (!b || !len) continue;
+        filled++;
+        mixed += memcmp(b, b + 1, len - 1) != 0;
+    }
+    atomic_store(&s_params_stop, 1);
+    pthread_join(t, NULL);
+    CHECK(filled > 0, "no scene saw a block");
+    CHECK(empty == 0, "%d scenes hold a slot without a block", empty);
+    CHECK(mixed == 0, "%d of %d scenes hold parts of two blocks", mixed, filled);
+}
+
 int main(void) {
     case_f1();
     case_f1a_level();
@@ -2325,6 +2365,7 @@ int main(void) {
     case_ovl_accept_all();
     case_ovl_inputs();
     case_ovl_compose();
+    case_params_whole();
     CHECK(s_split == 1, "tag split armed while materials are live");
     printf("%s: %d checks\n", s_fail ? "FAIL" : "PASS", s_checks);
     return s_fail;
