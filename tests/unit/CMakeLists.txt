@@ -883,6 +883,19 @@ if(NOT WIN32 AND TARGET SDL3::SDL3-static)
     set_tests_properties(rumble_owner_test PROPERTIES LABELS "mods")
 endif()
 
+# pad_invert_test - an inverted stick axis at both ends of SDL's range, over a
+# virtual gamepad. The TU includes PsyX_pad.cpp and stubs its other
+# dependencies.
+add_executable(pad_invert_test pad_invert_test.cpp)
+target_include_directories(pad_invert_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/pad)
+target_link_libraries(pad_invert_test PRIVATE SDL3::SDL3-static)
+set_target_properties(pad_invert_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME pad_invert_test COMMAND pad_invert_test)
+
 # stick_response_test - --stick-response's mappings over the whole SDL axis
 # range, console against the measured table data/stick-response/
 # (tools/stick_response_measure.py). SDL-free: stick_response.c alone.
