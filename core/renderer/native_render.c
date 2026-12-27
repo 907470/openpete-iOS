@@ -93,6 +93,7 @@ extern int  GR_ReadPresentSceneRGBA(unsigned char *pixels, int w, int h,
 #include "nr/nr_scene_tri.h"
 #include "nr/nr_carry.h"
 #include "nr/nr_carry_match.h"
+#include "nr/nr_filter.h"
 #include "nr/nr_pack_fog.h"
 #include "nr/nr_hd_cache.h"
 /* A profiler span (--profile-out) around a region: one predictable branch
@@ -2240,129 +2241,6 @@ static int s_notex_pending  = 0;
 static int s_texmap_pending = 0;
 static int s_wireframe         = 0;   /* line-mode scene pipelines + NOTEX colour */
 static int s_wireframe_pending = 0;
-/* The texel filter, an RHI_TEX_FILTER_* value that the pipelines bake as
- * spec-const 10: the setters' wanted value, the queued one nr_filter_latch
- * took from it, and the one of the pipelines installed. */
-static _Atomic(int) s_texfilter_want    = 0;
-static _Atomic(int) s_texfilter_pending = 0;   /* thread-roles: written at init and by the presenting thread */
-static _Atomic(int) s_tex_filter        = 0;   /* thread-roles: written at init and by the presenting thread */
-
-/** @brief Return the texel filter the OPENPETE_TEXFILTER harness variable names, -1 when it is unset or names none.
- *
- * Names (rhi.h RHI_TEX_FILTER_*): 0 nearest; 3 bilinear, half-integer
- * centres, taps bounded to the face's drawn texels; 3i the same bounded to
- * the tile's art, blended terrain at filtered coverage; 3ic is 3i with
- * nearest coverage everywhere; 4i integer centres, unbounded; 4ib integer centres
- * bounded to the art; 1t half-integer centres, unbounded. The names from 3s
- * draw terrain as 3i and filter the scene's faces as well: 3s bounded; 3sf
- * unbounded; 3sc, 3sd and 3sr the controls with every edge closed, with every
- * quad's shared edge open and without the joint box; 3su the control with
- * nearest coverage on blended faces other than terrain; 3sb the picture behind
- * those; 3sp the filtered fragments painted. A named filter is logged, any
- * other value warned about.
- * @return An RHI_TEX_FILTER_* value, or -1. */
-static int tex_filter_from_env(void)
-{
-    static const struct { const char *name; int filter; } k_names[] = {
-        { "0", RHI_TEX_FILTER_NEAREST },
-        { "3", RHI_TEX_FILTER_BILINEAR_HALF_DRAWN },
-        { "3i", RHI_TEX_FILTER_BILINEAR_HALF_ART },
-        { "3ic", RHI_TEX_FILTER_BILINEAR_HALF_ART_CUT },
-        { "4i", RHI_TEX_FILTER_BILINEAR_INT },
-        { "4ib", RHI_TEX_FILTER_BILINEAR_INT_ART },
-        { "1t", RHI_TEX_FILTER_BILINEAR_HALF_FREE },
-        { "3s", RHI_TEX_FILTER_SCENE_BOUND },
-        { "3sf", RHI_TEX_FILTER_SCENE_FREE },
-        { "3sc", RHI_TEX_FILTER_SCENE_CLEAR },
-        { "3sd", RHI_TEX_FILTER_SCENE_DIAG },
-        { "3sp", RHI_TEX_FILTER_SCENE_PAINT },
-        { "3sr", RHI_TEX_FILTER_SCENE_REACH },
-        { "3su", RHI_TEX_FILTER_SCENE_UNCOVERED },
-        { "3sb", RHI_TEX_FILTER_SCENE_BEHIND },
-    };
-    const char *e = op_envrow_get("OPENPETE_TEXFILTER");
-    if (!e || !*e) return -1;
-    for (size_t i = 0; i < sizeof k_names / sizeof k_names[0]; i++) {
-        if (strcmp(e, k_names[i].name) != 0) continue;
-        OPL_INFO_F("native", "texture filter: %s (%d, OPENPETE_TEXFILTER)", e, k_names[i].filter);
-        return k_names[i].filter;
-    }
-    OPL_WARN_F("native", "OPENPETE_TEXFILTER=%s names no filter; ignored", e);
-    return -1;
-}
-
-/** @brief Return the RHI filter a --texture-filter value stands for: bilinear filters terrain, bounded to the tile's art, and moby and player faces, bounded to the triangle's.
- *
- * @param bilinear Non-zero for bilinear.
- * @return An RHI_TEX_FILTER_* value. */
-static int tex_filter_of(int bilinear)
-{
-    return bilinear ? RHI_TEX_FILTER_SCENE_BOUND : RHI_TEX_FILTER_NEAREST;
-}
-
-/** @brief Return a filter's name in the log: the --texture-filter value, or "harness form" for a filter only OPENPETE_TEXFILTER selects.
- *
- * @param filter An RHI_TEX_FILTER_* value.
- * @return The name. */
-static const char *tex_filter_name(int filter)
-{
-    if (filter == RHI_TEX_FILTER_NEAREST) return "nearest";
-    return filter == RHI_TEX_FILTER_SCENE_BOUND ? "bilinear" : "harness form";
-}
-
-/** @brief Return the texel filter a run starts with.
- *
- * In order: --texture-filter typed on the command line or in a movie's
- * sidecar, OPENPETE_TEXFILTER when it names a filter, the config file's or
- * the saved texture_filter, nearest.
- * @param opts The parsed options, whose field holds the winner of the
- *             flag's own layers.
- * @return An RHI_TEX_FILTER_* value. */
-static int tex_filter_boot(const openpete_options_t *opts)
-{
-    if (!openpete_config_knob_pinned("texture_filter")) {
-        const int named = tex_filter_from_env();
-        if (named >= 0) return named;
-    }
-    return tex_filter_of(opts->texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR);
-}
-
-/** @brief Set the texel filter a run starts with (tex_filter_boot) as the wanted, the queued and the drawn one, and select it for the pipelines created after this call.
- *
- * Runs before the first pipeline is created. A filter other than nearest is
- * logged.
- * @param opts The parsed options. */
-static void nr_filter_boot(const openpete_options_t *opts)
-{
-    s_tex_filter = s_texfilter_pending = tex_filter_boot(opts);
-    op_live_set(&s_texfilter_want, s_tex_filter);
-    rhi_set_tex_filter(s_tex_filter);
-    if (s_tex_filter)
-        OPL_INFO_F("native", "texture-filter: %s", tex_filter_name(s_tex_filter));
-}
-
-/** @brief Take the wanted texel filter as the queued one; once per present, on the thread composing it (present_knobs_latch). */
-static void nr_filter_latch(void) { s_texfilter_pending = op_live_get(&s_texfilter_want); }
-
-/** @brief Return the queued texel filter, the one the present's variant request names.
- *
- * @return An RHI_TEX_FILTER_* value. */
-static int nr_filter_queued(void) { return s_texfilter_pending; }
-
-/** @brief Return the texel filter the installed pipelines draw with.
- *
- * @return An RHI_TEX_FILTER_* value. */
-static int nr_filter_drawn(void) { return s_tex_filter; }
-
-/** @brief Take the texel filter a rebuild swap installed as the drawn one; a change is logged.
- *
- * @param filter An RHI_TEX_FILTER_* value. */
-static void nr_filter_shown(int filter)
-{
-    if (filter != s_tex_filter)
-        OPL_INFO_F("native", "texture-filter -> %s (pipelines re-baked)", tex_filter_name(filter));
-    s_tex_filter = filter;
-}
 
 /* The setters' wanted values of the texture mapping, the untextured view and
  * the wireframe view, latched into the *_pending fields by present_knobs_latch. */
@@ -7273,7 +7151,7 @@ int openpete_native_launcher_precompile_start(const openpete_options_t *opts)
     /* The game-neutral options carry the flag, the global scopes and [saved];
      * a [game.*] or [disc.*] scope is not known before the pick. */
     const bool affine = opts->texture_mapping == OPENPETE_TEXTURE_MAPPING_AFFINE;
-    rhi_set_tex_filter(tex_filter_boot(opts));   /* the walk's views take the current filter */
+    rhi_set_tex_filter(nr_filter_of_options(opts));   /* the walk's views take the current filter */
     s_ahead.event = SDL_RegisterEvents(1);
     const int keys = rhi_precompile_ahead_start(dev, affine, nr_ahead_wake);
     s_ahead.on = keys >= 0;
@@ -19948,18 +19826,6 @@ void openpete_native_set_texture_mapping(int affine) {
 int openpete_native_get_texture_mapping(void) { return op_live_get(&s_texmap_want); }
 
 int openpete_native_texture_mapping_drawn(void) { return s_texmap_affine_prod; }
-
-/* Queued like the texture mapping, and announced so that the model decodes
- * build their faces' bounds from now on, not from the rebuild request. */
-void openpete_native_set_texture_filter(int bilinear) {
-    const int filter = tex_filter_of(bilinear);
-    op_live_set(&s_texfilter_want, filter);
-    rhi_announce_tex_filter(filter);
-}
-
-int openpete_native_get_texture_filter(void) {
-    return op_live_get(&s_texfilter_want) != RHI_TEX_FILTER_NEAREST;
-}
 
 /* Key-contest scoping (MOBY_TRUESCOPE, fragment spec-constant 3), DEFAULT ON:
  * a moby og key claims a pixel only when it also beats the covering

@@ -307,6 +307,7 @@ add_library(openpete_core STATIC
     # never writes PSX RAM.
     renderer/native_render.c
     renderer/nr/nr_carry_match.c
+    renderer/nr/nr_filter.c
     renderer/nr/nr_hd_cache.c
     renderer/nr/nr_hdfold.c
     renderer/scene_bound.c
