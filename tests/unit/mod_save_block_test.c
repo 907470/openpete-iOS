@@ -15,6 +15,8 @@ int      openpete_replaying = 0;
 unsigned openpete_frame = 0u;
 
 int op_atomic_write_file(const char* path, const void* data, size_t n) { (void)path; (void)data; (void)n; return -1; }
+/** @brief Host stub: every file is absent. */
+op_file_read_t op_file_read_whole(const char* path, char** out, size_t* len) { (void)path; *out = NULL; *len = 0; return OP_FILE_ABSENT; }
 int openpete_memcard_file_offset(int slot, const char* name) { (void)slot; (void)name; return -1; }
 int openpete_memcard_file_view(int slot, const char* name, const uint8_t** out, size_t* len) {
     (void)slot; (void)name; (void)out; (void)len;

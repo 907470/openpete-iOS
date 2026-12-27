@@ -2,10 +2,10 @@
 # tool: clang-tidy 14
 # options: Threshold=0 IgnoreMacros=true header-filter=.* cap=25
 # written-by: hook
-# head: 4a0306b354817c2f151a341285322933bdeecca1
+# head: 8e319c0859ff97dea7e7ca6a9572bbff87e81985
 file	function	score	marked	accepted
 core/config/config.c	materialize	32	0	
-core/config/config.c	openpete_config_report	42	0	
+core/config/config.c	openpete_config_report	27	0	
 core/config/knob_registry.c	knob_registry_init	131	0	
 core/config/options.c	parse_one_flag	743	1	
 core/config/options.c	tokenize_sidecar_args	43	0	

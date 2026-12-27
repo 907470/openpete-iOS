@@ -156,7 +156,9 @@ section are written below the settings as `[saved.keys.pad]` and
 `[saved.keys]` tables already in the block, for other controllers or mods,
 are kept. A save is refused, with a **SAVE FAILED** notification, while a
 `[saved` table sits above the line, since the file would then define it
-twice. If the
+twice. It is refused as well when the file exists and could not be read,
+at the save or when the program started: what the file holds would be lost.
+If the
 per-user file has a `[saved]` block while the save target is the shipped
 file, the per-user block outranks every later save and the log warns.
 

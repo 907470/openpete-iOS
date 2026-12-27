@@ -1302,6 +1302,27 @@ if(NOT WIN32)
     set_tests_properties(mod_save_sidecar_test PROPERTIES LABELS "mods")
 endif()
 
+# mod_config_write_test - the Mods panel's edit of a mod's config.toml
+# (core/mods/mod_config.c) on disk: other lines are kept, an absent file is
+# created, one that cannot be read is left as it is. POSIX only: chmod.
+if(NOT WIN32)
+    add_executable(mod_config_write_test
+        mod_config_write_test.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_config.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+        ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c
+        ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+    target_include_directories(mod_config_write_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/mods)
+    set_target_properties(mod_config_write_test PROPERTIES C_STANDARD 11)
+    add_test(NAME mod_config_write_test
+             COMMAND mod_config_write_test ${CMAKE_CURRENT_BINARY_DIR}/mod_config_write_test.d)
+    set_tests_properties(mod_config_write_test PROPERTIES LABELS "mods")
+endif()
+
 # text_moby_id_test - the HUD text-glyph provenance table
 # (games/spyro-1/renderer/text_moby_id.c): keys are the emitter call, not
 # the pool address; a generation survives its own draw's drain and is

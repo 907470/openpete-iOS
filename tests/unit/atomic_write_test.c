@@ -16,6 +16,9 @@
  *             (two link-pool threads writing one shader cache file): both
  *             commit, the target holds the last commit's content whole, and
  *             no temporary is left.
+ *   read      op_file_read_whole tells a file read whole (empty included),
+ *             an absent one and one it cannot read whole (a directory, a
+ *             file shorter than its size says) apart.
  * The run fails when no failure was injected (op_atomic_file_injected_count).
  */
 
@@ -261,6 +264,39 @@ static int case_twin(void) {
     return rc;
 }
 
+/** @brief op_file_read_whole over a whole, an empty, an absent and an unreadable file.
+ * @return 0 when each is told apart, else 1. */
+static int case_read(void) {
+    static const char text[] = "a = 1\nb\0c";
+    char path[640], under[700];
+    char* got = NULL;
+    size_t n = 0;
+    int rc = 0;
+    snprintf(path, sizeof path, "%s/whole.txt", s_root);
+    if (put(path, text, sizeof text) != 0) return fail("read: cannot write the fixture");
+    if (op_file_read_whole(path, &got, &n) != OP_FILE_READ || n != sizeof text || memcmp(got, text, n) || got[n])
+        rc |= fail("read: a whole file");
+    free(got);
+    got = NULL;
+    if (put(path, "", 0) != 0 || op_file_read_whole(path, &got, &n) != OP_FILE_READ || n != 0 || !got || got[0])
+        rc |= fail("read: an empty file");
+    free(got);
+    got = NULL;
+    snprintf(under, sizeof under, "%s/below", path);
+    if (op_file_read_whole(under, &got, &n) != OP_FILE_ABSENT || got)
+        rc |= fail("read: a path under a file is not absent");
+    snprintf(path, sizeof path, "%s/none.txt", s_root);
+    if (op_file_read_whole(path, &got, &n) != OP_FILE_ABSENT || got || n) rc |= fail("read: a missing file");
+    if (op_file_read_whole(s_root, &got, &n) != OP_FILE_UNREADABLE || got || n) rc |= fail("read: a directory");
+    /* A sysfs attribute reports a page and holds a few bytes. */
+    const char* shorter = "/sys/kernel/mm/transparent_hugepage/enabled";
+    struct stat st;
+    if (stat(shorter, &st) != 0 || st.st_size < 1024) printf("read: no sysfs here, short read not tested\n");
+    else if (op_file_read_whole(shorter, &got, &n) != OP_FILE_UNREADABLE || got || n) rc |= fail("read: a short file");
+    printf("%s  read\n", rc ? "FAIL" : "PASS");
+    return rc;
+}
+
 int main(int argc, char** argv) {
     snprintf(s_root, sizeof s_root, "%s", argc > 1 ? argv[1] : "/tmp/atomic_write_test.d");
     char cmd[2 * sizeof s_root + 32];
@@ -275,6 +311,7 @@ int main(int argc, char** argv) {
     rc |= case_file("rename", "video.mkv", w_rename);
     rc |= case_dir();
     rc |= case_twin();
+    rc |= case_read();
     unsigned long total = op_atomic_file_injected_count();
     printf("failures injected: %lu\n", total);
     if (total == 0) rc |= fail("VACUOUS: no failure was injected");

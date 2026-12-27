@@ -74,7 +74,6 @@
 
 #include "openpete_paths.h"
 
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -828,22 +827,15 @@ static int sidecar_parse(ms_table_t* t, const uint8_t* p, size_t len) {
  * @return 1 read, 0 absent (no such file or directory), -1 present but the
  *         open, a read or the allocation failed or the read came up short. */
 static int sidecar_read(const char* path, uint8_t** out, size_t* len) {
+    char* p = NULL;
+    const op_file_read_t r = op_file_read_whole(path, &p, len);
+    const char* fault = op_envrow_get("OPENPETE_MODSAVE_FAULT_READ");
+    *out = (uint8_t*)p;
+    if (r != OP_FILE_READ || !fault || *fault != '1') return (int)r;
+    free(p);
     *out = NULL;
     *len = 0;
-    errno = 0;
-    FILE* f = fopen(path, "rb");
-    if (!f) return errno == ENOENT || errno == ENOTDIR ? 0 : -1;
-    const char* fault = op_envrow_get("OPENPETE_MODSAVE_FAULT_READ");
-    uint8_t* p = NULL;
-    const long n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
-    const int ok = !(fault && *fault == '1') && n >= 0 && fseek(f, 0, SEEK_SET) == 0 &&
-                   (p = (uint8_t*)malloc((size_t)n + 1u)) != NULL &&
-                   fread(p, 1, (size_t)n, f) == (size_t)n;
-    fclose(f);
-    if (!ok) { free(p); return -1; }
-    *out = p;
-    *len = (size_t)n;
-    return 1;
+    return -1;
 }
 
 /** @brief Compose the first free "<path>.bad-<n>", n below 1000; 0, or -1 when none is free. */

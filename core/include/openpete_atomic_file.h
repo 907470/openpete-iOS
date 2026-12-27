@@ -129,6 +129,25 @@ int op_atomic_rename(const char* src, const char* path, unsigned flags);
  * @return 0 when dest holds the staged tree, -1 with the previous tree in place otherwise. */
 int op_atomic_replace_dir(const char* staged, const char* dest, int (*rmtree)(const char*));
 
+/** What op_file_read_whole found at a path. */
+typedef enum op_file_read {
+    OP_FILE_UNREADABLE = -1, /* something is there, and its whole content did not arrive */
+    OP_FILE_ABSENT     = 0,  /* no such file, or no such directory */
+    OP_FILE_READ       = 1   /* the whole content was read */
+} op_file_read_t;
+
+/** @brief Read a file whole, telling an absent file from one that is there and cannot be read.
+ *
+ * For a writer that carries a file's content into its replacement: only an
+ * absent file may be written as if it were empty. A file that another
+ * process holds, that permissions deny, or whose read ends before its size
+ * is unreadable. Logs nothing.
+ * @param path The file.
+ * @param out Receives the malloc'd bytes, followed by a NUL, on OP_FILE_READ, else NULL.
+ * @param len Receives their count without the NUL, 0 unless OP_FILE_READ.
+ * @return What was found. */
+op_file_read_t op_file_read_whole(const char* path, char** out, size_t* len);
+
 /** @brief Count the failures OPENPETE_WRITE_FAIL injected in this process.
  *
  * @return The count since process start. */

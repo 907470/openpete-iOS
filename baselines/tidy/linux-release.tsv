@@ -3,9 +3,8 @@
 # config: .clang-tidy 4f639ef1d031
 # key-columns: 3
 # written-by: hook
-# head: 57f7519ab93c0fecfa582329bd5fbe58d023c187
+# head: 8e319c0859ff97dea7e7ca6a9572bbff87e81985
 file	check	detail	count	accepted
-core/config/config.c	cert-err33-c	the value returned by this function should be used	1	
 core/config/options.c	clang-analyzer-security.insecureAPI.strcpy	Call to function 'strcpy' is insecure as it does not provide bounding of the memory buffer. Replace unbounded copy functions with analogous functions that support length arguments such as 'strlcpy'. CWE-N	1	
 core/diag/crash.c	clang-analyzer-core.NullDereference	Dereference of null pointer (loaded from variable 'p')	1	
 core/diag/psxtrace_verify.c	cert-err33-c	the value returned by this function should be used	1	

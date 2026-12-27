@@ -6,6 +6,7 @@
 #include "openpete_log.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -322,6 +323,27 @@ int op_atomic_replace_dir(const char* staged, const char* dest, int (*rmtree)(co
     if (had && rmtree(aside) != 0)
         OPL_WARN_F("atomic-file", "%s: previous tree left at %s", dest, aside);
     return 0;
+}
+
+op_file_read_t op_file_read_whole(const char* path, char** out, size_t* len) {
+    *out = NULL;
+    *len = 0;
+    errno = 0;
+    FILE* f = fopen(path, "rb");
+    if (!f) return errno == ENOENT || errno == ENOTDIR ? OP_FILE_ABSENT : OP_FILE_UNREADABLE;
+    const long n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;   /* LONG_MAX for a directory */
+    char* p = NULL;
+    const int ok = n >= 0 && n < LONG_MAX && fseek(f, 0, SEEK_SET) == 0 && (p = (char*)malloc((size_t)n + 1u)) != NULL &&
+                   fread(p, 1, (size_t)n, f) == (size_t)n;
+    fclose(f);
+    if (!ok) {
+        free(p);
+        return OP_FILE_UNREADABLE;
+    }
+    p[n] = '\0';
+    *out = p;
+    *len = (size_t)n;
+    return OP_FILE_READ;
 }
 
 int op_file_write_at(const char* path, long offset, const void* data, size_t n) {

@@ -302,8 +302,10 @@ int openpete_config_save_knob(const char* knob_id, const char* value);
  * (op_atomic_file_commit), so a failed write, sync or rename leaves the
  * previous file whole. A file whose text above the marker holds a `[saved`
  * table header is refused unwritten: the zone would define the table twice.
+ * So is a file that exists and cannot be read whole, now or at the start of
+ * the run: its hand-written lines or its saved values would be lost.
  * @return 0 on success, -1 when there is no save target, the source file
- *         cannot be buffered, a [saved] table sits above the marker, the
+ *         cannot be read, a [saved] table sits above the marker, the
  *         temporary cannot be opened, or the commit fails. */
 int openpete_config_save_flush(void);
 

@@ -2402,8 +2402,10 @@ int openpete_mods_cfg_apply(int mod_index, int n,
     if (mod_index < 0 || mod_index >= mod_count() || n <= 0 || !edits)
         return -1;
     struct openpete_mod* m = mod_at(mod_index);
-    if (openpete_mods_config_write(m->dir, m->log_tag, n, edits) != 0)
+    if (openpete_mods_config_write(m->dir, m->log_tag, n, edits) != 0) {
+        openpete_osd_notify("host", "mods.config", 0, "%s: SAVE FAILED", m->id);
         return -1;
+    }
     m->cfg_reload_pending = 1;
     openpete_bugrec_taint(BUGREC_TAINT_MOD_CONFIG);
     return 0;

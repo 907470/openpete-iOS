@@ -121,7 +121,7 @@ static saved_key_t s_saved_keys[CFG_MAX_SAVED_KEYS];
 static int         s_saved_keys_n;
 
 static char s_file_path[2][CFG_PATH_MAX];   /* [0] exe dir, [1] user dir */
-static int  s_file_present[2];
+static int  s_file_present[2];              /* 1 loaded, 0 absent, -1 there and could not be opened */
 static int  s_file_n;
 static int  s_write_file = 1;               /* index of the save target */
 static char s_save_path[CFG_PATH_MAX];
@@ -916,14 +916,23 @@ static toml_table_t *s_doc[2];
 
 /** @brief Parse config file number `file` into s_doc and apply its `portable` directive.
  *
- * A file that cannot be opened is the normal absent case. On success marks the
+ * A missing file is the normal absent case. One that is there and cannot be
+ * opened is reported, counts as absent for the values, and is marked unread,
+ * which keeps openpete_config_save_flush from replacing it. On success marks the
  * file present and, when the file carries a boolean top-level `portable`, sets
  * the path layout with openpete_paths_set_portable. Returns 1 when loaded, 0
  * when absent, -1 after printing the parse error to stderr. */
 static int load_toml(int file) {
     const char *path = s_file_path[file];
+    errno = 0;
     FILE *f = fopen(path, "r");
-    if (!f) return 0;                       /* absent is the normal case */
+    if (!f) {
+        if (errno == ENOENT || errno == ENOTDIR) return 0;   /* absent is the normal case */
+        cfg_diag("openpete: config: %s exists but cannot be opened (%s); this run "
+                 "starts without its settings and saves none to it\n", path, strerror(errno));
+        s_file_present[file] = -1;
+        return 0;
+    }
     char err[256];
     toml_table_t *doc = toml_parse_file(f, err, sizeof err);
     fclose(f);
@@ -2036,6 +2045,24 @@ static void report_layout(FILE *out) {
             fprintf(out, "  %-8s %s\n", kData[i], dir);
 }
 
+/** @brief Print the report's line of settings files, each absent or unreadable one marked.
+ * @param out The stream. */
+static void report_files(FILE *out) {
+    if (s_no_config) {
+        fprintf(out, "  files: (--no-config: none read)\n");
+        return;
+    }
+    fprintf(out, "  files:");
+    int any = 0;
+    for (int f = 0; f < s_file_n; f++) {
+        if (!s_file_path[f][0]) continue;
+        fprintf(out, "%s %s%s", any ? "," : "", s_file_path[f],
+                s_file_present[f] > 0 ? "" : s_file_present[f] < 0 ? " (unreadable)" : " (absent)");
+        any = 1;
+    }
+    fprintf(out, "%s\n", any ? "" : " (none)");
+}
+
 const char* openpete_config_file_path(int i) {
     return (i >= 0 && i < 2 && s_file_path[i][0]) ? s_file_path[i] : NULL;
 }
@@ -2043,20 +2070,7 @@ const char* openpete_config_file_path(int i) {
 void openpete_config_report(FILE *out) {
     if (!out) out = stderr;
     fprintf(out, "openpete config\n");
-    if (s_no_config) {
-        fprintf(out, "  files: (--no-config: none read)\n");
-    } else {
-        fprintf(out, "  files:");
-        int any = 0;
-        for (int f = 0; f < s_file_n; f++) {
-            if (!s_file_path[f][0]) continue;
-            fprintf(out, "%s %s%s", any ? "," : "", s_file_path[f],
-                    s_file_present[f] ? "" : " (absent)");
-            any = 1;
-        }
-        if (!any) fprintf(out, " (none)");
-        fprintf(out, "\n");
-    }
+    report_files(out);
     fprintf(out, "  scope: game=%s serial=%s sha=%s\n",
             s_scope_game[0] ? s_scope_game : "-",
             s_scope_serial[0] ? s_scope_serial : "-",
@@ -2316,26 +2330,26 @@ int openpete_config_save_flush(void) {
         return -1;
     }
 
+    /* The zone below is written from memory, which holds none of the saved
+     * values of a file the start could not read. */
+    if (s_file_present[s_write_file] < 0) {
+        fprintf(stderr, "openpete: config: %s could not be read at the start; not "
+                "saving over it (restart once it is readable)\n", s_save_path);
+        return -1;
+    }
+
     /* Copy everything above the marker through byte for byte: comments,
      * ordering and any table the reader doesn't know about all survive.
      * Only the zone below is ours to rewrite. */
     char *head = NULL;
     size_t head_len = 0;
-    FILE *in = fopen(s_save_path, "rb");
-    if (in) {
-        fseek(in, 0, SEEK_END);
-        long sz = ftell(in);
-        rewind(in);
-        if (sz > 0) {
-            head = (char *)malloc((size_t)sz + 1);
-            if (!head) { fclose(in); return -1; }
-            size_t got = fread(head, 1, (size_t)sz, in);
-            head[got] = '\0';
-            char *marker = strstr(head, CFG_MANAGED_MARKER);
-            head_len = marker ? (size_t)(marker - head) : got;
-        }
-        fclose(in);
+    if (op_file_read_whole(s_save_path, &head, &head_len) == OP_FILE_UNREADABLE) {
+        fprintf(stderr, "openpete: config: %s exists but cannot be read; not saving "
+                "over it\n", s_save_path);
+        return -1;
     }
+    const char *marker = head ? strstr(head, CFG_MANAGED_MARKER) : NULL;
+    if (marker) head_len = (size_t)(marker - head);
 
     /* The reader cannot tell [saved] rows above the marker from the zone's,
      * so writing the zone under a hand-written [saved] table would define
@@ -2355,8 +2369,10 @@ int openpete_config_save_flush(void) {
         return -1;
     }
     FILE *out = af.f;
-    if (head && head_len) fwrite(head, 1, head_len, out);
-    if (head_len && head[head_len - 1] != '\n') fputc('\n', out);
+    if (head && head_len) {
+        fwrite(head, 1, head_len, out);
+        if (head[head_len - 1] != '\n') fputc('\n', out);
+    }
     free(head);
 
     fprintf(out, "%s\n", CFG_MANAGED_MARKER);

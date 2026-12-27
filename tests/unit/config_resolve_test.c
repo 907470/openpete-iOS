@@ -997,6 +997,90 @@ static void case_sandbox_layout(void) {
     rmdir_quiet(base);
 }
 
+#ifndef _WIN32
+/** @brief Resolve from the per-user file of the sandbox, saving a knob after it.
+ * @param knob The knob to save.
+ * @param value Its value.
+ * @return openpete_config_save_flush's result. */
+static int start_and_save(const char *knob, const char *value) {
+    static char *argv[2] = { (char *)"openpete" };
+    int oc = 0;
+    char **ov = NULL;
+    openpete_config_reset();
+    openpete_config_set_game_id("spyro-1");
+    CHECK(openpete_config_apply(1, argv, 1, &oc, &ov) >= 0, "an unreadable file must not stop the start");
+    CHECK(openpete_config_save_knob(knob, value) == 0, "save_knob(%s) failed", knob);
+    return openpete_config_save_flush();
+}
+
+/** @brief Check that a settings file that exists and cannot be read is never replaced, whether the read fails at the save or at the start of the run. */
+static void case_unreadable_kept(void) {
+    static const char *body =
+        "# my notes, which must survive\n"
+        "# >>> openpete managed settings - written by the in-game menus <<<\n"
+        "[saved]\n"
+        "lod = \"extended\"\n";
+    g_case = "unreadable settings";
+    if (geteuid() == 0) { fprintf(stderr, "running as root: unreadable settings not tested\n"); return; }
+    char kept[512], got[1024];
+    snprintf(kept, sizeof kept, "%s", g_toml_path);
+
+    run_t r = run("unreadable settings: at the save", body, NULL, 0);
+    CHECK(r.rc >= 0, "the fixture should load cleanly");
+    CHECK(openpete_config_save_knob("ssaa", "8") == 0, "save_knob(ssaa) failed");
+    chmod(g_toml_path, 0200);   /* writable, so nothing but the read stands in the way */
+    CHECK(openpete_config_save_flush() == -1, "a file that cannot be read was saved over");
+    chmod(g_toml_path, 0600);
+    read_toml(got, sizeof got);
+    CHECK(!strcmp(got, body), "the unreadable file changed:\n%s", got);
+
+    /* The file cannot be read at the start and can be at the save. */
+    char root[400], dir[600];
+    const char *tmp = getenv("TMPDIR");
+    snprintf(root, sizeof root, "%s/openpete-config-unreadable-%lld", (tmp && *tmp) ? tmp : "/tmp",
+             openpete_process_id());
+    mkdir_quiet(root);
+    CHECK(openpete_paths_set_sandbox(root) == 0 &&
+          openpete_paths_user_config_dir(dir, sizeof dir, 1) == 0, "no sandboxed config directory");
+    openpete_paths_join(g_toml_path, sizeof g_toml_path, dir, "openpete.toml");
+    g_case = "unreadable settings: at the start";
+    write_toml(body);
+    chmod(g_toml_path, 0200);
+    static char *argv[2] = { (char *)"openpete" };
+    int oc = 0;
+    char **ov = NULL;
+    openpete_config_reset();
+    openpete_config_set_game_id("spyro-1");
+    CHECK(openpete_config_apply(1, argv, 1, &oc, &ov) >= 0, "an unreadable file must not stop the start");
+    chmod(g_toml_path, 0600);
+    CHECK(openpete_config_save_knob("ssaa", "8") == 0, "save_knob(ssaa) failed");
+    CHECK(openpete_config_save_flush() == -1, "saved values the start could not read were saved over");
+    read_toml(got, sizeof got);
+    CHECK(!strcmp(got, body), "the settings the start could not read changed:\n%s", got);
+
+    g_case = "unreadable settings: the next start";
+    CHECK(start_and_save("ssaa", "8") == 0, "a readable file must take the save");
+    read_toml(got, sizeof got);
+    CHECK(strstr(got, "# my notes") && strstr(got, "lod = \"extended\"") && strstr(got, "ssaa = 8"),
+          "the next run lost a setting:\n%s", got);
+
+    g_case = "unreadable settings: absent";
+    remove(g_toml_path);
+    CHECK(start_and_save("ssaa", "8") == 0, "an absent file must be created");
+    read_toml(got, sizeof got);
+    CHECK(strstr(got, "ssaa = 8") != NULL, "the created file lacks the setting");
+
+    remove(g_toml_path);
+    CHECK(openpete_paths_set_sandbox(NULL) == 0, "clearing the sandbox");
+    rmdir_quiet(dir);
+    snprintf(dir, sizeof dir, "%s/config", root);
+    rmdir_quiet(dir);
+    rmdir_quiet(root);
+    snprintf(g_toml_path, sizeof g_toml_path, "%s", kept);
+    openpete_config_reset();
+}
+#endif
+
 /* The game-neutral stage publishes its [env] winners in the variable store
  * and writes nothing to the process; the game scope is not read. The full
  * stage after it publishes every winner over them: a game-scope value
@@ -1202,6 +1286,9 @@ int main(void) {
     case_scope_beats_file();
     case_unregistered_flags();
     case_writer_round_trip();
+#ifndef _WIN32
+    case_unreadable_kept();
+#endif
     case_token_source_by_pointer();
     case_fov_zero_round_trip();
     case_schema_sanity();

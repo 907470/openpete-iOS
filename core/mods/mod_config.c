@@ -433,33 +433,29 @@ int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
     char path[1200];
     snprintf(path, sizeof path, "%s/config.toml", mod_dir);
 
+    char* have = NULL;
+    size_t len = 0;
+    if (op_file_read_whole(path, &have, &len) == OP_FILE_UNREADABLE) {
+        OPL_ERROR_F(log_tag, "config.toml: %s exists but cannot be read - "
+                    "file left unchanged", path);
+        return -1;
+    }
+
     /* The buffer is the file plus what the edits can append, so the
      * editable size is the file's own size. */
     mod_fvec buf;
-    size_t cap = 0, len = 0;
-    char* text;
-    FILE* fp = fopen(path, "rb");
-    if (fp) {
-        if (fseek(fp, 0, SEEK_END) == 0) {
-            long end = ftell(fp);
-            if (end > 0) cap = (size_t)end;
-        }
-        rewind(fp);
-    }
-    cap += (size_t)n * CFGW_EDIT_GROWTH + 1;
+    const size_t cap = len + (size_t)n * CFGW_EDIT_GROWTH + 1;
     mod_fvec_init(&buf, 1, cap, NULL, 0);
     if (mod_fvec_resize(&buf, cap) != 0) {
-        if (fp) fclose(fp);
+        free(have);
         mod_fvec_free(&buf);
         OPL_ERROR_F(log_tag, "config.toml: edit buffer allocation failed "
                     "- file left unchanged");
         return -1;
     }
-    text = (char*)mod_fvec_data(&buf);
-    if (fp) {
-        len = fread(text, 1, cap - 1, fp);
-        fclose(fp);
-    }
+    char* text = (char*)mod_fvec_data(&buf);
+    if (have) memcpy(text, have, len);
+    free(have);
     text[len] = '\0';
 
     for (int i = 0; i < n; i++) {
