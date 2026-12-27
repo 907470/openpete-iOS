@@ -5427,6 +5427,65 @@ typedef struct {
 } nr_overlays;
 static nr_overlays s_ovl;
 
+/** @brief Create the overlays' buffers at bring-up.
+ *
+ * The buffers a present rewrites are per-present rings, since the present
+ * before may still read them. The stats block's and the menu's quads are
+ * rewritten on a layout change alone, under a device wait, and are single.
+ * The supersample targets and the version line's buffers are made by the
+ * present that first needs them. The stats block's glyph buffer is required;
+ * each of the others may be missing and its overlay then takes its fallback.
+ * @param dev The device.
+ * @return false when the required buffer could not be made. */
+static bool nr_overlays_create(rhi_device *dev)
+{
+    s_ovl.perf_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OVL_MAX_VERTS);
+    s_ovl.perf.quad = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
+    s_ovl.menu_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MENU_MAX_VERTS);
+    s_ovl.menu_glyph_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MENU_GLYPH_MAX);
+    s_ovl.menu.quad = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
+    /* The toasts' glyph list is rebuilt every sim tick: the shimmer is baked
+     * per vertex. */
+    s_ovl.osd_glyph_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OSD_GLYPH_MAX);
+    s_ovl.osd.quad = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OPENPETE_OSD_MAX * 6);
+    /* The toasts' panels have a buffer of their own beside menu_vb: a toast
+     * is up while the menu is open whenever a setting changes, and a second
+     * update of one buffer inside the command buffer would overwrite the
+     * bytes the first draw reads at execution time. */
+    s_ovl.osd_panel_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OPENPETE_OSD_MAX * 6);
+    return s_ovl.perf_vb != NULL;
+}
+
+/** @brief Destroy a surface's target and quad; either may be missing.
+ *
+ * @param dev The device.
+ * @param s The surface. */
+static void text_surface_destroy(rhi_device *dev, const nr_text_surface *s)
+{
+    rhi_destroy_texture(dev, s->tex);
+    rhi_destroy_buffer(dev, s->quad);
+}
+
+/** @brief Destroy every target and buffer the overlays own and clear their state.
+ *
+ * The device is idle and no thread draws or builds an overlay. Serves
+ * shutdown and a failed bring-up, where most of them were never made.
+ * @param dev The device. */
+static void nr_overlays_destroy(rhi_device *dev)
+{
+    text_surface_destroy(dev, &s_ovl.perf);
+    text_surface_destroy(dev, &s_ovl.ver);
+    text_surface_destroy(dev, &s_ovl.menu);
+    text_surface_destroy(dev, &s_ovl.osd);
+    rhi_destroy_buffer(dev, s_ovl.perf_vb);
+    rhi_destroy_buffer(dev, s_ovl.ver_vb);
+    rhi_destroy_buffer(dev, s_ovl.menu_vb);
+    rhi_destroy_buffer(dev, s_ovl.menu_glyph_vb);
+    rhi_destroy_buffer(dev, s_ovl.osd_glyph_vb);
+    rhi_destroy_buffer(dev, s_ovl.osd_panel_vb);
+    memset(&s_ovl, 0, sizeof(s_ovl));
+}
+
 /* How a PSX screen point lands in an image, made once per image and passed
  * to everything that maps, packs, scissors or fills a uniform with it.
  * Two forms: the window layout's picture area (nr_view_panel) and a picture
@@ -7795,9 +7854,8 @@ static int nr_link_pool_submit(void (*run)(void* tag), void* tag);
  * texture pointers, so a failed bring-up destroys each as an array and an
  * object added to either is released without another line. */
 typedef struct {
-    rhi_buffer *panels_vb, *scene_vb, *fs_quad_vb, *overlay_vb, *prepass_vb;   /* required */
-    rhi_buffer *mod_ovl_vb, *ovl_quad_vb, *menu_quad_vb;                       /* optional */
-    rhi_buffer *osd_glyph_vb, *osd_quad_vb, *osd_panel_vb, *terrain_key_vb;    /* optional */
+    rhi_buffer *panels_vb, *scene_vb, *fs_quad_vb, *prepass_vb;   /* required */
+    rhi_buffer *mod_ovl_vb, *terrain_key_vb;                       /* optional */
 } nr_boot_bufs;
 
 /* The textures bring-up creates (nr_boot_bufs). */
@@ -7806,7 +7864,7 @@ typedef struct {
     rhi_texture *occl_grid, *drain_tex;    /* optional */
 } nr_boot_texs;
 
-/** @brief Release what a failed bring-up created: its buffers, textures and eager pipelines, the overlay's and the launcher shapes' objects, then the device and the window.
+/** @brief Release what a failed bring-up created: its buffers, textures and eager pipelines, the overlays' buffers, the dev overlay's and the launcher shapes' objects, then the device and the window.
  *
  * Waits for the device first, since the compile stage's progress screens
  * were presented on it.
@@ -7822,6 +7880,7 @@ static void nr_boot_abandon(rhi_device *dev, SDL_Window *win, const nr_boot_bufs
     rhi_texture *const *const texs = (rhi_texture *const *)t;
     rhi_wait_idle(dev);
     for (size_t i = 0; i < sizeof *b / sizeof(rhi_buffer *); i++) rhi_destroy_buffer(dev, bufs[i]);
+    nr_overlays_destroy(dev);
     for (size_t i = 0; i < sizeof *t / sizeof(rhi_texture *); i++) rhi_destroy_texture(dev, texs[i]);
     nr_eager_set_destroy(dev, p);
     nr_launcher_shapes_release(dev);
@@ -7972,30 +8031,15 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     /* Per-present-rewritten buffers (scene/prepass/overlay) are frame-in-flight
      * RINGS: their every-present rhi_update_buffer used to race the
      * frame two presents ago, previously masked only by the per-present VRAM
-     * upload's vkQueueWaitIdle drain. panels/ovl_quad/fs_quad update rarely
+     * upload's vkQueueWaitIdle drain. panels/fs_quad update rarely
      * (init / re-layout) under rhi_wait_idle and stay single. */
     B.panels_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * NR_PANELS * 6);
     /* One scene fill per frame, so a single generation. */
     B.scene_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * SCENE_VB_WAS, 1u);
     B.fs_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
-    B.overlay_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OVL_MAX_VERTS);
+    const bool overlays_made = nr_overlays_create(dev);
     /* Mod draw-service overlay (optional - NULL just disables mod draws). */
     B.mod_ovl_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MOD_OVL_MAX_VERTS);
-    /* Optional overlay-supersample resources (graceful fallback if NULL). */
-    B.ovl_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
-    B.menu_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
-    /* OSD toast layer. Both are per-present RINGS: a sliding toast rewrites
-     * its quad every present, and the glyph list is rebuilt every sim tick
-     * (the shimmer is baked per vertex). A single buffer would need a device
-     * idle per frame of every animation. */
-    B.osd_glyph_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OSD_GLYPH_MAX);
-    B.osd_quad_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OPENPETE_OSD_MAX * 6);
-    /* The toasts' panels get their OWN buffer rather than borrowing menu_vb.
-     * Both would be updated and drawn inside one command buffer on any frame
-     * where a toast is up while the menu is open - which is the common case,
-     * since changing a setting is what raises a toast - and the second update
-     * would overwrite the bytes the first draw reads at execution time. */
-    B.osd_panel_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OPENPETE_OSD_MAX * 6);
     /* Optional occlusion-grid resources (graceful fallback: NULL -> no culling). */
     T.occl_grid = rhi_create_render_target(dev, OCCL_GW, OCCL_GH);
     B.prepass_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * SCENE_VB_WAS, 1u);
@@ -8018,7 +8062,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * from PsyCross's mirror per dirty rect at present time. */
     uint16_t     *mirror    = openpete_vram_data();
     if (!P.blit_pipe || !P.vram_pipe || !P.gouraud_pipe || !P.gouraud_blend_pipe || !P.gouraud_sub_pipe || !P.gouraud_sub_ztest_pipe || !P.gouraud_sub_fade_pipe || !P.prepass_pipe || !P.prepass_depth_pipe || !P.prepass_tex_pipe || !P.gouraud_add_pipe || !P.filtered.scene_tex_pipe || !P.filtered.scene_tex_blend_pipe || !P.filtered.scene_tex_add_pipe || !P.filtered.scene_tex_sub_pipe || !P.gouraud_hud_pipes[0] || !P.scene_tex_hud_pipes[0] || !B.panels_vb || !B.scene_vb || !T.vram_tex || !mirror ||
-        !P.freeze_overlay_pipe || !P.freeze_plain_pipe || !P.resolve_pipe || !B.fs_quad_vb || !B.overlay_vb || !B.prepass_vb) {
+        !P.freeze_overlay_pipe || !P.freeze_plain_pipe || !P.resolve_pipe || !B.fs_quad_vb || !overlays_made || !B.prepass_vb) {
         OPL_ERROR_F("native", "RHI setup failed; continuing without native renderer");
         nr_boot_abandon(dev, win, &B, &T, &P);
         return 1;
@@ -8105,18 +8149,8 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     s_pipes.freeze_plain_pipe = P.freeze_plain_pipe;
     s_pipes.resolve_pipe = P.resolve_pipe;
     s_nr.fs_quad_vb   = B.fs_quad_vb;
-    s_ovl.perf_vb   = B.overlay_vb;
     s_nr.mod_ovl_vb   = B.mod_ovl_vb;
-    /* Optional menu overlay buffer (init has already passed the fatal guard -
-     * a NULL here just disables the menu draw, it doesn't fail the renderer). */
-    s_ovl.menu_vb      = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MENU_MAX_VERTS);
-    s_ovl.menu_glyph_vb= rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MENU_GLYPH_MAX);
     s_pipes.ovl_resolve_pipe = P.ovl_resolve_pipe;   /* may be NULL -> 1× fallback */
-    s_ovl.perf.quad  = B.ovl_quad_vb;          /* may be NULL -> 1× fallback */
-    s_ovl.menu.quad = B.menu_quad_vb;         /* may be NULL -> 1× fallback */
-    s_ovl.osd_glyph_vb = B.osd_glyph_vb;         /* may be NULL -> no OSD layer  */
-    s_ovl.osd.quad  = B.osd_quad_vb;
-    s_ovl.osd_panel_vb = B.osd_panel_vb;
     s_pipes.occl_pipe    = P.occl_pipe;              /* may be NULL -> no moby occlusion culling */
     s_nr.occl_grid    = T.occl_grid;            /* may be NULL -> no moby occlusion culling */
     s_nr.vram_tex     = T.vram_tex;
@@ -27984,25 +28018,12 @@ void openpete_native_render_shutdown(void)
     rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_rank_cutout_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_ztest_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_fade_pipe);
-    rhi_destroy_texture(s_nr.dev, s_ovl.perf.tex);
-    rhi_destroy_buffer(s_nr.dev, s_ovl.perf.quad);
-    rhi_destroy_texture(s_nr.dev, s_ovl.menu.tex);
-    rhi_destroy_texture(s_nr.dev, s_ovl.osd.tex);
-    rhi_destroy_buffer(s_nr.dev, s_ovl.menu.quad);
+    nr_overlays_destroy(s_nr.dev);
     rhi_destroy_pipeline(s_nr.dev, s_pipes.ovl_resolve_pipe);
     rhi_destroy_texture(s_nr.dev, s_nr.vram_tex);
     if (s_nr.drain_tex) rhi_destroy_texture(s_nr.dev, s_nr.drain_tex);
     rhi_destroy_buffer(s_nr.dev, s_nr.fs_quad_vb);
-    rhi_destroy_buffer(s_nr.dev, s_ovl.perf_vb);
-    if (s_ovl.ver_vb) rhi_destroy_buffer(s_nr.dev, s_ovl.ver_vb);
-    if (s_ovl.ver.quad) rhi_destroy_buffer(s_nr.dev, s_ovl.ver.quad);
-    if (s_ovl.ver.tex) rhi_destroy_texture(s_nr.dev, s_ovl.ver.tex);
     rhi_destroy_buffer(s_nr.dev, s_nr.mod_ovl_vb);
-    rhi_destroy_buffer(s_nr.dev, s_ovl.menu_vb);
-    rhi_destroy_buffer(s_nr.dev, s_ovl.menu_glyph_vb);
-    rhi_destroy_buffer(s_nr.dev, s_ovl.osd_glyph_vb);
-    rhi_destroy_buffer(s_nr.dev, s_ovl.osd.quad);
-    rhi_destroy_buffer(s_nr.dev, s_ovl.osd_panel_vb);
     rhi_vertex_buffer_attach(s_nr.scene_vb, NULL);
     rhi_destroy_buffer(s_nr.dev, s_nr.scene_words);
     s_nr.scene_words = NULL;
@@ -28070,7 +28091,6 @@ void openpete_native_render_shutdown(void)
     memset(&s_words_plant, 0, sizeof(s_words_plant));
     memset(&s_bound_census, 0, sizeof(s_bound_census));
     memset(&s_flip_plant, 0, sizeof(s_flip_plant));
-    memset(&s_ovl, 0, sizeof(s_ovl));
     if (rhi_seam_violations())
         OPL_ERROR_F("native", "display-seam fence: %u call(s) reached the device "
                     "from a thread that did not own the display (see SEAM lines; "
