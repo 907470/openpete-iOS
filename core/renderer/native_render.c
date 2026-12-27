@@ -4971,6 +4971,11 @@ static void nr_resolve_window_size(const openpete_options_t *opts,
  * decide whether the state lines below are printed. */
 static int s_background_requested;
 
+/** @brief Latch whether the window was asked for with --background, for nr_log_window_state.
+ *
+ * @param on true for --background. */
+static void nr_window_set_background(bool on) { s_background_requested = on; }
+
 /** @brief Return the creation flags of the game window and set the --background activation hints.
  *
  * The flags are SDL_WINDOW_VULKAN, SDL_WINDOW_RESIZABLE and
@@ -5189,6 +5194,22 @@ static void nr_set_window_icon(SDL_Window *win, const unsigned char *rgba, int w
     for (size_t i = 0; i < (size_t)w * (size_t)h * 4u; i++) fnv = (fnv ^ rgba[i]) * 16777619u;
     OPL_INFO_F("native", "window icon %s: %s %dx%d fnv1a32 %08x", ok ? "applied" : "refused", what,
                w, h, fnv);
+}
+
+/** @brief Set a window's icon: the one handed over by openpete_native_set_icon when a game takes the window, else the OpenPete mark.
+ *
+ * The icon is set on the native window rather than PsyCross's: in the
+ * default (null-GPU) path PsyCross never creates one.
+ * @param win The window.
+ * @param game true for the game's window, false for the launcher's before a game is picked. */
+static void nr_window_icon(SDL_Window *win, bool game)
+{
+    if (game && s_icon_rgba && s_icon_w > 0 && s_icon_h > 0)
+        nr_set_window_icon(win, s_icon_rgba, s_icon_w, s_icon_h,
+                           s_icon_rgba == openpete_mark_icon.rgba ? "OpenPete mark" : "game save icon");
+    else
+        nr_set_window_icon(win, openpete_mark_icon.rgba, openpete_mark_icon.w, openpete_mark_icon.h,
+                           "OpenPete mark");
 }
 
 /* How long after an app-driven size change (a fullscreen toggle) the next size
@@ -6947,7 +6968,7 @@ static void nr_set_fullscreen(SDL_Window *win, bool on)
         s_final_window.windowed.known = s_final_window.windowed.w > 0 && s_final_window.windowed.h > 0;
     }
     if (on) SDL_SetWindowFullscreenMode(win, NULL);  /* borderless desktop */
-    SDL_SetWindowFullscreen(win, on);
+    SDL_SetWindowFullscreen(win, on);   /* seam-guard: on the window's thread */
 }
 
 /** @brief Record the windowed geometry a window created fullscreen returns to.
@@ -7042,9 +7063,8 @@ int openpete_native_launcher_open(const openpete_options_t *opts, int win_w, int
         return -1;
     }
     /* Before a game is picked the window carries the OpenPete mark; bring-up
-     * replaces it with the picked game's icon (nr_apply_game_window_icon). */
-    nr_set_window_icon(win, openpete_mark_icon.rgba, openpete_mark_icon.w, openpete_mark_icon.h,
-                       "OpenPete mark");
+     * replaces it with the picked game's icon (nr_window_icon). */
+    nr_window_icon(win, false);
     /* Window, instance and device come from the game-neutral tiers, so a
      * device created before the game is known is the one created after it. */
     const int created_vsync = nr_device_prepare();
@@ -7071,6 +7091,11 @@ int openpete_native_launcher_open(const openpete_options_t *opts, int win_w, int
 }
 
 const char *openpete_native_launcher_error(void) { return s_launch_error; }
+
+/** @brief Return the launcher's device.
+ *
+ * @return The device, or NULL before openpete_native_launcher_open and once bring-up adopted it. */
+static rhi_device *nr_launcher_device(void) { return s_launch.dev; }
 
 /* The launcher's precompile (openpete_native_launcher_precompile_start): the
  * ahead walk on the launcher's device until bring-up stops it. */
@@ -7121,7 +7146,7 @@ static int nr_ahead_wanted(const rhi_device *dev, const openpete_options_t *opts
 
 int openpete_native_launcher_precompile_start(const openpete_options_t *opts)
 {
-    rhi_device *dev = s_launch.dev;
+    rhi_device *dev = nr_launcher_device();
     if (!dev || !opts || s_ahead.started) return 0;
     s_ahead.started = 1;
     if (!nr_ahead_wanted(dev, opts)) {
@@ -7147,16 +7172,18 @@ int openpete_native_launcher_precompile_start(const openpete_options_t *opts)
 
 int openpete_native_launcher_precompile_step(void)
 {
-    if (!s_ahead.on || !s_launch.dev) return 0;
+    rhi_device *dev = nr_launcher_device();
+    if (!s_ahead.on || !dev) return 0;
     SDL_SetAtomicInt(&s_ahead.wake_pending, 0);
-    s_ahead.on = rhi_precompile_walk_step(s_launch.dev) == RHI_WALK_RUNNING;
+    s_ahead.on = rhi_precompile_walk_step(dev) == RHI_WALK_RUNNING;
     return s_ahead.on;
 }
 
 int openpete_native_launcher_precompile_progress(unsigned *groups)
 {
-    if (groups) *groups = rhi_precompile_ahead_returned(s_launch.dev);
-    return s_ahead.on && s_launch.dev;
+    rhi_device *dev = nr_launcher_device();
+    if (groups) *groups = rhi_precompile_ahead_returned(dev);
+    return s_ahead.on && dev;
 }
 
 uint32_t openpete_native_launcher_precompile_event(void) { return s_ahead.event; }
@@ -7164,8 +7191,9 @@ uint32_t openpete_native_launcher_precompile_event(void) { return s_ahead.event;
 int openpete_native_launcher_precompile_counts(unsigned *done, unsigned *total)
 {
     unsigned d = 0, t = 0;
-    const int on = s_ahead.on && s_launch.dev &&
-                   rhi_precompile_walk_get(s_launch.dev, &d, &t, NULL) == RHI_WALK_RUNNING;
+    rhi_device *dev = nr_launcher_device();
+    const int on = s_ahead.on && dev &&
+                   rhi_precompile_walk_get(dev, &d, &t, NULL) == RHI_WALK_RUNNING;
     if (done) *done = on ? d : 0u;
     if (total) *total = on ? t : 0u;
     return on;
@@ -7176,8 +7204,9 @@ void openpete_native_launcher_compile_pause(int on)
     if (s_ahead.paused == (on != 0) || (!on && s_ahead.held)) return;
     s_ahead.paused = on != 0;
     const Uint64 now = SDL_GetTicksNS();  /* clock-guard: wall: pause duration for the log */
+    rhi_device *dev = nr_launcher_device();
     rhi_compile_pool_stats p;
-    rhi_compile_pool_stats_get(s_launch.dev, &p);
+    rhi_compile_pool_stats_get(dev, &p);
     if (on) {
         s_ahead.pause_ns = now;
         s_ahead.pause_p0 = p;
@@ -7186,15 +7215,16 @@ void openpete_native_launcher_compile_pause(int on)
                    "%u pipelines created in it (the items running at the pause)",
                    (double)(now - s_ahead.pause_ns) / 1e6, p.variant_created - s_ahead.pause_p0.variant_created);
     }
-    if (s_launch.dev) rhi_compile_pool_pause(s_launch.dev, on != 0);
+    if (dev) rhi_compile_pool_pause(dev, on != 0);
 }
 
 void openpete_native_launcher_compile_low(int on)
 {
     if (s_ahead.low == (on != 0)) return;
     s_ahead.low = on != 0;
+    rhi_device *dev = nr_launcher_device();
     rhi_compile_pool_stats p;
-    rhi_compile_pool_stats_get(s_launch.dev, &p);
+    rhi_compile_pool_stats_get(dev, &p);
     const Uint64 now = SDL_GetTicksNS();  /* clock-guard: wall: low-mode duration for the log */
     if (on) {
         s_ahead.low_ns = now;
@@ -7205,7 +7235,7 @@ void openpete_native_launcher_compile_low(int on)
                    p.variant_created - p0->variant_created, p.run - p0->run,
                    (double)(now - s_ahead.low_ns) / 1e6, s_ahead.held ? " (held for the quit)" : "");
     }
-    if (s_launch.dev) rhi_compile_pool_low(s_launch.dev, on != 0);
+    if (dev) rhi_compile_pool_low(dev, on != 0);
 }
 
 void openpete_native_launcher_compile_hold(void)
@@ -7373,21 +7403,6 @@ void openpete_native_launcher_close(void)
     memset(&s_launch, 0, sizeof s_launch);
 }
 
-/** @brief Apply the game's window icon to the adopted window: the one handed over by openpete_native_set_icon, else the OpenPete mark.
- *
- * The icon is set on the native window rather than PsyCross's: in the
- * default (null-GPU) path PsyCross never creates one.
- * @param win The window. */
-static void nr_apply_game_window_icon(SDL_Window *win)
-{
-    if (s_icon_rgba && s_icon_w > 0 && s_icon_h > 0)
-        nr_set_window_icon(win, s_icon_rgba, s_icon_w, s_icon_h,
-                           s_icon_rgba == openpete_mark_icon.rgba ? "OpenPete mark" : "game save icon");
-    else
-        nr_set_window_icon(win, openpete_mark_icon.rgba, openpete_mark_icon.w, openpete_mark_icon.h,
-                           "OpenPete mark");
-}
-
 /** @brief Present a black frame at the window's current size and wait until the display shows it, ahead of a bring-up window operation.
  *
  * A size change makes the compositor pin the last presented image, at its
@@ -7478,13 +7493,16 @@ static void nr_present_black_last(rhi_device *dev)
  * (nr_present_black_last). Logs the window state for a harness. A headless
  * run has no window and applies nothing.
  * @param win The window, or NULL.
+ * @param dev The device presenting to it.
  * @param opts The session options. */
-static void nr_apply_game_window_placement(SDL_Window *win, const openpete_options_t *opts)
+static void nr_apply_game_window_placement(SDL_Window *win, rhi_device *dev,
+                                           const openpete_options_t *opts)
 {
     if (!win) return;
-    rhi_present_trace_arm(s_nr.dev, "placement");
-    s_background_requested = opts->background > 0;
-    if (opts->fullscreen && s_background_requested) {
+    rhi_present_trace_arm(dev, "placement");
+    const bool background = opts->background > 0;
+    nr_window_set_background(background);
+    if (opts->fullscreen && background) {
         /* A fullscreen window covers the screen, which is the one thing
          * the background window must not do, so the background wins. */
         OPL_WARN_F("native", "%s", "--background with --fullscreen 1: "
@@ -7492,13 +7510,13 @@ static void nr_apply_game_window_placement(SDL_Window *win, const openpete_optio
     } else if (opts->fullscreen && (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)) {
         OPL_INFO_F("native", "%s", "--fullscreen: the window is already fullscreen");
     } else if (opts->fullscreen) {
-        nr_present_black_shown(s_nr.dev);
+        nr_present_black_shown(dev);
         nr_set_fullscreen(win, true);
         OPL_INFO_F("native", "%s", "--fullscreen: borderless desktop at launch");
     }
-    if (s_background_requested)
+    if (background)
         openpete_window_send_to_back(win);
-    nr_present_at_window_size(win, s_nr.dev);
+    nr_present_at_window_size(win, dev);
     /* The first scene's layout takes the window's pixel size as already
      * adopted, so it neither waits out the resize debounce nor lays out at
      * the requested (logical) size. */
@@ -7506,7 +7524,7 @@ static void nr_apply_game_window_placement(SDL_Window *win, const openpete_optio
     if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0)
         nr_window_adopt_size(pw, ph);
     openpete_native_publish_fullscreen();
-    nr_present_black_last(s_nr.dev);
+    nr_present_black_last(dev);
     nr_log_window_state(win, "bring-up");
 }
 
@@ -7633,7 +7651,7 @@ static int nr_adopt_launcher(const openpete_options_t *opts, int w, int h,
     SDL_SetWindowTitle(win, title);
     SDL_SetWindowResizable(win, true);
     nr_adopt_window_state(win, dev, opts, w, h);
-    nr_apply_game_window_icon(win);
+    nr_window_icon(win, true);
     nr_apply_scoped_present(dev, opts, created_vsync);
     /* M-key dev config overlay: attaches to the imgui context the launcher
      * created on this window and device. Failure leaves the overlay
@@ -8060,7 +8078,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * and after openpete_mods_init registered the mods' passes and
      * materials; before the first tick. */
     nr_precompile();
-    nr_apply_game_window_placement(win, opts);
+    nr_apply_game_window_placement(win, dev, opts);
 
     OPL_INFO_F("native", "Vulkan vk window up (%dx%d, device='%s'); PsyCross hidden",
                w, h, rhi_device_name(dev));
@@ -8227,7 +8245,7 @@ void openpete_native_publish_fullscreen(void)
 }
 
 /* Fullscreen toggle; documented at the declaration. */
-void openpete_native_toggle_fullscreen(void)
+void openpete_native_toggle_fullscreen(void)   /* seam-guard: the definition */
 {
     if (!s_nr.enabled || !s_nr.window) return;
     bool fs = (SDL_GetWindowFlags(s_nr.window) & SDL_WINDOW_FULLSCREEN) != 0;
