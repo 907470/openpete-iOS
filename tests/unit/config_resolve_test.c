@@ -584,6 +584,22 @@ static void case_writer_round_trip(void) {
           "reset ate the hand-written zone");
 }
 
+/** @brief Check that a UTF-8 byte order mark hides nothing of the first line from the reader or from the writer's search for a hand-written [saved] table. */
+static void case_byte_order_mark(void) {
+    char got[1024];
+    run_t r = run("byte order mark: read", "\xEF\xBB\xBFssaa = 2\n", NULL, 0);
+    CHECK(r.rc >= 0, "a file with a byte order mark must load");
+    expect_flag_value(&r, "--ssaa", "2");
+    CHECK(openpete_config_save_knob("lod", "extended") == 0 && openpete_config_save_flush() == 0, "the save failed");
+    read_toml(got, sizeof got);
+    CHECK(!strncmp(got, "\xEF\xBB\xBFssaa = 2\n", 12), "the text above the marker changed:\n%s", got);
+
+    r = run("byte order mark: hand-written [saved]", "\xEF\xBB\xBF[saved]\nssaa = 2\n", NULL, 0);
+    CHECK(r.rc >= 0, "the fixture should load cleanly");
+    CHECK(openpete_config_save_knob("lod", "extended") == 0, "save_knob(lod) failed");
+    CHECK(openpete_config_save_flush() == -1, "a second [saved] table was written under a hand-written one");
+}
+
 /** @brief Check that openpete_config_token_source matches spliced tokens by pointer only.
  *
  * The option parser keeps the default for a refused config value and fails
@@ -1286,6 +1302,7 @@ int main(void) {
     case_scope_beats_file();
     case_unregistered_flags();
     case_writer_round_trip();
+    case_byte_order_mark();
 #ifndef _WIN32
     case_unreadable_kept();
 #endif

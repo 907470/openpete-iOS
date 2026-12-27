@@ -119,7 +119,7 @@ EXCLUDE = (
     ("third_party/glad/", "vendored upstream, unchanged"),
     ("third_party/miniz/", "vendored upstream, unchanged"),
     ("third_party/stb/", "vendored upstream, unchanged"),
-    ("third_party/tomlc99/", "vendored upstream, unchanged"),
+    ("third_party/tomlc99/", "vendored upstream; toml_parse skips a byte order mark"),
     ("third_party/volk/", "vendored upstream, unchanged"),
     ("third_party/xxhash/", "vendored upstream, unchanged"),
     ("third_party/libco/", "vendored upstream, unchanged"),

@@ -20,6 +20,7 @@
 #include "openpete_keymap.h"
 #include "openpete_paths.h"
 #include "openpete_atomic_file.h"
+#include "openpete_text_bom.h"
 
 #include "../../third_party/tomlc99/toml.h"
 
@@ -2308,9 +2309,9 @@ static void write_saved_keys(FILE *out) {
     }
 }
 
-/** @brief Return whether a span of config text holds a `[saved` table header at the start of a line. */
+/** @brief Return whether a span of config text, whose byte order mark is no part of the first line, holds a `[saved` table header at the start of a line. */
 static int text_has_saved_header(const char *text, size_t len) {
-    size_t i = 0;
+    size_t i = op_text_bom(text);
     while (i < len) {
         size_t j = i;
         while (j < len && (text[j] == ' ' || text[j] == '\t')) j++;

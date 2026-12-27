@@ -1408,6 +1408,10 @@ toml_table_t *toml_parse(char *conf, char *errbuf, int errbufsz) {
   if (errbufsz > 0)
     errbuf[0] = 0;
 
+  // skip a UTF-8 byte order mark
+  if (0 == strncmp(conf, "\xEF\xBB\xBF", 3))
+    conf += 3;
+
   // init context
   memset(&ctx, 0, sizeof(ctx));
   ctx.start = conf;

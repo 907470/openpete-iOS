@@ -59,6 +59,7 @@ static void case_spellings(const char* dir)
         { "no final newline, root table only", "shut = true", "shut = true\n\n[chests]\ncount = 7\n" },
         { "blanks in the header", "[ chests ]  # mine\ncount = 3\n", "[ chests ]  # mine\ncount = 7\n" },
         { "quoted header", "[\"chests\"]\ncount = 3\n", "[\"chests\"]\ncount = 7\n" },
+        { "byte order mark", "\xEF\xBB\xBF[chests]\ncount = 3\n", "\xEF\xBB\xBF[chests]\ncount = 7\n" },
         { "inline table", "chests = { count = 3 }\n", NULL },
         { "dotted key", "chests.count = 3\n", NULL },
         { "quoted key", "[chests]\n\"count\" = 3\n", NULL },

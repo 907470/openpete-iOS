@@ -53,6 +53,7 @@
 #include "mod_deps.h"          /* what a mod's sources include */
 #include "mod_glsl.h"          /* openpete_mod_glsl_read_file */
 #include "openpete_osd.h"
+#include "openpete_text_bom.h"
 #include "../host/texture_pack.h"   /* texpack_fog_shift */
 #include "openpete_input_log.h"
 #include "openpete_psx.h"   /* openpete_psx_resolve_disc_bin */
@@ -6598,7 +6599,7 @@ static int order_from_mods_flag(const char* list, mod_fvec* order) {
  * @return The number of ids appended. */
 static int order_from_enabled_txt(FILE* en, mod_fvec* order) {
     char line[512];
-    int n = 0;
+    int n = 0, first = 1;
     while (fgets(line, sizeof line, en)) {
         size_t got = strlen(line);
         int truncated = (got == sizeof line - 1) && line[got - 1] != '\n';
@@ -6608,7 +6609,8 @@ static int order_from_enabled_txt(FILE* en, mod_fvec* order) {
             while ((c = fgetc(en)) != EOF && c != '\n') { }
         }
         line[strcspn(line, "\r\n")] = 0;
-        s = trim_id(line);
+        s = trim_id(line + (first ? op_text_bom(line) : 0));
+        first = 0;
         if (!*s || *s == '#') continue;
         if (truncated)
             OPL_WARN_F("mods", "enabled.txt: line starting \"%.32s\" is "

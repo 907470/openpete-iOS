@@ -24,6 +24,7 @@
 #include "openpete_mod_api.h"
 #include "openpete_atomic_file.h"
 #include "openpete_log.h"
+#include "openpete_text_bom.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -524,8 +525,11 @@ int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
     free(have);
     text[len] = '\0';
 
+    /* The edits see the text after a byte order mark, which stays. */
+    const size_t bom = op_text_bom(text);
+    len -= bom;
     for (int i = 0; i < n; i++) {
-        if (cfgw_apply_one(text, &len, cap, &e[i]) != 0) {
+        if (cfgw_apply_one(text + bom, &len, cap - bom, &e[i]) != 0) {
             mod_fvec_free(&buf);
             OPL_ERROR_F(log_tag, "config.toml: failed to write \"%s\" - "
                         "file left unchanged", e[i].key);
@@ -533,6 +537,7 @@ int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
         }
     }
 
+    len += bom;
     if (!cfgw_reads_back(text, len, n, e, log_tag)) {
         mod_fvec_free(&buf);
         OPL_ERROR_F(log_tag, "config.toml: file left unchanged");
