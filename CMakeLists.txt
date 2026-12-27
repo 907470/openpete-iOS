@@ -3758,6 +3758,23 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # The card's backup at a savestate load: a Spyro 2 state from before
+    # Spyro 3's save took block 1 is loaded and Spyro 2 saves; the backups
+    # folder then holds the card as it was. Likewise Spyro 1's fairy save
+    # over a newer record. With no folder to write the save is refused; a
+    # save without a load, and behind a rewind, stores none. VACUOUS (fail)
+    # when the log names no load, the game wrote no whole save or the rewind
+    # never held.
+    add_test(NAME card_after_load
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_after_load.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(card_after_load PROPERTIES
+        LABELS "slow;savestate;card"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 2400
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Spyro 2's story-step autosave on leaving Glimmer for Summer Forest:
     # s2-create-save.bk2 (New Game on the blank card) with --skip-to-cutscene
     # summer_forest_story. The loading loop's autosave waits on a flag only a

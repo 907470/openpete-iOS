@@ -279,6 +279,25 @@ int openpete_memcard_file_offset(int slot, const char* name);
  * @return 1 when a slot is marked, else 0. */
 int openpete_memcard_spec_pending(void);
 
+/** @brief Store both cards as they stand on disk (openpete_card_backup.h): a savestate was loaded from a file.
+ *
+ * A load that falls into a save also stores the card from before that save
+ * (openpete_memcard_save_boundary). A card that cannot be stored stays
+ * owed: the next write that changes a save stores it first, or is refused.
+ * An in-memory restore (runahead, rewind) is not such a load: a rolled back
+ * tick writes no card, and rewind keeps no point older than the last
+ * committed card write. */
+void openpete_memcard_state_loaded(void);
+
+/** @brief Note that no save is being written on a port: the kernel opened or closed a file on it.
+ *
+ * The frames written between two boundaries are one save; a load among them
+ * finds the card half written. A libmcrd command is a save of its own and
+ * notes its boundary itself. One on a speculative tick takes effect when the
+ * tick is adopted, in its place among the tick's frames.
+ * @param chan The port's channel, as the frame calls take it. */
+void openpete_memcard_save_boundary(int chan);
+
 /** @brief Copy a slot's in-memory card image, the bytes the game reads and writes, without touching the card file.
  * @param slot Card slot, 0 or 1.
  * @param dst Receives the image.
@@ -291,7 +310,7 @@ int openpete_memcard_image_copy(int slot, uint8_t* dst, size_t cap);
  *
  * The image the game reads from then on and the persisted one both become
  * @p src; a slot not yet loaded loads it on first access. A pending
- * speculative write of the slot is dropped.
+ * speculative write of the slot is dropped, and so is a backup it owes.
  * @param slot Card slot, 0 or 1.
  * @param src The image.
  * @param n Its length; must be 131072.

@@ -343,6 +343,8 @@ add_library(openpete_core STATIC
     host/env_rows.c
     # Host-backed PSX memory card (save/load).
     host/memcard.c
+    # The copies of a card kept in its "backups" folder.
+    host/card_backup.c
     # The game window's icon, decoded from the save-file header on the
     # player's disc (openpete_save_icon.h).
     host/save_icon.c

@@ -850,11 +850,14 @@ add_test(NAME stick_response_test COMMAND stick_response_test
 # memcard_test - the host memory card against killed and failed writes and
 # against card files it did not create (atomic replacement, the libmcrd and
 # BIOS error paths, set-aside of unknown files, read-only headered images,
-# in-place frame writes, the card guard). POSIX only: the cases fork.
+# in-place frame writes, the card guard) and the backup before a write that
+# follows a savestate load. POSIX only: the cases fork.
 if(NOT WIN32)
     add_executable(memcard_test
         memcard_test.c
         ${CMAKE_SOURCE_DIR}/core/host/memcard.c
+        ${CMAKE_SOURCE_DIR}/core/host/card_backup.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_save_path.c
         ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
         ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
         ${CMAKE_SOURCE_DIR}/core/config/paths.c

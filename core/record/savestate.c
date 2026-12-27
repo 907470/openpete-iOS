@@ -1504,6 +1504,7 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
         const char* held[2] = { card.held[0] ? card.path[0] : "", card.held[1] ? card.path[1] : "" };
         openpete_modsave_rebind(held);
     }
+    openpete_memcard_state_loaded();
 
     /* Arena apply (verdict passed pre-commit): restore the arena bytes
      * and re-anchor both cursors before anything downstream - a mod's

@@ -38,6 +38,49 @@ the other window holds the card for more than a second.
 | {{ flag("flag:--no-card2") }} <!-- id: flag:--no-card2 --> | Leave port B empty; port A keeps its card |
 | {{ flag("flag:--card-unformatted") }} <!-- id: flag:--card-unformatted --> | Provision a blank unformatted card, so the game's own format screen runs |
 
+### Card backups
+
+A savestate remembers where on the card the game's save was, but not what is
+on the card now. After you load an older state, the game's next save can
+land on a save another game has made since.
+
+OpenPete therefore copies the card each time you load a state from a file.
+The copies lie in the `backups` folder inside the cards folder, or beside
+the card you named with `--card1` or `--card2`. Each copy is a folder named
+after the date, the time and a count, such as
+`backups/card1.mcr/2026-12-26-184512-42`. It holds the card, and
+`card1.modsave` when mods keep save records for it. A higher count is a
+later copy. The log names each copy; no message appears in the game.
+
+- A card that equals a recent copy is not copied again.
+- When you load a state while the game is saving, two copies are made: the
+  card from before that save, and the half-written card, with the higher
+  count.
+- When another program or another OpenPete window has changed the card, a
+  copy is made before this window saves to the same blocks, once for each
+  save. The card from before a save that fails halfway is copied as well.
+  These copies lie in the `shared` folder beside the others; the newest 8
+  are kept.
+- Of the other copies OpenPete keeps the newest 64 of each card (8 MiB),
+  and the first copy of each day for the latest 14 days that have one. It
+  deletes the rest. It never deletes a copy whose folder you rename.
+- When a copy cannot be written at the load, the state still loads, and the
+  next save tries again. When that fails too, the save is refused before it
+  changes the card
+  ([OP-E-CARD-BACKUP](../help/troubleshooting.md#op-e-card-backup)). Spyro 1
+  and Spyro 2 then say **Save Error**; Spyro 2 says that the card is full
+  when it was about to create its save file. When
+  another window changes the card in the middle of a save and the copy
+  fails, the save stops half-written, and its save slot can be unreadable.
+
+To put a copy back:
+
+1. Close every OpenPete window.
+2. In the cards folder, move `card1.mcr` and, when there is one,
+   `card1.modsave` to another folder.
+3. Copy the files from the backup's folder into the cards folder.
+4. Start the game and load the save from the game's own menu.
+
 ### Mods and memory cards
 
 A mod that changes the game can change what a save means, and a mod can
@@ -139,7 +182,7 @@ A load is refused, and the running game left untouched, when:
 !!! warning
     A savestate restores the whole machine, memory card data excepted: a
     game save made after the savestate stays on the card when you load the
-    state.
+    state. Loading a state makes a [backup of the card](#card-backups).
 
 ## Rewind
 
