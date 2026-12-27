@@ -586,6 +586,24 @@ class ListsTest(unittest.TestCase):
         ref = pop.additions_refused("t", before, bare, {}, "s_x orphan")[0]
         self.assertIn("no recorded reason in its note", ref[0])
 
+    def test_a_row_that_moved_with_its_code_is_no_addition(self):
+        before = self.base(("a.c", "f", "s_x", "local", "once", "why"), ("a.c", "-", "s_y", "static", "-", ""))
+        moved = ("nr/b.c", "nr_f", "s_x", "local", "once", "moved from a.c:f:s_x; why")
+        stays = ("a.c", "-", "s_y", "static", "-", "")
+
+        def refused(*rows):
+            return len(pop.additions_refused("t", before, self.base(*rows), {}, "")[0])
+        self.assertEqual(0, refused(moved, stays))
+        self.assertEqual(["t row nr/b.c:nr_f s_x moved with its code from a.c:f s_x"],
+                         pop.additions_refused("t", before, self.base(moved, stays), {}, "")[1])
+        # Another form or kind: another global under a borrowed name.
+        self.assertEqual(1, refused(moved[:4] + ("-",) + moved[5:], stays))
+        self.assertEqual(1, refused(moved[:3] + ("static",) + moved[4:], stays))
+        # The old row still stands; one row gives two; the row it names never was.
+        self.assertEqual(1, refused(moved, stays, ("a.c", "f", "s_x", "local", "once", "why")))
+        self.assertEqual(2, refused(moved, ("nr/c.c",) + moved[1:], stays))
+        self.assertEqual(1, refused(moved[:5] + ("moved from a.c:g:s_x",), stays))
+
     def test_refusal_collects_a_ready_accept_line_that_passes(self):
         before = self.base()
         after = self.base(("a.c", "-", "s_x", "static", "-", "shape a"),

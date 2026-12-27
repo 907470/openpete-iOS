@@ -10,7 +10,8 @@ tree ids do as well as two commits. Says EQUAL, or names what differs.
 exit 0  equal under every configuration
      1  something differs
      3  something was not compiled: a preset without a compile database, a file no preset builds or that does not
-        compile, or an old header whose code changed, since the files that read it are not looked for
+        compile, or an old header whose code changed, since the files that read it are not looked for; the body of
+        a macro that no C file of core/ and games/ names is not code
 
 A file's flags are its own entry of the compile database (this checkout's build/, else the main checkout's), or the
 entry of the manifest's source while it has none; core/ and games/ are read from the revision, all else from the
@@ -55,6 +56,7 @@ STR = re.compile(r'"(?:\\.|[^"\\])*"')
 SUFFIX = re.compile(r"(_\d+)?\.\d+$")   # `name.12`; `name_345.12` has a __LINE__ pasted in
 ZERO = {".byte 0": 1, ".short 0": 2, ".value 0": 2, ".long 0": 4, ".quad 0": 8}
 CODE = re.compile(r"\.(text|init|fini)\b")
+MACRO = re.compile(r"#\s*define\s+(\w+)")
 
 
 class Atom:
@@ -462,6 +464,12 @@ class Preset:
             return Unit(path, f.read())
 
 
+def lexed(path):
+    """Return the tokens of a file but its spaces and comments."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return [t for t in ct.lex(f.read()) if t.kind not in ("ws", "nl", "com")]
+
+
 class Commit:
     """The files a commit touches, laid out as they stood before and as they stand after."""
 
@@ -483,11 +491,23 @@ class Commit:
 
     def changed_headers(self):
         """Return the touched headers that stood before and whose code or directives are not the same now."""
-        def words(tree, path):
-            with open(os.path.join(tree, path), encoding="utf-8", errors="replace") as f:
-                return [t.text for t in ct.lex(f.read()) if t.kind not in ("ws", "nl", "com")]
         return [p for p in self.touched if p.endswith(HEADER) and self.trees[0] in self.sides(p)
-                and (len(self.sides(p)) == 1 or words(self.trees[0], p) != words(self.trees[1], p))]
+                and (len(self.sides(p)) == 1 or self.differs(p))]
+
+    def differs(self, path):
+        """Return whether a header reads otherwise after than before, the bodies of macros nobody names left out."""
+        one, two = ([t.text for t in lexed(os.path.join(tree, path))] for tree in self.trees)
+        heads = {t: m.group(0) for t in set(one) ^ set(two) if (m := MACRO.match(t)) and self.unread(m.group(1))}
+        return [heads.get(t, t) for t in one] != [heads.get(t, t) for t in two]
+
+    def unread(self, macro):
+        """Return whether no C file of either side names a macro but in its one #define: no compiler reads its body."""
+        found = 0
+        for tree in self.trees:
+            r = subprocess.run(["grep", "-rlwZ", "--", macro, tree], stdout=subprocess.PIPE, check=False)
+            for path in (p for p in r.stdout.decode().split("\0") if p.endswith(SOURCE + HEADER)):
+                found += sum(len(re.findall(rf"\b{macro}\b", t.text)) for t in lexed(path))
+        return found == len(self.trees)
 
     def compare(self, preset, source, exports):
         """Return (Compare, files compiled) of a configuration."""

@@ -36,6 +36,9 @@ HONEST = {
     "two tentative definitions made one": (
         {"s.c": "static int v; static int v; int f(void){ return v; }"},
         {"s.c": "extern int v; int f(void){ return v; }", "d.c": "int v;"}, {"v": "v"}),
+    "a macro of an old header that nobody names": (
+        {"s.c": "int f(void){ return 3; }", "a.h": "#define N 3 /* a */\n/* M */\n#define M(X) X(\"s.c\")"},
+        {"s.c": "", "d.c": "int f(void){ return 3; }", "a.h": "#define N 3\n/* M */\n#define M(X) X(\"d.c\")"}, {}),
     "a local that shadows a static of either file": (
         {"s.c": "static int u = 1; int k(void){ return u; } int f(void){ int u = 7; return u; }",
          "d.c": "static int u = 2; int h(void){ return u; }"},
@@ -137,6 +140,9 @@ class CompareObjects(unittest.TestCase):
                                         {"unbuilt": ["o.c"]}),
             "a file that does not compile": (whole[0], {"s.c": "", "d.c": f}, {}),
             "no source file": ({"s.c": "int s;", "a.h": "/* a */"}, {"s.c": "int s;", "a.h": "/* b */"}, {}),
+            "a macro of an old header that a file outside the commit names": (
+                {**whole[0], "o.c": "int o[M];", "a.h": "#define M 3"},
+                {**whole[1], "o.c": "int o[M];", "a.h": "#define M 4"}, {}),
             "an old header whose code changed": ({**whole[0], "a.h": "int a;"}, {**whole[1], "a.h": "int b;"}, {}),
         }
         for name, (before, after, kw) in rows.items():
