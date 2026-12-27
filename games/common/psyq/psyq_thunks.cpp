@@ -37,6 +37,8 @@ extern "C" {
 #include "openpete_psx.h"
 #include "openpete_memcard.h"
 #include "openpete_cdrom_mmio.h"
+#include "openpete_disc_cache.h"    /* openpete_disc_psycross_take_failed */
+#include "openpete_osd.h"
 #include "openpete_crash.h"
 #include "psyq/cd_spin_poll.h"
 #include "psyq/psyq_game_hooks.h"
@@ -1587,7 +1589,9 @@ static void psyq_dma_complete(CPUState* cpu, uint32_t ch) {
  * pending-command state (s_cd_land_*, s_cd_data_*, s_cd_pending_*) is not in
  * the pack. */
 static uint32_t s_cd_defer_owed    = 0;  /* VBLs until the deferred read completes (fixed load delay) */
-static uint32_t s_cd_defer_pending = 0;  /* 1 while a completion is deferred */
+/* What a deferred read ends with: its completion, or the drive's error. */
+enum { CD_DEFER_NONE = 0u, CD_DEFER_DONE = 1u, CD_DEFER_ERROR = 2u };
+static uint32_t s_cd_defer_pending = CD_DEFER_NONE;
 static uint32_t s_cd_defer_rec = 0, s_cd_defer_vbl = 0; /* the reference's completion, when scheduled */
 static uint64_t s_cd_defer_clock = 0;    /* its clock value on the reference */
 static uint32_t s_cd_load_budget   = 0;  /* VBLs the current load has left to spend */
@@ -1813,11 +1817,19 @@ static int cd_ref_response(u_char com, const u_char* param, uint8_t* out, uint32
     return openpete_cdrom_mmio_libcd_response(&c, out, n_out);
 }
 
+/** @brief Return the guest handler of a data read's end, 0 for none.
+ *
+ * The one registered through the thunk or, when libcd is translated in the
+ * image, the one CdReadCallback stored at psyq_game_cd_read_cb_addr().
+ * @param cpu Guest CPU state. */
+static uint32_t cd_read_handler(CPUState* cpu) {
+    const uint32_t slot = psyq_game_cd_read_cb_addr();
+    return g_cd_read_cb == 0u && slot != 0u ? cpu->read_word(slot) : g_cd_read_cb;
+}
+
 /** @brief Deliver a data read's completion, the tail the game waits on.
  *
- * Fires the read callback: the guest handler registered through the thunk
- * or, when libcd is translated in the image, the one in the slot at
- * psyq_game_cd_read_cb_addr(). Then lets
+ * Fires the read callback (cd_read_handler). Then lets
  * the game check its bookkeeping (psyq_game_cd_read_done), records libcd's
  * closing CdlPause as the last command with the reference's response status
  * and completion VBLANK or else the idle status, clears the streaming latch,
@@ -1828,14 +1840,7 @@ static int cd_ref_response(u_char com, const u_char* param, uint8_t* out, uint32
 static void cd_read_complete(CPUState* cpu) {
     OPL_INFO_F("cd", "read complete (hit=%u vbl=%d)", openpete_psxtrace_anchor_hits,
                SDL_GetAtomicInt(&openpete_vbl));
-    uint32_t cb = g_cd_read_cb;
-    if (cb == 0u) {
-        /* libcd is translated in this game's image: CdReadCallback stored
-         * the handler in guest RAM instead of reaching the thunk. */
-        uint32_t slot = psyq_game_cd_read_cb_addr();
-        if (slot != 0u) cb = cpu->read_word(slot);
-    }
-    invoke_psx_callback(cpu, cb, /*intr=CdlComplete=*/2u, 0u);
+    invoke_psx_callback(cpu, cd_read_handler(cpu), CdlComplete, 0u);
     psyq_game_cd_read_done(cpu, g_cd_read_cb);
     /* libcd's ready callback issues CdlPause after the last sector; the
      * command byte and the idle status are what the game reads afterwards.
@@ -1924,10 +1929,13 @@ static uint32_t cd_deferred_read(void) OP_REQUIRES(sim) { return s_cd_defer_pend
  * the spin took no CdSync answer from the reference's rows, which carry
  * their VBLs themselves (cd_spin_poll.h); otherwise nothing. Off the schedule a spin on the drive receives its VBLs
  * at its classified back-edge (psyq_deliver_loop_vbl, device-status poll).
+ * A read that ends in the drive's error takes its VBL here in either mode:
+ * Spyro 1's CDLoadSync waits on its own flag, which no back-edge class names.
  * @param cpu Guest CPU state.
  * @param addr Unused. */
 extern "C" void psyq_sched_spin_tick(CPUState* cpu, uint32_t addr) OP_REQUIRES(sim) {
     (void)addr;
+    if (s_cd_defer_pending == CD_DEFER_ERROR) { deliver_vbl(cpu, VBL_SRC_SPIN, 0); return; }
     const int own = cd_spin_poll_take(&s_cd_spin_poll, cd_deferred_read(), (uint32_t)SDL_GetAtomicInt(&openpete_vbl));
     if (!openpete_sched_active() || !s_cd_defer_pending || !openpete_sched_spin_due()) return;
     if (own) return;
@@ -2018,7 +2026,7 @@ static void cd_defer_log(const char* path) {
 /// @brief Complete the deferred read now: clear its deferral, land the remaining sectors, fire the callbacks.
 static void cd_defer_deliver(CPUState* cpu) {
     s_cd_defer_vbl = s_cd_defer_rec = 0u; s_cd_defer_clock = 0u;
-    s_cd_defer_pending = 0u;
+    s_cd_defer_pending = CD_DEFER_NONE;
     cd_land_rest();
     cd_read_complete(cpu);
 }
@@ -2115,7 +2123,12 @@ static void cd_defer_due(CPUState* cpu, uint32_t vbls, uint32_t left) {
         return;
     }
     cd_defer_log("tick");
-    s_cd_defer_pending = 0u;
+    const uint32_t end = s_cd_defer_pending;
+    s_cd_defer_pending = CD_DEFER_NONE;
+    if (end == CD_DEFER_ERROR) {
+        invoke_psx_callback(cpu, cd_read_handler(cpu), CdlDiskError, 0u);
+        return;
+    }
     cd_land_rest();
     cd_read_complete(cpu);
     /* A stream read's closing CdlPause is in flight from here; VBLs of this
@@ -2179,7 +2192,7 @@ static constexpr pack_row k_pack_rows[] = {
     PACK_ROW(24, 1, s_cd_setloc_sector),    /* last CdlSetloc */
     PACK_ROW(25, 1, s_cd_reading),          /* bit 0 a CdlReadS stream runs, bit 1 it streams music */
     PACK_ROW(26, 1, s_cd_defer_owed),       /* VBLs until the deferred data read completes */
-    PACK_ROW(27, 1, s_cd_defer_pending),    /* 1 while a data read's completion is deferred */
+    PACK_ROW(27, 1, s_cd_defer_pending),    /* CD_DEFER_*: what the deferred data read ends with */
     PACK_ROW(28, 1, s_cd_load_budget),      /* VBLs the current level load has left to spend */
     PACK_ROW(29, 1, s_cd_load_prev),        /* in-load bit of the previous read */
     PACK_ROW(30, 1, s_pad_busy_vbls),       /* vsyncs left in libpad's controller command sequence */
@@ -3430,11 +3443,21 @@ void psyq_PadSetAct(CPUState* cpu) {
 
 /* --- libcd --------------------------------------------------------------- */
 
+/** @brief Put PsyCross's read position back on the first sector of a read that failed.
+ *
+ * Spyro 1's CDLoadTime, when its own timeout runs out, calls CdInit, which
+ * moves the position to sector 0, and then CdRead without a CdlSetloc. */
+static void cd_seek_failed_read(void) {
+    CdlLOC loc;
+    CdControl(CdlSetloc, (u_char*)CdIntToPos(s_cd_setloc_sector, &loc), NULL);
+}
+
 /** @brief Thunk for libcd CdInit: PsyCross's CdInit, and libcd's status byte set to motor on, idle (0x02).
  *
  * @param cpu Guest CPU state; v0 receives PsyCross's result. */
 void psyq_CdInit(CPUState* cpu) {
     int rc = CdInit();
+    if (s_cd_defer_pending == CD_DEFER_ERROR) cd_seek_failed_read();
     OPL_INFO_F("thunks", "CdInit -> %d", rc);
     cd_mirror_status(0x02u);   /* motor on, idle */
     cpu->v0 = (uint32_t)rc;
@@ -3876,6 +3899,64 @@ static uint32_t cd_read_ref_responses(u_char mode) OP_REQUIRES(sim) {
     return land_n;
 }
 
+/* VBLs from a read the disc image did not supply to the error the game is
+ * given: about half a second, inside the games' own read timeouts. */
+#define CD_ERROR_VBLS 30u
+
+/** @brief Drain a read PsyCross's CdRead enqueued into its buffer.
+ *
+ * readMode is RM_DATA for it: the games' CdRead is always of data sectors,
+ * their XA streams use CdlReadS, and an RM_XA_AUDIO left by the music's
+ * position polling would read sectors of the wrong size.
+ * @return 1 when the disc image supplied every sector, else 0. */
+static int cd_read_drain(void) {
+    extern int CdReadSync(int mode, u_char* result);
+    (void)openpete_disc_psycross_take_failed();   /* of an earlier read */
+    readMode = 0;  /* RM_DATA */
+    int remaining = CdReadSync(/*mode=*/0, /*result=*/NULL);
+    if (remaining > 0) {
+        OPL_WARN_F("thunks", "CdReadSync left %d sectors unread", remaining);
+    }
+    return !openpete_disc_psycross_take_failed();
+}
+
+/** @brief End a read the disc image did not supply as the drive does, with CdlDiskError, and tell the player.
+ *
+ * The games' read handler issues the same read again on any end but
+ * CdlComplete, for as long as the drive fails, and their loaders wait for
+ * it. The error comes CD_ERROR_VBLS later, so the handler never runs inside
+ * its own CdRead. Fast boot
+ * ends here, since its VBLs neither pace nor present and the notification
+ * has to be drawn. */
+static void cd_read_fail(void) {
+    cd_seek_failed_read();
+    s_cd_land_sectors = 0;
+    s_cd_defer_vbl = s_cd_defer_rec = 0u; s_cd_defer_clock = 0u;
+    s_cd_defer_pending = CD_DEFER_ERROR;
+    s_cd_defer_owed = CD_ERROR_VBLS;
+    s_cd_defer_stream = s_cd_pause_owed = 0u;
+    openpete_fast_boot_active = 0;
+    openpete_osd_notify("host", "disc.read", 0, "The disc image cannot be read. Check its drive or network folder. "
+                        "The game goes on when it can be read.");
+}
+
+/** @brief End a read still deferred when the next one is issued: the game re-issued after its own timeout.
+ *
+ * A completion is delivered first, in issue order; an error is dropped,
+ * since the new read is its retry.
+ * @param cpu Guest CPU state. */
+static void cd_defer_supersede(CPUState* cpu) {
+    const uint32_t end = s_cd_defer_pending;
+    if (end == CD_DEFER_DONE)
+        OPL_WARN_F("cd", "load delay: read issued with %u VBL(s) still owed; "
+                   "completing the deferred read first", s_cd_defer_owed);
+    if (end == CD_DEFER_NONE) return;
+    s_cd_defer_pending = CD_DEFER_NONE;
+    s_cd_defer_owed = 0u;
+    s_cd_defer_vbl = s_cd_defer_rec = 0u; s_cd_defer_clock = 0u;
+    if (end == CD_DEFER_DONE) cd_read_complete(cpu);
+}
+
 /** @brief Thunk for libcd CdRead: reads a0 2048-byte sectors into the guest buffer at a1 and schedules the completion.
  *
  * libcd's CdRead issues its commands through CdControlB (Spyro 3
@@ -3907,18 +3988,12 @@ void psyq_CdRead(CPUState* cpu) OP_REQUIRES(sim) {
     /* PsyCross's CdRead only enqueues; CdReadSync drains the queue into
      * the buffer. Spyro polls via CdSync (which doesn't drain), so we
      * drain inline here and then fire the cb so g_CdState.m_IsReading
-     * clears.
-     *
-     * Force readMode = RM_DATA before draining: Spyro's CdRead path is
-     * always data sectors (mode bits 0x80 = CdlModeSpeed). XA streaming
-     * uses CdControlF(CdlReadS, ...) instead. Without this, a stale
-     * RM_XA_AUDIO from prior music polling makes CdReadSync read the
-     * wrong sector size and trip the assert(0) else-branch. */
-    readMode = 0;  /* RM_DATA */
-    extern int CdReadSync(int mode, u_char* result);
-    int remaining = CdReadSync(/*mode=*/0, /*result=*/NULL);
-    if (remaining > 0) {
-        OPL_WARN_F("thunks", "CdReadSync left %d sectors unread", remaining);
+     * clears. */
+    if (!cd_read_drain()) {
+        free(land_old);
+        cd_defer_supersede(cpu);
+        cd_read_fail();
+        return;
     }
     /* Level-segment asset overlay: serve mod-supplied bytes over
      * the just-drained read BEFORE the game's loader parses them. Also
@@ -3937,17 +4012,8 @@ void psyq_CdRead(CPUState* cpu) OP_REQUIRES(sim) {
 
     /* A new read supersedes the previous stream read's closing CdlPause. */
     s_cd_pause_owed = 0u;
-    /* A completion still owed from the previous read fires before this
-     * read's, in issue order: the game re-issued after its own timeout. */
     s_cd_defer_stream = 0u;
-    if (s_cd_defer_pending) {
-        OPL_WARN_F("cd", "load delay: read issued with %u VBL(s) still owed; "
-                   "completing the deferred read first", s_cd_defer_owed);
-        s_cd_defer_pending = 0u;
-        s_cd_defer_owed = 0u;
-        s_cd_defer_vbl = s_cd_defer_rec = 0u; s_cd_defer_clock = 0u;
-        cd_read_complete(cpu);
-    }
+    cd_defer_supersede(cpu);
     uint32_t delay;
     uint32_t sched_issue = 0, sched_done = 0, sched_done_rec = 0; int sched_sync = 0;
     if (openpete_sched_active() && openpete_sched_read(sectors, cpu->a1, &sched_issue, &sched_done, &sched_done_rec, &sched_sync)) {
@@ -3980,7 +4046,7 @@ void psyq_CdRead(CPUState* cpu) OP_REQUIRES(sim) {
     }
     if (delay) {
         cd_land_tick(0u);
-        s_cd_defer_pending = 1u;
+        s_cd_defer_pending = CD_DEFER_DONE;
         s_cd_defer_reads++;
         s_cd_defer_owed = s_cd_defer_vbl ? 0u : delay;
         if (s_cd_defer_vbl)

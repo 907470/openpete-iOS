@@ -6,6 +6,7 @@
 #include "openpete_bugreport.h"
 #include "openpete_env_rows.h"
 #include "openpete_bugrec_subtick.h"
+#include "openpete_disc_cache.h"   /* openpete_disc_psycross_waiting */
 #include "host_loop_internal.h"
 #include "eager.h"
 #include "host_pacer.h"
@@ -442,7 +443,7 @@ bool host_world_live(const host_session_t* S, const host_iter_t* it, op_time_t n
         (now - S->last_canon_present_ns) <= 6 * it->sim_period_ns;
 }
 
-/** @brief Report whether sub-tick presentation is live: a window, a native scene, paced, interpolation on and enabled, and not paused without a step.
+/** @brief Report whether sub-tick presentation is live: a window, a native scene, paced, interpolation on and enabled, not paused without a step, and no failed disc read waited for.
  *
  * The canonical lag re-extract and eager engagement need it with a
  * registered re-extract; eager disengages when it fails; the inline
@@ -454,7 +455,7 @@ static bool host_subtick_live(const host_session_t* S)
 {
     return !S->opts->headless && openpete_native_scene_enabled() &&
         !openpete_unlock_fps && openpete_interp_toggle_on() &&
-        openpete_interp_enabled() && !(S->paused && !S->step_one);
+        openpete_interp_enabled() && !(S->paused && !S->step_one) && !openpete_disc_psycross_waiting();
 }
 
 /* Documented at the declaration in host_loop_internal.h. */
@@ -961,6 +962,20 @@ static void paused_reextract(const host_session_t* S, openpete_native_reextract_
                 paused_guest_hash() == guest ? "same" : "CHANGED");
 }
 
+/** @brief Present the standing scene again while the game waits for a disc read that failed.
+ *
+ * A load holds the last image, since a re-extract would read RAM the guest
+ * is rewriting; the notification that names the fault needs presents to
+ * appear and to stay.
+ * @param S The session.
+ * @param it The iteration. */
+static void disc_wait_repaint(const host_session_t* S, const host_iter_t* it) OP_REQUIRES(sim)
+{
+    if (!openpete_disc_psycross_waiting() || it->did_present) return;
+    if (S->opts->headless || !openpete_native_scene_enabled()) return;
+    openpete_native_render_frame((uint64_t)(op_now() / 1000));
+}
+
 /** @brief Fill the display between canonical presents: the eager disengage check, then eager production or the inline intermediate present, then the paused repaint.
  *
  * The present deadline is the next sim deadline the pacer will step to (on
@@ -999,6 +1014,8 @@ static void present_between(host_session_t* S, const host_iter_t* it) OP_REQUIRE
         paused_reextract(S, native_re);
         host_paused_repaint(S->opts);
         host_trace_present(HT_P_PAUSED_REPAINT);
+    } else {
+        disc_wait_repaint(S, it);
     }
 }
 

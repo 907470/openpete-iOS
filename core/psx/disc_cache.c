@@ -588,9 +588,17 @@ void openpete_disc_cache_shutdown(void) {
  * on the same thread. */
 static disc_image_t* s_psx_img;
 static int           s_psx_result = OPENPETE_DISC_DIRECT;
+static SDL_AtomicInt s_psx_failed;   /* a data read came up short since openpete_disc_psycross_take_failed */
+static SDL_AtomicInt s_psx_waiting;  /* that function's last answer */
+static SDL_AtomicInt s_psx_past_end; /* the bound image has been read past its end; warned once */
 
 /** @brief PsyCross image read: serve [b, e) into dst through the disc_image handle.
  *
+ * PsyCross ends the range at the image's end, so an empty one is a data read
+ * past it. An image that was short from the start keeps reading as zero
+ * there, with one warning: no retry would supply it. After a data read
+ * failed, the rest of the same drain reads as zero without going to the
+ * file, which can take seconds to fail.
  * @param dst Receives e - b bytes.
  * @param b First byte offset.
  * @param e One past the last byte offset.
@@ -598,10 +606,24 @@ static int           s_psx_result = OPENPETE_DISC_DIRECT;
  * @return 1: the bytes are always served here. */
 static int psycross_read(void* dst, size_t b, size_t e, int source) {
     int tag = source == PSYX_CDFS_READ_XA ? OPENPETE_DISC_TAG_XA : OPENPETE_DISC_TAG_LIBCD;
-    int r = disc_image_read_bytes(s_psx_img, b, dst, e > b ? e - b : 0, tag);
+    const int data = source == PSYX_CDFS_READ_DATA;
+    size_t len = e > b ? e - b : 0;
+    if (data && SDL_GetAtomicInt(&s_psx_failed)) { memset(dst, 0, len); return 1; }
+    if (data && !len && !SDL_SetAtomicInt(&s_psx_past_end, 1))
+        OPL_WARN_F("disc", "a data read at offset %zu lies past the end of the image, which reads as zero there", b);
+    int r = disc_image_read_bytes(s_psx_img, b, dst, len, tag);
+    if (data && r < 0) SDL_SetAtomicInt(&s_psx_failed, 1);
     s_psx_result = r < 0 ? OPENPETE_DISC_DIRECT : r;
     return 1;
 }
+
+int openpete_disc_psycross_take_failed(void) {
+    const int failed = SDL_SetAtomicInt(&s_psx_failed, 0);
+    SDL_SetAtomicInt(&s_psx_waiting, failed);
+    return failed;
+}
+
+int openpete_disc_psycross_waiting(void) { return SDL_GetAtomicInt(&s_psx_waiting); }
 
 int openpete_disc_psycross_bind(disc_image_t* img) {
     uint64_t size = img ? disc_image_size(img) : 0;
