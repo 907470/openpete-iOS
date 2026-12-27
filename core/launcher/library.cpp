@@ -145,8 +145,9 @@ struct Meta {
  *
  * Lines label, source, sha256, last_played, and game, disc_build and
  * disc_build_warned when set.
- * @param m The entry; m.dir names its directory. */
-void write_meta(const Meta& m) {
+ * @param m The entry; m.dir names its directory.
+ * @return true when the file holds them; false after logging the failure. */
+bool write_meta(const Meta& m) {
     std::ostringstream f;
     f << "label = \"" << m.label << "\"\n"
       << "source = \"" << m.source << "\"\n"
@@ -156,7 +157,7 @@ void write_meta(const Meta& m) {
     if (!m.build.empty()) f << "disc_build = \"" << m.build << "\"\n";
     if (m.build_warned) f << "disc_build_warned = 1\n";
     const std::string text = f.str();
-    (void)op_atomic_write_file((m.dir / "meta.toml").string().c_str(), text.data(), text.size());
+    return op_atomic_write_file((m.dir / "meta.toml").string().c_str(), text.data(), text.size()) == 0;
 }
 
 
@@ -292,12 +293,13 @@ void warn_build(Meta& m, bool screens) {
  * The cue declares one MODE2/2352 data track referencing the entry's copy
  * by its fixed name disc.bin, and replaces any existing cue atomically
  * (synced).
- * @param entry The library entry's directory. */
-void write_cue(const fs::path& entry) {
+ * @param entry The library entry's directory.
+ * @return true when the file is written; false after logging the failure. */
+bool write_cue(const fs::path& entry) {
     static const char kCue[] = "FILE \"disc.bin\" BINARY\n"
                                "  TRACK 01 MODE2/2352\n"
                                "    INDEX 01 00:00:00\n";
-    (void)op_atomic_write_file((entry / "disc.cue").string().c_str(), kCue, sizeof kCue - 1);
+    return op_atomic_write_file((entry / "disc.cue").string().c_str(), kCue, sizeof kCue - 1) == 0;
 }
 
 /** @brief Report whether an entry is this game's: recorded for it, or unidentified.
@@ -473,6 +475,83 @@ bool identify(const char* given, const fs::path& bin) {
     return true;
 }
 
+/** @brief Move a finished ingest directory into place as an entry.
+ *
+ * A directory already at the entry holds no meta.toml (the caller checked):
+ * an ingest stopped before it was complete left it. It takes the copy's
+ * files, meta.toml last, so it reads as an entry only once it is whole, and
+ * keeps whatever else it holds.
+ * @param tmp The ingest directory: disc.bin, disc.cue and meta.toml.
+ * @param entry The entry's directory.
+ * @return The error, clear on success. */
+std::error_code install_entry(const fs::path& tmp, const fs::path& entry) {
+    std::error_code ec;
+    if (!fs::exists(entry, ec)) {
+        fs::rename(tmp, entry, ec);
+        return ec;
+    }
+    for (const char* name : {"disc.bin", "disc.cue", "meta.toml"}) {
+        fs::rename(tmp / op_fs_path(name), entry / op_fs_path(name), ec);
+        if (ec) return ec;
+    }
+    OPL_INFO_F("library", "entry %s held no meta.toml; completed from this copy", entry.filename().string().c_str());
+    std::error_code rm;
+    fs::remove_all(tmp, rm);
+    return {};
+}
+
+/** @brief Complete a verified copy in its ingest directory and install it as a library entry.
+ *
+ * disc.cue and meta.toml are written and checked beside the copy first, so
+ * a stop or a failed write at any point leaves no entry without them. On a
+ * failure, recorded for the panel (refuse), the ingest directory is removed.
+ * @param given The image path from --ingest or a drop.
+ * @param bin The image's .bin, for the label and the source line.
+ * @param tmp The ingest directory, holding disc.bin.
+ * @param entry The entry's directory.
+ * @param sha The copy's SHA-256 in hex.
+ * @return true when the entry is in place. */
+bool add_entry(const char* given, const fs::path& bin, const fs::path& tmp, const fs::path& entry, const char* sha) {
+    Meta m;
+    m.dir = tmp;
+    m.label = label_for(sha, bin);
+    m.source = bin.filename().string();
+    m.sha = sha;
+    m.last_played = (long long)time(nullptr);
+    m.game = game_of_image(bin);
+    std::string why;
+    if (!write_cue(tmp)) why = "disc.cue could not be written";
+    else if (!write_meta(m)) why = "meta.toml could not be written";
+    if (why.empty())
+        if (const std::error_code ec = install_entry(tmp, entry)) why = "the library install failed: " + ec.message();
+    if (why.empty()) {
+        std::fprintf(stderr, "[library] added %s (%s)\n", m.label.c_str(), sha);
+        return true;
+    }
+    refuse(given, OP_E_LIBRARY, false, why,
+           op_fs_path(given).filename().string() + " could not be added to the library folder.");
+    std::error_code rm;
+    fs::remove_all(tmp, rm);
+    return false;
+}
+
+/** @brief Report an image whose entry the library already holds.
+ * @param given The image path from --ingest or a drop.
+ * @param entry The entry's directory.
+ * @param sha The image's SHA-256 in hex.
+ * @return true, or false when its meta.toml cannot be read (recorded for the panel, refuse). */
+bool entry_held(const char* given, const fs::path& entry, const char* sha) {
+    Meta held;
+    if (read_meta(entry, held)) {
+        std::fprintf(stderr, "[library] already in your library (%s)\n", sha);
+        return true;
+    }
+    refuse(given, OP_E_LIBRARY, false, "the entry " + entry.string() + " has no readable meta.toml",
+           op_fs_path(given).filename().string() + " is in the library folder,\nbut its entry cannot be read:\n" +
+               entry.string());
+    return false;
+}
+
 /** @brief Copy an image into the library and return its entry directory.
  *
  * The image is identified first (identify): a refused image is not copied.
@@ -480,7 +559,8 @@ bool identify(const char* given, const fs::path& bin) {
  * library/ingest-tmp-<pid>/, which is renamed to
  * library/<first 16 hex digits of the SHA-256>/. An image whose content is
  * already in the library keeps its entry and the copy is removed. A new
- * entry gets disc.cue and meta.toml. Every failure is recorded for the
+ * entry gets disc.cue and meta.toml before the rename (add_entry); one that
+ * lacks meta.toml is completed from the copy. Every failure is recorded for the
  * game page's panel (refuse). A quit during the copy (launcher_quit_take)
  * stops it and removes the ingest directory; no entry is installed.
  * @param given The image path from --ingest or a drop.
@@ -533,30 +613,12 @@ bool ingest(const char* given, fs::path& entry, bool& added) {
      * lives in meta.toml). Keeps the deepest module-build paths inside
      * Windows' 260-char budget even under long install prefixes. */
     entry = root / op_fs_path(std::string(sha, 16));
-    if (fs::exists(entry / "disc.bin")) {
-        std::fprintf(stderr, "[library] already in your library (%s)\n", sha);
+    if (fs::exists(entry / "disc.bin") && fs::exists(entry / "meta.toml")) {
         fs::remove_all(tmp, ec);
-        return true;
+        return entry_held(given, entry, sha);
     }
-    fs::rename(tmp, entry, ec);
-    if (ec) {
-        refuse(given, OP_E_LIBRARY, false, "the library install failed: " + ec.message(),
-               op_fs_path(given).filename().string() + " could not be added to the library folder.");
-        fs::remove_all(tmp, ec);
-        return false;
-    }
-    write_cue(entry);
-    Meta m;
-    m.dir = entry;
-    m.label = label_for(sha, bin);
-    m.source = bin.filename().string();
-    m.sha = sha;
-    m.last_played = (long long)time(nullptr);
-    m.game = game_of_image(entry / "disc.cue");
-    write_meta(m);
-    std::fprintf(stderr, "[library] added %s (%s)\n", m.label.c_str(), sha);
-    added = true;
-    return true;
+    added = add_entry(given, bin, tmp, entry, sha);
+    return added;
 }
 
 /** @brief Tell the player a disc image they added is redundant, once its game has built from the library's copy.

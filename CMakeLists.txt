@@ -3674,6 +3674,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # A disc ingest that stopped before its library entry was complete is
+    # finished by the next one, and one that cannot write the entry's files
+    # leaves none. Four headless launches, three copies of the disc.
+    add_test(NAME library_ingest
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_library_ingest.sh)
+    set_tests_properties(library_ingest PROPERTIES
+        LABELS "disc"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 1300
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Crafted savestate files are refused whole: a Spyro 2 state with its CD
     # sector size 0 or 2000, a pending save write entry at a save index past
     # the records or with a wrapping length, an unterminated card path, or an
