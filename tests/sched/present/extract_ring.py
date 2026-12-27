@@ -50,6 +50,7 @@ RING_FUNCTIONS = [
     "openpete_native_render_present_outstanding",
     "openpete_native_render_present_wait",
     "nr_window_adopt_size",
+    "nr_size_is_toggles",
     "nr_window_follow_size",
 ]
 

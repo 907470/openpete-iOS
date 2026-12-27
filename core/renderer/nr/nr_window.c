@@ -10,10 +10,12 @@
 #include "openpete_osd.h"
 #include "openpete_record.h"
 #include "openpete_save_icon.h"
+#include "openpete_thread_roles.h"   /* OP_ROLE_ATOMIC */
 #include "rhi.h"
 
 #include <SDL3/SDL.h>
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -171,10 +173,10 @@ void nr_window_icon(SDL_Window *win, bool game)
                            "OpenPete mark");
 }
 
-/* How long after an app-driven size change (a fullscreen toggle) the next size
- * change is taken as discrete. Long enough for the compositor to deliver the
- * new size, short enough that a drag beginning right afterwards still settles
- * normally. */
+/* How long after an app-driven size change (a fullscreen toggle) a new size may
+ * still be taken as discrete. Long enough for the window system to deliver the
+ * new size, short enough that a toggle that changes no size does not reach
+ * the next drag. */
 #define NR_RESIZE_IMMEDIATE_GRACE_NS (1000ull * 1000ull * 1000ull)
 
 /* What decides when the present adopts a new window size. */
@@ -184,12 +186,16 @@ typedef struct {
     int           pending_w, pending_h;
     Uint64        pending_since_ns;
     /* When the app itself last caused a size change (a fullscreen toggle).
-     * Such a change arrives in a single step and so has nothing to settle;
-     * waiting out the drag window there costs a third of a second of frozen
-     * display for no benefit. Time-bounded rather than a plain flag so a
-     * toggle that changes no size at all cannot leave the next genuine drag
-     * unsettled. */
-    Uint64        immediate_at_ns;
+     * Such a change has nothing to settle; waiting out the drag window there
+     * costs a third of a second of frozen display for no benefit. It may still
+     * arrive in steps: Windows reports the window's size with its frame off
+     * before the display's, and a present can read either. So every size read
+     * after the toggle is adopted at once, until one has held still for
+     * NR_RESIZE_SETTLE_NS or NR_RESIZE_IMMEDIATE_GRACE_NS has passed. The
+     * window's thread writes the time ahead of the change and nothing clears
+     * it; the presenting thread reads it after the size. */
+    OP_ROLE_ATOMIC(Uint64) immediate_at_ns;
+    Uint64        adopted_at_ns;   /* when a size was last adopted after a toggle */
     /* A --record capture holds the composed extent (win_w x win_h) and the
      * RHI offscreen extent fixed while it runs (nr_record_extent_pin). */
     bool          rec_pinned;
@@ -254,9 +260,9 @@ void openpete_native_toggle_fullscreen(void)
 {
     if (!s_nr.enabled || !s_nr.window) return;
     bool fs = (SDL_GetWindowFlags(s_nr.window) & SDL_WINDOW_FULLSCREEN) != 0;
-    /* The size change this causes lands in ONE step, so neither settle window
-     * applies to it: adopt it as soon as it is seen. */
-    s_resize.immediate_at_ns = SDL_GetTicksNS(); /* clock-guard: wall */ /* resize debounce */
+    /* Neither settle window applies to the size change this causes: adopt it as
+     * soon as it is seen. */
+    atomic_store(&s_resize.immediate_at_ns, SDL_GetTicksNS()); /* clock-guard: wall */ /* resize debounce */
     rhi_present_trace_arm(s_nr.dev, fs ? "toggle to windowed" : "toggle to fullscreen");
     nr_set_fullscreen(s_nr.window, !fs);
     SDL_SetAtomicInt(&s_nr_fullscreen, !fs);
@@ -296,6 +302,20 @@ void nr_record_extent_pin(void)
                s_nr.win_w, s_nr.win_h);
 }
 
+/** @brief Return whether a size the window has now is a fullscreen toggle's, to be adopted at once.
+ *
+ * It is within NR_RESIZE_IMMEDIATE_GRACE_NS of the last toggle, unless a size
+ * adopted since that toggle has held still for NR_RESIZE_SETTLE_NS: the
+ * toggle's change is over then, and the new size is a drag's.
+ * @param at_ns When the last toggle was, 0 for never.
+ * @param now_ns The time now, read after @p at_ns.
+ * @return true to adopt it at once. */
+static bool nr_size_is_toggles(Uint64 at_ns, Uint64 now_ns)
+{
+    if (!at_ns || now_ns - at_ns >= NR_RESIZE_IMMEDIATE_GRACE_NS) return false;
+    return s_resize.adopted_at_ns < at_ns || now_ns - s_resize.adopted_at_ns < NR_RESIZE_SETTLE_NS;
+}
+
 void nr_window_follow_size(void)
 {
     int pw = 0, ph = 0;
@@ -308,16 +328,15 @@ void nr_window_follow_size(void)
      * full teardowns per drag. Each is expensive enough to cost the sim a
      * tick, and the presenting thread may be the sim thread. Render at the old
      * size until the user pauses, then rebuild once. */
-    Uint64 now_ns = SDL_GetTicksNS(); /* clock-guard: wall */ /* resize debounce */
-    bool discrete = s_resize.immediate_at_ns &&
-                    now_ns - s_resize.immediate_at_ns < NR_RESIZE_IMMEDIATE_GRACE_NS;
-    if (discrete) {
+    const Uint64 toggled_ns = atomic_load(&s_resize.immediate_at_ns);
+    const Uint64 now_ns = SDL_GetTicksNS(); /* clock-guard: wall */ /* resize debounce */
+    if (nr_size_is_toggles(toggled_ns, now_ns)) {
         /* How long the display was frozen for, in one number: both settle
          * windows used to run in series here, at 150 ms each. */
         OPL_INFO_F("native", "fullscreen: %dx%d adopted %.1f ms after the "
                    "toggle", pw, ph,
-                   (double)(now_ns - s_resize.immediate_at_ns) / 1e6);
-        s_resize.immediate_at_ns = 0;
+                   (double)(now_ns - toggled_ns) / 1e6);
+        s_resize.adopted_at_ns = now_ns;
         nr_window_adopt_size(pw, ph);
         /* Tell the RHI it is discrete too, or its own settle window runs
          * in series with this one and the two sum. */

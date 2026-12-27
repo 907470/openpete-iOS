@@ -43,9 +43,9 @@ extern char s_display_owner[];
 /* ---------------------------------------------------------------- counters */
 
 /** The properties. */
-typedef enum { P_OWNER, P_CLAIM, P_ACQUIRE, P_PRESENT, P_RETIRE, P_ACCOUNT, P_DRAIN, P_SERVE, P_COUNT } pt_prop;
+typedef enum { P_OWNER, P_CLAIM, P_ACQUIRE, P_PRESENT, P_RETIRE, P_ACCOUNT, P_DRAIN, P_SERVE, P_SIZE, P_COUNT } pt_prop;
 static const char *const k_prop_names[P_COUNT] = {
-    "P-OWNER", "P-CLAIM", "P-ACQUIRE", "P-PRESENT", "P-RETIRE", "P-ACCOUNT", "P-DRAIN", "P-SERVE",
+    "P-OWNER", "P-CLAIM", "P-ACQUIRE", "P-PRESENT", "P-RETIRE", "P-ACCOUNT", "P-DRAIN", "P-SERVE", "P-SIZE",
 };
 static const char *const k_site_names[PT_SITE_COUNT] = {
     "pt: lock s_pt.mx", "pt: unlock s_pt.mx", "pt: condition wait (cv, idle_cv)", "pt: condition signal",
@@ -801,6 +801,37 @@ static void sc_swapchain_change(void) OP_REQUIRES(sim)
     drv_stop();
 }
 
+/** @brief Compose inline and check the size the compose adopted (P-SIZE).
+ * @param w The width the compose must draw at.
+ * @param what What the window's size is, for the message. */
+static void drv_inline_at(int w, const char *what)
+{
+    drv_sleep(1000000);
+    drv_inline();
+    prop_eval(P_SIZE);
+    if (s_nr.win_w != w) prop_fail(P_SIZE, "%s: composed at %d wide, not %d", what, s_nr.win_w, w);
+}
+
+/** @brief Fullscreen toggle whose size arrives in two steps: a scene on the present thread and an inline present at the first, an inline present at the second, then a drag's step once the size has held still. */
+static void sc_fullscreen_toggle(void) OP_REQUIRES(sim)
+{
+    drv_begin();
+    drv_sleep(1000000);
+    atomic_store(&s_resize.immediate_at_ns, (uint64_t)sched_now());
+    fakevk_set_window(1296, 759);
+    drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    drv_sleep(3000000);
+    const int was = drv_borrow();
+    drv_inline_at(1296, "the toggle's first size");
+    fakevk_set_window(2560, 1440);
+    drv_inline_at(2560, "the toggle's last size");
+    drv_sleep(160000000);
+    fakevk_set_window(2561, 1440);
+    drv_inline_at(2560, "a drag's step after the toggle");
+    drv_return(was);
+    drv_stop();
+}
+
 /** @brief Ring pressure (ring of 3): a slowed present thread while the producer publishes faster; supersede at pick and ring-full refusal. */
 static void sc_ring_pressure(void) OP_REQUIRES(sim)
 {
@@ -970,6 +1001,7 @@ static const pt_scenario k_scenarios[] = {
     { "swapchain_change", sc_swapchain_change, 48, 1, 1, 0, 3000000000LL,
       { { [FK_CALL_ACQUIRE] = FK_OUT_OUT_OF_DATE | FK_OUT_SUBOPTIMAL,
           [FK_CALL_PRESENT] = FK_OUT_OUT_OF_DATE | FK_OUT_SUBOPTIMAL }, GPU_DEFAULT }, 0 },
+    { "fullscreen_toggle", sc_fullscreen_toggle, 48, 1, 1, 0, 3000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
     { "ring_pressure", sc_ring_pressure, 3, 2, 1, 0, 2000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
     { "discontinuity_flush", sc_discontinuity_flush, 48, 2, 1, 0, 2000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
     { "discontinuity_flush_unstaged", sc_discontinuity_flush_unstaged, 48, 2, 1, 0, 2000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
@@ -1327,6 +1359,8 @@ static const pt_mutant k_mutants[] = {
     { "census_no_presented",        "census_no_presented",        "borrow_asleep",           0, PB(P_ACCOUNT), 0 },
     { "busy_exit_no_signal",        "busy_exit_no_signal",        "drain_staged_hold",       0, PB(P_DRAIN), 0 },
     { "kick_no_signal",             "kick_no_signal",             "acquire_first",           0, PB(P_SERVE), 0 },
+    { "toggle_first_size",          "toggle_first_size",          "fullscreen_toggle",       0, PB(P_SIZE), 0 },
+    { "toggle_never_ends",          "toggle_never_ends",          "fullscreen_toggle",       0, PB(P_SIZE), 0 },
     { "busy_after_unlock",          "busy_after_unlock",          "drain_staged_hold",       0, PB(P_OWNER), 1 },
 };
 enum { N_MUTANTS = (int)(sizeof k_mutants / sizeof k_mutants[0]) };

@@ -135,7 +135,7 @@ void nr_window_adopt_size(int pw, int ph);
  * settle. Headless devices have a fixed extent and are not pinned. */
 void nr_record_extent_pin(void);
 
-/** @brief Adopt the window's pixel size as the composed size once it has held still, or at once after a fullscreen toggle, and have the RHI rebuild its swapchain.
+/** @brief Adopt the window's pixel size as the composed size once it has held still, or at once while a fullscreen toggle's change lands, and have the RHI rebuild its swapchain.
  *
  * Runs at each present, on the thread that composes it. It reads the size
  * from the window, never from SDL events: the host loop owns the event

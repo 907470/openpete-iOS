@@ -121,7 +121,10 @@ ATOMICS = {
         "v": ("outside", "pipeline-cache entry state"),
         "opened": ("outside", "offline frames counted under OPENPETE_VK_FAULT=offline:N alone"),
     },
-    "tests/sched/present/gen/ring_extract.c": {},
+    "tests/sched/present/gen/ring_extract.c": {
+        "s_resize.immediate_at_ns": ("outside", "time of the last fullscreen toggle, written ahead of the size "
+                                                "change; a compose that misses it settles the size as a drag's"),
+    },
 }
 
 PIN_CALLS = {

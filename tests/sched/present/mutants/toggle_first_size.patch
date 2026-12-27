@@ -1,0 +1,13 @@
+The first size read after a fullscreen toggle ends the toggle: a second step of the change settles as a drag's.
+
+--- a/core/renderer/nr/nr_window.c
++++ b/core/renderer/nr/nr_window.c
+@@ -313,7 +313,7 @@
+ static bool nr_size_is_toggles(Uint64 at_ns, Uint64 now_ns)
+ {
+     if (!at_ns || now_ns - at_ns >= NR_RESIZE_IMMEDIATE_GRACE_NS) return false;
+-    return s_resize.adopted_at_ns < at_ns || now_ns - s_resize.adopted_at_ns < NR_RESIZE_SETTLE_NS;
++    return s_resize.adopted_at_ns < at_ns;
+ }
+ 
+ void nr_window_follow_size(void)

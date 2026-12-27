@@ -10,8 +10,10 @@
 #define PT_RING_TYPES_H
 
 #include <SDL3/SDL.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include "openpete_thread_roles.h"   /* OP_ROLE_ATOMIC */
 #include "openpete_time.h"
 #include "mod_vec.h"
 #include "rhi.h"

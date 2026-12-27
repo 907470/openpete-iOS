@@ -1,0 +1,13 @@
+A toggle's size that held still does not end the toggle: a drag's steps are adopted one by one until the grace passes.
+
+--- a/core/renderer/nr/nr_window.c
++++ b/core/renderer/nr/nr_window.c
+@@ -313,7 +313,7 @@
+ static bool nr_size_is_toggles(Uint64 at_ns, Uint64 now_ns)
+ {
+     if (!at_ns || now_ns - at_ns >= NR_RESIZE_IMMEDIATE_GRACE_NS) return false;
+-    return s_resize.adopted_at_ns < at_ns || now_ns - s_resize.adopted_at_ns < NR_RESIZE_SETTLE_NS;
++    return true;
+ }
+ 
+ void nr_window_follow_size(void)
