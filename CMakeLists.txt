@@ -3699,6 +3699,18 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # enabled.txt under a byte order mark, naming a mod that loads and four
+    # that cannot: each is skipped with one true reason. One headless launch.
+    add_test(NAME mods_enabled_list
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mods_enabled_list.sh)
+    set_tests_properties(mods_enabled_list PROPERTIES
+        LABELS "disc;mods"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 600
+        SKIP_RETURN_CODE 64
+        ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Crafted savestate files are refused whole: a Spyro 2 state with its CD
     # sector size 0 or 2000, a pending save write entry at a save index past
     # the records or with a wrapping length, an unterminated card path, or an

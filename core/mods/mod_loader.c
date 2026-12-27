@@ -6643,6 +6643,30 @@ static int order_from_scan(mod_fvec* ids, int n_ids, mod_fvec* order) {
     return n;
 }
 
+/** @brief Say why an enabled id the scan did not list is skipped.
+ *
+ * A folder with a manifest and a zip were scanned, and the scan has logged
+ * what kept the mod out (another game's mod, a damaged zip); only the list's
+ * name is added then. Else the folder lacks its manifest, or there is none:
+ * typical after enabling a mod the deployed mods directory does not have.
+ * @param mods_dir The mods root.
+ * @param want The id. */
+static void enabled_id_skipped(const char* mods_dir, const char* want) {
+    char d[MOD_PATH_MAX + 12], zip[MOD_PATH_MAX + 12];
+    snprintf(d, sizeof d, "%s/%s/mod.toml", mods_dir, want);
+    snprintf(zip, sizeof zip, "%s/%s.zip", mods_dir, want);
+    if (file_mtime(d) != (time_t)-1 || file_mtime(zip) != (time_t)-1) {
+        OPL_INFO_F("mods", "%s names \"%s\" - skipped for the reason given above", s_order_src, want);
+        return;
+    }
+    snprintf(d, sizeof d, "%s/%s", mods_dir, want);
+    if (file_mtime(d) == (time_t)-1)
+        OPL_WARN_F("mods", "%s names \"%s\" but there is no mods/%s/ folder (or <id>.zip) here - skipped "
+                   "(mods dir: %s)", s_order_src, want, want, mods_dir);
+    else
+        OPL_WARN_F("mods", "%s names \"%s\" but mods/%s/ has no mod.toml - skipped", s_order_src, want, want);
+}
+
 /** @brief Resolve the mods root and append one mod_ref_t per mod to load to @p out, the enabled set first in priority order.
  *
  * openpete_mods_prepare, openpete_mods_init and
@@ -6652,8 +6676,7 @@ static int order_from_scan(mod_fvec* ids, int n_ids, mod_fvec* order) {
  * enabled.txt; an empty list enables nothing), else enabled.txt, else
  * every scanned id in lexicographic order; the order is the priority
  * (later is higher). An enabled id with no scanned candidate is skipped
- * with a warning that says whether the folder or only its mod.toml is
- * missing. Enabled refs get boot_on = 1. When the set came from
+ * with a line that says why (enabled_id_skipped). Enabled refs get boot_on = 1. When the set came from
  * enabled.txt and the run is not headless, every other scanned mod is
  * appended with boot_on = 0 (loaded, entry deferred to its first enable),
  * so the Mods panel can list and enable it. Sets s_order_src for the
@@ -6709,20 +6732,7 @@ static int mods_discover(const openpete_options_t* opts,
         for (int j = 0; j < n_ids; j++)
             if (strcmp(id_row(&order, i), id_row(&ids, j)) == 0) known = 1;
         if (!known) {
-            /* Say which case it is: a folder missing its manifest, or no
-             * folder at all (typical after enabling a mod the deployed
-             * mods dir doesn't have yet - rebuild/stage or copy it in). */
-            char d[MOD_PATH_MAX];
-            const char* want = id_row(&order, i);
-            snprintf(d, sizeof d, "%s/%s", mods_dir, want);
-            if (file_mtime(d) == (time_t)-1)
-                OPL_WARN_F("mods", "%s names \"%s\" but there is "
-                           "no mods/%s/ folder (or <id>.zip) here - skipped "
-                           "(mods dir: %s)", s_order_src, want, want,
-                           mods_dir);
-            else
-                OPL_WARN_F("mods", "%s names \"%s\" but mods/%s/ has "
-                           "no mod.toml - skipped", s_order_src, want, want);
+            enabled_id_skipped(mods_dir, id_row(&order, i));
             continue;
         }
         slot = (mod_ref_t*)mod_fvec_push(out);

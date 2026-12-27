@@ -466,7 +466,10 @@ static int zip_install(const char* staging, const char* dest, const char* stamp_
 int openpete_mod_unpack_zip(const char* mods_dir, const char* id) {
     char zip_path[MOD_PATH_MAX], key[65];
     snprintf(zip_path, sizeof zip_path, "%s/%s.zip", mods_dir, id);
-    if (file_sha_hex(zip_path, key) != 0) return -1;
+    if (file_sha_hex(zip_path, key) != 0) {
+        OPL_ERROR_F("mods", "%s.zip: cannot be opened (%s) - skipped", id, strerror(errno));
+        return -1;
+    }
 
     char root[MOD_PATH_MAX], dest[MOD_PATH_MAX], stamp_path[MOD_PATH_MAX + 8], staging[MOD_PATH_MAX + 8];
     snprintf(root, sizeof root, "%s/.unpacked", mods_dir);
