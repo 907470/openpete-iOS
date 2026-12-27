@@ -53,6 +53,13 @@ def fences_of_the_hook():
         return re.findall(r'"([\w-]+\.py) hook"', fh.read())
 
 
+def ratchets_of_the_hook():
+    """The fence scripts of the hook's RATCHETS list, which read the compile database side by side."""
+    with open(HOOK) as fh:
+        listed = re.search(r"^RATCHETS = \[(.*?)^\]", fh.read(), re.M | re.S).group(1)
+    return re.findall(r'"([\w-]+\.py) hook"', listed)
+
+
 def alive(pid):
     """Whether a process runs (a zombie does not)."""
     try:
@@ -67,11 +74,11 @@ class DispatchTest(unittest.TestCase):
         self.repo = tempfile.mkdtemp(prefix="pre-commit-test-")
         self.addCleanup(shutil.rmtree, self.repo)
         self.fences = fences_of_the_hook()
-        self.ratchets = self.fences[-5:]
+        self.ratchets = ratchets_of_the_hook()
         os.makedirs(os.path.join(self.repo, "githooks"))
         os.makedirs(os.path.join(self.repo, "scripts", "fences"))
         shutil.copy2(HOOK, os.path.join(self.repo, "githooks"))
-        self.order = self.fences[:-5] + ["ratchet_run.py:prepare"] + self.ratchets + ["ratchet_run.py:stage"]
+        self.order = [n for n in self.fences if n not in self.ratchets] + ["ratchet_run.py:prepare"] + self.ratchets + ["ratchet_run.py:stage"]
         for name in self.fences + ["ratchet_run.py"]:
             with open(os.path.join(self.repo, "scripts", "fences", name), "w") as fh:
                 fh.write(STUB)
@@ -103,7 +110,8 @@ class DispatchTest(unittest.TestCase):
         return most
 
     def test_the_hook_names_every_fence(self):
-        self.assertEqual(len(self.fences), 12)
+        self.assertGreaterEqual(len(self.fences), 13)
+        self.assertEqual(self.fences[-len(self.ratchets):], self.ratchets)
         for name in self.fences:
             self.assertTrue(os.path.isfile(os.path.join(FENCES, name)), name)
 
@@ -196,7 +204,7 @@ class BaselineTest(unittest.TestCase):
             os.makedirs(d)
         shutil.copy2(HOOK, os.path.join(self.repo, "githooks"))
         names = fences_of_the_hook()
-        self.ratchets = [n[:-3] for n in names[-5:]]
+        self.ratchets = [n[:-3] for n in ratchets_of_the_hook() if not n.endswith("_guard.py")]   # those with a baseline
         for name in names:
             with open(os.path.join(fences, name), "w") as fh:
                 fh.write(RATCHET if name[:-3] in self.ratchets else "")
