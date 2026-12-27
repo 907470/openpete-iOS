@@ -85,8 +85,9 @@ def directory():
     v = os.environ.get(ENV, "")
     if v == "0":
         return None
-    return v or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
-                             "openpete-thread-roles")
+    # Absolute: libclang moves the process to the directory of each entry.
+    return os.path.abspath(v or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+                                             "openpete-thread-roles"))
 
 
 def canon(o):

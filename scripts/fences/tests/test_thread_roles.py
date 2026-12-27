@@ -14,6 +14,8 @@ planted after the clean tree filled it.
 Run: python3 scripts/fences/tests/test_thread_roles.py
 """
 import contextlib
+import fcntl
+import functools
 import io
 import json
 import os
@@ -143,6 +145,29 @@ class DatabaseTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def outlives_a_clock_step(cls):
+    """Class decorator: a test that failed while the wall clock was set runs
+    again, twice at most. These tests order files by their dates, and WSL
+    may set the clock back by more than a second every half minute."""
+    def again(test):
+        @functools.wraps(test)
+        def run(self):
+            for left in (2, 1, 0):
+                offset = time.time() - time.monotonic()
+                try:
+                    return test(self)
+                except (AssertionError, tr.Refusal):
+                    if not left or abs(time.time() - time.monotonic() - offset) < 0.2:
+                        raise
+                self.tearDown()
+                self.setUp()
+        return run
+    for name in [n for n in vars(cls) if n.startswith("test_")]:
+        setattr(cls, name, again(vars(cls)[name]))
+    return cls
+
+
+@outlives_a_clock_step
 @unittest.skipUnless(shutil.which("cmake") and shutil.which("ninja") and shutil.which("cc"),
                      "cmake, ninja or a C compiler missing")
 class StaleDatabaseTest(unittest.TestCase):
@@ -965,6 +990,27 @@ class CacheTest(unittest.TestCase):
         self.assertEqual(cache.cut(self.where, 1 << 20, 1 << 20), 0)
         self.assertEqual(cache.cut(self.where, 9000, 9000), 2)
         self.assertEqual([os.path.basename(p) for p in self.entries()], ["cc.entry", "dd.entry"])
+
+    def test_one_process_cuts_at_a_time(self):
+        cache.store(self.where, "aa", os.urandom(4000))
+        with open(os.path.join(self.where, "cut.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(cache.cut(self.where, 0, 0), 0)
+        self.assertEqual(len(self.entries()), 1)
+        self.assertEqual(cache.cut(self.where, 0, 0), 1)
+
+    def test_a_file_written_just_now_is_read_again(self):
+        path = os.path.join(self.root, "fresh")
+        with open(path, "w") as fh:
+            fh.write("a")
+        for settled, kept in ((3600 * 10**9, False), (-3600 * 10**9, True)):
+            with mock.patch.object(cache, "SETTLED_NS", settled):
+                cache.read(path)
+            self.assertEqual(path in cache._READ, kept)
+
+    def test_a_relative_directory_is_the_starting_one(self):
+        with mock.patch.dict(os.environ, {cache.ENV: "mine"}):
+            self.assertEqual(cache.directory(), os.path.join(os.getcwd(), "mine"))
 
     def test_directory_and_off(self):
         old = os.environ.pop(cache.ENV, None)
