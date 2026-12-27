@@ -27,7 +27,7 @@ extern "C" {
  * The ladder is 30, 60, every multiple of 60 below the refresh, the refresh
  * itself when above 60, then UNLIMITED, capped at 16 entries. The FPS row
  * seeds from the live pacer target (30 when it reads 0 or less); WOBBLE,
- * PIXELATION, TEXTURES and FOG from the values the renderer and no_lod
+ * PIXELATION, TEX MAPPING and FOG from the values the renderer and no_lod
  * already resolved; ASPECT, FOV, VSYNC, SHOW FPS, SSAA, DITHER and LOD from
  * @p opts, a numeric value to its nearest ladder entry. Resets the cursor to
  * the first row. Applies nothing. Called once before the host loop.
@@ -38,8 +38,8 @@ void openpete_menu_init(const openpete_options_t* opts, int refresh_hz);
 /** @brief Open the menu when closed, close it when open.
  *
  * Opening re-syncs the rows a hotkey or the dev overlay can change while the
- * menu is closed (SHOW FPS, LOD, FOG, FREECAM, WOBBLE, PIXELATION, TEXTURES,
- * DITHER) from their live state, disarms EXIT, and snaps the mouse markers
+ * menu is closed (SHOW FPS, LOD, FOG, FREECAM, WOBBLE, PIXELATION,
+ * TEX MAPPING, DITHER) from their live state, disarms EXIT, and snaps the mouse markers
  * so a press made before the open is never a click. Closing writes the
  * settings writer's pending changes (openpete_settings_save_flush), so
  * called on the host loop only. Both edges are logged.
