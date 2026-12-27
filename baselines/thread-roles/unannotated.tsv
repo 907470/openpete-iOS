@@ -1161,7 +1161,6 @@ core/renderer/native_render.c	-	s_box	static	-
 core/renderer/native_render.c	-	s_canon_repeat	static	-	
 core/renderer/native_render.c	-	s_capture_drawn	static	-	
 core/renderer/native_render.c	-	s_capture_seq	static	-	
-core/renderer/native_render.c	-	s_carry	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_carry_drop_tick	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_carry_drop_total	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_cdata	static	-	
