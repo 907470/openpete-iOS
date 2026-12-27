@@ -1,3 +1,4 @@
 # The sources extract_ring.py copies the scene ring and the display wrappers
 # from, one path from the repository root per line. Read by CMakeLists.txt.
 core/renderer/native_render.c
+core/renderer/nr/nr_window.c
