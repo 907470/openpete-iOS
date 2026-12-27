@@ -1,0 +1,77 @@
+# The matching of the sub-tick 2D carry: which entry of one capture is which of the previous one.
+source = "core/renderer/native_render.c"
+include_after = "openpete_tile_census.h"
+cmake = "core/CMakeLists.txt"
+
+[[file]]
+path = "core/renderer/nr/nr_scene_tri.h"
+comment = """
+/* core/renderer/nr/nr_scene_tri.h - the triangle the native scene stores.
+ *
+ * Private to the renderer's own files: a feeder writes openpete_scene_tri,
+ * which is this type's prefix. */"""
+includes = ['"openpete_native_render.h"', '<stddef.h>', '<stdint.h>']
+types = ["scene_tri_t", "nr_assert_scene_tri_prefix"]
+
+[[file]]
+path = "core/renderer/nr/nr_carry.h"
+comment = """
+/* core/renderer/nr/nr_carry.h - storage helpers of the 2D carry, defined in
+ * native_render.c beside the carry's runs.
+ *
+ * Simulation thread only. */"""
+includes = ['"mod_vec.h"', '<stddef.h>']
+
+[[file]]
+path = "core/renderer/nr/nr_carry_match.h"
+comment = """
+/* core/renderer/nr/nr_carry_match.h - pairs the entries of one 2D capture with
+ * those of the previous one, for the sub-tick lerp of the 2D carry.
+ *
+ * nr_carry_match_captures is the entry point; the match it returns stands
+ * until its next call. Simulation thread only. */"""
+includes = ['"nr_scene_tri.h"', '<stdint.h>']
+types = ["carry_match_t", "carry_run_stats_t"]
+
+[[file]]
+path = "core/renderer/nr/nr_carry_match.c"
+comment = """
+/* core/renderer/nr/nr_carry_match.c - pairs the entries of one 2D capture with
+ * those of the previous one (nr_carry_match.h).
+ *
+ * Of the scene it reads the two captures it is handed, and the widescreen
+ * factor; its scratch is one static struct. Simulation thread only. */"""
+header = "core/renderer/nr/nr_carry_match.h"
+includes = ['"nr_carry.h"', '"mod_vec.h"', '"openpete_fb_snapshot.h"', '', '<math.h>', '<stddef.h>', '<stdint.h>']
+functions = [
+  "carry_hash", "carry_qpx", "carry_key_of", "carry_pos_slot", "carry_pos_slot_of", "carry_keys_build",
+  "carry_map_build", "tri_pos_dist", "carry_arr", "carry_runs_fit", "carry_scratch_fit", "carry_key_counts",
+  "carry_run_joins", "carry_runs_build", "carry_run_partner", "carry_run_rigid", "carry_entry_delta",
+  "carry_span_contested", "carry_pair_run_segments", "carry_run_body", "carry_run_extent", "carry_run_pick",
+  "carry_take_run", "carry_pair_runs", "carry_slot_take", "carry_pair_occupancy", "carry_pair_content",
+  "carry_fb_entry", "carry_snapshot_same_cell", "carry_pair_snapshot", "carry_pair_all",
+  "carry_match_captures", "carry_nearer_twin",
+]
+types = ["carry_key_map_t", "carry_count_slot_t", "carry_runs_t", "CARRY_ARR_MAP_KEY", "CARRY_PICK_SNAP"]
+macros = ["CARRY_KEY_SLOTS", "CARRY_MOVE_MAX", "CARRY_RIGID_TOL", "CARRY_COUNT_SLOTS"]
+variables = ["s_carry"]
+
+[[export]]
+name = "carry_match_captures"
+as = "nr_carry_match_captures"
+header = "core/renderer/nr/nr_carry_match.h"
+
+[[export]]
+name = "carry_nearer_twin"
+as = "nr_carry_nearer_twin"
+header = "core/renderer/nr/nr_carry_match.h"
+
+[[export]]
+name = "tri_pos_dist"
+as = "nr_tri_pos_dist"
+header = "core/renderer/nr/nr_carry_match.h"
+
+[[export]]
+name = "carry_side_fit"
+as = "nr_carry_side_fit"
+header = "core/renderer/nr/nr_carry.h"

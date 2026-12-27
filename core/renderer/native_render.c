@@ -368,8 +368,8 @@ typedef struct {
 #define OSD_GLYPH_MAX   OPENPETE_OSD_GLYPH_MAX
 /* The INTERNAL stored tri: the feeder-facing openpete_scene_tri plus
  * the routing state that travels through the add_tri arguments. Private to
- * this TU - feeders can't write routing fields (no such field exists on their
- * type), and no API ever hands a stored tri back out. The feeder tri is a
+ * the renderer's own files - feeders can't write routing fields (no such field
+ * exists on their type), and no API ever hands a stored tri back out. The feeder tri is a
  * strict LAYOUT PREFIX (asserted below), so the store is a prefix memcpy. */
 typedef struct {
     openpete_scene_vert v[3];
