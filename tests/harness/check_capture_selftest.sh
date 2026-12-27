@@ -54,6 +54,8 @@ SH
 sed '/bound-words/d' "$WORK/game" > "$WORK/older"
 chmod +x "$WORK/game" "$WORK/older"
 export STANDIN_PICTURE="$WORK/one.png" OPENPETE_BIN="$WORK/game" OPENPETE_DISC="$WORK/disc"
+# The stand-ins use no memory: one claim of 1 MiB, granted at once, covers them all, and none waits as a game does.
+CJ_BUDGET_MIB=1000000 op_mem_claim 1 "a stand-in" || exit $?
 
 # one <want 0|1> <what> <stand-in's end> <outputs> [run args...]: one pg_capture, its verdict against want.
 one() {

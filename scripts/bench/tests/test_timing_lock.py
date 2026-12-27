@@ -93,7 +93,7 @@ class TimingLockTest(unittest.TestCase):
 
     def test_stale_lock_after_owner_killed(self):
         p = subprocess.Popen([sys.executable, os.path.join(BENCH, "timing_lock.py"), "run",
-                              "--purpose", "doomed", "--", "sleep", "3"],
+                              "--purpose", "doomed", "--", "sleep", "30"],
                              stderr=subprocess.DEVNULL)
         for _ in range(100):
             if timing_lock.state()["lock"]:
@@ -104,7 +104,12 @@ class TimingLockTest(unittest.TestCase):
         p.wait()
         ind = os.path.join(self.dir, "TIMING-WINDOW")
         self.assertTrue(os.path.exists(ind), "SIGKILL leaves the indicator behind")
-        st = timing_lock.state()
+        # A child between its fork and its exec still has the lock's descriptor.
+        for _ in range(100):
+            st = timing_lock.state()
+            if not st["held"]:
+                break
+            time.sleep(0.05)
         self.assertFalse(st["held"])
         self.assertFalse(os.path.exists(ind), "state() removes the stale indicator")
         h = timing_lock.try_acquire("next")
