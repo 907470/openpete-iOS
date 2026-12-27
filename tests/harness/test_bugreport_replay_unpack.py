@@ -23,7 +23,9 @@ Directory bundles: a member that is a symlink, and a member under a
 symlinked directory, are refused.
 
 Owned names: a member under sandbox/ (the replay's own sandbox root inside
-the scratch directory) is refused and nothing is written there.
+the scratch directory) is refused and nothing is written there, whatever the
+spelling: a `.` or an empty component, and a trailing dot or blank, which
+Windows drops.
 
 Scratch reset: a symlink to a sentinel directory planted in a marked scratch
 directory is removed and the sentinel's file survives.
@@ -171,6 +173,18 @@ class Unpack(unittest.TestCase):
         mem = members()
         b = write_zip(self.d / "dupm.zip", mem, man=manifest(mem, list(mem) + ["anchor.state"]))
         self.assert_refused(b, "listed twice")
+
+    def test_member_under_another_spelling(self):
+        """Names that lead to an owned or a listed file by another spelling; each is refused before a byte is written."""
+        for name in ("./sandbox/config/openpete/openpete.toml", "x/./y.bin", "x//y.bin", "x/", "sandbox./x",
+                     "SANDBOX /x", ".\\sandbox\\x"):
+            with self.subTest(name=name):
+                mem = members()
+                mem[name] = b"[video]\n"
+                b = write_zip(self.d / "spelled.zip", mem)
+                self.assert_refused(b, "sandbox/")
+                self.assertFalse((self.scratch / "sandbox" / "config").exists())
+                b.unlink()
 
     def test_member_under_owned_sandbox(self):
         mem = members()
