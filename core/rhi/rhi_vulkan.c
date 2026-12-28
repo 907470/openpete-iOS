@@ -11042,13 +11042,25 @@ static uint64_t stage_facts(rhi_device *dev, const void *b, size_t n, uint32_t *
  *
  * @param dev Device holding the embedded-stage memo.
  * @param job The job, its twins resolved.
- * @param in Receives the tvs_ and tfs_ fields. */
+ * @param in Receives the tvs_ and tfs_ fields; of the ids of a mod's twin only those the engine hands it. */
 static void twin_facts(rhi_device *dev, const rhi_compile_job *job, pipe_stage_info *in)
 {
     if (!job->tb[1]) return;
     uint32_t fs_unread;   /* a fragment stage's inputs are varyings, not attributes */
     in->tvs_hash = stage_facts(dev, job->tb[0], job->tbn[0], &in->tvs_ids, &in->tvs_unread);
     in->tfs_hash = stage_facts(dev, job->tb[1], job->tbn[1], &in->tfs_ids, &fs_unread);
+    if (job->twin_words) in->tfs_ids &= RHI_SPEC_MOD_TWIN;
+}
+
+/** @brief Take the ids that are a mod's own out of what its stages declare, so that those constants keep their defaults.
+ *
+ * @param job The job; a stage given as SPIR-V words is a mod's.
+ * @param in Its stage facts; vs_ids and fs_ids change. */
+static void mod_stage_ids(const rhi_compile_job *job, pipe_stage_info *in)
+{
+    if (job->vert_words) in->vs_ids &= RHI_SPEC_MOD_VERTEX;
+    if (job->frag_words)
+        in->fs_ids &= job->desc.postfx ? 0u : job->desc.terrain_pipeline ? RHI_SPEC_MOD_TERRAIN : RHI_SPEC_MOD_CONTRACT;
 }
 
 void rhi_compile_job_set_slot_contest(rhi_compile_job *job, int on)
@@ -11077,6 +11089,7 @@ rhi_compile_job *rhi_compile_job_new(rhi_device *dev, const rhi_pipeline_desc *d
         uint32_t fs_unread;   /* a fragment stage's inputs are varyings, not attributes */
         in->fs_hash = stage_facts(dev, job->fb, job->fbn, &in->fs_ids, &fs_unread);
     }
+    mod_stage_ids(job, in);
     in->wvs_hash = stage_facts(dev, job->wb, job->wbn, &in->wvs_ids, &in->wvs_unread);
     if (!job->wb) in->wvs_hash = 0u;
     twin_facts(dev, job, in);

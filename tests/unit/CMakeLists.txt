@@ -1588,6 +1588,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     target_include_directories(mod_shader_compile_test PRIVATE
         ${CMAKE_SOURCE_DIR}/core/include
         ${CMAKE_SOURCE_DIR}/core/mods
+        ${CMAKE_SOURCE_DIR}/core/rhi
         ${CMAKE_SOURCE_DIR}/third_party)
     target_include_directories(mod_shader_compile_test SYSTEM PRIVATE
         ${CMAKE_BINARY_DIR}/third_party/glslang/include)
@@ -2414,8 +2415,9 @@ set_tests_properties(rhi_compile_pool_boot PROPERTIES SKIP_RETURN_CODE 77 LABELS
 
 # rhi_filter_const_test - constant 10 of a filtered twin carries its
 # pipeline's blend class, over every blend mode and texel filter, in the job's
-# key and in the copy it compiles from. Compiles rhi_vulkan.c in for its static
-# functions; no Vulkan device.
+# key and in the copy it compiles from, and a mod's stage is handed the ids of
+# its contract alone. Compiles rhi_vulkan.c in for its static functions; no
+# Vulkan device.
 get_property(OPENPETE_RHI_SOURCES GLOBAL PROPERTY OPENPETE_RHI_SOURCES)
 set(RHI_FILTER_CONST_SOURCES ${OPENPETE_RHI_SOURCES})
 list(FILTER RHI_FILTER_CONST_SOURCES EXCLUDE REGEX "rhi_vulkan\\.c$")

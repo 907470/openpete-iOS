@@ -332,7 +332,8 @@ sidecar matching the current interface hash (a stale sidecar refuses).
 
 `api->shader_register(self, "shaders/x.frag")` -> handle or -1; extension
 picks the stage. Reserved for the engine: push constants, every descriptor
-set except set 3 binding 1, input locations.
+set except set 3 binding 1, input locations, specialization `constant_id`s
+0 to 31 (your own start at 100 and keep their defaults).
 
 ### Post-process
 

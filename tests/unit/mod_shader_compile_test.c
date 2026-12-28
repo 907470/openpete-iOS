@@ -19,6 +19,9 @@
  * the wrong decorations fails too. The terrain profile holds its filter behind
  * the constant.
  *
+ * A material or decal shader without constants of its own must declare, in
+ * each profile, the constant ids the engine hands a mod's stage in that form.
+ *
  * Usage: mod_shader_compile_test <mods-dir> <sdk-dir> [<spirv-val> [--expect-moved]]
  * Exit 0 when every profile compiles, every rewritten module validates,
  * and at least one material fragment was compiled; 1 on any compile or
@@ -29,6 +32,7 @@
 #include "mod_glsl.h"
 #include "mod_spv_cdata.h"
 #include "mod_twin.h"
+#include "rhi.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -47,6 +51,7 @@ static shader_ref_t s_found[MAX_SHADERS];
 static int s_n_found;
 static const char* s_spirv_val;   /* validator path, NULL = no validation */
 static int s_moved_modules;       /* rewritten modules */
+static int s_ids_modules;         /* modules whose constant ids were compared */
 
 static int is_dir(const char* p) {
     struct stat st;
@@ -158,6 +163,50 @@ static int filter_one(const shader_ref_t* r, const char* src, const char* profil
     return 1;
 }
 
+/** @brief Return the specialization constant ids below 32 a module declares, as bits.
+ *
+ * @param w The module.
+ * @param n Its word count. */
+static uint32_t spec_ids(const uint32_t* w, size_t n) {
+    enum { OP_DECORATE = 71, DEC_SPEC_ID = 1 };
+    uint32_t ids = 0;
+    for (size_t i = 5; i + 3 < n && (w[i] >> 16) != 0; i += w[i] >> 16)
+        if ((w[i] & 0xFFFFu) == OP_DECORATE && w[i + 2] == DEC_SPEC_ID && w[i + 3] < 32u) ids |= 1u << w[i + 3];
+    return ids;
+}
+
+/** @brief Fail a material or decal profile whose contract declares another set of constant ids than the engine hands a mod's stage in that form.
+ *
+ * Read from a shader that declares none of its own.
+ * @param r The shader.
+ * @param src Its source.
+ * @param profile The profile's name.
+ * @param w The module.
+ * @param n Its word count.
+ * @return 0, or 1 when it fails. */
+static int ids_one(const shader_ref_t* r, const char* src, const char* profile, const uint32_t* w, size_t n) {
+    const int decal = strstr(src, "openpete_psx_decal.glsl") != NULL;
+    if ((!decal && !strstr(src, "openpete_psx_material.glsl")) || strstr(src, "constant_id")) return 0;
+    const uint32_t have = spec_ids(w, n);
+    const uint32_t want = strcmp(profile, "terrain") == 0 ? RHI_SPEC_MOD_TERRAIN
+                          : strstr(profile, "filt")       ? RHI_SPEC_MOD_TWIN
+                                                          : RHI_SPEC_MOD_CONTRACT;
+    s_ids_modules++;
+    /* The decal contract has a part of the ids: no moby scope, slot rule or source tint. */
+    if (decal ? (have & ~want) == 0 && have != 0 : have == want) return 0;
+    printf("FAIL %s %s [%s] the contract declares constant ids %#x, a mod's stage is handed %#x (RHI_SPEC_MOD_* in rhi.h)\n",
+           r->mod, r->path, profile, (unsigned)have, (unsigned)want);
+    return 1;
+}
+
+/** @brief Print how many modules' constant ids were compared.
+ *
+ * @return 0, or 1 when none was. */
+static int ids_report(void) {
+    printf("%s constant ids compared on %d module(s)\n", s_ids_modules ? "mod_shader_compile:" : "FAIL: VACUOUS -", s_ids_modules);
+    return s_ids_modules == 0;
+}
+
 /* One profile; prints the verdict line, and the glslang log on failure. */
 static int compile_one(const shader_ref_t* r, const char* src, int stage,
                        const openpete_mod_glsl_include_t* inc,
@@ -174,7 +223,8 @@ static int compile_one(const shader_ref_t* r, const char* src, int stage,
     }
     printf("ok   %s %s [%s] %zu words\n", r->mod, r->path, profile, n);
     const int bad = stage == OPENPETE_MOD_GLSL_STAGE_FRAG &&
-                    (move_one(r, profile, words, n) | filter_one(r, src, profile, preamble, words, n));
+                    (move_one(r, profile, words, n) | filter_one(r, src, profile, preamble, words, n) |
+                     ids_one(r, src, profile, words, n));
     free(words);
     return bad;
 }
@@ -285,6 +335,7 @@ int main(int argc, char** argv) {
            material_mods[0] ? material_mods : " (none)");
     printf("mod_shader_compile: %d module(s) had constant tables moved%s\n", s_moved_modules,
            s_spirv_val ? " (each validated)" : " (no validator)");
+    failed += ids_report();
     if (materials == 0) {
         printf("FAIL: VACUOUS - no material fragment found under %s\n", mods_dir);
         return 1;

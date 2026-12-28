@@ -2097,6 +2097,21 @@ static inline int rhi_tex_filter_on_models(int filter) { return filter >= RHI_TE
  * that reads the source's alpha, 2 one whose source factor is constant. */
 #define RHI_SPEC_TEX_FILTER_BLEND_SHIFT 8
 
+/* The constant ids a mod's stage (one given as SPIR-V words) is handed, as
+ * bits; every other id is the mod's own and keeps its default. A fragment
+ * stage's are the ids its contract header declares, of the material or the
+ * shadow contract (openpete_psx_material.glsl, openpete_psx_decal.glsl); the
+ * post-process contract declares none. The forms the engine compiles from a
+ * mod's source add their own: the retained terrain's its NOTEX, its tint and
+ * the filter, a filtered twin the filter. A vertex stage has no contract
+ * header and is handed what the stock scene vertex stage declares.
+ * mod_shader_compile_test holds each fragment list to what the headers
+ * declare. */
+#define RHI_SPEC_MOD_CONTRACT (1u << 0 | 1u << 3 | 1u << 4 | 1u << 6 | 1u << 7 | 1u << 8)
+#define RHI_SPEC_MOD_TWIN     (RHI_SPEC_MOD_CONTRACT | 1u << RHI_SPEC_TEX_FILTER)
+#define RHI_SPEC_MOD_TERRAIN  ((RHI_SPEC_MOD_TWIN & ~(1u << 3)) | 1u << 2 | 1u << 9)
+#define RHI_SPEC_MOD_VERTEX   (1u << 0 | 1u << 1 | 1u << 6)
+
 /* Variant inputs of one compile, the creation-time state the variant
  * setters (rhi_set_affine_uv, rhi_set_notex, rhi_set_wireframe,
  * rhi_set_moby_truescope) and a rebuild request select for every pipeline

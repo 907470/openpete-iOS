@@ -58,6 +58,12 @@ shaders include `openpete_psx_material.glsl` or
 `openpete_psx_decal.glsl` instead; never both, since each claims the same
 descriptor set.
 
+A shader may declare specialization constants of its own; each keeps the
+default its declaration gives. The `constant_id`s 0 to 31 belong to the
+engine, which sets some of them; a mod's own start at 100. An older shader
+that uses an id below 100 keeps its default too, unless its contract file
+declares that id. In a vertex stage the engine sets 0, 1 and 6.
+
 To ship without source, place `<path>.spv` where no source sits beside
 it, with a `<path>.spv.ihash` sidecar matching the current interface
 hash, which covers the mod API version and every `.glsl` file under
