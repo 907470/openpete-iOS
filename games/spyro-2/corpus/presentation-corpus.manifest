@@ -101,6 +101,10 @@ colossus-ice-skating|1473|200||1494,1503,1694,1696,1734
 # native draws the mirrored copy's tail and horns but not its body under
 # the player, which the guest draws. Blessed pre-fix.
 colossus-ice-skating@wall|1886|200||1886
+# metropolis-ice-shadow: Spyro on the mirror ice of Metropolis, a see-through
+# terrain face with the mirror world's floor 2048 units under it; his shadow
+# lies on the ice. 1479 is a tick, 1480 the intermediate leg after it.
+metropolis-ice-shadow|1479|2||1479,1480|--skip-to-level metropolis --player-pose 60752,107211,40000
 
 # summer-forest-collect-orb: the orb pickup with the 3D orb HUD icon at the
 # bottom edge. 1455 is the reported tick where the guest frames the orb icon
