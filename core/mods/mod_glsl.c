@@ -66,7 +66,9 @@ char* openpete_mod_glsl_read_file(const char* path, size_t* len_out) {
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
     READ_STEP(MOD_LT_IO_SIZE);
-    if (n < 0 || (size_t)n > OPENPETE_MOD_GLSL_SRC_MAX) { fclose(f); return NULL; }
+    const size_t plen = strlen(path);
+    const int module = plen > 4 && strcmp(path + plen - 4, ".spv") == 0;
+    if (n < 0 || (size_t)n > (module ? OPENPETE_MOD_GLSL_SPV_MAX : OPENPETE_MOD_GLSL_SRC_MAX)) { fclose(f); return NULL; }
     char* buf = (char*)malloc((size_t)n + 1);
     READ_STEP(MOD_LT_IO_ALLOC);
     if (!buf) { fclose(f); return NULL; }

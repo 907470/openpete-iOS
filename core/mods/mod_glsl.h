@@ -29,6 +29,7 @@ extern "C" {
 #define OPENPETE_MOD_GLSL_STAGE_FRAG 4   /* == GLSLANG_STAGE_FRAGMENT */
 
 #define OPENPETE_MOD_GLSL_SRC_MAX  (1u << 20)   /* 1 MiB file cap */
+#define OPENPETE_MOD_GLSL_SPV_MAX  (1u << 24)   /* and of a module, which passes 1 MiB for a heavy material */
 #define OPENPETE_MOD_GLSL_PATH_MAX 512
 
 /* The define that selects the retained-terrain engine half of
@@ -103,7 +104,8 @@ int openpete_mod_glsl_stage_from_path(const char* path);
  * @param len_out receives the byte count read, excluding the NUL; may be
  *        NULL.
  * @return the buffer, or NULL when the file does not open, is larger than
- *         OPENPETE_MOD_GLSL_SRC_MAX, or the allocation fails. */
+ *         OPENPETE_MOD_GLSL_SRC_MAX (OPENPETE_MOD_GLSL_SPV_MAX for a name
+ *         that ends in `.spv`), or the allocation fails. */
 char* openpete_mod_glsl_read_file(const char* path, size_t* len_out);
 
 /** @brief A source of file contents openpete_mod_glsl_read_file asks before opening the file (openpete_mod_glsl_read_hook_set).

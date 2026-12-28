@@ -624,6 +624,14 @@ static void names_and_sweep(const char* root) {
     check(own && n == 4 && memcmp(own, &word, 4) == 0, "nor are its own");
     free(own);
 
+    const size_t large = 300000;   /* words, past the size a source may have */
+    uint32_t* const big = (uint32_t*)calloc(large, sizeof *big);
+    check(big && openpete_mod_shader_cache_store(stamp, k_key, "", NULL, big, large, 1) == 0, "a module of more than a megabyte writes");
+    char* const back = cached(stamp, "", &n);
+    check(back && n == large * 4, "and reads");
+    free(back);
+    free(big);
+
     snprintf(src, sizeof src, "%s/t.frag", dir);
     put(src, "#version 450\n#extension GL_GOOGLE_include_directive : require\nlayout(location = 0) out vec4 o;\n"
              "void main() { o = vec4(0.0\n#include \"twice.glsl\"\n#include \"twice.glsl\"\n); }\n");
