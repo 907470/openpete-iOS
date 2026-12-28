@@ -939,7 +939,11 @@ the verdict line states how many checks ran and how many were owed. A line
 that a check reads must be in the log once.
 
 An error or a warning in the run's log is a FAIL, named once a kind with its
-count; none is excused. PsyCross's warnings and errors are lines of the same log.
+count. One warning is excused, in the windowed row alone:
+`pacer: sim slip: host stalled ...`, by which the pacer says that the loop came
+late for the wall clock. It does not say who held it up, and the row does not tell a
+loaded machine from a stall of openpete's own: `windowed: the loop came late for the
+wall clock N time(s), by N ms at most` is to be read. PsyCross's warnings and errors are lines of the same log.
 openpete says at its end how many of each it wrote (`log: said`), and the log
 must show as many errors and as many warnings, so a line lost, torn or doubled
 is seen. A line outside the log that speaks of a failure, or such text before a

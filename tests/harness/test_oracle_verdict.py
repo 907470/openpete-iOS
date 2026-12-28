@@ -244,6 +244,19 @@ class Verdicts(unittest.TestCase):
         got = found([f"[error] part{chr(97 + n)}: broken" for n in range(24)], 24, 0)
         self.assertEqual((len(got), got[-1][1]), (21, "and 4 more kinds of errors and warnings"))
 
+    def test_the_loop_of_a_windowed_run_comes_late(self):
+        """That the loop came late for the wall clock is no complaint of the windowed row, in this one sentence, as a warning, and counted; in every other row it is."""
+        slip = "[warn ] pacer: sim slip: host stalled 196.4 ms (dropped 11 VBL period(s) of wall time)"
+        for row, lines, said, texts in (
+                ("windowed", [slip, slip], "0 error(s) and 2 ", []), ("windowed", [slip], "0 error(s) and 0 ", ["the run said"]),
+                ("windowed", [slip + " again"], "0 error(s) and 1 ", ["the run says 1"]), ("windowed", [slip.replace("warn ", "error")], "1 error(s) and 0 ", ["the run says 1"]),
+                ("windowed", [slip, "[warn ] cd: lost"], "0 error(s) and 2 ", ["the run says 1 time(s): [warn] cd: lost"]), ("stock", [slip], "0 error(s) and 1 ", ["the run says 1"])):
+            want, log = oracle_fake.healthy(row)
+            log = log.replace("said 0 error(s) and 0 ", "said " + said).replace("music: summary", "".join(f"  1.0000 {line}\n" for line in lines) + "music: summary")
+            found = [f["text"] for f in ov.judge(want, log)["findings"]]
+            self.assertEqual(len(found), len(texts), (row, lines, found))
+            self.assertTrue(all(f.startswith(t) for f, t in zip(found, texts)), found)
+
     def test_complaints_at_a_stop(self):
         """Only the line of the failure the verifier names, and the schedule's own behind it, are the stop's, once each."""
         want, log = oracle_fake.healthy()

@@ -689,12 +689,18 @@ def check_stop(run):
     return out
 
 
+# The windowed row runs against the wall clock. This one warning says that the loop came late, not whether the machine or openpete itself held it up;
+# the ticks are as many and the same.
+LATE_LOOP = re.compile(r"pacer: sim slip: host stalled (\d+\.\d) ms \(dropped \d+ VBL period\(s\) of wall time\)")
+
+
 def check_complaints(run):
     """The run wrote no error and no warning, and as many of each as it says it wrote.
 
     The port's log and PsyCross's warnings and errors come out in one form; a line outside it that speaks of a failure is
     a complaint no one counted. Where the run stopped at a divergence, the one line that names it and the one that names
-    the schedule's failure behind it are of that finding's kind, once each."""
+    the schedule's failure behind it are of that finding's kind, once each. A windowed run may say that its loop came
+    late (LATE_LOOP); how often and by how much is noted."""
     said = re.findall(r"log: said (\d+) error\(s\) and (\d+) warning\(s\)", run.log)
     lines = [(m[1], m[2]) for m in LEVELLED.finditer(run.log) if m[1].startswith(("err", "warn"))]
     shown = tuple(str(sum(level.startswith(word) for level, _ in lines)) for word in ("err", "warn"))
@@ -706,6 +712,11 @@ def check_complaints(run):
     # What stands on a line before the log's own text is another stream's.
     outside = ((line, line[:m.start()] if (m := LEVELLED.search(line)) else line) for line in run.log.splitlines())
     lines += [("no level", line) for line, text in outside if not line.startswith("[psx-oracle]") and OUTSIDE.search(text)]
+    if run.want["windowed"]:
+        late = [x for x in lines if x[0] == "warn" and LATE_LOOP.fullmatch(x[1])]
+        lines = [x for x in lines if x not in late]
+        worst = max((float(LATE_LOOP.fullmatch(text)[1]) for _, text in late), default=0)
+        run.note(f"windowed: the loop came late for the wall clock {len(late)} time(s), by {worst:.1f} ms at most, held up by the machine or by openpete")
     allowed, seen = stop_lines(run), {}
     for level, text in lines:
         stop = next((x for x in allowed if level == "error" and re.fullmatch(re.escape(x) + r"(?: op=0x\w+ oracle=0x\w+ \(record \d+\))?", text)), None)
