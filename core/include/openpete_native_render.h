@@ -1911,12 +1911,11 @@ typedef struct {
     float plat_slack;
     int   valid;
 } openpete_shadow_decal_params;
-/** @brief Store the camera reconstruction parameters the shadow decal reads.
+/** @brief Store the camera reconstruction parameters the shadow decals of the scene being built read.
  *
- * Copies *p into the live block; NULL clears its valid field, which draws
- * the fan unmasked. Each scene publish snapshots the block into its ring
- * slot and a compose of that slot reads the snapshot; a compose of the
- * delayed history or the live accumulator reads the live block.
+ * NULL clears the valid field, which draws the fan unmasked. The parameters
+ * travel with the scene's player fans into every copy of the scene, so a
+ * compose reconstructs the terrain with the camera its scene was fed under.
  * @param p Parameters from the game, or NULL to invalidate. */
 void openpete_native_set_shadow_decal_params(const openpete_shadow_decal_params *p) OP_REQUIRES(sim);
 

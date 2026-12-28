@@ -498,18 +498,24 @@ static void cover_planes_clear(void) {
     s_cvp_n = 0;
 }
 
-/* The player shadow fans of one scene, in feed order (openpete_native_render.h).
- * The feed adds a fan and the untextured SHADOW triangles that name it in one
- * call. */
-typedef struct { int n; openpete_shadow_footprint fan[OPENPETE_SHADOW_FANS]; } nr_shadow_fans;
+/* What the shadow decals of one scene read besides its triangles: the camera
+ * the scene was projected with, and the player shadow fans in feed order
+ * (openpete_native_render.h). The feed adds a fan and the untextured SHADOW
+ * triangles that name it in one call. */
+typedef struct {
+    openpete_shadow_decal_params cam;
+    int n;
+    openpete_shadow_footprint fan[OPENPETE_SHADOW_FANS];
+} nr_shadow_fans;
 static nr_shadow_fans s_shadow_fans OP_GUARDED_BY(sim);   /* the scene being built */
-/** @brief Empty the fan list at a scene wipe. */
+/** @brief Empty the fan list at a scene wipe; the camera stays until a feed sets the next. */
 static void shadow_fans_clear(void) OP_REQUIRES(sim) { s_shadow_fans.n = 0; }
-/** @brief Copy a fan list, the fans it holds alone.
+/** @brief Copy a scene's shadow camera and the fans it holds.
  * @param to Receives them.
  * @param from The list. */
 static void shadow_fans_copy(nr_shadow_fans *to, const nr_shadow_fans *from)
 {
+    to->cam = from->cam;
     to->n = from->n;
     memcpy(to->fan, from->fan, (size_t)from->n * sizeof from->fan[0]);
 }
@@ -668,8 +674,7 @@ typedef struct {
     uint32_t  drawenv_clear;
     int       geom[8];
     openpete_hud_vert *ovl; int ovl_cap, ovl_n;
-    openpete_shadow_decal_params shadow;
-    nr_shadow_fans shadow_fans;              /* the player fans the decal re-rasterizes */
+    nr_shadow_fans shadow_fans;              /* the shadow decals' camera and player fans */
     nr_cover_block cover;                    /* the portal planes the blended world tests */
     nr_snap_table  snap;                     /* the sunk-pickup contact planes */
     openpete_occl_camera occl_cam;           /* camera this scene was projected from */
@@ -4696,7 +4701,6 @@ typedef struct {
     int      n;                                    /* s_scene_n: the accumulator's count */
     const int *geom;                               /* s_geom_in: display then clip rect */
     const openpete_hud_vert *ovl; int ovl_n;       /* the mod overlay list */
-    const openpete_shadow_decal_params *shadow;    /* s_shadow_decal */
     const nr_shadow_fans *shadow_fans;             /* scene_select_shadow_fans */
     const openpete_occl_camera *occl_cam;          /* s_occl_cam_live */
     const bw_order_t *bw;                          /* s_bw */
@@ -8576,17 +8580,10 @@ static void tercache_clip_params(const nr_view *view, openpete_tercache_clip *ou
 
 /* ---- depth-aware shadow decal: the shared WORLD-opaque depth pre-pass ------ */
 
-/* Camera reconstruction params from the game (openpete_native_render.h); the
- * shadow feeder refreshes them every extract (incl. the sub-tick re-extract, so
- * they track the interpolated camera). Each ring slot snapshots them at
- * publish; the delayed history does not, so a compose of it reads the live
- * copy: a 1-present staleness moves the reconstruction by the camera's
- * per-present delta (a few world units), far under the wall_height threshold. */
-static openpete_shadow_decal_params s_shadow_decal OP_GUARDED_BY(sim);
 /* Documented at the declaration. */
 void openpete_native_set_shadow_decal_params(const openpete_shadow_decal_params *p) OP_REQUIRES(sim)
 {
-    if (p) s_shadow_decal = *p; else s_shadow_decal.valid = 0;
+    if (p) s_shadow_fans.cam = *p; else s_shadow_fans.cam.valid = 0;
 }
 
 /* Documented at the declaration. */
@@ -21612,13 +21609,13 @@ static uint32_t scene_select_clear(void) OP_REQUIRES(sim) {
     }
     return scene_clear_word();
 }
-/** @brief The shadow decal parameters of the composed scene: the slot's snapshot, or the live block inline. */
-static const openpete_shadow_decal_params *ps_shadow(void) { return s_ps_slot ? &s_ps_slot->shadow : ps_live()->shadow; }
 /** @brief The composed scene's player shadow fans, selected like ps_cover.
  * @return The list of the slot, or of the live source's selection. */
 static const nr_shadow_fans *ps_shadow_fans(void) {
     return s_ps_slot ? &s_ps_slot->shadow_fans : ps_live()->shadow_fans;
 }
+/** @brief The camera the composed scene's shadow decals reconstruct the terrain with: its own, never a later scene's. */
+static const openpete_shadow_decal_params *ps_shadow(void) { return &ps_shadow_fans()->cam; }
 /** @brief Return the player shadow fans of the live scene a compose selects, with scene_select_view's arms.
  * @return The list of the kept game scene, the history snapshot, the moved slot or the accumulator. */
 static const nr_shadow_fans *scene_select_shadow_fans(void) OP_REQUIRES(sim) {
@@ -21705,7 +21702,6 @@ static const nr_pack_fog *ps_pack_fog(void)
 static const scene_live_t *ps_live(void)
 {
     static const int no_geom[8];
-    static const openpete_shadow_decal_params no_shadow;
     static const nr_shadow_fans no_fans;
     static const openpete_occl_camera no_cam;
     static const bw_order_t no_bw;
@@ -21713,7 +21709,7 @@ static const scene_live_t *ps_live(void)
     static const nr_snap_table no_snap;
     static const scene_live_t none = { .cover = &no_cover, .snap = &no_snap,
                                        .frame = 0xFFFFFFFFu, .key = 0xFFFFFFFFu,
-                                       .geom = no_geom, .shadow = &no_shadow,
+                                       .geom = no_geom,
                                        .shadow_fans = &no_fans, .occl_cam = &no_cam,
                                        .bw = &no_bw };
     static _Atomic(int) s_unwrapped;
@@ -21744,7 +21740,6 @@ static const scene_live_t *ps_live_begin(scene_live_t *lv) OP_REQUIRES(sim)
     lv->geom = s_geom_in;
     lv->ovl = s_mod_overlay_verts;
     lv->ovl_n = s_mod_overlay_n;
-    lv->shadow = &s_shadow_decal;
     lv->shadow_fans = scene_select_shadow_fans();
     lv->occl_cam = &s_occl_cam_live;
     lv->bw = &s_bw;
@@ -21825,7 +21820,7 @@ static void slot_note_census(scene_slot_t *sl) {
 /** @brief Copy the live per-present compose inputs other than the scene's triangles and words into a slot.
  *
  * The inputs are the VBL, the feed key, the draw-environment clear, the display and clip
- * geometry, the mod overlay, the shadow decal's camera, the occlusion
+ * geometry, the mod overlay, the occlusion
  * camera, the blended-world order, the freeze-backdrop mode, the walk
  * census, the mod present context and the interned material slots: every
  * value a compose reads through the ps_* accessors while s_ps_slot points
@@ -21845,7 +21840,6 @@ static void slot_capture_inputs(scene_slot_t *sl) OP_REQUIRES_SHARED(sim) {
     }
     sl->ovl_n = sl->ovl_cap >= s_mod_overlay_n ? s_mod_overlay_n : 0;
     if (sl->ovl_n > 0) memcpy(sl->ovl, s_mod_overlay_verts, (size_t)sl->ovl_n * sizeof(openpete_hud_vert));
-    sl->shadow = s_shadow_decal;
     sl->occl_cam = s_occl_cam_live;
     sl->bw = s_bw;
     sl->freeze_retained = s_freeze_retained;

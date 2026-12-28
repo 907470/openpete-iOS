@@ -2476,6 +2476,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # A scene drawn later than the newest one keeps its own camera for the
+    # shadows' recovery of the ground.
+    foreach(_scene_camera_game spyro-1 spyro-3)
+        add_test(NAME shadow_scene_camera_${_scene_camera_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_scene_camera.sh
+                         --game ${_scene_camera_game} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(shadow_scene_camera_${_scene_camera_game} PROPERTIES
+            LABELS "presentation;shadow"
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # The remaining render paths of the shared feeder harness. Each is one
     # channel of tests/harness/check_feeder_subtick.sh, with its own manifest per
     # game; the game list per path is the set whose rows engage and pass

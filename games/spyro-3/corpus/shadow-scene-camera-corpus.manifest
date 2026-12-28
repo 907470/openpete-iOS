@@ -1,0 +1,5 @@
+# Presents of a scene other than the newest whose shadow is judged by
+# tests/harness/check_shadow_scene_camera.sh: <bk2> | <tick VBLs>. The camera
+# moves at each of them, so a shadow recovered with the newest scene's camera
+# stands beside its place.
+sunrise-spring-sunny-villa-portal-entry.bk2 | 2117,2119,2141,2143,2167,2169
