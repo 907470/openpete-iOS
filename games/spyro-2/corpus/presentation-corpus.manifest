@@ -105,6 +105,10 @@ colossus-ice-skating@wall|1886|200||1886
 # terrain face with the mirror world's floor 2048 units under it; his shadow
 # lies on the ice. 1479 is a tick, 1480 the intermediate leg after it.
 metropolis-ice-shadow|1479|2||1479,1480|--skip-to-level metropolis --player-pose 60752,107211,40000
+# metropolis-ice-flame: on the same ice Spyro flames towards the camera, so that
+# the flame crosses the place of his shadow. 1605 is a tick, 1598 and 1606 are
+# intermediate legs.
+metropolis-ice-flame|1597|200||1598,1605,1606
 
 # summer-forest-collect-orb: the orb pickup with the 3D orb HUD icon at the
 # bottom edge. 1455 is the reported tick where the guest frames the orb icon
