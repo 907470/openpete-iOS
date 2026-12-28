@@ -1637,7 +1637,8 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         target_link_libraries(mod_shader_stamp_test PRIVATE
             glslang glslang-default-resource-limits)
         target_link_options(mod_shader_stamp_test PRIVATE -Wl,--wrap=op_atomic_write_file)
-        set_target_properties(mod_shader_stamp_test PROPERTIES C_STANDARD 99)
+        # Under LTO the link drops the wrapped function (rhi_compile_stress below).
+        set_target_properties(mod_shader_stamp_test PROPERTIES C_STANDARD 99 INTERPROCEDURAL_OPTIMIZATION OFF)
         add_dependencies(mod_shader_stamp_test spyro1_sdk_stage)
         add_test(NAME mod_shader_stamp
                  COMMAND mod_shader_stamp_test ${_shader_dir}/sdk
