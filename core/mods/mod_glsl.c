@@ -370,8 +370,9 @@ static size_t compile_to(const char* src, int stage, const openpete_mod_glsl_inc
     }
     glslang_program_t* prog = glslang_program_create();
     glslang_program_add_shader(prog, sh);
+    const int keep = lines ? GLSLANG_MSG_KEEP_UNCALLED_BIT : 0;   /* a judge reads functions that nothing calls too */
     if (!glslang_program_link(prog, GLSLANG_MSG_SPV_RULES_BIT |
-                                    GLSLANG_MSG_VULKAN_RULES_BIT)) {
+                                    GLSLANG_MSG_VULKAN_RULES_BIT | keep)) {
         write_log(rep, "link", glslang_program_get_info_log(prog),
                   glslang_program_get_info_debug_log(prog));
         glslang_program_delete(prog);

@@ -111,17 +111,35 @@ static void shader_log(const char* dir, const char* shader, int line, const char
     fclose(f);
 }
 
-/** @brief Check one filter's file and log a refusal.
+/** @brief Log what an accepted file says that its author may not have meant.
+ *
+ * @param path The file. */
+static void log_notes(const char* path, const openpete_mod_filter_notes_t* n) {
+    if (n->counted)
+        OPL_INFO_F("mods", "%s:%d: nothing in the file shows that this loop ends, so the engine cuts it after %d turns at most and draws the pixel as nearest%s",
+                   path, n->counted_line, n->counted_turns, n->counted > 1 ? "; its other loops of that kind get as many or more" : "");
+    if (n->past_line)
+        OPL_INFO_F("mods", "%s:%d: place %d of an array that has %d: when no condition keeps this line from it, the engine takes place %d instead",
+                   path, n->past_line, n->past_index, n->past_size, n->past_size - 1);
+    if (n->bare_line)
+        OPL_INFO_F("mods", "%s:%d: this function can end without a return: its value is then any, and another one on another graphics card", path, n->bare_line);
+}
+
+/** @brief Check one filter's file and log a refusal, or what there is to say of an accepted one.
  *
  * @return The filter, or NULL when it is refused. */
 static const openpete_filter_t* arm_one(const openpete_mod_filter_t* row, const char* id, const char* dir) {
-    char why[480], at[16] = "";
-    int line = 0;
-    const openpete_filter_t* f = openpete_mod_filter_load(dir, row, &line, why, sizeof why);
-    if (f) return f;
-    shader_log(dir, row->shader, line, why);
-    if (line) snprintf(at, sizeof at, ":%d", line);
-    OPL_ERROR_F("mods", "%s/%s%s: %s - %s draws hard squares and shows SHADER ERROR in the TEX FILTER row", dir, row->shader, at, why, id);
+    char at[16] = "", path[2048];
+    openpete_mod_filter_report_t r;
+    const openpete_filter_t* f = openpete_mod_filter_load(dir, row, &r);
+    snprintf(path, sizeof path, "%s/%s", dir, row->shader);
+    if (f) {
+        log_notes(path, &r.notes);
+        return f;
+    }
+    shader_log(dir, row->shader, r.line, r.why);
+    if (r.line) snprintf(at, sizeof at, ":%d", r.line);
+    OPL_ERROR_F("mods", "%s%s: %s - %s draws hard squares and shows SHADER ERROR in the TEX FILTER row", path, at, r.why, id);
     return NULL;
 }
 

@@ -700,7 +700,6 @@ typedef struct {
     const scan_t*   sc;
     const strset_t* builtin;
     const strset_t* header;
-    const strset_t* own;    /* names prefixed even where a builtin has them, NULL none */
     sbuf_t*         out;
     const char*     prefix; /* what a prefixed identifier begins with         */
     int  k;                 /* the case index in the block names              */
@@ -718,9 +717,9 @@ static int in_struct(const walk_t* w) {
     return w->nstructs && w->structs[w->nstructs - 1] == w->brace && w->bracket == 0;
 }
 
-/** @brief Emit an identifier under the general rule: kept when a keyword, builtin, `gl_` name or contract header name, prefixed otherwise; op_material and the text's own names are always prefixed. */
+/** @brief Emit an identifier under the general rule: kept when a keyword, builtin, `gl_` name or contract header name, prefixed otherwise; op_material is always prefixed. */
 static void emit_general(walk_t* w, const tok_t* t) {
-    const int keep = !tok_is(t, "op_material") && !(w->own && set_has(w->own, t->s, t->len)) &&
+    const int keep = !tok_is(t, "op_material") &&
                      (set_has(w->builtin, t->s, t->len) || set_has(w->header, t->s, t->len) ||
                       (t->len > 3 && memcmp(t->s, "gl_", 3) == 0));
     if (!keep) sb_str(w->out, w->prefix);
@@ -868,12 +867,11 @@ int openpete_mod_link_glsl_name(const openpete_mod_link_ctx_t* ctx, const char* 
 }
 
 char* openpete_mod_link_prefix(const openpete_mod_link_ctx_t* ctx, const char* text, const char* prefix,
-                               const char* keep, const char* own) {
+                               const char* keep) {
     toks_t tk;
     if (tokenise(text, &tk) != 0) { free(tk.v); return NULL; }
-    strset_t keep_set = { NULL, 0, 0 }, own_set = { NULL, 0, 0 };
+    strset_t keep_set = { NULL, 0, 0 };
     set_add_words(&keep_set, keep);
-    set_add_words(&own_set, own);
     sbuf_t out = { NULL, 0, 0, 0 };
     scan_t sc;
     memset(&sc, 0, sizeof sc);
@@ -884,12 +882,10 @@ char* openpete_mod_link_prefix(const openpete_mod_link_ctx_t* ctx, const char* t
     w.sc = &sc;
     w.builtin = &ctx->builtin;
     w.header = &keep_set;
-    w.own = &own_set;
     w.out = &out;
     w.prefix = prefix;
     for (int i = 0; i < tk.n; i++) emit_tok(&w, &tk.v[i]);
     set_free(&keep_set);
-    set_free(&own_set);
     free(tk.v);
     return sb_take(&out);
 }

@@ -4,9 +4,13 @@
  * The text goes through glslang's preprocessor, is held against the rules
  * that its words can break (mod_filter_text.h), given names of its own,
  * compiled against a header that declares what an author is promised and
- * nothing else, and the module is judged (mod_spv_filter.h). What is compiled is
- * the text that is handed out. A refusal is one line about the first cause,
- * in the terms of the author's file.
+ * nothing else, and the module is judged (mod_spv_filter.h). Then every index
+ * gets a bound and every loop that is not known to end a counter
+ * (mod_filter_edit.h), and the module of that text is read once more for an
+ * index without a bound. So no filter reads or writes past an array or keeps
+ * the graphics card busy without an end, whatever its text says, and whoever
+ * puts the text into a module has nothing to add. A refusal is one line about
+ * the first cause, in the terms of the author's file.
  *
  * A pure function of its arguments; any thread with 512 KB of stack, since
  * the compiler recurses with the file's expressions. The file is not opened
@@ -28,6 +32,21 @@ extern "C" {
  * none that begins so. */
 #define OPENPETE_MOD_FILTER_PREFIX "op_flt_"
 
+/* What there is to say of a file, though it may be accepted. A line is one of
+ * the file, 0 for nothing to say. */
+typedef struct {
+    /* The loops that nothing in the file shows to end, and of them the one
+     * with the fewest turns: its line, and the turns the budget has for it when
+     * no other loop takes any. */
+    int counted, counted_line, counted_turns;
+    /* An index past its array's size, unless a condition that the check cannot
+     * follow keeps the place from it. */
+    int past_line, past_index, past_size;
+    /* The end of a function that may be reached without a return, whose value
+     * then is any. */
+    int bare_line;
+} openpete_mod_filter_notes_t;
+
 typedef struct {
     /* The filter for a module, malloc'd: no comment, directive or macro,
      * every name of its own with the prefix, op_filter and the names of the
@@ -36,8 +55,16 @@ typedef struct {
      * declared ahead of it, and has to stand ahead of a material's own text,
      * whose macros would otherwise reach into it. NULL when refused. */
     char* text;
+    /* A GLSL expression, a constant string: whether this call of op_filter used
+     * up the steps of the loops that are not known to end, for the function
+     * that has just called it. What the call left in w then means nothing: the
+     * pixel is drawn as for weights without a sum. NULL for a filter without
+     * such a loop, which never does. */
+    const char* spent;
+    openpete_mod_filter_notes_t notes;   /* its counted loops are those that `spent` speaks of */
     int   line;        /* the refusal's line of the file, 0 for the file as a whole */
     char  why[400];    /* the refusal without its line, "" for none                 */
+    int   in_file;     /* the refusal names a cause in the file, so another check comes to it again; 0 for one that memory running out may have caused */
 } openpete_mod_filter_source_t;
 
 /** @brief Check a filter's text and make it ready for a module.

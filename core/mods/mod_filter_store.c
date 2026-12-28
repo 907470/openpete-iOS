@@ -7,6 +7,7 @@
 #include "mod_filter_store.h"
 
 #include "mod_filter_source.h"
+#include "mod_filter_text.h"
 #include "mod_glsl.h"
 #include "openpete_thread_roles.h"
 #include "../host/sha256.h"
@@ -25,8 +26,7 @@ typedef struct entry {
     struct entry* next;
     char seen[65];                             /* hash of the file's bytes and the block's keys */
     openpete_filter_t* filter;         /* NULL when refused; shared by entries of equal content */
-    int  line;
-    char why[sizeof ((openpete_mod_filter_source_t*)0)->why];
+    openpete_mod_filter_report_t said;
 } entry_t;
 
 static const op_lock_cap_t s_store_lock;
@@ -81,7 +81,7 @@ static openpete_filter_t* filter_find(const char* key) OP_REQUIRES_CAP(s_store_l
 /** @brief Make a filter of a checked text, which it takes over.
  *
  * @return The filter, or NULL on allocation failure, the text freed. */
-static openpete_filter_t* filter_new(char* text, const openpete_mod_filter_t* row) {
+static openpete_filter_t* filter_new(char* text, const char* spent, const openpete_mod_filter_t* row) {
     openpete_filter_t* f = (openpete_filter_t*)calloc(1, sizeof *f);
     if (!f) {
         free(text);
@@ -89,6 +89,7 @@ static openpete_filter_t* filter_new(char* text, const openpete_mod_filter_t* ro
     }
     f->text = text;
     f->len = strlen(text);
+    f->spent = spent;
     f->footprint = row->footprint;
     f->picks = row->picks;
     f->sees = row->sees;
@@ -129,27 +130,25 @@ static entry_t* entry_check(const char* seen, const char* src, size_t len, const
     if (!e) return NULL;
     openpete_mod_filter_source_t got;
     snprintf(e->seen, sizeof e->seen, "%s", seen);
-    if (openpete_mod_filter_source_check(src, len, row->footprint, row->picks, row->sees, &got) != 0) {
-        e->line = got.line;
-        snprintf(e->why, sizeof e->why, "%s", got.why);
-        return e;
-    }
-    e->filter = filter_new(got.text, row);
+    const int refused = openpete_mod_filter_source_check(src, len, row->footprint, row->picks, row->sees, &got) != 0;
+    e->said = (openpete_mod_filter_report_t){ .line = got.line, .notes = got.notes };
+    snprintf(e->said.why, sizeof e->said.why, "%s", got.why);
+    if (refused) return e;
+    e->filter = filter_new(got.text, got.spent, row);
     if (e->filter) return e;
     free(e);
     return NULL;
 }
 
 const openpete_filter_t* openpete_mod_filter_load(const char* mod_dir, const openpete_mod_filter_t* row,
-                                                          int* line, char* why, size_t cap) {
+                                                  openpete_mod_filter_report_t* said) {
     char path[2048], seen[65];
     size_t len = 0;
-    *line = 0;
-    snprintf(why, cap, "%s", "");
+    memset(said, 0, sizeof *said);
     const int fits = snprintf(path, sizeof path, "%s/%s", mod_dir, row->shader) < (int)sizeof path;
     char* src = fits ? openpete_mod_glsl_read_file(path, &len) : NULL;
     if (!src) {
-        snprintf(why, cap, "the file is not there, cannot be read or is larger than %u KB", OPENPETE_MOD_GLSL_SRC_MAX / 1024u);
+        snprintf(said->why, sizeof said->why, "the file is not there, cannot be read or is larger than %u KB", OPENPETE_MOD_GLSL_SRC_MAX / 1024u);
         return NULL;
     }
     hash_of(src, len, row, seen);
@@ -164,11 +163,10 @@ const openpete_filter_t* openpete_mod_filter_load(const char* mod_dir, const ope
     }
     free(src);
     if (!e) {
-        snprintf(why, cap, "out of memory");
+        snprintf(said->why, sizeof said->why, "%s", OPENPETE_MOD_FILTER_NO_MEMORY);
         return NULL;
     }
-    *line = e->line;
-    snprintf(why, cap, "%s", e->why);
+    *said = e->said;
     return e->filter;
 }
 

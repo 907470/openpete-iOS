@@ -39,6 +39,30 @@ static int refuse(openpete_mod_filters_t* f, const char* fmt, ...) {
     return -1;
 }
 
+/** @brief Return whether a value as it is written in the file has the escape of a zero, which cuts the text it is read into. */
+static int writes_zero(const char* raw) {
+    if (!raw || raw[0] != '"') return 0;   /* no escapes between single quotes */
+    for (const char* p = raw; (p = strchr(p, '\\')) != NULL && p[1]; p += 2)
+        if (strncmp(p, "\\u0000", 6) == 0 || strncmp(p, "\\U00000000", 10) == 0) return 1;
+    return 0;
+}
+
+/** @brief Read a text of a table; one with a control character, which would break the log's line or cut the text, is refused.
+ *
+ * @param where How the line names the table.
+ * @return The text, whose `ok` is 0 for a value of another kind and after a refusal. */
+static toml_datum_t text_in(openpete_mod_filters_t* f, const char* where, const toml_table_t* t, const char* key) {
+    toml_datum_t d = toml_string_in(t, key);
+    if (!d.ok) return d;
+    int control = writes_zero(toml_raw_in(t, key));
+    for (const char* c = d.u.s; *c; c++) control |= (unsigned char)*c < 32 || *c == 127;
+    if (!control) return d;
+    (void)refuse(f, "%s: the text of %s holds a control character", where, key);
+    free(d.u.s);
+    d.ok = 0;
+    return d;
+}
+
 int openpete_mod_filter_texels(int footprint) {
     return footprint == OPENPETE_MOD_FILTER_2X2 ? 4 : footprint == OPENPETE_MOD_FILTER_4X4 ? 16 : 21;
 }
@@ -87,7 +111,7 @@ typedef struct {
  * @param what The words as the line lists them.
  * @return The word's index, or -1 after a refusal. */
 static int read_word(const row_t* r, const char* key, const char* const* words, int n, const char* what) {
-    toml_datum_t d = toml_string_in(r->t, key);
+    toml_datum_t d = text_in(r->f, r->where, r->t, key);
     int i = d.ok ? 0 : n;
     while (i < n && strcmp(d.u.s, words[i]) != 0) i++;
     if (i == n) i = d.ok ? refuse(r->f, "%s: %s is %s, not \"%.60s\"", r->where, key, what, d.u.s) : refuse(r->f, "%s: %s is %s", r->where, key, what);
@@ -102,7 +126,7 @@ static int name_kept(const char* name) { return strcmp(name, "none") == 0 || str
  *
  * @return 0, or -1 after a refusal. */
 static int read_name(row_t* r) {
-    toml_datum_t d = toml_string_in(r->t, "name");
+    toml_datum_t d = text_in(r->f, r->where, r->t, "name");
     if (!d.ok) return refuse(r->f, "%s: name is a text in quotes", r->where);
     const int had = openpete_mod_filter_find(r->f, d.u.s);
     r->row->name = d.u.s;
@@ -113,23 +137,26 @@ static int read_name(row_t* r) {
     return 0;
 }
 
-/** @brief Return whether a path stays in the folder it starts from: relative, without a drive or a step up. */
+/** @brief Return whether a path is one of a file in the folder it starts from: relative, without a drive or a step up, and not a folder's. */
 static int path_inside(const char* p) {
-    if (!p[0] || p[0] == '/' || p[0] == '\\' || strchr(p, ':')) return 0;
-    for (const char* s = p; s; s = strpbrk(s, "/\\")) {
-        s += *s == '/' || *s == '\\';
-        if (s[0] == '.' && s[1] == '.' && (s[2] == '\0' || s[2] == '/' || s[2] == '\\')) return 0;
+    const char* last = p;
+    if (!p[0] || p[0] == '/' || strchr(p, ':')) return 0;
+    for (const char* s = p; s; s = strchr(s, '/')) {
+        s += *s == '/';
+        if (s[0] == '.' && s[1] == '.' && (s[2] == '\0' || s[2] == '/')) return 0;
+        last = s;
     }
-    return 1;
+    return last[0] && strcmp(last, ".") != 0;
 }
 
 /** @brief Read `shader`: a path in the mod's folder.
  *
  * @return 0, or -1 after a refusal. */
 static int read_shader(row_t* r) {
-    toml_datum_t d = toml_string_in(r->t, "shader");
+    toml_datum_t d = text_in(r->f, r->where, r->t, "shader");
     if (!d.ok) return refuse(r->f, "%s: shader is the path of a file, in quotes", r->where);
     r->row->shader = d.u.s;
+    if (strchr(d.u.s, '\\')) return refuse(r->f, "%s: shader divides its folders with /, not with \\ as \"%.100s\" does", r->where, d.u.s);
     return path_inside(d.u.s) ? 0 : refuse(r->f, "%s: shader is the path of a file in the mod's folder, not \"%.100s\"", r->where, d.u.s);
 }
 
@@ -240,6 +267,8 @@ static int read_filter(openpete_mod_filters_t* f, const toml_table_t* t, int nth
         rc = refuse(f, "%s: sees = \"nothing\" goes with footprint = \"2x2\" alone", r.where);
     if (rc == 0 && row.sees == OPENPETE_MOD_FILTER_NOTHING && row.hold > 0.0f)
         rc = refuse(f, "%s: hold does not go with sees = \"nothing\"", r.where);
+    if (rc == 0 && row.hold > 0.0f && row.picks < 4)
+        rc = refuse(f, "%s: hold goes with picks = 4 or more, the four texels round the pixel", r.where);
     if (rc == 0 && row.turned && row.footprint != OPENPETE_MOD_FILTER_5X5)
         rc = refuse(f, "%s: turned goes with footprint = \"5x5\" alone", r.where);
     f->filter[f->n++] = row;
@@ -291,7 +320,7 @@ static int read_label(openpete_mod_filters_t* f, const toml_table_t* t, const ch
         if (!label_from(f->label, mod_name)) (void)label_from(f->label, mod_id);
         return 0;
     }
-    toml_datum_t d = toml_string_in(t, "label");
+    toml_datum_t d = text_in(f, "[texture_filter]", t, "label");
     if (!d.ok) return refuse(f, "[texture_filter]: label is a text in quotes");
     size_t n = 0, inked = 0;
     for (; drawn(d.u.s[n]); n++) inked += d.u.s[n] != ' ';
@@ -311,7 +340,7 @@ static int read_channels(openpete_mod_filters_t* f, const toml_table_t* t) {
     for (int k = 0; (name = toml_key_in(t, k)) != NULL; k++) {
         const int channel = openpete_mod_filter_channel(name);
         if (channel == -2) return refuse(f, "[texture_filter.channels]: there is no channel \"%.60s\", they are " CHANNEL_LIST, name);
-        toml_datum_t d = toml_string_in(t, name);
+        toml_datum_t d = text_in(f, "[texture_filter.channels]", t, name);
         if (!d.ok) return refuse(f, "[texture_filter.channels]: %s takes the name of a filter, in quotes", name);
         const int i = openpete_mod_filter_find(f, d.u.s);
         if (i == OPENPETE_MOD_FILTER_UNSET) (void)refuse(f, "[texture_filter.channels]: %s = \"%.60s\", and no [[filter]] has that name", name, d.u.s);

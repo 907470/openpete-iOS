@@ -285,10 +285,9 @@ int openpete_mod_link_glsl_name(const openpete_mod_link_ctx_t* ctx, const char* 
  * @param text The text, without comments, directives and macros.
  * @param prefix What each prefixed identifier begins with.
  * @param keep Names left as they are, separated by spaces.
- * @param own Names prefixed although GLSL has them, separated by spaces: what the text declares itself.
  * @return The malloc'd text, or NULL on allocation failure. */
 char* openpete_mod_link_prefix(const openpete_mod_link_ctx_t* ctx, const char* text, const char* prefix,
-                               const char* keep, const char* own);
+                               const char* keep);
 
 /** @brief Free a prepared member's text; the struct itself is the caller's.
  *

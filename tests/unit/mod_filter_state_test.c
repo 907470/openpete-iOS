@@ -40,10 +40,10 @@ void openpete_native_set_texture_filter(int bilinear) { s_native = bilinear; s_n
 int  openpete_native_get_texture_filter(void) { return s_native; }
 void openpete_mods_shader_log_path(const char* dir, const char* path, char* out, size_t cap) { snprintf(out, cap, "%s/%s.log", dir, path); }
 
-/** @brief Send stderr to a file, or with 0 back to where it went, and return how many lines about a table the file has got.
+/** @brief Send stderr to a file, or with 0 back to where it went, and return how many of the file's lines hold a text.
  *
  * @param on Whether the file is to take it. */
-static int log_lines(int on) {
+static int log_lines(int on, const char* text) {
     static int back = -1;
     char path[1400], line[1200];
     snprintf(path, sizeof path, "%s/log.txt", s_dir);
@@ -59,7 +59,7 @@ static int log_lines(int on) {
     close(back);
     int n = 0;
     FILE* f = fopen(path, "r");
-    while (f && fgets(line, sizeof line, f)) n += strstr(line, "texture filter table") != NULL;
+    while (f && fgets(line, sizeof line, f)) n += strstr(line, text) != NULL;
     if (f) fclose(f);
     return n;
 }
@@ -406,6 +406,28 @@ static void one_log(void) {
     CHECK(!get(A, "three.glsl.log")[0], "the log of an earlier load stays");
 }
 
+/** @brief What an accepted file may not mean is one line of the log at each load: a loop that the budget may cut short, with its line and its turns, and a place past an array; a loop that is known to end is none. */
+static void one_note(void) {
+#define LOOP FILTER("loop", "loop.glsl", "2x2", "1", "nothing")
+    static const struct { const char *loop, *says; int want; } k[] = {
+        { "while (w[0] < f.x) w[0] += 0.1;", "one/loop.glsl:3: nothing in the file shows that this loop ends, so the engine cuts it after ", 2 },
+        { "for (int i = 0; i < 3; i++) w[0] += 0.1;", "loop.glsl", 0 },
+        /* a refusal is all there is to say of its file */
+        { "for (float y = 0.0; y < f.x; y += 0.1) for (int i = 0; i < 9000; i++) w[0] += 0.1;", "so the engine cuts it", 0 },
+        { "vec2 none = vec2(0.0); if (none.x < f.x) for (int i = 0; i < 3; i++) w[i] = f.y;", "one/loop.glsl:3: place 1 of an array that has 1: when no condition keeps this line from it, the engine takes place 0 instead", 2 },
+        { "w[0] = f.x; }\nfloat unused(float x) { if (x > 0.5) return 1.0;", "one/loop.glsl", 0 } };
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+        char text[300];
+        snprintf(text, sizeof text, "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n{\n    %s\n}\n", k[i].loop);
+        put(A, "loop.glsl", text);
+        (void)log_lines(1, NULL);
+        load(A, LOOP TABLE "terrain = 'loop'\n");
+        load(A, LOOP TABLE "terrain = 'loop'\n");
+        const int n = log_lines(0, k[i].says);
+        CHECK(n == k[i].want, "%s: %d lines", k[i].loop, n);
+    }
+}
+
 /* What the threads of racing() share. */
 static SDL_AtomicInt s_stop, s_seen;
 
@@ -430,11 +452,11 @@ static int SDLCALL race_draw(void* arg) {
 /** @brief Check files of a mod, as the prepare worker does, until the loader stops. */
 static int SDLCALL race_check(void* arg) {
     static const openpete_mod_filter_t k_row = { .shader = "wide.glsl", .footprint = OPENPETE_FILTER_4X4, .picks = 2, .sees = OPENPETE_FILTER_TEXELS };
-    char dir[1200], why[400];
-    int line;
+    char dir[1200];
+    openpete_mod_filter_report_t said;
     snprintf(dir, sizeof dir, "%s/%s", s_dir, s_mod[A].id);
     while (!SDL_GetAtomicInt(&s_stop)) {
-        (void)openpete_mod_filter_load(dir, &k_row, &line, why, sizeof why);
+        (void)openpete_mod_filter_load(dir, &k_row, &said);
         SDL_Delay(1);
     }
     (void)arg;
@@ -513,13 +535,13 @@ static void one_line(void) {
     (void)tick(&t);
     for (int touched = 0; touched < 2; touched++)
         for (int on = 1; on >= 0; on--) {
-            (void)log_lines(1);
+            (void)log_lines(1, NULL);
             enable(A, on);
             for (int i = 0; i < 100; i++) {
                 if (touched) openpete_texture_filter_touch();
                 (void)tick(&t);
             }
-            const int n = log_lines(0), want = !on || touched;   /* it is on already the first time */
+            const int n = log_lines(0, "texture filter table"), want = !on || touched;   /* it is on already the first time */
             CHECK(n == want, "%d lines, want %d: mod %s, %s", n, want, on ? "on" : "off", touched ? "touched at every tick" : "left alone");
         }
     enable(A, 1);
@@ -552,6 +574,7 @@ int main(int argc, char** argv) {
     differs();
     keys();
     one_log();
+    one_note();
     told();
     one_line();
     at_the_start();

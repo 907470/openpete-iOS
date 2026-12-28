@@ -1759,12 +1759,16 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     # one that breaks it with the line and words of the refusal, the filters
     # under data/mod-filter, texts too large, too deep or too long, on a
     # thread with 1 MiB of stack, damaged modules, and an accepted filter in
-    # one module with a material of the same names.
-    add_executable(mod_filter_source_test
-        mod_filter_source_test.c
+    # one module with a material of the same names. What the check puts into a
+    # text is run on the host (spv_run.h): bounds of indices, counters of
+    # loops, and the picks of every accepted file against the author's text.
+    set(MOD_FILTER_SOURCE_SOURCES
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_edit.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_macros.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_text.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_words.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_filter.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
@@ -1775,18 +1779,37 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
         ${CMAKE_SOURCE_DIR}/core/diag/log.c
         ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+    add_executable(mod_filter_source_test mod_filter_source_test.c ${MOD_FILTER_SOURCE_SOURCES})
     target_include_directories(mod_filter_source_test PRIVATE
         ${CMAKE_SOURCE_DIR}/core/include
         ${CMAKE_SOURCE_DIR}/core/mods)
     target_include_directories(mod_filter_source_test SYSTEM PRIVATE
         ${CMAKE_BINARY_DIR}/third_party/glslang/include)
     target_link_libraries(mod_filter_source_test PRIVATE
-        glslang glslang-default-resource-limits)
+        glslang glslang-default-resource-limits $<$<NOT:$<PLATFORM_ID:Windows>>:m>)
     set_target_properties(mod_filter_source_test PROPERTIES C_STANDARD 11)
     add_dependencies(mod_filter_source_test spyro1_sdk_stage)
     add_test(NAME mod_filter_source_test
              COMMAND mod_filter_source_test ${_shader_dir}/sdk ${CMAKE_CURRENT_SOURCE_DIR}/data/mod-filter)
     set_tests_properties(mod_filter_source_test PROPERTIES LABELS "mods")
+
+    # mod_filter_memory_test - the same check with each of its allocations
+    # failing in turn: a refusal for lack of memory never names the file.
+    if(NOT WIN32 AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        add_executable(mod_filter_memory_test mod_filter_memory_test.c ${MOD_FILTER_SOURCE_SOURCES})
+        target_include_directories(mod_filter_memory_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/mods)
+        target_include_directories(mod_filter_memory_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_filter_memory_test PRIVATE glslang glslang-default-resource-limits m)
+        target_link_options(mod_filter_memory_test PRIVATE
+            -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc)
+        set_target_properties(mod_filter_memory_test PROPERTIES
+            C_STANDARD 11 INTERPROCEDURAL_OPTIMIZATION OFF)
+        add_test(NAME mod_filter_memory_test COMMAND mod_filter_memory_test)
+        set_tests_properties(mod_filter_memory_test PROPERTIES LABELS "mods")
+    endif()
 
     # mod_filter_state_test - what each channel is drawn with as mods are
     # loaded, switched off and on, reloaded and gone
@@ -1797,11 +1820,14 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         mod_filter_state_test.c
         ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_edit.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_macros.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_pick.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_state.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_store.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_text.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_words.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_filter.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c

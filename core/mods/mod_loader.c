@@ -2880,12 +2880,12 @@ static int mod_entry_neutral(const struct openpete_mod* mod, int depth) {
 static int prep_item_run(const prep_item_t* it) {
     if (!it->filter) return openpete_mods_shader_prepare(it->id, it->dir, it->path, it->pin) == 0 ? 0 : -1;
     openpete_mod_filter_t row = it->row;
-    char path[sizeof it->path], why[8];
-    int line;
+    char path[sizeof it->path];
+    openpete_mod_filter_report_t said;
     snprintf(path, sizeof path, "%s", it->path);
     row.name = NULL;
     row.shader = path;
-    return openpete_mod_filter_load(it->dir, &row, &line, why, sizeof why) ? 0 : -1;
+    return openpete_mod_filter_load(it->dir, &row, &said) ? 0 : -1;
 }
 
 /** @brief Prepare-worker step: prepare every listed item for the entry (prep_item_run).

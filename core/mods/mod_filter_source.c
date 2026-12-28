@@ -4,6 +4,8 @@
 #include "mod_filter_source.h"
 
 #include "mod_filter.h"
+#include "mod_filter_edit.h"
+#include "mod_filter_macros.h"
 #include "mod_filter_text.h"
 #include "mod_glsl.h"
 #include "mod_glsl_tokens.h"
@@ -27,12 +29,22 @@ static const char k_header[] =
     "int op_at(int x, int y) { return op_unknown_ + x + y; } "
     "vec3 op_key_rgb(uint key) { return vec3(op_unknown_ + int(key)); } ";
 
+/* Ahead of the header when the loops are marked. */
+static const char k_mark[] = "bool op_turn_(int k) { return true; } ";
+
 /* Names the text shares with the header. */
 static const char k_shared[] = "OpTexel op_at op_key_rgb op_filter";
 
 const char* openpete_mod_filter_source_header(void) { return k_header; }
 
-/** @brief Record the refusal.
+/* Bytes of the compiler's messages that are read. */
+#define LOG_MAX 4096
+
+/* The words that macros may write out, by the estimate of mod_filter_macros.h,
+ * which counts both arms of an #if: what the compiler still does in a moment. */
+#define MACRO_WORDS_MAX (8 * OPENPETE_MOD_FILTER_WORDS_MAX)
+
+/** @brief Record a refusal that names a cause in the file.
  *
  * @return -1. */
 static int refuse(openpete_mod_filter_source_t* o, int line, const char* fmt, ...) {
@@ -41,6 +53,17 @@ static int refuse(openpete_mod_filter_source_t* o, int line, const char* fmt, ..
     vsnprintf(o->why, sizeof o->why, fmt, ap);
     va_end(ap);
     o->line = line;
+    o->in_file = 1;
+    return -1;
+}
+
+/** @brief Record a refusal that another check of the same file may not come to, such as one for lack of memory.
+ *
+ * @param why It, "" when one is recorded already.
+ * @return -1. */
+static int refuse_unsure(openpete_mod_filter_source_t* o, const char* why) {
+    if (why[0]) (void)refuse(o, 0, "%s", why);
+    o->in_file = 0;
     return -1;
 }
 
@@ -48,27 +71,11 @@ static int refuse(openpete_mod_filter_source_t* o, int line, const char* fmt, ..
 /* the file as it is written                                           */
 
 /** @brief Return whether a word is a directive that a filter may use. */
-static int directive_listed(const char* s, size_t len) {
+static int directive_listed(const char* s) {
     static const char* const k[] = { "define", "undef", "if", "ifdef", "ifndef", "elif", "else", "endif", "error" };
     for (size_t i = 0; i < sizeof k / sizeof *k; i++)
-        if (strlen(k[i]) == len && memcmp(k[i], s, len) == 0) return 1;
+        if (strcmp(k[i], s) == 0) return 1;
     return 0;
-}
-
-/** @brief Judge a directive, whose name the preprocessor would keep to itself: one a filter cannot use, or a macro with a name of the engine's.
- *
- * @param s The text after its `#`.
- * @return 0, or -1 when it is refused. */
-static int directive_judge(openpete_mod_filter_source_t* o, const char* s, int line) {
-    s += strspn(s, " \t");
-    size_t len = 0;
-    while (id_char(s[len])) len++;
-    if (len && !directive_listed(s, len)) return refuse(o, line, "#%.*s cannot be used here", (int)(len > 60 ? 60 : len), s);
-    if (strncmp(s, "define", len) != 0 && strncmp(s, "undef", len) != 0) return 0;
-    s += len + strspn(s + len, " \t");
-    for (len = 0; id_char(s[len]);) len++;
-    if (!openpete_mod_filter_engine_name(s, len)) return 0;
-    return refuse(o, line, "the macro name \"%.*s\" begins like op_at, OP_PICKS and OpTexel, which are the engine's", (int)(len > 60 ? 60 : len), s);
 }
 
 /** @brief Return the length of the comment at a place, with the line break that ends a line comment left out; 0 for no comment, -1 for one that does not end. */
@@ -85,6 +92,40 @@ static long comment_length(const char* s) {
 
 /** @brief Return whether a backslash at a place joins the next line to its own. */
 static int joins_line(const char* s) { return s[0] == '\\' && (s[1] == '\n' || (s[1] == '\r' && s[2] == '\n')); }
+
+/** @brief Read the word at a place as the preprocessor does, which drops comments and blanks ahead of it and joins its lines first.
+ *
+ * @param s The text.
+ * @param word Receives the word, cut; "" when none stands there.
+ * @return The text behind it. */
+static const char* directive_word(const char* s, char word[64]) {
+    size_t n = 0;
+    for (long skip = 1; skip > 0;) {
+        skip = joins_line(s) ? (long)strcspn(s, "\n") + 1 : *s == ' ' || *s == '\t' ? 1 : s[0] == '/' && s[1] == '*' ? comment_length(s) : 0;
+        if (skip > 0) s += skip;
+    }
+    while (id_char(*s) || joins_line(s)) {
+        if (joins_line(s)) { s += strcspn(s, "\n") + 1; continue; }
+        if (n < 63) word[n++] = *s;
+        s++;
+    }
+    word[n] = '\0';
+    return s;
+}
+
+/** @brief Judge a directive, whose name the preprocessor would keep to itself: one a filter cannot use, or a macro with a name of the engine's.
+ *
+ * @param s The text after its `#`.
+ * @return 0, or -1 when it is refused. */
+static int directive_judge(openpete_mod_filter_source_t* o, const char* s, int line) {
+    char word[64];
+    s = directive_word(s, word);
+    if (word[0] && !directive_listed(word)) return refuse(o, line, "#%.60s cannot be used here", word);
+    if (strcmp(word, "define") != 0 && strcmp(word, "undef") != 0) return 0;
+    (void)directive_word(s, word);
+    if (!openpete_mod_filter_engine_name(word, strlen(word))) return 0;
+    return refuse(o, line, "the macro name \"%.60s\" begins like op_at, OP_PICKS and OpTexel, which are the engine's", word);
+}
 
 /** @brief Judge a character outside of comments.
  *
@@ -122,7 +163,7 @@ static int scan(openpete_mod_filter_source_t* o, const char* s) {
     return 0;
 }
 
-/** @brief Copy a file's bytes into a text, a byte order mark as blanks, and look through it.
+/** @brief Copy a file's bytes into a text, a byte order mark as blanks and a lone carriage return as a line break, and look through it.
  *
  * @return The malloc'd text, or NULL when it is refused. */
 static char* read_source(openpete_mod_filter_source_t* o, const char* src, size_t len) {
@@ -132,10 +173,12 @@ static char* read_source(openpete_mod_filter_source_t* o, const char* src, size_
     }
     if (memchr(src, 0, len)) { refuse(o, 0, "the file holds a zero byte: it is no text"); return NULL; }
     char* s = (char*)malloc(len + 1);
-    if (!s) { refuse(o, 0, "out of memory"); return NULL; }
+    if (!s) { refuse_unsure(o, OPENPETE_MOD_FILTER_NO_MEMORY); return NULL; }
     memcpy(s, src, len);
     s[len] = '\0';
     if (strncmp(s, "\xEF\xBB\xBF", 3) == 0) memset(s, ' ', 3);
+    for (char* p = s; (p = strchr(p, '\r')) != NULL; p++)
+        if (p[1] != '\n') *p = '\n';   /* a line's end to the compiler too */
     if (scan(o, s) == 0) return s;
     free(s);
     return NULL;
@@ -220,11 +263,11 @@ static int refuse_function(openpete_mod_filter_source_t* o, char* e) {
  * @param log The messages; changed.
  * @return -1. */
 static int refuse_compile(openpete_mod_filter_source_t* o, const openpete_mod_filter_text_t* t, char* log) {
-    unprefix(log);
     char* e = strstr(log, "ERROR: ");
     if (!e) {
         squeeze(log);
-        return refuse(o, 0, "does not compile: %s", log[0] ? log : "the compiler gave no reason");
+        (void)refuse(o, 0, "does not compile: %s", log[0] ? log : "the compiler gave no reason");
+        return refuse_unsure(o, "");
     }
     e += strlen("ERROR: ");
     int line = 0, at = 0;
@@ -238,6 +281,8 @@ static int refuse_compile(openpete_mod_filter_source_t* o, const openpete_mod_fi
         const int index = atoi(past + strlen("array index out of range '"));
         return refuse_index(o, t, line, indexed_in(t, line, index), index, 0);
     }
+    if (strstr(e, "overloaded functions must have the same"))
+        return refuse(o, line, "GLSL has a function with this name and these arguments already: give yours another name");
     if (strncmp(e, "'op_filter' :", 13) == 0) return refuse(o, 0, "op_filter needs another form: %s", openpete_mod_filter_form(t->sees_t));
     if (strncmp(e, "'' : ", 5) == 0) e += 5;   /* a message about no word */
     return refuse(o, line, "%s", e);
@@ -258,42 +303,161 @@ static int refuse_module(openpete_mod_filter_source_t* o, const openpete_mod_fil
         return refuse(o, f->line, "the global variable %s is written: a filter keeps nothing between two calls", f->name);
     case OPENPETE_MOD_SPV_FILTER_WHOLE:
         return refuse(o, f->line, "two whole OpTexel are compared: compare their members, such as a.key == b.key");
-    case OPENPETE_MOD_SPV_FILTER_TURNS:
-        return refuse(o, f->line, "nothing fixed in the file ends this loop: count from a number to a number; what depends on the pixel may only end it earlier");
+    case OPENPETE_MOD_SPV_FILTER_BUILT: return refuse(o, f->line, "a filter builds no OpTexel of its own");
+    case OPENPETE_MOD_SPV_FILTER_TURNS: return refuse(o, f->line, "nothing ends this loop");
     case OPENPETE_MOD_SPV_FILTER_LARGE:
         return refuse(o, 0, "%s holds more than %d numbers", !f->name[0] || strcmp(f->name, "indexable") == 0 ? "an array" : f->name, OPENPETE_MOD_SPV_FILTER_NUMBERS_MAX);
     case OPENPETE_MOD_SPV_FILTER_LONG:
         return refuse(o, f->line, "the filter takes more than %u steps for one pixel, every turn of its loops and every call counted", OPENPETE_MOD_SPV_FILTER_RUN_MAX);
     case OPENPETE_MOD_SPV_FILTER_NESTED: return refuse(o, f->line, "calls, branches and loops stand in one another too deep");
     case OPENPETE_MOD_SPV_FILTER_INDEX: return refuse_index(o, t, f->line, f->name, (int)f->number, f->size);
-    default: return refuse(o, f->line, "the compiler's output cannot be read");
+    default: return refuse_unsure(o, "the compiler's output cannot be read");
     }
 }
 
-/** @brief Compile the filter's own text between the header and an entry point, and judge the module.
+/** @brief Compile a filter's text between the header and an entry point that calls op_filter.
  *
- * @return 0, or -1 when the text is refused. */
-static int judge(openpete_mod_filter_source_t* o, const openpete_mod_filter_text_t* t) {
-    static const char k_form[] = "void main() { %svec2 f = vec2(0.0), px = vec2(0.0); ivec2 at[%d]; float w[%d]; op_filter(%sf, px, at, w); }\n";
-    const size_t head = strlen(k_header), len = strlen(o->text), cap = 4096;
-    char* src = (char*)malloc(head + len + sizeof k_form + 64);
-    char* log = (char*)calloc(1, cap);
-    uint32_t* spv = NULL;
-    size_t words = 0;
-    if (src && log) {
-        char texels[32] = "";
-        if (t->sees_t) snprintf(texels, sizeof texels, "OpTexel t[%d]; ", t->texels);
-        memcpy(src, k_header, head);
-        memcpy(src + head, o->text, len);
-        snprintf(src + head + len, sizeof k_form + 64, k_form, texels, t->picks, t->picks, t->sees_t ? "t, " : "");
-        words = openpete_mod_glsl_compile_text(src, log, cap, &spv);
-    }
-    int rc = words ? 0 : log ? refuse_compile(o, t, log) : refuse(o, 0, "out of memory");
-    openpete_mod_spv_filter_t f;
-    if (rc == 0 && !openpete_mod_spv_filter_ok(spv, words, "op_filter(", "OpTexel", &f)) rc = refuse_module(o, t, &f);
-    free(spv);
-    free(log);
+ * @param ahead What stands ahead of the header.
+ * @param log Receives the compiler's messages; LOG_MAX bytes.
+ * @param spv Receives the malloc'd words.
+ * @return Their count, or 0. */
+static size_t compile(const openpete_mod_filter_text_t* t, const char* ahead, const char* text, char* log, uint32_t** spv) {
+    static const char k_form[] = "void main() { %svec2 f, px; ivec2 at[%d]; float w[%d]; op_filter(%sf, px, at, w); }\n";
+    const size_t cap = strlen(ahead) + strlen(k_header) + strlen(text) + sizeof k_form + 64;
+    char texels[32] = "", *src = (char*)malloc(cap);
+    *spv = NULL;
+    log[0] = '\0';
+    if (!src) return 0;
+    if (t->sees_t) snprintf(texels, sizeof texels, "OpTexel t[%d]; ", t->texels);
+    const int n = snprintf(src, cap, "%s%s%s", ahead, k_header, text);
+    snprintf(src + n, cap - (size_t)n, k_form, texels, t->picks, t->picks, t->sees_t ? "t, " : "");
+    const size_t words = openpete_mod_glsl_compile_text(src, log, LOG_MAX, spv);
     free(src);
+    return words;
+}
+
+/** @brief Refuse a file because an edited form of it does not compile: by what the compiler says about the text itself.
+ *
+ * Where it has nothing against that the edit is at fault, or the compile of
+ * the edited form had no memory.
+ * @param log LOG_MAX bytes, overwritten.
+ * @return -1. */
+static int refuse_text(openpete_mod_filter_source_t* o, const openpete_mod_filter_text_t* t, char* log) {
+    uint32_t* spv = NULL;
+    const size_t words = compile(t, "", t->text, log, &spv);
+    free(spv);
+    return words ? refuse_unsure(o, "the engine cannot put its guards into this file") : refuse_compile(o, t, log);
+}
+
+/** @brief Give the names that the file shares with GLSL the filter's prefix, and then every other name.
+ *
+ * Where a function of the file has a name of GLSL's, the compiler says which
+ * calls are the file's: the text is compiled with every call in a line of its
+ * own. Where that fails, the function may be one that GLSL has with the same
+ * arguments, and all calls count as the file's.
+ * @param log LOG_MAX bytes, overwritten.
+ * @return The malloc'd text, or NULL when out of memory. */
+static char* name(const openpete_mod_filter_text_t* t, char* log) {
+    char* split = openpete_mod_filter_edit_calls(t->text, t->glsl);
+    uint8_t* called = NULL;
+    size_t lines = 2;
+    if (split && split[0]) {
+        for (const char* s = split; *s; s++) lines += *s == '\n';
+        called = (uint8_t*)calloc(lines, 1);
+        uint32_t* spv = NULL;
+        const size_t words = compile(t, "", split, log, &spv);
+        if (called && !words) memset(called, 1, lines);
+        if (called && words) openpete_mod_spv_filter_calls(spv, words, called, lines);
+        free(spv);
+    }
+    char *named = NULL, *text = NULL;
+    if (split && (called || !split[0])) named = openpete_mod_filter_edit_names(t->text, t->glsl, called, lines);
+    if (named) text = openpete_mod_link_prefix(t->glsl, named, OPENPETE_MOD_FILTER_PREFIX, k_shared);
+    free(named);
+    free(called);
+    free(split);
+    return text;
+}
+
+/** @brief Return the turns that the budget has for a counted loop when no other loop takes any: what the loops round it take for the turn it stands in is off already.
+ *
+ * @param round For each loop the number + 1 of the counted one round it.
+ * @param at Where the loops stand. */
+static int turns_of(const uint32_t* cost, const uint32_t* round, const openpete_mod_filter_loop_t* at, int k) {
+    uint32_t left = OPENPETE_MOD_SPV_FILTER_RUN_MAX;
+    for (uint32_t r = round[k]; r; r = round[r - 1]) left -= cost[r - 1] < left ? cost[r - 1] : left;
+    return (int)(left / cost[k]) - at[k].asks;
+}
+
+/** @brief Work out how many turns the counted loops get, and note the one with the fewest.
+ *
+ * @param text The text with its names.
+ * @param cost For each loop the steps of one turn, 0 for one that is known to end.
+ * @param round As turns_of has it.
+ * @return 0, or -1 when a loop would be cut in its first turn. */
+static int count_turns(openpete_mod_filter_source_t* o, const char* text, const uint32_t* cost, const uint32_t* round, int loops) {
+    openpete_mod_filter_loop_t* at = (openpete_mod_filter_loop_t*)calloc((size_t)loops + 1, sizeof *at);
+    int rc = 0;
+    if (!at || openpete_mod_filter_edit_loops(text, at, loops) != 0) {
+        free(at);
+        return refuse_unsure(o, OPENPETE_MOD_FILTER_NO_MEMORY);
+    }
+    for (int k = 0; rc == 0 && k < loops; k++) {
+        if (!cost[k]) continue;
+        const int turns = turns_of(cost, round, at, k);
+        if (turns < 1)
+            rc = refuse(o, at[k].line, "one turn of this loop takes %u steps: too many for a loop that is not known to end, which has %u for all its turns", cost[k], OPENPETE_MOD_SPV_FILTER_RUN_MAX);
+        if (!o->notes.counted++ || turns < o->notes.counted_turns) {
+            o->notes.counted_turns = turns;
+            o->notes.counted_line = at[k].line;
+        }
+    }
+    free(at);
+    return rc;
+}
+
+/** @brief Judge a text and find out what each of its loops costs.
+ *
+ * @param text The text with its names.
+ * @param cost Receives the malloc'd costs, 0 for a loop that is known to end.
+ * @param loops Receives their count.
+ * @param log LOG_MAX bytes, overwritten.
+ * @return 0, or -1 when the text is refused. */
+static int judge(openpete_mod_filter_source_t* o, const openpete_mod_filter_text_t* t, const char* text, uint32_t** cost, int* loops, char* log) {
+    uint32_t* spv = NULL;
+    char* marked = openpete_mod_filter_edit_marks(text, loops);
+    *cost = marked ? (uint32_t*)calloc(2 * (size_t)*loops + 1, sizeof **cost) : NULL;   /* and behind them the numbers of the loops round them */
+    if (!*cost) { free(marked); return refuse_unsure(o, OPENPETE_MOD_FILTER_NO_MEMORY); }
+    const size_t words = compile(t, k_mark, marked, log, &spv);
+    const openpete_mod_spv_filter_ask_t ask = { "OpTexel", OPENPETE_MOD_FILTER_TURN "(", *cost, *cost + *loops, *loops };
+    openpete_mod_spv_filter_t f;
+    int rc = words ? 0 : refuse_text(o, t, log);
+    if (rc == 0 && !openpete_mod_spv_filter_ok(spv, words, &ask, &f)) rc = refuse_module(o, t, &f);
+    if (rc == 0) {
+        o->notes = (openpete_mod_filter_notes_t){ .past_line = f.maybe.line, .past_index = (int)f.maybe.number, .past_size = f.maybe.size, .bare_line = f.bare };
+        rc = count_turns(o, text, *cost, ask.round, *loops);
+    }
+    free(spv);
+    free(marked);
+    return rc;
+}
+
+/** @brief Put the guards into a judged text, and see in its module that each index has its bound.
+ *
+ * @param log LOG_MAX bytes, overwritten.
+ * @return 0 with o->text and o->spent, or -1 when the text is refused. */
+static int guard(openpete_mod_filter_source_t* o, const openpete_mod_filter_text_t* t, const char* text, const uint32_t* cost, int loops, char* log) {
+    o->text = openpete_mod_filter_edit_guards(text, cost, loops, OPENPETE_MOD_SPV_FILTER_RUN_MAX);
+    if (!o->text || !cost) return refuse_unsure(o, OPENPETE_MOD_FILTER_NO_MEMORY);
+    for (int k = 0; k < loops; k++)
+        if (cost[k]) o->spent = OPENPETE_MOD_FILTER_LEFT " < 0";
+    uint32_t* spv = NULL;
+    const size_t words = compile(t, "", o->text, log, &spv);
+    openpete_mod_spv_filter_t f;
+    int rc = words ? 0 : refuse_text(o, t, log);
+    if (rc == 0 && !openpete_mod_spv_filter_bounded(spv, words, &f))
+        rc = f.why == OPENPETE_MOD_SPV_FILTER_INDEX ? refuse(o, f.line, "the engine finds no way to bound an index here: write it as name[index]") : refuse_module(o, t, &f);
+    free(spv);
     return rc;
 }
 
@@ -302,11 +466,41 @@ static int judge(openpete_mod_filter_source_t* o, const openpete_mod_filter_text
  * @param t The filter's row and its names of GLSL.
  * @return The malloc'd text, or NULL when it is refused. */
 static char* expand(openpete_mod_filter_source_t* o, const openpete_mod_filter_text_t* t, const char* src) {
-    char macros[64], log[4096] = "";
+    int at = 0;
+    const double words = openpete_mod_filter_macros_words(src, &at);
+    if (words < 0.0) {
+        (void)refuse_unsure(o, OPENPETE_MOD_FILTER_NO_MEMORY);
+        return NULL;
+    }
+    if (words > MACRO_WORDS_MAX) {
+        (void)refuse(o, at, "the macros write out more than %d words here: use a function", MACRO_WORDS_MAX);
+        return NULL;
+    }
+    char macros[64], log[LOG_MAX] = "";
     snprintf(macros, sizeof macros, "#define OP_PICKS %d\n#define OP_TEXELS %d\n", t->picks, t->texels);
     char* plain = openpete_mod_glsl_preprocess_text(src, macros, log, sizeof log);
     if (!plain) (void)refuse_compile(o, t, log);
     return plain;
+}
+
+/** @brief Judge a file whose macros are written out, and make it ready for a module.
+ *
+ * @param t The filter's row and its names of GLSL.
+ * @param log LOG_MAX bytes, overwritten.
+ * @return 0 with o->text, or -1 when it is refused. */
+static int make(openpete_mod_filter_source_t* o, openpete_mod_filter_text_t* t, char* log) {
+    if (openpete_mod_filter_text_judge(t) != 0) {
+        (void)refuse(o, t->line, "%s", t->why);
+        return t->no_memory ? refuse_unsure(o, "") : -1;
+    }
+    uint32_t* cost = NULL;
+    int loops = 0;
+    char* text = name(t, log);
+    int rc = text ? judge(o, t, text, &cost, &loops, log) : refuse_unsure(o, OPENPETE_MOD_FILTER_NO_MEMORY);
+    if (rc == 0) rc = guard(o, t, text, cost, loops, log);
+    free(cost);
+    free(text);
+    return rc;
 }
 
 int openpete_mod_filter_source_check(const char* src, size_t len, int footprint, int picks, int sees,
@@ -320,21 +514,17 @@ int openpete_mod_filter_source_check(const char* src, size_t len, int footprint,
     t.picks = picks;
     t.sees_t = sees != OPENPETE_MOD_FILTER_NOTHING;
     char* plain = expand(out, &t, file);
-    openpete_mod_link_ctx_t* glsl = openpete_mod_link_ctx_new("");
-    int rc = plain ? 0 : -1;
-    if (rc == 0 && !glsl) rc = refuse(out, 0, "out of memory");
+    openpete_mod_link_ctx_t* glsl = plain ? openpete_mod_link_ctx_new("") : NULL;
+    char* log = glsl ? (char*)malloc(LOG_MAX) : NULL;
     t.text = plain;
     t.glsl = glsl;
-    if (rc == 0 && openpete_mod_filter_text_judge(&t) != 0) rc = refuse(out, t.line, "%s", t.why);
-    if (rc == 0) {
-        out->text = openpete_mod_link_prefix(glsl, plain, OPENPETE_MOD_FILTER_PREFIX, k_shared, t.own);
-        rc = out->text ? judge(out, &t) : refuse(out, 0, "out of memory");
-    }
+    int rc = log ? make(out, &t, log) : plain ? refuse_unsure(out, OPENPETE_MOD_FILTER_NO_MEMORY) : -1;
     if (rc != 0) {
         free(out->text);
         out->text = NULL;
+        out->spent = NULL;
     }
-    free(t.own);
+    free(log);
     openpete_mod_link_ctx_free(glsl);
     free(plain);
     free(file);

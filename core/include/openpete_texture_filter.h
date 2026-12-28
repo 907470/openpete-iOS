@@ -36,6 +36,9 @@ enum { OPENPETE_FILTER_NOTHING, OPENPETE_FILTER_TEXELS };
 typedef struct openpete_filter {
     const char* text;      /* GLSL: op_filter and its helpers, every other name with a prefix of its own */
     size_t      len;       /* bytes of it, the NUL not counted                                           */
+    const char* spent;     /* GLSL, NULL for most filters: after a call of op_filter, whether it was cut
+                            * short in a loop. What it left in w then means nothing, and the pixel is
+                            * drawn as for weights without a sum                                         */
     int         footprint; /* OPENPETE_FILTER_2X2, _4X4, _5X5                                            */
     int         picks;     /* OP_PICKS                                                                   */
     int         sees;      /* OPENPETE_FILTER_NOTHING, _TEXELS                                           */

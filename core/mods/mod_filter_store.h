@@ -9,11 +9,19 @@
 #define OPENPETE_MOD_FILTER_STORE_H
 
 #include "mod_filter.h"
+#include "mod_filter_source.h"
 #include "openpete_texture_filter.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* What there is to say of a file. */
+typedef struct {
+    int  line;       /* the refusal's line of the file, 0 for the file as a whole */
+    char why[400];   /* the refusal, "" for none                                  */
+    openpete_mod_filter_notes_t notes;
+} openpete_mod_filter_report_t;
 
 /** @brief Read and check the file of one [[filter]] block, or return what an equal one gave before.
  *
@@ -22,12 +30,10 @@ extern "C" {
  * thread needs 512 KB of stack. Logs nothing.
  * @param mod_dir The mod's folder.
  * @param row The block.
- * @param line Receives the refusal's line of the file, 0 for the file as a whole.
- * @param why Receives the refusal, "" for none.
- * @param cap Size of @p why.
+ * @param said Receives what there is to say.
  * @return The filter, or NULL when it is refused. */
 const openpete_filter_t* openpete_mod_filter_load(const char* mod_dir, const openpete_mod_filter_t* row,
-                                                          int* line, char* why, size_t cap);
+                                                  openpete_mod_filter_report_t* said);
 
 /** @brief Return how many files were checked, those of equal bytes and keys counted once.
  *

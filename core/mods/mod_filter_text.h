@@ -12,11 +12,15 @@
 
 #include "mod_mat_link.h"
 
+/* The refusal that says nothing of the file. */
+#define OPENPETE_MOD_FILTER_NO_MEMORY "out of memory"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define OPENPETE_MOD_FILTER_DEPTH_MAX 500     /* operators, brackets and branches in one another */
+#define OPENPETE_MOD_FILTER_INDEX_MAX 40      /* indices in one another: the bound that each gets makes the tree of the compiler deeper, by some 2 KB of its stack */
 #define OPENPETE_MOD_FILTER_WORDS_MAX 32768   /* words and signs of a text                       */
 
 /* A text, what its manifest row says of it, and what was found. */
@@ -27,10 +31,9 @@ typedef struct {
     int   picks;                            /* OP_PICKS                                          */
     int   sees_t;                           /* whether op_filter gets the texels                 */
     char  t[32], at[32], w[32];             /* found: the names op_filter gives its arrays, cut  */
-    char* own;                              /* found: names the text declares at global scope that GLSL
-                                             * has too, separated by spaces; malloc'd            */
     int   line;                             /* the refusal's line, 0 for the text as a whole     */
     char  why[320];                         /* the refusal, "" for none                          */
+    int   no_memory;                        /* memory ran out, so the refusal says nothing of the text */
 } openpete_mod_filter_text_t;
 
 /** @brief Return whether a name begins as the engine's do: `op_`, `OP_`, or `Op` and a second capital letter.
@@ -42,7 +45,7 @@ int openpete_mod_filter_engine_name(const char* s, size_t len);
 
 /** @brief Hold a text against the rules; the refusal with the lowest line is reported.
  *
- * @param x The text, its first five fields filled and the rest zeroed; the caller frees x->own.
+ * @param x The text, its first five fields filled and the rest zeroed.
  * @return 0, or -1 when it breaks one. */
 int openpete_mod_filter_text_judge(openpete_mod_filter_text_t* x);
 
