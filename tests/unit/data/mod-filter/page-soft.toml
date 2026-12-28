@@ -1,0 +1,19 @@
+[mod]
+id      = "soft-ground"
+name    = "Soft Ground"
+version = "0.1.0"
+api     = 14
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+
+[[filter]]
+name      = "soft"
+shader    = "shaders/soft.glsl"
+footprint = "2x2"
+picks     = 4
+sees      = "nothing"
+
+[texture_filter]
+label = "SOFT GROUND"
+
+[texture_filter.channels]
+terrain = "soft"

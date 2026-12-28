@@ -93,18 +93,23 @@ int openpete_mod_glsl_has_terrain_profile(const char* src, int stage) {
            strstr(src, "openpete_psx_material.glsl") != NULL;
 }
 
-/** @brief Overwrite a compile log file with one phase's messages.
+/* Where a failed phase's messages go: a file, a buffer, or neither. */
+typedef struct { const char* path; char* buf; size_t cap; } report_t;
+
+/** @brief Write one failed phase's messages to a report.
  *
- * The file holds `[phase]`, then a, then b on their own lines; a NULL text
- * writes an empty line. An unopenable file is skipped silently.
- * @param log_path the log file path.
+ * A file is overwritten with `[phase]`, then a, then b on their own lines,
+ * a NULL text as an empty line; one that does not open is skipped
+ * silently. A buffer gets a alone, cut to its size.
+ * @param r the report.
  * @param phase the failed phase name.
  * @param a the first message text; may be NULL.
  * @param b the second message text; may be NULL. */
-static void write_log(const char* log_path, const char* phase,
+static void write_log(const report_t* r, const char* phase,
                       const char* a, const char* b) {
-    if (!log_path) return;
-    FILE* f = fopen(log_path, "wb");
+    if (r->buf) snprintf(r->buf, r->cap, "%s", a ? a : "");
+    if (!r->path) return;
+    FILE* f = fopen(r->path, "wb");
     if (!f) return;
     fprintf(f, "[%s]\n%s\n%s\n", phase, a ? a : "", b ? b : "");
     fclose(f);
@@ -116,9 +121,22 @@ size_t openpete_mod_glsl_compile(const char* src, int stage,
                                  const char* preamble, const char* log_path,
                                  uint32_t** out_words) {
     (void)src; (void)stage; (void)inc; (void)preamble; (void)out_words;
-    write_log(log_path, "compile",
+    const report_t rep = { log_path, NULL, 0 };
+    write_log(&rep, "compile",
               "engine built without glslang (OPENPETE_BUILD_GLSLANG=OFF); "
               "ship a prebuilt .spv + .spv.ihash sidecar instead", NULL);
+    return 0;
+}
+char* openpete_mod_glsl_preprocess_text(const char* src, const char* preamble, char* log, size_t cap) {
+    (void)src; (void)preamble;
+    const report_t rep = { NULL, log, cap };
+    write_log(&rep, "preprocess", "engine built without glslang (OPENPETE_BUILD_GLSLANG=OFF)", NULL);
+    return NULL;
+}
+size_t openpete_mod_glsl_compile_text(const char* src, char* log, size_t cap, uint32_t** out_words) {
+    (void)src; (void)out_words;
+    const report_t rep = { NULL, log, cap };
+    write_log(&rep, "compile", "engine built without glslang (OPENPETE_BUILD_GLSLANG=OFF)", NULL);
     return 0;
 }
 char* openpete_mod_glsl_preprocess(const char* src, int stage,
@@ -126,7 +144,8 @@ char* openpete_mod_glsl_preprocess(const char* src, int stage,
                                    const char* preamble, const char* log_path,
                                    size_t* len_out) {
     (void)src; (void)stage; (void)inc; (void)preamble; (void)len_out;
-    write_log(log_path, "preprocess",
+    const report_t rep = { log_path, NULL, 0 };
+    write_log(&rep, "preprocess",
               "engine built without glslang (OPENPETE_BUILD_GLSLANG=OFF)", NULL);
     return NULL;
 }
@@ -276,10 +295,17 @@ static glslang_shader_t* glsl_shader_new(const glslang_input_t* input, const cha
     return sh;
 }
 
-char* openpete_mod_glsl_preprocess(const char* src, int stage,
-                                   const openpete_mod_glsl_include_t* inc,
-                                   const char* preamble, const char* log_path,
-                                   size_t* len_out) {
+/** @brief Run glslang's preprocessor, the body of openpete_mod_glsl_preprocess and openpete_mod_glsl_preprocess_text.
+ *
+ * @param src The NUL-terminated source.
+ * @param stage The stage.
+ * @param inc The include context.
+ * @param preamble Text injected after #version, or NULL.
+ * @param rep Receives a failure's messages.
+ * @param len_out Receives the text length on success; may be NULL.
+ * @return The malloc'd text, or NULL on failure. */
+static char* preprocess_to(const char* src, int stage, const openpete_mod_glsl_include_t* inc,
+                           const char* preamble, const report_t* rep, size_t* len_out) {
     MOD_LT_BEGIN(lt0);
     glslang_input_t input;
     glsl_input_init(&input, src, stage, inc);
@@ -295,7 +321,7 @@ char* openpete_mod_glsl_preprocess(const char* src, int stage,
         out = code ? strdup(code) : NULL;
         if (out && len_out) *len_out = strlen(out);
     } else {
-        write_log(log_path, "preprocess", glslang_shader_get_info_log(sh),
+        write_log(rep, "preprocess", glslang_shader_get_info_log(sh),
                   glslang_shader_get_info_debug_log(sh));
     }
     MOD_LT_BEGIN(lt2);
@@ -304,17 +330,40 @@ char* openpete_mod_glsl_preprocess(const char* src, int stage,
     return out;
 }
 
-size_t openpete_mod_glsl_compile(const char* src, int stage,
-                                 const openpete_mod_glsl_include_t* inc,
-                                 const char* preamble, const char* log_path,
-                                 uint32_t** out_words) {
+char* openpete_mod_glsl_preprocess(const char* src, int stage,
+                                   const openpete_mod_glsl_include_t* inc,
+                                   const char* preamble, const char* log_path,
+                                   size_t* len_out) {
+    const report_t rep = { log_path, NULL, 0 };
+    return preprocess_to(src, stage, inc, preamble, &rep, len_out);
+}
+
+char* openpete_mod_glsl_preprocess_text(const char* src, const char* preamble, char* log, size_t cap) {
+    openpete_mod_glsl_include_t inc;
+    memset(&inc, 0, sizeof inc);
+    const report_t rep = { NULL, log, cap };
+    return preprocess_to(src, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc, preamble, &rep, NULL);
+}
+
+/** @brief Compile a source to SPIR-V, the body of openpete_mod_glsl_compile and openpete_mod_glsl_compile_text.
+ *
+ * @param src The NUL-terminated source.
+ * @param stage The stage.
+ * @param inc The include context.
+ * @param preamble Text injected after #version, or NULL.
+ * @param lines Nonzero to give the module an OpLine per source line.
+ * @param rep Receives a failure's messages.
+ * @param out_words Receives the malloc'd words on success.
+ * @return The word count, or 0 on failure. */
+static size_t compile_to(const char* src, int stage, const openpete_mod_glsl_include_t* inc,
+                         const char* preamble, int lines, const report_t* rep, uint32_t** out_words) {
     glslang_input_t input;
     glsl_input_init(&input, src, stage, inc);
     glslang_shader_t* sh = glsl_shader_new(&input, preamble);
     if (!sh) return 0;
     if (!glslang_shader_preprocess(sh, &input) ||
         !glslang_shader_parse(sh, &input)) {
-        write_log(log_path, "parse", glslang_shader_get_info_log(sh),
+        write_log(rep, "parse", glslang_shader_get_info_log(sh),
                   glslang_shader_get_info_debug_log(sh));
         glslang_shader_delete(sh);
         return 0;
@@ -323,13 +372,18 @@ size_t openpete_mod_glsl_compile(const char* src, int stage,
     glslang_program_add_shader(prog, sh);
     if (!glslang_program_link(prog, GLSLANG_MSG_SPV_RULES_BIT |
                                     GLSLANG_MSG_VULKAN_RULES_BIT)) {
-        write_log(log_path, "link", glslang_program_get_info_log(prog),
+        write_log(rep, "link", glslang_program_get_info_log(prog),
                   glslang_program_get_info_debug_log(prog));
         glslang_program_delete(prog);
         glslang_shader_delete(sh);
         return 0;
     }
-    glslang_program_SPIRV_generate(prog, (glslang_stage_t)stage);
+    if (lines) {
+        glslang_spv_options_t opt = { .generate_debug_info = true, .disable_optimizer = true };
+        glslang_program_SPIRV_generate_with_options(prog, (glslang_stage_t)stage, &opt);
+    } else {
+        glslang_program_SPIRV_generate(prog, (glslang_stage_t)stage);
+    }
     size_t words = glslang_program_SPIRV_get_size(prog);
     uint32_t* buf = words ? (uint32_t*)malloc(words * sizeof(uint32_t)) : NULL;
     if (buf) glslang_program_SPIRV_get(prog, buf);
@@ -341,6 +395,21 @@ size_t openpete_mod_glsl_compile(const char* src, int stage,
     if (!buf) return 0;
     *out_words = buf;
     return words;
+}
+
+size_t openpete_mod_glsl_compile(const char* src, int stage,
+                                 const openpete_mod_glsl_include_t* inc,
+                                 const char* preamble, const char* log_path,
+                                 uint32_t** out_words) {
+    const report_t rep = { log_path, NULL, 0 };
+    return compile_to(src, stage, inc, preamble, 0, &rep, out_words);
+}
+
+size_t openpete_mod_glsl_compile_text(const char* src, char* log, size_t cap, uint32_t** out_words) {
+    openpete_mod_glsl_include_t inc;
+    memset(&inc, 0, sizeof inc);
+    const report_t rep = { NULL, log, cap };
+    return compile_to(src, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc, NULL, 1, &rep, out_words);
 }
 #endif /* OPENPETE_NO_GLSLANG */
 

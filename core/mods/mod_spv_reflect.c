@@ -2,6 +2,8 @@
 
 #include "mod_spv_reflect.h"
 
+#include "mod_spv_walk.h"
+
 #include <string.h>
 
 enum {
@@ -20,18 +22,6 @@ enum { DEC_ARRAY_STRIDE = 6, DEC_MATRIX_STRIDE = 7, DEC_BINDING = 33, DEC_DESCRI
 #define SPV_DEPTH_MAX 8      /* nested struct and array levels a layout query follows */
 #define SPV_CALLS_MAX 256    /* functions a call-graph walk visits */
 #define SPV_FUNCS_MAX 256    /* functions a wholeness check looks calls up in */
-
-/** @brief Return the word count of the instruction at a word index, or 0 when it is malformed.
- *
- * @param w The module words.
- * @param n The word count.
- * @param i The instruction's first word; at or past n reads as 0.
- * @return The instruction's word count, 0 for a zero count or one that runs past the module. */
-static uint32_t ins_len(const uint32_t* w, size_t n, size_t i) {
-    if (i >= n) return 0;
-    const uint32_t wc = w[i] >> 16;
-    return (wc == 0 || wc > n - i) ? 0 : wc;
-}
 
 /** @brief Return whether an opcode declares a type, constant or global variable, or starts a function: the sections that follow the debug and annotation instructions in a module's logical layout. */
 static int past_annotations(uint32_t op) { return op >= 19u && op <= 60u; }

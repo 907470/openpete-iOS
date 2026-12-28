@@ -1,0 +1,20 @@
+[mod]
+id = "corner"
+name = "Corner"
+version = "0.1.0"
+api = 14
+game = ["spyro-1", "spyro-2", "spyro-3"]
+
+[[filter]]
+name = "corner"
+shader = "shaders/corner.glsl"
+footprint = "5x5"
+picks = 2
+sees = "texels"
+turned = true
+
+[texture_filter]
+label = "CORNER"
+
+[texture_filter.channels]
+any = "corner"

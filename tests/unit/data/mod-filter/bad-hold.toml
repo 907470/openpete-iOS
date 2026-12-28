@@ -1,0 +1,21 @@
+[mod]
+id      = "crisp-squares"
+name    = "CRISP SQUARE"
+version = "0.1.0"
+api     = 14
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+
+[[filter]]
+name      = "crisp"
+shader    = "shaders/crisp.glsl"
+footprint = "2x2"
+picks     = 4
+sees      = "nothing"
+hold = 0.5
+
+
+[texture_filter]
+label = "CRISP SQUARE"
+
+[texture_filter.channels]
+any = "crisp"

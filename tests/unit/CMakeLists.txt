@@ -1753,6 +1753,40 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
                      --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/data/mat-link)
     set_tests_properties(mod_material_link_vk PROPERTIES LABELS "mods;vulkan"
                          SKIP_RETURN_CODE 77)
+
+    # mod_filter_source_test - a texture filter's file checked by itself
+    # (core/mods/mod_filter_source.c): for each rule a text that keeps it and
+    # one that breaks it with the line and words of the refusal, the filters
+    # under data/mod-filter, texts too large, too deep or too long, on a
+    # thread with 1 MiB of stack, damaged modules, and an accepted filter in
+    # one module with a material of the same names.
+    add_executable(mod_filter_source_test
+        mod_filter_source_test.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_text.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
+        ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+        ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c
+        ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+    target_include_directories(mod_filter_source_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/mods)
+    target_include_directories(mod_filter_source_test SYSTEM PRIVATE
+        ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+    target_link_libraries(mod_filter_source_test PRIVATE
+        glslang glslang-default-resource-limits)
+    set_target_properties(mod_filter_source_test PROPERTIES C_STANDARD 11)
+    add_dependencies(mod_filter_source_test spyro1_sdk_stage)
+    add_test(NAME mod_filter_source_test
+             COMMAND mod_filter_source_test ${_shader_dir}/sdk ${CMAKE_CURRENT_SOURCE_DIR}/data/mod-filter)
+    set_tests_properties(mod_filter_source_test PROPERTIES LABELS "mods")
 endif()
 
 # rhi_smoketest --headless - the RHI self-checking cases on a surfaceless
@@ -1874,6 +1908,22 @@ set_target_properties(mod_mat_keys_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_mat_keys_test
          COMMAND mod_mat_keys_test ${CMAKE_SOURCE_DIR}/docs/src/modding/shaders.md)
 set_tests_properties(mod_mat_keys_test PROPERTIES LABELS "mods")
+
+# mod_filter_test - a mod's texture filters as its manifest declares them
+# (core/mods/mod_filter.c): for each rule a manifest that keeps it and one
+# that breaks it with the log's line, and the order in which a channel finds
+# its filter.
+add_executable(mod_filter_test
+    mod_filter_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
+    ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+target_include_directories(mod_filter_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_filter_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_filter_test COMMAND mod_filter_test ${CMAKE_CURRENT_SOURCE_DIR}/data/mod-filter)
+set_tests_properties(mod_filter_test PROPERTIES LABELS "mods")
 
 # mod_object_test - a mod's compiled object against its stamp
 # (core/mods/mod_object.c): an emptied, cut or missing object is stale, a

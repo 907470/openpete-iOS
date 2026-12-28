@@ -1,0 +1,39 @@
+[mod]
+id      = "storybook"
+name    = "Storybook"
+version = "0.1.0"
+api     = 14
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+
+[[filter]]
+name      = "round"
+shader    = "shaders/round.glsl"
+footprint = "5x5"
+picks     = 4
+sees      = "texels"
+turned    = true
+sum       = "light"
+
+[[filter]]
+name      = "sharp"
+shader    = "shaders/sharp.glsl"
+footprint = "4x4"
+picks     = 12
+sees      = "texels"
+hold      = 0.8
+
+[[filter]]
+name      = "soft"
+shader    = "shaders/soft.glsl"
+footprint = "2x2"
+picks     = 4
+sees      = "nothing"
+
+[texture_filter]
+label = "STORYBOOK"
+
+[texture_filter.channels]
+any     = "soft"
+terrain = "sharp"
+moby    = "round"
+player  = "none"

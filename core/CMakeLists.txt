@@ -256,6 +256,10 @@ add_library(openpete_core STATIC
     mods/mod_spv_cdata.c
     mods/mod_spv_reflect.c
     mods/mod_mat_link.c
+    mods/mod_filter.c
+    mods/mod_filter_source.c
+    mods/mod_filter_text.c
+    mods/mod_spv_filter.c
     mods/mod_shader.c
     mods/mod_shader_stamp.c
     mods/mod_shader_ihash.c

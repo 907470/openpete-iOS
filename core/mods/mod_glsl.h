@@ -140,6 +140,17 @@ size_t openpete_mod_glsl_compile(const char* src, int stage,
                                  const char* preamble, const char* log_path,
                                  uint32_t** out_words);
 
+/** @brief Compile a fragment source that includes nothing to SPIR-V with an OpLine per source line, its messages in memory.
+ *
+ * The compiler settings are those of openpete_mod_glsl_compile.
+ * @param src The NUL-terminated source, without `#include`.
+ * @param log Receives glslang's messages on failure, cut to @p cap.
+ * @param cap The buffer's size.
+ * @param out_words Receives the malloc'd SPIR-V words on success; untouched
+ *        on failure.
+ * @return The word count, or 0 on failure. */
+size_t openpete_mod_glsl_compile_text(const char* src, char* log, size_t cap, uint32_t** out_words);
+
 /** @brief Run only the glslang preprocessor over a source, under the same settings and include resolution as openpete_mod_glsl_compile.
  *
  * The result is glslang's preprocessed text: comments removed, macros
@@ -157,6 +168,16 @@ char* openpete_mod_glsl_preprocess(const char* src, int stage,
                                    const openpete_mod_glsl_include_t* inc,
                                    const char* preamble, const char* log_path,
                                    size_t* len_out);
+
+/** @brief Run glslang's preprocessor over a fragment source that includes nothing, its messages in memory.
+ *
+ * What stands in the result stands in its line of the source.
+ * @param src The NUL-terminated source, without `#include` and `#line`.
+ * @param preamble Text ahead of the source that makes no line, such as `#define` lines; or NULL.
+ * @param log Receives glslang's messages on failure, cut to @p cap.
+ * @param cap The buffer's size.
+ * @return The malloc'd NUL-terminated text, or NULL on failure. */
+char* openpete_mod_glsl_preprocess_text(const char* src, const char* preamble, char* log, size_t cap);
 
 /** @brief Build glslang's built-in symbol table for the engine's settings by preprocessing an empty `#version 450` fragment shader.
  *

@@ -268,6 +268,28 @@ int openpete_mod_link_build_compile(openpete_mod_link_ctx_t* ctx, int contract, 
  * @return 1 when refused, 0 otherwise. */
 int openpete_mod_link_discard_refused(int api_pin, const uint32_t* spv, size_t words);
 
+/** @brief Return whether a word is GLSL's own: a keyword, a reserved word, or the name of a builtin type or function.
+ *
+ * @param ctx The link context.
+ * @param s The word, not NUL-terminated.
+ * @param len Its length.
+ * @return 1 when it is, 0 otherwise. */
+int openpete_mod_link_glsl_name(const openpete_mod_link_ctx_t* ctx, const char* s, size_t len);
+
+/** @brief Prefix every identifier of a text that holds no interface block, so that the text can stand in one module with others.
+ *
+ * GLSL's own words, `gl_` names, the names in @p keep, struct member names
+ * and whatever stands after `.` stay as they are. White space and line
+ * breaks stay too, so every line keeps its number.
+ * @param ctx The link context; its names of GLSL alone are read.
+ * @param text The text, without comments, directives and macros.
+ * @param prefix What each prefixed identifier begins with.
+ * @param keep Names left as they are, separated by spaces.
+ * @param own Names prefixed although GLSL has them, separated by spaces: what the text declares itself.
+ * @return The malloc'd text, or NULL on allocation failure. */
+char* openpete_mod_link_prefix(const openpete_mod_link_ctx_t* ctx, const char* text, const char* prefix,
+                               const char* keep, const char* own);
+
 /** @brief Free a prepared member's text; the struct itself is the caller's.
  *
  * @param m The member; NULL does nothing. */

@@ -45,10 +45,19 @@ typedef enum {
  * @return The spelling, a constant string. */
 const char* mod_mat_key_name(mod_mat_key_t key);
 
+/** @brief Return the word of a list that a word outside it was probably meant as.
+ *
+ * The one at the smallest edit distance, the first of equals. A word that
+ * has to change in more than half its characters is no misspelling.
+ * @param word The word as written.
+ * @param words The list.
+ * @param n Its length.
+ * @return The listed word, or NULL when none is near. */
+const char* mod_word_nearest(const char* word, const char* const* words, int n);
+
 /** @brief Return the listed key an unlisted word was probably meant as.
  *
- * The key at the smallest edit distance, the first of equals. A word that
- * has to change in more than half its characters is no misspelling.
+ * mod_word_nearest over the keys.
  * @param word The word as written.
  * @return The key's spelling, or NULL when none is near. */
 const char* mod_mat_key_nearest(const char* word);

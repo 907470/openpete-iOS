@@ -700,8 +700,10 @@ typedef struct {
     const scan_t*   sc;
     const strset_t* builtin;
     const strset_t* header;
+    const strset_t* own;    /* names prefixed even where a builtin has them, NULL none */
     sbuf_t*         out;
-    int  k;                 /* the case index: the m<k>_ prefix and the block names */
+    const char*     prefix; /* what a prefixed identifier begins with         */
+    int  k;                 /* the case index in the block names              */
     int  brace, paren, bracket;
     int  layout_paren;      /* paren depth of an open layout( ... ), 0 none   */
     int  attr_bracket;      /* bracket depth of an open [[ ... ]] attribute, 0 none */
@@ -716,12 +718,12 @@ static int in_struct(const walk_t* w) {
     return w->nstructs && w->structs[w->nstructs - 1] == w->brace && w->bracket == 0;
 }
 
-/** @brief Emit an identifier under the general rule: kept when a keyword, builtin, `gl_` name or contract header name, prefixed otherwise; op_material is always prefixed. */
+/** @brief Emit an identifier under the general rule: kept when a keyword, builtin, `gl_` name or contract header name, prefixed otherwise; op_material and the text's own names are always prefixed. */
 static void emit_general(walk_t* w, const tok_t* t) {
-    const int keep = !tok_is(t, "op_material") &&
+    const int keep = !tok_is(t, "op_material") && !(w->own && set_has(w->own, t->s, t->len)) &&
                      (set_has(w->builtin, t->s, t->len) || set_has(w->header, t->s, t->len) ||
                       (t->len > 3 && memcmp(t->s, "gl_", 3) == 0));
-    if (!keep) sb_fmt(w->out, "m%d_", w->k, 0);
+    if (!keep) sb_str(w->out, w->prefix);
     sb_put(w->out, t->s, t->len);
 }
 
@@ -837,6 +839,8 @@ static int emit_member(openpete_mod_link_ctx_t* ctx, const openpete_mod_link_mem
     if (tokenise(m->text, &tk) != 0) { free(tk.v); return -1; }
     scan_t sc;
     scan_member(&tk, &sc);
+    char prefix[16];
+    snprintf(prefix, sizeof prefix, "m%d_", k);
     walk_t w;
     memset(&w, 0, sizeof w);
     w.tk = &tk;
@@ -844,6 +848,7 @@ static int emit_member(openpete_mod_link_ctx_t* ctx, const openpete_mod_link_mem
     w.builtin = &ctx->builtin;
     w.header = header;
     w.out = out;
+    w.prefix = prefix;
     w.k = k;
     for (int i = 0; i < tk.n; i++) {
         if (i == sc.blk_start) {
@@ -856,6 +861,37 @@ static int emit_member(openpete_mod_link_ctx_t* ctx, const openpete_mod_link_mem
     set_free(&sc.fields);
     free(tk.v);
     return 0;
+}
+
+int openpete_mod_link_glsl_name(const openpete_mod_link_ctx_t* ctx, const char* s, size_t len) {
+    return set_has(&ctx->builtin, s, len);
+}
+
+char* openpete_mod_link_prefix(const openpete_mod_link_ctx_t* ctx, const char* text, const char* prefix,
+                               const char* keep, const char* own) {
+    toks_t tk;
+    if (tokenise(text, &tk) != 0) { free(tk.v); return NULL; }
+    strset_t keep_set = { NULL, 0, 0 }, own_set = { NULL, 0, 0 };
+    set_add_words(&keep_set, keep);
+    set_add_words(&own_set, own);
+    sbuf_t out = { NULL, 0, 0, 0 };
+    scan_t sc;
+    memset(&sc, 0, sizeof sc);
+    sc.blk_start = sc.blk_end = sc.blk_open = sc.blk_close = sc.inst = -1;
+    walk_t w;
+    memset(&w, 0, sizeof w);
+    w.tk = &tk;
+    w.sc = &sc;
+    w.builtin = &ctx->builtin;
+    w.header = &keep_set;
+    w.own = &own_set;
+    w.out = &out;
+    w.prefix = prefix;
+    for (int i = 0; i < tk.n; i++) emit_tok(&w, &tk.v[i]);
+    set_free(&keep_set);
+    set_free(&own_set);
+    free(tk.v);
+    return sb_take(&out);
 }
 
 /* ------------------------------------------------------------------ */
