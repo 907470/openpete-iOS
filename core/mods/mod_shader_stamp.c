@@ -1,4 +1,4 @@
-/* mod_shader_stamp.c - the mod shader compile cache's stamp (see
+/* mod_shader_stamp.c - the files of the mod shader compile cache (see
  * mod_shader_stamp.h). */
 
 #include "mod_shader_stamp.h"
@@ -131,25 +131,104 @@ static int dep_path(const stamp_roots_t* r, const char* name, size_t n, char* ou
     return 0;
 }
 
-int openpete_mod_shader_stamp_write(const char* stamp_path, const char* key, const char* sdk_dir,
-                                    const openpete_mod_glsl_deps_t* deps) {
+/** @brief Build a stamp's text: the key's line, the count of files and a line for each path probed.
+ *
+ * @param stamp_path The stamp's path, which gives the mod's root.
+ * @param key The build key.
+ * @param sdk_dir The SDK root.
+ * @param deps The probed files, or NULL.
+ * @return The malloc'd text, or NULL when the list overflowed or changed under the compile, or an allocation fails. */
+static char* stamp_text(const char* stamp_path, const char* key, const char* sdk_dir,
+                        const openpete_mod_glsl_deps_t* deps) {
     const int n = deps ? deps->n : 0;
-    if (deps && deps->overflow) { remove(stamp_path); return -1; }
+    if (deps && (deps->overflow || deps->changed)) return NULL;
     const size_t cap = 160 + (size_t)n * (sizeof deps->path[0] + 72);
     char* text = (char*)malloc(cap);
-    if (!text) { remove(stamp_path); return -1; }
+    if (!text) return NULL;
     const stamp_roots_t roots = stamp_roots(stamp_path, sdk_dir);
     size_t len = (size_t)snprintf(text, cap, "%s\nfiles %d\n", key, n);
     for (int i = 0; i < n && len < cap; i++) {
         char hex[65] = "-";
-        if (deps->present[i] && openpete_mod_shader_file_hex(deps->path[i], hex) != 0) { free(text); remove(stamp_path); return -1; }
+        if (deps->present[i]) openpete_sha256_hex(deps->digest[i], hex);
         const char* rest;
         const char* tag = dep_name(&roots, deps->path[i], &rest);
         len += (size_t)snprintf(text + len, cap - len, "%s %s%s\n", hex, tag, rest);
     }
-    const int rc = len < cap ? op_atomic_write_file(stamp_path, text, len) : -1;
+    if (len < cap) return text;
     free(text);
-    if (rc != 0) remove(stamp_path);
+    return NULL;
+}
+
+/* A cache file's name ends in a dot, 16 digits and the extension. */
+#define CACHE_DIGITS 16
+static const char k_stamp_ext[] = ".hash", k_words_ext[] = ".spv";
+
+/** @brief Return the length of a cache file's name without its extension and, when they are there, the 16 digits in front of it; 0 for another extension. */
+static size_t cache_base(const char* name) {
+    const char* dot = strrchr(name, '.');
+    if (!dot || (strcmp(dot, k_stamp_ext) != 0 && strcmp(dot, k_words_ext) != 0)) return 0;
+    const size_t n = (size_t)(dot - name);
+    if (n <= CACHE_DIGITS || name[n - CACHE_DIGITS - 1] != '.') return n;
+    for (size_t i = n - CACHE_DIGITS; i < n; i++)
+        if (!strchr("0123456789abcdef", name[i])) return n;
+    return n - CACHE_DIGITS - 1;
+}
+
+void openpete_mod_shader_stamp_path(const char* build_dir, const char* name, const char* key, char* out, size_t cap) {
+    snprintf(out, cap, "%s/%s.%.*s%s", build_dir, name, CACHE_DIGITS, key, k_stamp_ext);
+}
+
+/** @brief Write the path of the words a stamp's text names: beside the stamp, under the first digits of the text's SHA-256.
+ *
+ * @param stamp_path The stamp's path.
+ * @param text The stamp's text.
+ * @param out Receives the path.
+ * @param cap Capacity of @p out. */
+static void words_path(const char* stamp_path, const char* text, char* out, size_t cap) {
+    openpete_sha256_ctx hc;
+    uint8_t digest[32];
+    char hex[65];
+    openpete_sha256_init(&hc);
+    openpete_sha256_update(&hc, text, strlen(text));
+    openpete_sha256_final(&hc, digest);
+    openpete_sha256_hex(digest, hex);
+    snprintf(out, cap, "%.*s.%.*s%s", (int)cache_base(stamp_path), stamp_path, CACHE_DIGITS, hex, k_words_ext);
+}
+
+/** @brief Delete the files of a stamp's name that are neither the stamp nor its words: those of an earlier source or include, and the names without digits that earlier versions wrote.
+ *
+ * @param stamp_path The stamp.
+ * @param words The words' path, in the same directory. */
+static void sweep(const char* stamp_path, const char* words) {
+    const char* const slash = strrchr(stamp_path, '/');
+    if (!slash) return;
+    const char* const keep[2] = { slash + 1, words + (slash + 1 - stamp_path) };
+    const size_t base = cache_base(keep[0]);
+    char dir[OPENPETE_MOD_SHADER_CACHE_PATH_MAX], path[sizeof dir + 256];
+    snprintf(dir, sizeof dir, "%.*s", (int)(slash - stamp_path), stamp_path);
+    DIR* d = opendir(dir);
+    const struct dirent* de;
+    while (d && (de = readdir(d)) != NULL) {
+        const char* const name = de->d_name;
+        if (strncmp(name, keep[0], base) != 0 || cache_base(name) != base) continue;
+        if (strcmp(name, keep[0]) == 0 || strcmp(name, keep[1]) == 0) continue;
+        const int n = snprintf(path, sizeof path, "%s/%s", dir, name);
+        if (n > 0 && n < (int)sizeof path) remove(path);
+    }
+    if (d) closedir(d);
+}
+
+int openpete_mod_shader_cache_store(const char* stamp_path, const char* key, const char* sdk_dir,
+                                    const openpete_mod_glsl_deps_t* deps, const uint32_t* words, size_t n,
+                                    int alone) {
+    char* text = stamp_text(stamp_path, key, sdk_dir, deps);
+    if (!text) return -1;
+    char path[OPENPETE_MOD_SHADER_CACHE_PATH_MAX];
+    words_path(stamp_path, text, path, sizeof path);
+    int rc = op_atomic_write_file(path, words, n * sizeof *words);
+    if (rc == 0) rc = op_atomic_write_file(stamp_path, text, strlen(text));
+    free(text);
+    if (rc == 0 && alone) sweep(stamp_path, path);
     return rc;
 }
 
@@ -218,7 +297,8 @@ static int stamp_next(stamp_iter_t* it) {
     return 1;
 }
 
-int openpete_mod_shader_stamp_current(const char* stamp_path, const char* key, const char* sdk_dir) {
+int openpete_mod_shader_stamp_current(const char* stamp_path, const char* key, const char* sdk_dir,
+                                      char* words, size_t cap) {
     MOD_LT_BEGIN(lt);
     char* text = openpete_mod_glsl_read_file(stamp_path, NULL);
     MOD_LT_END(MOD_LT_S_READ, lt);
@@ -229,6 +309,7 @@ int openpete_mod_shader_stamp_current(const char* stamp_path, const char* key, c
                stamp_open(&it, text, stamp_path, sdk_dir) == 0 ? 1 : -1;
     while (more > 0 && (more = stamp_next(&it)) > 0)
         if (!dep_current(it.want, it.path)) more = -1;
+    if (more == 0 && words) words_path(stamp_path, text, words, cap);
     free(text);
     return more == 0;
 }

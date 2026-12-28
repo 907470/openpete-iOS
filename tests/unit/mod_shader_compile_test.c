@@ -208,14 +208,12 @@ static int ids_report(void) {
 }
 
 /* One profile; prints the verdict line, and the glslang log on failure. */
-static int compile_one(const shader_ref_t* r, const char* src, int stage,
-                       const openpete_mod_glsl_include_t* inc,
-                       const char* profile, const char* preamble,
-                       const char* log_path) {
+static int compile_one(const shader_ref_t* r, const openpete_mod_glsl_input_t* in,
+                       const char* profile, const char* log_path) {
+    const int stage = in->stage;
     uint32_t* words = NULL;
     remove(log_path);
-    size_t n = openpete_mod_glsl_compile(src, stage, inc, preamble, log_path,
-                                         &words);
+    size_t n = openpete_mod_glsl_compile(in, NULL, log_path, &words);
     if (n == 0) {
         printf("FAIL %s %s [%s]\n", r->mod, r->path, profile);
         print_file(log_path);
@@ -223,8 +221,8 @@ static int compile_one(const shader_ref_t* r, const char* src, int stage,
     }
     printf("ok   %s %s [%s] %zu words\n", r->mod, r->path, profile, n);
     const int bad = stage == OPENPETE_MOD_GLSL_STAGE_FRAG &&
-                    (move_one(r, profile, words, n) | filter_one(r, src, profile, preamble, words, n) |
-                     ids_one(r, src, profile, words, n));
+                    (move_one(r, profile, words, n) | filter_one(r, in->src, profile, in->preamble, words, n) |
+                     ids_one(r, in->src, profile, words, n));
     free(words);
     return bad;
 }
@@ -256,19 +254,19 @@ static unsigned shader_contract(const char* src, int stage) {
 /** @brief Compile and check every profile a shader's contract has.
  *
  * @param r The shader.
- * @param src Its source.
- * @param stage Its stage.
+ * @param stock Its compile input, without a preamble.
  * @param contract Its contract bit.
- * @param inc The include resolver, set to the shader's directory.
  * @param log_path The compile log.
  * @param profiles Increased by the number compiled.
  * @return The number that failed. */
-static int compile_profiles(const shader_ref_t* r, const char* src, int stage, unsigned contract,
-                            const openpete_mod_glsl_include_t* inc, const char* log_path, int* profiles) {
+static int compile_profiles(const shader_ref_t* r, const openpete_mod_glsl_input_t* stock, unsigned contract,
+                            const char* log_path, int* profiles) {
     int failed = 0;
     for (size_t i = 0; i < sizeof k_profiles / sizeof k_profiles[0]; i++) {
         if (!(k_profiles[i].contracts & contract)) continue;
-        failed += compile_one(r, src, stage, inc, k_profiles[i].name, k_profiles[i].preamble, log_path);
+        openpete_mod_glsl_input_t in = *stock;
+        in.preamble = k_profiles[i].preamble;
+        failed += compile_one(r, &in, k_profiles[i].name, log_path);
         ++*profiles;
     }
     return failed;
@@ -313,10 +311,10 @@ int main(int argc, char** argv) {
         char* src = openpete_mod_glsl_read_file(r->path, NULL);
         if (!src) { printf("FAIL %s %s: unreadable\n", r->mod, r->path); failed++; continue; }
         int stage = openpete_mod_glsl_stage_from_path(r->path);
-        openpete_mod_glsl_include_t inc;
-        openpete_mod_glsl_include_init(&inc, r->path, sdk_dir);
+        openpete_mod_glsl_input_t in;
+        openpete_mod_glsl_input_init(&in, src, stage, NULL, r->path, sdk_dir);
         const unsigned contract = shader_contract(src, stage);
-        failed += compile_profiles(r, src, stage, contract, &inc, log_path, &profiles);
+        failed += compile_profiles(r, &in, contract, log_path, &profiles);
         if (contract & CONTRACT_MATERIAL) {
             materials++;
             if (!strstr(material_mods, r->mod)) {

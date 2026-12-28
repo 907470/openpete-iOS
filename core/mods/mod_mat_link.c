@@ -271,7 +271,6 @@ static int match_close(const toks_t* tk, int i, const char* open, const char* cl
 
 struct openpete_mod_link_ctx {
     char     sdk_shader_dir[OPENPETE_MOD_GLSL_PATH_MAX];
-    openpete_mod_glsl_include_t inc;   /* resolves in <sdk>/shaders */
     strset_t builtin;
     strset_t header[2][OPENPETE_MOD_LINK_PROFILES];
     int      header_state[2][OPENPETE_MOD_LINK_PROFILES];   /* 0 unread, 1 ready, 2 shared, -1 failed */
@@ -320,13 +319,25 @@ openpete_mod_link_ctx_t* openpete_mod_link_ctx_new(const char* sdk_dir) {
     openpete_mod_link_ctx_t* c = (openpete_mod_link_ctx_t*)calloc(1, sizeof *c);
     if (!c) return NULL;
     snprintf(c->sdk_shader_dir, sizeof c->sdk_shader_dir, "%s/shaders", sdk_dir);
-    char probe[OPENPETE_MOD_GLSL_PATH_MAX + 16];
-    snprintf(probe, sizeof probe, "%s/link.frag", c->sdk_shader_dir);
-    openpete_mod_glsl_include_init(&c->inc, probe, sdk_dir);
     set_add_words(&c->builtin, k_keywords);
     set_add_words(&c->builtin, k_builtin_fns);
     add_type_names(&c->builtin);
     return c;
+}
+
+/** @brief Fill the compile input of a fragment text whose includes resolve in the context's SDK shader directory, then in the directory of a path.
+ *
+ * @param in The input.
+ * @param ctx The context.
+ * @param text The text; must outlive the input.
+ * @param path The path; NULL for a text that is no file's, whose own directory is the SDK's.
+ * @param preamble The preamble, or NULL. */
+static void link_input(openpete_mod_glsl_input_t* in, const openpete_mod_link_ctx_t* ctx, const char* text,
+                       const char* path, const char* preamble) {
+    openpete_mod_glsl_input_init(in, text, OPENPETE_MOD_GLSL_STAGE_FRAG, path ? NULL : ctx->sdk_shader_dir,
+                                 path ? path : "link.frag", "");
+    snprintf(in->sdk_shader_dir, sizeof in->sdk_shader_dir, "%s", ctx->sdk_shader_dir);
+    in->preamble = preamble;
 }
 
 void openpete_mod_link_ctx_free(openpete_mod_link_ctx_t* ctx) {
@@ -431,9 +442,9 @@ static int header_build(openpete_mod_link_ctx_t* ctx, int contract, int profile,
     snprintf(src, sizeof src,
              "#version 450\n#extension GL_GOOGLE_include_directive : require\n#include \"%s\"\n",
              k_contract_header[contract]);
-    char* pre = openpete_mod_glsl_preprocess(src, OPENPETE_MOD_GLSL_STAGE_FRAG, &ctx->inc,
-                                             openpete_mod_link_profile_preamble(contract, profile),
-                                             "/dev/null", NULL);
+    openpete_mod_glsl_input_t in;
+    link_input(&in, ctx, src, NULL, openpete_mod_link_profile_preamble(contract, profile));
+    char* pre = openpete_mod_glsl_preprocess(&in, "/dev/null", NULL);
     toks_t tk = { NULL, 0, 0 };
     int state = -1;
     if (pre && tokenise(pre, &tk) == 0) {
@@ -1004,8 +1015,9 @@ static size_t module_compile(openpete_mod_link_ctx_t* ctx, const char* text, con
                              openpete_mod_link_compile_fn compile, void* user,
                              const char* log_path, uint32_t** words) {
     if (compile) return compile(user, text, preamble, log_path, words);
-    return openpete_mod_glsl_compile(text, OPENPETE_MOD_GLSL_STAGE_FRAG, &ctx->inc, preamble,
-                                     log_path, words);
+    openpete_mod_glsl_input_t in;
+    link_input(&in, ctx, text, NULL, preamble);
+    return openpete_mod_glsl_compile(&in, NULL, log_path, words);
 }
 
 /** @brief Run the constant-table move on a combined module unless OPENPETE_MOD_SPV_CDATA is 0; a module the rewrite rejects keeps its tables. */
@@ -1156,11 +1168,9 @@ static int member_text(openpete_mod_link_ctx_t* ctx, const char* src, const char
     char preamble[256];
     const char* prof = openpete_mod_link_profile_preamble(m->contract, m->profile);
     snprintf(preamble, sizeof preamble, "%s%s", k_contract_guard[m->contract], prof ? prof : "");
-    openpete_mod_glsl_include_t inc;
-    openpete_mod_glsl_include_init(&inc, src_path, "");
-    snprintf(inc.sdk_shader_dir, sizeof inc.sdk_shader_dir, "%s", ctx->sdk_shader_dir);
-    char* pre = openpete_mod_glsl_preprocess(src, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc, preamble,
-                                             log_path, NULL);
+    openpete_mod_glsl_input_t in;
+    link_input(&in, ctx, src, src_path, preamble);
+    char* pre = openpete_mod_glsl_preprocess(&in, log_path, NULL);
     if (!pre) return -1;
     sbuf_t body = { NULL, 0, 0, 0 }, exts = { NULL, 0, 0, 0 };
     split_member(pre, &body, &exts);

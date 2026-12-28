@@ -91,12 +91,11 @@ static int taken(const char *path, const char *sidecar)
 static void check_module(int m)
 {
     const char *const path = k_mod[m].path;
-    char src[700], side[80], hash[OPENPETE_MOD_IFACE_N][65];
-    openpete_mod_glsl_include_t inc;
+    char side[80], hash[OPENPETE_MOD_IFACE_N][65];
+    openpete_mod_glsl_input_t in;
     uint32_t *words = NULL;
-    snprintf(src, sizeof src, "%s/%s", s_mod_dir, path);
-    openpete_mod_glsl_include_init(&inc, src, s_sdk_dir);
-    const size_t n = openpete_mod_glsl_compile(k_mod[m].text, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc, NULL, NULL, &words);
+    openpete_mod_glsl_input_init(&in, k_mod[m].text, OPENPETE_MOD_GLSL_STAGE_FRAG, s_mod_dir, path, s_sdk_dir);
+    const size_t n = openpete_mod_glsl_compile(&in, NULL, NULL, &words);
     check(n > 0, path, "compiles");
     if (!n) return;
     put(path, ".spv", words, n * sizeof *words);

@@ -110,11 +110,10 @@ static int is_dir(const char* p) {
  * @return The word count, 0 on failure. */
 static size_t compile_standalone(const char* path, const char* src, int profile, int contract,
                                  uint32_t** out) {
-    openpete_mod_glsl_include_t inc;
-    openpete_mod_glsl_include_init(&inc, path, s_sdk);
-    return openpete_mod_glsl_compile(src, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc,
-                                     openpete_mod_link_profile_preamble(contract, profile), s_log,
-                                     out);
+    openpete_mod_glsl_input_t in;
+    openpete_mod_glsl_input_init(&in, src, OPENPETE_MOD_GLSL_STAGE_FRAG, NULL, path, s_sdk);
+    in.preamble = openpete_mod_link_profile_preamble(contract, profile);
+    return openpete_mod_glsl_compile(&in, NULL, s_log, out);
 }
 
 /** @brief Add a shader to the entry table, compile its profiles and prepare each.
@@ -278,10 +277,11 @@ static void dump_text(const char* name, const char* text) {
 static size_t compile_text(const char* text, int contract, int profile, int filt, uint32_t** out) {
     const char* prof = openpete_mod_link_profile_preamble(contract, profile);
     char preamble[256];
-    openpete_mod_glsl_include_t inc;
-    openpete_mod_glsl_include_init(&inc, NULL, s_sdk);
+    openpete_mod_glsl_input_t in;
+    openpete_mod_glsl_input_init(&in, text, OPENPETE_MOD_GLSL_STAGE_FRAG, NULL, "", s_sdk);
     snprintf(preamble, sizeof preamble, "%s%s", prof ? prof : "", filt ? OPENPETE_MOD_TWIN_PREAMBLE : "");
-    return openpete_mod_glsl_compile(text, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc, preamble, s_log, out);
+    in.preamble = preamble;
+    return openpete_mod_glsl_compile(&in, NULL, s_log, out);
 }
 
 /* The dispatcher's line that bounds every member's colour but the last's in a

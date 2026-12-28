@@ -793,9 +793,9 @@ static void run_text(const row_t* row, const char* text, const char* spent, unsi
     const double x = (seed * 37u % 101u) / 101.0, y = (seed * 53u % 97u) / 97.0, half = row->footprint == OPENPETE_MOD_FILTER_5X5 ? 0.5 : 0.0;
     snprintf(src, cap, k_stage, k_places[row->footprint], row->picks, openpete_mod_filter_texels(row->footprint), x - half, y - half, 0.1 + x, 0.2 + y * 2.0, seed, text,
              row->sees == OPENPETE_MOD_FILTER_TEXELS ? "t, " : "", spent ? spent : "false");
-    openpete_mod_glsl_include_t inc;
-    memset(&inc, 0, sizeof inc);
-    const size_t n = openpete_mod_glsl_compile(src, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc, NULL, "mod_filter_run.log", &w);
+    openpete_mod_glsl_input_t in;
+    openpete_mod_glsl_input_init(&in, src, OPENPETE_MOD_GLSL_STAGE_FRAG, NULL, "", "");
+    const size_t n = openpete_mod_glsl_compile(&in, NULL, "mod_filter_run.log", &w);
     if (!n) { printf("FAIL a text to run does not compile (mod_filter_run.log)\n%.400s\n", text); s_fail++; free(src); return; }
     spv_run_t r;
     spv_run(&r, w, n);
@@ -922,8 +922,6 @@ static void test_module(const char* sdk) {
     CHECK(check(&T5, k_shares, strlen(k_shares), &o) == 0);
     if (!o.text) { printf("FAIL line %d: %s\n", o.line, o.why); s_fail++; return; }
     CHECK(strstr(o.text, OPENPETE_MOD_FILTER_PREFIX "same") && strstr(o.text, OPENPETE_MOD_FILTER_PREFIX "round") && strstr(o.text, "op_filter("));
-    openpete_mod_glsl_include_t inc;
-    openpete_mod_glsl_include_init(&inc, "filter.frag", sdk);
     for (int prefixed = 1; prefixed >= 0; prefixed--) {
         char src[16384];
         snprintf(src, sizeof src,
@@ -932,7 +930,9 @@ static void test_module(const char* sdk) {
                  "float op_filtered(vec2 f) { OpTexel t[21]; ivec2 at[4]; float w[4]; op_filter(t, f, f, at, w); return w[0]; }\n%s",
                  openpete_mod_filter_source_header(), o.text, k_material);
         uint32_t* w = NULL;
-        const size_t n = openpete_mod_glsl_compile(src, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc, NULL, prefixed ? "mod_filter_module.log" : NULL, &w);
+        openpete_mod_glsl_input_t in;
+        openpete_mod_glsl_input_init(&in, src, OPENPETE_MOD_GLSL_STAGE_FRAG, NULL, "filter.frag", sdk);
+        const size_t n = openpete_mod_glsl_compile(&in, NULL, prefixed ? "mod_filter_module.log" : NULL, &w);
         if ((n != 0) != prefixed) { printf("FAIL module %s: %zu words (mod_filter_module.log)\n", prefixed ? "with the prefix" : "without it", n); s_fail++; }
         free(w);
         for (char* p = o.text; (p = strstr(p, OPENPETE_MOD_FILTER_PREFIX)) != NULL;)

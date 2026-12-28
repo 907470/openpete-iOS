@@ -3,10 +3,10 @@
  * from mod load on.
  *
  * The resolve decides each pending composition member through its
- * one-member compile cache, `<mod>/.build/shaders/<flat><profile>.link.spv`
- * and its `.link.hash` stamp, and the stamp check hashes every dependency
- * the stamp lists. The prefetch lists every `*.link.hash` and `*.link.spv`
- * under each enabled mod's `.build/shaders`, reads them in that order, and
+ * one-member compile cache, a `<flat><profile>.link.*.hash` stamp under
+ * `<mod>/.build/shaders` and the `.spv` it names (mod_shader_stamp.h), and
+ * the stamp check hashes every dependency the stamp lists. The prefetch
+ * lists every stamp and `.spv` of such a name under each enabled mod's `.build/shaders`, reads them in that order, and
  * adds each hashed dependency a stamp names when it reads the stamp. While
  * the table is published, openpete_mod_glsl_read_file asks it first (its
  * read hook): a read entry is handed over once and leaves the table; an

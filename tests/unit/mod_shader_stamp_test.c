@@ -20,6 +20,12 @@
  * linked SDK directory. A stamp in the older absolute form is rebuilt once.
  * A warm check opens the stamp and each file it lists, once.
  *
+ * Own words: a stamp names the words of its own compile, whatever lies beside
+ * them: an include edited and taken back, a compile that ended between its two
+ * files, an include saved while the compile ran. An include read with two
+ * contents in one compile leaves no stamp. A write deletes the older files of
+ * its name and no others.
+ *
  * Staged SDK (argv[1]) and a shipped material shader (argv[2]): the
  * shader's terrain profile compiled against a copy of the SDK records
  * psx_hq_fog.glsl, and an edit to that copy makes the stamp stale.
@@ -29,6 +35,7 @@
 
 #include "mod_glsl.h"
 #include "mod_shader_stamp.h"
+#include "openpete_atomic_file.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -83,22 +90,22 @@ static char* slurp(const char* path) {
  * @param stamp The stamp path.
  * @param key The build key.
  * @param deps Receives the probed files.
- * @return 0 when the compile and the stamp write succeed. */
+ * @return 0 when the compile and the writes succeed. */
 static int compile_stamp(const char* src_path, const char* sdk, const char* preamble, const char* stamp,
                          const char* key, openpete_mod_glsl_deps_t* deps) {
     char* src = slurp(src_path);
-    openpete_mod_glsl_include_t inc;
-    openpete_mod_glsl_include_init(&inc, src_path, sdk);
-    memset(deps, 0, sizeof *deps);
-    inc.deps = deps;
+    openpete_mod_glsl_input_t in;
+    openpete_mod_glsl_input_init(&in, src, OPENPETE_MOD_GLSL_STAGE_FRAG, NULL, src_path, sdk);
+    in.preamble = preamble;
     char log[1100];
     snprintf(log, sizeof log, "%s.log", stamp);
     uint32_t* words = NULL;
-    const size_t n = openpete_mod_glsl_compile(src, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc, preamble, log, &words);
+    const size_t n = openpete_mod_glsl_compile(&in, deps, log, &words);
     free(src);
-    free(words);
     if (n == 0) { fprintf(stderr, "compile of %s failed, see %s\n", src_path, log); return -1; }
-    return openpete_mod_shader_stamp_write(stamp, key, sdk, deps);
+    const int rc = openpete_mod_shader_cache_store(stamp, key, sdk, deps, words, n, 1);
+    free(words);
+    return rc;
 }
 
 /** @brief Report whether a dependency list holds a path ending in a name with the given presence.
@@ -126,11 +133,11 @@ static void edit_restore(const char* stamp, const char* key, const char* sdk, co
     append(path, "\n// edited\n");
     char msg[256];
     snprintf(msg, sizeof msg, "edit to %s makes the stamp stale", what);
-    check(!openpete_mod_shader_stamp_current(stamp, key, sdk), msg);
+    check(!openpete_mod_shader_stamp_current(stamp, key, sdk, NULL, 0), msg);
     put(path, orig);
     free(orig);
     snprintf(msg, sizeof msg, "restoring %s makes it current again", what);
-    check(openpete_mod_shader_stamp_current(stamp, key, sdk), msg);
+    check(openpete_mod_shader_stamp_current(stamp, key, sdk, NULL, 0), msg);
 }
 
 /** @brief Copy every regular file of one directory into another (existing) one.
@@ -186,8 +193,8 @@ static void synthetic(const char* root) {
           "mod-local include recorded with its absent SDK probe");
     check(has_dep(deps, "/mod/shaders/lib/sub.glsl", 1), "subdirectory include recorded");
     free(deps);
-    check(openpete_mod_shader_stamp_current(stamp, k_key, sdk), "stamp current after the compile");
-    check(!openpete_mod_shader_stamp_current(stamp, "ff" "23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", sdk),
+    check(openpete_mod_shader_stamp_current(stamp, k_key, sdk, NULL, 0), "stamp current after the compile");
+    check(!openpete_mod_shader_stamp_current(stamp, "ff" "23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", sdk, NULL, 0),
           "another key is not current");
     snprintf(p, sizeof p, "%s/sdk/shaders/inner.glsl", root);
     edit_restore(stamp, k_key, sdk, p, "the nested SDK include");
@@ -197,13 +204,13 @@ static void synthetic(const char* root) {
     edit_restore(stamp, k_key, sdk, p, "the subdirectory include");
     snprintf(p, sizeof p, "%s/sdk/shaders/local.glsl", root);
     put(p, "vec4 local(vec4 c) { return c; }\n");
-    check(!openpete_mod_shader_stamp_current(stamp, k_key, sdk), "an SDK file shadowing a local include makes it stale");
+    check(!openpete_mod_shader_stamp_current(stamp, k_key, sdk, NULL, 0), "an SDK file shadowing a local include makes it stale");
     unlink(p);
-    check(openpete_mod_shader_stamp_current(stamp, k_key, sdk), "removing the shadow makes it current again");
+    check(openpete_mod_shader_stamp_current(stamp, k_key, sdk, NULL, 0), "removing the shadow makes it current again");
     char old[200];
     snprintf(old, sizeof old, "%s\n", k_key);
     put(stamp, old);
-    check(!openpete_mod_shader_stamp_current(stamp, k_key, sdk), "a stamp without the files line is not current");
+    check(!openpete_mod_shader_stamp_current(stamp, k_key, sdk, NULL, 0), "a stamp without the files line is not current");
 }
 
 /** @brief Create an SDK of three headers under a directory: outer.glsl including inner.glsl, and other.glsl.
@@ -259,7 +266,7 @@ static int boot(const char* mod, const char* sdk) {
         char src[1000], stamp[1000];
         snprintf(src, sizeof src, "%.900s/shaders/%s.frag", mod, k_name[i]);
         snprintf(stamp, sizeof stamp, "%.900s/.build/shaders/shaders_%s.frag.hash", mod, k_name[i]);
-        if (openpete_mod_shader_stamp_current(stamp, k_key, sdk)) continue;
+        if (openpete_mod_shader_stamp_current(stamp, k_key, sdk, NULL, 0)) continue;
         compiled = compile_stamp(src, sdk, NULL, stamp, k_key, deps) == 0 ? compiled | 1 << i : -1;
     }
     free(deps);
@@ -426,17 +433,208 @@ static void names(const char* root) {
     snprintf(d->path[0], sizeof d->path[0], "%s/shaders/a.glsl", k_sdk);
     snprintf(d->path[1], sizeof d->path[1], "%s2/shaders/a.glsl", k_sdk);
     snprintf(d->path[2], sizeof d->path[2], "D:\\lib/b.glsl");
-    check(openpete_mod_shader_stamp_write(stamp, "k", k_sdk, d) == 0, "a stamp of three absent paths writes");
+    const uint32_t word = 0;
+    check(openpete_mod_shader_cache_store(stamp, "k", k_sdk, d, &word, 1, 0) == 0, "a stamp of three absent paths writes");
     free(d);
     char* t = slurp(stamp);
     check(!strcmp(t, "k\nfiles 3\n- <sdk>/shaders/a.glsl\n- C:\\Games\\New\\sdk2/shaders/a.glsl\n- D:\\lib/b.glsl\n"),
           "only a path under the SDK root is named from it");
     free(t);
-    check(openpete_mod_shader_stamp_current(stamp, "k", k_sdk), "and the stamp is current");
+    check(openpete_mod_shader_stamp_current(stamp, "k", k_sdk, NULL, 0), "and the stamp is current");
     s_walk[0] = '\0';
     check(openpete_mod_shader_stamp_text_each_read(k_text, k_win_stamp, k_sdk, walk_add, NULL) == 2 &&
           !strcmp(s_walk, "C:\\Games\\New\\sdk/shaders/a.glsl\nD:\\mods/m/shaders/../b.glsl\n"),
           "a walk of the files read puts the current roots in and skips absent paths");
+}
+
+/* What the wrapped writer does at the next writes: s_write_fail counts down
+ * to the one that fails, 0 fails none. */
+static int s_write_fail;
+int __real_op_atomic_write_file(const char* path, const void* data, size_t len);
+/** @brief Write a file as op_atomic_write_file does, or fail in its place when the count runs out.
+ * @param path The file.
+ * @param data The content.
+ * @param len Its size.
+ * @return 0, or -1 for the write that fails. */
+int __wrap_op_atomic_write_file(const char* path, const void* data, size_t len) {
+    if (s_write_fail && --s_write_fail == 0) return -1;
+    return __real_op_atomic_write_file(path, data, len);
+}
+
+/* The file the hook edits right after it was read, and what it then holds. */
+static char s_race_path[1000];
+static const char* s_race_text;
+
+/** @brief Serve one file's bytes and then change the file under the compile that asked (an openpete_mod_glsl_read_hook_fn).
+ * @param path The path read.
+ * @param len_out Receives the byte count.
+ * @return The bytes before the change, or NULL for another path. */
+static char* race_read(const char* path, size_t* len_out) {
+    if (!s_race_text || strcmp(path, s_race_path) != 0) return NULL;
+    const char* const next = s_race_text;
+    s_race_text = NULL;   /* once: slurp reads through this hook too */
+    char* was = slurp(path);
+    put(path, next);
+    if (len_out) *len_out = strlen(was);
+    return was;
+}
+
+/** @brief Load the words a stamp names.
+ * @param stamp The stamp.
+ * @param sdk The SDK root.
+ * @param n Receives the byte count.
+ * @return The malloc'd bytes, or NULL when the stamp is not current or names no file. */
+static char* cached(const char* stamp, const char* sdk, size_t* n) {
+    char path[OPENPETE_MOD_SHADER_CACHE_PATH_MAX];
+    *n = 0;
+    return openpete_mod_shader_stamp_current(stamp, k_key, sdk, path, sizeof path)
+        ? openpete_mod_glsl_read_file(path, n) : NULL;
+}
+
+/** @brief Report whether a stamp names the words of a compile of its source as the files stand now.
+ * @param src The shader.
+ * @param sdk The SDK root.
+ * @param stamp The stamp.
+ * @return 1 when it is current and its words are those, else 0. */
+static int names_own(const char* src, const char* sdk, const char* stamp) {
+    size_t got = 0;
+    char* const have = cached(stamp, sdk, &got);
+    char* const text = slurp(src);
+    openpete_mod_glsl_input_t in;
+    openpete_mod_glsl_input_init(&in, text, OPENPETE_MOD_GLSL_STAGE_FRAG, NULL, src, sdk);
+    uint32_t* now = NULL;
+    const size_t n = openpete_mod_glsl_compile(&in, NULL, NULL, &now);
+    const int same = have && n && got == n * 4 && memcmp(have, now, got) == 0;
+    free(have);
+    free(text);
+    free(now);
+    return same;
+}
+
+/** @brief A stamp names its own words after an include was edited and taken back, a write that failed in between, and an edit under a running compile.
+ * @param root A fresh temporary directory. */
+static void own_words(const char* root) {
+    char sdk[600], mod[600], src[1000], stamp[1000], inner[1000], dir[1000];
+    snprintf(sdk, sizeof sdk, "%.500s/own-sdk", root);
+    snprintf(mod, sizeof mod, "%.500s/own-mod", root);
+    make_sdk(sdk, k_inner_a);
+    make_mod(mod);
+    snprintf(src, sizeof src, "%.600s/shaders/x.frag", mod);
+    snprintf(inner, sizeof inner, "%.600s/shaders/inner.glsl", sdk);
+    snprintf(dir, sizeof dir, "%.600s/.build/shaders", mod);
+    openpete_mod_shader_stamp_path(dir, "shaders_x.frag", k_key, stamp, sizeof stamp);
+    openpete_mod_glsl_deps_t* deps = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *deps);
+    check(compile_stamp(src, sdk, NULL, stamp, k_key, deps) == 0 && names_own(src, sdk, stamp), "a stamp names its words");
+    size_t n = 0;
+    char* const first = cached(stamp, sdk, &n);
+
+    put(inner, k_inner_b);
+    s_write_fail = 2;   /* the words land, the stamp does not */
+    check(compile_stamp(src, sdk, NULL, stamp, k_key, deps) != 0 && s_write_fail == 0, "a compile ends between its two files");
+    size_t none = 0;
+    char* const mid = cached(stamp, sdk, &none);
+    check(!mid, "the include as edited has no current stamp then");
+    free(mid);
+    put(inner, k_inner_a);
+    size_t m = 0;
+    char* const back = cached(stamp, sdk, &m);
+    check(back && first && m == n && memcmp(back, first, n) == 0, "the include taken back: the older stamp names the older words");
+    free(back);
+
+    put(inner, k_inner_b);
+    check(compile_stamp(src, sdk, NULL, stamp, k_key, deps) == 0 && names_own(src, sdk, stamp), "an edited include has words of its own");
+    size_t k = 0;
+    char* const other = cached(stamp, sdk, &k);
+    check(other && first && (k != n || memcmp(other, first, k) != 0), "and they are other words");
+    free(other);
+    put(inner, k_inner_a);
+    check(!names_own(src, sdk, stamp) && compile_stamp(src, sdk, NULL, stamp, k_key, deps) == 0 && names_own(src, sdk, stamp),
+          "taken back after that compile, the include compiles again to its own");
+
+    snprintf(s_race_path, sizeof s_race_path, "%s", inner);
+    s_race_text = k_inner_b;
+    openpete_mod_glsl_read_hook_set(race_read);
+    const int raced = compile_stamp(src, sdk, NULL, stamp, k_key, deps);
+    openpete_mod_glsl_read_hook_set(NULL);
+    size_t r = 0;
+    char* const late = cached(stamp, sdk, &r);
+    check(raced == 0 && !late, "an include saved while the compile ran leaves no current stamp for the new text");
+    free(late);
+    put(inner, k_inner_a);
+    check(names_own(src, sdk, stamp), "and one that is current for the text glslang was given");
+    free(first);
+    free(deps);
+}
+
+/* The reads of twice.glsl one compile makes. */
+static int s_twice;
+
+/** @brief Serve twice.glsl with another text at every read (an openpete_mod_glsl_read_hook_fn).
+ * @param path The path read.
+ * @param len_out Receives the byte count.
+ * @return The bytes, or NULL for another path. */
+static char* twice_read(const char* path, size_t* len_out) {
+    const size_t n = strlen(path);
+    if (n < 10 || strcmp(path + n - 10, "twice.glsl") != 0) return NULL;
+    char text[40];
+    snprintf(text, sizeof text, "+ %d.0\n", ++s_twice);
+    if (len_out) *len_out = strlen(text);
+    return strdup(text);
+}
+
+/** @brief Count the directory's files of a name's beginning and an ending.
+ * @param dir The directory.
+ * @param head The beginning.
+ * @param tail The ending.
+ * @return The count. */
+static int files_of(const char* dir, const char* head, const char* tail) {
+    DIR* d = opendir(dir);
+    int n = 0;
+    for (const struct dirent* e; d && (e = readdir(d)) != NULL;) {
+        const size_t len = strlen(e->d_name), t = strlen(tail);
+        n += strncmp(e->d_name, head, strlen(head)) == 0 && len >= t && strcmp(e->d_name + len - t, tail) == 0;
+    }
+    if (d) closedir(d);
+    return n;
+}
+
+/** @brief A compile that read one include with two contents leaves no stamp, and a write deletes what else lies under its own name alone.
+ * @param root A fresh temporary directory. */
+static void names_and_sweep(const char* root) {
+    static const char* const k_other[] = { "a.frag.hash", "a.frag.spv", "a.frag.fedcba9876543210.hash", "a.frag.fedcba9876543210.spv" };
+    static const char* const k_kept[] = { "a.frag.log", "a.frag.terrain.0123456789abcdef.spv", "a.frag.terrain.spv",
+                                          "aa.frag.0123456789abcdef.spv", "a.frag.0123456789abcdeg.spv" };
+    char dir[700], p[1000], stamp[1000], src[1000];
+    snprintf(dir, sizeof dir, "%.600s/sweep", root);
+    mkdir(dir, 0755);
+    for (size_t i = 0; i < 4; i++) { snprintf(p, sizeof p, "%s/%s", dir, k_other[i]); put(p, "x"); }
+    for (size_t i = 0; i < 5; i++) { snprintf(p, sizeof p, "%s/%s", dir, k_kept[i]); put(p, "x"); }
+    const uint32_t word = 7;
+    openpete_mod_shader_stamp_path(dir, "a.frag", k_key, stamp, sizeof stamp);
+    check(openpete_mod_shader_cache_store(stamp, k_key, "", NULL, &word, 1, 0) == 0 && files_of(dir, "a.frag.", "") == 4 + 4 + 2,
+          "a name that many sources share keeps every file");
+    check(openpete_mod_shader_cache_store(stamp, k_key, "", NULL, &word, 1, 1) == 0, "a name of one source writes");
+    int left = 0, kept = 0;
+    for (size_t i = 0; i < 4; i++) { snprintf(p, sizeof p, "%s/%s", dir, k_other[i]); left += access(p, F_OK) == 0; }
+    for (size_t i = 0; i < 5; i++) { snprintf(p, sizeof p, "%s/%s", dir, k_kept[i]); kept += access(p, F_OK) == 0; }
+    check(left == 0, "and the older files of the name are gone");
+    check(kept == 5, "those of other names are not");
+    size_t n = 0;
+    char* const own = cached(stamp, "", &n);
+    check(own && n == 4 && memcmp(own, &word, 4) == 0, "nor are its own");
+    free(own);
+
+    snprintf(src, sizeof src, "%s/t.frag", dir);
+    put(src, "#version 450\n#extension GL_GOOGLE_include_directive : require\nlayout(location = 0) out vec4 o;\n"
+             "void main() { o = vec4(0.0\n#include \"twice.glsl\"\n#include \"twice.glsl\"\n); }\n");
+    openpete_mod_shader_stamp_path(dir, "t.frag", k_key, stamp, sizeof stamp);
+    openpete_mod_glsl_deps_t* deps = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *deps);
+    openpete_mod_glsl_read_hook_set(twice_read);
+    const int rc = compile_stamp(src, root, NULL, stamp, k_key, deps);
+    openpete_mod_glsl_read_hook_set(NULL);
+    check(s_twice == 2 && deps->n > 0 && deps->changed && rc != 0 && access(stamp, F_OK) != 0,
+          "an include read with two contents in one compile leaves no stamp");
+    free(deps);
 }
 
 /** @brief The staged SDK's checks: psx_hq_fog.glsl reaches a material shader's terrain profile and keys its stamp.
@@ -475,6 +673,8 @@ int main(int argc, char** argv) {
     installations(root);
     old_form(root);
     names(root);
+    own_words(root);
+    names_and_sweep(root);
     staged_sdk(root, argv[1], argv[2]);
     char cmd[200];
     snprintf(cmd, sizeof cmd, "rm -rf -- '%s'", root);

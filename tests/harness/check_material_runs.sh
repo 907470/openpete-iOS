@@ -89,11 +89,17 @@ mkdir -p "$WORK"
 [ -n "$OUT" ] || trap 'rm -rf "${WORK:?}"; op_sandbox_cleanup' EXIT
 fail=0
 
+# module_of <mod dir> <shader>: the stock module in the mod's compile cache, 16 digits after the shader's name.
+module_of() {
+    local -a at=("$1/.build/shaders/shaders_$2.frag."????????????????.spv)
+    [ ${#at[@]} = 1 ] && [ -e "${at[0]}" ] || { echo "[matruns] ERROR: ${#at[@]} modules for $2 in $1" >&2; return 1; }
+    printf '%s\n' "${at[0]}"
+}
 # as_prebuilt <shaders dir> <shader>: its source replaced by the module the leg "ids" compiled, with prebuilt_leg's sidecar, which any material's
 # module takes.
 as_prebuilt() {
     rm -f "${1:?}/$2.frag"
-    cp "$WORK/mods-ids/mat-fx-runs/.build/shaders/shaders_$2.frag.spv" "$1/$2.frag.spv"
+    cp "$(module_of "$WORK/mods-ids/mat-fx-runs" "$2")" "$1/$2.frag.spv"
     cp "$WORK/mods-prebuilt/mat-fx-runs/shaders/hard.frag.spv.ihash" "$1/$2.frag.spv.ihash"
 }
 # without_ids <shaders dir> <shader>: its specialization constants turned into plain ones.
@@ -160,7 +166,7 @@ include_leg() {
     rm -f "$log"
     # Beside the run: the edit follows the last of the four modules the material compiles.
     ( for _ in $(seq 6000); do
-          [ -e "$md/mat-fx-runs/.build/shaders/shaders_hard.frag.actor.hash" ] && { echo "// edited" >> "$sh/body.glsl"; exit; }
+          compgen -G "$md/mat-fx-runs/.build/shaders/shaders_hard.frag.actor.*.hash" >/dev/null && { echo "// edited" >> "$sh/body.glsl"; exit; }
           sleep 0.05
       done ) &
     pid=$!
@@ -197,7 +203,7 @@ prebuilt_leg() {
     rm -rf "${md:?}"
     cp -r "$WORK/mods-include" "$md"
     sh="$md/mat-fx-runs/shaders"
-    mv "$md/mat-fx-runs/.build/shaders/shaders_hard.frag.spv" "$sh/hard.frag.spv"
+    mv "$(module_of "$md/mat-fx-runs" hard)" "$sh/hard.frag.spv"
     rm -rf "${md:?}/mat-fx-runs/.build" "${sh:?}/hard.frag"
     prebuilt_run "$bare" "$md"
     if grep -qa 'hard.frag: prebuilt .spv accepted' "$bare"; then

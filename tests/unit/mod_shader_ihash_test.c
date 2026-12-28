@@ -357,9 +357,9 @@ static char* block_of(char* text) {
  * @param i Which.
  * @return The malloc'd text, NULL when glslang refuses it. */
 static char* stock(size_t i) {
-    openpete_mod_glsl_include_t inc;
-    openpete_mod_glsl_include_init(&inc, MEM_SDK "-mod/x.frag", MEM_SDK);
-    char* const text = openpete_mod_glsl_preprocess(k_stock[i].text, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc, NULL, NULL, NULL);
+    openpete_mod_glsl_input_t in;
+    openpete_mod_glsl_input_init(&in, k_stock[i].text, OPENPETE_MOD_GLSL_STAGE_FRAG, NULL, MEM_SDK "-mod/x.frag", MEM_SDK);
+    char* const text = openpete_mod_glsl_preprocess(&in, NULL, NULL);
     return text && k_stock[i].block ? block_of(text) : text;
 }
 
@@ -595,10 +595,10 @@ static void sorted(void) {
           HEAD "void main() { gl_Position = vec4(0.0); }\n", "a vertex stage" },
     };
     for (size_t i = 0; i < sizeof k_mod / sizeof *k_mod; i++) {
-        openpete_mod_glsl_include_t inc;
-        openpete_mod_glsl_include_init(&inc, MEM_SDK "-mod/x.frag", MEM_SDK);
+        openpete_mod_glsl_input_t in;
+        openpete_mod_glsl_input_init(&in, k_mod[i].text, k_mod[i].stage, NULL, MEM_SDK "-mod/x.frag", MEM_SDK);
         uint32_t* w = NULL;
-        size_t n = openpete_mod_glsl_compile(k_mod[i].text, k_mod[i].stage, &inc, NULL, NULL, &w);
+        size_t n = openpete_mod_glsl_compile(&in, NULL, NULL, &w);
         char msg[200];
         snprintf(msg, sizeof msg, "sorted to its interface: %s", k_mod[i].what);
         check(n && openpete_mod_shader_interface_of(k_mod[i].stage, w, n) == k_mod[i].iface, msg);

@@ -2,10 +2,9 @@
  *
  * Mods ship GLSL source; the ENGINE compiles it to SPIR-V at load through
  * mod_glsl.c (in-process glslang, the dialect of the engine's own
- * shaders). Compiles are content-hash cached under <mod>/.build/shaders/;
- * a stamp names the build key and every file the compile included with
- * its hash (mod_shader_stamp.h), is removed on failure, and the object is
- * kept.
+ * shaders). Compiles are cached under <mod>/.build/shaders/ by the key of
+ * all that glslang is given (openpete_mod_glsl_key) and the content of
+ * every file it includes (mod_shader_stamp.h).
  * A prebuilt "<path>.spv" beside a MISSING source loads instead
  * (binary-mod parity) but only with a "<path>.spv.ihash" sidecar
  * matching the current hash of its interface - a stale prebuilt refuses
@@ -41,10 +40,6 @@
 #include "mod_prepare.h"
 #include "mod_link_prefetch.h"
 #include "mod_twin.h"
-
-#ifndef OPENPETE_NO_GLSLANG
-#include <glslang/build_info.h>
-#endif
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -160,13 +155,23 @@ typedef struct {
      * profile count prepared, 0 for anything else. */
     openpete_mod_link_member_t link[OPENPETE_MOD_LINK_PROFILES];
     int         link_n;
-    /* The build key of the source the modules came from, empty for a
+    /* The build key of the stock module (shader_source_key), empty for a
      * prebuilt; and the filtered twins of the walked profiles, made with the
      * table entry of a material fragment built from source. */
     char        key[65];
     openpete_mod_twin* twin;
     int         live;        /* 0 = swept slot (stale handle) */
 } mod_shader_t;
+
+/* What a profile's cache files are called after the shader's name, and the
+ * text glslang injects after `#version`: the stock module, the
+ * retained-terrain half, the portal profile and the actor profile. */
+static const struct { const char* suffix; const char* preamble; } k_profile[MOD_SHADER_PROFILES] = {
+    { "", NULL },
+    { ".terrain", OPENPETE_MOD_GLSL_TERRAIN_PREAMBLE },
+    { ".portal", OPENPETE_MOD_GLSL_PORTAL_PREAMBLE },
+    { ".actor", OPENPETE_MOD_GLSL_ACTOR_PREAMBLE },
+};
 
 _Static_assert(OPENPETE_MOD_LINK_CONTRACT_SCENE == OPENPETE_MATERIAL_CONTRACT_SCENE &&
                OPENPETE_MOD_LINK_CONTRACT_DECAL == OPENPETE_MATERIAL_CONTRACT_DECAL,
@@ -245,11 +250,10 @@ static unsigned shader_move_tables(mod_shader_t* sh) {
  * @param id The mod id.
  * @param moved The profile mask shader_move_tables returned. */
 static void shader_tables_log(const mod_shader_t* sh, const char* id, unsigned moved) {
-    static const char* const k_suffix[MOD_SHADER_PROFILES] = { "", ".terrain", ".portal", ".actor" };
     for (int p = 0; p < MOD_SHADER_PROFILES; p++)
         if (moved & (1u << p))
             OPL_INFO_F("mods", "%s: shader %s%s: %d constant table(s), %zu B, moved to "
-                       "the material table block", id, sh->path, k_suffix[p],
+                       "the material table block", id, sh->path, k_profile[p].suffix,
                        sh->cdata[p].tables, sh->cdata[p].len);
 }
 
@@ -302,69 +306,59 @@ static int key_update_file(openpete_sha256_ctx* hc, const char* path) {
     return 0;
 }
 
-/** @brief Start a build key: the mod API version and the glslang version.
+/** @brief Fill the compile input of a text that stands in a mod for one of its shaders: the source itself, or a module text made from it.
  *
- * The files a compile includes are not part of the key: the stamp records
- * them as the compile read them (compile_profile).
- * @param hc The hash context to initialise and feed. */
-static void key_init_compiler(openpete_sha256_ctx* hc) {
-    openpete_sha256_init(hc);
-    const unsigned api_ver = OPENPETE_MOD_API_VERSION;
-    openpete_sha256_update(hc, &api_ver, sizeof api_ver);
-    char glslang_ver[64];
-#ifndef OPENPETE_NO_GLSLANG
-    snprintf(glslang_ver, sizeof glslang_ver, "glslang %d.%d.%d",
-             GLSLANG_VERSION_MAJOR, GLSLANG_VERSION_MINOR,
-             GLSLANG_VERSION_PATCH);
-#else
-    snprintf(glslang_ver, sizeof glslang_ver, "glslang none");
-#endif
-    key_update_str(hc, glslang_ver);
+ * @param in The input.
+ * @param text The text; must outlive the input.
+ * @param stage Its stage.
+ * @param mod_dir The mod's directory.
+ * @param path The shader's mod-relative path. */
+static void shader_input(openpete_mod_glsl_input_t* in, const char* text, int stage, const char* mod_dir,
+                         const char* path) {
+    openpete_mod_glsl_input_init(in, text, stage, mod_dir, path, openpete_mods_sdk_dir());
 }
 
-/** @brief Compute a shader source's build key: SHA-256 over the mod API version, the glslang version and the source.
+/** @brief Compute the key that names a shader source: the build key of its stock module.
  *
- * Every file the source includes, in the SDK or elsewhere, is checked
- * against the stamp instead (openpete_mod_shader_stamp_current), so an
- * edit to one recompiles exactly the modules that read it.
- * @return 0, or -1 when the source cannot be read. */
-static int shader_compute_key(const char* mod_dir, const char* rel_path,
-                              char key_out[65]) {
-    char src_path[MOD_SHADER_PATH_MAX * 2];
-    snprintf(src_path, sizeof src_path, "%s/%s", mod_dir, rel_path);
-
-    openpete_sha256_ctx hc;
-    key_init_compiler(&hc);
-    if (key_update_file(&hc, src_path) != 0) return -1;
-    uint8_t digest[32];
-    openpete_sha256_final(&hc, digest);
-    openpete_sha256_hex(digest, key_out);
-    return 0;
+ * It changes with the source and with the compiler, not with an included
+ * file, which the stamps check (openpete_mod_shader_stamp_current). */
+static void shader_source_key(const char* mod_dir, const char* path, int stage, const char* src, char key[65]) {
+    openpete_mod_glsl_input_t in;
+    shader_input(&in, src, stage, mod_dir, path);
+    openpete_mod_glsl_key(&in, key);
 }
 
 /* ------------------------------------------------------------------ */
 /* compile                                                             */
 
-/** @brief Load one profile's cached SPIR-V when its `.hash` stamp is current for a build key.
+/* A module's place in the compile cache, and how the log names it. The files
+ * are called `<build_dir>/<flat><suffix>`, then digits and an extension
+ * (mod_shader_stamp.h). */
+typedef struct {
+    const char* build_dir;
+    const char* flat;
+    const char* suffix;
+    int         alone;      /* one source at a time has this name: what an earlier one left under it goes */
+    const char* log_path;   /* a failure's log */
+    const char* id;         /* the mod id, for log lines */
+    const char* path;       /* the shader's mod-relative path, for log lines */
+} cache_slot_t;
+
+/** @brief Load a module's cached SPIR-V when its stamp is current for a build key.
  *
- * The cache files are `<build_dir>/<flat><suffix>.spv` and its `.hash`
- * stamp; the stamp must name the key and every file the compile that wrote
- * it probed must be unchanged (openpete_mod_shader_stamp_current), and the
- * SPIR-V must be a whole module (openpete_mod_spv_whole), so a cut cache file
+ * The stamp must name the key, every file the compile that wrote it probed
+ * must be unchanged (openpete_mod_shader_stamp_current), and the words it
+ * names must be a whole module (openpete_mod_spv_whole), so a cut cache file
  * is a miss and compiled again.
- * @param build_dir The cache directory.
- * @param flat The flattened name of the cache files.
- * @param suffix The profile's cache-file suffix.
+ * @param stamp_path The stamp.
  * @param key The build key.
  * @param out_words Receives the malloc'd words on a hit.
  * @return The word count, 0 on a miss. */
-static size_t cache_load(const char* build_dir, const char* flat, const char* suffix,
-                         const char* key, uint32_t** out_words) {
-    char spv_path[MOD_SHADER_PATH_MAX * 3], stamp_path[MOD_SHADER_PATH_MAX * 3];
-    snprintf(spv_path, sizeof spv_path, "%s/%s%s.spv", build_dir, flat, suffix);
-    snprintf(stamp_path, sizeof stamp_path, "%s/%s%s.hash", build_dir, flat, suffix);
+static size_t cache_load(const char* stamp_path, const char* key, uint32_t** out_words) {
+    char spv_path[OPENPETE_MOD_SHADER_CACHE_PATH_MAX];
     MOD_LT_BEGIN(lt);
-    const int current = openpete_mod_shader_stamp_current(stamp_path, key, openpete_mods_sdk_dir());
+    const int current = openpete_mod_shader_stamp_current(stamp_path, key, openpete_mods_sdk_dir(), spv_path,
+                                                          sizeof spv_path);
     MOD_LT_END(MOD_LT_STAMP, lt);
     if (!current) return 0;
     size_t len = 0;
@@ -417,13 +411,12 @@ static _Thread_local int t_preparing;
  * to log: that shader is not parked, so its entry builds it and logs. */
 static _Thread_local int t_prep_unlogged;
 
-/* A compile the prepare worker ran and that failed, by stamp path and build
- * key: the entry that follows takes the failure without running glslang
+/* A compile the prepare worker ran and that failed, by stamp path, which
+ * holds the build key's first digits: the entry that follows takes the failure without running glslang
  * again. Under s_failed_mx; written by the worker, read and cleared by the
  * entry on the sim thread. */
 typedef struct {
-    char stamp[MOD_SHADER_PATH_MAX * 3];
-    char key[65];
+    char stamp[OPENPETE_MOD_SHADER_CACHE_PATH_MAX];
 } prep_failed_t;
 #define PREP_FAILED_MAX 64
 static const op_lock_cap_t s_failed_lock;
@@ -447,25 +440,24 @@ static SDL_Mutex* failed_mx(void) {
     return s_failed_mx;
 }
 
-/** @brief Record a prepare-worker compile failure of one profile under its build key; a full memo, or one without its lock, drops the record, so the entry recompiles it. */
-static void prep_failed_add(const char* stamp_path, const char* key) {
+/** @brief Record a prepare-worker compile failure of one module under its stamp path; a full memo, or one without its lock, drops the record, so the entry recompiles it. */
+static void prep_failed_add(const char* stamp_path) {
     if (!s_failed_mx) return;
     failed_lock();
     if (s_n_failed < PREP_FAILED_MAX) {
         snprintf(s_failed[s_n_failed].stamp, sizeof s_failed[0].stamp, "%s", stamp_path);
-        snprintf(s_failed[s_n_failed].key, sizeof s_failed[0].key, "%s", key);
         s_n_failed++;
     }
     failed_unlock();
 }
 
-/** @brief Return whether the prepare worker failed this profile's compile under this build key. */
-static int prep_failed_has(const char* stamp_path, const char* key) {
+/** @brief Return whether the prepare worker failed the compile of this stamp path. */
+static int prep_failed_has(const char* stamp_path) {
     if (!s_failed_mx) return 0;
     int hit = 0;
     failed_lock();
     for (int i = 0; i < s_n_failed && !hit; i++)
-        hit = strcmp(s_failed[i].stamp, stamp_path) == 0 && strcmp(s_failed[i].key, key) == 0;
+        hit = strcmp(s_failed[i].stamp, stamp_path) == 0;
     failed_unlock();
     return hit;
 }
@@ -488,68 +480,51 @@ void openpete_mods_shader_compile_counts(unsigned* sim, unsigned* prepare) {
     if (prepare) *prepare = atomic_load(&s_compiles_prep);
 }
 
-/** @brief Produce one profile of one shader source, from the cache when its build key matches, else by compiling it.
+/** @brief Produce the module of one compile input, from the cache when a stamp of the input's key is current, else by compiling it.
  *
- * The cache files are `<build_dir>/<flat><suffix>.spv` and its `.hash`
- * stamp. A stamp current for `key` (cache_load) loads the cached SPIR-V,
- * provided it is a nonempty whole number of words; otherwise the source
- * compiles with every include it probes recorded, and success writes the
- * `.spv` and then the stamp naming the key and those files. A failed compile removes
- * only the stamp and leaves any older `.spv` file in place, unused until a
- * compile rewrites both. A module, cached or compiled, that declares the
- * Float64 capability is refused (shader_refuse_float64). A miss that the
- * prepare worker already failed under the same key fails without a second
- * glslang run (prep_failed_has); a failure on the worker is recorded for
- * that check. Each glslang run is counted by thread (compile_note_thread).
- * @param suffix Variant name in the cache files: "" for the stock profile,
- *        `.terrain` for the retained-terrain engine half.
- * @param preamble Text glslang injects after `#version`, or NULL.
+ * A compile records every file its includes probe, and its words and stamp
+ * are written (openpete_mod_shader_cache_store); a write that fails costs a
+ * compile at the next boot. A failed compile writes nothing: a stamp of the
+ * same key stays, and holds again when the include that broke it is put
+ * back. A module, cached or compiled, that declares the Float64 capability
+ * is refused (shader_refuse_float64). A miss that the prepare worker already
+ * failed under the same key fails without a second glslang run
+ * (prep_failed_has); a failure on the worker is recorded for that check.
+ * Each glslang run is counted by thread (compile_note_thread).
+ * @param s The module's place in the cache.
+ * @param in All that glslang is given.
+ * @param cached Receives 1 when the module came from the cache, else 0; may be NULL.
  * @param out_words Receives the malloc'd SPIR-V words.
  * @return The word count, 0 on failure. */
-static size_t compile_profile(const char* src, int stage,
-                              const openpete_mod_glsl_include_t* ctx, const char* key,
-                              const char* build_dir, const char* flat,
-                              const char* suffix, const char* preamble,
-                              const char* log_path, const char* id,
-                              const char* path, uint32_t** out_words) {
-    char spv_path[MOD_SHADER_PATH_MAX * 3], stamp_path[MOD_SHADER_PATH_MAX * 3];
-    snprintf(spv_path, sizeof spv_path, "%s/%s%s.spv", build_dir, flat, suffix);
-    snprintf(stamp_path, sizeof stamp_path, "%s/%s%s.hash", build_dir, flat, suffix);
-    const size_t hit = cache_load(build_dir, flat, suffix, key, out_words);
+static size_t compile_cached(const cache_slot_t* s, const openpete_mod_glsl_input_t* in, int* cached,
+                             uint32_t** out_words) {
+    char name[MOD_SHADER_PATH_MAX + 32], stamp_path[OPENPETE_MOD_SHADER_CACHE_PATH_MAX], key[65];
+    MOD_LT_BEGIN(lt_key);
+    openpete_mod_glsl_key(in, key);
+    MOD_LT_END(MOD_LT_C_SHA, lt_key);
+    snprintf(name, sizeof name, "%s%s", s->flat, s->suffix);
+    openpete_mod_shader_stamp_path(s->build_dir, name, key, stamp_path, sizeof stamp_path);
+    const size_t hit = cache_load(stamp_path, key, out_words);
+    if (cached) *cached = hit != 0;
     if (hit) {
         MOD_LT_BEGIN(lt);
-        const int refused = shader_refuse_float64(id, path, suffix, out_words, hit);
+        const int refused = shader_refuse_float64(s->id, s->path, s->suffix, out_words, hit);
         MOD_LT_END(MOD_LT_C_TAIL, lt);
         return refused ? 0 : hit;
     }
-    if (!t_preparing && prep_failed_has(stamp_path, key)) return 0;
-    /* The compile rewrites or removes both files: a later read opens them. */
-    openpete_mod_link_prefetch_drop(spv_path);
+    if (!t_preparing && prep_failed_has(stamp_path)) return 0;
+    /* The compile rewrites the stamp: a later read opens it. */
     openpete_mod_link_prefetch_drop(stamp_path);
     compile_note_thread();
-    /* The compile resolves includes through a copy of the context that
-     * records every file it probes; the stamp keys on those files. */
     openpete_mod_glsl_deps_t* deps = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *deps);
-    openpete_mod_glsl_include_t inc = *ctx;
-    inc.deps = deps;
-    size_t n = openpete_mod_glsl_compile(src, stage, &inc, preamble, log_path,
-                                         out_words);
-    if (n == 0) {
-        free(deps);
-        remove(stamp_path);          /* stamp only; a cached .spv survives */
-        if (t_preparing) prep_failed_add(stamp_path, key);
-        return 0;
-    }
-    /* The stamp marks the .spv current, so it is written only after the
-     * .spv landed whole; a failed .spv write, a lost dependency list or a
-     * failed stamp write leaves no stamp and the next boot compiles again. */
-    if (!deps || op_atomic_write_file(spv_path, *out_words, n * 4) != 0 ||
-        openpete_mod_shader_stamp_write(stamp_path, key, openpete_mods_sdk_dir(), deps) != 0)
-        remove(stamp_path);
+    const size_t n = openpete_mod_glsl_compile(in, deps, s->log_path, out_words);
+    if (n == 0 && t_preparing) prep_failed_add(stamp_path);
+    if (n != 0 && deps)
+        (void)openpete_mod_shader_cache_store(stamp_path, key, openpete_mods_sdk_dir(), deps, *out_words, n, s->alone);
     free(deps);
-    OPL_INFO_F("mods", "%s: shader %s%s compiled (%zu words)", id, path,
-               suffix, n);
-    return shader_refuse_float64(id, path, suffix, out_words, n) ? 0 : n;
+    if (n == 0) return 0;
+    OPL_INFO_F("mods", "%s: shader %s%s compiled (%zu words)", s->id, s->path, s->suffix, n);
+    return shader_refuse_float64(s->id, s->path, s->suffix, out_words, n) ? 0 : n;
 }
 
 /** @brief Compile the extra profiles of a material fragment: the retained-terrain half, the portal profile and the actor profile.
@@ -563,43 +538,29 @@ static size_t compile_profile(const char* src, int stage,
  * and gets neither. A failed profile is logged and left NULL; its draws stay
  * on the engine's own stages. On the prepare worker a failure is not
  * logged: the entry that follows logs it.
- * @param src The shader source.
- * @param stage Its stage.
- * @param ctx Include resolution.
- * @param key The build key.
- * @param build_dir The cache directory.
- * @param flat The flattened path naming the cache files.
- * @param log_path The compile log path.
- * @param id The mod id, for log lines.
- * @param path The shader's mod-relative path, for log lines.
+ * @param slot The stock module's place in the cache.
+ * @param stock The stock module's input.
  * @param sh Receives spv_ter, spv_portal and spv_actor with their word counts. */
-static void compile_material_profiles(const char* src, int stage,
-                                      const openpete_mod_glsl_include_t* ctx,
-                                      const char* key, const char* build_dir,
-                                      const char* flat, const char* log_path,
-                                      const char* id, const char* path,
+static void compile_material_profiles(const cache_slot_t* slot, const openpete_mod_glsl_input_t* stock,
                                       mod_shader_t* sh) {
-    if (!openpete_mod_glsl_has_terrain_profile(src, stage)) return;
-    sh->spv_ter_words = compile_profile(src, stage, ctx, key, build_dir, flat, ".terrain",
-                                        OPENPETE_MOD_GLSL_TERRAIN_PREAMBLE, log_path, id,
-                                        path, &sh->spv_ter);
-    if (sh->spv_ter_words == 0 && !t_preparing)
-        OPL_ERROR_F("mods", "%s: shader %s: terrain profile FAILED (see %s) - "
-                    "terrain draws stay stock", id, path, log_path);
-    sh->spv_portal_words = compile_profile(src, stage, ctx, key, build_dir, flat, ".portal",
-                                           OPENPETE_MOD_GLSL_PORTAL_PREAMBLE, log_path, id,
-                                           path, &sh->spv_portal);
-    if (sh->spv_portal_words == 0 && !t_preparing)
-        OPL_ERROR_F("mods", "%s: shader %s: portal profile FAILED (see %s) - "
-                    "terrain behind portal previews draws stock", id, path, log_path);
-    sh->spv_actor_words = compile_profile(src, stage, ctx, key, build_dir, flat, ".actor",
-                                          OPENPETE_MOD_GLSL_ACTOR_PREAMBLE, log_path, id,
-                                          path, &sh->spv_actor);
-    if (sh->spv_actor_words == 0 && !t_preparing)
-        OPL_ERROR_F("mods", "%s: shader %s: actor profile FAILED (see %s) - "
-                    "opaque mobys draw the stock profile", id, path, log_path);
-    if (t_preparing && (!sh->spv_ter_words || !sh->spv_portal_words || !sh->spv_actor_words))
-        t_prep_unlogged = 1;
+    if (!openpete_mod_glsl_has_terrain_profile(stock->src, stock->stage)) return;
+    static const char* const k_name[MOD_SHADER_PROFILES] = { NULL, "terrain", "portal", "actor" };
+    static const char* const k_loss[MOD_SHADER_PROFILES] = { NULL, "terrain draws stay stock",
+        "terrain behind portal previews draws stock", "opaque mobys draw the stock profile" };
+    uint32_t** const spv[MOD_SHADER_PROFILES] = { NULL, &sh->spv_ter, &sh->spv_portal, &sh->spv_actor };
+    size_t* const words[MOD_SHADER_PROFILES] = { NULL, &sh->spv_ter_words, &sh->spv_portal_words,
+                                                 &sh->spv_actor_words };
+    for (int p = 1; p < MOD_SHADER_PROFILES; p++) {
+        cache_slot_t s = *slot;
+        openpete_mod_glsl_input_t in = *stock;
+        s.suffix = k_profile[p].suffix;
+        in.preamble = k_profile[p].preamble;
+        *words[p] = compile_cached(&s, &in, NULL, spv[p]);
+        if (*words[p]) continue;
+        if (t_preparing) t_prep_unlogged = 1;
+        else OPL_ERROR_F("mods", "%s: shader %s: %s profile FAILED (see %s) - %s", s.id, s.path, k_name[p],
+                         s.log_path, k_loss[p]);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -624,49 +585,15 @@ static int link_eager(void) {
 
 /* What a one-member compile needs to go through the shader's compile cache. */
 typedef struct {
-    const openpete_mod_glsl_include_t* inc;
-    const char* key;          /* the shader's build key                  */
-    const char* build_dir;
-    const char* flat;
-    const char* suffix;       /* the profile's cache-file suffix         */
-    const char* id;
-    const char* path;
+    cache_slot_t slot;      /* log_path is the compile's own */
+    const char*  mod_dir;   /* the shader's, for its includes */
 } link_cache_t;
-
-/** @brief Body of link_compile_cached: key the module text and compile it through compile_profile.
- *
- * @param user The link_cache_t.
- * @param text The module text.
- * @param preamble The profile preamble, or NULL.
- * @param log_path The failure log path.
- * @param out Receives the words.
- * @return The word count, 0 on failure. */
-static size_t link_compile_cached_run(void* user, const char* text, const char* preamble,
-                                      const char* log_path, uint32_t** out) {
-    const link_cache_t* c = (const link_cache_t*)user;
-    MOD_LT_BEGIN(lt);
-    openpete_sha256_ctx hc;
-    openpete_sha256_init(&hc);
-    openpete_sha256_update(&hc, c->key, strlen(c->key) + 1);
-    if (preamble) openpete_sha256_update(&hc, preamble, strlen(preamble));
-    openpete_sha256_update(&hc, "", 1);
-    key_update_str(&hc, text);
-    uint8_t digest[32];
-    char key[65];
-    openpete_sha256_final(&hc, digest);
-    openpete_sha256_hex(digest, key);
-    MOD_LT_END(MOD_LT_C_SHA, lt);
-    return compile_profile(text, MOD_SHADER_STAGE_FRAG, c->inc, key, c->build_dir, c->flat,
-                           c->suffix, preamble, log_path, c->id, c->path, out);
-}
 
 /** @brief Compile a one-member module through the shader's compile cache (an openpete_mod_link_compile_fn).
  *
- * The cache files are `<flat><suffix>.spv` and `.hash`; the stamp is
- * SHA-256 over the shader's build key, the preamble and the module text,
- * and the stamp records the files the compile included, so an edit to
- * the source, an included file, the compiler or the
- * generated text recompiles.
+ * The cache files are named `<flat><profile>.link`. The build key covers the
+ * generated text and the stamp the files it includes, so an edit to the
+ * source, an included file, the compiler or the generator recompiles.
  * @param user The link_cache_t.
  * @param text The module text.
  * @param preamble The profile preamble, or NULL.
@@ -675,9 +602,15 @@ static size_t link_compile_cached_run(void* user, const char* text, const char* 
  * @return The word count, 0 on failure. */
 static size_t link_compile_cached(void* user, const char* text, const char* preamble,
                                   const char* log_path, uint32_t** out) {
+    const link_cache_t* c = (const link_cache_t*)user;
+    cache_slot_t slot = c->slot;
+    slot.log_path = log_path;
+    openpete_mod_glsl_input_t in;
+    shader_input(&in, text, MOD_SHADER_STAGE_FRAG, c->mod_dir, slot.path);
+    in.preamble = preamble;
     MOD_LT_BEGIN(lt);
     const int io_was = openpete_mod_link_trace_io(1);
-    const size_t n = link_compile_cached_run(user, text, preamble, log_path, out);
+    const size_t n = compile_cached(&slot, &in, NULL, out);
     openpete_mod_link_trace_io(io_was);
     MOD_LT_END(MOD_LT_CACHE, lt);
     return n;
@@ -795,7 +728,7 @@ static int shader_material_members(int pin, int has_src, const char* id, const c
 static int shader_link_decide_ctx(openpete_mod_link_ctx_t* ctx, mod_shader_t* sh) {
     static const char* const k_suffix[OPENPETE_MOD_LINK_PROFILES] = { ".link", ".terrain.link",
                                                                       ".portal.link" };
-    char src_path[MOD_SHADER_PATH_MAX * 3], key[65], build_dir[MOD_SHADER_PATH_MAX * 3];
+    char src_path[MOD_SHADER_PATH_MAX * 3], build_dir[MOD_SHADER_PATH_MAX * 3];
     char flat[MOD_SHADER_PATH_MAX];
     char log_path[sizeof build_dir + sizeof flat + sizeof ".link.log"];
     snprintf(src_path, sizeof src_path, "%s/%s", sh->mod_dir, sh->path);
@@ -805,16 +738,11 @@ static int shader_link_decide_ctx(openpete_mod_link_ctx_t* ctx, mod_shader_t* sh
     MOD_LT_BEGIN(lt_src);
     char* src = ctx ? openpete_mod_glsl_read_file(src_path, NULL) : NULL;
     MOD_LT_END(MOD_LT_SRC, lt_src);
-    MOD_LT_BEGIN(lt_key);
-    const int key_rc = src ? shader_compute_key(sh->mod_dir, sh->path, key) : -1;
-    MOD_LT_END(MOD_LT_KEY, lt_key);
-    if (!src || key_rc != 0) { free(src); return 0; }
-    openpete_mod_glsl_include_t inc;
-    openpete_mod_glsl_include_init(&inc, src_path, openpete_mods_sdk_dir());
+    if (!src) return 0;
     int decided = 0;
     for (int p = 0; p < sh->link_n; p++) {
         if (sh->link[p].verdict != OPENPETE_MOD_LINK_PENDING) continue;
-        link_cache_t c = { &inc, key, build_dir, flat, k_suffix[p], sh->owner, sh->path };
+        link_cache_t c = { { build_dir, flat, k_suffix[p], 1, NULL, sh->owner, sh->path }, sh->mod_dir };
         openpete_mod_link_prepare(ctx, src, src_path, link_compile_cached, &c, log_path, &sh->link[p]);
         decided++;
     }
@@ -957,18 +885,17 @@ void openpete_mods_shader_cache_path(const char* mod_dir, const char* path, cons
  * @param words Receives the stock module.
  * @param n_words Receives its word count.
  * @param prof Receives the extra profiles.
- * @return 0; -1 when the stock module failed to build; -2 when the build key cannot be computed. */
+ * @return 0, or -1 when the stock module failed to build. */
 static int shader_build_source(const char* id, const char* mod_dir, const char* path, int stage,
                                const shader_paths_t* p, const char* src, uint32_t** words,
                                size_t* n_words, mod_shader_t* prof) {
-    if (shader_compute_key(mod_dir, path, prof->key) != 0) return -2;
-    openpete_mod_glsl_include_t ctx;
-    openpete_mod_glsl_include_init(&ctx, p->src_path, openpete_mods_sdk_dir());
-    *n_words = compile_profile(src, stage, &ctx, prof->key, p->build_dir, p->flat, "", NULL,
-                               p->log_path, id, path, words);
+    shader_source_key(mod_dir, path, stage, src, prof->key);
+    const cache_slot_t slot = { p->build_dir, p->flat, "", 1, p->log_path, id, path };
+    openpete_mod_glsl_input_t in;
+    shader_input(&in, src, stage, mod_dir, path);
+    *n_words = compile_cached(&slot, &in, NULL, words);
     if (*n_words == 0) return -1;
-    compile_material_profiles(src, stage, &ctx, prof->key, p->build_dir, p->flat, p->log_path, id,
-                              path, prof);
+    compile_material_profiles(&slot, &in, prof);
     return 0;
 }
 
@@ -1037,10 +964,10 @@ typedef struct {
  * @param key The build key the plain modules were built under.
  * @return 1 when the stamp is there and no longer holds, else 0. */
 static int shader_plain_stale(const shader_paths_t* p, const char* key) {
-    char stamp[sizeof p->build_dir + sizeof p->flat + sizeof ".hash"];
-    snprintf(stamp, sizeof stamp, "%s/%s.hash", p->build_dir, p->flat);
+    char stamp[OPENPETE_MOD_SHADER_CACHE_PATH_MAX];
+    openpete_mod_shader_stamp_path(p->build_dir, p->flat, key, stamp, sizeof stamp);
     char* text = openpete_mod_glsl_read_file(stamp, NULL);
-    const int stale = text && !openpete_mod_shader_stamp_current(stamp, key, openpete_mods_sdk_dir());
+    const int stale = text && !openpete_mod_shader_stamp_current(stamp, key, openpete_mods_sdk_dir(), NULL, 0);
     free(text);
     return stale;
 }
@@ -1062,20 +989,21 @@ static void shader_twin_build(openpete_mod_twin* t) {
     char key[65];
     shader_paths(in->mod_dir, in->path, &p);
     char* src = openpete_mod_glsl_read_file(p.src_path, NULL);
-    if (!src || shader_compute_key(in->mod_dir, in->path, key) != 0 || strcmp(key, in->key) != 0 ||
-        shader_plain_stale(&p, key)) {
+    if (src) shader_source_key(in->mod_dir, in->path, MOD_SHADER_STAGE_FRAG, src, key);
+    if (!src || strcmp(key, in->key) != 0 || shader_plain_stale(&p, key)) {
         OPL_WARN_F("mods", "%s: shader %s: the source or an include changed since it was registered - its draws stay "
                    "unfiltered", t->owner, in->path);
         free(src);
         return;
     }
-    openpete_mod_glsl_include_t ctx;
-    openpete_mod_glsl_include_init(&ctx, p.src_path, openpete_mods_sdk_dir());
+    openpete_mod_glsl_input_t glsl;
+    shader_input(&glsl, src, MOD_SHADER_STAGE_FRAG, in->mod_dir, in->path);
     for (int i = 0; i < OPENPETE_MOD_TWIN_PROFILES; i++) {
         if (!(t->has & (1u << i))) continue;
         uint32_t* words = NULL;
-        const size_t n = compile_profile(src, MOD_SHADER_STAGE_FRAG, &ctx, key, p.build_dir, p.flat, k_suffix[i],
-                                         k_preamble[i], p.log_path, t->owner, in->path, &words);
+        const cache_slot_t slot = { p.build_dir, p.flat, k_suffix[i], 1, p.log_path, t->owner, in->path };
+        glsl.preamble = k_preamble[i];
+        const size_t n = compile_cached(&slot, &glsl, NULL, &words);
         mod_twin_take(t, i, words, n, in->path);
     }
     free(src);
@@ -1191,30 +1119,37 @@ static void park_add_file(void* ud, const char* path) {
     file_sig(path, f);
 }
 
-/** @brief Record the files a parked shader was built from, then check that its build key and every profile's stamp still hold.
+/** @brief Record the files a parked shader was built from, then check that its source and every profile's stamp still hold.
  *
  * The source and every dependency its profiles' stamps list are recorded
  * first and the key and stamps checked after, so a file the entry finds
  * with the recorded signature has the content the stamps hashed.
  * @param pk The parked shader, its record filled.
  * @param p Its paths.
- * @return 0, or -1 when a stamp does not read or no longer holds, or a record could not be stored. */
-static int park_collect(prep_park_t* pk, const shader_paths_t* p) {
-    static const char* const k_suffix[MOD_SHADER_PROFILES] = { "", ".terrain", ".portal", ".actor" };
+ * @param src The source it was built from.
+ * @return 0, or -1 when the source changed, a stamp does not read or no longer holds, or a record could not be stored. */
+static int park_collect(prep_park_t* pk, const shader_paths_t* p, const char* src) {
     const void* mod[MOD_SHADER_PROFILES] = { pk->sh.spv, pk->sh.spv_ter, pk->sh.spv_portal,
                                              pk->sh.spv_actor };
-    char stamp[sizeof p->build_dir + sizeof p->flat + sizeof ".terrain.hash"], key[65];
+    char stamp[MOD_SHADER_PROFILES][OPENPETE_MOD_SHADER_CACHE_PATH_MAX], key[MOD_SHADER_PROFILES][65];
+    openpete_mod_glsl_input_t in;
+    shader_input(&in, src, pk->sh.stage, pk->sh.mod_dir, pk->sh.path);
     park_add_file(pk, p->src_path);
     for (int i = 0; i < MOD_SHADER_PROFILES; i++) {
-        snprintf(stamp, sizeof stamp, "%s/%s%s.hash", p->build_dir, p->flat, k_suffix[i]);
-        if (mod[i] && openpete_mod_shader_stamp_each_dep(stamp, openpete_mods_sdk_dir(), park_add_file, pk) < 0) return -1;
+        if (!mod[i]) continue;
+        char name[sizeof p->flat + 32];
+        snprintf(name, sizeof name, "%s%s", p->flat, k_profile[i].suffix);
+        in.preamble = k_profile[i].preamble;
+        openpete_mod_glsl_key(&in, key[i]);
+        openpete_mod_shader_stamp_path(p->build_dir, name, key[i], stamp[i], sizeof stamp[i]);
+        if (openpete_mod_shader_stamp_each_dep(stamp[i], openpete_mods_sdk_dir(), park_add_file, pk) < 0) return -1;
     }
-    if (pk->oom || shader_compute_key(pk->sh.mod_dir, pk->sh.path, key) != 0) return -1;
-    for (int i = 0; i < MOD_SHADER_PROFILES; i++) {
-        snprintf(stamp, sizeof stamp, "%s/%s%s.hash", p->build_dir, p->flat, k_suffix[i]);
-        if (mod[i] && !openpete_mod_shader_stamp_current(stamp, key, openpete_mods_sdk_dir())) return -1;
-    }
-    return 0;
+    char* now = pk->oom ? NULL : openpete_mod_glsl_read_file(p->src_path, NULL);
+    int rc = now && strcmp(now, src) == 0 ? 0 : -1;
+    free(now);
+    for (int i = 0; i < MOD_SHADER_PROFILES && rc == 0; i++)
+        if (mod[i] && !openpete_mod_shader_stamp_current(stamp[i], key[i], openpete_mods_sdk_dir(), NULL, 0)) rc = -1;
+    return rc;
 }
 
 /** @brief Report whether every file a parked shader was built from still has its recorded signature.
@@ -1264,11 +1199,12 @@ static int shader_discard_any(int pin, const uint32_t* words, size_t n, const mo
  * @param stage Its stage.
  * @param pin The owner's api pin.
  * @param p Its paths.
+ * @param src The source it was built from.
  * @param words The stock module; taken.
  * @param n_words Its word count.
  * @param prof The extra profiles; taken. */
 static void shader_park(const char* mod_dir, const char* path, int stage, int pin,
-                        const shader_paths_t* p, uint32_t* words, size_t n_words,
+                        const shader_paths_t* p, const char* src, uint32_t* words, size_t n_words,
                         mod_shader_t* prof) {
     const int material = shader_is_material(stage, words, n_words);
     prep_park_t* pk = !t_prep_unlogged && s_failed_mx &&
@@ -1282,7 +1218,7 @@ static void shader_park(const char* mod_dir, const char* path, int stage, int pi
     shader_fill(&pk->sh, mod_dir, path, stage, words, n_words, prof);
     pk->pin = pin;
     pk->moved = shader_finish_modules(&pk->sh);
-    if (park_collect(pk, p) != 0) {
+    if (park_collect(pk, p, src) != 0) {
         park_free(pk, 1);
         return;
     }
@@ -1380,13 +1316,10 @@ int openpete_mods_shader_prepare(const char* id, const char* mod_dir, const char
     const int rc = shader_build_source(id, mod_dir, path, stage, &p, src, &words, &n_words,
                                        &prof);
     t_preparing = 0;
+    if (rc != 0) shader_modules_free(words, &prof);
+    else shader_park(mod_dir, path, stage, pin, &p, src, words, n_words, &prof);
     free(src);
-    if (rc != 0) {
-        shader_modules_free(words, &prof);
-        return -1;
-    }
-    shader_park(mod_dir, path, stage, pin, &p, words, n_words, &prof);
-    return 0;
+    return rc;
 }
 
 /** @brief Prepare-worker step: build glslang's built-in symbol table (openpete_mod_glsl_prewarm), then the contract header names link contexts share (openpete_mod_link_prewarm_headers).
@@ -1453,10 +1386,9 @@ static int openpete_mods_shader_register_locked(openpete_mod_t* self, const char
         shader_prewarm_once();
         const int rc = shader_build_source(id, mod_dir, path, stage, &p, src, &words,
                                            &n_words, &prof);
-        if (rc == -1)
+        if (rc != 0) {
             OPL_ERROR_F("mods", "%s: shader %s: compile FAILED (see %s) "
                         "- effect unavailable", id, path, p.log_path);
-        if (rc != 0) {
             free(src);
             shader_modules_free(words, &prof);
             return -1;
@@ -2353,10 +2285,8 @@ typedef struct {
 
 /** @brief Compile a combined module text through the mod shader compile cache (an openpete_mod_link_compile_fn), counting glslang runs and cache hits.
  *
- * The cache files are `chain-<profile>-<key prefix>.spv` and `.hash` in
- * the module set's build directory; the key is SHA-256 over the mod API
- * and glslang versions, the staged interface files, the preamble and the
- * text, so each distinct text has its own file pair.
+ * The cache files are named `chain-<profile>` in the module set's build
+ * directory. Many texts share that name, each under its own build key.
  * @param user The chain_cache_t.
  * @param text The module text.
  * @param preamble The profile preamble, or NULL.
@@ -2366,28 +2296,16 @@ typedef struct {
 static size_t chain_compile_cached(void* user, const char* text, const char* preamble,
                                    const char* log_path, uint32_t** out) {
     const chain_cache_t* c = (const chain_cache_t*)user;
-    openpete_sha256_ctx hc;
-    key_init_compiler(&hc);
-    if (preamble) openpete_sha256_update(&hc, preamble, strlen(preamble));
-    openpete_sha256_update(&hc, "", 1);
-    key_update_str(&hc, text);
-    uint8_t digest[32];
-    char key[65], flat[64];
-    openpete_sha256_final(&hc, digest);
-    openpete_sha256_hex(digest, key);
-    snprintf(flat, sizeof flat, "chain-%s-%.16s", c->name, key);
-    const size_t hit = cache_load(c->cm->build_dir, flat, "", key, out);
-    if (hit) {
-        atomic_fetch_add(&s_chain_cache_hits, 1u);
-        return hit;
-    }
-    atomic_fetch_add(&s_chain_glslang, 1u);
-    openpete_mod_glsl_include_t inc;
-    char src_path[sizeof c->cm->build_dir + 8];
-    snprintf(src_path, sizeof src_path, "%s/x", c->cm->build_dir);
-    openpete_mod_glsl_include_init(&inc, src_path, c->cm->sdk_dir);
-    return compile_profile(text, MOD_SHADER_STAGE_FRAG, &inc, key, c->cm->build_dir, flat, "", preamble,
-                           log_path, "material composition", flat, out);
+    char flat[64];
+    snprintf(flat, sizeof flat, "chain-%s", c->name);
+    const cache_slot_t slot = { c->cm->build_dir, flat, "", 0, log_path, "material composition", flat };
+    openpete_mod_glsl_input_t in;
+    openpete_mod_glsl_input_init(&in, text, MOD_SHADER_STAGE_FRAG, c->cm->build_dir, "x", c->cm->sdk_dir);
+    in.preamble = preamble;
+    int cached = 0;
+    const size_t n = compile_cached(&slot, &in, &cached, out);
+    atomic_fetch_add(cached ? &s_chain_cache_hits : &s_chain_glslang, 1u);
+    return n;
 }
 
 /** @brief Compile one module of a set from its text; logs and frees the module on failure.
@@ -2959,7 +2877,7 @@ static void link_prefetch_finish(void) {
 
 /** @brief Log one line per decided shader of a traced link pool job: thread, start and end from the resolve's open, and the us in each phase. */
 static void link_trace_log(const link_pool_job_t* j) {
-    static const char* const k_ph[MOD_LT_N] = { "src", "key", "pre_setup", "pre_run", "pre_inc", "pre_del",
+    static const char* const k_ph[MOD_LT_N] = { "src", "pre_setup", "pre_run", "pre_inc", "pre_del",
                                                 "header", "checks", "text", "cache", "stamp", "post",
                                                 "layout", "log", "c_sha", "c_spv", "c_tail", "s_read",
                                                 "s_dep", "s_sha", "s_wait", "io_open", "io_size", "io_alloc",

@@ -1586,6 +1586,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     add_executable(mod_shader_compile_test
         mod_shader_compile_test.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+        ${CMAKE_SOURCE_DIR}/core/host/sha256.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
         ${CMAKE_SOURCE_DIR}/core/diag/log.c)
     target_include_directories(mod_shader_compile_test PRIVATE
@@ -1635,6 +1636,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
             ${CMAKE_BINARY_DIR}/third_party/glslang/include)
         target_link_libraries(mod_shader_stamp_test PRIVATE
             glslang glslang-default-resource-limits)
+        target_link_options(mod_shader_stamp_test PRIVATE -Wl,--wrap=op_atomic_write_file)
         set_target_properties(mod_shader_stamp_test PROPERTIES C_STANDARD 99)
         add_dependencies(mod_shader_stamp_test spyro1_sdk_stage)
         add_test(NAME mod_shader_stamp
@@ -1706,6 +1708,41 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         add_test(NAME mod_shader_prebuilt
                  COMMAND mod_shader_prebuilt_test ${_shader_dir}/sdk)
         set_tests_properties(mod_shader_prebuilt PROPERTIES LABELS "mods")
+        # mod_shader_cache_test - the compile cache behind the same
+        # registration: which sources compile again and what the folder holds.
+        get_target_property(_shader_srcs mod_shader_prebuilt_test SOURCES)
+        list(TRANSFORM _shader_srcs REPLACE "^mod_shader_prebuilt_test.c$" "mod_shader_cache_test.c")
+        add_executable(mod_shader_cache_test ${_shader_srcs})
+        foreach(_p INCLUDE_DIRECTORIES LINK_LIBRARIES)
+            get_target_property(_v mod_shader_prebuilt_test ${_p})
+            set_target_properties(mod_shader_cache_test PROPERTIES ${_p} "${_v}")
+        endforeach()
+        target_include_directories(mod_shader_cache_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        set_target_properties(mod_shader_cache_test PROPERTIES C_STANDARD 11)
+        add_dependencies(mod_shader_cache_test spyro1_sdk_stage)
+        add_test(NAME mod_shader_cache
+                 COMMAND mod_shader_cache_test ${_shader_dir}/sdk)
+        set_tests_properties(mod_shader_cache PROPERTIES LABELS "mods")
+        # mod_glsl_key_test - the build key of a compiled mod shader
+        # (core/mods/mod_glsl.c): each thing glslang is given, changed alone,
+        # changes it. The test includes the source to reach the options.
+        add_executable(mod_glsl_key_test
+            mod_glsl_key_test.c
+            ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+            ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+            ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+        target_include_directories(mod_glsl_key_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/mods
+            ${CMAKE_SOURCE_DIR}/third_party)
+        target_include_directories(mod_glsl_key_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_glsl_key_test PRIVATE
+            glslang glslang-default-resource-limits)
+        set_target_properties(mod_glsl_key_test PROPERTIES C_STANDARD 99)
+        add_test(NAME mod_glsl_key COMMAND mod_glsl_key_test)
+        set_tests_properties(mod_glsl_key PROPERTIES LABELS "mods")
     endif()
     add_test(NAME mod_shader_table_move
              COMMAND mod_shader_compile_test

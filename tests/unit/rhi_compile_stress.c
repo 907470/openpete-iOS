@@ -458,16 +458,32 @@ char *openpete_mod_glsl_read_file(const char *path, size_t *len_out)
     return s;
 }
 
-/** @brief Fill an include context with empty directories.
+/** @brief Fill a compile input with its source and stage alone.
  *
- * @param inc The context.
- * @param shader_path Unused.
+ * @param in The input.
+ * @param src The source.
+ * @param stage The stage.
+ * @param root Unused.
+ * @param path Unused.
  * @param sdk_dir Unused. */
-void openpete_mod_glsl_include_init(openpete_mod_glsl_include_t *inc, const char *shader_path,
-                                    const char *sdk_dir)
+void openpete_mod_glsl_input_init(openpete_mod_glsl_input_t *in, const char *src, int stage, const char *root,
+                                  const char *path, const char *sdk_dir)
 {
-    (void)shader_path; (void)sdk_dir;
-    memset(inc, 0, sizeof *inc);
+    (void)root; (void)path; (void)sdk_dir;
+    memset(in, 0, sizeof *in);
+    in->src = src;
+    in->stage = stage;
+}
+
+/** @brief Give every input one key.
+ *
+ * @param in Unused.
+ * @param hex Receives it. */
+void openpete_mod_glsl_key(const openpete_mod_glsl_input_t *in, char hex[65])
+{
+    (void)in;
+    memset(hex, '0', 64);
+    hex[64] = '\0';
 }
 
 /** @brief Report no terrain profile.
@@ -486,17 +502,16 @@ static size_t          s_frag_n;
 
 /** @brief Compile any source to a copy of the raster-quantize postfx fragment.
  *
- * @param src Unused.
- * @param stage Unused.
- * @param inc Unused.
- * @param preamble Unused.
+ * @param in Unused.
+ * @param deps Cleared, or NULL.
  * @param log_path Unused.
  * @param out_words Receives a malloc'd copy.
  * @return The word count. */
-size_t openpete_mod_glsl_compile(const char *src, int stage, const openpete_mod_glsl_include_t *inc,
-                                 const char *preamble, const char *log_path, uint32_t **out_words)
+size_t openpete_mod_glsl_compile(const openpete_mod_glsl_input_t *in, openpete_mod_glsl_deps_t *deps,
+                                 const char *log_path, uint32_t **out_words)
 {
-    (void)src; (void)stage; (void)inc; (void)preamble; (void)log_path;
+    (void)in; (void)log_path;
+    if (deps) memset(deps, 0, sizeof *deps);
     *out_words = malloc(s_frag_n * 4);
     if (!*out_words) return 0;
     memcpy(*out_words, s_frag_words, s_frag_n * 4);
@@ -505,10 +520,9 @@ size_t openpete_mod_glsl_compile(const char *src, int stage, const openpete_mod_
 /** @brief Preprocess nothing: the stress mod's module names no op_material, so no composition member is prepared.
  *
  * @return NULL. */
-char *openpete_mod_glsl_preprocess(const char *src, int stage, const openpete_mod_glsl_include_t *inc,
-                                   const char *preamble, const char *log_path, size_t *len_out)
+char *openpete_mod_glsl_preprocess(const openpete_mod_glsl_input_t *in, const char *log_path, size_t *len_out)
 {
-    (void)src; (void)stage; (void)inc; (void)preamble; (void)log_path; (void)len_out;
+    (void)in; (void)log_path; (void)len_out;
     return NULL;
 }
 

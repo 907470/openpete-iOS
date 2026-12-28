@@ -112,6 +112,23 @@ if(OPENPETE_BUILD_GLSLANG)
     add_subdirectory(third_party/glslang)
     openpete_system_includes(glslang)
     openpete_system_includes(glslang-default-resource-limits)
+    # The hash of glslang's sources, part of the key a compiled mod shader is
+    # kept under (core/mods/mod_glsl.c). Whatever links glslang gets it too.
+    set(_glslang_hash_c ${CMAKE_BINARY_DIR}/gen/openpete_glslang_hash.c)
+    add_custom_command(
+        OUTPUT  ${_glslang_hash_c}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/gen_glslang_hash.py
+                ${CMAKE_SOURCE_DIR}/third_party/glslang
+                --out ${_glslang_hash_c} --depfile ${_glslang_hash_c}.d
+        DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_glslang_hash.py
+        DEPFILE ${_glslang_hash_c}.d
+        COMMENT "Hashing glslang's sources (gen_glslang_hash.py)"
+        VERBATIM)
+    add_library(openpete_glslang_hash STATIC ${_glslang_hash_c})
+    # As a property: glslang's own CMakeLists uses the plain form of
+    # target_link_libraries, which takes no keyword beside it.
+    set_property(TARGET glslang APPEND PROPERTY INTERFACE_LINK_LIBRARIES openpete_glslang_hash)
 endif()
 
 # PsyCross integration. Builds the static lib and links it
@@ -1106,6 +1123,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME shader_release_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_shader_release.py)
     set_tests_properties(shader_release_selftest PROPERTIES LABELS "mods")
+
+    # The hash that stands for glslang in the key of a compiled mod shader.
+    add_test(NAME glslang_hash_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_glslang_hash.py)
+    set_tests_properties(glslang_hash_selftest PROPERTIES LABELS "mods")
 
     # The gate's verdict program on made-up runs, each with one fault, and the
     # same faults through the gate and its callers: a red run stays red, and a
