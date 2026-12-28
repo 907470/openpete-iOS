@@ -1306,7 +1306,8 @@ double openpete_get_tick_scale(void);
  *
  * The host loop re-arms at the top of its next iteration. Arming checks
  * that every enabled mod declares a runahead capability and allocates the
- * speculation snapshot; a refusal sets the depth to 0. A change of depth
+ * speculation snapshot; a refusal applies depth 0 until the enabled mods
+ * change, and keeps the request (openpete_runahead_requested). A change of depth
  * resets the interpolation ring, so presents snap instead of pairing
  * states from the two timelines. openpete_runahead_get returns the applied
  * depth.
@@ -1390,6 +1391,11 @@ int openpete_screenshot_pending(void);
  *
  * @return Depth in ticks, 0 when disarmed. */
 int  openpete_runahead_get(void);
+/** @brief Return the runahead depth last asked for, which a mod without a runahead posture holds at an applied 0 while it is enabled; callable from any thread.
+ *
+ * The settings row reads, shows and saves this value, never the applied one.
+ * @return Depth in ticks, 0 when runahead is off by choice. */
+int  openpete_runahead_requested(void);
 
 /** @brief Mute or unmute host audio at runtime.
  *

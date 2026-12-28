@@ -78,7 +78,8 @@ int    openpete_get_vrr(void)                  { return s_vrr_stub; }
 void   openpete_set_vrr(int on)                { s_vrr_stub = on > 0; }
 double openpete_get_tick_scale(void)           { return 1.0; }
 void   openpete_set_tick_scale(double s)       { (void)s; }
-int    openpete_runahead_get(void)             { return 0; }
+int    openpete_runahead_get(void)             { return 0; }   /* a mod holds runahead off */
+int    openpete_runahead_requested(void)       { return 2; }
 void   openpete_runahead_set(int n)            { (void)n; }
 void   openpete_rewind_window_set(int w)       { (void)w; }
 void   openpete_sim_pause_request(int on)      { (void)on; }
@@ -512,6 +513,15 @@ static int row_moved(const knob_desc_t *k) {
     return strcmp(now, k->boot_str) != 0;
 }
 
+/** @brief With runahead held off by a mod (requested 2, applied 0) the row saves the player's 2.
+ * @return 0, or the failures' flag. */
+static int runahead_held_off(void) {
+    const knob_desc_t *rk = find_row("runahead", NULL);
+    char got[KNOB_STR_MAX];
+    if (rk && knob_config_value_str(rk, got, sizeof got) == 0 && strcmp(got, "2") == 0) return 0;
+    return fail("runahead held off by a mod saves the mod's value, not the player's");
+}
+
 /** @brief The texture filter is addressed by name alone: a number, a list or an unknown name is refused and changes nothing. Leaves nearest chosen.
  * @return 0, or the failures' flag. */
 static int texfilter_by_name(void) {
@@ -680,6 +690,7 @@ int main(void) {
         }
 
         rc |= texfilter_by_name();
+        rc |= runahead_held_off();
 
         /* The SSAA ladder is a factor TABLE, not a 1<<index mapping: an odd
          * rung has to survive the round trip to the flag's vocabulary. */

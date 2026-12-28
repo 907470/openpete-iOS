@@ -736,8 +736,8 @@ static int tickscale_set(knob_desc_t *k, double v) {
     return 0;
 }
 
-/** @brief The applied runahead depth, which is 0 while the mod-capability gate forces it off. */
-static double runahead_get(const knob_desc_t *k) { (void)k; return (double)openpete_runahead_get(); }
+/** @brief The requested runahead depth, which stands while a mod holds runahead off, so a save never writes the mod's 0. */
+static double runahead_get(const knob_desc_t *k) { (void)k; return (double)openpete_runahead_requested(); }
 /** @brief Request runahead depth `v`, truncated to int.
  *
  * Returns -1, changing nothing, when `v` is negative. Otherwise the request is
@@ -2024,8 +2024,9 @@ static const knob_desc_t g_builtin[] = {
 
     { "runahead", "Runahead", "Pacing", "--runahead", NULL,
       "Present-timeline lead of N sim ticks (latency cut, ~N extra ticks of "
-      "CPU). Applies next host iteration; the mod-capability gate can "
-      "refuse (row falls back to 0). Presents snap for one tick on change.",
+      "CPU). Applies next host iteration; a mod that declares no runahead "
+      "posture holds it off while enabled, and the row keeps its value. "
+      "Presents snap for one tick on change.",
       KNOB_INT, KNOB_LIVE, NULL, 0, 0, 3,
       runahead_get, runahead_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .replay = KNOB_REPLAY_HOST, .effect = KNOB_EFFECT_PACE,
@@ -4320,7 +4321,7 @@ void knob_registry_late_stamp(void) {
             !strcmp(ks[i].id, "tick_scale") ||
             !strcmp(ks[i].id, "runahead")) {
             /* The pacer seeds its live state (resolved render-fps target,
-             * tick scale, gated runahead depth) and the session the cadence
+             * tick scale, requested runahead depth) and the session the cadence
              * policy and the vrr declaration at host-loop start, after
              * knob_registry_init ran; adopt the settled value as the boot
              * value so the row doesn't read as "edited" on first open. */

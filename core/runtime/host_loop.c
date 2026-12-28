@@ -597,7 +597,7 @@ static bool host_unlock_wanted(const host_session_t* S)
 }
 
 /* The mod toggle epoch the host loop last applied. */
-static unsigned s_modset_epoch = 0;
+static unsigned s_modset_epoch OP_GUARDED_BY(sim) = 0;
 
 /** @brief Clear the rewind history, disarm runahead and count a bug-report taint when the enabled mod set changed since the last iteration.
  *
@@ -606,7 +606,7 @@ static unsigned s_modset_epoch = 0;
  * snapshot may predate a freshly enabled mod that declares no runahead
  * capability. Drop both; runahead_apply_live then re-arms runahead through
  * its capability gate against the NEW enabled set. */
-static void host_modset_epoch_poll(void)
+static void host_modset_epoch_poll(void) OP_REQUIRES(sim)
 {
     unsigned ep = openpete_mods_toggle_epoch();
     if (ep == s_modset_epoch) return;

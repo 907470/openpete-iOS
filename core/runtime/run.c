@@ -1557,7 +1557,7 @@ void host_pace_env_build(char* env, unsigned env_bytes, const openpete_options_t
                             opts->fullscreen ? 1 : 0,
                             render_fps,
                             openpete_interp_toggle_on(),
-                            runahead_requested(),
+                            openpete_runahead_requested(),
                             tick_scale,
                             openpete_split_applies(opts) ? 1 : 0,
                             openpete_host_input_legacy(),
@@ -1710,7 +1710,7 @@ void host_live_knobs_publish(int render_fps, double tick_scale)
 }
 
 /* Documented at the declaration in run_internal.h. */
-void live_knob_drain(host_pacer_t* P)
+void live_knob_drain(host_pacer_t* P) OP_REQUIRES(sim)
 {
     if (!SDL_GetAtomicInt(&s_knob_pending)) return;
     knob_lock();

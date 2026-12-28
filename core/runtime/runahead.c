@@ -168,7 +168,7 @@ static struct {
     int anchored;                /* the speculation counts loop-anchor ticks */
     uint32_t t0;                 /* the loop-anchor count at the speculation's start */
     int held;                    /* discarded leads in a row whose tick was not presented (ra_present_note) */
-} s_ra;
+} s_ra OP_GUARDED_BY(sim);
 
 /* Wait sites kept per main-loop turn; a turn's sites past these are not recorded. */
 #define RA_TURN_SITES 4
@@ -352,33 +352,36 @@ void ra_end_log(int left, int adopted) OP_REQUIRES(sim) {
                    "its bound; adopted the led timeline through f=%u", openpete_frame);
 }
 
-/* Live runahead depth (dev overlay). Same dirty-flag shape: the host loop
- * re-arms at its top-of-iteration quiescent point - speculation is fully
- * contained inside one ticked iteration (save -> speculate -> restore), so
- * there is never in-flight state to tear. s_runahead_live is the applied
- * depth after the mod-capability gate (may be forced 0). */
-static int s_runahead_req   = 0;
-static int s_runahead_dirty = 0;
-static SDL_AtomicInt s_runahead_live;   /* written by the host loop, read anywhere */
+/* Live runahead depth. Same dirty-flag shape: the host loop re-arms at its
+ * top-of-iteration quiescent point - speculation is fully contained inside
+ * one ticked iteration (save -> speculate -> restore), so there is never
+ * in-flight state to tear. s_runahead_req is the depth asked for, which a
+ * refusal leaves alone; s_runahead_live is the applied depth, 0 while the
+ * mod-capability gate refuses. Both are written by the host loop and read
+ * anywhere. */
+static SDL_AtomicInt s_runahead_req;
+static int s_runahead_dirty OP_GUARDED_BY(sim) = 0;
+static SDL_AtomicInt s_runahead_live;
 
 /* Documented at the declaration in run_internal.h. */
-void host_runahead_seed(const openpete_options_t* opts)
+void host_runahead_seed(const openpete_options_t* opts) OP_REQUIRES(sim)
 {
-    s_runahead_req   = (opts->runahead > 0) ? opts->runahead : 0;
+    const int depth = (opts->runahead > 0) ? opts->runahead : 0;
+    SDL_SetAtomicInt(&s_runahead_req, depth);
     SDL_SetAtomicInt(&s_runahead_live, 0);
-    s_runahead_dirty = (s_runahead_req > 0);
+    s_runahead_dirty = (depth > 0);
 }
 
 int openpete_runahead_get(void) { return SDL_GetAtomicInt(&s_runahead_live); }
 
-void runahead_request(int n)
+void runahead_request(int n) OP_REQUIRES(sim)
 {
-    if (n != s_runahead_req) { s_runahead_req = n; s_runahead_dirty = 1; }
+    if (SDL_SetAtomicInt(&s_runahead_req, n) != n) s_runahead_dirty = 1;
 }
 
-int runahead_requested(void) { return s_runahead_req; }
+int openpete_runahead_requested(void) { return SDL_GetAtomicInt(&s_runahead_req); }
 
-void runahead_disarm(void)
+void runahead_disarm(void) OP_REQUIRES(sim)
 {
     if (s_ra.snap) {
         openpete_state_mem_free(s_ra.snap);
@@ -394,10 +397,11 @@ void runahead_disarm(void)
  * Arm only when every enabled mod declares a runahead posture in its
  * manifest (runahead = pure | host-fx) - speculative re-execution of tick
  * hooks with undeclared host side effects would double-fire them. A refusal
- * or a failed allocation clears the request.
+ * leaves the request standing: runahead_disarm at the next change of the
+ * enabled mod set brings the gate back to it. A failed allocation does too.
  * @param ra_depth The requested depth.
  * @return The depth to apply: @p ra_depth, or 0 when refused. */
-static int ra_arm_gate(int ra_depth)
+static int ra_arm_gate(int ra_depth) OP_REQUIRES(sim)
 {
     const char* ra_offender = NULL;
     if (!openpete_mods_runahead_capable(&ra_offender)) {
@@ -406,10 +410,10 @@ static int ra_arm_gate(int ra_depth)
                     "capability (add runahead = \"pure\" or "
                     "\"host-fx\" to its mod.toml)",
                     ra_offender ? ra_offender : "?");
-        ra_depth = s_runahead_req = 0;
+        ra_depth = 0;
     } else {
         s_ra.snap = openpete_state_mem_new();
-        if (!s_ra.snap) ra_depth = s_runahead_req = 0;
+        if (!s_ra.snap) ra_depth = 0;
         else if (ra_pc_on()) {
             (void)openpete_on_guest_discontinuity(ra_pc_invalidate_all);
             OPL_INFO_F("runahead",
@@ -419,12 +423,12 @@ static int ra_arm_gate(int ra_depth)
     return ra_depth;
 }
 
-void runahead_apply_live(void)
+void runahead_apply_live(void) OP_REQUIRES(sim)
 {
     /* Arms once and holds the snapshot until the modset epoch disarms it. */
     if (!s_runahead_dirty) return;
     s_runahead_dirty = 0;
-    int ra_depth = s_runahead_req;
+    int ra_depth = SDL_GetAtomicInt(&s_runahead_req);
     if (ra_depth > 0 && !s_ra.snap) ra_depth = ra_arm_gate(ra_depth);
     if (ra_depth != s_ra.n) {
         s_ra.n = ra_depth;
@@ -521,7 +525,7 @@ void runahead_check_predictions(void)
  * their interp at the last SHOWN state instead of snapping to the corrected
  * branch (measured: R2 release at N=2 showed a -88u/present camera
  * reversal; N ticks of mispredicted pan un-shown). */
-static void ra_input_edge_update(void)
+static void ra_input_edge_update(void) OP_REQUIRES(sim)
 {
     uint16_t rb = PsyX_Pad_GetLastP1Bits();
     unsigned char rax[4];

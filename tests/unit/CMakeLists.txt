@@ -224,6 +224,28 @@ if(NOT WIN32)
 endif()
 add_test(NAME host_pacer_test COMMAND host_pacer_test)
 
+# runahead_arm_test - the requested runahead depth outlives the mod that holds
+# runahead off. The linker drops runahead.c's per-tick half, whose symbols the
+# test does not define; not built for Windows, whose linker resolves symbols
+# before it drops sections.
+if(NOT WIN32)
+    add_executable(runahead_arm_test runahead_arm_test.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/runahead.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+    target_include_directories(runahead_arm_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/runtime
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt
+        ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include)
+    target_compile_options(runahead_arm_test PRIVATE -ffunction-sections -fdata-sections)
+    target_compile_definitions(runahead_arm_test PRIVATE OPENPETE_HAS_PSYCROSS=1)
+    target_link_options(runahead_arm_test PRIVATE -Wl,--gc-sections)
+    target_link_libraries(runahead_arm_test PRIVATE SDL3::SDL3-static m)
+    set_target_properties(runahead_arm_test PROPERTIES C_STANDARD 11)
+    add_test(NAME runahead_arm_test COMMAND runahead_arm_test)
+endif()
+
 # render_res_test - the --resolution grammar and the base-image arithmetic
 # (render_res.c): strict parser, pack round trip, the N width rule, the bound
 # steps and the per-axis filter choice. Pure C, no device.

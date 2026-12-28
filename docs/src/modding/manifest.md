@@ -111,7 +111,8 @@ is absent, and the load logs a warning naming the `sim_mutative` line to
 write instead.
 
 **`state`, `runahead`.** Both default to undeclared. An enabled code mod
-with `runahead` undeclared disables runahead; with `state` undeclared it
+with `runahead` undeclared holds runahead off while it is enabled, the
+player's setting unchanged; with `state` undeclared it
 refuses rewind and timeline jumps, with a one-shot warning. `runahead =
 "host-fx"` declares [tick](glossary.md#tick)-hook side effects outside guest RAM (sounds,
 files), which the engine suppresses during speculative ticks. `state =

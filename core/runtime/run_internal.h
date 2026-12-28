@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "openpete_thread_roles.h"   /* OP_REQUIRES */
 
 /* Game fiber state. Static rather than capture so the libco trampoline (which
  * takes no args) can find it. */
@@ -211,7 +212,7 @@ void tick_scale_schedule_poll(void);
  * every capture; a mute request sets the baseline and applies the gains
  * here. Requests that match the applied value change nothing.
  * @param P The run's pacer. */
-void live_knob_drain(host_pacer_t* P);
+void live_knob_drain(host_pacer_t* P) OP_REQUIRES(sim);
 
 /** @brief Mute audio while openpete_skip_present_until_level fast-forwards, and restore it after.
  *

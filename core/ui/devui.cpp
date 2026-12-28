@@ -3008,6 +3008,15 @@ static void depth_widget(knob_desc_t *k)
     seg_widget(k, depths);
 }
 
+/** @brief Name the mod that holds a requested runahead off, under its row; nothing while runahead is off by choice or applied. */
+static void runahead_held_note(void)
+{
+    const char *mod = nullptr;
+    if (openpete_runahead_requested() > 0 && openpete_runahead_get() == 0 &&
+        !openpete_mods_runahead_capable(&mod))
+        ImGui::TextDisabled("Off while %s is enabled", mod ? mod : "a mod");
+}
+
 /** @brief Draw an int knob whose -1 leaves a value alone as an Override box, with a slider over 0..num_max beside it only while on.
  *
  * Turning it on restores the last overriding value, num_max before any. */
@@ -3178,7 +3187,7 @@ static void lay_draw_knob_row(const lay_ctx &c, const lay_row &r)
     case LAY_INLINE:   inline_widget(ks, n);           break;
     case LAY_DRAWMODE: drawmode_widget(ks[0], ks[1]);  break;
     case LAY_ONOFF:    onoff_int_widget(ks[0], r.caption, r.fallback); break;
-    case LAY_DEPTH:    depth_widget(ks[0]);            break;
+    case LAY_DEPTH:    depth_widget(ks[0]); runahead_held_note(); break;
     case LAY_OVERRIDE: override_widget(ks[0]);         break;
     case LAY_TOKENS:   tokens_widget(ks[0]);           break;
     case LAY_PICK:     pick_widget(ks, n);             break;

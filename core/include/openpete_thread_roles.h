@@ -254,6 +254,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:mod_hostctl_save_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the host-control unit test stands in for the host loop's drain thread */ \
     ROW("c:psxtrace_schedule_test.c@F@run_spu_transfer_case", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which polls the SPU transfer */ \
     ROW("c:cdrom_replay_test.c@F@run_streams", "direct:", "sim") /* thread-roles: the drive replay's unit test stands in for the sim thread, which starts the streams */ \
+    ROW("c:runahead_arm_test.c@F@run_cases", "direct:", "sim") /* thread-roles: the runahead arming's unit test stands in for the sim thread, whose loop arms it */ \
     ROW("c:knob_queue_test.c@F@drain_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the knob request queue's unit test stands in for the host loop's drain thread */ \
     ROW("c:record.c@F@rec_thread_main", "arg:SDL_CreateThreadRuntime", "record") /* thread-roles: the rec_thread_main thread entry binds record */ \
     ROW("c:rhi_vulkan.c@F@pcache_save_worker", "arg:SDL_CreateThreadRuntime|direct:", "pcache") /* thread-roles: the pcache_save_worker thread entry binds pcache */ \
