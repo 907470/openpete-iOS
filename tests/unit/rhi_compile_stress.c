@@ -274,6 +274,8 @@ enum { REFUSE_NONE = 0, REFUSE_ALL = -1 };   /* else an RHI_TEX_FILTER_* value: 
 static struct {
     atomic_bool  watch;
     atomic_int   refuse;      /* REFUSE_*, or a filter */
+    atomic_int   how;         /* the VkResult a refused create returns, 0 for want of host memory */
+    atomic_int   refused;     /* creates refused so */
     atomic_bool  uncached;    /* refuse as an uncached probe, every other probe a hit; else as a failure */
     SDL_SpinLock lock;        /* made, n */
     struct { VkPipeline pipe; int filter; } made[4096];
@@ -355,7 +357,11 @@ static VkResult create_refused(const VkGraphicsPipelineCreateInfo *ci, int filte
 {
     const int refuse = atomic_load(&s_drv.refuse);
     if (refuse == REFUSE_NONE || (refuse != REFUSE_ALL && refuse != filter)) return VK_SUCCESS;
-    if (!atomic_load(&s_drv.uncached)) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (!atomic_load(&s_drv.uncached)) {
+        const int how = atomic_load(&s_drv.how);
+        atomic_fetch_add(&s_drv.refused, 1);
+        return how ? (VkResult)how : VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     return ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_EXT
         ? VK_PIPELINE_COMPILE_REQUIRED_EXT : VK_SUCCESS;
 }
@@ -1609,6 +1615,86 @@ static int late_twin_control(void)
     return bad;
 }
 
+/* A row of refused_twin_control: the creates refused at the first create and at
+ * the rebuild after it, and what the pipeline draws behind each. */
+typedef struct {
+    const char *what;
+    int         how;      /* the VkResult */
+    int         first, then;   /* REFUSE_*, or a filter */
+    bool        there;    /* there is a pipeline, and a rebuild is owed */
+    int         after;    /* the filter drawn behind the rebuild; ahead of it nearest */
+} refused_row;
+
+/** @brief Run one row beside a pipeline of the same material that has its twin already.
+ * @param k The row.
+ * @param mate That pipeline.
+ * @param plain The material's words.
+ * @param n Their count.
+ * @return 1 when a value differs, else 0. */
+static int refused_row_run(const refused_row *k, rhi_pipeline *mate, const uint32_t *plain, size_t n)
+{
+    enum { N = RHI_TEX_FILTER_NEAREST, B = RHI_TEX_FILTER_SCENE_BOUND };
+    rhi_pipeline_desc d = k_twin_desc;
+    rhi_rebuild_stats r = { 0 };
+    d.frag_stage = 61;
+    d.blend = RHI_BLEND_ADD;
+    atomic_store(&s_drv.how, k->how);
+    atomic_store(&s_drv.refused, 0);
+    atomic_store(&s_drv.refuse, k->first);
+    rhi_pipeline *p = rhi_create_pipeline_spv(s_dev, &d, NULL, 0, plain, n);
+    const int refused = atomic_load(&s_drv.refused);
+    const bool owed = rhi_stage_twins_owed(s_dev);
+    const int before = p ? form_draws(p, 0) : -1;
+    atomic_store(&s_drv.refuse, k->then);
+    rhi_rebuild_request(s_dev, rhi_pipe_variant_current(), true);
+    (void)rhi_rebuild_poll(s_dev, &r);
+    const bool still = rhi_stage_twins_owed(s_dev);
+    const int after = p ? form_draws(p, 0) : -1, beside = form_draws(mate, 0);
+    atomic_store(&s_drv.refuse, REFUSE_NONE);
+    atomic_store(&s_drv.how, 0);
+    const bool ok = !p == !k->there && owed == k->there && !still && before == (k->there ? N : -1) &&
+                    after == (k->there ? k->after : -1) && beside == B;
+    printf("refused_twin_control: %s: a pipeline %d, %d create(s) refused, owed %d, then %d, drawing %d, then %d, beside it %d: %s\n",
+           k->what, p != NULL, refused, owed, still, before, after, beside, ok ? "ok" : "WRONG");
+    if (p) rhi_retire_pipeline(s_dev, p);
+    return !ok;
+}
+
+/** @brief A pipeline whose filtered twin the driver refuses at its first create: it draws the plain stage, and the one rebuild that is owed tries the twin again.
+ *
+ * Another pipeline of the material keeps its twin. A lost device is no verdict
+ * on the twin: the plain stage is not tried, and nothing is owed. Display
+ * owner, with no rebuild in flight.
+ * @return 1 when a value differs, else 0. */
+static int refused_twin_control(void)
+{
+    enum { N = RHI_TEX_FILTER_NEAREST, B = RHI_TEX_FILTER_SCENE_BOUND };
+    static const refused_row k[] = {
+        { "refused once", VK_ERROR_INVALID_SHADER_NV, B, REFUSE_NONE, true, B },
+        { "refused twice", VK_ERROR_INVALID_SHADER_NV, B, B, true, N },
+        { "without memory once", VK_ERROR_OUT_OF_DEVICE_MEMORY, B, REFUSE_NONE, true, B },
+        { "refused with the plain stage", VK_ERROR_INVALID_SHADER_NV, REFUSE_ALL, REFUSE_NONE, false, N },
+        { "a lost device", VK_ERROR_DEVICE_LOST, B, REFUSE_NONE, false, N },
+    };
+    size_t n = 0, tn = 0;
+    uint32_t *const plain = stage_words("psx_scene.frag.spv", &n), *const twin = stage_words("psx_scene_filt.frag.spv", &tn);
+    int bad = !plain || !twin;
+    rhi_rebuild_stats r;
+    atomic_store(&s_drv.watch, true);
+    forms_show(rhi_tex_forms_one(B), &r);
+    rhi_pipeline_desc d = k_twin_desc;
+    d.frag_stage = 61;
+    if (!bad) (void)rhi_stage_twin_put(s_dev, d.frag_stage, 0, twin, tn, RHI_SPEC_MOD_TWIN);
+    rhi_pipeline *mate = bad ? NULL : rhi_create_pipeline_spv(s_dev, &d, NULL, 0, plain, n);
+    bad |= !mate;
+    for (size_t i = 0; mate && i < sizeof k / sizeof k[0]; i++) bad |= refused_row_run(&k[i], mate, plain, n);
+    if (mate) rhi_retire_pipeline(s_dev, mate);
+    forms_show(rhi_tex_forms_one(N), &r);
+    atomic_store(&s_drv.watch, false);
+    free(plain); free(twin);
+    return bad;
+}
+
 /** @brief Wait until the pool has run a number of jobs since a snapshot, or a second passes.
  *
  * @param p0 The snapshot.
@@ -2052,6 +2138,7 @@ int main(int argc, char **argv)
     fail |= forms_control();
     fail |= twins_control();
     fail |= late_twin_control();
+    fail |= refused_twin_control();
     fail |= failed_form_control();
     fail |= partial_probe_control();
     fail |= superseded_failure_control();

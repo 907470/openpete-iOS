@@ -477,6 +477,16 @@ static int fault_vram_image_due(void)
     return op_once_int_fill(&cache, armed);
 }
 
+/* Whether a create of the job this thread runs reported a lost device (create_note). */
+static _Thread_local bool t_create_lost;
+
+/** @brief Note a create that failed for a reason that says nothing about what was to be created.
+ * @param r The create's result. */
+static void create_note(VkResult r)
+{
+    if (r == VK_ERROR_DEVICE_LOST) t_create_lost = true;
+}
+
 /** @brief Route a fence wait or status result to the device-lost handler when it reports loss.
  *
  * @param r The vkWaitForFences or vkGetFenceStatus result.
@@ -1369,6 +1379,7 @@ struct rhi_compile_job {
     int              form;           /* the form being compiled; outside a run the lowest of forms */
     VkBool32         slot_contest;   /* SLOT_CONTEST at the job's making           */
     uint32_t         generation, epoch;
+    bool             first;          /* the pipeline's first create: a refused filtered twin gives way to the plain stage (job_twins_drop) */
     bool             lto;            /* the optimized form, no probe: created whole from wb when
                                       * resolved, else linked from library parts with link-time
                                       * optimization */
@@ -9870,6 +9881,7 @@ static int pipeline_create_failed(rhi_device *dev, VkResult r, VkPipeline pipeli
                                   VkPipelineLayout layout)
 {
     const bool uncached = r == VK_PIPELINE_COMPILE_REQUIRED_EXT;
+    create_note(r);
     if (!uncached) RHI_LOG("vkCreateGraphicsPipelines failed: %d\n", (int)r);
     if (pipeline) vkDestroyPipeline(dev->device, pipeline, NULL);
     vkDestroyPipelineLayout(dev->device, layout, NULL);
@@ -11336,6 +11348,7 @@ rhi_compile_job *rhi_compile_job_new(rhi_device *dev, const rhi_pipeline_desc *d
     rhi_compile_job *job = job_make(dev, desc, vert_words, vert_n, frag_words, frag_n, variant,
                                     generation, epoch);
     if (!job) return NULL;
+    job->first = true;
     pipe_stage_info *in = &job->info;
     in->desc_hash = rhi_pc_desc_hash(&job->desc);
     in->vs_hash = stage_facts(dev, job->vb, job->vbn, &in->vs_ids, &in->vs_unread);
@@ -11389,6 +11402,30 @@ static unsigned job_forms_need(const rhi_compile_job *job, unsigned forms, const
     return rhi_pipe_forms_missing(have, job->got_n, forms, key);
 }
 
+/** @brief Let a pipeline's first create go on without the filtered twin whose compile failed, in every form of the same owner.
+ *
+ * A pipeline without any object would leave its faces to another draw path,
+ * and nobody asks for it again. The install finds the twin in the store and
+ * not in the job, as with one that came late (job_twins_late), and owes a
+ * rebuild, which tries the twin once more; the plain object stands until one
+ * is built with it.
+ * Where another form of the owner was built with its twin, the one that failed
+ * names that object until then (rhi_pipe_forms_assign), not the plain one.
+ * @param job The job.
+ * @param f The form that failed.
+ * @return false when that form has no twin of the store, the pipeline has objects already or the device is lost. */
+static bool job_twins_drop(rhi_compile_job *job, int f)
+{
+    if (!job->first || !job->tw[f] || t_create_lost) return false;
+    const uint64_t own = job->variant.tex.own[f];
+    for (int k = 0; k < RHI_PIPE_FORMS; k++) {
+        if (job->variant.tex.own[k] != own) continue;
+        twin_release(job->tw[k]);
+        job->tw[k] = NULL;
+    }
+    return true;
+}
+
 int rhi_compile_job_run(rhi_device *dev, rhi_compile_job *job, unsigned flags)
 {
     if (!dev || !job) return -1;
@@ -11396,12 +11433,19 @@ int rhi_compile_job_run(rhi_device *dev, rhi_compile_job *job, unsigned flags)
         ? VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_EXT : 0;
     uint64_t key[RHI_PIPE_FORMS];
     view_form_keys(dev, &job->desc, &job->info, job->tw, job->variant, job->forms, job->slot_contest, key);
-    const unsigned need = job_forms_need(job, job->forms, key);
+    unsigned need = job_forms_need(job, job->forms, key);
     bool uncached = false;
+    t_create_lost = false;
     for (int f = 0; f < RHI_PIPE_FORMS; f++) {
         if (!(need >> f & 1u)) continue;
         job->form = f;
         const int r = pipeline_compile(dev, job, vf, (flags & RHI_COMPILE_VARIANT) != 0);
+        if (r < 0 && job_twins_drop(job, f)) {
+            view_form_keys(dev, &job->desc, &job->info, job->tw, job->variant, job->forms, job->slot_contest, key);
+            need = job_forms_need(job, job->forms, key);
+            f = -1;
+            continue;
+        }
         if (r == 0) job->got[job->got_n++] = job->out;
         uncached |= r == 1;
         job->out = (pipe_compiled){0};

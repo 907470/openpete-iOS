@@ -2251,7 +2251,9 @@ void          rhi_compile_job_set_slot_contest(rhi_compile_job *job, int on);
  * infos among the variant's forms that the job holds no result of, so one
  * after a probe makes what the probe missed. Each create is counted by the
  * pipeline census, the creation-feedback tally and the first-use hitch
- * metric, and runs on the calling thread.
+ * metric, and runs on the calling thread. At a pipeline's first create a
+ * filtered twin that does not compile gives way to the plain stage, and the
+ * install owes a rebuild (rhi_stage_twins_owed).
  * @param dev Device the job was made for.
  * @param job The job.
  * @param flags RHI_COMPILE_* bits.
