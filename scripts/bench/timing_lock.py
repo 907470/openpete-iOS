@@ -249,9 +249,9 @@ def state(host=None):
 
 def _against_plan(info):
     """`, 62 of 45 planned min: OVER PLAN` for a holder that named a length, else empty."""
-    if not info.get("plan_min"):
+    if not info.get("plan_min") or "mono" not in info:
         return ""
-    held = (datetime.datetime.now().astimezone() - datetime.datetime.fromisoformat(info["start"])).total_seconds() / 60
+    held = (time.monotonic() - info["mono"]) / 60       # the wall clock may be set back while the window is held
     return ", %.0f of %g planned min%s" % (held, info["plan_min"], ": OVER PLAN" if held > OVER * info["plan_min"] else "")
 
 
@@ -379,7 +379,7 @@ def try_acquire(purpose, host=None, ttl_s=None, owner=None, _want_fd=None):
     info = {"token": token, "pid": os.getpid(), "purpose": purpose,
             "owner": owner or os.environ.get("OPENPETE_TIMING_OWNER") or
             os.environ.get("USER", "?"), "host": host or "local",
-            "start": _now(), "ttl_s": ttl_s}
+            "start": _now(), "mono": time.monotonic(), "ttl_s": ttl_s}
     os.ftruncate(fd, 0)
     os.pwrite(fd, (json.dumps(info) + "\n").encode(), 0)
     if local and not _publish_indicator(purpose, info["start"], token):

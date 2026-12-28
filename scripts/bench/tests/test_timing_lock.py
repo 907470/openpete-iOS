@@ -163,6 +163,10 @@ class TimingLockTest(unittest.TestCase):
         self.assertEqual([(w[2], w[3], w[5], w[6]) for w in rows],
                          [("p", "-", "3", "-"), ("p", "0.01", "3", "lands under 1%"), ("p", "30", "3", "q")])
 
+    def test_the_length_held_outlives_a_wall_clock_set_back(self):
+        info = {"plan_min": 1, "start": "2100-01-01T00:00:00+00:00", "mono": time.monotonic() - 120}
+        self.assertEqual(timing_lock._against_plan(info), ", 2 of 1 planned min: OVER PLAN")
+
     def test_acquire_release_detached(self):
         tl = os.path.join(BENCH, "timing_lock.py")
         r = subprocess.run([sys.executable, tl, "acquire", "--purpose", "multi", "--ttl", "60"],
