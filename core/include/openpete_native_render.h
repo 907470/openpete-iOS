@@ -1504,6 +1504,14 @@ typedef struct {
  * through the decal path discarded every sky-borne puff (height test) and
  * sampled the wrong texture (the range-uniform shadow sprite material). */
 #define OPENPETE_SCENE_SHADOW 12
+/* SHADOW_GROUND - see-through terrain (ice, glass) a player's shadow lies on,
+ * fed once more for the shadow alone (blend 3, untextured, koff its fan's
+ * index). The shadow stage tests the opaque pre-pass, which does not hold such
+ * ground, and the blended world draws over the SHADOW group. These triangles
+ * draw behind the blended terrain and ahead of the flame and of the effects
+ * emitted after the terrain, through the same stage, depth-tested, so the
+ * player and the mobys cover them and a flame in front of them stays bright. */
+#define OPENPETE_SCENE_SHADOW_GROUND 15
 /* ACTOR_FRONT: the dragon-rescue CUTSCENE actors - the mobys the game keeps in
  * g_DragonCutscene (m_RescuedDragonMoby / m_CutsceneDragon / m_CutsceneSpyro).
  * They render like ACTOR (opaque, depth-tested) EXCEPT during a rescue cutscene,
@@ -1943,7 +1951,10 @@ typedef struct {
     float scr_box[4];     /* x0, y0, x1, y1 round the linked triangles' scr */
     float foot_box[4];    /* x0, y0, x1, y1 round their wrel */
     float foot_low[4];    /* [0]: the lowest wrel height (B) takes; [1]: the world
-                           * height of the fan's ground plane; the rest 0 */
+                           * height of the fan's ground plane; [2]: 0; [3]: above
+                           * 0 = SHADOW_GROUND triangles carry the shadow wherever
+                           * the opaque ground lies below [0], down to this many
+                           * world units under the fan */
 } openpete_shadow_footprint;
 /* The fans one scene holds: one per player call the tick recorded. The decal's
  * uniform block is this array, inside the 16 KiB every device binds. */
@@ -1957,6 +1968,10 @@ typedef struct {
  * @param f The fan's block.
  * @return The fan's index, or -1 when the scene holds OPENPETE_SHADOW_FANS. */
 int openpete_native_add_shadow_footprint(const openpete_shadow_footprint *f) OP_REQUIRES(sim);
+/** @brief Mark a fan of the scene being built as lying on see-through ground, whose SHADOW_GROUND triangles follow.
+ * @param fan The index openpete_native_add_shadow_footprint returned.
+ * @param reach World units that ground may lie below the fan; above 0. */
+void openpete_native_shadow_footprint_on_ground(int fan, float reach) OP_REQUIRES(sim);
 
 /** @brief Begin a sub-tick or lag re-extract's rebuild of the native scene.
  *

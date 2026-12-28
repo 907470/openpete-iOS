@@ -9,6 +9,7 @@ import sys
 
 FAN = re.compile(r"\[shadow-fan f=(\d+)\] leg=\w+ mask=\w+ shrunk=(\d) "
                  r"yaw=([\d.]+) body=([-\d.]+) p=(\S+)")
+GROUND = re.compile(r"\[shadow-ground f=(\d+)\] .* points=(\d+)")
 
 
 def load(path):
@@ -21,6 +22,26 @@ def load(path):
                 pts = [tuple(float(c) for c in p.split(",")) for p in m[5].split(";")]
                 fans[int(m[1])] = (int(m[2]), float(m[3]), float(m[4]), pts)
     return fans
+
+
+def load_ground(path):
+    """The VBLs whose last fan lay on see-through ground."""
+    points = {}
+    with open(path, errors="replace") as f:
+        for line in f:
+            m = GROUND.search(line)
+            if m:
+                points[int(m[1])] = int(m[2])
+    return {f for f, n in points.items() if n > 0}
+
+
+def judge_ground(grounds, lo, hi):
+    """The legs both of whose ticks lie on see-through ground, and the presents between them that do not."""
+    ticks = grounds[0]
+    legs = [f for f in range(lo, hi + 1, 2) if f - 3 in ticks and f - 1 in ticks]
+    bad = ["leg=%d alpha=%s not on the see-through ground of its two ticks" % (f, a)
+           for f in legs for a, g in zip(("0", "0.5", "1"), grounds) if f not in g]
+    return len(legs), bad
 
 
 def wrap(d):
@@ -82,8 +103,12 @@ def main(argv):
     r = judge([load(p) for p in argv[9:12]], int(lo), int(hi), float(limit), float(yawtol), float(turn))
     head = "[shadow-player-subtick] game=%s bk2=%s legs=%d turning=%d tied=%d snaps=%d" % (
         game, bk2, r["legs"], r["turning"], r["tied"], r["snaps"])
-    if r["legs"] == 0 or r["turning"] < int(want["turns"]) or r["snaps"] != int(want["snaps"]):
-        print("%s VACUOUS: the row asks for turns=%s snaps=%s" % (head, want["turns"], want["snaps"]))
+    ground, missing = judge_ground([load_ground(p) for p in argv[9:12]], int(lo), int(hi))
+    r["bad"] += missing
+    head += " ground=%d" % ground
+    if (r["legs"] == 0 or r["turning"] < int(want["turns"]) or r["snaps"] != int(want["snaps"])
+            or ground < int(want.get("ground", 0))):
+        print("%s VACUOUS: the row asks for %s" % (head, keys))
         return 1
     print("%s start=%.2f between=%.2f yaw=%.3f end=%.2f verdict=%s" % (
         head, r["start"], r["between"], r["yaw"], r["end"], "FAIL" if r["bad"] else "PASS"))

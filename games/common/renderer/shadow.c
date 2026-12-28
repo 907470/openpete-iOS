@@ -30,6 +30,7 @@
 #include "openpete_env_rows.h"
 #include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "renderer/shadow.h"
+#include "renderer/shadow_ground.h"
 #include "renderer/native_gte.h"    /* shared GTE float-mirror math */
 #include "psx_runtime_internal.h"   /* full CPUState (gte_data, read_word, ..) */
 #include "openpete_native_render.h"
@@ -1555,6 +1556,9 @@ void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
     fp.foot_low[1] = (float)f->anchor_up;
     const int fan = openpete_native_add_shadow_footprint(&fp);
     if (fan < 0) return;
+    float z0 = f->anchor.sz, z1 = z0;
+    for (int i = 0; i < SHADOW_FAN_RING; i++) { z0 = fminf(z0, f->ring[i].sz); z1 = fmaxf(z1, f->ring[i].sz); }
+    shadow_ground_queue(fan, &fp, inv, z0, z1);
     fan_trace(cpu, f, &fp, fan);
 
     int h;

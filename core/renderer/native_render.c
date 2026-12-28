@@ -5003,6 +5003,7 @@ typedef struct {
     rhi_pipeline *gouraud_pipe;
     rhi_pipeline *gouraud_blend_pipe; /* semi-transparent UNTEXTURED gouraud (alpha, ABR mode 0) */
     rhi_pipeline *gouraud_sub_pipe;   /* subtractive UNTEXTURED gouraud (ABR mode 2, B-F) - the Spyro shadow as a DEPTH-AWARE decal (shadow_decal.frag samples opaque_depth at set 0; depth-test OFF, the shader owns occlusion) */
+    rhi_pipeline *gouraud_sub_ground_pipe; /* gouraud_sub_pipe with the depth test on: shadows on see-through ground */
     rhi_pipeline *gouraud_sub_ztest_pipe; /* fallback subtractive pipe (plain depth test + hw depth bias) when the depth pre-pass is unavailable */
     rhi_pipeline *gouraud_sub_fade_pipe;  /* subtractive, depth-test OFF, quad.frag - the full-screen mode-2 fade (NOT the decal pipe, which would sample/discard) */
     rhi_pipeline *prepass_pipe;       /* pre-pass backstop: depth + packed depth in colour */
@@ -5812,6 +5813,7 @@ typedef struct {
     rhi_pipeline_desc gouraud_fill_desc;
     rhi_pipeline_desc gouraud_blend_desc;
     rhi_pipeline_desc gouraud_sub_desc;
+    rhi_pipeline_desc gouraud_sub_ground_desc;
     rhi_pipeline_desc gouraud_sub_ztest_desc;
     rhi_pipeline_desc gouraud_sub_fade_desc;
     rhi_pipeline_desc prepass_desc;
@@ -5942,6 +5944,9 @@ static void nr_eager_descs_init(nr_eager_descs *d)
     /* Fallback for a device whose depth format is not sampleable (the pre-pass
      * RT can't be created): the pre-decal behaviour - plain depth test + the
      * hardware depth bias (correct against walls, may slice on steep ground). */
+    d->gouraud_sub_ground_desc = d->gouraud_sub_desc;
+    d->gouraud_sub_ground_desc.depth_test = true;
+    d->gouraud_sub_ground_desc.depth_write_off = true;
     d->gouraud_sub_ztest_desc = (rhi_pipeline_desc){
         .vert_spv = "quad.vert.spv",
         .frag_spv = "quad.frag.spv",
@@ -6355,7 +6360,7 @@ typedef struct { size_t desc, pipe; } nr_eager_row;
 /* The first batch before the HUD families, in create order. */
 static const nr_eager_row k_eager_first[] = {
     NR_EAGER_ROW(blit), NR_EAGER_ROW(vram), NR_EAGER_ROW(gouraud), NR_EAGER_ROW(gouraud_blend),
-    NR_EAGER_ROW(gouraud_sub), NR_EAGER_ROW(gouraud_sub_ztest), NR_EAGER_ROW(gouraud_sub_fade),
+    NR_EAGER_ROW(gouraud_sub), NR_EAGER_ROW(gouraud_sub_ground), NR_EAGER_ROW(gouraud_sub_ztest), NR_EAGER_ROW(gouraud_sub_fade),
     NR_EAGER_ROW(prepass), NR_EAGER_ROW(prepass_depth), NR_EAGER_ROW(prepass_tex),
     NR_EAGER_ROW(gouraud_add), NR_EAGER_ROW(gouraud_noz), NR_EAGER_ROW(portal_mask),
     NR_FILTERED_ROW(scene_tex), NR_FILTERED_ROW(scene_tex_blend), NR_FILTERED_ROW(scene_tex_add),
@@ -6502,6 +6507,7 @@ static int nr_eager_twins(rhi_device *dev, const nr_eager_descs *d, nr_eager_set
         { &d->hd_cutout_desc, p->hd_cutout_pipe, 1 }, { &d->hd_cutout_mark_desc, p->hd_cutout_mark_pipe, 1 },
         { &d->gouraud_fill_desc, p->gouraud_fill_pipe, 1 },
     };
+    _Static_assert(sizeof cover_src / sizeof cover_src[0] <= NR_COVER_TWINS, "every row needs a slot for its twin");
     *o->cover_n = cover_family_create(dev, cover_src,
                                       (int)(sizeof cover_src / sizeof cover_src[0]), o->cover);
     const nr_shell_src shell_src[] = {
@@ -7111,6 +7117,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     s_pipes.gouraud_pipe = P.gouraud_pipe;
     s_pipes.gouraud_blend_pipe = P.gouraud_blend_pipe;
     s_pipes.gouraud_sub_pipe = P.gouraud_sub_pipe;
+    s_pipes.gouraud_sub_ground_pipe = P.gouraud_sub_ground_pipe;
     s_pipes.gouraud_sub_ztest_pipe = P.gouraud_sub_ztest_pipe;
     s_pipes.gouraud_sub_fade_pipe = P.gouraud_sub_fade_pipe;
     s_pipes.prepass_pipe = P.prepass_pipe;
@@ -8592,6 +8599,11 @@ int openpete_native_add_shadow_footprint(const openpete_shadow_footprint *f) OP_
     if (s_shadow_fans.n >= OPENPETE_SHADOW_FANS) return -1;
     s_shadow_fans.fan[s_shadow_fans.n] = *f;
     return s_shadow_fans.n++;
+}
+
+void openpete_native_shadow_footprint_on_ground(int fan, float reach) OP_REQUIRES(sim)
+{
+    if (fan >= 0 && fan < s_shadow_fans.n) s_shadow_fans.fan[fan].foot_low[3] = reach;
 }
 
 /* Per-present pre-pass state consumed by draw_native_scene's SUBTRACT group:
@@ -10740,8 +10752,8 @@ static int pack_moby_shell_batch(const nr_view *view, const scene_tri_t* scene, 
 
 /** @brief Whether a scene face is a front-shell intruder candidate: a blended face drawn after the ACTOR group, or an opaque moby or player face.
  *
- * Blended: every blended face but the shadow decals (drawn before the ACTOR
- * group) and the screen-space HUD and overlay layers. Opaque: the actor,
+ * Blended: every blended face but the players' shadows (the decals drawn before
+ * the ACTOR group, and their share on see-through ground) and the screen-space HUD and overlay layers. Opaque: the actor,
  * cutscene-actor and player faces; terrain is not a candidate, since it is
  * what the shell paints over. The intruder pass discards the faces of the
  * moby that owns the shell texel.
@@ -10753,7 +10765,7 @@ static int shell_intruder_face(const scene_tri_t* st)
     if (st->blend == 0)
         return c == OPENPETE_SCENE_ACTOR || c == OPENPETE_SCENE_ACTOR_FRONT ||
                c == OPENPETE_SCENE_PLAYER;
-    return c != OPENPETE_SCENE_SHADOW && c != OPENPETE_SCENE_HUD &&
+    return c != OPENPETE_SCENE_SHADOW && c != OPENPETE_SCENE_SHADOW_GROUND && c != OPENPETE_SCENE_HUD &&
            c != OPENPETE_SCENE_HUD3D && c != OPENPETE_SCENE_HUD_PANEL &&
            c != OPENPETE_SCENE_OVERLAY;
 }
@@ -11800,7 +11812,7 @@ static void shadow_draw_note(const char *kind, const decal_depth_t *dd, int vert
 
 /** @brief Bind the player shadow decal pipe (shadow_decal.frag) with its push block and footprint block.
  *
- * Binds gouraud_sub_pipe with the opaque depth @p dd at set 0, then pushes
+ * Binds @p pipe with the opaque depth @p dd at set 0, then pushes
  * the camera reconstruction, the depth-rule thresholds, the key-contest
  * flag, the depth's lookup affine and this pass's fragment-coordinate
  * affine, and binds the scene's player fan blocks at set 2.
@@ -11808,10 +11820,11 @@ static void shadow_draw_note(const char *kind, const decal_depth_t *dd, int vert
  * census views; otherwise mode 1 (the depth rule) runs when the game
  * supplied valid parameters and mode 0 (the plain fan) when it did not.
  * @param draw The picture's draw state.
- * @param dd The opaque depth (shadow_decal_depth). */
-static void bind_player_shadow_decal(const nr_draw *draw, const decal_depth_t *dd)
+ * @param dd The opaque depth (shadow_decal_depth).
+ * @param pipe gouraud_sub_pipe, or its depth-tested twin for see-through ground. */
+static void bind_player_shadow_decal(const nr_draw *draw, const decal_depth_t *dd, rhi_pipeline *pipe)
 {
-    bind_scene_pipe(draw, s_pipes.gouraud_sub_pipe);
+    bind_scene_pipe(draw, pipe);
     rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);
     const openpete_shadow_decal_params* sp = ps_shadow();
     shadow_decal_pc pc;
@@ -15327,7 +15340,7 @@ static int blended_world_tri(const scene_tri_t* s) {
     if (c == OPENPETE_SCENE_HUD || c == OPENPETE_SCENE_HUD3D) return 0;
     if (s->textured) { if (c == OPENPETE_SCENE_PORTAL_GUARD) return 0; }
     else if (c == OPENPETE_SCENE_HUD_PANEL) return 0;
-    if (bl == 3 && c == OPENPETE_SCENE_SHADOW) return 0;
+    if (bl == 3 && (c == OPENPETE_SCENE_SHADOW || c == OPENPETE_SCENE_SHADOW_GROUND)) return 0;
     return 1;
 }
 
@@ -15485,6 +15498,22 @@ static int bw_ground_end(const scene_tri_t* scene, int base, int ntri) {
     return i;
 }
 
+/** @brief Draw the players' shadows on see-through ground.
+ *
+ * The decal stage with the depth test on. Without an opaque depth the
+ * SUBTRACT group's fallback has drawn the plain fan, and nothing is added.
+ * @param draw The picture's draw state.
+ * @param first First vertex of the SHADOW_GROUND bucket.
+ * @param count Its vertices. */
+static void bw_draw_shadow_ground(const nr_draw *draw, int first, int count) {
+    decal_depth_t dd;
+    if (!s_pipes.gouraud_sub_ground_pipe || !shadow_decal_depth(draw, &dd)) return;
+    bind_player_shadow_decal(draw, &dd, s_pipes.gouraud_sub_ground_pipe);
+    shadow_draw_note("ground", &dd, count);
+    rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
+    rhi_draw(s_nr.dev, (uint32_t)count, (uint32_t)first);
+}
+
 /** @brief Whether a blended-world triangle draws through the blended ACTOR snap twin.
  * @param t Scene triangle.
  * @param snap_on Nonzero when the composed scene carries contact planes.
@@ -15588,18 +15617,24 @@ static int bw_draw_range(const bw_block* b, int from, int to, int which, int cls
 
 /** @brief Draw the blended world block in emission order (bw_draw_range).
  *
- * The flame, which the game emits before the terrain feed, draws where the feed
- * ends, so that water that averages does not dim a flame in front of it. What else
- * precedes the feed may lie under the ground and stays there.
+ * Players' shadows on see-through ground draw where the terrain feed ends, ahead
+ * of the effects emitted after it. The flame, which the game emits before the
+ * feed, draws behind that place, so that neither such a shadow nor water that
+ * averages dims a flame in front of it. It does so without a shadow too: else it
+ * would change as a shadow comes onto the ground. What else precedes the feed may
+ * lie under the ground and stays there.
  * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
  * @param first_vert First vertex of the blended world block.
  * @param vert_count Vertices in the block.
  * @param tercache_on Nonzero when the terrain cache draws its blended
- *        classes inside this pass. */
+ *        classes inside this pass.
+ * @param shadow_first First vertex of the SHADOW_GROUND bucket.
+ * @param shadow_count Its vertices. */
 static void draw_blended_world(const nr_draw *draw, const scene_tri_t* scene, int tx_start,
-                               int first_vert, int vert_count, int tercache_on) {
+                               int first_vert, int vert_count, int tercache_on,
+                               int shadow_first, int shadow_count) {
     const int base = (first_vert - tx_start) / 3, ntri = vert_count / 3;
     bw_block b = { .draw = draw, .scene = scene, .tx_start = tx_start, .first_vert = first_vert,
                    .snap_on = bw_snap_live(), .tercache_on = tercache_on };
@@ -15609,6 +15644,7 @@ static void draw_blended_world(const nr_draw *draw, const scene_tri_t* scene, in
     const int end = bw_ground_end(scene, base, ntri);
     int c = bw_draw_range(&b, 0, end, BW_NO_FLAME, 0);
     for (; c < BW_TC_CLASSES; c++) bw_draw_tercache(draw, c, tercache_on);
+    if (shadow_count > 0) bw_draw_shadow_ground(draw, shadow_first, shadow_count);
     bw_draw_range(&b, 0, end, BW_FLAME, BW_TC_CLASSES);
     bw_draw_range(&b, end, ntri, BW_ALL, BW_TC_CLASSES);
 }
@@ -16182,10 +16218,10 @@ static void draw_portal_rim_fill(const nr_draw *draw, int count, int holefill_on
  * order; k_utc_bucket maps each to its ut_first/ut_count slot. */
 enum { UTC_OVERLAY, UTC_HUD_PANEL, UTC_HUD3D, UTC_PORTAL_GUARD, UTC_WORLD_FILL,
        UTC_ACTOR_FRONT, UTC_WORLD_RIM, UTC_FILL_RIM, UTC_OVER_OVERLAY, UTC_OVER_PANEL,
-       UTC_UNDER_PANEL, UTC_N };
+       UTC_UNDER_PANEL, UTC_SHADOW_GROUND, UTC_N };
 static const int k_utc_bucket[UTC_N] = { 7, 8, 9, 10, 12, 14, 16, 17,
                                           UT_BUCKET_OVER_OVERLAY, UT_BUCKET_OVER_PANEL,
-                                          UT_BUCKET_UNDER_PANEL };
+                                          UT_BUCKET_UNDER_PANEL, 13 };
 /* Untextured bucket slots of draw_native_scene (ut_first / ut_count). */
 #define UT_BUCKETS 24
 
@@ -16217,6 +16253,7 @@ static int utc_class(const scene_tri_t *st)
     case OPENPETE_SCENE_HUD3D:        return UTC_HUD3D;
     case OPENPETE_SCENE_PORTAL_GUARD: return UTC_PORTAL_GUARD;
     case OPENPETE_SCENE_WORLD_FILL:   return UTC_WORLD_FILL;
+    case OPENPETE_SCENE_SHADOW_GROUND: return UTC_SHADOW_GROUND;
     case OPENPETE_SCENE_ACTOR_FRONT:
         return opaque ? UTC_ACTOR_FRONT : -1;
     default:                          return -1;
@@ -17830,7 +17867,7 @@ static void bound_dump(const scene_tri_t *scene, int n)
  * order: the layered groups' untextured buckets with their material spans,
  * the untextured HUD buckets, the single-category buckets OVERLAY,
  * HUD_PANEL, HUD3D and PORTAL_GUARD, SKY with its spans, WORLD_FILL, the
- * retired slot 13 (empty), ACTOR_FRONT, the inner-rim buckets and the
+ * players' shadows on see-through ground, ACTOR_FRONT, the inner-rim buckets and the
  * over-fade and under-player 2D buckets, the portal masks and sky colours,
  * the textured block (buckets 0 to 14), and the fade and freeze quads. A
  * full buffer truncates the layout's tail. */
@@ -17859,8 +17896,6 @@ static void compose_pack(compose_t* c, uint32_t freeze)
     cz_emit_deferring(c, CS_SKY, CS_DSKY, UT_BUCKET_SKY, UT_BUCKET_SKY,
                       ut_mat_spans_ok(UT_BUCKET_SKY, 0, OPENPETE_SCENE_SKY), 0, FACE_UV_NONE);
     cz_emit_utc(c, UTC_WORLD_FILL, UTC_WORLD_FILL + 1);
-    c->ut_first[13] = c->n;   /* retired slot: blend-3 content outside the decals is blended-world */
-    c->ut_count[13] = 0;
     cz_emit_utc(c, UTC_ACTOR_FRONT, UTC_N);
     c->pmask_n = c->psky_n = c->pseg_n = 0;
     cz_emit_portal(c, 0);
@@ -17996,7 +18031,7 @@ static void cz_step_group_ut(compose_t* c, int gi)
     if (gi != 1) {
         bind_scene_pipe(&c->draw, g->utex);
     } else if (shadow_decal_depth(&c->draw, &dd)) {
-        bind_player_shadow_decal(&c->draw, &dd);
+        bind_player_shadow_decal(&c->draw, &dd, s_pipes.gouraud_sub_pipe);
         shadow_draw_note("player", &dd, c->ut_count[g->utb]);
     } else {
         bind_scene_pipe(&c->draw, s_pipes.gouraud_sub_ztest_pipe);
@@ -18186,12 +18221,12 @@ static void cz_step_tercache_fill(compose_t* c, int gi)
     openpete_tercache_draw(OPTC_DRAW_FILL, &aff, s_nr.vram_tex, 0, nr_tercache_keys());
 }
 
-/** @brief Draw the four blended world classes in the scene's emission order, with the terrain cache's blended classes inside the terrain feed's span (draw_blended_world). */
+/** @brief Draw the four blended world classes in the scene's emission order, with the terrain cache's blended classes inside the terrain feed's span and the players' shadows on see-through ground behind it (draw_blended_world). */
 static void cz_step_blended_world(compose_t* c, int gi)
 {
     (void)gi;
     draw_blended_world(&c->draw, c->scene, c->tx_start, c->txg_first[11], c->txg_count[11],
-                       openpete_tercache_frame_open());
+                       openpete_tercache_frame_open(), c->ut_first[13], c->ut_count[13]);
 }
 
 /** @brief Draw one portal sky run's colours: its material segments where a selector claimed them, stock elsewhere.
@@ -25662,6 +25697,7 @@ void openpete_native_render_shutdown(void)
     rhi_destroy_pipeline(s_nr.dev, s_pipes.terrain_key_tex_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_rank_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_rank_cutout_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_ground_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_ztest_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_fade_pipe);
     nr_overlays_destroy(s_nr.dev);

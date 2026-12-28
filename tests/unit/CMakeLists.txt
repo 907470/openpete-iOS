@@ -2906,6 +2906,23 @@ set_target_properties(mod_modset_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_modset_test COMMAND mod_modset_test)
 set_tests_properties(mod_modset_test PROPERTIES LABELS "mods")
 
+# shadow_ground_test - shadow_ground.c without the renderer. Which see-through faces
+# carry a player's shadow: ice, a shore, a ledge, a roof, a film and a wall.
+add_executable(shadow_ground_test shadow_ground_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_ground.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(shadow_ground_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+target_link_libraries(shadow_ground_test PRIVATE SDL3::SDL3-static)
+if(NOT WIN32)
+    target_link_libraries(shadow_ground_test PRIVATE m)
+endif()
+set_target_properties(shadow_ground_test PROPERTIES C_STANDARD 11)
+add_test(NAME shadow_ground_test COMMAND shadow_ground_test)
+
 # Every OPENPETE_* read in core/ and games/ calls op_envrow_get, so every
 # executable defined above compiles the variable store
 # (core/host/env_rows.c) under its own flags, sanitizer builds included,

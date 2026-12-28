@@ -14,13 +14,16 @@
 # travel is in them. yaw is the horizontal direction of point 0 and body the
 # avatar's shown yaw, in 256ths of a turn. The tick presents at F-3 and F-1
 # are the ends of the interval the present at F stands in.
+#   [shadow-ground f=<VBL>] leg= fan= gap= opaque= lies= points=<n>
+# tells on how many of its points that fan lies on see-through ground (ice).
 #
 # Input: games/<slug>/corpus/shadow-player-subtick-corpus.manifest, rows
-#   <bk2> | <lo>-<hi> | turns=<n> snaps=<n>
+#   <bk2> | <lo>-<hi> | turns=<n> snaps=<n> [ground=<n>]
 # The span holds intermediate-present VBLs, two apart. A leg turns when the
 # avatar's yaw differs by TURN or more between its two ticks. turns is the
 # floor on their number: below it the row is VACUOUS. snaps is the exact
-# number of legs across which the three-quarter scale changes.
+# number of legs across which the three-quarter scale changes. ground is the
+# floor on the legs whose two ticks both lie on see-through ground.
 #
 # Three runs per row, at alpha 0, 0.5 and 1. Per leg:
 #   start     alpha 0: every ring point within LIMIT world units of F-3's
@@ -30,13 +33,15 @@
 #             its two ends. On a leg whose fan and avatar turn alike from tick
 #             to tick (tied) the yaw is held to the avatar's shown yaw too;
 #             in the air the game gives the shadow a turn of its own
+#   ground    on a leg whose two ticks lie on see-through ground, the present
+#             lies on it at every alpha
 # A snap leg is a case of its own: the game changes the scale at once, so the
 # newer tick's scale stands at every alpha. Its start and between comparisons
 # take F-3's points at the newer scale.
 #
 # Verdict line per row:
 #   [shadow-player-subtick] game=<g> bk2=<b> legs=<n> turning=<n> tied=<n> snaps=<n>
-#       start=<units> between=<units> yaw=<e> end=<units> verdict=PASS|FAIL
+#       ground=<n> start=<units> between=<units> yaw=<e> end=<units> verdict=PASS|FAIL
 #
 # Usage: tests/harness/check_shadow_player_subtick.sh [--game SLUG]
 #          [--build-dir=DIR]

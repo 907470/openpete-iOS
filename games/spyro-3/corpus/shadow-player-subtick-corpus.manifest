@@ -1,4 +1,7 @@
 # Rows of tests/harness/check_shadow_player_subtick.sh, which describes the
-# grammar: <bk2> | <lo>-<hi> | turns=<n> snaps=<n>.
+# grammar: <bk2> | <lo>-<hi> | turns=<n> snaps=<n> [ground=<n>].
 # Walking, then a turn of 10 in 256 per tick before the portal.
 sunrise-spring-sunny-villa-portal-entry.bk2 | 2114-2172 | turns=14 snaps=0
+# From the snow down onto the reflective ice of Icy Peak, a see-through
+# terrain face; the first points of the fan stand on it at VBL 2435.
+icy-peak-reflective-mirror.bk2 | 2414-2538 | turns=0 snaps=0 ground=50

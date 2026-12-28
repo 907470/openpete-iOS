@@ -96,7 +96,9 @@ struct ShadowFan {
     vec4 scr_box;      /* x0, y0, x1, y1 round the linked triangles' scr */
     vec4 foot_box;     /* the same round their wrel x, y */
     vec4 foot_low;     /* x = the lowest camera-relative height (B) takes, y = the
-                        * world height of the fan's ground plane */
+                        * world height of the fan's ground plane, w above 0
+                        * where SHADOW_GROUND triangles carry it over deeper ground:
+                        * the world units they may lie below the fan */
 };
 /* The scene's fans (OPENPETE_SHADOW_FANS); a hull triangle's koff names its own. */
 layout(std140, set = 2, binding = 0) uniform ShadowFans { ShadowFan fans[16]; };
@@ -295,6 +297,31 @@ bool footprint_holds(vec3 p, out float wa)
     return foot_hit(p, wa, up) && p.z >= up - uf.hdr.w;
 }
 
+/* A SHADOW_GROUND triangle is fed nearer by this share of its view-Z
+ * (SHADOW_GROUND_PULL in shadow_ground.c). */
+const float GROUND_PULL = 1.0 / 1024.0;
+
+/* The camera-relative world point at PSX screen point s and view-Z vz. */
+vec3 world_at(vec2 s, float vz)
+{
+    vec3 m = vec3((s - vec2(pc.ofx, pc.ofy)) * vz / pc.h, vz);
+    return vec3(dot(vec3(pc.col2x, pc.col2y, pc.col2z), m), -dot(vec3(pc.col0x, pc.col0y, pc.col0z), m),
+                -dot(vec3(pc.col1x, pc.col1y, pc.col1z), m)) / 4096.0;
+}
+
+/* The shadow on see-through ground: this fragment lies on the ground itself.
+ * It takes the pixels whose opaque ground lies below the shadow's lowest height;
+ * the hull's fragments take the others, so no pixel is darkened twice. */
+void shade_ground(vec2 s, vec3 opaque)
+{
+    float z = gl_FragCoord.z;
+    vec3 p = world_at(s, (DEPTH_REVERSED ? 1.0 / z : 1.0 / (1.0 - z)) / (1.0 - GROUND_PULL));
+    float w, up;
+    if (opaque.z >= uf.foot_low.x || p.z + pc.cam_pos_up > uf.hdr.x || !in_box(p.xy, uf.foot_box) ||
+        !foot_hit(p, w, up) || p.z < up - uf.foot_low.w) discard;
+    outColor = vec4(uf.anchor_rgb.rgb * w, 1.0);
+}
+
 void main()
 {
     /* The feed carries the fan itself (vertex alpha 1) for the depth-tested
@@ -328,7 +355,11 @@ void main()
     float height  = worldUp - uf.foot_low.y;   /* terrain height above the shadow's ground */
     vec3  Tw      = vec3(V2, -V0, -V1);       /* camera-relative world point */
 
-    bool nearA = in_box(sOwn, uf.scr_box);
+    if (vColor.a > 0.125 * vQ) {
+        shade_ground(sOwn, Tw);
+        return;
+    }
+    bool nearA = in_box(sOwn, uf.scr_box) && !(uf.foot_low.w > 0.0 && Tw.z < uf.foot_low.x);
     float fanVz = 0.0, wA = 0.0;
     if ((pc.mode > 0.5 && pc.mode < 1.5) || pc.mode > 9.5) {
         /* the rule: 1 = shade, 10 = term marker, 11 = shade with the
