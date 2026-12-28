@@ -859,6 +859,9 @@ section_s3() {
     check "s3c1 title menu entry delivers ABSENT" bash -c "r=\$(grep -o '$F: read status [A-Z_]*' '$WORK/s3c1/log.txt' | awk '{print \$4}' | sort -u | tr '\n' ' '); [ \"\$r\" = 'ABSENT ' ] && echo 'ABSENT only' || { echo \"reads [\$r]\"; exit 1; }"
     local ix; ix="$(nonempty_idx s3c0)"
     check "s3c1 one snapshot, at the saved index" eq "$(snaps_at s3c1 "$ix")" 1
+    check "s3c1 no snapshot for the two empty records the creation wrote" \
+        eq "$(snaps_at s3c1 0)/$(snaps_at s3c1 1)/$(snaps_at s3c1 2)" 1/0/0
+    check "s3c1 one fixture write: none for an empty record" eq "$(grep -c "$F: write index" "$WORK/s3c1/log.txt")" 1
     check "s3c1 record holds the fixture's write" eqnz "$(newest_rec s3c1 "$ix" "$F" | cut -d: -f4)" "$(last_write s3c1 "$F")"
     check "s3c1 the key was cleared at the title, not unknown" no_line s3c1 "written with the key unknown"
 
@@ -872,17 +875,20 @@ section_s3() {
     check "s3l1 reads the payload it wrote" eqnz "$(last_read_data s3l1 "$F")" "$(last_write s3c1 "$F")"
 
     say "S3 options save on a blank card under --skip-to-level, then the Exit Level autosave"
-    # The level is entered past the title, so the saved record has
-    # visitedLevels[0] = 0: empty by the game's predicate, which the title
-    # refuses to load. Every record write is a drop, not a snapshot.
+    # The level is entered past the title, whose New Game marks Sunrise
+    # Spring visited; --skip-to-level marks it on arrival, so the saved
+    # record is not empty by the game's predicate (visitedLevels[0] == 0).
     leg23 s3o0 s3-options-save-exit - 30000
     leg23 s3o1 s3-options-save-exit - 30000 "$F"
     check "s3o1 card byte-identical to the no-mod card" card_same s3o0 s3o1
     check "s3o1 five issues (create, summary, record; summary, record), five completions" eq "$(issued s3o1)/$(completed s3o1)" 5/5
-    check "s3o0 record 0 written and empty by the game's predicate" \
-        bash -c "python3 '$CARD_PY' game-records '$GAME' '$WORK/s3o0/card1.mcr' | grep -q '^record 0 empty 1 checksum ok' && echo 'record 0 empty, checksum ok'"
-    check "s3o1 no snapshot: an empty record's write drops the index" eq "$(snaps_at s3o1 0)/$(snaps_at s3o1 1)/$(snaps_at s3o1 2)" 0/0/0
-    check "s3o1 no fixture write for an empty record" bash -c "! grep -q '$F: write index' '$WORK/s3o1/log.txt' && echo 'no write call'"
+    check "s3o0 record 0 written, not empty by the game's predicate" \
+        bash -c "python3 '$CARD_PY' game-records '$GAME' '$WORK/s3o0/card1.mcr' | grep '^record 0 empty 0 checksum ok'"
+    check "s3o1 two snapshots at save 0 (options save, autosave)" eq "$(snaps_at s3o1 0)/$(snaps_at s3o1 1)/$(snaps_at s3o1 2)" 2/0/0
+    check "s3o1 newest record holds the last write" eqnz "$(newest_rec s3o1 0 "$F" | cut -d: -f4)" "$(last_write s3o1 "$F")"
+    leg23 s3o2 s3-load-save "$WORK/s3o1/card1.mcr" 4000 "$F"
+    check "s3o2 the next start's load reads OK" eq "$(last_read s3o2 "$F")" OK
+    check "s3o2 reads the autosave's payload" eqnz "$(last_read_data s3o2 "$F")" "$(last_write s3o1 "$F")"
 
     say "S3 card-changed abort: record 0's saveId changed between the options save and the autosave's stamp read"
     local fo fr ic3 is4
