@@ -8,8 +8,10 @@
 #include <string.h>
 
 openpete_mod_twin* mod_twin_new(mod_twin_build_fn build, const char* owner, void* in, int in_owned) {
+    static _Atomic uint64_t s_serial;
     openpete_mod_twin* t = (openpete_mod_twin*)calloc(1, sizeof *t);
     if (!t) return NULL;
+    t->serial = atomic_fetch_add(&s_serial, 1u) + 1u;
     atomic_init(&t->state, OPENPETE_MOD_TWIN_NONE);
     atomic_init(&t->refs, 1);
     t->build = build;
@@ -76,6 +78,10 @@ void openpete_mods_twin_build(openpete_mod_twin* t) {
     t->build(t);
     atomic_store_explicit(&t->state, OPENPETE_MOD_TWIN_READY, memory_order_release);
     mod_twin_release(t);
+}
+
+uint64_t openpete_mods_twin_stage(const openpete_mod_twin* t, int profile) {
+    return t ? t->serial * OPENPETE_MOD_TWIN_PROFILES + (unsigned)profile : 0u;
 }
 
 const uint32_t* openpete_mods_twin_words(const openpete_mod_twin* t, int profile, size_t* n) {

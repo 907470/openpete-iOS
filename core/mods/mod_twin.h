@@ -40,6 +40,7 @@ struct openpete_mod_twin {
     void*             in;       /* the build's input */
     int               in_owned; /* freed with the record */
     unsigned          has;      /* bit p: profile p has a plain module */
+    uint64_t          serial;   /* from 1, never used twice (openpete_mods_twin_stage) */
     uint64_t          table_hash[OPENPETE_MOD_TWIN_PROFILES]; /* the plain modules' moved tables */
     size_t            table_len[OPENPETE_MOD_TWIN_PROFILES];
     uint32_t*         spv[OPENPETE_MOD_TWIN_PROFILES];        /* the twins; NULL for none */

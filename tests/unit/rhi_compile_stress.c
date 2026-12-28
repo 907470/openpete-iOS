@@ -51,9 +51,9 @@
  * rose above its count when the device was made (env_growths=0: an edit
  * publishes in its slot and never writes the process environment, whose
  * new-name setenv may free the environ array a driver thread is walking); no
- * seam violation was seen; a link
- * and unlink made off the display owner each counted one seam violation (the
- * negative control); the launcher's precompile recorded one built-in
+ * seam violation was seen; off the display owner a read of the forms shown,
+ * a link beside its own such read, and an unlink each counted one seam
+ * violation (the negative control); the launcher's precompile recorded one built-in
  * description and skipped one given SPIR-V words, ran nothing while the
  * pool was paused, compiled every key it queued once resumed, and copies of
  * one create info submitted together waited for each other (the ahead
@@ -1452,6 +1452,117 @@ static int forms_control(void)
     return bad;
 }
 
+/** @brief Copy an embedded stage's SPIR-V.
+ *
+ * @param name The .spv name.
+ * @param n Receives the word count, 0 when the stage is missing.
+ * @return The malloc'd words, or NULL. */
+static uint32_t *stage_words(const char *name, size_t *n)
+{
+    uint32_t *w = NULL;
+    *n = 0;
+    for (unsigned i = 0; i < g_rhi_embedded_shader_count && !w; i++) {
+        if (strcmp(g_rhi_embedded_shaders[i].name, name) != 0) continue;
+        w = malloc(g_rhi_embedded_shaders[i].size);
+        if (!w) return NULL;
+        memcpy(w, g_rhi_embedded_shaders[i].data, g_rhi_embedded_shaders[i].size);
+        *n = g_rhi_embedded_shaders[i].size / 4;
+    }
+    return w;
+}
+
+/* One step of twins_control: the twin handed over first, the filters
+ * requested, by form, whose they are, and what the swap must report for one
+ * pipeline whose fragment stage is given as words. */
+typedef struct {
+    const char *name;
+    int         put;          /* TWIN_*: the module handed over */
+    uint64_t    put_own, put_stage;
+    uint8_t     used, filter[3];
+    uint64_t    own[3];
+    unsigned    built, objects;
+    bool        same12;       /* forms 1 and 2 are one object */
+    int         draws[3];
+    unsigned    held;         /* the twins the device holds after the swap */
+} twins_step;
+enum { TWIN_NONE, TWIN_A, TWIN_B };
+
+/** @brief Hand over one step's twin, request its filters, wait for the swap and compare.
+ * @param s The step.
+ * @param p The pipeline.
+ * @param rest The objects every other registered pipeline holds.
+ * @param w The two modules, TWIN_A and TWIN_B.
+ * @param n Their word count.
+ * @return 1 when a value differs, else 0. */
+static int twins_step_run(const twins_step *s, rhi_pipeline *p, unsigned rest, uint32_t *const w[2], size_t n)
+{
+    if (s->put && !rhi_stage_twin_put(s_dev, s->put_stage, s->put_own, w[s->put - 1], n, RHI_SPEC_MOD_TWIN)) return 1;
+    rhi_tex_forms tex = { .used = s->used };
+    memcpy(tex.filter, s->filter, sizeof s->filter);
+    memcpy(tex.own, s->own, sizeof s->own);
+    rhi_rebuild_stats r;
+    forms_show(tex, &r);
+    const unsigned objects = rhi_pipeline_objects(s_dev, NULL) - rest, held = rhi_stage_twins(s_dev);
+    const bool same = rhi_pipeline_forms_same(p, 1, 2);
+    const int d[3] = { form_draws(p, 0), form_draws(p, 1), form_draws(p, 2) };
+    const bool ok = r.built == s->built && !r.failed && objects == s->objects && same == s->same12 && held == s->held &&
+                    memcmp(d, s->draws, sizeof d) == 0;
+    printf("twins_control: %-46s built %u objects %u, forms 1 and 2 %s, drawing %d %d %d, %u twin(s) held: %s\n",
+           s->name, r.built, objects, same ? "one" : "two", d[0], d[1], d[2], held, ok ? "ok" : "WRONG");
+    return !ok;
+}
+
+/** @brief The filtered twins of a stage given as words, handed over and let go while the filters change.
+ *
+ * A form whose filter has no twin yet draws the plain stage and gets its own
+ * at the next request after the twin came. Filters of other owners are other
+ * objects, unless their modules are the same. A filter that is not shown any
+ * more lets go of its twin, the engine's does not, and the last pipeline of a
+ * stage lets go of all. Display owner, with no rebuild in flight.
+ * @return 1 when a step differs, else 0. */
+static int twins_control(void)
+{
+    enum { N = RHI_TEX_FILTER_NEAREST, B = RHI_TEX_FILTER_SCENE_BOUND, S = 41, OTHER = 42 };
+    static const twins_step k[] = {
+        { "a filter without a twin", TWIN_NONE, 0, 0, 3, { N, B }, { 0 }, 0, 1, true, { N, N, N }, 0 },
+        { "a twin of another stage", TWIN_A, 0, OTHER, 3, { N, B }, { 0 }, 0, 1, true, { N, N, N }, 0 },
+        { "its own twin", TWIN_A, 0, S, 3, { N, B }, { 0 }, 1, 2, false, { N, B, N }, 1 },
+        { "a mod's filter without a twin", TWIN_NONE, 0, 0, 3, { N, B }, { 0, 7 }, 0, 1, true, { N, N, N }, 1 },
+        { "its own twin for that", TWIN_B, 7, S, 3, { N, B }, { 0, 7 }, 1, 2, false, { N, B, N }, 2 },
+        { "the engine's beside the mod's", TWIN_NONE, 0, 0, 7, { N, B, B }, { 0, 0, 7 }, 1, 3, false, { N, B, B }, 2 },
+        { "the two exchanged", TWIN_NONE, 0, 0, 7, { N, B, B }, { 0, 7, 0 }, 0, 3, false, { N, B, B }, 2 },
+        { "the mod's gone", TWIN_NONE, 0, 0, 3, { N, B }, { 0 }, 0, 2, false, { N, B, N }, 1 },
+        { "a second mod's with the engine's module", TWIN_A, 8, S, 7, { N, B, B }, { 0, 0, 8 }, 0, 2, true, { N, B, B }, 2 },
+        { "nearest", TWIN_NONE, 0, 0, 1, { N }, { 0 }, 0, 1, true, { N, N, N }, 1 },
+    };
+    size_t n = 0, tn = 0, tb = 0;
+    uint32_t *const plain = stage_words("psx_scene.frag.spv", &n);
+    uint32_t *const w[2] = { stage_words("psx_scene_filt.frag.spv", &tn), stage_words("psx_scene_filt.frag.spv", &tb) };
+    rhi_rebuild_stats r;
+    forms_show(rhi_tex_forms_one(N), &r);
+    atomic_store(&s_drv.watch, true);
+    const unsigned rest = rhi_pipeline_objects(s_dev, NULL);
+    rhi_pipeline_desc d = k_twin_desc;
+    d.frag_stage = S;
+    rhi_compile_job *job = plain && w[0] && w[1]
+        ? rhi_compile_job_new(s_dev, &d, NULL, 0, plain, n, rhi_pipe_variant_current(), 0, rhi_pipe_variant_epoch()) : NULL;
+    rhi_pipeline *p = NULL;
+    if (job && rhi_compile_job_run(s_dev, job, 0) == 0) p = rhi_compile_job_install(s_dev, job);
+    else rhi_compile_job_discard(s_dev, job);
+    int bad = p == NULL;
+    if (!p) printf("twins_control: no pipeline\n");
+    else w[1][2] ^= 1u;   /* another generator number: other bytes, the same module */
+    for (size_t i = 0; p && i < sizeof k / sizeof k[0]; i++) bad |= twins_step_run(&k[i], p, rest, w, tn);
+    if (p) rhi_retire_pipeline(s_dev, p);
+    if (p && rhi_stage_twins(s_dev)) {
+        printf("twins_control: %u twin(s) held after the last pipeline: WRONG\n", rhi_stage_twins(s_dev));
+        bad = 1;
+    }
+    atomic_store(&s_drv.watch, false);
+    free(plain); free(w[0]); free(w[1]);
+    return bad;
+}
+
 /** @brief Wait until the pool has run a number of jobs since a snapshot, or a second passes.
  *
  * @param p0 The snapshot.
@@ -1784,15 +1895,48 @@ static bool load_frag_words(void)
     return true;
 }
 
-/** @brief Install and retire one pipeline off the display owner: the seam check's negative control.
+/* Seam violations each step of seam_control_main counted. */
+static struct { unsigned read, install, retire; } s_seam_by;
+
+/** @brief Read the forms shown, install a pipeline and retire it, off the display owner, and note what each step counted.
  *
  * @param arg A compiled job.
  * @return 0. */
 static int SDLCALL seam_control_main(void *arg)
 {
+    const unsigned at0 = rhi_seam_violations();
+    (void)rhi_pipe_variant_current();
+    const unsigned at1 = rhi_seam_violations();
     rhi_pipeline *p = rhi_compile_job_install(s_dev, (rhi_compile_job *)arg);
+    const unsigned at2 = rhi_seam_violations();
     if (p) rhi_retire_pipeline(s_dev, p);
+    s_seam_by.read = at1 - at0;
+    s_seam_by.install = at2 - at1;
+    s_seam_by.retire = rhi_seam_violations() - at2;
     return 0;
+}
+
+/** @brief Negative control of the seam check: each place that owes a check has to count off the display owner.
+ *
+ * Three places count: the read of the forms shown (tex_forms_shown), the
+ * registry's link and its unlink. The read is made alone first. An install
+ * reads the forms once and links, so it counts what the lone read did and
+ * one for the link; the retirement counts the unlink.
+ * @return 0 when each place counted, 1 not. */
+static int seam_control(void)
+{
+    rhi_compile_job *cj = rhi_compile_job_new(s_dev, &k_postfx_desc, NULL, 0, s_frag_words,
+                                              s_frag_n, rhi_pipe_variant_current(), 0, 0);
+    if (cj && rhi_compile_job_run(s_dev, cj, 0) == 0) {
+        SDL_WaitThread(SDL_CreateThread(seam_control_main, "stress-seam", cj), NULL);
+    } else {
+        rhi_compile_job_discard(s_dev, cj);
+    }
+    const bool read = s_seam_by.read == 1, link = s_seam_by.install == s_seam_by.read + 1, unlink = s_seam_by.retire == 1;
+    printf("seam_control: off the owner the read of the forms shown counted %u (%s), an install %u (link %s), a retirement %u (unlink %s): %s\n",
+           s_seam_by.read, read ? "checked" : "NOT CHECKED", s_seam_by.install, link ? "checked" : "NOT CHECKED",
+           s_seam_by.retire, unlink ? "checked" : "NOT CHECKED", read && link && unlink ? "engaged" : "NOT ENGAGED");
+    return !(read && link && unlink);
 }
 
 /** @brief Run the no-compile leg, the harness-worker leg and the compile-pool leg, and judge the compiling legs.
@@ -1857,21 +2001,10 @@ int main(int argc, char **argv)
     printf("workers=%d seconds=%d seam_violations=%u\n", workers, seconds, seams);
     if (seams) fail = 1;
 
-    /* Negative control: a registry link and unlink from a thread that does
-     * not own the display must each count one seam violation. */
-    rhi_compile_job *cj = rhi_compile_job_new(s_dev, &k_postfx_desc, NULL, 0, s_frag_words,
-                                              s_frag_n, rhi_pipe_variant_current(), 0, 0);
-    if (cj && rhi_compile_job_run(s_dev, cj, 0) == 0) {
-        SDL_WaitThread(SDL_CreateThread(seam_control_main, "stress-seam", cj), NULL);
-    } else {
-        rhi_compile_job_discard(s_dev, cj);
-    }
-    const unsigned seam_hits = rhi_seam_violations() - seams;
-    printf("seam_control: off-owner link+unlink counted %u violation(s) (want 2): %s\n", seam_hits,
-           seam_hits == 2 ? "engaged" : "NOT ENGAGED");
-    if (seam_hits != 2) fail = 1;
+    fail |= seam_control();
     fail |= stale_control();
     fail |= forms_control();
+    fail |= twins_control();
     fail |= failed_form_control();
     fail |= partial_probe_control();
     fail |= superseded_failure_control();

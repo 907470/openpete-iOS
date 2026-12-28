@@ -116,6 +116,9 @@ ATOMICS = {
         "dev.pcache_fu_misses": ("outside", "pipeline-cache statistic"),
         "dev.pipes_by_cmp": ("outside", "pipeline registry statistic"),
         "j.done": ("outside", "compile job completion; the harness runs no compile worker"),
+        "s_tex_own": ("outside", "whose module draws each form; the display owner's, checked at each access"),
+        "re:tw?\\.refs": ("outside", "holders of a filtered twin's words, the store and the compile jobs; the harness runs "
+                                    "no compile worker"),
         "dev.shot_pool.state": ("outside", "player screenshot buffer, handed between the display owner and the "
                                            "PNG writer; the compose stand-in queues no screenshot and the "
                                            "harness runs no writer"),

@@ -13260,25 +13260,31 @@ static int nr_twin_built(struct openpete_mod_twin* t, int now) {
     return openpete_mods_twin_state(t) == OPENPETE_MOD_TWIN_READY;
 }
 
-/** @brief Return the filtered module that takes the place of the fragment module one draw-site request uses.
+/** @brief Return the twin profile of the fragment module one draw-site request uses.
  *
- * @param mg Resolved or enumerated mod material, its twins built.
- * @param q The request.
- * @param n Receives the word count, 0 for none.
- * @return The words, or NULL: a portal sky is untextured and has none. */
-static const uint32_t* nr_material_twin(const openpete_mod_material_gpu_t* mg, const nr_mat_req* q, size_t* n) {
-    *n = 0;
-    if (q->kind == NR_MAT_SKY) return NULL;
-    return openpete_mods_twin_words(mg->twin, q->kind == NR_MAT_PORTAL ? OPENPETE_MOD_TWIN_PORTAL
-                                            : q->kind == NR_MAT_ACTOR  ? OPENPETE_MOD_TWIN_ACTOR
-                                                                       : OPENPETE_MOD_TWIN_STOCK, n);
+ * @param q The request; not a portal sky, which is untextured and has no twin.
+ * @return OPENPETE_MOD_TWIN_STOCK, _PORTAL or _ACTOR. */
+static int nr_twin_profile(const nr_mat_req* q) {
+    return q->kind == NR_MAT_PORTAL ? OPENPETE_MOD_TWIN_PORTAL
+         : q->kind == NR_MAT_ACTOR  ? OPENPETE_MOD_TWIN_ACTOR : OPENPETE_MOD_TWIN_STOCK;
+}
+
+/** @brief Hand the rhi the filtered module that takes the place of the fragment module one draw-site request uses (rhi_stage_twin_put); one that failed to compile hands nothing.
+ *
+ * @param t The material's twins, built.
+ * @param q The request. */
+static void nr_twin_put(const struct openpete_mod_twin* t, const nr_mat_req* q) {
+    size_t n = 0;
+    const int profile = nr_twin_profile(q);
+    const uint32_t* words = openpete_mods_twin_words(t, profile, &n);
+    (void)rhi_stage_twin_put(s_nr.dev, openpete_mods_twin_stage(t, profile), 0u, words, n, RHI_SPEC_MOD_TWIN);
 }
 
 /* The variant last requested of the rhi (rhi_rebuild_request). */
 static rhi_pipe_variant s_variant_req;
 static bool             s_variant_req_set;
 
-/** @brief Return whether the description of a mod material pipeline made now must name its filtered twin.
+/** @brief Return whether a mod material pipeline made now must have its filtered twin.
  *
  * The filter requested decides beside the one wanted: while a rebuild to a
  * filter that covers model faces is in flight, the wanted one can change
@@ -13310,7 +13316,7 @@ static int nr_twin_wanted(void) {
  * build queued on the open pipeline batch leaves the slot NULL until the
  * batch ends, and a late compile leaves it pending. While a texture filter
  * covers model faces, or is about to (nr_twin_wanted), the
- * description names the fragment module's filtered twin, and a request whose
+ * rhi is handed the fragment module's filtered twin first, and a request whose
  * twins are not built yet is pending without a change to its slot.
  * @param mg Resolved or enumerated mod material.
  * @param q The request.
@@ -13352,12 +13358,13 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
         };
     }
     md.filter_twin = q->kind != NR_MAT_SKY;
+    if (md.filter_twin) md.frag_stage = openpete_mods_twin_stage(mg->twin, nr_twin_profile(q));
     if (md.filter_twin && nr_twin_wanted()) {
         if (!nr_twin_built(mg->twin, late_sync())) {
             s_late.twin_waits += s_late_enumerating;
             return OPENPETE_POSTFX_PIPE_PENDING;
         }
-        md.frag_twin_words = nr_material_twin(mg, q, &md.frag_twin_n);
+        nr_twin_put(mg->twin, q);
     }
     const int chain = mg->chain_module >= 0;
     const openpete_lazy_ref ref = { .kind = chain ? OPENPETE_LAZY_CHAIN : OPENPETE_LAZY_MATERIAL,
@@ -18922,7 +18929,7 @@ int openpete_native_get_wireframe(void) { return s_wireframe; }
 /** @brief Give the pipelines one material or combined module already has their filtered twins, building the twins first.
  *
  * A material without a pipeline needs nothing: the one it gets while the
- * filter is wanted names its twins (nr_material_pipe). A late compile still
+ * filter is wanted finds its twins (nr_material_pipe). A late compile still
  * out was queued without them, so it is waited for.
  * @param mg The material or module.
  * @param q Its draw-site requests.
@@ -18939,12 +18946,8 @@ static int nr_twins_give(const openpete_mod_material_gpu_t* mg, const nr_mat_req
     }
     if (!have) return 1;
     if (!nr_twin_built(mg->twin, now)) return 0;
-    for (int k = 0; k < nq; k++) {
-        size_t n = 0;
-        const uint32_t* words = nr_material_twin(mg, &q[k], &n);
-        rhi_pipeline* p = nr_pipe_of(*nr_material_slot(mg, &q[k]));
-        if (p && words) (void)rhi_pipeline_twin_set(s_nr.dev, p, words, n);
-    }
+    for (int k = 0; k < nq; k++)
+        if (nr_pipe_of(*nr_material_slot(mg, &q[k]))) nr_twin_put(mg->twin, &q[k]);
     return 1;
 }
 

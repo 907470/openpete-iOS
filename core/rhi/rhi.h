@@ -1217,17 +1217,17 @@ typedef struct rhi_pipeline_desc {
                                  * the pipeline of the plain stages under
                                  * every other filter and in the views
                                  * without texture. A fragment stage given
-                                 * SPIR-V words has the twin
-                                 * frag_twin_words names and none without;
-                                 * a vertex stage given words has none. Not
-                                 * in the desc's hash: the stages' hashes
-                                 * tell the two apart.                       */
-    const uint32_t *frag_twin_words; /* the filtered twin of a fragment stage
-                                 * given SPIR-V words, or NULL
-                                 * (filter_twin); copied, not in the desc's
-                                 * hash. rhi_pipeline_twin_set gives it to a
-                                 * pipeline that exists                      */
-    size_t         frag_twin_n; /* its word count                            */
+                                 * SPIR-V words has the twins the device
+                                 * holds for frag_stage, and draws plain
+                                 * under a filter it has none for; a vertex
+                                 * stage given words has none. Not in the
+                                 * desc's hash: the stages' hashes tell the
+                                 * two apart.                                */
+    uint64_t       frag_stage;  /* the id of a fragment stage given SPIR-V
+                                 * words, under which rhi_stage_twin_put
+                                 * files its filtered twins (filter_twin); 0
+                                 * for a stage without. Not in the desc's
+                                 * hash                                      */
     bool           uses_vram;   /* layout includes a sampler at set 0          */
     bool           uses_vram2;  /* second sampler at set 1 (e.g. the diff pass:
                                  * set 0 = native render, set 1 = reference)   */
@@ -1712,6 +1712,7 @@ enum { RHI_PIPE_FORMS = 8 };
 typedef struct {
     uint8_t used;                    /* bit f: form f is in use; 0 reads as form 0 alone */
     uint8_t filter[RHI_PIPE_FORMS];  /* RHI_TEX_FILTER_* of each form in use, 0 of the others */
+    uint64_t own[RHI_PIPE_FORMS];    /* whose module draws the form's filter: 0 the engine's, else the id of a filter that brings its own (rhi_stage_twin_put) */
     uint8_t terrain;                 /* the form of the retained terrain; its pipelines are built for it alone, so that a bind of any form draws it */
 } rhi_tex_forms;
 /** @brief Return the forms of one filter for everything: form 0 at nearest, else form 1 alone.
@@ -1720,18 +1721,18 @@ typedef struct {
 static inline rhi_tex_forms rhi_tex_forms_one(int filter)
 {
     const int f = filter != RHI_TEX_FILTER_NEAREST;
-    rhi_tex_forms t = { .used = (uint8_t)(1u << f), .filter = { 0 }, .terrain = (uint8_t)f };
+    rhi_tex_forms t = { .used = (uint8_t)(1u << f), .filter = { 0 }, .own = { 0 }, .terrain = (uint8_t)f };
     t.filter[f] = (uint8_t)filter;
     return t;
 }
 /** @brief Return whether two sets of forms build the same pipelines form by form.
  * @param a Forms.
  * @param b Forms.
- * @return true when the same forms are in use with the same filters, the terrain's the same. */
+ * @return true when the same forms are in use with the same filters of the same owners, the terrain's the same. */
 static inline bool rhi_tex_forms_same(rhi_tex_forms a, rhi_tex_forms b)
 {
     bool same = (a.used ? a.used : 1u) == (b.used ? b.used : 1u) && a.terrain == b.terrain;
-    for (int f = 0; f < RHI_PIPE_FORMS; f++) same = same && a.filter[f] == b.filter[f];
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) same = same && a.filter[f] == b.filter[f] && a.own[f] == b.own[f];
     return same;
 }
 
@@ -2334,18 +2335,29 @@ unsigned      rhi_pipeline_objects(const rhi_device *dev, unsigned *pipes);
  * @param dev Device that created the pipeline.
  * @param pipe The pipeline, or NULL (ignored). */
 void          rhi_retire_pipeline(rhi_device *dev, rhi_pipeline *pipe);
-/** @brief Give a filter_twin pipeline whose fragment stage was given SPIR-V words the filtered twin of that stage.
+/** @brief Hand the device the filtered twin of a fragment stage that is given as SPIR-V words.
  *
- * The installed objects stay: the next variant change to a texel filter that
- * covers model faces builds the pipeline from its twins. Does nothing on a
- * pipeline that has them, or whose vertex stage was given words. Display
- * owner only.
- * @param dev Device the pipeline lives on.
- * @param pipe The pipeline.
- * @param words The twin's words, copied.
+ * Every pipeline whose description names the stage (rhi_pipeline_desc.frag_stage)
+ * draws with it in the forms that show this filter, those that exist and
+ * those to come: a rebuild request finds what is new to them. The words are
+ * held once, whatever the number of pipelines. Put it right ahead of the
+ * request or the pipeline that needs it: a swap and a retired pipeline let go
+ * of the twins no pipeline names and of filters neither shown nor requested.
+ * Display owner only.
+ * @param dev Device.
+ * @param stage The stage's id, not 0; an id stands for one plain module and is never used again.
+ * @param own The filter's id (rhi_tex_forms.own), 0 for the engine's.
+ * @param words The twin's words, copied. A second twin of the same stage and filter is ignored.
  * @param n Their count.
- * @return true when the pipeline has twins. */
-bool          rhi_pipeline_twin_set(rhi_device *dev, rhi_pipeline *pipe, const uint32_t *words, size_t n);
+ * @param ids The specialization constants the engine hands it, as bits (RHI_SPEC_MOD_TWIN for a mod's); the others keep their defaults.
+ * @return false on no words, stage 0 or an allocation failure. */
+bool          rhi_stage_twin_put(rhi_device *dev, uint64_t stage, uint64_t own, const uint32_t *words, size_t n, uint32_t ids);
+/** @brief Return how many filtered twins the device holds (rhi_stage_twin_put).
+ *
+ * Display owner only.
+ * @param dev Device, or NULL.
+ * @return The count. */
+unsigned      rhi_stage_twins(const rhi_device *dev);
 
 /* What the debounced first-use cache save did (rhi_pcache_autosave_stats). */
 typedef struct {

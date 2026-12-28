@@ -55,7 +55,7 @@ static void expect(const char *what, const char *blend, int filter, uint64_t got
 static uint32_t handed(const rhi_device *dev, const rhi_compile_job *job, rhi_pc_variant *v)
 {
     stage_spec s;
-    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->form, job->slot_contest, v);
+    pipe_variant_view(dev, &job->desc, &job->info, job->tw, job->variant, job->form, job->slot_contest, v);
     const VkSpecializationInfo *info = stage_spec_fill(&s, job->info.fs_ids, v);
     for (uint32_t i = 0; info && i < info->mapEntryCount; i++)
         if (s.e[i].constantID == RHI_SPEC_TEX_FILTER) return s.d[i];
@@ -155,22 +155,104 @@ static void check_own(rhi_device *dev, const char *kind, rhi_pipeline_desc desc,
     uint32_t w[OWN_WORDS];
     own_module(w);
     desc.vert_spv = "psx_scene.vert.spv";
-    if (twin) desc.filter_twin = true, desc.frag_twin_words = w, desc.frag_twin_n = OWN_WORDS;
+    if (twin) {
+        desc.filter_twin = true;
+        desc.frag_stage = 1;
+        expect("a twin handed over", kind, filter, rhi_stage_twin_put(dev, 1, 0, w, OWN_WORDS, RHI_SPEC_MOD_TWIN), 1);
+    }
     const rhi_pipe_variant var = { .tex = rhi_tex_forms_one(filter) };
     rhi_compile_job tw;
     rhi_pc_variant v;
     rhi_compile_job *job = rhi_compile_job_new(dev, &desc, NULL, 0, w, OWN_WORDS, var, 0, 0);
     expect("a job from a mod's words", kind, filter, job != NULL, 1);
     if (!job) return;
-    pipe_variant_view(dev, &job->desc, &job->info, var, job->form, VK_FALSE, &v);
+    pipe_variant_view(dev, &job->desc, &job->info, job->tw, var, job->form, VK_FALSE, &v);
     expect("the ids a mod's fragment stage is handed", kind, filter, given(job->info.fs_ids, &v), frag);
     const bool drawn = job_twin_view(job, &tw);
     expect("a filtered twin", kind, filter, drawn, twin != 0);
     if (drawn) {
-        pipe_variant_view(dev, &tw.desc, &tw.info, var, tw.form, VK_FALSE, &v);
+        pipe_variant_view(dev, &tw.desc, &tw.info, tw.tw, var, tw.form, VK_FALSE, &v);
         expect("the ids the filtered twin is handed", kind, filter, given(tw.info.fs_ids, &v), twin);
     }
     rhi_compile_job_discard(dev, job);
+}
+
+/** @brief Check that a job finds the twin of its stage and of each form's filter: two filters over one stage, one stage beside another, a filter without a twin, and a job that outlives the store's.
+ * @param dev The device. */
+static void check_store(rhi_device *dev)
+{
+    enum { B = RHI_TEX_FILTER_SCENE_BOUND, S = 5 };
+    uint32_t w[4][OWN_WORDS];
+    for (uint32_t i = 0; i < 4; i++) { own_module(w[i]); w[i][2] = i + 1u; }
+    const uint64_t k_put[3][2] = { { S, 7 }, { S, 9 }, { S + 1, 7 } };
+    for (int i = 0; i < 3; i++) expect("a twin handed over", "-", i, rhi_stage_twin_put(dev, k_put[i][0], k_put[i][1], w[i + 1], OWN_WORDS, ~0u), 1);
+    const rhi_pipeline_desc desc = { .vert_spv = "psx_scene.vert.spv", .material_pipeline = true, .filter_twin = true, .frag_stage = S };
+    const rhi_pipe_variant var = { .tex = { .used = 31, .filter = { 0, B, B, B, B }, .own = { 0, 7, 9, 0, 11 } } };
+    rhi_compile_job *job = rhi_compile_job_new(dev, &desc, NULL, 0, w[0], OWN_WORDS, var, 0, 0);
+    expect("a job over the store", "-", B, job != NULL, 1);
+    if (!job) return;
+    uint64_t key[RHI_PIPE_FORMS];
+    view_form_keys(dev, &job->desc, &job->info, job->tw, var, 31, VK_FALSE, key);
+    expect("two filters, one key", "-", 7, key[1] == key[2], 0);
+    expect("a filter as nearest", "-", 7, key[1] == key[0] || key[2] == key[0], 0);
+    expect("a filter without a twin, as nearest", "-", 11, key[3] == key[0] && key[4] == key[0], 1);
+    static const uint32_t k_form[5] = { 0, 2, 3, 0, 0 };   /* the third word of the module each form draws */
+    for (int round = 0; round < 2; round++) {
+        for (int f = 0; f < 5; f++) {
+            rhi_compile_job tw;
+            job->form = f;
+            const bool drawn = job_twin_view(job, &tw);
+            expect(round ? "the module a form draws, the store empty" : "the module a form draws", "-", f,
+                   drawn ? ((const uint32_t *)tw.fb)[2] : 0u, k_form[f]);
+        }
+        twins_prune(dev);   /* no form shows either filter and no pipeline names a stage: all go, the job keeps what it holds */
+        expect("the twins held", "-", 0, rhi_stage_twins(dev), 0);
+    }
+    rhi_compile_job_discard(dev, job);
+}
+
+/** @brief Check that a stage with a name has its named twin under the engine's filter and none under a mod's.
+ * @param dev The device. */
+static void check_named(rhi_device *dev)
+{
+    enum { B = RHI_TEX_FILTER_SCENE_BOUND };
+    const rhi_pipeline_desc desc = { .vert_spv = "psx_scene.vert.spv", .frag_spv = "psx_scene.frag.spv", .filter_twin = true };
+    const rhi_pipe_variant var = { .tex = { .used = 7, .filter = { 0, B, B }, .own = { 0, 0, 7 } } };
+    rhi_compile_job *job = rhi_compile_job_new(dev, &desc, NULL, 0, NULL, 0, var, 0, 0);
+    expect("a job of named stages", "-", B, job != NULL, 1);
+    if (!job) return;
+    uint64_t key[RHI_PIPE_FORMS];
+    view_form_keys(dev, &job->desc, &job->info, job->tw, var, 7, VK_FALSE, key);
+    expect("the engine's filter as nearest", "-", B, key[1] == key[0], 0);
+    expect("a mod's filter the store has no twin for, as nearest", "-", B, key[2] == key[0], 1);
+    for (int f = 0; f < 3; f++) {
+        rhi_compile_job tw;
+        job->form = f;
+        expect("the named twin draws", "-", f, job_twin_view(job, &tw), f == 1);
+    }
+    rhi_compile_job_discard(dev, job);
+}
+
+/** @brief Check that a job made before its twin came finds it when it is made anew for the variant shown.
+ * @param dev The device. */
+static void check_late_twin(rhi_device *dev)
+{
+    enum { B = RHI_TEX_FILTER_SCENE_BOUND, S = 8 };
+    uint32_t w[OWN_WORDS];
+    own_module(w);
+    rhi_set_tex_forms(rhi_tex_forms_one(B));
+    const rhi_pipeline_desc desc = { .vert_spv = "psx_scene.vert.spv", .material_pipeline = true, .filter_twin = true, .frag_stage = S };
+    rhi_compile_job *job = rhi_compile_job_new(dev, &desc, NULL, 0, w, OWN_WORDS, rhi_pipe_variant_current(), 0, 0);
+    expect("a job ahead of its twin", "-", B, job != NULL, 1);
+    if (!job) return;
+    rhi_compile_job tw;
+    expect("a job ahead of its twin, drawn with one", "-", B, job_twin_view(job, &tw), 0);
+    w[2] = 1u;
+    expect("a twin handed over", "-", B, rhi_stage_twin_put(dev, S, 0, w, OWN_WORDS, RHI_SPEC_MOD_TWIN), 1);
+    rhi_compile_job_retarget(dev, job);
+    expect("the twin after a retarget", "-", B, job_twin_view(job, &tw), 1);
+    rhi_compile_job_discard(dev, job);
+    rhi_set_tex_forms(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST));
 }
 
 /** @brief Check a mod's vertex stage: it is handed what the stock scene vertex stage declares.
@@ -185,7 +267,7 @@ static void check_own_vertex(rhi_device *dev)
     rhi_compile_job *job = rhi_compile_job_new(dev, &desc, w, OWN_WORDS, w, OWN_WORDS, var, 0, 0);
     expect("a job from a mod's vertex words", "material", 0, job != NULL, 1);
     if (!job) return;
-    pipe_variant_view(dev, &job->desc, &job->info, var, job->form, VK_FALSE, &v);
+    pipe_variant_view(dev, &job->desc, &job->info, job->tw, var, job->form, VK_FALSE, &v);
     expect("the ids a mod's vertex stage is handed", "material", 0, given(job->info.vs_ids, &v), 0x43);
     rhi_compile_job_discard(dev, job);
 }
@@ -202,6 +284,14 @@ static void check_forms(void)
     expect("a terrain pipeline's, nothing named", "-", 0, desc_forms_used(&terrain, (rhi_tex_forms){ 0 }), 1);
     s_tex_forms = tex_forms_pack(t);
     expect("the word of a set", "-", 0, rhi_tex_forms_same(tex_forms_shown(), t), 1);
+    rhi_tex_forms mods = t;
+    mods.own[1] = 7; mods.own[4] = 9; mods.own[2] = 11;   /* form 2 is not in use */
+    const uint32_t epoch = rhi_pipe_variant_epoch();
+    rhi_set_tex_forms(mods);
+    mods.own[2] = 0;
+    expect("the forms of two owners, shown", "-", 0, rhi_tex_forms_same(tex_forms_shown(), mods), 1);
+    expect("two owners, as one", "-", 0, rhi_tex_forms_same(mods, t), 0);
+    expect("another owner of the same filter, an epoch", "-", 0, rhi_pipe_variant_epoch() - epoch, 1);
     rhi_set_tex_forms(rhi_tex_forms_one(RHI_TEX_FILTERS));
     expect("a filter out of range, shown", "-", RHI_TEX_FILTERS, (uint64_t)rhi_tex_filter(), RHI_TEX_FILTER_NEAREST);
     expect("a filter out of range, wanted for models", "-", RHI_TEX_FILTERS, (uint64_t)rhi_tex_filter_models_wanted(), 0);
@@ -266,6 +356,9 @@ int main(void)
     check_own(&dev, "material without a twin", (rhi_pipeline_desc){ .material_pipeline = true }, contract, 0);
     check_own(&dev, "terrain", (rhi_pipeline_desc){ .terrain_pipeline = true }, 0x3D5 | filtered, 0);   /* 0 2 4 6 7 8 9 */
     check_own_vertex(&dev);
+    check_store(&dev);
+    check_late_twin(&dev);
+    check_named(&dev);
     printf("rhi_filter_const_test: %d checks, %d failed: %s\n", s_checked, s_failed, s_failed ? "FAIL" : "PASS");
     return s_failed != 0;
 }

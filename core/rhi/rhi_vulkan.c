@@ -673,6 +673,7 @@ struct rhi_device {
     bool                     cpool_paused; /* rhi_compile_pool_pause: the pool starts paused */
     bool                     cpool_low;    /* rhi_compile_pool_low: the pool starts on its low workers */
     uint64_t                 pipe_serial; /* the last registry serial handed out (registry_link) */
+    struct stage_twin       *twins;      /* the filtered twins of mod stages (rhi_stage_twin_put) */
     struct emb_stage_facts  *emb_facts;  /* per embedded stage: its hash and constant ids
                                           * (stage_facts); owned, display owner only */
     VkQueue                  gfx_queue;
@@ -1249,8 +1250,9 @@ uint64_t rhi_ring_gen_overflows(void) { return s_ring_gen_overflows; }
  * 0 when the desc names none). vs_unread / wvs_unread hold the vertex input
  * locations the vertex stage does not declare (rhi_pc_unread_inputs), which
  * pipe_state_fill leaves out of the attribute list; 0 keeps every attribute.
- * tvs_ and tfs_ hold the same of the filtered twins (filter_twin), tfs_hash 0
- * without them; words marks the facts of a view that draws with them
+ * tvs_ and tfs_ hold the same of the filtered twins resolved by name
+ * (filter_twin), 0 for the one that has none; a fragment stage given words
+ * has its twins in the store (stage_twin). words marks the facts of a view that draws with them
  * (job_twin_view), whose vertex input reads binding 1. */
 typedef struct {
     uint64_t desc_hash, vs_hash, fs_hash, wvs_hash, tvs_hash, tfs_hash;
@@ -1258,6 +1260,29 @@ typedef struct {
     uint32_t vs_unread, wvs_unread, tvs_unread;
     bool     words;
 } pipe_stage_info;
+
+/* The filtered twin of one fragment stage given as SPIR-V words, for one
+ * filter (rhi_stage_twin_put). The device's list holds it, and each compile
+ * job that draws with it, since the job runs on any thread; the last one to
+ * let go frees it. The list is the display owner's. */
+typedef struct stage_twin {
+    struct stage_twin *next;
+    uint64_t           stage, own;
+    uint64_t           hash;      /* of the words (rhi_pc_bytes_hash) */
+    uint32_t           ids;       /* the specialization constants the engine hands it */
+    atomic_int         refs;
+    size_t             n;
+    uint32_t           words[];
+} stage_twin;
+
+/** @brief Let go of a filtered twin; the last holder frees it.
+ *
+ * Any thread.
+ * @param t The twin, or NULL. */
+static void twin_release(stage_twin *t)
+{
+    if (t && atomic_fetch_sub(&t->refs, 1) == 1) free(t);
+}
 
 /* How a pipeline's objects were made: created whole from its stages, fast
  * linked from library parts, or linked from them with link-time
@@ -1310,7 +1335,6 @@ struct rhi_pipeline {
     char            *vert_name, *frag_name;   /* owned filename copies      */
     char            *whole_name;              /* owned desc.vert_spv_whole copy */
     uint32_t        *vert_words, *frag_words; /* owned SPIR-V word copies   */
-    uint32_t        *twin_words;              /* owned desc.frag_twin_words copy */
     size_t           vert_n, frag_n;          /* word counts                */
     struct rhi_pipeline *prev, *next;         /* device-wide rebuild registry */
     pipe_stage_info  info;         /* recorded when the creating job resolved its stages */
@@ -1327,17 +1351,17 @@ struct rhi_compile_job {
     char            *vert_name, *frag_name;     /* owned .spv name copies (built-in stages) */
     char            *whole_name;                /* owned desc.vert_spv_whole copy            */
     uint32_t        *vert_words, *frag_words;   /* owned SPIR-V word copies (mod stages)    */
-    uint32_t        *twin_words;                /* owned desc.frag_twin_words copy          */
     size_t           vert_n, frag_n;            /* word counts                               */
     const void      *vb, *fb, *wb;   /* resolved stage bytes: the words, an embedded blob or a file
                                       * read; wb the whole-create vertex stage's, or NULL */
     size_t           vbn, fbn, wbn;  /* their byte counts                          */
     void            *vown, *fown, *wown; /* OPENPETE_SHADER_DIR file bytes read at the job's making */
     char             tname[2][64];   /* the filtered twins' .spv names, vertex and fragment (filter_twin);
-                                      * the second empty for a twin given as words */
-    const void      *tb[2];          /* their bytes, NULL without twins */
+                                      * the second empty for a fragment stage given words */
+    const void      *tb[2];          /* their bytes, NULL without */
     size_t           tbn[2];
     void            *town[2];
+    stage_twin      *tw[RHI_PIPE_FORMS]; /* the store's twin of the fragment stage for each form of the variant, held; NULL for none */
     pipe_stage_info  info;
     rhi_pipe_variant variant;
     uint8_t          forms;          /* bit f: the run compiles form f of the variant */
@@ -4988,6 +5012,8 @@ void rhi_destroy(rhi_device *dev)
     swapchain_census_log(dev);
     rhi_compile_pool_stop(dev);   /* no thread may use the cache or the device past here */
     described_free(dev);
+    for (stage_twin *t = dev->twins, *next; t; t = next) { next = t->next; twin_release(t); }
+    dev->twins = NULL;
     free(dev->emb_facts);
     rhi_pc_report();
     /* A creation that failed before vkCreateDevice (no surface, no
@@ -8967,9 +8993,46 @@ static rhi_tex_forms tex_forms_unpack(uint64_t w)
     return t;
 }
 
-/** @brief Return the forms the pipelines are built for now.
+/* Whose module draws each form of s_tex_forms (rhi_tex_forms.own): of the
+ * display owner alone, since only pipelines are chosen by it. tex_forms_shown
+ * and tex_forms_store, the only access, check the calling thread. */
+static _Atomic uint64_t s_tex_own[RHI_PIPE_FORMS];   /* thread-roles: the display owner's (seam_check) */
+
+/** @brief Return the filters the pipelines are built for now, without whose modules draw them; any thread.
  * @return The forms. */
-static rhi_tex_forms tex_forms_shown(void) { return tex_forms_unpack(atomic_load(&s_tex_forms)); }
+static rhi_tex_forms tex_filters_shown(void) { return tex_forms_unpack(atomic_load(&s_tex_forms)); }
+
+/** @brief Return the forms the pipelines are built for now; display owner only.
+ * @return The forms. */
+static rhi_tex_forms tex_forms_shown(void)
+{
+    rhi_tex_forms t = tex_filters_shown();
+    seam_check("tex_forms_shown");
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) t.own[f] = atomic_load(&s_tex_own[f]);
+    return t;
+}
+
+/** @brief Return a set of forms as the pipelines take it: a filter out of range is nearest, and a nearest form and one not in use have no owner.
+ * @param t The forms.
+ * @return The set. */
+static rhi_tex_forms tex_forms_valid(rhi_tex_forms t)
+{
+    rhi_tex_forms v = tex_forms_unpack(tex_forms_pack(t));
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) v.own[f] = v.filter[f] ? t.own[f] : 0u;
+    return v;
+}
+
+/** @brief Make a set of forms the one the pipelines are built for; display owner only.
+ * @param t The forms, valid (tex_forms_valid).
+ * @return true when it differs from the one before. */
+static bool tex_forms_store(rhi_tex_forms t)
+{
+    seam_check("tex_forms_store");
+    const uint64_t w = tex_forms_pack(t);
+    bool differs = atomic_exchange(&s_tex_forms, w) != w;
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) differs |= atomic_exchange(&s_tex_own[f], t.own[f]) != t.own[f];
+    return differs;
+}
 
 /** @brief Return the filter that covers model faces among a set's, else its first.
  * @param t The forms.
@@ -8985,16 +9048,16 @@ void rhi_announce_tex_filter(int filter) { s_tex_filter_target = tex_filter_vali
 
 void rhi_set_tex_forms(rhi_tex_forms tex)
 {
-    const uint64_t w = tex_forms_pack(tex);
-    s_tex_filter_target = tex_forms_target(tex_forms_unpack(w));
-    if (atomic_exchange(&s_tex_forms, w) != w) atomic_fetch_add(&s_variant_epoch, 1u);
+    tex = tex_forms_valid(tex);
+    s_tex_filter_target = tex_forms_target(tex);
+    if (tex_forms_store(tex)) atomic_fetch_add(&s_variant_epoch, 1u);
 }
 
-int rhi_tex_filter(void) { return rhi_tex_forms_first(tex_forms_shown()); }
+int rhi_tex_filter(void) { return rhi_tex_forms_first(tex_filters_shown()); }
 
 int rhi_tex_filter_models_wanted(void)
 {
-    return rhi_tex_forms_on_models(tex_forms_shown()) ||
+    return rhi_tex_forms_on_models(tex_filters_shown()) ||
            rhi_tex_filter_on_models((int)atomic_load(&s_tex_filter_target));
 }
 
@@ -9397,6 +9460,42 @@ static uint32_t pipe_filter_blend(const rhi_pipeline_desc *d, uint32_t filter)
     return cls << RHI_SPEC_TEX_FILTER_BLEND_SHIFT;
 }
 
+/** @brief Return the device's filtered twin of a fragment stage for a filter; display owner only.
+ * @param dev Device.
+ * @param stage The stage's id, 0 for one without.
+ * @param own The filter's id, 0 for the engine's.
+ * @return The twin, or NULL. */
+static stage_twin *twin_find(const rhi_device *dev, uint64_t stage, uint64_t own)
+{
+    stage_twin *t = stage ? dev->twins : NULL;
+    while (t && !(t->stage == stage && t->own == own)) t = t->next;
+    return t;
+}
+
+/** @brief Look up the twin a description's fragment stage has for each form of a variant; display owner only.
+ * @param dev Device.
+ * @param d The description.
+ * @param tex The variant's forms.
+ * @param out Receives a twin for each form, NULL for none; not held. */
+static void twins_of(const rhi_device *dev, const rhi_pipeline_desc *d, rhi_tex_forms tex, stage_twin *out[RHI_PIPE_FORMS])
+{
+    for (int f = 0; f < RHI_PIPE_FORMS; f++)
+        out[f] = d->filter_twin && rhi_tex_filter_on_models(tex.filter[f]) ? twin_find(dev, d->frag_stage, tex.own[f]) : NULL;
+}
+
+/** @brief Return the content hash of the filtered twin a form's fragment stage draws with: the store's, else for the engine's filter the one resolved by name.
+ * @param info The stage facts.
+ * @param t The store's twin for the form, or NULL.
+ * @param own The form's filter's id.
+ * @param ids Receives the ids the twin is handed; untouched without one.
+ * @return The hash, 0 without a twin. */
+static uint64_t twin_fs_facts(const pipe_stage_info *info, const stage_twin *t, uint64_t own, uint32_t *ids)
+{
+    if (!t && (own || !info->tfs_hash)) return 0u;
+    *ids = t ? t->ids : info->tfs_ids;
+    return t ? t->hash : info->tfs_hash;
+}
+
 /** @brief Describe the create info a pipeline gets for a variant: the dedupe fields, the constants each stage receives and the polygon mode.
  *
  * A pipeline the wireframe view selects (pipeline_wire_view) rasterizes as
@@ -9410,32 +9509,37 @@ static uint32_t pipe_filter_blend(const rhi_pipeline_desc *d, uint32_t filter)
  * whose fragment stage does not filter (a prepass, key, readback or
  * face-identity pipeline) takes nearest and one create for every filter.
  * A filter_twin pipeline under a filter takes the stage facts of its
- * twins, so its create info differs from the nearest one by the stages.
+ * twins, so its create info differs from the nearest one by the stages; two
+ * filters with their own modules differ by the content of those. A form
+ * whose twin does not exist is the plain stages at nearest.
  * A constant no stage of the pipeline declares is not handed over and
  * reads 0 here. Reads only the arguments and device fields fixed at device
  * creation, so any thread may call it.
  * @param dev Device the pipeline lives on.
  * @param d Its description.
  * @param info Its stage facts.
+ * @param twin The store's twin of the fragment stage for each form of the variant (twins_of).
  * @param var The variant.
  * @param form The form of it.
  * @param slot_contest SLOT_CONTEST's value.
  * @param v Receives the variant's create-info description. */
 static void pipe_variant_view(const rhi_device *dev, const rhi_pipeline_desc *d,
-                              const pipe_stage_info *info, rhi_pipe_variant var, int form,
-                              VkBool32 slot_contest, rhi_pc_variant *v)
+                              const pipe_stage_info *info, stage_twin *const twin[RHI_PIPE_FORMS],
+                              rhi_pipe_variant var, int form, VkBool32 slot_contest, rhi_pc_variant *v)
 {
     const bool w = pipeline_wire_view(d, var.wireframe);
     const uint32_t c[6] = { dev->depth_rev[d->depth_class], var.affine,
                             (var.notex || w) ? 1u : 0u, var.truescope, slot_contest,
                             (uint32_t)d->texel_stp_select };
     const uint32_t filter = (var.notex || w) ? (uint32_t)RHI_TEX_FILTER_NEAREST : pipe_filter_of(d, var.tex.filter[form]);
-    const bool twin = info->tfs_hash && !d->terrain_pipeline && filter != RHI_TEX_FILTER_NEAREST;
-    const uint32_t fs_ids = twin ? info->tfs_ids : info->fs_ids;
+    uint64_t fs_hash = 0u;
+    uint32_t fs_ids = info->fs_ids;
+    if (info->tvs_hash && !d->terrain_pipeline && filter != RHI_TEX_FILTER_NEAREST)
+        fs_hash = twin_fs_facts(info, twin[form], var.tex.own[form], &fs_ids);
     *v = (rhi_pc_variant){
         .desc_hash = info->desc_hash,
-        .vs_hash = twin ? info->tvs_hash : info->vs_hash, .fs_hash = twin ? info->tfs_hash : info->fs_hash,
-        .declared = (twin ? info->tvs_ids : info->vs_ids) | fs_ids,
+        .vs_hash = fs_hash ? info->tvs_hash : info->vs_hash, .fs_hash = fs_hash ? fs_hash : info->fs_hash,
+        .declared = (fs_hash ? info->tvs_ids : info->vs_ids) | fs_ids,
         .poly_mode = (uint32_t)((w && dev->has_fill_non_solid) ? VK_POLYGON_MODE_LINE
                                                                : VK_POLYGON_MODE_FILL),
         .render_pass = (uint64_t)(uintptr_t)pipe_render_pass(dev, d),
@@ -9466,7 +9570,9 @@ uint32_t rhi_pipe_variant_epoch(void) { return atomic_load(&s_variant_epoch); }
 static void pipe_variant_of(const rhi_device *dev, const rhi_pipeline *p, rhi_pipe_variant var,
                             int form, rhi_pc_variant *v)
 {
-    pipe_variant_view(dev, &p->desc, &p->info, var, form, s_fs_slot_contest, v);
+    stage_twin *tw[RHI_PIPE_FORMS];
+    twins_of(dev, &p->desc, var.tex, tw);
+    pipe_variant_view(dev, &p->desc, &p->info, tw, var, form, s_fs_slot_contest, v);
 }
 
 /** @brief Return the create-info key of each of some forms of a pipeline description under a variant.
@@ -9474,18 +9580,19 @@ static void pipe_variant_of(const rhi_device *dev, const rhi_pipeline *p, rhi_pi
  * @param dev Device.
  * @param d The description.
  * @param info Its stage facts.
+ * @param tw The store's twin for each form (twins_of).
  * @param var The variant.
  * @param forms Bit f for each form to key.
  * @param sc SLOT_CONTEST's value.
  * @param key Receives a key for each of the forms, 0 for the others. */
 static void view_form_keys(const rhi_device *dev, const rhi_pipeline_desc *d, const pipe_stage_info *info,
-                           rhi_pipe_variant var, unsigned forms, VkBool32 sc, uint64_t key[RHI_PIPE_FORMS])
+                           stage_twin *const tw[RHI_PIPE_FORMS], rhi_pipe_variant var, unsigned forms, VkBool32 sc, uint64_t key[RHI_PIPE_FORMS])
 {
     for (int f = 0; f < RHI_PIPE_FORMS; f++) {
         key[f] = 0;
         if (!(forms >> f & 1u)) continue;
         rhi_pc_variant v;
-        pipe_variant_view(dev, d, info, var, f, sc, &v);
+        pipe_variant_view(dev, d, info, tw, var, f, sc, &v);
         key[f] = rhi_pc_variant_key(&v);
     }
 }
@@ -9501,7 +9608,9 @@ static unsigned pipe_form_keys(const rhi_device *dev, const rhi_pipeline *p, rhi
                                uint64_t key[RHI_PIPE_FORMS])
 {
     const unsigned used = desc_forms_used(&p->desc, var.tex);
-    view_form_keys(dev, &p->desc, &p->info, var, used, s_fs_slot_contest, key);
+    stage_twin *tw[RHI_PIPE_FORMS];
+    twins_of(dev, &p->desc, var.tex, tw);
+    view_form_keys(dev, &p->desc, &p->info, tw, var, used, s_fs_slot_contest, key);
     return used;
 }
 
@@ -10744,18 +10853,23 @@ static bool job_whole_view(const rhi_compile_job *job, rhi_compile_job *w)
 static bool job_twin_view(const rhi_compile_job *job, rhi_compile_job *w)
 {
     const bool plain = job->variant.notex || pipeline_wire_view(&job->desc, job->variant.wireframe);
-    if (!job->tb[1] || plain || pipe_filter_of(&job->desc, job->variant.tex.filter[job->form]) == RHI_TEX_FILTER_NEAREST) return false;
+    const stage_twin *t = job->tw[job->form];
+    const pipe_stage_info *in = &job->info;
+    uint32_t ids = 0u;
+    if (!job->tb[0] || plain || pipe_filter_of(&job->desc, job->variant.tex.filter[job->form]) == RHI_TEX_FILTER_NEAREST) return false;
+    const uint64_t hash = twin_fs_facts(in, t, job->variant.tex.own[job->form], &ids);
+    if (!hash) return false;
     *w = *job;
     w->vb = job->tb[0]; w->vbn = job->tbn[0];
-    w->fb = job->tb[1]; w->fbn = job->tbn[1];
+    w->fb = t ? t->words : job->tb[1]; w->fbn = t ? t->n * 4 : job->tbn[1];
     w->wb = NULL;
     w->tb[0] = w->tb[1] = NULL;
+    memset(w->tw, 0, sizeof w->tw);
     w->desc.vert_spv = job->tname[0];
-    w->desc.frag_spv = job->tname[1][0] ? job->tname[1] : NULL;
+    w->desc.frag_spv = t ? NULL : job->tname[1];
     w->desc.vert_spv_whole = NULL;
-    const pipe_stage_info *in = &job->info;
-    w->info = (pipe_stage_info){ .desc_hash = in->desc_hash, .vs_hash = in->tvs_hash, .fs_hash = in->tfs_hash,
-                                 .vs_ids = in->tvs_ids, .fs_ids = in->tfs_ids, .vs_unread = in->tvs_unread,
+    w->info = (pipe_stage_info){ .desc_hash = in->desc_hash, .vs_hash = in->tvs_hash, .fs_hash = hash,
+                                 .vs_ids = in->tvs_ids, .fs_ids = ids, .vs_unread = in->tvs_unread,
                                  .words = true };
     return true;
 }
@@ -10813,7 +10927,7 @@ static int pipeline_compile_whole(rhi_device *dev, rhi_compile_job *job, const r
                                   VkPipelineCreateFlags flags, uint64_t key)
 {
     rhi_pc_variant var;
-    pipe_variant_view(dev, &src->desc, &src->info, src->variant, src->form, src->slot_contest, &var);
+    pipe_variant_view(dev, &src->desc, &src->info, src->tw, src->variant, src->form, src->slot_contest, &var);
     pipe_state st;
     VkPipelineLayout layout;
     if (!pipe_state_fill(dev, &src->desc, &src->info, &var, &st) ||
@@ -10851,7 +10965,7 @@ static int pipeline_compile_optimized(rhi_device *dev, rhi_compile_job *job,
 {
     if (job->lto) return pipeline_compile_whole(dev, job, whole, flags, key);
     rhi_pc_variant wvar;
-    pipe_variant_view(dev, &whole->desc, &whole->info, whole->variant, whole->form, whole->slot_contest, &wvar);
+    pipe_variant_view(dev, &whole->desc, &whole->info, whole->tw, whole->variant, whole->form, whole->slot_contest, &wvar);
     if (!pipeline_optimized_listed(dev, &wvar, PIPE_LINK_WHOLE)) return 2;
     const VkPipelineCreateFlags probe = dev->has_cache_control
         ? VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_EXT : 0u;
@@ -10922,7 +11036,7 @@ static int pipeline_compile_stages(rhi_device *dev, rhi_compile_job *job, VkPipe
                                    bool variant)
 {
     rhi_pc_variant var;
-    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->form, job->slot_contest, &var);
+    pipe_variant_view(dev, &job->desc, &job->info, job->tw, job->variant, job->form, job->slot_contest, &var);
     pipe_state st;
     if (!pipe_state_fill(dev, &job->desc, &job->info, &var, &st)) return -1;
     if (!variant)
@@ -10959,6 +11073,20 @@ static int pipeline_compile(rhi_device *dev, rhi_compile_job *job, VkPipelineCre
     return r;
 }
 
+/** @brief Make a job hold the filtered twins its variant's forms draw with now, in place of those it held; display owner only.
+ * @param dev Device.
+ * @param job The job. */
+static void job_twins_hold(const rhi_device *dev, rhi_compile_job *job)
+{
+    stage_twin *tw[RHI_PIPE_FORMS];
+    twins_of(dev, &job->desc, job->variant.tex, tw);
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) {
+        if (tw[f]) atomic_fetch_add(&tw[f]->refs, 1);
+        twin_release(job->tw[f]);
+        job->tw[f] = tw[f];
+    }
+}
+
 /** @brief Free a compile job's owned copies and the job; its result is left to the caller.
  *
  * @param job The job, or NULL. */
@@ -10966,9 +11094,10 @@ static void job_free(rhi_compile_job *job)
 {
     if (!job) return;
     free(job->vert_name); free(job->frag_name); free(job->whole_name);
-    free(job->vert_words); free(job->frag_words); free(job->twin_words);
+    free(job->vert_words); free(job->frag_words);
     free(job->vown); free(job->fown); free(job->wown);
     free(job->town[0]); free(job->town[1]);
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) twin_release(job->tw[f]);
     free(job);
 }
 
@@ -10994,21 +11123,6 @@ static bool job_copy_stage(const uint32_t *words, size_t n, const char *name,
     if (!name) return true;
     *out_name = strdup(name);
     return *out_name != NULL;
-}
-
-/** @brief Copy the twin's words of a filter_twin job whose fragment stage was given words, and point its desc at the copy; any other job's desc names none.
- *
- * @param job The job, its desc copied and its own stages taken.
- * @return false on allocation failure. */
-static bool job_copy_twin(rhi_compile_job *job)
-{
-    const uint32_t *src = job->frag_words && job->desc.filter_twin ? job->desc.frag_twin_words : NULL;
-    size_t n = 0;
-    char *none = NULL;
-    const bool ok = job_copy_stage(src, src ? job->desc.frag_twin_n : 0, NULL, &job->twin_words, &n, &none);
-    job->desc.frag_twin_words = job->twin_words;
-    job->desc.frag_twin_n = n;
-    return ok;
 }
 
 /** @brief Resolve a job's whole-create vertex stage (rhi_pipeline_desc.vert_spv_whole) into an owned name copy and wb.
@@ -11047,24 +11161,24 @@ int rhi_scene_holecensus(void)
  *
  * Under the hole census (rhi_scene_holecensus) the fragment twin is
  * "<stem>_census_filt.<rest>", or "<stem>_censusctl_filt.<rest>".
- * Display owner only (stage_bytes). A fragment stage given words takes the
- * desc's frag_twin_words, and a job without them, or whose vertex stage was
- * given words, has no twins; a name that resolves to no bytes leaves the job
- * without twins, and its pipeline nearest under every filter (stage_bytes logs it).
+ * Display owner only (stage_bytes). A fragment stage given words has its
+ * twins in the store, so only the vertex twin is resolved for it; a job whose
+ * vertex stage was given words has none. A name that resolves to no bytes
+ * leaves the job without twins, and its pipeline nearest under every filter
+ * (stage_bytes logs it).
  * @param job The job, its own stages resolved. */
 static void job_twin_stages(rhi_compile_job *job)
 {
-    if (!job->desc.filter_twin || !job->vert_name || !(job->frag_name || job->twin_words)) return;
+    if (!job->desc.filter_twin || !job->vert_name || !(job->frag_name || job->desc.frag_stage)) return;
     const char *const src[2] = { job->vert_name, job->frag_name };
     static const char *const k_census[3] = { "", "_census", "_censusctl" };
-    job->tb[1] = stage_bytes(job->twin_words, job->desc.frag_twin_n, NULL, &job->tbn[1], &job->town[1]);
     for (int i = 0; i < 2 && src[i]; i++) {
         const int stem = (int)strcspn(src[i], ".");
         snprintf(job->tname[i], sizeof job->tname[i], "%.*s%s_filt%s", stem, src[i],
                  i == 1 ? k_census[rhi_scene_holecensus()] : "", src[i] + stem);
         job->tb[i] = stage_bytes(NULL, 0, job->tname[i], &job->tbn[i], &job->town[i]);
     }
-    if (!job->tb[0] || !job->tb[1]) job->tb[0] = job->tb[1] = NULL;
+    if (!job->tb[0] || (src[1] && !job->tb[1])) job->tb[0] = job->tb[1] = NULL;
 }
 
 /** @brief Make a job holding copies of a desc and its stage sources, with its stage bytes resolved.
@@ -11074,6 +11188,7 @@ static void job_twin_stages(rhi_compile_job *job)
  * order are latched here, so the job's run reads no environment and no
  * file. A stage given words has its .spv
  * name cleared from the desc copy.
+ * @param dev Device, whose twins the job holds (job_twins_hold).
  * @param desc Pipeline description.
  * @param vert_words Vertex words, or NULL.
  * @param vert_n Their count.
@@ -11083,7 +11198,7 @@ static void job_twin_stages(rhi_compile_job *job)
  * @param generation The enqueuer's slot generation.
  * @param epoch The variant epoch.
  * @return The job, or NULL on allocation failure or a stage with no source. */
-static rhi_compile_job *job_make(const rhi_pipeline_desc *desc,
+static rhi_compile_job *job_make(const rhi_device *dev, const rhi_pipeline_desc *desc,
                                  const uint32_t *vert_words, size_t vert_n,
                                  const uint32_t *frag_words, size_t frag_n,
                                  rhi_pipe_variant variant, uint32_t generation, uint32_t epoch)
@@ -11094,8 +11209,7 @@ static rhi_compile_job *job_make(const rhi_pipeline_desc *desc,
     if (!job_copy_stage(vert_words, vert_n, desc->vert_spv, &job->vert_words, &job->vert_n,
                         &job->vert_name) ||
         !job_copy_stage(frag_words, frag_n, desc->frag_spv, &job->frag_words, &job->frag_n,
-                        &job->frag_name) ||
-        !job_copy_twin(job)) {
+                        &job->frag_name)) {
         job_free(job);
         return NULL;
     }
@@ -11114,6 +11228,7 @@ static rhi_compile_job *job_make(const rhi_pipeline_desc *desc,
     (void)rhi_pc_level();
     for (int i = 0; i < PROC_SPECS; i++) (void)k_proc_spec[i]();
     job->variant = variant;
+    job_twins_hold(dev, job);
     job->forms = (uint8_t)desc_forms_used(&job->desc, variant.tex);
     job->form = form_lowest(job->forms);
     job->slot_contest = s_fs_slot_contest;
@@ -11167,18 +11282,17 @@ static uint64_t stage_facts(rhi_device *dev, const void *b, size_t n, uint32_t *
     return f->hash;
 }
 
-/** @brief Record the stage facts of a job's filtered twins; a job without them leaves the facts as they are.
+/** @brief Record the stage facts of a job's filtered twins that have a name; a job without them leaves the facts as they are.
  *
  * @param dev Device holding the embedded-stage memo.
  * @param job The job, its twins resolved.
- * @param in Receives the tvs_ and tfs_ fields; of the ids of a mod's twin only those the engine hands it. */
+ * @param in Receives the tvs_ and tfs_ fields. */
 static void twin_facts(rhi_device *dev, const rhi_compile_job *job, pipe_stage_info *in)
 {
-    if (!job->tb[1]) return;
+    if (!job->tb[0]) return;
     uint32_t fs_unread;   /* a fragment stage's inputs are varyings, not attributes */
     in->tvs_hash = stage_facts(dev, job->tb[0], job->tbn[0], &in->tvs_ids, &in->tvs_unread);
-    in->tfs_hash = stage_facts(dev, job->tb[1], job->tbn[1], &in->tfs_ids, &fs_unread);
-    if (job->twin_words) in->tfs_ids &= RHI_SPEC_MOD_TWIN;
+    if (job->tb[1]) in->tfs_hash = stage_facts(dev, job->tb[1], job->tbn[1], &in->tfs_ids, &fs_unread);
 }
 
 /** @brief Take the ids that are a mod's own out of what its stages declare, so that those constants keep their defaults.
@@ -11205,7 +11319,7 @@ rhi_compile_job *rhi_compile_job_new(rhi_device *dev, const rhi_pipeline_desc *d
 {
     if (!dev || !desc) return NULL;
     seam_check("compile_job_new");   /* stage resolution reads the environment and files */
-    rhi_compile_job *job = job_make(desc, vert_words, vert_n, frag_words, frag_n, variant,
+    rhi_compile_job *job = job_make(dev, desc, vert_words, vert_n, frag_words, frag_n, variant,
                                     generation, epoch);
     if (!job) return NULL;
     pipe_stage_info *in = &job->info;
@@ -11231,7 +11345,7 @@ rhi_compile_job *rhi_compile_job_of(rhi_device *dev, const rhi_pipeline *pipe,
 {
     if (!dev || !pipe) return NULL;
     seam_check("compile_job_of");   /* the registry and stage resolution are the display owner's */
-    rhi_compile_job *job = job_make(&pipe->desc, pipe->vert_words, pipe->vert_n,
+    rhi_compile_job *job = job_make(dev, &pipe->desc, pipe->vert_words, pipe->vert_n,
                                     pipe->frag_words, pipe->frag_n, variant, generation, epoch);
     if (job) job->info = pipe->info;
     return job;
@@ -11267,7 +11381,7 @@ int rhi_compile_job_run(rhi_device *dev, rhi_compile_job *job, unsigned flags)
     const VkPipelineCreateFlags vf = (flags & RHI_COMPILE_PROBE)
         ? VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_EXT : 0;
     uint64_t key[RHI_PIPE_FORMS];
-    view_form_keys(dev, &job->desc, &job->info, job->variant, job->forms, job->slot_contest, key);
+    view_form_keys(dev, &job->desc, &job->info, job->tw, job->variant, job->forms, job->slot_contest, key);
     const unsigned need = job_forms_need(job, job->forms, key);
     bool uncached = false;
     for (int f = 0; f < RHI_PIPE_FORMS; f++) {
@@ -11319,9 +11433,11 @@ bool rhi_compile_job_variant_stale(const rhi_device *dev, const rhi_compile_job 
     if (!dev || !job) return false;
     const rhi_pipe_variant cur = rhi_pipe_variant_current();
     if (variant_eq(cur, job->variant)) return false;
+    stage_twin *tw[RHI_PIPE_FORMS];
+    twins_of(dev, &job->desc, cur.tex, tw);
     uint64_t now[RHI_PIPE_FORMS];
     const unsigned used = desc_forms_used(&job->desc, cur.tex);
-    view_form_keys(dev, &job->desc, &job->info, cur, used, job->slot_contest, now);
+    view_form_keys(dev, &job->desc, &job->info, tw, cur, used, job->slot_contest, now);
     return job_forms_need(job, used, now) != 0u;
 }
 
@@ -11330,6 +11446,7 @@ void rhi_compile_job_retarget(rhi_device *dev, rhi_compile_job *job)
     if (!dev || !job) return;
     job_drop_results(dev, job);
     job->variant = rhi_pipe_variant_current();
+    job_twins_hold(dev, job);
     job->forms = (uint8_t)desc_forms_used(&job->desc, job->variant.tex);
     job->form = form_lowest(job->forms);
     job->epoch = rhi_pipe_variant_epoch();
@@ -11477,7 +11594,7 @@ unsigned rhi_pipeline_forms_failed(const rhi_pipeline *pipe) { return pipe ? pip
 static void pipeline_free(rhi_pipeline *p)
 {
     free(p->vert_name); free(p->frag_name); free(p->whole_name);
-    free(p->vert_words); free(p->frag_words); free(p->twin_words);
+    free(p->vert_words); free(p->frag_words);
     free(p);
 }
 
@@ -11497,10 +11614,9 @@ rhi_pipeline *rhi_compile_job_install(rhi_device *dev, rhi_compile_job *job)
     p->vert_name = job->vert_name;   p->frag_name = job->frag_name;
     p->whole_name = job->whole_name;
     p->vert_words = job->vert_words; p->frag_words = job->frag_words;
-    p->twin_words = job->twin_words;
     p->vert_n = job->vert_n;         p->frag_n = job->frag_n;
     job->vert_name = job->frag_name = job->whole_name = NULL;
-    job->vert_words = job->frag_words = job->twin_words = NULL;
+    job->vert_words = job->frag_words = NULL;
     p->info = job->info;
     pipe_take(dev, p, rhi_pipe_variant_current(), job->got, job->got_n, false);
     job_free(job);
@@ -11510,25 +11626,55 @@ rhi_pipeline *rhi_compile_job_install(rhi_device *dev, rhi_compile_job *job)
     return p;
 }
 
-bool rhi_pipeline_twin_set(rhi_device *dev, rhi_pipeline *pipe, const uint32_t *words, size_t n)
+bool rhi_stage_twin_put(rhi_device *dev, uint64_t stage, uint64_t own, const uint32_t *words, size_t n, uint32_t ids)
 {
-    if (!dev || !pipe || !pipe->desc.filter_twin) return false;
-    if (pipe->info.tfs_hash) return true;
-    if (!pipe->frag_words || !words || !n) return false;
-    seam_check("pipeline_twin_set");   /* the registry is the display owner's */
-    pipe->desc.frag_twin_words = words;
-    pipe->desc.frag_twin_n = n;
-    rhi_compile_job *job = rhi_compile_job_of(dev, pipe, rhi_pipe_variant_current(), 0u,
-                                              rhi_pipe_variant_epoch());
-    if (job) {
-        twin_facts(dev, job, &pipe->info);
-        pipe->twin_words = job->twin_words;
-        job->twin_words = NULL;
-        rhi_compile_job_discard(dev, job);
+    if (!dev || !stage || !words || !n) return false;
+    seam_check("stage_twin_put");   /* the store is the display owner's */
+    if (twin_find(dev, stage, own)) return true;
+    stage_twin *t = malloc(sizeof *t + n * sizeof *words);
+    if (!t) return false;
+    *t = (stage_twin){ .next = dev->twins, .stage = stage, .own = own, .hash = rhi_pc_bytes_hash(words, n * 4),
+                       .ids = rhi_pc_spec_ids(words, n * 4) & ids, .n = n };
+    atomic_init(&t->refs, 1);
+    memcpy(t->words, words, n * sizeof *words);
+    dev->twins = t;
+    return true;
+}
+
+unsigned rhi_stage_twins(const rhi_device *dev)
+{
+    unsigned n = 0;
+    for (const stage_twin *t = dev ? dev->twins : NULL; t; t = t->next) n++;
+    return n;
+}
+
+/** @brief Return whether a set of forms draws a filter by its owner's id.
+ * @param t The forms.
+ * @param own The id.
+ * @return true when a form in use does. */
+static bool forms_own(rhi_tex_forms t, uint64_t own)
+{
+    bool has = false;
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) has = has || (rhi_tex_filter_on_models(t.filter[f]) && t.own[f] == own);
+    return has;
+}
+
+/** @brief Let go of the filtered twins nothing asks for: those of a stage no registered pipeline and no job names, and of an own filter neither shown nor requested.
+ *
+ * The engine's filter keeps its twins while it is off, so that switching it
+ * on again needs none handed over. Display owner only.
+ * @param dev Device. */
+static void twins_prune(rhi_device *dev)
+{
+    for (stage_twin **at = &dev->twins; *at;) {
+        stage_twin *t = *at;
+        bool keep = atomic_load(&t->refs) > 1;
+        for (const rhi_pipeline *p = dev->pipes_head; p && !keep; p = p->next) keep = p->desc.frag_stage == t->stage;
+        if (keep && t->own) keep = forms_own(tex_forms_shown(), t->own) || (dev->rb.active && forms_own(dev->rb.target.tex, t->own));
+        if (keep) { at = &t->next; continue; }
+        *at = t->next;
+        twin_release(t);
     }
-    pipe->desc.frag_twin_words = pipe->twin_words;
-    if (!pipe->twin_words) pipe->desc.frag_twin_n = 0;
-    return pipe->info.tfs_hash != 0;
 }
 
 /** @brief Retire a pipeline and layout by frame serial: destroyed once every frame that may have bound them has retired.
@@ -11556,7 +11702,9 @@ void rhi_retire_pipeline(rhi_device *dev, rhi_pipeline *pipe)
     rebuild_forget(dev, pipe);
     registry_unlink(dev, pipe);
     for (int i = 0; i < pipe->obj_n; i++) retire_objects(dev, pipe->obj[i].c.pipeline, pipe->obj[i].c.layout);
+    const bool staged = pipe->desc.frag_stage != 0u;
     pipeline_free(pipe);
+    if (staged) twins_prune(dev);
 }
 
 /** @brief Create a pipeline on the display owner: make its job, compile it for the current variant, and install it.
@@ -11766,7 +11914,7 @@ static pool_item *gpl_items_for(rhi_device *dev, const rhi_compile_job *job, rhi
     if (!pipe_uses_library(dev, &job->desc, job->vert_words || job->frag_words)) return NULL;
     if (job->lto && job->wb) return NULL;   /* created whole (pipeline_compile_optimized) */
     rhi_pc_variant var;
-    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->form, job->slot_contest, &var);
+    pipe_variant_view(dev, &job->desc, &job->info, job->tw, job->variant, job->form, job->slot_contest, &var);
     pipe_state st;
     if (!pipe_state_fill(dev, &job->desc, &job->info, &var, &st)) return NULL;
     uint64_t key[GPL_PARTS];
@@ -12682,7 +12830,7 @@ struct rebuild_entry {
 static uint64_t job_variant_key(const rhi_device *dev, const rhi_compile_job *job)
 {
     rhi_pc_variant v;
-    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->form, job->slot_contest, &v);
+    pipe_variant_view(dev, &job->desc, &job->info, job->tw, job->variant, job->form, job->slot_contest, &v);
     return rhi_pc_variant_key(&v);
 }
 
@@ -12860,7 +13008,7 @@ int rhi_rebuild_request(rhi_device *dev, rhi_pipe_variant var, bool sync)
     seam_check("rebuild_request");   /* the registry is the display owner's */
     struct rebuild_set *rb = &dev->rb;
     const Uint64 t0 = SDL_GetTicksNS();  /* clock-guard: wall: rebuild timing for the log */
-    var.tex = tex_forms_unpack(tex_forms_pack(var.tex));   /* a filter out of range counts as nearest */
+    var.tex = tex_forms_valid(var.tex);
     if (!rb->active) {
         rb->gen = rb->gen + 1u ? rb->gen + 1u : 1u;
         rb->active = true;
@@ -12972,7 +13120,7 @@ static void variant_show(rhi_pipe_variant var)
     s_fs_notex = var.notex ? VK_TRUE : VK_FALSE;
     s_wireframe = var.wireframe;
     s_fs_moby_truescope = var.truescope ? VK_TRUE : VK_FALSE;
-    s_tex_forms = tex_forms_pack(var.tex);
+    (void)tex_forms_store(var.tex);
 }
 
 /** @brief Swap a complete rebuild set: install every member's result at once, compile the late members, and show the target variant.
@@ -13004,6 +13152,7 @@ static void rebuild_swap_all(rhi_device *dev, rhi_rebuild_stats *st)
     st->unchanged = members - st->rebuilt - st->failed;
     variant_show(rb->target);
     rb->active = false;
+    twins_prune(dev);
     rb->n = 0;
     const Uint64 t1 = SDL_GetTicksNS();  /* clock-guard: wall: rebuild timing for the log */
     rb->owner_ns += t1 - t0;
@@ -13309,7 +13458,9 @@ static bool walk_manifest_lists(rhi_device *dev, const rhi_pipeline_desc *desc,
         wi.vs_unread = info->wvs_unread;
     }
     rhi_pc_variant v;
-    pipe_variant_view(dev, desc, &wi, var, form, sc, &v);
+    stage_twin *tw[RHI_PIPE_FORMS];
+    twins_of(dev, desc, var.tex, tw);
+    pipe_variant_view(dev, desc, &wi, tw, var, form, sc, &v);
     const pipe_link link = lib ? PIPE_LINK_FAST : PIPE_LINK_WHOLE;
     SDL_LockMutex(dev->pc_mx);
     const int listed = rhi_pc_keyset_has(&dev->pc_keys, pipe_manifest_key_as(&v, link));
@@ -13346,7 +13497,7 @@ static void walk_collect(rhi_device *dev, struct precompile_walk *w, rhi_pc_keys
 static unsigned forms_in_use(void)
 {
     unsigned n = 0;
-    for (unsigned u = tex_forms_used(tex_forms_shown()); u; u &= u - 1u) n++;
+    for (unsigned u = tex_forms_used(tex_filters_shown()); u; u &= u - 1u) n++;
     return n;
 }
 
@@ -13712,11 +13863,12 @@ static void walk_collect_ahead(rhi_device *dev, struct precompile_walk *w, rhi_p
                                unsigned rank)
 {
     const rhi_pipeline_desc *d = &dev->described[i].desc;
+    stage_twin *const none[RHI_PIPE_FORMS] = { 0 };   /* a recorded description names its stages */
     for (int k = 0; k < 2 * RHI_PIPE_FORMS; k++) {
         const int sc = k & 1, f = k >> 1;
         if (!(desc_forms_used(d, var.tex) >> f & 1u)) continue;
         rhi_pc_variant v;
-        pipe_variant_view(dev, d, info, var, f, sc ? VK_TRUE : VK_FALSE, &v);
+        pipe_variant_view(dev, d, info, none, var, f, sc ? VK_TRUE : VK_FALSE, &v);
         const uint64_t key = rhi_pc_variant_key(&v);
         if (!rhi_pc_keyset_insert(seen, key)) continue;
         w->st.keys++;
@@ -14962,7 +15114,9 @@ void rhi_destroy_pipeline(rhi_device *dev, rhi_pipeline *pipe)
     rebuild_forget(dev, pipe);
     registry_unlink(dev, pipe);
     for (int i = 0; i < pipe->obj_n; i++) compiled_drop(dev, &pipe->obj[i].c);
+    const bool staged = pipe->desc.frag_stage != 0u;
     pipeline_free(pipe);
+    if (staged) twins_prune(dev);
 }
 
 bool rhi_pipeline_forms_same(const rhi_pipeline *pipe, int a, int b) { return pipe->at[a] == pipe->at[b]; }

@@ -2166,6 +2166,14 @@ int  openpete_mods_twin_claim(struct openpete_mod_twin* t);
  * becomes of its shader.
  * @param t The record. */
 void openpete_mods_twin_build(struct openpete_mod_twin* t);
+/** @brief Return the id that stands for one profile's plain module of a twin record, for a store of what is made from that module.
+ *
+ * No other module of the process ever has it, one with the same words
+ * included, whose constant tables may differ.
+ * @param t The record, or NULL.
+ * @param profile OPENPETE_MOD_TWIN_STOCK, _PORTAL or _ACTOR.
+ * @return The id, 0 without a record. */
+uint64_t openpete_mods_twin_stage(const struct openpete_mod_twin* t, int profile);
 /** @brief Return one profile's filtered module of a built twin record.
  *
  * @param t The record, or NULL.
