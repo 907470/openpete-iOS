@@ -119,14 +119,16 @@ def tail(order, stage, chain, canon):
         out.append(f"  9.0 [info ] ring-audit: {canon} canonical present(s) compared, 0 drew a path short of its scene")
     return out + [f"openpete-exit: reason=frame-limit frames=9 key={order['limit']} key_kind=frame ms=9 code=0",
                   f"[render-res] why=exit value=window B=8x8 T=8x8 V=0,0,8x8 C=8x8 wf={wf} wf'={wf} crop=0.000",
-                  "[freeze-bd] rendered=1 edges=1", "  9.9 [info ] exit: last openpete_frame=9", "---- LOG CLOSED ----"]
+                  "[freeze-bd] rendered=1 edges=1",
+                  "[rhi/vk] swapchain census: 1 recreates, 0 create failures, 0 surface rebuilds, 9 presents, 3 after the last recreate",
+                  "  9.9 [info ] exit: last openpete_frame=9", "---- LOG CLOSED ----"]
 
 
 def healthy(order, leg, path, seed=0):
     """Return the run of a row with nothing wrong; two legs of one seed show equal pictures."""
     run = Run(order, leg, path)
     tokens = dict(t.partition("=")[::2] for t in order["want"].split())
-    size = option(order["launch"], "--window")
+    size = tokens.get("resized") or option(order["launch"], "--window")
     run.lines = head(order, leg)
     if order["kind"] == "eager":
         tokens = {"arm": "direct", "shows": "scene"}

@@ -1,0 +1,14 @@
+The pass that resumes the window image clears it, which is valid use of the API: the filtered scene is lost under the HUD.
+Rows: spyro-1:mods=FAIL:pixels spyro-1:validation-live=PASS
+
+--- a/core/rhi/rhi_vulkan.c
++++ b/core/rhi/rhi_vulkan.c
+@@ -2823,7 +2823,7 @@
+      * processed. Depth still CLEARs (HUD self-clears depth anyway; the
+      * scene pass discarded it). The dependencies are off_rp's, which
+      * already order the colour attachment read a LOAD performs. */
+-    color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
++    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+     color.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+     VkAttachmentDescription atts_load[2] = { color, depth };
+     rci.pAttachments = atts_load;

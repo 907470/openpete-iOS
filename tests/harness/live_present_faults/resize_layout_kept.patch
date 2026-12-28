@@ -1,0 +1,14 @@
+The scene's mapping stays the first window size's.
+Rows: spyro-1:resize=FAIL:pixels spyro-1:direct=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -9084,7 +9084,7 @@
+ {
+     if (s_nr.win_w <= 0 || s_nr.win_h <= 0 || s_nr.ref_w <= 0 || s_nr.ref_h <= 0)
+         return;
+-    if (s_nr.win_w == s_nr.layout_win_w && s_nr.win_h == s_nr.layout_win_h &&
++    if (s_nr.layout_win_w > 0 &&
+         s_nr.ref_w == s_nr.layout_ref_w && s_nr.ref_h == s_nr.layout_ref_h &&
+         s_nr.disp_w == s_nr.layout_disp_w && s_nr.clip_h == s_nr.layout_clip_h)
+         return;

@@ -280,6 +280,44 @@ void openpete_native_request_fullscreen_toggle(void)
     SDL_SetAtomicInt(&g_native_fs_toggle_request, 1);
 }
 
+/* The size a script asks for, W << 16 | H, 0 for none: written by the host
+ * loop, taken by the thread that owns the window. */
+static SDL_AtomicInt s_resize_request;
+
+/** @brief Set the native window to the requested size, if one waits; on the thread that owns the window. */
+static void resize_request_apply(void)
+{
+    if (!SDL_GetAtomicInt(&s_resize_request)) return;
+    const int req = SDL_SetAtomicInt(&s_resize_request, 0);
+    SDL_Window *win = openpete_native_render_window();
+    if (!win) return;
+    const bool ok = SDL_SetWindowSize(win, req >> 16, req & 0xFFFF);
+    OPL_INFO_F("native", "scripted resize to %dx%d%s", req >> 16, req & 0xFFFF, ok ? "" : ": refused");
+}
+
+/* Documented at the declaration in run_internal.h. */
+void host_resize_poll(bool split) OP_REQUIRES(sim)
+{
+    /* What is left of the schedule; the variable is read once. */
+    static const char *rest OP_GUARDED_BY(sim);
+    static bool read OP_GUARDED_BY(sim);
+    if (!read) rest = op_envrow_get("OPENPETE_RESIZE_AT_VBL");
+    read = true;
+    if (!rest || !*rest) return;
+    unsigned vbl = 0;
+    int w = 0, h = 0, len = 0;
+    if (sscanf(rest, "%u:%5dx%5d%n", &vbl, &w, &h, &len) != 3 || w <= 0 || h <= 0 || w > 0x7FFF || h > 0x7FFF ||
+        (rest[len] && rest[len] != ',')) {
+        OPL_WARN_F("native", "OPENPETE_RESIZE_AT_VBL: no N:WxH[,N:WxH...] at '%s'; the rest is ignored", rest);
+        rest = NULL;
+        return;
+    }
+    if (openpete_feed_key_now() < vbl) return;
+    rest += len + (rest[len] == ',');
+    SDL_SetAtomicInt(&s_resize_request, w << 16 | h);
+    if (!split) resize_request_apply();
+}
+
 /* The process's single event pump.
  *
  * openpete owns the SDL_PollEvent loop; every dequeued event is routed on to
@@ -2724,6 +2762,7 @@ static int run_split_threaded(const openpete_options_t* opts) OP_REQUIRES(sim)
             openpete_native_toggle_fullscreen();
             OPL_INFO_F("native", "%s", "fullscreen toggle: main done");
         }
+        resize_request_apply();
         openpete_pace_host_pump(hp_t0, hp_waited, hp_pumped, hp_input,
                                 (int64_t)op_now(), hp_window);
     }

@@ -1,0 +1,14 @@
+A recording copies the window image as if it lay in the sampled layout.
+Rows: spyro-1:validation-record=FAIL:VUID-vkCmdCopyImageToBuffer-srcImageLayout-00189 spyro-1:validation-live=PASS
+
+--- a/core/rhi/rhi_vulkan.c
++++ b/core/rhi/rhi_vulkan.c
+@@ -7967,7 +7967,7 @@
+                 .imageExtent = { (uint32_t)w, (uint32_t)h, 1 },
+             };
+             vkCmdCopyImageToBuffer(dev->cmd[fi], dev->off_image,
+-                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                    (*slot_staging)->buffer, 1, &region);
+             dev->readback_ring[fi].pending = true;
+             dev->readback_ring[fi].w = w;

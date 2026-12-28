@@ -1,0 +1,13 @@
+After a resize a filter's input set still names the view of the window image that is gone.
+Rows: spyro-1:validation-live=FAIL:VUID-vkCmdDraw-None-08114
+
+--- a/core/rhi/rhi_vulkan.c
++++ b/core/rhi/rhi_vulkan.c
+@@ -3073,7 +3073,6 @@
+     }
+     /* New image/view => the per-slot off_sampled_set descriptors are stale;
+      * postfx_input_set rewrites a slot's set when its gen lags. */
+-    dev->off_gen++;
+     return true;
+ }
+ 

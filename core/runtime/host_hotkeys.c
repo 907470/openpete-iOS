@@ -380,7 +380,7 @@ void host_ui_poll(void)
 }
 
 /* Documented at the declaration in host_hotkeys.h. */
-void host_hotkeys_toggles(bool split)
+void host_hotkeys_toggles(bool split) OP_REQUIRES(sim)
 {
     /* Player screenshot. The key edge only raises the request: the
      * capture is a blocking readback of the native renderer's
@@ -428,6 +428,7 @@ void host_hotkeys_toggles(bool split)
      * has no chord vocabulary; `fullscreen` is the rebindable single
      * key for it and ships unbound so nothing changes by default. */
     s_hotkey_latch.prev_alt_enter = host_fullscreen_poll(split, s_hotkey_latch.prev_alt_enter);
+    host_resize_poll(split);
 }
 
 /* Documented at the declaration in host_hotkeys.h. */

@@ -1,0 +1,15 @@
+A stage image is left as the blit wrote it, not in the layout the present step reads it in.
+Rows: spyro-1:validation-eager=FAIL:SYNC-HAZARD-READ-AFTER-WRITE spyro-1:validation-live=PASS
+
+--- a/core/rhi/rhi_vulkan.c
++++ b/core/rhi/rhi_vulkan.c
+@@ -6083,9 +6083,6 @@
+     vkCmdBlitImage(cb, dev->off_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    st, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
+     /* And back to transfer src, ready for the present step's blit. */
+-    image_barrier(cb, st, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+-                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+-                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+     dev->stage_layout[stage] = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+     record_pending_inits(dev);
+     vkEndCommandBuffer(cb);

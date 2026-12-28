@@ -3,6 +3,7 @@
 // host_present.c, host_hotkeys.c, eager.c, runahead.c) call.
 #pragma once
 
+#include "openpete_thread_roles.h"   /* OP_REQUIRES */
 #include "openpete.h"
 #include "host_pacer.h"
 #include "openpete_frame_time_log.h"
@@ -164,6 +165,17 @@ void host_pace_env_build(char* env, unsigned env_bytes, const openpete_options_t
  * @param prev_alt_enter Whether Alt+Enter was down at the previous poll.
  * @return Whether Alt+Enter is down now. */
 bool host_fullscreen_poll(bool split, bool prev_alt_enter);
+
+/** @brief Ask for the window size OPENPETE_RESIZE_AT_VBL schedules, once its VBL is reached.
+ *
+ * The variable is a comma-separated list of N:WxH, taken in the order
+ * written: from VBL N on the window is asked for W x H once. The VBL is openpete_feed_key_now, the count --frame-limit uses. Without
+ * the thread split the host loop owns the window and sets the size here;
+ * with it main does in its pump. The present path adopts the size as it does
+ * a dragged edge's, after its settle windows. A run without the variable
+ * reads it once and does nothing here.
+ * @param split Whether the thread split is active. */
+void host_resize_poll(bool split) OP_REQUIRES(sim);
 
 /** @brief Return the live mute baseline the pause exit restores: the boot or live --mute, or the skip-to-level transient mute.
  * @return Nonzero when either mute is set. */

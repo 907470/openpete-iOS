@@ -2250,6 +2250,23 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         TIMEOUT 900
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    # The live present under the layer with synchronization validation, in a
+    # window on a private Xvfb display with filters, the dev overlay and two
+    # resizes: on the host loop along a movie that pauses and changes level, on
+    # the present thread, and under --record. One game: the passes and barriers
+    # are the same code for every one. For a change to core/rhi or to the
+    # renderer's passes: ctest -L live-validation, about half a minute each.
+    foreach(_vkval_live live eager record)
+        add_test(NAME vk_validation_${_vkval_live}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
+                         --game spyro-1 --leg=${_vkval_live} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(vk_validation_${_vkval_live} PROPERTIES
+            LABELS "presentation;validation;live-validation;windowed"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 960
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
 
     # Host reads across a level load. One headless run per game through
     # --skip-to-level under --render-paths moby, whose draw hooks run the
