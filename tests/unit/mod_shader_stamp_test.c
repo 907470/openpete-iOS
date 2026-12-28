@@ -637,6 +637,114 @@ static void names_and_sweep(const char* root) {
     free(deps);
 }
 
+/** @brief Store one module made from two others under a shared name.
+ *
+ * @param dir The cache directory.
+ * @param key Its build key.
+ * @param from The members' stamps.
+ * @param word The one word of its module. */
+static void put_made(const char* dir, const char* key, const char from[2][1000], uint32_t word) {
+    char stamp[1000];
+    openpete_mod_glsl_deps_t* deps = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *deps);
+    for (int i = 0; i < 2; i++) openpete_mod_shader_dep_add(deps, from[i]);
+    openpete_mod_shader_stamp_path(dir, "chain-stock", key, stamp, sizeof stamp);
+    check(openpete_mod_shader_cache_store(stamp, key, "", deps, &word, 1, 0) == 0, "a combined module writes");
+    free(deps);
+}
+
+/* The store store_on_read runs in the middle of a sweep. */
+static const char* s_meanwhile_dir;
+static const char (*s_meanwhile_from)[1000];
+
+/** @brief A read hook that writes one combined module at the first read and then takes itself off. */
+static char* store_on_read(const char* path, size_t* len_out) {
+    (void)path;
+    (void)len_out;
+    openpete_mod_glsl_read_hook_set(NULL);
+    put_made(s_meanwhile_dir, k_key, s_meanwhile_from, 5);
+    return NULL;
+}
+
+/** @brief A module whose words the sweep has listed without a stamp, and whose stamp is written before it deletes, keeps both.
+ *
+ * @param dir The cache directory, without files of combined modules.
+ * @param from The members' stamps. */
+static void stored_meanwhile(const char* dir, const char from[2][1000]) {
+    static const char k_other[] = "3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    char stamp[1000];
+    put_made(dir, k_other, from, 6);   /* the stamp whose reading starts the store */
+    put_made(dir, k_key, from, 5);
+    openpete_mod_shader_stamp_path(dir, "chain-stock", k_key, stamp, sizeof stamp);
+    check(remove(stamp) == 0, "words lie without their stamp");
+    s_meanwhile_dir = dir;
+    s_meanwhile_from = from;
+    openpete_mod_glsl_read_hook_set(store_on_read);
+    const int gone = openpete_mod_shader_cache_sweep(dir, "chain-", "");
+    openpete_mod_glsl_read_hook_set(NULL);
+    size_t n = 0;
+    char* const w = cached(stamp, "", &n);
+    check(gone == 0 && w && n == 4 && *(uint32_t*)w == 5, "a module stored while a sweep runs keeps its words");
+    free(w);
+    remove(stamp);
+    check(openpete_mod_shader_cache_sweep(dir, "chain-", "") == 1, "and words without a stamp go when nothing is stored");
+}
+
+/** @brief The files of combined modules go when a member is gone or was compiled anew, and stay otherwise.
+ * @param root A fresh temporary directory. */
+static void made_from_others(const char* root) {
+    static const char* const k_old[] = { "chain-stock.hash", "chain-stock.spv", "chain-portal-0123456789abcdef.hash",
+                                         "chain-portal-0123456789abcdef.spv", "chain-stock.fedcba9876543210.spv" };
+    static const char* const k_kept[] = { "chain-stock.log", "chain.frag.0123456789abcdef.spv", "b.frag.0123456789abcdef.hash",
+                                          "chain-mail.frag.0123456789abcdef.spv", "chain-mail.frag.terrain.0123456789abcdef.hash",
+                                          "chain-mail.vert.spv" };
+    static const char k_key2[] = "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    static const char k_key3[] = "2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    static const char* const k_dirs[] = { "", "/a", "/a/.build", "/a/.build/shaders", "/b", "/b/.build", "/b/.build/shaders" };
+    char dir[700], base[700], p[1000], from[2][1000], stamp[1000];
+    snprintf(base, sizeof base, "%.600s/mods", root);
+    for (size_t i = 0; i < sizeof k_dirs / sizeof *k_dirs; i++) { snprintf(p, sizeof p, "%s%s", base, k_dirs[i]); mkdir(p, 0755); }
+    snprintf(dir, sizeof dir, "%.600s/a/.build/shaders", base);
+    snprintf(from[0], sizeof from[0], "%s/a.frag.0123456789abcdef.hash", dir);
+    snprintf(from[1], sizeof from[1], "%.600s/a/../b/.build/shaders/b.frag.0123456789abcdef.hash", base);
+    put(from[0], "a\n");
+    put(from[1], "b\n");
+    for (size_t i = 0; i < 5; i++) { snprintf(p, sizeof p, "%s/%s", dir, k_old[i]); put(p, "x"); }
+    for (size_t i = 0; i < 6; i++) { snprintf(p, sizeof p, "%s/%s", dir, k_kept[i]); put(p, "x"); }
+    put_made(dir, k_key, (const char(*)[1000])from, 1);
+    put_made(dir, k_key2, (const char(*)[1000])from, 2);
+    check(openpete_mod_shader_cache_sweep(dir, "chain-", "") == 5, "leftovers and the files of earlier versions go");
+    check(files_of(dir, "chain-stock.", "") == 5 && files_of(dir, "", "") == 2 + 1 + 4 + 6, "every other file stays, an author's shader named like a combined module too");
+    openpete_mod_shader_stamp_path(dir, "chain-stock", k_key, stamp, sizeof stamp);
+    size_t n = 0;
+    char* w = cached(stamp, "", &n);
+    check(w && n == 4 && *(uint32_t*)w == 1, "a combined module whose members stand is found");
+    free(w);
+
+    snprintf(p, sizeof p, "%.600s/moved", root);
+    check(rename(base, p) == 0, "the mods' directory moves");
+    char there[1000];
+    snprintf(there, sizeof there, "%.600s/moved/a/.build/shaders", root);
+    openpete_mod_shader_stamp_path(there, "chain-stock", k_key, stamp, sizeof stamp);
+    w = cached(stamp, "", &n);
+    check(w && openpete_mod_shader_cache_sweep(there, "chain-", "") == 0, "and both members are found beside it");
+    free(w);
+    check(rename(p, base) == 0, "and back");
+
+    put(from[1], "another text\n");
+    put_made(dir, k_key3, (const char(*)[1000])from, 3);
+    check(openpete_mod_shader_cache_sweep(dir, "chain-", "") == 4 && files_of(dir, "chain-stock.", ".hash") == 1,
+          "a member compiled anew takes the modules made from its old text");
+    remove(from[1]);
+    check(openpete_mod_shader_cache_sweep(dir, "chain-", "") == 2 && files_of(dir, "chain-stock.", ".hash") == 0,
+          "a member that is gone takes the rest");
+    openpete_mod_shader_stamp_path(dir, "chain-stock", k_key, stamp, sizeof stamp);
+    const uint32_t word = 9;
+    check(openpete_mod_shader_cache_store(stamp, k_key, "", NULL, &word, 1, 0) == 0 &&
+          openpete_mod_shader_cache_sweep(dir, "chain-", "") == 2, "one that records no member goes too");
+    put(from[1], "b\n");
+    stored_meanwhile(dir, (const char(*)[1000])from);
+}
+
 /** @brief The staged SDK's checks: psx_hq_fog.glsl reaches a material shader's terrain profile and keys its stamp.
  * @param root A fresh temporary directory.
  * @param staged The staged SDK root.
@@ -675,6 +783,7 @@ int main(int argc, char** argv) {
     names(root);
     own_words(root);
     names_and_sweep(root);
+    made_from_others(root);
     staged_sdk(root, argv[1], argv[2]);
     char cmd[200];
     snprintf(cmd, sizeof cmd, "rm -rf -- '%s'", root);

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 int openpete_mod_shader_list_dir_sorted(const char* dir, const char* exts, char names[][128], int cap) {
     DIR* d = opendir(dir);
@@ -218,6 +219,10 @@ static void sweep(const char* stamp_path, const char* words) {
     if (d) closedir(d);
 }
 
+/* Stores begun and ended since the start: no store runs, and none has begun
+ * since, when the first equals an earlier reading of the second. */
+static atomic_uint s_stores_begun, s_stores_ended;
+
 int openpete_mod_shader_cache_store(const char* stamp_path, const char* key, const char* sdk_dir,
                                     const openpete_mod_glsl_deps_t* deps, const uint32_t* words, size_t n,
                                     int alone) {
@@ -225,8 +230,10 @@ int openpete_mod_shader_cache_store(const char* stamp_path, const char* key, con
     if (!text) return -1;
     char path[OPENPETE_MOD_SHADER_CACHE_PATH_MAX];
     words_path(stamp_path, text, path, sizeof path);
+    atomic_fetch_add(&s_stores_begun, 1);
     int rc = op_atomic_write_file(path, words, n * sizeof *words);
     if (rc == 0) rc = op_atomic_write_file(stamp_path, text, strlen(text));
+    atomic_fetch_add(&s_stores_ended, 1);
     free(text);
     if (rc == 0 && alone) sweep(stamp_path, path);
     return rc;
@@ -348,4 +355,99 @@ int openpete_mod_shader_stamp_each_dep(const char* stamp_path, const char* sdk_d
 int openpete_mod_shader_stamp_text_each_read(const char* text, const char* stamp_path, const char* sdk_dir,
                                              void (*fn)(void* ud, const char* path), void* ud) {
     return text_each(text, stamp_path, sdk_dir, 1, fn, ud);
+}
+
+void openpete_mod_shader_dep_add(openpete_mod_glsl_deps_t* deps, const char* path) {
+    size_t len = 0;
+    char* data = openpete_mod_glsl_read_file(path, &len);
+    if (!data) return;
+    if (deps->n == OPENPETE_MOD_GLSL_DEPS_MAX || strlen(path) >= sizeof deps->path[0]) {
+        deps->overflow = 1;
+    } else {
+        openpete_sha256_ctx hc;
+        openpete_sha256_init(&hc);
+        openpete_sha256_update(&hc, data, len);
+        openpete_sha256_final(&hc, deps->digest[deps->n]);
+        snprintf(deps->path[deps->n], sizeof deps->path[0], "%s", path);
+        deps->present[deps->n++] = 1;
+    }
+    free(data);
+}
+
+/* The files of a cache directory under one prefix. */
+typedef struct { char name[256]; int goes; } cache_file_t;
+typedef struct { cache_file_t* f; int n, cap; } cache_list_t;
+
+/** @brief List a directory's cache files whose names begin with a prefix; one that finds no memory is left out and so kept. */
+static void cache_list(const char* dir, const char* prefix, cache_list_t* l) {
+    DIR* d = opendir(dir);
+    const struct dirent* de;
+    while (d && (de = readdir(d)) != NULL) {
+        if (strncmp(de->d_name, prefix, strlen(prefix)) != 0 || !cache_base(de->d_name) ||
+            strlen(de->d_name) >= sizeof l->f[0].name)
+            continue;
+        if (l->n == l->cap) {
+            const int cap = l->cap ? l->cap * 2 : 64;
+            cache_file_t* f = (cache_file_t*)realloc(l->f, (size_t)cap * sizeof *f);
+            if (!f) break;
+            l->f = f;
+            l->cap = cap;
+        }
+        cache_file_t* const f = &l->f[l->n++];
+        snprintf(f->name, sizeof f->name, "%s", de->d_name);
+        f->goes = 1;
+    }
+    if (d) closedir(d);
+}
+
+/** @brief Note that a stamp records a module (a stamp_text_each_read callback). */
+static void sees_module(void* ud, const char* path) { *(int*)ud |= strstr(path, "/.build/shaders/") != NULL; }
+
+/** @brief Return whether a stamp of a module made from others still holds, and where its words lie.
+ *
+ * @param path The stamp.
+ * @param sdk_dir The current SDK root.
+ * @param words Receives the words' path.
+ * @param cap Its size. */
+static int made_current(const char* path, const char* sdk_dir, char* words, size_t cap) {
+    char* text = openpete_mod_glsl_read_file(path, NULL);
+    char key[65];
+    int module = 0;
+    if (!text) return 0;
+    snprintf(key, sizeof key, "%.*s", (int)strcspn(text, "\n"), text);
+    const int form = openpete_mod_shader_stamp_text_each_read(text, path, sdk_dir, sees_module, &module);
+    free(text);
+    return form >= 0 && module && openpete_mod_shader_stamp_current(path, key, sdk_dir, words, cap);
+}
+
+/** @brief Return whether a cache file is that of an author's shader: its name keeps the source's extension, and a module made from others has no source. */
+static int of_a_source(const char* name) { return strstr(name, ".frag.") != NULL || strstr(name, ".vert.") != NULL; }
+
+int openpete_mod_shader_cache_sweep(const char* build_dir, const char* prefix, const char* sdk_dir) {
+    cache_list_t l = { NULL, 0, 0 };
+    const unsigned ended = atomic_load(&s_stores_ended);
+    cache_list(build_dir, prefix, &l);
+    const size_t head = strlen(build_dir) + 1;
+    char path[OPENPETE_MOD_SHADER_CACHE_PATH_MAX], words[OPENPETE_MOD_SHADER_CACHE_PATH_MAX];
+    for (int i = 0; i < l.n; i++) {
+        const char* const dot = strrchr(l.f[i].name, '.');
+        if (of_a_source(l.f[i].name)) { l.f[i].goes = 0; continue; }
+        if (strcmp(dot, k_stamp_ext) != 0) continue;
+        snprintf(path, sizeof path, "%s/%s", build_dir, l.f[i].name);
+        if (!made_current(path, sdk_dir, words, sizeof words)) continue;
+        l.f[i].goes = 0;
+        for (int k = 0; k < l.n; k++)
+            if (strcmp(l.f[k].name, words + head) == 0) l.f[k].goes = 0;
+    }
+    /* A store that ran since before the list was made can have words in it
+     * whose stamp came too late for it. */
+    const int quiet = atomic_load(&s_stores_begun) == ended;
+    int gone = 0;
+    for (int i = 0; i < l.n; i++) {
+        const int is_stamp = strcmp(strrchr(l.f[i].name, '.'), k_stamp_ext) == 0;
+        snprintf(path, sizeof path, "%s/%s", build_dir, l.f[i].name);
+        gone += l.f[i].goes && (is_stamp || quiet) && remove(path) == 0;
+    }
+    free(l.f);
+    return gone;
 }

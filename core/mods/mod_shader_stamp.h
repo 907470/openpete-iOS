@@ -86,6 +86,29 @@ int openpete_mod_shader_cache_store(const char* stamp_path, const char* key, con
                                     const openpete_mod_glsl_deps_t* deps, const uint32_t* words, size_t n,
                                     int alone);
 
+/** @brief Add a file to the list of those a compile read, by its content now, when the input was made from it and not by an include.
+ *
+ * A file that does not read adds nothing; a list without room is marked overflowed.
+ * @param deps The list a compile filled.
+ * @param path The file's path. */
+void openpete_mod_shader_dep_add(openpete_mod_glsl_deps_t* deps, const char* path);
+
+/** @brief Delete the cache files of a shared name that nothing can ask for any more: each stamp that no longer holds or records no module it was made from, and the words that no stamp left names.
+ *
+ * A module made from other modules (a combined one) records their stamps
+ * (openpete_mod_shader_dep_add), files of a `.build/shaders`; so it goes with
+ * a member that is gone or was compiled anew from another text, and stays
+ * while the member's mod is only switched off. The files of an author's own
+ * shader stay whatever its name begins with. A store that ran meanwhile on
+ * another thread keeps every word file: one whose stamp came after the sweep
+ * had listed the directory is not told from a leftover. A store of another
+ * process is not seen; its words can go, and their next reader compiles again.
+ * @param build_dir The cache directory.
+ * @param prefix What the names begin with.
+ * @param sdk_dir The current SDK root.
+ * @return The number of files deleted. */
+int openpete_mod_shader_cache_sweep(const char* build_dir, const char* prefix, const char* sdk_dir);
+
 /** @brief Report whether a stamp names a build key and every file it records is unchanged, and where its words lie.
  *
  * @param stamp_path The stamp file.

@@ -342,6 +342,8 @@ typedef struct {
     const char* log_path;   /* a failure's log */
     const char* id;         /* the mod id, for log lines */
     const char* path;       /* the shader's mod-relative path, for log lines */
+    char* const* from;      /* the stamps of the modules the text was made from, NULL for one that did not read */
+    int         from_n;
 } cache_slot_t;
 
 /** @brief Load a module's cached SPIR-V when its stamp is current for a build key.
@@ -519,6 +521,8 @@ static size_t compile_cached(const cache_slot_t* s, const openpete_mod_glsl_inpu
     openpete_mod_glsl_deps_t* deps = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *deps);
     const size_t n = openpete_mod_glsl_compile(in, deps, s->log_path, out_words);
     if (n == 0 && t_preparing) prep_failed_add(stamp_path);
+    for (int i = 0; n != 0 && deps && i < s->from_n; i++)
+        if (s->from[i]) openpete_mod_shader_dep_add(deps, s->from[i]);
     if (n != 0 && deps)
         (void)openpete_mod_shader_cache_store(stamp_path, key, openpete_mods_sdk_dir(), deps, *out_words, n, s->alone);
     free(deps);
@@ -742,7 +746,7 @@ static int shader_link_decide_ctx(openpete_mod_link_ctx_t* ctx, mod_shader_t* sh
     int decided = 0;
     for (int p = 0; p < sh->link_n; p++) {
         if (sh->link[p].verdict != OPENPETE_MOD_LINK_PENDING) continue;
-        link_cache_t c = { { build_dir, flat, k_suffix[p], 1, NULL, sh->owner, sh->path }, sh->mod_dir };
+        link_cache_t c = { { build_dir, flat, k_suffix[p], 1, NULL, sh->owner, sh->path, NULL, 0 }, sh->mod_dir };
         openpete_mod_link_prepare(ctx, src, src_path, link_compile_cached, &c, log_path, &sh->link[p]);
         decided++;
     }
@@ -890,7 +894,7 @@ static int shader_build_source(const char* id, const char* mod_dir, const char* 
                                const shader_paths_t* p, const char* src, uint32_t** words,
                                size_t* n_words, mod_shader_t* prof) {
     shader_source_key(mod_dir, path, stage, src, prof->key);
-    const cache_slot_t slot = { p->build_dir, p->flat, "", 1, p->log_path, id, path };
+    const cache_slot_t slot = { p->build_dir, p->flat, "", 1, p->log_path, id, path, NULL, 0 };
     openpete_mod_glsl_input_t in;
     shader_input(&in, src, stage, mod_dir, path);
     *n_words = compile_cached(&slot, &in, NULL, words);
@@ -1001,7 +1005,7 @@ static void shader_twin_build(openpete_mod_twin* t) {
     for (int i = 0; i < OPENPETE_MOD_TWIN_PROFILES; i++) {
         if (!(t->has & (1u << i))) continue;
         uint32_t* words = NULL;
-        const cache_slot_t slot = { p.build_dir, p.flat, k_suffix[i], 1, p.log_path, t->owner, in->path };
+        const cache_slot_t slot = { p.build_dir, p.flat, k_suffix[i], 1, p.log_path, t->owner, in->path, NULL, 0 };
         glsl.preamble = k_preamble[i];
         const size_t n = compile_cached(&slot, &glsl, NULL, &words);
         mod_twin_take(t, i, words, n, in->path);
@@ -2181,6 +2185,10 @@ typedef struct {
     int      req_n, req_nd, req_nt;      /* set.shader[0..req_n): req_n - req_nd scene, req_nd decal */
     char     build_dir[MOD_SHADER_PATH_MAX * 2 + 16];  /* cache and log directory */
     char     sdk_dir[MOD_SHADER_PATH_MAX * 2];
+    /* The cache stamp of each member's stock module, which its files record
+     * (chain_member_stamp); a member without memory for it is left out. */
+    char*    member_stamp[OPENPETE_MATERIAL_CHAIN_SET_MAX];
+    int      members;
     atomic_int state;                    /* CHAIN_* */
 } chain_module_t;
 
@@ -2283,10 +2291,33 @@ typedef struct {
     const char* name;
 } chain_cache_t;
 
+/** @brief Return the path of the cache stamp of a member's stock module, which stands for the member's source and every file it includes.
+ *
+ * It is spelled from the directory of the set, by `..` where the member's
+ * mod lies beside it, so that a stamp that records it holds after the mods'
+ * directory has moved.
+ * @param sh The member.
+ * @param home The mod directory the set's cache lies in.
+ * @return The malloc'd path, or NULL. */
+static char* chain_member_stamp(const mod_shader_t* sh, const char* home) {
+    char dir[MOD_SHADER_PATH_MAX * 4], flat[MOD_SHADER_PATH_MAX], out[OPENPETE_MOD_SHADER_CACHE_PATH_MAX];
+    const char* const a = strrchr(home, '/');
+    const char* const b = strrchr(sh->mod_dir, '/');
+    const int beside = a && b && a - home == b - sh->mod_dir && strcmp(home, sh->mod_dir) != 0 &&
+                       strncmp(home, sh->mod_dir, (size_t)(a - home)) == 0;
+    if (beside) snprintf(dir, sizeof dir, "%s/../%s/.build/shaders", home, b + 1);
+    else snprintf(dir, sizeof dir, "%s/.build/shaders", sh->mod_dir);
+    flatten_path(sh->path, flat, sizeof flat);
+    openpete_mod_shader_stamp_path(dir, flat, sh->key, out, sizeof out);
+    return strdup(out);
+}
+
 /** @brief Compile a combined module text through the mod shader compile cache (an openpete_mod_link_compile_fn), counting glslang runs and cache hits.
  *
  * The cache files are named `chain-<profile>` in the module set's build
- * directory. Many texts share that name, each under its own build key.
+ * directory. Many texts share that name, each under its own build key; the
+ * stamp also records the members', by which chain_sweep finds the files
+ * nothing asks for any more.
  * @param user The chain_cache_t.
  * @param text The module text.
  * @param preamble The profile preamble, or NULL.
@@ -2298,7 +2329,8 @@ static size_t chain_compile_cached(void* user, const char* text, const char* pre
     const chain_cache_t* c = (const chain_cache_t*)user;
     char flat[64];
     snprintf(flat, sizeof flat, "chain-%s", c->name);
-    const cache_slot_t slot = { c->cm->build_dir, flat, "", 0, log_path, "material composition", flat };
+    const cache_slot_t slot = { c->cm->build_dir, flat, "", 0, log_path, "material composition", flat,
+                                c->cm->member_stamp, c->cm->members };
     openpete_mod_glsl_input_t in;
     openpete_mod_glsl_input_init(&in, text, MOD_SHADER_STAGE_FRAG, c->cm->build_dir, "x", c->cm->sdk_dir);
     in.preamble = preamble;
@@ -2350,6 +2382,8 @@ static void chain_twin_module(const chain_module_t* cm, const openpete_mod_link_
     const size_t n = chain_compile_cached((void*)&c, m->text, preamble, log_path, &words);
     mod_twin_take(t, profile, words, n, name);
 }
+
+static void chain_sweep(const chain_module_t* cm);
 
 /** @brief Compile the filtered twins of a set's scene modules (a mod_twin_build_fn). */
 static void chain_twin_build(openpete_mod_twin* t) {
@@ -2417,6 +2451,7 @@ void openpete_mods_material_chain_compile(int module) {
         cm->nd = 0;
     }
     (void)chain_compile_module(cm, &cm->actor, -1);
+    if (atomic_load(&s_chain_glslang) != g0) chain_sweep(cm);
     chain_twins_attach(cm);
     const double ms = (double)(SDL_GetTicksNS() - t0) / 1e6;  /* clock-guard: wall: compile duration for the log */
     OPL_INFO_F("mods", "material composition: combined module %d compiled in %.3f ms on %s: %u glslang "
@@ -2480,6 +2515,29 @@ static int chain_find_built(const int* stock, int ns, const int* decal, int nd, 
             return i;
     }
     return -1;
+}
+
+/** @brief Record in a new module set what is asked for, which chain_find_built compares: its members, the terrain coverage and the stamps of the members' own modules.
+ *
+ * @param cm The set.
+ * @param stock Its scene members.
+ * @param ns Their count.
+ * @param decal Its decal members.
+ * @param nd Their count; one of the two is not 0.
+ * @param nt The terrain-profile member count asked for, whether or not that module has a text. */
+static void chain_request_put(chain_module_t* cm, const int* stock, int ns, const int* decal, int nd, int nt) {
+    cm->ns = ns;
+    cm->nd = nd;
+    cm->members = cm->req_n = cm->set.n = ns + nd;
+    cm->req_nd = nd;
+    cm->req_nt = nt;
+    memcpy(cm->set.shader, stock, (size_t)ns * sizeof *stock);
+    memcpy(cm->set.shader + ns, decal, (size_t)nd * sizeof *decal);
+    /* The files of a combined module lie with its first member's. */
+    const char* dir = shader_at(cm->set.shader[0])->mod_dir;
+    snprintf(cm->build_dir, sizeof cm->build_dir, "%s/.build/shaders", dir);
+    snprintf(cm->sdk_dir, sizeof cm->sdk_dir, "%s", openpete_mods_sdk_dir());
+    for (int k = 0; k < cm->members; k++) cm->member_stamp[k] = chain_member_stamp(shader_at(cm->set.shader[k]), dir);
 }
 
 /** @brief Ask for a module set already built: the compose installs it when it is not the installed one. */
@@ -2641,6 +2699,16 @@ static int dep_memo_hex(void* ud, const char* path, char hex[65]) {
     if (present) memcpy(hex, m->e[i].hex, 65);
     SDL_UnlockMutex(m->mx);
     return present;
+}
+
+/** @brief Delete the files of combined modules that nothing can ask for any more from a set's cache directory, after a compile put new ones there (openpete_mod_shader_cache_sweep). */
+static void chain_sweep(const chain_module_t* cm) {
+    dep_memo_t* memo = dep_memo_new();   /* the stamps name the same headers; NULL reads each again */
+    if (memo) openpete_mod_shader_stamp_dep_hook(dep_memo_hex, memo);
+    const int gone = openpete_mod_shader_cache_sweep(cm->build_dir, "chain-", cm->sdk_dir);
+    if (memo) openpete_mod_shader_stamp_dep_hook(NULL, NULL);
+    dep_memo_free(memo);
+    if (gone) OPL_DEBUG_F("mods", "material composition: %d cache file(s) no module can ask for deleted", gone);
 }
 
 /** @brief Return a pool task slot's link context, created on first use; NULL on allocation failure. */
@@ -3159,20 +3227,11 @@ static void chain_sync_locked(void) {
     if (ns) chain_text_actor(stock, ns, cs, &cm->actor);
     cm->set.generation = ++s_chain_set_gen;
     cm->set.module = s_chain_mod_n;
-    cm->set.n = ns + nd;
-    cm->ns = ns;
-    cm->nd = nd;
-    memcpy(cm->set.shader, stock, (size_t)ns * sizeof *stock);
-    memcpy(cm->set.shader + ns, dec, (size_t)nd * sizeof *dec);
+    chain_request_put(cm, stock, ns, dec, nd, req_nt);
     chain_map_cases(&cm->set, 0, stock, ns, cs);
     chain_map_cases(&cm->set, 1, portal, np, cp);
     chain_map_cases(&cm->set, OPENPETE_MATERIAL_CHAIN_TERRAIN, ter, nt, ct);
     chain_map_cases(&cm->set, OPENPETE_MATERIAL_CHAIN_DECAL, dec, nd, cd);
-    cm->req_n = ns + nd;
-    cm->req_nd = nd;
-    cm->req_nt = req_nt;
-    snprintf(cm->build_dir, sizeof cm->build_dir, "%s/.build/shaders", shader_at(ns ? stock[0] : dec[0])->mod_dir);
-    snprintf(cm->sdk_dir, sizeof cm->sdk_dir, "%s", openpete_mods_sdk_dir());
     atomic_init(&cm->state, CHAIN_TEXT);
     cm->vvar_shader[0] = -1;
     cm->vvar_n = 1;

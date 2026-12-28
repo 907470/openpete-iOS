@@ -51,7 +51,7 @@ extern "C" {
  * OPENPETE_MOD_GLSL_DEPS_MAX distinct paths sets overflow; one that finds a
  * path changed between two probes sets changed, since no one content of
  * that file then stands for the result. */
-#define OPENPETE_MOD_GLSL_DEPS_MAX 64
+#define OPENPETE_MOD_GLSL_DEPS_MAX 128
 typedef struct {
     char          path[OPENPETE_MOD_GLSL_DEPS_MAX][OPENPETE_MOD_GLSL_PATH_MAX * 2];
     unsigned char present[OPENPETE_MOD_GLSL_DEPS_MAX];     /* 1 read, 0 probed absent */
