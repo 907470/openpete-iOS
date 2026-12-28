@@ -2413,7 +2413,7 @@ set_tests_properties(rhi_compile_stress PROPERTIES SKIP_RETURN_CODE 77 LABELS "v
 add_test(NAME rhi_compile_pool_boot COMMAND rhi_compile_stress 0 0 - boot)
 set_tests_properties(rhi_compile_pool_boot PROPERTIES SKIP_RETURN_CODE 77 LABELS "vulkan")
 
-# rhi_filter_const_test - constant 10 of a filtered twin carries its
+# rhi_filter_const_test - the filter constant of a filtered twin carries its
 # pipeline's blend class, over every blend mode and texel filter, in the job's
 # key and in the copy it compiles from, and a mod's stage is handed the ids of
 # its contract alone. Compiles rhi_vulkan.c in for its static functions; no

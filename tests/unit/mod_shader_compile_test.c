@@ -14,7 +14,7 @@
  * (--target-env vulkan1.0) when a validator path is given.
  *
  * A walked or decal profile compiled without the filter's define names no
- * part of the filter (specialization constant 10, the bound's varying at
+ * part of the filter (its specialization constant, the bound's varying at
  * location 11), and one compiled with it names both, so a run that looks at
  * the wrong decorations fails too. The terrain profile holds its filter behind
  * the constant.
@@ -129,7 +129,7 @@ static int move_one(const shader_ref_t* r, const char* profile, const uint32_t* 
     return bad;
 }
 
-/** @brief Return whether a fragment module names the texture filter: bit 0 its specialization constant (id 10), bit 1 an input or output at location 11, the texel bound's.
+/** @brief Return whether a fragment module names the texture filter: bit 0 its specialization constant (RHI_SPEC_TEX_FILTER), bit 1 an input or output at location 11, the texel bound's.
  *
  * @param w The module.
  * @param n Its word count. */
@@ -138,7 +138,7 @@ static int filter_parts(const uint32_t* w, size_t n) {
     int parts = 0;
     for (size_t i = 5; i < n && (w[i] >> 16) != 0; i += w[i] >> 16) {
         if ((w[i] & 0xFFFFu) != OP_DECORATE || (w[i] >> 16) < 4 || i + 3 >= n) continue;
-        if (w[i + 2] == DEC_SPEC_ID && w[i + 3] == 10u) parts |= 1;
+        if (w[i + 2] == DEC_SPEC_ID && w[i + 3] == RHI_SPEC_TEX_FILTER) parts |= 1;
         if (w[i + 2] == DEC_LOCATION && w[i + 3] == 11u) parts |= 2;
     }
     return parts;

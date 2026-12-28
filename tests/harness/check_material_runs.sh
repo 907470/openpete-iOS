@@ -40,6 +40,10 @@
 #   ids-pre  the same as a prebuilt module, without its source
 #   ids-none the same material without the constants
 #   ids-lost the control: magenta everywhere
+# Six more of it, bilinear: ids-on, ids-pre-on (a prebuilt stays unfiltered) and
+# none-on on Spyro; ids-ter, none-ter and lost-ter on the terrain of the cache.
+# The engine compiles the filter into one module with the material's source there,
+# where an id that both declare is an error.
 # Pass: hard bilinear equals hard nearest but for the last bit of a weighted
 # mean (at most MAXROUND pixels, by one level); global nearest equals inside
 # nearest; global bilinear equals exact bilinear; no pixel of nan bilinear is
@@ -47,13 +51,15 @@
 # too, where no terrain lies, and no more of them are black than at nearest;
 # below marks no pixel; include's filtered module is refused, since it would hold
 # the edited text beside a nearest one of the text before (the log's warning);
-# ids and ids-pre equal ids-none.
+# ids, ids-pre and ids-pre-on equal ids-none, ids-on equals none-on and ids-ter
+# none-ter.
 # Engagement: soft differs from hard nearest by more than
 # one level on at least MINEDGE pixels, so his faces are filtered; the stripes
 # cover at least a twentieth of the picture; nan at nearest
 # blackens at least 100 pixels texel shows; edge and texel0 mark at least
 # MINBELOW pixels each, so faces whose taps can lie below 0 are in view and a
-# marked run shows; ids-lost differs from ids-none on at least MINEDGE pixels.
+# marked run shows; ids-lost differs from ids-none, none-on from
+# ids-none and lost-ter from none-ter on at least MINEDGE pixels.
 #
 # Usage: tests/harness/check_material_runs.sh [--game spyro-1] [--out DIR]
 # Exit: 0 pass, 1 failures, 64 skip (no binary, disc or PIL, or another game).
@@ -211,6 +217,12 @@ leg ids        ids 0 nearest spyro
 leg ids-pre    ids 0 nearest spyro as_prebuilt
 leg ids-none   ids 0 nearest spyro without_ids
 leg ids-lost   ids 1 nearest spyro
+leg ids-on     ids 0 bilinear spyro
+leg ids-pre-on ids 0 bilinear spyro as_prebuilt
+leg none-on    ids 0 bilinear spyro without_ids
+leg ids-ter    ids 0 bilinear
+leg none-ter   ids 0 bilinear "" without_ids
+leg lost-ter   ids 1 bilinear
 [ "$fail" = 0 ] || { echo "[matruns] $GAME FAIL"; exit 1; }
 
 python3 - "$WORK" "$MINEDGE" "$MAXROUND" "$MINBELOW" <<'PY' || fail=1
@@ -234,11 +246,11 @@ def equal(a, b, what, most=0):
 equal("hard-on", "hard-off", "Spyro from the texel at op_uv_exact(), filter on against off", most)
 equal("global-off", "inside-off", "a global from op_uv() against op_uv(), filter off")
 equal("global-on", "exact-on", "a global from op_uv() against op_uv_exact(), filter on")
-for k in ("ids", "ids-pre"):
-    equal(k, "ids-none", f"a material's own constants against none, {k}")
-lost = int((d("ids-lost", "ids-none") > 32).sum())
-print(f"[matruns]   control, a constant that lost its default: {lost} px differ (engagement, at least {edge})")
-if lost < edge:
+for k, none in (("ids", "ids-none"), ("ids-pre", "ids-none"), ("ids-pre-on", "ids-none"), ("ids-on", "none-on"), ("ids-ter", "none-ter")):
+    equal(k, none, f"a material's own constants against none, {k}")
+lost = [int((d(a, b) > least).sum()) for a, b, least in (("ids-lost", "ids-none", 32), ("lost-ter", "none-ter", 32), ("none-on", "ids-none", 1))]
+print(f"[matruns]   controls, a constant that lost its default on Spyro and on the terrain, and the filter: {lost} px differ (engagement, at least {edge} each)")
+if min(lost) < edge:
     print("[matruns] FAIL: VACUOUS: the material of the constants drew nothing"); bad = True
 d("nan-on", "nan-off"), d("inside-off", "texel-off")
 bright = {k: im[k].max(axis=2) > 0.6 * 255 + 1 for k in ("nan-on", "nan-off")}

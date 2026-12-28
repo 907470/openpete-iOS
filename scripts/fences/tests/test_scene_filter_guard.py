@@ -28,11 +28,11 @@ def tree():
     return {"psx_scene.vert.spv": module(io=[("input", 7), ("output", 5)]),
             "psx_scene_filt.vert.spv": module(io=[("input", 7), ("input", 8), ("output", 11)]),
             "psx_scene.frag.spv": module(spec=[1, 2], io=[("input", 5)]),
-            "psx_scene_filt.frag.spv": module(spec=[1, 2, 10], io=[("input", 5), ("input", 11)]),
+            "psx_scene_filt.frag.spv": module(spec=[1, 2, 31], io=[("input", 5), ("input", 11)]),
             "shadow_decal_tex.vert.spv": module(io=[("input", 5), ("output", 2)]),
             "shadow_decal_tex_filt.vert.spv": module(io=[("input", 5), ("input", 8), ("output", 11)]),
             "shadow_decal_tex.frag.spv": module(spec=[0], io=[("input", 2)]),
-            "shadow_decal_tex_filt.frag.spv": module(spec=[0, 10], io=[("input", 2), ("input", 11)])}
+            "shadow_decal_tex_filt.frag.spv": module(spec=[0, 31], io=[("input", 2), ("input", 11)])}
 
 
 def census_tree():
@@ -56,12 +56,12 @@ class SceneFilterGuard(unittest.TestCase):
         self.assertEqual(guard.check(tree()), ([], 4, 4))
 
     def test_plain_with_constant(self):
-        """A plain fragment stage with constant 10 is refused."""
-        self.refused("psx_scene.frag.spv", module(spec=[1, 10]), "constant 10")
+        """A plain fragment stage with constant 31 is refused."""
+        self.refused("psx_scene.frag.spv", module(spec=[1, 31]), "constant 31")
 
     def test_shadow_with_constant(self):
-        """The shadow's plain fragment stage with constant 10 is refused."""
-        self.refused("shadow_decal_tex.frag.spv", module(spec=[0, 10]), "constant 10")
+        """The shadow's plain fragment stage with constant 31 is refused."""
+        self.refused("shadow_decal_tex.frag.spv", module(spec=[0, 31]), "constant 31")
 
     def test_family_missing(self):
         """A set without the shadow's twins is refused."""

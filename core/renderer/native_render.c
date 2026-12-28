@@ -6870,7 +6870,7 @@ static void pipe_variant_boot(const openpete_options_t *opts)
     s_wireframe = s_wireframe_pending = (opts->wireframe != 0);
     op_live_set(&s_wireframe_want, s_wireframe_pending);
     rhi_set_wireframe(s_wireframe);
-    /* --texture-filter (fragment and terrain vertex spec-constant 10). Live
+    /* --texture-filter (fragment and terrain vertex spec-constant 31). Live
      * changes queue via openpete_native_set_texture_filter. */
     nr_filter_boot(opts);
 }

@@ -61,7 +61,7 @@
  * the forms below.
  * The blend is the pipeline's: 0 opaque, 1 one that reads the source's alpha
  * (PSX ABR 0), 2 one whose source factor is constant. */
-layout(constant_id = 10) const int OP_SCENE_FILTER_WORD = 0;
+layout(constant_id = 31) const int OP_SCENE_FILTER_WORD = 0;
 const int OP_SCENE_FILTER = OP_SCENE_FILTER_WORD & 255;
 const int OP_SCENE_BLEND = OP_SCENE_FILTER_WORD >> 8;
 const int OP_SF_FREE = 8;       /* no bound */

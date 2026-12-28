@@ -54,7 +54,7 @@
 #   filt_terrain>0 and filt_scene>0
 #             (filter leg) the `pipe-create` lines whose fragment stage is a
 #             terrain or a psx_scene stage with a nonzero texel filter
-#             (specialization constant 10).
+#             (specialization constant 31).
 # libs= counts the pipeline-library parts created; it is reported, not
 # required, since a driver without the extension creates every pipeline whole.
 # msgs= counts the layer's messages of every severity, warnings included, and
@@ -354,9 +354,9 @@ if ((CACHED)); then
 fi
 filt_terrain=0 filt_scene=0
 if [[ "$LEG" == filter ]]; then
-    # The filter is specialization constant 10 of the fragment stage.
-    filt_terrain=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=terrain[^ ]* fs\.spec=([0-9:,]*,)?10:[1-9]')
-    filt_scene=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=psx_scene[^ ]* fs\.spec=([0-9:,]*,)?10:[1-9]')
+    # The filter is specialization constant 31 of the fragment stage.
+    filt_terrain=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=terrain[^ ]* fs\.spec=([0-9:,]*,)?31:[1-9]')
+    filt_scene=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=psx_scene[^ ]* fs\.spec=([0-9:,]*,)?31:[1-9]')
     head+=" filt_terrain=$filt_terrain filt_scene=$filt_scene"
 fi
 

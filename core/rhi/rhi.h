@@ -1662,7 +1662,7 @@ void          rhi_set_wireframe(int on);
  *           painter. */
 void          rhi_set_moby_truescope(int on);
 
-/** @brief Select the texel filter (specialization constant 10, OP_TEX_FILTER) for pipelines created after this call.
+/** @brief Select the texel filter (specialization constant RHI_SPEC_TEX_FILTER, OP_TEX_FILTER) for pipelines created after this call.
  *
  * Reaches only the pipelines whose fragment stage declares the constant (the
  * terrain colour stages and the filtered twins of the scene stages,
@@ -2062,7 +2062,7 @@ unsigned       rhi_precompile_ahead_returned(const rhi_device *dev);
  * rhi_compile_job_discard on the thread holding it. */
 
 /* Texel filters of the 3D colour stages, the value of specialization
- * constant 10 (OP_TEX_FILTER, psx_filter.glsl). */
+ * constant RHI_SPEC_TEX_FILTER (OP_TEX_FILTER, psx_filter.glsl). */
 enum {
     RHI_TEX_FILTER_NEAREST = 0,             /* the one texel the truncated coordinate selects */
     RHI_TEX_FILTER_BILINEAR_HALF_DRAWN = 1, /* bilinear, half-integer centres, the drawn texels */
@@ -2089,9 +2089,13 @@ enum {
  * @return Nonzero from RHI_TEX_FILTER_SCENE_BOUND up. */
 static inline int rhi_tex_filter_on_models(int filter) { return filter >= RHI_TEX_FILTER_SCENE_BOUND; }
 
-/* Specialization constant id of the texel filter. Ids 0-5 are the other
- * per-view constants, 6-9 the process-wide ones. */
-#define RHI_SPEC_TEX_FILTER 10
+/* Specialization constant id of the texel filter, the constant_id
+ * psx_filter.glsl, psx_filter_scene.glsl and terrain.vert declare. Ids 0-5
+ * are the other per-view constants, 6-9 the process-wide ones. The engine
+ * compiles the filter into one module with a mod's source, where an id both
+ * declare is an error, so it stands apart from the low ids a mod is likely to
+ * pick; 31 is the highest a set of ids (rhi_pc_spec_ids) holds. */
+#define RHI_SPEC_TEX_FILTER 31
 /* A scene stage's filter constant holds the RHI_TEX_FILTER_* value in bits
  * 0-7 and from here up the class of its pipeline's blend: 0 opaque, 1 a blend
  * that reads the source's alpha, 2 one whose source factor is constant. */

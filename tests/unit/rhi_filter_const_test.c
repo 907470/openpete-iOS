@@ -2,7 +2,7 @@
  * carries its pipeline's blend class, and a mod's own constants keep their
  * defaults.
  *
- * A scene stage's constant 10 holds the texel filter in bits 0-7 and the class
+ * A scene stage's constant RHI_SPEC_TEX_FILTER holds the texel filter in bits 0-7 and the class
  * of the pipeline's blend from RHI_SPEC_TEX_FILTER_BLEND_SHIFT up: 0 opaque, 1
  * a blend that reads the source's alpha, 2 one whose source factor is
  * constant. Without the class a blended face draws at nearest coverage and no
@@ -45,7 +45,7 @@ static void expect(const char *what, const char *blend, int filter, uint64_t got
     s_failed++;
 }
 
-/** @brief Return the value a view's fragment stage receives for constant 10, UINT32_MAX when it gets none.
+/** @brief Return the value a view's fragment stage receives for the filter constant, UINT32_MAX when it gets none.
  * @param dev The device.
  * @param job The view's job.
  * @param v Receives the view's variant description.
@@ -78,19 +78,19 @@ static void check_twins(const rhi_device *dev, int b, int filter)
     const uint32_t plain = handed(dev, &job, &own);
     const bool drawn = job_twin_view(&job, &tw);
     expect("the twins draw", k_blend[b].name, filter, drawn, rhi_tex_filter_on_models(filter) != 0);
-    expect("the plain stage's constant 10", k_blend[b].name, filter, plain, UINT32_MAX);
+    expect("the plain stage's filter constant", k_blend[b].name, filter, plain, UINT32_MAX);
     if (!drawn) {
         expect("the filter in the key at nearest", k_blend[b].name, filter, own.filter, 0);
         return;
     }
     const uint32_t want = (uint32_t)filter | k_blend[b].cls << RHI_SPEC_TEX_FILTER_BLEND_SHIFT;
-    expect("constant 10 of the compiled copy", k_blend[b].name, filter, handed(dev, &tw, &copy), want);
+    expect("the filter constant of the compiled copy", k_blend[b].name, filter, handed(dev, &tw, &copy), want);
     expect("the filter in the job's key", k_blend[b].name, filter, own.filter, want);
     expect("one key for both views", k_blend[b].name, filter,
            rhi_pc_variant_key(&copy), rhi_pc_variant_key(&own));
 }
 
-/** @brief Check a blended terrain pipeline under one filter: its stage declares constant 10 and receives no class.
+/** @brief Check a blended terrain pipeline under one filter: its stage declares the constant and receives no class.
  * @param dev The device.
  * @param filter The filter. */
 static void check_terrain(const rhi_device *dev, int filter)
@@ -98,7 +98,7 @@ static void check_terrain(const rhi_device *dev, int filter)
     rhi_compile_job job = { .desc = { .blend = RHI_BLEND_ALPHA, .terrain_pipeline = true },
                             .info = { .fs_ids = 1u << RHI_SPEC_TEX_FILTER }, .variant = { .filter = (uint8_t)filter } };
     rhi_pc_variant v;
-    expect("a terrain stage's constant 10", "alpha", filter, handed(dev, &job, &v),
+    expect("a terrain stage's filter constant", "alpha", filter, handed(dev, &job, &v),
            rhi_tex_filter_on_models(filter) ? RHI_TEX_FILTER_BILINEAR_HALF_ART : (uint32_t)filter);
 }
 

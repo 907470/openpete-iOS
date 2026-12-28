@@ -8889,7 +8889,7 @@ static bool pipeline_wire_view(const rhi_pipeline_desc *desc, bool wireframe)
 static VkBool32 s_fs_moby_truescope = VK_TRUE;
 void rhi_set_moby_truescope(int on) { variant_store(&s_fs_moby_truescope, on ? VK_TRUE : VK_FALSE); }
 
-/* Specialization constant 10 (`OP_TEX_FILTER`, psx_filter.glsl; the
+/* Specialization constant RHI_SPEC_TEX_FILTER (`OP_TEX_FILTER`, psx_filter.glsl; the
  * terrain vertex stage's TER_TEX_FILTER, which writes the filter's tile
  * word only under a filter): the texel filter of the 3D colour
  * stages, an RHI_TEX_FILTER_* value. Set before the pipelines are built
@@ -9331,7 +9331,7 @@ static uint32_t pipe_filter_blend(const rhi_pipeline_desc *d, uint32_t filter)
  * The texel filter is the variant's on a textured view and nearest on the
  * untextured and wireframe views, so those views do not multiply by the
  * filter count. It reaches a pipeline only through a fragment stage that
- * declares it: a vertex stage's constant 10 (terrain.vert) selects only the
+ * declares it: a vertex stage's (terrain.vert) selects only the
  * word that stage writes for the fragment stage's filter, so a pipeline
  * whose fragment stage does not filter (a prepass, key, readback or
  * face-identity pipeline) takes nearest and one create for every filter.
@@ -9445,9 +9445,10 @@ static void census_add_base(const rhi_device *dev, const rhi_pipeline *p)
 
 /* One stage's specialization info: an entry and a packed value for each
  * constant the stage declares, and nothing for the rest. */
+enum { STAGE_SPECS = 11 };
 typedef struct {
-    VkSpecializationMapEntry e[RHI_SPEC_TEX_FILTER + 1];
-    VkBool32                 d[RHI_SPEC_TEX_FILTER + 1];
+    VkSpecializationMapEntry e[STAGE_SPECS];
+    VkBool32                 d[STAGE_SPECS];
     VkSpecializationInfo     info;
 } stage_spec;
 
@@ -9542,18 +9543,18 @@ int32_t rhi_terrain_gpu_tint(void)
 
 /* The process-wide specialization constants, ids 6-9 (OP_SRC_TINT,
  * OP_KEY_TIER_ORDER, OP_KEY_BLEND_CENSUS, TER_TINT): each one value for
- * every pipeline, read once per process. Id 10, the texel filter, is a
- * per-view constant again. */
+ * every pipeline, read once per process. RHI_SPEC_TEX_FILTER, the texel
+ * filter, is a per-view constant again. */
 static int32_t (*const k_proc_spec[])(void) = {
     rhi_terrain_source_tint, key_tier_order, key_blend_census, rhi_terrain_gpu_tint,
 };
 enum {
     PROC_SPEC_FIRST = 6,
     PROC_SPECS = (int)(sizeof k_proc_spec / sizeof k_proc_spec[0]),
-    SPEC_IDS = RHI_SPEC_TEX_FILTER + 1
+    PROC_SPEC_END = PROC_SPEC_FIRST + PROC_SPECS
 };
-_Static_assert(PROC_SPEC_FIRST + PROC_SPECS == RHI_SPEC_TEX_FILTER,
-               "the process-wide ids end where the texel filter's id begins");
+_Static_assert(PROC_SPEC_END <= RHI_SPEC_TEX_FILTER && PROC_SPEC_END + 1 == STAGE_SPECS,
+               "stage_spec holds the ids below PROC_SPEC_END and the texel filter's");
 
 /** @brief Return the value a stage receives for one specialization constant id.
  *
@@ -9562,7 +9563,7 @@ _Static_assert(PROC_SPEC_FIRST + PROC_SPECS == RHI_SPEC_TEX_FILTER,
  * rhi_terrain_source_tint(), 7 (OP_KEY_TIER_ORDER) key_tier_order(), 8
  * (OP_KEY_BLEND_CENSUS) key_blend_census() and 9 (TER_TINT)
  * rhi_terrain_gpu_tint().
- * @param id The constant id, below SPEC_IDS.
+ * @param id The constant id: below PROC_SPEC_END, or RHI_SPEC_TEX_FILTER.
  * @param var The variant view (pipe_variant_view).
  * @return The value. */
 static uint32_t spec_value(uint32_t id, const rhi_pc_variant *var)
@@ -9581,9 +9582,9 @@ static uint32_t spec_value(uint32_t id, const rhi_pc_variant *var)
  * @return The info, or NULL when the stage declares none. */
 static const VkSpecializationInfo *stage_spec_fill(stage_spec *s, uint32_t ids, const rhi_pc_variant *var)
 {
-    _Static_assert(SPEC_IDS <= (int)(sizeof s->e / sizeof s->e[0]), "stage_spec holds every id");
     uint32_t n = 0;
-    for (uint32_t i = 0; i < SPEC_IDS; i++) {
+    for (uint32_t k = 0; k < STAGE_SPECS; k++) {
+        const uint32_t i = k < PROC_SPEC_END ? k : RHI_SPEC_TEX_FILTER;
         if (!((ids >> i) & 1u)) continue;
         s->e[n] = (VkSpecializationMapEntry){ .constantID = i, .offset = n * (uint32_t)sizeof(VkBool32),
                                               .size = sizeof(VkBool32) };
