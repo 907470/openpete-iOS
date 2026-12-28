@@ -207,6 +207,23 @@ if(NOT WIN32)
     add_test(NAME live_latch_test COMMAND live_latch_test)
 endif()
 
+# host_pacer_test - the pacer on a clock the test advances: which present rates
+# interpolate between ticks. Headers only from SDL.
+add_executable(host_pacer_test host_pacer_test.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/host_pacer.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(host_pacer_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/runtime
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/third_party/SDL/include)
+set_target_properties(host_pacer_test PROPERTIES C_STANDARD 11)
+if(NOT WIN32)
+    target_link_libraries(host_pacer_test PRIVATE m)
+endif()
+add_test(NAME host_pacer_test COMMAND host_pacer_test)
+
 # render_res_test - the --resolution grammar and the base-image arithmetic
 # (render_res.c): strict parser, pack round trip, the N width rule, the bound
 # steps and the per-axis filter choice. Pure C, no device.

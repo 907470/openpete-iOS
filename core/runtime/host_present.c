@@ -982,7 +982,7 @@ static void disc_wait_repaint(const host_session_t* S, const host_iter_t* it) OP
  * a sim_due iteration the tail has not advanced it yet). Under eager, a
  * non-drawing iteration produces whatever of the plan still fits 0.5 ms
  * before it; nothing is presented from here. The inline intermediate
- * present runs only at a render rate above the sim rate, on an iteration
+ * present runs only at a render rate above the tick rate, on an iteration
  * that made no canonical present, outside a skip fast-forward. While the
  * image is held over a discarded runahead lead (runahead_image_held) nothing
  * is produced, presented or repainted.

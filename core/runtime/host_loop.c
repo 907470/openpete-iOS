@@ -131,7 +131,7 @@ static op_time_t host_vbl_stamp(host_vbl_stamp_t* st, unsigned frame, op_time_t 
 
 /** @brief Snapshot the transform-bearing regions into the interp ring while the game fiber is yielded (consistent RAM), stamped by the VBL clock.
  *
- * No-op inside the ring unless --render-fps exceeds the sim rate.
+ * No-op inside the ring unless --render-fps exceeds the tick rate.
  * @param sim_period_ns The iteration's VBL period. */
 static void tick_interp_capture(op_time_t sim_period_ns) OP_REQUIRES(sim)
 {
