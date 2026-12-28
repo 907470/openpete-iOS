@@ -7,9 +7,10 @@
  * in place of the runs (OP_FORM_STOCK). The filter returns no colour, so one
  * filter serves every material.
  *
- * Included by both engine halves of openpete_psx_material.glsl where
- * OP_FILTER_FORM is defined, after their inputs; a module without it holds
- * nothing of this file. The engine defines, ahead of that header:
+ * Included where OP_FILTER_FORM is defined, after their inputs, by both engine
+ * halves of openpete_psx_material.glsl and by the engine's own stages
+ * (psx_tap_form_stage.glsl, terrain.frag); a module without it holds nothing of
+ * this file. The engine defines, ahead of that:
  *
  *   OP_FILTER_FORM       1
  *   OP_FILTER_FOOTPRINT  which texels the filter gets and may name:
@@ -115,9 +116,10 @@ const float op_hold_ = 0.0;
 #ifndef OP_FORM_ALPHA_KEPT
 #define OP_FORM_ALPHA_KEPT 0
 #endif
-/* 1: a face no material stands on. The texture says which texels are on, the
- * sum takes the stock colours, and its result is bounded once. No run of
- * op_material(), which the module then need not define. */
+/* 1: a face no material stands on, which every stage of the engine draws. The
+ * texture says which texels are on, the sum takes the stock colours, and its
+ * result is bounded once. No run of op_material(), which the module then need not
+ * define. */
 #ifndef OP_FORM_STOCK
 #define OP_FORM_STOCK 0
 #endif
@@ -243,8 +245,8 @@ void op_filter(OpTexel t[OP_TEXELS], vec2 f, vec2 px, inout ivec2 at[OP_PICKS], 
 void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS]);
 #endif
 /* Whether the last call of op_filter() was cut short (OP_FILTER_SPENT). Defined
- * at the end of openpete_psx_material.glsl, after the filter's text, whose names
- * the expression holds. */
+ * after the filter's text (psx_tap_form_text.glsl), whose names the expression
+ * holds. */
 #ifdef OP_FILTER_SPENT
 bool op_form_spent_();
 #define OP_FORM_SPENT_ op_form_spent_()

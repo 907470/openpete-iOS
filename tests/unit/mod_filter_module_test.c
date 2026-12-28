@@ -8,24 +8,32 @@
  * the name openpete_filter_text.glsl; the material's text, or none with
  * OP_FORM_STOCK 1 for a face no material stands on.
  *
+ * A face no material stands on is drawn by the engine's own stage: its source
+ * (mod_filter_stages.h), compiled with the stage's defines and the filter's ahead
+ * of it, the filter's text under the same name.
+ *
  * Checked: every profile with every filter below, under a material and without
  * one, written out and as loops, compiles, passes spirv-val when a validator is
  * given, and holds op_filter(), the material exactly where it has one, and the
- * question whether the filter was cut short exactly where the filter has it. A
- * material may use a name the filter's text uses. Defines that contradict one
- * another are refused, each by its own #error.
+ * question whether the filter was cut short exactly where the filter has it. The
+ * same for every stage of the engine; and the list of these has a row for each
+ * filtered twin the engine was built with. A material may use a name the filter's
+ * text uses. Defines that contradict one another are refused, each by its own
+ * #error.
  *
  * A face without a material is drawn on the host besides, by the walked scene's
  * module of the header and by the engine's scene stage (mod_filter_face.h): its
  * class is the one of its texels, though divisions err, and no texel is read past
  * the image.
  *
- * Usage: mod_filter_module_test <sdk-dir> [<spirv-val>]
+ * Usage: mod_filter_module_test <sdk-dir> <engine-spv-dir> [<spirv-val>]
  * Exit 0 when all of it holds, 1 otherwise. */
+#include "mod_filter_stages.h"
 #include "mod_filter_face.h"
 #include "mod_glsl.h"
 #include "mod_spv_reflect.h"
 
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -249,6 +257,55 @@ static void check_module(bench_t* b, size_t profile, const filter_t* f, int mate
     judge(b, k_profiles[profile].name, f, material, loops, w, n, log);
 }
 
+/** @brief Compile and check a stage of the engine with a filter: its source as it is staged, everything else ahead of it.
+ *
+ * @param b The test; its counts move.
+ * @param s The stage.
+ * @param f The filter.
+ * @param loops Whether the passes stay loops. */
+static void check_stage(bench_t* b, const openpete_mod_filter_stage_t* s, const filter_t* f, int loops) {
+    char defines[1024], preamble[1280], path[512], log[128];
+    uint32_t* w = NULL;
+    snprintf(log, sizeof log, "%s/module.log", b->dir);
+    remove(log);
+    filter_defines(f, 0, loops, defines, sizeof defines);
+    snprintf(preamble, sizeof preamble, "%s%s", s->defines, defines);
+    snprintf(path, sizeof path, "%s/shaders/%s", b->sdk, s->source);
+    char* source = openpete_mod_glsl_read_file(path, NULL);
+    const int put = put_file(b, "openpete_filter_text.glsl", f->text, strlen(f->text), path, sizeof path);
+    snprintf(path, sizeof path, "%s/module.frag", b->dir);
+    openpete_mod_glsl_input_t in;
+    openpete_mod_glsl_input_init(&in, source, OPENPETE_MOD_GLSL_STAGE_FRAG, NULL, path, b->sdk);
+    in.preamble = preamble;
+    const size_t n = source && put == 0
+        ? openpete_mod_glsl_compile(&in, NULL, log, &w) : 0;
+    for (int select = 0; select < 3 && strcmp(s->stock, "psx_scene.frag.spv") == 0; select++) check_drawn(b, s->stock, f, w, n, select);
+    judge(b, s->stock, f, 0, loops, w, n, log);
+    free(source);
+}
+
+/** @brief Check that the list of stages has each filtered twin of the engine's build, the censuses' and the drop shadow's left out.
+ *
+ * @param b The test; its counts move.
+ * @param dir The directory of the engine's .spv files. */
+static void check_list(bench_t* b, const char* dir) {
+    static const char k_end[] = "_filt.frag.spv";
+    int twins = 0;
+    DIR* d = opendir(dir);
+    for (struct dirent* e; d && (e = readdir(d)) != NULL;) {
+        char stock[256];
+        const char* end = strstr(e->d_name, k_end);
+        if (!end || strstr(e->d_name, "_census") || strncmp(e->d_name, "shadow_decal_tex", 16) == 0) continue;
+        snprintf(stock, sizeof stock, "%.*s.frag.spv", (int)(end - e->d_name), e->d_name);
+        twins++;
+        if (openpete_mod_filter_stage_find(stock)) continue;
+        b->failed++;
+        printf("FAIL %s: a filtered twin that mod_filter_stages.c does not list\n", stock);
+    }
+    if (d) closedir(d);
+    if (!twins) { b->failed++; printf("FAIL %s holds no filtered twin\n", dir); }
+}
+
 /** @brief Check that defines which contradict one another are refused by the #error that names the reason.
  *
  * @param b The test; its counts move.
@@ -295,16 +352,20 @@ static void check_refusals(bench_t* b) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2 || argc > 3) {
-        fprintf(stderr, "usage: %s <sdk-dir> [<spirv-val>]\n", argv[0]);
+    if (argc < 3 || argc > 4) {
+        fprintf(stderr, "usage: %s <sdk-dir> <engine-spv-dir> [<spirv-val>]\n", argv[0]);
         return 1;
     }
-    bench_t b = { .sdk = argv[1], .spirv_val = argc == 3 && argv[2][0] ? argv[2] : NULL,
+    bench_t b = { .sdk = argv[1], .spirv_val = argc == 4 && argv[3][0] ? argv[3] : NULL,
                   .dir = "/tmp/mod_filter_module_test.XXXXXX" };
     if (!mkdtemp(b.dir)) { perror("mkdtemp"); return 1; }
     for (size_t p = 0; p < sizeof k_profiles / sizeof k_profiles[0]; p++)
         for (size_t i = 0; i < sizeof k_filters / sizeof k_filters[0]; i++)
             for (int way = 0; way < 4; way++) check_module(&b, p, &k_filters[i], way & 1, way >> 1);
+    for (int i = 0; openpete_mod_filter_stage(i); i++)
+        for (size_t k = 0; k < sizeof k_filters / sizeof k_filters[0]; k++)
+            check_stage(&b, openpete_mod_filter_stage(i), &k_filters[k], (i + (int)k) & 1);
+    check_list(&b, argv[2]);
     check_refusals(&b);
     static const char* const k_left[] = { "openpete_filter_text.glsl", "module.log", "module.spv" };
     for (size_t i = 0; i < sizeof k_left / sizeof k_left[0]; i++) {

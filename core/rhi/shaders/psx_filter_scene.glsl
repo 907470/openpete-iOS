@@ -327,4 +327,13 @@ vec4 op_sf_paint(vec2 uv, ivec2 ti, float alpha)
     return vec4(1.0, (4.0 - dot(k, vec4(1.0))) * 64.0 / 255.0, ((band ? 128.0 : 64.0) OP_SF_PAINT_WALK) / 255.0, 1.0);
 }
 
+/* What a stage calls: OP_SF_QUAD(uv) ahead of every discard, OP_SF_TEXEL for the
+ * filtered texel, and OP_SF_LIT for its colour where rgb is the one after fog and
+ * modulation. With a mod's filter psx_tap_form_stage.glsl defines the three. */
+#ifndef OP_FILTER_FORM
+#define OP_SF_QUAD(uv)
+#define OP_SF_TEXEL(uv, ti, alpha) op_sf_shade(uv, ti, alpha)
+#define OP_SF_LIT(rgb, sf, col) op_sf_band(rgb, sf.c2, col)
+#endif
+
 #endif /* OPENPETE_PSX_FILTER_SCENE_GLSL */
