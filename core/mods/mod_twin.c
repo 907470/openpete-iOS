@@ -1,5 +1,6 @@
 /* mod_twin.c - the filtered twins of a material's fragment modules (see mod_twin.h). */
 #include "mod_twin.h"
+#include "mod_spv_alpha.h"
 
 #include "openpete_fnv1a64.h"
 #include "openpete_log.h"
@@ -54,6 +55,7 @@ void mod_twin_take(openpete_mod_twin* t, int profile, uint32_t* spv, size_t n, c
     }
     t->spv[profile] = spv;
     t->words[profile] = n;
+    if (openpete_mod_spv_alpha_kept(spv, n, OPENPETE_MOD_SPV_MATERIAL_FN, NULL)) t->alpha_kept |= 1u << profile;
 }
 
 void mod_twin_release(openpete_mod_twin* t) {
@@ -88,4 +90,9 @@ const uint32_t* openpete_mods_twin_words(const openpete_mod_twin* t, int profile
     const int ready = t && openpete_mods_twin_state(t) == OPENPETE_MOD_TWIN_READY;
     *n = ready ? t->words[profile] : 0;
     return ready ? t->spv[profile] : NULL;
+}
+
+int openpete_mods_twin_alpha_kept(const openpete_mod_twin* t, int profile) {
+    return t && profile >= 0 && profile < OPENPETE_MOD_TWIN_PROFILES &&
+           openpete_mods_twin_state(t) == OPENPETE_MOD_TWIN_READY && ((t->alpha_kept >> profile) & 1u);
 }

@@ -1687,6 +1687,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
             ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
             ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
             ${CMAKE_SOURCE_DIR}/core/host/sha256.c
@@ -1763,6 +1764,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         mod_material_link_test.c
         mod_material_link_vk.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
@@ -1813,6 +1815,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_filter.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
@@ -1875,6 +1878,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_filter.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
@@ -1913,6 +1917,46 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         set_tests_properties(mod_filter_state_tsan PROPERTIES LABELS "mods;tsan"
             ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1 exitcode=66")
     endif()
+
+    # mod_spv_alpha_test - whether a compiled material hands its texel's alpha
+    # back unchanged and drops no pixel (core/mods/mod_spv_alpha.c), over
+    # small sources whose answer is known. The _planted test links a copy of
+    # the trace that keeps the first path into a block and forgets the others,
+    # and passes when the cases that hang on it come out wrong.
+    set(_alpha_src ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c)
+    set(_alpha_bad ${CMAKE_CURRENT_BINARY_DIR}/mod_spv_alpha_planted.c)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_alpha_src})
+    file(READ ${_alpha_src} _alpha_text)
+    string(REPLACE "(uint8_t)(in[v] & f->cur[v])" "in[v]" _alpha_text_bad "${_alpha_text}")
+    if(_alpha_text_bad STREQUAL _alpha_text)
+        message(FATAL_ERROR "mod_spv_alpha_test: the line that joins two paths is not in ${_alpha_src}")
+    endif()
+    file(GENERATE OUTPUT ${_alpha_bad} CONTENT "${_alpha_text_bad}")
+    foreach(_alpha_case IN ITEMS "mod_spv_alpha_test|${_alpha_src}|" "mod_spv_alpha_planted_test|${_alpha_bad}|--planted")
+        string(REPLACE "|" ";" _alpha_case "${_alpha_case}")
+        list(GET _alpha_case 0 _alpha_name)
+        list(GET _alpha_case 1 _alpha_trace)
+        list(GET _alpha_case 2 _alpha_arg)
+        add_executable(${_alpha_name}
+            mod_spv_alpha_test.c
+            ${_alpha_trace}
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+            ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+            ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+            ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+        target_include_directories(${_alpha_name} PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/mods
+            ${CMAKE_SOURCE_DIR}/third_party)
+        target_include_directories(${_alpha_name} SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(${_alpha_name} PRIVATE
+            glslang glslang-default-resource-limits)
+        set_target_properties(${_alpha_name} PROPERTIES C_STANDARD 11)
+        add_dependencies(${_alpha_name} spyro1_sdk_stage)
+        add_test(NAME ${_alpha_name} COMMAND ${_alpha_name} ${_shader_dir}/sdk ${_alpha_arg})
+        set_tests_properties(${_alpha_name} PROPERTIES LABELS "mods")
+    endforeach()
 endif()
 
 # rhi_smoketest --headless - the RHI self-checking cases on a surfaceless
@@ -2666,6 +2710,7 @@ set(RHI_STRESS_SOURCES
     ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
     ${CMAKE_SOURCE_DIR}/core/host/sha256.c

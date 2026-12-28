@@ -33,6 +33,7 @@
 #include "mod_glsl.h"
 #include "mod_shader_stamp.h"
 #include "mod_shader_ihash.h"
+#include "mod_spv_alpha.h"
 #include "mod_spv_cdata.h"
 #include "mod_spv_reflect.h"
 #include "mod_mat_link.h"
@@ -155,6 +156,9 @@ typedef struct {
      * profile count prepared, 0 for anything else. */
     openpete_mod_link_member_t link[OPENPETE_MOD_LINK_PROFILES];
     int         link_n;
+    /* Bit p: profile p's module (the cdata order) is proven to keep the alpha
+     * of its texel and to drop no pixel (mod_spv_alpha.h). */
+    unsigned    alpha_kept;
     /* The build key of the stock module (shader_source_key), empty for a
      * prebuilt; and the filtered twins of the walked profiles, made with the
      * table entry of a material fragment built from source. */
@@ -257,13 +261,29 @@ static void shader_tables_log(const mod_shader_t* sh, const char* id, unsigned m
                        sh->cdata[p].tables, sh->cdata[p].len);
 }
 
-/** @brief Finish a shader's modules for the table: move their constant tables (shader_move_tables) and hash the terrain profile.
+/** @brief Return the mask of a material fragment's profiles whose module, as it is bound, is proven to keep the alpha (mod_spv_alpha.h).
+ *
+ * @param sh The shader, its tables moved.
+ * @return Bit p per proven profile, in the MOD_SHADER_PROFILES order; 0 for anything but a material fragment. */
+static unsigned shader_alpha_mask(const mod_shader_t* sh) {
+    const uint32_t* spv[MOD_SHADER_PROFILES] = { sh->spv, sh->spv_ter, sh->spv_portal, sh->spv_actor };
+    const size_t words[MOD_SHADER_PROFILES] = { sh->spv_words, sh->spv_ter_words, sh->spv_portal_words,
+                                                sh->spv_actor_words };
+    unsigned mask = 0;
+    for (int p = 0; sh->stage == OPENPETE_MOD_GLSL_STAGE_FRAG && p < MOD_SHADER_PROFILES; p++)
+        if (spv[p] && openpete_mod_spv_alpha_kept(spv[p], words[p], OPENPETE_MOD_SPV_MATERIAL_FN, NULL))
+            mask |= 1u << p;
+    return mask;
+}
+
+/** @brief Finish a shader's modules for the table: move their constant tables (shader_move_tables), hash the terrain profile and read which profiles keep the alpha.
  *
  * @param sh The shader, its profiles loaded.
  * @return The profile mask of moved tables, for shader_tables_log. */
 static unsigned shader_finish_modules(mod_shader_t* sh) {
     const unsigned moved = shader_move_tables(sh);
     sh->spv_ter_hash = sh->spv_ter ? openpete_fnv1a64(sh->spv_ter, sh->spv_ter_words * 4u) : 0u;
+    sh->alpha_kept = shader_alpha_mask(sh);
     return moved;
 }
 
@@ -1457,6 +1477,12 @@ static const uint32_t* shader_spv_actor(int handle, size_t* words) {
     if (!sh->live || !sh->spv_actor) return NULL;
     *words = sh->spv_actor_words;
     return sh->spv_actor;
+}
+
+int openpete_mods_shader_alpha_kept(int handle, int profile) {
+    if (handle < 0 || handle >= shader_count() || profile < 0 || profile >= MOD_SHADER_PROFILES) return 0;
+    const mod_shader_t* sh = shader_at(handle);
+    return sh->live && ((sh->alpha_kept >> profile) & 1u);
 }
 
 const struct openpete_mod_link_member* openpete_mods_shader_link(int handle, int profile) {
@@ -3306,6 +3332,16 @@ static void chain_fill_gpu(chain_module_t* cm, int vvar, openpete_mod_material_g
 }
 
 int openpete_mods_material_chain_modules(void) { return s_chain_mod_n; }
+
+int openpete_mods_material_chain_alpha_kept(int module, int profile) {
+    if (module < 0 || module >= s_chain_mod_n || profile < 0 || profile > OPENPETE_MATERIAL_CHAIN_PROFILES ||
+        openpete_mods_material_chain_compile_state(module) != 1)
+        return 0;
+    const chain_module_t* cm = s_chain_mods[module];
+    const openpete_mod_link_module_t* m =
+        profile == OPENPETE_MATERIAL_CHAIN_PROFILES ? &cm->actor : &cm->mod[profile];
+    return m->words && m->alpha_kept;
+}
 
 int openpete_mods_material_chain_gpu(int module, int vvar, openpete_mod_material_gpu_t* out) {
     if (!out || module < 0 || module >= s_chain_mod_n ||

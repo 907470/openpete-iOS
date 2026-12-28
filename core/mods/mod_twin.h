@@ -45,6 +45,7 @@ struct openpete_mod_twin {
     size_t            table_len[OPENPETE_MOD_TWIN_PROFILES];
     uint32_t*         spv[OPENPETE_MOD_TWIN_PROFILES];        /* the twins; NULL for none */
     size_t            words[OPENPETE_MOD_TWIN_PROFILES];
+    unsigned          alpha_kept; /* bit p: profile p's twin is proven to keep the alpha (mod_spv_alpha.h) */
 };
 
 /** @brief Create a twin record with one reference.

@@ -16,6 +16,7 @@
 #include "openpete_env_rows.h"
 #include "mod_glsl.h"
 #include "mod_glsl_tokens.h"
+#include "mod_spv_alpha.h"
 #include "mod_spv_reflect.h"
 #include "../host/sha256.h"
 
@@ -1085,7 +1086,7 @@ int openpete_mod_link_build_compile(openpete_mod_link_ctx_t* ctx, int contract, 
     return rc;
 }
 
-/** @brief Refuse a compiled combined module that declares Float64 or whose op_material reaches a discard, else move its constant tables.
+/** @brief Refuse a compiled combined module that declares Float64 or whose op_material reaches a discard, else move its constant tables and read whether it keeps the alpha.
  *
  * @return 0, or -1 when refused. */
 static int build_compile_post(openpete_mod_link_module_t* out) {
@@ -1100,6 +1101,7 @@ static int build_compile_post(openpete_mod_link_module_t* out) {
         return -1;
     }
     module_move_tables(out);
+    out->alpha_kept = openpete_mod_spv_alpha_kept(out->spv, out->words, OPENPETE_MOD_SPV_MATERIAL_FN, NULL);
     return 0;
 }
 

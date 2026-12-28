@@ -1919,6 +1919,17 @@ const uint32_t* openpete_mods_shader_spv_terrain(int handle, size_t* words);
  * @param words Receives the word count; may be NULL.
  * @return The words, or NULL. */
 const uint32_t* openpete_mods_shader_spv_portal(int handle, size_t* words);
+/** @brief Return whether one profile's module of a material fragment is proven to hand back its texel's alpha unchanged on every path and never to drop the pixel.
+ *
+ * Read from the module the profile binds (mod_spv_alpha.h), prebuilt modules
+ * included. The profiles are separate compiles, so ask for the one bound: a
+ * draw that falls back to the stock profile asks for stock. 0 says "not
+ * proven": the material may leave out a pixel its texel paints, or paint one
+ * its texel leaves out.
+ * @param handle Fragment shader handle.
+ * @param profile 0 stock, 1 terrain, 2 portal, 3 actor.
+ * @return 1 when proven, 0 otherwise, for a handle or profile out of range, and for a profile with no module. */
+int openpete_mods_shader_alpha_kept(int handle, int profile);
 struct openpete_mod_link_member;
 /** @brief Return a material fragment shader's prepared composition member for one profile (mod_mat_link.h).
  *
@@ -2181,6 +2192,12 @@ uint64_t openpete_mods_twin_stage(const struct openpete_mod_twin* t, int profile
  * @param n Receives the word count, 0 for none.
  * @return The words, valid as long as the record's shader, or NULL. */
 const uint32_t* openpete_mods_twin_words(const struct openpete_mod_twin* t, int profile, size_t* n);
+/** @brief Return whether one profile's filtered module is proven to keep the alpha and drop no pixel, as openpete_mods_shader_alpha_kept.
+ *
+ * @param t The record, or NULL.
+ * @param profile OPENPETE_MOD_TWIN_STOCK, _PORTAL or _ACTOR.
+ * @return 1 when proven, 0 otherwise and while the record is not built. */
+int openpete_mods_twin_alpha_kept(const struct openpete_mod_twin* t, int profile);
 
 /* Material selectors (declarative and per-instance) - draw-time resolve
  * for the batcher.
@@ -2500,6 +2517,12 @@ int  openpete_mods_material_chain_gpu(int module, int vvar, openpete_mod_materia
  *
  * @return The count. */
 int  openpete_mods_material_chain_modules(void);
+/** @brief Return whether a combined module is proven to keep the alpha and drop no pixel, as openpete_mods_shader_alpha_kept: only when every member of the set does in that profile.
+ *
+ * @param module The module id.
+ * @param profile The chain profile (0 stock, 1 portal, OPENPETE_MATERIAL_CHAIN_TERRAIN, _DECAL), or OPENPETE_MATERIAL_CHAIN_PROFILES for the actor module.
+ * @return 1 when proven, 0 otherwise, for an unknown module, one not compiled yet and a profile with no module. */
+int  openpete_mods_material_chain_alpha_kept(int module, int profile);
 /** @brief Describe one module set's decal-contract module and vertex variant as a decal draw's GPU description.
  *
  * @param module The module id.

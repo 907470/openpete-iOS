@@ -257,6 +257,7 @@ add_library(openpete_core STATIC
     mods/mod_glsl.c
     mods/mod_spv_cdata.c
     mods/mod_spv_reflect.c
+    mods/mod_spv_alpha.c
     mods/mod_mat_link.c
     mods/mod_filter.c
     mods/mod_filter_mark.c

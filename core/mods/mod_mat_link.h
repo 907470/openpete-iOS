@@ -24,7 +24,7 @@
  * builtins, header names and fields reached after `.`.
  *
  * Depends on mod_glsl.c (glslang), mod_spv_reflect.c, mod_spv_cdata.c and
- * the SHA-256 helper; no GPU, no loader. mod_shader.c prepares members at
+ * mod_spv_alpha.c and the SHA-256 helper; no GPU, no loader. mod_shader.c prepares members at
  * registration; the mod_material_link test builds modules from the census
  * shaders and fixtures. */
 #ifndef OPENPETE_MOD_MAT_LINK_H
@@ -112,6 +112,7 @@ typedef struct {
     openpete_mod_spv_cdata_t cdata;   /* the moved constant tables                  */
     int       cases;      /* distinct members: the switch's case ids 0..cases-1     */
     int       kills;      /* refused: the dispatcher reaches a discard              */
+    int       alpha_kept; /* proven: every member keeps the alpha and drops no pixel (mod_spv_alpha.h) */
     char      log[512];   /* the failure, when the build failed                     */
 } openpete_mod_link_module_t;
 
