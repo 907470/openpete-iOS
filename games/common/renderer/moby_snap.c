@@ -96,7 +96,7 @@ typedef struct {
  * @return The time. */
 static uint64_t ms_mono_ns(void) {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(CLOCK_MONOTONIC, &ts);   /* clock-guard: wall: a phase's span for the census and the trace */
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 
@@ -995,7 +995,7 @@ static int ms_census_on(void) {
  * @return The time. */
 static uint64_t ms_cpu_ns(void) {
     struct timespec ts;
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);   /* clock-guard: wall: a resolve's CPU time for the census */
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 

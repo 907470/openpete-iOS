@@ -1703,7 +1703,7 @@ static inline void rt_add(int slot, uint64_t t0, long n) {
  * @return The CPU time, or 0. */
 static uint64_t rt_cpu_ns(void) {
     if (!rank_time_on()) return 0;
-    struct timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    struct timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);   /* clock-guard: wall: a stage's CPU time for the cost line */
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 static double s_rt_cpu_us[RT_N];
@@ -1774,7 +1774,7 @@ static uint64_t mst_now(void) {
     const int on = op_prof_on();
     s_msp_on = on && msp_enabled();
     if (!on) return 0;
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);   /* clock-guard: wall: a stage's span for the trace */
     uint64_t ns = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
     return ns ? ns : 1;
 }
@@ -11180,7 +11180,7 @@ static int rr_negctl_on(void) {
  * @return The clock, or 0. */
 static uint64_t rr_clock(void) {
     if (rr_mode() != 2) return 0;
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);   /* clock-guard: wall: a run's census time for the log */
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 /** @brief Grow an array to hold at least need elements, doubling from 256.
@@ -13576,10 +13576,10 @@ static int moby_tie_census_keep(int i, int b, int ord) OP_REQUIRES(sim) {
     const long v0 = s_tie_visits;
     const int n0 = s_tie_face_stamp == stamp ? s_tie_face_n : 0;
     struct timespec ta, tb, tc;
-    clock_gettime(CLOCK_MONOTONIC, &ta);
+    clock_gettime(CLOCK_MONOTONIC, &ta);   /* clock-guard: wall: the tie census's cost */
     const int hit = moby_tie_keep(i, b, ord);
-    clock_gettime(CLOCK_MONOTONIC, &tb);
-    clock_gettime(CLOCK_MONOTONIC, &tc);
+    clock_gettime(CLOCK_MONOTONIC, &tb);   /* clock-guard: wall: the tie census's cost */
+    clock_gettime(CLOCK_MONOTONIC, &tc);   /* clock-guard: wall: the read's own cost */
     s_tie_cen.ns += (uint64_t)((tb.tv_sec - ta.tv_sec) * 1000000000L + (tb.tv_nsec - ta.tv_nsec));
     s_tie_cen.ns_clock += (uint64_t)((tc.tv_sec - tb.tv_sec) * 1000000000L + (tc.tv_nsec - tb.tv_nsec));
     s_tie_cen.visits += s_tie_visits - v0;
@@ -14266,7 +14266,7 @@ static void pfc_atexit(void) { pfc_print("final"); }
 /** @brief A monotonic nanosecond stamp for the check's timings.
  * @return The stamp. */
 static uint64_t pfc_ns(void) {
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);   /* clock-guard: wall: an emit's length for the check's line */
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 

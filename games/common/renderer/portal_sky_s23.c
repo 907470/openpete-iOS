@@ -1733,7 +1733,7 @@ static void psk_band_census(const psk_entry* E, const psk_cam* cam) {
  * @param who The building thread's name, for the log line. */
 static void psk_build_entry(psk_ctx* C, psk_entry* E, const char* who) {
     if (!C || E->nl <= 0) return;
-    const op_time_t t0 = op_now();
+    const op_time_t t0 = op_now();   /* clock-guard: wall: the build's length for the log */
     const psk_pic* P = &E->pic;
     psk_grid_build(P, &C->G);
     psk_cam cam;
@@ -1748,7 +1748,8 @@ static void psk_build_entry(psk_ctx* C, psk_entry* E, const char* who) {
     }
     OPL_INFO_F("portal", "picture of level %d: %d of %d vertices registered against the sky of level %d, "
                "%d extension triangles, %d of them the strip (%.1f ms, %s)", E->level, matched, P->nv,
-               k >= 0 ? E->L[k]->level : -1, E->n, E->nstrip, (double)(op_now() - t0) / 1e6, who);
+               k >= 0 ? E->L[k]->level : -1, E->n, E->nstrip,
+               (double)(op_now() - t0) / 1e6, who);   /* clock-guard: wall: the build's length for the log */
     if (k >= 0 && psk_census_on()) psk_band_census(E, &cam);
 }
 

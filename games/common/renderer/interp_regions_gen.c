@@ -522,7 +522,7 @@ void game_interp_stage_captured_pool(uint32_t base, uint32_t n, uint32_t stride,
 
 void game_interp_stage_captured_mobys(void) OP_REQUIRES(sim) {
     const uint32_t stride = game_layout.moby.array_stride;
-    const op_time_t t0 = stash_census_on() ? op_now() : 0;
+    const op_time_t t0 = stash_census_on() ? op_now() : 0;   /* clock-guard: wall: the census line's span */
     uint32_t staged = 0;
     for (uint32_t i = 0; i < s_captured_n; i++) {
         const openpete_interp_obj_t* o = openpete_interp_objs_find(s_captured[i].key);
@@ -531,7 +531,7 @@ void game_interp_stage_captured_mobys(void) OP_REQUIRES(sim) {
     }
     if (stash_census_on())
         fprintf(stderr, "[moby-led-stage f=%u] captured=%u staged=%u ns=%lld\n", openpete_frame,
-                s_captured_n, staged, (long long)(op_now() - t0));
+                s_captured_n, staged, (long long)(op_now() - t0));   /* clock-guard: wall: the census line's span */
 }
 
 const uint8_t* game_interp_capture_moby_record(uint32_t key, uint32_t m) OP_REQUIRES(sim) {

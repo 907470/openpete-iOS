@@ -1386,6 +1386,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME worker_line_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_worker_line_guard.py)
     set_tests_properties(worker_line_guard_selftest PROPERTIES LABELS "fence")
+    # The clock fence's own tests: a planted read in each kind of guarded file
+    # refuses, the marked forms pass, a listed file that is gone refuses.
+    add_test(NAME clock_guard_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_clock_guard.py)
+    set_tests_properties(clock_guard_selftest PROPERTIES LABELS "fence")
     # The environment-write fence's own tests: planted writes outside a boot
     # function refuse, boot writes and non-calls pass, a stale boot entry
     # refuses, a root with no write is VACUOUS.
