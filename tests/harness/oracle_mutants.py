@@ -98,6 +98,13 @@ BY_HAND = [
     ("a late loop is excused in every row", JUDGE, "    if run.want[\"windowed\"]:\n        late", "    if True:\n        late"),
     ("any slip is a late loop", JUDGE, "LATE_LOOP.fullmatch(x[1])]", "'sim slip' in x[1]]"),
     ("a late loop may be an error", JUDGE, 'if x[0] == "warn" and LATE_LOOP', "if LATE_LOOP"),
+    ("a mod's raw address is excused in every row", JUDGE, "    if run.want[\"mods\"]:\n", "    if True:\n"),
+    ("any text that begins as advice is excused", JUDGE, "form.fullmatch(text)", "form.match(text)"),
+    ("advice about a mod may be an error", JUDGE, 'if level == "warn" and (m := form', "if (m := form"),
+    ("every warning about mods is advice", JUDGE, "        if about:\n", "        if about or text.startswith(('mods: ', 'mod:')):\n            about = about or ('is there', '-')\n"),
+    ("the gate forgets that mods were given", GATE, "MODS_OFF=() MODS_GIVEN=1", "MODS_OFF=()"),
+    ("every run was given mods", GATE, 'MODS_OFF=(--mods "") MODS_GIVEN=0', 'MODS_OFF=(--mods "") MODS_GIVEN=1'),
+    ("the findings are not shown", "scripts/lib/oracle_call.sh", '$2 == "FAIL" || ', ""),
     ("only errors are complaints", JUDGE, 'startswith(("err", "warn"))]', 'startswith("err")]'),
     ("a complaint outside the log passes", JUDGE, "and OUTSIDE.search(text)]", "and False]"),
     ("a complaint that says FAILED passes", JUDGE, "    allowed, seen = stop_lines(run), {}\n", "    allowed, seen = stop_lines(run), {}\n    lines = [x for x in lines if 'FAILED' not in x[1]]\n"),
@@ -286,7 +293,7 @@ def by_code():
 
 def copy_tree(where):
     """Copy the tracked and new files the tests read to WHERE."""
-    names = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "--", "scripts", "tests", "tools", "games", "baselines", "packaging", "CMakeLists.txt"],
+    names = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "--", "scripts", "tests", "tools", "games", "baselines", "packaging", "CMakeLists.txt", "core/mods"],
                            cwd=ROOT, check=True, capture_output=True, text=True).stdout.splitlines()
     for name in names:
         source = ROOT / name

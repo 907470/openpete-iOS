@@ -574,9 +574,9 @@ set +e
 # A forwarded --mods-dir is a mod run by intent (the modtest harness and
 # check_mods.sh gate mods against the oracle): the fixture's enabled.txt
 # then selects the mods, as it does outside the gate.
-MODS_OFF=(--mods "")
+MODS_OFF=(--mods "") MODS_GIVEN=0
 for _a in "${PASSTHRU[@]}"; do
-    [[ $_a == --mods-dir || $_a == --mods-dir=* ]] && MODS_OFF=()
+    [[ $_a == --mods-dir || $_a == --mods-dir=* ]] && MODS_OFF=() MODS_GIVEN=1
 done
 # A Windows exe gets every OPENPETE_* variable now set, as the Linux child
 # inherits them: the sandbox, card directory and thread-role report through
@@ -713,7 +713,7 @@ python3 tools/oracle_verdict.py expect "$VERDICT_DIR/expect.json" \
     records="$RECORDS" truncate="$TRUNCATE" reach="$_reach" exit_code="$rc" binary="$(sha256sum < "$BIN" | cut -c1-64)" module="$MODULE" module_ran="$MODULE_RAN" disc="$_disc" \
     gte=1 tolerated="$TOLERATED" \
     clock="$(is "$CLOCK")" replay="$_replay" load_windows="$(is "${OPENPETE_PSXTRACE_LOAD_WINDOWS:-0}")" schedule="$_schedule" \
-    windowed="$(is "$WINDOWED")" reextract="$(is "$REEXTRACT")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" \
+    windowed="$(is "$WINDOWED")" mods="$(is "$MODS_GIVEN")" reextract="$(is "$REEXTRACT")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" \
     native_feed="$_native" terrain_cache="$_cache" sector_filled="$_filled" \
     runahead="$_runahead" scan_watch="$SCAN_WATCH" ident_audit="$(is "${OPENPETE_IDENT_AUDIT:-}")" \
     card_left="$_card_left" card_reference="$_card_reference" \

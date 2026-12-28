@@ -257,6 +257,54 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(len(found), len(texts), (row, lines, found))
             self.assertTrue(all(f.startswith(t) for f, t in zip(found, texts)), found)
 
+    def said_of_mods(self, row, lines, errors=0):
+        """Return the findings and the notes about mods of a run of ROW whose log holds LINES, ERRORS of them errors."""
+        want, log = oracle_fake.healthy(row)
+        log = log.replace("said 0 error(s) and 0 ", f"said {errors} error(s) and {len(lines) - errors} ").replace("music: summary", "".join(f"  1.0000 {line}\n" for line in lines) + "music: summary")
+        result = ov.judge(want, log)
+        return [f["text"] for f in result["findings"]], [n for n in result["notes"] if n.startswith("mods: ")]
+
+    ADVICE = ("mods: raw-probe uses raw-tier addresses: unstable across engine/decomp updates and region-pinned",
+              'mod:raw-probe: "func_80012480" is a legacy raw alias (function has been renamed) - resolved to 0x80012480; update the mod to the stable name',
+              "mod:raw-probe: override at 0x8007AE08 in the overlay window binds every overlay with a function there (api pin 6, below 7): deprecated; bind one overlay with override_ovl",
+              'mod:raw-probe: override_addr(0x80012480) from a mod built for every game (openpete_mod_game "*"): on spyro-2 it binds what this game has there, a different function on another game',
+              "mod:raw-probe: override targets PSX render function func_80012480 (0x80012480): the native renderer (--renderer vk) draws the world from gamestate and does not rasterize the PSX"
+              " ordering table, so visual changes here won't appear under vk. Draw via the mod draw API for native visuals, or run --renderer psycross to see this path.",
+              "mods: raw-probe: 12.34 ms/tick average over the last window (budget 5.0) - this mod is slowing the sim thread",
+              "mod:raw-probe: shutdown hook (exit) took 900 ms, over the 250 ms budget: signal the mod's threads and join them without waiting on more work")
+
+    def test_advice_about_mods(self):
+        """Advice to a mod's author is no complaint of a run that was given mods: each sentence whole, as a warning; in every other row it is one."""
+        self.assertEqual(len(self.ADVICE), len(ov.MOD_ADVICE))
+        for text in self.ADVICE:
+            line = f"[warn ] {text}"
+            self.assertEqual(self.said_of_mods("mods", [line])[0], [], text)
+            for row, lines, errors in (("stock", [line], 0), ("windowed", [line], 0), ("mods", [line.replace("warn ", "error")], 1), ("mods", [line + "; more"], 0), ("mods", [f"[warn ] so {text}"], 0)):
+                found = self.said_of_mods(row, lines, errors)[0]
+                self.assertEqual(len(found), 1, (row, lines, found))
+                self.assertTrue(found[0].startswith("the run says 1 time(s): "), found)
+        found, notes = self.said_of_mods("mods", [f"[warn ] {self.ADVICE[0]}", f"[warn ] {self.ADVICE[0].replace('raw-probe', 'anchor-link')}"])
+        self.assertEqual((found, notes), ([], ["mods: openpete warns 2 time(s) of a mod that overrides by a fixed address: anchor-link, raw-probe"]))
+
+    def test_a_mod_that_did_not_run(self):
+        """What says that a mod was not loaded, or lost something, stays a complaint beside the advice."""
+        for text in ('mods: enabled.txt names "raw-probe" but there is no mods/raw-probe/ folder (or <id>.zip) here - skipped (mods dir: x)', 'mods: "raw-probe" (version 1) is not loaded: another game',
+                     "mods: raw-probe: [[material]] row 1: channel 3 unsupported on spyro-1 - skipped", "mod:raw-probe: config.toml: \"a\" is an array - unsupported, ignored"):
+            found = self.said_of_mods("mods", [f"[warn ] {self.ADVICE[0]}", f"[warn ] {text}"])[0]
+            self.assertEqual(len(found), 1, (text, found))
+            self.assertIn(text[:40], found[0])
+
+    def test_the_advice_is_what_openpete_says(self):
+        """Each sentence is in the loader's sources, its values apart, so that a changed text fails here and not in a landing."""
+        said = ""
+        for name in ("mod_loader.c", "mod_chain.c"):
+            said += re.sub(r'"\s*\n\s*"', "", (ROOT / "core/mods" / name).read_text())
+        for text in self.ADVICE:
+            words = text.split(": ", 1)[1] if text.startswith("mod:") or text.startswith("mods: raw-probe:") else text.split("raw-probe ", 1)[1]
+            for part in re.split(r"0x[0-9A-F]{8}|\d+\.\d+|\b\d+\b|func_\w+|raw-probe: |\(exit\)|spyro-2|\"", words):
+                if len(part) > 12:
+                    self.assertIn(part.strip(), said.replace('\\"', '"'), text)
+
     def test_complaints_at_a_stop(self):
         """Only the line of the failure the verifier names, and the schedule's own behind it, are the stop's, once each."""
         want, log = oracle_fake.healthy()

@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle_replay as replay  # noqa: E402
 import oracle_tolerated as tolerated  # noqa: E402
 
-SCHEMA = 4
+SCHEMA = 5
 PASS, FAIL, VACUOUS, TRUNCATED, ALTERED = "PASS", "FAIL", "VACUOUS", "TRUNCATED", "ALTERED"
 EXIT = {PASS: 0, FAIL: 2, VACUOUS: 3, TRUNCATED: 4, ALTERED: 5}
 TAG = "[psx-oracle]"
@@ -64,6 +64,7 @@ FIELDS = {
     "schedule": (bool, "the golden carries the reference's schedule"),
     "replay": (str, "FILE:ROW, the stored numbers of how this golden is replayed"),
     "windowed": (bool, "the windowed row"),
+    "mods": (bool, "the caller gave the run mods: a forwarded --mods-dir"),
     "ram_guard": (bool, "the sub-tick RAM guard is armed"),
     "reextract": (bool, "the re-extract row"),
     "native_feed": (bool, "the native renderer is fed"),
@@ -694,13 +695,45 @@ def check_stop(run):
 LATE_LOOP = re.compile(r"pacer: sim slip: host stalled (\d+\.\d) ms \(dropped \d+ VBL period\(s\) of wall time\)")
 
 
+# What openpete says of a mod that runs as it asked to: advice to its author, or a time by the wall clock. A run that was given mods may say it.
+# Its other warnings about mods tell of one that was not loaded, or not as it asked, and the run is then not the one that was wanted.
+MOD_ADVICE = {name: re.compile(text.replace("ID", r"([\w.-]+)").replace("ADDR", "0x[0-9A-F]{8}")) for name, text in {
+    "overrides by a fixed address": r"mods: ID uses raw-tier addresses: unstable across engine/decomp updates and region-pinned",
+    "uses an old name": r'mod:ID: "[^"]+" is a legacy raw alias \(function has been renamed\) - resolved to ADDR; update the mod to the stable name',
+    "binds every overlay": r"mod:ID: override at ADDR in the overlay window binds every overlay with a function there \(api pin \d+, below \d+\): deprecated;"
+                           r" bind one overlay with override_ovl",
+    "binds another function on another game": r'mod:ID: \w+\([^()]*\) from a mod built for every game \(openpete_mod_game "\*"\): on [\w-]+ it binds what this game has there,'
+                                             r" a different function on another game",
+    "draws what vk does not show": r"mod:ID: override targets PSX render function \S+ \(ADDR\): the native renderer \(--renderer vk\) draws the world from gamestate and does"
+                                   r" not rasterize the PSX ordering table, so visual changes here won't appear under vk\. Draw via the mod draw API for native visuals, or run"
+                                   r" --renderer psycross to see this path\.",
+    "takes long in a tick": r"mods: ID: \d+\.\d\d ms/tick average over the last window \(budget \d+\.\d\) - this mod is slowing the sim thread",
+    "takes long to end": r"mod:ID: shutdown hook \([^()]*\) took \d+ ms, over the \d+ ms budget: signal the mod's threads and join them without waiting on more work",
+}.items()}
+
+
+def mod_advice(run, lines):
+    """Note what openpete advises of the mods a run was given, and return LINES without it."""
+    left, said = [], {}
+    for level, text in lines:
+        about = next(((name, m[1]) for name, form in MOD_ADVICE.items() if level == "warn" and (m := form.fullmatch(text))), None)
+        if about:
+            said.setdefault(about[0], []).append(about[1])
+        else:
+            left.append((level, text))
+    for name, mods in said.items():
+        run.note(f"mods: openpete warns {len(mods)} time(s) of a mod that {name}: {', '.join(sorted(set(mods)))}")
+    return left
+
+
 def check_complaints(run):
     """The run wrote no error and no warning, and as many of each as it says it wrote.
 
     The port's log and PsyCross's warnings and errors come out in one form; a line outside it that speaks of a failure is
     a complaint no one counted. Where the run stopped at a divergence, the one line that names it and the one that names
     the schedule's failure behind it are of that finding's kind, once each. A windowed run may say that its loop came
-    late (LATE_LOOP); how often and by how much is noted."""
+    late (LATE_LOOP); how often and by how much is noted. A run that was given mods may give their authors advice
+    (MOD_ADVICE); which and how often is noted."""
     said = re.findall(r"log: said (\d+) error\(s\) and (\d+) warning\(s\)", run.log)
     lines = [(m[1], m[2]) for m in LEVELLED.finditer(run.log) if m[1].startswith(("err", "warn"))]
     shown = tuple(str(sum(level.startswith(word) for level, _ in lines)) for word in ("err", "warn"))
@@ -717,6 +750,8 @@ def check_complaints(run):
         lines = [x for x in lines if x not in late]
         worst = max((float(LATE_LOOP.fullmatch(text)[1]) for _, text in late), default=0)
         run.note(f"windowed: the loop came late for the wall clock {len(late)} time(s), by {worst:.1f} ms at most, held up by the machine or by openpete")
+    if run.want["mods"]:
+        lines = mod_advice(run, lines)
     allowed, seen = stop_lines(run), {}
     for level, text in lines:
         stop = next((x for x in allowed if level == "error" and re.fullmatch(re.escape(x) + r"(?: op=0x\w+ oracle=0x\w+ \(record \d+\))?", text)), None)

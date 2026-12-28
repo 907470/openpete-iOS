@@ -291,7 +291,7 @@ if (( oracle == 0 )); then
     ok "oracle finds no difference with 4 observer mods enabled"
 else
     bad "oracle exit $oracle with observers enabled"
-    printf '%s\n' "$out" | grep -E "verdict|hard_fail" | head -3
+    printf '%s\n' "$out" | scripts/lib/oracle_call.sh --findings
 fi
 if printf '%s\n' "$out" | grep -q "raw probe #"; then
     ok "raw-probe fired (cpu-context args read)"
@@ -701,6 +701,7 @@ if python3 tools/extract_wad_entry.py --disc "$DISC" --level 11 \
         ok "byte-identical override is oracle-exact (transparent chokepoint)"
     else
         bad "oracle exit $oracle with the identity blob"
+        printf '%s\n' "$out" | scripts/lib/oracle_call.sh --findings
     fi
 else
     bad "extract_wad_entry.py failed against $DISC"

@@ -46,6 +46,7 @@ ROWS = {
     "filled": ({"sector_filled": "engaged"}, FILLED),
     "walked": ({"sector_filled": "walked"}, FILLED.replace("engaged=2", "engaged=0")),
     "watch": ({"scan_watch": True, "sector_filled": "walked"}, FILLED + "[s3-scan] watch: in-range stores=7 hits=0 (recompiler=0)\n"),
+    "mods": ({"mods": True}, ""),
     "audit": ({"ident_audit": True}, "[ident-audit 7] same\n"),
     "card": ({"sector_filled": "walked", "card_left": "a card whose capture exported none"}, FILLED + "memcard: loaded card 0 from /tmp/psx-oracle-card.x/card1.mcr\n"),
 }
@@ -116,10 +117,10 @@ def text(row, records=RECORDS, reached=None, golden="golden.bin", build="0" * 40
 def healthy(row="stock", records=RECORDS, reached=None, golden="golden.bin", build="0" * 40, module="spyro.so"):
     """Return (expectation, log) of a run of ROW with nothing wrong; REACHED makes it a short run asked for."""
     owes = ROWS[row][0]
-    want = {"schema": 4, "game": "spyro-2", "golden": golden, "opened": golden, "golden_build": build, "reference": "ares",
+    want = {"schema": 5, "game": "spyro-2", "golden": golden, "opened": golden, "golden_build": build, "reference": "ares",
             "reference_id": build, "binary": "b" * 64, "module": "c" * 64, "module_ran": "c" * 64, "disc": "d" * 64, "records": records,
             "truncate": 0 if reached is None else 100, "reach": reached or 0, "exit_code": 0, "gte": True, "tolerated": "strict", "clock": False,
-            "load_windows": False, "schedule": True, "windowed": False, "ram_guard": False,
+            "load_windows": False, "schedule": True, "windowed": False, "mods": False, "ram_guard": False,
             "reextract": False, "native_feed": True, "terrain_cache": False, "sector_filled": "-", "runahead": 0, "scan_watch": False,
             "ident_audit": False, "card_left": "-", "card_reference": "-", "music_rt_cleared_min": 1, "music_rt_clear_max": 0,
             "constant_regions": {}, "constant_reason": "-", "allowed": [], "with": []}

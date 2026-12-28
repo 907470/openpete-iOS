@@ -112,6 +112,32 @@ class Gate(identity.GoldenIdentity):
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return run.returncode, run.stdout, json.loads(out.read_text()) if out.exists() else None
 
+    def test_a_run_with_mods(self):
+        """The gate tells the judge that a run was given mods, by a forwarded --mods-dir in either form, and only then."""
+        raw = "  1.0000 [warn ] mods: raw-probe uses raw-tier addresses: unstable across engine/decomp updates and region-pinned\n"
+        log = self.healthy().replace("said 0 error(s) and 0 ", "said 0 error(s) and 1 ").replace("music: summary", raw + "music: summary")
+        for args, wants in ((["--", "--mods-dir", str(self.dir)], 0), (["--", f"--mods-dir={self.dir}"], 0), (["--", "--mods", ""], 2), ([], 2)):
+            code, printed, _ = self.run_gate(log, *args)
+            self.assertEqual(code, wants, (args, printed))
+
+    def test_the_findings_are_printed(self):
+        """oracle_call.sh --findings prints every finding and the verdict of the gate's output, why nothing ran, or that it holds neither; modtest.py and the rungs show them."""
+        def shown(text):
+            """Return what the second form prints of TEXT."""
+            return subprocess.run([ROOT / "scripts/lib/oracle_call.sh", "--findings"], input=text, capture_output=True, text=True, check=True).stdout.splitlines()
+        code, printed, result = self.run_gate(self.healthy().replace("said 0 error(s) and 0 ", "said 1 error(s) and 2 ") + "  9.0 [error] cd: lost\n")
+        said = shown(printed)
+        self.assertEqual((code, len(said)), (2, len(result["findings"]) + 1), printed)
+        self.assertTrue(all(f"{f['level']} {f['check']}: " in line for f, line in zip(result["findings"], said)), said)
+        self.assertTrue(said[-1].startswith("[psx-oracle] verdict: FAIL"), said)
+        self.assertEqual(shown("[psx-oracle] a\n[psx-oracle] golden x missing\n[psx-oracle] verdict: SKIP (nothing was compared)\n"),
+                         ["[psx-oracle] golden x missing", "[psx-oracle] verdict: SKIP (nothing was compared)"])
+        self.assertEqual(shown("nothing\n"), ["[psx-oracle] the output holds no finding and no verdict"])
+        for name in ("tests/harness/check_mods.sh", "tests/harness/mods_multigame_rungs.sh"):
+            text = (ROOT / name).read_text()
+            self.assertEqual(text.count("scripts/lib/oracle_call.sh \"$SMOKE_FRAMES\""), text.count("oracle_call.sh --findings"), name)
+        self.assertIn('"--findings"', (ROOT / "tools/modtest.py").read_text())
+
     def test_healthy_run(self):
         """The control: nothing wrong is exit 0, and the last line says PASS."""
         code, printed, result = self.run_gate(self.healthy())

@@ -46,7 +46,7 @@ python3 tools/oracle_verdict.py expect "$_dir/expect.json" \
     reference="$REFERENCE" reference_id="$REF_ID" records="${FRAMES:-20000}" truncate=0 reach=0 exit_code="$_code" \
     binary="$(sha256sum < "$_program" | cut -c1-64)" module="$MODULE" module_ran="$MODULE_RAN" disc="$(python3 tools/oracle_goldens.py disc "$DISC")" \
     gte=0 tolerated=- clock=0 replay="${REPLAY:-games/$_game/manifest/replay.txt}:${_replay#"$_game"/} stock" load_windows=0 schedule="$_schedule" \
-    windowed=0 ram_guard=0 reextract=0 native_feed=0 terrain_cache=0 sector_filled=- runahead=0 scan_watch=0 ident_audit=0 card_left=- card_reference=- \
+    windowed=0 mods=0 ram_guard=0 reextract=0 native_feed=0 terrain_cache=0 sector_filled=- runahead=0 scan_watch=0 ident_audit=0 card_left=- card_reference=- \
     music_rt_cleared_min="${MODE_RT_CLEARED_MIN:--1}" music_rt_clear_max="${READS_RT_CLEAR_MAX:--1}" \
     constant_regions="$_constants" constant_reason="${CONSTANT_REGIONS_REASON:--}" \
     allowed="$(printf '%s\n' "${ALLOWED[@]}" | _lines)" with="$(printf '%s\n' "${WITH[@]}" | _lines)" || exit 2

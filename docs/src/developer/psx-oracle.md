@@ -939,11 +939,15 @@ the verdict line states how many checks ran and how many were owed. A line
 that a check reads must be in the log once.
 
 An error or a warning in the run's log is a FAIL, named once a kind with its
-count. One warning is excused, in the windowed row alone:
+count. Two warnings are excused, each in one kind of run. In the windowed row:
 `pacer: sim slip: host stalled ...`, by which the pacer says that the loop came
 late for the wall clock. It does not say who held it up, and the row does not tell a
 loaded machine from a stall of openpete's own: `windowed: the loop came late for the
-wall clock N time(s), by N ms at most` is to be read. PsyCross's warnings and errors are lines of the same log.
+wall clock N time(s), by N ms at most` is to be read. In a run that was given mods
+(a forwarded `--mods-dir`): advice to a mod's author about a mod that runs as it asked, seven
+sentences held whole (`MOD_ADVICE`), such as `mods: ID uses raw-tier addresses: ...` of one that
+overrides by a fixed address; the judge notes which and how often. That a mod was skipped, or
+not loaded as it asked, is a warning about mods too, and a FAIL. PsyCross's warnings and errors are lines of the same log.
 openpete says at its end how many of each it wrote (`log: said`), and the log
 must show as many errors and as many warnings, so a line lost, torn or doubled
 is seen. A line outside the log that speaks of a failure, or such text before a
@@ -1032,7 +1036,8 @@ counts from power-on, openpete from its own start, and the two counts differ by
 one number over the whole golden, the recipe's `VBL_OFFSET`. A caller for
 which a short run is the point goes through `scripts/lib/oracle_call.sh
 VBLS ...`, which passes on exit 4 alone: the windowed rows and the mod
-checks.
+checks. A harness whose run is red shows `oracle_call.sh --findings` of the gate's
+output: every finding, or why nothing ran, and the verdict.
 
 `scripts/lib/oracle_inputs.sh` holds what a row may be given. A variable that
 changes what is compared, when the reference's timing applies or which code

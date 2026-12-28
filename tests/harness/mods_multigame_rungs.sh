@@ -141,7 +141,7 @@ if (( oracle == 0 )) && [ "$n_link" -gt 0 ] && [ "${n_redis:-0}" -gt 0 ]; then
     ok "anchor link on $ANCHOR: oracle finds no difference, $n_link link calls, $n_redis re-dispatches past the observers"
 else
     bad "anchor link on $ANCHOR: oracle exit $oracle or not engaged ($n_link link calls, ${n_redis:-?} re-dispatches)"
-    printf '%s\n' "$out" | grep -E "verdict|hard_fail|first divergence|anchor-link" | head -4
+    printf '%s\n' "$out" | scripts/lib/oracle_call.sh --findings
 fi
 
 # Copy an in-tree mod into <dest dir> without its .build/.
@@ -955,7 +955,7 @@ if [ "$PG_GAME" != "spyro-1" ]; then
         ok "oracle finds no difference with 4 observer mods enabled"
     else
         bad "oracle exit $oracle with observers enabled"
-        printf '%s\n' "$out" | grep -E "verdict|hard_fail|diverg" | head -3
+        printf '%s\n' "$out" | scripts/lib/oracle_call.sh --findings
     fi
     if printf '%s\n' "$out" | grep -q "raw probe #"; then
         ok "raw-probe fired"
@@ -1127,7 +1127,8 @@ PY_P7
         ok "imgui-panel: oracle finds no difference, $n tick calls, at most $live live mobys in a sample"
     else
         bad "imgui-panel: oracle exit $oracle, bind, $n tick calls or ${live:-no} live mobys"
-        printf '%s\n' "$out" | grep -E "verdict|imgui-panel" | head -5
+        printf '%s\n' "$out" | scripts/lib/oracle_call.sh --findings
+        printf '%s\n' "$out" | grep "imgui-panel" | head -5
     fi
 fi
 
