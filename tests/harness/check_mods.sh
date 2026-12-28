@@ -57,6 +57,10 @@
 #             on the sim thread; a broken shader is skipped with today's
 #             log line; a disable in the same tick cancels the pending
 #             enable.
+#   filters   runs on every game: a mod's texture filters
+#             (tests/harness/mods_filter_rungs.sh) over boot, first enable,
+#             reload and a mod without C, and the choice while its mod is
+#             off, missing, of another game or has a mistake.
 # No section reads a $WORK file another section writes. matrix and
 # timeline use Spyro 1's corpus (its fixtures, level names and golden),
 # so under another --game they run nothing.
@@ -88,8 +92,8 @@ for _a in "$@"; do
     fi
 done
 case "$SECTION" in
-    ""|games|debugflags|matrix|timeline|frames|bus|services|hostctl|prepare) ;;
-    *) echo "unknown --section '$SECTION' (expected games, debugflags, matrix, timeline, frames, bus, services, hostctl or prepare)" >&2
+    ""|games|debugflags|matrix|timeline|frames|bus|services|hostctl|prepare|filters) ;;
+    *) echo "unknown --section '$SECTION' (expected games, debugflags, matrix, timeline, frames, bus, services, hostctl, prepare or filters)" >&2
        exit 64 ;;
 esac
 # section_on <name>: true when the run includes that section.
@@ -2068,6 +2072,12 @@ else
     bad "link resolve owner: $ln_bad of $ln_all composition and .link lines name another owner (want 0 of >0; see $WORK/prepare.log)"
 fi
 fi # section prepare
+
+# ══ section filters: a mod's texture filters ══════════════════════════
+if section_on filters; then
+# shellcheck source=tests/harness/mods_filter_rungs.sh
+source tests/harness/mods_filter_rungs.sh
+fi # section filters
 
 if section_on games; then
 

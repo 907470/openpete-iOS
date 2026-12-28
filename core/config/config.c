@@ -304,12 +304,13 @@ static void present_word(const char *id, char *val, size_t cap) {
 /** @brief Whether `v` is an accepted spelling of enum knob `k`.
  *
  * Returns 1 for a knob that is not CFG_ENUM or has no vocabulary, else 1 only
- * when `v` equals a vocabulary entry exactly (case-sensitive). */
+ * when `v` equals a vocabulary entry exactly (case-sensitive) or is one of the
+ * spellings the knob takes beside it. */
 static int enum_ok(const cfg_knob_t *k, const char *v) {
     if (k->type != CFG_ENUM || !k->vocab) return 1;
     for (int i = 0; k->vocab[i]; i++)
         if (!strcmp(k->vocab[i], v)) return 1;
-    return 0;
+    return cfg_enum_beside(k, v);
 }
 
 /** @brief Write the vocabulary of `k` into `out` as `a|b|c`.
@@ -323,6 +324,9 @@ static void enum_vocab_str(const cfg_knob_t *k, char *out, size_t cap) {
         if (i) strncat(out, "|", cap - strlen(out) - 1);
         strncat(out, k->vocab[i], cap - strlen(out) - 1);
     }
+    if (!cfg_enum_beside_name(k)) return;
+    strncat(out, "|", cap - strlen(out) - 1);
+    strncat(out, cfg_enum_beside_name(k), cap - strlen(out) - 1);
 }
 
 /** @brief Whether a bare key's value has the type its knob takes, printing the refusal when not.

@@ -495,6 +495,9 @@ void openpete_mods_present_flush(CPUState* cpu, int canonical) OP_REQUIRES(sim) 
             s_report_ticks = 0;
         }
     }
+    /* Outside the gate on loaded mods: a mod that is not installed can be
+     * the choice. */
+    if (canonical && !openpete_mods_api_closed()) openpete_mods_filters_boundary();
 
     /* The draw half runs mod present hooks and the game's text emitter,
      * neither of which may store into guest RAM: under

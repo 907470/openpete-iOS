@@ -74,6 +74,9 @@
 #include "mod_copies.h"       /* which of several copies of a mod loads */
 #include "mod_games.h"        /* requires_games / optional_games */
 #include "mod_mat_keys.h"     /* the keys of a [[material]] row */
+#include "mod_filter_state.h" /* [[filter]] and [texture_filter] */
+#include "mod_filter_store.h" /* the prepare worker's check of a filter's file */
+#include "openpete_mod_id.h"  /* which texts can be an id */
 #include "openpete_identify.h" /* registered game ids */
 #include "openpete_launcher.h" /* the library's disc of another game */
 #include "../ui/openpete_imgui_guard.h" /* ImGui table bind */
@@ -345,6 +348,7 @@ struct openpete_mod {
     int      pad_rumble_slot0_logged;
     mod_fvec cfg_rows;   /* mod_cfg_row_t; [[config]] schema */
     mod_fvec mat_rows;   /* mod_material_row_t; [[material]] */
+    openpete_mod_filter_own_t filters; /* [[filter]] and [texture_filter] */
     int   keys_only;     /* parsed for its key defaults alone; the load parses
                           * the manifest again and gives its warnings */
     _Atomic int cfg_reload_pending; /* Apply wrote config.toml; reload at the
@@ -497,7 +501,7 @@ static const char* mod_cfg_item_at(const mod_cfg_row_t* r, int i) {
     return it ? it->s : "";
 }
 
-/** @brief Release every heap row a mod owns: config rows and their items, deps, bindings, material rows and level rows.
+/** @brief Release every heap row a mod owns: config rows and their items, deps, bindings, material rows, filters and level rows.
  *
  * There is no unload path, so this runs only on a slot that is being
  * dropped or reused: the key-defaults scratch slot, a pending slot after a
@@ -511,6 +515,7 @@ static void mod_rows_free(struct openpete_mod* m) {
     mod_fvec_free(&m->deps);
     mod_fvec_free(&m->bindings);
     mod_fvec_free(&m->mat_rows);
+    openpete_mods_filters_free(&m->filters);
     mod_fvec_free(&m->levels);
     mod_fvec_free(&m->order_ev);
 }
@@ -524,6 +529,7 @@ static void mod_rows_disown(struct openpete_mod* m) {
     memset(&m->bindings, 0, sizeof m->bindings);
     memset(&m->cfg_rows, 0, sizeof m->cfg_rows);
     memset(&m->mat_rows, 0, sizeof m->mat_rows);
+    memset(&m->filters, 0, sizeof m->filters);
     memset(&m->levels, 0, sizeof m->levels);
     memset(&m->order_ev, 0, sizeof m->order_ev);
 }
@@ -540,6 +546,7 @@ static void mod_rows_clear(struct openpete_mod* m) {
     mod_fvec_clear(&m->deps);
     mod_fvec_clear(&m->bindings);
     mod_fvec_clear(&m->mat_rows);
+    openpete_mods_filters_free(&m->filters);
     mod_fvec_clear(&m->levels);
 }
 
@@ -646,7 +653,8 @@ static int mod_check_abi(void* dl, const char* id, const char* path) {
  * Releases its mouse capture request, clears its mouse markers and pad log
  * latches, stops the rumble slots it drove, removes its chain links,
  * present hooks, registry rows, postfx passes, materials and shaders (postfx
- * before shaders, which retires the pipelines), and clears its UI body and
+ * before shaders, which retires the pipelines), takes its texture filters out
+ * of the choices, and clears its UI body and
  * toggle hook, removes its bus handlers and service exports, increments
  * its retirement count and publishes the membership snapshot (buses and
  * services), and records a STRIP
@@ -669,6 +677,7 @@ static void mod_strip_registrations(struct openpete_mod* mod) {
     openpete_mods_postfx_remove_owner(mod->id);  /* before shaders: retires pipelines */
     openpete_mods_material_remove_owner(mod->id);
     openpete_mods_shader_remove_owner(mod->id);
+    openpete_mods_filters_strip(&mod->filters);
     mod->ui_body   = NULL;
     mod->ui_always = 0;
     mod->toggle_fn = NULL;
@@ -2093,7 +2102,7 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
  * loaded to the fresh name, so it needs neither the SDK nor a compiler.
  * Then strips every registration, clears and re-parses the manifest,
  * re-registers key defaults, reloads config, recomputes the config and
- * shader keys, and arms the [[material]] rows and re-runs entry
+ * shader keys, and arms the manifest rows and re-runs entry
  * (mod_call_entry); a failure from there leaves the mod
  * inert. The old object stays resident. The mod's own host state does not
  * cross the reload: entry re-derives it. On success the registration
@@ -2761,6 +2770,8 @@ typedef struct {
     char dir[MOD_PATH_MAX];       /* its mod's directory */
     char path[160];               /* mod-relative */
     int  pin;                     /* its mod's api pin */
+    int  filter;                  /* a texture filter's file, checked with the keys of row */
+    openpete_mod_filter_t row;    /* its name unset, its path that of this item */
 } prep_item_t;
 
 /* The shader prepare job's argument, owned by the job. */
@@ -2796,10 +2807,24 @@ static int prep_add(prep_shaders_t* ps, const struct openpete_mod* mod, const ch
     snprintf(it->dir, sizeof it->dir, "%s", mod->dir);
     snprintf(it->path, sizeof it->path, "%s", path);
     it->pin = (int)mod->api_pin;
+    it->filter = 0;
     return 0;
 }
 
-/** @brief List the shaders a mod's deferred entry compiles: its [[material]] rows, every `.vert` and `.frag` in `shaders/` of a mod with a code object, and the same for each dependency not yet entered.
+/** @brief Append the files of a mod's texture filters to a prepare list.
+ *
+ * @param ps The list.
+ * @param mod The mod. */
+static void prep_add_filters(prep_shaders_t* ps, const struct openpete_mod* mod) {
+    for (int i = 0; i < openpete_mods_filters_count(&mod->filters); i++) {
+        const openpete_mod_filter_t row = openpete_mods_filters_row(&mod->filters, i);
+        if (prep_add(ps, mod, row.shader, 0) != 0) return;
+        ps->items[ps->n - 1].filter = 1;
+        ps->items[ps->n - 1].row = row;
+    }
+}
+
+/** @brief List the shaders a mod's deferred entry compiles: its [[material]] rows, its texture filters, every `.vert` and `.frag` in `shaders/` of a mod with a code object, and the same for each dependency not yet entered.
  *
  * A code object registers shaders by path from its entry, which has not
  * run; its `shaders/` directory is where those paths point. A shader
@@ -2814,6 +2839,7 @@ static void prep_collect(const struct openpete_mod* mod, prep_shaders_t* ps, int
         if (r->frag[0]) (void)prep_add(ps, mod, r->frag, 0);
         if (r->vert[0]) (void)prep_add(ps, mod, r->vert, 0);
     }
+    prep_add_filters(ps, mod);
     if (mod->dl) {
         char dir[MOD_PATH_MAX + 16], rel[160];
         char names[64][128];
@@ -2847,7 +2873,22 @@ static int mod_entry_neutral(const struct openpete_mod* mod, int depth) {
     return 1;
 }
 
-/** @brief Prepare-worker step: build and park every listed shader for the entry (openpete_mods_shader_prepare).
+/** @brief Prepare one item of the list: check a texture filter's file, whose result is kept for the entry, or build and park a shader.
+ *
+ * @param it The item.
+ * @return 0, or -1 when it failed; the entry logs why. */
+static int prep_item_run(const prep_item_t* it) {
+    if (!it->filter) return openpete_mods_shader_prepare(it->id, it->dir, it->path, it->pin) == 0 ? 0 : -1;
+    openpete_mod_filter_t row = it->row;
+    char path[sizeof it->path], why[8];
+    int line;
+    snprintf(path, sizeof path, "%s", it->path);
+    row.name = NULL;
+    row.shader = path;
+    return openpete_mod_filter_load(it->dir, &row, &line, why, sizeof why) ? 0 : -1;
+}
+
+/** @brief Prepare-worker step: prepare every listed item for the entry (prep_item_run).
  *
  * @param arg The prep_shaders_t.
  * @return The number of shaders that failed to build. */
@@ -2855,9 +2896,7 @@ static int prep_shaders_run(void* arg) {
     const prep_shaders_t* ps = (const prep_shaders_t*)arg;
     int failed = 0;
     for (int i = 0; i < ps->n; i++)
-        if (openpete_mods_shader_prepare(ps->items[i].id, ps->items[i].dir,
-                                         ps->items[i].path, ps->items[i].pin) != 0)
-            failed++;
+        if (prep_item_run(&ps->items[i]) != 0) failed++;
     return failed;
 }
 
@@ -2974,6 +3013,7 @@ static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on,
     if (!on) openpete_host_mouse_request_capture(
                  OPENPETE_MOUSE_CAP_MOD0 + mod->load_index, 0);
     mod->enabled = on;
+    openpete_texture_filter_touch();
     mod->toggles++;
     mod->last_toggle_tick = canonical_tick;
     /* Before the hook: a toggle-off hook's send reaches the membership
@@ -3050,8 +3090,23 @@ static void toggle_queue_drain(CPUState* cpu, unsigned canonical_tick) {
     mod_fvec_truncate(&s_toggle_q, kept);
 }
 
+/** @brief Return how many mods are loaded, for the texture filters' sync. */
+static int filters_mod_count(void) { return mod_count(); }
+
+/** @brief Name one loaded mod to the texture filters' sync. */
+static openpete_mod_filter_mod_t filters_mod_at(int i) {
+    struct openpete_mod* m = mod_at(i);
+    return (openpete_mod_filter_mod_t){ m, m->id, m->enabled, &m->filters };
+}
+
+void openpete_mods_filters_boundary(void) {
+    static const openpete_mod_filter_loader_t loader = { filters_mod_count, filters_mod_at };
+    openpete_mods_filters_sync(&loader);
+}
+
 void openpete_mods_toggle_drain_paused(CPUState* cpu) {
     toggle_queue_drain(cpu, s_current_tick);
+    openpete_mods_filters_boundary();
 }
 
 void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick) {
@@ -4117,48 +4172,6 @@ static int level_count_key(toml_table_t* lt, const char* key, int max,
     return (int)d.u.i;
 }
 
-/** @brief Report whether an id's stem (the text before its first dot) is a Windows reserved device name.
- *
- * CON, PRN, AUX, NUL, COM1-COM9 and LPT1-LPT9 name devices in every
- * directory on Windows, with or without an extension, in any case.
- * @param id The id.
- * @return 1 when reserved, else 0. */
-static int mod_id_reserved_stem(const char* id) {
-    static const char* const names[] = {"CON", "PRN", "AUX", "NUL"};
-    size_t n = strcspn(id, ".");
-    char stem[5];
-    if (n < 3 || n > 4) return 0;
-    for (size_t i = 0; i < n; i++)
-        stem[i] = (char)((id[i] >= 'a' && id[i] <= 'z') ? id[i] - 32 : id[i]);
-    stem[n] = '\0';
-    if (n == 4)
-        return (!strncmp(stem, "COM", 3) || !strncmp(stem, "LPT", 3)) &&
-               stem[3] >= '1' && stem[3] <= '9';
-    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-        if (!strcmp(stem, names[i])) return 1;
-    return 0;
-}
-
-/** @brief Report whether a manifest id is usable as a single file name component on every host.
- *
- * The id names files and directories (.build/<id>, .unpacked/<id>) and
- * reaches the compiler's output path through an argv, never a shell, so
- * spaces and shell metacharacters are legal. Refused: an empty id, a leading
- * dot, a "..", a path separator (/ or \), a character Windows file names cannot
- * hold (< > : " | ? * and control bytes), a trailing dot or space, and a
- * reserved device stem (mod_id_reserved_stem). Any of these either leaves
- * the mod's own directory or names a file Windows cannot create.
- * @param id The id.
- * @return 1 when safe, else 0. */
-static int mod_id_valid(const char* id) {
-    size_t n = strlen(id);
-    if (!n || id[0] == '.' || strstr(id, "..")) return 0;
-    if (id[n - 1] == '.' || id[n - 1] == ' ') return 0;
-    for (const char* p = id; *p; p++)
-        if ((unsigned char)*p < 0x20 || strchr("/\\<>:\"|?*", *p)) return 0;
-    return !mod_id_reserved_stem(id);
-}
-
 /** @brief Fill an identity from a manifest id string and api datum, as parse_mod_header stores them.
  *
  * @param out The identity.
@@ -4294,7 +4307,7 @@ static void parse_decl(toml_table_t* t, const char* key, const char* a, char ca,
  * @param path Manifest path for log lines.
  * @param expect The identity a hot reload keeps, or NULL.
  * @return 0, or -1 when id or version is missing, the id cannot be a
- *         file name (mod_id_valid), the api is newer than the engine's, or
+ *         file name (openpete_mod_id_valid), the api is newer than the engine's, or
  *         the identity differs from @p expect. */
 static int parse_mod_header(toml_table_t* t, struct openpete_mod* mod,
                             const char* mod_dir, const char* path,
@@ -4303,7 +4316,7 @@ static int parse_mod_header(toml_table_t* t, struct openpete_mod* mod,
     toml_datum_t ver = toml_string_in(t, "version");
     toml_datum_t api = toml_int_in(t, "api");
     if (header_identity_refused(expect, id, ver, api, path)) return -1;
-    if (!id.ok || !ver.ok || !mod_id_valid(id.u.s)) {
+    if (!id.ok || !ver.ok || !openpete_mod_id_valid(id.u.s)) {
         if (id.ok && ver.ok)
             OPL_ERROR_F("mods", "%s: [mod] id \"%s\" cannot be a file name "
                         "(no / \\ < > : \" | ? *, control bytes, \"..\", leading "
@@ -4949,8 +4962,9 @@ static void mod_rows_census(const struct openpete_mod* mod) {
 
 /** @brief Parse <mod_dir>/mod.toml into a mod record.
  *
- * Reads the [mod] header, then the dependency, binding, config, level and
- * material tables, and records their sizes in the census. A failure after
+ * Reads the [mod] header, then the dependency, binding, config, level,
+ * material and filter tables, and records the sizes of all but the last in
+ * the census. A failure after
  * the header can leave rows already pushed into @p mod; the caller
  * releases them with mod_rows_free.
  * @param mod_dir Mod directory.
@@ -4987,6 +5001,7 @@ static int parse_manifest(const char* mod_dir, struct openpete_mod* mod,
     parse_config(root, mod, path);
     parse_levels(root, mod, path);
     parse_materials(root, mod, path);
+    if (!mod->keys_only) openpete_mods_filters_read(&mod->filters, root, mod->name, mod->id, path);
     mod_rows_census(mod);
     rc = 0;
 out:
@@ -5901,9 +5916,9 @@ static int build_mod(struct openpete_mod* mod, const char* sdk_dir,
     return rc == 0 ? 0 : mod_keep_unproven(mod->id, so_path, state);
 }
 
-static void mod_register_materials(struct openpete_mod* mod);
+static void mod_register_rows(struct openpete_mod* mod);
 
-/** @brief Arm a mod's [[material]] rows and call its entry point, the one path of every entry: boot, first enable and hot reload.
+/** @brief Arm a mod's manifest rows and call its entry point, the one path of every entry: boot, first enable and hot reload.
  *
  * The arena's per-mod call cursor is reset before the call, so an entry
  * run again replays its allocations. A nonzero result strips the rows and
@@ -5916,7 +5931,7 @@ static int mod_call_entry(struct openpete_mod* mod, mod_entry_fn entry, openpete
     /* Manifest rows register before the entry's C materials, so on one
      * selector the C registration wins from api pin 13 and the manifest row
      * below it (mod_mat_outranks). */
-    mod_register_materials(mod);
+    mod_register_rows(mod);
     mod_order_note(mod, OPENPETE_MODSET_EV_ENTRY, 0, 0);
     openpete_mods_arena_entry_begin(mod->id);
     const openpete_mods_site_t site = openpete_mods_site_open(ctx);
@@ -6002,6 +6017,15 @@ static void mod_register_materials(struct openpete_mod* mod) {
         if (!r->enabled)
             (void)openpete_mods_material_enable(mod, h, 0);
     }
+}
+
+/** @brief Arm the rows of a mod's manifest that need no C: its materials and its texture filters.
+ *
+ * Every way in passes here once a load: boot, first enable and reload, of a
+ * mod with an object (mod_call_entry) and of one without. */
+static void mod_register_rows(struct openpete_mod* mod) {
+    mod_register_materials(mod);
+    openpete_mods_filters_arm(&mod->filters, mod->id, mod->dir);
 }
 
 /** @brief Register a mod's selected asset directory as an overlay root when it has one.
@@ -6123,7 +6147,7 @@ static int load_mod(struct openpete_mod* mod, const char* sdk_dir,
                        mod->version);
             mod->entered = 1;
             mod_order_note(mod, OPENPETE_MODSET_EV_ENTRY, 0, 0);
-            mod_register_materials(mod);   /* a manifest-only mod IS its rows */
+            mod_register_rows(mod);   /* a manifest-only mod IS its rows */
             mod_register_assets(mod);
             return 0;
         }
@@ -6187,7 +6211,7 @@ int openpete_mods_take_entered(const char** out, int cap) {
  * Enters its dependencies first, recursively (a library's entry must have
  * run before its dependent's; a dependency's enabled state is not
  * changed), then runs entry, or for an object-less mod marks it entered
- * and arms its [[material]] rows, then registers the assets/ root and
+ * and arms its manifest rows, then registers the assets/ root and
  * invalidates the modset tag. Boot-scanned asset consumers (texture pack)
  * see the root only after a restart; per-play consumers (music) apply
  * immediately. Late entry registers at the chain tail, the highest
@@ -6217,7 +6241,7 @@ static int mod_enter_deferred(struct openpete_mod* mod) {
     } else {
         mod->entered = 1; /* assets-only: the overlay root IS the mod */
         mod_order_note(mod, OPENPETE_MODSET_EV_ENTRY, 0, 0);
-        mod_register_materials(mod);
+        mod_register_rows(mod);
     }
     mod_register_assets(mod);
     s_tag_built = 0; /* the modset tags now include this mod if divergent */
@@ -6538,6 +6562,20 @@ static int mod_targets_this_game(const char* mod_dir, char* want,
     return match;
 }
 
+/** @brief Tell the texture filters' table of a mod in the mods folder, which may be the choice without being loaded.
+ *
+ * @param dir Its folder.
+ * @param what What it is to the loader. */
+static void scan_note(const char* dir, openpete_mod_filter_found_t what) {
+    mod_identity_t who;
+    if (manifest_identity(dir, &who, NULL, 0) == 0) openpete_mods_filters_scanned(who.id, what);
+}
+
+/** @brief Tell the texture filters' table which mods the loader sets out to load, so that one of them that is missing afterwards is known for not loaded. */
+static void refs_note(mod_fvec* refs, int n) {
+    for (int i = 0; i < n; i++) scan_note(ref_at(refs, i)->dir, OPENPETE_MOD_FILTER_FOUND_TO_LOAD);
+}
+
 /** @brief Keep or drop a discovery candidate by its manifest's game key.
  *
  * Resolves the candidate's dir (folder or .unpacked zip) and asks
@@ -6552,7 +6590,9 @@ static int scan_keep_for_game(const char* mods_dir, const char* id) {
     char want[96];
     int implied = 0;
     want[0] = 0;
-    if (mod_targets_this_game(r.dir, want, sizeof want, &implied)) return 1;
+    const int here = mod_targets_this_game(r.dir, want, sizeof want, &implied);
+    scan_note(r.dir, here);
+    if (here) return 1;
     char shown[160];
     if (implied)
         snprintf(shown, sizeof shown, "game \"%s\" (no [mod] game key, api "
@@ -6585,6 +6625,7 @@ static int mod_folder_present(const char* mods_dir, const char* id) {
  * @return The row count of @p ids, or 0 when the directory does not
  *         open. */
 static int mods_scan(const char* mods_dir, mod_fvec* ids) {
+    openpete_mods_filters_scanned(NULL, 0);
     DIR* d = opendir(mods_dir);
     if (!d) return 0; /* no mods directory: inert */
 
@@ -7401,6 +7442,7 @@ int openpete_mods_init(const openpete_options_t* opts) {
     mods_guard_install(opts);
 
     mods_hot_reload_arm(opts);
+    openpete_texture_filter_boot(opts);
 
     mods_capture_disc_path(opts);
 
@@ -7411,9 +7453,11 @@ int openpete_mods_init(const openpete_options_t* opts) {
     if (n_refs <= 0) {
         mod_fvec_free(&refs);
         openpete_modsave_on_mods_init();
+        openpete_mods_filters_boundary();
         return 0;
     }
 
+    refs_note(&refs, n_refs);
     char sdk_dir[MOD_PATH_MAX];
     mods_sdk_dir(sdk_dir, sizeof sdk_dir);
     snprintf(s_sdk_dir, sizeof s_sdk_dir, "%s", sdk_dir);
@@ -7623,6 +7667,8 @@ int openpete_mods_init(const openpete_options_t* opts) {
     /* After every boot entry: arms the save records, sizes the key's block
      * by the parsed mod table and runs the duplicate save-override check. */
     openpete_modsave_on_mods_init();
+    /* Before the renderer makes its first pipelines. */
+    openpete_mods_filters_boundary();
     return loaded;
 }
 

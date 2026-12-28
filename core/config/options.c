@@ -22,6 +22,7 @@
 #include "openpete_stick_response.h" /* --stick-response values */
 #include "openpete_render_res.h"  /* --resolution grammar */
 #include "openpete_update_check.h" /* --update-check-interval values */
+#include "openpete_texture_filter.h" /* --texture-filter values */
 
 #include <SDL3/SDL.h>     /* SDL_CreateDirectory - --bk2-record output dir */
 
@@ -1473,14 +1474,12 @@ static int parse_one_flag(openpete_options_t* opts, int argc, char** argv,
         i++;
     } else if (strcmp(a, "--texture-filter") == 0) {
         if (needs_value(a, argc, argv, i, &v) != 0) return OPENPETE_EXIT_SETUP_ERROR;
-        if (strcmp(v, "nearest") == 0) {
-            opts->texture_filter = OPENPETE_TEXTURE_FILTER_NEAREST;
-        } else if (strcmp(v, "bilinear") == 0) {
-            opts->texture_filter = OPENPETE_TEXTURE_FILTER_BILINEAR;
-        } else {
-            fprintf(stderr, "openpete: --texture-filter expects nearest|bilinear, got: %s\n", v);
+        if (!openpete_texture_filter_valid(v)) {
+            fprintf(stderr, "openpete: --texture-filter expects nearest|bilinear|mod:ID, got: %s\n", v);
             return OPENPETE_EXIT_SETUP_ERROR;
         }
+        opts->texture_filter_mod = openpete_texture_filter_mod_of(v) ? v : NULL;
+        opts->texture_filter = strcmp(v, "bilinear") == 0 ? OPENPETE_TEXTURE_FILTER_BILINEAR : OPENPETE_TEXTURE_FILTER_NEAREST;
         i++;
     } else if (strcmp(a, "--lod") == 0) {
         if (needs_value(a, argc, argv, i, &v) != 0) return OPENPETE_EXIT_SETUP_ERROR;

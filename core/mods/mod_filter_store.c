@@ -1,0 +1,180 @@
+/* mod_filter_store.c - the files of mods' texture filters, checked and kept
+ * (mod_filter_store.h).
+ *
+ * One list under one lock. The check itself runs outside the lock; of two
+ * threads that check one file at once, the first to finish is kept. */
+
+#include "mod_filter_store.h"
+
+#include "mod_filter_source.h"
+#include "mod_glsl.h"
+#include "openpete_thread_roles.h"
+#include "../host/sha256.h"
+
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+_Static_assert((int)OPENPETE_FILTER_2X2 == OPENPETE_MOD_FILTER_2X2 && (int)OPENPETE_FILTER_5X5 == OPENPETE_MOD_FILTER_5X5 &&
+                   (int)OPENPETE_FILTER_TEXELS == OPENPETE_MOD_FILTER_TEXELS,
+               "the manifest's words and the renderer's have one numbering");
+
+/* What one file gave: a filter, or the refusal. */
+typedef struct entry {
+    struct entry* next;
+    char seen[65];                             /* hash of the file's bytes and the block's keys */
+    openpete_filter_t* filter;         /* NULL when refused; shared by entries of equal content */
+    int  line;
+    char why[sizeof ((openpete_mod_filter_source_t*)0)->why];
+} entry_t;
+
+static const op_lock_cap_t s_store_lock;
+static atomic_int          s_store_busy;
+static entry_t*            s_entries OP_GUARDED_BY_CAP(s_store_lock);
+static unsigned            s_checks OP_GUARDED_BY_CAP(s_store_lock);
+
+/** @brief Lock the list, spinning over the other side's look through it. */
+static void store_lock(void) OP_ACQUIRE_CAP(s_store_lock) OP_NO_THREAD_SAFETY_ANALYSIS {
+    while (atomic_exchange_explicit(&s_store_busy, 1, memory_order_acquire)) { }
+}
+
+/** @brief Unlock the list. */
+static void store_unlock(void) OP_RELEASE_CAP(s_store_lock) OP_NO_THREAD_SAFETY_ANALYSIS {
+    atomic_store_explicit(&s_store_busy, 0, memory_order_release);
+}
+
+/** @brief Hash a text and the keys of a block.
+ *
+ * @param out Receives the hash in hex. */
+static void hash_of(const char* text, size_t len, const openpete_mod_filter_t* row, char out[65]) {
+    char keys[96];
+    const int n = snprintf(keys, sizeof keys, "%d %d %d %d %d %a", row->footprint, row->picks, row->sees, row->light != 0,
+                           row->turned != 0, (double)row->hold);
+    openpete_sha256_ctx c;
+    uint8_t digest[32];
+    openpete_sha256_init(&c);
+    openpete_sha256_update(&c, keys, (size_t)n + 1);
+    openpete_sha256_update(&c, text, len);
+    openpete_sha256_final(&c, digest);
+    openpete_sha256_hex(digest, out);
+}
+
+/** @brief Find what a file gave before.
+ *
+ * @return The entry, or NULL. */
+static const entry_t* entry_find(const char* seen) OP_REQUIRES_CAP(s_store_lock) {
+    const entry_t* e = s_entries;
+    while (e && strcmp(e->seen, seen) != 0) e = e->next;
+    return e;
+}
+
+/** @brief Find a kept filter of equal content.
+ *
+ * @return The filter, or NULL. */
+static openpete_filter_t* filter_find(const char* key) OP_REQUIRES_CAP(s_store_lock) {
+    for (entry_t* e = s_entries; e; e = e->next)
+        if (e->filter && strcmp(e->filter->key, key) == 0) return e->filter;
+    return NULL;
+}
+
+/** @brief Make a filter of a checked text, which it takes over.
+ *
+ * @return The filter, or NULL on allocation failure, the text freed. */
+static openpete_filter_t* filter_new(char* text, const openpete_mod_filter_t* row) {
+    openpete_filter_t* f = (openpete_filter_t*)calloc(1, sizeof *f);
+    if (!f) {
+        free(text);
+        return NULL;
+    }
+    f->text = text;
+    f->len = strlen(text);
+    f->footprint = row->footprint;
+    f->picks = row->picks;
+    f->sees = row->sees;
+    f->light = row->light;
+    f->turned = row->turned;
+    f->hold = row->hold;
+    hash_of(text, f->len, row, f->key);
+    return f;
+}
+
+/** @brief Put what a file gave into the list, unless another thread was first.
+ *
+ * @param e The new entry; it is freed when an equal one stands there.
+ * @return The entry that is kept. */
+static const entry_t* entry_keep(entry_t* e) OP_REQUIRES_CAP(s_store_lock) {
+    const entry_t* had = entry_find(e->seen);
+    openpete_filter_t* same = e->filter ? filter_find(e->filter->key) : NULL;
+    if (had || same) {
+        if (e->filter) free((void*)(uintptr_t)e->filter->text);
+        free(e->filter);
+        e->filter = same;
+    }
+    if (had) {
+        free(e);
+        return had;
+    }
+    e->next = s_entries;
+    s_entries = e;
+    s_checks++;
+    return e;
+}
+
+/** @brief Check a file's bytes.
+ *
+ * @return A new entry, or NULL on allocation failure. */
+static entry_t* entry_check(const char* seen, const char* src, size_t len, const openpete_mod_filter_t* row) {
+    entry_t* e = (entry_t*)calloc(1, sizeof *e);
+    if (!e) return NULL;
+    openpete_mod_filter_source_t got;
+    snprintf(e->seen, sizeof e->seen, "%s", seen);
+    if (openpete_mod_filter_source_check(src, len, row->footprint, row->picks, row->sees, &got) != 0) {
+        e->line = got.line;
+        snprintf(e->why, sizeof e->why, "%s", got.why);
+        return e;
+    }
+    e->filter = filter_new(got.text, row);
+    if (e->filter) return e;
+    free(e);
+    return NULL;
+}
+
+const openpete_filter_t* openpete_mod_filter_load(const char* mod_dir, const openpete_mod_filter_t* row,
+                                                          int* line, char* why, size_t cap) {
+    char path[2048], seen[65];
+    size_t len = 0;
+    *line = 0;
+    snprintf(why, cap, "%s", "");
+    const int fits = snprintf(path, sizeof path, "%s/%s", mod_dir, row->shader) < (int)sizeof path;
+    char* src = fits ? openpete_mod_glsl_read_file(path, &len) : NULL;
+    if (!src) {
+        snprintf(why, cap, "the file is not there, cannot be read or is larger than %u KB", OPENPETE_MOD_GLSL_SRC_MAX / 1024u);
+        return NULL;
+    }
+    hash_of(src, len, row, seen);
+    store_lock();
+    const entry_t* e = entry_find(seen);
+    store_unlock();
+    if (!e) {
+        entry_t* fresh = entry_check(seen, src, len, row);
+        store_lock();
+        e = fresh ? entry_keep(fresh) : NULL;
+        store_unlock();
+    }
+    free(src);
+    if (!e) {
+        snprintf(why, cap, "out of memory");
+        return NULL;
+    }
+    *line = e->line;
+    snprintf(why, cap, "%s", e->why);
+    return e->filter;
+}
+
+unsigned openpete_mod_filter_checks(void) {
+    store_lock();
+    const unsigned n = s_checks;
+    store_unlock();
+    return n;
+}

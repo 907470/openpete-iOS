@@ -361,6 +361,28 @@ static void texture_filter_values(void) {
     CHECK(parse_cfg(&o, "texture_filter = \"bilinear\"\n", 0, NULL) == OPENPETE_EXIT_OK &&
           o.texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR &&
           !openpete_config_knob_pinned("texture_filter"), "config bilinear: %d", (int)o.texture_filter);
+    static const char* const mod[]  = { "--no-config", "--texture-filter", "mod:my-mod" };
+    static const char* const no_mod[] = { "mod:", "mod:a/b", "mod:a:b", "my-mod",
+                                          "mod:0123456789012345678901234567890123456789012345678901234567890123" };
+    CHECK(parse(&o, 3, mod) == OPENPETE_EXIT_OK && o.texture_filter_mod && !strcmp(o.texture_filter_mod, "mod:my-mod") &&
+          o.texture_filter == OPENPETE_TEXTURE_FILTER_NEAREST, "a mod: %s", o.texture_filter_mod ? o.texture_filter_mod : "none");
+    CHECK(parse(&o, 3, bi) == OPENPETE_EXIT_OK && !o.texture_filter_mod, "bilinear after a mod: %s", o.texture_filter_mod);
+    for (size_t i = 0; i < sizeof no_mod / sizeof no_mod[0]; i++) {
+        const char* const args[] = { "--no-config", "--texture-filter", no_mod[i] };
+        CHECK(parse(&o, 3, args) == OPENPETE_EXIT_SETUP_ERROR, "%s parsed", no_mod[i]);
+    }
+    static const char* const ids[] = { "01", "(soft)", "a,b", "a b", "two \"words\"" };
+    for (size_t i = 0; i < sizeof ids / sizeof ids[0]; i++) {
+        char toml[80], want[40];
+        const int taken = !strchr(ids[i], '"');
+        snprintf(want, sizeof want, "mod:%s", ids[i]);
+        snprintf(toml, sizeof toml, "texture_filter = 'mod:%s'\n", ids[i]);
+        CHECK(parse_cfg(&o, toml, 0, NULL) == OPENPETE_EXIT_OK &&
+              (taken ? o.texture_filter_mod && !strcmp(o.texture_filter_mod, want) : !o.texture_filter_mod),
+              "%s from the config file: %s", toml, o.texture_filter_mod ? o.texture_filter_mod : "none");
+    }
+    CHECK(parse_cfg(&o, "texture_filter = \"soft\"\n", 0, NULL) == OPENPETE_EXIT_OK && !o.texture_filter_mod &&
+          o.texture_filter == OPENPETE_TEXTURE_FILTER_NEAREST, "an unknown word from the config file gives the default");
 }
 
 /** @brief openpete_options_effective resolves each admitted sentinel and leaves typed values alone. */

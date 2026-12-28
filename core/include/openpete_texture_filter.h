@@ -1,0 +1,129 @@
+/* openpete_texture_filter.h - the texture filter the player chose, and what
+ * a mod's choice draws each kind of surface with.
+ *
+ * The choice is one text: "nearest", "bilinear", or "mod:" and a mod's id. A
+ * mod's choice is resolved on the sim thread at the end of a tick boundary,
+ * in the drain of a paused game and at launch, from the mods as they are
+ * then, into one openpete_texture_filter_table_t. The renderer copies it and
+ * learns no manifest, no mod and no name from anywhere else. */
+#ifndef OPENPETE_TEXTURE_FILTER_H
+#define OPENPETE_TEXTURE_FILTER_H
+
+#include "openpete.h"
+#include "openpete_mod_id.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* What a mod's choice begins with. No mod id holds a colon. */
+#define OPENPETE_TEXTURE_FILTER_MOD "mod:"
+/* The longest choice: the prefix, a mod's id and the NUL. */
+#define OPENPETE_TEXTURE_FILTER_CHOICE_MAX 68
+
+/* Which texels a filter may name, the wider the greater. */
+enum { OPENPETE_FILTER_2X2, OPENPETE_FILTER_4X4, OPENPETE_FILTER_5X5 };
+/* What a filter looks at. */
+enum { OPENPETE_FILTER_NOTHING, OPENPETE_FILTER_TEXELS };
+
+/* One filter of a mod, checked and ready for a module. It is never changed
+ * and never freed, so a pointer to it stays good for the session, over a
+ * reload of its mod too. Two filters of equal content are one object. */
+typedef struct openpete_filter {
+    const char* text;      /* GLSL: op_filter and its helpers, every other name with a prefix of its own */
+    size_t      len;       /* bytes of it, the NUL not counted                                           */
+    int         footprint; /* OPENPETE_FILTER_2X2, _4X4, _5X5                                            */
+    int         picks;     /* OP_PICKS                                                                   */
+    int         sees;      /* OPENPETE_FILTER_NOTHING, _TEXELS                                           */
+    int         light;     /* the colours are mixed as light                                             */
+    int         turned;    /* the texels come turned towards the pixel's corner                          */
+    float       hold;      /* 0 to 1                                                                     */
+    char        key[65];   /* SHA-256 of all of the above, in hex                                        */
+} openpete_filter_t;
+
+/* Places by OP_CHAN_*, one more than the largest. */
+#define OPENPETE_TEXTURE_FILTER_CHANNELS 10
+/* Channels that can be drawn with a filter, so the most filters in use. */
+#define OPENPETE_TEXTURE_FILTERS_MAX 7
+
+/* What every channel is drawn with while a mod is the choice. Copied whole. */
+typedef struct {
+    uint32_t serial;       /* another one for every table that differs; 0 before the first           */
+    int      by_mod;       /* 0: a built-in is the choice (openpete_native_get_texture_filter), and
+                            * nothing below is set. 1: a mod is, and it decides every channel, also
+                            * where it cannot be drawn and every channel is nearest                  */
+    const void* mod;       /* the loader's object of the mod that is drawn, else NULL                */
+    uint32_t load;         /* counts that object's loads: a reload makes another one                 */
+    char     id[64];       /* the mod's id, for a line in the log and for nothing else               */
+    int      filters;      /* how many of filter[] are in use                                        */
+    const openpete_filter_t* filter[OPENPETE_TEXTURE_FILTERS_MAX];
+    int8_t   channel[OPENPETE_TEXTURE_FILTER_CHANNELS];   /* by OP_CHAN_*: an index of filter[], -1 for nearest */
+    int      widest;       /* the widest footprint in use, -1 for none                               */
+} openpete_texture_filter_table_t;
+
+/** @brief Copy the table in force; any thread.
+ *
+ * @param out Receives it. */
+void openpete_texture_filter_table(openpete_texture_filter_table_t* out);
+
+/** @brief Return the serial of the table in force without copying it; any thread.
+ *
+ * @return The serial. */
+uint32_t openpete_texture_filter_serial(void);
+
+/** @brief Return the id in a mod's choice.
+ *
+ * @param choice The text.
+ * @return The part after "mod:", or NULL for any other text. */
+static inline const char* openpete_texture_filter_mod_of(const char* choice) {
+    const size_t p = sizeof OPENPETE_TEXTURE_FILTER_MOD - 1;
+    return strncmp(choice, OPENPETE_TEXTURE_FILTER_MOD, p) == 0 ? choice + p : NULL;
+}
+
+/** @brief Report whether a text can be the choice: a built-in's name, or "mod:" and an id that a mod can have, installed or not.
+ *
+ * @param choice The text; NULL is none.
+ * @return 1 or 0. */
+static inline int openpete_texture_filter_valid(const char* choice) {
+    if (!choice) return 0;
+    if (strcmp(choice, "nearest") == 0 || strcmp(choice, "bilinear") == 0) return 1;
+    const char* id = openpete_texture_filter_mod_of(choice);
+    return id && strlen(choice) < OPENPETE_TEXTURE_FILTER_CHOICE_MAX && openpete_mod_id_valid(id);
+}
+
+/** @brief Choose the texture filter; any thread.
+ *
+ * A built-in is handed to the renderer at once, as a mod is at the next
+ * tick boundary. A mod's id is kept whether or not the mod is there.
+ * @param choice The text.
+ * @return 0, or -1 for a text that is no choice, with nothing changed. */
+int openpete_texture_filter_choose(const char* choice);
+
+/** @brief Take the choice a run starts with from the options.
+ *
+ * @param opts The parsed options, or NULL for the default. */
+void openpete_texture_filter_boot(const openpete_options_t* opts);
+
+/** @brief Note that a mod was loaded, switched on or off or changed its values, so that the next tick boundary looks again; any thread. */
+void openpete_texture_filter_touch(void);
+
+/** @brief Return a count that moves with every choice and every openpete_texture_filter_touch.
+ *
+ * @return The count. */
+unsigned openpete_texture_filter_touched(void);
+
+/** @brief Copy the choice as it was made; any thread.
+ *
+ * @param out Receives the text.
+ * @param cap Its size; OPENPETE_TEXTURE_FILTER_CHOICE_MAX holds every one. */
+void openpete_texture_filter_chosen(char* out, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OPENPETE_TEXTURE_FILTER_H */

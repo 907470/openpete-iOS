@@ -8,8 +8,9 @@
  * the text that is handed out. A refusal is one line about the first cause,
  * in the terms of the author's file.
  *
- * A pure function of its arguments; any thread. The file is not opened and
- * nothing is logged. */
+ * A pure function of its arguments; any thread with 512 KB of stack, since
+ * the compiler recurses with the file's expressions. The file is not opened
+ * and nothing is logged. */
 #ifndef OPENPETE_MOD_FILTER_SOURCE_H
 #define OPENPETE_MOD_FILTER_SOURCE_H
 

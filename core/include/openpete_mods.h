@@ -922,6 +922,13 @@ void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick);
  * canonical tick count. The paused game fiber is parked between ticks.
  * @param cpu Live game CPU, for the toggle hook. */
 void openpete_mods_toggle_drain_paused(CPUState* cpu);
+
+/** @brief Put the texture filter table of the choice and the mods as they are in force (openpete_texture_filter.h).
+ *
+ * Runs after everything a tick boundary changed, in the drain of a paused
+ * game, and at the end of openpete_mods_init, ahead of the first pipelines.
+ * Returns at once when nothing that a table depends on was touched. */
+void openpete_mods_filters_boundary(void);
 /** @brief Run the exit pass: every mod's shutdown hook in reverse load order, then close the mod api.
  *
  * Runs once; a later call returns at once. For each mod, last-loaded
@@ -1934,6 +1941,13 @@ int openpete_mods_shader_link_resolve(int handle);
  *
  * @param mod_id Owning mod id. */
 void openpete_mods_shader_remove_owner(const char* mod_id);
+/** @brief Return the path of the compile log of a shader of a mod, making the directory it stands in.
+ *
+ * @param mod_dir The mod's directory.
+ * @param path The shader's mod-relative path.
+ * @param out Receives `<mod_dir>/.build/shaders/<path with _ for />.log`.
+ * @param cap Its size. */
+void openpete_mods_shader_log_path(const char* mod_dir, const char* path, char* out, size_t cap);
 /** @brief Compute the hot-reload watch key of a mod's shaders/ directory.
  *
  * SHA-256 over the name and content of every `.vert`, `.frag`, `.glsl`,

@@ -467,6 +467,12 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:freecam.c@F@pose_unlock") /* thread-roles: releases s_pose_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:nr_hdfold.c@F@hdf_lock") /* thread-roles: acquires s_hdf_lock through SDL_LockMutex */ \
     ACCESSOR("c:nr_hdfold.c@F@hdf_unlock") /* thread-roles: releases s_hdf_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:texture_filter_choice.c@F@choice_lock") /* thread-roles: acquires s_choice_lock by spinning on s_choice_busy */ \
+    ACCESSOR("c:texture_filter_choice.c@F@choice_unlock") /* thread-roles: releases s_choice_lock by clearing s_choice_busy */ \
+    ACCESSOR("c:mod_filter_state.c@F@lock") /* thread-roles: acquires s_lock by spinning on s_busy */ \
+    ACCESSOR("c:mod_filter_state.c@F@unlock") /* thread-roles: releases s_lock by clearing s_busy */ \
+    ACCESSOR("c:mod_filter_store.c@F@store_lock") /* thread-roles: acquires s_store_lock by spinning on s_store_busy */ \
+    ACCESSOR("c:mod_filter_store.c@F@store_unlock") /* thread-roles: releases s_store_lock by clearing s_store_busy */ \
     ACCESSOR("c:launcher_update.cpp@aN@F@up_lock#") /* thread-roles: acquires s_up_lock through SDL_LockMutex */ \
     ACCESSOR("c:launcher_update.cpp@aN@F@up_unlock#") /* thread-roles: releases s_up_lock through SDL_UnlockMutex */
 

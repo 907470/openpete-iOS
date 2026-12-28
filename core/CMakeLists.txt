@@ -54,6 +54,7 @@ add_library(openpete_core STATIC
     config/identify.c
     config/game_registry.c
     config/knob_registry.c
+    config/texture_filter_choice.c
     config/knob_request.c
     config/settings_save.c
     config/paths.c
@@ -257,7 +258,10 @@ add_library(openpete_core STATIC
     mods/mod_spv_reflect.c
     mods/mod_mat_link.c
     mods/mod_filter.c
+    mods/mod_filter_pick.c
     mods/mod_filter_source.c
+    mods/mod_filter_state.c
+    mods/mod_filter_store.c
     mods/mod_filter_text.c
     mods/mod_spv_filter.c
     mods/mod_shader.c

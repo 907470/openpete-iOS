@@ -1787,6 +1787,60 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     add_test(NAME mod_filter_source_test
              COMMAND mod_filter_source_test ${_shader_dir}/sdk ${CMAKE_CURRENT_SOURCE_DIR}/data/mod-filter)
     set_tests_properties(mod_filter_source_test PROPERTIES LABELS "mods")
+
+    # mod_filter_state_test - what each channel is drawn with as mods are
+    # loaded, switched off and on, reloaded and gone
+    # (core/mods/mod_filter_state.c, mod_filter_store.c, mod_filter_pick.c),
+    # over a made-up loader and files of the test's own. mod_filter_state_tsan
+    # runs its case with threads under ThreadSanitizer.
+    set(MOD_FILTER_STATE_SOURCES
+        mod_filter_state_test.c
+        ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_pick.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_state.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_store.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_text.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
+        ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+        ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c
+        ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+    set(MOD_FILTER_STATE_TARGETS mod_filter_state_test)
+    if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        list(APPEND MOD_FILTER_STATE_TARGETS mod_filter_state_test_tsan)
+    endif()
+    foreach(_target ${MOD_FILTER_STATE_TARGETS})
+        add_executable(${_target} ${MOD_FILTER_STATE_SOURCES})
+        target_include_directories(${_target} PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/include/psxrt
+            ${CMAKE_SOURCE_DIR}/core/mods)
+        target_include_directories(${_target} SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(${_target} PRIVATE
+            glslang glslang-default-resource-limits SDL3::SDL3-static Threads::Threads)
+        set_target_properties(${_target} PROPERTIES C_STANDARD 11)
+    endforeach()
+    add_test(NAME mod_filter_state_test
+             COMMAND mod_filter_state_test ${CMAKE_CURRENT_BINARY_DIR}/mod-filter-state)
+    set_tests_properties(mod_filter_state_test PROPERTIES LABELS "mods")
+    if(TARGET mod_filter_state_test_tsan)
+        target_compile_options(mod_filter_state_test_tsan PRIVATE -fsanitize=thread -g -O1)
+        target_link_options(mod_filter_state_test_tsan PRIVATE -fsanitize=thread)
+        set_target_properties(mod_filter_state_test_tsan PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+        add_test(NAME mod_filter_state_tsan
+                 COMMAND setarch ${CMAKE_SYSTEM_PROCESSOR} -R $<TARGET_FILE:mod_filter_state_test_tsan>
+                         ${CMAKE_CURRENT_BINARY_DIR}/mod-filter-state-tsan threads)
+        set_tests_properties(mod_filter_state_tsan PROPERTIES LABELS "mods;tsan"
+            ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1 exitcode=66")
+    endif()
 endif()
 
 # rhi_smoketest --headless - the RHI self-checking cases on a surfaceless
