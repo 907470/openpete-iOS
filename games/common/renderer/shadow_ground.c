@@ -67,6 +67,7 @@ typedef struct {
 /* One fan waiting for the terrain of its scene. */
 typedef struct {
     int    fan;                  /* its index in the scene */
+    float  floor;                /* its floor when it lies on see-through ground, camera-relative */
     double inv[3][3];            /* camera space to the GTE's input axes, 4096ths */
     double at[GROUND_POINTS][3]; /* the anchor and the ring, camera-relative world x, y, up */
     double lo[3], hi[3];         /* the box its ground is searched in, camera-relative */
@@ -78,12 +79,13 @@ static int        s_wait_n OP_GUARDED_BY(sim);
 static unsigned   s_wait_epoch OP_GUARDED_BY(sim);
 
 void shadow_ground_queue(int fan, const openpete_shadow_footprint* fp, const double inv[3][3],
-                         float z0, float z1) OP_REQUIRES(sim) {
+                         float z0, float z1, float floor) OP_REQUIRES(sim) {
     const unsigned epoch = openpete_native_scene_epoch();
     if (epoch != s_wait_epoch) { s_wait_epoch = epoch; s_wait_n = 0; }
     if (fan < 0 || s_wait_n >= OPENPETE_SHADOW_FANS) return;
     ground_fan* g = &s_wait[s_wait_n++];
     g->fan = fan;
+    g->floor = floor;
     memcpy(g->inv, inv, sizeof g->inv);
     for (int i = 0; i < GROUND_POINTS; i++)
         for (int c = 0; c < 3; c++) g->at[i][c] = (double)fp->wrel[i][c];
@@ -96,8 +98,11 @@ void shadow_ground_queue(int fan, const openpete_shadow_footprint* fp, const dou
     /* the ground lies within REACH of the ring's own surface, so the ring's
      * screen box holds it but for that parallax */
     const float grow = 32.0f;
-    g->box = (terrain_snap_box){ fp->scr_box[0] - grow, fp->scr_box[1] - grow,
-                                 fp->scr_box[2] + grow, fp->scr_box[3] + grow, z0 - 128.0f, z1 + 128.0f };
+    g->box = (terrain_snap_box){ 1e30f, 1e30f, -1e30f, -1e30f, z0 - 128.0f, z1 + 128.0f };
+    for (int i = 0; i < GROUND_POINTS; i++) {
+        g->box.x0 = fminf(g->box.x0, fp->scr[i][0] - grow); g->box.x1 = fmaxf(g->box.x1, fp->scr[i][0] + grow);
+        g->box.y0 = fminf(g->box.y0, fp->scr[i][1] - grow); g->box.y1 = fmaxf(g->box.y1, fp->scr[i][1] + grow);
+    }
     if (terrain_snap_ready()) shadow_ground_terrain_fed();
 }
 
@@ -296,7 +301,7 @@ static void ground_serve(const ground_fan* g) OP_REQUIRES(sim) {
     if (!points) return;
     float view[3];
     terrain_snap_view(&view[0], &view[1], &view[2]);
-    openpete_native_shadow_footprint_on_ground(g->fan, (float)SHADOW_GROUND_REACH);
+    openpete_native_shadow_footprint_on_ground(g->fan, (float)SHADOW_GROUND_REACH, g->floor);
     terrain_snap_fkey bent[GROUND_FACES];
     for (int i = 0; i < n; i++) {
         if (face[i].flat) ground_feed_face(g->fan, &face[i], L, view);

@@ -8601,9 +8601,11 @@ int openpete_native_add_shadow_footprint(const openpete_shadow_footprint *f) OP_
     return s_shadow_fans.n++;
 }
 
-void openpete_native_shadow_footprint_on_ground(int fan, float reach) OP_REQUIRES(sim)
+void openpete_native_shadow_footprint_on_ground(int fan, float reach, float floor) OP_REQUIRES(sim)
 {
-    if (fan >= 0 && fan < s_shadow_fans.n) s_shadow_fans.fan[fan].foot_low[3] = reach;
+    if (fan < 0 || fan >= s_shadow_fans.n) return;
+    s_shadow_fans.fan[fan].foot_low[0] = floor;
+    s_shadow_fans.fan[fan].foot_low[3] = reach;
 }
 
 /* Per-present pre-pass state consumed by draw_native_scene's SUBTRACT group:

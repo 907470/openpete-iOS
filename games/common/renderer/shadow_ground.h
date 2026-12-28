@@ -10,9 +10,10 @@
  * @param fp Its block.
  * @param inv The rows from shadow_cam_inverse.
  * @param z0 The least view-Z of the ring's points.
- * @param z1 The greatest. */
+ * @param z1 The greatest.
+ * @param floor The least camera-relative height opaque ground takes the shadow at when the fan lies on see-through ground. */
 void shadow_ground_queue(int fan, const openpete_shadow_footprint* fp, const double inv[3][3],
-                         float z0, float z1) OP_REQUIRES(sim);
+                         float z0, float z1, float floor) OP_REQUIRES(sim);
 /** @brief Feed the see-through ground of the waiting fans; called when a terrain build has fed the scene. */
 void shadow_ground_terrain_fed(void) OP_REQUIRES(sim);
 

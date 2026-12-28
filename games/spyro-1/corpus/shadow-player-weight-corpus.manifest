@@ -1,0 +1,5 @@
+# Rows of tests/harness/check_shadow_player_weight.sh, which describes the
+# grammar: <bk2> | <vbl>[,<vbl>...].
+# Down a hill of Peace Keepers whose drawn ground lies up to 175 units below the
+# lowest ground the game finds under the shadow.
+peace-keepers-terrain-culling.bk2 | 2561,2563,2565,2569

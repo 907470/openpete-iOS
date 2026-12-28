@@ -2508,6 +2508,24 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             TIMEOUT 1800
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        # the same rows with the shadow drawn as an ellipse
+        add_test(NAME shadow_player_subtick_high_${_subtick_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_subtick.sh
+                         --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR} --quality=high)
+        set_tests_properties(shadow_player_subtick_high_${_subtick_game} PROPERTIES
+            LABELS "presentation;shadow"
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        # prints how much the ellipse darkens the drawn ground against the fan
+        add_test(NAME shadow_player_weight_${_subtick_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_weight.sh
+                         --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(shadow_player_weight_${_subtick_game} PROPERTIES
+            LABELS "presentation;shadow"
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
     # A scene drawn later than the newest one keeps its own camera for the

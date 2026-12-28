@@ -189,6 +189,20 @@ static void plsh_ring_point(CPUState* cpu, double r, int k, double o[3]) {
     o[2] = r * shadow_s16((int)(d & 0xFFFFu)) / 1024.0;
 }
 
+/** @brief Fills a pose from the packed angles and the ring radii.
+ *
+ * @param cpu The guest CPU state; supplies the direction table.
+ * @param rot The word at PLSH_ROT: the angles Z, X, Y from its low byte.
+ * @param r The sixteen radii.
+ * @param o Receives the pose. */
+static void plsh_pose_set(CPUState* cpu, uint32_t rot, const double r[PLSH_RING_N], shadow_pose* o) {
+    for (int a = 0; a < 3; a++) o->rot[a] = (float)((rot >> (8 * (2 - a))) & 0xFFu);   /* Y, X, Z */
+    for (int k = 0; k < PLSH_RING_N; k++) {
+        double p[3]; plsh_ring_point(cpu, r[k], k, p);
+        for (int i = 0; i < 3; i++) o->ring[k][i] = (float)p[i];
+    }
+}
+
 /** @brief One tick's ring pose from its state blocks.
  *
  * @param cpu The guest CPU state; supplies the animation data.
@@ -201,11 +215,7 @@ static int plsh_pose(CPUState* cpu, const uint8_t* sh, const uint8_t* pl, int sh
     double r[PLSH_RING_N];
     if (!plsh_radii(cpu, plsh_word(pl, game_layout.shadow.player.avatar_anim),
                     pl[game_layout.shadow.player.avatar_blend], shrunk, r)) return 0;
-    for (int a = 0; a < 3; a++) o->rot[a] = (float)sh[PLSH_ROT + 2u - (uint32_t)a];   /* Y, X, Z */
-    for (int k = 0; k < PLSH_RING_N; k++) {
-        double p[3]; plsh_ring_point(cpu, r[k], k, p);
-        for (int i = 0; i < 3; i++) o->ring[k][i] = (float)p[i];
-    }
+    plsh_pose_set(cpu, plsh_word(sh, PLSH_ROT), r, o);
     return 1;
 }
 
@@ -223,6 +233,10 @@ static int plsh_strip_tick(CPUState* cpu, const ngte_view* v, const double TR[3]
                     cpu->read_byte(pl + game_layout.shadow.player.avatar_blend), s_fan.shrunk, r)) return 0;
     int R[3][3];
     plsh_matrix(cpu, v->cam_M, cpu->read_word(st + PLSH_ROT), R);
+    shadow_pose o;
+    plsh_pose_set(cpu, cpu->read_word(st + PLSH_ROT), r, &o);
+    const double z = (double)(int32_t)cpu->read_word(st + PLSH_POS + 8);
+    shadow_fan_set_ellipse(&s_fan, NULL, &o, (const double[2]){ z, z }, 1.0);
     for (int k = 0; k < PLSH_RING_N; k++) {
         double p[3]; plsh_ring_point(cpu, r[k], k, p);
         shadow_project(R, TR, v->ofx, v->ofy, v, p[0], p[1], p[2], &strip[k]);
@@ -247,6 +261,9 @@ static int plsh_strip_pair(CPUState* cpu, const ngte_view* v, const double TR[3]
         !plsh_pose(cpu, pp->prev_sh, pp->shape_on ? pp->prev_pl : pp->curr_pl, s_fan.shrunk, &a)) return 0;
     float w[SHADOW_FAN_RING][3];
     shadow_pose_ring(&a, &b, pp->alpha, w);
+    double up[2];
+    shadow_pose_heights(pp, PLSH_POS, up);
+    shadow_fan_set_ellipse(&s_fan, &a, &b, up, pp->alpha);
     for (int k = 0; k < PLSH_RING_N; k++)
         shadow_project(v->cam_M, TR, v->ofx, v->ofy, v, w[k][0], w[k][1], w[k][2], &strip[k]);
     return 1;

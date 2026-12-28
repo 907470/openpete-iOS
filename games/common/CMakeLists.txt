@@ -49,6 +49,7 @@ set(OPENPETE_GAME_COMMON_SOURCES
     renderer/cyclorama.c
     renderer/shadow.c
     renderer/shadow_player.c
+    renderer/shadow_ellipse.c
     renderer/shadow_ground.c
     renderer/shadow_pose.c
     renderer/flame.c

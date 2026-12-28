@@ -3051,3 +3051,19 @@ foreach(unit_target IN LISTS OPENPETE_UNIT_TARGETS)
         target_sources(${unit_target} PRIVATE ${CMAKE_SOURCE_DIR}/core/host/env_rows.c)
     endif()
 endforeach()
+
+# shadow_ellipse_test - compiles shadow_ellipse.c and shadow_pose.c alone. The
+# player shadow's ellipse against rings of known shape, the ring's own turn, a
+# pair of ticks nearly half a turn apart and a turn past the byte's wrap.
+add_executable(shadow_ellipse_test shadow_ellipse_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_ellipse.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_pose.c)
+target_include_directories(shadow_ellipse_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+if(NOT WIN32)
+    target_link_libraries(shadow_ellipse_test PRIVATE m)
+endif()
+set_target_properties(shadow_ellipse_test PROPERTIES C_STANDARD 11)
+add_test(NAME shadow_ellipse_test COMMAND shadow_ellipse_test)

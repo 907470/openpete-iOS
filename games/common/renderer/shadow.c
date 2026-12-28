@@ -1298,6 +1298,16 @@ float shadow_bias_moby(void) {
  * feed draws spans the same interval, so no receiver the rule admits falls
  * outside the drawn cover. */
 #define SHADOW_FOOT_BELOW 16.0
+/* World units over which an ellipse's shadow fades out at its floor and its roof. */
+#define SHADOW_ELL_FADE 64.0
+/* World units its floor lies below the lowest ground at the ring. The game walks on
+ * a bent quad folded along one diagonal and draws it folded along the other, or
+ * divided, so the drawn ground lies above the walked one or below it. This holds a
+ * drop of 128 at full weight and stays short of a step of 256. */
+#define SHADOW_ELL_REACH 192.0
+/* The same where the ring lies on see-through ground, whose opaque ground below
+ * takes no shadow. */
+#define SHADOW_ELL_REACH_CLEAR 64.0
 /* A hull vertex nearer the eye plane than this view-Z, or projecting farther
  * off screen than this bound, replaces the hull by a full-screen cover: the
  * fragment stage decides every pixel from the fan data, so a larger cover
@@ -1531,11 +1541,131 @@ static void fan_trace(CPUState* cpu, const shadow_fan* f, const openpete_shadow_
         op_appendf(line, sizeof line, &n, "%s%.2f,%.2f,%.2f", i > 1 ? ";" : "",
                    (double)(fp->wrel[i][0] - a[0]), (double)(fp->wrel[i][1] - a[1]),
                    (double)(fp->wrel[i][2] - a[2]));
-    fprintf(stderr, "%s fan=%d box=%.2f,%.2f,%.2f,%.2f\n", line, fan, (double)fp->scr_box[0],
-            (double)fp->scr_box[1], (double)fp->scr_box[2], (double)fp->scr_box[3]);
+    float box[4];   /* an ellipse leaves the block's own empty */
+    fan_box(fp->scr, f->tri_mask, box);
+    fprintf(stderr, "%s fan=%d box=%.2f,%.2f,%.2f,%.2f up=%.1f,%.1f", line, fan, (double)box[0], (double)box[1],
+            (double)box[2], (double)box[3], f->anchor_up, f->caster_up);
+    if (f->ellipse)   /* the map's rows, the centre from the anchor, the darkest point's s, t */
+        fprintf(stderr, " ell=%.9g,%.9g,%.9g,%.9g,%.3f,%.3f,%.5f,%.5f", (double)fp->ell_inv[0], (double)fp->ell_inv[1],
+                (double)fp->ell_inv[2], (double)fp->ell_inv[3], (double)(fp->ell_at[0] - a[0]),
+                (double)(fp->ell_at[1] - a[1]), (double)fp->ell_at[2], (double)fp->ell_at[3]);
+    fprintf(stderr, "\n");
+}
+
+/* The player's shadow as an ellipse; see shadow.h. */
+int shadow_quality_high(void) {
+    const char* e = op_envrow_get("OPENPETE_SHADOW_QUALITY");
+    return e && strcmp(e, "high") == 0;
+}
+
+/** @brief Widens the fan's ground heights by one tick's ring.
+ *
+ * Half way through a tick in which the ground under the caster steps, the blended
+ * ring hangs between the two levels and finds neither; the two ticks' own heights
+ * hold both.
+ * @param f The fan; ell_ground is widened.
+ * @param p The tick's pose.
+ * @param up The tick's anchor height. */
+static void ell_ground_add(shadow_fan* f, const shadow_pose* p, double up) {
+    float w[SHADOW_FAN_RING][3];
+    shadow_pose_ring(NULL, p, 1.0, w);
+    f->ell_ground[0] = fmin(f->ell_ground[0], up); f->ell_ground[1] = fmax(f->ell_ground[1], up);
+    for (int k = 0; k < SHADOW_FAN_RING; k++) {   /* a world rise lowers the GTE input's second component */
+        f->ell_ground[0] = fmin(f->ell_ground[0], up - (double)w[k][1]);
+        f->ell_ground[1] = fmax(f->ell_ground[1], up - (double)w[k][1]);
+    }
+}
+
+/* The ellipse of a feed's poses; see shadow.h. */
+void shadow_fan_set_ellipse(shadow_fan* f, const shadow_pose* prev, const shadow_pose* curr,
+                            const double up[2], double alpha) {
+    f->ellipse = 0;
+    if (!shadow_quality_high()) return;
+    f->ell_ground[0] = f->ell_ground[1] = up[1];
+    ell_ground_add(f, curr, up[1]);
+    if (prev) ell_ground_add(f, prev, up[0]);
+    shadow_ellipse a, b;
+    f->ellipse = -1;
+    if (!shadow_ellipse_fit(curr->ring, &b)) return;
+    if (prev && !shadow_ellipse_fit(prev->ring, &a)) prev = NULL;
+    if (shadow_ellipse_place(prev ? &a : NULL, prev ? prev->rot : NULL, &b, curr->rot, (float)alpha, f->ell))
+        f->ellipse = 1;
+}
+
+/** @brief Writes the ellipse's map from the ground's plane, and its darkest point.
+ *
+ * The darkest point is the anchor, the ground under the caster, held inside nine
+ * tenths of the rim.
+ * @param at The centre from the anchor in world x, y.
+ * @param a The first half axis there.
+ * @param b The second.
+ * @param w0 The anchor's camera-relative world position.
+ * @param fp The block.
+ * @return 1, or 0 when the ellipse stands so upright that it covers no ground. */
+static int ell_map(const double at[2], const double a[2], const double b[2], const double w0[3],
+                   openpete_shadow_footprint* fp) {
+    const double d = a[0] * b[1] - a[1] * b[0];
+    if (!(fabs(d) > 1e-3 * hypot(a[0], a[1]) * hypot(b[0], b[1]))) return 0;
+    const double inv[4] = { b[1] / d, -b[0] / d, -a[1] / d, a[0] / d };
+    double s = -(inv[0] * at[0] + inv[1] * at[1]), t = -(inv[2] * at[0] + inv[3] * at[1]);
+    const double r = hypot(s, t), k = r > 0.9 ? 0.9 / r : 1.0;
+    for (int i = 0; i < 4; i++) fp->ell_inv[i] = (float)inv[i];
+    fp->ell_at[0] = (float)(w0[0] + at[0]); fp->ell_at[1] = (float)(w0[1] + at[1]);
+    fp->ell_at[2] = (float)(s * k);         fp->ell_at[3] = (float)(t * k);
+    return 1;
+}
+
+/** @brief Fills the block for the fan's ellipse and gives the points its hull goes round.
+ *
+ * Sixteen points round the ellipse at 1 / cos(pi / 16) of its size, whose
+ * polygon encloses it, each at the prism's floor and at its roof. Both are level:
+ * the floor SHADOW_ELL_REACH below the lowest ground at the ring, the roof
+ * SHADOW_ELL_FADE above the highest and the caster. The ring carries the ground's
+ * height at sixteen places.
+ * The screen box is left empty, so no pixel is taken for the fan's own surface.
+ * @param f The fan.
+ * @param w0 The anchor's camera-relative world position.
+ * @param caster The caster's world height.
+ * @param fp The block.
+ * @param pts Receives 2 * SHADOW_FAN_RING hull points.
+ * @param cover Receives 1 when every point projects usably, else 0.
+ * @return 1, or 0 when the ellipse covers no ground. */
+static int ell_fill(const shadow_fan* f, const double w0[3], double caster, openpete_shadow_footprint* fp,
+                    fan_xy* pts, int* cover) {
+    /* the GTE's input axes hold (-y, -up, x) */
+    const double at[2] = { (double)f->ell[0][2], -(double)f->ell[0][0] };
+    const double a[2] = { (double)f->ell[1][2], -(double)f->ell[1][0] };
+    const double b[2] = { (double)f->ell[2][2], -(double)f->ell[2][0] };
+    if (!ell_map(at, a, b, w0, fp)) return 0;
+    const double from = f->anchor_up;
+    const double rise[2] = { f->ell_ground[0] - SHADOW_ELL_REACH - from,
+                             fmax(caster, f->ell_ground[1]) + SHADOW_ELL_FADE - from };
+    float foot[1 + SHADOW_FAN_RING][4] = { { 0 } };
+    *cover = 1;
+    for (int n = 0; n <= SHADOW_FAN_RING; n++) {
+        const double th = 2.0 * 3.14159265358979323846 * n / SHADOW_FAN_RING, g = n ? 1.0195911582083184 : 0.0;
+        const double s = g * cos(th), t = g * sin(th);
+        const double x = at[0] + s * a[0] + t * b[0], y = at[1] + s * a[1] + t * b[1];
+        foot[n][0] = (float)(w0[0] + x); foot[n][1] = (float)(w0[1] + y);
+        for (int e = 0; n && e < 2; e++) {
+            double m[3] = { f->anchor.m1, f->anchor.m2, f->anchor.sz };
+            for (int i = 0; i < 3; i++)
+                m[i] += (f->C[i][2] * x - f->C[i][0] * y - f->C[i][1] * rise[e]) / 4096.0;
+            *cover &= hull_project(f, m, &pts[2 * (n - 1) + e]);
+        }
+    }
+    fan_box(foot, 0xFFFFu, fp->foot_box);
+    fp->scr_box[0] = fp->scr_box[1] = 1.0f; fp->scr_box[2] = fp->scr_box[3] = 0.0f;
+    fp->foot_low[0] = (float)(w0[2] + rise[0]);
+    fp->foot_low[2] = 1.0f;
+    fp->caster_up = (float)(from + rise[1]);
+    fp->below = (float)SHADOW_ELL_FADE;
+    fp->footprint = 1.0f;
+    return 1;
 }
 
 void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
+    if (f->ellipse < 0 || (f->ellipse && !f->tri_mask)) return;
     double inv[3][3]; shadow_cam_inverse(f->C, inv);
     const double caster = f->caster_up;
     openpete_shadow_footprint fp; memset(&fp, 0, sizeof fp);
@@ -1553,17 +1683,23 @@ void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
     for (int i = 0; i <= SHADOW_FAN_RING; i++)
         cover &= fan_point(f, inv, w0, caster, i, &fp, &pts[3 * i]);
     fan_bounds(f->tri_mask, &fp);
+    int npt = NPT;
+    if (f->ellipse) {
+        if (!ell_fill(f, w0, caster, &fp, pts, &cover)) return;
+        npt = 2 * SHADOW_FAN_RING;
+    }
     fp.foot_low[1] = (float)f->anchor_up;
     const int fan = openpete_native_add_shadow_footprint(&fp);
     if (fan < 0) return;
     float z0 = f->anchor.sz, z1 = z0;
     for (int i = 0; i < SHADOW_FAN_RING; i++) { z0 = fminf(z0, f->ring[i].sz); z1 = fmaxf(z1, f->ring[i].sz); }
-    shadow_ground_queue(fan, &fp, inv, z0, z1);
+    const float clear = f->ellipse ? (float)(SHADOW_ELL_REACH - SHADOW_ELL_REACH_CLEAR) : 0.0f;
+    shadow_ground_queue(fan, &fp, inv, z0, z1, fp.foot_low[0] + clear);
     fan_trace(cpu, f, &fp, fan);
 
     int h;
     if (cover) {
-        h = convex_hull(pts, NPT, hull);
+        h = convex_hull(pts, npt, hull);
     } else {
         const double b = SHADOW_HULL_BOUND;
         const fan_xy screen[4] = { { -b, -b }, { b, -b }, { b, b }, { -b, b } };

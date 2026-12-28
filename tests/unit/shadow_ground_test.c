@@ -22,12 +22,13 @@ static struct { double w[4][3]; int kind; } s_face[MAX_FACE];
 static int s_face_n, s_on_ground, s_other_fan, s_fed, s_walked, s_failed;
 static float s_near;          /* the least view-Z fed */
 static float s_reach;         /* how far below the fan the shadow stage takes the ground */
+static float s_floor;         /* the least height it takes opaque ground at */
 static unsigned s_epoch = 1, s_terrain_epoch;
 
 /* What shadow_ground.c links against. */
 unsigned openpete_native_scene_epoch(void) OP_REQUIRES_SHARED(sim) { return s_epoch; }
-void openpete_native_shadow_footprint_on_ground(int fan, float reach) OP_REQUIRES(sim) {
-    s_on_ground += fan == 0; s_other_fan += fan == 1; s_reach = reach;
+void openpete_native_shadow_footprint_on_ground(int fan, float reach, float floor) OP_REQUIRES(sim) {
+    s_on_ground += fan == 0; s_other_fan += fan == 1; s_reach = reach; s_floor = floor;
 }
 void openpete_native_scene_add_tri(const openpete_scene_tri* t, int category, int carry) OP_REQUIRES(sim) {
     (void)carry;
@@ -126,7 +127,7 @@ static void queue(int fan, double drop) OP_REQUIRES(sim) {
     fp.foot_box[0] = 1700.0f; fp.foot_box[1] = -300.0f; fp.foot_box[2] = 2300.0f; fp.foot_box[3] = 300.0f;
     fp.foot_low[0] = -500.0f - (float)drop - 64.0f;
     fp.caster_up = -400.0f;
-    shadow_ground_queue(fan, &fp, inv, 1700.0f, 2300.0f);
+    shadow_ground_queue(fan, &fp, inv, 1700.0f, 2300.0f, fp.foot_low[0] + 32.0f);
 }
 
 /** @brief Feed the scene's terrain. */
@@ -136,7 +137,7 @@ static void terrain_fed(void) OP_REQUIRES(sim) {
 }
 
 /** @brief Start a scene. */
-static void scene(void) { s_epoch++; s_on_ground = s_other_fan = s_fed = s_walked = 0; s_near = 1e30f; s_reach = 0.0f; }
+static void scene(void) { s_epoch++; s_on_ground = s_other_fan = s_fed = s_walked = 0; s_near = 1e30f; s_reach = s_floor = 0.0f; }
 
 /** @brief Check a condition and print it.
  * @param what The case.
@@ -159,7 +160,7 @@ static void run(const char* what, double drop, int want) OP_REQUIRES(sim) {
         if (terrain_first) terrain_fed();
         queue(0, drop);
         if (!terrain_first) terrain_fed();
-        check(line, s_on_ground == want && (s_fed > 0) == want);
+        check(line, s_on_ground == want && (s_fed > 0) == want && s_floor == (want ? -532.0f - (float)drop : 0.0f));
     }
     s_face_n = 0;
 }
