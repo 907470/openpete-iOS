@@ -4,9 +4,10 @@
  *
  * A module is, in this order: `#version` and the GLSL include extension; the
  * profile's defines; the filter's defines (psx_tap_form.glsl lists them);
- * openpete_psx_material.glsl, which includes the filter's text at its end under
- * the name openpete_filter_text.glsl; the material's text, or none with
- * OP_FORM_STOCK 1 for a face no material stands on.
+ * openpete_psx_material.glsl, or openpete_psx_decal.glsl for a drop shadow, which
+ * includes the filter's text at its end under the name
+ * openpete_filter_text.glsl; the material's text, or none with OP_FORM_STOCK 1
+ * for a face no material stands on.
  *
  * A face no material stands on is drawn by the engine's own stage: its source
  * (mod_filter_stages.h), compiled with the stage's defines and the filter's ahead
@@ -91,12 +92,13 @@ static const filter_t k_filters[] = {
               "}\n" },
 };
 
-/* The profiles that draw a filtered face, each with what the engine defines for it. */
-static const struct { const char* name; const char* defines; } k_profiles[] = {
-    { "terrain", OPENPETE_MOD_GLSL_TERRAIN_PREAMBLE },
-    { "scene",   "#define OP_SCENE_FILT 1\n" },
-    { "portal",  OPENPETE_MOD_GLSL_PORTAL_PREAMBLE "#define OP_SCENE_FILT 1\n" },
-    { "actor",   OPENPETE_MOD_GLSL_ACTOR_PREAMBLE "#define OP_SCENE_FILT 1\n" },
+/* The profiles that draw a filtered face, each with its contract header and what the engine defines for it. */
+static const struct { const char* name; const char* header; const char* defines; } k_profiles[] = {
+    { "terrain", "openpete_psx_material.glsl", OPENPETE_MOD_GLSL_TERRAIN_PREAMBLE },
+    { "scene",   "openpete_psx_material.glsl", "#define OP_SCENE_FILT 1\n" },
+    { "portal",  "openpete_psx_material.glsl", OPENPETE_MOD_GLSL_PORTAL_PREAMBLE "#define OP_SCENE_FILT 1\n" },
+    { "actor",   "openpete_psx_material.glsl", OPENPETE_MOD_GLSL_ACTOR_PREAMBLE "#define OP_SCENE_FILT 1\n" },
+    { "shadow",  "openpete_psx_decal.glsl",    "#define OP_SCENE_FILT 1\n" },
 };
 
 /* A material that uses a name of the filters above for something else. */
@@ -152,6 +154,7 @@ static void filter_defines(const filter_t* f, int material, int loops, char* out
  *
  * @param b Where to compile; its directory receives the filter's text under the
  *        name the header includes.
+ * @param header The contract header.
  * @param profile The profile's defines.
  * @param defines The filter's defines.
  * @param text The filter's text.
@@ -160,13 +163,13 @@ static void filter_defines(const filter_t* f, int material, int loops, char* out
  * @param log Receives the path of the compiler's log.
  * @param cap Its size.
  * @return The word count, 0 on failure. */
-static size_t module_compile(const bench_t* b, const char* profile, const char* defines, const char* text,
-                             const char* material, uint32_t** words, char* log, size_t cap) {
+static size_t module_compile(const bench_t* b, const char* header, const char* profile, const char* defines,
+                             const char* text, const char* material, uint32_t** words, char* log, size_t cap) {
     char path[128], source[4096];
     if (put_file(b, "openpete_filter_text.glsl", text, strlen(text), path, sizeof path) != 0) return 0;
     snprintf(source, sizeof source,
              "#version 450\n#extension GL_GOOGLE_include_directive : require\n%s%s"
-             "#include \"openpete_psx_material.glsl\"\n%s", profile, defines, material);
+             "#include \"%s\"\n%s", profile, defines, header, material);
     snprintf(path, sizeof path, "%s/module.frag", b->dir);
     snprintf(log, cap, "%s/module.log", b->dir);
     remove(log);
@@ -251,8 +254,8 @@ static void check_module(bench_t* b, size_t profile, const filter_t* f, int mate
     char defines[1024], log[128];
     uint32_t* w = NULL;
     filter_defines(f, material, loops, defines, sizeof defines);
-    const size_t n = module_compile(b, k_profiles[profile].defines, defines, f->text, material ? k_material : "",
-                                    &w, log, sizeof log);
+    const size_t n = module_compile(b, k_profiles[profile].header, k_profiles[profile].defines, defines, f->text,
+                                    material ? k_material : "", &w, log, sizeof log);
     if (!material && profile == 1) check_drawn(b, k_profiles[profile].name, f, w, n, 0);
     judge(b, k_profiles[profile].name, f, material, loops, w, n, log);
 }
@@ -284,7 +287,7 @@ static void check_stage(bench_t* b, const openpete_mod_filter_stage_t* s, const 
     free(source);
 }
 
-/** @brief Check that the list of stages has each filtered twin of the engine's build, the censuses' and the drop shadow's left out.
+/** @brief Check that the list of stages has each filtered twin of the engine's build, the censuses' left out.
  *
  * @param b The test; its counts move.
  * @param dir The directory of the engine's .spv files. */
@@ -295,7 +298,7 @@ static void check_list(bench_t* b, const char* dir) {
     for (struct dirent* e; d && (e = readdir(d)) != NULL;) {
         char stock[256];
         const char* end = strstr(e->d_name, k_end);
-        if (!end || strstr(e->d_name, "_census") || strncmp(e->d_name, "shadow_decal_tex", 16) == 0) continue;
+        if (!end || strstr(e->d_name, "_census")) continue;
         snprintf(stock, sizeof stock, "%.*s.frag.spv", (int)(end - e->d_name), e->d_name);
         twins++;
         if (openpete_mod_filter_stage_find(stock)) continue;
@@ -309,14 +312,15 @@ static void check_list(bench_t* b, const char* dir) {
 /** @brief Check that defines which contradict one another are refused by the #error that names the reason.
  *
  * @param b The test; its counts move.
+ * @param header The contract header.
  * @param profile The profile's defines.
  * @param f The filter.
  * @param want A part of the message. */
-static void check_refused(bench_t* b, const char* profile, const filter_t* f, const char* want) {
+static void check_refused(bench_t* b, const char* header, const char* profile, const filter_t* f, const char* want) {
     char defines[1024], log[128];
     uint32_t* w = NULL;
     filter_defines(f, 1, 0, defines, sizeof defines);
-    const size_t n = module_compile(b, profile, defines, k_filters[0].text, k_material, &w, log, sizeof log);
+    const size_t n = module_compile(b, header, profile, defines, k_filters[0].text, k_material, &w, log, sizeof log);
     char* txt = n ? NULL : openpete_mod_glsl_read_file(log, NULL);
     b->modules++;
     if (n || !txt || !strstr(txt, want)) {
@@ -332,23 +336,24 @@ static void check_refused(bench_t* b, const char* profile, const filter_t* f, co
  *
  * @param b The test. */
 static void check_refusals(bench_t* b) {
-    const char* scene = k_profiles[1].defines;
+    const char *scene = k_profiles[1].defines, *header = k_profiles[1].header;
     const filter_t f = k_filters[0];
     filter_t g = f;
     g.name = "nothing, 4x4", g.footprint = FOOT_4X4;
-    check_refused(b, scene, &g, "a filter that sees nothing has the footprint 2x2");
+    check_refused(b, header, scene, &g, "a filter that sees nothing has the footprint 2x2");
     g = f, g.name = "nothing, hold", g.hold = 0.5;
-    check_refused(b, scene, &g, "OP_FILTER_HOLD goes with a filter that sees the texels");
+    check_refused(b, header, scene, &g, "OP_FILTER_HOLD goes with a filter that sees the texels");
     g = f, g.name = "17 picks", g.picks = 17;
-    check_refused(b, scene, &g, "OP_PICKS is 1 to 16");
+    check_refused(b, header, scene, &g, "OP_PICKS is 1 to 16");
     g = f, g.name = "footprint 3", g.footprint = 3;
-    check_refused(b, scene, &g, "OP_FILTER_FOOTPRINT is none of OP_FOOT_*");
+    check_refused(b, header, scene, &g, "OP_FILTER_FOOTPRINT is none of OP_FOOT_*");
     g = f, g.name = "sees 2", g.sees = 2;
-    check_refused(b, scene, &g, "OP_FILTER_SEES is none of OP_SEES_*");
+    check_refused(b, header, scene, &g, "OP_FILTER_SEES is none of OP_SEES_*");
     g = f, g.name = "2x2, turned", g.sees = SEES_TEXELS, g.turned = 1;
-    check_refused(b, scene, &g, "OP_FILTER_TURNED goes with the footprint 5x5 alone");
+    check_refused(b, header, scene, &g, "OP_FILTER_TURNED goes with the footprint 5x5 alone");
     g = f, g.name = "walked without OP_SCENE_FILT";
-    check_refused(b, "", &g, "a walked profile draws with OP_FILTER_FORM only under OP_SCENE_FILT");
+    check_refused(b, header, "", &g, "a walked profile draws with OP_FILTER_FORM only under OP_SCENE_FILT");
+    check_refused(b, "openpete_psx_decal.glsl", "", &g, "a shadow draws with OP_FILTER_FORM only under OP_SCENE_FILT");
 }
 
 int main(int argc, char** argv) {

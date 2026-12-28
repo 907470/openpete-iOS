@@ -4,8 +4,8 @@
  *
  * Included after psx_filter_scene.glsl, psx_tap_run.glsl, psx_tap_form.glsl and
  * psx_filter_counts_n.glsl, once for each stage that draws such faces: the walked
- * half of openpete_psx_material.glsl, and the engine's own stages through
- * psx_tap_form_stage.glsl. The includer has u_vram, op_run_uv_, the fog band's
+ * half of openpete_psx_material.glsl, openpete_psx_decal.glsl, and the engine's
+ * own stages through psx_tap_form_stage.glsl. The includer has u_vram, op_run_uv_, the fog band's
  * factors op_band_own_, op_band_next_ and op_band_run_, the macros of
  * psx_filter_scene.glsl, and
  *   OP_FS_ON     whether the draw reads a texel of the game's texture

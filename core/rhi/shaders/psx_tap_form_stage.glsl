@@ -1,5 +1,6 @@
 /* psx_tap_form_stage.glsl - a mod's texture filter (psx_tap_form.glsl) in one of
- * the engine's own stages: psx_scene.frag, psx_scene_key.frag and their variants.
+ * the engine's own stages: psx_scene.frag, psx_scene_key.frag and their variants,
+ * and the drop shadow's shadow_decal_tex.frag.
  *
  * Such a stage draws faces no material stands on. It keeps its inputs, its
  * descriptor sets and everything it decides about a fragment; the filter gives

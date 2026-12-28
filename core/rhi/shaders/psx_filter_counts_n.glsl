@@ -1,6 +1,6 @@
 /* psx_filter_counts_n.glsl - op_sf_counts (psx_filter_scene.glsl) for the
- * footprint of psx_tap_form.glsl. Included after both by the walked half of
- * openpete_psx_material.glsl. */
+ * footprint of psx_tap_form.glsl. Included after both by whoever includes
+ * psx_tap_form_scene.glsl. */
 #ifndef OPENPETE_PSX_FILTER_COUNTS_N_GLSL
 #define OPENPETE_PSX_FILTER_COUNTS_N_GLSL
 

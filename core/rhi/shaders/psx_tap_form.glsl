@@ -8,8 +8,8 @@
  * filter serves every material.
  *
  * Included where OP_FILTER_FORM is defined, after their inputs, by both engine
- * halves of openpete_psx_material.glsl and by the engine's own stages
- * (psx_tap_form_stage.glsl, terrain.frag); a module without it holds nothing of
+ * halves of openpete_psx_material.glsl, by openpete_psx_decal.glsl and by the
+ * engine's own stages (psx_tap_form_stage.glsl, terrain.frag); a module without it holds nothing of
  * this file. The engine defines, ahead of that:
  *
  *   OP_FILTER_FORM       1
