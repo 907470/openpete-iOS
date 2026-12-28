@@ -250,11 +250,11 @@ class HostControlCoverageTest(unittest.TestCase):
 
     def test_no_reads_is_vacuous(self):
         os.remove(os.path.join(self.root, "core", "runtime", "host_hotkeys.c"))
-        self.edit(g.DEVUI, "OPK_", "XPK_")
-        with open(os.path.join(self.root, g.DEVUI), encoding="utf-8") as f:
-            text = f.read().replace("OPK_", "XPK_").replace("SDL_SCANCODE_", "XDL_")
-        with open(os.path.join(self.root, g.DEVUI), "w", encoding="utf-8") as f:
-            f.write(text)
+        for rel in (g.DEVUI, g.MENU_C):
+            with open(os.path.join(self.root, rel), encoding="utf-8") as f:
+                text = f.read().replace("OPK_", "XPK_").replace("SDL_SCANCODE_", "XDL_")
+            with open(os.path.join(self.root, rel), "w", encoding="utf-8") as f:
+                f.write(text)
         rc, out = self.run_fence()
         self.assertEqual(rc, 65, out)
         self.assertIn("VACUOUS", out)
