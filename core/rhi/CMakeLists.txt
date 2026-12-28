@@ -544,6 +544,7 @@ add_library(openpete_rhi STATIC
     rhi_mip.c
     rhi_gpu_audit.c
     rhi_pipe_census.c
+    rhi_pipe_forms.c
     rhi_pcache_file.c
     ${RHI_EMBED_C}
     ${VOLK_DIR}/volk.c
@@ -571,6 +572,7 @@ set_property(GLOBAL PROPERTY OPENPETE_RHI_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/rhi_mip.c
     ${CMAKE_CURRENT_SOURCE_DIR}/rhi_gpu_audit.c
     ${CMAKE_CURRENT_SOURCE_DIR}/rhi_pipe_census.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/rhi_pipe_forms.c
     ${CMAKE_CURRENT_SOURCE_DIR}/rhi_pcache_file.c
     ${RHI_EMBED_C}
     ${VOLK_DIR}/volk.c)

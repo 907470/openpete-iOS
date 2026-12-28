@@ -6685,7 +6685,7 @@ int openpete_native_launcher_precompile_start(const openpete_options_t *opts)
     /* The game-neutral options carry the flag, the global scopes and [saved];
      * a [game.*] or [disc.*] scope is not known before the pick. */
     const bool affine = opts->texture_mapping == OPENPETE_TEXTURE_MAPPING_AFFINE;
-    rhi_set_tex_filter(nr_filter_of_options(opts));   /* the walk's views take the current filter */
+    rhi_set_tex_forms(rhi_tex_forms_one(nr_filter_of_options(opts)));   /* the walk's views take the current filter */
     s_ahead.event = SDL_RegisterEvents(1);
     const int keys = rhi_precompile_ahead_start(dev, affine, nr_ahead_wake);
     s_ahead.on = keys >= 0;
@@ -13290,7 +13290,7 @@ static bool             s_variant_req_set;
  * twin (variant_filter_now), so no pipeline is left out either way.
  * @return Nonzero when it must. */
 static int nr_twin_wanted(void) {
-    return rhi_tex_filter_on_models(s_variant_req.filter) || rhi_tex_filter_models_wanted();
+    return rhi_tex_forms_on_models(s_variant_req.tex) || rhi_tex_filter_models_wanted();
 }
 
 /** @brief Return a mod material's pipeline for one draw-site request, building it into its slot when the slot is empty.
@@ -18984,7 +18984,7 @@ static int nr_twins_settle(int now) {
  * @return true when every field matches. */
 static bool variant_same(rhi_pipe_variant a, rhi_pipe_variant b) {
     return a.affine == b.affine && a.notex == b.notex && a.wireframe == b.wireframe &&
-           a.truescope == b.truescope && a.filter == b.filter;
+           a.truescope == b.truescope && rhi_tex_forms_same(a.tex, b.tex);
 }
 
 /** @brief Take the variant a rebuild swap installed as the drawn one: the getters return it from here on; each change is logged.
@@ -19002,7 +19002,7 @@ static void variant_shown(const rhi_rebuild_stats* st) {
     if ((int)v.truescope != s_moby_truescope)
         OPL_INFO_F("native", "moby key contest -> %s (pipelines re-baked)",
                    v.truescope ? "true-depth scoped" : "og compound painter (A/B)");
-    nr_filter_shown(v.filter);
+    nr_filter_shown(rhi_tex_forms_first(v.tex));
     const bool wire_changed = (int)v.wireframe != s_wireframe;
     s_texmap_affine = v.affine;
     op_live_set(&s_texmap_drawn_pub, s_texmap_affine);
@@ -19024,18 +19024,18 @@ static void variant_request_init(void) {
     s_variant_req = (rhi_pipe_variant){ .affine = s_texmap_affine != 0, .notex = s_notex != 0,
                                         .wireframe = s_wireframe != 0,
                                         .truescope = s_moby_truescope != 0,
-                                        .filter = (uint8_t)nr_filter_drawn() };
+                                        .tex = rhi_tex_forms_one(nr_filter_drawn()) };
     s_variant_req_set = true;
 }
 
-/** @brief Return the texel filter a request may name now: the wanted one, except that the first filter covering model faces waits until the mod materials have their twins (nr_twins_settle).
+/** @brief Return the texel filters a request may name now: the wanted ones, except that the first covering model faces wait until the mod materials have their twins (nr_twins_settle).
  *
- * @param want The wanted filter.
- * @param now true finishes the twins here, so the wanted filter is returned.
- * @return @p want, or the last requested filter while a twin is still out. */
-static uint8_t variant_filter_now(uint8_t want, bool now) {
-    if (!rhi_tex_filter_on_models(want) || rhi_tex_filter_on_models(s_variant_req.filter)) return want;
-    return nr_twins_settle(now) ? want : s_variant_req.filter;
+ * @param want The wanted filters.
+ * @param now true finishes the twins here, so the wanted filters are returned.
+ * @return @p want, or the last requested filters while a twin is still out. */
+static rhi_tex_forms variant_filter_now(rhi_tex_forms want, bool now) {
+    if (!rhi_tex_forms_on_models(want) || rhi_tex_forms_on_models(s_variant_req.tex)) return want;
+    return nr_twins_settle(now) ? want : s_variant_req.tex;
 }
 
 /** @brief Plant the filter's changes ahead of a capture's latch: on at the first capture, on again at the second, which waits for the rebuild. */
@@ -19063,8 +19063,8 @@ static void flip_plant_latch(void) {
  * @param sync true waits for the rebuild's compiles, so the swap lands in this call. */
 static void variant_request(rhi_pipe_variant want, bool sync) {
     variant_request_init();
-    want.filter = variant_filter_now(want.filter, sync);
-    s_nr.words_filter |= rhi_tex_filter_on_models(want.filter);
+    want.tex = variant_filter_now(want.tex, sync);
+    s_nr.words_filter |= rhi_tex_forms_on_models(want.tex);
     if (!variant_same(want, s_variant_req)) {
         s_variant_req = want;
         rhi_rebuild_request(s_nr.dev, want, sync && s_flip_plant.step != 1);
@@ -19128,7 +19128,7 @@ static void variant_apply_pending(void) {
     const rhi_pipe_variant want = { .affine = s_texmap_pending != 0, .notex = s_notex_pending != 0,
                                     .wireframe = s_wireframe_pending != 0,
                                     .truescope = truescope_wanted() != 0,
-                                    .filter = (uint8_t)nr_filter_queued() };
+                                    .tex = rhi_tex_forms_one(nr_filter_queued()) };
     variant_request(want, openpete_interp_deterministic());
     rhi_precompile_walk_step(s_nr.dev);
     rhi_pipeline_lto_step(s_nr.dev, openpete_interp_deterministic());
@@ -19148,7 +19148,7 @@ static void truescope_apply_pending(void) {
                                         .notex = s_notex_pending != 0,
                                         .wireframe = s_wireframe_pending != 0,
                                         .truescope = truescope_wanted() != 0,
-                                        .filter = (uint8_t)nr_filter_queued() };
+                                        .tex = rhi_tex_forms_one(nr_filter_queued()) };
         variant_request(want, true);
         return;
     }

@@ -96,7 +96,7 @@ void nr_filter_boot(const openpete_options_t *opts)
 {
     s_tex_filter = s_texfilter_pending = nr_filter_of_options(opts);
     op_live_set(&s_texfilter_want, s_tex_filter);
-    rhi_set_tex_filter(s_tex_filter);
+    rhi_set_tex_forms(rhi_tex_forms_one(s_tex_filter));
     if (s_tex_filter)
         OPL_INFO_F("native", "texture-filter: %s", tex_filter_name(s_tex_filter));
 }

@@ -1,7 +1,7 @@
 /* psx_filter.glsl - the texel filter of a VRAM-textured 3D fragment and the
  * tap contract its filter bodies are written against.
  *
- * OP_TEX_FILTER (specialization constant 31, rhi_pipe_variant.filter) names
+ * OP_TEX_FILTER (RHI_SPEC_TEX_FILTER, rhi_pipe_variant.tex) names
  * how a fragment's texel colour is built from the VRAM texels around its
  * texel coordinate: the filter body, the texel-centre convention the engine
  * applies to the sample position, and the tap bound. A pipeline's key mixes

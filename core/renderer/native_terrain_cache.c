@@ -5867,7 +5867,7 @@ int openpete_tercache_preview_jobs(rhi_device *dev, int slot_contest, void *jobs
     rhi_pipeline_desc d[OPTC_PREVIEW_PIPES];
     tc_preview_descs(d);
     rhi_pipe_variant var = rhi_pipe_variant_current();
-    var.filter = RHI_TEX_FILTER_NEAREST;   /* the filters read a VRAM image of 1024 rows; the preview's has 512 */
+    var.tex = rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST);   /* the filters read a VRAM image of 1024 rows; the preview's has 512 */
     const uint32_t epoch = rhi_pipe_variant_epoch();
     for (int i = 0; i < OPTC_PREVIEW_PIPES; i++) {
         rhi_compile_job *j = rhi_compile_job_new(dev, &d[i], NULL, 0, NULL, 0, var, 0, epoch);

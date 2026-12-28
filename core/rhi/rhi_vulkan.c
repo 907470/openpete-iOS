@@ -32,6 +32,7 @@
 #include "rhi_gpu_audit.h" /* must follow volk.h: redirects the vk* globals */
 #include "rhi_memtype.h"
 #include "rhi_pipe_census.h"
+#include "rhi_pipe_forms.h"
 #include "rhi_pcache_file.h"
 #include "../include/openpete_thread_roles.h"
 #include "../include/openpete_present_grace.h"
@@ -523,14 +524,16 @@ static void record_pending_inits(rhi_device *dev);
  * member (struct rebuild_entry), and the timing of the requests. A member
  * pipeline carries the set's generation and its entry index. */
 struct rebuild_set {
-    uint32_t              gen;        /* generation of the set; jobs carry it */
+    uint32_t              gen;        /* generation of the set; its members carry it */
     bool                  active;     /* requested and not yet swapped        */
     rhi_pipe_variant      target;     /* the latest requested variant         */
     struct rebuild_entry *e;          /* members, by index                    */
     unsigned              n, cap;
-    unsigned              waiting;    /* members with a job outstanding       */
+    unsigned              waiting;    /* builds with a job outstanding        */
     unsigned              requests, stale, retired;
     unsigned              joined;     /* members registered after the first request */
+    unsigned              built;      /* compiles begun for the members */
+    uint32_t              ticket;     /* of the last job submitted for a member, unique among them; never 0 */
     uint64_t              t0_ns;      /* wall clock at the first request      */
     uint64_t              owner_ns;   /* display-owner time in the requests   */
     uint64_t              serial0;    /* frame serial at the first request    */
@@ -547,6 +550,7 @@ typedef struct {
     unsigned         rank;      /* ahead walk: view order * RHI_AHEAD_GROUPS + group */
     VkBool32         slot_contest;
     rhi_pipe_variant var;
+    int              form;      /* the form of var the item compiles */
     uint64_t         key;
 } walk_item;
 
@@ -1264,7 +1268,8 @@ typedef enum { PIPE_LINK_WHOLE = 0, PIPE_LINK_FAST, PIPE_LINK_LTO } pipe_link;
 typedef struct {
     VkPipeline         pipeline;
     VkPipelineLayout   layout;
-    VkShaderStageFlags pc_stages;   /* stage visibility of the push-constant block */
+    VkShaderStageFlags pc_stages;   /* stage visibility of the push-constant block (FRAGMENT;
+                                     * terrain: VERTEX too): rhi_push_constants must match the range */
     uint64_t           key;         /* dedupe key of the create info (vert_spv's view) */
     pipe_link          link;        /* how the pipeline was made */
     bool               whole_stage; /* created whole from the desc's vert_spv_whole */
@@ -1279,9 +1284,23 @@ struct lto_ready {
     pipe_compiled     c;
 };
 
+/* One built object of a pipeline: what a create made, and when a rebuild
+ * installed it. */
+typedef struct {
+    pipe_compiled c;
+    uint64_t      swap_serial;  /* s_frame_serial when a rebuild installed it */
+    bool          swap_idle;    /* that rebuild ran outside a recording frame */
+    bool          lto_out;      /* a link-time-optimized link of it is on the pool */
+} pipe_obj;
+
+/* A pipeline's objects are distinct create infos; at[f] names the one form f
+ * draws. Every at[f] names an object from the install to the destruction
+ * (rhi_pipe_forms_assign), so no bind finds none. */
 struct rhi_pipeline {
-    VkPipeline       pipeline;
-    VkPipelineLayout layout;
+    pipe_obj         obj[RHI_PIPE_FORMS];
+    uint8_t          obj_n;        /* at least 1 */
+    uint8_t          at[RHI_PIPE_FORMS];
+    uint8_t          failed;       /* bit f: form f is in use and has no object of its create info: its build failed (pipe_take) */
     /* Rebuild sources (rhi_rebuild_request): the desc plus owned copies of
      * the shader identities - embedded/loose filenames, or in-memory SPIR-V
      * for mod shaders - so any pipeline can be re-baked with new vertex
@@ -1294,19 +1313,10 @@ struct rhi_pipeline {
     uint32_t        *twin_words;              /* owned desc.frag_twin_words copy */
     size_t           vert_n, frag_n;          /* word counts                */
     struct rhi_pipeline *prev, *next;         /* device-wide rebuild registry */
-    uint64_t         swap_serial;  /* s_frame_serial when a rebuild installed the objects */
-    bool             swap_idle;    /* that rebuild ran outside a recording frame */
-    VkShaderStageFlags pc_stages; /* stage visibility of the push-constant
-                                   * block (FRAGMENT; terrain: VERTEX too) -
-                                   * rhi_push_constants must match the range */
     pipe_stage_info  info;         /* recorded when the creating job resolved its stages */
-    uint64_t         vkey;         /* dedupe key of the installed objects' create info */
     uint32_t         rb_gen;       /* the rebuild set's gen while a member, else 0 */
     uint32_t         rb_idx;       /* its entry index in that set */
     uint64_t         reg_serial;   /* its registry serial: unique, rising with registration */
-    pipe_link        link;         /* how the installed objects were made */
-    bool             whole_stage;  /* they were created whole from desc.vert_spv_whole */
-    bool             lto_out;      /* a link-time-optimized link of it is on the pool */
 };
 
 /* A compile job (rhi.h, variant-explicit compile jobs): every input of one
@@ -1330,12 +1340,16 @@ struct rhi_compile_job {
     void            *town[2];
     pipe_stage_info  info;
     rhi_pipe_variant variant;
+    uint8_t          forms;          /* bit f: the run compiles form f of the variant */
+    int              form;           /* the form being compiled; outside a run the lowest of forms */
     VkBool32         slot_contest;   /* SLOT_CONTEST at the job's making           */
     uint32_t         generation, epoch;
     bool             lto;            /* the optimized form, no probe: created whole from wb when
                                       * resolved, else linked from library parts with link-time
                                       * optimization */
-    pipe_compiled    out;            /* the result; out.pipeline VK_NULL_HANDLE until a run succeeds */
+    pipe_compiled    out;            /* what the compile of one form writes; empty outside a run */
+    pipe_compiled    got[RHI_PIPE_FORMS]; /* the objects the runs built, one a create info; got[].key says which, so a form without one is one that failed or was not run */
+    int              got_n;
 };
 
 /* Descriptor sets a texture keeps for rhi_bind_texture_storage pairs. The
@@ -8891,12 +8905,13 @@ void rhi_set_moby_truescope(int on) { variant_store(&s_fs_moby_truescope, on ? V
 
 /* Specialization constant RHI_SPEC_TEX_FILTER (`OP_TEX_FILTER`, psx_filter.glsl; the
  * terrain vertex stage's TER_TEX_FILTER, which writes the filter's tile
- * word only under a filter): the texel filter of the 3D colour
- * stages, an RHI_TEX_FILTER_* value. Set before the pipelines are built
- * (rhi_set_tex_filter), changed live through a rebuild request
+ * word only under a filter): the texel filter of the 3D colour stages, an
+ * RHI_TEX_FILTER_* value for each form in use, packed by tex_forms_pack. One
+ * word, so that a reader on any thread sees one set. Set before the pipelines are
+ * built (rhi_set_tex_forms), changed live through a rebuild request
  * (variant_show); the untextured and wireframe views receive 0
  * (pipe_variant_view). */
-static _Atomic uint8_t s_tex_filter = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by the setter and the rebuild swap, read by job and walk setup */
+static _Atomic uint64_t s_tex_forms = 1u;   /* thread-roles: written by the setter and the rebuild swap, read by job and walk setup and by rhi_tex_filter on any thread */
 /* The filter last announced, or of the variant last requested of a live rebuild. */
 static _Atomic uint8_t s_tex_filter_target = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by rhi_announce_tex_filter on any thread and by the rebuild request, read by rhi_tex_filter_models_wanted on any thread */
 
@@ -8908,20 +8923,79 @@ static uint8_t tex_filter_valid(int filter)
     return (filter > 0 && filter < RHI_TEX_FILTERS) ? (uint8_t)filter : (uint8_t)RHI_TEX_FILTER_NEAREST;
 }
 
-void rhi_announce_tex_filter(int filter) { s_tex_filter_target = tex_filter_valid(filter); }
+/** @brief Return the forms in use of a set: form 0 alone for a set that names none.
+ * @param t The forms.
+ * @return Bit f for each. */
+static unsigned tex_forms_used(rhi_tex_forms t) { return t.used ? t.used : 1u; }
 
-void rhi_set_tex_filter(int filter)
+/** @brief Return the forms a description's pipeline is built for: the terrain's alone for one of the terrain, whose draws bind no other, else every form in use.
+ * @param d The description.
+ * @param t The forms.
+ * @return Bit f for each. */
+static unsigned desc_forms_used(const rhi_pipeline_desc *d, rhi_tex_forms t)
 {
-    const uint8_t v = tex_filter_valid(filter);
-    s_tex_filter_target = v;
-    if (atomic_exchange(&s_tex_filter, v) != v) atomic_fetch_add(&s_variant_epoch, 1u);
+    const unsigned used = tex_forms_used(t), own = 1u << t.terrain;
+    return d->terrain_pipeline && used & own ? own : used;
 }
 
-int rhi_tex_filter(void) { return (int)atomic_load(&s_tex_filter); }
+/* A form's bits in the packed word: its filter plus 1, 0 for one not in use. */
+#define FORM_BITS 5
+_Static_assert(RHI_TEX_FILTERS < 1 << FORM_BITS && RHI_PIPE_FORMS * FORM_BITS + 8 <= 64, "the forms and the terrain's fit the word");
+
+/** @brief Pack a set of forms into the word s_tex_forms holds.
+ * @param t The forms.
+ * @return The word. */
+static uint64_t tex_forms_pack(rhi_tex_forms t)
+{
+    uint64_t w = (uint64_t)t.terrain << RHI_PIPE_FORMS * FORM_BITS;
+    for (int f = 0; f < RHI_PIPE_FORMS; f++)
+        if (tex_forms_used(t) >> f & 1u) w |= (uint64_t)(tex_filter_valid(t.filter[f]) + 1u) << f * FORM_BITS;
+    return w;
+}
+
+/** @brief Return the set of forms a word packs.
+ * @param w The word (tex_forms_pack).
+ * @return The forms, every filter a valid one. */
+static rhi_tex_forms tex_forms_unpack(uint64_t w)
+{
+    rhi_tex_forms t = { .terrain = (uint8_t)(w >> RHI_PIPE_FORMS * FORM_BITS) };
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) {
+        const uint8_t b = (uint8_t)(w >> f * FORM_BITS & ((1u << FORM_BITS) - 1u));
+        t.used |= (uint8_t)((b != 0u) << f);
+        t.filter[f] = b ? (uint8_t)(b - 1u) : 0u;
+    }
+    return t;
+}
+
+/** @brief Return the forms the pipelines are built for now.
+ * @return The forms. */
+static rhi_tex_forms tex_forms_shown(void) { return tex_forms_unpack(atomic_load(&s_tex_forms)); }
+
+/** @brief Return the filter that covers model faces among a set's, else its first.
+ * @param t The forms.
+ * @return An RHI_TEX_FILTER_* value. */
+static uint8_t tex_forms_target(rhi_tex_forms t)
+{
+    for (int f = 0; f < RHI_PIPE_FORMS; f++)
+        if (rhi_tex_filter_on_models(t.filter[f])) return t.filter[f];
+    return (uint8_t)rhi_tex_forms_first(t);
+}
+
+void rhi_announce_tex_filter(int filter) { s_tex_filter_target = tex_filter_valid(filter); }
+
+void rhi_set_tex_forms(rhi_tex_forms tex)
+{
+    const uint64_t w = tex_forms_pack(tex);
+    s_tex_filter_target = tex_forms_target(tex_forms_unpack(w));
+    if (atomic_exchange(&s_tex_forms, w) != w) atomic_fetch_add(&s_variant_epoch, 1u);
+}
+
+int rhi_tex_filter(void) { return rhi_tex_forms_first(tex_forms_shown()); }
 
 int rhi_tex_filter_models_wanted(void)
 {
-    return rhi_tex_filter_on_models(rhi_tex_filter()) || rhi_tex_filter_on_models((int)atomic_load(&s_tex_filter_target));
+    return rhi_tex_forms_on_models(tex_forms_shown()) ||
+           rhi_tex_filter_on_models((int)atomic_load(&s_tex_filter_target));
 }
 
 /* Fragment-stage specialization constant 4 (`SLOT_CONTEST`): the key
@@ -9328,7 +9402,7 @@ static uint32_t pipe_filter_blend(const rhi_pipeline_desc *d, uint32_t filter)
  * A pipeline the wireframe view selects (pipeline_wire_view) rasterizes as
  * lines when the device has fillModeNonSolid and bakes NOTEX on, so its
  * edges carry the gouraud vertex colour; NOTEX is otherwise the variant's.
- * The texel filter is the variant's on a textured view and nearest on the
+ * The texel filter is the form's on a textured view and nearest on the
  * untextured and wireframe views, so those views do not multiply by the
  * filter count. It reaches a pipeline only through a fragment stage that
  * declares it: a vertex stage's (terrain.vert) selects only the
@@ -9344,17 +9418,18 @@ static uint32_t pipe_filter_blend(const rhi_pipeline_desc *d, uint32_t filter)
  * @param d Its description.
  * @param info Its stage facts.
  * @param var The variant.
+ * @param form The form of it.
  * @param slot_contest SLOT_CONTEST's value.
  * @param v Receives the variant's create-info description. */
 static void pipe_variant_view(const rhi_device *dev, const rhi_pipeline_desc *d,
-                              const pipe_stage_info *info, rhi_pipe_variant var,
+                              const pipe_stage_info *info, rhi_pipe_variant var, int form,
                               VkBool32 slot_contest, rhi_pc_variant *v)
 {
     const bool w = pipeline_wire_view(d, var.wireframe);
     const uint32_t c[6] = { dev->depth_rev[d->depth_class], var.affine,
                             (var.notex || w) ? 1u : 0u, var.truescope, slot_contest,
                             (uint32_t)d->texel_stp_select };
-    const uint32_t filter = (var.notex || w) ? (uint32_t)RHI_TEX_FILTER_NEAREST : pipe_filter_of(d, var.filter);
+    const uint32_t filter = (var.notex || w) ? (uint32_t)RHI_TEX_FILTER_NEAREST : pipe_filter_of(d, var.tex.filter[form]);
     const bool twin = info->tfs_hash && !d->terrain_pipeline && filter != RHI_TEX_FILTER_NEAREST;
     const uint32_t fs_ids = twin ? info->tfs_ids : info->fs_ids;
     *v = (rhi_pc_variant){
@@ -9375,7 +9450,7 @@ rhi_pipe_variant rhi_pipe_variant_current(void)
                                .notex = s_fs_notex != VK_FALSE,
                                .wireframe = s_wireframe,
                                .truescope = s_fs_moby_truescope != VK_FALSE,
-                               .filter = s_tex_filter };
+                               .tex = tex_forms_shown() };
 }
 
 uint32_t rhi_pipe_variant_epoch(void) { return atomic_load(&s_variant_epoch); }
@@ -9386,11 +9461,58 @@ uint32_t rhi_pipe_variant_epoch(void) { return atomic_load(&s_variant_epoch); }
  * @param dev Device the pipeline lives on.
  * @param p The pipeline.
  * @param var The variant.
+ * @param form The form of it.
  * @param v Receives the variant's create-info description. */
 static void pipe_variant_of(const rhi_device *dev, const rhi_pipeline *p, rhi_pipe_variant var,
-                            rhi_pc_variant *v)
+                            int form, rhi_pc_variant *v)
 {
-    pipe_variant_view(dev, &p->desc, &p->info, var, s_fs_slot_contest, v);
+    pipe_variant_view(dev, &p->desc, &p->info, var, form, s_fs_slot_contest, v);
+}
+
+/** @brief Return the create-info key of each of some forms of a pipeline description under a variant.
+ *
+ * @param dev Device.
+ * @param d The description.
+ * @param info Its stage facts.
+ * @param var The variant.
+ * @param forms Bit f for each form to key.
+ * @param sc SLOT_CONTEST's value.
+ * @param key Receives a key for each of the forms, 0 for the others. */
+static void view_form_keys(const rhi_device *dev, const rhi_pipeline_desc *d, const pipe_stage_info *info,
+                           rhi_pipe_variant var, unsigned forms, VkBool32 sc, uint64_t key[RHI_PIPE_FORMS])
+{
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) {
+        key[f] = 0;
+        if (!(forms >> f & 1u)) continue;
+        rhi_pc_variant v;
+        pipe_variant_view(dev, d, info, var, f, sc, &v);
+        key[f] = rhi_pc_variant_key(&v);
+    }
+}
+
+/** @brief Return the create-info key of each form of a variant in use, for a registered pipeline.
+ *
+ * @param dev Device the pipeline lives on.
+ * @param p The pipeline.
+ * @param var The variant.
+ * @param key Receives a key for each form in use, 0 for the others.
+ * @return Bit f for each form in use. */
+static unsigned pipe_form_keys(const rhi_device *dev, const rhi_pipeline *p, rhi_pipe_variant var,
+                               uint64_t key[RHI_PIPE_FORMS])
+{
+    const unsigned used = desc_forms_used(&p->desc, var.tex);
+    view_form_keys(dev, &p->desc, &p->info, var, used, s_fs_slot_contest, key);
+    return used;
+}
+
+/** @brief Return the lowest form in a set of forms.
+ * @param used Bit f for each form; at least one.
+ * @return The form. */
+static int form_lowest(unsigned used)
+{
+    int f = 0;
+    while (f < RHI_PIPE_FORMS - 1 && !(used >> f & 1u)) f++;
+    return f;
 }
 
 /** @brief Return the key manifest's key of a variant: its dedupe key with the render pass left out, which is per device and not stable across runs.
@@ -9416,7 +9538,7 @@ static const bool k_pipe_views[6][3] = {
 #define PIPE_WALK_VIEWS 2
 _Static_assert(PIPE_WALK_VIEWS * RHI_AHEAD_GROUPS == AHEAD_RANKS, "a rank per walked view and group");
 
-/** @brief Return a reachable view as a variant, MOBY_TRUESCOPE and the texel filter at their current values.
+/** @brief Return a reachable view as a variant, MOBY_TRUESCOPE and the texel filters at their current values.
  *
  * @param view Index into k_pipe_views.
  * @return The variant. */
@@ -9425,10 +9547,10 @@ static rhi_pipe_variant pipe_view_variant(int view)
     return (rhi_pipe_variant){ .affine = k_pipe_views[view][0], .notex = k_pipe_views[view][1],
                                .wireframe = k_pipe_views[view][2],
                                .truescope = s_fs_moby_truescope != VK_FALSE,
-                               .filter = s_tex_filter };
+                               .tex = tex_forms_shown() };
 }
 
-/** @brief Add a new pipeline base and its six reachable variant create infos to the census row.
+/** @brief Add a new pipeline base and the create infos of its six reachable variants, each in every form in use, to the census row.
  *
  * The variants are texture mapping (perspective, affine) by view (textured,
  * notex, wireframe), as pipe_variant_view describes them. No-op unless
@@ -9438,9 +9560,13 @@ static rhi_pipe_variant pipe_view_variant(int view)
 static void census_add_base(const rhi_device *dev, const rhi_pipeline *p)
 {
     if (!rhi_pc_level()) return;
-    rhi_pc_variant v[6];
-    for (int i = 0; i < 6; i++) pipe_variant_of(dev, p, pipe_view_variant(i), &v[i]);
-    rhi_pc_add_base(rhi_pc_site_of(&p->desc, p->vert_words || p->frag_words), v, 6);
+    rhi_pc_variant v[6 * RHI_PIPE_FORMS];
+    int n = 0;
+    for (int i = 0; i < 6 * RHI_PIPE_FORMS; i++) {
+        const rhi_pipe_variant var = pipe_view_variant(i / RHI_PIPE_FORMS);
+        if (desc_forms_used(&p->desc, var.tex) >> (i % RHI_PIPE_FORMS) & 1u) pipe_variant_of(dev, p, var, i % RHI_PIPE_FORMS, &v[n++]);
+    }
+    rhi_pc_add_base(rhi_pc_site_of(&p->desc, p->vert_words || p->frag_words), v, n);
 }
 
 /* One stage's specialization info: an entry and a packed value for each
@@ -10618,7 +10744,7 @@ static bool job_whole_view(const rhi_compile_job *job, rhi_compile_job *w)
 static bool job_twin_view(const rhi_compile_job *job, rhi_compile_job *w)
 {
     const bool plain = job->variant.notex || pipeline_wire_view(&job->desc, job->variant.wireframe);
-    if (!job->tb[1] || plain || pipe_filter_of(&job->desc, job->variant.filter) == RHI_TEX_FILTER_NEAREST) return false;
+    if (!job->tb[1] || plain || pipe_filter_of(&job->desc, job->variant.tex.filter[job->form]) == RHI_TEX_FILTER_NEAREST) return false;
     *w = *job;
     w->vb = job->tb[0]; w->vbn = job->tbn[0];
     w->fb = job->tb[1]; w->fbn = job->tbn[1];
@@ -10687,7 +10813,7 @@ static int pipeline_compile_whole(rhi_device *dev, rhi_compile_job *job, const r
                                   VkPipelineCreateFlags flags, uint64_t key)
 {
     rhi_pc_variant var;
-    pipe_variant_view(dev, &src->desc, &src->info, src->variant, src->slot_contest, &var);
+    pipe_variant_view(dev, &src->desc, &src->info, src->variant, src->form, src->slot_contest, &var);
     pipe_state st;
     VkPipelineLayout layout;
     if (!pipe_state_fill(dev, &src->desc, &src->info, &var, &st) ||
@@ -10725,7 +10851,7 @@ static int pipeline_compile_optimized(rhi_device *dev, rhi_compile_job *job,
 {
     if (job->lto) return pipeline_compile_whole(dev, job, whole, flags, key);
     rhi_pc_variant wvar;
-    pipe_variant_view(dev, &whole->desc, &whole->info, whole->variant, whole->slot_contest, &wvar);
+    pipe_variant_view(dev, &whole->desc, &whole->info, whole->variant, whole->form, whole->slot_contest, &wvar);
     if (!pipeline_optimized_listed(dev, &wvar, PIPE_LINK_WHOLE)) return 2;
     const VkPipelineCreateFlags probe = dev->has_cache_control
         ? VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_EXT : 0u;
@@ -10796,7 +10922,7 @@ static int pipeline_compile_stages(rhi_device *dev, rhi_compile_job *job, VkPipe
                                    bool variant)
 {
     rhi_pc_variant var;
-    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->slot_contest, &var);
+    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->form, job->slot_contest, &var);
     pipe_state st;
     if (!pipe_state_fill(dev, &job->desc, &job->info, &var, &st)) return -1;
     if (!variant)
@@ -10988,6 +11114,8 @@ static rhi_compile_job *job_make(const rhi_pipeline_desc *desc,
     (void)rhi_pc_level();
     for (int i = 0; i < PROC_SPECS; i++) (void)k_proc_spec[i]();
     job->variant = variant;
+    job->forms = (uint8_t)desc_forms_used(&job->desc, variant.tex);
+    job->form = form_lowest(job->forms);
     job->slot_contest = s_fs_slot_contest;
     job->generation = generation;
     job->epoch = epoch;
@@ -11109,23 +11237,78 @@ rhi_compile_job *rhi_compile_job_of(rhi_device *dev, const rhi_pipeline *pipe,
     return job;
 }
 
+/** @brief Make a job compile one form of its variant.
+ * @param job The job, not run.
+ * @param form The form, in use. */
+static void job_only_form(rhi_compile_job *job, int form)
+{
+    job->forms = (uint8_t)(1u << form);
+    job->form = form;
+}
+
+/** @brief Return the forms a job still has to build to hold every create info among some keys, one a create info.
+ *
+ * What it holds is read from its results, never from what it was asked: a
+ * form whose compile failed is still to build.
+ * @param job The job.
+ * @param forms Bit f for each form with a key.
+ * @param key The keys.
+ * @return Bit f for each form to build. */
+static unsigned job_forms_need(const rhi_compile_job *job, unsigned forms, const uint64_t key[RHI_PIPE_FORMS])
+{
+    uint64_t have[RHI_PIPE_FORMS];
+    for (int i = 0; i < job->got_n; i++) have[i] = job->got[i].key;
+    return rhi_pipe_forms_missing(have, job->got_n, forms, key);
+}
+
 int rhi_compile_job_run(rhi_device *dev, rhi_compile_job *job, unsigned flags)
 {
     if (!dev || !job) return -1;
-    if (job->out.pipeline) return 0;
     const VkPipelineCreateFlags vf = (flags & RHI_COMPILE_PROBE)
         ? VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_EXT : 0;
-    return pipeline_compile(dev, job, vf, (flags & RHI_COMPILE_VARIANT) != 0);
+    uint64_t key[RHI_PIPE_FORMS];
+    view_form_keys(dev, &job->desc, &job->info, job->variant, job->forms, job->slot_contest, key);
+    const unsigned need = job_forms_need(job, job->forms, key);
+    bool uncached = false;
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) {
+        if (!(need >> f & 1u)) continue;
+        job->form = f;
+        const int r = pipeline_compile(dev, job, vf, (flags & RHI_COMPILE_VARIANT) != 0);
+        if (r == 0) job->got[job->got_n++] = job->out;
+        uncached |= r == 1;
+        job->out = (pipe_compiled){0};
+    }
+    job->form = form_lowest(job->forms);
+    if (uncached) return 1;
+    return job->got_n ? 0 : -1;
 }
 
 uint32_t rhi_compile_job_generation(const rhi_compile_job *job) { return job ? job->generation : 0u; }
 uint32_t rhi_compile_job_epoch(const rhi_compile_job *job) { return job ? job->epoch : 0u; }
 
+/** @brief Destroy the objects of a create that no frame recorded, and clear it.
+ * @param dev Device.
+ * @param c The result; one without objects is left alone. */
+static void compiled_drop(rhi_device *dev, pipe_compiled *c)
+{
+    if (c->pipeline) vkDestroyPipeline(dev->device, c->pipeline, NULL);
+    if (c->layout)   vkDestroyPipelineLayout(dev->device, c->layout, NULL);
+    *c = (pipe_compiled){0};
+}
+
+/** @brief Destroy a job's results, never installed, and clear them.
+ * @param dev Device.
+ * @param job The job. */
+static void job_drop_results(rhi_device *dev, rhi_compile_job *job)
+{
+    for (int i = 0; i < job->got_n; i++) compiled_drop(dev, &job->got[i]);
+    job->got_n = 0;
+}
+
 void rhi_compile_job_discard(rhi_device *dev, rhi_compile_job *job)
 {
     if (!job) return;
-    if (dev && job->out.pipeline) vkDestroyPipeline(dev->device, job->out.pipeline, NULL);
-    if (dev && job->out.layout)   vkDestroyPipelineLayout(dev->device, job->out.layout, NULL);
+    if (dev) job_drop_results(dev, job);
     job_free(job);
 }
 
@@ -11136,19 +11319,19 @@ bool rhi_compile_job_variant_stale(const rhi_device *dev, const rhi_compile_job 
     if (!dev || !job) return false;
     const rhi_pipe_variant cur = rhi_pipe_variant_current();
     if (variant_eq(cur, job->variant)) return false;
-    rhi_pc_variant now, was;
-    pipe_variant_view(dev, &job->desc, &job->info, cur, job->slot_contest, &now);
-    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->slot_contest, &was);
-    return rhi_pc_variant_key(&now) != rhi_pc_variant_key(&was);
+    uint64_t now[RHI_PIPE_FORMS];
+    const unsigned used = desc_forms_used(&job->desc, cur.tex);
+    view_form_keys(dev, &job->desc, &job->info, cur, used, job->slot_contest, now);
+    return job_forms_need(job, used, now) != 0u;
 }
 
 void rhi_compile_job_retarget(rhi_device *dev, rhi_compile_job *job)
 {
     if (!dev || !job) return;
-    if (job->out.pipeline) vkDestroyPipeline(dev->device, job->out.pipeline, NULL);
-    if (job->out.layout)   vkDestroyPipelineLayout(dev->device, job->out.layout, NULL);
-    job->out = (pipe_compiled){0};
+    job_drop_results(dev, job);
     job->variant = rhi_pipe_variant_current();
+    job->forms = (uint8_t)desc_forms_used(&job->desc, job->variant.tex);
+    job->form = form_lowest(job->forms);
     job->epoch = rhi_pipe_variant_epoch();
 }
 
@@ -11184,18 +11367,109 @@ static void registry_unlink(rhi_device *dev, rhi_pipeline *p)
 static void rebuild_forget(rhi_device *dev, rhi_pipeline *p);
 static void rebuild_join(rhi_device *dev, rhi_pipeline *p);
 
-/** @brief Note that a pipeline's installed objects were made a given way: a fast link owes a link-time-optimized link (rhi_pipeline_lto_step).
+/** @brief Note how an installed object was made: a fast link owes a link-time-optimized link (rhi_pipeline_lto_step).
  *
  * @param dev Device.
- * @param p The pipeline; its link is written.
- * @param link How its objects were made. */
-static void lto_note_install(rhi_device *dev, rhi_pipeline *p, pipe_link link)
+ * @param link How it was made. */
+static void lto_note_install(rhi_device *dev, pipe_link link)
 {
-    p->link = link;
     if (!dev->has_lto || link != PIPE_LINK_FAST) return;
     dev->lto.owed = true;
     dev->lto.drained = false;
 }
+
+static void retire_objects(rhi_device *dev, VkPipeline pipeline, VkPipelineLayout layout);
+
+/** @brief Let go of an object a pipeline no longer names, retiring it by frame serial.
+ *
+ * Frames in flight may still execute it: it is destroyed once those frames
+ * retire, so no device idle is needed. An object a rebuild installed outside
+ * a frame, with no frame begun since, was never recorded: it is destroyed now
+ * instead, so rebuilds while no frame begins (a minimized window, a lost
+ * device) do not grow the retired list.
+ * @param dev Device.
+ * @param o The object. */
+static void pipe_obj_retire(rhi_device *dev, pipe_obj *o)
+{
+    if (o->swap_idle && !dev->frame_active && o->swap_serial == s_frame_serial) compiled_drop(dev, &o->c);
+    else retire_objects(dev, o->c.pipeline, o->c.layout);
+}
+
+/** @brief Return the object of a pipeline with a create-info key.
+ * @param p The pipeline.
+ * @param key The key.
+ * @return The object, or NULL. */
+static pipe_obj *pipe_obj_find(rhi_pipeline *p, uint64_t key)
+{
+    for (int i = 0; i < p->obj_n; i++)
+        if (p->obj[i].c.key == key) return &p->obj[i];
+    return NULL;
+}
+
+/** @brief Return the forms of a variant a pipeline has no object for, one a create info.
+ * @param dev Device.
+ * @param p The pipeline.
+ * @param var The variant.
+ * @param key Receives the key of each form in use.
+ * @return Bit f for each form to build. */
+static unsigned pipe_forms_need(const rhi_device *dev, const rhi_pipeline *p, rhi_pipe_variant var,
+                                uint64_t key[RHI_PIPE_FORMS])
+{
+    uint64_t have[RHI_PIPE_FORMS];
+    for (int i = 0; i < p->obj_n; i++) have[i] = p->obj[i].c.key;
+    const unsigned used = pipe_form_keys(dev, p, var, key);
+    return rhi_pipe_forms_missing(have, p->obj_n, used, key);
+}
+
+/** @brief Give a pipeline the forms of a variant from its own objects and freshly built ones, in one step.
+ *
+ * An object it holds already stays where its create info is still wanted, so
+ * only new create infos are built. A form whose object could not be built
+ * keeps the one it named (rhi_pipe_forms_assign), which then stays too.
+ * Objects no form names any more are let go; a fresh one nobody names is
+ * destroyed.
+ * @param dev Device.
+ * @param p The pipeline.
+ * @param var The variant.
+ * @param fresh Results to take, one a create info, at most RHI_PIPE_FORMS; cleared.
+ * @param n Their count.
+ * @param at_swap Whether a rebuild installs them, not the pipeline's making.
+ * @return The pipeline's failed forms, bit f for each form in use that has no object of its own. */
+static unsigned pipe_take(rhi_device *dev, rhi_pipeline *p, rhi_pipe_variant var, pipe_compiled *fresh, int n,
+                      bool at_swap)
+{
+    pipe_obj all[2 * RHI_PIPE_FORMS];
+    uint64_t have[2 * RHI_PIPE_FORMS], want[RHI_PIPE_FORMS];
+    const int held = p->obj_n;
+    int old[RHI_PIPE_FORMS], at[RHI_PIPE_FORMS], to[2 * RHI_PIPE_FORMS];
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) old[f] = held ? p->at[f] : -1;
+    memcpy(all, p->obj, (size_t)held * sizeof all[0]);
+    for (int i = 0; i < n; i++) {
+        all[held + i] = (pipe_obj){ .c = fresh[i], .swap_serial = at_swap ? s_frame_serial : 0u,
+                                    .swap_idle = at_swap && !dev->frame_active };
+        fresh[i] = (pipe_compiled){0};
+    }
+    for (int i = 0; i < held + n; i++) { have[i] = all[i].c.key; to[i] = -1; }
+    const unsigned used = pipe_form_keys(dev, p, var, want);
+    p->failed = (uint8_t)rhi_pipe_forms_assign(have, held + n, used, want, old, at);
+    p->obj_n = 0;
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) {
+        if (to[at[f]] < 0) {
+            to[at[f]] = p->obj_n;
+            p->obj[p->obj_n++] = all[at[f]];
+            if (at[f] >= held) lto_note_install(dev, all[at[f]].c.link);
+        }
+        p->at[f] = (uint8_t)to[at[f]];
+    }
+    for (int i = 0; i < held + n; i++) {
+        if (to[i] >= 0) continue;
+        if (i < held) pipe_obj_retire(dev, &all[i]);
+        else compiled_drop(dev, &all[i].c);
+    }
+    return p->failed;
+}
+
+unsigned rhi_pipeline_forms_failed(const rhi_pipeline *pipe) { return pipe ? pipe->failed : 0u; }
 
 /** @brief Free a pipeline's owned stage copies and the struct; its Vulkan objects are left to the caller.
  *
@@ -11210,7 +11484,7 @@ static void pipeline_free(rhi_pipeline *p)
 rhi_pipeline *rhi_compile_job_install(rhi_device *dev, rhi_compile_job *job)
 {
     if (!dev || !job) return NULL;
-    if (!job->out.pipeline) {
+    if (!job->got_n) {
         rhi_compile_job_discard(dev, job);
         return NULL;
     }
@@ -11228,12 +11502,7 @@ rhi_pipeline *rhi_compile_job_install(rhi_device *dev, rhi_compile_job *job)
     job->vert_name = job->frag_name = job->whole_name = NULL;
     job->vert_words = job->frag_words = job->twin_words = NULL;
     p->info = job->info;
-    p->pipeline = job->out.pipeline;
-    p->layout = job->out.layout;
-    p->pc_stages = job->out.pc_stages;
-    p->vkey = job->out.key;
-    p->whole_stage = job->out.whole_stage;
-    lto_note_install(dev, p, job->out.link);
+    pipe_take(dev, p, rhi_pipe_variant_current(), job->got, job->got_n, false);
     job_free(job);
     census_add_base(dev, p);
     registry_link(dev, p);
@@ -11286,7 +11555,7 @@ void rhi_retire_pipeline(rhi_device *dev, rhi_pipeline *pipe)
     if (!dev || !pipe) return;
     rebuild_forget(dev, pipe);
     registry_unlink(dev, pipe);
-    retire_objects(dev, pipe->pipeline, pipe->layout);
+    for (int i = 0; i < pipe->obj_n; i++) retire_objects(dev, pipe->obj[i].c.pipeline, pipe->obj[i].c.layout);
     pipeline_free(pipe);
 }
 
@@ -11329,34 +11598,12 @@ rhi_pipeline *rhi_create_pipeline_spv(rhi_device *dev,
                                   frag_words, frag_n);
 }
 
-/** @brief Install a rebuilt pipeline's new objects, retiring the replaced ones by frame serial.
- *
- * Frames in flight may still execute the old objects: they are destroyed
- * once those frames retire, so no device idle is needed. Objects a rebuild
- * installed outside a frame, with no frame begun since, were never recorded:
- * they are destroyed now instead of retired, so rebuilds while no frame
- * begins (a minimized window, a lost device) do not grow the retired list.
- * @param dev Device.
- * @param p The pipeline.
- * @param c Its new objects. */
-static void rebuild_swap(rhi_device *dev, rhi_pipeline *p, const pipe_compiled *c)
+unsigned rhi_pipeline_objects(const rhi_device *dev, unsigned *pipes)
 {
-    const bool unrecorded = p->swap_idle && !dev->frame_active &&
-                            p->swap_serial == s_frame_serial;
-    if (unrecorded) {
-        if (p->pipeline) vkDestroyPipeline(dev->device, p->pipeline, NULL);
-        if (p->layout)   vkDestroyPipelineLayout(dev->device, p->layout, NULL);
-    } else {
-        retire_objects(dev, p->pipeline, p->layout);
-    }
-    p->pipeline = c->pipeline;
-    p->layout = c->layout;
-    p->pc_stages = c->pc_stages;
-    p->vkey = c->key;
-    p->whole_stage = c->whole_stage;
-    lto_note_install(dev, p, c->link);
-    p->swap_serial = s_frame_serial;
-    p->swap_idle = !dev->frame_active;
+    unsigned n = 0, held = 0;
+    for (const rhi_pipeline *p = dev ? dev->pipes_head : NULL; p; p = p->next) { n++; held += p->obj_n; }
+    if (pipes) *pipes = n;
+    return held;
 }
 
 /* ---- compile pool (rhi.h) ------------------------------------------------ */
@@ -11519,7 +11766,7 @@ static pool_item *gpl_items_for(rhi_device *dev, const rhi_compile_job *job, rhi
     if (!pipe_uses_library(dev, &job->desc, job->vert_words || job->frag_words)) return NULL;
     if (job->lto && job->wb) return NULL;   /* created whole (pipeline_compile_optimized) */
     rhi_pc_variant var;
-    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->slot_contest, &var);
+    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->form, job->slot_contest, &var);
     pipe_state st;
     if (!pipe_state_fill(dev, &job->desc, &job->info, &var, &st)) return NULL;
     uint64_t key[GPL_PARTS];
@@ -12413,16 +12660,21 @@ int rhi_create_pipeline_slot(rhi_device *dev, const rhi_pipeline_desc *desc,
 
 /* ---- live rebuild (rhi.h) ------------------------------------------------ */
 
-/* One member of a live rebuild: the pipeline, the create info it is rebuilt
- * to, and the compiled result once its job returns. */
-struct rebuild_entry {
-    rhi_pipeline *p;        /* NULL: the member left the set */
-    uint64_t      key;      /* create-info key the member is rebuilt to */
+/* One object a live rebuild builds for a member. */
+struct rebuild_build {
+    uint64_t      key;      /* the create info; 0: the place is free */
     pipe_compiled ready;    /* the result; pipeline VK_NULL_HANDLE until it arrives */
-    bool          waiting;  /* a job for key is outstanding */
+    uint32_t      ticket;   /* the outstanding job's generation, 0 for none; no other job's result is taken */
 };
 
-/** @brief Return the create-info key a compile job compiles: its desc, stages and variant.
+/* One member of a live rebuild: the pipeline and the objects it needs that
+ * it does not hold, one for each new create info among its forms. */
+struct rebuild_entry {
+    rhi_pipeline        *p;   /* NULL: the member left the set */
+    struct rebuild_build b[RHI_PIPE_FORMS];
+};
+
+/** @brief Return the create-info key a compile job compiles: its desc, stages, variant and form, the lowest of a job of several.
  *
  * @param dev Device.
  * @param job The job.
@@ -12430,21 +12682,31 @@ struct rebuild_entry {
 static uint64_t job_variant_key(const rhi_device *dev, const rhi_compile_job *job)
 {
     rhi_pc_variant v;
-    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->slot_contest, &v);
+    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->form, job->slot_contest, &v);
     return rhi_pc_variant_key(&v);
 }
 
-/** @brief Destroy a member's compiled result (never linked or recorded) and stop waiting for its job.
+/** @brief Give up one build of a member: destroy its result, never linked or recorded, stop waiting for its job and free its place.
  *
  * @param dev Device.
- * @param e The entry. */
-static void rebuild_entry_clear(rhi_device *dev, struct rebuild_entry *e)
+ * @param b The build. */
+static void rebuild_build_clear(rhi_device *dev, struct rebuild_build *b)
 {
-    if (e->ready.pipeline) vkDestroyPipeline(dev->device, e->ready.pipeline, NULL);
-    if (e->ready.layout)   vkDestroyPipelineLayout(dev->device, e->ready.layout, NULL);
-    e->ready = (pipe_compiled){0};
-    if (e->waiting) dev->rb.waiting--;
-    e->waiting = false;
+    compiled_drop(dev, &b->ready);
+    if (b->ticket) dev->rb.waiting--;
+    *b = (struct rebuild_build){0};
+}
+
+/** @brief Return a member's build of a create info, or a free place for key 0.
+ *
+ * @param e The member's entry.
+ * @param key The key.
+ * @return The build, or NULL. */
+static struct rebuild_build *rebuild_build_of(struct rebuild_entry *e, uint64_t key)
+{
+    for (int i = 0; i < RHI_PIPE_FORMS; i++)
+        if (e->b[i].key == key) return &e->b[i];
+    return NULL;
 }
 
 /** @brief Remove a member from the rebuild set, destroying its result; a job still out for it is discarded when it returns.
@@ -12453,7 +12715,7 @@ static void rebuild_entry_clear(rhi_device *dev, struct rebuild_entry *e)
  * @param e The member's entry. */
 static void rebuild_drop(rhi_device *dev, struct rebuild_entry *e)
 {
-    rebuild_entry_clear(dev, e);
+    for (int i = 0; i < RHI_PIPE_FORMS; i++) rebuild_build_clear(dev, &e->b[i]);
     if (e->p) e->p->rb_gen = 0;
     e->p = NULL;
 }
@@ -12492,36 +12754,68 @@ static struct rebuild_entry *rebuild_add(rhi_device *dev, rhi_pipeline *p)
     return e;
 }
 
-/** @brief Take a rebuild job's result: keep it when its member is still in the set and still rebuilt to the job's create info, else destroy it.
+/** @brief Take a rebuild job's result: keep it when a member's build waits for this very job, else destroy it.
  *
- * Display owner (an rhi_pool_install_fn).
+ * A create info may be asked for, given up and asked for again while the
+ * first job is out: that job's result, a failure too, says nothing about the
+ * later one's. Display owner (an rhi_pool_install_fn).
  * @param dev Device.
- * @param job The job, consumed; its generation is the set's.
+ * @param job The job, consumed; its generation is its ticket.
  * @param rc Its run's result, or RHI_POOL_CANCELLED.
  * @param tag The member's entry index. */
 static void rebuild_install(rhi_device *dev, rhi_compile_job *job, int rc, void *tag)
 {
     struct rebuild_set *rb = &dev->rb;
     const unsigned idx = (unsigned)(uintptr_t)tag;
-    struct rebuild_entry *e = (rc != RHI_POOL_CANCELLED && rb->active &&
-                               job->generation == rb->gen && idx < rb->n) ? &rb->e[idx] : NULL;
-    if (e && (!e->p || !e->waiting || job_variant_key(dev, job) != e->key)) e = NULL;
-    if (!e) {
+    struct rebuild_build *b = NULL;
+    if (rc != RHI_POOL_CANCELLED && idx < rb->n)
+        for (int i = 0; i < RHI_PIPE_FORMS; i++)
+            if (rb->e[idx].b[i].ticket == job->generation) b = &rb->e[idx].b[i];
+    if (!b) {
         rb->stale += rc != RHI_POOL_CANCELLED;
         rhi_compile_job_discard(dev, job);
         return;
     }
-    e->waiting = false;
+    b->ticket = 0;
     rb->waiting--;
-    if (rc == 0) {
-        e->ready = job->out;
-        job->out = (pipe_compiled){0};
+    if (job->got_n) {
+        b->ready = job->got[0];
+        job->got_n = 0;
     }
     rhi_compile_job_discard(dev, job);
 }
 
-/** @brief Bring one registered pipeline's membership in line with a requested variant: keep, join with a new job, or leave.
+/** @brief Submit the job that builds one form of a member at a requested variant.
  *
+ * Without a job the build stays without a result, and the swap leaves the
+ * form the object it has.
+ * @param dev Device.
+ * @param e The member's entry, with a free place.
+ * @param key The form's create-info key.
+ * @param var The requested variant.
+ * @param form The form.
+ * @param epoch The variant epoch of the request. */
+static void rebuild_submit(rhi_device *dev, struct rebuild_entry *e, uint64_t key, rhi_pipe_variant var, int form,
+                           uint32_t epoch)
+{
+    struct rebuild_set *rb = &dev->rb;
+    struct rebuild_build *b = rebuild_build_of(e, 0);
+    b->key = key;
+    rb->ticket = rb->ticket + 1u ? rb->ticket + 1u : 1u;
+    rhi_compile_job *job = rhi_compile_job_of(dev, e->p, var, rb->ticket, epoch);
+    if (!job) return;
+    job_only_form(job, form);
+    b->ticket = rb->ticket;
+    rb->waiting++;
+    rb->built++;
+    rhi_compile_pool_submit(dev, job, 0, rebuild_install, (void *)(uintptr_t)(e - rb->e));
+}
+
+/** @brief Bring one registered pipeline's membership in line with a requested variant: keep, join with new jobs, or leave.
+ *
+ * Builds one object for each create info among the variant's forms that the
+ * pipeline does not hold; a build an earlier request began goes on where its
+ * create info is still wanted, whatever form wants it now.
  * @param dev Device.
  * @param p The pipeline.
  * @param var The requested variant.
@@ -12529,24 +12823,22 @@ static void rebuild_install(rhi_device *dev, rhi_compile_job *job, int rc, void 
 static void rebuild_member(rhi_device *dev, rhi_pipeline *p, rhi_pipe_variant var, uint32_t epoch)
 {
     struct rebuild_set *rb = &dev->rb;
-    rhi_pc_variant v;
-    pipe_variant_of(dev, p, var, &v);
-    const uint64_t k = rhi_pc_variant_key(&v);
+    uint64_t want[RHI_PIPE_FORMS];
+    const unsigned need = pipe_forms_need(dev, p, var, want);
     const bool member = p->rb_gen == rb->gen && p->rb_idx < rb->n;
-    if (member && rb->e[p->rb_idx].key == k) return;   /* its job or result is still right */
-    if (k == p->vkey) {                                 /* back to its installed objects */
+    if (!need) {                                        /* its installed objects do */
         if (member) rebuild_drop(dev, &rb->e[p->rb_idx]);
         return;
     }
     struct rebuild_entry *e = member ? &rb->e[p->rb_idx] : rebuild_add(dev, p);
     if (!e) return;   /* allocation failure: the swap compiles it (rebuild_late) */
-    rebuild_entry_clear(dev, e);
-    e->key = k;
-    rhi_compile_job *job = rhi_compile_job_of(dev, p, var, rb->gen, epoch);
-    if (!job) return;   /* left with no result: the swap keeps its old objects */
-    e->waiting = true;
-    rb->waiting++;
-    rhi_compile_pool_submit(dev, job, 0, rebuild_install, (void *)(uintptr_t)(e - rb->e));
+    for (int i = 0; i < RHI_PIPE_FORMS; i++) {
+        bool wanted = false;
+        for (int f = 0; f < RHI_PIPE_FORMS; f++) wanted |= (need >> f & 1u) && want[f] == e->b[i].key;
+        if (!wanted) rebuild_build_clear(dev, &e->b[i]);
+    }
+    for (int f = 0; f < RHI_PIPE_FORMS; f++)
+        if ((need >> f & 1u) && !rebuild_build_of(e, want[f])) rebuild_submit(dev, e, want[f], var, f, epoch);
 }
 
 /** @brief Return whether two variants select the same creation-time state.
@@ -12557,7 +12849,7 @@ static void rebuild_member(rhi_device *dev, rhi_pipeline *p, rhi_pipe_variant va
 static bool variant_eq(rhi_pipe_variant a, rhi_pipe_variant b)
 {
     return a.affine == b.affine && a.notex == b.notex && a.wireframe == b.wireframe &&
-           a.truescope == b.truescope && a.filter == b.filter;
+           a.truescope == b.truescope && rhi_tex_forms_same(a.tex, b.tex);
 }
 
 static void walk_cover_variant(rhi_device *dev, const rhi_pipeline *p, rhi_pipe_variant var);
@@ -12568,10 +12860,11 @@ int rhi_rebuild_request(rhi_device *dev, rhi_pipe_variant var, bool sync)
     seam_check("rebuild_request");   /* the registry is the display owner's */
     struct rebuild_set *rb = &dev->rb;
     const Uint64 t0 = SDL_GetTicksNS();  /* clock-guard: wall: rebuild timing for the log */
+    var.tex = tex_forms_unpack(tex_forms_pack(var.tex));   /* a filter out of range counts as nearest */
     if (!rb->active) {
         rb->gen = rb->gen + 1u ? rb->gen + 1u : 1u;
         rb->active = true;
-        rb->n = rb->waiting = rb->requests = rb->stale = rb->retired = rb->joined = 0;
+        rb->n = rb->waiting = rb->requests = rb->stale = rb->retired = rb->joined = rb->built = 0;
         rb->t0_ns = t0;
         rb->owner_ns = 0;
         rb->serial0 = s_frame_serial;
@@ -12582,7 +12875,7 @@ int rhi_rebuild_request(rhi_device *dev, rhi_pipe_variant var, bool sync)
     }
     atomic_fetch_add(&s_variant_epoch, 1u);
     rb->target = var;
-    s_tex_filter_target = var.filter;
+    s_tex_filter_target = tex_forms_target(var.tex);
     rb->requests++;
     const uint32_t epoch = rhi_pipe_variant_epoch();
     t_in_rebuild = true;
@@ -12619,31 +12912,55 @@ static void rebuild_join(rhi_device *dev, rhi_pipeline *p)
     rb->joined += rb->n != n0;
 }
 
-/** @brief Compile, on the display owner, every registered pipeline outside the rebuild set whose create info the target variant changes: those that could not join it (an allocation failure).
+/** @brief Give one pipeline the target variant's forms and count it: rebuilt when it got every object it lacked, failed when a form has none of its own.
+ *
+ * A failed form keeps the object it drew: a stale constant beats a hole.
+ * @param dev Device.
+ * @param p The pipeline.
+ * @param fresh The objects built for it, cleared.
+ * @param n Their count.
+ * @param st Counts: rebuilt, failed and forms_failed are added to. */
+static void rebuild_give(rhi_device *dev, rhi_pipeline *p, pipe_compiled *fresh, int n, rhi_rebuild_stats *st)
+{
+    const unsigned failed = pipe_take(dev, p, dev->rb.target, fresh, n, true);
+    st->rebuilt += n > 0 && !failed;
+    st->failed += failed != 0u;
+    st->forms_failed |= failed;
+}
+
+/** @brief Build on the display owner the objects one pipeline outside the rebuild set lacks for the target variant, and give it the variant's forms.
  *
  * @param dev Device.
- * @param st Counts: rebuilt, failed and late are added to. */
+ * @param p The pipeline.
+ * @param st Counts: late, built and rebuild_give's are added to. */
+static void rebuild_late_one(rhi_device *dev, rhi_pipeline *p, rhi_rebuild_stats *st)
+{
+    uint64_t want[RHI_PIPE_FORMS];
+    const unsigned need = pipe_forms_need(dev, p, dev->rb.target, want);
+    rhi_compile_job *job = need ? rhi_compile_job_of(dev, p, dev->rb.target, 0u, rhi_pipe_variant_epoch()) : NULL;
+    if (job) {
+        job->forms = (uint8_t)need;
+        for (unsigned u = need; u; u &= u - 1u) st->built++;
+        (void)rhi_compile_job_run(dev, job, 0);
+    }
+    st->late += need != 0u;
+    rebuild_give(dev, p, job ? job->got : NULL, job ? job->got_n : 0, st);
+    if (job) job->got_n = 0;
+    rhi_compile_job_discard(dev, job);
+}
+
+/** @brief Give every registered pipeline outside the rebuild set the target variant's forms.
+ *
+ * One that holds every object already only changes which form names which.
+ * One that could not join the set (an allocation failure) is compiled here,
+ * on the display owner.
+ * @param dev Device.
+ * @param st Counts: rebuilt, failed, late and built are added to. */
 static void rebuild_late(rhi_device *dev, rhi_rebuild_stats *st)
 {
     struct rebuild_set *rb = &dev->rb;
-    const uint32_t epoch = rhi_pipe_variant_epoch();
-    for (rhi_pipeline *p = dev->pipes_head; p; p = p->next) {
-        if (p->rb_gen == rb->gen) continue;
-        rhi_pc_variant v;
-        pipe_variant_of(dev, p, rb->target, &v);
-        if (rhi_pc_variant_key(&v) == p->vkey) continue;
-        st->late++;
-        rhi_compile_job *job = rhi_compile_job_of(dev, p, rb->target, 0u, epoch);
-        if (!job || rhi_compile_job_run(dev, job, 0) != 0) {
-            st->failed++;   /* keep the old objects: stale spec constants beat a hole */
-            rhi_compile_job_discard(dev, job);
-            continue;
-        }
-        rebuild_swap(dev, p, &job->out);
-        job->out = (pipe_compiled){0};
-        rhi_compile_job_discard(dev, job);
-        st->rebuilt++;
-    }
+    for (rhi_pipeline *p = dev->pipes_head; p; p = p->next)
+        if (p->rb_gen != rb->gen) rebuild_late_one(dev, p, st);
 }
 
 /** @brief Make a variant the one rhi_pipe_variant_current returns, without bumping the epoch (the request bumped it).
@@ -12655,7 +12972,7 @@ static void variant_show(rhi_pipe_variant var)
     s_fs_notex = var.notex ? VK_TRUE : VK_FALSE;
     s_wireframe = var.wireframe;
     s_fs_moby_truescope = var.truescope ? VK_TRUE : VK_FALSE;
-    s_tex_filter = var.filter;
+    s_tex_forms = tex_forms_pack(var.tex);
 }
 
 /** @brief Swap a complete rebuild set: install every member's result at once, compile the late members, and show the target variant.
@@ -12667,24 +12984,23 @@ static void rebuild_swap_all(rhi_device *dev, rhi_rebuild_stats *st)
     struct rebuild_set *rb = &dev->rb;
     const Uint64 t0 = SDL_GetTicksNS();  /* clock-guard: wall: rebuild timing for the log */
     *st = (rhi_rebuild_stats){ .shown = rb->target, .stale = rb->stale, .retired = rb->retired,
-                               .requests = rb->requests, .late = rb->joined };
+                               .requests = rb->requests, .late = rb->joined, .built = rb->built };
     t_in_rebuild = true;
     rebuild_late(dev, st);
     t_in_rebuild = false;
     for (unsigned i = 0; i < rb->n; i++) {
         struct rebuild_entry *e = &rb->e[i];
         if (!e->p) continue;
-        if (e->ready.pipeline) {
-            rebuild_swap(dev, e->p, &e->ready);
-            st->rebuilt++;
-        } else {
-            st->failed++;   /* keep the old objects: stale spec constants beat a hole */
-        }
-        e->ready = (pipe_compiled){0};
+        pipe_compiled got[RHI_PIPE_FORMS] = { 0 };
+        int n = 0;
+        for (int k = 0; k < RHI_PIPE_FORMS; k++)
+            if (e->b[k].ready.pipeline) got[n++] = e->b[k].ready;
+        rebuild_give(dev, e->p, got, n, st);
         e->p->rb_gen = 0;
+        *e = (struct rebuild_entry){0};
     }
     unsigned members = 0;
-    for (rhi_pipeline *p = dev->pipes_head; p; p = p->next) members++;
+    st->held = rhi_pipeline_objects(dev, &members);
     st->unchanged = members - st->rebuilt - st->failed;
     variant_show(rb->target);
     rb->active = false;
@@ -12701,9 +13017,11 @@ static void rebuild_swap_all(rhi_device *dev, rhi_rebuild_stats *st)
     st->unknown = unk - rb->unk0;
     RHI_LOG("rebuilt %u pipelines (%u failed, %u unchanged kept) in %.1f ms "
             "(cache hit %u, miss %u, unknown %u); display owner %.1f ms, %u presents, "
-            "%u request(s), %u late, %u stale results, %u retired in flight\n",
+            "%u request(s), %u late, %u stale results, %u retired in flight; %u compiles, "
+            "%u objects held by %u pipelines\n",
             st->rebuilt, st->failed, st->unchanged, st->ms, st->hit, st->miss, st->unknown,
-            st->owner_ms, st->presents, st->requests, st->late, st->stale, st->retired);
+            st->owner_ms, st->presents, st->requests, st->late, st->stale, st->retired, st->built,
+            st->held, members);
 }
 
 int rhi_rebuild_poll(rhi_device *dev, rhi_rebuild_stats *out)
@@ -12737,28 +13055,17 @@ static void rebuild_abandon(rhi_device *dev)
 static rhi_pipeline *registry_find(rhi_device *dev, uint64_t serial);
 static void pcache_autosave_arm(rhi_device *dev);
 
-/** @brief Return the create-info key of a pipeline's installed objects under the variant shown: the key a link-time-optimized link of it must carry.
- *
- * @param dev Device.
- * @param job A job made from the pipeline (rhi_compile_job_of).
- * @return The key. */
-static uint64_t lto_job_key(const rhi_device *dev, const rhi_compile_job *job)
-{
-    rhi_pc_variant v;
-    pipe_variant_view(dev, &job->desc, &job->info, job->variant, job->slot_contest, &v);
-    return rhi_pc_variant_key(&v);
-}
-
-/** @brief Return whether a registered pipeline may take a link-time-optimized result for a key now: still fast linked to that key and outside a live rebuild's set.
+/** @brief Return the object of a registered pipeline that may take a link-time-optimized result for a key now: still fast linked to that key, its pipeline outside a live rebuild's set.
  *
  * @param dev Device.
  * @param p The pipeline, or NULL.
  * @param key The result's create-info key.
- * @return true when the result may replace its objects. */
-static bool lto_target_ok(const rhi_device *dev, const rhi_pipeline *p, uint64_t key)
+ * @return The object the result may replace, or NULL. */
+static pipe_obj *lto_target(const rhi_device *dev, rhi_pipeline *p, uint64_t key)
 {
-    if (!p || p->link != PIPE_LINK_FAST || p->vkey != key) return false;
-    return !(dev->rb.active && p->rb_gen == dev->rb.gen);
+    pipe_obj *o = p ? pipe_obj_find(p, key) : NULL;
+    if (!o || o->c.link != PIPE_LINK_FAST) return NULL;
+    return dev->rb.active && p->rb_gen == dev->rb.gen ? NULL : o;
 }
 
 /** @brief Take a link-time-optimized link's result: park it for the next swap when its pipeline still wants it, else destroy it.
@@ -12779,9 +13086,10 @@ static void lto_arrive(rhi_device *dev, rhi_compile_job *job, int rc, void *tag)
     l->out--;
     l->returned++;
     rhi_pipeline *p = rc == RHI_POOL_CANCELLED ? NULL : registry_find(dev, serial);
-    if (p) p->lto_out = false;
+    pipe_obj *o = p ? pipe_obj_find(p, job_variant_key(dev, job)) : NULL;
+    if (o) o->lto_out = false;
     struct lto_ready *r = NULL;
-    if (rc == 0 && lto_target_ok(dev, p, job->out.key) && job->out.link != PIPE_LINK_FAST)
+    if (rc == 0 && lto_target(dev, p, job->got[0].key) && job->got[0].link != PIPE_LINK_FAST)
         r = malloc(sizeof *r);
     if (!r) {
         l->failed += rc != 0 && rc != RHI_POOL_CANCELLED;
@@ -12790,25 +13098,26 @@ static void lto_arrive(rhi_device *dev, rhi_compile_job *job, int rc, void *tag)
         rhi_compile_job_discard(dev, job);
         return;
     }
-    *r = (struct lto_ready){ .next = l->ready, .serial = serial, .c = job->out };
+    *r = (struct lto_ready){ .next = l->ready, .serial = serial, .c = job->got[0] };
     l->ready = r;
-    job->out = (pipe_compiled){0};
+    job->got_n = 0;
     rhi_compile_job_discard(dev, job);
 }
 
 /** @brief Log one swapped-in optimized result under the pipe census (rhi_pc_level): the pipeline's site, how the result was made and the vertex stage it compiled.
  *
- * @param p The pipeline, its new objects installed. */
-static void lto_swap_log(const rhi_pipeline *p)
+ * @param p The pipeline.
+ * @param c Its new object. */
+static void lto_swap_log(const rhi_pipeline *p, const pipe_compiled *c)
 {
     if (!rhi_pc_level()) return;
-    const char *vs = p->whole_stage ? p->desc.vert_spv_whole : p->desc.vert_spv;
+    const char *vs = c->whole_stage ? p->desc.vert_spv_whole : p->desc.vert_spv;
     RHI_LOG("pipe-swap #%llu site=%s link=%s vs=%s\n", (unsigned long long)p->reg_serial,
             rhi_pc_site_name(rhi_pc_site_of(&p->desc, p->vert_words || p->frag_words)),
-            p->link == PIPE_LINK_WHOLE ? "whole" : "lto", vs ? vs : "(words)");
+            c->link == PIPE_LINK_WHOLE ? "whole" : "lto", vs ? vs : "(words)");
 }
 
-/** @brief Swap every parked optimized result into its pipeline (rebuild_swap: the replaced objects retire by frame serial); a result its pipeline no longer wants is destroyed.
+/** @brief Swap every parked optimized result into its pipeline (the replaced objects retire by frame serial, pipe_obj_retire); a result its pipeline no longer wants is destroyed.
  *
  * @param dev Device. */
 static void lto_swap_ready(rhi_device *dev)
@@ -12817,9 +13126,11 @@ static void lto_swap_ready(rhi_device *dev)
     for (struct lto_ready *r = l->ready, *next; r; r = next) {
         next = r->next;
         rhi_pipeline *p = registry_find(dev, r->serial);
-        if (lto_target_ok(dev, p, r->c.key)) {
-            rebuild_swap(dev, p, &r->c);
-            lto_swap_log(p);
+        pipe_obj *o = lto_target(dev, p, r->c.key);
+        if (o) {
+            pipe_obj_retire(dev, o);
+            *o = (pipe_obj){ .c = r->c, .swap_serial = s_frame_serial, .swap_idle = !dev->frame_active };
+            lto_swap_log(p, &r->c);
             l->swapped++;
             l->swapped_whole += r->c.whole_stage;
             l->swaps_in_frame += dev->frame_active;
@@ -12835,11 +13146,41 @@ static void lto_swap_ready(rhi_device *dev)
     l->ready = NULL;
 }
 
-/** @brief Submit a link-time-optimized link, on the pool's low queue, of every registered fast-linked pipeline that has none out.
+/** @brief Submit a link-time-optimized link of one object of a pipeline when it is fast linked and has none out.
  *
- * The job is the pipeline's create info under the variant shown, so its
- * result replaces objects of the same create info; the creates count in the
- * precompile phase, beside the background variant walk.
+ * The job is the create info of the lowest form that names the object, under
+ * the variant shown, so its result replaces objects of the same create info;
+ * an object a failed rebuild left behind has another and gets none.
+ * @param dev Device.
+ * @param p The pipeline.
+ * @param o The object. */
+static void lto_queue_obj(rhi_device *dev, rhi_pipeline *p, pipe_obj *o)
+{
+    if (o->c.link != PIPE_LINK_FAST || o->lto_out) return;
+    const rhi_pipe_variant var = rhi_pipe_variant_current();
+    uint64_t key[RHI_PIPE_FORMS];
+    const unsigned used = pipe_form_keys(dev, p, var, key);
+    int form = 0;
+    while (form < RHI_PIPE_FORMS && !((used >> form & 1u) && key[form] == o->c.key)) form++;
+    if (form == RHI_PIPE_FORMS) return;
+    rhi_compile_job *job = rhi_compile_job_of(dev, p, var, 0u, rhi_pipe_variant_epoch());
+    uint64_t *tag = job ? malloc(sizeof *tag) : NULL;
+    if (!tag) {
+        rhi_compile_job_discard(dev, job);
+        return;
+    }
+    job_only_form(job, form);
+    job->lto = true;
+    *tag = p->reg_serial;
+    o->lto_out = true;
+    dev->lto.out++;
+    dev->lto.queued++;
+    rhi_compile_pool_submit(dev, job, POOL_LOW, lto_arrive, tag);
+}
+
+/** @brief Submit a link-time-optimized link, on the pool's low queue, of every fast-linked object of the registered pipelines that has none out.
+ *
+ * The creates count in the precompile phase, beside the background variant walk.
  * @param dev Device, with no live rebuild in flight. */
 static void lto_queue(rhi_device *dev)
 {
@@ -12848,23 +13189,8 @@ static void lto_queue(rhi_device *dev)
     if (!l->t0_ns) l->t0_ns = SDL_GetTicksNS();  /* clock-guard: wall: optimization duration for the log */
     const rhi_pipe_phase ph = t_pipe_phase;
     t_pipe_phase = RHI_PIPE_PHASE_PRECOMPILE;
-    for (rhi_pipeline *p = dev->pipes_head; p; p = p->next) {
-        if (p->link != PIPE_LINK_FAST || p->lto_out) continue;
-        rhi_compile_job *job = rhi_compile_job_of(dev, p, rhi_pipe_variant_current(), 0u,
-                                                  rhi_pipe_variant_epoch());
-        uint64_t *tag = job ? malloc(sizeof *tag) : NULL;
-        if (!tag || lto_job_key(dev, job) != p->vkey) {
-            free(tag);
-            rhi_compile_job_discard(dev, job);
-            continue;
-        }
-        job->lto = true;
-        *tag = p->reg_serial;
-        p->lto_out = true;
-        l->out++;
-        l->queued++;
-        rhi_compile_pool_submit(dev, job, POOL_LOW, lto_arrive, tag);
-    }
+    for (rhi_pipeline *p = dev->pipes_head; p; p = p->next)
+        for (int i = 0; i < p->obj_n; i++) lto_queue_obj(dev, p, &p->obj[i]);
     t_pipe_phase = ph;
 }
 
@@ -12967,10 +13293,11 @@ static unsigned walk_returned(const rhi_device *dev, const rhi_compile_pool_stat
  * @param info Its stage facts.
  * @param words Whether a stage is given as SPIR-V words.
  * @param var The variant.
+ * @param form The form of it.
  * @param sc SLOT_CONTEST's value.
  * @return true when the manifest lists the variant. */
 static bool walk_manifest_lists(rhi_device *dev, const rhi_pipeline_desc *desc,
-                                const pipe_stage_info *info, bool words, rhi_pipe_variant var,
+                                const pipe_stage_info *info, bool words, rhi_pipe_variant var, int form,
                                 VkBool32 sc)
 {
     if (dev->has_cache_control || !dev->manifest_trusted) return false;
@@ -12982,7 +13309,7 @@ static bool walk_manifest_lists(rhi_device *dev, const rhi_pipeline_desc *desc,
         wi.vs_unread = info->wvs_unread;
     }
     rhi_pc_variant v;
-    pipe_variant_view(dev, desc, &wi, var, sc, &v);
+    pipe_variant_view(dev, desc, &wi, var, form, sc, &v);
     const pipe_link link = lib ? PIPE_LINK_FAST : PIPE_LINK_WHOLE;
     SDL_LockMutex(dev->pc_mx);
     const int listed = rhi_pc_keyset_has(&dev->pc_keys, pipe_manifest_key_as(&v, link));
@@ -12990,27 +13317,37 @@ static bool walk_manifest_lists(rhi_device *dev, const rhi_pipeline_desc *desc,
     return listed != 0;
 }
 
-/** @brief Enumerate one view of a pipeline into the walk unless its key was seen or the manifest lists it.
+/** @brief Enumerate one view of a pipeline into the walk, every form in use, unless the key was seen or the manifest lists it.
  *
  * @param dev Device.
- * @param w The walk, items allocated for every pipeline and walked view.
+ * @param w The walk, items allocated for every pipeline, walked view and form in use.
  * @param seen Keys enumerated so far.
  * @param p The pipeline.
  * @param var The variant. */
 static void walk_collect(rhi_device *dev, struct precompile_walk *w, rhi_pc_keyset *seen,
                          const rhi_pipeline *p, rhi_pipe_variant var)
 {
-    rhi_pc_variant v;
-    pipe_variant_of(dev, p, var, &v);
-    const uint64_t key = rhi_pc_variant_key(&v);
-    if (!rhi_pc_keyset_insert(seen, key)) return;
-    w->st.keys++;
-    if (walk_manifest_lists(dev, &p->desc, &p->info, p->vert_words || p->frag_words, var,
-                            s_fs_slot_contest)) {
-        w->st.manifest_skips++;
-        return;
+    uint64_t key[RHI_PIPE_FORMS];
+    const unsigned used = pipe_form_keys(dev, p, var, key);
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) {
+        if (!(used >> f & 1u) || !rhi_pc_keyset_insert(seen, key[f])) continue;
+        w->st.keys++;
+        if (walk_manifest_lists(dev, &p->desc, &p->info, p->vert_words || p->frag_words, var, f,
+                                s_fs_slot_contest)) {
+            w->st.manifest_skips++;
+            continue;
+        }
+        w->items[w->n++] = (walk_item){ .serial = p->reg_serial, .ahead = -1, .var = var, .form = f, .key = key[f] };
     }
-    w->items[w->n++] = (walk_item){ .serial = p->reg_serial, .ahead = -1, .var = var, .key = key };
+}
+
+/** @brief Return how many forms are in use now, the walks' items a view.
+ * @return The count, 1 to RHI_PIPE_FORMS. */
+static unsigned forms_in_use(void)
+{
+    unsigned n = 0;
+    for (unsigned u = tex_forms_used(tex_forms_shown()); u; u &= u - 1u) n++;
+    return n;
 }
 
 /** @brief Begin a variant walk: enumerate the walked views of every registered pipeline, each key once, the installed keys excluded.
@@ -13031,9 +13368,10 @@ static void walk_begin(rhi_device *dev, unsigned limit, bool background)
     rhi_pc_keyset seen = {0};
     for (rhi_pipeline *p = dev->pipes_head; p; p = p->next) {
         w->st.bases++;
-        if (rhi_pc_keyset_insert(&seen, p->vkey)) { w->st.keys++; w->st.current++; }
+        for (int i = 0; i < p->obj_n; i++)
+            if (rhi_pc_keyset_insert(&seen, p->obj[i].c.key)) { w->st.keys++; w->st.current++; }
     }
-    const unsigned cap = w->st.bases * (unsigned)PIPE_WALK_VIEWS;
+    const unsigned cap = w->st.bases * (unsigned)PIPE_WALK_VIEWS * forms_in_use();
     w->items = cap ? malloc(cap * sizeof *w->items) : NULL;
     for (rhi_pipeline *p = dev->pipes_head; w->items && p; p = p->next)
         for (int view = 0; view < PIPE_WALK_VIEWS; view++)
@@ -13065,7 +13403,9 @@ static rhi_compile_job *walk_ahead_job(rhi_device *dev, const walk_item *it)
 {
     rhi_compile_job *job = rhi_compile_job_new(dev, &dev->described[it->ahead].desc, NULL, 0,
                                                NULL, 0, it->var, 0u, rhi_pipe_variant_epoch());
-    if (job) job->slot_contest = it->slot_contest;
+    if (!job) return NULL;
+    job->slot_contest = it->slot_contest;
+    job_only_form(job, it->form);
     return job;
 }
 
@@ -13111,6 +13451,7 @@ static bool walk_submit_next(rhi_device *dev, struct precompile_walk *w)
             w->rank_skip[it->rank] += w->ahead;
             continue;
         }
+        job_only_form(job, it->form);
         const rhi_pipe_phase ph = t_pipe_phase;
         t_pipe_phase = w->ahead ? RHI_PIPE_PHASE_LAUNCHER : RHI_PIPE_PHASE_PRECOMPILE;
         rhi_compile_pool_submit(dev, job,
@@ -13291,14 +13632,16 @@ static void walk_cover_variant(rhi_device *dev, const rhi_pipeline *p, rhi_pipe_
 {
     struct precompile_walk *w = &dev->walk;
     if (w->state != RHI_WALK_RUNNING || p->reg_serial > w->serial_end) return;
-    rhi_pc_variant v;
-    pipe_variant_of(dev, p, var, &v);
-    const uint64_t key = rhi_pc_variant_key(&v);
-    (void)rhi_pc_keyset_insert(&w->covered, key);
-    if (!w->out_dup && w->submitted && key == w->out_key &&
-        walk_returned(dev, &w->p0) < w->submitted) {
-        w->st.duplicates++;
-        w->out_dup = true;
+    uint64_t key[RHI_PIPE_FORMS];
+    const unsigned used = pipe_form_keys(dev, p, var, key);
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) {
+        if (!(used >> f & 1u)) continue;
+        (void)rhi_pc_keyset_insert(&w->covered, key[f]);
+        if (!w->out_dup && w->submitted && key[f] == w->out_key &&
+            walk_returned(dev, &w->p0) < w->submitted) {
+            w->st.duplicates++;
+            w->out_dup = true;
+        }
     }
 }
 
@@ -13355,10 +13698,10 @@ int rhi_precompile_walk_start(rhi_device *dev)
     return (int)dev->walk.n;
 }
 
-/** @brief Enumerate one recorded description at one variant into the ahead walk, at both SLOT_CONTEST values, each key once unless seen or listed in the manifest.
+/** @brief Enumerate one recorded description at one variant into the ahead walk, every form in use at both SLOT_CONTEST values, each key once unless seen or listed in the manifest.
  *
  * @param dev Device.
- * @param w The ahead walk, items allocated for every description, view and value.
+ * @param w The ahead walk, items allocated for every description, view, form in use and value.
  * @param seen Keys enumerated so far.
  * @param i The description's index.
  * @param info Its stages' facts.
@@ -13369,18 +13712,20 @@ static void walk_collect_ahead(rhi_device *dev, struct precompile_walk *w, rhi_p
                                unsigned rank)
 {
     const rhi_pipeline_desc *d = &dev->described[i].desc;
-    for (int sc = 0; sc < 2; sc++) {
+    for (int k = 0; k < 2 * RHI_PIPE_FORMS; k++) {
+        const int sc = k & 1, f = k >> 1;
+        if (!(desc_forms_used(d, var.tex) >> f & 1u)) continue;
         rhi_pc_variant v;
-        pipe_variant_view(dev, d, info, var, sc ? VK_TRUE : VK_FALSE, &v);
+        pipe_variant_view(dev, d, info, var, f, sc ? VK_TRUE : VK_FALSE, &v);
         const uint64_t key = rhi_pc_variant_key(&v);
         if (!rhi_pc_keyset_insert(seen, key)) continue;
         w->st.keys++;
-        if (walk_manifest_lists(dev, d, info, false, var, sc ? VK_TRUE : VK_FALSE)) {
+        if (walk_manifest_lists(dev, d, info, false, var, f, sc ? VK_TRUE : VK_FALSE)) {
             w->st.manifest_skips++;
             continue;
         }
         w->items[w->n++] = (walk_item){ .ahead = i, .rank = rank,
-                                        .slot_contest = sc ? VK_TRUE : VK_FALSE, .var = var, .key = key };
+                                        .slot_contest = sc ? VK_TRUE : VK_FALSE, .var = var, .form = f, .key = key };
         w->rank_n[rank]++;
     }
 }
@@ -13414,7 +13759,7 @@ int rhi_precompile_ahead_start(rhi_device *dev, bool affine_first, void (*wake)(
     const unsigned nd = dev->described_n;
     pipe_stage_info *info = calloc(nd, sizeof *info);
     bool *ok = calloc(nd, sizeof *ok);
-    w->items = (info && ok) ? malloc((size_t)nd * PIPE_WALK_VIEWS * 2u * sizeof *w->items) : NULL;
+    w->items = (info && ok) ? malloc((size_t)nd * PIPE_WALK_VIEWS * 2u * forms_in_use() * sizeof *w->items) : NULL;
     for (unsigned i = 0; w->items && i < nd; i++) ok[i] = described_info(dev, i, &info[i]);
     rhi_pc_keyset seen = {0};
     /* Walk views 0 (perspective) and 1 (affine), the first drawn first; in
@@ -14616,19 +14961,23 @@ void rhi_destroy_pipeline(rhi_device *dev, rhi_pipeline *pipe)
     if (!pipe) return;
     rebuild_forget(dev, pipe);
     registry_unlink(dev, pipe);
-    if (pipe->pipeline) vkDestroyPipeline(dev->device, pipe->pipeline, NULL);
-    if (pipe->layout)   vkDestroyPipelineLayout(dev->device, pipe->layout, NULL);
+    for (int i = 0; i < pipe->obj_n; i++) compiled_drop(dev, &pipe->obj[i].c);
     pipeline_free(pipe);
 }
 
-void rhi_bind_pipeline(rhi_device *dev, rhi_pipeline *pipe)
+bool rhi_pipeline_forms_same(const rhi_pipeline *pipe, int a, int b) { return pipe->at[a] == pipe->at[b]; }
+
+void rhi_bind_pipeline(rhi_device *dev, rhi_pipeline *pipe) { rhi_bind_pipeline_form(dev, pipe, 0); }
+
+void rhi_bind_pipeline_form(rhi_device *dev, rhi_pipeline *pipe, int form)
 {
     if (!dev->frame_active) return;
-    dev->null_binds += pipe->pipeline == VK_NULL_HANDLE;
-    dev->cur_layout = pipe->layout; /* for bind_vram / push_constants */
-    dev->cur_pc_stages = pipe->pc_stages;
+    const pipe_compiled *const c = &pipe->obj[pipe->at[form]].c;
+    dev->null_binds += c->pipeline == VK_NULL_HANDLE;
+    dev->cur_layout = c->layout; /* for bind_vram / push_constants */
+    dev->cur_pc_stages = c->pc_stages;
     dev->cur_depth_rev = dev->depth_rev[pipe->desc.depth_class];
-    vkCmdBindPipeline(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->pipeline);
+    vkCmdBindPipeline(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS, c->pipeline);
     /* A pipeline holding depth bias static invalidates the dynamic value, so
      * the next depth_bias pipeline records the last factors again. */
     dev->bias_owed |= !pipe->desc.depth_bias;

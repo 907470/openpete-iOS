@@ -58,7 +58,14 @@
  * pool was paused, compiled every key it queued once resumed, and copies of
  * one create info submitted together waited for each other (the ahead
  * control); and a pool stopped with jobs queued and in flight
- * accounted every job as run or cancelled (the stop control);
+ * accounted every job as run or cancelled (the stop control); and a
+ * pipeline with a filtered twin built, kept and named the objects each set
+ * of texel filters asks for and drew them (the forms control), a result that
+ * lacks the filter shown was compiled again (the failed-form control), a
+ * probe that found one filter of two uncached was completed by the run after
+ * it (the partial-probe control), and a
+ * superseded build that failed left the later one's result in place (the
+ * superseded-failure control);
  * 1 otherwise; 77 when no Vulkan device can be created.
  *
  * Usage: rhi_compile_stress [workers] [seconds] [shader_dir|-] [pool|boot]
@@ -258,6 +265,107 @@ void SDLCALL __wrap_SDL_UnlockRWLock(SDL_RWLock *rwlock)
 }
 
 static PFN_vkCreateGraphicsPipelines s_real_create_pipelines;
+static PFN_vkCmdBindPipeline s_real_bind_pipeline;
+
+/* The filter controls' view of the driver: the texel filter every pipeline
+ * and library part was specialized with, the pipeline last bound, and the
+ * creates to refuse. The table is written only while watch is set. */
+enum { REFUSE_NONE = 0, REFUSE_ALL = -1 };   /* else an RHI_TEX_FILTER_* value: the creates of that filter */
+static struct {
+    atomic_bool  watch;
+    atomic_int   refuse;      /* REFUSE_*, or a filter */
+    atomic_bool  uncached;    /* refuse as an uncached probe, every other probe a hit; else as a failure */
+    SDL_SpinLock lock;        /* made, n */
+    struct { VkPipeline pipe; int filter; } made[4096];
+    unsigned     n;
+    VkPipeline   bound;
+} s_drv;
+
+/** @brief Return the texel filter a pipeline was created with.
+ *
+ * @param pipe A pipeline or library part.
+ * @return An RHI_TEX_FILTER_* value; nearest for one whose stages take no filter, -1 for one not recorded. */
+static int made_filter(VkPipeline pipe)
+{
+    int filter = -1;
+    SDL_LockSpinlock(&s_drv.lock);
+    for (unsigned i = 0; i < s_drv.n; i++)
+        if (s_drv.made[i].pipe == pipe) filter = s_drv.made[i].filter;
+    SDL_UnlockSpinlock(&s_drv.lock);
+    return filter;
+}
+
+/** @brief Record the texel filter of a created pipeline, over an earlier one with the same handle.
+ *
+ * @param pipe The pipeline.
+ * @param filter Its filter. */
+static void made_note(VkPipeline pipe, int filter)
+{
+    SDL_LockSpinlock(&s_drv.lock);
+    unsigned i = 0;
+    while (i < s_drv.n && s_drv.made[i].pipe != pipe) i++;
+    if (i < sizeof s_drv.made / sizeof s_drv.made[0]) {
+        s_drv.made[i].pipe = pipe;
+        s_drv.made[i].filter = filter;
+        if (i == s_drv.n) s_drv.n++;
+    }
+    SDL_UnlockSpinlock(&s_drv.lock);
+}
+
+/** @brief Return the texel filter a stage is specialized with.
+ *
+ * @param st The stage.
+ * @return An RHI_TEX_FILTER_* value, nearest for one that is not a fragment stage or takes none. */
+static int stage_filter(const VkPipelineShaderStageCreateInfo *st)
+{
+    const VkSpecializationInfo *sp = st->stage == VK_SHADER_STAGE_FRAGMENT_BIT ? st->pSpecializationInfo : NULL;
+    for (uint32_t i = 0; sp && i < sp->mapEntryCount; i++) {
+        uint32_t v;
+        if (sp->pMapEntries[i].constantID != RHI_SPEC_TEX_FILTER) continue;
+        memcpy(&v, (const char *)sp->pData + sp->pMapEntries[i].offset, sizeof v);
+        return (int)(v & ((1u << RHI_SPEC_TEX_FILTER_BLEND_SHIFT) - 1u));
+    }
+    return RHI_TEX_FILTER_NEAREST;
+}
+
+/** @brief Return the texel filter a create's fragment stage, or the library part that holds it, is specialized with.
+ *
+ * @param ci The create info.
+ * @return An RHI_TEX_FILTER_* value. */
+static int create_filter(const VkGraphicsPipelineCreateInfo *ci)
+{
+    int filter = RHI_TEX_FILTER_NEAREST;
+    for (uint32_t i = 0; i < ci->stageCount; i++)
+        if (stage_filter(&ci->pStages[i]) > filter) filter = stage_filter(&ci->pStages[i]);
+    for (const VkBaseInStructure *x = ci->pNext; x; x = x->pNext) {
+        if (x->sType != VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR) continue;
+        const VkPipelineLibraryCreateInfoKHR *l = (const VkPipelineLibraryCreateInfoKHR *)x;
+        for (uint32_t i = 0; i < l->libraryCount; i++)
+            if (made_filter(l->pLibraries[i]) > filter) filter = made_filter(l->pLibraries[i]);
+    }
+    return filter;
+}
+
+/** @brief Return what a create the filter controls refuse returns.
+ *
+ * @param ci The create info.
+ * @param filter Its texel filter.
+ * @return The result, or VK_SUCCESS for one to hand to the driver. */
+static VkResult create_refused(const VkGraphicsPipelineCreateInfo *ci, int filter)
+{
+    const int refuse = atomic_load(&s_drv.refuse);
+    if (refuse == REFUSE_NONE || (refuse != REFUSE_ALL && refuse != filter)) return VK_SUCCESS;
+    if (!atomic_load(&s_drv.uncached)) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    return ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_EXT
+        ? VK_PIPELINE_COMPILE_REQUIRED_EXT : VK_SUCCESS;
+}
+
+/** @brief vkCmdBindPipeline, noting the pipeline (volk's function pointer, as the create census). */
+static VKAPI_ATTR void VKAPI_CALL census_bind_pipeline(VkCommandBuffer cb, VkPipelineBindPoint point, VkPipeline pipe)
+{
+    s_drv.bound = pipe;
+    s_real_bind_pipeline(cb, point, pipe);
+}
 
 /** @brief vkCreateGraphicsPipelines through the census: count the call by role and when the caller holds the registry lock, then create.
  *
@@ -277,7 +385,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL census_create_pipelines(
 {
     atomic_fetch_add(&s_census.creates[t_role], 1u);
     if (t_reg_depth) atomic_fetch_add(&s_census.creates_under_registry, 1u);
-    return s_real_create_pipelines(device, cache, n, infos, alloc, out);
+    if (!atomic_load(&s_drv.watch)) return s_real_create_pipelines(device, cache, n, infos, alloc, out);
+    const int filter = create_filter(infos);   /* the RHI makes one a call */
+    const VkResult no = create_refused(infos, filter);
+    if (no != VK_SUCCESS) {
+        for (uint32_t i = 0; i < n; i++) out[i] = VK_NULL_HANDLE;
+        return no;
+    }
+    VkGraphicsPipelineCreateInfo ci = infos[0];
+    if (atomic_load(&s_drv.uncached)) ci.flags &= ~(VkFlags)VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_EXT;
+    const VkResult r = s_real_create_pipelines(device, cache, 1, &ci, alloc, out);
+    if (r == VK_SUCCESS) made_note(out[0], filter);
+    return r;
 }
 
 /** @brief Start the census on the main thread: learn the registry lock's address, then route pipeline creation through the census.
@@ -293,6 +412,8 @@ static void census_start(void)
     openpete_mods_registry_read_unlock();
     s_real_create_pipelines = vkCreateGraphicsPipelines;
     vkCreateGraphicsPipelines = census_create_pipelines;
+    s_real_bind_pipeline = vkCmdBindPipeline;
+    vkCmdBindPipeline = census_bind_pipeline;
 }
 
 /* ---- stubs for the mod loader and renderer symbols mod_shader.c calls -- */
@@ -1274,6 +1395,129 @@ static int stale_control(void)
     return ok ? 0 : 1;
 }
 
+/* A textured scene pipeline with a filtered twin, as the renderer's. */
+static const rhi_pipeline_desc k_twin_desc = {
+    .vert_spv = "psx_scene.vert.spv", .frag_spv = "psx_scene.frag.spv",
+    .blend = RHI_BLEND_NONE, .depth_test = true, .filter_twin = true,
+    .uses_vram = true, .uses_vram3 = true, .uses_vram4 = true, .uses_vram5 = true, .push_const_size = 64,
+};
+
+/** @brief Return the texel filter a form of a pipeline draws: bind it in a frame and look up the object bound.
+ *
+ * @param p The pipeline.
+ * @param form The form.
+ * @return An RHI_TEX_FILTER_* value, -1 for an object the watched creates did not make or no bind. */
+static int form_draws(rhi_pipeline *p, int form)
+{
+    s_drv.bound = VK_NULL_HANDLE;
+    if (rhi_begin_frame(s_dev)) {
+        rhi_bind_pipeline_form(s_dev, p, form);
+        rhi_end_frame(s_dev);
+    }
+    return made_filter(s_drv.bound);
+}
+
+/** @brief Show a set of texel filters on the textured view and wait for the swap.
+ *
+ * @param tex The filters by form.
+ * @param r Receives the swap's counts. */
+static void forms_show(rhi_tex_forms tex, rhi_rebuild_stats *r)
+{
+    rhi_pipe_variant var = rhi_pipe_variant_current();
+    var.notex = var.wireframe = false;
+    var.tex = tex;
+    rhi_rebuild_request(s_dev, var, true);
+    *r = (rhi_rebuild_stats){ 0 };
+    (void)rhi_rebuild_poll(s_dev, r);
+}
+
+/* One step of forms_control: the filters requested, by form, and what the
+ * swap must report for one pipeline with a twin. */
+typedef struct {
+    const char *name;
+    uint8_t     used, filter[4];
+    bool        superseded;   /* requested over the filter everywhere, still in flight */
+    int         refuse;       /* REFUSE_*, or the filter whose creates fail */
+    unsigned    built, failed, objects;   /* objects: the twin pipeline's */
+    bool        same01;       /* forms 0 and 1 are one object */
+    int         draws[3];     /* the filter forms 0 to 2 draw */
+    unsigned    lost;         /* bit f: form f failed */
+} forms_step;
+
+/** @brief Request one step's filters, wait for the swap and compare.
+ * @param s The step.
+ * @param p The pipeline with a twin.
+ * @param rest The objects every other registered pipeline holds.
+ * @return 1 when a value differs, else 0. */
+static int forms_step_run(const forms_step *s, rhi_pipeline *p, unsigned rest)
+{
+    rhi_pipe_variant var = rhi_pipe_variant_current();
+    if (s->superseded) {
+        var.tex = rhi_tex_forms_one(RHI_TEX_FILTER_SCENE_BOUND);
+        rhi_rebuild_request(s_dev, var, false);
+    }
+    var.tex = (rhi_tex_forms){ .used = s->used };
+    memcpy(var.tex.filter, s->filter, sizeof s->filter);
+    atomic_store(&s_drv.refuse, s->refuse);
+    rhi_rebuild_request(s_dev, var, true);
+    rhi_rebuild_stats r = { 0 };
+    const int swapped = rhi_rebuild_poll(s_dev, &r);
+    atomic_store(&s_drv.refuse, REFUSE_NONE);
+    const unsigned objects = rhi_pipeline_objects(s_dev, NULL) - rest;
+    const bool same = rhi_pipeline_forms_same(p, 0, 1);
+    const int d[3] = { form_draws(p, 0), form_draws(p, 1), form_draws(p, 2) };
+    const bool ok = swapped && r.built == s->built && r.failed == s->failed && objects == s->objects &&
+                    r.rebuilt == (s->built && !s->failed) && r.forms_failed == s->lost &&
+                    rhi_pipeline_forms_failed(p) == s->lost && r.held == objects + rest && same == s->same01 &&
+                    memcmp(d, s->draws, sizeof d) == 0;
+    printf("forms_control: %-34s built %u rebuilt %u failed %u objects %u, forms 0 and 1 %s, drawing %d %d %d, failed forms %#x: %s\n",
+           s->name, r.built, r.rebuilt, r.failed, objects, same ? "one" : "two", d[0], d[1], d[2], r.forms_failed, ok ? "ok" : "WRONG");
+    return !ok;
+}
+
+/** @brief The objects a pipeline with a filtered twin holds as the set of texel filters changes.
+ *
+ * A set builds the create infos it is the first to want and no other, what
+ * stands is taken over whatever form names it, a request that supersedes one
+ * keeps the builds both want, and a refused build leaves the form the object
+ * it had. Display owner, with no rebuild in flight.
+ * @return 1 when a step differs, else 0. */
+static int forms_control(void)
+{
+    enum { N = RHI_TEX_FILTER_NEAREST, B = RHI_TEX_FILTER_SCENE_BOUND, F = RHI_TEX_FILTER_SCENE_FREE };
+    static const forms_step k[] = {
+        { "bilinear everywhere", 2, { 0, B }, false, REFUSE_NONE, 1, 0, 1, true, { B, B, B }, 0 },
+        { "bilinear beside nearest", 3, { N, B }, false, REFUSE_NONE, 1, 0, 2, false, { N, B, N }, 0 },
+        { "bilinear everywhere again", 2, { 0, B }, false, REFUSE_NONE, 0, 0, 1, true, { B, B, B }, 0 },
+        { "a second filter beside it", 6, { 0, B, F }, false, REFUSE_NONE, 1, 0, 2, true, { B, B, F }, 0 },
+        { "the two forms exchanged", 6, { 0, F, B }, false, REFUSE_NONE, 0, 0, 2, true, { F, F, B }, 0 },
+        { "one filter twice", 6, { 0, B, B }, false, REFUSE_NONE, 0, 0, 1, true, { B, B, B }, 0 },
+        { "nearest", 1, { N }, false, REFUSE_NONE, 1, 0, 1, true, { N, N, N }, 0 },
+        { "a mix over a request in flight", 3, { N, B }, true, REFUSE_NONE, 1, 0, 2, false, { N, B, N }, 0 },
+        { "nearest, kept", 1, { N }, false, REFUSE_NONE, 0, 0, 1, true, { N, N, N }, 0 },
+        { "bilinear beside it, refused", 3, { N, B }, false, REFUSE_ALL, 1, 1, 1, true, { N, N, N }, 2 },
+        { "the same again", 3, { N, B }, false, REFUSE_NONE, 1, 0, 2, false, { N, B, N }, 0 },
+        { "another everywhere, refused", 2, { 0, F }, false, REFUSE_ALL, 1, 1, 1, true, { B, B, B }, 2 },
+        { "nearest at the end", 1, { N }, false, REFUSE_NONE, 1, 0, 1, true, { N, N, N }, 0 },
+        { "two beside it, the first refused", 7, { N, B, F }, false, B, 2, 1, 2, true, { N, N, F }, 2 },
+        { "the same two again", 7, { N, B, F }, false, REFUSE_NONE, 1, 0, 3, false, { N, B, F }, 0 },
+        { "nearest after them", 1, { N }, false, REFUSE_NONE, 0, 0, 1, true, { N, N, N }, 0 },
+    };
+    /* The legs before leave the untextured or the wireframe view on as often as
+     * not, and those take no filter. */
+    rhi_rebuild_stats r;
+    forms_show(rhi_tex_forms_one(N), &r);
+    atomic_store(&s_drv.watch, true);
+    const unsigned rest = rhi_pipeline_objects(s_dev, NULL);
+    rhi_pipeline *p = rhi_create_pipeline(s_dev, &k_twin_desc);
+    if (!p) { printf("forms_control: no pipeline\n"); return 1; }
+    int bad = 0;
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) bad |= forms_step_run(&k[i], p, rest);
+    rhi_retire_pipeline(s_dev, p);
+    atomic_store(&s_drv.watch, false);
+    return bad;
+}
+
 /** @brief Wait until the pool has run a number of jobs since a snapshot, or a second passes.
  *
  * @param p0 The snapshot.
@@ -1292,6 +1536,106 @@ static unsigned pool_ran_since(const rhi_compile_pool_stats *p0, unsigned n)
 }
 
 /* Wake calls of the ahead walk (ahead_wake). */
+/** @brief A result whose compile of one filter failed is stale once that filter is drawn, and a pipeline compiled again draws it.
+ *
+ * Compiles a pipeline for two filters with the first one's creates refused,
+ * shows the first one everywhere, and installs the result as the late
+ * compiles do: pointed at the shown variant and run again when it is stale.
+ * Display owner, with no rebuild in flight.
+ * @return 1 when it draws another filter, else 0. */
+static int failed_form_control(void)
+{
+    enum { B = RHI_TEX_FILTER_SCENE_BOUND, F = RHI_TEX_FILTER_SCENE_FREE };
+    rhi_rebuild_stats r;
+    atomic_store(&s_drv.watch, true);
+    forms_show((rhi_tex_forms){ .used = 6, .filter = { 0, B, F } }, &r);
+    rhi_compile_job *job = rhi_compile_job_new(s_dev, &k_twin_desc, NULL, 0, NULL, 0,
+                                               rhi_pipe_variant_current(), 0, rhi_pipe_variant_epoch());
+    atomic_store(&s_drv.refuse, B);
+    const int rc = rhi_compile_job_run(s_dev, job, 0);
+    atomic_store(&s_drv.refuse, REFUSE_NONE);
+    const bool before = rhi_compile_job_variant_stale(s_dev, job);
+    forms_show(rhi_tex_forms_one(B), &r);
+    const bool after = rhi_compile_job_variant_stale(s_dev, job);
+    if (after) {
+        rhi_compile_job_retarget(s_dev, job);
+        (void)rhi_compile_job_run(s_dev, job, 0);
+    }
+    rhi_pipeline *p = rhi_compile_job_install(s_dev, job);
+    const int drawn = p ? form_draws(p, 1) : -1;
+    if (p) rhi_retire_pipeline(s_dev, p);
+    forms_show(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST), &r);
+    atomic_store(&s_drv.watch, false);
+    const bool ok = rc == 0 && !before && after && drawn == B;
+    printf("failed_form_control: run %d, stale before the switch %d, after it %d, drawing %d of %d: %s\n", rc,
+           before, after, drawn, B, ok ? "ok" : "WRONG");
+    return !ok;
+}
+
+/** @brief A probe that finds one of a job's two filters uncached says so, and the run after it compiles that one and keeps the other.
+ *
+ * Display owner, with no rebuild in flight.
+ * @return 1 when the probe reports another result or the job lacks a filter after both runs, else 0. */
+static int partial_probe_control(void)
+{
+    enum { B = RHI_TEX_FILTER_SCENE_BOUND, F = RHI_TEX_FILTER_SCENE_FREE };
+    rhi_rebuild_stats r;
+    atomic_store(&s_drv.watch, true);
+    forms_show((rhi_tex_forms){ .used = 6, .filter = { 0, B, F } }, &r);
+    rhi_compile_job *job = rhi_compile_job_new(s_dev, &k_twin_desc, NULL, 0, NULL, 0,
+                                               rhi_pipe_variant_current(), 0, rhi_pipe_variant_epoch());
+    atomic_store(&s_drv.uncached, true);
+    atomic_store(&s_drv.refuse, F);
+    const int probe = rhi_compile_job_run(s_dev, job, RHI_COMPILE_PROBE);
+    atomic_store(&s_drv.uncached, false);
+    atomic_store(&s_drv.refuse, B);   /* a run that made B again would lose it */
+    const int rest = rhi_compile_job_run(s_dev, job, 0);
+    atomic_store(&s_drv.refuse, REFUSE_NONE);
+    rhi_pipeline *p = rhi_compile_job_install(s_dev, job);
+    const int d1 = p ? form_draws(p, 1) : -1, d2 = p ? form_draws(p, 2) : -1;
+    rhi_retire_pipeline(s_dev, p);
+    forms_show(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST), &r);
+    atomic_store(&s_drv.watch, false);
+    const bool ok = probe == 1 && rest == 0 && d1 == B && d2 == F;
+    printf("partial_probe_control: probe %d, run %d, drawing %d %d of %d %d: %s\n", probe, rest, d1, d2, B, F,
+           ok ? "ok" : "WRONG");
+    return !ok;
+}
+
+/** @brief A failed build whose request was superseded does not end the wait of a later one for the same filter.
+ *
+ * Requests a filter whose creates are refused, lets its build return without
+ * draining it, then requests another and the first again. Display owner, with
+ * no rebuild in flight.
+ * @return 1 when the swap reports a failure or draws another filter, else 0. */
+static int superseded_failure_control(void)
+{
+    enum { B = RHI_TEX_FILTER_SCENE_BOUND, F = RHI_TEX_FILTER_SCENE_FREE };
+    rhi_rebuild_stats r;
+    atomic_store(&s_drv.watch, true);
+    forms_show(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST), &r);
+    rhi_pipeline *p = rhi_create_pipeline(s_dev, &k_twin_desc);
+    rhi_pipe_variant var = rhi_pipe_variant_current();
+    rhi_compile_pool_stats p0;
+    rhi_compile_pool_stats_get(s_dev, &p0);
+    atomic_store(&s_drv.refuse, B);
+    var.tex = rhi_tex_forms_one(B);
+    rhi_rebuild_request(s_dev, var, false);
+    const unsigned ran = pool_ran_since(&p0, 1);
+    atomic_store(&s_drv.refuse, REFUSE_NONE);
+    var.tex = rhi_tex_forms_one(F);
+    rhi_rebuild_request(s_dev, var, false);
+    forms_show(rhi_tex_forms_one(B), &r);
+    const int drawn = p ? form_draws(p, 1) : -1;
+    if (p) rhi_retire_pipeline(s_dev, p);
+    forms_show(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST), &(rhi_rebuild_stats){ 0 });
+    atomic_store(&s_drv.watch, false);
+    const bool ok = ran == 1 && r.requests == 3 && r.stale == 2 && r.failed == 0 && r.rebuilt == 1 && drawn == B;
+    printf("superseded_failure_control: %u refused run, %u requests, %u stale results, %u failed, drawing %d of %d: %s\n",
+           ran, r.requests, r.stale, r.failed, drawn, B, ok ? "ok" : "WRONG");
+    return !ok;
+}
+
 static atomic_uint s_ahead_wakes;
 
 /** @brief Count one wake call of the ahead walk: a walk job returned on a compile worker. */
@@ -1593,6 +1937,10 @@ int main(int argc, char **argv)
            seam_hits == 2 ? "engaged" : "NOT ENGAGED");
     if (seam_hits != 2) fail = 1;
     fail |= stale_control();
+    fail |= forms_control();
+    fail |= failed_form_control();
+    fail |= partial_probe_control();
+    fail |= superseded_failure_control();
     fail |= ahead_control();
     fail |= stop_control();
 

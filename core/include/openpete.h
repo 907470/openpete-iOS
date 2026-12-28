@@ -95,7 +95,7 @@ typedef enum {
 
 /* Texel filter (`--texture-filter`). NEAREST draws the one texel under a
  * fragment. BILINEAR blends the four texels around it on the surfaces whose
- * colour stage carries the filter constant (rhi_set_tex_filter). Display-only,
+ * colour stage carries the filter constant (rhi_set_tex_forms). Display-only,
  * changed live through a pipeline rebuild. */
 typedef enum {
     OPENPETE_TEXTURE_FILTER_NEAREST = 0,  /* default: one texel */

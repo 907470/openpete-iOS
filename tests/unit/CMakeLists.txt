@@ -2398,6 +2398,14 @@ target_include_directories(sfx_name_parse_test PRIVATE
 set_target_properties(sfx_name_parse_test PROPERTIES C_STANDARD 11)
 add_test(NAME sfx_name_parse_test COMMAND sfx_name_parse_test)
 
+# rhi_pipe_forms_test - rhi_pipe_forms.c alone: which built object each form
+# of a pipeline names, and which forms need a build.
+add_executable(rhi_pipe_forms_test rhi_pipe_forms_test.c
+    ${CMAKE_SOURCE_DIR}/core/rhi/rhi_pipe_forms.c)
+target_include_directories(rhi_pipe_forms_test PRIVATE ${CMAKE_SOURCE_DIR}/core/rhi)
+set_target_properties(rhi_pipe_forms_test PROPERTIES C_STANDARD 11)
+add_test(NAME rhi_pipe_forms_test COMMAND rhi_pipe_forms_test)
+
 # rhi_compile_stress - variant-explicit compile jobs run on worker threads
 # while the mod registry's per-tick writers, enable toggles and hot reloads
 # run on a guest thread and the display owner makes jobs, edits the
