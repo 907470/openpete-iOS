@@ -273,8 +273,20 @@ int openpete_rewind_restore(const openpete_rewind_kf_t* kf, CPUState* cpu, unsig
 }
 
 void openpete_rewind_drop_after(unsigned frame) {
+    if (!s_ring_n) return;
     for (int i = 0; i < s_ring_n; i++)
         if (s_ring[i].valid && s_ring[i].frame > frame) slot_drop(i);
+    /* The cadence and the write slot stood at the discarded future: left
+     * there, no keyframe is due until the timeline has run back to it, and
+     * the next ones overwrite the oldest kept slots before the freed ones.
+     * Due after the landing, never on it: a held key drops the next one
+     * with its next step. */
+    const int t = newest_other(-1);
+    s_head = t >= 0 ? (t + 1) % s_ring_n : 0;
+    s_have_kf = t >= 0;
+    if (t >= 0) s_last_kf = s_ring[t].frame;
+    s_next_due = t >= 0 ? s_ring[t].frame + OPENPETE_REWIND_KF_VBLS : 0u;
+    if (s_next_due <= frame) s_next_due = frame + 1u;
 }
 
 /** @brief Sort comparator for uint32_t. */

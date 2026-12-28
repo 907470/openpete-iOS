@@ -246,6 +246,19 @@ if(NOT WIN32)
     add_test(NAME runahead_arm_test COMMAND runahead_arm_test)
 endif()
 
+# rewind_ring_test - the keyframe cadence and the write slot of the rewind ring
+# across a held rewind, with snapshots and the arena page store stubbed.
+add_executable(rewind_ring_test rewind_ring_test.c
+    ${CMAKE_SOURCE_DIR}/core/record/rewind.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(rewind_ring_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+target_link_libraries(rewind_ring_test PRIVATE SDL3::SDL3-static)
+set_target_properties(rewind_ring_test PROPERTIES C_STANDARD 11)
+add_test(NAME rewind_ring_test COMMAND rewind_ring_test)
+
 # render_res_test - the --resolution grammar and the base-image arithmetic
 # (render_res.c): strict parser, pack round trip, the N width rule, the bound
 # steps and the per-axis filter choice. Pure C, no device.
