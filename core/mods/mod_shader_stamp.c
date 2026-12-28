@@ -1,5 +1,5 @@
-/* mod_shader_stamp.c - the mod shader compile cache's stamp and the
- * prebuilt-module interface hash (see mod_shader_stamp.h). */
+/* mod_shader_stamp.c - the mod shader compile cache's stamp (see
+ * mod_shader_stamp.h). */
 
 #include "mod_shader_stamp.h"
 #include "openpete_atomic_file.h"
@@ -267,27 +267,4 @@ int openpete_mod_shader_stamp_each_dep(const char* stamp_path, const char* sdk_d
 int openpete_mod_shader_stamp_text_each_read(const char* text, const char* stamp_path, const char* sdk_dir,
                                              void (*fn)(void* ud, const char* path), void* ud) {
     return text_each(text, stamp_path, sdk_dir, 1, fn, ud);
-}
-
-void openpete_mod_shader_interface_hash(const char* sdk_dir, unsigned api_ver, char out_hex[65]) {
-    openpete_sha256_ctx hc;
-    openpete_sha256_init(&hc);
-    openpete_sha256_update(&hc, &api_ver, sizeof api_ver);
-    char dir[OPENPETE_MOD_GLSL_PATH_MAX * 2];
-    snprintf(dir, sizeof dir, "%s/shaders", sdk_dir);
-    char names[128][128];
-    const int n = openpete_mod_shader_list_dir_sorted(dir, ".glsl", names, 128);
-    for (int i = 0; i < n; i++) {
-        char p[sizeof dir + 130];
-        snprintf(p, sizeof p, "%s/%.127s", dir, names[i]);
-        size_t len = 0;
-        char* data = openpete_mod_glsl_read_file(p, &len);
-        if (!data) continue;
-        openpete_sha256_update(&hc, names[i], strlen(names[i]) + 1);
-        openpete_sha256_update(&hc, data, len);
-        free(data);
-    }
-    uint8_t digest[32];
-    openpete_sha256_final(&hc, digest);
-    openpete_sha256_hex(digest, out_hex);
 }

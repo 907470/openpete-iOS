@@ -1614,8 +1614,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     # (core/mods/mod_shader_stamp.c): it records every file a compile
     # includes (nested SDK includes, mod-local and subdirectory includes,
     # absent SDK probes), so an edit to any of them makes the cached SPIR-V
-    # stale; the prebuilt interface hash covers every staged SDK shader.
-    # POSIX only (mkdtemp, mkdir with a mode).
+    # stale. POSIX only (mkdtemp, mkdir with a mode).
     if(NOT WIN32)
         add_executable(mod_shader_stamp_test
             mod_shader_stamp_test.c
@@ -1639,6 +1638,70 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
                  COMMAND mod_shader_stamp_test ${_shader_dir}/sdk
                          ${CMAKE_SOURCE_DIR}/mods/declarative-reshade/shaders/tint.frag)
         set_tests_properties(mod_shader_stamp PROPERTIES LABELS "mods")
+        # mod_shader_ihash_test - the interface hash a prebuilt mod shader
+        # must match (core/mods/mod_shader_ihash.c), one per contract file: the
+        # edits that keep and those that change each on a small SDK whose values
+        # are pinned, and on the staged SDK the hashes against glslang's
+        # preprocessor.
+        add_executable(mod_shader_ihash_test
+            mod_shader_ihash_test.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+            ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+            ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+            ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+            ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+        target_include_directories(mod_shader_ihash_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/mods
+            ${CMAKE_SOURCE_DIR}/third_party)
+        target_include_directories(mod_shader_ihash_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_shader_ihash_test PRIVATE
+            glslang glslang-default-resource-limits)
+        set_target_properties(mod_shader_ihash_test PROPERTIES C_STANDARD 11)
+        add_dependencies(mod_shader_ihash_test spyro1_sdk_stage)
+        add_test(NAME mod_shader_ihash
+                 COMMAND mod_shader_ihash_test ${_shader_dir}/sdk)
+        set_tests_properties(mod_shader_ihash PROPERTIES LABELS "mods")
+        # mod_shader_prebuilt_test - which `.spv` without a source the shader
+        # registration (core/mods/mod_shader.c) takes: one of each contract,
+        # with no sidecar, wrong ones and its own.
+        add_executable(mod_shader_prebuilt_test
+            mod_shader_prebuilt_test.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_shader.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+            ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+            ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+            ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+            ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+            ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+        target_include_directories(mod_shader_prebuilt_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/include/psxrt
+            ${CMAKE_SOURCE_DIR}/core/mods
+            ${CMAKE_SOURCE_DIR}/core/host
+            ${CMAKE_SOURCE_DIR}/core/rhi
+            ${CMAKE_SOURCE_DIR}/third_party)
+        target_include_directories(mod_shader_prebuilt_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_shader_prebuilt_test PRIVATE
+            glslang glslang-default-resource-limits SDL3::SDL3-static ${CMAKE_DL_LIBS})
+        set_target_properties(mod_shader_prebuilt_test PROPERTIES C_STANDARD 11)
+        add_dependencies(mod_shader_prebuilt_test spyro1_sdk_stage)
+        add_test(NAME mod_shader_prebuilt
+                 COMMAND mod_shader_prebuilt_test ${_shader_dir}/sdk)
+        set_tests_properties(mod_shader_prebuilt PROPERTIES LABELS "mods")
     endif()
     add_test(NAME mod_shader_table_move
              COMMAND mod_shader_compile_test
@@ -2421,6 +2484,7 @@ set(RHI_STRESS_SOURCES
     rhi_compile_stress.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c

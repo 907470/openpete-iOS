@@ -258,6 +258,7 @@ add_library(openpete_core STATIC
     mods/mod_mat_link.c
     mods/mod_shader.c
     mods/mod_shader_stamp.c
+    mods/mod_shader_ihash.c
     mods/mod_object.c
     mods/mod_unpack.c
     mods/mod_deps.c

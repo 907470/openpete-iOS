@@ -328,7 +328,10 @@ GLSL compiled in-process (glslang, `vulkan1.0`), cached by content hash in
 unavailable effect, mod still loads. Shaders cannot touch guest RAM; C feeds
 uniforms, nothing flows back. A mod shades what the engine draws; it cannot
 add draws. To ship without source: `<path>.spv` + `<path>.spv.ihash`
-sidecar matching the current interface hash (a stale sidecar refuses).
+sidecar holding the interface hash of the SDK it was built with (a stale
+sidecar refuses; the log line names the current hash). The hash covers the api
+version and the contract file the shader includes with what that includes,
+comments and layout aside; include no other SDK file directly.
 
 `api->shader_register(self, "shaders/x.frag")` -> handle or -1; extension
 picks the stage. Reserved for the engine: push constants, every descriptor

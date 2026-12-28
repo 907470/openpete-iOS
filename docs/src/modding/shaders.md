@@ -65,9 +65,25 @@ that uses an id below 100 keeps its default too, unless its contract file
 declares that id. In a vertex stage the engine sets 0, 1 and 6.
 
 To ship without source, place `<path>.spv` where no source sits beside
-it, with a `<path>.spv.ihash` sidecar matching the current interface
-hash, which covers the mod API version and every `.glsl` file under
-`<exe>/sdk/shaders/`. A stale sidecar refuses the shader.
+it, with a `<path>.spv.ihash` sidecar holding the interface hash of the
+SDK it was built against. The module is the one the engine built from the
+source: `.build/shaders/shaders_crt.frag.spv` for `shaders/crt.frag`. A
+missing or different sidecar refuses the shader, and the log line names
+the running SDK's hash for it, to be copied into the sidecar of a module
+built with that SDK.
+
+A module is held to the contract file it was built against and to every
+file that one includes: `openpete_shader_api.glsl`,
+`openpete_psx_material.glsl` or `openpete_psx_decal.glsl`, each with its
+own hash. The hash also covers the mod API version. Comments and layout
+do not count. The other files under `<exe>/sdk/shaders/` belong to the
+engine: a shader that includes one directly compiles, but the hash does
+not guard its prebuilt form against a change of that file.
+
+A material may read the engine block `op_engine` too: it declares the
+block itself, at set 3 binding 0 with the members of
+`openpete_shader_api.glsl` in their order. Its declaration there is part
+of what a material's hash covers.
 
 ## Post-process passes
 

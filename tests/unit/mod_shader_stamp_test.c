@@ -22,9 +22,7 @@
  *
  * Staged SDK (argv[1]) and a shipped material shader (argv[2]): the
  * shader's terrain profile compiled against a copy of the SDK records
- * psx_hq_fog.glsl, and an edit to that copy makes the stamp stale. The
- * prebuilt-module interface hash changes with an edit to every staged
- * `.glsl`, each one in turn.
+ * psx_hq_fog.glsl, and an edit to that copy makes the stamp stale.
  *
  * Usage: mod_shader_stamp_test <sdk-dir> <material.frag>
  * Exit 0 when every check passes, 1 otherwise. */
@@ -441,7 +439,7 @@ static void names(const char* root) {
           "a walk of the files read puts the current roots in and skips absent paths");
 }
 
-/** @brief The staged SDK's checks: psx_hq_fog.glsl reaches a material shader's terrain profile and every staged file keys the interface hash.
+/** @brief The staged SDK's checks: psx_hq_fog.glsl reaches a material shader's terrain profile and keys its stamp.
  * @param root A fresh temporary directory.
  * @param staged The staged SDK root.
  * @param material A material fragment source. */
@@ -463,26 +461,6 @@ static void staged_sdk(const char* root, const char* staged, const char* materia
     free(deps);
     snprintf(fog, sizeof fog, "%s/psx_hq_fog.glsl", to);
     edit_restore(stamp, k_key, sdk, fog, "the staged psx_hq_fog.glsl");
-
-    char names[128][128];
-    const int n = openpete_mod_shader_list_dir_sorted(to, ".glsl", names, 128);
-    check(n > 0, "staged SDK lists its shader files");
-    int fog_listed = 0;
-    for (int i = 0; i < n; i++) {
-        char before[65], after[65], again[65], p[900], msg[300];
-        snprintf(p, sizeof p, "%s/%.127s", to, names[i]);
-        fog_listed |= !strcmp(names[i], "psx_hq_fog.glsl");
-        openpete_mod_shader_interface_hash(sdk, 1u, before);
-        char* orig = slurp(p);
-        append(p, "\n// edited\n");
-        openpete_mod_shader_interface_hash(sdk, 1u, after);
-        put(p, orig);
-        free(orig);
-        openpete_mod_shader_interface_hash(sdk, 1u, again);
-        snprintf(msg, sizeof msg, "interface hash keys %.127s", names[i]);
-        check(strcmp(before, after) != 0 && strcmp(before, again) == 0, msg);
-    }
-    check(fog_listed, "psx_hq_fog.glsl is among the staged files");
 }
 
 /** @brief Run the synthetic and staged-SDK checks in a temporary directory.

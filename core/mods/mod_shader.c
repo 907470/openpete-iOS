@@ -8,7 +8,7 @@
  * kept.
  * A prebuilt "<path>.spv" beside a MISSING source loads instead
  * (binary-mod parity) but only with a "<path>.spv.ihash" sidecar
- * matching the current interface hash - a stale prebuilt refuses
+ * matching the current hash of its interface - a stale prebuilt refuses
  * cleanly instead of misrendering.
  *
  * A broken shader is a log line + an unavailable effect, never a
@@ -33,6 +33,7 @@
 #include "../host/sha256.h"
 #include "mod_glsl.h"
 #include "mod_shader_stamp.h"
+#include "mod_shader_ihash.h"
 #include "mod_spv_cdata.h"
 #include "mod_spv_reflect.h"
 #include "mod_mat_link.h"
@@ -299,16 +300,6 @@ static int key_update_file(openpete_sha256_ctx* hc, const char* path) {
     openpete_sha256_update(hc, data, len);
     free(data);
     return 0;
-}
-
-/** @brief Hash the shader interface a prebuilt module must match: the mod API version and every `.glsl` staged under `<sdk>/shaders` (openpete_mod_shader_interface_hash).
- *
- * A prebuilt `.spv` loads only when its `.spv.ihash` sidecar holds this
- * hash. The glslang version is excluded, since a prebuilt module does not
- * depend on the engine's compiler.
- * @param out_hex Receives the 64-character hex digest and a NUL. */
-static void interface_hash(char out_hex[65]) {
-    openpete_mod_shader_interface_hash(openpete_mods_sdk_dir(), OPENPETE_MOD_API_VERSION, out_hex);
 }
 
 /** @brief Start a build key: the mod API version and the glslang version.
@@ -842,46 +833,65 @@ static int shader_link_decide(mod_shader_t* sh) {
     return shader_link_decide_ctx(link_ctx(), sh);
 }
 
-/** @brief Load an author-shipped prebuilt module: `<path>.spv` beside a missing source, accepted only with a `<path>.spv.ihash` sidecar equal to the current interface hash.
+/** @brief Test a prebuilt module's `<path>.spv.ihash` sidecar against the current hash of the interface the module was compiled against (mod_shader_ihash.h).
+ *
+ * The log line of a missing or stale sidecar names the current hash, which
+ * is how an author obtains it.
+ * @param id The mod id, for log lines.
+ * @param path The shader's mod-relative path, for log lines.
+ * @param src_path The missing source's full path.
+ * @param words The module.
+ * @param n_words Its word count.
+ * @return 0, or -1 (logged) for a missing or stale sidecar. */
+static int shader_prebuilt_vouched(const char* id, const char* path, const char* src_path,
+                                   const uint32_t* words, size_t n_words) {
+    char want[65];
+    const int iface = openpete_mod_shader_interface_of(openpete_mod_glsl_stage_from_path(path), words, n_words);
+    if (openpete_mod_shader_interface_hash(openpete_mods_sdk_dir(), iface, OPENPETE_MOD_API_VERSION, want) != 0) {
+        OPL_ERROR_F("mods", "%s: shader %s: out of memory hashing the shader interface - "
+                    "refusing the prebuilt", id, path);
+        return -1;
+    }
+    char side_path[MOD_SHADER_PATH_MAX * 2 + 16];
+    snprintf(side_path, sizeof side_path, "%s.spv.ihash", src_path);
+    char* side = openpete_mod_glsl_read_file(side_path, NULL);
+    if (!side) {
+        OPL_ERROR_F("mods", "%s: shader %s: no source and no %s.spv.ihash "
+                    "sidecar - refusing the prebuilt (unverifiable "
+                    "interface; this SDK's hash for it is %s)", id, path, path, want);
+        return -1;
+    }
+    side[strcspn(side, "\r\n")] = '\0';
+    const int stale = strcmp(side, want) != 0;
+    free(side);
+    if (stale)
+        OPL_ERROR_F("mods", "%s: shader %s: prebuilt .spv was built "
+                    "against a DIFFERENT shader interface - refused "
+                    "(re-issue with the current SDK, whose hash for it is %s)", id, path, want);
+    return stale ? -1 : 0;
+}
+
+/** @brief Load an author-shipped prebuilt module: `<path>.spv` beside a missing source, accepted only with a sidecar shader_prebuilt_vouched accepts.
  *
  * @param id The mod id, for log lines.
  * @param path The shader's mod-relative path, for log lines.
  * @param src_path The missing source's full path.
  * @param words Receives the malloc'd words.
  * @param n_words Receives their count.
- * @return 0, or -1 (logged) for a missing or stale sidecar, a missing or malformed module, or one declaring the Float64 capability. */
+ * @return 0, or -1 (logged) for a missing or malformed module, a missing or stale sidecar, or a module declaring the Float64 capability. */
 static int shader_load_prebuilt(const char* id, const char* path, const char* src_path,
                                 uint32_t** words, size_t* n_words) {
     char pre_path[MOD_SHADER_PATH_MAX * 2 + 8];
-    char side_path[MOD_SHADER_PATH_MAX * 2 + 16];
     snprintf(pre_path, sizeof pre_path, "%s.spv", src_path);
-    snprintf(side_path, sizeof side_path, "%s.spv.ihash", src_path);
-    size_t side_len = 0;
-    char* side = openpete_mod_glsl_read_file(side_path, &side_len);
-    if (!side) {
-        OPL_ERROR_F("mods", "%s: shader %s: no source and no %s.spv.ihash "
-                    "sidecar - refusing the prebuilt (unverifiable "
-                    "interface)", id, path, path);
-        return -1;
-    }
-    while (side_len && (side[side_len - 1] == '\n' ||
-                        side[side_len - 1] == '\r'))
-        side[--side_len] = '\0';
-    char want[65];
-    interface_hash(want);
-    const int stale = strcmp(side, want) != 0;
-    free(side);
-    if (stale) {
-        OPL_ERROR_F("mods", "%s: shader %s: prebuilt .spv was built "
-                    "against a DIFFERENT shader interface - refused "
-                    "(re-issue with the current SDK)", id, path);
-        return -1;
-    }
     size_t len = 0;
     char* pre = openpete_mod_glsl_read_file(pre_path, &len);
     if (!pre || (len & 3u) != 0 || !openpete_mod_spv_whole((const uint32_t*)pre, len / 4)) {
         OPL_ERROR_F("mods", "%s: shader %s: %s.spv is %s", id, path, path,
                     pre ? "damaged or cut short - refused" : "missing");
+        free(pre);
+        return -1;
+    }
+    if (shader_prebuilt_vouched(id, path, src_path, (const uint32_t*)pre, len / 4) != 0) {
         free(pre);
         return -1;
     }

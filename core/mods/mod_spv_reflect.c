@@ -93,6 +93,14 @@ int openpete_mod_spv_has_capability(const uint32_t* w, size_t n, uint32_t cap) {
     return 0;
 }
 
+int openpete_mod_spv_has_push_constants(const uint32_t* w, size_t n) {
+    enum { STORAGE_PUSH_CONSTANT = 9 };
+    if (!spv_ok(w, n)) return 0;
+    for (size_t i = 5, wc; (wc = ins_len(w, n, i)) != 0 && (w[i] & 0xFFFFu) != OP_FUNCTION; i += wc)
+        if ((w[i] & 0xFFFFu) == OP_VARIABLE && wc >= 4u && w[i + 3] == STORAGE_PUSH_CONSTANT) return 1;
+    return 0;
+}
+
 /** @brief Find the defining instruction of a result id among type, constant and global instructions.
  *
  * @param w The module words.

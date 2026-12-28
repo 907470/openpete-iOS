@@ -7,9 +7,10 @@
  *     #define OP_POSTFX_STAGE_FRAGMENT 1
  *     #include "openpete_shader_api.glsl"
  *
- * The engine resolves the include to the staged SDK copy and hashes this
- * file into every shader's build key: an edit to it recompiles every
- * cached mod shader, and a prebuilt .spv sidecar refuses until re-issued.
+ * The engine resolves the include to the staged SDK copy. An edit to this
+ * file recompiles every cached mod shader that includes it; one that
+ * changes more than comments and layout also refuses each prebuilt .spv
+ * made against it until that is built again.
  *
  * Descriptor sets (one sampler per set):
  *   set 0, binding 0  sampler2D  op_prev_pass   previous pass output; for

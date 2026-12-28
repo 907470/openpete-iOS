@@ -183,27 +183,28 @@ include_leg() {
 }
 include_leg
 
-# prebuilt_leg: the plain module include compiled, as a mod ships one: beside a missing source, with the interface hash
-# (mod_shader_stamp.c openpete_mod_shader_interface_hash).
+# prebuilt_run <log> <mods dir>: a short run with the prebuilt module.
+prebuilt_run() {
+    rm -f "$1"
+    local PG_CAPTURE_TIMEOUT=300
+    pg_capture "$1" "" -- --mute 1 --vibration 0 --no-card --mods-dir "$2" --frame-limit 60 \
+        || { echo "[matruns] FAIL: prebuilt: run failed (log $1)"; fail=1; }
+}
+# prebuilt_leg: the plain module include compiled, as a mod ships one: beside a missing source, with the interface hash the
+# engine names when it refuses the module without one.
 prebuilt_leg() {
-    local log="$WORK/prebuilt.log" md="$WORK/mods-prebuilt" sh
+    local log="$WORK/prebuilt.log" bare="$WORK/prebuilt-bare.log" md="$WORK/mods-prebuilt" sh
     rm -rf "${md:?}"
     cp -r "$WORK/mods-include" "$md"
     sh="$md/mat-fx-runs/shaders"
     mv "$md/mat-fx-runs/.build/shaders/shaders_hard.frag.spv" "$sh/hard.frag.spv"
     rm -rf "${md:?}/mat-fx-runs/.build" "${sh:?}/hard.frag"
-    python3 - "$(dirname "$PG_BIN")/sdk/shaders" "$sh/hard.frag.spv.ihash" <<'PY'
-import hashlib, os, re, struct, sys
-api = int(re.search(r"define OPENPETE_MOD_API_VERSION (\d+)", open("core/include/openpete_mod_api.h").read())[1])
-h = hashlib.sha256(struct.pack("<I", api))
-for n in sorted(f for f in os.listdir(sys.argv[1]) if f.endswith(".glsl")):
-    h.update(n.encode() + b"\0" + open(f"{sys.argv[1]}/{n}", "rb").read())
-open(sys.argv[2], "w").write(h.hexdigest() + "\n")
-PY
-    rm -f "$log"
-    local PG_CAPTURE_TIMEOUT=300
-    pg_capture "$log" "" -- --mute 1 --vibration 0 --no-card --mods-dir "$md" --frame-limit 60 \
-        || { echo "[matruns] FAIL: prebuilt: run failed (log $log)"; fail=1; }
+    prebuilt_run "$bare" "$md"
+    if grep -qa 'hard.frag: prebuilt .spv accepted' "$bare"; then
+        echo "[matruns] FAIL: prebuilt: the module was accepted without a sidecar (log $bare)"; fail=1
+    fi
+    grep -aoE "shaders/hard.frag: no source .* hash for it is [0-9a-f]{64}" "$bare" | sed 's/.* //;q' >"$sh/hard.frag.spv.ihash"
+    prebuilt_run "$log" "$md"
     if ! grep -qa 'hard.frag: prebuilt .spv accepted' "$log"; then
         echo "[matruns] FAIL: VACUOUS: prebuilt: the module was not accepted (log $log)"; fail=1
     elif ! grep -qa 'material with prebuilt frag shaders/hard.frag: the texture filter does not reach it' "$log"; then

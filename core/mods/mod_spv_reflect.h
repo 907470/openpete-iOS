@@ -53,6 +53,15 @@ int openpete_mod_spv_has_name(const uint32_t* w, size_t n, const char* name, siz
  * @return 1 when declared, 0 otherwise or for a malformed module. */
 int openpete_mod_spv_has_capability(const uint32_t* w, size_t n, uint32_t cap);
 
+/** @brief Return 1 when a SPIR-V module declares a push-constant block.
+ *
+ * Reads the global variables' storage class, so a module whose debug names
+ * are stripped answers alike.
+ * @param w The SPIR-V words, starting with the magic number.
+ * @param n The word count.
+ * @return 1 when declared, 0 otherwise or for a malformed module. */
+int openpete_mod_spv_has_push_constants(const uint32_t* w, size_t n);
+
 /** @brief Read the member offsets and the size of the uniform block at a descriptor set and binding.
  *
  * The block is the pointee struct of the first OpVariable decorated with
