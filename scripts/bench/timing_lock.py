@@ -256,9 +256,10 @@ def _against_plan(info):
 
 
 def describe(st):
-    """One line naming who holds the window, or `free`."""
+    """One line naming who holds the window, or `free`, with the launches that keep a timing job out all the same."""
     if not st["held"]:
-        return "free"
+        rows = st["launches"]
+        return "free" + (" of timing jobs, held shut by %d launch(es): %s" % (len(rows), describe_launches(rows)) if rows else "")
     if st["lock"]:
         i = st["lock"]
         return "held by %s (pid %s, owner %s, host %s, since %s%s)" % (
@@ -854,6 +855,8 @@ def cmd_release(a):
 
 def cmd_status(a):
     st = state(a.host)
+    if not st["held"]:
+        st["launches"] = launches(a.host)
     print("timing window (%s): %s" % (a.host or "local", describe(st)))
     return 1 if st["held"] and not st["mine"] else 0
 

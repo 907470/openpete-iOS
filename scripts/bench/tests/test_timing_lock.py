@@ -562,9 +562,10 @@ class LaunchHoldTest(unittest.TestCase):
         _wait_for(self.f("second"))
 
     def test_wanted_window_names_every_launch_holding_it_shut(self):
-        """While a timing job waits, `status`, a waiting launch and the
-        waiting timing job name each launch that holds the window shut, by
-        pid, label and age, and mark a suspended one."""
+        """`status` names each launch that holds the window shut, by pid,
+        label and age, and returns 0 while no timing job waits; a waiting
+        launch and a waiting timing job name them too, and mark a suspended
+        one."""
         shell = self.bash('source "$GATE"; op_timing_gate capture-batch || exit 9; touch "$D/a"; '
                           'until [ -e "$D/release" ]; do sleep 0.05; done')
         shared = subprocess.Popen(
@@ -577,6 +578,9 @@ class LaunchHoldTest(unittest.TestCase):
         rows = {r["pid"]: r for r in timing_lock.launches()}
         self.assertEqual({p: r["label"] for p, r in rows.items()},
                          {shell.pid: "capture-batch", shared.pid: "warm-up"})
+        unwanted = subprocess.run([sys.executable, TL, "status"], capture_output=True, text=True)
+        self.assertEqual(unwanted.returncode, 0, unwanted.stdout)
+        self.assertIn("free of timing jobs, held shut by 2 launch(es)", unwanted.stdout)
         w = self.writer("w")
         end = time.monotonic() + 20
         while not timing_lock.state()["wanted"] and time.monotonic() < end:
