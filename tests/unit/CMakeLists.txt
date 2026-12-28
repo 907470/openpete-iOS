@@ -119,7 +119,8 @@ add_test(NAME input_stage_test COMMAND input_stage_test)
 
 
 # scene_bound_test - scene_bound.c alone. Which edges of a model's faces the
-# texture continues across, and the store that keeps the bounds per model.
+# texture continues across, how far a filter may go past them, and the store
+# that keeps the bounds per model. Allocations are wrapped to make one fail.
 add_executable(scene_bound_test scene_bound_test.c
     ${CMAKE_SOURCE_DIR}/core/renderer/scene_bound.c)
 target_include_directories(scene_bound_test PRIVATE
@@ -127,6 +128,7 @@ target_include_directories(scene_bound_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/rhi)
 if(NOT WIN32)
     target_link_libraries(scene_bound_test PRIVATE m)
+    target_link_options(scene_bound_test PRIVATE -Wl,--wrap=malloc,--wrap=calloc)
 endif()
 set_target_properties(scene_bound_test PROPERTIES C_STANDARD 11)
 add_test(NAME scene_bound_test COMMAND scene_bound_test)

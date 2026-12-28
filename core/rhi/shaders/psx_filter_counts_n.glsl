@@ -14,8 +14,12 @@
 #endif
 
 /* op_sf_counts for the texels of a filter function's footprint, a bit for each,
- * the joint box OP_FORM_REACH_ texels wider on a marked side; t is texel
- * (0, 0). */
+ * the joint box as many texels wider on a marked side as the footprint reaches.
+ * A footprint that reaches two does so where OPENPETE_BOUND_FAR is set
+ * (openpete_scene_bound.h); on another face the texels past the triangle are
+ * those a bilinear tap can name: the box is one texel wider, and past an open
+ * edge the two texels wide square round a texel's centre meets the edge's
+ * inside. t is texel (0, 0). */
 uint op_sf_counts_n(ivec2 t, int near)
 {
     const vec4 uv01 = vec4((uvec4(vTf.x) >> uvec4(0u, 8u, 16u, 24u)) & 255u);
@@ -31,7 +35,15 @@ uint op_sf_counts_n(ivec2 t, int near)
      * past the last. */
     const vec2 lo = min(min(p0, p1), p2), hi = max(max(max(p0, p1), p2) + float((vTf.y >> 20) & 1u), lo + 1.0);
     const vec4 past = vec4((uvec4(vTf.y) >> uvec4(25u, 27u, 26u, 28u)) & 1u);
-    const vec4 own = vec4(lo, hi), joint = vec4(lo - past.xy * float(OP_FORM_REACH_), hi + past.zw * float(OP_FORM_REACH_));
+#if OP_FORM_REACH_ > 1
+    const bool wide = (vTf.y >> 31) != 0u;
+    const float reach = wide ? float(OP_FORM_REACH_) : 1.0;
+#define OP_CN_OPEN_ (wide ? vec3(1e9) : abs(nx) + abs(ny) - 0.5)   /* the edge functions are whole or half numbers */
+#else
+    const float reach = 1.0;
+#define OP_CN_OPEN_ 1e9
+#endif
+    const vec4 own = vec4(lo, hi), joint = vec4(lo - past.xy * reach, hi + past.zw * reach);
     const vec2 a = p1 - p0, b = p2 - p0;
     const float area = a.x * b.y - a.y * b.x;
     /* Per edge, the edge function at the first tap's low corner, positive
@@ -44,8 +56,9 @@ uint op_sf_counts_n(ivec2 t, int near)
     const vec3 nx = -vec3(d0.y, d1.y, d2.y), ny = vec3(d0.x, d1.x, d2.x);
     const vec3 at = nx * (q.x - vec3(p0.x, p1.x, p2.x)) + ny * (q.y - vec3(p0.y, p1.y, p2.y));
     const vec3 inside = at + max(nx, 0.0) + max(ny, 0.0) + (area == 0.0 ? 1e9 : 0.0);
-    const vec3 centre = at + 0.5 * (nx + ny) + vec3(notEqual(uvec3(mask) & uvec3(1u, 2u, 4u), uvec3(0u))) * 1e9
+    const vec3 centre = at + 0.5 * (nx + ny) + vec3(notEqual(uvec3(mask) & uvec3(1u, 2u, 4u), uvec3(0u))) * OP_CN_OPEN_
                       - (area == 0.0 ? 4e9 : 0.0);
+#undef OP_CN_OPEN_
     uint r = 0u;
 #define OP_M_(i, dx, dy) { \
         const vec3 e = nx * float(dx) + ny * float(dy); \

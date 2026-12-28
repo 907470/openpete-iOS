@@ -680,7 +680,7 @@ typedef struct {
     openpete_occl_camera occl_cam;           /* camera this scene was projected from */
     bw_order_t bw;                           /* blended-world order recorded at publish */
     int       freeze_retained;               /* freeze-backdrop production mode at publish */
-    int       bounded;                       /* its faces were given their texel bounds (s_scene_bounded) */
+    int       bounded;                       /* the reach its faces' texel bounds were built for (s_scene_bounded) */
     uint32_t  fam_n[16];                     /* triangles per provenance family at publish
                                               * (OPENPETE_PRESENT_TRACE only) */
     int       tc_built;                      /* drawn retained sectors its terrain build
@@ -1510,8 +1510,8 @@ void openpete_native_scene_note_torder(uint32_t mid) {
  * same geometry in different orders: the game render in the order the guest
  * links its primitives, the re-extract in its fixed producer order. */
 static int s_scene_replay OP_GUARDED_BY(sim);
-/* Whether the scene's faces were given their texel bounds as it was fed
- * (openpete_bound_wanted as it began), and the instant a re-extract built it
+/* The reach the texel bounds of the scene's faces were built for as it was fed,
+ * 0 for none (openpete_bound_wanted as it began), and the instant a re-extract built it
  * for (openpete_interp_present_now), 0 for the game render's own. */
 static int       s_scene_bounded OP_GUARDED_BY(sim);
 static op_time_t s_scene_instant OP_GUARDED_BY(sim);
@@ -1553,7 +1553,7 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
 int openpete_native_scene_stale(void) OP_REQUIRES(sim) {
     openpete_native_producer_knobs_latch();
     return s_scene_prod_knobs != s_prod_knobs || s_scene_env_epoch != knob_registry_env_epoch() ||
-           (!s_scene_bounded && openpete_bound_wanted());
+           s_scene_bounded < openpete_bound_wanted();
 }
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim) { return s_scene_instant; }
 int openpete_native_scene_bounded(void) OP_REQUIRES_SHARED(sim) { return s_scene_bounded; }

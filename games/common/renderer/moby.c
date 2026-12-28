@@ -7311,6 +7311,7 @@ typedef struct {
     uint32_t col_span;            /* bytes of the colour table f[] indexes: max corner offset + 4 */
     wface_t* f;
     openpete_bound_pair* tb;      /* f[]'s texel bounds; NULL until fcache_bounds first builds them */
+    int      tb_reach;            /* the reach tb was built for, 0 while it is NULL or its build ran out of memory */
 } fcache_t;
 #define FC_SLOTS 512
 static fcache_t s_fcache[FC_SLOTS];
@@ -7482,6 +7483,7 @@ static int fcache_decode_into(CPUState* cpu, uint32_t fb, uint32_t bytecount,
     free(C->f);
     free(C->tb);
     C->tb = NULL;
+    C->tb_reach = 0;
     C->fb = fb; C->bytecount = bytecount;
     C->keylen = keylen; C->key = key ? (const uint8_t*)arr + fbytes : NULL;
     C->nfaces = n; C->raw = st.raw; C->sprites = st.sprites; C->skips = st.skips;
@@ -7505,24 +7507,25 @@ void moby_bound_faces(const moby_wface_t* F, int n, openpete_bound_face* out) {
             .cly = F->cly, .bpp = F->bpp, .textured = F->textured && F->bpp != 32, .quad = F->fresh };
 }
 
-/** @brief Build the texel bounds of a cache entry's faces, at the first call after a decode.
+/** @brief Build the texel bounds of a cache entry's faces, at the first call after a decode and again when a wider reach is wanted.
  *
  * Called by the record prologue, on one thread, while a texel filter covers
- * model faces; the walk workers read them. A failed allocation leaves the
- * entry without bounds, and its records draw nearest.
+ * model faces. The walk workers read them after it, and a scene holds copies of
+ * the words (moby_tri_bound), so they are written again in place. Without
+ * memory for the faces or the pairs the entry stays as it was: without bounds its
+ * records draw nearest, and with those of a smaller reach the filter keeps to
+ * that. Without memory inside the build every edge is shut, and the next call
+ * builds again.
  * @param FC The entry, held by the open resolve pass.
- * @param wanted 0 leaves an entry without bounds as it is (openpete_bound_wanted). */
-static void fcache_bounds(const fcache_t* FC, int wanted) {
+ * @param reach The reach wanted (openpete_bound_wanted), 0 for none. */
+static void fcache_bounds(const fcache_t* FC, int reach) {
     fcache_t* C = (fcache_t*)FC;   /* the entry is this file's own */
-    if (!wanted || C->tb || C->nfaces <= 0) return;
+    if (reach <= C->tb_reach || C->nfaces <= 0) return;
     openpete_bound_face* f = malloc(sizeof *f * (size_t)C->nfaces);
-    C->tb = malloc(sizeof *C->tb * (size_t)C->nfaces);
+    if (f && !C->tb) C->tb = malloc(sizeof *C->tb * (size_t)C->nfaces);
     if (f && C->tb) {
         moby_bound_faces(C->f, C->nfaces, f);
-        openpete_bound_build(f, C->nfaces, C->tb);
-    } else {
-        free(C->tb);
-        C->tb = NULL;
+        C->tb_reach = openpete_bound_build(f, C->nfaces, reach, C->tb) ? reach : 0;
     }
     free(f);
 }
