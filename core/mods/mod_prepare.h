@@ -1,13 +1,20 @@
-/* core/mods/mod_prepare.h - the mod prepare worker: one thread that runs a
+/* core/mods/mod_prepare.h - the mod prepare workers: one thread for each lane.
+ * Jobs of one lane run in order, and lanes do not wait for each other. The
+ * shader lane runs a
  * mod's blocking file work (shader compiles) for a live enable, so the sim
  * thread's tick boundary never waits on it. The live-toggle drain submits a
  * job and keeps the enable request queued until the job is done; entry then
  * runs on the sim thread against a warm cache. A job is an opaque step
  * function and its argument, so any work an enable must finish before entry
- * (a code-object compile included) rides the same queue.
- * Engine-internal (mod_loader.c). */
-#ifndef OPENPETE_MOD_PREPARE_H
-#define OPENPETE_MOD_PREPARE_H
+ * (a code-object compile included) rides the same queue. The lookup lane runs
+ * the searches for stored prepare results (mod_prepare_store.h).
+ * Engine-internal. */
+#ifndef OPENPETE_MODS_MOD_PREPARE_H
+#define OPENPETE_MODS_MOD_PREPARE_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* One submitted job. Shared by the submitter and the worker; freed by
  * whichever of them lets go of it last. */
@@ -16,6 +23,23 @@ typedef struct mod_prep_job mod_prep_job_t;
 /* A job's step: runs on the worker with the job's argument.
  * Returns 0 on success, nonzero on failure. */
 typedef int (*mod_prep_fn)(void* arg);
+
+/** The workers. */
+typedef enum mod_prep_lane {
+    MOD_PREP_SHADERS = 0,
+    MOD_PREP_LOOKUPS,
+    MOD_PREP_LANES
+} mod_prep_lane_t;
+
+/** @brief Queue a job on a lane's worker as mod_prep_submit does on the shader lane's.
+ * @param lane The lane.
+ * @param tag A name for the worker's log lines; copied.
+ * @param run The step.
+ * @param arg Its argument, owned by the job from here.
+ * @param free_arg Frees @p arg after the run, or NULL.
+ * @return As mod_prep_submit. */
+mod_prep_job_t* mod_prep_submit_to(mod_prep_lane_t lane, const char* tag, mod_prep_fn run, void* arg,
+                                   void (*free_arg)(void*));
 
 /** @brief Queue a job on the prepare worker, starting the worker on first use.
  *
@@ -48,14 +72,18 @@ int mod_prep_result(const mod_prep_job_t* job);
  * @param job The job, or NULL. */
 void mod_prep_release(mod_prep_job_t* job);
 
-/** @brief Return whether the calling thread is the prepare worker.
+/** @brief Return whether the calling thread is one of the workers.
  *
  * @return 1 on the worker, else 0. */
 int mod_prep_on_worker(void);
 
-/** @brief Stop the worker: drop every queued job unrun, let the running one finish, and join the thread.
+/** @brief Stop every lane: drop the queued jobs unrun, let the running ones finish, and join the threads.
  *
  * A dropped job reads as done with result -1. Safe without a worker. */
 void mod_prep_shutdown(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

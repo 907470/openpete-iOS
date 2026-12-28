@@ -239,6 +239,7 @@ add_library(openpete_core STATIC
     mods/handoff.c
     mods/mod_loader.c
     mods/mod_prepare.c
+    mods/mod_prepare_store.cpp
     mods/mod_games.c
     mods/mod_copies.c
     mods/mod_mat_keys.c
@@ -347,6 +348,7 @@ add_library(openpete_core STATIC
     host/atomic_file.c
     # Narrow strings to and from std::filesystem::path.
     host/fs_path.cpp
+    host/remove_tree.c
     host/http_get.c
     # The values of the environment variables the running process edits
     # (openpete_env_rows.h).
@@ -832,6 +834,7 @@ if(NOT CMAKE_HOST_WIN32)
     #                         is the root of the portable data layout)
     #   - host/atomic_file.c  MoveFileExW (replace a file in one step)
     #   - host/fs_path.cpp    code page conversion of path strings
+    #   - host/remove_tree.c  FindFirstFileW (directories past 260 characters)
     #   - host/http_get.c     WinHTTP (the launcher's update check)
     #   - psx/disc_fs_probe.c GetDriveTypeW (is the disc image on a network
     #                         or CD-ROM drive, for --disc-cache auto)
@@ -851,7 +854,7 @@ if(NOT CMAKE_HOST_WIN32)
     add_custom_target(openpete_core_purity_check ALL
         COMMAND ${CMAKE_COMMAND} -E echo "Checking core/ purity..."
         COMMAND bash -c "! grep -rE '0x800[0-9a-fA-F]{4}' ${CMAKE_SOURCE_DIR}/core/ --include='*.c' --include='*.h' --include='*.cpp' --include='*.hpp' | grep -vE '^[^:]+:[[:space:]]*#[[:space:]]*define'"
-        COMMAND bash -c "! grep -rE 'CreateFiber|<windows.h>' ${CMAKE_SOURCE_DIR}/core/ --include='*.c' --include='*.h' --include='*.cpp' --include='*.hpp' --exclude='crash.c' --exclude='openpete_time.c' --exclude='openpete_frame_time_log.c' --exclude='mod_loader.c' --exclude='host_spawn.c' --exclude='paths.c' --exclude='log_file.c' --exclude='window_restack.c' --exclude='atomic_file.c' --exclude='fs_path.cpp' --exclude='http_get.c' --exclude='disc_image.c' --exclude='disc_fs_probe.c' --exclude='mod_arena.c' --exclude='rewind_pages.c' --exclude='bugreport_write.c' --exclude='bugreport_redact.c'"
+        COMMAND bash -c "! grep -rE 'CreateFiber|<windows.h>' ${CMAKE_SOURCE_DIR}/core/ --include='*.c' --include='*.h' --include='*.cpp' --include='*.hpp' --exclude='crash.c' --exclude='openpete_time.c' --exclude='openpete_frame_time_log.c' --exclude='mod_loader.c' --exclude='host_spawn.c' --exclude='paths.c' --exclude='log_file.c' --exclude='window_restack.c' --exclude='atomic_file.c' --exclude='fs_path.cpp' --exclude='remove_tree.c' --exclude='http_get.c' --exclude='disc_image.c' --exclude='disc_fs_probe.c' --exclude='mod_arena.c' --exclude='rewind_pages.c' --exclude='bugreport_write.c' --exclude='bugreport_redact.c'"
         COMMENT "core/ purity check: no Spyro addresses, no Win32-only APIs"
         VERBATIM)
 

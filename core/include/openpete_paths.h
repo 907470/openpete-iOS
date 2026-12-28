@@ -132,7 +132,24 @@ int openpete_paths_lock(const char* path, intptr_t* handle);
 int openpete_paths_lock_wait(const char* path, intptr_t* handle, int wait_ms, unsigned poll_ms,
                              int (*cancelled)(void* user), void (*waiting)(void* user), void* user);
 
-/** @brief Release a lock openpete_paths_lock or openpete_paths_lock_wait took.
+/** @brief Take a lock any number of processes share, waiting while a process holds the file through openpete_paths_lock.
+ *
+ * While a shared lock is held, openpete_paths_lock on the file reports
+ * another holder. The file is opened for reading, so a lock file this user
+ * cannot write is shared all the same. On a Windows share without byte-range
+ * locks the open file itself is the shared lock.
+ * @param path The file, created when absent.
+ * @param handle Receives the lock's handle.
+ * @param wait_ms As openpete_paths_lock_wait.
+ * @param poll_ms As openpete_paths_lock_wait.
+ * @param cancelled As openpete_paths_lock_wait.
+ * @param waiting As openpete_paths_lock_wait.
+ * @param user Passed to both callbacks.
+ * @return As openpete_paths_lock_wait. */
+int openpete_paths_lock_shared_wait(const char* path, intptr_t* handle, int wait_ms, unsigned poll_ms,
+                                    int (*cancelled)(void* user), void (*waiting)(void* user), void* user);
+
+/** @brief Release a lock openpete_paths_lock, openpete_paths_lock_wait or openpete_paths_lock_shared_wait took.
  *
  * @param handle The lock's handle. */
 void openpete_paths_unlock(intptr_t handle);
@@ -288,7 +305,7 @@ int openpete_paths_game_state_dir(const char* leaf, const char* game, char* out,
  * modules and user-authored content, where the state dirs hold
  * machine-local state. With @p create the directory is made; an adopted
  * directory already exists.
- * @param leaf "library", "modules", "mods", "assets", "bk2", "screenshots" or "bugreports".
+ * @param leaf "library", "modules", "mods", "assets", "bk2", "screenshots", "bugreports" or "prepared".
  * @param out Receives the path.
  * @param cap Capacity of @p out.
  * @param create Non-zero to create the directory.

@@ -1839,6 +1839,7 @@ add_executable(mod_unpack_test
     mod_unpack_test.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_unpack.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_object.c
+    ${CMAKE_SOURCE_DIR}/core/host/remove_tree.c
     ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
     ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
     ${CMAKE_SOURCE_DIR}/core/host/sha256.c
@@ -1866,6 +1867,44 @@ set_target_properties(mod_deps_test PROPERTIES C_STANDARD 11)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_deps_scratch)
 add_test(NAME mod_deps_test COMMAND mod_deps_test ${CMAKE_CURRENT_BINARY_DIR}/mod_deps_scratch)
 set_tests_properties(mod_deps_test PROPERTIES LABELS "mods")
+
+# mod_prepare_store_test - the store of mods' prepare results
+# (core/mods/mod_prepare_store.cpp): keys, selection, cleaning, remembered
+# failures and the lookup thread; child processes that share a store, hold it
+# and are killed; and a writer that ends, or whose call fails, at each file
+# call of a run. The wrapped calls include the C++ library's own.
+add_executable(mod_prepare_store_test
+    mod_prepare_store_test.cpp
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare_store.cpp
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_deps.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/remove_tree.c
+    ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(mod_prepare_store_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/mods)
+target_link_libraries(mod_prepare_store_test PRIVATE SDL3::SDL3-static)
+target_link_options(mod_prepare_store_test PRIVATE -static-libstdc++
+    -Wl,--wrap=fopen,--wrap=fwrite,--wrap=fflush,--wrap=fclose,--wrap=remove)
+if(WIN32)
+    target_link_options(mod_prepare_store_test PRIVATE -Wl,--wrap=_commit)
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/openpete_manifest.rc
+         "1 24 \"${CMAKE_SOURCE_DIR}/games/common/openpete.manifest\"\n")
+    target_sources(mod_prepare_store_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/openpete_manifest.rc)
+else()
+    target_link_options(mod_prepare_store_test PRIVATE -Wl,--wrap=fsync,--wrap=rename,--wrap=mkdir)
+endif()
+set_target_properties(mod_prepare_store_test PROPERTIES C_STANDARD 11 CXX_STANDARD 20)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_store_scratch)
+add_test(NAME mod_prepare_store_test COMMAND mod_prepare_store_test ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_store_scratch)
+set_tests_properties(mod_prepare_store_test PROPERTIES LABELS "mods" TIMEOUT 300)
 
 # prepare_table - the compile-time checks that make every mod api entry declare
 # whether a prepare step may call it (core/mods/mod_prepare_table.c), broken

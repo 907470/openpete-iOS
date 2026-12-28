@@ -443,6 +443,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:mod_shader.c@F@failed_unlock") /* thread-roles: releases s_failed_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:mod_prepare.c@F@wk_lock") /* thread-roles: acquires s_wk_lock through SDL_LockMutex */ \
     ACCESSOR("c:mod_prepare.c@F@wk_unlock") /* thread-roles: releases s_wk_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:mod_prepare_store.cpp@aN@F@store_lock#") /* thread-roles: acquires s_store_lock through SDL_LockMutex */ \
+    ACCESSOR("c:mod_prepare_store.cpp@aN@F@store_unlock#") /* thread-roles: releases s_store_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:mod_link_prefetch.c@F@pf_lock") /* thread-roles: acquires s_pf_lock through SDL_LockMutex */ \
     ACCESSOR("c:mod_link_prefetch.c@F@pf_unlock") /* thread-roles: releases s_pf_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:host_rumble.c@F@mod_owner_lock") /* thread-roles: acquires s_mod_owner_lock by spinning on s_mod_owner_busy */ \

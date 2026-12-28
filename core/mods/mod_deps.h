@@ -67,11 +67,29 @@ char* openpete_mod_deps_parse(const char* text, const char* mod_dir, const char*
  * @return The number of names, or -1 when the file is missing or is no whole list. */
 int openpete_mod_deps_hash(const char* deps_path, const char* mod_dir, openpete_sha256_ctx* hc);
 
+/** @brief Compute the SHA-256 of a file's content.
+ * @param path The file.
+ * @param digest Receives the digest.
+ * @return 1, or 0 when the file does not open or a read fails. */
+int openpete_mod_file_digest(const char* path, uint8_t digest[32]);
+
+/** Called by openpete_mod_walk with a file's path relative to the mod's directory. */
+typedef void (*openpete_mod_walk_fn)(const char* rel, void* user);
+
+/** @brief Visit every file that counts as a mod's content in a directory and below it, by name order.
+ *
+ * A name that starts with a dot or ends in `~` is an editor's and is passed
+ * over, unless it ends in `.c`. Links are followed, 16 directories deep.
+ * @param mod_dir The mod's directory.
+ * @param rel The directory, relative to it; "" for the mod's directory.
+ * @param visit Called for each file.
+ * @param user Passed to @p visit. */
+void openpete_mod_walk(const char* mod_dir, const char* rel, openpete_mod_walk_fn visit, void* user);
+
 /** @brief Fold every file under a mod's src/, its path and its content, into a build key.
  *
- * The files go in by name order, so the key does not depend on the
- * directory's. A name that starts with a dot or ends in `~` is an editor's and
- * is left out, unless it ends in `.c`.
+ * The files are those openpete_mod_walk visits, by name order, so the key
+ * does not depend on the directory's.
  * @param mod_dir The mod's directory.
  * @param hc The key's state; unchanged when src/ is absent or empty. */
 void openpete_mod_src_hash(const char* mod_dir, openpete_sha256_ctx* hc);

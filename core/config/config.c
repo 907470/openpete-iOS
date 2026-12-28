@@ -2049,7 +2049,7 @@ static void report_layout(FILE *out) {
         { "cards", 0 }, { "states", 1 }, { "logs", 0 },
     };
     static const char *const kData[] = { "library", "mods", "assets", "bk2", "screenshots",
-                                         "bugreports" };
+                                         "bugreports", "prepared" };
     char dir[CFG_PATH_MAX];
     fprintf(out, "  layout: %s\n",
             openpete_paths_portable() ? "portable (next to the exe)" : "per-user directories");
