@@ -938,10 +938,10 @@ static void shader_paths(const char* mod_dir, const char* path, shader_paths_t* 
     snprintf(p->src_path, sizeof p->src_path, "%s/%s", mod_dir, path);
 }
 
-void openpete_mods_shader_log_path(const char* mod_dir, const char* path, char* out, size_t cap) {
+void openpete_mods_shader_cache_path(const char* mod_dir, const char* path, const char* suffix, char* out, size_t cap) {
     shader_paths_t p;
     shader_paths(mod_dir, path, &p);
-    snprintf(out, cap, "%s", p.log_path);
+    snprintf(out, cap, "%s/%s%s", p.build_dir, p.flat, suffix);
 }
 
 /** @brief Build a shader source's stock module and, for a material fragment, its extra profiles, each from the cache when current.

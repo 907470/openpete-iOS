@@ -145,6 +145,40 @@ out="$(OPENPETE_MODS_CFG_APPLY='40:ft-half:n=1' run_game "$ft" "$FT_FRAMES" --te
 ft_leg "a reload whose entry fails: NO FILTER" "mod:ft-half $FT_ON
 mod:ft-half $FT_NONE, NO FILTER (its load did not finish, as the log says above)" "$out"
 
+say "texture filters: what a start has checked the next one knows"
+fa="$WORK/filters-again"
+ft_mod "$fa" ft-plain
+ft_mod "$fa" ft-wrong
+sed -i 's/w\[0\] = 1.0;/w[0] = fwidth(f.x);/' "$fa/ft-wrong/shaders/soft.glsl"
+printf 'ft-plain\nft-wrong\n' > "$fa/enabled.txt"
+# ft_again <what> <want> - a start whose two filter files were <want>: how many were checked, taken from the disk, and handed to glslang.
+ft_again() {
+    out="$(OPENPETE_LOG=mods:debug run_game "$fa" 100 --texture-filter mod:ft-plain)"
+    local got; got="$(printf '%s\n' "$out" | sed -n 's/.*texture filter files so far: //p' | tail -1)"
+    case "$got" in
+        $2) ok "$1: $got" ;;
+        *) bad "$1: $got" ;;
+    esac
+    ft_leg "$1: the table" "mod:ft-plain $FT_ON" "$out"
+    n="$(printf '%s\n' "$out" | grep -c 'ft-wrong/shaders/soft.glsl:3: .*fwidth')"
+    [ "$n" = 1 ] || bad "$1: the refusal is logged $n times"
+}
+ft_again "the first start" "2 checked, 0 remembered; [1-9]*"
+ft_again "the second start" "0 checked, 2 remembered; 0 text(s) given to glslang"
+echo '// a remark' >> "$fa/ft-plain/shaders/soft.glsl"
+ft_again "one file edited" "1 checked, 1 remembered; [1-9]*"
+sed -i 's/^picks = 1$/picks = 2/' "$fa/ft-plain/mod.toml"
+ft_again "one key of a manifest changed" "1 checked, 1 remembered; [1-9]*"
+n="$(find "$fa/ft-plain/.build/shaders" -name '*.filter' | wc -l)"
+if [ "$n" = 1 ]; then ok "the old result is gone"; else bad "$n results of one filter"; fi
+for f in "$fa"/ft-*/.build/shaders/*.filter; do truncate -s -1 "$f"; done
+ft_again "both results cut" "2 checked, 0 remembered; [1-9]*"
+rm -f "${fa:?}"/ft-*/.build/shaders/*.filter
+export OPENPETE_WRITE_FAIL=.filter
+ft_again "no result can be written" "2 checked, 0 remembered; [1-9]*"
+ft_again "nor was one" "2 checked, 0 remembered; [1-9]*"
+unset OPENPETE_WRITE_FAIL
+
 say "texture filters: chosen in play, one mod after another, and under a pause"
 printf 'ft-plain\nft-code\n' > "$ft/enabled.txt"
 out="$(OPENPETE_LIVE_SWITCH='60:texture_filter=mod:ft-plain,90:texture_filter=mod:ft-code,120:texture_filter=nearest,150:texture_filter=mod:ft-gone' \

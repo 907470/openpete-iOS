@@ -263,6 +263,7 @@ add_library(openpete_core STATIC
     mods/mod_filter_edit.c
     mods/mod_filter_macros.c
     mods/mod_filter_pick.c
+    mods/mod_filter_result.c
     mods/mod_filter_source.c
     mods/mod_filter_state.c
     mods/mod_filter_store.c
@@ -403,6 +404,26 @@ add_custom_command(
     COMMENT "Generating openpete_mark_icon.c (gen_dist_icon.py)"
     VERBATIM)
 target_sources(openpete_core PRIVATE ${_mark_icon_c})
+
+# The name of the texture filter checker (openpete_mod_filter_checker): a hash
+# of its sources and of glslang's, under which mods' check results are kept.
+# The script finds the sources by their includes and names them in the
+# depfile, so an edit to any of them makes another checker.
+set(_filter_checker_c ${CMAKE_BINARY_DIR}/gen/openpete_mod_filter_checker.c)
+if(OPENPETE_BUILD_GLSLANG)
+    set(_filter_checker_glslang --glslang ${CMAKE_SOURCE_DIR}/third_party/glslang)
+endif()
+add_custom_command(
+    OUTPUT  ${_filter_checker_c}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/gen_filter_checker.py
+            --root ${CMAKE_SOURCE_DIR} ${_filter_checker_glslang}
+            --out ${_filter_checker_c} --depfile ${_filter_checker_c}.d
+    DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_filter_checker.py
+    DEPFILE ${_filter_checker_c}.d
+    COMMENT "Generating openpete_mod_filter_checker.c (gen_filter_checker.py)"
+    VERBATIM)
+target_sources(openpete_core PRIVATE ${_filter_checker_c})
 
 # libco: cooperative single-fiber scheduler. third_party/libco/libco.c
 # `#include`s a per-arch sibling (amd64.c on x86_64 Linux/macOS, fiber.c

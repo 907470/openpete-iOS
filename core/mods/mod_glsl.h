@@ -140,6 +140,11 @@ size_t openpete_mod_glsl_compile(const char* src, int stage,
                                  const char* preamble, const char* log_path,
                                  uint32_t** out_words);
 
+/** @brief Return how many texts glslang was given since the start, to preprocess or to compile; any thread.
+ *
+ * @return The count; 0 also means that glslang has not built its tables. */
+unsigned openpete_mod_glsl_texts(void);
+
 /** @brief Compile a fragment source that includes nothing to SPIR-V with an OpLine per source line, its messages in memory.
  *
  * The compiler settings are those of openpete_mod_glsl_compile.

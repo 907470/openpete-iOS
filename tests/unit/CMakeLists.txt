@@ -1828,6 +1828,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_macros.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_mark.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_pick.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_result.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_state.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_store.c
@@ -1838,6 +1839,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
         ${CMAKE_SOURCE_DIR}/core/host/sha256.c
         ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c

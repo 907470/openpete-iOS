@@ -1133,6 +1133,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME bugreport_reader_selftest
              COMMAND python3 -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_bugreport.py)
 
+    # The hash that names the texture filter checker: every rule of it, the
+    # header a filter is compiled against and glslang change it, nothing else does.
+    add_test(NAME filter_checker_id
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_filter_checker.py)
+    set_tests_properties(filter_checker_id PROPERTIES LABELS "mods")
+
     # Licence check of the packages (scripts/dist_compliance.py licences):
     # its refusals on synthetic trees, then the repository's own NOTICE.md
     # and manifest staged into a scratch directory.

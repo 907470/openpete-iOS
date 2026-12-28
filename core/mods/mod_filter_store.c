@@ -6,6 +6,7 @@
 
 #include "mod_filter_store.h"
 
+#include "mod_filter_result.h"
 #include "mod_filter_source.h"
 #include "mod_filter_text.h"
 #include "mod_glsl.h"
@@ -27,12 +28,14 @@ typedef struct entry {
     char seen[65];                             /* hash of the file's bytes and the block's keys */
     openpete_filter_t* filter;         /* NULL when refused; shared by entries of equal content */
     openpete_mod_filter_report_t said;
+    int  remembered;                           /* an earlier start checked it */
 } entry_t;
 
 static const op_lock_cap_t s_store_lock;
 static atomic_int          s_store_busy;
 static entry_t*            s_entries OP_GUARDED_BY_CAP(s_store_lock);
 static unsigned            s_checks OP_GUARDED_BY_CAP(s_store_lock);
+static unsigned            s_remembered OP_GUARDED_BY_CAP(s_store_lock);
 
 /** @brief Lock the list, spinning over the other side's look through it. */
 static void store_lock(void) OP_ACQUIRE_CAP(s_store_lock) OP_NO_THREAD_SAFETY_ANALYSIS {
@@ -118,22 +121,37 @@ static const entry_t* entry_keep(entry_t* e) OP_REQUIRES_CAP(s_store_lock) {
     }
     e->next = s_entries;
     s_entries = e;
-    s_checks++;
+    if (e->remembered) s_remembered++;
+    else s_checks++;
     return e;
 }
 
-/** @brief Check a file's bytes.
+/** @brief Return what the check of a file comes to, from the disk when an earlier start kept it there; a new one is kept.
+ *
+ * @param mod_dir The mod's folder.
+ * @param got Receives it.
+ * @return 1 when it was remembered, else 0. */
+static int result_of(const char* mod_dir, const char* src, size_t len, const openpete_mod_filter_t* row, openpete_mod_filter_source_t* got) {
+    char key[65];
+    openpete_mod_filter_result_key(src, len, row, key);
+    if (openpete_mod_filter_result_read(mod_dir, row, key, got)) return 1;
+    (void)openpete_mod_filter_source_check(src, len, row->footprint, row->picks, row->sees, got);
+    if (got->text || got->in_file) openpete_mod_filter_result_write(mod_dir, row, key, got);
+    return 0;
+}
+
+/** @brief Make an entry of a file's bytes.
  *
  * @return A new entry, or NULL on allocation failure. */
-static entry_t* entry_check(const char* seen, const char* src, size_t len, const openpete_mod_filter_t* row) {
+static entry_t* entry_new(const char* seen, const char* mod_dir, const char* src, size_t len, const openpete_mod_filter_t* row) {
     entry_t* e = (entry_t*)calloc(1, sizeof *e);
     if (!e) return NULL;
     openpete_mod_filter_source_t got;
     snprintf(e->seen, sizeof e->seen, "%s", seen);
-    const int refused = openpete_mod_filter_source_check(src, len, row->footprint, row->picks, row->sees, &got) != 0;
+    e->remembered = result_of(mod_dir, src, len, row, &got);
     e->said = (openpete_mod_filter_report_t){ .line = got.line, .notes = got.notes };
     snprintf(e->said.why, sizeof e->said.why, "%s", got.why);
-    if (refused) return e;
+    if (!got.text) return e;
     e->filter = filter_new(got.text, got.spent, row);
     if (e->filter) return e;
     free(e);
@@ -156,7 +174,7 @@ const openpete_filter_t* openpete_mod_filter_load(const char* mod_dir, const ope
     const entry_t* e = entry_find(seen);
     store_unlock();
     if (!e) {
-        entry_t* fresh = entry_check(seen, src, len, row);
+        entry_t* fresh = entry_new(seen, mod_dir, src, len, row);
         store_lock();
         e = fresh ? entry_keep(fresh) : NULL;
         store_unlock();
@@ -173,6 +191,13 @@ const openpete_filter_t* openpete_mod_filter_load(const char* mod_dir, const ope
 unsigned openpete_mod_filter_checks(void) {
     store_lock();
     const unsigned n = s_checks;
+    store_unlock();
+    return n;
+}
+
+unsigned openpete_mod_filter_remembered(void) {
+    store_lock();
+    const unsigned n = s_remembered;
     store_unlock();
     return n;
 }

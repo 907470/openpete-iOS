@@ -9,6 +9,7 @@
 #include "mod_filter_state.h"
 
 #include "mod_filter_mark.h"
+#include "mod_glsl.h"
 #include "mod_filter_store.h"
 #include "openpete_mod_api.h"
 #include "openpete_native_render.h"
@@ -44,7 +45,13 @@ static char s_dir[1024];
 static int  s_native, s_native_calls;
 void openpete_native_set_texture_filter(int bilinear) { s_native = bilinear; s_native_calls++; }
 int  openpete_native_get_texture_filter(void) { return s_native; }
-void openpete_mods_shader_log_path(const char* dir, const char* path, char* out, size_t cap) { snprintf(out, cap, "%s/%s.log", dir, path); }
+/* Results are kept on the disk (mod_filter_result.h) in the cases about them alone, so that the others check their files. */
+static int s_keep;
+static const char* s_checker = "a checker";
+const char* openpete_mod_filter_checker(void) { return s_checker; }
+void openpete_mods_shader_cache_path(const char* dir, const char* path, const char* suffix, char* out, size_t cap) {
+    snprintf(out, cap, "%s/%s%s%s", dir, s_keep || strcmp(suffix, ".log") == 0 ? "" : "nowhere/", path, suffix);
+}
 
 /** @brief Send stderr to a file, or with 0 back to where it went, and return how many of the file's lines hold a text.
  *
@@ -1319,6 +1326,172 @@ static void not_in_place(void) {
 }
 #endif
 
+#ifndef _WIN32   /* fork */
+/* What a start of the game did with the file of mod one. */
+typedef struct { unsigned checked, remembered, texts; int drawn, line, logged, turns; char key[65], text[600], spent[80]; } start_t;
+
+/** @brief Return the turns that the log of the last load gives a loop, 0 for no such line. */
+static int turns_logged(void) {
+    char path[1400], line[1200];
+    int n = 0;
+    snprintf(path, sizeof path, "%s/log.txt", s_dir);
+    FILE* f = fopen(path, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        const char* at = strstr(line, "cuts it after ");
+        if (at) n = atoi(at + strlen("cuts it after "));
+    }
+    if (f) fclose(f);
+    return n;
+}
+
+/** @brief Load mod one in a process of its own, which has no result in memory. */
+static start_t start_of(const char* manifest) {
+    start_t got;
+    int fd[2];
+    memset(&got, 0, sizeof got);
+    fflush(NULL);
+    const pid_t pid = pipe(fd) == 0 ? fork() : -1;
+    if (pid < 0) { perror("fork"); exit(1); }
+    if (pid > 0) {
+        close(fd[1]);
+        const ssize_t n = read(fd[0], &got, sizeof got);
+        CHECK(n == (ssize_t)sizeof got, "the start says nothing");
+        close(fd[0]);
+        waitpid(pid, NULL, 0);
+        return got;
+    }
+    const unsigned checked = openpete_mod_filter_checks(), remembered = openpete_mod_filter_remembered(), texts = openpete_mod_glsl_texts();
+    openpete_texture_filter_table_t t;
+    (void)log_lines(1, NULL);
+    load(A, manifest);
+    got.logged = log_lines(0, "one/kept.glsl:3: ");
+    got.turns = turns_logged();
+    (void)openpete_texture_filter_choose("mod:one");
+    (void)tick(&t);
+    got.checked = openpete_mod_filter_checks() - checked;
+    got.remembered = openpete_mod_filter_remembered() - remembered;
+    got.texts = openpete_mod_glsl_texts() - texts;
+    got.drawn = t.filters;
+    if (t.filters) {
+        snprintf(got.key, sizeof got.key, "%s", t.filter[0]->key);
+        snprintf(got.text, sizeof got.text, "%s", t.filter[0]->text);
+        snprintf(got.spent, sizeof got.spent, "%s", t.filter[0]->spent ? t.filter[0]->spent : "none");
+        got.line = (int)t.filter[0]->len;
+    }
+    _exit(write(fd[1], &got, sizeof got) == (ssize_t)sizeof got ? 0 : 1);
+}
+
+/** @brief Return whether a start checked the file, and nothing was remembered. */
+static int fresh(const start_t* s) { return s->checked == 1 && s->remembered == 0 && s->texts > 0; }
+
+/** @brief Return whether a start took the result from the disk and gave glslang nothing. */
+static int known(const start_t* s) { return s->checked == 0 && s->remembered == 1 && s->texts == 0; }
+
+/** @brief Return whether two starts came to the same filter. */
+static int alike(const start_t* a, const start_t* b) {
+    return a->drawn == b->drawn && a->line == b->line && a->turns == b->turns && strcmp(a->key, b->key) == 0 && strcmp(a->text, b->text) == 0 && strcmp(a->spent, b->spent) == 0;
+}
+
+/** @brief Read a whole file of mod one into a buffer. */
+static size_t whole(const char* name, char* buf, size_t cap) {
+    char path[1400];
+    snprintf(path, sizeof path, "%s/one/%s", s_dir, name);
+    FILE* f = fopen(path, "rb");
+    const size_t n = f ? fread(buf, 1, cap, f) : 0;
+    if (f) fclose(f);
+    return n;
+}
+
+/** @brief Write a file of mod one. */
+static void put_whole(const char* name, const char* buf, size_t n) {
+    char path[1400];
+    snprintf(path, sizeof path, "%s/one/%s", s_dir, name);
+    FILE* f = fopen(path, "wb");
+    if (!f || fwrite(buf, 1, n, f) != n || fclose(f) != 0) { perror(path); exit(1); }
+}
+
+#define KEPT "kept.glsl.0-4-0.filter"
+#define KEPT_ROW(picks, more) "[[filter]]\nname = 'soft'\nshader = 'kept.glsl'\nfootprint = '2x2'\npicks = " picks "\nsees = 'nothing'\n" more TABLE "terrain = 'soft'\n"
+#define LOOP_TEXT(a) "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n{\n    while (f.x < " a ") f.x += 0.3;\n    w[0] = f.x;\n}\n"
+
+/** @brief What a start checked the next one knows, unless the file, a key that the check reads, the checker or the result itself is another. */
+static void remembered(void) {
+    static const char k_row[] = KEPT_ROW("4", ""), k_three[] = KEPT_ROW("3", ""), k_light[] = KEPT_ROW("4", "sum = 'light'\n");
+    static char kept[4096], cut[4096];
+    char path[1400];
+    s_keep = 1;
+    snprintf(path, sizeof path, "%s/one/" KEPT, s_dir);
+    remove(path);
+    put(A, "kept.glsl", LOOP_TEXT("0.9"));
+    const start_t first = start_of(k_row), second = start_of(k_row);
+    CHECK(fresh(&first) && first.drawn == 1 && strcmp(first.spent, "none") != 0, "the first start: %u checked, %u remembered", first.checked, first.remembered);
+    CHECK(known(&second), "the second start: %u checked, %u remembered, %u texts", second.checked, second.remembered, second.texts);
+    CHECK(alike(&first, &second), "the second start has another filter: %s, not %s", second.text, first.text);
+    CHECK(first.logged == 1 && second.logged == 1 && first.turns > 0, "the loop that may be cut short is logged %d times, then %d", first.logged, second.logged);
+    /* A key that the check does not read makes another filter of the same result. */
+    const start_t light = start_of(k_light);
+    CHECK(known(&light) && strcmp(light.key, first.key) != 0, "another sum: %u checked", light.checked);
+    /* A changed byte. */
+    put(A, "kept.glsl", LOOP_TEXT("0.8"));
+    const start_t byte = start_of(k_row), byte2 = start_of(k_row);
+    CHECK(fresh(&byte) && strstr(byte.text, "0.8") && known(&byte2) && alike(&byte, &byte2), "a changed byte: %u checked, then %u", byte.checked, byte2.checked);
+    /* A changed key; the result under the old one goes. */
+    const start_t three = start_of(k_three);
+    CHECK(fresh(&three) && access(path, F_OK) != 0, "another picks: %u checked, the old result %s", three.checked, access(path, F_OK) ? "went" : "stayed");
+    /* A result under the name of another key. */
+    snprintf(cut, sizeof cut, "%s", "kept.glsl.0-3-0.filter");
+    const size_t of3 = whole(cut, kept, sizeof kept);
+    (void)start_of(k_row);
+    put_whole(KEPT, kept, of3);
+    const start_t renamed = start_of(k_row);
+    CHECK(of3 > 200 && fresh(&renamed), "the result of 3 picks for 4: %u remembered", renamed.remembered);
+    /* Another checker. */
+    (void)start_of(k_row);
+    s_checker = "another checker";
+    const start_t other = start_of(k_row), other2 = start_of(k_row);
+    CHECK(fresh(&other) && known(&other2), "another checker: %u checked, then %u", other.checked, other2.checked);
+    s_checker = "a checker";
+    const start_t back = start_of(k_row);
+    CHECK(fresh(&back), "the first checker again: %u remembered", back.remembered);
+    /* A damaged result: cut at every length, and with one byte changed. */
+    const size_t n = whole(KEPT, kept, sizeof kept);
+    CHECK(n > 200 && n < sizeof kept, "a result of %zu bytes", n);
+    for (size_t at = 0; at < n; at += at < 140 ? 13 : 37)
+        for (int how = 0; how < 2; how++) {
+            memcpy(cut, kept, n);
+            cut[at] ^= 1;
+            put_whole(KEPT, cut, how ? n : at);
+            const start_t s = start_of(k_row);
+            CHECK(fresh(&s) && alike(&s, &back), "a result %s at %zu: %u checked", how ? "changed" : "cut", at, s.checked);
+            CHECK(whole(KEPT, cut, sizeof cut) == n && memcmp(cut, kept, n) == 0, "a result %s at %zu is not made anew", how ? "changed" : "cut", at);
+        }
+    /* A refusal, which each start logs. */
+    put(A, "kept.glsl", "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n{\n    w[0] = fwidth(f.x);   // kept\n}\n");
+    const start_t no = start_of(k_row);
+    char log[1200];
+    snprintf(log, sizeof log, "%s", get(A, "kept.glsl.log"));
+    put(A, "kept.glsl.log", "");
+    const start_t no2 = start_of(k_row);
+    CHECK(fresh(&no) && known(&no2) && no.drawn == 0 && no2.drawn == 0, "a refusal: %u checked, %u remembered, %u texts, then %u, %u, %u", no.checked, no.remembered, no.texts, no2.checked, no2.remembered, no2.texts);
+    CHECK(no.logged == 1 && no2.logged == 1, "a refusal is logged %d times, then %d", no.logged, no2.logged);
+    CHECK(strncmp(log, "kept.glsl:3: ", 13) == 0 && strcmp(log, get(A, "kept.glsl.log")) == 0, "a refusal's log: %s, then %s", log, get(A, "kept.glsl.log"));
+    /* All there is to say of an accepted file, in one line of it: its end without a return, a place past an array, a loop. */
+    put(A, "kept.glsl", "float g(float x) {\nif (x > 0.5) return 1.0;\n} void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS]) { w[0] = g(f.x); vec2 none = vec2(0.0); "
+                        "if (none.x < f.x) for (int i = 0; i < 9; i++) w[i] = f.y; while (f.x < 0.9) f.x += 0.3; }\n");
+    const start_t says = start_of(k_row), says2 = start_of(k_row);
+    CHECK(fresh(&says) && known(&says2) && says.drawn == 1 && says.logged == 3 && says2.logged == 3, "an accepted file has %d lines in the log, then %d", says.logged, says2.logged);
+    /* One that the check may not come to again, here since an edited text does not compile and the author's does, is not kept. */
+    put(A, "kept.glsl", "float max(float a, float b, float c) { return max(max(a, b), c); }\nvoid op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n{\n    w[0] = f.x;\n    return;\n    w[1] = max(f.x, f.y, 1.0);\n}\n");
+    const start_t unsure = start_of(k_row), unsure2 = start_of(k_row);
+    CHECK(fresh(&unsure) && fresh(&unsure2) && unsure2.drawn == 0 && strstr(get(A, "kept.glsl.log"), "cannot put its guards"), "a refusal without a cause: %u remembered, %s", unsure2.remembered, get(A, "kept.glsl.log"));
+    /* A folder that cannot be written. */
+    s_keep = 0;
+    put(A, "kept.glsl", LOOP_TEXT("0.7"));
+    const start_t lost = start_of(k_row), lost2 = start_of(k_row);
+    CHECK(fresh(&lost) && fresh(&lost2) && lost2.drawn == 1, "no folder: %u checked, then %u", lost.checked, lost2.checked);
+}
+#endif
+
 /** @brief Print the count and return the exit status. */
 static int finish(void) {
     for (int m = 0; m < MODS; m++) openpete_mods_filters_free(&s_mod[m].own);
@@ -1362,6 +1535,7 @@ int main(int argc, char** argv) {
     waits();
     unwritable();
     not_in_place();
+    remembered();
 #endif
     at_the_start();
     racing();

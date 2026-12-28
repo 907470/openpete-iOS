@@ -1952,13 +1952,14 @@ int openpete_mods_shader_link_resolve(int handle);
  *
  * @param mod_id Owning mod id. */
 void openpete_mods_shader_remove_owner(const char* mod_id);
-/** @brief Return the path of the compile log of a shader of a mod, making the directory it stands in.
+/** @brief Return the path of a file that the engine keeps for a shader of a mod, such as its compile log, making the directory it stands in.
  *
  * @param mod_dir The mod's directory.
  * @param path The shader's mod-relative path.
- * @param out Receives `<mod_dir>/.build/shaders/<path with _ for />.log`.
+ * @param suffix What follows the shader's name, such as ".log".
+ * @param out Receives `<mod_dir>/.build/shaders/<path with _ for /><suffix>`.
  * @param cap Its size. */
-void openpete_mods_shader_log_path(const char* mod_dir, const char* path, char* out, size_t cap);
+void openpete_mods_shader_cache_path(const char* mod_dir, const char* path, const char* suffix, char* out, size_t cap);
 /** @brief Compute the hot-reload watch key of a mod's shaders/ directory.
  *
  * SHA-256 over the name and content of every `.vert`, `.frag`, `.glsl`,

@@ -3,7 +3,8 @@
  *
  * A file is known by its bytes and by the keys of its [[filter]] block that
  * the check depends on, so an unchanged file is checked once, whichever mod
- * or load asks, and an edited one is another. What is kept is never freed: a
+ * or load asks, and an edited one is another. The next start takes the result
+ * from the disk (mod_filter_result.h). What is kept is never freed: a
  * drawn scene and a pipeline may hold a filter after its mod is gone. */
 #ifndef OPENPETE_MOD_FILTER_STORE_H
 #define OPENPETE_MOD_FILTER_STORE_H
@@ -39,6 +40,11 @@ const openpete_filter_t* openpete_mod_filter_load(const char* mod_dir, const ope
  *
  * @return The count since the start. */
 unsigned openpete_mod_filter_checks(void);
+
+/** @brief Return how many files had a result on the disk (mod_filter_result.h) and so were not checked, counted as openpete_mod_filter_checks counts.
+ *
+ * @return The count since the start. */
+unsigned openpete_mod_filter_remembered(void);
 
 #ifdef __cplusplus
 }

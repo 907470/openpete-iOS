@@ -115,6 +115,10 @@ static void write_log(const report_t* r, const char* phase,
     fclose(f);
 }
 
+static atomic_uint s_texts;   /* the texts glslang was given */
+
+unsigned openpete_mod_glsl_texts(void) { return atomic_load(&s_texts); }
+
 #ifdef OPENPETE_NO_GLSLANG
 size_t openpete_mod_glsl_compile(const char* src, int stage,
                                  const openpete_mod_glsl_include_t* inc,
@@ -290,6 +294,7 @@ static void glsl_input_init(glslang_input_t* input, const char* src, int stage,
  * @param preamble The text to inject, or NULL.
  * @return The shader, or NULL when glslang cannot create one. */
 static glslang_shader_t* glsl_shader_new(const glslang_input_t* input, const char* preamble) {
+    atomic_fetch_add(&s_texts, 1u);
     glslang_shader_t* sh = glslang_shader_create(input);
     if (sh && preamble) glslang_shader_set_preamble(sh, preamble);
     return sh;

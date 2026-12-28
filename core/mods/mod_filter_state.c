@@ -10,7 +10,9 @@
 #include "mod_filter_state.h"
 
 #include "mod_filter_mark.h"
+#include "mod_filter_result.h"
 #include "mod_filter_store.h"
+#include "mod_glsl.h"
 #include "openpete_log.h"
 #include "openpete_mods.h"
 #include "openpete_native_render.h"
@@ -110,7 +112,7 @@ openpete_mod_filter_t openpete_mods_filters_row(const openpete_mod_filter_own_t*
  * @param why The refusal, NULL to remove the log. */
 static void shader_log(const char* dir, const char* shader, int line, const char* why) {
     char path[2048];
-    openpete_mods_shader_log_path(dir, shader, path, sizeof path);
+    openpete_mods_shader_cache_path(dir, shader, ".log", path, sizeof path);
     if (!why) {
         remove(path);
         return;
@@ -165,6 +167,11 @@ void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, c
         lock();
         s->filter[i] = f;
         unlock();
+    }
+    if (s) {
+        openpete_mod_filter_result_sweep(dir, &s->manifest);
+        OPL_DEBUG_F("mods", "%s: texture filter files so far: %u checked, %u remembered; %u text(s) given to glslang", id,
+                    openpete_mod_filter_checks(), openpete_mod_filter_remembered(), openpete_mod_glsl_texts());
     }
     lock();
     openpete_mod_filter_choice_clear(&own->code);
