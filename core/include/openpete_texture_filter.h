@@ -48,6 +48,24 @@ typedef struct openpete_filter {
     char        key[65];   /* SHA-256 of all of the above, in hex                                        */
 } openpete_filter_t;
 
+/** @brief Return how many texels a footprint has, OP_TEXELS.
+ *
+ * @param footprint OPENPETE_FILTER_2X2, _4X4 or _5X5, which has no corners.
+ * @return 4, 16 or 21. */
+static inline int openpete_filter_texels(int footprint) {
+    return footprint == OPENPETE_FILTER_2X2 ? 4 : footprint == OPENPETE_FILTER_4X4 ? 16 : 21;
+}
+
+/** @brief Return the number that stands for a filter wherever its modules and pipelines are kept: the first 16 digits of its key, never 0, which is the engine's own.
+ *
+ * @param f The filter, or NULL for the engine's.
+ * @return The number. */
+static inline uint64_t openpete_filter_own(const openpete_filter_t* f) {
+    uint64_t own = 0;
+    for (int i = 0; f && i < 16; i++) own = own << 4 | (uint64_t)(f->key[i] <= '9' ? f->key[i] - '0' : f->key[i] - 'a' + 10);
+    return f && !own ? 1u : own;
+}
+
 /* Places by OP_CHAN_*, one more than the largest. */
 #define OPENPETE_TEXTURE_FILTER_CHANNELS 10
 /* Channels that can be drawn with a filter, so the most filters in use. */

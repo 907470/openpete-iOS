@@ -18,6 +18,7 @@
 #include "mod_glsl.h"
 #include "mod_glsl_tokens.h"
 #include "mod_spv_reflect.h"
+#include "mod_form.h"
 #include "mod_twin.h"
 #include "../host/sha256.h"
 
@@ -142,8 +143,7 @@ static int engine_macro(const tok_t* t) {
     static const char k_define[] = "#define ";
     static const char* const k_preambles[] = {
         OPENPETE_MOD_GLSL_TERRAIN_PREAMBLE, OPENPETE_MOD_GLSL_PORTAL_PREAMBLE,
-        OPENPETE_MOD_GLSL_ACTOR_PREAMBLE, OPENPETE_MOD_TWIN_PREAMBLE,
-        "#define OP_FILTER_FORM 1\n",   /* ahead of a mod's texture filter (psx_tap_form.glsl) */
+        OPENPETE_MOD_GLSL_ACTOR_PREAMBLE, OPENPETE_MOD_TWIN_PREAMBLE, OPENPETE_MOD_FORM_PREAMBLE,
     };
     for (size_t i = 0; i < sizeof k_preambles / sizeof *k_preambles; i++) {
         const char* const name = k_preambles[i] + sizeof k_define - 1;

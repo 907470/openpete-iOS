@@ -532,6 +532,11 @@ char *openpete_mod_glsl_preprocess(const openpete_mod_glsl_input_t *in, const ch
     return NULL;
 }
 
+/** @brief Report no read without memory: the files of this test's mod fit.
+ *
+ * @return 0. */
+unsigned openpete_mod_glsl_reads_starved(void) { return 0; }
+
 /* ---- the job queue ----------------------------------------------------- */
 
 typedef enum { JOB_BUILTIN, JOB_VARIANT, JOB_POSTFX, JOB_MATERIAL } job_kind;

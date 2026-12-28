@@ -279,6 +279,7 @@ add_library(openpete_core STATIC
     mods/mod_deps.c
     mods/mod_prepare_table.c
     mods/mod_twin.c
+    mods/mod_form.c
     mods/mod_filter_stages.c
     mods/mod_link_prefetch.c
     mods/mod_material_resolve.c

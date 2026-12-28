@@ -36,6 +36,7 @@
 #include "rhi_pcache_file.h"
 #include "../include/openpete_thread_roles.h"
 #include "../include/openpete_present_grace.h"
+#include "../include/openpete_fnv1a64.h"
 
 /* Acquire budget, and the back-off after one expiry.
  *
@@ -1264,16 +1265,18 @@ uint64_t rhi_ring_gen_overflows(void) { return s_ring_gen_overflows; }
  * tvs_ and tfs_ hold the same of the filtered twins resolved by name
  * (filter_twin), 0 for the one that has none; a fragment stage given words
  * has its twins in the store (stage_twin). words marks the facts of a view that draws with them
- * (job_twin_view), whose vertex input reads binding 1. */
+ * (job_twin_view), whose vertex input reads binding 1, and formed those of a
+ * view of the ground with a mod's filter, whose vertex stage is the plain one. */
 typedef struct {
     uint64_t desc_hash, vs_hash, fs_hash, wvs_hash, tvs_hash, tfs_hash;
     uint32_t vs_ids, fs_ids, wvs_ids, tvs_ids, tfs_ids;
     uint32_t vs_unread, wvs_unread, tvs_unread;
-    bool     words;
+    bool     words, formed;
 } pipe_stage_info;
 
-/* The filtered twin of one fragment stage given as SPIR-V words, for one
- * filter (rhi_stage_twin_put). The device's list holds it, and each compile
+/* The filtered twin of one fragment stage, for one filter
+ * (rhi_stage_twin_put): of a stage given as SPIR-V words for any, of one of
+ * the engine for a mod's. The device's list holds it, and each compile
  * job that draws with it, since the job runs on any thread; the last one to
  * let go frees it. The list is the display owner's. */
 typedef struct stage_twin {
@@ -9484,6 +9487,19 @@ static stage_twin *twin_find(const rhi_device *dev, uint64_t stage, uint64_t own
     return t;
 }
 
+uint64_t rhi_stage_of_spv(const char *name) { return name ? 1ull << 63 | openpete_fnv1a64(name, strlen(name)) : 0u; }
+
+/** @brief Return whether a pipeline draws a form's filter with a module of its own: a scene pipeline every filter that covers model faces, the ground a mod's alone, since its plain module holds the engine's.
+ * @param d The description.
+ * @param tex The variant's forms.
+ * @param f The form.
+ * @return true when it does. */
+static bool form_has_twin(const rhi_pipeline_desc *d, const rhi_tex_forms *tex, int f)
+{
+    if (d->terrain_pipeline) return tex->own[f] && tex->filter[f] != RHI_TEX_FILTER_NEAREST;
+    return d->filter_twin && rhi_tex_filter_on_models(tex->filter[f]);
+}
+
 /** @brief Look up the twin a description's fragment stage has for each form of a variant; display owner only.
  * @param dev Device.
  * @param d The description.
@@ -9492,7 +9508,7 @@ static stage_twin *twin_find(const rhi_device *dev, uint64_t stage, uint64_t own
 static void twins_of(const rhi_device *dev, const rhi_pipeline_desc *d, rhi_tex_forms tex, stage_twin *out[RHI_PIPE_FORMS])
 {
     for (int f = 0; f < RHI_PIPE_FORMS; f++)
-        out[f] = d->filter_twin && rhi_tex_filter_on_models(tex.filter[f]) ? twin_find(dev, d->frag_stage, tex.own[f]) : NULL;
+        out[f] = form_has_twin(d, &tex, f) ? twin_find(dev, d->frag_stage, tex.own[f]) : NULL;
 }
 
 /** @brief Return the content hash of the filtered twin a form's fragment stage draws with: the store's, else for the engine's filter the one resolved by name.
@@ -9523,7 +9539,8 @@ static uint64_t twin_fs_facts(const pipe_stage_info *info, const stage_twin *t, 
  * A filter_twin pipeline under a filter takes the stage facts of its
  * twins, so its create info differs from the nearest one by the stages; two
  * filters with their own modules differ by the content of those. A form
- * whose twin does not exist is the plain stages at nearest.
+ * whose twin does not exist is the plain stages at nearest. The ground's
+ * twin takes the place of the fragment stage alone.
  * A constant no stage of the pipeline declares is not handed over and
  * reads 0 here. Reads only the arguments and device fields fixed at device
  * creation, so any thread may call it.
@@ -9543,15 +9560,18 @@ static void pipe_variant_view(const rhi_device *dev, const rhi_pipeline_desc *d,
     const uint32_t c[6] = { dev->depth_rev[d->depth_class], var.affine,
                             (var.notex || w) ? 1u : 0u, var.truescope, slot_contest,
                             (uint32_t)d->texel_stp_select };
-    const uint32_t filter = (var.notex || w) ? (uint32_t)RHI_TEX_FILTER_NEAREST : pipe_filter_of(d, var.tex.filter[form]);
+    uint32_t filter = (var.notex || w) ? (uint32_t)RHI_TEX_FILTER_NEAREST : pipe_filter_of(d, var.tex.filter[form]);
+    const bool ground = d->terrain_pipeline && var.tex.own[form] && !info->formed;
     uint64_t fs_hash = 0u;
     uint32_t fs_ids = info->fs_ids;
-    if (info->tvs_hash && !d->terrain_pipeline && filter != RHI_TEX_FILTER_NEAREST)
+    if (filter != RHI_TEX_FILTER_NEAREST && (ground || (info->tvs_hash && !d->terrain_pipeline)))
         fs_hash = twin_fs_facts(info, twin[form], var.tex.own[form], &fs_ids);
+    if (ground && !fs_hash) filter = RHI_TEX_FILTER_NEAREST;
+    const bool scene = fs_hash && !ground;
     *v = (rhi_pc_variant){
         .desc_hash = info->desc_hash,
-        .vs_hash = fs_hash ? info->tvs_hash : info->vs_hash, .fs_hash = fs_hash ? fs_hash : info->fs_hash,
-        .declared = (fs_hash ? info->tvs_ids : info->vs_ids) | fs_ids,
+        .vs_hash = scene ? info->tvs_hash : info->vs_hash, .fs_hash = fs_hash ? fs_hash : info->fs_hash,
+        .declared = (scene ? info->tvs_ids : info->vs_ids) | fs_ids,
         .poly_mode = (uint32_t)((w && dev->has_fill_non_solid) ? VK_POLYGON_MODE_LINE
                                                                : VK_POLYGON_MODE_FILL),
         .render_pass = (uint64_t)(uintptr_t)pipe_render_pass(dev, d),
@@ -10854,6 +10874,27 @@ static bool job_whole_view(const rhi_compile_job *job, rhi_compile_job *w)
     return true;
 }
 
+/** @brief Make the stage view a job of the ground compiles under a mod's filter: the job with the twin in place of its fragment stage.
+ *
+ * As job_twin_view, but that the vertex stage and its whole-create variant stay.
+ * @param job The job, a terrain pipeline's.
+ * @param t The form's twin, or NULL.
+ * @param w Receives the view.
+ * @return false when the job draws its plain stage. */
+static bool job_ground_view(const rhi_compile_job *job, const stage_twin *t, rhi_compile_job *w)
+{
+    if (!t) return false;
+    *w = *job;
+    w->fb = t->words;
+    w->fbn = t->n * 4;
+    memset(w->tw, 0, sizeof w->tw);
+    w->desc.frag_spv = NULL;
+    w->info.fs_hash = t->hash;
+    w->info.fs_ids = t->ids;
+    w->info.formed = true;
+    return true;
+}
+
 /** @brief Make the stage view a filter_twin job compiles under a filter: the job with the filtered twins in place of its stages.
  *
  * A shallow copy that shares the job's buffers, without a whole-create
@@ -10869,6 +10910,7 @@ static bool job_twin_view(const rhi_compile_job *job, rhi_compile_job *w)
     const stage_twin *t = job->tw[job->form];
     const pipe_stage_info *in = &job->info;
     uint32_t ids = 0u;
+    if (job->desc.terrain_pipeline) return !plain && job_ground_view(job, t, w);
     if (!job->tb[0] || plain || pipe_filter_of(&job->desc, job->variant.tex.filter[job->form]) == RHI_TEX_FILTER_NEAREST) return false;
     const uint64_t hash = twin_fs_facts(in, t, job->variant.tex.own[job->form], &ids);
     if (!hash) return false;
@@ -11241,6 +11283,7 @@ static rhi_compile_job *job_make(const rhi_device *dev, const rhi_pipeline_desc 
     }
     job->desc.vert_spv = job->vert_name;
     job->desc.frag_spv = job->frag_name;
+    if (job->frag_name) job->desc.frag_stage = rhi_stage_of_spv(job->frag_name);
     job->desc.vert_spv_whole = NULL;
     job->vb = stage_bytes(job->vert_words, job->vert_n, job->vert_name, &job->vbn, &job->vown);
     job->fb = stage_bytes(job->frag_words, job->frag_n, job->frag_name, &job->fbn, &job->fown);
@@ -11717,7 +11760,7 @@ unsigned rhi_stage_twins(const rhi_device *dev)
 static bool forms_own(rhi_tex_forms t, uint64_t own)
 {
     bool has = false;
-    for (int f = 0; f < RHI_PIPE_FORMS; f++) has = has || (rhi_tex_filter_on_models(t.filter[f]) && t.own[f] == own);
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) has = has || (t.filter[f] != RHI_TEX_FILTER_NEAREST && t.own[f] == own);
     return has;
 }
 

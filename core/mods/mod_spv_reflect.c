@@ -4,6 +4,7 @@
 
 #include "mod_spv_walk.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -21,6 +22,7 @@ enum { DEC_ARRAY_STRIDE = 6, DEC_MATRIX_STRIDE = 7, DEC_BINDING = 33, DEC_DESCRI
 #define SPV_MAGIC 0x07230203u
 #define SPV_DEPTH_MAX 8      /* nested struct and array levels a layout query follows */
 #define SPV_CALLS_MAX 256    /* functions a call-graph walk visits */
+#define SPV_SIZED_MAX 1024   /* functions a size is counted through */
 #define SPV_FUNCS_MAX 256    /* functions a wholeness check looks calls up in */
 
 /** @brief Return whether an opcode declares a type, constant or global variable, or starts a function: the sections that follow the debug and annotation instructions in a module's logical layout. */
@@ -378,4 +380,67 @@ int openpete_mod_spv_fn_identity(const uint32_t* w, size_t n, const char* fn_pre
     for (uint32_t wc; (wc = ins_len(w, n, i)) != 0 && (w[i] & 0xFFFFu) != OP_FUNCTION_END; i += wc)
         ident_step(w, i, wc, &s);
     return s.params == 1 && s.labels == 1 && s.other == 0 && s.returns_param == 1;
+}
+
+/* The functions of a module with the sizes counted so far. */
+typedef struct {
+    const uint32_t* w;
+    size_t   n;
+    uint32_t id[SPV_SIZED_MAX];
+    size_t   at[SPV_SIZED_MAX];
+    int32_t  size[SPV_SIZED_MAX];   /* -1 not counted, or being counted */
+    int      fns;
+} sizes_t;
+
+/** @brief Return whether an opcode stands in a block and does something: no label, no variable, no debug line. */
+static int op_counts(uint32_t op) {
+    return op != OP_LABEL && op != OP_VARIABLE && op != OP_LINE && op != OP_NO_LINE;
+}
+
+/** @brief Count one function with its calls written in (openpete_mod_spv_fn_size).
+ *
+ * @param s The functions.
+ * @param id The function's id.
+ * @param depth The calls it stands in.
+ * @return The count, or -1. */
+static int32_t fn_size(sizes_t* s, uint32_t id, int depth) {
+    int f = 0;
+    while (f < s->fns && s->id[f] != id) f++;
+    if (f == s->fns || depth > SPV_DEPTH_MAX * 4) return -1;
+    if (s->size[f] >= 0) return s->size[f];
+    int64_t sum = 0;
+    size_t wc = ins_len(s->w, s->n, s->at[f]);
+    for (size_t i = s->at[f] + wc; (wc = ins_len(s->w, s->n, i)) != 0; i += wc) {
+        const uint32_t op = s->w[i] & 0xFFFFu;
+        if (op == OP_FUNCTION_END) return s->size[f] = sum > INT32_MAX ? INT32_MAX : (int32_t)sum;
+        if (op == OP_FUNCTION_PARAMETER) continue;
+        if (op == OP_FUNCTION_CALL) {
+            const int32_t in = wc >= 4u ? fn_size(s, s->w[i + 3], depth + 1) : -1;
+            if (in < 0) return -1;
+            sum += in;
+            continue;
+        }
+        sum += op_counts(op);
+    }
+    return -1;
+}
+
+int32_t openpete_mod_spv_fn_size(const uint32_t* w, size_t n, const char* fn_prefix) {
+    if (!spv_ok(w, n)) return -1;
+    const uint32_t root = fn_named(w, n, fn_prefix);
+    if (!root) return 0;
+    sizes_t* const s = (sizes_t*)calloc(1, sizeof *s);
+    if (!s) return -1;
+    s->w = w;
+    s->n = n;
+    for (size_t i = 5, wc; s->fns >= 0 && (wc = ins_len(w, n, i)) != 0; i += wc) {
+        if ((w[i] & 0xFFFFu) != OP_FUNCTION || wc < 5u) continue;
+        if (s->fns == SPV_SIZED_MAX) { s->fns = -1; break; }
+        s->id[s->fns] = w[i + 2];
+        s->at[s->fns] = i;
+        s->size[s->fns++] = -1;
+    }
+    const int32_t size = s->fns < 0 ? -1 : fn_size(s, root, 0);
+    free(s);
+    return size;
 }

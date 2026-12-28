@@ -358,10 +358,19 @@ static int tab_fill(const spv_t* s, const tab_t* t, uint8_t* dst) {
 /* The moved tables' block: one member per distinct (value, array type). */
 typedef struct {
     int      members;
-    int      first_tab[64];   /* a table holding each member's data */
-    uint32_t offset[64];
+    int      first_tab[OPENPETE_MOD_SPV_CDATA_TABLES_MAX];   /* a table holding each member's data */
+    uint32_t offset[OPENPETE_MOD_SPV_CDATA_TABLES_MAX];
     size_t   bytes;
 } block_t;
+
+/** @brief Return whether a table can move: a constant filled into it once ahead of every read, read at a place known at run time, of the size that is worth it. */
+static int tab_moves(const spv_t* s, const tab_t* t) {
+    return !t->bad && t->dynamic && t->value && (size_t)t->count * t->stride >= OPENPETE_MOD_SPV_CDATA_MIN_BYTES &&
+           tab_fill(s, t, NULL);
+}
+
+/** @brief Return whether two tables hold one constant under one type, and so share a member. */
+static int tab_same(const tab_t* a, const tab_t* b) { return a->value == b->value && a->arr == b->arr; }
 
 /** @brief Choose the tables that move and give each a block member, sharing one member per constant.
  *
@@ -372,15 +381,11 @@ static int assign_members(spv_t* s, block_t* b) {
     for (int i = 0; i < s->ntabs; i++) {
         tab_t* t = &s->tabs[i];
         const size_t size = (size_t)t->count * t->stride;
-        if (t->bad || !t->dynamic || !t->value || size < OPENPETE_MOD_SPV_CDATA_MIN_BYTES ||
-            !tab_fill(s, t, NULL))
-            continue;
+        if (!tab_moves(s, t)) continue;
         int m = 0;
-        while (m < b->members && (s->tabs[b->first_tab[m]].value != t->value ||
-                                  s->tabs[b->first_tab[m]].arr != t->arr))
-            m++;
+        while (m < b->members && !tab_same(&s->tabs[b->first_tab[m]], t)) m++;
         if (m == b->members) {
-            if (b->members == 64) continue;
+            if (b->members == OPENPETE_MOD_SPV_CDATA_TABLES_MAX) continue;
             b->first_tab[m] = i;
             b->offset[m] = (uint32_t)((b->bytes + 15u) & ~(size_t)15u);
             b->bytes = b->offset[m] + size;
@@ -389,6 +394,59 @@ static int assign_members(spv_t* s, block_t* b) {
         t->member = m;
         s->drop[t->var] = 1;
     }
+    return b->members;
+}
+
+/** @brief Find the module's last table that has the bytes of a block's and no place yet, and note that place in it and in every variable of the same constant.
+ *
+ * @param s The scan.
+ * @param block The block.
+ * @param k Its table.
+ * @param bytes Room for the table.
+ * @return The table found, or -1. */
+static int block_table_find(spv_t* s, const openpete_mod_spv_cdata_t* block, int k, uint8_t* bytes) {
+    const openpete_mod_spv_cdata_tab_t p = block->tab[k];
+    int found = -1;
+    for (int i = s->ntabs - 1; i >= 0 && found < 0; i--) {
+        const tab_t* const t = &s->tabs[i];
+        if (t->member < 0 && (size_t)t->count * t->stride == p.len && tab_moves(s, t) && tab_fill(s, t, bytes) &&
+            memcmp(bytes, block->bytes + p.at, p.len) == 0)
+            found = i;
+    }
+    for (int i = 0; i < s->ntabs && found >= 0; i++)
+        if (tab_same(&s->tabs[found], &s->tabs[i]) && tab_moves(s, &s->tabs[i])) s->tabs[i].member = k;
+    return found;
+}
+
+/** @brief Choose the tables a given block holds and give each the member and offset it has there (openpete_mod_spv_cdata_extract_as).
+ *
+ * The block's tables are taken from the last to the first, and for each the
+ * last of the module's with its bytes that is not taken: two tables of equal
+ * bytes and different types get a place each, since members may not overlap.
+ * @param s The scan.
+ * @param block The block.
+ * @param b Receives the members, by rising offset.
+ * @return The number of members, or OPENPETE_MOD_SPV_CDATA_NO_MEMORY. */
+static int assign_block(spv_t* s, const openpete_mod_spv_cdata_t* block, block_t* b) {
+    int found[OPENPETE_MOD_SPV_CDATA_TABLES_MAX], member[OPENPETE_MOD_SPV_CDATA_TABLES_MAX];
+    memset(b, 0, sizeof *b);
+    uint8_t* const bytes = (uint8_t*)malloc(block->len);   /* no table is larger than the block */
+    if (!bytes) return OPENPETE_MOD_SPV_CDATA_NO_MEMORY;
+    for (int k = block->tabs - 1; k >= 0; k--) found[k] = block_table_find(s, block, k, bytes);
+    free(bytes);
+    for (int k = 0; k < block->tabs; k++) {
+        if (found[k] < 0) continue;
+        member[k] = b->members;
+        b->first_tab[b->members] = found[k];
+        b->offset[b->members++] = block->tab[k].at;
+    }
+    for (int i = 0; i < s->ntabs; i++) {
+        tab_t* const t = &s->tabs[i];
+        if (t->member < 0) continue;
+        t->member = member[t->member];
+        s->drop[t->var] = 1;
+    }
+    b->bytes = block->len;
     return b->members;
 }
 
@@ -433,8 +491,8 @@ static int is_moved_chain(const spv_t* s, const uint32_t* ins) {
 
 /** @brief Allocate the new ids and collect each pointee type a moved access chain needs a block-storage pointer for.
  *
- * @return 0, or -1 when an access chain's result type is not a pointer or
- *         an allocation fails. */
+ * @return 0, OPENPETE_MOD_SPV_CDATA_MALFORMED when an access chain's result
+ *         type is not a pointer, or OPENPETE_MOD_SPV_CDATA_NO_MEMORY. */
 static int alloc_ids(spv_t* s, const block_t* b, newids_t* id) {
     uint32_t next = s->bound;
     const tab_t* t0 = &s->tabs[b->first_tab[0]];
@@ -449,10 +507,10 @@ static int alloc_ids(spv_t* s, const block_t* b, newids_t* id) {
         const uint32_t* ins = &s->w[i];
         if (!is_moved_chain(s, ins)) continue;
         const uint32_t* p = def_of(s, ins[1], OP_TYPE_POINTER);
-        if (!p) return -1;
+        if (!p) return OPENPETE_MOD_SPV_CDATA_MALFORMED;
         if (s->ptr_of[p[3]]) continue;
         uint32_t* nt = (uint32_t*)realloc(id->ptr_types, (size_t)(id->nptr + 1) * sizeof *nt);
-        if (!nt) return -1;
+        if (!nt) return OPENPETE_MOD_SPV_CDATA_NO_MEMORY;
         id->ptr_types = nt;
         id->ptr_types[id->nptr++] = p[3];
         s->ptr_of[p[3]] = next++;
@@ -568,53 +626,111 @@ static void spv_free(spv_t* s) {
     free(s->tabs);
 }
 
-/** @brief Build the block bytes and the rewritten module once the members are chosen.
+/** @brief Write the rewritten module once the members are chosen.
  *
- * @return 0, or -1 on an allocation failure or an unexpected access-chain type. */
-static int rewrite(spv_t* s, const block_t* b, uint32_t** out, size_t* out_n,
-                   openpete_mod_spv_cdata_t* data) {
+ * @return 0, OPENPETE_MOD_SPV_CDATA_MALFORMED for an unexpected access-chain type, or OPENPETE_MOD_SPV_CDATA_NO_MEMORY. */
+static int rewrite(spv_t* s, const block_t* b, uint32_t** out, size_t* out_n) {
     newids_t id;
     memset(&id, 0, sizeof id);
-    const size_t bytes = (b->bytes + 15u) & ~(size_t)15u;
-    uint8_t* blob = (uint8_t*)calloc(1, bytes);
     wbuf_t o = { NULL, 0, 0, 0 };
-    if (!blob || alloc_ids(s, b, &id) != 0) { free(blob); free(id.ptr_types); return -1; }
-    for (int m = 0; m < b->members; m++)
-        (void)tab_fill(s, &s->tabs[b->first_tab[m]], blob + b->offset[m]);
+    mark_dead_values(s, b);
+    const int rc = alloc_ids(s, b, &id);
+    if (rc != 0) { free(id.ptr_types); return rc; }
     emit_module(s, b, &id, &o);
     free(id.ptr_types);
-    if (o.oom) { free(o.w); free(blob); return -1; }
-    int moved = 0;
-    for (int i = 0; i < s->ntabs; i++) moved += s->tabs[i].member >= 0;
+    if (o.oom) { free(o.w); return OPENPETE_MOD_SPV_CDATA_NO_MEMORY; }
     *out = o.w;
     *out_n = o.n;
-    data->bytes = blob;
-    data->len = bytes;
-    data->tables = moved;
-    return moved;
+    return 0;
+}
+
+/** @brief Build a block's bytes and the list of its tables.
+ *
+ * @return 0, or OPENPETE_MOD_SPV_CDATA_NO_MEMORY. */
+static int block_make(const spv_t* s, const block_t* b, openpete_mod_spv_cdata_t* data) {
+    const size_t len = (b->bytes + 15u) & ~(size_t)15u;
+    uint8_t* const blob = (uint8_t*)calloc(1, len + (size_t)b->members * sizeof *data->tab);
+    if (!blob) return OPENPETE_MOD_SPV_CDATA_NO_MEMORY;
+    openpete_mod_spv_cdata_tab_t* const tab = (openpete_mod_spv_cdata_tab_t*)(void*)(blob + len);
+    int moved = 0;
+    for (int m = 0; m < b->members; m++) {
+        const tab_t* const t = &s->tabs[b->first_tab[m]];
+        (void)tab_fill(s, t, blob + b->offset[m]);
+        tab[m] = (openpete_mod_spv_cdata_tab_t){ b->offset[m], t->count * t->stride };
+    }
+    for (int i = 0; i < s->ntabs; i++) moved += s->tabs[i].member >= 0;
+    *data = (openpete_mod_spv_cdata_t){ blob, len, moved, tab, b->members };
+    return 0;
+}
+
+/** @brief Build a block and the module that reads it.
+ *
+ * @return The number of tables moved, OPENPETE_MOD_SPV_CDATA_MALFORMED or OPENPETE_MOD_SPV_CDATA_NO_MEMORY. */
+static int block_move(spv_t* s, const block_t* b, uint32_t** out, size_t* out_n, openpete_mod_spv_cdata_t* data) {
+    int rc = block_make(s, b, data);
+    if (rc == 0) rc = rewrite(s, b, out, out_n);
+    return rc == 0 ? data->tables : rc;
+}
+
+/** @brief Open a module and scan it for the tables that can move.
+ *
+ * @param s Receives the scan; spv_free whatever this returns.
+ * @param in The words.
+ * @param n Their count.
+ * @return The number of candidates, OPENPETE_MOD_SPV_CDATA_MALFORMED or OPENPETE_MOD_SPV_CDATA_NO_MEMORY. */
+static int scan(spv_t* s, const uint32_t* in, size_t n) {
+    memset(s, 0, sizeof *s);
+    if (!in || n < 5 || in[0] != SPV_MAGIC || in[3] == 0 || in[3] > (1u << 24)) return OPENPETE_MOD_SPV_CDATA_MALFORMED;
+    s->w = in;
+    s->n = n;
+    s->bound = in[3];
+    s->version = in[1] & 0x00FFFF00u;
+    if (spv_alloc(s) != 0) return OPENPETE_MOD_SPV_CDATA_NO_MEMORY;
+    if (spv_index(s) != 0) return OPENPETE_MOD_SPV_CDATA_MALFORMED;
+    if (find_candidates(s) != 0) return OPENPETE_MOD_SPV_CDATA_NO_MEMORY;
+    if (s->ntabs) scan_uses(s);
+    return s->ntabs;
 }
 
 int openpete_mod_spv_cdata_extract(const uint32_t* in, size_t n,
                                    uint32_t** out, size_t* out_n,
                                    openpete_mod_spv_cdata_t* data) {
-    memset(data, 0, sizeof *data);
-    if (!in || n < 5 || in[0] != SPV_MAGIC || in[3] == 0 || in[3] > (1u << 24)) return -1;
     spv_t s;
-    memset(&s, 0, sizeof s);
-    s.w = in;
-    s.n = n;
-    s.bound = in[3];
-    s.version = in[1] & 0x00FFFF00u;
-    int rc = -1;
-    if (spv_alloc(&s) != 0 || spv_index(&s) != 0 || find_candidates(&s) != 0) goto done;
-    rc = 0;
-    if (s.ntabs == 0) goto done;
-    scan_uses(&s);
     block_t b;
-    if (assign_members(&s, &b) == 0) goto done;
-    mark_dead_values(&s, &b);
-    rc = rewrite(&s, &b, out, out_n, data);
-done:
+    memset(data, 0, sizeof *data);
+    int rc = scan(&s, in, n);
+    if (rc > 0 && assign_members(&s, &b) == 0) rc = 0;
+    if (rc > 0) rc = block_move(&s, &b, out, out_n, data);
+    if (rc < 0) {
+        free(data->bytes);
+        memset(data, 0, sizeof *data);
+    }
     spv_free(&s);
     return rc;
+}
+
+int openpete_mod_spv_cdata_extract_as(const uint32_t* in, size_t n, const openpete_mod_spv_cdata_t* block,
+                                      uint32_t** out, size_t* out_n) {
+    spv_t s;
+    block_t b;
+    if (!block->tabs) return 0;
+    int rc = scan(&s, in, n);
+    if (rc > 0) rc = assign_block(&s, block, &b);
+    const int made = rc > 0 ? rewrite(&s, &b, out, out_n) : 0;
+    if (made != 0) rc = made;
+    spv_free(&s);
+    return rc;
+}
+
+int openpete_mod_spv_cdata_copy(openpete_mod_spv_cdata_t* to, const openpete_mod_spv_cdata_t* from) {
+    memset(to, 0, sizeof *to);
+    if (!from->bytes) return 0;
+    const size_t all = from->len + (size_t)from->tabs * sizeof *from->tab;
+    uint8_t* const bytes = (uint8_t*)malloc(all);
+    if (!bytes) return -1;
+    memcpy(bytes, from->bytes, all);
+    *to = *from;
+    to->bytes = bytes;
+    to->tab = (const openpete_mod_spv_cdata_tab_t*)(const void*)(bytes + from->len);
+    return 0;
 }

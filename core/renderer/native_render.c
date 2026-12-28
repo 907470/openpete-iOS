@@ -13253,28 +13253,29 @@ static void late_shutdown(void) {
                    "for twins that came, %s still out", s_late.plain_ahead, s_late.twin_requests, s_twins_out ? "some" : "none");
 }
 
-/** @brief Compile-pool task: build a claimed twin record (openpete_mods_twin_build). */
+/** @brief Compile-pool task: build a claimed record of filtered modules (openpete_mods_form_build). */
 static void nr_twin_task(void* tag) {
-    openpete_mods_twin_build((struct openpete_mod_twin*)tag);
+    openpete_mods_form_build((struct openpete_mod_form*)tag);
 }
 
-/** @brief Return whether a material's filtered twins are built, starting their build when nobody has.
+/** @brief Return whether a material's modules for the engine's texture filter are built, starting their build when nobody has.
  *
  * As nr_chain_compiled: with @p now the build runs here, or this waits for
  * the pool task that holds it; otherwise it is queued on the compile pool
  * and no glslang runs on this thread.
- * @param t The record, or NULL for a material without twins.
+ * @param t The material's head, or NULL for a material without twins.
  * @param now Nonzero to finish the build before returning.
  * @return 1 when built, 0 when not yet. */
 static int nr_twin_built(struct openpete_mod_twin* t, int now) {
-    if (openpete_mods_twin_state(t) == OPENPETE_MOD_TWIN_READY) return 1;
-    if (openpete_mods_twin_claim(t)) {
-        if (now) openpete_mods_twin_build(t);
-        else rhi_compile_pool_submit_task(s_nr.dev, nr_twin_task, t);
+    struct openpete_mod_form* const f = openpete_mods_twin_form(t, NULL, NULL, NULL);
+    if (openpete_mods_form_state(f) == OPENPETE_MOD_FORM_READY) return 1;
+    if (openpete_mods_form_claim(f)) {
+        if (now) openpete_mods_form_build(f);
+        else rhi_compile_pool_submit_task(s_nr.dev, nr_twin_task, f);
     } else if (now) {
         rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
     }
-    return openpete_mods_twin_state(t) == OPENPETE_MOD_TWIN_READY;
+    return openpete_mods_form_state(f) == OPENPETE_MOD_FORM_READY;
 }
 
 /** @brief Return the twin profile of the fragment module one draw-site request uses.
@@ -13288,12 +13289,12 @@ static int nr_twin_profile(const nr_mat_req* q) {
 
 /** @brief Hand the rhi the filtered module that takes the place of the fragment module one draw-site request uses (rhi_stage_twin_put); one that failed to compile hands nothing.
  *
- * @param t The material's twins, built.
+ * @param t The material's head, its record for the engine's filter built.
  * @param q The request. */
-static void nr_twin_put(const struct openpete_mod_twin* t, const nr_mat_req* q) {
+static void nr_twin_put(struct openpete_mod_twin* t, const nr_mat_req* q) {
     size_t n = 0;
     const int profile = nr_twin_profile(q);
-    const uint32_t* words = openpete_mods_twin_words(t, profile, &n);
+    const uint32_t* words = openpete_mods_form_words(openpete_mods_twin_form(t, NULL, NULL, NULL), profile, &n);
     (void)rhi_stage_twin_put(s_nr.dev, openpete_mods_twin_stage(t, profile), 0u, words, n, RHI_SPEC_MOD_TWIN);
 }
 

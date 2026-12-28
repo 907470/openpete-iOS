@@ -233,6 +233,53 @@ static void check_named(rhi_device *dev)
     rhi_compile_job_discard(dev, job);
 }
 
+/** @brief Check a stage of the engine under filters of mods: it draws the module handed over under its name, with the filtered vertex stage in the scene and with the plain one on the ground, and plain at nearest for a filter without one.
+ * @param dev The device.
+ * @param ground Whether the pipeline is the ground's.
+ * @param mod Whether its fragment stage is a material's, given as words. */
+static void check_mod_filter(rhi_device *dev, bool ground, bool mod)
+{
+    enum { A = RHI_TEX_FILTER_SCENE_BOUND, H = RHI_TEX_FILTER_BILINEAR_HALF_ART, S = 12 };
+    const char *const kind = mod ? "a material on the ground" : ground ? "the ground" : "the scene";
+    const rhi_pipeline_desc desc = { .vert_spv = ground ? "terrain.vert.spv" : "psx_scene.vert.spv",
+                                     .frag_spv = ground ? "terrain.frag.spv" : "psx_scene.frag.spv",
+                                     .terrain_pipeline = ground, .filter_twin = !ground, .frag_stage = mod ? S : 0 };
+    uint32_t w[2][OWN_WORDS], own[OWN_WORDS];
+    own_module(own);
+    for (uint32_t i = 0; i < 2; i++) { own_module(w[i]); w[i][2] = i + 1u; }
+    const uint64_t stage = mod ? S : rhi_stage_of_spv(desc.frag_spv);
+    for (uint32_t i = 0; i < 2; i++) expect("a twin handed over", kind, (int)i, rhi_stage_twin_put(dev, stage, 7 + i, w[i], OWN_WORDS, ~0u), 1);
+    /* nearest, the engine's, two of mods, one that has no module, the ground's own value of a filter */
+    const rhi_pipe_variant var = { .tex = { .used = 63, .filter = { 0, A, A, A, A, H }, .own = { 0, 0, 7, 8, 9, 7 } } };
+    rhi_compile_job *job = rhi_compile_job_new(dev, &desc, NULL, 0, mod ? own : NULL, mod ? OWN_WORDS : 0, var, 0, 0);
+    expect("a job under filters of mods", kind, 0, job != NULL, 1);
+    if (!job) return;
+    uint64_t key[RHI_PIPE_FORMS];
+    view_form_keys(dev, &job->desc, &job->info, job->tw, var, 63, VK_FALSE, key);
+    expect("the engine's filter as nearest", kind, 0, key[1] == key[0], 0);
+    expect("two filters, one key", kind, 0, key[2] == key[3] || key[2] == key[0] || key[2] == key[1], 0);
+    expect("a filter without a module, as nearest", kind, 0, key[4] == key[0], 1);
+    if (ground) expect("a filter by the ground's value, as by the scene's", kind, 0, key[5] == key[2], 1);
+    static const uint32_t k_form[6] = { 0, 0, 1, 2, 0, 1 };
+    for (int f = 0; f < (ground ? 6 : 5); f++) {
+        rhi_compile_job tw;
+        rhi_pc_variant v, of;
+        job->form = f;
+        const bool drawn = job_twin_view(job, &tw);
+        expect("a module in the stage's place", kind, f, drawn, k_form[f] != 0 || (f == 1 && !ground));
+        if (!drawn || !k_form[f]) continue;
+        expect("the module", kind, f, ((const uint32_t *)tw.fb)[2], k_form[f]);
+        expect("the plain vertex stage", kind, f, tw.vb == job->vb, ground);
+        pipe_variant_view(dev, &tw.desc, &tw.info, tw.tw, var, f, VK_FALSE, &v);
+        pipe_variant_view(dev, &job->desc, &job->info, job->tw, var, f, VK_FALSE, &of);
+        expect("the filter it is handed", kind, f, v.filter & 0xFFu, ground ? H : A);
+        expect("the key of the view, that of the job", kind, f, rhi_pc_variant_key(&v), rhi_pc_variant_key(&of));
+    }
+    rhi_compile_job_discard(dev, job);
+    twins_prune(dev);
+    expect("the twins held", kind, 0, rhi_stage_twins(dev), 0);
+}
+
 /** @brief Check that a job made before its twin came finds it when it is made anew for the variant shown.
  * @param dev The device. */
 static void check_late_twin(rhi_device *dev)
@@ -359,6 +406,9 @@ int main(void)
     check_store(&dev);
     check_late_twin(&dev);
     check_named(&dev);
+    check_mod_filter(&dev, false, false);
+    check_mod_filter(&dev, true, false);
+    check_mod_filter(&dev, true, true);
     printf("rhi_filter_const_test: %d checks, %d failed: %s\n", s_checked, s_failed, s_failed ? "FAIL" : "PASS");
     return s_failed != 0;
 }

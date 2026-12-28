@@ -93,6 +93,22 @@ int openpete_mod_shader_cache_store(const char* stamp_path, const char* key, con
  * @param path The file's path. */
 void openpete_mod_shader_dep_add(openpete_mod_glsl_deps_t* deps, const char* path);
 
+/** @brief Delete every cache file of one name, whatever source it is of.
+ *
+ * @param build_dir The cache directory.
+ * @param name The module's name, as openpete_mod_shader_stamp_path takes it. */
+void openpete_mod_shader_cache_forget(const char* build_dir, const char* name);
+
+/** @brief Delete the cache files and logs of modules with a texture filter that is no longer there.
+ *
+ * Their names hold `flt-` and the first 16 digits of the filter's key, at
+ * their beginning for a stage of the engine and behind a dot for a material.
+ * @param build_dir A mod's cache directory.
+ * @param key Returns the key of filter i, or NULL past the last.
+ * @param ud Passed to @p key.
+ * @return The number of files deleted. */
+int openpete_mod_shader_cache_sweep_filters(const char* build_dir, const char* (*key)(void* ud, int i), void* ud);
+
 /** @brief Delete the cache files of a shared name that nothing can ask for any more: each stamp that no longer holds or records no module it was made from, and the words that no stamp left names.
  *
  * A module made from other modules (a combined one) records their stamps

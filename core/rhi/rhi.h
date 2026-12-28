@@ -1226,7 +1226,9 @@ typedef struct rhi_pipeline_desc {
     uint64_t       frag_stage;  /* the id of a fragment stage given SPIR-V
                                  * words, under which rhi_stage_twin_put
                                  * files its filtered twins (filter_twin); 0
-                                 * for a stage without. Not in the desc's
+                                 * for a stage without. One given by name has
+                                 * the id of the name (rhi_stage_of_spv),
+                                 * whatever stands here. Not in the desc's
                                  * hash                                      */
     bool           uses_vram;   /* layout includes a sampler at set 0          */
     bool           uses_vram2;  /* second sampler at set 1 (e.g. the diff pass:
@@ -2337,11 +2339,17 @@ unsigned      rhi_pipeline_objects(const rhi_device *dev, unsigned *pipes);
  * @param dev Device that created the pipeline.
  * @param pipe The pipeline, or NULL (ignored). */
 void          rhi_retire_pipeline(rhi_device *dev, rhi_pipeline *pipe);
-/** @brief Hand the device the filtered twin of a fragment stage that is given as SPIR-V words.
+/** @brief Return the id that stands for a fragment stage of the engine, for the twins mods' filters have of it (rhi_stage_twin_put).
+ *
+ * @param name The .spv a description names, or NULL.
+ * @return The id, its highest bit set, which no id given to words has; 0 for NULL. */
+uint64_t      rhi_stage_of_spv(const char *name);
+/** @brief Hand the device the filtered twin of a fragment stage.
  *
  * Every pipeline whose description names the stage (rhi_pipeline_desc.frag_stage)
  * draws with it in the forms that show this filter, those that exist and
- * those to come: a rebuild request finds what is new to them. The words are
+ * those to come: a rebuild request finds what is new to them. A pipeline of
+ * the ground keeps its vertex stage and has twins of mods' filters alone. The words are
  * held once, whatever the number of pipelines. Put it right ahead of the
  * request or the pipeline that needs it: a swap and a retired pipeline let go
  * of the twins no pipeline names and of filters neither shown nor requested.
@@ -2351,7 +2359,7 @@ void          rhi_retire_pipeline(rhi_device *dev, rhi_pipeline *pipe);
  * @param own The filter's id (rhi_tex_forms.own), 0 for the engine's.
  * @param words The twin's words, copied. A second twin of the same stage and filter is ignored.
  * @param n Their count.
- * @param ids The specialization constants the engine hands it, as bits (RHI_SPEC_MOD_TWIN for a mod's); the others keep their defaults.
+ * @param ids The specialization constants the engine hands it, as bits (RHI_SPEC_MOD_TWIN or RHI_SPEC_MOD_TERRAIN for a mod's stage, all for one of the engine); the others keep their defaults.
  * @return false on no words, stage 0 or an allocation failure. */
 bool          rhi_stage_twin_put(rhi_device *dev, uint64_t stage, uint64_t own, const uint32_t *words, size_t n, uint32_t ids);
 /** @brief Return whether a registered pipeline draws a plain stage for which a filtered twin has come since the last rebuild request.

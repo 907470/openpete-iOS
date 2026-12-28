@@ -196,27 +196,57 @@ static void words_path(const char* stamp_path, const char* text, char* out, size
     snprintf(out, cap, "%.*s.%.*s%s", (int)cache_base(stamp_path), stamp_path, CACHE_DIGITS, hex, k_words_ext);
 }
 
-/** @brief Delete the files of a stamp's name that are neither the stamp nor its words: those of an earlier source or include, and the names without digits that earlier versions wrote.
+/** @brief Delete the cache files of one name but for two of them.
  *
- * @param stamp_path The stamp.
- * @param words The words' path, in the same directory. */
-static void sweep(const char* stamp_path, const char* words) {
-    const char* const slash = strrchr(stamp_path, '/');
-    if (!slash) return;
-    const char* const keep[2] = { slash + 1, words + (slash + 1 - stamp_path) };
-    const size_t base = cache_base(keep[0]);
-    char dir[OPENPETE_MOD_SHADER_CACHE_PATH_MAX], path[sizeof dir + 256];
-    snprintf(dir, sizeof dir, "%.*s", (int)(slash - stamp_path), stamp_path);
+ * Names without digits, which earlier versions wrote, are among them.
+ * @param dir The cache directory.
+ * @param name The name.
+ * @param base Its length.
+ * @param keep File names that stay, or NULL. */
+static void sweep(const char* dir, const char* name, size_t base, const char* const keep[2]) {
+    char path[OPENPETE_MOD_SHADER_CACHE_PATH_MAX + 256];
     DIR* d = opendir(dir);
     const struct dirent* de;
     while (d && (de = readdir(d)) != NULL) {
-        const char* const name = de->d_name;
-        if (strncmp(name, keep[0], base) != 0 || cache_base(name) != base) continue;
-        if (strcmp(name, keep[0]) == 0 || strcmp(name, keep[1]) == 0) continue;
-        const int n = snprintf(path, sizeof path, "%s/%s", dir, name);
+        const char* const f = de->d_name;
+        if (strncmp(f, name, base) != 0 || cache_base(f) != base) continue;
+        if (keep && (strcmp(f, keep[0]) == 0 || strcmp(f, keep[1]) == 0)) continue;
+        const int n = snprintf(path, sizeof path, "%s/%s", dir, f);
         if (n > 0 && n < (int)sizeof path) remove(path);
     }
     if (d) closedir(d);
+}
+
+void openpete_mod_shader_cache_forget(const char* build_dir, const char* name) {
+    sweep(build_dir, name, strlen(name), NULL);
+}
+
+/** @brief Return the 16 digits of the filter a file's name is of, or NULL. */
+static const char* filter_digits(const char* name) {
+    static const char k_mark[] = "flt-";
+    for (const char* p = strstr(name, k_mark); p; p = strstr(p + 1, k_mark)) {
+        const char* const at = p + sizeof k_mark - 1;
+        if ((p == name || p[-1] == '.') && strspn(at, "0123456789abcdef") == CACHE_DIGITS) return at;
+    }
+    return NULL;
+}
+
+int openpete_mod_shader_cache_sweep_filters(const char* build_dir, const char* (*key)(void* ud, int i), void* ud) {
+    char path[OPENPETE_MOD_SHADER_CACHE_PATH_MAX + 256];
+    DIR* d = opendir(build_dir);
+    const struct dirent* de;
+    int gone = 0;
+    while (d && (de = readdir(d)) != NULL) {
+        const char* const at = filter_digits(de->d_name);
+        const char* k = NULL;
+        int there = 0;
+        for (int i = 0; at && !there && (k = key(ud, i)) != NULL; i++) there = strncmp(k, at, CACHE_DIGITS) == 0;
+        if (!at || there) continue;
+        const int n = snprintf(path, sizeof path, "%s/%s", build_dir, de->d_name);
+        gone += n > 0 && n < (int)sizeof path && remove(path) == 0;
+    }
+    if (d) closedir(d);
+    return gone;
 }
 
 /* Stores begun and ended since the start: no store runs, and none has begun
@@ -235,7 +265,13 @@ int openpete_mod_shader_cache_store(const char* stamp_path, const char* key, con
     if (rc == 0) rc = op_atomic_write_file(stamp_path, text, strlen(text));
     atomic_fetch_add(&s_stores_ended, 1);
     free(text);
-    if (rc == 0 && alone) sweep(stamp_path, path);
+    const char* const slash = strrchr(stamp_path, '/');
+    if (rc == 0 && alone && slash) {
+        const char* const keep[2] = { slash + 1, path + (slash + 1 - stamp_path) };
+        char dir[OPENPETE_MOD_SHADER_CACHE_PATH_MAX];
+        snprintf(dir, sizeof dir, "%.*s", (int)(slash - stamp_path), stamp_path);
+        sweep(dir, keep[0], cache_base(keep[0]), keep);
+    }
     return rc;
 }
 

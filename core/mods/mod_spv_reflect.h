@@ -131,6 +131,16 @@ int openpete_mod_spv_fn_kills(const uint32_t* w, size_t n, const char* fn_prefix
  *         carries the name. */
 int openpete_mod_spv_fn_identity(const uint32_t* w, size_t n, const char* fn_prefix);
 
+/** @brief Count the instructions of a function with those of every function it calls in the call's place.
+ *
+ * The function is the one whose OpName starts with @p fn_prefix. Counted is
+ * what stands in its blocks; variables, labels and debug lines are not.
+ * @param w The SPIR-V words.
+ * @param n The word count.
+ * @param fn_prefix The name prefix, such as "op_material(".
+ * @return The count, at most INT32_MAX; 0 when no function carries the name; -1 for a malformed module, too many functions or calls nested too deep. */
+int32_t openpete_mod_spv_fn_size(const uint32_t* w, size_t n, const char* fn_prefix);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1685,6 +1685,8 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
             ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_form.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_stages.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
@@ -1885,6 +1887,35 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
             C_STANDARD 11 INTERPROCEDURAL_OPTIMIZATION OFF)
         add_test(NAME mod_filter_memory_test COMMAND mod_filter_memory_test)
         set_tests_properties(mod_filter_memory_test PROPERTIES LABELS "mods")
+    endif()
+
+    # mod_form_test - a texture filter and a fragment stage in one module
+    # (core/mods/mod_form.c, mod_twin.c and their builds in mod_shader.c):
+    # materials, a combined module and every stage of the engine built with
+    # filters, the form each comes to, its constant tables, whose failure a
+    # failure is, each allocation failing in turn, and a second process that has
+    # to find every module in the cache.
+    if(TARGET mod_shader_prebuilt_test AND NOT WIN32 AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        get_target_property(_form_srcs mod_shader_prebuilt_test SOURCES)
+        list(TRANSFORM _form_srcs REPLACE "^mod_shader_prebuilt_test.c$" "mod_form_test.c")
+        list(APPEND _form_srcs ${MOD_FILTER_SOURCE_SOURCES})
+        list(REMOVE_DUPLICATES _form_srcs)
+        add_executable(mod_form_test ${_form_srcs})
+        foreach(_p INCLUDE_DIRECTORIES LINK_LIBRARIES)
+            get_target_property(_v mod_shader_prebuilt_test ${_p})
+            set_target_properties(mod_form_test PROPERTIES ${_p} "${_v}")
+        endforeach()
+        target_include_directories(mod_form_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_form_test PRIVATE m)
+        target_link_options(mod_form_test PRIVATE
+            -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc)
+        set_target_properties(mod_form_test PROPERTIES
+            C_STANDARD 11 INTERPROCEDURAL_OPTIMIZATION OFF)
+        add_dependencies(mod_form_test spyro1_sdk_stage)
+        add_test(NAME mod_form_test
+                 COMMAND mod_form_test ${_shader_dir}/sdk ${CMAKE_CURRENT_SOURCE_DIR}/data/mod-filter)
+        set_tests_properties(mod_form_test PROPERTIES LABELS "mods" TIMEOUT 600)
     endif()
 
     # mod_filter_state_test - what each channel is drawn with as mods are
@@ -2739,6 +2770,8 @@ set(RHI_STRESS_SOURCES
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_form.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_stages.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c

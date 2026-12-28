@@ -60,6 +60,7 @@ typedef struct {
     int           n;
     int           overflow;
     int           changed;
+    int           no_memory;   /* an allocation failed: a failed compile says nothing about its source */
 } openpete_mod_glsl_deps_t;
 
 /* A text an include finds under its name before any directory is looked in. */
@@ -107,6 +108,11 @@ int openpete_mod_glsl_stage_from_path(const char* path);
  *         OPENPETE_MOD_GLSL_SRC_MAX (OPENPETE_MOD_GLSL_SPV_MAX for a name
  *         that ends in `.spv`), or the allocation fails. */
 char* openpete_mod_glsl_read_file(const char* path, size_t* len_out);
+
+/** @brief Return how many reads of the calling thread found no memory, so that a caller can tell such a one from a file that is not there.
+ *
+ * @return The count since the thread began. */
+unsigned openpete_mod_glsl_reads_starved(void);
 
 /** @brief A source of file contents openpete_mod_glsl_read_file asks before opening the file (openpete_mod_glsl_read_hook_set).
  *

@@ -9,6 +9,7 @@
 
 #include "mod_mat_keys.h"
 #include "openpete_mod_api.h"
+#include "openpete_texture_filter.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -64,7 +65,9 @@ static toml_datum_t text_in(openpete_mod_filters_t* f, const char* where, const 
 }
 
 int openpete_mod_filter_texels(int footprint) {
-    return footprint == OPENPETE_MOD_FILTER_2X2 ? 4 : footprint == OPENPETE_MOD_FILTER_4X4 ? 16 : 21;
+    _Static_assert(OPENPETE_MOD_FILTER_2X2 == (int)OPENPETE_FILTER_2X2 && OPENPETE_MOD_FILTER_4X4 == (int)OPENPETE_FILTER_4X4 &&
+                   OPENPETE_MOD_FILTER_5X5 == (int)OPENPETE_FILTER_5X5, "a footprint has one number");
+    return openpete_filter_texels(footprint);
 }
 
 int openpete_mod_filter_channel(const char* name) {

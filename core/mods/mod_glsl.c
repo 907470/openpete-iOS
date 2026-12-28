@@ -50,6 +50,10 @@ void openpete_mod_glsl_read_hook_set(openpete_mod_glsl_read_hook_fn fn) {
     atomic_store_explicit(&s_read_hook, fn, memory_order_release);
 }
 
+static _Thread_local unsigned t_starved;   /* reads without memory */
+
+unsigned openpete_mod_glsl_reads_starved(void) { return t_starved; }
+
 char* openpete_mod_glsl_read_file(const char* path, size_t* len_out) {
     const openpete_mod_glsl_read_hook_fn hook = atomic_load_explicit(&s_read_hook, memory_order_acquire);
     char* const served = hook ? hook(path, len_out) : NULL;
@@ -71,7 +75,7 @@ char* openpete_mod_glsl_read_file(const char* path, size_t* len_out) {
     if (n < 0 || (size_t)n > (module ? OPENPETE_MOD_GLSL_SPV_MAX : OPENPETE_MOD_GLSL_SRC_MAX)) { fclose(f); return NULL; }
     char* buf = (char*)malloc((size_t)n + 1);
     READ_STEP(MOD_LT_IO_ALLOC);
-    if (!buf) { fclose(f); return NULL; }
+    if (!buf) { t_starved++; fclose(f); return NULL; }
     size_t got = fread(buf, 1, (size_t)n, f);
     READ_STEP(MOD_LT_IO_READ);
     fclose(f);
@@ -268,6 +272,11 @@ static void deps_record(openpete_mod_glsl_deps_t* d, const char* path, const cha
     d->n++;
 }
 
+/** @brief Record that an allocation failed under a compile. */
+static void no_memory(const include_ctx_t* c) {
+    if (c->deps) c->deps->no_memory = 1;
+}
+
 /** @brief Read an include file from a directory and record the probe.
  *
  * @param c The include context.
@@ -281,10 +290,15 @@ static glsl_include_result_t* include_load(const include_ctx_t* c, const char* d
     snprintf(p, sizeof p, "%s/%s", dir, name);
     size_t len = 0;
     MOD_LT_BEGIN(lt);
+    const unsigned starved = t_starved;
     char* data = openpete_mod_glsl_read_file(p, &len);
     MOD_LT_END(MOD_LT_PRE_INC, lt);
+    if (t_starved != starved) no_memory(c);
     if (data || absent) deps_record(c->deps, p, data, len);
-    return include_result(name, data, len);
+    const int there = data != NULL;
+    glsl_include_result_t* const r = include_result(name, data, len);
+    if (there && !r) no_memory(c);
+    return r;
 }
 
 /** @brief Resolve an include against the input's named texts, the SDK shader directory, then the shader's directory.
@@ -304,9 +318,12 @@ static glsl_include_result_t* include_resolve(void* ctx_v, const char* name,
     const include_ctx_t* c = (const include_ctx_t*)ctx_v;
     (void)includer_name;
     if (depth > 8) return NULL;                       /* cycle guard */
-    for (int i = 0; i < c->in->n_texts; i++)
-        if (strcmp(c->in->texts[i].name, name) == 0)
-            return include_result(name, strdup(c->in->texts[i].text), strlen(c->in->texts[i].text));
+    for (int i = 0; i < c->in->n_texts; i++) {
+        if (strcmp(c->in->texts[i].name, name) != 0) continue;
+        glsl_include_result_t* const t = include_result(name, strdup(c->in->texts[i].text), strlen(c->in->texts[i].text));
+        if (!t) no_memory(c);
+        return t;
+    }
     glsl_include_result_t* r = include_load(c, c->in->sdk_shader_dir, name, 1);
     return r ? r : include_load(c, c->in->shader_dir, name, 0);
 }
@@ -442,6 +459,7 @@ static size_t compile_to(const openpete_mod_glsl_input_t* in, openpete_mod_glsl_
     glslang_input_t input;
     glsl_input_init(&input, &c);
     glslang_shader_t* sh = glsl_shader_new(&input, in->preamble);
+    if (!sh) no_memory(&c);
     if (!sh) return 0;
     if (!glslang_shader_preprocess(sh, &input) ||
         !glslang_shader_parse(sh, &input)) {
@@ -474,6 +492,7 @@ static size_t compile_to(const openpete_mod_glsl_input_t* in, openpete_mod_glsl_
         OPL_INFO_F("mods", "shader: glslang: %s", spv_msg);
     glslang_program_delete(prog);
     glslang_shader_delete(sh);
+    if (words && !buf) no_memory(&c);
     if (!buf) return 0;
     *out_words = buf;
     return words;
