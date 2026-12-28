@@ -159,7 +159,7 @@ const char* openpete_menu_row_label(int row);
  *
  * The text is the row's surface hint, written in the menu glyph set, or what
  * there is to say of the row's value: why a mod's texture filter is not
- * drawn, or which mod set the row.
+ * drawn and what to press where it waits for that, or which mod set the row.
  * @param row The row index.
  * @param buf Scratch space for a text that is not the row's own.
  * @param buflen Size of @p buf in bytes.
@@ -232,6 +232,13 @@ void openpete_menu_mouse_poll(void);
  * @param dx Positive steps to the next entry; zero or negative to the
  *        previous. */
 void openpete_menu_adjust(int dx);
+
+/** @brief Press the row under the cursor when its value waits for a press: a mod's texture filter that stopped an earlier run draws from then on.
+ *
+ * The caller presses nothing else with the same input, which also steps the
+ * value on a controller.
+ * @return 1 when the row took the press, else 0. */
+int openpete_menu_confirm(void);
 
 /** @brief Press the EXIT GAME row when the cursor is on it.
  *

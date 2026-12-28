@@ -73,6 +73,58 @@ typedef struct {
  * @param out Receives it. */
 void openpete_texture_filter_table(openpete_texture_filter_table_t* out);
 
+/* What the renderer tells of the tables it copied, for the mark against a
+ * filter that stops the graphics card (core/mods/mod_filter_mark.h):
+ *
+ *   openpete_texture_filter_drawing(&t)     it asks for the pipelines of a table
+ *   openpete_texture_filter_presented(n)    a picture with table n was presented
+ *   openpete_texture_filter_device_lost()   the graphics device was lost
+ *
+ * Every table is announced, one without filters and one of a built-in too.
+ * The table before goes on being drawn until all pipelines of the new one
+ * stand, so between the two calls both tables count: the filters of either
+ * that are new to the run have a line in the file and collect the presents of
+ * the tables that hold them. With the first present of the new table the one
+ * before is over, and the lines of filters that the new one does not hold go.
+ * A table that is asked for while the one before it was never presented takes
+ * its place: that one leaves no line, but for filters the new one or the one
+ * in the picture holds. It must then be neither presented nor compiled any
+ * more, since nothing would tell of it if it stopped the game; to go back to
+ * it is to ask for it again.
+ *
+ * One exception: a filter that got its line for the third time in a run and is
+ * then left keeps it until the table in the picture has had
+ * OPENPETE_MOD_FILTER_MARK_PRESENTS presents. A mod that goes to and fro all
+ * the time would otherwise have the disk written at every turn, while a filter
+ * held for nothing costs the player one press. */
+
+/** @brief Tell that the renderer asks for the pipelines of a table; once for each table, ahead of the first pipeline that is compiled for it, on whatever thread.
+ *
+ * Ahead of the compile and not of the first submission, since a graphics
+ * driver may stop while it compiles. When a filter of the table is new to the
+ * run its line is on the disk before this returns, so the call may wait for
+ * the disk. Any one thread at a time.
+ * @param t The table, copied by openpete_texture_filter_table. */
+void openpete_texture_filter_drawing(const openpete_texture_filter_table_t* t);
+
+/** @brief Tell that a picture was handed to the screen, after each present; any one thread at a time, and never waits.
+ *
+ * The first one of a table makes it the table in the picture. A filter whose
+ * tables were presented often enough (OPENPETE_MOD_FILTER_MARK_PRESENTS) is
+ * harmless, and its line goes at the next tick boundary.
+ * @param serial The serial of the table that the picture was drawn with, which is the one before as long as the new one's pipelines are made. */
+void openpete_texture_filter_presented(uint32_t serial);
+
+/** @brief Tell that the graphics device was lost, before the shutdown is asked for: the file then stays as it is; any thread. */
+void openpete_texture_filter_device_lost(void);
+
+/** @brief Report whether the choice in force is held back, since one of its mod's filters stopped an earlier run, until the player lets it draw; any thread.
+ *
+ * True until the tick boundary after the player did. No choice lets it draw.
+ * @param go 1 when the player does: the mod's filters then draw for this run.
+ * @return 1 when it is, or was until this call, else 0. */
+int openpete_texture_filter_try(int go);
+
 /** @brief Return the serial of the table in force without copying it; any thread.
  *
  * @return The serial. */
@@ -131,12 +183,18 @@ typedef struct {
     int                                    n;
     openpete_texture_filter_offer_t        now;    /* the choice it looked at           */
     const char*                            words;  /* how it stands, "" when it is drawn; a constant string */
+    int                                    held;   /* it is not drawn until the player lets it (openpete_texture_filter_try) */
 } openpete_texture_filter_offers_t;
 
 /** @brief Replace what the menus are offered; the sync of the mods alone calls it.
  *
  * @param offers The offers, copied. */
 void openpete_texture_filter_offers_put(const openpete_texture_filter_offers_t* offers);
+
+/** @brief Report whether the choice in force is held back, as the last sync found it; any thread.
+ *
+ * @return 1 or 0. */
+int openpete_texture_filter_held(void);
 
 /** @brief Copy one of the values that the TEX FILTER row offers: the built-ins, the mods that are on and a choice, and the choice in force when it is none of these; any thread.
  *

@@ -22,6 +22,7 @@ static openpete_texture_filter_offer_t* s_mods OP_GUARDED_BY_CAP(s_choice_lock);
 static int                 s_mods_n OP_GUARDED_BY_CAP(s_choice_lock);
 static openpete_texture_filter_offer_t  s_now OP_GUARDED_BY_CAP(s_choice_lock);    /* the choice it looked at    */
 static const char*         s_words OP_GUARDED_BY_CAP(s_choice_lock) = "";
+static int                 s_now_held OP_GUARDED_BY_CAP(s_choice_lock);
 static _Atomic unsigned    s_touched = 1;   /* thread-roles: raised on any thread, read by the sync */
 
 /** @brief Lock the choice, spinning over the other side's copy of a few texts. */
@@ -82,6 +83,7 @@ void openpete_texture_filter_offers_put(const openpete_texture_filter_offers_t* 
     s_mods_n = mods ? offers->n : 0;
     s_now = offers->now;
     s_words = offers->words;
+    s_now_held = offers->held;
     choice_unlock();
     free(old);
 }
@@ -124,4 +126,11 @@ const char* openpete_texture_filter_standing(char* label, size_t cap) {
     const char* words = strcmp(s_choice, s_now.choice) == 0 ? s_words : "";
     choice_unlock();
     return words;
+}
+
+int openpete_texture_filter_held(void) {
+    choice_lock();
+    const int held = s_now_held && strcmp(s_choice, s_now.choice) == 0;
+    choice_unlock();
+    return held;
 }

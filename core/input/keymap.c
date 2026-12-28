@@ -904,7 +904,7 @@ static int km_ctx_overlap(int a, int b) {
  * reads L3), OPK_MENU with OPK_MENU_CLOSE (the host loop ignores the
  * release of a menu_close source held from before the menu opened), and
  * OPK_MENU_RIGHT with OPK_MENU_SELECT (a menu row is either a value row or
- * an action row). A hold: pad source on a host action against the same
+ * an action row, and a value that waits for a press takes only that). A hold: pad source on a host action against the same
  * plain pad input on a pad action is deliberate by km_hold_overlap, not by
  * this table. openpete_keymap_resolve() logs no warning for them, so a
  * stock boot stays silent, but still collects them, and --keys-report
@@ -927,7 +927,7 @@ static int km_overlap_is_intentional(int a, int b, const char** why) {
     }
     if (lo == OPK_MENU_RIGHT && hi == OPK_MENU_SELECT) {
         *why = "cross is 'increase' on a value row and 'activate' on an "
-               "action row; a row is only ever one of the two";
+               "action row; a row takes only one of the two";
         return 1;
     }
     return 0;

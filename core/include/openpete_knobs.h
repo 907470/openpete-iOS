@@ -264,11 +264,14 @@ typedef struct knob_desc {
      * time. choice_at copies the i-th value the row offers now, enum_values
      * included, and its caption, and returns 0 past the last; takes reports
      * whether a text is a value, offered or not; note writes what is to be
-     * said of the value in force, "" for nothing. NULL = enum_values are all
-     * there is. Any thread. */
+     * said of the value in force, "" for nothing; confirm reports whether
+     * that value waits for a press of the player's before it does anything,
+     * and with 1 takes the press. NULL = enum_values are all there is. Any
+     * thread. */
     int  (*choice_at)(const struct knob_desc *k, int i, char *value, size_t vcap, char *caption, size_t ccap);
     int  (*takes)(const char *v);
     void (*note)(char *buf, size_t cap);
+    int  (*confirm)(int go);
 } knob_desc_t;
 
 /* Arity of a row's flag: the default, a flag that takes no value

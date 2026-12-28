@@ -1422,7 +1422,7 @@ static void knob_widget_enum(knob_desc_t *k)
                    (idx >= 0 && idx < k->enum_count) ? k->enum_values[idx] : "?");
 }
 
-/** @brief Draw a choice knob as a drop-down of the values it offers now, applied on each pick, and under it what there is to say of the value in force.
+/** @brief Draw a choice knob as a drop-down of the values it offers now, applied on each pick, and under it what there is to say of the value in force, with a button where that value waits for one.
  *
  * A queued write that is not yet drained shows as the value. */
 // host-control: drawer
@@ -1446,7 +1446,12 @@ static void knob_widget_choice(knob_desc_t *k)
     }
     char note[KNOB_STR_MAX] = "";
     if (k->note) k->note(note, sizeof note);
+    const bool waits = k->confirm && k->confirm(0);
+    if (waits) ImGui::AlignTextToFramePadding();
     if (note[0]) ImGui::TextDisabled("%s", note);
+    if (!waits) return;
+    ImGui::SameLine();
+    if (ImGui::Button("Try it") && k->confirm(1)) OPL_INFO_F("devui", "%s = %s: tried", k->id, now);
 }
 
 /** @brief Draw an action knob as a captioned button that fires its setter with 1.0; its status text is the button's tooltip.

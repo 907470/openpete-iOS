@@ -9,6 +9,7 @@
 
 #include "mod_filter_state.h"
 
+#include "mod_filter_mark.h"
 #include "mod_filter_store.h"
 #include "openpete_log.h"
 #include "openpete_mods.h"
@@ -145,6 +146,7 @@ static const openpete_filter_t* arm_one(const openpete_mod_filter_t* row, const 
     snprintf(path, sizeof path, "%s/%s", dir, row->shader);
     if (f) {
         log_notes(path, &r.notes);
+        OPL_DEBUG_F("mods", "%s: texture filter \"%s\" has the key %s", id, row->name, f->key);
         return f;
     }
     shader_log(dir, row->shader, r.line, r.why);
@@ -310,7 +312,11 @@ static openpete_mod_filter_state_t table_make(const openpete_mod_filter_source_m
     }
     int i = 0;
     while (i < n && strcmp(rows[i].id, id) != 0) i++;
-    const openpete_mod_filter_state_t state = openpete_mod_filter_pick(rows, n, id, i == n ? absence(id) : OPENPETE_MOD_FILTER_DRAWN, t);
+    openpete_mod_filter_state_t state = openpete_mod_filter_pick(rows, n, id, i == n ? absence(id) : OPENPETE_MOD_FILTER_DRAWN, t);
+    if (state == OPENPETE_MOD_FILTER_DRAWN && openpete_mod_filter_mark_holds(t)) {
+        openpete_mod_filter_table_blank(t, id);
+        state = OPENPETE_MOD_FILTER_STOPPED;
+    }
     openpete_mod_filter_table_text(t, state, i < n ? &rows[i] : NULL, text, cap);
     return state;
 }
@@ -325,7 +331,7 @@ static openpete_mod_filter_state_t table_make(const openpete_mod_filter_source_m
 static void offers_make(const openpete_mod_filter_source_mod_t* rows, int n, const char* choice, openpete_mod_filter_state_t state) {
     const openpete_mod_filter_source_mod_t** part = (const openpete_mod_filter_source_mod_t**)calloc((size_t)n + 1u, sizeof *part);   // NOLINT(bugprone-sizeof-expression): an array of pointers
     openpete_texture_filter_offer_t* offer = (openpete_texture_filter_offer_t*)calloc((size_t)n + 1u, sizeof *offer);
-    openpete_texture_filter_offers_t o = { .mods = offer, .words = openpete_mod_filter_state_words(state) };
+    openpete_texture_filter_offers_t o = { .mods = offer, .words = openpete_mod_filter_state_words(state), .held = state == OPENPETE_MOD_FILTER_STOPPED };
     const char* id = openpete_texture_filter_mod_of(choice);
     int off = -1;   /* the chosen mod, when it is none of the offers */
     snprintf(o.now.choice, sizeof o.now.choice, "%s", choice);
@@ -347,6 +353,7 @@ static void offers_make(const openpete_mod_filter_source_mod_t* rows, int n, con
 void openpete_mods_filters_sync(const openpete_mod_filter_loader_t* loader) {
     static atomic_uint s_seen;
     const unsigned touched = openpete_texture_filter_touched();
+    openpete_mod_filter_mark_tick();
     if (atomic_exchange(&s_seen, touched) == touched) return;
     openpete_texture_filter_table_t t;
     char text[1024], choice[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];

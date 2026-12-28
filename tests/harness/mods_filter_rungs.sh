@@ -282,11 +282,17 @@ if [ "$PG_GAME" = spyro-1 ]; then
     ft_leg "rewound" "$FT_SET" "$out"
 fi
 
+# ft_keys <file> <key...> - keys for a run, one after another.
+ft_keys() {
+    local out="$1" k f=300; shift
+    for k; do printf '%s keydown %s\n%s keyup %s\n' "$f" "$k" $((f + 4)) "$k"; f=$((f + 8)); done > "$out"
+}
+
 # ft_menu <dir> <file> <id> - a run on a config file whose [saved] zone chooses
 # mod <id>, with the settings menu opened on it: TEX FILTER is looked at, then
 # stepped when a fourth argument says so, else FOV is, which writes the file.
 ft_menu() {
-    local d="$1" cfg="$2" id="$3" step="${4:-}" k f=300
+    local d="$1" cfg="$2" id="$3" step="${4:-}" k
     rm -f "$cfg" "$WORK/ft-menu.txt" "$WORK/ft-menu.log"
     printf 'fov = 0\n\n# >>> openpete managed settings - written by the in-game menus <<<\n[saved]\ntexture_filter = "mod:%s"\n' "$id" > "$cfg"
     local -a keys=(Escape Down Down Down)
@@ -294,7 +300,7 @@ ft_menu() {
     keys+=(Down Down Down Down Down Down Down)
     for k in $step; do keys+=("$k"); done
     keys+=(Escape)
-    for k in "${keys[@]}"; do printf '%s keydown %s\n%s keyup %s\n' "$f" "$k" $((f + 4)) "$k"; f=$((f + 8)); done > "$WORK/ft-menu.txt"
+    ft_keys "$WORK/ft-menu.txt" "${keys[@]}"
     local root; root="$(op_sandbox_run_root)" && op_sandbox_xdg "$root" &&
     op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_SANDBOX="$root" OPENPETE_CARD_DIR="$root/cards" "${OP_SANDBOX_XDG_ENV[@]}" \
         OPENPETE_MOUSE_INJECT="$WORK/ft-menu.txt" timeout -k 10 300 "$BIN" --game "$PG_GAME" --headless --config "$cfg" \
@@ -324,6 +330,59 @@ else
 fi
 if grep -qx 'texture_filter = "mod:ft-wrong"' "$WORK/ft-menu.toml"; then ok "the last step is saved"
 else bad "saved: $(grep texture_filter "$WORK/ft-menu.toml")"; fi
+
+say "texture filters: a filter that the last run stopped with"
+# ft_marked <log> <frames> <env...> - a run in a sandbox whose state directory holds a mark, with the options in FT_ARGS.
+FT_ARGS=(--no-config)
+FT_STATE="$WORK/ft-state"
+ft_marked() {
+    local log="$1" frames="$2"; shift 2
+    op_sandbox_xdg "$FT_STATE" &&
+    op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_SANDBOX="$FT_STATE" OPENPETE_CARD_DIR="$FT_STATE/cards" "${OP_SANDBOX_XDG_ENV[@]}" "$@" \
+        timeout -k 10 300 "$BIN" --game "$PG_GAME" --headless "${FT_ARGS[@]}" --disc "$DISC" --disc-cache 0 --no-card --mute 1 \
+        --vibration 0 --mods-dir "$ft" --texture-filter mod:ft-plain --frame-limit "$frames" > "$log" 2>&1
+}
+rm -rf "${FT_STATE:?}"
+FT_MARK="$FT_STATE/state/openpete/texture-filter.mark"
+echo ft-plain > "$ft/enabled.txt"
+ft_marked "$WORK/ft-mark.log" 100 OPENPETE_LOG=mods:debug
+ft_leg "no mark: drawn" "mod:ft-plain $FT_ON" "$(cat "$WORK/ft-mark.log")"
+if [ -e "$FT_MARK" ]; then bad "a run without a renderer left a mark"; else ok "a run without a renderer leaves no mark"; fi
+key="$(sed -n 's/.*texture filter "soft" has the key \([0-9a-f]\{64\}\)$/\1/p' "$WORK/ft-mark.log" | head -1)"
+mkdir -p "${FT_MARK%/*}"
+echo "new $key" > "$FT_MARK"
+ft_marked "$WORK/ft-mark.log" $((400 + KEY0)) OPENPETE_LIVE_SWITCH='60:texture_filter=nearest,90:texture_filter=mod:ft-plain'
+ft_leg "a mark: nearest, also when the player steps away and back" \
+    "mod:ft-plain $FT_NONE, STOPPED THE GAME
+nearest
+mod:ft-plain $FT_NONE, STOPPED THE GAME" "$(cat "$WORK/ft-mark.log")"
+if grep -q "$key" "$FT_MARK"; then ok "the mark stays"; else bad "a choice of the player's took the mark away"; fi
+# ft_press <what> <keys> <want> - the menu on TEX FILTER with a mark, and one or more keys.
+ft_press() {
+    # shellcheck disable=SC2086   # a list of keys
+    ft_keys "$WORK/ft-menu.txt" Escape Down Down Down Down Down Down Down Down Down Down $2 Escape
+    ft_marked "$WORK/ft-mark.log" $((600 + KEY0)) OPENPETE_MOUSE_INJECT="$WORK/ft-menu.txt"
+    ft_leg "$1" "mod:ft-plain $FT_NONE, STOPPED THE GAME$3" "$(cat "$WORK/ft-mark.log")"
+    if grep -q "$key" "$FT_MARK"; then ok "$1: in the file until it is drawn"; else bad "$1: the mark is gone"; fi
+}
+FT_ARGS=(--no-config --renderer vk)
+ft_press "Enter on the row lets it draw" Return "
+mod:ft-plain $FT_ON"
+ft_press "Right on the row steps past it" Right "
+nearest"
+ft_press "Enter on the row below does not let it draw" "Down Return" ""
+if grep -q 'menu: cursor: \[DITHER\]' "$WORK/ft-mark.log"; then ok "the cursor was on DITHER"; else bad "the cursor never came to DITHER"; fi
+printf '[keys.host]\nmenu_right = "Right,Return"\n' > "$WORK/ft-keys.toml"
+FT_ARGS=(--config "$WORK/ft-keys.toml" --renderer vk)
+ft_press "a key that is both, as Cross is, lets it draw and does not step" Return "
+mod:ft-plain $FT_ON"
+FT_ARGS=(--no-config)
+echo "new $key" > "$FT_MARK"
+echo ft-self > "$ft/enabled.txt"
+ft_marked "$WORK/ft-mark.log" 100
+ft_leg "a mod that chooses itself does not take its mark away" "mod:ft-self $FT_NONE, STOPPED THE GAME" \
+    "$(sed '/table [0-9]*: mod:ft-plain/d' "$WORK/ft-mark.log")"
+rm -f "${FT_MARK:?}"
 
 # A boot-disabled mod is loaded in a windowed run alone; it is entered at its
 # first enable, which waits for the prepare worker to check its file.

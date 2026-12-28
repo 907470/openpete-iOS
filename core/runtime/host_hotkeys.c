@@ -323,8 +323,12 @@ static void menu_open_input(void)
         if (openpete_key_pressed(OPK_MENU_UP))    openpete_menu_nav(-1);
         if (openpete_key_pressed(OPK_MENU_DOWN))  openpete_menu_nav(+1);
         if (openpete_key_pressed(OPK_MENU_LEFT))  openpete_menu_adjust(-1);
-        if (openpete_key_pressed(OPK_MENU_RIGHT)) openpete_menu_adjust(+1);
-        if (openpete_key_pressed(OPK_MENU_SELECT)) openpete_menu_activate();
+        /* Cross is both; a value that waits for a press takes it and does
+         * not step. */
+        const bool select = openpete_key_pressed(OPK_MENU_SELECT), right = openpete_key_pressed(OPK_MENU_RIGHT);
+        const bool taken = select && openpete_menu_confirm();
+        if (right && !taken)  openpete_menu_adjust(+1);
+        if (select && !taken) openpete_menu_activate();
         /* Pointer: hover, click, wheel, the X glyph. After the
          * keys so a key and a click in one iteration apply in
          * a fixed order. */

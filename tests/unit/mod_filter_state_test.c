@@ -8,17 +8,23 @@
  * texel. */
 #include "mod_filter_state.h"
 
+#include "mod_filter_mark.h"
 #include "mod_filter_store.h"
 #include "openpete_mod_api.h"
 #include "openpete_native_render.h"
+#include "openpete_paths.h"
 #include "../../third_party/tomlc99/toml.h"
 
 #include <SDL3/SDL.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 
 static int s_failed, s_checked;
 #define CHECK(c, ...) \
@@ -454,8 +460,10 @@ static int SDLCALL race_draw(void* arg) {
         if (openpete_texture_filter_serial() != t[last].serial) {
             last ^= 1u;
             openpete_texture_filter_table(&t[last]);
+            openpete_texture_filter_drawing(&t[last]);
             (void)SDL_AddAtomicInt(&s_seen, 1);
         }
+        for (int k = 0; k < OPENPETE_MOD_FILTER_MARK_PRESENTS; k++) openpete_texture_filter_presented(t[last].serial);
         for (int k = 0; k < 2; k++)
             for (int i = 0; i < t[k].filters; i++) read += strlen(t[k].filter[i]->text) == t[k].filter[i]->len;
     }
@@ -477,6 +485,19 @@ static int SDLCALL race_check(void* arg) {
     return 0;
 }
 
+/** @brief Read what the row shows and press it, as the menus do, until the loader stops. */
+static int SDLCALL race_menu(void* arg) {
+    char label[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
+    openpete_texture_filter_offer_t o;
+    while (!SDL_GetAtomicInt(&s_stop)) {
+        for (int i = 0; openpete_texture_filter_offer(i, &o); i++) { }
+        (void)openpete_texture_filter_standing(label, sizeof label);
+        (void)openpete_texture_filter_try(1);
+    }
+    (void)arg;
+    return 0;
+}
+
 /** @brief Set and unset a channel, as a mod's C code does from a thread of its own, until the loader stops. */
 static int SDLCALL race_code(void* arg) {
     while (!SDL_GetAtomicInt(&s_stop)) {
@@ -488,13 +509,58 @@ static int SDLCALL race_code(void* arg) {
     return 0;
 }
 
-/** @brief The loader changes mods and the choice while the other threads run; what it proves it proves under ThreadSanitizer. */
+/** @brief Ask for tables with a made-up filter each and present them, then stop the others. */
+static int SDLCALL race_mark(void* arg) {
+    static openpete_filter_t s_filter[40];
+    openpete_texture_filter_table_t t = { .serial = 1000000, .by_mod = 1, .id = "made-up", .filters = 1 };
+    for (int k = 0; k < 400; k++) {
+        openpete_filter_t* f = &s_filter[k % 40];
+        snprintf(f->key, sizeof f->key, "%064x", k % 40);
+        t.filter[0] = f;
+        t.serial++;
+        openpete_texture_filter_drawing(&t);
+        for (int i = 0; i < 30; i++) openpete_texture_filter_presented(t.serial);
+    }
+    SDL_SetAtomicInt(&s_stop, 1);
+    (void)arg;
+    return 0;
+}
+
+/** @brief Find one mod after another held and press the row. */
+static int SDLCALL race_try(void* arg) {
+    openpete_texture_filter_offers_t o = { .words = "", .held = 1 };
+    for (int k = 0; !SDL_GetAtomicInt(&s_stop); k++) {
+        snprintf(o.now.choice, sizeof o.now.choice, "mod:m%d", k % 100);
+        openpete_texture_filter_offers_put(&o);
+        (void)openpete_texture_filter_choose(o.now.choice);
+        (void)openpete_texture_filter_try(1);
+    }
+    (void)arg;
+    return 0;
+}
+
+/** @brief Return the mark's file. */
+static const char* mark_path(void) {
+    static char path[1400];
+    snprintf(path, sizeof path, "%s/texture-filter.mark", s_dir);
+    return path;
+}
+
+/** @brief The loader changes mods and the choice while the other threads run, one filter is held at first, and the mark is written; what it proves it proves under ThreadSanitizer. */
 static void racing(void) {
     openpete_texture_filter_table_t t;
     SDL_SetAtomicInt(&s_stop, 0);
     load(A, SOFT WIDE TABLE "terrain = 'soft'\n");
+    (void)openpete_texture_filter_choose("mod:one");
+    (void)tick(&t);
+    FILE* m = t.filters ? fopen(mark_path(), "w") : NULL;
+    if (m) fprintf(m, "new %s\n", t.filter[0]->key);
+    CHECK(m && fclose(m) == 0, "a held filter");
+    openpete_mod_filter_mark_boot(mark_path());
+    load(A, SOFT WIDE TABLE "terrain = 'soft'\n");
     load(B, WIDE TABLE "terrain = 'wide'\n");
-    SDL_Thread* run[3] = { SDL_CreateThread(race_draw, "draw", NULL), SDL_CreateThread(race_check, "check", NULL), SDL_CreateThread(race_code, "code", NULL) };
+    SDL_Thread* run[4] = { SDL_CreateThread(race_draw, "draw", NULL), SDL_CreateThread(race_check, "check", NULL), SDL_CreateThread(race_code, "code", NULL),
+                           SDL_CreateThread(race_menu, "menu", NULL) };
     for (int k = 0; k < 120; k++) {
         char text[300];
         snprintf(text, sizeof text, SOFT_TEXT("%d"), k);
@@ -505,8 +571,20 @@ static void racing(void) {
         (void)tick(&t);
     }
     SDL_SetAtomicInt(&s_stop, 1);
-    for (int i = 0; i < 3; i++) SDL_WaitThread(run[i], NULL);
+    for (int i = 0; i < 4; i++) SDL_WaitThread(run[i], NULL);
     CHECK(SDL_GetAtomicInt(&s_seen) > 2, "%d tables were seen", SDL_GetAtomicInt(&s_seen));
+    /* The mark by itself: the renderer, the sim thread's tick and question, and a menu whose presses each let another mod go. */
+    SDL_SetAtomicInt(&s_stop, 0);
+    run[0] = SDL_CreateThread(race_mark, "mark", NULL);
+    run[1] = SDL_CreateThread(race_try, "try", NULL);
+    while (!SDL_GetAtomicInt(&s_stop)) {
+        openpete_mod_filter_mark_tick();
+        (void)openpete_mod_filter_mark_holds(&t);
+    }
+    for (int i = 0; i < 2; i++) SDL_WaitThread(run[i], NULL);
+    openpete_mod_filter_mark_close();
+    openpete_mod_filter_mark_boot(NULL);
+    (void)openpete_texture_filter_choose("nearest");
 }
 
 /** @brief A choice that stands another way is told once, the table being as empty as before. */
@@ -670,6 +748,577 @@ static void from_code(void) {
     SET(1, OP_CHAN_MOBY, "soft", "!- - - - - - -");
 }
 
+#ifndef _WIN32   /* fork, link, and an fsync of the test's own */
+/* How often a file was forced to the disk, and what runs while it is. */
+static int s_syncs;
+static void (*s_at_sync)(void);
+int fsync(int fd) {
+    (void)fd;
+    s_syncs++;
+    if (s_at_sync) s_at_sync();
+    return 0;
+}
+
+/* A game that is played in a process of its own. */
+typedef enum { KILLED, ENDED, LOST } end_t;
+typedef struct {
+    const char* what;
+    int         drawing;    /* the renderer takes filters             */
+    int         presents;   /* with the table of mod one              */
+    int         others;     /* with a table that is not the one drawn */
+    end_t       end;
+    int         held;       /* what the next start does with mod one  */
+    int         tried;      /* the player presses the row             */
+} game_t;
+
+/** @brief Start a game: read the mark and draw with a mod.
+ * @return What tick returns. */
+static const char* start(const char* choice, openpete_texture_filter_table_t* t) {
+    openpete_mod_filter_mark_boot(mark_path());
+    (void)openpete_texture_filter_choose(choice);
+    openpete_texture_filter_touch();
+    return tick(t);
+}
+
+/** @brief Play a game in a process of its own and wait for its end. */
+static void play(const game_t* g, const char* choice) {
+    openpete_mod_filter_mark_boot(NULL);   /* the game before has ended */
+    const pid_t pid = fork();
+    if (pid < 0) { perror("fork"); exit(1); }
+    if (pid > 0) { waitpid(pid, NULL, 0); return; }
+    openpete_texture_filter_table_t t;
+    (void)start(choice, &t);
+    if (g->tried) {
+        (void)openpete_texture_filter_try(1);
+        (void)tick(&t);
+    }
+    if (g->drawing) openpete_texture_filter_drawing(&t);
+    for (int i = 0; i < g->presents; i++) openpete_texture_filter_presented(t.serial);
+    for (int i = 0; i < g->others; i++) openpete_texture_filter_presented(t.serial + 1u);
+    if (g->end == LOST) openpete_texture_filter_device_lost();
+    (void)tick(&t);
+    if (g->end == KILLED) (void)raise(SIGKILL);
+    openpete_mod_filter_mark_close();
+    _exit(0);
+}
+
+/** @brief Return whether the choice stands as stopped, with its hint and with nothing drawn. */
+static int is_held(const openpete_texture_filter_table_t* t) {
+    char label[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
+    return t->by_mod && t->filters == 0 && strncmp(openpete_texture_filter_standing(label, sizeof label), "STOPPED THE GAME", 16) == 0;
+}
+
+/** @brief Return how many lines a mark's file has for a filter. */
+static int lines_in(const char* path, const openpete_filter_t* f) {
+    char line[128];
+    int n = 0;
+    FILE* m = fopen(path, "r");
+    while (m && fgets(line, sizeof line, m)) n += strstr(line, f->key) != NULL;
+    if (m) fclose(m);
+    return n;
+}
+
+/** @brief Return whether the mark's file has a line for a filter. */
+static int in_file(const openpete_filter_t* f) { return lines_in(mark_path(), f); }
+
+/** @brief Hand presents of a table to the screen and end the tick. */
+static void present(const openpete_texture_filter_table_t* t, int n) {
+    openpete_texture_filter_table_t now;
+    while (n-- > 0) openpete_texture_filter_presented(t->serial);
+    (void)tick(&now);
+}
+
+/** @brief Choose another table and ask for its pipelines. */
+static void ask(const char* choice, openpete_texture_filter_table_t* t) {
+    (void)openpete_texture_filter_choose(choice);
+    (void)tick(t);
+    openpete_texture_filter_drawing(t);
+}
+
+/** @brief A filter that the game stopped with is not drawn at the next start, and one that was drawn, or that the player ended the game with, is. */
+static void marked(void) {
+    static const game_t k_games[] = {
+        { "killed before the first present", 1, 0, 0, KILLED, 1, 0 },
+        { "killed one present too early", 1, OPENPETE_MOD_FILTER_MARK_PRESENTS - 1, 0, KILLED, 1, 0 },
+        { "killed later", 1, OPENPETE_MOD_FILTER_MARK_PRESENTS, 0, KILLED, 0, 0 },
+        { "killed, the presents another table's", 1, 5, 500, KILLED, 1, 0 },
+        { "killed, and no renderer draws filters", 0, 0, 0, KILLED, 0, 0 },
+        { "ended by the player at once", 1, 3, 0, ENDED, 0, 0 },
+        { "the graphics device lost late", 1, OPENPETE_MOD_FILTER_MARK_PRESENTS, 0, LOST, 1, 0 },
+        { "the graphics device lost", 1, 3, 0, LOST, 1, 0 },
+    };
+    openpete_texture_filter_table_t t;
+    load(A, SOFT TABLE "terrain = 'soft'\n");
+    load(B, WIDE TABLE "terrain = 'wide'\n");
+    for (size_t i = 0; i < sizeof k_games / sizeof *k_games; i++) {
+        remove(mark_path());
+        play(&k_games[i], "mod:one");
+        (void)start("mod:one", &t);
+        CHECK(is_held(&t) == k_games[i].held, "%s: held %d", k_games[i].what, is_held(&t));
+        CHECK((access(mark_path(), F_OK) == 0) == k_games[i].held, "%s: the file", k_games[i].what);
+    }
+    /* The last of them left one held: it stays over an orderly game with
+     * another mod, whose own filter is drawn, until the player chooses. */
+    const game_t other = { "another mod", 1, 3, 0, ENDED, 0, 0 };
+    play(&other, "mod:two");
+    CHECK(strcmp(start("mod:two", &t), "1.2 - - - - - -") == 0, "the other mod draws");
+    (void)start("mod:one", &t);
+    CHECK(is_held(&t), "held after a game with another mod");
+    char now[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
+    openpete_texture_filter_chosen(now, sizeof now);
+    CHECK(strcmp(now, "mod:one") == 0, "the choice is kept: %s", now);
+    /* No choice lets it go, the player's neither: not nearest, not another
+     * mod, not the same one again. */
+    static const char* const k_steps[] = { "nearest", "bilinear", "mod:two", "mod:one" };
+    for (int i = 0; i < 4; i++) {
+        (void)openpete_texture_filter_choose(k_steps[i]);
+        (void)tick(&t);
+        CHECK(is_held(&t) == (i == 3) && openpete_texture_filter_try(0) == (i == 3), "%s: held %d, waits %d", k_steps[i], is_held(&t), openpete_texture_filter_try(0));
+        CHECK(access(mark_path(), F_OK) == 0, "%s: the file is gone", k_steps[i]);
+    }
+    CHECK(strcmp(start("mod:two", &t), "1.2 - - - - - -") == 0 && !openpete_texture_filter_try(1), "a press on a mod that is drawn");
+    CHECK(start("mod:one", &t) && is_held(&t), "the press on another mod let it go");
+    /* Nor does one that comes between a choice and the tick that looks at it, also where the new choice is held too. */
+    load(B, SOFT TABLE "terrain = 'soft'\n");
+    put(B, "soft.glsl", SOFT_TEXT("0"));
+    load(B, SOFT TABLE "terrain = 'soft'\n");
+    (void)openpete_texture_filter_choose("mod:two");
+    CHECK(!openpete_texture_filter_try(1), "a press on a choice that no tick has looked at");
+    (void)tick(&t);
+    CHECK(is_held(&t), "that press let the other mod go");
+    files(B);
+    load(B, WIDE TABLE "terrain = 'wide'\n");
+    CHECK(start("mod:one", &t) && is_held(&t), "held after it");
+    /* The press does, for the run; the file keeps it until it has drawn. */
+    CHECK(openpete_texture_filter_try(1) == 1, "the press");
+    TICK("0.4 - - - - - -");
+    CHECK(!openpete_texture_filter_try(0) && in_file(t.filter[0]) == 1, "pressed: waits %d, %d lines", openpete_texture_filter_try(0), in_file(t.filter[0]));
+    static const game_t k_tried[] = {
+        { "tried, and killed at once", 1, 0, 0, KILLED, 1, 1 },
+        { "tried, and ended by the player at once", 1, 3, 0, ENDED, 1, 1 },
+        { "tried, and the device lost", 1, 3, 0, LOST, 1, 1 },
+        { "tried, and killed later", 1, OPENPETE_MOD_FILTER_MARK_PRESENTS, 0, KILLED, 0, 1 },
+    };
+    for (size_t i = 0; i < sizeof k_tried / sizeof *k_tried; i++) {
+        play(&k_tried[i], "mod:one");
+        (void)start("mod:one", &t);
+        CHECK(is_held(&t) == k_tried[i].held, "%s: held %d", k_tried[i].what, is_held(&t));
+    }
+    CHECK(access(mark_path(), F_OK) != 0, "the file after it was drawn");
+    /* Another content is another filter. */
+    play(&k_games[0], "mod:one");
+    (void)start("mod:one", &t);
+    CHECK(is_held(&t), "held again");
+    put(A, "soft.glsl", SOFT_TEXT("1"));
+    load(A, SOFT TABLE "terrain = 'soft'\n");
+    TICK("0.4 - - - - - -");
+    files(A);
+    load(A, SOFT TABLE "terrain = 'soft'\n");
+    (void)tick(&t);
+    CHECK(is_held(&t), "held with its old text");
+    /* A filter that this run has drawn is not marked again. */
+    (void)openpete_texture_filter_try(1);
+    (void)tick(&t);
+    for (int round = 0; round < 2; round++) {
+        openpete_texture_filter_drawing(&t);
+        CHECK((access(mark_path(), F_OK) == 0) == !round, "round %d: marked", round);
+        for (int i = 0; i < OPENPETE_MOD_FILTER_MARK_PRESENTS; i++) openpete_texture_filter_presented(t.serial);
+        (void)tick(&t);
+        CHECK(access(mark_path(), F_OK) != 0, "round %d: the mark stayed", round);
+    }
+    /* The presents of the filter before it do not count for the next one. */
+    (void)start("mod:one", &t);
+    openpete_texture_filter_drawing(&t);
+    for (int i = 1; i < OPENPETE_MOD_FILTER_MARK_PRESENTS; i++) openpete_texture_filter_presented(t.serial);
+    ask("mod:two", &t);
+    openpete_texture_filter_presented(t.serial);
+    (void)tick(&t);
+    CHECK(access(mark_path(), F_OK) == 0, "another filter after one present");
+    openpete_mod_filter_mark_close();
+    CHECK(access(mark_path(), F_OK) != 0, "the mark after the end");
+    openpete_mod_filter_mark_boot(NULL);
+}
+
+/** @brief Write a mark's file that holds one filter. */
+static void f_hold(const openpete_filter_t* f) {
+    FILE* m = fopen(mark_path(), "w");
+    if (!m || fprintf(m, "new %s\n", f->key) < 0 || fclose(m) != 0) { perror(mark_path()); exit(1); }
+}
+
+/** @brief A mark speaks of every filter of a table, and of each by itself. */
+static void two_marked(void) {
+    static const char k_two[] = SOFT WIDE TABLE "terrain = 'soft'\nmoby = 'wide'\n";
+    openpete_texture_filter_table_t t;
+    load(A, k_two);
+    load(B, SOFT TABLE "terrain = 'soft'\n");
+    remove(mark_path());
+    CHECK(strcmp(start("mod:one", &t), "0.4 - 1.2 0.4 0.4 0.4 0.4") == 0 || t.filters == 2, "two filters: %d", t.filters);
+    const openpete_texture_filter_table_t both = t;
+    openpete_texture_filter_drawing(&t);
+    CHECK(in_file(both.filter[0]) == 1 && in_file(both.filter[1]) == 1, "the file has %d and %d lines", in_file(both.filter[0]), in_file(both.filter[1]));
+    /* Either of them holds the table at the next start. */
+    for (int i = 0; i < 2; i++) {
+        f_hold(both.filter[i]);
+        (void)start("mod:one", &t);
+        CHECK(is_held(&t), "filter %d alone is marked: drawn", i);
+    }
+    /* One of them that has drawn its presents, the other not: only that one goes. */
+    remove(mark_path());
+    (void)start("mod:one", &t);
+    const openpete_texture_filter_table_t now = t;
+    CHECK(openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_MOBY, "none") == 0, "one of two");
+    (void)tick(&t);
+    openpete_texture_filter_drawing(&t);
+    present(&t, 60);
+    (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_MOBY, NULL);
+    (void)tick(&t);
+    openpete_texture_filter_drawing(&t);
+    present(&t, 60);
+    CHECK(in_file(now.filter[0]) == 0 && in_file(now.filter[1]) == 1, "after 120 and 60 presents: %d and %d lines", in_file(now.filter[0]), in_file(now.filter[1]));
+    present(&t, 59);
+    CHECK(in_file(now.filter[1]) == 1, "after 119 presents");
+    present(&t, 1);
+    CHECK(access(mark_path(), F_OK) != 0, "after 120 presents of both");
+    /* Presents speak of the filters of their table alone, also late ones. */
+    remove(mark_path());
+    (void)start("mod:one", &t);
+    openpete_texture_filter_drawing(&t);
+    (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_MOBY, "none");
+    (void)tick(&t);
+    openpete_texture_filter_drawing(&t);
+    const openpete_texture_filter_table_t soft = t;
+    present(&t, 60);
+    (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_MOBY, NULL);
+    (void)tick(&t);
+    openpete_texture_filter_drawing(&t);
+    present(&soft, 60);
+    present(&t, 60);
+    CHECK(in_file(now.filter[0]) == 0 && in_file(now.filter[1]) == 1, "120 presents without the second filter, 60 with it: %d and %d lines", in_file(now.filter[0]), in_file(now.filter[1]));
+    /* The press on one mod is none on another with a held filter. */
+    f_hold(both.filter[0]);
+    (void)start("mod:one", &t);
+    (void)openpete_texture_filter_try(1);
+    (void)tick(&t);
+    CHECK(t.filters == 2, "tried: %d filters", t.filters);
+    put(B, "soft.glsl", SOFT_TEXT("0"));
+    load(B, SOFT TABLE "terrain = 'soft'\n");
+    (void)openpete_texture_filter_choose("mod:two");
+    (void)tick(&t);
+    CHECK(is_held(&t), "another mod with the held filter is drawn");
+    files(B);
+    openpete_mod_filter_mark_boot(NULL);
+}
+
+/** @brief A mod that changes its table all the time loses its mark as any other does, and the file is not written at each change. */
+static void changing(void) {
+    static const char* const k_flip[2][2] = { { "wide", "wide" }, { "wide", "soft" } };   /* one filter on more or fewer channels; one filter or the other */
+    openpete_texture_filter_table_t t;
+    load(A, SOFT WIDE TABLE "terrain = 'wide'\n");
+    for (int way = 0; way < 2; way++) {
+        remove(mark_path());
+        (void)start("mod:one", &t);
+        const int syncs = s_syncs;
+        int left = 0, tables = 0;
+        uint32_t serial = 0;
+        for (int k = 0; k < 60 && (left = access(mark_path(), F_OK) == 0 || !k) != 0; k++) {
+            (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, way ? OP_CHAN_TERRAIN : OP_CHAN_MOBY, k & 1 ? k_flip[way][1] : way ? k_flip[way][0] : "none");
+            (void)tick(&t);
+            tables += t.serial != serial;
+            serial = t.serial;
+            openpete_texture_filter_drawing(&t);
+            present(&t, 10);
+        }
+        /* Forced to the disk: the file and its folder, at each turn between two filters only until both were left often. */
+        CHECK(!left && tables > 10 && tables < 30, "way %d: %d tables, the mark %s", way, tables, left ? "stays" : "goes");
+        CHECK(s_syncs > syncs && s_syncs - syncs <= (way ? 22 : 4), "way %d: %d syncs", way, s_syncs - syncs);
+        (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_TERRAIN, NULL);
+        (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_MOBY, NULL);
+    }
+    /* A table with the same filters whose presents come after the next one was announced. */
+    remove(mark_path());
+    (void)start("mod:one", &t);
+    openpete_texture_filter_drawing(&t);
+    present(&t, 1);
+    openpete_texture_filter_table_t late = t;
+    (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_MOBY, "wide");
+    (void)tick(&t);
+    openpete_texture_filter_drawing(&t);
+    CHECK(t.serial != late.serial, "the same table");
+    present(&late, OPENPETE_MOD_FILTER_MARK_PRESENTS);
+    CHECK(access(mark_path(), F_OK) != 0, "presents of the table before with the same filters");
+    /* Without new filters nothing is left in the file. */
+    remove(mark_path());
+    (void)start("mod:one", &t);
+    openpete_texture_filter_drawing(&t);
+    present(&t, 1);
+    ask("nearest", &t);
+    CHECK(access(mark_path(), F_OK) == 0, "nearest is not presented yet");
+    present(&t, 1);
+    CHECK(access(mark_path(), F_OK) != 0, "nearest leaves the mark");
+    openpete_mod_filter_mark_boot(NULL);
+}
+
+/** @brief The filters of the table in the picture and of the one asked for have lines, and no other. */
+static void left(void) {
+    openpete_texture_filter_table_t t;
+    load(A, SOFT TABLE "terrain = 'soft'\n");
+    load(B, WIDE TABLE "terrain = 'wide'\n");
+    remove(mark_path());
+    /* A step over mod one to mod two, which is then drawn for ten minutes. */
+    (void)start("mod:one", &t);
+    openpete_texture_filter_drawing(&t);
+    present(&t, 20);
+    const openpete_texture_filter_table_t one = t;
+    ask("mod:two", &t);
+    const openpete_filter_t *soft = one.filter[0], *wide = t.filter[0];
+    CHECK(in_file(soft) == 1 && in_file(wide) == 1, "asked for: %d and %d lines", in_file(soft), in_file(wide));
+    present(&one, 20);
+    CHECK(in_file(soft) == 1 && in_file(wide) == 1, "while the pipelines are made: %d and %d lines", in_file(soft), in_file(wide));
+    present(&t, 1);
+    CHECK(in_file(soft) == 0 && in_file(wide) == 1, "one present: %d and %d lines", in_file(soft), in_file(wide));
+    for (int i = 0; i < 600; i++) present(&t, 60);
+    CHECK(access(mark_path(), F_OK) != 0, "36000 presents later");
+    /* What mod one had counts when it comes back: 40 and 80 presents. */
+    ask("mod:one", &t);
+    CHECK(in_file(soft) == 1, "asked for again: %d lines", in_file(soft));
+    present(&t, 79);
+    CHECK(in_file(soft) == 1, "after 119 presents");
+    present(&t, 1);
+    CHECK(access(mark_path(), F_OK) != 0, "after 120 presents");
+    ask("nearest", &t);
+    present(&t, 1);
+    ask("mod:one", &t);
+    CHECK(access(mark_path(), F_OK) != 0, "a filter that this run has drawn is new again");
+    /* One that is left again and again keeps its line for a while, and no longer. */
+    (void)start("mod:one", &t);
+    openpete_texture_filter_drawing(&t);
+    for (int i = 0; i < 3; i++) {
+        CHECK(in_file(soft) == 1, "turn %d: %d lines", i, in_file(soft));
+        present(&t, 1);
+        ask("nearest", &t);
+        present(&t, 1);
+        CHECK(in_file(soft) == (i == 2), "left for the %d. time: %d lines", i + 1, in_file(soft));
+        if (i < 2) ask("mod:one", &t);
+    }
+    present(&t, OPENPETE_MOD_FILTER_MARK_PRESENTS - 2);
+    CHECK(in_file(soft) == 1, "119 presents without it");
+    present(&t, 1);
+    CHECK(access(mark_path(), F_OK) != 0, "120 presents without it");
+    /* A table that is announced twice counts once, and a present of no table is none. */
+    (void)start("mod:one", &t);
+    openpete_texture_filter_drawing(&t);
+    present(&t, 60);
+    openpete_texture_filter_drawing(&t);
+    openpete_texture_filter_presented(0);
+    present(&t, 59);
+    CHECK(in_file(soft) == 1, "119 presents of a table announced twice: %d lines", in_file(soft));
+    /* What is announced after the device was lost changes nothing. */
+    openpete_texture_filter_device_lost();
+    ask("nearest", &t);
+    present(&t, 1);
+    ask("mod:two", &t);
+    CHECK(in_file(soft) == 1 && in_file(wide) == 0, "after the device was lost: %d and %d lines", in_file(soft), in_file(wide));
+    remove(mark_path());
+    /* The filter in the picture has its last presents while the next pipelines are made. */
+    (void)start("mod:one", &t);
+    openpete_texture_filter_drawing(&t);
+    present(&t, 100);
+    const openpete_texture_filter_table_t shown = t;
+    ask("mod:two", &t);
+    present(&shown, 20);
+    CHECK(in_file(soft) == 0 && in_file(wide) == 1, "120 presents meanwhile: %d and %d lines", in_file(soft), in_file(wide));
+    /* A crash now is that of mod two's, not of mod one's. */
+    (void)start("mod:one", &t);
+    CHECK(!is_held(&t), "mod one is held");
+    ask("mod:two", &t);
+    CHECK(is_held(&t), "mod two is drawn");
+    /* One asked for and replaced before its first present leaves nothing. */
+    load(A, SOFT WIDE EDGE TABLE "terrain = 'soft'\n");
+    remove(mark_path());
+    (void)start("mod:one", &t);
+    openpete_texture_filter_drawing(&t);
+    present(&t, 1);
+    const openpete_texture_filter_table_t first = t;
+    (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_TERRAIN, "wide");
+    (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_MOBY, "edge");
+    ask("mod:one", &t);
+    const openpete_filter_t *w = t.filter[t.channel[OP_CHAN_TERRAIN]], *e = t.filter[t.channel[OP_CHAN_MOBY]];
+    CHECK(in_file(soft) == 1 && in_file(w) == 1 && in_file(e) == 1, "three filters: %d, %d, %d lines", in_file(soft), in_file(w), in_file(e));
+    (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_TERRAIN, "none");
+    ask("mod:one", &t);
+    CHECK(in_file(soft) == 1 && in_file(w) == 0 && in_file(e) == 1, "the third table: %d, %d, %d lines", in_file(soft), in_file(w), in_file(e));
+    present(&first, 1);
+    CHECK(in_file(soft) == 1 && in_file(e) == 1, "the first one is still in the picture: %d, %d lines", in_file(soft), in_file(e));
+    present(&t, 1);
+    CHECK(in_file(soft) == 0 && in_file(e) == 1, "the third is: %d, %d lines", in_file(soft), in_file(e));
+    openpete_mod_filter_mark_close();
+    CHECK(access(mark_path(), F_OK) != 0, "the end");
+    openpete_mod_filter_mark_boot(NULL);
+}
+
+/** @brief A mark of a game that still runs holds nothing, and games that run at once keep each other's lines. */
+static void games_at_once(void) {
+    openpete_texture_filter_table_t t;
+    char other[1500], byte = 0;
+    int up[2], down[2];
+    load(A, EDGE TABLE "terrain = 'edge'\n");
+    (void)start("mod:one", &t);
+    const openpete_filter_t* edge = t.filter[0];
+    FILE* m = fopen(mark_path(), "w");
+    CHECK(m && fprintf(m, "new %s\n", edge->key) > 0 && fclose(m) == 0, "a filter that stopped an earlier game");
+    load(A, SOFT TABLE "terrain = 'soft'\n");
+    load(B, WIDE TABLE "terrain = 'wide'\n");
+    openpete_mod_filter_mark_boot(NULL);
+    const pid_t pid = pipe(up) == 0 && pipe(down) == 0 ? fork() : -1;
+    if (pid < 0) { perror("fork"); exit(1); }
+    if (!pid) {   /* it draws mod one until it is killed */
+        (void)start("mod:one", &t);
+        openpete_texture_filter_drawing(&t);
+        present(&t, 5);
+        (void)!write(up[1], &byte, 1);
+        close(down[1]);
+        (void)!read(down[0], &byte, 1);   /* or until this test ends without killing it */
+        _exit(1);
+    }
+    CHECK(read(up[0], &byte, 1) == 1, "the other game");
+    close(up[0]);
+    close(up[1]);
+    close(down[0]);
+    (void)start("mod:one", &t);
+    CHECK(!is_held(&t) && t.filters == 1, "the mark of a game that runs is taken for a crash");
+    const openpete_filter_t* soft = t.filter[0];
+    snprintf(other, sizeof other, "%s.2", mark_path());
+    ask("mod:two", &t);
+    CHECK(in_file(soft) == 1 && in_file(t.filter[0]) == 0 && lines_in(other, t.filter[0]) == 1, "one file: %d and %d lines", in_file(soft), in_file(t.filter[0]));
+    CHECK(in_file(edge) == 1 && lines_in(other, edge) == 0, "a filter that the other game holds: %d and %d lines", in_file(edge), lines_in(other, edge));
+    load(A, EDGE TABLE "terrain = 'edge'\n");
+    (void)openpete_texture_filter_choose("mod:one");
+    (void)tick(&t);
+    CHECK(is_held(&t), "a filter that the other game holds is drawn");
+    load(A, SOFT TABLE "terrain = 'soft'\n");
+    (void)openpete_texture_filter_choose("mod:two");
+    (void)tick(&t);
+    openpete_texture_filter_drawing(&t);
+    present(&t, OPENPETE_MOD_FILTER_MARK_PRESENTS);
+    CHECK(in_file(soft) == 1 && access(other, F_OK) != 0, "this game took the other's line away");
+    ask("mod:one", &t);
+    openpete_mod_filter_mark_close();
+    CHECK(in_file(soft) == 1 && access(other, F_OK) != 0, "the end of this game took the other's line away");
+    /* Both were killed: the next start holds both filters and makes one file of the two. */
+    const game_t g = { "beside another game", 1, 3, 0, KILLED, 0, 0 };
+    play(&g, "mod:two");
+    CHECK(access(other, F_OK) == 0, "the second game's file");
+    (void)kill(pid, SIGKILL);
+    (void)waitpid(pid, NULL, 0);
+    close(down[1]);
+    (void)start("mod:one", &t);
+    CHECK(is_held(&t), "the killed game's filter is drawn");
+    ask("mod:two", &t);
+    CHECK(is_held(&t) && access(other, F_OK) != 0 && in_file(soft) == 1, "the second killed game's filter is drawn");
+    (void)start("mod:two", &t);
+    CHECK(is_held(&t), "its line was lost on the way into one file");
+    char lock[1600];
+    intptr_t place;
+    snprintf(lock, sizeof lock, "%s.lock", other);
+    const int free_ = openpete_paths_lock(lock, &place) == 0;
+    CHECK(free_, "this game keeps the second place too");
+    if (free_) openpete_paths_unlock(place);
+    remove(mark_path());
+    openpete_mod_filter_mark_boot(NULL);
+}
+
+/* What waits() lets run while the mark is written, and the table in the picture then. */
+static SDL_AtomicInt s_done;
+static uint32_t s_picture;
+static openpete_texture_filter_table_t s_met;
+
+/** @brief Look at a choice anew and copy the table, as the sim thread and a reader do. */
+static int SDLCALL meanwhile(void* arg) {
+    openpete_texture_filter_touch();
+    (void)tick(&s_met);
+    SDL_SetAtomicInt(&s_done, 1);
+    return arg != NULL;
+}
+
+/** @brief Let that run while the disk is busy, for two seconds at most. */
+static void at_sync(void) {
+    s_at_sync = NULL;
+    for (int i = 0; i < OPENPETE_MOD_FILTER_MARK_PRESENTS; i++) openpete_texture_filter_presented(s_picture);
+    SDL_DetachThread(SDL_CreateThread(meanwhile, "meanwhile", NULL));
+    for (int i = 0; i < 2000 && !SDL_GetAtomicInt(&s_done); i++) SDL_Delay(1);
+    CHECK(SDL_GetAtomicInt(&s_done), "the sync and a reader of the table wait for the disk");
+}
+
+/** @brief Neither the sync nor a reader of the table waits while the mark is written, also when presents are to be taken in. */
+static void waits(void) {
+    openpete_texture_filter_table_t t;
+    remove(mark_path());
+    (void)start("mod:one", &t);
+    openpete_texture_filter_drawing(&t);
+    present(&t, 1);
+    s_picture = t.serial;
+    (void)openpete_texture_filter_choose("mod:two");
+    (void)tick(&t);
+    (void)openpete_texture_filter_choose("mod:one");
+    s_at_sync = at_sync;
+    openpete_texture_filter_drawing(&t);
+    CHECK(!s_at_sync, "nothing was written");
+    while (!s_at_sync && !SDL_GetAtomicInt(&s_done)) SDL_Delay(1);
+    s_at_sync = NULL;
+    CHECK(s_met.filters == 1 && s_met.serial != t.serial, "the table made meanwhile");
+    openpete_mod_filter_mark_close();
+    openpete_mod_filter_mark_boot(NULL);
+}
+
+/** @brief A file that cannot be written costs one line in the log, and the run goes on without a mark. */
+static void unwritable(void) {
+    openpete_texture_filter_table_t t;
+    char gone[1500];
+    snprintf(gone, sizeof gone, "%s/gone", s_dir);
+    SDL_CreateDirectory(gone);
+    snprintf(gone, sizeof gone, "%s/gone/texture-filter.mark", s_dir);
+    openpete_mod_filter_mark_boot(gone);
+    snprintf(gone, sizeof gone, "%s/gone/texture-filter.mark.lock", s_dir);
+    remove(gone);
+    snprintf(gone, sizeof gone, "%s/gone", s_dir);
+    CHECK(rmdir(gone) == 0, "the folder stays");
+    (void)log_lines(1, NULL);
+    for (int i = 0; i < 6; i++) {
+        ask(i & 1 ? "mod:two" : "mod:one", &t);
+        present(&t, 1);
+    }
+    const int n = log_lines(0, "cannot be written");
+    CHECK(n == 1 && t.filters == 1, "%d lines about a file that cannot be written", n);
+    openpete_mod_filter_mark_close();
+    openpete_mod_filter_mark_boot(NULL);
+}
+
+/** @brief The file is written beside the old one and forced to the disk before it takes its place, so a card that stops in between leaves the old one. */
+static void not_in_place(void) {
+    openpete_texture_filter_table_t t;
+    char kept[1400], line[128] = "";
+    load(A, SOFT TABLE "terrain = 'soft'\n");
+    remove(mark_path());
+    (void)start("mod:one", &t);
+    openpete_texture_filter_drawing(&t);
+    const openpete_filter_t* soft = t.filter[0];
+    snprintf(kept, sizeof kept, "%s/kept.mark", s_dir);
+    remove(kept);
+    CHECK(link(mark_path(), kept) == 0, "a second name for the file");
+    load(B, WIDE TABLE "terrain = 'wide'\n");
+    (void)openpete_texture_filter_choose("mod:two");
+    (void)tick(&t);
+    const int syncs = s_syncs;
+    openpete_texture_filter_drawing(&t);
+    CHECK(s_syncs > syncs && in_file(t.filter[0]) == 1, "written: %d syncs", s_syncs - syncs);
+    FILE* f = fopen(kept, "r");
+    const int read = f && fgets(line, sizeof line, f) && strstr(line, soft->key) && !fgets(line, sizeof line, f);
+    if (f) fclose(f);
+    CHECK(read, "the old file was written over: %s", line);
+    openpete_mod_filter_mark_boot(NULL);
+}
+#endif
+
 /** @brief Print the count and return the exit status. */
 static int finish(void) {
     for (int m = 0; m < MODS; m++) openpete_mods_filters_free(&s_mod[m].own);
@@ -684,6 +1333,7 @@ int main(int argc, char** argv) {
     SDL_CreateDirectory(s_dir);
     files(A);
     files(B);
+    openpete_mod_filter_mark_boot(NULL);
     if (argc > 2) {
         racing();
         return finish();
@@ -703,6 +1353,16 @@ int main(int argc, char** argv) {
     offered();
     one_line();
     from_code();
+#ifndef _WIN32
+    marked();
+    two_marked();
+    changing();
+    left();
+    games_at_once();
+    waits();
+    unwritable();
+    not_in_place();
+#endif
     at_the_start();
     racing();
     return finish();

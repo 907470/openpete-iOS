@@ -34,6 +34,7 @@
 #include "openpete_mods.h"
 #include "openpete_osd.h"
 #include "openpete_rewind.h"
+#include "openpete_texture_filter.h"
 #include "openpete_thread_roles.h"
 #include "openpete.h"
 

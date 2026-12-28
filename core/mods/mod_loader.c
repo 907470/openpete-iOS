@@ -74,6 +74,7 @@
 #include "mod_copies.h"       /* which of several copies of a mod loads */
 #include "mod_games.h"        /* requires_games / optional_games */
 #include "mod_mat_keys.h"     /* the keys of a [[material]] row */
+#include "mod_filter_mark.h"  /* the mark against a texture filter that stops the graphics card */
 #include "mod_filter_state.h" /* [[filter]] and [texture_filter] */
 #include "mod_filter_store.h" /* the prepare worker's check of a filter's file */
 #include "openpete_mod_id.h"  /* which texts can be an id */
@@ -3152,6 +3153,7 @@ void openpete_mods_shutdown(void (*progress)(void)) {
     openpete_mods_bus_report();
     openpete_mods_svc_report();
     openpete_mods_hc_report();
+    openpete_mod_filter_mark_close();
     int hooks = 0;
     for (int i = mod_count() - 1; i >= 0; i--) {
         struct openpete_mod* mod = mod_at(i);
@@ -7409,6 +7411,12 @@ void openpete_mods_register_key_defaults(const openpete_options_t* opts) {
     mod_fvec_free(&refs);
 }
 
+/** @brief Read the mark against a texture filter that stopped the last run. */
+static void filter_mark_boot(void) {
+    char path[MOD_PATH_MAX];
+    openpete_mod_filter_mark_boot(openpete_paths_state_file("texture-filter.mark", path, sizeof path, 1) == 0 ? path : NULL);
+}
+
 /** @brief Start the link-cache prefetch over every enabled mod's directory (openpete_mod_link_prefetch_start), so the first member-set sync reads its link caches from memory. */
 static void mods_link_prefetch_start(void) {
     const int n = mod_count();
@@ -7449,6 +7457,7 @@ int openpete_mods_init(const openpete_options_t* opts) {
 
     mods_hot_reload_arm(opts);
     openpete_texture_filter_boot(opts);
+    filter_mark_boot();
 
     mods_capture_disc_path(opts);
 

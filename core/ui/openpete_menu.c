@@ -25,6 +25,7 @@
 #include "openpete_host_input.h"     /* the published mouse snapshot */
 #include "openpete_host_mouse.h"     /* totals, ownership, probe */
 #include "openpete_devui.h"          /* ADVANCED opens the overlay */
+#include "openpete_keymap.h"         /* the input that activates a row */
 #include "openpete_texture_filter.h" /* TEX FILTER: the values on offer and what they show */
 
 #include <ctype.h>
@@ -295,6 +296,19 @@ static const char* texfilter_label(char* buf, int buflen) {
     if (!openpete_texture_filter_mod_of(now)) return openpete_native_get_texture_filter() ? "BILINEAR" : "NEAREST";
     (void)openpete_texture_filter_standing(buf, (size_t)buflen);
     return capitals(buf);
+}
+
+/** @brief Add to a hint what lets the texture filter in force draw: the input that activates a row, on the controller when one is connected, else on the keyboard. */
+static void texfilter_ask(char* buf, int buflen) {
+    km_source_t src[KM_MAX_SOURCES];
+    char key[64];
+    const size_t len = strlen(buf);
+    const int n = openpete_keymap_sources(OPK_MENU_SELECT, src, KM_MAX_SOURCES), pad = openpete_host_input_pad_connected(0);
+    int at = 0;
+    while (at < n && (src[at].kind != KM_SRC_KEY) != pad) at++;
+    if (!n) return;
+    openpete_keymap_source_label(&src[at < n ? at : 0], key, sizeof key);
+    snprintf(buf + len, (size_t)buflen - len, ". PRESS %s TO TRY IT", key);
 }
 
 /** @brief Queue the texture filter a step away from the one in force, or from the one queued before it.
@@ -677,6 +691,19 @@ static int menu_in_close(const openpete_menu_layout_t* L, float x, float y) {
            y >= L->close_y && y <= L->close_y + L->close_cap_h;
 }
 
+/** @brief Press the row under the cursor with the left button: an action row acts, a value that waits for a press takes it, any other value steps. */
+static void click_row(int row) {
+    if (openpete_menu_row_centered(row)) {
+        openpete_host_mouse_probe_log("menu", "click row=%d -> activate", row);
+        openpete_menu_activate();
+    } else if (openpete_menu_confirm()) {
+        openpete_host_mouse_probe_log("menu", "click row=%d -> confirm", row);
+    } else {
+        openpete_host_mouse_probe_log("menu", "click row=%d -> adjust +1", row);
+        openpete_menu_adjust(+1);
+    }
+}
+
 void openpete_menu_mouse_poll(void) {
     if (!s_open) return;
     if (openpete_host_mouse_owned() == OPENPETE_MOUSE_OWNED_DEVUI) {
@@ -735,13 +762,7 @@ void openpete_menu_mouse_poll(void) {
             continue;
         }
         if (hit != s_cursor) openpete_menu_set_cursor(hit);
-        if (openpete_menu_row_centered(hit)) {
-            openpete_host_mouse_probe_log("menu", "click row=%d -> activate", hit);
-            openpete_menu_activate();
-        } else {
-            openpete_host_mouse_probe_log("menu", "click row=%d -> adjust +1", hit);
-            openpete_menu_adjust(+1);
-        }
+        click_row(hit);
     }
     for (int64_t n = 0; n < right; n++) {
         if (hit < 0 || row_action_only(hit)) {
@@ -873,6 +894,7 @@ const char* openpete_menu_row_hint(int row, char* buf, int buflen) {
     if (row < 0 || row >= ROW_COUNT || !ROW_SURFACE[row].hint) return "";
     if (row == ROW_TEXFILTER) {
         openpete_texture_filter_hint(buf, (size_t)buflen);
+        if (openpete_texture_filter_try(0)) texfilter_ask(buf, buflen);
         if (buf[0]) return capitals(buf);
     }
     return ROW_SURFACE[row].hint;
@@ -962,6 +984,12 @@ void openpete_menu_adjust(int dx) {
     const int row = s_cursor;
     if (knob_request_call(announce_row, &row, sizeof row, knob_writer(KNOB_WRITER_MENU)) != 0)
         announce_row(&row, knob_writer(KNOB_WRITER_MENU));   /* a full queue: announce now */
+}
+
+int openpete_menu_confirm(void) {
+    if (!s_open || s_cursor != ROW_TEXFILTER || !openpete_texture_filter_try(1)) return 0;
+    log_state("confirm");
+    return 1;
 }
 
 void openpete_menu_activate(void) {

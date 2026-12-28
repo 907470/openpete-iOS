@@ -84,6 +84,7 @@ cannot be used, the picture is drawn as with `nearest`, and the menu says why:
 | **NOT FOR THIS GAME** | The mod is for another Spyro game. |
 | **SHADER ERROR** | One of the mod's filters has a mistake. The log names the file and the line. |
 | **NO FILTER** | The mod is on and brings no texture filter, or its description of them has a mistake, which the log names. |
+| **STOPPED THE GAME** | The game or the computer stopped right after one of the mod's filters was drawn for the first time, so it is not drawn. Press {{ key("key:host.menu_select") }} <!-- id: key:host.menu_select --> or Cross on the row, or **Try it** in the dev overlay, to draw it in this session; if that goes well, it is drawn at the next start too. Other values and other mods can be chosen as always. |
 | **SET BY** and a name | A mod changed the setting. It returns to **YOUR OWN** choice when that mod goes off, and what you choose here wins. |
 
 What `bilinear` does not change:

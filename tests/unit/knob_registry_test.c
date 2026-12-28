@@ -165,6 +165,7 @@ int    openpete_native_version_osd(void)       { return s_native_version_osd; }
 int    openpete_native_get_texture_mapping(void)   { return s_native_texmap; }
 void   openpete_native_set_texture_mapping(int m)  { s_native_texmap = m ? 1 : 0; }
 void   openpete_texture_filter_hint(char *buf, size_t cap) { snprintf(buf, cap, "%s", ""); }
+int    openpete_texture_filter_try(int go) { (void)go; return 0; }
 int    openpete_native_get_texture_filter(void)    { return s_native_texfilter; }
 void   openpete_native_set_texture_filter(int m)   { s_native_texfilter = m ? 1 : 0; }
 int    openpete_native_get_notex(void)             { return 0; }

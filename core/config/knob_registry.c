@@ -1756,7 +1756,7 @@ static const knob_desc_t g_builtin[] = {
       KNOB_STRING, KNOB_LIVE, ENUM_ROW(k_texfilter_names), 0, 0,
       NULL, NULL, texfilter_get_str, texfilter_set_str, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .opt_num = texfilter_opt, .flags = KNOB_FLAG_ONE_TOKEN,
-      .choice_at = texfilter_choice_at, .takes = openpete_texture_filter_valid, .note = openpete_texture_filter_hint,
+      .choice_at = texfilter_choice_at, .takes = openpete_texture_filter_valid, .note = openpete_texture_filter_hint, .confirm = openpete_texture_filter_try,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
       .def_str = "nearest",
       .help_arg = "MODE", .help_order = 325,

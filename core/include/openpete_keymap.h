@@ -210,8 +210,9 @@ typedef enum {
         "pad:start,pad:east", "settings menu: close (on release)")             \
   /* Activates ACTION rows (EXIT GAME), which ignore left/right entirely -
    * cycling a value must never be able to fire a button. Cross doubles as
-   * "increase value" on the ordinary rows; the two never contend, because a
-   * row is either a value or an action, never both. */                        \
+   * "increase value" on the ordinary rows; a row takes one of the
+   * two: a value waits for no press, but for a mod's texture filter that
+   * stopped the game, which takes the press and does not step. */                        \
   X(MENU_SELECT, "menu_select", KM_DIGITAL, KM_CTX_MENU, 0, NULL, KM_OP_UI_NAV, \
         "Return,pad:south",   "settings menu: activate the selected action")   \
   /* --- capture ------------------------------------------------------ */     \

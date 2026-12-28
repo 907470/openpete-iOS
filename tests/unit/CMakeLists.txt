@@ -1821,10 +1821,12 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     # runs its case with threads under ThreadSanitizer.
     set(MOD_FILTER_STATE_SOURCES
         mod_filter_state_test.c
+        ${CMAKE_SOURCE_DIR}/core/config/paths.c
         ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_edit.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_macros.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_mark.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_pick.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_state.c
@@ -1838,6 +1840,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
         ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+        ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
         ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
         ${CMAKE_SOURCE_DIR}/core/diag/log.c
         ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)

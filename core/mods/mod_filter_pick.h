@@ -19,6 +19,7 @@ typedef enum {
     OPENPETE_MOD_FILTER_NOT_LOADED,     /* the loader could not load it, as its log and the Mods tab say */
     OPENPETE_MOD_FILTER_OTHER_GAME,     /* the mod is not for the running game                          */
     OPENPETE_MOD_FILTER_SHADER_ERROR,   /* one of its filters' files was refused                        */
+    OPENPETE_MOD_FILTER_STOPPED,        /* the last run ended out of order while it was new             */
     OPENPETE_MOD_FILTER_NO_FILTER       /* the mod is on and is no choice: no [texture_filter], or a
                                          * manifest that was refused, or a load that did not finish     */
 } openpete_mod_filter_state_t;
@@ -68,6 +69,12 @@ openpete_mod_filter_state_t openpete_mod_filter_pick(const openpete_mod_filter_s
  * @param n Their count.
  * @param out Receives one offer for each. */
 void openpete_mod_filter_labels(const openpete_mod_filter_source_mod_t* const* mods, int n, openpete_texture_filter_offer_t* out);
+
+/** @brief Make the table of a mod that is chosen and not drawn: every channel at the nearest texel, the serial 0.
+ *
+ * @param out Receives the table.
+ * @param id The mod's id. */
+void openpete_mod_filter_table_blank(openpete_texture_filter_table_t* out, const char* id);
 
 /** @brief Report whether two tables draw the same: every member but the serial.
  *
