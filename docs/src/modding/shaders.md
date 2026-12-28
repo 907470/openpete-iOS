@@ -75,10 +75,17 @@ built with that SDK.
 A module is held to the contract file it was built against and to every
 file that one includes: `openpete_shader_api.glsl`,
 `openpete_psx_material.glsl` or `openpete_psx_decal.glsl`, each with its
-own hash. The hash also covers the mod API version. Comments and layout
-do not count. The other files under `<exe>/sdk/shaders/` belong to the
-engine: a shader that includes one directly compiles, but the hash does
-not guard its prebuilt form against a change of that file.
+own hash. Comments and layout do not count, nor does the mod API version.
+
+A sidecar written for v0.5.0 or a later release stays accepted as long as
+the current interface still serves that release's modules. Such a module
+draws what it drew under its release, faults of the contract file
+included, and a rebuild cures those: a terrain material built with v0.5.0
+or v0.5.1 takes a wrong palette on some ground of Spyro 2 and 3.
+
+The other files under `<exe>/sdk/shaders/` belong to the engine: a shader
+that includes one directly compiles, but the hash does not guard its
+prebuilt form against a change of that file.
 
 A material may read the engine block `op_engine` too: it declares the
 block itself, at set 3 binding 0 with the members of

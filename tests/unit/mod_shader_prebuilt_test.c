@@ -102,7 +102,7 @@ static void check_module(int m)
     put(path, ".spv", words, n * sizeof *words);
     free(words);
     for (int i = 0; i < OPENPETE_MOD_IFACE_N; i++)
-        if (openpete_mod_shader_interface_hash(s_sdk_dir, i, OPENPETE_MOD_API_VERSION, hash[i]) != 0) exit(1);
+        if (openpete_mod_shader_interface_hash(s_sdk_dir, i, hash[i]) != 0) exit(1);
     check(!taken(path, NULL), path, "refused without a sidecar");
     check(!taken(path, ""), path, "refused with an empty sidecar");
     for (int i = 0; i < OPENPETE_MOD_IFACE_N; i++)

@@ -1664,7 +1664,8 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         set_target_properties(mod_shader_ihash_test PROPERTIES C_STANDARD 11)
         add_dependencies(mod_shader_ihash_test spyro1_sdk_stage)
         add_test(NAME mod_shader_ihash
-                 COMMAND mod_shader_ihash_test ${_shader_dir}/sdk)
+                 COMMAND mod_shader_ihash_test ${_shader_dir}/sdk
+                         ${CMAKE_SOURCE_DIR}/core/mods/sdk/shader_releases)
         set_tests_properties(mod_shader_ihash PROPERTIES LABELS "mods")
         # mod_shader_prebuilt_test - which `.spv` without a source the shader
         # registration (core/mods/mod_shader.c) takes: one of each contract,

@@ -5,8 +5,7 @@
  * when its `<path>.spv.ihash` sidecar holds the hash of the interface it
  * was built against. There is one interface per contract file of
  * `<sdk>/shaders`, and a module is held to its own alone. The hash covers
- * the mod API version and what the stock profile of a shader compiles in
- * from the contract file:
+ * what the stock profile of a shader compiles in from the contract file:
  *
  *   - the file and every file reached from it through `#include`, each by
  *     name and content;
@@ -28,10 +27,14 @@
  * two includes.
  *
  * What the text does not say, the hash does not see: a value the engine
- * writes with another meaning under the same declaration, the vertex
- * attributes a mod's vertex stage reads, and a staged file a shader
- * includes itself although no contract file reaches it. `__LINE__` is
- * hashed as its name; no staged file may use it. */
+ * writes with another meaning under the same declaration, and the vertex
+ * attributes a mod's vertex stage reads. A change of these raises
+ * OPENPETE_MOD_IFACE_REVISION, which every hash covers. A staged file a
+ * shader includes itself, although no contract file reaches it, is not
+ * covered. `__LINE__` is hashed as its name; no staged file may use it.
+ *
+ * The mod API version is not part of the hash: it counts the C functions a
+ * mod may call, none of which a shader sees. */
 #ifndef OPENPETE_MOD_SHADER_IHASH_H
 #define OPENPETE_MOD_SHADER_IHASH_H
 
@@ -50,6 +53,11 @@ enum {
     OPENPETE_MOD_IFACE_N
 };
 
+/* Raised when the engine gives a declaration of the contract files another
+ * meaning, or changes what a mod's vertex stage is fed, and no token of the
+ * files says so: it refuses every prebuilt module made before. */
+#define OPENPETE_MOD_IFACE_REVISION 1u
+
 /** @brief Return the interface a prebuilt module was compiled against.
  *
  * The decal contract is known by its push block's name, as at the
@@ -62,16 +70,25 @@ enum {
  * @return The OPENPETE_MOD_IFACE_* value. */
 int openpete_mod_shader_interface_of(int stage, const uint32_t* words, size_t n);
 
-/** @brief Hash one shader interface: the mod API version and the tokens the stock profile can reach from its contract file under `<sdk_dir>/shaders`.
+/** @brief Hash one shader interface: OPENPETE_MOD_IFACE_REVISION and the tokens the stock profile can reach from its contract file under `<sdk_dir>/shaders`.
  *
  * A file that does not read counts as absent, which no interface with that
  * file equals.
  * @param sdk_dir The staged SDK root.
  * @param iface The OPENPETE_MOD_IFACE_* value.
- * @param api_ver The mod API version.
  * @param out_hex Receives the 64-character hex digest and a NUL; the empty string on failure.
  * @return 0, or -1 when an allocation fails. */
-int openpete_mod_shader_interface_hash(const char* sdk_dir, int iface, unsigned api_ver, char out_hex[65]);
+int openpete_mod_shader_interface_hash(const char* sdk_dir, int iface, char out_hex[65]);
+
+/** @brief Return whether a prebuilt module whose sidecar holds a hash is right on an interface.
+ *
+ * It is when the hashes are equal, or when the sidecar is a released SDK's
+ * whose modules the current interface still serves (k_released in
+ * mod_shader_released.h).
+ * @param sidecar The sidecar's hash.
+ * @param now The current hash of the module's interface.
+ * @return 1 when it is, else 0. */
+int openpete_mod_shader_interface_serves(const char* sidecar, const char* now);
 
 #ifdef __cplusplus
 }

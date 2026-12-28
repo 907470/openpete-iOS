@@ -17,16 +17,23 @@
  * an edit to a file outside the interface does not. A module of each
  * contract is sorted to its interface, with its debug names and without.
  *
- * Usage: mod_shader_ihash_test <sdk-dir> [<step>]
+ * Releases (argv[2], core/mods/sdk/shader_releases): each record holds the
+ * sidecar hashes a release gave out and the declarations its contract files
+ * made. Its sidecars are accepted while the staged SDK still makes every one
+ * of them, where a block may have gained members at its end; a row of
+ * k_released (mod_shader_released.h) that serves an interface which makes one
+ * no longer fails, whatever hash it names.
+ *
+ * Usage: mod_shader_ihash_test <sdk-dir> <records-dir> [<step>]
  *   step  edit every step-th line against glslang (default 23; 1 = all)
- * Exit 0 when every check passes, 1 otherwise. --print <sdk-dir> prints a
- * directory's hashes for the current api version. */
+ * Exit 0 when every check passes, 1 otherwise. --record <sdk-dir> prints a
+ * directory's record (tools/shader_release.py). */
 
 #include "mod_glsl.h"
 #include "mod_glsl_tokens.h"
 #include "mod_shader_ihash.h"
+#include "mod_shader_released.h"
 #include "mod_shader_stamp.h"
-#include "openpete_mods.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +41,7 @@
 
 #define MEM_SDK "mem-sdk"
 #define FILES_MAX 64
+#define LAYOUTS_MAX 128
 #define IFACES OPENPETE_MOD_IFACE_N
 
 static const char* const k_iface[IFACES] = { "post-process", "material", "decal" };
@@ -111,7 +119,7 @@ static void clear(void) {
  * @param h Receives the digests. */
 static void hash(hashes_t* h) {
     for (int i = 0; i < IFACES; i++)
-        if (openpete_mod_shader_interface_hash(MEM_SDK, i, 1u, h->hex[i]) != 0) exit(1);
+        if (openpete_mod_shader_interface_hash(MEM_SDK, i, h->hex[i]) != 0) exit(1);
 }
 
 /** @brief Return the interfaces whose hash of the memory SDK differs from an earlier one, as a mask.
@@ -165,7 +173,7 @@ static const char* const k_small[][2] = {
     { "unreached.glsl", "float unreached;\n" },
 };
 
-/* The small SDK's hashes at api version 1. */
+/* The small SDK's hashes at interface revision 1. */
 static const hashes_t k_small_hash = { {
     "426f7602f807f07312c31189dca411322862f1c2584dcb8ae7d084fc29720740",
     "63aaf7bf0518b1033bef102594342dd05d4c6f8d058e6a1b95c4bd72e6bd697c",
@@ -286,16 +294,25 @@ static void edits(const hashes_t* base) {
 static void small_sdk(void) {
     small_load();
     hashes_t base;
-    char other[65];
     hash(&base);
     for (int i = 0; i < IFACES; i++) {
         printf("small SDK, %s: %s\n", k_iface[i], base.hex[i]);
         check(!strcmp(base.hex[i], k_small_hash.hex[i]), "the small SDK's hash is the pinned value");
     }
     edits(&base);
-    check(openpete_mod_shader_interface_hash(MEM_SDK, OPENPETE_MOD_IFACE_POSTFX, 2u, other) == 0 &&
-              strcmp(base.hex[OPENPETE_MOD_IFACE_POSTFX], other) != 0,
-          "changes the hash: the api version");
+    check(openpete_mod_shader_interface_serves(base.hex[0], base.hex[0]) &&
+              !openpete_mod_shader_interface_serves(base.hex[0], base.hex[1]) &&
+              !openpete_mod_shader_interface_serves(k_released[0].sidecar, base.hex[0]),
+          "a sidecar serves its own hash alone, and a released one no unknown interface");
+    static const int k_digit[] = { 0, 1, 32, 63 };
+    int near = 0;
+    for (size_t i = 0; i < sizeof k_digit / sizeof *k_digit; i++) {
+        char other[65];
+        snprintf(other, sizeof other, "%s", base.hex[0]);
+        other[k_digit[i]] = other[k_digit[i]] == '0' ? '1' : '0';
+        near += openpete_mod_shader_interface_serves(other, base.hex[0]);
+    }
+    check(near == 0, "a sidecar with one other digit serves nothing");
     snprintf(file("fog.glsl")->name, sizeof s_file[0].name, "gone.glsl");
     check(turned(&base) == T_MAT, "changes material: an included file absent from the SDK");
     clear();
@@ -417,7 +434,7 @@ static void same_files(int reached[FILES_MAX], char* base[N_STOCK]) {
     for (int k = 0; k < IFACES; k++) {
         char hex[65];
         int n = 0;
-        if (openpete_mod_shader_interface_hash(MEM_SDK, k, 1u, hex) != 0) exit(1);
+        if (openpete_mod_shader_interface_hash(MEM_SDK, k, hex) != 0) exit(1);
         reads_take(hashed, k);
         for (int i = 0; i < s_n; i++) n += (reached[i] >> k) & 1;
         printf("staged SDK, %s: %d of %d files, hash %s\n", k_iface[k], n, s_n, hex);
@@ -592,10 +609,224 @@ static void sorted(void) {
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* the releases                                                        */
+
+/* The declarations of one interface, each with one blank between tokens. */
+typedef struct { char* text[LAYOUTS_MAX]; int n; } layouts_t;
+
+/** @brief Add a declaration once.
+ * @param l The declarations.
+ * @param text The malloc'd text; taken. */
+static void layouts_add(layouts_t* l, char* text) {
+    int i = 0;
+    while (i < l->n && strcmp(l->text[i], text) != 0) i++;
+    if (i < l->n) { free(text); return; }
+    if (l->n == LAYOUTS_MAX) exit(1);
+    l->text[l->n++] = text;
+}
+
+/** @brief Free the declarations.
+ * @param l The declarations. */
+static void layouts_free(layouts_t* l) {
+    while (l->n > 0) free(l->text[--l->n]);
+}
+
+/** @brief Add the declarations of a preprocessed text: from each `layout` outside braces to the `;` that ends it.
+ * @param l The declarations.
+ * @param text The text. */
+static void layouts_of(layouts_t* l, const char* text) {
+    toks_t tk;
+    if (tokenise(text, &tk) != 0 || !tk.v) exit(1);
+    char* out = NULL;
+    size_t len = 0;
+    for (int i = solid(&tk, 0), depth = 0; i < tk.n; i = solid(&tk, i + 1)) {
+        const tok_t* const t = &tk.v[i];
+        if (!out && depth == 0 && tok_is(t, "layout")) { out = buf(strlen(text) * 2 + 1); len = 0; }
+        if (out) len += (size_t)sprintf(out + len, "%s%.*s", len ? " " : "", (int)t->len, t->s);
+        depth += tok_is(t, "{") - tok_is(t, "}");
+        if (out && depth == 0 && tok_is(t, ";")) { layouts_add(l, out); out = NULL; }
+    }
+    free(out);
+    free(tk.v);
+}
+
+/** @brief Gather the declarations an interface of the memory SDK makes in the stock profile.
+ * @param iface The interface.
+ * @param l Receives them. */
+static void layouts_now(int iface, layouts_t* l) {
+    l->n = 0;
+    for (size_t i = 0; i < N_STOCK; i++) {
+        if (k_stock[i].iface != iface) continue;
+        char* const text = stock(i);
+        if (!text) exit(1);
+        layouts_of(l, text);
+        free(text);
+    }
+}
+
+/** @brief Return whether a declaration still holds an earlier one: the same, or a block with the same head, members in front and tail.
+ * @param now The declaration.
+ * @param then The earlier one. */
+static int layout_holds(const char* now, const char* then) {
+    if (!strcmp(now, then)) return 1;
+    const char *const tail = strrchr(then, '}'), *const end = strrchr(now, '}');
+    return tail && end && end - now > tail - then && !strncmp(now, then, (size_t)(tail - then)) && !strcmp(end, tail);
+}
+
+/* One release's record. */
+typedef struct { char name[128], sidecar[IFACES][65]; layouts_t then[IFACES]; } record_t;
+
+/** @brief Read a line of a record: a sidecar's hash or a declaration, each behind its interface's name.
+ * @param r The record.
+ * @param line The line; a `#` starts a comment.
+ * @return 1, or 0 when it is neither. */
+static int record_line(record_t* r, const char* line) {
+    const int side = !strncmp(line, "sidecar ", 8);
+    if (side) line += 8;
+    for (int i = 0; i < IFACES; i++) {
+        const size_t n = strlen(k_iface[i]);
+        if (strncmp(line, k_iface[i], n) != 0 || line[n] != ' ') continue;
+        if (side) snprintf(r->sidecar[i], sizeof r->sidecar[i], "%s", line + n + 1);
+        else layouts_add(&r->then[i], copy_text(line + n + 1));
+        return 1;
+    }
+    return *line == '#' || *line == '\0';
+}
+
+/** @brief Read a record.
+ * @param dir The records' directory.
+ * @param name The file's name, the release with `.txt`.
+ * @param r Receives it.
+ * @return 1 when it is whole: a hash and a declaration for each interface. */
+static int record_read(const char* dir, const char* name, record_t* r) {
+    char path[900];
+    memset(r, 0, sizeof *r);
+    snprintf(r->name, sizeof r->name, "%.*s", (int)(strlen(name) - 4), name);
+    snprintf(path, sizeof path, "%.700s/%.127s", dir, name);
+    char* const text = openpete_mod_glsl_read_file(path, NULL);
+    int ok = text != NULL;
+    for (char *p = text, *next; ok && p; p = next) {
+        next = strchr(p, '\n');
+        if (next) *next++ = '\0';
+        ok = record_line(r, p);
+    }
+    for (int i = 0; i < IFACES; i++) ok &= strlen(r->sidecar[i]) == 64 && r->then[i].n > 0;
+    free(text);
+    return ok;
+}
+
+/** @brief Return the row of k_released of a release's interface, -1 without one.
+ * @param release The release.
+ * @param iface The interface. */
+static int row_of(const char* release, int iface) {
+    for (size_t i = 0; i < sizeof k_released / sizeof *k_released; i++)
+        if (k_released[i].iface == iface && !strcmp(k_released[i].release, release)) return (int)i;
+    return -1;
+}
+
+/** @brief Judge one interface of a release: its row against the declarations the staged SDK makes.
+ * @param r The record.
+ * @param iface The interface. */
+static void release_judge(const record_t* r, int iface) {
+    char now[65], msg[300];
+    layouts_t l;
+    int gone = 0;
+    layouts_now(iface, &l);
+    for (int i = 0; i < r->then[iface].n; i++) {
+        int k = 0;
+        while (k < l.n && !layout_holds(l.text[k], r->then[iface].text[i])) k++;
+        if (k < l.n) continue;
+        printf("  %s, %s: no longer declared: %s\n", r->name, k_iface[iface], r->then[iface].text[i]);
+        gone++;
+    }
+    layouts_free(&l);
+    if (openpete_mod_shader_interface_hash(MEM_SDK, iface, now) != 0) exit(1);
+    const int at = row_of(r->name, iface), kept = at >= 0 && !strcmp(k_released[at].sidecar, r->sidecar[iface]);
+    snprintf(msg, sizeof msg, "%s, %s: a row of k_released holds the record's sidecar", r->name, k_iface[iface]);
+    check(kept, msg);
+    if (!kept) return;
+    const int served = openpete_mod_shader_interface_serves(r->sidecar[iface], now);
+    char other[65];
+    snprintf(other, sizeof other, "%s", r->sidecar[iface]);
+    other[63] = other[63] == '0' ? '1' : '0';
+    check(!openpete_mod_shader_interface_serves(other, now), "and one with another last digit is not");
+    if (gone) {
+        snprintf(msg, sizeof msg, "%s, %s: refused, since a module of it would find another interface", r->name, k_iface[iface]);
+        check(!served && !k_released[at].now[0], msg);
+        if (served || k_released[at].now[0]) printf("  its row in mod_shader_released.h must name \"\", no hash\n");
+        return;
+    }
+    const int meant = !k_released[at].now[0];
+    snprintf(msg, sizeof msg, "%s, %s: %s", r->name, k_iface[iface], meant ? "refused by its row, though all it declared is there"
+                                                                           : "a sidecar of it is accepted");
+    check(meant || served, msg);
+    if (!meant && !served)
+        printf("  All it declared is there, so text of functions or macros changed, which a module carries itself. Look at that change:\n"
+               "  when old modules still draw what they drew, its row in mod_shader_released.h gets %s\n"
+               "  when the engine now means something else by a declaration, it gets \"\".\n", now);
+}
+
+/** @brief Judge every record, and that no row is without one.
+ * @param dir The records' directory. */
+static void releases(const char* dir) {
+    char names[FILES_MAX][128];
+    const int n = openpete_mod_shader_list_dir_sorted(dir, ".txt", names, FILES_MAX);
+    int rows = 0;
+    check(n > 0, "the releases have records");
+    for (int i = 0; i < n; i++) {
+        record_t r;
+        const int whole = record_read(dir, names[i], &r);
+        check(whole, names[i]);
+        for (int k = 0; k < IFACES; k++) {
+            if (whole) release_judge(&r, k);
+            rows += row_of(r.name, k) >= 0;
+            layouts_free(&r.then[k]);
+        }
+    }
+    check(rows == (int)(sizeof k_released / sizeof *k_released), "every row of k_released has a record");
+}
+
+/** @brief Check what counts as an earlier declaration held. */
+static void holds(void) {
+    static const char k_then[] = "layout ( std140 ) uniform b { float a ; float c ; } ;";
+    check(layout_holds(k_then, k_then), "a declaration holds itself");
+    check(layout_holds("layout ( std140 ) uniform b { float a ; float c ; vec2 d ; } ;", k_then), "a block holds its earlier self when a member is appended");
+    check(!layout_holds("layout ( std140 ) uniform b { float c ; float a ; } ;", k_then) &&
+              !layout_holds("layout ( std140 ) uniform b { float a ; } ;", k_then) &&
+              !layout_holds("layout ( std140 ) uniform b { float a ; vec2 d ; float c ; } ;", k_then) &&
+              !layout_holds("layout ( std430 ) uniform b { float a ; float c ; vec2 d ; } ;", k_then) &&
+              !layout_holds("layout ( std140 ) uniform b { float a ; float c ; vec2 d ; } pc ;", k_then),
+          "and not when one moves, goes, comes between, or the block's rule or name changes");
+}
+
+/** @brief Print the memory SDK's record: its hashes and its declarations.
+ * @return 0. */
+static int record_print(void) {
+    hashes_t h;
+    hash(&h);
+    for (int i = 0; i < IFACES; i++) printf("sidecar %s %s\n", k_iface[i], h.hex[i]);
+    for (int i = 0; i < IFACES; i++) {
+        layouts_t l;
+        layouts_now(i, &l);
+        for (int k = 0; k < l.n; k++) printf("%s %s\n", k_iface[i], l.text[k]);
+        layouts_free(&l);
+    }
+    return 0;
+}
+
+/** @brief Return whether a text holds a carriage return without a line feed behind it, a line's end to GLSL alone.
+ * @param text The text. */
+static int lone_cr(const char* text) {
+    while ((text = strchr(text, '\r')) != NULL && text[1] == '\n') text++;
+    return text != NULL;
+}
+
 /** @brief The staged SDK's checks.
  * @param sdk The SDK directory.
+ * @param records The releases' records.
  * @param step The line step of the edits. */
-static void staged_sdk(const char* sdk, int step) {
+static void staged_sdk(const char* sdk, const char* records, int step) {
     staged_load(sdk);
     int reached[FILES_MAX] = { 0 }, plain = 1;
     char* base[N_STOCK];
@@ -603,8 +834,11 @@ static void staged_sdk(const char* sdk, int step) {
     hashes_t hashes;
     same_files(reached, base);
     sorted();
-    for (int i = 0; i < s_n; i++) plain &= !strstr(s_file[i].text, "__LINE__");
-    check(plain, "no staged file uses __LINE__");
+    releases(records);
+    for (int i = 0; i < s_n; i++) plain &= !strstr(s_file[i].text, "__LINE__") && !lone_cr(s_file[i].text);
+    check(plain, "no staged file uses __LINE__ or holds a carriage return without a line feed");
+    check(strstr(file(API)->text, "layout(set = 3, binding = 0, std140) uniform op_engine_ubo {") != NULL,
+          "the engine block's place is written in numbers, as the hash of a material reads no macro of that file");
     line_edits(base, reached, step);
     hash(&hashes);
     for (int i = 0; i < s_n; i++) {
@@ -623,24 +857,21 @@ static void staged_sdk(const char* sdk, int step) {
     clear();
 }
 
-/** @brief Run the checks, or print a directory's hash.
+/** @brief Run the checks, or print a directory's record.
  * @param argc The argument count.
  * @param argv The arguments (see the file comment).
  * @return 0 when every check passes. */
 int main(int argc, char** argv) {
-    if (argc == 3 && !strcmp(argv[1], "--print")) {
-        for (int i = 0; i < IFACES; i++) {
-            char hex[65];
-            if (openpete_mod_shader_interface_hash(argv[2], i, OPENPETE_MOD_API_VERSION, hex) != 0) return 1;
-            printf("%s %s\n", hex, k_iface[i]);
-        }
-        return 0;
-    }
-    const int step = argc > 2 ? atoi(argv[2]) : 23;
-    if (argc < 2 || step < 1) { fprintf(stderr, "usage: %s <sdk-dir> [<step>]\n", argv[0]); return 2; }
     openpete_mod_glsl_read_hook_set(serve);
+    if (argc == 3 && !strcmp(argv[1], "--record")) {
+        staged_load(argv[2]);
+        return record_print();
+    }
+    const int step = argc > 3 ? atoi(argv[3]) : 23;
+    if (argc < 3 || step < 1) { fprintf(stderr, "usage: %s <sdk-dir> <records-dir> [<step>]\n", argv[0]); return 2; }
     small_sdk();
-    staged_sdk(argv[1], step);
+    holds();
+    staged_sdk(argv[1], argv[2], step);
     printf("%s\n", s_fail ? "mod_shader_ihash_test: FAIL" : "mod_shader_ihash_test: PASS");
     return s_fail;
 }

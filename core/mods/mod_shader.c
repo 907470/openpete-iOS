@@ -833,7 +833,7 @@ static int shader_link_decide(mod_shader_t* sh) {
     return shader_link_decide_ctx(link_ctx(), sh);
 }
 
-/** @brief Test a prebuilt module's `<path>.spv.ihash` sidecar against the current hash of the interface the module was compiled against (mod_shader_ihash.h).
+/** @brief Test a prebuilt module's `<path>.spv.ihash` sidecar against the interface the module was compiled against, as it is now (mod_shader_ihash.h).
  *
  * The log line of a missing or stale sidecar names the current hash, which
  * is how an author obtains it.
@@ -847,7 +847,7 @@ static int shader_prebuilt_vouched(const char* id, const char* path, const char*
                                    const uint32_t* words, size_t n_words) {
     char want[65];
     const int iface = openpete_mod_shader_interface_of(openpete_mod_glsl_stage_from_path(path), words, n_words);
-    if (openpete_mod_shader_interface_hash(openpete_mods_sdk_dir(), iface, OPENPETE_MOD_API_VERSION, want) != 0) {
+    if (openpete_mod_shader_interface_hash(openpete_mods_sdk_dir(), iface, want) != 0) {
         OPL_ERROR_F("mods", "%s: shader %s: out of memory hashing the shader interface - "
                     "refusing the prebuilt", id, path);
         return -1;
@@ -862,7 +862,7 @@ static int shader_prebuilt_vouched(const char* id, const char* path, const char*
         return -1;
     }
     side[strcspn(side, "\r\n")] = '\0';
-    const int stale = strcmp(side, want) != 0;
+    const int stale = !openpete_mod_shader_interface_serves(side, want);
     free(side);
     if (stale)
         OPL_ERROR_F("mods", "%s: shader %s: prebuilt .spv was built "

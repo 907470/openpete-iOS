@@ -14,6 +14,7 @@
  * never give one stream. */
 
 #include "mod_shader_ihash.h"
+#include "mod_shader_released.h"
 #include "mod_glsl.h"
 #include "mod_glsl_tokens.h"
 #include "mod_spv_reflect.h"
@@ -304,7 +305,7 @@ int openpete_mod_shader_interface_of(int stage, const uint32_t* words, size_t n)
         ? OPENPETE_MOD_IFACE_MATERIAL : OPENPETE_MOD_IFACE_POSTFX;
 }
 
-int openpete_mod_shader_interface_hash(const char* sdk_dir, int iface, unsigned api_ver, char out_hex[65]) {
+int openpete_mod_shader_interface_hash(const char* sdk_dir, int iface, char out_hex[65]) {
     static const char* const k_contract[OPENPETE_MOD_IFACE_N] = {
         [OPENPETE_MOD_IFACE_POSTFX] = k_api,
         [OPENPETE_MOD_IFACE_MATERIAL] = "openpete_psx_material.glsl",
@@ -315,7 +316,8 @@ int openpete_mod_shader_interface_hash(const char* sdk_dir, int iface, unsigned 
     if (!h) return -1;
     h->n = 0;
     openpete_sha256_init(&h->hc);
-    openpete_sha256_update(&h->hc, &api_ver, sizeof api_ver);
+    const uint32_t revision = OPENPETE_MOD_IFACE_REVISION;
+    openpete_sha256_update(&h->hc, &revision, sizeof revision);
     reach(h, k_contract[iface], strlen(k_contract[iface]));
     int rc = 0;
     for (int i = 0; i < h->n && rc == 0; i++) rc = hash_file(h, sdk_dir, h->names[i]);
@@ -327,4 +329,11 @@ int openpete_mod_shader_interface_hash(const char* sdk_dir, int iface, unsigned 
     }
     free(h);
     return rc;
+}
+
+int openpete_mod_shader_interface_serves(const char* sidecar, const char* now) {
+    if (strcmp(sidecar, now) == 0) return 1;
+    for (size_t i = 0; i < sizeof k_released / sizeof *k_released; i++)
+        if (strcmp(sidecar, k_released[i].sidecar) == 0 && strcmp(now, k_released[i].now) == 0) return 1;
+    return 0;
 }

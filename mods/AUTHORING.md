@@ -329,9 +329,9 @@ unavailable effect, mod still loads. Shaders cannot touch guest RAM; C feeds
 uniforms, nothing flows back. A mod shades what the engine draws; it cannot
 add draws. To ship without source: `<path>.spv` + `<path>.spv.ihash`
 sidecar holding the interface hash of the SDK it was built with (a stale
-sidecar refuses; the log line names the current hash). The hash covers the api
-version and the contract file the shader includes with what that includes,
-comments and layout aside; include no other SDK file directly.
+sidecar refuses; the log line names the current hash). The hash covers
+the contract file the shader includes with what that includes, comments and
+layout aside, and not the api version; include no other SDK file directly.
 
 `api->shader_register(self, "shaders/x.frag")` -> handle or -1; extension
 picks the stage. Reserved for the engine: push constants, every descriptor

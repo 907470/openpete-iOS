@@ -1100,6 +1100,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME golden_identity_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_golden_identity.py)
 
+    # What tools/shader_release.py records of a release's shader interfaces, in
+    # a scratch repository: it refuses a staged SDK that is not the tag's.
+    add_test(NAME shader_release_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_shader_release.py)
+    set_tests_properties(shader_release_selftest PROPERTIES LABELS "mods")
+
     # The gate's verdict program on made-up runs, each with one fault, and the
     # same faults through the gate and its callers: a red run stays red, and a
     # script that starts the gate is in the table of its callers.
