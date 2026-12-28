@@ -208,6 +208,80 @@ else
     bad "offered: $(printf '%s\n' "$out" | grep -o 'choose in the .*')"
 fi
 
+# ft-set gives its channels filters from its C code. It counts the camera
+# updates in a mutable arena block, so the count goes back with the game, and
+# sets its values anew at each of them.
+# ft_set <dir> <id> - give a mod that code and a second filter, "wide".
+ft_set() {
+    mkdir -p "$1/$2/src"
+    sed -i 's/^sim_mutative = false$/&\nstate = "none"\nrunahead = "host-fx"/; s/^\[texture_filter\]$/[[filter]]\nname = "wide"\nshader = "shaders\/soft.glsl"\nfootprint = "2x2"\npicks = 2\nsees = "nothing"\n&/' "$1/$2/mod.toml"
+    cat > "$1/$2/src/m.c" <<'EOF'
+#include <openpete_mod_api.h>
+#include <stddef.h>
+static const openpete_mod_api_t* A;
+static openpete_mod_t* S;
+static uint32_t* n;
+static void on_tick(CPUState* cpu) {
+    const uint32_t at = ++*n;
+    int rc = 0, no;
+    rc |= A->texture_filter_set(S, OP_CHAN_MOBY, at >= 40 && at < 160 ? "wide" : NULL);
+    rc |= A->texture_filter_set(S, OP_CHAN_TERRAIN, at >= 80 && at < 160 ? "none" : NULL);
+    rc |= A->texture_filter_set(S, -1, at >= 80 && at < 120 ? "soft" : NULL);
+    no = A->texture_filter_set(S, OP_CHAN_SKY, "soft") + A->texture_filter_set(S, 99, "soft") + A->texture_filter_set(S, OP_CHAN_MOBY, "gone");
+    if (at == 1) A->log(S, OP_MOD_LOG_INFO, "filters set: %d, refused: %d", rc, no);
+    if (at == 40) A->log(S, OP_MOD_LOG_INFO, "the count is 40");
+    A->base(cpu);
+}
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    void* host = 0;
+    A = api;
+    S = self;
+    if (!api->guest_alloc(self, 64, 16, 0, &host)) return -1;
+    n = (uint32_t*)host;
+#if OPENPETE_GAME_SPYRO1
+    return api->override_name(self, "CameraUpdate", on_tick);
+#elif OPENPETE_GAME_SPYRO2
+    return api->override_addr(self, 0x8001D87Cu, on_tick);
+#else
+    return api->override_addr(self, 0x8001204Cu, on_tick);
+#endif
+}
+EOF
+}
+
+say "texture filters: set by a mod's code, tick by tick"
+ft_mod "$ft" ft-set
+ft_set "$ft" ft-set
+echo ft-set > "$ft/enabled.txt"
+FT_REST_OF="flame=nearest particle=nearest shadow=nearest tracer=nearest"
+ft_a="mod:ft-set $FT_ON"
+ft_b="mod:ft-set terrain=soft player=nearest moby=wide $FT_REST_OF"
+ft_c="mod:ft-set terrain=nearest player=soft moby=wide flame=soft particle=soft shadow=soft tracer=soft"
+ft_d="mod:ft-set terrain=nearest player=nearest moby=wide $FT_REST_OF"
+FT_SET="$ft_a
+$ft_b
+$ft_c
+$ft_d
+$ft_a"
+out="$(run_game "$ft" 2300 --texture-filter mod:ft-set --skip-to-level 10)"
+ft_leg "the values of one tick make one table, and the manifest's come back" "$FT_SET" "$out"
+if printf '%s\n' "$out" | grep -q 'filters set: 0, refused: -3'; then ok "the sky, a channel that is none and a name that is none are refused"
+else bad "what was refused: $(printf '%s\n' "$out" | grep -o 'filters set: .*' | head -1)"; fi
+n="$(printf '%s\n' "$out" | grep -c 'texture_filter_set refused')"
+if [ "$n" = 3 ]; then ok "a mistake made at every tick is logged once"; else bad "$n lines about refused calls"; fi
+if [ "$PG_GAME" = spyro-1 ]; then
+    out="$(run_game "$ft" 2300 --texture-filter mod:ft-set --skip-to-level 10 --runahead 2)"
+    if printf '%s\n' "$out" | grep -q 'runahead: armed'; then ft_leg "under runahead" "$FT_SET" "$out"
+    else bad "under runahead: it never armed"; fi
+    # The mod reaches 40 in the ticks that are run ahead first: the table waits for the last time.
+    order="$(printf '%s\n' "$out" | grep -oE 'the count is 40|texture filter table 2' | uniq | paste -sd, -)"
+    if [ "$order" = "the count is 40,texture filter table 2" ]; then ok "a value set in a tick that is run ahead makes no table"
+    else bad "tables and ticks under runahead: $order"; fi
+    out="$(OPENPETE_REWIND_HOLD_PHASE=10 run_game "$ft" 3400 --texture-filter mod:ft-set --skip-to-level 10 --rewind 30 --rewind-hold 2200:40)"
+    printf '%s\n' "$out" > "$WORK/ft-rewind.log"
+    ft_leg "rewound" "$FT_SET" "$out"
+fi
+
 # ft_menu <dir> <file> <id> - a run on a config file whose [saved] zone chooses
 # mod <id>, with the settings menu opened on it: TEX FILTER is looked at, then
 # stepped when a fourth argument says so, else FOV is, which writes the file.

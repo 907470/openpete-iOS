@@ -76,6 +76,12 @@ void openpete_mod_filter_labels(const openpete_mod_filter_source_mod_t* const* m
  * @return 1 or 0. */
 int openpete_mod_filter_table_same(const openpete_texture_filter_table_t* a, const openpete_texture_filter_table_t* b);
 
+/** @brief Report whether a channel can be given a filter.
+ *
+ * @param channel OP_CHAN_*, or -1 for any.
+ * @return 1 or 0. */
+int openpete_mod_filter_takes(int channel);
+
 /** @brief Return a state in the words of the menu, "" for a choice that is drawn.
  *
  * @param s The state.

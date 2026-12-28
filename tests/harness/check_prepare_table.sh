@@ -44,8 +44,10 @@ breaks() {
         bad "$1: the edit changed nothing"; return
     fi
     if compile; then bad "$1: it compiles"; return; fi
-    if grep -E 'error:' "$WORK/log" | grep -qw -E "([a-z_]*_)?$2"; then
-        ok "$1: $(grep -E 'error:' "$WORK/log" | grep -w -E -m1 "([a-z_]*_)?$2" | sed 's/.*error: //')"
+    # Whole reads: a reader that stops at its match ends the writer with SIGPIPE, which pipefail takes for no match.
+    grep -E 'error:' "$WORK/log" | grep -w -E "([a-z_]*_)?$2" > "$WORK/named" || true
+    if [ -s "$WORK/named" ]; then
+        ok "$1: $(sed -n '1s/.*error: //p' "$WORK/named")"
     else bad "$1: no error names $2"; head -5 "$WORK/log"; fi
 }
 
@@ -56,8 +58,8 @@ run_cases() {
 
     breaks "a new entry with no row" new_entry "$API" \
         's/^} openpete_mod_api_t;/    int (*new_entry)(openpete_mod_t* self);\n&/'
-    breaks "the last entry's row removed" register_host_hook "$TABLE" \
-        '/^    NO(freecam_pose_set,/s/ \\$//; /^    NO(register_host_hook,/d'
+    breaks "the last entry's row removed" texture_filter_set "$TABLE" \
+        '/^    NO(register_host_hook,/s/ \\$//; /^    NO(texture_filter_set,/d'
     breaks "a row removed further up" config_int "$TABLE" '/^    YES(config_bool)/d'
     breaks "a row with no entry" no_such_entry "$TABLE" \
         's/^    YES(log) \\/&\n    NO(no_such_entry, "x") \\/'

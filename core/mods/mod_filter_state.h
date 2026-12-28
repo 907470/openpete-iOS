@@ -28,9 +28,13 @@ typedef struct {
     int      armed;                      /* the mod's rows are registered                            */
     uint32_t load;                       /* counts the times they were                               */
     openpete_mod_filter_choice_t code;   /* what the mod's C code set, unset by every load           */
+    uint32_t told[8];                    /* the refusals of its C code that were logged, by hash, 0 free */
 } openpete_mod_filter_own_t;
 
-/** @brief Read a manifest's filters into a mod's part, in place of what it held; a refusal is logged in one line.
+/* The version of the mod API whose engines read [[filter]] and [texture_filter]. */
+#define OPENPETE_MOD_FILTER_API 14
+
+/** @brief Read a manifest's filters into a mod's part, in place of what it held; a refusal is logged in one line, and so are filters in a mod that asks for an api below OPENPETE_MOD_FILTER_API.
  *
  * @param own The mod's part.
  * @param root The manifest's root table.
@@ -53,6 +57,18 @@ void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, c
  *
  * @param own The mod's part. */
 void openpete_mods_filters_strip(openpete_mod_filter_own_t* own);
+
+/** @brief Set what a channel is drawn with, for a mod's C code (openpete_mod_api::texture_filter_set); any thread.
+ *
+ * Each refusal is logged once, and no more than eight of them, so a tick hook
+ * that repeats its mistakes does not fill the log.
+ * @param own The mod's part.
+ * @param tag The mod's log tag.
+ * @param gate What the calling context allows (openpete_mods_hc_effect_gate).
+ * @param channel OP_CHAN_*, or -1 for any.
+ * @param name One of the mod's filters, "none", or NULL to unset.
+ * @return 0, or -1 when it is refused. */
+int openpete_mods_filters_set(openpete_mod_filter_own_t* own, const char* tag, int gate, int channel, const char* name);
 
 /** @brief Free what the manifest gave.
  *

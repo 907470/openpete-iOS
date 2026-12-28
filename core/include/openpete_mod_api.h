@@ -781,7 +781,7 @@ typedef struct openpete_mod_cam_pose {
 typedef void (*openpete_mod_host_fn)(openpete_mod_t* self);
 
 /** @brief The api version this header describes. */
-#define OPENPETE_MOD_API_VERSION 13u
+#define OPENPETE_MOD_API_VERSION 14u
 
 /**
  * @brief Return value of an api entry whose surface the running game does not serve.
@@ -2307,6 +2307,35 @@ typedef struct openpete_mod_api {
      * @since api 13
      */
     int (*register_host_hook)(openpete_mod_t* self, openpete_mod_host_fn fn);
+    /** @} */
+
+    /** @name Texture filters
+     * @{ */
+    /**
+     * @brief Give a channel one of the mod's texture filters, over what its manifest says.
+     *
+     * The value stands from the end of the tick, together with every other
+     * value set in it, and is seen while the mod is on and is the player's
+     * choice in the TEX FILTER row. It is kept while the mod is off or not
+     * chosen and dropped by a reload, whose entry sets it anew. A savestate
+     * holds none, so a mod that chooses by level sets its values again each
+     * tick. A channel is drawn with the first that is set of: the value set
+     * here for it, the manifest's for it, the value set here for -1, the
+     * manifest's `any`, hard squares.
+     * @param channel `OP_CHAN_*`, or -1 for every channel that neither this
+     *                entry nor the manifest names. #OP_CHAN_SKY and
+     *                #OP_CHAN_PORTAL draw no texture and are refused.
+     * @param name The `name` of one of the mod's `[[filter]]` blocks;
+     *             `"none"` for hard squares; NULL to take back what was set
+     *             here, so that the manifest's value counts again.
+     * @return 0 when taken, and without effect in a tick that is discarded
+     *         or replayed; -1, with a line in the log and nothing changed,
+     *         for an unknown channel or name, a mod whose manifest has no
+     *         `[texture_filter]`, a shutdown hook or a save-record callback.
+     * @since api 14
+     */
+    int (*texture_filter_set)(openpete_mod_t* self, int channel,
+                              const char* name);
     /** @} */
 } openpete_mod_api_t;
 

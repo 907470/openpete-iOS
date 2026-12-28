@@ -3913,6 +3913,11 @@ static int api_material_set_selector(openpete_mod_t* self, int material,
     return openpete_mods_material_set_selector(self, material, sel);
 }
 
+/** @brief Set what a channel is drawn with (openpete_mod_api::texture_filter_set). */
+static int api_texture_filter_set(openpete_mod_t* self, int channel, const char* name) {
+    return openpete_mods_filters_set(&self->filters, self->log_tag, openpete_mods_hc_effect_gate(self), channel, name);
+}
+
 /* Every counted api entry that takes the calling mod, as
  * X(return type, member, implementation, refused value, parameters,
  * arguments). MOD_API_GATED below defines gate_<member> from each row: the
@@ -3986,7 +3991,8 @@ static int api_material_set_selector(openpete_mod_t* self, int material,
     X(int, camlock_pose_set, openpete_mods_hc_camlock_pose_set, -1, (openpete_mod_t* self, const openpete_mod_cam_pose_t* p), (self, p)) \
     X(int, freecam_pose_get, openpete_mods_hc_freecam_pose_get, -1, (openpete_mod_t* self, CPUState* cpu, openpete_mod_cam_pose_t* out), (self, cpu, out)) \
     X(int, freecam_pose_set, openpete_mods_hc_freecam_pose_set, -1, (openpete_mod_t* self, const openpete_mod_cam_pose_t* p), (self, p)) \
-    X(int, register_host_hook, openpete_mods_hc_register_host_hook, -1, (openpete_mod_t* self, openpete_mod_host_fn fn), (self, fn))
+    X(int, register_host_hook, openpete_mods_hc_register_host_hook, -1, (openpete_mod_t* self, openpete_mod_host_fn fn), (self, fn)) \
+    X(int, texture_filter_set, api_texture_filter_set, -1, (openpete_mod_t* self, int channel, const char* name), (self, channel, name))
 
 /* One gate_<member> per MOD_API_GATED_ENTRIES row. */
 #define MOD_API_GATED(ret, name, impl, refused, params, args)             \

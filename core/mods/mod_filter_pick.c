@@ -17,6 +17,12 @@ static const struct { int channel; const char* name; } k_channels[OPENPETE_TEXTU
 
 _Static_assert(OPENPETE_TEXTURE_FILTER_CHANNELS == OPENPETE_MOD_FILTER_CHANNELS, "a table has a place for every channel");
 
+int openpete_mod_filter_takes(int channel) {
+    for (int k = 0; k < OPENPETE_TEXTURE_FILTERS_MAX; k++)
+        if (k_channels[k].channel == channel) return 1;
+    return channel == -1;
+}
+
 /** @brief Return a filter's place in the table, adding it when it is new. */
 static int8_t place_of(openpete_texture_filter_table_t* t, const openpete_filter_t* f) {
     int i = 0;

@@ -58,6 +58,12 @@ int openpete_mods_hc_get_str(openpete_mod_t *self, openpete_mod_hc_t h, char *bu
 int openpete_mods_hc_set_num(openpete_mod_t *self, openpete_mod_hc_t h, double v);
 /** @brief See openpete_mod_api::host_control_set_str. @param self The mod. @param h The handle. @param v The token or text. @return 0, -1 or OPENPETE_MOD_ERR_UNSUPPORTED. */
 int openpete_mods_hc_set_str(openpete_mod_t *self, openpete_mod_hc_t h, const char *v);
+/** @brief Decide whether a call with an effect on the presentation alone counts from the calling context, as a write of such a row does; a mod with `runahead = "pure"` is warned once.
+ *
+ * @param self The calling mod.
+ * @return 1 when it counts; 0 in a tick that is discarded or replayed; -1 in
+ *         a shutdown hook or a save-record callback. */
+int openpete_mods_hc_effect_gate(openpete_mod_t *self);
 /** @brief See openpete_mod_api::host_control_fire. @param self The mod. @param h The handle. @return 0, -1 or OPENPETE_MOD_ERR_UNSUPPORTED. */
 int openpete_mods_hc_fire(openpete_mod_t *self, openpete_mod_hc_t h);
 /** @brief See openpete_mod_api::host_control_ready. @param self The mod. @param h The handle. @return 1, 0 or -1. */

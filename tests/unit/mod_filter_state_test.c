@@ -428,6 +428,20 @@ static void one_note(void) {
     }
 }
 
+/** @brief A manifest with filters that asks for an engine from before them, or for none, gets a line of the log; one without filters does not. */
+static void old_api(void) {
+    static const struct { const char* manifest; int want; } k[] = {
+        { "[mod]\napi = 13\n" SOFT TABLE "terrain = 'soft'\n", 1 }, { "[mod]\n" SOFT TABLE "terrain = 'soft'\n", 1 },
+        { "[mod]\napi = 14\n" SOFT TABLE "terrain = 'soft'\n", 0 }, { "[mod]\napi = 15\n" SOFT TABLE "terrain = 'soft'\n", 0 }, { "[mod]\napi = 13\n", 0 },
+    };
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+        (void)log_lines(1, NULL);
+        load(A, k[i].manifest);
+        const int n = log_lines(0, "mod.toml: texture filters came with api 14: write api = 14");
+        CHECK(n == k[i].want, "manifest %zu: %d lines", i, n);
+    }
+}
+
 /* What the threads of racing() share. */
 static SDL_AtomicInt s_stop, s_seen;
 
@@ -463,13 +477,24 @@ static int SDLCALL race_check(void* arg) {
     return 0;
 }
 
+/** @brief Set and unset a channel, as a mod's C code does from a thread of its own, until the loader stops. */
+static int SDLCALL race_code(void* arg) {
+    while (!SDL_GetAtomicInt(&s_stop)) {
+        (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_MOBY, "wide");
+        (void)openpete_mods_filters_set(&s_mod[A].own, "one", 1, OP_CHAN_MOBY, NULL);
+        SDL_Delay(1);
+    }
+    (void)arg;
+    return 0;
+}
+
 /** @brief The loader changes mods and the choice while the other threads run; what it proves it proves under ThreadSanitizer. */
 static void racing(void) {
     openpete_texture_filter_table_t t;
     SDL_SetAtomicInt(&s_stop, 0);
     load(A, SOFT WIDE TABLE "terrain = 'soft'\n");
     load(B, WIDE TABLE "terrain = 'wide'\n");
-    SDL_Thread* run[2] = { SDL_CreateThread(race_draw, "draw", NULL), SDL_CreateThread(race_check, "check", NULL) };
+    SDL_Thread* run[3] = { SDL_CreateThread(race_draw, "draw", NULL), SDL_CreateThread(race_check, "check", NULL), SDL_CreateThread(race_code, "code", NULL) };
     for (int k = 0; k < 120; k++) {
         char text[300];
         snprintf(text, sizeof text, SOFT_TEXT("%d"), k);
@@ -480,7 +505,7 @@ static void racing(void) {
         (void)tick(&t);
     }
     SDL_SetAtomicInt(&s_stop, 1);
-    for (int i = 0; i < 2; i++) SDL_WaitThread(run[i], NULL);
+    for (int i = 0; i < 3; i++) SDL_WaitThread(run[i], NULL);
     CHECK(SDL_GetAtomicInt(&s_seen) > 2, "%d tables were seen", SDL_GetAtomicInt(&s_seen));
 }
 
@@ -600,6 +625,51 @@ static void one_line(void) {
     enable(A, 1);
 }
 
+/** @brief Set a channel from a mod's C code and end the tick.
+ * @return The table's line, "!" ahead of it when the call was refused. */
+static const char* set(int gate, int channel, const char* name) {
+    static char line[220];
+    openpete_texture_filter_table_t t;
+    const int rc = openpete_mods_filters_set(&s_mod[A].own, "one", gate, channel, name);
+    snprintf(line, sizeof line, "%s%s", rc ? "!" : "", tick(&t));
+    return line;
+}
+#define SET(gate, channel, name, want) \
+    do { \
+        const char* got_ = set(gate, channel, name); \
+        CHECK(strcmp(got_, want) == 0, "set %d to %s: \"%s\", want \"%s\"", channel, name ? name : "NULL", got_, want); \
+    } while (0)
+
+/** @brief What a mod's C code sets stands over the manifest, outlives a switch off, and goes with a reload. */
+static void from_code(void) {
+    openpete_texture_filter_table_t t;
+    static const char k_two[] = SOFT WIDE TABLE "terrain = 'soft'\n";
+    load(A, k_two);
+    (void)openpete_texture_filter_choose("mod:one");
+    SET(1, OP_CHAN_MOBY, "wide", "0.4 - 1.2 - - - -");
+    SET(1, OP_CHAN_TERRAIN, "none", "- - 1.2 - - - -");
+    SET(1, -1, "soft", "- 0.4 1.2 0.4 0.4 0.4 0.4");
+    SET(1, OP_CHAN_TERRAIN, NULL, "0.4 0.4 1.2 0.4 0.4 0.4 0.4");
+    SET(0, -1, NULL, "0.4 0.4 1.2 0.4 0.4 0.4 0.4");
+    SET(0, OP_CHAN_SKY, "gone", "0.4 0.4 1.2 0.4 0.4 0.4 0.4");
+    SET(-1, -1, NULL, "!0.4 0.4 1.2 0.4 0.4 0.4 0.4");
+    SET(1, OP_CHAN_SKY, "soft", "!0.4 0.4 1.2 0.4 0.4 0.4 0.4");
+    SET(1, OP_CHAN_PORTAL, "soft", "!0.4 0.4 1.2 0.4 0.4 0.4 0.4");
+    SET(1, 0, "soft", "!0.4 0.4 1.2 0.4 0.4 0.4 0.4");
+    SET(1, 99, "soft", "!0.4 0.4 1.2 0.4 0.4 0.4 0.4");
+    SET(1, -2, "soft", "!0.4 0.4 1.2 0.4 0.4 0.4 0.4");
+    SET(1, OP_CHAN_MOBY, "gone", "!0.4 0.4 1.2 0.4 0.4 0.4 0.4");
+    enable(A, 0);
+    (void)tick(&t);
+    SET(1, OP_CHAN_PLAYER, "wide", "- - - - - - -");
+    enable(A, 1);
+    TICK("0.4 1.2 1.2 0.4 0.4 0.4 0.4");
+    load(A, k_two);
+    TICK("0.4 - - - - - -");
+    load(A, "");
+    SET(1, OP_CHAN_MOBY, "soft", "!- - - - - - -");
+}
+
 /** @brief Print the count and return the exit status. */
 static int finish(void) {
     for (int m = 0; m < MODS; m++) openpete_mods_filters_free(&s_mod[m].own);
@@ -628,9 +698,11 @@ int main(int argc, char** argv) {
     keys();
     one_log();
     one_note();
+    old_api();
     told();
     offered();
     one_line();
+    from_code();
     at_the_start();
     racing();
     return finish();

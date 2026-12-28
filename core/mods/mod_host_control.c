@@ -225,7 +225,7 @@ static knob_effect_t hc_effect(const knob_desc_t *k)
     return (knob_effect_t)k->effect;
 }
 
-/** @brief Log once per mod that a `runahead = "pure"` mod made a host-control write, which is a host effect. */
+/** @brief Log once per mod that a `runahead = "pure"` mod made a host-control write or set a texture filter, which are host effects. */
 static void hc_note_pure(openpete_mod_t *self)
 {
     if (mod_owner_posture(self) != 'p') return;
@@ -235,9 +235,9 @@ static void hc_note_pure(openpete_mod_t *self)
     if (m) m->pure_logged = 1;
     hc_unlock();
     if (first)
-        OPL_WARN_F(mod_owner_tag(self), "host-control write from a mod that declares "
-                   "runahead = \"pure\": a host-control write is a host effect; "
-                   "declare \"host-fx\"");
+        OPL_WARN_F(mod_owner_tag(self), "host effect from a mod that declares runahead = "
+                   "\"pure\": a host-control write or a texture_filter_set is "
+                   "one; declare \"host-fx\"");
 }
 
 /* The outcome of the context and class test for a write or fire. */
@@ -273,6 +273,15 @@ static hc_verdict_t hc_write_verdict(openpete_mod_t *self, const knob_desc_t *k,
         return HC_DENY;
     }
     return openpete_replaying ? HC_NOOP : HC_GO;
+}
+
+/* Documented in mod_host_control.h. */
+int openpete_mods_hc_effect_gate(openpete_mod_t *self)
+{
+    const hc_ctx_t ctx = hc_ctx();
+    if (ctx == HC_REFUSE) return -1;
+    hc_note_pure(self);
+    return ctx != HC_TICK || (!openpete_speculative && !openpete_replaying);
 }
 
 /** @brief Report whether a row is writable by a mod in this run: live, with a setter, and for `rewind_hold` only while rewind is on. */

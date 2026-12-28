@@ -102,7 +102,8 @@
     NO(camlock_pose_set, "it acts on the running game") \
     NO(freecam_pose_get, "it acts on the running game") \
     NO(freecam_pose_set, "it acts on the running game") \
-    NO(register_host_hook, "entry registers it")
+    NO(register_host_hook, "entry registers it") \
+    NO(texture_filter_set, "it acts on the running game")
 
 #define MOD_PREPARE_API_TABLE(SHARED, OWN) \
     SHARED(log) \

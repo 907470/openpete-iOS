@@ -14,6 +14,7 @@
 #include "openpete_mods.h"
 #include "openpete_native_render.h"
 #include "openpete_thread_roles.h"
+#include "../../third_party/tomlc99/toml.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -73,11 +74,20 @@ void openpete_mods_filters_free(openpete_mod_filter_own_t* own) {
     if (own->set) set_put(own, NULL);
 }
 
+/** @brief Warn when a manifest with filters asks for an engine that may not know them: that one would load the mod and leave them out without a word. */
+static void warn_api(const struct toml_table_t* root, const char* path) {
+    const toml_table_t* mod = toml_table_in(root, "mod");
+    const toml_datum_t api = mod ? toml_int_in(mod, "api") : (toml_datum_t){ 0 };
+    if (!api.ok || api.u.i < OPENPETE_MOD_FILTER_API)
+        OPL_WARN_F("mods", "%s: texture filters came with api %d: write api = %d, or an older engine loads the mod without them and does not say so", path, OPENPETE_MOD_FILTER_API, OPENPETE_MOD_FILTER_API);
+}
+
 void openpete_mods_filters_read(openpete_mod_filter_own_t* own, const struct toml_table_t* root, const char* name,
                                 const char* id, const char* path) {
     openpete_mod_filter_set_t* s = (openpete_mod_filter_set_t*)calloc(1, sizeof *s);
     const int rc = s ? openpete_mod_filters_read(root, name, id, &s->manifest) : 0;
     own->refused = rc < 0;
+    if (rc) warn_api(root, path);
     if (rc < 0) OPL_ERROR_F("mods", "%s: %s - %s is no choice of the TEX FILTER row", path, s->manifest.why, id);
     if (rc > 0) s->filter = (const openpete_filter_t**)calloc((size_t)s->manifest.n + 1u, sizeof *s->filter);   // NOLINT(bugprone-sizeof-expression): an array of pointers
     if (rc <= 0 || !s->filter) {
@@ -157,6 +167,7 @@ void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, c
     lock();
     openpete_mod_filter_choice_clear(&own->code);
     if (s) s->refused = refused;
+    memset(own->told, 0, sizeof own->told);
     own->load = ++s_loads;
     own->armed = 1;
     unlock();
@@ -169,6 +180,57 @@ void openpete_mods_filters_strip(openpete_mod_filter_own_t* own) {
     openpete_mod_filter_choice_clear(&own->code);
     unlock();
     openpete_texture_filter_touch();
+}
+
+/* ------------------------------------------------------------------ */
+/* a mod's C code                                                      */
+
+/** @brief Put a value of a mod's C code in place.
+ *
+ * @param why Receives the refusal.
+ * @param cap Its size.
+ * @return 1 when the value is another one than before, 0 when it is the same, -1 when it is refused. */
+static int code_put(openpete_mod_filter_own_t* own, int channel, const char* name, char* why, size_t cap) OP_REQUIRES_CAP(s_lock) {
+    const openpete_mod_filter_set_t* s = own->armed ? own->set : NULL;
+    const int value = !name ? OPENPETE_MOD_FILTER_UNSET : s ? openpete_mod_filter_find(&s->manifest, name) : OPENPETE_MOD_FILTER_UNSET;
+    if (!s) snprintf(why, cap, "the mod's manifest has no [texture_filter] that was taken");
+    else if (!openpete_mod_filter_takes(channel)) snprintf(why, cap, "channel %d takes no filter", channel);
+    else if (name && value == OPENPETE_MOD_FILTER_UNSET) snprintf(why, cap, "no [[filter]] has the name \"%.60s\"", name);
+    if (why[0]) return -1;
+    int* place = channel < 0 ? &own->code.any : &own->code.channel[channel];
+    if (*place == value) return 0;
+    *place = value;
+    return 1;
+}
+
+/** @brief Note a refusal as logged.
+ *
+ * @return 1 when it is to be logged now: it was not before, and there is room to remember it. */
+static int tell(openpete_mod_filter_own_t* own, const char* why) OP_REQUIRES_CAP(s_lock) {
+    uint32_t hash = 2166136261u;
+    for (const char* c = why; *c; c++) hash = (hash ^ (uint8_t)*c) * 16777619u;
+    hash |= 1u;
+    for (size_t i = 0; i < sizeof own->told / sizeof *own->told; i++) {
+        if (own->told[i] == hash) return 0;
+        if (own->told[i]) continue;
+        own->told[i] = hash;
+        return 1;
+    }
+    return 0;
+}
+
+int openpete_mods_filters_set(openpete_mod_filter_own_t* own, const char* tag, int gate, int channel, const char* name) {
+    char why[160] = "";
+    int rc = 0;
+    if (gate == 0) return 0;
+    if (gate < 0) snprintf(why, sizeof why, "not in a shutdown hook or a save-record callback");
+    lock();
+    rc = gate < 0 ? -1 : code_put(own, channel, name, why, sizeof why);
+    const int news = rc < 0 && tell(own, why);
+    unlock();
+    if (news) OPL_WARN_F(tag, "texture_filter_set refused: %s", why);
+    if (rc > 0) openpete_texture_filter_touch();
+    return rc < 0 ? -1 : 0;
 }
 
 /* ------------------------------------------------------------------ */
