@@ -137,10 +137,14 @@ void nr_record_extent_pin(void);
 
 /** @brief Adopt the window's pixel size as the composed size once it has held still, or at once while a fullscreen toggle's change lands, and have the RHI rebuild its swapchain.
  *
- * Runs at each present, on the thread that composes it. It reads the size
- * from the window, never from SDL events: the host loop owns the event
- * queue, and stealing events would starve PsyCross input. Nothing is adopted
- * while a --record capture holds the extent (nr_record_extent_pin). */
+ * Runs at each compose and before each acquire of a staged present, on the
+ * display's owner. The owner alone writes the composed size and the settle
+ * state. The window's thread, which may be in the middle of a toggle, writes
+ * only the toggle's time (nr_resize.immediate_at_ns), ahead of the change; a
+ * size read in between is adopted, and the next call adopts the one after it.
+ * The size is read from the window, never from SDL events: the host loop owns
+ * the event queue, and stealing events would starve PsyCross input. Nothing is
+ * adopted while a --record capture holds the extent (nr_record_extent_pin). */
 void nr_window_follow_size(void);
 
 /** @brief End the game window at shutdown: record its state for the relaunched launcher, destroy it and clear the size take-over's state.

@@ -22214,6 +22214,11 @@ int openpete_native_render_scene_to_stage(int slot, int stage, uint64_t record_p
 int openpete_native_present_stage_acquire(void)
 {
     if (!s_nr.enabled || s_nr.headless || !s_nr.dev) return 0;
+    /* In acquire-first order no render runs until an acquire succeeds, so the
+     * size is followed here too. Otherwise the RHI, not told that a changed
+     * size is a fullscreen toggle's, refuses every acquire for a drag's settle
+     * window, and the display stands still. */
+    nr_window_follow_size();
     rhi_set_present_blocking(s_nr.dev, true);
     const int ok = rhi_present_stage_acquire(s_nr.dev) ? 1 : 0;
     rhi_set_present_blocking(s_nr.dev, false);
