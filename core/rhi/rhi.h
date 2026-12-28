@@ -2352,6 +2352,14 @@ void          rhi_retire_pipeline(rhi_device *dev, rhi_pipeline *pipe);
  * @param ids The specialization constants the engine hands it, as bits (RHI_SPEC_MOD_TWIN for a mod's); the others keep their defaults.
  * @return false on no words, stage 0 or an allocation failure. */
 bool          rhi_stage_twin_put(rhi_device *dev, uint64_t stage, uint64_t own, const uint32_t *words, size_t n, uint32_t ids);
+/** @brief Return whether a registered pipeline draws a plain stage for which a filtered twin has come since the last rebuild request.
+ *
+ * It keeps what it draws until the variant is requested again: a request of
+ * the variant that is shown, or under way, builds what is new and no more.
+ * Display owner only.
+ * @param dev Device, or NULL.
+ * @return true when one does. */
+bool          rhi_stage_twins_owed(const rhi_device *dev);
 /** @brief Return how many filtered twins the device holds (rhi_stage_twin_put).
  *
  * Display owner only.

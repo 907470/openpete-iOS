@@ -674,6 +674,7 @@ struct rhi_device {
     bool                     cpool_low;    /* rhi_compile_pool_low: the pool starts on its low workers */
     uint64_t                 pipe_serial; /* the last registry serial handed out (registry_link) */
     struct stage_twin       *twins;      /* the filtered twins of mod stages (rhi_stage_twin_put) */
+    bool                     twins_owed; /* one came for a registered pipeline since the last request (rhi_stage_twins_owed) */
     struct emb_stage_facts  *emb_facts;  /* per embedded stage: its hash and constant ids
                                           * (stage_facts); owned, display owner only */
     VkQueue                  gfx_queue;
@@ -11087,6 +11088,19 @@ static void job_twins_hold(const rhi_device *dev, rhi_compile_job *job)
     }
 }
 
+/** @brief Return whether a twin has come for a job's stage since the job took hold of its own, for the variant it compiled; display owner only.
+ * @param dev Device.
+ * @param job The job.
+ * @return true when one has. */
+static bool job_twins_late(const rhi_device *dev, const rhi_compile_job *job)
+{
+    stage_twin *tw[RHI_PIPE_FORMS];
+    bool late = false;
+    twins_of(dev, &job->desc, job->variant.tex, tw);
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) late = late || (tw[f] && !job->tw[f]);
+    return late;
+}
+
 /** @brief Free a compile job's owned copies and the job; its result is left to the caller.
  *
  * @param job The job, or NULL. */
@@ -11618,6 +11632,7 @@ rhi_pipeline *rhi_compile_job_install(rhi_device *dev, rhi_compile_job *job)
     job->vert_name = job->frag_name = job->whole_name = NULL;
     job->vert_words = job->frag_words = NULL;
     p->info = job->info;
+    dev->twins_owed |= job_twins_late(dev, job);
     pipe_take(dev, p, rhi_pipe_variant_current(), job->got, job->got_n, false);
     job_free(job);
     census_add_base(dev, p);
@@ -11638,8 +11653,11 @@ bool rhi_stage_twin_put(rhi_device *dev, uint64_t stage, uint64_t own, const uin
     atomic_init(&t->refs, 1);
     memcpy(t->words, words, n * sizeof *words);
     dev->twins = t;
+    for (const rhi_pipeline *p = dev->pipes_head; p; p = p->next) dev->twins_owed |= p->desc.frag_stage == stage;
     return true;
 }
+
+bool rhi_stage_twins_owed(const rhi_device *dev) { return dev && dev->twins_owed; }
 
 unsigned rhi_stage_twins(const rhi_device *dev)
 {
@@ -13018,9 +13036,10 @@ int rhi_rebuild_request(rhi_device *dev, rhi_pipe_variant var, bool sync)
         rb->serial0 = s_frame_serial;
         rhi_pc_tally_get(RHI_PC_PHASE_REBUILD, &rb->hit0, &rb->miss0, &rb->unk0);
         rhi_pc_rebuild_visit();
-    } else if (variant_eq(var, rb->target)) {
+    } else if (variant_eq(var, rb->target) && !dev->twins_owed) {
         return 0;
     }
+    dev->twins_owed = false;
     atomic_fetch_add(&s_variant_epoch, 1u);
     rb->target = var;
     s_tex_filter_target = tex_forms_target(var.tex);

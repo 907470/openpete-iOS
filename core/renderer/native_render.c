@@ -12922,6 +12922,7 @@ typedef struct late_ent {
 static late_ent* s_late_head;
 static bool      s_late_async;       /* the live present of a non-synchronous run is recording */
 static bool      s_late_enumerating; /* an enable's enumeration is queueing */
+static _Atomic bool s_twins_out;     /* a material's pipelines were made plain ahead of its filtered twin (nr_twins_catch_up); thread-roles: the display owner's */
 /* Late-compile counts, reported at shutdown. */
 static struct {
     unsigned queued, installed, failed, stale_gen, requeued, duplicate, cancelled;
@@ -12930,8 +12931,8 @@ static struct {
     unsigned groups_held;          /* composes a postfx group waited for a member  */
     unsigned enables, enum_slots, enum_queued, enum_pending;
     unsigned enum_before_draw, enum_after_draw;
-    unsigned twin_waits;           /* enumerated slots left empty: their filtered twin was not built */
-    const char* owed[16]; int n_owed;  /* entered mods to enumerate again (late_queue_entered) */
+    unsigned plain_ahead;          /* material pipelines asked for before their filtered twin was built */
+    unsigned twin_requests;        /* rebuilds requested for twins that came later   */
     unsigned waits;                /* synchronous waits on a pending slot           */
 } s_late;
 
@@ -13230,10 +13231,13 @@ static void late_shutdown(void) {
     if (s_late.enables)
         OPL_INFO_F("native", "late enable path: %u mod(s) entered, %u slots enumerated (%u queued, "
                    "%u already pending, %u already installed); of the queued and pending, %u "
-                   "installed before their first draw, %u after drawing stock; %u waits for a filtered twin",
+                   "installed before their first draw, %u after drawing stock",
                    s_late.enables, s_late.enum_slots, s_late.enum_queued, s_late.enum_pending,
                    s_late.enum_slots - s_late.enum_queued - s_late.enum_pending,
-                   s_late.enum_before_draw, s_late.enum_after_draw, s_late.twin_waits);
+                   s_late.enum_before_draw, s_late.enum_after_draw);
+    if (s_late.plain_ahead)
+        OPL_INFO_F("native", "late filtered twins: %u material pipeline(s) asked for ahead of theirs, %u rebuild(s) requested "
+                   "for twins that came, %s still out", s_late.plain_ahead, s_late.twin_requests, s_twins_out ? "some" : "none");
 }
 
 /** @brief Compile-pool task: build a claimed twin record (openpete_mods_twin_build). */
@@ -13316,8 +13320,9 @@ static int nr_twin_wanted(void) {
  * build queued on the open pipeline batch leaves the slot NULL until the
  * batch ends, and a late compile leaves it pending. While a texture filter
  * covers model faces, or is about to (nr_twin_wanted), the
- * rhi is handed the fragment module's filtered twin first, and a request whose
- * twins are not built yet is pending without a change to its slot.
+ * rhi is handed the fragment module's filtered twin first. One whose twins are
+ * not built yet, or failed, is made without: it draws the material as its author
+ * made it, with the nearest texel, until its twin comes (nr_twins_catch_up).
  * @param mg Resolved or enumerated mod material.
  * @param q The request.
  * @return The slot's content: an rhi_pipeline*, PFX_PIPE_FAILED,
@@ -13360,11 +13365,11 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
     md.filter_twin = q->kind != NR_MAT_SKY;
     if (md.filter_twin) md.frag_stage = openpete_mods_twin_stage(mg->twin, nr_twin_profile(q));
     if (md.filter_twin && nr_twin_wanted()) {
-        if (!nr_twin_built(mg->twin, late_sync())) {
-            s_late.twin_waits += s_late_enumerating;
-            return OPENPETE_POSTFX_PIPE_PENDING;
+        if (nr_twin_built(mg->twin, late_sync())) nr_twin_put(mg->twin, q);
+        else {
+            s_twins_out = true;
+            s_late.plain_ahead += !*slot;
         }
-        nr_twin_put(mg->twin, q);
     }
     const int chain = mg->chain_module >= 0;
     const openpete_lazy_ref ref = { .kind = chain ? OPENPETE_LAZY_CHAIN : OPENPETE_LAZY_MATERIAL,
@@ -18977,6 +18982,18 @@ static int nr_twins_settle(int now) {
     return done;
 }
 
+/** @brief Give the materials that were made plain ahead of their filtered twins those that have come, and request the shown filters again for the pipelines they concern.
+ *
+ * The pipelines draw what they have until the rebuild swaps, between two
+ * presents.
+ * @param now Nonzero to finish every build before returning. */
+static void nr_twins_catch_up(bool now) {
+    if (s_twins_out) s_twins_out = !nr_twins_settle(now);
+    if (!rhi_stage_twins_owed(s_nr.dev)) return;
+    s_late.twin_requests++;
+    rhi_rebuild_request(s_nr.dev, s_variant_req, now);
+}
+
 /** @brief Return whether two pipeline variants are equal.
  *
  * @param a A variant.
@@ -19058,7 +19075,8 @@ static void flip_plant_latch(void) {
  *
  * A filter that covers model faces is requested once the mod materials'
  * filtered twins are built (variant_filter_now); the old picture stays until
- * then.
+ * then. Under one, a material that came later gets its twins as they are built
+ * (nr_twins_catch_up).
  * @param want The variant to draw.
  * @param sync true waits for the rebuild's compiles, so the swap lands in this call. */
 static void variant_request(rhi_pipe_variant want, bool sync) {
@@ -19068,6 +19086,8 @@ static void variant_request(rhi_pipe_variant want, bool sync) {
     if (!variant_same(want, s_variant_req)) {
         s_variant_req = want;
         rhi_rebuild_request(s_nr.dev, want, sync && s_flip_plant.step != 1);
+    } else if (rhi_tex_forms_on_models(want.tex)) {
+        nr_twins_catch_up(sync);
     }
     if (s_flip_plant.step == 1) {   /* planted: the capture composes with the rebuild in flight and the filter off */
         openpete_native_set_texture_filter(0);
@@ -20496,7 +20516,9 @@ static int nr_chain_compiled(int m, int now) {
  * the compile pool in the live present (nr_chain_compiled). Until
  * then the previously installed set, or none, stays: the walks treat the
  * new members as absent. A set with a failed compile or pipeline never
- * installs. */
+ * installs. Under a texture filter that covers model faces a set that replaces
+ * another waits for its filtered twins too, so that no face loses the filter
+ * for a while; the first one draws plain until they come. */
 static void nr_chain_install(void) {
     const int m = openpete_mods_material_chain_pending();
     if (m < 0 || !nr_chain_compiled(m, late_sync())) return;
@@ -20506,6 +20528,9 @@ static void nr_chain_install(void) {
     const int nq = mg.frag_words ? nr_scene_reqs(&mg, q) : 0;
     const int decal = openpete_mods_material_chain_decal_gpu(m, 0, &dg) == 0;
     int ready = 1, failed = 0;
+    if (openpete_mods_material_chain_installed() && nr_twin_wanted() &&
+        (!nr_twin_built(nq ? mg.twin : NULL, late_sync()) || !nr_twin_built(decal ? dg.twin : NULL, late_sync())))
+        return;
     for (int k = 0; k < nq + decal; k++) {
         static const nr_mat_req dq = { NR_MAT_DECAL, 0, 0, 0 };
         const openpete_mod_material_gpu_t* d = k < nq ? &mg : &dg;
@@ -21097,31 +21122,19 @@ static unsigned nr_precompile_chains(void (*pump)(void*)) {
 
 /** @brief Enumerate one entered mod's postfx passes and materials, queueing every empty slot.
  *
- * @param id The mod.
- * @param again Nonzero for a later pass over a mod that waited: of its slots
- *        only the ones queued now are counted, the others were before.
- * @return Nonzero when a slot was left empty because its filtered twin is not built. */
-static int late_queue_mod(const char* id, int again) {
-    const unsigned waits = s_late.twin_waits, queued = s_late.enum_queued, pending = s_late.enum_pending;
-    unsigned slots = 0;
+ * @param id The mod. */
+static void late_queue_mod(const char* id) {
     for (int i = 0; i < openpete_mods_postfx_enum_count(); i++) {
         openpete_postfx_pass_t pass;
         if (openpete_mods_postfx_enum_at(i, &pass) != 0 || strcmp(pass.owner, id) != 0) continue;
         nr_postfx_mod_pipe(&pass);
-        slots++;
+        s_late.enum_slots++;
     }
     for (int i = 0; i < openpete_mods_material_enum_count(); i++) {
         openpete_mod_material_gpu_t mg;
         if (openpete_mods_material_enum_at(i, NULL, NULL, &mg) != 0 || strcmp(mg.owner, id) != 0) continue;
-        slots += nr_precompile_material(i, NULL);
+        s_late.enum_slots += nr_precompile_material(i, NULL);
     }
-    const unsigned waited = s_late.twin_waits - waits;
-    if (again) {
-        s_late.enum_pending = pending;
-        slots = s_late.enum_queued - queued;
-    } else slots -= waited;
-    s_late.enum_slots += slots;
-    return waited != 0;
 }
 
 /** @brief Queue the current variant of every lazy slot of the mods a live toggle entered since the last present.
@@ -21129,26 +21142,20 @@ static int late_queue_mod(const char* id, int again) {
  * Each entered mod's postfx passes and materials are enumerated as the
  * precompile enumerates them (nr_precompile_material), enabled or not; an
  * empty slot is set pending and queued, a slot already pending or installed
- * (a draw reached it first) is left as it is. A mod with a slot left empty
- * because its filtered twin is still compiling stays in s_late.owed and is
- * enumerated again at the next present, until none is left empty. The mods
+ * (a draw reached it first) is left as it is. The mods
  * entered now are held back from this present's compose
  * (openpete_mods_hold_owners), released at its end, so their passes first
  * draw at the next present. Live present only, under the registry read side. */
 static void late_queue_entered(void) {
-    const int was = s_late.n_owed, cap = (int)(sizeof s_late.owed / sizeof s_late.owed[0]);
-    const int n = openpete_mods_take_entered(s_late.owed + was, cap - was);
-    if (was + n <= 0) return;
+    const char* ids[16];
+    const int n = openpete_mods_take_entered(ids, (int)(sizeof ids / sizeof ids[0]));
+    if (n <= 0) return;
     /* The entered mods' passes and materials first draw at the next present,
      * by when their compiles have had a present to return. */
-    if (n > 0) openpete_mods_hold_owners(s_late.owed + was, n);
+    openpete_mods_hold_owners(ids, n);
     s_late.enables += (unsigned)n;
-    s_late.n_owed = 0;
     s_late_enumerating = true;
-    for (int m = 0; m < was + n; m++) {
-        const char* id = s_late.owed[m];
-        if (late_queue_mod(id, m < was)) s_late.owed[s_late.n_owed++] = id;
-    }
+    for (int m = 0; m < n; m++) late_queue_mod(ids[m]);
     s_late_enumerating = false;
 }
 

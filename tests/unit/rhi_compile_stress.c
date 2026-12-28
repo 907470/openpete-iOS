@@ -1563,6 +1563,52 @@ static int twins_control(void)
     return bad;
 }
 
+/** @brief A twin that comes while a rebuild to its filter is out, and one that comes while its pipeline's own compile is.
+ *
+ * Each is owed until the same variant is requested again, and is drawn after
+ * the next swap; a twin no pipeline names is not owed. Display owner, with
+ * no rebuild in flight.
+ * @return 1 when a value differs, else 0. */
+static int late_twin_control(void)
+{
+    enum { N = RHI_TEX_FILTER_NEAREST, B = RHI_TEX_FILTER_SCENE_BOUND, S = 51 };
+    size_t n = 0, tn = 0;
+    uint32_t *const plain = stage_words("psx_scene.frag.spv", &n), *const twin = stage_words("psx_scene_filt.frag.spv", &tn);
+    int bad = !plain || !twin;
+    rhi_rebuild_stats r;
+    atomic_store(&s_drv.watch, true);
+    for (int ahead = 0; ahead < 2 && !bad; ahead++) {
+        rhi_pipeline_desc d = k_twin_desc;
+        d.frag_stage = S + (uint64_t)ahead;
+        forms_show(rhi_tex_forms_one(ahead ? B : N), &r);
+        rhi_pipe_variant var = rhi_pipe_variant_current();
+        rhi_compile_job *job = rhi_compile_job_new(s_dev, &d, NULL, 0, plain, n, var, 0, rhi_pipe_variant_epoch());
+        if (!job || rhi_compile_job_run(s_dev, job, 0) != 0) { rhi_compile_job_discard(s_dev, job); bad = 1; break; }
+        rhi_pipeline *p = ahead ? NULL : rhi_compile_job_install(s_dev, job);
+        var.tex = rhi_tex_forms_one(B);
+        if (!ahead) rhi_rebuild_request(s_dev, var, false);
+        (void)rhi_stage_twin_put(s_dev, 99, 0, twin, tn, RHI_SPEC_MOD_TWIN);
+        const bool foreign = rhi_stage_twins_owed(s_dev);
+        (void)rhi_stage_twin_put(s_dev, d.frag_stage, 0, twin, tn, RHI_SPEC_MOD_TWIN);
+        if (ahead) p = rhi_compile_job_install(s_dev, job);
+        const bool owed = rhi_stage_twins_owed(s_dev);
+        const int before = form_draws(p, 0);
+        rhi_rebuild_request(s_dev, var, true);
+        (void)rhi_rebuild_poll(s_dev, &r);
+        const int after = form_draws(p, 0);
+        const bool ok = !foreign && owed && before == N && after == B && !rhi_stage_twins_owed(s_dev);
+        printf("late_twin_control: %s: owed %d, by another stage's %d, drawing %d, then %d: %s\n",
+               ahead ? "a twin ahead of its pipeline's install" : "a twin behind a request to its filter", owed, foreign,
+               before, after, ok ? "ok" : "WRONG");
+        bad |= !ok;
+        rhi_retire_pipeline(s_dev, p);
+    }
+    forms_show(rhi_tex_forms_one(N), &r);
+    atomic_store(&s_drv.watch, false);
+    free(plain); free(twin);
+    return bad;
+}
+
 /** @brief Wait until the pool has run a number of jobs since a snapshot, or a second passes.
  *
  * @param p0 The snapshot.
@@ -2005,6 +2051,7 @@ int main(int argc, char **argv)
     fail |= stale_control();
     fail |= forms_control();
     fail |= twins_control();
+    fail |= late_twin_control();
     fail |= failed_form_control();
     fail |= partial_probe_control();
     fail |= superseded_failure_control();

@@ -481,8 +481,9 @@ dt_chain_rung() {  # dt_chain_rung <scene> <frame> <shadow scene> <shadow frame>
 # (dt-chains and chain draws of 2, each refusing 0); the late-compile
 # census reports no stock draw. On a first enable no slot can be installed
 # already, so the enumeration counts 0 of them. With a texture filter given the
-# rung judges the enumeration alone, and refuses a run in which no slot waited
-# for its filtered twin.
+# rung judges the enumeration and the twins: dt-b's own pipelines are asked for
+# before their filtered twins are built, and a rebuild gives them those; a run
+# in which no pipeline was ahead of its twin is refused.
 hold_rung() {  # hold_rung <scene> <frame-limit> <toggle tick> [<texture filter>]
     local scene="$1" limit="$2" tick="$3" filter="${4:-}" md="$WORK/mods-hold" n want cards
     local log="$WORK/hold${filter:+-$filter}.log"
@@ -527,9 +528,15 @@ hold_rung() {  # hold_rung <scene> <frame-limit> <toggle tick> [<texture filter>
     if [ -n "$n" ] && [ "$n" -eq 0 ]; then ok "hold${filter:+ $filter}: every enumerated slot was queued or pending"
     else bad "hold${filter:+ $filter}: ${n:-no count of} slot(s) of a first enable neither queued nor pending (see $log)"; fi
     if [ -n "$filter" ]; then
-        n=$(sed -n 's/.*late enable path: .* \([0-9]*\) waits for a filtered twin.*/\1/p' "$log" | tail -1)
-        if [ "${n:-0}" -gt 0 ]; then ok "hold $filter: $n slot visit(s) waited for a filtered twin"
-        else bad "hold $filter: VACUOUS, no slot waited for a filtered twin (see $log)"; fi
+        n=$(sed -n 's/.*late filtered twins: \([0-9]*\) material pipeline.*/\1/p' "$log" | tail -1)
+        if [ "${n:-0}" -gt 0 ]; then ok "hold $filter: $n pipeline(s) were asked for ahead of their filtered twin"
+        else bad "hold $filter: VACUOUS, no pipeline was ahead of its filtered twin (see $log)"; fi
+        n=$(sed -n 's/.*late filtered twins: .* \([0-9]*\) rebuild(s) requested.*none still out.*/\1/p' "$log" | tail -1)
+        if [ "${n:-0}" -gt 0 ]; then ok "hold $filter: $n rebuild(s) gave them their twins and none is out"
+        else bad "hold $filter: the twins did not reach the pipelines (see $log)"; fi
+        n=$(sed -n 's/.*late compiles: .* stock draws \([0-9]*\) over.*/\1/p' "$log" | tail -1)
+        if [ -n "$n" ] && [ "$n" -eq 0 ]; then ok "hold $filter: the late compiles drew stock 0 times"
+        else bad "hold $filter: the late compiles drew stock ${n:-?} time(s) (see $log)"; fi
         return
     fi
     n=$(chain_census hold held-excluded)

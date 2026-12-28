@@ -2428,6 +2428,10 @@ void openpete_mods_material_chain_sync(void);
  *
  * @return The module id. */
 int  openpete_mods_material_chain_pending(void);
+/** @brief Return whether a combined module set is installed, so that draws go through one.
+ *
+ * @return Nonzero when one is. */
+int  openpete_mods_material_chain_installed(void);
 /** @brief Claim a module set's compile: true for the one caller that is to run or queue openpete_mods_material_chain_compile.
  *
  * Any thread.

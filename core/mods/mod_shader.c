@@ -3320,6 +3320,8 @@ int openpete_mods_material_chain_pending(void) {
     return s_chain_want >= 0 && s_chain_installed != s_chain_want ? s_chain_want : -1;
 }
 
+int openpete_mods_material_chain_installed(void) { return s_chain_installed >= 0; }
+
 void openpete_mods_material_chain_install(int module) {
     if (module < 0 || module >= s_chain_mod_n) return;
     s_chain_installed = module;

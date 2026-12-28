@@ -448,6 +448,10 @@ Each channel can have a filter of its own; in this release every channel has
 the player's setting, `--texture-filter`. A material shipped as a prebuilt
 `.spv` alone is not filtered; the log names it.
 
+The filtered form of your shader is compiled when it is first needed. A
+material that enters while the filter is on draws as with the filter off
+until that is done, and changes over by itself.
+
 ### Distance fade
 
 On a heavy-fog level under extended LOD the engine fades each world moby
