@@ -1594,8 +1594,8 @@ static int s_skip_mute = 0;
 
 /* The device feed's phases: its hold policy and per-phase counters. Boot is
  * the phase until the host loop's first iteration names another. */
-enum { PH_BOOT, PH_SKIP, PH_UNLOCKED, PH_PAUSED, PH_LIVE, PH_HEADLESS };
-static const char* const s_feed_phase_names[] = { "boot", "skip", "unlocked", "paused", "live", "headless" };
+enum { PH_BOOT, PH_SKIP, PH_UNLOCKED, PH_PAUSED, PH_LIVE, PH_HEADLESS, PH_REWIND };
+static const char* const s_feed_phase_names[] = { "boot", "skip", "unlocked", "paused", "live", "headless", "rewind" };
 
 /** @brief Set up the SPU render's output sinks before any SPU init: the capture ring, the audio dump, the feed's synthetic device, and the exit summary.
  *
@@ -1660,13 +1660,14 @@ static void audio_sinks_setup(const openpete_options_t* opts) {
 }
 
 /* Documented at the declaration in run_internal.h. */
-void audio_feed_sync(int unlock_fps, int headless, int paused) {
+void audio_feed_sync(int unlock_fps, int headless, int paused, int rewound) {
     int ph = PH_LIVE;
     if (headless)                                ph = PH_HEADLESS;
     else if (openpete_fast_boot_active)          ph = PH_BOOT;
     else if (paused)                             ph = PH_PAUSED;
     else if (openpete_skip_present_until_level)  ph = PH_SKIP;
     else if (unlock_fps)                         ph = PH_UNLOCKED;
+    else if (rewound)                            ph = PH_REWIND;
     PsyX_SPUFeed_SetPhase(ph, s_feed_phase_names[ph], SDL_GetAtomicInt(&openpete_vbl_device));
     PsyX_SPUFeed_SetHold(ph != PH_LIVE && ph != PH_HEADLESS);
 }

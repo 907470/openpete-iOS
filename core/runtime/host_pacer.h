@@ -158,7 +158,7 @@ void host_pacer_note_unlock(host_pacer_t* P, bool unlock);
 
 /** @brief Advance the deadlines at the loop tail and sleep to the next one.
  *
- * Unlock or shutdown re-anchors both deadlines at now and does not sleep.
+ * Unlock, shutdown or a rewind step re-anchors both deadlines at now and does not sleep.
  * The legacy pacer steps the sim deadline on a ticked iteration and sleeps
  * to it, and does not sleep otherwise. The dual pacer steps the sim
  * deadline on a ticked sim-due iteration and the render deadline on every
@@ -169,10 +169,11 @@ void host_pacer_note_unlock(host_pacer_t* P, bool unlock);
  * @param unlock The tail's unlock verdict.
  * @param sim_due The iteration ran the sim.
  * @param ticked The game fiber yielded with a frame bump.
+ * @param rewound The iteration stepped the timeline back instead of running a tick.
  * @param eager_active Eager production owns the presents.
  * @param shutdown Shutdown was requested. */
 void host_pacer_advance(host_pacer_t* P, bool unlock, bool sim_due, bool ticked,
-                        bool eager_active, bool shutdown);
+                        bool rewound, bool eager_active, bool shutdown);
 
 /** @brief Log the pacer's slip totals: deadline periods the sim and render clamps discarded.
  * @param P The pacer.

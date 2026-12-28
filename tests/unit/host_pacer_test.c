@@ -1,5 +1,6 @@
 /* host_pacer_test - the host pacer's rules on a clock the test advances: which
- * present rates capture for sub-tick presents.
+ * present rates capture for sub-tick presents, and what a held rewind leaves
+ * of the deadlines.
  *
  * op_now and op_sleep_until are the test's own, so every instant is exact. */
 
@@ -84,8 +85,38 @@ static void test_interp_rates(void) {
     }
 }
 
+/* A rewind held for 240 iterations of 16 ms: no iteration sleeps, and the
+ * ticks after it start on a grid anchored at its end, with no stall booked. A
+ * stall of the same length without a rewind is still booked. */
+static void test_rewind_hold(void) {
+    static const int rates[] = { 0, 60, 120 };
+    for (size_t i = 0; i < sizeof rates / sizeof rates[0]; i++)
+        for (int rewound = 1; rewound >= 0; rewound--) {
+            host_pacer_t P;
+            uint8_t flags;
+            start(&P, rates[i], 1.0);
+            for (int k = 0; k < 30; k++)
+                host_pacer_advance(&P, false, host_pacer_sim_due(&P, false), host_pacer_sim_due(&P, false),
+                                   false, false, false);
+            op_time_t slept = 0;
+            for (int k = 0; k < 240; k++) {
+                s_now += 16000000;
+                const op_time_t at = s_now;
+                if (rewound) host_pacer_advance(&P, false, true, false, true, false, false);
+                slept += s_now - at;
+            }
+            check("the hold slept, rate", rates[i], slept, 0);
+            const op_time_t deadline = host_pacer_vbl_deadline(&P, &flags);
+            if (rewound) check("a deadline for the first tick after the hold, rate", rates[i], deadline, 0);
+            host_pacer_advance(&P, false, true, true, false, false, false);
+            check(rewound ? "stalls booked after a rewind, rate" : "stalls booked after a stall, rate",
+                  rates[i], (long long)P.sim_slip_events, rewound ? 0 : 1);
+        }
+}
+
 int main(void) {
     test_interp_rates();
+    test_rewind_hold();
     if (s_fail) { printf("host_pacer_test: %d failure(s)\n", s_fail); return 1; }
     printf("host_pacer_test: PASS\n");
     return 0;

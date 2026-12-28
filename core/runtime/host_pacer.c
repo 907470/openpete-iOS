@@ -475,12 +475,14 @@ static void pacer_advance_dual(host_pacer_t* P, bool sim_due, bool ticked, bool 
 }
 
 void host_pacer_advance(host_pacer_t* P, bool unlock, bool sim_due, bool ticked,
-                        bool eager_active, bool shutdown)
+                        bool rewound, bool eager_active, bool shutdown)
 {
     /* Unlock (turbo, headless, a scheduled fast-forward): re-anchor at now
      * so the release does not stall. Shutdown skips the sleep too, so a
-     * misbehaving OS timer cannot hold the quit. */
-    if (unlock || shutdown) {
+     * misbehaving OS timer cannot hold the quit. A rewind step runs no tick
+     * and takes as long as its replay does: the deadlines follow it, or the
+     * first tick after the hold would count the whole hold as a stall. */
+    if (unlock || shutdown || rewound) {
         const op_time_t anchor = op_now();
         op_deadline_anchor(&P->next_sim, anchor);
         op_deadline_anchor(&P->next_render, anchor);

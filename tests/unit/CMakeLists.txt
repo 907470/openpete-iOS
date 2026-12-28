@@ -208,7 +208,7 @@ if(NOT WIN32)
 endif()
 
 # host_pacer_test - the pacer on a clock the test advances: which present rates
-# interpolate between ticks. Headers only from SDL.
+# interpolate between ticks, and a held rewind's end. Headers only from SDL.
 add_executable(host_pacer_test host_pacer_test.c
     ${CMAKE_SOURCE_DIR}/core/runtime/host_pacer.c
     ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c

@@ -224,7 +224,7 @@ void skip_mute_sync(void);
  *
  * The feed carries the SPU at the guest's real-time rate. In a window the
  * feed holds (the SPU still runs) through fast boot, which runs the guest
- * without host yields until the first scene, through a pause, a
+ * without host yields until the first scene, through a pause, a held rewind, a
  * skip-to-level fast-forward and any other unlocked stretch. The phase and
  * the VBL count tag the feed's per-phase counters and timeline log.
  * The device queue is the consumer thread's (openpete_audio_consumer_start),
@@ -232,5 +232,6 @@ void skip_mute_sync(void);
  * on the feed's synthetic device, which runs on the virtual clock.
  * @param unlock_fps The iteration runs unpaced (fast-forward, skip, headless).
  * @param headless The run is headless.
- * @param paused The game is paused. */
-void audio_feed_sync(int unlock_fps, int headless, int paused);
+ * @param paused The game is paused.
+ * @param rewound The iteration stepped the timeline back; its replay pushes no frame. */
+void audio_feed_sync(int unlock_fps, int headless, int paused, int rewound);
