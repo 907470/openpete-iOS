@@ -798,7 +798,8 @@ static void run_text(const row_t* row, const char* text, const char* spent, unsi
     const size_t n = openpete_mod_glsl_compile(&in, NULL, "mod_filter_run.log", &w);
     if (!n) { printf("FAIL a text to run does not compile (mod_filter_run.log)\n%.400s\n", text); s_fail++; free(src); return; }
     spv_run_t r;
-    spv_run(&r, w, n);
+    spv_load(&r, w, n);
+    spv_enter(&r);
     const long at = sr_global(&r, "run_at"), wt = sr_global(&r, "run_w"), sp = sr_global(&r, "run_spent");
     if (at >= 0) memcpy(out->at, &r.mem[at], (size_t)row->picks * 8);
     if (wt >= 0) memcpy(out->w, &r.mem[wt], (size_t)row->picks * 4);

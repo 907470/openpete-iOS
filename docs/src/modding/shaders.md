@@ -383,7 +383,7 @@ results.
 - `op_uv()` is the position of the texel this run is for, never below 0, and
   `op_psx_texel(ivec2(op_uv()))` reads it. `base`, `op_psx_shade()` and
   `op_pack_shade()` are the colour of that one texel, not filtered. Beside a
-  highlight they can be a little brighter than with the filter off.
+  highlight they can be a little brighter or darker than with the filter off.
 - `op_uv_exact()` is the pixel's own position, the same in every run. Use it
   for a curve or a pattern you draw yourself. With the filter off it equals
   `op_uv()`.

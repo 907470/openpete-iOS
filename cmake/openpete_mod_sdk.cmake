@@ -70,6 +70,8 @@ set(OPENPETE_MOD_SDK_SHADERS
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_filter.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_filter_scene.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_run.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_filter_counts_n.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/portal_cover.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/portal_cover_scene.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_moby_snap.glsl

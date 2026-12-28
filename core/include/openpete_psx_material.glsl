@@ -42,8 +42,8 @@
  * pixel, before the runs, with the pixel's own values.
  *
  * base is bounded by 1 in every run. Beside a texel whose colour that bound
- * cuts it can be a little brighter than without the filter, so that the taps'
- * bases blend to the stock picture. op_psx_modulate(), op_psx_shade() and
+ * cuts it can be a little brighter or darker than without the filter, so that the
+ * taps' bases blend to the stock picture. op_psx_modulate(), op_psx_shade() and
  * op_pack_shade() may pass 1 in a run; the engine bounds the blended result.
  *
  * A blended face fades out towards the transparent texels under it: the
@@ -104,7 +104,12 @@
  * defined while a texture filter covers model faces: that module
  * holds the filter (psx_filter_scene.glsl) and draws in place of the plain
  * one, which names no part of it. The retained-terrain half holds its filter
- * behind a specialization constant instead. */
+ * behind a specialization constant instead.
+ *
+ * With OP_FILTER_FORM defined the filter is one a mod supplies
+ * (psx_tap_form.glsl), in either half, the walked one with OP_SCENE_FILT
+ * besides. Its text is included at the end of this file, so it stands behind the
+ * engine's names and ahead of the material. */
 
 #ifndef OPENPETE_PSX_MATERIAL_GLSL
 #define OPENPETE_PSX_MATERIAL_GLSL
@@ -249,6 +254,165 @@ void op_tap_at_(int i)
 
 vec4 op_tap_base_() { return op_pack_shade(); }
 
+#ifdef OP_FILTER_FORM
+#include "psx_tap_form.glsl"
+
+/* The face's taps, the four source words its texels read (the first column's
+ * side or the last one's, the same for the rows: a footprint is narrower than
+ * a tile, so it meets two sides an axis at most), the sides and the first
+ * texel (0, 0) of the block, and the palette ladder at this fragment. */
+TerOneTaps op_fo_;
+uvec2 op_fs0_, op_fs1_, op_fs2_, op_fs3_;
+ivec2 op_fk_, op_fl_;
+uint op_fb_;
+bool op_flad_;
+int op_flrow_;
+float op_flf_;
+
+void op_form_setup_(TerOneTaps o, uint bppc, ivec2 lb)
+{
+    op_fo_ = o;
+    op_fl_ = lb;
+    op_fb_ = bppc;
+    op_flad_ = !NOTEX && bppc != 2u && op_hq_ladder_on(vMat.z, vMat.w);
+    const float lpos = op_flad_ ? op_hq_ladder_pos(vMat.z, op_vz_from_depth(gl_FragCoord.z, DEPTH_REVERSED), g.hd_lad.x, g.hd_lad.y) : 0.0;
+    op_flrow_ = int(floor(lpos));
+    op_flf_ = lpos - float(op_flrow_);
+    const int b = int(op_nbr_word >> 16);
+    op_fs0_ = op_fs1_ = op_fs2_ = op_fs3_ = uvec2(0u);
+    const ivec2 v3 = ivec2(1, o.ring != 0 ? 0 : 3);
+    const int lowest = OP_FORM_ODD_ != 0 ? -OP_FORM_REACH_ : 1 - OP_FORM_REACH_;
+    op_fk_ = ter_one_side(lb + lowest);
+    if (b != 0) {
+        const ivec2 k0 = op_fk_ * v3, k1 = ter_one_side(lb + OP_FORM_REACH_) * v3;
+        op_fs0_ = ter_one_src(b, k0.x + k0.y);
+        op_fs1_ = ter_one_src(b, k1.x + k0.y);
+        op_fs2_ = ter_one_src(b, k0.x + k1.y);
+        op_fs3_ = ter_one_src(b, k1.x + k1.y);
+    }
+}
+
+/* The place of texel (x, y): two texels past a side take that side's word,
+ * clamped to one past it where the word says so. */
+TerOneAt op_form_at_(int x, int y)
+{
+    ivec2 l = op_fl_ + ivec2(x, y);
+    const bvec2 far = notEqual(ter_one_side(l), op_fk_);
+    const uvec2 s = far.y ? (far.x ? op_fs3_ : op_fs2_) : (far.x ? op_fs1_ : op_fs0_);
+    if ((op_nbr_word >> 16) != 0u) {
+        if ((s.x & (1u << 30)) != 0u) l.x = clamp(l.x, -1, 31);
+        if ((s.x & (1u << 31)) != 0u) l.y = clamp(l.y, -1, 31);
+    } else if (op_fo_.art) {
+        l.x = clamp(l.x, 0, 31);
+        if (op_fo_.ring == 0) l.y = clamp(l.y, 0, 31);
+    }
+    return ter_one_at(s, l, op_fo_.at, op_fb_, op_fo_.cw, op_fo_.rowm);
+}
+
+uint op_form_word_(TerOneAt o)
+{
+    const int sh = 2 - o.bp;
+    const uint word = texelFetch(u_vram, ivec2(o.v.x >> sh, o.v.y), 0).r;
+    const uint a = bitfieldExtract(word, (o.v.x & ((1 << sh) - 1)) << (2 + o.bp), 4 << o.bp) | (o.cw << 16);
+    /* The form's words hold the second row only where it has weight. */
+    return op_fb_ == 2u ? a & 0xFFFFu : ter_one_entry(a, op_flad_, op_flrow_);
+}
+
+uint op_form_read_(int x, int y) { return op_form_word_(op_form_at_(x, y)); }
+uint op_form_read_near_() { return op_form_word_(ter_one_at(uvec2(0u), op_fo_.n, op_fo_.at, op_fb_, op_fo_.cw, -1)); }
+
+void op_form_place_(int x, int y)
+{
+    op_ter_tap_set_(0, op_form_at_(x, y), op_fb_, vMat.xy);
+    op_tap_at_(0);
+}
+
+void op_form_place_near_()
+{
+    op_run_mat_.xy = vMat.xy;
+    op_run_uv_ = vec2(op_fo_.n - op_fo_.l + op_fo_.t) + OP_TAP_AT;
+    op_run_grad_ = vec2(1.0);
+}
+
+float op_form_alpha_(uint e) { return ter_decode555(e & 0xFFFFu).a; }
+
+vec3 op_form_light_() { return vColor.rgb / vQ * (255.0 / 128.0); }
+
+/* ter_stock_shade's tail on words already read. */
+vec4 op_form_base_(uint e)
+{
+    const float a = ter_decode555(e & 0xFFFFu).a;
+    vec3 c = ter_one_colour(e, op_flad_ ? op_flf_ : 0.0);
+    if (NOTEX) c = vec3(128.0 / 255.0);
+    else c = op_hq_fog(c, vMat.z, vMat.w, op_vz_from_depth(gl_FragCoord.z, DEPTH_REVERSED), g.hd_lad.x, g.hd_lad.y);
+    return a == 0.0 ? vec4(0.0) : vec4(clamp(c * (vColor.rgb / vQ) * (255.0 / 128.0), 0.0, op_tap_hi_), a);
+}
+/* The ground has no band over its light, so no second row. */
+void op_form_rows_(uint e, out vec3 a, out vec3 b) { a = op_form_base_(e).rgb; b = vec3(0.0); }
+bool op_form_banded_() { return false; }
+vec3 op_form_join_(vec3 a, vec3 b) { return a; }
+void op_form_band_(vec3 a, vec3 b) { }
+void op_form_band_keep_(int k) { }
+void op_form_band_use_(int k) { }
+vec3 op_form_texel_(uint e, out vec3 c2)
+{
+    c2 = vec3(0.0);     /* the ground has no band over its light */
+    return ter_one_colour(e, op_flad_ ? op_flf_ : 0.0);
+}
+vec3 op_form_shade_(vec3 c, vec3 c2)
+{
+    if (NOTEX) c = vec3(128.0 / 255.0);
+    else c = op_hq_fog(c, vMat.z, vMat.w, op_vz_from_depth(gl_FragCoord.z, DEPTH_REVERSED), g.hd_lad.x, g.hd_lad.y);
+    return clamp(c * (vColor.rgb / vQ) * (255.0 / 128.0), 0.0, op_tap_hi_);
+}
+
+/* Whether the texel under the pixel lies past the taps ter_one_taps takes. */
+bool op_ter_past_()
+{
+    if (!TER_ONE) return false;
+    const uvec2 mat = vMat.xy;
+    const vec2 uvq = vUV / vQ;
+    return ter_one_taps(uvq, op_texel(uvq, ter_texel_grad), ivec2(int(mat.x & 0x3FFu), int((mat.x >> 10) & 0x1FFu) + int(mat.x >> 31) * 512),
+                        ivec2(int(mat.y & 0xFFFFu), int(mat.y >> 16)), (mat.x >> 19) & 3u).past;
+}
+
+#if OP_FORM_WORDS_
+/* op_ter_runs_ for a pixel drawn from the texture's words (OP_FORM_WORDS_). */
+vec4 op_ter_form_(out float cov)
+{
+    cov = 1.0;
+#if OP_FORM_STOCK
+    if (!TER_ONE) return op_tap_base_();
+#else
+    if (!TER_ONE) return op_tap_once_();
+#endif
+    const uvec2 mat = vMat.xy;
+    const vec2 uvq = vUV / vQ;
+    const ivec2 ti = op_texel(uvq, ter_texel_grad);
+    const uint bppc = (mat.x >> 19) & 3u;
+    const TerOneTaps o = ter_one_taps(uvq, ti, ivec2(int(mat.x & 0x3FFu), int((mat.x >> 10) & 0x1FFu) + int(mat.x >> 31) * 512),
+                                      ivec2(int(mat.y & 0xFFFFu), int(mat.y >> 16)), bppc);
+    const bool hd = (vHd & 0xFFFFu) != 0u && float(vHd & 0xFFFFu) <= g.hd_lad.z;
+    const bool on = o.art && !hd && (mat.x & (1u << 23)) != 0u;
+    const bool blended = ((mat.x >> 21) & 3u) != 0u, cover = TER_COVER && blended;
+#if OP_FORM_ODD_
+    /* op_texel() cuts a coordinate under 0 to 0; the pixel lies on texel -1. */
+    const ivec2 u = ivec2(lessThan(uvq, vec2(0.0)));
+    op_form_setup_(o, bppc, o.n - u);
+    const vec2 f = uvq - 0.5 - vec2(ti - u);
+    const int near = op_at_(u.x, u.y);
+#else
+    op_form_setup_(o, bppc, o.l);
+    const vec2 f = fract(o.q);
+    const ivec2 d = clamp(o.d, ivec2(0), ivec2(1));
+    const int near = op_at_(0, 0) + d.x + (op_at_(0, 1) - op_at_(0, 0)) * d.y;
+#endif
+    const bool past = o.past;
+    return op_form_runs_(on, OP_FORM_ALL_, f, op_form_px_, near, past, blended, cover, cov);
+}
+#endif
+#endif
+
 /* The material's colour under the texture filter, cov its coverage: a run per
  * tap ter_one_shade reads, which past a tile's edge is the neighbouring
  * tile's texel under that tile's page and CLUT (ter_one_sources). */
@@ -281,9 +445,18 @@ vec4 op_ter_runs_(out float cov)
         op_ter_ti_[4] = ti;
         w = ter_one_weights(o.q);
         near = o.past ? 4 : o.d.x + 2 * o.d.y;
+#ifdef OP_FILTER_FORM
+        n = (op_form_quad_ || o.past) && !cover ? 5 : 4;
+#else
         n = o.past && !cover ? 5 : 4;
+#endif
     }
+#if defined(OP_FILTER_FORM) && !OP_FORM_WORDS_
+    const ivec2 nt = op_form_under_(fract(o.q));
+    return op_form_plain_(w, on ? op_form_weights_(fract(o.q), op_form_px_) : w, n, near, nt.x + 2 * nt.y, on, blended, cover, cov);
+#else
     return op_tap_runs_(w, n, near, on, blended, cover, cov);
+#endif
 }
 
 void main()
@@ -291,6 +464,10 @@ void main()
     /* Sector debug tints take precedence over the material: they show what
      * the engine believes, not what a mod paints. */
     ter_texel_grad_init();
+#ifdef OP_FILTER_FORM
+    op_form_px_init_(vUV / vQ);
+    op_form_quad_init_(op_ter_past_());
+#endif
     ter_key_plane_init();
     ter_key_fetch();
     vec4 c;
@@ -300,7 +477,11 @@ void main()
     if (ter_portal_discards()) discard;
     if (ter_key_loses()) discard;
     float op_cov_;
+#if defined(OP_FILTER_FORM) && OP_FORM_WORDS_
+    c = op_ter_form_(op_cov_);
+#else
     c = op_ter_runs_(op_cov_);
+#endif
     if (c.a == 0.0) discard;        /* PSX transparent-texel sentinel */
     if (TER_COVER) c = op_cover_scale_(c, op_cov_, ((vMat.x >> 21) & 3u) == 1u);
     op_out_color = op_src_tint_cache(c);
@@ -632,6 +813,170 @@ void op_tap_at_(int i) { op_run_uv_ = vec2(max(op_tap_t_ + ivec2(i & 1, i >> 1),
 
 vec4 op_tap_base_() { return op_pack_shade(); }
 
+#ifdef OP_FILTER_FORM
+/* A half that defines it has faces in the moby fog band. */
+#define OP_FORM_BAND_ 1
+#define OP_FORM_SHARE_ 1
+/* For a filter without t: whether the runs are in the moby fog band, the second
+ * row's share there, and the current tap's lit colour in that row, a the one in
+ * the face's own. */
+bool op_form_tap_banded_() { return op_band_on_(op_run_color_.a) && !op_hq_ladder_on(op_pc.hq_a, op_pc.hq_b); }
+float op_form_tap_part_() { return float(uint(round(clamp(op_run_color_.a, 0.0, 1.0) * 255.0)) & 15u) / 30.0; }
+void op_form_tap_factors_(vec3 own, vec3 next) { op_band_own_ = own; op_band_next_ = next; op_band_run_ = true; }
+vec3 op_form_tap_next_(vec3 a)
+{
+    const ivec2 ti = ivec2(op_run_uv_);
+    const uint code = uint(round(clamp(op_run_color_.a, 0.0, 1.0) * 255.0));
+    const uint w = op_texel_word(op_vram, ivec2(op_pc.tpage_x, op_pc.tpage_y), ivec2(op_pc.clut_x, op_pc.clut_y + int(code >> 4) - 7), op_pc.bpp, ti.x, ti.y);
+    return w == 0u ? a : op_decode555(w).rgb * op_fade_(op_color().rgb) * (255.0 / 128.0);
+}
+#include "psx_tap_form.glsl"
+#include "psx_filter_counts_n.glsl"
+
+ivec2 op_ft_;                /* texel (0, 0) */
+bool op_flad_, op_fband_;    /* the palette ladder, the moby fog band */
+int op_frow_, op_frow2_;     /* the palette rows read; the second one where it has weight */
+float op_flf_;
+
+/* Texel t of the face's page, moved into the VRAM image (1024 words by 1024 rows,
+ * the auxiliary bank the lower half) where it lies past an edge: a fetch outside
+ * is not allowed without robust image access. A footprint reaches two texels past a
+ * face, whose bound leaves such a texel out. */
+ivec2 op_form_in_image_(ivec2 t)
+{
+    const int sh = OP_SF_BPP == 16 ? 0 : OP_SF_BPP == 8 ? 1 : 2;
+    return clamp(t, ivec2(0), ivec2((1024 - OP_SF_PAGE.x) << sh, 1024 - OP_SF_PAGE.y) - 1);
+}
+
+uint op_form_read_(int x, int y)
+{
+    ivec2 t = op_ft_ + ivec2(x, y);
+    OP_FORM_WRAP_(t);
+    t = op_form_in_image_(t);
+    const ivec2 page = ivec2(op_pc.tpage_x, op_pc.tpage_y);
+    if (op_pc.bpp == 16) return texelFetch(op_vram, page + t, 0).r;
+    const int cx = op_pc.clut_x + int(op_clut_index(op_vram, page, op_pc.bpp, t.x, t.y));
+    uint e = texelFetch(op_vram, ivec2(cx, op_frow_), 0).r;
+    if (op_fband_) e |= texelFetch(op_vram, ivec2(cx, op_frow2_), 0).r << 16;
+    return e;
+}
+uint op_form_read_near_() { return 0u; }
+
+void op_form_place_(int x, int y)
+{
+    ivec2 t = op_ft_ + ivec2(x, y);
+    OP_FORM_WRAP_(t);
+    op_run_uv_ = vec2(op_form_in_image_(t)) + OP_TAP_AT;
+}
+void op_form_place_near_() { }
+
+float op_form_alpha_(uint e) { return op_decode555(e & 0xFFFFu).a; }
+
+vec3 op_form_light_() { return op_fade_(op_color().rgb) * (255.0 / 128.0); }
+
+/* op_psx_shade's tail on words already read: the lit colour a of the face's own
+ * row, and in the moby fog band b, that of the second one. */
+void op_form_rows_(uint e, out vec3 a, out vec3 b)
+{
+    vec3 c = op_decode555(e & 0xFFFFu).rgb;
+    const vec3 c2 = op_decode555(e >> 16).rgb, cf = op_fade_(op_color().rgb);    /* multiplied in op_psx_shade's order, for its last bit */
+    const bool two = (e >> 16) != 0u;
+    if (op_flad_ && two) c = mix(c, c2, op_flf_);
+    c = op_hq_fog(c, op_pc.hq_a, op_pc.hq_b, op_vz_from_depth(gl_FragCoord.z, OP_DEPTH_REVERSED), op_pc.lad.x, op_pc.lad.y);
+    a = clamp(c * cf * (255.0 / 128.0), 0.0, OP_HI_);
+    b = two ? clamp(c2 * cf * (255.0 / 128.0), 0.0, OP_HI_) : a;
+}
+bool op_form_banded_() { return op_fband_ && !op_flad_; }
+/* Two filtered rows as the stock stage joins them (op_sf_band), each bounded from
+ * 0 to 1: a row can lie under 0 where a filter's weight is negative. */
+vec3 op_form_join_(vec3 a, vec3 b) { return op_form_banded_() ? mix(clamp(a, 0.0, 1.0), clamp(b, 0.0, 1.0), op_flf_) : a; }
+/* A texel's stock colour as a run takes it, each row by its factor (op_band_rows_). */
+vec4 op_form_base_(uint e)
+{
+    if ((e & 0xFFFFu) == 0u) return vec4(0.0);
+    vec3 a, b;
+    op_form_rows_(e, a, b);
+    if (op_form_banded_()) a = mix(a * op_band_own_, b * op_band_next_, op_flf_);
+    return vec4(op_unfade_(a), op_form_alpha_(e));
+}
+void op_form_band_(vec3 a, vec3 b)
+{
+    op_band_own_ = 1.0 / max(a, 1.0);
+    op_band_next_ = 1.0 / max(b, 1.0);
+}
+vec3 op_band_kept_[4];
+void op_form_band_keep_(int k)
+{
+    op_band_kept_[2 * k] = op_band_own_;
+    op_band_kept_[2 * k + 1] = op_band_next_;
+}
+void op_form_band_use_(int k)
+{
+    op_band_own_ = op_band_kept_[2 * k];
+    op_band_next_ = op_band_kept_[2 * k + 1];
+}
+vec3 op_form_texel_(uint e, out vec3 c2)
+{
+    const vec3 c = op_decode555(e & 0xFFFFu).rgb;
+    c2 = (e >> 16) != 0u ? op_decode555(e >> 16).rgb : c;
+#if OP_FORM_HOLD_
+    if (op_flad_) return mix(c, c2, op_flf_);   /* hold takes its range from the texels' own colours */
+#endif
+    return c;
+}
+vec3 op_form_shade_(vec3 c, vec3 c2)
+{
+#if !OP_FORM_HOLD_
+    if (op_flad_) c = mix(c, c2, op_flf_);      /* the ladder's two rows, each filtered */
+#endif
+    c = op_hq_fog(c, op_pc.hq_a, op_pc.hq_b, op_vz_from_depth(gl_FragCoord.z, OP_DEPTH_REVERSED), op_pc.lad.x, op_pc.lad.y);
+    const vec3 cf = op_fade_(op_color().rgb);
+    return op_unfade_(op_form_join_(clamp(c * cf * (255.0 / 128.0), 0.0, OP_HI_), c2 * cf * (255.0 / 128.0)));
+}
+
+#if OP_FORM_WORDS_
+/* op_scene_runs_ for a pixel drawn from the texture's words (OP_FORM_WORDS_). */
+vec4 op_scene_form_(out float cov)
+{
+    cov = 1.0;
+    op_flad_ = op_pc.bpp != 16 && op_hq_ladder_on(op_pc.hq_a, op_pc.hq_b);
+    const bool filt = op_pc.bpp != 0 && op_pc.hd == 0 && op_sf_on(op_flad_);
+    const vec2 uv = op_uv(), px = op_form_px_;
+    const ivec2 ti = op_texel(uv, op_texel_grad(uv));
+    if (op_flad_) {
+        const float lpos = op_hq_ladder_pos(op_pc.hq_a, op_vz_from_depth(gl_FragCoord.z, OP_DEPTH_REVERSED), op_pc.lad.x, op_pc.lad.y);
+        const int r = int(floor(lpos));
+        op_flf_ = lpos - float(r);
+        op_fband_ = op_flf_ > 0.0;
+        op_frow_ = op_hq_ladder_row(op_pc.clut_y, r);
+        op_frow2_ = op_hq_ladder_row(op_pc.clut_y, r + 1);
+    } else {
+        const uint code = uint(round(clamp(op_run_color_.a, 0.0, 1.0) * 255.0));
+        op_fband_ = op_pc.bpp != 16 && (code >> 4) != 15u && (code & 15u) != 0u;
+        op_flf_ = float(code & 15u) / 30.0;
+        op_frow_ = op_pc.clut_y;
+        op_frow2_ = op_pc.clut_y + int(code >> 4) - 7;
+    }
+#if OP_FORM_ODD_
+    /* op_texel() cuts a coordinate under 0 to 0; the pixel lies on texel -1. */
+    const ivec2 u = ivec2(lessThan(uv, vec2(0.0)));
+    op_ft_ = ti - u;
+    const vec2 f = uv - 0.5 - vec2(op_ft_);
+    const int near = op_at_(u.x, u.y);
+#else
+    const vec2 q = uv - 0.5, f = fract(q);
+    op_ft_ = ivec2(floor(q));
+    const ivec2 d = clamp(ti - op_ft_, ivec2(0), ivec2(1));
+    const int near = op_at_(0, 0) + d.x + (op_at_(0, 1) - op_at_(0, 0)) * d.y;
+#endif
+    OP_SF_WRAP(op_ft_);
+    const uint counts = OP_SCENE_FILTER != OP_SF_FREE ? op_sf_counts_n(op_ft_, near) : OP_FORM_ALL_;
+    op_band_run_ = filt && op_form_banded_();   /* op_psx_shade() in a run mixes the two rows as base does */
+    return op_form_runs_(filt, counts, f, px, near, false, OP_SCENE_BLEND != 0, op_sf_covers(), cov);
+}
+#endif
+#endif
+
 /* The material's colour under the texture filter, cov its coverage: a run per
  * tap op_sf_shade reads (op_sf_taps). */
 vec4 op_scene_runs_(out float cov)
@@ -642,13 +987,28 @@ vec4 op_scene_runs_(out float cov)
     const ivec2 ti = op_texel(uv, op_texel_grad(uv));
     int near;
     const vec4 w = op_sf_taps(uv, ti, op_tap_t_, near);
+#if defined(OP_FILTER_FORM) && !OP_FORM_WORDS_
+    vec4 v = vec4(1.0, 0.0, 0.0, 0.0);
+    if (on) {
+        v = op_form_weights_(op_sf_f_, op_form_px_);
+        if (OP_SCENE_FILTER != OP_SF_FREE) v *= op_sf_counts(op_tap_t_, near);
+    }
+    const ivec2 nt = op_form_under_(op_sf_f_);
+    return op_form_plain_(w, v, on ? 4 : 1, on ? near : 0, nt.x + 2 * nt.y, on, OP_SCENE_BLEND != 0, op_sf_covers(), cov);
+#else
     if (on && op_band_on_(op_run_color_.a)) op_band_rows_(op_sf_shade(uv, ti, op_run_color_.a));
     return op_tap_runs_(w, on ? 4 : 1, on ? near : 0, on, OP_SCENE_BLEND != 0, op_sf_covers(), cov);
+#endif
 }
 #endif
 
 void main()
 {
+#ifdef OP_FILTER_FORM
+#ifdef OP_SCENE_FILT
+    op_form_px_init_(op_uv());      /* ahead of the discards: it needs every lane of the quad */
+#endif
+#endif
 #ifdef OP_PROFILE_ACTOR
     /* The tie-pull depth export of the opaque actor group and the sunk-pickup
      * snap, written before any discard; a discarded fragment writes
@@ -700,7 +1060,11 @@ void main()
     }
 #ifdef OP_SCENE_FILT
     float op_cov_;
+#if defined(OP_FILTER_FORM) && OP_FORM_WORDS_
+    vec4 c = op_scene_form_(op_cov_);
+#else
     vec4 c = op_scene_runs_(op_cov_);
+#endif
 #else
     vec4 c = op_material(op_pack_shade());
 #endif
@@ -722,6 +1086,18 @@ void main()
  * nothing in a module without a filter. */
 #ifndef OP_CHAIN_STEP
 #define OP_CHAIN_STEP(last)
+#endif
+
+#ifdef OP_FILTER_FORM
+#if !defined(OP_PROFILE_TERRAIN) && !defined(OP_SCENE_FILT)
+#error "a walked profile draws with OP_FILTER_FORM only under OP_SCENE_FILT"
+#endif
+/* op_filter() and its helpers. No file of this name is staged: whoever compiles
+ * the module resolves it to the text of the filter it is for. */
+#include "openpete_filter_text.glsl"
+#ifdef OP_FILTER_SPENT
+bool op_form_spent_() { return OP_FILTER_SPENT; }
+#endif
 #endif
 
 #endif /* OPENPETE_PSX_MATERIAL_GLSL */

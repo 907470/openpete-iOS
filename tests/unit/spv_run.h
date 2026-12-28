@@ -1,10 +1,13 @@
 /* tests/unit/spv_run.h - runs a small SPIR-V module on the host: what a
  * texture filter's text comes to, with numbers for its arguments.
  *
- * Header only, for mod_filter_source_test.c. Every value is a row of 32-bit
- * numbers, a pointer the place of its first one in the memory. An index past
- * its array, vector or matrix stops the run, as do too many instructions and
- * an instruction that is not known here. */
+ * Header only. Every value is a row of 32-bit numbers, a pointer the place of
+ * its first one in the memory. An index past its array, vector or matrix stops
+ * the run, as do too many instructions and an instruction that is not known
+ * here.
+ *
+ * A fragment is run by itself: its derivatives are 0. An image of whole numbers
+ * is read through the texel function of the run, one of floats reads 0. */
 #ifndef SPV_RUN_H
 #define SPV_RUN_H
 
@@ -18,14 +21,18 @@
 
 typedef struct { uint32_t at, n; uint32_t* v; } sr_id_t;   /* a definition's word; numbers of its type or value */
 
-typedef struct {
+typedef struct spv_run spv_run_t;
+struct spv_run {
     const uint32_t* w;
     size_t   n;
     sr_id_t* id;
-    uint32_t bound, steps, top;
+    uint32_t bound, steps, top, entry;
     uint32_t* mem;
     const char* stop;      /* why the run ended early, NULL when it did not */
-} spv_run_t;
+    int      killed;       /* it ended in a discard */
+    int      ulp;          /* how far each quotient lies from the exact one, in units in the last place */
+    uint32_t (*texel)(spv_run_t* r, int32_t x, int32_t y);   /* a word of the images of whole numbers, NULL for none */
+};
 
 /** @brief Stop a run for a reason, unless it has stopped. */
 static void sr_stop(spv_run_t* r, const char* why) { if (!r->stop) r->stop = why; }
@@ -58,6 +65,14 @@ static uint32_t sr_member(spv_run_t* r, uint32_t type, uint32_t k, uint32_t* ski
     return t[2];
 }
 
+/** @brief Divide, off by the run's units in the last place; 0 divided is 0. */
+static float sr_divide(const spv_run_t* r, float x, float y) {
+    float q = x / y;
+    if (q == 0.0f || !isfinite(q)) return q;
+    for (int k = 0; k < abs(r->ulp); k++) q = nextafterf(q, r->ulp < 0 ? -INFINITY : INFINITY);
+    return q;
+}
+
 /** @brief Work out one number of an instruction with float or whole operands. */
 static uint32_t sr_number(spv_run_t* r, uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     const float x = sr_f(a), y = sr_f(b);
@@ -78,7 +93,7 @@ static uint32_t sr_number(spv_run_t* r, uint32_t op, uint32_t a, uint32_t b, uin
     case 133: return sr_u(x * y);
     case 134: return b ? a / b : 0;
     case 135: return j ? (uint32_t)(int32_t)((int64_t)i / j) : 0;
-    case 136: return sr_u(x / y);
+    case 136: return sr_u(sr_divide(r, x, y));
     case 137: return b ? a % b : 0;
     case 138: case 139: return j ? (uint32_t)(int32_t)((int64_t)i % j) : 0;
     case 141: return sr_u(x - y * floorf(x / y));
@@ -111,6 +126,9 @@ static uint32_t sr_number(spv_run_t* r, uint32_t op, uint32_t a, uint32_t b, uin
     case 198: return a ^ b;
     case 199: return a & b;
     case 200: return ~a;
+    case 202: return c ? (uint32_t)((int32_t)(a << (32u - ((b & 31u) + c))) >> (32u - c)) : 0;
+    case 203: return c ? a << (32u - ((b & 31u) + c)) >> (32u - c) : 0;
+    case 207: case 208: case 209: case 210: case 211: case 212: case 213: case 214: case 215: return 0;   /* a derivative */
     default: sr_stop(r, "an instruction that is not known here"); return 0;
     }
 }
@@ -133,6 +151,8 @@ static uint32_t sr_ext(spv_run_t* r, uint32_t k, uint32_t a, uint32_t b, uint32_
     case 26: return sr_u(powf(x, y));
     case 27: return sr_u(expf(x));
     case 28: return sr_u(logf(x));
+    case 29: return sr_u(exp2f(x));
+    case 30: return sr_u(log2f(x));
     case 31: return sr_u(sqrtf(x));
     case 32: return sr_u(1.0f / sqrtf(x));
     case 37: return sr_u(y < x ? y : x);
@@ -147,6 +167,8 @@ static uint32_t sr_ext(spv_run_t* r, uint32_t k, uint32_t a, uint32_t b, uint32_
     case 48: return sr_u(y < x ? 0.0f : 1.0f);
     case 49: { const float t = fminf(fmaxf((z - x) / (y - x), 0.0f), 1.0f); return sr_u(t * t * (3.0f - 2.0f * t)); }
     case 50: return sr_u(fmaf(x, y, z));
+    case 73: for (uint32_t k = 0; k < 32; k++) if (a >> k & 1u) return k;
+        return ~0u;
     default: sr_stop(r, "a function that is not known here"); return 0;
     }
 }
@@ -241,7 +263,15 @@ static void sr_numbers(spv_run_t* r, const uint32_t* w, uint32_t* v) {
     const uint32_t *a = sr_v(r, w[first]), *b = wc > first + 1 ? sr_v(r, w[first + 1]) : a, *c = wc > first + 2 ? sr_v(r, w[first + 2]) : a;
     if (op == 12 && (w[4] == 66 || w[4] == 67)) { v[0] = sr_u(sr_length(a, w[4] == 67 ? b : NULL, r->id[w[first]].n)); return; }
     const uint32_t one = op == 169 && r->id[w[3]].n == 1;   /* one condition for whole values */
-    for (uint32_t k = 0; k < r->id[w[2]].n; k++) v[k] = op == 12 ? sr_ext(r, w[4], a[k], b[k], c[k]) : sr_number(r, op, a[one ? 0 : k], b[k], c[k]);
+    const uint32_t all = op == 202 || op == 203;            /* one place for all fields */
+    for (uint32_t k = 0; k < r->id[w[2]].n; k++) v[k] = op == 12 ? sr_ext(r, w[4], a[k], b[k], c[k]) : sr_number(r, op, a[one ? 0 : k], b[all ? 0 : k], c[all ? 0 : k]);
+}
+
+/** @brief Read a texel: of whole numbers the run's own, else 0. */
+static void sr_fetch(spv_run_t* r, const uint32_t* w, uint32_t* v) {
+    const uint32_t* at = sr_v(r, w[4]);
+    memset(v, 0, r->id[w[2]].n * 4u);
+    if (r->texel && (*sr_def(r, sr_def(r, w[1])[2]) & 0xFFFFu) == 21) v[0] = r->texel(r, (int32_t)at[0], (int32_t)at[1]);
 }
 
 /** @brief Run one instruction that is no branch and no call.
@@ -255,6 +285,7 @@ static void sr_plain(spv_run_t* r, const uint32_t* w, uint32_t* v, uint32_t from
     case 77: case 78: sr_dynamic(r, w, v); break;
     case 44: case 79: case 80: sr_construct(r, w, v); break;
     case 81: case 82: sr_fixed(r, w, v); break;
+    case 95: sr_fetch(r, w, v); break;
     case 142: case 145: case 148: case 154: case 155: sr_vectors(r, w, v); break;
     case 245:
         for (uint32_t k = 3; k + 1 < w[0] >> 16; k += 2)
@@ -301,7 +332,8 @@ static void sr_function(spv_run_t* r, uint32_t fn, const uint32_t* call, uint32_
         w = to ? sr_def(r, to) : w + (w[0] >> 16);
         if (++r->steps > SR_STEPS) sr_stop(r, "too many instructions");
         if (op == 254 && ret) memcpy(ret, sr_v(r, at[1]), r->id[at[1]].n * 4u);
-        if (op >= 253 && op <= 255) break;
+        if (op == 252) { r->killed = 1; sr_stop(r, "a discard"); }
+        if (op >= 252 && op <= 255) break;
         if (op == 248) { from = here; here = at[1]; }
         if (op == 62) memcpy(&r->mem[sr_v(r, at[1])[0]], sr_v(r, at[2]), r->id[at[2]].n * 4u);
         if (to || op == 62 || sr_idle(op)) continue;
@@ -333,6 +365,14 @@ static void sr_type(spv_run_t* r, const uint32_t* w, uint32_t at) {
     }
 }
 
+/** @brief Work out a constant that is an instruction on others. */
+static void sr_constant(spv_run_t* r, const uint32_t* w, uint32_t* v) {
+    uint32_t of[8] = { ((w[0] >> 16) - 1u) << 16 | w[3], w[1], w[2] };
+    if (w[0] >> 16 > 9) { sr_stop(r, "a constant that is not known here"); return; }
+    for (uint32_t k = 4; k < w[0] >> 16; k++) of[k - 1] = w[k];
+    sr_plain(r, of, v, 0);
+}
+
 /** @brief Note where an instruction with a type and a result stands, and give a constant or a global variable its value.
  * @param global Whether it stands ahead of the functions. */
 static void sr_result(spv_run_t* r, const uint32_t* w, uint32_t at, int global) {
@@ -341,17 +381,18 @@ static void sr_result(spv_run_t* r, const uint32_t* w, uint32_t at, int global) 
     r->id[w[2]].n = r->id[w[1]].n;
     if (!global) return;
     uint32_t* v = sr_room(r, w[2]);
-    if (op == 41) v[0] = 1;
-    else if (op == 43) v[0] = w[3];
+    if (op == 41 || op == 48) v[0] = 1;
+    else if (op == 43 || op == 50) v[0] = w[3];
+    else if (op == 52) sr_constant(r, w, v);
     else if (op == 44 || op == 59) sr_plain(r, w, v, 0);
 }
 
-/** @brief Run a module's entry point.
+/** @brief Read a module in, its inputs 0.
  * @param r Receives the state; spv_run_free frees it.
  * @param w The words, which have to outlive the state.
  * @param n Their count. */
-static void spv_run(spv_run_t* r, const uint32_t* w, size_t n) {
-    uint32_t main_fn = 0, in_fn = 0;
+static void spv_load(spv_run_t* r, const uint32_t* w, size_t n) {
+    uint32_t in_fn = 0;
     memset(r, 0, sizeof *r);
     r->w = w;
     r->n = n;
@@ -362,13 +403,15 @@ static void spv_run(spv_run_t* r, const uint32_t* w, size_t n) {
     for (size_t i = 5; i < n; i += w[i] >> 16) {
         const uint32_t *x = &w[i], op = x[0] & 0xFFFFu;
         const int result = op == 12 || (op >= 41 && op <= 61 && op != 56) || (op >= 65 && op <= 245);
-        if (op == 15) main_fn = x[2];
+        if (op == 15) r->entry = x[2];
         in_fn |= op == 54;
         if ((op >= 19 && op <= 33) || op == 248) sr_type(r, x, (uint32_t)i);
         else if (result) sr_result(r, x, (uint32_t)i, !in_fn);
     }
-    sr_function(r, main_fn, NULL, NULL);
 }
+
+/** @brief Run the entry point of a module that is read in. */
+static void spv_enter(spv_run_t* r) { sr_function(r, r->entry, NULL, NULL); }
 
 /** @brief Free a run's state. */
 static void spv_run_free(spv_run_t* r) {

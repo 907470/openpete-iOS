@@ -14,8 +14,11 @@
  * stock compile of its contract reads; a comment and wider blanks on every
  * line keep it; and for lines all over the SDK, an edit that changes the
  * preprocessed text of a stock compile changes that contract's hash, while
- * an edit to a file outside the interface does not. A module of each
- * contract is sorted to its interface, with its debug names and without.
+ * an edit to a file outside the interface does not. No condition that names
+ * one of the engine's own macros counts towards a hash: a plain `#ifdef` is
+ * left out with all it holds, any other form makes the engine's text a part of
+ * the interface. A module of each contract is sorted to its interface, with its
+ * debug names and without.
  *
  * Releases (argv[2], core/mods/sdk/shader_releases): each record holds the
  * sidecar hashes a release gave out and the declarations its contract files
@@ -559,6 +562,45 @@ static void line_edits(char* const base[N_STOCK], const int reached[FILES_MAX], 
     check(t.outside_turned == 0, "an edit outside an interface keeps its hash");
 }
 
+/** @brief Return whether a line opens or continues a conditional with a condition that names a macro the engine alone defines.
+ * @param line The line. */
+static int engine_condition(const char* line) {
+    static const char* const k_macro[] = { "OP_PROFILE_TERRAIN", "OP_PROFILE_PORTAL", "OP_PROFILE_ACTOR", "OP_SCENE_FILT", "OP_FILTER_FORM" };
+    const char* word = line + strspn(line, " \t");
+    if (*word != '#') return 0;
+    word += 1 + strspn(word + 1, " \t");
+    if (strncmp(word, "if ", 3) && strncmp(word, "if(", 3) && strncmp(word, "elif", 4)) return 0;
+    for (size_t i = 0; i < sizeof k_macro / sizeof *k_macro; i++) {
+        const char* const at = strstr(word, k_macro[i]);
+        if (at && at < word + strcspn(word, "\n")) return 1;
+    }
+    return 0;
+}
+
+/** @brief Check that no condition on the engine's own macros counts towards a hash. */
+static void engine_conditions(void) {
+    hashes_t hashes;
+    int seen = 0, counted = 0;
+    hash(&hashes);
+    for (int f = 0; f < s_n; f++) {
+        char* const orig = s_file[f].text;
+        int line = 1;
+        for (size_t at = 0; orig[at]; at += strcspn(orig + at, "\n"), at += orig[at] == '\n', line++) {
+            if (!engine_condition(orig + at)) continue;
+            s_file[f].text = line_edit(orig, at, LINE_APPEND);
+            const int mask = turned(&hashes);
+            free(s_file[f].text);
+            seen++;
+            if (!mask) continue;
+            counted++;
+            printf("  %s:%d counts, with all it holds: nest plain #ifdef of the engine's macros in its place\n", s_file[f].name, line);
+        }
+        s_file[f].text = orig;
+    }
+    check(seen > 0, "the staged SDK has conditions on the engine's own macros");
+    check(counted == 0, "none of them counts towards a hash");
+}
+
 /** @brief Remove a module's OpName and OpMemberName instructions in place, as a debug strip does.
  * @param w The words.
  * @param n The word count.
@@ -839,6 +881,7 @@ static void staged_sdk(const char* sdk, const char* records, int step) {
     check(plain, "no staged file uses __LINE__ or holds a carriage return without a line feed");
     check(strstr(file(API)->text, "layout(set = 3, binding = 0, std140) uniform op_engine_ubo {") != NULL,
           "the engine block's place is written in numbers, as the hash of a material reads no macro of that file");
+    engine_conditions();
     line_edits(base, reached, step);
     hash(&hashes);
     for (int i = 0; i < s_n; i++) {

@@ -180,9 +180,15 @@ vec4 op_sf_counts(ivec2 t, int near)
  * in the order of op_sf_counts and 0 for a tap that does not count: t the
  * first tap, its row inside a scrolled tile's ring, near the nearest texel's
  * place among them. */
+#ifdef OP_FILTER_FORM
+vec2 op_sf_f_;      /* op_sf_taps' place between the four, for a mod's filter to weigh the same taps by */
+#endif
 vec4 op_sf_taps(vec2 uv, ivec2 ti, out ivec2 t, out int near)
 {
     const vec2 q = uv - 0.5, f = fract(q);
+#ifdef OP_FILTER_FORM
+    op_sf_f_ = f;
+#endif
     t = ivec2(floor(q));
     const ivec2 d = clamp(ti - t, ivec2(0), ivec2(1));
     near = d.x + 2 * d.y;

@@ -1752,6 +1752,32 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
                      ${_shader_dir}/sdk "${_spirv_val}" --expect-moved)
     set_tests_properties(mod_shader_table_move PROPERTIES LABELS "mods")
 
+    # mod_filter_module_test - the fragment modules that draw with a mod's
+    # texture filter (core/rhi/shaders/psx_tap_form.glsl): every profile with
+    # filters of each kind, under a material and without one, put together as
+    # the engine does and compiled against the staged SDK. POSIX only (mkdtemp).
+    if(NOT WIN32)
+        add_executable(mod_filter_module_test
+            mod_filter_module_test.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+            ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+            ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+        target_include_directories(mod_filter_module_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/mods
+            ${CMAKE_SOURCE_DIR}/third_party)
+        target_include_directories(mod_filter_module_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_filter_module_test PRIVATE
+            glslang glslang-default-resource-limits)
+        set_target_properties(mod_filter_module_test PROPERTIES C_STANDARD 99)
+        add_dependencies(mod_filter_module_test spyro1_sdk_stage)
+        add_test(NAME mod_filter_module
+                 COMMAND mod_filter_module_test ${_shader_dir}/sdk "${_spirv_val}")
+        set_tests_properties(mod_filter_module PROPERTIES LABELS "mods")
+    endif()
+
     # mod_material_link_test - material composition by source prefixing
     # (core/mods/mod_mat_link.c): every in-tree material shader classified
     # linkable or not with its reason (each linkable but mat-chain-unlinkable,
