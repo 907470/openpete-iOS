@@ -20,3 +20,8 @@ glimmer-pogo-dialogue.bk2 | 1470 | 56 | 1 2 3
 # older tick in that picture differs on every tick after it. The adopted tick has
 # no pair and shows the tick's end, so the row captures alpha 1.
 open-pause-menu.bk2 | 1391 | 40 | 1 2 3 | OPENPETE_INTERMEDIATE_ALPHA=1.0
+#
+# colossus-ice-skating: he falls, lands and skates on mirror ice, which carries
+# his shadow. The window starts after VBL 1378: around it his pose in the fall
+# differs on the ticks led across it.
+colossus-ice-skating.bk2 | 1380 | 53 | 1 2 3
