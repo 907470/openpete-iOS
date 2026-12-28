@@ -15473,6 +15473,18 @@ static void bw_tercache_slots(const scene_tri_t* scene, int base, int ntri, int 
     }
 }
 
+/** @brief Find where the terrain feed ends in the blended-world block.
+ * @param scene Scene triangles.
+ * @param base Offset of the block in s_txscene.
+ * @param ntri Triangle count of the block.
+ * @return The index of the first triangle emitted after the feed; @p ntri without one. */
+static int bw_ground_end(const scene_tri_t* scene, int base, int ntri) {
+    const int replay = scene_present_replay();
+    int i = 0;
+    while (i < ntri && bw_ter_phase(scene, s_txscene[base + i], replay) != 2) i++;
+    return i;
+}
+
 /** @brief Whether a blended-world triangle draws through the blended ACTOR snap twin.
  * @param t Scene triangle.
  * @param snap_on Nonzero when the composed scene carries contact planes.
@@ -15517,17 +15529,68 @@ static void bw_snapb_census(const scene_tri_t* scene, int base, int ntri, int sn
             ps_frame(), snap_on, tab->ne, actor, keyed, listed);
 }
 
-/** @brief Draw the blended world block in emission order, one draw per run of one class and texturing mode.
+/* The blended-world block as draw_blended_world received it, and where the
+ * terrain cache's classes draw in it (bw_tercache_slots). */
+typedef struct {
+    const nr_draw *draw;
+    const scene_tri_t* scene;
+    int tx_start, first_vert;
+    int snap_on, tercache_on;
+    int pos[BW_TC_CLASSES];
+} bw_block;
+
+/* Which triangles of a range bw_draw_range draws. */
+enum { BW_ALL, BW_NO_FLAME, BW_FLAME };
+
+/** @brief Whether a range's draw leaves a triangle out.
+ * @param s The triangle.
+ * @param which BW_ALL, BW_NO_FLAME or BW_FLAME.
+ * @return 1 when it does. */
+static int bw_left_out(const scene_tri_t* s, int which) {
+    return which != BW_ALL && ((s->tag >> 28) == 4u) != (which == BW_FLAME);
+}
+
+/** @brief Draw a range of the blended world block in emission order, one draw per run of one class and texturing mode.
  *
- * This replaces one fixed class draw after another. The guest links these
- * classes into the ordering table
- * interleaved -- at the tracer mesh the subtractive pass is chained ahead of
- * the additive pass over the same quads -- and the equations do not commute
- * once a channel clamps, so a fixed class order composites something the GPU
- * never produced. The block is packed in emission order; each maximal run of
- * one class and one texturing mode is one bind and one draw range. A run also
- * ends where a terrain-cache class draws (bw_tercache_slots). Every run takes
- * the portal cover discard (bw_draw_run).
+ * The guest links these classes into the ordering table interleaved -- at the
+ * tracer mesh the subtractive pass is chained ahead of the additive pass over
+ * the same quads -- and the equations do not commute once a channel clamps, so
+ * a fixed class order composites something the GPU never produced. Each maximal
+ * run is one bind and one draw range. A run also ends where a terrain-cache
+ * class draws. Every run takes the portal cover discard (bw_draw_run).
+ * @param b The block.
+ * @param from The range's first triangle.
+ * @param to One past its last.
+ * @param which Which of its triangles: BW_ALL, BW_NO_FLAME or BW_FLAME.
+ * @param cls The first cache class not drawn yet; the classes whose place lies before @p to are drawn.
+ * @return The first class left. */
+static int bw_draw_range(const bw_block* b, int from, int to, int which, int cls) {
+    const int base = (b->first_vert - b->tx_start) / 3;
+    int i = from;
+    while (i < to) {
+        for (; cls < BW_TC_CLASSES && b->pos[cls] == i; cls++) bw_draw_tercache(b->draw, cls, b->tercache_on);
+        const int stop = cls < BW_TC_CLASSES && b->pos[cls] < to ? b->pos[cls] : to;
+        const scene_tri_t* s0 = &b->scene[s_txscene[base + i]];
+        if (bw_left_out(s0, which)) { i++; continue; }
+        const int bl = s0->blend, textured = s0->textured, snap = bw_snap_tri(s0, b->snap_on);
+        int run = 1;
+        while (i + run < stop) {
+            const scene_tri_t* sn = &b->scene[s_txscene[base + i + run]];
+            if (sn->blend != bl || sn->textured != textured || bw_left_out(sn, which) ||
+                bw_snap_tri(sn, b->snap_on) != snap) break;
+            run++;
+        }
+        bw_draw_run(b->draw, b->scene, b->tx_start, b->first_vert + i * 3, run * 3, bl, textured, snap);
+        i += run;
+    }
+    return cls;
+}
+
+/** @brief Draw the blended world block in emission order (bw_draw_range).
+ *
+ * The flame, which the game emits before the terrain feed, draws where the feed
+ * ends, so that water that averages does not dim a flame in front of it. What else
+ * precedes the feed may lie under the ground and stays there.
  * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
@@ -15538,28 +15601,16 @@ static void bw_snapb_census(const scene_tri_t* scene, int base, int ntri, int sn
 static void draw_blended_world(const nr_draw *draw, const scene_tri_t* scene, int tx_start,
                                int first_vert, int vert_count, int tercache_on) {
     const int base = (first_vert - tx_start) / 3, ntri = vert_count / 3;
-    const int snap_on = bw_snap_live();
-    bw_snapb_census(scene, base, ntri, snap_on);
-    int pos[BW_TC_CLASSES];
-    for (int k = 0; k < BW_TC_CLASSES; k++) pos[k] = ntri;
-    if (tercache_on) bw_tercache_slots(scene, base, ntri, pos);
-    int c = 0, i = 0;
-    while (i < ntri) {
-        for (; c < BW_TC_CLASSES && pos[c] == i; c++) bw_draw_tercache(draw, c, tercache_on);
-        const int stop = c < BW_TC_CLASSES ? pos[c] : ntri;
-        const scene_tri_t* s0 = &scene[s_txscene[base + i]];
-        const int bl = s0->blend, textured = s0->textured, snap = bw_snap_tri(s0, snap_on);
-        int run = 1;
-        while (i + run < stop) {
-            const scene_tri_t* sn = &scene[s_txscene[base + i + run]];
-            if (sn->blend != bl || sn->textured != textured ||
-                bw_snap_tri(sn, snap_on) != snap) break;
-            run++;
-        }
-        bw_draw_run(draw, scene, tx_start, first_vert + i * 3, run * 3, bl, textured, snap);
-        i += run;
-    }
+    bw_block b = { .draw = draw, .scene = scene, .tx_start = tx_start, .first_vert = first_vert,
+                   .snap_on = bw_snap_live(), .tercache_on = tercache_on };
+    bw_snapb_census(scene, base, ntri, b.snap_on);
+    for (int k = 0; k < BW_TC_CLASSES; k++) b.pos[k] = ntri;
+    if (tercache_on) bw_tercache_slots(scene, base, ntri, b.pos);
+    const int end = bw_ground_end(scene, base, ntri);
+    int c = bw_draw_range(&b, 0, end, BW_NO_FLAME, 0);
     for (; c < BW_TC_CLASSES; c++) bw_draw_tercache(draw, c, tercache_on);
+    bw_draw_range(&b, 0, end, BW_FLAME, BW_TC_CLASSES);
+    bw_draw_range(&b, end, ntri, BW_ALL, BW_TC_CLASSES);
 }
 
 /** @brief Count the draw ranges one order costs over a scene's blended-world triangles.
