@@ -162,7 +162,9 @@ coordinator:
      expected time / speed x 2; a lost, dead or overdue attempt is killed
      (supervisor by PID and start time, containers by the label
      org.openpete.fleet=<run-id>) and re-queued once the golden lock is free,
-     at most twice; a host unreachable for 10 min is dropped. A unit or
+     at most twice; a host is dropped once ssh has refused it for 10 min and
+     LOST_POLLS polls while another usable host can take its unit, and only
+     after --host-wait when none can (Coordinator.given_up). A unit or
      canary runs with OPENPETE_RESUME_RUN=<run-id>: every manifest row it
      finishes is stamped (scripts/corpus-resume.sh), and a re-queued attempt
      on the same host imports the stamped rows whose run, tree, binary,
@@ -508,6 +510,7 @@ LEDGER_COLS = ("date", "run", "game", "tier", "host", "speed", "wall_s", "norm_s
 POLL_S = 20
 START_GRACE_S = 120
 GRACE_S = 600
+LOST_POLLS = 10               # polls ssh refused before a host counts as gone
 MAX_ATTEMPTS = 2
 # Takeover (a free host with no queued job takes over the running unit
 # predicted to finish last; Coordinator.take_over). The fixed cost is the kill
@@ -551,7 +554,10 @@ CENSUS_PART_MAX_AGE_S = 24 * 3600 # an unfinished entry older than this is remov
 STREAM_ONLY_DIR = "stream-only"  # streamed tiles the accepted pull does not hold
 STOP_STATUS = "stopped by user"
 COMPARED_NOTHING = "the filtered unit compared nothing"
-UNFINISHED_STATUS = ("attempts exhausted", "host lost")   # requeue's results of a unit out of attempts
+# Results of a unit whose capture ended without a verdict: requeue's two of a
+# unit out of attempts, and run_jobs' of one no host is left for.
+NO_HOST_STATUS = "no usable host left"
+UNFINISHED_STATUS = ("attempts exhausted", "host lost", NO_HOST_STATUS)
 
 HOST_KEYS = {
     "transport": str, "ssh": str, "fleet_root": str, "engine": str,
@@ -2827,6 +2833,8 @@ class Attempt:
         self.t_end = None         # coordinator clock at its done marker, kill or loss
         self.deadline = self.t0 + deadline_s
         self.lost_since = None
+        self.refused = 0          # polls since lost_since that ssh refused; a timed-out one is not counted
+        self.alone_noted = False  # the wait for a lost host that no other can replace was printed
         self.stream_off = 0       # bytes of <base>.stream read so far
         self.stream_tail = b""    # a line not yet complete at the last read
         self.lines = []           # parsed stream records, in receipt order
@@ -2860,6 +2868,7 @@ class HostState:
         self.dropped = None
         self.excluded = None        # why the host takes only jobs pinned to it (an operator stop)
         self.lock_wait = None       # monotonic time a launch first found the golden lock taken
+        self.lost = None            # the attempt the host was dropped with, unkilled
         self.lock_retry = 0.0       # no launch on the host before this monotonic time
         self.touched = False
 
@@ -3376,11 +3385,17 @@ class Coordinator:
         att = Attempt(job, hs, deadline_s)
         args = [f"{hs.run_dir}/ship/supervise.sh", f"{att.base}.env", f"{att.base}.log",
                 *self.job_env(job, hs, att)]
-        cp = self.script(hs, LAUNCH_SCRIPT, args, timeout=60, check=False, what="launch")
-        if cp.returncode != 0:
-            job.attempts -= 1
-            self.drop(hs, f"launch failed: {cp.stderr.strip()[-200:]}")
-            return None
+        try:
+            cp = self.script(hs, LAUNCH_SCRIPT, args, timeout=60, check=False, what="launch")
+        except FleetError as e:
+            # Whether the supervisor started is unknown; the polls find out,
+            # and one still missing after START_GRACE_S is killed and re-queued.
+            print(f"[fleet] {hs.name}: launch of {job.name} not confirmed: {e}")
+        else:
+            if cp.returncode != 0:
+                job.attempts -= 1
+                self.drop(hs, f"launch failed: {cp.stderr.strip()[-200:]}")
+                return None
         hs.current = att
         slots = self.job_slots(job, hs)
         print(f"[fleet] {hs.name}: {job.name} attempt {att.n} started "
@@ -3493,8 +3508,8 @@ class Coordinator:
                 for hs in running:
                     self.poll(hs, pending, on_done)
         for job in pending:
-            job.result = {"rc": EXIT_SKIP, "status": "no usable host left", "host": "-"}
-            print(f"[fleet] {job.name}: SKIP: no usable host left")
+            job.result = {"rc": EXIT_SKIP, "status": NO_HOST_STATUS, "host": "-"}
+            print(f"[fleet] {job.name}: SKIP: {NO_HOST_STATUS}")
 
     def place(self, pending, deadline):
         """Give each free, undropped host the next job it may take."""
@@ -3520,6 +3535,7 @@ class Coordinator:
         try:
             cp = att.hs.host.run_script(POLL_SCRIPT, [att.base, att.stream_off], timeout=60,
                                         binary=True, retry=False)
+            att.refused += cp.returncode != 0
             frames = parse_poll(cp.stdout) if cp.returncode == 0 else {}
         except (FleetError, ValueError) as e:
             print(f"[fleet] {att.hs.name}: poll of {att.job.name} failed: {e}")
@@ -3529,6 +3545,30 @@ class Coordinator:
             self.take_stream(att, data)
         return state.split(None, 1)
 
+    def given_up(self, att, now):
+        """True when a host that does not answer is to be dropped with its attempt.
+
+        The capture runs detached on the host, so a missed poll costs nothing
+        until another host could have the unit. With another usable host in
+        the run the drop takes GRACE_S and LOST_POLLS polls that ssh refused:
+        a poll that times out here is as well a coordinator too busy to run
+        ssh, so it is no evidence against the host. Without one, or on
+        timeouts alone, the host is asked until --host-wait has passed.
+        """
+        lost, limit = now - att.lost_since, max(GRACE_S, self.host_wait_limit())
+        if lost <= GRACE_S:
+            return False
+        others = any(h is not att.hs and not h.dropped and not h.excluded for h in self.hosts)
+        if lost > limit or (others and att.refused >= LOST_POLLS):
+            return True
+        if not att.alone_noted:
+            att.alone_noted = True
+            why = f"only {att.refused} poll(s) refused by ssh" if others else \
+                f"no other host can take {att.job.name}"
+            print(f"[fleet] {att.hs.name}: no answer for {lost / 60:.0f} min; {why}, so it is asked "
+                  f"for up to {limit / 60:.0f} min (--host-wait)")
+        return False
+
     def poll(self, hs, pending, on_done):
         """Poll a host's attempt and act on done, dead, overdue or unreachable."""
         att = hs.current
@@ -3536,12 +3576,15 @@ class Coordinator:
         now = time.monotonic()
         if not state:
             att.lost_since = att.lost_since or now
-            if now - att.lost_since > GRACE_S:
-                self.drop(hs, f"unreachable for {GRACE_S // 60} min during {att.job.name}; "
-                              f"its runs/ directory stays for clean")
+            if self.given_up(att, now):
+                self.drop(hs, f"unreachable for {(now - att.lost_since) / 60:.0f} min during "
+                              f"{att.job.name}")
+                hs.lost = att
                 self.requeue(att, pending, killed=False)
             return
-        att.lost_since = None
+        if att.alone_noted:
+            print(f"[fleet] {hs.name}: answers again after {(now - att.lost_since) / 60:.0f} min")
+        att.lost_since, att.refused, att.alone_noted = None, 0, False
         if state[0] == "done":
             self.finish_attempt(att, parse_kv(state[1].replace(" ", "\n")), pending, on_done)
         elif state[0] == "dead" or (state[0] == "starting" and now - att.t0 > START_GRACE_S):
@@ -3972,13 +4015,15 @@ class Coordinator:
         """Keep each unfinished unit's stamped rows, the ship directory and the local snapshot under <local run dir>/kept, which `resume` reads.
 
         A unit is unfinished when it was stopped or its last attempt ended
-        without a done marker on its final try (UNFINISHED_STATUS: attempts
-        exhausted, host lost); the rows of its last attempt are kept.
+        without a done marker and no try or host was left (UNFINISHED_STATUS);
+        the rows of its last attempt are kept.
+        @return the names of the hosts whose rows could not be fetched
         """
+        missed = set()
         unfinished = [j for j in self.jobs if j.kind == "unit" and j.atts and (
             j.stopped or (j.result or {}).get("status") in UNFINISHED_STATUS)]
         if not unfinished:
-            return
+            return missed
         kept = os.path.join(self.local_run_dir, "kept")
         for job in unfinished:
             att = job.atts[max(job.atts)]
@@ -3987,11 +4032,13 @@ class Coordinator:
                                             os.path.join(kept, f"u-{job.name}", "cand"))
             except FleetError as e:
                 print(f"[fleet] {job.name}: rows not kept: {e}")
+                missed.add(att.hs.name)
                 continue
             with open(os.path.join(kept, f"u-{job.name}", "host"), "w", encoding="utf-8") as f:
                 f.write(att.hs.name + "\n")
             print(f"[fleet] {job.name}: kept {rows} stamped row(s), {png} tile(s) of attempt "
-                  f"{att.n} on {att.hs.name} in {kept}")
+                  f"{att.n} on {att.hs.name} in {kept}; finish it with: golden-fleet.py resume "
+                  f"{self.run_id} --unit {job.name} --to {att.hs.name}")
         if os.path.isdir(self.ship_dir):
             shutil.copytree(self.ship_dir, os.path.join(kept, "ship"), dirs_exist_ok=True)
         local = next((h for h in self.hosts if h.host.local and h.touched), None)
@@ -3999,6 +4046,7 @@ class Coordinator:
         if tree and os.path.isdir(tree) and not os.path.exists(os.path.join(kept, "tree")):
             subprocess.run(["cp", "-al", tree, os.path.join(kept, "tree")], check=True)
             print(f"[fleet] local: snapshot kept (hard links) in {kept}/tree")
+        return missed
 
     # -- stop (golden-fleet.py stop) --
 
@@ -4749,6 +4797,7 @@ class Coordinator:
         self.span.release()
         local_left = False
         for hs in self.hosts:
+            hs.current = hs.current or hs.lost
             if hs.current and not self.stop_current(hs) and hs.host.local:
                 local_left = True
         # Nothing of this run captures here any more: the lock is released
@@ -4759,11 +4808,16 @@ class Coordinator:
             self.golden_fd = None
         self.reap_remote()
         try:
-            self.keep_unfinished()
-        except (FleetError, OSError) as e:
+            missed = self.keep_unfinished()
+        except (FleetError, OSError, subprocess.SubprocessError) as e:
             print(f"[fleet] keeping unfinished units failed: {e}")
+            missed = {j.atts[max(j.atts)].hs.name for j in self.jobs if j.kind == "unit" and j.atts}
         for hs in self.hosts:
             if not hs.touched:
+                continue
+            if hs.name in missed:
+                print(f"[fleet] {hs.name}: {hs.run_dir} kept: it holds the only copy of the rows "
+                      f"(u-<unit>/cand), until a clean")
                 continue
             try:
                 self.pull_crashes(hs)
@@ -4777,8 +4831,9 @@ class Coordinator:
                 ok = False
             print(f"[fleet] {hs.name}: " + (f"deleted {hs.run_dir}" if ok else
                                             f"{hs.run_dir} kept for clean (host unreachable)"))
+        rows_here = any(hs.host.local and hs.name in missed for hs in self.hosts)
         for e in os.listdir(self.local_run_dir):
-            if not run_keep(e):
+            if not run_keep(e) and not rows_here:
                 p = os.path.join(self.local_run_dir, e)
                 shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
         if self.archive is not None:

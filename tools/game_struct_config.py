@@ -5,10 +5,13 @@ One probe (tools/probe_struct_layout.py) and one generator
 between decompilations lives here, keyed by game slug:
 
   header_globs   patterns under the decomp's include/, in the order the
-                 probe TU includes them and the header hash covers them
-                 ("*.h" is flat, "**/*.h" walks subdirectories)
+                 types are emitted and the header hash covers them ("*.h"
+                 is flat, "**/*.h" walks subdirectories); the generator
+                 refuses a struct or union typedef in a header they miss
   psyq_stubs     the tools/psyq_types.py stub headers the decomp's
                  headers include, and whose types its structs embed
+  psyq_opaque    {stub header: [name]}: PSYQ types the headers only point
+                 to, declared without a layout and absent from the SDK
   empty_stubs    headers the decomp includes that carry no needed type
   unk_offset_re  the decomp's convention for naming an unidentified
                  member after its offset; the probe re-derives the offset
@@ -27,9 +30,6 @@ between decompilations lives here, keyed by game slug:
   bss_globals    cross-check every struct-typed extern against the
                  `.space` its symbol reserves in asm/data
   known_slack    .bss reservations larger than the struct, with the reason
-  probe_renames  {header: [function]} renamed by `#define` before that
-                 header in the probe TU, where two headers declare one
-                 function with different parameter types
   scalar_typedefs  non-struct typedefs (`typedef char StickState[4];`)
                  that the structs embed, emitted before the structs
   pins           layout facts read out of the game's own asm or source,
@@ -108,17 +108,14 @@ GAMES = {
         "pins": SPYRO1_PINS,
     },
     "spyro-2": {
-        # The headers whose structs the SDK exports: common.h (the vector,
-        # angle, Moby, Spyro, CD, progress, gem toll and particle records),
-        # camera.h, pad.h, tracers.h and savepoint.h. The decomp's other
-        # struct headers (spu.h, hud.h, cheat.h, draw.h, drawutil.h,
-        # spyroupdate.h, str.h's CdMusic) are not listed.
-        "header_globs": ["common.h", "camera.h", "pad.h", "tracers.h",
-                         "savepoint.h"],
+        # overlays/ holds one overlay's function and global declarations.
+        "header_globs": ["*.h"],
         # Non-struct typedefs the structs embed, emitted before them.
         "scalar_typedefs": ["StickState"],
-        # str.h (included by pad.h) includes libspu.h.
+        # str.h and spu.h include libspu.h; two functions of spu.h take a
+        # SpuVoiceAttr pointer.
         "psyq_stubs": ["libspu.h"],
+        "psyq_opaque": {"libspu.h": ["SpuVoiceAttr"]},
         "empty_stubs": [],
         "unk_offset_re": r"(?:.*\.)?unk_?([0-9A-Fa-f]+)",
         "unk_offset_bases": {},
@@ -130,6 +127,9 @@ GAMES = {
             "Tracer": "unk64 sits at 0x28",
         },
         "comment_offsets": True,
+        # str.c keeps CdMusic in a stack frame at sp+0x10, and the header
+        # comments give sp-relative offsets.
+        "comment_offset_bases": {"CdMusic": 0x10},
         "bss_globals": True,
         "known_slack": {
             # PsyqPad is the 8 bytes the game reads; the .bss reserves

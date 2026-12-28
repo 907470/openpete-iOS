@@ -15453,17 +15453,25 @@ static void tnbr_counts(const tnbr_state_t* st, const char* what, const char* ta
             (unsigned long long)st->pub_checks, (unsigned long long)st->pub_bad, tail);
 }
 
-/** @brief Return whether this build publishes no table: a sub-tick re-extract, or a replayed or runahead draw nobody sees.
+/** @brief Return whether this build publishes no table: a sub-tick re-extract while a table with content is out, or a replayed or runahead draw nobody sees.
  *
+ * A re-extract reads the tick's own sectors, tiles and scroll marks, so the
+ * canonical build before it has already published what it would. After a
+ * filter was switched on no build has: the first one publishes, whichever
+ * kind it is. In a paused run that is the held scene's re-extract, since no
+ * canonical build runs until the next tick. s_tgpu_unseen names the last
+ * canonical build, so a re-extract, which is always shown, does not read it.
  * Under the census each terrain build adds to one count, and every 512th
  * prints them all.
  * @param st The state; its counts step.
  * @return 1 when refused. */
 static int tnbr_refused(tnbr_state_t* st) OP_REQUIRES(sim) {
-    const int refused = s_vanim_sub || s_tgpu_unseen;
+    const int sub = s_vanim_sub && st->pub_n > OPTC_NBR_HEAD_WORDS;
+    const int unseen = !s_vanim_sub && s_tgpu_unseen;
+    const int refused = sub || unseen;
     if (!tnbr_census()) return refused;
-    st->skip_sub += s_vanim_sub != 0;
-    st->skip_unseen += !s_vanim_sub && s_tgpu_unseen;
+    st->skip_sub += (uint64_t)sub;
+    st->skip_unseen += (uint64_t)unseen;
     st->builds += !refused;
     if (((st->builds + st->skip_sub + st->skip_unseen) & 511u) == 0u) tnbr_counts(st, "counts", "");
     return refused;
@@ -15802,8 +15810,10 @@ static void tnbr_pub_check(tnbr_state_t* st, const uint32_t* w) {
  * (tnbr_emit), which the terrain cache holds and uploads again when it is
  * brought up again. Verdicts are taken in the bake's stored texel
  * coordinates, so none depends on the scroll phase. Runs on the canonical
- * build of a presented scene only: a sub-tick re-extract (s_vanim_sub) and
- * a replayed or runahead draw nobody sees (s_tgpu_unseen) publish nothing.
+ * build of a presented scene, and on a sub-tick re-extract (s_vanim_sub) only
+ * while no table with content is out, so that a filter switched on in a
+ * paused run has one (tnbr_refused); a replayed or runahead draw nobody sees
+ * (s_tgpu_unseen) publishes nothing.
  * When openpete_tercache_nbr_mode is 0 it reads no table and builds
  * nothing; the header alone replaces a table published under a filter that
  * was switched off, so a later switch on, perhaps in another level, starts

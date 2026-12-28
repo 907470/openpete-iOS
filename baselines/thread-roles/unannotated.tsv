@@ -210,12 +210,6 @@ core/diag/psxtrace_schedule.c	-	s_core_loaded	static	-
 core/diag/psxtrace_schedule.c	-	s_counter_k	static	-	
 core/diag/psxtrace_schedule.c	-	s_counter_k_set	static	-	
 core/diag/psxtrace_schedule.c	-	s_cs	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_answered	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_charged	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_left	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_n	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_next	static	-	
-core/diag/psxtrace_schedule.c	-	s_cs_unmade	static	-	
 core/diag/psxtrace_schedule.c	-	s_dropped	static	-	
 core/diag/psxtrace_schedule.c	-	s_fail_reason	static	-	
 core/diag/psxtrace_schedule.c	-	s_failed	static	-	
@@ -1157,17 +1151,15 @@ core/renderer/native_fb_snapshot.c	fbsnap_census	s	local	once	= -1, one filler, 
 core/renderer/native_fb_snapshot.c	openpete_fb_snapshot_enabled	s_en	local	once	= -1, one filler, first reference tests it
 core/renderer/native_moby_gstage.c	-	s_gs	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_ahead	static	-	
-core/renderer/native_render.c	-	s_anchor_ledger	static	-	
 core/renderer/native_render.c	-	s_area_fade	static	-	
 core/renderer/native_render.c	-	s_area_fade_presents	static	-	
-core/renderer/native_render.c	-	s_background_requested	static	-	
 core/renderer/native_render.c	-	s_bdl	static	-	presenting thread: the present thread while eager production is active, the host loop otherwise; the display handoff orders them
 core/renderer/native_render.c	-	s_bdt	static	-	owed: declared with no form and no row before the new-global refusal
+core/renderer/native_render.c	-	s_bound_census	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_box	static	-	
 core/renderer/native_render.c	-	s_canon_repeat	static	-	
 core/renderer/native_render.c	-	s_capture_drawn	static	-	
 core/renderer/native_render.c	-	s_capture_seq	static	-	
-core/renderer/native_render.c	-	s_carry	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_carry_drop_tick	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_carry_drop_total	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_cdata	static	-	
@@ -1240,14 +1232,12 @@ core/renderer/native_render.c	-	s_fade_unput_other	static	-
 core/renderer/native_render.c	-	s_fbsnap_game_sel	static	-	
 core/renderer/native_render.c	-	s_fbsnap_want_frame	static	-	
 core/renderer/native_render.c	-	s_feed_census	static	-	
-core/renderer/native_render.c	-	s_final_window	static	-	owed: declared with no form and no row before the new-global refusal
+core/renderer/native_render.c	-	s_flip_plant	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_fov_deg	static	-	
 core/renderer/native_render.c	-	s_fov_lbl_H	static	-	
 core/renderer/native_render.c	-	s_fov_lbl_yrow	static	-	
 core/renderer/native_render.c	-	s_fov_tan	static	atomic	1 storing function(s), none reads it
 core/renderer/native_render.c	-	s_fps_frames	static	-	
-core/renderer/native_render.c	-	s_fps_in_record	static	-	
-core/renderer/native_render.c	-	s_fps_in_record_pref	static	-	
 core/renderer/native_render.c	-	s_fps_win_start	static	-	
 core/renderer/native_render.c	-	s_front_mark	static	-	
 core/renderer/native_render.c	-	s_frz	static	-	
@@ -1256,20 +1246,14 @@ core/renderer/native_render.c	-	s_game_fade_seen	static	-
 core/renderer/native_render.c	-	s_game_freeze	static	-	
 core/renderer/native_render.c	-	s_game_freeze_seen	static	-	
 core/renderer/native_render.c	-	s_glow_order	static	-	owed: declared with no form and no row before the new-global refusal
-core/renderer/native_render.c	-	s_glyph_mx	static	-	
 core/renderer/native_render.c	-	s_gpuz	static	-	
 core/renderer/native_render.c	-	s_gpuz_last	static	-	
 core/renderer/native_render.c	-	s_gpuz_n	static	-	
 core/renderer/native_render.c	-	s_gpuz_pid	static	-	
 core/renderer/native_render.c	-	s_gpuz_pid_n	static	-	
-core/renderer/native_render.c	-	s_hd_cache	static	-	
 core/renderer/native_render.c	-	s_hd_defer	static	-	
 core/renderer/native_render.c	-	s_hd_defer_cap	static	-	
 core/renderer/native_render.c	-	s_hd_defer_n	static	-	
-core/renderer/native_render.c	-	s_hd_fb_n	static	-	
-core/renderer/native_render.c	-	s_hd_fb_slot	static	-	
-core/renderer/native_render.c	-	s_hd_pending	static	-	
-core/renderer/native_render.c	-	s_hd_pending_n	static	-	
 core/renderer/native_render.c	-	s_held	static	-	
 core/renderer/native_render.c	-	s_held_2d_mark	static	-	
 core/renderer/native_render.c	-	s_held_2d_presents	static	-	
@@ -1289,31 +1273,20 @@ core/renderer/native_render.c	-	s_hold	static	-
 core/renderer/native_render.c	-	s_hold_clear_bg	static	-	
 core/renderer/native_render.c	-	s_hold_view	static	-	
 core/renderer/native_render.c	-	s_hud_under_idx	static	-	
-core/renderer/native_render.c	-	s_icon_h	static	-	
-core/renderer/native_render.c	-	s_icon_rgba	static	-	
-core/renderer/native_render.c	-	s_icon_w	static	-	
 core/renderer/native_render.c	-	s_isolation	static	atomic	1 storing function(s), none reads it
 core/renderer/native_render.c	-	s_last_frame_presented	static	-	
 core/renderer/native_render.c	-	s_late	static	-	
 core/renderer/native_render.c	-	s_late_async	static	-	
 core/renderer/native_render.c	-	s_late_enumerating	static	-	
 core/renderer/native_render.c	-	s_late_head	static	-	
-core/renderer/native_render.c	-	s_launch	static	-	
-core/renderer/native_render.c	-	s_launch_error	static	-	
-core/renderer/native_render.c	-	s_launch_last	static	-	
-core/renderer/native_render.c	-	s_launch_pos	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_lb_accum	static	-	
 core/renderer/native_render.c	-	s_lb_curr	static	-	
 core/renderer/native_render.c	-	s_lb_prev	static	-	
 core/renderer/native_render.c	-	s_mat_ubo	static	-	
-core/renderer/native_render.c	-	s_menu_glyph_n	static	-	
-core/renderer/native_render.c	-	s_menu_glyph_stage	static	-	
-core/renderer/native_render.c	-	s_menu_glyph_stage_v	static	-	
-core/renderer/native_render.c	-	s_menu_glyph_verts	static	-	
 core/renderer/native_render.c	-	s_moby_truescope	static	-	
 core/renderer/native_render.c	-	s_notex	static	-	
 core/renderer/native_render.c	-	s_notex_pending	static	-	
-core/renderer/native_render.c	-	s_nr	static	-	
+core/renderer/native_render.c	-	s_nr	extern	-	declared in core/renderer/nr/nr_device.h, no longer static
 core/renderer/native_render.c	-	s_occl_census_fn	static	-	
 core/renderer/native_render.c	-	s_occl_census_n	static	-	
 core/renderer/native_render.c	-	s_occl_dec	static	-	
@@ -1337,13 +1310,6 @@ core/renderer/native_render.c	-	s_od_vw	static	-
 core/renderer/native_render.c	-	s_opened_empty	static	-	
 core/renderer/native_render.c	-	s_oppc_id	static	-	
 core/renderer/native_render.c	-	s_oppt_id	static	-	
-core/renderer/native_render.c	-	s_osd_composited	static	-	
-core/renderer/native_render.c	-	s_osd_glyph_clamped	static	-	
-core/renderer/native_render.c	-	s_osd_glyph_n	static	-	
-core/renderer/native_render.c	-	s_osd_glyph_verts	static	-	
-core/renderer/native_render.c	-	s_osd_mx	static	-	
-core/renderer/native_render.c	-	s_osd_slot_n	static	-	
-core/renderer/native_render.c	-	s_osd_slots	static	-	
 core/renderer/native_render.c	-	s_otag_area	static	-	
 core/renderer/native_render.c	-	s_otag_area_next	static	-	
 core/renderer/native_render.c	-	s_otag_scene	static	-	
@@ -1356,10 +1322,6 @@ core/renderer/native_render.c	-	s_overlay_carry_freeze	static	-
 core/renderer/native_render.c	-	s_overlay_carry_n	static	-	
 core/renderer/native_render.c	-	s_overlay_carry_v	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_overlay_curr_ns	static	-	
-core/renderer/native_render.c	-	s_overlay_glyph_n	static	-	
-core/renderer/native_render.c	-	s_overlay_glyph_stage	static	-	
-core/renderer/native_render.c	-	s_overlay_glyph_stage_v	static	-	
-core/renderer/native_render.c	-	s_overlay_glyph_verts	static	-	
 core/renderer/native_render.c	-	s_overlay_live	static	-	
 core/renderer/native_render.c	-	s_overlay_precapture	static	-	
 core/renderer/native_render.c	-	s_overlay_prev_freeze	static	-	
@@ -1371,11 +1333,6 @@ core/renderer/native_render.c	-	s_pc_clear	static	-
 core/renderer/native_render.c	-	s_pc_cur	static	-	
 core/renderer/native_render.c	-	s_pc_hold	static	-	
 core/renderer/native_render.c	-	s_pcache_off	static	atomic	1 storing function(s), none reads it
-core/renderer/native_render.c	-	s_perf_anchor	static	atomic	1 storing function(s), none reads it
-core/renderer/native_render.c	-	s_perf_ox	static	-	
-core/renderer/native_render.c	-	s_perf_oy	static	-	
-core/renderer/native_render.c	-	s_perf_rh	static	-	
-core/renderer/native_render.c	-	s_perf_rw	static	-	
 core/renderer/native_render.c	-	s_perf_stats	static	-	
 core/renderer/native_render.c	-	s_perf_stats_last	static	-	
 core/renderer/native_render.c	-	s_pfx_pool	static	-	
@@ -1385,12 +1342,12 @@ core/renderer/native_render.c	-	s_pfx_prev_w	static	-
 core/renderer/native_render.c	-	s_pfx_stamp	static	-	
 core/renderer/native_render.c	-	s_pfx_ubo	static	-	
 core/renderer/native_render.c	-	s_pipe_log	static	-	
+core/renderer/native_render.c	-	s_pipes	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_pp_m	static	-	
 core/renderer/native_render.c	-	s_pp_nspans	static	-	
 core/renderer/native_render.c	-	s_pp_spans	static	-	
 core/renderer/native_render.c	-	s_pp_untex	static	-	
 core/renderer/native_render.c	-	s_pre	static	-	
-core/renderer/native_render.c	-	s_precreated_win	static	-	
 core/renderer/native_render.c	-	s_present_area	static	-	
 core/renderer/native_render.c	-	s_present_area_isbg	static	-	
 core/renderer/native_render.c	-	s_present_area_valid	static	-	
@@ -1409,8 +1366,6 @@ core/renderer/native_render.c	-	s_recbuf	static	-
 core/renderer/native_render.c	-	s_reccap	static	-	
 core/renderer/native_render.c	-	s_reextract_cb	static	-	
 core/renderer/native_render.c	-	s_ref_dirty	static	-	
-core/renderer/native_render.c	-	s_render_freeze_wf	static	-	
-core/renderer/native_render.c	-	s_render_full_extent	static	-	
 core/renderer/native_render.c	-	s_retained_only_draws	static	-	
 core/renderer/native_render.c	-	s_rim_draws	static	-	
 core/renderer/native_render.c	-	s_rim_plane	static	-	
@@ -1498,6 +1453,7 @@ core/renderer/native_render.c	-	s_torder_n	static	-	owed: declared with no form 
 core/renderer/native_render.c	-	s_tp_census_on	static	-	
 core/renderer/native_render.c	-	s_tp_dump_on	static	-	
 core/renderer/native_render.c	-	s_tp_resolve_log	static	-	
+core/renderer/native_render.c	-	s_twins	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_txmat_b	static	-	
 core/renderer/native_render.c	-	s_txsort_scene	static	-	
 core/renderer/native_render.c	-	s_under_player_slot	static	atomic	owed: declared with no form and no row before the new-global refusal
@@ -1509,17 +1465,6 @@ core/renderer/native_render.c	-	s_utmemo_tag	static	-
 core/renderer/native_render.c	-	s_utsort_scene	static	-	
 core/renderer/native_render.c	-	s_variant_req	static	-	
 core/renderer/native_render.c	-	s_variant_req_set	static	-	
-core/renderer/native_render.c	-	s_ver_alpha8	static	-	
-core/renderer/native_render.c	-	s_ver_birth	static	-	
-core/renderer/native_render.c	-	s_ver_drawn	static	-	
-core/renderer/native_render.c	-	s_ver_extent	static	-	
-core/renderer/native_render.c	-	s_ver_glyph_n	static	-	
-core/renderer/native_render.c	-	s_ver_glyph_stage	static	-	
-core/renderer/native_render.c	-	s_ver_glyph_stage_v	static	-	
-core/renderer/native_render.c	-	s_ver_glyph_verts	static	-	
-core/renderer/native_render.c	-	s_ver_ox	static	-	
-core/renderer/native_render.c	-	s_ver_oy	static	-	
-core/renderer/native_render.c	-	s_version_osd	static	atomic	1 storing function(s), none reads it
 core/renderer/native_render.c	-	s_vertex_snap	static	-	
 core/renderer/native_render.c	-	s_vertex_snap_present	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_vj	static	-	
@@ -1538,6 +1483,7 @@ core/renderer/native_render.c	-	s_vramfb_vb	static	-
 core/renderer/native_render.c	-	s_vsync	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	-	s_wireframe	static	-	
 core/renderer/native_render.c	-	s_wireframe_pending	static	-	
+core/renderer/native_render.c	-	s_words_plant	static	-	moved from s_nr
 core/renderer/native_render.c	-	s_ws_factor_prod	static	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	actor_own_key_on	s_on	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	alpha_census	bx0	local	-	
@@ -1584,13 +1530,8 @@ core/renderer/native_render.c	cz_player_vb_dbg	s_pd	local	-	owed: declared with 
 core/renderer/native_render.c	defer_census	on	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	depth_prepass_debug	on	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	draw_before_player_2d	cen	local	once	owed: declared with no form and no row before the new-global refusal
-core/renderer/native_render.c	draw_glyph_list_3d	buf	local	-	
 core/renderer/native_render.c	draw_hud_flat_layer	s_zp	local	once	= -1, one filler, first reference tests it
-core/renderer/native_render.c	draw_menu_glyphs_3d	gbuf	local	-	
-core/renderer/native_render.c	draw_menu_overlay	buf	local	-	
 core/renderer/native_render.c	draw_mod_overlay	buf	local	-	
-core/renderer/native_render.c	draw_osd_overlay	panels	local	-	
-core/renderer/native_render.c	draw_osd_overlay	quads	local	-	
 core/renderer/native_render.c	draw_tex_runs	s_stats	local	-	
 core/renderer/native_render.c	draw_tex_runs	sc_hd	local	-	
 core/renderer/native_render.c	draw_tex_runs	sc_n	local	-	
@@ -1611,8 +1552,6 @@ core/renderer/native_render.c	freeze_src_verify	v	local	once	= -1, one filler, f
 core/renderer/native_render.c	front_draw_owed	on	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	glow_order_census_on	hi	local	-	owed: declared with no form and no row before the new-global refusal
 core/renderer/native_render.c	glow_order_census_on	lo	local	-	owed: declared with no form and no row before the new-global refusal
-core/renderer/native_render.c	hd_flush_pending	cap	local	-	
-core/renderer/native_render.c	hd_flush_pending	drops	local	-	
 core/renderer/native_render.c	held_capture	on	local	-	
 core/renderer/native_render.c	hold_census	on	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	hold_on	on	local	once	= -1, one filler, first reference tests it
@@ -1659,7 +1598,6 @@ core/renderer/native_render.c	occl_cull_enabled	on	local	-
 core/renderer/native_render.c	occl_cull_enabled	seen	local	-	
 core/renderer/native_render.c	occl_service_headless	raw	local	-	the grid readback buffer, moved with the body of openpete_native_occl_service_headless
 core/renderer/native_render.c	occl_slack	s	local	once	= -1, one filler, first reference tests it
-core/renderer/native_render.c	openpete_native_hdfold_on	env	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	openpete_native_moby_snap_on	s_on	local	once	= -1, one filler, first reference tests it
 core/renderer/native_render.c	openpete_native_render_screenshot_all	pz	local	-	
 core/renderer/native_render.c	openpete_native_render_snapshot_fb_window	s_census	local	once	= -1, one filler, first reference tests it
@@ -1806,6 +1744,67 @@ core/renderer/no_lod.c	-	openpete_fog_scale	extern	-
 core/renderer/no_lod.c	-	openpete_no_lod	extern	-	
 core/renderer/no_lod.c	-	s_cli_fog_scale	static	-	
 core/renderer/no_lod.c	-	s_fog_pin	static	-	
+core/renderer/nr/nr_carry_match.c	-	s_carry	static	-	simulation thread only: the scratch of the 2D carry's matching
+core/renderer/nr/nr_hd_cache.c	-	s_hd_cache	static	-	moved from core/renderer/native_render.c:-:s_hd_cache
+core/renderer/nr/nr_hd_cache.c	-	s_hd_fb_n	static	-	moved from core/renderer/native_render.c:-:s_hd_fb_n
+core/renderer/nr/nr_hd_cache.c	-	s_hd_fb_slot	static	-	moved from core/renderer/native_render.c:-:s_hd_fb_slot
+core/renderer/nr/nr_hd_cache.c	-	s_hd_pending	static	-	moved from core/renderer/native_render.c:-:s_hd_pending
+core/renderer/nr/nr_hd_cache.c	-	s_hd_pending_n	static	-	moved from core/renderer/native_render.c:-:s_hd_pending_n
+core/renderer/nr/nr_hd_cache.c	nr_hd_flush_pending	cap	local	-	moved from core/renderer/native_render.c:hd_flush_pending:cap
+core/renderer/nr/nr_hd_cache.c	nr_hd_flush_pending	drops	local	-	moved from core/renderer/native_render.c:hd_flush_pending:drops
+core/renderer/nr/nr_hdfold.c	openpete_native_hdfold_on	env	local	once	moved from core/renderer/native_render.c:openpete_native_hdfold_on:env; = -1, one filler, first reference tests it
+core/renderer/nr/nr_launcher.c	-	s_launch	static	-	moved from core/renderer/native_render.c:-:s_launch
+core/renderer/nr/nr_launcher.c	-	s_launch_error	static	-	moved from core/renderer/native_render.c:-:s_launch_error
+core/renderer/nr/nr_launcher.c	-	s_launch_last	static	-	moved from core/renderer/native_render.c:-:s_launch_last
+core/renderer/nr/nr_launcher.c	-	s_launch_pos	static	-	moved from core/renderer/native_render.c:-:s_launch_pos; owed: declared with no form and no row before the new-global refusal
+core/renderer/nr/nr_launcher.c	-	s_precreated_win	static	-	moved from core/renderer/native_render.c:-:s_precreated_win
+core/renderer/nr/nr_overlays.c	-	s_anchor_ledger	static	-	moved from core/renderer/native_render.c:-:s_anchor_ledger
+core/renderer/nr/nr_overlays.c	-	s_fps_in_record	static	-	moved from core/renderer/native_render.c:-:s_fps_in_record
+core/renderer/nr/nr_overlays.c	-	s_fps_in_record_pref	static	-	moved from core/renderer/native_render.c:-:s_fps_in_record_pref
+core/renderer/nr/nr_overlays.c	-	s_glyph_mx	static	-	moved from core/renderer/native_render.c:-:s_glyph_mx
+core/renderer/nr/nr_overlays.c	-	s_menu_glyph_n	static	-	moved from core/renderer/native_render.c:-:s_menu_glyph_n
+core/renderer/nr/nr_overlays.c	-	s_menu_glyph_stage	static	-	moved from core/renderer/native_render.c:-:s_menu_glyph_stage
+core/renderer/nr/nr_overlays.c	-	s_menu_glyph_stage_v	static	-	moved from core/renderer/native_render.c:-:s_menu_glyph_stage_v
+core/renderer/nr/nr_overlays.c	-	s_menu_glyph_verts	static	-	moved from core/renderer/native_render.c:-:s_menu_glyph_verts
+core/renderer/nr/nr_overlays.c	-	s_osd_composited	static	-	moved from core/renderer/native_render.c:-:s_osd_composited
+core/renderer/nr/nr_overlays.c	-	s_osd_glyph_clamped	static	-	moved from core/renderer/native_render.c:-:s_osd_glyph_clamped
+core/renderer/nr/nr_overlays.c	-	s_osd_glyph_n	static	-	moved from core/renderer/native_render.c:-:s_osd_glyph_n
+core/renderer/nr/nr_overlays.c	-	s_osd_glyph_verts	static	-	moved from core/renderer/native_render.c:-:s_osd_glyph_verts
+core/renderer/nr/nr_overlays.c	-	s_osd_mx	static	-	moved from core/renderer/native_render.c:-:s_osd_mx
+core/renderer/nr/nr_overlays.c	-	s_osd_slot_n	static	-	moved from core/renderer/native_render.c:-:s_osd_slot_n
+core/renderer/nr/nr_overlays.c	-	s_osd_slots	static	-	moved from core/renderer/native_render.c:-:s_osd_slots
+core/renderer/nr/nr_overlays.c	-	s_overlay_glyph_n	static	-	moved from core/renderer/native_render.c:-:s_overlay_glyph_n
+core/renderer/nr/nr_overlays.c	-	s_overlay_glyph_stage	static	-	moved from core/renderer/native_render.c:-:s_overlay_glyph_stage
+core/renderer/nr/nr_overlays.c	-	s_overlay_glyph_stage_v	static	-	moved from core/renderer/native_render.c:-:s_overlay_glyph_stage_v
+core/renderer/nr/nr_overlays.c	-	s_overlay_glyph_verts	static	-	moved from core/renderer/native_render.c:-:s_overlay_glyph_verts
+core/renderer/nr/nr_overlays.c	-	s_ovl	static	-	moved from core/renderer/native_render.c:-:s_ovl; moved from s_nr
+core/renderer/nr/nr_overlays.c	-	s_perf_anchor	static	atomic	moved from core/renderer/native_render.c:-:s_perf_anchor; 1 storing function(s), none reads it
+core/renderer/nr/nr_overlays.c	-	s_perf_ox	static	-	moved from core/renderer/native_render.c:-:s_perf_ox
+core/renderer/nr/nr_overlays.c	-	s_perf_oy	static	-	moved from core/renderer/native_render.c:-:s_perf_oy
+core/renderer/nr/nr_overlays.c	-	s_perf_rh	static	-	moved from core/renderer/native_render.c:-:s_perf_rh
+core/renderer/nr/nr_overlays.c	-	s_perf_rw	static	-	moved from core/renderer/native_render.c:-:s_perf_rw
+core/renderer/nr/nr_overlays.c	-	s_ver_alpha8	static	-	moved from core/renderer/native_render.c:-:s_ver_alpha8
+core/renderer/nr/nr_overlays.c	-	s_ver_birth	static	-	moved from core/renderer/native_render.c:-:s_ver_birth
+core/renderer/nr/nr_overlays.c	-	s_ver_drawn	static	-	moved from core/renderer/native_render.c:-:s_ver_drawn
+core/renderer/nr/nr_overlays.c	-	s_ver_extent	static	-	moved from core/renderer/native_render.c:-:s_ver_extent
+core/renderer/nr/nr_overlays.c	-	s_ver_glyph_n	static	-	moved from core/renderer/native_render.c:-:s_ver_glyph_n
+core/renderer/nr/nr_overlays.c	-	s_ver_glyph_stage	static	-	moved from core/renderer/native_render.c:-:s_ver_glyph_stage
+core/renderer/nr/nr_overlays.c	-	s_ver_glyph_stage_v	static	-	moved from core/renderer/native_render.c:-:s_ver_glyph_stage_v
+core/renderer/nr/nr_overlays.c	-	s_ver_glyph_verts	static	-	moved from core/renderer/native_render.c:-:s_ver_glyph_verts
+core/renderer/nr/nr_overlays.c	-	s_ver_ox	static	-	moved from core/renderer/native_render.c:-:s_ver_ox
+core/renderer/nr/nr_overlays.c	-	s_ver_oy	static	-	moved from core/renderer/native_render.c:-:s_ver_oy
+core/renderer/nr/nr_overlays.c	-	s_version_osd	static	atomic	moved from core/renderer/native_render.c:-:s_version_osd; 1 storing function(s), none reads it
+core/renderer/nr/nr_overlays.c	draw_glyph_list_3d	buf	local	-	moved from core/renderer/native_render.c:draw_glyph_list_3d:buf
+core/renderer/nr/nr_overlays.c	draw_menu_glyphs_3d	gbuf	local	-	moved from core/renderer/native_render.c:draw_menu_glyphs_3d:gbuf
+core/renderer/nr/nr_overlays.c	draw_menu_overlay	buf	local	-	moved from core/renderer/native_render.c:draw_menu_overlay:buf
+core/renderer/nr/nr_overlays.c	draw_osd_overlay	panels	local	-	moved from core/renderer/native_render.c:draw_osd_overlay:panels
+core/renderer/nr/nr_overlays.c	draw_osd_overlay	quads	local	-	moved from core/renderer/native_render.c:draw_osd_overlay:quads
+core/renderer/nr/nr_window.c	-	s_background_requested	static	-	moved from core/renderer/native_render.c:-:s_background_requested
+core/renderer/nr/nr_window.c	-	s_final_window	static	-	moved from core/renderer/native_render.c:-:s_final_window; owed: declared with no form and no row before the new-global refusal
+core/renderer/nr/nr_window.c	-	s_icon_h	static	-	moved from core/renderer/native_render.c:-:s_icon_h
+core/renderer/nr/nr_window.c	-	s_icon_rgba	static	-	moved from core/renderer/native_render.c:-:s_icon_rgba
+core/renderer/nr/nr_window.c	-	s_icon_w	static	-	moved from core/renderer/native_render.c:-:s_icon_w
+core/renderer/nr/nr_window.c	-	s_resize	static	-	moved from core/renderer/native_render.c:-:s_resize; moved from s_nr
 core/renderer/openpete_interp.c	-	s_cap_scratch	static	-	
 core/renderer/openpete_interp.c	-	s_det_mode	static	-	
 core/renderer/openpete_interp.c	-	s_det_period	static	-	
@@ -2366,8 +2365,6 @@ games/common/psyq/psyq_thunks.cpp	-	s_head_speed	static	-
 games/common/psyq/psyq_thunks.cpp	-	s_head_t	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_hold_run	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_hold_run_max	static	-	
-games/common/psyq/psyq_thunks.cpp	-	s_host_stream_lba	static	-	
-games/common/psyq/psyq_thunks.cpp	-	s_host_stream_vbl	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_hw_count	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_hw_d_before	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_hw_dev_before	static	-	
@@ -2403,8 +2400,6 @@ games/common/psyq/psyq_thunks.cpp	-	s_pad_last	static	-
 games/common/psyq/psyq_thunks.cpp	-	s_pad_last_ok	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_pad_seq_vbls	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_pp	static	-	
-games/common/psyq/psyq_thunks.cpp	-	s_route_next	static	-	
-games/common/psyq/psyq_thunks.cpp	-	s_routes	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_spuMainVolume	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_spu_clk	static	-	
 games/common/psyq/psyq_thunks.cpp	-	s_spu_clk_charges	static	-	
@@ -3073,7 +3068,6 @@ games/common/renderer/moby.c	assign_walk_to_prims	pool	local	-	owed: declared wi
 games/common/renderer/moby.c	assign_walk_to_prims	poolcap	local	-	owed: declared with no form and no row before the new-global refusal
 games/common/renderer/moby.c	build_shaded_walk_tris	pcol	local	-	
 games/common/renderer/moby.c	build_shaded_walk_tris	s_hd0	local	-	
-games/common/renderer/moby.c	capture_gte	s_uncoded_warned	local	-	
 games/common/renderer/moby.c	class_colour_tally_begin	s_cls	local	-	
 games/common/renderer/moby.c	compare_walk_vs_prims	cap	local	-	
 games/common/renderer/moby.c	compare_walk_vs_prims	ncd	local	-	

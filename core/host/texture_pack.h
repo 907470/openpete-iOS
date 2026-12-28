@@ -30,8 +30,13 @@ extern "C" {
  * The rect is in VRAM halfword units after native_vram's mask and clamp;
  * the hash covers w halfwords of each of h rows read at src_stride, the
  * pre-clamp width. A live entry on exactly the same rect is reused in
- * place; every other overlapping entry is killed, since a partial
- * overwrite leaves no stable identity. An annotation on the same rect
+ * place. Every other overlapping entry loses the part the rect covers: a
+ * box that touches it no longer resolves to the entry, the rest still does,
+ * and the entry dies when nothing is left. An entry whose rect holds its
+ * upload's bytes again after this load is whole again and takes the place
+ * of the entries on it, so a screen that borrows a part of a level's
+ * texture block and writes the saved bytes back in other rects gives the
+ * block its identity back. An annotation on the same rect
  * names the entry when its bound hash matches, and an armed annotation
  * binds to this upload's hash first. Bumps the registry generation.
  * Ignored for an empty rect or a NULL src.
@@ -46,11 +51,13 @@ void texture_pack_on_load(int x, int y, int w, int h,
 
 /** @brief Record a MoveImage: identity travels with the pixels, since a VRAM-to-VRAM copy has no source bytes to hash.
  *
- * Entries the destination rect overlaps are killed first; then each live
- * entry wholly inside the source rect is copied to the destination,
- * translated. An entry only partly inside the source rect is not copied,
- * and a source entry that also overlaps the destination was killed before
- * the copy. Bumps the registry generation; ignored for an empty rect.
+ * Entries the destination rect overlaps lose that part first, as under
+ * texture_pack_on_load; then each live entry wholly inside the source rect
+ * is copied to the destination, translated, with the part it lost. An entry
+ * only partly inside the source rect is not copied. An entry the moved
+ * bytes complete is whole again. A move whose source and destination
+ * overlap copies no entry and completes none. Bumps the registry
+ * generation; ignored for an empty rect.
  * @param src_x Source X in VRAM halfwords.
  * @param src_y Source row.
  * @param w Width in halfwords.
@@ -60,7 +67,7 @@ void texture_pack_on_load(int x, int y, int w, int h,
 void texture_pack_on_move(int src_x, int src_y, int w, int h,
                           int dst_x, int dst_y);
 
-/** @brief Record a ClearImage: every entry the rect overlaps is killed.
+/** @brief Record a ClearImage: every entry the rect overlaps loses that part, as under texture_pack_on_load.
  *
  * Bumps the registry generation; ignored for an empty rect.
  * @param x X in VRAM halfwords.
@@ -74,8 +81,11 @@ void texture_pack_on_clear(int x, int y, int w, int h);
  * A restore replaces VRAM without passing through the op seam above, so
  * live entries may describe pre-restore uploads. Each live entry's rect is
  * re-hashed from a PsyX VRAM snapshot: matching content keeps its
- * identity, and a mismatch or a rect outside VRAM is killed, so no wrong
- * replacement is served; the asset returns on its next upload. The upload
+ * identity, a partly overwritten entry included, which is then whole; a
+ * mismatch or a rect outside VRAM is killed, so no wrong replacement is
+ * served, and the asset returns on its next upload. A partly overwritten
+ * entry that came with the restored state's section stays as recorded, since
+ * texture_pack_state_apply checked the texels it still holds. The upload
  * hash covers the clamped rect only (w halfwords of each of h rows), so a
  * clamped upload re-hashes equal. When the snapshot cannot
  * be taken every live entry is killed. Bumps the registry generation when
@@ -91,12 +101,13 @@ void texture_pack_on_restore(void);
  * entry's rect is where an upload landed, and its hash covers that upload's
  * source. A guest-state snapshot carries it beside VRAM, so a restore puts
  * back the identities of the textures it puts back. The size is an 8-byte
- * header plus 16 bytes per live entry, or 0 before texture_pack_init, when
+ * header plus 16 bytes per live entry and 16 more per partly overwritten
+ * one, or 0 before texture_pack_init, when
  * no upload was recorded and the section would carry no identity.
  * @return The size in bytes. */
 unsigned texture_pack_state_size(void);
 
-/** @brief Write the live registry entries (rect and upload hash) to dst.
+/** @brief Write the live registry entries (rect, upload hash and overwritten part) to dst.
  *
  * Writes at most n bytes; a buffer smaller than texture_pack_state_size,
  * or a call before texture_pack_init, returns 0 and writes nothing.
@@ -113,10 +124,13 @@ unsigned texture_pack_state_save(void *dst, unsigned n);
  * whose speculation uploaded nothing costs one compare. Otherwise every
  * live entry dies, the snapshot's entries become live, each takes the name
  * of a bound annotation on its rect whose hash it carries, and the
- * generation is bumped. Armed annotations stay armed. Entries are not
- * re-hashed here: texture_pack_on_restore verifies them against VRAM on
- * the discontinuity broadcast, and a quiet restore puts back the
- * snapshot's VRAM bytes exactly. A malformed section is refused and logged.
+ * generation is bumped. Armed annotations stay armed. A partly overwritten
+ * entry becomes live only when its box lies inside it and the texels
+ * outside the box hash, over the VRAM as it is now, to the value its record
+ * holds. Whole entries are not re-hashed here: texture_pack_on_restore
+ * verifies them against VRAM on the discontinuity broadcast, and a quiet
+ * restore puts back the snapshot's VRAM bytes exactly. A malformed section
+ * is refused and logged.
  * @param src Section bytes.
  * @param n Section length.
  * @return 0 on success or an empty section, -1 on a malformed section. */
@@ -165,7 +179,8 @@ int texture_pack_query_box(float u0, float v0, float u1, float v1, int unread_ax
 /** @brief Resolve a draw-time material and texel box to the live registry entry that covers it.
  *
  * The box's VRAM columns follow the bpp packing (u, u/2 or u/4 halfwords
- * from tpage_x). The first live entry whose rect contains the whole box
+ * from tpage_x). The first live entry whose rect contains the whole box,
+ * clear of the part overwritten since its upload,
  * supplies thash, the asset name, the full upload size in this bpp's
  * texels, and the box relative to the upload origin. phash is the XXH3 of
  * the full 16- or 256-entry CLUT row read from the VRAM image the calling
@@ -184,7 +199,7 @@ int texture_pack_query_box(float u0, float v0, float u1, float v1, int unread_ax
  * @param v1 Box bottom texel, inclusive.
  * @param out Receives the identity on a hit.
  * @return 1 on a hit; 0 when no live entry covers the box (never
- *         uploaded, cleared or partly overwritten), the box is inverted,
+ *         uploaded, cleared, or overwritten at the box), the box is inverted,
  *         or the registry is not initialized. */
 int texture_pack_resolve(int tpage_x, int tpage_y, int clut_x, int clut_y,
                          int bpp, int u0, int v0, int u1, int v1,
@@ -192,7 +207,7 @@ int texture_pack_resolve(int tpage_x, int tpage_y, int clut_x, int clut_y,
 
 /* ---- symbolic annotation (game layer) ------------------------------------ */
 
-/** @brief Name one texture by content: the upload live on exactly (x, y, w, h) now, or the next upload landing there when none is live.
+/** @brief Name one texture by content: the upload live and whole on exactly (x, y, w, h) now, or the next upload landing there when none is live.
  *
  * The name binds to that upload's content hash; later uploads on the same
  * rect carry it only when their bytes match, since VRAM blocks are shared

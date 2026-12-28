@@ -290,11 +290,12 @@ static int stage_moby_records(void) {
  * runs the fan once per record. When the record lerps, the anchor is
  * bracketed against the paired previous shadow record's and snaps on a move
  * over 5000 world units, so the shadow slides with the avatar between ticks
- * instead of stepping with it. The staged block is the
+ * instead of stepping with it; the fan's angles and silhouette are blended
+ * between the two records' own (shadow_pose_set_pair). The staged block is the
  * record's shown state (`src`, the led tick's under --runahead).
  *
  * Host-only: the staged span is a view copy and no guest word is written. */
-static void player_record_shadow(CPUState* cpu, int k, uint8_t* shb, double rec_alpha) OP_REQUIRES(sim) {
+static void player_record_shadow(CPUState* cpu, int k, uint8_t* shb, int paired, double rec_alpha) OP_REQUIRES(sim) {
     if (!shb) return;
     const uint32_t len = game_layout.player.shadow_len;
     int nsh = player_records_shadow_count();
@@ -307,10 +308,16 @@ static void player_record_shadow(CPUState* cpu, int k, uint8_t* shb, double rec_
             const int32_t* pp = (const int32_t*)(pd->src + SHADOW_POS_OFF);
             const int32_t* cp = (const int32_t*)(d->src + SHADOW_POS_OFF);
             double dx = (double)cp[0] - pp[0], dy = (double)cp[1] - pp[1], dz = (double)cp[2] - pp[2];
-            if (dx*dx + dy*dy + dz*dz <= 5000.0 * 5000.0)
-                lerp_vec3(shb, pd->src, d->src, SHADOW_POS_OFF, rec_alpha);
+            const int near = dx*dx + dy*dy + dz*dz <= 5000.0 * 5000.0;
+            if (near) lerp_vec3(shb, pd->src, d->src, SHADOW_POS_OFF, rec_alpha);
+            const player_model_rec_t *mc = player_records_curr(k), *mp = player_records_prev(k);
+            if (mc && mp) {
+                const shadow_pose_pair pr = { pd->src, mp->src, d->src, mc->src, rec_alpha, near, paired };
+                shadow_pose_set_pair(&pr);
+            }
         }
         shadow_player_reextract(cpu, k);
+        shadow_pose_set_pair(NULL);
         player_records_shadow_note(j, (const int32_t*)(shb + SHADOW_POS_OFF));
     }
 }
@@ -444,7 +451,7 @@ static void player_records_replay(CPUState* cpu, int paired, double alpha) OP_RE
         player_native_set_anim_pair((lerp && prv->drawn) ? prv->seg : NULL, rec->seg);
         player_native_set_player_slot(k);
         player_reextract_record(cpu, !rec->is_player);
-        player_record_shadow(cpu, k, shb, rec_alpha);
+        player_record_shadow(cpu, k, shb, paired, rec_alpha);
         player_records_present_note(k, (const int32_t*)sb);
     }
     if (shb) memcpy(shb, player_shadow_block_shown(sh_ambient), shlen);

@@ -62,6 +62,7 @@ GUARDED = (
     "games/spyro-1/features/*.c",
     "games/common/freecam_game.c",
     "core/renderer/native_render.c",
+    "core/renderer/nr/*.c",
     "core/renderer/openpete_interp.c",
     "core/renderer/openpete_interp_objs.c",
     "core/mods/mod_draw.c",

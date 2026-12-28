@@ -210,6 +210,10 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:native_vram.c@F@nv_clear", "init:PsyX_VRAMOps", "sim") /* thread-roles: PsyCross ClearImage callback, run by psyq_ClearImage and by a DrawOTag walk's fill primitive, both on the game fiber */ \
     ROW("c:reextract_view.c@F@reextract_view", "arg:openpete_native_register_reextract", "sim") /* thread-roles: the registered sub-tick re-extract, run by the host loop's present step and the identity audit on sim */ \
     ROW("c:terrain.c@F@tocc_latch_census_eval", "arg:openpete_native_occl_census_register", "sim") /* thread-roles: run by openpete_native_occl_census_present, which the host loop calls on sim */ \
+    ROW("c:host_state_ops.c@F@state_op_attempt", "arg:state_op_queue_run", "sim") /* thread-roles: runs a queued savestate request inside state_ops_drain, on sim */ \
+    ROW("c:music_stream_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the music unit test stands in for the sim thread */ \
+    ROW("c:state_stores_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the state store unit test stands in for the sim thread */ \
+    ROW("c:fb_snapshot_state_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the framebuffer picture unit test stands in for the sim thread */ \
     ROW("c:harness.c@F@scenario_main", "field:sched_config.scenario", "sim") /* thread-roles: the present-thread harness's scheduled thread 0 stands in for the sim thread */ \
     ROW("c:reextract.c@F@game_reextract_body", "arg:game_reextract_view_install", "sim") /* thread-roles: each game's sub-tick re-extract, run by the host loop */ \
     ROW("c:reextract_spyro23.c@F@game_reextract_body", "arg:game_reextract_view_install", "sim") /* thread-roles: the Spyro 2/3 sub-tick re-extract, run by the host loop */ \
@@ -247,6 +251,9 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:present_thread.c@F@present_thread_main", "arg:SDL_CreateThreadRuntime", "present") /* thread-roles: the present_thread_main thread entry binds present */ \
     ROW("c:present_ram_assert_test.c@F@present_stub_main", "arg:pthread_create", "present") /* thread-roles: the present-thread write refusal's unit test stands in for present_thread_main */ \
     ROW("c:mod_hostctl_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the host-control unit test stands in for the host loop's drain thread */ \
+    ROW("c:mod_hostctl_save_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the host-control unit test stands in for the host loop's drain thread */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_spu_transfer_case", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which polls the SPU transfer */ \
+    ROW("c:cdrom_replay_test.c@F@run_streams", "direct:", "sim") /* thread-roles: the drive replay's unit test stands in for the sim thread, which starts the streams */ \
     ROW("c:knob_queue_test.c@F@drain_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the knob request queue's unit test stands in for the host loop's drain thread */ \
     ROW("c:record.c@F@rec_thread_main", "arg:SDL_CreateThreadRuntime", "record") /* thread-roles: the rec_thread_main thread entry binds record */ \
     ROW("c:rhi_vulkan.c@F@pcache_save_worker", "arg:SDL_CreateThreadRuntime|direct:", "pcache") /* thread-roles: the pcache_save_worker thread entry binds pcache */ \
@@ -437,6 +444,10 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:mod_prepare.c@F@wk_unlock") /* thread-roles: releases s_wk_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:mod_link_prefetch.c@F@pf_lock") /* thread-roles: acquires s_pf_lock through SDL_LockMutex */ \
     ACCESSOR("c:mod_link_prefetch.c@F@pf_unlock") /* thread-roles: releases s_pf_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:host_rumble.c@F@mod_owner_lock") /* thread-roles: acquires s_mod_owner_lock by spinning on s_mod_owner_busy */ \
+    ACCESSOR("c:host_rumble.c@F@mod_owner_unlock") /* thread-roles: releases s_mod_owner_lock by clearing s_mod_owner_busy */ \
+    ACCESSOR("c:mod_loader.c@F@toggle_in_lock") /* thread-roles: acquires s_toggle_in_lock by spinning on s_toggle_in_busy */ \
+    ACCESSOR("c:mod_loader.c@F@toggle_in_unlock") /* thread-roles: releases s_toggle_in_lock by clearing s_toggle_in_busy */ \
     ACCESSOR("c:mod_host_control.c@F@hc_lock") /* thread-roles: acquires s_hc_lock through SDL_LockMutex */ \
     ACCESSOR("c:mod_host_control.c@F@hc_unlock") /* thread-roles: releases s_hc_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:texture_pack.c@F@reg_lock") /* thread-roles: acquires s_reg_lock through SDL_LockMutex */ \
@@ -451,8 +462,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:camlock.c@F@mb_unlock") /* thread-roles: releases s_mb_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:freecam.c@F@pose_lock") /* thread-roles: acquires s_pose_lock through SDL_LockMutex */ \
     ACCESSOR("c:freecam.c@F@pose_unlock") /* thread-roles: releases s_pose_lock through SDL_UnlockMutex */ \
-    ACCESSOR("c:native_render.c@F@hdf_lock") /* thread-roles: acquires s_hdf_lock through SDL_LockMutex */ \
-    ACCESSOR("c:native_render.c@F@hdf_unlock") /* thread-roles: releases s_hdf_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:nr_hdfold.c@F@hdf_lock") /* thread-roles: acquires s_hdf_lock through SDL_LockMutex */ \
+    ACCESSOR("c:nr_hdfold.c@F@hdf_unlock") /* thread-roles: releases s_hdf_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:launcher_update.cpp@aN@F@up_lock#") /* thread-roles: acquires s_up_lock through SDL_LockMutex */ \
     ACCESSOR("c:launcher_update.cpp@aN@F@up_unlock#") /* thread-roles: releases s_up_lock through SDL_UnlockMutex */
 

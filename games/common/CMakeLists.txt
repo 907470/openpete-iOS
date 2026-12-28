@@ -25,6 +25,7 @@ set(OPENPETE_GAME_COMMON_SOURCES
     # to the game's descriptor.
     psyq/psyq_thunks.cpp
     psyq/psyq_game_hooks.c
+    psyq/music_stream.c
     psyq/psyq_sfx_slots.c
     psyq/psyq_thunk_state.c
     write_census.c
@@ -48,6 +49,7 @@ set(OPENPETE_GAME_COMMON_SOURCES
     renderer/cyclorama.c
     renderer/shadow.c
     renderer/shadow_player.c
+    renderer/shadow_pose.c
     renderer/flame.c
     # The glow/glint/tracer effect family: five self-linking producers,
     # registered only by a game whose game_layout names their routines.
@@ -61,6 +63,7 @@ set(OPENPETE_GAME_COMMON_SOURCES
     renderer/moby.c
     renderer/moby_serial.c
     renderer/alloc_serial.c
+    renderer/moby_ot.c
     renderer/moby_rank.c
     renderer/moby_rank_cal.c
     renderer/moby_snap.c

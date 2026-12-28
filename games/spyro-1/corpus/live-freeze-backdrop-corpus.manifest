@@ -18,4 +18,4 @@
 # pause-unpause: the pause starts at VBL 1669 after one gameplay tick, the
 # scene extracted at VBL 1667; under eager presentation the presents before
 # the pause are sub-tick re-extracts between the fade-in frame and it.
-pause-unpause.bk2 | 1730 | 1700 | 1667 | --aspect 4:3 --no-card --lod original --render-paths terrain,spyro,ui OPENPETE_TERRAIN_CACHE_FORCE=1
+pause-unpause.bk2 | 1730 | 1700 | 1667 | --switch 1690 --aspect 4:3 --no-card --lod original --render-paths terrain,spyro,ui OPENPETE_TERRAIN_CACHE_FORCE=1

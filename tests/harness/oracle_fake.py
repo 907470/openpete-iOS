@@ -65,10 +65,12 @@ thunks: schedule: srand(0x000017EE) replaces the game's 0x00004876
 {extra}psxtrace: summary: records={n} frames_compared={n} not_compared=0 skipped=0 hash_mismatches=0 first_div_frame=0 first_non_neutral_div=none frame=0
 psxtrace: zero-change regions justified (constant_ok): crt0_heap
 psxtrace: zero-change regions unjustified: none
-psxtrace: schedule: consumed 9/9 waited VSync rows, 3/3 reads (3 sync, 0 async), 1/1 seeds
+psxtrace: schedule: consumed 9/9 waited VSync rows, 3/3 reads (3 sync, 0 async), 1/1 seeds; CdSync polls: 8 answered from the reference, 6 of the reference's unmade
+cdrom: controller streams: 6 CdlReadS compared with the sector of the reference's CdlSetloc, 0 with none recorded
+cdrom: controller stream the recording ends before: sector 164468, filter 1 7, as its last two commands say
 psxtrace: schedule: CdSync polls answered otherwise by openpete: 3 of 8, digest 0x00000000000000ab
 psxtrace: schedule: root counter 2: 5/5 game reads answered from the reference, 0 read(s) with no row in their record, 0 row(s) passed unread
-cdrom: controller: 2 commands from the game's own code (2 replayed from the reference, 0 answered from the table); reads: 7 replayed, 0 answered by the model, 0 of the reference's unmade; library queries: 9 answered from the reference's responses, 0 of the reference's unmade
+cdrom: controller: 2 commands from the game's own code (2 replayed from the reference, 0 answered from the table); reads: 7 replayed, 0 answered by the model, 0 of the reference's unmade; library queries: 9 answered from the reference's responses, 0 of the reference's unmade, 0 left at the end
 psxtrace: gte: records={i} mismatches=0 ops_hashed=900 ref_ops=900 skipped=0 mism_ops=0 mism_hash=0 mism_written=0 first_mismatch=-
 psxtrace: ratchet: key=strict armed=1 gte rows=0 vbl rows=0 bursts=0; new=0 stale=0
 psxtrace: verifier end: clean (hard_failed=0, CD-load transients absorbed=0, gameplay bursts=0, heal_window=600 ticks, neutral bursts=0)
@@ -79,11 +81,12 @@ music: summary: stream_starts=3 mode_rt_cleared=2 reads_rt_clear=0 cd_input_fram
 
 @functools.lru_cache
 def replay_file(differs=False):
-    """Return the path of a replay.txt that holds how the made-up golden is replayed, stock and clock, or by the
-    run of differing() for DIFFERS; it is removed at exit."""
+    """Return the path of a replay.txt that holds how the made-up golden is replayed, stock and clock, as the earlier
+    reference's and as one of ares, or by the run of differing() for DIFFERS; it is removed at exit."""
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as file:
         atexit.register(os.unlink, file.name)
-    rows = {f"golden {timing}": oracle_replay.read_log(differing(text(timing)) if differs else text(timing)) for timing in ("stock", "clock")}
+    rows = {f"{name} {timing}": oracle_replay.read_log(differing(text(timing)) if differs else text(timing))
+            for name in ("golden", "ares/golden") for timing in ("stock", "clock")}
     oracle_replay.write_file(file.name, rows)
     return file.name
 
@@ -213,6 +216,12 @@ SPOILS = {
     "waits-one-of-one": ("stock", "replay", sub("consumed 9/9", "consumed 1/1")),
     "waits-none-of-none": ("stock", "replay", sub("consumed 9/9", "consumed 0/0")),
     "library-query-unmade": ("stock", "replay", sub("9 answered from the reference's responses, 0 of", "8 answered from the reference's responses, 1 of")),
+    "polls-one-more-unmade": ("stock", "replay", sub("reference, 6 of", "reference, 7 of")),
+    "polls-one-fewer-answered": ("stock", "replay", sub("polls: 8 answered", "polls: 7 answered")),
+    "stream-with-none-recorded": ("stock", "replay", sub("CdlSetloc, 0 with", "CdlSetloc, 1 with")),
+    "stream-not-compared": ("stock", "replay", sub("streams: 6 CdlReadS", "streams: 5 CdlReadS")),
+    "stream-at-the-end-elsewhere": ("stock", "replay", sub("sector 164468", "sector 164467")),
+    "stream-at-the-end-gone": ("stock", "replay", drop("stream the recording ends before")),
     "gte-one-command-fewer": ("stock", "replay", sub("ops_hashed=900", "ops_hashed=899")),
     "disc-read-elsewhere": ("stock", "replay", sub("VBLANK 7 sync", "VBLANK 8 sync")),
     "srand-argument-changed": ("stock", "replay", sub("game's 0x00004876", "game's 0x00004877")),

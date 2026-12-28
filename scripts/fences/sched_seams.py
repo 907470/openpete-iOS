@@ -29,8 +29,8 @@ has, and the harness still passes. Six checks refuse that:
    every return between the first and last of them), each with the
    condition text of its enclosing if statements and conditional
    operators, equal the stand-in's in tests/sched/present/ring_epilogue.h
-   after STANDIN_SUBST. render_scene_impl is copied verbatim by the
-   extraction, so check 3 pins it.
+   after STANDIN_SUBST. render_scene_impl and nr_window_follow_size are
+   copied verbatim by the extraction, so check 3 pins them.
 5. Source seams. The protocol files carry no op_sched or OP_SCHED token:
    the harness seams them by link-time wraps and instrumentation only, so
    their release objects are untouched.
@@ -65,6 +65,7 @@ PROTOCOL_FILES = ("core/runtime/present_thread.c", "core/renderer/native_render.
 HARNESS_C = "tests/sched/present/harness.c"
 EPILOGUE = "tests/sched/present/ring_epilogue.h"
 EXTRACT = "tests/sched/present/extract_ring.py"
+RING_LIST = "tests/sched/present/ring_sources.txt"
 
 FAMILY = re.compile(r"^(SDL_\w*(Mutex|Condition|RWLock|Semaphore|Atomic|Thread)\w*|SDL_Delay\w*|SDL_GetTicks\w*|"
                     r"pthread_\w+|sem_\w+|__atomic_\w+|op_now|op_sleep\w*)$")
@@ -120,11 +121,14 @@ ATOMICS = {
         "v": ("outside", "pipeline-cache entry state"),
         "opened": ("outside", "offline frames counted under OPENPETE_VK_FAULT=offline:N alone"),
     },
-    "tests/sched/present/gen/ring_extract.c": {},
+    "tests/sched/present/gen/ring_extract.c": {
+        "s_resize.immediate_at_ns": ("outside", "time of the last fullscreen toggle, written ahead of the size "
+                                                "change; a compose that misses it settles the size as a drag's"),
+    },
 }
 
 PIN_CALLS = {
-    "rhi_notify_resize_immediate", "rhi_notify_resize", "rhi_begin_frame", "rhi_begin_frame_staged",
+    "nr_window_follow_size", "rhi_notify_resize_immediate", "rhi_notify_resize", "rhi_begin_frame", "rhi_begin_frame_staged",
     "openpete_native_scene_retire", "rhi_begin_offscreen_load", "rhi_end_offscreen",
     "rhi_blit_to_swapchain", "rhi_end_frame", "rhi_end_frame_to_stage", "rhi_wait_idle",
 }
@@ -146,6 +150,9 @@ CLIENTS = {
     "core/runtime/eager.h": "declarations only",
     "core/runtime/host_present.c": "drv_borrow / drv_inline / drv_return (screenshot and capture brackets)",
     "core/runtime/run_capture.c": "drv_borrow / drv_inline / drv_return (capture bracket)",
+    "core/mods/mod_loader.c": "drv_return(drv_borrow()) with no present between (sc_borrow_asleep_no_inline): a mod's reload, "
+                              "config load and first entry",
+    "core/renderer/nr/nr_launcher.c": "the launcher's presents and bring-up's black ones, before the present thread runs",
     "core/rhi/smoketest.c": "single-threaded bring-up harness; no present thread",
 }
 CLIENT_CALL = re.compile(r"\bopenpete_present_thread_(set_active|borrow|return)\s*\(")
@@ -346,10 +353,12 @@ def check_pin(real, standin, subst):
 # ------------------------------------------------------------ checks 3, 5, 6
 
 def check_extraction(root, python):
-    """Refusals of extract_ring.py run on the current sources."""
+    """Refusals of extract_ring.py run on the current sources of the ring."""
+    with open(os.path.join(root, RING_LIST), encoding="utf-8") as f:
+        ring = [os.path.join(root, ln) for ln in f.read().splitlines() if ln and not ln.startswith("#")]
     with tempfile.TemporaryDirectory(prefix="sched-seams-") as tmp:
-        r = subprocess.run([python, os.path.join(root, EXTRACT), os.path.join(root, PROTOCOL_FILES[1]),
-                            os.path.join(root, PROTOCOL_FILES[0]), os.path.join(tmp, "r.c"), os.path.join(tmp, "s.h")],
+        r = subprocess.run([python, os.path.join(root, EXTRACT), *ring, os.path.join(root, PROTOCOL_FILES[0]),
+                            os.path.join(tmp, "r.c"), os.path.join(tmp, "s.h")],
                            capture_output=True, text=True)
     if r.returncode != 0:
         return ["extraction: %s refused: %s" % (EXTRACT, (r.stderr or r.stdout).strip())]

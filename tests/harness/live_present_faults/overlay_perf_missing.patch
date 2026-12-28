@@ -1,13 +1,11 @@
 The live chrome leaves out the stats block.
-Rows: spyro-1:overlays=FAIL
+Rows: spyro-1:overlays=FAIL:pixels
 
---- a/core/renderer/native_render.c
-+++ b/core/renderer/native_render.c
-@@ -24168,7 +24168,6 @@
- static void draw_live_chrome(void)
+--- a/core/renderer/nr/nr_overlays.c
++++ b/core/renderer/nr/nr_overlays.c
+@@ -1521,5 +1521,4 @@
+ int nr_overlays_draw(const nr_overlay_ctx *c)
  {
-     if (s_overlay_live) {
--        draw_perf_overlay();
-         draw_version_overlay();
-         draw_osd_overlay();
-         draw_menu_overlay();
+-    draw_perf_overlay(c);
+     draw_version_overlay(c);
+     draw_osd_overlay(c);

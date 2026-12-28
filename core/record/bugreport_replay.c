@@ -567,23 +567,35 @@ static uint8_t* rp_src_read(rp_src_t* s, const char* name, uint64_t bound, size_
     return d;
 }
 
-/** @brief Report whether a member name is safe to write under the scratch directory: relative, no `..`, and outside the paths the replay itself owns there.
+/** @brief Report whether the first component of a name is a given one, as the file system would take it.
  *
+ * ASCII case is ignored, and so are dots and blanks at the component's end,
+ * which Windows drops. */
+static int rp_first_is(const char* name, const char* owned)
+{
+    size_t n = strcspn(name, "/\\");
+    while (n && (name[n - 1] == '.' || name[n - 1] == ' ')) n--;
+    return n == strlen(owned) && !SDL_strncasecmp(name, owned, n);
+}
+
+/** @brief Report whether a member name is safe to write under the scratch directory: relative, each component named (none empty, `.` or starting with `..`), and outside the paths the replay itself owns there.
+ *
+ * A `.` or an empty component is refused rather than dropped, so one file
+ * has one name here and the duplicate check compares files.
  * The replay owns `<scratch>/sandbox` (the process's sandbox root,
  * rp_env_outputs) and the marker file; a member under either, compared
  * ignoring ASCII case, would plant a config, card or state file the
  * session then reads as its own. */
 static int rp_name_safe(const char* n)
 {
-    if (!n[0] || n[0] == '/' || n[0] == '\\' || strchr(n, ':')) return 0;
-    for (const char* p = n; *p; p++)
-        if (p[0] == '.' && p[1] == '.' && (p == n || p[-1] == '/' || p[-1] == '\\')) return 0;
-    static const char* const k_owned[] = {"sandbox", RP_MARKER};
-    for (size_t i = 0; i < sizeof k_owned / sizeof k_owned[0]; i++) {
-        const size_t len = strlen(k_owned[i]);
-        if (!SDL_strncasecmp(n, k_owned[i], len) && (n[len] == '\0' || n[len] == '/' || n[len] == '\\')) return 0;
+    if (strchr(n, ':')) return 0;
+    for (const char* p = n;; p++) {
+        const size_t len = strcspn(p, "/\\");
+        if (len == 0 || (len == 1 && p[0] == '.') || (p[0] == '.' && p[1] == '.')) return 0;
+        p += len;
+        if (!*p) break;
     }
-    return 1;
+    return !rp_first_is(n, "sandbox") && !rp_first_is(n, RP_MARKER);
 }
 
 /** @brief qsort order of two member names, ignoring ASCII case (as miniz's lookup does) and reading a backslash as '/' (both name one file on Windows). */
@@ -651,7 +663,7 @@ static int rp_members_admit(rp_src_t* s, const jv_t* mem)
     for (int i = 0; !rc && i < mem->n; i++) {
         const char* name = names[i] = j_s(&mem->kid[i], "name");
         if (!rp_name_safe(name)) {
-            rp_refuse("member name %s is absolute, climbs with .., or lies under the replay's own sandbox/ or marker",
+            rp_refuse("member name %s is absolute, holds an empty, . or .. part, or lies under the replay's own sandbox/ or marker",
                       name);
             rc = -1;
             break;
@@ -682,7 +694,7 @@ static int rp_copy_member(rp_src_t* s, const jv_t* m)
 {
     const char* name = j_s(m, "name");
     if (!rp_name_safe(name)) {
-        rp_refuse("member name %s is absolute, climbs with .., or lies under the replay's own sandbox/ or marker", name);
+        rp_refuse("member name %s is absolute, holds an empty, . or .. part, or lies under the replay's own sandbox/ or marker", name);
         return -1;
     }
     size_t n = 0;
@@ -935,33 +947,40 @@ static int rp_card_absent_args(rp_argv_t* a, int port)
     return (rp_arg(a, flag) || rp_arg(a, dst)) ? -1 : 0;
 }
 
-/** @brief Copy the anchor's card of one port into <scratch>/cards and name it on the command line, else rp_card_absent_args.
+/** @brief Copy a file of the scratch directory; one that cannot be read, absent included, is left out.
+ * @param from The file.
+ * @param to The copy.
+ * @return 0, or -1 when the copy cannot be written (refused). */
+static int rp_copy_card_file(const char* from, const char* to)
+{
+    size_t n = 0;
+    uint8_t* d = NULL;
+    if (br_read_file(from, &d, &n) != 0) return 0;
+    const int rc = rp_write(to, d, n);
+    free(d);
+    if (rc != 0) rp_refuse("cannot write %s", to);
+    return rc != 0 ? -1 : 0;
+}
+
+/** @brief Copy the anchor's card of one port into <scratch>/cards with its save records, under this program's name and the earlier programs', and name it on the command line, else rp_card_absent_args.
  * @param a The argv.
  * @param port 1 or 2.
  * @return 0, or -1 on failure (refused). */
 static int rp_card_args(rp_argv_t* a, int port)
 {
-    char src[RP_PATH], dst[RP_PATH], name[32], flag[16];
+    char src[RP_PATH], dst[RP_PATH], from[RP_PATH + 16], to[RP_PATH + 16], name[32], flag[16];
     snprintf(name, sizeof name, "card%d.mcd", port);
     rp_join(src, sizeof src, R.scratch, name);
     if (!rp_is_file(src)) return rp_card_absent_args(a, port);
-    for (int k = 0; k < 2; k++) {
-        char s2[RP_PATH], d2[RP_PATH], leaf[64];
-        snprintf(leaf, sizeof leaf, "cards/card%d.mcd%s", port, k ? ".modsave" : "");
-        const int sn = snprintf(s2, sizeof s2, "%s%s", src, k ? ".modsave" : "");
-        if (sn < 0 || (size_t)sn >= sizeof s2) {
-            if (k == 0) { rp_refuse("card path too long: %s", src); return -1; }
-            continue;   /* the sidecar's path does not fit: no sidecar */
-        }
-        rp_join(d2, sizeof d2, R.scratch, leaf);
-        if (k == 0) snprintf(dst, sizeof dst, "%s", d2);
-        size_t n = 0;
-        uint8_t* d = NULL;
-        if (br_read_file(s2, &d, &n) != 0) continue;
-        const int rc = rp_write(d2, d, n);
-        free(d);
-        if (rc != 0) { rp_refuse("cannot write %s", d2); return -1; }
-    }
+    snprintf(name, sizeof name, "cards/card%d.mcd", port);
+    rp_join(dst, sizeof dst, R.scratch, name);
+    if (rp_copy_card_file(src, dst) != 0) return -1;
+    openpete_modsave_path(from, sizeof from, src);
+    openpete_modsave_path(to, sizeof to, dst);
+    if (rp_copy_card_file(from, to) != 0) return -1;
+    openpete_modsave_earlier_path(from, sizeof from, src);
+    openpete_modsave_earlier_path(to, sizeof to, dst);
+    if (rp_copy_card_file(from, to) != 0) return -1;
     snprintf(flag, sizeof flag, "--card%d", port);
     return (rp_arg(a, flag) || rp_arg(a, dst)) ? -1 : 0;
 }

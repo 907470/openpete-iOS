@@ -14,8 +14,11 @@ typedef enum {
     PT_SITE_WINDOW_COMPOSE, PT_SITE_WINDOW_RHI, PT_SITE_RING_LOCK, PT_SITE_RING_UNLOCKED,
     PT_SITE_VK_ACQUIRE, PT_SITE_VK_FENCE_WAIT, PT_SITE_VK_FENCE_POLL, PT_SITE_VK_SUBMIT, PT_SITE_VK_PRESENT,
     PT_SITE_VK_REBUILD, PT_SITE_SDL_TICKS, PT_SITE_DISPLAY_OWNER, PT_SITE_DISPLAY_CHANGED,
-    PT_SITE_STATE_UNLOCKED, PT_SITE_COUNT
+    PT_SITE_STATE_UNLOCKED, PT_SITE_COMPOSE_SKIPPED, PT_SITE_COUNT
 } pt_site;
+
+/** Set by a scenario while the scene targets are refused: a compose returns before it begins a frame (ring_epilogue.h). */
+extern int pt_standin_undrawable;
 
 /** Objects naming the clock seams in the trace and the step hook (stubs.c). */
 extern const char pt_seam_op_now[], pt_seam_op_sleep[], pt_seam_window[];

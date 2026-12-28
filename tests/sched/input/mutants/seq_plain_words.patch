@@ -1,0 +1,13 @@
+The producer stores the payload words as plain memory: a data race with the reader's copy.
+
+--- a/core/input/host_input.c
++++ b/core/input/host_input.c
+@@ -80,7 +80,7 @@
+         uint64_t w = 0;
+         const size_t left = bytes - i * 8u;
+         memcpy(&w, p + i * 8u, left < 8u ? left : 8u);
+-        atomic_store_explicit(&words[i], w, memory_order_relaxed);
++        memcpy((void*)(uintptr_t)&words[i], &w, sizeof w);
+     }
+     atomic_store_explicit(seq, s + 2u, memory_order_release);
+     return s + 2u;

@@ -57,6 +57,7 @@
 #include "openpete_render_res.h" /* --resolution: value grammar and base sizes */
 #include "no_lod.h" /* openpete_no_lod_latch */
 #include "rhi.h"
+#include "nr/nr_device.h"  /* s_nr */
 #include "launcher_title_pass.h" /* the launcher's 3D title */
 #include "launcher_shape_pass.h" /* the launcher's panels, chips and bar */
 #include "mod_vec.h"      /* the scene triangle store and compose scratch runs */
@@ -89,6 +90,17 @@ extern int  GR_ReadPresentSceneRGBA(unsigned char *pixels, int w, int h,
 #include "texture_pack.h"           /* texture-replacement registry */
 #include "openpete_thread_roles.h"
 #include "openpete_tile_census.h"  /* capture tallies and the sidecar beside a tile */
+#include "nr/nr_scene_tri.h"
+#include "nr/nr_carry.h"
+#include "nr/nr_carry_match.h"
+#include "nr/nr_filter.h"
+#include "nr/nr_pack_fog.h"
+#include "nr/nr_hd_cache.h"
+#include "nr/nr_plain_draw.h"
+#include "nr/nr_overlays.h"
+#include "nr/nr_device_create.h"
+#include "nr/nr_window.h"
+#include "nr/nr_launcher.h"
 /* A profiler span (--profile-out) around a region: one predictable branch
  * while the profiler is off. The name is interned once per site. */
 #define NR_PROF_BEGIN(lit) do { static OP_ONCE_INT op_id_ = -1; \
@@ -111,10 +123,6 @@ extern void GR_ReadVRAM(unsigned short *dst, int x, int y, int dst_w, int dst_h)
  * NR_VRAM_H to its texture-page and CLUT rows; nothing the guest writes
  * reaches those rows. */
 #define NR_VRAM_TEX_H (2 * NR_VRAM_H)
-
-/* Default window size when the caller passes none. */
-#define NR_DEFAULT_W 1280
-#define NR_DEFAULT_H 720
 
 /* Per-draw PSX material - the push_constant block of the scene stages
  * (psx_scene.frag, psx_scene_key.frag): five tightly-packed 32-bit ints, then
@@ -174,7 +182,6 @@ typedef struct {
     float col2x, col2y, col2z;
     float cam_pos_up;              /* camera world height (game z field) */
     float ofx, ofy, h;
-    float ground_up;               /* shadow ground-plane height (SpyroShadow z) */
     float wall_height;
     float steep_nup;               /* |up normal| below which a surface is a wall */
     float mode;                    /* 0 = draw all, 1 = height+steep discard, 2 = viz */
@@ -190,7 +197,7 @@ typedef struct {
 
 /* shadow_decal_tex.frag push constant (must match the GLSL block field-for-field)
  * - the TEXTURED moby drop-shadow decal: the camera reconstruction params of the
- * Spyro decal (shadow_decal_pc, minus its single ground_up - the moby plane is
+ * Spyro decal (shadow_decal_pc - the moby plane is
  * per-pixel from gl_FragCoord.z) plus the per-draw PSX material (all moby shadows
  * share one shadow-sprite tpage, so one material serves the whole batch). The
  * fragment recovers its own PSX screen coord from gl_FragCoord through the
@@ -251,7 +258,7 @@ static int32_t decal_pack_clut(int x, int y, int bpp)
 
 /* Push constants for the HD texture-replacement pipes: the replaced texel box,
  * plus the per-channel fog transform applied to the sampled replacement
- * (see tp_fog_affine). a/b are vec4-aligned; the shaders read .rgb. */
+ * (see nr_tp_fog_affine). a/b are vec4-aligned; the shaders read .rgb. */
 /* Push block for the hd_tex*.frag pipes (must match their HdRect layout).
  * a/b = the per-face CLUT-ladder rung affine (identity when unfogged) - the
  * flat model. aN/bN/lad drive the CONTINUOUS model: aN.rgb/bN.rgb are the
@@ -322,150 +329,7 @@ typedef struct {
  * (OCCL_GW*OCCL_GH*4 = 12 KB) and tests whole-moby screen rects against it. */
 #define OCCL_GW 64
 #define OCCL_GH 48
-#define OVL_MAX_VERTS 16384  /* overlay (3D text-moby glyph) vertex cap (see draw_perf_overlay);
-                             * sized for the 4-line detailed readout, not a 1-line counter */
 #define MOD_OVL_MAX_VERTS 16384 /* mod draw-service overlay verts (see draw_mod_overlay) */
-#define VER_MAX_VERTS 16384  /* build-version line glyph verts (see draw_version_overlay) */
-#define MENU_MAX_VERTS 256   /* in-game menu panel/border/selection quads (see draw_menu_overlay) */
-#define MENU_GLYPH_MAX OPENPETE_MENU_GLYPH_MAX /* in-game menu 3D glyph layer verts */
-/* Stats-overlay supersampling: render the glyphs at OVL_SS_FACTOR× into a small
- * RGBA target covering the top-left ovl_region_w() × ovl_region_h() of the frame (in
- * win_h-fraction units, matching the glyph layout's win_h-relative coords), then
- * box-downsample + alpha-blend onto the frame so the corner counter is crisp at
- * any resolution. The region is generous enough for "FPS: 9999".
- *
- * Height follows the stats level: the detailed readout is four lines, and a
- * region sized for one would clip the rest. It is not simply always tall -
- * the supersample target holds OVL_SS_FACTOR^2 samples per pixel of it, so
- * the unused height would cost real GPU memory in the common case. */
-#define OVL_SS_FACTOR  4
-/* Fallback region, used only until the game-side builder pushes a real extent
- * (openpete_native_set_overlay_extent) - before the glyph font has ever
- * cached, nothing draws anyway. The builder owns the rect because it is the
- * side that can MEASURE the text; the renderer only reads it back. */
-#define OVL_REGION_W   0.30f
-#define OVL_REGION_H   0.05f
-/* Settings-menu glyph supersample factor. The menu region is the whole (tall)
- * panel, so this is smaller than OVL_SS_FACTOR to keep the target memory sane at
- * high resolutions (2× = 4 samples/px, a clear anti-alias). */
-#define MENU_SS_FACTOR 2
-/* OSD toast supersample. 2x, like the menu and for the same reason: this
- * layer re-renders on EVERY sim tick (the gold shimmer is baked into vertex
- * colours at emit time, so it cannot be built once), and 4x over eight slots
- * buys nothing the eye can find. The grid is FIXED - max visible x max slot
- * extent - and reallocated only on a window resize, because every SS target
- * rebuild waits the device idle and toasts arrive, expire and repaint many
- * times a second. */
-#define OSD_SS_FACTOR   2
-/* Dark outline width, in output pixels, of each supersampled text surface's
- * composite (overlay_resolve.frag): the settings menu's glyphs carry one; the
- * performance readout, the version line and the OSD toasts carry none. */
-#define OVL_OUTLINE_PX  0
-#define MENU_OUTLINE_PX 1
-#define OSD_OUTLINE_PX  0
-#define OSD_SLOT_W      0.62f   /* max toast box width,  overlay units */
-#define OSD_GRID_H      OPENPETE_OSD_GRID_H
-#define OSD_GLYPH_MAX   OPENPETE_OSD_GLYPH_MAX
-/* The INTERNAL stored tri: the feeder-facing openpete_scene_tri plus
- * the routing state that travels through the add_tri arguments. Private to
- * this TU - feeders can't write routing fields (no such field exists on their
- * type), and no API ever hands a stored tri back out. The feeder tri is a
- * strict LAYOUT PREFIX (asserted below), so the store is a prefix memcpy. */
-typedef struct {
-    openpete_scene_vert v[3];
-    int textured;
-    int tpage_x, tpage_y, clut_x, clut_y, bpp;
-    int blend;
-    float koff;     /* og OT key - see openpete_scene_tri */
-    int prop;       /* authored embedded prop - see openpete_scene_tri */
-    float rank;     /* og OT paint rank - see openpete_scene_tri */
-    int mordinal;   /* present-local moby ordinal - see openpete_scene_tri */
-    float pkey;     /* player ordering key - see openpete_scene_tri */
-    uint32_t mid;   /* moby identity - see openpete_scene_tri */
-    int shell;      /* front-shell record member - see openpete_scene_tri */
-    int key_order;  /* draws by key order against terrain - see openpete_scene_tri */
-    int ot_slot1;   /* 1 + ordering-table slot, 0 unknown - see openpete_scene_tri */
-    uint32_t kattr; /* terrain override inputs - see openpete_scene_tri */
-    float skey;     /* snap-only key of a blended actor face - see openpete_scene_tri */
-    float akc;      /* moby-against-moby key offset - see openpete_scene_tri */
-    int akpx;       /* per-pixel actor key raster - see openpete_scene_tri */
-    uint32_t cbits; /* class bits - see openpete_scene_tri */
-    uint32_t uv_max_unread; /* axes whose max texel is unread - see openpete_scene_tri */
-    uint32_t tf[2]; /* a model triangle's texel bound - see openpete_scene_tri */
-    uint32_t tf_id; /* its identity in the bound dump - see openpete_scene_tri */
-    int category;   /* draw layer (OPENPETE_SCENE_*) - add_tri's explicit arg */
-    int carry;      /* 2D-UI sub-tick carry: 0/1 from add_tri; 2 = re-applied marker
-                     * stamped by apply_overlay so the next canonical capture skips it */
-    int group;      /* per-portal grouping id (add_tri_grouped; plain add_tri: 0) */
-    uint32_t tag;   /* provenance: sticky set_tag value; joins
-                     * the material key ONLY when tag_split_on() (else inert) */
-    int fog_delta;  /* sticky set_fog_delta value - the CLUT-ladder row this
-                     * tri's palette was shifted to (0 = unfogged base row) */
-    uint32_t hqfog_a, hqfog_b; /* sticky set_hq_fog words (psx_hq_fog.glsl);
-                                * a run never spans two values */
-    uint32_t fog_target; /* sticky set_fog_target word: the vertex fade's target
-                          * (OPENPETE_FOG_TARGET_ON | 0x00BBGGRR), 0 = no fade;
-                          * read by mod material runs only (material_fade_fill) */
-    uint32_t prim;  /* PSX address of the primitive this tri was decoded from
-                     * (sticky set_prim value; 0 for everything that is not 2D).
-                     * The ordering-table walk ranks a tri by finding this
-                     * address in the chain, so every 2D emitter can keep feeding
-                     * where it does and still be ordered by the traversal. */
-    int stp_sel;    /* texel STP selection (sticky set_stp_select value,
-                     * OPENPETE_STP_*): which texels a textured tri draws.
-                     * Non-zero only on the two halves of a split ABR 1-3 2D
-                     * primitive. */
-    uint32_t fb_cell; /* the element of a framebuffer copy a 2D tri draws
-                       * (sticky set_fb_cell value; 0 = none): one key per
-                       * texel-coordinate triple of a draw buffer the tri
-                       * samples through the VRAM path, or per border the
-                       * copy's emitter draws around it, the same from tick
-                       * to tick while the tri's screen box scales. The 2D
-                       * carry pairs a scaled framebuffer copy by it
-                       * (carry_pair_snapshot). */
-    int over_fade;  /* 1 = a 2D tri the game links after the frame's fade quad
-                     * (openpete_native_scene_mark_over_fade): the compose draws
-                     * it after the fade pass, over the fade, as the GPU does. */
-    int under_player; /* 1 = a flat 2D tri the game draws before the player
-                       * (openpete_native_scene_mark_under_player): the compose
-                       * draws it before the PLAYER group. */
-    uint32_t seq;   /* the ordering-table traversal rank for this frame
-                     * (openpete_native_scene_rank_2d; 0 for everything that
-                     * carries no primitive address). The 2D
-                     * layer is screen-space with the depth test off, so the
-                     * order tris are composed in IS the painter order, and the
-                     * two 2D emitters reach the scene at different points of
-                     * the frame, one at the primitive's link, one when a glyph
-                     * chain is built, one of them deferred to a later release.
-                     * Composing by this number reproduces the order the game
-                     * emitted them in, whenever each was fed. */
-    int host_added; /* 1 = geometry the host added beyond the game's own render
-                     * (sticky set_host_added value). The scene's content and
-                     * world-frame verdicts skip these tris. */
-    int portal_rim; /* 1 + the accepting plane's cover slot on opaque terrain
-                     * the feed accepted as a portal's inner rim, 0 otherwise
-                     * (sticky set_portal_rim value): it draws through the
-                     * inner-rim twins (nr_rim_twins), which discard it inside
-                     * that plane's opening outline alone. */
-    float kfl[3][2]; /* drain coordinate p per vertex and ...                 */
-    uint32_t kc[8];  /* ... the face's drain sub-cell key table (sticky
-                      * set_key_cells value; all zero = none): each fragment
-                      * keys and contests at its own sub-cell's key, through
-                      * the present's drain records (drain_records_build) */
-    float kn[12];    /* the face's corners in the fold test's homogeneous screen
-                      * space, TL TR BL BR (sticky set_key_fold value); read
-                      * only when kfold */
-    int kfold;       /* 1 = the triangle's quadrant folds (psx_key_contest.glsl
-                      * op_drain_folded) and kn is set */
-    int ter_after;  /* 1 = added at or after the start of this scene's terrain
-                     * feed (sticky, set by openpete_native_scene_mark_terrain_feed,
-                     * cleared with the scene). Places the feed in emission order
-                     * when it emits no triangle of its own. */
-} scene_tri_t;
-/* C99 compile-time prefix check: if a field is added to openpete_scene_tri
- * without mirroring it here (or vice versa), this array gets a negative size. */
-typedef char nr_assert_scene_tri_prefix[
-    (offsetof(scene_tri_t, category) == sizeof(openpete_scene_tri)) ? 1 : -1];
 
 /* The present's drain records (psx_key_contest.glsl op_drain_record): one
  * per scene triangle with a drain sub-cell key table, packed into the
@@ -483,23 +347,21 @@ static struct {
     uint32_t    words[DRAIN_REC_PER_ROW * DRAIN_REC_ROWS * 16];
 } s_drain;
 
-/** @brief Replace a vertex's rank ordinal with its triangle's drain-record reference when it has one.
+/** @brief Return what a triangle's vertices carry in their rank ordinal slot (sy): its drain-record reference when it has one, else the ordinal.
  *
- * The ordinal travels in the vertex's sy slot. When @p t lies in the scene
- * s_drain was built for and has a drain record, sy becomes -(record + 1),
- * the tag the key-resolve stages index the records image with; otherwise
- * the vertex is left as the caller wrote it.
- * @param o Output vertex, its sy already holding the ordinal.
- * @param t Scene triangle the vertex belongs to.
- * @param k Vertex index within the triangle; unused. */
-static inline void rv_drain(rhi_vertex* o, const scene_tri_t* t, int k)
+ * When @p t lies in the scene s_drain was built for and has a drain record,
+ * the value is -(record + 1), the tag the key-resolve stages index the
+ * records image with.
+ * @param t Scene triangle.
+ * @param ordinal The value of a triangle without a record.
+ * @return The value. */
+static inline float rv_drain(const scene_tri_t* t, float ordinal)
 {
-    (void)k;
     const uintptr_t a = (uintptr_t)t, b = (uintptr_t)s_drain.scene;
-    if (!s_drain.idx || a < b) return;
+    if (!s_drain.idx || a < b) return ordinal;
     const uintptr_t i = (a - b) / sizeof(scene_tri_t);
-    if (i >= (uintptr_t)s_drain.n || s_drain.idx[i] < 0) return;
-    o->sy = -(float)(s_drain.idx[i] + 1);
+    if (i >= (uintptr_t)s_drain.n || s_drain.idx[i] < 0) return ordinal;
+    return -(float)(s_drain.idx[i] + 1);
 }
 static mod_fvec           s_scene_v;              /* accumulating (frame N) */
 #define s_scene ((scene_tri_t*)s_scene_v.data)    /* moves on growth: index, never hold */
@@ -634,6 +496,22 @@ static int   s_cvp_n = 0;
 static void cover_planes_clear(void) {
     memset(&s_cover_live, 0, sizeof s_cover_live);
     s_cvp_n = 0;
+}
+
+/* The player shadow fans of one scene, in feed order (openpete_native_render.h).
+ * The feed adds a fan and the untextured SHADOW triangles that name it in one
+ * call. */
+typedef struct { int n; openpete_shadow_footprint fan[OPENPETE_SHADOW_FANS]; } nr_shadow_fans;
+static nr_shadow_fans s_shadow_fans OP_GUARDED_BY(sim);   /* the scene being built */
+/** @brief Empty the fan list at a scene wipe. */
+static void shadow_fans_clear(void) OP_REQUIRES(sim) { s_shadow_fans.n = 0; }
+/** @brief Copy a fan list, the fans it holds alone.
+ * @param to Receives them.
+ * @param from The list. */
+static void shadow_fans_copy(nr_shadow_fans *to, const nr_shadow_fans *from)
+{
+    to->n = from->n;
+    memcpy(to->fan, from->fan, (size_t)from->n * sizeof from->fan[0]);
 }
 
 /* ---- the sunk-pickup snap table (psx_moby_snap.glsl) -------------------
@@ -791,12 +669,13 @@ typedef struct {
     int       geom[8];
     openpete_hud_vert *ovl; int ovl_cap, ovl_n;
     openpete_shadow_decal_params shadow;
-    openpete_shadow_footprint shadow_foot;   /* the player fan the decal re-rasterizes */
+    nr_shadow_fans shadow_fans;              /* the player fans the decal re-rasterizes */
     nr_cover_block cover;                    /* the portal planes the blended world tests */
     nr_snap_table  snap;                     /* the sunk-pickup contact planes */
     openpete_occl_camera occl_cam;           /* camera this scene was projected from */
     bw_order_t bw;                           /* blended-world order recorded at publish */
     int       freeze_retained;               /* freeze-backdrop production mode at publish */
+    int       bounded;                       /* its faces were given their texel bounds (s_scene_bounded) */
     uint32_t  fam_n[16];                     /* triangles per provenance family at publish
                                               * (OPENPETE_PRESENT_TRACE only) */
     int       tc_built;                      /* drawn retained sectors its terrain build
@@ -830,7 +709,7 @@ static const bw_order_t *ps_bw(void);
 static int ps_freeze_retained(void);
 static uint32_t ps_drawenv_clear(void);
 static const openpete_shadow_decal_params *ps_shadow(void);
-static const openpete_shadow_footprint *ps_shadow_foot(void);
+static const nr_shadow_fans *ps_shadow_fans(void);
 static const nr_cover_block *ps_cover(void);
 static const nr_snap_table *ps_snap(void);
 static const openpete_occl_camera *ps_occl_cam(void);
@@ -930,15 +809,7 @@ static void carry_drop(int n)
     s_carry_drop_total += (unsigned long)n;
 }
 
-/** @brief Grow a run sized from a carry run, without a growth log of its own.
- *
- * The carry run it follows logs the growth; an allocation failure is
- * returned to the caller, which reports it.
- * @param v The run.
- * @param elem Element size in bytes, used on first use.
- * @param n Elements required.
- * @return 1 when the run holds @p n elements, 0 when it cannot. */
-static int carry_side_fit(mod_fvec *v, size_t elem, int n)
+int nr_carry_side_fit(mod_fvec *v, size_t elem, int n)
 {
     if (!v->elem_size) mod_fvec_init(v, elem, OVERLAY_CARRY_INIT, NULL, 0);
     return mod_fvec_reserve(v, (size_t)(n > 0 ? n : 0)) == 0;
@@ -955,7 +826,7 @@ static int carry_run_fit(mod_fvec *tris, mod_fvec *epochs, const char *name, int
 {
     if (!vec_run_fit(tris, sizeof(scene_tri_t), OVERLAY_CARRY_INIT, name, OVERLAY_CARRY_WAS, n))
         return 0;
-    return !epochs || carry_side_fit(epochs, sizeof(uint32_t), n);
+    return !epochs || nr_carry_side_fit(epochs, sizeof(uint32_t), n);
 }
 
 /** @brief Append one triangle to the carry accumulation, stamped with the live scene epoch.
@@ -1021,10 +892,6 @@ static void scene_kind_count(uint32_t tag, int add) {
     if (add) (*n)++;
     else if (*n) (*n)--;
 }
-/* The terrain fog ladder is exactly 16 rows (delta 0..15); anything outside
- * that is not a ladder row and must never reach the CLUT arithmetic, which
- * would index VRAM out of bounds. */
-#define TP_FOG_DELTA_MAX 15
 static int s_cur_fog_delta;       /* sticky, stamped by add_tri */
 static uint32_t s_cur_hqfog[3];   /* sticky set_hq_fog words and set_fog_target word, stamped by add_tri */
 static int      s_tag_tint = -1;  /* OPENPETE_TAG_TINT: tint colours by tag */
@@ -1202,9 +1069,7 @@ static void scene_box_summary(void) {
 
 /* Mod custom-pipeline drain - defined with the postfx executor
  * below; called from compose_variant (mod 3D under mod HUD). */
-/* Postfx executor + SCENE-point split - defined below the
- * postfx typedef; compose_variant (above them) calls via these decls. */
-static int native_postfx_run(int point, rhi_texture* target, int w, int h);
+/* Defined with the postfx executor below; compose_variant, above it, asks. */
 static int native_postfx_point_active(int point);
 /* Shared with the postfx executor below: the build-failed pipeline
  * sentinel and the engine/mod UBO - draw_tex_runs' material overrides
@@ -1245,6 +1110,7 @@ static int                s_scene_hist_hud_under[SCENE_HIST]; /* flat-HUD-under-
 static int                s_scene_hist_actor_front[SCENE_HIST]; /* actors-in-front (dragon rescue) flag, per snapshot */
 static nr_cover_block     s_scene_hist_cover[SCENE_HIST]; /* the snapshot's portal openings */
 static nr_snap_table      s_scene_hist_snap[SCENE_HIST];  /* the snapshot's snap table */
+static nr_shadow_fans     s_scene_hist_fans[SCENE_HIST] OP_GUARDED_BY(sim);  /* the snapshot's player shadow fans */
 /* The material view of each snapshot, captured at its push, while the
  * interned slot table still holds the closing scene's outcomes. */
 static openpete_mods_material_view_t s_scene_hist_matview[SCENE_HIST];
@@ -1665,7 +1531,7 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
      * overwrite either with its own (already reordered) scene. */
     if (!s_scene_replay) { bw_key_order_record(s_scene, s_scene_n); scene_game_retain(); }
     s_scene_clear_held = 0;
-    s_scene_replay = 1; s_scene_moved = 0; openpete_native_producer_knobs_latch(); s_scene_epoch++; s_scene_n = 0; torder_note_clear(); memset(s_scene_kind_n, 0, sizeof s_scene_kind_n); s_scene_bg = 0; s_scene_fade = 0; s_scene_freeze = 0; s_scene_hud_under = 0; s_scene_actor_front = 0; s_cur_ter_after = 0; cover_planes_clear(); snap_table_clear(); openpete_mods_material_frame_reset(0); /* per-present interned slots; the tick's refine outcomes replay */
+    s_scene_replay = 1; s_scene_moved = 0; openpete_native_producer_knobs_latch(); s_scene_epoch++; s_scene_n = 0; torder_note_clear(); memset(s_scene_kind_n, 0, sizeof s_scene_kind_n); s_scene_bg = 0; s_scene_fade = 0; s_scene_freeze = 0; s_scene_hud_under = 0; s_scene_actor_front = 0; s_cur_ter_after = 0; cover_planes_clear(); snap_table_clear(); shadow_fans_clear(); openpete_mods_material_frame_reset(0); /* per-present interned slots; the tick's refine outcomes replay */
     /* Stamp the rebuild with the VBL it is built on, the stamp the terrain
      * builder tags its build with outside an eager scene
      * (openpete_native_scene_build_stamp). The present's retained-terrain
@@ -1685,6 +1551,20 @@ int openpete_native_scene_stale(void) OP_REQUIRES(sim) {
            (!s_scene_bounded && openpete_bound_wanted());
 }
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim) { return s_scene_instant; }
+int openpete_native_scene_bounded(void) OP_REQUIRES_SHARED(sim) { return s_scene_bounded; }
+
+/** @brief Return whether a guest word names a bit set in a mask.
+ * @param addr The word's address.
+ * @param mask Bit n for the value n.
+ * @return Nonzero when it does; 0 for a value of 32 or more or an unmapped word. */
+static int guest_word_in(uint32_t addr, uint32_t mask) {
+    const uint32_t *w = mask ? (const uint32_t *)openpete_subtick_host_span(addr, sizeof *w) : NULL;
+    return w && *w < 32u && (mask >> *w & 1u);
+}
+int openpete_kept_world_draw(void) {
+    return guest_word_in(game_layout.game_state, game_layout.kept_world.states) &&
+           (!game_layout.kept_world.steps || guest_word_in(game_layout.kept_world.step, game_layout.kept_world.steps));
+}
 
 /* VBL stamp of the scene accumulating in s_scene; 0xFFFFFFFF before the
  * first openpete_native_scene_begin_frame. */
@@ -1805,7 +1685,7 @@ static const scene_tri_t *scene_hist_tris(int slot) {
  * the slot's triangles and the ones fed since are copied into the entry.
  * A slot already republished leaves no scene to name, and the ring is
  * emptied so a delayed compose falls back as it does before the ring fills. */
-static void scene_hist_push(void) OP_REQUIRES_SHARED(sim) {
+static void scene_hist_push(void) OP_REQUIRES(sim) {
     int slot = (s_scene_hist_head + 1) % SCENE_HIST;
     (void)scene_run_fit(&s_scene_hist[slot], "scene.hist", 0);   /* initialise on first use */
     s_scene_hist_alias[slot] = -1;
@@ -1843,6 +1723,7 @@ static void scene_hist_push(void) OP_REQUIRES_SHARED(sim) {
         s_scene_hist_actor_front[slot] = sl->actor_front;
         s_scene_hist_cover[slot] = sl->cover;
         snap_copy(&s_scene_hist_snap[slot], &sl->snap);
+        shadow_fans_copy(&s_scene_hist_fans[slot], &sl->shadow_fans);
         openpete_mods_material_view_capture(&s_scene_hist_matview[slot]);
         s_scene_hist_head = slot;
         if (s_scene_hist_count < SCENE_HIST) s_scene_hist_count++;
@@ -1859,6 +1740,7 @@ static void scene_hist_push(void) OP_REQUIRES_SHARED(sim) {
     s_scene_hist_actor_front[slot] = s_scene_actor_front;
     s_scene_hist_cover[slot] = s_cover_live;
     snap_copy(&s_scene_hist_snap[slot], &s_snap_live);
+    shadow_fans_copy(&s_scene_hist_fans[slot], &s_shadow_fans);
     openpete_mods_material_view_capture(&s_scene_hist_matview[slot]);
     s_scene_hist_head = slot;
     if (s_scene_hist_count < SCENE_HIST) s_scene_hist_count++;
@@ -2121,7 +2003,7 @@ void openpete_native_scene_begin_frame(unsigned frame) OP_REQUIRES(sim) {
         s_cur_prim = 0;
         s_cur_fb_cell = 0;
         s_scene_clear_held = 0;
-        s_scene_n = 0; torder_note_clear(); memset(s_scene_kind_n, 0, sizeof s_scene_kind_n); s_scene_bg = 0; s_scene_fade = 0; s_scene_freeze = 0; s_scene_hud_under = 0; s_scene_actor_front = 0; s_cur_ter_after = 0; cover_planes_clear(); snap_table_clear(); s_scene_frame = frame; s_scene_key = openpete_feed_key_now();
+        s_scene_n = 0; torder_note_clear(); memset(s_scene_kind_n, 0, sizeof s_scene_kind_n); s_scene_bg = 0; s_scene_fade = 0; s_scene_freeze = 0; s_scene_hud_under = 0; s_scene_actor_front = 0; s_cur_ter_after = 0; cover_planes_clear(); snap_table_clear(); shadow_fans_clear(); s_scene_frame = frame; s_scene_key = openpete_feed_key_now();
         atomic_store_explicit(&s_scene_frame_pub, frame, memory_order_relaxed);
         s_scene_fade_prim = 0;
         s_scene_replay = 0;
@@ -2157,11 +2039,12 @@ static int          s_scene_saved_hud_under, s_scene_saved_actor_front, s_scene_
 static int          s_scene_saved_ter_after;
 static nr_cover_block s_scene_saved_cover;   /* the scene's portal openings */
 static nr_snap_table  s_scene_saved_snap;    /* the scene's snap table */
+static nr_shadow_fans s_scene_saved_fans OP_GUARDED_BY(sim);    /* the scene's player shadow fans */
 static int          s_scene_saved_cvp_n;
 static openpete_native_cover_plane s_scene_saved_cvp[8];
 static int          s_scene_saved_moved;
 
-int openpete_native_scene_save(void) OP_REQUIRES_SHARED(sim) {
+int openpete_native_scene_save(void) OP_REQUIRES(sim) {
     if (scene_run_fit(&s_scene_saved, "scene.saved", s_scene_n) < s_scene_n) return 1;
     if (s_scene_n > 0) memcpy(s_scene_saved.data, s_scene, (size_t)s_scene_n * sizeof(scene_tri_t));
     s_scene_saved_n = s_scene_n;
@@ -2173,6 +2056,7 @@ int openpete_native_scene_save(void) OP_REQUIRES_SHARED(sim) {
     s_scene_saved_ter_after = s_cur_ter_after;
     s_scene_saved_cover = s_cover_live; s_scene_saved_cvp_n = s_cvp_n;
     snap_copy(&s_scene_saved_snap, &s_snap_live);
+    shadow_fans_copy(&s_scene_saved_fans, &s_shadow_fans);
     memcpy(s_scene_saved_cvp, s_cvp, sizeof s_cvp);
     s_scene_saved_dropped = s_scene_dropped;
     s_scene_saved_moved = s_scene_moved;
@@ -2192,6 +2076,7 @@ void openpete_native_scene_restore(void) OP_REQUIRES(sim) {
     s_cur_ter_after = s_scene_saved_ter_after;
     s_cover_live = s_scene_saved_cover; s_cvp_n = s_scene_saved_cvp_n;
     snap_copy(&s_snap_live, &s_scene_saved_snap);
+    shadow_fans_copy(&s_shadow_fans, &s_scene_saved_fans);
     memcpy(s_cvp, s_scene_saved_cvp, sizeof s_cvp);
     s_scene_dropped = s_scene_saved_dropped;
     s_scene_moved = s_scene_saved_moved;   /* the slot still holds the moved scene */
@@ -2218,6 +2103,7 @@ static struct {
     int      hud_under, actor_front;
     nr_cover_block cover;       /* its portal openings */
     nr_snap_table  snap;        /* its snap table */
+    nr_shadow_fans fans;        /* its player shadow fans */
     openpete_mods_material_view_t matview;   /* its interned material slots */
 } s_scene_game;
 
@@ -2240,6 +2126,7 @@ static void scene_game_retain(void) OP_REQUIRES_SHARED(sim) {
     s_scene_game.actor_front = s_scene_actor_front;
     s_scene_game.cover = s_cover_live;
     snap_copy(&s_scene_game.snap, &s_snap_live);
+    shadow_fans_copy(&s_scene_game.fans, &s_shadow_fans);
     /* Before the re-extract's frame reset rewrites the slot table. */
     openpete_mods_material_view_capture(&s_scene_game.matview);
 }
@@ -2335,95 +2222,9 @@ static int s_notex_pending  = 0;
 static int s_texmap_pending = 0;
 static int s_wireframe         = 0;   /* line-mode scene pipelines + NOTEX colour */
 static int s_wireframe_pending = 0;
-/* The texel filter (spec-const 10, an RHI_TEX_FILTER_* value), queued and
- * drawn as the texture mapping is: the setters' wanted value, the value
- * present_knobs_latch took, and the drawn one. */
-static _Atomic(int) s_texfilter_want    = 0;
-static _Atomic(int) s_texfilter_pending = 0;   /* thread-roles: written at init and by the presenting thread */
-static _Atomic(int) s_tex_filter        = 0;   /* thread-roles: written at init and by the presenting thread */
 
-/** @brief Return the texel filter the OPENPETE_TEXFILTER harness variable names, -1 when it is unset or names none.
- *
- * Names (rhi.h RHI_TEX_FILTER_*): 0 nearest; 3 bilinear, half-integer
- * centres, taps bounded to the face's drawn texels; 3i the same bounded to
- * the tile's art, blended terrain at filtered coverage; 3ic is 3i with
- * nearest coverage everywhere; 4i integer centres, unbounded; 4ib integer centres
- * bounded to the art; 1t half-integer centres, unbounded. The names from 3s
- * draw terrain as 3i and filter the scene's faces as well: 3s bounded; 3sf
- * unbounded; 3sc, 3sd and 3sr the controls with every edge closed, with every
- * quad's shared edge open and without the joint box; 3su the control with
- * nearest coverage on blended faces other than terrain; 3sb the picture behind
- * those; 3sp the filtered fragments painted. A named filter is logged, any
- * other value warned about.
- * @return An RHI_TEX_FILTER_* value, or -1. */
-static int tex_filter_from_env(void)
-{
-    static const struct { const char *name; int filter; } k_names[] = {
-        { "0", RHI_TEX_FILTER_NEAREST },
-        { "3", RHI_TEX_FILTER_BILINEAR_HALF_DRAWN },
-        { "3i", RHI_TEX_FILTER_BILINEAR_HALF_ART },
-        { "3ic", RHI_TEX_FILTER_BILINEAR_HALF_ART_CUT },
-        { "4i", RHI_TEX_FILTER_BILINEAR_INT },
-        { "4ib", RHI_TEX_FILTER_BILINEAR_INT_ART },
-        { "1t", RHI_TEX_FILTER_BILINEAR_HALF_FREE },
-        { "3s", RHI_TEX_FILTER_SCENE_BOUND },
-        { "3sf", RHI_TEX_FILTER_SCENE_FREE },
-        { "3sc", RHI_TEX_FILTER_SCENE_CLEAR },
-        { "3sd", RHI_TEX_FILTER_SCENE_DIAG },
-        { "3sp", RHI_TEX_FILTER_SCENE_PAINT },
-        { "3sr", RHI_TEX_FILTER_SCENE_REACH },
-        { "3su", RHI_TEX_FILTER_SCENE_UNCOVERED },
-        { "3sb", RHI_TEX_FILTER_SCENE_BEHIND },
-    };
-    const char *e = op_envrow_get("OPENPETE_TEXFILTER");
-    if (!e || !*e) return -1;
-    for (size_t i = 0; i < sizeof k_names / sizeof k_names[0]; i++) {
-        if (strcmp(e, k_names[i].name) != 0) continue;
-        OPL_INFO_F("native", "texture filter: %s (%d, OPENPETE_TEXFILTER)", e, k_names[i].filter);
-        return k_names[i].filter;
-    }
-    OPL_WARN_F("native", "OPENPETE_TEXFILTER=%s names no filter; ignored", e);
-    return -1;
-}
-
-/** @brief Return the RHI filter a --texture-filter value stands for: bilinear filters terrain, bounded to the tile's art, and moby and player faces, bounded to the triangle's.
- *
- * @param bilinear Non-zero for bilinear.
- * @return An RHI_TEX_FILTER_* value. */
-static int tex_filter_of(int bilinear)
-{
-    return bilinear ? RHI_TEX_FILTER_SCENE_BOUND : RHI_TEX_FILTER_NEAREST;
-}
-
-/** @brief Return a filter's name in the log: the --texture-filter value, or "harness form" for a filter only OPENPETE_TEXFILTER selects.
- *
- * @param filter An RHI_TEX_FILTER_* value.
- * @return The name. */
-static const char *tex_filter_name(int filter)
-{
-    if (filter == RHI_TEX_FILTER_NEAREST) return "nearest";
-    return filter == RHI_TEX_FILTER_SCENE_BOUND ? "bilinear" : "harness form";
-}
-
-/** @brief Return the texel filter a run starts with.
- *
- * In order: --texture-filter typed on the command line or in a movie's
- * sidecar, OPENPETE_TEXFILTER when it names a filter, the config file's or
- * the saved texture_filter, nearest.
- * @param opts The parsed options, whose field holds the winner of the
- *             flag's own layers.
- * @return An RHI_TEX_FILTER_* value. */
-static int tex_filter_boot(const openpete_options_t *opts)
-{
-    if (!openpete_config_knob_pinned("texture_filter")) {
-        const int named = tex_filter_from_env();
-        if (named >= 0) return named;
-    }
-    return tex_filter_of(opts->texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR);
-}
-
-/* The setters' wanted values of the three other queued fields above, latched into
- * the *_pending fields by present_knobs_latch. */
+/* The setters' wanted values of the texture mapping, the untextured view and
+ * the wireframe view, latched into the *_pending fields by present_knobs_latch. */
 static _Atomic(int) s_texmap_want    = 0;
 static _Atomic(int) s_notex_want     = 0;
 static _Atomic(int) s_wireframe_want = 0;
@@ -2704,9 +2505,9 @@ void openpete_native_scene_commit_stored(int n, unsigned pvz_missing, int catego
     s_scene_n += n;
 }
 
-void openpete_scene_tri_bound_box(openpete_scene_tri *st)
+void openpete_scene_tri_bound_box(openpete_scene_tri *st) OP_REQUIRES_SHARED(sim)
 {
-    if (!st->textured || !openpete_bound_wanted()) return;
+    if (!st->textured || !s_scene_bounded) return;
     float lo[2] = { 255.0f, 255.0f }, hi[2] = { 0.0f, 0.0f };
     for (int k = 0; k < 3; k++) {
         lo[0] = fminf(lo[0], st->v[k].u); hi[0] = fmaxf(hi[0], st->v[k].u);
@@ -3539,6 +3340,10 @@ void openpete_native_scene_set_letterbox(float top_y, float bottom_y, float h, i
     s_lb_accum.over_fade = over_fade ? 1 : 0;
 }
 
+/* Set by a state load: the next canonical capture has no tick before it. */
+static int s_carry_fresh OP_GUARDED_BY(sim), s_fade_fresh OP_GUARDED_BY(sim);
+void openpete_native_scene_state_loaded(uint64_t id) OP_REQUIRES(sim) { (void)id; s_carry_fresh = s_fade_fresh = 1; }
+
 /** @brief Commit this tick's letterbox record as the current one and roll the previous.
  *
  * A tick with no record keeps the bar geometry of the last one at height 0,
@@ -3623,10 +3428,10 @@ static void letterbox_append(double alpha, const char* leg) OP_REQUIRES(sim) {
 
 /** @brief Report whether OPENPETE_LOAD_CENSUS is set to a value other than one starting with `0`.
  *
- * Read once.
+ * Read once, by the sim thread or by the presenting one.
  * @return 1 when the load-window census is on, else 0. */
 static int load_census_on(void) {
-    static int on = -1;
+    static OP_ONCE_INT on = -1;
     if (on < 0) { const char* e = op_envrow_get("OPENPETE_LOAD_CENSUS"); on = (e && *e && *e != '0'); }
     return on;
 }
@@ -3645,7 +3450,7 @@ void openpete_native_scene_commit_fade(void) OP_REQUIRES(sim) {
         s_after_repeat = 1;
         return;
     }
-    if (s_after_repeat) { s_fade_curr = 0; s_overlay_carry_freeze = 0; s_after_repeat = 0; }
+    if (s_after_repeat || s_fade_fresh) { s_fade_curr = 0; s_overlay_carry_freeze = 0; s_after_repeat = s_fade_fresh = 0; }
     s_fade_prev = s_fade_curr;
     /* The fade is active this tick only if the game actually called set_fade
      * since the last commit; else it ended (the game stopped calling) -> off. */
@@ -4488,6 +4293,7 @@ void openpete_native_scene_capture_overlay(void) OP_REQUIRES(sim) {
      * time would judder against the 3D scene it sits over. */
     s_overlay_curr_ns = openpete_interp_tick_stamp();
     letterbox_commit();
+    if (s_carry_fresh) { s_carry_fresh = 0; s_overlay_prev_n = 0; s_overlay_prev_ns = 0; s_lb_prev = s_lb_curr; }
     carry_commit();
     /* Taken before the compose, which itself appends re-applied copies. */
     const int reapplied = scene_holds_reapplied();
@@ -4513,955 +4319,6 @@ void openpete_native_scene_capture_overlay(void) OP_REQUIRES(sim) {
     fbwin_census("canon", 1.0);
 }
 
-/* --- pairing the 2D carry across two canonical captures --------------------
- * The sub-tick position lerp must slide one element from where it stood last
- * tick to where it stands this tick, so each entry of the current capture has
- * to be matched with the entry of the previous capture that is the same
- * element. Matching by array index under equal counts is not that: a primitive
- * appearing anywhere in the list shifts every later entry, and a shifted pair
- * of two identical sprites (a dialogue box's top and bottom corner quads are
- * the same 12x8 quad 58 px apart) passes a shape test and lerps one corner
- * onto the other for the length of the tick. Matching by the primitive's
- * address is the same fault at byte scale: the game allocates its 2D
- * primitives from a per-tick arena in emission order at a fixed per-type
- * stride, so one primitive inserted earlier in the run shifts every later
- * address by a whole stride and the key space re-aligns onto neighbours.
- *
- * A 2D body moves as one. A line of text and the tiles of a dialogue panel are
- * emitted consecutively and translate together, so the unit of identity is the
- * run: a maximal contiguous span of carried entries, in feed order, sharing a
- * draw layer, texturing and CLUT. A run pairs with the previous
- * run holding the same multiset of content keys - the same glyphs and tiles, in
- * any arrangement - nearest by centroid inside the move bound, and its entries
- * pair by ordinal. That pairing is admitted only when it is a rigid
- * translation: every entry's every vertex displaces by the run's centroid
- * displacement within half a pixel. A run that scrolls displaces all its glyphs
- * alike and glides; a run that re-flows (a page of text relaid, a word moving
- * past its neighbour) displaces them by different amounts, fails the test, and
- * snaps whole. The pairing is all or nothing: interpolating part of a body and
- * snapping the rest tears the body.
- *
- * Identity for a single entry is its content: draw layer, texture page and
- * CLUT, colour depth, blend mode, the three vertices' texture coordinates, and
- * the screen width and height quantized to the pixel. A content key only names
- * an element when it names one element, so an entry that is a whole run on its
- * own pairs with the previous capture's sole holder of its key inside the move
- * bound, and a key held by two or more entries on either side snaps every one
- * of them: whichever a nearest rule picks is a guess. An entry with no partner
- * snaps to its current position - a sprite that appeared this tick, or one
- * whose content changed, is discrete and has nothing to slide from.
- *
- * Between the two, position. An entry standing exactly where an entry of its
- * own layer stood last tick is that slot's occupant and is paired with it
- * whatever its content, a pairing that moves nothing: a screen slot whose
- * content changed (a countdown timer's digit, a glyph swapped in a re-laid-out
- * line of text) is a discrete change, and pairing it by content instead would
- * find the same glyph in the slot it came from and sweep it across the line.
- *
- * The three passes run rigid run, then occupancy, then single entry. The run
- * pass leads because a body translating by exactly one of its own tile periods
- * would otherwise have every tile claimed by the neighbour standing where it
- * lands and read as static; the rigid test over the whole body is the evidence
- * that separates that slide from a body that did not move, and an entry a run
- * did not take still reaches the occupancy pass. The converse case is a body
- * whose content shifted by one period while it stood still or moved less (a
- * row of identical sprites animated out of phase): the previous run of its
- * shape nearest by one rigid translation is its body, and it takes precedence
- * over a farther content partner (carry_run_pick).
- *
- * The content key of a tri fed with no primitive address (the fade overlay,
- * the letterbox bars) is its ordinal among the other address-less tris: that
- * set does not change composition, and its members are untextured full-width
- * bars whose content is identical.
- *
- * Two carve-outs, both visible in the census as a snap rather than a sweep:
- * a single-triangle element whose texture frame advances every tick while it
- * translates changes content key each tick and has no run to carry it, so it
- * snaps (a multi-triangle body carries by its geometric body); and a body
- * whose members displace by different amounts - a re-flow, or a scroll that
- * reveals one more glyph - snaps whole rather than tearing.
- */
-#define CARRY_KEY_SLOTS 2048            /* hash buckets; a capture of any size chains in them */
-#define CARRY_MOVE_MAX  64.0f           /* per-tick move bound, px (billboard interp's) */
-#define CARRY_RIGID_TOL 0.5f            /* a run entry's agreement with the run's translation, px */
-/* Open-address table for the per-key multiplicities: a power of two at least
- * twice the entry count, so one capture loads it at most half. */
-#define CARRY_COUNT_SLOTS 4096          /* the table's size for up to 2048 entries */
-
-/* The per-entry arrays below point into runs that carry_scratch_fit grows to
- * the larger capture before a present pairs them. */
-typedef struct {
-    uint32_t* key;                      /* per prev entry */
-    int32_t*  next;                     /* chain within a bucket, -1 end */
-    int32_t   head[CARRY_KEY_SLOTS];
-    /* Same entries bucketed by the integer cell of their first vertex and their
-     * layer, for the occupancy pass. */
-    int32_t*  pnext;
-    int32_t   phead[CARRY_KEY_SLOTS];
-} carry_key_map_t;
-
-/** @brief Fold one 32-bit word into a 32-bit FNV-1a hash state.
- *
- * The word is xored in whole, then the state is multiplied by the FNV prime.
- * @param h Hash state.
- * @param w Word to fold.
- * @return The new hash state. */
-static uint32_t carry_hash(uint32_t h, uint32_t w) { h ^= w; return h * 16777619u; }
-
-/** @brief Round a float to the nearest pixel as a hash word.
- *
- * @param f Value in pixels.
- * @return lrintf(f) as a uint32_t. */
-static uint32_t carry_qpx(float f) { return (uint32_t)(int32_t)lrintf(f); }
-
-/** @brief Return the content key of a carried 2D entry.
- *
- * The key is an FNV-1a hash of the draw layer, texturing, blend mode, colour
- * depth, texture page, CLUT, the three vertices' texture coordinates, and the
- * screen box's width and height quantized to the pixel, with the top bit
- * cleared. An address-less entry (prim NULL) is keyed by its ordinal among
- * the address-less entries with the top bit set, so the two key spaces never
- * meet. A hash collision merges two content groups; a merged key is held more
- * than once, so the single-entry pass (carry_pair_content) pairs none of its
- * holders.
- * @param tri Entry to key.
- * @param zero_ord Running ordinal of the address-less entries; incremented
- *        for each one keyed.
- * @return The content key. */
-static uint32_t carry_key_of(const scene_tri_t* tri, int* zero_ord) {
-    if (!tri->prim) return (1u << 31) | (uint32_t)(*zero_ord)++;
-    uint32_t h = 2166136261u;
-    h = carry_hash(h, (uint32_t)tri->category);
-    h = carry_hash(h, (uint32_t)tri->textured);
-    h = carry_hash(h, (uint32_t)tri->blend);
-    h = carry_hash(h, (uint32_t)tri->bpp);
-    h = carry_hash(h, (uint32_t)(tri->tpage_x & 0xFFFF) | ((uint32_t)tri->tpage_y << 16));
-    h = carry_hash(h, (uint32_t)(tri->clut_x & 0xFFFF) | ((uint32_t)tri->clut_y << 16));
-    float x0 = tri->v[0].sx, x1 = x0, y0 = tri->v[0].sy, y1 = y0;
-    for (int k = 0; k < 3; k++) {
-        h = carry_hash(h, carry_qpx(tri->v[k].u));
-        h = carry_hash(h, carry_qpx(tri->v[k].v));
-        if (tri->v[k].sx < x0) x0 = tri->v[k].sx;
-        if (tri->v[k].sx > x1) x1 = tri->v[k].sx;
-        if (tri->v[k].sy < y0) y0 = tri->v[k].sy;
-        if (tri->v[k].sy > y1) y1 = tri->v[k].sy;
-    }
-    h = carry_hash(h, carry_qpx(x1 - x0));
-    h = carry_hash(h, carry_qpx(y1 - y0));
-    return h & 0x7FFFFFFFu;
-}
-
-/** @brief Return the occupancy bucket of a screen cell on one layer.
- *
- * Entries within 0.5 px of each other can fall in adjacent cells, so a
- * lookup (carry_slot_take) probes the 3x3 block around the cell.
- * @param cx Cell x, the floor of the first vertex's screen x plus any probe offset.
- * @param cy Cell y, the floor of the first vertex's screen y plus any probe offset.
- * @param cat Draw layer.
- * @param textured Nonzero for a textured entry.
- * @return A bucket index below CARRY_KEY_SLOTS. */
-static uint32_t carry_pos_slot(int cx, int cy, int cat, int textured) {
-    uint32_t h = 2166136261u;
-    h = carry_hash(h, (uint32_t)cx);
-    h = carry_hash(h, (uint32_t)cy);
-    h = carry_hash(h, (uint32_t)cat);
-    h = carry_hash(h, (uint32_t)textured);
-    return h & (CARRY_KEY_SLOTS - 1);
-}
-
-/** @brief Return the occupancy bucket of an entry's first vertex, offset by whole cells.
- *
- * The cell is the floor of the first vertex's screen position plus the
- * offset; the layer and texturing come from the entry.
- * @param tri Entry.
- * @param dx Cell offset x, -1 to 1 for a 3x3 probe.
- * @param dy Cell offset y.
- * @return A bucket index below CARRY_KEY_SLOTS. */
-static uint32_t carry_pos_slot_of(const scene_tri_t* tri, int dx, int dy) {
-    return carry_pos_slot((int)floorf(tri->v[0].sx) + dx, (int)floorf(tri->v[0].sy) + dy,
-                          tri->category, tri->textured);
-}
-
-/** @brief Compute the content keys of one capture in feed order.
- *
- * @param tris Capture entries.
- * @param n Entry count.
- * @param key Receives carry_key_of of each entry; the address-less entries
- *        are numbered from 0. */
-static void carry_keys_build(const scene_tri_t* tris, int n, uint32_t* key) {
-    int zero_ord = 0;
-    for (int t = 0; t < n; t++) key[t] = carry_key_of(&tris[t], &zero_ord);
-}
-
-/** @brief Build the key and position chains of the previous capture.
- *
- * Computes the content key of each entry (carry_keys_build), then chains the
- * entries into m->head by key bucket and into m->phead by position bucket
- * (carry_pos_slot_of at zero offset). Each chain is built in reverse, so a
- * walk visits entries in feed order.
- * @param m Map to fill; every bucket is reset first.
- * @param prev Previous capture, at most the entries carry_scratch_fit sized.
- * @param prev_n Entry count. */
-static void carry_map_build(carry_key_map_t* m, const scene_tri_t* prev, int prev_n) {
-    for (int i = 0; i < CARRY_KEY_SLOTS; i++) { m->head[i] = -1; m->phead[i] = -1; }
-    carry_keys_build(prev, prev_n, m->key);
-    /* Chain each bucket in reverse so a walk visits entries in feed order. */
-    for (int t = prev_n - 1; t >= 0; t--) {
-        uint32_t b = m->key[t] & (CARRY_KEY_SLOTS - 1);
-        m->next[t] = m->head[b];
-        m->head[b] = t;
-        uint32_t p = carry_pos_slot_of(&prev[t], 0, 0);
-        m->pnext[t] = m->phead[p];
-        m->phead[p] = t;
-    }
-}
-
-/** @brief Return the largest distance between corresponding vertices of two triangles in screen space.
- *
- * Vertex k of @p a is compared with vertex k of @p b.
- * @param a First triangle.
- * @param b Second triangle.
- * @return The largest per-vertex distance in PSX screen pixels. */
-static float tri_pos_dist(const scene_tri_t* a, const scene_tri_t* b) {
-    float w = 0.0f;
-    for (int k = 0; k < 3; k++) {
-        float dx = a->v[k].sx - b->v[k].sx, dy = a->v[k].sy - b->v[k].sy;
-        float d = sqrtf(dx * dx + dy * dy);
-        if (d > w) w = d;
-    }
-    return w;
-}
-
-/* One slot of the multiplicity table. */
-typedef struct { uint32_t key; uint16_t n; int8_t used; } carry_count_slot_t;
-
-static void carry_key_counts(const uint32_t* key, int n, uint16_t* out);
-
-/* The match one present's three passes build. `match[t]` is the previous-capture
- * index paired to current entry `t`, or -1; `ckey[t]` its content key;
- * `occupied[t]` whether an entry of its layer stood on its slot; `anchored[t]`
- * whether the pair came from the rigid-run or the occupancy pass, both of which
- * name the partner by evidence the capture holds rather than by content alone;
- * `ambig[t]` whether the entry's content key is held by two or more entries in
- * either capture. `prev_key[j]` is the content key of previous entry `j`. */
-typedef struct carry_match {
-    int32_t*  match;
-    const uint32_t* prev_key;
-    uint32_t* ckey;
-    int8_t*   occupied;
-    int8_t*   prev_taken;
-    int8_t*   anchored;
-    int8_t*   ambig;
-} carry_match_t;
-
-/* The runs of one capture. `of[t]` is entry t's run; `lo` and `len` the run's
- * span in feed order; `sig` an order-independent hash of its entries' content
- * keys, so two runs sign alike exactly when they hold the same multiset;
- * `cx`/`cy` the mean of its entries' vertex positions; `taken` whether a
- * current run has already claimed this one. */
-typedef struct {
-    int32_t*  lo;
-    int32_t*  len;
-    uint32_t* sig;
-    float*    cx;
-    float*    cy;
-    int32_t*  of;
-    int8_t*   taken;
-    int       n;
-} carry_runs_t;
-
-/* The pairing scratch of one present: the previous capture's key map, the
- * match, both captures' runs, the per-entry key multiplicities and the
- * multiplicity table, with the runs backing each array. */
-enum { CARRY_ARR_MAP_KEY, CARRY_ARR_MAP_NEXT, CARRY_ARR_MAP_PNEXT,
-       CARRY_ARR_MATCH, CARRY_ARR_CKEY, CARRY_ARR_OCCUPIED, CARRY_ARR_PREV_TAKEN,
-       CARRY_ARR_ANCHORED, CARRY_ARR_AMBIG,
-       CARRY_ARR_RUN_LO, CARRY_ARR_RUN_LEN = CARRY_ARR_RUN_LO + 2,
-       CARRY_ARR_RUN_SIG = CARRY_ARR_RUN_LEN + 2, CARRY_ARR_RUN_CX = CARRY_ARR_RUN_SIG + 2,
-       CARRY_ARR_RUN_CY = CARRY_ARR_RUN_CX + 2, CARRY_ARR_RUN_OF = CARRY_ARR_RUN_CY + 2,
-       CARRY_ARR_RUN_TAKEN = CARRY_ARR_RUN_OF + 2,
-       CARRY_ARR_PCOUNT = CARRY_ARR_RUN_TAKEN + 2, CARRY_ARR_CCOUNT, CARRY_ARR_SLOT_OF,
-       CARRY_ARR_N };
-static struct {
-    carry_key_map_t map;
-    carry_match_t   mt;
-    carry_runs_t    prun, crun;
-    uint16_t       *pcount, *ccount;
-    int32_t        *slot_of;
-    carry_count_slot_t *slots;
-    int             nslots;
-    mod_fvec        arr[CARRY_ARR_N];
-    mod_fvec        slots_v;
-} s_carry;
-
-/** @brief Grow one scratch array to hold n elements and return its base.
- *
- * @param i Index of the array's run in s_carry.arr.
- * @param elem Element size in bytes.
- * @param n Elements required.
- * @param ok Cleared when the run cannot hold @p n.
- * @return The run's base, which moves on growth. */
-static void* carry_arr(int i, size_t elem, int n, int* ok) {
-    if (!carry_side_fit(&s_carry.arr[i], elem, n)) *ok = 0;
-    return s_carry.arr[i].data;
-}
-
-/** @brief Point a run set's arrays at runs grown to n entries.
- *
- * @param r The run set.
- * @param base Index in s_carry.arr of its first array; the set uses every second index from it.
- * @param n Entries required.
- * @param ok Cleared when a run cannot hold @p n. */
-static void carry_runs_fit(carry_runs_t* r, int base, int n, int* ok) {
-    const int d = base - CARRY_ARR_RUN_LO;
-    r->lo    = carry_arr(CARRY_ARR_RUN_LO + d,    sizeof *r->lo, n, ok);
-    r->len   = carry_arr(CARRY_ARR_RUN_LEN + d,   sizeof *r->len, n, ok);
-    r->sig   = carry_arr(CARRY_ARR_RUN_SIG + d,   sizeof *r->sig, n, ok);
-    r->cx    = carry_arr(CARRY_ARR_RUN_CX + d,    sizeof *r->cx, n, ok);
-    r->cy    = carry_arr(CARRY_ARR_RUN_CY + d,    sizeof *r->cy, n, ok);
-    r->of    = carry_arr(CARRY_ARR_RUN_OF + d,    sizeof *r->of, n, ok);
-    r->taken = carry_arr(CARRY_ARR_RUN_TAKEN + d, sizeof *r->taken, n, ok);
-}
-
-/** @brief Size every pairing scratch array for captures of up to n entries.
- *
- * The multiplicity table takes the smallest power of two that is at least
- * CARRY_COUNT_SLOTS and at least 2n.
- * @param n Entries of the larger capture.
- * @return 1 when every array holds @p n entries, 0 when an allocation fell short. */
-static int carry_scratch_fit(int n) {
-    int ok = 1;
-    carry_key_map_t* m = &s_carry.map;
-    carry_match_t* mt = &s_carry.mt;
-    m->key   = carry_arr(CARRY_ARR_MAP_KEY,   sizeof *m->key, n, &ok);
-    mt->prev_key = m->key;
-    m->next  = carry_arr(CARRY_ARR_MAP_NEXT,  sizeof *m->next, n, &ok);
-    m->pnext = carry_arr(CARRY_ARR_MAP_PNEXT, sizeof *m->pnext, n, &ok);
-    mt->match      = carry_arr(CARRY_ARR_MATCH,      sizeof *mt->match, n, &ok);
-    mt->ckey       = carry_arr(CARRY_ARR_CKEY,       sizeof *mt->ckey, n, &ok);
-    mt->occupied   = carry_arr(CARRY_ARR_OCCUPIED,   sizeof *mt->occupied, n, &ok);
-    mt->prev_taken = carry_arr(CARRY_ARR_PREV_TAKEN, sizeof *mt->prev_taken, n, &ok);
-    mt->anchored   = carry_arr(CARRY_ARR_ANCHORED,   sizeof *mt->anchored, n, &ok);
-    mt->ambig      = carry_arr(CARRY_ARR_AMBIG,      sizeof *mt->ambig, n, &ok);
-    carry_runs_fit(&s_carry.prun, CARRY_ARR_RUN_LO, n, &ok);
-    carry_runs_fit(&s_carry.crun, CARRY_ARR_RUN_LO + 1, n, &ok);
-    s_carry.pcount  = carry_arr(CARRY_ARR_PCOUNT,  sizeof *s_carry.pcount, n, &ok);
-    s_carry.ccount  = carry_arr(CARRY_ARR_CCOUNT,  sizeof *s_carry.ccount, n, &ok);
-    s_carry.slot_of = carry_arr(CARRY_ARR_SLOT_OF, sizeof *s_carry.slot_of, n, &ok);
-    int slots = CARRY_COUNT_SLOTS;
-    while (slots < 2 * n) slots *= 2;
-    if (carry_side_fit(&s_carry.slots_v, sizeof(carry_count_slot_t), slots))
-        s_carry.nslots = slots;
-    else
-        ok = 0;
-    s_carry.slots = (carry_count_slot_t*)s_carry.slots_v.data;
-    return ok;
-}
-
-/** @brief Count, for each entry of a capture, the entries holding its content key.
- *
- * The count uses the open-address table in s_carry.slots with linear
- * probing, sized by carry_scratch_fit, so the function is not reentrant.
- * @param key Content keys, one per entry.
- * @param n Entry count.
- * @param out Receives, at index i, the number of entries whose key equals key[i]. */
-static void carry_key_counts(const uint32_t* key, int n, uint16_t* out) {
-    carry_count_slot_t* slot = s_carry.slots;
-    int32_t* slot_of = s_carry.slot_of;
-    const uint32_t mask = (uint32_t)s_carry.nslots - 1u;
-    for (int i = 0; i < s_carry.nslots; i++) slot[i].used = 0;
-    for (int i = 0; i < n; i++) {
-        uint32_t s = key[i] & mask;
-        while (slot[s].used && slot[s].key != key[i]) s = (s + 1) & mask;
-        if (!slot[s].used) { slot[s].used = 1; slot[s].key = key[i]; slot[s].n = 0; }
-        slot[s].n++;
-        slot_of[i] = (int32_t)s;
-    }
-    for (int i = 0; i < n; i++) out[i] = slot[slot_of[i]].n;
-}
-
-/* Per-present run tallies for the census. */
-typedef struct { int runs, lerped, disagree, segmented, segs; } carry_run_stats_t;
-
-/** @brief Return whether two adjacent entries belong to one run.
- *
- * They join when they draw on the same layer, with the same texturing,
- * through the same CLUT. The texture page is not compared: a font's glyphs
- * are spread over several pages, so one line of text steps through three or
- * four of them, and keying on the page would cut the line into single
- * glyphs. The page is part of each entry's content key, so it still
- * separates the run's members.
- * @param a Earlier entry in feed order.
- * @param b The entry after it.
- * @return 1 when they join, else 0. */
-static int carry_run_joins(const scene_tri_t* a, const scene_tri_t* b) {
-    return a->category == b->category && a->textured == b->textured &&
-           a->clut_x == b->clut_x && a->clut_y == b->clut_y;
-}
-
-/** @brief Partition a capture into runs of adjacent joinable entries and total each run.
- *
- * A new run opens at entry 0 and wherever carry_run_joins refuses the pair
- * of adjacent entries. Each run records its first entry, length, order-
- * independent content signature (the sum of the entries' hashed keys) and
- * the mean of all its vertex positions.
- * @param tris Capture entries, at most the entries carry_scratch_fit sized.
- * @param key Content keys of the entries.
- * @param n Entry count.
- * @param r Receives the runs. */
-static void carry_runs_build(const scene_tri_t* tris, const uint32_t* key, int n,
-                             carry_runs_t* r) {
-    r->n = 0;
-    for (int t = 0; t < n; t++) {
-        if (t == 0 || !carry_run_joins(&tris[t - 1], &tris[t])) {
-            int s = r->n++;
-            r->lo[s] = t; r->len[s] = 0; r->sig[s] = 0u;
-            r->cx[s] = 0.0f; r->cy[s] = 0.0f; r->taken[s] = 0;
-        }
-        int s = r->n - 1;
-        r->of[t] = s;
-        r->len[s]++;
-        r->sig[s] += carry_hash(2166136261u, key[t]);   /* summed: order-independent */
-        for (int k = 0; k < 3; k++) {
-            r->cx[s] += tris[t].v[k].sx;
-            r->cy[s] += tris[t].v[k].sy;
-        }
-    }
-    for (int s = 0; s < r->n; s++) {
-        float m = 3.0f * (float)r->len[s];
-        r->cx[s] /= m; r->cy[s] /= m;
-    }
-}
-
-/** @brief Find the content partner of a current run: the nearest previous run of its length and content multiset.
- *
- * The partner's centroid lies inside CARRY_MOVE_MAX of the current run's. A
- * nearest run that another current run has already claimed yields -1 rather
- * than the next one out: a body emitted twice in one capture would otherwise
- * send its second copy to a partner elsewhere and sweep it across the screen,
- * while the first copy already draws where it belongs.
- * @param pr Runs of the previous capture.
- * @param cr Runs of the current capture.
- * @param ci Index of the current run.
- * @return The previous run's index, or -1. */
-static int carry_run_partner(const carry_runs_t* pr, const carry_runs_t* cr, int ci) {
-    int best = -1;
-    float bd = CARRY_MOVE_MAX;
-    for (int q = 0; q < pr->n; q++) {
-        if (pr->len[q] != cr->len[ci] || pr->sig[q] != cr->sig[ci]) continue;
-        float dx = cr->cx[ci] - pr->cx[q], dy = cr->cy[ci] - pr->cy[q];
-        float d = sqrtf(dx * dx + dy * dy);
-        if (d < bd) { bd = d; best = q; }
-    }
-    return (best >= 0 && pr->taken[best]) ? -1 : best;
-}
-
-/** @brief Return whether one translation carries every vertex of a previous span onto its ordinal partner in a current span.
- *
- * Each vertex must land within CARRY_RIGID_TOL of its partner.
- * @param prev Previous capture.
- * @param plo First entry of the previous span.
- * @param curr Current capture.
- * @param clo First entry of the current span.
- * @param len Entries in each span.
- * @param dx Translation x, px.
- * @param dy Translation y, px.
- * @return 1 when every vertex agrees, else 0. */
-static int carry_run_rigid(const scene_tri_t* prev, int plo,
-                           const scene_tri_t* curr, int clo, int len,
-                           float dx, float dy) {
-    for (int k = 0; k < len; k++)
-        for (int j = 0; j < 3; j++) {
-            float ex = curr[clo + k].v[j].sx - prev[plo + k].v[j].sx - dx;
-            float ey = curr[clo + k].v[j].sy - prev[plo + k].v[j].sy - dy;
-            if (ex * ex + ey * ey > CARRY_RIGID_TOL * CARRY_RIGID_TOL) return 0;
-        }
-    return 1;
-}
-
-/** @brief Compute the mean of an entry's three vertex displacements from its ordinal partner.
- *
- * @param p Previous entry.
- * @param c Current entry.
- * @param dx Receives the mean x displacement, c minus p.
- * @param dy Receives the mean y displacement, c minus p. */
-static void carry_entry_delta(const scene_tri_t* p, const scene_tri_t* c,
-                              float* dx, float* dy) {
-    float sx = 0.0f, sy = 0.0f;
-    for (int j = 0; j < 3; j++) {
-        sx += c->v[j].sx - p->v[j].sx;
-        sy += c->v[j].sy - p->v[j].sy;
-    }
-    *dx = sx / 3.0f; *dy = sy / 3.0f;
-}
-
-static int carry_nearer_twin(const scene_tri_t* prev, int prev_n,
-                             const scene_tri_t* curr, int self);
-
-/** @brief Return whether a span of ordinal pairs is contested: one of its current entries has a previous entry of its own shape nearer than its ordinal partner.
- *
- * The ordinal pairing of a run assumes the run's members keep their order
- * from tick to tick. A run that inserts or drops an entry in the middle (a
- * sprite whose frame straddles a texture page is emitted as two quads, so
- * the split moves along a row of sprites animating out of phase) shifts
- * every later ordinal onto the neighbouring sprite, and the shifted members
- * agree on one translation, the row's pitch. The sprite itself is then the
- * nearer same-shape entry (carry_nearer_twin), standing where it stood, and
- * the nearer entry names the partner, the rule carry_run_pick applies to
- * whole runs.
- * @param prev Previous capture.
- * @param prev_n Previous entry count.
- * @param plo First previous entry of the span.
- * @param curr Current capture.
- * @param clo First current entry of the span.
- * @param len Entries in the span.
- * @return 1 when contested, else 0. */
-static int carry_span_contested(const scene_tri_t* prev, int prev_n, int plo,
-                                const scene_tri_t* curr, int clo, int len) {
-    for (int i = 0; i < len; i++)
-        if (carry_nearer_twin(prev, prev_n, &curr[clo + i], plo + i)) return 1;
-    return 0;
-}
-
-/** @brief Pair an ordinal-paired run that no single translation carries, span by span.
- *
- * The run is partitioned into maximal contiguous spans whose every vertex
- * displaces by the span's own translation within CARRY_RIGID_TOL, and each
- * span is paired whole by ordinal and marked anchored. A span's translation
- * is the mean vertex displacement of its first ordinal pair, and every later
- * member is admitted only against that same translation, so a span is one
- * displacement by construction. An entry whose own three vertices disagree
- * with their mean opens no span and joins none: it takes no pairing and
- * falls through to the occupancy and single-entry passes. A body carried by
- * one translation gives all its members the same displacement and lands in
- * one span, so two members of one contiguous body never take different
- * treatment, while a body sharing a run with a body that moves differently
- * keeps its own glide instead of both snapping.
- *
- * A span that a nearer previous entry contests takes no pairing either
- * (carry_span_contested): its members fall through to the occupancy pass.
- *
- * carry_pair_runs calls this only after the whole-run test has failed, so a
- * run carried by one translation reaches none of this code.
- * @param prev Previous capture.
- * @param prev_n Previous entry count.
- * @param plo First entry of the previous run.
- * @param curr Current capture.
- * @param clo First entry of the current run.
- * @param len Entries in each run.
- * @param mt Match under construction; match, prev_taken and anchored are written.
- * @param segs Incremented once per span carried.
- * @return The number of entries paired. */
-static int carry_pair_run_segments(const scene_tri_t* prev, int prev_n, int plo,
-                                   const scene_tri_t* curr, int clo, int len,
-                                   carry_match_t* mt, int* segs) {
-    int paired = 0;
-    for (int k = 0; k < len; ) {
-        float dx, dy;
-        carry_entry_delta(&prev[plo + k], &curr[clo + k], &dx, &dy);
-        if (!carry_run_rigid(prev, plo + k, curr, clo + k, 1, dx, dy)) { k++; continue; }
-        int e = k + 1;
-        while (e < len && carry_run_rigid(prev, plo + e, curr, clo + e, 1, dx, dy)) e++;
-        if (carry_span_contested(prev, prev_n, plo + k, curr, clo + k, e - k)) { k = e; continue; }
-        for (int i = k; i < e; i++) {
-            mt->match[clo + i] = plo + i;
-            mt->prev_taken[plo + i] = 1;
-            mt->anchored[clo + i] = 1;
-        }
-        paired += e - k;
-        (*segs)++;
-        k = e;
-    }
-    return paired;
-}
-
-/** @brief Find a current run's body by geometry alone: the unclaimed previous run one translation carries onto it, displaced least.
- *
- * The candidates are the unclaimed previous runs of the current run's layer,
- * texturing and length that carry onto it by one translation
- * (carry_run_rigid under their centroid displacement) inside CARRY_MOVE_MAX.
- *
- * Content alone misnames a body whose sprites animate out of phase: a row of
- * spinning eggs, each one frame behind its neighbour, hands each egg's frame to
- * its neighbour every tick, so the same-multiset partner is the neighbour one
- * egg-width away and every egg would slide one period sideways, whether the row
- * stands still or rises. The frame can live in the CLUT as well as the texture
- * coordinates, so the CLUT is no part of this match. The run of the same shape
- * nearest by a rigid translation is the row itself: a row that stands still is
- * displaced by zero, a row that rises by its rise, and both are nearer than one
- * period.
- * @param prev Previous capture.
- * @param pr Runs of the previous capture.
- * @param curr Current capture.
- * @param cr Runs of the current capture.
- * @param ci Index of the current run.
- * @param out_d Receives the chosen run's centroid displacement, or
- *        CARRY_MOVE_MAX when none qualifies.
- * @param out_unique Receives 0 when a second candidate lies within
- *        CARRY_RIGID_TOL of the chosen one's displacement, since two equally
- *        near bodies name neither; else 1 when a run was chosen.
- * @return The previous run's index, or -1. */
-static int carry_run_body(const scene_tri_t* prev, const carry_runs_t* pr,
-                          const scene_tri_t* curr, const carry_runs_t* cr, int ci,
-                          float* out_d, int* out_unique) {
-    const scene_tri_t* c0 = &curr[cr->lo[ci]];
-    int best = -1;
-    float bd = CARRY_MOVE_MAX, second = CARRY_MOVE_MAX;
-    for (int q = 0; q < pr->n; q++) {
-        const scene_tri_t* p0 = &prev[pr->lo[q]];
-        if (pr->taken[q] || pr->len[q] != cr->len[ci] ||
-            p0->category != c0->category || p0->textured != c0->textured) continue;
-        float dx = cr->cx[ci] - pr->cx[q], dy = cr->cy[ci] - pr->cy[q];
-        float d = sqrtf(dx * dx + dy * dy);
-        if (d >= second) continue;
-        if (!carry_run_rigid(prev, pr->lo[q], curr, cr->lo[ci], cr->len[ci], dx, dy)) continue;
-        if (d < bd) { second = bd; bd = d; best = q; }
-        else second = d;
-    }
-    *out_d = bd;
-    *out_unique = best >= 0 && second - bd > CARRY_RIGID_TOL;
-    return best;
-}
-
-/** @brief Return the smaller side of a current run's screen bounding box.
- *
- * @param curr Current capture.
- * @param cr Runs of the current capture.
- * @param ci Index of the run.
- * @return min(width, height) of the box over every vertex of the run, px. */
-static float carry_run_extent(const scene_tri_t* curr, const carry_runs_t* cr, int ci) {
-    const scene_tri_t* t0 = &curr[cr->lo[ci]];
-    float x0 = t0->v[0].sx, x1 = x0, y0 = t0->v[0].sy, y1 = y0;
-    for (int t = cr->lo[ci]; t < cr->lo[ci] + cr->len[ci]; t++)
-        for (int k = 0; k < 3; k++) {
-            x0 = fminf(x0, curr[t].v[k].sx); x1 = fmaxf(x1, curr[t].v[k].sx);
-            y0 = fminf(y0, curr[t].v[k].sy); y1 = fmaxf(y1, curr[t].v[k].sy);
-        }
-    return fminf(x1 - x0, y1 - y0);
-}
-
-enum { CARRY_PICK_SNAP = 0, CARRY_PICK_BODY, CARRY_PICK_CONTENT };
-
-/** @brief Decide how the run pass carries a current run: by its geometric body, by its content partner, or not at all.
- *
- * The geometric body (carry_run_body) is taken when it is unique and either
- * is the content partner or lies nearer than the run's own smaller side: two
- * sprites of one shape that close overlap, so the
- * nearer one is the sprite itself, whatever frame it shows. A body farther than
- * that with a different frame is some other sprite (an inventory egg above the
- * HUD row the moment the row appears), and does not name the run. The content
- * partner is taken only when no body, tied or not, lies as near as it: a row
- * whose layout jumps (eggs stacked two to a slot spread to one each) holds the
- * same frame one slot over at the same distance as the stacked twin, and the
- * pairing is a guess. Every other case snaps.
- * @param prev Previous capture.
- * @param pr Runs of the previous capture.
- * @param curr Current capture.
- * @param cr Runs of the current capture.
- * @param ci Index of the current run.
- * @param q The run's content partner (carry_run_partner), or -1.
- * @param out Receives the previous run for CARRY_PICK_BODY; untouched otherwise.
- * @return CARRY_PICK_BODY, CARRY_PICK_CONTENT (carry by @p q) or CARRY_PICK_SNAP. */
-static int carry_run_pick(const scene_tri_t* prev, const carry_runs_t* pr,
-                          const scene_tri_t* curr, const carry_runs_t* cr, int ci,
-                          int q, int* out) {
-    float gd, dq = CARRY_MOVE_MAX;
-    int unique;
-    const int g = carry_run_body(prev, pr, curr, cr, ci, &gd, &unique);
-    if (q >= 0) dq = hypotf(cr->cx[ci] - pr->cx[q], cr->cy[ci] - pr->cy[q]);
-    if (g >= 0 && unique && (g == q || gd <= carry_run_extent(curr, cr, ci))) {
-        *out = g;
-        return CARRY_PICK_BODY;
-    }
-    if (q < 0 || (g >= 0 && gd <= dq + CARRY_RIGID_TOL)) return CARRY_PICK_SNAP;
-    return CARRY_PICK_CONTENT;
-}
-
-/** @brief Pair a current run with a previous run by ordinal, whole.
- *
- * Marks the previous run taken, and each pair's previous entry taken and
- * current entry anchored.
- * @param pr Runs of the previous capture; taken[q] is set.
- * @param q Index of the previous run.
- * @param cr Runs of the current capture.
- * @param ci Index of the current run.
- * @param mt Match under construction.
- * @return The number of entries paired, the run's length. */
-static int carry_take_run(carry_runs_t* pr, int q, const carry_runs_t* cr, int ci,
-                          carry_match_t* mt) {
-    pr->taken[q] = 1;
-    for (int k = 0; k < cr->len[ci]; k++) {
-        mt->match[cr->lo[ci] + k] = pr->lo[q] + k;
-        mt->prev_taken[pr->lo[q] + k] = 1;
-        mt->anchored[cr->lo[ci] + k] = 1;
-    }
-    return cr->len[ci];
-}
-
-/** @brief Run the rigid-run pass, pairing each multi-entry current run whole with the previous run carry_run_pick names.
- *
- * The named run is the current run's geometric body, or its content partner
- * when one translation carries it. A run for which none is named takes no
- * pairing and every one of its entries falls through to the occupancy and
- * single-entry passes; a content partner whose entries displace by more than
- * one amount goes to the segment pass (carry_pair_run_segments), and only
- * the entries of it that no span carried fall through. Single-entry runs are
- * skipped.
- * @param prev Previous capture.
- * @param prev_n Previous entry count.
- * @param pr Runs of the previous capture; taken is written.
- * @param curr Current capture.
- * @param cr Runs of the current capture.
- * @param mt Match under construction.
- * @param st Receives the pass's run tallies for the census.
- * @return The number of entries paired. */
-static int carry_pair_runs(const scene_tri_t* prev, int prev_n, carry_runs_t* pr,   /* pr->taken is written */
-                           const scene_tri_t* curr, const carry_runs_t* cr,
-                           carry_match_t* mt, carry_run_stats_t* st) {
-    int paired = 0;
-    st->runs = cr->n; st->lerped = 0; st->disagree = 0;
-    st->segmented = 0; st->segs = 0;
-    for (int i = 0; i < cr->n; i++) {
-        int len = cr->len[i];
-        if (len < 2) continue;
-        int q = carry_run_partner(pr, cr, i), g = -1;
-        int pick = carry_run_pick(prev, pr, curr, cr, i, q, &g);
-        if (pick == CARRY_PICK_BODY) {
-            paired += carry_take_run(pr, g, cr, i, mt); st->lerped++;
-            continue;
-        }
-        if (pick == CARRY_PICK_SNAP) continue;
-        float dx = cr->cx[i] - pr->cx[q], dy = cr->cy[i] - pr->cy[q];
-        if (!carry_run_rigid(prev, pr->lo[q], curr, cr->lo[i], len, dx, dy)) {
-            int segs = 0;
-            int got = carry_pair_run_segments(prev, prev_n, pr->lo[q], curr, cr->lo[i], len,
-                                              mt, &segs);
-            if (got == 0) { st->disagree++; continue; }
-            pr->taken[q] = 1;
-            paired += got; st->segmented++; st->segs += segs;
-            continue;
-        }
-        paired += carry_take_run(pr, q, cr, i, mt); st->lerped++;
-    }
-    return paired;
-}
-
-/** @brief Claim the unclaimed previous entry of a current entry's layer and texturing standing on its slot.
- *
- * A previous entry stands on the slot when every vertex lies within 0.5 px
- * of the current entry's; the 3x3 block of occupancy buckets around the
- * first vertex's cell is probed. *occupied is set when the slot was occupied
- * at all, claimed or not: the same element emitted twice in one capture
- * leaves the second copy occupied and unmatched, which holds it still rather
- * than letting the content pass sweep it to a partner elsewhere.
- * @param m Previous capture's key map.
- * @param prev Previous capture.
- * @param curr Current entry.
- * @param prev_taken Per previous entry claim flags; the claimed entry's is set.
- * @param occupied Set to 1 when any previous entry stands on the slot.
- * @return The claimed previous entry's index, or -1. */
-static int carry_slot_take(const carry_key_map_t* m, const scene_tri_t* prev,
-                           const scene_tri_t* curr, int8_t* prev_taken,
-                           int8_t* occupied) {
-    for (int c = 0; c < 9; c++) {
-        uint32_t b = carry_pos_slot_of(curr, c % 3 - 1, c / 3 - 1);
-        for (int j = m->phead[b]; j >= 0; j = m->pnext[j]) {
-            if (prev[j].category != curr->category ||
-                prev[j].textured != curr->textured) continue;
-            if (tri_pos_dist(&prev[j], curr) > 0.5f) continue;
-            *occupied = 1;
-            if (prev_taken[j]) continue;
-            prev_taken[j] = 1;
-            return j;
-        }
-    }
-    return -1;
-}
-
-/** @brief Run the occupancy pass, pairing each entry no run took with the previous entry of its layer standing on its slot.
- *
- * Writes occupied for every current entry and marks each pair anchored.
- * @param m Previous capture's key map.
- * @param prev Previous capture.
- * @param curr Current capture.
- * @param curr_n Current entry count.
- * @param mt Match under construction.
- * @return The number of entries paired. */
-static int carry_pair_occupancy(const carry_key_map_t* m, const scene_tri_t* prev,
-                                const scene_tri_t* curr, int curr_n,
-                                carry_match_t* mt) {
-    int paired = 0;
-    for (int t = 0; t < curr_n; t++) {
-        mt->occupied[t] = 0;
-        if (mt->match[t] >= 0) continue;
-        mt->match[t] = carry_slot_take(m, prev, &curr[t], mt->prev_taken,
-                                       &mt->occupied[t]);
-        if (mt->match[t] >= 0) { mt->anchored[t] = 1; paired++; }
-    }
-    return paired;
-}
-
-/** @brief Run the single-entry pass, pairing each unmatched lone entry on an empty slot with the previous sole holder of its content key.
- *
- * An entry qualifies when it is a whole run on its own, stands on an empty
- * slot, and its key is held once in the current capture; its partner is the
- * previous capture's sole holder of the key, unclaimed and inside
- * CARRY_MOVE_MAX. This is where a lone 2D element that slid is matched; a
- * key held more than once on either side pairs nothing. The pass then writes
- * ambig for every current entry: its key is held more than once in the
- * current capture, or its partner's key more than once in the previous one.
- * @param m Previous capture's key map.
- * @param prev Previous capture.
- * @param prev_n Previous entry count.
- * @param curr Current capture.
- * @param curr_n Current entry count.
- * @param cr Runs of the current capture.
- * @param mt Match under construction.
- * @return The number of entries paired. */
-static int carry_pair_content(const carry_key_map_t* m,
-                              const scene_tri_t* prev, int prev_n,
-                              const scene_tri_t* curr, int curr_n,
-                              const carry_runs_t* cr, carry_match_t* mt) {
-    uint16_t* pcount = s_carry.pcount;
-    uint16_t* ccount = s_carry.ccount;
-    carry_key_counts(m->key, prev_n, pcount);
-    carry_key_counts(mt->ckey, curr_n, ccount);
-    int paired = 0;
-    for (int t = 0; t < curr_n; t++) {
-        if (mt->match[t] >= 0 || mt->occupied[t]) continue;
-        if (cr->len[cr->of[t]] != 1 || ccount[t] != 1) continue;
-        for (int j = m->head[mt->ckey[t] & (CARRY_KEY_SLOTS - 1)]; j >= 0; j = m->next[j]) {
-            if (m->key[j] != mt->ckey[t] || pcount[j] != 1) continue;
-            if (mt->prev_taken[j]) break;   /* the one holder of the key is claimed */
-            if (tri_pos_dist(&prev[j], &curr[t]) > CARRY_MOVE_MAX) break;
-            mt->match[t] = j; mt->prev_taken[j] = 1; paired++;
-            break;
-        }
-    }
-    for (int t = 0; t < curr_n; t++)
-        mt->ambig[t] = (int8_t)(ccount[t] != 1 ||
-                                (mt->match[t] >= 0 && pcount[mt->match[t]] != 1));
-    return paired;
-}
-
-/** @brief Return whether a carry entry belongs to a framebuffer copy: a stored snapshot image, a draw buffer's texels or a border drawn with them.
- *
- * @param t Entry.
- * @return 1 for a snapshot entry or an entry with a framebuffer cell key, else 0. */
-static int carry_fb_entry(const scene_tri_t* t) {
-    return t->bpp == OPENPETE_FB_SNAPSHOT_BPP || t->fb_cell != 0;
-}
-
-/** @brief Return whether two framebuffer-copy entries sample the same cell of the same image.
- *
- * Two snapshot entries agree on the snapshot index and the three vertices'
- * rect texel coordinates: the coordinates name the cell of the copied
- * image, which a shrinking or moving copy keeps from tick to tick while its
- * screen box changes size. Two entries that sample a draw buffer through the
- * VRAM path, or two borders drawn around such a copy, agree on the cell key
- * the feeder stamped (scene_tri_t::fb_cell: from the primitive's own texture
- * page and coordinates, or from a border's emission order), on the layer
- * and on the STP half; a cell's fed coordinates are adjusted to the screen
- * box and differ between ticks.
- * @param a One entry.
- * @param b The other.
- * @return 1 when both sample one cell, else 0. */
-static int carry_snapshot_same_cell(const scene_tri_t* a, const scene_tri_t* b) {
-    if (a->fb_cell || b->fb_cell)
-        return a->fb_cell == b->fb_cell && a->category == b->category &&
-               a->stp_sel == b->stp_sel;
-    if (a->bpp != OPENPETE_FB_SNAPSHOT_BPP || b->bpp != OPENPETE_FB_SNAPSHOT_BPP) return 0;
-    if (a->tpage_x != b->tpage_x || a->category != b->category) return 0;
-    for (int k = 0; k < 3; k++)
-        if (a->v[k].u != b->v[k].u || a->v[k].v != b->v[k].v) return 0;
-    return 1;
-}
-
-/** @brief Run the snapshot pass, pairing each unmatched framebuffer-copy entry with the previous entry of its image cell.
- *
- * A copied image is drawn as quads whose texels stay fixed while their
- * screen box scales (the game shrinking a frozen frame into a window, or
- * growing a draw buffer's frame back to full size), so the content key,
- * which holds the box size, never matches across ticks. The cell
- * identifies it instead (carry_snapshot_same_cell);
- * the first unclaimed previous holder within CARRY_MOVE_MAX of every vertex
- * is taken, and the per-vertex lerp then scales the box with the image held.
- * The bound is scaled by the widescreen factor, since a framebuffer copy is
- * placed in the widened frame and its x moves that much farther per tick.
- * The pair is anchored.
- * @param prev Previous capture.
- * @param prev_n Previous entry count.
- * @param curr Current capture.
- * @param curr_n Current entry count.
- * @param mt Match under construction.
- * @return The number of entries paired. */
-static int carry_pair_snapshot(const scene_tri_t* prev, int prev_n,
-                               const scene_tri_t* curr, int curr_n, carry_match_t* mt) {
-    int paired = 0;
-    const float bound = CARRY_MOVE_MAX * openpete_native_widescreen_factor();
-    for (int t = 0; t < curr_n; t++) {
-        if (mt->match[t] >= 0 || !carry_fb_entry(&curr[t])) continue;
-        for (int j = 0; j < prev_n; j++) {
-            if (mt->prev_taken[j] || !carry_snapshot_same_cell(&prev[j], &curr[t])) continue;
-            if (tri_pos_dist(&prev[j], &curr[t]) > bound) continue;
-            mt->match[t] = j; mt->prev_taken[j] = 1; mt->anchored[t] = 1; paired++;
-            break;
-        }
-    }
-    return paired;
-}
-
-/** @brief Match one capture against the previous one through the rigid-run, occupancy, single-entry and snapshot passes.
- *
- * Resets the match, computes the current content keys into mt->ckey, builds
- * both captures' runs, then runs the four passes in that order.
- * @param m Previous capture's key map, built by carry_map_build.
- * @param prev Previous capture.
- * @param prev_n Previous entry count.
- * @param curr Current capture.
- * @param curr_n Current entry count.
- * @param mt Receives the match.
- * @param st Receives the rigid-run pass's tallies.
- * @return The number of entries paired. */
-static int carry_pair_all(const carry_key_map_t* m,
-                          const scene_tri_t* prev, int prev_n,
-                          const scene_tri_t* curr, int curr_n,
-                          carry_match_t* mt, carry_run_stats_t* st) {
-    carry_runs_t* prun = &s_carry.prun;
-    carry_runs_t* crun = &s_carry.crun;
-    for (int j = 0; j < prev_n; j++) mt->prev_taken[j] = 0;
-    for (int t = 0; t < curr_n; t++) { mt->match[t] = -1; mt->anchored[t] = 0; }
-    carry_keys_build(curr, curr_n, mt->ckey);
-    carry_runs_build(prev, m->key, prev_n, prun);
-    carry_runs_build(curr, mt->ckey, curr_n, crun);
-    int paired = carry_pair_runs(prev, prev_n, prun, curr, crun, mt, st);
-    paired += carry_pair_occupancy(m, prev, curr, curr_n, mt);
-    paired += carry_pair_content(m, prev, prev_n, curr, curr_n, crun, mt);
-    return paired + carry_pair_snapshot(prev, prev_n, curr, curr_n, mt);
-}
-
-/** @brief Match the entries of one 2D capture to those of the previous one.
- *
- * Grows the scratch to the larger capture, builds the previous capture's key
- * map and runs the passes (carry_pair_all). The scratch is one static, so
- * the function is not reentrant and the match holds until the next call.
- * @param prev Previous capture.
- * @param prev_n Previous entry count.
- * @param curr Current capture.
- * @param curr_n Current entry count.
- * @param st Receives the rigid-run pass's tallies.
- * @param paired Receives the number of entries paired, 0 when nothing could be.
- * @return The match, or NULL when the scratch cannot grow. */
-static const carry_match_t* carry_match_captures(const scene_tri_t* prev, int prev_n,
-                                                 const scene_tri_t* curr, int curr_n,
-                                                 carry_run_stats_t* st, int* paired) {
-    *paired = 0;
-    if (!carry_scratch_fit(prev_n > curr_n ? prev_n : curr_n)) return NULL;
-    carry_map_build(&s_carry.map, prev, prev_n);
-    *paired = carry_pair_all(&s_carry.map, prev, prev_n, curr, curr_n, &s_carry.mt, st);
-    return &s_carry.mt;
-}
-
 /* OPENPETE_CARRY_CENSUS=1: per-present audit of the 2D carry's position lerp.
  * The pairing slides one sprite from where it was last tick to where it is this
  * tick, so a lerped tri's applied position must sit on that segment: within a
@@ -5478,7 +4335,7 @@ static const carry_match_t* carry_match_captures(const scene_tri_t* prev, int pr
  * that two or more entries of either capture hold, with neither the rigid-run
  * nor the occupancy pass naming the partner. `nearer_twin` counts a moved
  * pair whose partner lies farther than another previous entry of the same
- * shape (carry_nearer_twin). All four count only a pair that actually moves. The run counters are the population the rigid pass sorts:
+ * shape (nr_carry_nearer_twin). All four count only a pair that actually moves. The run counters are the population the rigid pass sorts:
  * `runs` every run of the current capture, `runs_lerped` those carried by one
  * translation, `runs_segmented` those with a same-multiset partner that took
  * more than one translation, `segments_lerped` the spans those were carried by,
@@ -5493,7 +4350,7 @@ typedef struct carry_census {
     int      crossed;       /* pairs whose partner is another entry's predecessor */
     int      static_moved;  /* moved entries whose own content stood still */
     int      ambiguous;     /* moved pairs taken from a repeated content key */
-    int      nearer_twin;   /* moved pairs past a nearer same-shape entry (carry_nearer_twin) */
+    int      nearer_twin;   /* moved pairs past a nearer same-shape entry (nr_carry_nearer_twin) */
     float    worst;         /* largest min(d_prev, d_curr) seen */
     int      worst_far, worst_uvmm, worst_cross, worst_cat;
     uint32_t worst_seq;
@@ -5534,40 +4391,9 @@ static int carry_twin_of(const scene_tri_t* prev, const uint32_t* prev_key, int 
         if (key ? (prev_key[j] != key)
                 : (prev[j].category != curr->category || prev[j].textured != curr->textured))
             continue;
-        if (tri_pos_dist(&prev[j], curr) <= 0.5f) return j;
+        if (nr_tri_pos_dist(&prev[j], curr) <= 0.5f) return j;
     }
     return -1;
-}
-
-/** @brief Return whether a previous entry of a current entry's shape stands nearer to it than its partner by more than 0.5 px.
- *
- * The candidate is any previous entry other than the partner, of the
- * current entry's layer and texturing and of its shape (every vertex's
- * offset from the first within 0.5 px). The nearer entry is the likelier
- * predecessor: `crossed` is the case where it stands on `curr` exactly, and a
- * body moving less than its own period (a row of identical
- * sprites rising) pairs with a neighbour one period over only past such an
- * entry.
- * @param prev Previous capture.
- * @param prev_n Previous entry count.
- * @param curr Current entry.
- * @param self The current entry's partner.
- * @return 1 when such an entry exists, else 0. */
-static int carry_nearer_twin(const scene_tri_t* prev, int prev_n,
-                             const scene_tri_t* curr, int self) {
-    const float d0 = tri_pos_dist(&prev[self], curr);
-    for (int j = 0; j < prev_n; j++) {
-        if (j == self || prev[j].category != curr->category ||
-            prev[j].textured != curr->textured) continue;
-        int same_shape = 1;
-        for (int k = 1; k < 3 && same_shape; k++) {
-            float ex = (prev[j].v[k].sx - prev[j].v[0].sx) - (curr->v[k].sx - curr->v[0].sx);
-            float ey = (prev[j].v[k].sy - prev[j].v[0].sy) - (curr->v[k].sy - curr->v[0].sy);
-            same_shape = ex * ex + ey * ey <= 0.25f;
-        }
-        if (same_shape && tri_pos_dist(&prev[j], curr) + 0.5f < d0) return 1;
-    }
-    return 0;
 }
 
 /** @brief Add one paired carry entry to the census and track the worst pair.
@@ -5588,7 +4414,7 @@ static int carry_nearer_twin(const scene_tri_t* prev, int prev_n,
 static void carry_census_note(carry_census_t* cz, const scene_tri_t* prev,
                               const scene_tri_t* curr, const scene_tri_t* app,
                               int crossed, int static_moved, int ambiguous) {
-    float dp = tri_pos_dist(app, prev), dc = tri_pos_dist(app, curr);
+    float dp = nr_tri_pos_dist(app, prev), dc = nr_tri_pos_dist(app, curr);
     float m = dp < dc ? dp : dc;
     int far_both = (dp > 2.0f && dc > 2.0f);
     int uvmm = (prev->textured && curr->textured &&
@@ -5618,7 +4444,7 @@ static void carry_census_note(carry_census_t* cz, const scene_tri_t* prev,
  * noted with crossed (carry_twin_of over layer and texturing), static_moved
  * (carry_twin_of over its own content key), and ambiguous (an unanchored
  * pair from a repeated key), and nearer_twin is counted when
- * carry_nearer_twin holds.
+ * nr_carry_nearer_twin holds.
  * @param cz Census being accumulated.
  * @param mt This present's match.
  * @param t Current entry index; match[t] is its partner in s_overlay_prev.
@@ -5628,7 +4454,7 @@ static void carry_census_pair(carry_census_t* cz, const carry_match_t* mt, int t
     const int pi = mt->match[t];
     const scene_tri_t* p = &s_overlay_prev[pi];
     const scene_tri_t* c = &s_overlay_carry[t];
-    if (!(tri_pos_dist(p, c) > 0.0f)) {
+    if (!(nr_tri_pos_dist(p, c) > 0.0f)) {
         carry_census_note(cz, p, c, app, 0, 0, 0);
         return;
     }
@@ -5637,7 +4463,7 @@ static void carry_census_pair(carry_census_t* cz, const carry_match_t* mt, int t
                       carry_twin_of(s_overlay_prev, mt->prev_key, s_overlay_prev_n, c,
                                     mt->ckey[t], pi) >= 0,
                       !mt->anchored[t] && mt->ambig[t]);
-    if (carry_nearer_twin(s_overlay_prev, s_overlay_prev_n, c, pi)) cz->nearer_twin++;
+    if (nr_carry_nearer_twin(s_overlay_prev, s_overlay_prev_n, c, pi)) cz->nearer_twin++;
 }
 
 /** @brief Print one present's carry census line on stderr.
@@ -5742,7 +4568,7 @@ static void overlay_alpha_trace(double alpha, double oalpha) OP_REQUIRES_SHARED(
  * @param paired Receives the number of entries paired.
  * @return The match, or NULL when nothing could be paired. */
 static const carry_match_t* carry_pair_present(carry_run_stats_t* rst, int* paired) OP_REQUIRES_SHARED(sim) {
-    const carry_match_t* mt = carry_match_captures(s_overlay_prev, s_overlay_prev_n,
+    const carry_match_t* mt = nr_carry_match_captures(s_overlay_prev, s_overlay_prev_n,
                                                    s_overlay_carry, s_overlay_carry_n, rst, paired);
     if (!mt)
         OPL_ERROR_F("native", "2D carry pairing scratch cannot grow to %d entries at frame %u: "
@@ -5871,7 +4697,7 @@ typedef struct {
     const int *geom;                               /* s_geom_in: display then clip rect */
     const openpete_hud_vert *ovl; int ovl_n;       /* the mod overlay list */
     const openpete_shadow_decal_params *shadow;    /* s_shadow_decal */
-    const openpete_shadow_footprint *shadow_foot;  /* s_shadow_foot */
+    const nr_shadow_fans *shadow_fans;             /* scene_select_shadow_fans */
     const openpete_occl_camera *occl_cam;          /* s_occl_cam_live */
     const bw_order_t *bw;                          /* s_bw */
     int      freeze_retained;                      /* s_freeze_retained */
@@ -6143,378 +4969,30 @@ static bool scene_is_freeze_source(const scene_tri_t* scene, int n, uint32_t sfr
     return scene_is_freeze_source_tc(scene, n, sfreeze, openpete_tercache_frame_content());
 }
 
-/** @brief Resolve the size of the game window.
- *
- * Shared by bring-up and by openpete_native_precreate_window so the two
- * create the window at the same size. A nonpositive dimension falls back to
- * NR_DEFAULT_W or NR_DEFAULT_H.
- * @param opts Session options; unused.
- * @param win_w Requested width in pixels.
- * @param win_h Requested height in pixels.
- * @param out_w Receives the width.
- * @param out_h Receives the height. */
-static void nr_resolve_window_size(const openpete_options_t *opts,
-                                   int win_w, int win_h,
-                                   int *out_w, int *out_h)
-{
-    (void)opts;
-    *out_w = (win_w > 0) ? win_w : NR_DEFAULT_W;
-    *out_h = (win_h > 0) ? win_h : NR_DEFAULT_H;
-}
 
-/* --background: whether the window was created for an unattended run that
- * must not take focus. Latched at window creation and read afterwards only to
- * decide whether the state lines below are printed. */
-static int s_background_requested;
-
-/** @brief Return the creation flags of the game window and set the --background activation hints.
- *
- * The flags are SDL_WINDOW_VULKAN, SDL_WINDOW_RESIZABLE and
- * SDL_WINDOW_HIGH_PIXEL_DENSITY, plus SDL_WINDOW_MAXIMIZED and
- * SDL_WINDOW_FULLSCREEN (borderless desktop, no mode set) as @p open asks.
- * The density flag makes the window's pixel size the display's full
- * resolution on a scaled Wayland or macOS display, where the size the
- * window is created and resized at counts window coordinates (2560x1600
- * pixels for 1280x800 at scale 2); on Windows and X11 the two are equal
- * with or without it. The swapchain, the game's layout and imgui's
- * framebuffer scale all read the pixel size (SDL_GetWindowSizeInPixels); --background drops the fullscreen, which it
- * wins over. --background
- * turns off activate-on-show and activate-on-raise, so the window maps at
- * its normal size without taking focus. It stays focusable: a not-focusable
- * window is WS_EX_NOACTIVATE on Win32, which also removes its taskbar
- * button, and below every other window it could then be neither found nor
- * closed. The hints are read by SDL_CreateWindow, so they are set here
- * rather than at option-parse time.
- * @param opts Session options; background above 0 sets the hints.
- * @param open OPENPETE_WINDOW_OPEN_* bits.
- * @return The window flags. */
-static SDL_WindowFlags nr_window_flags(const openpete_options_t *opts, int open)
-{
-    SDL_WindowFlags f = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (open & OPENPETE_WINDOW_OPEN_MAXIMIZED) f |= SDL_WINDOW_MAXIMIZED;
-    if ((open & OPENPETE_WINDOW_OPEN_FULLSCREEN) && opts->background <= 0) f |= SDL_WINDOW_FULLSCREEN;
-    if (opts->background > 0) {
-        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
-        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0");
-    }
-    return f;
-}
-
-
-uint32_t openpete_native_monitor_display(const openpete_options_t *opts, int log)
-{
-    if (opts->monitor <= 0) return 0;
-    int n = 0;
-    SDL_DisplayID *ids = SDL_GetDisplays(&n);
-    const SDL_DisplayID d = (ids && opts->monitor < n) ? ids[opts->monitor] : 0;
-    SDL_free(ids);
-    if (!log) return d;
-    if (!d) {
-        OPL_WARN_F("native", "--monitor %d: %d display(s) found; the window opens on the primary",
-                   opts->monitor, n);
-        return 0;
-    }
-    const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(d);
-    OPL_INFO_F("native", "--monitor %d: display %u \"%s\" %dx%d at %.3f Hz", opts->monitor, (unsigned)d,
-               SDL_GetDisplayName(d) ? SDL_GetDisplayName(d) : "?", m ? m->w : 0, m ? m->h : 0,
-               m ? (double)m->refresh_rate : 0.0);
-    return d;
-}
-
-/** @brief Create a window at a position, or where the system places it when has_pos is 0.
- *
- * @param title The window title.
- * @param w The width, window coordinates.
- * @param h The height.
- * @param flags The window flags.
- * @param has_pos 1 to create at x, y.
- * @param x The x coordinate, or an SDL_WINDOWPOS_* value.
- * @param y The y coordinate, or an SDL_WINDOWPOS_* value.
- * @return The window, or NULL. */
-static SDL_Window *nr_create_window_at(const char *title, int w, int h, SDL_WindowFlags flags,
-                                       int has_pos, int x, int y)
-{
-    if (!has_pos) return SDL_CreateWindow(title, w, h, flags);
-    const SDL_PropertiesID p = SDL_CreateProperties();
-    SDL_SetStringProperty(p, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title);
-    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, w);
-    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, h);
-    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_X_NUMBER, x);
-    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_Y_NUMBER, y);
-    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
-    SDL_Window *win = SDL_CreateWindowWithProperties(p);
-    SDL_DestroyProperties(p);
-    return win;
-}
-
-/** @brief Create a game or launcher window on the display --monitor names: centred there when windowed, covering it when fullscreen.
- *
- * @param opts Session options.
- * @param title The window title.
- * @param w The width, window coordinates.
- * @param h The height.
- * @param flags The window flags.
- * @return The window, or NULL. */
-static SDL_Window *nr_create_window_on_monitor(const openpete_options_t *opts, const char *title,
-                                               int w, int h, SDL_WindowFlags flags)
-{
-    const SDL_DisplayID d = openpete_native_monitor_display(opts, 1);
-    const int c = (int)SDL_WINDOWPOS_CENTERED_DISPLAY(d);
-    return nr_create_window_at(title, w, h, flags, d != 0, c, c);
-}
-
-/** @brief Log the window state the window manager reports, for a harness to assert on.
- *
- * Called at bring-up and again at exit, since a window manager may focus or
- * restack a window on its own after it maps. The line carries the
- * --background request, input focus, focusability, hidden, minimized,
- * maximized and fullscreen flags, the size in pixels, the size in window
- * coordinates and the video driver. It is printed only for a
- * --background window or when OPENPETE_WINDOW_STATE is set to a value other
- * than 0.
- * @param win Window to report; NULL prints nothing.
- * @param when Label naming the call point, printed in the line. */
-static void nr_log_window_state(SDL_Window *win, const char *when)
-{
-    if (!win) return;
-    if (!s_background_requested) {
-        /* OPENPETE_WINDOW_STATE=1 prints the same lines for a window created
-         * without --background, which is what a comparison of the two needs. */
-        const char *v = openpete_config_device_value("OPENPETE_WINDOW_STATE");
-        if (!v || !*v || *v == '0') return;
-    }
-    const SDL_WindowFlags f = SDL_GetWindowFlags(win);
-    int pw = 0, ph = 0, ww = 0, wh = 0;
-    SDL_GetWindowSizeInPixels(win, &pw, &ph);
-    SDL_GetWindowSize(win, &ww, &wh);
-    OPL_INFO_F("native", "window state (%s): background=%d input_focus=%d "
-               "focusable=%d hidden=%d minimized=%d maximized=%d fullscreen=%d "
-               "pixels=%dx%d window=%dx%d driver=%s",
-               when, s_background_requested,
-               (f & SDL_WINDOW_INPUT_FOCUS) ? 1 : 0,
-               (f & SDL_WINDOW_NOT_FOCUSABLE) ? 0 : 1,
-               (f & SDL_WINDOW_HIDDEN) ? 1 : 0,
-               (f & SDL_WINDOW_MINIMIZED) ? 1 : 0,
-               (f & SDL_WINDOW_MAXIMIZED) ? 1 : 0,
-               (f & SDL_WINDOW_FULLSCREEN) ? 1 : 0, pw, ph, ww, wh,
-               SDL_GetCurrentVideoDriver());
-}
-
-/* A window created by the host before bring-up, which the device creation
- * (openpete_native_launcher_open) takes instead of creating its own. See
- * openpete_native_precreate_window. */
-static SDL_Window* s_precreated_win;
-
-/* The launcher's window and device (openpete_native_launcher_open), held
- * until bring-up adopts them (nr_adopt_launcher) or
- * openpete_native_launcher_close destroys them. */
-static struct {
-    SDL_Window *win;
-    rhi_device *dev;
-    int         created_vsync;   /* the vsync preference the device was created with */
-} s_launch;
-/* Why the last openpete_native_launcher_open failed, for the player. */
-static char s_launch_error[192];
-/* The last frame openpete_native_launcher_present presented, on any device:
- * whether one was presented, and whether it was the black clear with nothing
- * drawn. Read by the hand-off (nr_present_black_last). */
-static struct {
-    bool presented;
-    bool black;
-} s_launch_last;
-
-void openpete_native_precreate_window(const openpete_options_t *opts,
-                                      int win_w, int win_h)
-{
-    if (s_precreated_win || s_launch.win || opts->native_unavailable) return;
-    /* Every windowed mode now brings the native window up and displays through
-     * it, so every windowed mode wants the single-window handover. Headless has
-     * no window at all. */
-    if (opts->headless) return;
-
-    int w, h;
-    nr_resolve_window_size(opts, win_w, win_h, &w, &h);
-
-    const char *title = (opts->display_name && opts->display_name[0])
-                        ? opts->display_name : "openpete";
-    s_precreated_win = nr_create_window_on_monitor(
-        opts, title, w, h,
-        nr_window_flags(opts, opts->window_maximized > 0 ? OPENPETE_WINDOW_OPEN_MAXIMIZED : 0));
-    if (!s_precreated_win) {
-        /* Not fatal: bring-up falls back to creating its own window. */
-        OPL_WARN_F("native", "precreate SDL_CreateWindow failed: %s", SDL_GetError());
-        return;
-    }
-    OPL_INFO_F("native", "window precreated on the host thread (%dx%d)", w, h);
-}
-
-/* Window icon pixels, handed over before bring-up (the save-header icon the
- * runtime decoded from the disc, or the OpenPete mark). Stored rather than
- * applied immediately because the window does not exist yet at the point the
- * caller has them. */
-static const unsigned char* s_icon_rgba;
-static int s_icon_w, s_icon_h;
-
-void openpete_native_set_icon(const void* rgba32, int w, int h)
-{
-    s_icon_rgba = (const unsigned char*)rgba32;
-    s_icon_w = w;
-    s_icon_h = h;
-}
-
-/** @brief Set a window's icon from RGBA8 pixels and log the image's size and FNV-1a 32 digest.
- *
- * The digest is over the w * h * 4 bytes as given, so a readback of the
- * window's icon property can be matched against the line.
- * @param win The window.
- * @param rgba RGBA8 pixels, stride w * 4.
- * @param w Width in pixels.
- * @param h Height in pixels.
- * @param what The icon's name for the log line. */
-static void nr_set_window_icon(SDL_Window *win, const unsigned char *rgba, int w, int h,
-                               const char *what)
-{
-    SDL_Surface *ico = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, (void *)rgba, w * 4);
-    if (!ico) {
-        OPL_WARN_F("native", "window icon (%s) not set: %s", what, SDL_GetError());
-        return;
-    }
-    const bool ok = SDL_SetWindowIcon(win, ico);
-    SDL_DestroySurface(ico);
-    uint32_t fnv = 2166136261u;
-    for (size_t i = 0; i < (size_t)w * (size_t)h * 4u; i++) fnv = (fnv ^ rgba[i]) * 16777619u;
-    OPL_INFO_F("native", "window icon %s: %s %dx%d fnv1a32 %08x", ok ? "applied" : "refused", what,
-               w, h, fnv);
-}
-
-/* How long after an app-driven size change (a fullscreen toggle) the next size
- * change is taken as discrete. Long enough for the compositor to deliver the
- * new size, short enough that a drag beginning right afterwards still settles
- * normally. */
-#define NR_RESIZE_IMMEDIATE_GRACE_NS (1000ull * 1000ull * 1000ull)
-
-/* A freeze backdrop render target and what it holds. A scene rendered into
- * it at a widen wf holds its 4:3 picture in the centre 1/wf of the width;
- * wf 0 marks a snapshot of a present at that present's own aspect, which a
- * compose samples whole. */
+/* The eager pipelines a texel filter changes: the scene draws that sample VRAM
+ * (rhi_pipeline_desc.filter_twin). Under a filter that covers model faces they
+ * draw with their filtered stages; every other pipeline of the eager set keeps
+ * nearest under every filter. */
 typedef struct {
-    rhi_texture *tex;
-    int          w, h;    /* extent */
-    bool         valid;   /* holds a captured scene */
-    float        wf;      /* the widen the scene was rendered at, 0 as above */
-} freeze_target_t;
-
-/* The key images whose pass is skipped while empty and clean (key_image_pass). */
-enum { NR_KI_MOBY, NR_KI_ACTOR, NR_KI_PKEY, NR_KI_RANK, NR_KI_N };
-
-/* What the stats overlay's supersample target holds: the stats glyph list it
- * was rasterized from (the stage's take count), the target's generation, the
- * region the glyphs were projected into and the pipe that drew them. The
- * raster reads nothing else: a glyph vertex is unranked with no key offset,
- * so the pipe's key contest keeps every fragment, and the colour is the
- * vertex colour. Equal keys therefore mean an identical image. */
-typedef struct { unsigned list, gen; float rw, rh; const rhi_pipeline *pipe; } ovl_ss_key_t;
+    rhi_pipeline *scene_tex_pipe;     /* opaque textured scene tris (VRAM sampler) */
+    rhi_pipeline *scene_tex_mark_pipe;/* WORLD-opaque textured + stencil-MARK coverage (may be NULL -> plain pipe, no hole-fill) */
+    rhi_pipeline *scene_tex_blend_pipe; /* semi-transparent (ABE) textured tris (alpha, ABR mode 0) */
+    rhi_pipeline *scene_tex_add_pipe; /* additive (ABR mode 1, B+F) textured tris - flame */
+    rhi_pipeline *scene_tex_qadd_pipe; /* quarter-additive (ABR mode 3, B+F/4) textured tris - glass */
+    rhi_pipeline *scene_tex_sub_pipe; /* subtractive (ABR mode 2, B-F) textured tris - moby shadows (plain depth test + bias; the fallback when the depth pre-pass is unavailable) */
+    rhi_pipeline *scene_tex_sub_decal_pipe; /* moby shadows as a DEPTH-AWARE decal: shadow_decal_tex.frag samples opaque_depth (set 0) + VRAM (set 1); depth-test OFF, the shader owns wall/steep/platform occlusion. NULL -> fall back to scene_tex_sub_pipe */
+    rhi_pipeline *scene_tex_punch_pipe;
+} nr_filtered_set;
 
 /* Bring-up's eager pipelines (nr_eager_core, and nr_eager_twins for the
  * front shell's two pre-passes); a member is NULL when its create failed or
  * its prerequisite is missing. */
 typedef struct {
     rhi_pipeline *blit_pipe;
-    rhi_pipeline *vram_pipe;
-    rhi_pipeline *gouraud_pipe;
-    rhi_pipeline *gouraud_blend_pipe;
-    rhi_pipeline *gouraud_sub_pipe;
-    rhi_pipeline *gouraud_sub_ztest_pipe;
-    rhi_pipeline *gouraud_sub_fade_pipe;
-    rhi_pipeline *prepass_pipe;
-    rhi_pipeline *prepass_depth_pipe;
-    rhi_pipeline *prepass_tex_pipe;
-    rhi_pipeline *gouraud_add_pipe;
-    rhi_pipeline *gouraud_noz_pipe;
-    rhi_pipeline *portal_mask_pipe;
-    rhi_pipeline *portal_far_pipe;
-    rhi_pipeline *scene_tex_pipe;
-    rhi_pipeline *scene_tex_blend_pipe;
-    rhi_pipeline *scene_tex_add_pipe;
-    rhi_pipeline *scene_tex_qadd_pipe;
-    rhi_pipeline *gouraud_qadd_pipe;
-    rhi_pipeline *scene_tex_sub_pipe;
-    rhi_pipeline *scene_tex_sub_decal_pipe;
-    rhi_pipeline *hd_tex_pipe;
-    rhi_pipeline *hd_cutout_pipe;
-    rhi_pipeline *hd_cutout_mark_pipe;
-    rhi_pipeline *gouraud_punch_pipe;
-    rhi_pipeline *scene_tex_punch_pipe;
-    rhi_pipeline *hd_cutout_punch_pipe;
-    rhi_pipeline *hd_scene_blend_pipe;
-    rhi_pipeline *hd_scene_add_pipe;
-    rhi_pipeline *hd_scene_sub_pipe;
-    rhi_pipeline *hd_scene_qadd_pipe;
-    rhi_pipeline *freeze_overlay_pipe;
-    rhi_pipeline *freeze_plain_pipe;
-    rhi_pipeline *resolve_pipe;
-    rhi_pipeline *ovl_resolve_pipe;
-    rhi_pipeline *occl_pipe;
-    rhi_pipeline *gouraud_mark_pipe;
-    rhi_pipeline *scene_tex_mark_pipe;
-    rhi_pipeline *gouraud_fill_pipe;
-    rhi_pipeline *terrain_key_pipe;
-    rhi_pipeline *terrain_key_tex_pipe;
-    rhi_pipeline *moby_rank_pipe;
-    rhi_pipeline *moby_rank_cutout_pipe;
-    rhi_pipeline *gouraud_hud_pipes[NR_BLEND_CLASSES];
-    rhi_pipeline *scene_tex_hud_pipes[NR_HUD_TEX_PIPES];
-    rhi_pipeline *moby_shell_pipe;
-    rhi_pipeline *moby_shell_intr_pipe;
-} nr_eager_set;
-
-static struct {
-    bool          enabled;
-    bool          tercache_asked;   /* --terrain-cache, as bring-up read it */
-    /* Native scene extraction and interpolation are running: the feature
-     * modules feed the scene ring, the sub-tick spine re-extracts, and compose
-     * draws that scene. False in PsyCross display mode, where the native window
-     * is up but the picture it shows is PsyCross's read-back frame and no
-     * native scene exists to walk. */
-    bool          scene_live;
-    bool          headless;     /* surfaceless capture (no window/present); screenshots only */
-    bool          shot_overlays; /* --screenshot-overlays: recomposed captures draw the chrome */
-    /* Synchronous run: headless, or a deterministic capture (intermediate
-     * screenshots). Pipelines compile on the display owner at first draw and
-     * the precompile does not run by default. */
-    bool          sync_run;
-    SDL_Window   *window;
-    rhi_device   *dev;
-    int           win_w, win_h; /* last-known pixel size, for resize detection */
-    /* A size seen but not yet adopted, and when it was first seen - a resize
-     * is only taken once it has held still (see NR_RESIZE_SETTLE_NS). */
-    int           pending_w, pending_h;
-    Uint64        pending_since_ns;
-    /* When the app itself last caused a size change (a fullscreen toggle).
-     * Such a change arrives in a single step and so has nothing to settle;
-     * waiting out the drag window there costs a third of a second of frozen
-     * display for no benefit. Time-bounded rather than a plain flag so a
-     * toggle that changes no size at all cannot leave the next genuine drag
-     * unsettled. */
-    Uint64        resize_immediate_at_ns;
-    /* A --record capture holds the composed extent (win_w x win_h) and the
-     * RHI offscreen extent fixed while it runs (record_extent_pin). */
-    bool          rec_pinned;
-
-    /* Reference panel: PsyCross's read-back frame (RGBA8). */
-    rhi_pipeline *blit_pipe;
-    rhi_texture  *ref_tex;
-    int           ref_w, ref_h;
-    unsigned char *readback;    /* CPU readback scratch, ref_w*ref_h*4 */
-    size_t        readback_cap;
-
     /* The native-display panel samples the PSX VRAM mirror (R16_UINT) through
      * the ported PSX sampler. */
     rhi_pipeline *vram_pipe;
-    rhi_texture  *vram_tex;
-    rhi_texture  *drain_tex;   /* drain sub-cell key records (drain_records_build) */
-    uint16_t     *vram_mirror;  /* NR_VRAM_W*NR_VRAM_H */
-
     /* Native 3D render: gouraud triangles (quad.vert/quad.frag) for
      * the cyclorama/sky scene the game pushes in. Replaces the VRAM re-display
      * in panel 0 when a scene is present. */
@@ -6523,24 +5001,15 @@ static struct {
     rhi_pipeline *gouraud_sub_pipe;   /* subtractive UNTEXTURED gouraud (ABR mode 2, B-F) - the Spyro shadow as a DEPTH-AWARE decal (shadow_decal.frag samples opaque_depth at set 0; depth-test OFF, the shader owns occlusion) */
     rhi_pipeline *gouraud_sub_ztest_pipe; /* fallback subtractive pipe (plain depth test + hw depth bias) when the depth pre-pass is unavailable */
     rhi_pipeline *gouraud_sub_fade_pipe;  /* subtractive, depth-test OFF, quad.frag - the full-screen mode-2 fade (NOT the decal pipe, which would sample/discard) */
+    rhi_pipeline *prepass_pipe;       /* pre-pass backstop: depth + packed depth in colour */
+    rhi_pipeline *prepass_depth_pipe; /* pre-pass WORLD_FILL backing: depth only (colour-write-off) */
+    rhi_pipeline *prepass_tex_pipe;   /* WORLD pre-pass raster: footprint depth, packed depth blended where it paints */
     rhi_pipeline *gouraud_add_pipe;   /* additive UNTEXTURED gouraud (ABR mode 1, B+F) - glow rings */
     rhi_pipeline *gouraud_noz_pipe;   /* opaque UNTEXTURED gouraud, depth-test ON / write OFF ("noz" = no z WRITE) + stencil TEST - portal-sky colours inside the aperture mask */
     rhi_pipeline *portal_mask_pipe;   /* invisible (colour-write-off) depth-tested stencil-MARK of the portal aperture */
     rhi_pipeline *portal_far_pipe;    /* invisible stencil-TEST depth overwrite: resets the marked aperture to far depth (may be NULL -> no reset) */
-    rhi_pipeline *gouraud_mark_pipe;  /* WORLD-opaque untextured + stencil-MARK coverage (may be NULL -> plain pipe, no hole-fill) */
-    rhi_pipeline *scene_tex_mark_pipe;/* WORLD-opaque textured + stencil-MARK coverage (may be NULL -> plain pipe, no hole-fill) */
-    rhi_pipeline *gouraud_fill_pipe;  /* WORLD_FILL LP backing, stencil TEST_ZERO (paints only unmarked pixels; may be NULL -> no hole-fill) */
-    rhi_pipeline *scene_tex_pipe;     /* opaque textured scene tris (VRAM sampler) */
-    rhi_pipeline *scene_tex_blend_pipe; /* semi-transparent (ABE) textured tris (alpha, ABR mode 0) */
-    rhi_pipeline *scene_tex_add_pipe; /* additive (ABR mode 1, B+F) textured tris - flame */
-    rhi_pipeline *scene_tex_qadd_pipe; /* quarter-additive (ABR mode 3, B+F/4) textured tris - glass */
+    nr_filtered_set filtered;
     rhi_pipeline *gouraud_qadd_pipe;  /* quarter-additive UNTEXTURED gouraud (ABR mode 3) */
-    nr_cover_twin cover_twins[NR_COVER_TWINS]; /* every CPU-fed blended world pipe and its portal cover twin (cover_family_create) */
-    int           cover_twin_n;
-    rhi_pipeline *scene_tex_sub_pipe; /* subtractive (ABR mode 2, B-F) textured tris - moby shadows (plain depth test + bias; the fallback when the depth pre-pass is unavailable) */
-    rhi_pipeline *scene_tex_sub_decal_pipe; /* moby shadows as a DEPTH-AWARE decal: shadow_decal_tex.frag samples opaque_depth (set 0) + VRAM (set 1); depth-test OFF, the shader owns wall/steep/platform occlusion. NULL -> fall back to scene_tex_sub_pipe */
-    rhi_pipeline *gouraud_hud_pipes[NR_BLEND_CLASSES]; /* HUD overlay and panels: UNTEXTURED gouraud, depth-test OFF (on top), one pipe per blend class */
-    rhi_pipeline *scene_tex_hud_pipes[NR_HUD_TEX_PIPES]; /* HUD overlay: textured (VRAM sampler), depth-test OFF (on top), one pipe per texel STP selection and blend class */
     rhi_pipeline *hd_tex_pipe;        /* HD replacement, HUD overlay: RGBA sampler, alpha blend, depth OFF */
     rhi_pipeline *hd_cutout_pipe;     /* HD replacement, opaque scene: depth-tested, alpha-cutout */
     rhi_pipeline *hd_cutout_mark_pipe;/* cutout twin with stencil MARK (WORLD group when hole-fill is on) */
@@ -6551,291 +5020,116 @@ static struct {
      * texel-exact (identical key/cutout discards). Any NULL -> the front pass
      * degrades to a plain in-place actor draw (normal terrain occlusion). */
     rhi_pipeline *gouraud_punch_pipe;
-    rhi_pipeline *scene_tex_punch_pipe;
     rhi_pipeline *hd_cutout_punch_pipe;
     rhi_pipeline *hd_scene_blend_pipe;/* HD replacement, alpha scene group (ABR 0): ztest, no zwrite */
     rhi_pipeline *hd_scene_add_pipe;  /* HD replacement, additive scene group (ABR 1): ztest, no zwrite */
     rhi_pipeline *hd_scene_sub_pipe;  /* mod textures, subtractive scene group (ABR 2): ztest, no zwrite */
     rhi_pipeline *hd_scene_qadd_pipe; /* mod textures, quarter-additive scene group (ABR 3) */
-    rhi_texture  *mat_pack_dummy;     /* 1x1 opaque white bound at set 1 for material
-                                       * draws with no pack replacement (op_pack_tex
-                                       * needs a valid RGBA descriptor either way) */
-    rhi_buffer   *scene_vb;     /* the composed scene's verts, rebuilt per frame; grows with it */
-    rhi_buffer   *scene_words;  /* a pair of texel-bound words for each vertex of scene_vb, attached to it;
-                                 * made, and written over the textured block, only while a texel filter
-                                 * covers model faces (cz_words_upload) */
-    mod_fvec      scene_wordv;  /* its host side */
-    unsigned      words_presents, words_verts;   /* composes that uploaded words, and their vertices */
-    unsigned      words_refused; /* uploads refused because the host side held fewer vertices (cz_words_upload) */
-    /* OPENPETE_BOUND_WORDS_PLANT: the texel filter announced by another thread
-     * in the middle of a compose, without the thread. The first compose runs
-     * with the filter announced throughout and sizes the words' run for its
-     * scene. Every later present starts without it, its key and depth passes
-     * included, whose reserves would else grow the run, and has it announced
-     * after the reserve of its compose. `late` plants the announcement alone;
-     * `force` also turns the compose's answer over after the reserve, the
-     * state cz_words_upload refuses. Read by
-     * tests/harness/check_bound_words.sh; a distribution build reads no plant. */
-    struct {
-        int      mode;       /* 0 unread, -1 off, 1 late, 2 force */
-        unsigned composes;
-        unsigned uploads;    /* words_presents ahead of the pack */
-        unsigned room;       /* vertices the words' run holds ahead of the pack */
-        unsigned over;       /* composes whose textured block exceeds that */
-        unsigned overrun;    /* of those, the ones that wrote words */
-    } words_plant;
-    /* OPENPETE_BOUND_CENSUS=1 (bound_census). */
-    struct {
-        int      mode;       /* 0 unread, -1 off, 1 on */
-        mod_fvec last;       /* float[6]: the last compose's screen coordinates */
-        int      last_n;     /* its triangles */
-    } bound_census;
-    /* OPENPETE_FILTER_FLIP_PLANT=1: the texture filter turned on, off and on
-     * again while the first rebuild compiles, by hand and on one thread. The
-     * run's first capture requests the filter and turns it off before it
-     * composes; the second turns it on again. Read by
-     * tests/harness/check_filter_flip.sh; a distribution build reads no plant. */
-    struct {
-        int      step;       /* 0 unread, -1 off, 1 turned on, 2 turned off, 3 on again */
-        unsigned made;       /* mod material pipelines asked for the first time in step 2 */
-    } flip_plant;
-    int           words_filter; /* 1 once a requested variant's texel filter covered model faces */
-    float         p0_cx, p0_hx, p0_hy; /* panel-0 fitted rect (clip space, cy=0) - the 4:3 CONTENT sub-rect */
-    /* Target display aspect (W/H), from --aspect. 0 = AUTO (the default):
-     * the render aspect follows the window/fullscreen shape live, filling it
-     * with no bars (update_layout re-derives on every size change). >0 =
-     * FIXED: the scene renders at this aspect and is letterboxed/pillarboxed
-     * into the window (like PsyCross), NOT stretched to fill it. Set at init
-     * from opts->aspect_w_over_h; live via openpete_native_set_aspect. */
-    float         aspect_wh;
-    /* Widescreen (Hor+) widen factor = render_aspect / 4:3, i.e. how much MORE
-     * horizontal world the render aspect reveals vs 4:3 (1.0 = plain 4:3) -
-     * window-derived under AUTO, --aspect-derived when fixed. The panel-0
-     * content mapping (scene_to_clip via p0_hx) is the centred 4:3 sub-rect;
-     * the reveal extends to ±p0_hx*ws_factor (the render rect), which openpete_view_fit_cell
-     * fits into the window with bars (none under AUTO - the rect IS the
-     * window shape). Applies to the native scene only; the psycross-mode
-     * reference blit stays 4:3. See update_layout. */
-    float         ws_factor;
-
-    /* Active PSX display region (DISPENV `disp` rect, VRAM px), from the
-     * PutDispEnv thunk. The full disp is 512x240 double-buffered (origin flips
-     * per frame). */
-    int           disp_x, disp_y, disp_w, disp_h;
-    /* Height of the DRAWENV `clip` rect (VRAM px), from the PutDrawEnv thunk:
-     * the visible viewport is clip_h tall (224) within the 240-tall disp; the
-     * 8px bands top+bottom are garbage overscan. Used to crop the
-     * native-display vertically to match the bars-free reference. */
-    int           clip_h;
-
-    /* Panel geometry: one VB of NR_PANELS*6 verts, rebuilt only when a panel's
-     * content SIZE changes. The disp/clip origins flip every frame (double
-     * buffer) but don't change geometry - they ride the per-frame material
-     * (tpage), so layout keys on sizes only. */
-    rhi_buffer   *panels_vb;
-    int           layout_win_w, layout_win_h, layout_ref_w, layout_ref_h;
-    int           layout_disp_w, layout_clip_h;
-
-    /* native_rtt: the canonical native frame each present, a sampleable render
-     * target at the reference resolution. */
-    rhi_texture  *native_rtt;
-    int           rtt_w, rtt_h;
-
-    /* Dedicated WIDESCREEN screenshot target: the native-only capture path
-     * renders the Hor+ view into this (ref_w*cap_wf × ref_h) instead of the
-     * ref-sized native_rtt, so the committed golden shows the widened content
-     * at true 16:9 with no horizontal squish. Kept separate from native_rtt
-     * (which the live/diff path keys on ref_w) so repeated captures don't churn
-     * the shared target's allocation. Only allocated when a widescreen capture
-     * runs; 4:3 captures use native_rtt as before. */
-    rhi_texture  *shot_rtt;
-    int           shot_w, shot_h;
-
-    /* Capture-time freeze backdrop: a headless capture renders the pinned
-     * freeze-backdrop source (the hold store's newest source scene) into
-     * shot_frozen at the capture's widen (freeze_src_settle), as the live
-     * present renders it into frozen_tex; the freeze overlay prefers it. */
-    freeze_target_t shot_frozen;
-
-    /* SSAA (--ssaa N): the live vk scene renders into a supersampled render
-     * target (ss_factor× the window per axis), then a fragment resolve pass
-     * box-averages it in linear light into the 1× offscreen. ss_factor is the
-     * EFFECTIVE factor - capped to the GPU's max image dimension (and reduced on
-     * an allocation failure), so a large --ssaa degrades gracefully. ssaa==1 (or
-     * ss_factor==1) disables it: the scene renders straight into the offscreen. */
-    int           ssaa;             /* requested factor (opts->ssaa, >=1) */
-    rhi_pipeline *resolve_pipe;     /* psx_sample.vert + resolve.frag (box+gamma) */
-    rhi_texture  *ss_rtt;           /* supersampled scene target (ss_w × ss_h) */
-    int           ss_w, ss_h, ss_factor;
-
-    /* Freeze-frame green overlay (pause / inventory / flight-results backdrop).
-     * frozen_tex holds the render of the freeze-backdrop source, the scene
-     * of the last world present displayed (or the newest canonical source
-     * scene in its place), drawn at the first present that is not a source
-     * (freeze_bd_edge). When the game's freeze backdrop is
-     * active, the scene draws frozen_tex desaturated + green-tinted
-     * (freeze_overlay_pipe) instead of the FT4 that samples PsyCross's VRAM
-     * scratch - so the green overlay shows OUR render and survives the
-     * end-state where PsyCross's VRAM is gone. */
-    freeze_target_t frozen_tex;       /* .valid once a source is rendered; .wf the live widen */
-    freeze_target_t frozen_prev;      /* the valid backdrop frozen_tex held before a size change */
-    uint32_t      vj_applied;         /* scene id of the last VRAM journal entry uploaded */
-    int           vj_applied_set;     /* vj_applied holds an upload */
     rhi_pipeline *freeze_overlay_pipe;/* samples frozen_tex, luma + tint (set 0) */
     rhi_pipeline *freeze_plain_pipe;  /* samples frozen_tex unaltered (set 0) */
-    rhi_buffer   *fs_quad_vb;         /* full-target (-1..1) quad, UV 0..1 (RT copies) */
-    rhi_buffer   *overlay_vb;         /* FPS overlay glyph quads (NDC), rebuilt per present */
-    rhi_buffer   *version_vb;         /* build-version line glyphs (NDC), into its SS target */
-    /* Version-line supersample: same route as the stats block, its own region
-     * and placement. The composite quad is dynamic, unlike the stats block's:
-     * its tint carries the fade, so it is rebuilt every present rather than
-     * only on a resize. */
-    rhi_texture  *ver_ss;
-    int           ver_ss_w, ver_ss_h;
-    rhi_buffer   *ver_quad_vb;
-    rhi_buffer   *mod_ovl_vb;         /* mod draw-service overlay (rects + text glyphs, NDC), rebuilt per present */
-    rhi_buffer   *menu_vb;            /* in-game settings menu panel/border/selection quads (NDC) */
-    rhi_buffer   *menu_glyph_vb;      /* in-game settings menu 3D glyph text (NDC, depth-tested) */
-
-    /* FPS-overlay 4× supersample: the glyphs render into ovl_ss (RGBA,
-     * OVL_SS_FACTOR× the overlay region), then ovl_resolve_pipe box-downsamples +
-     * straight-alpha-blends them onto the offscreen via the ovl_quad rect - so the
-     * corner counter is anti-aliased regardless of window/render res. See
-     * draw_perf_overlay. */
-    rhi_texture  *ovl_ss;
-    int           ovl_ss_w, ovl_ss_h;
-    unsigned      ovl_ss_gen;         /* bumped on each (re)creation of ovl_ss */
-    ovl_ss_key_t  ovl_ss_held;        /* what ovl_ss holds (prepare_perf_overlay_ss); gen 0: nothing */
-    unsigned long long ovl_ss_rasters, ovl_ss_reused;   /* rasters run, presents that reused one */
+    rhi_pipeline *resolve_pipe;     /* psx_sample.vert + resolve.frag (box+gamma) */
     rhi_pipeline *ovl_resolve_pipe;   /* overlay_resolve.frag, box + straight alpha, RHI_BLEND_ALPHA */
-    rhi_buffer   *ovl_quad_vb;        /* composite quad at the overlay's screen rect */
-    int           ovl_quad_win_w, ovl_quad_win_h;
-    float         ovl_quad_ox, ovl_quad_oy; /* overlay-space top-left the quad was built at (the anchor ledger's placement for the perf block) */
-    float         ovl_quad_rw, ovl_quad_rh; /* region the quad was built at (follows the pushed extent) */
-
-    /* Settings-menu glyph/border supersample: same idea as ovl_ss but sized to the
-     * menu PANEL rect (much larger). The glyph+border layer renders into menu_ss at
-     * MENU_SS_FACTOR×, then reuses ovl_resolve_pipe to box-downsample + alpha-blend
-     * it onto the offscreen via menu_quad - so the 3D menu text is anti-aliased. */
-    rhi_texture  *menu_ss;
-    int           menu_ss_w, menu_ss_h;
-    rhi_buffer   *menu_quad_vb;       /* composite quad at the panel rect */
-    int           menu_quad_win_w, menu_quad_win_h;
-
-    /* OSD toast supersample: a FIXED grid of OPENPETE_OSD_MAX slots, one per
-     * possible live toast, rebuilt only on resize. Each present the compositor
-     * draws one quad per toast sampling that toast's slot sub-rect, tinted by
-     * its fade alpha (the resolve shader modulates by the quad's vertex
-     * colour). Quads ride the per-present menu_vb ring: a sliding toast moves
-     * its quad EVERY present, so a single buffer rewritten under wait_idle -
-     * fine for chrome that only moves on a resize - would idle the device on
-     * every frame of every animation. */
-    rhi_texture  *osd_ss;
-    int           osd_ss_w, osd_ss_h;
-    /* One slot's 1x pixel extent, packed into a single word: written here on
-     * the present thread when the grid is (re)built, read on the sim thread by
-     * the glyph builder that lays out against it. Two ints would tear on a
-     * resize - one tick of boxes laid out to a width and a height that were
-     * never a pair - which is the same class as the perf region rect above,
-     * and cheaper to close than to reason about. */
-    uint64_t      osd_slot_px;   /* grid w | grid h << 32, 1x pixels */
-    rhi_buffer   *osd_glyph_vb;       /* toast glyphs + frames (NDC, depth-tested) */
-    rhi_buffer   *osd_quad_vb;        /* one composite quad per visible toast */
-    rhi_buffer   *osd_panel_vb;       /* the toasts' subtractive panels */
-
-    /* Depth-aware decal infrastructure: the WORLD-opaque depth PRE-PASS.
-     * Rendered ONCE per present in the FULL-EXTENT PSX mapping at
-     * max(ref, window) resolution; every consumer pass (native_rtt / SSAA /
-     * offscreen panel / screenshots) samples it by PSX screen coord through the
-     * same affine - no per-target re-render and no per-target alignment
-     * contract. opaque_depth allocates lazily on the first present whose scene
-     * carries a Spyro shadow (blend-3 untextured tris); NULL means the decal
-     * falls back to the plain depth-tested subtractive pipe. Reusable by future
-     * depth-aware passes (glow auras, soft particles). */
-    rhi_pipeline *prepass_pipe;       /* pre-pass backstop: depth + packed depth in colour */
-    rhi_pipeline *prepass_depth_pipe; /* pre-pass WORLD_FILL backing: depth only (colour-write-off) */
-    rhi_pipeline *prepass_tex_pipe;   /* WORLD pre-pass raster: footprint depth, packed depth blended where it paints */
-    rhi_texture  *opaque_depth;       /* rhi_create_render_target_depth_sampled */
-    int           od_w, od_h;         /* current opaque_depth allocation */
-    int           od_off;             /* OPENPETE_DEPTH_PREPASS=0 in force (depth_prepass_enabled) */
-    unsigned      od_off_epoch;       /* registry env epoch od_off was read at */
-    int           od_off_logged;      /* the off state has been logged since it began */
-    /* The shadow decals' opaque depth while the pre-pass is off: the terrain
-     * key image's owner view-Z as pre-pass-encoded depth, per scene target
-     * (key_opaque_depth.frag). Made only while the pre-pass is off. */
-    rhi_texture  *kod;                /* rhi_create_render_target_depth_sampled, key-image extent */
-    int           kod_w, kod_h;       /* current kod allocation */
-    rhi_pipeline *kod_pipe;           /* key_opaque_depth.frag, made on first need */
-    int           kod_failed;         /* the pipe or target could not be made: fallback for the run */
-    int           kod_ready;          /* kod holds the depth of the target whose key pass ran last */
-    float         kod_vw, kod_vh;     /* the viewport key_opaque_depth_pass filled */
-    unsigned      kod_passes;         /* key_opaque_depth_pass draws, for the engagement line */
-    rhi_buffer   *prepass_vb;         /* WORLD-opaque clip geometry, one batched draw */
+    rhi_pipeline *occl_pipe;          /* occl_downsample.frag: prepass depth -> grid (may be NULL) */
+    rhi_pipeline *gouraud_mark_pipe;  /* WORLD-opaque untextured + stencil-MARK coverage (may be NULL -> plain pipe, no hole-fill) */
+    rhi_pipeline *gouraud_fill_pipe;  /* WORLD_FILL LP backing, stencil TEST_ZERO (paints only unmarked pixels; may be NULL -> no hole-fill) */
     rhi_pipeline *terrain_key_pipe;   /* HP key pass (terrain_key.vert) */
     rhi_pipeline *terrain_key_tex_pipe; /* textured keyed faces: alpha-aware
                                          * cutout (psx_key_cutout.frag) - keys
                                          * exist only on opaque texels */
-    rhi_buffer   *terrain_key_vb;     /* HP-opaque clip geometry, per-present ring */
-    rhi_texture  *terrain_key_depth;  /* terrain og-key image (set 2) */
-    rhi_texture  *moby_key_depth;     /* prop TRUE-depth image (set 3) - split so
-                                       * the near-band embed rule sees curated
-                                       * prop faces only */
-    rhi_texture  *actor_key_depth;    /* moby og-key image (set 1): opaque ACTOR
-                                       * keys, split from set 2 so fragments can
-                                       * scope a moby's paint-over by their own
-                                       * TRUE depth while terrain-vs-terrain
-                                       * keeps contesting authored keys. Its
-                                       * colour holds the moby identity owning
-                                       * each key texel (op_akey_id) */
-    rhi_texture  *actor_pkey_depth;   /* per-pixel actor key image (set 1
-                                       * bindings 2 and 3): the same opaque
-                                       * ACTOR faces at their per-pixel
-                                       * moby-against-moby key (akc), and the
-                                       * owning moby identity; read by the
-                                       * moby-against-moby arm alone */
-    rhi_texture  *moby_rank_rt;       /* moby og-RANK image (set 4): RGBA8
-                                       * (rank lo, rank hi, moby ordinal) of the
-                                       * LAST-painted ranked face per pixel -
-                                       * the same-moby painter select input */
-    uint8_t       key_order_packed; /* a key face packed since the last key pass began
-                                     * carries a key-order owner mark; 1 from a key
-                                     * image (re)allocation to the next pack */
-    uint8_t       key_clean[NR_KI_N]; /* per NR_KI_* image: 1 while it holds exactly its
-                                       * pass's clear, so an empty batch's pass would
-                                       * rewrite the same bits; 0 after a drawn batch
-                                       * and on every (re)allocation */
     rhi_pipeline *moby_rank_pipe;     /* untextured ranked faces (moby_rank.vert/.frag) */
     rhi_pipeline *moby_rank_cutout_pipe; /* textured: alpha-aware cutout - rank
                                           * exists only on opaque texels */
-    int           tk_w, tk_h;         /* current key-image allocations (shared dims) */
-    rhi_texture  *moby_shell_rt;      /* moby front-shell image (set 5 of the
-                                       * ACTOR _shell twins): depth = the
-                                       * nearest blended face of a front-shell
-                                       * record, colour = its owner
-                                       * (moby_shell.glsl); NULL with the shell off */
-    rhi_texture  *moby_shell_intr_rt; /* its intruder image (set 6): depth = the
-                                       * nearest intruder candidate of anything
-                                       * else behind the shell (moby_shell_intr.frag) */
+    rhi_pipeline *gouraud_hud_pipes[NR_BLEND_CLASSES]; /* HUD overlay and panels: UNTEXTURED gouraud, depth-test OFF (on top), one pipe per blend class */
+    rhi_pipeline *scene_tex_hud_pipes[NR_HUD_TEX_PIPES]; /* HUD overlay: textured (VRAM sampler), depth-test OFF (on top), one pipe per texel STP selection and blend class */
     rhi_pipeline *moby_shell_pipe;    /* the shell pre-pass: psx_scene.vert + moby_shell.frag */
     rhi_pipeline *moby_shell_intr_pipe; /* the intruder pre-pass: psx_scene.vert + moby_shell_intr.frag */
-    rhi_buffer   *moby_shell_vb;      /* the shell pre-pass vertices, one generation per scene target */
-    nr_shell_twin shell_twins[NR_SHELL_TWINS]; /* opaque ACTOR pipes and their shell twins */
-    int           shell_twin_n;
-    rhi_pipeline *occl_pipe;          /* occl_downsample.frag: prepass depth -> grid (may be NULL) */
-    rhi_texture  *occl_grid;          /* OCCL_GW×OCCL_GH grid RT (may be NULL -> no culling) */
-    rhi_texture  *occl_rows;          /* OCCL_GW×od_h row-reduced pre-pass, the grid's source (NULL -> no culling) */
-} s_nr;
+} nr_eager_set;
 
-/* When set, draw_native_scene maps the PSX screen to the FULL render target
- * (clip -1..1) instead of panel-0's window rect - used when rendering into
- * native_rtt for the diff pass (native_rtt IS the frame, no panel inset). */
-static int s_render_full_extent = 0;
-/* Horizontal divisor for the full-extent mapping. 1.0 = the 4:3 view fills the
- * target (native_rtt / diff). >1.0 = the Hor+ WIDESCREEN view fills the target:
- * the 4:3 content compresses to the centre (1/wf) and the revealed side world
- * fills out to ±1 - used to capture the freeze backdrop at the widescreen extent
- * so the pause/exit backdrop fills a widescreen window (not pillarboxed). */
-static float s_render_freeze_wf = 1.0f;
+static nr_eager_set s_pipes;
+
+/* The twins of the eager pipelines: each has its stock pipeline's description
+ * with another fragment stage and is drawn in its place: the cover twins where
+ * a portal preview must show, the shell twins on the opaque ACTOR faces. */
+typedef struct {
+    nr_cover_twin cover[NR_COVER_TWINS]; /* every CPU-fed blended world pipe and its portal cover twin (cover_family_create) */
+    int           cover_n;
+    nr_shell_twin shell[NR_SHELL_TWINS]; /* opaque ACTOR pipes and their shell twins */
+    int           shell_n;
+} nr_twin_set;
+static nr_twin_set s_twins;
+
+/* OPENPETE_BOUND_WORDS_PLANT: the texel filter announced by another thread
+ * in the middle of a compose, without the thread. The first compose runs
+ * with the filter announced throughout and sizes the words' run for its
+ * scene. Every later present starts without it, its key and depth passes
+ * included, whose reserves would else grow the run, and has it announced
+ * after the reserve of its compose. `late` plants the announcement alone;
+ * `force` also turns the compose's answer over after the reserve, the
+ * state cz_words_upload refuses. Read by
+ * tests/harness/check_bound_words.sh; a distribution build reads no plant. */
+typedef struct {
+    int      mode;       /* 0 unread, -1 off, 1 late, 2 force */
+    unsigned composes;
+    unsigned uploads;    /* words_presents ahead of the pack */
+    unsigned room;       /* vertices the words' run holds ahead of the pack */
+    unsigned over;       /* composes whose textured block exceeds that */
+    unsigned overrun;    /* of those, the ones that wrote words */
+} nr_words_plant;
+static nr_words_plant s_words_plant;
+
+/* OPENPETE_BOUND_CENSUS=1 (bound_census). */
+typedef struct {
+    int      mode;       /* 0 unread, -1 off, 1 on */
+    mod_fvec last;       /* float[6]: the last compose's screen coordinates */
+    int      last_n;     /* its triangles */
+} nr_bound_census;
+static nr_bound_census s_bound_census;
+
+/* OPENPETE_FILTER_FLIP_PLANT=1: the texture filter turned on, off and on
+ * again while the first rebuild compiles, by hand and on one thread. The
+ * run's first capture requests the filter and turns it off before it
+ * composes; the second turns it on again. Read by
+ * tests/harness/check_filter_flip.sh; a distribution build reads no plant. */
+typedef struct {
+    int      step;       /* 0 unread, -1 off, 1 turned on, 2 turned off, 3 on again */
+    unsigned made;       /* mod material pipelines asked for the first time in step 2 */
+} nr_flip_plant;
+static nr_flip_plant s_flip_plant;
+
+nr_device s_nr;
+
+/* How a PSX screen point lands in an image, made once per image and passed
+ * to everything that maps, packs, scissors or fills a uniform with it.
+ * Two forms: the window layout's picture area (nr_view_panel) and a picture
+ * that is the whole image (nr_view_full). The map is in clip space, so one
+ * view serves targets of any size: the supersampled target of --ssaa and the
+ * window's image share theirs. The display width and rows of the PSX screen
+ * are the scene's and stand apart (scene_to_clip). */
+typedef struct {
+    int   full;             /* 1: the picture is the whole image */
+    float wf;               /* the picture's Hor+ widen: its width over that of its 4:3 content;
+                             * the whole-image map divides clip x by it, which centres the
+                             * content and leaves the sides to the revealed world */
+    float x_base, x_span;   /* the layout's 4:3 content rect, clip space: x = x_base + nx * x_span, */
+    float y_base, y_span;   /* y = y_base - ny * y_span; the whole-image map reads neither */
+    float l, r, t, b;       /* the picture's edges, clip space: what the cover quads span */
+    openpete_px_rect_t rect; /* the pixels of the layout's picture area in the window's image */
+} nr_view;
+
+/* scene_to_clip's inputs, prepared once for a batch of faces: a view's terms
+ * and the PSX screen's size, with the one live setting the face packer
+ * reads. */
+typedef struct {
+    float x_base, x_span, y_base, y_span, wf;   /* nr_view's */
+    int   full;
+    float disp_w, clip_h, band;   /* the PSX screen: its width, the visible lines, the cropped lines above them */
+    int   tint;                   /* rhi_terrain_source_tint */
+} nr_clip_map;
+
+/* What every draw of one picture reads and no draw changes. */
+typedef struct {
+    const nr_view *view;    /* the mapping its vertices were packed with */
+} nr_draw;
 
 /* --resolution state. bits is the value latched for this present (packed,
  * openpete_render_res_pack); explicit is set when a flag, the config key or a
@@ -6867,24 +5161,8 @@ static struct {
 static bool s_isolation = false;
 void openpete_native_set_isolation(bool on) { s_isolation = on; }
 
-/** @brief Fill six vertices, two triangles, with a clip-space rect carrying one vertex colour.
- *
- * VRAM is uploaded top-down, so a VRAM panel passes v0 < v1; a bottom-up
- * GL readback passes v0 > v1. The colour is written to every vertex; the
- * version stamp and OSD toast quads use it for their tint and alpha, and
- * build_panel passes opaque white.
- * @param out Receives the vertices, triangles tl-tr-br and tl-br-bl.
- * @param cx Rect centre x, clip space.
- * @param cy Rect centre y, clip space.
- * @param hx Half-extent x.
- * @param hy Half-extent y.
- * @param u0 Texture u at the left edge.
- * @param v0 Texture v at the top edge.
- * @param u1 Texture u at the right edge.
- * @param v1 Texture v at the bottom edge.
- * @param rgba Vertex colour, packed RGBA8. */
-static void build_panel_tinted(rhi_vertex out[6], float cx, float cy, float hx, float hy,
-                               float u0, float v0, float u1, float v1, uint32_t rgba)
+void nr_build_panel_tinted(rhi_vertex out[6], float cx, float cy, float hx, float hy,
+                           float u0, float v0, float u1, float v1, uint32_t rgba)
 {
     const rhi_vertex tl = { cx - hx, cy + hy, 0.0f, u0, v0, rgba, 0, .w = 0.0f };
     const rhi_vertex tr = { cx + hx, cy + hy, 0.0f, u1, v0, rgba, 0, .w = 0.0f };
@@ -6893,22 +5171,10 @@ static void build_panel_tinted(rhi_vertex out[6], float cx, float cy, float hx, 
     out[0] = tl; out[1] = tr; out[2] = br;
     out[3] = tl; out[4] = br; out[5] = bl;
 }
-/** @brief Build the six vertices of an untinted textured rectangle.
- *
- * build_panel_tinted with a white vertex colour.
- * @param out Receives two triangles, six vertices, at z 0.
- * @param cx Rect centre x, clip space.
- * @param cy Rect centre y, clip space.
- * @param hx Half-extent x, clip space.
- * @param hy Half-extent y, clip space.
- * @param u0 Texture u at the left edge.
- * @param v0 Texture v at the top edge.
- * @param u1 Texture u at the right edge.
- * @param v1 Texture v at the bottom edge. */
-static void build_panel(rhi_vertex out[6], float cx, float cy, float hx, float hy,
-                        float u0, float v0, float u1, float v1)
+void nr_build_panel(rhi_vertex out[6], float cx, float cy, float hx, float hy,
+                    float u0, float v0, float u1, float v1)
 {
-    build_panel_tinted(out, cx, cy, hx, hy, u0, v0, u1, v1, 0xFFFFFFFFu);
+    nr_build_panel_tinted(out, cx, cy, hx, hy, u0, v0, u1, v1, 0xFFFFFFFFu);
 }
 
 /** @brief Destroy every member of a blend family and clear its slots.
@@ -7181,7 +5447,7 @@ static int shell_family_create(rhi_device* dev, const nr_shell_src* src, int n,
  * @param built Nonzero when the front shell was built. */
 static void shell_pipes_report(int built)
 {
-    if (built && (!s_nr.moby_shell_pipe || !s_nr.moby_shell_intr_pipe || !s_nr.moby_shell_vb))
+    if (built && (!s_pipes.moby_shell_pipe || !s_pipes.moby_shell_intr_pipe || !s_nr.moby_shell_vb))
         OPL_ERROR_F("native", "moby front-shell pass unavailable; opaque ACTOR faces draw at true depth");
 }
 
@@ -7313,40 +5579,18 @@ static int nr_device_knobs_install(void)
     return (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "false")) ? 0 : 1;
 }
 
-/** @brief Return the physical device the game-neutral tiers request: --gpu, else OPENPETE_VK_DEVICE, else NULL.
- *
- * Read with openpete_config_device_value, so the launcher's device and a
- * headless run's take the same value; the two spellings share one winner,
- * so the higher tier's spelling answers and the flag beats the variable.
- * @return The value, or NULL for the automatic pick. */
-static const char *nr_device_gpu_choice(void)
+const char *nr_device_gpu_choice(void)
 {
     const char *v = openpete_config_device_value("--gpu");
     return v ? v : openpete_config_device_value("OPENPETE_VK_DEVICE");
 }
 
-/** @brief Apply a game or disc scope's present mode to the created device through the live path.
- *
- * The present mode is the device-creation knob a game or disc scope still
- * applies to: when the full resolution (opts->vsync, OPENPETE_PRESENT_MODE)
- * differs from the game-neutral one the device was created with, the
- * swapchain is flagged for recreation with it (rhi_set_present_mode_name,
- * rhi_set_vsync) and the change is logged.
- * @param dev The created device.
- * @param opts The session options, from the full resolution.
- * @param created_vsync The vsync preference the device was created with. */
-static void nr_apply_scoped_present(rhi_device *dev, const openpete_options_t *opts,
-                                    int created_vsync)
+int nr_device_prepare(void)
 {
-    const char *created_mode = openpete_config_device_value("OPENPETE_PRESENT_MODE");
-    const char *mode = openpete_config_env("OPENPETE_PRESENT_MODE");
-    const int mode_differs = strcmp(created_mode ? created_mode : "", mode ? mode : "") != 0;
-    if (opts->vsync == created_vsync && !mode_differs) return;
-    rhi_set_present_mode_name(dev, mode);
-    rhi_set_vsync(dev, opts->vsync);
-    OPL_INFO_F("native", "present mode: scoped value applied after device creation "
-               "(vsync %d -> %d, mode %s -> %s)", created_vsync, opts->vsync,
-               created_mode ? created_mode : "-", mode ? mode : "-");
+    const int created_vsync = nr_device_knobs_install();
+    nr_set_pipeline_cache_dir();
+    nr_set_create_hooks();
+    return created_vsync;
 }
 
 static void nr_precompile(void);
@@ -7649,9 +5893,8 @@ static void nr_eager_descs_init(nr_eager_descs *d)
         .blend = RHI_BLEND_NONE, .depth_test = true, .stencil = RHI_STENCIL_TEST_ZERO,
         .uses_vram = false, .push_const_size = 0,
     };
-    /* Semi-transparent UNTEXTURED gouraud pipeline: the Spyro silhouette
-     * shadow (func_80059A48) is a POLY_G3 strip with ABE set (ABR mode 0,
-     * (B+F)/2) - untextured, so it can't go through the textured-blend pipe.
+    /* Semi-transparent UNTEXTURED gouraud pipeline, for a primitive with ABE
+     * set in ABR mode 0 ((B+F)/2) that the textured-blend pipe cannot take.
      * RHI_BLEND_ALPHA = src*a + dst*(1-a); the feeder sets vertex alpha = 128
      * (~0.5) so the result is (B+F)/2, reproducing mode 0. depth_write_off: the
      * shadow tests against opaque geometry (a wall/ground occludes it) but
@@ -8042,7 +6285,7 @@ static void nr_eager_descs_init(nr_eager_descs *d)
     /* FPS-overlay supersample resolve: like resolve_desc but alpha-aware
      * (overlay_resolve.frag) and alpha-blended, to composite the downsampled
      * glyphs over the scene. Optional - draw_perf_overlay falls back to a direct
-     * 1× draw if this (or ovl_quad_vb) didn't come up. */
+     * 1× draw if this (or the stats block's quad) didn't come up. */
     d->ovl_resolve_desc = (rhi_pipeline_desc){
         .vert_spv = "psx_sample.vert.spv",
         .frag_spv = "overlay_resolve.frag.spv",
@@ -8095,6 +6338,7 @@ static void nr_eager_descs_init(nr_eager_descs *d)
  * as offsets into nr_eager_descs and nr_eager_set. */
 typedef struct { size_t desc, pipe; } nr_eager_row;
 #define NR_EAGER_ROW(n) { offsetof(nr_eager_descs, n##_desc), offsetof(nr_eager_set, n##_pipe) }
+#define NR_FILTERED_ROW(n) { offsetof(nr_eager_descs, n##_desc), offsetof(nr_eager_set, filtered.n##_pipe) }
 
 /* The first batch before the HUD families, in create order. */
 static const nr_eager_row k_eager_first[] = {
@@ -8102,20 +6346,20 @@ static const nr_eager_row k_eager_first[] = {
     NR_EAGER_ROW(gouraud_sub), NR_EAGER_ROW(gouraud_sub_ztest), NR_EAGER_ROW(gouraud_sub_fade),
     NR_EAGER_ROW(prepass), NR_EAGER_ROW(prepass_depth), NR_EAGER_ROW(prepass_tex),
     NR_EAGER_ROW(gouraud_add), NR_EAGER_ROW(gouraud_noz), NR_EAGER_ROW(portal_mask),
-    NR_EAGER_ROW(scene_tex), NR_EAGER_ROW(scene_tex_blend), NR_EAGER_ROW(scene_tex_add),
-    NR_EAGER_ROW(scene_tex_qadd), NR_EAGER_ROW(gouraud_qadd), NR_EAGER_ROW(scene_tex_sub),
-    NR_EAGER_ROW(scene_tex_sub_decal),
+    NR_FILTERED_ROW(scene_tex), NR_FILTERED_ROW(scene_tex_blend), NR_FILTERED_ROW(scene_tex_add),
+    NR_FILTERED_ROW(scene_tex_qadd), NR_EAGER_ROW(gouraud_qadd), NR_FILTERED_ROW(scene_tex_sub),
+    NR_FILTERED_ROW(scene_tex_sub_decal),
 };
 /* The first batch after the HUD families, in create order. The HD pipes,
  * the overlay resolve, the occlusion downsample, the hole-fill set and the
  * key pass are optional: NULL turns their feature off. */
 static const nr_eager_row k_eager_rest[] = {
     NR_EAGER_ROW(hd_tex), NR_EAGER_ROW(hd_cutout), NR_EAGER_ROW(hd_cutout_mark),
-    NR_EAGER_ROW(gouraud_punch), NR_EAGER_ROW(scene_tex_punch), NR_EAGER_ROW(hd_cutout_punch),
+    NR_EAGER_ROW(gouraud_punch), NR_FILTERED_ROW(scene_tex_punch), NR_EAGER_ROW(hd_cutout_punch),
     NR_EAGER_ROW(hd_scene_blend), NR_EAGER_ROW(hd_scene_add), NR_EAGER_ROW(hd_scene_sub),
     NR_EAGER_ROW(hd_scene_qadd), NR_EAGER_ROW(freeze_overlay),
     NR_EAGER_ROW(freeze_plain), NR_EAGER_ROW(resolve), NR_EAGER_ROW(ovl_resolve),
-    NR_EAGER_ROW(occl), NR_EAGER_ROW(gouraud_mark), NR_EAGER_ROW(scene_tex_mark),
+    NR_EAGER_ROW(occl), NR_EAGER_ROW(gouraud_mark), NR_FILTERED_ROW(scene_tex_mark),
     NR_EAGER_ROW(gouraud_fill), NR_EAGER_ROW(terrain_key), NR_EAGER_ROW(portal_far),
 };
 
@@ -8143,8 +6387,8 @@ static void nr_eager_settle(rhi_device *dev, nr_eager_set *p, int key_vb_ok)
 {
     blend_family_settle(dev, p->gouraud_hud_pipes, 1);
     blend_family_settle(dev, p->scene_tex_hud_pipes, OPENPETE_STP_SELS);
-    if (!p->gouraud_mark_pipe || !p->scene_tex_mark_pipe || !p->gouraud_fill_pipe) {
-        rhi_pipeline **fill[3] = { &p->gouraud_mark_pipe, &p->scene_tex_mark_pipe,
+    if (!p->gouraud_mark_pipe || !p->filtered.scene_tex_mark_pipe || !p->gouraud_fill_pipe) {
+        rhi_pipeline **fill[3] = { &p->gouraud_mark_pipe, &p->filtered.scene_tex_mark_pipe,
                                    &p->gouraud_fill_pipe };
         for (int i = 0; i < 3; i++) {
             if (*fill[i]) rhi_destroy_pipeline(dev, *fill[i]);
@@ -8237,12 +6481,12 @@ static int nr_eager_twins(rhi_device *dev, const nr_eager_descs *d, nr_eager_set
     const nr_cover_src cover_src[] = {
         { &d->gouraud_blend_desc, p->gouraud_blend_pipe, 0 }, { &d->gouraud_add_desc, p->gouraud_add_pipe, 0 },
         { &d->gouraud_sub_ztest_desc, p->gouraud_sub_ztest_pipe, 0 }, { &d->gouraud_qadd_desc, p->gouraud_qadd_pipe, 0 },
-        { &d->scene_tex_blend_desc, p->scene_tex_blend_pipe, 0 }, { &d->scene_tex_add_desc, p->scene_tex_add_pipe, 0 },
-        { &d->scene_tex_sub_desc, p->scene_tex_sub_pipe, 0 }, { &d->scene_tex_qadd_desc, p->scene_tex_qadd_pipe, 0 },
+        { &d->scene_tex_blend_desc, p->filtered.scene_tex_blend_pipe, 0 }, { &d->scene_tex_add_desc, p->filtered.scene_tex_add_pipe, 0 },
+        { &d->scene_tex_sub_desc, p->filtered.scene_tex_sub_pipe, 0 }, { &d->scene_tex_qadd_desc, p->filtered.scene_tex_qadd_pipe, 0 },
         { &d->hd_scene_blend_desc, p->hd_scene_blend_pipe, 0 }, { &d->hd_scene_add_desc, p->hd_scene_add_pipe, 0 },
         { &d->hd_scene_sub_desc, p->hd_scene_sub_pipe, 0 }, { &d->hd_scene_qadd_desc, p->hd_scene_qadd_pipe, 0 },
         { &d->gouraud_desc, p->gouraud_pipe, 1 }, { &d->gouraud_mark_desc, p->gouraud_mark_pipe, 1 },
-        { &d->scene_tex_desc, p->scene_tex_pipe, 1 }, { &d->scene_tex_mark_desc, p->scene_tex_mark_pipe, 1 },
+        { &d->scene_tex_desc, p->filtered.scene_tex_pipe, 1 }, { &d->scene_tex_mark_desc, p->filtered.scene_tex_mark_pipe, 1 },
         { &d->hd_cutout_desc, p->hd_cutout_pipe, 1 }, { &d->hd_cutout_mark_desc, p->hd_cutout_mark_pipe, 1 },
         { &d->gouraud_fill_desc, p->gouraud_fill_pipe, 1 },
     };
@@ -8250,7 +6494,7 @@ static int nr_eager_twins(rhi_device *dev, const nr_eager_descs *d, nr_eager_set
                                       (int)(sizeof cover_src / sizeof cover_src[0]), o->cover);
     const nr_shell_src shell_src[] = {
         { &d->gouraud_desc, p->gouraud_pipe }, { &d->gouraud_mark_desc, p->gouraud_mark_pipe },
-        { &d->scene_tex_desc, p->scene_tex_pipe }, { &d->scene_tex_mark_desc, p->scene_tex_mark_pipe },
+        { &d->scene_tex_desc, p->filtered.scene_tex_pipe }, { &d->scene_tex_mark_desc, p->filtered.scene_tex_mark_pipe },
         { &d->hd_cutout_desc, p->hd_cutout_pipe }, { &d->hd_cutout_mark_desc, p->hd_cutout_mark_pipe },
     };
     *o->shell_n = shell_family_create(dev, shell_src,
@@ -8366,165 +6610,10 @@ static void nr_compile_stage_predict(rhi_device *dev, const openpete_options_t *
     s_pre.wanted = 1;
 }
 
-/** @brief Report whether this run compiles its pipelines synchronously at first draw.
- *
- * A headless run and a run that captures intermediate presents are
- * synchronous: no compile worker races the captured image, and their
- * pipelines go to the headless class of the pipeline cache.
- * @param headless The run has no window.
- * @param opts The parsed options; reads the intermediate-screenshot count.
- * @return true for a synchronous run. */
-static bool nr_run_is_synchronous(bool headless, const openpete_options_t *opts)
+bool nr_run_is_synchronous(bool headless, const openpete_options_t *opts)
 {
     return headless || opts->screenshot_intermediate_count > 0;
 }
-
-/* The position the next launcher window is created at
- * (openpete_native_launcher_set_position); set = 0 for the system's choice,
- * centre = 1 to centre on the display holding x,y. */
-static struct { int set, centre, x, y; } s_launch_pos;
-
-void openpete_native_launcher_set_position(int x, int y, int centre)
-{
-    s_launch_pos.set = 1;
-    s_launch_pos.centre = centre != 0;
-    s_launch_pos.x = x;
-    s_launch_pos.y = y;
-}
-
-/* The game window's state when the teardown destroyed it, for the
- * relaunched launcher to open in (openpete_native_window_final_state), and
- * the window's windowed geometry the teardown records for a fullscreen
- * window: windowed is the geometry (not fullscreen, not maximized) the
- * window had when it last entered fullscreen through nr_set_fullscreen, or
- * the geometry a fullscreen launcher window was created to return to;
- * windowed.known = 0 when the window has had none. The one window of the
- * process (the launcher's, then the adopted game window) owns windowed. */
-static struct {
-    int recorded, fullscreen, maximized, x, y, w, h;
-    struct { int known, x, y, w, h; } windowed;
-} s_final_window;
-
-/** @brief Switch a window into or out of borderless-desktop fullscreen, first recording its windowed geometry when it enters from a window that is neither fullscreen nor maximized.
- *
- * SDL keeps the geometry a fullscreen window returns to but does not report
- * it; the record (s_final_window.windowed) is what the window's teardown
- * hands to the relaunched launcher, which leaves fullscreen to that
- * geometry.
- * @param win The window.
- * @param on true to enter fullscreen, false to leave it. */
-static void nr_set_fullscreen(SDL_Window *win, bool on)
-{
-    const SDL_WindowFlags f = SDL_GetWindowFlags(win);
-    if (on && !(f & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
-        SDL_GetWindowPosition(win, &s_final_window.windowed.x, &s_final_window.windowed.y);
-        SDL_GetWindowSize(win, &s_final_window.windowed.w, &s_final_window.windowed.h);
-        s_final_window.windowed.known = s_final_window.windowed.w > 0 && s_final_window.windowed.h > 0;
-    }
-    if (on) SDL_SetWindowFullscreenMode(win, NULL);  /* borderless desktop */
-    SDL_SetWindowFullscreen(win, on);
-}
-
-/** @brief Resolve the stored launcher position to SDL window coordinates: the stored point, or SDL_WINDOWPOS_CENTERED_DISPLAY of the display holding it.
- *
- * @param x Receives the x coordinate.
- * @param y Receives the y coordinate. */
-static void nr_launch_pos_resolve(int *x, int *y)
-{
-    *x = s_launch_pos.x;
-    *y = s_launch_pos.y;
-    if (!s_launch_pos.centre) return;
-    const SDL_Point pt = {s_launch_pos.x, s_launch_pos.y};
-    const SDL_DisplayID d = SDL_GetDisplayForPoint(&pt);   /* 0: SDL centres on the primary */
-    *x = *y = (int)SDL_WINDOWPOS_CENTERED_DISPLAY(d);
-}
-
-/** @brief Create the launcher's window, at the position openpete_native_launcher_set_position stored when one is set, else on the display --monitor names.
- *
- * A fullscreen window created at a position takes the display that
- * position lies on.
- * @param opts Session options.
- * @param title The window title.
- * @param w The width, window coordinates.
- * @param h The height.
- * @param flags The window flags.
- * @return The window, or NULL. */
-static SDL_Window *nr_create_launcher_window(const openpete_options_t *opts, const char *title,
-                                             int w, int h, SDL_WindowFlags flags)
-{
-    if (!s_launch_pos.set) return nr_create_window_on_monitor(opts, title, w, h, flags);
-    int x, y;
-    nr_launch_pos_resolve(&x, &y);
-    SDL_Window *win = nr_create_window_at(title, w, h, flags, 1, x, y);
-    OPL_INFO_F("native", "launcher window created %s %d,%d", s_launch_pos.centre ? "centred on the display at" : "at",
-               s_launch_pos.x, s_launch_pos.y);
-    return win;
-}
-
-int openpete_native_launcher_open(const openpete_options_t *opts, int win_w, int win_h,
-                                  int open, const char *title)
-{
-    if (s_launch.dev) return 0;
-    int w, h;
-    nr_resolve_window_size(opts, win_w, win_h, &w, &h);
-    /* The window belongs to the calling thread, the one that pumps its
-     * events: Win32 delivers a window's messages only to its creator. */
-    SDL_Window *win = s_precreated_win;
-    s_precreated_win = NULL;
-    if (win && s_launch_pos.set) {
-        int x, y;
-        nr_launch_pos_resolve(&x, &y);
-        SDL_SetWindowPosition(win, x, y);
-    }
-    const SDL_WindowFlags flags = nr_window_flags(opts, open);
-    /* A fullscreen window created at a stored position returns to it at the
-     * created size; a centred or system-chosen one has no geometry recorded. */
-    s_final_window.windowed.known = !win && s_launch_pos.set && !s_launch_pos.centre &&
-                                    (flags & SDL_WINDOW_FULLSCREEN) && !(flags & SDL_WINDOW_MAXIMIZED);
-    s_final_window.windowed.x = s_launch_pos.x;
-    s_final_window.windowed.y = s_launch_pos.y;
-    s_final_window.windowed.w = w;
-    s_final_window.windowed.h = h;
-    if (!win) win = nr_create_launcher_window(opts, title ? title : "openpete", w, h, flags);
-    s_launch_pos.set = 0;
-    if (!win) {
-        snprintf(s_launch_error, sizeof s_launch_error,
-                 "The window could not be created (%s).", SDL_GetError());
-        OPL_ERROR_F("native", "%s", s_launch_error);
-        return -1;
-    }
-    /* Before a game is picked the window carries the OpenPete mark; bring-up
-     * replaces it with the picked game's icon (nr_apply_game_window_icon). */
-    nr_set_window_icon(win, openpete_mark_icon.rgba, openpete_mark_icon.w, openpete_mark_icon.h,
-                       "OpenPete mark");
-    /* Window, instance and device come from the game-neutral tiers, so a
-     * device created before the game is known is the one created after it. */
-    const int created_vsync = nr_device_knobs_install();
-    rhi_set_pipeline_cache_sync_class(nr_run_is_synchronous(false, opts));
-    nr_set_pipeline_cache_dir();
-    nr_set_create_hooks();
-    rhi_set_clock(op_now);   /* boot facts on the pace log's clock */
-    rhi_device *dev = rhi_create(win, "openpete-native", created_vsync, nr_device_gpu_choice());
-    if (!dev) {
-        const char *why = rhi_create_error();
-        snprintf(s_launch_error, sizeof s_launch_error, "%s",
-                 (why && *why) ? why : "The Vulkan device could not be created.");
-        SDL_DestroyWindow(win);
-        return -1;
-    }
-    if (!openpete_devui_create(dev, win))
-        OPL_WARN_F("native", "%s", "imgui could not start on the launcher device");
-    s_launch.win = win;
-    s_launch.dev = dev;
-    s_launch.created_vsync = created_vsync;
-    OPL_INFO_F("native", "launcher device %p created on window %p (%dx%d%s%s)",
-               (void *)dev, (void *)win, w, h,
-               (open & OPENPETE_WINDOW_OPEN_MAXIMIZED) ? ", maximized" : "",
-               (open & OPENPETE_WINDOW_OPEN_FULLSCREEN) && opts->background <= 0 ? ", fullscreen" : "");
-    return 0;
-}
-
-const char *openpete_native_launcher_error(void) { return s_launch_error; }
 
 /* The launcher's precompile (openpete_native_launcher_precompile_start): the
  * ahead walk on the launcher's device until bring-up stops it. */
@@ -8575,7 +6664,7 @@ static int nr_ahead_wanted(const rhi_device *dev, const openpete_options_t *opts
 
 int openpete_native_launcher_precompile_start(const openpete_options_t *opts)
 {
-    rhi_device *dev = s_launch.dev;
+    rhi_device *dev = nr_launcher_device();
     if (!dev || !opts || s_ahead.started) return 0;
     s_ahead.started = 1;
     if (!nr_ahead_wanted(dev, opts)) {
@@ -8588,7 +6677,7 @@ int openpete_native_launcher_precompile_start(const openpete_options_t *opts)
     /* The game-neutral options carry the flag, the global scopes and [saved];
      * a [game.*] or [disc.*] scope is not known before the pick. */
     const bool affine = opts->texture_mapping == OPENPETE_TEXTURE_MAPPING_AFFINE;
-    rhi_set_tex_filter(tex_filter_boot(opts));   /* the walk's views take the current filter */
+    rhi_set_tex_filter(nr_filter_of_options(opts));   /* the walk's views take the current filter */
     s_ahead.event = SDL_RegisterEvents(1);
     const int keys = rhi_precompile_ahead_start(dev, affine, nr_ahead_wake);
     s_ahead.on = keys >= 0;
@@ -8601,16 +6690,18 @@ int openpete_native_launcher_precompile_start(const openpete_options_t *opts)
 
 int openpete_native_launcher_precompile_step(void)
 {
-    if (!s_ahead.on || !s_launch.dev) return 0;
+    rhi_device *dev = nr_launcher_device();
+    if (!s_ahead.on || !dev) return 0;
     SDL_SetAtomicInt(&s_ahead.wake_pending, 0);
-    s_ahead.on = rhi_precompile_walk_step(s_launch.dev) == RHI_WALK_RUNNING;
+    s_ahead.on = rhi_precompile_walk_step(dev) == RHI_WALK_RUNNING;
     return s_ahead.on;
 }
 
 int openpete_native_launcher_precompile_progress(unsigned *groups)
 {
-    if (groups) *groups = rhi_precompile_ahead_returned(s_launch.dev);
-    return s_ahead.on && s_launch.dev;
+    rhi_device *dev = nr_launcher_device();
+    if (groups) *groups = rhi_precompile_ahead_returned(dev);
+    return s_ahead.on && dev;
 }
 
 uint32_t openpete_native_launcher_precompile_event(void) { return s_ahead.event; }
@@ -8618,8 +6709,9 @@ uint32_t openpete_native_launcher_precompile_event(void) { return s_ahead.event;
 int openpete_native_launcher_precompile_counts(unsigned *done, unsigned *total)
 {
     unsigned d = 0, t = 0;
-    const int on = s_ahead.on && s_launch.dev &&
-                   rhi_precompile_walk_get(s_launch.dev, &d, &t, NULL) == RHI_WALK_RUNNING;
+    rhi_device *dev = nr_launcher_device();
+    const int on = s_ahead.on && dev &&
+                   rhi_precompile_walk_get(dev, &d, &t, NULL) == RHI_WALK_RUNNING;
     if (done) *done = on ? d : 0u;
     if (total) *total = on ? t : 0u;
     return on;
@@ -8630,8 +6722,9 @@ void openpete_native_launcher_compile_pause(int on)
     if (s_ahead.paused == (on != 0) || (!on && s_ahead.held)) return;
     s_ahead.paused = on != 0;
     const Uint64 now = SDL_GetTicksNS();  /* clock-guard: wall: pause duration for the log */
+    rhi_device *dev = nr_launcher_device();
     rhi_compile_pool_stats p;
-    rhi_compile_pool_stats_get(s_launch.dev, &p);
+    rhi_compile_pool_stats_get(dev, &p);
     if (on) {
         s_ahead.pause_ns = now;
         s_ahead.pause_p0 = p;
@@ -8640,15 +6733,16 @@ void openpete_native_launcher_compile_pause(int on)
                    "%u pipelines created in it (the items running at the pause)",
                    (double)(now - s_ahead.pause_ns) / 1e6, p.variant_created - s_ahead.pause_p0.variant_created);
     }
-    if (s_launch.dev) rhi_compile_pool_pause(s_launch.dev, on != 0);
+    if (dev) rhi_compile_pool_pause(dev, on != 0);
 }
 
 void openpete_native_launcher_compile_low(int on)
 {
     if (s_ahead.low == (on != 0)) return;
     s_ahead.low = on != 0;
+    rhi_device *dev = nr_launcher_device();
     rhi_compile_pool_stats p;
-    rhi_compile_pool_stats_get(s_launch.dev, &p);
+    rhi_compile_pool_stats_get(dev, &p);
     const Uint64 now = SDL_GetTicksNS();  /* clock-guard: wall: low-mode duration for the log */
     if (on) {
         s_ahead.low_ns = now;
@@ -8659,7 +6753,7 @@ void openpete_native_launcher_compile_low(int on)
                    p.variant_created - p0->variant_created, p.run - p0->run,
                    (double)(now - s_ahead.low_ns) / 1e6, s_ahead.held ? " (held for the quit)" : "");
     }
-    if (s_launch.dev) rhi_compile_pool_low(s_launch.dev, on != 0);
+    if (dev) rhi_compile_pool_low(dev, on != 0);
 }
 
 void openpete_native_launcher_compile_hold(void)
@@ -8686,341 +6780,6 @@ static void nr_ahead_end(rhi_device *dev)
     if (s_ahead.event) SDL_FlushEvent(s_ahead.event);
 }
 
-int openpete_native_launcher_active(void) { return s_launch.dev != NULL; }
-
-struct SDL_Window *openpete_native_launcher_window(void) { return s_launch.win; }
-
-int openpete_native_launcher_window_op(openpete_launcher_window_op_t op, int w, int h)
-{
-    SDL_Window *win = s_launch.win;
-    if (!win) return -1;
-    switch (op) {
-    case OPENPETE_LAUNCHER_WINDOW_FULLSCREEN_TOGGLE: {
-        const bool fs = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0;
-        nr_set_fullscreen(win, !fs);
-        return fs ? 0 : 1;
-    }
-    case OPENPETE_LAUNCHER_WINDOW_MAXIMIZE: SDL_MaximizeWindow(win); break;
-    case OPENPETE_LAUNCHER_WINDOW_RESTORE:  SDL_RestoreWindow(win); break;
-    case OPENPETE_LAUNCHER_WINDOW_RESIZE:   if (w > 0 && h > 0) SDL_SetWindowSize(win, w, h); break;
-    case OPENPETE_LAUNCHER_WINDOW_MINIMIZE: SDL_MinimizeWindow(win); break;
-    case OPENPETE_LAUNCHER_WINDOW_HIDE:     SDL_HideWindow(win); break;
-    case OPENPETE_LAUNCHER_WINDOW_SHOW:     SDL_ShowWindow(win); break;
-    case OPENPETE_LAUNCHER_WINDOW_DISPLAY_STUB: {
-        rhi_set_refresh_stub(s_launch.dev, (float)w);
-        SDL_Event e = {0};
-        e.type = SDL_EVENT_WINDOW_DISPLAY_CHANGED;
-        e.window.windowID = SDL_GetWindowID(win);
-        e.window.data1 = (Sint32)SDL_GetDisplayForWindow(win);
-        (void)SDL_PushEvent(&e);
-        break;
-    }
-    }
-    return 0;
-}
-
-float openpete_native_launcher_refresh_hz(void) { return s_launch.dev ? rhi_refresh_hz(s_launch.dev) : 0.0f; }
-
-int openpete_native_launcher_software(void) { return s_launch.dev && rhi_device_is_software(s_launch.dev) ? 1 : 0; }
-
-/** @brief Record the launcher present's passes under imgui's output, once its imgui frame is built: the sky pass, the shape pass, then the 3D title's composite.
- *
- * The frame's imgui callback adds the shapes, so the pass records after it
- * and before imgui's draw data (openpete_devui_render_frame_under). The sky
- * (on the launcher's own device) draws over the clear, the shapes over the
- * sky, the title composites over the shapes, and imgui's output over all.
- * @param ud The presenting rhi_device. */
-static void nr_launcher_under_ui(void *ud)
-{
-    rhi_device *dev = ud;
-    if (dev == s_launch.dev) (void)launcher_sky_draw(dev);
-    nr_launcher_shapes_draw(dev);
-    nr_launcher_title_composite(dev);
-}
-
-int openpete_native_launcher_present(struct rhi_device *on, float r, float g, float b,
-                                     void (*draw)(void *ud), void *ud)
-{
-    rhi_device *dev = on ? on : s_launch.dev;
-    if (!dev) return 0;
-    int drawn = 0;
-    const int own = dev == s_launch.dev;   /* the launcher's device takes preview requests */
-    if (own) openpete_native_launcher_preview_before_frame(dev);
-    if (own) launcher_sky_before_frame(dev);
-    rhi_boot_launcher_frames(true);
-    rhi_set_present_blocking(dev, true);
-    int ran = 0;
-    if (rhi_begin_frame(dev)) {
-        ran = 1;
-        if (own) openpete_native_launcher_preview_in_frame();
-        if (draw) nr_launcher_title_prepass(dev);
-        if (own) launcher_sky_prepass(dev, r, g, b);
-        rhi_begin_offscreen(dev, r, g, b, 1.0f);
-        drawn = openpete_devui_render_frame_under(dev, draw, ud, nr_launcher_under_ui, dev);
-        rhi_end_offscreen(dev);
-        rhi_blit_to_swapchain(dev);
-        rhi_end_frame(dev);
-        s_launch_last.presented = true;
-        s_launch_last.black = !draw && r == 0.0f && g == 0.0f && b == 0.0f;
-    }
-    rhi_set_present_blocking(dev, false);
-    rhi_boot_launcher_frames(false);
-    nr_launcher_shapes_end();
-    openpete_native_launcher_sky_next(NULL);
-    if (own) openpete_native_launcher_preview_after_frame(ran);
-    return drawn;
-}
-
-int openpete_native_launcher_shot(struct rhi_device *on, const char *path, const uint8_t bg[3],
-                                  unsigned *differ, unsigned *total)
-{
-    *differ = *total = 0;
-    rhi_device *dev = on ? on : s_launch.dev;
-    int w = 0, h = 0;
-    if (!dev) return -1;
-    (void)rhi_read_offscreen(dev, NULL, 0, &w, &h);
-    if (w <= 0 || h <= 0) return -1;
-    const size_t n = (size_t)w * (size_t)h * 4u;
-    uint8_t *px = malloc(n);
-    if (!px) return -1;
-    if (!rhi_read_offscreen(dev, px, n, &w, &h)) { free(px); return -1; }
-    /* A pixel differs when any channel is more than 8 levels from the clear
-     * colour: the blend edges of drawn text count, the clear does not. */
-    for (size_t i = 0; i < n; i += 4) {
-        const int d0 = abs((int)px[i] - bg[0]), d1 = abs((int)px[i + 1] - bg[1]),
-                  d2 = abs((int)px[i + 2] - bg[2]);
-        *differ += (d0 > 8 || d1 > 8 || d2 > 8) ? 1u : 0u;
-    }
-    *total = (unsigned)(w * h);
-    const int rc = (path && *path) ? openpete_write_png_rgba(path, px, w, h) : 0;
-    free(px);
-    return rc;
-}
-
-int openpete_native_launcher_set_title(const openpete_hud_vert *v, int n, int win_w, int win_h)
-{
-    return nr_launcher_title_set(s_launch.dev, v, n, win_w, win_h);
-}
-
-void openpete_native_launcher_close(void)
-{
-    if (!s_launch.dev) return;
-    openpete_native_launcher_preview_release();
-    launcher_sky_release(s_launch.dev);
-    nr_launcher_shapes_release(s_launch.dev);
-    nr_launcher_title_release(s_launch.dev);
-    openpete_devui_shutdown();   /* imgui backend objects die before the device */
-    rhi_destroy(s_launch.dev);
-    SDL_DestroyWindow(s_launch.win);
-    memset(&s_launch, 0, sizeof s_launch);
-}
-
-/** @brief Apply the game's window icon to the adopted window: the one handed over by openpete_native_set_icon, else the OpenPete mark.
- *
- * The icon is set on the native window rather than PsyCross's: in the
- * default (null-GPU) path PsyCross never creates one.
- * @param win The window. */
-static void nr_apply_game_window_icon(SDL_Window *win)
-{
-    if (s_icon_rgba && s_icon_w > 0 && s_icon_h > 0)
-        nr_set_window_icon(win, s_icon_rgba, s_icon_w, s_icon_h,
-                           s_icon_rgba == openpete_mark_icon.rgba ? "OpenPete mark" : "game save icon");
-    else
-        nr_set_window_icon(win, openpete_mark_icon.rgba, openpete_mark_icon.w, openpete_mark_icon.h,
-                           "OpenPete mark");
-}
-
-/** @brief Present a black frame at the window's current size and wait until the display shows it, ahead of a bring-up window operation.
- *
- * A size change makes the compositor pin the last presented image, at its
- * old size, into the corner of the resized window until a present at the new
- * size arrives, which follows a swapchain rebuild (tens of ms on some
- * drivers). Presenting black first makes that pinned image black, the same
- * as the fill around it. The wait is the present's displayed confirmation
- * where the device has present timing; otherwise the device is waited idle
- * and one refresh period passes, the latest point at which the compositor
- * latches a finished image. Runs on the bring-up thread, which owns the
- * window and the display.
- * @param dev The device presenting to the window. */
-static void nr_present_black_shown(rhi_device *dev)
-{
-    if (!dev) return;
-    const Uint64 t0 = SDL_GetTicksNS();  /* clock-guard: wall: wait duration for the log */
-    (void)openpete_native_launcher_present(dev, 0.0f, 0.0f, 0.0f, NULL, NULL);
-    const int shown = rhi_present_wait(dev, 100ull * 1000ull * 1000ull, NULL, NULL);
-    if (shown != 1) {
-        rhi_wait_idle(dev);
-        const float hz = rhi_refresh_hz(dev);
-        SDL_DelayNS((Uint64)(1e9 / (hz > 1.0f ? hz : 60.0f)));
-    }
-    OPL_INFO_F("native", "black frame shown before the window operation in %.1f ms (%s)",
-               (double)(SDL_GetTicksNS() - t0) / 1e6,  /* clock-guard: wall: wait duration for the log */
-               shown == 1 ? "present wait" : "idle + one refresh");
-}
-
-/** @brief Rebuild the swapchain at the window's pixel size after a bring-up window operation and present a black frame at that size.
- *
- * A window operation (the --fullscreen switch, the resize to the game's
- * window size) changes the window in one step while the swapchain keeps its
- * old extent, and until the next present the compositor shows the last image
- * at its old size in the corner of the resized window. This waits for the
- * window system to apply the operation (SDL_SyncWindow), rebuilds the
- * swapchain without the settle window a drag gets, and presents the black
- * clear through the launcher's present path; the black holds until the
- * game's first present. Runs on the bring-up thread, which
- * owns the window and the display until the host loop starts. Does nothing
- * when the window already has the swapchain's extent.
- * @param win The window.
- * @param dev The device presenting to it. */
-static void nr_present_at_window_size(SDL_Window *win, rhi_device *dev)
-{
-    if (!win || !dev) return;
-    (void)SDL_SyncWindow(win);
-    int pw = 0, ph = 0, sw = 0, sh = 0;
-    if (!SDL_GetWindowSizeInPixels(win, &pw, &ph) || pw <= 0 || ph <= 0) return;
-    rhi_swapchain_extent(dev, &sw, &sh);
-    if (pw == sw && ph == sh) return;
-    rhi_notify_resize_immediate(dev);
-    (void)openpete_native_launcher_present(dev, 0.0f, 0.0f, 0.0f, NULL, NULL);
-    rhi_swapchain_extent(dev, &sw, &sh);
-    OPL_INFO_F("native", "window %dx%d: swapchain rebuilt to %dx%d and a black frame presented",
-               pw, ph, sw, sh);
-}
-
-/** @brief Make the last launcher present before the game's first present a black clear: present one when the last launcher present drew anything.
- *
- * The launcher's screens (the selector, the mod compile's and the shader
- * compile's progress) and the window operations' black frames all present
- * through openpete_native_launcher_present; bring-up's last display step
- * calls this, so the image the window holds when the game's first present
- * replaces it is black on every path into the game. A run that presented no
- * launcher frame presents nothing here.
- * @param dev The device presenting to the window. */
-static void nr_present_black_last(rhi_device *dev)
-{
-    if (!dev || !s_launch_last.presented || s_launch_last.black) return;
-    (void)openpete_native_launcher_present(dev, 0.0f, 0.0f, 0.0f, NULL, NULL);
-    OPL_INFO_F("native", "%s", "black frame presented after the last launcher screen");
-}
-
-/** @brief Apply the --fullscreen launch state and the --background placement to the game's window once bring-up has compiled its pipelines.
- *
- * Runs after the pipeline precompile, so the compile stage's progress
- * screen draws in the launcher's window. --fullscreen 1 enters
- * borderless-desktop fullscreen, the state openpete_native_toggle_fullscreen
- * switches into: a black frame is shown at the windowed size first
- * (nr_present_black_shown), so the image the compositor holds through the
- * swapchain rebuild is black, then the swapchain is rebuilt at the
- * fullscreen size with a black frame presented at once
- * (nr_present_at_window_size), so the window never shows the launcher image
- * pinned at its old size; the renderer's window size is set to
- * the window's pixel size for the first scene. --background wins over
- * --fullscreen and keeps the window windowed and behind the others. Ends with
- * a black present when the last launcher present drew anything
- * (nr_present_black_last). Logs the window state for a harness. A headless
- * run has no window and applies nothing.
- * @param win The window, or NULL.
- * @param opts The session options. */
-static void nr_apply_game_window_placement(SDL_Window *win, const openpete_options_t *opts)
-{
-    if (!win) return;
-    rhi_present_trace_arm(s_nr.dev, "placement");
-    s_background_requested = opts->background > 0;
-    if (opts->fullscreen && s_background_requested) {
-        /* A fullscreen window covers the screen, which is the one thing
-         * the background window must not do, so the background wins. */
-        OPL_WARN_F("native", "%s", "--background with --fullscreen 1: "
-                   "--background wins, staying windowed");
-    } else if (opts->fullscreen && (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)) {
-        OPL_INFO_F("native", "%s", "--fullscreen: the window is already fullscreen");
-    } else if (opts->fullscreen) {
-        nr_present_black_shown(s_nr.dev);
-        nr_set_fullscreen(win, true);
-        OPL_INFO_F("native", "%s", "--fullscreen: borderless desktop at launch");
-    }
-    if (s_background_requested)
-        openpete_window_send_to_back(win);
-    nr_present_at_window_size(win, s_nr.dev);
-    /* The first scene's layout takes the window's pixel size as already
-     * adopted, so it neither waits out the resize debounce nor lays out at
-     * the requested (logical) size. */
-    int pw = 0, ph = 0;
-    if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0) {
-        s_nr.win_w = s_nr.pending_w = pw;
-        s_nr.win_h = s_nr.pending_h = ph;
-    }
-    openpete_native_publish_fullscreen();
-    nr_present_black_last(s_nr.dev);
-    nr_log_window_state(win, "bring-up");
-}
-
-/** @brief Bring the adopted window to the game's size and state: --window's size or maximized, out of a fullscreen the game does not open in.
- *
- * A window already fullscreen that the game opens fullscreen stays so, and
- * takes the game's size as the size it returns to (a maximized request
- * then applies only from the windowed state the launcher left). Any other
- * change shows black at the old size first and presents at the new size
- * after it (nr_present_black_shown, nr_present_at_window_size), so the
- * compositor never holds the launcher image at a mismatched size; a windowed
- * window the game opens fullscreen switches to fullscreen right after that
- * black frame, with the game's size (or maximized) set as the state
- * fullscreen returns to, so no frame presents at the game's windowed size. A
- * window already in the requested state is left alone, and the
- * --fullscreen switch is then nr_apply_game_window_placement's.
- * @param win The window.
- * @param dev Its device.
- * @param opts The session options: fullscreen, background, window_maximized.
- * @param w The game window's width.
- * @param h The game window's height. */
-static void nr_adopt_window_state(SDL_Window *win, rhi_device *dev,
-                                  const openpete_options_t *opts, int w, int h)
-{
-    const SDL_WindowFlags f = SDL_GetWindowFlags(win);
-    const bool fs = (f & SDL_WINDOW_FULLSCREEN) != 0;
-    const bool max = (f & SDL_WINDOW_MAXIMIZED) != 0;
-    const bool want_max = opts->window_maximized > 0;
-    if (fs && opts->fullscreen && opts->background <= 0) {
-        if (!want_max) SDL_SetWindowSize(win, w, h);
-        return;
-    }
-    int cur_w = 0, cur_h = 0;
-    SDL_GetWindowSize(win, &cur_w, &cur_h);
-    if (!fs && max == want_max && (want_max || (cur_w == w && cur_h == h))) return;
-    rhi_present_trace_arm(dev, "adopt resize");
-    nr_present_black_shown(dev);
-    if (!fs && opts->fullscreen && opts->background <= 0) {
-        /* A game opening fullscreen goes from the launcher's size straight to
-         * fullscreen: the windowed state fullscreen returns to (the game's
-         * size, or maximized) is set first, with no present at it (the black
-         * frame above holds), then the switch. A size set while fullscreen
-         * is dropped on X11, so the order is the windowed state first. */
-        if (want_max) SDL_MaximizeWindow(win);
-        else SDL_SetWindowSize(win, w, h);
-        (void)SDL_SyncWindow(win);
-        nr_set_fullscreen(win, true);
-        nr_present_at_window_size(win, dev);
-        OPL_INFO_F("native", "adopted window: fullscreen at once, %s set as its windowed state",
-                   want_max ? "maximized" : "the game's size");
-        return;
-    }
-    if (fs) {
-        /* Leaving fullscreen returns to the state before it, which may be
-         * maximized: the state below is read after the window settles. */
-        SDL_SetWindowFullscreen(win, false);
-        SDL_SyncWindow(win);
-    }
-    const bool max_now = (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) != 0;
-    if (want_max) {
-        if (!max_now) SDL_MaximizeWindow(win);
-    } else {
-        if (max_now) SDL_RestoreWindow(win);
-        SDL_SetWindowSize(win, w, h);
-    }
-    nr_present_at_window_size(win, dev);
-    OPL_INFO_F("native", "adopted window: %s%s", fs ? "left fullscreen, " : "",
-               want_max ? "maximized" : "resized to the game's size");
-}
-
 /** @brief Tell the player the graphics device was lost, then request the clean shutdown.
  *
  * The RHI calls it once, on the first unrecoverable device loss; its own
@@ -9030,62 +6789,6 @@ static void nr_on_device_lost(void)
     OPL_ERROR_F("native", "the graphics device stopped responding; closing %s",
                 openpete_error_ref(OP_E_GPU_LOST));
     openpete_request_shutdown();
-}
-
-/** @brief Take the launcher's window and device for the game, creating them first when no launcher did.
- *
- * The device is the one the launcher created and drew on (one device per
- * run); a run that reached bring-up without a launcher device creates it
- * here through the same openpete_native_launcher_open. The game's title,
- * size, icon, fullscreen and background state then apply to the live
- * window, a game or disc scope's present mode applies through the live
- * swapchain path, and the dev overlay attaches to the imgui context the
- * launcher created. A run whose launcher could not create a device
- * (opts->native_unavailable) brings nothing up.
- * @param opts The session options, from the full resolution.
- * @param w The game window's width.
- * @param h The game window's height.
- * @param out_win Receives the window.
- * @param out_dev Receives the device.
- * @return 0 on success, 1 when no device is available. */
-static int nr_adopt_launcher(const openpete_options_t *opts, int w, int h,
-                             SDL_Window **out_win, rhi_device **out_dev)
-{
-    if (opts->native_unavailable) {
-        OPL_WARN_F("native", "%s", "no Vulkan device (the launcher's creation failed); "
-                   "the native renderer stays off");
-        return 1;
-    }
-    const char *title = (opts->display_name && opts->display_name[0])
-                        ? opts->display_name : "openpete";
-    if (!s_launch.dev &&
-        openpete_native_launcher_open(
-            opts, w, h, opts->window_maximized > 0 ? OPENPETE_WINDOW_OPEN_MAXIMIZED : 0, title) != 0) {
-        OPL_ERROR_F("native", "rhi_create failed (%s); continuing without native A/B",
-                    s_launch_error);
-        return 1;
-    }
-    SDL_Window *win = s_launch.win;
-    rhi_device *dev = s_launch.dev;
-    const int created_vsync = s_launch.created_vsync;
-    openpete_native_launcher_preview_release();
-    launcher_sky_release(dev);
-    nr_launcher_title_release(dev);
-    memset(&s_launch, 0, sizeof s_launch);   /* the renderer owns them from here */
-    OPL_INFO_F("native", "renderer device %p is the launcher device (window %p)",
-               (void *)dev, (void *)win);
-    SDL_SetWindowTitle(win, title);
-    SDL_SetWindowResizable(win, true);
-    nr_adopt_window_state(win, dev, opts, w, h);
-    nr_apply_game_window_icon(win);
-    nr_apply_scoped_present(dev, opts, created_vsync);
-    /* M-key dev config overlay: attaches to the imgui context the launcher
-     * created on this window and device. Failure leaves the overlay
-     * unavailable (logged inside); never fatal to the renderer. */
-    openpete_devui_init(dev, win, opts);
-    *out_win = win;
-    *out_dev = dev;
-    return 0;
 }
 
 /** @brief Parse the --hide-classes list into s_hide_cls.
@@ -9161,11 +6864,7 @@ static void pipe_variant_boot(const openpete_options_t *opts)
     rhi_set_wireframe(s_wireframe);
     /* --texture-filter (fragment and terrain vertex spec-constant 10). Live
      * changes queue via openpete_native_set_texture_filter. */
-    s_tex_filter = s_texfilter_pending = tex_filter_boot(opts);
-    op_live_set(&s_texfilter_want, s_tex_filter);
-    rhi_set_tex_filter(s_tex_filter);
-    if (s_tex_filter)
-        OPL_INFO_F("native", "texture-filter: %s", tex_filter_name(s_tex_filter));
+    nr_filter_boot(opts);
 }
 
 static int nr_link_pool_submit(void (*run)(void* tag), void* tag);
@@ -9175,9 +6874,8 @@ static int nr_link_pool_submit(void (*run)(void* tag), void* tag);
  * texture pointers, so a failed bring-up destroys each as an array and an
  * object added to either is released without another line. */
 typedef struct {
-    rhi_buffer *panels_vb, *scene_vb, *fs_quad_vb, *overlay_vb, *prepass_vb;   /* required */
-    rhi_buffer *mod_ovl_vb, *ovl_quad_vb, *menu_quad_vb;                       /* optional */
-    rhi_buffer *osd_glyph_vb, *osd_quad_vb, *osd_panel_vb, *terrain_key_vb;    /* optional */
+    rhi_buffer *panels_vb, *scene_vb, *fs_quad_vb, *prepass_vb;   /* required */
+    rhi_buffer *mod_ovl_vb, *terrain_key_vb;                       /* optional */
 } nr_boot_bufs;
 
 /* The textures bring-up creates (nr_boot_bufs). */
@@ -9186,7 +6884,7 @@ typedef struct {
     rhi_texture *occl_grid, *drain_tex;    /* optional */
 } nr_boot_texs;
 
-/** @brief Release what a failed bring-up created: its buffers, textures and eager pipelines, the overlay's and the launcher shapes' objects, then the device and the window.
+/** @brief Release what a failed bring-up created: its buffers, textures and eager pipelines, the overlays' buffers, the dev overlay's and the launcher shapes' objects, then the device and the window.
  *
  * Waits for the device first, since the compile stage's progress screens
  * were presented on it.
@@ -9202,12 +6900,11 @@ static void nr_boot_abandon(rhi_device *dev, SDL_Window *win, const nr_boot_bufs
     rhi_texture *const *const texs = (rhi_texture *const *)t;
     rhi_wait_idle(dev);
     for (size_t i = 0; i < sizeof *b / sizeof(rhi_buffer *); i++) rhi_destroy_buffer(dev, bufs[i]);
+    nr_overlays_destroy(dev);
     for (size_t i = 0; i < sizeof *t / sizeof(rhi_texture *); i++) rhi_destroy_texture(dev, texs[i]);
     nr_eager_set_destroy(dev, p);
     nr_launcher_shapes_release(dev);
-    openpete_devui_shutdown();   /* imgui backend objects die before the device */
-    rhi_destroy(dev);
-    SDL_DestroyWindow(win);
+    nr_launcher_host_destroy(dev, win);
 }
 
 int openpete_native_render_init(const openpete_options_t *opts, int win_w, int win_h)
@@ -9277,9 +6974,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
         /* No window: render into the offscreen/RTT and read back for screenshots.
          * The offscreen extent is the resolved size; the screenshot path composes
          * at the reference resolution regardless, so w/h only size unused buffers. */
-        (void)nr_device_knobs_install();
-        nr_set_pipeline_cache_dir();
-        nr_set_create_hooks();
+        (void)nr_device_prepare();
         dev = rhi_create_headless("openpete-native", (uint32_t)w, (uint32_t)h,
                                   nr_device_gpu_choice());
         if (!dev) {
@@ -9352,30 +7047,15 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     /* Per-present-rewritten buffers (scene/prepass/overlay) are frame-in-flight
      * RINGS: their every-present rhi_update_buffer used to race the
      * frame two presents ago, previously masked only by the per-present VRAM
-     * upload's vkQueueWaitIdle drain. panels/ovl_quad/fs_quad update rarely
+     * upload's vkQueueWaitIdle drain. panels/fs_quad update rarely
      * (init / re-layout) under rhi_wait_idle and stay single. */
     B.panels_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * NR_PANELS * 6);
     /* One scene fill per frame, so a single generation. */
     B.scene_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * SCENE_VB_WAS, 1u);
     B.fs_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
-    B.overlay_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OVL_MAX_VERTS);
+    const bool overlays_made = nr_overlays_create(dev);
     /* Mod draw-service overlay (optional - NULL just disables mod draws). */
     B.mod_ovl_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MOD_OVL_MAX_VERTS);
-    /* Optional overlay-supersample resources (graceful fallback if NULL). */
-    B.ovl_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
-    B.menu_quad_vb = rhi_create_vertex_buffer(dev, sizeof(rhi_vertex) * 6);
-    /* OSD toast layer. Both are per-present RINGS: a sliding toast rewrites
-     * its quad every present, and the glyph list is rebuilt every sim tick
-     * (the shimmer is baked per vertex). A single buffer would need a device
-     * idle per frame of every animation. */
-    B.osd_glyph_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OSD_GLYPH_MAX);
-    B.osd_quad_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OPENPETE_OSD_MAX * 6);
-    /* The toasts' panels get their OWN buffer rather than borrowing menu_vb.
-     * Both would be updated and drawn inside one command buffer on any frame
-     * where a toast is up while the menu is open - which is the common case,
-     * since changing a setting is what raises a toast - and the second update
-     * would overwrite the bytes the first draw reads at execution time. */
-    B.osd_panel_vb = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * OPENPETE_OSD_MAX * 6);
     /* Optional occlusion-grid resources (graceful fallback: NULL -> no culling). */
     T.occl_grid = rhi_create_render_target(dev, OCCL_GW, OCCL_GH);
     B.prepass_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * SCENE_VB_WAS, 1u);
@@ -9397,8 +7077,8 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * native_vram.c) - written by the native ops at op time and shadow-synced
      * from PsyCross's mirror per dirty rect at present time. */
     uint16_t     *mirror    = openpete_vram_data();
-    if (!P.blit_pipe || !P.vram_pipe || !P.gouraud_pipe || !P.gouraud_blend_pipe || !P.gouraud_sub_pipe || !P.gouraud_sub_ztest_pipe || !P.gouraud_sub_fade_pipe || !P.prepass_pipe || !P.prepass_depth_pipe || !P.prepass_tex_pipe || !P.gouraud_add_pipe || !P.scene_tex_pipe || !P.scene_tex_blend_pipe || !P.scene_tex_add_pipe || !P.scene_tex_sub_pipe || !P.gouraud_hud_pipes[0] || !P.scene_tex_hud_pipes[0] || !B.panels_vb || !B.scene_vb || !T.vram_tex || !mirror ||
-        !P.freeze_overlay_pipe || !P.freeze_plain_pipe || !P.resolve_pipe || !B.fs_quad_vb || !B.overlay_vb || !B.prepass_vb) {
+    if (!P.blit_pipe || !P.vram_pipe || !P.gouraud_pipe || !P.gouraud_blend_pipe || !P.gouraud_sub_pipe || !P.gouraud_sub_ztest_pipe || !P.gouraud_sub_fade_pipe || !P.prepass_pipe || !P.prepass_depth_pipe || !P.prepass_tex_pipe || !P.gouraud_add_pipe || !P.filtered.scene_tex_pipe || !P.filtered.scene_tex_blend_pipe || !P.filtered.scene_tex_add_pipe || !P.filtered.scene_tex_sub_pipe || !P.gouraud_hud_pipes[0] || !P.scene_tex_hud_pipes[0] || !B.panels_vb || !B.scene_vb || !T.vram_tex || !mirror ||
+        !P.freeze_overlay_pipe || !P.freeze_plain_pipe || !P.resolve_pipe || !B.fs_quad_vb || !overlays_made || !B.prepass_vb) {
         OPL_ERROR_F("native", "RHI setup failed; continuing without native renderer");
         nr_boot_abandon(dev, win, &B, &T, &P);
         return 1;
@@ -9414,63 +7094,63 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     op_live_set(&s_vsync_want, s_vsync);
     s_nr.win_w       = w;
     s_nr.win_h       = h;
-    s_nr.blit_pipe    = P.blit_pipe;
-    s_nr.vram_pipe    = P.vram_pipe;
-    s_nr.gouraud_pipe = P.gouraud_pipe;
-    s_nr.gouraud_blend_pipe = P.gouraud_blend_pipe;
-    s_nr.gouraud_sub_pipe = P.gouraud_sub_pipe;
-    s_nr.gouraud_sub_ztest_pipe = P.gouraud_sub_ztest_pipe;
-    s_nr.gouraud_sub_fade_pipe = P.gouraud_sub_fade_pipe;
-    s_nr.prepass_pipe = P.prepass_pipe;
-    s_nr.prepass_depth_pipe = P.prepass_depth_pipe;
-    s_nr.prepass_tex_pipe = P.prepass_tex_pipe;
+    s_pipes.blit_pipe    = P.blit_pipe;
+    s_pipes.vram_pipe    = P.vram_pipe;
+    s_pipes.gouraud_pipe = P.gouraud_pipe;
+    s_pipes.gouraud_blend_pipe = P.gouraud_blend_pipe;
+    s_pipes.gouraud_sub_pipe = P.gouraud_sub_pipe;
+    s_pipes.gouraud_sub_ztest_pipe = P.gouraud_sub_ztest_pipe;
+    s_pipes.gouraud_sub_fade_pipe = P.gouraud_sub_fade_pipe;
+    s_pipes.prepass_pipe = P.prepass_pipe;
+    s_pipes.prepass_depth_pipe = P.prepass_depth_pipe;
+    s_pipes.prepass_tex_pipe = P.prepass_tex_pipe;
     s_nr.prepass_vb   = B.prepass_vb;
-    s_nr.terrain_key_pipe = P.terrain_key_pipe;
-    s_nr.terrain_key_tex_pipe = P.terrain_key_tex_pipe;
+    s_pipes.terrain_key_pipe = P.terrain_key_pipe;
+    s_pipes.terrain_key_tex_pipe = P.terrain_key_tex_pipe;
     s_nr.terrain_key_vb   = B.terrain_key_vb;
-    s_nr.moby_rank_pipe = P.moby_rank_pipe;
-    s_nr.moby_rank_cutout_pipe = P.moby_rank_cutout_pipe;
-    s_nr.gouraud_add_pipe = P.gouraud_add_pipe;
-    s_nr.gouraud_noz_pipe = P.gouraud_noz_pipe;
-    s_nr.portal_mask_pipe = P.portal_mask_pipe;
-    s_nr.portal_far_pipe = P.portal_far_pipe;         /* may be NULL -> no aperture depth reset */
-    s_nr.gouraud_mark_pipe = P.gouraud_mark_pipe;     /* may be NULL -> no hole-fill */
-    s_nr.scene_tex_mark_pipe = P.scene_tex_mark_pipe; /* may be NULL -> no hole-fill */
-    s_nr.gouraud_fill_pipe = P.gouraud_fill_pipe;     /* may be NULL -> no hole-fill */
-    s_nr.scene_tex_pipe = P.scene_tex_pipe;
-    s_nr.scene_tex_blend_pipe = P.scene_tex_blend_pipe;
-    s_nr.scene_tex_add_pipe = P.scene_tex_add_pipe;
-    s_nr.scene_tex_qadd_pipe = P.scene_tex_qadd_pipe;
-    s_nr.gouraud_qadd_pipe = P.gouraud_qadd_pipe;
+    s_pipes.moby_rank_pipe = P.moby_rank_pipe;
+    s_pipes.moby_rank_cutout_pipe = P.moby_rank_cutout_pipe;
+    s_pipes.gouraud_add_pipe = P.gouraud_add_pipe;
+    s_pipes.gouraud_noz_pipe = P.gouraud_noz_pipe;
+    s_pipes.portal_mask_pipe = P.portal_mask_pipe;
+    s_pipes.portal_far_pipe = P.portal_far_pipe;         /* may be NULL -> no aperture depth reset */
+    s_pipes.gouraud_mark_pipe = P.gouraud_mark_pipe;     /* may be NULL -> no hole-fill */
+    s_pipes.filtered.scene_tex_mark_pipe = P.filtered.scene_tex_mark_pipe; /* may be NULL -> no hole-fill */
+    s_pipes.gouraud_fill_pipe = P.gouraud_fill_pipe;     /* may be NULL -> no hole-fill */
+    s_pipes.filtered.scene_tex_pipe = P.filtered.scene_tex_pipe;
+    s_pipes.filtered.scene_tex_blend_pipe = P.filtered.scene_tex_blend_pipe;
+    s_pipes.filtered.scene_tex_add_pipe = P.filtered.scene_tex_add_pipe;
+    s_pipes.filtered.scene_tex_qadd_pipe = P.filtered.scene_tex_qadd_pipe;
+    s_pipes.gouraud_qadd_pipe = P.gouraud_qadd_pipe;
     /* Moby front shell, built when the rank pass (the key images' companion)
      * came up and OPENPETE_MOBY_SHELL leaves it on: the shell twins replace
      * the opaque ACTOR pipes on a present that drew a shell, the tie-pull
      * twins on every other present. */
     const int shell_built = moby_shell_on() && P.moby_rank_pipe != NULL;
-    const nr_twin_out twins = { s_nr.cover_twins, &s_nr.cover_twin_n, s_nr.shell_twins,
-                                &s_nr.shell_twin_n };
+    const nr_twin_out twins = { s_twins.cover, &s_twins.cover_n, s_twins.shell,
+                                &s_twins.shell_n };
     nr_eager_batch_begin();
     nr_eager_twins(dev, &D, &P, shell_built, &twins);
     nr_eager_batch_end();
-    s_nr.moby_shell_pipe = P.moby_shell_pipe;
-    s_nr.moby_shell_intr_pipe = P.moby_shell_intr_pipe;
+    s_pipes.moby_shell_pipe = P.moby_shell_pipe;
+    s_pipes.moby_shell_intr_pipe = P.moby_shell_intr_pipe;
     if (shell_built)
         s_nr.moby_shell_vb = rhi_create_vertex_buffer_dynamic_gens(dev, sizeof(rhi_vertex) * 768u, 4u);
     shell_pipes_report(shell_built);
-    s_nr.scene_tex_sub_pipe = P.scene_tex_sub_pipe;
-    s_nr.scene_tex_sub_decal_pipe = P.scene_tex_sub_decal_pipe; /* may be NULL -> plain sub pipe */
-    memcpy(s_nr.gouraud_hud_pipes, P.gouraud_hud_pipes, sizeof P.gouraud_hud_pipes);
-    memcpy(s_nr.scene_tex_hud_pipes, P.scene_tex_hud_pipes, sizeof P.scene_tex_hud_pipes);
-    s_nr.hd_tex_pipe  = P.hd_tex_pipe;
-    s_nr.hd_cutout_pipe = P.hd_cutout_pipe;
-    s_nr.hd_cutout_mark_pipe = P.hd_cutout_mark_pipe;
-    s_nr.gouraud_punch_pipe = P.gouraud_punch_pipe;       /* may be NULL -> front pass draws in place */
-    s_nr.scene_tex_punch_pipe = P.scene_tex_punch_pipe;
-    s_nr.hd_cutout_punch_pipe = P.hd_cutout_punch_pipe;
-    s_nr.hd_scene_blend_pipe = P.hd_scene_blend_pipe;
-    s_nr.hd_scene_add_pipe = P.hd_scene_add_pipe;
-    s_nr.hd_scene_sub_pipe = P.hd_scene_sub_pipe;
-    s_nr.hd_scene_qadd_pipe = P.hd_scene_qadd_pipe;
+    s_pipes.filtered.scene_tex_sub_pipe = P.filtered.scene_tex_sub_pipe;
+    s_pipes.filtered.scene_tex_sub_decal_pipe = P.filtered.scene_tex_sub_decal_pipe; /* may be NULL -> plain sub pipe */
+    memcpy(s_pipes.gouraud_hud_pipes, P.gouraud_hud_pipes, sizeof P.gouraud_hud_pipes);
+    memcpy(s_pipes.scene_tex_hud_pipes, P.scene_tex_hud_pipes, sizeof P.scene_tex_hud_pipes);
+    s_pipes.hd_tex_pipe  = P.hd_tex_pipe;
+    s_pipes.hd_cutout_pipe = P.hd_cutout_pipe;
+    s_pipes.hd_cutout_mark_pipe = P.hd_cutout_mark_pipe;
+    s_pipes.gouraud_punch_pipe = P.gouraud_punch_pipe;       /* may be NULL -> front pass draws in place */
+    s_pipes.filtered.scene_tex_punch_pipe = P.filtered.scene_tex_punch_pipe;
+    s_pipes.hd_cutout_punch_pipe = P.hd_cutout_punch_pipe;
+    s_pipes.hd_scene_blend_pipe = P.hd_scene_blend_pipe;
+    s_pipes.hd_scene_add_pipe = P.hd_scene_add_pipe;
+    s_pipes.hd_scene_sub_pipe = P.hd_scene_sub_pipe;
+    s_pipes.hd_scene_qadd_pipe = P.hd_scene_qadd_pipe;
     /* Material draws bind op_pack_tex (set 1) unconditionally - a shader that
      * references it statically needs a valid RGBA descriptor even on draws
      * with no pack replacement. Opaque white keeps it inert if sampled. */
@@ -9481,23 +7161,13 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     }
     s_nr.panels_vb    = B.panels_vb;
     s_nr.scene_vb     = B.scene_vb;
-    s_nr.freeze_overlay_pipe = P.freeze_overlay_pipe;
-    s_nr.freeze_plain_pipe = P.freeze_plain_pipe;
-    s_nr.resolve_pipe = P.resolve_pipe;
+    s_pipes.freeze_overlay_pipe = P.freeze_overlay_pipe;
+    s_pipes.freeze_plain_pipe = P.freeze_plain_pipe;
+    s_pipes.resolve_pipe = P.resolve_pipe;
     s_nr.fs_quad_vb   = B.fs_quad_vb;
-    s_nr.overlay_vb   = B.overlay_vb;
     s_nr.mod_ovl_vb   = B.mod_ovl_vb;
-    /* Optional menu overlay buffer (init has already passed the fatal guard -
-     * a NULL here just disables the menu draw, it doesn't fail the renderer). */
-    s_nr.menu_vb      = rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MENU_MAX_VERTS);
-    s_nr.menu_glyph_vb= rhi_create_vertex_buffer_dynamic(dev, sizeof(rhi_vertex) * MENU_GLYPH_MAX);
-    s_nr.ovl_resolve_pipe = P.ovl_resolve_pipe;   /* may be NULL -> 1× fallback */
-    s_nr.ovl_quad_vb  = B.ovl_quad_vb;          /* may be NULL -> 1× fallback */
-    s_nr.menu_quad_vb = B.menu_quad_vb;         /* may be NULL -> 1× fallback */
-    s_nr.osd_glyph_vb = B.osd_glyph_vb;         /* may be NULL -> no OSD layer  */
-    s_nr.osd_quad_vb  = B.osd_quad_vb;
-    s_nr.osd_panel_vb = B.osd_panel_vb;
-    s_nr.occl_pipe    = P.occl_pipe;              /* may be NULL -> no moby occlusion culling */
+    s_pipes.ovl_resolve_pipe = P.ovl_resolve_pipe;   /* may be NULL -> 1× fallback */
+    s_pipes.occl_pipe    = P.occl_pipe;              /* may be NULL -> no moby occlusion culling */
     s_nr.occl_grid    = T.occl_grid;            /* may be NULL -> no moby occlusion culling */
     s_nr.vram_tex     = T.vram_tex;
     s_nr.drain_tex    = T.drain_tex;
@@ -9512,7 +7182,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * copies - currently the native_rtt -> frozen_tex freeze-snapshot blit. */
     {
         rhi_vertex fsq[6];
-        build_panel(fsq, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f);
+        nr_build_panel(fsq, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f);
         rhi_update_buffer(B.fs_quad_vb, fsq, sizeof(fsq));
     }
     /* Terrain sector-mesh GPU cache (default ON; --terrain-cache 0 is the
@@ -9537,7 +7207,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * and after openpete_mods_init registered the mods' passes and
      * materials; before the first tick. */
     nr_precompile();
-    nr_apply_game_window_placement(win, opts);
+    nr_apply_game_window_placement(win, dev, opts);
 
     OPL_INFO_F("native", "Vulkan vk window up (%dx%d, device='%s'); PsyCross hidden",
                w, h, rhi_device_name(dev));
@@ -9604,7 +7274,7 @@ void openpete_native_tercache_service_headless(void) OP_REQUIRES_SHARED(sim)
     /* The fold atlas's uploads and growth advance once per VBL as a
      * windowed present's flush advances them, outside a frame as one-shot
      * submits; a no-op with nothing queued. */
-    openpete_native_hdfold_flush();
+    openpete_native_hdfold_flush(s_nr.dev);
 }
 
 uint64_t openpete_native_render_acquire_sheds(void)
@@ -9688,51 +7358,6 @@ bool openpete_native_render_enabled(void)
 bool openpete_native_scene_enabled(void)
 {
     return s_nr.enabled && s_nr.scene_live;
-}
-
-/* The native window's fullscreen state as the window-owning thread last saw
- * it: set by the toggle to the state it requested and by the owner on every
- * SDL enter/leave-fullscreen event. Other threads read this instead of the SDL
- * window flags, which the owner's event pump writes. */
-static SDL_AtomicInt s_nr_fullscreen;
-
-void openpete_native_publish_fullscreen(void)
-{
-    if (!s_nr.window) return;
-    SDL_SetAtomicInt(&s_nr_fullscreen,
-                     (SDL_GetWindowFlags(s_nr.window) & SDL_WINDOW_FULLSCREEN) != 0);
-}
-
-/* Fullscreen toggle; documented at the declaration. */
-void openpete_native_toggle_fullscreen(void)
-{
-    if (!s_nr.enabled || !s_nr.window) return;
-    bool fs = (SDL_GetWindowFlags(s_nr.window) & SDL_WINDOW_FULLSCREEN) != 0;
-    /* The size change this causes lands in ONE step, so neither settle window
-     * applies to it: adopt it as soon as it is seen. */
-    s_nr.resize_immediate_at_ns = SDL_GetTicksNS(); /* clock-guard: wall */ /* resize debounce */
-    rhi_present_trace_arm(s_nr.dev, fs ? "toggle to windowed" : "toggle to fullscreen");
-    nr_set_fullscreen(s_nr.window, !fs);
-    SDL_SetAtomicInt(&s_nr_fullscreen, !fs);
-    OPL_INFO_F("native", "fullscreen %s", !fs ? "on (borderless desktop)" : "off");
-    /* Announced HERE rather than at the call sites: Alt+Enter, the fullscreen
-     * binding, a window double-click, the O-menu DISPLAY row and the M-overlay
-     * row all funnel through this one function, and the toast should read the
-     * same whichever of them the player used. */
-    openpete_osd_notify("host", "menu.display", 0,
-                        "DISPLAY: %s", !fs ? "FULLSCREEN" : "WINDOWED");
-}
-
-SDL_Window* openpete_native_render_window(void)
-{
-    return s_nr.enabled ? s_nr.window : NULL;
-}
-
-/* Reads the state the window-owning thread published. */
-int openpete_native_fullscreen_active(void)
-{
-    if (!s_nr.enabled || !s_nr.window) return 0;
-    return SDL_GetAtomicInt(&s_nr_fullscreen);
 }
 
 /* The display/clip rects arrive from the guest's PutDispEnv/PutDrawEnv on the
@@ -10474,21 +8099,94 @@ static rhi_texture *ensure_shot_rtt(int w, int h)
     return s_nr.shot_rtt;
 }
 
+static void key_images_release(void);
+static bool key_images_make(int w, int h);
+static bool key_shell_whole(void);
+static void key_target_extent(int *w, int *h);
+
+/** @brief Release ss_rtt and the key-contest images sized for it.
+ *
+ * ensure_terrain_key_targets, which follows in the same resource pass, makes
+ * the images again at the extent of the targets that stand, so they shrink
+ * with the factor. A depth pre-pass target refused while ss_rtt held its
+ * memory is asked for again (ensure_opaque_depth). */
+static void ss_rtt_release(void)
+{
+    if (!s_nr.ss_rtt) return;
+    rhi_wait_idle(s_nr.dev);
+    rhi_destroy_texture(s_nr.dev, s_nr.ss_rtt); s_nr.ss_rtt = NULL;
+    s_nr.ss_w = s_nr.ss_h = 0; s_nr.ss_factor = 1;
+    key_images_release();
+    s_nr.od_refused = false;
+}
+
+/** @brief Create ss_rtt at @p eff times the window together with the key-contest images its draws read.
+ *
+ * The images are as large as the target and several times its memory, so a
+ * device can hold the target and refuse them, and a scene pipeline must not
+ * draw without them (bind_scene_pipe). The target counts as made only with
+ * the images, the front shell's two included: a scene can draw without those,
+ * but wrongly for the run, where a lower factor costs edges alone.
+ * @param win_w Window or base width.
+ * @param win_h Window or base height.
+ * @param eff The factor.
+ * @param why Receives what the device refused, when it did.
+ * @return true when both exist; else neither. */
+static bool ss_rtt_make(int win_w, int win_h, int eff, const char **why)
+{
+    s_nr.ss_rtt = rhi_create_render_target(s_nr.dev, (uint32_t)(win_w * eff), (uint32_t)(win_h * eff));
+    if (!s_nr.ss_rtt) { *why = "the device refused the scene target"; return false; }
+    if (!openpete_native_key_resolve_on()) return true;
+    int w = 0, h = 0;
+    key_target_extent(&w, &h);
+    if (key_images_make(w, h) && key_shell_whole()) return true;
+    key_images_release();
+    rhi_destroy_texture(s_nr.dev, s_nr.ss_rtt); s_nr.ss_rtt = NULL;
+    *why = "the device refused the key-contest images";
+    return false;
+}
+
+/** @brief Replace ss_rtt by one at @p eff times the window, stepping the factor down until the device holds the target and its key-contest images.
+ *
+ * Logs the factor in use and, where it is not the one asked for, why: the
+ * line a player's report shows. An allocation that is granted can still be
+ * paged to the host by the driver or fail at a later submit; the renderer
+ * sees neither here, only the refusal.
+ * @param win_w Window or base width.
+ * @param win_h Window or base height.
+ * @param req The factor asked for.
+ * @param eff That factor within the GPU's largest image, above 1 or not.
+ * @param maxdim The GPU's largest image dimension. */
+static void ss_rtt_replace(int win_w, int win_h, int req, int eff, uint32_t maxdim)
+{
+    const char *why = "the GPU's largest image is smaller";
+    ss_rtt_release();
+    if (s_nr.tk_w > 0) { rhi_wait_idle(s_nr.dev); key_images_release(); }
+    while (eff > 1 && !ss_rtt_make(win_w, win_h, eff, &why)) eff--;
+    s_nr.ss_factor = eff;                                    /* 1: SSAA off */
+    if (s_nr.ss_rtt) {
+        rhi_texture_extent(s_nr.ss_rtt, &s_nr.ss_w, &s_nr.ss_h);
+        OPL_INFO_F("native", "SSAA %dx%s -> scene RT %dx%d (window %dx%d, GPU max dim %u)",
+                   req, (eff != req) ? " (capped)" : "", s_nr.ss_w, s_nr.ss_h, win_w, win_h, maxdim);
+    }
+    if (eff != req) OPL_WARN_F("native", "SSAA %dx asked, %dx in use: %s", req, eff, why);
+}
+
 /** @brief Create, resize or release ss_rtt, the SSAA scene target, at the effective factor times the window.
  *
  * The requested --ssaa factor is capped to OPENPETE_SSAA_MAX and to the
- * GPU's maximum 2D image dimension, then stepped down on each allocation
- * failure; at 1 SSAA is off and ss_factor is 1. With --ssaa 1 or an unknown
- * window size an existing target is released. No-op when the target already
- * matches. Creates GPU resources and waits idle, so it runs outside a frame.
+ * GPU's maximum 2D image dimension, then stepped down until the device holds
+ * the target and its key-contest images (ss_rtt_make); at 1 SSAA is off and
+ * ss_factor is 1. The factor reached stands until the factor asked for or the
+ * window changes. With --ssaa 1 or an unknown window size an existing target
+ * is released. No-op when the target already matches. Creates GPU resources and waits idle, so it runs outside a frame.
  *
  * Under an active --resolution base the target is the base times the
  * plan's factor (already bounded by the plan), and the factor the
  * allocation reached is written back to the plan.
  *
- * The scene target is one fifth of what the factor costs: the four
- * key-contest targets are allocated at this same extent
- * (ensure_terrain_key_targets). */
+ * The scene target is a small part of what the factor costs: every
+ * key-contest image is allocated at this same extent. */
 static void ensure_ss_rtt(void)
 {
     int req = (s_nr.ssaa > 1) ? s_nr.ssaa : 1;
@@ -10498,33 +8196,19 @@ static void ensure_ss_rtt(void)
     openpete_render_res_plan_t *rp = (!s_nr.headless && s_rr.plan.active) ? &s_rr.plan : NULL;
     if (rp) { req = rp->s; win_w = rp->bw; win_h = rp->bh; }
     if (req <= 1 || win_w <= 0 || win_h <= 0) {              /* SSAA off -> drop any RT */
-        if (s_nr.ss_rtt) {
-            rhi_wait_idle(s_nr.dev);
-            rhi_destroy_texture(s_nr.dev, s_nr.ss_rtt); s_nr.ss_rtt = NULL;
-            s_nr.ss_w = s_nr.ss_h = 0; s_nr.ss_factor = 1;
-        }
+        ss_rtt_release();
+        memset(s_nr.ss_ask, 0, sizeof s_nr.ss_ask);
         return;
     }
     uint32_t maxdim = rhi_max_image_dimension(s_nr.dev);
     int eff = req;
     while (eff > 1 && ((uint32_t)(win_w * eff) > maxdim || (uint32_t)(win_h * eff) > maxdim)) eff--;
     int want_w = win_w * eff, want_h = win_h * eff;
+    const int ask[3] = { win_w, win_h, eff };
+    const bool asked = memcmp(s_nr.ss_ask, ask, sizeof ask) == 0;
+    memcpy(s_nr.ss_ask, ask, sizeof ask);
     if (s_nr.ss_rtt && s_nr.ss_w == want_w && s_nr.ss_h == want_h) return;  /* unchanged */
-    rhi_wait_idle(s_nr.dev);
-    if (s_nr.ss_rtt) { rhi_destroy_texture(s_nr.dev, s_nr.ss_rtt); s_nr.ss_rtt = NULL; }
-    while (eff > 1) {  /* allocation fallback: step down until it fits VRAM */
-        s_nr.ss_rtt = rhi_create_render_target(s_nr.dev, (uint32_t)(win_w * eff), (uint32_t)(win_h * eff));
-        if (s_nr.ss_rtt) break;
-        eff--;
-    }
-    if (s_nr.ss_rtt) {
-        rhi_texture_extent(s_nr.ss_rtt, &s_nr.ss_w, &s_nr.ss_h);
-        s_nr.ss_factor = eff;
-        OPL_INFO_F("native", "SSAA %dx%s -> scene RT %dx%d (window %dx%d, GPU max dim %u)",
-                   req, (eff != req) ? " (capped)" : "", s_nr.ss_w, s_nr.ss_h, win_w, win_h, maxdim);
-    } else {
-        s_nr.ss_w = s_nr.ss_h = 0; s_nr.ss_factor = 1;   /* couldn't allocate -> SSAA off */
-    }
+    if (!asked) ss_rtt_replace(win_w, win_h, req, eff, maxdim);   /* else a smaller factor stands for this one */
     if (rp) { rp->s = s_nr.ss_factor; rp->tw = rp->bw * rp->s; rp->th = rp->bh * rp->s; }
 }
 
@@ -10602,7 +8286,7 @@ static void update_layout(void)
         /* VRAM fallback panel (loading screens / OT-empty): the canonical 4:3
          * framebuffer, shown at the 4:3 sub-rect (unstretched, pillarboxed within
          * the --aspect area). */
-        build_panel(&verts[0], cx, 0.0f, s_nr.p0_hx, hy, 0.0f, 0.0f, (float)uv_w, (float)uv_h);
+        nr_build_panel(&verts[0], cx, 0.0f, s_nr.p0_hx, hy, 0.0f, 0.0f, (float)uv_w, (float)uv_h);
     }
     /* Panel 1 - PsyCross's read-back frame, the display source when no native
      * scene is produced (--renderer psycross). Aspect-fit into the whole
@@ -10616,7 +8300,7 @@ static void update_layout(void)
         float hx, hy;
         openpete_view_fit_cell(1.0f, 1.0f, s_nr.ref_w, s_nr.ref_h,
                                s_nr.win_w, s_nr.win_h, &hx, &hy);
-        build_panel(&verts[6], 0.0f, 0.0f, hx, hy, 0.0f, 1.0f, 1.0f, 0.0f);
+        nr_build_panel(&verts[6], 0.0f, 0.0f, hx, hy, 0.0f, 1.0f, 1.0f, 0.0f);
     }
 
     /* The VB may still be read by an in-flight frame; layout changes are rare
@@ -10637,37 +8321,77 @@ static void update_layout(void)
                 (double)ve.l, (double)ve.t, (double)ve.r, (double)ve.b, vp.x, vp.y, vp.w, vp.h);
 }
 
-/** @brief Map a PSX screen point to clip space for the current render target.
+/** @brief Return the view of the window layout's picture area (update_layout): the live picture, and what the filters after it see.
+ *
+ * The picture spans the --aspect render rect, the 4:3 content rect widened
+ * by the layout's Hor+ factor; the letterbox and pillarbox bars lie outside.
+ * @return The view. */
+static nr_view nr_view_panel(void)
+{
+    const float cx = s_nr.p0_cx, hx = s_nr.p0_hx, hy = s_nr.p0_hy;
+    const float fhx = hx * s_nr.ws_factor;
+    return (nr_view){ .full = 0, .wf = s_nr.ws_factor,
+                      .x_base = cx - hx, .x_span = 2.0f * hx,
+                      .y_base = 0.0f + hy, .y_span = 2.0f * hy,
+                      .l = cx - fhx, .r = cx + fhx, .t = hy, .b = -hy,
+                      .rect = view_px_rect() };
+}
+
+/** @brief Return the view of a picture that is the whole image.
+ *
+ * The layout's terms stay in it: the terrain's push block carries them
+ * under both forms (tercache_clip_params).
+ * @param wf The picture's widen, 1 for 4:3.
+ * @return The view. */
+static nr_view nr_view_full(float wf)
+{
+    nr_view v = nr_view_panel();
+    v.full = 1; v.wf = wf;
+    v.l = -1.0f; v.r = 1.0f; v.t = 1.0f; v.b = -1.0f;
+    return v;
+}
+
+/** @brief Prepare a view's mapping for a batch of faces.
+ *
+ * Unset display sizes default to 512 by 240 with 224 visible lines.
+ * @param view The view.
+ * @return The mapping. */
+static nr_clip_map nr_clip_map_of(const nr_view *view)
+{
+    const float disp_h = s_nr.disp_h > 0 ? (float)s_nr.disp_h : 240.0f;
+    const float clip_h = s_nr.clip_h > 0 ? (float)s_nr.clip_h : 224.0f;
+    return (nr_clip_map){ .x_base = view->x_base, .x_span = view->x_span,
+                          .y_base = view->y_base, .y_span = view->y_span,
+                          .wf = view->wf, .full = view->full,
+                          .disp_w = s_nr.disp_w > 0 ? (float)s_nr.disp_w : 512.0f,
+                          .clip_h = clip_h, .band = (disp_h - clip_h) * 0.5f,
+                          .tint = rhi_terrain_source_tint() };
+}
+
+/** @brief Map a PSX screen point to clip space.
  *
  * The symmetric overscan band is cropped: y is normalised over the clip_h
  * visible lines, so the native scene lines up with the overscan-cropped
- * reference. Under s_render_full_extent the target is the whole image and
- * x maps to [-1, 1] divided by s_render_freeze_wf, which keeps the 4:3
- * content centred in a widened freeze capture; otherwise the point maps
- * into panel 0's 4:3 sub-rect (p0_cx, p0_hx, p0_hy). Unset display sizes
- * default to 512 by 240 with 224 visible lines.
+ * reference. terrain.vert repeats the expression term for term, and the
+ * retained terrain meets the packed faces only while both give the same
+ * bits. Runs per vertex: always_inline makes the compiler refuse the build
+ * where it would otherwise call it.
+ * @param map The mapping.
  * @param sx Screen x, 0 to disp_w.
  * @param sy Screen y, 0 to disp_h.
  * @param cx Receives clip x.
  * @param cy Receives clip y, positive up. */
-static void scene_to_clip(float sx, float sy, float *cx, float *cy)
+static inline __attribute__((always_inline)) void scene_to_clip(const nr_clip_map *map, float sx, float sy,
+                                                                float *cx, float *cy)
 {
-    float disp_w = s_nr.disp_w > 0 ? (float)s_nr.disp_w : 512.0f;
-    float disp_h = s_nr.disp_h > 0 ? (float)s_nr.disp_h : 240.0f;
-    float clip_h = s_nr.clip_h > 0 ? (float)s_nr.clip_h : 224.0f;
-    float band   = (disp_h - clip_h) * 0.5f;
-    float nx = sx / disp_w;             /* 0..1 across the frame width */
-    float ny = (sy - band) / clip_h;    /* 0..1 down the visible band  */
-    if (s_render_full_extent) {
-        /* The render target IS the frame: map to the full target, clip -1..1.
-         * Divide x by s_render_freeze_wf so a widescreen freeze capture (wf>1)
-         * compresses the 4:3 content to the centre and the Hor+ sides fill ±1
-         * (wf==1 -> the plain 4:3 full-extent for native_rtt / diff). */
-        *cx = (-1.0f + nx * 2.0f) / s_render_freeze_wf;
+    const float nx = sx / map->disp_w;                  /* 0..1 across the frame width */
+    const float ny = (sy - map->band) / map->clip_h;    /* 0..1 down the visible band  */
+    if (map->full) {
+        *cx = (-1.0f + nx * 2.0f) / map->wf;
         *cy =  1.0f - ny * 2.0f;        /* screen y down -> clip y up */
     } else {
-        *cx = (s_nr.p0_cx - s_nr.p0_hx) + nx * (2.0f * s_nr.p0_hx);
-        *cy = (0.0f + s_nr.p0_hy)       - ny * (2.0f * s_nr.p0_hy);
+        *cx = map->x_base + nx * map->x_span;
+        *cy = map->y_base - ny * map->y_span;
     }
 }
 
@@ -10729,41 +8453,51 @@ static inline float scene_key_channel(const scene_tri_t *st)
     return st->koff;
 }
 
-/** @brief Pack scene vertex k of st into o: clip-space position through scene_to_clip, depth, the given UV, colour, key offset, moby paint pair and drain fields.
+/* What a packed face's UV slot carries. */
+typedef enum {
+    FACE_UV_NONE = 0,   /* 0: an untextured pass                              */
+    FACE_UV_TEX,        /* the texture coordinate                             */
+    FACE_UV_SCREEN      /* the PSX screen position, the shadow decals' varying */
+} nr_face_uv;
+
+/** @brief Pack a scene face's three vertices: clip position through scene_to_clip, depth, UV, colour, key offset, moby paint pair and drain fields.
  *
  * The one vertex layout every scene pass of draw_native_scene and the depth
- * pre-pass upload.
- * Under the terrain source tint (rhi_terrain_source_tint) the sign of w
- * marks a terrain-tagged face.
- * @param o Destination vertex.
+ * pre-pass upload. What the three vertices share is taken once. Under the
+ * terrain source tint (rhi_terrain_source_tint) the sign of w marks a
+ * terrain-tagged face. A call per face: nothing here depends on the
+ * compiler inlining it.
+ * @param map The mapping.
+ * @param o Receives three vertices.
  * @param st Scene triangle.
- * @param k Vertex index, 0 to 2.
- * @param u Texture U, 0 for an untextured pass.
- * @param v Texture V, 0 for an untextured pass. */
-static inline void pack_scene_vert(rhi_vertex *o, const scene_tri_t *st, int k, float u, float v)
+ * @param uv What the UV slot carries. */
+static void pack_scene_face(const nr_clip_map *map, rhi_vertex *restrict o, const scene_tri_t *st, nr_face_uv uv)
 {
-    float cx, cy;
-    scene_to_clip(st->v[k].sx, st->v[k].sy, &cx, &cy);
-    o->x = cx; o->y = cy; o->z = st->v[k].z; o->w = st->v[k].pvz;
-    o->u = u; o->v = v;
-    o->rgba = st->v[k].rgba; o->koff = scene_key_channel(st);
-    o->sx = scene_rank_channel(st); o->sy = scene_rank_moby(st);
-    o->akc = st->rank < -0.5f ? st->akc : 0.0f;
-    o->rgbq = (float)st->v[k].rgbq;
-    rv_drain(o, st, k);
-    if (rhi_terrain_source_tint()) {
-        /* The terrain source tint's walked-terrain mark (psx_src_tint.glsl):
-         * a terrain-tagged face carries -max(w, 1), every other face
-         * max(w, 1), so every stage's max(|w|, 1) reads the stock value. */
-        const float w = o->w > 1.0f ? o->w : 1.0f;
-        o->w = (st->tag >> 28) == 2u ? -w : w;
+    const float koff = scene_key_channel(st), rank = scene_rank_channel(st);
+    const float ord = rv_drain(st, scene_rank_moby(st));
+    const float akc = st->rank < -0.5f ? st->akc : 0.0f;
+    for (int k = 0; k < 3; k++) {
+        float cx, cy;
+        scene_to_clip(map, st->v[k].sx, st->v[k].sy, &cx, &cy);
+        o[k].x = cx; o[k].y = cy; o[k].z = st->v[k].z; o[k].w = st->v[k].pvz;
+        o[k].u = 0.0f; o[k].v = 0.0f;
+        o[k].rgba = st->v[k].rgba; o[k].koff = koff;
+        o[k].sx = rank; o[k].sy = ord;
+        o[k].akc = akc;
+        o[k].rgbq = (float)st->v[k].rgbq;
     }
-}
-
-/** @brief Pack the three vertices of st into o[0..2] with UV 0 (pack_scene_vert). */
-static inline void pack_scene_tri(rhi_vertex *o, const scene_tri_t *st)
-{
-    for (int k = 0; k < 3; k++) pack_scene_vert(&o[k], st, k, 0.0f, 0.0f);
+    if (uv == FACE_UV_TEX)
+        for (int k = 0; k < 3; k++) { o[k].u = st->v[k].u; o[k].v = st->v[k].v; }
+    else if (uv == FACE_UV_SCREEN)
+        for (int k = 0; k < 3; k++) { o[k].u = st->v[k].sx; o[k].v = st->v[k].sy; }
+    if (!map->tint) return;
+    /* The terrain source tint's walked-terrain mark (psx_src_tint.glsl): a
+     * terrain-tagged face carries -max(w, 1), every other face max(w, 1),
+     * so every stage's max(|w|, 1) reads the stock value. */
+    for (int k = 0; k < 3; k++) {
+        const float w = o[k].w > 1.0f ? o[k].w : 1.0f;
+        o[k].w = (st->tag >> 28) == 2u ? -w : w;
+    }
 }
 
 /* The current pass's inverse of scene_to_clip, composed with its viewport:
@@ -10786,13 +8520,15 @@ typedef struct { float fax, fbx, fay, fby; } scene_fc_affine;
  * and the origin, and reads the pass extent from rhi_pass_extent. A zero probe
  * delta counts as 1 and a zero extent as 1 pixel, which yields a finite but
  * meaningless map.
+ * @param view The mapping.
  * @param o Receives fax, fbx, fay, fby such that screen x = fax * fragx + fbx
  *        and screen y = fay * fragy + fby. */
-static void scene_fragcoord_affine(scene_fc_affine *o)
+static void scene_fragcoord_affine(const nr_view *view, scene_fc_affine *o)
 {
+    const nr_clip_map map = nr_clip_map_of(view);
     float cx0, cy0, cx1, cy1;
-    scene_to_clip(0.0f, 0.0f, &cx0, &cy0);
-    scene_to_clip(1.0f, 1.0f, &cx1, &cy1);
+    scene_to_clip(&map, 0.0f, 0.0f, &cx0, &cy0);
+    scene_to_clip(&map, 1.0f, 1.0f, &cx1, &cy1);
     int vw = 0, vh = 0;
     rhi_pass_extent(s_nr.dev, &vw, &vh);
     float ax = cx1 - cx0, ay = cy1 - cy0;   /* clip units per PSX screen pixel */
@@ -10809,28 +8545,24 @@ static void scene_fragcoord_affine(scene_fc_affine *o)
  * terrain.vert replicates the CPU expression term for term from these
  * inputs; a probed or fitted affine loses about 5 subpixel LSBs at the
  * screen edges, enough to flip rasterized edge pixels against the CPU-fed
- * draws. The function reads the state scene_to_clip reads (display sizes,
- * panel 0 rect, s_render_full_extent, s_render_freeze_wf), so the two
- * mappings cannot drift apart. The pass's gl_FragCoord -> PSX screen affine
+ * draws. Both take them from nr_clip_map_of, so the two mappings cannot
+ * drift apart. The pass's gl_FragCoord -> PSX screen affine
  * (scene_fragcoord_affine) rides every draw for the inner-rim discard; the
  * blended cover flag is cleared, and the blended draws set it
  * (bw_draw_tercache).
+ * @param view The mapping.
  * @param out Receives the parameters. */
-static void tercache_clip_params(openpete_tercache_clip *out)
+static void tercache_clip_params(const nr_view *view, openpete_tercache_clip *out)
 {
-    out->disp_w = s_nr.disp_w > 0 ? (float)s_nr.disp_w : 512.0f;
-    float disp_h = s_nr.disp_h > 0 ? (float)s_nr.disp_h : 240.0f;
-    out->clip_h = s_nr.clip_h > 0 ? (float)s_nr.clip_h : 224.0f;
-    out->band   = (disp_h - out->clip_h) * 0.5f;
-    out->x_base = s_nr.p0_cx - s_nr.p0_hx;
-    out->x_span = 2.0f * s_nr.p0_hx;
-    out->y_base = 0.0f + s_nr.p0_hy;
-    out->y_span = 2.0f * s_nr.p0_hy;
-    out->freeze_wf = s_render_freeze_wf;
-    out->full_extent = s_render_full_extent ? 1 : 0;
+    const nr_clip_map map = nr_clip_map_of(view);
+    out->disp_w = map.disp_w; out->clip_h = map.clip_h; out->band = map.band;
+    out->x_base = map.x_base; out->x_span = map.x_span;
+    out->y_base = map.y_base; out->y_span = map.y_span;
+    out->freeze_wf = view->full ? view->wf : 1.0f;
+    out->full_extent = view->full;
     out->cover = 0;
     scene_fc_affine fa;
-    scene_fragcoord_affine(&fa);
+    scene_fragcoord_affine(view, &fa);
     out->fc[0] = fa.fax; out->fc[1] = fa.fbx; out->fc[2] = fa.fay; out->fc[3] = fa.fby;
 }
 
@@ -10849,15 +8581,12 @@ void openpete_native_set_shadow_decal_params(const openpete_shadow_decal_params 
     if (p) s_shadow_decal = *p; else s_shadow_decal.valid = 0;
 }
 
-/* The player fan's footprint block (openpete_native_render.h). Only a player
- * shadow feed emits the untextured SHADOW triangles that read it, and that
- * feed writes it in the same call, so a scene never pairs its hull with
- * another extraction's fan. Snapshotted into each scene slot. */
-static openpete_shadow_footprint s_shadow_foot OP_GUARDED_BY(sim);
 /* Documented at the declaration. */
-void openpete_native_set_shadow_footprint(const openpete_shadow_footprint *f) OP_REQUIRES(sim)
+int openpete_native_add_shadow_footprint(const openpete_shadow_footprint *f) OP_REQUIRES(sim)
 {
-    if (f) s_shadow_foot = *f;
+    if (s_shadow_fans.n >= OPENPETE_SHADOW_FANS) return -1;
+    s_shadow_fans.fan[s_shadow_fans.n] = *f;
+    return s_shadow_fans.n++;
 }
 
 /* Per-present pre-pass state consumed by draw_native_scene's SUBTRACT group:
@@ -10971,7 +8700,7 @@ static int depth_prepass_enabled(void)
  *         occl_cull_enabled is on. */
 static int occl_active(void)
 {
-    return s_nr.occl_pipe && s_nr.occl_grid && occl_cull_enabled();
+    return s_pipes.occl_pipe && s_nr.occl_grid && occl_cull_enabled();
 }
 
 /** @brief Test whether a scene carries a Spyro silhouette shadow.
@@ -11111,9 +8840,9 @@ static int od_needs_alloc(const od_serve_t *s)
  * extent (od_needs_alloc).
  * No-op until the present scene carries a Spyro shadow
  * or moby occlusion culling is active, the two consumers of the pre-pass.
- * A device without a sampled depth target logs once and the function stays
- * a no-op for the run, leaving the Spyro shadow on the depth-tested
- * fallback. While depth_prepass_enabled is off, an existing target and its
+ * A target the device refuses is logged and not asked for again until the
+ * supersampled scene target gives memory back (ss_rtt_release); the Spyro
+ * shadow uses the depth-tested fallback meanwhile. While depth_prepass_enabled is off, an existing target and its
  * occlusion row target are released and none is made; the shadow decals
  * then sample kod (ensure_key_opaque_depth). A
  * (re)allocation recreates the occlusion row target at the new
@@ -11122,8 +8851,7 @@ static int od_needs_alloc(const od_serve_t *s)
  * @param sv The extent the next compose's pre-pass serves. */
 static void ensure_opaque_depth(od_serve_t sv)
 {
-    static int s_failed = 0;
-    if (s_failed) return;               /* device can't sample depth - fallback pipe */
+    if (s_nr.od_refused) return;        /* refused by the device - fallback pipe */
     if (!depth_prepass_enabled()) {
         if (!s_nr.od_off_logged) {
             s_nr.od_off_logged = 1;
@@ -11158,7 +8886,7 @@ static void ensure_opaque_depth(od_serve_t sv)
                    s_nr.od_w, s_nr.od_h);
     } else {
         s_nr.od_w = s_nr.od_h = 0;
-        s_failed = 1;
+        s_nr.od_refused = true;
         OPL_WARN_F("native", "depth-sampled RT unavailable; Spyro shadow uses the depth-tested fallback");
     }
     occl_rows_realloc();
@@ -11167,25 +8895,26 @@ static void ensure_opaque_depth(od_serve_t sv)
 
 /** @brief Pack the present scene's opaque triangles of one category into the pre-pass vertex run.
  *
+ * @param map The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param pbuf Pre-pass vertex run, s_cz_verts vertices.
  * @param m Vertices already in @p pbuf.
  * @param category OPENPETE_SCENE_WORLD or OPENPETE_SCENE_WORLD_FILL.
  * @return The vertex count after the packed triangles. */
-static int prepass_pack_world(const scene_tri_t *scene, int scene_n, rhi_vertex *pbuf,
+static int prepass_pack_world(const nr_clip_map *map, const scene_tri_t *scene, int scene_n, rhi_vertex *pbuf,
                               int m, int category)
 {
     for (int t = 0; t < scene_n && m + 3 <= s_cz_verts; t++) {
         int b = scene[t].blend; if (b < 0 || b > 4) b = 0;
         if (b != 0 || scene[t].category != category) continue;   /* opaque only */
-        pack_scene_tri(&pbuf[m], &scene[t]);
+        pack_scene_face(map, &pbuf[m], &scene[t], FACE_UV_NONE);
         m += 3;
     }
     return m;
 }
 
-static int prepass_pack_world_runs(const scene_tri_t *scene, int scene_n, rhi_vertex *out);
+static int prepass_pack_world_runs(const nr_view *view, const scene_tri_t *scene, int scene_n, rhi_vertex *out);
 static void prepass_draw_world_runs(void);
 
 /* The pre-pass far backstop's view-Z: 4096 * 0.999 / (1 - 0.999) in float,
@@ -11215,7 +8944,7 @@ static void prepass_record(int vw, int vh, int mt, int mw, int m)
     rhi_set_viewport(s_nr.dev, vw, vh);
     prepass_draw_world_runs();
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.prepass_vb);
-    rhi_bind_pipeline(s_nr.dev, s_nr.prepass_pipe);
+    rhi_bind_pipeline(s_nr.dev, s_pipes.prepass_pipe);
     rhi_draw(s_nr.dev, (uint32_t)(mw - mt), (uint32_t)mt);   /* the backstop */
     const int tc_open = openpete_tercache_frame_open();
     if (tc_open)
@@ -11224,7 +8953,7 @@ static void prepass_record(int vw, int vh, int mt, int mw, int m)
     rhi_gpu_zone_begin(s_nr.dev, "prepass_depth");
     if (m > mw) {
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.prepass_vb);
-        rhi_bind_pipeline(s_nr.dev, s_nr.prepass_depth_pipe);
+        rhi_bind_pipeline(s_nr.dev, s_pipes.prepass_depth_pipe);
         rhi_draw(s_nr.dev, (uint32_t)(m - mw), (uint32_t)mw);
     }
     if (tc_open)
@@ -11249,7 +8978,7 @@ static void native_depth_prepass(od_serve_t sv)
 {
     s_od_ready = 0;
     /* depth_prepass_enabled: off covers a target ensure_opaque_depth has not released yet. */
-    if (!s_nr.opaque_depth || !s_nr.prepass_vb || !s_nr.prepass_pipe || !depth_prepass_enabled()) return;
+    if (!s_nr.opaque_depth || !s_nr.prepass_vb || !s_pipes.prepass_pipe || !depth_prepass_enabled()) return;
     int scene_n; uint32_t bg_, fade_, freeze_; int hud_;
     const scene_tri_t* scene = scene_present_buf(&scene_n, &bg_, &fade_, &freeze_, &hud_, NULL);
     if (depth_prepass_debug()) {
@@ -11273,7 +9002,7 @@ static void native_depth_prepass(od_serve_t sv)
 
     /* Extract the opaque WORLD occluders' clip geometry with the FULL-EXTENT
      * mapping (positions only - the pipe writes depth, never colour).
-     * WIDENED full extent under Hor+ (--aspect): the freeze_wf divide maps the
+     * WIDENED full extent under Hor+ (--aspect): the view's divide maps the
      * whole widened PSX x-band [256-256F, 256+256F] across the target, so the
      * pre-pass covers every column the widescreen view actually shows. Without
      * this the recorded affine spanned only the 4:3 [0,512] rect and the
@@ -11281,14 +9010,12 @@ static void native_depth_prepass(od_serve_t sv)
      * sub-tick presents only (canonical never occl-culls) = the widescreen
      * edge flicker (probe-confirmed sx∈[-316,0] rejects at F=2.67). Also gives the shadow decal terrain depth at the
      * revealed edges (it samples through the same recorded affine). */
-    int prev_fe = s_render_full_extent;
-    float prev_wf = s_render_freeze_wf;
-    s_render_full_extent = 1;
-    s_render_freeze_wf = sv.wf;
+    const nr_view view = nr_view_full(sv.wf);
+    const nr_clip_map map = nr_clip_map_of(&view);
     rhi_vertex *pbuf = (rhi_vertex *)s_cz_prepass.data;
     /* WORLD occluders first: untextured faces, then textured faces in
      * material runs (prepass_pack_world_runs). */
-    const int mt = prepass_pack_world_runs(scene, scene_n, pbuf);
+    const int mt = prepass_pack_world_runs(&view, scene, scene_n, pbuf);
     int m = mt;
     /* Far BACKSTOP: a fullscreen quad at view-Z ≈ 4.09M (the far sentinel)
      * drawn under everything, so every pre-pass texel is
@@ -11324,22 +9051,20 @@ static void native_depth_prepass(od_serve_t sv)
      * yields to. The fill run draws with colour off, so the colour attachment
      * the grid reduces holds WORLD depth only. */
     const int mw = m;
-    m = prepass_pack_world(scene, scene_n, pbuf, m, OPENPETE_SCENE_WORLD_FILL);
+    m = prepass_pack_world(&map, scene, scene_n, pbuf, m, OPENPETE_SCENE_WORLD_FILL);
     /* Record the PSX-screen->uv affine of THIS mapping for the consumers
      * (probe the mapping itself rather than duplicating its math):
      * u = (cx+1)/2, v = (1-cy)/2 with cx,cy affine in sx,sy. */
     {
         float cx0, cy0, cx1, cy1;
-        scene_to_clip(0.0f, 0.0f, &cx0, &cy0);
-        scene_to_clip(1.0f, 1.0f, &cx1, &cy1);
+        scene_to_clip(&map, 0.0f, 0.0f, &cx0, &cy0);
+        scene_to_clip(&map, 1.0f, 1.0f, &cx1, &cy1);
         s_od_uax = (cx1 - cx0) * 0.5f; s_od_ubx = (cx0 + 1.0f) * 0.5f;
         s_od_vay = (cy0 - cy1) * 0.5f; s_od_vby = (1.0f - cy0) * 0.5f;
     }
-    /* Terrain-cache prepass affine: the same full-extent mapping, captured
-     * while it is active (consumed by the arena draw inside the pass below). */
-    tercache_clip_params(&s_od_taff);
-    s_render_full_extent = prev_fe;
-    s_render_freeze_wf = prev_wf;
+    /* The terrain cache's screen-to-clip parameters, the same view (consumed
+     * by the arena draw inside the pass below). */
+    tercache_clip_params(&view, &s_od_taff);
     rhi_update_buffer(s_nr.prepass_vb, pbuf, sizeof(rhi_vertex) * (size_t)(m > 0 ? m : 1));
 
     if (depth_prepass_debug()) {
@@ -11428,12 +9153,12 @@ static void native_depth_prepass(od_serve_t sv)
  * (psx_scene_key.frag / quad_key.frag / hd_tex_cutout.frag).
  *
  * Called at each scene-target call site BEFORE the target's render pass
- * begins (a pass can't nest); `full_extent` mirrors the draw_native_scene
- * argument so scene_to_clip packs identical positions. */
+ * begins (a pass can't nest), with the view the scene is then drawn with, so
+ * scene_to_clip packs identical positions. */
 /* Key-pass availability; documented at the declaration. */
 int openpete_native_key_resolve_on(void)
 {
-    return s_nr.enabled && s_nr.terrain_key_pipe && s_nr.terrain_key_vb;
+    return s_nr.enabled && s_pipes.terrain_key_pipe && s_nr.terrain_key_vb;
 }
 
 /** @brief Return whether OPENPETE_TERRAIN_KEY_READBACK is set.
@@ -11459,11 +9184,14 @@ static void key_images_release(void)
                               &s_nr.actor_key_depth, &s_nr.actor_pkey_depth, &s_nr.moby_rank_rt,
                               &s_nr.moby_shell_rt, &s_nr.moby_shell_intr_rt };
     for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++) {
-        rhi_destroy_texture(s_nr.dev, *slots[i]);
+        if (*slots[i] != s_nr.key_stand_in) rhi_destroy_texture(s_nr.dev, *slots[i]);
         *slots[i] = NULL;
     }
+    rhi_destroy_texture(s_nr.dev, s_nr.key_stand_in);
+    s_nr.key_stand_in = NULL;
     memset(s_nr.key_clean, 0, sizeof s_nr.key_clean);
     s_nr.key_order_packed = 1;
+    s_nr.tk_w = s_nr.tk_h = 0;
 }
 
 /** @brief Return whether every key-contest image exists. */
@@ -11473,17 +9201,82 @@ static int key_images_complete(void)
            s_nr.actor_pkey_depth && s_nr.moby_rank_rt;
 }
 
+/** @brief Return whether the front shell's two images exist, or no pipeline draws a shell. */
+static bool key_shell_whole(void)
+{
+    return !s_pipes.moby_shell_pipe || (s_nr.moby_shell_rt && s_nr.moby_shell_intr_rt);
+}
+
+/** @brief Return whether a scene pipeline may draw: every image it binds exists, or it binds none. */
+static bool key_images_ready(void) { return !openpete_native_key_resolve_on() || key_images_complete(); }
+
+/** @brief Create the key-contest images at an extent: the five the scene pipelines bind, all or none, and the front shell's two where the device gives them.
+ *
+ * Called with none held. The terrain image is created readable under
+ * OPENPETE_TERRAIN_KEY_READBACK.
+ * @param w Width in pixels.
+ * @param h Height in pixels.
+ * @return true when the set exists. */
+static bool key_images_make(int w, int h)
+{
+    s_nr.terrain_key_depth = terrain_key_readback_on()
+        ? rhi_create_render_target_depth_readable(s_nr.dev, (uint32_t)w, (uint32_t)h)
+        : rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h);
+    s_nr.moby_key_depth    = rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h);
+    s_nr.actor_key_depth   = rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h);
+    s_nr.actor_pkey_depth  = rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h);
+    s_nr.moby_rank_rt      = rhi_create_render_target(s_nr.dev, (uint32_t)w, (uint32_t)h);
+    /* The front shell keeps the scene's depth class: its depth is compared
+     * against, and exported into, the scene's own depth buffer. Optional:
+     * without it the ACTOR group draws stock. */
+    s_nr.moby_shell_rt     = s_pipes.moby_shell_pipe
+        ? rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h) : NULL;
+    s_nr.moby_shell_intr_rt = s_pipes.moby_shell_pipe
+        ? rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h) : NULL;
+    rhi_set_render_target_depth_class(s_nr.terrain_key_depth, RHI_DEPTH_FORWARD);
+    rhi_set_render_target_depth_class(s_nr.moby_key_depth, RHI_DEPTH_FORWARD);
+    rhi_set_render_target_depth_class(s_nr.actor_key_depth, RHI_DEPTH_FORWARD);
+    rhi_set_render_target_depth_class(s_nr.actor_pkey_depth, RHI_DEPTH_FORWARD);
+    rhi_set_render_target_depth_class(s_nr.moby_rank_rt, RHI_DEPTH_FORWARD);
+    if (!key_images_complete()) { key_images_release(); return false; }
+    rhi_texture_extent(s_nr.terrain_key_depth, &s_nr.tk_w, &s_nr.tk_h);
+    return true;
+}
+
+/** @brief Let one image of the full extent stand in for a refused set of key-contest images.
+ *
+ * The scene pipelines bind the images and fetch them at every fragment's own
+ * pixel, so a draw without them, or with smaller ones, is undefined. The one
+ * image takes the place of all and stays cleared to "no cover"
+ * (native_terrain_key_pass): keyed faces then resolve at their true depth.
+ * Called with none held. When the device refuses this image as well, none
+ * exists and nothing is drawn (ensure_terrain_key_targets).
+ * @param w Width in pixels.
+ * @param h Height in pixels. */
+static void key_images_stand_in(int w, int h)
+{
+    rhi_texture *const t = rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h);
+    if (w != s_nr.key_told_w || h != s_nr.key_told_h || (t != NULL) != s_nr.key_told_drawn)
+        OPL_WARN_F("native", "key-contest images %dx%d refused by the device: %s", w, h,
+                   t ? "one cleared image stands in, overlaps follow true depth alone" : "nothing can be drawn");
+    s_nr.key_told_w = w; s_nr.key_told_h = h; s_nr.key_told_drawn = t != NULL;
+    if (!t) return;
+    rhi_set_render_target_depth_class(t, RHI_DEPTH_FORWARD);
+    s_nr.key_stand_in = s_nr.terrain_key_depth = s_nr.moby_key_depth = s_nr.actor_key_depth =
+        s_nr.actor_pkey_depth = s_nr.moby_rank_rt = t;
+    s_nr.tk_w = w; s_nr.tk_h = h;
+}
+
 /** @brief Grow the four key-contest images to at least w by h.
  *
  * The terrain, prop and actor key depth images and the rank target are
  * recreated together at the larger of the request and the current extent;
- * an existing set that already covers the request is kept, and the terrain
- * image is created readable under OPENPETE_TERRAIN_KEY_READBACK. Recording
+ * an existing set that already covers the request is kept. Recording
  * frames may reference the current images, so a call during a frame only
- * warns once and defers to the per-present resource pass. The allocation is
- * all-or-nothing: on a partial failure every image is released, tk_w and
- * tk_h are zeroed and the failure is logged. Waits for the device to idle
- * before destroying. Non-positive extents are ignored.
+ * warns once and defers to the per-present resource pass. A refused set is
+ * stood in for by one image of the same extent (key_images_stand_in), kept
+ * while the same extent is asked for. Waits for the device to idle before
+ * destroying. Non-positive extents are ignored.
  * @param w Requested width in pixels; the extent never shrinks below the
  *        current one.
  * @param h Requested height in pixels; the extent never shrinks below the
@@ -11491,7 +9284,8 @@ static int key_images_complete(void)
 static void ensure_terrain_key_depth(int w, int h)
 {
     if (w <= 0 || h <= 0) return;
-    if (key_images_complete() && s_nr.tk_w >= w && s_nr.tk_h >= h) return;
+    if (key_images_complete() && s_nr.tk_w >= w && s_nr.tk_h >= h &&
+        (!s_nr.key_stand_in || (s_nr.tk_w == w && s_nr.tk_h == h))) return;
     /* Never while a frame is recording. The scene pipelines' layouts declare
      * these four images as descriptor sets 1-4 and their shaders read them
      * unconditionally, so the recording command buffer may already reference
@@ -11508,44 +9302,13 @@ static void ensure_terrain_key_depth(int w, int h)
         }
         return;
     }
-    if (w < s_nr.tk_w) w = s_nr.tk_w;
-    if (h < s_nr.tk_h) h = s_nr.tk_h;
-    rhi_wait_idle(s_nr.dev);
+    if (w < s_nr.tk_w && !s_nr.key_stand_in) w = s_nr.tk_w;
+    if (h < s_nr.tk_h && !s_nr.key_stand_in) h = s_nr.tk_h;
+    if (s_nr.tk_w > 0) rhi_wait_idle(s_nr.dev);
     key_images_release();
-    s_nr.terrain_key_depth = terrain_key_readback_on()
-        ? rhi_create_render_target_depth_readable(s_nr.dev, (uint32_t)w, (uint32_t)h)
-        : rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h);
-    s_nr.moby_key_depth    = rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h);
-    s_nr.actor_key_depth   = rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h);
-    s_nr.actor_pkey_depth  = rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h);
-    s_nr.moby_rank_rt      = rhi_create_render_target(s_nr.dev, (uint32_t)w, (uint32_t)h);
-    /* The front shell keeps the scene's depth class: its depth is compared
-     * against, and exported into, the scene's own depth buffer. Optional:
-     * without it the ACTOR group draws stock. */
-    s_nr.moby_shell_rt     = s_nr.moby_shell_pipe
-        ? rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h) : NULL;
-    s_nr.moby_shell_intr_rt = s_nr.moby_shell_pipe
-        ? rhi_create_render_target_depth_sampled(s_nr.dev, (uint32_t)w, (uint32_t)h) : NULL;
-    rhi_set_render_target_depth_class(s_nr.terrain_key_depth, RHI_DEPTH_FORWARD);
-    rhi_set_render_target_depth_class(s_nr.moby_key_depth, RHI_DEPTH_FORWARD);
-    rhi_set_render_target_depth_class(s_nr.actor_key_depth, RHI_DEPTH_FORWARD);
-    rhi_set_render_target_depth_class(s_nr.actor_pkey_depth, RHI_DEPTH_FORWARD);
-    rhi_set_render_target_depth_class(s_nr.moby_rank_rt, RHI_DEPTH_FORWARD);
-    if (key_images_complete())
-        rhi_texture_extent(s_nr.terrain_key_depth, &s_nr.tk_w, &s_nr.tk_h);
-    else {
-        /* All-or-nothing: the scene pipes' layouts sample sets 1/2/3/4 as one
-         * contract, so a partial allocation is released rather than half
-         * bound. This only turns the KEY PASS off (native_terrain_key_pass
-         * checks for the images); the scene pipelines still read the four
-         * sets unconditionally, so a scene drawn after an allocation failure
-         * here is undefined behaviour on every driver. It is an out-of-memory
-         * condition on a device that has just allocated the scene targets
-         * themselves, and it is logged as such. */
-        key_images_release();
-        s_nr.tk_w = s_nr.tk_h = 0;
-        OPL_WARN_F("native", "key-contest targets %dx%d could not be allocated; scene draws are undefined", w, h);
-    }
+    if (!key_images_make(w, h)) key_images_stand_in(w, h);
+    else if (!key_shell_whole())
+        OPL_WARN_F("native", "front-shell images %dx%d refused by the device: blended moby faces draw stock", w, h);
 }
 
 /** @brief Release kod, the shadow decals' key-image depth target.
@@ -11631,25 +9394,23 @@ static int scene_has_shadow(const scene_tri_t* scene, int scene_n)
  * remainder, the unkeyed opaque WORLD faces (particles and other
  * non-terrain faces, contest-only terrain), is packed here so kod takes
  * their depth too.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
- * @param full_extent Nonzero for the full-extent mapping the key pass used.
  * @param out Vertex run, @p cap vertices.
  * @param cap Vertices @p out holds.
  * @return Vertices written. */
-static int kod_pack_unkeyed(const scene_tri_t* scene, int scene_n, int full_extent,
+static int kod_pack_unkeyed(const nr_view *view, const scene_tri_t* scene, int scene_n,
                             rhi_vertex* out, int cap)
 {
-    const int prev_fe = s_render_full_extent;
-    s_render_full_extent = full_extent ? 1 : 0;
+    const nr_clip_map map = nr_clip_map_of(view);
     int m = 0;
     for (int t = 0; t < scene_n && m + 3 <= cap; t++) {
         const scene_tri_t* T = &scene[t];
         if (T->blend != 0 || T->category != OPENPETE_SCENE_WORLD || T->koff > 0.25f) continue;
-        pack_scene_tri(&out[m], T);
+        pack_scene_face(&map, &out[m], T, FACE_UV_NONE);
         m += 3;
     }
-    s_render_full_extent = prev_fe;
     return m;
 }
 
@@ -11664,14 +9425,14 @@ static int kod_pack_unkeyed(const scene_tri_t* scene, int scene_n, int full_exte
  * terrain_key_vb at @p base, after the key batches of this frame.
  * kod_ready records whether kod holds this target's depth; it stays 0
  * while the pre-pass is on, without kod, or when the scene has no shadow.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
- * @param full_extent Nonzero for the full-extent mapping the key pass used.
  * @param vw Viewport width in the key image.
  * @param vh Viewport height in the key image.
  * @param base First free vertex of terrain_key_vb in this frame.
  * @return Vertices used at @p base. */
-static int key_opaque_depth_pass(const scene_tri_t* scene, int scene_n, int full_extent,
+static int key_opaque_depth_pass(const nr_view *view, const scene_tri_t* scene, int scene_n,
                                  int vw, int vh, int base)
 {
     s_nr.kod_ready = 0;
@@ -11682,7 +9443,7 @@ static int key_opaque_depth_pass(const scene_tri_t* scene, int scene_n, int full
     if (vh > s_nr.kod_h) vh = s_nr.kod_h;
     if (vw <= 0 || vh <= 0) return 0;
     rhi_vertex* buf = (rhi_vertex*)s_cz_prepass.data;
-    int n = kod_pack_unkeyed(scene, scene_n, full_extent, buf, s_cz_verts);
+    int n = kod_pack_unkeyed(view, scene, scene_n, buf, s_cz_verts);
     if (n > 0 && !rhi_vertex_buffer_reserve(s_nr.dev, s_nr.terrain_key_vb,
                                             sizeof(rhi_vertex) * (size_t)(base + n)))
         n = 0;
@@ -11697,7 +9458,7 @@ static int key_opaque_depth_pass(const scene_tri_t* scene, int scene_n, int full
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
     rhi_draw(s_nr.dev, 6, 0);
     if (n > 0) {
-        rhi_bind_pipeline(s_nr.dev, s_nr.prepass_depth_pipe);
+        rhi_bind_pipeline(s_nr.dev, s_pipes.prepass_depth_pipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.terrain_key_vb);
         rhi_draw(s_nr.dev, (uint32_t)n, (uint32_t)base);
     }
@@ -11709,6 +9470,38 @@ static int key_opaque_depth_pass(const scene_tri_t* scene, int scene_n, int full
     return n;
 }
 
+/** @brief Give the union of the extents the key pass is called with: the window, native_rtt and the SSAA target.
+ * @param w Receives the width.
+ * @param h Receives the height. */
+static void key_target_extent(int *w, int *h)
+{
+    *w = s_nr.win_w; *h = s_nr.win_h;
+    rhi_texture *const rt[2] = { s_nr.native_rtt, s_nr.ss_rtt };
+    for (int i = 0; i < 2; i++) {
+        if (!rt[i]) continue;
+        int kw, kh; rhi_texture_extent(rt[i], &kw, &kh);
+        if (kw > *w) *w = kw;
+        if (kh > *h) *h = kh;
+    }
+}
+
+/** @brief Size the key-contest images for a picture of w by h, and the shadow decals' key-image depth with them, before its frame begins.
+ *
+ * The key pass clamps its viewport to the images, and a scene draw fetches them
+ * at its own pixel: a picture larger than the images would be drawn with the
+ * keys of another mapping, and past their edge with none. No-op when
+ * openpete_native_key_resolve_on is off.
+ * @param w Width of the picture in pixels.
+ * @param h Height of the picture in pixels.
+ * @return key_images_ready: when false, the scene is not drawn. */
+static bool ensure_key_images_for(int w, int h)
+{
+    if (!openpete_native_key_resolve_on()) return true;
+    ensure_terrain_key_depth(w, h);
+    ensure_key_opaque_depth();
+    return key_images_ready();
+}
+
 /** @brief Size the key-contest images for every scene target this present can draw into, before the frame begins.
  *
  * The scene pipelines (gouraud, textured, cutout and their blend variants)
@@ -11718,30 +9511,18 @@ static int key_opaque_depth_pass(const scene_tri_t* scene, int scene_n, int full
  * scene. A draw whose pipeline statically reads a set that was never bound
  * is undefined behaviour; Mesa ANV faults inside vkCmdDraw on it. The size
  * is the union of the extents the key pass is called with (native_rtt, the
- * SSAA target, the window), so the key pass never allocates mid-frame.
- * The shadow decals' key-image depth follows the key images
- * (ensure_key_opaque_depth).
- * No-op when openpete_native_key_resolve_on is off. */
-static void ensure_terrain_key_targets(void)
+ * SSAA target, the window), so the key pass never allocates mid-frame. A
+ * picture of another extent asks for its own (ensure_key_images_for).
+ * @return key_images_ready: when false, the caller draws no scene and no chrome. */
+static bool ensure_terrain_key_targets(void)
 {
-    if (!openpete_native_key_resolve_on()) return;
-    int w = s_nr.win_w, h = s_nr.win_h;
-    if (s_nr.native_rtt) {
-        int kw, kh; rhi_texture_extent(s_nr.native_rtt, &kw, &kh);
-        if (kw > w) w = kw;
-        if (kh > h) h = kh;
-    }
-    if (s_nr.ss_rtt) {
-        int kw, kh; rhi_texture_extent(s_nr.ss_rtt, &kw, &kh);
-        if (kw > w) w = kw;
-        if (kh > h) h = kh;
-    }
-    ensure_terrain_key_depth(w, h);
-    ensure_key_opaque_depth();
+    int w, h;
+    key_target_extent(&w, &h);
+    return ensure_key_images_for(w, h);
 }
 
-/* Pack one scene target's key batch from `scene` under the `full_extent`
- * clip mapping - a PURE function of (scene snapshot, mapping), shared by the
+/* Pack one scene target's key batch from `scene` under a view's clip
+ * mapping - a PURE function of (scene snapshot, mapping), shared by the
  * key pass and the OPENPETE_TERRAIN_KEY_IDENT instrument, which repacks at
  * scene-draw time and byte-compares to prove pass and draw consumed the
  * same snapshot (the draw fetches scene_present_buf independently). */
@@ -12033,12 +9814,13 @@ static uint32_t key_order_owner_alpha(const scene_tri_t* T, int prop_class)
  * koff 0.25 (the per-pixel form, terrain_key.vert) and its key offset akc,
  * from which the key stages store the ordering view-Z at the fragment plus
  * akc; the class's other faces keep the flat key.
+ * @param map The mapping.
  * @param T Scene triangle.
  * @param prop_class Batch class, 0 to 3; 1 selects true per-vertex depth, 3 the per-pixel actor key.
  * @param tex Non-zero to carry the UVs.
  * @param out Receives three vertices. */
-static void pack_key_vert(const scene_tri_t* T, int prop_class, int tex,
-                          rhi_vertex* out)
+static void pack_key_face(const nr_clip_map *map, const scene_tri_t* T, int prop_class, int tex,
+                          rhi_vertex* restrict out)
 {
     float zflat = T->pkey > 0.25f ? pack_player_key_z(T->pkey)
                                   : T->koff - 0.5f;   /* the key K as view-Z */
@@ -12047,14 +9829,18 @@ static void pack_key_vert(const scene_tri_t* T, int prop_class, int tex,
     const uint32_t rgba = key_order_owner_alpha(T, prop_class) |
                           (owner ? (T->mid & 0xFFFFFFu) : 0u);
     if ((rgba >> 24) != 0xFFu) s_nr.key_order_packed = 1;
+    /* The terrain class carries the face's override inputs; the key
+     * stages write its class beside the key (psx_key_cutout.frag). */
+    const float over = (prop_class == 0 && T->kattr) ? OPENPETE_SCENE_KATTR(T->kattr) : 0.0f;
+    const float ord = rv_drain(T, 0.0f);
+    const int px = prop_class == 3 && T->akpx;
     for (int k = 0; k < 3; k++) {
         float cx, cy;
-        scene_to_clip(T->v[k].sx, T->v[k].sy, &cx, &cy);
+        scene_to_clip(map, T->v[k].sx, T->v[k].sy, &cx, &cy);
         rhi_vertex* o = &out[k];
         /* TRUE per-vertex view-Z. Drives the prop image's true-depth raster
          * and the cutout stage's perspective UV. */
         float tv = T->v[k].pvz;
-        const int px = prop_class == 3 && T->akpx;
         float z = prop_class == 1 ? tv : px ? T->v[k].z : zflat;
         /* w: the cutout UV's perspective W, and the drain face-local
          * coordinate's (terrain_key.vert), so every face carries it. */
@@ -12065,11 +9851,7 @@ static void pack_key_vert(const scene_tri_t* T, int prop_class, int tex,
         o->koff = prop_class == 1 ? -0.5f : px ? 0.25f : 0.5f;
         o->akc = px ? T->akc : 0.0f;
         o->rgbq = 0.0f;
-        /* The terrain class carries the face's override inputs; the key
-         * stages write its class beside the key (psx_key_cutout.frag). */
-        o->sx = (prop_class == 0 && T->kattr) ? OPENPETE_SCENE_KATTR(T->kattr) : 0.0f;
-        o->sy = 0.0f;
-        rv_drain(o, T, k);
+        o->sx = over; o->sy = ord;
     }
 }
 
@@ -12077,7 +9859,7 @@ static void pack_key_vert(const scene_tri_t* T, int prop_class, int tex,
  * (pack_keyrun_batch). The writer receives the span the face is appended
  * to, NULL for the untextured prefix. */
 typedef int (*keyrun_admit_fn)(const scene_tri_t* t, const void* ctx);
-typedef void (*keyrun_write_fn)(const scene_tri_t* t, const keytex_span_t* sp,
+typedef void (*keyrun_write_fn)(const nr_clip_map *map, const scene_tri_t* t, const keytex_span_t* sp,
                                 const void* ctx, rhi_vertex* out);
 
 /** @brief Return the span a textured face at vertex offset m appends to, opening a material run or the overflow sentinel when needed.
@@ -12122,11 +9904,10 @@ static keytex_span_t* keytex_span_for(const scene_tri_t* T, int m,
  * triangle capacity), ordered by tex_mat_sort, the intern and sort the
  * scene draw batches with, so runs are contiguous and few, and appended
  * span by span (keytex_span_for). Output stops at the compose vertex
- * capacity. The full-extent mapping is set for the pack and restored
- * after.
+ * capacity.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
- * @param full_extent Non-zero to map in the full-extent PSX space.
  * @param admit Face admission test.
  * @param write Vertex writer, given the face's span or NULL in the prefix.
  * @param ctx Passed to @p admit and @p write.
@@ -12135,13 +9916,12 @@ static keytex_span_t* keytex_span_for(const scene_tri_t* T, int m,
  * @param spans Receives the textured runs, capacity KEYTEX_MAX_SPANS.
  * @param nspans Receives the run count.
  * @return Vertices written. */
-static int pack_keyrun_batch(const scene_tri_t* scene, int scene_n, int full_extent,
+static int pack_keyrun_batch(const nr_view *view, const scene_tri_t* scene, int scene_n,
                              keyrun_admit_fn admit, keyrun_write_fn write,
                              const void* ctx, rhi_vertex* out, int* out_untex,
                              keytex_span_t* spans, int* nspans)
 {
-    int prev_fe = s_render_full_extent;
-    s_render_full_extent = full_extent ? 1 : 0;
+    const nr_clip_map map = nr_clip_map_of(view);
     int m = 0, tex_n = 0;
     *nspans = 0;
     for (int t = 0; t < scene_n && m + 3 <= s_cz_verts; t++) {
@@ -12150,7 +9930,7 @@ static int pack_keyrun_batch(const scene_tri_t* scene, int scene_n, int full_ext
             if (tex_n < s_cz_tris) s_ktex_idx[tex_n++] = t;
             continue;
         }
-        write(&scene[t], NULL, ctx, &out[m]);
+        write(&map, &scene[t], NULL, ctx, &out[m]);
         m += 3;
     }
     *out_untex = m;
@@ -12160,11 +9940,10 @@ static int pack_keyrun_batch(const scene_tri_t* scene, int scene_n, int full_ext
     for (int i = 0; i < tex_n && m + 3 <= s_cz_verts; i++) {
         const scene_tri_t* T = &scene[s_ktex_idx[i]];
         keytex_span_t* sp = keytex_span_for(T, m, spans, nspans);
-        write(T, sp, ctx, &out[m]);
+        write(&map, T, sp, ctx, &out[m]);
         m += 3;
         sp->count += 3;
     }
-    s_render_full_extent = prev_fe;
     return m;
 }
 
@@ -12190,15 +9969,16 @@ static int key_run_admit(const scene_tri_t* t, const void* ctx)
  *
  * The overflow sentinel keeps its UVs, since the cutout pipe keys a drain
  * record's sub-cell by UV on that span too.
+ * @param map The mapping.
  * @param t Scene face.
  * @param sp The face's span, NULL in the untextured prefix.
  * @param ctx The batch's key_run_ctx_t.
  * @param out Receives three vertices. */
-static void key_run_write(const scene_tri_t* t, const keytex_span_t* sp,
+static void key_run_write(const nr_clip_map *map, const scene_tri_t* t, const keytex_span_t* sp,
                           const void* ctx, rhi_vertex* out)
 {
     const key_run_ctx_t* c = (const key_run_ctx_t*)ctx;
-    pack_key_vert(t, c->prop_class, sp != NULL, out);
+    pack_key_face(map, t, c->prop_class, sp != NULL, out);
 }
 
 /** @brief Report whether two screen triangles overlap with positive area (separating-axis test on their six edges).
@@ -12289,25 +10069,25 @@ static void torder_census(const scene_tri_t* scene, int scene_n) {
  * sentinel span (bpp < 0) that the cutout pipe draws without the texel
  * cutout while still keying a drain record's sub-cell by its UV. The
  * layout and limits are pack_keyrun_batch's.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
- * @param full_extent Non-zero to map in the full-extent PSX space.
  * @param prop_class Batch class, 0 to 3 (3: opaque keyed ACTOR faces at their per-pixel key).
  * @param out Output vertices.
  * @param out_untex Receives the untextured prefix length in vertices.
  * @param spans Receives the textured runs.
  * @param nspans Receives the run count.
  * @return Vertices written. */
-static int pack_terrain_key_batch(const scene_tri_t* scene, int scene_n,
-                                  int full_extent, int prop_class, rhi_vertex* out,
+static int pack_terrain_key_batch(const nr_view *view, const scene_tri_t* scene, int scene_n,
+                                  int prop_class, rhi_vertex* out,
                                   int* out_untex, keytex_span_t* spans, int* nspans)
 {
     if (prop_class == 0) torder_census(scene, scene_n);
     key_box_t aura[KEY_AURA_BOX_MAX];
     key_run_ctx_t c = { prop_class, aura,
                         prop_class == 2 ? scene_aura_boxes(scene, scene_n, aura) : 0 };
-    return pack_keyrun_batch(scene, scene_n, full_extent, key_run_admit,
-                             key_run_write, &c, out, out_untex, spans, nspans);
+    return pack_keyrun_batch(view, scene, scene_n, key_run_admit, key_run_write,
+                             &c, out, out_untex, spans, nspans);
 }
 
 /** @brief Write one moby rank-batch triangle's three vertices.
@@ -12322,14 +10102,15 @@ static int pack_terrain_key_batch(const scene_tri_t* scene, int scene_n,
  * (the cutout stage's UV perspective and the owner depth the fragment
  * stage encodes into the rank image's alpha), the UV when textured, and
  * the (rank, ordinal) pair in sx and sy.
+ * @param map The mapping.
  * @param T Scene triangle.
  * @param tex Non-zero to carry the UVs.
  * @param out Receives three vertices. */
-static void pack_rank_vert(const scene_tri_t* T, int tex, rhi_vertex* out)
+static void pack_rank_face(const nr_clip_map *map, const scene_tri_t* T, int tex, rhi_vertex* restrict out)
 {
     for (int k = 0; k < 3; k++) {
         float cx, cy;
-        scene_to_clip(T->v[k].sx, T->v[k].sy, &cx, &cy);
+        scene_to_clip(map, T->v[k].sx, T->v[k].sy, &cx, &cy);
         rhi_vertex* o = &out[k];
         float tv = T->v[k].pvz;
         /* w carries TRUE view-Z for every vertex: the cutout stage's UV
@@ -12399,16 +10180,17 @@ static void key_aura_add(key_box_t* aura, int* n, const scene_tri_t* t)
     if (b.y1 > l->y1) l->y1 = b.y1;
 }
 
-/** @brief Write one key batch face's vertices: pack_rank_vert for the rank batch, pack_key_vert at the batch's class otherwise.
+/** @brief Write one key batch face's vertices: pack_rank_face for the rank batch, pack_key_face at the batch's class otherwise.
+ * @param map The mapping.
  * @param b The batch (KB_*).
  * @param t Scene face.
  * @param sp Its material span, NULL in the untextured prefix.
  * @param out Receives three vertices. */
-static void key_batch_write(int b, const scene_tri_t* t, const keytex_span_t* sp, rhi_vertex* out)
+static void key_batch_write(const nr_clip_map *map, int b, const scene_tri_t* t, const keytex_span_t* sp, rhi_vertex* out)
 {
     static const int k_class[KB_N] = { 0, 1, 2, -1, 3 };
-    if (b == KB_RANK) pack_rank_vert(t, sp != NULL && sp->mat.bpp >= 0, out);
-    else pack_key_vert(t, k_class[b], sp != NULL, out);
+    if (b == KB_RANK) pack_rank_face(map, t, sp != NULL && sp->mat.bpp >= 0, out);
+    else pack_key_face(map, t, k_class[b], sp != NULL, out);
 }
 
 /** @brief Classify every scene face into its key batches: collect the aura boxes, list the admitted faces in scene order and count each batch's textured faces.
@@ -12445,12 +10227,13 @@ static int key_batches_classify(const scene_tri_t* scene, int scene_n, int rank_
  *
  * The list is ordered by tex_mat_sort, the intern and sort the scene draw
  * batches with, and each face appends to its span (keytex_span_for).
+ * @param map The mapping.
  * @param scene Scene triangles.
  * @param b The batch (KB_*).
  * @param kb The batch; its untextured prefix is written.
  * @param idx The batch's textured scene indices, in scene order; reordered.
  * @param n Their count. */
-static void key_batch_textured(const scene_tri_t* scene, int b, key_batch_t* kb, int* idx, int n)
+static void key_batch_textured(const nr_clip_map *map, const scene_tri_t* scene, int b, key_batch_t* kb, int* idx, int n)
 {
     NR_PROF_BEGIN("key.sort");
     tex_mat_sort(scene, idx, n);
@@ -12458,7 +10241,7 @@ static void key_batch_textured(const scene_tri_t* scene, int b, key_batch_t* kb,
     for (int i = 0; i < n && kb->m + 3 <= s_cz_verts; i++) {
         const scene_tri_t* T = &scene[idx[i]];
         keytex_span_t* sp = keytex_span_for(T, kb->m, kb->spans, &kb->nspans);
-        key_batch_write(b, T, sp, &kb->buf[kb->m]);
+        key_batch_write(map, b, T, sp, &kb->buf[kb->m]);
         kb->m += 3;
         sp->count += 3;
     }
@@ -12471,16 +10254,15 @@ static void key_batch_textured(const scene_tri_t* scene, int b, key_batch_t* kb,
  * test, writes each batch's untextured faces in scene order and lists its
  * textured faces, which key_batch_textured then appends: the layout
  * pack_keyrun_batch gives one batch.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
- * @param full_extent Non-zero to map in the full-extent PSX space.
  * @param rank_on Nonzero to pack the rank batch.
  * @param kb The batches; buf and spans set by the caller. */
-static void pack_key_batches(const scene_tri_t* scene, int scene_n, int full_extent, int rank_on,
+static void pack_key_batches(const nr_view *view, const scene_tri_t* scene, int scene_n, int rank_on,
                              key_batch_t kb[KB_N])
 {
-    const int prev_fe = s_render_full_extent;
-    s_render_full_extent = full_extent ? 1 : 0;
+    const nr_clip_map map = nr_clip_map_of(view);
     key_box_t aura[KEY_AURA_BOX_MAX];
     int naura, ntex[KB_N], at[KB_N], tn[KB_N];
     const int nm = key_batches_classify(scene, scene_n, rank_on, aura, &naura, ntex);
@@ -12496,15 +10278,14 @@ static void pack_key_batches(const scene_tri_t* scene, int scene_n, int full_ext
             if (!(m >> b & 1u)) continue;
             if (T->textured) { s_ktex_idx[at[b] + tn[b]++] = t; continue; }
             if (kb[b].m + 3 > s_cz_verts) continue;
-            key_batch_write(b, T, NULL, &kb[b].buf[kb[b].m]);
+            key_batch_write(&map, b, T, NULL, &kb[b].buf[kb[b].m]);
             kb[b].m += 3;
         }
     }
     for (int b = 0; b < KB_N; b++) {
         kb[b].untex = kb[b].m;
-        key_batch_textured(scene, b, &kb[b], &s_ktex_idx[at[b]], tn[b]);
+        key_batch_textured(&map, scene, b, &kb[b], &s_ktex_idx[at[b]], tn[b]);
     }
-    s_render_full_extent = prev_fe;
 }
 
 /* The last key-pass packs (terrain + prop + actor), recorded for the identity
@@ -12604,7 +10385,7 @@ static void draw_keyrun_batch(const keyrun_pipes_t* p, int base, int m, int unte
 static void draw_key_batch(int base, int m, int untex,
                            const keytex_span_t* spans, int nspans)
 {
-    keyrun_pipes_t p = { s_nr.terrain_key_pipe, s_nr.terrain_key_tex_pipe,
+    keyrun_pipes_t p = { s_pipes.terrain_key_pipe, s_pipes.terrain_key_tex_pipe,
                          s_nr.drain_tex, 0 };
     draw_keyrun_batch(&p, base, m, untex, spans, nspans);
 }
@@ -12623,8 +10404,8 @@ static void draw_key_batch(int base, int m, int untex,
 static void draw_rank_batch(int base, int m, int untex,
                             const keytex_span_t* spans, int nspans)
 {
-    if (!s_nr.moby_rank_pipe) return;
-    keyrun_pipes_t p = { s_nr.moby_rank_pipe, s_nr.moby_rank_cutout_pipe, NULL, 1 };
+    if (!s_pipes.moby_rank_pipe) return;
+    keyrun_pipes_t p = { s_pipes.moby_rank_pipe, s_pipes.moby_rank_cutout_pipe, NULL, 1 };
     draw_keyrun_batch(&p, base, m, untex, spans, nspans);
 }
 
@@ -12675,30 +10456,30 @@ static int prepass_run_admit(const scene_tri_t* t, const void* ctx)
     return t->blend == 0 && t->category == OPENPETE_SCENE_WORLD;
 }
 
-/** @brief Write a pre-pass WORLD face's vertices (pack_scene_vert), with UVs on a material span.
+/** @brief Write a pre-pass WORLD face's vertices (pack_scene_face), with UVs on a material span.
+ * @param map The mapping.
  * @param t Scene face.
  * @param sp The face's span, NULL in the untextured prefix.
  * @param ctx Unused.
  * @param out Receives three vertices. */
-static void prepass_run_write(const scene_tri_t* t, const keytex_span_t* sp,
+static void prepass_run_write(const nr_clip_map *map, const scene_tri_t* t, const keytex_span_t* sp,
                               const void* ctx, rhi_vertex* out)
 {
     (void)ctx;
-    for (int k = 0; k < 3; k++)
-        pack_scene_vert(&out[k], t, k, sp ? t->v[k].u : 0.0f, sp ? t->v[k].v : 0.0f);
+    pack_scene_face(map, out, t, sp ? FACE_UV_TEX : FACE_UV_NONE);
 }
 
 /** @brief Pack the depth pre-pass's WORLD occluders: opaque untextured faces first, then textured faces in material runs.
  *
- * The layout and limits are pack_keyrun_batch's, in the full-extent
- * mapping; the runs are kept for prepass_draw_world_runs.
+ * The layout and limits are pack_keyrun_batch's; the runs are kept for prepass_draw_world_runs.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param out Pre-pass vertex run.
  * @return Vertices written. */
-static int prepass_pack_world_runs(const scene_tri_t *scene, int scene_n, rhi_vertex *out)
+static int prepass_pack_world_runs(const nr_view *view, const scene_tri_t *scene, int scene_n, rhi_vertex *out)
 {
-    s_pp_m = pack_keyrun_batch(scene, scene_n, 1, prepass_run_admit, prepass_run_write,
+    s_pp_m = pack_keyrun_batch(view, scene, scene_n, prepass_run_admit, prepass_run_write,
                                NULL, out, &s_pp_untex, s_pp_spans, &s_pp_nspans);
     return s_pp_m;
 }
@@ -12714,7 +10495,7 @@ static void prepass_draw_world_runs(void)
 {
     if (s_pp_m <= 0) return;
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.prepass_vb);
-    rhi_bind_pipeline(s_nr.dev, s_nr.prepass_tex_pipe);
+    rhi_bind_pipeline(s_nr.dev, s_pipes.prepass_tex_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     const psx_material flat = { .bpp = -1 };
     if (s_pp_untex > 0) {
@@ -12729,19 +10510,12 @@ static void prepass_draw_world_runs(void)
 }
 
 /** @brief Record a key pass's viewport and screen-to-clip mapping for terrain_key_dump.
- *
- * The mapping is taken with s_render_full_extent set to @p full_extent, so
- * it matches the positions the pass packs, and the global is then
- * restored.
- * @param full_extent Nonzero when the pass maps to the full target.
+ * @param view The mapping the pass packs with.
  * @param vw Viewport width.
  * @param vh Viewport height. */
-static void terrain_key_pass_record(int full_extent, int vw, int vh)
+static void terrain_key_pass_record(const nr_view *view, int vw, int vh)
 {
-    int prev_fe = s_render_full_extent;
-    s_render_full_extent = full_extent ? 1 : 0;
-    tercache_clip_params(&s_tk_last.clip);
-    s_render_full_extent = prev_fe;
+    tercache_clip_params(view, &s_tk_last.clip);
     s_tk_last.vw = vw; s_tk_last.vh = vh;
 }
 
@@ -12927,20 +10701,19 @@ static int shell_front_face(const scene_tri_t* st)
 
 /** @brief Pack the shell batch: the blended faces of every front-shell record, in the scene draw's own vertex layout.
  *
- * Positions and depths are pack_scene_vert's under the given mapping, so the
+ * Positions and depths are pack_scene_face's under the given mapping, so the
  * shell depth equals the depth the scene draw rasterises for the same face;
  * the rank pair carries the owner instead: x = the moby identity, y = its
  * rank ordinal (shell_moby_ordinal), which moby_shell.frag writes as colour.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
- * @param full_extent Nonzero to map in the full-extent PSX space.
  * @param out Output vertices, room for 3 per shell_front_face face.
  * @return Vertices written. */
-static int pack_moby_shell_batch(const scene_tri_t* scene, int scene_n, int full_extent,
+static int pack_moby_shell_batch(const nr_view *view, const scene_tri_t* scene, int scene_n,
                                  rhi_vertex* out)
 {
-    int prev_fe = s_render_full_extent;
-    s_render_full_extent = full_extent ? 1 : 0;
+    const nr_clip_map map = nr_clip_map_of(view);
     uint32_t last_mid = 0;
     int last_ord = 0, n = 0;
     for (int t = 0; t < scene_n; t++) {
@@ -12950,14 +10723,13 @@ static int pack_moby_shell_batch(const scene_tri_t* scene, int scene_n, int full
             last_mid = st->mid;
             last_ord = shell_moby_ordinal(scene, scene_n, st->mid);
         }
+        pack_scene_face(&map, &out[n], st, FACE_UV_NONE);
         for (int k = 0; k < 3; k++) {
-            pack_scene_vert(&out[n + k], st, k, 0.0f, 0.0f);
             out[n + k].sx = (float)st->mid;
             out[n + k].sy = (float)last_ord;
         }
         n += 3;
     }
-    s_render_full_extent = prev_fe;
     return n;
 }
 
@@ -12986,27 +10758,25 @@ static int shell_intruder_face(const scene_tri_t* st)
  * Faces raster their whole footprint, textured or not: a transparent texel
  * of an intruder then reverts the shell pixel to true depth, the order the
  * shell would otherwise leave unchanged.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
- * @param full_extent Nonzero to map in the full-extent PSX space.
  * @param out Output vertices, room for 3 per shell_intruder_face face.
  * @return Vertices written. */
-static int pack_moby_shell_intruders(const scene_tri_t* scene, int scene_n, int full_extent,
+static int pack_moby_shell_intruders(const nr_view *view, const scene_tri_t* scene, int scene_n,
                                      rhi_vertex* out)
 {
-    int prev_fe = s_render_full_extent;
-    s_render_full_extent = full_extent ? 1 : 0;
+    const nr_clip_map map = nr_clip_map_of(view);
     int n = 0;
     for (int t = 0; t < scene_n; t++) {
         if (!shell_intruder_face(&scene[t])) continue;
+        pack_scene_face(&map, &out[n], &scene[t], FACE_UV_NONE);
         for (int k = 0; k < 3; k++) {
-            pack_scene_vert(&out[n + k], &scene[t], k, 0.0f, 0.0f);
             out[n + k].sx = (float)scene[t].mid;
             out[n + k].sy = scene[t].blend ? 1.0f : 0.0f;
         }
         n += 3;
     }
-    s_render_full_extent = prev_fe;
     return n;
 }
 
@@ -13023,7 +10793,7 @@ static void moby_shell_draw_intruders(int first, int count, int vw, int vh)
     rhi_begin_render_target(s_nr.dev, s_nr.moby_shell_intr_rt, 0.0f, 0.0f, 0.0f, 0.0f);
     rhi_set_viewport(s_nr.dev, vw, vh);
     if (count > 0) {
-        rhi_bind_pipeline(s_nr.dev, s_nr.moby_shell_intr_pipe);
+        rhi_bind_pipeline(s_nr.dev, s_pipes.moby_shell_intr_pipe);
         rhi_bind_depth_tex_pair(s_nr.dev, s_nr.moby_shell_rt, s_nr.moby_shell_rt, 5);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.moby_shell_vb);
         rhi_draw(s_nr.dev, (uint32_t)count, (uint32_t)first);
@@ -13076,15 +10846,16 @@ static void shell_census_sample(shell_census_t* C, int p, float z, uint32_t mid,
  * The pixel of clip (cx, cy) is (w (cx + 1) / 2, h (1 - cy) / 2), the
  * window transform of every scene pass; the bounds are clamped to the
  * fronts' bounds outside SHELL_CEN_FRONT.
+ * @param map The mapping.
  * @param C The census.
  * @param st The triangle.
  * @param mode How samples fold (shell_census_sample). */
-static void shell_census_tri(shell_census_t* C, const scene_tri_t* st, int mode)
+static void shell_census_tri(const nr_clip_map *map, shell_census_t* C, const scene_tri_t* st, int mode)
 {
     float x[3], y[3], iz[3];
     for (int k = 0; k < 3; k++) {
         float cx, cy;
-        scene_to_clip(st->v[k].sx, st->v[k].sy, &cx, &cy);
+        scene_to_clip(map, st->v[k].sx, st->v[k].sy, &cx, &cy);
         x[k] = (float)C->w * (cx + 1.0f) * 0.5f;
         y[k] = (float)C->h * (1.0f - cy) * 0.5f;
         iz[k] = 1.0f / fmaxf(st->v[k].z, 1.0f);
@@ -13297,35 +11068,33 @@ static void shell_census_tally(const shell_census_t* C, const nr_snap_table* sna
  * lies between the front and that farthest face. Terrain is the CPU-fed WORLD faces; the
  * retained terrain cache is not rasterised (the census reads 0 terrain where
  * the cache drew it).
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
- * @param full_extent Nonzero for the full-extent mapping.
  * @param vw Viewport width.
  * @param vh Viewport height.
  * @param fronts Blended front-shell faces in the scene. */
-static void moby_shell_census(const scene_tri_t* scene, int scene_n, int full_extent,
+static void moby_shell_census(const nr_view *view, const scene_tri_t* scene, int scene_n,
                               int vw, int vh, int fronts)
 {
     static shell_census_t C;
     if (!shell_census_reset(&C, vw, vh)) return;
-    int prev_fe = s_render_full_extent;
-    s_render_full_extent = full_extent ? 1 : 0;
+    const nr_clip_map map = nr_clip_map_of(view);
     const nr_snap_table* snap = ps_snap();
     shell_census_list_t L;
     const int nm = shell_census_records(scene, scene_n, snap, &L);
     for (int t = 0; t < scene_n; t++)
-        if (shell_front_face(&scene[t])) shell_census_tri(&C, &scene[t], SHELL_CEN_FRONT);
+        if (shell_front_face(&scene[t])) shell_census_tri(&map, &C, &scene[t], SHELL_CEN_FRONT);
     shell_census_bounds(&C);
     for (int t = 0; t < scene_n && C.x1 >= 0; t++) {
         if (shell_intruder_face(&scene[t]))
-            shell_census_tri(&C, &scene[t], scene[t].blend ? SHELL_CEN_INTRUDER
+            shell_census_tri(&map, &C, &scene[t], scene[t].blend ? SHELL_CEN_INTRUDER
                                                            : SHELL_CEN_OPAQUE_INTRUDER);
         if (scene[t].blend != 0) continue;
-        if (scene[t].shell) shell_census_tri(&C, &scene[t], SHELL_CEN_BACK);
+        if (scene[t].shell) shell_census_tri(&map, &C, &scene[t], SHELL_CEN_BACK);
         else if (scene[t].category == OPENPETE_SCENE_WORLD)
-            shell_census_tri(&C, &scene[t], SHELL_CEN_TERRAIN);
+            shell_census_tri(&map, &C, &scene[t], SHELL_CEN_TERRAIN);
     }
-    s_render_full_extent = prev_fe;
     shell_census_tally_t T;
     shell_census_tally(&C, snap, &L, &T);
     char recs[128];
@@ -13334,7 +11103,7 @@ static void moby_shell_census(const scene_tri_t* scene, int scene_n, int full_ex
     fprintf(stderr, "[moby-shell f=%u %dx%d fe=%d] records=%d snapped=%d fronts=%d shell_px=%ld "
                     "A=%ld B=%ld Bsnap=%ld C=%ld D=%ld recs=%s slivers=%ld foreign=%ld "
                     "foreign_opaque=%ld live=%d\n",
-            openpete_frame, vw, vh, full_extent ? 1 : 0, nm, L.snapped, fronts, T.px,
+            openpete_frame, vw, vh, view->full, nm, L.snapped, fronts, T.px,
             T.cls[0], T.cls[1], T.bsnap, T.cls[2], T.cls[3], recs, T.slivers, T.foreign,
             T.foreign_opaque, s_shell_live);
 }
@@ -13347,32 +11116,32 @@ static void moby_shell_census(const scene_tri_t* scene, int scene_n, int full_ex
  * clears to depth far and owner 0. Each call takes one generation of
  * moby_shell_vb, so several scene targets in one frame keep their own
  * vertices.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
- * @param full_extent Nonzero for the full-extent mapping.
  * @param fronts Faces of the shell batch (shell_front_face).
  * @param intruders Faces of the intruder batch (shell_intruder_face).
  * @param vw Viewport width in the key images.
  * @param vh Viewport height in the key images.
  * @return 1 when the shell was drawn; 0 when the image, pipeline or buffer
  *         is missing or the buffer cannot grow. */
-static int moby_shell_draw(const scene_tri_t* scene, int scene_n, int full_extent,
+static int moby_shell_draw(const nr_view *view, const scene_tri_t* scene, int scene_n,
                            int fronts, int intruders, int vw, int vh)
 {
-    if (!s_nr.moby_shell_rt || !s_nr.moby_shell_intr_rt || !s_nr.moby_shell_pipe ||
-        !s_nr.moby_shell_intr_pipe || !s_nr.moby_shell_vb) return 0;
+    if (!s_nr.moby_shell_rt || !s_nr.moby_shell_intr_rt || !s_pipes.moby_shell_pipe ||
+        !s_pipes.moby_shell_intr_pipe || !s_nr.moby_shell_vb) return 0;
     if (!vec_run_fit(&s_cz_shell, sizeof(rhi_vertex), SCENE_RUN_INIT, "compose.shell_vb", 0,
                      (fronts + intruders) * 3))
         return 0;
     rhi_vertex* buf = (rhi_vertex*)s_cz_shell.data;
-    const int m = pack_moby_shell_batch(scene, scene_n, full_extent, buf);
-    const int mi = pack_moby_shell_intruders(scene, scene_n, full_extent, buf + m);
+    const int m = pack_moby_shell_batch(view, scene, scene_n, buf);
+    const int mi = pack_moby_shell_intruders(view, scene, scene_n, buf + m);
     const size_t bytes = sizeof(rhi_vertex) * (size_t)(m + mi);
     if (m <= 0 || !rhi_vertex_buffer_reserve(s_nr.dev, s_nr.moby_shell_vb, bytes)) return 0;
     rhi_update_buffer(s_nr.moby_shell_vb, s_cz_shell.data, bytes);
     rhi_begin_render_target(s_nr.dev, s_nr.moby_shell_rt, 0.0f, 0.0f, 0.0f, 0.0f);
     rhi_set_viewport(s_nr.dev, vw, vh);
-    rhi_bind_pipeline(s_nr.dev, s_nr.moby_shell_pipe);
+    rhi_bind_pipeline(s_nr.dev, s_pipes.moby_shell_pipe);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.moby_shell_vb);
     rhi_draw(s_nr.dev, (uint32_t)m, 0);
     rhi_end_render_target(s_nr.dev, s_nr.moby_shell_rt);
@@ -13387,12 +11156,12 @@ static int moby_shell_draw(const scene_tri_t* scene, int scene_n, int full_exten
  * front-shell face draws nothing and leaves the ACTOR group on its stock
  * pipelines. Under OPENPETE_MOBY_SHELL_CENSUS a present with front-shell
  * faces prints moby_shell_census, with the shell off as well.
+ * @param view The mapping.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
- * @param full_extent Nonzero for the full-extent mapping.
  * @param vw Viewport width in the key images.
  * @param vh Viewport height in the key images. */
-static void native_moby_shell_pass(const scene_tri_t* scene, int scene_n, int full_extent,
+static void native_moby_shell_pass(const nr_view *view, const scene_tri_t* scene, int scene_n,
                                    int vw, int vh)
 {
     int fronts = 0, intruders = 0;
@@ -13401,9 +11170,25 @@ static void native_moby_shell_pass(const scene_tri_t* scene, int scene_n, int fu
         intruders += shell_intruder_face(&scene[t]);
     }
     s_shell_live = fronts > 0 &&
-                   moby_shell_draw(scene, scene_n, full_extent, fronts, intruders, vw, vh);
+                   moby_shell_draw(view, scene, scene_n, fronts, intruders, vw, vh);
     if (fronts > 0 && moby_shell_census_on())
-        moby_shell_census(scene, scene_n, full_extent, vw, vh, fronts);
+        moby_shell_census(view, scene, scene_n, vw, vh, fronts);
+}
+
+/** @brief Return whether the key pass draws into the key-contest images; clear the one that stands in for a refused set.
+ *
+ * The stand-in holds "no cover" for every target, so it is cleared once and
+ * takes no keys.
+ * @return false without images and with the stand-in. */
+static bool key_images_take_keys(void)
+{
+    if (!key_images_complete()) return false;
+    if (!s_nr.key_stand_in) return true;
+    if (s_nr.key_clean[NR_KI_MOBY]) return false;
+    rhi_begin_render_target(s_nr.dev, s_nr.key_stand_in, 0.0f, 0.0f, 0.0f, 1.0f);
+    rhi_end_render_target(s_nr.dev, s_nr.key_stand_in);
+    memset(s_nr.key_clean, 1, sizeof s_nr.key_clean);
+    return false;
 }
 
 /** @brief Pack and render the key images for the present's scene.
@@ -13424,10 +11209,10 @@ static void native_moby_shell_pass(const scene_tri_t* scene, int scene_n, int fu
  * first. The OPENPETE_TERRAIN_KEY_*
  * and OPENPETE_MOBY_RANK_DBG knobs add stderr and file dumps of the packed
  * batches.
- * @param full_extent Nonzero for the full-extent (widescreen) mapping.
+ * @param view The mapping the scene is drawn with.
  * @param vw Viewport width in the key images.
  * @param vh Viewport height in the key images. */
-static void native_terrain_key_pass(int full_extent, int vw, int vh)
+static void native_terrain_key_pass(const nr_view *view, int vw, int vh)
 {
     OP_PROF_SCOPE("cmp.key");
     s_shell_live = 0;
@@ -13436,8 +11221,7 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
     /* The images were sized by ensure_terrain_key_targets before the frame
      * began; a request larger than that clamps to what exists rather than
      * reallocating inside the recording frame. */
-    if (!s_nr.terrain_key_depth || !s_nr.moby_key_depth || !s_nr.actor_key_depth ||
-        !s_nr.actor_pkey_depth) return;
+    if (!key_images_take_keys()) return;
     if (vw > s_nr.tk_w) vw = s_nr.tk_w;
     if (vh > s_nr.tk_h) vh = s_nr.tk_h;
     int scene_n; uint32_t bg_, fade_, freeze_; int hud_;
@@ -13459,10 +11243,10 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
     key_batch_t kb[KB_N] = {
         { kbuf, 0, 0, 0, kspans }, { mkbuf, 0, 0, 0, mspans }, { akbuf, 0, 0, 0, aspans },
         { rbuf, 0, 0, 0, rspans }, { pkbuf, 0, 0, 0, pspans } };
-    const int rank_on = s_nr.moby_rank_rt && s_nr.moby_rank_pipe;
+    const int rank_on = s_nr.moby_rank_rt && s_pipes.moby_rank_pipe;
     torder_census(scene, scene_n);
     s_nr.key_order_packed = 0;
-    pack_key_batches(scene, scene_n, full_extent, rank_on, kb);
+    pack_key_batches(view, scene, scene_n, rank_on, kb);
     int m = kb[KB_TERRAIN].m, mm = kb[KB_PROP].m, am = kb[KB_ACTOR].m, rr = kb[KB_RANK].m,
         pm = kb[KB_ACTOR_PX].m;
     const int k_untex = kb[KB_TERRAIN].untex, m_untex = kb[KB_PROP].untex,
@@ -13479,14 +11263,14 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
         extern unsigned openpete_frame;
         fprintf(stderr, "[rankpass f=%u] rr=%d untex=%d nspans=%d cutout=%d\n",
                 openpete_frame, rr/3, r_untex/3, r_nspans,
-                s_nr.moby_rank_cutout_pipe != NULL);
+                s_pipes.moby_rank_cutout_pipe != NULL);
       } }
     s_tk_last.scene = scene; s_tk_last.scene_n = scene_n;
-    s_tk_last.full_extent = full_extent ? 1 : 0;
+    s_tk_last.full_extent = view->full;
     s_tk_last.m = m; s_tk_last.buf = &s_cz_key[0];
     s_tk_last.mm = mm; s_tk_last.mbuf = &s_cz_key[1];
     s_tk_last.am = am; s_tk_last.abuf = &s_cz_key[2];
-    terrain_key_pass_record(full_extent, vw, vh);
+    terrain_key_pass_record(view, vw, vh);
     { static int kdbg = -1;
       if (kdbg < 0) { const char* e = op_envrow_get("OPENPETE_TERRAIN_KEY_DBG"); kdbg = (e && *e && *e != '0'); }
       if (kdbg) {
@@ -13496,7 +11280,7 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
                 s_drain.untex);
         { const char* kd = op_envrow_get("OPENPETE_TERRAIN_KEY_DUMP");
           if (kd && *kd) { FILE* fp = fopen(kd, "a");
-            if (fp) { fprintf(fp, "# pass vw=%d vh=%d fe=%d m=%d\n", vw, vh, full_extent, m);
+            if (fp) { fprintf(fp, "# pass vw=%d vh=%d fe=%d m=%d\n", vw, vh, view->full, m);
               for (int t3 = 0; t3 + 3 <= m; t3 += 3)
                 fprintf(fp, "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.8f\n",
                         (double)kbuf[t3].x,(double)kbuf[t3].y,(double)kbuf[t3+1].x,
@@ -13510,9 +11294,8 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
               kpx = (e && *e && sscanf(e, "%f,%f", &wx, &wy) == 2) ? 1 : 0; }
           if (kpx) {
             float pcx, pcy;
-            int pf = s_render_full_extent; s_render_full_extent = full_extent ? 1 : 0;
-            scene_to_clip(wx, wy, &pcx, &pcy);
-            s_render_full_extent = pf;
+            const nr_clip_map map = nr_clip_map_of(view);
+            scene_to_clip(&map, wx, wy, &pcx, &pcy);
             for (int t3 = 0; t3 + 3 <= m; t3 += 3) {
                 float x0=kbuf[t3].x, y0=kbuf[t3].y, x1=kbuf[t3+1].x, y1=kbuf[t3+1].y,
                       x2=kbuf[t3+2].x, y2=kbuf[t3+2].y;
@@ -13584,10 +11367,7 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
      * ground. Same target, same flat-key depth encoding (terrain.vert
      * pass_sel 2), the pass's own clip mapping. */
     if (openpete_tercache_frame_open()) {
-        int prev_fe = s_render_full_extent;
-        s_render_full_extent = full_extent ? 1 : 0;
-        openpete_tercache_clip taff; tercache_clip_params(&taff);
-        s_render_full_extent = prev_fe;
+        openpete_tercache_clip taff; tercache_clip_params(view, &taff);
         openpete_tercache_draw(OPTC_DRAW_KEY, &taff, s_nr.vram_tex, 0, NULL);
     }
     rhi_end_render_target(s_nr.dev, s_nr.terrain_key_depth);
@@ -13603,10 +11383,10 @@ static void native_terrain_key_pass(int full_extent, int vw, int vh)
     if (s_nr.moby_rank_rt)
         key_image_pass(NR_KI_RANK, s_nr.moby_rank_rt, 0.0f, vw, vh, draw_rank_batch, &kb_rank);
     s_tk_base += m + mm + am + rr + pm;
-    s_tk_base += key_opaque_depth_pass(scene, scene_n, full_extent, vw, vh, s_tk_base);
+    s_tk_base += key_opaque_depth_pass(view, scene, scene_n, vw, vh, s_tk_base);
     NR_PROF_END();   /* key.rec */
     NR_PROF_BEGIN("key.shell");
-    native_moby_shell_pass(scene, scene_n, full_extent, vw, vh);
+    native_moby_shell_pass(view, scene, scene_n, vw, vh);
     NR_PROF_END();
 }
 
@@ -13630,9 +11410,9 @@ static float shadow_decal_bind_keys(void)
  * @return The entry, or NULL when @p p is no cover twin. */
 static const nr_cover_twin* nr_cover_entry(const rhi_pipeline* p)
 {
-    for (int i = 0; p && i < s_nr.cover_twin_n; i++)
-        if (p == s_nr.cover_twins[i].cover || p == s_nr.cover_twins[i].snap)
-            return &s_nr.cover_twins[i];
+    for (int i = 0; p && i < s_twins.cover_n; i++)
+        if (p == s_twins.cover[i].cover || p == s_twins.cover[i].snap)
+            return &s_twins.cover[i];
     return NULL;
 }
 
@@ -13642,9 +11422,9 @@ static rhi_pipeline* nr_cover_twin_of(rhi_pipeline* stock);
  * @return Its snap twin, else its cover twin (nr_cover_twin_of). */
 static rhi_pipeline* nr_snap_twin_of(rhi_pipeline* stock)
 {
-    for (int i = 0; stock && i < s_nr.cover_twin_n; i++)
-        if (stock == s_nr.cover_twins[i].stock && s_nr.cover_twins[i].snap)
-            return s_nr.cover_twins[i].snap;
+    for (int i = 0; stock && i < s_twins.cover_n; i++)
+        if (stock == s_twins.cover[i].stock && s_twins.cover[i].snap)
+            return s_twins.cover[i].snap;
     return nr_cover_twin_of(stock);
 }
 
@@ -13653,9 +11433,9 @@ static rhi_pipeline* nr_snap_twin_of(rhi_pipeline* stock)
  * @return Its cover twin, or @p stock when it has none. */
 static rhi_pipeline* nr_cover_twin_of(rhi_pipeline* stock)
 {
-    for (int i = 0; stock && i < s_nr.cover_twin_n; i++)
-        if (stock == s_nr.cover_twins[i].stock && s_nr.cover_twins[i].cover)
-            return s_nr.cover_twins[i].cover;
+    for (int i = 0; stock && i < s_twins.cover_n; i++)
+        if (stock == s_twins.cover[i].stock && s_twins.cover[i].cover)
+            return s_twins.cover[i].cover;
     return stock;
 }
 
@@ -13666,14 +11446,14 @@ static rhi_pipeline* nr_cover_twin_of(rhi_pipeline* stock)
  *         and HD cutout pipes, else 0. */
 static int nr_is_key_pipe(const rhi_pipeline* p)
 {
-    return p == s_nr.gouraud_pipe || p == s_nr.gouraud_mark_pipe ||
-           p == s_nr.scene_tex_pipe || p == s_nr.scene_tex_mark_pipe ||
-           p == s_nr.hd_cutout_pipe || p == s_nr.hd_cutout_mark_pipe ||
-           p == s_nr.gouraud_blend_pipe || p == s_nr.gouraud_add_pipe ||
-           p == s_nr.scene_tex_blend_pipe || p == s_nr.scene_tex_add_pipe ||
-           p == s_nr.gouraud_qadd_pipe || p == s_nr.scene_tex_qadd_pipe ||
-           p == s_nr.gouraud_punch_pipe || p == s_nr.scene_tex_punch_pipe ||
-           p == s_nr.hd_cutout_punch_pipe;
+    return p == s_pipes.gouraud_pipe || p == s_pipes.gouraud_mark_pipe ||
+           p == s_pipes.filtered.scene_tex_pipe || p == s_pipes.filtered.scene_tex_mark_pipe ||
+           p == s_pipes.hd_cutout_pipe || p == s_pipes.hd_cutout_mark_pipe ||
+           p == s_pipes.gouraud_blend_pipe || p == s_pipes.gouraud_add_pipe ||
+           p == s_pipes.filtered.scene_tex_blend_pipe || p == s_pipes.filtered.scene_tex_add_pipe ||
+           p == s_pipes.gouraud_qadd_pipe || p == s_pipes.filtered.scene_tex_qadd_pipe ||
+           p == s_pipes.gouraud_punch_pipe || p == s_pipes.filtered.scene_tex_punch_pipe ||
+           p == s_pipes.hd_cutout_punch_pipe;
 }
 
 static rhi_ubo* s_cover_ubo;
@@ -13696,10 +11476,11 @@ static int s_rim_plane;
  * differ from the last ones written, so a panel pass and a full-extent pass
  * of one present each read their own affine. Returns without binding when
  * the UBO cannot be created.
+ * @param draw The picture's draw state.
  * @param set The descriptor set: 5 on the engine's twins, 7 on a material's
  *        portal profile.
  * @param rim Nonzero to bind the inner-rim block of plane s_rim_plane. */
-static void bind_cover_block(uint32_t set, int rim)
+static void bind_cover_block(const nr_draw *draw, uint32_t set, int rim)
 {
     static uint64_t s_serial = UINT64_MAX;
     static nr_cover_block s_last;
@@ -13708,7 +11489,7 @@ static void bind_cover_block(uint32_t set, int rim)
     if (!s_cover_ubo) return;
     nr_cover_block b = *ps_cover();
     scene_fc_affine fa;
-    scene_fragcoord_affine(&fa);
+    scene_fragcoord_affine(draw->view, &fa);
     b.fc[0] = fa.fax; b.fc[1] = fa.fbx; b.fc[2] = fa.fay; b.fc[3] = fa.fby;
     const uint64_t fs = rhi_frame_serial(s_nr.dev);
     if (fs != s_serial || memcmp(&b, &s_last, sizeof b) != 0) {
@@ -13773,8 +11554,9 @@ int openpete_native_snap_pack_live(uint32_t* w, int cap)
  * The block is rewritten on the first bind of each RHI frame and again
  * whenever the table or this target's fragment affine differs from the last
  * one written, so a panel pass and a full-extent pass of one present each
- * read their own affine. */
-static void bind_snap_table(void)
+ * read their own affine.
+ * @param draw The picture's draw state. */
+static void bind_snap_table(const nr_draw *draw)
 {
     static uint64_t s_serial = UINT64_MAX;
     static uint32_t s_ver;
@@ -13783,7 +11565,7 @@ static void bind_snap_table(void)
     if (!s_snap_ssbo) return;
     const nr_snap_table* t = ps_snap();
     scene_fc_affine fa;
-    scene_fragcoord_affine(&fa);
+    scene_fragcoord_affine(draw->view, &fa);
     const uint64_t fs = rhi_frame_serial(s_nr.dev);
     if (fs != s_serial || t->ver != s_ver || memcmp(&fa, &s_fa, sizeof fa) != 0) {
         rhi_ubo_write(s_snap_ssbo, 0, s_words, snap_table_pack(t, &fa, s_words));
@@ -13798,10 +11580,10 @@ static void bind_snap_table(void)
  *         with the snap, else 0. */
 static int nr_is_snap_pipe(const rhi_pipeline* p)
 {
-    for (int i = 0; p && i < s_nr.cover_twin_n; i++)
-        if (p == s_nr.cover_twins[i].snap) return 1;
-    for (int i = 0; p && s_snap_stages && i < s_nr.shell_twin_n; i++)
-        if (p == s_nr.shell_twins[i].twin || p == s_nr.shell_twins[i].actor) return 1;
+    for (int i = 0; p && i < s_twins.cover_n; i++)
+        if (p == s_twins.cover[i].snap) return 1;
+    for (int i = 0; p && s_snap_stages && i < s_twins.shell_n; i++)
+        if (p == s_twins.shell[i].twin || p == s_twins.shell[i].actor) return 1;
     return 0;
 }
 
@@ -13810,9 +11592,9 @@ static int nr_is_snap_pipe(const rhi_pipeline* p)
  * @return The stock pipeline when @p p is a twin, else @p p. */
 static rhi_pipeline* nr_shell_stock_of(rhi_pipeline* p)
 {
-    for (int i = 0; p && i < s_nr.shell_twin_n; i++)
-        if (p == s_nr.shell_twins[i].twin || p == s_nr.shell_twins[i].actor)
-            return s_nr.shell_twins[i].stock;
+    for (int i = 0; p && i < s_twins.shell_n; i++)
+        if (p == s_twins.shell[i].twin || p == s_twins.shell[i].actor)
+            return s_twins.shell[i].stock;
     return p;
 }
 
@@ -13821,8 +11603,8 @@ static rhi_pipeline* nr_shell_stock_of(rhi_pipeline* p)
  * @return 1 for a front-shell twin, else 0. */
 static int nr_is_shell_twin(const rhi_pipeline* p)
 {
-    for (int i = 0; p && i < s_nr.shell_twin_n; i++)
-        if (p == s_nr.shell_twins[i].twin) return 1;
+    for (int i = 0; p && i < s_twins.shell_n; i++)
+        if (p == s_twins.shell[i].twin) return 1;
     return 0;
 }
 
@@ -13833,10 +11615,10 @@ static int nr_is_shell_twin(const rhi_pipeline* p)
  *         exists, else @p stock. */
 static rhi_pipeline* nr_shell_twin_of(rhi_pipeline* stock)
 {
-    for (int i = 0; stock && i < s_nr.shell_twin_n; i++) {
-        if (stock != s_nr.shell_twins[i].stock) continue;
-        if (s_shell_live && s_nr.shell_twins[i].twin) return s_nr.shell_twins[i].twin;
-        if (s_nr.shell_twins[i].actor) return s_nr.shell_twins[i].actor;
+    for (int i = 0; stock && i < s_twins.shell_n; i++) {
+        if (stock != s_twins.shell[i].stock) continue;
+        if (s_shell_live && s_twins.shell[i].twin) return s_twins.shell[i].twin;
+        if (s_twins.shell[i].actor) return s_twins.shell[i].actor;
         break;
     }
     return stock;
@@ -13848,69 +11630,86 @@ static rhi_pipeline* nr_shell_twin_of(rhi_pipeline* stock)
 static rhi_pipeline* opaque_group_hd_pipe(rhi_pipeline* tex)
 {
     rhi_pipeline* const st = nr_shell_stock_of(tex);
-    rhi_pipeline* const hd = st == s_nr.scene_tex_mark_pipe ? s_nr.hd_cutout_mark_pipe
-                                                            : s_nr.hd_cutout_pipe;
+    rhi_pipeline* const hd = st == s_pipes.filtered.scene_tex_mark_pipe ? s_pipes.hd_cutout_mark_pipe
+                                                            : s_pipes.hd_cutout_pipe;
     return st != tex ? nr_shell_twin_of(hd) : hd;
 }
 
-/** @brief Bind a pipeline for scene drawing, with the key images a key-resolve pipe samples.
+/** @brief Bind the key images a key-resolve pipe (nr_is_key_pipe) samples.
  *
- * When all four key depth images exist and @p p is a key-resolve pipe
- * (nr_is_key_pipe), the bind also sets the actor key set at set 1 (the flat
- * and the per-pixel actor key images, each depth with its owner colour),
- * the terrain key depth paired with the drain
- * texture at set 2, the moby key depth at set 3 and, when it exists, the
- * moby rank target at set 4. A blended-world cover twin takes, at set 5,
- * the scene's portal cover planes (bind_cover_block), and the key sets
+ * The actor key set goes to set 1 (the flat and the per-pixel actor key
+ * images, each depth with its owner colour), the terrain key depth paired
+ * with the drain texture to set 2, the moby key depth to set 3 and, when it
+ * exists, the moby rank target to set 4. Nothing is bound for another
+ * pipeline, or until all four key depth images exist.
+ * @param st The bound pipeline, or the stock pipeline of a bound twin. */
+static void bind_key_images(const rhi_pipeline* st)
+{
+    if (!s_nr.terrain_key_depth || !s_nr.moby_key_depth || !s_nr.actor_key_depth ||
+        !s_nr.actor_pkey_depth || !nr_is_key_pipe(st)) return;
+    rhi_bind_depth_rt_quad(s_nr.dev, s_nr.actor_key_depth, s_nr.actor_pkey_depth, 1);
+    rhi_bind_terrain_key_set(s_nr.dev, s_nr.terrain_key_depth, s_nr.drain_tex, 2);
+    rhi_bind_depth_sampler(s_nr.dev, s_nr.moby_key_depth, 3);
+    if (s_nr.moby_rank_rt)
+        rhi_bind_texture_set(s_nr.dev, s_nr.moby_rank_rt, 4);
+}
+
+void nr_bind_plain_pipe(rhi_pipeline* p)
+{
+    const nr_cover_twin* const tw = nr_cover_entry(p);
+    rhi_pipeline* const st = tw ? tw->stock : nr_shell_stock_of(p);
+    rhi_bind_pipeline(s_nr.dev, st);
+    bind_key_images(st);
+}
+
+/** @brief Bind a pipeline for scene drawing, with the images and blocks it samples.
+ *
+ * A key-resolve pipe takes the key images (bind_key_images). A blended-world
+ * cover twin takes, at set 5, the scene's portal cover planes
+ * (bind_cover_block), and the key sets
  * when its stock pipeline is a key-resolve pipe. A front-shell twin takes
  * the shell image's depth and owner colour at set 5, the intruder image at
- * set 6, and the key sets of
- * its stock pipeline; a tie-pull twin takes the key sets of its stock
- * pipeline. Binding them here keeps every call site correct
- * without per-site handling. Any other pipeline is bound alone.
+ * set 6, and the key sets of its stock pipeline; a tie-pull twin takes the
+ * key sets of its stock pipeline. Binding them here keeps every call site
+ * correct without per-site handling. Any other pipeline is bound alone.
+ * @param draw The picture's draw state.
  * @param p Pipeline to bind. */
-static void bind_scene_pipe(rhi_pipeline* p)
+static void bind_scene_pipe(const nr_draw *draw, rhi_pipeline* p)
 {
     rhi_bind_pipeline(s_nr.dev, p);
     const nr_cover_twin* const tw = nr_cover_entry(p);
-    if (tw) bind_cover_block(5, tw->rim);
-    if (nr_is_snap_pipe(p)) bind_snap_table();
+    if (tw) bind_cover_block(draw, 5, tw->rim);
+    if (nr_is_snap_pipe(p)) bind_snap_table(draw);
     rhi_pipeline* const st = tw ? tw->stock : nr_shell_stock_of(p);
     if (!tw && nr_is_shell_twin(p)) {
         rhi_bind_depth_tex_pair(s_nr.dev, s_nr.moby_shell_rt, s_nr.moby_shell_rt, 5);
         rhi_bind_depth_tex_pair(s_nr.dev, s_nr.moby_shell_intr_rt, s_nr.moby_shell_intr_rt, 6);
     }
-    if (!s_nr.terrain_key_depth || !s_nr.moby_key_depth || !s_nr.actor_key_depth ||
-        !s_nr.actor_pkey_depth) return;
-    if (nr_is_key_pipe(st)) {
-        rhi_bind_depth_rt_quad(s_nr.dev, s_nr.actor_key_depth, s_nr.actor_pkey_depth, 1);
-        rhi_bind_terrain_key_set(s_nr.dev, s_nr.terrain_key_depth, s_nr.drain_tex, 2);
-        rhi_bind_depth_sampler(s_nr.dev, s_nr.moby_key_depth, 3);
-        if (s_nr.moby_rank_rt)
-            rhi_bind_texture_set(s_nr.dev, s_nr.moby_rank_rt, 4);
-    }
+    bind_key_images(st);
 }
 
 static rhi_ubo* s_shfoot_ubo;
-/** @brief Bind the player fan's footprint block at set 2 of the shadow decal pipe.
+/** @brief Bind the scene's player fan blocks at set 2 of the shadow decal pipe.
  *
- * The one-block UBO is created on first use. The block is written on the
- * first bind of each RHI frame and again when the composed scene's block
- * differs from the last one written (a rewrite after a bind moves to a fresh
- * generation), so every consumer pass of one present reads the block its own
- * scene carries. Returns without binding when the UBO cannot be created. */
+ * The UBO, one block of OPENPETE_SHADOW_FANS fans, is created on first use.
+ * The scene's fans are written on the first bind of each RHI frame and again
+ * when the composed scene's differ from the last ones written (a rewrite
+ * after a bind moves to a fresh generation), so every consumer pass of one
+ * present reads the fans its own scene carries. Returns without binding when
+ * the UBO cannot be created. */
 static void bind_shadow_footprint(void)
 {
     static uint64_t s_serial = UINT64_MAX;
-    static openpete_shadow_footprint s_last;
+    static nr_shadow_fans s_last;
     if (!s_shfoot_ubo)
-        s_shfoot_ubo = rhi_create_ubo(s_nr.dev, (uint32_t)sizeof(openpete_shadow_footprint), 1);
+        s_shfoot_ubo = rhi_create_ubo(s_nr.dev, (uint32_t)sizeof s_last.fan, 1);
     if (!s_shfoot_ubo) return;
-    const openpete_shadow_footprint* f = ps_shadow_foot();
+    const nr_shadow_fans* f = ps_shadow_fans();
+    const size_t len = (size_t)f->n * sizeof f->fan[0];
     const uint64_t fs = rhi_frame_serial(s_nr.dev);
-    if (fs != s_serial || memcmp(f, &s_last, sizeof s_last) != 0) {
-        rhi_ubo_write(s_shfoot_ubo, 0, f, (uint32_t)sizeof *f);
-        s_last = *f;
+    if (fs != s_serial || f->n != s_last.n || memcmp(f->fan, s_last.fan, len) != 0) {
+        if (len > 0) rhi_ubo_write(s_shfoot_ubo, 0, f->fan, (uint32_t)len);
+        shadow_fans_copy(&s_last, f);
         s_serial = fs;
     }
     rhi_ubo_bind_at(s_nr.dev, s_shfoot_ubo, 2, 0);
@@ -13928,10 +11727,11 @@ typedef struct { rhi_texture *tex; float uax, ubx, vay, vby, pvw, pvh; } decal_d
  * affine is composed from the pass's gl_FragCoord affine to read the texel
  * under the fragment (u * pvw = gl_FragCoord.x for the fragment's PSX
  * screen x = fax * gl_FragCoord.x + fbx, likewise y).
+ * @param draw The picture's draw state.
  * @param o Receives the depth and its lookup constants.
  * @return 1 when a depth is available, 0 when the shadows take the
  *         depth-tested fallback. */
-static int shadow_decal_depth(decal_depth_t *o)
+static int shadow_decal_depth(const nr_draw *draw, decal_depth_t *o)
 {
     if (s_od_ready && s_nr.opaque_depth) {
         *o = (decal_depth_t){ s_nr.opaque_depth, s_od_uax, s_od_ubx, s_od_vay, s_od_vby,
@@ -13939,7 +11739,7 @@ static int shadow_decal_depth(decal_depth_t *o)
         return 1;
     }
     if (!s_nr.kod_ready || !s_nr.kod) return 0;
-    scene_fc_affine fc; scene_fragcoord_affine(&fc);
+    scene_fc_affine fc; scene_fragcoord_affine(draw->view, &fc);
     if (fc.fax == 0.0f || fc.fay == 0.0f) return 0;
     o->tex = s_nr.kod;
     o->pvw = s_nr.kod_vw; o->pvh = s_nr.kod_vh;
@@ -13999,14 +11799,15 @@ static void shadow_draw_note(const char *kind, const decal_depth_t *dd, int vert
  * Binds gouraud_sub_pipe with the opaque depth @p dd at set 0, then pushes
  * the camera reconstruction, the depth-rule thresholds, the key-contest
  * flag, the depth's lookup affine and this pass's fragment-coordinate
- * affine, and binds the player fan's footprint block at set 2.
+ * affine, and binds the scene's player fan blocks at set 2.
  * OPENPETE_SHADOW_DECAL_MODE overrides the mode for the calibration and
  * census views; otherwise mode 1 (the depth rule) runs when the game
  * supplied valid parameters and mode 0 (the plain fan) when it did not.
+ * @param draw The picture's draw state.
  * @param dd The opaque depth (shadow_decal_depth). */
-static void bind_player_shadow_decal(const decal_depth_t *dd)
+static void bind_player_shadow_decal(const nr_draw *draw, const decal_depth_t *dd)
 {
-    bind_scene_pipe(s_nr.gouraud_sub_pipe);
+    bind_scene_pipe(draw, s_pipes.gouraud_sub_pipe);
     rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);
     const openpete_shadow_decal_params* sp = ps_shadow();
     shadow_decal_pc pc;
@@ -14015,7 +11816,6 @@ static void bind_player_shadow_decal(const decal_depth_t *dd)
     pc.col2x = sp->cam_col2[0]; pc.col2y = sp->cam_col2[1]; pc.col2z = sp->cam_col2[2];
     pc.cam_pos_up = sp->cam_pos_up;
     pc.ofx = sp->ofx; pc.ofy = sp->ofy; pc.h = sp->h;
-    pc.ground_up = sp->ground_up;
     pc.wall_height = sp->wall_height;
     pc.steep_nup = sp->steep_nup;
     pc.mode = shadow_decal_mode(sp->valid ? 1.0f : 0.0f);
@@ -14026,7 +11826,7 @@ static void bind_player_shadow_decal(const decal_depth_t *dd)
     pc.uax = dd->uax; pc.ubx = dd->ubx;
     pc.vay = dd->vay; pc.vby = dd->vby;
     pc.pvw = dd->pvw; pc.pvh = dd->pvh;
-    scene_fc_affine fc; scene_fragcoord_affine(&fc);
+    scene_fc_affine fc; scene_fragcoord_affine(draw->view, &fc);
     decal_texel_map_probe(&fc, dd);
     pc.fax = fc.fax; pc.fbx = fc.fbx;
     pc.fay = fc.fay; pc.fby = fc.fby;
@@ -14034,7 +11834,7 @@ static void bind_player_shadow_decal(const decal_depth_t *dd)
     bind_shadow_footprint();
 }
 
-/** @brief Bind the key images bind_scene_pipe binds, at a material pipeline's set numbers.
+/** @brief Bind the key images bind_key_images binds, at a material pipeline's set numbers.
  *
  * A material layout puts them above the UBO pair rather than replacing sets
  * 1 and 2, so a material's own uniform block keeps set 3 binding 1: the
@@ -14275,7 +12075,7 @@ static void occl_reduce_axis(rhi_texture *src, rhi_texture *dst, int axis, int c
     struct { int axis, cells, extent, pad; } pc = { axis, cells, extent, 0 };
     rhi_begin_render_target(s_nr.dev, dst, 0.0f, 0.0f, 0.0f, 1.0f);
     rhi_set_viewport(s_nr.dev, vw, vh);
-    bind_scene_pipe(s_nr.occl_pipe);
+    nr_bind_plain_pipe(s_pipes.occl_pipe);
     rhi_bind_texture_set(s_nr.dev, src, 0);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
@@ -14546,31 +12346,6 @@ void openpete_native_visible_y_bounds(float *ylo, float *yhi) OP_REQUIRES_SHARED
     if (yhi) *yhi = band + clip_h;
 }
 
-/** @brief Compute the clip-space rect the full-frame cover quads span.
- *
- * The cover quads are the background fill, the fade and the freeze
- * backdrop. The rect is the --aspect render rect, the 4:3 sub-rect widened
- * by the Hor+ factor, so the revealed side strips get a background behind
- * the sky dome and world while the letterbox and pillarbox bars beyond it
- * stay black. In full-extent mode (native_rtt) it is the whole target.
- * @param full_extent Nonzero to span the whole target.
- * @param l Receives the left edge.
- * @param r Receives the right edge.
- * @param t Receives the top edge.
- * @param b Receives the bottom edge. */
-static void cover_rect(int full_extent, float *l, float *r, float *t, float *b)
-{
-    float fhx = s_nr.p0_hx * s_nr.ws_factor;   /* --aspect rect half-width (= p0_hx at 4:3) */
-    *l = full_extent ? -1.0f : s_nr.p0_cx - fhx;
-    *r = full_extent ?  1.0f : s_nr.p0_cx + fhx;
-    *t = full_extent ?  1.0f : s_nr.p0_hy;
-    *b = full_extent ? -1.0f : -s_nr.p0_hy;
-}
-
-/* Build + draw the native 3D scene (cyclorama + actors). full_extent=false
- * draws into panel 0's window rect (the live present); full_extent=true draws
- * into the whole render target (rendering into native_rtt, where the target IS
- * the frame). Returns true if anything was drawn. */
 /* The flat 2D HUD layer (depth-test off): the menu dark panel (HUD_PANEL, alpha)
  * first, then the textured HUD (2D backdrops), then the untextured HUD text/glyphs.
  * Textured-before-untextured matches the PSX HUD-OT submission order (a 2D backdrop
@@ -14846,261 +12621,12 @@ static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n)
     memcpy(idx, s_txmat_out, (size_t)n * sizeof(int));
     for (int j = 0; j < m; j++) s_txmat_b[slots[j]].used = 0;
 }
+
 /* ---- HD texture replacement ---------------------------------------------
  * Identity comes from the upload-time registry (texture_pack_resolve, per
  * TRI - run-union boxes vary with per-frame clipping); the pack match is
  * containment-based (texture_pack_match), so one tile-sized file covers LP
  * full-tile draws, HP sub-quad draws, and partially-clipped boxes alike. */
-
-/* ---- HD replacement GPU-texture cache ------------------------------------
- * identity hashkey -> uploaded rhi texture, open addressing with a 16-slot
- * linear probe. Pack files and mod textures key on their pixel pointer,
- * which their owners keep for the session, so those entries stay resident.
- * Framebuffer-snapshot entries key on the snapshot store's per-image key
- * and are evicted once the store no longer holds that image
- * (hd_evict_fb_snapshots); an evicted slot becomes a tombstone so probe
- * chains through it stay intact, and its texture is retired on the frame
- * fence schedule (rhi_destroy_texture_deferred). A full neighbourhood keeps
- * the incumbents and the newcomer draws stock. */
-#define HD_CACHE_SLOTS 8192   /* pack sizes reach thousands game-wide; probe-16 needs headroom */
-#define HD_KEY_TOMB UINT64_MAX   /* evicted slot: probing continues past it */
-static struct { uint64_t key; rhi_texture *tex; } s_hd_cache[HD_CACHE_SLOTS];
-/* Cache slots holding framebuffer-snapshot textures. The store holds at
- * most 8 images at once, so live entries stay far below the bound; an
- * insert past it is dropped and that run draws stock. */
-#define HD_FB_MAX 32
-static int s_hd_fb_slot[HD_FB_MAX];
-static int s_hd_fb_n;
-
-/* GPU uploads cannot record inside the offscreen render pass, so a first
- * sighting at draw time only QUEUES the image; hd_flush_pending() uploads at
- * the next frame start (one SD frame on first appearance). */
-/* box_w/box_h: the texel box this image replaces. An image that is an exact
- * integer multiple of it samples NEAREST - block edges then coincide with
- * texel edges, so a dump fed straight back in renders bit-identically.
- * Anything else (arbitrary-resolution HD art) keeps LINEAR smoothing. */
-/* own: a copy the queue owns and frees (framebuffer snapshots, whose
- * source image the guest thread may free before the upload; the copy is
- * the packed mip chain, uploaded through rhi_create_rgba8_mipped); NULL for
- * pack and mod pixels, which their owners keep for the session. */
-static struct {
-    uint64_t key; const unsigned char *px; unsigned char *own;
-    int w, h, box_w, box_h;
-} s_hd_pending[512];
-static int s_hd_pending_n = 0;
-
-/** @brief Return the uploaded texture cached under an identity key, or NULL.
- *
- * The probe starts at the multiplicative hash of the key and visits at most
- * 16 consecutive slots. It stops at the first empty slot (key 0) and passes
- * tombstones.
- * @param key Identity key; 0 marks an empty slot and is never stored.
- * @return The texture, or NULL when the key is absent or its probe window
- *         is full. */
-static rhi_texture *hd_cache_lookup(uint64_t key)
-{
-    uint64_t base = key * 0x9E3779B97F4A7C15ull >> 32;
-    for (int p = 0; p < 16; p++) {             /* linear probe */
-        int idx = (int)((base + (uint64_t)p) & (HD_CACHE_SLOTS - 1));
-        if (s_hd_cache[idx].key == key) return s_hd_cache[idx].tex;
-        if (s_hd_cache[idx].key == 0) return NULL;
-    }
-    return NULL;
-}
-
-/** @brief Return whether a key is queued for upload.
- *
- * @param key Identity key.
- * @return 1 when queued, else 0. */
-static int hd_pending_has(uint64_t key)
-{
-    for (int i = 0; i < s_hd_pending_n; i++)
-        if (s_hd_pending[i].key == key) return 1;
-    return 0;
-}
-
-/** @brief Queue an image for upload at the next flush, unless its key is already queued or the queue is full.
- *
- * @param key Identity key.
- * @param px Pixels the owner keeps alive until the upload (pack, mod), or NULL with @p own.
- * @param own Pixels the queue takes ownership of, or NULL; freed when not queued.
- * @param w Width.
- * @param h Height.
- * @param box_w Width of the texel box the image replaces, 0 for none.
- * @param box_h Height of that box. */
-static void hd_pending_add(uint64_t key, const unsigned char *px, unsigned char *own,
-                           int w, int h, int box_w, int box_h)
-{
-    if (s_hd_pending_n >= 512 || hd_pending_has(key)) { free(own); return; }
-    s_hd_pending[s_hd_pending_n++] =
-        (__typeof__(s_hd_pending[0])){ key, own ? own : px, own, w, h, box_w, box_h };
-}
-
-/** @brief Return the slot a key would take in the HD cache.
- *
- * @param key Identity key.
- * @return The first empty or tombstone slot of the key's probe window, or
- *         -1 when the key is already cached or the window is full. */
-static int hd_cache_insert_slot(uint64_t key)
-{
-    const uint64_t base = key * 0x9E3779B97F4A7C15ull >> 32;
-    int free_slot = -1;
-    for (int p = 0; p < 16; p++) {
-        const int c = (int)((base + (uint64_t)p) & (HD_CACHE_SLOTS - 1));
-        if (s_hd_cache[c].key == key) return -1;
-        if (s_hd_cache[c].key == HD_KEY_TOMB) { if (free_slot < 0) free_slot = c; continue; }
-        if (s_hd_cache[c].key == 0) return free_slot >= 0 ? free_slot : c;
-    }
-    return free_slot;
-}
-
-/** @brief Retire the cached textures of framebuffer-snapshot images the store no longer holds, and drop their queued uploads.
- *
- * Runs on the presenting thread at flush time; the texture of an evicted
- * entry is destroyed once the frames that may still sample it retire. */
-static void hd_evict_fb_snapshots(void)
-{
-    for (int i = 0; i < s_hd_fb_n; ) {
-        const int c = s_hd_fb_slot[i];
-        if (openpete_fb_snapshot_key_live(s_hd_cache[c].key)) { i++; continue; }
-        rhi_texture *t = s_hd_cache[c].tex;
-        rhi_destroy_texture_deferred(s_nr.dev, t);
-        s_hd_cache[c].tex = NULL;
-        s_hd_cache[c].key = HD_KEY_TOMB;
-        s_hd_fb_slot[i] = s_hd_fb_slot[--s_hd_fb_n];
-    }
-    int n = 0;
-    for (int i = 0; i < s_hd_pending_n; i++) {
-        if (s_hd_pending[i].own && !openpete_fb_snapshot_key_live(s_hd_pending[i].key)) {
-            free(s_hd_pending[i].own);
-            continue;
-        }
-        s_hd_pending[n++] = s_hd_pending[i];
-    }
-    s_hd_pending_n = n;
-}
-
-/* HD replacement textures created per frame. Each entry is its own image:
- * vkCreateImage plus a device allocation and a view, which is driver-side
- * work that shows up in neither a GPU zone nor the create call's own return.
- * A pack-covered level entered with the pack resident queues its whole
- * visible set at once - ~310 images, ~85 ms in one frame, past the pacer's
- * slip clamp and so a real loss of wall-clock from the game clock. Creating
- * a bounded number per frame spreads that over a handful of frames; entries
- * still pending resolve to stock for that frame, which is the same outcome
- * the cache-full path already produces.
- *
- * 12 is measured, not guessed: the burst's worst frame falls 85.8 -> 10.4 ms
- * at this cap (24 -> 15.1, 8 -> 9.1, 4 -> 7.4), and every value tested clears
- * the slip clamp. Returns flatten below 12 because ~7 ms of the burst is a
- * fixed cost no cap divides, while a lower cap only lengthens the run of
- * frames drawing stock. */
-/* How long the window size must hold still before a resize is adopted. Long
- * enough to span a drag's per-pixel steps, short enough to feel immediate. */
-#define NR_RESIZE_SETTLE_NS (150ull * 1000ull * 1000ull)
-
-#define HD_CREATE_PER_FRAME 12
-
-/** @brief Create, upload and choose the sampler of the GPU texture for one queued upload, freeing the entry's owned copy.
- *
- * A framebuffer snapshot (an owned copy) arrives as its packed mip chain
- * (fbsnap_chain_copy) and gets an rhi_create_rgba8_mipped texture, so a
- * window drawn minified (a pause shrink) reads the level matching its
- * footprint; its trilinear sampler equals the linear one at or above 1:1.
- * Pack and mod pixels get a single-level texture.
- * @param i Index into s_hd_pending.
- * @return The texture, or NULL when creation failed. */
-static rhi_texture *hd_make_texture(int i)
-{
-    unsigned char *own = s_hd_pending[i].own;
-    const bool snapshot = own != NULL;
-    const int bw = s_hd_pending[i].box_w, bh = s_hd_pending[i].box_h;
-    const int w  = s_hd_pending[i].w,     h  = s_hd_pending[i].h;
-    rhi_texture *t = snapshot ? rhi_create_rgba8_mipped(s_nr.dev, (uint32_t)w, (uint32_t)h)
-                              : rhi_create_rgba8(s_nr.dev, (uint32_t)w, (uint32_t)h);
-    if (t) rhi_update_rgba8(s_nr.dev, t, s_hd_pending[i].px);
-    free(own);                                  /* staged: the upload copied it */
-    if (!t || snapshot) return t;
-    /* Filter choice. An image that is an exact integer multiple of the
-     * texel box it replaces samples NEAREST: its blocks align with texel
-     * boundaries, so every screen pixel resolves to the texel the stock
-     * VRAM sampler would have fetched and a dump dropped straight back in
-     * renders bit-identically (measured: 0 differing pixels at 1x and at
-     * 7x/12x). Everything else - arbitrary-resolution HD art, mod-
-     * registered textures - keeps LINEAR, which is what it has always had.
-     * Linear cannot reproduce stock at ANY scale: its error comes from
-     * sample points straddling block edges, and that fraction is scale-
-     * invariant (7x/12x and 14x/24x measured pixel-for-pixel identical). */
-    const int exact = bw > 0 && bh > 0 &&
-                      w % bw == 0 && h % bh == 0 && w / bw > 0 && h / bh > 0;
-    if (!exact) rhi_texture_set_filter_linear(s_nr.dev, t);
-    return t;
-}
-
-/** @brief Create and upload queued HD replacement textures, at most the per-present cap, after evicting dead snapshot textures.
- *
- * Call outside any render pass. Entries past the cap stay queued for the
- * next present; an owned copy is freed once staged or dropped.
- */
-static void hd_flush_pending(void)
-{
-    static int cap = -1;
-    if (cap < 0) {
-        cap = HD_CREATE_PER_FRAME;
-        const char *e = op_envrow_get("OPENPETE_HD_CREATE_CAP");
-        if (e && *e) { int v = atoi(e); if (v > 0) cap = v; }
-    }
-    hd_evict_fb_snapshots();
-    int made = 0;
-    int i = 0;
-    for (; i < s_hd_pending_n; i++) {
-        if (made >= cap) break;
-        uint64_t key = s_hd_pending[i].key;
-        unsigned char *own = s_hd_pending[i].own;
-        int idx = hd_cache_insert_slot(key);
-        if (idx >= 0 && own && s_hd_fb_n >= HD_FB_MAX) idx = -1;
-        if (idx < 0) {                          /* already uploaded, or no room */
-            static int drops = 0;
-            if (drops < 8 && hd_cache_lookup(key) == NULL)
-                fprintf(stderr, "[texpack] GPU cache insert dropped (key=%016llx, %d)\n",
-                        (unsigned long long)key, ++drops);
-            free(own);
-            continue;
-        }
-        rhi_texture *t = hd_make_texture(i);
-        if (!t) continue;
-        s_hd_cache[idx].key = key;
-        s_hd_cache[idx].tex = t;
-        if (own) s_hd_fb_slot[s_hd_fb_n++] = idx;
-        made++;
-    }
-    /* Keep whatever the budget did not reach for the next frame. */
-    if (i < s_hd_pending_n) {
-        s_hd_pending_n -= i;
-        memmove(s_hd_pending, s_hd_pending + i,
-                (size_t)s_hd_pending_n * sizeof(s_hd_pending[0]));
-    } else {
-        s_hd_pending_n = 0;
-    }
-}
-
-static void hdfold_shutdown(void);
-
-/** @brief Destroy every HD replacement texture, the HD-fold atlas and every queued upload's owned copy.
- *
- * Runs at renderer shutdown with the device idle, before the device is
- * destroyed. */
-static void hd_cache_shutdown(void)
-{
-    for (int i = 0; i < HD_CACHE_SLOTS; i++) {
-        if (s_hd_cache[i].tex) rhi_destroy_texture(s_nr.dev, s_hd_cache[i].tex);
-        s_hd_cache[i].tex = NULL; s_hd_cache[i].key = 0;
-    }
-    s_hd_fb_n = 0;
-    for (int i = 0; i < s_hd_pending_n; i++) free(s_hd_pending[i].own);
-    s_hd_pending_n = 0;
-    hdfold_shutdown();
-}
 
 /* Draw a bucket's textured vert range [first_vert, first_vert+vert_count),
  * coalescing adjacent same-material tris into one rhi_draw (one push-constant per
@@ -15150,45 +12676,8 @@ static void tp_dump_scale(int category, int *sx, int *sy)
     *sx = num; *sy = den;
 }
 
-/* Terrain fog for a REPLACED texture.
- *
- * Unreplaced terrain fogs for free: the material simply points at a greyer,
- * pre-baked palette row further down the CLUT (base_y + delta). A replacement
- * has no palette - it is host RGBA - so that mechanism cannot reach it, and a
- * replaced tile would otherwise render at full saturation while the terrain
- * around it fades into the distance.
- *
- * The two palette rows ARE the fog specification for this texture, so derive
- * the transform from them instead of assuming a global fog colour: fit
- * out = a*in + b per channel by least squares over the palette entries. The
- * ladder turns out to be very close to affine (measured over 390 ladder steps
- * on 26 base CLUTs: mean error 2.7/255, p95 3.3, versus 34.0 for applying no
- * fog at all). Fitting per channel rather than as a blend-toward-one-colour
- * matters - the blend rate varies widely between textures (t at delta 15
- * measured 0.825 +- 0.326), so a single global fog constant would be wrong
- * for most of them.
- *
- * Entries that are the 0x0000 transparency sentinel in the base row carry no
- * colour and are excluded. A base row with no spread gives the slope no
- * signal, so fall back to a pure offset, which preserves the replacement's
- * own detail rather than flattening it to a constant. */
-typedef struct { float a[3], b[3]; } tp_fog_xform;
-
-/** @brief Fit the per-channel linear transform between a CLUT row and its fogged row.
- *
- * Least-squares fit of out = a * in + b over the 5-bit channels of the entries
- * that are not the 0x0000 sentinel, in the base row against the row at (base_y
- * + delta) & 0x1FF. A base row with no spread gives an offset-only transform.
- * The output is the identity when VRAM is unavailable, delta is outside
- * 1..TP_FOG_DELTA_MAX, clut_x or base_y is out of range, or the row would run
- * past the VRAM width.
- * @param clut_x CLUT x in VRAM.
- * @param base_y CLUT row of the unfogged palette, 0 to 511.
- * @param delta Fog rung, the row offset of the fogged palette.
- * @param bpp 8 reads 256 entries, any other value 16.
- * @param out Receives a[c] and b[c] per RGB channel; b is in 0..1 colour units. */
-static void tp_fog_affine(int clut_x, int base_y, int delta, int bpp,
-                          tp_fog_xform *out)
+void nr_tp_fog_affine(int clut_x, int base_y, int delta, int bpp,
+                      tp_fog_xform *out)
 {
     for (int c = 0; c < 3; c++) { out->a[c] = 1.0f; out->b[c] = 0.0f; }
     const uint16_t *vr = openpete_vram_read();
@@ -15318,13 +12807,14 @@ static int ut_tag_resolves(uint32_t tag) {
  * The reserve covers one bucket only, so the callers also refuse to defer
  * once the table is full (defer_ok). Emission stops when the vertex buffer
  * is full.
+ * @param map The mapping.
  * @param gi Bucket index the spans are recorded under.
  * @param scene Scene triangles.
  * @param buf Scene vertex buffer.
  * @param n First free vertex in @p buf.
  * @param dn Number of deferred triangles.
  * @return The new vertex count. */
-static int ut_emit_deferred(int gi, const scene_tri_t* scene, rhi_vertex* buf,
+static int ut_emit_deferred(const nr_clip_map *map, int gi, const scene_tri_t* scene, rhi_vertex* buf,
                             int n, int dn)
 {
     if (dn <= 0) return n;
@@ -15346,7 +12836,7 @@ static int ut_emit_deferred(int gi, const scene_tri_t* scene, rhi_vertex* buf,
                 cur = 0;    /* absorbed: this span's tail draws stock */
             }
         }
-        pack_scene_tri(&buf[n], &scene[t]);
+        pack_scene_face(map, &buf[n], &scene[t], FACE_UV_NONE);
         n += 3;
     }
     if (open && s_utmat_n < UT_MAT_SPANS)
@@ -15372,7 +12862,7 @@ typedef struct {
 /* The most requests nr_scene_reqs writes for one material. */
 #define NR_SCENE_REQS_MAX 13
 
-static void nr_material_bind(const openpete_mod_material_gpu_t* mg, int portal, int actor);
+static void nr_material_bind(const nr_draw *draw, const openpete_mod_material_gpu_t* mg, int portal, int actor);
 static int nr_scene_reqs(const openpete_mod_material_gpu_t* mg, nr_mat_req* q);
 
 /** @brief Return the material slot that caches the pipeline of one request.
@@ -15436,6 +12926,8 @@ static struct {
     unsigned groups_held;          /* composes a postfx group waited for a member  */
     unsigned enables, enum_slots, enum_queued, enum_pending;
     unsigned enum_before_draw, enum_after_draw;
+    unsigned twin_waits;           /* enumerated slots left empty: their filtered twin was not built */
+    const char* owed[16]; int n_owed;  /* entered mods to enumerate again (late_queue_entered) */
     unsigned waits;                /* synchronous waits on a pending slot           */
 } s_late;
 
@@ -15735,10 +13227,10 @@ static void late_shutdown(void) {
     if (s_late.enables)
         OPL_INFO_F("native", "late enable path: %u mod(s) entered, %u slots enumerated (%u queued, "
                    "%u already pending, %u already installed); of the queued and pending, %u "
-                   "installed before their first draw, %u after drawing stock",
+                   "installed before their first draw, %u after drawing stock; %u waits for a filtered twin",
                    s_late.enables, s_late.enum_slots, s_late.enum_queued, s_late.enum_pending,
                    s_late.enum_slots - s_late.enum_queued - s_late.enum_pending,
-                   s_late.enum_before_draw, s_late.enum_after_draw);
+                   s_late.enum_before_draw, s_late.enum_after_draw, s_late.twin_waits);
 }
 
 /** @brief Compile-pool task: build a claimed twin record (openpete_mods_twin_build). */
@@ -15824,7 +13316,7 @@ static int nr_twin_wanted(void) {
 static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_mat_req* q) {
     void** slot = nr_material_slot(mg, q);
     if (*slot && *slot != OPENPETE_POSTFX_PIPE_PENDING) return *slot;
-    s_nr.flip_plant.made += !*slot && s_nr.flip_plant.step == 2;
+    s_flip_plant.made += !*slot && s_flip_plant.step == 2;
     const int b = (q->blend_class >= 0 && q->blend_class < 4) ? q->blend_class : 0;
     rhi_pipeline_desc md = {
         .vert_spv = "psx_scene.vert.spv",
@@ -15858,7 +13350,10 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
     }
     md.filter_twin = q->kind != NR_MAT_SKY;
     if (md.filter_twin && nr_twin_wanted()) {
-        if (!nr_twin_built(mg->twin, late_sync())) return OPENPETE_POSTFX_PIPE_PENDING;
+        if (!nr_twin_built(mg->twin, late_sync())) {
+            s_late.twin_waits += s_late_enumerating;
+            return OPENPETE_POSTFX_PIPE_PENDING;
+        }
         md.frag_twin_words = nr_material_twin(mg, q, &md.frag_twin_n);
     }
     const int chain = mg->chain_module >= 0;
@@ -15927,12 +13422,13 @@ static int ut_mat_spans_ok(int gi, int gb, int gc) {
  * pipeline inherits the group's blend class, so a material changes colour
  * math and never how the group composites; the quarter-add class has no
  * material slot, and a group drawn with it draws no spans here.
+ * @param draw The picture's draw state.
  * @param gi Untextured bucket index.
  * @param stock Pipe a span falls back to.
  * @param want_mark Nonzero to draw through the stencil-MARK twin.
  * @param blend_class The group's blend class, 0 opaque to 4 quarter-add;
  *        out of range reads as 0. */
-static void draw_ut_mat_spans(int gi, rhi_pipeline* stock, int want_mark,
+static void draw_ut_mat_spans(const nr_draw *draw, int gi, rhi_pipeline* stock, int want_mark,
                               int blend_class) {
     /* Reshade-only: a material replaces the group's COLOUR MATH, never how
      * the group composites, so the pipeline it builds inherits this group's
@@ -15954,19 +13450,19 @@ static void draw_ut_mat_spans(int gi, rhi_pipeline* stock, int want_mark,
             const nr_mat_req q = { actor ? NR_MAT_ACTOR : NR_MAT_SCENE, blend_class, 0, want_mark };
             pipe = nr_pipe_of(nr_material_pipe(&mg, &q));
             if (pipe) {
-                bind_scene_pipe(pipe);
+                bind_scene_pipe(draw, pipe);
                 rhi_bind_texture_set(s_nr.dev, s_nr.vram_tex, 0);
                 if (s_nr.mat_pack_dummy)   /* op_pack_tex: no pack art for gouraud */
                     rhi_bind_texture_set(s_nr.dev, s_nr.mat_pack_dummy, 1);
                 bind_material_keys();
-                nr_material_bind(&mg, 0, actor);
+                nr_material_bind(draw, &mg, 0, actor);
                 psx_material_hd zm;                     /* bpp 0 = untextured */
                 memset(&zm, 0, sizeof zm);
                 material_fade_fill(&zm, s_utmat[si].fade);
                 rhi_push_constants(s_nr.dev, &zm, sizeof zm);
             }
         }
-        if (!pipe) bind_scene_pipe(stock);
+        if (!pipe) bind_scene_pipe(draw, stock);
         rhi_draw(s_nr.dev, (uint32_t)s_utmat[si].count, (uint32_t)s_utmat[si].first);
     }
 }
@@ -16022,13 +13518,14 @@ static int hd_defer_push(rhi_texture *tex, const hd_pc *pc,
  * Binds hd_pipe once, binds each texture once, pushes each sub-run's
  * constants and draws it. Afterwards the SD pipeline @p self and the VRAM
  * texture are bound again. No effect on an empty queue.
+ * @param draw The picture's draw state.
  * @param hd_pipe Pipeline for the replacement textures.
  * @param self Pipeline to restore. */
-static void hd_defer_flush(rhi_pipeline *hd_pipe, rhi_pipeline *self)
+static void hd_defer_flush(const nr_draw *draw, rhi_pipeline *hd_pipe, rhi_pipeline *self)
 {
     if (!s_hd_defer_n) return;
     qsort(s_hd_defer, (size_t)s_hd_defer_n, sizeof *s_hd_defer, hd_defer_cmp);
-    bind_scene_pipe(hd_pipe);
+    bind_scene_pipe(draw, hd_pipe);
     rhi_texture *cur = NULL;
     for (int i = 0; i < s_hd_defer_n; i++) {
         hd_defer_ent *e = &s_hd_defer[i];
@@ -16037,7 +13534,7 @@ static void hd_defer_flush(rhi_pipeline *hd_pipe, rhi_pipeline *self)
         rhi_draw(s_nr.dev, e->count, e->first);
     }
     s_hd_defer_n = 0;
-    bind_scene_pipe(self);
+    bind_scene_pipe(draw, self);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
 }
 
@@ -16204,7 +13701,7 @@ static void tp_pack_fog(const psx_material* m, int cly, int fog_delta,
 
     if (rung > 0) {
         tp_fog_xform fx;
-        tp_fog_affine(m->clut_x, cly, rung, m->bpp, &fx);
+        nr_tp_fog_affine(m->clut_x, cly, rung, m->bpp, &fx);
         for (int c = 0; c < 3; c++) {
             pc->a[c] = fx.a[c];
             pc->b[c] = fit   ? fp[c] * fx.b[c] + (1.0f - fx.a[c]) * fq[c]
@@ -16216,7 +13713,7 @@ static void tp_pack_fog(const psx_material* m, int cly, int fog_delta,
     if (cont) {
         const float ts = pf->lad[0], tb = pf->lad[1];
         tp_fog_xform fN;
-        tp_fog_affine(m->clut_x, cly, TP_FOG_DELTA_MAX, m->bpp, &fN);
+        nr_tp_fog_affine(m->clut_x, cly, TP_FOG_DELTA_MAX, m->bpp, &fN);
         for (int c = 0; c < 3; c++) {
             pc->aN[c] = fN.a[c];
             pc->bN[c] = fit   ? fp[c] * fN.b[c] + (1.0f - fN.a[c]) * fq[c]
@@ -16229,812 +13726,6 @@ static void tp_pack_fog(const psx_material* m, int cly, int fog_delta,
          * shift the ramp by the equivalent 8192/3840 in t. */
         pc->lad[1] = tb - ((fog_delta & TP_FOG_DELTA_FOGBIAS) ? 8192.0f / 3840.0f : 0.0f);
     }
-}
-
-/* ---- HD texture-replacement fold: pack art in the RETAINED terrain path.
- * The sub-run model above resolves per tri at draw time and rebinds per
- * file; the retained sector-mesh cache instead interns one ENTRY per
- * (file, material) at bake time - file pixels packed into one shared
- * atlas, the fog transform tp_pack_fog computes per sub-run baked per
- * entry - and the terrain fragment stage samples the atlas by the entry
- * id carried in the vertex stream. Entries ride the terrain cache's fold
- * table storage at set 4 beside the atlas (4 vec4 each: page rect / atlas
- * rect / fogA / fogB).
- *
- * Capacity grows on demand: the table in chunks of HDFOLD_CHUNK entries up
- * to OPENPETE_HDFOLD_MAX, the atlas in height (HDFOLD_ATLAS_W wide) up to
- * the smaller of HDFOLD_ATLAS_H_CAP and the device's 2D image limit, and
- * the upload queue without bound. A pack that does not fit the live atlas
- * requests the next height and fails (the sector claims back to the CPU
- * walk) until the grown atlas holds every placement and goes live, which
- * steps the epoch so claimed sectors rebake. */
-#define HDFOLD_ATLAS_W 2048
-#define HDFOLD_ATLAS_H0 2048
-/* The atlas height bound: 2048 x 16384 RGBA8 is 128 MiB. */
-#define HDFOLD_ATLAS_H_CAP 16384
-/* Replacement rects uploaded into an atlas per flush. */
-#define HDFOLD_UPLOAD_PER_FRAME 96
-/* Entries per table chunk; chunks are allocated on first use and kept. */
-#define HDFOLD_CHUNK 256
-#define HDFOLD_CHUNKS ((OPENPETE_HDFOLD_MAX + HDFOLD_CHUNK - 1) / HDFOLD_CHUNK)
-
-/* One fold entry. The dedup identity and the placement index belong to the
- * interning thread; the payload is read on the presenting thread
- * (openpete_native_hdfold_read) through the seqlock `seq`, odd while a
- * write is in progress. */
-typedef struct {
-    const unsigned char *pixels;             /* dedup identity (file) */
-    int tpx, tpy, clx, cly, bpp;             /* dedup identity (material) */
-    int place;                               /* its s_hdf_place index, or -1 */
-    OP_ROLE_ATOMIC(uint32_t) seq;
-    OP_ROLE_ATOMIC(uint32_t) pay[16];        /* the 4 vec4, as float bits */
-} hdfold_entry;
-/* The fold's lock object: the dedup index, the peak, the atlas and the
- * packer state below are touched only under s_hdf_mx (hdf_lock). */
-static const op_lock_cap_t s_hdf_lock;
-/* Two generations of chunk directories: openpete_native_hdfold_reset
- * moves to the other, so a state built before a level change still reads
- * its own entries while the new level's fill the other directory. */
-static OP_ROLE_ATOMIC(hdfold_entry *) s_hdf_dir[2][HDFOLD_CHUNKS];
-static OP_ROLE_ATOMIC(uint32_t) s_hdf_gen;
-static OP_ROLE_ATOMIC(int)      s_hdf_n;
-static int s_hdf_peak OP_GUARDED_BY_CAP(s_hdf_lock);        /* the most entries any level held */
-/* Open-addressing dedup index over the current generation: entry index + 1,
- * 0 empty. */
-static int32_t *s_hdf_hash OP_GUARDED_BY_CAP(s_hdf_lock);
-static int      s_hdf_hash_cap OP_GUARDED_BY_CAP(s_hdf_lock);
-/* Atlas and packer state. */
-static rhi_texture *s_hdf_atlas OP_GUARDED_BY_CAP(s_hdf_lock) = NULL;
-static int   s_hdf_atlas_h OP_GUARDED_BY_CAP(s_hdf_lock) = HDFOLD_ATLAS_H0;  /* the height packs may use */
-static int   s_hdf_want_h OP_GUARDED_BY_CAP(s_hdf_lock);                     /* a requested height, 0 none */
-static int   s_hdf_max_h OP_GUARDED_BY_CAP(s_hdf_lock) = HDFOLD_ATLAS_H0;    /* the bound, once a device is known */
-static int   s_hdf_max_latched OP_GUARDED_BY_CAP(s_hdf_lock);                /* s_hdf_max_h read the device */
-static int   s_hdf_shelf_x OP_GUARDED_BY_CAP(s_hdf_lock);                    /* shelf packer: next X, */
-static int   s_hdf_shelf_y OP_GUARDED_BY_CAP(s_hdf_lock);                    /* the shelf's Y */
-static int   s_hdf_shelf_h OP_GUARDED_BY_CAP(s_hdf_lock);                    /* and its height */
-static rhi_tex_rect_src *s_hdf_place OP_GUARDED_BY_CAP(s_hdf_lock);          /* every placement of this generation */
-static int   s_hdf_place_n OP_GUARDED_BY_CAP(s_hdf_lock);
-static int   s_hdf_place_cap OP_GUARDED_BY_CAP(s_hdf_lock);
-static rhi_tex_rect_src *s_hdf_pending OP_GUARDED_BY_CAP(s_hdf_lock);        /* placements not yet uploaded */
-static int   s_hdf_pending_n OP_GUARDED_BY_CAP(s_hdf_lock);
-static int   s_hdf_pending_cap OP_GUARDED_BY_CAP(s_hdf_lock);
-/* A growth in progress: the taller atlas, its upload queue (a copy of the
- * placements when it began) and how much of the queue is uploaded. */
-static rhi_texture      *s_hdf_grow OP_GUARDED_BY_CAP(s_hdf_lock);
-static rhi_tex_rect_src *s_hdf_grow_q OP_GUARDED_BY_CAP(s_hdf_lock);
-static int   s_hdf_grow_n OP_GUARDED_BY_CAP(s_hdf_lock);
-static int   s_hdf_grow_i OP_GUARDED_BY_CAP(s_hdf_lock);
-static int   s_hdf_grow_cap OP_GUARDED_BY_CAP(s_hdf_lock);
-static int   s_hdf_grow_stale OP_GUARDED_BY_CAP(s_hdf_lock);
-static int   s_hdf_grows OP_GUARDED_BY_CAP(s_hdf_lock);
-/* The fold census: -1 unread, then whether OPENPETE_MODTEX_CENSUS is set. */
-static int   s_hdf_census OP_GUARDED_BY_CAP(s_hdf_lock) = -1;
-/* Interns that failed: the table at OPENPETE_HDFOLD_MAX, the atlas (or a
- * growth in progress). Census only. */
-static OP_ROLE_ATOMIC(unsigned long long) s_hdf_fail_table, s_hdf_fail_atlas;
-/* Bumped on every intern, every flush that drains the queue and every
- * growth that goes live: sectors claimed for fold overflow re-bake when it
- * moves (tgpu_ensure). */
-static SDL_AtomicInt s_hdf_epoch = { 1 };
-
-int openpete_native_hdfold_on(void)
-{
-    static int env = -1;
-    if (env < 0) {
-        const char *e = op_envrow_get("OPENPETE_TERRAIN_HDFOLD");
-        int on = !(e && *e == '0');           /* default ON; =0 kill switch */
-        /* The fold bakes the shipped pack-fog models; the A/B levers that
-         * change the draw-time math disable it (tier-1 claims instead). */
-        if (on) {
-            const char *c = op_envrow_get("OPENPETE_TEXPACK_FOG_CONT");
-            const char *f = op_envrow_get("OPENPETE_TEXPACK_FOG_FIT");
-            if ((c && *c == '0') || (f && *f == '0')) on = 0;
-        }
-        env = on;
-    }
-    return env && (texture_pack_replacements_active() || openpete_mods_texture_generation() != 0u);
-}
-
-static SDL_Mutex *s_hdf_mx;
-/** @brief Return the mutex guarding the fold's upload queues and shelf packer, creating it on first use.
- *
- * The guest thread (intern, reset) and the presenting thread (flush) both
- * reach it first; a compare-and-swap publishes exactly one mutex and the
- * loser destroys its own.
- * @return The mutex. */
-static SDL_Mutex *hdf_mx(void)
-{
-    SDL_Mutex *m = (SDL_Mutex *)SDL_GetAtomicPointer((void **)&s_hdf_mx);
-    if (m) return m;
-    SDL_Mutex *n = SDL_CreateMutex();
-    if (!SDL_CompareAndSwapAtomicPointer((void **)&s_hdf_mx, NULL, n)) SDL_DestroyMutex(n);
-    return (SDL_Mutex *)SDL_GetAtomicPointer((void **)&s_hdf_mx);
-}
-
-/** @brief Acquire the fold lock (s_hdf_lock, held through s_hdf_mx). */
-static void hdf_lock(void) OP_ACQUIRE_CAP(s_hdf_lock) OP_NO_THREAD_SAFETY_ANALYSIS
-{
-    SDL_LockMutex(hdf_mx());
-}
-
-/** @brief Release the fold lock. */
-static void hdf_unlock(void) OP_RELEASE_CAP(s_hdf_lock) OP_NO_THREAD_SAFETY_ANALYSIS
-{
-    SDL_UnlockMutex(s_hdf_mx);
-}
-
-/** @brief Grow an array to hold at least `need` elements, doubling from 64.
- * @param arr The array pointer, replaced on growth.
- * @param cap The capacity, updated on growth.
- * @param need The element count required.
- * @param elem The element size.
- * @return 0, or -1 when the allocation fails (the array is unchanged). */
-static int hdf_reserve(void **arr, int *cap, int need, size_t elem)
-{
-    if (need <= *cap) return 0;
-    int c = *cap > 0 ? *cap : 64;
-    while (c < need) c *= 2;
-    void *p = realloc(*arr, (size_t)c * elem);
-    if (!p) return -1;
-    *arr = p;
-    *cap = c;
-    return 0;
-}
-
-/** @brief Return entry i of generation gen; its chunk must exist.
- * @param gen The generation.
- * @param i The entry index.
- * @return The entry. */
-static hdfold_entry *hdf_at(uint32_t gen, int i)
-{
-    hdfold_entry *c = atomic_load_explicit(&s_hdf_dir[gen & 1u][i / HDFOLD_CHUNK],
-                                           memory_order_acquire);
-    return &c[i % HDFOLD_CHUNK];
-}
-
-/** @brief Return the slot for the next entry of the current generation, allocating its chunk on first use.
- * @param i The entry index, below OPENPETE_HDFOLD_MAX.
- * @return The slot, or NULL when the chunk cannot be allocated. */
-static hdfold_entry *hdf_slot(int i)
-{
-    const uint32_t g = atomic_load_explicit(&s_hdf_gen, memory_order_relaxed) & 1u;
-    hdfold_entry *c = atomic_load_explicit(&s_hdf_dir[g][i / HDFOLD_CHUNK], memory_order_relaxed);
-    if (!c) {
-        c = (hdfold_entry *)calloc(HDFOLD_CHUNK, sizeof *c);
-        if (!c) return NULL;
-        atomic_store_explicit(&s_hdf_dir[g][i / HDFOLD_CHUNK], c, memory_order_release);
-    }
-    return &c[i % HDFOLD_CHUNK];
-}
-
-/** @brief Publish an entry's payload under its seqlock.
- * @param e The entry.
- * @param p The 16 payload floats. */
-static void hdf_pay_store(hdfold_entry *e, const float p[16])
-{
-    const uint32_t s = atomic_load_explicit(&e->seq, memory_order_relaxed);
-    atomic_store_explicit(&e->seq, s + 1u, memory_order_relaxed);
-    atomic_thread_fence(memory_order_release);
-    for (int k = 0; k < 16; k++) {
-        uint32_t w;
-        memcpy(&w, &p[k], sizeof w);
-        atomic_store_explicit(&e->pay[k], w, memory_order_relaxed);
-    }
-    atomic_store_explicit(&e->seq, s + 2u, memory_order_release);
-}
-
-/** @brief Read an entry's payload under its seqlock, retrying across a concurrent write.
- * @param e The entry.
- * @param p Receives the 16 payload floats. */
-static void hdf_pay_load(hdfold_entry *e, float p[16])
-{
-    for (;;) {
-        const uint32_t s = atomic_load_explicit(&e->seq, memory_order_acquire);
-        if (s & 1u) continue;
-        for (int k = 0; k < 16; k++) {
-            const uint32_t w = atomic_load_explicit(&e->pay[k], memory_order_relaxed);
-            memcpy(&p[k], &w, sizeof w);
-        }
-        atomic_thread_fence(memory_order_acquire);
-        if (atomic_load_explicit(&e->seq, memory_order_relaxed) == s) return;
-    }
-}
-
-/** @brief Hash a dedup identity: a mod texture by its id alone, a pack entry by file and material.
- * @param px The file's pixels (ignored at bpp 32).
- * @param tpx Texture page X, or the mod texture id at bpp 32.
- * @param tpy Texture page Y.
- * @param clx CLUT X.
- * @param cly CLUT Y.
- * @param bpp Texel depth, 32 for a mod texture.
- * @return The hash. */
-static uint32_t hdf_key_hash(const unsigned char *px, int tpx, int tpy, int clx, int cly, int bpp)
-{
-    uint64_t h = 1469598103934665603ull;
-    const uint64_t w[6] = { bpp == 32 ? 0u : (uint64_t)(uintptr_t)px, (uint64_t)(uint32_t)tpx,
-                            (uint64_t)(uint32_t)tpy, (uint64_t)(uint32_t)clx,
-                            (uint64_t)(uint32_t)cly, (uint64_t)(uint32_t)bpp };
-    for (int k = 0; k < 6; k++) { h ^= w[k]; h *= 1099511628211ull; }
-    return (uint32_t)(h ^ (h >> 32));
-}
-
-/** @brief Return whether entry e has the given dedup identity.
- * @param e The entry.
- * @param px The file's pixels (ignored at bpp 32).
- * @param tpx Texture page X, or the mod texture id at bpp 32.
- * @param tpy Texture page Y.
- * @param clx CLUT X.
- * @param cly CLUT Y.
- * @param bpp Texel depth.
- * @return 1 on a match, else 0. */
-static int hdf_key_eq(const hdfold_entry *e, const unsigned char *px, int tpx, int tpy,
-                      int clx, int cly, int bpp)
-{
-    if (e->bpp != bpp || e->tpx != tpx) return 0;
-    if (bpp == 32) return 1;
-    return e->pixels == px && e->tpy == tpy && e->clx == clx && e->cly == cly;
-}
-
-/** @brief Return the 1-based id of the current generation's entry with this identity, or 0.
- * @param px The file's pixels (ignored at bpp 32).
- * @param tpx Texture page X, or the mod texture id at bpp 32.
- * @param tpy Texture page Y.
- * @param clx CLUT X.
- * @param cly CLUT Y.
- * @param bpp Texel depth.
- * @return The entry id, or 0. */
-static int hdf_find(const unsigned char *px, int tpx, int tpy, int clx, int cly, int bpp)
-    OP_REQUIRES_CAP(s_hdf_lock)
-{
-    if (!s_hdf_hash_cap) return 0;
-    const uint32_t gen = atomic_load_explicit(&s_hdf_gen, memory_order_relaxed);
-    const uint32_t m = (uint32_t)s_hdf_hash_cap - 1u;
-    for (uint32_t h = hdf_key_hash(px, tpx, tpy, clx, cly, bpp) & m;; h = (h + 1u) & m) {
-        const int32_t v = s_hdf_hash[h];
-        if (!v) return 0;
-        if (hdf_key_eq(hdf_at(gen, v - 1), px, tpx, tpy, clx, cly, bpp)) return v;
-    }
-}
-
-/** @brief Insert entry index i into the dedup index, rebuilding it at twice the size when half full.
- * @param i The entry index; its identity fields are set.
- * @return 0, or -1 when the index cannot grow. */
-static int hdf_index_add(int i) OP_REQUIRES_CAP(s_hdf_lock)
-{
-    const uint32_t gen = atomic_load_explicit(&s_hdf_gen, memory_order_relaxed);
-    if (2 * (i + 1) > s_hdf_hash_cap) {
-        const int cap = s_hdf_hash_cap ? 2 * s_hdf_hash_cap : 1024;
-        int32_t *t = (int32_t *)calloc((size_t)cap, sizeof *t);
-        if (!t) return -1;
-        free(s_hdf_hash);
-        s_hdf_hash = t;
-        s_hdf_hash_cap = cap;
-        for (int k = 0; k < i; k++) hdf_index_add(k);
-    }
-    const hdfold_entry *e = hdf_at(gen, i);
-    const uint32_t m = (uint32_t)s_hdf_hash_cap - 1u;
-    uint32_t h = hdf_key_hash(e->pixels, e->tpx, e->tpy, e->clx, e->cly, e->bpp) & m;
-    while (s_hdf_hash[h]) h = (h + 1u) & m;
-    s_hdf_hash[h] = i + 1;
-    return 0;
-}
-
-void openpete_native_hdfold_reset(void)
-{
-    /* The presenting thread's flush reads the pending count, uploads, then
-     * subtracts what it uploaded; clearing the queue between those steps
-     * without the lock drives the count negative. */
-    hdf_lock();
-    atomic_store_explicit(&s_hdf_n, 0, memory_order_release);
-    atomic_fetch_add_explicit(&s_hdf_gen, 1u, memory_order_release);
-    s_hdf_pending_n = 0;
-    s_hdf_place_n = 0;
-    s_hdf_grow_stale = 1;                 /* a growth in progress re-reads the placements */
-    s_hdf_shelf_x = s_hdf_shelf_y = s_hdf_shelf_h = 0;
-    if (s_hdf_hash) memset(s_hdf_hash, 0, (size_t)s_hdf_hash_cap * sizeof *s_hdf_hash);
-    hdf_unlock();
-}
-
-/** @brief Shelf-pack one image into the fold atlas and queue its upload.
- *
- * A 1-texel gutter separates images: entry sampling clamps half a texel
- * inside its own rect, so a spacer row and column keep the manual-bilinear
- * taps off a neighbour. An image that does not fit the live atlas height
- * requests the next height (twice the live one, up to s_hdf_max_h) and
- * fails until the grown atlas goes live. The caller holds the fold lock.
- * @param px The RGBA8 pixels; read at the next flush and again by a
- *        growth, so they must live while the placement does.
- * @param w The width.
- * @param h The height.
- * @param kill A placement index this one replaces (marked dead), or -1.
- * @param ax Receives the atlas X.
- * @param ay Receives the atlas Y.
- * @param place Receives the placement index.
- * @return 0, or -1 when the image does not fit or a queue cannot grow. */
-static int hdfold_pack(const unsigned char *px, int w, int h, int kill,
-                       int *ax, int *ay, int *place) OP_REQUIRES_CAP(s_hdf_lock)
-{
-    if (w > HDFOLD_ATLAS_W) return -1;
-    int x = s_hdf_shelf_x, y = s_hdf_shelf_y, sh = s_hdf_shelf_h;
-    if (x + w > HDFOLD_ATLAS_W) { y += sh; x = sh = 0; }
-    const int fits = !s_hdf_want_h && y + h <= s_hdf_atlas_h;
-    if (!fits) {
-        if (!s_hdf_want_h && s_hdf_atlas_h < s_hdf_max_h) {
-            int nh = s_hdf_atlas_h * 2;
-            while (nh < y + h && nh < s_hdf_max_h) nh *= 2;
-            s_hdf_want_h = nh < s_hdf_max_h ? nh : s_hdf_max_h;
-        }
-        return -1;
-    }
-    if (hdf_reserve((void **)&s_hdf_place, &s_hdf_place_cap, s_hdf_place_n + 1,
-                    sizeof *s_hdf_place) != 0 ||
-        hdf_reserve((void **)&s_hdf_pending, &s_hdf_pending_cap, s_hdf_pending_n + 1,
-                    sizeof *s_hdf_pending) != 0)
-        return -1;
-    if (kill >= 0 && kill < s_hdf_place_n) s_hdf_place[kill].pixels = NULL;
-    *ax = x; *ay = y;
-    s_hdf_shelf_x = x + w + 1;
-    s_hdf_shelf_y = y;
-    s_hdf_shelf_h = h + 1 > sh ? h + 1 : sh;
-    const rhi_tex_rect_src r = { px, x, y, w, h };
-    *place = s_hdf_place_n;
-    s_hdf_place[s_hdf_place_n++] = r;
-    s_hdf_pending[s_hdf_pending_n++] = r;
-    return 0;
-}
-
-/* A mod-texture fold entry's payload w (p[15]): the entry samples a
- * registered image with the texel alpha rule of terrain_shade.glsl's
- * mod-texture branch, or draws nothing while its id has no registration. */
-#define HDFOLD_MODTEX        1.0f
-#define HDFOLD_MODTEX_ABSENT 2.0f
-
-/** @brief Fill a mod-texture fold entry from the id's current registration.
- *
- * The page rect is the 64-unit extent every mod-textured terrain face's
- * UVs span (terrain.c TN_MODTEX_HQ); the atlas rect holds the image,
- * packed on this call, filtered linearly like the model path's mod
- * textures; the fog affine fades the texel to the modulation-neutral
- * 128/255 at the ramp's end. An id with no registration takes the absent
- * mark and no atlas space. The caller holds the fold lock.
- * @param e The entry; its tpx holds the id.
- * @return 0, or -1 when the atlas cannot take the image yet. */
-static int hdfold_modtex_fill(hdfold_entry *e) OP_REQUIRES_CAP(s_hdf_lock)
-{
-    int w = 0, h = 0, ax = 0, ay = 0, place = -1;
-    const unsigned char *px = openpete_mods_texture_get((uint16_t)e->tpx, &w, &h);
-    if (px && hdfold_pack(px, w, h, e->place, &ax, &ay, &place) != 0) return -1;
-    if (!px && e->place >= 0 && e->place < s_hdf_place_n)
-        s_hdf_place[e->place].pixels = NULL;  /* unregistered: its old pixels leave the atlas */
-    float p[16];
-    memset(p, 0, sizeof p);
-    p[2] = 64.0f; p[3] = 64.0f;
-    p[4] = (float)ax; p[5] = (float)ay;
-    p[6] = (float)(px ? w : 1); p[7] = (float)(px ? h : 1);
-    p[11] = 1.0f;                             /* linear */
-    p[12] = p[13] = p[14] = 0.5f;
-    p[15] = px ? HDFOLD_MODTEX : HDFOLD_MODTEX_ABSENT;
-    e->pixels = px;
-    e->place = place;
-    hdf_pay_store(e, p);
-    return 0;
-}
-
-/* openpete_mods_texture_generation as of the last mod-entry refresh. */
-static OP_ROLE_ATOMIC(unsigned) s_hdf_modgen;
-
-void openpete_native_hdfold_modtex_refresh(void)
-{
-    const unsigned gen = openpete_mods_texture_generation();
-    if (gen == atomic_load_explicit(&s_hdf_modgen, memory_order_relaxed)) return;
-    atomic_store_explicit(&s_hdf_modgen, gen, memory_order_relaxed);
-    const uint32_t fg = atomic_load_explicit(&s_hdf_gen, memory_order_relaxed);
-    const int n = atomic_load_explicit(&s_hdf_n, memory_order_relaxed);
-    int moved = 0;
-    hdf_lock();
-    for (int i = 0; i < n; i++) {
-        hdfold_entry *e = hdf_at(fg, i);
-        if (e->bpp != 32) continue;
-        if (openpete_mods_texture_get((uint16_t)e->tpx, NULL, NULL) == e->pixels) continue;
-        if (hdfold_modtex_fill(e) != 0) {   /* atlas full or growing: retry next walk */
-            atomic_store_explicit(&s_hdf_modgen, gen - 1u, memory_order_relaxed);
-            break;
-        }
-        moved = 1;
-    }
-    hdf_unlock();
-    if (moved) SDL_AddAtomicInt(&s_hdf_epoch, 1);
-}
-
-/** @brief Open the next entry of the current generation with a dedup identity.
- * @param px The file's pixels, or NULL for a mod texture.
- * @param tpx Texture page X, or the mod texture id at bpp 32.
- * @param tpy Texture page Y.
- * @param clx CLUT X.
- * @param cly CLUT Y.
- * @param bpp Texel depth.
- * @return The entry, or NULL when the table is full. */
-static hdfold_entry *hdf_open(const unsigned char *px, int tpx, int tpy, int clx, int cly, int bpp)
-{
-    const int n = atomic_load_explicit(&s_hdf_n, memory_order_relaxed);
-    hdfold_entry *e = n < OPENPETE_HDFOLD_MAX ? hdf_slot(n) : NULL;
-    if (!e) {
-        atomic_fetch_add_explicit(&s_hdf_fail_table, 1u, memory_order_relaxed);
-        return NULL;
-    }
-    e->pixels = px;
-    e->tpx = tpx; e->tpy = tpy; e->clx = clx; e->cly = cly; e->bpp = bpp;
-    e->place = -1;
-    return e;
-}
-
-/** @brief Publish the entry hdf_open returned and index it.
- * @return Its 1-based id, or -1 when the dedup index cannot grow. */
-static int hdf_commit(void) OP_REQUIRES_CAP(s_hdf_lock)
-{
-    const int n = atomic_load_explicit(&s_hdf_n, memory_order_relaxed);
-    if (hdf_index_add(n) != 0) return -1;
-    atomic_store_explicit(&s_hdf_n, n + 1, memory_order_release);
-    if (n + 1 > s_hdf_peak) s_hdf_peak = n + 1;
-    SDL_AddAtomicInt(&s_hdf_epoch, 1);
-    return n + 1;
-}
-
-/** @brief Prints the fold census at exit (OPENPETE_MODTEX_CENSUS). */
-static void hdfold_census_print(void)
-{
-    hdf_lock();
-    const int peak = s_hdf_peak, h = s_hdf_atlas_h, grows = s_hdf_grows;
-    hdf_unlock();
-    fprintf(stderr, "[modtex] fold: entries_peak=%d atlas_h=%d grows=%d table_full=%llu atlas_full=%llu\n",
-            peak, h, grows, atomic_load(&s_hdf_fail_table), atomic_load(&s_hdf_fail_atlas));
-}
-
-/** @brief Arm the fold census once when OPENPETE_MODTEX_CENSUS is set; the caller holds the fold lock. */
-static void hdfold_census_arm(void) OP_REQUIRES_CAP(s_hdf_lock)
-{
-    if (s_hdf_census >= 0) return;
-    s_hdf_census = op_envrow_get("OPENPETE_MODTEX_CENSUS") ? 1 : 0;
-    if (s_hdf_census) atexit(hdfold_census_print);
-}
-
-/** @brief Intern the fold entry of a mod-textured face: one entry per texture id.
- * @param id The texture id.
- * @return The 1-based entry id, or -1 when the table is full or the atlas
- *         cannot take the image yet. */
-static int hdfold_intern_modtex(int id) OP_REQUIRES_CAP(s_hdf_lock)
-{
-    const int f = hdf_find(NULL, id, 0, 0, 0, 32);
-    if (f) return f;
-    hdfold_entry *e = hdf_open(NULL, id, 0, 0, 0, 32);
-    if (!e) return -1;
-    if (hdfold_modtex_fill(e) != 0) {
-        atomic_fetch_add_explicit(&s_hdf_fail_atlas, 1u, memory_order_relaxed);
-        return -1;
-    }
-    return hdf_commit();
-}
-
-/** @brief Look up the replacement a face's texel box is served, by the box rule every fold path shares.
- *
- * The query box spans the minimum and maximum of the three corner
- * coordinates, each truncated to a whole texel, with no dropped axis.
- * @param tpx Texture page X.
- * @param tpy Texture page Y.
- * @param clx CLUT X.
- * @param cly CLUT Y.
- * @param bpp Texel depth.
- * @param us The face's three U coordinates.
- * @param vs The face's three V coordinates.
- * @param id Receives the resolved identity.
- * @param repl Receives the served replacement.
- * @param u0 Receives the minimum U.
- * @param v0 Receives the minimum V.
- * @return 1 when a file is served, else 0. */
-static int hdfold_lookup(int tpx, int tpy, int clx, int cly, int bpp, const float us[3],
-                         const float vs[3], texture_pack_id *id, texture_pack_repl *repl,
-                         float *u0, float *v0)
-{
-    float lo_u = us[0], hi_u = us[0], lo_v = vs[0], hi_v = vs[0];
-    for (int k = 1; k < 3; k++) {
-        if (us[k] < lo_u) lo_u = us[k];
-        if (us[k] > hi_u) hi_u = us[k];
-        if (vs[k] < lo_v) lo_v = vs[k];
-        if (vs[k] > hi_v) hi_v = vs[k];
-    }
-    *u0 = lo_u; *v0 = lo_v;
-    const texture_pack_query q = { tpx, tpy, clx, cly, bpp, (int)lo_u, (int)lo_v, (int)hi_u, (int)hi_v, 0 };
-    return texture_pack_lookup(&q, id, repl) == TEXTURE_PACK_SERVED;
-}
-
-const void *openpete_native_hdfold_file(int tpx, int tpy, int clx, int cly, int bpp,
-                                        const float us[3], const float vs[3])
-{
-    texture_pack_id id;
-    texture_pack_repl repl;
-    float u0, v0;
-    return hdfold_lookup(tpx, tpy, clx, cly, bpp, us, vs, &id, &repl, &u0, &v0) ? repl.pixels : NULL;
-}
-
-/** @brief Intern the fold entry of a texture-pack face; the caller holds the fold lock.
- *
- * openpete_native_hdfold_intern's body for a page texture: resolves the
- * face's replacement and returns the entry of its (file, material) pair,
- * creating, packing and publishing it on first use.
- * @param tpx Texture page X.
- * @param tpy Texture page Y.
- * @param clx CLUT X.
- * @param cly CLUT Y.
- * @param bpp Texel depth.
- * @param us The face's three U coordinates.
- * @param vs The face's three V coordinates.
- * @return The 1-based entry id, 0 when no replacement applies, or -1 when
- *         the table is full or the atlas cannot take the image yet. */
-static int hdfold_intern_pack(int tpx, int tpy, int clx, int cly, int bpp,
-                              const float us[3], const float vs[3]) OP_REQUIRES_CAP(s_hdf_lock)
-{
-    texture_pack_id id;
-    texture_pack_repl repl;
-    float u0, v0;
-    if (!hdfold_lookup(tpx, tpy, clx, cly, bpp, us, vs, &id, &repl, &u0, &v0)) return 0;   /* the draw misses too */
-    const int f = hdf_find(repl.pixels, tpx, tpy, clx, cly, bpp);   /* per (file, material) */
-    if (f) return f;
-
-    OP_PROF_ACCUM_SCOPE("tex.hdfold_new");   /* first use of this replacement */
-    hdfold_entry *e = hdf_open(repl.pixels, tpx, tpy, clx, cly, bpp);
-    if (!e) return -1;
-    int ax = 0, ay = 0;
-    if (hdfold_pack(repl.pixels, repl.w, repl.h, -1, &ax, &ay, &e->place) != 0) {
-        atomic_fetch_add_explicit(&s_hdf_fail_atlas, 1u, memory_order_relaxed);
-        return -1;
-    }
-
-    /* The file's texel box anchored in page coords (the sub-run rect rule -
-     * invariant across tris resolving the same identity+file). */
-    float pu0 = u0 - (float)(id.box_x - repl.box_x);
-    float pv0 = v0 - (float)(id.box_y - repl.box_y);
-
-    /* Continuous-model fog affine at the deepest authored row, retargeted
-     * per texture (fit) or by the global shift - tp_pack_fog's exact rule. */
-    tp_fog_xform fN;
-    tp_fog_affine(clx, cly, TP_FOG_DELTA_MAX, bpp, &fN);
-    float fp[3], fq[3];
-    int fit = texture_pack_grade_fit(&id, &repl, tpx, tpy, clx, cly, bpp,
-                                     (int)pu0, (int)pv0, fp, fq);
-    float fs[3], fo[3];
-    int shift = fit ? 0 : texture_pack_fog_shift_get(fs, fo);
-
-    float p[16];
-    p[0] = pu0;  p[1] = pv0;
-    p[2] = (float)repl.box_w; p[3] = (float)repl.box_h;
-    p[4] = (float)ax; p[5] = (float)ay;
-    p[6] = (float)repl.w; p[7] = (float)repl.h;
-    for (int c = 0; c < 3; c++) {
-        p[8 + c]  = fN.a[c];
-        p[12 + c] = fit   ? fp[c] * fN.b[c] + (1.0f - fN.a[c]) * fq[c]
-                  : shift ? fs[c] * fN.b[c] + (1.0f - fN.a[c]) * (fo[c] / 255.0f)
-                  :         fN.b[c];
-    }
-    /* Filter class (the per-file rule hd_flush_pending applies): an exact
-     * integer multiple of its texel box samples NEAREST (bit-identical to
-     * the stock fetch); everything else is LINEAR - the atlas sampler is
-     * NEAREST, so linear entries bilinear-filter manually in the shader. */
-    {
-        int exact = repl.box_w > 0 && repl.box_h > 0 &&
-                    repl.w % repl.box_w == 0 && repl.h % repl.box_h == 0 &&
-                    repl.w / repl.box_w > 0 && repl.h / repl.box_h > 0;
-        p[11] = exact ? 0.0f : 1.0f;
-    }
-    p[15] = 0.0f;
-    hdf_pay_store(e, p);
-    return hdf_commit();
-}
-
-int openpete_native_hdfold_intern(int tpx, int tpy, int clx, int cly, int bpp,
-                                  const float us[3], const float vs[3])
-{
-    if (!openpete_native_hdfold_on()) return 0;
-    hdf_lock();
-    hdfold_census_arm();
-    const int r = bpp == 32 ? hdfold_intern_modtex(tpx)
-                            : hdfold_intern_pack(tpx, tpy, clx, cly, bpp, us, vs);
-    hdf_unlock();
-    return r;
-}
-
-int openpete_native_hdfold_count(uint32_t *gen, float lad[2])
-{
-    if (lad) {
-        float ts, tb;
-        if (texture_pack_fog_ladder_get(&ts, &tb)) { lad[0] = ts; lad[1] = tb; }
-        else { lad[0] = 0.0f; lad[1] = 0.0f; }
-    }
-    /* The count first: a reset between the two loads pairs the new
-     * generation with a count of the old one, which openpete_native_hdfold_read
-     * clamps to what the generation holds. */
-    const int n = atomic_load_explicit(&s_hdf_n, memory_order_acquire);
-    if (gen) *gen = atomic_load_explicit(&s_hdf_gen, memory_order_acquire);
-    return n;
-}
-
-int openpete_native_hdfold_read(uint32_t gen, int n, float (*dst)[16])
-{
-    const uint32_t cur = atomic_load_explicit(&s_hdf_gen, memory_order_acquire);
-    if (gen != cur && gen + 1u != cur) return 0;   /* its directory was reused */
-    if (gen == cur) {
-        const int live = atomic_load_explicit(&s_hdf_n, memory_order_acquire);
-        if (n > live) n = live;
-    }
-    int i = 0;
-    for (; i < n; i++) {
-        hdfold_entry *c = atomic_load_explicit(&s_hdf_dir[gen & 1u][i / HDFOLD_CHUNK],
-                                               memory_order_acquire);
-        if (!c) break;
-        hdf_pay_load(&c[i % HDFOLD_CHUNK], dst[i]);
-    }
-    return i;
-}
-
-struct rhi_texture *openpete_native_hdfold_atlas(void)
-{
-    hdf_lock();
-    rhi_texture *a = s_hdf_atlas;
-    hdf_unlock();
-    return a;
-}
-
-int openpete_native_hdfold_pending(void)
-{
-    hdf_lock();
-    const int n = s_hdf_pending_n + (s_hdf_grow ? s_hdf_grow_n - s_hdf_grow_i : 0);
-    hdf_unlock();
-    return n;
-}
-
-uint32_t openpete_native_hdfold_epoch(void)
-{
-    return (uint32_t)SDL_GetAtomicInt(&s_hdf_epoch);
-}
-
-/** @brief Latch the atlas height bound from the device: its 2D image limit, at most HDFOLD_ATLAS_H_CAP; the caller holds the fold lock.
- * @param dev The device. */
-static void hdfold_max_latch(rhi_device *dev) OP_REQUIRES_CAP(s_hdf_lock)
-{
-    if (s_hdf_max_latched || !dev) return;
-    s_hdf_max_latched = 1;
-    const uint32_t m = rhi_max_image_dimension(dev);
-    s_hdf_max_h = m >= (uint32_t)HDFOLD_ATLAS_H_CAP ? HDFOLD_ATLAS_H_CAP
-                : m >= (uint32_t)HDFOLD_ATLAS_H0    ? (int)m : HDFOLD_ATLAS_H0;
-}
-
-/* Safe before any replacement exists: the content is unread until an entry folds in. */
-void openpete_native_hdfold_prime(rhi_device *dev)
-{
-    if (!dev) return;
-    hdf_lock();
-    if (!s_hdf_atlas) {
-        hdfold_max_latch(dev);
-        s_hdf_atlas = rhi_create_rgba8(dev, HDFOLD_ATLAS_W, (uint32_t)s_hdf_atlas_h);
-        if (s_hdf_atlas) {
-            /* One 1x1 write: the upload path is what makes the image
-             * resident and transitions it, and doing that here is the
-             * whole point of priming. */
-            static const unsigned char px[4] = { 0, 0, 0, 0 };
-            rhi_tex_rect_src seed = { px, 0, 0, 1, 1 };
-            rhi_update_rgba8_rects(dev, s_hdf_atlas, &seed, 1);
-            OPL_INFO_F("native", "hdfold atlas primed (%dx%d)", HDFOLD_ATLAS_W, s_hdf_atlas_h);
-        }
-    }
-    hdf_unlock();
-}
-
-/** @brief Advance a requested atlas growth by one flush; the caller holds the fold lock.
- *
- * The first step creates the taller atlas and copies the placements into
- * its queue (again after a reset changed them); each step uploads up to
- * HDFOLD_UPLOAD_PER_FRAME of them. When the queue is done the taller atlas
- * replaces the live one (destroyed once its frames retire), already holding
- * every queued placement, and the epoch steps. A creation failure drops the
- * request, so packs past the live height keep failing. */
-static void hdfold_grow_step(void) OP_REQUIRES_CAP(s_hdf_lock)
-{
-    if (!s_hdf_grow) {
-        s_hdf_grow = rhi_create_rgba8(s_nr.dev, HDFOLD_ATLAS_W, (uint32_t)s_hdf_want_h);
-        if (!s_hdf_grow) {
-            OPL_WARN_F("native", "hdfold atlas growth to %dx%d failed", HDFOLD_ATLAS_W, s_hdf_want_h);
-            s_hdf_max_h = s_hdf_atlas_h;
-            s_hdf_want_h = 0;
-            return;
-        }
-        s_hdf_grow_stale = 1;
-    }
-    if (s_hdf_grow_stale) {
-        s_hdf_grow_stale = 0;
-        s_hdf_grow_n = s_hdf_grow_i = 0;
-        if (hdf_reserve((void **)&s_hdf_grow_q, &s_hdf_grow_cap, s_hdf_place_n,
-                        sizeof *s_hdf_grow_q) != 0) {
-            s_hdf_grow_stale = 1;             /* retry next flush */
-            return;
-        }
-        for (int i = 0; i < s_hdf_place_n; i++)
-            if (s_hdf_place[i].pixels) s_hdf_grow_q[s_hdf_grow_n++] = s_hdf_place[i];
-    }
-    const int left = s_hdf_grow_n - s_hdf_grow_i;
-    const int n = left > HDFOLD_UPLOAD_PER_FRAME ? HDFOLD_UPLOAD_PER_FRAME : left;
-    if (n > 0) {
-        OP_PROF_ACCUM_SCOPE("tex.atlas_grow_upload");
-        rhi_update_rgba8_rects(s_nr.dev, s_hdf_grow, s_hdf_grow_q + s_hdf_grow_i, n);
-        s_hdf_grow_i += n;
-    }
-    if (s_hdf_grow_i < s_hdf_grow_n) return;
-    if (s_hdf_atlas) rhi_destroy_texture_deferred(s_nr.dev, s_hdf_atlas);
-    s_hdf_atlas = s_hdf_grow;
-    s_hdf_grow = NULL;
-    s_hdf_atlas_h = s_hdf_want_h;
-    s_hdf_want_h = 0;
-    s_hdf_pending_n = 0;                      /* every placement is in the new atlas */
-    s_hdf_grows++;
-    OPL_INFO_F("native", "hdfold atlas grown to %dx%d (%d placements)",
-               HDFOLD_ATLAS_W, s_hdf_atlas_h, s_hdf_grow_n);
-    SDL_AddAtomicInt(&s_hdf_epoch, 1);        /* claimed sectors retry */
-}
-
-/** @brief Destroy the fold atlas and a growth's taller atlas; the device is idle. */
-static void hdfold_shutdown(void)
-{
-    hdf_lock();
-    rhi_destroy_texture(s_nr.dev, s_hdf_atlas);
-    s_hdf_atlas = NULL;
-    if (s_hdf_grow) rhi_destroy_texture(s_nr.dev, s_hdf_grow);
-    s_hdf_grow = NULL;
-    s_hdf_want_h = 0;
-    hdf_unlock();
-}
-
-static void hdfold_flush_locked(void) OP_REQUIRES_CAP(s_hdf_lock);
-void openpete_native_hdfold_flush(void)
-{
-    if (!s_nr.enabled) return;
-    hdf_lock();
-    hdfold_flush_locked();
-    hdf_unlock();
-}
-/** @brief Advance an atlas growth and upload up to HDFOLD_UPLOAD_PER_FRAME pending rects into the fold atlas; the caller holds the fold lock.
- *
- * Creates the atlas on first use. Returns at once with nothing pending and
- * no growth requested, so the epoch moves only when a flush drains a
- * non-empty queue or a growth goes live, which makes fold-claimed sectors
- * retry. */
-static void hdfold_flush_locked(void) OP_REQUIRES_CAP(s_hdf_lock)
-{
-    if (!s_nr.enabled) return;
-    hdfold_max_latch(s_nr.dev);
-    if (s_hdf_want_h > s_hdf_atlas_h) hdfold_grow_step();
-    if (!s_hdf_pending_n) return;
-    if (!s_hdf_atlas) {
-        /* NEAREST sampler (the default): exact-multiple files fetch stock-
-         * identical texels; linear-class entries filter in-shader. */
-        { OP_PROF_ACCUM_SCOPE("tex.atlas_create");
-          s_hdf_atlas = rhi_create_rgba8(s_nr.dev, HDFOLD_ATLAS_W, (uint32_t)s_hdf_atlas_h); }
-        if (!s_hdf_atlas) { s_hdf_pending_n = 0; return; }
-    }
-    /* One staging-slot batch per frame (96-rect upload cap); the rest waits
-     * for the next flush. The screenshot compose retries its frame until
-     * this queue drains, so captures never sample a half-filled atlas.
-     *
-     * The cap is a staging-slot bound, not a pacing lever: sweeping it 96 -> 4
-     * moves the pack's first-render stall by a few ms and no more, because
-     * that stall is not the rect copies. */
-    const int cap = HDFOLD_UPLOAD_PER_FRAME;
-    int n = s_hdf_pending_n > cap ? cap : s_hdf_pending_n;
-    { OP_PROF_ACCUM_SCOPE("tex.atlas_upload");
-      rhi_update_rgba8_rects(s_nr.dev, s_hdf_atlas, s_hdf_pending, n); }
-    s_hdf_pending_n -= n;
-    if (s_hdf_pending_n > 0)
-        memmove(s_hdf_pending, s_hdf_pending + n,
-                (size_t)s_hdf_pending_n * sizeof(s_hdf_pending[0]));
-    else
-        SDL_AddAtomicInt(&s_hdf_epoch, 1);   /* drained: fold-claimed sectors retry */
 }
 
 /* One draw run of a textured bucket: `ntri` consecutive entries of s_txscene
@@ -17243,9 +13934,9 @@ static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
         mh->hd = 0;
         if (h.matched) {
             uint64_t key = (uint64_t)(uintptr_t)h.repl.pixels;
-            rhi_texture* tex = hd_cache_lookup(key);
+            rhi_texture* tex = nr_hd_cache_lookup(key);
             if (!tex) {
-                hd_pending_add(key, h.repl.pixels, NULL, h.repl.w, h.repl.h,
+                nr_hd_pending_add(key, h.repl.pixels, NULL, h.repl.w, h.repl.h,
                                h.repl.box_w, h.repl.box_h);   /* next present */
             } else {
                 want = tex;
@@ -17291,6 +13982,7 @@ static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
  * When @p restore is an opaque ACTOR twin the run draws through the
  * material's actor profile (nr_material_actor), so it keeps the twin's
  * tie-pull depth export.
+ * @param draw The picture's draw state.
  * @param r The run.
  * @param ov_mark Nonzero to build the stencil-MARK pipeline variant.
  * @param blend_class The caller group's blend class, inherited by the pipeline.
@@ -17299,7 +13991,7 @@ static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
  * @param restore Pipe the caller's stock draws continue on.
  * @return 1 when the run was drawn, 0 when tag splitting is off, the run
  *         has no tag, no selector matches, or the pipeline failed to build. */
-static int draw_run_material(const tex_run* r, int ov_mark, int blend_class,
+static int draw_run_material(const nr_draw *draw, const tex_run* r, int ov_mark, int blend_class,
                              int want_replace, rhi_pipeline* restore) {
     const scene_tri_t* s0 = tex_run_tri(r, 0);
     if (!tag_split_on() || !s0->tag) return 0;
@@ -17315,8 +14007,8 @@ static int draw_run_material(const tex_run* r, int ov_mark, int blend_class,
     const int actor = !portal && nr_material_actor(&mg, restore, blend_class);
     rhi_pipeline* pipe = material_run_pipe(&mg, ov_mark, blend_class, portal, actor);
     if (!pipe) return 0;
-    bind_scene_pipe(pipe);
-    if (portal) bind_cover_block(7, portal == 2);
+    bind_scene_pipe(draw, pipe);
+    if (portal) bind_cover_block(draw, 7, portal == 2);
     rhi_bind_texture_set(s_nr.dev, s_nr.vram_tex, 0);
     rhi_texture* pack_bound = s_nr.mat_pack_dummy;
     if (pack_bound)
@@ -17324,7 +14016,7 @@ static int draw_run_material(const tex_run* r, int ov_mark, int blend_class,
     bind_material_keys();
     /* engine block 0 + the per-instance slot's mod block (block 1+slot;
      * slot 0 = declarative binds the engine block as the mod block too). */
-    nr_material_bind(&mg, portal, actor);
+    nr_material_bind(draw, &mg, portal, actor);
     psx_material_hd mh;
     memset(&mh, 0, sizeof mh);
     mh.tpage_x = r->m.tpage_x; mh.tpage_y = r->m.tpage_y;
@@ -17341,7 +14033,7 @@ static int draw_run_material(const tex_run* r, int ov_mark, int blend_class,
         rhi_push_constants(s_nr.dev, &mh, sizeof mh);
         rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
     }
-    bind_scene_pipe(restore);   /* HD-path restore discipline */
+    bind_scene_pipe(draw, restore);   /* HD-path restore discipline */
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     return 1;
 }
@@ -17377,12 +14069,13 @@ static unsigned char* fbsnap_chain_copy(int idx, uint64_t key, int* sw, int* sh)
  * the image before the flush) and draws nothing this present; so does an
  * index with no image, since its texels name no VRAM. Without the HD pipe the
  * run draws through the stock pipeline it was batched under.
+ * @param draw The picture's draw state.
  * @param r The run.
  * @param idx Snapshot index (the run head's tpage_x).
  * @param texel_space The run head's tpage_y.
  * @param hd_pipe HD pipe, or NULL.
  * @param self Pipeline bound by the caller, restored after an HD draw. */
-static void draw_fb_snapshot_run(const tex_run* r, int idx, int texel_space,
+static void draw_fb_snapshot_run(const nr_draw *draw, const tex_run* r, int idx, int texel_space,
                                  rhi_pipeline* hd_pipe, rhi_pipeline* self) {
     if (!hd_pipe) {
         rhi_push_constants(s_nr.dev, &r->m, sizeof r->m);
@@ -17393,11 +14086,11 @@ static void draw_fb_snapshot_run(const tex_run* r, int idx, int texel_space,
     uint64_t key = 0;
     if (!openpete_fb_snapshot_image(idx, &key, &sw, &sh) ||
         !openpete_fb_snapshot_rect(idx, &rw, &rh)) return;
-    rhi_texture* tex = hd_cache_lookup(key);
+    rhi_texture* tex = nr_hd_cache_lookup(key);
     if (!tex) {
-        if (!hd_pending_has(key)) {
+        if (!nr_hd_pending_has(key)) {
             unsigned char* copy = fbsnap_chain_copy(idx, key, &sw, &sh);
-            if (copy) hd_pending_add(key, NULL, copy, sw, sh, 0, 0);
+            if (copy) nr_hd_pending_add(key, NULL, copy, sw, sh, 0, 0);
         }
         return;
     }
@@ -17405,11 +14098,11 @@ static void draw_fb_snapshot_run(const tex_run* r, int idx, int texel_space,
     const hd_pc pc = { 0.f, 0.f, bw, bh,
                        { 1.f, 1.f, 1.f, 0.f }, { 0.f, 0.f, 0.f, 0.f },
                        { 0 }, { 0 }, { 0 } };
-    bind_scene_pipe(hd_pipe);
+    bind_scene_pipe(draw, hd_pipe);
     rhi_bind_vram(s_nr.dev, tex);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
-    bind_scene_pipe(self);
+    bind_scene_pipe(draw, self);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
 }
 
@@ -17523,8 +14216,8 @@ static void modtex_run_pc(const scene_tri_t* s0, int mw, int mh, hd_pc* pc)
 static rhi_pipeline* modtex_run_pipe(const scene_tri_t* s0, rhi_pipeline* hd_pipe)
 {
     if (hd_pipe) return hd_pipe;
-    if (s0->blend == NR_BLEND_SUB) return nr_cover_twin_of(s_nr.hd_scene_sub_pipe);
-    if (s0->blend == NR_BLEND_QADD) return nr_cover_twin_of(s_nr.hd_scene_qadd_pipe);
+    if (s0->blend == NR_BLEND_SUB) return nr_cover_twin_of(s_pipes.hd_scene_sub_pipe);
+    if (s0->blend == NR_BLEND_QADD) return nr_cover_twin_of(s_pipes.hd_scene_qadd_pipe);
     return NULL;
 }
 
@@ -17535,10 +14228,11 @@ static rhi_pipeline* modtex_run_pipe(const scene_tri_t* s0, rhi_pipeline* hd_pip
  * modtex_run_pipe picks the pipeline of its blend class. A pending upload,
  * an id with no registration, or no HD pipe draws nothing this present: the
  * faces name no VRAM texels to fall back on.
+ * @param draw The picture's draw state.
  * @param r The run.
  * @param hd_pipe The caller's HD pipe, or NULL.
  * @param self Pipeline bound by the caller, restored after the draw. */
-static void draw_modtex_run(const tex_run* r, rhi_pipeline* hd_pipe, rhi_pipeline* self)
+static void draw_modtex_run(const nr_draw *draw, const tex_run* r, rhi_pipeline* hd_pipe, rhi_pipeline* self)
 {
     const scene_tri_t* s0 = tex_run_tri(r, 0);
     hd_pipe = modtex_run_pipe(s0, hd_pipe);
@@ -17549,19 +14243,19 @@ static void draw_modtex_run(const tex_run* r, rhi_pipeline* hd_pipe, rhi_pipelin
         return;
     }
     const uint64_t key = (uint64_t)(uintptr_t)px;   /* stable per registration */
-    rhi_texture* tex = hd_cache_lookup(key);
+    rhi_texture* tex = nr_hd_cache_lookup(key);
     modtex_census_run(s0, r->ntri, tex ? 1 : 2);
     if (!tex) {
-        hd_pending_add(key, px, NULL, mw, mh, 0, 0);
+        nr_hd_pending_add(key, px, NULL, mw, mh, 0, 0);
         return;
     }
     hd_pc pc;
     modtex_run_pc(s0, mw, mh, &pc);
-    bind_scene_pipe(hd_pipe);
+    bind_scene_pipe(draw, hd_pipe);
     rhi_bind_vram(s_nr.dev, tex);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
-    bind_scene_pipe(self);
+    bind_scene_pipe(draw, self);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
 }
 
@@ -17591,6 +14285,7 @@ static void draw_modtex_run(const tex_run* r, rhi_pipeline* hd_pipe, rhi_pipelin
  * hd_pipe with their own image; with texture-pack replacements active,
  * matched triangles draw their replacement through hd_pipe, deferred and
  * sorted by texture for the cutout pipes.
+ * @param draw The picture's draw state.
  * @param first_vert First vertex of the bucket in scene_vb.
  * @param vert_count Vertices in the bucket.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
@@ -17600,15 +14295,15 @@ static void draw_modtex_run(const tex_run* r, rhi_pipeline* hd_pipe, rhi_pipelin
  * @param hd_pipe Pipe for HD, snapshot and mod-texture runs, or NULL.
  * @param allow_override Material-override mode, 0, 1 or 2 as above.
  * @param blend_class The caller group's blend class. */
-static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
+static void draw_tex_runs(const nr_draw *draw, int first_vert, int vert_count, int tx_start,
                           const scene_tri_t* scene, rhi_pipeline* const* pipes,
                           int npipes, rhi_pipeline* hd_pipe, int allow_override,
                           int blend_class) {
     if (blend_class < 0 || blend_class > 4) blend_class = 0;
     if (blend_class == 4) allow_override = 0;   /* no material slot for quarter-add */
     rhi_pipeline* const hd_stock = nr_shell_stock_of(hd_pipe);
-    const int hd_defer_ok = hd_stock == s_nr.hd_cutout_pipe ||
-                            hd_stock == s_nr.hd_cutout_mark_pipe;
+    const int hd_defer_ok = hd_stock == s_pipes.hd_cutout_pipe ||
+                            hd_stock == s_pipes.hd_cutout_mark_pipe;
     const int ov_mark = (allow_override == 2);
     tp_flags_init();
     const int want_replace = hd_pipe && texture_pack_replacements_active();
@@ -17625,22 +14320,22 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                             tex_run_material(s0) };
         rhi_pipeline* const pipe = tex_run_pipe(pipes, npipes, s0);
         if (pipe != self) {
-            bind_scene_pipe(pipe);
+            bind_scene_pipe(draw, pipe);
             rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
             self = pipe;
         }
         texsel_draw_forensics(s0, allow_override, run);
-        if (allow_override && draw_run_material(&r, ov_mark, blend_class, want_replace, self)) {
+        if (allow_override && draw_run_material(draw, &r, ov_mark, blend_class, want_replace, self)) {
             i += run;
             continue;
         }
         if (s0->bpp == OPENPETE_FB_SNAPSHOT_BPP) {
-            draw_fb_snapshot_run(&r, s0->tpage_x, s0->tpage_y, hd_pipe, self);
+            draw_fb_snapshot_run(draw, &r, s0->tpage_x, s0->tpage_y, hd_pipe, self);
             i += run;
             continue;
         }
         if (s0->bpp == 32) {
-            draw_modtex_run(&r, hd_pipe, self);
+            draw_modtex_run(draw, &r, hd_pipe, self);
             i += run;
             continue;
         }
@@ -17669,17 +14364,17 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
             if (s_stats < 0) s_stats = op_envrow_get("OPENPETE_TEXPACK_STATS") ? 1 : 0;
             if (matched) {
                 uint64_t key = (uint64_t)(uintptr_t)h.repl.pixels;   /* stable per file */
-                rhi_texture *tex = hd_cache_lookup(key);
+                rhi_texture *tex = nr_hd_cache_lookup(key);
                 if (s_stats) {
                     if (tex) sc_hd++; else sc_pend++;
                     if (++sc_n % 5000 == 0)
                         fprintf(stderr, "[texpack] stats hd=%ld pend=%ld sd=%ld last_pipe=%s\n",
                                 sc_hd, sc_pend, sc_sd,
-                                hd_pipe == s_nr.hd_cutout_mark_pipe ? "mark" :
-                                hd_pipe == s_nr.hd_cutout_pipe ? "cutout" : "hud");
+                                hd_pipe == s_pipes.hd_cutout_mark_pipe ? "mark" :
+                                hd_pipe == s_pipes.hd_cutout_pipe ? "cutout" : "hud");
                 }
                 if (!tex) {
-                    hd_pending_add(key, h.repl.pixels, NULL, h.repl.w, h.repl.h,
+                    nr_hd_pending_add(key, h.repl.pixels, NULL, h.repl.w, h.repl.h,
                                    h.repl.box_w, h.repl.box_h);   /* next present */
                 } else {
                     /* Shader rect = the FILE's box in page-texel coords: the
@@ -17697,11 +14392,11 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
                      * the groups that never defer are. */
                     if (!hd_defer_ok || !hd_defer_push(tex, &pc, (uint32_t)(g * 3),
                                                        r.vert0 + (uint32_t)(t * 3))) {
-                        bind_scene_pipe(hd_pipe);
+                        bind_scene_pipe(draw, hd_pipe);
                         rhi_bind_vram(s_nr.dev, tex);
                         rhi_push_constants(s_nr.dev, &pc, sizeof pc);
                         rhi_draw(s_nr.dev, (uint32_t)(g * 3), r.vert0 + (uint32_t)(t * 3));
-                        bind_scene_pipe(self);
+                        bind_scene_pipe(draw, self);
                         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
                         m_pushed = 0;           /* push constants were overwritten */
                     }
@@ -17717,7 +14412,7 @@ static void draw_tex_runs(int first_vert, int vert_count, int tx_start,
         }
         i += run;
     }
-    if (hd_defer_ok) hd_defer_flush(hd_pipe, self);
+    if (hd_defer_ok) hd_defer_flush(draw, hd_pipe, self);
 }
 
 /** @brief Report whether two triangles' screen bounding boxes overlap with nonzero area.
@@ -17778,7 +14473,7 @@ typedef struct {
 static hud_tex_cursor hud_tex_cursor_open(const scene_tri_t* scene, int tx_start,
                                           int first_vert, int vert_count)
 {
-    const int ok = vert_count > 0 && s_nr.vram_tex && s_nr.scene_tex_hud_pipes[0];
+    const int ok = vert_count > 0 && s_nr.vram_tex && s_pipes.scene_tex_hud_pipes[0];
     hud_tex_cursor c = { scene, NULL, ok ? vert_count / 3 : 0, 0, tx_start, first_vert };
     if (c.n) c.idx = &s_txscene[(first_vert - tx_start) / 3];
     return c;
@@ -17911,17 +14606,18 @@ static void hud_order_census(const scene_tri_t* scene, int scene_n, int panels,
 
 /** @brief Draw the cursor's textured HUD triangles up to an index through the per-class textured HUD pipes, and advance it.
  *
+ * @param draw The picture's draw state.
  * @param c The cursor.
  * @param end Index one past the last triangle to draw; at or below
  *        c->done draws nothing. */
-static void hud_tex_draw_to(hud_tex_cursor* c, int end)
+static void hud_tex_draw_to(const nr_draw *draw, hud_tex_cursor* c, int end)
 {
     if (end <= c->done) return;
-    bind_scene_pipe(s_nr.scene_tex_hud_pipes[0]);
+    bind_scene_pipe(draw, s_pipes.scene_tex_hud_pipes[0]);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-    draw_tex_runs(c->first_vert + c->done * 3, (end - c->done) * 3, c->tx_start, c->scene,
-                  s_nr.scene_tex_hud_pipes, NR_HUD_TEX_PIPES, s_nr.hd_tex_pipe, 0, 0);
+    draw_tex_runs(draw, c->first_vert + c->done * 3, (end - c->done) * 3, c->tx_start, c->scene,
+                  s_pipes.scene_tex_hud_pipes, NR_HUD_TEX_PIPES, s_pipes.hd_tex_pipe, 0, 0);
     c->done = end;
 }
 
@@ -17937,6 +14633,7 @@ static void hud_tex_draw_to(hud_tex_cursor* c, int end)
  * range is in scene order, so walking the scene for panel triangles tracks
  * the vertex offset in lockstep. The textured triangles left after the last
  * panel draw last.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param ut_first First vertex of each untextured bucket.
@@ -17945,7 +14642,7 @@ static void hud_tex_draw_to(hud_tex_cursor* c, int end)
  * @param over The layer pass (tri_in_fade_pass): 0 reads the panel range of
  *        bucket 8, 1 that of UT_BUCKET_OVER_PANEL, 2 that of
  *        UT_BUCKET_UNDER_PANEL. */
-static void draw_hud_panels_and_tex(const scene_tri_t* scene, int scene_n,
+static void draw_hud_panels_and_tex(const nr_draw *draw, const scene_tri_t* scene, int scene_n,
                                     const int* ut_first, const int* ut_count, hud_tex_cursor c,
                                     int over)
 {
@@ -17957,24 +14654,25 @@ static void draw_hud_panels_and_tex(const scene_tri_t* scene, int scene_n,
     for (int t = 0; t < scene_n && voff + 3 <= vend; t++) {
         if (scene[t].textured || scene[t].category != OPENPETE_SCENE_HUD_PANEL ||
             !tri_in_fade_pass(&scene[t], over)) continue;
-        hud_tex_draw_to(&c, hud_tex_run_end(&c, &scene[t]));
+        hud_tex_draw_to(draw, &c, hud_tex_run_end(&c, &scene[t]));
         const int b = scene[t].blend;
-        rhi_pipeline *pipe = s_nr.gouraud_hud_pipes[(b > 0 && b < NR_BLEND_CLASSES) ? b : NR_BLEND_AVG];
+        rhi_pipeline *pipe = s_pipes.gouraud_hud_pipes[(b > 0 && b < NR_BLEND_CLASSES) ? b : NR_BLEND_AVG];
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-        if (pipe) { bind_scene_pipe(pipe); rhi_draw(s_nr.dev, 3, (uint32_t)voff); }
+        if (pipe) { bind_scene_pipe(draw, pipe); rhi_draw(s_nr.dev, 3, (uint32_t)voff); }
         voff += 3;
     }
-    hud_tex_draw_to(&c, hud_tex_run_end(&c, NULL));
+    hud_tex_draw_to(draw, &c, hud_tex_run_end(&c, NULL));
 }
 
 /** @brief Draw the HUD particle bucket (hud_tri_under_2d) depth-off, each run of one blend class through its untextured HUD pipe.
  *
  * s_hud_under_idx names the scene triangle of each packed triangle. A blend
  * class outside the pipe family draws opaque.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param first First vertex of the bucket.
  * @param count Vertex count of the bucket; 0 draws nothing. */
-static void draw_hud_under_2d(const scene_tri_t* scene, int first, int count)
+static void draw_hud_under_2d(const nr_draw *draw, const scene_tri_t* scene, int first, int count)
 {
     if (count <= 0) return;
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
@@ -17982,15 +14680,15 @@ static void draw_hud_under_2d(const scene_tri_t* scene, int first, int count)
     for (int v = first; v < first + count; v += 3, i++) {
         const int t = s_hud_under_idx[i];
         const int b = (scene[t].blend > 0 && scene[t].blend < NR_BLEND_CLASSES) ? scene[t].blend : 0;
-        if (b != run_b && run_n > 0 && s_nr.gouraud_hud_pipes[run_b]) {
-            bind_scene_pipe(s_nr.gouraud_hud_pipes[run_b]);
+        if (b != run_b && run_n > 0 && s_pipes.gouraud_hud_pipes[run_b]) {
+            bind_scene_pipe(draw, s_pipes.gouraud_hud_pipes[run_b]);
             rhi_draw(s_nr.dev, (uint32_t)run_n, (uint32_t)run_first);
         }
         if (b != run_b) { run_b = b; run_first = v; run_n = 0; }
         run_n += 3;
     }
-    if (run_n > 0 && s_nr.gouraud_hud_pipes[run_b]) {
-        bind_scene_pipe(s_nr.gouraud_hud_pipes[run_b]);
+    if (run_n > 0 && s_pipes.gouraud_hud_pipes[run_b]) {
+        bind_scene_pipe(draw, s_pipes.gouraud_hud_pipes[run_b]);
         rhi_draw(s_nr.dev, (uint32_t)run_n, (uint32_t)run_first);
     }
 }
@@ -18016,6 +14714,7 @@ static int hud_layer_hidden(int tris)
  * OPENPETE_HUD6_ZPIPE draws bucket 6 through the opaque gouraud pipe after a
  * depth clear and returns without the default bucket 6 draw. Steps whose
  * pipes or vertices are absent are skipped.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param ut_first First vertex of each untextured bucket.
@@ -18028,7 +14727,7 @@ static int hud_layer_hidden(int tris)
  *        the over-fade buckets UT_BUCKET_OVER_PANEL and UT_BUCKET_OVER_HUD,
  *        2 the under-player buckets UT_BUCKET_UNDER_PANEL and
  *        UT_BUCKET_UNDER_HUD; the caller passes the matching textured range. */
-static void draw_hud_flat_layer(const scene_tri_t* scene, int scene_n,
+static void draw_hud_flat_layer(const nr_draw *draw, const scene_tri_t* scene, int scene_n,
                                 const int* ut_first, const int* ut_count, int tx_start,
                                 int hud_tex_first, int hud_tex_count, int over)
 {
@@ -18038,29 +14737,29 @@ static void draw_hud_flat_layer(const scene_tri_t* scene, int scene_n,
     const int under = over == FLAT_PASS_OVER_PLAYER ? ut_count[UT_BUCKET_HUD_UNDER] : 0;
     if (hud_layer_hidden((ut_count[k_pb[over]] + ut_count[hb] + hud_tex_count + under) / 3))
         return;
-    if (under) draw_hud_under_2d(scene, ut_first[UT_BUCKET_HUD_UNDER], ut_count[UT_BUCKET_HUD_UNDER]);
-    draw_hud_panels_and_tex(scene, scene_n, ut_first, ut_count,
+    if (under) draw_hud_under_2d(draw, scene, ut_first[UT_BUCKET_HUD_UNDER], ut_count[UT_BUCKET_HUD_UNDER]);
+    draw_hud_panels_and_tex(draw, scene, scene_n, ut_first, ut_count,
                             hud_tex_cursor_open(scene, tx_start, hud_tex_first, hud_tex_count), over);
     {   /* OPENPETE_HUD6_ZPIPE=1 (A/B): draw the glyph bucket through the opaque
          * depth-tested pipe after a depth clear - isolates the HUD pipe state. */
         static int s_zp = -1;
         if (s_zp < 0) { const char* e = op_envrow_get("OPENPETE_HUD6_ZPIPE"); s_zp = (e && *e && *e != '0'); }
-        if (s_zp && s_nr.gouraud_pipe && ut_count[hb] > 0) {
+        if (s_zp && s_pipes.gouraud_pipe && ut_count[hb] > 0) {
             rhi_clear_depth(s_nr.dev);
-            bind_scene_pipe(s_nr.gouraud_pipe);
+            bind_scene_pipe(draw, s_pipes.gouraud_pipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
             rhi_draw(s_nr.dev, (uint32_t)ut_count[hb], (uint32_t)ut_first[hb]);
             return;
         }
     }
-    if (s_nr.gouraud_hud_pipes[0] && ut_count[hb] > 0) {                 /* untextured HUD text/glyphs */
+    if (s_pipes.gouraud_hud_pipes[0] && ut_count[hb] > 0) {                 /* untextured HUD text/glyphs */
         /* The slot-6 VB range is depth-sorted back-to-front at build time (see
          * cz_emit_hud) so rotating near-OT mobys - the
          * inventory letters/icons - self-occlude correctly despite the
          * depth-off pipe. (The textured HUD range above stays submission-order:
          * its content is constant-z 2D sprites; extend the sort there if a
          * rotating TEXTURED near-OT moby ever appears.) */
-        bind_scene_pipe(s_nr.gouraud_hud_pipes[0]);
+        bind_scene_pipe(draw, s_pipes.gouraud_hud_pipes[0]);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)ut_count[hb], (uint32_t)ut_first[hb]);
     }
@@ -18223,26 +14922,25 @@ static const freeze_target_t *active_frozen(void)
     return &s_nr.frozen_tex;
 }
 
-/** @brief Give the u range of a freeze backdrop that a compose at the current widen samples.
+/** @brief Give the u range of a freeze backdrop that a picture samples.
  *
  * A backdrop rendered at widen wf holds its 4:3 picture in the centre 1/wf
- * of its width. A compose at a smaller widen (s_render_freeze_wf under the
- * full-extent mapping, where the reference-size compose beside a PsyCross
- * reference is 1; ws_factor under the panel mapping) covers only the centre
- * band of it, so u spans 0.5 +- 0.5 x (compose widen / backdrop widen) and
- * the picture keeps its true width. Equal widens, and a
+ * of its width. A picture at a smaller widen (the reference-size compose
+ * beside a PsyCross reference is at 1) covers only the centre
+ * band of it, so u spans 0.5 +- 0.5 x (picture widen / backdrop widen) and
+ * the backdrop keeps its true width. Equal widens, and a
  * snapshot at the present's own aspect (wf 0), sample u 0..1. A compose
  * wider than the backdrop also samples 0..1: shot_frozen is rendered at the
  * widest widen a capture composes at, so no compose takes that case.
+ * @param view The picture's mapping.
  * @param t The backdrop the quad samples.
  * @param u0 Receives the left u.
  * @param u1 Receives the right u. */
-static void frozen_u_span(const freeze_target_t *t, float *u0, float *u1)
+static void frozen_u_span(const nr_view *view, const freeze_target_t *t, float *u0, float *u1)
 {
     *u0 = 0.0f; *u1 = 1.0f;
     if (t->wf <= 0.0f) return;
-    const float wfc = s_render_full_extent ? s_render_freeze_wf : s_nr.ws_factor;
-    const float cwf = wfc > 0.0f ? wfc : 1.0f;
+    const float cwf = view->wf > 0.0f ? view->wf : 1.0f;
     const float k = cwf / t->wf;
     if (k >= 1.0f - 1e-4f) return;
     *u0 = 0.5f - 0.5f * k;
@@ -18259,17 +14957,18 @@ static void frozen_u_span(const freeze_target_t *t, float *u0, float *u1)
  * gives the later draw the z 1.0 ties. Called either before the group loop
  * or right after the WORLD-opaque group, where early-Z rejects the covered
  * pixels.
+ * @param draw The picture's draw state.
  * @param bg Background colour; 0 draws no fill.
  * @param ut_first First vertex of each untextured bucket.
  * @param ut_count Vertex count of each untextured bucket.
  * @param sky_ok Nonzero to draw the sky bucket and its material spans; the
  *        face-identity diagnostic (openpete_tercache_faceid) draws no sky. */
-static void draw_backdrop_fills(uint32_t bg, const int* ut_first,
+static void draw_backdrop_fills(const nr_draw *draw, uint32_t bg, const int* ut_first,
                                 const int* ut_count, int sky_ok)
 {
-    if (bg != 0 && s_nr.gouraud_pipe) {
+    if (bg != 0 && s_pipes.gouraud_pipe) {
         rhi_gpu_zone_begin(s_nr.dev, "sc.bg");
-        bind_scene_pipe(s_nr.gouraud_pipe);
+        bind_scene_pipe(draw, s_pipes.gouraud_pipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, 6, 0);
         rhi_gpu_zone_end(s_nr.dev);
@@ -18278,15 +14977,15 @@ static void draw_backdrop_fills(uint32_t bg, const int* ut_first,
      * under one condition: a deferred tri is out of the plain span, so a
      * `sky_ok` that suppressed only one of these would draw a hole or draw
      * a sky nothing suppressed. Keep them together (ut_mat_spans_ok). */
-    if (sky_ok && s_nr.gouraud_pipe && !openpete_tercache_faceid()) {
+    if (sky_ok && s_pipes.gouraud_pipe && !openpete_tercache_faceid()) {
         rhi_gpu_zone_begin(s_nr.dev, "sc.sky");
         if (ut_count[UT_BUCKET_SKY] > 0) {
-            bind_scene_pipe(s_nr.gouraud_pipe);
+            bind_scene_pipe(draw, s_pipes.gouraud_pipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
             rhi_draw(s_nr.dev, (uint32_t)ut_count[UT_BUCKET_SKY],
                      (uint32_t)ut_first[UT_BUCKET_SKY]);
         }
-        draw_ut_mat_spans(UT_BUCKET_SKY, s_nr.gouraud_pipe, 0, 0); /* opaque backdrop */
+        draw_ut_mat_spans(draw, UT_BUCKET_SKY, s_pipes.gouraud_pipe, 0, 0); /* opaque backdrop */
         rhi_gpu_zone_end(s_nr.dev);
     }
 }
@@ -18632,6 +15331,7 @@ static int blended_world_tri(const scene_tri_t* s) {
  * textured run binds VRAM and coalesces by material inside draw_tex_runs.
  * Nothing is drawn when the pipeline is missing, or for a textured run
  * without the VRAM texture.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the packed textured range.
  * @param first_vert First vertex of the run.
@@ -18640,20 +15340,20 @@ static int blended_world_tri(const scene_tri_t* s) {
  * @param textured Nonzero for a textured run.
  * @param snap Nonzero for a run of ACTOR faces, which draws through the
  *        blended snap twin (nr_snap_twin_of) where one was built. */
-static void bw_draw_run(const scene_tri_t* scene, int tx_start, int first_vert,
+static void bw_draw_run(const nr_draw *draw, const scene_tri_t* scene, int tx_start, int first_vert,
                         int vert_count, int bl, int textured, int snap) {
-    rhi_pipeline* const utp[4] = { s_nr.gouraud_blend_pipe, s_nr.gouraud_add_pipe,
-                                   s_nr.gouraud_sub_ztest_pipe, s_nr.gouraud_qadd_pipe };
-    rhi_pipeline* const txp[4] = { s_nr.scene_tex_blend_pipe, s_nr.scene_tex_add_pipe,
-                                   s_nr.scene_tex_sub_pipe, s_nr.scene_tex_qadd_pipe };
-    rhi_pipeline* const hdp[4] = { s_nr.hd_scene_blend_pipe, s_nr.hd_scene_add_pipe,
+    rhi_pipeline* const utp[4] = { s_pipes.gouraud_blend_pipe, s_pipes.gouraud_add_pipe,
+                                   s_pipes.gouraud_sub_ztest_pipe, s_pipes.gouraud_qadd_pipe };
+    rhi_pipeline* const txp[4] = { s_pipes.filtered.scene_tex_blend_pipe, s_pipes.filtered.scene_tex_add_pipe,
+                                   s_pipes.filtered.scene_tex_sub_pipe, s_pipes.filtered.scene_tex_qadd_pipe };
+    rhi_pipeline* const hdp[4] = { s_pipes.hd_scene_blend_pipe, s_pipes.hd_scene_add_pipe,
                                    NULL, NULL };
     const int c = (bl >= 1 && bl <= 4) ? bl - 1 : 0;
     rhi_pipeline* pipe = snap ? nr_snap_twin_of(textured ? txp[c] : utp[c])
                               : nr_cover_twin_of(textured ? txp[c] : utp[c]);
     rhi_pipeline* hd = nr_cover_twin_of(hdp[c]);
     if (!pipe || (textured && !s_nr.vram_tex)) return;
-    bind_scene_pipe(pipe);
+    bind_scene_pipe(draw, pipe);
     /* The subtract pipes enable the dynamic depth bias the shadow decals set;
      * subtractive world content draws at neutral bias. */
     if (bl == 3) rhi_set_depth_bias(s_nr.dev, 0.0f, 0.0f, 0.0f);
@@ -18664,7 +15364,7 @@ static void bw_draw_run(const scene_tri_t* scene, int tx_start, int first_vert,
     }
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-    draw_tex_runs(first_vert, vert_count, tx_start, scene, &pipe, 1, hd, 1, bl);
+    draw_tex_runs(draw, first_vert, vert_count, tx_start, scene, &pipe, 1, hd, 1, bl);
 }
 
 /** @brief Return the scene's key-contest images for a retained terrain colour pass.
@@ -18699,13 +15399,14 @@ enum { BW_TC_CLASSES = NR_BLEND_QADD };
  * The draw carries the portal cover flag: terrain.frag discards a fragment
  * a portal preview covers, reading the cover planes from the cache's
  * globals block and the fragment affine from tercache_clip_params.
+ * @param draw The picture's draw state.
  * @param c Class: 0 alpha, 1 additive, 2 subtractive, 3 quarter-additive.
  * @param tercache_on Nonzero when the cache is live this present; zero
  *        draws nothing. */
-static void bw_draw_tercache(int c, int tercache_on) {
+static void bw_draw_tercache(const nr_draw *draw, int c, int tercache_on) {
     if (!tercache_on) return;
     openpete_tercache_clip aff;
-    tercache_clip_params(&aff);
+    tercache_clip_params(draw->view, &aff);
     aff.cover = 1;
     openpete_tercache_draw(OPTC_DRAW_ALPHA + c, &aff, s_nr.vram_tex, 0, nr_tercache_keys());
 }
@@ -18813,13 +15514,14 @@ static void bw_snapb_census(const scene_tri_t* scene, int base, int ntri, int sn
  * one class and one texturing mode is one bind and one draw range. A run also
  * ends where a terrain-cache class draws (bw_tercache_slots). Every run takes
  * the portal cover discard (bw_draw_run).
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
  * @param first_vert First vertex of the blended world block.
  * @param vert_count Vertices in the block.
  * @param tercache_on Nonzero when the terrain cache draws its blended
  *        classes inside this pass. */
-static void draw_blended_world(const scene_tri_t* scene, int tx_start,
+static void draw_blended_world(const nr_draw *draw, const scene_tri_t* scene, int tx_start,
                                int first_vert, int vert_count, int tercache_on) {
     const int base = (first_vert - tx_start) / 3, ntri = vert_count / 3;
     const int snap_on = bw_snap_live();
@@ -18829,7 +15531,7 @@ static void draw_blended_world(const scene_tri_t* scene, int tx_start,
     if (tercache_on) bw_tercache_slots(scene, base, ntri, pos);
     int c = 0, i = 0;
     while (i < ntri) {
-        for (; c < BW_TC_CLASSES && pos[c] == i; c++) bw_draw_tercache(c, tercache_on);
+        for (; c < BW_TC_CLASSES && pos[c] == i; c++) bw_draw_tercache(draw, c, tercache_on);
         const int stop = c < BW_TC_CLASSES ? pos[c] : ntri;
         const scene_tri_t* s0 = &scene[s_txscene[base + i]];
         const int bl = s0->blend, textured = s0->textured, snap = bw_snap_tri(s0, snap_on);
@@ -18840,10 +15542,10 @@ static void draw_blended_world(const scene_tri_t* scene, int tx_start,
                 bw_snap_tri(sn, snap_on) != snap) break;
             run++;
         }
-        bw_draw_run(scene, tx_start, first_vert + i * 3, run * 3, bl, textured, snap);
+        bw_draw_run(draw, scene, tx_start, first_vert + i * 3, run * 3, bl, textured, snap);
         i += run;
     }
-    for (; c < BW_TC_CLASSES; c++) bw_draw_tercache(c, tercache_on);
+    for (; c < BW_TC_CLASSES; c++) bw_draw_tercache(draw, c, tercache_on);
 }
 
 /** @brief Count the draw ranges one order costs over a scene's blended-world triangles.
@@ -19233,6 +15935,7 @@ static void hud3d_tex_census(const scene_tri_t* scene, int scene_n, int drawn) {
  * gouraud_pipe) and the opaque textured faces (textured bucket 12,
  * scene_tex_pipe) share that one depth pass, so a textured band in front of
  * an untextured face hides it by Z.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
  * @param ut_first First vertex of the untextured faces.
@@ -19240,23 +15943,23 @@ static void hud3d_tex_census(const scene_tri_t* scene, int scene_n, int drawn) {
  * @param tx_first First vertex of the textured faces.
  * @param tx_count Vertices of the textured faces.
  * @return The textured triangles drawn. */
-static int draw_hud3d_layer(const scene_tri_t* scene, int tx_start,
+static int draw_hud3d_layer(const nr_draw *draw, const scene_tri_t* scene, int tx_start,
                             int ut_first, int ut_count, int tx_first, int tx_count) {
-    const int ut_ok = s_nr.gouraud_pipe && ut_count > 0;
-    const int tx_ok = s_nr.vram_tex && s_nr.scene_tex_pipe && tx_count > 0;
+    const int ut_ok = s_pipes.gouraud_pipe && ut_count > 0;
+    const int tx_ok = s_nr.vram_tex && s_pipes.filtered.scene_tex_pipe && tx_count > 0;
     if (!ut_ok && !tx_ok) return 0;
     rhi_clear_depth(s_nr.dev);
     if (ut_ok) {
-        bind_scene_pipe(s_nr.gouraud_pipe);
+        bind_scene_pipe(draw, s_pipes.gouraud_pipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)ut_count, (uint32_t)ut_first);
     }
     if (!tx_ok) return 0;
-    bind_scene_pipe(s_nr.scene_tex_pipe);
+    bind_scene_pipe(draw, s_pipes.filtered.scene_tex_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-    draw_tex_runs(tx_first, tx_count, tx_start, scene, &s_nr.scene_tex_pipe, 1,
-                  s_nr.hd_cutout_pipe, 0, 0);
+    draw_tex_runs(draw, tx_first, tx_count, tx_start, scene, &s_pipes.filtered.scene_tex_pipe, 1,
+                  s_pipes.hd_cutout_pipe, 0, 0);
     return tx_count / 3;
 }
 
@@ -19297,7 +16000,8 @@ static void rim_run_add(int k, int vert, int plane)
         s_rim_runs[k] = grown;
         s_rim_run_cap[k] = cap;
     }
-    s_rim_runs[k][s_rim_run_n[k]++] = (rim_run_t){ vert, 3, plane };
+    /* A count below the capacity has a buffer. */
+    s_rim_runs[k][s_rim_run_n[k]++] = (rim_run_t){ vert, 3, plane };   // NOLINT(clang-analyzer-core.NullDereference): the capacity is set with the buffer
 }
 
 /** @brief Draw an untextured rim bucket's plane runs through one inner-rim twin.
@@ -19305,14 +16009,15 @@ static void rim_run_add(int k, int vert, int plane)
  * Each run binds the twin with its plane's cover block (bind_scene_pipe ->
  * bind_cover_block), so its faces are discarded inside that plane's outline
  * alone; the runs keep their packing order.
+ * @param draw The picture's draw state.
  * @param k The rim bucket: 0 UTC_WORLD_RIM, 1 UTC_FILL_RIM.
  * @param p The inner-rim twin. */
-static void draw_rim_runs(int k, rhi_pipeline* p)
+static void draw_rim_runs(const nr_draw *draw, int k, rhi_pipeline* p)
 {
     for (int i = 0; i < s_rim_run_n[k]; i++) {
         const rim_run_t* r = &s_rim_runs[k][i];
         s_rim_plane = r->plane;
-        bind_scene_pipe(p);
+        bind_scene_pipe(draw, p);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)r->count, (uint32_t)r->first);
         s_rim_draws++;
@@ -19354,6 +16059,7 @@ static void rim_draw_census(int ut_v, int fill_v, int tx_v)
  * pipeline. A mod material applies through its portal profile, which keeps
  * the discard (draw_run_material); a material without one leaves the run
  * stock.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
  * @param ut_count Vertex count of the untextured rim faces (their plane runs
@@ -19362,14 +16068,14 @@ static void rim_draw_census(int ut_v, int fill_v, int tx_v)
  * @param tx_count Their vertex count.
  * @param holefill_on Nonzero when the WORLD group draws through the MARK pipes.
  * @param gi The layered group being drawn; only the WORLD group (0) draws them. */
-static void draw_portal_rim(const scene_tri_t* scene, int tx_start, int ut_count,
+static void draw_portal_rim(const nr_draw *draw, const scene_tri_t* scene, int tx_start, int ut_count,
                             int tx_first, int tx_count, int holefill_on, int gi) {
     if (gi != 0) return;
-    rhi_pipeline* ut = nr_cover_twin_of(holefill_on ? s_nr.gouraud_mark_pipe : s_nr.gouraud_pipe);
-    if (ut && ut_count > 0) draw_rim_runs(0, ut);
-    rhi_pipeline* tx = nr_cover_twin_of(holefill_on ? s_nr.scene_tex_mark_pipe : s_nr.scene_tex_pipe);
+    rhi_pipeline* ut = nr_cover_twin_of(holefill_on ? s_pipes.gouraud_mark_pipe : s_pipes.gouraud_pipe);
+    if (ut && ut_count > 0) draw_rim_runs(draw, 0, ut);
+    rhi_pipeline* tx = nr_cover_twin_of(holefill_on ? s_pipes.filtered.scene_tex_mark_pipe : s_pipes.filtered.scene_tex_pipe);
     if (!tx || tx_count <= 0 || !s_nr.vram_tex) return;
-    rhi_pipeline* hd = nr_cover_twin_of(holefill_on ? s_nr.hd_cutout_mark_pipe : s_nr.hd_cutout_pipe);
+    rhi_pipeline* hd = nr_cover_twin_of(holefill_on ? s_pipes.hd_cutout_mark_pipe : s_pipes.hd_cutout_pipe);
     const int base = (tx_first - tx_start) / 3, ntri = tx_count / 3;
     for (int i = 0; i < ntri;) {
         const int plane = scene[s_txscene[base + i]].portal_rim;
@@ -19378,10 +16084,10 @@ static void draw_portal_rim(const scene_tri_t* scene, int tx_start, int ut_count
         s_rim_plane = plane;
         s_rim_tex_runs++;
         const uint32_t d0 = rhi_draw_calls(s_nr.dev);
-        bind_scene_pipe(tx);
+        bind_scene_pipe(draw, tx);
         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-        draw_tex_runs(tx_first + i * 3, run * 3, tx_start, scene, &tx, 1, hd,
+        draw_tex_runs(draw, tx_first + i * 3, run * 3, tx_start, scene, &tx, 1, hd,
                       holefill_on ? 2 : 1, 0);
         s_rim_draws += rhi_draw_calls(s_nr.dev) - d0;
         i += run;
@@ -19395,15 +16101,16 @@ static void draw_portal_rim(const scene_tri_t* scene, int tx_start, int ut_count
  * fragment inside the opening outline of the plane that accepted its face,
  * drawing the faces in runs of one plane (s_rim_runs[1]). Without a twin the
  * stock fill pipeline draws them.
+ * @param draw The picture's draw state.
  * @param count Vertex count of the faces.
  * @param holefill_on Nonzero when hole-fill is armed; zero draws nothing, as
  *        for the stock fill.
  * @param gi The layered group being drawn; the fill draws after the ACTOR
  *        group (2). */
-static void draw_portal_rim_fill(int count, int holefill_on, int gi) {
-    rhi_pipeline* p = nr_cover_twin_of(s_nr.gouraud_fill_pipe);
+static void draw_portal_rim_fill(const nr_draw *draw, int count, int holefill_on, int gi) {
+    rhi_pipeline* p = nr_cover_twin_of(s_pipes.gouraud_fill_pipe);
     if (gi != 2 || !holefill_on || !p || count <= 0) return;
-    draw_rim_runs(1, p);
+    draw_rim_runs(draw, 1, p);
 }
 
 /* Untextured single-category buckets of draw_native_scene, in vertex-buffer
@@ -19632,6 +16339,7 @@ static int hud3d_over_fade(const scene_tri_t* scene, int scene_n, uint32_t fade)
 
 /** @brief Draw the HUD3D layer (untextured bucket 9, textured bucket 12) when this call's place in the compose is the one hud3d_over_fade chose.
  *
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param tx_start First vertex of the textured block.
@@ -19641,14 +16349,14 @@ static int hud3d_over_fade(const scene_tri_t* scene, int scene_n, uint32_t fade)
  * @param txg_count Vertex count of each textured bucket.
  * @param lift The hud3d_over_fade verdict of the present.
  * @param after_fade 1 for the call after the fade pass, 0 for the one before it. */
-static void draw_hud3d_pass(const scene_tri_t* scene, int scene_n, int tx_start,
+static void draw_hud3d_pass(const nr_draw *draw, const scene_tri_t* scene, int scene_n, int tx_start,
                             const int* ut_first, const int* ut_count, const int* txg_first,
                             const int* txg_count, int lift, int after_fade)
 {
     if ((lift != 0) != (after_fade != 0)) return;
     if (hud_layer_hidden((ut_count[9] + txg_count[12]) / 3)) return;
     hud3d_tex_census(scene, scene_n,
-                     draw_hud3d_layer(scene, tx_start, ut_first[9], ut_count[9],
+                     draw_hud3d_layer(draw, scene, tx_start, ut_first[9], ut_count[9],
                                       txg_first[12], txg_count[12]));
 }
 
@@ -19656,12 +16364,13 @@ static void draw_hud3d_pass(const scene_tri_t* scene, int scene_n, int tx_start,
 
 /** @brief Draw an untextured OVERLAY bucket (the letterbox bars and other 2D flat quads) through the opaque untextured HUD pipe, depth-test off.
  *
+ * @param draw The picture's draw state.
  * @param first First vertex of the bucket.
  * @param count Vertex count of the bucket; 0 draws nothing. */
-static void draw_overlay_quads(int first, int count)
+static void draw_overlay_quads(const nr_draw *draw, int first, int count)
 {
-    if (!s_nr.gouraud_hud_pipes[0] || count <= 0) return;
-    bind_scene_pipe(s_nr.gouraud_hud_pipes[0]);
+    if (!s_pipes.gouraud_hud_pipes[0] || count <= 0) return;
+    bind_scene_pipe(draw, s_pipes.gouraud_hud_pipes[0]);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)count, (uint32_t)first);
 }
@@ -19671,6 +16380,7 @@ static void draw_overlay_quads(int first, int count)
  * Panels and the textured HUD interleaved by rank, the untextured HUD, then
  * the overlay quads (draw_hud_flat_layer pass 1, draw_overlay_quads). Draws
  * nothing unless s_cz_lift is set.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param ut_first First vertex of each untextured bucket.
@@ -19678,12 +16388,12 @@ static void draw_overlay_quads(int first, int count)
  * @param tx_start First vertex of the textured block.
  * @param tex_first First vertex of the over-fade textured HUD range.
  * @param tex_count Vertex count of the over-fade textured HUD range. */
-static void draw_over_fade_2d(const scene_tri_t* scene, int scene_n, const int* ut_first,
+static void draw_over_fade_2d(const nr_draw *draw, const scene_tri_t* scene, int scene_n, const int* ut_first,
                               const int* ut_count, int tx_start, int tex_first, int tex_count)
 {
     if (!s_cz_lift) return;
-    draw_hud_flat_layer(scene, scene_n, ut_first, ut_count, tx_start, tex_first, tex_count, 1);
-    draw_overlay_quads(ut_first[UT_BUCKET_OVER_OVERLAY], ut_count[UT_BUCKET_OVER_OVERLAY]);
+    draw_hud_flat_layer(draw, scene, scene_n, ut_first, ut_count, tx_start, tex_first, tex_count, 1);
+    draw_overlay_quads(draw, ut_first[UT_BUCKET_OVER_OVERLAY], ut_count[UT_BUCKET_OVER_OVERLAY]);
 }
 
 /** @brief Draw the flat 2D that goes before the PLAYER group: pass 2, then pass 0 when hud_under is set, and print the census line.
@@ -19692,6 +16402,7 @@ static void draw_over_fade_2d(const scene_tri_t* scene, int scene_n, const int* 
  * drawn under the player, the player slot the last 2D rank compared against
  * (openpete_native_scene_mark_under_player), and the untextured HUD (bucket
  * 6) and panel (bucket 8) triangles of the over-player pass.
+ * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param scene_n Triangle count.
  * @param ut_first First vertex of each untextured bucket.
@@ -19702,7 +16413,7 @@ static void draw_over_fade_2d(const scene_tri_t* scene, int scene_n, const int* 
  * @param hud_under Nonzero draws pass 0 here too (the states the game
  *        module's hud_under_player hook names), else pass 0 draws after the
  *        scene groups. */
-static void draw_before_player_2d(const scene_tri_t* scene, int scene_n, const int* ut_first,
+static void draw_before_player_2d(const nr_draw *draw, const scene_tri_t* scene, int scene_n, const int* ut_first,
                                   const int* ut_count, int tx_start, const int* txg_first,
                                   const int* txg_count, int hud_under)
 {
@@ -19714,10 +16425,10 @@ static void draw_before_player_2d(const scene_tri_t* scene, int scene_n, const i
         fprintf(stderr, "[census f=%u UI-UNDER] under=%d player_slot=%d hud6=%d panel=%d\n",
                 scene_present_stamp(), tris, s_under_player_slot, ut_count[6] / 3, ut_count[8] / 3);
     if (tris > 0)
-        draw_hud_flat_layer(scene, scene_n, ut_first, ut_count, tx_start, tex_first, tex_count,
+        draw_hud_flat_layer(draw, scene, scene_n, ut_first, ut_count, tx_start, tex_first, tex_count,
                             FLAT_PASS_UNDER_PLAYER);
     if (hud_under)
-        draw_hud_flat_layer(scene, scene_n, ut_first, ut_count, tx_start, txg_first[6], txg_count[6],
+        draw_hud_flat_layer(draw, scene, scene_n, ut_first, ut_count, tx_start, txg_first[6], txg_count[6],
                             FLAT_PASS_OVER_PLAYER);
 }
 
@@ -19758,22 +16469,17 @@ static struct {
 
 /** @brief Test whether a scene triangle overlaps the captured view.
  *
- * Maps its corners through scene_to_clip as a full-extent capture at widen
- * @p wf composes them, so the result is the compose's own placement; the
- * view is clip x and y in [-1, 1] (tc_tri_in_view).
+ * Maps its corners through scene_to_clip with the capture's view, so the
+ * result is the compose's own placement; inside is clip x and y in [-1, 1]
+ * (tc_tri_in_view).
+ * @param view The capture's mapping.
  * @param q The triangle.
- * @param wf The capture's widen (s_render_freeze_wf of its compose).
  * @return 1 when it overlaps, else 0. */
-static int census_tri_in_view(const scene_tri_t *q, float wf)
+static int census_tri_in_view(const nr_view *view, const scene_tri_t *q)
 {
-    const int prev_fe = s_render_full_extent;
-    const float prev_wf = s_render_freeze_wf;
-    s_render_full_extent = 1;
-    s_render_freeze_wf = wf;
+    const nr_clip_map map = nr_clip_map_of(view);
     float x[3], y[3];
-    for (int k = 0; k < 3; k++) scene_to_clip(q->v[k].sx, q->v[k].sy, &x[k], &y[k]);
-    s_render_full_extent = prev_fe;
-    s_render_freeze_wf = prev_wf;
+    for (int k = 0; k < 3; k++) scene_to_clip(&map, q->v[k].sx, q->v[k].sy, &x[k], &y[k]);
     return tc_tri_in_view(x, y);
 }
 
@@ -19781,11 +16487,11 @@ static int census_tri_in_view(const scene_tri_t *q, float wf)
  *
  * A near-clipped terrain triangle (OPENPETE_CB_TERRAIN_NEARCLIP) is also
  * tested against the view the capture composes (census_tri_in_view).
+ * @param view The mapping the tally takes for the capture's.
  * @param t Receives the tally.
  * @param sc Scene triangles.
- * @param n Triangle count.
- * @param wf The widen the scene is composed at. */
-static void census_tally_scene(tc_tally_t *t, const scene_tri_t *sc, int n, float wf)
+ * @param n Triangle count. */
+static void census_tally_scene(const nr_view *view, tc_tally_t *t, const scene_tri_t *sc, int n)
 {
     tc_tally_clear(t);
     for (int i = 0; i < n; i++) {
@@ -19798,7 +16504,7 @@ static void census_tally_scene(tc_tally_t *t, const scene_tri_t *sc, int n, floa
             .prims = (q->over_fade ? 1u << TC_PRIM_OVER_FADE : 0u)
                    | (q->under_player ? 1u << TC_PRIM_UNDER_PLAYER : 0u) | (q->carry ? 1u << TC_PRIM_CARRY : 0u),
             .cbits = q->cbits,
-            .inview = (q->cbits & OPENPETE_CB_TERRAIN_NEARCLIP) ? census_tri_in_view(q, wf) : 0 };
+            .inview = (q->cbits & OPENPETE_CB_TERRAIN_NEARCLIP) ? census_tri_in_view(view, q) : 0 };
         tc_tally_tri(t, &tri);
     }
     int gens[8];
@@ -19807,22 +16513,19 @@ static void census_tally_scene(tc_tally_t *t, const scene_tri_t *sc, int n, floa
 
 /** @brief Record the retained cache's near-cut census when the selected state draws near-variant sectors.
  *
- * Inside a frame, outside any render pass, under the full-extent mapping at
- * the compose's widen (tercache_clip_params); openpete_tercache_nearcut_read
+ * Inside a frame, outside any render pass; openpete_tercache_nearcut_read
  * counts it once the frame is submitted. The near-variant sectors are the
  * only retained ones the near plane can cut (OPTC_SF_NEARVAR).
+ * @param view The mapping of a picture that is its whole image.
  * @return 1 when a recording is armed, else 0. */
-static int census_nearcut_record(void)
+static int census_nearcut_record(const nr_view *view)
 {
     int drawn = 0, hp = 0, lp = 0, nearvar = 0, gens[8];
     if (!openpete_tercache_frame_open()) return 0;
     openpete_tercache_frame_stats(&drawn, &hp, &lp, &nearvar, gens);
     if (nearvar <= 0) return 0;
-    const int prev_fe = s_render_full_extent;
-    s_render_full_extent = 1;
     openpete_tercache_clip c;
-    tercache_clip_params(&c);
-    s_render_full_extent = prev_fe;
+    tercache_clip_params(view, &c);
     return openpete_tercache_nearcut_record(&c, s_nr.vram_tex);
 }
 
@@ -19849,7 +16552,8 @@ static void census_backdrop_settle(int nearcut, float wf)
     const op_time_t t0 = op_now();   /* clock-guard: wall */ /* the pass's own cost */
     int n; uint32_t bg, fade;
     const scene_tri_t *sc = scene_present_buf(&n, &bg, &fade, NULL, NULL, NULL);
-    census_tally_scene(&s_bdt.t, sc, n, wf);
+    const nr_view view = nr_view_full(wf);
+    census_tally_scene(&view, &s_bdt.t, sc, n);
     s_bdt.nearcut = nearcut;
     s_bdt.stamp = scene_present_stamp();
     s_bdt.valid = s_nr.shot_frozen.valid ? 1 : 0;
@@ -19884,16 +16588,17 @@ static void census_submit_note(const scene_tri_t *sc, int n)
  * into the backdrop's kept tally and copies that tally when there is one,
  * records the cache's near-cut census of this scene (census_nearcut_record),
  * and arms the submission count. Does nothing unless the variable is
- * set. */
-static void census_shot_record(void)
+ * set.
+ * @param view The mapping the tally takes for the capture's. */
+static void census_shot_record(const nr_view *view)
 {
     if (!tile_census_on()) return;
     int n; uint32_t sbg, fade, freeze;
     const scene_tri_t *sc = scene_present_buf(&n, &sbg, &fade, &freeze, NULL, NULL);
-    census_tally_scene(&s_cen.own, sc, n, s_render_freeze_wf);
+    census_tally_scene(view, &s_cen.own, sc, n);
     census_nearcut_take(&s_bdt.t, s_bdt.nearcut);   /* before the record re-arms the census */
     s_bdt.nearcut = 0;
-    s_cen.nearcut = census_nearcut_record();
+    s_cen.nearcut = census_nearcut_record(view);
     int retained_only = 0;
     const uint32_t bg = ps_drawenv_clear() ? ps_drawenv_clear() : sbg;
     s_cen.own.vram = scene_content_test(sc, n, freeze, bg, &retained_only) ? 0 : 1;
@@ -20047,9 +16752,10 @@ enum { CZ_PORTAL_RUNS = 32, CZ_PORTAL_SEGS = 96 };
 /* One compose: the scene, its slot index lists, the packed layout the draw
  * steps read, and the per-present state they branch on. */
 typedef struct {
+    nr_draw draw;                      /* what the draws of this picture share */
+    nr_clip_map map;                   /* its mapping, prepared for the pack    */
     const scene_tri_t* scene;
     int scene_n;
-    int full_extent;
     int split;                         /* tag_split_on() at the pack    */
     int words;                         /* rhi_tex_filter_models_wanted(), asked once ahead of the reserve:
                                         * another thread may announce a filter before the pack */
@@ -20253,14 +16959,11 @@ static const int* cz_members(const compose_t* c, int slot) { return &s_cz_slot[c
  * @param c The compose.
  * @param idx Scene indices.
  * @param cnt Their count.
- * @param shadow_uv Nonzero for the SUBTRACT group's layout. */
-static void cz_pack_list(compose_t* c, const int* idx, int cnt, int shadow_uv)
+ * @param uv FACE_UV_SCREEN for the SUBTRACT group, else FACE_UV_NONE. */
+static void cz_pack_list(compose_t* c, const int* idx, int cnt, nr_face_uv uv)
 {
     for (int i = 0; i < cnt && c->n + 3 <= s_cz_verts; i++) {
-        const scene_tri_t* st = &c->scene[idx[i]];
-        for (int k = 0; k < 3; k++)
-            pack_scene_vert(&c->buf[c->n + k], st, k, shadow_uv ? st->v[k].sx : 0.0f,
-                            shadow_uv ? st->v[k].sy : 0.0f);
+        pack_scene_face(&c->map, &c->buf[c->n], &c->scene[idx[i]], uv);
         c->n += 3;
     }
 }
@@ -20272,7 +16975,7 @@ static void cz_pack_list(compose_t* c, const int* idx, int cnt, int shadow_uv)
 static void cz_emit_bucket(compose_t* c, int slot, int bucket)
 {
     c->ut_first[bucket] = c->n;
-    cz_pack_list(c, cz_members(c, slot), c->slot_cnt[slot], 0);
+    cz_pack_list(c, cz_members(c, slot), c->slot_cnt[slot], FACE_UV_NONE);
     c->ut_count[bucket] = c->n - c->ut_first[bucket];
 }
 
@@ -20291,9 +16994,9 @@ static void cz_emit_bucket(compose_t* c, int slot, int bucket)
  * @param span_gi Bucket index the spans are recorded under.
  * @param defer_ok ut_mat_spans_ok for the bucket.
  * @param mark_bw Nonzero to mark deferred triangles in s_bw_deferred.
- * @param shadow_uv Nonzero for the SUBTRACT group's vertex layout. */
+ * @param uv FACE_UV_SCREEN for the SUBTRACT group, else FACE_UV_NONE. */
 static void cz_emit_deferring(compose_t* c, int plain, int cand, int bucket, int span_gi,
-                              int defer_ok, int mark_bw, int shadow_uv)
+                              int defer_ok, int mark_bw, nr_face_uv uv)
 {
     const int defer = c->split && defer_ok && s_utmat_n < UT_MAT_SPANS;
     const int* pi = plain >= 0 ? cz_members(c, plain) : NULL;
@@ -20302,14 +17005,14 @@ static void cz_emit_deferring(compose_t* c, int plain, int cand, int bucket, int
     const int cn = c->slot_cnt[cand];
     c->ut_first[bucket] = c->n;
     if (defer || plain < 0) {
-        cz_pack_list(c, pi, pn, shadow_uv);
+        cz_pack_list(c, pi, pn, uv);
     } else {
         /* Not deferring: the candidates are plain triangles again, merged
          * back into scene order. */
         int i = 0, j = 0;
         while (i < pn || j < cn) {
             const int take_c = j < cn && (i >= pn || ci[j] < pi[i]);
-            cz_pack_list(c, take_c ? &ci[j++] : &pi[i++], 1, shadow_uv);
+            cz_pack_list(c, take_c ? &ci[j++] : &pi[i++], 1, uv);
         }
     }
     c->ut_count[bucket] = c->n - c->ut_first[bucket];
@@ -20317,7 +17020,7 @@ static void cz_emit_deferring(compose_t* c, int plain, int cand, int bucket, int
     memcpy(s_utdef_idx, ci, (size_t)cn * sizeof *ci);
     if (mark_bw)
         for (int j = 0; j < cn; j++) s_bw_deferred[ci[j]] = 1;
-    c->n = ut_emit_deferred(span_gi, c->scene, c->buf, c->n, cn);
+    c->n = ut_emit_deferred(&c->map, span_gi, c->scene, c->buf, c->n, cn);
 }
 
 /** @brief Pack a HUD bucket in the flat layer's painter order (hud_paint_cmp: back to front, ties in scene order).
@@ -20335,7 +17038,7 @@ static int cz_emit_hud_sorted(compose_t* c, int slot, int sorted, int cap, int* 
     for (int i = 0; i < hn; i++) { ho[i].z = hud_paint_depth(&c->scene[m[i]]); ho[i].t = m[i]; }
     if (sorted) qsort(ho, (size_t)hn, sizeof ho[0], hud_paint_cmp);
     for (int i = 0; i < hn && i < cap && c->n + 3 <= s_cz_verts; i++) {
-        pack_scene_tri(&c->buf[c->n], &c->scene[ho[i].t]);
+        pack_scene_face(&c->map, &c->buf[c->n], &c->scene[ho[i].t], FACE_UV_NONE);
         if (idx_out) idx_out[i] = ho[i].t;
         c->n += 3;
     }
@@ -20357,7 +17060,7 @@ static void cz_hud6_dbg(const compose_t* c, int hn)
         if (!(i >= hn - 12 || (b.x1 >= 308.0f && b.x0 <= 336.0f && b.y1 >= 183.0f && b.y0 <= 214.0f)))
             continue;
         float cl[3][2];
-        for (int k = 0; k < 3; k++) scene_to_clip(T->v[k].sx, T->v[k].sy, &cl[k][0], &cl[k][1]);
+        for (int k = 0; k < 3; k++) scene_to_clip(&c->map, T->v[k].sx, T->v[k].sy, &cl[k][0], &cl[k][1]);
         fprintf(stderr, "[hud6] f=%u i=%d/%d t=%d z=%.4f rgba=%08X "
                 "v0=%.1f,%.1f v1=%.1f,%.1f v2=%.1f,%.1f clip=(%.4f,%.4f)(%.4f,%.4f)(%.4f,%.4f)\n",
                 ps_frame(), i, hn, ho[i].t, (double)ho[i].z, T->v[0].rgba,
@@ -20378,7 +17081,7 @@ static void cz_emit_groups(compose_t* c)
         const int gb = k_cz_group[gi].blend;
         const int ok = ut_mat_spans_ok(gi, gb, k_cz_group[gi].gcat);
         cz_emit_deferring(c, gb == 0 || gb == 3 ? CS_G0 + gi : -1, CS_D0 + gi,
-                          k_cz_group[gi].utb, gi, ok, 1, gi == 1);
+                          k_cz_group[gi].utb, gi, ok, 1, gi == 1 ? FACE_UV_SCREEN : FACE_UV_NONE);
     }
 }
 
@@ -20414,7 +17117,7 @@ static void cz_emit_utc(compose_t* c, int lo, int hi)
         c->ut_first[k_utc_bucket[u]] = c->n;
         if (rim >= 0) s_rim_run_n[rim] = 0;
         for (int i = 0; i < cnt && c->n + 3 <= s_cz_verts; i++) {
-            pack_scene_tri(&c->buf[c->n], &c->scene[m[i]]);
+            pack_scene_face(&c->map, &c->buf[c->n], &c->scene[m[i]], FACE_UV_NONE);
             if (rim >= 0) rim_run_add(rim, c->n, c->scene[m[i]].portal_rim);
             c->n += 3;
         }
@@ -20452,7 +17155,7 @@ static void cz_emit_portal(compose_t* c, int sky)
             if (fresh && c->pseg_n < CZ_PORTAL_SEGS)
                 c->pseg[c->pseg_n++] = (cz_portal_seg_t){ cur, c->n, 0, mt };
         }
-        pack_scene_tri(&c->buf[c->n], st);
+        pack_scene_face(&c->map, &c->buf[c->n], st, FACE_UV_NONE);
         runs[cur].count += 3;
         if (sky && c->pseg_n && c->pseg[c->pseg_n - 1].run == cur) c->pseg[c->pseg_n - 1].count += 3;
         c->n += 3;
@@ -20487,10 +17190,8 @@ static void cz_emit_textured(compose_t* c)
     NR_PROF_BEGIN("cmp.vb_tex");
     for (int i = 0; i < c->txtri; i++) {
         const scene_tri_t *st = &c->scene[s_txscene[i]];
-        for (int k = 0; k < 3; k++)
-            pack_scene_vert(&c->buf[c->tx_start + i * 3 + k], st, k,
-                            st->textured ? st->v[k].u : 0.0f,
-                            st->textured ? st->v[k].v : 0.0f);
+        pack_scene_face(&c->map, &c->buf[c->tx_start + i * 3], st,
+                        st->textured ? FACE_UV_TEX : FACE_UV_NONE);
     }
     c->n = c->tx_start + c->txtri * 3;
     NR_PROF_END();   /* cmp.vb_tex */
@@ -20594,12 +17295,12 @@ static void walk_bound_census(const compose_t *c)
  * @param c The compose, packed. */
 static void bound_census(const compose_t *c)
 {
-    if (!s_nr.bound_census.mode) {
+    if (!s_bound_census.mode) {
         const char *e = op_envrow_get("OPENPETE_BOUND_CENSUS");
-        s_nr.bound_census.mode = e && *e == '1' ? 1 : -1;
+        s_bound_census.mode = e && *e == '1' ? 1 : -1;
     }
-    if (s_nr.bound_census.mode < 0) return;
-    mod_fvec *const kept = &s_nr.bound_census.last;
+    if (s_bound_census.mode < 0) return;
+    mod_fvec *const kept = &s_bound_census.last;
     int faces = 0, bare = 0;
     for (int i = 0; i < c->txtri; i++) {
         const scene_tri_t *st = &c->scene[s_txscene[i]];
@@ -20609,7 +17310,7 @@ static void bound_census(const compose_t *c)
     }
     if (!kept->elem_size) mod_fvec_init(kept, 6 * sizeof(float), SCENE_RUN_INIT, "bound_census", 0);
     if (mod_fvec_reserve_noted(kept, (size_t)c->scene_n) != 0) return;
-    float (*last)[6] = (float (*)[6])kept->data, moved = s_nr.bound_census.last_n == c->scene_n ? 0.0f : -1.0f;
+    float (*last)[6] = (float (*)[6])kept->data, moved = s_bound_census.last_n == c->scene_n ? 0.0f : -1.0f;
     uint64_t h = 0;
     for (int t = 0; t < c->scene_n; t++) {
         const scene_tri_t *st = &c->scene[t];
@@ -20618,7 +17319,7 @@ static void bound_census(const compose_t *c)
         memcpy(last[t], now, sizeof now);
         h += openpete_fnv1a64(st->v, sizeof st->v);
     }
-    s_nr.bound_census.last_n = c->scene_n;
+    s_bound_census.last_n = c->scene_n;
     fprintf(stderr, "[bound-census] frame=%u shown=%d faces=%d bare=%d scene=%016llx moved=%.4f\n", ps_frame(),
             rhi_tex_filter(), faces, bare, (unsigned long long)h, (double)moved);
     walk_bound_census(c);
@@ -20627,51 +17328,56 @@ static void bound_census(const compose_t *c)
 /** @brief Plant the filter's state ahead of a compose's answer: announced until a first compose packed, not announced from then on. */
 static void words_plant_before(void)
 {
-    if (!s_nr.words_plant.mode) {
+    if (!s_words_plant.mode) {
 #ifdef OPENPETE_HIDE_DEBUG_FLAGS
         const char *e = NULL;
 #else
         const char *e = op_envrow_get("OPENPETE_BOUND_WORDS_PLANT");
 #endif
-        s_nr.words_plant.mode = !e ? -1 : !strcmp(e, "late") ? 1 : !strcmp(e, "force") ? 2 : -1;
+        s_words_plant.mode = !e ? -1 : !strcmp(e, "late") ? 1 : !strcmp(e, "force") ? 2 : -1;
     }
-    if (s_nr.words_plant.mode > 0)
-        rhi_announce_tex_filter(s_nr.words_plant.composes ? RHI_TEX_FILTER_NEAREST : RHI_TEX_FILTER_SCENE_BOUND);
+    if (s_words_plant.mode > 0)
+        rhi_announce_tex_filter(s_words_plant.composes ? RHI_TEX_FILTER_NEAREST : RHI_TEX_FILTER_SCENE_BOUND);
 }
 
 /** @brief Plant the announcement between a compose's reserve and its pack, and note what the words' run holds.
  * @param c The compose, its answer taken. */
 static void words_plant_after(compose_t *c)
 {
-    if (s_nr.words_plant.mode <= 0) return;
+    if (s_words_plant.mode <= 0) return;
     rhi_announce_tex_filter(RHI_TEX_FILTER_SCENE_BOUND);
-    if (s_nr.words_plant.mode == 2) c->words = 1;
+    if (s_words_plant.mode == 2) c->words = 1;
     s_nr.words_filter = 1;   /* the bound-words line's reader takes words without a filter for a fault */
-    s_nr.words_plant.composes++;
-    s_nr.words_plant.uploads = s_nr.words_presents;
-    s_nr.words_plant.room = (unsigned)s_nr.scene_wordv.cap;
+    s_words_plant.composes++;
+    s_words_plant.uploads = s_nr.words_presents;
+    s_words_plant.room = (unsigned)s_nr.scene_wordv.cap;
 }
 
 /** @brief Count a compose whose textured block exceeds the words' run, and whether it wrote words, and take the planted announcement back.
  * @param c The compose, packed. */
 static void words_plant_check(const compose_t *c)
 {
-    if (s_nr.words_plant.mode <= 0) return;
+    if (s_words_plant.mode <= 0) return;
     rhi_announce_tex_filter(RHI_TEX_FILTER_NEAREST);
-    if ((unsigned)c->txtri * 3u <= s_nr.words_plant.room) return;
-    s_nr.words_plant.over++;
-    s_nr.words_plant.overrun += s_nr.words_presents != s_nr.words_plant.uploads;
+    if ((unsigned)c->txtri * 3u <= s_words_plant.room) return;
+    s_words_plant.over++;
+    s_words_plant.overrun += s_nr.words_presents != s_words_plant.uploads;
 }
 
 /** @brief Print the plant's counts at shutdown. */
 static void words_plant_report(void)
 {
-    if (s_nr.words_plant.mode <= 0) return;
+    if (s_words_plant.mode <= 0) return;
     fprintf(stderr, "bound-words-plant: composes=%u over=%u overrun=%u\n",
-            s_nr.words_plant.composes, s_nr.words_plant.over, s_nr.words_plant.overrun);
+            s_words_plant.composes, s_words_plant.over, s_words_plant.overrun);
 }
 
-/** @brief Append a screen-covering quad (cover_rect) of one vertex template at the first free vertex.
+/** @brief Append a picture-covering quad of one vertex template at the first free vertex.
+ *
+ * The background fill, the fade, the freeze backdrop and the portal depth
+ * reset. It spans the view's picture, so the revealed side strips get a
+ * background behind the sky dome and world while the letterbox and
+ * pillarbox bars beyond stay black.
  * @param c The compose.
  * @param z View-Z of every vertex.
  * @param w W of every vertex.
@@ -20682,8 +17388,8 @@ static void words_plant_report(void)
  * @return The quad's first vertex. */
 static int cz_emit_quad(compose_t* c, float z, float w, uint32_t rgba, float u0, float u1, float v1)
 {
-    float l, r, t, b;
-    cover_rect(c->full_extent, &l, &r, &t, &b);
+    const nr_view *const view = c->draw.view;
+    const float l = view->l, r = view->r, t = view->t, b = view->b;
     const rhi_vertex tl = { l, t, z, u0, 0.0f, rgba, 0, .w = w };
     const rhi_vertex tr = { r, t, z, u1, 0.0f, rgba, 0, .w = w };
     const rhi_vertex br = { r, b, z, u1, v1, rgba, 0, .w = w };
@@ -20714,7 +17420,7 @@ static void cz_emit_covers(compose_t* c, uint32_t freeze)
     }
     c->freeze_first = -1;
     const freeze_target_t *frozen_src = active_frozen();
-    c->freeze_pipe = ps_freeze_retained() ? s_nr.freeze_plain_pipe : s_nr.freeze_overlay_pipe;
+    c->freeze_pipe = ps_freeze_retained() ? s_pipes.freeze_plain_pipe : s_pipes.freeze_overlay_pipe;
     if (!(freeze & (1u << 31)) || !frozen_src->valid || !c->freeze_pipe || c->n + 6 > s_cz_verts)
         return;
     const uint32_t trgb = freeze & 0xFFFFFFu;
@@ -20724,7 +17430,7 @@ static void cz_emit_covers(compose_t* c, uint32_t freeze)
                      (ta8 << 24);
     if (ps_freeze_retained()) trgba = 0xFFFFFFFFu;
     float u0, u1;
-    frozen_u_span(frozen_src, &u0, &u1);
+    frozen_u_span(c->draw.view, frozen_src, &u0, &u1);
     c->freeze_first = cz_emit_quad(c, 1.0f, 0.0f, trgba, u0, u1, 1.0f);
 }
 
@@ -21076,6 +17782,7 @@ static void compose_pack(compose_t* c, uint32_t freeze)
     if (tf_dump_armed()) tf_dump(c->scene, c->scene_n);
     if (openpete_bound_dump_armed()) bound_dump(c->scene, c->scene_n);
     NR_PROF_BEGIN("cmp.build_ut");
+    c->map = nr_clip_map_of(c->draw.view);
     c->n = 0;
     if (c->bg != 0) cz_emit_quad(c, OPENPETE_DEPTH_VIEWZ_FAR, OPENPETE_DEPTH_VIEWZ_FAR, c->bg, 0.0f, 0.0f, 0.0f);
     cz_emit_groups(c);
@@ -21085,7 +17792,7 @@ static void compose_pack(compose_t* c, uint32_t freeze)
      * the same predicate; its deferred triangles stay in the blended-world
      * block. */
     cz_emit_deferring(c, CS_SKY, CS_DSKY, UT_BUCKET_SKY, UT_BUCKET_SKY,
-                      ut_mat_spans_ok(UT_BUCKET_SKY, 0, OPENPETE_SCENE_SKY), 0, 0);
+                      ut_mat_spans_ok(UT_BUCKET_SKY, 0, OPENPETE_SCENE_SKY), 0, FACE_UV_NONE);
     cz_emit_utc(c, UTC_WORLD_FILL, UTC_WORLD_FILL + 1);
     c->ut_first[13] = c->n;   /* retired slot: blend-3 content outside the decals is blended-world */
     c->ut_count[13] = 0;
@@ -21116,12 +17823,12 @@ typedef struct { unsigned groups; cz_step_fn fn; } cz_step_t;
 #define CZ_ALL 0x7Fu
 #define CZ_G(i) (1u << (i))
 
-/** @brief Confine the scene to the --aspect render rect (view_px_rect) unless it maps the full extent. */
+/** @brief Confine the scene to the view's picture area unless the picture is the whole image. */
 static void cz_step_scissor(compose_t* c, int gi)
 {
     (void)gi;
-    if (c->full_extent) return;
-    const openpete_px_rect_t sc = view_px_rect();
+    if (c->draw.view->full) return;
+    const openpete_px_rect_t sc = c->draw.view->rect;
     rhi_set_scissor(s_nr.dev, sc.x, sc.y, sc.w, sc.h);
 }
 
@@ -21133,7 +17840,7 @@ static void cz_step_backdrop_first(compose_t* c, int gi)
 {
     (void)gi;
     if (!c->backdrop_defer || c->freeze_first >= 0)
-        draw_backdrop_fills(c->bg, c->ut_first, c->ut_count,
+        draw_backdrop_fills(&c->draw, c->bg, c->ut_first, c->ut_count,
                             c->freeze_first < 0 && !c->backdrop_defer);
 }
 
@@ -21144,7 +17851,7 @@ static void cz_step_freeze(compose_t* c, int gi)
     if (c->freeze_first < 0) return;
     rhi_texture *frz = active_frozen()->tex;
     if (!frz) return;
-    bind_scene_pipe(c->freeze_pipe);
+    bind_scene_pipe(&c->draw, c->freeze_pipe);
     rhi_bind_vram(s_nr.dev, frz);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, 6, (uint32_t)c->freeze_first);
@@ -21170,7 +17877,7 @@ static void cz_step_zone_end(compose_t* c, int gi)
 static void cz_step_before_player_2d(compose_t* c, int gi)
 {
     (void)gi;
-    draw_before_player_2d(c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
+    draw_before_player_2d(&c->draw, c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
                           c->txg_first, c->txg_count, c->hud_under);
 }
 
@@ -21188,21 +17895,21 @@ static void cz_step_actor_front_cutscene(compose_t* c, int gi)
 {
     (void)gi;
     if (!c->actor_front || c->freeze_first >= 0) return;
-    const int punch_ok = s_nr.gouraud_punch_pipe && s_nr.scene_tex_punch_pipe;
+    const int punch_ok = s_pipes.gouraud_punch_pipe && s_pipes.filtered.scene_tex_punch_pipe;
     for (int pass = punch_ok ? 0 : 1; pass < 2; pass++) {
-        rhi_pipeline* upipe = pass ? s_nr.gouraud_pipe   : s_nr.gouraud_punch_pipe;
-        rhi_pipeline* tpipe = pass ? s_nr.scene_tex_pipe : s_nr.scene_tex_punch_pipe;
-        rhi_pipeline* hpipe = pass ? s_nr.hd_cutout_pipe : s_nr.hd_cutout_punch_pipe;
+        rhi_pipeline* upipe = pass ? s_pipes.gouraud_pipe   : s_pipes.gouraud_punch_pipe;
+        rhi_pipeline* tpipe = pass ? s_pipes.filtered.scene_tex_pipe : s_pipes.filtered.scene_tex_punch_pipe;
+        rhi_pipeline* hpipe = pass ? s_pipes.hd_cutout_pipe : s_pipes.hd_cutout_punch_pipe;
         if (upipe && c->ut_count[14] > 0) {
-            bind_scene_pipe(upipe);
+            bind_scene_pipe(&c->draw, upipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
             rhi_draw(s_nr.dev, (uint32_t)c->ut_count[14], (uint32_t)c->ut_first[14]);
         }
         if (c->txg_count[9] > 0 && s_nr.vram_tex && tpipe) {
-            bind_scene_pipe(tpipe);
+            bind_scene_pipe(&c->draw, tpipe);
             rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-            draw_tex_runs(c->txg_first[9], c->txg_count[9], c->tx_start, c->scene,
+            draw_tex_runs(&c->draw, c->txg_first[9], c->txg_count[9], c->tx_start, c->scene,
                           &tpipe, 1, hpipe, pass, 0);
         }
     }
@@ -21222,12 +17929,12 @@ static void cz_step_group_ut(compose_t* c, int gi)
     if (!g->utex || c->ut_count[g->utb] <= 0) return;
     decal_depth_t dd;
     if (gi != 1) {
-        bind_scene_pipe(g->utex);
-    } else if (shadow_decal_depth(&dd)) {
-        bind_player_shadow_decal(&dd);
+        bind_scene_pipe(&c->draw, g->utex);
+    } else if (shadow_decal_depth(&c->draw, &dd)) {
+        bind_player_shadow_decal(&c->draw, &dd);
         shadow_draw_note("player", &dd, c->ut_count[g->utb]);
     } else {
-        bind_scene_pipe(s_nr.gouraud_sub_ztest_pipe);
+        bind_scene_pipe(&c->draw, s_pipes.gouraud_sub_ztest_pipe);
         float cb, sb, cl;
         shadow_hw_bias(&cb, &sb, &cl);
         rhi_set_depth_bias(s_nr.dev, cb, cl, sb);
@@ -21242,7 +17949,7 @@ static void cz_step_group_spans(compose_t* c, int gi)
 {
     const cz_group_t *g = &c->groups[gi];
     if (s_utmat_n && g->utex && ut_mat_spans_ok(gi, g->blend, g->gcat))
-        draw_ut_mat_spans(gi, g->utex, c->holefill_on && (gi == 0 || gi == 2), g->blend);
+        draw_ut_mat_spans(&c->draw, gi, g->utex, c->holefill_on && (gi == 0 || gi == 2), g->blend);
 }
 
 /** @brief Draw the moby shadows (textured bucket 1) in one call through the depth-aware textured decal.
@@ -21277,12 +17984,12 @@ static void cz_draw_moby_decal(const compose_t* c, const decal_depth_t* dd)
     pc.uax = dd->uax; pc.ubx = dd->ubx;
     pc.vay = dd->vay; pc.vby = dd->vby;
     pc.pvw = dd->pvw; pc.pvh = dd->pvh;
-    scene_fc_affine dfc; scene_fragcoord_affine(&dfc);
+    scene_fc_affine dfc; scene_fragcoord_affine(c->draw.view, &dfc);
     pc.fax = dfc.fax; pc.fbx = dfc.fbx;
     pc.fay = dfc.fay; pc.fby = dfc.fby;
     pc.tpage = decal_pack_tpage(m0->tpage_x, m0->tpage_y);
     pc.clut  = decal_pack_clut(m0->clut_x, m0->clut_y, m0->bpp);
-    rhi_pipeline* dpipe = s_nr.scene_tex_sub_decal_pipe;
+    rhi_pipeline* dpipe = s_pipes.filtered.scene_tex_sub_decal_pipe;
     openpete_mod_material_gpu_t dmg;
     int dslot_ok = 0;
     if (tag_split_on() && m0->tag) {
@@ -21298,10 +18005,10 @@ static void cz_draw_moby_decal(const compose_t* c, const decal_depth_t* dd)
             if (ds) { dpipe = ds; dslot_ok = 1; }
         }
     }
-    bind_scene_pipe(dpipe);
+    bind_scene_pipe(&c->draw, dpipe);
     rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);           /* set 0 */
     pc.key_contest = shadow_decal_bind_keys();              /* set 1 */
-    if (dslot_ok) nr_material_bind(&dmg, 0, 0);
+    if (dslot_ok) nr_material_bind(&c->draw, &dmg, 0, 0);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)c->txg_count[1], (uint32_t)c->txg_first[1]);
@@ -21323,12 +18030,12 @@ static void cz_step_group_tex(compose_t* c, int gi)
     const cz_group_t *g = &c->groups[gi];
     if (c->txg_count[g->txb] <= 0 || !s_nr.vram_tex || !g->tex) return;
     decal_depth_t dd;
-    if (gi == 1 && s_nr.scene_tex_sub_decal_pipe && moby_shadow_decal_enabled() &&
-        shadow_decal_depth(&dd)) {
+    if (gi == 1 && s_pipes.filtered.scene_tex_sub_decal_pipe && moby_shadow_decal_enabled() &&
+        shadow_decal_depth(&c->draw, &dd)) {
         cz_draw_moby_decal(c, &dd);
         return;
     }
-    bind_scene_pipe(g->tex);
+    bind_scene_pipe(&c->draw, g->tex);
     if (gi == 1) {
         float cb, sb, cl;
         shadow_hw_bias(&cb, &sb, &cl);
@@ -21338,12 +18045,12 @@ static void cz_step_group_tex(compose_t* c, int gi)
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_pipeline *hd = (g->blend == 0) ? opaque_group_hd_pipe(g->tex)
-                     : (g->blend == 1) ? s_nr.hd_scene_blend_pipe
-                     : (g->blend == 2) ? s_nr.hd_scene_add_pipe
+                     : (g->blend == 1) ? s_pipes.hd_scene_blend_pipe
+                     : (g->blend == 2) ? s_pipes.hd_scene_add_pipe
                      : NULL;
     const int mat_ok = (gi == 1) ? 0
-                     : (nr_shell_stock_of(g->tex) == s_nr.scene_tex_mark_pipe ? 2 : 1);
-    draw_tex_runs(c->txg_first[g->txb], c->txg_count[g->txb], c->tx_start, c->scene, &g->tex, 1,
+                     : (nr_shell_stock_of(g->tex) == s_pipes.filtered.scene_tex_mark_pipe ? 2 : 1);
+    draw_tex_runs(&c->draw, c->txg_first[g->txb], c->txg_count[g->txb], c->tx_start, c->scene, &g->tex, 1,
                   hd, mat_ok, g->blend);
 }
 
@@ -21356,19 +18063,19 @@ static void cz_step_actor_front_layer(compose_t* c, int gi)
 {
     (void)gi;
     if (c->actor_front) return;
-    rhi_pipeline* apipe = c->holefill_on ? s_nr.gouraud_mark_pipe : s_nr.gouraud_pipe;
-    rhi_pipeline* atex  = c->holefill_on ? s_nr.scene_tex_mark_pipe : s_nr.scene_tex_pipe;
-    rhi_pipeline* acut  = c->holefill_on ? s_nr.hd_cutout_mark_pipe : s_nr.hd_cutout_pipe;
+    rhi_pipeline* apipe = c->holefill_on ? s_pipes.gouraud_mark_pipe : s_pipes.gouraud_pipe;
+    rhi_pipeline* atex  = c->holefill_on ? s_pipes.filtered.scene_tex_mark_pipe : s_pipes.filtered.scene_tex_pipe;
+    rhi_pipeline* acut  = c->holefill_on ? s_pipes.hd_cutout_mark_pipe : s_pipes.hd_cutout_pipe;
     if (apipe && c->ut_count[14] > 0) {
-        bind_scene_pipe(apipe);
+        bind_scene_pipe(&c->draw, apipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)c->ut_count[14], (uint32_t)c->ut_first[14]);
     }
     if (c->txg_count[9] > 0 && s_nr.vram_tex && atex) {
-        bind_scene_pipe(atex);
+        bind_scene_pipe(&c->draw, atex);
         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-        draw_tex_runs(c->txg_first[9], c->txg_count[9], c->tx_start, c->scene,
+        draw_tex_runs(&c->draw, c->txg_first[9], c->txg_count[9], c->tx_start, c->scene,
                       &atex, 1, acut, c->holefill_on ? 2 : 1, 0);
     }
 }
@@ -21376,7 +18083,7 @@ static void cz_step_actor_front_layer(compose_t* c, int gi)
 /** @brief Draw the portal inner-rim faces of the WORLD group through its inner-rim twins (draw_portal_rim). */
 static void cz_step_portal_rim(compose_t* c, int gi)
 {
-    draw_portal_rim(c->scene, c->tx_start, c->ut_count[16], c->txg_first[13], c->txg_count[13],
+    draw_portal_rim(&c->draw, c->scene, c->tx_start, c->ut_count[16], c->txg_first[13], c->txg_count[13],
                     c->holefill_on, gi);
 }
 
@@ -21385,7 +18092,7 @@ static void cz_step_tercache_world(compose_t* c, int gi)
 {
     (void)gi;
     if (!openpete_tercache_frame_open()) return;
-    openpete_tercache_clip aff; tercache_clip_params(&aff);
+    openpete_tercache_clip aff; tercache_clip_params(c->draw.view, &aff);
     openpete_tercache_draw(OPTC_DRAW_WORLD, &aff, s_nr.vram_tex, c->holefill_on, nr_tercache_keys());
 }
 
@@ -21394,7 +18101,7 @@ static void cz_step_world_fill(compose_t* c, int gi)
 {
     (void)gi;
     if (!c->holefill_on || c->ut_count[12] <= 0) return;
-    bind_scene_pipe(s_nr.gouraud_fill_pipe);
+    bind_scene_pipe(&c->draw, s_pipes.gouraud_fill_pipe);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, (uint32_t)c->ut_count[12], (uint32_t)c->ut_first[12]);
 }
@@ -21402,7 +18109,7 @@ static void cz_step_world_fill(compose_t* c, int gi)
 /** @brief Draw the WORLD_FILL inner-rim faces (draw_portal_rim_fill). */
 static void cz_step_rim_fill(compose_t* c, int gi)
 {
-    draw_portal_rim_fill(c->ut_count[17], c->holefill_on, gi);
+    draw_portal_rim_fill(&c->draw, c->ut_count[17], c->holefill_on, gi);
 }
 
 /** @brief Draw the terrain cache's LP hole-fill twin in the scene-fed fill's slot, before the portal stencil clear. */
@@ -21410,7 +18117,7 @@ static void cz_step_tercache_fill(compose_t* c, int gi)
 {
     (void)gi;
     if (!c->holefill_on || !openpete_tercache_frame_open()) return;
-    openpete_tercache_clip aff; tercache_clip_params(&aff);
+    openpete_tercache_clip aff; tercache_clip_params(c->draw.view, &aff);
     openpete_tercache_draw(OPTC_DRAW_FILL, &aff, s_nr.vram_tex, 0, nr_tercache_keys());
 }
 
@@ -21418,7 +18125,7 @@ static void cz_step_tercache_fill(compose_t* c, int gi)
 static void cz_step_blended_world(compose_t* c, int gi)
 {
     (void)gi;
-    draw_blended_world(c->scene, c->tx_start, c->txg_first[11], c->txg_count[11],
+    draw_blended_world(&c->draw, c->scene, c->tx_start, c->txg_first[11], c->txg_count[11],
                        openpete_tercache_frame_open());
 }
 
@@ -21443,23 +18150,23 @@ static void cz_draw_portal_sky_run(const compose_t* c, int run)
             const nr_mat_req sq = { NR_MAT_SKY, 0, 0, 0 };
             pipe = nr_pipe_of(nr_material_pipe(&mg, &sq));
             if (pipe) {
-                bind_scene_pipe(pipe);
+                bind_scene_pipe(&c->draw, pipe);
                 rhi_bind_texture_set(s_nr.dev, s_nr.vram_tex, 0);
                 if (s_nr.mat_pack_dummy)
                     rhi_bind_texture_set(s_nr.dev, s_nr.mat_pack_dummy, 1);
                 bind_material_keys();
-                nr_material_bind(&mg, 0, 0);
+                nr_material_bind(&c->draw, &mg, 0, 0);
                 psx_material_hd zm;
                 memset(&zm, 0, sizeof zm);
                 rhi_push_constants(s_nr.dev, &zm, sizeof zm);
             }
         }
-        if (!pipe) bind_scene_pipe(s_nr.gouraud_noz_pipe);
+        if (!pipe) bind_scene_pipe(&c->draw, s_pipes.gouraud_noz_pipe);
         rhi_draw(s_nr.dev, (uint32_t)c->pseg[sg].count, (uint32_t)c->pseg[sg].first);
         drawn += c->pseg[sg].count;
     }
     if (drawn < sk->count) {
-        bind_scene_pipe(s_nr.gouraud_noz_pipe);
+        bind_scene_pipe(&c->draw, s_pipes.gouraud_noz_pipe);
         rhi_draw(s_nr.dev, (uint32_t)(sk->count - drawn), (uint32_t)(sk->first + drawn));
     }
 }
@@ -21481,17 +18188,17 @@ static void cz_portal_order(const compose_t* c, int* order)
 /** @brief Draw the PORTAL_GUARD near-band terrain redraw (untextured bucket 10, textured bucket 7) after every portal, LEQUAL over the depth-free sky and the far-reset aperture. */
 static void cz_draw_portal_guard(const compose_t* c)
 {
-    if (c->ut_count[10] > 0 && s_nr.gouraud_pipe) {
-        bind_scene_pipe(s_nr.gouraud_pipe);
+    if (c->ut_count[10] > 0 && s_pipes.gouraud_pipe) {
+        bind_scene_pipe(&c->draw, s_pipes.gouraud_pipe);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
         rhi_draw(s_nr.dev, (uint32_t)c->ut_count[10], (uint32_t)c->ut_first[10]);
     }
-    if (c->txg_count[7] > 0 && s_nr.vram_tex && s_nr.scene_tex_pipe) {
-        bind_scene_pipe(s_nr.scene_tex_pipe);
+    if (c->txg_count[7] > 0 && s_nr.vram_tex && s_pipes.filtered.scene_tex_pipe) {
+        bind_scene_pipe(&c->draw, s_pipes.filtered.scene_tex_pipe);
         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-        draw_tex_runs(c->txg_first[7], c->txg_count[7], c->tx_start, c->scene, &s_nr.scene_tex_pipe, 1,
-                      s_nr.hd_cutout_pipe, 0, 0);
+        draw_tex_runs(&c->draw, c->txg_first[7], c->txg_count[7], c->tx_start, c->scene, &s_pipes.filtered.scene_tex_pipe, 1,
+                      s_pipes.hd_cutout_pipe, 0, 0);
     }
 }
 
@@ -21513,7 +18220,7 @@ static void cz_draw_portal_guard(const compose_t* c)
 static void cz_step_portal_sky(compose_t* c, int gi)
 {
     (void)gi;
-    if (!s_nr.gouraud_noz_pipe || !s_nr.portal_mask_pipe || c->psky_n <= 0) return;
+    if (!s_pipes.gouraud_noz_pipe || !s_pipes.portal_mask_pipe || c->psky_n <= 0) return;
     int order[CZ_PORTAL_RUNS];
     cz_portal_order(c, order);
     char mused[CZ_PORTAL_RUNS] = {0};
@@ -21527,14 +18234,14 @@ static void cz_step_portal_sky(compose_t* c, int gi)
         const int mc = mk ? mk->count : sk->count;
         if (sk->count <= 0 || mc <= 0) continue;
         rhi_clear_stencil(s_nr.dev);
-        bind_scene_pipe(s_nr.portal_mask_pipe);
+        bind_scene_pipe(&c->draw, s_pipes.portal_mask_pipe);
         float cb, sb, cl;
         portal_mask_bias(&cb, &sb, &cl);
         rhi_set_depth_bias(s_nr.dev, cb, cl, sb);
         rhi_draw(s_nr.dev, (uint32_t)mc, (uint32_t)mf);
         cz_draw_portal_sky_run(c, order[oi]);
-        if (c->pfar_first >= 0 && s_nr.portal_far_pipe) {
-            bind_scene_pipe(s_nr.portal_far_pipe);
+        if (c->pfar_first >= 0 && s_pipes.portal_far_pipe) {
+            bind_scene_pipe(&c->draw, s_pipes.portal_far_pipe);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
             rhi_draw(s_nr.dev, 6, (uint32_t)c->pfar_first);
         }
@@ -21546,7 +18253,7 @@ static void cz_step_portal_sky(compose_t* c, int gi)
 static void cz_step_backdrop_deferred(compose_t* c, int gi)
 {
     (void)gi;
-    if (c->backdrop_defer) draw_backdrop_fills(c->bg, c->ut_first, c->ut_count, 1);
+    if (c->backdrop_defer) draw_backdrop_fills(&c->draw, c->bg, c->ut_first, c->ut_count, 1);
 }
 
 /** @brief Print the inner-rim draw census (rim_draw_census) and open the HUD GPU zone. */
@@ -21562,7 +18269,7 @@ static void cz_step_hud_flat(compose_t* c, int gi)
 {
     (void)gi;
     if (!c->hud_under)
-        draw_hud_flat_layer(c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
+        draw_hud_flat_layer(&c->draw, c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
                             c->txg_first[6], c->txg_count[6], 0);
 }
 
@@ -21571,7 +18278,7 @@ static void cz_step_hud3d_under(compose_t* c, int gi)
 {
     (void)gi;
     c->hud3d_lift = hud3d_over_fade(c->scene, c->scene_n, c->fade);
-    draw_hud3d_pass(c->scene, c->scene_n, c->tx_start, c->ut_first, c->ut_count, c->txg_first,
+    draw_hud3d_pass(&c->draw, c->scene, c->scene_n, c->tx_start, c->ut_first, c->ut_count, c->txg_first,
                     c->txg_count, c->hud3d_lift, 0);
 }
 
@@ -21579,7 +18286,7 @@ static void cz_step_hud3d_under(compose_t* c, int gi)
 static void cz_step_overlay(compose_t* c, int gi)
 {
     (void)gi;
-    draw_overlay_quads(c->ut_first[7], c->ut_count[7]);
+    draw_overlay_quads(&c->draw, c->ut_first[7], c->ut_count[7]);
 }
 
 /** @brief Draw the full-screen fade quad over every layer above, in the PSX ABR blend.
@@ -21591,11 +18298,11 @@ static void cz_step_fade(compose_t* c, int gi)
 {
     (void)gi;
     if (c->fade_first < 0) return;
-    rhi_pipeline* fp = (c->fade_mode == 2) ? s_nr.gouraud_sub_fade_pipe
-                     : (c->fade_mode == 0) ? s_nr.gouraud_blend_pipe
-                                           : s_nr.gouraud_add_pipe;
+    rhi_pipeline* fp = (c->fade_mode == 2) ? s_pipes.gouraud_sub_fade_pipe
+                     : (c->fade_mode == 0) ? s_pipes.gouraud_blend_pipe
+                                           : s_pipes.gouraud_add_pipe;
     if (!fp) return;
-    bind_scene_pipe(fp);
+    bind_scene_pipe(&c->draw, fp);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_draw(s_nr.dev, 6, (uint32_t)c->fade_first);
 }
@@ -21604,7 +18311,7 @@ static void cz_step_fade(compose_t* c, int gi)
 static void cz_step_hud3d_over(compose_t* c, int gi)
 {
     (void)gi;
-    draw_hud3d_pass(c->scene, c->scene_n, c->tx_start, c->ut_first, c->ut_count, c->txg_first,
+    draw_hud3d_pass(&c->draw, c->scene, c->scene_n, c->tx_start, c->ut_first, c->ut_count, c->txg_first,
                     c->txg_count, c->hud3d_lift, 1);
 }
 
@@ -21612,7 +18319,7 @@ static void cz_step_hud3d_over(compose_t* c, int gi)
 static void cz_step_over_fade(compose_t* c, int gi)
 {
     (void)gi;
-    draw_over_fade_2d(c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
+    draw_over_fade_2d(&c->draw, c->scene, c->scene_n, c->ut_first, c->ut_count, c->tx_start,
                       c->txg_first[TX_BUCKET_OVER_HUD], c->txg_count[TX_BUCKET_OVER_HUD]);
     rhi_gpu_zone_end(s_nr.dev);
 }
@@ -21668,7 +18375,7 @@ static void compose_draw(compose_t* c)
     }
     for (size_t i = 0; i < sizeof k_cz_after / sizeof k_cz_after[0]; i++) k_cz_after[i].fn(c, -1);
     NR_PROF_END();   /* cmp.record */
-    if (!c->full_extent) rhi_reset_scissor(s_nr.dev);
+    if (!c->draw.view->full) rhi_reset_scissor(s_nr.dev);
 }
 
 /** @brief Fill the layered groups' pipelines for this compose.
@@ -21681,19 +18388,19 @@ static void cz_group_pipes(compose_t* c)
 {
     const int h = c->holefill_on;
     rhi_pipeline* const ut[7] = {
-        h ? s_nr.gouraud_mark_pipe : s_nr.gouraud_pipe, s_nr.gouraud_sub_pipe,
-        nr_shell_twin_of(h ? s_nr.gouraud_mark_pipe : s_nr.gouraud_pipe), s_nr.gouraud_pipe,
-        s_nr.gouraud_blend_pipe, s_nr.gouraud_add_pipe, s_nr.gouraud_qadd_pipe };
+        h ? s_pipes.gouraud_mark_pipe : s_pipes.gouraud_pipe, s_pipes.gouraud_sub_pipe,
+        nr_shell_twin_of(h ? s_pipes.gouraud_mark_pipe : s_pipes.gouraud_pipe), s_pipes.gouraud_pipe,
+        s_pipes.gouraud_blend_pipe, s_pipes.gouraud_add_pipe, s_pipes.gouraud_qadd_pipe };
     rhi_pipeline* const tx[7] = {
-        h ? s_nr.scene_tex_mark_pipe : s_nr.scene_tex_pipe, s_nr.scene_tex_sub_pipe,
-        nr_shell_twin_of(h ? s_nr.scene_tex_mark_pipe : s_nr.scene_tex_pipe), s_nr.scene_tex_pipe,
-        s_nr.scene_tex_blend_pipe, s_nr.scene_tex_add_pipe, s_nr.scene_tex_qadd_pipe };
+        h ? s_pipes.filtered.scene_tex_mark_pipe : s_pipes.filtered.scene_tex_pipe, s_pipes.filtered.scene_tex_sub_pipe,
+        nr_shell_twin_of(h ? s_pipes.filtered.scene_tex_mark_pipe : s_pipes.filtered.scene_tex_pipe), s_pipes.filtered.scene_tex_pipe,
+        s_pipes.filtered.scene_tex_blend_pipe, s_pipes.filtered.scene_tex_add_pipe, s_pipes.filtered.scene_tex_qadd_pipe };
     for (int gi = 0; gi < 7; gi++)
         c->groups[gi] = (cz_group_t){ k_cz_group[gi].blend, k_cz_group[gi].gcat, k_cz_group[gi].utb,
                                       k_cz_group[gi].txb, ut[gi], tx[gi] };
 }
 
-static bool draw_native_scene(bool full_extent);
+static bool draw_native_scene(const nr_view *view);
 /** @brief Draw the selected scene with the material view captured with it installed.
  *
  * Every material resolve, retained-terrain bucket bind and material UBO
@@ -21701,13 +18408,13 @@ static bool draw_native_scene(bool full_extent);
  * selects (scene_present_matview), so a kept, history or moved-slot scene
  * binds its own interned outcomes rather than the live table's. The view
  * installed before the call is restored after it.
- * @param full_extent 1 to map the full PSX extent (offscreen panel), 0 for the display mapping.
+ * @param view The picture's mapping.
  * @return true when anything was drawn. */
-static bool draw_scene_with_matview(bool full_extent)
+static bool draw_scene_with_matview(const nr_view *view)
 {
     const openpete_mods_material_view_t *prev = openpete_mods_material_view_get();
     openpete_mods_material_view_set(scene_present_matview());
-    const bool drew = draw_native_scene(full_extent);
+    const bool drew = draw_native_scene(view);
     openpete_mods_material_view_set(prev);
     return drew;
 }
@@ -21721,16 +18428,16 @@ static bool draw_scene_with_matview(bool full_extent)
  * capture cannot attribute (the shared image is overwritten per target, so
  * a readback after the frame shows only the last pass). One line per class
  * on stderr.
+ * @param view The mapping.
  * @param scene Scene triangles.
- * @param scene_n Triangle count.
- * @param full_extent Nonzero for the full-extent mapping. */
-static void key_ident_check(const scene_tri_t* scene, int scene_n, bool full_extent)
+ * @param scene_n Triangle count. */
+static void key_ident_check(const nr_view *view, const scene_tri_t* scene, int scene_n)
 {
     static int s_ident = -1;
     if (s_ident < 0) { const char* e = op_envrow_get("OPENPETE_TERRAIN_KEY_IDENT");
         s_ident = (e && *e && *e != '0'); }
     if (!s_ident || s_tk_last.m < 0 || !openpete_native_key_resolve_on()
-        || s_tk_last.full_extent != (full_extent ? 1 : 0)
+        || s_tk_last.full_extent != view->full
         || !vec_run_fit(&s_cz_ident, sizeof(rhi_vertex), SCENE_RUN_INIT, "compose.key_ident",
                         SCENE_VB_WAS, s_cz_verts)) return;
     rhi_vertex *ibuf = (rhi_vertex *)s_cz_ident.data;
@@ -21740,7 +18447,7 @@ static void key_ident_check(const scene_tri_t* scene, int scene_n, bool full_ext
         const rhi_vertex* lb = (const rhi_vertex *)(cls == 1 ? s_tk_last.mbuf
                              : cls == 2 ? s_tk_last.abuf : s_tk_last.buf)->data;
         int iuntex = 0, inspans = 0;
-        int im = pack_terrain_key_batch(scene, scene_n, full_extent ? 1 : 0, cls, ibuf,
+        int im = pack_terrain_key_batch(view, scene, scene_n, cls, ibuf,
                                         &iuntex, ispans, &inspans);
         size_t db = 0, nb = sizeof(rhi_vertex) * (size_t)(im < lm ? im : lm);
         const uint8_t* a = (const uint8_t*)ibuf;
@@ -21748,12 +18455,12 @@ static void key_ident_check(const scene_tri_t* scene, int scene_n, bool full_ext
         while (db < nb && a[db] == b[db]) db++;
         if (im != lm || db < nb)
             fprintf(stderr, "[keyident f=%u] MISMATCH cls=%d fe=%d m=%d/%d scene=%p/%p n=%d/%d first-diff vert=%zu\n",
-                    ps_frame(), cls, full_extent ? 1 : 0, im, lm,
+                    ps_frame(), cls, view->full, im, lm,
                     (const void*)scene, (const void*)s_tk_last.scene,
                     scene_n, s_tk_last.scene_n, db / sizeof(rhi_vertex));
         else
             fprintf(stderr, "[keyident f=%u] OK cls=%d fe=%d m=%d\n",
-                    ps_frame(), cls, full_extent ? 1 : 0, im);
+                    ps_frame(), cls, view->full, im);
     }
 }
 
@@ -21791,9 +18498,9 @@ static void load_census_scene(const scene_tri_t* scene, int scene_n, uint32_t fa
  * is packed by compose_pack and drawn by compose_draw. Callers reach it
  * through draw_scene_with_matview, which installs the scene's material
  * view around it.
- * @param full_extent 1 to map the full PSX extent (offscreen panel), 0 for the display mapping.
+ * @param view The picture's mapping.
  * @return true when anything was drawn. */
-static bool draw_native_scene(bool full_extent)
+static bool draw_native_scene(const nr_view *view)
 {
     NR_PROF_BEGIN("cmp.pre");
     int scene_n; uint32_t scene_bg, scene_fade, scene_freeze; int hud_under = 0, actor_front = 0;
@@ -21807,7 +18514,7 @@ static bool draw_native_scene(bool full_extent)
     fbsnap_present_census(scene, scene_n);
     s_cz_lift = scene_lifts_over_fade(scene, scene_n, scene_fade);
 
-    key_ident_check(scene, scene_n, full_extent);
+    key_ident_check(view, scene, scene_n);
 
     /* Publish this present's interned per-instance material uniforms
      * into the material UBO before any draw_tex_runs override binds them.
@@ -21833,21 +18540,20 @@ static bool draw_native_scene(bool full_extent)
     if (vram) return false;
     census_submit_note(scene, scene_n);
 
-    c.scene = scene; c.scene_n = scene_n; c.full_extent = full_extent ? 1 : 0;
+    c.scene = scene; c.scene_n = scene_n;
     c.split = tag_split_on();
     c.buf = (rhi_vertex *)s_cz_vb.data;
     c.bg = bg; c.fade = scene_fade;
     c.hud_under = hud_under; c.actor_front = actor_front; c.hud3d_lift = 0;
-    c.holefill_on = s_nr.gouraud_mark_pipe && s_nr.scene_tex_mark_pipe && s_nr.gouraud_fill_pipe;
+    c.holefill_on = s_pipes.gouraud_mark_pipe && s_pipes.filtered.scene_tex_mark_pipe && s_pipes.gouraud_fill_pipe;
     c.backdrop_defer = backdrop_defer_on();
     cz_group_pipes(&c);
-    s_render_full_extent = full_extent ? 1 : 0;
+    c.draw.view = view;
     words_plant_after(&c);
     compose_pack(&c, scene_freeze);
     words_plant_check(&c);
     bound_census(&c);
     compose_draw(&c);
-    s_render_full_extent = 0;
     return true;
 }
 
@@ -21872,13 +18578,6 @@ static int s_overlay_live = 0;   /* 1 only during the live present's compose_var
 static uint64_t s_fps_win_start = 0;  /* rolling 0.5s FPS window */
 static int      s_fps_frames    = 0;
 static _Atomic(int) s_fps_value = 0;  /* written by the presenting thread, read by the overlay builder on sim */
-
-static int s_fps_in_record_pref = -1;  /* --record-fps-overlay: -1 unset, 0/1 explicit */
-static int s_fps_in_record = -1;       /* resolved lazily (pref, else env); setter resets */
-void openpete_native_set_fps_in_record(int pref) {
-    s_fps_in_record_pref = pref;
-    s_fps_in_record = -1;   /* re-resolve on the next recorded frame (live toggle) */
-}
 
 void openpete_native_set_perf_stats(int level) {
     if (level < OPENPETE_PERF_OFF) level = OPENPETE_PERF_OFF;
@@ -22176,18 +18875,6 @@ int openpete_native_get_texture_mapping(void) { return op_live_get(&s_texmap_wan
 
 int openpete_native_texture_mapping_drawn(void) { return s_texmap_affine_prod; }
 
-/* Queued like the texture mapping, and announced so that the model decodes
- * build their faces' bounds from now on, not from the rebuild request. */
-void openpete_native_set_texture_filter(int bilinear) {
-    const int filter = tex_filter_of(bilinear);
-    op_live_set(&s_texfilter_want, filter);
-    rhi_announce_tex_filter(filter);
-}
-
-int openpete_native_get_texture_filter(void) {
-    return op_live_get(&s_texfilter_want) != RHI_TEX_FILTER_NEAREST;
-}
-
 /* Key-contest scoping (MOBY_TRUESCOPE, fragment spec-constant 3), DEFAULT ON:
  * a moby og key claims a pixel only when it also beats the covering
  * fragment's own TRUE view-Z. og's authored OT compounding (moby pull +
@@ -22300,6 +18987,7 @@ static bool variant_same(rhi_pipe_variant a, rhi_pipe_variant b) {
  * @param st The swap's counts. */
 static void variant_shown(const rhi_rebuild_stats* st) {
     const rhi_pipe_variant v = st->shown;
+    s_nr.variants_shown++;
     if ((int)v.affine != s_texmap_affine)
         OPL_INFO_F("native", "texture-mapping -> %s (pipelines re-baked)",
                    v.affine ? "affine (PSX screen-linear)" : "perspective");
@@ -22309,15 +18997,13 @@ static void variant_shown(const rhi_rebuild_stats* st) {
     if ((int)v.truescope != s_moby_truescope)
         OPL_INFO_F("native", "moby key contest -> %s (pipelines re-baked)",
                    v.truescope ? "true-depth scoped" : "og compound painter (A/B)");
-    if ((int)v.filter != s_tex_filter)
-        OPL_INFO_F("native", "texture-filter -> %s (pipelines re-baked)", tex_filter_name(v.filter));
+    nr_filter_shown(v.filter);
     const bool wire_changed = (int)v.wireframe != s_wireframe;
     s_texmap_affine = v.affine;
     op_live_set(&s_texmap_drawn_pub, s_texmap_affine);
     s_notex = v.notex;
     s_wireframe = v.wireframe;
     s_moby_truescope = v.truescope;
-    s_tex_filter = v.filter;
     if (wire_changed) {
         OPL_INFO_F("native", "wireframe -> %s (pipelines re-baked)", s_wireframe ? "on" : "off");
         wireframe_report(s_nr.dev);
@@ -22333,7 +19019,7 @@ static void variant_request_init(void) {
     s_variant_req = (rhi_pipe_variant){ .affine = s_texmap_affine != 0, .notex = s_notex != 0,
                                         .wireframe = s_wireframe != 0,
                                         .truescope = s_moby_truescope != 0,
-                                        .filter = (uint8_t)s_tex_filter };
+                                        .filter = (uint8_t)nr_filter_drawn() };
     s_variant_req_set = true;
 }
 
@@ -22349,18 +19035,18 @@ static uint8_t variant_filter_now(uint8_t want, bool now) {
 
 /** @brief Plant the filter's changes ahead of a capture's latch: on at the first capture, on again at the second, which waits for the rebuild. */
 static void flip_plant_latch(void) {
-    if (!s_nr.flip_plant.step) {
+    if (!s_flip_plant.step) {
 #ifdef OPENPETE_HIDE_DEBUG_FLAGS
         const char* e = NULL;
 #else
         const char* e = op_envrow_get("OPENPETE_FILTER_FLIP_PLANT");
 #endif
-        s_nr.flip_plant.step = e && *e == '1' ? 1 : -1;
-    } else if (s_nr.flip_plant.step == 2) {
+        s_flip_plant.step = e && *e == '1' ? 1 : -1;
+    } else if (s_flip_plant.step == 2) {
         rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
-        s_nr.flip_plant.step = 3;
+        s_flip_plant.step = 3;
     } else return;
-    if (s_nr.flip_plant.step > 0) openpete_native_set_texture_filter(1);
+    if (s_flip_plant.step > 0) openpete_native_set_texture_filter(1);
 }
 
 /** @brief Request a variant when it differs from the last request, then install a finished rebuild.
@@ -22376,11 +19062,11 @@ static void variant_request(rhi_pipe_variant want, bool sync) {
     s_nr.words_filter |= rhi_tex_filter_on_models(want.filter);
     if (!variant_same(want, s_variant_req)) {
         s_variant_req = want;
-        rhi_rebuild_request(s_nr.dev, want, sync && s_nr.flip_plant.step != 1);
+        rhi_rebuild_request(s_nr.dev, want, sync && s_flip_plant.step != 1);
     }
-    if (s_nr.flip_plant.step == 1) {   /* planted: the capture composes with the rebuild in flight and the filter off */
+    if (s_flip_plant.step == 1) {   /* planted: the capture composes with the rebuild in flight and the filter off */
         openpete_native_set_texture_filter(0);
-        s_nr.flip_plant.step = 2;
+        s_flip_plant.step = 2;
         return;
     }
     rhi_rebuild_stats st;
@@ -22408,7 +19094,7 @@ static void present_knobs_latch(void) {
     (void)op_live_latch(&s_rr_want, &s_rr.bits);
     (void)op_live_latch(&s_perf_stats_want, &s_perf_stats);
     (void)op_live_latch(&s_texmap_want, &s_texmap_pending);
-    s_texfilter_pending = op_live_get(&s_texfilter_want);
+    nr_filter_latch();
     (void)op_live_latch(&s_notex_want, &s_notex_pending);
     (void)op_live_latch(&s_wireframe_want, &s_wireframe_pending);
     (void)op_live_latch(&s_vertex_snap_want, &s_vertex_snap_present);
@@ -22437,7 +19123,7 @@ static void variant_apply_pending(void) {
     const rhi_pipe_variant want = { .affine = s_texmap_pending != 0, .notex = s_notex_pending != 0,
                                     .wireframe = s_wireframe_pending != 0,
                                     .truescope = truescope_wanted() != 0,
-                                    .filter = (uint8_t)s_texfilter_pending };
+                                    .filter = (uint8_t)nr_filter_queued() };
     variant_request(want, openpete_interp_deterministic());
     rhi_precompile_walk_step(s_nr.dev);
     rhi_pipeline_lto_step(s_nr.dev, openpete_interp_deterministic());
@@ -22457,7 +19143,7 @@ static void truescope_apply_pending(void) {
                                         .notex = s_notex_pending != 0,
                                         .wireframe = s_wireframe_pending != 0,
                                         .truescope = truescope_wanted() != 0,
-                                        .filter = (uint8_t)s_texfilter_pending };
+                                        .filter = (uint8_t)nr_filter_queued() };
         variant_request(want, true);
         return;
     }
@@ -22465,65 +19151,6 @@ static void truescope_apply_pending(void) {
     rhi_pipe_variant want = s_variant_req;
     want.truescope = truescope_wanted() != 0;
     variant_request(want, true);
-}
-
-/* Overlay geometry built from Spyro's own 3D HUD text mobys (see
- * openpete_native_render.h). The game-side emitter (text_moby_native) pushes a
- * triangle list each frame; draw_perf_overlay draws it on the live present, or
- * nothing when empty (the game side caches the glyph models, so this is empty
- * only before the font has ever loaded - there is no bitmap fallback). Carries
- * the performance-stats readout; reusable for other text overlays. */
-/* Glyph list handoff. The stats readout, version line and settings menu
- * lists are built on the sim thread and drawn on the presenting thread. A
- * setter copies its list into the list's stage under s_glyph_mx and marks it
- * changed; glyph_lists_latch, at the start of each present's compose, copies
- * every changed stage into the arrays the draws read, under the same lock.
- * A present therefore draws one whole list, never a count from one push
- * with vertices from another. */
-static void *s_glyph_mx;   /* SDL_Mutex, openpete_mutex_once */
-/* taken counts the lists the draw side has copied out of the stage. */
-typedef struct { openpete_hud_vert *stage; int stage_n; int changed; unsigned taken; } glyph_stage_t;
-
-/** @brief Copy a glyph list into its stage under s_glyph_mx and mark it changed.
- *
- * @param st The list's stage.
- * @param cap The list's capacity in vertices.
- * @param verts The vertices; NULL or nverts <= 0 publishes an empty list.
- * @param nverts The vertex count, clamped to 0..cap. */
-static void glyph_stage_push(glyph_stage_t *st, int cap, const openpete_hud_vert *verts, int nverts)
-{
-    if (nverts < 0 || !verts) nverts = 0;
-    if (nverts > cap) nverts = cap;
-    SDL_Mutex *mx = openpete_mutex_once(&s_glyph_mx);
-    SDL_LockMutex(mx);
-    if (nverts > 0) memcpy(st->stage, verts, (size_t)nverts * sizeof(verts[0]));
-    st->stage_n = nverts;
-    st->changed = 1;
-    SDL_UnlockMutex(mx);
-}
-
-/** @brief Copy a changed stage into the draw-side list; the caller holds s_glyph_mx.
- *
- * @param st The list's stage.
- * @param dst The draw-side list.
- * @param dst_n Receives the draw-side vertex count.
- * @return true when the stage had changed and was copied. */
-static bool glyph_stage_take(glyph_stage_t *st, openpete_hud_vert *dst, int *dst_n)
-{
-    if (!st->changed) return false;
-    if (st->stage_n > 0) memcpy(dst, st->stage, (size_t)st->stage_n * sizeof(dst[0]));
-    *dst_n = st->stage_n;
-    st->changed = 0;
-    st->taken++;
-    return true;
-}
-
-static openpete_hud_vert s_overlay_glyph_verts[OVL_MAX_VERTS];   /* draw side */
-static int               s_overlay_glyph_n = 0;
-static openpete_hud_vert s_overlay_glyph_stage_v[OVL_MAX_VERTS];
-static glyph_stage_t     s_overlay_glyph_stage = { s_overlay_glyph_stage_v, 0, 0, 0 };
-void openpete_native_set_overlay_glyphs(const openpete_hud_vert *verts, int nverts) {
-    glyph_stage_push(&s_overlay_glyph_stage, OVL_MAX_VERTS, verts, nverts);
 }
 
 /* Mod draw-service overlay geometry (core/mods/mod_draw.c): rects + text
@@ -22542,271 +19169,6 @@ void openpete_native_set_mod_overlay(const openpete_hud_vert *verts, int nverts)
     s_mod_overlay_n = nverts;
 }
 
-/* ---- the build-version line ---------------------------------------------
- * Small text in a corner naming the build (core/include/openpete_build_id.h),
- * built from the same 3D glyph models as the stats readout and pushed once -
- * the string does not change. It is the cheapest way for a screenshot of a
- * build that is not a release to say which build it is.
- *
- * A tagged build shows it briefly and fades it out; an untagged one keeps it
- * up for the whole session, because that is the build whose identity nobody
- * can otherwise recover from an image.
- *
- * Not a toast: toasts are the game's bordered dialog chrome at a
- * user-chosen anchor, they expire (OPENPETE_OSD_TIMEOUT_MAX_MS), and a
- * session-long one would hold a ring slot the whole time. This is bare text
- * at a fixed anchor, drawn through the shared glyph path. */
-static openpete_hud_vert s_ver_glyph_verts[VER_MAX_VERTS];   /* draw side */
-static int               s_ver_glyph_n = 0;
-static openpete_hud_vert s_ver_glyph_stage_v[VER_MAX_VERTS];
-static glyph_stage_t     s_ver_glyph_stage = { s_ver_glyph_stage_v, 0, 0, 0 };
-/* Region extent as one packed 64-bit word, like the stats block's: the
- * builder writes it on the sim thread and the compose reads it on the present
- * thread, and a torn width/height pair would claim a different rect on the
- * anchor ledger than the glyphs fill. */
-static uint64_t          s_ver_extent = 0;
-
-void openpete_native_set_version_glyphs(const openpete_hud_vert *verts, int nverts,
-                                        float region_w, float region_h) {
-    glyph_stage_push(&s_ver_glyph_stage, VER_MAX_VERTS, verts, nverts);
-    if (region_w > 0.0f && region_h > 0.0f) {
-        uint32_t bw, bh;
-        memcpy(&bw, &region_w, sizeof bw);
-        memcpy(&bh, &region_h, sizeof bh);
-        s_ver_extent = (uint64_t)bw | ((uint64_t)bh << 32);
-    }
-}
-
-/** @brief Return the version line's published region size.
- *
- * Both halves come from one read of the packed extent, so they belong to
- * the same openpete_native_set_version_glyphs call. A size never published,
- * or not positive, reads as 0.
- * @param w Receives the width; may be NULL.
- * @param h Receives the height; may be NULL. */
-static void version_region(float *w, float *h) {
-    const uint64_t v = s_ver_extent;   /* one read: both halves from one publish */
-    uint32_t bw = (uint32_t)v, bh = (uint32_t)(v >> 32);
-    float fw = 0.0f, fh = 0.0f;
-    memcpy(&fw, &bw, sizeof fw);
-    memcpy(&fh, &bh, sizeof fh);
-    if (w) *w = (fw > 0.0f) ? fw : 0.0f;
-    if (h) *h = (fh > 0.0f) ? fh : 0.0f;
-}
-
-/* --version-osd: the knob's own value. It governs the release build's brief
- * line alone - see openpete_native_version_line_enabled. */
-static int s_version_osd = 1;
-void openpete_native_set_version_osd(int on) { s_version_osd = on ? 1 : 0; }
-int  openpete_native_version_osd(void) { return s_version_osd; }
-
-/* The line's demo text; documented at the declaration. */
-const char *openpete_native_version_demo(void) {
-    const char *e = op_envrow_get("OPENPETE_VERSION_LINE_DEMO");
-    return (e && *e) ? e : NULL;
-}
-
-/* Version-line gate; documented at the declaration. */
-int openpete_native_version_line_enabled(void) {
-    if (openpete_native_version_demo()) return 1;
-    if (!openpete_build_distributed()) return 0;
-    if (!openpete_build_tagged()) return 1;
-    return s_version_osd;
-}
-
-/* One phrase naming the state above, for the shutdown census. */
-const char *openpete_native_version_reason(void) {
-    if (!openpete_build_distributed())
-        return "not a distribution build, no line";
-    if (!openpete_build_tagged())
-        return "untagged distribution build, whole session, not suppressible";
-    return s_version_osd ? "release build, brief"
-                         : "release build, suppressed by --version-osd off";
-}
-
-/* Lines actually drawn, cumulative. A capture that greened with zero here
- * proved nothing about the version line. */
-static unsigned s_ver_drawn = 0;
-unsigned openpete_native_version_drawn(void) { return s_ver_drawn; }
-
-float openpete_native_overlay_aspect(void) {
-    if (s_nr.win_w > 0 && s_nr.win_h > 0)
-        return (float)s_nr.win_w / (float)s_nr.win_h;
-    return 4.0f / 3.0f;
-}
-
-float openpete_native_overlay_px_per_unit(void) {
-    return (s_nr.win_h > 0) ? (float)s_nr.win_h : 0.0f;
-}
-
-/* In-game menu glyph geometry (labels/values/title), pushed each frame by the
- * game-side builder. Drawn by draw_menu_overlay over the panel. */
-static openpete_hud_vert s_menu_glyph_verts[MENU_GLYPH_MAX];   /* draw side */
-static int               s_menu_glyph_n = 0;
-static openpete_hud_vert s_menu_glyph_stage_v[MENU_GLYPH_MAX];
-static glyph_stage_t     s_menu_glyph_stage = { s_menu_glyph_stage_v, 0, 0, 0 };
-void openpete_native_set_menu_glyphs(const openpete_hud_vert *verts, int nverts) {
-    glyph_stage_push(&s_menu_glyph_stage, MENU_GLYPH_MAX, verts, nverts);
-}
-
-/** @brief Take every changed glyph list (stats readout, version line, menu) for this present's draws. */
-static void glyph_lists_latch(void)
-{
-    SDL_Mutex *mx = openpete_mutex_once(&s_glyph_mx);
-    SDL_LockMutex(mx);
-    glyph_stage_take(&s_overlay_glyph_stage, s_overlay_glyph_verts, &s_overlay_glyph_n);
-    glyph_stage_take(&s_ver_glyph_stage, s_ver_glyph_verts, &s_ver_glyph_n);
-    glyph_stage_take(&s_menu_glyph_stage, s_menu_glyph_verts, &s_menu_glyph_n);
-    SDL_UnlockMutex(mx);
-}
-
-/* ---- OSD toast geometry channel ----------------------------------------
- * Synchronized like the glyph lists above, with its own lock: the OSD
- * re-emits on every sim tick a toast is live, and its table is what the
- * compositor resolves toast ids through - a half-copied table doesn't smear
- * a glyph, it points a quad at another toast's slot. Geometry and table
- * therefore move together under one lock. */
-static void             *s_osd_mx;   /* SDL_Mutex, openpete_mutex_once */
-static openpete_hud_vert s_osd_glyph_verts[OSD_GLYPH_MAX];
-static int               s_osd_glyph_n = 0;
-static openpete_osd_slot_t s_osd_slots[OPENPETE_OSD_MAX];
-static int               s_osd_slot_n = 0;
-static unsigned long long s_osd_glyph_clamped;   /* vertices refused at the publish */
-
-/** @brief The OSD publish lock, created on first use without a creation race. */
-static SDL_Mutex *osd_pub_mx(void) {
-    return openpete_mutex_once(&s_osd_mx);
-}
-
-/* Documented at the declaration. */
-void openpete_native_set_osd_glyphs(const openpete_hud_vert *verts, int nverts,
-                                    const openpete_osd_slot_t *slots, int nslots) {
-    if (nverts < 0) nverts = 0;
-    if (nverts > OSD_GLYPH_MAX) {
-        if (s_osd_glyph_clamped == 0)
-            OPL_WARN_F("native", "OSD glyph publish of %d verts clamped to %d", nverts, OSD_GLYPH_MAX);
-        s_osd_glyph_clamped += (unsigned long long)(nverts - OSD_GLYPH_MAX);
-        nverts = OSD_GLYPH_MAX;
-    }
-    if (nslots < 0) nslots = 0;
-    if (nslots > OPENPETE_OSD_MAX) nslots = OPENPETE_OSD_MAX;
-    SDL_LockMutex(osd_pub_mx());
-    if (nverts > 0 && verts)
-        memcpy(s_osd_glyph_verts, verts, (size_t)nverts * sizeof(verts[0]));
-    s_osd_glyph_n = nverts;
-    if (nslots > 0 && slots)
-        memcpy(s_osd_slots, slots, (size_t)nslots * sizeof(slots[0]));
-    s_osd_slot_n = nslots;
-    SDL_UnlockMutex(osd_pub_mx());
-}
-
-/** @brief Read the OSD grid size in 1x pixels that ensure_osd_ss published.
- *
- * Both halves come from one 64-bit read, so a concurrent republish cannot
- * pair a new width with a stale height. Zero in both until the grid has
- * been allocated.
- * @param w Receives the grid width in pixels; may be NULL.
- * @param h Receives the grid height in pixels; may be NULL. */
-static void osd_slot_px(int *w, int *h) {
-    const uint64_t v = s_nr.osd_slot_px;   /* one read: both halves from one publish */
-    if (w) *w = (int)(uint32_t)v;
-    if (h) *h = (int)(uint32_t)(v >> 32);
-}
-
-void openpete_native_osd_slot_extent(float *w, float *px, int *rows) {
-    /* A row origin off the 1x pixel grid would make edge blocks average in
-     * the neighbouring toast's texels. */
-    const float ph = (s_nr.win_h > 0) ? (float)s_nr.win_h : 1.0f;
-    int pw, phh;
-    osd_slot_px(&pw, &phh);
-    if (phh <= 0) phh = (int)(OSD_GRID_H * ph + 0.5f);
-    if (w) *w = (pw > 0) ? (float)pw / ph : OSD_SLOT_W;
-    if (px) *px = 1.0f / ph;
-    if (rows) *rows = phh;
-}
-
-/** @brief Draw a list of 3D text-moby glyph vertices over the current render pass.
- *
- * Serves the stats readout, the version line and the OSD toasts. Vertices
- * arrive in overlay space, fractions of the window height with the origin
- * top-left and +y down, with a depth in [0,1); each maps to NDC as
- * ((x + ox) * ax - 1, 1 - (y + oy) * ay). With @p pipe NULL the list draws
- * depth-tested through the opaque gouraud pipe after a local depth clear, so
- * the glyphs Z-sort among their own faces on top of the whole frame, as the
- * HUD3D pass does. A caller that fades the list passes a blended HUD pipe,
- * whose depth test is off, and no depth clear runs.
- * @param verts Glyph vertices, three per triangle.
- * @param nverts Vertex count.
- * @param vb Vertex buffer to upload into.
- * @param cap Vertex capacity of @p vb, clamped to the static staging array.
- * @param ax Overlay-to-NDC scale x.
- * @param ay Overlay-to-NDC scale y.
- * @param ox Overlay-space origin shift x.
- * @param oy Overlay-space origin shift y.
- * @param pipe Blended HUD pipe, or NULL for the depth-isolated opaque path.
- * @param alpha8 Scale for every vertex's alpha byte, 0 to 255, or negative
- *        to keep the alpha.
- * @return true when a triangle was drawn. */
-static bool draw_glyph_list_3d(const openpete_hud_vert *verts, int nverts,
-                               rhi_buffer *vb, int cap,
-                               float ax, float ay, float ox, float oy,
-                               rhi_pipeline *pipe, int alpha8) {
-    /* `pipe` NULL selects the depth-isolated opaque path below; a caller that
-     * wants the list to fade passes a blended HUD pipe (depth test already
-     * off) and an alpha, which scales every vertex's alpha byte. */
-    if (!pipe) pipe = s_nr.gouraud_pipe;
-    if (nverts < 3 || !verts || !vb || !pipe) return false;
-    static rhi_vertex buf[OSD_GLYPH_MAX > OVL_MAX_VERTS ? OSD_GLYPH_MAX : OVL_MAX_VERTS];
-    if (cap > (int)(sizeof buf / sizeof buf[0])) cap = (int)(sizeof buf / sizeof buf[0]);
-    int n = 0;
-    for (int i = 0; i < nverts && n < cap; i++) {
-        const openpete_hud_vert *v = &verts[i];
-        /* Glyph coords are win_h-relative; ax/ay map them into the target's NDC.
-         * Offscreen 1×: ax=2·win_h/win_w, ay=2. Overlay SS: ax=2/ovl_region_w(),
-         * ay=2/ovl_region_h() - both keep glyphs square (ax/ay carry the same
-         * win_h scale through the target's pixel dims). (ox,oy) shifts the origin
-         * in overlay space - the 1× fallback path uses it to land on the block's
-         * anchored rect; the SS prepass passes (0,0), since there the composite
-         * quad is what moves and the glyphs fill their region. */
-        buf[n].x = (v->x + ox) * ax - 1.0f;
-        buf[n].y = 1.0f - (v->y + oy) * ay;
-        buf[n].z = v->z; buf[n].u = 0.0f; buf[n].v = 0.0f;
-        buf[n].rgba = v->rgba; buf[n].koff = 0.0f; buf[n].w = v->z;
-        if (alpha8 >= 0) {
-            const uint32_t a = (uint32_t)(((buf[n].rgba >> 24) * (uint32_t)alpha8) / 255u);
-            buf[n].rgba = (buf[n].rgba & 0x00FFFFFFu) | (a << 24);
-        }
-        buf[n].sx = 0.0f; buf[n].sy = 0.0f;   /* unranked: rank select off */
-        n++;
-    }
-    n -= n % 3;
-    if (n <= 0) return false;
-    rhi_update_buffer(vb, buf, (size_t)n * sizeof(rhi_vertex));
-    rhi_reset_scissor(s_nr.dev);
-    /* The opaque path clears depth so the glyphs z-sort among their own faces
-     * on top of the frame. A blended HUD pipe has the depth test off already,
-     * and clearing under it would throw away the scene depth the rest of the
-     * pass still needs. */
-    if (pipe == s_nr.gouraud_pipe) rhi_clear_depth(s_nr.dev);
-    bind_scene_pipe(pipe);
-    rhi_bind_vertex_buffer(s_nr.dev, vb);
-    rhi_draw(s_nr.dev, (uint32_t)n, 0);
-    return true;
-}
-
-/** @brief Draw the stats readout's glyph list through draw_glyph_list_3d on the opaque path.
- *
- * @param ax Overlay-to-NDC scale x.
- * @param ay Overlay-to-NDC scale y.
- * @param ox Overlay-space origin shift x.
- * @param oy Overlay-space origin shift y.
- * @return true when a triangle was drawn. */
-static bool draw_overlay_glyphs_3d(float ax, float ay, float ox, float oy) {
-    return draw_glyph_list_3d(s_overlay_glyph_verts, s_overlay_glyph_n,
-                              s_nr.overlay_vb, OVL_MAX_VERTS, ax, ay, ox, oy,
-                              NULL, -1);
-}
-
 /** @brief Draw the mod draw-service overlay (rects and text glyphs) into the currently open offscreen pass.
  *
  * Uses the overlay space, NDC mapping and depth isolation of
@@ -22817,7 +19179,7 @@ static bool draw_overlay_glyphs_3d(float ax, float ay, float ox, float oy) {
 static void draw_mod_overlay(void) {
     const openpete_hud_vert *ov = s_ps_slot ? s_ps_slot->ovl : ps_live()->ovl;
     const int ovn = s_ps_slot ? s_ps_slot->ovl_n : ps_live()->ovl_n;
-    if (ovn < 3 || !s_nr.gouraud_pipe || !s_nr.mod_ovl_vb) return;
+    if (ovn < 3 || !s_pipes.gouraud_pipe || !s_nr.mod_ovl_vb) return;
     if (s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
     static rhi_vertex buf[MOD_OVL_MAX_VERTS];
     const float ax = 2.0f * (float)s_nr.win_h / (float)s_nr.win_w;
@@ -22837,969 +19199,22 @@ static void draw_mod_overlay(void) {
     rhi_update_buffer(s_nr.mod_ovl_vb, buf, (size_t)n * sizeof(rhi_vertex));
     rhi_reset_scissor(s_nr.dev);
     rhi_clear_depth(s_nr.dev);
-    bind_scene_pipe(s_nr.gouraud_pipe);
+    nr_bind_plain_pipe(s_pipes.gouraud_pipe);
     rhi_bind_vertex_buffer(s_nr.dev, s_nr.mod_ovl_vb);
     rhi_draw(s_nr.dev, (uint32_t)n, 0);
 }
 
-/** @brief Return whether chrome is drawn into a --record video.
+
+/** @brief Return what the overlays take from the renderer for the picture being composed.
  *
- * The answer is --record-fps-overlay when set, else OPENPETE_FPS_IN_RECORD
- * set to a value other than 0, else no. It is resolved on first use and
- * cached; openpete_native_set_fps_in_record clears the cache so a live
- * toggle re-resolves. The stats overlay, the version line and the OSD
- * toasts read it.
- * @return 1 when chrome is recorded, else 0. */
-static int fps_in_record_resolved(void) {
-    if (s_fps_in_record < 0) {
-        if (s_fps_in_record_pref >= 0) {
-            s_fps_in_record = s_fps_in_record_pref;      /* --record-fps-overlay wins */
-        } else {
-            const char *e = op_envrow_get("OPENPETE_FPS_IN_RECORD");  /* env fallback */
-            s_fps_in_record = (e && *e && *e != '0') ? 1 : 0;
-        }
-    }
-    return s_fps_in_record;
-}
-
-/** @brief Return whether the stats overlay draws on this present.
- *
- * Requires the stats level to be on, a known window size and at least one
- * glyph triangle. While --record is active the overlay is kept out of the
- * video unless fps_in_record_resolved allows chrome in it.
- * @return true when the overlay draws. */
-static bool perf_overlay_should_draw(void) {
-    if (s_perf_stats == OPENPETE_PERF_OFF || s_nr.win_w <= 0 || s_nr.win_h <= 0 || s_overlay_glyph_n < 3) return false;
-    if (openpete_record_active() && !fps_in_record_resolved()) return false;
-    return true;
-}
-
-/** @brief Push overlay_resolve.frag's constants: the supersample factor and the outline width.
- *
- * @param ssaa The layer's supersample factor.
- * @param outline_px The dark outline width in output pixels; 0 draws none. */
-static void push_overlay_resolve(int ssaa, int outline_px) {
-    const int pc[2] = { ssaa, outline_px };
-    rhi_push_constants(s_nr.dev, pc, sizeof(pc));
-}
-
-/** @brief Return whether the stats overlay's supersample path is usable.
- *
- * The path needs the overlay resolve pipeline, the composite quad buffer and
- * the ovl_ss target at OVL_SS_FACTOR (4).
- * @return true when all three exist. */
-static bool ovl_ss_ready(void) {
-    return s_nr.ovl_resolve_pipe && s_nr.ovl_quad_vb && s_nr.ovl_ss;
-}
-
-/* Overlay-x position (win_h units) for the FPS counter's region: flush top-left
- * normally, but aligned to the settings-menu panel's right edge while it's open
- * so the two don't overlap. The offset is exactly panel_x1 (no extra gap): the
- * region's left edge then sits on the panel edge just as it sits on the window's
- * left edge when closed, so the FPS text's own left bearing reproduces the SAME
- * visual gap in both cases. Only the on-screen placement moves - the glyphs (and
- * the SS target they render into) are unchanged. */
-/* Overlay region for the perf readout: the rect the supersample target, the
- * composite quad and the glyph projection must ALL agree on, or the text lands
- * in a shape other than the one it was rasterized into. Exactly one side owns
- * it - the game-side builder, which is the side that can measure a string -
- * and pushes it here; the renderer reads it back and never re-derives it. */
-/* Published as ONE 64-bit atomic word rather than two floats. The builder
- * writes it on the sim thread and the compose reads it on the present thread,
- * and a torn PAIR - new width, stale height - would build the composite quad
- * for a different rect than the supersample target holds, landing the
- * readout in a shape it was not rasterized into. One relaxed atomic store
- * and load carry both halves as one event. */
-static _Atomic(uint64_t) s_ovl_extent = 0;   /* 0 = never pushed; the OVL_REGION_* fallback applies */
-
-/** @brief Extract one float half of the packed overlay extent word.
- *
- * @param v Packed word: width bits in the low 32, height bits in the high 32; 0 means never pushed.
- * @param hi Non-zero selects the height half, zero the width half.
- * @param fallback Returned when v is 0 or the half is not above 0.
- * @return The selected extent in window-height units, or @p fallback. */
-static float ovl_ext_unpack(uint64_t v, int hi, float fallback) {
-    if (v == 0) return fallback;
-    uint32_t bits = (uint32_t)(hi ? (v >> 32) : v);
-    float f;
-    memcpy(&f, &bits, sizeof f);
-    return (f > 0.0f) ? f : fallback;
-}
-
-void openpete_native_set_overlay_extent(float w, float h) {
-    if (!(w > 0.0f) || !(h > 0.0f)) return;
-    uint32_t bw, bh;
-    memcpy(&bw, &w, sizeof bw);
-    memcpy(&bh, &h, sizeof bh);
-    atomic_store_explicit(&s_ovl_extent, (uint64_t)bw | ((uint64_t)bh << 32),
-                          memory_order_relaxed);
-}
-void openpete_native_get_overlay_extent(float *w, float *h) {
-    /* One load: both halves from one publish. */
-    const uint64_t v = atomic_load_explicit(&s_ovl_extent, memory_order_relaxed);
-    if (w) *w = ovl_ext_unpack(v, 0, OVL_REGION_W);
-    if (h) *h = ovl_ext_unpack(v, 1, OVL_REGION_H);
-}
-/* The extent LATCHED for this present. overlay_layout_update reads the
- * published word once, at the top of the per-present resource pass, and
- * everything downstream - the target size, the ledger claim, the composite
- * quad, the prepass projection - reads the latch. Reading the publish at each
- * of those would let a mid-present push change the rect between the target
- * that was allocated and the quad that samples it, which is the same torn-pair
- * failure one field down. */
-static float s_perf_rw = OVL_REGION_W, s_perf_rh = OVL_REGION_H;
-/** @brief Return the perf overlay region width latched for this present, in window-height units. */
-static float ovl_region_w(void) { return s_perf_rw; }
-/** @brief Return the perf overlay region height latched for this present, in window-height units. */
-static float ovl_region_h(void) { return s_perf_rh; }
-
-/* Where the user wants the perf block. Live-settable (--perf-position, the
- * knob row); the placement itself is resolved once per present below. */
-static int s_perf_anchor = OPENPETE_ANCHOR_TOP_LEFT;
-void openpete_native_set_perf_anchor(int a) {
-    if (a >= 0 && a < OPENPETE_ANCHOR_COUNT) s_perf_anchor = a;
-}
-int openpete_native_perf_anchor(void) { return s_perf_anchor; }
-
-/* The present's placement ledger. Reset at the top of the per-present resource
- * pass, then claimed in order: the persistent perf block first, the transient
- * toasts after, so chrome that is always there owns its corner and the thing
- * that comes and goes stacks away from it. */
-static openpete_anchor_ledger_t s_anchor_ledger;
-static float s_perf_ox, s_perf_oy;   /* the perf block's placed top-left */
-
-/** @brief Round an overlay-space length or offset to a whole output pixel.
- *
- * Overlay-space values are in units of the window height, so the value is
- * scaled by @p win_h, rounded half away from zero, and scaled back.
- * @param v Value in overlay space.
- * @param win_h Window height in pixels; a value not above 0 returns @p v
- *        unchanged.
- * @return The snapped value. */
-static float snap_px(float v, float win_h) {
-    if (win_h <= 0.0f) return v;
-    return (float)(int)(v * win_h + (v >= 0.0f ? 0.5f : -0.5f)) / win_h;
-}
-
-/* How long a tagged build holds its version line at full opacity, and how
- * long the fade out takes. An untagged build never leaves the hold. */
-#define VER_HOLD_NS  ((op_time_t)2000 * OP_NS_PER_MS)
-#define VER_FADE_NS  ((op_time_t)300  * OP_NS_PER_MS)
-
-/* The first present at which the line HAD geometry, which is where its dwell
- * starts. The glyph models come out of the game's own font, which is not in
- * RAM until the game has loaded it; a timer started at launch would run out
- * while there was still nothing to draw. */
-static op_time_t s_ver_birth = 0;
-/* The alpha and placement latched for this present, resolved once in the
- * layout pass so the ledger claim and the draw cannot disagree about whether
- * the line is up. */
-static int   s_ver_alpha8 = 0;
-static float s_ver_ox, s_ver_oy;
-
-/** @brief Return the smoothstep 3x^2 - 2x^3 of x clamped to 0..1. */
-static float ver_smoothstep(float x) {
-    if (x <= 0.0f) return 0.0f;
-    if (x >= 1.0f) return 1.0f;
-    return x * x * (3.0f - 2.0f * x);
-}
-
-/** @brief Return the version line's opacity for this present, 0 to 255.
- *
- * 0 while the line is disabled, has fewer than 3 glyph vertices, the window has
- * no size, or a recording without the stats override is active. The dwell clock
- * starts at the first present with geometry (s_ver_birth) and is reset if the
- * present clock goes backwards. An untagged build (openpete_build_tagged) stays
- * at 255; a tagged build holds 255 for VER_HOLD_NS then fades to 0 over
- * VER_FADE_NS along a smoothstep.
- * @return Alpha, 0 to 255. */
-static int version_overlay_alpha(void) {
-    if (!openpete_native_version_line_enabled() || s_ver_glyph_n < 3) return 0;
-    if (s_nr.win_w <= 0 || s_nr.win_h <= 0) return 0;
-    /* Chrome stays out of a --record video under the same override the stats
-     * block uses. */
-    if (openpete_record_active() && !fps_in_record_resolved()) return 0;
-
-    const op_time_t now = openpete_interp_present_now();
-    if (s_ver_birth == 0 || now < s_ver_birth) s_ver_birth = now;
-    if (!openpete_build_tagged()) return 255;   /* whole session */
-
-    const op_time_t age = now - s_ver_birth;
-    if (age >= VER_HOLD_NS + VER_FADE_NS) return 0;
-    if (age <= VER_HOLD_NS) return 255;
-    const float t = (float)((double)(age - VER_HOLD_NS) / (double)VER_FADE_NS);
-    int a8 = (int)((1.0f - ver_smoothstep(t)) * 255.0f + 0.5f);
-    if (a8 < 0) a8 = 0;
-    if (a8 > 255) a8 = 255;
-    return a8;
-}
-
-/** @brief Latch this present's overlay extents and place the stats block and the version line on the anchor ledger.
- *
- * Reads the published perf extent once into s_perf_rw and s_perf_rh, so the
- * supersample target, the composite quad and the projection agree for the
- * present, and snaps it to whole output pixels. Resets the anchor ledger to
- * the usable x range of the overlay aspect. When the stats overlay draws it
- * claims its anchor with margin 0 and snaps the placement to whole pixels.
- * It then resolves the version line's alpha (s_ver_alpha8) and, when
- * non-zero, claims the bottom-left anchor for a tagged build's line or the
- * bottom-centre anchor for an untagged build's, with margin 0, and snaps
- * that placement, before the toasts stack against what is left. Runs at the
- * top of the per-present resource pass. */
-static void overlay_layout_update(void) {
-    const float ph = (s_nr.win_h > 0) ? (float)s_nr.win_h : 0.0f;
-    openpete_native_get_overlay_extent(&s_perf_rw, &s_perf_rh);
-    /* Quantize the REGION to whole output pixels. The supersample target is
-     * allocated at round(region * win_h) * N texels, so a region whose pixel
-     * size is fractional makes the composite quad cover a slightly different
-     * area than the target holds - the resolve's N×N blocks then straddle
-     * output pixels and the glyph edges soften. */
-    s_perf_rw = snap_px(s_perf_rw, ph);
-    s_perf_rh = snap_px(s_perf_rh, ph);
-
-    float xlo, xhi;
-    openpete_anchor_usable_x(openpete_native_overlay_aspect(), &xlo, &xhi);
-    openpete_anchor_reset(&s_anchor_ledger, xlo, xhi);
-    if (perf_overlay_should_draw()) {
-        /* Margin 0: the perf REGION already carries its own padding
-         * (PERF_ORIGIN_X/Y inset the text inside it), so the block sits flush
-         * against the window edge exactly as it did before it moved onto the
-         * ledger. Charging it the standard margin too moved the readout ~5 px
-         * inward, off the frame edge and onto the picture - which reads as a
-         * loss of crispness, because olive-gold text over a bright sky has far
-         * less contrast than the same text over the frame's dark border. */
-        openpete_anchor_place(&s_anchor_ledger, s_perf_anchor,
-                              ovl_region_w(), ovl_region_h(), 0.0f,
-                              &s_perf_ox, &s_perf_oy);
-        /* And quantize the PLACEMENT. This is the half that regressed when the
-         * block moved onto the ledger: it used to sit at overlay (0,0), which
-         * is pixel-aligned by construction, and the ledger's margin put it at
-         * a fractional offset (0.012 * 480 = 5.76 px at the default window).
-         * A fractional translation shifts EVERY source block off its output
-         * pixel, which reads as a soft counter - the same 1:1
-         * output-pixel-to-block rule the toast quads already follow. */
-        s_perf_ox = snap_px(s_perf_ox, ph);
-        s_perf_oy = snap_px(s_perf_oy, ph);
-    }
-    /* The version line claims next: persistent chrome, so it settles before
-     * the transient toasts and they stack away from it. Margin 0 for the same
-     * reason as the perf block - the region carries its own inset. */
-    s_ver_alpha8 = version_overlay_alpha();
-    if (s_ver_alpha8 > 0) {
-        float vw, vh;
-        version_region(&vw, &vh);
-        /* A release's brief line sits bottom left; an untagged build's
-         * whole-session line sits bottom centre. */
-        const openpete_anchor_t ver_anchor = openpete_build_tagged()
-            ? OPENPETE_ANCHOR_BOTTOM_LEFT : OPENPETE_ANCHOR_BOTTOM_CENTER;
-        openpete_anchor_place(&s_anchor_ledger, ver_anchor,
-                              snap_px(vw, ph), snap_px(vh, ph), 0.0f,
-                              &s_ver_ox, &s_ver_oy);
-        s_ver_ox = snap_px(s_ver_ox, ph);
-        s_ver_oy = snap_px(s_ver_oy, ph);
-    }
-}
-
-/** @brief Create or resize one text block's supersample target at OVL_SS_FACTOR times its region.
- *
- * The region is converted to pixels through the window height, and each
- * dimension is clamped to the device's largest image. The target is
- * destroyed and reallocated only when the pixel size changes, with a device
- * wait-idle, so the function runs outside a frame. A NULL target afterwards
- * leaves the caller on its 1x fallback. Shared by the stats block and the
- * version line, which differ only in their region and their name.
- * @param tex Target slot; replaced on a size change.
- * @param cur_w Recorded target width, updated on a size change.
- * @param cur_h Recorded target height, updated on a size change.
- * @param region_w Region width in window-height units.
- * @param region_h Region height in window-height units.
- * @param what Block name for the allocation log line.
- * @return true when the target was replaced (its contents are undefined). */
-static bool ensure_text_ss_target(rhi_texture **tex, int *cur_w, int *cur_h,
-                                  float region_w, float region_h,
-                                  const char *what) {
-    int rw = (int)(region_w * (float)s_nr.win_h + 0.5f);
-    int rh = (int)(region_h * (float)s_nr.win_h + 0.5f);
-    if (rw < 1) rw = 1;
-    if (rh < 1) rh = 1;
-    int want_w = rw * OVL_SS_FACTOR, want_h = rh * OVL_SS_FACTOR;
-    uint32_t maxdim = rhi_max_image_dimension(s_nr.dev);
-    if ((uint32_t)want_w > maxdim) want_w = (int)maxdim;
-    if ((uint32_t)want_h > maxdim) want_h = (int)maxdim;
-    if (*tex && *cur_w == want_w && *cur_h == want_h) return false;
-    rhi_wait_idle(s_nr.dev);
-    if (*tex) { rhi_destroy_texture(s_nr.dev, *tex); *tex = NULL; }
-    *tex = rhi_create_render_target(s_nr.dev, (uint32_t)want_w, (uint32_t)want_h);
-    *cur_w = want_w; *cur_h = want_h;
-    if (*tex)
-        OPL_INFO_F("native", "%s SS target %dx%d (%d×)", what, want_w, want_h, OVL_SS_FACTOR);
-    return true;
-}
-
-
-/** @brief Report whether two stats-overlay raster keys are equal.
- * @param a A key.
- * @param b A key.
- * @return true when every field matches. */
-static bool ovl_ss_key_eq(const ovl_ss_key_t *a, const ovl_ss_key_t *b) {
-    return a->list == b->list && a->gen == b->gen && a->rw == b->rw && a->rh == b->rh &&
-           a->pipe == b->pipe;
-}
-
-/** @brief Size the stats overlay supersample target and rebuild its composite quad.
- *
- * ovl_ss is (re)created at OVL_SS_FACTOR times the overlay region. The
- * composite quad, the overlay's screen rect in offscreen NDC, is rebuilt
- * when the window size, the overlay anchor or the region size changed, never
- * per present. Creation and the quad rewrite wait for the device to idle, so
- * the call belongs outside a frame, beside ensure_ss_rtt. No effect when the
- * resolve pipeline or the quad buffer failed at init (draw_perf_overlay then
- * takes the 1x path) or the window has no extent. */
-static void ensure_ovl_ss(void) {
-    if (!s_nr.ovl_resolve_pipe || !s_nr.ovl_quad_vb || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
-    if (ensure_text_ss_target(&s_nr.ovl_ss, &s_nr.ovl_ss_w, &s_nr.ovl_ss_h,
-                              ovl_region_w(), ovl_region_h(), "stats overlay"))
-        s_nr.ovl_ss_gen++;
-    /* Composite quad - the overlay's screen rect in offscreen NDC. Left edge sits
-     * at overlay-x = want_ox (0 = flush top-left; shifted right of the panel while
-     * the menu is open, see perf_overlay_ox). Rect width is win_h-relative (glyph x
-     * uses win_h), so its NDC width scales by win_h/win_w; UV 0..1 maps the whole
-     * SS target (v0 top, top-down). Rebuilt on resize OR when the offset changes
-     * (menu open/close) - never per-frame, so the wait_idle stays rare. */
-    float want_ox = s_perf_ox, want_oy = s_perf_oy;
-    float want_rw = ovl_region_w();
-    float want_rh = ovl_region_h();
-    if (s_nr.ovl_quad_win_w != s_nr.win_w || s_nr.ovl_quad_win_h != s_nr.win_h ||
-        s_nr.ovl_quad_ox != want_ox || s_nr.ovl_quad_oy != want_oy ||
-        s_nr.ovl_quad_rw != want_rw || s_nr.ovl_quad_rh != want_rh) {
-        float ax = 2.0f * (float)s_nr.win_h / (float)s_nr.win_w;
-        float rw_ndc = want_rw * ax;
-        float rh_ndc = want_rh * 2.0f;
-        float nx_left = want_ox * ax - 1.0f;
-        float ny_top  = 1.0f - want_oy * 2.0f;
-        rhi_vertex q[6];
-        build_panel(q, nx_left + rw_ndc * 0.5f, ny_top - rh_ndc * 0.5f,
-                    rw_ndc * 0.5f, rh_ndc * 0.5f, 0.0f, 0.0f, 1.0f, 1.0f);
-        /* Single (non-ring) VB rewritten only on resize / anchor move: an
-         * in-flight frame may still read it - fully sync first (like panels_vb).
-         * The anchor moves on a menu open/close, a stats-level switch or a
-         * user setting, never per present, so the idle stays rare. */
-        rhi_wait_idle(s_nr.dev);
-        rhi_update_buffer(s_nr.ovl_quad_vb, q, sizeof(q));
-        s_nr.ovl_quad_win_w = s_nr.win_w; s_nr.ovl_quad_win_h = s_nr.win_h;
-        s_nr.ovl_quad_ox = want_ox; s_nr.ovl_quad_oy = want_oy;
-        s_nr.ovl_quad_rw = want_rw; s_nr.ovl_quad_rh = want_rh;
-    }
-}
-
-/** @brief Render the stats overlay glyphs into ovl_ss at OVL_SS_FACTOR, cleared transparent, when the target does not already hold them.
- *
- * The pass is its own render-target pass, so it runs before the offscreen
- * pass opens; render passes do not nest. draw_perf_overlay composites the
- * result. The raster is skipped while its key (ovl_ss_key_t: glyph list,
- * target generation, region, pipe) equals the one the target was last
- * rasterized with, so the readout re-rasterizes when its text or layout
- * changes, not every present. No-op unless the supersample path is ready
- * and the overlay draws on this present. */
-static void prepare_perf_overlay_ss(void) {
-    if (!ovl_ss_ready() || !perf_overlay_should_draw()) return;
-    const ovl_ss_key_t key = { s_overlay_glyph_stage.taken, s_nr.ovl_ss_gen, ovl_region_w(),
-                               ovl_region_h(), s_nr.gouraud_pipe };
-    if (ovl_ss_key_eq(&key, &s_nr.ovl_ss_held)) {
-        s_nr.ovl_ss_reused++;
-        return;
-    }
-    rhi_begin_render_target(s_nr.dev, s_nr.ovl_ss, 0.0f, 0.0f, 0.0f, 0.0f);  /* transparent */
-    draw_overlay_glyphs_3d(2.0f / ovl_region_w(), 2.0f / ovl_region_h(), 0.0f, 0.0f);
-    rhi_end_render_target(s_nr.dev, s_nr.ovl_ss);
-    s_nr.ovl_ss_held = key;
-    s_nr.ovl_ss_rasters++;
-}
-
-/** @brief Composite the stats overlay into the currently open offscreen pass.
- *
- * On the supersample path the ovl_ss target the pre-pass built is
- * box-downsampled and straight-alpha-blended through ovl_resolve_pipe.
- * Without it the glyphs draw directly at 1x, aliased, at the stats block's
- * placement offset (s_perf_ox, s_perf_oy). */
-static void draw_perf_overlay(void) {
-    if (!perf_overlay_should_draw()) return;
-    if (ovl_ss_ready()) {
-        rhi_reset_scissor(s_nr.dev);
-        bind_scene_pipe(s_nr.ovl_resolve_pipe);
-        rhi_bind_vram(s_nr.dev, s_nr.ovl_ss);
-        push_overlay_resolve(OVL_SS_FACTOR, OVL_OUTLINE_PX);
-        rhi_bind_vertex_buffer(s_nr.dev, s_nr.ovl_quad_vb);
-        rhi_draw(s_nr.dev, 6, 0);
-    } else {
-        draw_overlay_glyphs_3d(2.0f * (float)s_nr.win_h / (float)s_nr.win_w, 2.0f,
-                               s_perf_ox, s_perf_oy);
-    }
-}
-
-/** @brief Create the version line's GPU resources on the first present that draws the line.
- *
- * Creates the glyph buffer and the composite quad, then sizes the
- * supersample target to the published region when the overlay resolve
- * pipeline exists (without it the line draws at 1x and needs no target).
- * Returns early while the line's alpha is zero, so a run that never shows
- * the line allocates none of them and bring-up has no extra resources to
- * unwind; the target is sized only once a region has been published (a
- * region of zero extent leaves it unsized). It creates resources and can
- * wait the device idle, so it runs in the per-present resource pass, outside
- * a render pass. */
-static void ensure_version_ss(void) {
-    if (!s_nr.dev || s_ver_alpha8 <= 0 || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
-    if (!s_nr.version_vb)
-        s_nr.version_vb = rhi_create_vertex_buffer_dynamic(s_nr.dev,
-                                                           sizeof(rhi_vertex) * VER_MAX_VERTS);
-    if (!s_nr.ver_quad_vb)
-        s_nr.ver_quad_vb = rhi_create_vertex_buffer_dynamic(s_nr.dev, sizeof(rhi_vertex) * 6);
-    if (!s_nr.ovl_resolve_pipe) return;   /* 1x fallback; no target to size */
-    float vw, vh;
-    version_region(&vw, &vh);
-    if (vw <= 0.0f || vh <= 0.0f) return;
-    (void)ensure_text_ss_target(&s_nr.ver_ss, &s_nr.ver_ss_w, &s_nr.ver_ss_h,
-                                vw, vh, "version line");
-}
-
-/** @brief Return whether the version line's supersample resources all exist. */
-static bool ver_ss_ready(void) {
-    return s_nr.ovl_resolve_pipe && s_nr.ver_quad_vb && s_nr.ver_ss && s_nr.version_vb;
-}
-
-/** @brief Render the version-line glyphs into ver_ss at OVL_SS_FACTOR, cleared transparent.
- *
- * The pass is its own render-target pass, so it runs before the offscreen
- * pass opens, beside the stats block's. The glyphs go in opaque and
- * region-local; the fade is applied to the composite quad, so the
- * supersampled coverage is resolved once and then scaled as a whole. No-op
- * while the supersample resources are not up, the line's alpha is zero, or
- * no region has been published. */
-static void prepare_version_ss(void) {
-    if (!ver_ss_ready() || s_ver_alpha8 <= 0) return;
-    float vw, vh;
-    version_region(&vw, &vh);
-    if (vw <= 0.0f || vh <= 0.0f) return;
-    rhi_begin_render_target(s_nr.dev, s_nr.ver_ss, 0.0f, 0.0f, 0.0f, 0.0f);
-    draw_glyph_list_3d(s_ver_glyph_verts, s_ver_glyph_n,
-                       s_nr.version_vb, VER_MAX_VERTS,
-                       2.0f / vw, 2.0f / vh, 0.0f, 0.0f, NULL, -1);
-    rhi_end_render_target(s_nr.dev, s_nr.ver_ss);
-}
-
-/** @brief Composite the version line into the currently open offscreen pass.
- *
- * The line lands at the placement and alpha the layout pass latched:
- * box-downsample the
- * supersampled target and straight-alpha-blend it, the same route the stats
- * readout takes, with the fade carried by the quad's tint. Fallback when the
- * supersample resources are not up: the glyphs at 1x through the
- * alpha-blended untextured HUD pipe, where the fade is the vertex alpha.
- * s_ver_drawn counts each draw. */
-static void draw_version_overlay(void) {
-    if (s_ver_alpha8 <= 0) return;
-    const float ax = 2.0f * (float)s_nr.win_h / (float)s_nr.win_w;
-    if (!ver_ss_ready()) {
-        rhi_pipeline *pipe = s_nr.gouraud_hud_pipes[NR_BLEND_AVG];
-        if (!pipe || !s_nr.version_vb) return;
-        if (draw_glyph_list_3d(s_ver_glyph_verts, s_ver_glyph_n,
-                               s_nr.version_vb, VER_MAX_VERTS, ax, 2.0f,
-                               s_ver_ox, s_ver_oy, pipe, s_ver_alpha8))
-            s_ver_drawn++;
-        return;
-    }
-    float vw, vh;
-    version_region(&vw, &vh);
-    if (vw <= 0.0f || vh <= 0.0f) return;
-    const float rw_ndc = vw * ax, rh_ndc = vh * 2.0f;
-    const float nx_left = s_ver_ox * ax - 1.0f, ny_top = 1.0f - s_ver_oy * 2.0f;
-    rhi_vertex q[6];
-    build_panel_tinted(q, nx_left + rw_ndc * 0.5f, ny_top - rh_ndc * 0.5f,
-                       rw_ndc * 0.5f, rh_ndc * 0.5f, 0.0f, 0.0f, 1.0f, 1.0f,
-                       0x00FFFFFFu | ((uint32_t)s_ver_alpha8 << 24));
-    rhi_update_buffer(s_nr.ver_quad_vb, q, sizeof(q));
-    rhi_reset_scissor(s_nr.dev);
-    bind_scene_pipe(s_nr.ovl_resolve_pipe);
-    rhi_bind_vram(s_nr.dev, s_nr.ver_ss);
-    push_overlay_resolve(OVL_SS_FACTOR, OVL_OUTLINE_PX);
-    rhi_bind_vertex_buffer(s_nr.dev, s_nr.ver_quad_vb);
-    rhi_draw(s_nr.dev, 6, 0);
-    s_ver_drawn++;   /* engagement counter */
-}
-
-/* --- in-game settings menu overlay -----------------------------------------
- * Drawn on the live vk present's resolved 1× offscreen, same overlay space and
- * gating as the FPS overlay. Reproduces the PSX pause-menu frame: a subtractive
- * dark panel (matching the game's ABR-2 box), an opaque gold border, and an
- * alpha row highlight on the cursor. Glyph text lands in a later step. One
- * upload to menu_vb, drawn as blend-mode spans (single upload -> all spans read
- * consistent data from the per-frame ring slot). */
-
-/** @brief Append an overlay-space rectangle to a vertex buffer as two triangles in the offscreen's NDC.
- *
- * Overlay space has x in window-height units and y in [0,1], origin top
- * left; it maps to NDC as (x * ax - 1, 1 - y * ay), the map of the FPS
- * overlay's 1x path (ax = 2 * win_h / win_w, ay = 2). The vertices carry
- * view-Z 1 (the near guard) and W 1. Colour byte order is R, G, B, A.
- * @param buf Vertex buffer of MENU_MAX_VERTS entries.
- * @param n Vertices already in @p buf.
- * @param ax Overlay-to-NDC scale x.
- * @param ay Overlay-to-NDC scale y.
- * @param x0 Left edge.
- * @param y0 Top edge.
- * @param x1 Right edge.
- * @param y1 Bottom edge.
- * @param rgba Vertex colour.
- * @return The new vertex count, @p n unchanged when six more do not fit. */
-static int menu_push_quad(rhi_vertex* buf, int n, float ax, float ay,
-                          float x0, float y0, float x1, float y1, uint32_t rgba) {
-    if (n + 6 > MENU_MAX_VERTS) return n;
-    const float nx0 = x0 * ax - 1.0f, nx1 = x1 * ax - 1.0f;
-    const float ny0 = 1.0f - y0 * ay, ny1 = 1.0f - y1 * ay;
-    /* Screen-space quad: view-Z 1 (the near guard), W 1. */
-    const rhi_vertex tl = { .x = nx0, .y = ny0, .z = 1.0f, .rgba = rgba, .w = 1.0f };
-    const rhi_vertex tr = { .x = nx1, .y = ny0, .z = 1.0f, .rgba = rgba, .w = 1.0f };
-    const rhi_vertex bl = { .x = nx0, .y = ny1, .z = 1.0f, .rgba = rgba, .w = 1.0f };
-    const rhi_vertex br = { .x = nx1, .y = ny1, .z = 1.0f, .rgba = rgba, .w = 1.0f };
-    buf[n++] = tl; buf[n++] = tr; buf[n++] = bl;
-    buf[n++] = tr; buf[n++] = br; buf[n++] = bl;
-    return n;
-}
-
-/** @brief Draw the settings menu's glyph and border layer into the current render pass.
- *
- * The vertices (s_menu_glyph_verts) map from overlay space to NDC as
- * (x * ax - 1, 1 - y * ay) and draw through the opaque gouraud pipe after a
- * local depth clear, so the 3D glyph faces Z-sort among themselves on top of
- * what is already drawn. The panel is flush at the overlay origin, so one
- * map serves the 1x offscreen (ax = 2 * win_h / win_w, ay = 2) and the
- * menu_ss supersample pre-pass (ax = 2 / panel_w, ay = 2 / panel_h, where
- * the panel fills the target).
- * @param ax Overlay-to-NDC scale x.
- * @param ay Overlay-to-NDC scale y. */
-static void draw_menu_glyphs_3d(float ax, float ay) {
-    if (s_menu_glyph_n < 3 || !s_nr.menu_glyph_vb || !s_nr.gouraud_pipe) return;
-    static rhi_vertex gbuf[MENU_GLYPH_MAX];
-    int gn = 0;
-    for (int i = 0; i < s_menu_glyph_n && gn < MENU_GLYPH_MAX; i++) {
-        const openpete_hud_vert *v = &s_menu_glyph_verts[i];
-        gbuf[gn].x = v->x * ax - 1.0f;
-        gbuf[gn].y = 1.0f - v->y * ay;
-        gbuf[gn].z = v->z; gbuf[gn].u = 0.0f; gbuf[gn].v = 0.0f;
-        gbuf[gn].rgba = v->rgba; gbuf[gn].koff = 0.0f; gbuf[gn].sx = 0.0f; gbuf[gn].sy = 0.0f;
-        gbuf[gn].w = v->z;
-        gn++;
-    }
-    gn -= gn % 3;
-    if (gn <= 0) return;
-    rhi_update_buffer(s_nr.menu_glyph_vb, gbuf, (size_t)gn * sizeof(rhi_vertex));
-    rhi_reset_scissor(s_nr.dev);
-    rhi_clear_depth(s_nr.dev);
-    bind_scene_pipe(s_nr.gouraud_pipe);
-    rhi_bind_vertex_buffer(s_nr.dev, s_nr.menu_glyph_vb);
-    rhi_draw(s_nr.dev, (uint32_t)gn, 0);
-}
-
-/** @brief Return whether the settings-menu glyph supersample path is usable.
- *
- * @return true when ovl_resolve_pipe, menu_quad_vb and menu_ss all exist. */
-static bool menu_ss_ready(void) {
-    return s_nr.ovl_resolve_pipe && s_nr.menu_quad_vb && s_nr.menu_ss;
-}
-
-/** @brief Create or resize menu_ss at MENU_SS_FACTOR times the settings-menu panel and rebuild its composite quad on a resize.
- *
- * The target is allocated only while the menu is open, since it is large,
- * and is kept after the menu closes. Each dimension is clamped to the
- * device's largest image. The composite quad is the panel rectangle, flush
- * top left, in offscreen NDC, with UV 0..1 over the whole target; it is
- * rebuilt when the window size changes. Creates GPU resources and waits
- * idle, so it runs outside a frame beside ensure_ovl_ss. No-op when the
- * supersample pipe or quad failed at init or the window size is unknown. */
-static void ensure_menu_ss(void) {
-    if (!s_nr.ovl_resolve_pipe || !s_nr.menu_quad_vb || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
-    if (!openpete_menu_is_open()) return;   /* don't allocate the big target until needed */
-    openpete_menu_layout_t L; openpete_menu_get_layout(&L);
-    const float pw = L.panel_x1 - L.panel_x0, ph = L.panel_y1 - L.panel_y0;
-    int rw = (int)(pw * (float)s_nr.win_h + 0.5f);
-    int rh = (int)(ph * (float)s_nr.win_h + 0.5f);
-    if (rw < 1) rw = 1;
-    if (rh < 1) rh = 1;
-    int want_w = rw * MENU_SS_FACTOR, want_h = rh * MENU_SS_FACTOR;
-    uint32_t maxdim = rhi_max_image_dimension(s_nr.dev);
-    if ((uint32_t)want_w > maxdim) want_w = (int)maxdim;
-    if ((uint32_t)want_h > maxdim) want_h = (int)maxdim;
-    if (!s_nr.menu_ss || s_nr.menu_ss_w != want_w || s_nr.menu_ss_h != want_h) {
-        rhi_wait_idle(s_nr.dev);
-        if (s_nr.menu_ss) { rhi_destroy_texture(s_nr.dev, s_nr.menu_ss); s_nr.menu_ss = NULL; }
-        s_nr.menu_ss = rhi_create_render_target(s_nr.dev, (uint32_t)want_w, (uint32_t)want_h);
-        s_nr.menu_ss_w = want_w; s_nr.menu_ss_h = want_h;
-        if (s_nr.menu_ss)
-            OPL_INFO_F("native", "settings-menu SS target %dx%d (%d×)", want_w, want_h, MENU_SS_FACTOR);
-    }
-    /* Composite quad - the panel rect (flush top-left) in offscreen NDC; UV 0..1
-     * over the whole SS target (v0 top, top-down). Same construction as ovl_quad. */
-    if (s_nr.menu_quad_win_w != s_nr.win_w || s_nr.menu_quad_win_h != s_nr.win_h) {
-        float rw_ndc = pw * (float)s_nr.win_h / (float)s_nr.win_w * 2.0f;
-        float rh_ndc = ph * 2.0f;
-        rhi_vertex q[6];
-        build_panel(q, -1.0f + rw_ndc * 0.5f, 1.0f - rh_ndc * 0.5f,
-                    rw_ndc * 0.5f, rh_ndc * 0.5f, 0.0f, 0.0f, 1.0f, 1.0f);
-        rhi_wait_idle(s_nr.dev);
-        rhi_update_buffer(s_nr.menu_quad_vb, q, sizeof(q));
-        s_nr.menu_quad_win_w = s_nr.win_w; s_nr.menu_quad_win_h = s_nr.win_h;
-    }
-}
-
-/** @brief Render the settings menu's glyph and border layer into menu_ss at MENU_SS_FACTOR, cleared transparent.
- *
- * The pass is its own render-target pass, so it runs before the offscreen
- * pass opens. The layer is mapped over the menu panel's rect. No-op unless
- * the supersample path is ready, the menu is open and at least one glyph
- * triangle is built. */
-static void prepare_menu_ss(void) {
-    if (!menu_ss_ready() || !openpete_menu_is_open() || s_menu_glyph_n < 3) return;
-    openpete_menu_layout_t L; openpete_menu_get_layout(&L);
-    const float pw = L.panel_x1 - L.panel_x0, ph = L.panel_y1 - L.panel_y0;
-    rhi_begin_render_target(s_nr.dev, s_nr.menu_ss, 0.0f, 0.0f, 0.0f, 0.0f);  /* transparent */
-    draw_menu_glyphs_3d(2.0f / pw, 2.0f / ph);
-    rhi_end_render_target(s_nr.dev, s_nr.menu_ss);
-}
-
-/** @brief Draw the settings menu panel and its glyph layer over the composed image.
- *
- * Returns when the menu is closed, the menu buffer is missing or the window
- * has no extent. The panel is one subtractive gray quad (RGB 112,112,112)
- * matching the game's own message box. The glyph and border layer then
- * composites from the supersampled menu_ss layer that prepare_menu_ss built
- * when that path is ready, with a MENU_OUTLINE_PX dark outline around the
- * glyphs (the border's vertices carry OPENPETE_HUD_ALPHA_NO_OUTLINE and take
- * none), else draws directly as depth-isolated 3D glyphs without one.
- * @return The glyph-layer vertices drawn, 0 when no glyph layer drew. */
-static int draw_menu_overlay(void) {
-    if (!openpete_menu_is_open() || !s_nr.menu_vb || s_nr.win_w <= 0 || s_nr.win_h <= 0)
-        return 0;
-    openpete_menu_layout_t L;
-    openpete_menu_get_layout(&L);
-    const float ax = 2.0f * (float)s_nr.win_h / (float)s_nr.win_w;
-    const float ay = 2.0f;
-
-    static rhi_vertex buf[MENU_MAX_VERTS];
-    int n = 0;
-
-    /* Panel - subtractive gray RGB(112,112,112), the exact colour Spyro's own
-     * dialog/message box uses (func_8001860C setRGB0 0x70,0x70,0x70 under ABR
-     * mode 2 B-F; verified live as the Magic Crafters balloonist box: a cat=5
-     * HUD_PANEL bl=3 tri, rgba=FF707070). The sub pipe ignores alpha. */
-    const int sub0 = n;
-    n = menu_push_quad(buf, n, ax, ay, L.panel_x0, L.panel_y0, L.panel_x1, L.panel_y1, 0xFF707070u);
-    const int sub_n = n - sub0;
-
-    /* No selection bar: the selected row is marked by its per-glyph yaw wobble
-     * (like the game's pause menu), so there is no highlight quad. The gold
-     * border is built game-side (text_moby_native_menu / emit_menu_border) as a
-     * lit frame and arrives through the depth-isolated glyph pass below. */
-
-    if (n <= 0) return 0;
-    rhi_update_buffer(s_nr.menu_vb, buf, (size_t)n * sizeof(rhi_vertex));
-    rhi_reset_scissor(s_nr.dev);
-
-    if (sub_n > 0 && s_nr.gouraud_hud_pipes[NR_BLEND_SUB]) {
-        bind_scene_pipe(s_nr.gouraud_hud_pipes[NR_BLEND_SUB]);
-        rhi_bind_vertex_buffer(s_nr.dev, s_nr.menu_vb);
-        rhi_draw(s_nr.dev, (uint32_t)sub_n, (uint32_t)sub0);
-    }
-
-    /* Menu glyph text (row labels/values/title) + the lit gold frame, both pushed
-     * game-side (text_moby_native_menu). SS path: composite the supersampled layer
-     * that prepare_menu_ss built - box-downsample + straight-alpha blend over the
-     * panel via the FPS overlay's resolve pipe (anti-aliased 3D text). 1× fallback:
-     * draw the glyphs directly (depth-isolated), the original crisp-but-aliased
-     * path. Either way the glyphs sit on top of the panel. */
-    if (menu_ss_ready() && s_menu_glyph_n >= 3) {
-        rhi_reset_scissor(s_nr.dev);
-        bind_scene_pipe(s_nr.ovl_resolve_pipe);
-        rhi_bind_vram(s_nr.dev, s_nr.menu_ss);
-        push_overlay_resolve(MENU_SS_FACTOR, MENU_OUTLINE_PX);
-        rhi_bind_vertex_buffer(s_nr.dev, s_nr.menu_quad_vb);
-        rhi_draw(s_nr.dev, 6, 0);
-    } else {
-        draw_menu_glyphs_3d(2.0f * (float)s_nr.win_h / (float)s_nr.win_w, 2.0f);
-    }
-    return s_menu_glyph_n >= 3 ? s_menu_glyph_n : 0;
-}
-
-/* --- OSD toast overlay ---------------------------------------------------
- * Same machinery as the settings menu - 3D gold glyphs and a lit gold frame
- * supersampled into an offscreen RGBA layer, then box-downsampled and
- * alpha-composited over the frame - but with N independently-faded boxes
- * instead of one panel. The differences are the fixed slot grid (so nothing
- * reallocates while toasts come and go) and the per-toast alpha, which rides
- * the composite quad's VERTEX COLOUR rather than a push constant: the resolve
- * shader already had the input declared and unused, and the quads are rebuilt
- * every present anyway, so per-toast fade costs literally nothing extra. */
-
-/* Toasts composited, cumulative; logged at shutdown. */
-static unsigned s_osd_composited = 0;
-unsigned openpete_native_osd_composited(void) { return s_osd_composited; }
-void openpete_native_osd_count_dropped(int verts) {
-    if (verts <= 0) return;
-    if (s_osd_glyph_clamped == 0)
-        OPL_WARN_F("native", "OSD glyph builder refused %d vert(s) for want of budget", verts);
-    s_osd_glyph_clamped += (unsigned long long)verts;
-}
-unsigned long long openpete_native_osd_clamped(void) { return s_osd_glyph_clamped; }
-
-/** @brief Return whether every resource the OSD toast composite needs exists.
- *
- * Requires the overlay resolve pipe, the quad and panel vertex buffers and
- * the osd_ss slot grid.
- * @return true when all four are present. */
-static bool osd_ss_ready(void) {
-    return s_nr.ovl_resolve_pipe && s_nr.osd_quad_vb && s_nr.osd_panel_vb &&
-           s_nr.osd_ss;
-}
-
-/** @brief Return whether OSD toasts draw on this present.
- *
- * Toasts draw when the OSD is enabled, except while --record is active: the
- * video serves as ground truth for mod-shader A/Bs and carries no chrome
- * unless fps_in_record_resolved allows it, the rule and override the stats
- * overlay uses.
- * @return true when toasts draw. */
-static bool osd_should_draw(void) {
-    if (!openpete_osd_enabled()) return false;
-    if (openpete_record_active() && !fps_in_record_resolved()) return false;
-    return true;
-}
-
-/** @brief Create or resize osd_ss, the OSD toast slot grid, on a window resize.
- *
- * The grid is OSD_SLOT_W by OSD_GRID_H window-height units at
- * OSD_SS_FACTOR; the builder packs the toasts into it top to bottom, each
- * at a whole 1x pixel row. It is sized from the maxima, never from the live
- * toasts: sizing to content would rebuild the target, and wait the device
- * idle, on every arrival, expiry and coalescing repaint, which is once per
- * keypress while a value is held down. Each dimension is clamped to the
- * device's largest image. The grid size in 1x pixels is stored in
- * osd_slot_px. The grid is
- * first allocated when a toast is live and is kept afterwards. No-op when
- * the OSD is disabled, the resolve pipe failed at init, or the window size
- * is unknown. Runs outside a frame. */
-static void ensure_osd_ss(void) {
-    if (!s_nr.ovl_resolve_pipe || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
-    if (!openpete_osd_enabled()) return;
-    /* Lazy like menu_ss: the grid is large, and a session that never raises a
-     * toast should never pay for it. */
-    if (!s_nr.osd_ss && !openpete_osd_any_live()) return;
-
-    int sw = (int)(OSD_SLOT_W * (float)s_nr.win_h + 0.5f);
-    int sh = (int)(OSD_GRID_H * (float)s_nr.win_h + 0.5f);
-    if (sw < 1) sw = 1;
-    if (sh < 1) sh = 1;
-    int want_w = sw * OSD_SS_FACTOR;
-    int want_h = sh * OSD_SS_FACTOR;
-    uint32_t maxdim = rhi_max_image_dimension(s_nr.dev);
-    if ((uint32_t)want_w > maxdim) { want_w = (int)maxdim; sw = want_w / OSD_SS_FACTOR; }
-    if ((uint32_t)want_h > maxdim) { want_h = (int)maxdim; sh = want_h / OSD_SS_FACTOR; }
-    if (s_nr.osd_ss && s_nr.osd_ss_w == want_w && s_nr.osd_ss_h == want_h) return;
-    rhi_wait_idle(s_nr.dev);
-    if (s_nr.osd_ss) { rhi_destroy_texture(s_nr.dev, s_nr.osd_ss); s_nr.osd_ss = NULL; }
-    s_nr.osd_ss = rhi_create_render_target(s_nr.dev, (uint32_t)want_w, (uint32_t)want_h);
-    s_nr.osd_ss_w = want_w; s_nr.osd_ss_h = want_h;
-    s_nr.osd_slot_px = (uint64_t)(uint32_t)sw | ((uint64_t)(uint32_t)sh << 32);
-    if (s_nr.osd_ss)
-        OPL_INFO_F("native", "OSD SS grid %dx%d (%dx%d px of toast rows, %d×)",
-                   want_w, want_h, sw, sh, OSD_SS_FACTOR);
-}
-
-/** @brief Render every live toast's border and text into the osd_ss grid at OSD_SS_FACTOR.
- *
- * The pass is its own render-target pass, so it runs before the offscreen
- * pass opens. The glyphs arrive in target-local overlay space (a toast at
- * row r at y = r / window height), so one linear map covers the whole grid. The published
- * glyph list is read under the OSD publish mutex for the whole draw. No-op
- * unless the grid is ready, toasts draw on this present, at least one glyph
- * triangle is published and the slot extent is known. */
-static void prepare_osd_ss(void) {
-    if (!osd_ss_ready() || !osd_should_draw()) return;
-    int n;
-    SDL_LockMutex(osd_pub_mx());
-    n = s_osd_glyph_n;
-    SDL_UnlockMutex(osd_pub_mx());
-    if (n < 3) return;
-    float sw, px;
-    int rows;
-    openpete_native_osd_slot_extent(&sw, &px, &rows);
-    if (sw <= 0.0f || rows <= 0) return;
-    const float sh = px * (float)rows;
-    rhi_begin_render_target(s_nr.dev, s_nr.osd_ss, 0.0f, 0.0f, 0.0f, 0.0f);  /* transparent */
-    /* The lock spans the draw rather than a copy-out: what it protects is a
-     * ~400 KB vertex array, and copying it a second time every present to
-     * shorten the hold is the more expensive trade. Inside is a buffer update
-     * and a draw call - command-buffer recording, microseconds - and the
-     * publish it can block happens once per sim tick. Nothing else is taken
-     * under it, so there is no lock order to get wrong. */
-    SDL_LockMutex(osd_pub_mx());
-    draw_glyph_list_3d(s_osd_glyph_verts, s_osd_glyph_n,
-                       s_nr.osd_glyph_vb, OSD_GLYPH_MAX,
-                       2.0f / sw, 2.0f / sh, 0.0f, 0.0f,
-                       NULL, -1);
-    SDL_UnlockMutex(osd_pub_mx());
-    rhi_end_render_target(s_nr.dev, s_nr.osd_ss);
-}
-
-/** @brief Composite the OSD toasts into the currently open offscreen pass.
- *
- * Per toast a 1x subtractive panel draws, then the slot's supersampled
- * sub-rect at the toast's alpha. Placement goes through the anchor ledger,
- * so the stats block, which claims first, is never overprinted. The toast
- * state machine (openpete_osd_present_update) advances on the present clock
- * before the draw gates, so toasts expire on schedule while a --record
- * capture or a missing supersample grid suppresses their pixels. */
-static void draw_osd_overlay(void) {
-    if (s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
-
-    /* Take the published table first: it is what says which toasts have
-     * geometry at all, and the state machine must not start a toast's timer
-     * before it can be seen. */
-    openpete_osd_slot_t slots[OPENPETE_OSD_MAX];
-    int nslots;
-    SDL_LockMutex(osd_pub_mx());
-    nslots = s_osd_slot_n;
-    memcpy(slots, s_osd_slots, sizeof slots);
-    SDL_UnlockMutex(osd_pub_mx());
-    if (nslots <= 0) return;
-
-    openpete_osd_ready_t ready[OPENPETE_OSD_MAX];
-    for (int i = 0; i < nslots; i++) {
-        ready[i].id    = slots[i].id;
-        ready[i].box_h = slots[i].box_h;
-    }
-    openpete_osd_view_t view[OPENPETE_OSD_MAX];
-    const int nv = openpete_osd_present_update(openpete_interp_present_now(),
-                                               ready, nslots,
-                                               view, OPENPETE_OSD_MAX);
-    /* The state machine is advanced ABOVE the draw gates, deliberately.
-     * Returning early when the toasts are merely not being DRAWN - during a
-     * --record capture, or before the supersample grid comes up - would stop
-     * time for them: nothing would expire, the ring would fill with toasts
-     * frozen mid-life, and the whole stale pile would appear at once when
-     * drawing resumed. They now live and die on schedule; only the pixels are
-     * suppressed. */
-    if (nv <= 0 || !osd_ss_ready() || !osd_should_draw()) return;
-
-    int slot_px_w, slot_px_h;   /* the grid, 1x pixels */
-    osd_slot_px(&slot_px_w, &slot_px_h);
-    if (slot_px_w <= 0 || slot_px_h <= 0) return;
-    const int   anchor = openpete_osd_anchor();
-    const float ax   = 2.0f * (float)s_nr.win_h / (float)s_nr.win_w;
-    const float ay   = 2.0f;
-    const float ph   = (float)s_nr.win_h;
-    const float M    = OPENPETE_ANCHOR_MARGIN;
-    const float base = s_anchor_ledger.used[anchor];   /* what the stats block took */
-    const float lo   = s_anchor_ledger.x_min + M, hi = s_anchor_ledger.x_max - M;
-
-    static rhi_vertex panels[OPENPETE_OSD_MAX * 6];
-    int pn = 0;
-    struct { float cx, cy, hx, hy, u0, v0, u1, v1; uint32_t rgba; } comp[OPENPETE_OSD_MAX];
-    int cn = 0;
-    int drawn = 0;
-
-    for (int i = 0; i < nv; i++) {
-        const openpete_osd_slot_t *sl = NULL;
-        for (int j = 0; j < nslots; j++)
-            if (slots[j].id == view[i].id) { sl = &slots[j]; break; }
-        if (!sl) continue;   /* retired between the table read and now */
-
-        /* Snap the box to whole output pixels, so the resolve's N×N blocks map
-         * 1:1 onto output pixels. A quad landing on subpixel offsets changes
-         * which fragment centres fall in which block and shimmers along the
-         * glyph edges - the fade carries the easing instead. */
-        int bw = (int)(sl->box_w * ph + 0.5f);
-        int bh = (int)(sl->box_h * ph + 0.5f);
-        if (bw < 1 || bh < 1 || sl->row_px < 0 || sl->row_px >= slot_px_h) continue;
-        if (bw > slot_px_w) bw = slot_px_w;
-        if (bh > slot_px_h - sl->row_px) bh = slot_px_h - sl->row_px;
-        const float w = (float)bw / ph, h = (float)bh / ph;
-
-        /* Where it sits. x hugs the anchor's edge; y stacks from whatever the
-         * persistent chrome already claimed at this anchor. The slide-in runs
-         * along x for the side anchors and along y for the centred ones - a
-         * centred toast has no near edge to come from. */
-        float x = openpete_anchor_is_right(anchor)  ? hi - w
-                : openpete_anchor_is_center(anchor) ? 0.5f * (lo + hi - w)
-                                                    : lo;
-        if (x < lo) x = lo;
-        const int bottom = openpete_anchor_is_bottom(anchor);
-        float y = bottom ? (1.0f - M - base - view[i].y - h)
-                         : (M + base + view[i].y);
-
-        const float travel = 1.0f - view[i].slide;
-        if (openpete_anchor_is_center(anchor)) y += bottom ? travel * h : -travel * h;
-        else if (openpete_anchor_is_right(anchor)) x += travel * (w + M);
-        else                                       x -= travel * (w + M);
-
-        /* Snap the placed rect to the pixel grid too - the same reason. */
-        x = (float)(int)(x * ph + (x >= 0.0f ? 0.5f : -0.5f)) / ph;
-        y = (float)(int)(y * ph + 0.5f) / ph;
-
-        int a8 = (int)(view[i].alpha * 255.0f + 0.5f);
-        if (a8 <= 0) continue;
-        if (a8 > 255) a8 = 255;
-
-        /* Panel - the game's own dialog-box subtractive grey. The sub pipe
-         * ignores alpha, so the fade scales the SUBTRACTED RGB toward black:
-         * at alpha 0 it subtracts nothing, which is the same thing as being
-         * absent. */
-        const int g = (112 * a8) / 255;
-        const uint32_t sub = 0xFF000000u | (uint32_t)g | ((uint32_t)g << 8) | ((uint32_t)g << 16);
-        pn = menu_push_quad(panels, pn, ax, ay, x, y, x + w, y + h, sub);
-
-        /* Composite quad - the slot's used sub-rect, tinted by the fade. */
-        const float u1 = (float)bw / (float)slot_px_w;
-        const float v0 = (float)sl->row_px / (float)slot_px_h;
-        const float v1 = (float)(sl->row_px + bh) / (float)slot_px_h;
-        const float rw_ndc = w * ax, rh_ndc = h * ay;
-        comp[cn].cx = x * ax - 1.0f + rw_ndc * 0.5f;
-        comp[cn].cy = 1.0f - y * ay - rh_ndc * 0.5f;
-        comp[cn].hx = rw_ndc * 0.5f; comp[cn].hy = rh_ndc * 0.5f;
-        comp[cn].u0 = 0.0f; comp[cn].v0 = v0; comp[cn].u1 = u1; comp[cn].v1 = v1;
-        comp[cn].rgba = 0x00FFFFFFu | ((uint32_t)a8 << 24);
-        cn++;
-        drawn++;
-    }
-    if (drawn <= 0) return;
-    s_osd_composited += (unsigned)drawn;   /* engagement counter: a green must prove it engaged */
-
-    if (pn > 0 && s_nr.gouraud_hud_pipes[NR_BLEND_SUB]) {
-        rhi_update_buffer(s_nr.osd_panel_vb, panels, (size_t)pn * sizeof(rhi_vertex));
-        rhi_reset_scissor(s_nr.dev);
-        bind_scene_pipe(s_nr.gouraud_hud_pipes[NR_BLEND_SUB]);
-        rhi_bind_vertex_buffer(s_nr.dev, s_nr.osd_panel_vb);
-        rhi_draw(s_nr.dev, (uint32_t)pn, 0);
-    }
-
-    /* One quad per toast, all in one upload of the per-present ring slot, then
-     * one draw each (they differ only in their vertex data, so a single bind
-     * serves them all). */
-    static rhi_vertex quads[OPENPETE_OSD_MAX * 6];
-    int qn = 0;
-    for (int i = 0; i < cn; i++) {
-        build_panel_tinted(&quads[qn], comp[i].cx, comp[i].cy, comp[i].hx, comp[i].hy,
-                           comp[i].u0, comp[i].v0, comp[i].u1, comp[i].v1, comp[i].rgba);
-        qn += 6;
-    }
-    if (qn <= 0 || !s_nr.osd_quad_vb) return;
-    rhi_update_buffer(s_nr.osd_quad_vb, quads, (size_t)qn * sizeof(rhi_vertex));
-    rhi_reset_scissor(s_nr.dev);
-    bind_scene_pipe(s_nr.ovl_resolve_pipe);
-    rhi_bind_vram(s_nr.dev, s_nr.osd_ss);
-    push_overlay_resolve(OSD_SS_FACTOR, OSD_OUTLINE_PX);
-    rhi_bind_vertex_buffer(s_nr.dev, s_nr.osd_quad_vb);
-    for (int i = 0; i < cn; i++)
-        rhi_draw(s_nr.dev, 6, (uint32_t)(i * 6));
+ * @return The live pipelines, the extent in s_nr and the latched stats level. */
+static nr_overlay_ctx overlay_ctx(void)
+{
+    return (nr_overlay_ctx){
+        .resolve = s_pipes.ovl_resolve_pipe, .gouraud = s_pipes.gouraud_pipe,
+        .hud_avg = s_pipes.gouraud_hud_pipes[NR_BLEND_AVG], .hud_sub = s_pipes.gouraud_hud_pipes[NR_BLEND_SUB],
+        .win_w = s_nr.win_w, .win_h = s_nr.win_h, .perf_level = s_perf_stats,
+    };
 }
 
 static int freeze_bd_on(void);
@@ -23811,11 +19226,12 @@ static int freeze_bd_on(void);
  * included, so the backdrop is whatever present showed a world last, a
  * sub-tick present included. Must be called after rhi_end_offscreen
  * (off_image in TRANSFER_SRC). No-op while the rendered backdrop is on.
+ * @param view The window picture's mapping.
  * @param world_frame True when this present composed a world scene. */
-static void freeze_bd_control_copy(bool world_frame)
+static void freeze_bd_control_copy(const nr_view *view, bool world_frame)
 {
     if (freeze_bd_on() || !world_frame || !s_nr.frozen_tex.tex || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
-    const openpete_px_rect_t rc = view_px_rect();
+    const openpete_px_rect_t rc = view->rect;
     if (rc.w <= 0 || rc.h <= 0) return;
     rhi_snapshot_offscreen_to_rt(s_nr.dev, s_nr.frozen_tex.tex, rc.x, rc.y, rc.w, rc.h);
     s_nr.frozen_tex.valid = true;
@@ -23833,12 +19249,14 @@ static struct {
     const scene_slot_t *world_src;  /* its compose source, NULL for the live scene */
     unsigned            gen;        /* keeps and drops made: the displayed source's generation */
     unsigned            key;        /* the source frozen_tex holds (freeze_bd_edge) */
+    unsigned            look;       /* the settings it was drawn under (freeze_bd_look) */
     unsigned            pins, drops, disp, fallback;
     freeze_target_t     ref;        /* OPENPETE_FREEZE_BD_DUMP: the last world present's scene */
     uint32_t            ref_id;     /* scene id of the slot ref holds, 0 for the live scene */
     uint16_t           *vram;       /* the composed VRAM the kept slot was drawn against */
     int                 vram_owed;  /* the composed image still is it; copy before the next write */
     int                 vram_ok;    /* vram holds it */
+    unsigned            bare;       /* renders that passed a kept slot over (freeze_bd_from_slot) */
 } s_bdl;
 
 /** @brief Copy the composed VRAM image for the kept freeze-backdrop slot before its first overwrite since the keep.
@@ -23878,11 +19296,12 @@ static void freeze_bd_world_note(bool world, bool drew)
  * the SCENE postfx point, the mod HUD and the chrome. Ends the offscreen
  * pass, blits the p0 panel rect into s_bdl.ref, and reopens the pass
  * loading its contents. No-op unless freeze_bd_edge allocated the
- * reference. */
-static void freeze_bd_ref_copy(void)
+ * reference.
+ * @param view The window picture's mapping. */
+static void freeze_bd_ref_copy(const nr_view *view)
 {
     if (!s_bdl.world || !s_bdl.ref.tex || s_nr.win_w <= 0 || s_nr.win_h <= 0) return;
-    const openpete_px_rect_t rc = view_px_rect();
+    const openpete_px_rect_t rc = view->rect;
     if (rc.w <= 0 || rc.h <= 0) return;
     rhi_end_offscreen(s_nr.dev);
     rhi_snapshot_offscreen_to_rt(s_nr.dev, s_bdl.ref.tex, rc.x, rc.y, rc.w, rc.h);
@@ -23891,6 +19310,7 @@ static void freeze_bd_ref_copy(void)
     s_bdl.ref_id = s_ps_slot ? s_ps_slot->scene_id : 0u;
 }
 
+static int native_postfx_run(const nr_view *view, int point, rhi_texture* target, int w, int h);
 /** @brief Run the SCENE-point postfx chain between the composed scene and the HUD.
  *
  * Called inside the live offscreen pass, after the scene is composed into
@@ -23898,14 +19318,15 @@ static void freeze_bd_ref_copy(void)
  * ends the pass, runs the chain over the scene at the swapchain extent
  * (depth available at set 1), and reopens the pass loading the processed
  * scene, so the HUD draws unfiltered on top. With no SCENE pass enabled the
- * pass is not split and the image is unchanged. */
-static void scene_postfx_split(void)
+ * pass is not split and the image is unchanged.
+ * @param view The window picture's mapping. */
+static void scene_postfx_split(const nr_view *view)
 {
     if (!native_postfx_point_active(1 /* OP_POSTFX_SCENE */)) return;
     int w = 0, h = 0;
     rhi_offscreen_extent(s_nr.dev, &w, &h);
     rhi_end_offscreen(s_nr.dev);                 /* scene -> off_image (TRANSFER_SRC) */
-    native_postfx_run(1 /* SCENE */, NULL, w, h);/* chain over off_image, blit back */
+    native_postfx_run(view, 1 /* SCENE */, NULL, w, h);/* chain over off_image, blit back */
     rhi_begin_offscreen_load(s_nr.dev);          /* resume for HUD, scene preserved */
 }
 
@@ -23918,8 +19339,8 @@ static void scene_postfx_split(void)
  * flicker is a present stream alternating between two of those; the counters
  * name which pair, and the flip counts say how often the stream crossed.
  * The composed target extent is recorded per scene kind, so a present framed
- * differently from its neighbours (a stale window size, a different full
- * extent) appears as a second extent under one kind. Composes that began no
+ * differently from its neighbours (a stale window size) appears as a second
+ * extent under one kind. Composes that began no
  * frame, and frames that composed but never presented, are counted too, so
  * every call into the present path is accounted.
  *
@@ -23938,7 +19359,6 @@ static struct {
     unsigned n[PC_KINDS][PC_OUTCOMES];
     int      ext_w[PC_KINDS], ext_h[PC_KINDS];   /* first extent seen for this kind */
     unsigned ext_alt[PC_KINDS];                  /* presents at a DIFFERENT extent */
-    unsigned full_extent[PC_KINDS];
     /* Scene content per kind: the tri count composed, and the retained
      * terrain the cache had for that scene's stamp. A whole-scene flicker
      * whose presents all show "scene" is content that comes and goes
@@ -24036,11 +19456,11 @@ static void pc_trace_print(int kind, int outcome, int ntri, int tc_drawn)
     const unsigned frame = ps_frame();
     const double alpha = s_ps_slot ? s_ps_slot->alpha : 0.0;
     const int paired = s_ps_slot ? s_ps_slot->paired : 0;
-    fprintf(stderr, "[present] #%u kind=%s shows=%s frame=%u stamp=%08x n=%d tc=%d alpha=%.4f paired=%d %dx%d fe=%d"
+    fprintf(stderr, "[present] #%u kind=%s shows=%s frame=%u stamp=%08x n=%d tc=%d alpha=%.4f paired=%d %dx%d"
                     " now=%u world=%d twod=%d clear=%08x hold=%d arm=%s\n",
             s_pc.total, s_pc_kind_name[kind], s_pc_outcome_name[outcome], frame, scene_present_stamp(),
-            ntri, tc_drawn, alpha, paired, s_nr.win_w, s_nr.win_h, s_render_full_extent,
-            openpete_frame_published(), pv.n - twod, twod, s_pc_clear, s_pc_hold, s_pc_arm_name[s_pc.arm]);
+            ntri, tc_drawn, alpha, paired, s_nr.win_w, s_nr.win_h, openpete_frame_published(),
+            pv.n - twod, twod, s_pc_clear, s_pc_hold, s_pc_arm_name[s_pc.arm]);
 }
 
 /** @brief Tally one composed present into the per-present census.
@@ -24048,7 +19468,7 @@ static void pc_trace_print(int kind, int outcome, int ntri, int tc_drawn)
  * Called by render_frame_common after the frame is submitted. It consumes
  * the outcome compose_variant recorded (no compose leaves nothing to tally)
  * and counts it under the scene kind (inline, canonical, intermediate), with
- * the compose arm, the stage-image and full-extent counts, the triangle and retained-terrain ranges, the
+ * the compose arm, the stage-image count, the triangle and retained-terrain ranges, the
  * target extent and the outcome and kind flip counts; under
  * OPENPETE_PRESENT_TRACE it also prints one trace line. A frame rendered into a stage image is
  * counted here, when composed; the swapchain can still decline its later
@@ -24064,7 +19484,6 @@ static void pc_note(void)
     s_pc.n[kind][outcome]++;
     s_pc.arm_n[s_pc.arm]++;
     s_pc.staged += s_stage_target >= 0;
-    if (s_render_full_extent) s_pc.full_extent[kind]++;
     const int ntri = ps_ntri();
     int tc_drawn = 0, tc_hp = 0, tc_lp = 0, tc_nv = 0, tc_gen[8];
     openpete_tercache_frame_stats(&tc_drawn, &tc_hp, &tc_lp, &tc_nv, tc_gen);
@@ -24095,9 +19514,11 @@ unsigned openpete_native_render_begin_refused(void)
 void openpete_native_present_census_report(void)
 {
     nr_log_window_state(s_nr.window, "exit");
-    if (s_nr.ovl_ss_rasters || s_nr.ovl_ss_reused)
+    unsigned long long reused;
+    const unsigned long long rasters = nr_overlays_perf_rasters(&reused);
+    if (rasters || reused)
         OPL_INFO_F("present-census", "stats overlay: %llu raster(s) of its supersample target, "
-                   "%llu present(s) reused the held raster", s_nr.ovl_ss_rasters, s_nr.ovl_ss_reused);
+                   "%llu present(s) reused the held raster", rasters, reused);
     if (!s_pc.total && !s_pc.begin_refused) return;
     for (int k = 0; k < PC_KINDS; k++) {
         unsigned tot = 0;
@@ -24105,11 +19526,11 @@ void openpete_native_present_census_report(void)
         if (!tot) continue;
         OPL_INFO_F("present-census",
                    "%s: %u frame(s): %u scene, %u vram-fb, %u psycross-ref, %u clear; "
-                   "%dx%d (%u at another extent), %u at full extent; "
+                   "%dx%d (%u at another extent); "
                    "tris %d..%d (mean %lld), retained sectors %d..%d (mean %lld), %u with none",
                    s_pc_kind_name[k], tot, s_pc.n[k][PC_SCENE], s_pc.n[k][PC_VRAM],
                    s_pc.n[k][PC_REF], s_pc.n[k][PC_CLEAR],
-                   s_pc.ext_w[k], s_pc.ext_h[k], s_pc.ext_alt[k], s_pc.full_extent[k],
+                   s_pc.ext_w[k], s_pc.ext_h[k], s_pc.ext_alt[k],
                    s_pc.min_n[k], s_pc.max_n[k], s_pc.sum_n[k] / tot,
                    s_pc.min_tc[k], s_pc.max_tc[k], s_pc.sum_tc[k] / tot, s_pc.no_tc[k]);
     }
@@ -24150,7 +19571,7 @@ static void draw_vram_fallback(rhi_buffer *vb)
         ty = s_nr.disp_y + dy;
     }
     const psx_material nd_mat = { .tpage_x = tx, .tpage_y = ty, .bpp = 16 };
-    bind_scene_pipe(s_nr.vram_pipe);
+    nr_bind_plain_pipe(s_pipes.vram_pipe);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     rhi_push_constants(s_nr.dev, &nd_mat, sizeof(nd_mat));
     rhi_bind_vertex_buffer(s_nr.dev, vb);
@@ -24181,23 +19602,24 @@ static bool vramfb_prepare(float wf)
     if (wf < 1.0f) wf = 1.0f;
     if (s_vramfb_key[0] == wf && s_vramfb_key[1] == uw && s_vramfb_key[2] == uh) return true;
     rhi_vertex v[6];
-    build_panel(v, 0.0f, 0.0f, 1.0f / wf, 1.0f, 0.0f, 0.0f, uw, uh);
+    nr_build_panel(v, 0.0f, 0.0f, 1.0f / wf, 1.0f, 0.0f, 0.0f, uw, uh);
     rhi_wait_idle(s_nr.dev);
     rhi_update_buffer(s_vramfb_vb, v, sizeof v);
     s_vramfb_key[0] = wf; s_vramfb_key[1] = uw; s_vramfb_key[2] = uh;
     return true;
 }
 
-/** @brief Compose the present's scene full-extent into the bound render target, or the VRAM framebuffer when it composes nothing.
+/** @brief Compose the present's scene over the whole bound render target, or the VRAM framebuffer when it composes nothing.
  *
  * The capture recompose's draw: the scene through draw_native_scene, and on
  * an empty scene the full-extent quad vramfb_prepare built, when one exists
  * and @p vram is set.
+ * @param view The capture's mapping.
  * @param vram 1 to draw the VRAM framebuffer for an empty scene.
  * @return true when the scene drew. */
-static bool draw_scene_or_vram(bool vram)
+static bool draw_scene_or_vram(const nr_view *view, bool vram)
 {
-    const bool drew = draw_scene_with_matview(true);
+    const bool drew = draw_scene_with_matview(view);
     if (!drew && vram && s_vramfb_vb) draw_vram_fallback(s_vramfb_vb);
     return drew;
 }
@@ -24211,16 +19633,14 @@ static bool draw_scene_or_vram(bool vram)
 static void draw_live_chrome(void)
 {
     if (s_overlay_live) {
-        draw_perf_overlay();
-        draw_version_overlay();
-        draw_osd_overlay();
-        draw_menu_overlay();
+        const nr_overlay_ctx c = overlay_ctx();
+        (void)nr_overlays_draw(&c);
     }
     if (s_overlay_live && !native_postfx_point_active(0))
         openpete_devui_render(s_nr.dev);
 }
 
-static void compose_base(void);
+static void compose_base(const nr_view *view);
 
 /** @brief Compose one present's display image into the window-sized offscreen pass.
  *
@@ -24236,8 +19656,9 @@ static void compose_base(void);
  * and from which compose source (freeze_bd_note_present). Under OPENPETE_FREEZE_BD=0 a world present copies
  * the finished offscreen into the freeze backdrop (freeze_bd_control_copy).
  * Under an active --resolution base the present composes through
- * compose_base instead. */
-static void compose_variant(void)
+ * compose_base instead.
+ * @param view The window picture's mapping. */
+static void compose_variant(const nr_view *view)
 {
     /* PsyCross display mode: there is no native scene to walk. The picture is
      * PsyCross's finished frame, pulled into ref_tex by
@@ -24254,13 +19675,13 @@ static void compose_variant(void)
         s_pc.arm = PC_ARM_PSYCROSS;
         rhi_begin_offscreen(s_nr.dev, 0.0f, 0.0f, 0.0f, 1.0f);
         if (s_nr.ref_tex && s_nr.layout_ref_w > 0) {
-            bind_scene_pipe(s_nr.blit_pipe);
+            nr_bind_plain_pipe(s_pipes.blit_pipe);
             rhi_bind_vram(s_nr.dev, s_nr.ref_tex);
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.panels_vb);
             rhi_draw(s_nr.dev, 6, 6);   /* panel 1: the reference panel */
         }
         NR_PROF_BEGIN("cmp.chrome");
-        scene_postfx_split();                     /* SCENE point */
+        scene_postfx_split(view);                 /* SCENE point */
         draw_mod_overlay();                       /* mod HUD (content) */
         draw_live_chrome();
         rhi_end_offscreen(s_nr.dev);
@@ -24302,7 +19723,7 @@ static void compose_variant(void)
     /* --resolution N | WxH: the scene composes into the base image and is
      * resampled into the window's picture area (compose_base). */
     if (rr_live_base()) {
-        compose_base();
+        compose_base(view);
         return;
     }
     s_rr.composes++;
@@ -24319,11 +19740,11 @@ static void compose_variant(void)
         s_pc.arm = PC_ARM_SSAA;
         rhi_gpu_zone_begin(s_nr.dev, "sc.scene");
         { int kw, kh; rhi_texture_extent(s_nr.ss_rtt, &kw, &kh);
-          native_terrain_key_pass(0, kw, kh); }
+          native_terrain_key_pass(view, kw, kh); }
         rhi_gpu_zone_begin(s_nr.dev, "sc.rtbegin");
         rhi_begin_render_target(s_nr.dev, s_nr.ss_rtt, 0.0f, 0.0f, 0.0f, 1.0f);
         rhi_gpu_zone_end(s_nr.dev);
-        bool drew = draw_scene_with_matview(false);   /* scene at ss_factor× (scissor auto-scaled) */
+        bool drew = draw_scene_with_matview(view);   /* scene at ss_factor× (scissor auto-scaled) */
         s_pc_cur = drew ? PC_SCENE : PC_VRAM;
         rhi_end_render_target(s_nr.dev, s_nr.ss_rtt);
         rhi_gpu_zone_end(s_nr.dev);
@@ -24333,7 +19754,7 @@ static void compose_variant(void)
         if (drew) {
             int n = s_nr.ss_factor;
             rhi_gpu_zone_begin(s_nr.dev, "sc.resolve");
-            bind_scene_pipe(s_nr.resolve_pipe);
+            nr_bind_plain_pipe(s_pipes.resolve_pipe);
             rhi_bind_vram(s_nr.dev, s_nr.ss_rtt);
             rhi_push_constants(s_nr.dev, &n, sizeof(n));
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
@@ -24343,13 +19764,13 @@ static void compose_variant(void)
             /* Empty scene -> PSX VRAM framebuffer fallback (1× direct, no SSAA). */
             draw_vram_fallback(s_nr.panels_vb);
         }
-        freeze_bd_ref_copy();
+        freeze_bd_ref_copy(view);
         NR_PROF_BEGIN("cmp.chrome");
-        scene_postfx_split();                     /* SCENE point: scene->chain->HUD */
+        scene_postfx_split(view);                 /* SCENE point: scene->chain->HUD */
         draw_mod_overlay();                       /* mod HUD (content - records too) */
         draw_live_chrome();                       /* on the resolved 1x offscreen, crisp */
         rhi_end_offscreen(s_nr.dev);
-        freeze_bd_control_copy(world_frame);
+        freeze_bd_control_copy(view, world_frame);
         NR_PROF_END();   /* cmp.chrome */
         return;
     }
@@ -24361,23 +19782,23 @@ static void compose_variant(void)
      * empty scene falls back to re-displaying the PSX VRAM framebuffer (loading
      * screens / transitions / pre-scene bootstrap). */
     s_pc.arm = PC_ARM_DIRECT;
-    native_terrain_key_pass(0, s_nr.win_w, s_nr.win_h);
+    native_terrain_key_pass(view, s_nr.win_w, s_nr.win_h);
     rhi_begin_offscreen(s_nr.dev, 0.0f, 0.0f, 0.0f, 1.0f);
     s_pc_cur = PC_CLEAR;                 /* no layout yet: the clear is the picture */
     bool scene_drew = false;
     if (s_nr.layout_ref_w > 0) { /* layout built (needs a known ref size) */
         rhi_gpu_zone_begin(s_nr.dev, "sc.scene");
-        scene_drew = draw_scene_with_matview(false);
+        scene_drew = draw_scene_with_matview(view);
         rhi_gpu_zone_end(s_nr.dev);
         s_pc_cur = scene_drew ? PC_SCENE : PC_VRAM;
         if (!scene_drew) draw_vram_fallback(s_nr.panels_vb);
     }
     freeze_bd_world_note(world_frame, scene_drew);
-    freeze_bd_ref_copy();
+    freeze_bd_ref_copy(view);
 
     /* SCENE point then mod HUD - vk variant, live + record composes. */
     NR_PROF_BEGIN("cmp.chrome");
-    scene_postfx_split();
+    scene_postfx_split(view);
     draw_mod_overlay();
     /* Chrome - the live present only, never screenshots or dumps, where
      * s_overlay_live is 0. The dev overlay under a live COMPOSITE chain is
@@ -24386,7 +19807,7 @@ static void compose_variant(void)
 
     rhi_end_offscreen(s_nr.dev);
 
-    freeze_bd_control_copy(world_frame);
+    freeze_bd_control_copy(view, world_frame);
     NR_PROF_END();   /* cmp.chrome */
 }
 
@@ -24551,10 +19972,11 @@ typedef struct {   /* C mirror of op_engine_ubo - std140, offsets load-bearing *
  * clock, whose origin the first SDL_Init sets and only SDL_Quit at exit
  * clears, so the float's step grows with the run and not with the machine's
  * uptime.
+ * @param view The mapping the block describes.
  * @param eng Block to fill; zeroed first.
  * @param w Pass width in pixels; 0 uses the offscreen width.
  * @param h Pass height in pixels; 0 uses the offscreen height. */
-static void fill_engine_block(pfx_engine_ubo_t* eng, int w, int h)
+static void fill_engine_block(const nr_view *view, pfx_engine_ubo_t* eng, int w, int h)
 {
     memset(eng, 0, sizeof *eng);
     eng->time = (float)((double)SDL_GetTicksNS() * 1e-9); /* clock-guard: wall: op_time */
@@ -24571,18 +19993,17 @@ static void fill_engine_block(pfx_engine_ubo_t* eng, int w, int h)
     /* op_scene_rect/op_scene_grid: where the canonical 512-wide PSX screen
      * maps in the pass image (mirrors scene_to_clip), so a postfx can align
      * exactly to the virtual raster the vertex snap quantizes to. */
-    if (s_render_full_extent) {
-        float wf = s_render_freeze_wf > 0.0f ? s_render_freeze_wf : 1.0f;
+    const float wf = view->wf > 0.0f ? view->wf : 1.0f;
+    if (view->full) {
         eng->scene_rect[0] = 0.5f - 0.5f / wf;  eng->scene_rect[1] = 0.0f;
         eng->scene_rect[2] = 1.0f / wf;         eng->scene_rect[3] = 1.0f;
-        eng->scene_grid[3] = wf;
     } else {
-        eng->scene_rect[0] = (s_nr.p0_cx - s_nr.p0_hx + 1.0f) * 0.5f;
-        eng->scene_rect[1] = (1.0f - s_nr.p0_hy) * 0.5f;
-        eng->scene_rect[2] = s_nr.p0_hx;
-        eng->scene_rect[3] = s_nr.p0_hy;
-        eng->scene_grid[3] = s_nr.ws_factor > 0.0f ? s_nr.ws_factor : 1.0f;
+        eng->scene_rect[0] = (view->x_base + 1.0f) * 0.5f;
+        eng->scene_rect[1] = (1.0f - view->y_base) * 0.5f;
+        eng->scene_rect[2] = view->x_span * 0.5f;
+        eng->scene_rect[3] = view->y_base;
     }
+    eng->scene_grid[3] = wf;
     eng->scene_grid[0] = s_nr.disp_w > 0 ? (float)s_nr.disp_w : 512.0f;
     eng->scene_grid[1] = s_nr.disp_h > 0 ? (float)s_nr.disp_h : 240.0f;
     eng->scene_grid[2] = s_nr.clip_h > 0 ? (float)s_nr.clip_h : 224.0f;
@@ -24590,14 +20011,15 @@ static void fill_engine_block(pfx_engine_ubo_t* eng, int w, int h)
 /** @brief Write the engine uniform block into block blk of a UBO.
  *
  * Fills a pfx_engine_ubo_t with fill_engine_block and writes it whole.
+ * @param view The mapping the block describes.
  * @param u Destination UBO.
  * @param blk Block index.
  * @param w Pass width, 0 for the swapchain width.
  * @param h Pass height, 0 for the swapchain height. */
-static void write_engine_block(rhi_ubo* u, int blk, int w, int h)
+static void write_engine_block(const nr_view *view, rhi_ubo* u, int blk, int w, int h)
 {
     pfx_engine_ubo_t eng;
-    fill_engine_block(&eng, w, h);
+    fill_engine_block(view, &eng, w, h);
     rhi_ubo_write(u, blk, &eng, sizeof eng);
 }
 
@@ -24662,7 +20084,7 @@ static void rr_resample(const openpete_render_res_plan_t *p, rhi_texture *src)
         { p->filter[0], p->filter[1], p->ratio[0], p->ratio[1] },
     };
     rhi_gpu_zone_begin(s_nr.dev, "sc.resample");
-    bind_scene_pipe(s_rr.pipe);
+    nr_bind_plain_pipe(s_rr.pipe);
     rhi_bind_vram(s_nr.dev, src);
     rhi_bind_vram2_srgb(s_nr.dev, src);
     rhi_push_constants(s_nr.dev, &pc, (uint32_t)sizeof pc);
@@ -24673,14 +20095,14 @@ static void rr_resample(const openpete_render_res_plan_t *p, rhi_texture *src)
 
 /** @brief Count the base compose's vertices whose PSX x is whole and those the compose maps off a whole base pixel (OPENPETE_RENDER_RES_SNAP_CENSUS=1).
  *
- * Runs with the base compose's mapping installed (full extent at wf' or
- * wf). Each vertex x is mapped through scene_to_clip to base pixels; a
+ * Each vertex x is mapped through scene_to_clip to base pixels; a
  * vertex inside the base's width counts as off when it lands more than
  * 1e-3 pixel from a whole pixel, and the first offenders are printed.
  * Vertices outside the base (off-screen geometry) are counted apart: they
  * place no pixel edge in the image.
+ * @param view The base compose's mapping.
  * @param bw The base width in pixels. */
-static void rr_snap_census(int bw)
+static void rr_snap_census(const nr_view *view, int bw)
 {
     static int on = -1;
     if (on < 0) { const char *e = op_envrow_get("OPENPETE_RENDER_RES_SNAP_CENSUS"); on = (e && *e && *e != '0'); }
@@ -24688,15 +20110,14 @@ static void rr_snap_census(int bw)
     int n = 0;
     uint32_t sbg, sfade;
     const scene_tri_t *sc = scene_present_buf(&n, &sbg, &sfade, NULL, NULL, NULL);
-    const int fe = s_render_full_extent;
-    s_render_full_extent = 1;
+    const nr_clip_map map = nr_clip_map_of(view);
     for (int t = 0; sc && t < n; t++) {
         for (int k = 0; k < 3; k++) {
             const float x = sc[t].v[k].sx;
             s_rr.snap_verts++;
             if (x != floorf(x)) continue;
             float cx, cy;
-            scene_to_clip(x, 0.0f, &cx, &cy);
+            scene_to_clip(&map, x, 0.0f, &cx, &cy);
             const double px = ((double)cx + 1.0) * 0.5 * (double)bw;
             if (px < 0.0 || px > (double)bw) { s_rr.snap_outside++; continue; }
             s_rr.snap_int++;
@@ -24708,9 +20129,8 @@ static void rr_snap_census(int bw)
             }
         }
     }
-    s_render_full_extent = fe;
     fprintf(stderr, "[render-res-snap] verts=%llu int_x=%llu outside=%llu off_pixel=%llu B_w=%d wf'=%.6f\n",
-            s_rr.snap_verts, s_rr.snap_int, s_rr.snap_outside, s_rr.snap_off, bw, (double)s_render_freeze_wf);
+            s_rr.snap_verts, s_rr.snap_int, s_rr.snap_outside, s_rr.snap_off, bw, (double)view->wf);
 }
 
 /** @brief Compose the present's scene into the base image native_rtt, through ss_rtt and the SSAA resolve when the plan supersamples.
@@ -24722,22 +20142,21 @@ static void rr_snap_census(int bw)
  * @return true when the scene drew; false leaves the base cleared. */
 static bool rr_compose_into_base(const openpete_render_res_plan_t *p)
 {
-    const float prev_wf = s_render_freeze_wf;
-    s_render_freeze_wf = p->wf_render;
-    rr_snap_census(p->bw);
+    const nr_view view = nr_view_full(p->wf_render);
+    rr_snap_census(&view, p->bw);
     bool drew;
     rhi_gpu_zone_begin(s_nr.dev, "sc.scene");
     if (p->s > 1 && s_nr.ss_rtt) {
         int kw, kh;
         rhi_texture_extent(s_nr.ss_rtt, &kw, &kh);
-        native_terrain_key_pass(1, kw, kh);
+        native_terrain_key_pass(&view, kw, kh);
         rhi_begin_render_target(s_nr.dev, s_nr.ss_rtt, 0.0f, 0.0f, 0.0f, 1.0f);
-        drew = draw_scene_with_matview(true);
+        drew = draw_scene_with_matview(&view);
         rhi_end_render_target(s_nr.dev, s_nr.ss_rtt);
         if (drew) {
             const int n = s_nr.ss_factor;
             rhi_begin_render_target(s_nr.dev, s_nr.native_rtt, 0.0f, 0.0f, 0.0f, 1.0f);
-            bind_scene_pipe(s_nr.resolve_pipe);
+            nr_bind_plain_pipe(s_pipes.resolve_pipe);
             rhi_bind_vram(s_nr.dev, s_nr.ss_rtt);
             rhi_push_constants(s_nr.dev, &n, sizeof(n));
             rhi_bind_vertex_buffer(s_nr.dev, s_nr.fs_quad_vb);
@@ -24745,13 +20164,12 @@ static bool rr_compose_into_base(const openpete_render_res_plan_t *p)
             rhi_end_render_target(s_nr.dev, s_nr.native_rtt);
         }
     } else {
-        native_terrain_key_pass(1, p->bw, p->bh);
+        native_terrain_key_pass(&view, p->bw, p->bh);
         rhi_begin_render_target(s_nr.dev, s_nr.native_rtt, 0.0f, 0.0f, 0.0f, 1.0f);
-        drew = draw_scene_with_matview(true);
+        drew = draw_scene_with_matview(&view);
         rhi_end_render_target(s_nr.dev, s_nr.native_rtt);
     }
     rhi_gpu_zone_end(s_nr.dev);
-    s_render_freeze_wf = prev_wf;
     s_rr.base_composes++;
     return drew;
 }
@@ -24761,8 +20179,9 @@ static bool rr_compose_into_base(const openpete_render_res_plan_t *p)
  * The scene composes into the base (rr_compose_into_base); the window
  * offscreen then takes the resample into the picture area, or the VRAM
  * framebuffer when the scene is empty, then the SCENE postfx point, the mod
- * HUD and the chrome, as the window path does. */
-static void compose_base(void)
+ * HUD and the chrome, as the window path does.
+ * @param view The window picture's mapping; the base has its own. */
+static void compose_base(const nr_view *view)
 {
     const openpete_render_res_plan_t *p = &s_rr.plan;
     s_pc.arm = p->s > 1 && s_nr.ss_rtt ? PC_ARM_BASE_SSAA : PC_ARM_BASE;
@@ -24774,7 +20193,7 @@ static void compose_base(void)
     else draw_vram_fallback(s_nr.panels_vb);
     s_pc_cur = drew ? PC_SCENE : PC_VRAM;
     NR_PROF_BEGIN("cmp.chrome");
-    scene_postfx_split();
+    scene_postfx_split(view);
     draw_mod_overlay();
     draw_live_chrome();
     rhi_end_offscreen(s_nr.dev);
@@ -24802,17 +20221,15 @@ static int rr_raster_mult(void)
  *
  * Without an active plan the line describes the window path: B is the
  * window, T the window times the SSAA factor in force. scene_rect and
- * scene_grid are the engine block the SCENE chain reads, taken under
- * @p full_extent at @p cap_wf.
+ * scene_grid are the engine block the SCENE chain reads.
  * @param why live, capture or exit.
  * @param p The plan, or NULL.
  * @param cw Capture or window width.
  * @param ch Capture or window height.
- * @param full_extent 1 when the chain runs under the full-extent mapping.
- * @param cap_wf The chain's widen under the full-extent mapping.
+ * @param view The mapping the chain runs under.
  * @param force 1 to print even when nothing changed. */
 static void rr_report(const char *why, const openpete_render_res_plan_t *p, int cw, int ch,
-                      int full_extent, float cap_wf, int force)
+                      const nr_view *view, int force)
 {
     char val[32];
     const openpete_render_res_t v = openpete_render_res_unpack(s_rr.bits);
@@ -24820,14 +20237,8 @@ static void rr_report(const char *why, const openpete_render_res_plan_t *p, int 
     const int on = p && p->active;
     const openpete_px_rect_t vp = view_px_rect();
     const int ss = s_nr.ss_factor > 1 ? s_nr.ss_factor : 1;
-    const int fe = s_render_full_extent;
-    const float fw = s_render_freeze_wf;
-    s_render_full_extent = full_extent;
-    s_render_freeze_wf = cap_wf;
     pfx_engine_ubo_t eng;
-    fill_engine_block(&eng, cw, ch);
-    s_render_full_extent = fe;
-    s_render_freeze_wf = fw;
+    fill_engine_block(view, &eng, cw, ch);
     char line[512];
     snprintf(line, sizeof line,
              "value=%s B=%dx%d T=%dx%d V=%d,%d,%dx%d C=%dx%d wf=%.4f wf'=%.4f crop=%.3f filter=x:%s,y:%s "
@@ -24855,8 +20266,10 @@ static void rr_report_exit(void)
 {
     if (!s_nr.dev || !s_nr.enabled) return;
     const openpete_render_res_plan_t *rp = s_nr.headless ? &s_rr.dplan : &s_rr.plan;
-    if (s_nr.headless && rp->active) rr_report("exit", rp, rp->dst[2], rp->dst[3], 1, rp->wf, 1);
-    else rr_report("exit", rp, s_nr.win_w, s_nr.win_h, 0, 1.0f, 1);
+    const bool capture = s_nr.headless && rp->active;
+    const nr_view view = capture ? nr_view_full(rp->wf) : nr_view_panel();
+    if (capture) rr_report("exit", rp, rp->dst[2], rp->dst[3], &view, 1);
+    else rr_report("exit", rp, s_nr.win_w, s_nr.win_h, &view, 1);
 }
 
 /** @brief Plan the live present's base from the latched value, the SSAA factor, the window and the picture area.
@@ -24881,7 +20294,8 @@ static void rr_plan_live(void)
         s_rr.plan = np;
     }
     if (s_rr.plan.active && !rr_pipe_ready()) s_rr.plan.active = 0;
-    rr_report("live", &s_rr.plan, s_nr.win_w, s_nr.win_h, 0, 1.0f, 0);
+    const nr_view view = nr_view_panel();
+    rr_report("live", &s_rr.plan, s_nr.win_w, s_nr.win_h, &view, 0);
 }
 
 #define MAT_UBO_BLOCKS 129   /* 1 engine + 128 slots (MOD_MATERIAL_SLOTS) */
@@ -24978,14 +20392,15 @@ static void fill_chain_entries(int first, int n, const void* eng, uint32_t eng_l
  * Draw-time entries are interned by the draw sites' resolves, after the
  * chain uniform set's fill, so each is written on its first bind: the
  * stock, portal and decal profile blocks whose members its modules hold.
+ * @param draw The picture's draw state.
  * @param entry OPENPETE_MATERIAL_DT_CHAIN_BASE + draw-time entry id. */
-static void nr_dt_chain_write(int entry) {
+static void nr_dt_chain_write(const nr_draw *draw, int entry) {
     const int t = entry - OPENPETE_MATERIAL_DT_CHAIN_BASE;
     const unsigned gen = openpete_mods_material_dt_chain_gen();
     if (t < 0 || t >= OPENPETE_MATERIAL_DT_CHAINS || s_dt_chain_written[t] == gen) return;
     s_dt_chain_written[t] = gen;
     pfx_engine_ubo_t eng;
-    fill_engine_block(&eng, 0, 0);
+    fill_engine_block(draw->view, &eng, 0, 0);
     fill_chain_entries(entry, 1, &eng, (uint32_t)sizeof eng);
 }
 
@@ -24995,18 +20410,19 @@ static void nr_dt_chain_write(int entry) {
  * (nr_dt_chain_write). The actor profile reads the stock profile's chain
  * block, since its module numbers its cases as the stock module does, and
  * the scene's snap table at set 7 (bind_snap_table).
+ * @param draw The picture's draw state.
  * @param mg The resolved material or chain.
  * @param portal Nonzero when the draw uses the portal profile.
  * @param actor Nonzero when the draw uses the actor profile. */
-static void nr_material_bind(const openpete_mod_material_gpu_t* mg, int portal, int actor) {
+static void nr_material_bind(const nr_draw *draw, const openpete_mod_material_gpu_t* mg, int portal, int actor) {
     const openpete_mod_cdata_t* cd = portal ? &mg->frag_portal_cdata
                                    : actor  ? &mg->frag_actor_cdata : &mg->frag_cdata;
-    if (actor) bind_snap_table();
+    if (actor) bind_snap_table(draw);
     if (mg->chain < 0) {
         openpete_native_material_bind(s_nr.dev, mg->uniform_slot, cd);
         return;
     }
-    if (s_chain_ubo && mg->chain >= OPENPETE_MATERIAL_DT_CHAIN_BASE) nr_dt_chain_write(mg->chain);
+    if (s_chain_ubo && mg->chain >= OPENPETE_MATERIAL_DT_CHAIN_BASE) nr_dt_chain_write(draw, mg->chain);
     const int blk = openpete_mods_material_chain_ubo_block(mg->chain, portal ? 1 : 0);
     if (!s_chain_ubo || blk < 0) return;
     rhi_ubo_bind_data(s_nr.dev, s_chain_ubo, 0, (uint32_t)blk, nr_material_cdata(cd, s_chain_ubo));
@@ -25134,15 +20550,16 @@ static void fill_chain_entries(int first, int n, const void* eng, uint32_t eng_l
  * Installs a built combined module first (nr_chain_install). Nothing is
  * written while no member set is published. An entry whose block cannot be
  * written (it draws stock) keeps the previous content, which no draw binds.
+ * @param view The mapping the engine block describes.
  * @param mv The installed material view, or NULL for the live tables. */
-static void fill_chain_ubo(const openpete_mods_material_view_t* mv) {
+static void fill_chain_ubo(const nr_view *view, const openpete_mods_material_view_t* mv) {
     nr_chain_install();
     if (!openpete_mods_material_chain_set_current()) return;
     if (!s_chain_ubo)
         s_chain_ubo = rhi_create_ubo(s_nr.dev, OPENPETE_MATERIAL_CHAIN_BLOCK_BYTES, OPENPETE_MATERIAL_CHAIN_UBO_BLOCKS);
     if (!s_chain_ubo) return;
     pfx_engine_ubo_t eng;
-    fill_engine_block(&eng, 0, 0);
+    fill_engine_block(view, &eng, 0, 0);
     rhi_ubo_write(s_chain_ubo, 0, &eng, sizeof eng);
     const int n = mv ? mv->chain_n : openpete_mods_material_chain_count();
     const int nt = mv ? mv->ter_chain_n : openpete_mods_material_terrain_chain_count();
@@ -25157,7 +20574,12 @@ static void fill_chain_ubo(const openpete_mods_material_view_t* mv) {
  * interned material slot s, read from the installed material view or, with
  * none installed, from the mod registry's live table. The UBO is created on first
  * use. Returns at once unless a material selector or dev split is armed
- * (tag_split_on). Slots past the block count are ignored. With
+ * (tag_split_on). Slots past the block count are ignored. The engine
+ * block's op_scene_rect and op_scene_grid name the window layout's picture
+ * area whatever picture is composed: in one that is its whole image (a
+ * capture, a freeze backdrop, a --resolution base) they are not where that
+ * picture maps the PSX screen. A draw-time chain entry (nr_dt_chain_write)
+ * takes the composed picture's own mapping. With
  * OPENPETE_MATERIAL_STATS set it prints each new peak of interned slots. */
 static void fill_material_ubo(void)
 {
@@ -25166,7 +20588,8 @@ static void fill_material_ubo(void)
         s_mat_ubo = rhi_create_ubo(s_nr.dev, OPENPETE_MATERIAL_UNIFORMS_MAX,
                                    MAT_UBO_BLOCKS);
     if (!s_mat_ubo) return;
-    write_engine_block(s_mat_ubo, 0, 0, 0);
+    const nr_view view = nr_view_panel();
+    write_engine_block(&view, s_mat_ubo, 0, 0, 0);
     const openpete_mods_material_view_t *mv = openpete_mods_material_view_get();
     int nslots = mv ? mv->slot_n : openpete_mods_material_slot_count();   /* 1 + interned */
     /* Per-instance material census (OPENPETE_MATERIAL_STATS=1): the peak
@@ -25190,7 +20613,7 @@ static void fill_material_ubo(void)
                            : openpete_mods_material_slot_uniforms(s, &len);
         if (p && len) rhi_ubo_write(s_mat_ubo, 1 + s, p, len);
     }
-    fill_chain_ubo(mv);
+    fill_chain_ubo(&view, mv);
 }
 
 /* Ping-pong RT pool: two sizes in practice (window for live presents,
@@ -25420,15 +20843,29 @@ static int native_postfx_point_active(int point)
     return openpete_mods_postfx_collect(point, pass, PFX_MAX_PASSES) > 0;
 }
 
+/** @brief Bind the image a postfx pass processes: the chain's input for the first pass, the previous pass's output after it.
+ *
+ * The input is read LINEAR (rhi_bind_postfx_input) and a pass output NEAREST,
+ * for the window's image and a capture's alike.
+ * @param target The chain's render target, or NULL for the offscreen image.
+ * @param prev   The previous pass's output, or NULL for the first pass.
+ * @param set    Descriptor set index. */
+static void pfx_bind_source(rhi_texture *target, rhi_texture *prev, uint32_t set)
+{
+    if (prev) rhi_bind_texture_set(s_nr.dev, prev, set);
+    else      rhi_bind_postfx_input(s_nr.dev, target, set);
+}
+
 /** @brief Run the postfx chain of one point over a composed image and write the result back.
  *
  * The chain is the raster-quantize pass and the PSX dither pass when they
  * apply to @p point, followed by every enabled mod pass collected for it.
  * Pass pipelines are built on first use; a pass whose build failed is
  * skipped. Passes ping-pong between two render targets sized @p w x @p h;
- * each pass samples the previous pass (set 0), the opaque pre-pass depth or
- * the input as a fallback (set 1), and the previous present's composite on
- * the live path or the input on a dump (set 2). The engine block goes to UBO
+ * each pass samples the chain's input or the previous pass (set 0,
+ * pfx_bind_source), the opaque pre-pass depth or set 0's image as a fallback
+ * (set 1), and the previous present's composite on the live path or set 0's
+ * image, NEAREST as that composite is, on a dump (set 2). The engine block goes to UBO
  * block 0 and pass i's uniforms to block 1+i.
  *
  * Live path (@p target NULL): the input is the offscreen image, each pass is
@@ -25436,13 +20873,15 @@ static int native_postfx_point_active(int point)
  * offscreen image, and the post-chain composite is kept as the next
  * present's set-2 input. Dump path: the input and destination are
  * @p target, and the engine block carries alpha 0 and canonical 1.
+ * @param view   How the processed image maps the PSX screen: its op_scene_rect
+ *               and op_scene_grid.
  * @param point  0 for the COMPOSITE point, 1 for the SCENE point.
  * @param target Render target to process in place, or NULL for the live
  *               offscreen image.
  * @param w      Width of the processed image in pixels.
  * @param h      Height of the processed image in pixels.
  * @return Number of passes that ran; 0 leaves the image unchanged. */
-static int native_postfx_run(int point, rhi_texture* target, int w, int h)
+static int native_postfx_run(const nr_view *view, int point, rhi_texture* target, int w, int h)
 {
     openpete_postfx_pass_t pass[PFX_MAX_PASSES];
     int n = raster_quantize_prepend(point, pass);
@@ -25460,7 +20899,7 @@ static int native_postfx_run(int point, rhi_texture* target, int w, int h)
     /* Same tick/alpha source as the present-hook ctx (mod_draw.c) -
      * shaders and mod C code can never disagree on the sub-tick phase. */
     pfx_engine_ubo_t eng;
-    fill_engine_block(&eng, w, h);
+    fill_engine_block(view, &eng, w, h);
     if (target) { eng.alpha = 0.0f; eng.canonical = 1; } /* dump compose */
     rhi_ubo_write(s_pfx_ubo, 0, &eng, sizeof eng);
 
@@ -25494,23 +20933,20 @@ static int native_postfx_run(int point, rhi_texture* target, int w, int h)
          * path runs outside the frame-loop zone budget. */
         if (!target) rhi_gpu_zone_begin(s_nr.dev, pass[i].owner);
         rhi_begin_render_target(s_nr.dev, out, 0.f, 0.f, 0.f, 1.f);
-        bind_scene_pipe((rhi_pipeline*)*pass[i].pipeline_slot);
+        nr_bind_plain_pipe((rhi_pipeline*)*pass[i].pipeline_slot);
         /* set 0 = previous pass (chain input on pass 0); set 1 = opaque
          * pre-pass depth (contract: WORLD-opaque only, the input color
          * as a documented fallback when the pre-pass is absent); set 2 =
          * previous present's composite (live path; dumps fall back to
          * the input). */
-        rhi_texture* in0 = (ran == 0) ? target : ping[out_idx ^ 1];
-        if (in0) rhi_bind_texture_set(s_nr.dev, in0, 0);
-        else     rhi_bind_offscreen_tex(s_nr.dev, 0);
+        rhi_texture* prev = ran ? ping[out_idx ^ 1] : NULL;
+        rhi_texture* history = !target ? s_pfx_prev : prev ? prev : target;
+        pfx_bind_source(target, prev, 0);
         if (s_nr.opaque_depth)
             rhi_bind_depth_sampler(s_nr.dev, s_nr.opaque_depth, 1);
-        else if (in0) rhi_bind_texture_set(s_nr.dev, in0, 1);
-        else          rhi_bind_offscreen_tex(s_nr.dev, 1);
-        if (!target && s_pfx_prev)
-            rhi_bind_texture_set(s_nr.dev, s_pfx_prev, 2);
-        else if (in0) rhi_bind_texture_set(s_nr.dev, in0, 2);
-        else          rhi_bind_offscreen_tex(s_nr.dev, 2);
+        else pfx_bind_source(target, prev, 1);
+        if (history) rhi_bind_texture_set(s_nr.dev, history, 2);
+        else         pfx_bind_source(target, prev, 2);
         rhi_ubo_bind(s_nr.dev, s_pfx_ubo, 0, (uint32_t)(1 + i));
         rhi_draw(s_nr.dev, 3, 0);
         rhi_end_render_target(s_nr.dev, out);
@@ -25536,31 +20972,23 @@ static int native_postfx_run(int point, rhi_texture* target, int w, int h)
     return ran;
 }
 
-/** @brief Run the SCENE then COMPOSITE postfx chains over a capture target composed full extent.
+/** @brief Run the SCENE then COMPOSITE postfx chains over a capture target the scene was composed over the whole of.
  *
- * A capture composes the scene over the whole of @p rt, not into the
- * window's picture panel, so the chains run with s_render_full_extent set
- * and s_render_freeze_wf at @p wf: op_scene_rect and op_scene_grid then
- * place the canonical PSX screen where the compose put it, whatever the
- * window's size or aspect, and the pixelation and dither lattices land on
- * the capture's PSX grid. Both values are restored after. A framebuffer
- * copy's compose runs neither chain: the present that shows the copy runs
- * them over it.
+ * The chains take the capture's own view, not the window's: op_scene_rect
+ * and op_scene_grid then place the canonical PSX screen where the compose
+ * put it, whatever the window's size or aspect, and the pixelation and
+ * dither lattices land on the capture's PSX grid. A framebuffer copy's
+ * compose runs neither chain: the present that shows the copy runs them
+ * over it.
+ * @param view The capture's mapping.
  * @param rt The capture target, processed in place.
  * @param w Width of @p rt in pixels.
- * @param h Height of @p rt in pixels.
- * @param wf The widen the scene was composed at (1 for a 4:3 capture). */
-static void capture_postfx_run(rhi_texture *rt, int w, int h, float wf) OP_REQUIRES_SHARED(sim)
+ * @param h Height of @p rt in pixels. */
+static void capture_postfx_run(const nr_view *view, rhi_texture *rt, int w, int h) OP_REQUIRES_SHARED(sim)
 {
     if (s_fbsnap_compose) return;
-    const int prev_fe = s_render_full_extent;
-    const float prev_wf = s_render_freeze_wf;
-    s_render_full_extent = 1;
-    s_render_freeze_wf = wf;
-    native_postfx_run(1 /* SCENE */, rt, w, h);
-    native_postfx_run(0 /* COMPOSITE */, rt, w, h);
-    s_render_full_extent = prev_fe;
-    s_render_freeze_wf = prev_wf;
+    native_postfx_run(view, 1 /* SCENE */, rt, w, h);
+    native_postfx_run(view, 0 /* COMPOSITE */, rt, w, h);
 }
 
 /** @brief List the draw-site requests of a scene-contract material or combined module: the four blend classes, the MARK twin, the portal sky and, with a portal profile on a device binding 8 descriptor sets, the blended cover rule per class and the inner-rim rule with its MARK twin.
@@ -25662,39 +21090,59 @@ static unsigned nr_precompile_chains(void (*pump)(void*)) {
     return n;
 }
 
+/** @brief Enumerate one entered mod's postfx passes and materials, queueing every empty slot.
+ *
+ * @param id The mod.
+ * @param again Nonzero for a later pass over a mod that waited: of its slots
+ *        only the ones queued now are counted, the others were before.
+ * @return Nonzero when a slot was left empty because its filtered twin is not built. */
+static int late_queue_mod(const char* id, int again) {
+    const unsigned waits = s_late.twin_waits, queued = s_late.enum_queued, pending = s_late.enum_pending;
+    unsigned slots = 0;
+    for (int i = 0; i < openpete_mods_postfx_enum_count(); i++) {
+        openpete_postfx_pass_t pass;
+        if (openpete_mods_postfx_enum_at(i, &pass) != 0 || strcmp(pass.owner, id) != 0) continue;
+        nr_postfx_mod_pipe(&pass);
+        slots++;
+    }
+    for (int i = 0; i < openpete_mods_material_enum_count(); i++) {
+        openpete_mod_material_gpu_t mg;
+        if (openpete_mods_material_enum_at(i, NULL, NULL, &mg) != 0 || strcmp(mg.owner, id) != 0) continue;
+        slots += nr_precompile_material(i, NULL);
+    }
+    const unsigned waited = s_late.twin_waits - waits;
+    if (again) {
+        s_late.enum_pending = pending;
+        slots = s_late.enum_queued - queued;
+    } else slots -= waited;
+    s_late.enum_slots += slots;
+    return waited != 0;
+}
+
 /** @brief Queue the current variant of every lazy slot of the mods a live toggle entered since the last present.
  *
  * Each entered mod's postfx passes and materials are enumerated as the
  * precompile enumerates them (nr_precompile_material), enabled or not; an
  * empty slot is set pending and queued, a slot already pending or installed
- * (a draw reached it first) is left as it is. The entered mods are held
- * back from this present's compose (openpete_mods_hold_owners), released at
- * its end, so their passes first draw at the next present. Live present
- * only, under the registry read side. */
+ * (a draw reached it first) is left as it is. A mod with a slot left empty
+ * because its filtered twin is still compiling stays in s_late.owed and is
+ * enumerated again at the next present, until none is left empty. The mods
+ * entered now are held back from this present's compose
+ * (openpete_mods_hold_owners), released at its end, so their passes first
+ * draw at the next present. Live present only, under the registry read side. */
 static void late_queue_entered(void) {
-    static const char* ids[16];
-    const int n = openpete_mods_take_entered(ids, (int)(sizeof ids / sizeof ids[0]));
-    if (n <= 0) return;
+    const int was = s_late.n_owed, cap = (int)(sizeof s_late.owed / sizeof s_late.owed[0]);
+    const int n = openpete_mods_take_entered(s_late.owed + was, cap - was);
+    if (was + n <= 0) return;
     /* The entered mods' passes and materials first draw at the next present,
      * by when their compiles have had a present to return. */
-    openpete_mods_hold_owners(ids, n);
+    if (n > 0) openpete_mods_hold_owners(s_late.owed + was, n);
+    s_late.enables += (unsigned)n;
+    s_late.n_owed = 0;
     s_late_enumerating = true;
-    for (int m = 0; m < n; m++) {
-        s_late.enables++;
-        for (int i = 0; i < openpete_mods_postfx_enum_count(); i++) {
-            openpete_postfx_pass_t pass;
-            if (openpete_mods_postfx_enum_at(i, &pass) != 0 || strcmp(pass.owner, ids[m]) != 0)
-                continue;
-            nr_postfx_mod_pipe(&pass);
-            s_late.enum_slots++;
-        }
-        for (int i = 0; i < openpete_mods_material_enum_count(); i++) {
-            openpete_mod_material_gpu_t mg;
-            if (openpete_mods_material_enum_at(i, NULL, NULL, &mg) != 0 ||
-                strcmp(mg.owner, ids[m]) != 0)
-                continue;
-            s_late.enum_slots += nr_precompile_material(i, NULL);
-        }
+    for (int m = 0; m < was + n; m++) {
+        const char* id = s_late.owed[m];
+        if (late_queue_mod(id, m < was)) s_late.owed[s_late.n_owed++] = id;
     }
     s_late_enumerating = false;
 }
@@ -26161,8 +21609,20 @@ static uint32_t scene_select_clear(void) OP_REQUIRES(sim) {
 }
 /** @brief The shadow decal parameters of the composed scene: the slot's snapshot, or the live block inline. */
 static const openpete_shadow_decal_params *ps_shadow(void) { return s_ps_slot ? &s_ps_slot->shadow : ps_live()->shadow; }
-/** @brief The player shadow fan footprint of the composed scene: the slot's snapshot, or the live block inline. */
-static const openpete_shadow_footprint *ps_shadow_foot(void) { return s_ps_slot ? &s_ps_slot->shadow_foot : ps_live()->shadow_foot; }
+/** @brief The composed scene's player shadow fans, selected like ps_cover.
+ * @return The list of the slot, or of the live source's selection. */
+static const nr_shadow_fans *ps_shadow_fans(void) {
+    return s_ps_slot ? &s_ps_slot->shadow_fans : ps_live()->shadow_fans;
+}
+/** @brief Return the player shadow fans of the live scene a compose selects, with scene_select_view's arms.
+ * @return The list of the kept game scene, the history snapshot, the moved slot or the accumulator. */
+static const nr_shadow_fans *scene_select_shadow_fans(void) OP_REQUIRES(sim) {
+    if (s_fbsnap_game_sel) return &s_scene_game.fans;
+    const int slot = scene_hist_slot_at(scene_delay_depth());
+    if (slot >= 0) return &s_scene_hist_fans[slot];
+    const scene_slot_t *ms = scene_moved_slot();
+    return ms ? &ms->shadow_fans : &s_shadow_fans;
+}
 /** @brief Return the portal openings of the scene the present draws, chosen as scene_present_view chooses the scene.
  *
  * The openings travel with their scene: a compose of a kept or history
@@ -26241,7 +21701,7 @@ static const scene_live_t *ps_live(void)
 {
     static const int no_geom[8];
     static const openpete_shadow_decal_params no_shadow;
-    static const openpete_shadow_footprint no_foot;
+    static const nr_shadow_fans no_fans;
     static const openpete_occl_camera no_cam;
     static const bw_order_t no_bw;
     static const nr_cover_block no_cover;
@@ -26249,7 +21709,7 @@ static const scene_live_t *ps_live(void)
     static const scene_live_t none = { .cover = &no_cover, .snap = &no_snap,
                                        .frame = 0xFFFFFFFFu, .key = 0xFFFFFFFFu,
                                        .geom = no_geom, .shadow = &no_shadow,
-                                       .shadow_foot = &no_foot, .occl_cam = &no_cam,
+                                       .shadow_fans = &no_fans, .occl_cam = &no_cam,
                                        .bw = &no_bw };
     static _Atomic(int) s_unwrapped;
     if (s_ps_live) return s_ps_live;
@@ -26280,7 +21740,7 @@ static const scene_live_t *ps_live_begin(scene_live_t *lv) OP_REQUIRES(sim)
     lv->ovl = s_mod_overlay_verts;
     lv->ovl_n = s_mod_overlay_n;
     lv->shadow = &s_shadow_decal;
-    lv->shadow_foot = &s_shadow_foot;
+    lv->shadow_fans = scene_select_shadow_fans();
     lv->occl_cam = &s_occl_cam_live;
     lv->bw = &s_bw;
     lv->freeze_retained = s_freeze_retained;
@@ -26360,12 +21820,12 @@ static void slot_note_census(scene_slot_t *sl) {
 /** @brief Copy the live per-present compose inputs other than the scene's triangles and words into a slot.
  *
  * The inputs are the VBL, the feed key, the draw-environment clear, the display and clip
- * geometry, the mod overlay, the shadow decal and footprint, the occlusion
+ * geometry, the mod overlay, the shadow decal's camera, the occlusion
  * camera, the blended-world order, the freeze-backdrop mode, the walk
  * census, the mod present context and the interned material slots: every
  * value a compose reads through the ps_* accessors while s_ps_slot points
- * at the slot. The portal openings are left to the caller, which knows
- * which scene's openings the slot carries. The walk census is copied
+ * at the slot. The portal openings, the snap table and the player shadow fans
+ * are left to the caller, which knows which scene's the slot carries. The walk census is copied
  * because the compose may run on another thread a tick later.
  * @param sl The slot being filled. */
 static void slot_capture_inputs(scene_slot_t *sl) OP_REQUIRES_SHARED(sim) {
@@ -26381,10 +21841,10 @@ static void slot_capture_inputs(scene_slot_t *sl) OP_REQUIRES_SHARED(sim) {
     sl->ovl_n = sl->ovl_cap >= s_mod_overlay_n ? s_mod_overlay_n : 0;
     if (sl->ovl_n > 0) memcpy(sl->ovl, s_mod_overlay_verts, (size_t)sl->ovl_n * sizeof(openpete_hud_vert));
     sl->shadow = s_shadow_decal;
-    sl->shadow_foot = s_shadow_foot;
     sl->occl_cam = s_occl_cam_live;
     sl->bw = s_bw;
     sl->freeze_retained = s_freeze_retained;
+    sl->bounded = s_scene_bounded;
     openpete_mods_present_ctx(&sl->pctx_tick, &sl->pctx_alpha, &sl->pctx_canonical);
     openpete_mods_material_view_capture(&sl->matview);
     pack_fog_capture(&sl->pack_fog);
@@ -26428,6 +21888,7 @@ int openpete_native_scene_publish(int64_t target_ns, int kind, double alpha, int
     hold_slot_verdict(sl);
     sl->cover = s_cover_live;
     snap_copy(&sl->snap, &s_snap_live);
+    shadow_fans_copy(&sl->shadow_fans, &s_shadow_fans);
     slot_note_census(sl);
     sl->scene_id = s_scene_id_next++;
     sl->target_ns = target_ns; sl->alpha = alpha; sl->paired = paired; sl->kind = kind;
@@ -26784,26 +22245,6 @@ int openpete_native_present_stage_release(void)
 int      openpete_native_stage_count(void) { return s_nr.dev ? rhi_stage_count() : 0; }
 uint32_t openpete_native_stage_gen(void)   { return s_nr.dev ? rhi_stage_gen(s_nr.dev) : 0; }
 
-/** @brief Hold the composed extent at win_w x win_h while a --record capture runs, and release it when the capture ends.
- *
- * The encoder takes the extent of its first image for the whole stream. A
- * pinned extent keeps win_w and win_h (render_frame_common adopts no
- * window size while pinned) and the RHI offscreen target at the size the
- * capture started at; a window resize, minimize or restore then rebuilds
- * only the swapchain, and the present blit fits the image into the window.
- * After the capture ends the window's size is adopted through the usual
- * settle. Headless devices have a fixed extent and are not pinned. */
-static void record_extent_pin(void)
-{
-    const bool want = !s_nr.headless && openpete_record_active() &&
-                      s_nr.win_w > 0 && s_nr.win_h > 0;
-    if (want == s_nr.rec_pinned) return;
-    s_nr.rec_pinned = want;
-    rhi_pin_offscreen_extent(s_nr.dev, want ? s_nr.win_w : 0, want ? s_nr.win_h : 0);
-    OPL_INFO_F("record", "composed extent %s at %dx%d", want ? "pinned" : "released",
-               s_nr.win_w, s_nr.win_h);
-}
-
 /** @brief Record one present: apply the composed scene's geometry, take the glyph lists, adopt a settled window size, and run the passes and compose.
  *
  * @param record_pts_us Capture instant for --record.
@@ -26813,46 +22254,9 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     NR_PROF_BEGIN("render.setup");   /* layout, resize debounce, target allocation */
     s_last_frame_presented = 0;
     ps_apply_geometry();
-    glyph_lists_latch();
-    record_extent_pin();
-    /* Detect window-size changes WITHOUT polling SDL events (the host loop
-     * owns the event queue, and stealing events would starve PsyCross input). */
-    int pw = 0, ph = 0;
-    if (!s_nr.rec_pinned &&
-        SDL_GetWindowSizeInPixels(s_nr.window, &pw, &ph) && pw > 0 && ph > 0 &&
-        (pw != s_nr.win_w || ph != s_nr.win_h)) {
-        /* Wait for the size to SETTLE before adopting it. A live resize walks
-         * the width one pixel at a time, and adopting each step rebuilds the
-         * SSAA scene target and the depth pre-pass every frame - dozens of
-         * full teardowns per drag. Each is expensive enough to cost the sim a
-         * tick, and the presenting thread may be the sim thread. Render at the old
-         * size until the user pauses, then rebuild once. */
-        Uint64 now_ns = SDL_GetTicksNS(); /* clock-guard: wall */ /* resize debounce */
-        bool discrete = s_nr.resize_immediate_at_ns &&
-                        now_ns - s_nr.resize_immediate_at_ns <
-                            NR_RESIZE_IMMEDIATE_GRACE_NS;
-        if (discrete) {
-            /* How long the display was frozen for, in one number: both settle
-             * windows used to run in series here, at 150 ms each. */
-            OPL_INFO_F("native", "fullscreen: %dx%d adopted %.1f ms after the "
-                       "toggle", pw, ph,
-                       (double)(now_ns - s_nr.resize_immediate_at_ns) / 1e6);
-            s_nr.resize_immediate_at_ns = 0;
-            s_nr.win_w = s_nr.pending_w = pw;
-            s_nr.win_h = s_nr.pending_h = ph;
-            /* Tell the RHI it is discrete too, or its own settle window runs
-             * in series with this one and the two sum. */
-            rhi_notify_resize_immediate(s_nr.dev);
-        } else if (pw != s_nr.pending_w || ph != s_nr.pending_h) {
-            s_nr.pending_w = pw;
-            s_nr.pending_h = ph;
-            s_nr.pending_since_ns = now_ns;
-        } else if (now_ns - s_nr.pending_since_ns >= NR_RESIZE_SETTLE_NS) {
-            s_nr.win_w = pw;
-            s_nr.win_h = ph;
-            rhi_notify_resize(s_nr.dev);
-        }
-    }
+    nr_overlays_latch();
+    nr_record_extent_pin();
+    nr_window_follow_size();
 
 
     /* Rolling 0.5s FPS window for the overlay. Counts every entry into this
@@ -26902,13 +22306,10 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     rr_plan_live();            /* --resolution base, from the latched value and the layout */
     ensure_native_rtt(true);   /* reference size, or the --resolution base */
     ensure_ss_rtt();           /* SSAA supersampled scene target (--ssaa>1, vk mode) */
-    overlay_layout_update();   /* anchor ledger: where each chrome block sits this present */
-    ensure_ovl_ss();           /* stats-overlay supersample target + composite quad */
-    ensure_menu_ss();          /* settings-menu glyph supersample (lazy, while open) */
-    ensure_osd_ss();           /* OSD toast slot grid (lazy, once a toast exists) */
-    ensure_version_ss();       /* version-line buffers + SS target (lazy, once it is up) */
+    const nr_overlay_ctx ovl_setup = overlay_ctx();
+    nr_overlays_size(&ovl_setup);   /* where each chrome block sits this present, and its targets */
     ensure_opaque_depth(od_serve(rr_live_base())); /* WORLD-opaque depth pre-pass target, at the base under --resolution */
-    ensure_terrain_key_targets(); /* key-contest images: bound by every scene-pipe draw, chrome first */
+    const bool drawable = ensure_terrain_key_targets(); /* key-contest images: bound by every scene-pipe draw, chrome first */
     NR_PROF_END();   /* render.setup */
 
     /* Present-path step trace (OPENPETE_LOAD_CENSUS=1): bisects a present that
@@ -26916,18 +22317,19 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
      * per step, flushed: B=begin_frame done, C=compose done, S=swapchain blit
      * done, E=end_frame done. The last letter printed for a present names
      * the step after which it hung. */
-    static int s_ptrace = -1;
-    if (s_ptrace < 0) { const char* e = op_envrow_get("OPENPETE_LOAD_CENSUS"); s_ptrace = (e && *e && *e != '0'); }
+    const int ptrace = load_census_on();
     unsigned pt_f = 0;   /* the present's scene frame, read at step B */
 
     const int pt_on = openpete_phase_timers_on();
     uint64_t pt_t0 = pt_on ? openpete_phase_now_us() : 0, pt_t1;
-    int bf_ok;
-    { OP_PROF_ACCUM_SCOPE("gpu.beginframe");   /* fence wait + swapchain acquire */
-      bf_ok = s_stage_target >= 0 ? rhi_begin_frame_staged(s_nr.dev) : rhi_begin_frame(s_nr.dev); }
+    int bf_ok = 0;
+    if (drawable) {
+        OP_PROF_ACCUM_SCOPE("gpu.beginframe");   /* fence wait + swapchain acquire */
+        bf_ok = s_stage_target >= 0 ? rhi_begin_frame_staged(s_nr.dev) : rhi_begin_frame(s_nr.dev);
+    }
     if (!bf_ok) {
         s_pc.begin_refused++;
-        return; /* swapchain recreating or window minimized - skip this present */
+        return; /* swapchain recreating, window minimized or not drawable: the window keeps its picture, the next present asks again */
     }
     openpete_native_scene_retire(rhi_frame_serial(s_nr.dev));
     /* The mod registry is read for the rest of the frame's recording. Taken
@@ -26957,11 +22359,11 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
      * - must precede the first render pass (the depth pre-pass below). */
     rhi_gpu_zone_begin(s_nr.dev, "upload");
     { OP_PROF_ACCUM_SCOPE("upl.synced");   upload_synced_textures(); }
-    { OP_PROF_ACCUM_SCOPE("upl.hd");       hd_flush_pending(); }
-    { OP_PROF_ACCUM_SCOPE("upl.hdfold");   openpete_native_hdfold_flush(); }
+    { OP_PROF_ACCUM_SCOPE("upl.hd");       nr_hd_flush_pending(s_nr.dev); }
+    { OP_PROF_ACCUM_SCOPE("upl.hdfold");   openpete_native_hdfold_flush(s_nr.dev); }
     rhi_gpu_zone_end(s_nr.dev);
     if (pt_on) { pt_t1 = openpete_phase_now_us(); openpete_phase_add(OPPT_GPU_SYNC, pt_t1 - pt_t0); pt_t0 = pt_t1; }
-    if (s_ptrace) { pt_f = scene_frame_pub(); fprintf(stderr, "[ptrace f=%u] B\n", pt_f); fflush(stderr); }
+    if (ptrace) { pt_f = scene_frame_pub(); fprintf(stderr, "[ptrace f=%u] B\n", pt_f); fflush(stderr); }
     /* Shared WORLD-opaque depth pre-pass (its own render pass) - must record
      * before every consumer pass; one raster serves rtt/SSAA/offscreen alike. */
     NR_PROF_BEGIN("render.prepass");
@@ -26974,26 +22376,16 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     if (pt_on) { pt_t1 = openpete_phase_now_us(); openpete_phase_add(OPPT_PREPASS, pt_t1 - pt_t0); pt_t0 = pt_t1; }
 
     s_overlay_live = 1;                       /* this is the live present -> allow the stats overlay */
-    /* Render the overlay glyphs at OVL_SS_FACTOR× into ovl_ss now - its own
-     * render pass, so it must precede compose_variant's offscreen pass.
-     * compose's draw_perf_overlay then composites the downsampled result. */
+    /* The overlays' glyph layers are render passes of their own, so they
+     * precede compose_variant's offscreen pass, which composites them. */
     NR_PROF_BEGIN("cmp.ss");
-    rhi_gpu_zone_begin(s_nr.dev, "ovl_ss");
-    prepare_perf_overlay_ss();
-    rhi_gpu_zone_end(s_nr.dev);
-    rhi_gpu_zone_begin(s_nr.dev, "menu_ss");
-    prepare_menu_ss();         /* menu glyphs at MENU_SS_FACTOR× -> menu_ss (own pass) */
-    rhi_gpu_zone_end(s_nr.dev);
-    rhi_gpu_zone_begin(s_nr.dev, "osd_ss");
-    prepare_osd_ss();          /* toast slot grid at OSD_SS_FACTOR× (own pass) */
-    rhi_gpu_zone_end(s_nr.dev);
-    rhi_gpu_zone_begin(s_nr.dev, "ver_ss");
-    prepare_version_ss();      /* version line at OVL_SS_FACTOR× (own pass) */
-    rhi_gpu_zone_end(s_nr.dev);
+    const nr_overlay_ctx ovl_layers = overlay_ctx();   /* read again: the frame's start can install pipelines */
+    nr_overlays_prepare(&ovl_layers, true);
     NR_PROF_END();   /* cmp.ss */
     NR_PROF_BEGIN("render.compose");
     rhi_gpu_zone_begin(s_nr.dev, "compose");
-    compose_variant();
+    const nr_view view = nr_view_panel();   /* the window's picture: its compose and the filters after it */
+    compose_variant(&view);
     rhi_gpu_zone_end(s_nr.dev);
     NR_PROF_END();   /* render.compose */
     const int overlay_was_live = s_overlay_live;
@@ -27009,7 +22401,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
         pfx_drain_retired();
         int pw = 0, ph = 0;
         rhi_offscreen_extent(s_nr.dev, &pw, &ph);
-        (void)native_postfx_run(0 /* COMPOSITE */, NULL, pw, ph);
+        (void)native_postfx_run(&view, 0 /* COMPOSITE */, NULL, pw, ph);
         /* Dev overlay over the FILTERED composite: compose_variant skips
          * it whenever this chain is active (same predicate), so screen
          * filters (CRT masks) never render over the config panel - draw
@@ -27025,7 +22417,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     }
     if (pt_on) { pt_t1 = openpete_phase_now_us(); openpete_phase_add(OPPT_COMPOSE, pt_t1 - pt_t0); pt_t0 = pt_t1;
                  openpete_phase_set_count(OPPC_TRIS, ps_ntri()); }
-    if (s_ptrace) { fprintf(stderr, "[ptrace f=%u] C\n", pt_f); fflush(stderr); }
+    if (ptrace) { fprintf(stderr, "[ptrace f=%u] C\n", pt_f); fflush(stderr); }
 
     NR_PROF_BEGIN("render.tail");   /* blit, recording, thumbnails */
     if (s_stage_target < 0) {
@@ -27033,7 +22425,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
         rhi_blit_to_swapchain(s_nr.dev);
         rhi_gpu_zone_end(s_nr.dev);
     }
-    if (s_ptrace) { fprintf(stderr, "[ptrace f=%u] S\n", pt_f); fflush(stderr); }
+    if (ptrace) { fprintf(stderr, "[ptrace f=%u] S\n", pt_f); fflush(stderr); }
 
     /* --record: capture the on-screen native frame via the async ring (no-op
      * unless recording is active). MUST run before end_frame, while this frame
@@ -27066,7 +22458,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     if (pt_on) { pt_t1 = openpete_phase_now_us(); openpete_phase_add(OPPT_GPU_SYNC, pt_t1 - pt_t0);
                  openpete_phase_set_count(OPPC_DRAWS, (int)rhi_draw_calls(s_nr.dev));
                  phase_present_done(); }
-    if (s_ptrace) { fprintf(stderr, "[ptrace f=%u] E\n", pt_f); fflush(stderr); }
+    if (ptrace) { fprintf(stderr, "[ptrace f=%u] E\n", pt_f); fflush(stderr); }
 
     /* Marker for the rendering thread: under eager production it never closes a
      * present, so this is where its accumulator buckets become one span per
@@ -27091,18 +22483,16 @@ static void path_with_suffix(const char *base, const char *suffix,
     else     snprintf(out, cap, "%s%s", base, suffix);
 }
 
-/** @brief Record the retained terrain's shared-vertex readback (OPENPETE_TERRAIN_READBACK) under a dump's full-extent clip mapping.
+/** @brief Record the retained terrain's shared-vertex readback (OPENPETE_TERRAIN_READBACK) under a dump's mapping.
  *
  * Inside the dump's frame, outside any pass; does nothing unless the
- * readback is on and a terrain state is selected. */
-static void tercache_readback_record(void)
+ * readback is on and a terrain state is selected.
+ * @param view The dump's mapping. */
+static void tercache_readback_record(const nr_view *view)
 {
     if (!openpete_tercache_frame_open()) return;
-    const int prev_fe = s_render_full_extent;
-    s_render_full_extent = 1;
     openpete_tercache_clip c;
-    tercache_clip_params(&c);
-    s_render_full_extent = prev_fe;
+    tercache_clip_params(view, &c);
     (void)openpete_tercache_readback_record(&c, s_nr.vram_tex);
 }
 
@@ -27431,8 +22821,9 @@ static int freeze_target_fit(freeze_target_t *t, float cap_wf, int w, int h)
  * thread's tick boundaries: taken after the frame opened, which is where a
  * render waits for the device, and released before its submit. The lock does
  * not nest, so no caller holds it. Once rendered the record is valid and
- * holds the widen. A frame the device refuses leaves the record invalid: the
- * image it held is another scene's.
+ * holds the widen. A frame the device refuses, or a scene that is not
+ * drawable (key_images_ready), leaves the record invalid: the image it held
+ * is another scene's.
  * @param t The target record.
  * @param wf The widen, at least 1; under @p base its render widen is used.
  * @param base The base the target holds, or NULL.
@@ -27442,7 +22833,7 @@ static int freeze_target_fit(freeze_target_t *t, float cap_wf, int w, int h)
  *        it armed one.
  * @param vram When not NULL, the VRAM the scene was drawn against, sampled
  *        in place of the device VRAM for this render (vram_kept_begin).
- * @return 1 when the scene was rendered, 0 when the target has no texture or the device refused the frame. */
+ * @return 1 when the scene was rendered, 0 when the target has no texture, the scene is not drawable or the device refused the frame. */
 static int freeze_render_at(freeze_target_t *t, float wf, const openpete_render_res_plan_t *base,
                              int sync, int *nearcut, const uint16_t *vram)
 {
@@ -27453,30 +22844,26 @@ static int freeze_render_at(freeze_target_t *t, float wf, const openpete_render_
     if (sync) sync_vram_texture();
     ensure_native_rtt(true);
     ensure_opaque_depth(od_serve(base));
-    ensure_terrain_key_targets();
-    /* The key pass below draws at the target's extent, which may exceed the
-     * window's (a live backdrop at the reference width times the widen):
-     * images smaller than it clamp the pass and leave the terrain draw
-     * reading keys of another view past the clamp. */
-    if (openpete_native_key_resolve_on()) ensure_terrain_key_depth(t->w, t->h);
+    (void)ensure_terrain_key_targets();
+    /* The target may exceed the window (a live backdrop at the reference width times the widen). */
+    if (!ensure_key_images_for(t->w, t->h)) { t->valid = false; return 0; }
     uint32_t bg = ps_drawenv_clear() ? ps_drawenv_clear() : sbg;
     const float br  = (float)((bg >>  0) & 0xFF) / 255.0f;
     const float bgc = (float)((bg >>  8) & 0xFF) / 255.0f;
     const float bb  = (float)((bg >> 16) & 0xFF) / 255.0f;
-    float prev_wf = s_render_freeze_wf;
-    s_render_freeze_wf = wf;
+    const nr_view view = nr_view_full(wf);
     if (rhi_begin_frame_offline(s_nr.dev)) {
         openpete_mods_registry_read_lock();
         upload_synced_textures();
         uint16_t *displaced = vram ? vram_kept_begin(vram) : NULL;
-        hd_flush_pending();
-        openpete_native_hdfold_flush();
+        nr_hd_flush_pending(s_nr.dev);
+        openpete_native_hdfold_flush(s_nr.dev);
         native_depth_prepass(od_serve(base));
-        if (nearcut) *nearcut = census_nearcut_record();
+        if (nearcut) *nearcut = census_nearcut_record(&view);
         { int kw, kh; rhi_texture_extent(t->tex, &kw, &kh);
-          native_terrain_key_pass(1, kw, kh); }
+          native_terrain_key_pass(&view, kw, kh); }
         rhi_begin_render_target(s_nr.dev, t->tex, br, bgc, bb, 1.0f);
-        draw_scene_with_matview(true);
+        draw_scene_with_matview(&view);
         rhi_end_render_target(s_nr.dev, t->tex);
         if (displaced) vram_kept_end(displaced);
         openpete_mods_registry_read_unlock();
@@ -27489,7 +22876,6 @@ static int freeze_render_at(freeze_target_t *t, float wf, const openpete_render_
     } else {
         t->valid = false;
     }
-    s_render_freeze_wf = prev_wf;
     return t->valid;
 }
 
@@ -27884,6 +23270,22 @@ static void hold_bd_give(int k)
     SDL_UnlockMutex(hold_mx());
 }
 
+/** @brief Return whether the live backdrop renders from the kept ring slot, rather than from the canonical pin.
+ *
+ * A slot fed without texel bounds, while the drawn filter covers model faces,
+ * is counted and passed over: the last world shown was then older than the
+ * draw whose picture the game keeps (openpete_kept_world_draw), and the pin is
+ * the scene of that draw. The slot serves when there never was a pin.
+ * @param ds The kept slot, -1 for none.
+ * @return Nonzero for the slot. */
+static int freeze_bd_from_slot(int ds)
+{
+    if (ds < 0) return 0;
+    if (s_ring[ds].bounded || !rhi_tex_filter_on_models(nr_filter_drawn())) return 1;
+    s_bdl.bare++;
+    return !hold_bd_gen();
+}
+
 /** @brief Return the ring slot kept as the live freeze-backdrop source, -1 none.
  * @return The slot. */
 static int ring_bd_keep(void)
@@ -27892,6 +23294,26 @@ static int ring_bd_keep(void)
     const int k = s_ring_bd_keep;
     SDL_UnlockMutex(ring_mx());
     return k;
+}
+
+/** @brief Return a number that moves whenever a setting the compose reads while it draws a kept scene has changed.
+ *
+ * The sum of two counts that only rise, so it moves when either does: the
+ * pipeline variants installed (texture filter, texture mapping, notex,
+ * wireframe and the moby key contest; counted at the install, since the
+ * request comes while the old pipelines still draw) and the live edits of
+ * OPENPETE_* rows. A setting the producers read while they feed a scene
+ * (field of view, LOD, fog, sector visibility, vertex precision, hide player)
+ * moves nothing here: a kept scene redrawn under it is the same picture. Nor
+ * does one applied to the finished scene over the backdrop (dither, raster
+ * quantize, supersampling), nor one that changes the backdrop's size (aspect,
+ * resolution), which ensure_frozen_tex sees. Nor does a mod toggle: the
+ * redraw compiles what it needs before it returns, and would hold the
+ * present for an entered mod's shaders. Presenting thread only.
+ * @return The number. */
+static unsigned freeze_bd_look(void)
+{
+    return s_nr.variants_shown + knob_registry_env_epoch();
 }
 
 /** @brief Size the displayed-world reference to the live backdrop's extent when OPENPETE_FREEZE_BD_DUMP names a directory.
@@ -27916,7 +23338,7 @@ static void freeze_bd_ref_fit(void)
  * present displayed, its ring slot kept from retiring (s_ring_bd_keep):
  * its re-extracted scene, alpha, compose inputs and retained-terrain state,
  * rendered before this present's upload, so the device VRAM is the one that
- * present composed against. With no kept slot (the last world present was
+ * present composed against. With no slot to use (freeze_bd_from_slot; the last world present was
  * inline, or showed a held scene) the source falls back to the canonical
  * pin, the newest canonical source scene. A present that is a source needs
  * no backdrop and is left alone. The render is at frozen_live_extent,
@@ -27936,11 +23358,14 @@ static void freeze_bd_edge(void)
     const int on = freeze_bd_on();
     const int ds = ring_bd_keep();
     const unsigned key = ds >= 0 ? (s_bdl.gen << 1) | 1u : hold_bd_gen() << 1;
-    if (key == 0 || (key == s_bdl.key && (s_nr.frozen_tex.valid || !on))) return;
+    if (key == 0) return;
+    const unsigned look = freeze_bd_look();
+    if (key == s_bdl.key && look == s_bdl.look && (s_nr.frozen_tex.valid || !on)) return;
     const scene_view_t v = scene_present_view();
     openpete_tercache_frame_select(v.stamp);
     if (scene_is_freeze_source(v.tri, v.n, v.freeze)) return;
     s_bdl.key = key;
+    s_bdl.look = look;
     if (ds >= 0 && s_bdl.ref.valid && s_bdl.ref_id == s_ring[ds].scene_id)
         freeze_bd_dump(&s_bdl.ref, "ref", s_ring[ds].frame);
     if (!on) return;
@@ -27949,7 +23374,7 @@ static void freeze_bd_edge(void)
     const openpete_render_res_plan_t *base = s_rr.plan.active ? &s_rr.plan : NULL;
     freeze_bd_render_t r = { 0 };
     int drew = 1;
-    if (ds >= 0) {
+    if (freeze_bd_from_slot(ds)) {
         const scene_slot_t *sl = &s_ring[ds];
         /* The composed VRAM still is the slot's while no write followed the keep. */
         SDL_LockMutex(vram_mx());
@@ -28241,6 +23666,7 @@ static int hold_entry_fill(int k, uint32_t stamp, int *tc_miss) OP_REQUIRES_SHAR
     sl->hold_area = -1; sl->hold_fill = 0; sl->hold_ref = 0;
     sl->cover = s_cover_live;
     snap_copy(&sl->snap, &s_snap_live);
+    shadow_fans_copy(&sl->shadow_fans, &s_shadow_fans);
     sl->scene_id = s_scene_id_next;
     sl->kind = OP_PACE_CANONICAL; sl->alpha = 0.0; sl->paired = 0; sl->target_ns = 0;
     s_hold.e[k].vram_ok = 0;
@@ -28461,9 +23887,9 @@ static void hold_report(void)
             s_hold.stale_drops, tk, tm, td, hold_on() ? "" : " (OPENPETE_HOLD=0)",
             hold_slot_ref_on() ? "" : " (OPENPETE_HOLD_SLOT_REF=0)");
     fprintf(stderr, "[freeze-bd] rendered=%u edges=%u lost=%u nofree=%u tc_miss=%u vram_ahead=%u pins=%u"
-                    " displayed=%u fallback=%u keeps=%u keep_drops=%u refused=%u%s\n",
+                    " displayed=%u fallback=%u keeps=%u keep_drops=%u refused=%u bare=%u%s\n",
             s_hold.bd_rendered, s_hold.bd_edges, s_hold.bd_lost, s_hold.bd_nofree, s_hold.bd_tc_miss,
-            s_hold.bd_vram_ahead, s_hold.bd_gen, s_bdl.disp, s_bdl.fallback, s_bdl.pins, s_bdl.drops, s_hold.bd_refused,
+            s_hold.bd_vram_ahead, s_hold.bd_gen, s_bdl.disp, s_bdl.fallback, s_bdl.pins, s_bdl.drops, s_hold.bd_refused, s_bdl.bare,
             freeze_bd_on() ? "" : " (OPENPETE_FREEZE_BD=0)");
 }
 
@@ -28871,12 +24297,9 @@ static void shot_chrome_setup(int w, int h) OP_REQUIRES_SHARED(sim)
     if (!shot_chrome_on()) return;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
-    glyph_lists_latch();
-    overlay_layout_update();
-    ensure_ovl_ss();
-    ensure_menu_ss();
-    ensure_osd_ss();
-    ensure_version_ss();
+    nr_overlays_latch();
+    const nr_overlay_ctx c = overlay_ctx();
+    nr_overlays_size(&c);
     shot_chrome_leave(&sv);
 }
 
@@ -28892,10 +24315,8 @@ static void shot_chrome_prepare(int w, int h) OP_REQUIRES_SHARED(sim)
     if (!shot_chrome_on()) return;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
-    prepare_perf_overlay_ss();
-    prepare_menu_ss();
-    prepare_osd_ss();
-    prepare_version_ss();
+    const nr_overlay_ctx c = overlay_ctx();
+    nr_overlays_prepare(&c, false);
     shot_chrome_leave(&sv);
 }
 
@@ -28914,10 +24335,8 @@ static int shot_chrome_draw(int w, int h) OP_REQUIRES_SHARED(sim)
     if (!shot_chrome_on()) return 0;
     shot_chrome_save_t sv;
     shot_chrome_enter(w, h, &sv);
-    draw_perf_overlay();
-    draw_version_overlay();
-    draw_osd_overlay();
-    const int menu_verts = draw_menu_overlay();
+    const nr_overlay_ctx c = overlay_ctx();
+    const int menu_verts = nr_overlays_draw(&c);
     shot_chrome_leave(&sv);
     return menu_verts;
 }
@@ -28939,9 +24358,9 @@ static void shot_chrome_note(int menu_verts) OP_REQUIRES_SHARED(sim)
  *
  * The scene is composed at the widened extent, ref_w * cap_wf by @p H,
  * matching the extraction-time widen of openpete_native_widescreen_factor,
- * which honours --aspect headless. s_render_freeze_wf is set to @p cap_wf
- * around the compose so the depth pre-pass affine and the scene draw
- * agree. The compose repeats, up to nine times, while HD texture uploads
+ * which honours --aspect headless. The depth pre-pass and the scene draw
+ * take the same widen, so its affine and the draw agree. The compose
+ * repeats, up to nine times, while HD texture uploads
  * are pending. The image is content-sized with no window letterbox, alpha
  * forced opaque; no ab or diff variant is written, since native-only mode
  * has no PsyCross reference.
@@ -28962,41 +24381,37 @@ static int native_shot_widescreen(const char *base, int H, float cap_wf,
     if (!rt) return 1;
     /* The pre-pass is rasterized at the capture target, texel for pixel. */
     const od_serve_t od_sv = od_shot_serve(Wc, H, cap_wf);
+    if (!ensure_key_images_for(Wc, H)) return 1;
 
-    /* The full-extent scene map divides clip-x by s_render_freeze_wf, so the 4:3
-     * content lands centred and the Hor+ reveal fills the widened sides - the
-     * same divide the depth pre-pass already applies (it reads the widen from
-     * openpete_native_widescreen_factor). Set it around the whole compose so the
-     * pre-pass affine and the scene draw agree. */
-    float prev_wf = s_render_freeze_wf;
-    s_render_freeze_wf = cap_wf;
+    /* The 4:3 content lands centred and the Hor+ reveal fills the widened
+     * sides, as in the depth pre-pass, which takes the same widen. */
+    const nr_view view = nr_view_full(cap_wf);
     s_rr.composes++;   /* the engagement line's count of composes through this path */
     shot_chrome_setup(Wc, H);
     int menu_verts = 0;
     vramfb_prepare(cap_wf);   /* an empty compose shows the VRAM framebuffer */
     for (int attempt = 0; ; attempt++) {
-        if (!rhi_begin_frame_offline(s_nr.dev)) { s_render_freeze_wf = prev_wf; return 1; }
+        if (!rhi_begin_frame_offline(s_nr.dev)) return 1;
         upload_synced_textures();
-        hd_flush_pending();
-        openpete_native_hdfold_flush();
+        nr_hd_flush_pending(s_nr.dev);
+        openpete_native_hdfold_flush(s_nr.dev);
         native_depth_prepass(od_sv);
-        census_shot_record();
+        census_shot_record(&view);
         /* Black clear + mod overlay + SCENE point: live-offscreen parity,
          * same rationale as the 4:3 dump compose (see screenshot_all_impl). */
         { int kw, kh; rhi_texture_extent(rt, &kw, &kh);
-          native_terrain_key_pass(1, kw, kh); }
+          native_terrain_key_pass(&view, kw, kh); }
         shot_chrome_prepare(Wc, H);
         rhi_begin_render_target(s_nr.dev, rt, 0.0f, 0.0f, 0.0f, 1.0f);
-        (void)draw_scene_or_vram(true);
+        (void)draw_scene_or_vram(&view, true);
         shot_mod_overlay();
         menu_verts = shot_chrome_draw(Wc, H);
         rhi_end_render_target(s_nr.dev, rt);
-        capture_postfx_run(rt, Wc, H, cap_wf);
+        capture_postfx_run(&view, rt, Wc, H);
         rhi_end_frame(s_nr.dev);
-        if (attempt >= 8 || (s_hd_pending_n == 0 &&
+        if (attempt >= 8 || (nr_hd_pending_count() == 0 &&
                              openpete_native_hdfold_pending() == 0)) break;
     }
-    s_render_freeze_wf = prev_wf;
     shot_chrome_note(menu_verts);
     census_shot_write(base, cap_out == NULL);
 
@@ -29105,7 +24520,7 @@ int openpete_native_render_capture_rgba(unsigned char **out, int *w, int *h) OP_
  * point goes through scene_to_clip under the full-extent mapping with a
  * widen of 1, which spreads x 0..disp_w over the capture's whole width
  * whatever widen it was composed at, and y over its height. At 4:3 this is
- * the capture's own mapping. The previous mapping state is restored.
+ * the capture's own mapping.
  * @param sx Screen x.
  * @param sy Screen y.
  * @param capw Capture width in pixels.
@@ -29114,11 +24529,9 @@ int openpete_native_render_capture_rgba(unsigned char **out, int *w, int *h) OP_
  * @param py Receives the pixel y. */
 static void fbsnap_px(float sx, float sy, int capw, int caph, float *px, float *py)
 {
-    const int   prev_fe = s_render_full_extent;
-    const float prev_wf = s_render_freeze_wf;
-    s_render_full_extent = 1; s_render_freeze_wf = 1.0f;
-    float cx, cy; scene_to_clip(sx, sy, &cx, &cy);
-    s_render_full_extent = prev_fe; s_render_freeze_wf = prev_wf;
+    const nr_view view = nr_view_full(1.0f);
+    const nr_clip_map map = nr_clip_map_of(&view);
+    float cx, cy; scene_to_clip(&map, sx, sy, &cx, &cy);
     *px = (cx + 1.0f) * 0.5f * (float)capw;
     *py = (1.0f - cy) * 0.5f * (float)caph;
 }
@@ -29281,9 +24694,9 @@ static void fbsnap_queue_upload(int idx)
 {
     uint64_t key = 0; int sw = 0, sh = 0;
     if (!openpete_fb_snapshot_image(idx, &key, &sw, &sh)) return;
-    if (hd_cache_lookup(key) || hd_pending_has(key)) return;
+    if (nr_hd_cache_lookup(key) || nr_hd_pending_has(key)) return;
     unsigned char *copy = fbsnap_chain_copy(idx, key, &sw, &sh);
-    if (copy) hd_pending_add(key, NULL, copy, sw, sh, 0, 0);
+    if (copy) nr_hd_pending_add(key, NULL, copy, sw, sh, 0, 0);
 }
 
 /** @brief Print a stored framebuffer-snapshot crop's black bands on stderr, under OPENPETE_FBSNAP_CENSUS.
@@ -29500,8 +24913,8 @@ static int rr_write_target_png(rhi_texture *t, const char *path)
  * resample of B's source rect onto all of C, or the VRAM framebuffer when the
  * scene is empty and no reference stands in for it, then the mod overlay and
  * the --screenshot-overlays chrome at C. The SCENE then COMPOSITE chains run
- * on @p rt under the full-extent mapping at @p cap_wf, so op_scene_rect and
- * op_scene_grid are C's full-extent values.
+ * on @p rt under a whole-image view at @p cap_wf, so op_scene_rect and
+ * op_scene_grid are C's.
  * @param p The capture's plan; dst is C.
  * @param rt shot_rtt at C.
  * @param cap_wf The capture widen.
@@ -29512,18 +24925,19 @@ static int rr_shot_frames(const openpete_render_res_plan_t *p, rhi_texture *rt, 
                           bool with_ref, int *menu_verts) OP_REQUIRES_SHARED(sim)
 {
     const int Cw = p->dst[2], Ch = p->dst[3];
-    const float prev_wf = s_render_freeze_wf;
+    const nr_view view = nr_view_full(cap_wf);
+    /* The tile census tallies at widen 1, not at the base's render widen the scene is drawn at. */
+    const nr_view census = nr_view_full(1.0f);
     bool drew = false;
     s_rr.in_dump = 1;
     for (int attempt = 0; attempt < 9; attempt++) {
         if (!rhi_begin_frame_offline(s_nr.dev)) { s_rr.in_dump = 0; return -1; }
         upload_synced_textures();
-        hd_flush_pending();
-        openpete_native_hdfold_flush();
+        nr_hd_flush_pending(s_nr.dev);
+        openpete_native_hdfold_flush(s_nr.dev);
         native_depth_prepass(od_serve(p));
-        census_shot_record();
+        census_shot_record(&census);
         drew = rr_compose_into_base(p);
-        s_render_freeze_wf = cap_wf;
         shot_chrome_prepare(Cw, Ch);
         rhi_begin_render_target(s_nr.dev, rt, 0.0f, 0.0f, 0.0f, 1.0f);
         if (drew) rr_resample(p, s_nr.native_rtt);
@@ -29531,10 +24945,9 @@ static int rr_shot_frames(const openpete_render_res_plan_t *p, rhi_texture *rt, 
         shot_mod_overlay();
         *menu_verts = shot_chrome_draw(Cw, Ch);
         rhi_end_render_target(s_nr.dev, rt);
-        capture_postfx_run(rt, Cw, Ch, cap_wf);
+        capture_postfx_run(&view, rt, Cw, Ch);
         rhi_end_frame(s_nr.dev);
-        s_render_freeze_wf = prev_wf;
-        if (s_hd_pending_n == 0 && openpete_native_hdfold_pending() == 0) break;
+        if (nr_hd_pending_count() == 0 && openpete_native_hdfold_pending() == 0) break;
     }
     s_rr.in_dump = 0;
     return drew ? 1 : 0;
@@ -29600,7 +25013,7 @@ static int native_shot_base(const char *base, float cap_wf, bool with_ref,
     ensure_native_rtt(true);
     p = s_rr.dplan;   /* an allocation step in ensure_native_rtt lands here */
     ensure_opaque_depth(od_serve(&p));
-    ensure_terrain_key_targets();
+    if (!ensure_terrain_key_targets()) return 1;
     rhi_texture *rt = ensure_shot_rtt(p.dst[2], p.dst[3]);
     if (!rt || !s_nr.native_rtt || s_nr.rtt_w != p.bw || s_nr.rtt_h != p.bh || !rr_pipe_ready()) return 1;
     shot_chrome_setup(p.dst[2], p.dst[3]);
@@ -29611,7 +25024,8 @@ static int native_shot_base(const char *base, float cap_wf, bool with_ref,
     s_rr.composes++;
     shot_chrome_note(menu_verts);
     census_shot_write(base, cap_out == NULL);
-    rr_report("capture", &p, p.dst[2], p.dst[3], 1, cap_wf, 1);
+    const nr_view view = nr_view_full(cap_wf);
+    rr_report("capture", &p, p.dst[2], p.dst[3], &view, 1);
     return rr_shot_output(base, &p, rt, drew > 0, with_ref, cap_out, cap_w, cap_h);
 }
 
@@ -29685,15 +25099,16 @@ static unsigned char *rr_ab_leg(int bits, int ssaa, const char *base, const char
     ensure_native_rtt(true);
     ensure_ss_rtt();
     ensure_opaque_depth(od_serve(rr_live_base()));
-    ensure_terrain_key_targets();
+    if (!ensure_terrain_key_targets()) return NULL;
     if (!rhi_begin_frame(s_nr.dev)) return NULL;
     upload_synced_textures();
-    hd_flush_pending();
-    openpete_native_hdfold_flush();
+    nr_hd_flush_pending(s_nr.dev);
+    openpete_native_hdfold_flush(s_nr.dev);
     native_depth_prepass(od_serve(rr_live_base()));
     const int ov = s_overlay_live;
     s_overlay_live = 0;
-    compose_variant();
+    const nr_view view = nr_view_panel();
+    compose_variant(&view);
     s_overlay_live = ov;
     rhi_blit_to_swapchain(s_nr.dev);
     rhi_end_frame(s_nr.dev);
@@ -29711,7 +25126,7 @@ static unsigned char *rr_ab_leg(int bits, int ssaa, const char *base, const char
         path_with_suffix(base, sfx, path, sizeof path);
         (void)rr_write_target_png(s_nr.native_rtt, path);
     }
-    rr_report("ab", &s_rr.plan, s_nr.win_w, s_nr.win_h, 0, 1.0f, 1);
+    rr_report("ab", &s_rr.plan, s_nr.win_w, s_nr.win_h, &view, 1);
     rr_ab_backdrop_line(suffix);
     return buf;
 }
@@ -29772,7 +25187,7 @@ static void rr_ab_capture(const char *base)
     s_rr.plan_req = req;
     ensure_native_rtt(true);
     ensure_ss_rtt();
-    ensure_terrain_key_targets();
+    (void)ensure_terrain_key_targets();
     const long aa = rr_ab_diff(ia, aw, ah, ia2, a2w, a2h);
     const long ab = rr_ab_diff(ia, aw, ah, ib, bw, bh);
     if (aa != 0)
@@ -29853,7 +25268,7 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
      * a base capture then sizes it once (native_shot_base), and a windowed
      * recompose rasterizes inside the live base allocation. */
     ensure_opaque_depth(od_serve(rr_held_plan()));
-    ensure_terrain_key_targets();
+    (void)ensure_terrain_key_targets();
     /* The reference readback only fills in for an EMPTY native scene below;
      * without one (pure vk with PsyCross in null-GPU library mode - no FBO
      * exists at all) the dump writes the native scene as composed. ref_w/ref_h
@@ -29861,7 +25276,8 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
      * is no reference (see the !have_ref branch in
      * openpete_native_render_frame). */
     bool with_ref = have_ref && s_nr.readback != NULL;
-    if (!s_nr.native_rtt || s_nr.ref_w <= 0 || s_nr.ref_h <= 0)
+    /* The recompose below is a picture of the reference size, which a smaller live base leaves out of the key images. */
+    if (!s_nr.native_rtt || s_nr.ref_w <= 0 || s_nr.ref_h <= 0 || !ensure_key_images_for(s_nr.ref_w, s_nr.ref_h))
         return 1;
 
     /* Live -vk written and no reference -> nothing further to build; the
@@ -29905,15 +25321,16 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
     int menu_verts = 0;
     bool scene_drew = false;
     vramfb_prepare(1.0f);
+    const nr_view view = nr_view_full(1.0f);
     for (int attempt = 0; ; attempt++) {
         if (!rhi_begin_frame_offline(s_nr.dev)) return 1;
         upload_synced_textures();  /* pending VRAM/ref uploads ride this frame */
-        hd_flush_pending();        /* HD replacement textures queued at draw time */
-        openpete_native_hdfold_flush();
+        nr_hd_flush_pending(s_nr.dev);  /* HD replacement textures queued at draw time */
+        openpete_native_hdfold_flush(s_nr.dev);
         native_depth_prepass(od_sv); /* shared WORLD-opaque depth for the shadow decal */
-        tercache_readback_record();
+        tercache_readback_record(&view);
         gsab_readback_record();
-        census_shot_record();
+        census_shot_record(&view);
         /* BLACK clear - live-offscreen parity. The live present clears black and
          * relies on the scene's own bg-fill quad; clearing to the bg colour here
          * painted over exactly the class of bug where that quad is built but
@@ -29921,12 +25338,12 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
          * region. Where the quad exists (every normal frame) the output is
          * identical. */
         { int kw, kh; rhi_texture_extent(dump_rt, &kw, &kh);
-          native_terrain_key_pass(1, kw, kh); }
+          native_terrain_key_pass(&view, kw, kh); }
         shot_chrome_prepare(W, H);
         rhi_begin_render_target(s_nr.dev, dump_rt, 0.0f, 0.0f, 0.0f, 1.0f);
         /* Without a reference an empty compose shows the VRAM framebuffer, as
          * the live present does; with one, the reference stands in for it below. */
-        scene_drew = draw_scene_or_vram(!with_ref);
+        scene_drew = draw_scene_or_vram(&view, !with_ref);
         /* Mod draw-service content (3D meshes under the mod HUD) - the live
          * compose draws these into the offscreen after the scene; without them
          * the dump showed a mod-free frame while the window showed mod content.
@@ -29944,17 +25361,17 @@ static int native_render_screenshot_all_impl(const char *base, unsigned char **c
          * carry no postfx. SCENE point first (--raster-quantize, dither, mod
          * scene shaders), then COMPOSITE, under the 4:3 full-extent mapping
          * the compose drew with. */
-        capture_postfx_run(dump_rt, W, H, 1.0f);
+        capture_postfx_run(&view, dump_rt, W, H);
         rhi_end_frame(s_nr.dev);
         /* Self-heal a first sighting: an HD/mod texture seen for the first
          * time mid-draw only QUEUES its upload and draws nothing for those
-         * faces (hd_pending_add). Live presents absorb that as one SD frame,
+         * faces (nr_hd_pending_add). Live presents absorb that as one SD frame,
          * but in a headless run the only frames ARE these dumps - a single
          * screenshot bakes the gap into the PNG (mod-textured faces
          * invisible).
          * Flush-and-redraw until nothing new is queued: a full HD pack can
          * put hundreds of files in view at once, so one retry isn't enough. */
-        if (attempt >= 8 || (s_hd_pending_n == 0 &&
+        if (attempt >= 8 || (nr_hd_pending_count() == 0 &&
                              openpete_native_hdfold_pending() == 0)) break;
     }
     shot_chrome_note(menu_verts);
@@ -30057,53 +25474,6 @@ void openpete_native_render_record_flush(void)
 }
 
 
-/** @brief Record a window's fullscreen and maximized flags, position and size before it is destroyed; call on the window's thread.
- *
- * A fullscreen window records the windowed geometry it returns to
- * (s_final_window.windowed) in place of the display's, or, when it has
- * none, size 0x0 at its display's origin: a window created at a fullscreen
- * window's position, leaving fullscreen, would put its frame above the
- * display.
- * @param win The window; NULL records nothing. */
-static void nr_record_final_window(SDL_Window *win)
-{
-    if (!win) return;
-    const SDL_WindowFlags f = SDL_GetWindowFlags(win);
-    s_final_window.fullscreen = (f & SDL_WINDOW_FULLSCREEN) ? 1 : 0;
-    s_final_window.maximized = (f & SDL_WINDOW_MAXIMIZED) ? 1 : 0;
-    SDL_GetWindowPosition(win, &s_final_window.x, &s_final_window.y);
-    SDL_GetWindowSize(win, &s_final_window.w, &s_final_window.h);
-    if (s_final_window.fullscreen && s_final_window.windowed.known) {
-        s_final_window.x = s_final_window.windowed.x;
-        s_final_window.y = s_final_window.windowed.y;
-        s_final_window.w = s_final_window.windowed.w;
-        s_final_window.h = s_final_window.windowed.h;
-    } else if (s_final_window.fullscreen) {
-        SDL_Rect b;
-        if (SDL_GetDisplayBounds(SDL_GetDisplayForWindow(win), &b)) {
-            s_final_window.x = b.x;
-            s_final_window.y = b.y;
-        }
-        s_final_window.w = s_final_window.h = 0;
-    }
-    s_final_window.recorded = 1;
-    OPL_INFO_F("native", "game window at teardown: fullscreen=%d maximized=%d at %d,%d size %dx%d",
-               s_final_window.fullscreen, s_final_window.maximized, s_final_window.x,
-               s_final_window.y, s_final_window.w, s_final_window.h);
-}
-
-int openpete_native_window_final_state(int *fullscreen, int *maximized, int *x, int *y, int *w, int *h)
-{
-    if (!s_final_window.recorded) return 0;
-    *fullscreen = s_final_window.fullscreen;
-    *maximized = s_final_window.maximized;
-    *x = s_final_window.x;
-    *y = s_final_window.y;
-    *w = s_final_window.w;
-    *h = s_final_window.h;
-    return 1;
-}
-
 void openpete_native_render_shutdown(void)
 {
     shot_teardown();
@@ -30122,8 +25492,8 @@ void openpete_native_render_shutdown(void)
     fprintf(stderr, "bound-words: presents=%u verts=%u models_filter=%d refused=%u\n",
             s_nr.words_presents, s_nr.words_verts, s_nr.words_filter, s_nr.words_refused);
     words_plant_report();
-    if (s_nr.flip_plant.step > 0)
-        fprintf(stderr, "filter-flip-plant: step=%d made=%u\n", s_nr.flip_plant.step, s_nr.flip_plant.made);
+    if (s_flip_plant.step > 0)
+        fprintf(stderr, "filter-flip-plant: step=%d made=%u\n", s_flip_plant.step, s_flip_plant.made);
     if (s_frz.settled || s_frz.flips)
         fprintf(stderr, "freeze-src: settled=%u flips=%u verify_match=%u verify_differ=%u\n",
                 s_frz.settled, s_frz.flips, s_frz.vmatch, s_frz.vdiff);
@@ -30215,106 +25585,92 @@ void openpete_native_render_shutdown(void)
     rhi_destroy_texture(s_nr.dev, s_nr.kod);
     rhi_destroy_texture(s_nr.dev, s_nr.occl_grid);
     rhi_destroy_texture(s_nr.dev, s_nr.occl_rows);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.occl_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.occl_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_nr.kod_pipe);
     rhi_destroy_buffer(s_nr.dev, s_nr.prepass_vb);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_depth_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.prepass_tex_pipe);
-    rhi_destroy_texture(s_nr.dev, s_nr.terrain_key_depth);
-    rhi_destroy_texture(s_nr.dev, s_nr.moby_key_depth);
-    rhi_destroy_texture(s_nr.dev, s_nr.actor_key_depth);
-    rhi_destroy_texture(s_nr.dev, s_nr.actor_pkey_depth);
-    rhi_destroy_texture(s_nr.dev, s_nr.moby_rank_rt);
-    rhi_destroy_texture(s_nr.dev, s_nr.moby_shell_rt);
-    rhi_destroy_texture(s_nr.dev, s_nr.moby_shell_intr_rt);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.prepass_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.prepass_depth_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.prepass_tex_pipe);
+    key_images_release();
     rhi_destroy_buffer(s_nr.dev, s_nr.terrain_key_vb);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.terrain_key_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.terrain_key_tex_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.moby_rank_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.moby_rank_cutout_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_sub_ztest_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_sub_fade_pipe);
-    rhi_destroy_texture(s_nr.dev, s_nr.ovl_ss);
-    rhi_destroy_buffer(s_nr.dev, s_nr.ovl_quad_vb);
-    rhi_destroy_texture(s_nr.dev, s_nr.menu_ss);
-    rhi_destroy_texture(s_nr.dev, s_nr.osd_ss);
-    rhi_destroy_buffer(s_nr.dev, s_nr.menu_quad_vb);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.ovl_resolve_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.terrain_key_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.terrain_key_tex_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_rank_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_rank_cutout_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_ztest_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_fade_pipe);
+    nr_overlays_destroy(s_nr.dev);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.ovl_resolve_pipe);
     rhi_destroy_texture(s_nr.dev, s_nr.vram_tex);
     if (s_nr.drain_tex) rhi_destroy_texture(s_nr.dev, s_nr.drain_tex);
     rhi_destroy_buffer(s_nr.dev, s_nr.fs_quad_vb);
-    rhi_destroy_buffer(s_nr.dev, s_nr.overlay_vb);
-    if (s_nr.version_vb) rhi_destroy_buffer(s_nr.dev, s_nr.version_vb);
-    if (s_nr.ver_quad_vb) rhi_destroy_buffer(s_nr.dev, s_nr.ver_quad_vb);
-    if (s_nr.ver_ss) rhi_destroy_texture(s_nr.dev, s_nr.ver_ss);
     rhi_destroy_buffer(s_nr.dev, s_nr.mod_ovl_vb);
-    rhi_destroy_buffer(s_nr.dev, s_nr.menu_vb);
-    rhi_destroy_buffer(s_nr.dev, s_nr.menu_glyph_vb);
-    rhi_destroy_buffer(s_nr.dev, s_nr.osd_glyph_vb);
-    rhi_destroy_buffer(s_nr.dev, s_nr.osd_quad_vb);
-    rhi_destroy_buffer(s_nr.dev, s_nr.osd_panel_vb);
     rhi_vertex_buffer_attach(s_nr.scene_vb, NULL);
     rhi_destroy_buffer(s_nr.dev, s_nr.scene_words);
     s_nr.scene_words = NULL;
     rhi_destroy_buffer(s_nr.dev, s_nr.scene_vb);
     rhi_destroy_buffer(s_nr.dev, s_nr.panels_vb);
     if (s_vramfb_vb) { rhi_destroy_buffer(s_nr.dev, s_vramfb_vb); s_vramfb_vb = NULL; }
-    rhi_destroy_pipeline(s_nr.dev, s_nr.freeze_overlay_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.freeze_plain_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.resolve_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.freeze_overlay_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.freeze_plain_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.resolve_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_rr.pipe);
-    blend_family_destroy(s_nr.dev, s_nr.scene_tex_hud_pipes, OPENPETE_STP_SELS);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_tex_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_cutout_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_cutout_mark_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_punch_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_punch_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_cutout_punch_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_scene_blend_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_scene_add_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_scene_sub_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.hd_scene_qadd_pipe);
-    hd_cache_shutdown();
+    blend_family_destroy(s_nr.dev, s_pipes.scene_tex_hud_pipes, OPENPETE_STP_SELS);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_tex_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_cutout_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_cutout_mark_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_punch_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_punch_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_cutout_punch_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_scene_blend_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_scene_add_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_scene_sub_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.hd_scene_qadd_pipe);
+    nr_hd_cache_shutdown(s_nr.dev);
+    openpete_native_hdfold_shutdown(s_nr.dev);
     if (s_nr.mat_pack_dummy) { rhi_destroy_texture(s_nr.dev, s_nr.mat_pack_dummy); s_nr.mat_pack_dummy = NULL; }
     texture_pack_shutdown();
-    blend_family_destroy(s_nr.dev, s_nr.gouraud_hud_pipes, 1);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_sub_decal_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_sub_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_qadd_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_qadd_pipe);
-    cover_family_destroy(s_nr.dev, s_nr.cover_twins, &s_nr.cover_twin_n);
-    shell_family_destroy(s_nr.dev, s_nr.shell_twins, &s_nr.shell_twin_n);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.moby_shell_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.moby_shell_intr_pipe);
+    blend_family_destroy(s_nr.dev, s_pipes.gouraud_hud_pipes, 1);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_sub_decal_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_sub_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_qadd_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_qadd_pipe);
+    cover_family_destroy(s_nr.dev, s_twins.cover, &s_twins.cover_n);
+    shell_family_destroy(s_nr.dev, s_twins.shell, &s_twins.shell_n);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_shell_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_shell_intr_pipe);
     rhi_destroy_buffer(s_nr.dev, s_nr.moby_shell_vb);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_add_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_blend_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_noz_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.portal_mask_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.portal_far_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_mark_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.scene_tex_mark_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_fill_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_add_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_sub_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_blend_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.gouraud_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.vram_pipe);
-    rhi_destroy_pipeline(s_nr.dev, s_nr.blit_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_add_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_blend_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_noz_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.portal_mask_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.portal_far_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_mark_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.filtered.scene_tex_mark_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_fill_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_add_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_blend_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.vram_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.blit_pipe);
     openpete_mods_material_chain_link_pool_set(NULL);
     rhi_destroy(s_nr.dev);
-    nr_record_final_window(s_nr.window);
-    SDL_DestroyWindow(s_nr.window);
+    nr_window_end(s_nr.window);
     free(s_nr.readback);
     /* s_nr.vram_mirror is the static native VRAM model (native_vram.c) - not freed. */
     free(s_recbuf); s_recbuf = NULL; s_reccap = 0;   /* --record async ring host buffer */
 
     /* The clear below forgets these tables; the table census keeps their addresses. */
     mod_fvec_free(&s_nr.scene_wordv);
-    mod_fvec_free(&s_nr.bound_census.last);
+    mod_fvec_free(&s_bound_census.last);
     memset(&s_nr, 0, sizeof(s_nr));
+    memset(&s_pipes, 0, sizeof(s_pipes));
+    memset(&s_twins, 0, sizeof(s_twins));
+    memset(&s_words_plant, 0, sizeof(s_words_plant));
+    memset(&s_bound_census, 0, sizeof(s_bound_census));
+    memset(&s_flip_plant, 0, sizeof(s_flip_plant));
     if (rhi_seam_violations())
         OPL_ERROR_F("native", "display-seam fence: %u call(s) reached the device "
                     "from a thread that did not own the display (see SEAM lines; "

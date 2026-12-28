@@ -16,5 +16,6 @@
 # pin, which the headless leg renders too. The window is 640x432, the
 # headless reference size, so the inline and headless renders share an
 # extent; a headless leg at 640x448 differs from the live render by 8
-# pixels at the player.
-open-options.bk2 | 1790 | 1190 | 1162 | --window 640x432 --legs all --aspect 4:3 --no-card --lod original
+# pixels at the player. The settings legs hold at movie VBL 1740; the options
+# window draws a copy of the level that the game keeps in VRAM.
+open-options.bk2 | 1790 | 1190 | 1162 | --switch 1740:backdrop --window 640x432 --legs all --aspect 4:3 --no-card --lod original

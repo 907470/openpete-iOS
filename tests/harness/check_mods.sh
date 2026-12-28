@@ -1243,16 +1243,16 @@ else
     bad "injected animation did not carry handles, or the run aborted"
 fi
 
-# ── 14. per-save modset tags: the .modsave sidecar replaces .modset ────
+# ── 14. per-save modset tags: the save-record file replaces .modset ────
 # Spyro 1 has a game save descriptor, so each save's snapshot in
-# <card>.modsave carries the modset tag ("id@ver+...", non-mutative mods
+# The card's .modsave carries the modset tag ("id@ver+...", non-mutative mods
 # excluded) and the card-level <card>.modset is neither read nor written.
 # A session that never saves writes no sidecar. --adopt-saves gives the
 # newest snapshot of every non-empty save the running tag at the first
 # card access (the load recording's title menu); its log line names the
 # tag, which the derivation checks read. The adopt runs use the load recording's card (one save, record 0)
 # and a sidecar tagged "other-mod@9.9" (modsave_card.py make-modsave).
-say "save safety: per-save modset tags in the .modsave sidecar"
+say "save safety: per-save modset tags in the save-record file"
 CARDS="$WORK/cards"; mkdir -p "$CARDS"
 CARD_PY="$PWD/tests/harness/modsave_card.py"
 SAVE_CARD="$PWD/games/spyro-1/bk2/load-title.bk2.mcr"
@@ -1270,12 +1270,12 @@ mc_run() { # mc_run [extra flags...] -> stdout+stderr
 # scratch card is passed after the splice.
 mc_card_run() { MC_FRAMES=900 mc_run --bk2 "$PWD/games/spyro-1/bk2/load-title.bk2" --card1 "$CARDS/card1.mcr" "$@"; }
 mc_adopt_card() { # fresh card with one save and a sidecar tagged other-mod@9.9
-    rm -f "${CARDS:?}/card1.mcr" "${CARDS:?}/card1.mcr.modset" "${CARDS:?}/card1.mcr.modsave"
+    rm -f "${CARDS:?}/card1.mcr" "${CARDS:?}/card1.mcr.modset" "${CARDS:?}/card1.modsave"
     cp "$SAVE_CARD" "$CARDS/card1.mcr"
-    python3 "$CARD_PY" make-modsave "$CARDS/card1.mcr" "$CARDS/card1.mcr.modsave" "other-mod@9.9" >/dev/null
+    python3 "$CARD_PY" make-modsave "$CARDS/card1.mcr" "$CARDS/card1.modsave" "other-mod@9.9" >/dev/null
 }
 out="$(mc_run)"
-if [ ! -e "$CARDS/card1.mcr.modset" ] && [ ! -e "$CARDS/card1.mcr.modsave" ] && \
+if [ ! -e "$CARDS/card1.mcr.modset" ] && [ ! -e "$CARDS/card1.modsave" ] && \
    ! printf '%s\n' "$out" | grep -q "memcard.*modset"; then
     ok "vanilla + fresh dir: silent, no sidecar"
 else
@@ -1291,15 +1291,15 @@ if ! printf '%s\n' "$out" | grep -q "modset MISMATCH\|holds VANILLA\|written und
 else
     bad "the card-level .modset path still runs on a game with save records, or the card was never accessed"
 fi
-if [ ! -e "$CARDS/card1.mcr.modsave" ]; then
-    ok "a session that never saves writes no .modsave"
+if [ ! -e "$CARDS/card1.modsave" ]; then
+    ok "a session that never saves writes no save-record file"
 else
-    bad "a .modsave was written without a save"
+    bad "a save-record file was written without a save"
 fi
 mc_adopt_card
 out="$(mc_card_run --mods-dir "$WORK/ss-gems" --adopt-saves)"
 if printf '%s\n' "$out" | grep -q 'saves adopted under modset "double-gems@' && \
-   python3 "$CARD_PY" modsave "$CARDS/card1.mcr.modsave" | grep -q 'tag "double-gems@'; then
+   python3 "$CARD_PY" modsave "$CARDS/card1.modsave" | grep -q 'tag "double-gems@'; then
     ok "--adopt-saves: the save's snapshot re-tagged + sidecar rewritten"
 else
     bad "adopt flow failed (log or sidecar content)"
@@ -1336,7 +1336,7 @@ if printf '%s\n' "$out" | grep -q 'saves adopted under modset "vanilla"'; then
 else
     bad "asset-only mod joined the tag"
 fi
-rm -f "${CARDS:?}/card1.mcr" "${CARDS:?}/card1.mcr.modset" "${CARDS:?}/card1.mcr.modsave"
+rm -f "${CARDS:?}/card1.mcr" "${CARDS:?}/card1.mcr.modset" "${CARDS:?}/card1.modsave"
 
 # ── 15. zip mods: folder or zip, identical (build + load) ───────────────
 # hello-anchor zipped, dropped as <id>.zip, loads end-to-end (unpack ->
@@ -1368,6 +1368,49 @@ if ! printf '%s\n' "$out" | grep -qE "unpacked [0-9]+ file|: compiling " &&
 else
     bad "zip/build caches missed on the second boot"
 fi
+
+# ── 15a. copies of one mod ───────────────────────────────────────────────
+# Boot 1, without enabled.txt: a folder beside its own zip (the folder loads,
+# once); three copies under different names with one manifest id (the highest
+# version loads, which is neither the first nor the last); two mods below api 13
+# and one above that share an id (the two load side by side, the third is
+# refused); a copy whose manifest has no version, listed later than one whose
+# version is empty (the manifest is refused, and the other loads). Boot 2: enabled.txt names one mod twice, and its last place counts.
+say "copies of one mod"
+copy_of() { # copy_of <folder> <id> <version> <api>
+    mkdir -p "$WORK/copies/$1/src"
+    printf '[mod]\nid = "%s"\nversion = "%s"\napi = %s\n' "$2" "$3" "$4" > "$WORK/copies/$1/mod.toml"
+    printf '#include <openpete_mod_api.h>\nint openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {\n    api->log(self, OP_MOD_LOG_INFO, "entered %s %s");\n    return 0;\n}\n' \
+        "$2" "$3" > "$WORK/copies/$1/src/entry.c"
+}
+copies_expect() { # copies_expect <label> <entries, in load order>
+    local got
+    got="$(run_game "$WORK/copies" 100 | grep -oE 'entered [a-z]+ [0-9.]+' | paste -sd, -)"
+    if [ "$got" = "$2" ]; then ok "$1"; else bad "$1: \"$got\""; fi
+}
+copy_of a-zipped zipped 2.0 12
+python3 - "$WORK/copies" <<'PYEOF'
+import sys, zipfile
+root = sys.argv[1]
+with zipfile.ZipFile(root + '/a-zipped.zip', 'w') as z:
+    for name in ('mod.toml', 'src/entry.c'):
+        z.write(f'{root}/a-zipped/{name}', name)
+PYEOF
+copy_of a-zipped zipped 1.0 12
+copy_of named-1.1 named 1.1 "$API_VER"
+copy_of named-1.10 named 1.10 "$API_VER"
+copy_of named-1.9 named 1.9 "$API_VER"
+copy_of old-1 old 1 12
+copy_of old-2 old 3 12
+copy_of old-3 old 2 "$API_VER"
+copy_of part-1 part 1 "$API_VER"
+sed -i 's/^version.*/version = ""/' "$WORK/copies/part-1/mod.toml"
+copy_of part-2 part 2 "$API_VER"
+sed -i '/^version/d' "$WORK/copies/part-2/mod.toml"
+copies_expect "folder over zip, highest version, older mods as they were, a refused copy out of the choice" \
+    "entered zipped 1.0,entered named 1.10,entered old 1,entered old 3,entered part 1"
+printf 'named-1.10\nold-1\nnamed-1.10\n' > "$WORK/copies/enabled.txt"
+copies_expect "a name listed twice: its last place" "entered old 1,entered named 1.10"
 
 # ── 15b. zip mods: a changed zip keeps the player's data/ and config.toml ──
 # A zip mod counts its boots in <data_dir>/count.txt and reads the config
@@ -1559,6 +1602,38 @@ else
     bad "bundle ${ro_bundle:-missing} records '$ro_rec', the replay loads '$(load_order "$WORK/orderreplay.log")' (see $WORK/orderreplay.log)"
 fi
 
+# ── 15f. a request made from a toggle hook applies in the same drain ─────
+# toggle-first's hook asks for toggle-second's disable through the engine's
+# exported entry; both flips must carry one tick.
+say "live toggle: a request from a toggle hook applies at the same tick"
+for m in toggle-first toggle-second; do
+    mkdir -p "$WORK/chaintoggle/$m/src"
+    printf '[mod]\nid = "%s"\nversion = "0.0.1"\napi = %s\n' "$m" "$API_VER" > "$WORK/chaintoggle/$m/mod.toml"
+    echo "$m" >> "$WORK/chaintoggle/enabled.txt"
+done
+cat > "$WORK/chaintoggle/toggle-first/src/first.c" <<'CEOF'
+#include <openpete_mod_api.h>
+extern int openpete_mods_set_mod_enabled(const char* id, int on);
+static void on_toggle(CPUState* cpu, int on) {
+    (void)cpu;
+    openpete_mods_set_mod_enabled("toggle-second", on);
+}
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    return api->register_toggle_hook(self, on_toggle);
+}
+CEOF
+cat > "$WORK/chaintoggle/toggle-second/src/second.c" <<'CEOF'
+#include <openpete_mod_api.h>
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) { (void)api; (void)self; return 0; }
+CEOF
+got="$(OPENPETE_MODS_TOGGLE='20:toggle-first:0' run_game "$WORK/chaintoggle" 400 |
+       grep -oE 'toggle-(first|second) DISABLED \(tick [0-9]+\)' | paste -sd, -)"
+if [ "$got" = "toggle-first DISABLED (tick 20),toggle-second DISABLED (tick 20)" ]; then
+    ok "$got"
+else
+    bad "flips: $got"
+fi
+
 # ── 16. live modset toggle: tick-boundary disable/enable ────────────────
 # hello-anchor's CameraUpdate hook is scheduled off at canonical tick
 # 2200 and back on at 3300 (OPENPETE_MODS_TOGGLE); the per-mod timer
@@ -1590,6 +1665,27 @@ if printf '%s\n' "$out" | \
     ok "hook live again after re-enable (>0-call timer window)"
 else
     bad "no active window after re-enable"
+fi
+
+# ── 16a. a mod switched off stops the motors it drives ───────────────────
+# The Apply reloads the mod while it is off, and its entry drives them again.
+say "live toggle: a disable stops the mod's rumble"
+mkdir -p "$WORK/rumble/rumbler/src"
+printf '[mod]\nid = "rumbler"\nversion = "0.0.1"\napi = %s\n[[config]]\nkey = "n"\ntype = "int"\ndefault = 0\n' "$API_VER" > "$WORK/rumble/rumbler/mod.toml"
+cat > "$WORK/rumble/rumbler/src/rumbler.c" <<'CEOF'
+#include <openpete_mod_api.h>
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    api->log(self, OP_MOD_LOG_INFO, "rumbler entered");
+    return api->pad_rumble(self, 1, 0, 200) == 0 ? 0 : 1;
+}
+CEOF
+echo rumbler > "$WORK/rumble/enabled.txt"
+got="$(OPENPETE_RUMBLE_LOG=1 OPENPETE_MODS_TOGGLE='20:rumbler:0' OPENPETE_MODS_CFG_APPLY='40:rumbler:n=1' run_game "$WORK/rumble" 400 |
+       grep -oE 'rumbler entered|hot reload: rumbler|slot 1 pair: bytes \{0, 200\}|rumbler DISABLED|slot 1 pair cleared' | paste -sd, -)"
+if [ "$got" = "rumbler entered,slot 1 pair: bytes {0, 200},rumbler DISABLED,slot 1 pair cleared,hot reload: rumbler,rumbler entered,hot reload: rumbler" ]; then
+    ok "the pair is cleared at the disable, and a reload of the disabled mod drives nothing"
+else
+    bad "events: $got"
 fi
 
 # ── 17. process handoff: checkpoint -> exec -> restore ────────────────────
@@ -1663,6 +1759,55 @@ if grep -q "hot-greeter: v1 alive" "$WORK/hot.log" &&
 else
     bad "hot reload sequence incomplete (see $WORK/hot.log)"
     grep -E "hot" "$WORK/hot.log" | head -5
+fi
+
+# ── 18a. a reload that failed is taken up again with the new code ────────
+# The mod's first code, reloaded by an Apply, puts new sources in its own src/
+# and another id in its manifest. The watcher builds the sources and refuses
+# the id. The first code's host hook puts the id right; the next Apply runs the
+# new code, whose entry fails until `ok` is set, and rewind history goes; the
+# Apply after it runs the new code once more.
+say "hot reload: after a failed reload an Apply runs the new code"
+hf="$WORK/hotfail/hot-fail"
+mkdir -p "$hf/src"
+printf '[mod]\nid = "hot-fail"\nversion = "0.0.1"\napi = %s\n[[config]]\nkey = "gen"\ntype = "int"\ndefault = 0\n[[config]]\nkey = "ok"\ntype = "int"\ndefault = 0\n' "$API_VER" > "$hf/mod.toml"
+sed 's/^id = .*/id = "another"/' "$hf/mod.toml" > "$hf/other.toml"
+printf 'gen = 0\nok = 0\n' > "$hf/config.toml"
+cat > "$hf/src/code.c" <<CEOF
+#include <openpete_mod_api.h>
+#include <stdio.h>
+static int s_left;
+static void on_host(openpete_mod_t* self) {
+    (void)self;
+    if (s_left && --s_left == 0) rename("$hf/right.toml", "$hf/mod.toml");
+}
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    api->log(self, OP_MOD_LOG_INFO, "first code, ok %d", (int)api->config_int(self, "ok", 0));
+    if (api->config_int(self, "gen", 0) == 1) {
+        rename("$hf/next.c", "$hf/src/code.c");
+        rename("$hf/mod.toml", "$hf/right.toml");
+        rename("$hf/other.toml", "$hf/mod.toml");
+        s_left = 200;
+    }
+    return api->register_host_hook(self, on_host);
+}
+CEOF
+cat > "$hf/next.c" <<'CEOF'
+#include <openpete_mod_api.h>
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    api->log(self, OP_MOD_LOG_INFO, "second code, ok %d", (int)api->config_int(self, "ok", 0));
+    return api->config_int(self, "ok", 0) ? 0 : 1;
+}
+CEOF
+echo hot-fail > "$WORK/hotfail/enabled.txt"
+got="$(OPENPETE_MOD_HOT_RELOAD=1 OPENPETE_MODS_CFG_APPLY='100:hot-fail:gen=1,500:hot-fail:gen=2,700:hot-fail:ok=1' \
+       run_game "$WORK/hotfail" 1800 --rewind 5 |
+       grep -oE '(first|second) code, ok [01]|manifest id changed|history cleared' | paste -sd, -)"
+want='first code, ok 0,first code, ok 0,history cleared,manifest id changed,second code, ok 0,history cleared,second code, ok 1,history cleared'
+if [ "$got" = "$want" ]; then
+    ok "$got"
+else
+    bad "events: $got"
 fi
 
 fi # section timeline

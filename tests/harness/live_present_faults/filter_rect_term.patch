@@ -1,14 +1,14 @@
 The width term of op_scene_rect holds the widened picture, not its 4:3 part.
-Rows: spyro-1:filter-rect=FAIL spyro-1:filter-taps=PASS
+Rows: spyro-1:filter-rect=FAIL:pixels spyro-1:filter-taps=PASS
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c
-@@ -24533,7 +24533,7 @@
+@@ -24637,7 +24637,7 @@
      } else {
-         eng->scene_rect[0] = (s_nr.p0_cx - s_nr.p0_hx + 1.0f) * 0.5f;
-         eng->scene_rect[1] = (1.0f - s_nr.p0_hy) * 0.5f;
--        eng->scene_rect[2] = s_nr.p0_hx;
-+        eng->scene_rect[2] = s_nr.p0_hx * s_nr.ws_factor;
-         eng->scene_rect[3] = s_nr.p0_hy;
-         eng->scene_grid[3] = s_nr.ws_factor > 0.0f ? s_nr.ws_factor : 1.0f;
+         eng->scene_rect[0] = (view->x_base + 1.0f) * 0.5f;
+         eng->scene_rect[1] = (1.0f - view->y_base) * 0.5f;
+-        eng->scene_rect[2] = view->x_span * 0.5f;
++        eng->scene_rect[2] = view->x_span * 0.5f * view->wf;
+         eng->scene_rect[3] = view->y_base;
      }
+     eng->scene_grid[3] = wf;

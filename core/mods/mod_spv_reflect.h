@@ -21,6 +21,17 @@
 extern "C" {
 #endif
 
+/** @brief Return 1 when a SPIR-V module is whole: what a file read from a disk must be before a driver sees it.
+ *
+ * It starts with the magic, its instructions end exactly at its last word,
+ * it holds a function, every function is closed, and every function an
+ * entry point or a call names is there. No cut of a whole module passes.
+ * The module's meaning is not judged.
+ * @param w The SPIR-V words.
+ * @param n The word count.
+ * @return 1 when whole, else 0. */
+int openpete_mod_spv_whole(const uint32_t* w, size_t n);
+
 /** @brief Return 1 when a SPIR-V module has an OpName whose string starts with the given bytes.
  *
  * A trailing NUL included in @p len makes the match exact.

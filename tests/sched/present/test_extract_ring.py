@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 import extract_ring as er  # noqa: E402
 
 DECLS = ["enum { SS_FREE, SS_PRESENTED };\n", "#define NR_RESIZE_IMMEDIATE_GRACE_NS 1\n",
-         "#define NR_RESIZE_SETTLE_NS 2\n"]
+         "#define NR_RESIZE_SETTLE_NS 2\n", "typedef struct {\n    int pending_w;\n} nr_resize;\n"]
 PT = ("enum { LAT_WINDOW = 4 };\n" + "".join("static struct { int v; } %s;\n" % n for n in er.PT_STATE))
 
 
@@ -70,7 +70,7 @@ class ExtractRing(unittest.TestCase):
                                     "".join(DECLS[1:]) + "".join(definition(n) for n in b))
         self.assertEqual(rc, 0, err)
         self.assertIn('#line 1 "%s/src0.c"\nstatic int %s' % (self.dir, a[0]), ring)
-        self.assertIn('#line 3 "%s/src1.c"\nstatic int %s' % (self.dir, b[0]), ring)
+        self.assertIn('#line 6 "%s/src1.c"\nstatic int %s' % (self.dir, b[0]), ring)
 
     def test_missing_function(self):
         """A listed function no source defines is refused by name."""

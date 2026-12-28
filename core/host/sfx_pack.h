@@ -108,6 +108,11 @@ void sfx_pack_generation_bump(void);
  * @param addr SPU RAM byte address of the write.
  * @param len Bytes written. */
 void sfx_pack_invalidate_range(uint32_t addr, uint32_t len);
+/** @brief Forget every cached sample identity: a loaded state replaced the whole SPU RAM.
+ *
+ * A row of the table in core/record/state_stores.c.
+ * @param id The state's id, unused. */
+void sfx_pack_state_loaded(uint64_t id);
 
 /* Game hook: the base pitch the game will keep refreshing voice `voice`
  * with (its ActiveSound pitch - the def's, or the per-play override).

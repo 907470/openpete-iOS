@@ -511,7 +511,7 @@ int ngte_feed_flat_quad_q(const float x[4], const float y[4], const float u[4],
                           float depth, const ngte_tpage* tp, int blend, int nv, int bucket) OP_REQUIRES(sim) {
     static const int split[2][3] = { {0, 1, 2}, {1, 3, 2} };
     const int ntri = (nv == 4) ? 2 : 1;
-    const int bounds = tp && openpete_bound_wanted();
+    const int bounds = tp && openpete_native_scene_bounded();
     int fed = 0;
     for (int s = 0; s < ntri; s++) {
         openpete_scene_tri st = {0};

@@ -12,6 +12,7 @@
 #include "openpete_input_log.h"
 #include "openpete_keymap.h"
 #include "openpete_log.h"
+#include "../host/edit_distance.h"
 
 #include <limits.h>
 #include <stdatomic.h>
@@ -733,37 +734,10 @@ static int km_find(const char* domain, const char* action) {
     return -1;
 }
 
-/** @brief Return the Levenshtein distance between two strings, for km_did_you_mean.
- *
- * Gives a mistyped action id the same "did you mean" hint config.c gives
- * bare keys.
- * @param a first string.
- * @param b second string.
- * @return the edit distance, or 99 when either string is longer than 32
- *         characters. */
-static int km_edit_distance(const char* a, const char* b) {
-    size_t la = strlen(a), lb = strlen(b);
-    if (la > 32 || lb > 32) return 99;
-    int prev[33], cur[33];
-    for (size_t j = 0; j <= lb; j++) prev[j] = (int)j;
-    for (size_t i = 1; i <= la; i++) {
-        cur[0] = (int)i;
-        for (size_t j = 1; j <= lb; j++) {
-            int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
-            int d = prev[j] + 1;
-            if (cur[j - 1] + 1 < d) d = cur[j - 1] + 1;
-            if (prev[j - 1] + cost < d) d = prev[j - 1] + cost;
-            cur[j] = d;
-        }
-        memcpy(prev, cur, sizeof(int) * (lb + 1));
-    }
-    return prev[lb];
-}
-
 /** @brief Return the action id in a domain closest to a mistyped one.
  *
  * Scans the registry rows of the domain and keeps the first row at the
- * smallest km_edit_distance; a distance of 4 or more is not a typo.
+ * smallest op_edit_distance; a distance of 4 or more is not a typo.
  * @param dom a KM_DOM_* value.
  * @param action the id as written.
  * @return the registry's id string, or NULL when no id is within 3 edits. */
@@ -772,7 +746,7 @@ static const char* km_did_you_mean(int dom, const char* action) {
     int best_d = 4;   /* anything further away is not a typo */
     for (int i = 0; i < OPK_ACTION_COUNT; i++) {
         if (g_actions[i].domain != (unsigned char)dom) continue;
-        int d = km_edit_distance(action, g_actions[i].id);
+        int d = op_edit_distance(action, g_actions[i].id);
         if (d < best_d) { best_d = d; best = g_actions[i].id; }
     }
     return best;

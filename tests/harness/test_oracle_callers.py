@@ -8,6 +8,7 @@ names each script that starts the gate and what it takes for green, and a
 script that starts it and is not in the table fails this test. The openpete.exe
 here is a file whose digest is taken; no Windows program starts
 (wslenv-guard: no-launch)."""
+# mem-claim-guard: no-launch (a stub stands in for openpete)
 import ast
 import hashlib
 import json
@@ -49,7 +50,7 @@ CALLERS = {
     "tests/harness/check_livepad.sh": ({0, 2}, "its own report; the gate's verdict file names what else is wrong"),
     "scripts/container.sh": ({0}, "fail on any other"),
     "tests/harness/test_golden_identity.py": (set(), "a test of the gate"),
-    "tests/harness/test_load_windows.py": (set(), "a test of the gate"),
+    "tests/harness/test_load_regions.py": (set(), "a test of the gate"),
     "tests/harness/test_level_memory.py": (set(), "a test of the gate"),
     "tests/harness/test_oracle_callers.py": (set(), "this test"),
 }
@@ -365,6 +366,15 @@ class Gate(identity.GoldenIdentity):
         (lists / "golden-clock.toml").write_text("")
         self.assertEqual(named(more=more, reference="earlier", env=clock), "games/spyro-2/manifest/tolerated/golden-clock.toml")
 
+    def test_numbers_go_by_the_reference(self):
+        """A golden of a reference this checkout builds is held to that reference's numbers wherever its file lies."""
+        rows = oracle_fake.oracle_replay.read_file(oracle_fake.replay_file())
+        for name, code in (("ares/golden stock", 0), ("golden stock", 2)):
+            with tempfile.NamedTemporaryFile("w", suffix=".txt") as file:
+                oracle_fake.oracle_replay.write_file(file.name, {name: rows[name]})
+                got, printed, _ = self.run_gate(self.healthy(), more=f'REPLAY="{file.name}"\n')
+                self.assertEqual(got, code, printed)
+
     def test_every_sidecar_is_needed(self):
         """Each sidecar the recipe's options record must be there, and the clock row's three."""
         code, printed, _ = self.run_gate(self.healthy(), env={"OPENPETE_ORACLE_CLOCK": "1"})
@@ -634,6 +644,10 @@ class Callers(unittest.TestCase):
             gate = tree / GATE
             gate.write_text("#!/bin/sh\nexit 0\n")
             gate.chmod(0o755)
+            gate.write_text(f"#!/bin/sh\ntouch {tree}/started\nexit 0\n")
+            for word, code, says in (("--help", 0, "Usage:"), ("-h", 0, "Usage:"), ("--game", 2, "unknown argument --game")):
+                run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh", word], text=True, capture_output=True)
+                self.assertEqual((run.returncode, says in run.stdout + run.stderr, (tree / "started").exists()), (code, True, False), word)
             for knob in ("CLOCK", "WINDOWED", "REEXTRACT", "LOG", "ALLOW_KNOBS"):
                 run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True,
                                      env=dict(os.environ, **{"OPENPETE_ORACLE_" + knob: "1"}))

@@ -514,9 +514,7 @@ static int range_ok(uint32_t addr, uint32_t size) {
     if (size == 0) return 1;
     const uint32_t last = addr + (size - 1u);
     if (last < addr) return 0;
-    const uint32_t seg = addr >> 28;
-    if (seg != 0x0u && seg != 0x8u && seg != 0x9u && seg != 0xAu && seg != 0xBu)
-        return 0;
+    if (!op_guest_segment_ok(addr)) return 0;
     if ((addr & 0x1FFFFFFFu) < 0x10000u) return 0;
     const uint8_t* p0 = (const uint8_t*)openpete_psx_to_host_ptr(addr);
     const uint8_t* p1 = (const uint8_t*)openpete_psx_to_host_ptr(last);

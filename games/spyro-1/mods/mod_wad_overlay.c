@@ -36,6 +36,7 @@
 #include "openpete_env_rows.h"
 
 #include "game_extras.h"
+#include "openpete_atomic_file.h"   /* op_file_read_whole */
 #include "openpete_disc_image.h"
 #include "openpete_disc_trace.h"
 #include "openpete_log.h"
@@ -66,8 +67,8 @@ typedef struct {
     int      latched;       /* live_root decided for the current load */
     int      live_root;     /* asset root serving this load, -1 = the disc */
     int      serve_id;      /* logical level id this load resolved to */
-    uint32_t serve_len;     /* latched override byte length (file size) */
-    char     serve_path[1088]; /* latched override file */
+    uint32_t serve_len;     /* latched override byte length */
+    char*    serve_data;    /* the latched override's bytes, read whole at the latch */
 } wad_seg_t;
 
 /* Guest-side words the latch consults (Spyro 1). The in-RAM WAD TOC is
@@ -296,10 +297,151 @@ static void wad_init(void) {
     s_state = 2;
 }
 
+/** @brief Take an override file's bytes for the load a segment starts, or leave the load to the disc.
+ *
+ * The file is read whole here, so a file that changes, goes away or stops
+ * reading while the game streams the level cannot put its bytes and the
+ * disc's into one image. One that does not read, or whose length is no
+ * longer the one the load's size contract was checked with, is named in the
+ * log and nothing of it serves.
+ * @param L The segment; live_root names the winner. Its previous bytes are freed.
+ * @param path The override file.
+ * @param len The length the size contract was checked with. */
+static void wad_latch_file(wad_seg_t* L, const char* path, uint32_t len) {
+    size_t got = 0;
+    free(L->serve_data);
+    L->serve_data = NULL;
+    L->serve_len = 0;
+    if (L->live_root < 0) return;
+    if (op_file_read_whole(path, &L->serve_data, &got) == OP_FILE_READ && got == len) {
+        L->serve_len = len;
+        return;
+    }
+    free(L->serve_data);
+    L->serve_data = NULL;
+    L->live_root = -1;
+    OPL_ERROR_F("wadmod", "level %d: %s cannot be read whole - the disc's own level is loaded",
+                L->serve_id, path);
+}
+
+/** @brief Copy a segment's latched override over the sectors of a read.
+ * @param L The segment, serving an override.
+ * @param rel The offset of the first sector in the segment, bytes.
+ * @param dst Receives the bytes.
+ * @param n The byte count of the sectors; bytes past the override's end keep the disc's. */
+static void wad_serve(const wad_seg_t* L, uint32_t rel, uint8_t* dst, uint32_t n) {
+    if (rel >= L->serve_len) return;
+    memcpy(dst, L->serve_data + rel, n < L->serve_len - rel ? n : L->serve_len - rel);
+}
+
 void mod_wad_setloc(uint32_t sector) {
     if (op_envrow_get("OPENPETE_WADMOD_TRACE"))
         OPL_INFO_F("wadmod", "setloc -> sector %u", sector);
     s_next_sector = sector;
+}
+
+/** @brief Return WAD segment `i`: level i / 2's overlay entry when i is odd, else its data entry. */
+static wad_seg_t* wad_seg_at(int i) {
+    return (i & 1) ? &s_levels[i >> 1].ovl : &s_levels[i >> 1].data;
+}
+
+/** @brief Decide which file serves a WAD segment's reads from here on, or the disc.
+ *
+ * The level the guest is streaming names the file, and the length its WAD
+ * TOC entry declares must be the file's.
+ * @param i The segment (wad_seg_at). */
+static void wad_seg_latch(int i) {
+    const char* kind = (i & 1) ? "ovl" : "data";
+    wad_seg_t* L = wad_seg_at(i);
+    const int lid = level_index_to_id(i >> 1);
+    char path[1088];
+    const char* owner = NULL;
+    /* Which LOGICAL level is streaming this segment? Ask the
+     * guest: the id in flight (g_NextLevelId during a load,
+     * g_LevelId for in-level re-reads) names a TOC entry, and
+     * that entry pointing its offset at THIS segment makes it
+     * the identity of the load - a registered slot's cloned
+     * entry aims at its donor's sectors, so the same range can
+     * be one level stock and another level modded. The entry's
+     * length is the serve contract. Falls back to the retail
+     * identity + stock length while the guest table isn't up
+     * (boot: the TOC itself is still loading). */
+    uint32_t seg_woff = (L->start_sector - s_wad_sector) * SEC_DATA;
+    int serve_id = lid;
+    uint32_t want_len = L->length, want_dlen = 0;
+    int cand[2] = { (int)guest_u32(GVA_NEXT_LEVEL),
+                    (int)guest_u32(GVA_LEVEL_ID) };
+    for (int c = 0; c < 2; c++) {
+        int id = cand[c];
+        if (id < 10) continue;
+        int gi = (id / 10 - 1) * 6 + id % 10;
+        if (gi < 0 || gi >= WAD_LEVELS) continue;
+        uint32_t e = GVA_WAD_HEADER + 72u + (uint32_t)gi * 16u;
+        if (guest_u32(e + ((i & 1) ? 0u : 8u)) != seg_woff)
+            continue;
+        serve_id = id;
+        want_len = guest_u32(e + ((i & 1) ? 4u : 12u));
+        want_dlen = guest_u32(e + 12u);
+        break;
+    }
+    if (!want_dlen) {
+        /* No guest resolve: the data contract is the stock len. */
+        want_dlen = s_levels[i >> 1].data.length;
+    }
+    uint32_t flen = 0;
+    L->latched = 1;
+    L->serve_id = serve_id;
+    L->live_root = -1;
+    /* Declarative custom levels first: the registry names the
+     * files serving this logical id (active slot row / declared
+     * replace row); same guest-TOC size contract. */
+    const char* cdir = NULL;
+    const char* cstem = NULL;
+    if (openpete_mods_custom_files_for(serve_id, &cdir, &cstem)) {
+        struct stat st;
+        char dp[1088];
+        openpete_mods_custom_asset_path(cdir, cstem, kind[0] == 'o',
+                                        path, sizeof path);
+        openpete_mods_custom_asset_path(cdir, cstem, 0, dp, sizeof dp);
+        struct stat ds;
+        if (stat(path, &st) == 0 && (uint32_t)st.st_size == want_len &&
+            stat(dp, &ds) == 0 && (uint32_t)ds.st_size == want_dlen) {
+            L->live_root = 1000; /* custom row, not an asset root */
+            flen = (uint32_t)st.st_size;
+            owner = "custom level";
+        }
+    }
+    if (L->live_root < 0)
+        L->live_root = wad_find_override(serve_id, kind, want_len,
+                                         want_dlen, path,
+                                         sizeof path, &owner,
+                                         &flen);
+    wad_latch_file(L, path, flen);
+    if (L->live_root >= 0) {
+        OPL_INFO_F("wadmod", "wad overlay: level %d %s served "
+                   "from %s (%s)", serve_id, kind, owner, path);
+    }
+}
+
+void spyro1_mod_wad_state_loaded(uint64_t id) {
+    (void)id;
+    if (s_state == 1) wad_init();
+    if (s_state != 2) return;
+    for (int i = 0; i < 2 * WAD_LEVELS; i++) wad_seg_at(i)->latched = 0;
+    /* The resident level's own entry, and the one of a load in flight, are
+     * read on from the middle: a file longer than the stock entry is served
+     * past that entry's end only while it is latched. */
+    const uint32_t ids[2] = { guest_u32(GVA_LEVEL_ID), guest_u32(GVA_NEXT_LEVEL) };
+    for (int c = 0; c < 2; c++) {
+        if (ids[c] < 10u || ids[c] > 65u) continue;
+        const uint32_t e = GVA_WAD_HEADER + 72u + ((ids[c] / 10u - 1u) * 6u + ids[c] % 10u) * 16u;
+        for (int i = 0; i < 2 * WAD_LEVELS; i++) {
+            wad_seg_t* L = wad_seg_at(i);
+            if (L->present && !L->latched &&
+                guest_u32(e + ((i & 1) ? 0u : 8u)) == (L->start_sector - s_wad_sector) * SEC_DATA)
+                wad_seg_latch(i);
+        }
+    }
 }
 
 void mod_wad_apply(uint8_t* host_buf, int sectors) {
@@ -315,10 +457,7 @@ void mod_wad_apply(uint8_t* host_buf, int sectors) {
                    start + (uint32_t)sectors);
 
     for (int i = 0; i < 2 * WAD_LEVELS; i++) {
-        const char* kind = (i & 1) ? "ovl" : "data";
-        wad_seg_t* L = (i & 1) ? &s_levels[i >> 1].ovl
-                               : &s_levels[i >> 1].data;
-        int lid = level_index_to_id(i >> 1);
+        wad_seg_t* L = wad_seg_at(i);
         if (!L->present) continue;
         /* Serve range: an override may be LARGER than the stock entry
          * (a level-resize mod patched the guest TOC length) - once one
@@ -343,95 +482,12 @@ void mod_wad_apply(uint8_t* host_buf, int sectors) {
          * level - and hold it for every later read of the entry. A read
          * that lands mid-entry with nothing latched (savestate restore,
          * level-slot clone) latches there. */
-        char path[1088];
-        const char* owner = NULL;
-        if (!L->latched || start == lo) {
-            /* Which LOGICAL level is streaming this segment? Ask the
-             * guest: the id in flight (g_NextLevelId during a load,
-             * g_LevelId for in-level re-reads) names a TOC entry, and
-             * that entry pointing its offset at THIS segment makes it
-             * the identity of the load - a registered slot's cloned
-             * entry aims at its donor's sectors, so the same range can
-             * be one level stock and another level modded. The entry's
-             * length is the serve contract. Falls back to the retail
-             * identity + stock length while the guest table isn't up
-             * (boot: the TOC itself is still loading). */
-            uint32_t seg_woff = (L->start_sector - s_wad_sector) * SEC_DATA;
-            int serve_id = lid;
-            uint32_t want_len = L->length, want_dlen = 0;
-            int cand[2] = { (int)guest_u32(GVA_NEXT_LEVEL),
-                            (int)guest_u32(GVA_LEVEL_ID) };
-            for (int c = 0; c < 2; c++) {
-                int id = cand[c];
-                if (id < 10) continue;
-                int gi = (id / 10 - 1) * 6 + id % 10;
-                if (gi < 0 || gi >= WAD_LEVELS) continue;
-                uint32_t e = GVA_WAD_HEADER + 72u + (uint32_t)gi * 16u;
-                if (guest_u32(e + ((i & 1) ? 0u : 8u)) != seg_woff)
-                    continue;
-                serve_id = id;
-                want_len = guest_u32(e + ((i & 1) ? 4u : 12u));
-                want_dlen = guest_u32(e + 12u);
-                break;
-            }
-            if (!want_dlen) {
-                /* No guest resolve: the data contract is the stock len. */
-                want_dlen = s_levels[i >> 1].data.length;
-            }
-            uint32_t flen = 0;
-            L->latched = 1;
-            L->serve_id = serve_id;
-            L->live_root = -1;
-            /* Declarative custom levels first: the registry names the
-             * files serving this logical id (active slot row / declared
-             * replace row); same guest-TOC size contract. */
-            const char* cdir = NULL;
-            const char* cstem = NULL;
-            if (openpete_mods_custom_files_for(serve_id, &cdir, &cstem)) {
-                struct stat st;
-                char dp[1088];
-                openpete_mods_custom_asset_path(cdir, cstem, kind[0] == 'o',
-                                                path, sizeof path);
-                openpete_mods_custom_asset_path(cdir, cstem, 0, dp, sizeof dp);
-                struct stat ds;
-                if (stat(path, &st) == 0 && (uint32_t)st.st_size == want_len &&
-                    stat(dp, &ds) == 0 && (uint32_t)ds.st_size == want_dlen) {
-                    L->live_root = 1000; /* custom row, not an asset root */
-                    flen = (uint32_t)st.st_size;
-                    owner = "custom level";
-                }
-            }
-            if (L->live_root < 0)
-                L->live_root = wad_find_override(serve_id, kind, want_len,
-                                                 want_dlen, path,
-                                                 sizeof path, &owner,
-                                                 &flen);
-            L->serve_len = flen;
-            if (L->live_root >= 0) {
-                snprintf(L->serve_path, sizeof L->serve_path, "%s", path);
-                OPL_INFO_F("wadmod", "wad overlay: level %d %s served "
-                           "from %s (%s)", serve_id, kind, owner, path);
-            }
-        }
+        if (!L->latched || start == lo) wad_seg_latch(i);
         if (L->live_root < 0) continue;
-        snprintf(path, sizeof path, "%s", L->serve_path);
-        if (!path[0]) continue;
-        uint32_t slen = L->serve_len ? L->serve_len : L->length;
         if (op_envrow_get("OPENPETE_WADMOD_TRACE"))
             OPL_INFO_F("wadmod", "level %d %s serve [%u..%u)", L->serve_id,
-                       kind, a, b);
-        FILE* f = fopen(path, "rb");
-        if (!f) continue;
-        for (uint32_t s = a; s < b; s++) {
-            uint32_t rel = (s - lo) * SEC_DATA;
-            if (rel >= slen) break;
-            uint32_t n = slen - rel < SEC_DATA ? slen - rel : SEC_DATA;
-            if (fseek(f, (long)rel, SEEK_SET) != 0) break;
-            size_t got = fread(host_buf + (size_t)(s - start) * SEC_DATA,
-                               1, n, f);
-            (void)got;
-        }
-        fclose(f);
+                       (i & 1) ? "ovl" : "data", a, b);
+        wad_serve(L, (a - lo) * SEC_DATA, host_buf + (size_t)(a - start) * SEC_DATA, (b - a) * SEC_DATA);
     }
 }
 

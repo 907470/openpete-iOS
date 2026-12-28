@@ -1,0 +1,12 @@
+The --resolution arms compose the base at a widen of 1.
+Rows: spyro-1:base=FAIL:pixels spyro-1:base-ssaa=FAIL:pixels spyro-1:ssaa=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24789,5 +24789,5 @@
+ static bool rr_compose_into_base(const openpete_render_res_plan_t *p)
+ {
+-    const nr_view view = nr_view_full(p->wf_render);
++    const nr_view view = nr_view_full(1.0f);
+     rr_snap_census(&view, p->bw);
+     bool drew;

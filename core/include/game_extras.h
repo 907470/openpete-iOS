@@ -118,6 +118,11 @@ void game_on_hash_emit(uint32_t frame);
  * translated code.
  * @param cpu Guest CPU state. */
 void game_on_state_loaded(CPUState* cpu);
+/** @brief Return the game's rows of host stores a loaded state file rebuilds or drops.
+ *
+ * @param count Receives the number of rows, 0 when the game has none.
+ * @return The rows (openpete_state_stores.h), or NULL. */
+const struct openpete_state_store* game_state_stores(int* count);
 
 /* --- Game-side extra savestate payload --- */
 /** @brief Return the byte size of the game's host-side savestate payload.

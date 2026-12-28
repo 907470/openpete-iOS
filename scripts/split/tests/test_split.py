@@ -8,6 +8,8 @@ wrote, `input/` patches edit the tree or the manifest before the script runs.
 of them. The refusals, a branch carried over the move and a second move into
 the files of the first follow.
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -23,6 +25,8 @@ sys.path.insert(0, os.path.dirname(HERE))
 import c_text as ct  # noqa: E402
 import check_move as cm  # noqa: E402
 import move_code as mc  # noqa: E402
+import ring_sources as rs  # noqa: E402
+import thread_role_rows as rr  # noqa: E402
 
 MANIFEST = "scripts/split/moves/carry.toml"
 BIG = "core/renderer/big.c"
@@ -180,6 +184,17 @@ class CleanMove(SplitCase):
         text = self.repo().read(BIG)
         self.assertEqual(text, ct.render(ct.chunks(text)))
 
+    def test_attribute_in_an_arm_of_its_own(self):
+        """An attribute alone in a conditional arm is read; a declaration cut short there is refused."""
+        text = ("#if defined(__ELF__)\n__attribute__((visibility(\"hidden\")))\n#endif\n"
+                "extern int s_shared;\n")
+        chs = ct.chunks(text)
+        self.assertEqual(ct.render(chs), text)
+        self.assertEqual([n for c in chs for n in c.names], ["s_shared"])
+        for cut in ("__attribute__((unused)) static int", "extern int s_cut", "__attribute__((unused)) (x)"):
+            with self.assertRaises(ct.SplitError):
+                ct.chunks("#if defined(__ELF__)\n" + cut + "\n#endif\nextern int s_shared;\n")
+
 
 class Faults(SplitCase):
     """Every patch under faults/."""
@@ -240,6 +255,44 @@ class Refusals(SplitCase):
         m["file"] = [{"path": NEW, "comment": "/* x */"}]
         with self.assertRaisesRegex(mc.Refusal, "nothing moves"):
             mc.Move(m, mc.Tree(r.root), steps=r.steps()).run()
+
+    def test_thread_role_rows(self):
+        d = self.dir.name
+        head = "# mutable globals\nfile\tfunction\tname\tkind\tform\tnote\n"
+        table = '#define T(ACCESSOR) \\\n    ACCESSOR("c:big.c@F@lock") \\\n    ACCESSOR("c:big.c@F@out")\n'
+        for p, text in {
+                rr.LISTS[0]: head + "big.c\t-\ts_a\tstatic\t-\t\nbig.c\t-\ts_b\tstatic\t-\twhy\n"
+                             "big.c\tlock\tn\tlocal\tonce\tmoved from old.c:lock:n; first\nbig.c\tstay\ts_b\tlocal\t-\t\n",
+                rr.LISTS[1]: head, rr.ROLES_H: table, "nr/new.c": "static void lock(void)\n{\n}\nvoid nr_out(void) {}\n"}.items():
+            mc.write_file(os.path.join(d, p), text)
+        mc.write_file(os.path.join(d, "moves"), "".join(f"{n}\tbig.c\tnr/new.c\n" for n in ("lock", "out", "s_b")))
+        mc.write_file(os.path.join(d, "renames"), "out\tnr_out\ns_b\tnr_b\n")
+
+        def run():
+            with contextlib.redirect_stdout(io.StringIO()):
+                return rr.main(["--before", d, "--after", d, "--moves", f"{d}/moves", "--renames", f"{d}/renames"])
+
+        def read(p):
+            with open(os.path.join(d, p), encoding="utf-8") as f:
+                return f.read()
+        self.assertEqual(0, run())
+        self.assertEqual(head + "big.c\t-\ts_a\tstatic\t-\t\nbig.c\tstay\ts_b\tlocal\t-\t\n"
+                         "nr/new.c\t-\tnr_b\tstatic\t-\tmoved from big.c:-:s_b; why\n"
+                         "nr/new.c\tlock\tn\tlocal\tonce\tmoved from big.c:lock:n; first\n", read(rr.LISTS[0]))
+        self.assertEqual(table.replace("c:big.c@F@lock", "c:new.c@F@lock").replace("c:big.c@F@out", "c:@F@nr_out"),
+                         read(rr.ROLES_H))
+        mc.write_file(os.path.join(d, rr.LISTS[0]), read(rr.LISTS[0]) + "big.c\t-\ts_b\tstatic\t-\t\n")
+        self.assertEqual(1, run())
+
+    def test_ring_sources(self):
+        names = rs.copied_names('RING_FUNCTIONS = [\n    "take",\n]\n\nRING_DECLS = [r"^#define SLOTS[^\\n]*\\n",\n'
+                                '              r"^enum"]\n\n\ndef other(): return [1]\n')
+        self.assertTrue({"take", "SLOTS"} <= names)
+        self.assertNotIn("other", names)
+        text = "# files\nbig.c\n"
+        self.assertEqual("# files\nbig.c\nnr/new.c\n", rs.joined(text, [
+            ("take", "big.c", "nr/new.c"), ("SLOTS", "big.c", "nr/new.c"), ("lock", "big.c", "nr/o.c")], names))
+        self.assertEqual(text, rs.joined(text, [("take", "else.c", "nr/new.c")], names))
 
     def test_step_that_fails_is_named(self):
         r = self.repo()

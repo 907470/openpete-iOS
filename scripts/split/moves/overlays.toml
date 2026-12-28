@@ -1,0 +1,119 @@
+# The overlays: the stats block, the version line, the settings menu and the on-screen messages.
+source = "core/renderer/native_render.c"
+include_after = "nr/nr_hd_cache.h"
+cmake = "core/CMakeLists.txt"
+rename_in = ["tests/harness/live_present_faults/arm_psycross_panel.patch"]
+
+[[file]]
+path = "core/renderer/nr/nr_plain_draw.h"
+comment = """
+/* core/renderer/nr/nr_plain_draw.h - what a pass that draws no scene
+ * uses: a pipeline bound without a scene's blocks, and the quad of a
+ * rectangle; defined in native_render.c. */"""
+includes = ['"rhi.h"', '<stdint.h>']
+
+[[file]]
+path = "core/renderer/nr/nr_overlays.h"
+comment = """
+/* core/renderer/nr/nr_overlays.h - the stats block, the version line, the
+ * settings menu and the on-screen messages, drawn over a picture.
+ *
+ * Their glyph lists are published through openpete_native_render.h, from the
+ * sim thread. The functions here belong to the thread that holds the device: once
+ * at bring-up and at shutdown, and per picture latch, size, prepare, draw. */"""
+includes = ['"rhi.h"', '<stdbool.h>']
+types = ["nr_overlay_ctx"]
+
+[[file]]
+path = "core/renderer/nr/nr_overlays.c"
+comment = """
+/* core/renderer/nr/nr_overlays.c - the stats block, the version line, the
+ * settings menu and the on-screen messages (nr_overlays.h).
+ *
+ * Overlay space: the unit is the window's height, the origin top left, y
+ * down. Glyphs render into a supersampled target per block and composite
+ * through one resolve pipeline; without it they draw at 1x. */"""
+header = "core/renderer/nr/nr_overlays.h"
+includes = [
+  '"nr_device.h"', '"nr_plain_draw.h"', '"openpete_build_id.h"', '"openpete_env_rows.h"', '"openpete_interp.h"',
+  '"openpete_log.h"', '"openpete_menu.h"', '"openpete_mutex_once.h"', '"openpete_native_render.h"', '"openpete_osd.h"',
+  '"openpete_overlay_anchor.h"', '"openpete_perf_stats.h"', '"openpete_record.h"', '"openpete_time.h"', '"rhi.h"', '',
+  '<SDL3/SDL.h>', '', '<stdatomic.h>', '<stdbool.h>', '<stddef.h>', '<stdint.h>', '<string.h>',
+]
+functions = [
+  "nr_overlays_create", "text_surface_destroy", "nr_overlays_destroy", "glyph_stage_push", "glyph_stage_take",
+  "openpete_native_set_fps_in_record", "openpete_native_set_overlay_glyphs", "openpete_native_set_version_glyphs",
+  "version_region", "openpete_native_set_version_osd", "openpete_native_version_osd", "openpete_native_version_demo",
+  "openpete_native_version_line_enabled", "openpete_native_version_reason", "openpete_native_version_drawn",
+  "openpete_native_overlay_aspect", "openpete_native_overlay_px_per_unit", "openpete_native_set_menu_glyphs",
+  "nr_overlays_latch", "osd_pub_mx", "openpete_native_set_osd_glyphs", "osd_slot_px",
+  "openpete_native_osd_slot_extent", "draw_glyph_list_3d", "draw_overlay_glyphs_3d", "fps_in_record_resolved",
+  "perf_overlay_should_draw", "push_overlay_resolve", "ovl_ss_ready", "ovl_ext_unpack",
+  "openpete_native_set_overlay_extent", "openpete_native_get_overlay_extent", "ovl_region_w", "ovl_region_h",
+  "openpete_native_set_perf_anchor", "openpete_native_perf_anchor", "snap_px", "ver_smoothstep",
+  "version_overlay_alpha", "overlay_layout_update", "ensure_text_ss_target", "ovl_ss_key_eq", "ensure_ovl_ss",
+  "prepare_perf_overlay_ss", "draw_perf_overlay", "ensure_version_ss", "ver_ss_ready", "prepare_version_ss",
+  "draw_version_overlay", "menu_push_quad", "draw_menu_glyphs_3d", "menu_ss_ready", "ensure_menu_ss",
+  "prepare_menu_ss", "draw_menu_overlay", "openpete_native_osd_composited", "openpete_native_osd_count_dropped",
+  "openpete_native_osd_clamped", "osd_ss_ready", "osd_should_draw", "ensure_osd_ss", "prepare_osd_ss",
+  "draw_osd_overlay", "nr_overlays_size", "nr_overlays_prepare", "nr_overlays_draw", "nr_overlays_perf_rasters",
+]
+types = [
+  "ovl_ss_key_t", "nr_text_surface", "nr_overlays", "glyph_stage_t",
+]
+macros = [
+  "OVL_MAX_VERTS", "VER_MAX_VERTS", "MENU_MAX_VERTS", "MENU_GLYPH_MAX", "OVL_SS_FACTOR", "OVL_REGION_W",
+  "OVL_REGION_H", "MENU_SS_FACTOR", "OSD_SS_FACTOR", "OVL_OUTLINE_PX", "MENU_OUTLINE_PX", "OSD_OUTLINE_PX",
+  "OSD_SLOT_W", "OSD_GRID_H", "OSD_GLYPH_MAX", "VER_HOLD_NS", "VER_FADE_NS",
+]
+variables = [
+  "s_fps_in_record_pref", "s_fps_in_record", "s_ovl", "s_glyph_mx", "s_overlay_glyph_verts", "s_overlay_glyph_n",
+  "s_overlay_glyph_stage_v", "s_overlay_glyph_stage", "s_ver_glyph_verts", "s_ver_glyph_n", "s_ver_glyph_stage_v",
+  "s_ver_glyph_stage", "s_ver_extent", "s_version_osd", "s_ver_drawn", "s_menu_glyph_verts", "s_menu_glyph_n",
+  "s_menu_glyph_stage_v", "s_menu_glyph_stage", "s_osd_mx", "s_osd_glyph_verts", "s_osd_glyph_n", "s_osd_slots",
+  "s_osd_slot_n", "s_osd_glyph_clamped", "s_ovl_extent", "s_perf_rw", "s_perf_rh", "s_perf_anchor", "s_anchor_ledger",
+  "s_perf_ox", "s_perf_oy", "s_ver_birth", "s_ver_alpha8", "s_ver_ox", "s_ver_oy", "s_osd_composited",
+]
+
+[[export]]
+name = "nr_overlays_create"
+header = "core/renderer/nr/nr_overlays.h"
+
+[[export]]
+name = "nr_overlays_destroy"
+header = "core/renderer/nr/nr_overlays.h"
+
+[[export]]
+name = "nr_overlays_latch"
+header = "core/renderer/nr/nr_overlays.h"
+
+[[export]]
+name = "nr_overlays_size"
+header = "core/renderer/nr/nr_overlays.h"
+
+[[export]]
+name = "nr_overlays_prepare"
+header = "core/renderer/nr/nr_overlays.h"
+
+[[export]]
+name = "nr_overlays_draw"
+header = "core/renderer/nr/nr_overlays.h"
+
+[[export]]
+name = "nr_overlays_perf_rasters"
+header = "core/renderer/nr/nr_overlays.h"
+
+[[export]]
+name = "bind_plain_pipe"
+as = "nr_bind_plain_pipe"
+header = "core/renderer/nr/nr_plain_draw.h"
+
+[[export]]
+name = "build_panel_tinted"
+as = "nr_build_panel_tinted"
+header = "core/renderer/nr/nr_plain_draw.h"
+
+[[export]]
+name = "build_panel"
+as = "nr_build_panel"
+header = "core/renderer/nr/nr_plain_draw.h"

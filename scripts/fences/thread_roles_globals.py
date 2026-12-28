@@ -818,6 +818,24 @@ def added_rows(before, after, renames):
     return sorted(k for k in after.rows if k not in carried)
 
 
+MOVED = re.compile(r"^moved from ([^:\s]+):([^:\s]+):([^:\s;]+)(?:;|$)")
+
+
+def moved_rows(before, after, added):
+    """-> {added key: the row it was}, for each added row whose note names
+    that row (`moved from <file>:<function>:<name>`,
+    scripts/split/thread_role_rows.py), when the row named is of `before`, is
+    gone from `after`, has the same kind and form and is named by one added
+    row alone: the list holds as many globals as it held."""
+    old = {}
+    for k in added:
+        m = MOVED.match(after.rows[k][5])
+        was = m.groups() if m else None
+        if was in before.rows and was not in after.rows and before.rows[was][3:5] == after.rows[k][3:5]:
+            old.setdefault(was, []).append(k)
+    return {ks[0]: was for was, ks in old.items() if len(ks) == 1}
+
+
 def accept_refusal(key, note, accept, need_note):
     """-> why the hook's accept reason does not cover one added row with a
     note, or None when it does: the reason names the global (or, for a
@@ -867,11 +885,17 @@ def additions_refused(path, before, after, renames, accept, moved_from=None,
     moved_from: a TSV whose rows may move here freely (tighten's move out of
     deferred.tsv). confirmed: a TSV whose row with a confirmed local form
     bars the addition. need_note: the note records the annotator's chain.
+    A row that moved with its code (moved_rows) is no addition.
     pending: a list that gains (key, note, need_note) per row the accept
     reason alone refuses, for accept_line.
     -> (refusals, reports)."""
     refused, reports = [], []
-    for k in added_rows(before, after, renames):
+    added = added_rows(before, after, renames)
+    moved = moved_rows(before, after, added)
+    for k in added:
+        if k in moved:
+            reports.append("%s row %s:%s %s moved with its code from %s:%s %s" % ((path,) + k + moved[k]))
+            continue
         row = after.rows[k]
         label = "%s row %s:%s %s" % (path, k[0], k[1], k[2])
         if moved_from is not None and k in moved_from.rows:

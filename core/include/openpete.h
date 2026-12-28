@@ -23,14 +23,15 @@ extern "C" {
 #define OPENPETE_EXIT_DIVERGENCE   2  /* state-divergence detected */
 #define OPENPETE_EXIT_SETUP_ERROR  3  /* disc not found, unknown flag, etc. */
 
-/* Highest accepted --ssaa factor. The supersampled extent drives FIVE
- * device-local render targets - the scene target plus the four key-contest
- * targets (terrain/moby/actor key depth + the moby rank RT) - and each carries
- * a colour image AND a depth image, ~60 bytes per supersampled pixel on a
- * D32_SFLOAT_S8_UINT device. Since the factor is PER AXIS, the footprint grows
- * as N²: at 1080p, 4× is ~2.0 GB but 8× is ~8.0 GB, which exceeds an 8 GB card
- * outright. maxImageDimension2D alone is no guard (32768 permits 16× at 1080p,
- * ~32 GB), and drivers that oversubscribe device-local memory turn the overrun
+/* Highest accepted --ssaa factor. The supersampled extent drives EIGHT
+ * device-local render targets - the scene target, the five key-contest
+ * targets (terrain/moby/actor/per-pixel actor key depth + the moby rank RT)
+ * and the two of the moby front shell - and each carries a colour image AND a
+ * depth image, 4 + 8 bytes a texel on a device that stores
+ * D32_SFLOAT_S8_UINT in 8: 96 bytes per supersampled pixel. Since the factor
+ * is PER AXIS, the footprint grows as N²: at 1080p, 4× is 3.2 GB but 8× is
+ * 12.7 GB, which exceeds an 8 GB card outright. maxImageDimension2D alone is
+ * no guard (32768 permits 16× at 1080p, 51 GB), and drivers that oversubscribe device-local memory turn the overrun
  * into multi-second passes and a lost device rather than a clean allocation
  * failure the render-target step-down could catch. */
 #define OPENPETE_SSAA_MAX 4

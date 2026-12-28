@@ -5,6 +5,7 @@ skip_to_level.c): an unknown name makes the binary print every row as
 "  <name>  (<number>)" and exit, the listing
 tests/harness/soak_random_input.sh reads for --levels=all.
 """
+# mem-claim-guard: intentional an unknown level name prints the table and exits before a game starts
 import os
 import re
 import subprocess

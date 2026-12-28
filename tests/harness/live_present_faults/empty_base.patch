@@ -1,0 +1,11 @@
+The --resolution arms draw nothing for an empty scene.
+Rows: spyro-2:empty-base=FAIL:pixels spyro-2:empty-base-ssaa=FAIL:pixels spyro-2:empty=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24726,5 +24726,4 @@
+     rhi_begin_offscreen(s_nr.dev, 0.0f, 0.0f, 0.0f, 1.0f);
+     if (drew) rr_resample(p, s_nr.native_rtt);
+-    else draw_vram_fallback(s_nr.panels_vb);
+     s_pc_cur = drew ? PC_SCENE : PC_VRAM;
+     NR_PROF_BEGIN("cmp.chrome");

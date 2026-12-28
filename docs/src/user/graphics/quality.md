@@ -88,8 +88,8 @@ What it does not change:
   lines throughout. So it does with a software renderer, and with some of the
   `OPENPETE_TERRAIN_` variables for debugging set. The log names the reason on
   a line that starts with `texture filter: the ground shows fine lines`.
-- A mod's material that brings its own vertex shader stays sharp; the log names
-  it.
+- A mod's material that brings its own vertex shader, or that comes without the
+  source of its shader, stays sharp; the log names it.
 
 It costs most on integrated graphics. On a handheld with Intel graphics each
 picture took the GPU 17% to 33% longer at 1080p in seven test views, the most
@@ -106,7 +106,10 @@ A change applies while the game runs: the old picture keeps drawing until the
 new pipelines are ready. The first change can take about half a minute on a
 handheld; later ones are immediate. If you change it while the game is held with
 ++f7++ and interpolation is off, characters follow when the game goes on, and so
-does the ground with `--terrain-cache 0`. The native renderer only.
+does the ground with `--terrain-cache 0`. In Spyro 2 the small picture of the
+level in the pause screen keeps the filter it was taken with until the next
+pause, and in Spyro 3 so does the picture in the middle of the options window
+until the game goes on. The native renderer only.
 
 ## Level of detail
 

@@ -4,19 +4,30 @@
 # docs/src/developer/psx-oracle.md, "The replay's numbers".
 
 [ares/psxtrace-demo-20k clock]
+loaded cdrom controller replay commands interrupts reads = 17481 30543 0
+loaded schedule memory hashes over pieces of = 20000 8 1338880
+loaded schedule CdSync poll rows = 271025
+loaded schedule SPU transfer poll rows = 253
 loaded clock replay in work VBLANK rows = 19508 134 40788 88075 0
 loaded schedule waited VSync rows and queries = 21009 31171156 123 16
 loaded gte reference rows = 19999
 loaded anchor armed PC hit = 0x8001ED5C 1
+ended schedule memory records compared differ first = 20000 0 0 0
 ended vbl deltas mismatches reference openpete = 0 1 3073 2 16881 3 30 16 15 1 3073 2 16881 3 30 16 15
 ended schedule long frames charged at the = 0 0 0 0
-ended schedule consumed waited VSync rows reads = 21009 21009 123 123 123 0 16 16 3 0 34804 31171156 0 31136350 41 1699 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
-ended clock vblpos delivered covered late skipped = 6484 3461 9563 0 0 19508 40788 6 0 40788 0 279014731 88075 88075 134 4 0
+ended schedule consumed waited VSync rows reads = 21009 21009 123 123 17 106 16 16 3 0 34804 31171156 0 31136350 198 1699 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2135901 6 2216
+ended schedule reads issued off the reference = 4 123 1
+ended schedule CdSync polls answered otherwise by = 320675 2135901 0x19f34fcf77b1dd77
+ended schedule SPU transfer polls answered otherwise = 482846 482862 0x549978f2707fd30f
+ended schedule SPU transfer polls answered from = 482862 0 102
+ended clock vblpos delivered covered late skipped = 7282 2663 9563 0 0 19508 40788 6 0 40788 0 279014731 88075 88075 134 1798556 23
 ended clock late rows whose target the = 0 9563
 ended loop quanta delivered no row due = 0 0 0 0 0 0
+ended cdrom controller commands from the game = 0 0 0 0 0 0 17352 93 0
+ended cdrom controller streams CdlReadS compared with = 24 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 124827959 124827959 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
-ended disc reads = 154 18b0d52670049678
+ended disc reads = 128 88fe3d93fdd6aa84
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [psxtrace-demo-20k clock]

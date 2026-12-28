@@ -27,10 +27,12 @@ void openpete_mods_hc_remove_owner(openpete_mod_t *mod);
 /** @brief Run every enabled mod's host hook once, each inside a host-hook dispatch site; the host loop calls it once per iteration after the request drain. */
 void openpete_mods_host_hooks_run(void) OP_REQUIRES(sim);
 
-/** @brief Report whether a row's saved value must be left alone because its live value is the one a mod last wrote.
+/** @brief The settings writer's filter (knob_save_filter_fn): name the player's value of a row on which a mod's write stands.
  * @param k The row.
- * @return 1 when the settings writer skips the row, else 0. */
-int openpete_mods_hc_save_skips(const struct knob_desc *k);
+ * @param num Receives the player's number.
+ * @param str Receives the player's text, KNOB_STR_MAX bytes.
+ * @return 0 when no mod's write stands on the row, 1 when the player's value was written out, -1 when the player set none this session. */
+int openpete_mods_hc_player_value(const struct knob_desc *k, double *num, char *str);
 
 /** @brief Resolve a retired control id to the id that replaced it.
  * @param id The id a mod asked for.

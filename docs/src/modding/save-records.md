@@ -3,7 +3,7 @@
 A mod that keeps state for a playthrough (a randomized route, a collection
 count) needs it back when the player loads the save it belongs to. From api
 13 the engine stores one record per mod per save beside the memory card, in
-`<card>.modsave`, and hands it back at each load. The card image is never
+`card1.modsave` for `card1.mcr`, and hands it back at each load. The card image is never
 modified.
 
 Save records are served on Spyro the Dragon, Spyro 2 and Spyro 3.
@@ -112,7 +112,26 @@ records.
 
 ## Files
 
-`<card>.modsave` sits beside the card image. A copy of the card needs its
-`.modsave`, or every mod reads its saves as `OP_MOD_SAVE_ABSENT` (or
-`OP_MOD_SAVE_LEGACY_PAD`). An unreadable `.modsave` is renamed to
-`<card>.modsave.bad-<n>` and treated as absent.
+The records of a card image stand beside it: `card1.modsave` for `card1.mcr`,
+and `<image>.card.modsave` for an image whose name does not end in `.mcr`
+(also for `x.mcr.mcr` and `x.card.mcr`). The file holds the records of all
+three games. Each record belongs to one game and one of its saves: a game's
+saves never replace or evict another game's records, and a mod is only given
+records of the game it runs on. A copy of the card needs its `.modsave`, or
+every mod reads its saves as `OP_MOD_SAVE_ABSENT` (or
+`OP_MOD_SAVE_LEGACY_PAD`).
+
+A damaged file is renamed to `card1.modsave.bad-<n>` and treated as absent;
+when only one game's part cannot be read, the other games keep theirs and the
+file is copied to that name before the next write. A file at that name that
+is not one of these, or that a newer version wrote in a format this one does
+not know, is left alone: mods read `OP_MOD_SAVE_ABSENT`, and what they write
+is lost when the game closes.
+
+Versions up to 0.5.1 use `card1.mcr.modsave`, which does not say which game a
+record belongs to. Its records are delivered for a save whose bytes on the
+card are the ones they were stored with; those are copied into
+`card1.modsave` when the card is first used. They are also delivered for a
+savestate that holds the save they were stored with. A save changed outside
+openpete since then reads `OP_MOD_SAVE_ABSENT`, not `OP_MOD_SAVE_STALE`. The
+file is never written.

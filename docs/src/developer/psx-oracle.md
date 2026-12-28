@@ -17,12 +17,36 @@ A golden comes from one emulator, its reference. A recipe names it
 | `ares` | recipes under `games/<game>/reference-ares/` | built and run by this checkout |
 | `earlier` | every recipe without a `REFERENCE` line | none: the emulator is not part of this repository; its goldens stay usable, and a missing one is not replaced |
 
-Each game has one recipe on `ares`, its attract demo as a clock row. The rows
-of Spyro 2 and 3 compare every record, those inside a load too, and beside the
-regions the level's memory (`--memory`, below). Spyro 1's row lets a load's
-regions differ inside a load window and does not compare that memory.
+Each game has one recipe on `ares`, its attract demo as a clock row. It compares
+every record, those inside a load too, and beside the regions the level's memory
+(`--memory`, below).
 
-What these rows do not compare: VRAM, SPU RAM, the scratchpad and the CPU's
+What the reference tells the game, the row does not test. The end of a read, the
+drive's status, position and responses, whether a CdSync or an SPU transfer is
+done, and the VBLANK of each are taken from the recording: openpete's own drive,
+load and transfer timing can be wrong in play and the row passes. The two rows of
+Spyro 1 on the earlier reference hold no drive answers. There openpete's own
+model of the drive's position answers the game, and both rows fail at record 1941
+when that model answers a constant; no row of Spyro 2 and 3 tests it. Before the
+ares row of Spyro 1 replayed the drive's answers it failed on that fault too, and
+passed on a music start 7,500 sectors off, on a CdlSetloc too many before every
+read and on a texture read one sector off (measured with the recording and the
+replay options that row had, in a run compared with one without the fault, not
+through the gate).
+
+What the rows let pass in a load:
+
+- The bytes of a read that are gone when the record is hashed, or lie outside the
+  hashed memory, textures on their way to VRAM among them. By the
+  recorded destinations and data interrupts 2,264 of the 12,699 sectors of
+  Spyro 1's demo are not hashed whole, 8,670 of 21,649 of Spyro 2's and 3,883 of
+  26,874 of Spyro 3's; what the game itself writes over is not counted. A
+  read at a wrong position still leaves a recorded CdlSetloc unmade and changes
+  the count at the end of the run; the right position with wrong bytes does not.
+- A drive command or a poll of openpete's that the reference never made. The
+  model answers it, and nothing counts it.
+
+What these rows do not compare at all: VRAM, SPU RAM, the scratchpad and the CPU's
 registers; the drawing buffers and the stack; the kernel's and the libraries'
 RAM outside the regions; and a value that is wrong between two anchors and
 right again at the next. Between two anchors the GTE row compares the commands,
@@ -197,6 +221,17 @@ which no reader uses. `-psxtrace-watch-word HEX` rows
 (`psxtrace-watch 2`) end with the clock, so a store's place among the
 other recorded events of its record is readable.
 
+`--spuxfer-pc HEX` (libspu `SpuIsTransferCompleted`, on `ares` alone) writes
+`<trace>.spuxfer` in the columns of `.cdsync`: how often a game asked whether an
+SPU transfer was done, what it was told and on which VBLANK. openpete's
+transfers take no time and it says "done" at once. The reference takes 15
+VBLANKs for the 520,176 bytes of a Spyro 1 level, another emulator's capture
+had 8, and the rate psx-spx gives and doubts makes about 1; what a console takes
+is not known. The replay therefore gives the reference's answers, the VBLs to
+each one's VBLANK passing first, and models no duration. A wait that outlasts
+the reference's rows fails the schedule with its record and call site. A golden
+without the sidecar replays with openpete's own answer.
+
 On `ares` the same sidecars are asked for with `--pad-cmds`, `--cdsync-pc`,
 `--cd-irq` (`--cd-read-pc-min` adds the register reads) and `--sio0-word`, in
 the same formats. `--event-table` writes `<trace>.evcb`: every word of the
@@ -213,15 +248,14 @@ none of the words taken.
 
 `--memory LOW:HIGH` (at most twelve of them) writes `<trace>.mem`: per record one
 64-bit FNV-1a hash over the 32-bit words of the pieces of RAM named, taken with
-the region hashes at the anchor. The recipes of Spyro 2 and 3 name RAM that no
+the region hashes at the anchor. The recipes name RAM that no
 region of the manifest holds: the level's data and what the game keeps beside
 it, without the drawing buffers and the stack. openpete hashes the same pieces
 (`core/diag/psxtrace_memory.c`); a record that differs is a divergence like a
 region's, printed as `memory`; the gate requires every record of a run, a
 short one too, to be compared and equal. The `schedule: memory:` line counts the
 records compared. The hash does not say where a difference lies:
-`OPENPETE_PSXTRACE_RAM_DUMP` writes openpete's RAM at a record. Spyro 1's
-recipe names no piece, so its row does not compare this RAM. The ends of the
+`OPENPETE_PSXTRACE_RAM_DUMP` writes openpete's RAM at a record. The ends of the
 pieces fit the levels of the attract demo; each recipe gives the reason for
 them. `tests/harness/test_level_memory.py` (ctest `psx_oracle_level_memory`)
 spoils one hash and one byte of every piece and requires both rows to go red.
@@ -229,7 +263,7 @@ spoils one hash and one byte of every piece and requires both rows to go red.
 ### Exact tick, VBLANK positions and libspu calls
 
 Every tick column (`.vsync` `entry_tick` and `ret_tick`, `.loads`
-`issue_tick` and `done_tick`, `.cdsync` `tick`, `.watch` `tick`,
+`issue_tick` and `done_tick`, `.cdsync` and `.spuxfer` `tick`, `.watch` `tick`,
 `.vblpos` and `.spuq` `tick`) is the CPU tick of the instruction the
 recorder stopped at. A counter that advances only at the emulator's
 scheduled events gives every call between two events one value (Spyro 1 `.vsync` rows 795898-795901: a wait's
@@ -575,7 +609,8 @@ A golden is not committed. It is a function of the disc, the reference
 head, the region manifest and the recipe, and two captures from the
 same inputs are byte-identical (trace and every sidecar), so a checkout
 generates its own: `tests/golden/*/psxtrace-*` is ignored by git, and the
-gate captures a missing golden before verifying against it. Each game's
+gate captures a missing golden before verifying against it, unless the archive
+holds its set (below). Each game's
 recipe is `games/<game>/oracle.conf` (sourced as shell: golden path,
 record count, disc, manifest, anchor, the recorder options, and the
 openpete flags the gate run adds):
@@ -586,8 +621,13 @@ tests/harness/check_psx_oracle.sh --recipe games/spyro-1/reference-ares/oracle.c
 ```
 
 `capture_golden.sh` writes into a scratch directory and moves the golden into
-place when it is complete. It never replaces one: delete the golden and its
-sidecars to capture it again. A cue may name its track by the name it was
+place when it is complete. It never replaces one: `--out` names a file in a new
+folder for another capture. The gate accepts the sets of one recorder id, the
+checkout's. Refusing one of another id, it names the set to use instead,
+`golden-archive/<reference>-<first 8 digits of the id>/<game>/` in
+`${XDG_DATA_HOME:-~/.local/share}/openpete`, where that set has been put by hand,
+or else the command that captures it. A missing golden whose set lies there is
+refused the same way and not captured. A cue may name its track by the name it was
 dumped under; the reference then gets a link of that name to the `.bin` beside
 the cue. The rest of this section describes the
 recipes of the `earlier` reference.
@@ -757,10 +797,11 @@ power-on. The name `console` states the intended feel; the response is
 the reference's at its default settings with a modern controller, and no
 DualShock has been measured against it.
 
-Re-blessing a golden (deleting it so the gate recaptures it under a new
-reference head, manifest or recipe) is only legal for an intentional
-gameplay-behaviour change, after reviewing the diff. A golden is
-never blind-overwritten to make a red gate go green.
+A golden of another reference id, manifest or recipe is captured into a new
+folder (`scripts/capture_golden.sh --out`), compared with the one in use, and
+takes its place only after the diff was reviewed; the old set moves to a folder
+of its own. None is deleted, and none is written over to make a red gate green.
+The recordings of the earlier reference cannot be captured again at all.
 
 ## The gate
 
@@ -776,7 +817,8 @@ tests/harness/check_psx_oracle.sh --game spyro-3
 golden path, the disc (`OPENPETE_DISC` overrides), the binary
 (`build/linux-release/openpete`,
 `OPENPETE_BIN` overrides) and the flags the run adds before the caller's
-(Spyro 3: `--no-card`). A missing default golden is captured first, which
+(Spyro 3: `--no-card`). A missing default golden is captured first, unless
+the archive holds the recipe's set, whole and of the same id. A capture
 takes about fifteen minutes for 20000 records; the script exits 64 when
 the reference is not built. An explicit trace path is never captured.
 `OPENPETE_ORACLE_WINDOWED=1` is the windowed row (ctest
@@ -1170,11 +1212,54 @@ and, on a FAIL, the row and reason (`non-transient`, `unhealed`,
 `ratchet-stale`). The end line also carries `gameplay bursts=N
 [REGION=n ...]`.
 
+### Spyro 1's loads
+
+Four recorded things make Spyro 1's loads exact, and only together. With one of
+them taken out, this many regions of the first 4,500 records of the demo differ,
+in this many records summed over them:
+
+| left out | option | regions | records |
+| --- | --- | --- | --- |
+| nothing | | 0 | 0 |
+| the end of each read | `--cd-read-cb-slot` | 15 | 5,784 |
+| the CdSync polls | `--cdsync-pc` | 18 | 9,859 |
+| the drive's commands and answers | `--cd-irq` | 4 | 238 |
+| the SPU transfer polls | `--spuxfer-pc` | 5 | 336 |
+
+Spyro 1's loader returns to the game each time round, so the game runs, and
+polls CdSync, while a read is in flight. Such a read ends in the replay at its
+recorded completion; a read nothing waited or polled beside is charged inside
+the `CdRead` call. Charged there, the reads of this game skip the polls that tell
+the music its pause is done, and the load falls behind by whole reads (first
+seen at record 6691). No read of the recordings of Spyro 2 and 3 that ends in
+the record it was issued in has a poll beside it.
+
+A read issued off the reference's VBLANK can even out before the record ends, and
+no region then differs. The schedule therefore fails at the read itself, on every
+recording that holds read ends, unless each VBLANK openpete is behind by is one
+the `.vblpos` rows deliver after the read's issue. Record 0, the boot, is left
+out: it runs on openpete's own count. How often either was allowed is a line of
+the replay's numbers (`reads issued off the reference's VBLANK`). The earlier
+reference's recordings of Spyro 1 hold no read ends and cannot be judged so; each
+of its two rows issues 31 reads off their VBLANK.
+
+The hash of the level's memory differs in each of the four cases too.
+
+Of the drive's commands, those libcd sends are answered from their rows, and the
+replay's line `library queries` counts the rows no query met. Three are the
+boot's. For Spyro 2 and 3 there is one more for each Pause libcd sends inside a
+`CdRead` because the drive is still reading: openpete answers the `CdRead` as one
+call. One recording has such a Pause, a soak session of Spyro 2 in which a load
+begins while the music streams; it reads four.
+`tests/harness/test_load_regions.py` (ctest `psx_oracle_load_regions`) flips one
+bit of the golden in each of the 15 regions a load fills, at a record inside a
+load, and requires the gate to fail at that record and region.
+
 ### Load windows
 
 A recipe with `REFERENCE_CLOCK=1` runs as the clock row. With
 `LOAD_WINDOWS=1` beside it the row is held to load
-windows
+windows; no recipe of this repository sets it
 (`OPENPETE_PSXTRACE_LOAD_WINDOWS=1`, `core/diag/psxtrace_loads.c`). Each
 CdRead in the golden's `.loads` opens a window at the record it was issued
 in. The read ends at its recorded completion or, where the sidecar has none
@@ -1192,10 +1277,6 @@ a load region that is wrong and equal again by the window's end passes: the
 rule shows that a load ends in the right state, not that its course is the
 reference's. The list of the golden catches such a change: it holds the
 digest of every record at which the region differs.
-
-`tests/harness/test_load_windows.py` (ctest `psx_oracle_load_windows`) flips
-one bit of the golden in a neutral and in a load region outside every window,
-and in a strict region inside one, and requires the gate to fail at each.
 
 The log prints each window as it closes, with the number of records that
 differed and whether every region was equal at the next one, and at the end
@@ -1243,6 +1324,25 @@ counted, so that a wrong one is not hidden by the right one that replaced it:
   have answered otherwise, of those answered from the reference, and a digest
   of which they were and what it would have said. openpete's reads complete at
   once, so it says "complete" where the reference's drive was still busy.
+- `SPU transfer polls answered otherwise by openpete`: the same for
+  `SpuIsTransferCompleted`; a golden without `.spuxfer` has no such line.
+
+The drive's position, status and responses have no such count.
+`cdrom: controller streams` counts the CdlReadS whose first sector was compared
+with the reference's last CdlSetloc before it; another sector fails the schedule
+with the record and both, and so does a CdlReadS the reference did not send. A
+recording can end between a stream's CdlSetfilter and its CdlReadS, as that of
+Spyro 3's soak session `frozen_altars-s2` does. The CdlReadS that follows is
+right when every recorded command is used, the last two are a CdlSetloc and a
+CdlSetfilter, and it starts at that sector with that file and channel; one such
+is let pass, and a line of its own says so.
+
+`CdSync polls: ... of the reference's unmade` counts every recorded poll openpete
+did not make. Spyro 1's demo leaves 6 of 2,135,907: in six reads the completion
+fell inside a turn of the game's wait loop, whose poll the reference still made,
+708 to 757 cycles later, while openpete completes a read between two turns. The
+sessions that stop before the end of their recording leave the polls after the
+stop, and Spyro 2's `ocean_speedway-s0` leaves 1.
 
 ```sh
 python3 tools/oracle_replay.py show /tmp/s2.log games/spyro-2/manifest/replay.txt "psxtrace-demo-20k stock"

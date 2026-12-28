@@ -26,6 +26,7 @@
 // Credits play through the same cutscene def from their own data
 // entries and are not walked here (they resolve at runtime like every
 // other key-on; only the authoring dump lacks them).
+#include "openpete_fs_path.h"
 #include "openpete_log.h"
 #include "openpete_disc_image.h"
 #include "openpete_disc_trace.h"
@@ -405,7 +406,7 @@ void dump_banks(const std::vector<Bank>& banks, const std::filesystem::path& out
                 char fn[128];
                 op_sfx_name_format(fn, sizeof fn, s.label.c_str(), h, s.pitch);
                 file = fn;
-                if (op_wav_write_mono16((out / file).string().c_str(), pcm.data(),
+                if (op_wav_write_mono16((out / op_fs_path(file)).string().c_str(), pcm.data(),
                                         (uint32_t)n, rate, ls, ll) != 0) {
                     OPL_ERROR_F("sfxdump", "cannot write %s", file.c_str());
                     st.failed++;
@@ -459,7 +460,7 @@ extern "C" int spyro1_dump_sfx_pack(const char* cue_path, const char* out_dir,
         return -1;
     }
     std::error_code ec;
-    std::filesystem::path out(out_dir);
+    std::filesystem::path out = op_fs_path(out_dir);
     std::filesystem::create_directories(out, ec);
     std::ofstream index(out / "index.txt");
     index << "# sfx pack census: one line per sample source; file = the WAV\n"
@@ -522,7 +523,7 @@ extern "C" int spyro1_dump_sfx_pack(const char* cue_path, const char* out_dir,
             std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)),
                                        std::istreambuf_iterator<char>());
             EntryReader er; er.file = &bytes;
-            std::string name = "file:" + std::filesystem::path(path).filename().string();
+            std::string name = "file:" + op_fs_path(path).filename().string();
             if (!walk_entry(er, name, false, 0, banks, st)) st.failed++;
             dump_banks(banks, out, index, seen, st);
             banks.clear();

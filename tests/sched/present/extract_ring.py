@@ -9,7 +9,7 @@ changed copy in place of one of them.
 ring_out.c includes ring_prelude.h (the ring's types, statics and stubbed
 helpers) and holds each function of RING_FUNCTIONS verbatim, so the harness
 runs the exact ring code the engine runs. pt_state_out.h holds the ring's slot
-states (RING_DECLS), the constants the structures size by (PT_DECLS) and the text of each structure of PT_STATE as a typedef
+states and the window-size state's type (RING_DECLS), the constants the structures size by (PT_DECLS) and the text of each structure of PT_STATE as a typedef
 of the same layout, so the harness reads present_thread.c's state after the
 build makes those statics global.
 Refuses (exit 1) when a listed function, structure or declaration is
@@ -49,6 +49,9 @@ RING_FUNCTIONS = [
     "openpete_native_stage_gen",
     "openpete_native_render_present_outstanding",
     "openpete_native_render_present_wait",
+    "nr_window_adopt_size",
+    "nr_size_is_toggles",
+    "nr_window_follow_size",
 ]
 
 PT_STATE = ["s_pt", "s_staged", "s_lat"]
@@ -59,7 +62,8 @@ PT_DECLS = [r"^enum \{ LAT_WINDOW[^\n]*\n"]
 # Declarations of the ring sources the ring's state needs, copied whole.
 RING_DECLS = [r"^enum \{ SS_FREE[^\n]*\n",
               r"^#define NR_RESIZE_IMMEDIATE_GRACE_NS[^\n]*\n",
-              r"^#define NR_RESIZE_SETTLE_NS[^\n]*\n"]
+              r"^#define NR_RESIZE_SETTLE_NS[^\n]*\n",
+              r"^typedef struct \{[^{}]*\} nr_resize;\n"]
 
 
 def match_brace(text, i):

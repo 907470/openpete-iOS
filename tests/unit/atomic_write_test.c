@@ -16,6 +16,12 @@
  *             (two link-pool threads writing one shader cache file): both
  *             commit, the target holds the last commit's content whole, and
  *             no temporary is left.
+ *   link      a target that is a symbolic link is replaced, or kept and
+ *             written through under OP_ATOMIC_FOLLOW, unless it leads into
+ *             a directory that takes no new file.
+ *   read      op_file_read_whole tells a file read whole (empty included),
+ *             an absent one and one it cannot read whole (a directory, a
+ *             file shorter than its size says) apart.
  * The run fails when no failure was injected (op_atomic_file_injected_count).
  */
 
@@ -261,6 +267,83 @@ static int case_twin(void) {
     return rc;
 }
 
+/** @brief A link into a directory that takes no new file is replaced under OP_ATOMIC_FOLLOW too, so the write does not fail.
+ * @return 0 when it is, else 1. */
+static int case_link_closed(void) {
+    char closed[600], real[640], link[640];
+    struct stat st;
+    snprintf(closed, sizeof closed, "%s/closed", s_root);
+    snprintf(real, sizeof real, "%s/real.toml", closed);
+    snprintf(link, sizeof link, "%s/closed-link.toml", s_root);
+    if (geteuid() == 0) { printf("SKIP  link-closed: running as root\n"); return 0; }
+    if (mkdir(closed, 0755) != 0 || put(real, "old", 3) != 0 || symlink(real, link) != 0 || chmod(closed, 0555) != 0)
+        return fail("link-closed: cannot make the fixture");
+    const int wrote = op_atomic_write_file_ex(link, "new", 3, OP_ATOMIC_FOLLOW) == 0;
+    const int replaced = lstat(link, &st) == 0 && !S_ISLNK(st.st_mode);
+    (void)chmod(closed, 0755);
+    printf("%s  link-closed\n", wrote && replaced ? "PASS" : "FAIL");
+    return wrote && replaced ? 0 : 1;
+}
+
+/** @brief A target that is a symbolic link: replaced by default, kept and written through under OP_ATOMIC_FOLLOW, from another directory and through a relative link too.
+ * @return 0 when each holds, else 1. */
+static int case_link(void) {
+    char real[640], link[640], sub[600];
+    struct stat st;
+    int rc = 0;
+    snprintf(sub, sizeof sub, "%s/links", s_root);
+    snprintf(real, sizeof real, "%s/real.toml", s_root);
+    snprintf(link, sizeof link, "%s/link.toml", sub);
+    if (mkdir(sub, 0755) != 0 || put(real, "old", 3) != 0 || symlink("../real.toml", link) != 0)
+        return fail("link: cannot make the fixture");
+    long n = 0;
+    if (op_atomic_write_file_ex(link, "new", 3, OP_ATOMIC_FOLLOW) != 0) rc |= fail("link: the write through it failed");
+    unsigned char* b = slurp(real, &n);
+    if (!b || n != 3 || memcmp(b, "new", 3)) rc |= fail("link: the file it leads to does not hold the new content");
+    free(b);
+    if (lstat(link, &st) != 0 || !S_ISLNK(st.st_mode)) rc |= fail("link: replaced by a file");
+    if (op_atomic_write_file(link, "own", 3) != 0 || lstat(link, &st) != 0 || S_ISLNK(st.st_mode))
+        rc |= fail("link: kept without the flag");
+    b = slurp(real, &n);
+    if (!b || n != 3 || memcmp(b, "new", 3)) rc |= fail("link: a write without the flag reached the file it led to");
+    free(b);
+    printf("%s  link\n", rc ? "FAIL" : "PASS");
+    return rc;
+}
+
+/** @brief op_file_read_whole over a whole, an empty, an absent and an unreadable file.
+ * @return 0 when each is told apart, else 1. */
+static int case_read(void) {
+    static const char text[] = "a = 1\nb\0c";
+    char path[640], under[700];
+    char* got = NULL;
+    size_t n = 0;
+    int rc = 0;
+    snprintf(path, sizeof path, "%s/whole.txt", s_root);
+    if (put(path, text, sizeof text) != 0) return fail("read: cannot write the fixture");
+    if (op_file_read_whole(path, &got, &n) != OP_FILE_READ || n != sizeof text || memcmp(got, text, n) || got[n])
+        rc |= fail("read: a whole file");
+    free(got);
+    got = NULL;
+    if (put(path, "", 0) != 0 || op_file_read_whole(path, &got, &n) != OP_FILE_READ || n != 0 || !got || got[0])
+        rc |= fail("read: an empty file");
+    free(got);
+    got = NULL;
+    snprintf(under, sizeof under, "%s/below", path);
+    if (op_file_read_whole(under, &got, &n) != OP_FILE_ABSENT || got)
+        rc |= fail("read: a path under a file is not absent");
+    snprintf(path, sizeof path, "%s/none.txt", s_root);
+    if (op_file_read_whole(path, &got, &n) != OP_FILE_ABSENT || got || n) rc |= fail("read: a missing file");
+    if (op_file_read_whole(s_root, &got, &n) != OP_FILE_UNREADABLE || got || n) rc |= fail("read: a directory");
+    /* A sysfs attribute reports a page and holds a few bytes. */
+    const char* shorter = "/sys/kernel/mm/transparent_hugepage/enabled";
+    struct stat st;
+    if (stat(shorter, &st) != 0 || st.st_size < 1024) printf("read: no sysfs here, short read not tested\n");
+    else if (op_file_read_whole(shorter, &got, &n) != OP_FILE_UNREADABLE || got || n) rc |= fail("read: a short file");
+    printf("%s  read\n", rc ? "FAIL" : "PASS");
+    return rc;
+}
+
 int main(int argc, char** argv) {
     snprintf(s_root, sizeof s_root, "%s", argc > 1 ? argv[1] : "/tmp/atomic_write_test.d");
     char cmd[2 * sizeof s_root + 32];
@@ -275,6 +358,9 @@ int main(int argc, char** argv) {
     rc |= case_file("rename", "video.mkv", w_rename);
     rc |= case_dir();
     rc |= case_twin();
+    rc |= case_link();
+    rc |= case_link_closed();
+    rc |= case_read();
     unsigned long total = op_atomic_file_injected_count();
     printf("failures injected: %lu\n", total);
     if (total == 0) rc |= fail("VACUOUS: no failure was injected");

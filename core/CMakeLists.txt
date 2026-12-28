@@ -77,6 +77,7 @@ add_library(openpete_core STATIC
     # the pump and the sim run on different threads. See
     # openpete_host_input.h.
     input/host_input.c
+    input/host_pad_slots.c
     # Scripted presses merged into player 1's pad over the override
     # channel's writer, keyed on openpete_frame. See openpete_pad_inject.h.
     input/pad_inject.c
@@ -104,6 +105,7 @@ add_library(openpete_core STATIC
     renderer/screenshot.c
     runtime/run.c
     runtime/host_state_ops.c
+    runtime/state_op_queue.c
     runtime/runahead.c
     runtime/host_loop.c
     runtime/host_present.c
@@ -152,6 +154,7 @@ add_library(openpete_core STATIC
     record/rewind.c
     record/rewind_pages.c
     record/discontinuity.c
+    record/state_stores.c
 
     # The PSX machine model: RAM and the CPUState bindings, the EXE boot
     # sequence, dispatch glue and the hang watchdog, the BIOS model, the
@@ -232,10 +235,13 @@ add_library(openpete_core STATIC
     mods/mod_host_control.c
     mods/mod_chain.c
     mods/mod_save.c
+    mods/mod_save_path.c
     mods/handoff.c
     mods/mod_loader.c
     mods/mod_prepare.c
     mods/mod_games.c
+    mods/mod_copies.c
+    mods/mod_mat_keys.c
     mods/mod_modset.c
     mods/mod_draw.c
     mods/mod_services.c
@@ -301,6 +307,13 @@ add_library(openpete_core STATIC
     # Native Vulkan renderer. Host-side display consumer built on core/rhi;
     # never writes PSX RAM.
     renderer/native_render.c
+    renderer/nr/nr_carry_match.c
+    renderer/nr/nr_filter.c
+    renderer/nr/nr_hd_cache.c
+    renderer/nr/nr_hdfold.c
+    renderer/nr/nr_launcher.c
+    renderer/nr/nr_overlays.c
+    renderer/nr/nr_window.c
     renderer/scene_bound.c
     renderer/render_res.c
     renderer/launcher_title_pass.c
@@ -331,12 +344,16 @@ add_library(openpete_core STATIC
 
     # Temp-file-and-rename replacement shared by every persisted file.
     host/atomic_file.c
+    # Narrow strings to and from std::filesystem::path.
+    host/fs_path.cpp
     host/http_get.c
     # The values of the environment variables the running process edits
     # (openpete_env_rows.h).
     host/env_rows.c
     # Host-backed PSX memory card (save/load).
     host/memcard.c
+    # The copies of a card kept in its "backups" folder.
+    host/card_backup.c
     # The game window's icon, decoded from the save-file header on the
     # player's disc (openpete_save_icon.h).
     host/save_icon.c
@@ -813,6 +830,7 @@ if(NOT CMAKE_HOST_WIN32)
     #   - config/paths.c      GetModuleFileNameA (the exe directory, which
     #                         is the root of the portable data layout)
     #   - host/atomic_file.c  MoveFileExW (replace a file in one step)
+    #   - host/fs_path.cpp    code page conversion of path strings
     #   - host/http_get.c     WinHTTP (the launcher's update check)
     #   - psx/disc_fs_probe.c GetDriveTypeW (is the disc image on a network
     #                         or CD-ROM drive, for --disc-cache auto)
@@ -832,7 +850,7 @@ if(NOT CMAKE_HOST_WIN32)
     add_custom_target(openpete_core_purity_check ALL
         COMMAND ${CMAKE_COMMAND} -E echo "Checking core/ purity..."
         COMMAND bash -c "! grep -rE '0x800[0-9a-fA-F]{4}' ${CMAKE_SOURCE_DIR}/core/ --include='*.c' --include='*.h' --include='*.cpp' --include='*.hpp' | grep -vE '^[^:]+:[[:space:]]*#[[:space:]]*define'"
-        COMMAND bash -c "! grep -rE 'CreateFiber|<windows.h>' ${CMAKE_SOURCE_DIR}/core/ --include='*.c' --include='*.h' --include='*.cpp' --include='*.hpp' --exclude='crash.c' --exclude='openpete_time.c' --exclude='openpete_frame_time_log.c' --exclude='mod_loader.c' --exclude='host_spawn.c' --exclude='paths.c' --exclude='log_file.c' --exclude='window_restack.c' --exclude='atomic_file.c' --exclude='http_get.c' --exclude='disc_image.c' --exclude='disc_fs_probe.c' --exclude='mod_arena.c' --exclude='rewind_pages.c' --exclude='bugreport_write.c' --exclude='bugreport_redact.c'"
+        COMMAND bash -c "! grep -rE 'CreateFiber|<windows.h>' ${CMAKE_SOURCE_DIR}/core/ --include='*.c' --include='*.h' --include='*.cpp' --include='*.hpp' --exclude='crash.c' --exclude='openpete_time.c' --exclude='openpete_frame_time_log.c' --exclude='mod_loader.c' --exclude='host_spawn.c' --exclude='paths.c' --exclude='log_file.c' --exclude='window_restack.c' --exclude='atomic_file.c' --exclude='fs_path.cpp' --exclude='http_get.c' --exclude='disc_image.c' --exclude='disc_fs_probe.c' --exclude='mod_arena.c' --exclude='rewind_pages.c' --exclude='bugreport_write.c' --exclude='bugreport_redact.c'"
         COMMENT "core/ purity check: no Spyro addresses, no Win32-only APIs"
         VERBATIM)
 
@@ -873,6 +891,13 @@ if(NOT CMAKE_HOST_WIN32)
         COMMAND ${CMAKE_COMMAND} -E echo "Checking per-worker cache lines..."
         COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/worker_line_guard.py tree ${CMAKE_SOURCE_DIR}
         COMMENT "worker-line fence: per-worker arrays fill whole cache lines"
+        VERBATIM)
+
+    # The native renderer's files under nr/ share nine members of s_nr
+    # (nr/nr_device.h); device_struct_guard.py refuses any other.
+    add_custom_target(openpete_device_struct_guard ALL
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/device_struct_guard.py ${CMAKE_SOURCE_DIR}
+        COMMENT "device-struct fence: files under nr/ read the shared group of s_nr alone"
         VERBATIM)
 
     # A realloc result is held apart from the block it replaces and tested
@@ -950,11 +975,15 @@ if(NOT CMAKE_HOST_WIN32)
         # scripts/lib/sandbox.sh or hostenv.sandbox), so no run writes into
         # the player's per-user directories.
         COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/sandbox_guard.py ${CMAKE_SOURCE_DIR}
+        # A headless launch takes a claim on the machine's memory
+        # (scripts/lib/mem_claim.sh, hostenv.mem_claim), so it waits while the
+        # games already running leave no room for it.
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/mem_claim_guard.py ${CMAKE_SOURCE_DIR}
         # The keymap's KM_LEVEL / KM_DELTA flags against their consumer sites:
         # the parser enforces them for mouse sources and the unit test cannot
         # see the consumers.
         COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/keymap_flags.py ${CMAKE_SOURCE_DIR}
-        COMMENT "launcher fences: silence the pad, make env knobs cross into WSL, lock host input, private Xvfb display, sandbox the run, keymap flags match consumers"
+        COMMENT "launcher fences: silence the pad, make env knobs cross into WSL, lock host input, private Xvfb display, sandbox the run, claim its memory, keymap flags match consumers"
         VERBATIM)
 
     # Host controls reach the game through the knob registry: every host

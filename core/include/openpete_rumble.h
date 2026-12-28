@@ -145,19 +145,20 @@ void openpete_rumble_set_test_device(unsigned instance_id);
  * slot. The first call arms the slot; openpete_rumble_apply leaves an
  * unarmed slot alone. The pair is level-triggered: it is re-driven every
  * pump iteration with the 1000 ms expiry until the next call for that
- * slot or openpete_rumble_mod_clear. Publish {0,0} to stop.
+ * slot or openpete_rumble_mod_release. Publish {0,0} to stop. Any thread.
  * @param slot 1 .. OPENPETE_PAD_SLOTS - 1; slot 0 is the game's own
  *        actuator table and is ignored, as is any out-of-range slot.
+ * @param owner whose pair it is; the slot becomes this owner's.
  * @param small_byte the small motor's on/off byte (bit 0).
  * @param large_byte the large motor's 0..255 byte. */
-void openpete_rumble_mod_set(int slot, int small_byte, int large_byte);
+void openpete_rumble_mod_set(int slot, const void* owner, int small_byte, int large_byte);
 
-/** @brief Silence one mod-driven slot by publishing a zero pair (mod disabled, unloaded, or reloaded).
+/** @brief Silence each slot whose pair an owner set last, by publishing a zero pair (mod disabled, unloaded, or reloaded).
  *
- * The slot stays armed, so the stop reaches the device on the next pump
- * iteration.
- * @param slot 1 .. OPENPETE_PAD_SLOTS - 1; any other value is ignored. */
-void openpete_rumble_mod_clear(int slot);
+ * A slot another owner has driven since keeps that owner's pair. The slot
+ * stays armed, so the stop reaches the device on the next pump iteration.
+ * @param owner the owner, as openpete_rumble_mod_set got it. */
+void openpete_rumble_mod_release(const void* owner);
 
 /** @brief Return how many SDL rumble calls drove a mod-driven slot's published pair.
  *
@@ -167,7 +168,7 @@ void openpete_rumble_mod_clear(int slot);
 unsigned openpete_rumble_mod_commands(int slot);
 /** @brief Report the motor pair last published for a mod-driven slot.
  *
- * Zero for a slot no mod has driven and after openpete_rumble_mod_clear.
+ * Zero for a slot no mod has driven and after openpete_rumble_mod_release.
  * @param slot 1 .. OPENPETE_PAD_SLOTS - 1; any other slot reports zero.
  * @param low receives the large-motor value; NULL is ignored.
  * @param high receives the small-motor value; NULL is ignored. */

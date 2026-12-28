@@ -1,0 +1,14 @@
+The SDL snapshot reader takes a whole copy of a buffer the index no longer names: a publish stored but not yet flipped is read, and the next read returns the one before it.
+
+--- a/core/input/host_input.c
++++ b/core/input/host_input.c
+@@ -811,8 +811,7 @@
+ {
+     for (;;) {
+         const int b = SDL_GetAtomicInt(&s_sdl_state_cur);
+-        if (seq_load(&s_sdl_seq[b], s_sdl_words[b], off, out, bytes, NULL) &&
+-            SDL_GetAtomicInt(&s_sdl_state_cur) == b) return;
++        if (seq_load(&s_sdl_seq[b], s_sdl_words[b], off, out, bytes, NULL)) return;
+     }
+ }
+ 

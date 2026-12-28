@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "openpete_log.h"
+#include "riff_walk.h"
 
 int op_wav_load(const char* path, op_wav_pcm* out)
 {
@@ -80,17 +81,6 @@ static int riff_next(FILE* f, uint8_t id[4], uint32_t* size)
     return 1;
 }
 
-/** @brief Seek past the rest of a chunk body, including its pad byte to an even size.
- * @param f Stream inside the chunk body.
- * @param size The chunk body size.
- * @param consumed Body bytes already read.
- * @return 1 on success, 0 when the seek fails. */
-static int riff_skip(FILE* f, uint32_t size, uint32_t consumed)
-{
-    const uint64_t padded = ((uint64_t)size + 1u) & ~1ull;
-    return fseek(f, (long)(padded - consumed), SEEK_CUR) == 0;
-}
-
 /** @brief Fill a WAV layout from a data chunk whose header was just read, leaving f at its first sample.
  *
  * The frame count is the chunk size clamped to the bytes the file holds
@@ -118,22 +108,23 @@ int op_wav_read_info(FILE* f, const char* path, op_wav_info* out)
 {
     uint8_t h[12], id[4], fmt[40];
     uint32_t sz = 0, fmt_n = 0;
-    if (fread(h, 1, 12, f) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) {
+    uint64_t at = OP_RIFF_FIRST_CHUNK;
+    const uint64_t file_size = op_riff_file_size(f);
+    if (fseek(f, 0, SEEK_SET) != 0 || fread(h, 1, 12, f) != 12 ||
+        memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) {
         OPL_WARN_F("music", "wav: %s: not a RIFF/WAVE file", path);
         return -1;
     }
     while (riff_next(f, id, &sz)) {
-        uint32_t used = 0;
         if (!memcmp(id, "data", 4)) {
             if (fmt_n && fmt_supported(fmt, fmt_n) && data_layout(f, sz, fmt, out)) return 0;
             break;
         }
         if (!memcmp(id, "fmt ", 4)) {
             fmt_n = sz < sizeof fmt ? sz : (uint32_t)sizeof fmt;
-            used = (uint32_t)fread(fmt, 1, fmt_n, f);
-            if (used != fmt_n) break;
+            if (fread(fmt, 1, fmt_n, f) != fmt_n) break;
         }
-        if (!riff_skip(f, sz, used)) break;
+        if (!op_riff_seek_next(f, &at, sz, file_size)) break;
     }
     OPL_WARN_F("music",
                "wav: %s: no supported PCM data; need PCM int16 mono/stereo "

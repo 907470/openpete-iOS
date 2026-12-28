@@ -57,7 +57,9 @@ static uint32_t s_raw_pc_min = 0xFFFFFFFFu;
 static uint8_t  s_last_cmd = 0;
 
 /* The reference's rows: a command with the interrupts that followed it. */
-typedef struct { uint32_t rec, vbl, pc; uint8_t cmd, nparam, param[CD_FIFO]; uint32_t first_irq, irq_count; } cd_row_cmd_t;
+/* A command; setloc is the sector the last CdlSetloc before it names, -1 for
+ * none, and sent the command as recorded, which cmd is until the row is used. */
+typedef struct { uint32_t rec, vbl, pc; uint8_t cmd, sent, nparam, param[CD_FIFO]; uint32_t first_irq, irq_count; int32_t setloc; } cd_row_cmd_t;
 typedef struct { uint32_t rec, vbl; uint8_t irq, n, resp[CD_RESP]; } cd_row_irq_t;
 static cd_row_cmd_t* s_rc = NULL; static uint32_t s_rc_n = 0, s_rc_next = 0;
 static cd_row_irq_t* s_ri = NULL; static uint32_t s_ri_n = 0;
@@ -65,6 +67,9 @@ typedef struct { uint32_t rec; uint8_t off, value; } cd_row_read_t;
 static cd_row_read_t* s_rr = NULL; static uint32_t s_rr_n = 0, s_rr_next = 0;
 static uint32_t s_reads_replayed = 0, s_reads_model = 0, s_reads_unmade = 0;
 static int s_replay = 0;
+/* The command byte of a library row that was answered from or passed over;
+ * no drive command has it. */
+#define CD_ROW_DONE 0xFFu
 /* The library's cursor into s_rc and the row its last answer came from. */
 static uint32_t s_lib_next = 0, s_lib_last_row = 0xFFFFFFFFu;
 
@@ -72,6 +77,16 @@ void openpete_cdrom_mmio_set_raw_pc_min(uint32_t pc) { s_raw_pc_min = pc; }
 
 /* Capacities of the three row tables while the sidecar loads. */
 typedef struct { uint32_t cmd, irq, read; } cd_row_caps_t;
+
+/** @brief Return the sector the drive stands at for the command after a row: a CdlSetloc's own, else the one in force at the row.
+ * @param r The row, not answered from yet.
+ * @return The sector, -1 for none. */
+static int32_t cd_row_setloc_after(const cd_row_cmd_t* r) {
+    if (r->cmd != 0x02u || r->nparam < 3u) return r->setloc;
+    int32_t part[3];
+    for (int i = 0; i < 3; i++) part[i] = (r->param[i] >> 4) * 10 + (r->param[i] & 0x0Fu);
+    return (part[0] * 60 + part[1]) * 75 + part[2] - 150;
+}
 
 /** @brief Append a `C` row (a command, its parameters and the index of its first interrupt) to s_rc.
  *
@@ -88,10 +103,11 @@ static int cd_row_cmd_add(const char* line, cd_row_caps_t* caps) {
     s_rc = grown;
     cd_row_cmd_t* r = &s_rc[s_rc_n++];
     memset(r, 0, sizeof(*r));
-    r->rec = rec; r->vbl = vbl; r->pc = pc; r->cmd = (uint8_t)cmd; r->nparam = (uint8_t)(n > CD_FIFO ? CD_FIFO : n);
+    r->rec = rec; r->vbl = vbl; r->pc = pc; r->cmd = r->sent = (uint8_t)cmd; r->nparam = (uint8_t)(n > CD_FIFO ? CD_FIFO : n);
     const char* p = line + off;
     for (unsigned i = 0; i < r->nparam; i++) { unsigned b; int k = 0; if (sscanf(p, " %x%n", &b, &k) != 1) break; r->param[i] = (uint8_t)b; p += k; }
     r->first_irq = s_ri_n;
+    r->setloc = s_rc_n > 1u ? cd_row_setloc_after(r - 1) : -1;
     return 1;
 }
 
@@ -438,8 +454,8 @@ void openpete_cdrom_mmio_state_load(const openpete_cdrom_mmio_state_t* in) {
     memcpy(s_queue, in->queue, s_queue_n * sizeof s_queue[0]);
 }
 
-/* The reference's response to the library's next command of this byte in
- * the current record, for a thunk that answers a query the drive answered
+/* The reference's response to the library's next equal command in the
+ * current record, for a thunk that answers a query the drive answered
  * (a position query's eight bytes). Rows of earlier records are commands
  * openpete never issued. */
 static uint32_t s_lib_replayed = 0, s_lib_unmade = 0, s_lib_last_done = 0, s_lib_last_done_rec = 0;
@@ -453,16 +469,52 @@ int openpete_cdrom_mmio_libcd_last_irq(uint32_t idx, uint32_t* rec, uint32_t* vb
     return 1;
 }
 uint8_t  openpete_cdrom_mmio_libcd_last_done_status(void) { return s_lib_last_done_status; }
-int openpete_cdrom_mmio_libcd_response(uint8_t cmd, uint8_t* out, uint32_t* n_out) {
+/** @brief Whether a row is a command of the library's that nothing answered from or passed over yet.
+ *
+ * The BIOS sends the drive commands of its own at the boot, from ROM.
+ * @param r The row.
+ * @return Nonzero when it is. */
+static int cd_row_open(const cd_row_cmd_t* r) {
+    return r->pc < s_raw_pc_min && (r->pc & 0x1FFFFFFFu) < 0x00200000u && r->cmd != CD_ROW_DONE;
+}
+
+/** @brief Whether an open row holds this command with these parameters.
+ * @param r The row.
+ * @param c The command.
+ * @return Nonzero when it does. */
+static int cd_row_is(const cd_row_cmd_t* r, const openpete_libcd_command_t* c) {
+    return cd_row_open(r) && r->cmd == c->cmd && r->nparam == c->nparam && memcmp(r->param, c->param, c->nparam) == 0;
+}
+
+/** @brief Pass over a row, counting it when it is an open one of the library's.
+ *
+ * It is marked like an answered one: the raw replay skips the library's rows
+ * by their address and reads no command byte of them.
+ * @param r The row. */
+static void cd_row_pass(cd_row_cmd_t* r) {
+    if (!cd_row_open(r)) return;
+    r->cmd = CD_ROW_DONE;
+    s_lib_unmade++;
+}
+
+void openpete_cdrom_mmio_libcd_pass_before(uint32_t vbl) {
+    if (!s_replay || !openpete_sched_active()) return;
+    const uint32_t cur_rec = openpete_sched_current_record();
+    for (uint32_t k = s_lib_next; k < s_rc_n && s_rc[k].rec <= cur_rec && s_rc[k].vbl < vbl; k++)
+        cd_row_pass(&s_rc[k]);
+}
+
+int openpete_cdrom_mmio_libcd_response(const openpete_libcd_command_t* c, uint8_t* out, uint32_t* n_out) {
     if (!s_replay || !openpete_sched_active()) return 0;
     const uint32_t cur_rec = openpete_sched_current_record();
-    while (s_lib_next < s_rc_n && s_rc[s_lib_next].rec < cur_rec) {
-        if (s_rc[s_lib_next].pc < s_raw_pc_min && s_rc[s_lib_next].cmd == cmd) s_lib_unmade++;
-        s_lib_next++;
-    }
+    while (s_lib_next < s_rc_n && s_rc[s_lib_next].rec < cur_rec) cd_row_pass(&s_rc[s_lib_next++]);
     uint32_t k = s_lib_next;
-    while (k < s_rc_n && s_rc[k].rec == cur_rec && !(s_rc[k].pc < s_raw_pc_min && s_rc[k].cmd == cmd)) k++;
-    if (k >= s_rc_n || s_rc[k].rec != cur_rec || s_rc[k].irq_count == 0) return 0;
+    while (k < s_rc_n && s_rc[k].rec == cur_rec && !cd_row_is(&s_rc[k], c)) k++;
+    if (k >= s_rc_n || s_rc[k].rec != cur_rec) return 0;
+    if (s_rc[k].irq_count == 0) {
+        cd_row_pass(&s_rc[k]);   /* the next command came before the drive answered this one */
+        return 0;
+    }
     const cd_row_irq_t* q = &s_ri[s_rc[k].first_irq];
     memcpy(out, q->resp, q->n);
     *n_out = q->n;
@@ -473,10 +525,52 @@ int openpete_cdrom_mmio_libcd_response(uint8_t cmd, uint8_t* out, uint32_t* n_ou
         s_lib_last_done_rec = last->rec;
         s_lib_last_done_status = last->n ? last->resp[0] : q->resp[0];
     }
-    s_rc[k].cmd = 0xFFu;   /* consumed */
-    while (s_lib_next < s_rc_n && s_rc[s_lib_next].cmd == 0xFFu) s_lib_next++;
+    s_rc[k].cmd = CD_ROW_DONE;
+    while (s_lib_next < s_rc_n && s_rc[s_lib_next].cmd == CD_ROW_DONE) s_lib_next++;
     s_lib_replayed++;
     return 1;
+}
+
+/** @brief Count the rows no query answered from and none passed over yet.
+ * @return The count. */
+static uint32_t cd_rows_left(void) {
+    uint32_t left = 0;
+    for (uint32_t k = s_lib_next; k < s_rc_n; k++) left += cd_row_open(&s_rc[k]) != 0;
+    return left;
+}
+
+/* The CdlReadS whose sector was compared, those with no recorded one, and
+ * whether the one the recording ends before came. */
+typedef struct { uint32_t met, open, last; } cd_streams_t;
+static cd_streams_t s_streams OP_GUARDED_BY(sim) = {0, 0, 0};   /* thread-roles: the same owner; a count is added */
+
+/** @brief Whether a stream is the one the recording ends before.
+ *
+ * It is when every recorded command is used, the last two are a CdlSetloc and
+ * a CdlSetfilter, and the stream starts at that sector with that filter.
+ * @param sector The stream's first sector.
+ * @param file Its filter's file.
+ * @param chan Its filter's channel.
+ * @return Nonzero when it is. */
+static int cd_rows_end_before(int32_t sector, int file, int chan) {
+    if (s_rc_n < 2u || cd_rows_left()) return 0;
+    const cd_row_cmd_t* filter = &s_rc[s_rc_n - 1u];
+    return filter[-1].sent == 0x02u && filter->sent == 0x0Du && filter->nparam == 2u &&
+           filter->setloc == sector && filter->param[0] == file && filter->param[1] == chan;
+}
+
+void openpete_cdrom_mmio_libcd_stream(int answered, int32_t sector, int file, int chan) OP_REQUIRES(sim) {
+    if (!s_replay || !openpete_sched_active()) return;
+    const int32_t recorded = answered ? s_rc[s_lib_last_row].setloc : -1;
+    if (recorded < 0) {
+        if (!answered && !s_streams.last && cd_rows_end_before(sector, file, chan)) { s_streams.last = 1u; return; }
+        s_streams.open++;
+        openpete_sched_fail("record %u: a CdlReadS starts at sector %d with filter %d %d, and the recording has none with a position for it", openpete_sched_current_record(), (int)sector, file, chan);
+        return;
+    }
+    s_streams.met++;
+    if (sector != recorded)
+        openpete_sched_fail("record %u: a CdlReadS starts at sector %d, the reference's at %d", openpete_sched_current_record(), (int)sector, (int)recorded);
 }
 
 extern int g_cdNumFrames;   /* PsyCross's frame count of the loaded image */
@@ -486,7 +580,13 @@ void openpete_cdrom_mmio_summary(void) {
     if (!s_commands && !s_lib_replayed) return;
     OPL_INFO_F("cdrom", "controller: %u commands from the game's own code (%u replayed from the reference, %u answered from the table); "
                "reads: %u replayed, %u answered by the model, %u of the reference's unmade; "
-               "library queries: %u answered from the reference's responses, %u of the reference's unmade",
+               "library queries: %u answered from the reference's responses, %u of the reference's unmade, %u left at the end",
                s_commands, s_replayed, s_defaulted, s_reads_replayed, s_reads_model, s_reads_unmade,
-               s_lib_replayed, s_lib_unmade);
+               s_lib_replayed, s_lib_unmade, cd_rows_left());
+    const cd_streams_t* streams = &s_streams;
+    if (streams->met || streams->open)
+        OPL_INFO_F("cdrom", "controller streams: %u CdlReadS compared with the sector of the reference's CdlSetloc, %u with none recorded", streams->met, streams->open);
+    if (streams->last)
+        OPL_INFO_F("cdrom", "controller stream the recording ends before: sector %d, filter %u %u, as its last two commands say",
+                   (int)s_rc[s_rc_n - 1u].setloc, s_rc[s_rc_n - 1u].param[0], s_rc[s_rc_n - 1u].param[1]);
 }

@@ -49,6 +49,9 @@
 #include "renderer/env_knob.h"
 #include "renderer/cut_guard.h"         /* cut_held_set_pick, cut_census_held_set */
 #include "renderer/player_hide.h"       /* --hide-player: the companion's shadow */
+#include "renderer/player.h"            /* player_rot_interp */
+#include "openpete_fiber.h"             /* openpete_feed_key_now */
+#include "openpete_subtick_view.h"      /* openpete_subtick_view_active */
 #include "openpete_thread_roles.h"
 
 extern unsigned openpete_frame;
@@ -466,7 +469,7 @@ static void shadow_cam_inverse(const int C[3][3], double inv[3][3]) {
 }
 
 /* Pushes the shadow decal's camera-reconstruction parameters; see shadow.h. */
-void shadow_push_decal_params(CPUState* cpu, const ngte_view* v, const int C[3][3],
+void shadow_push_decal_params(const ngte_view* v, const int C[3][3],
                               double ofx, double ofy, double H,
                               openpete_shadow_decal_params* out) OP_REQUIRES(sim) {
     openpete_shadow_decal_params sp;
@@ -480,8 +483,6 @@ void shadow_push_decal_params(CPUState* cpu, const ngte_view* v, const int C[3][
     }
     p->cam_pos_up = (float)v->cam_ram[2];                                  /* game z field */
     p->ofx = (float)ofx; p->ofy = (float)ofy; p->h = (float)H;
-    p->ground_up = game_layout.shadow.ground_plane
-                 ? (float)(int32_t)cpu->read_word(game_layout.shadow.ground_plane) : 0.0f;
     const char* wh = op_envrow_get("OPENPETE_SHADOW_WALL_HEIGHT");
     p->wall_height = (wh && *wh) ? (float)atof(wh) : 400.0f;
     /* |up normal| threshold below which a surface is a wall face (walkable
@@ -1093,9 +1094,9 @@ static void shadow_moby_build(CPUState* cpu, shadow_wide_census* cs, int game_on
      * moby-shadow decal (shadow_decal_tex.frag) can reject wall/steep/raised
      * terrain per pixel. Set here (not only in a player-shadow feeder) so moby
      * shadows are depth-aware even when the player casts no shadow of his own.
-     * Identical params to the player feeder's (same camera; ground_up read from
-     * the layout), so feeder order is irrelevant. Display-only. */
-    shadow_push_decal_params(cpu, &view, w.C, view.ofx, view.ofy, view.H_eff, NULL);
+     * Identical params to the player feeder's (same camera), so feeder order is
+     * irrelevant. Display-only. */
+    shadow_push_decal_params(&view, w.C, view.ofx, view.ofy, view.H_eff, NULL);
     shadow_list_refresh(cpu, desc, cs);
     const int n_walk = game_only ? s_list_game_n : s_list_n;
     const int hide_player = !game_only && player_hide_active();
@@ -1498,8 +1499,42 @@ static void fan_feed_tris(const shadow_fan* f) OP_REQUIRES(sim) {
     }
 }
 
+/** @brief Prints the fed player fan's ring as world offsets from its anchor under OPENPETE_SHADOW_PLAYER_TRACE.
+ *
+ * One `[shadow-fan f=<VBL>]` line per feed, read back from the footprint
+ * block handed to the renderer: `p` holds the sixteen ring points' x, y, up
+ * less the anchor's, in world units, so the camera's own motion is absent.
+ * `yaw` is the horizontal direction of ring point 0 and `body` the avatar's
+ * shown yaw, both in byte-angles (256 to the turn); `shrunk` is the
+ * three-quarter scale, `fan` the fan's place in the scene's list and `box` its
+ * bounds on the PSX screen. The variable is read once.
+ * @param cpu The guest CPU state, read only.
+ * @param f The fan.
+ * @param fp The footprint block as fed.
+ * @param fan The fan's index. */
+static void fan_trace(CPUState* cpu, const shadow_fan* f, const openpete_shadow_footprint* fp, int fan) OP_REQUIRES(sim) {
+    static int on OP_GUARDED_BY(sim) = -1;
+    ENV_FLAG_LATCH(on, "OPENPETE_SHADOW_PLAYER_TRACE");
+    if (!on) return;
+    double body[3];
+    if (!player_rot_interp(0, body))
+        body[2] = (double)cpu->read_byte(game_layout.player.base + game_layout.player.rot_off[0] + 2u);
+    const float* a = fp->wrel[0];
+    const double yaw = atan2(fp->wrel[1][1] - a[1], fp->wrel[1][0] - a[0]) * 128.0 / 3.14159265358979323846;
+    char line[1024];
+    size_t n = 0;
+    op_appendf(line, sizeof line, &n, "[shadow-fan f=%u] leg=%s mask=%04X shrunk=%d yaw=%.3f body=%.3f p=",
+               openpete_feed_key_now(), openpete_subtick_view_active() ? "inter" : "canon",
+               (unsigned)f->tri_mask, f->shrunk, yaw < 0.0 ? yaw + 256.0 : yaw, body[2]);
+    for (int i = 1; i <= SHADOW_FAN_RING; i++)
+        op_appendf(line, sizeof line, &n, "%s%.2f,%.2f,%.2f", i > 1 ? ";" : "",
+                   (double)(fp->wrel[i][0] - a[0]), (double)(fp->wrel[i][1] - a[1]),
+                   (double)(fp->wrel[i][2] - a[2]));
+    fprintf(stderr, "%s fan=%d box=%.2f,%.2f,%.2f,%.2f\n", line, fan, (double)fp->scr_box[0],
+            (double)fp->scr_box[1], (double)fp->scr_box[2], (double)fp->scr_box[3]);
+}
+
 void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
-    (void)cpu;
     double inv[3][3]; shadow_cam_inverse(f->C, inv);
     const double caster = f->caster_up;
     openpete_shadow_footprint fp; memset(&fp, 0, sizeof fp);
@@ -1517,7 +1552,10 @@ void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
     for (int i = 0; i <= SHADOW_FAN_RING; i++)
         cover &= fan_point(f, inv, w0, caster, i, &fp, &pts[3 * i]);
     fan_bounds(f->tri_mask, &fp);
-    openpete_native_set_shadow_footprint(&fp);
+    fp.foot_low[1] = (float)f->anchor_up;
+    const int fan = openpete_native_add_shadow_footprint(&fp);
+    if (fan < 0) return;
+    fan_trace(cpu, f, &fp, fan);
 
     int h;
     if (cover) {
@@ -1546,6 +1584,7 @@ void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
         }
         st.textured = 0;
         st.blend = 3;                                  /* untextured subtract (ABR mode 2) */
+        st.koff = (float)fan;                          /* the block the decal reads */
         openpete_native_scene_add_tri(&st, OPENPETE_SCENE_SHADOW, 0);
     }
 }

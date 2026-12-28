@@ -318,7 +318,11 @@ def _arms(text, toks, first, last):
 
 
 def _unit(toks, j, line):
-    """Scan one declaration or definition from token j; return (index after it, kind, names)."""
+    """Scan one declaration or definition from token j; return (index after it, kind, names).
+
+    An attribute that ends its text without a declaration, as one in a conditional arm of its own before the
+    declaration it belongs to, is a directive that names nothing.
+    """
     seen, depth, saved = [], 0, []
     function = False
     while j < len(toks):
@@ -344,7 +348,21 @@ def _unit(toks, j, line):
             if t.kind == "p" and t.text == ";" and depth == 0:
                 return (j + 1, *classify(seen))
         j += 1
+    if depth == 0 and _is_attribute(seen):
+        return j, "directive", []
     raise SplitError(f"line {line}: a declaration does not end")
+
+
+def _is_attribute(seen):
+    """Return whether code tokens are one __attribute__ specifier and nothing after it."""
+    if len(seen) < 3 or seen[0].text != "__attribute__" or seen[1].text != "(" or seen[-1].text != ")":
+        return False
+    depth = 0
+    for i, t in enumerate(seen[1:], 1):
+        depth += (t.text == "(") - (t.text == ")")
+        if depth == 0:
+            return i == len(seen) - 1
+    return False
 
 
 def render(chs):

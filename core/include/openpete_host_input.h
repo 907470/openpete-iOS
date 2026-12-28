@@ -118,8 +118,9 @@ void openpete_host_input_latch(bool claimed);
  * snapshot instead. The SDL arrays are refreshed by the event pump, which
  * under the thread split runs on a different thread from the consumers.
  * The snapshot is double-buffered with an atomic index, each buffer a
- * seqlock, so every accessor's read comes from one publish. Injected raw keys are merged before the
- * input lock blanks the keyboard and modifiers; marked injected keys are
+ * seqlock, so every accessor's read comes from one publish, never an older
+ * one than the same thread's read before it. Injected raw keys are merged
+ * before the input lock blanks the keyboard and modifiers; marked injected keys are
  * merged after it. On the legacy input path the mouse fields come from
  * SDL_GetMouseState. Every accessor below is consumer-side and never
  * touches SDL. */

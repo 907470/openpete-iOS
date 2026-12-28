@@ -1701,10 +1701,10 @@ typedef struct {
  *
  * The corners of a sprite name the first and the last texel of its art, and
  * both halves of an upright quad span the art's whole box. Leaves an
- * untextured triangle, and every one while no texel filter covers model
- * faces, without a bound.
+ * untextured triangle, and every one of a scene fed without bounds
+ * (openpete_native_scene_bounded), without a bound.
  * @param st The triangle, its UVs and texture flag set. */
-void openpete_scene_tri_bound_box(openpete_scene_tri* st);
+void openpete_scene_tri_bound_box(openpete_scene_tri* st) OP_REQUIRES_SHARED(sim);
 /** @brief Stamps a world triangle with the ordering-table bucket the game links it at and, when asked, the aura contest by that bucket.
  *
  * A bucket of 0 or more is carried in ot_slot1. With `contest` and a bucket
@@ -1884,8 +1884,7 @@ static inline float openpete_native_scene_viewz(openpete_worldvz z) {
  * the **z field** - V1 carries -Δz, so world height = cam_pos_up − V1 (cam_col1).
  * The original decal tested cam_pos_y − V0, i.e. HORIZONTAL-Y proximity, which
  * rejected walls incidentally and left the wall-base notch. `ofx/ofy/h` are the
- * GTE projection regs. `ground_up` is the shadow's ground plane (SpyroShadow
- * world z). `wall_height` is the height slack above ground before a pixel counts
+ * GTE projection regs. `wall_height` is the height slack above ground before a pixel counts
  * as a wall. valid=0 disables the test (shader draws the fan unmasked).
  *
  * A pure height threshold has one blind band: the BOTTOM wall_height units of a
@@ -1902,7 +1901,6 @@ typedef struct {
     float cam_col2[3];
     float cam_pos_up;     /* camera world height (the game's z field) */
     float ofx, ofy, h;
-    float ground_up;      /* shadow ground-plane height (SpyroShadow z) */
     float wall_height;
     float steep_nup;
     /* Raised-occluder-in-front clause: discard fan pixels whose pre-pass
@@ -1945,16 +1943,21 @@ typedef struct {
     float wrel[OPENPETE_SHADOW_FAN_POINTS][4];
     float scr_box[4];     /* x0, y0, x1, y1 round the linked triangles' scr */
     float foot_box[4];    /* x0, y0, x1, y1 round their wrel */
-    float foot_low[4];    /* [0]: the lowest wrel height (B) takes; the rest 0 */
+    float foot_low[4];    /* [0]: the lowest wrel height (B) takes; [1]: the world
+                           * height of the fan's ground plane; the rest 0 */
 } openpete_shadow_footprint;
-/** @brief Store the player shadow fan's footprint block for the footprint decal.
+/* The fans one scene holds: one per player call the tick recorded. The decal's
+ * uniform block is this array, inside the 16 KiB every device binds. */
+#define OPENPETE_SHADOW_FANS 16
+/** @brief Add one player shadow fan to the scene being built.
  *
- * Copies *f into the live block. Each scene publish snapshots the block
- * into its ring slot and a compose of that slot reads the snapshot; a
- * compose of the delayed history or the live accumulator reads the live
- * block.
- * @param f Footprint block; NULL leaves the stored block unchanged. */
-void openpete_native_set_shadow_footprint(const openpete_shadow_footprint *f) OP_REQUIRES(sim);
+ * The list empties with the scene's triangles and travels with them into
+ * every copy of the scene, so a compose reads the fans its own scene was fed.
+ * The fan's hull triangles carry the returned index as their koff, which
+ * tells the footprint decal whose block a fragment reads.
+ * @param f The fan's block.
+ * @return The fan's index, or -1 when the scene holds OPENPETE_SHADOW_FANS. */
+int openpete_native_add_shadow_footprint(const openpete_shadow_footprint *f) OP_REQUIRES(sim);
 
 /** @brief Begin a sub-tick or lag re-extract's rebuild of the native scene.
  *
@@ -2008,6 +2011,9 @@ int openpete_native_scene_stale(void) OP_REQUIRES(sim);
 /** @brief Return the display instant the scene accumulated last was re-extracted for.
  * @return The instant on the op_now() clock, 0 for the game render's own scene. */
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim);
+/** @brief Return whether the open scene's faces are given their texel bounds: openpete_bound_wanted as it began.
+ * @return Nonzero when they are. */
+int openpete_native_scene_bounded(void) OP_REQUIRES_SHARED(sim);
 /** @brief Begin the game render's scene accumulation for a VBL, once per VBL.
  *
  * Starts a new scene when @p frame differs from the last call's, or when a
@@ -3695,6 +3701,11 @@ void openpete_native_scene_led_head(int release) OP_REQUIRES(sim);
  * both words, with the previous equal to the current; the first present
  * after a run of repeats rolls from no previous word. */
 void openpete_native_scene_commit_fade(void) OP_REQUIRES(sim);
+/** @brief Have the next canonical capture stand alone: a loaded state has no tick before it for the 2D, the letterbox and the fade to be lerped from.
+ *
+ * A row of the table in core/record/state_stores.c.
+ * @param id The state's id, unused. */
+void openpete_native_scene_state_loaded(uint64_t id) OP_REQUIRES(sim);
 
 /** @brief Write the offscreen target to a PNG.
  *
@@ -3780,7 +3791,7 @@ int openpete_native_render_capture_rgba(unsigned char **out, int *w, int *h) OP_
  * scene in place, and the next begin_frame would otherwise snapshot the
  * rebuilt scene into the frame-history ring in place of the canonical one.
  * @return 0 on success, 1 when the save buffer could not be sized. */
-int  openpete_native_scene_save(void) OP_REQUIRES_SHARED(sim);
+int  openpete_native_scene_save(void) OP_REQUIRES(sim);
 /** @brief Restore the scene openpete_native_scene_save saved, with its moved-to-ring-slot mark; no-op when nothing is saved. */
 void openpete_native_scene_restore(void) OP_REQUIRES(sim);
 

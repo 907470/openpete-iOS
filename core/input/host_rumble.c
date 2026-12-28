@@ -22,9 +22,11 @@
 #include "openpete_host_input.h"   /* --pad-unfocused */
 #include "openpete_input_log.h"   /* OPENPETE_PAD_SLOTS */
 #include "openpete_log.h"
+#include "openpete_thread_roles.h"
 
 #include <SDL3/SDL.h>
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -85,6 +87,23 @@ static SDL_AtomicInt s_test_device[OPENPETE_PAD_SLOTS];
  * never used: slot 0 is the game's own actuator table. */
 static SDL_AtomicInt s_mod_pair[OPENPETE_PAD_SLOTS];
 static SDL_AtomicInt s_mod_commands[OPENPETE_PAD_SLOTS];
+/* Whose pair a slot holds. Mods call from the sim, present and their own
+ * threads, so an owner and its pair are written together under the lock. */
+static const op_lock_cap_t s_mod_owner_lock;
+static atomic_int          s_mod_owner_busy;
+static const void*         s_mod_owner[OPENPETE_PAD_SLOTS] OP_GUARDED_BY_CAP(s_mod_owner_lock);
+
+/// @brief Take the slots' owners and pairs, spinning over another writer's few stores.
+static void mod_owner_lock(void) OP_ACQUIRE_CAP(s_mod_owner_lock) OP_NO_THREAD_SAFETY_ANALYSIS
+{
+    while (atomic_exchange_explicit(&s_mod_owner_busy, 1, memory_order_acquire)) { }
+}
+
+/// @brief Release them.
+static void mod_owner_unlock(void) OP_RELEASE_CAP(s_mod_owner_lock) OP_NO_THREAD_SAFETY_ANALYSIS
+{
+    atomic_store_explicit(&s_mod_owner_busy, 0, memory_order_release);
+}
 
 /* Set by the first publish for a slot and never cleared: a slot no mod has
  * ever driven is left alone entirely, so its command count stays a count of
@@ -319,7 +338,7 @@ void openpete_rumble_apply(void)
 
 /* ---- mod-driven slots ---------------------------------------------------- */
 
-void openpete_rumble_mod_set(int slot, int small_byte, int large_byte)
+void openpete_rumble_mod_set(int slot, const void* owner, int small_byte, int large_byte)
 {
     if (slot < 1 || slot >= OPENPETE_PAD_SLOTS)
         return;
@@ -329,8 +348,11 @@ void openpete_rumble_mod_set(int slot, int small_byte, int large_byte)
                                                     strength);
     const uint16_t high = openpete_rumble_motor_u16(small_byte, /*is_small=*/1,
                                                     strength);
+    mod_owner_lock();
+    s_mod_owner[slot] = owner;
     SDL_SetAtomicInt(&s_mod_pair[slot],
                      (int)(((uint32_t)high << 16) | (uint32_t)low));
+    mod_owner_unlock();
     SDL_SetAtomicInt(&s_mod_armed[slot], 1);
 
     if (rumble_log_on())
@@ -339,11 +361,20 @@ void openpete_rumble_mod_set(int slot, int small_byte, int large_byte)
                    (unsigned)low, (unsigned)high);
 }
 
-void openpete_rumble_mod_clear(int slot)
+void openpete_rumble_mod_release(const void* owner)
 {
-    if (slot < 1 || slot >= OPENPETE_PAD_SLOTS)
-        return;
-    SDL_SetAtomicInt(&s_mod_pair[slot], 0);
+    unsigned cleared = 0;
+    if (!owner) return;
+    mod_owner_lock();
+    for (int slot = 1; slot < OPENPETE_PAD_SLOTS; slot++) {
+        if (s_mod_owner[slot] != owner) continue;
+        s_mod_owner[slot] = NULL;
+        SDL_SetAtomicInt(&s_mod_pair[slot], 0);
+        cleared |= 1u << slot;
+    }
+    mod_owner_unlock();
+    for (int slot = 1; rumble_log_on() && slot < OPENPETE_PAD_SLOTS; slot++)
+        if (cleared & (1u << slot)) OPL_INFO_F("rumble", "mod slot %d pair cleared", slot);
 }
 
 unsigned openpete_rumble_mod_commands(int slot)

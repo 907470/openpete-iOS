@@ -1,5 +1,5 @@
 The present thread uses the display without claiming it.
-Rows: spyro-1:eager=FAIL
+Rows: spyro-1:eager=FAIL:seam
 
 --- a/core/runtime/present_thread.c
 +++ b/core/runtime/present_thread.c

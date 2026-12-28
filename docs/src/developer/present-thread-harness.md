@@ -68,6 +68,7 @@ device call, at each present, at each drain's return or at quiescence.
 | P-ACCOUNT | at quiescence a published scene is not in exactly one bin (presented, superseded, refused at render, refused at present, discarded, dropped late), a slot is PENDING or PRESENTING, or the ring census disagrees with the harness's bins |
 | P-DRAIN | a drain takes time outside the present thread's busy brackets, its own release and charged advances; or a schedule deadlocks; or a schedule passes its horizon inside a drain |
 | P-SERVE | a pending scene waits more than 5 ms for a pick while the present thread is active, nothing is staged and the surface is presentable; a refused acquire restarts the window |
+| P-SIZE | after a fullscreen toggle a compose draws at another size than the window's newest, or it adopts a later resize at once although the toggle's size has held still |
 
 ## Scenarios
 
@@ -77,12 +78,14 @@ device call, at each present, at each drain's return or at quiescence.
 | `borrow_asleep_no_inline` | `borrow_asleep` with no inline present: the sim makes no device call while it holds the display |
 | `drain_staged_hold` | a drain while an acquired image is held for a staged scene far ahead |
 | `swapchain_change` | a resize seen by the compose on both threads, a minimised window, a display change from the pump thread, out-of-date and suboptimal outcomes, a borrow |
+| `fullscreen_toggle` | a fullscreen toggle whose size arrives in two steps, the first composed on the present thread and inline, the second inline, then a drag's step after the size has held still |
 | `ring_pressure` | ring pressure on a ring of 3 (`present_sched_r3`): supersede at pick and ring-full refusal |
 | `discontinuity_flush`, `discontinuity_flush_unstaged` | the guest-discontinuity flush concurrent with pick and render; the second with `OPENPETE_PT_STAGED=0` |
 | `stop_waiting` | stop while the present thread waits on a flip or sleeps |
 | `device_loss` | device loss offered at every modelled call |
 | `acquire_first` | acquire-first order after a refused present, across a borrow |
-| `random_clients` | (soak only) 48 client actions drawn by uniform choices: publish with strictly increasing targets, sleep, borrow with inline present, disengage and engage, flush, resize, minimise |
+| `undrawable` | the device refuses the images every scene draw binds, so a compose returns before it begins a frame: before the first present, with a scene staged, across a borrow with an inline present and across a drain; they come back each time |
+| `random_clients` | (soak only) 48 client actions drawn by uniform choices: publish with strictly increasing targets, sleep, borrow with inline present, disengage and engage, flush, resize, minimise, refuse or restore the scene targets |
 
 Each scenario runs in both present-timing configurations (`OPENPETE_PRESENT_TIMING`
 0, the shipped default, and 1). Every scenario has a virtual-time horizon.
@@ -210,6 +213,8 @@ misses it prints `NOT IN THE SAMPLE` and passes.
 | `census_no_presented` | the `presented` census increment removed | `borrow_asleep` | P-ACCOUNT |
 | `busy_exit_no_signal` | the `idle_cv` signal leaving a busy bracket removed | `drain_staged_hold` | P-DRAIN |
 | `kick_no_signal` | the kick's signal removed and the idle wait made untimed | `acquire_first` | P-SERVE |
+| `toggle_first_size` | the first size read after a fullscreen toggle ends the toggle | `fullscreen_toggle` | P-SIZE |
+| `toggle_never_ends` | a toggle's size that held still does not end the toggle | `fullscreen_toggle` | P-SIZE |
 | `busy_after_unlock` | the busy flag set after the mutex is released, not before | `drain_staged_hold` | P-OWNER |
 
 ## Changing a protocol file
@@ -267,6 +272,29 @@ in the same change set:
 - A seam site the engagement report must see: add a `pt_site` value in
   `pt_harness.h`, its name in `k_site_names`, and a classification rule in
   `site_rules` or a hit in the fake device hook.
+
+## The host-input harness
+
+`tests/sched/input/` runs `core/input/host_input.c` under the same
+scheduler: the pump thread publishes numbered input while the consumer
+reads the SDL snapshot (the mouse, one pad slot) and latches the pad
+sample. Every read must be one publish whole, never older than the read
+before it, and the read after the pump has finished must be the last
+publish. A pump stopped inside a pad publish must leave the previous latch
+standing. One more scenario turns the synthetic pad on, which the pump
+computes from the counter the consumer advances. The harness includes
+`host_input.c` whole, so it reads the statics directly; `stubs.c` answers
+SDL and PsyCross, and a call it does not expect fails the schedule.
+
+| Test | What it runs |
+|---|---|
+| `host_input_sched` | every schedule up to two preemptions (`--p 3` widens it); VACUOUS when no reader refused a copy |
+| `host_input_sched_<mutant>` | the source with one fault (`tests/sched/input/mutants/`), which must be found |
+| `host_input_tsan`, `host_input_tsan_<mutant>` | the same scenarios over the real ThreadSanitizer, and its two controls |
+
+Atomics execute sequentially consistent under the scheduler and the race
+detector accepts relaxed ones, so neither checks the seqlock's fences:
+removing one goes undetected here.
 
 ## Limits
 

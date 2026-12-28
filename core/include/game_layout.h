@@ -442,6 +442,19 @@ typedef struct game_layout {
      * the interp ring's g_GameState row. 0 = not located. */
     uint32_t game_state;
 
+    /* The draws of the world whose picture the game keeps behind a screen
+     * (openpete_kept_world_draw). `states` holds bit n for the game_state
+     * value n. `steps`, when not 0, holds bit n for the value n of the
+     * screen's own step word at `step`, and both must match. The update that
+     * runs before such a draw sets both words, and they stand until a later
+     * update, so a re-extract of that tick reads what the draw read. All 0:
+     * the game keeps no such picture, or keeps it as pixels. */
+    struct {
+        uint32_t states;
+        uint32_t step;
+        uint32_t steps;
+    } kept_world;
+
     /* The terrain decode switches. The 7-word sector header and the 11/11/10
      * vertex packing are common; the games differ in the header's radius and
      * flag bits, in the vertex Z offset scale, and in the tables the walk may
@@ -708,9 +721,7 @@ typedef struct game_layout {
      * the sprite's bottom-right corner and the emitter subtracts 0x1F00 to
      * make the top-right. `matrix_fold_a` = 1 reproduces the first rotation
      * block's handwritten form that drops the R12 term and adds the second
-     * angle index times 8 into R11 instead. `ground_plane` is the address of
-     * the signed world height of the player's own ground plane, which the
-     * depth-aware decal shader rejects walls against (0 = no such plane). */
+     * angle index times 8 into R11 instead. */
     struct {
         uint32_t desc;
         uint32_t hook;
@@ -724,7 +735,6 @@ typedef struct game_layout {
         int      uv1_bottom_right;
         int      matrix_fold_a;
         int      cull_layout;       /* SHADOW_CULL_* */
-        uint32_t ground_plane;
         /* The ordering-table slot of a moby shadow triangle is its key >> 7
          * less (signed byte at moby + `moby_ot_bias`) - `moby_ot_bias_sub`.
          * `moby_ot_bias` = 0: the slot is not mirrored and the triangles
@@ -984,10 +994,9 @@ typedef struct game_layout {
          * share the record's first header. */
         uint32_t rec_header_b_off;
 
-        /* The world ordering table, read only by the paint-rank calibration
-         * instrument (moby_rank_cal.c): the address of the pointer to the
-         * bucket array, and the bucket count. 0: the instrument reports no
-         * table. */
+        /* The world ordering table, read only by instruments (moby_ot.c): the
+         * address of the pointer to the bucket array, and the bucket count.
+         * 0: they find no packet. */
         uint32_t cal_world_ot;
         uint32_t cal_ot_buckets;
 

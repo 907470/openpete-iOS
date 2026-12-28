@@ -1,0 +1,4 @@
+# Rows of tests/harness/check_shadow_player_subtick.sh, which describes the
+# grammar: <bk2> | <lo>-<hi> | turns=<n> snaps=<n>.
+# Walking, then a turn of 10 in 256 per tick before the portal.
+sunrise-spring-sunny-villa-portal-entry.bk2 | 2114-2172 | turns=14 snaps=0

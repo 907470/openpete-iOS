@@ -16,6 +16,7 @@
 #include "openpete_keymap.h"
 #include "openpete_paths.h"
 #include "../../core/config/config_schema.h"
+#include "../../third_party/tomlc99/toml.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -584,6 +585,57 @@ static void case_writer_round_trip(void) {
           "reset ate the hand-written zone");
 }
 
+/** @brief Check that a UTF-8 byte order mark hides nothing of the first line from the reader or from the writer's search for a hand-written [saved] table. */
+static void case_byte_order_mark(void) {
+    char got[1024];
+    run_t r = run("byte order mark: read", "\xEF\xBB\xBFssaa = 2\n", NULL, 0);
+    CHECK(r.rc >= 0, "a file with a byte order mark must load");
+    expect_flag_value(&r, "--ssaa", "2");
+    CHECK(openpete_config_save_knob("lod", "extended") == 0 && openpete_config_save_flush() == 0, "the save failed");
+    read_toml(got, sizeof got);
+    CHECK(!strncmp(got, "\xEF\xBB\xBFssaa = 2\n", 12), "the text above the marker changed:\n%s", got);
+
+    r = run("byte order mark: hand-written [saved]", "\xEF\xBB\xBF[saved]\nssaa = 2\n", NULL, 0);
+    CHECK(r.rc >= 0, "the fixture should load cleanly");
+    CHECK(openpete_config_save_knob("lod", "extended") == 0, "save_knob(lod) failed");
+    CHECK(openpete_config_save_flush() == -1, "a second [saved] table was written under a hand-written one");
+}
+
+/** @brief Append a string without its NUL and return the new end. */
+static char *put_text(char *p, const char *s) {
+    const size_t n = strlen(s);
+    memcpy(p, s, n);
+    return p + n;
+}
+
+/** @brief Check that a file nested past the parser's bound is refused with its line instead of recursing once per level, for each of the three ways to nest, and that one within it loads. */
+static void case_nesting(void) {
+    static const struct { const char *what, *head, *open, *mid, *close; } k[] = {
+        { "arrays",        "[x]\na = ", "[",      "1",     "]" },
+        { "inline tables", "[x]\na = ", "{ b = ", "1",     " }" },
+        { "dotted key",    "[x]\n",     "b.",     "b = 1", "" },
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++)
+        for (int deep = 0; deep < 2; deep++) {
+            const int levels = deep ? 200000 : 60;
+            const size_t cap = 64 + (size_t)levels * (strlen(k[i].open) + strlen(k[i].close));
+            char *body = (char *)malloc(cap);
+            if (!body) return;
+            char *p = put_text(body, k[i].head);
+            for (int d = 0; d < levels; d++) p = put_text(p, k[i].open);
+            p = put_text(p, k[i].mid);
+            for (int d = 0; d < levels; d++) p = put_text(p, k[i].close);
+            *put_text(p, "\n") = '\0';
+            char err[128];
+            toml_table_t *t = toml_parse(body, err, sizeof err);
+            g_case = k[i].what;
+            CHECK(deep ? !t && strstr(err, "nested too deeply") : t != NULL, "%d levels: %s", levels,
+                  t ? "parsed" : err);
+            if (t) toml_free(t);
+            free(body);
+        }
+}
+
 /** @brief Check that openpete_config_token_source matches spliced tokens by pointer only.
  *
  * The option parser keeps the default for a refused config value and fails
@@ -997,6 +1049,102 @@ static void case_sandbox_layout(void) {
     rmdir_quiet(base);
 }
 
+#ifndef _WIN32
+/** @brief Resolve from the per-user file of the sandbox, saving a knob after it.
+ * @param knob The knob to save.
+ * @param value Its value.
+ * @return openpete_config_save_flush's result. */
+static int start_and_save(const char *knob, const char *value) {
+    static char *argv[2] = { (char *)"openpete" };
+    int oc = 0;
+    char **ov = NULL;
+    openpete_config_reset();
+    openpete_config_set_game_id("spyro-1");
+    CHECK(openpete_config_apply(1, argv, 1, &oc, &ov) >= 0, "an unreadable file must not stop the start");
+    CHECK(openpete_config_save_knob(knob, value) == 0, "save_knob(%s) failed", knob);
+    return openpete_config_save_flush();
+}
+
+/** @brief Check that a settings file that exists and cannot be read is never replaced, whether the read fails at the save or at the start of the run. */
+static void case_unreadable_kept(void) {
+    static const char *body =
+        "# my notes, which must survive\n"
+        "# >>> openpete managed settings - written by the in-game menus <<<\n"
+        "[saved]\n"
+        "lod = \"extended\"\n";
+    g_case = "unreadable settings";
+    if (geteuid() == 0) { fprintf(stderr, "running as root: unreadable settings not tested\n"); return; }
+    char kept[512], got[1024];
+    snprintf(kept, sizeof kept, "%s", g_toml_path);
+
+    run_t r = run("unreadable settings: at the save", body, NULL, 0);
+    CHECK(r.rc >= 0, "the fixture should load cleanly");
+    CHECK(openpete_config_save_knob("ssaa", "8") == 0, "save_knob(ssaa) failed");
+    chmod(g_toml_path, 0200);   /* writable, so nothing but the read stands in the way */
+    CHECK(openpete_config_save_flush() == -1, "a file that cannot be read was saved over");
+    chmod(g_toml_path, 0600);
+    read_toml(got, sizeof got);
+    CHECK(!strcmp(got, body), "the unreadable file changed:\n%s", got);
+
+    /* The file cannot be read at the start and can be at the save. */
+    char root[400], dir[600];
+    const char *tmp = getenv("TMPDIR");
+    snprintf(root, sizeof root, "%s/openpete-config-unreadable-%lld", (tmp && *tmp) ? tmp : "/tmp",
+             openpete_process_id());
+    mkdir_quiet(root);
+    CHECK(openpete_paths_set_sandbox(root) == 0 &&
+          openpete_paths_user_config_dir(dir, sizeof dir, 1) == 0, "no sandboxed config directory");
+    openpete_paths_join(g_toml_path, sizeof g_toml_path, dir, "openpete.toml");
+    g_case = "unreadable settings: at the start";
+    write_toml(body);
+    chmod(g_toml_path, 0200);
+    static char *argv[2] = { (char *)"openpete" };
+    int oc = 0;
+    char **ov = NULL;
+    openpete_config_reset();
+    openpete_config_set_game_id("spyro-1");
+    CHECK(openpete_config_apply(1, argv, 1, &oc, &ov) >= 0, "an unreadable file must not stop the start");
+    chmod(g_toml_path, 0600);
+    CHECK(openpete_config_save_knob("ssaa", "8") == 0, "save_knob(ssaa) failed");
+    CHECK(openpete_config_save_flush() == -1, "saved values the start could not read were saved over");
+    read_toml(got, sizeof got);
+    CHECK(!strcmp(got, body), "the settings the start could not read changed:\n%s", got);
+
+    g_case = "unreadable settings: the next start";
+    CHECK(start_and_save("ssaa", "8") == 0, "a readable file must take the save");
+    read_toml(got, sizeof got);
+    CHECK(strstr(got, "# my notes") && strstr(got, "lod = \"extended\"") && strstr(got, "ssaa = 8"),
+          "the next run lost a setting:\n%s", got);
+
+    /* Settings kept elsewhere and linked into place. */
+    g_case = "linked settings";
+    char real[620];
+    struct stat st;
+    snprintf(real, sizeof real, "%s/dotfiles.toml", root);
+    CHECK(rename(g_toml_path, real) == 0 && symlink(real, g_toml_path) == 0, "no link");
+    CHECK(start_and_save("ssaa", "4") == 0, "a linked file must take the save");
+    CHECK(lstat(g_toml_path, &st) == 0 && S_ISLNK(st.st_mode), "the save replaced the link by a file");
+    read_toml(got, sizeof got);
+    CHECK(strstr(got, "ssaa = 4") != NULL, "the linked file did not take the save:\n%s", got);
+    remove(real);
+
+    g_case = "unreadable settings: absent";
+    remove(g_toml_path);
+    CHECK(start_and_save("ssaa", "8") == 0, "an absent file must be created");
+    read_toml(got, sizeof got);
+    CHECK(strstr(got, "ssaa = 8") != NULL, "the created file lacks the setting");
+
+    remove(g_toml_path);
+    CHECK(openpete_paths_set_sandbox(NULL) == 0, "clearing the sandbox");
+    rmdir_quiet(dir);
+    snprintf(dir, sizeof dir, "%s/config", root);
+    rmdir_quiet(dir);
+    rmdir_quiet(root);
+    snprintf(g_toml_path, sizeof g_toml_path, "%s", kept);
+    openpete_config_reset();
+}
+#endif
+
 /* The game-neutral stage publishes its [env] winners in the variable store
  * and writes nothing to the process; the game scope is not read. The full
  * stage after it publishes every winner over them: a game-scope value
@@ -1202,6 +1350,11 @@ int main(void) {
     case_scope_beats_file();
     case_unregistered_flags();
     case_writer_round_trip();
+    case_byte_order_mark();
+    case_nesting();
+#ifndef _WIN32
+    case_unreadable_kept();
+#endif
     case_token_source_by_pointer();
     case_fov_zero_round_trip();
     case_schema_sanity();

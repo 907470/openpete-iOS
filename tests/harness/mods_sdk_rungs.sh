@@ -12,6 +12,9 @@
 #                  of the `-I sdk/games/spyro-1 -I sdk` build; no
 #                  game-selected line opens a root dispatcher; a one-game
 #                  SDK refuses a line naming another game with #error.
+#   game types     a mod of its own per struct and union typedef of the
+#                  decompilation's include/ compiles against the staged SDK
+#                  and names the type; a type no header has does not.
 #   object damage  an emptied and a cut-short object beside its valid stamp,
 #                  and a one-line stamp, each compile once and load; a sound
 #                  object compiles nothing; a rebuild that cannot be written
@@ -434,6 +437,47 @@ if [ "$PG_GAME" != "spyro-1" ]; then
     fi
 fi
 [ "$n_disp" -eq "$want_disp" ] && ok "root dispatchers: $n_disp/$want_disp"
+
+# ── S1e. every struct and union typedef of the decompilation compiles ────
+# The names are read from the decompilation's headers here, not from the
+# generator or its layout table, so a header the generator skips shows.
+say "game types: one mod per struct or union typedef of $PG_GAME's include/"
+TYPE_INC="games/$PG_GAME/$PG_GAME/include"
+mkdir -p "$WORK/types"
+# type_mod <type>: compile a mod that names it, against the staged SDK.
+type_mod() {
+    cat > "$WORK/types/$1.c" <<CEOF
+#include <openpete_mod_api.h>
+#include <openpete_sdk_symbols.h>
+#include <openpete_sdk_wrappers.h>
+#include <openpete_game_structs.h>
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    const $1* view = (const $1*)api->guest(0x80010000u);
+    $1 copy = *view;
+    api->log(self, OP_MOD_LOG_INFO, "%u %p", (unsigned)sizeof copy, (const void*)&copy);
+    return 0;
+}
+CEOF
+    "${DISP_CC[@]}" -fsyntax-only -I"$SDK_GAME_DIR" -I"$SDK_ROOT" \
+        "$WORK/types/$1.c" > "$WORK/types/$1.log" 2>&1
+}
+mapfile -t TYPE_NAMES < <(find "$TYPE_INC" -name '*.h' -exec awk '
+    FNR == 1 { open = 0 }
+    /^typedef[ \t]+(struct|union)/ { open = 1 }
+    /^typedef[ \t]+enum/ { open = 0 }
+    open && /^}[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*;/ {
+        gsub(/^}[ \t]*|[ \t]*;.*$/, ""); print; open = 0 }' {} + | sort -u)
+n_type=0; type_miss=()
+for t in "${TYPE_NAMES[@]}"; do
+    if type_mod "$t"; then n_type=$((n_type + 1)); else type_miss+=("$t"); fi
+done
+if type_mod NoSuchGameType; then
+    bad "game types: control: a type no header has compiled"
+elif [ "$n_type" -gt 0 ] && [ "${#type_miss[@]}" -eq 0 ]; then
+    ok "game types: $n_type/${#TYPE_NAMES[@]} compile, an unknown name does not"
+else
+    bad "game types: $n_type/${#TYPE_NAMES[@]} compile; missing: ${type_miss[*]} (logs in $WORK/types)"
+fi
 
 # ── S2. per-game header edit: rebuild at the next boot ───────────────────
 # A sandbox binary directory: a hard link of the binary beside a copy of

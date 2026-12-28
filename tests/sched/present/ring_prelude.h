@@ -21,7 +21,8 @@ scene_slot_t s_ring[SCENE_RING];
 int          s_ring_head = -1;
 void        *s_ring_mx;
 struct pt_ring_census s_ring_census;
-pt_nr_state  s_nr;
+nr_device    s_nr;
+nr_resize    s_resize;
 const scene_slot_t *s_ps_slot;
 int          s_stage_target = -1;
 static int   s_last_frame_presented;
@@ -35,6 +36,7 @@ static uint32_t s_eager_stamp;
 static unsigned s_scene_frame;
 static nr_cover_block s_cover_live;
 static nr_snap_table  s_snap_live;
+static nr_shadow_fans s_shadow_fans;
 static uint32_t s_scene_id_next = 1;
 static int      s_scene_moved, s_scene_moved_slot;
 static uint32_t s_scene_moved_id;
@@ -62,6 +64,10 @@ static void slot_capture_inputs(scene_slot_t *sl) { (void)sl; }
  * @param d Destination.
  * @param s Source. */
 static void snap_copy(nr_snap_table *d, const nr_snap_table *s) { *d = *s; }
+/** @brief Copy a fan list.
+ * @param d Destination.
+ * @param s Source. */
+static void shadow_fans_copy(nr_shadow_fans *d, const nr_shadow_fans *s) { *d = *s; }
 /** @brief Stub: no present-trace census.
  * @param sl The slot. */
 static void slot_note_census(scene_slot_t *sl) { (void)sl; }

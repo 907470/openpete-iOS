@@ -12,6 +12,17 @@
 
 /* ---- read by mod_bus.c, defined by the loader ----------------------- */
 
+/** @brief Report whether an address lies in a segment that names guest memory: kuseg, kseg0 or kseg1.
+ *
+ * Kuseg's memory is RAM, at segment nibble 0, and the scratchpad at
+ * 0x1F800000; the rest of nibble 1 is hardware.
+ * @param addr The guest address.
+ * @return 1 or 0. */
+static inline int op_guest_segment_ok(uint32_t addr) {
+    const uint32_t seg = addr >> 28;
+    if (seg == 0x1u) return (addr & ~0x3FFu) == 0x1F800000u;
+    return seg == 0x0u || (seg >= 0x8u && seg <= 0xBu);
+}
 /** @brief Return 1 while a mod is enabled; an atomic read, legal from any thread.
  *
  * @param m the mod.

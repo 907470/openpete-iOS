@@ -47,6 +47,7 @@
 // and the title path's image read (GAMESTATE_LOADING_IMG, 5) both go through
 // it and both complete in the iteration that issued them.
 
+#include "openpete_state_stores.h"
 #include "openpete_disc_build.h"
 #include "game_extras.h"
 #include "game_host_desc.h"
@@ -435,6 +436,11 @@ static const openpete_park_site_t k_replay_sites[] = {
     { 0x8001E8C8u, 0x801FFFB8u },
 };
 
+/* The host stores a loaded state file rebuilds or drops. */
+static const openpete_state_store_t k_state_stores[] = {
+    PSYQ_MUSIC_STATE_STORE,
+};
+
 /* Unset: the pad-read site is not localised for this game yet, so the
  * pacing census reports the pad-read phase as unmeasured rather than as
  * zero reads; no WAD disc layout; no cheats, so --cheats is refused; no
@@ -476,6 +482,8 @@ const openpete_game_runtime_t spyro3_game_runtime = {
     .state_extra_size     = psyq_thunk_state_size,
     .state_extra_save     = psyq_thunk_state_save,
     .state_extra_load     = psyq_thunk_state_extra_load,
+    .state_stores         = k_state_stores,
+    .state_store_count    = (int)(sizeof k_state_stores / sizeof k_state_stores[0]),
     .is_gameplay_live     = spyro3_skip_gameplay_live,
     .is_level_resident    = spyro3_skip_level_resident,
     .set_skip_to_level    = spyro3_skip_set,

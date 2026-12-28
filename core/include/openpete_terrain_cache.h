@@ -401,15 +401,15 @@ int  openpete_tercache_faceid(void);
 #define OPTC_NBR_MODE_REC    1u   /* quadrant borders inside one face */
 #define OPTC_NBR_MODE_FACE   2u   /* face borders to the same record, same frame */
 #define OPTC_NBR_MODE_TABLE  8u   /* the table alone, every resolve off (census) */
-/** @brief Return the neighbour-table mode bits (OPTC_NBR_MODE_*) while a texel filter is drawn or chosen, else 0.
+/** @brief Return the neighbour-table mode bits (OPTC_NBR_MODE_*) while a texel filter is drawn or chosen, or at a draw whose picture the game keeps (openpete_kept_world_draw), else 0.
  *
  * Under a filter both resolves are on unless the harness variable
  * OPENPETE_TEXFILTER_NBR names another mode (0 off, 1 in-face only, 2
  * both, t the table with every resolve off); read at the first call and
  * latched. A filter chosen live counts from the choice, before the rebuilt
  * pipelines draw it, so the table is there when they do; one switched off
- * counts until nearest draws. 0 at nearest, so nothing is built or written
- * there.
+ * counts until nearest draws. 0 at nearest outside a kept draw, so nothing is
+ * built or written there.
  * @return The mode bits. */
 uint32_t openpete_tercache_nbr_mode(void);
 /** @brief Publish a neighbour table for the device thread to upload at its next frame.
@@ -738,8 +738,8 @@ openpete_tercache_off openpete_native_tercache_off(void) OP_REQUIRES_SHARED(sim)
 void openpete_native_tercache_service_headless(void) OP_REQUIRES_SHARED(sim);
 
 /* ---- HD texture-replacement fold (pack art in the retained path) --------
- * Defined in native_render.c (owner of the pack-registry and pack-fog
- * helpers plus the frame upload point). The feeder's bake interns one entry
+ * Defined by the native renderer, whose present uploads the queued pack art
+ * before its first render pass. The feeder's bake interns one entry
  * per emitted textured tri; the retained fragment stage samples the fold
  * atlas instead of the VRAM model when a face carries an entry id (upper
  * halves of the mat_far1/mat_near1 clut words). The entry table grows on
@@ -913,9 +913,13 @@ uint32_t openpete_native_hdfold_epoch(void);
  * the epoch. Creates the atlas when it does not exist; a failed creation
  * drops the queue. A growth uploads at most 96 placements per call into the
  * taller atlas and makes it live when all are in. No-op when nothing is
- * queued, no growth is requested, or native render is off. Serialized with
- * openpete_native_hdfold_intern by the fold mutex. */
-void openpete_native_hdfold_flush(void);
+ * queued, no growth is requested, or @p dev is NULL. Serialized with
+ * openpete_native_hdfold_intern by the fold mutex.
+ * @param dev Device that owns the atlas. */
+void openpete_native_hdfold_flush(struct rhi_device *dev);
+/** @brief Destroy the fold atlas and a growth's taller atlas; the device is idle.
+ * @param dev Device that owns them. */
+void openpete_native_hdfold_shutdown(struct rhi_device *dev);
 /** @brief Create the fold atlas and make it resident ahead of first use.
  *
  * A 1x1 upload transitions the image, so the driver's allocation and

@@ -30,7 +30,7 @@ extern "C" {
  * @param frame openpete_frame value stored in the header.
  * @return 0 on success; -1 on an out-of-range slot, a path failure or a
  *         write failure, with the reason logged. */
-int openpete_state_save(unsigned slot, const CPUState* cpu, unsigned frame);
+int openpete_state_save(unsigned slot, const CPUState* cpu, unsigned frame) OP_REQUIRES(sim);
 
 /** @brief Load slot file slot<N>.state into the running state.
  *
@@ -157,7 +157,7 @@ void openpete_state_card_remap(const char* port1, const char* port2);
  * @return 0 on success; -1 on an open, snapshot or write failure, with
  *         the reason logged. */
 int openpete_state_save_file(const char* path, const CPUState* cpu,
-                             unsigned frame);
+                             unsigned frame) OP_REQUIRES(sim);
 /** @brief Load a state file into the running state.
  *
  * Refuses the load when the run follows the reference schedule, when the
@@ -308,6 +308,17 @@ int openpete_state_seed_game_dir(void);
  * @return 0 on success, -1 when no base resolves or the path does not
  *         fit. */
 int openpete_state_resolve_dir(char* out, unsigned long out_size);
+
+/** @brief Build the path of a slot's state file, "<states dir>/slot<N>.state".
+ *
+ * The separator is a backslash on Windows and a slash elsewhere. Logs the
+ * reason on failure.
+ * @param slot Slot number, below OPENPETE_STATE_NUM_SLOTS.
+ * @param out Receives the path.
+ * @param out_size Capacity of @p out.
+ * @return 0 on success, -1 on an out-of-range slot, an unresolved states
+ *         directory or a path that does not fit. */
+int openpete_state_slot_path(unsigned slot, char* out, size_t out_size);
 
 /** @brief Report whether a slot's file exists as a regular file.
  *

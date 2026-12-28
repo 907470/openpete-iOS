@@ -8,7 +8,16 @@
  * the bin sits beside another game's .bin and when it sits in a
  * subdirectory; a cue with several FILE lines resolves to the first; a cue
  * with no FILE line beside two .bin files resolves to nothing rather than to
- * either. */
+ * either. A folder, a cue and a .bin whose names hold characters outside
+ * every single-byte code page resolve and open, and a FILE line that is not
+ * valid UTF-8 falls through to the cue's basename. The narrow paths are
+ * UTF-8; on Windows the executable carries the manifest that makes the
+ * active code page UTF-8, as the game's does.
+ *
+ * Usage: disc_ingest_resolve_test [folder] - the images are written under
+ * folder/disc_ingest_resolve_test.d ($TMPDIR or /tmp without one), which is
+ * removed first and at the end. */
+#include "openpete_fs_path.h"
 #include "openpete_psx.h"
 #include "openpete_log.h"
 
@@ -120,10 +129,12 @@ static std::string resolve_serial(const fs::path& disc, std::string& bin) {
 }
 
 /** @brief Runs the cases.
+ * @param argc The argument count.
+ * @param argv The folder to work in, when given.
  * @return 0 when every case passes. */
-int main() {
+int main(int argc, char** argv) {
     const char* tmp = std::getenv("TMPDIR");
-    const fs::path root = fs::path(tmp && *tmp ? tmp : "/tmp") / "disc_ingest_resolve_test.d";
+    const fs::path root = op_fs_path(argc > 1 ? argv[1] : tmp && *tmp ? tmp : "/tmp") / "disc_ingest_resolve_test.d";
     std::error_code ec;
     fs::remove_all(root, ec);
     std::string bin;
@@ -135,7 +146,7 @@ int main() {
     write_image(beside / "B.bin", "SCUS_944.25");
     write_text(beside / "A.cue", "FILE \"A (USA).bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n    INDEX 01 00:00:00\r\n");
     std::string s = resolve_serial(beside / "A.cue", bin);
-    check(bin == (beside / "A (USA).bin").string(), "beside: A.cue resolved to " + bin);
+    check(op_fs_path(bin) == beside / "A (USA).bin", "beside: A.cue resolved to " + bin);
     check(s == "SCUS-94228", "beside: serial " + s);
 
     /* The named bin in a subdirectory, B.bin the only .bin beside the cue. */
@@ -145,7 +156,7 @@ int main() {
     write_image(sub / "B.bin", "SCUS_944.25");
     write_text(sub / "A.cue", "FILE \"tracks/A (USA).bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n");
     s = resolve_serial(sub / "A.cue", bin);
-    check(bin == (sub / "tracks" / "A (USA).bin").string(), "sub: A.cue resolved to " + bin);
+    check(op_fs_path(bin) == sub / "tracks" / "A (USA).bin", "sub: A.cue resolved to " + bin);
     check(s == "SCUS-94228", "sub: serial " + s);
 
     /* Several FILE lines: the first. */
@@ -156,7 +167,7 @@ int main() {
     write_text(multi / "A.cue", "FILE \"A (Track 1).bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n"
                                 "FILE \"A (Track 2).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n");
     s = resolve_serial(multi / "A.cue", bin);
-    check(bin == (multi / "A (Track 1).bin").string(), "multi: A.cue resolved to " + bin);
+    check(op_fs_path(bin) == multi / "A (Track 1).bin", "multi: A.cue resolved to " + bin);
     check(s == "SCUS-94228", "multi: serial " + s);
 
     /* The named bin is absent (a renamed dump): the cue's own basename wins
@@ -167,13 +178,13 @@ int main() {
     write_image(renamed / "B.bin", "SCUS_944.25");
     write_text(renamed / "A.cue", "FILE \"A (USA).bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n");
     s = resolve_serial(renamed / "A.cue", bin);
-    check(bin == (renamed / "A.bin").string(), "renamed: A.cue resolved to " + bin);
+    check(op_fs_path(bin) == renamed / "A.bin", "renamed: A.cue resolved to " + bin);
     check(s == "SCUS-94228", "renamed: serial " + s);
 
     /* No bin of the cue's name either: the only .bin beside it. */
     fs::rename(renamed / "A.bin", renamed / "C.img");
     s = resolve_serial(renamed / "A.cue", bin);
-    check(bin == (renamed / "B.bin").string(), "lone: A.cue resolved to " + bin);
+    check(op_fs_path(bin) == renamed / "B.bin", "lone: A.cue resolved to " + bin);
     check(s == "SCUS-94425", "lone: serial " + s);
 
     /* No FILE line, no A.bin, two .bin files beside the cue: nothing, never a guess. */
@@ -184,6 +195,28 @@ int main() {
     write_text(none / "A.cue", "REM no file line\n");
     s = resolve_serial(none / "A.cue", bin);
     check(bin.empty(), "none: A.cue resolved to " + bin);
+
+    /* Names outside ASCII, written through fopen and resolved from the same
+     * narrow strings: e acute, Polish l with stroke, two CJK characters. */
+    const std::string uni = op_fs_text(root) + "/Vid\xC3\xA9o \xC5\x81 \xE6\x97\xA5\xE6\x9C\xAC";
+    fs::create_directories(op_fs_path(uni));
+    write_image(op_fs_path(uni + "/Spyro \xE6\x97\xA5.bin"), "SCUS_942.28");
+    write_image(op_fs_path(uni + "/B.bin"), "SCUS_944.25");
+    write_text(op_fs_path(uni + "/\xC5\x81.cue"), "FILE \"Spyro \xE6\x97\xA5.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n");
+    char out[4096] = {}, serial[32] = {};
+    const std::string cue = uni + "/\xC5\x81.cue";
+    if (FILE* f = std::fopen(cue.c_str(), "rb")) std::fclose(f);
+    else check(false, "unicode: fopen does not open the cue the paths wrote: " + cue);
+    check(openpete_psx_resolve_disc_bin(cue.c_str(), out, sizeof out, nullptr, 0) == 0, "unicode: the cue resolves to nothing");
+    check(openpete_psx_read_disc_serial(out, serial, sizeof serial) == 0 && !std::strcmp(serial, "SCUS-94228"),
+          std::string("unicode: resolved to '") + out + "', serial '" + serial + "'");
+    check(op_fs_text(op_fs_path(cue)) == cue, "unicode: the path does not convert back to its string");
+
+    /* A FILE line in a legacy code page: no conversion error ends the search. */
+    write_image(op_fs_path(uni + "/L.bin"), "SCUS_942.28");
+    write_text(op_fs_path(uni + "/L.cue"), "FILE \"Vid\xE9o.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n");
+    s = resolve_serial(op_fs_path(uni + "/L.cue"), bin);
+    check(s == "SCUS-94228", "legacy cue: resolved to '" + bin + "', serial '" + s + "'");
 
     fs::remove_all(root, ec);
     if (s_fail) return 1;

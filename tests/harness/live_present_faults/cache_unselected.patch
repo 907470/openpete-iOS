@@ -1,5 +1,5 @@
 The live present selects no retained terrain state.
-Rows: spyro-1:wide-cache=VACUOUS
+Rows: spyro-1:wide-cache=VACUOUS:cache
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

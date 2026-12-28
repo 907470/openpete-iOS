@@ -1,14 +1,14 @@
 A filter reads the window image through the nearest sampler.
-Rows: spyro-1:filter-taps=FAIL spyro-1:direct=PASS
+Rows: spyro-1:filter-taps=FAIL:pixels spyro-1:direct=PASS
 
 --- a/core/rhi/rhi_vulkan.c
 +++ b/core/rhi/rhi_vulkan.c
-@@ -14232,7 +14232,7 @@
-         /* Safe to rewrite THIS slot's set: begin_frame fenced this slot, so
-          * no in-flight use remains (the other slot keeps its own set). */
-         VkDescriptorImageInfo ii = {
--            .sampler = dev->linear_sampler,
-+            .sampler = dev->vram_sampler,
-             .imageView = dev->off_view,
-             .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-         };
+@@ -14254,7 +14254,7 @@
+         RHI_LOG("postfx input set allocation failed\n");
+         return VK_NULL_HANDLE;
+     }
+-    color_set_write(dev, *set, tex ? tex->view : dev->off_view, dev->linear_sampler);
++    color_set_write(dev, *set, tex ? tex->view : dev->off_view, dev->vram_sampler);
+     if (!tex) dev->off_sampled_gen[slot] = dev->off_gen;
+     return *set;
+ }

@@ -11,7 +11,8 @@
  * same image; a 2048-byte image and an odd-sized one refused; with the disc
  * cache attached, a cached handle hits and a direct handle reads direct;
  * the booted-disc read_sector the mod API forwards to, and that slot's
- * place at the end of the api table. */
+ * place at the end of the api table; a file cut under the open handle and
+ * whole again. */
 #include "openpete_disc_cache.h"
 #include "openpete_disc_image.h"
 #include "openpete_disc_trace.h"
@@ -27,8 +28,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/** @brief PsyCross stub: the read callback is not exercised here. */
-void PsyX_CDFS_SetMemRead(int (*cb)(void*, size_t, size_t, int)) { (void)cb; }
+static int (*s_psx_read)(void*, size_t, size_t, int);
+static int s_warned;   /* warnings logged */
+
+/** @brief PsyCross stub: keeps the read callback for fault_cases. */
+void PsyX_CDFS_SetMemRead(int (*cb)(void*, size_t, size_t, int)) { s_psx_read = cb; }
 /** @brief PsyCross stub: the image declaration is not exercised here. */
 void PsyX_CDFS_Init_Mem(const u_int* data, int size, int track, int sector_size) {
     (void)data; (void)size; (void)track; (void)sector_size;
@@ -41,7 +45,8 @@ void openpete_pace_cd_miss(int64_t waited_ns, uint64_t end_offset) { (void)waite
 void openpete_crash_thread_attach(void) {}
 /** @brief Logger stub. */
 void openpete_logf(openpete_log_level_t level, const char* subsystem, const char* fmt, ...) {
-    (void)level; (void)subsystem; (void)fmt;
+    (void)subsystem; (void)fmt;
+    if (level == OPL_WARN) s_warned++;
 }
 
 #define SECTORS 24u
@@ -232,6 +237,40 @@ static void cache_cases(const char* path) {
     openpete_disc_cache_shutdown();
 }
 
+/** @brief Read sector @p lba as PsyCross's data read does and report whether it failed. */
+static int psx_read_fails(uint32_t lba, uint32_t sectors_in_image) {
+    uint8_t raw[2352];
+    const size_t end = (size_t)sectors_in_image * sizeof raw, at = lba * sizeof raw;
+    (void)s_psx_read(raw, at, at + sizeof raw > end ? end : at + sizeof raw, PSYX_CDFS_READ_DATA);
+    return openpete_disc_psycross_take_failed();
+}
+
+/** @brief A file cut under the open handle: data reads are reported failed, with one warning, until the file is whole again; a read past the image's end is none and warns once.
+ *
+ * @param path The raw image, whole again on return. */
+static void fault_cases(const char* path) {
+    disc_image_t* img = disc_image_open(path, DISC_READ_DIRECT, OPENPETE_DISC_TAG_NONE);
+    check(img && openpete_disc_psycross_bind(img), "bind the image");
+    if (!img) return;
+    check(!psx_read_fails(20u, SECTORS), "a whole image's read succeeds");
+    s_warned = 0;
+    write_zero(path, 4u * 2352u);
+    check(psx_read_fails(20u, SECTORS), "a read past the cut fails");
+    check(psx_read_fails(20u, SECTORS), "its retry fails");
+    check(s_warned == 1, "one warning for both");
+    write_raw(path);
+    check(!psx_read_fails(20u, SECTORS), "the retry succeeds once the file is whole");
+    check(!psx_read_fails(SECTORS, SECTORS) && s_warned == 2, "a read past the image's end is no failure and warns");
+    check(!psx_read_fails(SECTORS + 1u, SECTORS) && s_warned == 2, "the next one warns no more");
+#ifndef _WIN32   /* an open file cannot be removed there */
+    write_zero(path, 4u * 2352u);
+    remove(path);
+    write_raw(path);
+    check(!psx_read_fails(20u, SECTORS), "a file that came back under its name is read");
+#endif
+    disc_image_close(img);
+}
+
 /** @brief Runs every case.
  *
  * @return 0 when all pass. */
@@ -269,6 +308,7 @@ int main(void) {
     free(nsf);
 
     cache_cases(path);
+    fault_cases(path);
 
     /* The api table's read_sector slot is appended after disc_path, the
      * last api 12 slot. */

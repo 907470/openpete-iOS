@@ -32,6 +32,10 @@ static float s_wav_gain   = -1.0f;
 float PsyX_SPUAL_GetMasterVolume(void) { return 1.0f; }
 void music_override_set_gain(float g) { s_wav_gain = g; }
 
+/* The SPU's CD volume register, which XA music is mixed with. */
+static int s_cd_register = -1;
+void psyq_spu_cd_volume_set(int16_t volume) { s_cd_register = volume; }
+
 /* Runahead speculation flag; the module skips speculative ticks. */
 int openpete_speculative = 0;
 
@@ -68,6 +72,13 @@ static void expect(const char *what, uint32_t addr, uint32_t want) {
     }
 }
 
+/** @brief Check the SPU's CD volume register against a slider level. */
+static void expect_cd_register(const char *what, int level) {
+    if (s_cd_register == level << 11) return;
+    printf("FAIL: %s: the SPU's CD volume is 0x%X, want 0x%X\n", what, (unsigned)s_cd_register, (unsigned)(level << 11));
+    rc = 1;
+}
+
 static void tick(void) { spyro1_audio_volume_on_tick(&s_cpu); }
 
 /* The game's own writers, replayed so the module faces what it faces in a
@@ -79,6 +90,7 @@ static void game_title_reseed(void) {          /* gamestates/init.c:549,555 */
     fake_write(MUSIC_SLIDER, 10);
     fake_write(SPU_MUSIC_VOL, 0x5000);
     fake_write(SPU_CD_VOLUME, 0x50005000u);
+    s_cd_register = 0x5000;
 }
 static void game_spu_initialize(void) {        /* spu.c:25-31 - derived only */
     fake_write(SPU_SOUND_VOL, 0x1000);
@@ -96,6 +108,7 @@ int main(void) {
     s_writes = 0;
     tick();
     if (s_writes != 0) fail("an unset preset wrote guest RAM");
+    expect_cd_register("an unset preset", 10);
 
     /* ...but the music gain still follows the game's own slider, which is
      * what makes the in-game MUSIC row audible at all. The gain is the
@@ -118,6 +131,7 @@ int main(void) {
     expect("m_MusicVolume", SPU_MUSIC_VOL, 3u << 11);
     expect("cd volume",    SPU_CD_VOLUME, (3u << 11) | (3u << 27));
     if (s_wav_gain != 3.0f / 16.0f) fail("music gain did not follow the preset");
+    expect_cd_register("a preset of 3", 3);
 
     /* Steady state costs no writes. */
     s_writes = 0;
@@ -130,6 +144,7 @@ int main(void) {
     tick();
     expect("sfx slider after title reseed",   SFX_SLIDER,   7);
     expect("music slider after title reseed", MUSIC_SLIDER, 3);
+    expect_cd_register("after title reseed", 3);
 
     /* SpuInitialize rewrites the derived fields alone - the sliders still
      * read our values, so only a derived-side check catches this. */
@@ -179,6 +194,7 @@ int main(void) {
     tick();
     expect("re-armed music slider", MUSIC_SLIDER, 0);
     if (s_wav_gain != 0.0f) fail("music gain did not follow the re-arm");
+    expect_cd_register("a preset of 0", 0);
 
     printf(rc ? "audio_volume_test: FAILED\n" : "audio_volume_test: ok\n");
     return rc;

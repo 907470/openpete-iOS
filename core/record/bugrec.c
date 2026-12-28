@@ -225,7 +225,7 @@ static int admission_refusal(int rewound) {
     return -1;
 }
 
-/** @brief Copy the session's card images and `.modsave` record sets into an anchor.
+/** @brief Copy the session's card images and save-record sets into an anchor.
  * @param a The anchor.
  * @return 0, or -1 when a buffer could not be allocated. */
 static int anchor_cards(openpete_bugrec_anchor_t* a) {
@@ -557,7 +557,7 @@ static void dump_meta(FILE* fp, const openpete_bugrec_anchor_t* a) {
         fprintf(fp, "taint_%s=%llu\n", k_taint_names[k], (unsigned long long)t[k]);
 }
 
-/** @brief Write one anchor's files: state, cards, `.modsave`, metadata and segment bk2.
+/** @brief Write one anchor's files: state, cards, save records, metadata and segment bk2.
  * @param dir The dump directory.
  * @param i 0 for the newest anchor, 1 for the older.
  * @param a The anchor.
@@ -573,7 +573,9 @@ static int dump_anchor(const char* dir, int i, const openpete_bugrec_anchor_t* a
             rc |= dump_file(dir, name, a->card[p], OPENPETE_BUGREC_CARD_BYTES);
         }
         if (a->modsave[p]) {
-            snprintf(name, sizeof name, "anchor-%d.card%d.mcr.modsave", i, p + 1);
+            char image[96];
+            snprintf(image, sizeof image, "anchor-%d.card%d.mcr", i, p + 1);
+            openpete_modsave_path(name, sizeof name, image);
             rc |= dump_file(dir, name, a->modsave[p], a->modsave_len[p]);
         }
     }

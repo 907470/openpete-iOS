@@ -46,6 +46,7 @@
 #include "mod_mat_link.h"
 #include "mod_material_link_vk.h"
 #include "mod_spv_cdata.h"
+#include "mod_spv_reflect.h"
 #include "mod_twin.h"
 
 #include <dirent.h>
@@ -135,6 +136,8 @@ static entry_t* add_entry(const char* path, const char* label, int census) {
     for (int p = 0; p < e->profiles; p++) {
         e->words[p] = compile_standalone(path, src, p, e->contract, &e->spv[p]);
         if (!e->words[p]) { fail("standalone compile", path); continue; }
+        if (!openpete_mod_spv_whole(e->spv[p], e->words[p]) || openpete_mod_spv_whole(e->spv[p], e->words[p] / 2))
+            fail("a compiled module must read as whole and half of it must not", path);
         openpete_mod_link_inspect(e->contract, p, e->spv[p], e->words[p], &e->m[p]);
         if (e->m[p].verdict != OPENPETE_MOD_LINK_PENDING) fail("inspect not pending", path);
         openpete_mod_link_prepare(s_ctx, src, path, NULL, NULL, s_log, &e->m[p]);
@@ -394,6 +397,7 @@ static int check_module(const char* name, const openpete_mod_link_member_t* cons
     int bad = 0;
     dump_text(name, mod->text);
     if (spirv_val(mod->spv, mod->words)) { fail("spirv-val", name); bad = 1; }
+    if (!openpete_mod_spv_whole(mod->spv, mod->words)) { fail("the module does not read as whole", name); bad = 1; }
     if (strstr(mod->text, "[[m")) { fail("an attribute name was prefixed", name); bad = 1; }
     if (!s_vk && n == 2 && check_step(name, contract, profile, mod->text)) bad = 1;
     if (!s_vk && mod->cdata.tables && check_id_literals(name, contract, profile, mod)) bad = 1;

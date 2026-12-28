@@ -2,9 +2,18 @@
 #
 # Summer Forest in a window wider than the display, with the walked terrain
 # and with the retained cache; and the eager ring and stage path. The arms
-# of the live compose are Spyro 1's rows.
+# of the live compose over a scene are Spyro 1's rows. The empty rows hold
+# an empty scene per native arm: scene frame 412 of start-new-game draws
+# nothing while the VRAM framebuffer still holds the boot logo.
+# OPENPETE_HOLD=0 shows that framebuffer; with the hold store on, this
+# present and those found on other movies show a held scene or a black
+# framebuffer, which a present that draws nothing would equal.
 #
 #   <row> | <leg> | <first VBL> | <count> | <frame limit> | <want> | <launch tokens>
 wide       | inline | 1480 | 4 | 2080 | arm=direct wide shows=scene       | --window 960x432 --skip-to-level summer_forest
 wide-cache | inline | 1480 | 4 | 2080 | arm=direct wide cache shows=scene | --window 960x432 --skip-to-level summer_forest OPENPETE_TERRAIN_CACHE_FORCE=1
 eager      | eager  | -    | - | 2110 | staged                            | --window 640x432 --skip-to-level summer_forest --tick-scale 0.1
+empty      | inline | 411 | 1 | 990 | arm=direct shows=vram-fb still | --window 640x432 --aspect 4:3 --bk2 games/spyro-2/bk2/start-new-game.bk2 OPENPETE_HOLD=0
+empty-ssaa | inline | 411 | 1 | 990 | arm=ssaa shows=vram-fb still | --window 640x432 --aspect 4:3 --bk2 games/spyro-2/bk2/start-new-game.bk2 --ssaa 2 OPENPETE_HOLD=0
+empty-base | inline | 411 | 1 | 990 | arm=base shows=vram-fb still | --window 640x432 --aspect 4:3 --bk2 games/spyro-2/bk2/start-new-game.bk2 --resolution 320x216 OPENPETE_HOLD=0
+empty-base-ssaa | inline | 411 | 1 | 990 | arm=base-ssaa shows=vram-fb still | --window 640x432 --aspect 4:3 --bk2 games/spyro-2/bk2/start-new-game.bk2 --resolution 320x216 --ssaa 2 OPENPETE_HOLD=0

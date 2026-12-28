@@ -1,5 +1,5 @@
 The present thread never renders into a stage image.
-Rows: spyro-1:eager=VACUOUS spyro-1:unstaged=PASS
+Rows: spyro-1:eager=VACUOUS:stage spyro-1:unstaged=PASS
 
 --- a/core/runtime/present_thread.c
 +++ b/core/runtime/present_thread.c

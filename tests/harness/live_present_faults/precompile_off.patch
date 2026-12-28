@@ -1,5 +1,5 @@
 The precompile never runs.
-Rows: spyro-1:precompile=VACUOUS
+Rows: spyro-1:precompile=VACUOUS:precompile
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

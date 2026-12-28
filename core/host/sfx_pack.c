@@ -2,10 +2,10 @@
 #include "openpete_env_rows.h"
 #include "game_extras.h"  /* game_get_id */
 #include "sfx_ident.h"
+#include "riff_walk.h"
 
 #include <SDL3/SDL.h>
 #include <dirent.h>
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,13 +125,6 @@ static uint32_t wav_le32(const uint8_t* p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-/** @brief The size of an open file in bytes, or 0 when it cannot be measured. */
-static uint64_t wav_file_size(FILE* f) {
-    if (fseek(f, 0, SEEK_END) != 0) return 0;
-    const long e = ftell(f);
-    return e > 0 ? (uint64_t)e : 0u;
-}
-
 /** @brief Parse the first loop of a 60-byte `smpl` chunk body into start and len.
  *
  * The loop count sits at offset 28 and the first loop's start and end
@@ -161,8 +154,8 @@ static int wav_read_smpl(const char* path, int* start, int* len)
     if (!f) return 0;
     uint8_t h[12];
     int found = 0;
-    const uint64_t fsize = wav_file_size(f);
-    uint64_t pos = 12;
+    const uint64_t fsize = op_riff_file_size(f);
+    uint64_t pos = OP_RIFF_FIRST_CHUNK;
     if (fseek(f, 0, SEEK_SET) == 0 &&
         fread(h, 1, 12, f) == 12 && !memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WAVE", 4)) {
         uint8_t ch[8];
@@ -173,12 +166,7 @@ static int wav_read_smpl(const char* path, int* start, int* len)
                 found = fread(b, 1, sizeof b, f) == sizeof b && wav_smpl_first_loop(b, start, len);
                 break;
             }
-            /* Chunk offsets are tracked in 64 bits against the file's size and
-             * every seek is absolute: a chunk size near 2^32 ends the walk
-             * instead of wrapping to a backward seek (a 32-bit long on LLP64)
-             * that re-reads an earlier header forever. */
-            pos += 8u + (((uint64_t)sz + 1u) & ~(uint64_t)1u);
-            if (pos > fsize || pos > (uint64_t)LONG_MAX || fseek(f, (long)pos, SEEK_SET) != 0) break;
+            if (!op_riff_seek_next(f, &pos, sz, fsize)) break;
         }
     }
     fclose(f);
@@ -663,6 +651,22 @@ static void override_done(PsyX_SPUAL_SampleOverride* ov)
     if (ov->rings_out) s_census.rings_out++;
 }
 
+/** @brief Name how a file that claims to be a stock sample differs from it: length, PCM, rate or loop window; NULL when it does not.
+ * @param e The file's entry, decoded.
+ * @param pcm The stock sample's PCM; NULL when it could not be decoded.
+ * @param n Its samples.
+ * @param whole Nonzero when the voice plays all of them.
+ * @param rate_ok Nonzero when the file's rate is the stock one.
+ * @param ls Its loop's first sample.
+ * @param ll Its loop's length, 0 for a one-shot. */
+static const char* verify_fault(const sp_entry* e, const short* pcm, int n, int whole, int rate_ok, int ls, int ll)
+{
+    if (!pcm || n != e->count || !whole) return "length differs";
+    if (memcmp(pcm, e->pcm, (size_t)n * sizeof(short)) != 0) return "PCM differs";
+    if (!rate_ok) return "rate off";
+    return ls != e->loop_start || ll != e->loop_len ? "loop differs" : NULL;
+}
+
 /** @brief Answer a voice key-on with the pack sample or one-shot PCM that replaces it, or decline.
  *
  * A one-shot arm outranks the pack. Otherwise the sample's identity is
@@ -774,17 +778,14 @@ static int override_cb(int voice, unsigned int addr, int stock_samples,
          * Hz is 0x1000/pitch SPU Hz, so a 0x1ff sample legitimately
          * lands 2 Hz off. */
         uint32_t tol = fold > 0 ? (0x1000u + (uint32_t)fold - 1u) / (uint32_t)fold : 1u;
-        int rate_ok = rate + tol >= 44100u && rate <= 44100u + tol;
-        int pcm_ok = tmp && n == e->count && n == stock_samples &&
-                     memcmp(tmp, e->pcm, (size_t)n * sizeof(short)) == 0;
-        if (pcm_ok && rate_ok) s_census.verify_ok++;
+        const int rate_ok = rate + tol >= 44100u && rate <= 44100u + tol;
+        const char* fault = verify_fault(e, tmp, n, n == stock_samples, rate_ok, ls, ll);
+        if (!fault) s_census.verify_ok++;
         else {
             if (s_census.verify_bad < 8)
                 OPL_WARN_F("sfxpack", "verify: %s: stock %d samples (loop %d+%d) "
-                           "vs file %d @ %u Hz - %s", e->path, n, ls, ll, e->count,
-                           rate, !pcm_ok ? (tmp && n == e->count ? "PCM differs"
-                                                                : "length differs")
-                                         : "rate off");
+                           "vs file %d @ %u Hz (loop %d+%d) - %s", e->path, n, ls, ll,
+                           e->count, rate, e->loop_start, e->loop_len, fault);
             s_census.verify_bad++;
         }
         free(tmp);
@@ -944,6 +945,12 @@ void sfx_pack_invalidate_range(uint32_t addr, uint32_t len)
         uint64_t a = s_cache[i].addr, b = a + (uint64_t)s_cache[i].len;
         if (a < end && addr < b) s_cache[i].valid = 0;
     }
+}
+
+void sfx_pack_state_loaded(uint64_t id)
+{
+    (void)id;
+    memset(s_cache, 0, sizeof s_cache);
 }
 
 void sfx_pack_census(sfx_pack_census_t* out)

@@ -74,6 +74,7 @@ typedef struct {
     int pw, ph;
     uint64_t key;             /* unique per stored image (see the header) */
     uint16_t *under;          /* the w x h VRAM texels the copy overwrote */
+    unsigned copy;            /* serial of the game's copy the slot stands for (s_taken), 0 for none */
     int inset;                /* the source rect is drawn in the centred 4:3 box, not
                                * the widened frame (openpete_fb_snapshot_arm_inset) */
 } fb_snap_t;
@@ -306,6 +307,89 @@ int openpete_fb_snapshot_area_holds(int x, int y, int w, int h)
     return openpete_fb_snapshot_enabled() && fb_area_holding(x, y, w, h) != NULL;
 }
 
+/* What the store held when a state file was written, by the state's id: the
+ * copy each window slot stood for, and each area's clip rect and epoch. The
+ * file carries no picture, so a load keeps the ones that still stand for the
+ * same copies - a state saved and loaded inside one pause - and drops the
+ * rest. The oldest entry is overwritten. */
+#define FB_MEMO_MAX 32
+typedef struct {
+    uint64_t id;
+    int      used;
+    unsigned copy[FB_SNAP_MAX];
+    struct { int live, x, y, w, h; unsigned epoch; } area[FB_AREA_MAX];
+} fb_memo_t;
+static fb_memo_t s_memo[FB_MEMO_MAX] OP_GUARDED_BY(sim);
+static unsigned  s_memo_next OP_GUARDED_BY(sim);
+
+/** @brief Return the memo of a state's id, or NULL when this process did not write that state or has forgotten it. */
+static fb_memo_t *fb_memo_find(uint64_t id) OP_REQUIRES(sim)
+{
+    for (int i = 0; i < FB_MEMO_MAX; i++)
+        if (s_memo[i].used && s_memo[i].id == id) return &s_memo[i];
+    return NULL;
+}
+
+void openpete_fb_snapshot_state_saved(uint64_t id) OP_REQUIRES(sim)
+{
+    if (!openpete_fb_snapshot_enabled()) return;
+    fb_memo_t *m = fb_memo_find(id);
+    if (!m) m = &s_memo[s_memo_next++ % FB_MEMO_MAX];
+    memset(m, 0, sizeof *m);
+    m->id = id;
+    m->used = 1;
+    for (int i = 0; i < FB_SNAP_MAX; i++) m->copy[i] = s_slot[i].copy;
+    for (int i = 0; i < FB_AREA_MAX; i++) {
+        const fb_area_t *a = &s_area[i];
+        m->area[i].live = a->live;
+        m->area[i].x = a->x; m->area[i].y = a->y; m->area[i].w = a->w; m->area[i].h = a->h;
+        m->area[i].epoch = a->epoch;
+    }
+}
+
+/** @brief Empty a window slot: its picture, its pending capture and the texels the copy overwrote. */
+static void fb_slot_clear(fb_snap_t *s)
+{
+    SDL_LockMutex(px_mx());
+    free(s->px);
+    free(s->under);
+    memset(s, 0, sizeof *s);
+    SDL_UnlockMutex(s_px_mx);
+}
+
+/** @brief Drop what an area's buffer was known to hold: its image, the scene last drawn into it and, by a new epoch, the 2D held for it. */
+static void fb_area_forget(fb_area_t *a)
+{
+    fb_area_drop(a);
+    a->epoch++;
+    a->sampled = 0;
+    a->drawn_valid = 0;
+}
+
+void openpete_fb_snapshot_state_loaded(uint64_t id) OP_REQUIRES(sim)
+{
+    if (!openpete_fb_snapshot_enabled()) return;
+    const fb_memo_t *m = fb_memo_find(id);
+    int dropped = 0;
+    for (int i = 0; i < FB_SNAP_MAX; i++) {
+        if (!s_slot[i].copy || (m && m->copy[i] == s_slot[i].copy)) continue;
+        fb_slot_clear(&s_slot[i]);
+        dropped++;
+    }
+    for (int i = 0; i < FB_AREA_MAX; i++) {
+        fb_area_t *a = &s_area[i];
+        if (!a->live) continue;
+        if (m && m->area[i].live && m->area[i].epoch == a->epoch && m->area[i].x == a->x &&
+            m->area[i].y == a->y && m->area[i].w == a->w && m->area[i].h == a->h) continue;
+        fb_area_forget(a);
+        dropped++;
+    }
+    if (dropped) s_done_frame = 0xFFFFFFFFu;
+    if (fbsnap_census())
+        fprintf(stderr, "[fbsnap] state load: %s, %d picture(s) of another moment dropped\n",
+                m ? "saved by this run" : "not saved by this run", dropped);
+}
+
 int openpete_fb_snapshot_enabled(void)
 {
     static int s_en = -1;
@@ -485,7 +569,7 @@ int openpete_fb_snapshot_on_move(int src_x, int src_y, int w, int h,
                w == s_inset_arm.w && h == s_inset_arm.h;
     s->frame = fb_window_frame();
     fb_save_under(s);
-    s_taken++;
+    s->copy = ++s_taken;
     const fb_area_t *cur = (s_area_cur >= 0) ? &s_area[s_area_cur] : NULL;
     if (from && from->px && from != cur) {
         /* The copied buffer is not the one the game is drawing into, so no

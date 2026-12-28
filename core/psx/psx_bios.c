@@ -2100,6 +2100,7 @@ static int bu_open(CPUState* cpu, uint32_t f, const char* path, uint32_t mode) {
     int port = mc_port(dev);
     kw_set(f + FCB_ERRNO, PSX_EBUSY);
     if (kw(K_BU_OP + 4u * (uint32_t)port)) return 1;
+    openpete_memcard_save_boundary(port);
     bu_ll_reset();
     if (!(mode & PSXF_ASYNC)) {
         s_incall_call_vbls = 0;
@@ -2331,7 +2332,10 @@ static void bios_close(CPUState* cpu) {
     if (!f) { cpu->v0 = 0xFFFFFFFFu; return; }
     const int bu = kw(f + FCB_DCB) == K_DCB_BU;
     const int busy = bu && kw(K_BU_OP + 4u * (uint32_t)mc_port(kw(f + FCB_DEVICE_ID)));
-    if (bu && !busy) bu_ll_reset();
+    if (bu && !busy) {
+        openpete_memcard_save_boundary(mc_port(kw(f + FCB_DEVICE_ID)));
+        bu_ll_reset();
+    }
     kw_set(f + FCB_FLAGS, 0u);
     if (busy) { kw_set(K_ERRNO, kw(f + FCB_ERRNO)); cpu->v0 = 0xFFFFFFFFu; return; }
     cpu->v0 = cpu->a0;

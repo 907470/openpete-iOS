@@ -39,6 +39,7 @@ set(PT_INCLUDES
     ${CMAKE_SOURCE_DIR}/core/include/psxrt
     ${CMAKE_SOURCE_DIR}/core/host
     ${CMAKE_SOURCE_DIR}/core/rhi
+    ${CMAKE_SOURCE_DIR}/core/renderer
     ${CMAKE_SOURCE_DIR}/third_party
     ${CMAKE_SOURCE_DIR}/third_party/vulkan-headers/include
     ${CMAKE_SOURCE_DIR}/third_party/volk)
@@ -149,7 +150,7 @@ endif()
 # mutant changes the ring source its patch names.
 set(PT_MUTANTS_PT claim_by_flag drain_no_release drain_no_busy_wait drain_release_before_claim
     drain_no_flush busy_exit_no_signal kick_no_signal busy_after_unlock)
-set(PT_MUTANTS_RING retire_early census_no_presented)
+set(PT_MUTANTS_RING retire_early census_no_presented toggle_first_size toggle_never_ends)
 # The race detector's controls (present_thread.c, noise build only): a lock removed around a protocol access.
 set(PT_MUTANTS_NOISE)
 if(OPENPETE_SCHED_HAVE_TSAN)

@@ -34,8 +34,9 @@ void mod_wad_setloc(uint32_t sector);
  * is resolved once per level load, at the read that starts at the
  * segment's first sector (or at the first read into an unlatched
  * segment), and held for every later read of that segment; a mod toggle
- * therefore takes effect at the next load. The logical level is the one
- * whose guest TOC entry (g_NextLevelId, then g_LevelId) points at the
+ * therefore takes effect at the next load. The file is read whole at that
+ * moment; one that cannot be is logged and the whole load is the disc's.
+ * The logical level is the one whose guest TOC entry (g_NextLevelId, then g_LevelId) points at the
  * segment, and that entry's length is the size contract; a declared
  * custom level's files are tried before the asset roots. A served data
  * override longer than the stock entry extends the segment's range to the
@@ -43,6 +44,14 @@ void mod_wad_setloc(uint32_t sector);
  * @param host_buf Host pointer to the read's destination buffer.
  * @param sectors The number of 2048-byte data sectors read. */
 void mod_wad_apply(uint8_t* host_buf, int sectors);
+
+/** @brief Decide anew which file serves the resident level's WAD entry: a loaded state brought another level, or another owner of the same sectors.
+ *
+ * The decision is made at the first read of a level load and holds for the
+ * reads the level makes later, such as a dragon's cutscene; after a state
+ * load that first read is not repeated.
+ * @param id The state's id, unused. */
+void spyro1_mod_wad_state_loaded(uint64_t id);
 /** @brief Reads a level's stock data WAD entry host-side from the user's disc image.
  *
  * Reads the entry the disc's own WAD TOC names, independent of any

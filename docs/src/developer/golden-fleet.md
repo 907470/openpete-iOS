@@ -267,7 +267,7 @@ scripts/golden-fleet.py clean --all --hosts box2  # every fleet file on box2
    expected time / speed x 2. A lost, dead or overdue attempt is killed
    (the supervisor's session by PID and start time, its containers by the
    label `org.openpete.fleet=<run-id>`) and re-queued, at most 2 attempts;
-   a host unreachable for 10 min is dropped. A re-queued attempt on the same
+   a host that stops answering is asked again (Lost hosts, below). A re-queued attempt on the same
    host resumes at row level (Row resume, below). A free host that no
    queued job fits takes over the running unit predicted to finish last
    when that pays (Takeover, below). Every poll also reads the
@@ -319,7 +319,27 @@ scripts/golden-fleet.py clean --all --hosts box2  # every fleet file on box2
     `coordinator.log`, `done`, `active.lock`, `run-args.json`,
     `stream.log`, `expect.txt`, `queries/`, `stop-request`,
     `canary-verdict.txt` and `crashes/`. A host unreachable at teardown keeps its directory for
-    `clean`.
+    `clean`, and so does one whose stamped rows of an unfinished unit could
+    not be fetched.
+
+## Lost hosts
+
+A capture runs detached on its host, so a poll that gets no answer costs
+nothing until another host could take the unit. The coordinator drops a host
+that does not answer
+
+- after 10 min and 10 polls that ssh refused (`LOST_POLLS`), when another
+  usable host of the run can take over; the unit is re-queued. A poll that
+  timed out here counts for no refusal: a coordinator too busy to run ssh
+  times out as a dead host does;
+- after `--host-wait` (default 6 h; `--no-host-wait`: 10 min), when no other
+  host is left or every missed poll timed out.
+
+It logs once that it goes on asking, and again when the host answers. A `stop`
+request ends the wait. A launch that times out is polled like a started one. When a unit ends without a host, its stamped
+rows are kept as a stopped unit's are, and `resume` captures only the others.
+The attempt a host was dropped with is killed at teardown when the host
+answers by then.
 
 ## Connect retries
 
@@ -341,7 +361,7 @@ with it), run-directory creation, base check and refresh, every sync
 push, the torn-sync recheck, the build seed, the binary and build-tree
 pulls, disc and binary hashes, unit launch, kill, row carry and pulls,
 crash pulls, reap and teardown deletion. Not retried: the per-unit poll
-(a host unreachable for 10 min is dropped instead), the clock-skew
+(it is repeated anyway; Lost hosts, above), the clock-skew
 measurement (a retry would widen its bound) and `status`.
 
 A recheck whose rsync connects after a retry compares as usual; one that
@@ -899,3 +919,4 @@ set by hand does not reach a unit.
 | `stream mismatch: ...` | The accepted attempt's stream and its verdict report disagree (the message names the counts and the first tiles that differ); a row that finished without its compare (`[stream] FAIL: no line for ...` in `capture.log`), or a tile changed after its row streamed. |
 | `expected-moves file refused: line N: ...` | Fix the unit (a job name of this run) or the substring (it matches no blessed tile and no manifest row). |
 | `<dir> kept for clean (host unreachable)` | Run `clean --hosts <host>` once it is reachable. |
+| `<dir> kept: it holds the only copy of the rows` | Copy that directory's `u-<unit>/` into `kept/` of the local run directory, then `resume`; `clean` removes the original. |

@@ -48,7 +48,7 @@ from PIL import Image, ImageFilter
 import config
 
 sys.path.insert(0, os.path.join(config.ROOT, "scripts", "lib"))
-from hostenv import child_env, sandbox_run_root, sandbox_xdg  # noqa: E402
+from hostenv import child_env, mem_claim, sandbox_run_root, sandbox_xdg  # noqa: E402
 
 W, H = 3840, 2160
 PATCH = os.path.join(config.HERE, "patches", "title-matte.patch")
@@ -213,7 +213,9 @@ def capture(exe, wt, cfg, disc, bg, out, log):
     # <root>/{config,state,data}.
     root = sandbox_run_root()
     base = dict(os.environ, OPENPETE_SANDBOX=root, OPENPETE_CARD_DIR=os.path.join(root, "cards"), **sandbox_xdg(root))
-    step(log, f"capture bg {bg}", cmd, cwd=wt, env=child_env(knobs, base=base))
+    env = child_env(knobs, base=base)
+    with mem_claim(cmd, env):
+        step(log, f"capture bg {bg}", cmd, cwd=wt, env=env)
     got = os.path.join(shots, f"x__{t['vbl']}-vk.png")
     if not os.path.exists(got):
         raise SystemExit(f"title: the capture wrote no {got} (log {log})")

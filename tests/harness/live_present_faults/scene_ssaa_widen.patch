@@ -1,0 +1,13 @@
+The supersampled arm draws the scene under the mapping of a widen of 1.
+Rows: spyro-1:ssaa=FAIL:pixels spyro-1:base-ssaa=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24391,5 +24391,6 @@
+         rhi_begin_render_target(s_nr.dev, s_nr.ss_rtt, 0.0f, 0.0f, 0.0f, 1.0f);
+         rhi_gpu_zone_end(s_nr.dev);
+-        bool drew = draw_scene_with_matview(view);   /* scene at ss_factor× (scissor auto-scaled) */
++        const nr_view whole = nr_view_full(1.0f);
++        bool drew = draw_scene_with_matview(&whole);
+         s_pc_cur = drew ? PC_SCENE : PC_VRAM;
+         rhi_end_render_target(s_nr.dev, s_nr.ss_rtt);

@@ -91,6 +91,10 @@ typedef struct openpete_game_runtime {
     uint32_t (*state_extra_size)(void);
     void     (*state_extra_save)(void* dst);
     void     (*state_extra_load)(const void* src, uint32_t size);
+    /* The game's host stores a loaded state file rebuilds or drops
+     * (openpete_state_stores.h); NULL: none. */
+    const struct openpete_state_store* state_stores;
+    int      state_store_count;
     int      (*is_gameplay_live)(CPUState* cpu);
     int      (*is_level_resident)(CPUState* cpu);   /* NULL: never resident */
 

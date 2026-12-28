@@ -61,7 +61,7 @@ import os
 import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "scripts" / "lib"))
-from hostenv import child_env, scratch_cards  # noqa: E402
+from hostenv import child_env, mem_claim, scratch_cards  # noqa: E402
 import build_lock  # noqa: E402
 import re
 import shlex
@@ -158,14 +158,15 @@ def run_movie(exe, game, movie_path, opp_path, args, log_path):
     # real file descriptor makes its --profile-out fopen collide with the
     # redirected fd, leaking late stderr into the .opp trace. PIPE avoids it.
     global _CHILD
-    _CHILD = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    try:
-        out = _CHILD.communicate()[0] or b""
-    except BaseException:
-        if _CHILD.poll() is None:
-            _CHILD.kill()
-            _CHILD.wait()
-        raise
+    with mem_claim(cmd, env):
+        _CHILD = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            out = _CHILD.communicate()[0] or b""
+        except BaseException:
+            if _CHILD.poll() is None:
+                _CHILD.kill()
+                _CHILD.wait()
+            raise
     p, _CHILD = _CHILD, None
     with open(log_path, "wb") as lf:
         lf.write(("# %s\n" % shlex.join(cmd)).encode())

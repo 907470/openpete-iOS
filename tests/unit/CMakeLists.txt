@@ -97,6 +97,18 @@ endif()
 set_target_properties(moby_snap_rule_test PROPERTIES C_STANDARD 99)
 add_test(NAME moby_snap_rule_test COMMAND moby_snap_rule_test)
 
+# moby_ot_test - compiles moby_ot.c over a synthetic RAM: the packets a pass
+# linked are found across the stale words a clipped triangle leaves behind it,
+# where a walk by tag length reads those words as a packet.
+add_executable(moby_ot_test moby_ot_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/moby_ot.c)
+target_include_directories(moby_ot_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(moby_ot_test PROPERTIES C_STANDARD 11)
+add_test(NAME moby_ot_test COMMAND moby_ot_test)
+
 # input_stage_test - header-only (openpete_input_log.h). The verdict on slot
 # 0's pad buffer after a tick: the game's own rest pad over the delivered
 # bytes is told apart from every real disagreement.
@@ -339,6 +351,7 @@ add_test(NAME psx_region_test COMMAND psx_region_test)
 add_executable(psxtrace_schedule_test
     psxtrace_schedule_test.c
     ${CMAKE_SOURCE_DIR}/core/diag/psxtrace_schedule.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
     ${CMAKE_SOURCE_DIR}/core/diag/log.c)
 target_include_directories(psxtrace_schedule_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
@@ -356,12 +369,30 @@ add_test(NAME psxtrace_schedule_vblpos_covered COMMAND psxtrace_schedule_test vb
 add_test(NAME psxtrace_schedule_vblpos_missed COMMAND psxtrace_schedule_test vblpos-missed)
 set_tests_properties(psxtrace_schedule_vblpos_missed PROPERTIES PASS_REGULAR_EXPRESSION
     "before the wait: 3 of 5.*vblpos-missed: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME psxtrace_schedule_cdsync_owed COMMAND psxtrace_schedule_test cdsync-owed)
+set_tests_properties(psxtrace_schedule_cdsync_owed PROPERTIES PASS_REGULAR_EXPRESSION
+    "CdSync polls: 6 answered from the reference's rows, 9 of the reference's unmade.*cdsync-owed: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
 add_test(NAME psxtrace_schedule_cdsync_own COMMAND psxtrace_schedule_test cdsync-own)
 set_tests_properties(psxtrace_schedule_cdsync_own PROPERTIES PASS_REGULAR_EXPRESSION
     "by openpete: 3 of 6, digest 0x45cc1591e5ef5c02.*cdsync-own: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
 add_test(NAME psxtrace_schedule_cdsync_own_other COMMAND psxtrace_schedule_test cdsync-own-other)
 set_tests_properties(psxtrace_schedule_cdsync_own_other PROPERTIES PASS_REGULAR_EXPRESSION
     "by openpete: 3 of 6, digest 0x18da9e3aa3f807e6.*cdsync-own: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME psxtrace_schedule_read_polled COMMAND psxtrace_schedule_test read-polled)
+foreach(_case explained behind ahead boot)
+    add_test(NAME psxtrace_schedule_read_slip_${_case} COMMAND psxtrace_schedule_test read-slip-${_case})
+endforeach()
+set_tests_properties(psxtrace_schedule_read_slip_explained PROPERTIES PASS_REGULAR_EXPRESSION
+    "VBLANK: 0 of 2 in the boot, 1 behind by.*read-slip-explained: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+set_tests_properties(psxtrace_schedule_read_slip_boot PROPERTIES PASS_REGULAR_EXPRESSION
+    "VBLANK: 1 of 2 in the boot, 0 behind by.*read-slip-boot: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME psxtrace_schedule_spu_transfer COMMAND psxtrace_schedule_test spu-transfer)
+set_tests_properties(psxtrace_schedule_spu_transfer PROPERTIES PASS_REGULAR_EXPRESSION
+    "SPU transfer polls answered otherwise by openpete: 2 of 13, digest 0x8dcdbf16ef208d0f.*spu-transfer: PASS" FAIL_REGULAR_EXPRESSION "FAIL:|: FAIL")
+add_test(NAME psxtrace_schedule_spu_transfer_outlasts COMMAND psxtrace_schedule_test spu-transfer-outlasts)
+add_test(NAME psxtrace_schedule_spu_transfer_run COMMAND psxtrace_schedule_test spu-transfer-run)
+set_tests_properties(psxtrace_schedule_spu_transfer psxtrace_schedule_spu_transfer_outlasts psxtrace_schedule_spu_transfer_run
+    PROPERTIES TIMEOUT 30)
 set_tests_properties(psxtrace_schedule_bounds PROPERTIES TIMEOUT 30)
 
 # guest_regs_test - a callback run for an interrupt keeps its frame on the
@@ -392,6 +423,35 @@ add_test(NAME psxtrace_events_count
          COMMAND psxtrace_events_test ${CMAKE_CURRENT_BINARY_DIR}/psxtrace_events_count.bin)
 set_tests_properties(psxtrace_events_count PROPERTIES PASS_REGULAR_EXPRESSION
     "event table: 0 words taken from 0 free entries of 17, 5 entries in use equal.*event table: 3 words taken from 3 free entries of 17, 5 entries in use equal")
+
+# cdrom_replay_test - which recorded drive command answers a command of
+# libcd's, with a second try of libcd's own between two reads.
+add_executable(cdrom_replay_test
+    cdrom_replay_test.c
+    ${CMAKE_SOURCE_DIR}/core/psx/cdrom_mmio.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(cdrom_replay_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(cdrom_replay_test PROPERTIES C_STANDARD 11)
+add_test(NAME cdrom_replay_test
+         COMMAND cdrom_replay_test ${CMAKE_CURRENT_BINARY_DIR}/cdrom_replay_test.bin)
+set_tests_properties(cdrom_replay_test PROPERTIES PASS_REGULAR_EXPRESSION
+    "library queries: 15 answered from the reference's responses, 7 of the reference's unmade, 1 left at the end.*controller streams: 2 CdlReadS compared .*, 1 with none recorded.*cdrom_replay_test: PASS"
+    FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME cdrom_replay_end
+         COMMAND cdrom_replay_test ${CMAKE_CURRENT_BINARY_DIR}/cdrom_replay_end.bin end)
+set_tests_properties(cdrom_replay_end PROPERTIES PASS_REGULAR_EXPRESSION
+    "0 CdlReadS compared .*, 5 with none recorded.*the recording ends before: sector 164468, filter 1 7,.*cdrom_replay_test: PASS"
+    FAIL_REGULAR_EXPRESSION "FAIL")
+
+# cd_spin_poll_test - header-only (cd_spin_poll.h). Which spins on a deferred
+# read got their time from a recorded poll.
+add_executable(cd_spin_poll_test cd_spin_poll_test.c)
+target_include_directories(cd_spin_poll_test PRIVATE ${CMAKE_SOURCE_DIR}/games/common/psyq)
+set_target_properties(cd_spin_poll_test PROPERTIES C_STANDARD 11)
+add_test(NAME cd_spin_poll_test COMMAND cd_spin_poll_test)
 
 # psxtrace_memory_test - which bytes of RAM a golden's `.mem` rows compare, and
 # the sidecars that are refused. Compiles psxtrace_memory.c directly.
@@ -696,11 +756,75 @@ add_executable(audio_volume_test
     ${CMAKE_SOURCE_DIR}/games/spyro-1/features/audio_volume.c)
 target_include_directories(audio_volume_test PRIVATE
     ${CMAKE_SOURCE_DIR}/games/spyro-1
+    ${CMAKE_SOURCE_DIR}/games/common
     ${CMAKE_SOURCE_DIR}/core/include
     ${CMAKE_SOURCE_DIR}/core/host
     ${CMAKE_SOURCE_DIR}/core/include/psxrt)
 set_target_properties(audio_volume_test PROPERTIES C_STANDARD 99)
 add_test(NAME audio_volume_test COMMAND audio_volume_test)
+
+# fb_snapshot_state_test - a loaded state keeps the framebuffer pictures of the
+# pause it was saved in and finds none of any other. The TU includes
+# native_fb_snapshot.c with stubs for the scene ring and the VRAM model.
+add_executable(fb_snapshot_state_test
+    fb_snapshot_state_test.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(fb_snapshot_state_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+target_link_libraries(fb_snapshot_state_test PRIVATE SDL3::SDL3-static)
+set_target_properties(fb_snapshot_state_test PROPERTIES C_STANDARD 11)
+add_test(NAME fb_snapshot_state_test COMMAND fb_snapshot_state_test)
+
+# state_op_queue_test - the order queued savestate requests run in: a save or
+# a bug report passes a load that waits for its park site, and a save over the
+# slot such a load reads ends the load.
+add_executable(state_op_queue_test
+    state_op_queue_test.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/state_op_queue.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(state_op_queue_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/runtime
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(state_op_queue_test PROPERTIES C_STANDARD 11)
+add_test(NAME state_op_queue_test COMMAND state_op_queue_test)
+
+# wad_overlay_state_test - the file that serves a Spyro 1 level's WAD entry is
+# decided anew after a loaded state: a custom level and its donor share the
+# entry's sectors, and the custom file runs past the stock entry's end.
+add_executable(wad_overlay_state_test
+    wad_overlay_state_test.c
+    ${CMAKE_SOURCE_DIR}/games/spyro-1/mods/mod_wad_overlay.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(wad_overlay_state_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/games/spyro-1
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+target_link_libraries(wad_overlay_state_test PRIVATE SDL3::SDL3-static)
+set_target_properties(wad_overlay_state_test PROPERTIES C_STANDARD 11)
+add_test(NAME wad_overlay_state_test COMMAND wad_overlay_state_test ${CMAKE_CURRENT_BINARY_DIR})
+
+# music_route_test - the song a Spyro 1 music stream plays: the track of a
+# stream a savestate restores, found from its start LBA and channel, and the
+# retail end of a track a custom song had moved.
+add_executable(music_route_test
+    music_route_test.c
+    ${CMAKE_SOURCE_DIR}/games/spyro-1/music_route.c)
+target_include_directories(music_route_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/games/spyro-1
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(music_route_test PROPERTIES C_STANDARD 11)
+target_link_libraries(music_route_test PRIVATE SDL3::SDL3-static)
+add_test(NAME music_route_test COMMAND music_route_test)
 
 # vibration_test - the --vibration strength scaling to SDL's motor range and
 # the --vibration preset's state machine. SDL-free: rumble_response.c and
@@ -740,6 +864,53 @@ set_target_properties(rumble_response_test PROPERTIES C_STANDARD 11)
 add_test(NAME rumble_response_test COMMAND rumble_response_test
          ${CMAKE_CURRENT_SOURCE_DIR}/data/rumble-response/reference.tsv)
 
+# host_pad_slots_test - the pad slots of two connected gamepads, over SDL's
+# virtual joysticks: slot 0 is the game's player 1, also after a replug that
+# puts it behind the other pad in SDL's list.
+add_executable(host_pad_slots_test
+    host_pad_slots_test.c
+    ${CMAKE_SOURCE_DIR}/core/input/host_pad_slots.c)
+target_include_directories(host_pad_slots_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/input
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include)
+target_link_libraries(host_pad_slots_test PRIVATE SDL3::SDL3-static)
+set_target_properties(host_pad_slots_test PROPERTIES C_STANDARD 11)
+add_test(NAME host_pad_slots_test COMMAND host_pad_slots_test)
+set_tests_properties(host_pad_slots_test PROPERTIES SKIP_RETURN_CODE 77)
+
+# rumble_owner_test - the pair of a mod-driven rumble slot and whose it is
+# (core/input/host_rumble.c), with two threads driving one slot. The pad
+# and the input layer are stubs; SDL supplies the atomics.
+if(NOT WIN32 AND TARGET SDL3::SDL3-static)
+    add_executable(rumble_owner_test
+        rumble_owner_test.c
+        ${CMAKE_SOURCE_DIR}/core/input/host_rumble.c
+        ${CMAKE_SOURCE_DIR}/core/input/rumble_response.c
+        ${CMAKE_SOURCE_DIR}/core/input/rumble_motor.c)
+    target_include_directories(rumble_owner_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/host
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+    target_link_libraries(rumble_owner_test PRIVATE SDL3::SDL3-static Threads::Threads m)
+    set_target_properties(rumble_owner_test PROPERTIES C_STANDARD 11)
+    add_test(NAME rumble_owner_test COMMAND rumble_owner_test)
+    set_tests_properties(rumble_owner_test PROPERTIES LABELS "mods")
+endif()
+
+# pad_invert_test - an inverted stick axis at both ends of SDL's range, over a
+# virtual gamepad. The TU includes PsyX_pad.cpp and stubs its other
+# dependencies.
+add_executable(pad_invert_test pad_invert_test.cpp)
+target_include_directories(pad_invert_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/pad)
+target_link_libraries(pad_invert_test PRIVATE SDL3::SDL3-static)
+set_target_properties(pad_invert_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME pad_invert_test COMMAND pad_invert_test)
+
 # stick_response_test - --stick-response's mappings over the whole SDL axis
 # range, console against the measured table data/stick-response/
 # (tools/stick_response_measure.py). SDL-free: stick_response.c alone.
@@ -754,11 +925,14 @@ add_test(NAME stick_response_test COMMAND stick_response_test
 # memcard_test - the host memory card against killed and failed writes and
 # against card files it did not create (atomic replacement, the libmcrd and
 # BIOS error paths, set-aside of unknown files, read-only headered images,
-# in-place frame writes, the card guard). POSIX only: the cases fork.
+# in-place frame writes, the card guard) and the backup before a write that
+# follows a savestate load. POSIX only: the cases fork.
 if(NOT WIN32)
     add_executable(memcard_test
         memcard_test.c
         ${CMAKE_SOURCE_DIR}/core/host/memcard.c
+        ${CMAKE_SOURCE_DIR}/core/host/card_backup.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_save_path.c
         ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
         ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
         ${CMAKE_SOURCE_DIR}/core/config/paths.c
@@ -1062,6 +1236,39 @@ set_target_properties(mod_hostctl_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_hostctl_test COMMAND mod_hostctl_test)
 set_tests_properties(mod_hostctl_test PROPERTIES LABELS "mods")
 
+# mod_hostctl_save_test - the config file after a player and two mods wrote
+# one row and one mod was switched off, in every order of the four, through the
+# real request queue, registry, settings writer and config file. Includes
+# mod_host_control.c whole; the option parser reads each file back.
+add_executable(mod_hostctl_save_test
+    mod_hostctl_save_test.c
+    knob_registry_stubs.c
+    ${CMAKE_SOURCE_DIR}/core/config/options.c
+    ${CMAKE_SOURCE_DIR}/core/config/pose_text.c
+    ${CMAKE_SOURCE_DIR}/core/launcher/update_check.c
+    ${CMAKE_SOURCE_DIR}/core/ui/overlay_anchor.c
+    ${CMAKE_SOURCE_DIR}/core/config/knob_registry.c
+    ${CMAKE_SOURCE_DIR}/core/config/knob_request.c
+    ${CMAKE_SOURCE_DIR}/core/config/settings_save.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/render_res.c
+    ${CMAKE_SOURCE_DIR}/core/config/config.c
+    ${CMAKE_SOURCE_DIR}/core/config/config_schema.c
+    ${CMAKE_SOURCE_DIR}/core/input/keymap.c
+    ${CMAKE_SOURCE_DIR}/core/input/stick_response.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+target_include_directories(mod_hostctl_save_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/mods)
+target_compile_definitions(mod_hostctl_save_test PRIVATE OPENPETE_ENGINE_BUILD)
+target_link_libraries(mod_hostctl_save_test PRIVATE SDL3::SDL3-static Threads::Threads m)
+set_target_properties(mod_hostctl_save_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_hostctl_save_test COMMAND mod_hostctl_save_test)
+set_tests_properties(mod_hostctl_save_test PROPERTIES LABELS "mods")
+
 # knob_queue_test - the knob request queue (core/config/knob_request.c)
 # and the camera-lock pose mailbox (core/ui/camlock.c): queue order,
 # same-row coalescing, fires, re-queue inside a drain, the writer stamp;
@@ -1111,6 +1318,7 @@ endif()
 # services are stubs.
 add_executable(mod_save_block_test
     mod_save_block_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_save_path.c
     ${CMAKE_SOURCE_DIR}/core/host/sha256.c
     ${CMAKE_SOURCE_DIR}/core/config/paths.c
     ${CMAKE_SOURCE_DIR}/core/diag/log.c)
@@ -1134,6 +1342,7 @@ set_tests_properties(mod_save_block_test PROPERTIES LABELS "mods")
 if(NOT WIN32)
     add_executable(mod_save_pend_test
         mod_save_pend_test.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_save_path.c
         ${CMAKE_SOURCE_DIR}/core/host/sha256.c
         ${CMAKE_SOURCE_DIR}/core/config/paths.c
         ${CMAKE_SOURCE_DIR}/core/diag/log.c)
@@ -1178,8 +1387,10 @@ set_target_properties(mod_texture_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_texture_test COMMAND mod_texture_test)
 set_tests_properties(mod_texture_test PROPERTIES LABELS "mods")
 
-# mod_save_sidecar_test - the per-card .modsave file (core/mods/mod_save.c)
-# on disk: a sidecar that exists but cannot be read (mode 0200) is
+# mod_save_sidecar_test - a card's save-record file (core/mods/mod_save.c)
+# on disk: the games of one card keep their records apart in it, what this
+# program does not know is carried through a write, and each game takes its
+# own out of the file of earlier programs; a sidecar that exists but cannot be read (mode 0200) is
 # byte-identical after a save and is merged into once readable; two
 # processes holding one card directory each keep the other's snapshots,
 # in sequence and saving concurrently under the lock. Includes the module
@@ -1188,6 +1399,7 @@ set_tests_properties(mod_texture_test PROPERTIES LABELS "mods")
 if(NOT WIN32)
     add_executable(mod_save_sidecar_test
         mod_save_sidecar_test.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_save_path.c
         ${CMAKE_SOURCE_DIR}/core/host/sha256.c
         ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
         ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
@@ -1201,6 +1413,81 @@ if(NOT WIN32)
     add_test(NAME mod_save_sidecar_test
              COMMAND mod_save_sidecar_test ${CMAKE_CURRENT_BINARY_DIR}/mod_save_sidecar_test.d)
     set_tests_properties(mod_save_sidecar_test PROPERTIES LABELS "mods")
+endif()
+
+# level_sky_test - the sky of a custom level's data file
+# (games/spyro-1/mods/level_sky.h) under damaged sizes, counts and lengths.
+add_executable(level_sky_test level_sky_test.c)
+target_include_directories(level_sky_test PRIVATE ${CMAKE_SOURCE_DIR}/games/spyro-1/mods)
+set_target_properties(level_sky_test PROPERTIES C_STANDARD 11)
+add_test(NAME level_sky_test COMMAND level_sky_test)
+set_tests_properties(level_sky_test PROPERTIES LABELS "mods")
+
+# mod_wad_overlay_test - a level override serves a whole load or none of it
+# (games/spyro-1/mods/mod_wad_overlay.c): the file cut, removed or unreadable
+# between the reads of one load. POSIX only: chmod.
+if(NOT WIN32)
+    add_executable(mod_wad_overlay_test
+        mod_wad_overlay_test.c
+        ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+    target_include_directories(mod_wad_overlay_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt
+        ${CMAKE_SOURCE_DIR}/games/spyro-1/mods)
+    set_target_properties(mod_wad_overlay_test PROPERTIES C_STANDARD 11)
+    add_test(NAME mod_wad_overlay_test
+             COMMAND mod_wad_overlay_test ${CMAKE_CURRENT_BINARY_DIR}/mod_wad_overlay_test.d)
+    set_tests_properties(mod_wad_overlay_test PROPERTIES LABELS "mods")
+endif()
+
+# damaged_input_test - the readers that are functions of their bytes alone
+# (TOML, the bk2 input log, SPIR-V, the WAV header, a custom level's sky)
+# over a small sample of each cut at every length and with every byte
+# replaced by every value, each input ending at a guard page. About a second.
+# POSIX only: mmap, fork, fmemopen.
+if(NOT WIN32)
+    add_executable(damaged_input_test
+        damaged_input_test.c
+        ${CMAKE_SOURCE_DIR}/core/record/bk2_movie.c
+        ${CMAKE_SOURCE_DIR}/core/host/wav_loader.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c
+        ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c
+        ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c)
+    target_include_directories(damaged_input_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/host
+        ${CMAKE_SOURCE_DIR}/core/mods
+        ${CMAKE_SOURCE_DIR}/games/spyro-1/mods
+        ${CMAKE_SOURCE_DIR}/third_party/miniz)
+    target_link_libraries(damaged_input_test PRIVATE SDL3::SDL3-static)
+    set_target_properties(damaged_input_test PROPERTIES C_STANDARD 11)
+    add_test(NAME damaged_input_test COMMAND damaged_input_test)
+    set_tests_properties(damaged_input_test PROPERTIES TIMEOUT 300)
+endif()
+
+# mod_config_write_test - the Mods panel's edit of a mod's config.toml
+# (core/mods/mod_config.c) on disk: other lines are kept, an absent file is
+# created, one that cannot be read is left as it is. POSIX only: chmod.
+if(NOT WIN32)
+    add_executable(mod_config_write_test
+        mod_config_write_test.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_config.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+        ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c
+        ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+    target_include_directories(mod_config_write_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/mods)
+    set_target_properties(mod_config_write_test PROPERTIES C_STANDARD 11)
+    add_test(NAME mod_config_write_test
+             COMMAND mod_config_write_test ${CMAKE_CURRENT_BINARY_DIR}/mod_config_write_test.d)
+    set_tests_properties(mod_config_write_test PROPERTIES LABELS "mods")
 endif()
 
 # text_moby_id_test - the HUD text-glyph provenance table
@@ -1424,9 +1711,20 @@ target_include_directories(mod_material_resolve_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include/psxrt
     ${CMAKE_SOURCE_DIR}/core/mods)
 target_compile_definitions(mod_material_resolve_test PRIVATE OPENPETE_ENGINE_BUILD)
+target_link_libraries(mod_material_resolve_test PRIVATE Threads::Threads)
 set_target_properties(mod_material_resolve_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_material_resolve_test COMMAND mod_material_resolve_test)
 set_tests_properties(mod_material_resolve_test PROPERTIES LABELS "mods")
+
+# mod_copies_test - which of several copies of one mod loads
+# (core/mods/mod_copies.c): the version order and the choice.
+add_executable(mod_copies_test
+    mod_copies_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_copies.c)
+target_include_directories(mod_copies_test PRIVATE ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_copies_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_copies_test COMMAND mod_copies_test)
+set_tests_properties(mod_copies_test PROPERTIES LABELS "mods")
 
 # mod_games_test - the games a mod names besides the one it runs on
 # (core/mods/mod_games.c): list merging and limits, the route of a disc call
@@ -1441,6 +1739,21 @@ target_include_directories(mod_games_test PRIVATE
 set_target_properties(mod_games_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_games_test COMMAND mod_games_test)
 set_tests_properties(mod_games_test PROPERTIES LABELS "mods")
+
+# mod_mat_keys_test - the keys of a manifest's [[material]] row
+# (core/mods/mod_mat_keys.c): every key the Modding page's table names is in
+# the list and none besides, a manifest of known keys reports nothing, each
+# unknown key is reported once with its first row and the nearest known key.
+add_executable(mod_mat_keys_test
+    mod_mat_keys_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
+    ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+target_include_directories(mod_mat_keys_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_mat_keys_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_mat_keys_test
+         COMMAND mod_mat_keys_test ${CMAKE_SOURCE_DIR}/docs/src/modding/shaders.md)
+set_tests_properties(mod_mat_keys_test PROPERTIES LABELS "mods")
 
 # mod_object_test - a mod's compiled object against its stamp
 # (core/mods/mod_object.c): an emptied, cut or missing object is stale, a
@@ -1527,6 +1840,7 @@ add_test(NAME boot_memfill_test COMMAND boot_memfill_test)
 add_executable(exe_loader_cap_test
     exe_loader_cap_test.cpp
     ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
     ${CMAKE_SOURCE_DIR}/core/psx/disc_image.c
     ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
     ${CMAKE_SOURCE_DIR}/core/runtime/openpete_time.c
@@ -1544,10 +1858,12 @@ add_test(NAME exe_loader_cap_test COMMAND exe_loader_cap_test)
 # disc_ingest_resolve_test - the .bin a disc path resolves to, which the
 # library's ingest copies and reads the serial from: a cue's FILE line wins
 # over another game's .bin beside it or a subdirectory, the first of several
-# FILE lines is taken, and two unnamed .bin files resolve to nothing.
+# FILE lines is taken, two unnamed .bin files resolve to nothing, and names
+# outside ASCII resolve and open.
 add_executable(disc_ingest_resolve_test
     disc_ingest_resolve_test.cpp
     ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
     ${CMAKE_SOURCE_DIR}/core/psx/disc_image.c
     ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
     ${CMAKE_SOURCE_DIR}/core/runtime/openpete_time.c
@@ -1558,6 +1874,9 @@ target_include_directories(disc_ingest_resolve_test PRIVATE
 target_link_libraries(disc_ingest_resolve_test PRIVATE SDL3::SDL3-static)
 if(WIN32)
     target_link_libraries(disc_ingest_resolve_test PRIVATE winmm)
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/openpete_manifest.rc
+         "1 24 \"${CMAKE_SOURCE_DIR}/games/common/openpete.manifest\"\n")
+    target_sources(disc_ingest_resolve_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/openpete_manifest.rc)
 endif()
 set_target_properties(disc_ingest_resolve_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME disc_ingest_resolve_test COMMAND disc_ingest_resolve_test)
@@ -1590,6 +1909,7 @@ add_executable(disc_cache_short_read_test
     ${CMAKE_SOURCE_DIR}/core/psx/disc_image.c
     ${CMAKE_SOURCE_DIR}/core/psx/disc_fs_probe.c
     ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
     ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
     ${CMAKE_SOURCE_DIR}/core/runtime/openpete_time.c
     ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
@@ -1616,6 +1936,7 @@ if(NOT WIN32)
         ${CMAKE_SOURCE_DIR}/core/psx/disc_cache.c
         ${CMAKE_SOURCE_DIR}/core/psx/disc_fs_probe.c
         ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+        ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
         ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
         ${CMAKE_SOURCE_DIR}/core/runtime/openpete_time.c
         ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
@@ -1651,6 +1972,7 @@ add_executable(disc_image_test
     ${CMAKE_SOURCE_DIR}/core/psx/disc_cache.c
     ${CMAKE_SOURCE_DIR}/core/psx/disc_fs_probe.c
     ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
     ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
     ${CMAKE_SOURCE_DIR}/core/runtime/openpete_time.c
     ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
@@ -1682,6 +2004,7 @@ add_executable(disc_build_test
     ${CMAKE_SOURCE_DIR}/core/psx/disc_cache.c
     ${CMAKE_SOURCE_DIR}/core/psx/disc_fs_probe.c
     ${CMAKE_SOURCE_DIR}/core/psx/exe_loader.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
     ${CMAKE_SOURCE_DIR}/core/host/sha256.c
     ${CMAKE_SOURCE_DIR}/core/diag/disc_trace.c
     ${CMAKE_SOURCE_DIR}/core/diag/error_ids.c
@@ -1719,6 +2042,35 @@ target_include_directories(sfx_smpl_walk_test PRIVATE
 target_link_libraries(sfx_smpl_walk_test PRIVATE SDL3::SDL3-static)
 set_target_properties(sfx_smpl_walk_test PROPERTIES C_STANDARD 11)
 add_test(NAME sfx_smpl_walk_test COMMAND sfx_smpl_walk_test)
+
+# music_override_test - the frame of its WAV a music override starts at: the
+# first one, one inside the file and one past its end.
+add_executable(music_override_test
+    music_override_test.c
+    ${CMAKE_SOURCE_DIR}/core/host/music_override.c
+    ${CMAKE_SOURCE_DIR}/core/host/wav_loader.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
+target_include_directories(music_override_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/host)
+target_link_libraries(music_override_test PRIVATE SDL3::SDL3-static)
+set_target_properties(music_override_test PROPERTIES C_STANDARD 11)
+add_test(NAME music_override_test COMMAND music_override_test)
+
+# wav_loader_test - the WAV header walk ends on a chunk size that runs past
+# the file: the step alone under a 32-bit and a 64-bit seek, then the loader
+# over whole, damaged and cut files.
+add_executable(wav_loader_test
+    wav_loader_test.c
+    ${CMAKE_SOURCE_DIR}/core/host/wav_loader.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(wav_loader_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/host)
+target_link_libraries(wav_loader_test PRIVATE SDL3::SDL3-static)
+set_target_properties(wav_loader_test PROPERTIES C_STANDARD 11)
+add_test(NAME wav_loader_test COMMAND wav_loader_test)
 
 # sfx_pack_game_dir_test - the default sound pack folder is read as its
 # <game id>/ subfolder, and its own files on Spyro 1 only: a Spyro 1 pack in
@@ -1782,6 +2134,70 @@ target_compile_options(spual_interp_test PRIVATE -Wno-unused-parameter -Wno-mayb
 set_target_properties(spual_interp_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME spual_interp_test COMMAND spual_interp_test)
 
+# music_stream_test - the song the host plays for the guest's music stream
+# across a rewind's replay, a speculation and a loaded state file.
+add_executable(music_stream_test
+    music_stream_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/psyq/music_stream.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
+target_include_directories(music_stream_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/games/common/psyq
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(music_stream_test PROPERTIES C_STANDARD 11)
+target_link_libraries(music_stream_test PRIVATE SDL3::SDL3-static)
+add_test(NAME music_stream_test COMMAND music_stream_test)
+
+# state_stores_test - the id that names a state file to the host stores, from
+# its bytes and from the file, and the rows a save and a load reach.
+add_executable(state_stores_test
+    state_stores_test.c
+    ${CMAKE_SOURCE_DIR}/core/record/state_stores.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(state_stores_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/host
+    ${CMAKE_SOURCE_DIR}/third_party/xxhash
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+set_target_properties(state_stores_test PROPERTIES C_STANDARD 11)
+target_link_libraries(state_stores_test PRIVATE SDL3::SDL3-static)
+add_test(NAME state_stores_test COMMAND state_stores_test)
+
+# spual_state_test - the SPU's exported state: a file's values that would index
+# outside the SPU's memory are refused by name, the volumes read back from a
+# restored state, and override serials that no other process gives. The TU
+# includes PsyX_SPUAL.cpp and stubs its other dependencies.
+add_executable(spual_state_test spual_state_test.cpp
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio/PsyX_SPUEnvelope.cpp)
+target_include_directories(spual_state_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio
+    ${OPENAL_INCLUDE_DIR})
+target_link_libraries(spual_state_test PRIVATE SDL3::SDL3-static ${OPENAL_LIBRARY})
+target_compile_options(spual_state_test PRIVATE -Wno-unused-parameter -Wno-maybe-uninitialized)
+set_target_properties(spual_state_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME spual_state_test COMMAND spual_state_test)
+
+# spual_loop_window_test - the loop window the sample decoder reports, for a
+# loop from the first block, from a later one and of one block. The TU includes
+# PsyX_SPUAL.cpp and stubs its other dependencies.
+add_executable(spual_loop_window_test spual_loop_window_test.cpp
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio/PsyX_SPUEnvelope.cpp)
+target_include_directories(spual_loop_window_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio
+    ${OPENAL_INCLUDE_DIR})
+target_link_libraries(spual_loop_window_test PRIVATE SDL3::SDL3-static ${OPENAL_LIBRARY})
+target_compile_options(spual_loop_window_test PRIVATE -Wno-unused-parameter -Wno-maybe-uninitialized)
+set_target_properties(spual_loop_window_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME spual_loop_window_test COMMAND spual_loop_window_test)
+
 # spual_keyon_test - the SPU's key-on timeline against values measured on
 # consoles: the service on a two-sample grid, the first envelope step four
 # samples later, the three header reads, and key-off, restart and loop beside
@@ -1798,6 +2214,23 @@ target_link_libraries(spual_keyon_test PRIVATE SDL3::SDL3-static ${OPENAL_LIBRAR
 target_compile_options(spual_keyon_test PRIVATE -Wno-unused-parameter -Wno-maybe-uninitialized)
 set_target_properties(spual_keyon_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME spual_keyon_test COMMAND spual_keyon_test)
+
+# spual_device_test - which output device the SPU opens: none when OpenAL
+# lists only its null device or nothing, and no context on a null device the
+# default open yields. The TU includes PsyX_SPUAL.cpp and stubs its other
+# dependencies.
+add_executable(spual_device_test spual_device_test.cpp
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio/PsyX_SPUEnvelope.cpp)
+target_include_directories(spual_device_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio
+    ${OPENAL_INCLUDE_DIR})
+target_link_libraries(spual_device_test PRIVATE SDL3::SDL3-static ${OPENAL_LIBRARY})
+target_compile_options(spual_device_test PRIVATE -Wno-unused-parameter -Wno-maybe-uninitialized)
+set_target_properties(spual_device_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME spual_device_test COMMAND spual_device_test)
 
 # spual_voice_start_test - how an SPU voice starts: the grid key-ons are
 # serviced on, the wait, the header reads, the silent samples, the head's

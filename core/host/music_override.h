@@ -44,8 +44,9 @@ void music_override_shutdown(void);
  * to the game layer's virtual CD head, not to this module.
  * @param track_index Music table index, 0 to 63.
  * @param start_sector The stream's LBA, used only in the log line.
+ * @param at_sec Seconds into the WAV to start at; past its end plays silence.
  * @return 1 when playback started, 0 to fall back to the XA path. */
-int  music_override_try_start(int track_index, int start_sector);
+int  music_override_try_start(int track_index, int start_sector, double at_sec);
 
 /** @brief Start WAV playback of an explicit file in place of a starting music stream.
  *
@@ -54,8 +55,9 @@ int  music_override_try_start(int track_index, int start_sector);
  * header is latched until the path changes.
  * @param path WAV file path; NULL or "" returns 0.
  * @param start_sector The stream's LBA, used only in the log line.
+ * @param at_sec Seconds into the WAV to start at; past its end plays silence.
  * @return 1 when playback started, 0 to fall back to the XA path. */
-int  music_override_try_start_path(const char* path, int start_sector);
+int  music_override_try_start_path(const char* path, int start_sector, double at_sec);
 /** @brief End override playback: the streaming worker drops its stream and the render's host stream empties.
  *
  * No-op while no override is active. */
@@ -69,9 +71,9 @@ int  music_override_is_active(void);
  * Chunks of up to 8192 sample frames come from what the streaming worker
  * has read ahead, and the worker is woken to read more; the render
  * consumes them per output sample in guest time, after the SPU main
- * volume. Once the WAV is exhausted the stream drains to silence. Looping is the game's: it re-issues the stream read when the CD
- * head passes the track end, which restarts playback from frame 0. No-op
- * while no override is active. Called on every CdSync thunk. */
+ * volume. Once the WAV is exhausted the stream drains to silence. Looping is the
+ * game's: it re-issues the stream read at the track's start when the CD head
+ * passes the track end, which restarts playback from frame 0. No-op while no override is active. Called on every CdSync thunk. */
 void music_override_pump(void);
 
 /** @brief Set the game-driven music gain, applied unless a forced gain is set.

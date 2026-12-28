@@ -19,6 +19,7 @@
 #include "openpete_disc_trace.h"
 #include "openpete_host_trace.h"
 #include "openpete_log.h"
+#include "openpete_modsave.h"
 #include "openpete_pace_log.h"
 #include "openpete_paths.h"
 #include "openpete_psx.h"
@@ -650,7 +651,7 @@ static void add_config_files(br_members_t* m)
     }
 }
 
-/** @brief Add the press snapshot, the anchor, their card images and `.modsave` bytes. */
+/** @brief Add the press snapshot, the anchor, their card images and save-record bytes. */
 static void add_states(br_members_t* m, const br_job_t* j)
 {
     const struct { const openpete_bugrec_anchor_t* a; const char* pfx; } st[2] = {
@@ -672,7 +673,9 @@ static void add_states(br_members_t* m, const br_job_t* j)
                  * unless a write landed after the game first read it. */
                 add_file(m, a->card_path[p], name, BRM_GUEST);
             if (a->modsave[p]) {
-                snprintf(name, sizeof name, "%scard%d.mcd.modsave", lead, p + 1);
+                char image[32];
+                snprintf(image, sizeof image, "%scard%d.mcd", lead, p + 1);
+                openpete_modsave_path(name, sizeof name, image);
                 br_members_add_copy(m, name, a->modsave[p], a->modsave_len[p], BRM_GUEST);
             }
         }

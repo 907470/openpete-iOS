@@ -7,6 +7,8 @@
 #include "openpete_time.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +62,8 @@ struct disc_image {
     int      tag;
     int      have_root;        /* root_lba / root_size read from the PVD */
     uint32_t root_lba, root_size;
+    /* Per reading path: 1 + the offset of the failed read warned about, 0 when none. */
+    _Atomic uint64_t fault[OPENPETE_DISC_TAG_COUNT];
 };
 
 static disc_image_t* s_game;
@@ -78,9 +82,11 @@ static uint32_t le32(const uint8_t* p) {
  * @param offset First byte.
  * @param dst Receives the bytes.
  * @param len Byte count.
+ * @param err Receives the system's error number when a read failed, 0 at end of file.
  * @return Bytes read; fewer than @p len at end of file or on an error. */
-static size_t file_pread(FILE* fp, uint64_t offset, void* dst, size_t len) {
+static size_t file_pread(FILE* fp, uint64_t offset, void* dst, size_t len, int* err) {
     size_t done = 0;
+    *err = 0;
     while (done < len) {
 #ifdef _WIN32
         HANDLE h = (HANDLE)_get_osfhandle(_fileno(fp));
@@ -92,10 +98,16 @@ static size_t file_pread(FILE* fp, uint64_t offset, void* dst, size_t len) {
         size_t want = len - done;
         if (want > 0x40000000u) want = 0x40000000u;
         DWORD got = 0;
-        if (!ReadFile(h, (uint8_t*)dst + done, (DWORD)want, &got, &ov) || got == 0) break;
+        if (!ReadFile(h, (uint8_t*)dst + done, (DWORD)want, &got, &ov)) {
+            const DWORD e = GetLastError();
+            if (e != ERROR_HANDLE_EOF) *err = (int)e;
+            break;
+        }
+        if (got == 0) break;
         done += got;
 #else
         ssize_t got = pread(fileno(fp), (uint8_t*)dst + done, len - done, (off_t)(offset + done));
+        if (got < 0) *err = errno;
         if (got <= 0) break;
         done += (size_t)got;
 #endif
@@ -168,6 +180,54 @@ uint64_t disc_image_size(const disc_image_t* img) { return img->size; }
 
 uint32_t disc_image_sector_bytes(const disc_image_t* img) { return img->sector_bytes; }
 
+/** @brief Read from the image's file, through a second opening of it when the open one fails.
+ *
+ * A file on a drive or network folder that went away and came back is
+ * readable only through a new opening.
+ * @param img The handle.
+ * @param offset First byte.
+ * @param dst Receives the bytes.
+ * @param len Byte count.
+ * @param err Receives the system's error number, 0 for none.
+ * @return Bytes read. */
+static size_t image_pread(const disc_image_t* img, uint64_t offset, void* dst, size_t len, int* err) {
+    const size_t got = file_pread(img->fp, offset, dst, len, err);
+    if (got == len) return got;
+    FILE* again = fopen(img->bin, "rb");
+    if (!again) return got;
+    const size_t got2 = file_pread(again, offset, dst, len, err);
+    fclose(again);
+    return got2;
+}
+
+/** @brief Warn about a read that came up short, once per reading path until the same place reads whole.
+ *
+ * @param img The handle.
+ * @param tag The path issuing the read.
+ * @param offset The read's first byte.
+ * @param got Bytes read.
+ * @param len Bytes asked for.
+ * @param err The system's error number, 0 when the file ends early. */
+static void note_read(disc_image_t* img, int tag, uint64_t offset, size_t got, size_t len, int err) {
+    if (tag < 0 || tag >= OPENPETE_DISC_TAG_COUNT) tag = OPENPETE_DISC_TAG_NONE;
+    _Atomic uint64_t* const slot = &img->fault[tag];
+    const uint64_t fault = atomic_load(slot);
+    if (got < len && !fault) {
+        char why[128] = "the file ends before it";
+#ifdef _WIN32
+        if (err) snprintf(why, sizeof why, "Windows error %d", err);
+#else
+        if (err) snprintf(why, sizeof why, "%s", strerror(err));
+#endif
+        atomic_store(slot, offset + 1u);
+        OPL_WARN_F("disc", "%s: %zu of %zu bytes read at offset %llu: %s", img->bin, got, len,
+                   (unsigned long long)offset, why);
+    } else if (got == len && fault > offset && fault <= offset + len) {
+        atomic_store(slot, 0u);
+        OPL_INFO_F("disc", "%s: offset %llu reads again", img->bin, (unsigned long long)(fault - 1u));
+    }
+}
+
 int disc_image_read_bytes(disc_image_t* img, uint64_t offset, void* dst,
                           size_t len, int tag) {
     uint8_t* out = (uint8_t*)dst;
@@ -178,12 +238,14 @@ int disc_image_read_bytes(disc_image_t* img, uint64_t offset, void* dst,
     const int cached = img->mode == DISC_READ_CACHED && in_image;
     if (cached) {
         int c = openpete_disc_cache_copy(img->bin, offset, out, in_image, tag);
-        if (c == 1) return in_image == len ? OPENPETE_DISC_HIT : -1;
+        if (c == 1 && in_image == len) return OPENPETE_DISC_HIT;
         if (c == 0) result = OPENPETE_DISC_MISS;
     }
     const int64_t t0 = cached ? op_now() : 0;
-    size_t got = file_pread(img->fp, offset, out, in_image);
+    int err = 0;
+    size_t got = image_pread(img, offset, out, in_image, &err);
     if (got < in_image) memset(out + got, 0, in_image - got);
+    note_read(img, tag, offset, got, len, err);
     if (result == OPENPETE_DISC_MISS)
         openpete_disc_cache_miss_served(tag, offset, in_image, op_now() - t0);
     else if (cached)

@@ -1,0 +1,13 @@
+The supersampled --resolution arm draws the scene under the window picture's mapping, which equals the base's own while no bar stands beside the picture.
+Rows: spyro-1:base-ssaa=FAIL:pixels spyro-1:base=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24798,5 +24798,6 @@
+         native_terrain_key_pass(&view, kw, kh);
+         rhi_begin_render_target(s_nr.dev, s_nr.ss_rtt, 0.0f, 0.0f, 0.0f, 1.0f);
+-        drew = draw_scene_with_matview(&view);
++        const nr_view window = nr_view_panel();
++        drew = draw_scene_with_matview(&window);
+         rhi_end_render_target(s_nr.dev, s_nr.ss_rtt);
+         if (drew) {

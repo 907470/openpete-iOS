@@ -139,6 +139,25 @@ class TimingLockTest(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "True child")
         self.assertFalse(timing_lock.state()["held"])
 
+    def test_run_states_its_question_and_its_length(self):
+        def run(*more):
+            r = subprocess.run([sys.executable, os.path.join(BENCH, "timing_lock.py"), "run", "--purpose", "p"] + list(more) +
+                               ["--", sys.executable, "-c", "import sys, time; sys.path.insert(0, %r); import timing_lock;"
+                                "time.sleep(1.2); print(timing_lock.describe(timing_lock.state())); sys.exit(3)" % BENCH],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 3, r.stderr)
+            return r
+        self.assertIn("REMINDER", run().stderr)
+        r = run("--question", "lands under 1%", "--minutes", "0.01")
+        self.assertNotIn("REMINDER", r.stderr)
+        self.assertIn("OVER PLAN: p has held the window", r.stderr)
+        self.assertIn("OVER PLAN", r.stdout)
+        self.assertNotIn("OVER PLAN", run("--question", "q", "--minutes", "30").stderr)
+        with open(os.path.join(self.dir, "timing-history.tsv")) as f:
+            rows = [line.rstrip("\n").split("\t") for line in f]
+        self.assertEqual([(w[2], w[3], w[5], w[6]) for w in rows],
+                         [("p", "-", "3", "-"), ("p", "0.01", "3", "lands under 1%"), ("p", "30", "3", "q")])
+
     def test_acquire_release_detached(self):
         tl = os.path.join(BENCH, "timing_lock.py")
         r = subprocess.run([sys.executable, tl, "acquire", "--purpose", "multi", "--ttl", "60"],

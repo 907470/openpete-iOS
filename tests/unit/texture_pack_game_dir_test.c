@@ -35,7 +35,13 @@
  * contest's joined-box ranking; a mirror that fails the check then passes
  * after the generation steps; block-only ranking outside the 2D feed; the
  * dump's sprite names and index.tsv rows across uploads and sessions; one
- * end-to-end match counted as a sprite serve in the served census. */
+ * end-to-end match counted as a sprite serve in the served census.
+ *
+ * Pause cases (case_pause): the uploads Spyro 1 and Spyro 2 make over a
+ * level's 512x256 texture block when a pause opens and closes. The part of
+ * the block the pause leaves alone keeps its identity, the whole block has
+ * it back after the bytes return, bytes that differ in one texel give
+ * nothing back, and the state section carries a block overwritten in part. */
 #include "../../core/host/texture_pack.c"
 
 /* Stub VRAM images: the PsyX mirror, the model and the composed image, and
@@ -54,8 +60,10 @@ int PsyX_VRAM_Snapshot(void *dst, unsigned int dst_size) {
     memcpy(dst, s_mirror, sizeof s_mirror);
     return 0;
 }
-/** @brief PsyCross stub: copies a rect of the mirror tightly. */
+static int s_reads;   /* GR_ReadVRAM calls */
+/** @brief PsyCross stub: copies a rect of the mirror tightly and counts the call. */
 void GR_ReadVRAM(unsigned short *dst, int x, int y, int dst_w, int dst_h) {
+    s_reads++;
     for (int r = 0; r < dst_h; r++)
         memcpy(dst + (size_t)r * dst_w, s_mirror + (size_t)(y + r) * OPENPETE_VRAM_W + x, (size_t)dst_w * 2);
 }
@@ -635,6 +643,203 @@ static void case_served(void) {
     CHECK(seen == 1, "served: the census names the file, the upload and the thread");
 }
 
+/* The level block of the pause cases, 512x256 halfwords, and a scratch rect. */
+#define BLKW 512
+#define BLKH 256
+static uint16_t s_blk[BLKW * BLKH], s_rect[BLKW * BLKH];
+
+/** @brief Announce a load to the registry and then write it into the three VRAM images, the order PsyCross keeps.
+ * @param x Left column. @param y Top row. @param w Width. @param h Height. @param src The rows, tight. */
+static void vram_load(int x, int y, int w, int h, const uint16_t *src) {
+    uint16_t *img[3] = { s_mirror, s_model, s_comp };
+    texture_pack_on_load(x, y, w, h, src, w);
+    for (int i = 0; i < 3; i++)
+        for (int r = 0; r < h; r++) memcpy(img[i] + (size_t)(y + r) * OPENPETE_VRAM_W + x, src + (size_t)r * w, (size_t)w * 2);
+}
+/** @brief Load a rect filled from a seed. */
+static void vram_junk(int x, int y, int w, int h, unsigned seed) {
+    for (int i = 0; i < w * h; i++) s_rect[i] = (uint16_t)((seed + (unsigned)i) * 2654435761u >> 9);
+    vram_load(x, y, w, h, s_rect);
+}
+/** @brief Announce a MoveImage to the registry and then make it in the three VRAM images. */
+static void vram_move(int sx, int sy, int w, int h, int dx, int dy) {
+    uint16_t *img[3] = { s_mirror, s_model, s_comp };
+    texture_pack_on_move(sx, sy, w, h, dx, dy);
+    for (int i = 0; i < 3; i++)
+        for (int r = 0; r < h; r++)
+            memmove(img[i] + (size_t)(dy + r) * OPENPETE_VRAM_W + dx, img[i] + (size_t)(sy + r) * OPENPETE_VRAM_W + sx, (size_t)w * 2);
+}
+/** @brief Load the level block's own bytes back on a part of it, one halfword changed when flip is set. */
+static void vram_give_back(int w, int h, int flip) {
+    for (int r = 0; r < h; r++) memcpy(s_rect + (size_t)r * w, s_blk + (size_t)r * BLKW, (size_t)w * 2);
+    s_rect[(size_t)w * h / 2] ^= (uint16_t)flip;
+    vram_load(512, 0, w, h, s_rect);
+}
+/** @brief Return the upload hash an 8x8 texel box at VRAM column px (of a 4 bpp page there) and row y resolves to, 0 for none. */
+static uint64_t hash_at(int px, int u, int y) {
+    texture_pack_id id;
+    return texture_pack_resolve(px, 0, CLX, CLY, 4, u, y, u + 7, y + 7, &id) ? id.thash : 0;
+}
+/** @brief Make Spyro 1's pause uploads: four quarter-width screen copies and a grey palette row. */
+static void s1_pause(unsigned seed) {
+    for (int i = 0; i < 4; i++) vram_junk(512 + 64 * i, 0, 64, 224, seed + (unsigned)i * 77u);
+    vram_junk(512, 224, 32, 1, seed + 5u);
+}
+
+/** @brief A pause's uploads over a level's texture block, and the bytes put back. */
+static void case_pause(void) {
+    static uint8_t sec[4096], old[4096];
+    s_bound = 0;
+    texture_pack_on_clear(0, 0, OPENPETE_VRAM_W, OPENPETE_VRAM_H);
+    for (int i = 0; i < BLKW * BLKH; i++) s_blk[i] = (uint16_t)((unsigned)i * 40503u >> 3);
+    const uint64_t t = XXH3_64bits(s_blk, sizeof s_blk);
+    vram_load(512, 0, BLKW, BLKH, s_blk);
+    CHECK(hash_at(512, 0, 0) == t && hash_at(960, 0, 100) == t, "pause: the block resolves before the pause");
+    const unsigned whole = texture_pack_state_size();
+    CHECK(texture_pack_state_save(old, sizeof old) == whole, "pause: section of the whole block");
+    for (unsigned round = 0; round < 2; round++) {
+        s1_pause(round * 1000u + 1u);
+        CHECK(hash_at(768, 0, 0) == t && hash_at(960, 0, 100) == t && hash_at(512, 0, 230) == t,
+              "pause %u: the part no upload touched keeps the block's identity", round);
+        CHECK(hash_at(512, 0, 0) != t && hash_at(512, 0, 0) != 0 && hash_at(704, 252, 10) == 0,
+              "pause %u: the overwritten part does not", round);
+        vram_give_back(256, 225, 0);
+        CHECK(hash_at(512, 0, 0) == t && hash_at(704, 252, 10) == t && hash_at(512, 0, 220) == t && hash_at(960, 0, 100) == t,
+              "pause %u: the bytes put back give the block its identity back", round);
+        CHECK(texture_pack_state_size() == whole, "pause %u: the block is the one live entry again", round);
+    }
+    s1_pause(9u);
+    vram_give_back(256, 225, 1);
+    CHECK(hash_at(512, 0, 0) != t && hash_at(960, 0, 100) == t, "pause: one other texel put back gives nothing back");
+    vram_give_back(256, 225, 0);
+    CHECK(hash_at(512, 0, 0) == t, "pause: the right bytes after the wrong ones do");
+    /* Spyro 2: a panel upload, a window copied out of the framebuffer, and
+     * the restore in a third rect. */
+    vram_junk(0, 0, 512, 256, 3u);
+    vram_junk(512, 128, 192, 64, 4u);
+    vram_move(0, 100, 256, 108, 512, 12);
+    CHECK(hash_at(768, 0, 0) == t && hash_at(512, 0, 30) != t, "pause, copied window: only the overwritten part is lost");
+    vram_give_back(256, 224, 0);
+    CHECK(hash_at(512, 0, 30) == t && hash_at(768, 0, 0) == t, "pause, copied window: the block is whole again");
+    /* The bytes return by a MoveImage from where they were put aside. */
+    vram_move(512, 0, 64, 64, 0, 256);
+    vram_junk(512, 0, 64, 64, 6u);
+    CHECK(hash_at(512, 0, 0) != t, "pause, moved back: overwritten");
+    vram_move(0, 256, 64, 64, 512, 0);
+    CHECK(hash_at(512, 0, 0) == t, "pause, moved back: whole");
+    /* A state taken inside the pause, loaded into a registry that holds none of it. */
+    texture_pack_on_clear(0, 0, 512, 512);
+    s1_pause(11u);
+    const uint64_t shot = hash_at(512, 0, 0);
+    const unsigned n = texture_pack_state_save(sec, sizeof sec);
+    CHECK(n == texture_pack_state_size() && n > whole, "pause state: section written (%u bytes)", n);
+    texture_pack_on_clear(0, 0, OPENPETE_VRAM_W, OPENPETE_VRAM_H);
+    CHECK(hash_at(960, 0, 100) == 0 && texture_pack_state_apply(sec, n) == 0, "pause state: applied");
+    texture_pack_on_restore();
+    CHECK(hash_at(960, 0, 100) == t && hash_at(512, 0, 0) == shot && shot != 0, "pause state: both identities are back");
+    vram_give_back(256, 225, 0);
+    CHECK(hash_at(512, 0, 0) == t && hash_at(960, 0, 100) == t, "pause state: the pause closes after the load");
+    /* A state without the section proves nothing about a part overwritten in
+     * another timeline; a section of whole entries reads as before. */
+    s1_pause(12u);
+    CHECK(texture_pack_state_apply(NULL, 0) == 0, "no section: accepted");
+    texture_pack_on_restore();
+    CHECK(hash_at(960, 0, 100) == 0, "no section: a block that fails its re-hash is dropped");
+    vram_load(512, 0, BLKW, BLKH, s_blk);
+    s1_pause(13u);
+    CHECK(texture_pack_state_apply(old, whole) == 0 && hash_at(512, 0, 0) == t, "whole section: the block is whole");
+    texture_pack_on_restore();
+    CHECK(hash_at(512, 0, 0) == 0, "whole section: a block whose bytes are not there is dropped");
+}
+
+/** @brief Return the upload hash the four texels of VRAM halfword (x, y) resolve to, x below 64 and y below 256, 0 for none. */
+static uint64_t hash_px(int x, int y) {
+    texture_pack_id id;
+    return texture_pack_resolve(0, 0, CLX, CLY, 4, 4 * x, y, 4 * x + 3, y, &id) ? id.thash : 0;
+}
+/** @brief MoveImage programs: a rect that overlaps itself, and a damaged entry that travels. */
+static void case_move(void) {
+    const uint16_t ab[2] = { 11, 22 }, row[4] = { 1, 2, 3, 4 }, other = 9;
+    const uint64_t t = XXH3_64bits(ab, sizeof ab), one = XXH3_64bits(ab, 2), tr = XXH3_64bits(row, sizeof row);
+    texture_pack_on_clear(0, 0, OPENPETE_VRAM_W, OPENPETE_VRAM_H);
+    /* Row 1 is written before it is read as the source of row 2. */
+    vram_load(0, 0, 1, 2, ab);
+    vram_move(0, 0, 1, 2, 0, 1);
+    CHECK(s_mirror[2 * OPENPETE_VRAM_W] == 11 && hash_px(0, 2) != t && hash_px(0, 1) != t,
+          "move down onto itself: no texel resolves to an upload it does not hold");
+    /* The first copy takes the slot of the entry the destination killed,
+     * which the walk has yet to reach. */
+    texture_pack_on_clear(0, 0, OPENPETE_VRAM_W, OPENPETE_VRAM_H);
+    vram_load(0, 2, 1, 1, &ab[0]);
+    vram_load(0, 1, 1, 1, &ab[1]);
+    vram_move(0, 1, 1, 2, 0, 0);
+    CHECK(s_mirror[0] == 22 && hash_px(0, 0) != one, "move up onto itself: no entry is copied twice");
+    CHECK(hash_px(0, 2) == one, "move up onto itself: the source row the copy left alone keeps its identity");
+    texture_pack_on_clear(0, 0, OPENPETE_VRAM_W, OPENPETE_VRAM_H);
+    vram_load(0, 10, 4, 1, row);
+    s_reads = 0;
+    vram_move(0, 10, 4, 1, 16, 20);
+    CHECK(s_reads == 0 && hash_px(16, 20) == tr, "move: nothing damaged at the destination, no VRAM read (%d)", s_reads);
+    vram_load(1, 10, 1, 1, &other);
+    vram_move(0, 10, 4, 1, 32, 30);
+    CHECK(hash_px(32, 30) == tr && hash_px(33, 30) != tr && hash_px(34, 30) == tr, "move of a damaged entry: its box travels with it");
+    vram_load(33, 30, 1, 1, &row[1]);
+    CHECK(hash_px(33, 30) == tr && hash_px(1, 10) != tr, "move of a damaged entry: the copy heals by itself");
+}
+
+/** @brief Apply a section to an empty registry over the VRAM as it is, run the restore check, and count the four halfwords of row 10 that resolve to t.
+ * @param sec The section. @param n Its length. @param t The upload hash. @return The count, -1 when the section was refused. */
+static int restored_px(const uint8_t *sec, unsigned n, uint64_t t) {
+    texture_pack_on_clear(0, 0, OPENPETE_VRAM_W, OPENPETE_VRAM_H);
+    if (texture_pack_state_apply(sec, n) != 0) return -1;
+    texture_pack_on_restore();
+    int c = 0;
+    for (int i = 0; i < 4; i++) c += hash_px(i, 10) == t;
+    return c;
+}
+/** @brief A section's box record is believed only when it describes the VRAM restored with it. */
+static void case_state_box(void) {
+    /* Halfword 1 is overwritten with halfword 2's value: a box moved from
+     * one onto the other leaves the same texels in the same order. */
+    const uint16_t row[4] = { 1, 7, 8, 4 }, hole = 8;
+    const uint64_t t = XXH3_64bits(row, sizeof row);
+    /* The entry record and the box record as x, y, w, h. */
+    static const struct { const char *what; uint16_t r[8]; } bad[] = {
+        { "box shifted one halfword", { 0, 10, 4, 1, 0x8000, 10, 1, 1 } },
+        { "box moved over equal texels", { 0, 10, 4, 1, 0x8000 + 2, 10, 1, 1 } },
+        { "box outside the entry",    { 0, 10, 4, 1, 0x8000 + 100, 10, 1, 1 } },
+        { "box in part outside",      { 0, 10, 4, 1, 0x8000 + 3, 10, 2, 1 } },
+        { "empty box",                { 0, 10, 4, 1, 0x8000 + 1, 10, 0, 1 } },
+        { "box without rows",         { 0, 10, 4, 1, 0x8000 + 1, 10, 1, 0 } },
+        { "box over the whole entry", { 0, 10, 4, 1, 0x8000, 10, 4, 1 } },
+        { "empty entry",              { 0, 10, 0, 1, 0x8000 + 1, 10, 1, 1 } },
+        { "entry past the last column", { 0, 10, 2000, 1, 0x8000 + 1, 10, 1, 1 } },
+        { "entry past the last row",  { 0, 10, 4, 600, 0x8000 + 1, 10, 1, 1 } },
+    };
+    uint8_t sec[128], b[128];
+    texture_pack_on_clear(0, 0, OPENPETE_VRAM_W, OPENPETE_VRAM_H);
+    vram_load(0, 10, 4, 1, row);
+    vram_load(1, 10, 1, 1, &hole);
+    texture_pack_on_clear(1, 10, 1, 1);      /* leaves the damaged entry alone */
+    const unsigned n = texture_pack_state_save(sec, sizeof sec);
+    CHECK(n == 40 && restored_px(sec, n, t) == 3, "box record: as saved, the texels outside the box resolve");
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        memcpy(b, sec, n);
+        memcpy(b + 8, bad[i].r, 8);
+        memcpy(b + 24, bad[i].r + 4, 8);
+        restored_px(b, n, t);
+        CHECK(texture_pack_state_size() == 8, "box record: %s, the entry is dropped", bad[i].what);
+    }
+    memcpy(b, sec, n);
+    b[16] ^= 1;
+    restored_px(b, n, t);
+    CHECK(texture_pack_state_size() == 8, "box record: another upload hash, the entry is dropped");
+    /* The section as saved beside a VRAM with one other surviving texel. */
+    s_mirror[10 * OPENPETE_VRAM_W + 3] ^= 1;
+    CHECK(restored_px(sec, n, t) == 0, "box record: over other VRAM, no texel resolves");
+    CHECK(texture_pack_state_size() == 8, "box record: over other VRAM, the entry is dropped");
+}
+
 /** @brief Runs the sprite-form cases in a scratch tree under s_data.
  * @return The number of failed checks. */
 static int sprite_cases(void) {
@@ -664,6 +869,9 @@ static int sprite_cases(void) {
     case_pass_memo();
     case_dump();
     case_served();
+    case_pause();
+    case_move();
+    case_state_box();
     texture_pack_shutdown();
     texture_pack_set_dir_override(NULL);
     s_mod_n = 0;

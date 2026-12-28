@@ -230,7 +230,7 @@ if [ $TIER_B -eq 1 ]; then
   else
     rm -f "$OUT/gate-tierb.pacelog" "$OUT/tierb-inject.jsonl"
     tb_vbls=$(python3 -c "print(int(75 * 2250000 / 37609))")
-    "$EXE" --disc "$DISC" --frame-limit "$tb_vbls" \
+    op_mem_run "$EXE" --disc "$DISC" --frame-limit "$tb_vbls" \
            --pace-log "$OUT/gate-tierb.pacelog" >"$OUT/tierb.out" 2>&1 &
     tb_pid=$!
     sleep 6

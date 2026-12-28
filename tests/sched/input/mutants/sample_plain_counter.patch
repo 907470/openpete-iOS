@@ -1,0 +1,13 @@
+The pump samples the sim thread's counter instead of its published copy: a data race.
+
+--- a/core/input/host_input.c
++++ b/core/input/host_input.c
+@@ -1631,7 +1631,7 @@
+     g_PsyX_Pad_StickMap = openpete_stick_byte_current;
+ 
+     if (synth_on())
+-        synth_pad(openpete_frame_published(), &bits, axes);
++        synth_pad(openpete_frame, &bits, axes);
+     else if (openpete_input_lock_active())
+         /* PsyX_Pad_DecodeP1 reads SDL's keyboard array and the player-1
+          * gamepad directly, so the lock cannot filter inside it. Decode the

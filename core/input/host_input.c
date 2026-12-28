@@ -14,6 +14,8 @@
 
 #include "PsyX/PsyX_public.h"
 
+#include "host_pad_slots.h"
+
 #include <SDL3/SDL.h>
 
 #include "openpete_time.h"
@@ -784,9 +786,11 @@ typedef struct {
 
 /* Two host_sdl_state_t buffers, each a seqlock (seq_word_t payload under its
  * own count). The pump thread publishes into the buffer readers are not
- * directed to, then flips s_sdl_state_cur; a reader on another thread that
- * still holds the older index when the producer comes back to that buffer
- * two publishes later sees the count move and retries. */
+ * directed to, then flips s_sdl_state_cur, so the buffer the index names is
+ * whole and unwritten wherever the producer stops. A reader on another
+ * thread that still holds the older index when the producer comes back to
+ * that buffer two publishes later sees the count or the index move and
+ * retries. */
 static seq_word_t       s_sdl_words[2][SEQ_WORDS(sizeof(host_sdl_state_t))];
 static _Atomic unsigned s_sdl_seq[2];
 static SDL_AtomicInt    s_sdl_state_cur;   /* index of the readable buffer */
@@ -796,18 +800,21 @@ _Static_assert(sizeof(host_pad_state_t) <= 8u * (SEQ_LOAD_MAX_WORDS - 1u) &&
 
 /** @brief Copy bytes [off, off + bytes) of the published SDL snapshot.
  *
- * Reads the buffer s_sdl_state_cur names and retries while a publish
- * overlaps the copy, with the pad seqlock's bound and back-off. Past the
- * bound out keeps the last copy, every byte of which some publish wrote.
+ * Takes a copy only when it is whole and s_sdl_state_cur still names its
+ * buffer afterwards. The second condition refuses a publish whose bytes are
+ * stored but whose index flip is not: taking it would let the thread's next
+ * read return the publish before it, a press seen and then not yet made.
+ * Every retry means the producer completed a flip during the try, so a
+ * producer that stops, at any point, never holds a reader here.
  * @param off byte offset into host_sdl_state_t.
  * @param out receives the bytes.
  * @param bytes the byte count. */
 static void host_sdl_load(size_t off, void* out, size_t bytes)
 {
-    for (int i = 0; i < PAD_SEQLOCK_TRIES; i++) {
-        if (i >= PAD_SEQLOCK_SPIN) SDL_DelayNS(1000);
+    for (;;) {
         const int b = SDL_GetAtomicInt(&s_sdl_state_cur);
-        if (seq_load(&s_sdl_seq[b], s_sdl_words[b], off, out, bytes, NULL)) return;
+        if (seq_load(&s_sdl_seq[b], s_sdl_words[b], off, out, bytes, NULL) &&
+            SDL_GetAtomicInt(&s_sdl_state_cur) == b) return;
     }
 }
 
@@ -1090,33 +1097,9 @@ void openpete_host_input_load_mappings(const char* cli_path)
     map_log_pads();
 }
 
-/** @brief Return the first gamepad in SDL's enumeration that already has an open handle, the device of pad slot 0.
- *
- * SDL_GetGamepadFromID resolves only devices some caller has opened;
- * enumerated gamepads nobody opened are skipped.
- * @return the gamepad handle, or NULL when none is open. */
-static SDL_Gamepad* host_first_gamepad(void)
-{
-    int n = 0;
-    SDL_JoystickID* ids = SDL_GetGamepads(&n);
-    SDL_Gamepad* found = NULL;
-    if (ids) {
-        for (int i = 0; i < n && !found; i++)
-            found = SDL_GetGamepadFromID(ids[i]);
-        SDL_free(ids);
-    }
-    return found;
-}
-
-/* Gamepads openpete opened for slots 1-3.
- *
- * SDL_GetGamepadFromID resolves only devices somebody has already OPENED as a
- * gamepad, and PsyCross opens at most its own two. A third and fourth
- * controller are therefore invisible to enumeration until opened here - the
- * slots stay empty with the devices sitting right there. openpete owns these
- * handles because it owns those slots; PsyCross's own are never closed here. */
-#define HOST_OWNED_PADS 8
-static struct { SDL_JoystickID id; SDL_Gamepad* gp; } s_owned[HOST_OWNED_PADS];
+/* The gamepads opened here for the slots PsyCross does not drive; only the
+ * thread that pumps SDL uses it. */
+static host_owned_pads_t s_owned;
 
 /* Each slot's device, as an instance id, for readers on other threads. See
  * openpete_host_input_slot_device_id. */
@@ -1126,94 +1109,6 @@ unsigned openpete_host_input_slot_device_id(int slot)
 {
     if (slot < 1 || slot >= OPENPETE_PAD_SLOTS) return 0u;
     return (unsigned)SDL_GetAtomicInt(&s_slot_dev_id[slot]);
-}
-
-/** @brief Resolve a joystick instance id to a gamepad handle, opening it into s_owned when nothing else has.
- *
- * A device already open (by PsyCross or an earlier call) returns its
- * existing handle. A device with no mapping is not a gamepad and returns
- * NULL. Otherwise the device is opened into the first free s_owned entry;
- * a full table or a failed open (logged) returns NULL.
- * @param id SDL joystick instance id.
- * @return the gamepad handle, or NULL. */
-static SDL_Gamepad* host_gamepad_for_id(SDL_JoystickID id)
-{
-    SDL_Gamepad* gp = SDL_GetGamepadFromID(id);
-    if (gp) return gp;
-    if (!SDL_IsGamepad(id)) return NULL;   /* no mapping: not a gamepad here */
-
-    for (int i = 0; i < HOST_OWNED_PADS; i++)
-        if (s_owned[i].id == id && s_owned[i].gp) return s_owned[i].gp;
-
-    for (int i = 0; i < HOST_OWNED_PADS; i++) {
-        if (s_owned[i].gp) continue;
-        gp = SDL_OpenGamepad(id);
-        if (!gp) {
-            OPL_WARN_F("input", "could not open gamepad id=%u for a pad slot: %s",
-                       (unsigned)id, SDL_GetError());
-            return NULL;
-        }
-        s_owned[i].id = id;
-        s_owned[i].gp = gp;
-        return gp;
-    }
-    return NULL;
-}
-
-/** @brief Close the s_owned gamepad handles whose device is no longer enumerated.
- *
- * Keeps a replug from exhausting the HOST_OWNED_PADS table and leaving a
- * later slot unfillable.
- * @param ids the currently enumerated gamepad ids.
- * @param n the number of entries in ids. */
-static void host_owned_prune(const SDL_JoystickID* ids, int n)
-{
-    for (int i = 0; i < HOST_OWNED_PADS; i++) {
-        if (!s_owned[i].gp) continue;
-        int live = 0;
-        for (int k = 0; k < n; k++) if (ids[k] == s_owned[i].id) { live = 1; break; }
-        if (live) continue;
-        SDL_CloseGamepad(s_owned[i].gp);
-        s_owned[i].gp = NULL;
-        s_owned[i].id = 0;
-    }
-}
-
-/** @brief Fill out with the gamepad handle that drives each pad slot.
- *
- * Slot 0 is host_first_gamepad, the first already-open gamepad, so player 1
- * does not depend on the other slots. Slots 1 .. OPENPETE_PAD_SLOTS - 1 take
- * the remaining enumerated gamepads in SDL enumeration order, skipping slot 0's
- * device, the handle PsyCross tracks as its own player 1 (decoded through
- * PsyCross, and a device in both would drive two players) and any handle
- * already assigned. A device with no open handle is opened into the owned table
- * by host_gamepad_for_id, and owned handles whose device has left are closed
- * first. When SDL_GetGamepads fails only slot 0 is filled. The order is stable
- * for a fixed device set but not across a replug.
- * @param out receives one handle per slot; NULL marks an unfilled slot. */
-static void host_slot_gamepads(SDL_Gamepad* out[OPENPETE_PAD_SLOTS])
-{
-    for (int i = 0; i < OPENPETE_PAD_SLOTS; i++) out[i] = NULL;
-
-    SDL_Gamepad* p1_host = host_first_gamepad();
-    SDL_Gamepad* p1_psyx = (SDL_Gamepad*)PsyX_Pad_GetGamepad(0);
-    out[0] = p1_host;
-
-    int n = 0;
-    SDL_JoystickID* ids = SDL_GetGamepads(&n);
-    if (!ids) return;
-    host_owned_prune(ids, n);
-
-    int slot = 1;
-    for (int i = 0; i < n && slot < OPENPETE_PAD_SLOTS; i++) {
-        SDL_Gamepad* gp = host_gamepad_for_id(ids[i]);
-        if (!gp || gp == p1_host || gp == p1_psyx) continue;
-        int dup = 0;
-        for (int k = 1; k < slot; k++) if (out[k] == gp) dup = 1;
-        if (dup) continue;
-        out[slot++] = gp;
-    }
-    SDL_free(ids);
 }
 
 /** @brief Fill one pad slot of the snapshot from its gamepad.
@@ -1283,7 +1178,7 @@ void openpete_host_input_publish_sdl(void)
     }
 
     SDL_Gamepad* slot_gp[OPENPETE_PAD_SLOTS];
-    host_slot_gamepads(slot_gp);
+    host_slot_gamepads(&s_owned, slot_gp);
     for (int sl = 0; sl < OPENPETE_PAD_SLOTS; sl++)
         host_pad_state_fill(&d->pads[sl], lock_filter_gamepad(slot_gp[sl]));
 
@@ -1620,13 +1515,13 @@ void openpete_host_input_sample(bool alt_held)
      * (rather than skipping the publish) keeps the snapshot fresh: a stale
      * one would replay the last pre-Alt press for as long as Alt is down. */
     vgamepad_maybe_attach();
-    vgamepad_drive(openpete_frame);
+    vgamepad_drive(openpete_frame_published());
     /* Every gamepad stick axis PsyCross decodes below goes through the
      * selected stick response (--stick-response). */
     g_PsyX_Pad_StickMap = openpete_stick_byte_current;
 
     if (synth_on())
-        synth_pad(openpete_frame, &bits, axes);
+        synth_pad(openpete_frame_published(), &bits, axes);
     else if (openpete_input_lock_active())
         /* PsyX_Pad_DecodeP1 reads SDL's keyboard array and the player-1
          * gamepad directly, so the lock cannot filter inside it. Decode the
@@ -1660,7 +1555,7 @@ void openpete_host_input_sample(bool alt_held)
     memset(extra, 0, sizeof(extra));
     {
         SDL_Gamepad* slot_gp[OPENPETE_PAD_SLOTS];
-        host_slot_gamepads(slot_gp);
+        host_slot_gamepads(&s_owned, slot_gp);
         for (int sl = 1; sl < OPENPETE_PAD_SLOTS; sl++) {
             openpete_pad_snapshot_t* d = &extra[sl - 1];
             slot_gp[sl] = lock_filter_gamepad(slot_gp[sl]);

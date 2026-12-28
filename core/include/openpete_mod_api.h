@@ -1797,7 +1797,7 @@ typedef struct openpete_mod_api {
     /**
      * @brief Store per-save data beside each game save, in place of the save's spare bytes.
      *
-     * The engine keeps one record per mod per save in `<card>.modsave`
+     * The engine keeps one record per mod per save in a `.modsave` file
      * beside the card image, which it never modifies. At each non-empty
      * save the game writes, @p write serializes the mod's state; the
      * record of a mod that is not loaded or is toggled off is carried

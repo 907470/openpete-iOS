@@ -1,5 +1,5 @@
 A ring slot composes half of its scene.
-Rows: spyro-1:eager=FAIL
+Rows: spyro-1:eager=FAIL:short
 
 --- a/core/renderer/native_render.c
 +++ b/core/renderer/native_render.c

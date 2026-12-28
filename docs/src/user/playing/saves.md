@@ -38,21 +38,72 @@ the other window holds the card for more than a second.
 | {{ flag("flag:--no-card2") }} <!-- id: flag:--no-card2 --> | Leave port B empty; port A keeps its card |
 | {{ flag("flag:--card-unformatted") }} <!-- id: flag:--card-unformatted --> | Provision a blank unformatted card, so the game's own format screen runs |
 
+### Card backups
+
+A savestate remembers where on the card the game's save was, but not what is
+on the card now. After you load an older state, the game's next save can
+land on a save another game has made since.
+
+OpenPete therefore copies the card each time you load a state from a file.
+The copies lie in the `backups` folder inside the cards folder, or beside
+the card you named with `--card1` or `--card2`. Each copy is a folder named
+after the date, the time and a count, such as
+`backups/card1.mcr/2026-12-26-184512-42`. It holds the card, and
+`card1.modsave` when mods keep save records for it. A higher count is a
+later copy. The log names each copy; no message appears in the game.
+
+- A card that equals a recent copy is not copied again.
+- When you load a state while the game is saving, two copies are made: the
+  card from before that save, and the half-written card, with the higher
+  count.
+- When another program or another OpenPete window has changed the card, a
+  copy is made before this window saves to the same blocks, once for each
+  save. The card from before a save that fails halfway is copied as well.
+  These copies lie in the `shared` folder beside the others; the newest 8
+  are kept.
+- Of the other copies OpenPete keeps the newest 64 of each card (8 MiB),
+  and the first copy of each day for the latest 14 days that have one. It
+  deletes the rest. It never deletes a copy whose folder you rename.
+- When a copy cannot be written at the load, the state still loads, and the
+  next save tries again. When that fails too, the save is refused before it
+  changes the card
+  ([OP-E-CARD-BACKUP](../help/troubleshooting.md#op-e-card-backup)). Spyro 1
+  and Spyro 2 then say **Save Error**; Spyro 2 says that the card is full
+  when it was about to create its save file. When
+  another window changes the card in the middle of a save and the copy
+  fails, the save stops half-written, and its save slot can be unreadable.
+
+To put a copy back:
+
+1. Close every OpenPete window.
+2. In the cards folder, move `card1.mcr` and, when there is one,
+   `card1.modsave` to another folder.
+3. Copy the files from the backup's folder into the cards folder.
+4. Start the game and load the save from the game's own menu.
+
 ### Mods and memory cards
 
 A mod that changes the game can change what a save means, and a mod can
 keep its own data for each save.
 
-OpenPete keeps both in a file beside the card,
-`card1.mcr.modsave` for `card1.mcr`. For each save on the card it records
-the mods the save was made under, counting only mods that change game
-state, and each mod's own data for that save. The card itself is never
-changed, so it stays readable by a PlayStation or another emulator. The
-file is written at the first save under mods; a session that only loads
-writes nothing.
+OpenPete keeps both in one file beside the card, `card1.modsave` for
+`card1.mcr`; an image whose name does not end in `.mcr` has its whole name
+and `.card.modsave`. For each save on the card, the file records which game
+the save belongs to, the mods the save was made under, counting only mods
+that change game state, and each mod's own data for that save. Saving in one
+game leaves the data of the other two as it is. The card itself is never
+changed, so it stays readable by a PlayStation or another emulator. The file
+is written at the first save under mods; a session that only loads writes
+nothing, unless it takes over data from an earlier version.
 
 - A backup or copy of the card needs its `.modsave` file beside it, or the
-  mods lose their data for every save on it.
+  mods lose their data for every save on it. A copy with another name needs
+  the file under the matching name.
+- OpenPete 0.5.1 and earlier use `card1.mcr.modsave`. Each game takes from it
+  the data of the saves that are on the card, and never changes the file.
+  Keep it: an earlier version still needs it. If you go back to one, it finds
+  that file as it left it, so for saves made since then its mods get older
+  data or none. Saves you make there are taken over when you update again.
 - A save changed outside OpenPete (played on a PlayStation or another
   emulator, or edited) is reported to its mods as changed when it is next
   loaded here, and they start from their last data for that playthrough.
@@ -97,7 +148,8 @@ the slot key moves), and its **Save** <!-- id: knob:state_save --> and
 Each save, load and slot change raises an [on-screen notification](../graphics/display.md#on-screen-notifications)
 naming the slot and the result: **STATE SAVED**, **SAVE FAILED**,
 **STATE LOADED**, **LOAD REFUSED** (the reasons are below; the log names
-the one that applied), **LOAD: SLOT 2 EMPTY**, or, after the slot key,
+the one that applied), **LOAD WAITS** (see the last reason below),
+**LOAD: SLOT 2 EMPTY**, or, after the slot key,
 **STATE SLOT: 3 EMPTY** or **STATE SLOT: 3 OCCUPIED**. One notification
 carries all three keys, so pressing them in quick succession updates it in
 place. The log records the same events.
@@ -121,12 +173,16 @@ A load is refused, and the running game left untouched, when:
 - the game does not return to the wait point where the state was saved
   within 1800 of its waits (at least 30 seconds), for example because a
   pause menu or a level transition is running; the load waits that long,
-  and its notification appears when it is refused.
+  and its notification appears when it is refused. A state saved while a
+  load waits holds the moment you see; saved over the slot being loaded, it
+  ends the wait;
+- the file is damaged: its sizes do not add up, or it holds a value the
+  machine cannot have.
 
 !!! warning
     A savestate restores the whole machine, memory card data excepted: a
     game save made after the savestate stays on the card when you load the
-    state.
+    state. Loading a state makes a [backup of the card](#card-backups).
 
 ## Rewind
 

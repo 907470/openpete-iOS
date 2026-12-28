@@ -6,6 +6,7 @@
 #include "openpete_log.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -140,6 +141,33 @@ static int replace_target(const char* tmp, const char* path, unsigned flags) {
 #endif
 }
 
+/** @brief Name the file a target's symbolic links lead to (OP_ATOMIC_FOLLOW).
+ * @param path The target.
+ * @param out Receives the file; untouched on 0.
+ * @param cap Its size.
+ * @return 1, or 0 when the target is no link, leads nowhere or to a directory that takes no new file, or does not fit. */
+static int follow_target(const char* path, char* out, size_t cap) {
+#ifdef _WIN32
+    (void)path; (void)out; (void)cap;
+    return 0;
+#else
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISLNK(st.st_mode)) return 0;
+    char* real = realpath(path, NULL);
+    int ok = real && strlen(real) < cap;
+    if (ok) {
+        char* name = strrchr(real, '/') + 1;
+        const char first = *name;
+        *name = '\0';
+        ok = access(real, W_OK | X_OK) == 0;
+        *name = first;
+    }
+    if (ok) memcpy(out, real, strlen(real) + 1);
+    free(real);
+    return ok;
+#endif
+}
+
 int op_atomic_file_open(op_atomic_file_t* af, const char* path) {
     return op_atomic_file_open_ex(af, path, 0);
 }
@@ -154,8 +182,9 @@ int op_atomic_file_open_ex(op_atomic_file_t* af, const char* path, unsigned flag
         errno = ENAMETOOLONG;
         return -1;
     }
-    snprintf(af->path, sizeof af->path, "%s", path);
-    snprintf(af->tmp, sizeof af->tmp, "%s.tmp-%d-%u", path, (int)op_getpid(),
+    if (!(flags & OP_ATOMIC_FOLLOW) || !follow_target(path, af->path, sizeof af->path))
+        snprintf(af->path, sizeof af->path, "%s", path);
+    snprintf(af->tmp, sizeof af->tmp, "%s.tmp-%d-%u", af->path, (int)op_getpid(),
              atomic_fetch_add(&s_tmp_serial, 1u));
     af->f = fopen(af->tmp, "wb");
     if (!af->f) {
@@ -322,6 +351,27 @@ int op_atomic_replace_dir(const char* staged, const char* dest, int (*rmtree)(co
     if (had && rmtree(aside) != 0)
         OPL_WARN_F("atomic-file", "%s: previous tree left at %s", dest, aside);
     return 0;
+}
+
+op_file_read_t op_file_read_whole(const char* path, char** out, size_t* len) {
+    *out = NULL;
+    *len = 0;
+    errno = 0;
+    FILE* f = fopen(path, "rb");
+    if (!f) return errno == ENOENT || errno == ENOTDIR ? OP_FILE_ABSENT : OP_FILE_UNREADABLE;
+    const long n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;   /* LONG_MAX for a directory */
+    char* p = NULL;
+    const int ok = n >= 0 && n < LONG_MAX && fseek(f, 0, SEEK_SET) == 0 && (p = (char*)malloc((size_t)n + 1u)) != NULL &&
+                   fread(p, 1, (size_t)n, f) == (size_t)n;
+    fclose(f);
+    if (!ok) {
+        free(p);
+        return OP_FILE_UNREADABLE;
+    }
+    p[n] = '\0';
+    *out = p;
+    *len = (size_t)n;
+    return OP_FILE_READ;
 }
 
 int op_file_write_at(const char* path, long offset, const void* data, size_t n) {

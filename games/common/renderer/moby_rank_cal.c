@@ -4,10 +4,8 @@
  * `*cal_world_ot`; only at DrawOTag time does its linker join the buckets into
  * one chain (patching next pointers, zeroing the entries) and submit it. While
  * the moby feed runs, the render hooks have all run, so the array holds the
- * current pose's paint order; the walk below follows the linker's own
- * traversal: buckets from the top index down, each from its start node (+4)
- * via next links to its end node (+0), whose next word is not yet patched.
- * A prim's position in that traversal is its paint position.
+ * current pose's paint order; moby_ot_walk follows the linker's own
+ * traversal, and a prim's position in it is its paint position.
  *
  * A native prim (its one or two walk triangles: consecutive, same moby, same
  * rank) is identified with a game prim by its integer screen points (the
@@ -24,10 +22,9 @@
 #include "renderer/moby_rank_cal.h"
 #include "openpete_env_rows.h"
 #include "openpete_str.h"      /* op_appendf: census lines built whole */
+#include "renderer/moby_ot.h"
 #include "renderer/moby_rank.h"
-#include "game_layout.h"
 #include "openpete_fiber.h"          /* openpete_frame */
-#include "openpete_subtick_view.h"   /* openpete_subtick_host_span */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,7 +40,6 @@ int moby_rank_cal_on(void)
 /* ---- the ordering table --------------------------------------------------- */
 
 #define CAL_OT_MAX    8192
-#define CAL_NODES_MAX 24576
 
 typedef struct {
     int     n;
@@ -79,56 +75,29 @@ static void cal_ot_append(cal_ot_t* T, const uint8_t* payload, unsigned bytes, i
     }
 }
 
-/** @brief Walks one bucket's sub-chain from its start node to its end node, appending its polygon prims.
+/** @brief Appends one linked packet to the table when it is a polygon prim (a moby_ot_packet_fn).
  *
- * @param T The table.
- * @param start The bucket's start node.
- * @param endn The bucket's end node.
- * @param nodes The node count across the whole walk, advanced per node against CAL_NODES_MAX.
- * @param wb The bucket's index.
- * @return 1 when the end node was reached, 0 on an unmapped node or the node bound. */
-static int cal_walk_bucket(cal_ot_t* T, uint32_t start, uint32_t endn, int* nodes, int wb)
+ * @param ctx The table, a cal_ot_t.
+ * @param addr The packet's address; unused.
+ * @param host The packet's host address, the tag first.
+ * @param payload The bytes behind the tag.
+ * @param bucket The bucket the packet sits in. */
+static void cal_ot_packet(void* ctx, uint32_t addr, const uint8_t* host, uint32_t payload, int bucket)
 {
-    for (uint32_t addr = start; addr && (*nodes)++ < CAL_NODES_MAX; ) {
-        const uint8_t* host = (const uint8_t*)openpete_subtick_host_span(addr, 8u);
-        if (!host) return 0;
-        uint32_t tag;
-        memcpy(&tag, host, 4);
-        uint32_t plen = (tag >> 24) & 0xFF;
-        int hi = host[7] & 0xE0;
-        if (plen > 0 && plen <= 16 && hi == 0x20 && openpete_subtick_host_span(addr, 4u + plen * 4u))
-            cal_ot_append(T, host + 4, plen * 4u, wb);
-        if (addr == endn) return 1;
-        addr = (tag & 0x00FFFFFFu) | 0x80000000u;
-    }
-    return *nodes < CAL_NODES_MAX;
+    (void)addr;
+    if (payload && payload <= 64u && (host[7] & 0xE0) == 0x20)
+        cal_ot_append((cal_ot_t*)ctx, host + 4, payload, bucket);
 }
 
-/** @brief Walks the world ordering table's buckets from the top index down into the table.
+/** @brief Walks the world ordering table into the table of prims.
  *
- * Stops at the first bucket whose walk fails.
  * @param T Receives the prims in paint order.
  * @return -1 when the table is not located or not mapped, else the prim count
  *         (0 when the linker has already consumed the array). */
 static int cal_walk_ot(cal_ot_t* T)
 {
     T->n = 0;
-    const uint32_t root = game_layout.moby.cal_world_ot;
-    const int buckets = (int)game_layout.moby.cal_ot_buckets;
-    const uint8_t* pot = root ? (const uint8_t*)openpete_subtick_host_span(root, 4u) : NULL;
-    uint32_t base = 0u;
-    if (pot) memcpy(&base, pot, 4);
-    if (!base || (base & 3u) || buckets <= 0) return -1;
-    const uint8_t* bh = (const uint8_t*)openpete_subtick_host_span(base, (uint32_t)buckets * 8u);
-    if (!bh) return -1;
-    int nodes = 0;
-    for (int i = buckets - 1; i >= 0; i--) {
-        uint32_t endn, start;
-        memcpy(&endn,  bh + (size_t)i * 8u,      4);
-        memcpy(&start, bh + (size_t)i * 8u + 4u, 4);
-        if (endn && start && !cal_walk_bucket(T, start, endn, &nodes, i)) break;
-    }
-    return T->n;
+    return moby_ot_walk(cal_ot_packet, T) ? T->n : -1;
 }
 
 /* ---- exact screen-point identity ----------------------------------------- */

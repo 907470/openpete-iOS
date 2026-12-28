@@ -101,36 +101,16 @@ static void shadow_spyro_dump(CPUState* cpu) {
 }
 
 /* ===========================================================================
- *  SPYRO SILHOUETTE SHADOW - native float walk. Re-derived entirely
- *  from gamestate (no scratchpad coupling): the silhouette ring is the model's
- *  shadow keyframes A/B (g_Models[0] + g_Spyro selectors) linearly interpolated
- *  by g_Spyro+0x24, doubled to 16 ring points (point + midpoint); each point's
- *  XZ direction is D_8006E268[k] scaled by the interpolated radius, its Y from
- *  the SpyroShadow struct words; projected through the heading matrix (camera
- *  cols 0,2 rotated by g_Spyro+0x0E) + the ground-anchor TR. Emits a G3 fan
- *  (anchor, strip[k], strip[k+1]), subtractive (ABR mode 2). Lerp + ring
- *  doubling validated bit-exact against the .s scratchpad (ring[8..15], Y[0..3]).
+ *  SPYRO SILHOUETTE SHADOW - native float walk. Re-derived from gamestate: the
+ *  silhouette is the model's shadow keyframes A/B (g_Models[0] + g_Spyro
+ *  selectors) interpolated by g_Spyro+0x24, doubled to 16 ring points (point +
+ *  midpoint); each point's direction is D_8006E268[k] scaled by its radius, its
+ *  height comes from the SpyroShadow struct's first eight bytes, and the ring
+ *  turns by g_Spyro+0x0E about the vertical (spsh_pose). The routine rounds
+ *  every one of these to an integer; this walk keeps the fractions. A
+ *  sub-tick present blends two ticks' rings (shadow_pose_ring). Emits a G3 fan
+ *  (anchor, strip[k], strip[k+1]), subtractive (ABR mode 2).
  * =========================================================================== */
-
-/** @brief Builds the shadow's heading matrix: the camera matrix with columns 0 and 2 rotated by the heading about Y.
- *
- * Column 0 = C (cos, 0, sin) and column 2 = C (-sin, 0, cos), two MVMVA
- * passes with sin from D_8006CBF8 and cos from D_8006CC78 (D_SIN_TABLE,
- * D_COS_TABLE); column 1 is the camera's.
- * @param cpu The guest CPU state, for the trig tables.
- * @param C The camera matrix, Q12.
- * @param heading The heading, g_Spyro +0x0E, a table index.
- * @param R Receives the heading matrix, Q12. */
-static void build_heading_matrix(CPUState* cpu, const int C[3][3], int heading, int R[3][3]) {
-    int sinv = shadow_rd_s16(cpu, D_SIN_TABLE + (uint32_t)heading*2);
-    int cosv = shadow_rd_s16(cpu, D_COS_TABLE + (uint32_t)heading*2);
-    int P[3], Q[3];
-    shadow_mvmva_ir(C,  cosv, 0, sinv, P);   /* P = C·(cos,0,sin) -> col0 */
-    shadow_mvmva_ir(C, -sinv, 0, cosv, Q);   /* Q = C·(-sin,0,cos) -> col2 */
-    R[0][0]=P[0]; R[0][1]=C[0][1]; R[0][2]=Q[0];
-    R[1][0]=P[1]; R[1][1]=C[1][1]; R[1][2]=Q[1];
-    R[2][0]=P[2]; R[2][1]=C[2][1]; R[2][2]=Q[2];
-}
 
 /* native Spyro-shadow strip tris (G3 fan, untextured) */
 typedef struct { float sx[3], sy[3], sz[3]; uint32_t rgb[3]; int slot; } sptri;
@@ -139,126 +119,155 @@ static sptri s_sptri[MAX_SPTRI]; static int s_sptri_n;
 /* The same fan in the footprint decal's form, fed in place of s_sptri. */
 static shadow_fan s_fan;
 
-/** @brief Builds the Spyro shadow fan from the live shadow record and pushes the footprint decal's parameters. */
+#define SPSH_BLOCK_LEN 0x28u   /* bytes read of either state block */
+#define SPSH_POS       0x10u   /* world position, three words */
+
+/** @brief The eight silhouette bytes of one of Spyro's keyframes.
+ *
+ * @param cpu The guest CPU state.
+ * @param model Spyro's model.
+ * @param anim The animation index.
+ * @param frame The frame index within it.
+ * @param out Receives the bytes. */
+static void spsh_frame_bytes(CPUState* cpu, uint32_t model, uint8_t anim, uint8_t frame, uint8_t out[8]) {
+    const uint32_t sub = cpu->read_word(model + ((uint32_t)anim << 2) + 0x38);
+    /* Spyro's frame words carry the stream address halved (or a handle); the resolver undoes both. */
+    const uint32_t vm = openpete_vstream_addr(cpu->read_word(sub + ((uint32_t)frame << 2) + 0x24) & 0x1FFFFFu, 1);
+    for (uint32_t i = 0; i < 8; i++) out[i] = cpu->read_byte(vm + i);
+}
+
+/** @brief One tick's ring pose from its state blocks, in float.
+ *
+ * Eight radii from keyframes A and B (the byte pairs at g_Spyro +0x18 and
+ * +0x1E) blended by the sixteenths at +0x24, eight rim heights from the first
+ * eight signed bytes of the shadow block, both scaled by three quarters when
+ * `shrunk` is set and doubled to sixteen by midpoints. Point k is its radius
+ * along the packed direction D_8006E268[k] over 1024, its height times 4, and
+ * the heading at g_Spyro +0x0E turns the ring.
+ * @param cpu The guest CPU state; supplies the model and the directions.
+ * @param sh The tick's shadow state block.
+ * @param sp The tick's g_Spyro block, for the heading.
+ * @param sil The g_Spyro block the silhouette is read from.
+ * @param shrunk The three-quarter scale.
+ * @param o Receives the pose.
+ * @return 1 when built; 0 when Spyro's model is not loaded. */
+static int spsh_pose(CPUState* cpu, const uint8_t* sh, const uint8_t* sp, const uint8_t* sil,
+                     int shrunk, shadow_pose* o) {
+    const uint32_t model = cpu->read_word(G_MODELS);
+    if (model < 0x80000000u || model >= 0x80800000u) return 0;
+    uint8_t a[8], b[8];
+    const float f = (float)sil[0x24] / 16.0f;
+    spsh_frame_bytes(cpu, model, sil[0x18], sil[0x1E], a);
+    memcpy(b, a, sizeof b);
+    if (sil[0x24]) spsh_frame_bytes(cpu, model, sil[0x19], sil[0x1F], b);
+    const float scale = shrunk ? 0.75f : 1.0f;
+    float r[9], y[9];
+    for (int i = 0; i < 8; i++) {
+        r[i] = ((float)a[i] + ((float)b[i] - (float)a[i]) * f) * scale;
+        y[i] = (float)(int8_t)sh[i] * scale;
+    }
+    r[8] = r[0]; y[8] = y[0];                       /* the doubling loop's wrap */
+    o->rot[0] = (float)sp[0x0E]; o->rot[1] = 0.0f; o->rot[2] = 0.0f;
+    for (int k = 0; k < 16; k++) {
+        const int i = k >> 1, mid = k & 1;
+        const float rk = mid ? (r[i] + r[i + 1]) / 2.0f : r[i];
+        const float yk = mid ? (y[i] + y[i + 1]) / 2.0f : y[i];
+        const uint32_t d = cpu->read_word(D_RING + (uint32_t)k * 4);
+        o->ring[k][0] = rk * (float)shadow_s16((int)(d >> 16)) / 1024.0f;
+        o->ring[k][1] = yk * 4.0f;
+        o->ring[k][2] = rk * (float)shadow_s16((int)(d & 0xFFFF)) / 1024.0f;
+    }
+    return 1;
+}
+
+/** @brief The ring round the anchor for this feed: the live tick's, or between the record pair's two ticks.
+ *
+ * The three-quarter scale is the newer tick's on both, so its change shows at
+ * once, as the game shows it.
+ * @param cpu The guest CPU state.
+ * @param pp The record pair, or NULL.
+ * @param w Receives the sixteen points in the GTE's input axes.
+ * @return 1 when built; 0 when Spyro's model is not loaded. */
+static int spsh_ring(CPUState* cpu, const shadow_pose_pair* pp, float w[16][3]) {
+    shadow_pose prev, curr;
+    if (pp) {
+        if (!spsh_pose(cpu, pp->curr_sh, pp->curr_pl, pp->curr_pl, s_fan.shrunk, &curr) ||
+            !spsh_pose(cpu, pp->prev_sh, pp->prev_pl, pp->shape_on ? pp->prev_pl : pp->curr_pl,
+                       s_fan.shrunk, &prev)) return 0;
+        shadow_pose_ring(&prev, &curr, pp->alpha, w);
+        return 1;
+    }
+    uint8_t sh[SPSH_BLOCK_LEN], sp[SPSH_BLOCK_LEN];
+    for (uint32_t i = 0; i < SPSH_BLOCK_LEN; i++) {
+        sh[i] = cpu->read_byte(D_SPYROSHADOW + i);
+        sp[i] = cpu->read_byte(G_SPYRO + i);
+    }
+    if (!spsh_pose(cpu, sh, sp, sp, s_fan.shrunk, &curr)) return 0;
+    shadow_pose_ring(NULL, &curr, 1.0, w);
+    return 1;
+}
+
+/** @brief Under OPENPETE_SHADOW_DECAL_DEBUG, checks the decal's world reconstruction on the anchor every 64th feed.
+ *
+ * Runs the shader's formulas with the pushed inverse on the anchor's own
+ * screen point and view-Z and prints the result beside the anchor's world
+ * position. The variable is read once.
+ * @param v The projection view.
+ * @param p The pushed parameters.
+ * @param a The projected anchor.
+ * @param pos The anchor's world position. */
+static void spsh_decal_debug(const ngte_view* v, const openpete_shadow_decal_params* p,
+                             const shadow_pt* a, const double pos[3]) OP_REQUIRES(sim) {
+    static int on OP_GUARDED_BY(sim) = -1;
+    static int n OP_GUARDED_BY(sim) = 0;
+    if (on < 0) on = op_envrow_get("OPENPETE_SHADOW_DECAL_DEBUG") != NULL;
+    if (!on || (n++ % 64) != 0) return;
+    const double m[3] = { (a->sx - v->ofx) * a->sz / v->H_eff, (a->sy - v->ofy) * a->sz / v->H_eff, a->sz };
+    const float* col[3] = { p->cam_col0, p->cam_col1, p->cam_col2 };
+    double V[3];
+    for (int j = 0; j < 3; j++) V[j] = (col[j][0] * m[0] + col[j][1] * m[1] + col[j][2] * m[2]) / 4096.0;
+    fprintf(stderr, "[shdecal-dbg] recon=(%.0f %.0f %.0f) truth=(%.0f %.0f %.0f) sxy=(%.0f %.0f) vz=%.0f\n",
+            v->cam[0] + V[2], v->cam[1] - V[0], v->cam[2] - V[1], pos[0], pos[1], pos[2],
+            a->sx, a->sy, a->sz);
+}
+
+/** @brief Builds the Spyro shadow fan and pushes the footprint decal's parameters.
+ *
+ * Empties the fan and returns when Spyro is over water. The anchor and the
+ * ring are the live record's, or on a sub-tick present those between the
+ * record pair's two ticks; both project in float through the view's camera.
+ * @param cpu The guest CPU state, read only. */
 static void shadow_spyro_build(CPUState* cpu) OP_REQUIRES(sim) {
     s_sptri_n = 0;
     if ((int)cpu->read_word(D_SPYROSHADOW + 0x24) > 0) return;     /* over water: no shadow */
 
     ngte_view view; ngte_view_build(cpu, &view);   /* one projection view per walk */
     const ngte_view* v = &view;
-    int C[3][3]; memcpy(C, v->cam_M, sizeof C);
-    double ofx = v->ofx, ofy = v->ofy;
-    double H   = v->H_eff;
+    const shadow_pose_pair* pp = shadow_pose_get_pair();
 
     /* ground anchor: (shadowPos - camPos) swizzled, RTPS through camera (TR=0) */
-    int sposx = (int)cpu->read_word(D_SPYROSHADOW + 0x10);
-    int sposy = (int)cpu->read_word(D_SPYROSHADOW + 0x14);
-    int sposz = (int)cpu->read_word(D_SPYROSHADOW + 0x18);
-    int camx = (int)v->cam_ram[0];   /* integer camera, as the .s loads it */
-    int camy = (int)v->cam_ram[1];
-    int camz = (int)v->cam_ram[2];
-    int avx = shadow_s16(camy - sposy);     /* VX0 */
-    int avy = shadow_s16(camz - sposz);     /* VY0 */
-    int avz = shadow_s16(sposx - camx);     /* VZ0 */
-    double TR[3]; shadow_ground_tr(C, avx, avy, avz, TR);   /* avx/avy/avz stay s16 (faithful, 1-unit) */
-    double ZERO[3] = {0,0,0};
-    shadow_pt anchor; shadow_project(C, ZERO, ofx, ofy, v, avx, avy, avz, &anchor);
+    double pos[3];
+    for (int i = 0; i < 3; i++) pos[i] = (double)(int32_t)cpu->read_word(D_SPYROSHADOW + SPSH_POS + 4u * (uint32_t)i);
+    if (pp && pp->pos_on) shadow_pose_anchor(pp, SPSH_POS, pos);
+    const double av[3] = { v->cam[1] - pos[1], v->cam[2] - pos[2], pos[0] - v->cam[0] };
+    double TR[3]; shadow_ground_tr(v->cam_M, av[0], av[1], av[2], TR);
+    const double ZERO[3] = {0,0,0};
+    shadow_pt anchor; shadow_project(v->cam_M, ZERO, v->ofx, v->ofy, v, av[0], av[1], av[2], &anchor);
 
-    /* Hand the depth-aware shadow decal the camera reconstruction params (so the
-     * shader can recover each terrain pixel's world-Y from the depth pre-pass and
-     * discard wall pixels by HEIGHT above the shadow's ground plane - keeping the
-     * flat fan's look while fixing wall punch-through). Display-only (never
-     * written back to PSX RAM); refreshed every extract incl. the sub-tick
-     * re-extract, so it tracks the interpolated camera. cam_col0 = camera matrix
-     * column 0; worldY = cam_pos_y - (Cᵀ·MAC)[0]/4096 (validated: recovers
-     * SpyroShadow.Y to ~0.04%). */
-    {
-        openpete_shadow_decal_params p;
-        shadow_push_decal_params(cpu, v, C, ofx, ofy, H, &p);
-        /* OPENPETE_SHADOW_DECAL_DEBUG: validate the FULL world reconstruction
-         * (all three camera columns + swizzle inverse) CPU-side against the
-         * anchor's known world position - the shader runs the same formulas. */
-        static int s_decal_dbg = -1;   /* debug knob: read once */
-        if (s_decal_dbg < 0) s_decal_dbg = op_envrow_get("OPENPETE_SHADOW_DECAL_DEBUG") != NULL;
-        if (s_decal_dbg) {
-            /* Validate with the PUSHED inverse - the same math the shader runs. */
-            shadow_pt a2; shadow_project(C, ZERO, ofx, ofy, v, avx, avy, avz, &a2);
-            double vz = a2.sz;
-            double M1 = (a2.sx - ofx) * vz / H, M2 = (a2.sy - ofy) * vz / H, M3 = vz;
-            double V0 = (p.cam_col0[0]*M1 + p.cam_col0[1]*M2 + p.cam_col0[2]*M3) / 4096.0;
-            double V1 = (p.cam_col1[0]*M1 + p.cam_col1[1]*M2 + p.cam_col1[2]*M3) / 4096.0;
-            double V2 = (p.cam_col2[0]*M1 + p.cam_col2[1]*M2 + p.cam_col2[2]*M3) / 4096.0;
-            static int n = 0;
-            if ((n++ % 64) == 0) {
-                fprintf(stderr, "[shdecal-dbg] recon=(%.0f %.0f %.0f) truth=(%d %d %d) sxy=(%.0f %.0f) vz=%.0f\n",
-                        camx + V2, camy - V0, camz - V1, sposx, sposy, sposz, a2.sx, a2.sy, vz);
-                fprintf(stderr, "[shdecal-dbg] C=[%d %d %d; %d %d %d; %d %d %d] of=(%.0f %.0f) h=%.0f camy=%d gy=%d\n",
-                        C[0][0], C[0][1], C[0][2], C[1][0], C[1][1], C[1][2],
-                        C[2][0], C[2][1], C[2][2], ofx, ofy, H, camy, sposy);
-            }
-        }
-    }
+    /* The camera reconstruction the decal recovers each terrain pixel's world
+     * position with, refreshed every extract, so it tracks the interpolated
+     * camera. Never written to PSX RAM. */
+    openpete_shadow_decal_params p;
+    shadow_push_decal_params(v, v->cam_M, v->ofx, v->ofy, v->H_eff, &p);
+    spsh_decal_debug(v, &p, &anchor, pos);
 
-    /* heading matrix */
-    int heading = (int)cpu->read_byte(G_SPYRO + 0x0E);
-    int Rh[3][3]; build_heading_matrix(cpu, C, heading, Rh);
-
-    /* silhouette source: model keyframes A/B (hi-detail; g_Spyro+0x24 != 0) */
-    uint32_t models0 = cpu->read_word(G_MODELS);
-    if (models0 < 0x80000000u || models0 >= 0x80800000u) return;
-    uint32_t selX = cpu->read_half(G_SPYRO + 0x18), selY = cpu->read_half(G_SPYRO + 0x1E);
-    int factor = (int)cpu->read_byte(G_SPYRO + 0x24);
-    uint8_t sil[9]; int8_t yv[9];
-    if (factor != 0) {                  /* hi-detail: lerp two keyframes */
-        uint32_t subA = cpu->read_word(models0 + ((selX & 0xFF) << 2) + 0x38);
-        uint32_t subB = cpu->read_word(models0 + (((selX >> 8) & 0xFF) << 2) + 0x38);
-        /* Spyro's frame words carry the stream address halved (or a handle); the resolver undoes both. */
-        uint32_t vmA = openpete_vstream_addr(cpu->read_word(subA + ((selY & 0xFF) << 2) + 0x24) & 0x1FFFFFu, 1);
-        uint32_t vmB = openpete_vstream_addr(cpu->read_word(subB + (((selY >> 8) & 0xFF) << 2) + 0x24) & 0x1FFFFFu, 1);
-        uint32_t aw[2] = { cpu->read_word(vmA), cpu->read_word(vmA+4) };
-        uint32_t bw[2] = { cpu->read_word(vmB), cpu->read_word(vmB+4) };
-        for (int i = 0; i < 8; i++) {
-            int a = (int)((aw[i>>2] >> ((i&3)*8)) & 0xFF);
-            int b = (int)((bw[i>>2] >> ((i&3)*8)) & 0xFF);
-            sil[i] = (uint8_t)(((a * (16 - factor)) + (b * factor)) >> 4);
-        }
-    } else {                            /* lo-detail: single keyframe (selX.lo) */
-        uint32_t sub = cpu->read_word(models0 + ((selX & 0xFF) << 2) + 0x38);
-        uint32_t vm = openpete_vstream_addr(cpu->read_word(sub + ((selY & 0xFF) << 2) + 0x24) & 0x1FFFFFu, 1);
-        uint32_t w[2] = { cpu->read_word(vm), cpu->read_word(vm+4) };
-        for (int i = 0; i < 8; i++) sil[i] = (uint8_t)((w[i>>2] >> ((i&3)*8)) & 0xFF);
-    }
-    sil[8] = sil[0];                    /* doubling-loop wrap (the .s reads scratch[0x08]=w0.b0) */
-    /* Y source = SpyroShadow struct words 0,1 (signed bytes) */
-    uint32_t yw[2] = { cpu->read_word(D_SPYROSHADOW + 0), cpu->read_word(D_SPYROSHADOW + 4) };
-    for (int i = 0; i < 8; i++) yv[i] = (int8_t)((yw[i>>2] >> ((i&3)*8)) & 0xFF);
-    yv[8] = yv[0];
-    /* over-shadow flag: scale source points by 3/4 before doubling */
-    int oflag = (cpu->read_word(D_SPYROSHADOW + 0x08) | cpu->read_word(D_SPYROSHADOW + 0x0C)) != 0;
-
-    /* double 8 source points -> 16 ring points (point + midpoint) */
-    int ring_r[16], ring_y[16];
-    for (int i = 0; i < 8; i++) {
-        int r0 = sil[i], r1 = sil[i+1];
-        int y0 = yv[i],  y1 = yv[i+1];
-        if (oflag) { r0=(r0*3)>>2; r1=(r1*3)>>2; y0=(y0*3)>>2; y1=(y1*3)>>2; }
-        ring_r[2*i]   = r0 & 0xFF;          ring_y[2*i]   = (int8_t)y0;
-        ring_r[2*i+1] = ((r0 + r1) >> 1) & 0xFF;  ring_y[2*i+1] = (int8_t)((y0 + y1) >> 1);
-    }
-
-    /* project the 16 ring points through heading + anchor TR */
+    /* a rim direction over an edge scales the whole ring by 3/4 */
+    s_fan.shrunk = (cpu->read_word(D_SPYROSHADOW + 0x08) | cpu->read_word(D_SPYROSHADOW + 0x0C)) != 0;
+    float w[16][3];
+    if (!spsh_ring(cpu, pp, w)) return;
     shadow_pt strip[16];
-    for (int k = 0; k < 16; k++) {
-        uint32_t rw = cpu->read_word(D_RING + (uint32_t)k*4);
-        int rlo = shadow_s16((int)(rw & 0xFFFF)), rhi = shadow_s16((int)(rw >> 16));
-        /* float (not the .s >>10 int floor): sub-pixel ring-corner local offset.
-         * ring_r/ring_y stay byte-domain (genuine silhouette source); only the
-         * direction scale is floated, like the dragon-star spoke. */
-        double VX = (double)ring_r[k] * rhi / 1024.0;
-        double VY = (double)ring_y[k] * 4.0;
-        double VZ = (double)ring_r[k] * rlo / 1024.0;
-        shadow_project(Rh, TR, ofx, ofy, v, VX, VY, VZ, &strip[k]);
-    }
+    for (int k = 0; k < 16; k++)
+        shadow_project(v->cam_M, TR, v->ofx, v->ofy, v, w[k][0], w[k][1], w[k][2], &strip[k]);
 
     /* G3 fan: (anchor, strip[k], strip[k+1]); color0=0x608080, c1=c2=0. Each
      * triangle's ordering-table slot is (key >> 9) - SpyroShadow+0x1C
@@ -268,10 +277,10 @@ static void shadow_spyro_build(CPUState* cpu) OP_REQUIRES(sim) {
     memcpy(s_fan.ring, strip, sizeof strip);
     s_fan.tri_mask = 0xFFFFu;           /* the routine links all sixteen */
     s_fan.anchor_rgb = 0x608080u;
-    s_fan.anchor_up = (double)sposz;
-    s_fan.caster_up = shadow_caster_up(cpu, (double)sposz);   /* the staged record, as the anchor */
-    memcpy(s_fan.C, C, sizeof C);
-    s_fan.ofx = ofx; s_fan.ofy = ofy; s_fan.H = H;
+    s_fan.anchor_up = pos[2];
+    s_fan.caster_up = shadow_caster_up(cpu, pos[2]);   /* the staged record, as the anchor */
+    memcpy(s_fan.C, v->cam_M, sizeof s_fan.C);
+    s_fan.ofx = v->ofx; s_fan.ofy = v->ofy; s_fan.H = v->H_eff;
     for (int k = 0; k < 16; k++) {
         if (s_sptri_n >= MAX_SPTRI) break;
         sptri* t = &s_sptri[s_sptri_n++];

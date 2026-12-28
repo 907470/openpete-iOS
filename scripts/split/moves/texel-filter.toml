@@ -1,0 +1,57 @@
+# The texel filter: its names, the setting's wanted value, the queued one and the drawn one.
+source = "core/renderer/native_render.c"
+include_after = "nr/nr_carry_match.h"
+cmake = "core/CMakeLists.txt"
+
+[[file]]
+path = "core/renderer/nr/nr_filter.h"
+comment = """
+/* core/renderer/nr/nr_filter.h - the texel filter of the 3D colour stages: the
+ * one a run starts with, the one a setter asked for and the one drawn.
+ *
+ * openpete_native_set_texture_filter stores the wanted one; the thread
+ * composing the present latches it and asks the device for a rebuild, whose
+ * swap makes the filter the drawn one (variant_request, native_render.c). */"""
+includes = ['"openpete.h"']
+
+[[file]]
+path = "core/renderer/nr/nr_filter.c"
+comment = """
+/* core/renderer/nr/nr_filter.c - the texel filter of the 3D colour stages
+ * (nr_filter.h). */"""
+header = "core/renderer/nr/nr_filter.h"
+includes = [
+  '"openpete_config.h"', '"openpete_env_rows.h"', '"openpete_live_latch.h"', '"openpete_log.h"',
+  '"openpete_native_render.h"', '"rhi.h"', '', '<stdatomic.h>', '<stddef.h>', '<string.h>',
+]
+functions = [
+  "tex_filter_from_env", "tex_filter_of", "tex_filter_name", "tex_filter_boot", "nr_filter_boot",
+  "nr_filter_latch", "nr_filter_queued", "nr_filter_drawn", "nr_filter_shown",
+  "openpete_native_set_texture_filter", "openpete_native_get_texture_filter",
+]
+variables = ["s_texfilter_want", "s_texfilter_pending", "s_tex_filter"]
+
+[[export]]
+name = "tex_filter_boot"
+as = "nr_filter_of_options"
+header = "core/renderer/nr/nr_filter.h"
+
+[[export]]
+name = "nr_filter_boot"
+header = "core/renderer/nr/nr_filter.h"
+
+[[export]]
+name = "nr_filter_latch"
+header = "core/renderer/nr/nr_filter.h"
+
+[[export]]
+name = "nr_filter_queued"
+header = "core/renderer/nr/nr_filter.h"
+
+[[export]]
+name = "nr_filter_drawn"
+header = "core/renderer/nr/nr_filter.h"
+
+[[export]]
+name = "nr_filter_shown"
+header = "core/renderer/nr/nr_filter.h"

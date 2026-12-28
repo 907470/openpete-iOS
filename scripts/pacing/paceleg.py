@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from hostenv import child_env, scratch_cards                   # noqa: E402
+from hostenv import child_env, mem_claim, scratch_cards                   # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 VBL_HZ = 2250000 / 37609
@@ -50,10 +50,11 @@ def run_leg(exe, disc, name, flags, seconds, out_dir, headless, extra,
     if headless:
         cmd.append("--headless")
         env_knobs["OPENPETE_FORCE_PACING"] = "1"  # headless is unpaced otherwise
-    t0 = time.monotonic()
-    r = subprocess.run(cmd, capture_output=True, text=True,
-                       env=child_env(env_knobs),
-                       timeout=seconds * 4 + 300)
+    env = child_env(env_knobs)
+    with mem_claim(cmd, env):
+        t0 = time.monotonic()
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env,
+                           timeout=seconds * 4 + 300)
     console.write_text((r.stdout or "") + (r.stderr or ""))
     if r.returncode != 0 or not log.exists():
         tail = (r.stderr or r.stdout or "")[-400:]

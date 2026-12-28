@@ -479,10 +479,13 @@ dt_chain_rung() {  # dt_chain_rung <scene> <frame> <shadow scene> <shadow frame>
 # with a matching declarative that drew stock are 0; a second combined
 # module was built and installed, and the walk then formed chains
 # (dt-chains and chain draws of 2, each refusing 0); the late-compile
-# census reports no stock draw.
-hold_rung() {  # hold_rung <scene> <frame-limit> <toggle tick>
-    local scene="$1" limit="$2" tick="$3" md="$WORK/mods-hold" n want cards
-    local log="$WORK/hold.log"
+# census reports no stock draw. On a first enable no slot can be installed
+# already, so the enumeration counts 0 of them. With a texture filter given the
+# rung judges the enumeration alone, and refuses a run in which no slot waited
+# for its filtered twin.
+hold_rung() {  # hold_rung <scene> <frame-limit> <toggle tick> [<texture filter>]
+    local scene="$1" limit="$2" tick="$3" filter="${4:-}" md="$WORK/mods-hold" n want cards
+    local log="$WORK/hold${filter:+-$filter}.log"
     say "material composition: a live-entered composable mod is held at draw time ($scene, toggle at tick $tick)"
     if ! op_xvfb_set 1024x768; then bad "hold: $OP_XVFB_WHY"; return; fi
     local -a movie=() extra=()
@@ -509,6 +512,7 @@ hold_rung() {  # hold_rung <scene> <frame-limit> <toggle tick>
         timeout -k 10 900 "${OP_XVFB[@]}" \
         "$PG_BIN" --game "$PG_GAME" --no-config --disc "$PG_DISC" --disc-cache 0 --no-card --mute 1 \
             --input-lock --vibration 0 --renderer vk --aspect 4:3 --lod original \
+            ${filter:+--texture-filter "$filter"} \
             "${movie[@]}" --frame-limit "$limit" > "$log" 2>&1
     rm -rf "${cards:?}"
     if ! grep -q 'live toggle: mat-chain-dt-b ENABLED' "$log"; then
@@ -518,6 +522,15 @@ hold_rung() {  # hold_rung <scene> <frame-limit> <toggle tick>
         ok "hold: the late enable path ran: $(grep -o 'late enable path: [^;]*' "$log" | tail -1)"
     else
         bad "hold: no late entry was enumerated (see $log)"
+    fi
+    n=$(sed -n 's/.*late enable path: .* \([0-9]*\) already installed).*/\1/p' "$log" | tail -1)
+    if [ -n "$n" ] && [ "$n" -eq 0 ]; then ok "hold${filter:+ $filter}: every enumerated slot was queued or pending"
+    else bad "hold${filter:+ $filter}: ${n:-no count of} slot(s) of a first enable neither queued nor pending (see $log)"; fi
+    if [ -n "$filter" ]; then
+        n=$(sed -n 's/.*late enable path: .* \([0-9]*\) waits for a filtered twin.*/\1/p' "$log" | tail -1)
+        if [ "${n:-0}" -gt 0 ]; then ok "hold $filter: $n slot visit(s) waited for a filtered twin"
+        else bad "hold $filter: VACUOUS, no slot waited for a filtered twin (see $log)"; fi
+        return
     fi
     n=$(chain_census hold held-excluded)
     if [ "${n:-0}" -gt 0 ]; then ok "hold: the draw-time walk excluded a held owner $n time(s)"
@@ -544,7 +557,8 @@ hold_rung() {  # hold_rung <scene> <frame-limit> <toggle tick>
 }
 
 # MODCHAN_ONLY="<rung>..." runs only the named composition rungs (chain,
-# ter_chain, dt_chain, hold) at this game's pins, then exits.
+# ter_chain, dt_chain, hold, and twin, the hold rung with the texture filter)
+# at this game's pins, then exits.
 if [ -n "${MODCHAN_ONLY:-}" ]; then
     diffpx() {
         python3 - "$1" "$2" <<'PY'
@@ -567,6 +581,7 @@ PY
             ter_chain) ter_chain_rung "$cs" "$cf" ;;
             dt_chain) dt_chain_rung "$cs" "$cf" "$ss" "$sf" ;;
             hold) hold_rung "$cs" $((cf + 700)) 150 ;;
+            twin) hold_rung "$cs" $((cf + 700)) 150 bilinear ;;
             *) bad "MODCHAN_ONLY: no rung \"$r\"" ;;
         esac
     done
@@ -1258,6 +1273,7 @@ chain_rung flame 1800
 ter_chain_rung flame 1800
 dt_chain_rung flame 1800 artisans-bridge 1986
 hold_rung flame 2500 150
+hold_rung flame 2500 150 bilinear
 env_split_rung moving-terrain 2262
 
 # Row 12 keys the flare kind, which Spyro 1 never draws: its sparkle

@@ -1,0 +1,14 @@
+The supersampled arm runs the SCENE postfx point after the mod HUD.
+Rows: spyro-1:ssaa=FAIL:pixels spyro-1:mods=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24413,6 +24413,6 @@
+         freeze_bd_ref_copy(view);
+         NR_PROF_BEGIN("cmp.chrome");
+-        scene_postfx_split(view);                 /* SCENE point: scene->chain->HUD */
+-        draw_mod_overlay();                       /* mod HUD (content - records too) */
++        draw_mod_overlay();
++        scene_postfx_split(view);
+         draw_live_chrome();                       /* on the resolved 1x offscreen, crisp */
+         rhi_end_offscreen(s_nr.dev);

@@ -43,6 +43,7 @@ RATCHETS = [
     "thread_roles.py hook",
     "warning_ratchet.py hook",
     "tidy_ratchet.py hook",
+    "fs_path_guard.py hook",            # a narrow string becomes a std::filesystem::path through op_fs_path
 ]
 STAGE = ["ratchet_run.py stage"]
 CORES_PER_RATCHET = 3

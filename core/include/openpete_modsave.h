@@ -4,8 +4,9 @@
  * A mod registers one record schema (openpete_mod_api::save_register). At
  * each non-empty save the game writes through openpete_memcard_write, the
  * engine asks every registered mod for its record and stores a snapshot in
- * `<card image>.modsave` keyed by save index, bound to the save by the
- * SHA-256 of its record as the card holds it. When the game loads a save
+ * the card's file (openpete_modsave_path), one for every game that saves on
+ * the card, keyed by game id and save index and bound to the save by the SHA-256 of
+ * its record as the card holds it. When the game loads a save
  * or starts a new playthrough, each mod whose held identity differs from
  * the live key's receives a read at the next entry of the game's update
  * function. The card image is never modified.
@@ -26,6 +27,24 @@ extern "C" {
 #endif
 
 struct CPUState;
+
+/** @brief Compose the path of a card image's save-record file.
+ *
+ * "<stem>.modsave" for an image "<stem>.mcr" (card1.modsave for card1.mcr).
+ * An image of any other name, or whose stem ends in ".card" or ".mcr", has
+ * "<image>.card.modsave", so no two images share a file and none has a name
+ * openpete_modsave_earlier_path gives it or another "<stem>.mcr". On Windows the endings match
+ * in any case.
+ * @param out Receives the path.
+ * @param cap Its size.
+ * @param image The image's path. */
+void openpete_modsave_path(char* out, size_t cap, const char* image);
+
+/** @brief Compose the path of the file earlier programs keep for a card image, "<image>.modsave", which does not say whose a record is; read, never written.
+ * @param out Receives the path.
+ * @param cap Its size.
+ * @param image The image's path. */
+void openpete_modsave_earlier_path(char* out, size_t cap, const char* image);
 
 /** Longest legacy span a descriptor may name, in bytes. */
 #define OPENPETE_MODSAVE_LEGACY_MAX 256u
@@ -74,7 +93,7 @@ typedef struct openpete_save_desc {
 } openpete_save_desc_t;
 
 /** Nonzero while the save-record observer runs: any mod loaded at mods
- *  init, or a card with a `.modsave` mounted. One test on the dispatch path. */
+ *  init, or a card with records of this game mounted. One test on the dispatch path. */
 extern int openpete_modsave_armed;
 
 /** @brief Dispatch arm (behind openpete_modsave_armed): the reset, load-binding and delivery observers at a function's first entry.
@@ -109,10 +128,22 @@ void openpete_modsave_remove_owner(const char* mod_id);
 
 /* ── card layer (core/host/memcard.c) ── */
 
-/** @brief A card image was loaded or provisioned: read its `.modsave`, arming when one exists.
+/** @brief Set whether a mount may write the save-record file (default yes); a movie's playback or a bug-report replay sets it once at startup.
+ * @param on Nonzero: a mount writes nothing. */
+void openpete_modsave_set_mount_quiet(int on);
+
+/** @brief A card image was loaded or provisioned: read its save-record file, arming when that holds records of the running game.
  *
- * An unparseable sidecar is logged, renamed aside and treated as absent. A
- * sidecar that exists but cannot be read is logged and never written over:
+ * A save of the running game the file has no snapshot of takes the ones
+ * the file of earlier programs (openpete_modsave_earlier_path) holds for exactly that
+ * record and were not read from it before, and they are written at once:
+ * after the speculation on a speculative tick, not at all under
+ * openpete_modsave_set_mount_quiet or while a rewind resimulates. That
+ * file is never written.
+ * An unparseable sidecar is logged, renamed aside and treated as absent;
+ * one with an unparseable section of this game keeps the other sections. A
+ * sidecar that cannot be read, or that a newer program wrote in another
+ * format, or whose magic is another's, is logged and never written over:
  * save records made while it stays unreadable are kept in memory and merged
  * into it at the first write that can read it.
  * Under --adopt-saves the newest snapshot of every non-empty save takes the
@@ -233,7 +264,7 @@ uint32_t openpete_modsave_block_normalise(const void* src, uint32_t size, uint8_
 /** @brief A savestate with no game-extra section was loaded: key unknown, held identities empty, generation kept. */
 void openpete_modsave_block_absent(void);
 
-/** @brief Serialise a slot's `.modsave` record set as the bytes the sidecar file holds, without writing it.
+/** @brief Serialise a slot's record set, every game's, as the bytes the sidecar file holds, without writing it.
  * @param slot Card slot, 0 or 1.
  * @param out Receives the malloc'd bytes, or NULL when the slot's card has
  *        no record set; free with free().

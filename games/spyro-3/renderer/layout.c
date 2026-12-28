@@ -264,6 +264,13 @@ const game_layout_t spyro3_game_layout = {
     },
     .level_id = G_LEVELID,
     .game_state = G_GAMESTATE,
+    /* GAMESTATE_PAUSE (4) with pauseData.dat_8006fbc8 at 21, set by
+     * func_8005663C and func_80057340: func_8001DD1C draws the level while
+     * pauseData.dat_8006fbd4 is 0 and 1, and at 2 clears DRAWENV.isbg, which
+     * keeps the picture behind the steps that follow (20, 22 to 24). The other
+     * steps that draw the level draw it at every tick; 16 and 18 keep it only
+     * to fade it to black. */
+    .kept_world = { .states = 1u << 4, .step = 0x8006FBC8u, .steps = 1u << 21 },
     .terrain = {
         .radius_mask  = 0xFFFu,                     /* world draw: andi $t2, $a0, 0xFFF */
         .flags_mask   = 0xF000u,                    /* world draw: andi $t1, $a0, 0xF000 */
@@ -417,8 +424,6 @@ const game_layout_t spyro3_game_layout = {
         .matrix_fold_a = 0,               /* mobyfunc.s:987-1004 writes R12 from the first
                                            * MVMVA and folds no angle index into R11 */
         .cull_layout = SHADOW_CULL_SPYRO3, /* mobyfunc.s:1105-1127: four-corner extent tests */
-        .ground_plane = D_PLAYERSHADOW + 0x0Cu,  /* the player shadow's world height,
-                                           * mobyfunc.s:630 lw 0xC */
         .moby_ot_bias = 0x47u,             /* mobyfunc.s 8002DEBC lb 0x47, 8002E078 addi -3 */
         .moby_ot_bias_sub = 3,
         .frame_radius_off = 0x07u, /* mobydraw.s 800306D8-800306E8 lbu 0x24 of header + frame*8 + 7 */

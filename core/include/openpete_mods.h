@@ -729,7 +729,7 @@ int openpete_mods_snap_svc_links(const openpete_mods_snap_t* s, const char* mod_
  * @return 1 when filled, 0 for an index out of range. Strings live in the mod table. */
 int openpete_mods_bundle_paths(int i, const char** dir, const char** obj);
 
-/** @brief Return the number of mods refused at load for a game their manifest requires.
+/** @brief Return the number of mods refused at load: for a game their manifest requires, or as a second copy of a mod that loads.
  *
  * A refused mod is not in the loaded table; the Mods panel lists these
  * rows beside it, each with its reason.
@@ -1206,7 +1206,7 @@ void openpete_mods_site_claim_guest(void);
  * the empty string is vanilla. Built on the first call and cached; the
  * first enable of a deferred-entry mod drops the cache, so the tag grows
  * with it and does not shrink on a disable. Memory cards and their
- * `.modsave` snapshots carry this form (core/host/memcard.c,
+ * save-record snapshots carry this form (core/host/memcard.c,
  * core/mods/mod_save.c) and warn on a mismatch; a savestate compares a
  * file written before the ordered form existed against it.
  * @return The tag, owned by the loader. */
@@ -1467,6 +1467,9 @@ typedef struct {
     /* Declare `len` as a level entry's Data length in the guest WAD TOC
      * (len 0 = restore the stock length). 0 ok, -1 = TOC not live. */
     int (*declare_data_len)(CPUState* cpu, int level_id, uint32_t len);
+    /* The Data length the guest WAD TOC declares for a level, 0 when it
+     * has no entry or the TOC is not live. */
+    uint32_t (*data_len)(CPUState* cpu, int level_id);
     /* lower_snake level name (or decimal id string) -> id, -1 unknown. */
     int (*resolve_name)(const char* name);
     /* Trigger a transition into level_id from live gameplay (the
@@ -2821,6 +2824,7 @@ const void* openpete_mods_material_slot_uniforms(int slot, uint32_t* len);
 #define OPENPETE_MODS_MATERIAL_VIEW_SLOTS 128
 #define OPENPETE_MODS_MATERIAL_VIEW_MATS   255
 typedef struct {
+    unsigned present;                             /* the extraction's present counter: a row reused at or after it is another material */
     int slot_n;                                   /* 1 + interned slots */
     struct { int mat; uint32_t len; unsigned char bytes[256]; }
         slots[OPENPETE_MODS_MATERIAL_VIEW_SLOTS];
@@ -3048,8 +3052,11 @@ int     openpete_mods_config_str(openpete_mod_t* self, const char* key,
  * dotted key names, keeping indentation and a trailing comment; a missing
  * key is added to its section and a missing section is appended at the end
  * of the file, which is created when absent. All edits are applied in
- * memory, then written to a temporary file beside config.toml and renamed
- * over it, so any failure leaves the file unchanged.
+ * memory and read back as the mod would read them, then written to a
+ * temporary file beside config.toml and renamed over it, so any failure
+ * leaves the file unchanged. A file that cannot be read, that does not
+ * parse, or that spells an edited key in a way the edit does not find
+ * (an inline table, a dotted or quoted key) is such a failure.
  * @param mod_dir the mod's directory.
  * @param log_tag the mod's log tag.
  * @param n number of edits.
@@ -3244,6 +3251,11 @@ void     openpete_mods_registry_state_save(void* dst);
  * @param src Saved section bytes, or NULL.
  * @param size Section size in bytes. */
 void     openpete_mods_registry_state_apply(const void* src, uint32_t size);
+/** @brief Have the next tick compare every declared replace's length with the row's file.
+ *
+ * A row of the table in core/record/state_stores.c.
+ * @param id The state's id, unused. */
+void     openpete_mods_registry_state_loaded(uint64_t id);
 
 #ifdef __cplusplus
 }

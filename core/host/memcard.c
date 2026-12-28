@@ -18,6 +18,7 @@
  */
 
 #include "openpete_memcard.h"
+#include "openpete_card_backup.h"
 #include "openpete_env_rows.h"
 #include "openpete.h"
 #include "openpete_atomic_file.h"
@@ -57,6 +58,7 @@ extern unsigned openpete_frame;  /* openpete_fiber.h - the VBL frame counter */
 #define MC_CARD_SIZE    (MC_SECTOR_SIZE * MC_SECTORS)   /* 131072 */
 #define MC_BLOCK_SIZE   (MC_SECTOR_SIZE * 64)           /* 8192   */
 #define MC_NAME_MAX     20                              /* on-card name field */
+#define MC_TEST_FRAME   63                              /* the frame a card check writes; holds no save */
 
 /* libmcrd result / sync / command codes (kept local so core needn't pull in
  * the PsyCross game header). Values are the PSYQ ABI constants. */
@@ -109,10 +111,13 @@ static int  s_mismatch_toast = 0;              /* --save-mismatch-toast */
  * slot; the rollback restores s_card from s_disk, the adoption flushes. A
  * card provisioned on a speculative tick keeps its mark across the
  * rollback, so the file is written once the tick is committed. */
-static int  s_spec_dirty[2];
+static int  s_spec_dirty[2];                   /* MC_SPEC_* bits */
 static int  s_spec_provisioned[2];
+/* What marked the slot: a whole-image flush, or a frame, a part of a save. */
+#define MC_SPEC_IMAGE 1
+#define MC_SPEC_FRAME 2
 
-/** @brief Nonzero when the game has a save descriptor: per-save tags in the `.modsave` replace the card-level `.modset`. */
+/** @brief Nonzero when the game has a save descriptor: per-save tags in the save-record file replace the card-level `.modset`. */
 static int mc_per_save_tags(void) { return openpete_mods_game_desc()->save_desc != NULL; }
 
 /* Async-sync latch surfaced by MemCardSync. */
@@ -367,26 +372,6 @@ static void mc_mark_write_failed(int slot)
                 openpete_error_ref(OP_E_CARD_WRITE));
 }
 
-/** @brief Report whether a slot write is suppressed because the tick is speculative (runahead).
- *
- * Runahead lookahead: the mutation belongs to a timeline that is about to
- * be rolled back, and persisting it would leak a phantom save to disk. The
- * real tick re-runs the same guest code and writes for real. s_card[]
- * itself is host state: the slot is marked, and the runahead rollback
- * restores its image from the last persisted one
- * (openpete_memcard_spec_rollback) while an adoption flushes it
- * (openpete_memcard_spec_adopt). A game may write its card on
- * gameplay-live ticks (Spyro 2's pause save), which runahead speculates.
- * @param slot Card slot, 0 or 1, named in the warning.
- * @return 1 when the write is suppressed. */
-static int mc_speculative_suppressed(int slot)
-{
-    if (!openpete_speculative) return 0;
-    OPL_WARN_F("memcard", "flush during speculative tick suppressed (slot %d)", slot);
-    s_spec_dirty[slot] = 1;
-    return 1;
-}
-
 /* --- two processes on one card file ---------------------------------------
  *
  * Every flush holds "<image>.lock" (openpete_paths_lock_wait: flock on
@@ -407,7 +392,13 @@ static int mc_speculative_suppressed(int slot)
 
 enum { MC_MERGE_OK = 0, MC_MERGE_CLASH = 1, MC_MERGE_LOCKED_OUT = 2 };
 
-/* The merge's scratch image and counters. */
+/* The blocks of a card, bit b for block b. */
+#define MC_ALL_BLOCKS 0xFFFFu
+
+/* The merge's scratch image and counters, and each slot's backup state
+ * (openpete_card_backup.h): a write is preceded by a backup when a state
+ * was loaded and the card could not be stored then, or when it goes into a
+ * block another program changed. */
 static struct {
     uint8_t  file[MC_CARD_SIZE];          /* the file as re-read under the lock */
     unsigned flushes;                     /* flushes that re-read the file */
@@ -416,7 +407,24 @@ static struct {
     unsigned locked_out;                  /* writes refused: the lock stayed held */
     int      nolock_warned[2];
     int      summary_armed;
+    int      load_owed[2];                /* a loaded state's backup is still owed */
+    unsigned foreign[2];                  /* blocks another program changed since the last backup */
+    openpete_card_save_t save[2];         /* the save the game is writing */
+    unsigned save_notes[2];               /* MC_SAVE_* bits of it, from one save boundary to the next */
+    int      spec_end[2];                 /* MC_SPEC_END_*: a boundary on the speculative ticks */
+    uint8_t  spec_card[2][MC_CARD_SIZE];  /* the image at the latest of them */
+    int      unreadable;                  /* the last re-read found a file it could not read */
 } s_mg;
+
+/* What the running save's backups came to: a shared one was made, which is
+ * the only one of the save, however often another program's writes fall
+ * between its frames; the card from before it is stored; that card still
+ * has to be, the lock having been held when a frame was refused. */
+#define MC_SAVE_SHARED 1u
+#define MC_SAVE_BEFORE 2u
+#define MC_SAVE_OWED   4u
+
+enum { MC_SPEC_END_NONE = 0, MC_SPEC_END_LAST = 1, MC_SPEC_END_THEN_FRAMES = 2 };
 
 /** @brief Log the card merge counters at process exit (atexit handler). */
 static void mc_merge_summary(void)
@@ -436,16 +444,21 @@ void openpete_memcard_merge_counts(unsigned* flushes, unsigned* adopted, unsigne
 
 /** @brief Read the slot's file into s_mg.file when it is a raw 128 KiB image.
  *
+ * s_mg.unreadable tells a file that is there and cannot be read now from
+ * one that is absent or no raw card.
  * @param slot Card slot, 0 or 1.
- * @return 1 when s_mg.file holds the file, 0 when the file is absent, unreadable or another size. */
+ * @return 1 when s_mg.file holds the file, else 0. */
 static int mc_reread_file(int slot)
 {
+    errno = 0;
     FILE* f = fopen(s_path[slot], "rb");
+    s_mg.unreadable = !f && errno != ENOENT;
     if (!f) return 0;
-    const int ok = fseek(f, 0, SEEK_END) == 0 && ftell(f) == MC_CARD_SIZE &&
-                   fseek(f, 0, SEEK_SET) == 0 &&
+    const long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    const int ok = size == MC_CARD_SIZE && fseek(f, 0, SEEK_SET) == 0 &&
                    fread(s_mg.file, 1, MC_CARD_SIZE, f) == MC_CARD_SIZE;
     fclose(f);
+    s_mg.unreadable = !ok && (size < 0 || size == MC_CARD_SIZE);
     return ok;
 }
 
@@ -455,7 +468,10 @@ static int mc_reread_file(int slot)
  * s_card differs from s_disk there. No touched frame clashing: every
  * differing frame is taken into both images. A clash: the whole file
  * becomes s_card and s_disk, so the refused write's retry starts from the
- * card on disk.
+ * card on disk. The block of every differing frame is marked in
+ * s_mg.foreign, so a write into it is preceded by a backup (mc_backup): a
+ * save spans several frames, and the first one it writes need not be one
+ * the other program changed.
  * @param slot Card slot, 0 or 1.
  * @param lo First byte the write touches.
  * @param hi One past the last byte the write touches; equal to lo for none.
@@ -465,6 +481,7 @@ static int mc_merge_file(int slot, size_t lo, size_t hi)
     unsigned adopted = 0, clashes = 0;
     for (size_t at = 0; at < MC_CARD_SIZE; at += MC_SECTOR_SIZE) {
         if (memcmp(s_mg.file + at, s_disk[slot] + at, MC_SECTOR_SIZE) == 0) continue;
+        if (at != MC_TEST_FRAME * MC_SECTOR_SIZE) s_mg.foreign[slot] |= 1u << (at / MC_BLOCK_SIZE);
         const int touched = (at + MC_SECTOR_SIZE > lo && at < hi) ||
                             memcmp(s_card[slot] + at, s_disk[slot] + at, MC_SECTOR_SIZE) != 0;
         if (touched) clashes++;
@@ -489,11 +506,32 @@ static int mc_merge_file(int slot, size_t lo, size_t hi)
     return MC_MERGE_OK;
 }
 
-/** @brief Take the slot's card lock and merge the file's changes from other processes before a write.
+/** @brief Take the slot's card lock.
  *
  * A lock that cannot be created or taken for a reason other than another
- * holder (a file system without locks) is logged once and the write
- * proceeds unlocked, as a single process would.
+ * holder (a file system without locks) is logged once and counts as taken:
+ * the slot proceeds unlocked, as a single process would.
+ * @param slot Card slot, 0 or 1.
+ * @param lk Receives the lock handle.
+ * @param locked Set to 1 when the lock is held and must be released.
+ * @return 0, or -1 when another process held the lock for the whole wait. */
+static int mc_lock(int slot, intptr_t* lk, int* locked)
+{
+    char lp[sizeof s_path[0] + 8];
+    snprintf(lp, sizeof lp, "%s.lock", s_path[slot]);
+    *locked = 0;
+    const int lr = openpete_paths_lock_wait(lp, lk, MC_LOCK_WAIT_MS, MC_LOCK_POLL_MS,
+                                            NULL, NULL, NULL);
+    if (lr == -1) return -1;
+    if (lr >= 0) *locked = 1;
+    else if (!s_mg.nolock_warned[slot]) {
+        s_mg.nolock_warned[slot] = 1;
+        OPL_WARN_F("memcard", "card %d: %s cannot be locked; saves are written unlocked", slot, lp);
+    }
+    return 0;
+}
+
+/** @brief Take the slot's card lock and merge the file's changes from other processes before a write.
  * @param slot Card slot, 0 or 1.
  * @param lo First byte the write touches.
  * @param hi One past the last byte the write touches.
@@ -502,21 +540,11 @@ static int mc_merge_file(int slot, size_t lo, size_t hi)
  * @return MC_MERGE_OK, MC_MERGE_CLASH, or MC_MERGE_LOCKED_OUT when another process held the lock for the whole wait. */
 static int mc_merge_begin(int slot, size_t lo, size_t hi, intptr_t* lk, int* locked)
 {
-    char lp[sizeof s_path[0] + 8];
-    snprintf(lp, sizeof lp, "%s.lock", s_path[slot]);
-    *locked = 0;
-    const int lr = openpete_paths_lock_wait(lp, lk, MC_LOCK_WAIT_MS, MC_LOCK_POLL_MS,
-                                            NULL, NULL, NULL);
-    if (lr == -1) {
+    if (mc_lock(slot, lk, locked) != 0) {
         s_mg.locked_out++;
-        OPL_ERROR_F("memcard", "card %d: %s is held by another program; this save is refused",
-                    slot, lp);
+        OPL_ERROR_F("memcard", "card %d: %s.lock is held by another program; this save is refused",
+                    slot, s_path[slot]);
         return MC_MERGE_LOCKED_OUT;
-    }
-    if (lr >= 0) *locked = 1;
-    else if (!s_mg.nolock_warned[slot]) {
-        s_mg.nolock_warned[slot] = 1;
-        OPL_WARN_F("memcard", "card %d: %s cannot be locked; saves are written unlocked", slot, lp);
     }
     if (!s_mg.summary_armed) {
         s_mg.summary_armed = 1;
@@ -524,6 +552,142 @@ static int mc_merge_begin(int slot, size_t lo, size_t hi, intptr_t* lk, int* loc
     }
     s_mg.flushes++;
     return mc_reread_file(slot) ? mc_merge_file(slot, lo, hi) : MC_MERGE_OK;
+}
+
+/** @brief Return the blocks a pending write changes a save or the directory in, bit b for block b.
+ *
+ * MC_TEST_FRAME never counts, so its write is never refused for a backup:
+ * Spyro 2 repeats its card check without end when that one fails.
+ * @param slot Card slot, 0 or 1.
+ * @param frame The one frame the write covers, or -1 for the whole image.
+ * @return The blocks, 0 when every other byte equals the persisted image. */
+static unsigned mc_changed_blocks(int slot, int frame)
+{
+    unsigned blocks = 0;
+    for (int f = frame < 0 ? 0 : frame; f < (frame < 0 ? MC_SECTORS : frame + 1); f++) {
+        const size_t at = (size_t)f * MC_SECTOR_SIZE;
+        if (f != MC_TEST_FRAME && memcmp(s_card[slot] + at, s_disk[slot] + at, MC_SECTOR_SIZE) != 0)
+            blocks |= 1u << (at / MC_BLOCK_SIZE);
+    }
+    return blocks;
+}
+
+/** @brief Report whether a write that changes the given blocks owes a backup first.
+ * @param slot Card slot, 0 or 1.
+ * @param blocks The blocks (mc_changed_blocks).
+ * @return Nonzero when it does: a loaded state's is owed, or another program changed one of the blocks and the save has made no shared backup. */
+static int mc_backup_due(int slot, unsigned blocks)
+{
+    const int made = (s_mg.save_notes[slot] & MC_SAVE_SHARED) && s_mg.spec_end[slot] == MC_SPEC_END_NONE;
+    return blocks && (s_mg.load_owed[slot] || (!made && (s_mg.foreign[slot] & blocks)));
+}
+
+/** @brief Store the backup a write owes, the card lock held and the file read; nothing is owed afterwards.
+ * @param slot Card slot, 0 or 1.
+ * @param blocks The blocks the write changes (mc_changed_blocks).
+ * @param card The bytes the file holds.
+ * @return 0 when the write may proceed, -1 when its backup could not be stored. */
+static int mc_backup(int slot, unsigned blocks, const uint8_t* card)
+{
+    if (!mc_backup_due(slot, blocks)) return 0;
+    const int shared = !s_mg.load_owed[slot];
+    if (!shared && s_mg.unreadable) {
+        OPL_WARN_F("memcard", "card %d: %s cannot be read; no backup was made and a save is refused until "
+                   "one is", slot, s_path[slot]);
+        return -1;
+    }
+    if (openpete_card_backup_store(&s_mg.save[slot], slot, s_path[slot], card, shared) != 0) return -1;
+    s_mg.load_owed[slot] = 0;
+    s_mg.foreign[slot] = 0;
+    s_mg.save_notes[slot] &= ~MC_SAVE_OWED;
+    if (shared) s_mg.save_notes[slot] |= MC_SAVE_SHARED | MC_SAVE_BEFORE;
+    return 0;
+}
+
+/** @brief Store the card from before the running save, a write of it having been refused or failed.
+ *
+ * The frames of the save written so far are on the card, and the game may
+ * give up. Stored once for a save. Without the card lock another process
+ * may be working in the folder: the card then stays owed to the next write,
+ * boundary or load that takes the lock.
+ * @param slot Card slot, 0 or 1.
+ * @param have_lock Nonzero when the card lock is held. */
+static void mc_save_broken(int slot, int have_lock)
+{
+    unsigned* notes = &s_mg.save_notes[slot];
+    if (!s_mg.save[slot].running || (*notes & MC_SAVE_BEFORE)) return;
+    *notes |= MC_SAVE_OWED;
+    if (have_lock && openpete_card_backup_store(&s_mg.save[slot], slot, s_path[slot], NULL, 1) == 0)
+        *notes = (*notes & ~MC_SAVE_OWED) | MC_SAVE_BEFORE;
+}
+
+/** @brief End the slot's running save, storing the card from before it when that is still owed.
+ *
+ * The save goes on while a loaded state's backup is owed, which includes
+ * that card, and while another process holds the lock.
+ * @param slot Card slot, 0 or 1.
+ * @return 1 when no save is running any more, else 0. */
+static int mc_save_over(int slot)
+{
+    if (s_mg.load_owed[slot]) return 0;
+    if (s_mg.save_notes[slot] & MC_SAVE_OWED) {
+        intptr_t lk = 0;
+        int locked = 0;
+        if (mc_lock(slot, &lk, &locked) != 0) return 0;
+        mc_save_broken(slot, 1);
+        if (locked) openpete_paths_unlock(lk);
+    }
+    openpete_card_backup_save_end(&s_mg.save[slot]);
+    s_mg.save_notes[slot] = 0;
+    return 1;
+}
+
+/** @brief Store the owed backup as mc_backup does, from the file as it stands, taking the card lock for it.
+ *
+ * A file that is gone or no raw card any more is stood for by the image
+ * last persisted, when the slot has one.
+ * @param slot Card slot, 0 or 1.
+ * @param blocks The blocks the write changes.
+ * @return 0 when nothing is owed any more, else -1. */
+static int mc_backup_file(int slot, unsigned blocks)
+{
+    intptr_t lk = 0;
+    int locked = 0;
+    if (!mc_backup_due(slot, blocks)) return 0;
+    if (mc_lock(slot, &lk, &locked) != 0) {
+        OPL_WARN_F("memcard", "card %d: %s.lock is held by another program; no backup was made",
+                   slot, s_path[slot]);
+        return -1;
+    }
+    const int rc = mc_backup(slot, blocks, mc_reread_file(slot) ? s_mg.file : s_disk[slot]);
+    if (locked) openpete_paths_unlock(lk);
+    return rc;
+}
+
+/** @brief Take a flush of a speculative tick (runahead): mark the slot instead of writing its file.
+ *
+ * The write belongs to a timeline that is about to be rolled back, and
+ * persisting it would leak a phantom save to disk. The real tick re-runs
+ * the same guest code and writes for real. s_card[] itself is host state:
+ * the slot is marked, and the runahead rollback restores its image from the
+ * last persisted one (openpete_memcard_spec_rollback) while an adoption
+ * flushes it (openpete_memcard_spec_adopt). A game may write its card on
+ * gameplay-live ticks (Spyro 2's pause save), which runahead speculates.
+ * A backup the write owes is stored here, since an adoption cannot take
+ * back the success the guest was told.
+ * @param slot Card slot, 0 or 1.
+ * @param frame The one frame written, or -1 for the whole image.
+ * @return 0, or -1 when the owed backup could not be stored and the write is refused. */
+static int mc_flush_speculative(int slot, int frame)
+{
+    if (mc_backup_file(slot, mc_changed_blocks(slot, frame)) != 0) return -1;
+    OPL_WARN_F("memcard", "flush during speculative tick suppressed (slot %d)", slot);
+    s_spec_dirty[slot] |= frame < 0 ? MC_SPEC_IMAGE : MC_SPEC_FRAME;
+    const size_t at = (size_t)(frame < 0 ? 0 : frame) * MC_SECTOR_SIZE;
+    if (frame >= 0 && frame != MC_TEST_FRAME && s_mg.spec_end[slot] == MC_SPEC_END_LAST &&
+        memcmp(s_card[slot] + at, s_mg.spec_card[slot] + at, MC_SECTOR_SIZE) != 0)
+        s_mg.spec_end[slot] = MC_SPEC_END_THEN_FRAMES;
+    return 0;
 }
 
 /** @brief Replace the slot's file with its card image atomically, the card lock already held.
@@ -550,7 +714,8 @@ static int mc_write_image(int slot)
  * Called after every mutation, so the file is written through. No-op when
  * the slot is not loaded or the tick is speculative. Frames another
  * process wrote are merged first (mc_merge_begin); a clash with the bytes
- * [lo, hi) or with another pending change refuses the write. On a refused
+ * [lo, hi) or with another pending change refuses the write, and so does a
+ * backup the write owes that cannot be stored (mc_backup). On a refused
  * or failed write the in-memory image is restored to the last persisted
  * one, so the card the game sees stays the card on disk.
  * @param slot Card slot, 0 or 1.
@@ -564,13 +729,19 @@ static int mc_flush_range(int slot, size_t lo, size_t hi)
         memcpy(s_card[slot], s_disk[slot], MC_CARD_SIZE);
         return -1;
     }
-    if (mc_speculative_suppressed(slot)) return 0;
+    if (openpete_speculative) {
+        const int spec = mc_flush_speculative(slot, -1);
+        if (spec != 0) memcpy(s_card[slot], s_disk[slot], MC_CARD_SIZE);
+        return spec;
+    }
     intptr_t lk = 0;
     int locked = 0;
     const int mg = mc_merge_begin(slot, lo, hi, &lk, &locked);
     int rc = -1;
-    if (mg == MC_MERGE_OK) rc = mc_write_image(slot);
+    if (mg == MC_MERGE_OK && mc_backup(slot, mc_changed_blocks(slot, -1), s_disk[slot]) == 0)
+        rc = mc_write_image(slot);
     else memcpy(s_card[slot], s_disk[slot], MC_CARD_SIZE);
+    if (rc != 0) mc_save_broken(slot, mg != MC_MERGE_LOCKED_OUT);
     if (locked) openpete_paths_unlock(lk);
     return rc;
 }
@@ -581,15 +752,40 @@ static int mc_flush_range(int slot, size_t lo, size_t hi)
  * @return 0 when the image is on disk (or nothing was due), -1 when the write failed or was refused. */
 static int mc_flush(int slot) { return mc_flush_range(slot, 0, 0); }
 
+/** @brief Write one merged frame of the slot's card image to its file, the card lock held, with the backup it owes before it.
+ *
+ * The first frame that changes a save starts one
+ * (openpete_card_backup_save_begin), which lasts to the next
+ * openpete_memcard_save_boundary.
+ * @param slot Card slot, 0 or 1.
+ * @param frame Frame number, 0 to 1023.
+ * @return 0 when the frame is on disk, else -1. */
+static int mc_write_frame(int slot, int frame)
+{
+    const size_t at = (size_t)frame * MC_SECTOR_SIZE;
+    const unsigned blocks = mc_changed_blocks(slot, frame);
+    if (mc_backup(slot, blocks, s_disk[slot]) != 0) return -1;
+    if (s_mg.save_notes[slot] & MC_SAVE_OWED) mc_save_broken(slot, 1);
+    if (blocks) openpete_card_backup_save_begin(&s_mg.save[slot], s_path[slot], s_disk[slot]);
+    if (op_file_write_at(s_path[slot], (long)at, s_card[slot] + at, MC_SECTOR_SIZE) != 0)
+        return mc_write_image(slot);
+    memcpy(s_disk[slot] + at, s_card[slot] + at, MC_SECTOR_SIZE);
+    s_commit_epoch++;
+    mc_modset_on_write(slot);
+    return 0;
+}
+
 /** @brief Write one 128-byte frame of the slot's card image in place under the card lock and apply the modset tag rule for a write.
  *
  * The BIOS card path changes the image one frame per command; a frame is
  * smaller than a device sector, so it is written where it lies instead of
  * rewriting the 128 KiB image. Frames another process wrote are merged
- * first (mc_merge_begin); a clash on this frame refuses the write. A file
+ * first (mc_merge_begin); a clash on this frame, or a backup the write owes
+ * that cannot be stored (mc_backup), refuses the write. A file
  * that cannot take the in-place write (missing, or replaced by another
  * program) falls back to the whole-image atomic write. On a refused or
- * failed write the frame is restored from the last persisted image.
+ * failed write the frame is restored from the last persisted image, and the
+ * card from before the running save is stored (mc_save_broken).
  * @param slot Card slot, 0 or 1.
  * @param frame Frame number, 0 to 1023.
  * @return 0 when the frame is on disk (or nothing was due), -1 when the write failed or was refused. */
@@ -597,25 +793,20 @@ static int mc_flush_frame(int slot, int frame)
 {
     if (!s_loaded[slot]) return 0;
     const size_t at = (size_t)frame * MC_SECTOR_SIZE;
-    if (mc_write_refused(slot)) {
-        memcpy(s_card[slot] + at, s_disk[slot] + at, MC_SECTOR_SIZE);
-        return -1;
-    }
-    if (mc_speculative_suppressed(slot)) return 0;
     intptr_t lk = 0;
     int locked = 0;
     int rc = -1;
-    if (mc_merge_begin(slot, at, at + MC_SECTOR_SIZE, &lk, &locked) != MC_MERGE_OK) {
-        memcpy(s_card[slot] + at, s_disk[slot] + at, MC_SECTOR_SIZE);
-    } else if (op_file_write_at(s_path[slot], (long)at, s_card[slot] + at, MC_SECTOR_SIZE) != 0) {
-        rc = mc_write_image(slot);
+    if (mc_write_refused(slot)) {
+        /* rc stays -1 */
+    } else if (openpete_speculative) {
+        rc = mc_flush_speculative(slot, frame);
     } else {
-        memcpy(s_disk[slot] + at, s_card[slot] + at, MC_SECTOR_SIZE);
-        s_commit_epoch++;
-        mc_modset_on_write(slot);
-        rc = 0;
+        const int mg = mc_merge_begin(slot, at, at + MC_SECTOR_SIZE, &lk, &locked);
+        if (mg == MC_MERGE_OK) rc = mc_write_frame(slot, frame);
+        if (rc != 0) mc_save_broken(slot, mg != MC_MERGE_LOCKED_OUT);
+        if (locked) openpete_paths_unlock(lk);
     }
-    if (locked) openpete_paths_unlock(lk);
+    if (rc != 0) memcpy(s_card[slot] + at, s_disk[slot] + at, MC_SECTOR_SIZE);
     return rc;
 }
 
@@ -1096,6 +1287,7 @@ int openpete_memcard_write(int chan, const char* name, const void* src_host,
         mc_latch(MC_FUNC_WRITE, MC_ERR_FILE_NOT_EXIST);
         return MC_ERR_FILE_NOT_EXIST;
     }
+    openpete_memcard_save_boundary(chan);
     memcpy(&s_card[slot][blk * MC_BLOCK_SIZE + ofs], src_host, (size_t)bytes);
     const size_t lo = (size_t)blk * MC_BLOCK_SIZE + (size_t)ofs;
     int rslt = mc_flush_range(slot, lo, lo + (size_t)bytes) == 0 ? MC_ERR_NONE : MC_ERR_CARD_INVALID;
@@ -1122,6 +1314,7 @@ int openpete_memcard_create(int chan, const char* name, int blocks)
         if (st == 0xA0 || st == 0x00) chain[n++] = blk;
     }
     if (n < blocks) return MC_ERR_BLOCK_FULL;
+    openpete_memcard_save_boundary(chan);
 
     for (int i = 0; i < blocks; i++) {
         uint8_t* de = mc_dir_frame(slot, chain[i]);
@@ -1155,6 +1348,7 @@ int openpete_memcard_format(int chan)
     int slot = (chan >> 4) & 1;
     if (!s_present[slot]) return MC_ERR_CARD_NOT_EXIST;
     mc_ensure_loaded(slot);
+    openpete_memcard_save_boundary(chan);
     mc_format_image(s_card[slot]);
     if (mc_flush_range(slot, 0, MC_CARD_SIZE) != 0) return MC_ERR_CARD_INVALID;
     openpete_modsave_card_format(slot);
@@ -1293,28 +1487,79 @@ void openpete_memcard_spec_rollback(void)
     for (int slot = 0; slot < 2; slot++) {
         if (s_spec_dirty[slot]) memcpy(s_card[slot], s_disk[slot], MC_CARD_SIZE);
         s_spec_dirty[slot] = 0;
+        s_mg.spec_end[slot] = MC_SPEC_END_NONE;
         if (s_spec_provisioned[slot] && mc_flush(slot) == 0) s_spec_provisioned[slot] = 0;
     }
     openpete_modsave_spec_discard();
 }
 
+/** @brief Apply the save boundaries of adopted speculative ticks, their frames and save records being on disk.
+ *
+ * The file takes the ticks' frames in one write, so a save completed among
+ * them and followed by frames of the next never stood on it alone; the
+ * image at the latest boundary becomes the card from before the save that
+ * runs now.
+ * @param slot Card slot, 0 or 1.
+ * @param landed Nonzero when the ticks' frames reached the file. */
+static void mc_spec_boundary_adopt(int slot, int landed)
+{
+    const int end = s_mg.spec_end[slot];
+    s_mg.spec_end[slot] = MC_SPEC_END_NONE;
+    if (end == MC_SPEC_END_NONE || !mc_save_over(slot)) return;
+    if (landed && end == MC_SPEC_END_THEN_FRAMES)
+        openpete_card_backup_save_begin(&s_mg.save[slot], s_path[slot], s_mg.spec_card[slot]);
+}
+
 void openpete_memcard_spec_adopt(void)
 {
-    int ok = 1;
+    int landed[2] = { 1, 1 };
     /* OPENPETE_MEMCARD_FAULT_ADOPT_FLUSH=1 fails every adoption flush. */
     const char* fault = op_envrow_get("OPENPETE_MEMCARD_FAULT_ADOPT_FLUSH");
     for (int slot = 0; slot < 2; slot++) {
         if (s_spec_dirty[slot] && fault && *fault == '1') {
             memcpy(s_card[slot], s_disk[slot], MC_CARD_SIZE);
-            ok = 0;
-        } else if (s_spec_dirty[slot] || s_spec_provisioned[slot]) ok &= mc_flush(slot) == 0;
+            landed[slot] = 0;
+        } else if (s_spec_dirty[slot] || s_spec_provisioned[slot]) {
+            if (s_spec_dirty[slot] & MC_SPEC_FRAME)
+                openpete_card_backup_save_begin(&s_mg.save[slot], s_path[slot], s_disk[slot]);
+            landed[slot] = mc_flush(slot) == 0;
+        }
         s_spec_dirty[slot] = 0;
         s_spec_provisioned[slot] = 0;
     }
+    const int ok = landed[0] && landed[1];
     if (!ok)
         OPL_ERROR_F("memcard", "adopting the speculative ticks' card writes failed; "
                     "the card on disk keeps its previous contents");
     openpete_modsave_spec_commit(ok);
+    for (int slot = 0; slot < 2; slot++) mc_spec_boundary_adopt(slot, landed[slot]);
+}
+
+void openpete_memcard_state_loaded(void)
+{
+    for (int slot = 0; slot < 2; slot++) {
+        if (!s_present[slot] || s_readonly[slot] || s_mem_only[slot]) continue;
+        /* A card no game has read yet: with no file, or one that is no raw
+         * card, there is nothing to store; one that cannot be read now stays
+         * owed. */
+        if (!s_loaded[slot] &&
+            (mc_resolve_path(slot) != 0 || (!mc_reread_file(slot) && !s_mg.unreadable)))
+            continue;
+        s_mg.load_owed[slot] = 1;
+        (void)mc_backup_file(slot, MC_ALL_BLOCKS);
+    }
+}
+
+void openpete_memcard_save_boundary(int chan)
+{
+    const int slot = mc_chan_slot(chan);
+    if (!s_loaded[slot]) return;
+    if (!openpete_speculative) {
+        (void)mc_save_over(slot);
+        return;
+    }
+    memcpy(s_mg.spec_card[slot], s_card[slot], MC_CARD_SIZE);
+    s_mg.spec_end[slot] = MC_SPEC_END_LAST;
 }
 
 int openpete_memcard_image_copy(int slot, uint8_t* dst, size_t cap)
@@ -1337,6 +1582,11 @@ int openpete_memcard_image_restore(int slot, const uint8_t* src, size_t n)
         memcpy(s_disk[slot], src, MC_CARD_SIZE);
         s_spec_dirty[slot] = 0;
     }
+    s_mg.load_owed[slot] = 0;
+    s_mg.foreign[slot] = 0;
+    s_mg.save_notes[slot] = 0;
+    s_mg.spec_end[slot] = MC_SPEC_END_NONE;
+    openpete_card_backup_save_end(&s_mg.save[slot]);
     OPL_INFO_F("memcard", "card %d: image restored to %s%s", slot, s_path[slot],
                s_loaded[slot] ? "" : " (loaded on first access)");
     return 0;

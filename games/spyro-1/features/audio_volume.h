@@ -6,9 +6,8 @@
  *  - stamp the requested slider levels into the game's volume globals,
  *    re-stamping over the clobbers the game does on its own, until the
  *    player moves that slider in the options menu;
- *  - mirror the game's music slider onto the XA / music-WAV OpenAL gain,
- *    which is otherwise never applied (SpuSetCommonAttr is a no-op in
- *    PsyCross, so the slider would only act as an on/off switch).
+ *  - mirror the game's music slider onto the gain of the music-WAV
+ *    override, which plays outside the SPU.
  *
  * Called from game_extras_impl.c (game_on_frame_pre). */
 

@@ -32,6 +32,7 @@
 
 #include "psx_runtime_internal.h" /* CPUState */
 #include "mod_wad_overlay.h" /* spyro1_mod_wad_read_level_data */
+#include "level_sky.h"
 #include "game_extras.h"     /* game_set_skip_to_level (title-screen route) */
 
 #include <stdio.h>
@@ -278,6 +279,17 @@ static int ops_declare_data_len(CPUState* cpu, int level_id, uint32_t len) {
     }
     cpu->write_word(entry_addr(index) + 12u, len);
     return 0;
+}
+
+/** @brief Return the data length a level's guest WAD TOC entry declares.
+ *
+ * @param cpu The guest CPU state.
+ * @param level_id The level id, 10 to 65.
+ * @return The length in bytes, 0 for an id without an entry. */
+static uint32_t ops_data_len(CPUState* cpu, int level_id) {
+    if (level_id < 10 || level_id > SLOT_LEVEL_ID) return 0;
+    const int index = (level_id / 10 - 1) * 6 + level_id % 10;
+    return index > SLOT_INDEX ? 0 : cpu->read_word(entry_addr(index) + 12u);
 }
 
 int spyro1_level_resolve(const char* arg); /* levelwarp.c */
@@ -685,42 +697,21 @@ static const sky_park_t* sky_park_get(const char* dir, const char* stem) {
     char path[1152];
     openpete_mods_custom_asset_path(dir, stem, 0, path, sizeof path);
     FILE* f = fopen(path, "rb");
-    if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    long fsz = ftell(f);
-    uint32_t data_off = 0;
-    int ok = fsz > 16 && fseek(f, 8, SEEK_SET) == 0 &&
-             fread(&data_off, 4, 1, f) == 1;
-    uint32_t pos = data_off;
-    for (int c = 0; ok && c < 5; c++) { /* tex, sectors, occl, surf, coll */
-        uint32_t csz = 0;
-        ok = fseek(f, (long)pos, SEEK_SET) == 0 &&
-             fread(&csz, 4, 1, f) == 1 && csz > 0 &&
-             pos + csz <= (uint32_t)fsz;
-        pos += csz;
-    }
-    uint32_t csz = 0;
-    ok = ok && fseek(f, (long)pos, SEEK_SET) == 0 &&
-         fread(&csz, 4, 1, f) == 1 && csz > 8 &&
-         pos + csz <= (uint32_t)fsz;
-    if (!ok) { fclose(f); return NULL; }
-    uint32_t paylen = csz - 4u;
+    const uint32_t paylen = f ? level_sky_find(f) : 0u;
     void* host = NULL;
-    uint32_t gaddr =
-        openpete_mods_guest_alloc(paylen, 16u, OP_GALLOC_IMMUTABLE, &host,
-                                  "portal-sky");
-    if (!gaddr || !host ||
-        fread(host, 1, paylen, f) != paylen) {
-        fclose(f);
+    const uint32_t gaddr = paylen ? openpete_mods_guest_alloc(paylen, 16u, OP_GALLOC_IMMUTABLE, &host,
+                                                              "portal-sky")
+                                  : 0u;
+    const int got = gaddr && host && fread(host, 1, paylen, f) == paylen;
+    if (f) fclose(f);
+    if (!got || !level_sky_relocate((uint32_t*)host, paylen, gaddr)) {
+        OPL_WARN_F("mods", "custom level %s: no sky read from %s (%s) - its portal keeps the replaced "
+                   "level's", stem, path, !f ? "the file does not open" : paylen && !gaddr
+                   ? "no room in the mod arena" : "the file is damaged");
         return NULL;
     }
-    fclose(f);
-    uint32_t* w = (uint32_t*)host;
-    pk->bgword = w[0];
-    pk->count  = w[1];
-    if (pk->count > (paylen - 8u) / 4u) return NULL; /* corrupt */
-    for (uint32_t i = 0; i < pk->count; i++)
-        w[2 + i] += gaddr; /* payload-relative -> absolute guest */
+    pk->bgword = ((const uint32_t*)host)[0];
+    pk->count  = ((const uint32_t*)host)[1];
     pk->gaddr = gaddr;
     OPL_INFO_F("mods", "portal sky parked: %s (%u sectors, %u B @0x%08X)",
                stem, pk->count, paylen, gaddr);
@@ -840,6 +831,7 @@ static const openpete_level_ops_t s_spyro1_level_ops = {
     .adopt_slot       = ops_adopt_slot,
     .retarget_slot    = ops_retarget_slot,
     .declare_data_len = ops_declare_data_len,
+    .data_len         = ops_data_len,
     .resolve_name     = ops_resolve_name,
     .enter_level      = ops_enter_level,
     .read_level_data  = ops_read_level_data,

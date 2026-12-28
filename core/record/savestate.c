@@ -96,6 +96,7 @@
 // reads as naming no game (see state_game_check).
 
 #include "openpete_state.h"
+#include "openpete_state_stores.h"
 #include "openpete_env_rows.h"
 #include "openpete_discontinuity.h"
 #include "openpete_fiber.h"  /* openpete_vbl - saved/restored via hdr.vbl */
@@ -123,6 +124,7 @@ extern void PsyX_CD_QueueRestore(const void* src);
 extern unsigned int PsyX_SPUAL_StateSize(void);
 extern int PsyX_SPUAL_SnapshotState(void* dst, unsigned int size);
 extern int PsyX_SPUAL_RestoreState(const void* src, unsigned int size);
+extern const char* PsyX_SPUAL_CheckState(const void* src, unsigned int size);
 extern int PsyX_SPUAL_RestoreStateEx(const void* src, unsigned int size,
                                      int quiet_al);
 extern unsigned int PsyX_SPUAL_MemSize(void);
@@ -329,6 +331,8 @@ typedef struct {
  *
  * The CD section's sector size divides and scales every PsyCross seek
  * (LIBCD.C), so only the two image formats' sizes, 2048 and 2352, pass.
+ * The SPU section's addresses and counters index the SPU's memory
+ * (PsyX_SPUAL_CheckState).
  * The game-extra section's pending save write entries are walked as the
  * card write path reads them (openpete_modsave_block_check). Each card
  * path must end within its array: the rebind after the commit reads it
@@ -338,12 +342,20 @@ typedef struct {
  * logged naming the field.
  * @param path The state file, for the log line.
  * @param cd The CD section as read.
+ * @param spu The SPU section as read.
+ * @param spu_bytes Its length.
  * @param card The card section as read.
  * @param extra The game-extra section, or NULL when it is empty.
  * @param extra_bytes Its length.
  * @return 0 when every check passes, -1 otherwise. */
-static int state_sections_admit(const char* path, const state_cd_t* cd, const state_card_t* card,
+static int state_sections_admit(const char* path, const state_cd_t* cd, const uint8_t* spu,
+                                uint32_t spu_bytes, const state_card_t* card,
                                 const uint8_t* extra, uint32_t extra_bytes) {
+    const char* spu_bad = PsyX_SPUAL_CheckState(spu, spu_bytes);
+    if (spu_bad) {
+        OPL_ERROR_F("savestate", "%s: SPU section: %s out of range", path, spu_bad);
+        return -1;
+    }
     if (cd->sector_size != 2048 && cd->sector_size != 2352) {
         OPL_ERROR_F("savestate", "%s: CD section sector size %d is neither 2048 nor 2352", path,
                     (int)cd->sector_size);
@@ -756,22 +768,13 @@ static int resolve_state_dir(char* out, size_t out_size) {
     return openpete_paths_game_state_dir("states", game_get_id(), out, out_size, 1);
 }
 
-/** @brief Build the path of a slot's state file, "<states dir>/slot<N>.state".
- *
- * The separator is a backslash on Windows and a slash elsewhere. Logs the
- * reason on failure.
- * @param slot Slot number, below OPENPETE_STATE_NUM_SLOTS.
- * @param out Receives the path.
- * @param out_size Capacity of @p out.
- * @return 0 on success, -1 on an out-of-range slot, an unresolved states
- *         directory or a path that does not fit. */
-static int slot_path(unsigned slot, char* out, size_t out_size) {
+int openpete_state_slot_path(unsigned slot, char* out, size_t out_size) {
     if (slot >= OPENPETE_STATE_NUM_SLOTS) {
         OPL_ERROR_F("savestate", "slot %u out of range (0..%u)",
                     slot, OPENPETE_STATE_NUM_SLOTS - 1);
         return -1;
     }
-    char dir[1024], name[32];
+    char dir[OPENPETE_PATH_MAX], name[32];
     if (resolve_state_dir(dir, sizeof(dir)) != 0) return -1;
     snprintf(name, sizeof name, "slot%u.state", slot);
     if (state_file_path(dir, name, out, out_size) != 0) {
@@ -782,8 +785,8 @@ static int slot_path(unsigned slot, char* out, size_t out_size) {
 }
 
 int openpete_state_slot_present(unsigned slot) {
-    char path[1280];
-    if (slot_path(slot, path, sizeof(path)) != 0) return 0;
+    char path[OPENPETE_PATH_MAX];
+    if (openpete_state_slot_path(slot, path, sizeof(path)) != 0) return 0;
     struct stat st;
     return (stat(path, &st) == 0 && (st.st_mode & S_IFREG)) ? 1 : 0;
 }
@@ -965,7 +968,7 @@ int openpete_state_image_ident(const uint8_t* img, size_t len, char* out, size_t
 }
 
 int openpete_state_save_file(const char* path, const CPUState* cpu,
-                             unsigned frame) {
+                             unsigned frame) OP_REQUIRES(sim) {
     uint8_t* img = NULL;
     size_t len = 0, cap = 0;
     if (openpete_state_image_capture(&img, &len, &cap, cpu, frame) != 0) {
@@ -990,17 +993,19 @@ int openpete_state_save_file(const char* path, const CPUState* cpu,
                   ((const openpete_state_header_t*)img)->modset_tag_bytes -
                   ((const openpete_state_header_t*)img)->registry_bytes -
                   ((const openpete_state_header_t*)img)->texreg_bytes, sizeof card);
+    const uint64_t id = openpete_state_image_id(img, len);
     free(img);
     if (op_atomic_file_commit(&af) != 0) return -1;
+    openpete_state_stores_saved(id);
     openpete_mods_bus_note_state("save");
     OPL_INFO_F("savestate", "saved %s (frame=%u) cards held %u/%u flags 0x%02X/0x%02X",
                path, frame, card.held[0], card.held[1], card.flag[0], card.flag[1]);
     return 0;
 }
 
-int openpete_state_save(unsigned slot, const CPUState* cpu, unsigned frame) {
-    char path[1280];
-    if (slot_path(slot, path, sizeof(path)) != 0) return -1;
+int openpete_state_save(unsigned slot, const CPUState* cpu, unsigned frame) OP_REQUIRES(sim) {
+    char path[OPENPETE_PATH_MAX];
+    if (openpete_state_slot_path(slot, path, sizeof(path)) != 0) return -1;
     return openpete_state_save_file(path, cpu, frame);
 }
 
@@ -1244,7 +1249,7 @@ static int state_card_read(FILE* fp, const char* path, long body,
 static int state_card_admit(FILE* fp, const char* path, long body,
                             const openpete_state_header_t* hdr, state_card_t* c) {
     if (state_card_read(fp, path, body, hdr, c) != 0) return -1;
-    state_card_remap_apply(c, 1);
+    state_card_remap_apply(c, 0);
     return state_card_check(path, c);
 }
 
@@ -1264,11 +1269,7 @@ static int state_modset_verdict(const char* path, const char* tag) {
     const char* now_set = openpete_mods_modset_tag();
     switch (openpete_modset_compare(tag, now_order, now_set)) {
     case OPENPETE_MODSET_MATCH:
-        return 0;
     case OPENPETE_MODSET_SET_MATCH:
-        if (tag[0])
-            OPL_INFO_F("savestate", "%s: modset tag [%s] records no order; "
-                       "compared as a set", path, tag);
         return 0;
     case OPENPETE_MODSET_ORDER_DIFFERS:
         OPL_ERROR_F("savestate",
@@ -1291,6 +1292,19 @@ static int state_modset_verdict(const char* path, const char* tag) {
                     path, tag, now_order);
         return -1;
     }
+}
+
+/** @brief Log that an admitted state's modset tag records no order, so that only its set was compared.
+ *
+ * Logged by the attempt that applies the state: one that waits for the park
+ * site is repeated at every final yield.
+ * @param path The state file.
+ * @param tag The modset tag the state was saved under. */
+static void state_modset_note(const char* path, const char* tag) {
+    if (tag[0] && openpete_modset_compare(tag, openpete_mods_modset_order_tag(),
+                                          openpete_mods_modset_tag()) == OPENPETE_MODSET_SET_MATCH)
+        OPL_INFO_F("savestate", "%s: modset tag [%s] records no order; "
+                   "compared as a set", path, tag);
 }
 
 /** @brief Refuse a state the running mods cannot restore: another modset, or an arena ledger that is not a prefix match of the live one.
@@ -1331,6 +1345,23 @@ static int sched_refuses_load(const char* what) {
     OPL_ERROR_F("savestate", "%s refused: the run is under the reference's "
                 "schedule, whose position no state carries", what);
     return 1;
+}
+
+/** @brief A section of a state file and the buffer it is read into. */
+typedef struct { const char* what; void* buf; size_t n; } state_section_t;
+
+/** @brief Read a run of sections of a state file in order, then the id of the whole file.
+ *
+ * @param fp The file, at the first section; left at its end.
+ * @param path Its path, for the log line.
+ * @param s The sections.
+ * @param n Their number.
+ * @param id Receives the file's id (openpete_state_file_id).
+ * @return 0, or -1 when something cannot be read. */
+static int state_sections_read(FILE* fp, const char* path, const state_section_t* s, size_t n, uint64_t* id) OP_REQUIRES(sim) {
+    for (size_t i = 0; i < n; i++)
+        if (read_section(fp, path, s[i].what, s[i].buf, s[i].n) != 0) return -1;
+    return openpete_state_file_id(fp, id);
 }
 
 int openpete_state_load_file(const char* path, CPUState* cpu,
@@ -1401,7 +1432,7 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
     }
     /* The file layout up to the mod sections, in order; a zero-length
      * section reads nothing. */
-    const struct { const char* what; void* buf; size_t n; } sections[] = {
+    const state_section_t sections[] = {
         { "cpu",        cpu_buf,     CPU_REG_BYTES },
         { "ram",        ram_buf,     OPENPETE_PSX_RAM_SIZE },
         { "scratch",    scratch_buf, OPENPETE_PSX_SCRATCH_SIZE },
@@ -1412,13 +1443,17 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
         { "card",       &card,       sizeof(card) },
         { "game-extra", extra_buf,   hdr.game_extra_bytes },
     };
-    for (size_t i = 0; rc == 0 && i < sizeof sections / sizeof sections[0]; i++)
-        rc = read_section(fp, path, sections[i].what, sections[i].buf, sections[i].n);
+    uint64_t id = 0;
+    if (rc == 0) rc = state_sections_read(fp, path, sections, sizeof sections / sizeof sections[0], &id);
     fclose(fp);
-    if (rc == 0) rc = state_sections_admit(path, &cd, &card, extra_buf, hdr.game_extra_bytes);
+    if (rc == 0) rc = state_sections_admit(path, &cd, spu_buf, hdr.spu_state_bytes, &card, extra_buf,
+                                           hdr.game_extra_bytes);
     /* The section was read again with the rest; the modsave rebind below
      * reads the remapped paths the admission checked. */
-    if (rc == 0) state_card_remap_apply(&card, 0);
+    if (rc == 0) {
+        state_card_remap_apply(&card, 1);
+        state_modset_note(path, tag_buf);
+    }
 
     if (rc != 0) {
         free(ram_buf); free(vram_buf); free(spu_buf); free(spumem_buf);
@@ -1469,6 +1504,7 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
         const char* held[2] = { card.held[0] ? card.path[0] : "", card.held[1] ? card.path[1] : "" };
         openpete_modsave_rebind(held);
     }
+    openpete_memcard_state_loaded();
 
     /* Arena apply (verdict passed pre-commit): restore the arena bytes
      * and re-anchor both cursors before anything downstream - a mod's
@@ -1486,6 +1522,10 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
     (void)texture_pack_state_apply(texreg_buf, hdr.texreg_bytes);
     free(texreg_buf);
 
+    /* The host stores the file does not carry, each rebuilt from the state
+     * just restored or dropped. */
+    openpete_state_stores_loaded(id);
+
     /* Broadcast the discontinuity LAST, once engine + game + mod state is
      * fully committed: host caches derived from guest RAM (interp prev/curr
      * tables, texture-pack registry, bk2 recording, ...) resync here so
@@ -1502,8 +1542,8 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
 
 int openpete_state_load(unsigned slot, CPUState* cpu,
                         unsigned* out_frame) OP_REQUIRES(sim) {
-    char path[1280];
-    if (slot_path(slot, path, sizeof(path)) != 0) return -1;
+    char path[OPENPETE_PATH_MAX];
+    if (openpete_state_slot_path(slot, path, sizeof(path)) != 0) return -1;
     return openpete_state_load_file(path, cpu, out_frame);
 }
 

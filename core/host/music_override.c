@@ -1,5 +1,6 @@
 #include "music_override.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -407,16 +408,35 @@ static void stream_hand_over(FILE* f, int ch, uint32_t primed, uint32_t left)
     SDL_UnlockMutex(st.mx);
 }
 
-/** @brief Open a WAV for streaming, prime its first chunk here and hand the rest to the worker.
+/** @brief Move a WAV stream from its first sample to the frame a time falls on.
  *
- * Only the RIFF header and the first MO_CHUNK_FRAMES frames are read on
- * the calling thread.
+ * A time past the end moves to the end, so that the stream is silent there as
+ * it is when it plays past its end. A seek the file refuses leaves the stream
+ * at its first sample.
+ * @param f Stream at the WAV's first sample.
+ * @param info The WAV's layout.
+ * @param at_sec Seconds from the first sample; 0 or less stays there.
+ * @return The frame the stream stands at. */
+static uint32_t wav_seek_seconds(FILE* f, const op_wav_info* info, double at_sec)
+{
+    if (!(at_sec > 0.0)) return 0;
+    const double want = at_sec * info->sample_rate;
+    const uint32_t frame = want < info->frame_count ? (uint32_t)want : info->frame_count;
+    const int64_t at = info->data_offset + (int64_t)frame * info->channels * (int64_t)sizeof(int16_t);
+    return at <= LONG_MAX && fseek(f, (long)at, SEEK_SET) == 0 ? frame : 0;
+}
+
+/** @brief Open a WAV for streaming at a time, prime its first chunk here and hand the rest to the worker.
+ *
+ * Only the RIFF header and the MO_CHUNK_FRAMES frames from that time on are
+ * read on the calling thread.
  * @param path WAV file path.
+ * @param at_sec Seconds into the WAV to start at.
  * @return 0 with the stream installed, s.channels / s.sample_rate set and
  *         the render's host stream started in that format;
  *         -1 when the file cannot be opened, its header is rejected
  *         (logged), or the worker is unavailable. */
-static int stream_open(const char* path)
+static int stream_open(const char* path, double at_sec)
 {
     FILE* f = fopen(path, "rb");
     if (!f) return -1;
@@ -425,16 +445,18 @@ static int stream_open(const char* path)
         fclose(f);
         return -1;
     }
-    uint32_t n = info.frame_count < MO_CHUNK_FRAMES ? info.frame_count : MO_CHUNK_FRAMES;
+    const uint32_t skip = wav_seek_seconds(f, &info, at_sec);
+    const uint32_t rest = info.frame_count - skip;
+    const uint32_t n = rest < MO_CHUNK_FRAMES ? rest : MO_CHUNK_FRAMES;
     const size_t got = fread(s_chunk, (size_t)info.channels * sizeof(int16_t), n, f);
-    const uint32_t left = got < n ? 0u : info.frame_count - (uint32_t)got;
+    const uint32_t left = got < n ? 0u : rest - (uint32_t)got;
     s.channels = info.channels;
     s.sample_rate = info.sample_rate;
     PsyX_SPUAL_HostStreamStart(info.channels, (unsigned)info.sample_rate);
     st.starts++;
     stream_hand_over(f, info.channels, (uint32_t)got, left);
-    OPL_INFO_F("music", "wav override: streaming %s (%u frames, %d ch, %d Hz)",
-               path, info.frame_count, info.channels, info.sample_rate);
+    OPL_INFO_F("music", "wav override: streaming %s from frame %u (%u frames, %d ch, %d Hz)",
+               path, skip, info.frame_count, info.channels, info.sample_rate);
     return 0;
 }
 
@@ -456,7 +478,7 @@ void music_override_stop(void)
     PsyX_SPUAL_HostStreamStop();
 }
 
-int music_override_try_start(int track_index, int start_sector)
+int music_override_try_start(int track_index, int start_sector, double at_sec)
 {
     music_override_init();
     if (!s.dir[MO_DIR_SHIPPED][0] && !s.dir[MO_DIR_USER][0]) return 0;
@@ -468,7 +490,7 @@ int music_override_try_start(int track_index, int start_sector)
     OPL_INFO_F("music", "wav override selected: track %02d -> %s", track_index, path);
 
     music_override_stop();
-    if (stream_open(path) != 0) {
+    if (stream_open(path, at_sec) != 0) {
         s.cache_state[track_index] = MO_FAILED;  /* stream_open logged */
         return 0;
     }
@@ -490,7 +512,7 @@ static struct {
     int  failed;
 } s_path;
 
-int music_override_try_start_path(const char* path, int start_sector)
+int music_override_try_start_path(const char* path, int start_sector, double at_sec)
 {
     if (!path || !path[0]) return 0;
     music_override_init();
@@ -503,7 +525,7 @@ int music_override_try_start_path(const char* path, int start_sector)
 
     const Uint64 t0 = SDL_GetTicksNS();
     music_override_stop();
-    if (stream_open(path) != 0) {
+    if (stream_open(path, at_sec) != 0) {
         s_path.failed = 1;
         return 0;
     }
@@ -536,7 +558,7 @@ void music_override_pump(void)
 
     /* WAV exhausted -> the stream drains to silence. Looping is the
      * game's job: it polls CdlGetlocP and re-issues CdlReadS when the
-     * head passes the track's end, which restarts us from frame 0. The
+     * head passes the track's end, which starts us at frame 0 again. The
      * head is driven by the game layer (psyq_CdSync), not from here, so
      * a WAV shorter than the original XA track trails silence and a
      * longer one is cut off at the original's length. */

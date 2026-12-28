@@ -600,17 +600,27 @@ int knob_queue_pending_str(const knob_desc_t *k, char *buf, size_t cap);
 typedef void (*knob_write_observer_fn)(knob_desc_t *k, knob_writer_t w, int rc,
                                        double v, const char *s);
 
-/** @brief Install the function knob_write_* calls after each write, or NULL to remove it.
- * @param fn The observer. */
-void knob_set_write_observer(knob_write_observer_fn fn);
+/* Called before every knob_write_*, with the row as the write finds it. */
+typedef void (*knob_write_before_fn)(knob_desc_t *k, knob_writer_t w);
+
+/** @brief Install the functions knob_write_* calls before and after each write, or NULL to remove one.
+ * @param before Called before the setter.
+ * @param after Called with its result. */
+void knob_set_write_observer(knob_write_before_fn before, knob_write_observer_fn after);
 
 /** @brief Install the clock knob_write_* stamps last_tick from, or NULL for 0.
  * @param fn Returns the canonical tick. */
 void knob_set_tick_source(unsigned (*fn)(void));
 
-/** @brief Install the filter the settings writer consults per row, or NULL: a row it returns 1 for is neither saved nor unsaved.
- * @param skip The filter. */
-void knob_set_save_filter(int (*skip)(const knob_desc_t *k));
+/* The settings writer's question about a row: whose value it holds. 0 = the
+ * player's, which is saved; 1 = a mod's, and the player's own is in *num or in
+ * str (KNOB_STR_MAX bytes), which is saved in its place; -1 = a mod's, and the
+ * row is neither saved nor unsaved. */
+typedef int (*knob_save_filter_fn)(const knob_desc_t *k, double *num, char *str);
+
+/** @brief Install the filter the settings writer consults per row, or NULL to save every row's live value.
+ * @param fn The filter. */
+void knob_set_save_filter(knob_save_filter_fn fn);
 
 /** @brief Return a row's token for an ENUM entry: enum_tokens[i] when declared, else the display string.
  * @param k The row.

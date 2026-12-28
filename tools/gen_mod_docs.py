@@ -821,10 +821,10 @@ class SourceLinker:
             rf"\s*(\[[^\]]*\]\s*)*(=|;)"))
 
     def struct(self, name: str, headers):
-        """(file, first line, last line) of `typedef struct ... } Name;`
+        """(file, first line, last line) of `typedef struct|union ... } Name;`
         across the given include/ headers."""
         close = re.compile(rf"^\}}\s*{name}\s*;")
-        opener = re.compile(r"^typedef\s+struct\b")
+        opener = re.compile(r"^typedef\s+(?:struct|union)\b")
         for rel in headers:
             ls = self.lines(rel)
             if ls is None:
@@ -1176,7 +1176,7 @@ def gen_structs(structs_header: Path, linker: SourceLinker,
         out.append(f"```c\n{body.strip()}\n```\n")
 
     game, psyq_blocks = [], []
-    for m in re.finditer(r"typedef struct (\w+) \{(.*?)\} \1;", src, re.S):
+    for m in re.finditer(r"typedef (?:struct|union) (\w+) \{(.*?)\} \1;", src, re.S):
         (psyq_blocks if m.group(1) in psyq else game).append(
             (m.group(1), m.group(0)))
     game.sort(key=lambda t: t[0].lower())
@@ -1217,23 +1217,23 @@ def gen_structs_from_headers(linker: SourceLinker) -> str:
         out.append("!!! warning\n    the decomp checkout has no include/ "
                    "directory.\n")
         return "\n".join(out), 0
-    structs = sorted(G.enumerate_structs(inc), key=lambda t: t[1].lower())
+    structs = sorted(G.enumerate_structs(inc), key=lambda t: t.name.lower())
     out.append(
-        f"**{len(structs)}** struct typedefs from the decompilation's "
+        f"**{len(structs)}** struct and union typedefs from the decompilation's "
         "`include/*.h`, as written there. This game has no mod SDK yet, so "
         "there is no generated `openpete_game_structs.h` and no pinned "
         "sizes or offsets; pointer fields are guest virtual addresses.\n")
     out.append(source_note(linker))
     headers = sorted(p.relative_to(linker.dir).as_posix()
                      for p in inc.glob("*.h"))
-    for header, name, body in structs:
+    for _, name, body, kind in structs:
         out.append(f"## `{name}`\n")
         where = linker.struct(name, headers)
         if where:
             rel, first, last = where
             out.append("Source: " + linker.cell(rel, first, last)
                        .replace(f":{first}`", f":{first}-{last}`") + "\n")
-        out.append(f"```c\ntypedef struct {{{body.rstrip()}\n}} {name};\n```\n")
+        out.append(f"```c\ntypedef {kind} {{{body.rstrip()}\n}} {name};\n```\n")
     return "\n".join(out), len(structs)
 
 

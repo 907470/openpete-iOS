@@ -110,6 +110,39 @@ static size_t zip_wrapper_prefix(mz_zip_archive* zip, char* wrap, size_t cap) {
     return (root_toml || !single) ? 0 : wrap_len;
 }
 
+/* What an archive may hold: more would fill the disk before anything of it is
+ * refused. Images and sounds hardly shrink in a zip, so a large pack stands
+ * under the ratio however large it is. */
+#define ZIP_ENTRIES_MAX 100000u
+#define ZIP_TOTAL_MAX   ((mz_uint64)8 << 30)
+#define ZIP_RATIO_MAX   20u
+
+/** @brief Hold an archive's own figures against the bounds before a byte is written.
+ * @param zip The open archive.
+ * @param id Mod id, for log lines.
+ * @return 1 when it may be extracted, else 0 (logged). */
+static int zip_within_bounds(mz_zip_archive* zip, const char* id) {
+    const mz_uint n = mz_zip_reader_get_num_files(zip);
+    if (n > ZIP_ENTRIES_MAX) {
+        OPL_ERROR_F("mods", "%s.zip: holds %u entries, over the bound of %u - skipped", id, n, ZIP_ENTRIES_MAX);
+        return 0;
+    }
+    const mz_uint64 packed = zip->m_archive_size;
+    const mz_uint64 most = packed > ZIP_TOTAL_MAX / ZIP_RATIO_MAX ? packed * ZIP_RATIO_MAX : ZIP_TOTAL_MAX;
+    mz_uint64 total = 0;
+    for (mz_uint i = 0; i < n; i++) {
+        mz_zip_archive_file_stat st;
+        if (!mz_zip_reader_file_stat(zip, i, &st)) return 0;
+        if (st.m_uncomp_size > most - total) {
+            OPL_ERROR_F("mods", "%s.zip: unpacks to more than %llu GiB, %u times its size - skipped", id,
+                        (unsigned long long)(ZIP_TOTAL_MAX >> 30), ZIP_RATIO_MAX);
+            return 0;
+        }
+        total += st.m_uncomp_size;
+    }
+    return 1;
+}
+
 /** @brief Extract every entry of a zip into dest, with the wrapper prefix stripped from each path.
  *
  * An entry path that is absolute or contains ".." aborts the extraction.
@@ -417,7 +450,7 @@ static int zip_stage(mz_zip_archive* zip, const char* staging, size_t wrap_len, 
     snprintf(toml, sizeof toml, "%s/mod.toml", staging);
     (void)mod_rmtree(staging);
     mod_mkdir(staging);
-    int ok = zip_extract_all(zip, staging, wrap_len, id, files);
+    int ok = zip_within_bounds(zip, id) && zip_extract_all(zip, staging, wrap_len, id, files);
     if (ok && !path_exists(toml)) {
         OPL_ERROR_F("mods", "%s.zip: no mod.toml at the archive root "
                     "(or inside a single wrapper directory) - skipped", id);
@@ -466,7 +499,10 @@ static int zip_install(const char* staging, const char* dest, const char* stamp_
 int openpete_mod_unpack_zip(const char* mods_dir, const char* id) {
     char zip_path[MOD_PATH_MAX], key[65];
     snprintf(zip_path, sizeof zip_path, "%s/%s.zip", mods_dir, id);
-    if (file_sha_hex(zip_path, key) != 0) return -1;
+    if (file_sha_hex(zip_path, key) != 0) {
+        OPL_ERROR_F("mods", "%s.zip: cannot be opened (%s) - skipped", id, strerror(errno));
+        return -1;
+    }
 
     char root[MOD_PATH_MAX], dest[MOD_PATH_MAX], stamp_path[MOD_PATH_MAX + 8], staging[MOD_PATH_MAX + 8];
     snprintf(root, sizeof root, "%s/.unpacked", mods_dir);

@@ -43,9 +43,9 @@ extern char s_display_owner[];
 /* ---------------------------------------------------------------- counters */
 
 /** The properties. */
-typedef enum { P_OWNER, P_CLAIM, P_ACQUIRE, P_PRESENT, P_RETIRE, P_ACCOUNT, P_DRAIN, P_SERVE, P_COUNT } pt_prop;
+typedef enum { P_OWNER, P_CLAIM, P_ACQUIRE, P_PRESENT, P_RETIRE, P_ACCOUNT, P_DRAIN, P_SERVE, P_SIZE, P_COUNT } pt_prop;
 static const char *const k_prop_names[P_COUNT] = {
-    "P-OWNER", "P-CLAIM", "P-ACQUIRE", "P-PRESENT", "P-RETIRE", "P-ACCOUNT", "P-DRAIN", "P-SERVE",
+    "P-OWNER", "P-CLAIM", "P-ACQUIRE", "P-PRESENT", "P-RETIRE", "P-ACCOUNT", "P-DRAIN", "P-SERVE", "P-SIZE",
 };
 static const char *const k_site_names[PT_SITE_COUNT] = {
     "pt: lock s_pt.mx", "pt: unlock s_pt.mx", "pt: condition wait (cv, idle_cv)", "pt: condition signal",
@@ -55,7 +55,7 @@ static const char *const k_site_names[PT_SITE_COUNT] = {
     "window size (compose)", "window size (RHI)", "ring lock", "ring unlocked access (owned)",
     "vkAcquireNextImageKHR", "vkWaitForFences", "vkGetFenceStatus", "vkQueueSubmit", "vkQueuePresentKHR",
     "swapchain rebuild", "SDL_GetTicksNS", "display owner atomic", "display-changed atomic",
-    "pt state unlocked access (owned)",
+    "pt state unlocked access (owned)", "compose skipped, targets refused",
 };
 /* Sites the suite need not reach: unlocked accesses to the present thread's
  * state, which the census classes owned (the filter yields on them only when
@@ -801,6 +801,37 @@ static void sc_swapchain_change(void) OP_REQUIRES(sim)
     drv_stop();
 }
 
+/** @brief Compose inline and check the size the compose adopted (P-SIZE).
+ * @param w The width the compose must draw at.
+ * @param what What the window's size is, for the message. */
+static void drv_inline_at(int w, const char *what)
+{
+    drv_sleep(1000000);
+    drv_inline();
+    prop_eval(P_SIZE);
+    if (s_nr.win_w != w) prop_fail(P_SIZE, "%s: composed at %d wide, not %d", what, s_nr.win_w, w);
+}
+
+/** @brief Fullscreen toggle whose size arrives in two steps: a scene on the present thread and an inline present at the first, an inline present at the second, then a drag's step once the size has held still. */
+static void sc_fullscreen_toggle(void) OP_REQUIRES(sim)
+{
+    drv_begin();
+    drv_sleep(1000000);
+    atomic_store(&s_resize.immediate_at_ns, (uint64_t)sched_now());
+    fakevk_set_window(1296, 759);
+    drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    drv_sleep(3000000);
+    const int was = drv_borrow();
+    drv_inline_at(1296, "the toggle's first size");
+    fakevk_set_window(2560, 1440);
+    drv_inline_at(2560, "the toggle's last size");
+    drv_sleep(160000000);
+    fakevk_set_window(2561, 1440);
+    drv_inline_at(2560, "a drag's step after the toggle");
+    drv_return(was);
+    drv_stop();
+}
+
 /** @brief Ring pressure (ring of 3): a slowed present thread while the producer publishes faster; supersede at pick and ring-full refusal. */
 static void sc_ring_pressure(void) OP_REQUIRES(sim)
 {
@@ -882,14 +913,51 @@ static void sc_acquire_first(void) OP_REQUIRES(sim)
     drv_stop();
 }
 
-/** @brief Random clients (PCT soak only): a long sequence of client actions drawn by uniform choices: publish, sleep, borrow with an inline present, disengage and engage, flush, a window resize, a minimised window. */
+/** @brief Undrawable composes: the scene targets are refused before the first present, while an image is acquired, while a scene is staged, across a borrow with an inline present and across a drain; each time they come back and a scene is presented. */
+static void sc_undrawable(void) OP_REQUIRES(sim)
+{
+    pt_standin_undrawable = 1;
+    drv_begin();
+    const int64_t t0 = sched_now();
+    drv_publish(t0 + 500000, OP_PACE_CANONICAL);
+    drv_publish(t0 + 1500000, OP_PACE_INTERMEDIATE);
+    drv_sleep(3000000);
+    pt_standin_undrawable = 0;
+    drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    drv_sleep(2000000);
+    drv_publish(sched_now() + 3000000, OP_PACE_CANONICAL);
+    drv_sleep(500000);
+    pt_standin_undrawable = 1;
+    drv_publish(sched_now() + 4000000, OP_PACE_INTERMEDIATE);
+    drv_sleep(500000);
+    int was = drv_borrow();
+    drv_inline();
+    pt_standin_undrawable = 0;
+    drv_sleep(1000000);
+    drv_inline();
+    drv_return(was);
+    drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    drv_sleep(2000000);
+    pt_standin_undrawable = 1;
+    drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    drv_sleep(500000);
+    drv_disengage();
+    drv_inline();
+    openpete_present_thread_set_active(1);
+    pt_standin_undrawable = 0;
+    drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    drv_sleep(3000000);
+    drv_stop();
+}
+
+/** @brief Random clients (PCT soak only): a long sequence of client actions drawn by uniform choices: publish, sleep, borrow with an inline present, disengage and engage, flush, a window resize, a minimised window, a spell of refused scene targets. */
 static void sc_random_clients(void) OP_REQUIRES(sim)
 {
     drv_begin();
     int w = 1280;
     int64_t last_target = 0;
     for (int k = 0; k < 48; k++) {
-        switch (sched_choose_uniform(8, "client action")) {
+        switch (sched_choose_uniform(9, "client action")) {
         case 0: case 1: {
             /* The producer's targets strictly increase: no two scenes share an instant. */
             int64_t t = sched_now() + 250000 * (int64_t)(1 + sched_choose_uniform(16, "target"));
@@ -904,6 +972,7 @@ static void sc_random_clients(void) OP_REQUIRES(sim)
         case 4: drv_sleep(1000000); drv_disengage(); drv_inline(); openpete_present_thread_set_active(1); break;
         case 5: openpete_native_scene_ring_flush(); break;
         case 6: w = w == 1280 ? 1600 : 1280; fakevk_set_window(w, w * 9 / 16); break;
+        case 7: pt_standin_undrawable = !pt_standin_undrawable; break;
         default: fakevk_set_window(0, 0); drv_sleep(3000000); fakevk_set_window(w, w * 9 / 16); break;
         }
     }
@@ -932,6 +1001,7 @@ static const pt_scenario k_scenarios[] = {
     { "swapchain_change", sc_swapchain_change, 48, 1, 1, 0, 3000000000LL,
       { { [FK_CALL_ACQUIRE] = FK_OUT_OUT_OF_DATE | FK_OUT_SUBOPTIMAL,
           [FK_CALL_PRESENT] = FK_OUT_OUT_OF_DATE | FK_OUT_SUBOPTIMAL }, GPU_DEFAULT }, 0 },
+    { "fullscreen_toggle", sc_fullscreen_toggle, 48, 1, 1, 0, 3000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
     { "ring_pressure", sc_ring_pressure, 3, 2, 1, 0, 2000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
     { "discontinuity_flush", sc_discontinuity_flush, 48, 2, 1, 0, 2000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
     { "discontinuity_flush_unstaged", sc_discontinuity_flush_unstaged, 48, 2, 1, 0, 2000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
@@ -941,6 +1011,7 @@ static const pt_scenario k_scenarios[] = {
           [FK_CALL_PRESENT] = FK_OUT_DEVICE_LOST, [FK_CALL_FENCE_WAIT] = FK_OUT_DEVICE_LOST,
           [FK_CALL_PRESENT_WAIT] = FK_OUT_DEVICE_LOST }, GPU_DEFAULT }, 1 },
     { "acquire_first", sc_acquire_first, 48, 2, 1, 0, 3000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
+    { "undrawable", sc_undrawable, 48, 1, 1, 0, 2000000000LL, { { 0 }, GPU_DEFAULT }, 1 },
     { "random_clients", sc_random_clients, 0, 0, 0, 0, 30000000000LL,
       { { [FK_CALL_ACQUIRE] = FK_OUT_OUT_OF_DATE | FK_OUT_SUBOPTIMAL,
           [FK_CALL_PRESENT] = FK_OUT_OUT_OF_DATE | FK_OUT_SUBOPTIMAL }, GPU_DEFAULT }, 1 },
@@ -1053,7 +1124,7 @@ static int config_setup(int timing)
     rhi_device *dev = rhi_create(win, "present_sched", 1, NULL);
     if (!dev) { fprintf(stderr, "present_sched: rhi_create failed: %s\n", rhi_create_error()); return -1; }
     s_nr.dev = dev; s_nr.enabled = 1; s_nr.headless = 0; s_nr.window = win;
-    s_nr.win_w = s_nr.pending_w = 1280; s_nr.win_h = s_nr.pending_h = 720;
+    s_nr.win_w = s_resize.pending_w = 1280; s_nr.win_h = s_resize.pending_h = 720;
     /* The filter: s_pt, s_staged and s_lat under s_pt.mx; the ring under its mutex; the display atomics.
      * Excluded: the handles written once before the thread starts, the callback the present thread reads
      * only after an activation, and the relaxed statistics no protocol decision reads. */
@@ -1288,6 +1359,8 @@ static const pt_mutant k_mutants[] = {
     { "census_no_presented",        "census_no_presented",        "borrow_asleep",           0, PB(P_ACCOUNT), 0 },
     { "busy_exit_no_signal",        "busy_exit_no_signal",        "drain_staged_hold",       0, PB(P_DRAIN), 0 },
     { "kick_no_signal",             "kick_no_signal",             "acquire_first",           0, PB(P_SERVE), 0 },
+    { "toggle_first_size",          "toggle_first_size",          "fullscreen_toggle",       0, PB(P_SIZE), 0 },
+    { "toggle_never_ends",          "toggle_never_ends",          "fullscreen_toggle",       0, PB(P_SIZE), 0 },
     { "busy_after_unlock",          "busy_after_unlock",          "drain_staged_hold",       0, PB(P_OWNER), 1 },
 };
 enum { N_MUTANTS = (int)(sizeof k_mutants / sizeof k_mutants[0]) };

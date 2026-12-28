@@ -7,7 +7,8 @@
 # tools/reference/ares/host.cpp). The capture is written to a hidden directory
 # beside the golden and moved into place with its manifest
 # (tools/reference/golden_manifest.py) once complete, so a stopped capture
-# leaves no golden. An existing golden is never replaced: delete it first.
+# leaves no golden. An existing golden is never replaced: --out names a file in
+# a new folder.
 #
 # Inputs: OPENPETE_BIOS, the SCPH-1001 image (default
 # .tools/pcsx-redux/scph1001.bin); OPENPETE_DISC in place of the recipe's.
@@ -38,7 +39,8 @@ op_reference "$REFERENCE" || exit 64
 [[ "$REF_CAPTURE" == yes ]] || refuse "goldens of reference '$REFERENCE' cannot be captured any more"
 [[ -f "$BIOS" ]] || refuse "no SCPH-1001 BIOS at $BIOS (OPENPETE_BIOS)"
 [[ -f "$DISC" ]] || refuse "no disc at $DISC (OPENPETE_DISC)"
-[[ ! -e "$OUT" ]] || refuse "$OUT exists; delete it and its sidecars to capture it again"
+[[ ! -e "$OUT" ]] || refuse "$OUT exists and is never replaced; name a file in a new folder with --out"
+[[ -z "$(compgen -G "$OUT.*")" ]] || refuse "$OUT is gone but its sidecars are there, and none is replaced; name a file in a new folder with --out"
 BIN=third_party/reference/build/reference-capture
 [[ -x "$BIN" ]] || refuse "$BIN is not built (scripts/setup_reference.sh)"
 [[ "$("$BIN" --id)" == "$REF_ID" ]] || refuse "$BIN was built from other sources (id $("$BIN" --id), tree $REF_ID); run scripts/setup_reference.sh"

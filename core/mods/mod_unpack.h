@@ -39,7 +39,8 @@ extern "C" {
  * config.toml move into the new tree before the swap, so they survive it at
  * the same paths; the stamp's config line tells a player's edit from the
  * shipped copy. An entry path that is absolute or contains ".." aborts the
- * archive.
+ * archive. One that declares more than 100000 entries, or more than 8 GiB
+ * and 20 times its own size, is not extracted.
  * @param mods_dir The mods root.
  * @param id The mod id, the zip's name without its extension.
  * @return 0 when unpacked or already current; -1 when the zip is

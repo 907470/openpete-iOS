@@ -14,9 +14,10 @@ void count_loop_deferral(void);
 /** @brief Run every queued savestate request at a final yield, or keep the queue and count the wait.
  *
  * Requests run in arrival order. A load whose state was saved at another
- * park site stops the drain there: it and every later request stay queued
- * for the next final yield (state_op_site_wait). A slot request toasts when
- * it finishes or is refused, never while it waits (state_op_toast).
+ * park site stays queued for the next final yield (state_op_site_wait), and
+ * so does every load behind it; a save or a bug report behind it runs
+ * (state_op_queue.h). A slot request toasts when it finishes or is refused,
+ * and a slot load also when it has waited for STATE_LOAD_WAIT_TOAST yields (state_op_toast).
  * @return 1 at a final yield (the queue ran and the periodic state work may run), else 0. */
 int state_ops_drain(void) OP_REQUIRES(sim);
 

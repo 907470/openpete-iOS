@@ -30,6 +30,12 @@
  *           instance changed is refused (McErrCardInvalid, -1 for the
  *           frame) and its retry succeeds; a card lock held past the wait
  *           refuses the save without refusing the one after the release.
+ *   backup  the copies in "backups" beside the card. A savestate load
+ *           (openpete_memcard_state_loaded) stores the card as it stands,
+ *           and the one from before a save the load fell into; a write into
+ *           a block another program changed stores the card first. The
+ *           cases save whole Spyro 2 records frame by frame and ask which
+ *           valid records the card and the backups hold afterwards.
  */
 
 #include "openpete_atomic_file.h"
@@ -37,6 +43,7 @@
 #include "openpete.h"
 #include "openpete_paths.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdint.h>
@@ -519,6 +526,799 @@ static int case_guard(void) {
     return rc;
 }
 
+/* ---- backups ---------------------------------------------------------------- */
+
+/* A Spyro 2 save record: 12 frames, whose first 0x5A8 bytes sum to the word
+ * at 0x5A8 (games/spyro-2/mods/mod_save_desc.c). The backup cases write it
+ * as the game does: a file opened, the frames in order, the file closed. */
+#define REC_FIRST 68
+#define REC_FRAMES 12
+#define REC_SUM 0x5A8
+
+/* The backup cases' card and its backups folders. */
+static char s_bk_card[700], s_bk_dir[720], s_bk_shared[740];
+
+/** @brief Compose the valid record of a seed: every checksummed byte, and so every frame, differs between seeds. */
+static void rec_make(unsigned char* rec, int seed) {
+    uint32_t sum = 0;
+    memset(rec, seed, REC_FRAMES * 128);
+    for (int i = 0; i < REC_SUM; i++) sum += rec[i] = (unsigned char)(seed + (i % 7));
+    memcpy(rec + REC_SUM, &sum, 4);
+}
+
+/** @brief Report whether a card image holds the whole, valid record of a seed. */
+static int rec_on(const unsigned char* card, int seed) {
+    unsigned char want[REC_FRAMES * 128];
+    const unsigned char* rec = card + REC_FIRST * 128;
+    uint32_t sum = 0, word;
+    for (int i = 0; i < REC_SUM; i++) sum += rec[i];
+    memcpy(&word, rec + REC_SUM, 4);
+    rec_make(want, seed);
+    return sum == word && memcmp(rec, want, sizeof want) == 0;
+}
+
+/* The port the records go to. */
+static int s_bk_port = 0;
+
+/** @brief Write frames [from, to) of a seed's record.
+ * @return 0, or -1 at the first refused frame. */
+static int rec_frames(int seed, int from, int to) {
+    unsigned char rec[REC_FRAMES * 128];
+    rec_make(rec, seed);
+    for (int i = from; i < to; i++, openpete_frame += 2)
+        if (openpete_memcard_write_frame(s_bk_port, REC_FIRST + i, rec + i * 128) != 0) return -1;
+    return 0;
+}
+
+/** @brief Save a seed's record whole, as one file opened and closed.
+ * @return 0, or -1 when a frame was refused. */
+static int rec_save(int seed) {
+    openpete_memcard_save_boundary(s_bk_port);
+    const int rc = rec_frames(seed, 0, REC_FRAMES);
+    openpete_memcard_save_boundary(s_bk_port);
+    return rc;
+}
+
+/* The seed the second instance saves. */
+static int s_b_seed;
+/** @brief Second instance: save s_b_seed's record. */
+static int b_record(void) { return rec_save(s_b_seed) != 0; }
+/** @brief Have a second instance, which holds this one's card state, save a seed's record. */
+static int b_save(int seed) {
+    s_b_seed = seed;
+    return other_instance(b_record);
+}
+
+/** @brief Visit every regular file under a folder.
+ * @param fn Called with the file's path; its results are summed. */
+static int walk(const char* dir, int (*fn)(const char* path, int arg), int arg) {
+    int sum = 0;
+    DIR* d = opendir(dir);
+    const struct dirent* e;
+    while (d && (e = readdir(d)) != NULL) {
+        char p[1400];
+        struct stat st;
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p || stat(p, &st) != 0) continue;
+        sum += S_ISDIR(st.st_mode) ? walk(p, fn, arg) : fn(p, arg);
+    }
+    if (d) closedir(d);
+    return sum;
+}
+
+/** @brief 1 when a file is a card image with the valid record of a seed; with seed -1, when it is a card image. */
+static int is_card_with(const char* path, int seed) {
+    long n = 0;
+    unsigned char* b = slurp(path, &n);
+    const int ok = b && n == CARD_SIZE && (seed < 0 || rec_on(b, seed));
+    free(b);
+    return ok;
+}
+
+/** @brief Count the backups, of either folder, that hold a seed's record; -1 counts every backup. */
+static int bk_with(int seed) { return walk(s_bk_dir, is_card_with, seed); }
+
+/** @brief Start a backup case on a fresh card of the given file name: the record of seed 1 saved, no backup made. */
+static int bk_start_named(const char* leaf) {
+    char dir[600];
+    fresh_dir(dir, sizeof dir);
+    snprintf(s_bk_card, sizeof s_bk_card, "%s/%s", dir, leaf);
+    snprintf(s_bk_dir, sizeof s_bk_dir, "%s/backups/%s", dir, leaf);
+    openpete_memcard_set_paths(s_bk_card, NULL);
+    snprintf(s_bk_shared, sizeof s_bk_shared, "%s/shared", s_bk_dir);
+    openpete_frame = 1000;
+    if (seed_card() != 0 || rec_save(1) != 0 || bk_with(-1) != 0 || !is_card_with(s_bk_card, 1)) {
+        fail("backup: the first save failed or stored a backup");
+        return -1;
+    }
+    openpete_frame += 80;
+    return 0;
+}
+
+/** @brief bk_start_named for the default card. */
+static int bk_start(void) { return bk_start_named("card1.mcr"); }
+
+/** @brief Write a text file. */
+static void bk_text(const char* path, const char* text) {
+    FILE* f = fopen(path, "wb");
+    if (!f || fputs(text, f) < 0 || fclose(f) != 0) { perror(path); exit(2); }
+}
+
+/** @brief Make a folder and those above it. */
+static void bk_mkdirs(const char* dir) {
+    char cmd[1500];
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s'", dir);
+    if (system(cmd) != 0) { perror("mkdir"); exit(2); }
+}
+
+/** @brief Put a backup of the given name in the card's folder, holding an image. */
+static void bk_seed(const char* name, const unsigned char* img) {
+    char p[1100];
+    snprintf(p, sizeof p, "%s/%s", s_bk_dir, name);
+    bk_mkdirs(p);
+    snprintf(p, sizeof p, "%s/%s/card1.mcr", s_bk_dir, name);
+    FILE* f = fopen(p, "wb");
+    if (!f || fwrite(img, 1, CARD_SIZE, f) != CARD_SIZE || fclose(f) != 0) { perror(p); exit(2); }
+}
+
+/** @brief Report whether the card's folder holds an entry of the given name. */
+static int bk_has(const char* name) {
+    char p[1100];
+    snprintf(p, sizeof p, "%s/%s", s_bk_dir, name);
+    return access(p, F_OK) == 0;
+}
+
+/* The contents the cases plant as save records. */
+static const char* const k_words[] = { "records of save 1", "an orphan", "written since" };
+/** @brief 1 when a file's content is the word of the given index. */
+static int is_word(const char* path, int i) {
+    long n = 0;
+    unsigned char* b = slurp(path, &n);
+    const int ok = b && (size_t)n == strlen(k_words[i]) && memcmp(b, k_words[i], (size_t)n) == 0;
+    free(b);
+    return ok;
+}
+
+/** @brief A load inside a save keeps the save from before it with no write after the load, whether the program ends or the next state loads.
+ * @return 0 when the earlier save is in the backups whole. */
+static int bk_mid_save(void) {
+    if (bk_start() != 0) return 1;
+    openpete_memcard_save_boundary(0);
+    if (rec_frames(2, 0, 5) != 0) return fail("mid-save: a frame was refused");
+    openpete_memcard_state_loaded();
+    openpete_frame = 77;          /* the loaded state's counter */
+    const int one = bk_with(1), all = bk_with(-1);
+    openpete_memcard_state_loaded();
+    printf("backup: load in a save: with the earlier save=%d of %d, after a second load %d\n", one, all, bk_with(-1));
+    if (one != 1 || all != 2 || bk_with(-1) != 2)
+        return fail("mid-save: the save from before the load is not in the backups");
+    /* The restored guest saves on: its save is one of its own. */
+    if (rec_save(3) != 0 || bk_with(-1) != 2) return fail("mid-save: the save after the load failed or stored again");
+    openpete_memcard_state_loaded();
+    return bk_with(3) == 1 ? 0 : fail("mid-save: a completed save after the load was not stored at the next one");
+}
+
+/** @brief Two saves in quick succession are two: a load in the third keeps the second.
+ * @return 0 when it does. */
+static int bk_two_saves(void) {
+    if (bk_start() != 0 || rec_save(2) != 0) return fail("two saves: a save failed");
+    openpete_frame += 80;
+    openpete_memcard_save_boundary(0);
+    if (rec_frames(3, 0, 1) != 0) return fail("two saves: a frame was refused");
+    openpete_memcard_state_loaded();
+    printf("backup: load in the third save: with the second=%d\n", bk_with(2));
+    return bk_with(2) == 1 ? 0 : fail("two saves: the last completed save is not in the backups");
+}
+
+/** @brief A card found among many backups survives the operation that relies on it, and the next one.
+ * @return 0 when it does. */
+static int bk_relied_on(void) {
+    static unsigned char img[CARD_SIZE];
+    char name[64];
+    if (bk_start() != 0 || rec_save(2) != 0) return fail("relied on: a save failed");
+    openpete_frame += 1000;
+    long n = 0;
+    unsigned char* two = slurp(s_bk_card, &n);
+    if (!two || n != CARD_SIZE) return fail("relied on: no card");
+    /* 65 backups of one day; the second oldest is the only one of save 2. */
+    for (int i = 0; i < 65; i++) {
+        memcpy(img, two, sizeof img);
+        if (i != 1) img[300 * 128] = (unsigned char)(i + 1);
+        snprintf(name, sizeof name, "2020-03-01-12%02d%02d-%d", i / 60, i % 60, i + 1);
+        bk_seed(name, img);
+    }
+    free(two);
+    if (rec_save(1) != 0) return fail("relied on: a save failed");
+    openpete_frame += 1000;
+    openpete_memcard_save_boundary(0);
+    if (rec_frames(2, 0, REC_FRAMES) != 0) return fail("relied on: a save failed");
+    openpete_memcard_state_loaded();
+    if (rec_save(4) != 0) return fail("relied on: the save after the load failed");
+    img[300 * 128] = 0;
+    int kept = 0;
+    DIR* d = opendir(s_bk_dir);
+    const struct dirent* e;
+    while (d && (e = readdir(d)) != NULL) {
+        char p[1100];
+        snprintf(p, sizeof p, "%s/%s/card1.mcr", s_bk_dir, e->d_name);
+        unsigned char* b = slurp(p, &n);
+        kept += b && n == CARD_SIZE && rec_on(b, 2) && b[300 * 128] == 0;
+        free(b);
+    }
+    if (d) closedir(d);
+    printf("backup: card found among 65 backups: kept=%d, with save 1=%d, backups=%d\n", kept, bk_with(1), bk_with(-1));
+    openpete_memcard_state_loaded();
+    return kept >= 1 && bk_with(1) >= 1 && bk_with(-1) <= 78 ? 0
+         : fail("relied on: the only copy of a card a write relied on was deleted");
+}
+
+/** @brief A save over another program's stores that program's save before its first frame, right after a save of its own and in the middle of one.
+ * @return 0 when every completed save is whole in the backups. */
+static int bk_two_windows(void) {
+    int rc = 0;
+    if (bk_start() != 0) return 1;
+    if (b_save(2) != 0) return fail("two windows: the second instance's save failed");
+    int refused = rec_save(3) != 0;
+    if (refused && rec_save(3) != 0) rc |= fail("two windows: the retried save failed");
+    const int after = bk_with(2);
+    openpete_memcard_save_boundary(0);
+    if (rec_frames(4, 0, 2) != 0) rc |= fail("two windows: a frame was refused");
+    if (b_save(5) != 0) return fail("two windows: the second instance's save failed");
+    refused = rec_frames(4, 2, REC_FRAMES) != 0;
+    if (refused && rec_frames(4, 0, REC_FRAMES) != 0) rc |= fail("two windows: the retried save failed");
+    openpete_memcard_save_boundary(0);
+    printf("backup: over another window's save: kept=%d; in the middle of a save: theirs=%d ours before=%d card=%d\n",
+           after, bk_with(5), bk_with(3), is_card_with(s_bk_card, 4));
+    if (after != 1 || bk_with(5) != 1 || bk_with(3) != 1 || !is_card_with(s_bk_card, 4))
+        rc |= fail("two windows: a completed save is neither on the card nor in the backups");
+    return rc;
+}
+
+/** @brief A save the game gives up half-written, its frame refused, leaves the save from before it in the backups.
+ * @return 0 when it does. */
+static int bk_given_up(void) {
+    char lockp[720];
+    intptr_t held = 0;
+    if (bk_start() != 0) return 1;
+    snprintf(lockp, sizeof lockp, "%s.lock", s_bk_card);
+    openpete_memcard_save_boundary(0);
+    if (rec_frames(2, 0, 3) != 0 || openpete_paths_lock(lockp, &held) != 0) return fail("given up: setting up failed");
+    const int refused = rec_frames(2, 3, 4);
+    const int unlocked = bk_with(-1);
+    openpete_paths_unlock(held);
+    openpete_memcard_save_boundary(0);
+    printf("backup: a save given up: frame=%d stored without the lock=%d with the earlier save=%d\n", refused, unlocked, bk_with(1));
+    return refused == -1 && unlocked == 0 && bk_with(1) == 1 ? 0
+         : fail("given up: the save from before it is not in the backups, or was stored without the lock");
+}
+
+/** @brief Second instance: change frame 69 of the record alone, with the checksum that makes it valid. */
+static int b_one_frame(void) {
+    unsigned char rec[REC_FRAMES * 128];
+    uint32_t sum = 0;
+    rec_make(rec, 1);
+    rec[128] ^= 1;
+    for (int i = 0; i < REC_SUM; i++) sum += rec[i];
+    memcpy(rec + REC_SUM, &sum, 4);
+    return openpete_memcard_write_frame(0, REC_FIRST + 1, rec + 128) != 0 ||
+           openpete_memcard_write_frame(0, REC_FIRST + 11, rec + 11 * 128) != 0;
+}
+
+/** @brief The other program's save differs from ours in its second frame and last only; it is stored before our first frame, not at the frame that differs.
+ * @return 0 when a backup equals the card it left. */
+static int bk_block_rule(void) {
+    if (bk_start() != 0) return 1;
+    if (other_instance(b_one_frame) != 0) return fail("block rule: the second instance's write failed");
+    long n = 0, m = 0;
+    unsigned char* theirs = slurp(s_bk_card, &n);
+    char cmd[1600];
+    if (rec_save(3) != 0) return fail("block rule: the save failed");
+    snprintf(cmd, sizeof cmd, "find '%s' -name card1.mcr | head -1", s_bk_shared);
+    FILE* f = popen(cmd, "r");
+    char p[1400] = "";
+    if (f && fgets(p, sizeof p, f)) p[strcspn(p, "\n")] = '\0';
+    if (f) pclose(f);
+    unsigned char* b = slurp(p, &m);
+    const int ok = theirs && b && n == CARD_SIZE && m == CARD_SIZE && memcmp(theirs, b, CARD_SIZE) == 0 && bk_with(-1) == 1;
+    free(theirs);
+    free(b);
+    /* A change in one block does not make a save in another store. */
+    if (other_instance(b_frame_200) != 0) return fail("block rule: the second instance's write failed");
+    const int beside = rec_save(4) == 0 && bk_with(-1) == 1;
+    printf("backup: another program's record: equal copy=%d, save beside another block stores nothing=%d\n", ok, beside);
+    return ok && beside ? 0 : fail("block rule: the other program's save was not stored whole before the first frame");
+}
+
+/** @brief Two windows that save by turns keep the load's backup and fill only the shared folder, which stays bounded.
+ * @return 0 when both hold. */
+static int bk_by_turns(void) {
+    if (bk_start() != 0) return 1;
+    openpete_memcard_state_loaded();
+    int rc = 0;
+    for (int i = 0; i < 40; i++) {
+        if (b_save(10 + 2 * i) != 0) return fail("by turns: the second instance's save failed");
+        if (rec_save(11 + 2 * i) != 0 && rec_save(11 + 2 * i) != 0) return fail("by turns: the save failed twice");
+        if (bk_with(10 + 2 * i) != 1) rc = 1;
+    }
+    const int shared = walk(s_bk_shared, is_card_with, -1);
+    printf("backup: 40 turns: every turn's save kept=%d, the load's=%d, shared=%d, all=%d\n", !rc, bk_with(1), shared, bk_with(-1));
+    return !rc && bk_with(1) == 1 && shared == 8 && bk_with(-1) == 9 ? 0
+         : fail("by turns: a save was lost, or the load's backup was flushed");
+}
+
+/** @brief A backup that cannot be written at the load stays owed: saves are refused with the card as it was, frame 63 passes, and the first save that can store it does.
+ * @return 0 when every verdict holds. */
+static int bk_refuse(void) {
+    char base[720];
+    if (bk_start() != 0) return 1;
+    int rc = 0;
+    long n = 0;
+    unsigned char t63[128];
+    memset(t63, 9, sizeof t63);
+    snprintf(base, sizeof base, "%.*s", (int)(strlen(s_bk_dir) - strlen("/card1.mcr")), s_bk_dir);
+    bk_text(base, "a file in the folder's place");
+    openpete_memcard_save_boundary(0);
+    if (rec_frames(2, 0, 3) != 0) return fail("refuse: a frame was refused");
+    openpete_memcard_state_loaded();
+    unsigned char* old = slurp(s_bk_card, &n);
+    const int file = save_fill("TESTFILE", 0x31), frame = rec_save(5);
+    openpete_speculative = 1;
+    const int spec = rec_save(5);
+    openpete_speculative = 0;
+    openpete_memcard_spec_rollback();
+    unsigned char* now = slurp(s_bk_card, &n);
+    unsigned char seen[128] = { 0 };
+    openpete_memcard_read_frame(0, REC_FIRST, seen);
+    const int same = old && now && memcmp(old, now, CARD_SIZE) == 0 &&
+                     memcmp(seen, old + REC_FIRST * 128, sizeof seen) == 0;
+    const int test_frame = openpete_memcard_write_frame(0, 63, t63);
+    remove(base);
+    /* A speculative tick stores the backup before the guest is told of a success. */
+    openpete_speculative = 1;
+    const int led = rec_save(6), stored = bk_with(1);
+    openpete_speculative = 0;
+    openpete_memcard_spec_adopt();
+    printf("backup: refused: file=%d record=%d speculative=%d card kept=%d frame 63=%d; then speculative=%d stored=%d "
+           "adopted=%d backups=%d\n", file, frame, spec, same, test_frame, led, stored, is_card_with(s_bk_card, 6), bk_with(-1));
+    if (file != 2 || frame != -1 || spec != -1 || !same || test_frame != 0)
+        rc |= fail("refuse: a save whose backup failed was written, or frame 63 was refused");
+    if (led != 0 || stored != 1 || !is_card_with(s_bk_card, 6) || bk_with(-1) != 2)
+        rc |= fail("refuse: the save did not land with its backup once the folder could be made");
+    free(old);
+    free(now);
+    return rc;
+}
+
+/** @brief Adopted speculative ticks that hold the start of a save leave it running: a load among its frames keeps the save before it.
+ * @return 0 when it does; a rolled back tick stores nothing. */
+static int bk_speculative(void) {
+    if (bk_start() != 0) return 1;
+    openpete_speculative = 1;
+    openpete_memcard_save_boundary(0);
+    (void)rec_frames(2, 0, 2);
+    openpete_speculative = 0;
+    openpete_memcard_spec_rollback();
+    const int none = bk_with(-1);
+    /* The end of a save on ticks that roll back does not end the save on the card. */
+    openpete_memcard_save_boundary(0);
+    if (rec_frames(8, 0, 2) != 0) return fail("speculative: a frame was refused");
+    openpete_speculative = 1;
+    (void)rec_frames(8, 2, REC_FRAMES);
+    openpete_memcard_save_boundary(0);
+    openpete_speculative = 0;
+    openpete_memcard_spec_rollback();
+    if (rec_frames(8, 2, 3) != 0) return fail("speculative: a frame was refused");
+    openpete_memcard_state_loaded();
+    const int led = bk_with(1);
+    if (rec_save(3) != 0) return fail("speculative: a save failed");
+    openpete_speculative = 1;
+    openpete_memcard_save_boundary(0);
+    (void)rec_frames(2, 0, 2);
+    openpete_speculative = 0;
+    openpete_memcard_spec_adopt();
+    if (rec_frames(2, 2, 4) != 0) return fail("speculative: a frame was refused");
+    openpete_memcard_state_loaded();
+    printf("backup: rolled back=%d, load in a save whose end rolled back: with the earlier save=%d, in an adopted "
+           "save: %d\n", none, led, bk_with(3));
+    return none == 0 && led == 1 && bk_with(3) == 1 ? 0 : fail("speculative: the save from before an adopted one is not in the backups");
+}
+
+/** @brief An equal card is stored once, again when its save records differ; records that cannot be read refuse nothing, and a killed store's leftovers join no backup.
+ * @return 0 when every count holds. */
+static int bk_records(void) {
+    char mods[720], p[1100];
+    int n[5];
+    if (bk_start() != 0) return 1;
+    openpete_modsave_path(mods, sizeof mods, s_bk_card);
+    bk_text(mods, k_words[0]);
+    openpete_memcard_state_loaded();
+    openpete_memcard_state_loaded();
+    n[0] = bk_with(-1);
+    n[1] = walk(s_bk_dir, is_word, 0);
+    bk_text(mods, k_words[2]);
+    openpete_memcard_state_loaded();
+    n[2] = bk_with(-1);
+    /* What a store killed before its card leaves: a folder with records alone. */
+    snprintf(p, sizeof p, "%s/2020-01-01-000000-3", s_bk_dir);
+    bk_mkdirs(p);
+    snprintf(p, sizeof p, "%s/2020-01-01-000000-3/card1.modsave", s_bk_dir);
+    bk_text(p, k_words[1]);
+    remove(mods);
+    if (rec_save(2) != 0) return fail("records: a save failed");
+    openpete_memcard_state_loaded();
+    n[3] = walk(s_bk_dir, is_word, 1);
+    /* A folder in the records' place cannot be read. */
+    if (mkdir(mods, 0755) != 0 || rec_save(3) != 0) return fail("records: a save failed");
+    openpete_memcard_state_loaded();
+    n[4] = rec_save(4);
+    printf("backup: records: equal cards=%d copies=%d, other records %d, leftovers=%d, unreadable: stored=%d save=%d\n",
+           n[0], n[1], n[2], n[3], bk_with(3), n[4]);
+    return n[0] == 1 && n[1] == 1 && n[2] == 2 && n[3] == 0 && bk_with(2) == 1 && bk_with(3) == 1 && n[4] == 0 ? 0
+         : fail("records: the save records were mixed up, or refused a save");
+}
+
+/** @brief The folder keeps the newest 64 by count, not by clock, and the first of each of the 14 latest days; other names stay, and another card's backups are apart.
+ * @return 0 when the folder holds exactly those. */
+static int bk_thin(void) {
+    static unsigned char img[CARD_SIZE];
+    char name[300], other[800];
+    if (bk_start() != 0) return 1;
+    int n = 1;
+    for (int d = 1; d <= 20; d++)
+        for (int k = 0; k < 2; k++) {
+            snprintf(name, sizeof name, "2020-02-%02d-0800%02d-%d", d, k, n);
+            img[0] = (unsigned char)n++;
+            bk_seed(name, img);
+        }
+    /* A clock that stood in 2099. */
+    for (int i = 0; i < 72; i++) {
+        snprintf(name, sizeof name, "2099-03-01-12%02d%02d-%d", i / 60, i % 60, n);
+        img[0] = (unsigned char)n++;
+        bk_seed(name, img);
+    }
+    bk_seed("2020-02-01-080000-1 good", img);
+    openpete_memcard_state_loaded();
+    /* Stored now and 63 of 2099; the first of 2099; of 12 more days; the renamed one. */
+    const int all = bk_with(-1);
+    const int ok = all == 64 + 1 + 12 + 1 && bk_with(1) == 1 && bk_has("2099-03-01-120009-50") &&
+                   !bk_has("2099-03-01-120008-49") && bk_has("2099-03-01-120000-41") &&
+                   bk_has("2020-02-09-080000-17") && !bk_has("2020-02-08-080000-15") &&
+                   !bk_has("2020-02-20-080001-40") && bk_has("2020-02-01-080000-1 good");
+    /* A card named "card1" beside "card1.mcr", in the other port. */
+    snprintf(other, sizeof other, "%.*s", (int)(strlen(s_bk_card) - 4), s_bk_card);
+    openpete_memcard_set_paths(NULL, other);
+    s_bk_port = 1;
+    if (rec_save(7) != 0) return fail("thin: the other card's save failed");
+    openpete_memcard_state_loaded();
+    snprintf(other, sizeof other, "%.*s", (int)(strlen(s_bk_dir) - 4), s_bk_dir);
+    const int apart = walk(other, is_card_with, 7);
+    printf("backup: thinned to %d, after another card's %d, that card's own %d\n", all, bk_with(-1), apart);
+    return ok && bk_with(-1) == all && apart == 1 ? 0 : fail("thin: the kept backups are not those the rule names");
+}
+
+/** @brief A folder that cannot be listed stores nothing over what it may hold: the save is refused and lands once it can be read.
+ * @return 0 when it holds. */
+static int bk_unlisted(void) {
+    if (geteuid() == 0) { printf("backup: unlisted folder: not run as root\n"); return 0; }
+    if (bk_start() != 0) return 1;
+    openpete_memcard_state_loaded();
+    if (rec_save(2) != 0 || chmod(s_bk_dir, 0300) != 0) return fail("unlisted: a save failed");
+    openpete_memcard_state_loaded();
+    const int refused = rec_save(3);
+    if (chmod(s_bk_dir, 0755) != 0) return fail("unlisted: chmod failed");
+    const int kept = bk_with(1), landed = rec_save(3);
+    printf("backup: unlisted folder: save=%d kept=%d, readable again: save=%d with 2=%d\n", refused, kept, landed, bk_with(2));
+    return refused == -1 && kept == 1 && landed == 0 && bk_with(2) == 1 ? 0
+         : fail("unlisted: a backup was overwritten, or the save did not recover");
+}
+
+/** @brief Adopted ticks that end one save and start the next keep both apart: a load among the second's frames finds the first in the backups.
+ * @return 0 when it does. */
+static int bk_adopted_boundary(void) {
+    if (bk_start() != 0) return 1;
+    openpete_memcard_save_boundary(0);
+    if (rec_frames(2, 0, 10) != 0) return fail("adopted boundary: a frame was refused");
+    openpete_speculative = 1;
+    (void)rec_frames(2, 10, REC_FRAMES);
+    openpete_memcard_save_boundary(0);
+    openpete_memcard_save_boundary(0);
+    (void)rec_frames(3, 0, 1);
+    openpete_speculative = 0;
+    openpete_memcard_spec_adopt();
+    if (rec_frames(3, 1, 3) != 0) return fail("adopted boundary: a frame was refused");
+    openpete_memcard_state_loaded();
+    const int one = bk_with(2);
+    /* The end adopted alone, the next save on real ticks and unopened. */
+    openpete_memcard_save_boundary(0);
+    if (rec_frames(4, 0, 10) != 0) return fail("adopted boundary: a frame was refused");
+    openpete_speculative = 1;
+    (void)rec_frames(4, 10, REC_FRAMES);
+    openpete_memcard_save_boundary(0);
+    openpete_speculative = 0;
+    openpete_memcard_spec_adopt();
+    if (rec_frames(5, 0, 1) != 0) return fail("adopted boundary: a frame was refused");
+    openpete_memcard_state_loaded();
+    const int alone = bk_with(4);
+    /* The file opened on a real tick, the first frames adopted. */
+    if (rec_save(6) != 0) return fail("adopted boundary: a save failed");
+    openpete_memcard_save_boundary(0);
+    openpete_speculative = 1;
+    (void)rec_frames(7, 0, 2);
+    openpete_speculative = 0;
+    openpete_memcard_spec_adopt();
+    if (rec_frames(7, 2, 3) != 0) return fail("adopted boundary: a frame was refused");
+    openpete_memcard_state_loaded();
+    printf("backup: a save ended and the next begun on adopted ticks: with the ended=%d; ended alone: %d; first frames "
+           "alone: %d\n", one, alone, bk_with(6));
+    return one == 1 && alone == 1 && bk_with(6) == 1 ? 0 : fail("adopted boundary: the save ended on adopted ticks is not in the backups");
+}
+
+/** @brief Adopted frames that a held lock refuses leave the card half written: nothing is stored without the lock, and the save from before is once the lock is free.
+ * @return 0 when both hold. */
+static int bk_adoption_refused(void) {
+    char lockp[720];
+    intptr_t held = 0;
+    if (bk_start() != 0) return 1;
+    snprintf(lockp, sizeof lockp, "%s.lock", s_bk_card);
+    openpete_memcard_save_boundary(0);
+    if (rec_frames(2, 0, 5) != 0) return fail("adoption refused: a frame was refused");
+    openpete_speculative = 1;
+    (void)rec_frames(2, 5, REC_FRAMES);
+    openpete_speculative = 0;
+    if (openpete_paths_lock(lockp, &held) != 0) return fail("adoption refused: could not take the card lock");
+    openpete_memcard_spec_adopt();
+    openpete_memcard_save_boundary(0);
+    const int unlocked = bk_with(-1);
+    openpete_paths_unlock(held);
+    openpete_memcard_save_boundary(0);
+    printf("backup: adopted frames refused: stored without the lock=%d, with the earlier save after=%d\n", unlocked, bk_with(1));
+    return unlocked == 0 && bk_with(1) == 1 ? 0 : fail("adoption refused: stored without the lock, or the save from before is lost");
+}
+
+/* The frame of s_b_seed's record the second instance writes. */
+static int s_b_frame;
+/** @brief Second instance: write one frame of s_b_seed's record. */
+static int b_rec_frame(void) { return rec_frames(s_b_seed, s_b_frame, s_b_frame + 1) != 0; }
+
+/** @brief Another window writing between the frames of one save costs one shared backup in each window, of two images at most, and flushes none.
+ * @return 0 when the completed save from before stays in the backups. */
+static int bk_interleaved(void) {
+    if (bk_start() != 0) return 1;
+    if (b_save(2) != 0) return fail("interleaved: the second instance's save failed");
+    if (rec_save(3) != 0 && rec_save(3) != 0) return fail("interleaved: the save failed twice");
+    const int first = walk(s_bk_shared, is_card_with, -1);
+    openpete_memcard_save_boundary(0);
+    for (int k = 0; k < 10; k++) {
+        if (rec_frames(4, 0, 2) != 0) return fail("interleaved: a frame was refused");
+        s_b_seed = 60 + k;
+        s_b_frame = 2 + k % 8;
+        if (other_instance(b_rec_frame) != 0) return fail("interleaved: the second instance's frame was refused");
+        (void)rec_frames(4, 2, REC_FRAMES);
+    }
+    const int landed = rec_frames(4, 0, REC_FRAMES) == 0 || rec_frames(4, 0, REC_FRAMES) == 0;
+    openpete_memcard_save_boundary(0);
+    const int stored = walk(s_bk_shared, is_card_with, -1) - first;
+    printf("backup: ten frames of another window in one save: stored=%d with 2=%d with 3=%d landed=%d\n",
+           stored, bk_with(2), bk_with(3), landed);
+    return stored >= 1 && stored <= 4 && bk_with(2) == 1 && bk_with(3) >= 1 && landed ? 0
+         : fail("interleaved: one save stored more than its share, or a completed save was flushed");
+}
+
+/** @brief The two ports are apart: a load stores both cards, and a file opened on one leaves the other's save running.
+ * @return 0 when both hold. */
+static int bk_ports(void) {
+    if (bk_start() != 0) return 1;
+    openpete_memcard_set_presence(1, 1);
+    s_bk_port = 1;
+    if (rec_save(2) != 0) return fail("ports: port B's save failed");
+    openpete_memcard_save_boundary(1);
+    if (rec_frames(3, 0, 2) != 0) return fail("ports: a frame was refused");
+    openpete_memcard_save_boundary(0);
+    openpete_memcard_state_loaded();
+    const int a = bk_with(1);
+    s_bk_dir[strlen(s_bk_dir) - strlen("1.mcr")] = '2';
+    printf("backup: ports: A's card=%d, B's from before its save=%d of %d\n", a, bk_with(2), bk_with(-1));
+    return a == 1 && bk_with(2) == 1 && bk_with(-1) == 2 ? 0
+         : fail("ports: a port's card was not stored, or the other port ended its save");
+}
+
+/* What b_unread does: 0 loads a state over the card, 1 over the card made unreadable. */
+static int s_unread_case;
+/** @brief A program that has read no card yet loads a state, and saves when the card could not be read.
+ * @return 0 when the card it found is in the backups whole. */
+static int b_unread(void) {
+    char path[700];
+    snprintf(path, sizeof path, "%s", s_bk_card);
+    if (s_unread_case == 0) {
+        openpete_memcard_state_loaded();
+        return bk_with(1) != 1;
+    }
+    if (chmod(path, 0) != 0) return 1;
+    openpete_memcard_state_loaded();
+    const int none = bk_with(-1);
+    if (chmod(path, 0644) != 0) return 1;
+    return none != 0 || rec_save(2) != 0 || bk_with(1) != 1 || !is_card_with(path, 2);
+}
+
+/** @brief Second instance: save the record of seed 1. */
+static int b_back_to_one(void) { return rec_save(1) != 0; }
+
+/** @brief A load stores a card that no game has read yet; one that cannot be read at the load is stored before the first save, and a missing one owes nothing.
+ * @return 0 when each holds. */
+static int bk_unread(void) {
+    unsigned char zero[128] = { 0 };
+    char dir[600];
+    if (geteuid() == 0) { printf("backup: unread card: not run as root\n"); return 0; }
+    fresh_dir(dir, sizeof dir);
+    snprintf(s_bk_card, sizeof s_bk_card, "%s/card1.mcr", dir);
+    snprintf(s_bk_dir, sizeof s_bk_dir, "%s/backups/card1.mcr", dir);
+    /* This process never touches the card, so each child starts without one. */
+    fflush(stdout);
+    const pid_t pid = fork();
+    if (pid == 0) _exit(seed_card() != 0 || rec_save(1) != 0);
+    int st = 0, got[3];
+    waitpid(pid, &st, 0);
+    if (st != 0) return fail("unread: seeding the card failed");
+    for (s_unread_case = 1; s_unread_case >= 0; s_unread_case--) {
+        got[s_unread_case] = other_instance(b_unread);
+        char cmd[900];
+        snprintf(cmd, sizeof cmd, "rm -rf '%s'", s_bk_dir);
+        if (system(cmd) != 0) return fail("unread: clearing the backups failed");
+        /* The first child saved 2; the second expects 1 on the card. */
+        if (s_unread_case == 1 && other_instance(b_back_to_one) != 0) return fail("unread: a save failed");
+        if (s_unread_case == 1 && system(cmd) != 0) return fail("unread: clearing the backups failed");
+    }
+    if (remove(s_bk_card) != 0) return fail("unread: removing the card failed");
+    openpete_memcard_state_loaded();
+    got[2] = access(s_bk_card, F_OK) == 0 || bk_with(-1) != 0 || openpete_memcard_write_frame(0, 200, zero) != 0;
+    printf("backup: unread card: stored=%d, unreadable then stored=%d, missing owes nothing=%d\n", !got[0], !got[1], !got[2]);
+    return got[0] || got[1] || got[2] ? fail("unread: a card no game had read was not stored") : 0;
+}
+
+/** @brief A load stores the file, with what another window saved since, and takes the card lock for it.
+ * @return 0 when both hold. */
+static int bk_file_at_load(void) {
+    char lockp[720];
+    intptr_t held = 0;
+    if (bk_start() != 0) return 1;
+    snprintf(lockp, sizeof lockp, "%s.lock", s_bk_card);
+    if (b_save(2) != 0) return fail("file at the load: the second instance's save failed");
+    if (openpete_paths_lock(lockp, &held) != 0) return fail("file at the load: could not take the card lock");
+    openpete_memcard_state_loaded();
+    const int unlocked = bk_with(-1);
+    openpete_paths_unlock(held);
+    openpete_memcard_state_loaded();
+    printf("backup: another window's save at a load: without the lock=%d, stored=%d\n", unlocked, bk_with(2));
+    return unlocked == 0 && bk_with(2) == 1 ? 0 : fail("file at the load: the file's own bytes were not stored under the lock");
+}
+
+/** @brief A backup whose card file cannot be written counts as failed, and replacing the card's image owes nothing more.
+ * @return 0 when both hold. */
+static int bk_write_fails(void) {
+    if (bk_start() != 0) return 1;
+    long n = 0;
+    unsigned char* card = slurp(s_bk_card, &n);
+    setenv("OPENPETE_WRITE_FAIL", "/backups/:4096", 1);
+    openpete_memcard_state_loaded();
+    const int refused = rec_save(2), left = bk_with(-1);
+    const int restored = card ? openpete_memcard_image_restore(0, card, CARD_SIZE) : -1;
+    const int after = rec_save(3);
+    unsetenv("OPENPETE_WRITE_FAIL");
+    free(card);
+    printf("backup: writing the copy fails: save=%d copies=%d, image restored=%d, save=%d\n", refused, left, restored, after);
+    return refused == -1 && left == 0 && restored == 0 && after == 0 && is_card_with(s_bk_card, 3) ? 0
+         : fail("write fails: a failed backup passed for one, or an image put back still owed it");
+}
+
+/* The index of the save records is_pair asks for. */
+static int s_pair_word;
+/** @brief 1 when a file is a card with a seed's record and has the save records of s_pair_word beside it. */
+static int is_pair(const char* path, int seed) {
+    char m[1420];
+    openpete_modsave_path(m, sizeof m, path);
+    return is_card_with(path, seed) && is_word(m, s_pair_word);
+}
+
+/** @brief The card from before a save goes with the save records from before it, and cards that differ in their last block alone are two.
+ * @return 0 when both hold. */
+static int bk_pairs(void) {
+    char mods[720];
+    if (bk_start() != 0) return 1;
+    openpete_modsave_path(mods, sizeof mods, s_bk_card);
+    bk_text(mods, k_words[0]);
+    openpete_memcard_save_boundary(0);
+    if (rec_frames(2, 0, 3) != 0) return fail("pairs: a frame was refused");
+    bk_text(mods, k_words[2]);
+    openpete_memcard_state_loaded();
+    s_pair_word = 0;
+    const int before = walk(s_bk_dir, is_pair, 1), all = bk_with(-1);
+    unsigned char last[128];
+    memset(last, 5, sizeof last);
+    if (openpete_memcard_write_frame(0, 1000, last) != 0) return fail("pairs: a frame was refused");
+    openpete_memcard_save_boundary(0);
+    openpete_memcard_state_loaded();
+    printf("backup: card and records from before a save=%d, backups=%d, another last block %d\n", before, all, bk_with(-1));
+    return before == 1 && all == 2 && bk_with(-1) == 3 ? 0
+         : fail("pairs: the records from before a save were lost, or two cards passed for one");
+}
+
+/** @brief A backup's files, all of them copied beside the card in place of what stands there, bring back the card and the save records of its time.
+ *
+ * A card named without ".mcr" has the other form of the records' name.
+ * @param leaf The card file's name.
+ * @param records What the records' file is called beside it.
+ * @return 0 when both are back. */
+static int put_back(const char* leaf, const char* records) {
+    char dir[600], mods[720], cmd[2400];
+    if (bk_start_named(leaf) != 0) return 1;
+    snprintf(dir, sizeof dir, "%.*s", (int)(strlen(s_bk_card) - strlen(leaf) - 1), s_bk_card);
+    snprintf(mods, sizeof mods, "%s/%s", dir, records);
+    if (rec_save(2) != 0) return fail("put back: a save failed");
+    bk_text(mods, k_words[0]);
+    openpete_memcard_state_loaded();
+    if (rec_save(3) != 0) return fail("put back: a save failed");
+    bk_text(mods, k_words[2]);
+    const int later = is_card_with(s_bk_card, 3) && is_word(mods, 2);
+    snprintf(cmd, sizeof cmd, "rm -f '%s' '%s' && cp '%s'/*/* '%s'", s_bk_card, mods, s_bk_dir, dir);
+    const int copied = system(cmd) == 0;
+    const int card = is_card_with(s_bk_card, 2), rec = is_word(mods, 0);
+    printf("backup: put back by hand, %s: card=%d %s=%d\n", leaf, card, records, rec);
+    return later && copied && card && rec ? 0 : fail("put back: the card or its save records did not come back");
+}
+/** @brief put_back for the default card. */
+static int bk_put_back(void) { return put_back("card1.mcr", "card1.modsave"); }
+/** @brief put_back for a card whose name does not end in ".mcr". */
+static int bk_put_back_other(void) { return put_back("mine.mcd", "mine.mcd.card.modsave"); }
+
+/** @brief Second instance: overwrite "TESTFILE" with bytes of s_b_seed. */
+static int b_other_fill(void) { return save_fill("TESTFILE", s_b_seed) != 0; }
+
+/* The image is_wanted compares with. */
+static const unsigned char* s_want;
+/** @brief 1 when a file is a card equal to s_want. */
+static int is_wanted(const char* path, int arg) {
+    long n = 0;
+    (void)arg;
+    unsigned char* b = slurp(path, &n);
+    const int ok = b && n == CARD_SIZE && memcmp(b, s_want, CARD_SIZE) == 0;
+    free(b);
+    return ok;
+}
+
+/** @brief A file saved whole over another window's (MemCardWriteFile) is preceded by a shared backup of theirs, at each of two saves in a row.
+ * @return 0 when both of theirs are in the backups. */
+static int bk_whole_image(void) {
+    if (bk_start() != 0) return 1;
+    int kept = 0;
+    for (int i = 0; i < 2; i++) {
+        s_b_seed = 0x60 + i;
+        if (other_instance(b_other_fill) != 0) return fail("whole image: the second instance's save failed");
+        long n = 0;
+        unsigned char* theirs = slurp(s_bk_card, &n);
+        if (save_fill("TESTFILE", 0x30 + i) != 2 || save_fill("TESTFILE", 0x30 + i) != 0)
+            return fail("whole image: the save was not refused and then written");
+        s_want = theirs;
+        kept += walk(s_bk_shared, is_wanted, 0) == 1;
+        free(theirs);
+    }
+    printf("backup: whole-image saves over another window's: kept=%d of 2\n", kept);
+    return kept == 2 ? 0 : fail("whole image: the other window's save was replaced without a backup");
+}
+
+/** @brief An entry whose card cannot be looked at for another reason than its absence is not deleted as one without a card.
+ * @return 0 when it stays. */
+static int bk_unknown_entry(void) {
+    char p[1100];
+    if (bk_start() != 0) return 1;
+    snprintf(p, sizeof p, "%s/2020-01-01-000000-1", s_bk_dir);
+    bk_mkdirs(p);
+    snprintf(p, sizeof p, "%s/2020-01-01-000000-1/card1.mcr", s_bk_dir);
+    if (symlink("card1.mcr", p) != 0) return fail("unknown entry: symlink failed");   /* stat gives ELOOP */
+    openpete_memcard_state_loaded();
+    printf("backup: an entry that cannot be looked at: stays=%d stored=%d\n", bk_has("2020-01-01-000000-1"), bk_with(1));
+    return bk_has("2020-01-01-000000-1") && bk_with(1) == 1 ? 0 : fail("unknown entry: it was deleted");
+}
+
 /** @brief Run one case in a child process, since the card module's slot state is process-wide.
  * @return The case's result. */
 static int run_case(int (*fn)(void)) {
@@ -549,6 +1349,30 @@ int main(int argc, char** argv) {
     rc |= run_case(case_folder);
     rc |= run_case(case_guard);
     rc |= run_case(case_merge);
+    rc |= run_case(bk_mid_save);
+    rc |= run_case(bk_two_saves);
+    rc |= run_case(bk_relied_on);
+    rc |= run_case(bk_two_windows);
+    rc |= run_case(bk_given_up);
+    rc |= run_case(bk_block_rule);
+    rc |= run_case(bk_by_turns);
+    rc |= run_case(bk_refuse);
+    rc |= run_case(bk_speculative);
+    rc |= run_case(bk_records);
+    rc |= run_case(bk_thin);
+    rc |= run_case(bk_unlisted);
+    rc |= run_case(bk_adopted_boundary);
+    rc |= run_case(bk_adoption_refused);
+    rc |= run_case(bk_interleaved);
+    rc |= run_case(bk_ports);
+    rc |= run_case(bk_unread);
+    rc |= run_case(bk_file_at_load);
+    rc |= run_case(bk_write_fails);
+    rc |= run_case(bk_pairs);
+    rc |= run_case(bk_put_back);
+    rc |= run_case(bk_put_back_other);
+    rc |= run_case(bk_whole_image);
+    rc |= run_case(bk_unknown_entry);
     printf(rc ? "memcard_test: FAILED\n" : "memcard_test: ok\n");
     return rc;
 }

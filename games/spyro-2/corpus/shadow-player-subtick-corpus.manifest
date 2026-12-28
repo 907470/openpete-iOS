@@ -1,0 +1,4 @@
+# Rows of tests/harness/check_shadow_player_subtick.sh, which describes the
+# grammar: <bk2> | <lo>-<hi> | turns=<n> snaps=<n>.
+# Walking and turning towards a portal.
+autumn-plains-skelos-badlands-portal-entry.bk2 | 1524-1650 | turns=18 snaps=0

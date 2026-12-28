@@ -1,0 +1,11 @@
+The PsyCross arm leaves out the SCENE postfx point.
+Rows: spyro-1:psycross=FAIL:pixels spyro-1:mods=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -24328,5 +24328,4 @@
+         }
+         NR_PROF_BEGIN("cmp.chrome");
+-        scene_postfx_split(view);                 /* SCENE point */
+         draw_mod_overlay();                       /* mod HUD (content) */
+         draw_live_chrome();

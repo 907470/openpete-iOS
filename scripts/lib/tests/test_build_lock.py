@@ -116,7 +116,7 @@ class BuildLockTest(unittest.TestCase):
         build = self.start('"$NINJA"', **{build_lock.WAIT_ENV: "1"})
         err = build.communicate(timeout=20)[1]
         self.assertEqual(build.returncode, 75, err)
-        self.assertRegex(err, r"REFUSED: build waited 1 s for .*, still held by\n  pid %d: bash" % gate.pid)
+        self.assertRegex(err, r"REFUSED: build waited [1-9]\d* s for .*, still held by\n  pid %d: bash" % gate.pid)
         self.assertFalse(os.path.exists(self.f("building")))
         open(self.f("gate.done"), "w").close()
         gate.wait(timeout=20)

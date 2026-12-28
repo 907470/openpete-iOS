@@ -24,6 +24,7 @@
 #include "openpete_mod_api.h"
 #include "openpete_atomic_file.h"
 #include "openpete_log.h"
+#include "openpete_text_bom.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -174,6 +175,18 @@ void openpete_mods_config_load(openpete_mod_t* mod, const char* mod_dir,
     OPL_INFO_F(log_tag, "config.toml: %d key(s) loaded", slot_keys(s));
 }
 
+/** @brief Find a key in a slot.
+ * @param s The slot.
+ * @param key The dotted key path.
+ * @return The entry, or NULL. */
+static const cfg_entry_t* entry_in(const cfg_slot_t* s, const char* key) {
+    for (int i = 0; i < slot_keys(s); i++) {
+        const cfg_entry_t* e = (const cfg_entry_t*)mod_fvec_at(&s->e, (size_t)i);
+        if (strcmp(e->key, key) == 0) return e;
+    }
+    return NULL;
+}
+
 /** @brief Find a mod's config entry by dotted key.
  *
  * @param self the mod; NULL yields NULL.
@@ -183,12 +196,7 @@ void openpete_mods_config_load(openpete_mod_t* mod, const char* mod_dir,
 static const cfg_entry_t* find(openpete_mod_t* self, const char* key) {
     if (!self || !key) return NULL;
     const cfg_slot_t* s = slot_of(self, 0);
-    if (!s) return NULL;
-    for (int i = 0; i < slot_keys(s); i++) {
-        cfg_entry_t* e = (cfg_entry_t*)mod_fvec_at(&s->e, (size_t)i);
-        if (strcmp(e->key, key) == 0) return e;
-    }
-    return NULL;
+    return s ? entry_in(s, key) : NULL;
 }
 
 int openpete_mods_config_bool(openpete_mod_t* self, const char* key,
@@ -249,6 +257,8 @@ int openpete_mods_config_str(openpete_mod_t* self, const char* key,
 /* Headroom one edit can add to the text: a section header, the key and
  * its value, each bounded by the schema's own field sizes. */
 #define CFGW_EDIT_GROWTH 1024
+/* Size of one value as text. */
+#define CFGW_VALUE_MAX 192
 
 /** @brief Format an edit's value as a TOML literal.
  *
@@ -286,16 +296,75 @@ static void cfgw_format_value(char* out, size_t cap,
     }
 }
 
+/** @brief Read the name of a `[table]` header line without its blanks and quotes, so every spelling of a plain name reads the same.
+ * @param p The text after the opening bracket.
+ * @param n Its length up to the line's end.
+ * @param name Receives the name, cut to @p cap - 1 characters.
+ * @param cap Its size. */
+static void cfgw_header_name(const char* p, size_t n, char* name, size_t cap) {
+    size_t o = 0;
+    for (size_t i = 0; i < n && p[i] != ']' && o < cap - 1; i++)
+        if (!strchr(" \t\"'", p[i])) name[o++] = p[i];
+    name[o] = '\0';
+}
+
+/** @brief Whether edited config.toml text parses and holds the value of every edit.
+ *
+ * The editor finds a table and a key by the spellings it writes itself. A
+ * file that spells one another way (an inline table, a dotted or quoted
+ * key) gets a second definition, which a parse refuses, or one the reader
+ * does not take; either would leave the mod without its settings.
+ * @param text The NUL-terminated text.
+ * @param len Its length.
+ * @param n The number of edits.
+ * @param e The edits.
+ * @param log_tag The mod's log tag.
+ * @return 1 when the reader would take every value, 0 after logging why not. */
+static int cfgw_reads_back(const char* text, size_t len, int n,
+                           const openpete_mods_cfg_edit_t* e, const char* log_tag) {
+    char errbuf[256] = "out of memory";
+    char* copy = (char*)malloc(len + 1);   /* the parser writes into its text */
+    if (copy) memcpy(copy, text, len + 1);
+    toml_table_t* root = copy ? toml_parse(copy, errbuf, sizeof errbuf) : NULL;
+    free(copy);
+    if (!root) {
+        OPL_ERROR_F(log_tag, "config.toml would not parse after the edit: %s", errbuf);
+        return 0;
+    }
+    cfg_slot_t got = { NULL, { 0 } };
+    mod_fvec_init(&got.e, sizeof(cfg_entry_t), CFG_KEYS_INIT, NULL, 0);
+    flatten(&got, root, "", log_tag);
+    toml_free(root);
+    int ok = 1;
+    for (int i = 0; i < n && ok; i++) {
+        const cfg_entry_t* r = entry_in(&got, e[i].key);
+        char want[CFGW_VALUE_MAX], have[CFGW_VALUE_MAX] = "";
+        cfgw_format_value(want, sizeof want, &e[i]);
+        if (r) {
+            const openpete_mods_cfg_edit_t back = { r->key, r->type, r->i, r->d, r->s };
+            cfgw_format_value(have, sizeof have, &back);
+        }
+        ok = !strcmp(want, have);
+        if (!ok)
+            OPL_ERROR_F(log_tag, "config.toml: \"%s\" would read %s after the edit, not %s", e[i].key,
+                        r ? have : "as absent", want);
+    }
+    mod_fvec_free(&got.e);
+    return ok;
+}
+
 /** @brief Apply one edit to the config.toml text in place.
  *
  * The key splits at its last dot into a section name and a leaf; a key
  * with no dot is a root key, whose section is the text before the first
- * header. Only single-bracket headers delimit sections. Inside the
+ * header. Only single-bracket headers delimit sections; a header's name
+ * is read by cfgw_header_name. Inside the
  * section, the first line whose text after indentation is the leaf
  * followed by optional blanks and '=' has its value span replaced: a
  * quoted string through its closing quote, or a bare token up to a '#'
  * with trailing blanks trimmed. A missing key is inserted as
- * `leaf = value` after the section's last non-blank line; a missing
+ * `leaf = value` after the section's last non-blank line, which gets a
+ * line end when the text stops without one; a missing
  * section is appended at the end of the text with the key under it,
  * preceded by a blank line when the text is not empty. All spans are
  * byte offsets into text.
@@ -319,7 +388,7 @@ static int cfgw_apply_one(char* text, size_t* len, size_t cap,
         snprintf(leaf, sizeof leaf, "%s", e->key);
     }
 
-    char value[192];
+    char value[CFGW_VALUE_MAX];
     cfgw_format_value(value, sizeof value, e);
 
     /* Locate the section's span: [sec_start, sec_end). Root section is
@@ -337,11 +406,8 @@ static int cfgw_apply_one(char* text, size_t* len, size_t cap,
         size_t w = 0;
         while (w < llen && (line[w] == ' ' || line[w] == '\t')) w++;
         if (w < llen && line[w] == '[' && (w + 1 >= llen || line[w+1] != '[')) {
-            char name[96] = "";
-            size_t n = 0, q = w + 1;
-            while (q < llen && line[q] != ']' && n < sizeof name - 1)
-                name[n++] = line[q++];
-            name[n] = '\0';
+            char name[96];
+            cfgw_header_name(line + w + 1, llen - w - 1, name, sizeof name);
             if (in_target) { sec_end = pos; break; } /* target section ended */
             if (section[0] && strcmp(name, section) == 0) {
                 in_target = 1;
@@ -409,7 +475,8 @@ static int cfgw_apply_one(char* text, size_t* len, size_t cap,
             ins--;
         }
         char add[320];
-        int alen = snprintf(add, sizeof add, "%s = %s\n", leaf, value);
+        int alen = snprintf(add, sizeof add, "%s%s = %s\n",
+                            ins && text[ins-1] != '\n' ? "\n" : "", leaf, value);
         if (alen < 0 || *len + (size_t)alen >= cap) return -1;
         memmove(text + ins + alen, text + ins, *len - ins + 1);
         memcpy(text + ins, add, (size_t)alen);
@@ -433,37 +500,36 @@ int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
     char path[1200];
     snprintf(path, sizeof path, "%s/config.toml", mod_dir);
 
+    char* have = NULL;
+    size_t len = 0;
+    if (op_file_read_whole(path, &have, &len) == OP_FILE_UNREADABLE) {
+        OPL_ERROR_F(log_tag, "config.toml: %s exists but cannot be read - "
+                    "file left unchanged", path);
+        return -1;
+    }
+
     /* The buffer is the file plus what the edits can append, so the
      * editable size is the file's own size. */
     mod_fvec buf;
-    size_t cap = 0, len = 0;
-    char* text;
-    FILE* fp = fopen(path, "rb");
-    if (fp) {
-        if (fseek(fp, 0, SEEK_END) == 0) {
-            long end = ftell(fp);
-            if (end > 0) cap = (size_t)end;
-        }
-        rewind(fp);
-    }
-    cap += (size_t)n * CFGW_EDIT_GROWTH + 1;
+    const size_t cap = len + (size_t)n * CFGW_EDIT_GROWTH + 1;
     mod_fvec_init(&buf, 1, cap, NULL, 0);
     if (mod_fvec_resize(&buf, cap) != 0) {
-        if (fp) fclose(fp);
+        free(have);
         mod_fvec_free(&buf);
         OPL_ERROR_F(log_tag, "config.toml: edit buffer allocation failed "
                     "- file left unchanged");
         return -1;
     }
-    text = (char*)mod_fvec_data(&buf);
-    if (fp) {
-        len = fread(text, 1, cap - 1, fp);
-        fclose(fp);
-    }
+    char* text = (char*)mod_fvec_data(&buf);
+    if (have) memcpy(text, have, len);
+    free(have);
     text[len] = '\0';
 
+    /* The edits see the text after a byte order mark, which stays. */
+    const size_t bom = op_text_bom(text);
+    len -= bom;
     for (int i = 0; i < n; i++) {
-        if (cfgw_apply_one(text, &len, cap, &e[i]) != 0) {
+        if (cfgw_apply_one(text + bom, &len, cap - bom, &e[i]) != 0) {
             mod_fvec_free(&buf);
             OPL_ERROR_F(log_tag, "config.toml: failed to write \"%s\" - "
                         "file left unchanged", e[i].key);
@@ -471,7 +537,14 @@ int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
         }
     }
 
-    int rc = op_atomic_write_file(path, text, len);
+    len += bom;
+    if (!cfgw_reads_back(text, len, n, e, log_tag)) {
+        mod_fvec_free(&buf);
+        OPL_ERROR_F(log_tag, "config.toml: file left unchanged");
+        return -1;
+    }
+
+    int rc = op_atomic_write_file_ex(path, text, len, OP_ATOMIC_FOLLOW);
     mod_fvec_free(&buf);
     if (rc != 0) {
         OPL_ERROR_F(log_tag, "config.toml: write failed - original kept");

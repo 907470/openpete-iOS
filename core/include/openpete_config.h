@@ -302,8 +302,10 @@ int openpete_config_save_knob(const char* knob_id, const char* value);
  * (op_atomic_file_commit), so a failed write, sync or rename leaves the
  * previous file whole. A file whose text above the marker holds a `[saved`
  * table header is refused unwritten: the zone would define the table twice.
+ * So is a file that exists and cannot be read whole, now or at the start of
+ * the run: its hand-written lines or its saved values would be lost.
  * @return 0 on success, -1 when there is no save target, the source file
- *         cannot be buffered, a [saved] table sits above the marker, the
+ *         cannot be read, a [saved] table sits above the marker, the
  *         temporary cannot be opened, or the commit fails. */
 int openpete_config_save_flush(void);
 
@@ -330,6 +332,12 @@ int openpete_config_unsave_binding(const char* domain, const char* action);
  *
  * @return openpete_config_save_flush's result. */
 int openpete_config_reset_saved(void);
+
+/** @brief Return a knob's value in the in-memory [saved] zone.
+ *
+ * @param knob_id Schema knob id.
+ * @return The value, valid until the zone changes, or NULL when the zone holds none. */
+const char* openpete_config_saved_knob(const char* knob_id);
 
 /** @brief Remove a knob's entry from the in-memory [saved] zone.
  *

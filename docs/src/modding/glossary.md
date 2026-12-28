@@ -205,7 +205,7 @@ writes and firings from it are no-ops.
 
 ### save record
 
-A mod's own data for one game save, kept by the engine in `<card>.modsave`
+A mod's own data for one game save, kept by the engine in a `.modsave` file
 beside the card and delivered back when that save is loaded
 (`api->save_register`, api 13). See [Save records](save-records.md).
 

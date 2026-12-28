@@ -11,7 +11,7 @@ this install resolves them, then exits. `cache` lies beside `logs`.
 | --- | --- |
 | `openpete.toml` | your settings ([Config file](../customizing/config-file.md)) |
 | `gamecontrollerdb.txt` | your controller mappings ([Controllers](../customizing/controllers.md)) |
-| `cards/` | memory cards `card1.mcr` and `card2.mcr`: the game's own saves |
+| `cards/` | memory cards `card1.mcr` and `card2.mcr`: the game's own saves; `cards/backups/` keeps [copies of them](../playing/saves.md#card-backups) |
 | `states/` | [savestate](glossary.md#savestate) slots, one folder per game (`states/spyro-1/`) |
 | `logs/` | `openpete.log` for the current run, `openpete.log.1` for the one before, up to `openpete.log.15` for the oldest kept; `hang-trace.bin` and `hang-ram.bin` after the game stopped responding; `openpete-crash.dmp` after a crash on Windows |
 | `openpete-devui.ini` | the [dev overlay](../playing/dev-overlay.md)'s window positions, one file shared by every game |

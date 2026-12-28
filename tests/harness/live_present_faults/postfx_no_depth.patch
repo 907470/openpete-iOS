@@ -1,0 +1,12 @@
+A filter reads its own input where the opaque depth belongs.
+Rows: spyro-1:mods=FAIL:pixels spyro-1:base=FAIL:pixels spyro-1:direct=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -20923,5 +20923,5 @@
+         rhi_texture* history = !target ? s_pfx_prev : prev ? prev : target;
+         pfx_bind_source(target, prev, 0);
+-        if (s_nr.opaque_depth)
++        if (0)
+             rhi_bind_depth_sampler(s_nr.dev, s_nr.opaque_depth, 1);
+         else pfx_bind_source(target, prev, 1);

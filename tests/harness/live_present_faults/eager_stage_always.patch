@@ -1,5 +1,5 @@
 OPENPETE_PT_STAGED=0 no longer selects the unstaged path.
-Rows: spyro-1:unstaged=VACUOUS spyro-1:eager=PASS
+Rows: spyro-1:unstaged=VACUOUS:stage spyro-1:eager=PASS
 
 --- a/core/runtime/present_thread.c
 +++ b/core/runtime/present_thread.c

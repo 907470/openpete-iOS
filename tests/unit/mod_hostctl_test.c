@@ -105,7 +105,7 @@ knob_desc_t* knob_registry_find(const char* id) {
 }
 int knob_is_env_row(const knob_desc_t* k) { (void)k; return 0; }
 void knob_value_str(const knob_desc_t* k, char* buf, size_t cap) { (void)k; snprintf(buf, cap, "-"); }
-void knob_set_save_filter(int (*fn)(const knob_desc_t*)) { (void)fn; }
+void knob_set_save_filter(knob_save_filter_fn fn) { (void)fn; }
 
 /* ---- stubs: the host services ----------------------------------------- */
 
@@ -241,6 +241,13 @@ static void off_expect(openpete_mod_t* m, double want, const char* what) OP_REQU
     CHECK(s_fov == want, "%s: %s off: fov %g, want %g", what, m->id, s_fov, want);
 }
 
+/** @brief Return what the settings writer is told of the fov row (openpete_mods_hc_player_value). */
+static int save_owner(void) {
+    double num;
+    char str[KNOB_STR_MAX];
+    return openpete_mods_hc_player_value(&s_rows[0], &num, str);
+}
+
 /** @brief Mods that write one row: every order of switching them off ends at the player's value, and each step leaves a value of a mod still on. */
 static void case_restore_shared_row(void) OP_REQUIRES(sim) {
     openpete_mod_t *a = &s_mod, *b = &s_mod_b, *c = &s_mod_c;
@@ -259,7 +266,7 @@ static void case_restore_shared_row(void) OP_REQUIRES(sim) {
 
     /* The older mod writes again, over the younger's value. */
     mod_fov_now(a, 70.0); mod_fov_now(b, 80.0); mod_fov_now(a, 75.0);
-    CHECK(openpete_mods_hc_save_skips(&s_rows[0]), "a rewritten row is not saved");
+    CHECK(save_owner() == -1, "a rewritten row is not saved");
     off_expect(a, 80.0, "rewrite"); off_expect(b, 60.0, "rewrite");
     mod_fov_now(a, 70.0); mod_fov_now(b, 80.0); mod_fov_now(a, 75.0); mod_fov_now(b, 85.0);
     off_expect(b, 75.0, "rewrite both"); off_expect(a, 60.0, "rewrite both");
@@ -282,7 +289,7 @@ static void case_restore_shared_row(void) OP_REQUIRES(sim) {
     mod_fov_now(a, 70.0); player_fov_now(65.0); mod_fov_now(b, 80.0);
     off_expect(b, 65.0, "player between"); off_expect(a, 65.0, "player between");
     mod_fov_now(a, 70.0); mod_fov_now(b, 80.0); player_fov_now(62.0);
-    CHECK(!openpete_mods_hc_save_skips(&s_rows[0]), "the player's value is saved");
+    CHECK(save_owner() == 0, "the player's value is saved");
     off_expect(b, 62.0, "player last"); off_expect(a, 62.0, "player last");
 }
 

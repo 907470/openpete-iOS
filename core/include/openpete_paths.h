@@ -233,6 +233,12 @@ int openpete_paths_state_file(const char* name, char* out, size_t cap, int creat
  * @return 0 on success, -1 when no base resolves or the path does not fit. */
 int openpete_paths_user_state_dir(const char* leaf, char* out, size_t cap);
 
+/* Capacity of a buffer for a file path, its NUL included: every path this
+ * layer resolves or compares, a savestate slot's file and an atomic write's
+ * target. Two buffers of different size would let one part of the program
+ * name a file that another cannot compare. */
+#define OPENPETE_PATH_MAX 1400
+
 /** @brief Write the absolute form of path with `.` and `..` applied and, outside Windows, symbolic links resolved.
  *
  * POSIX: realpath; a path that does not exist takes its longest existing

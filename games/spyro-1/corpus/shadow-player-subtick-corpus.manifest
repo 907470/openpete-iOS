@@ -1,0 +1,5 @@
+# Rows of tests/harness/check_shadow_player_subtick.sh, which describes the
+# grammar: <bk2> | <lo>-<hi> | turns=<n> snaps=<n>.
+# Running across the Artisans bridge, turning both ways; the ring leaves its
+# three-quarter scale once.
+artisans-bridge.bk2 | 1702-1800 | turns=20 snaps=1

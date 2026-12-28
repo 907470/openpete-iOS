@@ -53,7 +53,7 @@
  *
  * Footprint. The feed draws the screen convex hull of the ring's vertical
  * prism from the fan less a margin up to the caster height, and hands the fan
- * itself to this stage (the ShadowFan block). A pixel is shadowed when
+ * itself to this stage (its ShadowFan of the block). A pixel is shadowed when
  *  (A) the fan's own surface covers it and the depth rule keeps it: the fan is
  *      re-rasterized here from its fed screen points, with the ordering view-Z
  *      the scene pipe would have written and the gouraud weight it would have
@@ -85,18 +85,22 @@
 layout(set = 0, binding = 0) uniform sampler2D uOpaqueDepth; /* WORLD-opaque pre-pass depth */
 layout(set = 1, binding = 1) uniform sampler2D uTerrainKey;  /* terrain og-key image, this target */
 
-/* The player fan (openpete_shadow_footprint): point 0 the anchor, 1..16 the
+/* A player fan (openpete_shadow_footprint): point 0 the anchor, 1..16 the
  * ring. scr = PSX screen x, y, ordering view-Z, perspective W as fed; wrel =
  * camera-relative world x, y, up through this stage's reconstruction. */
-layout(std140, set = 2, binding = 0) uniform ShadowFan {
+struct ShadowFan {
     vec4 hdr;          /* caster world height, footprint on, triangle mask, margin below */
     vec4 anchor_rgb;   /* the gouraud at the anchor; the rim is 0 */
     vec4 scr[17];
     vec4 wrel[17];
     vec4 scr_box;      /* x0, y0, x1, y1 round the linked triangles' scr */
     vec4 foot_box;     /* the same round their wrel x, y */
-    vec4 foot_low;     /* x = the lowest camera-relative height (B) takes */
-} uf;
+    vec4 foot_low;     /* x = the lowest camera-relative height (B) takes, y = the
+                        * world height of the fan's ground plane */
+};
+/* The scene's fans (OPENPETE_SHADOW_FANS); a hull triangle's koff names its own. */
+layout(std140, set = 2, binding = 0) uniform ShadowFans { ShadowFan fans[16]; };
+#define uf fans[int(vKoff + 0.5)]
 
 layout(push_constant) uniform PC {
     float col0x, col0y, col0z;   /* camera rotation matrix columns (Q12 int16) */
@@ -104,7 +108,6 @@ layout(push_constant) uniform PC {
     float col2x, col2y, col2z;
     float cam_pos_up;            /* camera world HEIGHT (the game z field) */
     float ofx, ofy, h;           /* GTE projection regs */
-    float ground_up;             /* the shadow's ground plane height (SpyroShadow z) */
     float wall_height;           /* height slack above ground before "wall" */
     float steep_nup;             /* |up normal| below which a surface is a wall face */
     float mode;                  /* 0 = draw all, 1 = height+steep test, 2 = viz */
@@ -322,7 +325,7 @@ void main()
     float V1   = (pc.col1x * MAC1 + pc.col1y * MAC2 + pc.col1z * MAC3) / 4096.0;
     float V2   = (pc.col2x * MAC1 + pc.col2y * MAC2 + pc.col2z * MAC3) / 4096.0;
     float worldUp = pc.cam_pos_up - V1;
-    float height  = worldUp - pc.ground_up;   /* terrain height above the shadow's ground */
+    float height  = worldUp - uf.foot_low.y;   /* terrain height above the shadow's ground */
     vec3  Tw      = vec3(V2, -V0, -V1);       /* camera-relative world point */
 
     bool nearA = in_box(sOwn, uf.scr_box);

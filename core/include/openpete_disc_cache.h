@@ -134,6 +134,12 @@ void openpete_disc_cache_direct_served(const char* bin_path, int tag, uint64_t o
  * @return 1 when bound; 0 for a NULL handle or an image larger than
  *         0x7FFFFFFF bytes. */
 int  openpete_disc_psycross_bind(struct disc_image* img);
+/** @brief Report whether a data read of PsyCross's inside the image came up short since the last call, and clear that.
+ * @return 1 when one did; its bytes read as zero. */
+int  openpete_disc_psycross_take_failed(void);
+/** @brief Report whether the game waits for the disc image: its last data read failed.
+ * @return openpete_disc_psycross_take_failed's last answer. */
+int  openpete_disc_psycross_waiting(void);
 /** @brief Install PsyCross's read observer when OPENPETE_DISC_TRACE is set, so its libcd and XA reads are traced.
  *
  * A read is traced with the result its disc_image read returned: hit or

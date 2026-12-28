@@ -39,6 +39,7 @@ static atomic_int         s_kq_once;
 static kq_entry_t            s_kq[KQ_MAX] OP_GUARDED_BY_CAP(s_kq_lock);
 static int                   s_kq_n OP_GUARDED_BY_CAP(s_kq_lock);
 static kq_entry_t            s_kq_batch[KQ_MAX] OP_GUARDED_BY(sim);
+static _Atomic(knob_write_before_fn)   s_before;
 static _Atomic(knob_write_observer_fn) s_observer;
 static _Atomic(unsigned (*)(void))     s_tick_fn;
 
@@ -137,6 +138,13 @@ static void kq_written(knob_desc_t *k, knob_writer_t w, int rc, double v, const 
     if (obs) obs(k, w, rc, v, s);
 }
 
+/** @brief Tell the observer that a write is about to be made. */
+static void kq_before(knob_desc_t *k, knob_writer_t w)
+{
+    const knob_write_before_fn before = atomic_load(&s_before);
+    if (before) before(k, w);
+}
+
 /** @brief Report whether a writer writes as a mod's holder: a mod's write or a restore made for a mod. */
 static int kq_mod_writer(knob_writer_t w)
 {
@@ -146,6 +154,7 @@ static int kq_mod_writer(knob_writer_t w)
 int knob_write_num(knob_desc_t *k, double v, knob_writer_t w)
 {
     if (!k || !k->set_num) return -1;
+    kq_before(k, w);
     const int rc = k->set_hold ? k->set_hold(k, v, kq_mod_writer(w) ? w.mod : NULL)
                                : k->set_num(k, v);
     kq_written(k, w, rc, v, NULL);
@@ -155,6 +164,7 @@ int knob_write_num(knob_desc_t *k, double v, knob_writer_t w)
 int knob_write_str(knob_desc_t *k, const char *v, knob_writer_t w)
 {
     if (!k || !k->set_str || !v) return -1;
+    kq_before(k, w);
     const int rc = k->set_str(k, v);
     kq_written(k, w, rc, 0.0, v);
     return rc;
@@ -241,6 +251,10 @@ int knob_queue_pending_str(const knob_desc_t *k, char *buf, size_t cap)
     return found;
 }
 
-void knob_set_write_observer(knob_write_observer_fn fn) { atomic_store(&s_observer, fn); }
+void knob_set_write_observer(knob_write_before_fn before, knob_write_observer_fn after)
+{
+    atomic_store(&s_before, before);
+    atomic_store(&s_observer, after);
+}
 
 void knob_set_tick_source(unsigned (*fn)(void)) { atomic_store(&s_tick_fn, fn); }

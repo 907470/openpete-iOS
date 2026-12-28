@@ -134,6 +134,17 @@ static int check_game(const char* game, int want_n, const char* const* want, con
 
 /** @brief Runs the spyro-2, spyro-1, spyro-3 and no-game cases over one scratch tree.
  * @return 0 when all pass. */
+/** @brief A loaded state replaces the SPU RAM: an address seen before it is identified anew.
+ * @return 0 when no identity from before the load is served, else 1. */
+static int check_state_loaded(void) {
+    s_cache[3] = (sp_ident){ .valid = 1, .addr = 0x2000, .len = 64, .hash = 7 };
+    if (ident_lookup(0x2000) != &s_cache[3]) { fprintf(stderr, "FAIL: the cached identity is not served\n"); return 1; }
+    sfx_pack_state_loaded(0);
+    if (ident_lookup(0x2000) == NULL) return 0;
+    fprintf(stderr, "FAIL: an identity from before the state load is served\n");
+    return 1;
+}
+
 int main(void) {
     const char* tmp = getenv("TMPDIR");
     char p[700];
@@ -158,6 +169,7 @@ int main(void) {
     fail += check_game("spyro-1", 2, s1, NULL);
     fail += check_game("spyro-3", 0, NULL, "sound_0x3d");
     fail += check_game("", 0, NULL, "sound_0x3d");
+    fail += check_state_loaded();
 
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
         snprintf(p, sizeof p, "%s/assets/sfx/%s", s_data, files[i]);

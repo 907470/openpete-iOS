@@ -130,7 +130,7 @@ Spyro 3 sub-area targets are the area-0 rows of
 Harness variables (env vars outside the knob registry; each is read once
 and an unset variable writes nothing):
 
-- `OPENPETE_TEXFILTER` (`core/renderer/native_render.c`
+- `OPENPETE_TEXFILTER` (`core/renderer/nr/nr_filter.c`
   `tex_filter_from_env`): the terrain cache's texel filter, specialization
   constant 10, the colour stages only. Names (`core/rhi/rhi.h`
   `RHI_TEX_FILTER_*`): `0` nearest; `3` bilinear, half-integer centres,

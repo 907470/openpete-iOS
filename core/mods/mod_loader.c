@@ -53,6 +53,7 @@
 #include "mod_deps.h"          /* what a mod's sources include */
 #include "mod_glsl.h"          /* openpete_mod_glsl_read_file */
 #include "openpete_osd.h"
+#include "openpete_text_bom.h"
 #include "../host/texture_pack.h"   /* texpack_fog_shift */
 #include "openpete_input_log.h"
 #include "openpete_psx.h"   /* openpete_psx_resolve_disc_bin */
@@ -70,7 +71,9 @@
 #include "openpete_rumble.h"   /* pad_rumble: the one byte-to-motor path */
 #include "openpete_keymap.h"     /* [keys.mod.<id>] binding overrides */
 #include "game_extras.h"      /* game_get_id: [mod] game targeting */
+#include "mod_copies.h"       /* which of several copies of a mod loads */
 #include "mod_games.h"        /* requires_games / optional_games */
+#include "mod_mat_keys.h"     /* the keys of a [[material]] row */
 #include "openpete_identify.h" /* registered game ids */
 #include "openpete_launcher.h" /* the library's disc of another game */
 #include "../ui/openpete_imgui_guard.h" /* ImGui table bind */
@@ -82,6 +85,8 @@
 
 #include <stdarg.h>
 #include <stdatomic.h>
+#include "openpete_present_thread.h" /* the display is borrowed for a reload and a first enable */
+#include "openpete_thread_roles.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -337,13 +342,12 @@ struct openpete_mod {
      * present. */
     unsigned pad_absent_logged;
     int      pad_present_logged;
-    /* Slots this mod has published a rumble pair for, so disabling or
-     * unloading it silences exactly those and nothing else. */
-    unsigned pad_rumble_slots;
     int      pad_rumble_slot0_logged;
     mod_fvec cfg_rows;   /* mod_cfg_row_t; [[config]] schema */
     mod_fvec mat_rows;   /* mod_material_row_t; [[material]] */
-    int   cfg_reload_pending; /* Apply wrote config.toml; reload at the
+    int   keys_only;     /* parsed for its key defaults alone; the load parses
+                          * the manifest again and gives its warnings */
+    _Atomic int cfg_reload_pending; /* Apply wrote config.toml; reload at the
                                * next tick boundary re-reads it */
     /* A hot reload is requested and waits: RELOAD_WAIT_FRAME with the
      * parked override's guest address in the low 32 bits (the mod's code
@@ -354,6 +358,8 @@ struct openpete_mod {
     /* [[level]] blocks: declarative custom levels (registered with the
      * content registry at load; the engine owns slot/TOC/warp). */
     mod_fvec levels;     /* mod_level_row_t */
+    int   build_again;   /* the last reload's new object was never run: the next
+                          * reload builds the sources again, changed or not */
     char  build_key[65]; /* content-hash build key (hot-reload watch);
                           * empty for a prebuilt object loaded without
                           * the SDK */
@@ -384,7 +390,8 @@ struct openpete_mod {
     int   entered;       /* openpete_mod_entry has run; load-all rows
                           * defer it to their first enable so a
                           * boot-disabled mod runs zero code */
-    unsigned toggles;    /* live toggles applied this session */
+    _Atomic unsigned toggles; /* live toggles applied this session; a
+                          * mod's own threads read it in pad_rumble */
     unsigned last_toggle_tick; /* canonical tick of the last one */
     int   in_entry;      /* its entry is running: links it registers are
                           * implied by the entry's order event */
@@ -654,12 +661,7 @@ static void mod_strip_registrations(struct openpete_mod* mod) {
     memset(mod->mouse_mark, 0, sizeof mod->mouse_mark);
     mod->pad_absent_logged  = 0;
     mod->pad_present_logged = 0;
-    /* A mod that goes away stops its motors. The pair is level-triggered, so
-     * without this the last one it published would keep being re-driven. */
-    for (int sl = 1; sl < OPENPETE_MOD_PAD_SLOTS; sl++)
-        if (mod->pad_rumble_slots & (1u << sl))
-            openpete_rumble_mod_clear(sl);
-    mod->pad_rumble_slots = 0;
+    openpete_rumble_mod_release(mod);
     mod->pad_rumble_slot0_logged = 0;
     openpete_mods_chain_remove_owner(mod->id);
     openpete_mods_draw_remove_owner(mod->id);
@@ -1354,8 +1356,9 @@ int psx_runtime_region_host_to_vaddr(const void* host, uint32_t* out_vaddr);
  * from a 24-bit offset), covers the scratchpad, and consults the region
  * table for anything above canonical RAM, the arena included at any size.
  *
- * Returns NULL inside a present hook, for a segment other than kuseg,
- * kseg0 (0x8, 0x9) or kseg1 (0xA, 0xB), and for a nonzero address in the
+ * Returns NULL inside a present hook, for a segment other than kuseg (0x0,
+ * and 0x1 with the scratchpad at 0x1F800000), kseg0 (0x8, 0x9) or kseg1
+ * (0xA, 0xB), and for a nonzero address in the
  * kernel area (physical below 0x10000, warned once). Guest address 0 is
  * PSX NULL and resolves to NULL, not to the base of RAM: a mod that missed
  * a failed allocation and writes through the returned pointer faults in
@@ -1363,10 +1366,7 @@ int psx_runtime_region_host_to_vaddr(const void* host, uint32_t* out_vaddr);
  * where the low park lives). */
 static void* api_guest(uint32_t vaddr) {
     if (purity_violation("guest")) return NULL;
-    uint32_t seg = vaddr >> 28;
-    if (seg != 0x0u && seg != 0x8u && seg != 0x9u && seg != 0xAu &&
-        seg != 0xBu)
-        return NULL;
+    if (!op_guest_segment_ok(vaddr)) return NULL;
     /* The kernel area (physical [0, 0x10000)) is the stream-handle range:
      * a frame word whose 21-bit field addresses it decodes as a handle,
      * never as bytes. No allocator lands there, so this raw translation
@@ -1933,7 +1933,8 @@ typedef struct {
 /* defined later in this file */
 static int parse_manifest(const char* mod_dir, struct openpete_mod* mod,
                           const mod_identity_t* expect);
-static int manifest_identity(const char* mod_dir, mod_identity_t* out);
+static int manifest_identity(const char* mod_dir, mod_identity_t* out,
+                             char* version, size_t version_cap);
 static int identity_differs(const mod_identity_t* expect,
                             const mod_identity_t* now, const char* path);
 static void mod_register_key_defaults(const struct openpete_mod* mod, int enabled);
@@ -2021,6 +2022,66 @@ static int mod_run_shutdown_hook(struct openpete_mod* mod, const char* why) {
     return 1;
 }
 
+/** @brief Replace a running mod's object: shut it down, strip it, read its manifest and config again and run the fresh object's entry.
+ *
+ * The caller has taken the display from the present thread.
+ * @param mod The mod.
+ * @param entry The fresh object's entry.
+ * @param dl The fresh object.
+ * @param hot_path Its path.
+ * @param obj_kind Where it came from (MOD_OBJ_*).
+ * @param ident The identity the manifest has to keep. */
+static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* dl, const char* hot_path,
+                            int obj_kind, const mod_identity_t* ident) {
+    /* A loadable object exists: now retire the running one. From here a
+     * failure leaves the mod INERT - the old registrations are gone and
+     * the new entry never completed - which the log says in as many
+     * words. The outgoing object's shutdown hook runs first, so threads
+     * it started stop before its registrations go. */
+    (void)mod_run_shutdown_hook(mod, "reload");
+    mod_strip_registrations(mod);
+    /* From here the fresh object is the mod's and the mod set has changed,
+     * also when the entry fails: a later reload starts from this object, and
+     * rewind history and the runahead snapshot are void. */
+    snprintf(mod->obj_path, sizeof mod->obj_path, "%s", hot_path);
+    mod->obj_kind = obj_kind;
+    mod->build_again = 0;
+    s_toggle_epoch++;
+    /* Drop every manifest row in place, keeping the storage: the rows
+     * are re-parsed below, and appending to them would duplicate every
+     * binding, config row, material row and level block. */
+    mod_rows_clear(mod);
+    mod->state_decl = mod->ra_decl = 0;
+    char dir_copy[MOD_PATH_MAX];
+    snprintf(dir_copy, sizeof dir_copy, "%s", mod->dir);
+    if (parse_manifest(dir_copy, mod, ident) != 0) {
+        OPL_ERROR_F("mods", "%s: reload manifest parse failed - mod is "
+                    "now INERT until the next successful reload", mod->id);
+        return;
+    }
+    mod_register_key_defaults(mod, mod->enabled);   /* bindings re-parsed */
+    openpete_mods_config_load(mod, mod->dir, mod->log_tag);
+    (void)config_compute_key(mod->dir, mod->cfg_key);
+    (void)openpete_mods_shader_watch_key(mod->dir, mod->shader_key);
+    if (mod_call_entry(mod, entry, OPENPETE_MODS_CTX_RELOAD_ENTRY) != 0) {
+        OPL_ERROR_F("mods", "%s: reload entry failed - mod is now INERT",
+                    mod->id);
+        return;
+    }
+    mod->dl = dl; /* old object deliberately stays resident */
+    mod_resolve_ui_section(mod, dl);
+    /* Re-entry registered every surface in its default (enabled) state;
+     * a live-disabled mod must come back disabled, not resurrected. */
+    openpete_mods_chain_set_owner_enabled(mod->id, mod->enabled);
+    openpete_mods_draw_set_owner_enabled(mod->id, mod->enabled);
+    openpete_mods_registry_set_owner_enabled(mod->id, mod->enabled);
+    /* Published here and not after the entry, so a live-disabled mod's
+     * handlers are never listed as enabled. */
+    openpete_mods_bus_publish();
+    OPL_INFO_F("mods", "hot reload: %s live%s", mod->id,
+               mod->enabled ? "" : " (still disabled)");
+}
+
 /** @brief Reload one mod in place at a tick boundary under a fresh object.
  *
  * First produces a loadable object under a unique
@@ -2036,16 +2097,20 @@ static int mod_run_shutdown_hook(struct openpete_mod* mod, const char* why) {
  * (mod_call_entry); a failure from there leaves the mod
  * inert. The old object stays resident. The mod's own host state does not
  * cross the reload: entry re-derives it. On success the registration
- * surfaces take the mod's enabled state again and the toggle epoch is
- * bumped, since the reload changes what the active registration set
- * means to rewind and runahead. Clears reload_deferred: the request is
+ * surfaces take the mod's enabled state again. The toggle epoch is
+ * bumped once the outgoing object is retired, since the reload changes what
+ * the active registration set means to rewind and runahead. A compiled
+ * object that loads and is not run, since the manifest is refused or the
+ * copy fails, is built again by the next reload; sources that do not compile
+ * or whose object does not load leave later reloads to the object already
+ * loaded until they change. Clears reload_deferred: the request is
  * served, whatever its outcome. Callers test reload_must_defer first. */
 static void mod_hot_reload(struct openpete_mod* mod) {
     char key[65];
     atomic_store(&mod->reload_deferred, 0); /* the request is served from here */
     int need_compile = mod->build_key[0] != '\0' &&
                        mod_compute_key(mod->dir, mod->id, s_sdk_dir, key) == 0 &&
-                       strcmp(key, mod->build_key) != 0;
+                       (mod->build_again || strcmp(key, mod->build_key) != 0);
     OPL_INFO_F("mods", "hot reload: %s (%s)", mod->id,
                need_compile ? "source change" : "config or shader change");
 
@@ -2082,6 +2147,7 @@ static void mod_hot_reload(struct openpete_mod* mod) {
          * re-stamps. */
         const int rc = mod_compile(mod->dir, mod->id, s_sdk_dir, key, hot_path, 0);
         snprintf(mod->build_key, sizeof mod->build_key, "%s", key);
+        mod->build_again = rc == 0;
         if (rc != 0) {
             OPL_ERROR_F("mods", "%s: reload compile failed - keeping the "
                         "running object", mod->id);
@@ -2091,7 +2157,10 @@ static void mod_hot_reload(struct openpete_mod* mod) {
         obj_kind = MOD_OBJ_GAME;
 #else
         static char so_path[MOD_PATH_MAX];
-        if (build_mod(mod, s_sdk_dir, so_path, sizeof so_path) != 0) {
+        const int rc = build_mod(mod, s_sdk_dir, so_path, sizeof so_path);
+        mod->obj_kind = obj_kind;   /* of obj_path, until the swap */
+        mod->build_again = rc == 0;
+        if (rc != 0) {
             OPL_ERROR_F("mods", "%s: reload compile failed - keeping the "
                         "running object", mod->id);
             return;
@@ -2112,66 +2181,29 @@ static void mod_hot_reload(struct openpete_mod* mod) {
     }
     void* dl = NULL;
     mod_entry_fn entry = mod_reload_open(mod, hot_path, obj_kind, &dl);
-    if (!entry) return;
+    if (!entry) {
+        mod->build_again = 0;
+        return;
+    }
     /* The id and api pin are fixed for the session: a manifest that
      * changes either keeps the running object, its shutdown hook unrun. */
     mod_identity_t ident, now;
     snprintf(ident.id, sizeof ident.id, "%s", mod->id);
     ident.id_long = mod->id_long;
     ident.api_pin = mod->api_pin;
-    if (manifest_identity(mod->dir, &now) != 0) {
+    if (manifest_identity(mod->dir, &now, NULL, 0) != 0) {
         OPL_ERROR_F("mods", "%s: reload manifest unreadable - keeping the "
                     "running object", mod->id);
         return;
     }
     if (identity_differs(&ident, &now, mod->dir)) return;
 
-    /* A loadable object exists: now retire the running one. From here a
-     * failure leaves the mod INERT - the old registrations are gone and
-     * the new entry never completed - which the log says in as many
-     * words. The outgoing object's shutdown hook runs first, so threads
-     * it started stop before its registrations go. */
-    (void)mod_run_shutdown_hook(mod, "reload");
-    mod_strip_registrations(mod);
-    /* Drop every manifest row in place, keeping the storage: the rows
-     * are re-parsed below, and appending to them would duplicate every
-     * binding, config row, material row and level block. */
-    mod_rows_clear(mod);
-    mod->state_decl = mod->ra_decl = 0;
-    char dir_copy[MOD_PATH_MAX];
-    snprintf(dir_copy, sizeof dir_copy, "%s", mod->dir);
-    if (parse_manifest(dir_copy, mod, &ident) != 0) {
-        OPL_ERROR_F("mods", "%s: reload manifest parse failed - mod is "
-                    "now INERT until the next successful reload", mod->id);
-        return;
-    }
-    mod_register_key_defaults(mod, mod->enabled);   /* bindings re-parsed */
-    openpete_mods_config_load(mod, mod->dir, mod->log_tag);
-    (void)config_compute_key(mod->dir, mod->cfg_key);
-    (void)openpete_mods_shader_watch_key(mod->dir, mod->shader_key);
-    if (mod_call_entry(mod, entry, OPENPETE_MODS_CTX_RELOAD_ENTRY) != 0) {
-        OPL_ERROR_F("mods", "%s: reload entry failed - mod is now INERT",
-                    mod->id);
-        return;
-    }
-    mod->dl = dl; /* old object deliberately stays resident */
-    snprintf(mod->obj_path, sizeof mod->obj_path, "%s", hot_path);
-    mod->obj_kind = obj_kind;
-    mod_resolve_ui_section(mod, dl);
-    /* Re-entry registered every surface in its default (enabled) state;
-     * a live-disabled mod must come back disabled, not resurrected. And
-     * a reload changes what the active registration set means, so the
-     * timeline-derived state (rewind ring, runahead snapshot) is stale
-     * either way - bump the modset epoch. */
-    openpete_mods_chain_set_owner_enabled(mod->id, mod->enabled);
-    openpete_mods_draw_set_owner_enabled(mod->id, mod->enabled);
-    openpete_mods_registry_set_owner_enabled(mod->id, mod->enabled);
-    /* Published here and not after the entry, so a live-disabled mod's
-     * handlers are never listed as enabled. */
-    openpete_mods_bus_publish();
-    s_toggle_epoch++;
-    OPL_INFO_F("mods", "hot reload: %s live%s", mod->id,
-               mod->enabled ? "" : " (still disabled)");
+    /* The dev overlay draws on the present thread, which holds the display
+     * now: its Mods tab reads the manifest rows, the config values and the
+     * section functions the swap frees and writes again. */
+    const int pt_was = openpete_present_thread_borrow();
+    mod_reload_swap(mod, entry, dl, hot_path, obj_kind, &ident);
+    openpete_present_thread_return(pt_was);
 }
 
 /** @brief Decide whether a requested hot reload of a mod waits, setting reload_deferred when it does.
@@ -2284,7 +2316,22 @@ typedef struct {
 } toggle_req_t;
 /* Requests the queue allocates up front; it grows past this. */
 #define TOGGLE_Q_INIT 16
-static mod_fvec s_toggle_q;   /* toggle_req_t, drained per tick boundary */
+static mod_fvec s_toggle_q;   /* toggle_req_t, drained per tick boundary; sim thread */
+/* Requests since the last drain. The Mods tab adds from the present thread
+ * while the sim thread drains, so both sides hold s_toggle_in_lock. */
+static const op_lock_cap_t s_toggle_in_lock;
+static atomic_int          s_toggle_in_busy;
+static mod_fvec s_toggle_in OP_GUARDED_BY_CAP(s_toggle_in_lock);   /* toggle_req_t */
+
+/// @brief Take the request list, spinning over the other side's copy of a few rows.
+static void toggle_in_lock(void) OP_ACQUIRE_CAP(s_toggle_in_lock) OP_NO_THREAD_SAFETY_ANALYSIS {
+    while (atomic_exchange_explicit(&s_toggle_in_busy, 1, memory_order_acquire)) { }
+}
+
+/// @brief Release the request list.
+static void toggle_in_unlock(void) OP_RELEASE_CAP(s_toggle_in_lock) OP_NO_THREAD_SAFETY_ANALYSIS {
+    atomic_store_explicit(&s_toggle_in_busy, 0, memory_order_release);
+}
 static unsigned     s_toggle_epoch = 0; /* bumped per applied change */
 
 unsigned openpete_mods_toggle_epoch(void) { return s_toggle_epoch; }
@@ -2399,8 +2446,10 @@ int openpete_mods_cfg_apply(int mod_index, int n,
     if (mod_index < 0 || mod_index >= mod_count() || n <= 0 || !edits)
         return -1;
     struct openpete_mod* m = mod_at(mod_index);
-    if (openpete_mods_config_write(m->dir, m->log_tag, n, edits) != 0)
+    if (openpete_mods_config_write(m->dir, m->log_tag, n, edits) != 0) {
+        openpete_osd_notify("host", "mods.config", 0, "%s: SAVE FAILED", m->id);
         return -1;
+    }
     m->cfg_reload_pending = 1;
     openpete_bugrec_taint(BUGREC_TAINT_MOD_CONFIG);
     return 0;
@@ -2485,18 +2534,39 @@ int openpete_mods_ui_refuse_section(int i, const char* why) {
 
 int openpete_mods_set_mod_enabled(const char* id, int on) {
     if (!id || !id[0]) return -1;
-    if (!s_toggle_q.elem_size)
-        mod_fvec_init(&s_toggle_q, sizeof(toggle_req_t), TOGGLE_Q_INIT,
-                      "toggle_queue", TOGGLE_Q_INIT);
-    toggle_req_t* r = (toggle_req_t*)mod_fvec_push(&s_toggle_q);
+    toggle_in_lock();
+    if (!s_toggle_in.elem_size)
+        mod_fvec_init(&s_toggle_in, sizeof(toggle_req_t), TOGGLE_Q_INIT, NULL, 0);
+    toggle_req_t* r = (toggle_req_t*)mod_fvec_push(&s_toggle_in);
+    if (r) {
+        snprintf(r->id, MOD_ID_MAX, "%s", id);
+        r->on = on ? 1 : 0;
+    }
+    toggle_in_unlock();
     if (!r) {
         OPL_ERROR_F("mods", "live toggle: request queue allocation failed "
                     "- \"%s\" not queued", id);
         return -1;
     }
-    snprintf(r->id, MOD_ID_MAX, "%s", id);
-    r->on = on ? 1 : 0;
     return 0;
+}
+
+/** @brief Move the requests made since the last call to the end of the toggle queue.
+ *
+ * A request the queue cannot grow for stays for the next call.
+ * @return The queue's length. */
+static size_t toggle_take_requests(void) {
+    if (!s_toggle_q.elem_size)
+        mod_fvec_init(&s_toggle_q, sizeof(toggle_req_t), TOGGLE_Q_INIT,
+                      "toggle_queue", TOGGLE_Q_INIT);
+    toggle_in_lock();
+    const size_t have = mod_fvec_count(&s_toggle_q), n = mod_fvec_count(&s_toggle_in);
+    if (n && mod_fvec_resize(&s_toggle_q, have + n) == 0) {
+        memcpy(mod_fvec_at(&s_toggle_q, have), mod_fvec_data(&s_toggle_in), n * sizeof(toggle_req_t));
+        mod_fvec_clear(&s_toggle_in);
+    }
+    toggle_in_unlock();
+    return mod_fvec_count(&s_toggle_q);
 }
 
 /** @brief Return a malloc'd mutable copy of an environment variable.
@@ -2646,7 +2716,9 @@ static void cfg_reload_drain(void) {
         if (!mod->cfg_reload_pending) continue;
         if (!(mod->dl && mod->entered)) {
             mod->cfg_reload_pending = 0;
+            const int pt_was = openpete_present_thread_borrow();   /* as mod_hot_reload's swap */
             openpete_mods_config_load(mod, mod->dir, mod->log_tag);
+            openpete_present_thread_return(pt_was);
         } else if (!reload_must_defer(mod)) {
             mod->cfg_reload_pending = 0;
             mod_hot_reload(mod);
@@ -2851,7 +2923,11 @@ static int toggle_enter(struct openpete_mod* mod, toggle_req_t* cur) {
     }
     unsigned sim0 = 0, sim1 = 0;
     openpete_mods_shader_compile_counts(&sim0, NULL);
+    /* The entry fills the rows the Mods tab lists, the mod's and those of its
+     * dependencies, and a failed one empties them: as mod_hot_reload's swap. */
+    const int pt_was = openpete_present_thread_borrow();
     const int rc = mod_enter_deferred(mod);
+    openpete_present_thread_return(pt_was);
     if (mod->prep) {
         openpete_mods_shader_compile_counts(&sim1, NULL);
         OPL_INFO_F("mods", "live toggle: %s entered after its off-thread prepare "
@@ -2908,6 +2984,7 @@ static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on,
                id, on ? "ENABLED" : "DISABLED", canonical_tick);
     /* Notify AFTER the flip. */
     toggle_hook_run(mod, cpu, on);
+    if (!on) openpete_rumble_mod_release(mod);
     /* The restore of the mod's host-control writes is queued after the
      * requests its toggle-off hook made, so it sees their result. */
     if (!on) openpete_mods_hc_on_disable(mod);
@@ -2918,8 +2995,8 @@ static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on,
  * The queue is drained in place: a deferred request (a disable of the mod
  * that owns the level the player is in, or an enable whose off-thread
  * prepare is running) is compacted down to `kept` and the tail is dropped
- * at the end; a disable of a mod that is off cancels its kept enable. The
- * bound is re-read per iteration, so a request queued from a toggle body
+ * at the end; a disable of a mod that is off cancels its kept enable. New
+ * requests are taken in before each iteration, so a request queued from a toggle body
  * is drained by this same pass. The request is copied out first: that
  * body's queue push may move the run under a held element pointer. An
  * applied flip bumps the toggle epoch.
@@ -2927,7 +3004,7 @@ static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on,
  * @param canonical_tick The tick now starting, for the log line. */
 static void toggle_queue_drain(CPUState* cpu, unsigned canonical_tick) {
     size_t kept = 0;
-    for (size_t q = 0; q < mod_fvec_count(&s_toggle_q); q++) {
+    for (size_t q = 0; q < toggle_take_requests(); q++) {
         toggle_req_t cur = *(toggle_req_t*)mod_fvec_at(&s_toggle_q, q);
         const char* id = cur.id;
         int on = cur.on;
@@ -2974,7 +3051,7 @@ static void toggle_queue_drain(CPUState* cpu, unsigned canonical_tick) {
 }
 
 void openpete_mods_toggle_drain_paused(CPUState* cpu) {
-    if (mod_fvec_count(&s_toggle_q)) toggle_queue_drain(cpu, s_current_tick);
+    toggle_queue_drain(cpu, s_current_tick);
 }
 
 void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick) {
@@ -3429,13 +3506,19 @@ static int api_pad_read(openpete_mod_t* self, uint32_t slot,
     return 0;
 }
 
+/// @brief Report whether a mod was switched off this session; a dependency that entered at boot without being enabled is not.
+static int switched_off(const struct openpete_mod* mod) { return mod->toggles && !mod->enabled; }
+
 /** @brief Drive the rumble motors of pad slot 1 to 3 for the mod.
  *
  * Slot 0 is the game's own actuator table and is refused, with an error
  * logged once; a slot at or above OPENPETE_MOD_PAD_SLOTS is refused with an
  * error each call. Inside a present hook it is refused; during speculative
- * or replayed ticks it is accepted and does nothing. The slot is recorded so
- * mod_strip_registrations stops its motors.
+ * or replayed ticks it is accepted and does nothing, and so it is for a mod
+ * switched off this session, whose code still runs in a reload's entry, its
+ * toggle hook, a thread or an export. The slot becomes this mod's, whichever
+ * drove it before. A disable that comes in on another thread after the first
+ * test is seen by the second, so no pair outlives it.
  * @param self The calling mod; NULL returns -1.
  * @param slot Pad slot.
  * @param small_byte Small motor strength; only the low 8 bits are used.
@@ -3466,10 +3549,11 @@ static int api_pad_rumble(openpete_mod_t* self, uint32_t slot,
      * like audio. The call is accepted and does nothing, so a mod driving
      * rumble from a tick hook needs no speculation test of its own. */
     if (openpete_speculative || openpete_replaying) return 0;
+    if (switched_off(self)) return 0;
 
-    self->pad_rumble_slots |= 1u << slot;
-    openpete_rumble_mod_set((int)slot, (int)(small_byte & 0xFFu),
+    openpete_rumble_mod_set((int)slot, self, (int)(small_byte & 0xFFu),
                             (int)(large_byte & 0xFFu));
+    if (switched_off(self)) openpete_rumble_mod_release(self);
     return 0;
 }
 
@@ -4112,12 +4196,16 @@ static int identity_differs(const mod_identity_t* expect,
     return 0;
 }
 
-/** @brief Read only a manifest's identity ([mod] id and api) for a hot reload's pre-check.
+/** @brief Read only a manifest's identity ([mod] id and api) and version, for a hot reload's pre-check and the search for copies.
  *
  * @param mod_dir Mod directory.
  * @param out The identity.
- * @return 0, or -1 when mod.toml does not open or parse or has no id. */
-static int manifest_identity(const char* mod_dir, mod_identity_t* out) {
+ * @param version Receives the version; may be NULL.
+ * @param version_cap Size of @p version.
+ * @return 0, or -1 when mod.toml does not open or parse or has no id, or no
+ *         version when @p version is given: parse_mod_header refuses it. */
+static int manifest_identity(const char* mod_dir, mod_identity_t* out,
+                             char* version, size_t version_cap) {
     char path[MOD_PATH_MAX + 16];
     snprintf(path, sizeof path, "%s/mod.toml", mod_dir);
     FILE* fp = fopen(path, "r");
@@ -4132,7 +4220,10 @@ static int manifest_identity(const char* mod_dir, mod_identity_t* out) {
     if (id.ok) {
         identity_of(out, id.u.s, toml_int_in(t, "api"));
         free(id.u.s);
-        rc = 0;
+        toml_datum_t ver = toml_string_in(t, "version");
+        if (version && ver.ok) snprintf(version, version_cap, "%s", ver.u.s);
+        rc = version && !ver.ok ? -1 : 0;
+        if (ver.ok) free(ver.u.s);
     }
     toml_free(root);
     return rc;
@@ -4595,7 +4686,7 @@ static void parse_levels(toml_table_t* root, struct openpete_mod* mod,
  *         number. */
 static int parse_material_params(toml_table_t* mt, mod_material_row_t* r,
                                  const char* path) {
-    toml_array_t* pa = toml_array_in(mt, "params");
+    toml_array_t* pa = mod_mat_array_in(mt, MOD_MAT_KEY_PARAMS);
     if (!pa) return 0;
     int np = toml_array_nelem(pa);
     if (np > MOD_MATERIAL_PARAMS_MAX) {
@@ -4634,7 +4725,7 @@ static int parse_material_params(toml_table_t* mt, mod_material_row_t* r,
 static int parse_material_flags(toml_table_t* mt, mod_material_row_t* r, int api_pin,
                                 const char* path) {
     toml_datum_t d;
-    if ((d = toml_string_in(mt, "tier")).ok) {
+    if ((d = mod_mat_string_in(mt, MOD_MAT_KEY_TIER)).ok) {
         int bad = 0;
         if (strcmp(d.u.s, "hp") == 0)      r->flags |= OP_SEL_HP_TIER;
         else if (strcmp(d.u.s, "lp") == 0) r->flags |= OP_SEL_LP_TIER;
@@ -4646,13 +4737,13 @@ static int parse_material_flags(toml_table_t* mt, mod_material_row_t* r, int api
         free(d.u.s);
         if (bad) return -1;
     }
-    if ((d = toml_bool_in(mt, "textured")).ok)
+    if ((d = mod_mat_bool_in(mt, MOD_MAT_KEY_TEXTURED)).ok)
         r->flags |= d.u.b ? OP_SEL_TEXTURED : OP_SEL_UNTEXTURED;
-    if ((d = toml_bool_in(mt, "env_anim")).ok) {
+    if ((d = mod_mat_bool_in(mt, MOD_MAT_KEY_ENV_ANIM)).ok) {
         if (d.u.b)                                r->flags |= OP_SEL_ENV_ANIM;
         else if (api_pin >= MOD_API_ENV_STATIC)   r->flags |= OP_SEL_ENV_STATIC;
     }
-    if (api_pin >= MOD_API_COMPOSE && (d = toml_bool_in(mt, "exclusive")).ok && d.u.b)
+    if (api_pin >= MOD_API_COMPOSE && (d = mod_mat_bool_in(mt, MOD_MAT_KEY_EXCLUSIVE)).ok && d.u.b)
         r->flags |= OP_SEL_EXCLUSIVE;
     return 0;
 }
@@ -4671,7 +4762,7 @@ static int parse_material_flags(toml_table_t* mt, mod_material_row_t* r, int api
 static int parse_material_selector(toml_table_t* mt, mod_material_row_t* r, int api_pin,
                                    const char* path) {
     toml_datum_t d;
-    if ((d = toml_string_in(mt, "channel")).ok) {
+    if ((d = mod_mat_string_in(mt, MOD_MAT_KEY_CHANNEL)).ok) {
         r->channel = mod_channel_from_name(d.u.s);
         int bad = r->channel == -2;
         if (bad)
@@ -4680,11 +4771,11 @@ static int parse_material_selector(toml_table_t* mt, mod_material_row_t* r, int 
         free(d.u.s);
         if (bad) return -1;
     }
-    if ((d = toml_int_in(mt, "ident")).ok)   r->ident      = (int)d.u.i;
-    if ((d = toml_int_in(mt, "class")).ok)   r->moby_class = (int)d.u.i;
-    if ((d = toml_int_in(mt, "texture")).ok) r->texture    = (int)d.u.i;
-    if ((d = toml_int_in(mt, "level")).ok)   r->level      = (int)d.u.i;
-    if ((d = toml_bool_in(mt, "enabled")).ok) r->enabled   = d.u.b ? 1 : 0;
+    if ((d = mod_mat_int_in(mt, MOD_MAT_KEY_IDENT)).ok)   r->ident      = (int)d.u.i;
+    if ((d = mod_mat_int_in(mt, MOD_MAT_KEY_CLASS)).ok)   r->moby_class = (int)d.u.i;
+    if ((d = mod_mat_int_in(mt, MOD_MAT_KEY_TEXTURE)).ok) r->texture    = (int)d.u.i;
+    if ((d = mod_mat_int_in(mt, MOD_MAT_KEY_LEVEL)).ok)   r->level      = (int)d.u.i;
+    if ((d = mod_mat_bool_in(mt, MOD_MAT_KEY_ENABLED)).ok) r->enabled   = d.u.b ? 1 : 0;
     return parse_material_flags(mt, r, api_pin, path);
 }
 
@@ -4700,7 +4791,7 @@ static int parse_material_selector(toml_table_t* mt, mod_material_row_t* r, int 
 static int material_row_selects_game(toml_table_t* mt, const char* path,
                                      int row) {
     const char* game = mods_build_game();
-    toml_array_t* ga = toml_array_in(mt, "game");
+    toml_array_t* ga = mod_mat_array_in(mt, MOD_MAT_KEY_GAME);
     int match = 0;
     if (ga) {
         for (int i = 0; i < toml_array_nelem(ga); i++) {
@@ -4710,7 +4801,7 @@ static int material_row_selects_game(toml_table_t* mt, const char* path,
             free(d.u.s);
         }
     } else {
-        toml_datum_t d = toml_string_in(mt, "game");
+        toml_datum_t d = mod_mat_string_in(mt, MOD_MAT_KEY_GAME);
         if (!d.ok) return 1;
         match = strcmp(d.u.s, game) == 0;
         free(d.u.s);
@@ -4739,6 +4830,18 @@ static int material_row_channel_served(const mod_material_row_t* r,
     return served;
 }
 
+/** @brief Warn about one [[material]] key the engine does not know; the row is used without it (mod_mat_unknown_fn).
+ *
+ * @param user The mod being parsed.
+ * @param row The first row the key stands in.
+ * @param key The key as written.
+ * @param nearest The key it was probably meant as, or NULL. */
+static void material_key_unknown(void* user, int row, const char* key, const char* nearest) {
+    const struct openpete_mod* mod = (const struct openpete_mod*)user;
+    OPL_WARN_F("mods", "%s: [[material]] row %d: unknown key \"%s\"%s%s%s - ignored", mod->id, row, key,
+               nearest ? " (did you mean \"" : "", nearest ? nearest : "", nearest ? "\"?)" : "");
+}
+
 /** @brief Parse the [[material]] tables, declarative reshade rows that need no C, into the mod's material rows.
  *
  * A row needs frag or vert. Selector fields default to -1 (match any) and
@@ -4747,6 +4850,8 @@ static int material_row_channel_served(const mod_material_row_t* r,
  * geometry the author did not select, and a selector never matches wider
  * than written. A row whose game key excludes the running game, or whose
  * channel the game's channel mask does not serve, is logged and skipped.
+ * A key no row has (mod_mat_keys.h) is ignored; each is named once, unless
+ * the parse serves the key defaults alone (keys_only).
  * Logs the row count when nonzero.
  * @param root The manifest root table.
  * @param mod The mod being parsed.
@@ -4755,6 +4860,7 @@ static void parse_materials(toml_table_t* root, struct openpete_mod* mod,
                             const char* path) {
     toml_array_t* ma = toml_array_in(root, "material");
     if (!ma) return;
+    if (!mod->keys_only) mod_mat_keys_unknown(ma, material_key_unknown, mod);
     if (!mod->mat_rows.elem_size)
         mod_fvec_init(&mod->mat_rows, sizeof(mod_material_row_t),
                       MOD_MATERIAL_ROWS_INIT, NULL, 0);
@@ -4768,10 +4874,10 @@ static void parse_materials(toml_table_t* root, struct openpete_mod* mod,
         r.enabled = 1;
 
         toml_datum_t d;
-        if ((d = toml_string_in(mt, "frag")).ok) {
+        if ((d = mod_mat_string_in(mt, MOD_MAT_KEY_FRAG)).ok) {
             snprintf(r.frag, sizeof r.frag, "%s", d.u.s); free(d.u.s);
         }
-        if ((d = toml_string_in(mt, "vert")).ok) {
+        if ((d = mod_mat_string_in(mt, MOD_MAT_KEY_VERT)).ok) {
             snprintf(r.vert, sizeof r.vert, "%s", d.u.s); free(d.u.s);
         }
         if (!r.frag[0] && !r.vert[0]) {
@@ -6241,6 +6347,8 @@ typedef struct {
     char dir[MOD_PATH_MAX]; /* folder, or .unpacked/<id> for zip mods */
     int  boot_on;           /* in the enabled set (vs a deferred-entry
                              * load-all row) */
+    mod_identity_t who;     /* refs_drop_copies: the manifest's id and api */
+    char version[32];
 } mod_ref_t;
 
 /** @brief Return row i of a mod_ref_t vec, or NULL at or past the count.
@@ -6458,13 +6566,20 @@ static int scan_keep_for_game(const char* mods_dir, const char* id) {
     return 0;
 }
 
+/// @brief Report whether `<mods_dir>/<id>/` holds a mod.toml.
+static int mod_folder_present(const char* mods_dir, const char* id) {
+    char manifest[MOD_PATH_MAX + 12];
+    snprintf(manifest, sizeof manifest, "%s/%s/mod.toml", mods_dir, id);
+    return file_mtime(manifest) != (time_t)-1;
+}
+
 /** @brief Scan the mods root for candidate ids and append one mod_id_row_t per candidate to @p ids.
  *
  * A candidate is a subdirectory holding mod.toml, or an <id>.zip archive
  * that openpete_mod_unpack_zip_once extracts to .unpacked/<id>/ (content-hash stamped,
  * so it re-extracts only when the zip changes). Names starting with '.'
- * are skipped. A folder and a zip with the same id each append a row, and
- * mod_ref_resolve resolves the id to the folder. A mod whose manifest
+ * are skipped, and so is a zip beside a folder of its id: the folder is the
+ * copy a player edits, and one id gives one row. A mod whose manifest
  * names another game is dropped by scan_keep_for_game. Rows are in
  * readdir order.
  * @param mods_dir The mods root.
@@ -6483,14 +6598,15 @@ static int mods_scan(const char* mods_dir, mod_fvec* ids) {
         size_t nl = strlen(e->d_name);
         if (nl > 4 && strcmp(e->d_name + nl - 4, ".zip") == 0) {
             snprintf(id, sizeof id, "%.*s", (int)(nl - 4), e->d_name);
+            if (mod_folder_present(mods_dir, id)) {
+                OPL_INFO_F("mods", "%s: the folder mods/%s/ is used in its place", e->d_name, id);
+                continue;
+            }
             if (openpete_mod_unpack_zip_once(mods_dir, id) != 0 ||
                 !scan_keep_for_game(mods_dir, id))
                 continue;
         } else {
-            char manifest[MOD_PATH_MAX];
-            snprintf(manifest, sizeof manifest, "%s/%s/mod.toml", mods_dir,
-                     e->d_name);
-            if (file_mtime(manifest) == (time_t)-1) continue;
+            if (!mod_folder_present(mods_dir, e->d_name)) continue;
             if (!scan_keep_for_game(mods_dir, e->d_name)) continue;
             snprintf(id, sizeof id, "%s", e->d_name);
         }
@@ -6578,7 +6694,7 @@ static int order_from_mods_flag(const char* list, mod_fvec* order) {
  * @return The number of ids appended. */
 static int order_from_enabled_txt(FILE* en, mod_fvec* order) {
     char line[512];
-    int n = 0;
+    int n = 0, first = 1;
     while (fgets(line, sizeof line, en)) {
         size_t got = strlen(line);
         int truncated = (got == sizeof line - 1) && line[got - 1] != '\n';
@@ -6588,7 +6704,8 @@ static int order_from_enabled_txt(FILE* en, mod_fvec* order) {
             while ((c = fgetc(en)) != EOF && c != '\n') { }
         }
         line[strcspn(line, "\r\n")] = 0;
-        s = trim_id(line);
+        s = trim_id(line + (first ? op_text_bom(line) : 0));
+        first = 0;
         if (!*s || *s == '#') continue;
         if (truncated)
             OPL_WARN_F("mods", "enabled.txt: line starting \"%.32s\" is "
@@ -6621,6 +6738,78 @@ static int order_from_scan(mod_fvec* ids, int n_ids, mod_fvec* order) {
     return n;
 }
 
+/** @brief Say why an enabled id the scan did not list is skipped.
+ *
+ * A folder with a manifest and a zip were scanned, and the scan has logged
+ * what kept the mod out (another game's mod, a damaged zip); only the list's
+ * name is added then. Else the folder lacks its manifest, or there is none:
+ * typical after enabling a mod the deployed mods directory does not have.
+ * @param mods_dir The mods root.
+ * @param want The id. */
+static void enabled_id_skipped(const char* mods_dir, const char* want) {
+    char d[MOD_PATH_MAX + 12], zip[MOD_PATH_MAX + 12];
+    snprintf(d, sizeof d, "%s/%s/mod.toml", mods_dir, want);
+    snprintf(zip, sizeof zip, "%s/%s.zip", mods_dir, want);
+    if (file_mtime(d) != (time_t)-1 || file_mtime(zip) != (time_t)-1) {
+        OPL_INFO_F("mods", "%s names \"%s\" - skipped for the reason given above", s_order_src, want);
+        return;
+    }
+    snprintf(d, sizeof d, "%s/%s", mods_dir, want);
+    if (file_mtime(d) == (time_t)-1)
+        OPL_WARN_F("mods", "%s names \"%s\" but there is no mods/%s/ folder (or <id>.zip) here - skipped "
+                   "(mods dir: %s)", s_order_src, want, want, mods_dir);
+    else
+        OPL_WARN_F("mods", "%s names \"%s\" but mods/%s/ has no mod.toml - skipped", s_order_src, want, want);
+}
+
+/** @brief Say that a ref is left out for another copy of its mod: a warning and a Mods panel row that name both folders, or a line when the enabled list names one folder twice. */
+static void ref_copy_note(const mod_ref_t* lost, const mod_ref_t* used) {
+    if (strcmp(lost->dir, used->dir) == 0) {
+        OPL_INFO_F("mods", "%s names \"%s\" more than once - its last place counts", s_order_src, lost->id);
+        return;
+    }
+    char why[MOD_ID_MAX * 2 + 160];
+    snprintf(why, sizeof why, "mods/%s (version %s) is the same mod and is used - remove one of the two",
+             used->id, used->version);
+    OPL_WARN_F("mods", "\"%s\" (version %s) is not loaded: %s", lost->id, lost->version, why);
+    mod_games_refused_add(lost->id, why);
+}
+
+/** @brief Leave out of a ref list each mod of which another copy is used (mod_copy_used).
+ *
+ * All of them would be refused as keyless otherwise. A mod whose manifest
+ * parse_manifest refuses takes no part, so it never displaces one that
+ * loads. An id too long to be stored whole counts as none, since two
+ * different ids can be cut to one text.
+ * @param refs The mod_ref_t vector, in priority order within the enabled set. */
+static void refs_drop_copies(mod_fvec* refs) {
+    const int n = (int)mod_fvec_count(refs);
+    mod_copy_t* c = n > 1 ? (mod_copy_t*)calloc((size_t)n, sizeof *c) : NULL;
+    if (!c) return;
+    for (int i = 0; i < n; i++) {
+        mod_ref_t* r = ref_at(refs, i);
+        if (manifest_identity(r->dir, &r->who, r->version, sizeof r->version) != 0 || r->who.id_long)
+            r->who.id[0] = 0;
+        c[i] = (mod_copy_t){r->who.id, r->version, r->who.api_pin, r->boot_on};
+    }
+    char* lost = (char*)calloc((size_t)n, 1);
+    for (int i = 0; lost && i < n; i++) {
+        const int used = mod_copy_used(c, n, i, MOD_API_SCOPED, OPENPETE_MOD_API_VERSION);
+        if (used == i) continue;
+        lost[i] = 1;
+        ref_copy_note(ref_at(refs, i), ref_at(refs, used));
+    }
+    int w = 0;
+    for (int i = 0; i < n; i++) {
+        if (lost && lost[i]) continue;
+        if (w != i) *ref_at(refs, w) = *ref_at(refs, i);
+        w++;
+    }
+    mod_fvec_truncate(refs, (size_t)w);
+    free(lost);
+    free(c);
+}
+
 /** @brief Resolve the mods root and append one mod_ref_t per mod to load to @p out, the enabled set first in priority order.
  *
  * openpete_mods_prepare, openpete_mods_init and
@@ -6630,11 +6819,11 @@ static int order_from_scan(mod_fvec* ids, int n_ids, mod_fvec* order) {
  * enabled.txt; an empty list enables nothing), else enabled.txt, else
  * every scanned id in lexicographic order; the order is the priority
  * (later is higher). An enabled id with no scanned candidate is skipped
- * with a warning that says whether the folder or only its mod.toml is
- * missing. Enabled refs get boot_on = 1. When the set came from
+ * with a line that says why (enabled_id_skipped). Enabled refs get boot_on = 1. When the set came from
  * enabled.txt and the run is not headless, every other scanned mod is
  * appended with boot_on = 0 (loaded, entry deferred to its first enable),
- * so the Mods panel can list and enable it. Sets s_order_src for the
+ * so the Mods panel can list and enable it. Of several copies of one mod
+ * from api MOD_API_SCOPED on the list keeps one (refs_drop_copies). Sets s_order_src for the
  * warnings.
  * @param opts Parsed options, or NULL.
  * @param mods_dir Receives the mods root.
@@ -6687,20 +6876,7 @@ static int mods_discover(const openpete_options_t* opts,
         for (int j = 0; j < n_ids; j++)
             if (strcmp(id_row(&order, i), id_row(&ids, j)) == 0) known = 1;
         if (!known) {
-            /* Say which case it is: a folder missing its manifest, or no
-             * folder at all (typical after enabling a mod the deployed
-             * mods dir doesn't have yet - rebuild/stage or copy it in). */
-            char d[MOD_PATH_MAX];
-            const char* want = id_row(&order, i);
-            snprintf(d, sizeof d, "%s/%s", mods_dir, want);
-            if (file_mtime(d) == (time_t)-1)
-                OPL_WARN_F("mods", "%s names \"%s\" but there is "
-                           "no mods/%s/ folder (or <id>.zip) here - skipped "
-                           "(mods dir: %s)", s_order_src, want, want,
-                           mods_dir);
-            else
-                OPL_WARN_F("mods", "%s names \"%s\" but mods/%s/ has "
-                           "no mod.toml - skipped", s_order_src, want, want);
+            enabled_id_skipped(mods_dir, id_row(&order, i));
             continue;
         }
         slot = (mod_ref_t*)mod_fvec_push(out);
@@ -6735,7 +6911,8 @@ static int mods_discover(const openpete_options_t* opts,
     }
     mod_fvec_free(&ids);
     mod_fvec_free(&order);
-    return n_out;
+    refs_drop_copies(out);
+    return (int)mod_fvec_count(out);
 }
 
 /** @brief Report one mod's required games with no disc in the library, for openpete_mods_missing_games.
@@ -7179,6 +7356,7 @@ void openpete_mods_register_key_defaults(const openpete_options_t* opts) {
          * rows before the memset drops the pointers to them. */
         mod_rows_free(&scratch);
         memset(&scratch, 0, sizeof scratch);
+        scratch.keys_only = 1;
         if (parse_manifest(ref_at(&refs, i)->dir, &scratch, NULL) != 0) continue;
         mod_register_key_defaults(&scratch, ref_at(&refs, i)->boot_on);
     }
