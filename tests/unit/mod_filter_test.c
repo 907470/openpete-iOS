@@ -85,11 +85,12 @@ static const case_t k_cases[] = {
     { KEYS("'5x5'", "4294967297", "'texels'"), PICKS },
     { KEYS("'5x5'", "1", "'texture'"), SEES ", not \"texture\"" },
     { KEYS("'5x5'", "1", "true"), SEES },
-    { KEYS("'5x5'", "1", "'finished'"), "filter \"a\": sees = \"finished\" is not in this version of openpete, \"texels\" is" },
     /* the names */
     { HEAD("''", "'a'") REST C(""), "[[filter]] block 1: name is empty" },
     { HEAD("3", "'a'") REST C(""), "[[filter]] block 1: name is a text in quotes" },
-    { HEAD("'none'", "'a'") REST C(""), "[[filter]] block 1: no filter can have the name \"none\", which stands for hard squares" },
+    { HEAD("'none'", "'a'") REST C(""), "[[filter]] block 1: no filter can have the name \"none\": none, nearest and bilinear are the engine's" },
+    { HEAD("'nearest'", "'a'") REST C(""), "[[filter]] block 1: no filter can have the name \"nearest\": none, nearest and bilinear are the engine's" },
+    { HEAD("'bilinear'", "'a'") REST C(""), "[[filter]] block 1: no filter can have the name \"bilinear\": none, nearest and bilinear are the engine's" },
     { F5("") F2("") C(""), "two [[filter]] blocks have the name \"a\"" },
     { F5("") HEAD("'A'", "'a'") REST C("any = 'A'\nmoby = 'a'"), NULL },
     /* the file */

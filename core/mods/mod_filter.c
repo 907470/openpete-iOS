@@ -95,7 +95,10 @@ static int read_word(const row_t* r, const char* key, const char* const* words, 
     return i;
 }
 
-/** @brief Read `name`: a text that no other block has and that is not "none".
+/** @brief Return whether a name is one that the engine keeps: "none", and those of the built-in filters, which a table may take one day. */
+static int name_kept(const char* name) { return strcmp(name, "none") == 0 || strcmp(name, "nearest") == 0 || strcmp(name, "bilinear") == 0; }
+
+/** @brief Read `name`: a text that no other block has and that the engine does not keep.
  *
  * @return 0, or -1 after a refusal. */
 static int read_name(row_t* r) {
@@ -104,7 +107,7 @@ static int read_name(row_t* r) {
     const int had = openpete_mod_filter_find(r->f, d.u.s);
     r->row->name = d.u.s;
     if (!d.u.s[0]) return refuse(r->f, "%s: name is empty", r->where);
-    if (had == OPENPETE_MOD_FILTER_NEAREST) return refuse(r->f, "%s: no filter can have the name \"none\", which stands for hard squares", r->where);
+    if (name_kept(d.u.s)) return refuse(r->f, "%s: no filter can have the name \"%s\": none, nearest and bilinear are the engine's", r->where, d.u.s);
     if (had != OPENPETE_MOD_FILTER_UNSET) return refuse(r->f, "two [[filter]] blocks have the name \"%.60s\"", d.u.s);
     snprintf(r->where, sizeof r->where, "filter \"%.60s\"", d.u.s);
     return 0;
@@ -152,12 +155,10 @@ static int read_picks(row_t* r) {
 
 /** @brief Read `sees`.
  *
- * "finished" is a known value that this version does not serve.
  * @return 0, or -1 after a refusal. */
 static int read_sees(row_t* r) {
-    static const char* const k[] = { "nothing", "texels", "finished" };   /* in the order of OPENPETE_MOD_FILTER_NOTHING */
-    r->row->sees = read_word(r, "sees", k, 3, "\"nothing\" or \"texels\"");
-    if (r->row->sees == 2) return refuse(r->f, "%s: sees = \"finished\" is not in this version of openpete, \"texels\" is", r->where);
+    static const char* const k[] = { "nothing", "texels" };   /* in the order of OPENPETE_MOD_FILTER_NOTHING */
+    r->row->sees = read_word(r, "sees", k, 2, "\"nothing\" or \"texels\"");
     return r->row->sees < 0 ? -1 : 0;
 }
 
