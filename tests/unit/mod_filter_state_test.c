@@ -509,6 +509,59 @@ static void told(void) {
     s_mod[A].there = 1;
 }
 
+/** @brief Return what the menus are offered beside the built-ins, each value with its label behind a slash. */
+static const char* offers(void) {
+    static char all[600];
+    openpete_texture_filter_offer_t o;
+    size_t n = 0;
+    all[0] = '\0';
+    for (int i = 2; openpete_texture_filter_offer(i, &o); i++) n += (size_t)snprintf(all + n, sizeof all - n, "%s%s/%s", i > 2 ? " " : "", o.choice, o.label);
+    return all;
+}
+#define OFFERS(want) \
+    do { \
+        (void)tick(&t); \
+        CHECK(strcmp(offers(), want) == 0, "offered is \"%s\", want \"%s\"", offers(), want); \
+    } while (0)
+
+/** @brief The row offers the mods that are on and have a table, and the value in force; labels that read the same give way to ids; the hint says how the choice stands. */
+static void offered(void) {
+    openpete_texture_filter_table_t t;
+    char label[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
+    load(A, SOFT "[texture_filter]\nlabel = 'Soft Ground'\n");
+    load(B, SOFT "[texture_filter]\nlabel = 'EDGES'\n");
+    (void)openpete_texture_filter_choose("nearest");
+    OFFERS("mod:one/Soft Ground mod:two/EDGES");
+    load(B, SOFT "[texture_filter]\nlabel = 'SOFT-GROUND'\n");
+    OFFERS("mod:one/one mod:two/two");
+    load(B, SOFT "[texture_filter]\nlabel = 'bilinear'\n");
+    OFFERS("mod:one/Soft Ground mod:two/two");
+    load(A, SOFT "[texture_filter]\nlabel = 'two'\n");
+    OFFERS("mod:one/mod:one mod:two/mod:two");
+    load(B, SOFT "[texture_filter]\nlabel = 'one'\n");
+    OFFERS("mod:one/two mod:two/one");
+    s_mod[B].id = "Nearest";
+    load(B, SOFT "[texture_filter]\nlabel = 'NEAREST'\n");
+    files(B);
+    load(B, SOFT "[texture_filter]\nlabel = 'NEAREST'\n");
+    OFFERS("mod:one/two mod:Nearest/mod:Nearest");
+    s_mod[B].id = "two";
+    load(B, "");
+    load(A, SOFT "[texture_filter]\nlabel = 'Soft Ground'\n");
+    OFFERS("mod:one/Soft Ground");
+    (void)openpete_texture_filter_choose("mod:one");
+    enable(A, 0);
+    OFFERS("mod:one/Soft Ground");
+    CHECK(strcmp(openpete_texture_filter_standing(label, sizeof label), "SWITCHED OFF") == 0 && strcmp(label, "Soft Ground") == 0, "off: %s", label);
+    (void)openpete_texture_filter_choose("mod:gone");
+    OFFERS("mod:gone/gone");
+    CHECK(strcmp(openpete_texture_filter_standing(label, sizeof label), "NOT INSTALLED") == 0, "gone: %s", label);
+    enable(A, 1);
+    (void)openpete_texture_filter_choose("mod:two");
+    OFFERS("mod:one/Soft Ground mod:two/two");
+    CHECK(strcmp(openpete_texture_filter_standing(label, sizeof label), "NO FILTER") == 0, "no table: %s", label);
+}
+
 /** @brief What the options hold is the choice a run starts with. */
 static void at_the_start(void) {
     openpete_texture_filter_table_t t;
@@ -576,6 +629,7 @@ int main(int argc, char** argv) {
     one_log();
     one_note();
     told();
+    offered();
     one_line();
     at_the_start();
     racing();

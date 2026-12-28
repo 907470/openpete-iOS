@@ -7,6 +7,7 @@
 #include "openpete_knobs.h"
 #include "openpete_log.h"
 #include "openpete_native_render.h"
+#include "openpete_texture_filter.h"
 #include "openpete_time.h"
 #include "rhi.h"
 
@@ -149,6 +150,7 @@ typedef struct {
     int      row;     /* index into k_live_rows, -1 for a knob row */
     char     knob[32]; /* the knob row's id */
     double   value;
+    char     text[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];   /* the value as written, for a row of text */
     int      fired;
 } live_switch;
 
@@ -173,11 +175,13 @@ static const struct { const char *name; void (*set)(int); } k_live_rows[] = {
 static int live_switch_parse_one(const char *tok, live_switch *out)
 {
     live_switch ls = { .paused = *tok == 'p', .row = -1 };
-    if (sscanf(tok + ls.paused, "%u:%31[a-z_-]=%lf", &ls.vbl, ls.knob, &ls.value) != 3) return 0;
+    if (sscanf(tok + ls.paused, "%u:%31[a-z_-]=%67s", &ls.vbl, ls.knob, ls.text) != 3) return 0;
+    const int number = sscanf(ls.text, "%lf", &ls.value) == 1;
     for (int r = 0; r < LIVE_ROWS; r++)
         if (strcmp(ls.knob, k_live_rows[r].name) == 0) ls.row = r;
     *out = ls;
-    return ls.row >= 0 || knob_registry_find(ls.knob) != NULL;
+    const knob_desc_t *k = knob_registry_find(ls.knob);
+    return ls.row >= 0 ? number : k && (number || k->type == KNOB_STRING);
 }
 
 /** @brief Parse OPENPETE_LIVE_SWITCH into the schedule, logging each entry. */
@@ -203,10 +207,12 @@ static void live_switch_fire(unsigned at, int paused)
         live_switch *ls = &s_ls[i];
         if (ls->fired || ls->paused != paused || at < ls->vbl) continue;
         ls->fired = 1;
-        OPL_INFO_F("live-switch", "%s %u: %s -> %g", paused ? "paused repaint" : "vbl", at, ls->knob, ls->value);
+        OPL_INFO_F("live-switch", "%s %u: %s -> %s", paused ? "paused repaint" : "vbl", at, ls->knob, ls->text);
+        const knob_writer_t w = knob_writer(KNOB_WRITER_HARNESS);
+        const knob_desc_t *k = knob_registry_find(ls->knob);
         if (ls->row >= 0) k_live_rows[ls->row].set(ls->value != 0.0);
-        else if (knob_request_num(knob_registry_find(ls->knob), ls->value, knob_writer(KNOB_WRITER_HARNESS)) != 0)
-            OPL_WARN_F("live-switch", "%s takes no number live", ls->knob);
+        else if (k && k->type == KNOB_STRING ? knob_request_str(k, ls->text, w) : knob_request_num(k, ls->value, w))
+            OPL_WARN_F("live-switch", "%s does not take %s live", ls->knob, ls->text);
     }
 }
 

@@ -140,6 +140,10 @@ typedef struct {
 int openpete_menu_surface_row(int i, openpete_menu_surface_t* out);
 
 /* Text + wobble phase for the game-side glyph builder (text_moby_native). */
+/* Sizes that hold every value and every hint: a mod's id and its name. */
+#define OPENPETE_MENU_VALUE_MAX 72
+#define OPENPETE_MENU_HINT_MAX  192
+
 /** @brief Name the menu's title text.
  *
  * @return The constant string "SETTINGS". */
@@ -153,10 +157,14 @@ const char* openpete_menu_row_label(int row);
 
 /** @brief Name what a row changes, for the hint line under the rows.
  *
- * The text is the row's surface hint, written in the menu glyph set.
+ * The text is the row's surface hint, written in the menu glyph set, or what
+ * there is to say of the row's value: why a mod's texture filter is not
+ * drawn, or which mod set the row.
  * @param row The row index.
- * @return A static string; the empty string for a row outside the menu. */
-const char* openpete_menu_row_hint(int row);
+ * @param buf Scratch space for a text that is not the row's own.
+ * @param buflen Size of @p buf in bytes.
+ * @return A static string or @p buf; the empty string for a row outside the menu. */
+const char* openpete_menu_row_hint(int row, char* buf, int buflen);
 
 /** @brief Spell a row's current value.
  *

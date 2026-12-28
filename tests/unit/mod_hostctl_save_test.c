@@ -19,6 +19,7 @@
 #include "openpete_menu.h"
 #include "openpete_native_render.h"
 #include "openpete_settings_save.h"
+#include "openpete_texture_filter.h"
 #include "../../core/config/config_schema.h"
 
 /* ---- stubs: the mod records and the dispatch site ------------------------ */
@@ -80,15 +81,16 @@ static int  s_bad;
 /** @brief Report a step that failed and return 1. */
 static int fail(const char* what) { printf("  FAIL %s\n", what); return 1; }
 
+static openpete_options_t s_opts;   /* what the last restart read */
+
 /** @brief Parse the config file as the next start does, a refused value failing the parse, and return the parser's exit code. */
 static int restart_rc(void) {
-    static openpete_options_t opts;
     char* argv[4] = { (char*)"openpete", (char*)"--config", s_path, NULL };
     openpete_config_reset();
     openpete_config_set_game_id("spyro-1");
-    openpete_options_init(&opts);
+    openpete_options_init(&s_opts);
     openpete_options_set_strict(1);
-    return openpete_options_parse(&opts, 3, argv);
+    return openpete_options_parse(&s_opts, 3, argv);
 }
 
 /** @brief Read the config file as the next start does and return the number it gives an option, or -1 for none. */
@@ -599,6 +601,57 @@ static void case_words(void) OP_REQUIRES(sim) {
     (void)knob_queue_drain();
 }
 
+/** @brief Check what the texture filter row reads, and what the next start reads from the file. */
+static void filter_expect(const char* what, const char* row, const char* file) {
+    char now[KNOB_STR_MAX];
+    const knob_desc_t* k = knob_registry_find("texture_filter");
+    k->get_str(k, now, sizeof now);
+    if (openpete_texture_filter_mod_of(now) ? strcmp(now, row) : strcmp(row, now)) {
+        s_bad++;
+        printf("  FAIL %s: the row reads %s, want %s\n", what, now, row);
+    }
+    openpete_settings_save_mark("texture_filter");
+    (void)openpete_settings_save_flush("test");
+    const int rc = restart_rc();
+    const char* got = s_opts.texture_filter_mod ? s_opts.texture_filter_mod
+                      : s_opts.texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR ? "bilinear" : "nearest";
+    if (rc == OPENPETE_EXIT_OK && strcmp(got, file) == 0) return;
+    s_bad++;
+    printf("  FAIL %s: the file gives %s (rc %d), want %s\n", what, got, rc, file);
+}
+
+/** @brief Queue a mod's write of the texture filter and drain it. */
+static void filter_write(openpete_mod_t* m, const char* v) OP_REQUIRES(sim) {
+    if (openpete_mods_hc_set_str(m, openpete_mods_hc_find(m, "texture_filter"), v) != 0) s_bad += fail("a mod's texture filter");
+    iteration();
+}
+
+/** @brief A player's texture filter is a mod whose id reads as a number, a list or a remark: the file keeps it, also under two mods' writes, and the row returns to it whichever mod goes first. */
+static void case_filter(void) OP_REQUIRES(sim) {
+    static const char* const k_ids[] = { "mod:01", "mod:(soft)", "mod:a,b", "mod:a#b", "mod:it's", "bilinear" };
+    knob_desc_t* k = knob_registry_find("texture_filter");
+    char mod[16], own[KNOB_STR_MAX];
+    for (size_t i = 0; i < 2 * sizeof k_ids / sizeof k_ids[0]; i++) {
+        const char* mine = k_ids[i / 2];
+        openpete_mod_t* first = i % 2 ? &s_a : &s_b;
+        openpete_mod_t* last = i % 2 ? &s_b : &s_a;
+        session_start();
+        if (openpete_mods_hc_set_by(k, mod, sizeof mod, own, sizeof own)) s_bad += fail("the row is a mod's before any wrote it");
+        if (knob_request_str(k, mine, knob_writer(KNOB_WRITER_MENU)) != 0) s_bad += fail("the player's texture filter");
+        iteration();
+        filter_expect("filter: the player's", mine, mine);
+        filter_write(&s_a, "mod:a");
+        filter_write(&s_b, "mod:b");
+        filter_expect("filter: under two mods'", "mod:b", mine);
+        if (!openpete_mods_hc_set_by(k, mod, sizeof mod, own, sizeof own) || strcmp(mod, "b") || strcmp(own, mine)) s_bad += fail("who set the row, and the player's own");
+        openpete_mods_hc_on_disable(first); iteration();
+        filter_expect("filter: one mod off", last == &s_a ? "mod:a" : "mod:b", mine);
+        openpete_mods_hc_on_disable(last); iteration();
+        filter_expect("filter: both off", mine, mine);
+        if (openpete_mods_hc_set_by(k, mod, sizeof mod, own, sizeof own)) s_bad += fail("the row is a mod's after both went off");
+    }
+}
+
 /** @brief Run every case on a thread that stands in for the host loop's, which drains the request queue. */
 static int cases_main(void* p) {
     (void)p;
@@ -617,6 +670,7 @@ static int cases_main(void* p) {
     case_key();
     case_registry();
     case_words();
+    case_filter();
     return 0;
 }
 

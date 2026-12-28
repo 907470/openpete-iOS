@@ -119,6 +119,45 @@ void openpete_texture_filter_touch(void);
  * @return The count. */
 unsigned openpete_texture_filter_touched(void);
 
+/* One value that the TEX FILTER row offers. */
+typedef struct {
+    char choice[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];   /* the value, as openpete_texture_filter_choose takes it */
+    char label[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];    /* what the menus show for it                            */
+} openpete_texture_filter_offer_t;
+
+/* What the sync found out about the choice and the mods, for the menus. */
+typedef struct {
+    const openpete_texture_filter_offer_t* mods;   /* the mods that are on and a choice */
+    int                                    n;
+    openpete_texture_filter_offer_t        now;    /* the choice it looked at           */
+    const char*                            words;  /* how it stands, "" when it is drawn; a constant string */
+} openpete_texture_filter_offers_t;
+
+/** @brief Replace what the menus are offered; the sync of the mods alone calls it.
+ *
+ * @param offers The offers, copied. */
+void openpete_texture_filter_offers_put(const openpete_texture_filter_offers_t* offers);
+
+/** @brief Copy one of the values that the TEX FILTER row offers: the built-ins, the mods that are on and a choice, and the choice in force when it is none of these; any thread.
+ *
+ * @param i Which one, from 0.
+ * @param out Receives it.
+ * @return 1, or 0 past the last. */
+int openpete_texture_filter_offer(int i, openpete_texture_filter_offer_t* out);
+
+/** @brief Copy what the menus show for the choice in force, and how it stands; any thread.
+ *
+ * @param label Receives the label.
+ * @param cap Its size.
+ * @return "" for a choice that is drawn, else why it is not, as the menu writes it: a constant string. */
+const char* openpete_texture_filter_standing(char* label, size_t cap);
+
+/** @brief Write the hint of the TEX FILTER row where it has something to say of the value in force: why the chosen mod is not drawn, or which mod set the value and what the player's own is; any thread.
+ *
+ * @param buf Receives the text, "" for nothing.
+ * @param cap Its size. */
+void openpete_texture_filter_hint(char* buf, size_t cap);
+
 /** @brief Copy the choice as it was made; any thread.
  *
  * @param out Receives the text.

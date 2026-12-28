@@ -29,7 +29,8 @@
  * The harness knob OPENPETE_LIVE_SWITCH=<vbl>:<row>=<value>[,...] (rows
  * texture-mapping, notex, wireframe, texture-filter; value 0 or 1,
  * texture-mapping 1 = affine, texture-filter 1 = bilinear; or the id of a live
- * numeric knob row, with its number, an ENUM row by index) queues the named live switch when the VBL counter reaches <vbl>,
+ * knob row, with its number, an ENUM row by index, a row of text by its
+ * value) queues the named live switch when the VBL counter reaches <vbl>,
  * or, written p<n>, at the n-th repaint of a paused run, where no VBL passes;
  * each switch then rebuilds the pipelines on the present path as a settings
  * change does.

@@ -23,6 +23,7 @@
 #include "config_schema.h"
 #include "openpete_log.h"
 #include "openpete_native_render.h"
+#include "openpete_texture_filter.h"
 #include "openpete_camlock.h"
 #include "openpete_fillpick.h"
 #include "openpete_freecam.h"
@@ -371,26 +372,35 @@ static double texfilter_index(const knob_desc_t *k) {
     KNOB_LIVE_OR_STORED(k);
     return openpete_native_get_texture_filter();
 }
-/** @brief Write the chosen texel filter's name.
+/** @brief Write the chosen texel filter: "mod:" and the id of a mod, whether or not it is drawn, else the built-in's name.
  * @param k The row.
- * @param buf Receives the name.
+ * @param buf Receives the text.
  * @param cap The capacity of buf. */
 static void texfilter_get_str(const knob_desc_t *k, char *buf, size_t cap) {
-    snprintf(buf, cap, "%s", k_texfilter_names[texfilter_index(k) != 0.0]);
+    openpete_texture_filter_chosen(buf, cap);
+    if (!openpete_texture_filter_mod_of(buf)) snprintf(buf, cap, "%s", k_texfilter_names[texfilter_index(k) != 0.0]);
 }
-/** @brief Queue the texel filter a name stands for; a number is no name.
+/** @brief Choose the texel filter a text stands for; a number is no such text.
  *
- * The renderer applies it with a pipeline rebuild at a later present. The row
- * stores the filter, which texfilter_index reads until the native renderer is up.
+ * The renderer applies a built-in with a pipeline rebuild at a later present,
+ * and a mod's choice is resolved at the next tick boundary. The row stores the
+ * built-in, which texfilter_index reads until the native renderer is up.
  * @param k The row.
- * @param v The name.
- * @return 0, or -1 for a text that names no filter. */
+ * @param v The text.
+ * @return 0, or -1 for a text that is no choice. */
 static int texfilter_set_str(knob_desc_t *k, const char *v) {
-    const int i = knob_token_index(k, v);
-    if (i < 0) return -1;
-    openpete_native_set_texture_filter(i);
-    k->stored_num = i;
+    if (openpete_texture_filter_choose(v) != 0) return -1;
+    k->stored_num = !strcmp(v, "bilinear");
     return 0;
+}
+/** @brief Copy one of the choices of the texel filter and its label (knob_desc_t.choice_at). */
+static int texfilter_choice_at(const knob_desc_t *k, int i, char *value, size_t vcap, char *caption, size_t ccap) {
+    openpete_texture_filter_offer_t o;
+    (void)k;
+    if (!openpete_texture_filter_offer(i, &o)) return 0;
+    snprintf(value, vcap, "%s", o.choice);
+    snprintf(caption, ccap, "%s", i < (int)(sizeof k_texfilter_names / sizeof k_texfilter_names[0]) ? o.choice : o.label);
+    return 1;
 }
 
 /** @brief The raster-quantize multiplier, 0 when off.
@@ -1738,18 +1748,22 @@ static const knob_desc_t g_builtin[] = {
     { "texture_filter", "Texture filter", "Display", "--texture-filter", NULL,
       "nearest = the texel under each pixel, sharp as on the PSX; bilinear = "
       "a blend of the four texels around it on the level, Spyro and the other "
-      "characters; menus, text and pictures stay sharp. "
+      "characters; menus, text and pictures stay sharp. A mod that brings "
+      "texture filters is one more choice while it is on, and decides every "
+      "surface by itself. "
       "Costs most on integrated graphics. Applying rebuilds the pipelines "
       "while the old picture keeps drawing.",
       KNOB_STRING, KNOB_LIVE, ENUM_ROW(k_texfilter_names), 0, 0,
       NULL, NULL, texfilter_get_str, texfilter_set_str, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .opt_num = texfilter_opt, .flags = KNOB_FLAG_ONE_TOKEN,
+      .choice_at = texfilter_choice_at, .takes = openpete_texture_filter_valid, .note = openpete_texture_filter_hint,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
       .def_str = "nearest",
       .help_arg = "MODE", .help_order = 325,
       .help_text = "texture filter: {def} (default = sharp texels, as on the PSX) |\n"
           "bilinear (blend the four texels around each pixel of the level and\n"
-          "its characters; 2D stays sharp). Native renderer only." },
+          "its characters; 2D stays sharp) | mod:ID (the filters of a mod\n"
+          "that is on). Native renderer only." },
 
     { "lod", "LOD", "Display", "--lod", NULL,
       "classic = authentic PSX detail bands; extended = full detail at any "

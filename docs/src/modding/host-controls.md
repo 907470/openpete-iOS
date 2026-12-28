@@ -56,7 +56,13 @@ tokens follow the custom levels the enabled mods register, and a mod reads
 them again after a mod set change.
 
 `texture_filter` is a STRING row with one token as its value. It has no
-index: `get_num` and `set_num` return -1.
+index: `get_num` and `set_num` return -1. `host_control_token` lists what it
+offers at the moment: `nearest`, `bilinear`, `mod:<id>` for each mod that is
+on and brings texture filters, and the value in force. `set_str` takes
+`mod:<id>` for any id, listed or not. A mod that chooses itself writes the row
+in its toggle hook, which runs at every enable, the first one in play
+included; in the entry the write is taken at the start of the game alone,
+since a mod enabled in play is on only after its entry has returned.
 
 A read returns the value the row holds now. A write or fire queues a
 request and returns 0 for "queued", not "applied": the row's own setter or

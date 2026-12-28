@@ -923,6 +923,17 @@ void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick);
  * @param cpu Live game CPU, for the toggle hook. */
 void openpete_mods_toggle_drain_paused(CPUState* cpu);
 
+struct knob_desc;
+/** @brief Report whether a mod's host-control write is in force on a STRING row, and whose; any thread.
+ *
+ * @param k The row.
+ * @param mod Receives the mod's id.
+ * @param mcap Its size.
+ * @param own Receives the player's own value, which comes back when the mod goes off.
+ * @param ocap Its size.
+ * @return 1 while the row holds a mod's value, else 0 with nothing written. */
+int openpete_mods_hc_set_by(const struct knob_desc* k, char* mod, size_t mcap, char* own, size_t ocap);
+
 /** @brief Put the texture filter table of the choice and the mods as they are in force (openpete_texture_filter.h).
  *
  * Runs after everything a tick boundary changed, in the drain of a paused

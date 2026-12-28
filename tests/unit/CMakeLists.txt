@@ -685,6 +685,7 @@ endforeach()
 add_executable(knob_registry_test
     knob_registry_test.c
     ${CMAKE_SOURCE_DIR}/core/config/knob_registry.c
+    ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
     ${CMAKE_SOURCE_DIR}/core/renderer/render_res.c
     ${CMAKE_SOURCE_DIR}/core/config/config.c
     ${CMAKE_SOURCE_DIR}/core/config/config_schema.c
@@ -719,6 +720,7 @@ if(NOT WIN32)
     add_executable(knob_env_race_test
         knob_env_race_test.c
         ${CMAKE_SOURCE_DIR}/core/config/knob_registry.c
+        ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
         ${CMAKE_SOURCE_DIR}/core/renderer/render_res.c
         ${CMAKE_SOURCE_DIR}/core/config/config.c
         ${CMAKE_SOURCE_DIR}/core/config/config_schema.c
@@ -1303,6 +1305,7 @@ add_executable(mod_hostctl_save_test
     ${CMAKE_SOURCE_DIR}/core/launcher/update_check.c
     ${CMAKE_SOURCE_DIR}/core/ui/overlay_anchor.c
     ${CMAKE_SOURCE_DIR}/core/config/knob_registry.c
+    ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
     ${CMAKE_SOURCE_DIR}/core/config/knob_request.c
     ${CMAKE_SOURCE_DIR}/core/config/settings_save.c
     ${CMAKE_SOURCE_DIR}/core/renderer/render_res.c

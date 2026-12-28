@@ -39,6 +39,8 @@ typedef struct {
     int          refused;   /* a file of its filters was refused                       */
     const openpete_mod_filters_t* manifest;             /* NULL for a mod that is no choice */
     openpete_mod_filter_none_t none;                    /* why it is none, for the log      */
+    const openpete_mod_filters_t* declared;             /* what its manifest says, also while
+                                                         * the mod is off; NULL for nothing */
     const openpete_filter_t* const* filter;             /* one for each of the manifest's   */
     const openpete_mod_filter_choice_t* code;           /* C's values                       */
 } openpete_mod_filter_source_mod_t;
@@ -55,6 +57,17 @@ typedef struct {
  * @return How the choice stands. */
 openpete_mod_filter_state_t openpete_mod_filter_pick(const openpete_mod_filter_source_mod_t* mods, int n, const char* id,
                                                      openpete_mod_filter_state_t absent, openpete_texture_filter_table_t* out);
+
+/** @brief Name every mod's choice for the menus, so that no two of them and no built-in read the same.
+ *
+ * A mod shows its label. One that reads as another's or as a built-in's
+ * shows its id, and an id that reads as something shown shows the whole
+ * value, "mod:" included. The menu draws neither small letters nor marks, so
+ * two texts read the same when their letters and digits do.
+ * @param mods The mods that take part, each with a manifest that declares filters.
+ * @param n Their count.
+ * @param out Receives one offer for each. */
+void openpete_mod_filter_labels(const openpete_mod_filter_source_mod_t* const* mods, int n, openpete_texture_filter_offer_t* out);
 
 /** @brief Report whether two tables draw the same: every member but the serial.
  *

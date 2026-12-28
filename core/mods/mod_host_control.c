@@ -427,6 +427,21 @@ int openpete_mods_hc_player_value(const knob_desc_t *k, double *num, char *str)
     return whose;
 }
 
+int openpete_mods_hc_set_by(const knob_desc_t *k, char *mod, size_t mcap, char *own, size_t ocap)
+{
+    const hc_val_t live = hc_live(k);
+    hc_lock();
+    const hc_ledger_t *top = hc_ledger_top_locked(k->id);
+    const hc_own_t *mine = hc_own_locked(k->id);
+    const int by = top && hc_holds(&live, &top->last);
+    if (by) {
+        snprintf(mod, mcap, "%s", top->mod);
+        snprintf(own, ocap, "%s", mine && mine->set ? mine->v.want.str : "");
+    }
+    hc_unlock();
+    return by;
+}
+
 /** @brief Drop every ledger entry of a row after a non-mod writer changed it; the caller holds the mutex. */
 static void hc_ledger_drop_row_locked(const char *row) OP_REQUIRES_CAP(s_hc_lock)
 {
@@ -696,9 +711,26 @@ static uint32_t hc_flags(const knob_desc_t *k)
     return f;
 }
 
-/** @brief Return the tokens a row offers: an ENUM row's entries, a STRING row's vocabulary, else 0. */
+/** @brief Copy one token a row offers: an ENUM row's entry, a value of a one-token row, or a word of a STRING row's vocabulary.
+ * @return 1, or 0 for an index past the last. */
+static int hc_token_at(const knob_desc_t *k, int i, char *buf, size_t cap)
+{
+    char caption[KNOB_STR_MAX];
+    if (k->flags & KNOB_FLAG_ONE_TOKEN) return knob_choice_at(k, i, buf, cap, caption, sizeof caption);
+    const char *t = k->type == KNOB_ENUM ? knob_enum_token(k, i) : k->enum_values && i < k->enum_count ? k->enum_values[i] : NULL;
+    if (t) snprintf(buf, cap, "%s", t);
+    return t != NULL;
+}
+
+/** @brief Return the tokens a row offers now: an ENUM row's entries, a one-token row's values, a STRING row's vocabulary, else 0. */
 static int hc_token_count(const knob_desc_t *k)
 {
+    char t[KNOB_STR_MAX];
+    int n = 0;
+    if (k->flags & KNOB_FLAG_ONE_TOKEN) {
+        while (hc_token_at(k, n, t, sizeof t)) n++;
+        return n;
+    }
     if (k->type == KNOB_ENUM || (k->type == KNOB_STRING && k->enum_values))
         return k->enum_count;
     return 0;
@@ -826,10 +858,10 @@ int openpete_mods_hc_set_num(openpete_mod_t *self, openpete_mod_hc_t h, double v
     return hc_queue_num(self, k, v);
 }
 
-/** @brief Report whether a STRING row takes a text: any for a row without a vocabulary, one whole token for a one-token row, else a comma list of tokens, empty or "none". */
+/** @brief Report whether a STRING row takes a text: any for a row without a vocabulary, one whole value for a one-token row, else a comma list of tokens, empty or "none". */
 static int hc_vocab_ok(const knob_desc_t *k, const char *v)
 {
-    if (k->flags & KNOB_FLAG_ONE_TOKEN) return knob_token_index(k, v) >= 0;
+    if (k->flags & KNOB_FLAG_ONE_TOKEN) return knob_choice_ok(k, v);
     if (!k->enum_values || !*v || !strcmp(v, "none")) return 1;
     char buf[KNOB_STR_MAX];
     snprintf(buf, sizeof buf, "%s", v);
@@ -910,9 +942,9 @@ int openpete_mods_hc_token(openpete_mod_t *self, openpete_mod_hc_t h, int i, cha
     (void)self;
     if ((!buf && cap) || hc_ctx() == HC_REFUSE) return -1;
     const knob_desc_t *k = hc_row(h);
-    if (!k || i < 0 || i >= hc_token_count(k)) return -1;
-    const char *t = k->type == KNOB_ENUM ? knob_enum_token(k, i) : k->enum_values[i];
-    return t ? hc_copy_out(t, buf, cap) : -1;
+    char t[KNOB_STR_MAX];
+    if (!k || i < 0 || (k->type != KNOB_ENUM && k->type != KNOB_STRING) || !hc_token_at(k, i, t, sizeof t)) return -1;
+    return hc_copy_out(t, buf, cap);
 }
 
 /* ---- camera poses ------------------------------------------------------- */

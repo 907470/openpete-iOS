@@ -201,7 +201,7 @@ static openpete_mod_filter_source_mod_t* mods_collect(const openpete_mod_filter_
         const openpete_mod_filter_none_t none = !m.own->armed ? OPENPETE_MOD_FILTER_UNFINISHED
                                                 : m.own->refused ? OPENPETE_MOD_FILTER_TABLE_REFUSED : OPENPETE_MOD_FILTER_NO_TABLE;
         rows[i] = (openpete_mod_filter_source_mod_t){ .mod = m.mod, .id = m.id, .enabled = m.enabled, .load = m.own->load,
-                                                      .refused = s && s->refused, .none = none, .manifest = s ? &s->manifest : NULL,
+                                                      .refused = s && s->refused, .none = none, .declared = m.own->set ? &m.own->set->manifest : NULL, .manifest = s ? &s->manifest : NULL,
                                                       .filter = s ? (const openpete_filter_t* const*)s->filter : NULL, .code = &m.own->code };
     }
     return rows;
@@ -253,6 +253,35 @@ static openpete_mod_filter_state_t table_make(const openpete_mod_filter_source_m
     return state;
 }
 
+/** @brief Offer the menus the mods that are on and a choice, and tell them how the choice stands.
+ *
+ * A chosen mod that is off is named by its label as well.
+ * @param rows The mods.
+ * @param n Their count.
+ * @param choice The choice.
+ * @param state How it stands. */
+static void offers_make(const openpete_mod_filter_source_mod_t* rows, int n, const char* choice, openpete_mod_filter_state_t state) {
+    const openpete_mod_filter_source_mod_t** part = (const openpete_mod_filter_source_mod_t**)calloc((size_t)n + 1u, sizeof *part);   // NOLINT(bugprone-sizeof-expression): an array of pointers
+    openpete_texture_filter_offer_t* offer = (openpete_texture_filter_offer_t*)calloc((size_t)n + 1u, sizeof *offer);
+    openpete_texture_filter_offers_t o = { .mods = offer, .words = openpete_mod_filter_state_words(state) };
+    const char* id = openpete_texture_filter_mod_of(choice);
+    int off = -1;   /* the chosen mod, when it is none of the offers */
+    snprintf(o.now.choice, sizeof o.now.choice, "%s", choice);
+    snprintf(o.now.label, sizeof o.now.label, "%s", id ? id : choice);
+    for (int i = 0; part && offer && i < n; i++) {
+        const int on = rows[i].enabled && rows[i].manifest;
+        if (on) part[o.n++] = &rows[i];
+        else if (id && rows[i].declared && strcmp(rows[i].id, id) == 0) off = i;
+    }
+    if (off >= 0) part[o.n] = &rows[off];
+    if (part && offer) openpete_mod_filter_labels(part, o.n + (off >= 0), offer);
+    for (int i = 0; offer && i < o.n + (off >= 0); i++)
+        if (strcmp(offer[i].choice, choice) == 0) o.now = offer[i];
+    openpete_texture_filter_offers_put(&o);
+    free(offer);
+    free(part);
+}
+
 void openpete_mods_filters_sync(const openpete_mod_filter_loader_t* loader) {
     static atomic_uint s_seen;
     const unsigned touched = openpete_texture_filter_touched();
@@ -270,6 +299,7 @@ void openpete_mods_filters_sync(const openpete_mod_filter_loader_t* loader) {
         s_table = t;
         s_state = state;
     }
+    offers_make(rows, n, choice, state);
     unlock();
     free(rows);
     if (!moved) return;

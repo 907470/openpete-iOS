@@ -145,6 +145,112 @@ out="$(OPENPETE_MODS_CFG_APPLY='40:ft-half:n=1' run_game "$ft" "$FT_FRAMES" --te
 ft_leg "a reload whose entry fails: NO FILTER" "mod:ft-half $FT_ON
 mod:ft-half $FT_NONE, NO FILTER (its load did not finish, as the log says above)" "$out"
 
+say "texture filters: chosen in play, one mod after another, and under a pause"
+printf 'ft-plain\nft-code\n' > "$ft/enabled.txt"
+out="$(OPENPETE_LIVE_SWITCH='60:texture_filter=mod:ft-plain,90:texture_filter=mod:ft-code,120:texture_filter=nearest,150:texture_filter=mod:ft-gone' \
+       run_game "$ft" "$FT_FRAMES" --texture-filter bilinear)"
+ft_leg "bilinear, one mod, the other, nearest, a mod that is not there" "mod:ft-plain $FT_ON
+mod:ft-code $FT_ON
+nearest
+mod:ft-gone $FT_NONE, NOT INSTALLED" "$out"
+out="$(OPENPETE_PAUSE_AT_VBL=$((120 + KEY0)),60,0 OPENPETE_LIVE_SWITCH='p20:texture_filter=mod:ft-code' run_game "$ft" "$FT_FRAMES")"
+got="$(printf '%s\n' "$out" | grep -oE 'frame-step: (paused|resumed)|texture filter table 1: mod:ft-code' | sort -u | paste -sd, -)"
+order="$(printf '%s\n' "$out" | grep -oE 'frame-step: (paused|resumed)|texture filter table' | paste -sd, -)"
+if [ "$order" = "frame-step: paused,texture filter table,frame-step: resumed" ]; then ok "chosen under a pause, the table is made under it"
+else bad "a choice under a pause: $order ($got)"; fi
+
+# ft-self chooses itself in its entry and in its toggle hook, and logs what the
+# row offers. Its entry's write counts at the start of the game alone: at a
+# first enable in play a mod is on only after its entry, and the hook writes.
+# ft_self <dir> <id> - give a mod that code.
+ft_self() {
+    mkdir -p "$1/$2/src"
+    cat > "$1/$2/src/m.c" <<'EOF'
+#include <openpete_mod_api.h>
+static const openpete_mod_api_t* A;
+static openpete_mod_t* S;
+static void choose(const char* where) {
+    char all[400] = "", one[80];
+    const openpete_mod_hc_t h = A->host_control_find(S, "texture_filter");
+    const int rc = A->host_control_set_str(S, h, "mod:ft-self");
+    int n = 0;
+    for (int i = 0; A->host_control_token(S, h, i, one, sizeof one) >= 0; i++)
+        for (int c = 0; n < 398 && (c == 0 || one[c - 1]); c++) all[n++] = one[c] ? one[c] : ' ';
+    all[n] = 0;
+    A->log(S, OP_MOD_LOG_INFO, "choose in the %s: %d, offered: %s", where, rc, all);
+}
+static void toggled(CPUState* cpu, int on) {
+    (void)cpu;
+    if (on) choose("hook");
+}
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    A = api;
+    S = self;
+    choose("entry");
+    return api->register_toggle_hook(self, toggled);
+}
+EOF
+}
+
+say "texture filters: a mod that chooses itself"
+ft_mod "$ft" ft-self
+ft_self "$ft" ft-self
+printf 'ft-plain\nft-self\n' > "$ft/enabled.txt"
+out="$(OPENPETE_MODS_TOGGLE='60:ft-self:0,90:ft-self:1' run_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-plain)"
+ft_leg "it stands from its entry, the player's own comes back while it is off" "mod:ft-plain $FT_ON
+mod:ft-self $FT_ON
+mod:ft-self $FT_NONE, SWITCHED OFF
+mod:ft-plain $FT_ON
+mod:ft-self $FT_ON" "$out"
+if printf '%s\n' "$out" | grep -q 'choose in the hook: 0, offered: nearest bilinear mod:ft-plain $'; then
+    ok "host control offers the built-ins and the mods that are on"
+else
+    bad "offered: $(printf '%s\n' "$out" | grep -o 'choose in the .*')"
+fi
+
+# ft_menu <dir> <file> <id> - a run on a config file whose [saved] zone chooses
+# mod <id>, with the settings menu opened on it: TEX FILTER is looked at, then
+# stepped when a fourth argument says so, else FOV is, which writes the file.
+ft_menu() {
+    local d="$1" cfg="$2" id="$3" step="${4:-}" k f=300
+    rm -f "$cfg" "$WORK/ft-menu.txt" "$WORK/ft-menu.log"
+    printf 'fov = 0\n\n# >>> openpete managed settings - written by the in-game menus <<<\n[saved]\ntexture_filter = "mod:%s"\n' "$id" > "$cfg"
+    local -a keys=(Escape Down Down Down)
+    [ -n "$step" ] || keys+=(Right)
+    keys+=(Down Down Down Down Down Down Down)
+    for k in $step; do keys+=("$k"); done
+    keys+=(Escape)
+    for k in "${keys[@]}"; do printf '%s keydown %s\n%s keyup %s\n' "$f" "$k" $((f + 4)) "$k"; f=$((f + 8)); done > "$WORK/ft-menu.txt"
+    local root; root="$(op_sandbox_run_root)" && op_sandbox_xdg "$root" &&
+    op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_SANDBOX="$root" OPENPETE_CARD_DIR="$root/cards" "${OP_SANDBOX_XDG_ENV[@]}" \
+        OPENPETE_MOUSE_INJECT="$WORK/ft-menu.txt" timeout -k 10 300 "$BIN" --game "$PG_GAME" --headless --config "$cfg" \
+        --disc "$DISC" --disc-cache 0 --renderer vk --no-card --mute 1 --vibration 0 --mods-dir "$d" \
+        --frame-limit $((600 + KEY0)) > "$WORK/ft-menu.log" 2>&1
+}
+
+say "texture filters: the saved choice and the menu row, whatever becomes of the mod"
+printf 'ft-plain\nft-wrong\n' > "$ft/enabled.txt"
+for id in ft-plain ft-gone ft-idle ft-other ft-wrong; do
+    ft_menu "$ft" "$WORK/ft-menu.toml" "$id"
+    want="$(printf '%s' "$id" | tr '[:lower:]' '[:upper:]')"
+    seen="$(sed -n 's/.*menu: cursor: \[TEX FILTER\] = //p' "$WORK/ft-menu.log" | head -1)"
+    if [ "${seen/-/ }" = "${want/-/ }" ] && grep -q '^fov = ' <(sed -n '/openpete managed/,$p' "$WORK/ft-menu.toml") &&
+       grep -qx "texture_filter = \"mod:$id\"" "$WORK/ft-menu.toml"; then
+        ok "$id: the row shows $seen, and the file keeps it beside a new field of view"
+    else
+        bad "$id: the row shows \"$seen\" (see $WORK/ft-menu.log), the file: $(sed -n '/^\[saved\]/,$p' "$WORK/ft-menu.toml" | paste -sd' ' -)"
+    fi
+done
+ft_menu "$ft" "$WORK/ft-menu.toml" ft-gone "Right Right Right Right Right Left"
+seen="$(sed -n 's/.*menu: set: \[TEX FILTER\] = //p' "$WORK/ft-menu.log" | paste -sd, -)"
+if [ "$seen" = "NEAREST,BILINEAR,FT PLAIN,FT WRONG,NEAREST,FT WRONG" ] || [ "$seen" = "NEAREST,BILINEAR,FT-PLAIN,FT-WRONG,NEAREST,FT-WRONG" ]; then
+    ok "the row steps through the built-ins and the mods that are on; the missing mod leaves it with the first step"
+else
+    bad "the row stepped through $seen"
+fi
+if grep -qx 'texture_filter = "mod:ft-wrong"' "$WORK/ft-menu.toml"; then ok "the last step is saved"
+else bad "saved: $(grep texture_filter "$WORK/ft-menu.toml")"; fi
+
 # A boot-disabled mod is loaded in a windowed run alone; it is entered at its
 # first enable, which waits for the prepare worker to check its file.
 say "texture filters: enabled in play for the first time"
@@ -154,19 +260,23 @@ if ! op_xvfb_set 1024x768; then
     echo "[modtest] texture filters, first enable: SKIP ($OP_XVFB_WHY)"
 else
     fp="$WORK/filters-play"
+    # ft_play <id> <choice> - a windowed run in which mod <id> is enabled at tick 40.
+    ft_play() {
+        rm -f "${WORK:?}/ft-play.log"
+        local root; root="$(op_sandbox_run_root)" && op_sandbox_xdg "$root" &&
+        op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_SANDBOX="$root" OPENPETE_CARD_DIR="$root/cards" \
+            "${OP_SANDBOX_XDG_ENV[@]}" OPENPETE_MODS_TOGGLE="40:$1:1" \
+            timeout -k 10 300 "${OP_XVFB[@]}" \
+            "$BIN" --game "$PG_GAME" --no-config --disc "$DISC" --disc-cache 0 --no-card --mute 1 \
+                --input-lock --vibration 0 --renderer vk --frame-limit $((600 + KEY0)) \
+                --mods-dir "$fp" --texture-filter "$2" > "$WORK/ft-play.log" 2>&1
+    }
     ft_mod "$fp" ft-plain
     ft_mod "$fp" ft-code
     ft_c "$fp" ft-code
     : > "$fp/enabled.txt"
     for id in ft-plain ft-code; do
-        rm -f "${WORK:?}/ft-play.log"
-        fp_root="$(op_sandbox_run_root)" && op_sandbox_xdg "$fp_root" &&
-        op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_SANDBOX="$fp_root" OPENPETE_CARD_DIR="$fp_root/cards" \
-            "${OP_SANDBOX_XDG_ENV[@]}" OPENPETE_MODS_TOGGLE="40:$id:1" \
-            timeout -k 10 300 "${OP_XVFB[@]}" \
-            "$BIN" --game "$PG_GAME" --no-config --disc "$DISC" --disc-cache 0 --no-card --mute 1 \
-                --input-lock --vibration 0 --renderer vk --frame-limit $((600 + KEY0)) \
-                --mods-dir "$fp" --texture-filter "mod:$id" > "$WORK/ft-play.log" 2>&1
+        ft_play "$id" "mod:$id"
         ft_leg "$id: SWITCHED OFF until it is enabled, drawn from then on" "mod:$id $FT_NONE, SWITCHED OFF
 mod:$id $FT_ON" "$(cat "$WORK/ft-play.log")"
         if grep -q "live toggle: \"$id\" waits for its shader compile on the prepare worker" "$WORK/ft-play.log" &&
@@ -176,4 +286,11 @@ mod:$id $FT_ON" "$(cat "$WORK/ft-play.log")"
             bad "$id: the prepare worker did not check its file (see $WORK/ft-play.log)"
         fi
     done
+    ft_mod "$fp" ft-self
+    ft_self "$fp" ft-self
+    ft_play ft-self nearest
+    ft_leg "ft-self: chosen by its toggle hook at its first enable" "mod:ft-self $FT_ON" "$(cat "$WORK/ft-play.log")"
+    got="$(sed -n 's/.*choose in the \([a-z]*\): \(-*[0-9]*\),.*/\1 \2/p' "$WORK/ft-play.log" | paste -sd, -)"
+    if [ "$got" = "entry -1,hook 0" ]; then ok "at a first enable the entry's write is refused and the hook's is taken"
+    else bad "the writes at a first enable: $got"; fi
 fi

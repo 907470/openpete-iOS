@@ -1569,7 +1569,7 @@ void text_moby_native_menu(void) {
     openpete_menu_get_layout(&L);
     for (int r = 0; r < L.row_count; r++) {
         const int wob = (r == cursor) ? phase : -1;   /* only the selected row wobbles */
-        char vb[16];
+        char vb[OPENPETE_MENU_VALUE_MAX];
         const char* label = openpete_menu_row_label(r);
         /* Action rows (EXIT GAME) have no value: centre the label on the panel
          * so it reads as a button rather than a setting whose value went
@@ -1588,7 +1588,8 @@ void text_moby_native_menu(void) {
     }
     /* Hint line: what the cursor row changes, centred, fitted to the panel's
      * width, without the wobble so it reads as a caption of the row. */
-    const char* hint = openpete_menu_row_hint(cursor);
+    char hb[OPENPETE_MENU_HINT_MAX];
+    const char* hint = openpete_menu_row_hint(cursor, hb, sizeof hb);
     emit_hint(&cx, hint, pcx, L.hint_y, L.hint_cap_h, cavail);
     /* Close glyph: not a row, so the keyboard cursor never reaches it; the
      * pointer resting on it wobbles it like the row under the cursor. */

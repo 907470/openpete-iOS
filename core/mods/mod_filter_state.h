@@ -101,7 +101,8 @@ typedef struct {
 
 /** @brief Make the table of the choice and the mods as they are, and put it in force when it differs from the one in force; a change is logged.
  *
- * Returns at once when nothing was touched. The sim thread, between ticks.
+ * The menus' offers are made anew with it. Returns at once when nothing was
+ * touched. The sim thread, between ticks.
  * @param loader The loader. */
 void openpete_mods_filters_sync(const openpete_mod_filter_loader_t* loader);
 

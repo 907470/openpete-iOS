@@ -60,9 +60,9 @@ smooth instead.
 
 | | |
 | --- | --- |
-| Settings menu | **TEX FILTER**: **NEAREST**, **BILINEAR** |
+| Settings menu | **TEX FILTER**: **NEAREST**, **BILINEAR**, and mods |
 | Dev overlay | **Texture filter** |
-| Flag | `--texture-filter nearest\|bilinear` <!-- id: knob:texture_filter home --> |
+| Flag | `--texture-filter nearest\|bilinear\|mod:ID` <!-- id: knob:texture_filter home --> |
 | Default | `nearest` (sharp) <!-- id: knob:texture_filter --> |
 
 It covers the level, Spyro and the other characters, reflections on metal,
@@ -70,7 +70,23 @@ flames, sparkles and other effects, and the drop shadows of characters. What a
 [mod](../customizing/mods.md) paints on them is filtered with them. Menus,
 text and flat pictures stay sharp.
 
-What it does not change:
+A mod can bring texture filters of its own. While it is on it is one more
+choice, listed by its label, or as `mod:` and its id for the flag and the
+config file. It alone then decides which surfaces are filtered and how; one
+choice is active at a time. The choice is kept in your settings when the mod
+cannot be used, the picture is drawn as with `nearest`, and the menu says why:
+
+| The menu shows | |
+| --- | --- |
+| **NOT INSTALLED** | The mod is not in the mods folder. |
+| **SWITCHED OFF** | The mod is there and not on. A mod switched on while playing is off again at the next start, unless your list of enabled mods names it. |
+| **NOT LOADED** | The mod is on and could not be loaded, for one because a mod that it needs is missing. The log says why. |
+| **NOT FOR THIS GAME** | The mod is for another Spyro game. |
+| **SHADER ERROR** | One of the mod's filters has a mistake. The log names the file and the line. |
+| **NO FILTER** | The mod is on and brings no texture filter, or its description of them has a mistake, which the log names. |
+| **SET BY** and a name | A mod changed the setting. It returns to **YOUR OWN** choice when that mod goes off, and what you choose here wins. |
+
+What `bilinear` does not change:
 
 - The outlines of characters, and shapes cut out of a texture such as the rim
   of a wing, keep their steps. [Supersampling](#supersampling) smooths

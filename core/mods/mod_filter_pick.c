@@ -6,6 +6,7 @@
 #include "openpete_mod_api.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The channels that take a filter, in the order a table lists them. */
@@ -53,6 +54,42 @@ openpete_mod_filter_state_t openpete_mod_filter_pick(const openpete_mod_filter_s
     if (mods[i].refused) return OPENPETE_MOD_FILTER_SHADER_ERROR;
     fill(out, &mods[i]);
     return OPENPETE_MOD_FILTER_DRAWN;
+}
+
+/** @brief Return a character as the menu shows it: small letters as capitals, anything but a letter or a digit as a space. */
+static char shown(char c) {
+    if (c >= 'a' && c <= 'z') return (char)(c - 32);
+    return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ? c : ' ';
+}
+
+/** @brief Return whether two texts read the same in the menu. */
+static int reads_same(const char* a, const char* b) {
+    while (*a && *b && shown(*a) == shown(*b)) a++, b++;
+    return !*a && !*b;
+}
+
+/** @brief Return whether an offer's label reads as a built-in's or as another offer's. */
+static int label_clashes(const openpete_texture_filter_offer_t* offers, int n, int i) {
+    if (reads_same(offers[i].label, "NEAREST") || reads_same(offers[i].label, "BILINEAR")) return 1;
+    for (int j = 0; j < n; j++)
+        if (j != i && reads_same(offers[i].label, offers[j].label)) return 1;
+    return 0;
+}
+
+void openpete_mod_filter_labels(const openpete_mod_filter_source_mod_t* const* mods, int n, openpete_texture_filter_offer_t* out) {
+    unsigned char* clash = (unsigned char*)calloc((size_t)n + 1u, 1);
+    for (int i = 0; i < n; i++) {
+        snprintf(out[i].choice, sizeof out[i].choice, OPENPETE_TEXTURE_FILTER_MOD "%s", mods[i]->id);
+        snprintf(out[i].label, sizeof out[i].label, "%s", mods[i]->declared->label);
+    }
+    /* The clashes are found before any label is replaced, so that both of a
+     * pair show their ids. */
+    for (int round = 0; clash && round < 2; round++) {
+        for (int i = 0; i < n; i++) clash[i] = (unsigned char)label_clashes(out, n, i);
+        for (int i = 0; i < n; i++)
+            if (clash[i]) snprintf(out[i].label, sizeof out[i].label, "%s", round ? out[i].choice : mods[i]->id);
+    }
+    free(clash);
 }
 
 int openpete_mod_filter_table_same(const openpete_texture_filter_table_t* a, const openpete_texture_filter_table_t* b) {
