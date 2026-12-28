@@ -465,6 +465,22 @@ class PromoteTest(Scratch):
         self.assertEqual(pb.git("rev-parse", "HEAD~1").strip(),
                          row["revision"])
 
+    def test_judge_only_scripts_are_no_difference(self):
+        """A commit that changes the oracle's helpers alone is the capture's, and one more script beside them is not."""
+        old, new = "# core/a.c\n", "/* the captured program */\n"
+        write(self.path("core/a.c"), new)
+        for rel in pb.JUDGE_ONLY:
+            write(self.path(rel), "# before\n")
+        self.record(self.HERE_HOST, head="0" * 40, **{"source-tree": pb.source_tree()})
+        write(self.path("core/a.c"), old)
+        for rel in pb.JUDGE_ONLY:
+            self.commit(rel, "# after\n")
+        self.assert_refused(self.promote(), "core/a.c (1 path(s))")
+        top = self.commit("core/a.c", new)
+        rc, text, _out, err = self.promote()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(top, pb.parse_manifest(text).rows[0]["revision"])
+
     def test_no_ancestor_refused(self):
         write(self.path("core/x.c"), "/* never committed */\n")
         tree = pb.source_tree()
@@ -491,6 +507,27 @@ class PromoteTest(Scratch):
     def test_remote_other_source_tree(self):
         self.fleet(**{"source-tree": "4b825dc642cb6eb9a060e54bf8d69288fbee4904"})
         self.assert_refused(self.promote(), "source tree")
+
+
+class JudgeOnlyTest(unittest.TestCase):
+    """JUDGE_ONLY holds as long as nothing a capture runs calls those scripts."""
+    # Each caller runs them after a build or a run of its own, which no capture starts. container.sh does in its
+    # `game --oracle` arm alone; oracle_inputs.sh names one in its heading.
+    CALLERS = {"CMakeLists.txt", "scripts/check_dist_first_boot.sh", "scripts/container.sh",
+               "scripts/lib/oracle_call.sh", "scripts/lib/oracle_inputs.sh", "scripts/lib/oracle_plain.sh",
+               "scripts/presentation-blessed.py", "scripts/fences/tests/test_presentation_identity.py",
+               "tests/harness/check_card_boot.sh", "tests/harness/check_mods.sh", "tests/harness/check_ubsan.sh",
+               "tests/harness/mods_multigame_rungs.sh", "tools/modtest.py",
+               "tests/harness/oracle_mutants.py", "tests/harness/test_oracle_callers.py"}
+
+    def test_callers(self):
+        """The files that name them are the known ones: look at a new one before it joins the list."""
+        for rel in pb.JUDGE_ONLY:
+            self.assertTrue(os.path.isfile(os.path.join(ROOT, rel)), rel)
+        found = subprocess.run(["git", "-C", ROOT, "grep", "-lE", "|".join(re.escape(os.path.basename(p)) for p in pb.JUDGE_ONLY),
+                                "--", "scripts", "tests", "tools", "cmake", "core", "games", "CMakeLists.txt"],
+                               capture_output=True, text=True).stdout.split()
+        self.assertEqual(set(), set(found) - self.CALLERS)
 
 
 if __name__ == "__main__":

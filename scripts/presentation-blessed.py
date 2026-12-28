@@ -1508,6 +1508,11 @@ SOURCE_ROOTS = ("core", "games", "scripts", "CMakeLists.txt", "cmake")
 SOURCE_EXCLUDES = (":(exclude,glob)games/*/generated",
                    ":(exclude,glob)games/*/generated/**",
                    ":(exclude,glob)games/*/*/build/**")
+# Scripts below SOURCE_ROOTS that judge an oracle run and nothing else: no
+# capture runs them, so a commit that differs from the capture's source tree in
+# them alone draws the captured images. test_presentation_identity.py holds the
+# list of their callers.
+JUDGE_ONLY = ("scripts/lib/oracle_call.sh", "scripts/lib/oracle_plain.sh")
 RECORD_NAME = "capture-record.txt"
 
 
@@ -1705,11 +1710,12 @@ ANCESTOR_DEPTH = 500
 
 def capture_tree_diff(rev_tree, tree, game):
     """Paths under SOURCE_ROOTS at which a commit's tree differs from a
-    capture's source tree, other games' corpus directories aside: another
-    game's corpus (its manifests, bk2s and args) feeds no capture of this
-    game, so a row added there does not invalidate the capture."""
+    capture's source tree, JUDGE_ONLY and other games' corpus directories
+    aside: another game's corpus (its manifests, bk2s and args) feeds no
+    capture of this game, so a row added there does not invalidate the
+    capture."""
     return [p for p in source_tree_diff(rev_tree, tree)
-            if not (game and p.startswith("games/") and "/corpus/" in p
+            if p not in JUDGE_ONLY and not (game and p.startswith("games/") and "/corpus/" in p
                     and not p.startswith("games/%s/" % game))]
 
 

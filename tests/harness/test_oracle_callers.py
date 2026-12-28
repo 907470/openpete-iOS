@@ -675,8 +675,9 @@ class Callers(unittest.TestCase):
         listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "scripts", "tests", "tools"], cwd=ROOT, check=True,
                                 capture_output=True, text=True).stdout.split()
         found = {name for name in listed if name != GATE and starts_gate(ROOT / name)}
-        # oracle_mutants.py names the gate to change copies of it and starts only the tests.
-        found -= {"tests/harness/oracle_mutants.py"}
+        # oracle_mutants.py names the gate to change copies of it and starts only the tests; the other two list it among the
+        # files that a picture does not depend on.
+        found -= {"tests/harness/oracle_mutants.py", "scripts/presentation-blessed.py", "scripts/fences/tests/test_presentation_identity.py"}
         short_callers = {"tests/harness/check_mods.sh", "tests/harness/mods_multigame_rungs.sh"}
         self.assertEqual(found - set(CALLERS) - short_callers, set(), "scripts that start the gate and are not in the table")
         self.assertEqual({n for n in CALLERS if not (ROOT / n).is_file()}, set())
