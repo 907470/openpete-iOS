@@ -39,6 +39,7 @@ REPLAY = "tools/oracle_replay.py"
 INPUTS = "scripts/lib/oracle_inputs.sh"
 PLAIN = "scripts/lib/oracle_plain.sh"
 SOUND = "tools/reference/sidecar_check.py"
+RUNNER = "tools/run_to_its_end.py"
 TESTS = ("test_oracle_verdict.py", "test_golden_identity.py", "test_soak_row.py", "test_oracle_callers.py")
 
 # (name, file, text, replacement)
@@ -138,6 +139,7 @@ BY_HAND = [
     ("a staging mismatch passes", JUDGE, "check\\(s\\), 0 mismatch", "check\\(s\\), \\d+ mismatch"),
     ("a hang at the exit passes", JUDGE, "    out += [fail(text) for text in re.findall(r\"^\\[psx-oracle\\] stopped: (.*)\", run.log, re.M)]\n", ""),
     ("a hang is not made once more", "tests/harness/check_psx_oracle.sh", "for _try in 1 2; do\nop_own_run", "for _try in 2; do\nop_own_run"),
+    ("the second try is judged by the first one's expectation", GATE, 'rm -f "${RESULT:?}" "${VERDICT_DIR:?}/expect.json"', 'rm -f "${RESULT:?}"'),
     ("a second try is not told", "tests/harness/check_psx_oracle.sh", 'WITH+=("a second try, the first hung at its exit")\n', ""),
     ("a second exit passes", JUDGE, "if len(ends) != 2 or ends[0] != ends[1]:", "if ends[-1] != ends[-2]:"),
     ("the end may come first", JUDGE, "    if marks != sorted(marks):\n", "    if False:\n"),
@@ -271,7 +273,7 @@ BY_HAND = [
     ("load windows without the clock pass", GATE, 'elif [[ "$LOAD_WINDOWS" != 0 ]]; then', "elif false; then"),
     ("the clock brings load windows", GATE, 'if [[ "$LOAD_WINDOWS" != 0 ]]; then export', 'if [[ "$REFERENCE_CLOCK" != 0 ]]; then export'),
     ("load windows are not switched on", GATE, "then export OPENPETE_PSXTRACE_LOAD_WINDOWS=1; fi", "then :; fi"),
-    ("the exit code is not passed on", GATE, 'exit_code="$rc"', "exit_code=0"),
+    ("the exit code is not passed on", GATE, 'exit_code="$1"', "exit_code=0"),
     ("a dead judge passes", GATE, '*) verdict=2 ;; esac', '*) verdict=0 ;; esac'),
     ("the log is the caller's", GATE, 'LOG="$VERDICT_DIR/run.log"', 'LOG="${OPENPETE_ORACLE_LOG:-$VERDICT_DIR/run.log}"'),
     ("a full run passes as a short one", "scripts/lib/oracle_call.sh", "    0) echo", "    0) exit 0; echo"),
@@ -280,6 +282,17 @@ BY_HAND = [
     ("soak drops the gate's findings", "scripts/soak_oracle_row.py", "    why += gate_why\n", ""),
     ("soak lets a dead run stop", "scripts/soak_oracle_row.py", 'STOPPED = {"stopped", "divergence"}', 'STOPPED = {"stopped", "divergence", ""}'),
     ("a mod's divergence is any failure", "tools/modtest.py", 'return "" if code == 2 and "divergence" in found', 'return "" if code == 2'),
+    ("a signal at the launcher's start is not held back", RUNNER, "signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)", "signal.pthread_sigmask(signal.SIG_BLOCK, ())"),
+    ("the launcher does not stay for the group", RUNNER, "        while self.stopped and self.send(0)", "        while False and self.send(0)"),
+    ("a signal ignored from the start is taken over", RUNNER, "            if signal.getsignal(number) != signal.SIG_IGN:\n", "            if True:\n"),
+    ("the loss of the output stops nobody", RUNNER, "                    group.stop(signal.SIGTERM)\n                if not armed", "                    pass\n                if not armed"),
+    ("a stopped run has the program's own code", RUNNER, "            code = group.stopped\n", ""),
+    ("a stop is marked after it is sent", RUNNER, "        first = not self.stopped\n", "        first = not self.stopped\n        self.send(number)\n"),
+    ("the launcher's stop is made once more", RUNNER, "[psx-oracle] ended from outside: signal", "[psx-oracle] stopped: ended from outside: signal"),
+    ("a full log leaves the program", RUNNER, "            group.stop(signal.SIGTERM)\n            group.ended()\n            raise", "            raise"),
+    ("a missing output leaves the program", RUNNER, "        except BaseException:", "        except OSError:"),
+    ("the launcher waits for whoever holds it", RUNNER, "        self.give_up()\n", ""),
+    ("an output lost at the last line spoils the code", RUNNER, "lost = not show(why()) or lost", "show(why())"),
     ("the package check goes on", "scripts/check_dist_first_boot.sh", '"$oracle_rc" "$WORK/oracle.log" \\\n    ||', '"$oracle_rc" "$WORK/oracle.log" || true \\\n    ||'),
 ]
 

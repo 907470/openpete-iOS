@@ -971,9 +971,11 @@ transients, bursts and VBLANK deltas, the starts of music streams, and the
 ratchet's counts. No row of a region reaches past the last record.
 
 A run that has said its end (`exit: reason=`) and is still there two minutes
-later is stopped and made once more, on the card it began with
-(`tools/run_to_its_end.py`). The verdict line says `a second try, the first hung
-at its exit`, and a second hang is a FAIL.
+later is stopped (`tools/run_to_its_end.py`), and what it did up to there is
+judged like any run. Only when nothing but the hang is wrong with it is it made
+once more, on the card it began with; any other finding of the first run stands.
+The verdict line says `a second try, the first hung at its exit`, and a second
+hang is a FAIL.
 
 The pad the game reads is checked against the input record of each tick
 (`input-log: slot-0 staging`); a run with a mismatch, or without the line, fails. On a VBLANK whose controller exchange brought no

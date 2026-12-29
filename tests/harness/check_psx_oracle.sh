@@ -624,34 +624,6 @@ if (( WIN_EXE )); then
     mapfile -t _recv < <(grep -E "^($(IFS='|'; echo "${_names[*]}"))=" <<<"$_seen")
     echo "[psx-oracle] windows exe: received ${_recv[*]}"
 fi
-# The run and its tee are one background job the script waits on, so a
-# TERM, INT or HUP to the script stops them (scripts/lib/own_children.sh);
-# its status is the binary's. The CR of a Windows exe's CRLF line ends is
-# dropped, so every log match below reads the same text. A run that says its
-# end and is still there EXIT_LIMIT seconds later is stopped and made once
-# more, on the card it began with; the verdict says so, and a second one
-# is a FAIL.
-# --input-lock 1 sits before PASSTHRU: a connected pad never reaches the
-# guest pad buffer, and a forwarded `-- --input-lock 0` still wins.
-[[ -z "$CARD_DIR" ]] || cp "$CARD_DIR/card1.mcr" "$VERDICT_DIR/card1.before"
-for _try in 1 2; do
-op_own_run python3 tools/run_to_its_end.py "$LOG" "$EXIT_LIMIT" \
-    "${OP_XVFB[@]}" "${LAUNCH_ENV[@]}" "$BIN" "${MODE[@]}" \
-    --no-config \
-    "${MODS_OFF[@]}" \
-    --disc "$(bin_path "$DISC")" --disc-cache 0 \
-    --mute 1 --input-lock 1 \
-    --psxtrace-verify "$(bin_path "$TRACE")" \
-    --frame-limit "$LIMIT" \
-    "${EXTRA[@]}" \
-    "${PASSTHRU[@]}"
-rc=$?
-(( _try == 1 )) && grep -aq '^\[psx-oracle\] stopped: ' "$LOG" || break
-echo "[psx-oracle] the run hung at its exit; it is made once more"
-WITH+=("a second try, the first hung at its exit")
-[[ -z "$CARD_DIR" ]] || cp "$VERDICT_DIR/card1.before" "$CARD_DIR/card1.mcr"
-done
-
 set -e
 
 # What the row owes, then the verdict (tools/oracle_verdict.py). The forwarded
@@ -703,25 +675,67 @@ _replay="${REPLAY:-games/$GAME/manifest/replay.txt}:${_replay#"$GAME"/} $( [[ "$
 # stamps differ by one number over the whole golden, the recipe's VBL_OFFSET.
 _reach=0
 (( TRUNCATE == 0 )) || _reach="$(python3 -m tools.psxtrace_format reach "$TRACE" "$((TRUNCATE + VBL_OFFSET))")"
-op_module_digests "$BIN" "$LOG"
 _disc="$(python3 tools/oracle_goldens.py disc "$DISC")"
 _constants="$(for _r in "${!CONSTANT_REGION_REASON[@]}"; do printf '%s\t%s\n' "$_r" "${CONSTANT_REGION_REASON[$_r]}"; done |
     python3 -c 'import json, sys; print(json.dumps(dict(l.rstrip("\n").split("\t", 1) for l in sys.stdin)))')"
 RESULT="$VERDICT_DIR/verdict.json"
-python3 tools/oracle_verdict.py expect "$VERDICT_DIR/expect.json" \
-    game="$GAME" golden="$TRACE" opened="$(bin_path "$TRACE")" golden_build="$GOLDEN_BUILD" reference="$REFERENCE" reference_id="$REF_ID" \
-    records="$RECORDS" truncate="$TRUNCATE" reach="$_reach" exit_code="$rc" binary="$(sha256sum < "$BIN" | cut -c1-64)" module="$MODULE" module_ran="$MODULE_RAN" disc="$_disc" \
-    gte=1 tolerated="$TOLERATED" \
-    clock="$(is "$CLOCK")" replay="$_replay" load_windows="$(is "${OPENPETE_PSXTRACE_LOAD_WINDOWS:-0}")" schedule="$_schedule" \
-    windowed="$(is "$WINDOWED")" mods="$(is "$MODS_GIVEN")" reextract="$(is "$REEXTRACT")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" \
-    native_feed="$_native" terrain_cache="$_cache" sector_filled="$_filled" \
-    runahead="$_runahead" scan_watch="$SCAN_WATCH" ident_audit="$(is "${OPENPETE_IDENT_AUDIT:-}")" \
-    card_left="$_card_left" card_reference="$_card_reference" \
-    music_rt_cleared_min="${MODE_RT_CLEARED_MIN:--1}" music_rt_clear_max="${READS_RT_CLEAR_MAX:--1}" \
-    constant_regions="$_constants" constant_reason="${CONSTANT_REGIONS_REASON:--}" allowed="$(printf '%s\n' "${ALLOWED[@]}" | json_lines)" with="$(printf '%s\n' "${WITH[@]}" | json_lines)" \
-    || echo "[psx-oracle] no expectation was written; the verdict below fails" >&2
+# judge CODE LOG: what the run owes, then the verdict on LOG, of a run that
+# ended with CODE, as this function's status.
+judge() {
+    rm -f "${RESULT:?}" "${VERDICT_DIR:?}/expect.json"
+    op_module_digests "$BIN" "$2"
+    python3 tools/oracle_verdict.py expect "$VERDICT_DIR/expect.json" \
+        game="$GAME" golden="$TRACE" opened="$(bin_path "$TRACE")" golden_build="$GOLDEN_BUILD" reference="$REFERENCE" reference_id="$REF_ID" \
+        records="$RECORDS" truncate="$TRUNCATE" reach="$_reach" exit_code="$1" binary="$(sha256sum < "$BIN" | cut -c1-64)" module="$MODULE" module_ran="$MODULE_RAN" disc="$_disc" \
+        gte=1 tolerated="$TOLERATED" \
+        clock="$(is "$CLOCK")" replay="$_replay" load_windows="$(is "${OPENPETE_PSXTRACE_LOAD_WINDOWS:-0}")" schedule="$_schedule" \
+        windowed="$(is "$WINDOWED")" mods="$(is "$MODS_GIVEN")" reextract="$(is "$REEXTRACT")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" \
+        native_feed="$_native" terrain_cache="$_cache" sector_filled="$_filled" \
+        runahead="$_runahead" scan_watch="$SCAN_WATCH" ident_audit="$(is "${OPENPETE_IDENT_AUDIT:-}")" \
+        card_left="$_card_left" card_reference="$_card_reference" \
+        music_rt_cleared_min="${MODE_RT_CLEARED_MIN:--1}" music_rt_clear_max="${READS_RT_CLEAR_MAX:--1}" \
+        constant_regions="$_constants" constant_reason="${CONSTANT_REGIONS_REASON:--}" allowed="$(printf '%s\n' "${ALLOWED[@]}" | json_lines)" with="$(printf '%s\n' "${WITH[@]}" | json_lines)" \
+        || echo "[psx-oracle] no expectation was written; the verdict below fails" >&2
+    python3 tools/oracle_verdict.py judge "$VERDICT_DIR/expect.json" "$2" --out "$RESULT"
+}
+
+set +e
+# The run and its tee are one background job the script waits on, so a
+# TERM, INT or HUP to the script stops them (scripts/lib/own_children.sh);
+# its status is the binary's. The CR of a Windows exe's CRLF line ends is
+# dropped, so every log match below reads the same text. A run that says its
+# end and is still there EXIT_LIMIT seconds later is stopped; when nothing else
+# is wrong with it, it is made once more, on the card it began with. The verdict
+# says so, and a second one is a FAIL.
+# --input-lock 1 sits before PASSTHRU: a connected pad never reaches the
+# guest pad buffer, and a forwarded `-- --input-lock 0` still wins.
+[[ -z "$CARD_DIR" ]] || cp "$CARD_DIR/card1.mcr" "$VERDICT_DIR/card1.before"
+for _try in 1 2; do
+op_own_run python3 tools/run_to_its_end.py "$LOG" "$EXIT_LIMIT" \
+    "${OP_XVFB[@]}" "${LAUNCH_ENV[@]}" "$BIN" "${MODE[@]}" \
+    --no-config \
+    "${MODS_OFF[@]}" \
+    --disc "$(bin_path "$DISC")" --disc-cache 0 \
+    --mute 1 --input-lock 1 \
+    --psxtrace-verify "$(bin_path "$TRACE")" \
+    --frame-limit "$LIMIT" \
+    "${EXTRA[@]}" \
+    "${PASSTHRU[@]}"
+rc=$?
+(( _try == 1 )) && grep -aq '^\[psx-oracle\] stopped: ' "$LOG" || break
+# Judged as if it had ended there: whatever else is wrong with it is the
+# verdict, and no second run takes its place.
+grep -av '^\[psx-oracle\] stopped: ' "$LOG" > "$VERDICT_DIR/hung.log"
+judge 0 "$VERDICT_DIR/hung.log" > "$VERDICT_DIR/hung.txt" 2>&1
+case $? in 0|4|5) ;; *) echo "[psx-oracle] the run hung at its exit, and more than that is wrong with it"; break ;; esac
+echo "[psx-oracle] the run hung at its exit; it is made once more"
+WITH+=("a second try, the first hung at its exit")
+[[ -z "$CARD_DIR" ]] || cp "$VERDICT_DIR/card1.before" "$CARD_DIR/card1.mcr"
+done
+set -e
+
 verdict=0
-python3 tools/oracle_verdict.py judge "$VERDICT_DIR/expect.json" "$LOG" --out "$RESULT" || verdict=$?
+judge "$rc" "$LOG" || verdict=$?
 # Any other code is a judge that died; green needs its result file.
 case "$verdict" in 0|3|4|5) [[ -s "$RESULT" ]] || verdict=2 ;; *) verdict=2 ;; esac
 [[ -z "${OPENPETE_ORACLE_RESULT:-}" || ! -f "$RESULT" ]] || cp "$RESULT" "$OPENPETE_ORACLE_RESULT"

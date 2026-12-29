@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 import sys
@@ -78,6 +79,14 @@ def starts_gate(path):
 EVERY = "--no-config --mods '' --disc DISC --disc-cache 0 --mute 1 --input-lock 1 --psxtrace-verify GOLDEN --frame-limit".split()
 EVERY_SET = {"ALSOFT_DRIVERS=null", "OPENPETE_GTE_HASH=1", "OPENPETE_HEADLESS_NATIVE=1", "OPENPETE_PRESENT_RAM_ASSERT=1", "OPENPETE_PSXTRACE_RATCHET=strict",
              "OPENPETE_THREAD_ROLE_FATAL=1", "OPENPETE_VIBRATION=0"}
+
+
+def alive(pid):
+    """Return whether the process PID runs; one that is dead and not yet cleared away does not."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in "ZX"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
 
 
 class Gate(identity.GoldenIdentity):
@@ -165,10 +174,38 @@ class Gate(identity.GoldenIdentity):
             self.assertEqual((got, len(tries.read_text().split()), "a second try, the first hung at its exit" in printed.splitlines()[-1]), (code, 2, True), printed)
             self.assertLess(time.monotonic() - began, 50)
             self.assertEqual("the run said its end and had not ended 1 s later" in [f["text"] for f in result["findings"]], code == 2, printed)
+        # Anything else that is wrong with the first run is the verdict, though a second one would be healthy.
+        spoiled = self.dir / "spoiled.log"
+        for name in ("verifier-failed", "one-passed-over", "short-count", "an-error"):
+            self.assertIn(name, STOCK)
+            tries.write_text("")
+            spoiled.write_text(oracle_fake.SPOILS[name][2](log))
+            self.stub.write_text(plain.replace(f'cat "{self.log}"', f'echo x >> "{tries}"\n[ "$(wc -l < "{tries}")" -gt 1 ] && cat "{self.log}" || cat "{spoiled}"').replace(
+                f'exit "$(cat "{self.code}")"', f'[ "$(wc -l < "{tries}")" -gt 1 ] || sleep 60\nexit 0'))
+            got, printed, _ = self.run_gate(log, more="EXIT_LIMIT=1\n")
+            self.assertEqual((got in (2, 3), len(tries.read_text().split()), "more than that is wrong with it" in printed), (True, 1, True), f"{name}: {printed}")
+        # The second try has an expectation of its own: where none can be written, the first one's does not stand in for it.
+        tries.write_text("")
+        self.stub.write_text(plain.replace(f'exit "$(cat "{self.code}")"', f'echo x >> "{tries}"\n[ "$(wc -l < "{tries}")" -gt 1 ] || sleep 60\nexit 134'))
+        shim = self.dir / "shims/python3"
+        shim.write_text(f'#!/bin/sh\nif [ "$2" = expect ] && [ "$(wc -l < "{tries}")" -gt 1 ]; then exit 137; fi\nexec "{sys.executable}" "$@"\n')
+        shim.chmod(0o755)
+        got, printed, _ = self.run_gate(log, more="EXIT_LIMIT=1\n")
+        shim.unlink()
+        self.assertEqual((got, len(tries.read_text().split()), "no expectation was written" in printed), (2, 2, True), printed)
         # A run that does not say its end is not stopped by the limit.
         tries.write_text("")
         self.stub.write_text(plain.replace(f'cat "{self.log}"', f'echo x >> "{tries}"; sleep 3; cat "{self.log}"'))
         self.assertEqual((self.run_gate(log, more="EXIT_LIMIT=1\n")[0], len(tries.read_text().split())), (0, 1))
+
+    def test_a_run_stopped_from_outside(self):
+        """A TERM to the launcher alone is a FAIL and no second try, though the program had said all of a healthy run and ends with 0 on it."""
+        tries = self.dir / "tries.txt"
+        self.stub.write_text(self.stub.read_text().replace(f'exit "$(cat "{self.code}")"',
+                                                           f'echo x >> "{tries}"\ntrap "exit 0" TERM\nkill -TERM "$PPID"\nsleep 20 & wait\nexit 0'))
+        code, printed, result = self.run_gate(self.healthy())
+        self.assertEqual((code, len(tries.read_text().split())), (2, 1), printed)
+        self.assertIn("143", " ".join(f["text"] for f in result["findings"]))
 
     def test_a_stop_takes_the_whole_group(self):
         """run_to_its_end.py hands on the program's code and leaves no child of a wrapper it stops."""
@@ -182,7 +219,93 @@ class Gate(identity.GoldenIdentity):
         self.assertEqual(of("kill -9 $$")[0], 137)
         code, said = of(f"sleep 60 & echo $! > '{self.dir}/child'; echo exit: reason=x; wait")
         self.assertEqual((code, said.splitlines()[-1]), (124, "[psx-oracle] stopped: the run said its end and had not ended 1 s later"))
-        self.assertFalse(Path(f"/proc/{(self.dir / 'child').read_text().strip()}").exists())
+        self.assertFalse(alive((self.dir / "child").read_text().strip()))
+
+    def test_a_signal_to_the_launcher_ends_the_group(self):
+        """A TERM, INT or HUP to run_to_its_end.py alone ends the program and what it started, by force where that is needed, and one ignored from the start does nothing."""
+        tool, log = ROOT / "tools/run_to_its_end.py", self.dir / "end.log"
+        wrapper = "sleep 60 & echo $!; wait"
+        # openpete's way: it takes the signal, ends in good order and says 0.
+        polite = "trap 'exit 0' TERM; " + wrapper
+        # A child that ignores TERM in a wrapper that does not, its output its own.
+        deaf = "(trap '' TERM; echo deaf >&3; exec sleep 60 3>&-) 3>&1 >/dev/null 2>&1 & echo $!; wait"
+        # A program that takes the signal again would end by it, were the launcher to pass on one it was started to ignore.
+        keep = f"""exec {sys.executable} -c 'import signal, sys, time
+for n in (signal.SIGHUP, signal.SIGINT): signal.signal(n, signal.SIG_DFL)
+print("0", flush=True); time.sleep(1); sys.exit(3)'"""
+        # What this test was started with ignored, a background job's HUP or INT, does not count: each case sets its own.
+        for number, script, code, before in ((signal.SIGTERM, wrapper, 143, signal.SIG_DFL), (signal.SIGINT, wrapper, 130, signal.default_int_handler),
+                                             (signal.SIGHUP, wrapper, 129, signal.SIG_DFL), (signal.SIGTERM, deaf, 143, signal.SIG_DFL),
+                                             (signal.SIGTERM, polite, 143, signal.SIG_DFL),
+                                             (signal.SIGHUP, keep, 3, signal.SIG_IGN), (signal.SIGINT, keep, 3, signal.SIG_IGN)):
+            held = signal.signal(number, before)
+            run = subprocess.Popen([sys.executable, tool, log, "1", "sh", "-c", script], stdout=subprocess.PIPE, text=True)
+            signal.signal(number, held)
+            said = [run.stdout.readline().strip() for _ in range(2 if script == deaf else 1)]
+            child = next(line for line in said if line.isdigit())
+            run.send_signal(number)
+            self.assertEqual(run.wait(30), code, (number, script))
+            run.stdout.close()
+            self.assertFalse(child != "0" and alive(child), (number, script))
+            self.assertEqual(f"ended from outside: signal {number}," in log.read_text(), code > 128, (number, script))
+
+    def test_a_signal_before_the_launcher_is_ready(self):
+        """A signal the program sends as its first act, the loss of the launcher's output, and a log that takes no more leave no program behind."""
+        tool, log = ROOT / "tools/run_to_its_end.py", self.dir / "end.log"
+        for _ in range(20):
+            run = subprocess.run([sys.executable, tool, log, "1", "sh", "-c", 'echo $$; kill -TERM "$PPID"; exec sleep 60'], stdout=subprocess.PIPE, text=True, timeout=40)
+            self.assertEqual((run.returncode, alive(run.stdout.strip())), (143, False))
+        run = subprocess.Popen([sys.executable, tool, log, "1", "sh", "-c", "echo $$; for i in $(seq 400); do sleep 0.05; echo x; done"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        child = run.stdout.readline().strip()
+        run.stdout.close()
+        self.assertEqual((run.wait(30), alive(child), run.stderr.read()), (143, False, ""))
+        run.stderr.close()
+        run = subprocess.run([sys.executable, tool, "/dev/full", "1", "sh", "-c", f"echo $$ > '{self.dir}/child'; echo x; exec sleep 60"], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, timeout=40)
+        self.assertEqual((run.returncode, "No space left" in run.stderr, alive((self.dir / "child").read_text().strip())), (1, True, False), run.stderr)
+        # No stdout from the start, and one lost while the program is silent, noticed at the launcher's own last line.
+        run = subprocess.run(["sh", "-c", f"exec '{sys.executable}' '{tool}' '{log}' 1 sh -c 'echo $$ > \"{self.dir}/child\"; echo x; exec sleep 60' >&-"],
+                             stderr=subprocess.PIPE, text=True, timeout=40)
+        self.assertEqual((run.returncode, alive((self.dir / "child").read_text().strip())), (1, False), run.stderr)
+        run = subprocess.Popen([sys.executable, tool, log, "1", "sh", "-c", "echo $$; exec sleep 60"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        child = run.stdout.readline().strip()
+        run.stdout.close()
+        run.send_signal(signal.SIGTERM)
+        self.assertEqual((run.wait(30), alive(child), run.stderr.read()), (143, False, ""))
+        run.stderr.close()
+
+    def test_the_launcher_ends_whatever_holds_it(self):
+        """One second after the KILL a stopped launcher ends, though a child that left the group holds the pipe, or nobody reads what it writes."""
+        tool = ROOT / "tools/run_to_its_end.py"
+        away = f"{sys.executable} -c 'import os, time; os.setsid(); print(os.getpid(), flush=True); time.sleep(60)' & wait"
+        flood = "echo $$; head -c 1000000 /dev/zero | tr '\\0' x; sleep 60"
+        runs = []
+        for name, script in (("away", away), ("flood", flood)):
+            log = self.dir / f"{name}.log"
+            run = subprocess.Popen([sys.executable, tool, log, "1", "sh", "-c", script], stdout=subprocess.PIPE)
+            runs.append((name, log, run, int(run.stdout.readline())))
+        time.sleep(1)   # the flood has filled the pipe
+        began = time.monotonic()
+        for _, _, run, _ in runs:
+            run.send_signal(signal.SIGTERM)
+        try:
+            for name, log, run, child in runs:
+                self.assertEqual(run.wait(30), 143, name)
+                self.assertIn(b"ended from outside: signal 15,", log.read_bytes()[-200:], name)
+                self.assertEqual(alive(child), name == "away", name)
+        finally:
+            for name, _, run, child in runs:
+                run.stdout.close()
+                if name == "away" and alive(child):
+                    os.kill(child, signal.SIGKILL)
+        self.assertLess(time.monotonic() - began, 20)
+
+    def test_a_stop_is_marked_before_it_is_sent(self):
+        """The program may end by the signal at once: the launcher knows by then that it was stopped."""
+        code = ("import sys; sys.path.insert(0, 'tools'); from run_to_its_end import Group\n"
+                "group = Group(['true'], None); seen = []; group.send = lambda number: seen.append(group.stopped)\n"
+                "group.stop(15); group.stop(1); print(seen, group.stopped)")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], cwd=ROOT, stdout=subprocess.PIPE, text=True, timeout=40).stdout, "[143, 143] 143\n")
 
     def kinds(self):
         """Yield (kind, game, environment, arguments, recipe lines, owed checks, words passed) of tests/harness/oracle_rows.tsv."""
